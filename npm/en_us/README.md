@@ -24,9 +24,9 @@ issues.map(({ type }) => issueLabels[type]); // ['Passive voice', 'Adverb']
 
 ## Compatibility
 
-Use an ES module environment with ES2022 and `Intl.Segmenter`. We test Node.js 22, 24 and 26 and browser bundles in Chromium, Firefox and WebKit. For TypeScript, use 5.9 or later with `NodeNext` or `Bundler` module resolution.
+Use an ES module environment with ES2022. We test Node.js 22, 24 and 26 and browser bundles in Chromium, Firefox and WebKit. For TypeScript, use 5.9 or later with `NodeNext` or `Bundler` module resolution.
 
-`gt-grader`, `@gt-grader/core`, `@gt-grader/en` and `@gt-grader/en-us` use the same version. From 0.1.0, patch releases preserve public imports, issue codes, result fields and UTF-16 offset conventions. Bug fixes can affect individual matches or grades. Until then, any 0.0.x release can break compatibility, with migration notes in the changelog. During later 0.x versions, intentional scoring or threshold changes and breaking API changes require at least a minor release with migration notes. Pin the package versions and runtime, including ICU data, for reproducible results.
+`gt-grader`, `@gt-grader/core`, `@gt-grader/en` and `@gt-grader/en-us` use the same version. From 0.1.0, patch releases preserve public imports, issue codes, result fields and UTF-16 offset conventions. Bug fixes can affect individual matches or grades. Until then, any 0.0.x release can break compatibility, with migration notes in the changelog. During later 0.x versions, intentional scoring or threshold changes and breaking API changes require at least a minor release with migration notes. Pin the package versions and runtime for reproducible results.
 
 ## License
 

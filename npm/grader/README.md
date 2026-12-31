@@ -79,15 +79,7 @@ Both scoring functions must return finite numbers from 1 to 18. The grader round
 
 ## Choosing a segmenter
 
-`en-US` uses `@gt-grader/en/segmenter` by default. Other locales use `Intl.Segmenter`. Set `segmenter: 'intl'` to use native sentence and word boundaries for English too. The grader creates both native segmenters once per instance.
-
-```ts
-import { Grader, grade } from 'gt-grader';
-
-const native = new Grader({ segmenter: 'intl' });
-native.grade('The co-op opened.').counts.words; // 4
-grade('The co-op opened.').counts.words; // 3 with the English default
-```
+`en-US` uses `@gt-grader/en/segmenter` by default. Other locales have no default, so the constructor throws unless you supply a `segmenter`.
 
 To supply another algorithm, pass a synchronous function. Install `@gt-grader/core` for the `Segmenter`, `SentenceSpan` and `WordSpan` types used to describe the splitter. This example treats each line of a transcript as one sentence and counts runs of letters and numbers as words.
 
@@ -398,7 +390,7 @@ async function retry<I extends Finding>(session: GradingSession<I>) {
 
 `gt-grader` ships one configuration, `en-US`. Omitting `locale` selects it. Matching uses the complete tag returned by `Intl.getCanonicalLocales`. For example, `EN-us` selects `en-US`. Plain `en` also selects it. Regional tags such as `en-GB` have no configuration here.
 
-For any other locale, the constructor throws unless you supply `scoring.sentence`, because the English formula does not carry over to other languages. With your own formula, the grader uses `Intl.Segmenter` and only the plugins you list. Native boundaries depend on the runtime's ICU data and fallback locale. Plugins receive the requested canonical tag even when ICU falls back. Only `en-US` has been evaluated here.
+For any other locale, the constructor throws unless you supply a [`segmenter`](#choosing-a-segmenter) and `scoring.sentence`, because neither the English boundaries nor the formula carry over to other languages. The grader then runs only the plugins you list. They receive the requested canonical tag. Only `en-US` has been evaluated here.
 
 Read `grader.localeResolution` to see which configuration a grader selected. To grade another tag as US English, map it explicitly.
 
@@ -533,9 +525,9 @@ This estimates how much background knowledge a general reader might need. A fami
 
 ## Compatibility
 
-Use an ES module environment with ES2022 and `Intl.Segmenter`. We test Node.js 22, 24 and 26 and browser bundles in Chromium, Firefox and WebKit. For TypeScript, use 5.9 or later with `NodeNext` or `Bundler` module resolution.
+Use an ES module environment with ES2022. We test Node.js 22, 24 and 26 and browser bundles in Chromium, Firefox and WebKit. For TypeScript, use 5.9 or later with `NodeNext` or `Bundler` module resolution.
 
-`gt-grader`, `@gt-grader/core`, `@gt-grader/en` and `@gt-grader/en-us` use the same version. From 0.1.0, patch releases preserve public imports, issue codes, result fields and UTF-16 offset conventions. Bug fixes can affect individual matches or grades. Until then, any 0.0.x release can break compatibility, with migration notes in the changelog. During later 0.x versions, intentional scoring or threshold changes and breaking API changes require at least a minor release with migration notes. Pin the package versions and runtime, including ICU data, for reproducible results.
+`gt-grader`, `@gt-grader/core`, `@gt-grader/en` and `@gt-grader/en-us` use the same version. From 0.1.0, patch releases preserve public imports, issue codes, result fields and UTF-16 offset conventions. Bug fixes can affect individual matches or grades. Until then, any 0.0.x release can break compatibility, with migration notes in the changelog. During later 0.x versions, intentional scoring or threshold changes and breaking API changes require at least a minor release with migration notes. Pin the package versions and runtime for reproducible results.
 
 ## License
 

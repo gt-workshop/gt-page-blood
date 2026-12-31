@@ -4,7 +4,7 @@ Use gt-grader to estimate reading difficulty and find the words behind each sugg
 
 ## Before you start
 
-Use Node.js 22, 24 or 26, or a browser with ES2022 and `Intl.Segmenter`. For TypeScript projects, use TypeScript 5.9 or later with `NodeNext` or `Bundler` module resolution.
+Use Node.js 22, 24 or 26, or a browser with ES2022. For TypeScript projects, use TypeScript 5.9 or later with `NodeNext` or `Bundler` module resolution.
 
 ## Quickstart
 

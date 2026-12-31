@@ -172,7 +172,7 @@ grader.localeResolution;
 // { requested: 'en-CA', locale: 'en-US', language: 'en-US' }
 ```
 
-The `Grader` from `@gt-grader/core` accepts an additional `languages` option. Pass an array of language configurations. Each grader uses the first configuration by default. An explicit `locale` selects an exact canonical tag. With no matching configuration, core uses native segmentation and requires your own `scoring.sentence`.
+The `Grader` from `@gt-grader/core` accepts an additional `languages` option. Pass an array of language configurations. Each grader uses the first configuration by default. An explicit `locale` selects an exact canonical tag. With no matching configuration, core requires your own `segmenter` and `scoring.sentence`.
 
 For direct access to `enUS` and its components, run `npm install @gt-grader/core @gt-grader/en-us`. Use matching versions of both packages.
 
@@ -219,6 +219,6 @@ for (const issue of grade('The letter was written by Sam.').issues) {
 
 ## Version compatibility
 
-From 0.1.0, patch releases keep the public imports, issue codes, result fields and UTF-16 offset conventions stable. Fixes can change individual matches or scores. Until then, any 0.0.x release can break compatibility, with migration notes in the changelog. During later 0.x versions, intentional scoring or threshold changes and breaking API changes require at least a minor release with migration notes. For reproducible results, pin both the package and runtime versions, including ICU data for native segmentation.
+From 0.1.0, patch releases keep the public imports, issue codes, result fields and UTF-16 offset conventions stable. Fixes can change individual matches or scores. Until then, any 0.0.x release can break compatibility, with migration notes in the changelog. During later 0.x versions, intentional scoring or threshold changes and breaking API changes require at least a minor release with migration notes. For reproducible results, pin both the package and runtime versions.
 
 Default scores are estimates of relative difficulty. They have no established correspondence to US school grades or reader comprehension.
