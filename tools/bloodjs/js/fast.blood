@@ -1,0 +1,116 @@
+/// The runtime of a fast build (`blood build --emit js --fast`). Text counts in UTF-16 units there, as
+/// JavaScript's own does, so a length, an index or a slice is one step whatever the text holds.
+/// Nothing is checked: an index past the end gives `undefined`, and a number past its range is one.
+/// Build without `--fast` to find such a bug.
+namespace blood.js
+
+/// Each of these takes the place of the runtime's definition with the same name. One that has none
+/// goes at the end.
+priv const FAST_RUNTIME: str = """
+export const at = (xs, i) => xs[i];
+export const setAt = (xs, i, x) => { xs[i] = x; };
+export const withItem = (xs, i, x) => { const out = xs.slice(); out[i] = x; return out; };
+export const pop = (xs) => xs.pop();
+export const tryPop = (xs) => (xs.length === 0 ? undefined : some(xs.pop()));
+export const itemAt = (xs, i) => (i < xs.length ? some(xs[i]) : undefined);
+export const lastItem = (xs) => (xs.length === 0 ? undefined : some(xs[xs.length - 1]));
+export const appendTo = (xs, more) => { for (let i = 0; i < more.length; i++) xs.push(more[i]); };
+export const swap = (xs, i, j) => { const x = xs[i]; xs[i] = xs[j]; xs[j] = x; };
+const span = () => {};
+export const part = (xs, from, to) => (from === 0 && to === xs.length ? xs : xs instanceof Uint8Array ? xs.subarray(from, to) : xs.slice(from, to));
+const order = (x) => (x === "Less" ? -1 : x === "Greater" ? 1 : 0);
+export const sort = (xs, compare) => { if (xs.length > 1) xs.sort((a, b) => order(compare(a, b))); };
+const part_ = (from, key) => from[key];
+export const add = (a, b) => a + b;
+export const sub = (a, b) => a - b;
+export const mul = (a, b) => a * b;
+export const encoded = (s) => bytesOf(s);
+export const byteLength = (s) => s.length;
+export const byteAt = (s, i) => s.charCodeAt(i);
+export const sliceText = (s, from, to) => s.slice(from, to);
+export const findText = (s, what, from) => {
+  const i = s.indexOf(what, from);
+  if (i < 0) throw fail("std.NotFound", {});
+  return i;
+};
+export const findLastText = (s, what) => {
+  const i = s.lastIndexOf(what);
+  if (i < 0) throw fail("std.NotFound", {});
+  return i;
+};
+export const compareText = (a, b) => (a === b ? "Equal" : a < b ? "Less" : "Greater");
+export const matchesAt = (s, from, what) => s.startsWith(what, from);
+const malformed = (s, i) => fail("std.Malformed", { at: i });
+export const isPlain = (s) => !/[^\\x00-\\x7f]/.test(s);
+export const isBoundary = (s, i) => i <= 0 || i >= s.length || (s.charCodeAt(i) & 0xfc00) !== 0xdc00 || (s.charCodeAt(i - 1) & 0xfc00) !== 0xd800;
+export const floorBoundary = (s, i) => (i >= s.length ? s.length : isBoundary(s, i) ? i : i - 1);
+export const decodeChar = (s, i) => {
+  const c = s.codePointAt(i);
+  return { c, len: c > 0xffff ? 2 : 1 };
+};
+export const nextChar = (s, place) => {
+  const c = s.codePointAt(place.v);
+  if (c !== undefined) place.v += c > 0xffff ? 2 : 1;
+  return c;
+};
+export const findUnit = (s, from, to, c) => {
+  let i = from;
+  while (i < to && s.charCodeAt(i) !== c) i++;
+  return i;
+};
+export const findIn = (s, from, to, what) => {
+  const i = s.indexOf(what, from);
+  return i < 0 || i + what.length > to ? undefined : i;
+};
+export const viewOf = (s, from, to) => (from <= to && to <= s.length ? s.slice(from, to) : undefined);
+/** Bits of 64-bit integers: one step for those that fit 31 bits, as most masks do. */
+const narrow = (a, b) => a >= 0 && b >= 0 && a <= 0x7fffffff && b <= 0x7fffffff;
+export const and = (a, b) => (narrow(a, b) ? a & b : bits("&", a, b, u64));
+export const or = (a, b) => (narrow(a, b) ? a | b : bits("|", a, b, u64));
+export const xor = (a, b) => (narrow(a, b) ? a ^ b : bits("^", a, b, u64));
+
+"""
+
+/// One definition of a module: its name, and the lines it takes.
+priv struct Definition { name: str, text: str }
+/// The definitions of a runtime text: each starts a line with `const` or `export const`, and ends on
+/// that line or on the first one after it that starts with `}`.
+priv fn definitions_of(text: str) -> Vec<Definition> {
+    let out: Vec<Definition> = []
+    let lines = text.split("\n")
+    let i: u64 = 0
+    while i < lines.len() {
+        let name = const_name(lines[i])
+        let own = lines[i].clone()
+        if name.is_some() && !own.ends_with(";") {
+            while i + 1 < lines.len() {
+                i += 1
+                own.push("\n${lines[i]}")
+                if lines[i].starts_with("}") { break }
+            }
+        }
+        out.push(Definition { name: name ?? "", text: own })
+        i += 1
+    }
+    out
+}
+priv fn const_name(line: str) -> Option<str> {
+    let from: u64 = if line.starts_with("export const ") { 13 } else if line.starts_with("const ") { 6 } else { return .None }
+    let to = std.text.find_from(line, " = ", from) ?? { return .None }
+    .Some(line[from..to].clone())
+}
+
+/// The runtime module a build writes.
+pub fn runtime_text(fast: bool) -> str {
+    if !fast { return RUNTIME.clone() }
+    let own = [p.clone() for p in definitions_of(FAST_RUNTIME) if !p.name.is_empty()]
+    let used: Vec<bool> = Vec.filled(own.len(), false)
+    let out: Vec<str> = []
+    for p in definitions_of(RUNTIME) {
+        let text = p.text.clone()
+        if !p.name.is_empty() { for k in 0..own.len() { if own[k].name == p.name { text = own[k].text.clone(); used[k] = true; break } } }
+        out.push(text)
+    }
+    for k in 0..own.len() { if !used[k] { out.push(own[k].text.clone()) } }
+    "${std.text.join(out, "\n")}\n"
+}

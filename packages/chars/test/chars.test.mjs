@@ -1,0 +1,127 @@
+// Compares `chars` with V8 for every character, in both kinds of JavaScript build. The checked one
+// runs the Blood code that native builds run, and the fast one its JavaScript twins.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const compiler = fileURLToPath(
+  new URL('../../../tools/bloodjs/bloodjs', import.meta.url)
+);
+const dir = mkdtempSync(join(tmpdir(), 'chars-'));
+after(() => rmSync(dir, { recursive: true }));
+
+async function build(name, ...flags) {
+  const out = join(dir, name);
+  execFileSync(
+    compiler,
+    ['build', 'chars', '--emit', 'js', ...flags, '-o', out],
+    { stdio: ['ignore', 'ignore', 'inherit'] }
+  );
+  return import(pathToFileURL(join(out, 'chars.js')).href);
+}
+const builds = {
+  checked: await build('checked'),
+  fast: await build('fast', '--fast'),
+};
+
+const classes = {
+  isLetter: /^\p{L}$/u,
+  isUpper: /^\p{Lu}$/u,
+  isLower: /^\p{Ll}$/u,
+  isCapital: /^[\p{Lu}\p{Lt}]$/u,
+  isMark: /^\p{M}$/u,
+  isDigit: /^\p{Nd}$/u,
+  isNumber: /^\p{N}$/u,
+  isSpace: /^\s$/u,
+  isLineBreak: /^[\r\n\v\f\u0085\u2028\u2029]$/u,
+};
+const characters = Array.from({ length: 0x110000 }, (_, c) => c).filter(
+  (c) => c < 0xd800 || c > 0xdfff
+);
+
+for (const [kind, chars] of Object.entries(builds)) {
+  for (const [name, pattern] of Object.entries(classes))
+    test(`${kind}: ${name}`, () => {
+      const wrong = characters.filter(
+        (c) => chars[name](c) !== pattern.test(String.fromCodePoint(c))
+      );
+      assert.deepEqual(
+        wrong.map((c) => c.toString(16)),
+        []
+      );
+      assert.equal(chars[name](chars.END), false);
+    });
+
+  // The checked build is slow, so it gets the characters that change and one in 50 of the others.
+  const texts = characters
+    .map((c) => String.fromCodePoint(c))
+    .filter(
+      (text, i) =>
+        kind === 'fast' ||
+        i % 50 === 0 ||
+        text.normalize('NFD') !== text ||
+        text.normalize('NFC') !== text
+    );
+  const compare = (name, wanted, all) => {
+    const wrong = all.filter((text) => chars[name](text) !== wanted(text));
+    assert.deepEqual(
+      wrong.map((text) =>
+        [...text].map((c) => c.codePointAt(0).toString(16)).join(' ')
+      ),
+      []
+    );
+  };
+
+  test(`${kind}: normal forms`, () => {
+    // Marks in every order around letters that combine with some of them.
+    const marks = [
+      '\u0301',
+      '\u0323',
+      '\u0302',
+      '\u05ae',
+      '\u0345',
+      '\u3099',
+      '\u093c',
+      '\u1161',
+      '\u11a8',
+    ];
+    const joined = [];
+    for (const base of [
+      'a',
+      'e',
+      '\u1100',
+      '\u30ab',
+      '\u0915',
+      '\u1ea1',
+      '\u0344',
+      '',
+    ])
+      for (const x of marks)
+        for (const y of marks)
+          for (const z of ['', ...marks]) joined.push(base + x + y + z + base);
+    compare('composed', (text) => text.normalize('NFC'), [...texts, ...joined]);
+    compare('decomposed', (text) => text.normalize('NFD'), [
+      ...texts,
+      ...joined,
+    ]);
+  });
+
+  test(`${kind}: lower case`, () => {
+    // Blood's tables come from a newer Unicode, with a few letters V8 doesn't know yet.
+    const known = texts.filter((text) => !/\p{Cn}/u.test(text));
+    compare('lower', (text) => text.toLowerCase(), [
+      ...known,
+      'ΟΔΟΣ ΣΟΦΙΑ',
+      'aΣ\u0301 b',
+      'Σ',
+      "aΣ's",
+      'aΣ.',
+      '1Σ',
+      'İİΣ',
+    ]);
+  });
+}

@@ -1,0 +1,58 @@
+#!/bin/sh
+# Runs our Blood to JavaScript compiler, building it first when it or its sources changed:
+#
+#   tools/bloodjs/bloodjs build ENTRY --emit js --fast -o DIR
+#
+# `--path` prints where the built compiler is, and `--test` runs the compiler's own tests.
+# BLOODJS_CACHE moves the builds, which take about 240 MB each.
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../.." && pwd)
+upstream=https://github.com/anomalyco/blood.git
+commit=05c3de18c6ab0ac8b1f54649b31a835c5fc0649a
+cache=${BLOODJS_CACHE:-$HOME/.cache/gt-page/bloodjs}
+# Where the Blood installer puts it, for shells that don't have it on their path.
+PATH=$PATH:$HOME/.blood/bin
+
+# The compiler is the same as long as its sources and the commit they sit on are.
+inputs() { cd "$here" && { echo "$commit"; cat upstream.patch js/*.blood driver/*.blood; } }
+key=$(inputs | shasum -a 256 | cut -c1-16)
+built=$cache/$key
+
+source=$cache/source-$key
+
+# The pinned Blood checkout with our backend laid over it.
+lay_out() {
+  command -v blood >/dev/null || { echo "bloodjs: install Blood first: https://blood-lang.org" >&2; exit 1; }
+  rm -rf "$source"
+  mkdir -p "$source"
+  git -C "$source" init -q
+  git -C "$source" fetch -q --depth 1 "$upstream" "$commit"
+  git -C "$source" checkout -q FETCH_HEAD
+  git -C "$source" apply "$here/upstream.patch"
+  mkdir -p "$source/compiler/js" "$source/compiler/drive/js"
+  cp "$here"/js/*.blood "$source/compiler/js/"
+  cp "$here"/driver/*.blood "$source/compiler/drive/js/"
+}
+
+if [ "${1:-}" = --test ]; then
+  lay_out
+  trap 'rm -rf "$source"' EXIT
+  cd "$source"
+  blood test 'blood.js.*'
+  exit
+fi
+
+if [ ! -x "$built/bloodjs" ]; then
+  echo "bloodjs: building the compiler, which takes about a minute" >&2
+  lay_out
+  mkdir -p "$built"
+  (cd "$source" && blood build blood.drive.main -o "$built/partial" >&2 && "$built/partial" build --std-store "$built/std" >&2)
+  mv "$built/partial" "$built/bloodjs"
+  rm -rf "$source"
+fi
+
+if [ "${1:-}" = --path ]; then echo "$built/bloodjs"; exit; fi
+cd "$root"
+BLOOD_STD_STORE=$built/std exec "$built/bloodjs" "$@"

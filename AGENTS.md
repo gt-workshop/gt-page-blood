@@ -6,3 +6,15 @@ Use the Node.js and pnpm versions pinned in the root and run `pnpm install --fro
 - For the grader, core engine or English packages, read [the grading instructions](packages/grader/AGENTS.md). Grader-relative paths start at `packages/grader`. The engine lives in `packages/core`, the shared English code in `packages/en` and the US English configuration in `packages/en-us`.
 - Keep the editor on the grader's public exports. All four library packages must run without the editor, workspace links or external runtime dependencies.
 - Keep credentials, blind corpora, generated files and reports out of Git.
+
+## Blood
+
+The packages are being rewritten in [Blood](https://blood-lang.org), pinned in `workspace.blood`. Install it with `curl -fsSL https://blood-lang.org/install.sh | sh`. `pnpm check:blood` checks, lints and tests every Blood package, natively and as JavaScript.
+
+- **One source of truth.** Logic is written once in Blood. Native apps link it, and [our compiler](tools/bloodjs/README.md) turns the same code into JavaScript for npm and the web.
+- **Structure.** A package's folder, name and namespace match. Give each file one subject and a `///` line that says what it holds. Group three or more files of one subject into a folder. Name things for what they are: no `utils`, `common` or `helpers`.
+- **Visibility.** Mark what other packages use `pub` and what one file uses `priv`.
+- **Lint.** Lint advice fails the check. Fix it rather than excusing it.
+- **Text.** Step through text with `chars.at`, `chars.before` and `chars.width`. An offset counts UTF-8 bytes in native code and UTF-16 units in JavaScript, so never assume how wide a character is.
+- **Speed.** Measure with the original's benchmarks before and after a change to code that runs on every keystroke. Read what the compiler printed when JavaScript is slower than expected.
+- **Tests.** Unit tests sit beside the code in `*_tests.blood`. Tests that compare a build with JavaScript or run it in a browser are `test/*.test.mjs`.
