@@ -1,6 +1,6 @@
 # Evaluating readability
 
-Run the commands below from `packages/grader`.
+Run the commands below from `npm/grader`.
 
 `pnpm eval` rebuilds the minified ESM entry point, runs the public cases and writes `reports/dev.json`. The runner checks full output reproducibility by replaying inputs in reverse order. It uses the public function for all counts, grades and findings. It calls the [English workspace package](../../en) from the same checkout for exact sentence spans, since the public API returns only the count.
 

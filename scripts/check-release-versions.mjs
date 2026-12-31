@@ -8,7 +8,7 @@ const read = (path) => JSON.parse(readFileSync(path, 'utf8'));
 export function releasePackages() {
   const manifests = globSync([
     'package.json',
-    'packages/*/package.json',
+    'npm/*/package.json',
     'apps/*/package.json',
   ]).map(read);
   for (const pkg of manifests) assert.equal(pkg.license, 'MIT', pkg.name);

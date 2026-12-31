@@ -32,7 +32,7 @@ export function packageSizes() {
       'gt-grader': pack('.', join(dir, 'grader.tgz')),
       '@gt-grader/core': pack('../core', join(dir, 'core.tgz')),
       '@gt-grader/en': pack('../en', join(dir, 'en.tgz')),
-      '@gt-grader/en-us': pack('../en-us', join(dir, 'en-us.tgz')),
+      '@gt-grader/en-us': pack('../en_us', join(dir, 'en-us.tgz')),
     };
   } finally {
     rmSync(dir, { recursive: true, force: true });

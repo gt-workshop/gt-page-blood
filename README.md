@@ -53,10 +53,10 @@ Open [localhost:9463](http://localhost:9463/) in your browser. To launch the des
 
 <pre>
 <a href="apps/page">gt.page</a>                Document editor
-<a href="packages/grader">gt-grader</a>              Readability engine
-├── <a href="packages/core">@gt-grader/core</a>    Language-independent grading
-├── <a href="packages/en">@gt-grader/en</a>      Rules shared by English dialects
-└── <a href="packages/en-us">@gt-grader/en-us</a>   US English rules
+<a href="npm/grader">gt-grader</a>              Readability engine
+├── <a href="npm/core">@gt-grader/core</a>    Language-independent grading
+├── <a href="npm/en">@gt-grader/en</a>      Rules shared by English dialects
+└── <a href="npm/en_us">@gt-grader/en-us</a>   US English rules
 <a href="apps/docs">docs</a>                   Guides for gt.page and gt-grader
 </pre>
 

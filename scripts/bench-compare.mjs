@@ -55,7 +55,7 @@ export function compare(name, runPairs) {
 
 // Number each paragraph so repeated prose cannot be served from a cache.
 function prose(words) {
-  const passages = globSync('packages/grader/evals/dev/*.jsonl', { cwd: root })
+  const passages = globSync('npm/grader/evals/dev/*.jsonl', { cwd: root })
     .sort()
     .flatMap((path) =>
       readFileSync(join(root, path), 'utf8').trim().split('\n')
@@ -216,7 +216,11 @@ function prepareBaseline(base, directory) {
   run('git', ['worktree', 'add', '--detach', checkout, base]);
   run('pnpm', ['install', '--frozen-lockfile'], checkout);
   run('pnpm', ['--filter', 'gt-grader', 'build'], checkout);
-  return join(checkout, 'packages/grader/dist');
+  // It was in packages/ before the packages were rewritten in Blood.
+  const [dist] = globSync(['npm/grader/dist', 'packages/grader/dist'], {
+    cwd: checkout,
+  });
+  return join(checkout, dist);
 }
 
 function report(base, results) {
@@ -259,7 +263,7 @@ if (import.meta.main) {
     const directory = mkdtempSync(join(tmpdir(), 'gt-grader-bench-'));
     try {
       const baseDist = prepareBaseline(values.base, directory);
-      const runPairs = pairRunner(baseDist, join(root, 'packages/grader/dist'));
+      const runPairs = pairRunner(baseDist, join(root, 'npm/grader/dist'));
       const results = Object.keys(scenarios).map((name) =>
         compare(name, runPairs)
       );

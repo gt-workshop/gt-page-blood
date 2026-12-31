@@ -18,15 +18,15 @@ Review the package names, versions and access in the plan. To install candidates
 
 ```sh
 out=$(mktemp -d)
-pnpm --dir packages/grader pack --out "$out/gt-grader.tgz"
-pnpm --dir packages/core pack --out "$out/gt-grader-core.tgz"
-pnpm --dir packages/en pack --out "$out/gt-grader-en.tgz"
-pnpm --dir packages/en-us pack --out "$out/gt-grader-en-us.tgz"
+pnpm --dir npm/grader pack --out "$out/gt-grader.tgz"
+pnpm --dir npm/core pack --out "$out/gt-grader-core.tgz"
+pnpm --dir npm/en pack --out "$out/gt-grader-en.tgz"
+pnpm --dir npm/en_us pack --out "$out/gt-grader-en-us.tgz"
 ```
 
 The [compatibility workflow](../.github/workflows/compatibility.yml) installs these archives in an isolated project, emits declarations under NodeNext, checks bundler resolution and exercises an async edit and retry. It compares the default grader with the same English configuration registered on the core. To reproduce a lane, use its Node version with `bash scripts/compatibility/check.sh "$out" 5.9.3` on Node 22, `6.0.3` on Node 24 or `7.1.2` on Node 26. The Node 26 lane downloads Playwright browsers and runs esbuild and Vite bundles in Chromium, Firefox and WebKit.
 
-Use `pnpm bench:grader` to time five runs per document size after warmup. Each size uses a fresh process, repeated English sentences and all checks. Peak RSS includes Node.js, the input and the results. Compare results on the same machine. See the [evaluation protocol](../packages/grader/evals/README.md) for paired grading comparisons and independent evaluation.
+Use `pnpm bench:grader` to time five runs per document size after warmup. Each size uses a fresh process, repeated English sentences and all checks. Peak RSS includes Node.js, the input and the results. Compare results on the same machine. See the [evaluation protocol](../npm/grader/evals/README.md) for paired grading comparisons and independent evaluation.
 
 ## Publishing setup
 
@@ -50,7 +50,7 @@ A new configuration can expire if nothing is published with it within two days, 
 npm only accepts a trusted publisher for a package that exists. An owner of the `@gt-grader` scope creates it once with two-factor authentication. [Staging](https://docs.npmjs.com/staged-publishing/) it publishes an empty public `0.0.0-stage` placeholder. For `@gt-grader/en-us`, run this from the workspace root:
 
 ```sh
-pnpm --dir packages/en-us pack --out /tmp/en-us.tgz
+pnpm --dir npm/en_us pack --out /tmp/en-us.tgz
 npm stage publish /tmp/en-us.tgz --access public
 npm trust github @gt-grader/en-us --repo generaltranslation/gt.page --file release.yml --env release --allow-publish
 ```

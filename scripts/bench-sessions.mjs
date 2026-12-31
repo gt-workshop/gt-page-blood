@@ -2,8 +2,8 @@
 // the heap and peak RSS. Elapsed times are in ms, including async completion.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { Grader } from "../packages/grader/dist/index.js";
-import { passages } from "../packages/grader/dist/plugins.js";
+import { Grader } from "../npm/grader/dist/index.js";
+import { passages } from "../npm/grader/dist/plugins.js";
 
 const opens = 5;
 const edits = 25;

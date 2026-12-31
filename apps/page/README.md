@@ -1,6 +1,6 @@
 # GT Page editor
 
-GT Page is a local Electron word processor with a [web app](https://gt.page/). Both run the same editor and [gt-grader](../../packages/grader) on your device. You can write, review suggestions and save drafts offline in the desktop app without an account.
+GT Page is a local Electron word processor with a [web app](https://gt.page/). Both run the same editor and [gt-grader](../../npm/grader) on your device. You can write, review suggestions and save drafts offline in the desktop app without an account.
 
 Both versions can open public Markdown from GitHub and other websites without signing in. [Google Docs](GOOGLE.md) is the only account connection on the web. The desktop app also lets you [check with Pangram](#check-with-pangram) and [review fixes with ChatGPT](#suggested-fixes-with-chatgpt).
 

@@ -20,7 +20,7 @@ test('public benchmarks time the built package and preserve it during packing', 
     ['gt-grader', 'dist/index.js'],
     ['@gt-grader/core', '../core/dist/index.js'],
     ['@gt-grader/en', '../en/dist/index.js'],
-    ['@gt-grader/en-us', '../en-us/dist/index.js'],
+    ['@gt-grader/en-us', '../en_us/dist/index.js'],
   ] as const;
   const before = entries.map(([, path]) => statSync(path));
   const { rows } = loadDev();

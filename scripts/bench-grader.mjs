@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { Grader } from '../packages/grader/dist/index.js';
+import { Grader } from '../npm/grader/dist/index.js';
 
 const sample = 'The report was quickly reviewed. We sent it home today.\n';
 const rounds = 5;
@@ -35,10 +35,10 @@ if (process.argv[2] === '--measure') {
   console.log(JSON.stringify(measure(Number(process.argv[3]))));
 } else {
   // Keep the measurement workers free of the benchmark harness and corpus.
-  process.chdir(fileURLToPath(new URL('../packages/grader/', import.meta.url)));
-  const { loadDev } = await import('../packages/grader/benchmark/corpus.ts');
+  process.chdir(fileURLToPath(new URL('../npm/grader/', import.meta.url)));
+  const { loadDev } = await import('../npm/grader/benchmark/corpus.ts');
   const { benchmark } =
-    await import('../packages/grader/benchmark/performance.ts');
+    await import('../npm/grader/benchmark/performance.ts');
   const { rows, hash } = loadDev();
   const metrics = benchmark(rows);
   const results = [10_000, 100_000, 500_000].map((words) =>

@@ -1,5 +1,5 @@
 // Bundle only the matchers here, keeping segmentation and scoring out.
-import { difficulty, rules } from '../../en-us/src/checks.js';
+import { difficulty, rules } from '../../en_us/src/checks.js';
 import {
   sentenceDifficulty as difficultyPlugin,
   type DifficultyOptions as Thresholds,

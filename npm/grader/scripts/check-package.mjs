@@ -150,7 +150,7 @@ try {
   const grader = pack('.', 'gt-grader.tgz');
   const core = pack('../core', 'gt-grader-core.tgz');
   const english = pack('../en', 'gt-grader-en.tgz');
-  const usEnglish = pack('../en-us', 'gt-grader-en-us.tgz');
+  const usEnglish = pack('../en_us', 'gt-grader-en-us.tgz');
   await checkPackage([grader], 'consumer.mts');
   await checkPackage([core], 'core-consumer.mts');
   await checkPackage([english], 'english-consumer.mts');

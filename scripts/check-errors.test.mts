@@ -4,7 +4,7 @@ import { checkErrors } from './check-errors.mts';
 
 for (const file of [
   'apps/page/src/editor/messages.en-US.ts',
-  'packages/core/src/errors.ts',
+  'npm/core/src/errors.ts',
 ]) {
   test(`lint requires structured errors with specific recovery steps in ${file}`, () => {
     const catalog = (entry: string) =>
@@ -45,7 +45,7 @@ for (const file of [
 
 test('grader exceptions must use catalog messages and can preserve a cause', () => {
   const lint = (code: string) =>
-    checkErrors('packages/core/src/locale.ts', code);
+    checkErrors('npm/core/src/locale.ts', code);
   assert.deepEqual(
     lint("throw new RangeError(errorMessage('invalidLocale'), { cause });"),
     []
