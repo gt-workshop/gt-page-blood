@@ -1,0 +1,346 @@
+/// Sessions, as `grader.createSession()` makes them. They run the timers and requests that the engine asks for, and
+/// tell listeners what came of them.
+namespace npm.core
+
+/// js: options
+@derive(Copy)
+pub struct SessionOptions {
+    /// Called when a subscriber fails, without interrupting the other listeners.
+    /// args: cause
+    pub on_listener_error: Option<js.Fn<fn(js.Value) -> ()>> = .None
+    /// Estimated byte budget shared by inactive units. Defaults to 8 MiB.
+    pub history_bytes: Option<u64> = .None
+    /// Maximum simultaneous asynchronous requests. Defaults to four.
+    pub concurrency: Option<u64> = .None
+}
+
+/// Replaces [from, to) in a text with `insert`.
+/// js: options
+pub struct SessionEdit {
+    pub from: u64
+    pub to: u64
+    pub insert: str
+    /// Ranges within insert. Omit to extend a range when typing inside it.
+    pub opaque: Option<Vec<grader.core.TextRange>> = .None
+}
+
+/// How far a document is after an edit. `I` is what the grader finds.
+pub struct SessionSnapshot<I> {
+    pub revision: u64
+    pub result: SessionResult<I>
+    /// The plugins that aren't done.
+    pub pending: Vec<str>
+    pub errors: Vec<PluginFailure>
+}
+
+pub struct SessionResult<I> {
+    /// Null while plugins that count for it aren't done.
+    pub score: js.Nullable<u64>
+    pub counts: grader.core.Counts
+    pub issues: Vec<I>
+}
+
+pub struct PluginFailure { pub plugin: str, pub message: str }
+
+/// Grades a document while it is edited. `I` is what the grader finds.
+@derive(Copy)
+pub struct GradingSession<I> {
+    /// Replace the document and all its opaque ranges.
+    /// args: text, options
+    pub update: js.Fn<fn(str, Option<GradeOptions>) -> SessionSnapshot<I>>
+    /// Replace [from, to) in the previous text, using UTF-16 offsets.
+    /// args: edit
+    pub apply: js.Fn<fn(SessionEdit) -> SessionSnapshot<I>>
+    /// Hear about each snapshot. Call the result to stop.
+    /// args: listener(snapshot)
+    pub subscribe: js.Fn<fn(js.Fn<fn(SessionSnapshot<I>) -> ()>) -> js.Fn<fn() -> ()>>
+    /// Retry failed asynchronous checks for the current document.
+    pub retry_failed: js.Fn<fn() -> SessionSnapshot<I>>
+    /// Wait until every check is done.
+    pub flush: js.Fn<fn() -> js.Promise<SessionSnapshot<I>>>
+    pub dispose: js.Fn<fn() -> ()>
+}
+
+/// What a session has. Its methods and everything that runs later share it.
+struct State {
+    engine: grader.core.Session<js.Object>
+    /// Those who wait until nothing is left to do.
+    waiting: Vec<js.Settler<SessionSnapshot<Issue<str>>>> = []
+    /// What stops the jobs, by their numbers.
+    jobs: Map<u64, js.Stopper>
+    /// What stops the timers, by the number of the check that waits.
+    timers: Map<u32, js.Fn<fn() -> ()>>
+    /// What stops the timer that publishes what came in.
+    publishing: Option<js.Fn<fn() -> ()>> = .None
+    disposed: bool = false
+}
+
+/// A session that is running.
+@derive(Copy)
+struct Live {
+    grader: js.Ref<Grader>
+    state: js.Ref<State>
+    listeners: js.Listeners<SessionSnapshot<Issue<str>>>
+    on_listener_error: Option<js.Fn<fn(js.Value) -> js.Value>>
+}
+
+/// Uses the grader and the state. Don't call code of the program in `f`, since that can use the session too.
+priv fn Live.with<R>(live: Live, f: (Grader, mut State) -> R) -> R { js.expr("#1(#0.grader, #0.state)") }
+
+/// Starts a session. `I` is what the caller knows of the issues from the types of its plugins.
+pub fn create_session<I>(g: js.Ref<Grader>, options: Option<SessionOptions>) -> GradingSession<I> needs { std.tasks.Tasks } {
+    let given = js.Value.of(options)
+    let history = or_count(given.at("historyBytes"), 8388608)
+    let concurrency = or_count(given.at("concurrency"), 4)
+    if !is_count(history, 0) || !is_count(concurrency, 1) { return out_of_range(.InvalidScheduling) }
+    let on_listener_error = given.at("onListenerError")
+    if !on_listener_error.is_missing() && !on_listener_error.is_function() { return wrong_type(.InvalidListener) }
+    let live = Live.new(g, history.to(), concurrency.to(), if on_listener_error.is_missing() { .None } else { .Some(on_listener_error.to()) })
+    let session: GradingSession<Issue<str>> = .{
+        update: js.answer2 { text, given => live.update(text, given) }
+        apply: js.answer { edit => live.apply(edit) }
+        subscribe: js.answer { listener => live.subscribe(listener) }
+        retry_failed: js.getter { => live.retry() }
+        flush: js.getter_later { => live.flush() }
+        dispose: js.on_done { => live.dispose() }
+    }
+    js.Value.of(session).to()
+}
+
+/// Grades a text once, also with asynchronous plugins.
+pub fn grade_later<I>(g: js.Ref<Grader>, text: str, options: Option<GradeOptions>) -> ReadabilityResult<I> needs { std.tasks.Tasks } {
+    if !g.use({ mut own => own.is_async() }) { return g.use { mut own => own.grade(text, options) } }
+    let live = Live.new(g, 0, 4, .None)
+    defer live.dispose()
+    let _ = live.update(text, options)
+    let snapshot = live.flush()
+    if snapshot.errors.len() > 0 { return js.throw_error_from(Problem.FailedPlugin { name: snapshot.errors[0].plugin.clone() }.message(), js.Value.of(snapshot.errors)) }
+    js.Value.of(snapshot.result).to()
+}
+
+priv fn Live.new(g: js.Ref<Grader>, history: u64, concurrency: u64, on_listener_error: Option<js.Fn<fn(js.Value) -> js.Value>>) -> Live {
+    let engine = g.use { mut own => grader.core.Session.new(own, own.plan(history, concurrency)) }
+    .{ grader: g, state: js.Ref.of(State { engine, jobs: Map.new(), timers: Map.new() }), listeners: js.Listeners.new(), on_listener_error }
+}
+
+priv fn Live.check_open(live: Live) { if live.with({ _, mut s => s.disposed }) { js.throw_error<()>(Problem.Disposed.message()) } }
+
+priv fn Live.update(live: Live, text: str, options: Option<GradeOptions>) -> SessionSnapshot<Issue<str>> needs { std.tasks.Tasks } {
+    live.check_open()
+    let source = js.Ref.of(grader.core.Source { text: text.clone(), opaque: read_options(text, options) })
+    live.with { g, mut s => s.engine.update(g, source.take()) }
+    live.carry_out()
+    live.publish()
+}
+
+priv fn Live.apply(live: Live, edit: SessionEdit) -> SessionSnapshot<Issue<str>> needs { std.tasks.Tasks } {
+    live.check_open()
+    let given = js.Value.of(edit)
+    let (from, to, insert) = (given.get("from"), given.get("to"), given.get("insert"))
+    if !is_count(from, 0) || !is_count(to, 0) || !insert.is_text() { return out_of_range(.InvalidEdit) }
+    let ranges = given.get("opaque")
+    let change = js.Ref.of(grader.core.Edit { from: from.to(), to: to.to(), insert: insert.to(), opaque: if ranges.is_missing() { .None } else { .Some(read_opaque(insert.to(), ranges)) } })
+    let fits = live.with { g, mut s =>
+        try {
+            s.engine.apply(g, change.take())?
+            true
+        } catch { grader.core.EditError.OutOfRange => false }
+    }
+    if !fits { return out_of_range(.InvalidEdit) }
+    live.carry_out()
+    live.publish()
+}
+
+/// Adds a listener, and gives a function that removes it.
+priv fn Live.subscribe(live: Live, listener: js.Fn<fn(SessionSnapshot<Issue<str>>) -> ()>) -> js.Fn<fn() -> ()> {
+    live.check_open()
+    if !js.Value.of(listener).is_function() { return wrong_type(.InvalidListener) }
+    live.listeners.add(listener)
+    js.on_done { => live.listeners.remove(listener) }
+}
+
+priv fn Live.retry(live: Live) -> SessionSnapshot<Issue<str>> needs { std.tasks.Tasks } {
+    live.check_open()
+    if !live.with({ _, mut s => s.engine.retry() }) { return live.snapshot() }
+    live.carry_out()
+    live.publish()
+}
+
+/// Waits until nothing is left to do. Checks that wait for the end of the edits start now.
+priv fn Live.flush(live: Live) -> SessionSnapshot<Issue<str>> needs { std.tasks.Tasks } {
+    live.check_open()
+    if live.with({ _, mut s => s.engine.revision() == 0 }) { let _ = live.update("", .None) }
+    live.with { _, mut s => s.engine.flush() }
+    live.carry_out()
+    if live.with({ _, mut s => s.engine.is_done() }) { return live.snapshot() }
+    js.until { settler => live.with { _, mut s => s.waiting.push(settler) } }
+}
+
+/// Stops everything. Nothing keeps the text after this.
+priv fn Live.dispose(live: Live) {
+    if live.with({ _, mut s => s.disposed }) { return }
+    live.with { _, mut s => s.disposed = true }
+    live.rest()
+    for (_, stop) in live.with({ _, mut s => std.mem.take(mut s.timers) }).entries() { stop.call() }
+    for (_, stopper) in live.with({ _, mut s => std.mem.take(mut s.jobs) }).entries() { stopper.stop() }
+    live.with { g, mut s => s.engine = grader.core.Session.new(g, .{}) }
+    live.listeners.clear()
+    for settler in live.with({ _, mut s => std.mem.take(mut s.waiting) }) { settler.reject.send(js.error_value(Problem.Disposed.message())) }
+}
+
+/// Does what the engine asks for.
+priv fn Live.carry_out(live: Live) needs { std.tasks.Tasks } {
+    for order in live.with({ _, mut s => s.engine.take_orders() }) {
+        match order {
+            .Start { job, check } => {
+                live.with { _, mut s => s.jobs.insert(job, js.Stopper.new()) }
+                let _ = js.start { => live.run(job, check) }
+            }
+            .Stop { job } => if live.with({ _, mut s => s.jobs.remove(job) }) is .Some(stopper) { stopper.stop() }
+            .Wake { check, delay } => live.with { _, mut s => s.timers.insert(check, js.after(delay.to_u32(), { => live.wake(check) })) }
+            .Rest { check } => if live.with({ _, mut s => s.timers.remove(check) }) is .Some(stop) { stop.call() }
+        }
+    }
+}
+
+/// A check has waited long enough after the last edit.
+priv fn Live.wake(live: Live, check: u32) needs { std.tasks.Tasks } {
+    live.with { _, mut s =>
+        let _ = s.timers.remove(check)
+        s.engine.wake(check)
+    }
+    live.carry_out()
+}
+
+/// What a job asks a plugin for, and the units that the answer is for.
+struct Task {
+    name: str
+    units: Vec<u64>
+    request: Request
+}
+
+enum Request {
+    Single { run: js.Fn<fn(Context) -> js.Value>, context: Context }
+    Batch { run: js.Fn<fn(Batch) -> js.Value>, batch: Batch }
+}
+
+priv fn Request.send(request: Request) -> js.Value {
+    match request {
+        .Single { run, context } => run.call1(context)
+        .Batch { run, batch } => run.call1(batch)
+    }
+}
+
+/// Runs a plugin on the inputs of a job.
+priv fn Live.run(live: Live, job: u64, check: u32) needs { std.tasks.Tasks } {
+    // The edit comes to its end first, and its listeners hear about it. Another one can take the job away.
+    js.yield_now()
+    let .Some(stopper) = live.with({ _, mut s => s.jobs.lookup(job) }) else { return }
+    let task = live.task(job, check, stopper.signal())
+    match js.attempt_later({ => task.request.send() }) {
+        .Ok(found) => live.take_in(job, check, task, found)
+        .Err(cause) => for unit in task.units { live.answer(job, unit, .Err(failure_message(cause))) }
+    }
+    if !live.with({ _, mut s => s.engine.finish(job) }) { return }
+    live.with { _, mut s => let _ = s.jobs.remove(job) }
+    live.carry_out()
+    if live.with({ _, mut s => s.engine.is_done() }) { live.publish_now() } else { live.publish_soon() }
+}
+
+priv fn Live.task(live: Live, job: u64, check: u32, signal: js.Signal) -> Task {
+    live.with { g, mut s =>
+        let plugin: view Plugin = g.plugins[check.to_u64()]
+        let units = s.engine.units_of(job)
+        let request: Request = match plugin.run {
+            .Single { call } => .Single { run: call, context: with_signal(context_of(g.locale, s.engine.input(units[0])), signal) }
+            .Batch { call } => .Batch { run: call, batch: batch_of([s.engine.input(unit).text.clone() for unit in units], g.locale, signal) }
+        }
+        Task { name: plugin.name.clone(), units, request }
+    }
+}
+
+priv fn batch_of(texts: Vec<str>, locale: str, signal: js.Signal) -> Batch { js.expr("Object.freeze({ texts: Object.freeze(#0), locale: #1, signal: #2 })", pure: true) }
+priv fn with_signal(context: Context, signal: js.Signal) -> Context { js.expr("Object.freeze({ ...#0, signal: #1 })", pure: true) }
+
+/// Takes in what a plugin found for the inputs of a job.
+priv fn Live.take_in(live: Live, job: u64, check: u32, task: Task, found: js.Value) {
+    if task.request is .Single { .. } {
+        live.read(job, check, task.units[0], { => found })
+        return
+    }
+    if !found.is_list() || found.get("length").to<u64>() != task.units.len() {
+        for unit in task.units { live.answer(job, unit, .Err(Problem.InvalidBatch { name: task.name.clone() }.message())) }
+        return
+    }
+    for i in 0..task.units.len() { live.read(job, check, task.units[i], { => list_item(found, i) }) }
+}
+
+priv fn list_item(list: js.Value, i: u64) -> js.Value { js.expr("#0[#1]") }
+
+/// Takes in what a plugin found for one input. Even reading that can fail, or run code that takes the input away.
+priv fn Live.read(live: Live, job: u64, check: u32, unit: u64, found: () -> js.Value) {
+    if !live.with({ _, mut s => s.engine.needs(job, unit) }) { return }
+    let text = live.with { _, mut s => s.engine.input(unit).text.clone() }
+    live.answer(job, unit, match js.attempt({ => live.grader.use { mut g => read_findings(text, g.plugins[check.to_u64()], check, found()) } }) {
+        .Ok(issues) => .Ok(issues)
+        .Err(cause) => .Err(failure_message(cause))
+    })
+}
+
+priv fn Live.answer(live: Live, job: u64, unit: u64, move answer: Result<Vec<grader.core.Issue<js.Object>>, str>) {
+    let given = js.Ref.of(answer)
+    live.with { _, mut s => s.engine.answer(job, unit, given.take()) }
+}
+
+/// Publishes what came in, instead of doing so later.
+priv fn Live.publish_now(live: Live) needs { std.tasks.Tasks } {
+    live.rest()
+    if !live.with({ _, mut s => s.disposed }) { let _ = live.publish() }
+}
+
+/// Publishes what comes in at the same time as one snapshot.
+priv fn Live.publish_soon(live: Live) needs { std.tasks.Tasks } {
+    live.with { _, mut s => if s.publishing is .None { s.publishing = .Some(js.after(0, { => live.publish_now() })) } }
+}
+
+priv fn Live.rest(live: Live) {
+    let timer = live.with { _, mut s => std.mem.take(mut s.publishing) }
+    if timer is .Some(stop) { stop.call() }
+}
+
+/// Tells everybody how the document does now.
+priv fn Live.publish(live: Live) -> SessionSnapshot<Issue<str>> needs { std.tasks.Tasks } {
+    let snapshot = live.snapshot()
+    if live.with({ _, mut s => s.engine.is_done() }) { for settler in live.with({ _, mut s => std.mem.take(mut s.waiting) }) { settler.resolve.send(snapshot) } }
+    live.listeners.each { listener =>
+        match js.attempt({ => js.Value.of(listener).to<js.Fn<fn(SessionSnapshot<Issue<str>>) -> js.Value>>().call1(snapshot) }) {
+            // A listener can be asynchronous too.
+            .Ok(answer) => if answer.is_object() && answer.has("then") { let _ = js.start { => live.hear_out(answer) } }
+            .Err(cause) => { let _ = js.start { => live.report(cause) } }
+        }
+    }
+    snapshot
+}
+
+priv fn Live.hear_out(live: Live, answer: js.Value) needs { std.tasks.Tasks } { if js.attempt_later({ => answer }) is .Err(cause) { live.report(cause) } }
+
+/// Tells the program that a listener failed. Nobody hears about it when that fails too.
+priv fn Live.report(live: Live, cause: js.Value) needs { std.tasks.Tasks } {
+    let .Some(tell) = live.on_listener_error else { return }
+    let _ = js.attempt_later { => tell.call1(cause) }
+}
+
+/// The document as programs know it.
+priv fn Live.snapshot(live: Live) -> SessionSnapshot<Issue<str>> {
+    live.with { g, mut s =>
+        let snapshot = s.engine.snapshot(g)
+        let errors = [PluginFailure { plugin: g.plugins[failure.check.to_u64()].name.clone(), message: failure.message.clone() } for failure in snapshot.failures]
+        if snapshot.score_error is .Some(message) { errors.push(.{ plugin: "scoring", message }) }
+        SessionSnapshot<Issue<str>> {
+            revision: snapshot.revision
+            result: .{ score: js.Nullable.of(snapshot.score), counts: snapshot.counts, issues: [public_issue(issue) for issue in snapshot.issues] }
+            pending: [g.plugins[check.to_u64()].name.clone() for check in snapshot.pending]
+            errors
+        }
+    }
+}

@@ -16,6 +16,7 @@ import {
   sentenceDifficulty,
 } from 'gt-grader/plugins';
 import { loadDev } from '../benchmark/corpus.ts';
+import { native } from './native.ts';
 
 test('the default plugins reproduce the bundled checks on the public corpus', () => {
   const explicit = new Grader({ plugins: defaultPlugins });
@@ -225,6 +226,7 @@ test('grader scoring overrides language scoring independently', () => {
   const languages = [
     {
       locale: 'en-US',
+      segmenter: native,
       scoring: { sentence: () => 4.75, document: () => 8 },
     },
   ];

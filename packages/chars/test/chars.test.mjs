@@ -129,7 +129,7 @@ for (const [kind, chars] of Object.entries(builds)) {
 test('fast: parts and edges of a text', () => {
   const { hasAt, hasUnits, isEdge } = builds.fast;
   const text = 'n\u00e9 \u{1f600}!';
-  const edges = Array.from({ length: text.length + 1 }, (_, i) => i).filter(
+  const edges = Array.from({ length: text.length + 3 }, (_, i) => i).filter(
     (i) => isEdge(text, i)
   );
   assert.deepEqual(edges, [0, 1, 2, 3, 5, 6]);

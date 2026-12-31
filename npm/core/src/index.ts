@@ -1,41 +1,56 @@
+import { defineLanguage as checkLanguage } from '../../build/npm/core.js';
 import type {
   CoreOptions,
-  GraderArgs,
-  PluginList,
   DefaultKinds,
-} from './contract.js';
-import { BaseGrader } from './engine.js';
-
-export { defineLanguage, defineSegmenter } from './locale.js';
-export { sentenceDifficulty } from './difficulty.js';
-export { passages } from './passage.js';
-export { definePlugin } from './contract.js';
-export type {
-  AsyncPlugin,
-  BatchPlugin,
-  CoreGraderOptions as GraderOptions,
-  CoreResult as ReadabilityResult,
-  Counts,
-  DifficultyOptions,
-  GradeOptions,
-  GraderScoring,
-  GradingSession,
-  IncrementalContext,
-  Issue,
+  GraderArgs,
   Language,
+  PluginList,
+} from './contract.js';
+import { BaseGrader } from './grader.js';
+
+export {
+  defineSegmenter,
+  passages,
+  sentenceDifficulty,
+} from '../../build/npm/core.js';
+export type {
+  Counts,
+  TextRange,
+  Thresholds as DifficultyOptions,
+} from '../../build/grader/core.js';
+export type {
+  GradeOptions,
+  IncrementalContext,
   LocaleResolution,
-  Plugin,
-  PluginContext,
   Rule,
   Scope,
   Segmenter,
   SentenceSpan,
   SessionOptions,
+  WordSpan,
+} from '../../build/npm/core.js';
+export { definePlugin } from './contract.js';
+export type {
+  AsyncPlugin,
+  BatchPlugin,
+  GraderOptions,
+  GraderScoring,
+  GradingSession,
+  Issue,
+  Language,
+  Plugin,
+  PluginContext,
+  ReadabilityResult,
   SessionSnapshot,
   SyncPlugin,
-  TextRange,
-  WordSpan,
 } from './contract.js';
+
+/** Validate and freeze a configuration without registering it globally. */
+export function defineLanguage<const L extends Language>(
+  language: L
+): Readonly<L> {
+  return checkLanguage(language);
+}
 
 /** Register only the languages supplied for this grader. */
 export class Grader<

@@ -9,6 +9,7 @@ import {
   definePlugin,
   sentenceDifficulty,
 } from 'gt-grader/plugins';
+import { native } from './native.ts';
 
 test('each default plugin runs alone or can be omitted without changing other findings', () => {
   const text = [
@@ -114,6 +115,7 @@ test('reusable graders keep independent plugin and threshold settings', () => {
   const grader = new Grader({
     plugins,
     locale: 'es-mx',
+    segmenter: native,
     scoring: { sentence: () => 10 },
   });
   thresholds.hard = 5;
@@ -215,6 +217,7 @@ test('core and the bundled grader preserve the issue types and registration orde
   });
   const options = {
     locale: 'de-de',
+    segmenter: native,
     plugins: [first, second],
     scoring: { sentence: () => 7 },
   };

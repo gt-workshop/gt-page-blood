@@ -9,6 +9,7 @@ import {
   type SyncPlugin,
 } from '@gt-grader/core';
 import { defaultPlugins, passages } from 'gt-grader/plugins';
+import { native } from './native.ts';
 
 test('incremental results match fresh grades across line, sentence and Unicode edits', () => {
   for (const grader of [new Grader(), new CoreGrader({ languages: [enUS] })]) {
@@ -349,6 +350,7 @@ test('one failed service and one invalid range leave successful findings intact'
   ];
   const session = new CoreGrader({
     plugins,
+    segmenter: native,
     scoring: { sentence: () => 1 },
   }).createSession();
   session.update('🙂 Go.');

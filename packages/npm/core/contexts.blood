@@ -1,0 +1,143 @@
+/// What the program's own code gets to see of a text. It can't change any of it, since the grader and other plugins
+/// use the same objects.
+namespace npm.core
+
+/// A word as scoring and plugins share it.
+/// js: readonly
+pub struct AnalyzedWord {
+    pub start: u64
+    pub end: u64
+    pub form: str
+    /// Set on a word read from an `opaque` range. Absent on other words.
+    /// ts: true
+    pub opaque: Option<bool> = .None
+}
+
+/// Original ranges and normalized word forms shared by scoring and plugins.
+/// js: readonly
+pub struct AnalyzedSentence {
+    pub start: u64
+    pub end: u64
+    pub words: Vec<AnalyzedWord>
+}
+
+/// The same with its score.
+/// js: readonly
+pub struct ScoredSentence {
+    pub start: u64
+    pub end: u64
+    pub words: Vec<AnalyzedWord>
+    /// Unrounded sentence score, independent of document scoring.
+    pub score: f64
+}
+
+/// A text that has been read, for a scope that is a function.
+/// js: readonly
+pub struct Analysis {
+    pub text: str
+    pub locale: str
+    pub counts: grader.core.Counts
+    pub sentences: Vec<ScoredSentence>
+}
+
+/// What a check for words gets.
+/// js: readonly
+pub struct WordContext {
+    pub text: str
+    pub locale: str
+    pub range: grader.core.TextRange
+    pub word: AnalyzedWord
+}
+
+/// What a check for sentences gets.
+/// js: readonly
+pub struct SentenceContext {
+    pub text: str
+    pub locale: str
+    pub range: grader.core.TextRange
+    pub sentence: ScoredSentence
+}
+
+/// What a check for paragraphs, passages or whole documents gets.
+/// js: readonly
+pub struct TextContext {
+    pub text: str
+    pub locale: str
+    pub range: grader.core.TextRange
+    pub counts: grader.core.Counts
+    pub sentences: Vec<ScoredSentence>
+}
+
+/// What a plugin gets for one input.
+/// js: untagged
+pub enum Context { Word(WordContext), Sentence(SentenceContext), Text(TextContext) }
+
+/// What a document scorer gets.
+/// js: readonly
+pub struct ScoringContext<I> {
+    pub text: str
+    pub locale: str
+    pub counts: grader.core.Counts
+    pub sentences: Vec<ScoredSentence>
+    /// Validated findings in the same order as the returned result.
+    pub issues: Vec<js.Fixed<I>>
+}
+
+/// A finding as programs know it. `K` is its type: the namespace of what found it, a dot and a name.
+pub struct Issue<K> {
+    pub r#type: K
+    pub range: grader.core.TextRange
+    pub data: Option<js.Object> = .None
+}
+
+priv fn scored(sentence: grader.core.Sentence, score: f64) -> ScoredSentence { js.expr("Object.freeze({ start: #0.start, end: #0.end, words: #0.words, score: #1 })", pure: true) }
+
+/// The same for a rule, which gets the score too, although its type doesn't say so.
+priv fn shown(sentence: grader.core.Sentence, score: f64) -> AnalyzedSentence { js.Value.of(scored(sentence, score)).to() }
+
+/// Keeps other code from changing a sentence of the grader, and gives it as that code sees it.
+priv fn guard(sentence: grader.core.Sentence) -> AnalyzedSentence { js.expr("(#0.words.forEach(Object.freeze), Object.freeze(#0.words), Object.freeze(#0))") }
+/// The same for code of our own, which leaves it alone anyway.
+priv fn as_analyzed(sentence: grader.core.Sentence) -> AnalyzedSentence { js.expr("#0", pure: true) }
+
+priv fn context_of(locale: str, input: grader.core.Input) -> Context {
+    match input.detail {
+        .Word { word } => .Word(word_context(word, input.text, locale))
+        .Sentence { sentence, score } => {
+            let _ = guard(sentence)
+            .Sentence(sentence_context(scored(sentence, score), input.text, locale))
+        }
+        .Text { analysis } => {
+            for sentence in analysis.sentences { let _ = guard(sentence) }
+            .Text(text_context(analysis_of(locale, input.text, analysis)))
+        }
+    }
+}
+
+priv fn word_context(word: grader.core.Word, text: str, locale: str) -> WordContext { js.expr("Object.freeze({ word: Object.freeze(#0), text: #1, locale: #2, range: Object.freeze({ start: 0, end: #1.length }) })", pure: true) }
+priv fn sentence_context(sentence: ScoredSentence, text: str, locale: str) -> SentenceContext { js.expr("Object.freeze({ sentence: #0, text: #1, locale: #2, range: Object.freeze({ start: 0, end: #1.length }) })", pure: true) }
+priv fn text_context(analysis: Analysis) -> TextContext { js.expr("Object.freeze({ ...#0, range: Object.freeze({ start: 0, end: #0.text.length }) })", pure: true) }
+
+priv fn analysis_of(locale: str, text: str, analysis: grader.core.Analysis) -> Analysis {
+    let sentences: Vec<ScoredSentence> = []
+    for i in 0..analysis.sentences.len() { sentences.push(scored(analysis.sentences[i], analysis.scores[i])) }
+    analysis_object(text, locale, analysis.counts, sentences)
+}
+
+priv fn analysis_object(text: str, locale: str, counts: grader.core.Counts, sentences: Vec<ScoredSentence>) -> Analysis { js.expr("Object.freeze({ text: #0, locale: #1, counts: Object.freeze({ ...#2 }), sentences: Object.freeze(#3) })", pure: true) }
+
+priv fn scoring_context(locale: str, text: str, analysis: grader.core.Analysis, issues: Vec<grader.core.Issue<js.Object>>) -> ScoringContext<Issue<str>> {
+    with_issues(analysis_of(locale, text, analysis), [frozen_issue(public_issue(issue)) for issue in issues])
+}
+
+priv fn with_issues(analysis: Analysis, issues: Vec<js.Fixed<Issue<str>>>) -> ScoringContext<Issue<str>> { js.expr("Object.freeze({ ...#0, issues: Object.freeze(#1) })", pure: true) }
+priv fn frozen_issue(issue: Issue<str>) -> js.Fixed<Issue<str>> { js.expr("(Object.freeze(#0.range), Object.freeze(#0))") }
+
+/// One without data has no property for it at all.
+priv fn public_issue(issue: grader.core.Issue<js.Object>) -> Issue<str> {
+    let range = grader.core.TextRange { start: issue.start, end: issue.end }
+    match issue.data {
+        .Some(data) => .{ r#type: issue.code.clone(), range, data: .Some(data) }
+        .None => .{ r#type: issue.code.clone(), range }
+    }
+}

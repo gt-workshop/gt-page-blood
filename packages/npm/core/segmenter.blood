@@ -1,0 +1,103 @@
+/// Splitters that a program gives.
+namespace npm.core
+
+/// Half-open UTF-16 offsets in the original document, even for later sentences.
+pub struct WordSpan {
+    pub start: u64
+    pub end: u64
+    /// Optional normalized form for scoring and matching. Defaults to the normalized source text.
+    pub form: Option<str> = .None
+}
+
+/// A sentence's original UTF-16 range and its words in document order.
+pub struct SentenceSpan {
+    pub start: u64
+    pub end: u64
+    pub words: js.Iterable<WordSpan>
+}
+
+/// How much text a splitter needs after a place to split what comes before it.
+@derive(Copy)
+pub struct Lookahead { pub words: u64, pub code_units: u64 }
+
+/// "line" promises independent lines. An object also permits restarting at a confirmed sentence boundary after a space,
+/// given this much lookahead.
+/// js: camel untagged
+@derive(Copy)
+pub enum IncrementalContext { Line, Ahead(Lookahead) }
+
+/// The property of a splitter that can start over.
+@derive(Copy)
+pub struct Restarts { pub incremental: Option<IncrementalContext> = .None }
+
+/// A plain segmenter always sees the entire document.
+/// js: untagged
+/// args: text, locale
+@derive(Copy)
+pub enum Segmenter { Of(js.Both<js.Fn<fn(str, str) -> js.Iterable<SentenceSpan>>, Restarts>) }
+
+/// Where a splitter can start over, if it can.
+priv fn context_of_segmenter(segmenter: js.Value) -> Option<grader.core.Context> {
+    let context = segmenter.at("incremental")
+    if context.is_missing() { .None } else { .Some(read_context(context)) }
+}
+
+priv fn read_context(context: js.Value) -> grader.core.Context {
+    if context.same(js.Value.of("line")) { return .Line }
+    let (words, units) = (context.at("words"), context.at("codeUnits"))
+    if !is_count(words, 0) || !is_count(units, 0) { return out_of_range(.InvalidContext) }
+    .Ahead { words: words.to(), units: units.to() }
+}
+
+/// Opt a splitter into fragment processing without modifying the original function. It then restarts at every line, or
+/// where `context` says.
+pub fn define_segmenter(split: Segmenter, context: Option<IncrementalContext>) -> Segmenter {
+    if !js.Value.of(split).is_function() { return wrong_type(.InvalidSegmenter) }
+    let given = js.Value.of(context)
+    restarting(split, match (if given.is_missing() { grader.core.Context.Line } else { read_context(given) }) {
+        .Line => .Line
+        .Ahead { words, units } => .Ahead(js.freeze(Lookahead { words, code_units: units }))
+    })
+}
+
+priv fn restarting(split: Segmenter, context: IncrementalContext) -> Segmenter { js.expr("Object.freeze(Object.assign((text, locale) => #0(text, locale), { incremental: #1 }))", pure: true) }
+
+/// A splitter for the engine that checks and copies what the program's own `split` finds.
+priv fn checked_splitter(split: js.Value, locale: str, normalize: js.Value) -> js.Fn<fn(str) -> Vec<grader.core.Sentence>> {
+    let own = locale.clone()
+    js.answer { text => checked_sentences(text, split.to<js.Fn<fn(str, str) -> js.Value>>().call2(text, own), own, normalize) }
+}
+
+priv fn checked_sentences(text: str, found: js.Value, locale: str, normalize: js.Value) -> Vec<grader.core.Sentence> {
+    let sentences: Vec<grader.core.Sentence> = []
+    let previous: u64 = 0
+    for item in spans(found, "sentence") {
+        let tokens = item.get("words")
+        let .Some(range) = range_of(text, item.get("start"), item.get("end"), previous, text.len()) else { return out_of_range(.InvalidSentence) }
+        previous = range.end
+        let words: Vec<grader.core.Word> = []
+        let end = range.start
+        for token in spans(tokens, "word") {
+            let form = token.get("form")
+            let .Some(place) = range_of(text, token.get("start"), token.get("end"), end, range.end) else { return out_of_range(.InvalidWord) }
+            words.push(.{ start: place.start, end: place.end, form: checked_form(if form.is_missing() { normalized(text[place.start..place.end], locale, normalize) } else { form }) })
+            end = place.end
+        }
+        if words.len() > 0 { sentences.push(.{ start: range.start, end: range.end, words }) }
+    }
+    sentences
+}
+
+priv fn spans(value: js.Value, kind: str) -> Vec<js.Value> { if value.is_iterable() { value.items() } else { wrong_type(.InvalidSpans { name: kind.clone() }) } }
+
+priv fn normalized(token: str, locale: str, normalize: js.Value) -> js.Value {
+    if normalize.is_missing() { lowered(token, locale) } else { normalize.to<js.Fn<fn(str, str) -> js.Value>>().call2(token, locale) }
+}
+
+priv fn lowered(token: str, locale: str) -> js.Value { js.expr("#0.toLocaleLowerCase(#1).normalize('NFC')", pure: true) }
+
+priv fn checked_form(form: js.Value) -> str {
+    if !form.is_text() { return wrong_type(.InvalidForm) }
+    let text: str = form.to()
+    if text.trim() == "" { wrong_type(.InvalidForm) } else { text }
+}

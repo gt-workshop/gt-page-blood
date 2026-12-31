@@ -187,17 +187,42 @@ export function checkErrors(file: string, text: string) {
   return errors;
 }
 
+/** In Blood, a catalog is an enum with a `message` method that has a text for
+ * each variant: what happened, and then how to fix it. */
+export function checkBloodErrors(file: string, text: string) {
+  const errors: string[] = [];
+  let inside = false;
+  for (const [index, line] of text.split('\n').entries()) {
+    if (/^(?:pub )?fn \w+\.message\(/.test(line)) inside = true;
+    else if (line.startsWith('}')) inside = false;
+    const message = inside && line.match(/=> "(.*)"$/)?.[1];
+    if (typeof message !== 'string') continue;
+    const report = (reason: string) =>
+      errors.push(`${file}:${index + 1}:${line.indexOf('"') + 1} ${reason}`);
+    const sentences = message.split(/(?<=[.!?]) (?=\p{Lu})/u);
+    if (message !== message.trim() || !/[.!?]$/.test(message))
+      report('Write complete sentences with final punctuation.');
+    if (sentences.length < 2)
+      report('Explain what happened, and then give the reader a fix.');
+    if (sentences.some((part) => vague.some((pattern) => pattern.test(part))))
+      report(
+        'Name the specific problem or recovery action without blaming the reader.'
+      );
+  }
+  return errors;
+}
+
 if (import.meta.main) {
   const roots = process.argv.slice(2);
   if (!roots.length) throw new Error('Pass a source directory to check.');
   for (const root of roots) {
-    const files = globSync('**/*.{ts,tsx,mts,cts}', { cwd: root });
-    if (!files.length)
-      throw new Error(`No TypeScript sources found in ${root}.`);
+    const files = globSync('**/*.{ts,tsx,mts,cts,blood}', { cwd: root });
+    if (!files.length) throw new Error(`No sources found in ${root}.`);
     for (const path of files) {
       if (path.endsWith('.gen.ts')) continue;
       const file = join(root, path);
-      for (const error of checkErrors(file, readFileSync(file, 'utf8'))) {
+      const check = path.endsWith('.blood') ? checkBloodErrors : checkErrors;
+      for (const error of check(file, readFileSync(file, 'utf8'))) {
         console.error(error);
         process.exitCode = 1;
       }

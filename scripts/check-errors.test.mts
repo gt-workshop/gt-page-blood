@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { checkErrors } from './check-errors.mts';
+import { checkBloodErrors, checkErrors } from './check-errors.mts';
 
 for (const file of [
   'apps/page/src/editor/messages.en-US.ts',
@@ -42,6 +42,30 @@ for (const file of [
     );
   });
 }
+
+test('a Blood catalog says what happened and how to fix it', () => {
+  const lint = (message: string) =>
+    checkBloodErrors(
+      'errors.blood',
+      `/// Says what happened.
+fn Problem.message(problem: Problem) -> str {
+    match problem {
+        .Bad => ${JSON.stringify(message)}
+    }
+}
+
+priv fn other() -> str { match x { .Bad => "Oops" } }`
+    );
+  assert.deepEqual(lint('The locale is not valid. Use a BCP 47 tag.'), []);
+  for (const bad of [
+    'The locale is not valid.',
+    'The locale is not valid. Use a BCP 47 tag',
+    'Invalid value. Use a BCP 47 tag.',
+    'You forgot the locale. Use a BCP 47 tag.',
+    'The locale is not valid. Try again.',
+  ])
+    assert.match(lint(bad).join(' '), /^errors\.blood:4:17 /, bad);
+});
 
 test('grader exceptions must use catalog messages and can preserve a cause', () => {
   const lint = (code: string) =>

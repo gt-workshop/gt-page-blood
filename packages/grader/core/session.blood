@@ -68,7 +68,7 @@ pub struct Edit {
     pub to: u64
     pub insert: str
     /// The opaque ranges in `insert`. Without them, text that is typed inside of a range becomes a part of it.
-    pub opaque: Option<Vec<Range>> = .None
+    pub opaque: Option<Vec<TextRange>> = .None
 }
 
 @derive(Copy, Eq, Show)
@@ -93,7 +93,7 @@ pub fn Session.update<D: Copy + std.Storable, H: Host<D>>(mut s: Session<D>, h: 
     }
     // Find the blocks at both ends that are the same, with what separates them.
     let text: view str = source.text
-    let ranges: view Vec<Range> = source.opaque
+    let ranges: view Vec<TextRange> = source.opaque
     let (first, last): (u64, u64) = (0, s.blocks.len() - 1)
     let (first_range, after_range): (u64, u64) = (0, ranges.len())
     let start: u64 = 0
@@ -255,12 +255,11 @@ priv fn Session.measure<D>(mut s: Session<D>) {
 
 /// The grade of the document as far as it is known.
 pub fn Session.snapshot<D: Copy + std.Storable, H: Host<D>>(mut s: Session<D>, h: H) -> Snapshot<D> {
-    let issues = s.issues()
+    let issues = s.issues { _ => true }
     if s.score is .Open && !s.waits_to_score() {
-        // Findings that the score doesn't wait for would make it depend on how fast they are.
-        let known = [issue.moved(0) for issue in issues if s.scores(issue.check)]
         if s.blocks[0].analysis is .Some(analysis) {
-            s.score = match h.score_document(s.blocks[0].source.text, analysis, known) {
+            // Findings that the score doesn't wait for would make it depend on how fast they are.
+            s.score = match h.score_document(s.blocks[0].source.text, analysis, s.issues({ check => s.scores(check) })) {
                 .Ok(score) => .Known { score: score.round().to_u64() }
                 .Err(message) => .Failed { message }
             }
@@ -274,15 +273,15 @@ pub fn Session.snapshot<D: Copy + std.Storable, H: Host<D>>(mut s: Session<D>, h
     .{ revision: s.revision, score, score_error, counts: s.counts, issues, pending: s.units.queues.pending(), failures: s.units.failures() }
 }
 
-/// All issues, in order.
-priv fn Session.issues<D: Copy + std.Storable>(s: Session<D>) -> Vec<Issue<D>> {
+/// All issues, in order. Of what the program's checks found, only those of the checks that `counts` holds for.
+priv fn Session.issues<D: Copy + std.Storable>(s: Session<D>, counts: |u32| -> bool) -> Vec<Issue<D>> {
     let issues: Vec<Issue<D>> = []
     for block in s.blocks { for issue in block.issues { issues.push(issue.moved(s.starts[block.number])) } }
     // Those of the language are in order, and nothing was found in opaque ranges.
     if s.units.marked.len() == 0 { return issues }
-    s.units.add_issues(s.starts, mut issues)
+    s.units.add_issues(s.starts, counts, mut issues)
     sort_issues(mut issues)
-    let ranges: Vec<Range> = []
+    let ranges: Vec<TextRange> = []
     for block in s.blocks { for range in block.source.opaque { ranges.push(.{ start: range.start + s.starts[block.number], end: range.end + s.starts[block.number] }) } }
     drop_inside(mut issues, ranges)
     issues
@@ -299,10 +298,7 @@ priv fn Session.waits_to_score<D>(s: Session<D>) -> bool {
 }
 
 /// Starts every check that has something to do now, without waiting for the end of the edits.
-pub fn Session.flush<D: Copy + std.Storable, H: Host<D>>(mut s: Session<D>, h: H) {
-    if s.revision == 0 { s.replace(h, 0, 0, .{ text: "", opaque: [] }) }
-    s.units.start(true)
-}
+pub fn Session.flush<D>(mut s: Session<D>) { s.units.start(true) }
 
 /// Runs the checks that failed again. It tells whether there were any.
 pub fn Session.retry<D>(mut s: Session<D>) -> bool {
@@ -310,6 +306,9 @@ pub fn Session.retry<D>(mut s: Session<D>) -> bool {
     if retries { s.units.start(false) }
     retries
 }
+
+/// How many edits there were.
+pub fn Session.revision<D>(s: Session<D>) -> u64 { s.revision }
 
 /// Whether nothing is left to do.
 pub fn Session.is_done<D>(s: Session<D>) -> bool { s.units.queues.all.all { queue => queue.waiting == 0 && queue.running == 0 } }

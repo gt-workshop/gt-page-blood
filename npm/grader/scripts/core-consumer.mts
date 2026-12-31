@@ -8,26 +8,13 @@ import {
   sentenceDifficulty,
 } from '@gt-grader/core';
 
-// A locale tag alone must never activate language-specific rules in core.
+// A locale tag alone must never activate language-specific rules in core, nor
+// its way of splitting text.
 const text = 'The report was quickly reviewed.';
 const scoring = { sentence: () => 1 };
 assert.throws(() => new Grader(), /No sentence scoring is configured/);
 assert.throws(() => new Grader({ locale: 'en-US' }), RangeError);
-const neutral = new Grader({ locale: 'en-US', scoring }).grade(text);
-assert.deepEqual(neutral.issues, []);
-assert.deepEqual(new Grader({ scoring }).grade(text), neutral);
-
-const language = defineLanguage({
-  locale: 'en-US',
-  scoring,
-  rules: {
-    probe: (_text, sentence) => [{ start: sentence.start, end: sentence.end }],
-  },
-});
-const custom = new Grader({ languages: [language] });
-assert.deepEqual(custom.grade(text).issues, [
-  { type: 'language.probe', range: { start: 0, end: text.length } },
-]);
+assert.throws(() => new Grader({ scoring }), /No segmenter is configured/);
 
 // A consumer can opt into incremental segmentation without a language package.
 const scanned: string[] = [];
@@ -38,6 +25,23 @@ const segmenter = defineSegmenter(function* (input) {
     yield { start, end, words: [{ start, end }] };
   }
 });
+const neutral = new Grader({ locale: 'en-US', scoring, segmenter }).grade(text);
+assert.deepEqual(neutral.issues, []);
+assert.deepEqual(new Grader({ scoring, segmenter }).grade(text), neutral);
+
+const language = defineLanguage({
+  locale: 'en-US',
+  segmenter,
+  scoring,
+  rules: {
+    probe: (_text, sentence) => [{ start: sentence.start, end: sentence.end }],
+  },
+});
+const custom = new Grader({ languages: [language] });
+assert.deepEqual(custom.grade(text).issues, [
+  { type: 'language.probe', range: { start: 0, end: text.length } },
+]);
+
 const local = new Grader({
   languages: [
     { locale: 'und', segmenter, scoring, blockLocal: [scoring.sentence] },
@@ -62,6 +66,7 @@ const reviewer = definePlugin<{ flag: { confidence: number } }>()({
 });
 export const remote = new Grader({
   plugins: [reviewer],
+  segmenter,
   scoring: {
     ...scoring,
     document: ({ issues }) => (issues[0]?.data.confidence ?? 0) * 10,

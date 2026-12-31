@@ -1,0 +1,140 @@
+/// Languages, and the rules that they have.
+namespace npm.core
+
+/// Finds ranges in a sentence. Their offsets are those of the text.
+/// js: untagged
+/// args: text, sentence
+@derive(Copy)
+pub enum Rule { Of(js.Fn<fn(str, AnalyzedSentence) -> js.Iterable<grader.core.TextRange>>) }
+
+/// What rules that run together find.
+pub struct RuleFinding {
+    /// The name of the rule.
+    pub r#type: str
+    pub start: u64
+    pub end: u64
+}
+
+/// All selected rules in one function.
+/// js: untagged
+/// args: text, sentence
+@derive(Copy)
+pub enum CompiledRules { Of(js.Fn<fn(str, AnalyzedSentence) -> js.Iterable<RuleFinding>>) }
+
+/// Scores a sentence of a text.
+/// js: untagged
+/// args: sentence, text
+@derive(Copy)
+pub enum SentenceScorer { Of(js.Fn<fn(AnalyzedSentence, str) -> f64>) }
+
+/// Runs the selected rules together.
+/// js: untagged
+/// args: selected
+@derive(Copy)
+pub enum RuleCompiler { Of(js.Fn<fn(js.Lookup<str, Rule>) -> Option<CompiledRules>>) }
+
+/// js: untagged
+@derive(Copy)
+pub enum LocalCallback { Rule(Rule), Scorer(SentenceScorer), Compiler(RuleCompiler) }
+
+/// Supplies reading grades. `I` are the findings that a document scorer gets to see.
+/// js: options
+pub struct GraderScoring<I> {
+    /// Async plugin names needed by document(). Defaults to all of them.
+    pub depends_on: Option<Vec<str>> = .None
+    /// Return a finite score from 1 to 18 for each nonempty sentence. Offsets address the supplied text, which is
+    /// normally the whole document.
+    pub sentence: Option<SentenceScorer> = .None
+    /// Grade the document once after plugins finish. Skipped for zero words.
+    /// args: context
+    pub document: Option<js.Fn<fn(ScoringContext<I>) -> f64>> = .None
+}
+
+/// Configures a language. `R` has its rules by name, and `I` are its findings.
+/// js: readonly
+pub struct LanguageOptions<R: Discard, I> {
+    pub locale: str
+    pub segmenter: Option<Segmenter> = .None
+    /// Select each rule's public namespace independently of compilation.
+    /// args: name, rule
+    pub rule_namespace: Option<js.Fn<fn(str, Rule) -> str>> = .None
+    /// Callbacks safe to run on a fragment with offsets relative to that fragment. Unlisted rules, compilers and
+    /// sentence scorers need the whole document.
+    pub block_local: Option<Vec<LocalCallback>> = .None
+    /// args: token, locale
+    pub normalize_word: Option<js.Fn<fn(str, str) -> str>> = .None
+    /// Reading grades are language-specific, so core supplies no formula.
+    pub scoring: Option<GraderScoring<I>> = .None
+    /// Enable the default sentence difficulty checks at these grades.
+    pub difficulty: Option<grader.core.Thresholds> = .None
+    pub rules: R = js.unset()
+    /// Optionally run the selected rules together. Return undefined to run them separately.
+    pub compile_rules: Option<RuleCompiler> = .None
+}
+
+/// The rules that a grader runs, and the public types of their issues.
+struct Rules {
+    codes: Map<str, str>
+    /// Runs all rules on a sentence, if the language has a way to do that.
+    compiled: Option<Matcher>
+    single: Vec<(str, Matcher)>
+}
+
+/// A rule, or some that are compiled. Nobody has checked what it gives.
+@derive(Copy)
+priv struct Matcher { run: js.Fn<fn(str, AnalyzedSentence) -> js.Value> }
+
+/// The rules of a language, if it has any.
+priv fn read_rules(language: js.Value) -> Option<Rules> {
+    let rules = language.at("rules")
+    if rules.is_missing() { return .None }
+    let codes: Map<str, str> = Map.new()
+    let single: Vec<(str, Matcher)> = []
+    for (name, rule) in move rules.entries() {
+        let code = "${checked_namespace(rule_namespace(language, name, rule), name)}.$name"
+        if code == "difficulty.hard" || code == "difficulty.veryHard" { return wrong_type(.ReservedRule { name: code }) }
+        codes.insert(name.clone(), code)
+        single.push((name, .{ run: rule.to() }))
+    }
+    if single.len() == 0 { return .None }
+    let compiled = compile_rules(language)
+    .Some(.{ codes, single, compiled: if compiled.is_missing() { .None } else { .Some(.{ run: compiled.to() }) } })
+}
+
+priv fn rule_namespace(language: js.Value, name: str, rule: js.Value) -> js.Value { js.expr("(#0.ruleNamespace ? #0.ruleNamespace(#1, #2) : 'language')") }
+priv fn compile_rules(language: js.Value) -> js.Value { js.expr("(#0.compileRules?.(new Map(Object.entries(#0.rules))) ?? undefined)") }
+
+/// Adds what the rules find in a sentence. They get `given` to look at.
+fn Rules.find(rules: Rules, text: str, sentence: grader.core.Sentence, given: AnalyzedSentence, mut issues: Vec<grader.core.Issue<js.Object>>) {
+    if rules.compiled is .Some(matcher) {
+        for found in matcher.run.call2(text, given).items() { rules.add(text, sentence, found.get("type"), found, mut issues) }
+        return
+    }
+    for (name, matcher) in rules.single {
+        for found in matcher.run.call2(text, given).items() { rules.add(text, sentence, js.Value.of(name), found, mut issues) }
+    }
+}
+
+/// Adds one of the ranges that a rule found, if it lies in the sentence.
+priv fn Rules.add(rules: Rules, text: str, sentence: grader.core.Sentence, name: js.Value, found: js.Value, mut issues: Vec<grader.core.Issue<js.Object>>) {
+    let .Some(code) = rules.codes.lookup(name.to()) else { return wrong_type(.UnselectedRule) }
+    let .Some(range) = range_of(text, found.get("start"), found.get("end"), sentence.start, sentence.end) else { return out_of_range(.InvalidRuleRange { name: name.to() }) }
+    issues.push(.{ check: 1, code, start: range.start, end: range.end })
+}
+
+/// Whether the language's functions give the same for a part of a text as for all of it, going by its own list. `all`
+/// says whether its rules run.
+priv fn is_local(language: js.Value, all: bool) -> bool {
+    if language.is_missing() { return true }
+    let local = language.get("blockLocal")
+    let score = language.get("scoring").at("sentence")
+    if !score.is_missing() && !lists(local, score) { return false }
+    let rules = language.get("rules")
+    if !all || rules.is_missing() { return true }
+    let compile = language.get("compileRules")
+    if !compile.is_missing() && !lists(local, compile) { return false }
+    for (_, rule) in rules.entries() { if !lists(local, rule) { return false } }
+    true
+}
+
+priv fn lists(list: js.Value, item: js.Value) -> bool { js.expr("#0?.includes(#1) === true", pure: true) }

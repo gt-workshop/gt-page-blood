@@ -1,37 +1,32 @@
-import { enUS } from '@gt-grader/en-us';
-// Both builds share the engine without exposing its constructor to consumers.
-import { BaseGrader } from '../../core/src/engine.js';
+import type { Rule } from '../../build/grader/en.js';
+import type { GradeOptions } from '../../build/npm/core.js';
+import type { GraderArgs, PluginList } from '../../core/src/contract.js';
+import { BaseGrader } from '../../core/src/grader.js';
+import { enUS } from '../../en_us/src/index.js';
 import type {
-  GradeOptions,
-  GraderArgs,
-  PluginList,
-} from '../../core/src/contract.js';
-import type {
-  GraderOptions,
   BuiltInType,
-  RuleType,
+  GraderOptions,
   ReadabilityResult as DefaultResult,
 } from './types.js';
 
-export type { GraderOptions } from './types.js';
+export type { GradeOptions, LocaleResolution } from '../../build/npm/core.js';
 export type {
-  CoreResult as ReadabilityResult,
-  GradeOptions,
   GradingSession,
-  LocaleResolution,
+  ReadabilityResult,
   SessionSnapshot,
 } from '../../core/src/contract.js';
+export type { GraderOptions } from './types.js';
 
 // Plain English means the one bundled configuration. Other regions, such as
 // en-GB, stay unconfigured instead of being graded as US English.
-const aliases = new Map([['en', enUS.locale]]);
+const bundled = { language: enUS, alias: 'en' };
 
 /** Grade with the bundled US English configuration by default. */
 export class Grader<
   const in out P extends PluginList = never,
-> extends BaseGrader<RuleType, P, BuiltInType> {
+> extends BaseGrader<Rule, P, BuiltInType> {
   constructor(...[options = {}]: GraderArgs<P, BuiltInType, GraderOptions<P>>) {
-    super(options, enUS, aliases);
+    super(options, bundled);
   }
 }
 

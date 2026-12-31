@@ -20,8 +20,8 @@ function manifest(directory) {
   return JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'));
 }
 
-// Every package except the shared English one is bundled. Inspect declarations
-// as well as JavaScript so an ambient workspace import cannot slip through.
+// Inspect declarations as well as JavaScript so an ambient workspace import
+// cannot slip through.
 function checkBundle(root, pkg) {
   const core = pkg.name === '@gt-grader/core';
   const expected = [];
@@ -102,7 +102,7 @@ async function checkPackage(packages, consumer) {
       'dist',
       'package.json',
     ]);
-    if (name !== '@gt-grader/en') checkBundle(root, pkg);
+    checkBundle(root, pkg);
     const files = readdirSync(join(root, 'dist'), {
       recursive: true,
       withFileTypes: true,

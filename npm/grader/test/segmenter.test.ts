@@ -39,31 +39,6 @@ test('bundled English spans match the validated segmenter on the public corpus',
 
 const scoring = { sentence: () => 10 };
 
-test('intl uses native sentence and word boundaries without changing the grading language', () => {
-  const text = 'Dr. Lee’s co-op was quickly reviewed.';
-  const sentences = new Intl.Segmenter('en-US', { granularity: 'sentence' });
-  const words = new Intl.Segmenter('en-US', { granularity: 'word' });
-  const grader = new Grader({ segmenter: 'intl' });
-  const result = grader.grade(text);
-  assert.equal(result.counts.sentences, [...sentences.segment(text)].length);
-  assert.equal(
-    result.counts.words,
-    [...words.segment(text)].filter((w) => w.isWordLike).length
-  );
-  assert.notEqual(result.counts.words, grade(text).counts.words);
-  assert.deepEqual(result.issues, grade(text).issues);
-  assert.deepEqual(
-    grader.grade('It’s been written.'),
-    grade('It’s been written.')
-  );
-  assert.deepEqual(grader.grade('1️⃣\r\nGo\u2028Now'), grade('Go\nNow'));
-  assert.deepEqual(grader.grade(text), result);
-  assert.deepEqual(
-    new Grader({ locale: 'fr', segmenter: 'intl', scoring }).grade(text),
-    new Grader({ locale: 'fr', scoring }).grade(text)
-  );
-});
-
 test('a custom segmenter controls scoring, difficulty ranges and plugin counts', () => {
   const prefix = '🙂 Cafe\u0301.\r\n  ';
   const body = 'Go. '.repeat(50).trimEnd();
@@ -174,7 +149,7 @@ test('invalid strategies, malformed results and unordered or split ranges throw'
   const text = '🙂 ab';
   const word = { start: 3, end: 5 };
   const sentence = { start: 0, end: 5, words: [word] };
-  assert.throws(() => new Grader({ segmenter: 'other' as 'intl' }), TypeError);
+  assert.throws(() => new Grader({ segmenter: 'other' as never }), TypeError);
   for (const result of [
     null,
     '',

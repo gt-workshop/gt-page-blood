@@ -8,6 +8,7 @@ import {
 import { enUS } from '@gt-grader/en-us';
 import { Grader, grade } from 'gt-grader';
 import { defaultPlugins, definePlugin, passages } from 'gt-grader/plugins';
+import { native } from './native.ts';
 
 const whole = definePlugin<{ unit: null }>()({
   name: 'whole',
@@ -40,7 +41,7 @@ const graders = {
   bundled: new Grader(),
   plugins: new Grader({ plugins: [...defaultPlugins, lines] }),
   passages: new Grader({ plugins: [...defaultPlugins, whole] }),
-  native: new Grader({ segmenter: 'intl' }),
+  native: new Grader({ segmenter: native }),
   core: new CoreGrader({ languages: [enUS] }),
   sparse: new Grader({ segmenter: sparse, plugins: [whole] }),
   document: new Grader({

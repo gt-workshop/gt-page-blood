@@ -1,0 +1,241 @@
+/// The plugins of a grader, and what they find.
+namespace npm.core
+
+/// What a plugin looks at. Custom scopes return absolute, nonempty ranges in the source document.
+/// js: camel untagged
+@derive(Copy)
+pub enum Scope {
+    Word
+    Sentence
+    Paragraph
+    Document
+    /// args: analysis
+    Custom(js.Fn<fn(Analysis) -> js.Iterable<grader.core.TextRange>>)
+}
+
+/// js: camel
+@derive(Copy)
+pub enum SentenceScope { Sentence }
+/// js: camel
+@derive(Copy)
+pub enum SyncMode { Sync }
+/// js: camel
+@derive(Copy)
+pub enum AsyncMode { Async }
+
+/// A check that is done at once. For each input of its scope `S` it gets a `C`, and gives the issues `R`.
+/// js: readonly
+pub struct SyncPlugin<N, S, NS: Discard, C, R> {
+    pub name: N
+    pub scope: S
+    pub cache: Option<bool> = .None
+    /// A getter can change this key to invalidate results on the next edit.
+    pub cache_version: Option<str> = .None
+    pub mode: SyncMode
+    /// What the types of its issues start with instead of its name.
+    pub r#namespace: NS = js.unset()
+    /// args: context
+    pub run: js.Fn<fn(C) -> R>
+}
+
+/// A check that takes time.
+/// js: readonly
+pub struct AsyncPlugin<N, S, C, I> {
+    pub name: N
+    pub scope: S
+    pub cache: Option<bool> = .None
+    /// A getter can change this key to invalidate results on the next edit.
+    pub cache_version: Option<str> = .None
+    pub mode: AsyncMode
+    /// Delay requests during editing. One-shot grading and flush skip this delay.
+    pub debounce: Option<u64> = .None
+    pub concurrency: Option<u64> = .None
+    /// args: context
+    pub run: js.Fn<fn(js.Both<C, Stoppable>) -> js.Promise<js.Iterable<I>>>
+}
+
+/// A check that takes time and several inputs at once.
+/// js: readonly
+pub struct BatchPlugin<N, S, I> {
+    pub name: N
+    pub scope: S
+    pub cache: Option<bool> = .None
+    /// A getter can change this key to invalidate results on the next edit.
+    pub cache_version: Option<str> = .None
+    pub mode: AsyncMode
+    /// Delay requests during editing. One-shot grading and flush skip this delay.
+    pub debounce: Option<u64> = .None
+    pub concurrency: Option<u64> = .None
+    pub batch_size: u64
+    /// One result for each input, in order.
+    /// args: batch
+    pub run_batch: js.Fn<fn(Batch) -> js.Promise<js.Fixed<Vec<js.Iterable<I>>>>>
+}
+
+/// What an asynchronous check gets with its input.
+@derive(Copy)
+pub struct Stoppable { pub signal: js.Signal }
+
+/// js: readonly
+pub struct Batch { pub texts: Vec<str>, pub locale: str, pub signal: js.Signal }
+
+/// A plugin that has been checked. What it is can't change any more, except for its version.
+struct Plugin {
+    name: str
+    /// What comes before the types of its issues.
+    prefix: str
+    scope: grader.core.Scope
+    keeps: bool
+    /// The plugin itself, if it has a version. It is read at each edit.
+    versioned: Option<js.Value>
+    run: Runner
+    remote: Option<grader.core.Remote>
+}
+
+/// The function of a plugin. Nobody has checked what it gives.
+@derive(Copy)
+enum Runner {
+    Single { call: js.Fn<fn(Context) -> js.Value> }
+    Batch { call: js.Fn<fn(Batch) -> js.Value> }
+}
+
+/// Checks the plugins that a program lists. `scopes` gets the scopes that are functions.
+priv fn read_plugins(plugins: js.Value, mut scopes: Vec<js.Value>) -> Vec<Plugin> {
+    if !plugins.is_list() { return wrong_type(.InvalidPlugins) }
+    let found: Vec<Plugin> = []
+    for item in plugins.items() {
+        let plugin = read_plugin(item, mut scopes)
+        if found.any({ other => other.name == plugin.name }) { return wrong_type(.InvalidPlugin) }
+        found.push(plugin)
+    }
+    found
+}
+
+priv fn read_plugin(plugin: js.Value, mut scopes: Vec<js.Value>) -> Plugin {
+    let name = plugin.at("name")
+    let keeps = plugin.at("cache")
+    let is_remote = plugin.at("mode").same(js.Value.of("async"))
+    if !is_name(name) || !(keeps.is_missing() || keeps.is_bool()) || !(is_remote || plugin.at("mode").same(js.Value.of("sync"))) { return wrong_type(.InvalidPlugin) }
+    let _ = read_version(plugin)
+    let .Some(scope) = read_scope(plugin.get("scope"), mut scopes) else { return wrong_type(.InvalidPlugin) }
+    let label: str = name.to()
+    let versioned: Option<js.Value> = if !keeps.same(js.Value.of(false)) && plugin.has("cacheVersion") { .Some(plugin) } else { .None }
+    let takes_batches = plugin.has("runBatch")
+    if takes_batches && (!is_remote || plugin.has("run")) { return wrong_type(.InvalidPlugin) }
+    let run = plugin.get(if takes_batches { "runBatch" } else { "run" })
+    if !run.is_function() { return wrong_type(.InvalidPlugin) }
+    let remote: Option<grader.core.Remote> = if is_remote { .Some(read_remote(plugin, takes_batches)) } else { .None }
+    let own = plugin.get("namespace")
+    .{
+        prefix: if is_remote || own.is_missing() { label.clone() } else { checked_namespace(own, label) }
+        name: label
+        scope
+        keeps: !keeps.same(js.Value.of(false))
+        versioned
+        run: if takes_batches { .Batch { call: bound(run, plugin) } } else { .Single { call: bound(run, plugin) } }
+        remote
+    }
+}
+
+priv fn is_name(name: js.Value) -> bool {
+    if !name.is_text() { return false }
+    let text: str = name.to()
+    text.trim() != "" && !text.contains(".") && text != "scoring"
+}
+
+/// The version of a plugin. A getter can change it at any time.
+priv fn read_version(plugin: js.Value) -> Option<str> {
+    let version = plugin.at("cacheVersion")
+    if version.is_missing() { .None } else if version.is_text() { .Some(version.to()) } else { wrong_type(.InvalidPlugin) }
+}
+
+priv fn read_scope(scope: js.Value, mut scopes: Vec<js.Value>) -> Option<grader.core.Scope> {
+    if scope.is_function() {
+        if passage_size(scope) is .Some(size) { return .Some(.Passages { size }) }
+        let number = for i in 0..scopes.len() { if scopes[i].same(scope) { break i } } else { scopes.len() }
+        if number == scopes.len() { scopes.push(scope) }
+        return .Some(.Custom { number: number.to_u32() })
+    }
+    if !scope.is_text() { return .None }
+    match scope.to<str>() {
+        "word" => .Some(.Word)
+        "sentence" => .Some(.Sentence)
+        "paragraph" => .Some(.Paragraph)
+        "document" => .Some(.Document)
+        _ => .None
+    }
+}
+
+/// How an asynchronous plugin wants to be called.
+priv fn read_remote(plugin: js.Value, takes_batches: bool) -> grader.core.Remote {
+    let (delay, limit, batch) = (plugin.get("debounce"), plugin.get("concurrency"), plugin.get("batchSize"))
+    // A timer can't wait longer than this.
+    if !delay.is_missing() && (!is_count(delay, 0) || delay.to<u64>() > 2147483647) { return out_of_range(.InvalidScheduling) }
+    if !limit.is_missing() && !is_count(limit, 1) || takes_batches && !is_count(batch, 1) { return out_of_range(.InvalidScheduling) }
+    .{ batch: if takes_batches { batch.to() } else { 1 }, delay: if delay.is_missing() { 0 } else { delay.to() }, limit: if limit.is_missing() { .None } else { .Some(limit.to()) } }
+}
+
+/// Checks the namespace of the issues from `name`.
+priv fn checked_namespace(given: js.Value, name: str) -> str {
+    if !given.is_text() { return wrong_type(.InvalidNamespace { name: name.clone() }) }
+    let text: str = given.to()
+    if text.trim() == "" || text.contains(".") { wrong_type(.InvalidNamespace { name: name.clone() }) } else { text }
+}
+
+priv fn bound<A>(run: js.Value, plugin: js.Value) -> js.Fn<fn(A) -> js.Value> { js.expr("#0.bind(#1)") }
+
+/// Checks what a plugin found in `text`, and copies it.
+priv fn read_findings(text: str, plugin: Plugin, check: u32, findings: js.Value) -> Vec<grader.core.Issue<js.Object>> {
+    if !findings.is_iterable() { return wrong_type(.InvalidPluginResult { name: plugin.prefix.clone() }) }
+    let issues: Vec<grader.core.Issue<js.Object>> = []
+    for finding in findings.items() {
+        let (kind, place, data) = (finding.get("type"), finding.get("range"), finding.get("data"))
+        if !is_issue_type(kind) { return wrong_type(.InvalidIssueType) }
+        let name: str = kind.to()
+        let .Some(range) = range_of(text, place.at("start"), place.at("end"), 0, text.len()) else { return out_of_range(.InvalidRange { name }) }
+        let data: Option<js.Object> = if data.is_missing() { .None } else { .Some(copied_data(data, plugin.prefix)) }
+        issues.push(.{ check, code: "${plugin.prefix}.$name", start: range.start, end: range.end, data })
+    }
+    issues
+}
+
+priv fn is_issue_type(kind: js.Value) -> bool {
+    if !kind.is_text() { return false }
+    let name: str = kind.to()
+    name.trim() != "" && !name.contains(".")
+}
+
+/// A copy of the data of an issue that nobody can change. The plugin could change its own later.
+priv fn copied_data(data: js.Value, name: str) -> js.Object {
+    if !data.is_object() || data.is_list() { return wrong_type(.InvalidData { name: name.clone() }) }
+    let around: Vec<js.Value> = []
+    try { copied(data, mut around)?.to() } catch { NotJson { .. } => wrong_type(.InvalidData { name: name.clone() }) }
+}
+
+/// There's something in a value that JSON can't hold.
+@derive(Copy)
+priv struct NotJson {}
+
+/// Copies a value for JSON. `around` are the objects that this one is in.
+priv fn copied(value: js.Value, mut around: Vec<js.Value>) -> js.Value fails { NotJson } {
+    if value.same(js.null()) || value.is_text() || value.is_bool() || value.is_finite() { return value }
+    if !value.is_object() || has_symbols(value) || around.any({ outer => outer.same(value) }) { fail NotJson {} }
+    if !value.is_list() && !is_plain(value) { fail NotJson {} }
+    around.push(value)
+    let copy = if value.is_list() {
+        let items: Vec<js.Value> = []
+        for item in value.items() { items.push(copied(item, mut around)?) }
+        js.Value.of(items)
+    } else {
+        let pairs: Vec<(str, js.Value)> = []
+        for (key, item) in move value.entries() { pairs.push((key, copied(item, mut around)?)) }
+        js.Value.of(js.Record.of(pairs))
+    }
+    let _ = around.try_pop()
+    js.freeze(copy)
+}
+
+priv fn has_symbols(value: js.Value) -> bool { js.expr("Object.getOwnPropertySymbols(#0).length > 0") }
+
+/// Whether an object is not one of a class. It can come from another window, which has an `Object` of its own.
+priv fn is_plain(value: js.Value) -> bool { js.expr("((prototype) => prototype === null || prototype.constructor?.name === 'Object')(Object.getPrototypeOf(#0))") }

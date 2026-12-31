@@ -4,6 +4,7 @@ import { issueLabels } from '@gt-grader/en-us';
 import { grade, Grader } from 'gt-grader';
 import * as core from '@gt-grader/core';
 import { sentenceDifficulty } from 'gt-grader/plugins';
+import { native } from './native.ts';
 
 test('the English package labels the bundled grader’s stable issue codes', () => {
   assert.ok(Object.isFrozen(issueLabels));
@@ -52,6 +53,7 @@ test('validation messages preserve plugin and issue names literally for any loca
   });
   const grader = new Grader({
     locale: 'fr',
+    segmenter: native,
     scoring: { sentence: () => 1 },
     plugins: [{ name, mode: 'sync', scope: 'document', run: () => [issue] }],
   });
@@ -67,15 +69,15 @@ test('invalid settings explain how to choose thresholds and segmenters', () => {
     name: 'RangeError',
     message: /grades.*1 <= hard < veryHard <= 18/,
   });
-  const graders: (new (options: { segmenter: 'intl' }) => unknown)[] = [
-    Grader,
-    core.Grader,
-  ];
-  for (const Build of graders) {
-    assert.throws(() => new Build({ segmenter: 'bad' as 'intl' }), {
+  const scoring = { sentence: () => 1 };
+  const segmenter = 'intl' as unknown as core.Segmenter;
+  for (const build of [
+    () => new Grader({ segmenter }),
+    () => new core.Grader({ segmenter, scoring }),
+  ])
+    assert.throws(build, {
       name: 'TypeError',
       message:
-        'The segmenter option is unsupported. Set segmenter to “intl” or supply a synchronous function.',
+        'The segmenter option is unsupported. Supply a synchronous function that splits text into sentences.',
     });
-  }
 });

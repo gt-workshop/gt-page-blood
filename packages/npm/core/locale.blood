@@ -1,0 +1,110 @@
+/// Picks the language for a grader.
+namespace npm.core
+
+/// Language selection before any per-grader plugin, segmenter or scoring overrides.
+/// js: readonly
+pub struct LocaleResolution {
+    /// Original tag, or null when the caller chose the default.
+    pub requested: js.Nullable<str>
+    /// Canonical tag used by the grader and passed to callbacks.
+    pub locale: str
+    /// Matched configuration's canonical tag. Null means the caller's own scoring is in use.
+    pub language: js.Nullable<str>
+}
+
+/// A language that a package brings along. The grader takes what its splitter gives as it is.
+/// js: readonly
+pub struct Bundled<L> {
+    pub language: L
+    /// Another tag for it.
+    pub alias: str
+}
+
+/// The language of a grader. `language` is `undefined` when none matches the locale.
+struct Selection { locale: str, language: js.Value, resolution: LocaleResolution }
+
+/// The canonical form of a language tag.
+priv fn canonical_locale(locale: js.Value) -> str {
+    if !locale.is_text() { return out_of_range(.InvalidLocale) }
+    match js.attempt({ => canonical_tag(locale) }) {
+        .Ok(tag) => tag
+        .Err(cause) => throw_range_error_from(Problem.InvalidLocale.message(), cause)
+    }
+}
+
+priv fn canonical_tag(locale: js.Value) -> str { js.expr("Intl.getCanonicalLocales(#0)[0]") }
+priv fn throw_range_error_from<T>(message: str, cause: js.Value) -> T { js.expr("(() => { throw new RangeError(#0, { cause: #1 }); })()") }
+
+/// Checks a language, and gives its canonical tag.
+priv fn check_language(language: js.Value) -> str {
+    if !language.is_object() { return wrong_type(.InvalidLanguage) }
+    let local = language.get("blockLocal")
+    if !local.is_missing() && (!local.is_list() || (local.items().any { part => !part.is_function() })) { return wrong_type(.InvalidLocal) }
+    for name in ["rules", "scoring", "difficulty"] {
+        let settings = language.get(name)
+        if !settings.is_missing() && (!settings.is_object() || settings.is_list()) { return wrong_type(.InvalidSettings { name: name.clone() }) }
+    }
+    for name in ["segmenter", "normalizeWord", "compileRules", "ruleNamespace"] { check_callback(name, language.get(name)) }
+    let scoring = language.get("scoring")
+    check_callback("scoring.sentence", scoring.at("sentence"))
+    check_callback("scoring.document", scoring.at("document"))
+    let difficulty = language.get("difficulty")
+    if !difficulty.is_missing() { let _ = read_thresholds(difficulty) }
+    let _ = context_of_segmenter(language.get("segmenter"))
+    let rules = language.get("rules")
+    if !rules.is_missing() {
+        for (name, rule) in rules.entries() {
+            if name.trim() == "" || name.contains(".") { return wrong_type(.InvalidRuleName) }
+            if !rule.is_function() { return wrong_type(.InvalidRuleFunction { name: name.clone() }) }
+        }
+    }
+    canonical_locale(language.get("locale"))
+}
+
+priv fn check_callback(name: str, callback: js.Value) { if !callback.is_missing() && !callback.is_function() { wrong_type(.InvalidCallback { name: name.clone() }) } }
+
+/// Validate and freeze a configuration without registering it globally.
+pub fn define_language<L>(language: L) -> js.Fixed<L> {
+    let _ = check_language(js.Value.of(language))
+    frozen_language(language)
+}
+
+priv fn frozen_language<L>(language: L) -> js.Fixed<L> {
+    js.expr("((language, copy) => Object.freeze({ ...language, blockLocal: language.blockLocal && Object.freeze([...language.blockLocal]), rules: copy(language.rules), scoring: copy(language.scoring), difficulty: copy(language.difficulty) }))(#0, (value) => value && Object.freeze({ ...value }))")
+}
+
+/// Finds the language for a tag. Only complete tags match. An alias has to name a language that is registered, and
+/// `own_alias` is one for the first language that comes last, for a tag that the caller left unmapped.
+priv fn select_language(languages: js.Value, requested: js.Value, aliases: js.Value, own_alias: Option<str>) -> Selection {
+    if !languages.is_missing() && !languages.is_list() { return wrong_type(.InvalidLanguages) }
+    let tags: Vec<str> = []
+    let registered: Vec<js.Value> = if languages.is_missing() { [] } else { languages.items() }
+    for language in registered {
+        let tag = check_language(language)
+        if tags.contains(tag) { return out_of_range(.DuplicateLocale { name: tag }) }
+        tags.push(tag)
+    }
+    let tag = if requested.is_missing() { tags.get_cloned(0) ?? "und" } else { canonical_locale(requested) }
+    let locale = tag.clone()
+    if !aliases.is_missing() {
+        if !aliases.is_object() || aliases.is_list() { return wrong_type(.InvalidAliases) }
+        let seen: Vec<str> = []
+        for (source, target) in aliases.entries() {
+            let alias = canonical_locale(js.Value.of(source))
+            if tags.contains(alias) || seen.contains(alias) { return out_of_range(.DuplicateLocale { name: alias }) }
+            let resolved = canonical_locale(target)
+            if !tags.contains(resolved) { return out_of_range(.UnconfiguredLocale { name: resolved }) }
+            if alias == tag { locale = resolved }
+            seen.push(alias)
+        }
+    }
+    if own_alias is .Some(alias) && locale == alias { locale = tags[0].clone() }
+    let place = for i in 0..tags.len() { if tags[i] == locale { break i } } else { tags.len() }
+    let found = place < tags.len()
+    let resolution = js.freeze(LocaleResolution {
+        requested: js.Nullable.of(if requested.is_missing() { .None } else { .Some(requested.to()) })
+        locale: locale.clone()
+        language: js.Nullable.of(if found { .Some(locale.clone()) } else { .None })
+    })
+    .{ locale, language: if found { registered[place] } else { js.unset() }, resolution }
+}

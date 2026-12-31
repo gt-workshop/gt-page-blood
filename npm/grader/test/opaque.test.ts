@@ -10,6 +10,7 @@ import {
   passive,
   sentenceDifficulty,
 } from 'gt-grader/plugins';
+import { native } from './native.ts';
 
 // Mark opaque ranges with backticks, as a Markdown reader would.
 function read(source: string) {
@@ -227,11 +228,13 @@ test('sentences can start and end with an opaque range', () => {
     ['Use the `id`s from `a`/`b`.', 1],
   ] as const) {
     const { text, opaque } = read(source);
-    for (const segmenter of [undefined, 'intl'] as const) {
-      if (segmenter && source.includes('e.g.')) continue;
-      const { counts } = new Grader({ segmenter }).grade(text, { opaque });
-      assert.equal(counts.sentences, sentences, source);
-    }
+    assert.equal(grade(text, { opaque }).counts.sentences, sentences, source);
+    // The platform's rules don't know this abbreviation.
+    if (source.includes('e.g.')) continue;
+    const { counts } = new Grader({ segmenter: native }).grade(text, {
+      opaque,
+    });
+    assert.equal(counts.sentences, sentences, source);
   }
 });
 
@@ -353,6 +356,7 @@ test('a splitter that ends a sentence inside a placeholder cannot overlap senten
 test('language rules cannot flag inside a range either', () => {
   const language = defineLanguage({
     locale: 'qaa',
+    segmenter: native,
     rules: { word: (_text, sentence) => sentence.words },
   });
   const grader = new CoreGrader({

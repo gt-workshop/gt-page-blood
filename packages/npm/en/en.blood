@@ -1,0 +1,165 @@
+/// English as a language that a program can give to `@gt-grader/core`.
+namespace npm.en
+
+/// Extra words for one subject.
+/// js: readonly
+pub struct SubjectTerms {
+    pub context: Option<Vec<str>> = .None
+    pub ambiguous: Option<Vec<str>> = .None
+    pub specialist: Option<Vec<str>> = .None
+}
+
+/// Extra words for each subject. Context and ambiguous words add no difficulty alone.
+/// js: untagged
+@derive(Copy)
+pub enum DialectTerms { Of(js.Optional<grader.en.Subject, SubjectTerms>) }
+
+/// What one variety of English adds to the shared configuration.
+/// js: readonly
+pub struct Dialect {
+    /// The dialect's language tag, such as `en-US`.
+    pub locale: str
+    pub terms: Option<DialectTerms> = .None
+    /// Regular verbs in their base form. Inflected forms are added.
+    pub complex_verbs: Option<Vec<str>> = .None
+    pub complex_phrases: Option<Vec<str>> = .None
+}
+
+/// What one rule of English found. `K` is the name of the rule.
+pub struct Finding<K> {
+    pub r#type: K
+    pub start: u64
+    pub end: u64
+}
+
+/// Finds what one or more rules look for in a sentence of a text.
+/// js: untagged
+/// args: text, sentence
+@derive(Copy)
+pub enum Matcher<K> { Of(js.Fn<fn(str, npm.core.AnalyzedSentence) -> Vec<Finding<K>>>) }
+
+/// The part of a sentence that its score depends on.
+/// js: readonly
+pub struct ScoredWords { pub words: Vec<npm.core.AnalyzedWord> }
+
+/// Scores a sentence of a text.
+/// js: untagged
+/// args: sentence, text
+@derive(Copy)
+pub enum Scorer { Of(js.Fn<fn(ScoredWords, str) -> f64>) }
+
+@derive(Copy)
+pub struct Scoring { pub sentence: Scorer }
+
+/// Whose rule a rule is.
+/// js: camel
+@derive(Copy)
+pub enum RuleNamespace { English, Language }
+
+/// The scores from which on a sentence of English is hard to read, unless it has too few words.
+@derive(Copy)
+pub struct Thresholds {
+    /// ts: 10
+    pub hard: u64
+    /// ts: 14
+    pub very_hard: u64
+    /// ts: 12
+    pub min_words: u64
+}
+
+/// A configuration of English for `@gt-grader/core`. `R` has its rules by name.
+/// js: readonly
+pub struct Language<R> {
+    pub locale: str
+    /// Extensions can mix original and custom rules even without compileRules.
+    /// args: name, rule
+    pub rule_namespace: js.Fn<fn(str, js.Value) -> RuleNamespace>
+    pub segmenter: Segmenter
+    pub block_local: Vec<LocalCallback>
+    /// args: token
+    pub normalize_word: js.Fn<fn(str) -> str>
+    pub scoring: Scoring
+    pub difficulty: Thresholds
+    pub rules: R
+    /// Runs the selected rules together, unless one of them isn't from here.
+    /// args: selected
+    pub compile_rules: js.Fn<fn(js.Lookup<str, js.Value>) -> Option<Matcher<grader.en.Rule>>>
+}
+
+/// js: untagged
+@derive(Copy)
+pub enum LocalCallback {
+    Matcher(Matcher<str>)
+    Scorer(Scorer)
+    /// args: selected
+    Compiler(js.Fn<fn(js.Lookup<str, js.Value>) -> Option<Matcher<grader.en.Rule>>>)
+}
+
+/// Build an English configuration from the shared words and a dialect's own. `R` is the type of its rules, which the
+/// caller knows by their names.
+pub fn define_english<R>(dialect: Dialect) -> Language<R> {
+    let given = js.Value.of(dialect)
+    let subjects = given.get("terms")
+    language(given.get("locale").to(), .{
+        terms: if subjects.is_missing() { [] } else { [read_subject(name, words) for (name, words) in subjects.entries()] }
+        complex_verbs: read_words(given.get("complexVerbs"))
+        complex_phrases: read_words(given.get("complexPhrases"))
+    })
+}
+
+priv fn read_words(words: js.Value) -> Vec<str> { if words.is_missing() { [] } else { [word.to() for word in words.items()] } }
+
+/// The words for one subject. A name that no subject has does nothing.
+priv fn read_subject(name: str, words: js.Value) -> grader.en.SubjectWords {
+    .{ subject: js.Value.of(name).to(), context: joined(words, "context"), ambiguous: joined(words, "ambiguous"), specialist: joined(words, "specialist") }
+}
+
+priv fn joined(words: js.Value, role: str) -> str { js.expr("(#0?.[#1] ?? []).join(' ')") }
+
+/// The configuration of a variety of English. Its rules can be told from others, since a program can mix them with
+/// its own.
+pub fn language<R>(locale: str, dialect: grader.en.Dialect) -> Language<R> {
+    let english = js.Ref.of(grader.en.English.new(dialect))
+    let sentence = Scorer.Of(js.answer2 { sentence, text => english.use { mut own => own.score(text, as_words(sentence.words)) } })
+    let pairs = [(rule.name(), rule_matcher(english, rule)) for rule in grader.en.RULES]
+    let rules = js.freeze(js.Value.of(js.Record.of(pairs)))
+    let compile = js.answer { selected => compiled(english, rules, selected) }
+    let block_local: Vec<LocalCallback> = [.Scorer(sentence), .Compiler(compile)]
+    for (_, matcher) in rules.entries() { block_local.push(.Matcher(matcher.to())) }
+    js.freeze(Language<R> {
+        locale: locale.clone()
+        rule_namespace: js.answer2 { name, rule => if own_rule(rules, js.Value.of(name), rule) is .Some(_) { .English } else { .Language } }
+        segmenter: segmenter()
+        block_local: js.freeze(block_local)
+        normalize_word: js.answer { token => grader.en.normalize_word(token) }
+        scoring: js.freeze(Scoring { sentence })
+        difficulty: js.freeze(Thresholds { hard: grader.en.DIFFICULTY.hard, very_hard: grader.en.DIFFICULTY.very_hard, min_words: grader.en.DIFFICULTY.min_words })
+        rules: rules.to()
+        compile_rules: compile
+    })
+}
+
+priv fn rule_matcher(english: js.Ref<grader.en.English>, rule: grader.en.Rule) -> Matcher<str> { .Of(js.answer2 { text, sentence => findings(english, text, sentence, [rule], "english.") }) }
+
+priv fn compiled(english: js.Ref<grader.en.English>, rules: js.Value, selected: js.Lookup<str, js.Value>) -> Option<Matcher<grader.en.Rule>> {
+    let found: Vec<grader.en.Rule> = []
+    for pair in js.Value.of(selected).items() { found.push(own_rule(rules, pair.get("0"), pair.get("1")) ?? { return .None }) }
+    let chosen = found
+    .Some(js.Value.of(js.answer2 { text: str, sentence => findings(english, text, sentence, chosen, "") }).to())
+}
+
+/// The rule with this name, if `rule` is ours.
+priv fn own_rule(rules: js.Value, name: js.Value, rule: js.Value) -> Option<grader.en.Rule> {
+    let .Some(own) = grader.en.Rule.named(name.to()) else { return .None }
+    if rules.get(own.name()).same(rule) { .Some(own) } else { .None }
+}
+
+/// What rules find in a sentence, with `prefix` before their names.
+priv fn findings(english: js.Ref<grader.en.English>, text: str, sentence: npm.core.AnalyzedSentence, rules: [grader.en.Rule], prefix: str) -> Vec<Finding<str>> {
+    let issues = english.use { mut own => own.wording.check(text, as_sentence(sentence), rules) }
+    [.{ r#type: "$prefix${issue.rule.name()}", start: issue.start, end: issue.end } for issue in issues]
+}
+
+/// A sentence that a program passes is one that a grader or our splitter gave it.
+priv fn as_sentence(sentence: npm.core.AnalyzedSentence) -> grader.core.Sentence { js.expr("#0", pure: true) }
+priv fn as_words(words: Vec<npm.core.AnalyzedWord>) -> Vec<grader.core.Word> { js.expr("#0", pure: true) }

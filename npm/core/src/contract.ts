@@ -1,233 +1,86 @@
-export type Difficulty = 'hard' | 'veryHard';
-
-/** Half-open UTF-16 offsets in the original text, relative to the current unit. */
-export type TextRange = { readonly start: number; readonly end: number };
-
-export interface GradeOptions {
-  /** Ordered, nonoverlapping ranges to read as one word each, such as inline
-   * code. Their contents add no difficulty, sentence breaks or findings. */
-  readonly opaque: readonly TextRange[];
-}
+// The declarations of the Blood code are the source of these types. What stands
+// here is what Blood can't say: the names and data of issues that TypeScript
+// infers from plugins, and what a plugin gets for its scope.
+import type { Difficulty } from '../../build/grader/core.js';
+import type {
+  AsyncPlugin as AsyncShape,
+  BatchPlugin as BatchShape,
+  GraderOptions as OptionsShape,
+  GraderScoring as ScoringShape,
+  GradingSession as SessionShape,
+  Issue as IssueShape,
+  LanguageOptions,
+  ReadabilityResult as ResultShape,
+  Rule,
+  Scope,
+  SentenceContext,
+  SessionSnapshot as SnapshotShape,
+  SyncPlugin as SyncShape,
+  TextContext,
+  WordContext,
+} from '../../build/npm/core.js';
 
 export type IssueMap<K extends PropertyKey = string> = Record<K, object | null>;
 // Only unprocessed plugin findings carry local names.
 export type QualifiedType = `${string}.${string}`;
-export type CoreIssue<Kind extends string = QualifiedType> = {
-  type: Kind;
-  range: TextRange;
-  data?: object;
-};
+export type CoreIssue<Kind extends string = QualifiedType> = IssueShape<Kind>;
 
 /** Local names within a plugin. Null indicates an issue without data. */
 export type Issue<M extends IssueMap<keyof M> = IssueMap> =
   string extends keyof M
     ? CoreIssue<string>
     : {
-        [K in keyof M & string]: {
-          type: K;
-          range: TextRange;
-        } & (M[K] extends null ? { data?: never } : { data: M[K] });
+        [K in keyof M & string]: Omit<IssueShape<K>, 'data'> &
+          (M[K] extends null ? { data?: never } : { data: M[K] });
       }[keyof M & string];
 
-export type Counts = {
-  letters: number;
-  words: number;
-  sentences: number;
-};
+export type ReadabilityResult<I extends CoreIssue = CoreIssue> = ResultShape<I>;
+export type SessionSnapshot<I extends CoreIssue = CoreIssue> = SnapshotShape<I>;
+export type GradingSession<I extends CoreIssue = CoreIssue> = SessionShape<I>;
+export type GraderScoring<I extends CoreIssue = CoreIssue> = ScoringShape<I>;
 
-export type CoreResult<I extends CoreIssue = CoreIssue> = {
-  /** Approximate grade from 1 to 18. Zero means no words. */
-  score: number;
-  counts: Counts;
-  /** Complete findings in input order. Ranges may overlap. */
-  issues: I[];
-};
+export type Language<Kind extends string = string> = LanguageOptions<
+  Readonly<Partial<Record<Kind, Rule>>>,
+  CoreIssue
+>;
 
-// Keep the types in PluginContext structural. A library exporting a grader
-// with inline plugins needs to emit their inferred parameters in its .d.ts.
-/** Half-open UTF-16 offsets in the original document, even for later sentences. */
-export type WordSpan = {
-  start: number;
-  end: number;
-  /** Optional normalized form for scoring and matching. Defaults to the normalized source text. */
-  form?: string;
-};
-
-/** A sentence's original UTF-16 range and its words in document order. */
-export interface SentenceSpan {
-  start: number;
-  end: number;
-  words: Iterable<WordSpan>;
-}
-
-/** "line" promises independent lines. An object also permits restarting at
- * a confirmed sentence boundary after a space, given this much lookahead. */
-export type IncrementalContext =
-  | 'line'
-  | { readonly words: number; readonly codeUnits: number };
-
-/** A plain segmenter always sees the entire document. */
-export type Segmenter = ((
-  text: string,
-  locale: string
-) => Iterable<SentenceSpan>) & {
-  readonly incremental?: IncrementalContext;
-};
-
-/** Validated spans supplied to sentence rules and scoring functions. */
-export type GradedWord = Required<WordSpan> & {
-  /** Set on a word read from an `opaque` range. Absent on other words. */
-  opaque?: true;
-};
-
-export interface GradedSentence extends SentenceSpan {
-  words: GradedWord[];
-}
-
-/** Original ranges and normalized word forms shared by scoring and plugins. */
-export type AnalyzedSentence = {
-  readonly start: number;
-  readonly end: number;
-  readonly words: readonly Readonly<GradedWord>[];
-};
-
-export type ScoredSentence = AnalyzedSentence & {
-  /** Unrounded sentence score, independent of document scoring. */
-  readonly score: number;
-};
-
-export type Analysis = {
-  readonly text: string;
-  readonly locale: string;
-  readonly counts: Readonly<Counts>;
-  readonly sentences: readonly ScoredSentence[];
-};
-
-export interface ScoringContext<
-  I extends CoreIssue = CoreIssue,
-> extends Analysis {
-  /** Validated findings in the same order as the returned result. */
-  readonly issues: readonly Readonly<I>[];
-}
-
-export interface GraderScoring<I extends CoreIssue = CoreIssue> {
-  /** Async plugin names needed by document(). Defaults to all of them. */
-  dependsOn?: readonly string[];
-  /** Return a finite score from 1 to 18 for each nonempty sentence. Offsets
-   * address the supplied text, which is normally the whole document. */
-  sentence?: (sentence: AnalyzedSentence, text: string) => number;
-  /** Grade the document once after plugins finish. Skipped for zero words. */
-  document?: (context: ScoringContext<I>) => number;
-}
-
-/** Grades and minimum length for flagging a sentence as hard to read. */
-export interface DifficultyOptions {
-  readonly hard: number;
-  readonly veryHard: number;
-  readonly minWords: number;
-}
-
-export type Rule = (
-  text: string,
-  sentence: AnalyzedSentence
-) => Iterable<{ start: number; end: number }>;
-
-export interface Language<Kind extends string = string> {
-  readonly locale: string;
-  readonly segmenter?: Segmenter;
-  /** Select each rule's public namespace independently of compilation. */
-  readonly ruleNamespace?: (name: string, rule: Rule) => string;
-  /** Callbacks safe to run on a fragment with offsets relative to that fragment.
-   * Unlisted rules, compilers and sentence scorers need the whole document. */
-  readonly blockLocal?: readonly (
-    | Rule
-    | NonNullable<GraderScoring['sentence']>
-    | NonNullable<Language['compileRules']>
-  )[];
-  readonly normalizeWord?: (token: string, locale: string) => string;
-  /** Reading grades are language-specific, so core supplies no formula. */
-  readonly scoring?: GraderScoring;
-  /** Enable the default sentence difficulty checks at these grades. */
-  readonly difficulty?: DifficultyOptions;
-  readonly rules?: Readonly<Partial<Record<Kind, Rule>>>;
-  /** Optionally run the selected rules together. Return undefined to run them separately. */
-  readonly compileRules?: (
-    selected: ReadonlyMap<string, Rule>
-  ) =>
-    | ((
-        text: string,
-        sentence: AnalyzedSentence
-      ) => Iterable<TextRange & { type: string }>)
-    | undefined;
-}
-
-/** Custom scopes return absolute, nonempty ranges in the source document. */
-export type Scope =
-  | 'word'
-  | 'sentence'
-  | 'paragraph'
-  | 'document'
-  | ((analysis: Analysis) => Iterable<TextRange>);
-
-export type PluginContext<S extends Scope = Scope> = {
-  readonly text: string;
-  readonly locale: string;
-  readonly range: TextRange;
-} & (S extends 'word'
-  ? { readonly word: Readonly<GradedWord> }
+/** What a plugin gets for each input of its scope. */
+export type PluginContext<S extends Scope = Scope> = S extends 'word'
+  ? WordContext
   : S extends 'sentence'
-    ? { readonly sentence: ScoredSentence }
-    : Analysis);
+    ? SentenceContext
+    : TextContext;
 
-export type PluginOptions<S extends Scope, N extends string = string> = {
-  readonly name: N;
-  readonly scope: S;
-  readonly cache?: boolean;
-  /** A getter can change this key to invalidate results on the next edit. */
-  readonly cacheVersion?: string;
-};
+// TypeScript compares two uses of an object type by their arguments, and a map
+// of issues can't tell whether one plugin fits another. It compares an
+// intersection by what is in it.
+type Named<N extends string> = { readonly name: N };
 
 export type SyncPlugin<
   M extends IssueMap<keyof M> = IssueMap,
   S extends Scope = Scope,
   N extends string = string,
-> = PluginOptions<S, N> & {
-  readonly mode: 'sync';
-  // A named custom plugin cannot silently erase a built-in's prefix.
-  readonly namespace?: string extends N ? string : never;
-  run(context: PluginContext<S>): Iterable<Issue<M>>;
-};
-
-type AsyncOptions<S extends Scope, N extends string> = PluginOptions<S, N> & {
-  readonly mode: 'async';
-  /** Delay requests during editing. One-shot grading and flush skip this delay. */
-  readonly debounce?: number;
-  readonly concurrency?: number;
-};
+> = Named<N> &
+  SyncShape<
+    N,
+    S,
+    // A named custom plugin cannot silently erase a built-in's prefix.
+    string extends N ? string : never,
+    PluginContext<S>,
+    Iterable<Issue<M>>
+  >;
 
 export type AsyncPlugin<
   M extends IssueMap<keyof M> = IssueMap,
   S extends Scope = Scope,
   N extends string = string,
-> = AsyncOptions<S, N> & {
-  run(
-    context: PluginContext<S> & { readonly signal: AbortSignal }
-  ): Promise<Iterable<Issue<M>>>;
-};
+> = Named<N> & AsyncShape<N, S, PluginContext<S>, Issue<M>>;
 
 export type BatchPlugin<
   M extends IssueMap<keyof M> = IssueMap,
   S extends Scope = Scope,
   N extends string = string,
-> = AsyncOptions<S, N> & {
-  readonly batchSize: number;
-  /** One result for each input, in order. */
-  runBatch(batch: {
-    readonly texts: readonly string[];
-    readonly locale: string;
-    readonly signal: AbortSignal;
-  }): Promise<readonly Iterable<Issue<M>>[]>;
-};
+> = Named<N> & BatchShape<N, S, Issue<M>>;
 
 export type Plugin<
   M extends IssueMap<keyof M> = IssueMap,
@@ -265,7 +118,7 @@ export function definePlugin<M extends IssueMap<keyof M>>() {
 }
 
 type Qualified<N extends string, I> = I extends Issue
-  ? { type: `${N}.${I['type']}`; range: TextRange } & Pick<I, keyof I & 'data'>
+  ? Omit<IssueShape<`${N}.${I['type']}`>, 'data'> & Pick<I, keyof I & 'data'>
   : never;
 type PluginIssues<P> = P extends Plugin
   ? Qualified<
@@ -291,7 +144,7 @@ export type PluginList = readonly Plugin[];
 // Omitting plugins is safe only if the result can represent every default
 // issue, including the absence of metadata.
 type NeedsPlugins<P extends PluginList, K extends QualifiedType> =
-  { type: K; range: TextRange } extends ResultIssue<K, P> ? false : true;
+  Omit<IssueShape<K>, 'data'> extends ResultIssue<K, P> ? false : true;
 type PluginTuple<P extends PluginList> = { [I in keyof P]: P[I] };
 
 // Keep the contextually typed options tuple unconditional. Wrapping it in a
@@ -318,71 +171,23 @@ export type CanGrade<P extends PluginList> =
     ? true
     : false;
 
-/** Language selection before any per-grader plugin, segmenter or scoring overrides. */
-export interface LocaleResolution {
-  /** Original tag, or null when the caller chose the default. */
-  readonly requested: string | null;
-  /** Canonical tag used by the grader and passed to callbacks. */
-  readonly locale: string;
-  /** Matched configuration's canonical tag. Null means the caller's own scoring is in use. */
-  readonly language: string | null;
-}
+export type DefaultKinds<Kind extends string> =
+  | `difficulty.${Difficulty}`
+  | `${string}.${Kind}`;
 
-export interface CoreOptions<
+export type CoreOptions<
   Kind extends string = string,
   P extends PluginList = PluginList,
   Default extends QualifiedType = DefaultKinds<Kind>,
-> {
-  locale?: string;
-  /** Map additional tags directly to registered language configurations. */
-  localeAliases?: Readonly<Record<string, string>>;
-  languages?: readonly Language<Kind>[];
-  segmenter?: 'intl' | Segmenter;
-  /** Replaces the locale's plugins. An empty list disables all findings. */
+> = OptionsShape<
+  Language<Kind>,
   // Infer the tuple from plugin definitions before typing the document scorer.
-  plugins?: PluginTuple<P>;
-  scoring?: GraderScoring<ResultIssue<Default, NoInfer<P>>>;
-}
-export type CoreGraderOptions<
+  PluginTuple<P>,
+  ResultIssue<Default, NoInfer<P>>
+>;
+export type GraderOptions<
   Kind extends string = string,
   P extends PluginList = PluginList,
   Default extends QualifiedType = DefaultKinds<Kind>,
 > = CoreOptions<Kind, P, Default> &
   (NeedsPlugins<P, Default> extends true ? { plugins: P } : unknown);
-export type DefaultKinds<Kind extends string> =
-  | `difficulty.${Difficulty}`
-  | `${string}.${Kind}`;
-
-export type SessionOptions = {
-  /** Called when a subscriber fails, without interrupting the other listeners. */
-  onListenerError?: (cause: unknown) => void;
-  /** Estimated byte budget shared by inactive units. Defaults to 8 MiB. */
-  historyBytes?: number;
-  /** Maximum simultaneous asynchronous requests. Defaults to four. */
-  concurrency?: number;
-};
-
-export type SessionSnapshot<I extends CoreIssue = CoreIssue> = {
-  revision: number;
-  result: { score: number | null; counts: Counts; issues: I[] };
-  pending: string[];
-  errors: { plugin: string; message: string }[];
-};
-
-export type GradingSession<I extends CoreIssue = CoreIssue> = {
-  /** Replace the document and all its opaque ranges. */
-  update(text: string, options?: GradeOptions): SessionSnapshot<I>;
-  /** Replace [from, to) in the previous text, using UTF-16 offsets. */
-  apply(edit: {
-    from: number;
-    to: number;
-    insert: string;
-    /** Ranges within insert. Omit to extend a range when typing inside it. */
-    opaque?: readonly TextRange[];
-  }): SessionSnapshot<I>;
-  subscribe(listener: (snapshot: SessionSnapshot<I>) => void): () => void;
-  /** Retry failed asynchronous checks for the current document. */
-  retryFailed(): SessionSnapshot<I>;
-  flush(): Promise<SessionSnapshot<I>>;
-  dispose(): void;
-};

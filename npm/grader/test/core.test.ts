@@ -6,18 +6,21 @@ import {
   sentenceDifficulty,
   type Rule,
 } from '@gt-grader/core';
+import { native } from './native.ts';
 
-// Core has no formula of its own, so each language needs one.
+// Core has no formula or segmenter of its own, so each language needs them.
 const scoring = { sentence: () => 1 };
+const segmenter = native;
 
 test('core has no default language or implicit locale inheritance', () => {
   const text = 'A.';
   const first: Rule = (_text, sentence) => [sentence.words[0]];
   const languages = [
-    defineLanguage({ locale: 'qaa', scoring, rules: { first } }),
+    defineLanguage({ locale: 'qaa', scoring, segmenter, rules: { first } }),
     defineLanguage({
       locale: 'qaa-XX',
       scoring,
+      segmenter,
       rules: { first, extra: first },
     }),
   ];
@@ -35,12 +38,13 @@ test('core has no default language or implicit locale inheritance', () => {
     []
   );
   assert.deepEqual(
-    new Grader({ languages, locale: 'qaa-YY', scoring }).grade(text),
-    new Grader({ locale: 'qaa-YY', scoring }).grade(text)
+    new Grader({ languages, locale: 'qaa-YY', scoring, segmenter }).grade(text),
+    new Grader({ locale: 'qaa-YY', scoring, segmenter }).grade(text)
   );
-  assert.deepEqual(new Grader({ scoring }).grade(text).issues, []);
+  assert.deepEqual(new Grader({ scoring, segmenter }).grade(text).issues, []);
   const neutral = new Grader({
     scoring,
+    segmenter,
     plugins: [
       {
         name: 'locale',
@@ -83,6 +87,7 @@ test('language callbacks share normalized words and original UTF-16 offsets', ()
 test('language scoring receives the same analysis and issues as grader scoring', () => {
   const language = defineLanguage({
     locale: 'qaa',
+    segmenter,
     scoring: {
       sentence: ({ words }) => words.length * 2.25,
       document({ sentences, counts, issues }) {
@@ -119,7 +124,11 @@ test('rounded sentence scores use inclusive plugin thresholds', () => {
     [10.49, ['difficulty.hard']],
     [10.5, ['difficulty.veryHard']],
   ] as const) {
-    const grader = new Grader({ plugins, scoring: { sentence: () => score } });
+    const grader = new Grader({
+      plugins,
+      segmenter,
+      scoring: { sentence: () => score },
+    });
     assert.deepEqual(
       grader.grade(text).issues.map(({ type }) => type),
       expected
@@ -131,6 +140,7 @@ test('only the complete difficulty codes are reserved by the default plugins', (
   const language = {
     locale: 'qaa',
     scoring,
+    segmenter,
     rules: {
       hard: () => [{ start: 0, end: 1 }],
       veryHard: () => [{ start: 1, end: 2 }],
@@ -170,23 +180,25 @@ test('invalid language configurations, scores and rule ranges fail early', () =>
   ]) {
     assert.throws(
       () =>
-        new Grader({ languages: [{ locale: 'qaa', scoring: invalid }] }).grade(
-          'A'
-        ),
+        new Grader({
+          languages: [{ locale: 'qaa', scoring: invalid }],
+          segmenter,
+        }).grade('A'),
       /finite score/
     );
   }
   const invalid = { locale: 'qaa', scoring, normalizeWord: () => ' ' };
   assert.throws(
-    () => new Grader({ languages: [invalid] }).grade('A'),
+    () => new Grader({ languages: [invalid], segmenter }).grade('A'),
     /word form/
   );
   const rules = { split: () => [{ start: 0, end: 1 }] };
   assert.throws(
     () =>
-      new Grader({ languages: [{ locale: 'qaa', scoring, rules }] }).grade(
-        '🙂A'
-      ),
+      new Grader({
+        languages: [{ locale: 'qaa', scoring, rules }],
+        segmenter,
+      }).grade('🙂A'),
     /Invalid UTF-16 range for rule “split”.*inside the sentence/
   );
 });
@@ -205,6 +217,7 @@ test('language errors identify the setting or compiled rule that needs fixing', 
   const language = defineLanguage({
     locale: 'fr',
     scoring,
+    segmenter,
     rules: { selected: () => [] },
     compileRules: () => () => [{ type: 'other', start: 0, end: 1 }],
   });
@@ -214,12 +227,27 @@ test('language errors identify the setting or compiled rule that needs fixing', 
   });
 });
 
+test('grading needs a segmenter from the language or the caller', () => {
+  const missing = (locale: string) => ({
+    name: 'RangeError',
+    message: `No segmenter is configured for “${locale}”. Splitting text into sentences depends on the language. Choose a configured locale, map the tag to one with localeAliases or supply a segmenter.`,
+  });
+  assert.throws(() => new Grader({ scoring }), missing('und'));
+  assert.throws(
+    () => new Grader({ languages: [{ locale: 'QAA-xx', scoring }] }),
+    missing('qaa-XX')
+  );
+  const languages = [{ locale: 'qaa', scoring, segmenter }];
+  assert.equal(new Grader({ languages }).grade('A.').score, 1);
+  assert.equal(new Grader({ scoring, segmenter }).grade('A.').score, 1);
+});
+
 test('grading needs a sentence formula from the language or the caller', () => {
   const missing = (locale: string) => ({
     name: 'RangeError',
     message: `No sentence scoring is configured for “${locale}”. Reading grades depend on the language. Choose a configured locale, map the tag to one with localeAliases or supply scoring.sentence.`,
   });
-  const languages = [{ locale: 'qaa', scoring }];
+  const languages = [{ locale: 'qaa', scoring, segmenter }];
   assert.throws(() => new Grader(), missing('und'));
   assert.throws(() => new Grader({ locale: 'EN-us' }), missing('en-US'));
   assert.throws(
@@ -239,7 +267,11 @@ test('grading needs a sentence formula from the language or the caller', () => {
 
 test('difficulty checks run only at the thresholds a language chooses', () => {
   const text = 'A B C';
-  const language = { locale: 'qaa', scoring: { sentence: () => 6 } };
+  const language = {
+    locale: 'qaa',
+    segmenter,
+    scoring: { sentence: () => 6 },
+  };
   assert.deepEqual(
     new Grader({ languages: [language] }).grade(text).issues,
     []

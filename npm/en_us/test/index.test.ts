@@ -2,8 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { en } from '@gt-grader/en';
 import { enUS, issueLabels } from '@gt-grader/en-us';
-import { subjectTerms } from '../../en/dist/vocabulary.js';
-import { americanTerms } from '../src/terms.ts';
 
 test('US English extends the shared configuration with its own tag', () => {
   assert.equal(en.locale, 'en');
@@ -44,13 +42,4 @@ test('American words count only in US English', () => {
   assert.ok(
     enUS.scoring.sentence(other, shape) > en.scoring.sentence(other, shape)
   );
-});
-
-test('the shared vocabulary does not repeat an American term', () => {
-  const shared = new Set(
-    subjectTerms().flatMap((s) => Object.values(s).flat())
-  );
-  for (const terms of Object.values(americanTerms))
-    for (const word of Object.values(terms).flat())
-      assert.ok(!shared.has(word), word);
 });

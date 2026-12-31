@@ -1,0 +1,195 @@
+/// Graders, as `new Grader(options)` makes them.
+namespace npm.core
+
+/// Settings of a grader. `L` are its languages and `P` its plugins, and `I` is what these find.
+/// js: options
+pub struct GraderOptions<L, P: Discard, I> {
+    pub locale: Option<str> = .None
+    /// Map additional tags directly to registered language configurations.
+    pub locale_aliases: Option<js.Record<str>> = .None
+    pub languages: Option<Vec<L>> = .None
+    pub segmenter: Option<Segmenter> = .None
+    /// Replaces the locale's plugins. An empty list disables all findings.
+    pub plugins: P = js.unset()
+    pub scoring: Option<GraderScoring<I>> = .None
+}
+
+/// The grade of a text. `I` is what the grader finds.
+pub struct ReadabilityResult<I> {
+    /// Approximate grade from 1 to 18. Zero means no words.
+    pub score: u64
+    pub counts: grader.core.Counts
+    /// Complete findings in input order. Ranges may overlap.
+    pub issues: Vec<I>
+}
+
+/// A grader with all that a program passed, checked. It keeps nothing of the texts.
+pub struct Grader {
+    pub resolution: LocaleResolution
+    priv locale: str
+    priv split: js.Fn<fn(str) -> Vec<grader.core.Sentence>>
+    priv score: js.Fn<fn(AnalyzedSentence, str) -> js.Value>
+    priv score_document: Option<js.Fn<fn(ScoringContext<Issue<str>>) -> js.Value>>
+    /// The checks of the language, unless the program lists its own plugins.
+    priv difficulty: Option<grader.core.Thresholds>
+    priv rules: Option<Rules>
+    priv plugins: Vec<Plugin>
+    /// The scopes that are functions.
+    priv scopes: Vec<js.Value>
+    priv context: Option<grader.core.Context>
+    /// Whether the program's own code sees sentences.
+    priv shows: bool
+    /// Whether what the document scorer throws reaches the caller.
+    priv throws: bool = false
+}
+
+/// Checks the settings of a grader. One with a language of its own takes no others.
+pub fn Grader.new<L, P, I>(options: GraderOptions<L, P, I>, bundled: Option<Bundled<L>>) -> Grader {
+    let given = js.Value.of(options)
+    let own = js.Value.of(bundled).at("language")
+    let own_alias: Option<str> = if bundled is .Some(brought) { .Some(brought.alias.clone()) } else { .None }
+    let languages = if own.is_missing() { given.get("languages") } else { js.Value.of([own]) }
+    let Selection { locale, language, resolution } = select_language(languages, given.get("locale"), given.get("localeAliases"), own_alias)
+    let trusts = !own.is_missing() && language.same(own)
+
+    let scoring = given.get("scoring")
+    if !scoring.is_missing() && (!scoring.is_object() || scoring.is_list()) { return wrong_type(.InvalidScoring) }
+    for name in ["sentence", "document"] {
+        let callback = scoring.at(name)
+        if !callback.is_missing() && !callback.is_function() { return wrong_type(.InvalidScoring) }
+    }
+    let score = scoring.at("sentence").or(language.at("scoring").at("sentence"))
+    if score.is_missing() { return out_of_range(.MissingScoring { name: locale }) }
+    let document = scoring.at("document").or(language.at("scoring").at("document"))
+
+    let own_segmenter = given.get("segmenter")
+    let segmenter = if own_segmenter.is_missing() { language.at("segmenter") } else { own_segmenter }
+    if !segmenter.is_missing() && !segmenter.is_function() { return wrong_type(.InvalidSegmenter) }
+    let trusts_split = trusts && own_segmenter.is_missing()
+
+    let listed = given.get("plugins")
+    let lists = !listed.is_missing()
+    let scopes: Vec<js.Value> = []
+    let plugins: Vec<Plugin> = if lists { read_plugins(listed, mut scopes) } else { [] }
+    let limits = language.at("difficulty")
+    let difficulty: Option<grader.core.Thresholds> = if lists || limits.is_missing() { .None } else { .Some(read_thresholds(limits)) }
+    let rules: Option<Rules> = if lists { .None } else { read_rules(language) }
+
+    // All asynchronous plugins count for the score of the document, unless its scorer says which.
+    let needed = scoring.at("dependsOn").or(if scoring.at("document").is_missing() { language.at("scoring").at("dependsOn") } else { js.unset() })
+    if !needed.is_missing() {
+        if !needed.is_list() || (needed.items().any { name => !plugins.any { plugin => plugin.remote is .Some(_) && name.same(js.Value.of(plugin.name)) } }) { return wrong_type(.InvalidDependency) }
+        for plugin in mut plugins {
+            if plugin.remote is .Some(remote) { plugin.remote = .Some(.{ scores: needed.items().any { name => name.same(js.Value.of(plugin.name)) }, ..remote }) }
+        }
+    }
+
+    if segmenter.is_missing() { return out_of_range(.MissingSegmenter { name: locale }) }
+
+    let depends_on_all = !scoring.at("sentence").is_missing() || !document.is_missing() || !is_local(language, !lists)
+    let context = context_of_segmenter(segmenter)
+    .{
+        split: if trusts_split { segmenter.to() } else { checked_splitter(segmenter, locale, language.at("normalizeWord")) }
+        score: score.to()
+        score_document: if document.is_missing() { .None } else { .Some(document.to()) }
+        context: if depends_on_all { .None } else { context }
+        shows: !trusts_split || plugins.len() > 0 || !score.same(own.at("scoring").at("sentence")) || !document.is_missing()
+        locale
+        resolution
+        difficulty
+        rules
+        plugins
+        scopes
+    }
+}
+
+/// How sessions with this grader work.
+fn Grader.plan(g: Grader, history: u64, concurrency: u64) -> grader.core.Plan {
+    let checks = [grader.core.Check { name: plugin.name.clone(), scope: plugin.scope, keeps: plugin.keeps, versioned: plugin.versioned is .Some(_), remote: plugin.remote } for plugin in g.plugins]
+    .{ checks, context: g.context, scores_document: g.score_document is .Some(_), history, concurrency }
+}
+
+fn Grader.is_async(g: Grader) -> bool { g.plugins.any { plugin => plugin.remote is .Some(_) } }
+
+impl grader.core.Host<js.Object> for Grader {
+    fn split(g: Self, text: str) -> Vec<grader.core.Sentence> { g.split.call1(text) }
+
+    fn score(g: Self, text: str, sentence: grader.core.Sentence) -> f64 {
+        checked_score(g.score.call2(if g.shows { guard(sentence) } else { as_analyzed(sentence) }, text))
+    }
+
+    fn find(g: Self, text: str, analysis: grader.core.Analysis) -> Vec<grader.core.Issue<js.Object>> {
+        let issues: Vec<grader.core.Issue<js.Object>> = []
+        if g.difficulty is .Some(limits) {
+            for i in 0..analysis.sentences.len() {
+                let sentence: view grader.core.Sentence = analysis.sentences[i]
+                if limits.classify(analysis.scores[i], sentence.words.len()) is .Some(difficulty) { issues.push(.{ check: 0, code: difficulty.code(), start: sentence.start, end: sentence.end }) }
+            }
+        }
+        if g.rules is .Some(rules) {
+            for i in 0..analysis.sentences.len() {
+                let sentence: view grader.core.Sentence = analysis.sentences[i]
+                rules.find(text, sentence, if g.shows { shown(sentence, analysis.scores[i]) } else { as_analyzed(sentence) }, mut issues)
+            }
+        }
+        issues
+    }
+
+    fn score_document(g: Self, text: str, analysis: grader.core.Analysis, issues: Vec<grader.core.Issue<js.Object>>) -> Result<f64, str> {
+        let .Some(scorer) = g.score_document else { return .Ok(analysis.mean()) }
+        let context = scoring_context(g.locale, text, analysis, issues)
+        if g.throws { return .Ok(checked_score(scorer.call1(context))) }
+        match js.attempt({ => checked_score(scorer.call1(context)) }) {
+            .Ok(score) => .Ok(score)
+            .Err(cause) => .Err(failure_message(cause))
+        }
+    }
+
+    fn ranges(g: Self, scope: u32, text: str, analysis: grader.core.Analysis) -> Vec<grader.core.TextRange> {
+        let ranges: Vec<grader.core.TextRange> = []
+        let own: js.Fn<fn(Analysis) -> js.Value> = g.scopes[scope.to_u64()].to()
+        for item in own.call1(analysis_of(g.locale, text, analysis)).items() {
+            ranges.push(range_of(text, item.get("start"), item.get("end"), 0, text.len()) ?? { return out_of_range(.InvalidRange { name: "scope" }) })
+        }
+        ranges
+    }
+
+    fn check(g: Self, checks: [u32], input: grader.core.Input) -> Vec<grader.core.Issue<js.Object>> {
+        let context = context_of(g.locale, input)
+        let issues: Vec<grader.core.Issue<js.Object>> = []
+        for check in checks {
+            let plugin: view Plugin = g.plugins[check.to_u64()]
+            if plugin.run is .Single { call } { issues.append_move(read_findings(input.text, plugin, check, call.call1(context))) }
+        }
+        issues
+    }
+
+    fn version(g: Self, check: u32) -> Option<str> {
+        match g.plugins[check.to_u64()].versioned { .Some(plugin) => read_version(plugin), .None => .None }
+    }
+}
+
+/// A score that is on the scale.
+priv fn checked_score(score: js.Value) -> f64 {
+    if !score.is_finite() { return out_of_range(.InvalidScore) }
+    let own: f64 = score.to()
+    if own >= 1.0 && own <= 18.0 { own } else { out_of_range(.InvalidScore) }
+}
+
+/// Grades a text once. A document scorer may throw, and so may plugins. `I` is what the caller knows of the issues from
+/// the types of its plugins.
+pub fn Grader.grade<I>(g: Grader, text: str, options: Option<GradeOptions>) -> ReadabilityResult<I> { js.Value.of(g.graded(text, options)).to() }
+
+fn Grader.graded(g: Grader, text: str, options: Option<GradeOptions>) -> ReadabilityResult<Issue<str>> {
+    if g.is_async() { return wrong_type(.AsyncGrade) }
+    let source = grader.core.Source { text: text.clone(), opaque: read_options(text, options) }
+    if g.plugins.len() == 0 && g.score_document is .None {
+        let grader.core.Grade { score, counts, issues } = grader.core.grade(g, source)
+        return .{ score, counts, issues: [public_issue(issue) for issue in issues] }
+    }
+    let strict = Grader { throws: true, ..g.clone() }
+    let session = grader.core.Session.new(strict, strict.plan(0, 1))
+    session.update(strict, source)
+    let snapshot = session.snapshot(strict)
+    .{ score: snapshot.score ?? 0, counts: snapshot.counts, issues: [public_issue(issue) for issue in snapshot.issues] }
+}

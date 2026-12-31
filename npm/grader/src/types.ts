@@ -1,23 +1,17 @@
-import type { enUS } from '@gt-grader/en-us';
+import type { Difficulty, TextRange } from '../../build/grader/core.js';
+import type { Rule } from '../../build/grader/en.js';
 import type {
   CoreOptions,
-  CoreResult,
-  TextRange,
-  Difficulty,
   PluginList,
+  ReadabilityResult as Result,
 } from '../../core/src/contract.js';
 
-export type RuleType = keyof typeof enUS.rules;
-
-export type IssueType = Difficulty | RuleType;
+export type IssueType = Difficulty | Rule;
 export type Label = { type: IssueType; start: number; end: number };
-export type BuiltInType = `difficulty.${Difficulty}` | `english.${RuleType}`;
+export type BuiltInType = `difficulty.${Difficulty}` | `english.${Rule}`;
 export type GraderOptions<P extends PluginList = PluginList> = Omit<
-  CoreOptions<RuleType, P, BuiltInType>,
+  CoreOptions<Rule, P, BuiltInType>,
   'languages'
 >;
-
-export type ReadabilityResult = CoreResult<{
-  type: BuiltInType;
-  range: TextRange;
-}>;
+/** The default grader's result. None of its issues has data. */
+export type ReadabilityResult = Result<{ type: BuiltInType; range: TextRange }>;
