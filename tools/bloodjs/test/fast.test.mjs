@@ -52,6 +52,19 @@ async function build(source) {
   };
 }
 
+test('looking up a plain value gives it as it is', async () => {
+  const { checked, fast, text } = await build(`
+pub fn count(words: Map<str, u32>, word: str) -> u32 { words.lookup(word) ?? 0 }
+pub fn table() -> Map<str, u32> {
+    let m: Map<str, u32> = Map.new()
+    m.insert("a", 3)
+    m
+}`);
+  assert.match(text, /return words\.get\(word\) \?\? 0;/);
+  for (const { count, table } of [checked, fast])
+    assert.deepEqual([count(table(), 'a'), count(table(), 'b')], [3, 0]);
+});
+
 test("numbers, indexes and text use JavaScript's operators", async () => {
   const { checked, fast, text } = await build(`
 pub fn f(a: u64, xs: [u64], s: str) -> u64 { a * 2 + xs[a] + s.len() + s[1..2].len() }`);
