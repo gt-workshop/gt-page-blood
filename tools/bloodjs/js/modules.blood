@@ -17,7 +17,7 @@ priv enum Shape { Function, Value }
 
 /// What the public definitions of an entry export: every function and constant, and, as far as
 /// they have a JavaScript form, the layers, the rules of refined types and the impls of traits that
-/// a caller of those functions passes them.
+/// a caller of those functions passes them. Structs and enums only have a declaration.
 pub fn exports_of(chosen: Map<str, Member>) -> (Vec<str>, Vec<str>) {
     let (roots, extras): (Vec<str>, Vec<str>) = ([], [])
     let bounds = Set.new<str>()
@@ -28,7 +28,7 @@ pub fn exports_of(chosen: Map<str, Member>) -> (Vec<str>, Vec<str>) {
                 roots.push(m.name.clone())
                 for g in m.sig.generics { for b in g.bounds { let _ = bounds.insert((row_label(m, m.row(b.target)) ?? "").to_owned()) } }
             }
-            .Layer | .Refined => extras.push(m.name.clone())
+            .Layer | .Refined | .Struct | .Enum => extras.push(m.name.clone())
             _ => ()
         }
     }
@@ -61,6 +61,8 @@ pub fn build_as(roots: Vec<str>, extras: Vec<str>, fast: bool, load: |Vec<str>| 
     }
     let cases = Map.new<str, str>()
     let untagged = Set.new<str>()
+    let frozen = Set.new<str>()
+    let settable = Set.new<str>()
     // Each type that may have a style, the style, and the impl's own name, as the loader makes it
     // from `js.Kebab` and the type.
     let styled: Vec<(str, str)> = []
@@ -68,6 +70,14 @@ pub fn build_as(roots: Vec<str>, extras: Vec<str>, fast: bool, load: |Vec<str>| 
     for m in members.values_view() {
         let name = m.name
         if !(m.sig.node is .Enum | .Struct) { continue }
+        for word in styles_of(m.docs) {
+            match word {
+                "untagged" => { let _ = untagged.insert(name.clone()) }
+                "readonly" => { let _ = frozen.insert(name.clone()) }
+                "options" => { let _ = settable.insert(name.clone()) }
+                _ => cases.insert(name.clone(), capital(word))
+            }
+        }
         for style in ["Kebab", "Snake", "Camel", "Lower", "Untagged"] {
             styled.push((name.clone(), style.clone()))
             impls.push("${m.ns}.js_${style}_for_${name[last_dot(name)..name.len()]}")
@@ -82,7 +92,7 @@ pub fn build_as(roots: Vec<str>, extras: Vec<str>, fast: bool, load: |Vec<str>| 
     let shared = Shares { keys: Set.new(), open: [], seen: Set.new() }
     for m in members.values_view() { share_member(m, mut shared) }
     share_fields(mut shared, members, load)?
-    let w = Whole { facts: facts_of(members), cases, untagged, members, shares: shared.keys.clone(), natives: natives(members, fast), fast }
+    let w = Whole { facts: facts_of(members), cases, untagged, frozen, settable, members, shares: shared.keys.clone(), natives: natives(members, fast), fast }
     let fresh = find_fresh(w)
     w.fresh = fresh
     let by_hand = find_by_hand(w.members)
@@ -114,7 +124,7 @@ pub fn build_as(roots: Vec<str>, extras: Vec<str>, fast: bool, load: |Vec<str>| 
     }
     if out.refused.len() == 0 {
         tell_apart(mut items)
-        let types = write_types(items, w)
+        let types = write_types(items, extras, w)
         out.files = write_files(move items, fast, mut out.wasm)
         out.files.append_move(types)
         if write_checks(w) is .Some(f) { out.files.push(f) }
@@ -136,6 +146,10 @@ pub struct Whole {
     cases: Map<str, str>
     /// The enums with `impl js.Untagged for ..`, whose value is its payload alone.
     untagged: Set<str>
+    /// The types whose docs say that JavaScript may only read them.
+    frozen: Set<str> = Set.new()
+    /// Those that are options: JavaScript may set their fields one by one, and only reads the lists in them.
+    settable: Set<str> = Set.new()
     members: Map<str, Member>
     /// The types `.clone()` leaves shared.
     shares: Set<str>

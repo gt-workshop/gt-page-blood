@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
+  cpSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -23,17 +24,22 @@ const env = { ...process.env, BLOOD_STD_STORE: join(dirname(compiler), 'std') };
 const dir = mkdtempSync(join(tmpdir(), 'bloodjs-'));
 after(() => rmSync(dir, { recursive: true }));
 
+const bindings = fileURLToPath(
+  new URL('../../../packages/js', import.meta.url)
+);
+
 let count = 0;
 async function build(source) {
   const cwd = join(dir, `p${count++}`);
   mkdirSync(join(cwd, 'demo'), { recursive: true });
+  cpSync(bindings, join(cwd, 'js'), { recursive: true });
   writeFileSync(
     join(cwd, 'workspace.blood'),
-    'Workspace { members: ["demo"] }\n'
+    'Workspace { members: ["demo", "js"] }\n'
   );
   writeFileSync(
     join(cwd, 'demo/package.blood'),
-    'Package { name: "demo", caps: [] }\n'
+    'Package { name: "demo", caps: [], deps: [Dep { name: "js" }] }\n'
   );
   writeFileSync(join(cwd, 'demo/demo.blood'), `namespace demo\n${source}`);
   const run = async (out, ...flags) => {
@@ -172,4 +178,17 @@ test('text functions of std give what a checked build gives', async () => {
         checked[name](text),
         `${name}(${JSON.stringify(text)})`
       );
+});
+
+test('a function that waits can lend what it was given to JavaScript', async () => {
+  const { checked, fast } = await build(`
+struct Tally { n: u64 }
+pub fn tally() -> js.Ref<Tally> { js.Ref.of(Tally { n: 1 }) }
+pub fn add_later(tally: js.Ref<Tally>, by: js.Value) -> u64 needs { std.tasks.Tasks } {
+    js.yield_now()
+    tally.use { mut t => t.n += by.to<u64>() }
+    tally.use { mut t => t.n }
+}`);
+  for (const { tally, addLater } of [checked, fast])
+    assert.equal(await addLater(tally(), 4), 5);
 });

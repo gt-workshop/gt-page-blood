@@ -1,0 +1,146 @@
+/// What the docs of a definition tell this backend, and the comments that TypeScript gets from them.
+///
+/// A line that starts with one of these is for the backend. No comment shows it.
+///
+/// - `js: CODE` on a function is the JavaScript for a call to it in a fast build.
+/// - `js: WORDS` on a type says how JavaScript spells and treats its values. `camel`, `kebab`, `snake` and `lower` are for
+///   the names of variants, and `untagged` leaves them out, as an impl of `js.Camel` and its like does. JavaScript may
+///   only read a type that is `readonly`, as it is for every type that copies. `options` are for a program to fill in: it
+///   may set the fields one by one, and only the lists in them are to be read.
+/// - `ts: CODE` on a type that stands for a value of JavaScript is what TypeScript calls it. `#0` is its first argument.
+///   On a field it is the type of that field, for one that Blood can't tell from others, such as `true`.
+/// - `args: text, listener(event)` names the parameters of the function that a field, a variant or a type holds, and
+///   those of a function among them.
+namespace blood.js
+
+priv const DIRECTIVES: [str; 3] = ["js: ", "ts: ", "args: "]
+
+/// A line of docs without its slashes, which are gone already when the store read it.
+priv fn bare_line(line: str) -> str {
+    let text = std.text.trim(line)
+    if !text.starts_with("///") { return text.clone() }
+    let rest = text[3..text.len()]
+    if rest.starts_with(" ") { rest[1..rest.len()].clone() } else { rest.clone() }
+}
+/// What follows `word` on a line of its own.
+priv fn directive(docs: str, word: str) -> Option<str> {
+    for line in docs.lines() {
+        let text = bare_line(line)
+        if text.starts_with(word) { return .Some(std.text.trim(text[word.len()..text.len()]).clone()) }
+    }
+    .None
+}
+/// The twin of a function: the JavaScript that stands for a call to it.
+pub fn twin_of(docs: str) -> Option<str> { directive(docs, "js: ") }
+/// The words on the `js:` line of a type.
+priv fn styles_of(docs: str) -> Vec<str> { if directive(docs, "js: ") is .Some(line) { [w.clone() for w in line.split(" ") if !w.is_empty()] } else { [] } }
+/// The names on the `args:` line. One with names of its own is still in one piece.
+priv fn args_of(docs: str) -> Vec<str> { if directive(docs, "args: ") is .Some(line) { split_args(line) } else { [] } }
+priv fn split_args(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let depth: i64 = 0
+    let from: u64 = 0
+    for i in 0..line.len() {
+        let c = line.byte(i)
+        if c == '(' { depth += 1 }
+        if c == ')' { depth -= 1 }
+        if c == ',' && depth == 0 { out.push(std.text.trim(line[from..i]).clone()); from = i + 1 }
+    }
+    let last = std.text.trim(line[from..line.len()])
+    if !last.is_empty() { out.push(last.clone()) }
+    out
+}
+
+/// The docs as a comment, with `indent` before each line. `more` is a line of our own after them.
+priv fn comment(docs: str, indent: str, more: str) -> str {
+    let lines: Vec<str> = []
+    for line in docs.lines() {
+        let text = bare_line(line)
+        if (DIRECTIVES.any { word => text.starts_with(word) }) { continue }
+        // What is left out can leave an empty line at both ends.
+        if text.is_empty() && (lines.len() == 0 || lines[lines.len() - 1].is_empty()) { continue }
+        lines.push(readable(text))
+    }
+    while lines.len() > 0 && lines[lines.len() - 1].is_empty() { let _ = lines.try_pop() }
+    if !more.is_empty() { lines.push(more.clone()) }
+    if lines.len() == 0 { return "" }
+    if lines.len() == 1 { return "$indent/** ${lines[0]} */\n" }
+    "$indent/**\n${std.text.join([if l.is_empty() { "$indent *\n" } else { "$indent * $l\n" } for l in lines], "")}$indent */\n"
+}
+/// A line as a reader of TypeScript needs it: `min_words` is `minWords` there, and a link such as `[[app.Card]]` is the
+/// name in it.
+priv fn readable(line: str) -> str {
+    let text: str = ""
+    let rest = line.replace("*/", "*\\/")
+    loop {
+        let from = std.text.find(rest, "[[") ?? break
+        let to = std.text.find_from(rest, "]]", from) ?? break
+        let path = rest[from + 2..to].clone()
+        text.push(rest[0..from])
+        text.push("`${short_name(path)}`")
+        rest = rest[to + 2..rest.len()].clone()
+    }
+    text.push(rest)
+    // Every other part is code.
+    let parts = text.split("`")
+    std.text.join([if i % 2 == 1 { spelled(parts[i]) } else { parts[i].clone() } for i in 0..parts.len()], "`")
+}
+/// A name without the namespace it is in: `Card.show` for `app.ui.Card.show`.
+priv fn short_name(path: str) -> str {
+    let steps = path.split(".")
+    let from: u64 = 0
+    while from + 1 < steps.len() && !(steps[from].len() > 0 && steps[from].byte(0) >= 'A' && steps[from].byte(0) <= 'Z') { from += 1 }
+    std.text.join([s.clone() for s in steps[from..steps.len()]], ".")
+}
+/// Code with each `snake_case` word in it as JavaScript spells it.
+priv fn spelled(code: str) -> str {
+    let out: str = ""
+    let word: str = ""
+    for c in code.chars() {
+        if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' { word.push_char(c); continue }
+        // A name that starts with a capital has no underscores.
+        out.push(if word.contains("_") { camel(word) } else { word.clone() })
+        word = ""
+        out.push_char(c)
+    }
+    out.push(if word.contains("_") { camel(word) } else { word.clone() })
+    out
+}
+
+/// The docs of each part of a struct or an enum, from its source. A field of a variant is `Variant.field`.
+priv fn part_docs(source: str) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    let around: Vec<str> = []
+    let depth: i64 = 0
+    let docs: str = ""
+    for line in source.lines() {
+        let text = std.text.trim(line)
+        if text.starts_with("///") { docs.push("$text\n"); continue }
+        if text.starts_with("//") || text.starts_with("@") { continue }
+        let name = part_name(text)
+        if depth > 0 && !docs.is_empty() && !name.is_empty() {
+            let path = around.clone()
+            path.push(name.clone())
+            out.insert(std.text.join(path, "."), docs.clone())
+        }
+        docs = ""
+        let change = extra_braces(text)
+        if change > 0 && depth > 0 { around.push(name) }
+        if change < 0 { let _ = around.try_pop() }
+        depth += change
+    }
+    out
+}
+priv fn part_name(line: str) -> str {
+    let rest = line
+    for mark in ["pub ", "priv ", "r#"] { if rest.starts_with(mark) { rest = rest[mark.len()..rest.len()] } }
+    let end: u64 = 0
+    while end < rest.len() && in_word(rest, end) && rest.byte(end) != '.' { end += 1 }
+    rest[0..end].clone()
+}
+/// How many more braces a line opens than it closes.
+priv fn extra_braces(line: str) -> i64 {
+    let n: i64 = 0
+    for i in 0..line.len() { if line.byte(i) == '{' { n += 1 } else if line.byte(i) == '}' { n -= 1 } }
+    n
+}
