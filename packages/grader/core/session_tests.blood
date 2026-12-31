@@ -1,0 +1,309 @@
+/// Sessions keep up with edits, and only run checks on what is new.
+namespace grader.core
+
+/// A small language. A sentence ends with its line, or at a full stop before a space that isn't after a single
+/// letter as in `J. Doe`.
+priv struct Plain { version: str = "" }
+
+priv fn is_part(c: u32) -> bool { chars.is_letter(c) || chars.is_mark(c) || chars.is_digit(c) }
+
+impl Host<u32> for Plain {
+    fn split(h: Plain, text: str) -> Vec<Sentence> {
+        let sentences: Vec<Sentence> = []
+        let words: Vec<Word> = []
+        let i: u64 = 0
+        let end: u64 = 0
+        while i < text.len() {
+            let c = chars.at(text, i)
+            let after = i + chars.width(c)
+            if is_part(c) {
+                let to = chars.skip(text, i, is_part)
+                words.push(.{ start: i, end: to, form: text[i..to].lower() })
+                end = to
+                i = to
+                continue
+            }
+            let stops = c == '.' && chars.at(text, after) is ' ' | chars.END && words.len() > 0 && end == i && end - words[words.len() - 1].start > 1
+            if stops { end = after }
+            if (stops || chars.is_line_break(c)) && words.len() > 0 { sentences.push(.{ start: words[0].start, end, words: std.mem.take(mut words) }) }
+            i = after
+        }
+        if words.len() > 0 { sentences.push(.{ start: words[0].start, end, words }) }
+        sentences
+    }
+    fn score(h: Plain, text: str, sentence: Sentence) -> f64 {
+        let letters: u64 = 0
+        for word in sentence.words { letters += word.end - word.start }
+        std.num.clamp(letters.to_f64() / sentence.words.len().to_f64(), 1.0, 18.0)
+    }
+    fn find(h: Plain, text: str, analysis: Analysis) -> Vec<Issue<u32>> { find_long(analysis.sentences, 0) }
+    fn check(h: Plain, checks: [u32], input: Input) -> Vec<Issue<u32>> {
+        let issues: Vec<Issue<u32>> = []
+        for check in checks {
+            match input.detail {
+                .Word { word } => if word.form.len() > 5 { issues.push(.{ check, code: "long", start: 0, end: word.end, data: .Some(word.end.to_u32()) }) }
+                .Sentence { sentence, .. } => for issue in move find_long([sentence.kept()], check) { issues.push(issue) }
+                .Text { analysis } => {
+                    for issue in move find_long(analysis.sentences, check) { issues.push(issue) }
+                    if analysis.counts.words > 3 { issues.push(.{ check, code: "text", start: 0, end: input.text.len() }) }
+                }
+            }
+        }
+        issues
+    }
+    fn version(h: Plain, check: u32) -> Option<str> { .Some(h.version.clone()) }
+    /// The first and the last two sentences.
+    fn ranges(h: Plain, scope: u32, text: str, analysis: Analysis) -> Vec<Range> {
+        let last = analysis.sentences.len()
+        if last < 2 { return [] }
+        [.{ start: analysis.sentences[last - 2].start, end: analysis.sentences[last - 1].end }, .{ start: analysis.sentences[0].start, end: analysis.sentences[1].end }]
+    }
+}
+
+priv fn Sentence.kept(sentence: Sentence) -> Sentence { sentence.clone() }
+
+priv fn find_long(sentences: Vec<Sentence>, check: u32) -> Vec<Issue<u32>> {
+    let issues: Vec<Issue<u32>> = []
+    for sentence in sentences {
+        for word in sentence.words { if word.form.len() > 7 { issues.push(.{ check, code: "plain.long", start: word.start, end: word.end }) } }
+        if sentence.words.len() > 8 { issues.push(.{ check, code: "plain.many", start: sentence.start, end: sentence.end }) }
+    }
+    issues
+}
+
+priv const AHEAD: Context = .Ahead { words: 2, units: 8 }
+
+/// A text with all kinds of spaces and characters, and a line break or another space about `every` so many parts.
+priv fn random_text(mut random: std.rand.Rng, parts: u64, every: u64) -> str {
+    let words = ["a", "bee", "cat.", "Dover.", "é", "naïvely", "𝒳𝒴", "sentences.", "J.", "wonderfully", "😀", "x1.", "e\u{301}cole", "...", "of", "the."]
+    let gaps = ["\n", "\n\n", "\r\n", "\u{2028}", "\u{85}", "  ", "\u{a0}", ""]
+    let text: str = ""
+    for _ in 0..parts {
+        text.push(words[random.below(words.len())])
+        text.push(if random.below(every) == 0 { gaps[random.below(gaps.len())] } else { " " })
+    }
+    text
+}
+
+/// A place in `text` between two characters.
+priv fn random_edge(mut random: std.rand.Rng, text: str) -> u64 {
+    let i = random.below(text.len() + 1)
+    while !text.is_char_boundary(i) { i -= 1 }
+    i
+}
+
+/// Some ranges of `text`.
+priv fn random_ranges(mut random: std.rand.Rng, text: str, count: u64) -> Vec<Range> {
+    let edges = [random_edge(mut random, text) for _ in 0..count * 2]
+    edges.sort()
+    let ranges: Vec<Range> = []
+    for i in 0..count { if edges[2 * i] < edges[2 * i + 1] { ranges.push(.{ start: edges[2 * i], end: edges[2 * i + 1] }) } }
+    join_ranges(ranges)
+}
+
+/// The text of the document and its opaque ranges.
+priv fn Session.source<D>(s: Session<D>) -> Source {
+    let source = Source { text: "", opaque: [] }
+    for block in s.blocks { source = extended(source, block.separator, block.source) }
+    source
+}
+
+/// Checks that a session has the same grade as a new one for the same text.
+priv fn check_fresh(mut s: Session<u32>, text: str, plan: () -> Plan) {
+    let source = s.source()
+    assert source.text == text
+    let fresh = Session.new(Plain {}, plan())
+    fresh.update(Plain {}, source)
+    let got = s.snapshot(Plain {})
+    let want = fresh.snapshot(Plain {})
+    assert got.score == want.score
+    assert got.counts == want.counts
+    assert got.issues == want.issues
+}
+
+/// Edits a random document many times, and compares it with a new one each time.
+priv fn check_edits(seed: u64, plan: () -> Plan) fails { EditError } {
+    let random = std.rand.seeded(seed)
+    // Half of the documents have lines that are long enough to cut.
+    let every: u64 = if seed % 2 == 0 { 20 } else { 200 }
+    let text = random_text(mut random, 600, every)
+    let s = Session.new(Plain {}, plan())
+    s.update(Plain {}, .{ opaque: random_ranges(mut random, text, random.below(12)), text: text.clone() })
+    for _ in 0..20 {
+        let from = random_edge(mut random, text)
+        let to = if random.below(3) == 0 { std.num.max(from, random_edge(mut random, text)) } else { from }
+        // Mostly small edits, as when typing.
+        if to - from > 400 && random.below(6) > 0 { to = from }
+        let insert = if random.below(4) == 0 { "" } else { random_text(mut random, 1 + random.below(3), 3) }
+        if random.below(15) == 0 { insert = random_text(mut random, 200, every) }
+        let opaque: Option<Vec<Range>> = if random.below(3) == 0 { .Some(random_ranges(mut random, insert, 1)) } else { .None }
+        text = "${text[0..from]}$insert${text[to..text.len()]}"
+        s.apply(Plain {}, .{ from, to, insert, opaque })?
+        check_fresh(mut s, text, plan)
+        // The whole text again, with some of it changed.
+        if random.below(4) > 0 { continue }
+        let source = s.source()
+        text.push(if random.below(2) == 0 { "" } else { "The end." })
+        source.text = text.clone()
+        s.update(Plain {}, source)
+        check_fresh(mut s, text, plan)
+    }
+}
+
+test "edits give the grade of the new text" (seed: u64) {
+    check_edits(seed, { => .{ context: .Some(AHEAD) } })?
+}
+
+test "edits without context after a space" (seed: u64) {
+    check_edits(seed, { => .{ context: .Some(.Line) } })?
+}
+
+test "edits of a language that reads whole documents" (seed: u64) {
+    check_edits(seed, { => .{} })?
+}
+
+test "edits with checks of words, sentences and paragraphs" (seed: u64) {
+    check_edits(seed, { => .{ context: .Some(AHEAD), checks: [.{ name: "words", scope: .Word }, .{ name: "sentences", scope: .Sentence }, .{ name: "more", scope: .Sentence }] } })?
+    check_edits(seed + 100, { => .{ context: .Some(AHEAD), checks: [.{ name: "lines", scope: .Paragraph }, .{ name: "words", scope: .Word }] } })?
+}
+
+test "edits with checks of passages" (seed: u64) {
+    check_edits(seed, { => .{ context: .Some(AHEAD), checks: [.{ name: "short", scope: .Passages { size: .{ min_words: 10, target_words: 30 } } }] } })?
+    check_edits(seed + 100, { => .{ context: .Some(AHEAD), checks: [.{ name: "short", scope: .Passages { size: .{ min_words: 5, target_words: 20 } } }, .{ name: "long", scope: .Passages { size: .{ min_words: 40, target_words: 90 } } }] } })?
+}
+
+test "edits with checks of the document and of ranges of the program" (seed: u64) {
+    check_edits(seed, { => .{ context: .Some(AHEAD), checks: [.{ name: "document", scope: .Document }, .{ name: "ranges", scope: .Custom { number: 0 } }] } })?
+    check_edits(seed + 100, { => .{ context: .Some(AHEAD), history: 0, checks: [.{ name: "again", scope: .Sentence, keeps: false }, .{ name: "sentences", scope: .Sentence }] } })?
+}
+
+/// A session with one check of sentences that takes time.
+priv fn remote_session(settings: Remote) -> Session<u32> {
+    Session.new(Plain {}, .{ context: .Some(AHEAD), checks: [.{ name: "remote", scope: .Sentence, remote: .Some(settings), versioned: true }] })
+}
+
+priv fn write(mut s: Session<u32>, text: str) { s.update(Plain {}, .{ text: text.clone(), opaque: [] }) }
+
+priv fn texts_of(s: Session<u32>, job: u64) -> Vec<str> { [s.input(unit).text.clone() for unit in s.units_of(job)] }
+
+/// Answers a job with one finding for each of its inputs.
+priv fn answer_all(mut s: Session<u32>, job: u64) {
+    for unit in s.units_of(job) { s.answer(job, unit, .Ok([.{ check: 0, code: "found", start: 0, end: 1 }])) }
+    assert s.finish(job)
+}
+
+priv fn starts_of(mut s: Session<u32>) -> Vec<u64> { [issue.start for issue in s.snapshot(Plain {}).issues] }
+
+test "a slow check gets every new sentence once" {
+    let s = remote_session(.{ batch: 2 })
+    write(mut s, "One is here. Two is here. Three is here. Two is here.")
+    assert s.snapshot(Plain {}).pending == [0]
+    assert s.take_orders() == [Order.Start { job: 1, check: 0 }, Order.Start { job: 2, check: 0 }]
+    assert texts_of(s, 1) == ["One is here.", "Two is here."]
+    assert texts_of(s, 2) == ["Three is here."]
+    answer_all(mut s, 2)
+    assert starts_of(mut s) == [26]
+    answer_all(mut s, 1)
+    assert s.is_done()
+    assert starts_of(mut s) == [0, 13, 26, 41]
+    // Sentences that moved or come back need no answer.
+    write(mut s, "Two is here. One is here.")
+    write(mut s, "Three is here.")
+    assert s.take_orders() == []
+    assert starts_of(mut s) == [0]
+}
+
+test "an edit stops the jobs that nobody needs any more" {
+    let s = remote_session(.{ batch: 2 })
+    write(mut s, "One is here. Two is here. Three is here.")
+    let _ = s.take_orders()
+    write(mut s, "Two is here. Four is here.")
+    assert s.take_orders() == [Order.Stop { job: 2 }, Order.Start { job: 3, check: 0 }]
+    assert texts_of(s, 1) == ["Two is here."]
+    assert texts_of(s, 2) == []
+    assert !s.finish(2)
+    answer_all(mut s, 3)
+    answer_all(mut s, 1)
+    assert starts_of(mut s) == [0, 13]
+}
+
+test "jobs wait for their turn and for the end of the edits" {
+    let s = Session.new(Plain {}, .{
+        context: .Some(AHEAD)
+        concurrency: 2
+        checks: [
+            .{ name: "now", scope: .Sentence, remote: .Some(.{ limit: .Some(1) }) }
+            .{ name: "later", scope: .Sentence, remote: .Some(.{ delay: 500 }) }
+        ]
+    })
+    write(mut s, "One is here. Two is here.")
+    assert s.take_orders() == [Order.Wake { check: 1, delay: 500 }, Order.Start { job: 1, check: 0 }]
+    write(mut s, "One is here. Two is here. Three is here.")
+    assert s.take_orders() == [Order.Rest { check: 1 }, Order.Wake { check: 1, delay: 500 }]
+    s.wake(1)
+    assert s.take_orders() == [Order.Start { job: 2, check: 1 }]
+    answer_all(mut s, 1)
+    assert s.take_orders() == [Order.Start { job: 3, check: 0 }]
+    assert texts_of(s, 3) == ["Two is here."]
+    write(mut s, "Three is here.")
+    assert s.take_orders() == [Order.Stop { job: 2 }, Order.Stop { job: 3 }, Order.Start { job: 4, check: 1 }, Order.Start { job: 5, check: 0 }]
+    s.flush(Plain {})
+    assert s.take_orders() == []
+}
+
+test "a check that failed runs again when asked" {
+    let s = remote_session(.{})
+    write(mut s, "One is here. Two is here.")
+    s.answer(1, s.units_of(1)[0], .Err("No answer"))
+    assert s.finish(1)
+    answer_all(mut s, 2)
+    let _ = s.take_orders()
+    let got = s.snapshot(Plain {})
+    assert got.failures == [CheckFailure { check: 0, message: "No answer" }]
+    assert got.pending == []
+    assert s.retry()
+    assert !s.retry()
+    assert s.take_orders() == [Order.Start { job: 3, check: 0 }]
+    assert texts_of(s, 3) == ["One is here."]
+    assert s.snapshot(Plain {}).failures == []
+    answer_all(mut s, 3)
+    assert starts_of(mut s) == [0, 13]
+}
+
+test "a new version of a check runs it again" {
+    let s = remote_session(.{})
+    write(mut s, "One is here. Two is here.")
+    answer_all(mut s, 1)
+    answer_all(mut s, 2)
+    write(mut s, "Two is here.")
+    let _ = s.take_orders()
+    let next = Plain { version: "2" }
+    s.update(next, .{ text: "Two is here. Three is here.", opaque: [] })
+    assert s.take_orders() == [Order.Start { job: 3, check: 0 }, Order.Start { job: 4, check: 0 }]
+    assert starts_of(mut s) == []
+    // The first sentence comes back, but what was found in it is out of date.
+    s.update(next, .{ text: "One is here. Two is here. Three is here.", opaque: [] })
+    assert [order for order in s.take_orders() if order is .Start { .. }] == [Order.Start { job: 5, check: 0 }]
+    assert texts_of(s, 5) == ["One is here."]
+}
+
+test "a document that the program scores waits for the checks it needs" {
+    let s = Session.new(Plain {}, .{ scores_document: true, checks: [.{ name: "needed", scope: .Document, remote: .Some(.{}) }, .{ name: "other", scope: .Document, remote: .Some(.{ scores: false }) }] })
+    write(mut s, "One is here. Two is here.")
+    assert s.snapshot(Plain {}).score == .None
+    answer_all(mut s, 1)
+    assert s.snapshot(Plain {}).score == .Some(3)
+    write(mut s, "")
+    assert s.snapshot(Plain {}).score == .Some(0)
+}
+
+test "an edit outside of the text is refused" {
+    let s = Session.new(Plain {}, .{ context: .Some(AHEAD) })
+    write(mut s, "Aé 😀")
+    for (from, to) in [(3u64, 2u64), (0u64, 99u64), (5u64, 5u64)] {
+        let refused = try { s.apply(Plain {}, .{ from, to, insert: "" })?; false } catch { EditError.OutOfRange => true }
+        assert refused
+    }
+    s.apply(Plain {}, .{ from: s.source().text.len(), to: s.source().text.len(), insert: " x" })?
+    assert s.source().text == "Aé 😀 x"
+}

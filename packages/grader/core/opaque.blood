@@ -1,0 +1,186 @@
+/// Stretches of a text that aren't prose, such as inline code. Each reads as one word that no check says
+/// anything about.
+namespace grader.core
+
+/// A text with its opaque ranges. They are in order, and no two touch.
+@derive(Eq)
+pub struct Source {
+    pub text: str
+    pub opaque: Vec<Range>
+}
+
+/// What a splitter sees in place of a range: a capitalized name. A full stop before it can end a sentence,
+/// but nothing inside of the range can.
+priv const PLACEHOLDER: str = "Xxxx"
+/// The form of the word for a range. It has no letters and is in no vocabulary, so it counts as a symbol.
+pub const OPAQUE_FORM: str = "\u{fffc}"
+
+/// Ranges with those that touch joined, since code with a bold middle is still one word.
+pub fn join_ranges(ranges: [Range]) -> Vec<Range> {
+    let joined: Vec<Range> = []
+    for range in ranges { add_range(mut joined, range) }
+    joined
+}
+
+/// Adds a range that comes after the others.
+priv fn add_range(mut ranges: Vec<Range>, range: Range) {
+    let last = ranges.len()
+    if last > 0 && ranges[last - 1].end == range.start { ranges[last - 1].end = range.end } else { ranges.push(range) }
+}
+
+/// Ranges that move along when `from` moves to `to`.
+priv fn moved(ranges: [Range], from: u64, to: u64) -> Vec<Range> {
+    [Range { start: range.start + to - from, end: range.end + to - from } for range in ranges]
+}
+
+/// Whether the ranges from `first` on are those of `block`, which starts at `start`.
+priv fn has_ranges(ranges: Vec<Range>, first: u64, block: Vec<Range>, start: u64) -> bool {
+    if first + block.len() > ranges.len() { return false }
+    for i in 0..block.len() {
+        if ranges[first + i].start != block[i].start + start || ranges[first + i].end != block[i].end + start { break false }
+    } else {
+        true
+    }
+}
+
+/// `source` with a separator and more text after it.
+priv fn extended(source: Source, separator: str, more: Source) -> Source {
+    let start = source.text.len() + separator.len()
+    let opaque: Vec<Range> = []
+    for range in source.opaque { opaque.push(range) }
+    for range in more.opaque { opaque.push(.{ start: range.start + start, end: range.end + start }) }
+    .{ text: "${source.text}$separator${more.text}", opaque }
+}
+
+/// The part of `source` from `from` to `end`. No range crosses either.
+priv fn cut_out(source: Source, from: u64, end: u64, mut next: u64) -> Source {
+    let first = next
+    while next < source.opaque.len() && source.opaque[next].end <= end { next += 1 }
+    .{ text: source.text[from..end].clone(), opaque: moved(source.opaque[first..next], from, 0) }
+}
+
+/// Where the lines of `source` end. A line break inside of a range is content.
+priv fn line_ends(source: Source) -> Vec<u64> {
+    let ends: Vec<u64> = []
+    let next: u64 = 0
+    let i: u64 = 0
+    while i < source.text.len() {
+        let c = chars.at(source.text, i)
+        if chars.is_line_break(c) {
+            while next < source.opaque.len() && source.opaque[next].end <= i { next += 1 }
+            if next == source.opaque.len() || i < source.opaque[next].start { ends.push(i) }
+        }
+        i += chars.width(c)
+    }
+    ends
+}
+
+/// Whether a splitter sees at least `count` UTF-16 units from `from` to `end`.
+priv fn has_length(source: Source, from: u64, end: u64, count: u64) -> bool {
+    let left = count
+    let i = from
+    for next in first_range(source.opaque, from)..source.opaque.len() {
+        let range = source.opaque[next]
+        if range.start >= end { break }
+        if chars.has_units(source.text, i, range.start, left) { return true }
+        let seen = chars.units(source.text[i..range.start]) + std.num.min(chars.units(source.text[range.start..range.end]), PLACEHOLDER.len())
+        if seen >= left { return true }
+        left -= seen
+        i = range.end
+    }
+    i <= end && chars.has_units(source.text, i, end, left)
+}
+
+/// The place of the first range that starts at `from` or later.
+priv fn first_range(ranges: Vec<Range>, from: u64) -> u64 {
+    let (low, high): (u64, u64) = (0, ranges.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if ranges[middle].start < from { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+/// The ranges after the text of `left` up to `from` has got `insert`, and then the text of `right` from
+/// `to` on. Without `inserted`, text that was typed inside of a range becomes a part of it. `same` tells that
+/// `left` and `right` are one text.
+priv fn ranges_after_edit(left: Vec<Range>, from: u64, right: Vec<Range>, to: u64, same: bool, insert: str, inserted: Option<Vec<Range>>) -> Vec<Range> {
+    let ranges: Vec<Range> = []
+    for range in left { if range.start < from { add_range(mut ranges, .{ start: range.start, end: std.num.min(range.end, from) }) } }
+    if inserted is .Some(own) {
+        for range in own { add_range(mut ranges, .{ start: range.start + from, end: range.end + from }) }
+    } else if insert.len() > 0 && same && (left.any { range => range.start < from && range.end > to }) {
+        add_range(mut ranges, .{ start: from, end: from + insert.len() })
+    }
+    let end = from + insert.len()
+    for range in right { if range.end > to { add_range(mut ranges, .{ start: std.num.max(range.start, to) - to + end, end: range.end - to + end }) } }
+    ranges
+}
+
+/// The sentences of `source`, by where they are in its text.
+priv fn split_source<D, H: Host<D>>(h: H, source: Source) -> Vec<Sentence> {
+    if source.opaque.len() == 0 { return h.split(source.text) }
+    let hidden = Hidden.new(source)
+    let sentences: Vec<Sentence> = []
+    // Where the last word or sentence ended. Two that share a placeholder can't both have its range.
+    let end: u64 = 0
+    for sentence in h.split(hidden.text) {
+        let start = std.num.max(end, hidden.start_of(source, sentence.start))
+        let words: Vec<Word> = []
+        for word in sentence.words {
+            let from = std.num.max(end, hidden.start_of(source, word.start))
+            let opaque = hidden.next < hidden.starts.len() && hidden.starts[hidden.next] < word.end
+            let to = hidden.end_of(source, word.end)
+            if from >= to { continue }
+            words.push(if opaque { .{ start: from, end: to, form: OPAQUE_FORM, opaque: .Some(true) } } else { .{ start: from, end: to, form: word.form.clone() } })
+            end = to
+        }
+        let to = hidden.end_of(source, sentence.end)
+        end = std.num.max(end, to)
+        if words.len() > 0 { sentences.push(.{ start, end: to, words }) }
+    }
+    sentences
+}
+
+/// A text with a placeholder in place of each range.
+struct Hidden {
+    text: str
+    /// Where each placeholder starts in `text`.
+    starts: Vec<u64>
+    /// The first range that doesn't end before the last position that was looked up. Sentences and words come
+    /// in order, so it only moves on.
+    next: u64
+}
+
+fn Hidden.new(source: Source) -> Hidden {
+    let text = std.text.with_capacity(source.text.len())
+    let starts: Vec<u64> = []
+    let from: u64 = 0
+    for range in source.opaque {
+        text.push(source.text[from..range.start])
+        starts.push(text.len())
+        text.push(PLACEHOLDER)
+        from = range.end
+    }
+    text.push(source.text[from..source.text.len()])
+    .{ text, starts, next: 0 }
+}
+
+/// Where something that starts at `position` starts in the original text. Inside of a placeholder, that is
+/// where its range starts.
+fn Hidden.start_of(mut hidden: Hidden, source: Source, position: u64) -> u64 {
+    while hidden.next < hidden.starts.len() && hidden.starts[hidden.next] + PLACEHOLDER.len() <= position { hidden.next += 1 }
+    if hidden.next < hidden.starts.len() && hidden.starts[hidden.next] <= position { source.opaque[hidden.next].start } else { hidden.after(source, position) }
+}
+
+/// The same for where something ends.
+fn Hidden.end_of(mut hidden: Hidden, source: Source, position: u64) -> u64 {
+    while hidden.next < hidden.starts.len() && hidden.starts[hidden.next] + PLACEHOLDER.len() < position { hidden.next += 1 }
+    if hidden.next < hidden.starts.len() && hidden.starts[hidden.next] < position { source.opaque[hidden.next].end } else { hidden.after(source, position) }
+}
+
+/// The place of a position that is after the range before `next`, and not in one.
+fn Hidden.after(hidden: Hidden, source: Source, position: u64) -> u64 {
+    if hidden.next == 0 { return position }
+    position - hidden.starts[hidden.next - 1] - PLACEHOLDER.len() + source.opaque[hidden.next - 1].end
+}

@@ -1,0 +1,97 @@
+/// Works out what checks look at.
+namespace grader.core
+
+/// An input and where it starts in the text that it was taken from.
+struct Placed {
+    start: u64
+    input: Input
+}
+
+/// The same input for a second unit. Nothing changes an input, so in JavaScript both can have it.
+/// js: #0
+priv fn same_input(input: Input) -> Input { input.clone() }
+
+/// js: #0
+priv fn same_analysis(analysis: Analysis) -> Analysis { analysis.clone() }
+
+/// The inputs of `scope` in a text.
+priv fn inputs_of<D, H: Host<D>>(h: H, scope: Scope, text: str, analysis: Analysis) -> Vec<Placed> {
+    let inputs: Vec<Placed> = []
+    match scope {
+        // An opaque word isn't worth looking up or sending.
+        .Word => for sentence in analysis.sentences {
+            for word in sentence.words {
+                if word.opaque is .Some(_) { continue }
+                let part = own_part(text, word.start, word.end)
+                let detail = Detail.Word { word: .{ start: 0, end: part.len(), form: word.form.clone() } }
+                inputs.push(.{ start: word.start, input: .{ text: part, detail } })
+            }
+        }
+        .Sentence => for i in 0..analysis.sentences.len() {
+            let sentence: view Sentence = analysis.sentences[i]
+            let (start, end) = (sentence.start, sentence.end)
+            let detail = Detail.Sentence { sentence: clipped(sentence, start, end), score: analysis.scores[i] }
+            inputs.push(.{ start, input: .{ text: own_part(text, start, end), detail } })
+        }
+        .Paragraph => {
+            let start: u64 = 0
+            while start < text.len() {
+                let c = chars.at(text, start)
+                if chars.is_line_break(c) {
+                    start += chars.width(c)
+                    continue
+                }
+                let end = line_end(text, start)
+                inputs.push(text_input(text, analysis, start, end))
+                start = end
+            }
+        }
+        .Document => inputs.push(text_input(text, analysis, 0, text.len()))
+        .Passages { size } => for range in passages(text, analysis.sentences, size) { inputs.push(text_input(text, analysis, range.start, range.end)) }
+        .Custom { number } => for range in h.ranges(number, text, analysis) { inputs.push(text_input(text, analysis, range.start, range.end)) }
+    }
+    inputs
+}
+
+/// Where the line that `start` is in ends.
+priv fn line_end(text: str, start: u64) -> u64 { chars.skip(text, start) { c => c != chars.END && !chars.is_line_break(c) } }
+
+/// A part of a text for a unit to keep. It doesn't keep a much longer text alive.
+priv fn own_part(text: str, start: u64, end: u64) -> str {
+    if text.len() > 2048 && text.len() > (end - start) * 4 { chars.detached(text[start..end]) } else { text[start..end].clone() }
+}
+
+/// The input for the text from `start` to `end`.
+priv fn text_input(text: str, analysis: Analysis, start: u64, end: u64) -> Placed {
+    if start == 0 && end == text.len() { return .{ start, input: .{ text: text.clone(), detail: .Text { analysis: same_analysis(analysis) } } } }
+    let part = own_part(text, start, end)
+    let sentences: Vec<Sentence> = []
+    let scores: Vec<f64> = []
+    let words: u64 = 0
+    // The ranges of a program can be in any order, so look for the first sentence.
+    let (low, high): (u64, u64) = (0, analysis.sentences.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if analysis.sentences[middle].end <= start { low = middle + 1 } else { high = middle }
+    }
+    for i in low..analysis.sentences.len() {
+        if analysis.sentences[i].start >= end { break }
+        let sentence = clipped(analysis.sentences[i], start, end)
+        if sentence.words.len() == 0 { continue }
+        words += sentence.words.len()
+        sentences.push(sentence)
+        scores.push(analysis.scores[i])
+    }
+    let counts = Counts { letters: count_letters(part), words, sentences: sentences.len() }
+    .{ start, input: .{ text: part, detail: .Text { analysis: .{ counts, sentences, scores } } } }
+}
+
+/// The part of a sentence from `start` to `end`, with the words that are wholly in it. Positions count from
+/// `start`.
+priv fn clipped(sentence: Sentence, start: u64, end: u64) -> Sentence {
+    let words: Vec<Word> = []
+    for word in sentence.words {
+        if word.start >= start && word.end <= end { words.push(.{ start: word.start - start, end: word.end - start, form: word.form.clone(), opaque: word.opaque }) }
+    }
+    .{ start: std.num.max(start, sentence.start) - start, end: std.num.min(end, sentence.end) - start, words }
+}

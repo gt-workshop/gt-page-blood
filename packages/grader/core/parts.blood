@@ -1,0 +1,242 @@
+/// Cuts a text into parts that can be read on their own, so that an edit only has to read a few of them.
+namespace grader.core
+
+/// Where a splitter can start over without what comes before.
+@derive(Copy, Eq, Show)
+pub enum Context {
+    /// At the start of a line.
+    Line
+    /// There, and at the start of a sentence after a space, given this many words and UTF-16 units before it
+    /// and after it.
+    Ahead { words: u64, units: u64 }
+}
+
+/// How the parts of a document may be cut.
+struct Cutter {
+    /// Whether something reads the document as a whole, so that it stays in one part.
+    whole: bool
+    /// Whether a line can be cut at a space, and how much the splitter needs on both sides of it.
+    spaces: bool
+    words: u64
+    units: u64
+    /// The passages that parts must not cut.
+    sizes: Vec<PassageSize>
+}
+
+fn Cutter.new(plan: Plan) -> Cutter {
+    let whole = plan.context is .None || plan.scores_document
+    let (words, units): (u64, u64) = if plan.context is .Some(.Ahead { words, units }) { (words, units) } else { (0, 0) }
+    let spaces = plan.context is .Some(.Ahead { .. })
+    let sizes: Vec<PassageSize> = []
+    for check in plan.checks {
+        if !check.keeps { whole = true }
+        match check.scope {
+            .Document | .Custom { .. } => whole = true
+            .Paragraph => spaces = false
+            .Passages { size } => if !sizes.contains(size) { sizes.push(size) }
+            .Word | .Sentence => ()
+        }
+    }
+    .{ whole, spaces, words, units, sizes }
+}
+
+/// A part of the document. The character between it and the part before is in neither.
+struct Part {
+    source: Source
+    /// That character, or "" for the first part.
+    separator: str
+    sentences: Vec<Sentence>
+}
+
+/// Parts to put in place of those from `first` up to `after`.
+struct Cut {
+    first: u64
+    after: u64
+    parts: Vec<Part>
+}
+
+/// How long a part of a line is at least. It is long enough that keeping track of parts costs little, and short
+/// enough to read quickly.
+priv const PART_SIZE: u64 = 384
+
+/// Reads `source`, the text that is now in place of the blocks from `first` up to `after`, and cuts it into
+/// parts. It reads as many more blocks as it takes to come to a sentence that starts where it did.
+fn Cutter.cut<D, H: Host<D>>(cutter: Cutter, h: H, blocks: Vec<Block<D>>, first: u64, after: u64, move source: Source) -> Cut {
+    if cutter.whole { return .{ first, after, parts: [.{ sentences: split_source(h, source), source, separator: "" }] } }
+    if cutter.sizes.len() > 0 { cutter.cut_passages(h, blocks, first, after, move source) } else { cutter.cut_lines(h, blocks, first, after, move source) }
+}
+
+priv fn Cutter.cut_lines<D, H: Host<D>>(cutter: Cutter, h: H, blocks: Vec<Block<D>>, from: u64, to: u64, move edited: Source) -> Cut {
+    let (first, after) = (from, to)
+    let source = edited
+    // Every block but the last of a line was cut with enough context after it to decide all that comes before.
+    if first < blocks.len() && blocks[first].separator == " " {
+        first -= 1
+        source = extended(blocks[first].source, " ", source)
+    }
+    let parts: Vec<Part> = []
+    let ends = line_ends(source)
+    ends.push(source.text.len())
+    let separator = if first < blocks.len() { blocks[first].separator.clone() } else { "" }
+    let start: u64 = 0
+    let range: u64 = 0
+    for i in 0..ends.len() {
+        let line = cut_out(source, start, ends[i], mut range)
+        let joins = cutter.spaces && i + 1 == ends.len() && after < blocks.len() && blocks[after].separator == " "
+        if !cutter.spaces || line.text.len() < 2 * PART_SIZE && !joins {
+            parts.push(.{ sentences: split_source(h, line), source: line, separator })
+        } else {
+            let sentences = if joins { cutter.rejoin(h, blocks, mut line, mut after) } else { split_source(h, line) }
+            cutter.cut_line(mut parts, line, separator, move sentences, Set.new(), false)
+        }
+        if i + 1 == ends.len() { break }
+        let next = ends[i] + chars.width(chars.at(source.text, ends[i]))
+        separator = source.text[ends[i]..next].clone()
+        start = next
+    }
+    .{ first, after, parts }
+}
+
+/// Reads a line that goes on in the block `after` it, and takes blocks into the line until the next one starts
+/// a sentence as before: the edit may have removed a full stop or made it part of an abbreviation.
+priv fn Cutter.rejoin<D, H: Host<D>>(cutter: Cutter, h: H, blocks: Vec<Block<D>>, mut line: Source, mut after: u64) -> Vec<Sentence> {
+    let step: u64 = 1
+    while after < blocks.len() && blocks[after].separator == " " {
+        // One block that didn't change shows whether it does.
+        let sentences = split_source(h, extended(line, " ", blocks[after].source))
+        let end = line.text.len()
+        let boundary = sentences.find_index { sentence => sentence.start == end + 1 } ?? 0
+        if boundary > 0 && cutter.has_context(line, sentences, 0, end) {
+            sentences.truncate(boundary)
+            return sentences
+        }
+        // Take twice as many each time, so that even reading the whole line again takes linear time.
+        for _ in 0..step {
+            if after == blocks.len() || blocks[after].separator != " " { break }
+            line = extended(line, " ", blocks[after].source)
+            after += 1
+        }
+        step *= 2
+    }
+    split_source(h, line)
+}
+
+/// Cuts the edited text at passages, and takes blocks into it until the next one starts a passage as before.
+priv fn Cutter.cut_passages<D, H: Host<D>>(cutter: Cutter, h: H, blocks: Vec<Block<D>>, from: u64, to: u64, move edited: Source) -> Cut {
+    let (first, after) = (from, to)
+    let source = edited
+    // The splitter may need what comes before in the line. At the end of the document, a short rest may now belong
+    // to the passage before it.
+    if first > 0 && (after == blocks.len() || blocks[first].separator == " ") {
+        let separator = blocks[first].separator.clone()
+        first -= 1
+        source = extended(blocks[first].source, separator, source)
+    }
+    let step: u64 = 1
+    loop {
+        // One more block shows where the last passage ends, unless the document does.
+        let ends = after == blocks.len()
+        let longer = if ends { Option<Source>.None } else { Option.Some(extended(source, blocks[after].separator, blocks[after].source)) }
+        let scan: view Source = if longer is .Some(more) { more } else { source }
+        let sentences = split_source(h, scan)
+        let cuts = shared_starts(scan.text, sentences, cutter.sizes)
+        let end = source.text.len()
+        let boundary = if ends { sentences.len() } else { sentences.find_index { sentence => sentence.start > end } ?? 0 }
+        let whole = ends || boundary > 0 && cuts.contains(boundary) && (blocks[after].separator != " " || sentences[boundary].start == end + 1 && cutter.has_context(source, sentences, 0, end))
+        if whole {
+            sentences.truncate(boundary)
+            let parts: Vec<Part> = []
+            cutter.cut_line(mut parts, source, if first < blocks.len() { blocks[first].separator } else { "" }, move sentences, cuts, true)
+            return .{ first, after, parts }
+        }
+        // Another number of words can move the ends of many passages.
+        for _ in 0..step {
+            if after == blocks.len() { break }
+            source = extended(source, blocks[after].separator, blocks[after].source)
+            after += 1
+        }
+        step *= 2
+    }
+}
+
+/// Cuts `source` before sentences where reading can start over, and adds the parts. With `by_passage`, that is only
+/// at `cuts`, which are the sentences that start a passage.
+priv fn Cutter.cut_line(cutter: Cutter, mut parts: Vec<Part>, source: Source, separator: str, move sentences: Vec<Sentence>, cuts: Set<u64>, by_passage: bool) {
+    let text: view str = source.text
+    let breaks: Vec<u64> = if by_passage { line_ends(source) } else { [] }
+    let next_break: u64 = 0
+    let next_range: u64 = 0
+    // Where the parts end, by the first sentence after them and by the character that separates them.
+    let ends: Vec<(u64, u64)> = []
+    let (first, from): (u64, u64) = (0, 0)
+    for i in 1..sentences.len() {
+        let start = sentences[i].start
+        let rest = text.len() - start
+        if by_passage {
+            if !cuts.contains(i) { continue }
+            // A short paragraph can be part of a passage that has several lines.
+            while next_break < breaks.len() && breaks[next_break] < sentences[i - 1].end { next_break += 1 }
+            if next_break < breaks.len() && breaks[next_break] < start {
+                ends.push((i, breaks[next_break]))
+                first = i
+                from = breaks[next_break] + chars.width(chars.at(text, breaks[next_break]))
+                continue
+            }
+            if !cutter.spaces { continue }
+        }
+        if rest < PART_SIZE { if by_passage { continue } else { break } }
+        while next_range < source.opaque.len() && source.opaque[next_range].end < start { next_range += 1 }
+        // Other spaces than the ordinary one can be part of a number, and this one can be part of a range.
+        let at_space = start - from > PART_SIZE && text.byte(start - 1) == ' ' && !(next_range < source.opaque.len() && source.opaque[next_range].end == start)
+        if at_space && cutter.has_context(source, sentences, first, start - 1) && cutter.has_context(source, sentences, i, text.len()) {
+            ends.push((i, start - 1))
+            first = i
+            from = start
+        }
+    }
+    ends.push((sentences.len(), text.len()))
+    // Sentences count from the start of their part.
+    let between = separator.clone()
+    let place: u64 = 0
+    let range: u64 = 0
+    let part: Vec<Sentence> = []
+    let i: u64 = 0
+    from = 0
+    for sentence in move sentences {
+        let (after, end) = ends[place]
+        if i == after {
+            parts.push(.{ source: cut_out(source, from, end, mut range), separator: between, sentences: part })
+            from = end + chars.width(chars.at(text, end))
+            between = text[end..from].clone()
+            part = []
+            place += 1
+        }
+        if from > 0 { move_back(mut sentence, from) }
+        part.push(move sentence)
+        i += 1
+    }
+    parts.push(.{ source: cut_out(source, from, text.len(), mut range), separator: between, sentences: part })
+}
+
+/// Moves a sentence `by` units towards the start.
+priv fn move_back(mut sentence: Sentence, by: u64) {
+    sentence.start -= by
+    sentence.end -= by
+    for word in mut sentence.words {
+        word.start -= by
+        word.end -= by
+    }
+}
+
+/// Whether there is enough text from sentence `first` up to `end` for the splitter not to need more.
+priv fn Cutter.has_context(cutter: Cutter, source: Source, sentences: Vec<Sentence>, first: u64, end: u64) -> bool {
+    if !cutter.spaces || !has_length(source, sentences[first].words[0].start, end, cutter.units) { return false }
+    let seen: u64 = 0
+    for i in first..sentences.len() {
+        if sentences[i].start >= end { break false }
+        seen += sentences[i].words.len()
+        if seen >= cutter.words { break true }
+    } else {
+        false
+    }
+}

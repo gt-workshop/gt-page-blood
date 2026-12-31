@@ -1,0 +1,213 @@
+/// Decides when the checks that take time run, and on what. The program does the rest, as [[Order]] says.
+namespace grader.core
+
+/// Something for a program to do. It does these in order, after each call that can give some.
+@derive(Copy, Eq, Show)
+pub enum Order {
+    /// Run a check on the inputs of a job.
+    Start { job: u64, check: u32 }
+    /// Stop a job whose answer nobody needs any more.
+    Stop { job: u64 }
+    /// Call [[Session.wake]] in so many milliseconds.
+    Wake { check: u32, delay: u64 }
+    /// Don't call it any more.
+    Rest { check: u32 }
+}
+
+/// The inputs that a check has yet to look at. They are the open units of its group.
+struct Queue {
+    check: u32
+    settings: Remote
+    group: u64
+    /// Its place among the queues of the group.
+    index: u64
+    /// The place of the next open unit to look at.
+    next: u64 = 0
+    waiting: u64 = 0
+    /// How many jobs it has.
+    running: u64 = 0
+    /// Whether it waits for the last edit to be long enough ago.
+    rests: bool = false
+    /// Whether an edit gave it more to do.
+    changed: bool = false
+}
+
+struct Job {
+    queue: u64
+    units: Vec<u64>
+    /// How many of them still need an answer.
+    remaining: u64
+}
+
+struct Queues {
+    all: Vec<Queue>
+    jobs: Map<u64, Job>
+    /// The number of the last job.
+    last: u64
+    limit: u64
+    /// Whose turn it is.
+    turn: u64
+    orders: Vec<Order>
+}
+
+fn Queues.new(limit: u64) -> Queues { .{ all: [], jobs: Map.new(), last: 0, limit, turn: 0, orders: [] } }
+
+/// Adds a queue, and gives its number.
+fn Queues.add(mut queues: Queues, move queue: Queue) -> u64 {
+    queues.all.push(queue)
+    queues.all.len() - 1
+}
+
+fn Queues.add_waiting(mut queues: Queues, number: u64) {
+    queues.all[number].waiting += 1
+    queues.all[number].changed = true
+}
+
+fn Queues.drop_waiting(mut queues: Queues, number: u64) {
+    queues.all[number].waiting -= 1
+    if queues.all[number].waiting == 0 { queues.all[number].next = 0 }
+}
+
+/// A job has one input less to answer for. Without any it stops.
+fn Queues.drop_running(mut queues: Queues, number: u64) {
+    let left: u64 = 0
+    let _ = queues.jobs.modify(number) { job =>
+        job.remaining -= 1
+        left = job.remaining
+    }
+    if left == 0 {
+        queues.end(number)
+        queues.orders.push(.Stop { job: number })
+    }
+}
+
+/// Removes a job.
+priv fn Queues.end(mut queues: Queues, number: u64) {
+    if queues.jobs.remove(number) is .Some(job) { queues.all[job.queue].running -= 1 }
+}
+
+/// Starts all that can run. An edit makes a check that has more to do wait anew, unless it has to run `now`.
+fn Units.start<D>(mut units: Units<D>, now: bool) {
+    units.queues.rest(now)
+    units.start_jobs()
+}
+
+/// A check has waited long enough after the last edit.
+fn Units.wake<D>(mut units: Units<D>, check: u32) {
+    if units.owners[check.to_u64()].queue is .Some(queue) { units.queues.all[queue].rests = false }
+    units.start_jobs()
+}
+
+/// Decides which checks wait before they run.
+priv fn Queues.rest(mut queues: Queues, now: bool) {
+    for i in 0..queues.all.len() {
+        let queue: view Queue = queues.all[i]
+        if !queue.changed && !now && queue.waiting > 0 { continue }
+        let (check, delay) = (queue.check, queue.settings.delay)
+        let rests = !now && queue.waiting > 0 && delay > 0
+        if queue.rests { queues.orders.push(.Rest { check }) }
+        if rests { queues.orders.push(.Wake { check, delay }) }
+        queues.all[i].rests = rests
+        queues.all[i].changed = false
+    }
+}
+
+/// Starts jobs, with each queue in turn, as far as the limits allow.
+priv fn Units.start_jobs<D>(mut units: Units<D>) {
+    let skipped: u64 = 0
+    while units.queues.jobs.len() < units.queues.limit && skipped < units.queues.all.len() {
+        let number = units.queues.turn
+        units.queues.turn = (number + 1) % units.queues.all.len()
+        let queue: view Queue = units.queues.all[number]
+        if queue.rests || queue.waiting == 0 || queue.running >= (queue.settings.limit ?? units.queues.limit) {
+            skipped += 1
+            continue
+        }
+        skipped = 0
+        units.start_job(number)
+    }
+}
+
+/// Gives a job the next units that a queue has to look at.
+priv fn Units.start_job<D>(mut units: Units<D>, number: u64) {
+    let queue: view Queue = units.queues.all[number]
+    let (check, group, index, batch) = (queue.check, queue.group, queue.index, queue.settings.batch)
+    let (next, waiting) = (queue.next, queue.waiting)
+    let job = units.queues.last + 1
+    let taken: Vec<u64> = []
+    while waiting > 0 && taken.len() < batch {
+        let place = units.groups[group].open.places[next]
+        next += 1
+        if units.all[place.unit].open != place.ticket || units.all[place.unit].states[index] != .Waiting { continue }
+        units.all[place.unit].states[index] = .Running { job }
+        taken.push(place.unit)
+        waiting -= 1
+    }
+    units.queues.all[number].next = if waiting == 0 { 0 } else { next }
+    units.queues.all[number].waiting = waiting
+    units.queues.all[number].running += 1
+    units.queues.last = job
+    units.queues.jobs.insert(job, .{ queue: number, remaining: taken.len(), units: taken })
+    units.queues.orders.push(.Start { job, check })
+}
+
+/// The checks that aren't done.
+fn Queues.pending(queues: Queues) -> Vec<u32> { [queue.check for queue in queues.all if queue.waiting > 0 || queue.running > 0] }
+
+/// The units that a job still has to look at.
+fn Units.units_of<D>(units: Units<D>, job: u64) -> Vec<u64> {
+    let .Some(work) = units.queues.jobs.get_view(job) else { return [] }
+    [number for number in work.units if units.needs(job, number)]
+}
+
+/// Whether a job still has to look at a unit.
+fn Units.needs<D>(units: Units<D>, job: u64, number: u64) -> bool {
+    let .Some(work) = units.queues.jobs.get_view(job) else { return false }
+    let index = units.queues.all[work.queue].index
+    index < units.all[number].states.len() && units.all[number].states[index] == .Running { job }
+}
+
+/// Takes in what a job found in a unit, or why it failed.
+fn Units.answer<D>(mut units: Units<D>, job: u64, number: u64, move answer: Result<Vec<Issue<D>>, str>) {
+    if !units.needs(job, number) { return }
+    let .Some(work) = units.queues.jobs.get_view(job) else { return }
+    let queue = work.queue
+    let index = units.queues.all[queue].index
+    match move answer {
+        .Ok(issues) => {
+            units.all[number].states[index] = .Done
+            units.all[number].issues.append_move(issues)
+            units.mark(number)
+        }
+        .Err(message) => {
+            units.all[number].states[index] = .Failed
+            units.all[number].failures.push(.{ queue, message })
+            if units.all[number].failures.len() == 1 { units.failed.push(number) }
+        }
+    }
+    if units.all[number].states.any({ state => state is .Waiting | .Running { .. } }) { return }
+    if units.all[number].failures.len() == 0 { units.all[number].states = [] }
+    units.close(number)
+}
+
+/// Ends a job that has all its answers. An edit may have ended it before.
+fn Units.finish<D>(mut units: Units<D>, job: u64) -> bool {
+    if !units.queues.jobs.contains(job) { return false }
+    units.queues.end(job)
+    units.start_jobs()
+    true
+}
+
+/// Why checks failed. A check that failed for several inputs has the last reason.
+fn Units.failures<D>(units: Units<D>) -> Vec<CheckFailure> {
+    let found: Vec<CheckFailure> = []
+    for number in units.failed {
+        for failure in units.all[number].failures {
+            let check = units.queues.all[failure.queue].check
+            let known = for i in 0..found.len() { if found[i].check == check { break i } } else { found.len() }
+            let last = CheckFailure { check, message: failure.message.clone() }
+            if known == found.len() { found.push(last) } else { found[known] = last }
+        }
+    }
+    found
+}

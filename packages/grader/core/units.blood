@@ -1,0 +1,407 @@
+/// The inputs of checks and what was found in each. A text that is in the document twice, or that an undo
+/// brings back, is only checked once.
+namespace grader.core
+
+/// The number of no unit, and the place of a unit that isn't in a list.
+const NONE: u64 = 0x3fff_ffff
+
+/// The checks that look at the same inputs.
+struct Group {
+    scope: Scope
+    /// Whether they can use results again. If not, every input is a unit of its own.
+    keeps: bool
+    /// The checks that are done right away.
+    local: Vec<u32>
+    /// The queues of the others.
+    remote: Vec<u64>
+    /// A unit for each text. It leads to the other ones with that text.
+    by_text: Map<str, u64>
+    /// The units that a queue isn't done with.
+    open: Line
+}
+
+/// An input for the checks of a group.
+struct Unit<D> {
+    group: u64
+    input: Input
+    /// The next unit with the same text, but with other sentences, forms or scores.
+    variant: u64
+    /// Where it is in the document. A unit that is nowhere can still be in the history.
+    uses: Vec<Use>
+    issues: Vec<Issue<D>>
+    /// Its place in [[Units.marked]], or [[NONE]].
+    mark: u64
+    /// How far each queue of the group is, or nothing when all are done.
+    states: Vec<Progress>
+    failures: Vec<Failure>
+    /// Its tickets for the open units of the group and for the history, or 0.
+    open: u64
+    kept: u64
+    /// How much room it takes in the history.
+    size: u64
+}
+
+@derive(Copy, Eq)
+enum Progress { Waiting, Running { job: u64 }, Done, Failed }
+
+/// Why a check failed.
+struct Failure { queue: u64, message: str }
+
+/// A place in [[Units.placements]].
+@derive(Copy)
+struct Use { block: u64, index: u64 }
+
+/// A unit that a block uses, where it starts in the block, and its place in the uses of the unit.
+struct Placement { unit: u64, start: u64, place: u64 }
+
+/// The group and the queue of a check.
+@derive(Copy)
+struct Owner { group: u64, queue: Option<u64> }
+
+struct Units<D> {
+    groups: Vec<Group>
+    /// By the number of the check.
+    owners: Vec<Owner>
+    all: Vec<Unit<D>>
+    /// The numbers of units that are gone.
+    free: Vec<u64>
+    /// What each block uses.
+    placements: Vec<Vec<Placement>>
+    /// The units in the document that have issues.
+    marked: Vec<u64>
+    /// Those with a check that failed, in the order in which that happened.
+    failed: Vec<u64>
+    /// Units that an edit made and doesn't use yet. When it stops halfway, the next edit removes them.
+    drafts: Vec<u64>
+    /// Units that aren't in the document any more, with how much room they take and may take.
+    history: Line
+    kept: u64
+    budget: u64
+    queues: Queues
+}
+
+/// Units in the order in which they came. Any of them can leave, and then its place stays behind for a while.
+struct Line {
+    places: Vec<Place>
+    len: u64
+    /// The last ticket that was given out.
+    ticket: u64
+}
+
+/// A place is held by the unit that has the ticket for it.
+@derive(Copy)
+struct Place { unit: u64, ticket: u64 }
+
+fn Line.new() -> Line { .{ places: [], len: 0, ticket: 0 } }
+
+/// Lets a unit in, and gives its ticket.
+fn Line.enter(mut line: Line, unit: u64) -> u64 {
+    line.ticket += 1
+    line.len += 1
+    line.places.push(.{ unit, ticket: line.ticket })
+    line.ticket
+}
+
+fn Units.new<D>(plan: Plan) -> Units<D> {
+    let groups: Vec<Group> = []
+    let owners: Vec<Owner> = []
+    let queues = Queues.new(plan.concurrency)
+    for i in 0..plan.checks.len() {
+        let check: view Check = plan.checks[i]
+        let number = for g in 0..groups.len() { if groups[g].scope == check.scope && groups[g].keeps == check.keeps { break g } } else { groups.len() }
+        if number == groups.len() { groups.push(.{ scope: check.scope, keeps: check.keeps, local: [], remote: [], by_text: Map.new(), open: Line.new() }) }
+        if check.remote is .Some(settings) {
+            let queue = queues.add(.{ check: i.to_u32(), settings, group: number, index: groups[number].remote.len() })
+            groups[number].remote.push(queue)
+            owners.push(.{ group: number, queue: .Some(queue) })
+        } else {
+            groups[number].local.push(i.to_u32())
+            owners.push(.{ group: number, queue: .None })
+        }
+    }
+    .{ groups, owners, all: [], free: [], placements: [], marked: [], failed: [], drafts: [], history: Line.new(), kept: 0, budget: plan.history, queues }
+}
+
+/// Finds or makes a unit for each input in a text. New units are checked as far as that can be done right away.
+fn Units.place<D, H: Host<D>>(mut units: Units<D>, h: H, text: str, analysis: Analysis) -> Vec<Placement> {
+    let placements: Vec<Placement> = []
+    for first in 0..units.groups.len() {
+        // A scope has up to two groups, and its inputs are only worked out once.
+        let scope = units.groups[first].scope
+        if (for g in 0..first { if units.groups[g].scope == scope { break true } } else { false }) { continue }
+        let second = for g in first + 1..units.groups.len() { if units.groups[g].scope == scope { break g } } else { NONE }
+        for placed in move inputs_of(h, scope, text, analysis) {
+            let Placed { start, input } = move placed
+            if second != NONE {
+                placements.push(.{ unit: units.unit_for(h, first, same_input(input)), start, place: 0 })
+                placements.push(.{ unit: units.unit_for(h, second, input), start, place: 0 })
+            } else {
+                placements.push(.{ unit: units.unit_for(h, first, input), start, place: 0 })
+            }
+        }
+    }
+    placements
+}
+
+priv fn Units.unit_for<D, H: Host<D>>(mut units: Units<D>, h: H, group: u64, move input: Input) -> u64 {
+    let keeps = units.groups[group].keeps
+    let variant = if keeps { units.groups[group].by_text.lookup(input.text) ?? NONE } else { NONE }
+    let known = variant
+    while known != NONE {
+        if units.all[known].input.detail == input.detail { return known }
+        known = units.all[known].variant
+    }
+    let issues: Vec<Issue<D>> = if units.groups[group].local.len() == 0 { [] } else { h.check(units.groups[group].local, input) }
+    let states: Vec<Progress> = []
+    for _ in 0..units.groups[group].remote.len() { states.push(.Waiting) }
+    let text = input.text.clone()
+    let unit = Unit { group, input, variant, uses: [], issues, mark: NONE, states, failures: [], open: 0, kept: 0, size: 0 }
+    let number = units.free.try_pop() ?? units.all.len()
+    if number == units.all.len() { units.all.push(unit) } else { units.all[number] = unit }
+    if keeps { units.groups[group].by_text.insert(text, number) }
+    units.drafts.push(number)
+    number
+}
+
+/// Removes the units of an edit that stopped halfway.
+fn Units.drop_drafts<D>(mut units: Units<D>) {
+    for number in std.mem.take(mut units.drafts) { units.forget(number) }
+}
+
+/// Puts the units of a new block in the document. The number of the block is the next one, or that of a block that
+/// is gone.
+fn Units.attach<D>(mut units: Units<D>, block: u64, move placements: Vec<Placement>) {
+    for i in 0..placements.len() {
+        let number = placements[i].unit
+        let uses = units.all[number].uses.len()
+        placements[i].place = uses
+        units.all[number].uses.push(.{ block, index: i })
+        if uses == 0 { units.enter(number) }
+    }
+    if block == units.placements.len() { units.placements.push(placements) } else { units.placements[block] = placements }
+}
+
+/// Takes the units of a block out of the document. Those that it was the last to use go to the history, unless
+/// a check in their group is outdated.
+fn Units.detach<D>(mut units: Units<D>, block: u64, outdated: Vec<u64>) {
+    let gone = std.mem.take(mut units.placements[block])
+    for i in 0..gone.len() {
+        let (number, place) = (gone[i].unit, gone[i].place)
+        let last = units.all[number].uses.len() - 1
+        if place < last {
+            let moved = units.all[number].uses[last]
+            units.all[number].uses[place] = moved
+            if moved.block == block { gone[moved.index].place = place } else { units.placements[moved.block][moved.index].place = place }
+        }
+        units.all[number].uses.truncate(last)
+        if last == 0 { units.leave(number, !outdated.contains(units.all[number].group)) }
+    }
+    units.clean_failed()
+}
+
+/// A unit comes into the document: a new one, or one from the history.
+priv fn Units.enter<D>(mut units: Units<D>, number: u64) {
+    if units.all[number].kept != 0 { units.leave_history(number) }
+    units.mark(number)
+    let group = units.all[number].group
+    let open = false
+    for i in 0..units.all[number].states.len() {
+        if units.all[number].states[i] != .Waiting { continue }
+        units.queues.add_waiting(units.groups[group].remote[i])
+        open = true
+    }
+    if open { units.all[number].open = units.groups[group].open.enter(number) }
+}
+
+/// A unit leaves the document. It goes to the history if it `keeps` and there is room.
+priv fn Units.leave<D>(mut units: Units<D>, number: u64, keeps: bool) {
+    let group = units.all[number].group
+    for i in 0..units.all[number].states.len() {
+        match units.all[number].states[i] {
+            .Waiting => units.queues.drop_waiting(units.groups[group].remote[i])
+            .Running { job } => units.queues.drop_running(job)
+            .Failed => ()
+            .Done => continue
+        }
+        units.all[number].states[i] = .Waiting
+    }
+    units.all[number].failures = []
+    units.close(number)
+    units.unmark(number)
+    let size = units.all[number].room()
+    if !keeps || !units.groups[group].keeps || size > units.budget {
+        units.forget(number)
+        return
+    }
+    units.all[number].size = size
+    units.all[number].kept = units.history.enter(number)
+    units.kept += size
+    let i: u64 = 0
+    while units.kept > units.budget {
+        let oldest = units.history.places[i]
+        if units.all[oldest.unit].kept == oldest.ticket {
+            units.leave_history(oldest.unit)
+            units.forget(oldest.unit)
+        }
+        i += 1
+    }
+    let all: view Vec<Unit<D>> = units.all
+    let _ = units.history.clean { place => all[place.unit].kept == place.ticket }
+}
+
+/// About how many bytes a unit takes.
+priv fn Unit.room<D>(unit: Unit<D>) -> u64 {
+    let words = match unit.input.detail {
+        .Word { .. } => 1
+        .Sentence { sentence, .. } => sentence.words.len()
+        .Text { analysis } => analysis.counts.words
+    }
+    192 + 2 * unit.input.text.len() + 96 * words + 128 * unit.issues.len()
+}
+
+priv fn Units.leave_history<D>(mut units: Units<D>, number: u64) {
+    units.all[number].kept = 0
+    units.kept -= units.all[number].size
+    units.history.len -= 1
+}
+
+/// Forgets what was found before in inputs that aren't in the document any more, for groups with an outdated check.
+fn Units.drop_history<D>(mut units: Units<D>, outdated: Vec<u64>) {
+    for number in 0..units.all.len() {
+        if units.all[number].kept == 0 || !outdated.contains(units.all[number].group) { continue }
+        units.leave_history(number)
+        units.forget(number)
+    }
+}
+
+/// Removes a unit that nothing uses.
+priv fn Units.forget<D>(mut units: Units<D>, number: u64) {
+    let group = units.all[number].group
+    if units.groups[group].keeps {
+        let text: view str = units.all[number].input.text
+        let after = units.all[number].variant
+        let first = units.groups[group].by_text.lookup(text) ?? NONE
+        if first != number {
+            while units.all[first].variant != number { first = units.all[first].variant }
+            units.all[first].variant = after
+        } else if after == NONE {
+            let _ = units.groups[group].by_text.remove(text)
+        } else {
+            units.groups[group].by_text.insert(text.to_owned(), after)
+        }
+    }
+    units.all[number].input = .{ text: "", detail: .Word { word: .{ start: 0, end: 0, form: "" } } }
+    units.all[number].issues = []
+    units.free.push(number)
+}
+
+/// Takes a unit out of the open ones once no queue has to look at it.
+fn Units.close<D>(mut units: Units<D>, number: u64) {
+    if units.all[number].open == 0 { return }
+    units.all[number].open = 0
+    let group = units.all[number].group
+    units.groups[group].open.len -= 1
+    let all: view Vec<Unit<D>> = units.all
+    let moved = units.groups[group].open.clean { place => all[place.unit].open == place.ticket }
+    if moved { for queue in units.groups[group].remote { units.queues.all[queue].next = 0 } }
+}
+
+/// Has a queue look at a unit again.
+fn Units.restart<D>(mut units: Units<D>, number: u64, queue: u64) {
+    let (group, index) = (units.all[number].group, units.queues.all[queue].index)
+    if units.all[number].states.len() == 0 { for _ in 0..units.groups[group].remote.len() { units.all[number].states.push(.Done) } }
+    match units.all[number].states[index] {
+        .Waiting => units.queues.drop_waiting(queue)
+        .Running { job } => units.queues.drop_running(job)
+        .Failed => units.all[number].failures.retain { failure => failure.queue != queue }
+        .Done => ()
+    }
+    units.all[number].states[index] = .Waiting
+    if units.all[number].open == 0 { units.all[number].open = units.groups[group].open.enter(number) }
+    units.queues.add_waiting(queue)
+    units.queues.all[queue].next = 0
+}
+
+/// Runs the checks that failed again, and tells whether there are any.
+fn Units.retry<D>(mut units: Units<D>) -> bool {
+    if units.failed.len() == 0 { return false }
+    for number in std.mem.take(mut units.failed) {
+        for queue in [failure.queue for failure in units.all[number].failures] { units.restart(number, queue) }
+    }
+    true
+}
+
+/// Takes units without a failure out of the failed ones.
+priv fn Units.clean_failed<D>(mut units: Units<D>) {
+    if units.failed.len() == 0 { return }
+    let all: view Vec<Unit<D>> = units.all
+    units.failed.retain { number => all[number].failures.len() > 0 }
+}
+
+/// Lists a unit of the document if it has issues.
+fn Units.mark<D>(mut units: Units<D>, number: u64) {
+    if units.all[number].mark != NONE || units.all[number].issues.len() == 0 { return }
+    units.all[number].mark = units.marked.len()
+    units.marked.push(number)
+}
+
+priv fn Units.unmark<D>(mut units: Units<D>, number: u64) {
+    let mark = units.all[number].mark
+    if mark == NONE { return }
+    let last = units.marked[units.marked.len() - 1]
+    units.marked[mark] = last
+    units.all[last].mark = mark
+    units.marked.truncate(units.marked.len() - 1)
+    units.all[number].mark = NONE
+}
+
+/// Forgets the places that nothing holds when they are most of a long line, and tells whether it did.
+priv fn Line.clean(mut line: Line, holds: |Place| -> bool) -> bool {
+    if line.places.len() < 64 || line.places.len() < 2 * line.len { return false }
+    line.places.retain(holds)
+    true
+}
+
+/// Adds the issues of all units, by where they are in the document. `starts` has the start of each block.
+fn Units.add_issues<D: Copy + std.Storable>(units: Units<D>, starts: Vec<u64>, mut issues: Vec<Issue<D>>) {
+    for number in units.marked {
+        for item in units.all[number].uses {
+            let start = starts[item.block] + units.placements[item.block][item.index].start
+            for issue in units.all[number].issues { issues.push(issue.moved(start)) }
+        }
+    }
+}
+
+/// What a check whose version changed found in a unit. It has yet to run if it has a queue.
+struct Rerun<D> { unit: u64, check: u32, issues: Vec<Issue<D>> }
+
+/// Runs checks whose version changed again, on the units that are still in the document after an edit. That takes
+/// away `leaving` blocks, and uses the units in `placed`.
+fn Units.rerun<D: Copy + std.Storable, H: Host<D>>(units: Units<D>, h: H, changed: Vec<u32>, leaving: Vec<u64>, placed: Set<u64>) -> Vec<Rerun<D>> {
+    let reruns: Vec<Rerun<D>> = []
+    for check in changed {
+        let owner = units.owners[check.to_u64()]
+        for number in 0..units.all.len() {
+            let unit: view Unit<D> = units.all[number]
+            // The edit's own new units are up to date.
+            if unit.group != owner.group || unit.uses.len() == 0 && unit.kept == 0 { continue }
+            let stays = placed.contains(number) || (unit.uses.any { item => !leaving.contains(item.block) })
+            if !stays { continue }
+            let issues: Vec<Issue<D>> = if owner.queue is .None { h.check([check], unit.input) } else { [] }
+            reruns.push(.{ unit: number, check, issues })
+        }
+    }
+    reruns
+}
+
+/// Puts what [[Units.rerun]] found in place of what was found before.
+fn Units.update<D>(mut units: Units<D>, move reruns: Vec<Rerun<D>>) {
+    for rerun in move reruns {
+        let Rerun { unit, check, issues } = move rerun
+        units.all[unit].issues.retain { issue => issue.check != check }
+        units.all[unit].issues.append_move(move issues)
+        if units.all[unit].issues.len() == 0 { units.unmark(unit) } else { units.mark(unit) }
+        if units.owners[check.to_u64()].queue is .Some(queue) { units.restart(unit, queue) }
+    }
+    units.clean_failed()
+}
