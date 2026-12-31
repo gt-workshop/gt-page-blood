@@ -123,6 +123,7 @@ pub fn build_as(roots: Vec<str>, extras: Vec<str>, fast: bool, load: |Vec<str>| 
         }
     }
     if out.refused.len() == 0 {
+        if fast { share_words(mut items) }
         tell_apart(mut items)
         let types = write_types(items, extras, w)
         out.files = write_files(move items, fast, mut out.wasm)
@@ -330,7 +331,7 @@ priv fn lower_member(m: Member, w: Whole, twin: Pause) -> Option<Item> fails { R
                 if does.waits is .Some(path) { fail Refused { text: "makes a value that ${chain(path)} and that waits; keep the promise of `js.start` instead" } }
                 let block = cfg.closures.rows[blood.Ordinal.index(made)]
                 let value = js_call(function_of(mut c, m, block.body, [], .None)?, [])
-                finish_code(mut value, mut c.vars)?
+                finish_code(mut value, mut c.vars, w.fast)?
                 return .Some(Item { name: m.name.clone(), ns: m.ns.clone(), path: m.path.clone(), js: def_name(m, kind), shape: .Value, code: value, vars: c.vars, public: m.public })
             }
             let dicts = add_bounds(mut c, m, 0)
@@ -341,7 +342,7 @@ priv fn lower_member(m: Member, w: Whole, twin: Pause) -> Option<Item> fails { R
                 let acts = code.starts_with("!")
                 let value = Js { op: .Raw, text: if acts { code[1..code.len()].clone() } else { code.clone() }, fixed: true, kids: given.clone() }
                 let f = js_node(.Arrow, [js_node(.Params, given), js_node(.Seq, [js_node(.Return, [value])])])
-                finish_code(mut f, mut c.vars)?
+                finish_code(mut f, mut c.vars, w.fast)?
                 return .Some(Item { name: m.name.clone(), ns: m.ns.clone(), path: m.path.clone(), js: def_name(m, kind), shape: .Function, code: f, vars: c.vars, public: m.public })
             }
             let services = add_services(mut c, m, needed(m, m.name, m.sig))
@@ -360,7 +361,7 @@ priv fn lower_member(m: Member, w: Whole, twin: Pause) -> Option<Item> fails { R
             } else { f.kids[0].kids.append_move(dicts); for (_, id) in services { f.kids[0].kids.push(js_var(id)) } }
             if c.signal is .Some(s) { f.kids[0].kids.push(js_var(s)) }
             if pause is .Yields { f.text = GENERATOR }
-            finish_code(mut f, mut c.vars)?
+            finish_code(mut f, mut c.vars, w.fast)?
             if kind is .Component | .Helper { check_layers(f)? }
             let shape: Shape = .Function
             let js = def_name(m, kind)
@@ -372,7 +373,7 @@ priv fn lower_member(m: Member, w: Whole, twin: Pause) -> Option<Item> fails { R
             let .Some(cfg) = m.body() else { fail Refused { text: "has no value" } }
             let c = start(m, m.ops, true, w)
             let value = js_call(function_of(mut c, m, cfg, [], .None)?, [])
-            finish_code(mut value, mut c.vars)?
+            finish_code(mut value, mut c.vars, w.fast)?
             .Some(Item { name: m.name.clone(), ns: m.ns.clone(), path: m.path.clone(), js: def_name(m, .Plain), shape: .Value, code: value, vars: c.vars, public: m.public })
         }
         .Impl { target, .. } => {
@@ -421,14 +422,14 @@ priv fn lower_member(m: Member, w: Whole, twin: Pause) -> Option<Item> fails { R
             }
             if whole.mentions(itself) > 0 { whole = with_itself(whole, itself) }
             if dicts.len() > 0 { whole = js_node(.Arrow, [js_node(.Params, dicts), js_node(.Seq, [js_node(.Return, [whole])])]) }
-            finish_tidied(mut whole, mut c.vars)?
+            finish_tidied(mut whole, mut c.vars, w.fast)?
             .Some(Item { name: m.name.clone(), ns: m.ns.clone(), path: m.path.clone(), js: def_name(m, .Plain), shape: .Value, code: whole, vars: c.vars, public: m.public })
         }
         .Refined => {
             let .Some(cfg) = m.body() else { fail Refused { text: "has no rule" } }
             let c = start(m, m.ops, true, w)
             let f = function_of(mut c, m, cfg, [blood.Ordinal.of(0)], .None)?
-            finish_code(mut f, mut c.vars)?
+            finish_code(mut f, mut c.vars, w.fast)?
             .Some(Item { name: m.name.clone(), ns: m.ns.clone(), path: m.path.clone(), js: "is${capital(def_name(m, .Plain))}", shape: .Function, code: f, vars: c.vars, public: m.public })
         }
         // Its own code is made of system calls.
@@ -500,7 +501,7 @@ priv fn lower_layer(m: Member, w: Whole) -> Option<Item> fails { Refused } {
     let takes = [js_var(id) for id in held]
     for (_, id) in given { takes.push(js_var(id)) }
     if takes.len() > 0 { whole = js_rt("layer", [js_node(.Arrow, [js_node(.Params, takes), js_node(.Seq, [js_node(.Return, [whole])])])]) }
-    finish_code(mut whole, mut c.vars)?
+    finish_code(mut whole, mut c.vars, w.fast)?
     .Some(Item { name: m.name.clone(), ns: m.ns.clone(), path: m.path.clone(), js: layer_name(def_name(m, .Plain)), shape: .Value, code: whole, vars: c.vars, public: m.public })
 }
 /// An object whose methods call each other through the variable `itself`.
@@ -509,17 +510,18 @@ priv fn shift(mut n: Js, by: u32) {
     if n.op is .Var | .Set | .Kids | .Put | .Catch { n.id += by }
     for k in mut n.kids { shift(mut k, by) }
 }
-priv fn finish_code(mut n: Js, mut vars: Vec<Var>) fails { Refused } {
+priv fn finish_code(mut n: Js, mut vars: Vec<Var>, fast: bool) fails { Refused } {
     if !lands(n, [], .Written) { fail lost() }
-    finish_tidied(mut n, mut vars)?
+    finish_tidied(mut n, mut vars, fast)?
 }
 /// The same for code that was checked and may have been tidied before.
-priv fn finish_tidied(mut n: Js, mut vars: Vec<Var>) fails { Refused } {
+priv fn finish_tidied(mut n: Js, mut vars: Vec<Var>, fast: bool) fails { Refused } {
     tidy(mut n, mut vars)
     to_jsx(mut n, mut vars)?
     tidy(mut n, mut vars)
     write_deps(mut n, mut vars)?
     tidy(mut n, mut vars)
+    if fast { read_parts(mut n, mut vars) }
     key_props(mut n)
     // Reading what nothing wrote would be a mistake of this compiler.
     let u = js_uses(n, vars.len())

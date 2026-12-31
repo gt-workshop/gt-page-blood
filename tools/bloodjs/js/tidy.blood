@@ -19,6 +19,7 @@ pub fn tidy(mut root: Js, mut vars: Vec<Var>) {
             let _ = put_known(mut root, known)
             u = js_uses(root, vars.len())
         }
+        if part_tuples(mut root, mut vars, u) { u = js_uses(root, vars.len()) }
         tidy_node(mut root, vars, u)
         end_function(mut root)
         let after = root.print_of()
@@ -97,9 +98,9 @@ priv fn put_known(mut n: Js, known: Vec<Option<Js>>) -> bool {
     changed
 }
 /// Whether evaluating the node makes a list or an object.
-priv fn Js.makes(n: Js) -> bool { n.op is .Arr | .Obj || n.kids.any { k => k.makes() } }
+pub fn Js.makes(n: Js) -> bool { n.op is .Arr | .Obj || n.kids.any { k => k.makes() } }
 /// Whether evaluating the node runs a call, which may trap even when it is pure.
-priv fn Js.calls(n: Js) -> bool {
+pub fn Js.calls(n: Js) -> bool {
     match n.op {
         .Call | .Method | .Raw | .Await | .Yield => true
         .At => n.text == "checked"
@@ -136,7 +137,7 @@ priv fn tidy_node(mut n: Js, vars: Vec<Var>, u: Uses) {
         else if n.kids[0].op is .Arrow && n.kids[0].text != GENERATOR && n.kids.len() == 1 {
             let body = n.kids[0].kids[1]
             if body.kids.len() == 1 && body.kids[0].op is .Return && body.kids[0].kids.len() == 1 { n = std.mem.take(mut n.kids[0].kids[1].kids[0].kids[0]) }
-        }
+        } else if calls_written(n) { value_in_place(mut n, u) }
         .Arrow => tidy_arrow(mut n, vars)
         // Whoever waits for this function asks the same signal once more.
         .Return => if n.kids.len() == 1 && n.kids[0].op is .Call && n.kids[0].kids[0].op is .Rt && n.kids[0].kids[0].text == "live" && n.kids[0].kids[2].op is .Await { n = js_node(.Return, [n.kids[0].kids[2].clone()]) }
@@ -146,10 +147,13 @@ priv fn tidy_node(mut n: Js, vars: Vec<Var>, u: Uses) {
             if (n.kids.any { f => f.op is .Field && f.kids[0].is_lit("undefined") }) && !(n.kids.any { f => f.op is .Spread }) { n.kids = [f.clone() for f in n.kids if !(f.op is .Field && f.kids[0].is_lit("undefined"))] }
         }
         // What is absent takes the other side of `??` whichever way it is absent.
-        .Bin => if n.text == "??" && n.kids[0].op is .Raw && n.kids[0].text.starts_with("(") && n.kids[0].text.ends_with(" ?? undefined)") { let t = n.kids[0].text; n.kids[0].text = t[1..t.len() - 14].clone() }
+        .Bin => if n.text == "??" && n.kids[0].op is .Raw && n.kids[0].text.starts_with("(") && n.kids[0].text.ends_with(" ?? undefined)") { let t = n.kids[0].text; n.kids[0].text = t[1..t.len() - 14].clone() } else { fold_bits(mut n) }
         .Raw => if n.text == "#0" && n.kids.len() == 1 { n = n.kids[0].clone() }
             else if n.text == "#0()" && n.kids.len() == 1 && n.kids[0].op is .Arrow { n = js_call(n.kids[0].clone(), []) }
             else if n.text == "undefined" { n = js_lit("undefined") }
+            else if direct_call(n) is .Some(call) { n = call }
+            // All of a text is that text.
+            else if n.id == PURE && n.text == "#0.slice(#1, #2)" && n.kids[2].op is .Get && n.kids[2].text == "length" && n.kids[2].kids[0] == n.kids[0] { n = if n.kids[1].is_lit("0") { n.kids[0].clone() } else { js_pure("#0.slice(#1)", [n.kids[0].clone(), n.kids[1].clone()]) } }
             else if n.text == "({ ...#0, [#1]: #2 })" && n.kids[1].op is .Text { n = js_node(.Obj, [js_node(.Spread, [n.kids[0].clone()]), js_named(.Field, n.kids[1].text, [n.kids[2].clone()])]) }
             // What a library made has no defaults of Blood's in it.
             else if n.text == "({ ...#0, ...#1 })" { n = js_node(.Obj, [js_node(.Spread, [n.kids[0].clone()]), Js { op: .Spread, fixed: true, kids: [n.kids[1].clone()] }]) }
@@ -436,14 +440,20 @@ priv fn tidy_block(mut n: Js) {
     let body = as_seq(std.mem.take(mut n.kids[0]))
     for i in 0..body.kids.len() { if i + 1 < body.kids.len() && body.kids[i].op is .Block && rest_at_jump(mut body.kids, i, Js { op: .Break, id: label }) { break } }
     let k = body.kids.len()
-    // Leaving a block right after a loop is leaving the loop.
-    if k > 0 && body.kids[k - 1].op is .Loop | .For | .ForOf {
-        let own = body.kids[k - 1].id
-        redirect(mut body.kids[k - 1], .Break, label, Js { op: .Break, id: own })
-    }
+    if k > 0 { leave_loops(mut body.kids[k - 1], label) }
     if count_jumps(body, .Break, label) == 0 { n = body } else { n.kids = [body] }
 }
 
+/// Leaving a block from a loop that nothing in the block follows is leaving the loop.
+priv fn leave_loops(mut n: Js, label: u32) {
+    match n.op {
+        .Loop | .For | .ForOf => { let own = n.id; redirect(mut n, .Break, label, Js { op: .Break, id: own }) }
+        .Seq => { let k = n.kids.len(); if k > 0 { leave_loops(mut n.kids[k - 1], label) } }
+        .If => { leave_loops(mut n.kids[1], label); leave_loops(mut n.kids[2], label) }
+        .Block => leave_loops(mut n.kids[0], label)
+        _ => ()
+    }
+}
 priv fn tidy_loop(mut n: Js, u: Uses) {
     let label = n.id
     drop_last(mut n.kids[1], .Continue, label)
@@ -481,6 +491,19 @@ priv fn tidy_loop(mut n: Js, u: Uses) {
         }
     }
     n.kids[1] = body
+}
+
+/// `while (a) { if (b) break; .. }` is `while (a && !b) { .. }`, unless it may still become a `for`.
+priv fn gate_loop(mut n: Js, vars: Vec<Var>) -> bool {
+    let quit = Js { op: .Break, id: n.id }
+    if n.kids[0].op is .Lit || step_count(n.kids[1]) == 0 || !(first_step(n.kids[1]).op is .If) { return false }
+    if n.kids[0].op is .Bin && n.kids[0].kids[0].op is .Var && vars[n.kids[0].kids[0].id.to_u64()].kind is .Hidden { return false }
+    let gate = first_step(n.kids[1]).to_owned()
+    if !is_step(gate.kids[1], quit) || step_count(gate.kids[2]) > 0 { return false }
+    let body = as_seq(std.mem.take(mut n.kids[1]))
+    let _ = cut(mut body.kids, 0)
+    n.kids = [js_named(.Bin, "&&", [std.mem.take(mut n.kids[0]), js_not(gate.kids[0].clone())]), body]
+    true
 }
 
 /// A last `return` without a value says nothing, in a function or in a block of children.
@@ -535,6 +558,7 @@ priv fn rewrite_at(mut s: Vec<Js>, i: u64, vars: Vec<Var>, u: Uses) -> bool {
     }
     if op is .Do && !js_effects(s[i].kids[0], u).acts && stops_later(s, i, u) { let _ = cut(mut s, i); return true }
     if op is .Do && js_effects(s[i].kids[0], u).is_idle() { let _ = cut(mut s, i); return true }
+    if run_in_place(mut s, i, u) { return true }
     if op is .Try && i + 1 < s.len() && (merge_try(mut s, i) || part_in_try(mut s, i, vars, u) || rest_in_catch(mut s, i)) { return true }
     if op is .Block && i + 1 < s.len() && rest_at_jump(mut s, i, js_node(.Nothing, [])) { return true }
     if op is .If {
@@ -554,7 +578,7 @@ priv fn rewrite_at(mut s: Vec<Js>, i: u64, vars: Vec<Var>, u: Uses) -> bool {
         }
     }
     if i + 1 < s.len() && op is .If | .Block | .Try && sink(mut s, i, vars, u) { return true }
-    if op is .Loop && (rest_in_loop(mut s, i) || counted(mut s, i, vars, u)) { return true }
+    if op is .Loop && (rest_in_loop(mut s, i) || counted(mut s, i, vars, u) || gate_loop(mut s[i], vars)) { return true }
     if op is .For && each_item(mut s, i, vars, u) { return true }
     if op is .ForOf && comprehends(mut s, i, vars, u) { return true }
     if op is .For | .ForOf && name_item(mut s[i], vars, u) { return true }
@@ -782,7 +806,8 @@ priv fn sink_into(mut n: Js, v: u32, to: Js, ends: Vec<u32>, last: bool, mut don
 priv fn unpack(mut s: Vec<Js>, i: u64, vars: Vec<Var>, u: Uses) -> bool {
     let v = s[i].id
     let k = v.to_u64()
-    if !(vars[k].kind is .Hidden) || u.writes[k] != 1 || u.reads[k] == 0 { return false }
+    // `part_tuples` needs no list for one that is written in place.
+    if !(vars[k].kind is .Hidden) || u.writes[k] != 1 || u.reads[k] == 0 || tuple_size(s[i].kids[0]) is .Some { return false }
     let parts: Vec<Js> = []
     for j in i + 1..s.len() {
         if parts.len().to_u32() == u.reads[k] { break }

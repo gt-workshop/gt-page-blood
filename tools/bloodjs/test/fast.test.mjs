@@ -1,62 +1,7 @@
-// Builds small programs with `--fast` and reads and runs what comes out. The checked build of the
-// same program says what the answers should be.
+// What a fast build prints, and that it runs like the checked one.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import {
-  cpSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { after, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-
-const compiler = execFileSync(
-  fileURLToPath(new URL('../bloodjs', import.meta.url)),
-  ['--path'],
-  { encoding: 'utf8' }
-).trim();
-const env = { ...process.env, BLOOD_STD_STORE: join(dirname(compiler), 'std') };
-const dir = mkdtempSync(join(tmpdir(), 'bloodjs-'));
-after(() => rmSync(dir, { recursive: true }));
-
-const bindings = fileURLToPath(
-  new URL('../../../packages/js', import.meta.url)
-);
-
-let count = 0;
-async function build(source) {
-  const cwd = join(dir, `p${count++}`);
-  mkdirSync(join(cwd, 'demo'), { recursive: true });
-  cpSync(bindings, join(cwd, 'js'), { recursive: true });
-  writeFileSync(
-    join(cwd, 'workspace.blood'),
-    'Workspace { members: ["demo", "js"] }\n'
-  );
-  writeFileSync(
-    join(cwd, 'demo/package.blood'),
-    'Package { name: "demo", caps: [], deps: [Dep { name: "js" }] }\n'
-  );
-  writeFileSync(join(cwd, 'demo/demo.blood'), `namespace demo\n${source}`);
-  const run = async (out, ...flags) => {
-    execFileSync(
-      compiler,
-      ['build', 'demo', '--emit', 'js', ...flags, '-o', out],
-      { cwd, env, stdio: ['ignore', 'ignore', 'inherit'] }
-    );
-    return import(pathToFileURL(join(cwd, out, 'demo.js')).href);
-  };
-  const [checked, fast] = [await run('checked'), await run('fast', '--fast')];
-  return {
-    checked,
-    fast,
-    text: readFileSync(join(cwd, 'fast/demo.js'), 'utf8'),
-  };
-}
+import { test } from 'node:test';
+import { build } from './build.mjs';
 
 test('looking up a plain value gives it as it is', async () => {
   const { checked, fast, text } = await build(`

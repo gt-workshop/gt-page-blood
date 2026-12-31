@@ -3,14 +3,14 @@
 Our Blood to JavaScript compiler. Official Blood has no JavaScript output, so gt-grader's npm packages and the web version of GT Page are built with this one.
 
 ```sh
-tools/bloodjs/bloodjs build grader.npm --emit js --fast -o dist   # the first run builds the compiler
-tools/bloodjs/bloodjs --test                                      # the backend's own tests
-node --test tools/bloodjs/test/fast.test.mjs                      # programs built both ways and run
+tools/bloodjs/bloodjs build npm --emit js --fast -o npm/build   # the first run builds the compiler
+tools/bloodjs/bloodjs --test                                    # the backend's own tests
+node --test 'tools/bloodjs/test/*.test.mjs'                     # programs built both ways and run
 ```
 
 It is the official compiler at a pinned commit with one more backend laid over it:
 
-- `js/` is the backend, the namespace `blood.js`. It lowers checked Blood to JavaScript syntax trees, tidies them and prints one ES module per namespace. `runtime.blood` and `fast.blood` hold the small runtime it writes beside them.
+- `js/` is the backend, the namespace `blood.js`. It lowers checked Blood to JavaScript syntax trees, tidies them (`tidy.blood`, `shorten.blood`) and prints one ES module per namespace with its declarations (`types.blood`). `runtime.blood` and `fast.blood` hold the small runtime it writes beside them.
 - `driver/` is the `blood build --emit js` command.
 - `upstream.patch` changes the few official files that need to know about the command.
 - `bloodjs` fetches the commit, adds all of this and caches the build by the hash of its sources. Edit a file and run it again to rebuild.
@@ -21,7 +21,26 @@ A plain `--emit js` build behaves like native Blood: arithmetic that overflows a
 
 `--fast` is for code that ships. It prints JavaScript's own operators and unchecked indexes, and text offsets count UTF-16 units, as JavaScript's own do. Code for both builds steps through text with the `chars` package instead of assuming the width of a character.
 
-A function can name the JavaScript that stands for a call to it in a fast build:
+## Types
+
+Each module comes with a `.d.ts` file that says all the Blood code knows: names in camel case, `///` docs as JSDoc, which fields may be missing, which lists are only read, what a function throws, and the exact value of a constant made of texts and numbers.
+
+`tsc` checks code against these files, so a JavaScript package needs no handwritten types for what Blood can say.
+
+## Lines for JavaScript
+
+A few lines in a `///` comment speak to this compiler. The declarations leave them out.
+
+| Line                                   | On                           | Says                                                                                                                                               |
+| -------------------------------------- | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `js: Math.hypot(#0, #1)`               | a function                   | The JavaScript that stands for a call in a fast build. `#0` is the first argument. Start the code with `!` when it does more than compute a value. |
+| `js: options`                          | a struct                     | A caller builds it one field at a time, so its fields aren't `readonly` but the lists in them are.                                                 |
+| `js: readonly`                         | a struct or an enum          | Callers only read it.                                                                                                                              |
+| `js: camel`, `kebab`, `snake`, `lower` | an enum                      | How its variants are spelled.                                                                                                                      |
+| `js: untagged`                         | an enum                      | A value is what its variant holds, with no tag.                                                                                                    |
+| `ts: Set<#0>`                          | a type                       | The TypeScript type it stands for. `#0` is its first type argument.                                                                                |
+| `ts: 10`                               | a field                      | The type of this field.                                                                                                                            |
+| `args: text, listener(event)`          | a field, a variant or a type | Names for the parameters of the function it holds.                                                                                                 |
 
 ```blood
 /// The character at `i`, or `END` past the last one.
@@ -29,10 +48,10 @@ A function can name the JavaScript that stands for a call to it in a fast build:
 pub fn char_at(text: str, i: u64) -> u32 { .. }
 ```
 
-`#0` is the first argument. The code should only compute a value from its arguments. Start it with `!` when it does more, as in `/// js: !#0.focus()`. The Blood body stays the definition: native and checked builds run it, and tests should cover both.
+The Blood body stays the definition: native and checked builds run it, and tests should cover both.
 
 `s.lower()` and `s.upper()` print as `toLowerCase()` and `toUpperCase()`, which turn a few characters such as `ß` and `İ` into two where Blood's own don't. `chars.lower` is the same in every build.
 
 ## Origin
 
-The backend started as the `js-backend` branch of [jfrolich/blood](https://github.com/jfrolich/blood/tree/js-backend) at `78560bc`, a fork of [anomalyco/blood](https://github.com/anomalyco/blood). Both are under the MIT license in [LICENSE](LICENSE). We added the fast build, its runtime and the `js:` line.
+The backend started as the `js-backend` branch of [jfrolich/blood](https://github.com/jfrolich/blood/tree/js-backend) at `78560bc`, a fork of [anomalyco/blood](https://github.com/anomalyco/blood). Both are under the MIT license in [LICENSE](LICENSE). We added the fast build and its runtime, the shorter output and the lines above.

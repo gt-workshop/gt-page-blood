@@ -1,0 +1,319 @@
+/// Rewrites that say the same in less JavaScript: bit operations without the steps nobody can see,
+/// tuples that are never one list, functions called where they are written, and sets of words.
+namespace blood.js
+
+// Bits.
+
+priv fn is_bit_op(op: str) -> bool { op == "&" || op == "|" || op == "^" || op == "<<" || op == ">>" || op == ">>>" }
+/// Whether it is `x >>> 0`, which takes the sign away.
+priv fn is_unsigned(n: Js) -> bool { n.op is .Bin && n.text == ">>>" && n.kids[1].is_lit("0") }
+/// Whether JavaScript gives 32 bits with a sign for it.
+priv fn has_sign(n: Js) -> bool { n.op is .Bin && is_bit_op(n.text) || n.op is .Un && n.text == "~" }
+/// A literal that is a whole number.
+priv fn whole_of(n: Js) -> Option<u64> {
+    if !(n.op is .Lit) { return .None }
+    try { .Some(std.text.parse_u64(n.text)?) } catch { _ => .None }
+}
+/// The bits of an operation on literals.
+priv fn bits_of(n: Js) -> Option<u32> {
+    if whole_of(n) is .Some(x) { return if x <= 0xffff_ffff { .Some(x.to_u32()) } else { .None } }
+    if !(n.op is .Bin) || !is_bit_op(n.text) || n.text == ">>" { return .None }
+    let a = bits_of(n.kids[0])?
+    let b = bits_of(n.kids[1])?
+    .Some(match n.text {
+        "&" => a & b
+        "|" => a | b
+        "^" => a ^ b
+        "<<" => ((a.to_u64() << (b % 32).to_u64()) & 0xffff_ffff).to_u32()
+        _ => a >> (b % 32)
+    })
+}
+/// Whether the highest of the 32 bits is never set.
+priv fn is_positive(n: Js) -> bool {
+    if bits_of(n) is .Some(v) { return v < 0x8000_0000 }
+    if !(n.op is .Bin) { return false }
+    match n.text {
+        "&" => is_positive(n.kids[0]) || is_positive(n.kids[1])
+        "|" | "^" => is_positive(n.kids[0]) && is_positive(n.kids[1])
+        ">>>" => bits_of(n.kids[1]) is .Some(by) && by % 32 > 0
+        _ => false
+    }
+}
+/// Works out operations on literals, and leaves out `>>> 0` where the sign makes no difference: for
+/// another bit operation, next to `=== 0`, and where there never is one.
+priv fn fold_bits(mut n: Js) {
+    if (n.text == "===" || n.text == "!==") && n.kids[1].is_lit("0") && is_unsigned(n.kids[0]) && has_sign(n.kids[0].kids[0]) {
+        let bare = n.kids[0].kids[0].clone()
+        n.kids[0] = bare
+    }
+    if !is_bit_op(n.text) { return }
+    for k in mut n.kids { if is_unsigned(k) { let bare = k.kids[0].clone(); k = bare } }
+    if bits_of(n) is .Some(v) && (n.text == ">>>" || v < 0x8000_0000) { n = js_lit("$v") }
+    else if is_unsigned(n) && is_positive(n.kids[0]) { let bare = n.kids[0].clone(); n = bare }
+}
+
+// Tuples.
+
+/// What is known of a hidden variable that may hold one tuple after the other: how many parts each
+/// has, and how many of its uses set one or read a part of one.
+@derive(Copy)
+priv struct Tuple { parts: Option<u64> = .None, highest: u64 = 0, fits: u32 = 0, broken: bool = false }
+
+/// Gives each part of a tuple a variable of its own, when nothing uses the tuple as a whole. Says
+/// whether there was one.
+priv fn part_tuples(mut root: Js, mut vars: Vec<Var>, u: Uses) -> bool {
+    let found: Vec<Tuple> = Vec.filled(vars.len(), Tuple {})
+    find_tuples(root, mut found)
+    let first: Vec<Option<u32>> = Vec.filled(vars.len(), .None)
+    let some = false
+    for v in 0..found.len() {
+        let .Some(parts) = found[v].parts else { continue }
+        if found[v].broken || found[v].highest > parts || found[v].fits != u.reads[v] + u.writes[v] || !(vars[v].kind is .Hidden) || u.shared[v] { continue }
+        first[v] = .Some(vars.len().to_u32())
+        for _ in 0..parts { vars.push(Var { name: "", kind: .Hidden }) }
+        some = true
+    }
+    if some { put_parts(mut root, first) }
+    some
+}
+priv fn find_tuples(n: Js, mut found: Vec<Tuple>) {
+    if n.op is .Set && tuple_size(n.kids[0]) is .Some(parts) {
+        let i = n.id.to_u64()
+        if found[i].parts is .Some(other) && other != parts || n.kids[0].names(n.id) { found[i].broken = true }
+        found[i].parts = .Some(parts)
+        found[i].fits += 1
+    }
+    if n.op is .At && n.kids[0].op is .Var && whole_of(n.kids[1]) is .Some(at) {
+        let i = n.kids[0].id.to_u64()
+        found[i].highest = std.num.max(found[i].highest, at + 1)
+        found[i].fits += 1
+    }
+    if n.op is .Unpack && n.kids[1].op is .Var {
+        let i = n.kids[1].id.to_u64()
+        found[i].highest = std.num.max(found[i].highest, n.kids[0].kids.len())
+        found[i].fits += 1
+    }
+    // A part that is written is no part that is read.
+    if n.op is .Assign && n.kids[0].op is .At && n.kids[0].kids[0].op is .Var { found[n.kids[0].kids[0].id.to_u64()].broken = true }
+    for k in n.kids { find_tuples(k, mut found) }
+}
+/// How many parts a tuple written in place has, or each of two between which a condition decides.
+priv fn tuple_size(n: Js) -> Option<u64> {
+    if n.op is .Cond {
+        let parts = tuple_size(n.kids[1])?
+        return if tuple_size(n.kids[2]) is .Some(others) && others == parts { .Some(parts) } else { .None }
+    }
+    if n.op is .Arr && n.text.is_empty() && n.kids.len() > 0 && !(n.kids.any { x => x.op is .Spread }) { .Some(n.kids.len()) } else { .None }
+}
+/// Sets the variables from `from` on to the parts of a tuple.
+priv fn set_parts(n: Js, from: u32) -> Js {
+    if n.op is .Cond { return js_node(.If, [n.kids[0].clone(), set_parts(n.kids[1], from), set_parts(n.kids[2], from)]) }
+    let sets: Vec<Js> = []
+    for x in n.kids { sets.push(js_set(from + sets.len().to_u32(), x.clone())) }
+    js_node(.Seq, sets)
+}
+priv fn put_parts(mut n: Js, first: Vec<Option<u32>>) {
+    for k in mut n.kids { put_parts(mut k, first) }
+    if n.op is .Set && n.id.to_u64() < first.len() && first[n.id.to_u64()] is .Some(from) {
+        let sets = set_parts(n.kids[0], from)
+        n = sets
+    } else if n.op is .At && n.kids[0].op is .Var && n.kids[0].id.to_u64() < first.len() && first[n.kids[0].id.to_u64()] is .Some(from) {
+        n = js_var(from + (whole_of(n.kids[1]) ?? 0).to_u32())
+    } else if n.op is .Unpack && n.kids[1].op is .Var && n.kids[1].id.to_u64() < first.len() && first[n.kids[1].id.to_u64()] is .Some(from) {
+        let names = n.kids[0].kids.clone()
+        n = js_node(.Seq, [js_set(names[i].id, js_var(from + i.to_u32())) for i in 0..names.len() if names[i].op is .Var])
+    }
+}
+
+/// `const [a, b] = f()` as `const t = f()`, `const a = t[0]` and so on: JavaScript takes a list apart
+/// through its iterator, which takes several times as long.
+priv fn read_parts(mut n: Js, mut vars: Vec<Var>) {
+    for k in mut n.kids { read_parts(mut k, mut vars) }
+    if n.op is .ForOf && n.kids[0].op is .Arr {
+        let item = hidden_var(mut vars)
+        let steps = part_reads(n.kids[0], item)
+        steps.push(std.mem.take(mut n.kids[2]))
+        let body: Vec<Js> = []
+        flatten(mut body, js_node(.Seq, steps))
+        n.kids = [js_var(item), std.mem.take(mut n.kids[1]), js_node(.Seq, body)]
+    }
+    if !(n.op is .Seq) || !(n.kids.any { k => k.op is .Unpack }) { return }
+    let steps: Vec<Js> = []
+    let old = std.mem.take(mut n.kids)
+    for k in move old {
+        if !(k.op is .Unpack) { steps.push(k); continue }
+        let list = k.kids[1].clone()
+        if !(list.op is .Var) {
+            let own = hidden_var(mut vars)
+            steps.push(js_set(own, list))
+            list = js_var(own)
+        }
+        steps.append_move(part_reads(k.kids[0], list.id))
+    }
+    n.kids = steps
+}
+priv fn hidden_var(mut vars: Vec<Var>) -> u32 { vars.push(Var { name: "", kind: .Hidden }); (vars.len() - 1).to_u32() }
+priv fn part_reads(names: Js, list: u32) -> Vec<Js> {
+    let out: Vec<Js> = []
+    for i in 0..names.kids.len() { if names.kids[i].op is .Var { out.push(js_set(names.kids[i].id, Js { op: .At, fixed: true, kids: [js_var(list), js_lit("$i")] })) } }
+    out
+}
+
+// Functions called where they are written.
+
+/// Labels of the blocks that take the place of functions: far above those a graph has.
+priv const IN_PLACE: u32 = 0x1000_0000
+
+/// `#1(#0.a, #0.b)`, which a binding wrote and which has a function for `#1`, as a call of that function.
+priv fn direct_call(n: Js) -> Option<Js> {
+    let text = n.text
+    if text.len() < 5 || text.byte(0) != '#' || text.byte(2) != '(' || !text.ends_with(")") { return .None }
+    let f = operand(n, text[0..2])?
+    if !(f.op is .Arrow) { return .None }
+    let args: Vec<Js> = []
+    let list = text[3..text.len() - 1].clone()
+    for part in list.split(", ") { args.push(operand(n, part)?) }
+    .Some(js_call(f, args))
+}
+/// `#0` or `#0.name` of a binding.
+priv fn operand(n: Js, text: str) -> Option<Js> {
+    if text.len() < 2 || text.byte(0) != '#' || text.byte(1) < '0' || text.byte(1) > '9' { return .None }
+    let k = (text.byte(1) - '0').to_u64()
+    if k >= n.kids.len() { return .None }
+    if text.len() == 2 { return .Some(n.kids[k].clone()) }
+    let name = text[3..text.len()].clone()
+    if text.byte(2) != '.' || !is_name(name) { return .None }
+    .Some(js_named(.Get, name, [n.kids[k].clone()]))
+}
+/// Whether it calls a function written in place that runs to its end at once.
+priv fn calls_written(n: Js) -> bool { n.op is .Call && n.kids[0].op is .Arrow && n.kids[0].text.is_empty() && n.kids.len() > 1 && n.kids[0].kids[0].kids.len() < n.kids.len() && !n.kids[0].kids[1].waits() }
+
+/// `((a) => a.x + 1)(b)` is `b.x + 1`, where `b` can move to the place that reads `a`.
+priv fn value_in_place(mut n: Js, u: Uses) {
+    let body = n.kids[0].kids[1].clone()
+    if step_count(body) != 1 || !(first_step(body).op is .Return) || first_step(body).kids.len() != 1 { return }
+    let names = [p.id for p in n.kids[0].kids[0].kids]
+    let out = first_step(body).kids[0].clone()
+    // The last argument is computed right before the body, so it goes first.
+    for back in 0..n.kids.len() - 1 {
+        let k = n.kids.len() - 2 - back
+        let arg = n.kids[k + 1].clone()
+        let e = js_effects(arg, u)
+        let reads = if k < names.len() { out.mentions(names[k]) } else { 0 }
+        if reads == 0 { if e.is_idle() { continue } else { return } }
+        if u.writes[names[k].to_u64()] != 1 || captures(out, names[k]) && !e.is_stable() { return }
+        if reads > 1 {
+            if !e.is_stable() || arg.makes() || arg.calls() { return }
+            put_value(mut out, names[k], arg)
+            continue
+        }
+        let value: Option<Js> = .Some(arg.clone())
+        if !(place(mut out, names[k], mut value, e, arg.calls(), u) is .Placed) { return }
+    }
+    n = out
+}
+
+/// `x = ((a) => { ..; return y })(b)` is `a = b; ..; x = y`, and likewise for a call whose value is
+/// returned, or that has none.
+priv fn run_in_place(mut s: Vec<Js>, i: u64, u: Uses) -> bool {
+    if !(s[i].op is .Do | .Set | .Return) || s[i].kids.len() != 1 || !calls_written(s[i].kids[0]) { return false }
+    let to = s[i].clone()
+    let call = std.mem.take(mut to.kids[0])
+    let names = [p.id for p in call.kids[0].kids[0].kids]
+    if names.len() == 0 { return false }
+    let steps: Vec<Js> = []
+    for k in 1..call.kids.len() { steps.push(if k <= names.len() { js_set(names[k - 1], call.kids[k].clone()) } else { js_node(.Do, [call.kids[k].clone()]) }) }
+    let body = as_seq(call.kids[0].kids[1].clone())
+    if to.op is .Return {
+        if !body.jumps() { body.kids.push(js_node(.Return, [])) }
+        steps.push(body)
+    } else {
+        let label = IN_PLACE + names[0]
+        leave_with(mut body, to, label)
+        steps.push(Js { op: .Block, id: label, kids: [body] })
+    }
+    let whole = js_node(.Seq, steps)
+    s[i] = whole
+    true
+}
+/// Every `return x` of a function gives `x` to `to` and leaves the block.
+priv fn leave_with(mut n: Js, to: Js, label: u32) {
+    if n.op is .Arrow { return }
+    if n.op is .Return {
+        let steps: Vec<Js> = []
+        if n.kids.len() == 1 { steps.push(Js { op: to.op, id: to.id, kids: [n.kids[0].clone()] }) } else if to.op is .Set { steps.push(js_set(to.id, js_lit("undefined"))) }
+        steps.push(Js { op: .Break, id: label })
+        n = js_node(.Seq, steps)
+        return
+    }
+    for k in mut n.kids { leave_with(mut k, to, label) }
+}
+
+// Sets of words.
+
+/// From how many words on asking a set is shorter than comparing with each of them, and no slower.
+priv const WORDS_FROM: u64 = 8
+
+/// The sets the build makes, by namespace and words.
+priv struct WordSets { names: Map<str, str>, made: Vec<Item> }
+
+/// `x === "a" || x === "b" || ..` over many words asks a set, which the module makes when it loads.
+priv fn share_words(mut items: Vec<Item>) {
+    let sets = WordSets { names: Map.new(), made: [] }
+    for it in mut items {
+        let around = Item { name: it.name.clone(), ns: it.ns.clone(), path: it.path.clone(), line: it.line, js: it.js.clone(), shape: .Value, code: js_node(.Nothing, []), vars: [], public: false }
+        ask_words(mut it.code, around, mut sets)
+    }
+    items.append_move(sets.made)
+}
+priv fn ask_words(mut n: Js, around: Item, mut sets: WordSets) {
+    if !n.is_logic() {
+        for k in mut n.kids { ask_words(mut k, around, mut sets) }
+        return
+    }
+    let op = n.text.clone()
+    let parts: Vec<Js> = []
+    take_parts(std.mem.take(mut n), op, mut parts)
+    let out: Vec<Js> = []
+    let i: u64 = 0
+    while i < parts.len() {
+        let end = i
+        while end < parts.len() && is_word_test(parts[end], op) && parts[end].kids[0] == parts[i].kids[0] { end += 1 }
+        if end - i < WORDS_FROM { out.push(parts[i].clone()); i += 1; continue }
+        let words: Vec<str> = []
+        for k in i..end { if !words.contains(parts[k].kids[1].text) { words.push(parts[k].kids[1].text.clone()) } }
+        let asks = js_named(.Method, "has", [js_named(.Def, word_set(words, around, mut sets), []), parts[i].kids[0].clone()])
+        out.push(if op == "||" { asks } else { js_not(asks) })
+        i = end
+    }
+    let whole = js_node(.Nothing, [])
+    for x in move out {
+        ask_words(mut x, around, mut sets)
+        whole = if whole.op is .Nothing { x } else { js_named(.Bin, op, [whole, x]) }
+    }
+    n = whole
+}
+/// The sides of `a || b || c`, from left to right.
+priv fn take_parts(move n: Js, op: str, mut parts: Vec<Js>) {
+    if !(n.op is .Bin) || n.text != op { parts.push(n); return }
+    for k in move n.kids { take_parts(k, op, mut parts) }
+}
+/// Whether it asks if a variable, or a part of one, is a word, or with `&&` if it isn't.
+priv fn is_word_test(n: Js, op: str) -> bool {
+    n.op is .Bin && n.text == (if op == "||" { "===" } else { "!==" }) && n.kids[1].op is .Text && !n.kids[1].text.is_empty() && !n.kids[1].text.contains(" ") && is_place(n.kids[0])
+}
+priv fn is_place(n: Js) -> bool { n.op is .Var || n.op is .Get && is_place(n.kids[0]) || n.op is .At && n.text.is_empty() && is_place(n.kids[0]) && (n.kids[1].op is .Lit || is_place(n.kids[1])) }
+/// The name of the set of these words, which may be there already.
+priv fn word_set(words: Vec<str>, around: Item, mut sets: WordSets) -> str {
+    let all = std.text.join(words, " ")
+    let key = "${around.ns} $all"
+    if sets.names.lookup(key) is .Some(name) { return name }
+    let name = "${around.name}~words${sets.made.len()}"
+    sets.names.insert(key, name.clone())
+    let it = around.clone()
+    it.name = name.clone()
+    it.js = "${it.js}Words"
+    it.code = js_named(.Raw, "/* @__PURE__ */ $$.wordSet(#0)", [js_text(all)])
+    sets.made.push(it)
+    name
+}

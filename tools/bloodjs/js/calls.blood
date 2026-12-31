@@ -235,6 +235,26 @@ priv fn scalar_impl(name: str, prefix: str) -> Option<Scalar> {
     }
 }
 
+/// Whether an impl of `Eq` says what `===` does: the one of a scalar, and the derived one of an enum
+/// whose variants hold nothing, which are texts.
+priv fn is_same_value(w: Whole, name: str) -> bool {
+    if scalar_impl(name, "std.Eq_for_") is .Some || name == "std.Eq_for_Ordering" { return true }
+    let .Some(m) = w.members.get_view_str(name) else { return false }
+    let blood.SigNode.Impl { self_ty, .. } = m.sig.node else { return false }
+    let blood.TyNode.Named { slot, .. } = m.sig.types.nodes[blood.Ordinal.index(self_ty)] else { return false }
+    let .Some(row) = m.row(slot) else { return false }
+    let blood.SigNode.Enum { variants, .. } = m.env.sig_view(row.to_u64()).node else { return false }
+    m.derived && (variants.all { v => v.fields.len() == 0 })
+}
+/// The operator that compares two values as their `Eq` does, if one can. The `.None` of an `Option` may
+/// be `null` as well as `undefined`.
+priv fn equality(w: Whole, m: Member, g: Body, id: blood.EvidenceId) -> Option<str> {
+    let name = evidence_name(m, g, id)
+    if is_same_value(w, name) { return .Some("===") }
+    let .Impl { inner, .. } = g.cfg.evidence[blood.Ordinal.index(id)] else { return .None }
+    if name == "std.Eq_for_Option" && inner.len() == 1 && is_same_value(w, evidence_name(m, g, inner[0])) { .Some("==") } else { .None }
+}
+
 priv fn evidence_name(m: Member, g: Body, id: blood.EvidenceId) -> view str from { m } {
     if g.cfg.evidence[blood.Ordinal.index(id)] is .Impl { slot, .. } { row_label(m, blood.row_at(m.env, slot)) ?? "" } else { "" }
 }
@@ -248,7 +268,7 @@ priv fn dictionary(c: Low, m: Member, g: Body, id: blood.EvidenceId) -> Option<J
             let row = blood.row_at(m.env, slot) ?? fail Refused { text: "uses a trait this build did not load" }
             let name = row_label(m, .Some(row)) ?? ""
             if m.env.sig_view(row.to_u64()).node is .Trait { return .None }
-            if scalar_impl(name, "std.Eq_for_") is .Some { return .Some(js_named(.Rt, "eqScalar", [])) }
+            if is_same_value(c.w, name) { return .Some(js_named(.Rt, "eqScalar", [])) }
             if scalar_impl(name, "std.Ord_for_") is .Some(s) { return .Some(js_named(.Rt, if s is .Text { "ordText" } else { "ordScalar" }, [])) }
             if scalar_impl(name, "std.Show_for_") is .Some(s) { return .Some(js_named(.Rt, match s { .Float => "showFloat", .Float32 => "showFloat32", _ => "showScalar" }, [])) }
             let places: Vec<str> = []
@@ -472,7 +492,7 @@ priv fn lower_call(mut c: Low, m: Member, g: Body, dst: blood.cfg.TempId, callee
                 let generic = !service && lends_cell(m.env.sig_view(row.to_u64()), method, i)
                 values.push(pass(mut c, m, g, args[i], generic)?)
             }
-            if name == "std.Eq" && scalar_impl(proof, "std.Eq_for_") is .Some { out.push(give(g, dst, js_named(.Bin, "===", values))); return }
+            if name == "std.Eq" && equality(c.w, m, g, evidence[0]) is .Some(op) { out.push(give(g, dst, js_named(.Bin, op, values))); return }
             let next = method.params.len()
             let from = (if service { provider(c, m, g, evidence[0], values, mut next)? } else { dictionary(c, m, g, evidence[0])? }) ?? fail Refused { text: "calls `$name` without an implementation" }
             let kids: Vec<Js> = [from]
@@ -836,7 +856,10 @@ priv fn lower_intrinsic(mut c: Low, m: Member, g: Body, dst: blood.cfg.TempId, n
         "buf_len" | "slice_len" => Js { op: .Get, text: "length", fixed: arg_frozen(c, m, g, args[0]), kids: v }
         "str_len" if c.w.fast => Js { op: .Get, text: "length", fixed: true, kids: v }
         "str_byte" if c.w.fast => js_pure("#0.charCodeAt(#1)", v)
-        "str_slice" | "str_slice_copy" if c.w.fast => js_pure("#0.slice(#1, #2)", v)
+        "str_slice" | "str_slice_copy" if c.w.fast => {
+            let whole = known(g, args[1]) is .Some(0)
+            if !is_length_of(g, args[2], args[0]) { js_pure("#0.slice(#1, #2)", v) } else if whole { v[0].clone() } else { js_pure("#0.slice(#1)", [v[0].clone(), v[1].clone()]) }
+        }
         "str_len" => js_rt("byteLength", v)
         "str_byte" => js_rt("byteAt", v)
         "str_concat" => js_node(.Concat, v)
@@ -985,7 +1008,8 @@ priv fn lent_mut(g: Body, a: blood.cfg.Arg) -> bool {
 priv fn is_length_of(g: Body, a: blood.cfg.Arg, of: blood.cfg.Arg) -> bool {
     let blood.cfg.Arg.Temp { temp } = a else { return false }
     let .Some(op) = g.makers[blood.Ordinal.index(temp)] else { return false }
-    let blood.cfg.Op.Intrinsic { args, .. } = g.cfg.ops.rows[blood.Ordinal.index(op)] else { return false }
+    let blood.cfg.Op.Intrinsic { row, args, .. } = g.cfg.ops.rows[blood.Ordinal.index(op)] else { return false }
+    if !blood.Name.name(row).ends_with("_len") { return false }
     match (args[0], of) {
         (.Site { site: x }, .Site { site: y }) => g.cfg.uses.rows[blood.Ordinal.index(x)].place == g.cfg.uses.rows[blood.Ordinal.index(y)].place
         (.Temp { temp: x }, .Temp { temp: y }) => x == y
