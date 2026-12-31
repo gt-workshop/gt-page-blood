@@ -1,0 +1,207 @@
+/// Finds the words of a line.
+namespace grader.en
+
+/// A stretch of text that is read as one word, and where to read on after it. An address leaves out
+/// the punctuation at its end, which isn't read again.
+@derive(Copy)
+priv struct Token { end: u64, next: u64 }
+
+/// Adds the words from `from` to the end of its line, and returns where the line ends. `addressed`
+/// says whether the text has an `@`, without which there's no need to look for email addresses.
+priv fn read_words(source: str, from: u64, addressed: bool, mut words: Vec<grader.core.Word>) -> u64 {
+    let i = from
+    loop {
+        let c = chars.at(source, i)
+        if is_plain(c) {
+            // Nearly every word is a run of plain letters with a space after it.
+            let capital = is_plain_capital(c)
+            let end = i + 1
+            let after = chars.at(source, end)
+            while is_plain(after) {
+                if is_plain_capital(after) { capital = true }
+                end += 1
+                after = chars.at(source, end)
+            }
+            if after == ' ' || !may_continue(source, end, after, addressed) {
+                let form = if capital { source[i..end].lower() } else { source[i..end].clone() }
+                words.push(.{ start: i, end, form })
+                i = end
+            } else {
+                i = read_token(source, i, addressed, mut words)
+            }
+        } else if c == ' ' {
+            i += 1
+        } else if starts_word(source, i, c) {
+            i = read_token(source, i, addressed, mut words)
+        } else if c == '!' {
+            i = read_exclamation(source, i, addressed, mut words)
+        } else if c == chars.END || chars.is_line_break(c) {
+            return i
+        } else {
+            i += chars.width(c)
+        }
+    }
+}
+
+/// An ASCII letter or digit.
+@inline
+priv fn is_plain(c: u32) -> bool {
+    c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+}
+@inline
+priv fn is_plain_capital(c: u32) -> bool { c >= 'A' && c <= 'Z' }
+
+/// Whether the word before `end` can go on with `c`, the character there. It answers yes when only
+/// a closer look can tell.
+priv fn may_continue(source: str, end: u64, c: u32, addressed: bool) -> bool {
+    match c {
+        // Initials, decimals, times, dates and domains go on right after the mark.
+        '.' | ',' | '/' => {
+            let next = chars.at(source, end + 1)
+            is_plain(next) || next >= 128 && next < chars.END || addressed
+        }
+        ':' => {
+            let next = chars.at(source, end + 1)
+            next == '/' || chars.is_digit(next)
+        }
+        '\'' | '-' | '+' => true
+        '@' | '_' | '%' | '&' | '!' | '=' => addressed
+        _ => c >= 128 && c < chars.END
+    }
+}
+
+/// Whether a word starts at `i`: at a letter or a number, or at the point of a decimal such as `.5`.
+priv fn starts_word(source: str, i: u64, c: u32) -> bool {
+    if c == '.' { return decimal_end(source, i) > i }
+    is_letter(c) || chars.is_number(c)
+}
+
+/// Adds the word that starts at `i`, and returns where to read on.
+priv fn read_token(source: str, i: u64, addressed: bool, mut words: Vec<grader.core.Word>) -> u64 {
+    let token = token_at(source, i, addressed)
+    words.push(.{ start: i, end: token.end, form: normalize_word(source[i..token.end]) })
+    token.next
+}
+
+priv fn token_at(source: str, i: u64, addressed: bool) -> Token {
+    if addressed {
+        let end = mailbox_end(source, i)
+        if end > i { return .{ end, next: end } }
+    }
+    let next = web_end(source, i)
+    if next > i { return .{ end: without_marks(source, i, next), next } }
+    let end = compound_end(source, i)
+    .{ end, next: end }
+}
+
+/// Reads on after a `!` at `i`. It can stand for a letter in a name such as `P!nk`: right after a lone
+/// capital, and before the rest in lower case or all in capitals. A new sentence starts with one.
+priv fn read_exclamation(source: str, i: u64, addressed: bool, mut words: Vec<grader.core.Word>) -> u64 {
+    let after = i + 1
+    if words.len() == 0 { return after }
+    let last = words.len() - 1
+    if words[last].end != i || !is_lone_capital(source, words[last].start, i) { return after }
+    let c = chars.at(source, after)
+    if !is_letter(c) { return after }
+    let token = token_at(source, after, addressed)
+    let rest = after + chars.width(c)
+    if !chars.is_lower(c) && (rest == token.end || chars.skip(source, after, chars.is_upper) < token.end) { return after }
+    words[last].end = token.end
+    words[last].form.push("!")
+    words[last].form.push(normalize_word(source[after..token.end]))
+    token.next
+}
+
+priv fn is_lone_capital(source: str, i: u64, end: u64) -> bool {
+    let c = chars.at(source, i)
+    chars.is_upper(c) && chars.skip(source, i + chars.width(c), chars.is_mark) == end
+}
+
+/// The end of a word that can have several parts, such as `well-known`, `don't` or `rock-'n'-roll`.
+priv fn compound_end(source: str, i: u64) -> u64 {
+    let end = stem_end(source, i)
+    loop {
+        let join = join_end(source, end)
+        let next = if join > end { stem_end(source, join) } else { join }
+        if next == join { return end }
+        end = next
+    }
+}
+
+/// The end of what joins two parts of a word: an apostrophe, or a hyphen that can have an apostrophe
+/// on either side. Hints for the layout count as part of the word too.
+priv fn join_end(source: str, i: u64) -> u64 {
+    let c = chars.at(source, i)
+    let first = fold(c)
+    if first != '\'' && first != '-' && first != SOFT_HYPHEN && first != WORD_JOINER { return i }
+    let next = i + chars.width(c)
+    let hyphen = i
+    if first == '\'' && chars.at(source, next) == WORD_JOINER {
+        hyphen = next + chars.width(WORD_JOINER)
+    } else if first == '\'' || first == WORD_JOINER {
+        hyphen = next
+    }
+    let c = chars.at(source, hyphen)
+    if fold(c) != '-' { return next }
+    let end = hyphen + chars.width(c)
+    if chars.at(source, end) == WORD_JOINER { end += chars.width(WORD_JOINER) }
+    let quote = chars.at(source, end)
+    if fold(quote) == '\'' { end + chars.width(quote) } else { end }
+}
+
+/// The end of one part of a word: initials, a number or plain letters. It's `i` when none starts there.
+priv fn stem_end(source: str, i: u64) -> u64 {
+    let c = chars.at(source, i)
+    if c == '.' { return decimal_end(source, i) }
+    let letter = is_letter(c)
+    if !letter && !chars.is_number(c) { return i }
+    let end = letters_end(source, i)
+    if letter && chars.at(source, end) == '.' {
+        let initials = initials_end(source, i, end)
+        if initials > i { return initials }
+    }
+    if !letter || c == 'v' || c == 'V' {
+        let number = number_end(source, i)
+        if number > i { return number }
+    }
+    end
+}
+
+/// Skips letters, marks and numbers.
+priv fn letters_end(source: str, i: u64) -> u64 {
+    let end = i
+    loop {
+        let c = chars.at(source, end)
+        if !is_plain(c) && !(c >= 128 && (is_letter(c) || chars.is_mark(c) || chars.is_number(c))) { return end }
+        end += chars.width(c)
+    }
+}
+
+/// The end of initials such as `U.S` or of a degree such as `Ph.D`, whose first part ends at `stop`.
+/// The last stop is left for the sentence, except in a compound such as `U.S.-based`.
+priv fn initials_end(source: str, i: u64, stop: u64) -> u64 {
+    let end = i
+    let first = i
+    let count: u64 = 0
+    // Single letters, each with a stop before the next one.
+    loop {
+        let c = chars.at(source, first)
+        if !is_letter(c) { break }
+        let last = chars.skip(source, first + chars.width(c), chars.is_mark)
+        let next = chars.at(source, last)
+        // A longer word after a stop isn't an initial.
+        if is_letter(next) || chars.is_number(next) { break }
+        end = last
+        count += 1
+        if next != '.' { break }
+        first = last + 1
+    }
+    if count < 2 {
+        end = letters_end(source, stop + 1)
+        // The longest degree is `pharm.d`.
+        if end > i + 7 || !is_academic_degree(source[i..end].lower()) { return i }
+    }
+    if chars.at(source, end) != '.' { return end }
+    let after = fold(chars.at(source, end + 1))
+    if after == '-' || after == '\'' { end + 1 } else { end }
+}

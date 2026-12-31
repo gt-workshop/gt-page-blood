@@ -1,0 +1,151 @@
+/// Decides whether the marks between two words end a sentence.
+namespace grader.en
+
+/// The stop between word `i` and the word before it, if the gap has one.
+priv fn stop_between(text: str, words: Vec<grader.core.Word>, i: u64) -> Option<Stop> {
+    let (from, to) = (words[i - 1].end, words[i].start)
+    if to != from + 1 || text.byte(from) != '.' { return find_stop(text, from, to) }
+    // A dot without a space joins the parts of a name in code. Before a word such as "The", the space
+    // is more likely missing.
+    if !starts_sentence(words[i].form) || !is_title_case(text, to, words[i].end) { return .None }
+    .Some(.{ start: from, closers: to, closers_end: to, end: to, marks: .Period })
+}
+
+/// Whether `stop` ends the sentence that starts at `start` with word `first`. Word `i` comes after it.
+priv fn ends_sentence(text: str, words: Vec<grader.core.Word>, first: u64, i: u64, start: u64, line_end: u64, stop: Stop, mut aside: Aside) -> bool {
+    let (gap, next) = (words[i - 1].end, words[i].start)
+    let capitalized = starts_capitalized(text, next)
+    let closed = stop.closers_end > stop.closers
+    let spaced = is_all_space(text, stop.end, next)
+    let single = stop.marks is .Question | .Exclamation
+    // More punctuation keeps the sentence going, unless it's a selector such as `::before`.
+    let paused = !spaced && chars.any(text, stop.end, next, { c => c == ',' || c == ';' || c == ':' })
+    if paused && !(stop.marks is .Period && is_selector(text, stop.end, next)) { return false }
+    if stop.start > gap && !capitalized && stop.marks is .Period && names_symbol(text, gap, stop) { return false }
+    if stop.start > gap && !closed && single && is_operator(text, words[i], stop, capitalized, line_end) { return false }
+    if stop.marks is .Question && !closed && spaced {
+        // Arguments such as `?key=` and `:key? is`, and titles that are questions.
+        if chars.at(text, words[i].end) == '=' { return false }
+        if !capitalized && chars.before(text, words[i - 1].start) == ':' { return false }
+        if continues_title(text, words, first, i) { return false }
+    }
+    // Optional chaining and nullish coalescing.
+    if stop.marks is .Question && next == stop.end + 1 && text.byte(stop.end) == '.' { return false }
+    if stop.marks is .Questions && stop.start > gap { return false }
+    if closed && aside.bracket && chars.any(text, stop.closers, stop.closers_end, is_close_bracket) {
+        // The mark ends the aside, or belongs to a call with an optional argument, as in
+        // "lookup(key, fallback?) — finds a value".
+        aside.bracket = false
+        if is_close_bracket(chars.before(text, stop.closers_end)) && is_dash_at_most(text, stop.end, next) { return false }
+    }
+    if !capitalized && spaced && next > stop.end && resumes(text, words[i], gap, stop) { return false }
+    if aside.dash && chars.at(text, stop.end) == '—' {
+        aside.dash = false
+        return false
+    }
+    if !capitalized && !closed && single && ends_name(text, words, first, i) { return false }
+    if closed && spaced && is_closing_quote(chars.before(text, stop.closers_end)) {
+        // A period already closes a statement. After a question, "she said" can follow in capitals.
+        return capitalized && (stop.marks is .Period || !is_attribution(text, words, i))
+    }
+    match stop.marks {
+        .Period => closed || stop.start > gap || is_period_break(text, words, first, i, capitalized, line_end)
+        // A repeated word or a hesitation at the start of what is said doesn't end the sentence.
+        .Ellipsis => capitalized && words[i - 1].form != words[i].form && !(i == first + 1 && is_opening_quote(chars.at(text, start)))
+        _ => true
+    }
+}
+
+/// White space and then one or two colons, as in ` ::before`.
+priv fn is_selector(text: str, from: u64, to: u64) -> bool {
+    let colon = chars.skip(text, from, chars.is_space)
+    if colon == from || text.byte(colon) != ':' { return false }
+    colon + 1 == to || text.byte(colon + 1) == ':' && colon + 2 == to
+}
+
+/// Whether a dot stands on its own as the name of a folder or a symbol. The gettext marker `#.` stays
+/// with the comment that it introduces.
+priv fn names_symbol(text: str, gap: u64, stop: Stop) -> bool {
+    if stop.closers_end > stop.closers && (stop.closers_end > stop.closers + 1 || text.byte(stop.closers) != ')') { return false }
+    let blank = chars.skip_back(text, stop.start, chars.is_space)
+    if blank <= gap { return true }
+    if chars.any(text, gap, stop.start, { c => c == '.' }) { return false }
+    if blank < stop.start { return text.byte(blank - 1) == '{' }
+    if text.byte(stop.start - 1) != '#' || stop.start - 1 == gap { return false }
+    let before = chars.before(text, stop.start - 1)
+    before == '(' || chars.is_space(before)
+}
+
+/// Whether a mark away from the word before it is an operator or names a symbol. A capital after it
+/// usually starts a sentence, except in a choice such as `x ? A : B`.
+priv fn is_operator(text: str, next: grader.core.Word, stop: Stop, capitalized: bool, line_end: u64) -> bool {
+    let before = chars.before(text, stop.start)
+    if before != '(' && !chars.is_space(before) { return false }
+    if !capitalized || stop.marks is .Exclamation && stop.end == next.start { return true }
+    let colon = chars.skip(text, next.end, chars.is_blank)
+    colon < line_end && colon < chars.units_after(text, next.end, 64) && text.byte(colon) == ':'
+}
+
+/// Whether the words go on after a title that is a question: with a verb, or after an earlier word
+/// such as "see".
+priv fn continues_title(text: str, words: Vec<grader.core.Word>, first: u64, i: u64) -> bool {
+    match text[words[i].start..words[i].end] {
+        "covers" | "explains" | "lists" | "describes" | "shows" | "has" | "provides" => return true
+        "for" | "to" | "and" | "or" | "if" | "in" | "on" | "with" | "before" | "after" => {}
+        _ => return false
+    }
+    let from = if i > first + 24 { i - 24 } else { first }
+    if i < first + 2 { return false }
+    for j in from..i - 1 {
+        if names_title(words[j].form) { break true }
+    } else {
+        false
+    }
+}
+
+/// Whether the sentence goes on in lower case after an example with marks of its own.
+priv fn resumes(text: str, next: grader.core.Word, gap: u64, stop: Stop) -> bool {
+    let word = text[next.start..next.end]
+    match word {
+        "in" | "inside" | "into" | "with" | "without" | "against" | "instead" | "from" | "to" | "for" | "of" | "by" => return true
+        _ => {}
+    }
+    // A closing brace ends a placeholder, and the verb after it belongs to the outer sentence.
+    if stop.closers_end > stop.closers && text.byte(stop.closers_end - 1) == '}' { return true }
+    stop.start > gap && text.byte(stop.start - 1) == '}' && is_inflected(word)
+}
+/// Plain letters that end like a verb: `s`, `ed` or `ing`.
+priv fn is_inflected(word: str) -> bool {
+    if chars.skip(word, 0, { c => c >= 'a' && c <= 'z' }) < word.len() { return false }
+    word.ends_with("s") && word.len() > 1 || word.ends_with("ed") && word.len() > 2 || word.ends_with("ing") && word.len() > 3
+}
+
+/// Whether the mark belongs to a name such as "Yahoo!", with the rest of the sentence after it.
+priv fn ends_name(text: str, words: Vec<grader.core.Word>, first: u64, i: u64) -> bool {
+    if !chars.is_lower(chars.at(text, words[i].start)) || !starts_capitalized(text, words[i - 1].start) { return false }
+    if i > first + 1 || has_predicate(text, words, i) { return true }
+    match words[i].form {
+        "at" | "in" | "on" | "by" | "with" | "from" => true
+        _ => false
+    }
+}
+
+/// A capital and then only small letters.
+priv fn is_title_case(text: str, start: u64, end: u64) -> bool {
+    let c = chars.at(text, start)
+    chars.is_upper(c) && chars.skip(text, start + chars.width(c), chars.is_lower) >= end
+}
+
+priv fn is_all_space(text: str, from: u64, to: u64) -> bool { chars.skip(text, from, chars.is_space) >= to }
+
+/// White space with one dash in it, or none.
+priv fn is_dash_at_most(text: str, from: u64, to: u64) -> bool {
+    let i = chars.skip(text, from, chars.is_space)
+    if i >= to { return true }
+    let c = chars.at(text, i)
+    (c == '-' || c == '–' || c == '—') && is_all_space(text, i + chars.width(c), to)
+}
+
+priv fn is_open_bracket(c: u32) -> bool { c == '(' || c == '[' || c == '（' || c == '【' }
+priv fn is_close_bracket(c: u32) -> bool { c == ')' || c == ']' || c == '）' || c == '】' }
+priv fn is_opening_quote(c: u32) -> bool { c == '"' || c == '“' || c == '‘' || c == '\'' }

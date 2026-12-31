@@ -1,0 +1,352 @@
+/// Verbs in the passive voice, such as "has been written".
+namespace grader.en
+
+/// Adds the passives in a run of words.
+priv fn find_passives(text: str, run: Run, mut issues: Vec<Issue>) {
+    if run.first >= 3 && passive_after_comma(text, run) is .Some(first) { report(mut issues, .Passive, text, run, first, first + 1) }
+    let asks = chars.at(text, run.words[run.words.len() - 1].end) == '?'
+    let i = run.first
+    while i + 1 < run.end {
+        // A contraction can follow a subject that no list has.
+        let starts = run.tag(i) & AUXILIARY != 0 || run.form(i).contains("'")
+        let question = asks && (i == 0 || run.form_before(i, 1) == "how")
+        if starts && passive_end(run, i, question) is .Some(last) && !names_status(text, run.words[last]) {
+            report_from(mut issues, .Passive, text, run, i, last, verb_start(text, run, run.words[i]))
+            i = last
+        }
+        i += 1
+    }
+}
+
+/// The first of two words that end a passive after a comma, as in "the results are final, not reviewed" and
+/// "it was fast, and carefully tested". The rest of it is in an earlier run.
+priv fn passive_after_comma(text: str, run: Run) -> Option<u64> {
+    let first = run.first
+    let negated = run.form(first) == "not"
+    let continues = negated || run.form(first) == "and" && run.tag(first + 1) & ADVERB != 0 && run.tag(first + 3) & DETERMINER == 0
+    if !continues || run.end - first < 2 || !chars.any(text, run.words[first - 1].end, run.words[first].start, { c => c == ',' }) { return .None }
+    // The closest form of "be", up to ten words back.
+    let verb = first - 1
+    let start = if first > 10 { first - 10 } else { 0 }
+    loop {
+        if verb == start { return .None }
+        verb -= 1
+        if run.tags[verb] & BE != 0 { break }
+    }
+    let after = run.tags[verb + 1]
+    let fits = if negated { after & DETERMINER != 0 } else { verb == first - 3 && after & ADJUNCT == 0 && !run.words[verb + 1].form.ends_with("ed") }
+    if !fits { return .None }
+    // Read the verb and what comes after the comma as if they stood together.
+    let next = if negated { first } else { first + 1 }
+    let places: Vec<u64> = [verb]
+    for i in next..std.num.min(next + 4, run.end) { places.push(i) }
+    let words = [run.words[i].clone() for i in places]
+    let joined = Run { lexicon: run.lexicon, words, numbers: [run.numbers[i] for i in places], tags: [run.tags[i] for i in places], first: 0, end: places.len() }
+    if passive_end(joined, 0, false) == .Some(2) { .Some(next) } else { .None }
+}
+
+/// The verbs of a clause up to the word that may be a participle.
+@derive(Copy)
+priv struct VerbGroup {
+    /// The word that may be a participle.
+    main: u64
+    /// Whether it has "being", which only a passive has.
+    being: bool
+    /// Whether it uses "get" for "be".
+    gets: bool
+    /// Whether that is "getting".
+    getting: bool
+    /// Whether it starts with an "'s" that may stand for "has".
+    contracted: bool
+}
+
+/// The participle of a passive that starts with word `i`. In a question, the subject can stand between
+/// the two.
+priv fn passive_end(run: Run, i: u64, question: bool) -> Option<u64> {
+    let group = verb_group(run, i, question) ?? { return .None }
+    let main = group.main
+    let form = run.form(main)
+    let next = run.form(main + 1)
+    let base = without_prefix(form)
+    if form.is_empty() || !is_participle(run, main, base) || is_used_to(run, main) || form == "structured" && is_mass_noun(next) { return .None }
+    // "She's written the report" has an object, which a passive doesn't.
+    if group.contracted && run.tag(main + 1) & (DETERMINER | OBJECT) != 0 { return .None }
+    if describes_noun(run, i, group, base) || is_start(run, i, group) || is_found_status(run, i, main) { return .None }
+    if group.being || next == "by" { return .Some(main) }
+    if run.form(main - 1) == "very" || form == "determined" && next == "to" { return .None }
+    if is_state(run, main) && !is_action(run, i, group) { .None } else { .Some(main) }
+}
+
+/// Reads the auxiliaries from word `i` on, with the adverbs between them.
+priv fn verb_group(run: Run, i: u64, question: bool) -> Option<VerbGroup> {
+    let head = run.form(i)
+    let modal = run.tag(i) & MODAL != 0
+    let at = if modal { skip_modifiers(run, i + 1) } else { i }
+    let form = run.form(at)
+    if run.tag(at) & HAVE != 0 || form.ends_with("'ve") {
+        // "Has written" is active and "has been written" isn't.
+        at = skip_modifiers(run, at + 1)
+        if run.form(at) != "been" && run.form(at) != "gotten" { return .None }
+    } else if modal && form != "be" && form != "get" && !(head.ends_with("'d") && form == "been") {
+        return .None
+    }
+    let short = head.ends_with("'s")
+    let kind = run.tag(at) & (BE | GET)
+    let getting = run.form(at) == "getting"
+    if at >= run.end || kind == 0 && !short { return .None }
+    at = skip_modifiers(run, at + 1)
+    let contracted = short && run.form(at) != "been" && run.form(at) != "being"
+    // The "'s" of a noun may only show who owns something.
+    if contracted && run.tag(i) & BE == 0 { return .None }
+    if short && run.form(at) == "been" { at = skip_modifiers(run, at + 1) }
+    let being = head == "being" || run.form(at) == "being"
+    let gets = kind & GET != 0 || run.form(at) == "getting"
+    if run.form(at) == "being" || run.form(at) == "getting" { at = skip_modifiers(run, at + 1) }
+    if question && (head == "is" || head == "are" || head == "was" || head == "were") { at = after_subject(run, i) ?? { return .None } }
+    if is_split_verb(run.form(at), run.form(at + 1)) { at += 1 }
+    if kind & BE != 0 && at + 2 < run.end && shared_verb(run, at) is .Some(shared) { at = skip_modifiers(run, shared) }
+    .Some(.{ main: at, being, gets, getting, contracted })
+}
+
+/// The first word from `from` on that doesn't just modify the verb.
+priv fn skip_modifiers(run: Run, from: u64) -> u64 {
+    let i = from
+    loop {
+        if run.form(i) == "no" && run.form(i + 1) == "longer" {
+            i += 2
+            continue
+        }
+        let tag = run.tag(i)
+        if tag & (INTERVENING | ADVERB) == 0 { return i }
+        i += 1
+        // Two adverbs that belong together: "quickly and carefully".
+        if (run.form(i) == "and" || run.form(i) == "but") && tag & ADVERB != 0 && run.tag(i + 1) & ADVERB != 0 { i += 1 }
+    }
+}
+
+/// Where the verb goes on after the subject of a question, as in "how are records used in ...?", or
+/// `.None` when another clause comes first.
+priv fn after_subject(run: Run, i: u64) -> Option<u64> {
+    let at = i + 2
+    while at + 1 < run.end && run.tag(at + 1) & ADJUNCT == 0 {
+        if run.tag(at) & PRONOUN != 0 || run.tag(at) & AUXILIARY != 0 && run.form(at) != "being" { return .None }
+        at += 1
+    }
+    .Some(at)
+}
+
+/// Whether two words are the halves of a technical verb, such as "rate limited" and "sha256 hashed".
+priv fn is_split_verb(first: str, second: str) -> bool {
+    if first == "rate" { return second == "limited" }
+    if second != "hashed" { return false }
+    let digits: u64 = if first.starts_with("sha-") { 4 } else if first.starts_with("sha") { 3 } else if first.starts_with("md") { 2 } else { return false }
+    digits < first.len() && chars.skip(first, digits, { c => c >= '0' && c <= '9' }) == first.len()
+}
+
+/// The verb that shares its auxiliary with a description before it, as in "is missing or replaced by". Only
+/// what follows tells it from another verb in the active voice.
+priv fn shared_verb(run: Run, i: u64) -> Option<u64> {
+    let description = run.form(i)
+    let is_noun = run.tag(i) & DETERMINER != 0
+    if !is_noun && !is_description(description) { return .None }
+    for k in i + 1..std.num.min(i + 6, run.end - 1) {
+        if run.tag(k) & AUXILIARY != 0 { return .None }
+        if run.form(k) != "or" && run.form(k) != "and" { continue }
+        let shares = if is_noun {
+            run.tag(k + 1) & ADVERB != 0 && (run.form(k + 3) == "as" || run.form(k + 3) == "by")
+        } else {
+            match run.form(k + 2) {
+                "by" => true
+                "for" | "in" | "inside" | "into" | "with" | "as" | "on" => k > i + 1 || description == "missing"
+                _ => false
+            }
+        }
+        return if shares { .Some(k + 1) } else { .None }
+    }
+    .None
+}
+priv fn is_description(form: str) -> bool {
+    match form {
+        "on" | "off" | "missing" => true
+        _ => form.ends_with("valid") || form.ends_with("able") || form.ends_with("ible") || form.ends_with("ous") || form.ends_with("ive") || form.ends_with("less") || form.ends_with("ful") || form.ends_with("correct") || form.ends_with("complete") || form.ends_with("ic")
+    }
+}
+
+/// A verb without a prefix such as "re-".
+priv fn without_prefix(form: str) -> view str {
+    for prefix in ["re-", "pre-", "auto-", "de-", "mis-"] { if form.starts_with(prefix) { break form[prefix.len()..form.len()] } } else { form }
+}
+
+/// Whether word `i`, which is `base` without its prefix, can be a participle.
+priv fn is_participle(run: Run, i: u64, base: str) -> bool {
+    if run.tag(i) & NOT_PARTICIPLE != 0 { return false }
+    let form = run.form(i)
+    let tag = if base.len() == form.len() { run.tag(i) } else { run.lexicon.tags_of(base, run.lexicon.number(base)) }
+    if tag & PARTICIPLE != 0 { return true }
+    let stem = chars.skip(base, 0, { c => chars.is_letter(c) || chars.is_mark(c) })
+    if stem == base.len() { return base.ends_with("ed") && has_three_letters(base[0..base.len() - 2]) }
+    // Of the compounds, only those that name an operation, such as "type-checked". Taking any would also
+    // take "well-read".
+    let subject = chars.skip(base, 0, { c => chars.is_letter(c) || chars.is_number(c) })
+    if subject == 0 || base.byte(subject) != '-' || base.starts_with("well-") || base.starts_with("ill-") { return false }
+    match base[subject + 1..base.len()] {
+        "encoded" | "decoded" | "formatted" | "checked" | "parsed" | "hosted" | "tripped" | "padded" | "shaken" => true
+        _ => false
+    }
+}
+
+/// Whether text that only has letters and marks starts with a letter and has three of them.
+priv fn has_three_letters(text: str) -> bool {
+    let letters: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let c = chars.at(text, i)
+        if chars.is_letter(c) { letters += 1 } else if i == 0 { return false }
+        i += chars.width(c)
+    }
+    letters >= 3
+}
+
+/// Whether word `i` is the "used" of "used to it" or "used to seeing".
+priv fn is_used_to(run: Run, i: u64) -> bool {
+    if run.form(i) != "used" || run.form(i + 1) != "to" { return false }
+    let object = run.form(i + 2)
+    run.tag(i + 2) & (DETERMINER | OBJECT) != 0 || object.ends_with("ing") && chars.count(object) >= 5
+}
+
+priv fn is_mass_noun(form: str) -> bool {
+    match form {
+        "data" | "metadata" | "content" | "text" | "markup" | "information" => true
+        _ => false
+    }
+}
+
+/// Whether the participle describes a noun after it, as in "get printed tickets", "these are required fields"
+/// and "as are translated page titles".
+priv fn describes_noun(run: Run, i: u64, group: VerbGroup, base: str) -> bool {
+    let next = group.main + 1
+    if next >= run.end || takes_two_objects(base) { return false }
+    if run.form_before(i, 1) == "as" && run.tag(i) & BE != 0 && run.tag(next) & ADJUNCT == 0 && (is_noun(run, next) || is_noun(run, next + 1)) { return true }
+    (group.gets || !group.being && is_usual_adjective(base)) && is_noun(run, next)
+}
+/// Whether a word looks like a noun by its ending and isn't used in another way after a passive.
+priv fn is_noun(run: Run, i: u64) -> bool {
+    let form = run.form(i)
+    if run.tag(i) & (ADJUNCT | AUXILIARY | ADVERB) != 0 { return false }
+    match form {
+        "once" | "unless" | "this" | "as-is" | "seconds" | "minutes" | "hours" | "days" | "weeks" | "months" | "years" => false
+        _ => form.ends_with("s") || form.ends_with("ance") || form.ends_with("ence") || form.ends_with("ment") || form.ends_with("sion") || form.ends_with("tion") || form.ends_with("ity")
+    }
+}
+/// Whether the passive of a verb can still have an object: "got sent tickets".
+priv fn takes_two_objects(form: str) -> bool {
+    match form {
+        "given" | "offered" | "paid" | "sent" | "shown" | "taught" | "told" => true
+        _ => false
+    }
+}
+priv fn is_usual_adjective(form: str) -> bool {
+    match form {
+        "required" | "recommended" | "preferred" | "suggested" | "colored" | "coloured" | "threaded" | "generated" => true
+        _ => false
+    }
+}
+
+/// Whether "get started" means "begin". It does unless it says who starts it.
+priv fn is_start(run: Run, i: u64, group: VerbGroup) -> bool {
+    if !group.gets || run.form(group.main) != "started" || run.form(group.main + 1) == "by" { return false }
+    group.getting || run.tag_before(i, 1) & PRONOUN != 0 || run.form(i) == "get" && i == run.first
+}
+
+/// Whether "found" is a status rather than what was done, as in "if the status is found".
+priv fn is_found_status(run: Run, i: u64, main: u64) -> bool {
+    if run.form(main) != "found" || main != i + 1 || run.form(i) != "is" && run.form(i) != "are" { return false }
+    let next = run.form(main + 1)
+    let earlier = run.form_before(i, 2)
+    if run.form_before(i, 1) == "status" && earlier != "no" && (next.is_empty() || next == "for" || next == "or") { return true }
+    run.form(run.first) == "only" && next.is_empty() && (earlier == "completed" || earlier == "pending" || earlier == "failed")
+}
+
+/// Whether a participle usually says how something is: a feeling, a look, or that something wasn't done.
+priv fn is_state(run: Run, i: u64) -> bool {
+    if run.tag(i) & STATE != 0 { return true }
+    let form = run.form(i)
+    for ending in ["hearted", "minded", "tempered", "haired", "skinned", "legged"] {
+        if form.ends_with(ending) && chars.count(form[0..form.len() - ending.len()]) >= 2 { return true }
+    }
+    form.starts_with("un") && form.ends_with("ed") && form.len() > 4 && !is_reversal(form[2..form.len()])
+}
+/// Whether "un-" before a verb undoes something, as in "unpacked".
+priv fn is_reversal(rest: str) -> bool {
+    let verbs = [
+        "block", "box", "button", "cover", "der", "fasten", "fold", "hook", "ifi", "install", "it", "latch", "load", "lock", "mask", "mute"
+        "pack", "plug", "roll", "seal", "ti", "veil", "wrap", "zip"
+    ]
+    for verb in verbs { if rest.starts_with(verb) { break true } } else { false }
+}
+
+/// Whether a participle that usually describes a state stands for an action here, since it says what it was
+/// done to, with or when.
+priv fn is_action(run: Run, i: u64, group: VerbGroup) -> bool {
+    let next = run.form(group.main + 1)
+    let subject = run.form_before(i, 1)
+    match run.form(group.main) {
+        "committed" => run.form(i) == "be" && next == "in" || is_committable(subject)
+        "prepared" => next == "before" || next == "during"
+        "mixed" => next == "with"
+        "done" => next == "with" && (match subject {
+            "this" | "that" | "it" | "work" | "task" | "job" => true
+            _ => false
+        })
+        "limited" => run.form(group.main - 1) == "rate"
+        "confused" => group.gets && (match subject {
+            "two" | "three" | "terms" | "names" | "words" | "concepts" | "labels" | "identifiers" => true
+            _ => false
+        })
+        _ => false
+    }
+}
+priv fn is_committable(form: str) -> bool {
+    match form {
+        "file" | "files" | "change" | "changes" | "edit" | "edits" | "code" | "json" | "xml" | "patch" | "patches" => true
+        _ => false
+    }
+}
+
+/// Whether a word names a value: it is capitalized, or it is the "completed" of "completed, failed".
+priv fn names_status(text: str, word: grader.core.Word) -> bool {
+    let c = chars.at(text, word.start)
+    if chars.is_capital(c) {
+        let next = chars.skip(text, word.start + chars.width(c), chars.is_mark)
+        if next < word.end && chars.is_lower(chars.at(text, next)) { return true }
+    }
+    if word.form != "completed" || chars.at(text, word.end) != ',' { return false }
+    // The other value comes right after it.
+    let rest = chars.lower(text[word.end + 1..chars.units_after(text, word.end, 24)])
+    let from = chars.skip(rest, 0, { c => c == ' ' || c == '\t' })
+    let to = chars.skip(rest, from, is_name)
+    match rest[from..to] {
+        "failed" | "pending" | "canceled" | "cancelled" | "unknown" => true
+        _ => false
+    }
+}
+
+/// Where the verb of a contraction starts, such as the "'s" of "it's". One that is a verb on both sides,
+/// such as "could've", counts from its start.
+priv fn verb_start(text: str, run: Run, word: grader.core.Word) -> u64 {
+    let form: view str = word.form
+    let ending: u64 = if form.ends_with("'s") || form.ends_with("'m") || form.ends_with("'d") { 2 } else if form.ends_with("'ve") || form.ends_with("'re") || form.ends_with("'ll") { 3 } else { return word.start }
+    if run.lexicon.tags[run.lexicon.number(form[0..form.len() - ending]).to_u64()] & MODAL != 0 { return word.start }
+    // The text can spell it with another apostrophe or with hidden hyphens.
+    let letters: u64 = 0
+    let i = word.end
+    while i > word.start {
+        let c = chars.before(text, i)
+        i -= chars.width(c)
+        if fold(c) == '\'' { return if letters > 0 { i } else { word.start } }
+        if c == SOFT_HYPHEN || c == WORD_JOINER { continue }
+        letters += 1
+        if !is_plain_letter(c) || letters > 2 { break }
+    }
+    word.start
+}

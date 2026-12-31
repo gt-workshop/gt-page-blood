@@ -1,0 +1,272 @@
+/// Finds the words of a sentence that need specialist knowledge.
+///
+/// A term can have a sense in several subjects. An ambiguous one, such as "charge", only counts when
+/// another word nearby belongs to the same subject.
+namespace grader.en
+
+/// A sense is the number of its subject times four, plus its role.
+priv const CONTEXT: u32 = 0
+priv const AMBIGUOUS: u32 = 1
+priv const SPECIALIST: u32 = 2
+
+/// How far apart two words of the same subject can be, in words.
+priv const REACH: u64 = 6
+
+/// The vocabulary of every subject.
+struct Terms {
+    /// The senses of each word by its number in the lexicon. Most words have none.
+    senses: Vec<Vec<u32>>
+    /// How long the words are that can start a closed compound, by the letters they start with. It
+    /// saves looking up every part of a word that isn't one.
+    starts: Vec<u32>
+    /// Names that are also something else: the ICU library and a hospital's ICU, TypeScript and a
+    /// typed manuscript.
+    icu: u32
+    typescript: u32
+    roots: Roots
+}
+
+/// What a word of a sentence says about the subject is a cue: the number of the word in the vocabulary
+/// times four, plus which senses count for this form of it.
+priv const NO_CUE: u32 = 0
+/// The word itself or its plural.
+priv const EXACT: u32 = 0
+/// A word made from one, such as "isotopic", which keeps only what is technical about it.
+priv const TECHNICAL: u32 = 1
+/// Something done with it, such as "planting", which only shows the subject.
+priv const RELATED: u32 = 2
+
+/// How many words the vocabulary adds to a lexicon, roughly.
+priv const VOCABULARY: u64 = 1800
+
+/// The vocabulary with the words that a dialect adds. Its words get a number in `lexicon`.
+fn Terms.new(mut lexicon: Lexicon, dialect: [Subject]) -> Terms {
+    let terms = Terms { senses: Vec.with_capacity(lexicon.tags.len() + VOCABULARY), starts: Vec.filled(STARTS, 0), icu: 0, typescript: 0, roots: Roots.new() }
+    for _ in lexicon.tags { terms.senses.push([]) }
+    for field in 0..SUBJECTS.len() {
+        let subject: view Subject = SUBJECTS[field]
+        terms.add(mut lexicon, field, subject)
+        if subject.pictures { terms.add_words(mut lexicon, field, CONTEXT, PICTURES) }
+        for more in dialect { if more.name == subject.name { terms.add(mut lexicon, field, more) } }
+    }
+    terms.icu = lexicon.number("icu")
+    terms.typescript = lexicon.number("typescript")
+    terms
+}
+
+priv fn Terms.add(mut terms: Terms, mut lexicon: Lexicon, field: u64, subject: Subject) {
+    terms.add_words(mut lexicon, field, CONTEXT, subject.context)
+    terms.add_words(mut lexicon, field, AMBIGUOUS, subject.ambiguous)
+    terms.add_words(mut lexicon, field, SPECIALIST, subject.specialist)
+}
+
+priv fn Terms.add_words(mut terms: Terms, mut lexicon: Lexicon, field: u64, role: u32, words: str) {
+    for word in std.text.split_whitespace(words) {
+        if role == CONTEXT && word.len() < 32 {
+            let start = start_of(word)
+            terms.starts[start] = terms.starts[start] | 1 << word.len().to_u32()
+        }
+        let number = lexicon.add(word, 0).to_u64()
+        if number == terms.senses.len() { terms.senses.push([]) }
+        terms.senses[number].push(field.to_u32() * 4 + role)
+    }
+}
+
+/// The number of a word in the vocabulary, or [[UNKNOWN]].
+@inline
+priv fn Terms.entry(terms: Terms, lexicon: Lexicon, word: str) -> u32 { terms.known(lexicon.number(word)) }
+
+/// `number` if the word has a sense, or else [[UNKNOWN]].
+@inline
+priv fn Terms.known(terms: Terms, number: u32) -> u32 { if terms.senses[number.to_u64()].len() == 0 { UNKNOWN } else { number } }
+
+priv const STARTS: u64 = 4096
+/// Where `starts` has the words with the same first three letters.
+priv fn start_of(word: str) -> u64 {
+    let hash: u64 = 0
+    let i: u64 = 0
+    for _ in 0..3 {
+        let c = chars.at(word, i)
+        hash = (hash * 31 + c.to_u64()) % STARTS
+        i += chars.width(c)
+    }
+    hash
+}
+
+/// What each word of a sentence says about its subject. `numbers` has the words' numbers in the lexicon.
+fn Terms.cues(terms: Terms, lexicon: Lexicon, text: str, words: Vec<grader.core.Word>, numbers: Vec<u32>) -> Vec<u32> {
+    let cues: Vec<u32> = Vec.with_capacity(words.len())
+    for i in 0..words.len() {
+        let cue = terms.cue_of(lexicon, words[i].form, numbers[i])
+        let named = cue != NO_CUE && cue % 4 == EXACT && (cue / 4 == terms.icu || cue / 4 == terms.typescript)
+        cues.push(if named && is_software(text, words, i, cue / 4 == terms.typescript) { NO_CUE } else { cue })
+    }
+    cues
+}
+
+/// What a word on its own says about the subject.
+priv fn Terms.cue_of(terms: Terms, lexicon: Lexicon, word: str, number: u32) -> u32 {
+    let form: view str = word
+    let entry = terms.known(number)
+    if word.ends_with("'s") {
+        form = word[0..word.len() - 2]
+        entry = terms.entry(lexicon, form)
+    }
+    if entry != UNKNOWN { return entry * 4 + EXACT }
+    if chars.units(form) < 4 { return NO_CUE }
+    let base: view str = form
+    if form.ends_with("s") && !form.ends_with("ss") {
+        if form.ends_with("ies") {
+            let entry = terms.entry(lexicon, "${form[0..form.len() - 3]}y")
+            if entry != UNKNOWN { return entry * 4 + EXACT }
+        }
+        // Only a stem that takes "-es" loses both letters. Otherwise "writes" would have the legal
+        // sense of "writ".
+        if takes_es(form) {
+            let entry = terms.entry(lexicon, form[0..form.len() - 2])
+            if entry != UNKNOWN { return entry * 4 + EXACT }
+        }
+        base = form[0..form.len() - 1]
+        let entry = terms.entry(lexicon, base)
+        if entry != UNKNOWN { return entry * 4 + EXACT }
+    }
+    if chars.units(base) < 5 { NO_CUE } else { terms.derived(lexicon, base) }
+}
+
+priv fn takes_es(form: str) -> bool {
+    form.ends_with("ses") || form.ends_with("xes") || form.ends_with("zes") || form.ends_with("oes") || form.ends_with("ches") || form.ends_with("shes")
+}
+
+/// What a word says that is made from one in the vocabulary.
+priv fn Terms.derived(terms: Terms, lexicon: Lexicon, base: str) -> u32 {
+    let ending: view str = match base.byte(base.len() - 1) {
+        'c' => "ic"
+        'l' => if base.ends_with("ical") { "ical" } else { "al" }
+        's' => "ous"
+        'm' => "ism"
+        't' => "ist"
+        'r' => "er"
+        'g' => "ing"
+        'd' => "ed"
+        _ => return terms.compound(lexicon, base)
+    }
+    if !base.ends_with(ending) { return terms.compound(lexicon, base) }
+    let root = base[0..base.len() - ending.len()]
+    let related = ending == "er" || ending == "ing" || ending == "ed"
+    if !related && chars.units(root) < 3 { return terms.compound(lexicon, base) }
+    let entry = terms.entry(lexicon, root)
+    if entry == UNKNOWN { entry = terms.entry(lexicon, "${root}e") }
+    if entry != UNKNOWN {
+        // A trade or an action, such as "sailing", shows the subject but isn't a term itself.
+        if related { return entry * 4 + RELATED }
+        // An everyday root doesn't become technical because of an ending.
+        if (terms.senses[entry.to_u64()].any { sense => sense % 4 == SPECIALIST }) { return entry * 4 + TECHNICAL }
+    }
+    terms.compound(lexicon, base)
+}
+
+/// The subject of a compound such as "sailboat", which its first part names. Both parts have to be
+/// known everyday words.
+priv fn Terms.compound(terms: Terms, lexicon: Lexicon, word: str) -> u32 {
+    let units = chars.units(word)
+    if units < 6 || units > 24 { return NO_CUE }
+    let lengths = terms.starts[start_of(word)]
+    if lengths == 0 { return NO_CUE }
+    for split in 3..std.num.min(word.len() - 2, 32) {
+        if lengths >> split.to_u32() & 1 == 0 || !word.is_char_boundary(split) { continue }
+        let first = lexicon.number(word[0..split])
+        if terms.has_context(first) && terms.has_context(lexicon.number(word[split..word.len()])) { break first * 4 + RELATED }
+    } else {
+        NO_CUE
+    }
+}
+
+priv fn Terms.has_context(terms: Terms, number: u32) -> bool {
+    terms.senses[number.to_u64()].any { sense => sense % 4 == CONTEXT }
+}
+
+/// Whether word `i` needs specialist knowledge.
+fn Terms.is_specialist(terms: Terms, text: str, words: Vec<grader.core.Word>, tags: Vec<u32>, cues: Vec<u32>, i: u64) -> bool {
+    let cue = cues[i]
+    if cue == NO_CUE { return terms.roots.are_in(words[i].form) }
+    let kind = cue % 4
+    if kind != EXACT { return kind == TECHNICAL }
+    if cue / 4 == terms.icu && is_hospital_unit(text, words, i) { return true }
+    let ambiguous = false
+    for sense in terms.senses[(cue / 4).to_u64()] {
+        if sense % 4 == SPECIALIST { return true }
+        if sense % 4 == AMBIGUOUS { ambiguous = true }
+    }
+    if !ambiguous { return false }
+    for j in (if i > REACH { i - REACH } else { 0 })..std.num.min(i + REACH + 1, words.len()) {
+        if cues[j] != NO_CUE && cues[j] != cue && terms.supports(text, words, tags, cues, i, j) { break true }
+    } else {
+        false
+    }
+}
+
+/// Whether word `j` shows that an ambiguous word `i` is meant in the sense of a subject.
+priv fn Terms.supports(terms: Terms, text: str, words: Vec<grader.core.Word>, tags: Vec<u32>, cues: Vec<u32>, i: u64, j: u64) -> bool {
+    let kind = cues[j] % 4
+    let (first, last) = if i < j { (i, j) } else { (j, i) }
+    // 0 until it's known whether the two words can be read together, then 1 for no and 2 for yes.
+    let together: u8 = 0
+    for cue in terms.senses[(cues[j] / 4).to_u64()] {
+        let role = cue % 4
+        if kind == TECHNICAL && role != SPECIALIST || kind == RELATED && role != CONTEXT { continue }
+        let shared = terms.senses[(cues[i] / 4).to_u64()].any { sense => sense % 4 == AMBIGUOUS && sense / 4 == cue / 4 }
+        if !shared { continue }
+        if together == 0 {
+            together = if words[i].form != words[j].form && !has_pause(text, words, first, last) { 2 } else { 1 }
+        }
+        if together == 1 { break false }
+        if role != AMBIGUOUS { break true }
+        // Two ambiguous terms support each other side by side, or joined by "and".
+        if !are_paired(text, words, first, last) { continue }
+        // A second subject with a verb of its own starts another clause.
+        if last == first + 1 || last + 1 >= words.len() || !looks_finite(words[last + 1].form, tags[last + 1]) { break true }
+    } else {
+        false
+    }
+}
+
+/// Whether punctuation stands between two words. What inline code contains doesn't count.
+priv fn has_pause(text: str, words: Vec<grader.core.Word>, first: u64, last: u64) -> bool {
+    let from = words[first].end
+    for i in first + 1..last + 1 {
+        if i < last && words[i].opaque is .None { continue }
+        if chars.any(text, from, words[i].start, is_pause) { break true }
+        from = words[i].end
+    } else {
+        false
+    }
+}
+priv fn is_pause(c: u32) -> bool { c == ',' || c == ';' || c == ':' || c == '!' || c == '?' || c == '—' }
+
+/// Whether two words stand next to each other, or have only "and", "or" or "versus" between them
+/// with an article or a possessive after it.
+priv fn are_paired(text: str, words: Vec<grader.core.Word>, first: u64, last: u64) -> bool {
+    let (from, to) = (words[first].end, words[last].start)
+    let end = chars.skip_back(text, to, chars.is_space)
+    if end == to || end <= from { return end < to }
+    if words[last - 1].opaque is .Some { return false }
+    let start = chars.skip_back(text, end, is_plain_letter)
+    if is_article(text[start..end].lower()) {
+        end = chars.skip_back(text, start, chars.is_space)
+        if end == start || end <= from || words[last - 2].opaque is .Some { return false }
+        start = chars.skip_back(text, end, is_plain_letter)
+    }
+    let dot = text.byte(end - 1) == '.'
+    if dot { start = chars.skip_back(text, end - 1, is_plain_letter) }
+    if start <= from || !chars.is_space(chars.before(text, start)) { return false }
+    match text[start..end].lower() {
+        "and" | "or" | "versus" | "vs" | "vs." => true
+        _ => false
+    }
+}
+priv fn is_article(form: str) -> bool {
+    match form {
+        "a" | "an" | "the" | "its" | "their" | "our" | "my" | "your" => true
+        _ => false
+    }
+}

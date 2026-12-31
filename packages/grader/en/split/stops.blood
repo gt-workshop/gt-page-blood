@@ -1,0 +1,183 @@
+/// Finds the marks between two words that can end a sentence.
+namespace grader.en
+
+/// The marks of a stop, as far as the rules tell them apart. `Ellipsis` stands for any other row of
+/// stops and spaces, such as `...`.
+@derive(Copy, Eq)
+priv enum Marks { Period, Question, Exclamation, Questions, Ellipsis, Other }
+
+/// Marks that can end a sentence, and the quotes and brackets that close right after them.
+@derive(Copy)
+priv struct Stop {
+    start: u64
+    /// Where the marks end and the closers start.
+    closers: u64
+    closers_end: u64
+    /// The end of the stop with any note markers after it.
+    end: u64
+    marks: Marks
+}
+
+/// The first stop between two words that isn't part of a name, a path or an expression in code.
+priv fn find_stop(text: str, from: u64, to: u64) -> Option<Stop> {
+    let i = from
+    while i < to {
+        let c = chars.at(text, i)
+        let next = i + chars.width(c)
+        if is_stop(c) {
+            if !is_code(text, i, from, to) { return .Some(stop_at(text, i, from, to)) }
+        } else if c == '—' && is_closing_quote(chars.at(text, next)) {
+            // A dash right before the closing quote cuts off what is said.
+            return .Some(with_closers(text, i, next, from, to, .Other))
+        }
+        i = next
+    }
+    .None
+}
+
+/// Reads a row of marks, which can have spaces in it. Code between them counts as space.
+priv fn stop_at(text: str, start: u64, from: u64, to: u64) -> Stop {
+    let end = start
+    let dots = true
+    let i = start
+    while i < to {
+        let c = chars.at(text, i)
+        let live = is_stop(c) && !is_code(text, i, from, to)
+        if !live && !chars.is_space(c) && !is_code(text, i, from, to) { break }
+        i += chars.width(c)
+        if live {
+            end = i
+            if c != '.' && c != '…' { dots = false }
+        }
+    }
+    let marks: Marks = match text[start..end] {
+        "." => .Period
+        "?" => .Question
+        "!" => .Exclamation
+        "??" => .Questions
+        _ => if dots { .Ellipsis } else { .Other }
+    }
+    with_closers(text, start, end, from, to, marks)
+}
+
+priv fn with_closers(text: str, start: u64, closers: u64, from: u64, to: u64, marks: Marks) -> Stop {
+    let closers_end = closers
+    while closers_end < to {
+        let c = chars.at(text, closers_end)
+        if !is_closer(c) || is_stop(c) && is_code(text, closers_end, from, to) { break }
+        closers_end += chars.width(c)
+    }
+    let end = chars.skip(text, closers_end, is_raised_digit)
+    // Digits right before a word belong to it.
+    let marker = end == to || end < to && chars.is_space(chars.at(text, end))
+    .{ start, closers, closers_end, end: if marker { end } else { closers_end }, marks }
+}
+
+@inline
+priv fn is_stop(c: u32) -> bool {
+    if c < 128 { return c == '.' || c == '!' || c == '?' }
+    match c {
+        '…' | '‽' | '。' | '！' | '？' | '؟' | '।' | '॥' => true
+        _ => false
+    }
+}
+priv fn is_closer(c: u32) -> bool {
+    match c {
+        '"' | '\'' | '”' | '’' | '»' | '›' | '」' | '』' | '）' | '】' | ')' | ']' | '}' => true
+        '.' | '!' | '?' | '。' | '！' | '？' => true
+        _ => false
+    }
+}
+priv fn is_closing_quote(c: u32) -> bool {
+    match c {
+        '"' | '\'' | '”' | '’' | '»' | '›' => true
+        _ => false
+    }
+}
+
+/// Whether the mark at `i` belongs to code between the two words rather than to the sentence, as in
+/// "Save it. .env stays local" or "Call f(...) if a != b."
+priv fn is_code(text: str, i: u64, from: u64, to: u64) -> bool {
+    let c = chars.at(text, i)
+    let next = if i + chars.width(c) < to { chars.at(text, i + chars.width(c)) } else { chars.END }
+    match c {
+        '.' => {
+            if next == ' ' { return is_elision(text, i, from, to) }
+            is_path_dot(text, i, from, to) || is_elision(text, i, from, to) || ends_template(text, i, to) || next == '(' && i > from && text.byte(i - 1) == '?'
+        }
+        '…' => is_elision(text, i, from, to)
+        '?' => {
+            if next == '.' && i + 2 < to && text.byte(i + 2) == '(' { return true }
+            if next == '!' && i > from && text.byte(i - 1) == '(' { return true }
+            ends_template(text, i, to) || is_before_brace(text, i + 1, to)
+        }
+        '!' => {
+            if next == '=' || next == '[' || next == '<' && i + 2 < to && text.byte(i + 2) == '/' { return true }
+            ends_template(text, i, to) || i >= from + 2 && text.byte(i - 1) == '?' && text.byte(i - 2) == '('
+        }
+        // The start of a lookahead.
+        '(' => next == '?' && i + 2 < to && text.byte(i + 2) == '!'
+        _ => false
+    }
+}
+
+/// Whether the dot at `i` is part of a name or a path, such as `.env`, `./` or `*.ts`.
+priv fn is_path_dot(text: str, i: u64, from: u64, to: u64) -> bool {
+    let (start, end) = dots_around(text, i, from, to)
+    if end - start > 2 { return false }
+    if end < to && (text.byte(end) == '/' || text.byte(end) == '\\') { return true }
+    if end - start == 2 { return false }
+    // A name in code can start with an underscore or a dollar sign, or stand in brackets.
+    let name = end
+    while name < to && (text.byte(name) == '_' || text.byte(name) == '$') { name += 1 }
+    if name == to { return true }
+    let open = if text.byte(end) == '$' { end + 1 } else { end }
+    open < to && (text.byte(open) == '{' || text.byte(open) == '[' || text.byte(open) == '<' || text.byte(open) == '*')
+}
+
+/// Whether the mark at `i` is in an ellipsis that stands for code, as in `f(a, ...rest)`, or before a
+/// closing bracket when the sentence goes on after it, as in `f(...).`
+priv fn is_elision(text: str, i: u64, from: u64, to: u64) -> bool {
+    let end = i + chars.width(chars.at(text, i))
+    if text.byte(i) == '.' {
+        let (start, last) = dots_around(text, i, from, to)
+        if last - start < 3 || i + 3 < last { return false }
+        end = last
+        if last - start == 3 && last == to {
+            let open = chars.skip_back(text, start, chars.is_space)
+            if open > from {
+                let c = text.byte(open - 1)
+                if c == '(' || c == '[' || c == '{' || c == ',' { return true }
+            }
+        }
+    }
+    let first = chars.skip(text, end, chars.is_space)
+    let last = chars.skip(text, first, is_code_closer)
+    if last == first || last >= to { return false }
+    let c = text.byte(last)
+    c == '?' || c == '!' || c == '.' && !is_path_dot(text, last, from, to)
+}
+priv fn is_code_closer(c: u32) -> bool {
+    c == '"' || c == '\'' || c == '}' || c == ']' || c == ')' || c == '>'
+}
+
+/// The row of dots that `i` is in, between `from` and `to`.
+priv fn dots_around(text: str, i: u64, from: u64, to: u64) -> (u64, u64) {
+    let (start, end) = (i, i + 1)
+    while start > from && text.byte(start - 1) == '.' { start -= 1 }
+    while end < to && text.byte(end) == '.' { end += 1 }
+    (start, end)
+}
+
+/// Whether the row of marks at `i` runs up to a backtick, which closes a template.
+priv fn ends_template(text: str, i: u64, to: u64) -> bool {
+    let end = i
+    while end < to && (text.byte(end) == '.' || text.byte(end) == '?' || text.byte(end) == '!') { end += 1 }
+    end < to && text.byte(end) == '`'
+}
+
+/// Whether a closing brace comes next, as after an optional property in `{ name? }`.
+priv fn is_before_brace(text: str, i: u64, to: u64) -> bool {
+    let end = chars.skip(text, i, chars.is_space)
+    end < to && text.byte(end) == '}'
+}

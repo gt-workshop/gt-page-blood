@@ -1,0 +1,97 @@
+/// Finds wording that a writer may want to change.
+namespace grader.en
+
+@derive(Copy, Eq, Show)
+pub enum Rule { Passive, HiddenAction, WeakVerbUse, Qualifier, Filler, Complex, NegativeOrIndirect, Intensifier, Adverb }
+
+/// Every rule, in the order the grader checks them.
+pub const RULES: [Rule; 9] = [.Passive, .HiddenAction, .WeakVerbUse, .Qualifier, .Filler, .Complex, .NegativeOrIndirect, .Intensifier, .Adverb]
+
+/// What a rule found, by where it starts and ends in the text.
+@derive(Copy, Eq, Show)
+pub struct Issue {
+    pub rule: Rule
+    pub start: u64
+    pub end: u64
+}
+
+/// The words that the rules know, with those of a dialect.
+pub struct Wording {
+    lexicon: Lexicon
+    phrases: Phrases
+    /// A plain verb and the noun that hides the action, such as "make a decision".
+    actions: Pairs
+    /// A plain verb and an adverb that a stronger verb can replace, such as "ran quickly".
+    manners: Pairs
+}
+
+/// Prepares the word lists of the rules. Keep the result.
+pub fn Wording.new(dialect: Dialect) -> Wording {
+    let lexicon = Lexicon.new(VOCABULARY)
+    let phrases = Phrases.new(mut lexicon, dialect)
+    let actions = Pairs.new(mut lexicon, ACTIONS, ACTION_VERB)
+    let manners = Pairs.new(mut lexicon, MANNERS, WEAK_VERB)
+    .{ lexicon, phrases, actions, manners }
+}
+
+/// What `rules` find in a sentence, from its start to its end. The longer one comes first when two
+/// start at the same place, and otherwise the one whose rule does.
+pub fn Wording.check(wording: Wording, text: str, sentence: grader.core.Sentence, rules: [Rule]) -> Vec<Issue> {
+    let words: view Vec<grader.core.Word> = sentence.words
+    let issues: Vec<Issue> = []
+    let numbers = [wording.lexicon.number(word.form) for word in words]
+    let tags = [wording.lexicon.tags_of(words[i].form, numbers[i]) for i in 0..words.len()]
+    let first: u64 = 0
+    while first < words.len() {
+        let end = run_end(text, words, first)
+        let phrases = wording.phrases.find(numbers, mut tags, first, end)
+        let run = Run { lexicon: wording.lexicon, words, numbers, tags, first, end }
+        for rule in rules { wording.apply(rule, text, run, phrases, mut issues) }
+        first = end
+    }
+    if issues.len() > 1 { issues.sort_by { a, b => a.start.cmp(b.start).then(b.end.cmp(a.end)) } }
+    issues
+}
+
+/// Adds what one rule finds in a run of words.
+priv fn Wording.apply(wording: Wording, rule: Rule, text: str, run: Run, phrases: Vec<Match>, mut issues: Vec<Issue>) {
+    for phrase in phrases { if phrase.rule == rule { report(mut issues, rule, text, run, phrase.first, phrase.last) } }
+    match rule {
+        .Passive => find_passives(text, run, mut issues)
+        .HiddenAction => for i in run.first..run.end {
+            if run.tag(i) & ACTION_VERB == 0 { continue }
+            if wording.actions.hidden_action(run, i) is .Some(last) { report(mut issues, rule, text, run, i, last) }
+        }
+        .WeakVerbUse => for i in run.first + 1..run.end {
+            if (run.tag(i - 1) | run.tag(i)) & WEAK_VERB != 0 && wording.manners.is_weak(run, i - 1) { report(mut issues, rule, text, run, i - 1, i) }
+        }
+        .Qualifier => for i in run.first..run.end {
+            if run.tag(i) & TAKEN == 0 && is_hedge(run, i) { report(mut issues, rule, text, run, i, i + 1) }
+        }
+        .Filler => for i in run.first..run.end {
+            if run.tag(i) & TAKEN == 0 && is_filler(run, i) { report(mut issues, rule, text, run, i, i) }
+        }
+        .NegativeOrIndirect => for i in run.first..run.end {
+            if run.tag(i) & TAKEN != 0 { continue }
+            if indirect_end(run, i) is .Some(last) { report(mut issues, rule, text, run, i, last) }
+        }
+        .Intensifier => for i in run.first..run.end {
+            if run.tag(i) & TAKEN == 0 && is_intensifier(run, i) { report(mut issues, rule, text, run, i, i) }
+        }
+        .Adverb => for i in run.first..run.end {
+            if run.tag(i) & TAKEN == 0 && is_loose_adverb(run, i) { report(mut issues, rule, text, run, i, i) }
+        }
+        .Complex => ()
+    }
+}
+
+/// Adds an issue about words `first` to `last`, unless one of the two names something literally.
+priv fn report(mut issues: Vec<Issue>, rule: Rule, text: str, run: Run, first: u64, last: u64) {
+    report_from(mut issues, rule, text, run, first, last, run.words[first].start)
+}
+
+/// The same for an issue that starts inside of its first word.
+priv fn report_from(mut issues: Vec<Issue>, rule: Rule, text: str, run: Run, first: u64, last: u64, start: u64) {
+    if is_literal(text, run.words[last]) || first != last && is_literal(text, run.words[first]) { return }
+    issues.push(.{ rule, start, end: run.words[last].end })
+}

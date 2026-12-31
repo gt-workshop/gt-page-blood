@@ -1,0 +1,174 @@
+/// Decides whether a period ends a sentence or only an abbreviation, an initial or a list marker.
+namespace grader.en
+
+/// Whether the period between word `i` and the word before it ends the sentence that starts at word
+/// `first`. `capitalized` says whether word `i` starts with a capital.
+priv fn is_period_break(text: str, words: Vec<grader.core.Word>, first: u64, i: u64, capitalized: bool, line_end: u64) -> bool {
+    let start = words[i - 1].start
+    let form: view str = words[i - 1].form
+    let next: view str = words[i].form
+    let before: view str = if i >= first + 2 { words[i - 2].form } else { "" }
+    let earlier: view str = if i >= first + 3 { words[i - 3].form } else { "" }
+    // A list marker belongs to the same sentence as its item.
+    if i == first + 1 && is_list_marker(form) { return false }
+    if form == "al" && before == "et" { return capitalized }
+    if form == "st" || form == "dr" { return is_street(text, words, i, before, earlier, capitalized) }
+    if is_title(form) {
+        // Locale codes and units in lower case can look like titles (Fr. and Ms.).
+        return capitalized && text.byte(start) == form.byte(0) && (form == "fr" || form == "ms" && starts_with_digit(before))
+    }
+    if is_reference(form) { return ends_reference(text, words, i, before, capitalized) }
+    // "In." is inches after a measurement, but not after "written".
+    if is_unit(form) && starts_with_digit(before) { return capitalized }
+    if form == "a.m" || form == "p.m" { return capitalized && ends_time(text, words, first, i, line_end) }
+    if (form == "jr" || form == "sr") && is_named_place(next) && !has_predicate(text, words, i + 1) { return false }
+    if is_abbreviation(form) || is_academic_degree(form) { return capitalized }
+    !are_initials(form) || capitalized && ends_initials(text, words, i, before, earlier)
+}
+
+/// Up to three digits, one letter, or a Roman numeral below 40.
+priv fn is_list_marker(form: str) -> bool {
+    let c = chars.at(form, 0)
+    if chars.is_digit(c) { return chars.skip(form, 0, chars.is_digit) == form.len() && chars.count(form) <= 3 }
+    if chars.is_letter(c) && chars.skip(form, chars.width(c), chars.is_mark) == form.len() { return true }
+    let tens: u64 = 0
+    while tens < 3 && chars.at(form, tens) == 'x' { tens += 1 }
+    match form[tens..form.len()] {
+        "" | "i" | "ii" | "iii" | "iv" | "v" | "vi" | "vii" | "viii" | "ix" => true
+        _ => false
+    }
+}
+
+/// Tells "Elm St. The" from "St. John". A street follows a house number or a preposition.
+priv fn is_street(text: str, words: Vec<grader.core.Word>, i: u64, before: str, earlier: str, capitalized: bool) -> bool {
+    if !capitalized || before.len() == 0 { return false }
+    let saint = words[i - 1].form == "st"
+    if saint && starts_sentence(words[i].form) || chars.is_digit(chars.at(text, words[i - 2].start)) { return true }
+    if !starts_capitalized(text, words[i - 2].start) { return false }
+    is_preposition_of_place(earlier) || starts_with_digit(earlier) || saint && earlier.len() > 0 && has_predicate(text, words, i + 1)
+}
+
+/// Whether "No.", "Fig." or a month ends the sentence instead of naming what comes next.
+priv fn ends_reference(text: str, words: Vec<grader.core.Word>, i: u64, before: str, capitalized: bool) -> bool {
+    let form: view str = words[i - 1].form
+    let next: view str = words[i].form
+    if form == "no" && is_vote(before) { return true }
+    if chars.is_number(chars.at(next, 0)) { return false }
+    // "No" on its own is an answer, even before a name in lower case.
+    if form == "no" && before.len() == 0 { return true }
+    // Figures and sections can have letters. The fruit in "a fig. A" can't.
+    let lettered = is_single_letter(next) && chars.count(next) == 1
+    capitalized && !(lettered && is_lettered(form) && starts_capitalized(text, words[i - 1].start))
+}
+
+/// Whether a sentence can end after "a.m." or "p.m.", which often come before a place or a time zone.
+priv fn ends_time(text: str, words: Vec<grader.core.Word>, first: u64, i: u64, line_end: u64) -> bool {
+    let next: view str = words[i].form
+    if is_time_zone(next) { return false }
+    // After an opening such as "At 9 a.m." the main clause is still to come.
+    if i == first + 3 && opens_time(words[first].form) { return false }
+    let start = words[i].start
+    if is_preposition_of_place(next) && words[i].end > start + 1 && chars.skip(text, start, chars.is_upper) == words[i].end { return false }
+    // A day can finish the time or start a clause of its own.
+    if is_weekday(next) {
+        let part = i + 1 < words.len() && is_part_of_day(words[i + 1].form)
+        return has_predicate(text, words, if part { i + 2 } else { i + 1 })
+    }
+    starts_sentence(next) || !names_time(text, start, line_end)
+}
+
+/// Whether the capitalized words from `start` name a time zone or a place, as "Eastern Time" does.
+priv fn names_time(text: str, start: u64, line_end: u64) -> bool {
+    let limit = std.num.min(chars.units_after(text, start, 64), line_end)
+    let i = start
+    for _ in 0..3 {
+        let c = chars.at(text, i)
+        if !chars.is_upper(c) { return false }
+        let end = chars.skip(text, i + chars.width(c), { c => chars.is_letter(c) || chars.is_mark(c) })
+        let next = chars.skip(text, end, chars.is_blank)
+        if next == end || next >= limit { return false }
+        i = next
+        let after = word_after(text, i, "standard") ?? word_after(text, i, "daylight") ?? i
+        if after < limit && is_time(text, after, limit) { return true }
+    }
+    false
+}
+/// The start of the word after `word` when that is what stands at `i`.
+priv fn word_after(text: str, i: u64, word: str) -> Option<u64> {
+    let end = i + word.len()
+    if end > text.len() || !text.is_char_boundary(end) || text[i..end] != word { return .None }
+    let next = chars.skip(text, end, chars.is_blank)
+    if next > end { .Some(next) } else { .None }
+}
+priv fn is_time(text: str, i: u64, limit: u64) -> bool {
+    let end = i + 4
+    if end > limit || !text.is_char_boundary(end) { return false }
+    let word = text[i..end]
+    (word == "time" || word == "Time") && (end == limit || !is_name(chars.at(text, end)))
+}
+
+/// Whether initials before a period end the sentence, as in "Pick plan B. Then", or belong to a name.
+priv fn ends_initials(text: str, words: Vec<grader.core.Word>, i: u64, before: str, earlier: str) -> bool {
+    let initial: view grader.core.Word = words[i - 1]
+    let next: view grader.core.Word = words[i]
+    if takes_letter(before) { return true }
+    if chars.at(text, next.end) == '.' && is_single_letter(next.form) { return false }
+    let single = chars.units(initial.form) == 1
+    // A small letter is a symbol, and an instruction can follow a label.
+    if single && chars.is_lower(chars.at(text, initial.start)) { return true }
+    if single && is_instruction(next.form) && i + 1 < words.len() && introduces_object(words[i + 1].form) { return true }
+    if starts_sentence(until_apostrophe(next.form)) { return true }
+    let listed = before == "a" || before == "an" || (before == "and" || before == "or") && chars.units(earlier) == 1
+    if single && listed && has_predicate(text, words, i + 1) { return true }
+    // Names stay together. After a place such as "in the U.S.", a capital with a verb after it is
+    // more likely the subject of a new clause.
+    if !initial.form.contains(".") { return false }
+    let place: view str = if before == "the" { earlier } else { before }
+    let after_comma = before.len() > 0 && text.byte(words[i - 2].end) == ','
+    (is_preposition_of_place(place) || after_comma || is_visit(place)) && has_predicate(text, words, i + 1)
+}
+
+/// Whether word `i` looks like the verb of a sentence.
+priv fn has_predicate(text: str, words: Vec<grader.core.Word>, i: u64) -> bool {
+    if i >= words.len() { return false }
+    let word = text[words[i].start..words[i].end]
+    if word.ends_with("ed") && chars.skip(word, 0, chars.is_lower) == word.len() && chars.count(word) >= 4 { return true }
+    match word {
+        "is" | "was" | "were" | "will" | "can" | "would" | "could" | "should" | "might" | "has" | "had" | "did" => true
+        "went" | "came" | "left" | "said" | "began" | "became" | "felt" | "took" | "chose" | "saw" | "bought" | "got" | "made" | "won" | "wrote" => true
+        "looks" | "seems" | "starts" | "ends" | "comes" | "goes" | "says" | "sells" => true
+        _ => false
+    }
+}
+
+/// Whether a word starts with a capital, or with one after a small letter as in `iPhone`.
+priv fn starts_capitalized(text: str, i: u64) -> bool {
+    let c = chars.at(text, i)
+    chars.is_capital(c) || chars.is_lower(c) && chars.is_upper(chars.at(text, i + chars.width(c)))
+}
+
+priv fn starts_with_digit(form: str) -> bool { chars.is_digit(chars.at(form, 0)) }
+
+/// One letter, with any marks on it.
+priv fn is_single_letter(form: str) -> bool {
+    let c = chars.at(form, 0)
+    chars.is_letter(c) && chars.skip(form, chars.width(c), chars.is_mark) == form.len()
+}
+
+/// Letters with a stop between them, such as `u.s`, or just one.
+priv fn are_initials(form: str) -> bool {
+    let i: u64 = 0
+    loop {
+        let c = chars.at(form, i)
+        if !chars.is_letter(c) { return false }
+        i = chars.skip(form, i + chars.width(c), chars.is_mark)
+        if i == form.len() { return true }
+        if chars.at(form, i) != '.' { return false }
+        i += 1
+    }
+}
+
+priv fn until_apostrophe(form: str) -> view str {
+    let end = chars.skip(form, 0, { c => c != '\'' && c != chars.END })
+    form[0..end]
+}

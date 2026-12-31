@@ -1,0 +1,144 @@
+/// Phrases that say little, or that a simpler one can replace.
+namespace grader.en
+
+/// Phrases with a `|` between them, and the rule that reports them.
+priv const PHRASES: [(Rule, str); 4] = [
+    (.Filler, """
+        the fact of the matter is | it goes without saying |
+        needless to say | for what it's worth | to tell the truth |
+        if you ask me | as you may know | as we all know | generally speaking |
+        it is important to note that | it's important to note that | it should be noted that |
+        it is worth noting that | it's worth noting that | it is interesting to note that |
+        i would like to point out that | i just wanted to say that | i just want to say that |
+        when all is said and done | in actual fact |
+        basically | essentially | actually
+        """)
+    (.Qualifier, """
+        to some extent | to a certain extent | to some degree | in some respects |
+        in my opinion | in my view | as far as i know | as far as i can tell |
+        it seems that | it appears that | it would seem that | it would appear that |
+        i suppose | i suspect | i guess | i would argue |
+        a little bit | a bit of a | more or less | for the most part |
+        perhaps | possibly | probably | maybe | arguably | apparently | presumably |
+        seemingly | somewhat | supposedly | potentially | conceivably
+        """)
+    (.NegativeOrIndirect, """
+        not without | not unlike | not at all uncommon | not at all unusual |
+        cannot help but | can't help but | could not help but | couldn't help but |
+        do not hesitate to | don't hesitate to | no choice but to | no alternative but to |
+        in the absence of | unable to | fails to | failed to | fail to | failing to |
+        would it be possible to | would you be able to | i was wondering if |
+        i was wondering whether | i wonder if you could | i would appreciate it if |
+        it would be helpful if | if you would be so kind as to
+        """)
+    (.Complex, """
+        a large number of | a great deal of | at the present time | at this point in time |
+        at this moment in time | at a later date | at such time as | until such time as |
+        by means of | due to the fact that | owing to the fact that | for the reason that |
+        despite the fact that | in spite of the fact that | in light of the fact that |
+        in the event that | for the purpose of | for the purposes of | with the exception of |
+        during the course of | in the course of | in the process of | in the vicinity of |
+        in order to | in order for | in accordance with | in connection with | in excess of |
+        in relation to | in regard to | with regard to | with regards to | with respect to |
+        in lieu of | in close proximity to | in a timely manner | in a position to |
+        on a regular basis | on a daily basis | on a weekly basis | prior to | subsequent to |
+        has the ability to | have the ability to | had the ability to | is able to | are able to |
+        was able to | were able to | make use of | makes use of | made use of | making use of |
+        aforementioned | approximately | consequently | currently | furthermore | henceforth |
+        heretofore | nevertheless | notwithstanding | numerous | previously | subsequently |
+        sufficient | sufficiently | thereafter | commencement | termination
+        """)
+]
+/// Fillers that have a literal meaning inside of a clause, so they only count at its start.
+priv const OPENINGS: str = "as a matter of fact | at the end of the day | to be honest"
+priv const COMPLEX_VERBS: str = """
+    ascertain commence demonstrate discontinue facilitate implement indicate initiate obtain participate procure
+    purchase retain terminate
+    """
+
+/// The phrases that rules look for. Words are their numbers in the lexicon.
+struct Phrases {
+    /// The place in `lists` of the phrases that start with a word.
+    by_first: Map<u32, u64>
+    /// The longest phrases come first in each.
+    lists: Vec<Vec<Phrase>>
+}
+
+priv struct Phrase {
+    rule: Rule
+    words: Vec<u32>
+    /// Whether it only counts at the start of a run.
+    opening: bool
+}
+
+/// A phrase that was found, from its first word to its last.
+@derive(Copy)
+struct Match {
+    rule: Rule
+    first: u64
+    last: u64
+}
+
+/// The phrases with those of a dialect. Their words get a number in `lexicon`.
+fn Phrases.new(mut lexicon: Lexicon, dialect: Dialect) -> Phrases {
+    let phrases = Phrases { by_first: Map.with_capacity(128), lists: [] }
+    for text in std.text.split(OPENINGS, "|") { phrases.add(mut lexicon, .Filler, text, true) }
+    for (rule, list) in PHRASES { for text in std.text.split(list, "|") { phrases.add(mut lexicon, rule, text, false) } }
+    for verb in std.text.split_whitespace(COMPLEX_VERBS) { phrases.add_verb(mut lexicon, verb) }
+    for verb in dialect.complex_verbs { phrases.add_verb(mut lexicon, verb) }
+    for text in dialect.complex_phrases { phrases.add(mut lexicon, .Complex, text, false) }
+    for list in mut phrases.lists { list.sort_by { a, b => b.words.len().cmp(a.words.len()) } }
+    phrases
+}
+
+priv fn Phrases.add(mut phrases: Phrases, mut lexicon: Lexicon, rule: Rule, text: str, opening: bool) {
+    let words: Vec<u32> = []
+    for word in std.text.split_whitespace(text) { words.push(lexicon.add(word, if words.len() == 0 { PHRASE } else { 0 })) }
+    if words.len() == 0 { return }
+    let at = phrases.by_first.lookup(words[0]) ?? phrases.lists.len()
+    if at == phrases.lists.len() {
+        phrases.by_first.insert(words[0], at)
+        phrases.lists.push([])
+    }
+    phrases.lists[at].push(Phrase { rule, words, opening })
+}
+
+/// Adds the forms of a regular verb.
+priv fn Phrases.add_verb(mut phrases: Phrases, mut lexicon: Lexicon, verb: str) {
+    let stem: view str = if verb.ends_with("e") { verb[0..verb.len() - 1] } else { verb }
+    phrases.add(mut lexicon, .Complex, verb, false)
+    phrases.add(mut lexicon, .Complex, "${verb}s", false)
+    phrases.add(mut lexicon, .Complex, "${stem}ed", false)
+    phrases.add(mut lexicon, .Complex, "${stem}ing", false)
+}
+
+/// The phrases in the words from `first` up to `end`. Their words get the tag [[TAKEN]], whichever
+/// rules are on: "generally speaking" is never an adverb.
+fn Phrases.find(phrases: Phrases, words: Vec<u32>, mut tags: Vec<u32>, first: u64, end: u64) -> Vec<Match> {
+    let found: Vec<Match> = []
+    let i = first
+    while i < end {
+        let after = i + 1
+        if tags[i] & PHRASE != 0 && phrases.at(words, i, end, i == first) is .Some(phrase) {
+            after = i + phrase.words.len()
+            found.push(.{ rule: phrase.rule, first: i, last: after - 1 })
+            for j in i..after { tags[j] = tags[j] | TAKEN }
+        }
+        i = after
+    }
+    found
+}
+
+/// The longest phrase that starts with word `i`.
+priv fn Phrases.at(phrases: Phrases, words: Vec<u32>, i: u64, end: u64, opens: bool) -> Option<view Phrase> from { phrases } {
+    let list = phrases.by_first.lookup(words[i]) ?? { return .None }
+    for phrase in phrases.lists[list] {
+        if (opens || !phrase.opening) && phrase.words.len() <= end - i && phrase.is_at(words, i) { break .Some(phrase) }
+    } else {
+        .None
+    }
+}
+
+priv fn Phrase.is_at(phrase: Phrase, words: Vec<u32>, i: u64) -> bool {
+    for k in 1..phrase.words.len() { if phrase.words[k] != words[i + k] { break false } } else { true }
+}
