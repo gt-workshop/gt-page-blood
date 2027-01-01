@@ -1,4 +1,5 @@
 // Plays sessions in Chrome and in our window, each until both differ.
+import { compareCopied } from '../../../../tools/compare/native/copied.mjs';
 import { openChrome } from './chrome.mjs';
 import { player } from './ours.mjs';
 
@@ -56,6 +57,14 @@ const once = (log) =>
 const placeOf = (one) =>
   one ? `${one.x} ${one.y} ${one.w} x ${one.h}` : 'nothing';
 
+/** Where whoever pastes what was copied as HTML gets something else. */
+const compareMarkup = (theirs, ours, open) =>
+  compareCopied(
+    { 'text/html': theirs.markup },
+    { 'text/html': ours.markup },
+    open
+  );
+
 /** What a step is, in a few words. */
 export function nameOf(step) {
   const held = ['ctrl', 'alt', 'meta', 'shift'].filter((name) => step[name]);
@@ -96,7 +105,7 @@ export async function compare(
       let different = [];
       let focus = '';
       let before;
-      const theirs = await page.play(session, (seen, i) => {
+      const theirs = await page.play(session, async (seen, i) => {
         const step = session.steps[i];
         // By now Chrome has gone on with this by itself.
         if (step.goesOn) return true;
@@ -108,6 +117,8 @@ export async function compare(
           return false;
         focus = seen.focus;
         const all = differences(seen, ours[n][i], step);
+        if (step.action === 'Copy' && seen.copied)
+          all.push(...(await compareMarkup(seen, ours[n][i], chrome.blank)));
         different = all.filter((what) => !isKnown(what, step, seen, before));
         before = seen;
         return all.length === 0;
