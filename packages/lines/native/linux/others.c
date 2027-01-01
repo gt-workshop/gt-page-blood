@@ -72,6 +72,13 @@ static FcPattern *styled(const char *family, const Face *face) {
   FcPatternDestroy(wanted);
   return found;
 }
+Font *font_called(const char *name) {
+  static const Face usual = { .weight = 400 };
+  FcPattern *found = FcInit() ? styled(name, &usual) : NULL;
+  Font *font = found && is_usable(found) ? font_at(words(found, FC_FILE), number(found, FC_INDEX, 0)) : NULL;
+  if (found) FcPatternDestroy(found);
+  return font;
+}
 static bool is_bold(FcPattern *font) { return FcWeightToOpenType(number(font, FC_WEIGHT, FC_WEIGHT_REGULAR)) >= BOLD; }
 
 // The face with a font among those that were found before, or a new one. What the font lacks in style is made up.
