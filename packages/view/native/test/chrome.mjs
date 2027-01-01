@@ -234,7 +234,7 @@ async function act(page, devtools, step, mouse) {
         : page.keyboard.press('Meta+a');
     case 'wait':
       mouse.timestamp += step.ms / 1000;
-      return page.waitForTimeout(step.ms);
+      return page.waitForTimeout(step.ms + mouse.fingers.ahead());
     default:
       // A window without a screen is always the one in which people work.
       throw new Error(`Chrome can't play ${step.kind}`);
