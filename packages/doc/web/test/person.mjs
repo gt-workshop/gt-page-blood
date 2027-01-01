@@ -9,15 +9,16 @@ function onlyOther(a, b) {
   return [a, b].map((text) => `..${text.slice(Math.max(0, start - 80), text.length - end + 40)}..`);
 }
 
+/** The original broke, so there is nothing more to compare with. */
+export class Broken extends Error {}
+
 /** Both views, each in a page of its own. */
 export class Both {
   constructor(pages) {
     this.pages = pages;
     this.story = [];
-    this.errors = [];
-    pages.forEach((page, i) =>
-      page.on('pageerror', (error) => this.errors.push(`${i ? 'the original' : 'ours'}: ${error.stack}`))
-    );
+    this.errors = [[], []];
+    pages.forEach((page, i) => page.on('pageerror', (error) => this.errors[i].push(error)));
   }
   static async open(browser, open, script) {
     return new Both(await Promise.all([0, 1].map(() => open(browser, script))));
@@ -36,14 +37,22 @@ export class Both {
   /** Does something in both, and compares what came out of it after a while. */
   async do(name, act, ms = 30) {
     this.story.push(`${name}, and ${ms} ms`);
-    const answers = await Promise.all(this.pages.map(act));
+    const answers = await this.inBoth(name, act);
     await this.compare(name, answers, ms);
   }
+  /** The answers of both pages. An error of ours counts more than one of the original. */
+  async inBoth(after, act) {
+    const answers = await Promise.allSettled(this.pages.map(act));
+    answers.forEach(({ reason }, i) => reason && this.errors[i].push(reason));
+    const tell = ([error]) => `After ${after}, an error: ${error.stack}\n  ${this.story.slice(-15).join('\n  ')}`;
+    if (this.errors[0].length) throw new Error(tell(this.errors[0]));
+    if (this.errors[1].length) throw new Broken(tell(this.errors[1]));
+    return answers.map(({ value }) => value);
+  }
   async compare(after, answers = [], ms = 30) {
-    const seen = await Promise.all(this.pages.map((page) => page.evaluate((ms) => window.tests.look(ms), ms)));
+    const seen = await this.inBoth(after, (page) => page.evaluate((ms) => window.tests.look(ms), ms));
     const [ours, theirs] = seen.map(({ box, ...one }, i) => ({ ...one, answer: JSON.stringify(answers[i] ?? null) }));
     this.box = seen[1].box;
-    if (this.errors.length) throw new Error(`After ${after}, an error in ${this.errors[0]}`);
     for (const what in theirs) if (ours[what] !== theirs[what]) throw new Error(this.tell(after, what, ours, theirs));
     this.last = theirs;
   }
@@ -74,9 +83,17 @@ const KEYS = [
   ...['Meta+z', 'Meta+z', 'Meta+Shift+z', 'Meta+b', 'Meta+i', 'Meta+a', 'Escape'],
 ];
 
+/** Uses a document for some steps, and does something of these kinds in each. */
+export async function use(both, c, kinds, steps) {
+  let last = '';
+  for (let i = 0; i < steps; i++) {
+    // Whoever uses an input method goes on with it for a while.
+    last = last === 'compose' && c.is(0.6) ? last : c.pick(kinds);
+    await both.do(...randomDeed(c, both.box, last), randomPause(c));
+  }
+}
 /** Something that a person could do next: what it is called, and what does it. The document is in this box. */
-export function randomDeed(c, box, kinds) {
-  const kind = c.pick(kinds);
+function randomDeed(c, box, kind) {
   if (kind === 'type') {
     const text = Array.from({ length: 1 + c.below(4) }, () => c.pick(TYPED)).join('');
     return [`typing "${text}"`, (page) => page.keyboard.type(text)];
@@ -85,13 +102,24 @@ export function randomDeed(c, box, kinds) {
     const key = c.pick(KEYS);
     return [key, (page) => page.keyboard.press(key)];
   }
+  if (kind === 'insert') {
+    const text = c.pick(['😀', 'two words', 'é']);
+    return [`inserting ${text}`, (page) => page.keyboard.insertText(text)];
+  }
   if (kind === 'copy') return randomCopy(c);
   if (kind === 'paste') return randomPaste(c);
+  if (kind === 'compose') return randomWriting(c);
+  if (kind === 'correct') return seeded(c, 'correcting a word', 'correct');
+  if (kind === 'mark') return seeded(c, 'other marks', 'mark');
+  if (kind === 'allow') return seeded(c, 'allowing to edit', 'allow', c.is(0.7));
   const points = [0, 1].map(() => [box.left + c.next() * box.width, box.top + c.next() * box.height]);
+  if (kind === 'drop') return randomDrop(c, points[0]);
+  if (kind === 'tap') return [`a tap at ${rounded(points[0])}`, (page) => page.touchscreen.tap(...points[0])];
+  if (kind === 'move' && box.grips.length) return dragOver(c.pick(box.grips), points[1], c.is(0.3) ? ['Alt'] : []);
   return kind === 'click' ? randomClick(c, points[0]) : dragOver(...points);
 }
 /** How long the person waits after that, in milliseconds. */
-export const randomPause = (c) => c.pick([0, 5, 25, 30, 60, 250, 700]);
+const randomPause = (c) => c.pick([0, 5, 25, 30, 60, 250, 700]);
 
 const rounded = (point) => point.map((n) => n.toFixed(1)).join(', ');
 /** Does something while keys are held. */
@@ -109,16 +137,27 @@ function randomClick(c, point) {
     (page) => holding(page, held, () => page.mouse.click(...point, { clickCount })),
   ];
 }
-const dragOver = (from, to) => [
-  `dragging from ${rounded(from)} to ${rounded(to)}`,
+/** Goes from one point to another with the button down. That drags what was there, or selects what is between them. */
+const dragOver = (from, to, held = []) => [
+  `dragging from ${rounded(from)} to ${rounded(to)} with ${held}`,
   async (page) => {
     await page.mouse.move(...from);
     await page.mouse.down();
-    await page.mouse.move((from[0] + to[0]) / 2, (from[1] + to[1]) / 2);
-    await page.mouse.move(...to);
-    await page.mouse.up();
+    await holding(page, held, async () => {
+      await page.mouse.move((from[0] + to[0]) / 2, (from[1] + to[1]) / 2);
+      await page.mouse.move(...to);
+      await page.mouse.up();
+    });
   },
 ];
+/** Something that the page does by itself, with a seed of its own unless something else is given. */
+function seeded(c, name, what, given = c.below(2 ** 31)) {
+  return [`${name}: ${given}`, (page) => page.evaluate(([what, given]) => window.tests[what](given), [what, given])];
+}
+function randomDrop(c, point) {
+  const seed = c.below(2 ** 31);
+  return [`dropping ${seed} at ${rounded(point)}`, taking('', 'dropRandom', seed, point)];
+}
 /** Does something for which the program may take over, as `taken` says. */
 const taking = (taken, name, ...args) => (page) =>
   page.evaluate(
@@ -142,5 +181,34 @@ function randomPaste(c) {
   return [
     `pasting ${seed} with ${held}, where the program takes "${taken}"`,
     (page) => holding(page, held, () => taking(taken, 'pasteRandom', seed)(page)),
+  ];
+}
+
+const WRITTEN = ['m', 'み', 'みず', '水', 'にほんご', '日本語', 'ㅎ', '한', 'e', 'é', 'ni hao', '你好'];
+const sessions = new WeakMap();
+/** Chrome's own protocol, which can do what an input method does. */
+async function protocol(page) {
+  if (!sessions.has(page)) sessions.set(page, await page.context().newCDPSession(page));
+  return sessions.get(page);
+}
+/** Writes on with an input method, takes over what was written, or gives up. */
+function randomWriting(c) {
+  const text = c.pick(WRITTEN);
+  const kind = c.pick(['on', 'on', 'on', 'done', 'done', 'nothing']);
+  const caret = c.is(0.8) ? text.length : c.below(text.length + 1);
+  const hasKey = c.is(0.6);
+  return [
+    { on: `writing ${text} with the cursor at ${caret}`, done: `writing ${text} for good`, nothing: 'writing nothing' }[kind],
+    async (page) => {
+      const session = await protocol(page);
+      const key = { key: 'Process', code: 'KeyA', windowsVirtualKeyCode: 229 };
+      if (hasKey) await session.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...key });
+      if (kind === 'done') await session.send('Input.insertText', { text });
+      else {
+        const shown = kind === 'on' ? { text, selectionStart: caret, selectionEnd: caret } : { text: '', selectionStart: 0, selectionEnd: 0 };
+        await session.send('Input.imeSetComposition', shown);
+      }
+      if (hasKey) await session.send('Input.dispatchKeyEvent', { type: 'keyUp', ...key });
+    },
   ];
 }

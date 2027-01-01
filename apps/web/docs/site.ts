@@ -2,6 +2,7 @@
 import { join } from 'node:path';
 import type { Product } from '#blood/docs/docs.js';
 import { root } from '../build/folders.ts';
+import { WESTERN } from '../build/fonts.ts';
 import type { Page, Site } from '../build/site.ts';
 import { readGuides } from './guides.ts';
 
@@ -37,6 +38,7 @@ export const site: Site = {
   blood: ['docs', 'docs.web'],
   scripts: { search: 'docs/search.ts', grading: 'docs/grading.ts' },
   server: 'docs/server.ts',
+  letters: WESTERN,
   async constants({ keep }) {
     const { closeButton, Guide_listed, Guide_searched, PRODUCTS } =
       await import('#blood/docs/docs.js');
@@ -73,7 +75,7 @@ export const site: Site = {
     };
     const head = {
       logo: made.file('/gt-logo.svg'),
-      font: made.file(`/fonts/${TEXT}`),
+      font: made.font(`/fonts/${TEXT}`),
       early: made.early(join(import.meta.dirname, 'appearance.js')),
       styles: '',
       scripts: '',

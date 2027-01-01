@@ -103,7 +103,7 @@ function ours(patterns, first, searched) {
     const units = [0];
     for (const c of text) units.push(units.at(-1) + c.length);
     const groups = [];
-    for (let i = 0; i < engine.places.length; i += 2) {
+    for (let i = 0; i < engine.count; i += 2) {
       const [a, b] = engine.places.slice(i, i + 2);
       const isThere = a !== b && a !== lib.NONE && b !== lib.NONE;
       groups.push(isThere ? `${units[a - start]}-${units[b - start]}` : '-');
