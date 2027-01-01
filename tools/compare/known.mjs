@@ -14,6 +14,9 @@ const SIZE = [
   /^\s+[-+] (?:button|input|combobox) .*"(?:(?:Increase|Decrease) f|F)ont size"/,
   /^\s+[-+] (?:button … (?:disabled|\(nothing\))|StaticText "[\d.]+"|… 1 more lines)$/,
 ];
+/** The field for the font size with one number in the original and another one in the new version. */
+const OTHER_SIZE =
+  /^\s+[-+] (?:input … value="[\d.]+"|combobox "Font size" value="[\d.]+" .*|StaticText "[\d.]+")$/;
 
 /** What only says how far something is scrolled, and where the selection is for that reason. */
 const SCROLLED =
@@ -74,6 +77,12 @@ const KNOWN = [
       scene.device &&
       parts.every((part) => part === 'picture' || part === 'pointed') &&
       lines.some((line) => NOTE.test(line)),
+  },
+  {
+    why: 'When there is more or less room for the text, such as beside Google’s comments, it can get another size. The original says how large it was before, until something else changes.',
+    fits: (_, lines) =>
+      lines.some((line) => line.includes('combobox "Font size"')) &&
+      lines.every((line) => OTHER_SIZE.test(line)),
   },
   {
     why: 'The original switches the font size off during the first word of a line, because it can’t find a text yet that Android’s keyboard is still composing.',

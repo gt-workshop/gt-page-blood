@@ -114,3 +114,17 @@ test('the wrong letters of a link behind a component are known', () => {
   assert.ok(!isKnownAfter(['type "a"'], said, { blocks }));
   assert.ok(!isKnownAfter(typed, [picture, said[2]], { blocks }));
 });
+
+test('a size from before there was less room for the text is known, if nothing else differs', () => {
+  const size = (sign, points) => [
+    `  ${sign} input … value="${points}"`,
+    `  ${sign} combobox "Font size" value="${points}" description="Enter a size from 1 to 400 points."`,
+    `  ${sign} StaticText "${points}"`,
+  ];
+  const isKnown = (...said) =>
+    Boolean(known(on('ipad'), [{ said: [picture, ...said] }]));
+  assert.ok(isKnown(...size('-', 24), ...size('+', 23)));
+  assert.ok(!isKnown(...size('-', 24), ...size('+', '')));
+  assert.ok(!isKnown('  - input … value="24"', '  + input … value="23"'));
+  assert.ok(!isKnown(...size('-', 24), ...size('+', 23), '  - p "Text"'));
+});
