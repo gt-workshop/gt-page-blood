@@ -1,5 +1,6 @@
-/// Letters that our fonts don't have come from the fonts of the system. They are chosen as Chrome chooses them: a font is
-/// found for the first such letter and has to give all others that it has, then one for the next that is left, and so on.
+/// Letters that our fonts don't have come from the fonts of the system. They are chosen as Chrome chooses them: first from
+/// Times, which is the standard font of every page. Then a font is found for the first letter that is left and has to give
+/// all others that it has, then one for the next, and so on.
 namespace lines.native
 
 /// A part of a text with the face that has its letters, or [[NOBODY]] when no font does.
@@ -66,10 +67,25 @@ priv fn Desk.has_letter(mut d: Desk, n: u64, text: str, from: u64, to: u64) -> b
     let i = from
     while i < to {
         let c = chars.at(text, i)
-        if !lines.is_silent(c) && !d.has(n, text, i) { return false }
+        if !lines.is_silent(c) && !d.has(n, text, i) { return d.has_as_one(n, text[from..to]) }
         i += chars.width(c)
     }
     true
+}
+/// Whether it has a letter with its accents, although not each of them: our fonts have an `ő`, but not its accent.
+priv fn Desk.has_as_one(mut d: Desk, n: u64, letter: str) -> bool needs { CoreText } {
+    let one = chars.composed(letter)
+    if one == letter { return false }
+    let i: u64 = 0
+    while i < one.len() {
+        if !d.has(n, one, i) { return false }
+        i += chars.width(chars.at(one, i))
+    }
+    true
+}
+/// Whether it was asked for a character that it doesn't have, and not even its parts.
+fn Desk.lacks(d: Desk, n: u64, c: u32) -> bool {
+    c < REMEMBERED && !d.faces[n].known.is_empty() && d.faces[n].answer(c) == NO
 }
 
 /// Where a letter ends, as HarfBuzz divides a text: behind its accents, and behind all parts of an emoji.
@@ -79,7 +95,7 @@ fn letter_end(text: str, i: u64) -> u64 {
     if is_flag(first) && is_flag(chars.at(text, end)) { end += chars.width(first) }
     while end < text.len() {
         let c = chars.at(text, end)
-        if !belongs_to_last(c) { break }
+        if !belongs_to_last(c) || is_loose_skin(c, text[i..end]) { break }
         end += chars.width(c)
         let next = chars.at(text, end)
         if c == JOINER && next > 0xa8 && is_emoji(next) { end += chars.width(next) }
@@ -91,7 +107,7 @@ fn letter_end(text: str, i: u64) -> u64 {
 fn belongs_to_last(c: u32) -> bool { c >= 0x300 && (chars.is_mark(c) || is_extender(c)) }
 /// What isn't an accent and still does: joiners, a vowel of Thai and Lao, and what changes an emoji.
 priv fn is_extender(c: u32) -> bool {
-    c == JOINER || c == 0xe33 || c == 0xeb3 || c == 0xff9e || c == 0xff9f || c >= 0x1f3fb && c <= 0x1f3ff || c >= 0xe0020 && c <= 0xe007f
+    c == JOINER || c == 0xe33 || c == 0xeb3 || c == 0xff9e || c == 0xff9f || is_skin(c) || c >= 0xe0020 && c <= 0xe007f
 }
 
 /// Divides a text among the fonts that have its letters.
@@ -112,19 +128,23 @@ fn Desk.divide(mut d: Desk, text: str, own: u64) -> Vec<Part> needs { CoreText }
         i = end
     }
     d.find_faces(text, own, first, mut letters)
-    joined(letters)
+    joined(text, letters)
 }
-/// The same with one part for letters of the same font that stand side by side.
-priv fn joined(letters: Vec<Part>) -> Vec<Part> {
+/// The same with one part for letters of the same font that stand side by side. A skin color that stands alone has its own.
+priv fn joined(text: str, letters: Vec<Part>) -> Vec<Part> {
     let parts: Vec<Part> = []
     for letter in letters {
         let n = parts.len()
-        if n > 0 && parts[n - 1].face == letter.face { parts[n - 1].to = letter.to } else { parts.push(letter) }
+        let goes_on = n > 0 && parts[n - 1].face == letter.face && !is_skin(chars.at(text, letter.from))
+        if goes_on { parts[n - 1].to = letter.to } else { parts.push(letter) }
     }
     parts
 }
 /// Gives a face to the letters from `first` on that have none.
 priv fn Desk.find_faces(mut d: Desk, text: str, own: u64, first: u64, mut letters: Vec<Part>) needs { CoreText } {
+    if !letters[first..].any({ l => l.face == NOBODY }) { return }
+    let times = d.other(own, ' ', TIMES)
+    if times != NOBODY { d.give(text, times, first, mut letters) }
     let asked: Vec<u32> = []
     loop {
         let .Some(c) = hint_in(text, letters, first) else { return }
@@ -135,8 +155,6 @@ priv fn Desk.find_faces(mut d: Desk, text: str, own: u64, first: u64, mut letter
         if face == NOBODY { break }
         d.give(text, face, first, mut letters)
     }
-    let times = d.other(own, ' ', TIMES)
-    if times != NOBODY { d.give(text, times, first, mut letters) }
 }
 /// Gives a face all letters without one that it has.
 priv fn Desk.give(mut d: Desk, text: str, face: u64, first: u64, mut letters: Vec<Part>) needs { CoreText } {
