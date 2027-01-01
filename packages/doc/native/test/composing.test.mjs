@@ -1,11 +1,11 @@
 // Writes at random with an input method in the original's view, in Chrome, and plays the same once more with our rules. After
 // each step everything has to be the same: the document, what the page shows as selected, and the marks of the next text.
 import { test } from 'node:test';
+import { keyOf, press } from '../../../typing/test/keys.mjs';
 import { schema, state } from '../../test/original.mjs';
 import { Chance } from '../../test/random.mjs';
 import { start } from '../../web/test/browsers.mjs';
 import { bundle } from './build.mjs';
-import { press, pressIn } from './keys.mjs';
 import { open, playAgain, sessionsOf } from './sessions.mjs';
 
 const TEXTS = [
@@ -94,8 +94,8 @@ async function record(browser, script, own) {
       );
     else if (!last.text && c.is(0.4)) {
       const key = c.pick(KEYS);
-      step.key = press(key);
-      await pressIn(page, devtools, key);
+      step.key = keyOf(key);
+      await press(page, devtools, step.key);
     } else {
       step.composed = randomText(c, last, step.marks !== null);
       await compose(devtools, step.composed);

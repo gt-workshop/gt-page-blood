@@ -1,0 +1,50 @@
+/// What a page leaves for the next one when it goes before its last edits are safe. Chrome and Safari give up what it has
+/// just asked of the database then, but not what it has put into `localStorage`.
+namespace library.web
+
+/// Leaves a document that isn't safe yet, which the store then finds again. Nothing happens when there is no room for it:
+/// browsers keep about five million characters for a site.
+pub fn leave(document: library.Document) { write(key_left(document.id), json.encode(document)) }
+
+/// Saves what pages have left. What can't be read or saved now stays for another time.
+priv fn bring_in(d: Database) needs { std.tasks.Tasks } {
+    for key in keys_from(LEFT) {
+        let .Some(document) = left(key) else { continue }
+        if (try take_over(d, document)) is .Ok(_) { forget_left(document) }
+    }
+}
+/// Saves a document, unless the database says more.
+priv fn take_over(d: Database, document: library.Document) needs { std.tasks.Tasks } fails { library.NotKept } {
+    let change = d.begin([DOCUMENTS], true)?
+    if change.get(DOCUMENTS, key_of(document.id))? is .Some(v) && !is_newer(document, saved(v)?) { return }
+    change.put(DOCUMENTS, library.Document.to_json(document))?
+    change.finish()?
+}
+
+/// A document is safe now, so nobody needs what was left of it before that.
+priv fn forget_left(document: library.Document) {
+    let key = key_left(document.id)
+    if left(key) is .Some(d) && !is_newer(d, document) { forget(key) }
+}
+/// Whether something left says more than another document with the same identifier, which can be from the same moment.
+priv fn is_newer(left: library.Document, than: library.Document) -> bool {
+    left.updated_at > than.updated_at || left.updated_at == than.updated_at && !library.is_same_draft(left, than)
+}
+
+priv const LEFT: str = "gt.page/left/"
+priv fn key_left(id: str) -> str { "$LEFT$id" }
+/// The document there, if there is one that can be read.
+priv fn left(key: str) -> Option<library.Document> {
+    let text = read(key)?
+    try { .Some(library.read_document(json.parse(text)?)?) } catch {
+        json.Bad { .. } => .None
+        library.Unreadable {} => .None
+    }
+}
+
+priv fn keys_from(start: str) -> Vec<str> {
+    js.expr("((start) => { try { return Object.keys(localStorage).filter((key) => key.startsWith(start)); } catch { return []; } })(#0)")
+}
+priv fn read(key: str) -> Option<str> { js.expr("((key) => { try { return localStorage.getItem(key) ?? undefined; } catch { return undefined; } })(#0)") }
+priv fn write(key: str, text: str) { js.expr("((key, text) => { try { localStorage.setItem(key, text); } catch {} })(#0, #1)") }
+priv fn forget(key: str) { js.expr("((key) => { try { localStorage.removeItem(key); } catch {} })(#0)") }
