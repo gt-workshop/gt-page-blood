@@ -1,0 +1,126 @@
+/// The mouse on the text of a window: two clicks select a word and three a paragraph, and while its button is down it selects
+/// from there to where it is.
+namespace view.native
+
+/// The button was pressed on an element. What nobody can select there leaves what is selected as it is, and so does what is
+/// there to be pressed or dragged.
+fn Screen.press_text(mut s: Screen, element: u32) needs { lines.Measure } {
+    s.selecting.does = .Nothing
+    // A menu that this press has closed isn't there any more.
+    s.settle()
+    if !s.can_select_from(element) { return }
+    s.focus.selects = view.NOWHERE
+    let (x, y, clicks) = (s.mouse.x, s.mouse.y, s.mouse.clicks)
+    let before = s.selected()
+    s.selecting.does = .Selects
+    // The second of two clicks leaves what the first one has selected.
+    if clicks == 2 && before is .Some(_) { return }
+    let by: typing.Unit = match clicks { 1 => .Character, 2 => .Word, _ => .Paragraph }
+    let here = s.unit_at(element, x, y, by) ?? return s.forget_selected()
+    if clicks == 1 && s.mouse.held.shift && s.chosen() is .Some(all) { return s.extend_to(all, element, here.from) }
+    if clicks == 1 && before is .Some(all) && all.has(here.from) { return s.selecting.does = .Waits }
+    s.selecting.by = by
+    s.select_from(here)
+}
+/// Whether the mouse can begin to select on an element, or beside all of them.
+fn Screen.can_select_from(s: Screen, element: u32) -> bool {
+    if s.guest_around(element) != view.NOWHERE || s.is_kept_whole(element) { return false }
+    let at = element
+    while s.node(at) is .Some(n) {
+        if n.tag is .Button | .Img | .Input | .Select | .Textarea || n.tag is .A && s.attr(at, .Href) is .Some(_) { return false }
+        at = s.around(at)
+    }
+    true
+}
+/// Whether nobody can select what an element says.
+priv fn Screen.is_kept_whole(s: Screen, element: u32) -> bool { s.look(element) is .Some(look) && look.style.ink.select is .None }
+priv fn Screen.select_from(mut s: Screen, here: layout.Passage) {
+    s.selecting.pressed = .Some(s.stretch_of(here))
+    s.selecting.now = .Some(s.stretch_of(here))
+    s.repaint()
+}
+/// Goes on with what is selected up to another place. The end that is nearer to it moves, by as much at once as before.
+priv fn Screen.extend_to(mut s: Screen, all: layout.Passage, element: u32, spot: layout.Spot) {
+    let is_back = spot.is_before(all.from) || !all.to.is_before(spot) && s.length_of(all.from, spot) <= s.length_of(spot, all.to)
+    let here = s.unit_at(element, s.mouse.x, s.mouse.y, s.selecting.by) ?? return
+    s.select_from(layout.Passage.at(if is_back { all.to } else { all.from }))
+    s.selecting.now = .Some(s.stretch_of(here))
+}
+priv fn Screen.length_of(s: Screen, from: layout.Spot, to: layout.Spot) -> u64 {
+    chars.units(s.layout.plan().text_in_passage(s.looks, s.scene, s.tree, .{ from, to }, .new()))
+}
+
+/// So many milliseconds after a press on what is selected, the mouse drags that instead of taking it away.
+priv const TAKES_ALONG: f64 = 150.0
+
+/// The mouse moves, wherever it is now.
+fn Screen.drag_over_text(mut s: Screen) {
+    if s.selecting.does is .Nothing { return }
+    if s.selecting.does is .Waits {
+        // Nothing comes of dragging selected text.
+        if s.now - s.mouse.clicked_at >= TAKES_ALONG { return }
+        s.selecting.does = .Places
+        s.selecting.by = .Character
+    }
+    s.select_to_mouse()
+    if s.selected() is .Some(_) && s.selecting.scrolls_at is .None { s.selecting.scrolls_at = .Some(s.now + FRAME) }
+}
+priv fn Screen.select_to_mouse(mut s: Screen) {
+    let (x, y) = (s.mouse.x, s.mouse.y)
+    let here = s.unit_at(s.below(x, y), x, y, s.selecting.by) ?? return
+    if s.selecting.does is .Places { return s.select_from(here) }
+    s.selecting.now = .Some(s.stretch_of(here))
+    s.repaint()
+}
+fn Screen.release_text(mut s: Screen) {
+    let is_same = s.mouse.x.floor() == s.mouse.clicked_x.floor() && s.mouse.y.floor() == s.mouse.clicked_y.floor()
+    if s.selecting.does is .Waits && is_same { s.forget_selected() }
+    s.selecting.does = .Nothing
+    s.selecting.scrolls_at = .None
+}
+/// Whether the mouse selects something right now.
+fn Screen.is_selecting(s: Screen) -> bool { s.selecting.does is .Selects && s.mouse.button is .Some(_) }
+
+/// So near to an edge the mouse scrolls, in pixels of the screen.
+priv const EDGE: f64 = 20.0
+
+/// When everything around the text scrolls on, if it does.
+fn Screen.next_turn(s: Screen) -> Option<f64> { s.selecting.scrolls_at }
+/// Scrolls on, and selects what the mouse is on since the last time. It ends once there is nothing more to see.
+fn Screen.turn_on(mut s: Screen) {
+    s.select_to_mouse()
+    let (element, pixel) = (s.mouse.pressed, 1.0 / s.window.scale)
+    let before = s.scrolled_around(element)
+    s.show_rect(element, paint.rect(s.mouse.x, s.mouse.y, pixel, pixel), .To(.Nearest), EDGE * pixel)
+    s.selecting.scrolls_at = if s.scrolled_around(element) == before { .None } else { .Some(s.now + FRAME) }
+}
+priv fn Screen.scrolled_around(s: Screen, element: u32) -> Vec<layout.Scroll> {
+    let out: Vec<layout.Scroll> = []
+    let at = element
+    while at != view.NOWHERE {
+        out.push(s.scrolled(at))
+        at = s.around(at)
+    }
+    out
+}
+
+/// The other button leaves what is selected below it, for the menu that it opens. Anywhere else it selects the word that it is
+/// on, or a whole link.
+fn Screen.pick_word(mut s: Screen, element: u32) needs { lines.Measure } {
+    s.settle()
+    if s.is_kept_whole(element) || s.guest_around(element) != view.NOWHERE { return }
+    let here = s.unit_at(element, s.mouse.x, s.mouse.y, .Character) ?? return
+    if s.selected() is .Some(all) && all.has(here.from) { return }
+    if s.can_select_from(element) { s.forget_selected() }
+    if !s.is_on_letters(element) { return }
+    let word = s.unit_at(element, s.mouse.x, s.mouse.y, .Word) ?? return
+    let link = element
+    while s.node(link) is .Some(n) && !(n.tag is .A && s.attr(link, .Href) is .Some(_)) { link = s.around(link) }
+    s.focus.selects = view.NOWHERE
+    s.selecting.by = .Word
+    s.select_from(if link == view.NOWHERE { word } else { s.layout.plan().passage_in(s.tree, s.elements.node(link)) ?? word })
+}
+/// Whether the mouse is on letters of an element.
+fn Screen.is_on_letters(s: Screen, element: u32) -> bool {
+    s.layout.plan().has_letters_at(s.tree, s.elements.node(element), lines.Pixel.at(s.mouse.x, s.mouse.y, s.window.scale))
+}

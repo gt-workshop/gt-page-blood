@@ -1,0 +1,154 @@
+/// The text of a part of a screen, as somebody gets it who copies that: with a line break between two blocks, where Chrome has
+/// one.
+namespace layout
+
+/// What a screen says between two places, without what nobody can select. `fields` is what those say that people write in, by
+/// their nodes.
+pub fn Plan.text_in_passage(
+    p: Plan, looks: styles.Page, s: styles.Scene, t: view.Tree, all: Passage, fields: Map<u32, str>
+) -> str {
+    let c = Copy { plan: p, looks, scene: s, tree: t, all, fields, runs: p.runs_by_node() }
+    c.run()
+    move c.text
+}
+/// The box and the run of each text.
+priv fn Plan.runs_by_node(p: Plan) -> Map<u32, (u32, Run)> {
+    let out: Map<u32, (u32, Run)> = Map.new()
+    for i in 0..p.boxes.len().to_u32() {
+        let text = p.text_in(i) ?? continue
+        for r in text.runs { let _ = out.put(r.node, (i, r)) }
+    }
+    out
+}
+
+/// A copy while it is made.
+priv struct Copy {
+    plan: view Plan
+    looks: view styles.Page
+    scene: view styles.Scene
+    tree: view view.Tree
+    all: Passage
+    fields: view Map<u32, str>
+    runs: Map<u32, (u32, Run)>
+    text: str = ""
+    last: Last = .Nothing
+    /// Whether it has come to a text, and not only to what goes between two blocks.
+    has_words: bool = false
+}
+/// What came last in a copy.
+@derive(Copy, Eq)
+priv enum Last {
+    Nothing
+    Words
+    Break
+    /// A picture or a control. It counts as a letter, also when nothing of it is copied.
+    Thing
+}
+priv fn Copy.run(mut c: Copy) {
+    let at = c.all.from.node
+    while at <= c.all.to.node {
+        let goes_in = c.is_shown(at) && !is_closed(c.tree.nodes[at.to_u64()])
+        if c.is_shown(at) { c.take_along(at) }
+        let next = if goes_in { at + 1 } else { c.tree.next(at) }
+        if next > c.all.to.node { break }
+        // What ends before the next one is left behind, from the inside to the outside. Nothing comes of the end of an element
+        // when the last thing in it has no box.
+        let (inner, up) = (at, c.tree.nodes[at.to_u64()].parent)
+        while up != view.NOWHERE && c.tree.next(up) <= next {
+            if c.has_box(inner) { c.leave(up) }
+            inner = up
+            up = c.tree.nodes[up.to_u64()].parent
+        }
+        at = next
+    }
+}
+/// Whether the lines of a screen don't have what is inside of an element.
+priv fn is_closed(n: view.Node) -> bool { n.raw || n.foreign || n.tag is .Select | .Svg }
+
+/// The element that says how a node looks. The end of a line looks as what is around it, as a text does.
+priv fn Copy.element_of(c: Copy, node: u32) -> u32 {
+    let n = c.tree.nodes[node.to_u64()]
+    if n.tag is .Text | .Br && n.parent != view.NOWHERE { n.parent } else { node }
+}
+priv fn Copy.style(c: Copy, node: u32) -> view styles.Style { c.looks.look(c.scene, c.element_of(node)).style }
+/// Whether an element has a part in what a screen shows. Nobody has asked how something looks that is in one which has none.
+priv fn Copy.is_shown(c: Copy, node: u32) -> bool {
+    let is_beside = c.tree.nodes[node.to_u64()].tag is .Window | .Document | .Inside
+    !is_beside && c.scene.look(c.element_of(node)) != view.NOWHERE && !(c.style(node).frame.display is .None)
+}
+priv fn Copy.has_box(c: Copy, node: u32) -> bool {
+    c.is_shown(node) && (c.element_of(node) != node || !(c.style(node).frame.display is .Contents))
+}
+
+/// Takes a node along, on the way to what is inside of it.
+priv fn Copy.take_along(mut c: Copy, node: u32) {
+    let ink: view styles.Ink = c.style(node).ink
+    let (can_select, is_seen) = (!(ink.select is .None), !ink.is_hidden)
+    match c.tree.nodes[node.to_u64()].tag {
+        .Text => if can_select && is_seen { c.take_words(node) }
+        .Br => if can_select && c.has_all(node) { c.end_line() }
+        .Button | .Iframe | .Img | .Input | .Progress | .Select | .Textarea => if c.has_all(node) { c.take_thing(node, can_select, is_seen) }
+        _ => if can_select && !(c.last is .Break) && c.parts_lines(node) { c.end_line() }
+    }
+}
+/// Whether all of a picture, a control or the end of a line is copied, and not only what is beside it.
+priv fn Copy.has_all(c: Copy, node: u32) -> bool {
+    !(node == c.all.from.node && c.all.from.at > 0) && !(node == c.all.to.node && c.all.to.at == 0)
+}
+priv fn Copy.take_words(mut c: Copy, node: u32) {
+    let (i, r) = c.runs.lookup(node) ?? return
+    let text = c.plan.text_in(i) ?? return
+    let from = if node == c.all.from.node { r.from + c.all.from.at } else { r.from }
+    let to = if node == c.all.to.node { r.from + c.all.to.at } else { r.to }
+    c.has_words = true
+    if from < to { c.say(text.lines.text_between(from, to)) }
+}
+/// Takes a picture or a control along: what describes the picture, and what a field or a closed list shows. People can select
+/// what is in a field wherever that is.
+priv fn Copy.take_thing(mut c: Copy, node: u32, can_select: bool, is_seen: bool) {
+    if c.fields.get_cloned(node) is .Some(text) { return c.take_lines(if is_seen { text } else { "" }) }
+    let counts = can_select && is_seen
+    if counts { c.last = .Thing }
+    match c.tree.nodes[node.to_u64()].tag {
+        .Img => if counts { c.say(c.tree.attr(node, .Alt) ?? "") }
+        .Select => c.take_lines(if counts { label_of(c.tree, node) } else { "" })
+        _ => {}
+    }
+}
+/// Takes a text along that has lines of its own.
+priv fn Copy.take_lines(mut c: Copy, text: str) {
+    if !(c.last is .Break) { c.end_line() }
+    if text.is_empty() { return }
+    c.has_words = true
+    c.say(text)
+    if !(c.last is .Break) { c.end_line() }
+}
+priv fn Copy.say(mut c: Copy, text: str) {
+    if text.is_empty() { return }
+    c.text.push(text)
+    c.last = if text.ends_with("\n") { .Break } else { .Words }
+}
+priv fn Copy.end_line(mut c: Copy) { c.say("\n") }
+
+/// Goes on after an element with all that was in it. There is an empty line after a `<p>`.
+priv fn Copy.leave(mut c: Copy, node: u32) {
+    if c.last is .Nothing || !c.has_words || !c.parts_lines(node) || c.is_last(node) { return }
+    if !(c.last is .Break) { c.end_line() }
+    if c.tree.nodes[node.to_u64()].tag is .P { c.end_line() }
+}
+/// Whether an element has lines of its own, apart from those before and after it.
+priv fn Copy.parts_lines(c: Copy, node: u32) -> bool {
+    let i = c.plan.box_of(node)
+    if i == view.NOWHERE || c.tree.nodes[node.to_u64()].tag is .Svg | .Img | .Iframe | .Video { return false }
+    let b = c.plan.boxes[i.to_u64()]
+    !b.is_free && (b.up == view.NOWHERE || c.plan.text_in(b.up) is .None)
+}
+/// Whether nothing with a box comes after an element. Chrome doesn't look for one in those without a box of their own.
+priv fn Copy.is_last(c: Copy, node: u32) -> bool {
+    let at = c.tree.next(node)
+    while at.to_u64() < c.tree.nodes.len() {
+        if c.has_box(at) { return false }
+        at = c.tree.next(at)
+    }
+    true
+}

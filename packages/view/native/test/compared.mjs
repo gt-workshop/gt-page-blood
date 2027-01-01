@@ -6,7 +6,7 @@ import { player } from './ours.mjs';
 const NEAR = 0.51;
 
 /** What is different between two looks at the same step, as a list of sentences. */
-export function differences(theirs, ours) {
+export function differences(theirs, ours, step) {
   const out = [];
   const say = (what, a, b) => {
     if (JSON.stringify(a) !== JSON.stringify(b))
@@ -14,12 +14,17 @@ export function differences(theirs, ours) {
         `${what}: ${JSON.stringify(a)} in Chrome, ${JSON.stringify(b)} here`
       );
   };
+  if (step.action === 'Copy') {
+    if (theirs.copied !== null) say('copied', theirs.copied, ours.copied);
+    return out;
+  }
   say('focus', theirs.focus, ours.focus);
   say('focus-visible', theirs.isShown, ours.isShown);
   say('wrong', theirs.wrong, ours.wrong);
   say('open', theirs.open, ours.open);
   say('log', once(theirs.log), once(ours.log));
   say('fields', theirs.fields, ours.fields);
+  if (theirs.selected !== null) say('selected', theirs.selected, ours.selected);
   for (const kind of ['places', 'scrolled']) {
     const all = new Map(ours[kind].map((one) => [one.id, one]));
     for (const one of theirs[kind]) {
@@ -54,6 +59,8 @@ export function nameOf(step) {
       return `${[...held, step.what].join('+')} ${step.at} ${step.x} ${step.y}${step.button ? ` button ${step.button}` : ''}${step.clicks > 1 ? ` click ${step.clicks}` : ''}`;
     case 'show':
       return `show ${step.lines.length}`;
+    case 'edit':
+      return step.action;
     case 'ask':
       return `ask ${JSON.stringify(step.want)}`;
     case 'swap':
@@ -81,8 +88,11 @@ export async function compare(
       const [n, session] = waiting.shift();
       let different = [];
       const theirs = await page.play(session, (seen, i) => {
-        different = differences(seen, ours[n][i]).filter(
-          (what) => !isKnown(what, session.steps[i], seen, ours[n][i])
+        // By now Chrome has gone on with this by itself.
+        if (session.steps[i].goesOn) return true;
+        const step = session.steps[i];
+        different = differences(seen, ours[n][i], step).filter(
+          (what) => !isKnown(what, step, seen, ours[n][i])
         );
         return different.length === 0;
       });

@@ -1,0 +1,510 @@
+// What somebody selects with the mouse of what the program says, as sessions with a name, and by chance.
+import { randomFrom } from '../../../lines/native/test/paragraphs.mjs';
+import {
+  click,
+  edit,
+  key,
+  line,
+  mouse,
+  named,
+  session,
+  show,
+  wait,
+} from './pages.mjs';
+
+const CSS = `
+  div, h3, pre, button { margin: 0 0 8px }
+  h3 { font: inherit; margin: 0 0 12px }
+  h4 { font: 12px/20px 'Katagami Text'; margin: 0 0 4px }
+  pre { font: 14px/20px 'Katagami Mono'; white-space: pre-wrap }
+  code { font: 14px/20px 'Katagami Mono' }
+  a { color: inherit }
+  button { display: inline-block }
+  .none { user-select: none }
+  .all { user-select: all }
+  .row { display: flex; gap: 12px; padding: 0 }
+  .column { display: flex; flex-direction: column }
+  .letter { display: inline-block; border: 1px solid #888; padding: 3px }
+  .contents { display: contents }
+  .roomy { padding: 20px }
+  .gone { display: none }
+  .hidden { visibility: hidden }
+  .free { position: absolute; right: 10px; top: 200px }
+  .narrow { width: 150px }
+  .centered { text-align: center }
+  .inner { margin: 0 }
+  .line { display: inline-block }
+  .block { display: block }
+  .some { user-select: text }
+  img { width: 10px; height: 10px }
+`;
+/** Something with a name, by which the mouse finds it. */
+const block = (depth, tag, name, text, more = {}) =>
+  named(depth, tag, name, { text, ...more });
+/** A part of a text. */
+const part = (depth, tag, text, more = {}) =>
+  line(depth, tag, { text, ...more });
+const play = (name, lines, ...steps) =>
+  session([show(lines.flat(2)), ...steps], { css: CSS, name });
+/** Presses the button at the first point and moves the mouse over all others. */
+const drag = (points, more = {}) => [
+  mouse('down', ...points[0], more),
+  ...points.slice(1).map((at) => mouse('move', ...at)),
+  mouse('up', ...points.at(-1), more),
+];
+/** The mouse goes somewhere from where everything scrolls on by itself. */
+const pull = (...at) => [mouse('move', ...at, { goesOn: true }), wait(1500)];
+const twice = (at, x, y) => [
+  ...click(at, x, y),
+  ...click(at, x, y, { clicks: 2 }),
+];
+const three = (at, x, y) => [
+  ...twice(at, x, y),
+  ...click(at, x, y, { clicks: 3 }),
+];
+
+const PAGE = [
+  block(0, 'h3', 'first', 'The first words '),
+  part(1, 'b', 'are bold'),
+  part(1, 'span', ' and more.'),
+  block(0, 'h3', 'second', 'Second text with '),
+  part(1, 'a', 'a link', { given: [['href', '#x']] }),
+  part(1, 'span', ' in it.'),
+  block(0, 'div', 'nobody', 'Nobody selects this.', { class: 'none' }),
+  block(0, 'div', 'row', '', { class: 'row' }),
+  part(1, 'span', 'Left'),
+  block(1, 'button', 'button', 'Press me'),
+  part(1, 'span', 'Right'),
+  block(0, 'h3', 'code', 'Code: '),
+  block(1, 'code', 'whole', 'ABCD-EFGH', { class: 'all' }),
+  part(1, 'span', ' is here.'),
+  block(0, 'div', 'roomy', 'Inside of a padding', { class: 'roomy' }),
+  block(0, 'pre', 'lines', '- old line\n+ new line\n\n  same'),
+  block(
+    0,
+    'h3',
+    'long',
+    'A long text that goes on and on, so that it takes more than one line here.',
+    { class: 'narrow' }
+  ),
+  named(0, 'input', 'field', { given: [['value', 'In a field']] }),
+];
+const known = (name, ...steps) => play(name, PAGE, ...steps);
+
+/** A box to tick in its label, whose text people can select or not. */
+const box = (name, text, hears, more) => [
+  block(0, 'label', `label of ${name}`, text, more),
+  part(1, 'b', 'all of it'),
+  named(1, 'input', name, { given: [['type', 'checkbox']], hears }),
+];
+const LABELS = [
+  ...box('agrees', 'Agree to ', ['Click']),
+  ...box('quiet', 'Nobody selects ', ['Click'], { class: 'none' }),
+  ...box('once', 'Just once, and ', ['Click', 'Change']),
+];
+
+/** A control or a picture, which goes by no name. */
+const given = (depth, tag, look, ...attributes) =>
+  line(depth, tag, { class: look, given: attributes });
+const tick = (depth, look = '') =>
+  given(depth, 'input', look, ['type', 'checkbox']);
+const field = (depth, look = '', ...more) =>
+  given(depth, 'input', look, ...more);
+const long = (depth, text) => given(depth, 'textarea', '', ['value', text]);
+const choice = (depth, look = '') => [
+  given(depth, 'select', look),
+  part(depth + 1, 'option', 'One'),
+  part(depth + 1, 'option', 'Two'),
+];
+const DOT =
+  'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+const picture = (depth, look = '', says = '') =>
+  given(depth, 'img', look, ['alt', says], ['src', DOT]);
+const IN_A_FIELD = ['value', 'In a field'];
+
+/** What something looks like between two other blocks, by itself, in a block and in a text. */
+const around = (make) => [
+  [make(0)],
+  [line(0, 'div'), make(1)],
+  [part(0, 'div', 'one '), make(1), part(1, 'span', ' two')],
+];
+/** What can be between two texts that somebody copies. */
+const BETWEEN = [
+  ...around((depth) => tick(depth)),
+  ...around((depth) => tick(depth, 'line')),
+  ...around((depth) => tick(depth, 'line none')),
+  ...around((depth) => field(depth, '', IN_A_FIELD)),
+  ...around((depth) => field(depth, 'line', IN_A_FIELD)),
+  ...around((depth) => field(depth, 'line none', IN_A_FIELD)),
+  ...around((depth) => field(depth, 'line hidden', IN_A_FIELD)),
+  ...around((depth) => field(depth, 'line')),
+  ...around((depth) => field(depth, 'line', ['placeholder', 'Type here'])),
+  ...around((depth) => long(depth, 'a\nb')),
+  ...around((depth) => long(depth, 'a\nb\n')),
+  ...around((depth) => long(depth, '')),
+  ...around((depth) => choice(depth)),
+  ...around((depth) => choice(depth, 'line')),
+  ...around((depth) => part(depth, 'button', 'Press')),
+  ...around((depth) => part(depth, 'button', 'Press', { class: 'line' })),
+  ...around((depth) => part(depth, 'button', 'Press', { class: 'none' })),
+  ...around((depth) => part(depth, 'button', '', { class: 'line' })),
+  ...around((depth) => [
+    part(depth, 'button', '', { class: 'line' }),
+    part(depth + 1, 'span', 'one', { class: 'block' }),
+    part(depth + 1, 'span', 'two', { class: 'block' }),
+  ]),
+  ...around((depth) => picture(depth)),
+  ...around((depth) => picture(depth, '', 'A house')),
+  ...around((depth) => picture(depth, 'block', 'A house')),
+  ...around((depth) => picture(depth, 'none', 'A house')),
+  ...around((depth) => line(depth, 'hr')),
+  ...around((depth) => line(depth, 'br')),
+  ...around((depth) => part(depth, 'p', 'three')),
+  ...around((depth) => part(depth, 'div', 'free', { class: 'free' })),
+  ...around((depth) => part(depth, 'div', 'nobody', { class: 'none' })),
+  ...around((depth) => part(depth, 'span', 'nobody', { class: 'none' })),
+  ...around((depth) => [
+    part(depth, 'div', 'nobody', { class: 'none' }),
+    part(depth + 1, 'span', 'some', { class: 'some' }),
+  ]),
+  ...around((depth) => [
+    part(depth, 'span', '', { class: 'letter' }),
+    part(depth + 1, 'div', 'three'),
+    part(depth + 1, 'div', 'four'),
+  ]),
+  ...around((depth) => [
+    line(depth, 'div', { class: 'row' }),
+    tick(depth + 1),
+    part(depth + 1, 'span', 'three'),
+    part(depth + 1, 'button', ''),
+    part(depth + 1, 'span', 'four'),
+  ]),
+  [part(0, 'p', 'three'), part(1, 'br', '')],
+  [part(0, 'pre', 'three\nfour\n')],
+  [part(0, 'div', 'two\u00a0words')],
+];
+const LIST = [
+  named(0, 'div', 'list', { class: 'scroll' }),
+  ...Array.from({ length: 12 }, (_, i) =>
+    block(1, 'div', `row ${i}`, `Row number ${i}`)
+  ),
+  block(0, 'h3', 'after', 'After the list'),
+];
+
+export const sessions = () => [
+  known(
+    'from one word to another, and back',
+    drag([
+      ['first', 30, 10],
+      ['first', 90, 10],
+      ['second', 50, 10],
+      ['first', 60, 10],
+    ]),
+    drag([
+      ['second', 50, 10],
+      ['first', 60, 10],
+    ]),
+    click('first', 200, 10)
+  ),
+  known(
+    'two clicks and three',
+    twice('first', 40, 10),
+    three('first', 130, 10),
+    three('code', 20, 10),
+    three('lines', 30, 30),
+    three('lines', 30, 50),
+    twice('first', 400, 10),
+    twice('long', 149, 10),
+    twice('long', 149, 50),
+    three('long', 20, 30)
+  ),
+  known(
+    'two clicks, held and moved',
+    click('first', 40, 10),
+    drag(
+      [
+        ['first', 40, 10],
+        ['first', 130, 10],
+        ['second', 90, 10],
+        ['first', 5, 10],
+      ],
+      { clicks: 2 }
+    ),
+    twice('second', 40, 10),
+    drag(
+      [
+        ['second', 40, 10],
+        ['lines', 40, 10],
+        ['first', 40, 10],
+      ],
+      { clicks: 3 }
+    )
+  ),
+  known(
+    'where nobody selects, and over it',
+    drag([
+      ['first', 30, 10],
+      ['first', 90, 10],
+    ]),
+    click('nobody', 40, 10),
+    drag([
+      ['nobody', 40, 10],
+      ['second', 60, 10],
+    ]),
+    drag([
+      ['second', 30, 10],
+      ['row', 20, 10],
+    ]),
+    drag([
+      ['second', 30, 10],
+      ['nobody', 60, 10],
+    ])
+  ),
+  known(
+    'over a button and from one',
+    drag([
+      ['row', 10, 10],
+      ['row', 140, 10],
+    ]),
+    drag([
+      ['button', 20, 10],
+      ['row', 140, 10],
+    ]),
+    click('button', 20, 10)
+  ),
+  known(
+    'what is taken as a whole',
+    click('whole', 40, 10),
+    click('code', 170, 10),
+    drag([
+      ['code', 10, 10],
+      ['whole', 40, 10],
+    ]),
+    twice('whole', 40, 10),
+    three('whole', 40, 10)
+  ),
+  known(
+    'from a padding',
+    drag([
+      ['roomy', 5, 5],
+      ['roomy', 80, 30],
+    ]),
+    drag([
+      ['roomy', 5, 55],
+      ['roomy', 200, 56],
+    ]),
+    drag([
+      ['roomy', 200, 55],
+      ['roomy', 60, 30],
+    ])
+  ),
+  known(
+    'with Shift',
+    click('second', 40, 10),
+    click('first', 60, 10, { shift: true }),
+    click('code', 20, 10, { shift: true }),
+    click('second', 60, 10, { shift: true }),
+    click('first', 20, 10, { shift: true }),
+    twice('second', 40, 10),
+    click('lines', 40, 30, { shift: true }),
+    click('first', 30, 10, { shift: true })
+  ),
+  known(
+    'a press on what is selected',
+    drag([
+      ['first', 30, 10],
+      ['second', 90, 10],
+    ]),
+    click('second', 40, 10),
+    click('first', 30, 10, { shift: true }),
+    drag([
+      ['first', 30, 10],
+      ['second', 90, 10],
+    ]),
+    click('lines', 40, 10)
+  ),
+  known(
+    'the focus in a field takes it away',
+    drag([
+      ['first', 30, 10],
+      ['second', 90, 10],
+    ]),
+    key('Escape'),
+    key('ArrowRight'),
+    click('field', 20, 10),
+    drag([
+      ['first', 30, 10],
+      ['second', 90, 10],
+    ]),
+    key('Tab'),
+    key('Tab')
+  ),
+  known(
+    'the other button',
+    click('first', 40, 10, { button: 2 }),
+    click('first', 50, 10, { button: 2 }),
+    click('second', 50, 10, { button: 2 }),
+    click('second', 140, 10, { button: 2 }),
+    click('second', 400, 10, { button: 2 }),
+    click('nobody', 40, 10, { button: 2 })
+  ),
+  play(
+    'the text of a label',
+    LABELS,
+    click('label of agrees', 30, 10),
+    drag([
+      ['label of agrees', 30, 10],
+      ['label of agrees', 90, 10],
+    ]),
+    click('agrees', 5, 5),
+    click('label of agrees', 60, 10),
+    twice('label of agrees', 30, 10),
+    three('label of agrees', 30, 10),
+    drag([
+      ['label of quiet', 30, 10],
+      ['label of quiet', 90, 10],
+    ]),
+    twice('label of quiet', 30, 10),
+    click('label of once', 30, 10)
+  ),
+  play(
+    'on and on in a list that scrolls',
+    LIST,
+    mouse('down', 'row 1', 30, 10),
+    mouse('move', 'row 2', 60, 10),
+    wait(200),
+    pull('after', 60, 10),
+    mouse('up', 'after', 60, 10),
+    mouse('down', 'row 10', 30, 10),
+    pull('list', 60, 5),
+    mouse('up', 'list', 60, 5)
+  ),
+  play(
+    'what the program changes meanwhile',
+    PAGE,
+    drag([
+      ['first', 30, 10],
+      ['second', 90, 10],
+    ]),
+    show([
+      block(0, 'h3', 'first', 'The first words '),
+      part(1, 'b', 'are fat'),
+      part(1, 'span', ' and more.'),
+      block(0, 'h3', 'second', 'Second text with '),
+      part(1, 'a', 'a link', { given: [['href', '#x']] }),
+    ]),
+    show([
+      block(0, 'h3', 'first', 'The first words '),
+      block(0, 'h3', 'second', 'Another text with '),
+    ])
+  ),
+  ...BETWEEN.map((lines, i) =>
+    play(
+      `a copy with ${i} in between`,
+      [
+        block(0, 'div', 'first', 'First'),
+        lines,
+        block(0, 'div', 'last', 'Last'),
+      ],
+      edit('SelectAll'),
+      edit('Copy')
+    )
+  ),
+];
+
+const WORDS = [
+  ...['a', 'in', 'word', 'longer', "don't", '3.5', 'example.com', 'x-ray'],
+  ...['(both)', 'end.', 'two\u00a0words', 'é', '漢字', '😀', '“so”', '—'],
+];
+const textOf = (r, most = 8) =>
+  Array.from({ length: 1 + r.below(most) }, () => r.of(WORDS)).join(
+    r.chance(0.1) ? '  ' : ' '
+  );
+const INLINE = ['b', 'span', 'code', 'a', 'em'];
+const BLOCKS = ['div', 'div', 'h3', 'h4', 'pre', 'section'];
+const LOOKS = ['', '', '', '', 'narrow', 'roomy', 'centered', 'none', 'inner'];
+
+/** A control or a picture. */
+const thing = (r, depth, look) =>
+  r.of([
+    () => tick(depth, look),
+    () => field(depth, look, IN_A_FIELD),
+    () => picture(depth, look, r.of(['', 'A house'])),
+    () => choice(depth, look),
+    () => part(depth, 'button', r.of(['', 'Press']), { class: look }),
+  ])();
+
+/** What is in a line of text, after some text. */
+function parts(r, depth) {
+  const out = [];
+  for (let n = r.below(4); n > 0; n--) {
+    if (r.chance(0.1)) out.push(part(depth, 'br', ''));
+    const tag = r.of(INLINE);
+    const given = tag === 'a' && r.chance(0.7) ? [['href', '#x']] : [];
+    const look = r.of(['', '', '', 'letter', 'none', 'all', 'hidden', 'gone']);
+    const text = `${r.of(['', ' '])}${textOf(r, 3)}${r.of(['', ' '])}`;
+    out.push(part(depth, tag, text, { class: look, given }));
+    if (r.chance(0.15)) out.push(part(depth + 1, 'b', textOf(r, 2)));
+    if (r.chance(0.1)) out.push(...[thing(r, depth, 'line')].flat());
+  }
+  return out;
+}
+/** Blocks with names, below each other or in a row. */
+function blocks(r, depth, names) {
+  const out = [];
+  for (let n = 1 + r.below(depth ? 3 : 5); n > 0; n--) {
+    const name = `e${names.length}`;
+    names.push(name);
+    const tag = r.of(BLOCKS);
+    if (depth < 3 && r.chance(0.35)) {
+      const look = r.of(['', '', 'row', 'column', 'roomy', 'contents', 'none']);
+      out.push(block(depth, 'div', name, '', { class: look }));
+      out.push(...blocks(r, depth + 1, names));
+    } else if (r.chance(0.1)) {
+      out.push(block(depth, 'button', name, textOf(r, 2)));
+    } else if (r.chance(0.1)) {
+      out.push(...[thing(r, depth, '')].flat());
+    } else {
+      const text =
+        tag === 'pre'
+          ? `${textOf(r, 3)}\n${r.of(['', '\n'])}${textOf(r, 3)}${r.of(['', '\n'])}`
+          : r.chance(0.05)
+            ? ''
+            : textOf(r);
+      const look = r.chance(0.05)
+        ? r.of(['gone', 'hidden', 'free'])
+        : r.of(LOOKS);
+      out.push(block(depth, tag, name, text, { class: look }));
+      out.push(...parts(r, depth + 1));
+    }
+  }
+  return out;
+}
+
+/** What somebody does with the mouse on such a page. */
+function deed(r) {
+  const at = () => ['', r.below(600), r.below(420)];
+  const clicks = r.of([1, 1, 1, 2, 3]);
+  const shift = clicks === 1 && r.chance(0.25);
+  const [first, ...rest] = [at(), at(), at()];
+  if (r.chance(0.15)) return click(...first, { button: 2 });
+  return [
+    ...Array.from({ length: clicks - 1 }, (_, i) =>
+      click(...first, { clicks: i + 1 })
+    ),
+    r.chance(0.4)
+      ? click(...first, { clicks, shift })
+      : drag([first, ...rest.slice(r.below(2))], { clicks, shift }),
+  ].flat();
+}
+/** A page by chance, and presses, clicks and drags all over it. */
+export function randomSession(seed) {
+  const r = randomFrom(seed);
+  const page = blocks(r, 0, []);
+  return play(
+    `seed ${seed}`,
+    page,
+    ...Array.from({ length: 12 }, () => deed(r)).flat(),
+    edit('Copy')
+  );
+}

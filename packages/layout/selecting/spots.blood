@@ -1,0 +1,203 @@
+/// Places in the text of a screen, for somebody who selects some of it.
+namespace layout
+
+/// A place in what a screen says: so many bytes into the text of a node. For anything else, such as a picture or the end of
+/// a line, 0 is before it and 1 after it.
+@derive(Copy, Eq, Show)
+pub struct Spot {
+    pub node: u32
+    pub at: u64 = 0
+    /// Where a line goes on in the next one, whether it is at the end of the first or at the start of the second.
+    pub side: lines.Side = .After
+}
+pub fn Spot.is_before(a: Spot, b: Spot) -> bool { a.node < b.node || a.node == b.node && a.at < b.at }
+
+/// A part of the text, from one place to another.
+@derive(Copy, Eq, Show)
+pub struct Passage { pub from: Spot, pub to: Spot }
+
+pub fn Passage.at(spot: Spot) -> Passage { Passage { from: spot, to: spot } }
+/// All of a node.
+priv fn Passage.of(node: u32, len: u64) -> Passage { Passage { from: Spot { node }, to: Spot { node, at: len, side: .Before } } }
+/// Whether nothing is in it.
+pub fn Passage.is_empty(p: Passage) -> bool { !p.from.is_before(p.to) }
+pub fn Passage.has(p: Passage, spot: Spot) -> bool { !spot.is_before(p.from) && !p.to.is_before(spot) }
+/// All from the start of the first to the end of the last.
+pub fn Passage.joined(a: Passage, b: Passage) -> Passage {
+    Passage { from: if b.from.is_before(a.from) { b.from } else { a.from }, to: if a.to.is_before(b.to) { b.to } else { a.to } }
+}
+
+/// The place that is closest to a point of the window while the mouse is on an element, or on none. As in Chrome, a block
+/// looks for it in the first one inside of it that doesn't end above the point, and a row or a grid in the nearest one.
+/// Nothing when there is no text at all.
+pub fn Plan.spot_at(p: Plan, t: view.Tree, node: u32, x: f64, y: f64) -> Option<Spot> {
+    if p.boxes.is_empty() { return .None }
+    let at = node
+    while at != view.NOWHERE && p.box_of(at) == view.NOWHERE { at = t.nodes[at.to_u64()].parent }
+    p.spot_in(t, if at == view.NOWHERE { 0 } else { p.box_of(at) }, x, y)
+}
+priv fn Plan.spot_in(p: Plan, t: view.Tree, i: u32, x: f64, y: f64) -> Option<Spot> {
+    let b = p.boxes[i.to_u64()]
+    if p.is_letter(t, i) {
+        let at = p.seen(i)
+        return .Some(Spot { node: b.node, at: if x <= at.x + at.w / 2.0 { 0 } else { 1 } })
+    }
+    let inner: Option<u32> = match b.holds {
+        .Text(n) => return p.spot_in_text(t, i, p.texts[n.to_u64()], x, y)
+        .Thing(_) | .Guest(_) => .None
+        .Blocks => p.block_at(i, y)
+        .Row | .Column | .Grid => p.nearest_in(i, x, y)
+    }
+    if inner is .Some(one) { p.spot_in(t, one, x, y) } else { p.spot_beside(t, b.node) }
+}
+/// Whether a box counts as one letter for somebody who selects: a picture, a control, what somebody else shows, or a block
+/// with nothing in it. Nobody gets beside an icon.
+priv fn Plan.is_letter(p: Plan, t: view.Tree, i: u32) -> bool {
+    let b = p.boxes[i.to_u64()]
+    if b.node == view.NOWHERE || !(b.piece is .Whole) { return false }
+    let tag = t.nodes[b.node.to_u64()].tag
+    match b.holds {
+        .Text(_) => false
+        .Thing(_) | .Guest(_) => !(tag is .Svg)
+        _ => tag is .Select | .Input || b.end == i + 1 && p.seen(i).h > 0.0
+    }
+}
+/// The first box inside of another that doesn't end above a height, or else the last one.
+priv fn Plan.block_at(p: Plan, i: u32, y: f64) -> Option<u32> {
+    let last: Option<u32> = .None
+    for one in p.inside(i) {
+        let at = p.seen(one)
+        if at.h <= 0.0 { continue }
+        if y < at.bottom() { return .Some(one) }
+        last = .Some(one)
+    }
+    last
+}
+/// The box inside of another that is nearest to a point.
+priv fn Plan.nearest_in(p: Plan, i: u32, x: f64, y: f64) -> Option<u32> {
+    let found: Option<(u32, f64)> = .None
+    for one in p.inside(i) {
+        let at = p.seen(one)
+        if at.h <= 0.0 { continue }
+        let (aside, down) = (off(x, at.x, at.right()), off(y, at.y, at.bottom()))
+        let far = aside * aside + down * down
+        if found is .Some((_, least)) && far >= least { continue }
+        found = .Some((one, far))
+    }
+    .Some(found?.0)
+}
+/// How far a point is from something that goes from `start` to `end`. The point is 1 wide, as in Chrome.
+priv fn off(at: f64, start: f64, end: f64) -> f64 { if start > at { start - at } else { std.num.max(at + 1.0 - end, 0.0) } }
+
+/// The closest place in the lines of a text. What stands in one like a letter, such as a label with a border, has places of
+/// its own.
+priv fn Plan.spot_in_text(p: Plan, t: view.Tree, i: u32, text: Text, x: f64, y: f64) -> Option<Spot> {
+    let at = p.seen(i)
+    let spot = text.lines.spot_at(x - at.x, y - at.y)
+    if text.inset_at(spot) is .Some(inner) { return p.spot_in(t, inner, x, y) }
+    if text.spot_of(t, spot) is .Some(found) { .Some(found) } else { p.spot_beside(t, p.boxes[i.to_u64()].node) }
+}
+/// The box that a place in a paragraph is at the edge of, and not at the edge of a text beside it.
+priv fn Text.inset_at(t: Text, spot: lines.Spot) -> Option<u32> {
+    for piece in t.lines.pieces {
+        let is_there = if spot.side is .After { piece.from == spot.at } else { piece.to == spot.at }
+        if piece.kind is .Box && is_there { return .Some(t.boxes[piece.box.to_u64()].box) }
+    }
+    .None
+}
+
+/// The place of a screen for one in this paragraph. Between two texts, it is in the one on its side. Nothing when none of
+/// them comes from the program.
+pub fn Text.spot_of(text: Text, t: view.Tree, spot: lines.Spot) -> Option<Spot> {
+    let before: Option<Spot> = .None
+    for r in text.runs {
+        if !text.says(t, r) { continue }
+        if spot.at < r.from { return .Some(before ?? Spot { node: r.node }) }
+        before = .Some(Spot { node: r.node, at: std.num.min(spot.at, r.to) - r.from, side: spot.side })
+        if spot.at < r.to || spot.at == r.to && spot.side is .Before { break }
+    }
+    before
+}
+/// Whether a run is a text that the program has written and of which something is shown, or the end of a line.
+fn Text.says(text: Text, t: view.Tree, r: Run) -> bool {
+    match t.nodes[r.node.to_u64()].tag {
+        .Text => !text.lines.text_between(r.from, r.to).is_empty()
+        .Br => true
+        _ => false
+    }
+}
+
+/// The closest place in the text for an element that says nothing: where the next text starts, or else where the one before
+/// ends.
+priv fn Plan.spot_beside(p: Plan, t: view.Tree, node: u32) -> Option<Spot> {
+    let before: Option<Spot> = .None
+    for text in p.texts {
+        for r in text.runs {
+            if !text.says(t, r) { continue }
+            if node == view.NOWHERE || r.node > node { return .Some(Spot { node: r.node }) }
+            before = .Some(Spot { node: r.node, at: r.to - r.from })
+        }
+    }
+    before
+}
+
+/// What somebody can select of a box by itself: each text in its lines, or all of it when it counts as a letter.
+priv fn Plan.parts_of(p: Plan, t: view.Tree, i: u32) -> Vec<Passage> {
+    if p.text_in(i) is .Some(text) { return [Passage.of(r.node, r.to - r.from) for r in text.runs if text.says(t, r)] }
+    if p.is_letter(t, i) { [Passage.of(p.boxes[i.to_u64()].node, 1)] } else { [] }
+}
+/// All that somebody can select in an element, or on the whole screen with [[view.NOWHERE]]. Nothing when there is none.
+pub fn Plan.passage_in(p: Plan, t: view.Tree, node: u32) -> Option<Passage> {
+    let (first, end) = if node == view.NOWHERE { (0u32, node) } else { (node, t.next(node)) }
+    let out: Option<Passage> = .None
+    for i in 0..p.boxes.len().to_u32() {
+        for own in p.parts_of(t, i) {
+            if own.from.node < first || own.from.node >= end { continue }
+            out = .Some(if out is .Some(all) { all.joined(own) } else { own })
+        }
+    }
+    out
+}
+/// The first place in the boxes from one up to another where somebody can select.
+fn Plan.first_in(p: Plan, looks: styles.Page, t: view.Tree, from: u32, to: u32) -> Option<Spot> {
+    for i in from..to {
+        let ink: view styles.Ink = p.style(looks, i).ink
+        if ink.is_hidden || ink.select is .None { continue }
+        if p.parts_of(t, i).get_cloned(0) is .Some(own) { return .Some(own.from) }
+    }
+    .None
+}
+/// A part of the text as far as it is seen: up to where the last of it ends, instead of where the next one starts.
+pub fn Plan.trimmed(p: Plan, t: view.Tree, all: Passage) -> Passage {
+    if all.to.at > 0 { return all }
+    let to = all.from
+    for i in 0..p.boxes.len().to_u32() {
+        for own in p.parts_of(t, i) { if own.to.node < all.to.node && to.is_before(own.to) { to = own.to } }
+    }
+    Passage { to, ..all }
+}
+
+/// Whether letters of an element are at a pixel of the screen, and not only its box or the room between two lines.
+pub fn Plan.has_letters_at(p: Plan, t: view.Tree, node: u32, at: lines.Pixel) -> bool {
+    let around = node
+    while around != view.NOWHERE && p.box_of(around) == view.NOWHERE { around = t.nodes[around.to_u64()].parent }
+    if p.boxes.is_empty() { return false }
+    for i in p.inside(if around == view.NOWHERE { 0 } else { p.box_of(around) }) {
+        let text = p.text_in(i) ?? continue
+        let corner = p.seen(i)
+        if text.lines.has_letters_at(corner.x, corner.y, at) { return true }
+    }
+    false
+}
+/// The box with the lines that a node is in, and where it is there.
+pub fn Plan.lines_of(p: Plan, node: u32) -> Option<(u32, Run)> {
+    for i in 0..p.boxes.len().to_u32() {
+        let text = p.text_in(i) ?? continue
+        for r in text.runs { if r.node == node { return .Some((i, r)) } }
+    }
+    .None
+}
+/// The text in a box that holds one.
+pub fn Plan.text_in(p: Plan, i: u32) -> Option<view Text> {
+    if p.boxes[i.to_u64()].holds is .Text(n) { .Some(p.texts[n.to_u64()]) } else { .None }
+}
