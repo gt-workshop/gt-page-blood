@@ -1,9 +1,10 @@
 /**
  * Compares a built site with the original in Chrome: everything that is on a
- * page, and every pixel, at several widths, light and dark.
+ * page, and every pixel, at several widths, light and dark. What the servers
+ * answer to other requests has to be the same too.
  *
- *   node compare.ts page           all pages of gt.page
- *   node compare.ts page /legal    only those whose address starts so
+ *   node compare.ts page           all of gt.page
+ *   node compare.ts page /legal    only addresses that start so
  *
  * The original has to run already: `pnpm build:web && pnpm preview` serves
  * gt.page, `pnpm build:docs && pnpm preview:docs` the docs. What differs ends
@@ -15,6 +16,7 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { chromium, type BrowserContext, type Page } from 'playwright-core';
 import { dist } from './build/folders.ts';
+import { compareAnswers } from './compare/answers.ts';
 import type { Look, Looks } from './compare/looks.ts';
 import { difference } from './compare/pixels.ts';
 import { tree } from './compare/tree.ts';
@@ -107,8 +109,12 @@ async function differences(mine: Seen, theirs: Seen) {
   return found;
 }
 
-let same = 0;
-let different = 0;
+const asked = looks.answers.filter(({ path }) => path.startsWith(only));
+const wrong = await compareAnswers(asked, ours, original);
+for (const one of wrong) console.warn(one);
+
+let same = asked.length - wrong.length;
+let different = wrong.length;
 
 /** Compares one page at all of its widths. */
 async function compare(look: Look, theme: Theme) {
@@ -165,6 +171,6 @@ await Promise.all(Object.values(browsers).map((one) => one.close()));
 server.close();
 console.warn(
   `${same} of ${same + different} are the same as on ${original}` +
-    (different ? `. The others are in ${folder}` : '')
+    (different ? `. Pictures of the others are in ${folder}` : '')
 );
 process.exitCode = different ? 1 : 0;

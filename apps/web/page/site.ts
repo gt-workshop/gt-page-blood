@@ -1,9 +1,11 @@
 /** gt.page: the editor and the pages around it. */
 import { globSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Installer, Page as Written } from '#blood/site/site.js';
+import type { Page as Written } from '#blood/site/site.js';
 import { root } from '../build/folders.ts';
-import type { Made, Page, Route, Site } from '../build/site.ts';
+import type { Made, Page, Site } from '../build/site.ts';
+import { addresses, EDITOR } from './addresses.ts';
+import { depot } from './depot.ts';
 import { editor } from './editor-page.ts';
 import { pictures } from './pictures.ts';
 import { visitors } from './visitors.ts';
@@ -28,14 +30,16 @@ const FONT = '/fonts/KatagamiText-s.p.0pcx5ymlqbm5x.woff2';
 
 type Head = Omit<import('#blood/site/site.js').Head, 'styles'>;
 
-/** Another website after the slash, such as `gt.page/https://github.com/..`, opens in the editor. */
-const addresses: Route[] = [
-  // Vercel makes one slash out of two before anything here sees them.
-  { src: '^/https:/{1,2}[^/].*$', dest: '/' },
-];
+/** Installers from this machine are only for someone who builds them, never for the website. */
+const built = process.env.VERCEL
+  ? undefined
+  : join(root, 'apps/desktop/dist/downloads');
 
 /** The installers that the server has. */
-const installers: Installer[] = [];
+async function installersThere() {
+  const site = await import('#blood/site/site.js');
+  return site.installersThere(depot(built));
+}
 
 /** What a visitor's own settings and the scripts can add to a page. */
 const LATER = [
@@ -47,6 +51,7 @@ const LATER = [
 async function around(made: Made, head: Head): Promise<Page[]> {
   const { downloadsPage, guideHtml, legalPages, writePage } =
     await import('#blood/site/site.js');
+  const installers = await installersThere();
   const guides = installers.map((one) => guideHtml(one));
   const page = (
     written: Written,
@@ -86,13 +91,18 @@ async function around(made: Made, head: Head): Promise<Page[]> {
 }
 
 export const site: Site = {
-  blood: ['site', 'site.web'],
+  blood: ['site', 'site.node', 'site.web'],
   scripts: {
     editor: 'page/editor.ts',
     guide: 'page/guide.ts',
     link: 'page/link.ts',
   },
-  constants: (file) => ({ INSTALLERS: installers, ART: file('/celsus.png') }),
+  server: 'page/server.ts',
+  constants: async (file) => ({
+    INSTALLERS: await installersThere(),
+    ART: file('/celsus.png'),
+    BUILT: built,
+  }),
   files: async () =>
     new Map([
       ...globSync('{*.{svg,jpg,png,css,js},fonts/*,oauth/*}', {
@@ -122,6 +132,7 @@ export const site: Site = {
     for (const { title, body, has } of editor())
       pages.push({
         path: '/',
+        also: EDITOR,
         has,
         styles: SHEETS,
         html: (styles) =>
@@ -132,30 +143,26 @@ export const site: Site = {
       });
     return [...pages, ...(await around(made, head))];
   },
-  routes: [
-    {
-      src: '^/oauth/client\\.json$',
-      headers: {
-        'Content-Type': 'application/json',
-        'Cache-Control': 'public, max-age=3600',
+  routes: {
+    first: [
+      {
+        src: '^/oauth/client\\.json$',
+        headers: {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'public, max-age=3600',
+        },
+        continue: true,
       },
-      continue: true,
-    },
-    {
-      src: '^/fonts/[^/]*\\.woff2$',
-      headers: {
-        'Access-Control-Allow-Origin': '*',
-        'Cache-Control': 'public, max-age=31536000, immutable',
+      {
+        src: '^/fonts/[^/]*\\.woff2$',
+        headers: {
+          'Access-Control-Allow-Origin': '*',
+          'Cache-Control': 'public, max-age=31536000, immutable',
+        },
+        continue: true,
       },
-      continue: true,
-    },
-    // `/legal/` is `/legal`.
-    {
-      src: '^/([^:]*[^:/])/+$',
-      status: 307,
-      headers: { Location: '/$1' },
-    },
-    ...addresses,
-    { handle: 'filesystem' },
-  ],
+      { src: '^/(?:download|updates/[^/]+|markdown)$', dest: '/server' },
+    ],
+    last: addresses,
+  },
 };
