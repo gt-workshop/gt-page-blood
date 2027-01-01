@@ -78,6 +78,15 @@ function drawAnew(isOn) {
     document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
 }
 
+/**
+ * Runs in the page: what the message beside a field says that came up since somebody has asked this. ../page/still.mjs
+ * notes it and doesn't let Chrome draw it.
+ */
+function takeMessage() {
+  const noted = window.__still.hints.splice(0);
+  return noted.at(-1)?.match(/^hint at (?:".*"|undefined): (.*)$/s)?.[1];
+}
+
 /** Runs in the page: whether nothing in it has the focus. */
 const hasNoFocus = () => document.activeElement === document.body;
 
@@ -94,6 +103,7 @@ export async function playInChrome(scene, app, opened) {
         name,
         picture: await person.page.takePicture(),
         places: await person.page.evaluate(read),
+        message: await person.page.evaluate(takeMessage),
       });
     };
     // After the last stop Chrome goes on in its own toolbar. The window of an app begins again, as after another Tab.

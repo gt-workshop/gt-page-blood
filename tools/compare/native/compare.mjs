@@ -180,8 +180,12 @@ async function playNatively(scene, folder) {
     },
     async keep(name = scene.name, window) {
       const path = join(folder, `${captures.length}.png`);
-      const { places } = await window.ask({ places: true, picture: path });
-      captures.push({ name, places, picture: readFileSync(path) });
+      const { places, message } = await window.ask({
+        places: true,
+        message: true,
+        picture: path,
+      });
+      captures.push({ name, places, message, picture: readFileSync(path) });
     },
   });
   let failure;
@@ -215,6 +219,11 @@ function compareOne(scene, number, a, b) {
   const { differs: why, without: own = '' } = scene;
   const classes = [...without, ...own.split(',').map(classIn)].filter(Boolean);
   const places = comparePlaces(a.places, b.places, classes);
+  const [theirs, ours] = [a, b].map(({ message }) => message ?? '');
+  if (theirs !== ours)
+    places.said.push(
+      `The message beside a field says “${ours}” and should say “${theirs}”`
+    );
   const pictures = comparePictures(a.picture, b.picture, {
     without: rectsOf(places.tree, classes),
   });
