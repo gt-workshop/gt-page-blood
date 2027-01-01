@@ -4,7 +4,7 @@ import { mock, test } from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
 import { Chance, randomPosition, seed } from '../../doc/test/random.mjs';
 import { builds } from './demo.mjs';
-import { gradedDocument, hasGuesses, randomEdit } from './documents.mjs';
+import { gradedDocument, randomEdit } from './documents.mjs';
 import { World } from './plugin.mjs';
 
 const CHECKS = [
@@ -117,7 +117,6 @@ async function live(c, often) {
   const world = new World(doc, settingsOf(settings));
   const question = { about: 'state', doc: doc.toJSON(), settings, events: [] };
   const wanted = [];
-  let isGuess = hasGuesses(doc);
   for (let i = 0; i < often; i++) {
     const kind = c.pick(KINDS);
     const event = EVENTS[kind](c, world);
@@ -125,10 +124,9 @@ async function live(c, often) {
     await world.rest();
     question.events.push({ do: kind, ...event });
     wanted.push(world.seen());
-    isGuess ||= hasGuesses(world.view.state.doc);
   }
   world.end();
-  return { question, wanted, isGuess };
+  return { question, wanted };
 }
 
 /** Says where two results first differ. What `assert` writes about large ones takes minutes. */
@@ -155,10 +153,7 @@ test('grading goes on as in the original', async (t) => {
   mock.timers.reset();
   for (const { name, ask } of builds)
     await t.test(name, () => {
-      const some =
-        name === 'fast'
-          ? made
-          : made.slice(0, made.length / 5).filter(({ isGuess }) => !isGuess);
+      const some = name === 'fast' ? made : made.slice(0, made.length / 5);
       const answers = ask(some.map(({ question }) => question));
       some.forEach(({ own, question, wanted }, i) =>
         wanted.forEach((seen, k) => {

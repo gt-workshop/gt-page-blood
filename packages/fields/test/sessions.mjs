@@ -117,8 +117,10 @@ function randomText(r, isLong, scripts) {
 const wellFormed = (text) =>
   text.replace(/^[\udc00-\udfff]|[\ud800-\udbff]$/g, '');
 
-// Chrome finds the words of Chinese and Japanese in a dictionary.
-const SCRIPTS = ['latin', 'greek', 'cyrillic', 'korean', 'emoji'];
+const SCRIPTS = [
+  ...['latin', 'greek', 'cyrillic', 'korean', 'emoji'],
+  ...['chinese', 'japanese', 'thai', 'lao', 'khmer', 'burmese'],
+];
 /** Those that our own fonts have. */
 const PLAIN = ['latin', 'greek', 'cyrillic'];
 
