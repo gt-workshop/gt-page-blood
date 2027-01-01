@@ -74,7 +74,7 @@ static void add_run(const Face *face, CTRunRef run, const Units *units, int32_t 
     if (at[i] < first) first = at[i];
     int32_t change = change_of(face, own[i].width, whole[i].width);
     // HarfBuzz doesn't move a letter and the sign below it closer to each other.
-    if (is_low_vowel(units->units[at[i]]) || i + 1 < n && is_low_vowel(units->units[at[i + 1]])) change = 0;
+    if (is_low_vowel(units->units[at[i]]) || (i + 1 < n && is_low_vowel(units->units[at[i + 1]]))) change = 0;
     if (face->has_halves && !is_leftward && k) {
       steps[units->bytes[last]] += change - (change >> 1);
       change >>= 1;
@@ -108,7 +108,7 @@ static void set_odd_ones(const Face *face, const Units *units, const uint8_t *te
 // CoreText shows some signs as colored emoji although the font has them. A single one is as wide as the font says.
 static bool set_single(const Face *face, const Units *units, int32_t *steps) {
   CGGlyph glyphs[2] = { 0, 0 };
-  bool is_one = units->count == 1 || units->count == 2 && units->bytes[0] == units->bytes[1];
+  bool is_one = units->count == 1 || (units->count == 2 && units->bytes[0] == units->bytes[1]);
   if (!is_one || !CTFontGetGlyphsForCharacters(face->font, units->units, glyphs, units->count)) return false;
   steps[0] = own_step(face, width_of(face->font, glyphs[0]));
   return true;

@@ -1,6 +1,9 @@
-/// The rest of GT Page: what neither its first screen nor the first keys need, such as dialogs, menus, links, the clipboard
-/// and the writing checks. A browser loads it once it shows the first document, and until it is here, what someone asks of it
-/// waits.
+/// The rest of GT Page: what neither its first screen nor the first keys need, such as most dialogs, the menu of the text, the
+/// clipboard and the writing checks. A browser loads it once it shows the first document, and until it is here, what someone
+/// asks of it waits.
+///
+/// Nobody waits to type, though. So whatever changes the text, opens another document or gives the focus to a field is there
+/// from the start, in each part's `on`. Otherwise the next keys would go to the wrong place.
 ///
 /// Only [[parts]] may lead to it. Anything else that called its functions would load them with the first screen, so that sends
 /// a message and lets [[leave]] pass it on, or draws with [[draw_rest]].
@@ -23,13 +26,13 @@ pub struct Parts {
     follow: fn(mut State, Moment, mut view.Commands<Msg, Job>) -> ()
     /// Follows an edit of the document that is open, before which something else was selected.
     edit: fn(mut State, doc.Selection, doc.Transaction, mut view.Commands<Msg, Job>) -> ()
-    /// Says what a key does that nobody needs at first. The answer goes into the last one, because what a kept function
-    /// returns counts as borrowed.
-    press: fn(State, doc.KeyPress, page.editor.KeyState, mut Option<Msg>) -> ()
+    /// Says what opens the link at the cursor. The answer goes into the last one, because what a kept function returns counts
+    /// as borrowed.
+    open_link: fn(State, mut Option<Msg>) -> ()
     draw: fn(mut view.View<Msg>, State, Place) -> ()
 }
 pub fn parts() -> Parts {
-    Parts { on: on_rest, follow: follow_all, edit: page.editor.edit_rest, press: press_parts, draw: draw_parts }
+    Parts { on: on_rest, follow: follow_all, edit: page.editor.edit_rest, open_link: open_link, draw: draw_parts }
 }
 @derive(Copy)
 pub enum Moment {
@@ -49,8 +52,9 @@ pub enum Place {
     Notice
     /// Above all that, and only in the app.
     App
-    /// The popup of the grade, the menu at the toolbar, the notes beside the text, and what stands on the page.
-    Grade, Toolbar, Notes, Paper
+    /// The popup of the grade, the menu at the toolbar, the notes beside the text, what stands on the page, and the address in
+    /// the window beside a link.
+    Grade, Toolbar, Notes, Paper, Link
 }
 
 @derive(Copy)
@@ -112,16 +116,22 @@ priv fn on_loading(mut s: State, msg: RestMsg, mut c: view.Commands<Msg, Job>) {
             if is_starting { s.links = .{} }
             s.rest.is_missing = s.rest.waiting.any(opens_dialog)
             if s.rest.is_missing { return }
-            let waiting = std.mem.take(mut s.rest.waiting)
-            if is_starting || waiting.any({ asked => !(asked is .Editor(.Mdx(.Near(_)))) }) { s.problem = NOT_LOADED.text() }
+            if give_up(mut s.rest) || is_starting { s.problem = NOT_LOADED.text() }
             c.after(TIMER, PAUSE, .Rest(.Load))
         }
         .GiveUp => {
             s.rest.is_missing = false
-            s.rest.waiting = []
+            let _ = give_up(mut s.rest)
             c.after(TIMER, PAUSE, .Rest(.Load))
         }
     }
+}
+/// Forgets what someone wanted, and says whether that was anything. Components in sight still get their controls once the
+/// rest is here: nobody asks for those, and the platform says only once that a component is near.
+priv fn give_up(mut r: Rest) -> bool {
+    let count = r.waiting.len()
+    r.waiting.retain { asked => asked is .Editor(.Mdx(.Near(_))) }
+    r.waiting.len() < count
 }
 /// Whether someone who asks for this expects a dialog.
 priv fn opens_dialog(msg: Msg) -> bool {
@@ -140,13 +150,13 @@ pub fn follow_rest(mut s: State, at: Moment, mut c: view.Commands<Msg, Job>) { i
 /// Lets the rest follow an edit, before which `was` was selected. What waits for it and is about a place in the text is over,
 /// because something else is there now.
 pub fn follow_edit(mut s: State, was: doc.Selection, tr: doc.Transaction, mut c: view.Commands<Msg, Job>) {
-    if tr.doc_changed() { s.rest.waiting.retain { asked => !(asked is .Editor(.Menu(.Ask { .. }) | .Link(.Show { .. }))) } }
+    if tr.doc_changed() { s.rest.waiting.retain { asked => !(asked is .Editor(.Menu(.Ask { .. }))) } }
     if s.rest.parts is .Some(own) { (own.edit)(mut s, was, tr, mut c) }
 }
-/// What a key does in the rest, if it is for that.
-pub fn press_rest(s: State, k: doc.KeyPress, now: page.editor.KeyState) -> Option<Msg> {
+/// What opens the link at the cursor, if there is one that leads somewhere.
+pub fn open_pressed(s: State) -> Option<Msg> {
     let found: Option<Msg> = .None
-    if s.rest.parts is .Some(own) { (own.press)(s, k, now, mut found) }
+    if s.rest.parts is .Some(own) { (own.open_link)(s, mut found) }
     found
 }
 /// Draws what the rest shows in a place.
@@ -193,7 +203,7 @@ priv fn follow_all(mut s: State, at: Moment, mut c: view.Commands<Msg, Job>) {
     }
 }
 
-priv fn press_parts(s: State, k: doc.KeyPress, now: page.editor.KeyState, mut found: Option<Msg>) { found = page.editor.links.press(s, k, now) }
+priv fn open_link(s: State, mut found: Option<Msg>) { found = page.editor.links.open_pressed(s) }
 
 priv fn draw_parts(mut v: view.View<Msg>, s: State, at: Place) {
     match at {
@@ -207,7 +217,7 @@ priv fn draw_parts(mut v: view.View<Msg>, s: State, at: Place) {
         }
         .Window => {
             page.installer.guide(mut v, s.installer)
-            if s.files.dialog is .Some(.Folder(d)) && !d.in_bar { page.files.folder_dialog(mut v, s, d) }
+            if s.files.dialog is .Some(.Folder(d)) && d.ask == .Move && !d.in_bar { page.files.place_dialog(mut v, s, d) }
             page.connections.dialogs(mut v, s)
         }
         .Notice => page.links.feedback(mut v, s)
@@ -215,9 +225,7 @@ priv fn draw_parts(mut v: view.View<Msg>, s: State, at: Place) {
         .Grade => page.editor.writing.popup(mut v, s)
         .Toolbar => page.editor.menu.draw(mut v, s)
         .Notes => page.editor.notes.draw(mut v, s)
-        .Paper => {
-            page.editor.mdx.draw(mut v, s)
-            if !page.editor.linked.is_busy(s) { page.editor.links.window(mut v, s) }
-        }
+        .Paper => page.editor.mdx.draw(mut v, s)
+        .Link => page.editor.links.address(mut v, s)
     }
 }

@@ -20,6 +20,8 @@ int32_t width_of(const Face *face, uint32_t glyph);
 bool makes_wide_space(const Face *face);
 // Draws a glyph in the size `BAND_SIZE`.
 void draw(const Face *face, uint32_t glyph, Band *band);
+// How wide a sign such as `」` is when the font leaves out the empty half of it, or as it is if the font can't do that.
+int32_t halved_width_of(const Face *face, uint32_t c);
 
 // A glyph of a text: where its letters start there, how far it is to the next one, and how far from its place it is drawn.
 // The last three are in 65,536ths of a pixel.
