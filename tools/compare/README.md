@@ -74,7 +74,7 @@ Every pixel, the elements with their classes and attributes, the accessibility t
 
 ### What differs on purpose
 
-- **Parts that load later.** The original has most commands from the start, and loads each dialog when somebody asks for it. The new version shows its first screen sooner, and loads nearly everything else in one piece right after it. So a dialog opens even if the connection is gone by then, where the original says that it didn't load. Only who loses the connection in the moment in between reads something like that in the new version: the same words in the place of a dialog, and for other commands a line at the bottom. Once the connection is back, “Try again” opens the dialog, and the line goes away by itself. [missing-parts.mjs](scenes/missing-parts.mjs) plays all of this.
+- **Parts that load later.** The original has most commands from the start, and loads each dialog when somebody asks for it. The new version shows its first screen sooner, and loads in one piece right after it whatever isn't needed to go on typing. So a dialog opens even if the connection is gone by then, where the original says that it didn't load. Only who loses the connection in the moment in between reads something like that in the new version: the same words in the place of a dialog, and for other commands, such as copying as MDX, a line at the bottom. Once the connection is back, “Try again” opens the dialog, and the line goes away by itself. [missing-parts.mjs](scenes/missing-parts.mjs) plays all of this.
 - **Single scenes** say why with `differs`, and each run ends with a list of them.
 
 ## Writing a scene
