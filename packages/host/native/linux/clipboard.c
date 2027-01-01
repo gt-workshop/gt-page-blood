@@ -1,4 +1,5 @@
-// The clipboard of a Linux desktop. This knows the formats, and `clip_x11.c` how programs give them to each other.
+// The clipboard of a Linux desktop. This knows the formats, and chooses between X11 and Wayland, where it works in quite
+// different ways.
 #include "clipboard.h"
 #include <stdlib.h>
 #include <string.h>
@@ -52,7 +53,8 @@ uint64_t gt_now(void) {
   return (uint64_t)now.tv_sec * 1000 + (uint64_t)now.tv_nsec / 1000000;
 }
 
-static const struct way *way(void) { return &GT_X11; }
+// A clipboard of its own, which only a test has, is always one of X11.
+static const struct way *way(const char *board) { return !*board && gt_is_on_wayland() ? &GT_WAYLAND : &GT_X11; }
 static char *board_of(const uint8_t *name, size_t size) { return size ? strndup((const char *)name, size) : strdup(""); }
 
 // What somebody has copied, in the order in which it was asked for.
@@ -67,7 +69,7 @@ void gt_clip_free(uint64_t clip) {
 static uint64_t take(const uint8_t *name, size_t size, const struct format *const *formats, int count) {
   char *board = board_of(name, size);
   struct clip *clip = calloc(1, sizeof *clip);
-  bool is_there = board && clip && way()->read(board, formats, count, clip->bytes);
+  bool is_there = board && clip && way(board)->read(board, formats, count, clip->bytes);
   free(board);
   if (is_there) return (uint64_t)(uintptr_t)clip;
   if (clip) gt_clip_free((uint64_t)(uintptr_t)clip);
@@ -129,13 +131,13 @@ bool gt_clip_put(const uint8_t *name, size_t size, const uint8_t *html, size_t h
   struct copied *what = calloc(1, sizeof *what);
   if (what) what->users = 1;
   bool is_there = board && what && (!html_size || add(what, &HTML, html, html_size)) && add(what, &TEXT, text, text_size);
-  is_there = is_there && way()->write(board, what);
+  is_there = is_there && way(board)->write(board, what);
   if (what && !is_there) gt_copied_free(what);
   free(board);
   return is_there;
 }
 void gt_clip_drop(const uint8_t *name, size_t size) {
   char *board = board_of(name, size);
-  if (board) way()->leave(board);
+  if (board) way(board)->leave(board);
   free(board);
 }
