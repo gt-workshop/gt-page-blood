@@ -1,0 +1,85 @@
+namespace library.files
+
+priv const SVG: str = "<svg/>"
+priv const AS_ADDRESS: str = "data:image/svg+xml;base64,PHN2Zy8+"
+/// A document with a name, a text and the picture of the sample.
+priv fn illustrated(title: str) -> library.Entry {
+    let content = json.parse(r#"{"type":"doc","content":[{"type":"title","content":[{"type":"text","text":"Lakes & <b>"}]},{"type":"image","attrs":{"src":"/landscape.svg","alt":"A lake"}},{"type":"paragraph","content":[{"type":"text","text":"Cold."}]}]}"#) ?? json.null()
+    library.Entry.of(library.Document { content, ..draft(title, []) })
+}
+priv fn blank() -> library.Entry { library.Entry.of(draft("", [""])) }
+
+test "a file has the name of its document" {
+    provide { Pictures.Given(SVG) } {
+        for (title, source, other) in [("Notes", "Notes.md", "Notes.txt"), ("a.md", "a.md", "a.md.txt"), ("b.MDX", "b.md", "b.MDX.txt"), ("c.markdown", "c.md", "c.markdown.txt"), (".md", "Untitled.md", ".md.txt"), ("v1.2", "v1.2.md", "v1.2.txt"), ("d.md.md", "d.md.md", "d.md.md.txt")] {
+            let e = illustrated(title)
+            std.test.assert_eq(title, file_of(e, .Md)?.name, source)
+            std.test.assert_eq(title, file_of(e, .Txt)?.name, other)
+        }
+        assert file_of(illustrated(""), .Json)?.name == "Lakes & <b>.json" && file_of(blank(), .Mdx)?.name == "Untitled.mdx"
+    }
+}
+
+test "a file says what it is and has its picture in it" {
+    provide { Pictures.Given(SVG) } {
+        let e = illustrated("")
+        let md = file_of(e, .Md)?
+        assert md.kind == "text/markdown;charset=utf-8" && file_of(e, .Mdx)?.kind == "text/mdx;charset=utf-8"
+        std.test.assert_eq("md", md.text, "# Lakes & \\<b\\>\n\n![A lake][image-1]\n\nCold.\n\n[image-1]: $AS_ADDRESS\n")
+        std.test.assert_eq("txt", file_of(e, .Txt)?, host.TextFile { name: "Lakes & <b>.txt", kind: "text/plain", text: "Lakes & <b>\n\nCold." })
+        let html = file_of(e, .Html)?
+        assert html.kind == "text/html" && html.text.starts_with("<!doctype html><html lang=\"en-US\"><meta charset=\"utf-8\"><title>Lakes &amp; &lt;b&gt;</title><style>body{")
+        assert html.text.contains("</style><h1") && html.text.contains("src=\"$AS_ADDRESS\"") && !html.text.contains(library.LANDSCAPE)
+    }
+}
+
+test "a document that was written can be read again" {
+    provide { Pictures.Given(SVG) } {
+        let e = illustrated("Lakes")
+        let copy = file_of(e, .Json)?
+        assert copy.kind == "application/json" && copy.text.starts_with("{\n  \"id\": \"1\",\n  \"title\": \"Lakes\",\n")
+        let .Some(back) = file(copy.name, copy.text) else { assert false }
+        assert back.title == "Lakes" && words(back) == words(e.document)
+        let text = "---\ntitle: Guide\n---\n\nimport Note from \"./note\"\n\nexport const version = 2\n\n# Getting started\n\nUse <Badge value={version} /> in version {version}.\n\n<Note title=\"Setup\">\n\nRead **carefully**.\n\n</Note>\n"
+        let .Some(guide) = file("docs.mdx", text) else { assert false }
+        let .Some(again) = restored(guide) else { assert false }
+        assert is_mdx(again) && source_text(again, true)? == text
+    }
+}
+
+test "a document is asked for its picture, which nobody else has" {
+    let source = Source.of(illustrated("").document) ?? fail NotGiven.Refused
+    assert source.has_sample_picture() && source.write(false, SVG).ends_with("\n\n[image-1]: $AS_ADDRESS\n")
+    // An imported file doesn’t name it, whatever its address is.
+    let .Some(other) = file("Lakes.md", "![A lake](/landscape.svg)") else { assert false }
+    let own = Source.of(other) ?? fail NotGiven.Refused
+    assert !own.has_sample_picture()
+    assert Source.of(library.Document { content: json.null(), ..other }) is .None
+}
+
+test "only a document with the picture waits for it" {
+    let gone = host.Turn.new(.Get, library.LANDSCAPE, 404, "")
+    provide { host.Net.Told([gone]), Pictures.Fetched, host.Clipboard.Brief, host.Window.Brief } {
+        copy_mdx(blank().document, host.Clipboard.begin())?
+        assert host.Asked.requests().is_empty() && host.Clipboard.read_text()? == "\n"
+        // The copy that began with the click ends, and what was there before stays.
+        assert (try copy_mdx(illustrated("").document, host.Clipboard.begin())) is .Err(.NoPicture)
+        assert host.Clipboard.read_text()? == "\n"
+        assert (try download(illustrated(""), .Html)) is .Err(.Refused) && host.Saved.files().is_empty()
+        download(illustrated(""), .Txt)?
+        assert host.Saved.files()[0].name == "Lakes & <b>.txt"
+    }
+}
+
+test "people read why they didn't get it" {
+    provide { Pictures.Given(SVG), host.Clipboard.Brief, host.Window.Full } {
+        host.Board.refuse(true)
+        let .Err(why) = (try copy_mdx(blank().document, host.Clipboard.begin())) else { assert false }
+        assert why.problem(library.COPY_FAILED).happened == "The MDX wasn’t copied."
+        assert (try download(blank(), .Md)) is .Err(.Refused)
+        let unreadable = library.Document { content: json.null(), ..blank().document }
+        assert (try copy_mdx(unreadable, host.Clipboard.begin())) is .Err(.Refused)
+        for t in [FileType.Html, .Md, .Mdx, .Txt] { assert (try file_of(library.Entry.of(unreadable.clone()), t)) is .Err(.Refused) }
+    }
+    assert NotGiven.NoPicture.problem(library.DOWNLOAD_FAILED).happened == "The illustration didn’t load for export."
+}

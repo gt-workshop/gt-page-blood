@@ -1,0 +1,76 @@
+namespace library.native.electron
+
+/// What V8 wrote, as JSON.
+priv fn read(data: [u8]) -> str { json_of(data) ?? "broken" }
+
+test "a value of each kind" {
+    std.test.assert_eq("null", read(b"0"), "null")
+    std.test.assert_eq("yes", read(b"T"), "true")
+    std.test.assert_eq("no", read(b"F"), "false")
+    std.test.assert_eq("whole", read(b"I\xd0\x0f"), "1000")
+    std.test.assert_eq("below zero", read(b"I\x01"), "-1")
+    std.test.assert_eq("the lowest", read(b"I\xff\xff\xff\xff\x0f"), "-2147483648")
+    std.test.assert_eq("the highest", read(b"U\xff\xff\xff\xff\x0f"), "4294967295")
+    std.test.assert_eq("half", read(b"N\0\0\0\0\0\0\xf8\x3f"), "1.5")
+    std.test.assert_eq("zero", read(b"N\0\0\0\0\0\0\0\x80"), "0")
+    std.test.assert_eq("no number", read(b"N\0\0\0\0\0\0\xf8\x7f"), "null")
+    std.test.assert_eq("narrow", read(b"\"\x03h\xe9\""), "\"hé\\\"\"")
+    std.test.assert_eq("wide", read(b"c\x04\x3d\xd8\x4b\xdc"), "\"👋\"")
+    std.test.assert_eq("half a character", read(b"c\x02\x3d\xd8"), "\"\u{fffd}\"")
+    std.test.assert_eq("utf-8", read(b"S\x02\xc3\xa9"), "\"é\"")
+}
+test "what JSON doesn't have is left out, or null in a list" {
+    std.test.assert_eq("objects", read(b"o\"\x01a_\"\x01bI\x02\"\x01c_{\x03"), "{\"b\":1}")
+    std.test.assert_eq("lists", read(b"A\x03_-T$\0\x03"), "[null,null,true]")
+    std.test.assert_eq("empty", read(b"o\"\x01ao{\0\"\x01bA\0$\0\0{\x02"), "{\"a\":{},\"b\":[]}")
+    std.test.assert_eq("nothing", read(b"_"), "broken")
+}
+test "a name can be a number, and a list can have holes" {
+    std.test.assert_eq("names", read(b"oI\x02TU\x07Fc\x02\xac\x200{\x03"), "{\"1\":true,\"7\":false,\"€\":null}")
+    std.test.assert_eq("holes", read(b"a\x06I\x02TU\x04I\x0a@\x02\x06"), "[null,true,null,null,5,null]")
+    std.test.assert_eq("only holes", read(b"a\x02@\0\x02"), "[null,null]")
+    for (what, data) in [("twice", b"a\x06I\x02TI\x02T@\x02\x06".to_vec()), ("outside", b"a\x02I\x04T@\x01\x02".to_vec()), ("too many", b"a\xff\xff\xff\xff\x0f@\0\0".to_vec())] {
+        std.test.assert_eq(what, read(data), "broken")
+    }
+}
+test "an object that is in two places is there twice" {
+    std.test.assert_eq("list", read(b"A\x03o\"\x01aT{\x01^\x01^\x01$\0\x03"), "[{\"a\":true},{\"a\":true},{\"a\":true}]")
+    std.test.assert_eq("inside", read(b"o\"\x01aA\x01T$\0\x01\"\x01bo\"\x01c^\x01{\x01\"\x01d^\x02{\x03"), "{\"a\":[true],\"b\":{\"c\":[true]},\"d\":{\"c\":[true]}}")
+    std.test.assert_eq("itself", read(b"o\"\x01a^\0{\x01"), "broken")
+    std.test.assert_eq("nobody", read(b"A\x01^\x05$\0\x01"), "broken")
+    // Each of 40 lists has the one before it twice, so the last would be enormous.
+    let data = b"A\x28A\0$\0\0".to_vec()
+    for n in 1..40u8 { data.push_bytes(['A', 2, '^', n, '^', n, '$', 0, 2]) }
+    data.push_bytes(b"$\0\x28")
+    std.test.assert_eq("enormous", read(data), "broken")
+}
+test "what comes first is passed over" {
+    std.test.assert_eq("versions", read(b"\xff\x15\xff\x10T"), "true")
+    std.test.assert_eq("more", read(b"\xff\x15\xfe\0\0\0\0\0\0\0\0\0\0\0\0\xff\x10T"), "true")
+    std.test.assert_eq("even places", read(b"\xff\x10A\x01\0c\x02\xe9\0$\0\x01"), "[\"é\"]")
+}
+test "nobody can read anything else" {
+    // A date, a map, an error, and nothing at all.
+    for data in [b"D\0\0\0\0\0\0\0\0".to_vec(), b";:\0".to_vec(), b"r.".to_vec(), [], b"\xff".to_vec(), b"oT".to_vec()] { std.test.assert_eq("other", read(data), "broken") }
+    let whole = b"\xff\x10o\"\x01aA\x02I\x02c\x02\xe9\0$\0\x02\"\x01ba\x02@\0\x02{\x02"
+    std.test.assert_eq("whole", read(whole), "{\"a\":[1,\"é\"],\"b\":[null,null]}")
+    for size in 0..whole.len() { std.test.assert_eq("$size", read(whole[0..size]), "broken") }
+}
+test "a value can be deep, but not forever" {
+    for (deep, is_read) in [(DEEPEST.to_u64(), true), (DEEPEST.to_u64() + 1, false)] {
+        let data: Vec<u8> = []
+        for _ in 0..deep { data.push_bytes(b"A\x01") }
+        data.push('T')
+        for _ in 0..deep { data.push_bytes(b"$\0\x01") }
+        std.test.assert_eq("$deep", read(data), if is_read { "${"[".repeat(deep)}true${"]".repeat(deep)}" } else { "broken" })
+    }
+}
+test "what these tests make is the same again" {
+    for text in ["null", "[1,-2.5,true,false,null]", "{\"a\":{\"é\":\"ü\",\"👋\":\"€ 👋\"},\"b\":[[],{}]}"] {
+        for before in 0..2u64 {
+            let data: Vec<u8> = Vec.filled(before, 0)
+            put_value(mut data, json.parse(text)?)
+            std.test.assert_eq("again", read(data), text)
+        }
+    }
+}
