@@ -95,20 +95,20 @@ static Face *substitute_for(Face *face, uint32_t c) {
   return found ? keep(face, found, number(found, FC_WEIGHT, FC_WEIGHT_REGULAR) >= FC_WEIGHT_BOLD) : NULL;
 }
 
-// The font of pages that don't ask for one: Times New Roman or one with the same widths, and otherwise the usual one without
-// serifs.
-static Face *standard_for(Face *face) {
-  static const char *const times[] = { "Times New Roman", "Tinos", "Liberation Serif" };
-  FcPattern *found = styled(times[0], face);
-  bool is_times = false;
-  for (size_t i = 0; found && i < sizeof times / sizeof *times; i++) if (!strcasecmp(words(found, FC_FAMILY), times[i])) is_times = true;
-  if (!is_times || !is_usable(found)) {
-    if (found) FcPatternDestroy(found);
-    found = styled("Sans", face);
-  }
-  Face *other = found && is_usable(found) ? keep(face, found, is_bold(found)) : NULL;
+// What the system has for a family. It may be any other one if `like` is NULL, and otherwise one of these three, which Chrome
+// takes for each other because their letters are equally wide.
+static Face *named(Face *face, const char *family, const char *const like[3]) {
+  FcPattern *found = styled(family, face);
+  bool is_right = found && !like;
+  for (int i = 0; found && like && i < 3; i++) is_right |= !strcasecmp(words(found, FC_FAMILY), like[i]);
+  Face *other = is_right && is_usable(found) ? keep(face, found, is_bold(found)) : NULL;
   if (found) FcPatternDestroy(found);
   return other;
+}
+static Face *arial_for(Face *face) { return named(face, "Arial", (const char *const[]){ "Arial", "Arimo", "Liberation Sans" }); }
+static Face *standard_for(Face *face) {
+  Face *times = named(face, "Times New Roman", (const char *const[]){ "Times New Roman", "Tinos", "Liberation Serif" });
+  return times ? times : named(face, "Sans", NULL);
 }
 
 // The font that shows a character which the face doesn't have, or 0 when nothing on this computer has it. `kind` is 1 for a
@@ -118,8 +118,9 @@ uint64_t lines_other(uint64_t handle, uint32_t c, uint32_t kind) {
   Face *face = (Face *)(uintptr_t)handle;
   if (!face || !FcInit()) return 0;
   if (kind == 4) return (uint64_t)(uintptr_t)standard_for(face);
-  // Nobody has worked out yet which fonts Chrome takes for those here.
-  if (kind > 4) return 0;
+  // Arial is also what Chrome's settings have for `sans-serif` here.
+  if (kind == 5 || kind == 6) return (uint64_t)(uintptr_t)arial_for(face);
+  if (kind == 7) return (uint64_t)(uintptr_t)named(face, "Monospace", NULL);
   if (kind != 3) return (uint64_t)(uintptr_t)substitute_for(face, c);
   // Chrome looks for the font of a whole family, and takes that for every emoji.
   FcPattern *found = first_with(0x1f46a, true);
