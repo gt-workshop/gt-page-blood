@@ -60,7 +60,7 @@ export const click = (at, x = 5, y = 5, more = {}) => [
 export const wheel = (x, y) => ({ kind: 'wheel', x, y });
 export const wait = (ms) => ({ kind: 'wait', ms });
 export const resize = (width, height) => ({ kind: 'resize', width, height });
-/** Somebody works in another window, and comes back. */
+/** Somebody works in another window, and comes back. Only our own window can play this. */
 export const away = { kind: 'away' };
 export const back = { kind: 'return' };
 

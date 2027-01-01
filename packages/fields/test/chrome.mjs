@@ -40,12 +40,15 @@ export async function press(page, devtools, step) {
     windowsVirtualKeyCode: { Enter: 13, PageUp: 33, PageDown: 34 }[key] ?? 86,
     modifiers: (step.alt ? 1 : 0) + (step.ctrl ? 2 : 0) + (step.shift ? 8 : 0),
   };
+  const held = name.split('+').slice(0, -1);
+  for (const one of held) await page.keyboard.down(one);
   await devtools.send('Input.dispatchKeyEvent', {
     type: 'rawKeyDown',
     ...event,
     commands: [COMMANDS[name]],
   });
   await devtools.send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
+  for (const one of held.reverse()) await page.keyboard.up(one);
 }
 
 /**
