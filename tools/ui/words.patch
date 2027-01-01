@@ -1,0 +1,648 @@
+diff --git a/ui/linux/gt_page_words.h b/ui/linux/gt_page_words.h
+new file mode 100644
+index 0000000..e258948
+--- /dev/null
++++ b/ui/linux/gt_page_words.h
+@@ -0,0 +1,378 @@
++// GT Page: input methods, with which people write Chinese, Japanese, Korean and many other languages. On Linux, IBus runs them:
++// GNOME brings it along, other desktops have it when somebody has set it up, and Fcitx answers the same questions. While
++// somebody writes, each key goes there first. What comes back is what they are putting together, and what came of it. This is
++// the same under X11 and Wayland, because keys and words have a connection of their own.
++#pragma once
++#include <dbus/dbus.h>
++
++#define IBUS       "org.freedesktop.IBus"
++#define IBUS_WORDS IBUS ".InputContext"
++// How long a key waits for its answer. Without one, or with nobody to ask, IBus is left alone for a while, and longer each time.
++#define IBUS_PATIENCE_MS 2000
++#define IBUS_PAUSE_NS    5000000000uLL
++#define IBUS_LONGEST_NS  600000000000uLL
++// What this window can do: it shows unfinished words itself, and says when somebody writes in it.
++#define IBUS_CAN (1u << 0 | 1u << 3)
++// A key that is let go.
++#define IBUS_RELEASE (1u << 30)
++// The look of a part of the text that somebody chooses other words for, and words that stay when they go elsewhere.
++#define IBUS_BACKGROUND 3u
++#define IBUS_STAYS      1u
++
++struct GtWords {
++    DBusConnection *bus;         // NULL while nobody answers
++    int             fd;
++    char            path[256];   // what IBus calls this window
++    uint64_t        next_ns;     // when it is looked for again,
++    uint64_t        pause_ns;    // and how long that was put off
++    bool            is_writing;  // whether somebody can write in the window
++    bool            has_focus;   // and what IBus knows of that
++    bool            is_given_up; // what still comes of the last words isn't wanted, because they stay as they are
++    int32_t         at[4];       // where somebody writes, as IBus knows it
++    // What somebody is putting together: the text, the part of it that other words are chosen for or the cursor, as numbers
++    // of bytes, and whether it can be seen.
++    UiImeBuf        text;
++    int32_t         from, to;
++    bool            is_shown, stays;
++    int32_t         told_from, told_to; // as the app knows it
++};
++
++// --- Saying something to IBus ------------------------------------------------------------------
++
++// Asks and waits. This takes the question, and gives NULL when nobody has answered.
++static DBusMessage *words_wait(struct GtWords *w, DBusMessage *question) {
++    if (!question) return NULL;
++    DBusMessage *answer = dbus_connection_send_with_reply_and_block(w->bus, question, IBUS_PATIENCE_MS, NULL);
++    dbus_message_unref(question);
++    return answer;
++}
++static DBusMessage *words_call(struct GtWords *w, const char *member) {
++    return dbus_message_new_method_call(IBUS, w->path, IBUS_WORDS, member);
++}
++// Says something that needs no answer.
++static void words_say(struct GtWords *w, DBusMessage *m) {
++    if (!m) return;
++    dbus_message_set_no_reply(m, TRUE);
++    (void)dbus_connection_send(w->bus, m, NULL);
++    dbus_message_unref(m);
++}
++// IBus doesn't have to write down what was unfinished when somebody goes elsewhere. The window does that.
++static void words_keep_own(struct GtWords *w) {
++    DBusMessage *m = dbus_message_new_method_call(IBUS, w->path, DBUS_INTERFACE_PROPERTIES, "Set");
++    if (!m) return;
++    const char *of = IBUS_WORDS, *name = "ClientCommitPreedit";
++    dbus_bool_t yes = TRUE;
++    DBusMessageIter all, value, box;
++    dbus_message_iter_init_append(m, &all);
++    if (dbus_message_iter_append_basic(&all, DBUS_TYPE_STRING, &of) && dbus_message_iter_append_basic(&all, DBUS_TYPE_STRING, &name) &&
++        dbus_message_iter_open_container(&all, DBUS_TYPE_VARIANT, "(b)", &value)) {
++        if (dbus_message_iter_open_container(&value, DBUS_TYPE_STRUCT, NULL, &box)) {
++            (void)dbus_message_iter_append_basic(&box, DBUS_TYPE_BOOLEAN, &yes);
++            (void)dbus_message_iter_close_container(&value, &box);
++        }
++        (void)dbus_message_iter_close_container(&all, &value);
++    }
++    words_say(w, m);
++}
++
++// --- Finding IBus ------------------------------------------------------------------------------
++
++// IBus writes where it can be reached into a file of the person, named after the computer and the display.
++static bool words_read_address(const char *machine, const char *display, bool is_wayland, char *out, size_t room) {
++    char path[1024], host[256] = "unix", line[1024];
++    const char *number = display;
++    if (!is_wayland) {
++        const char *colon = strchr(display, ':');
++        if (!colon) return false;
++        if (colon > display) snprintf(host, sizeof host, "%.*s", (int)(colon - display), display);
++        number = colon + 1;
++    }
++    const char *config = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME");
++    bool has_config = config && *config;
++    if (!has_config && !(home && *home)) return false;
++    int end = is_wayland ? (int)strlen(number) : (int)strcspn(number, ".");
++    int n = snprintf(path, sizeof path, "%s%s/ibus/bus/%s-%s-%.*s", has_config ? config : home, has_config ? "" : "/.config", machine, host, end, number);
++    FILE *f = n > 0 && (size_t)n < sizeof path ? fopen(path, "re") : NULL;
++    if (!f) return false;
++    bool found = false;
++    while (!found && fgets(line, sizeof line, f)) {
++        static const char NAME[] = "IBUS_ADDRESS=";
++        if (strncmp(line, NAME, sizeof NAME - 1u)) continue;
++        line[strcspn(line, "\r\n")] = '\0';
++        int size = snprintf(out, room, "%s", line + sizeof NAME - 1u);
++        found = size > 0 && (size_t)size < room;
++    }
++    fclose(f);
++    return found;
++}
++static bool words_address(char *out, size_t room) {
++    const char *known = getenv("IBUS_ADDRESS");
++    if (known && *known) return snprintf(out, room, "%s", known) < (int)room;
++    char machine[64] = "";
++    static const char *const FILES[] = { "/var/lib/dbus/machine-id", "/etc/machine-id" };
++    for (size_t i = 0; i < 2u && !*machine; i++) {
++        FILE *f = fopen(FILES[i], "re");
++        if (!f) continue;
++        if (fgets(machine, sizeof machine, f)) machine[strcspn(machine, "\r\n")] = '\0';
++        fclose(f);
++    }
++    const char *wayland = getenv("WAYLAND_DISPLAY"), *x11 = getenv("DISPLAY");
++    return (wayland && *wayland && words_read_address(machine, wayland, true, out, room)) ||
++           (x11 && *x11 && words_read_address(machine, x11, false, out, room));
++}
++
++static void words_close(struct GtWords *w) {
++    if (w->bus) {
++        dbus_connection_close(w->bus);
++        dbus_connection_unref(w->bus);
++    }
++    w->bus = NULL;
++    w->fd = -1;
++    w->has_focus = w->is_shown = false;
++    w->pause_ns = w->pause_ns ? w->pause_ns * 2u : IBUS_PAUSE_NS;
++    if (w->pause_ns > IBUS_LONGEST_NS) w->pause_ns = IBUS_LONGEST_NS;
++    w->next_ns = mono_ns() + w->pause_ns;
++}
++static bool words_greet(struct GtWords *w) {
++    DBusMessage *hello = words_wait(w, dbus_message_new_method_call(DBUS_SERVICE_DBUS, DBUS_PATH_DBUS, DBUS_INTERFACE_DBUS, "Hello"));
++    const char *own = NULL, *path = NULL, *name = "GT Page";
++    bool ok = hello && dbus_message_get_args(hello, NULL, DBUS_TYPE_STRING, &own, DBUS_TYPE_INVALID) && dbus_bus_set_unique_name(w->bus, own);
++    if (hello) dbus_message_unref(hello);
++    DBusMessage *question = ok ? dbus_message_new_method_call(IBUS, "/org/freedesktop/IBus", IBUS, "CreateInputContext") : NULL;
++    if (!question) return false;
++    (void)dbus_message_append_args(question, DBUS_TYPE_STRING, &name, DBUS_TYPE_INVALID);
++    DBusMessage *answer = words_wait(w, question);
++    ok = answer && dbus_message_get_args(answer, NULL, DBUS_TYPE_OBJECT_PATH, &path, DBUS_TYPE_INVALID) && strlen(path) < sizeof w->path;
++    if (ok) snprintf(w->path, sizeof w->path, "%s", path);
++    if (answer) dbus_message_unref(answer);
++    return ok && dbus_connection_get_unix_fd(w->bus, &w->fd);
++}
++static void words_open(struct GtWords *w) {
++    char address[1024];
++    w->next_ns = mono_ns() + IBUS_PAUSE_NS;
++    if (!words_address(address, sizeof address) || strncmp(address, "unix:", 5u)) return;
++    w->bus = dbus_connection_open_private(address, NULL);
++    if (!w->bus) return;
++    dbus_connection_set_exit_on_disconnect(w->bus, FALSE);
++    if (!words_greet(w)) { words_close(w); return; }
++    dbus_uint32_t can = IBUS_CAN;
++    DBusMessage *m = words_call(w, "SetCapabilities");
++    if (m) (void)dbus_message_append_args(m, DBUS_TYPE_UINT32, &can, DBUS_TYPE_INVALID);
++    words_say(w, m);
++    words_keep_own(w);
++}
++
++// --- Telling the app ---------------------------------------------------------------------------
++
++// Finished words, which come for the unfinished ones if there are any.
++static void words_finish(LinuxShell *s, const char *text, size_t size) {
++    uint32_t len = size > (size_t)INT32_MAX ? 0u : (uint32_t)size;
++    pthread_mutex_lock(&s->mu);
++    if (len) (void)ui_linux_ime_queue_commit_locked(s, (const uint8_t *)text, len, s->ime_preedit.len > 0u, mono_ns());
++    ui_ime_buf_clear(&s->ime_preedit);
++    pthread_mutex_unlock(&s->mu);
++}
++// What somebody is putting together now, unless the app knows it.
++static void words_show(LinuxShell *s, struct GtWords *w) {
++    const char *text = ui_ime_buf_data(&w->text);
++    uint32_t len = w->is_shown ? w->text.len : 0u;
++    int32_t from = len ? w->from : 0, to = len ? w->to : 0;
++    pthread_mutex_lock(&s->mu);
++    bool is_known = len == s->ime_preedit.len && (!len || (from == w->told_from && to == w->told_to && !memcmp(text, ui_ime_buf_data(&s->ime_preedit), len)));
++    if (!is_known && ui_ime_buf_set(&s->ime_preedit, (const uint8_t *)text, len)) {
++        (void)ui_linux_push_locked(s, (HostEvent){ .kind = UI_EV_PREEDIT, .mods = len, .a = from, .b = to, .t_ns = mono_ns() });
++    }
++    w->told_from = from;
++    w->told_to = to;
++    pthread_mutex_unlock(&s->mu);
++}
++
++// --- Hearing IBus ------------------------------------------------------------------------------
++
++// Goes into a struct that IBus has sent as a value. Each begins with its name and with what is attached to it.
++static bool words_enter(DBusMessageIter *at, DBusMessageIter *in) {
++    DBusMessageIter box;
++    if (dbus_message_iter_get_arg_type(at) != DBUS_TYPE_VARIANT) return false;
++    dbus_message_iter_recurse(at, &box);
++    if (dbus_message_iter_get_arg_type(&box) != DBUS_TYPE_STRUCT) return false;
++    dbus_message_iter_recurse(&box, in);
++    return dbus_message_iter_next(in) && dbus_message_iter_next(in);
++}
++static const char *words_text(DBusMessageIter *at) {
++    const char *text = NULL;
++    if (dbus_message_iter_get_arg_type(at) == DBUS_TYPE_STRING) dbus_message_iter_get_basic(at, &text);
++    return text;
++}
++static uint32_t words_number(DBusMessageIter *at) {
++    dbus_uint32_t n = 0u;
++    if (dbus_message_iter_get_arg_type(at) == DBUS_TYPE_UINT32) dbus_message_iter_get_basic(at, &n);
++    (void)dbus_message_iter_next(at);
++    return n;
++}
++// IBus counts characters.
++static int32_t words_bytes(const UiImeBuf *text, uint32_t characters) {
++    const char *all = ui_ime_buf_data(text);
++    uint32_t i = 0u;
++    for (; i < text->len && characters; characters--) do i++; while (i < text->len && ((uint8_t)all[i] & 0xc0u) == 0x80u);
++    return (int32_t)i;
++}
++// What the text looks like says which part of it other words are chosen for.
++static void words_find_part(struct GtWords *w, DBusMessageIter *looks) {
++    DBusMessageIter list, all;
++    if (!words_enter(looks, &list) || dbus_message_iter_get_arg_type(&list) != DBUS_TYPE_ARRAY) return;
++    dbus_message_iter_recurse(&list, &all);
++    do {
++        DBusMessageIter one;
++        if (!words_enter(&all, &one)) continue;
++        uint32_t kind = words_number(&one), value = words_number(&one), from = words_number(&one), to = words_number(&one);
++        (void)value;
++        if (kind != IBUS_BACKGROUND || to <= from) continue;
++        w->from = words_bytes(&w->text, from);
++        w->to = words_bytes(&w->text, to);
++        return;
++    } while (dbus_message_iter_next(&all));
++}
++static void words_take_unfinished(struct GtWords *w, DBusMessageIter *at) {
++    DBusMessageIter in;
++    const char *text = words_enter(at, &in) ? words_text(&in) : NULL;
++    dbus_bool_t is_shown = FALSE;
++    if (!dbus_message_iter_next(at)) return;
++    uint32_t cursor = words_number(at);
++    if (dbus_message_iter_get_arg_type(at) == DBUS_TYPE_BOOLEAN) dbus_message_iter_get_basic(at, &is_shown);
++    w->stays = dbus_message_iter_next(at) && words_number(at) == IBUS_STAYS;
++    if (!ui_ime_buf_set(&w->text, (const uint8_t *)text, text ? strlen(text) : 0u)) return;
++    w->is_shown = is_shown && !w->is_given_up;
++    w->from = w->to = words_bytes(&w->text, cursor);
++    if (text && dbus_message_iter_next(&in)) words_find_part(w, &in);
++}
++static void words_take(LinuxShell *s, struct GtWords *w, DBusMessage *m) {
++    DBusMessageIter at, in;
++    bool has_more = dbus_message_iter_init(m, &at);
++    const char *what = dbus_message_get_member(m);
++    if (!strcmp(what, "ShowPreeditText")) w->is_shown = !w->is_given_up;
++    else if (!strcmp(what, "HidePreeditText")) w->is_shown = false;
++    else if (!has_more) return;
++    else if (!strcmp(what, "UpdatePreeditText") || !strcmp(what, "UpdatePreeditTextWithMode")) words_take_unfinished(w, &at);
++    else if (!strcmp(what, "CommitText")) {
++        const char *text = words_enter(&at, &in) ? words_text(&in) : NULL;
++        if (text && !w->is_given_up) words_finish(s, text, strlen(text));
++    } else if (!strcmp(what, "ForwardKeyEvent")) {
++        // An input method can play a key itself, such as to take a letter back.
++        uint32_t sym = words_number(&at), key = words_number(&at), held = words_number(&at);
++        (void)key;
++        words_show(s, w);
++        if (!(held & IBUS_RELEASE)) key_down_sym_repeat(s, sym, xkb_keysym_to_utf32(sym), false);
++    }
++}
++// Takes in all that IBus has said since the last time.
++UI_LINUX_INTERNAL void words_hear(LinuxShell *s) {
++    struct GtWords *w = s->words;
++    if (!w || !w->bus) return;
++    bool is_there = dbus_connection_read_write(w->bus, 0);
++    DBusMessage *m;
++    while ((m = dbus_connection_pop_message(w->bus))) {
++        if (dbus_message_get_type(m) == DBUS_MESSAGE_TYPE_SIGNAL && dbus_message_has_interface(m, IBUS_WORDS) && dbus_message_has_path(m, w->path)) words_take(s, w, m);
++        dbus_message_unref(m);
++    }
++    if (!is_there || !dbus_connection_get_is_connected(w->bus)) words_close(w);
++    words_show(s, w);
++}
++
++// --- What the window does ----------------------------------------------------------------------
++
++// Gives a key to the input method, and says whether that has taken it. Nobody else has to hear of it then. `held` are the keys
++// that were held before it, with the bits that X11 has for them.
++UI_LINUX_INTERNAL bool words_take_key(LinuxShell *s, uint32_t sym, uint32_t key, uint32_t held, bool is_release) {
++    struct GtWords *w = s->words;
++    if (!w || !w->has_focus || key < 8u) return false;
++    // What has come until now still belongs to what was given up.
++    words_hear(s);
++    if (!w->bus) return false;
++    dbus_uint32_t own = sym, code = key - 8u, state = (held & 0xffu) | (is_release ? IBUS_RELEASE : 0u);
++    DBusMessage *question = words_call(w, "ProcessKeyEvent");
++    if (!question || !dbus_message_append_args(question, DBUS_TYPE_UINT32, &own, DBUS_TYPE_UINT32, &code, DBUS_TYPE_UINT32, &state, DBUS_TYPE_INVALID)) return false;
++    if (is_release) { words_say(w, question); return false; }
++    w->is_given_up = false;
++    DBusMessage *answer = words_wait(w, question);
++    dbus_bool_t is_taken = FALSE;
++    bool is_answer = answer && dbus_message_get_args(answer, NULL, DBUS_TYPE_BOOLEAN, &is_taken, DBUS_TYPE_INVALID);
++    if (answer) dbus_message_unref(answer);
++    // What it has written comes before what the key does.
++    words_hear(s);
++    if (is_answer) w->pause_ns = 0;
++    else if (w->bus) { words_close(w); words_show(s, w); }
++    return is_taken;
++}
++// Ends what somebody is putting together when they go elsewhere. Some input methods let go of it then.
++UI_LINUX_INTERNAL void words_leave(LinuxShell *s) {
++    struct GtWords *w = s->words;
++    if (!w || !w->has_focus) return;
++    if (w->stays && s->ime_preedit.len > 0u) words_finish(s, ui_ime_buf_data(&w->text), w->text.len);
++    w->is_shown = false;
++    words_show(s, w);
++    w->is_given_up = true;
++    w->has_focus = false;
++    if (w->bus) words_say(w, words_call(w, "FocusOut"));
++}
++// The app has ended it itself, such as for a click elsewhere in the text, and keeps what was there.
++static void words_give_up(LinuxShell *s, struct GtWords *w) {
++    pthread_mutex_lock(&s->mu);
++    bool was_there = s->ime_preedit.len > 0u;
++    ui_ime_buf_clear(&s->ime_preedit);
++    pthread_mutex_unlock(&s->mu);
++    if (!was_there) return;
++    w->is_shown = false;
++    w->is_given_up = true;
++    if (w->bus) words_say(w, words_call(w, "Reset"));
++}
++// Says where somebody writes, so that the list of choices opens there. X11 counts from the corner of the screen.
++static void words_place(LinuxShell *s, struct GtWords *w, const UiImeCursor *c) {
++    float scale = s->kind == UI_SURFACE_XCB ? effective_scale(s) : ui_scale_of(s);
++    float all[4] = { c->x * scale, c->y * scale, c->w * scale, c->h * scale };
++    dbus_int32_t at[4];
++    for (int i = 0; i < 4; i++) at[i] = isfinite(all[i]) ? (dbus_int32_t)lroundf(fminf(fmaxf(all[i], -1e6f), 1e6f)) : 0;
++    if (s->kind == UI_SURFACE_XCB) {
++        xcb_translate_coordinates_reply_t *on_screen = xcb_translate_coordinates_reply(
++            s->xcb, xcb_translate_coordinates(s->xcb, s->xwin, s->xroot, 0, 0), NULL);
++        if (on_screen) { at[0] += on_screen->dst_x; at[1] += on_screen->dst_y; }
++        free(on_screen);
++    }
++    if (!memcmp(at, w->at, sizeof at)) return;
++    memcpy(w->at, at, sizeof at);
++    DBusMessage *m = words_call(w, s->kind == UI_SURFACE_XCB ? "SetCursorLocation" : "SetCursorLocationRelative");
++    if (m) (void)dbus_message_append_args(m, DBUS_TYPE_INT32, &at[0], DBUS_TYPE_INT32, &at[1], DBUS_TYPE_INT32, &at[2], DBUS_TYPE_INT32, &at[3], DBUS_TYPE_INVALID);
++    words_say(w, m);
++}
++// Lets IBus know whether somebody writes in the window now. The app says so each time that it shows something, and right after
++// each other that nobody does and that somebody does again, when it ends what was unfinished.
++UI_LINUX_INTERNAL void words_follow(LinuxShell *s) {
++    struct GtWords *w = s->words;
++    if (!w) return;
++    bool has_focus = w->is_writing && s->focused;
++    if (has_focus && !w->bus && mono_ns() >= w->next_ns) words_open(w);
++    if (!w->bus || has_focus == w->has_focus) return;
++    if (!has_focus) { words_leave(s); return; }
++    w->has_focus = true;
++    memset(w->at, 0xff, sizeof w->at);
++    words_say(w, words_call(w, "FocusIn"));
++}
++static uint64_t words_set_cursor(LinuxShell *s, const UiImeCursor *c) {
++    if (s->kind == UI_SURFACE_HEADLESS) return 0uLL;
++    if (!s->words) {
++        if (!c->active) return 0uLL;
++        s->words = calloc(1u, sizeof *s->words);
++        if (!s->words) return 0uLL;
++        s->words->fd = -1;
++    }
++    s->words->is_writing = c->active != 0u;
++    if (!c->active) words_give_up(s, s->words);
++    else { words_follow(s); if (s->words->has_focus) words_place(s, s->words, c); }
++    return s->words->bus ? 1uLL : 0uLL;
++}
++static void words_free(LinuxShell *s) {
++    if (!s->words) return;
++    words_close(s->words);
++    ui_ime_buf_free(&s->words->text);
++    free(s->words);
++    s->words = NULL;
++}
+diff --git a/ui/linux/shell_linux.c b/ui/linux/shell_linux.c
+index a577c1a..1194110 100644
+--- a/ui/linux/shell_linux.c
++++ b/ui/linux/shell_linux.c
+@@ -396,6 +396,7 @@ UI_LINUX_INTERNAL void drain_wake(LinuxShell *s) {
+ UI_LINUX_INTERNAL void set_focus(LinuxShell *s, bool on) {
+     compose_reset(s);
+     if (s->focused == on) return;
++    if (!on) words_leave(s); // GT Page: what comes of it still belongs to the window
+     s->focused = on;
+     push(s, (HostEvent){ .kind = on ? EV_FOCUS : EV_BLUR, .t_ns = mono_ns() });
+ }
+@@ -492,11 +493,9 @@ UI_LINUX_INTERNAL void resize_gpu_for_shell(LinuxShell *s) {
+     ui_gpu_resize(s->gpu, gw, gh, es);
+ }
+ 
+-#if UI_LINUX_HAS_TEXT_INPUT
+-UI_LINUX_INTERNAL bool ui_linux_push_locked(LinuxShell *s, HostEvent ev) {
++UI_LINUX_INTERNAL bool ui_linux_push_locked(LinuxShell *s, HostEvent ev) { // GT Page
+     return push_locked(s, ev);
+ }
+-#endif
+ 
+ UI_LINUX_INTERNAL void ui_linux_push(LinuxShell *s, HostEvent ev) {
+     push(s, ev);
+@@ -523,7 +522,6 @@ UI_LINUX_INTERNAL void ui_linux_wayland_gpu_dims(LinuxShell *s, float es, uint32
+     wayland_gpu_dims(s, es, gw_out, gh_out, es_out);
+ }
+ 
+-#if UI_LINUX_HAS_TEXT_INPUT
+ UI_LINUX_INTERNAL bool ui_linux_ime_queue_commit_locked(LinuxShell *s, const uint8_t *bytes,
+                                                        uint32_t len, bool composed, uint64_t ts) {
+     UiImeCommitQueue *q = &s->ime_commits;
+@@ -543,6 +541,7 @@ UI_LINUX_INTERNAL bool ui_linux_ime_queue_commit_locked(LinuxShell *s, const uin
+     return true;
+ }
+ 
++#if UI_LINUX_HAS_TEXT_INPUT // GT Page: only the part that needs it
+ UI_LINUX_INTERNAL void ui_linux_ti_clear_pending_locked(LinuxShell *s) {
+     s->ti_pending_preedit = false;
+     s->ti_preedit_pend_begin = 0;
+@@ -870,6 +869,8 @@ UI_LINUX_INTERNAL void key_down(LinuxShell *s, uint32_t key) {
+     key_down_repeat(s, key, false);
+ }
+ 
++#include "gt_page_words.h" // GT Page
++
+ #ifdef UI_LINUX_SHELL_UNITY
+ #include "wayland_linux.c"
+ #include "x11_linux.c"
+@@ -1274,7 +1275,7 @@ static void drain_global_wake(void) {
+ // Wait on the display, wake pipe and this window's armed watches together. A zero
+ // host is a Wayland protocol-only wait: it must not consume a wake-only watch or global wake.
+ UI_LINUX_INTERNAL int ui_linux_poll_fds(LinuxShell *s, uint64_t host, struct pollfd *display, int timeout) {
+-    struct pollfd fds[3 + UI_FD_WATCH_CAP];
++    struct pollfd fds[4 + UI_FD_WATCH_CAP]; // GT Page: one more for the input methods
+     uint64_t handles[UI_FD_WATCH_CAP];
+     fds[0] = display ? *display : (struct pollfd){ .fd = -1 };
+     fds[1] = (struct pollfd){ .fd = s->wake_fds[0], .events = POLLIN };
+@@ -1302,7 +1303,14 @@ UI_LINUX_INTERNAL int ui_linux_poll_fds(LinuxShell *s, uint64_t host, struct pol
+         }
+     }
+ 
++    nfds_t words_at = 0;
++    if (host && s->words && s->words->bus) {
++        words_at = n;
++        fds[n++] = (struct pollfd){ .fd = s->words->fd, .events = POLLIN };
++    }
++
+     int ready = poll(fds, n, timeout);
++    if (ready > 0 && words_at && fds[words_at].revents) words_hear(s);
+     if (host) {
+         pthread_mutex_lock(&g_fd_mu);
+         s->fd_waiting = false;
+@@ -1483,6 +1491,7 @@ uint64_t blood_linux_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, ui
+         return 1;
+     }
+     if (ui_shell_core_is_closing(&s->core)) return 0;
++    words_follow(s); // GT Page
+     if (!s->dead && s->kind == UI_SURFACE_XCB) {
+         pump_x11(s);
+         if (xcb_connection_has_error(s->xcb)) shell_die(s);
+@@ -1534,7 +1543,7 @@ uint64_t blood_linux_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, ui
+         if (s->rep_rate <= 0) {
+             s->rep_active = false;
+         } else {
+-            key_down_repeat(s, s->rep_key, true);
++            if (!kbd_words_take(s, s->rep_key, false)) key_down_repeat(s, s->rep_key, true); // GT Page
+             s->rep_next_ns = now + 1000000000uLL / (uint64_t)s->rep_rate;
+         }
+     }
+@@ -2160,11 +2169,12 @@ static void destroy_shell(LinuxShell *s, bool save_png) {
+     free(s->icon_runs);
+     free(s->icon_text);
+     free(s->icon_clips);
+-#if UI_LINUX_HAS_TEXT_INPUT
++    words_free(s); // GT Page
+     ui_ime_buf_free(&s->ime_preedit);
++    ui_ime_commit_queue_free(&s->ime_commits);
++#if UI_LINUX_HAS_TEXT_INPUT
+     ui_ime_buf_free(&s->ti_preedit_pend);
+     ui_ime_buf_free(&s->ti_commit_pend);
+-    ui_ime_commit_queue_free(&s->ime_commits);
+ #endif
+     if (s->mu_init) pthread_mutex_destroy(&s->mu);
+     free(s);
+@@ -2220,9 +2230,7 @@ uint64_t blood_ui_capabilities(void) {
+ #if UI_LINUX_HAS_ATSPI && UI_LINUX_A11Y_ENABLED
+     caps |= UI_CAP_A11Y;
+ #endif
+-#if UI_LINUX_HAS_TEXT_INPUT
+-    caps |= UI_CAP_IME;
+-#endif
++    caps |= UI_CAP_IME; // GT Page
+     return caps;
+ #endif
+ }
+@@ -2690,14 +2698,10 @@ uint64_t blood_ui_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, uint6
+         pthread_mutex_unlock(&s->mu);
+     }
+     if (s->kind == UI_SURFACE_WAYLAND) return wayland_sync_ime_cursor(s, next);
+-    return 0u;
+-#endif
+-#if !UI_LINUX_HAS_TEXT_INPUT
+-    return 0u;
+ #endif
++    return words_set_cursor(s, cursor); // GT Page
+ }
+ uint64_t blood_ui_ime_preedit(uint64_t host, uint8_t *out, uint64_t out_cap) {
+-#if UI_LINUX_HAS_TEXT_INPUT
+     BORROW_SHELL(s, host);
+     if (!s || s->dead || (!out && out_cap > 0u)) return 0u;
+     size_t cap = out_cap > (uint64_t)SIZE_MAX ? SIZE_MAX : (size_t)out_cap;
+@@ -2705,14 +2709,8 @@ uint64_t blood_ui_ime_preedit(uint64_t host, uint8_t *out, uint64_t out_cap) {
+     uint64_t n = (uint64_t)ui_ime_buf_read(&s->ime_preedit, out, cap);
+     pthread_mutex_unlock(&s->mu);
+     return n;
+-#endif
+-#if !UI_LINUX_HAS_TEXT_INPUT
+-    (void)host; (void)out; (void)out_cap;
+-    return 0u;
+-#endif
+ }
+ uint64_t blood_ui_ime_commit(uint64_t host, uint8_t *out, uint64_t out_cap) {
+-#if UI_LINUX_HAS_TEXT_INPUT
+     BORROW_SHELL(s, host);
+     if (!s || s->dead || (!out && out_cap > 0u)) return 0u;
+     size_t cap = out_cap > (uint64_t)SIZE_MAX ? SIZE_MAX : (size_t)out_cap;
+@@ -2720,11 +2718,6 @@ uint64_t blood_ui_ime_commit(uint64_t host, uint8_t *out, uint64_t out_cap) {
+     uint64_t n = (uint64_t)ui_ime_commit_queue_pop(&s->ime_commits, out, cap);
+     pthread_mutex_unlock(&s->mu);
+     return n;
+-#endif
+-#if !UI_LINUX_HAS_TEXT_INPUT
+-    (void)host; (void)out; (void)out_cap;
+-    return 0u;
+-#endif
+ }
+ uint64_t blood_ui_font_features(uint64_t host, uint64_t face, const uint8_t *features, uint64_t features_len) {
+     BORROW_SHELL(s, host); // GT Page
+diff --git a/ui/linux/shell_linux.h b/ui/linux/shell_linux.h
+index 86b6a20..4f3e665 100644
+--- a/ui/linux/shell_linux.h
++++ b/ui/linux/shell_linux.h
+@@ -273,10 +273,9 @@ typedef struct LinuxShell {
+ #if UI_LINUX_HAS_ATSPI && UI_LINUX_A11Y_ENABLED
+     UiLinuxA11y *a11y;
+ #endif
+-#if UI_LINUX_HAS_TEXT_INPUT
+-    UiImeBuf         ime_preedit;
++    UiImeBuf         ime_preedit; // GT Page: not only with Wayland's own protocol
+     UiImeCommitQueue ime_commits;
+-#endif
++    struct GtWords  *words;       // GT Page: see gt_page_words.h
+ 
+     bool      theme_light;
+ 
+@@ -304,9 +303,7 @@ static inline void ui_linux_scrub(uint8_t *buf, size_t len) {
+ // Core dispatcher helpers (shell_linux.c).
+ UI_LINUX_INTERNAL uint64_t mono_ns(void);
+ UI_LINUX_INTERNAL int      ms_until(uint64_t when, uint64_t now);
+-#if UI_LINUX_HAS_TEXT_INPUT
+-UI_LINUX_INTERNAL bool     ui_linux_push_locked(LinuxShell *s, HostEvent ev);
+-#endif
++UI_LINUX_INTERNAL bool     ui_linux_push_locked(LinuxShell *s, HostEvent ev); // GT Page
+ UI_LINUX_INTERNAL void     ui_linux_push(LinuxShell *s, HostEvent ev);
+ UI_LINUX_INTERNAL void     ui_linux_wake(LinuxShell *s);
+ UI_LINUX_INTERNAL void     ui_linux_request_repaint(LinuxShell *s);
+@@ -328,12 +325,17 @@ UI_LINUX_INTERNAL void     compose_reset(LinuxShell *s);
+ UI_LINUX_INTERNAL void     key_down(LinuxShell *s, uint32_t key);
+ UI_LINUX_INTERNAL void     key_down_sym_repeat(LinuxShell *s, xkb_keysym_t sym, uint32_t text_ch, bool is_repeat);
+ UI_LINUX_INTERNAL void     key_down_repeat(LinuxShell *s, uint32_t key, bool is_repeat);
+-#if UI_LINUX_HAS_TEXT_INPUT
+ UI_LINUX_INTERNAL bool     ui_linux_ime_queue_commit_locked(LinuxShell *s, const uint8_t *bytes,
+                                                             uint32_t len, bool composed,
+                                                             uint64_t ts);
++#if UI_LINUX_HAS_TEXT_INPUT // GT Page: only the part that needs it
+ UI_LINUX_INTERNAL void     ui_linux_ti_clear_pending_locked(LinuxShell *s);
+ #endif
++// GT Page: input methods, see gt_page_words.h.
++UI_LINUX_INTERNAL bool     words_take_key(LinuxShell *s, uint32_t sym, uint32_t key, uint32_t held, bool is_release);
++UI_LINUX_INTERNAL void     words_leave(LinuxShell *s);
++UI_LINUX_INTERNAL void     words_follow(LinuxShell *s);
++UI_LINUX_INTERNAL void     words_hear(LinuxShell *s);
+ 
+ // Wayland backend (wayland_linux.c).
+ UI_LINUX_INTERNAL void     sync_wayland_min_size(LinuxShell *s);
+diff --git a/ui/linux/wayland_linux.c b/ui/linux/wayland_linux.c
+index 82b6bc7..83991a8 100644
+--- a/ui/linux/wayland_linux.c
++++ b/ui/linux/wayland_linux.c
+@@ -771,6 +771,11 @@ static void kbd_leave(void *d, struct wl_keyboard *k, uint32_t ser, struct wl_su
+     reset_keyboard_state(s);
+     set_focus(s, false);
+ }
++// GT Page: a key that an input method hears of first.
++static bool kbd_words_take(LinuxShell *s, uint32_t kc, bool is_release) {
++    if (!s->xkb_st) return false;
++    return words_take_key(s, xkb_state_key_get_one_sym(s->xkb_st, kc), kc, xkb_state_serialize_mods(s->xkb_st, XKB_STATE_MODS_EFFECTIVE), is_release);
++}
+ static void kbd_key(void *d, struct wl_keyboard *k, uint32_t ser, uint32_t t, uint32_t key, uint32_t state) {
+     (void)k; (void)t;
+     LinuxShell *s = d;
+@@ -778,14 +783,15 @@ static void kbd_key(void *d, struct wl_keyboard *k, uint32_t ser, uint32_t t, ui
+     uint32_t kc = key + 8u;
+     if (state == WL_KEYBOARD_KEY_STATE_PRESSED) {
+         wl_clip_set_serial(s, ser);
+-        key_down(s, kc);
++        if (!kbd_words_take(s, kc, false)) key_down(s, kc);
+         if (s->xkb_map && s->rep_rate > 0 && xkb_keymap_key_repeats(s->xkb_map, kc)) {
+             s->rep_active = true;
+             s->rep_key = kc;
+             s->rep_next_ns = mono_ns() + (uint64_t)s->rep_delay_ms * 1000000uLL;
+         }
+-    } else if (s->rep_active && s->rep_key == kc) {
+-        s->rep_active = false;
++    } else {
++        (void)kbd_words_take(s, kc, true);
++        if (s->rep_active && s->rep_key == kc) s->rep_active = false;
+     }
+ }
+ static void kbd_mods(void *d, struct wl_keyboard *k, uint32_t ser, uint32_t dep, uint32_t lat, uint32_t lock, uint32_t grp) {
+diff --git a/ui/linux/x11_linux.c b/ui/linux/x11_linux.c
+index 4b8e939..6f8c969 100644
+--- a/ui/linux/x11_linux.c
++++ b/ui/linux/x11_linux.c
+@@ -1515,7 +1515,8 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+                 xkb_keysym_t xkb_sym = xkb_state_key_get_one_sym(s->xkb_st, kp->detail);
+                 bool core_override = false;
+                 xkb_keysym_t core_sym = x11_lookup_core_keysym(s, kp->detail, kp->state, xkb_sym, &core_override);
+-                if (core_override) {
++                if (words_take_key(s, core_override ? core_sym : xkb_sym, kp->detail, kp->state, false)) { // GT Page
++                } else if (core_override) {
+                     if (core_sym != XKB_KEY_NoSymbol) {
+                         key_down_sym_repeat(s, core_sym, xkb_keysym_to_utf32(core_sym), is_rep);
+                     }
+@@ -1528,6 +1529,7 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+             x11_repeat_record_release(
+                 &s->x11_has_rel, &s->x11_last_rel_detail, &s->x11_last_rel_time,
+                 s->no_key, synthetic, (uint8_t)kr->detail, (uint32_t)kr->time, (uint32_t)XCB_CURRENT_TIME);
++            if (s->xkb_st) (void)words_take_key(s, xkb_state_key_get_one_sym(s->xkb_st, kr->detail), kr->detail, kr->state, true); // GT Page
+         } else if (type == XCB_FOCUS_IN || type == XCB_FOCUS_OUT) {
+             s->x11_has_rel = false;
+             compose_reset(s);
