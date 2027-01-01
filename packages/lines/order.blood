@@ -1,0 +1,179 @@
+/// Which way the parts of a paragraph are written, and the order in which the pieces of a line are then seen.
+namespace lines
+
+/// The level of a paragraph as a whole.
+fn Rules.level(r: Rules) -> u8 { if r.is_right_to_left { 1 } else { 0 } }
+
+/// Finds which way each item is written, and divides those in which that changes.
+fn Content.turn(mut c: Content) {
+    let base = c.rules.level()
+    c.is_mixed = base == 1 || has_leftward(c.text)
+    if !c.is_mixed { return }
+    let runs = runs_of(c.text, base)
+    runs.push(Run { to: c.text.len() + 1, level: base })
+    let items: Vec<Item> = []
+    let r: u64 = 0
+    for item in c.items {
+        // What is empty belongs to the text after it, but the end of a span to the text before it.
+        while runs[r].to < item.from || runs[r].to == item.from && !(item.kind is .Close) { r += 1 }
+        let from = item.from
+        while runs[r].to < item.to {
+            items.push(Item { from, to: runs[r].to, level: runs[r].level, ..item })
+            from = runs[r].to
+            r += 1
+        }
+        items.push(Item { from, level: runs[r].level, ..item })
+    }
+    c.items = move items
+}
+
+/// The numbers of some parts in the order in which they are seen from the left: rule L2.
+fn order_of(levels: Vec<u8>) -> Vec<u64> {
+    let order = [i for i in 0..levels.len()]
+    let highest: u8 = 0
+    for l in levels { highest = std.num.max(highest, l) }
+    while highest > 0 {
+        let i: u64 = 0
+        while i < order.len() {
+            let end = i
+            while end < order.len() && levels[order[end]] >= highest { end += 1 }
+            turn_around(mut order, i, end)
+            i = end + 1
+        }
+        highest -= 1
+    }
+    order
+}
+priv fn turn_around(mut order: Vec<u64>, from: u64, to: u64) {
+    let (i, j) = (from, to)
+    while i + 1 < j {
+        j -= 1
+        let last = order[j]
+        order[j] = order[i]
+        order[i] = last
+        i += 1
+    }
+}
+
+/// What a line ends with that is nothing but spaces: everything from the number `first` on, and the text before that from
+/// `from` on.
+@derive(Copy)
+priv struct Blank { first: u64, from: u64 }
+
+priv fn Breaker.blank(b: Breaker, c: Content) -> Blank {
+    let n = b.taken.len()
+    while n > 0 && !(b.tail is .Start | .None) {
+        let t = b.taken[n - 1]
+        match c.items[t.item].kind {
+            .Open | .Close | .Gap | .Nothing | .Break => {}
+            .Box => break
+            .Text | .Tabs => {
+                let from = chars.skip_back(c.text, t.to, { s => s != chars.END && (s == '\t' || Way.of(s) is .Ws) })
+                if from > t.from { return Blank { first: n, from } }
+            }
+        }
+        n -= 1
+    }
+    Blank { first: n, from: c.text.len() }
+}
+
+/// What a span in a line adds before and after the pieces in it, which are those from `from` to `to`.
+@derive(Copy)
+priv struct Edge { from: u64, to: u64, start: i64, end: i64 }
+
+/// The pieces of a line while they are put in order.
+priv struct Row {
+    pieces: Vec<Piece> = []
+    levels: Vec<u8> = []
+    /// What is added on the left and the right of each.
+    before: Vec<i64> = []
+    after: Vec<i64> = []
+}
+priv fn Row.add(mut r: Row, p: Piece, level: u8) {
+    r.pieces.push(p)
+    r.levels.push(level)
+    r.before.push(0)
+    r.after.push(0)
+}
+
+/// Puts the pieces from `first` on, which are the line's in the order in which they are written, in the order in which they
+/// are seen, starting at `x`.
+fn Layout.order_line(mut l: Layout, b: Breaker, first: u64, x: i64) {
+    let scale = l.content.rules.scale
+    let edges: Vec<Edge> = []
+    let row = l.row_of(b, first, mut edges)
+    let order = order_of(row.levels)
+    let now = x + row.add_edges(edges, order, l.content.rules.is_right_to_left)
+    l.pieces.truncate(first)
+    for i in order {
+        now += row.before[i]
+        l.pieces.push(Piece { left: px(now, scale), ..row.pieces[i] })
+        now += whole(row.pieces[i].width, scale) + row.after[i]
+    }
+}
+
+/// Reads a line again with the levels of its pieces, and with what its spans add.
+priv fn Layout.row_of(l: Layout, b: Breaker, first: u64, mut edges: Vec<Edge>) -> Row {
+    let c = l.content
+    let scale = c.rules.scale
+    let blank = b.blank(c)
+    let row = Row {}
+    let open: Vec<u64> = []
+    let at = first
+    for n in 0..b.taken.len() {
+        let t = b.taken[n]
+        let item = c.items[t.item]
+        let now = row.pieces.len()
+        if item.kind is .Open {
+            open.push(edges.len())
+            edges.push(Edge { from: now, to: now, start: t.size, end: 0 })
+        }
+        if item.kind is .Close {
+            // A span that was open when the line started has all pieces until here.
+            let e = open.pop() ?? edges.len()
+            if e == edges.len() { edges.push(Edge { from: 0, to: now, start: 0, end: t.size }) }
+            edges[e] = Edge { to: now, end: t.size, ..edges[e] }
+        }
+        if !(item.kind is .Text | .Tabs | .Box) || t.to == t.from { continue }
+        let p = l.pieces[at]
+        let level = if n >= blank.first { c.rules.level() } else { item.level }
+        if n + 1 == blank.first && blank.from < t.to && level != c.rules.level() {
+            let size = up(b.width_in(c, Taken { to: blank.from, ..t }))
+            row.add(Piece { to: c.written(blank.from, true), width: px(size, scale), ..p }, level)
+            let rest = Piece { from: c.written(blank.from, false), width: px(whole(p.width, scale) - size, scale), ..p }
+            row.add(rest, c.rules.level())
+        } else { row.add(p, level) }
+        at += 1
+        if b.hyphen == n.to_i64() {
+            row.add(l.pieces[at], level)
+            at += 1
+        }
+    }
+    for e in open { edges[e] = Edge { to: row.pieces.len(), ..edges[e] } }
+    row
+}
+
+/// Gives what the spans add to the pieces that are seen at their edges. Gives how far the line starts later because of
+/// spans without pieces at its end.
+priv fn Row.add_edges(mut r: Row, edges: Vec<Edge>, order: Vec<u64>, is_leftward: bool) -> i64 {
+    let later: i64 = 0
+    let places: Vec<u64> = Vec.filled(order.len(), 0)
+    for i in 0..order.len() { places[order[i]] = i }
+    for e in edges {
+        if e.start == 0 && e.end == 0 { continue }
+        if e.from == e.to {
+            // It is seen before the next piece, whichever way that is written.
+            let size = e.start + e.end
+            if e.from == r.pieces.len() { if is_leftward { later += size } } else if r.levels[e.from] & 1 == 1 { r.after[e.from] += size } else { r.before[e.from] += size }
+            continue
+        }
+        let (left, right) = (e.from, e.from)
+        for i in e.from..e.to {
+            if places[i] < places[left] { left = i }
+            if places[i] > places[right] { right = i }
+        }
+        r.before[left] += if is_leftward { e.end } else { e.start }
+        r.after[right] += if is_leftward { e.start } else { e.end }
+    }
+    later
+}

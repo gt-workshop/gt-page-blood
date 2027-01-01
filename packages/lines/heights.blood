@@ -6,11 +6,8 @@ namespace lines
 @derive(Copy, Eq, Show)
 struct Reach { over: i64, under: i64 }
 
-/// Nothing at all, which doesn't even count when something else is lower.
-const NOTHING: Reach = Reach { over: -1_000_000_000_000, under: -1_000_000_000_000 }
-
 fn Reach.with(a: Reach, b: Reach) -> Reach { Reach { over: std.num.max(a.over, b.over), under: std.num.max(a.under, b.under) } }
-fn Reach.lowered(r: Reach, by: i64) -> Reach { if r == NOTHING { r } else { Reach { over: r.over - by, under: r.under + by } } }
+fn Reach.lowered(r: Reach, by: i64) -> Reach { Reach { over: r.over - by, under: r.under + by } }
 fn Reach.height(r: Reach) -> i64 { r.over + r.under }
 
 /// How high the text of every span is.
@@ -39,13 +36,24 @@ fn Heights.of(c: Content) -> Heights {
 fn text_reach(look: Look, m: Metrics, scale: f64) -> Reach {
     let over = m.ascent.to_i64() * 64
     let under = m.descent.to_i64() * 64
-    let height = match look.height {
-        .Normal => std.f64.round(m.ascent + m.descent + m.gap).to_i64() * 64
-        .Times(n) => (units(look.size, scale).to_f64() * n).to_i64()
-        .Px(n) => units(n, scale)
-    }
+    let height = line_height(look, m, scale)
     let half = ((height - over - under) >> 7) * 64
     Reach { over: over + half, under: height - over - half }
+}
+/// Chrome rounds the size of the text, multiplies it by hundredths in numbers of 32 bits, and cuts off what is left.
+priv fn line_height(look: Look, m: Metrics, scale: f64) -> i64 {
+    match look.height {
+        .Normal => std.f64.round(m.ascent + m.descent + m.gap).to_i64() * 64
+        .Times(n) => {
+            let size = (std.f64.round(look.size * scale * 64.0) / 64.0).to_f32()
+            ((size * (n * 100.0).to_f32() / 100.0).to_f64() * 64.0).to_i64()
+        }
+        .Px(n) => std.f64.round(n * scale * 64.0).to_i64()
+    }
+}
+fn box_reach(box: Box, scale: f64) -> Reach {
+    let under = units(box.below, scale)
+    Reach { over: units(box.height, scale) - under, under }
 }
 
 /// Starts a line in which the spans from the outermost to `span` are open.
@@ -54,20 +62,15 @@ fn Heights.start(mut h: Heights, c: Content, span: u32, piece: u64) {
     h.waiting.clear()
     let n = span
     loop {
-        h.levels.push(Level { span: n, align: c.spans[n.to_u64()].align, reach: h.texts[n.to_u64()], first: piece })
+        h.open(c, n, piece)
         if n == 0 { break }
         n = c.outer(n)
     }
     h.levels.reverse()
 }
+/// Opens a span. It counts even if nothing is in it.
 fn Heights.open(mut h: Heights, c: Content, span: u32, piece: u64) {
-    h.levels.push(Level { span, align: c.spans[span.to_u64()].align, reach: NOTHING, first: piece })
-}
-/// Notes that the innermost span has text, or an edge that is seen.
-fn Heights.has_text(mut h: Heights) {
-    let n = h.levels.len() - 1
-    let l = h.levels[n]
-    h.levels[n] = Level { reach: l.reach.with(h.texts[l.span.to_u64()]), ..l }
+    h.levels.push(Level { span, align: c.spans[span.to_u64()].align, reach: h.texts[span.to_u64()], first: piece })
 }
 
 /// Ends the innermost span, and places it in the one around it.
@@ -78,6 +81,12 @@ fn Heights.close(mut h: Heights, c: Content, mut pieces: Vec<Piece>) {
     let l = h.levels[n]
     h.levels.truncate(n)
     h.add(c, l.align, l.reach, l.first, mut pieces)
+}
+/// Ends all spans, and gives how high the line is.
+fn Heights.end(mut h: Heights, c: Content, mut pieces: Vec<Piece>) -> Reach {
+    while h.levels.len() > 1 { h.close(c, mut pieces) }
+    h.close(c, mut pieces)
+    h.levels[0].reach
 }
 /// Places the pieces from `first` on, which reach as far as `reach`, in the innermost span.
 fn Heights.add(mut h: Heights, c: Content, align: Align, reach: Reach, first: u64, mut pieces: Vec<Piece>) {
