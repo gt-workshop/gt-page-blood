@@ -1,0 +1,71 @@
+/// Signing in at Google in the person's browser, for an app on their computer. Google sends the browser back to the app
+/// with a code that only this app can turn into a token, because it alone knows the text that it began with (PKCE).
+namespace google
+
+/// Where the app answers the browser on the same computer.
+priv const ORIGIN: str = "http://127.0.0.1:9465"
+priv const BACK: str = "http://127.0.0.1:9465/google/callback"
+priv const ACCOUNTS: str = "https://accounts.google.com/o/oauth2/v2/auth"
+priv const OAUTH: str = "https://oauth2.googleapis.com"
+
+/// A sign-in that Google hasn't answered yet.
+priv struct Login {
+    client: str
+    /// Comes back with the answer, and says that it belongs to this sign-in.
+    state: str
+    /// The text that the code belongs to. Google only sees its digest until then.
+    verifier: str
+}
+
+priv fn start_login(client: str) -> Login needs { std.sys.Random } fails { Trouble } {
+    Login { client: client.clone(), state: std.enc.hex_str(chance(32)?), verifier: std.enc.base64_str(chance(32)?, .UrlNoPad) }
+}
+/// Bytes that nobody can guess.
+priv fn chance(count: u64) -> Vec<u8> needs { std.sys.Random } fails { Trouble } { std.sys.Random.bytes(count) catch { std.os.Errno { .. } => fail .Browser } }
+
+/// The page at Google where the person signs in.
+priv fn login_page(l: Login) -> str {
+    let digest = std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(l.verifier)), .UrlNoPad)
+    let query = urls.query([
+        ("client_id", l.client.clone())
+        ("redirect_uri", BACK)
+        ("response_type", "code")
+        ("scope", SCOPE)
+        ("prompt", "select_account")
+        ("state", l.state.clone())
+        ("code_challenge", digest)
+        ("code_challenge_method", "S256")
+    ])
+    "$ACCOUNTS?$query"
+}
+
+/// Turns the code that Google gave into a token.
+priv fn exchange(l: Login, code: str) -> Token needs { host.Net, std.sys.Clock } fails { Trouble } {
+    let answer = send_form("$OAUTH/token", [
+        ("client_id", l.client.clone())
+        ("redirect_uri", BACK)
+        ("grant_type", "authorization_code")
+        ("code_verifier", l.verifier.clone())
+        ("code", code.clone())
+    ]) catch { host.NoAnswer.Unreachable { .. } | host.NoAnswer.Late | host.NoAnswer.TooLong => fail .Auth }
+    if !answer.is_ok() { fail .Auth }
+    let given = json.parse(answer.body) catch { json.Bad { .. } => fail .Auth }
+    let seconds = inside(given, "expires_in").as_f64() ?? fail .Auth
+    if text_at(given, "token_type") != "Bearer" || !text_at(given, "scope").split(" ").contains(SCOPE) { fail .Auth }
+    let now = texts.now()
+    let token = Token.new(text_at(given, "access_token"), now + seconds * 1000.0)
+    if token.is_sound(now) { token } else { fail .Auth }
+}
+
+/// Tells Google that GT Page doesn't need its access any more.
+priv fn give_back(token: Token) needs { host.Net } fails { Trouble } {
+    let answer = send_form("$OAUTH/revoke", [("token", token.reveal())]) catch {
+        host.NoAnswer.Unreachable { .. } | host.NoAnswer.Late | host.NoAnswer.TooLong => fail .Revoke
+    }
+    if !answer.is_ok() { fail .Revoke }
+}
+
+priv fn send_form(url: str, fields: Vec<(str, str)>) -> host.Response needs { host.Net } fails { host.NoAnswer } {
+    let request = host.Request { url: url.clone(), method: .Post, body: urls.query(fields), wait_ms: 15000, redirects: .Refuse }
+    host.Net.send(request.header("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8"))?
+}

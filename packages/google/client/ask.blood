@@ -1,0 +1,71 @@
+/// One request to Google. Nothing is asked twice here: whoever wants to try again has to find out first whether the
+/// request changed something.
+namespace google
+
+priv const DOCS: str = "https://docs.googleapis.com/v1/documents"
+priv const DRIVE: str = "https://www.googleapis.com/drive/v3/files"
+
+/// The kind of file that a Google Doc is.
+pub const MIME: str = "application/vnd.google-apps.document"
+
+/// The object at an address.
+priv fn get(token: Token, url: str) -> json.Value needs { host.Net, std.sys.Clock } fails { Trouble } { object_in(ask(token, host.Request.get(url))?)? }
+
+/// Sends an object, and gives the one that Google answers with.
+priv fn send(token: Token, method: host.Method, url: str, body: json.Value) -> json.Value needs { host.Net, std.sys.Clock } fails { Trouble } {
+    let request = host.Request { url: url.clone(), method, body: body.write() }
+    object_in(ask(token, request.header("Content-Type", "application/json"))?)?
+}
+
+priv fn delete(token: Token, url: str) needs { host.Net, std.sys.Clock } fails { Trouble } { let _ = ask(token, host.Request { url: url.clone(), method: .Delete })? }
+
+/// What Google answers, which is nothing for an answer that isn't JSON.
+priv fn ask(token: Token, move r: host.Request) -> json.Value needs { host.Net, std.sys.Clock } fails { Trouble } {
+    if !token.is_valid(texts.now()) { fail .Expired }
+    let request = host.Request { redirects: .Refuse, most: std.u32.MAX, ..r }
+    let answer = host.Net.send(request.header("Authorization", "Bearer ${token.reveal()}")) catch {
+        host.NoAnswer.Unreachable { .. } | host.NoAnswer.Late | host.NoAnswer.TooLong => fail .Unavailable
+    }
+    let data = json.parse(answer.body) ?? json.null()
+    if !answer.is_ok() { fail refusal(answer.status, data) }
+    data
+}
+
+/// An object with these texts in it.
+priv fn object_of(fields: Vec<(str, str)>) -> json.Value {
+    let o = json.object()
+    for (name, text) in fields { o.put(name, json.text(text)) }
+    o.done()
+}
+priv fn object_in(move v: json.Value) -> json.Value fails { Trouble } { if v.is_object() { v } else { fail .Unavailable } }
+
+// Why Google refuses a request.
+
+priv fn refusal(status: u32, data: json.Value) -> Trouble {
+    let error = inside(data, "error")
+    let reason = text_at(error, "message").ascii_lower_str()
+    match status {
+        401 => .Expired
+        429 => .Limit
+        403 => if reason.contains("rate limit") || reason.contains("quota") { .Limit } else { .Denied }
+        404 => .Missing
+        409 | 412 => .Conflict
+        400 => if reason.contains("revision") || names_revision(error) { .Conflict } else { .Invalid }
+        _ => .Unavailable
+    }
+}
+
+/// Whether it's the revision that a request names that Google doesn't take. Its message doesn't always say so, and then only
+/// the details do.
+priv fn names_revision(error: json.Value) -> bool {
+    for detail in list_at(error, "details") {
+        for entry in list_at(detail, "fieldViolations") { if is_revision_field(text_at(entry, "field")) { return true } }
+    }
+    false
+}
+/// Such as `write_control.required_revision_id`, or the same in camel case.
+priv fn is_revision_field(field: str) -> bool {
+    let parts = field.ascii_lower_str().split(".")
+    let name = parts[parts.len() - 1].replace("_revision", "revision").replace("revision_id", "revisionid")
+    name is "requiredrevisionid" | "targetrevisionid"
+}

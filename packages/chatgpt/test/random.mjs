@@ -1,0 +1,12 @@
+// Chance for tests, which say with `seed` how to get the same again.
+export const seed = Number(process.env.SEED ?? Date.now() % 2147483647);
+let state = seed || 1;
+
+/** A whole number below `n`. */
+export function below(n) {
+  state = (state * 48271) % 2147483647;
+  return state % n;
+}
+export const pick = (list) => list[below(list.length)];
+/** One of the rare values about once in `n` times, and the usual one otherwise. */
+export const rarely = (n, usual, rare) => (below(n) ? usual : pick(rare));

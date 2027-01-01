@@ -5,6 +5,7 @@ Plays the same scenes in the original and in the new version of GT Page, in a re
 ```sh
 pnpm compare:app               # all scenes
 pnpm compare:app toolbar       # those whose name, or whose group's name, has that word
+pnpm compare:app sidebar links # those that have one of these words
 pnpm compare:app --list        # which scenes there are
 ```
 

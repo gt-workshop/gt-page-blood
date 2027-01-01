@@ -1,7 +1,7 @@
 // Plays one scene in one version of the app and brings back what there was to see.
 import { readFileSync } from 'node:fs';
 import { capture } from './capture.mjs';
-import { Outside } from './outside.mjs';
+import { isFrom, Outside } from './outside.mjs';
 import { read } from './page/read.mjs';
 import { still } from './page/still.mjs';
 import { store } from './page/store.mjs';
@@ -13,6 +13,31 @@ const PHONE = {
   isMobile: true,
   hasTouch: true,
 };
+const CHROME = 'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/161.0.0.0';
+/** What the browser says about its computer. Shortcuts and the download depend on it, not on who runs the scene. */
+const SYSTEMS = {
+  mac: {
+    platform: 'MacIntel',
+    userAgent: `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) ${CHROME} Safari/537.36`,
+  },
+  windows: {
+    platform: 'Win32',
+    userAgent: `Mozilla/5.0 (Windows NT 10.0; Win64; x64) ${CHROME} Safari/537.36`,
+  },
+  linux: {
+    platform: 'Linux x86_64',
+    userAgent: `Mozilla/5.0 (X11; Linux x86_64) ${CHROME} Safari/537.36`,
+  },
+  iphone: {
+    platform: 'iPhone',
+    userAgent:
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1',
+  },
+  android: {
+    platform: 'Linux armv81',
+    userAgent: `Mozilla/5.0 (Linux; Android 16; K) ${CHROME} Mobile Safari/537.36`,
+  },
+};
 
 /**
  * `side` is `{ name, url }`. Gives a list of captures, each with a name, a picture and its parts as lines of text,
@@ -21,6 +46,7 @@ const PHONE = {
 export async function play(scene, side, { browser, clipboard }) {
   const origin = new URL(side.url).origin;
   const { media = {}, size = [1280, 800] } = scene;
+  const system = SYSTEMS[scene.system ?? (scene.phone ? 'iphone' : 'mac')];
   const context = await browser.newContext({
     viewport: { width: size[0], height: size[1] },
     ...(scene.phone ? PHONE : {}),
@@ -31,9 +57,8 @@ export async function play(scene, side, { browser, clipboard }) {
     reducedMotion: media.reducedMotion,
     forcedColors: media.forcedColors,
     colorScheme: media.colorScheme,
-    permissions:
-      scene.clipboard === false ? [] : ['clipboard-read', 'clipboard-write'],
-    ...(scene.userAgent && { userAgent: scene.userAgent }),
+    permissions: ['clipboard-read', 'clipboard-write'],
+    userAgent: system.userAgent,
   });
   const captures = [];
   /** What happened beside the page: messages, downloads and windows that were opened. */
@@ -41,22 +66,47 @@ export async function play(scene, side, { browser, clipboard }) {
   const downloads = [];
   let failure;
   try {
-    const traffic = new Traffic(context);
-    const outside = new Outside({ sites: scene.sites, origin, traffic });
+    const page = await context.newPage();
+    const traffic = new Traffic(page);
+    const outside = new Outside({
+      page,
+      sites: scene.sites,
+      origin,
+      traffic,
+    });
+    if (scene.slow) outside.hold('scripts');
     await outside.open(context);
     await context.addInitScript(still, { start: START, seed: 1 });
-    const page = await context.newPage();
     const devtools = await context.newCDPSession(page);
+    await devtools.send('Emulation.setUserAgentOverride', system);
     await devtools.send('Animation.enable');
     // ./page/still.mjs moves animations on when time passes.
     await devtools.send('Animation.setPlaybackRate', { playbackRate: 0 });
-    listen({ page, context, log, downloads, outside });
+    if (scene.clipboard === false) {
+      const { targetInfo } = await devtools.send('Target.getTargetInfo');
+      for (const name of ['clipboard-read', 'clipboard-write'])
+        await devtools.send('Browser.setPermission', {
+          permission: { name },
+          setting: 'denied',
+          origin,
+          browserContextId: targetInfo.browserContextId,
+        });
+    }
+    listen({ page, context, log, downloads });
     const time = new Time(page, traffic);
-    await prepare({ page, origin, scene });
+    await prepare({ page, devtools, origin, scene });
     if (scene.media?.media)
       await page.emulateMedia({ media: scene.media.media });
 
-    const actor = person({ page, time, clipboard, outside, log });
+    const actor = person({
+      page,
+      devtools,
+      time,
+      clipboard,
+      outside,
+      log,
+      isApple: /^(Mac|iP)/.test(system.platform),
+    });
     const shoot = async (name = scene.name) => {
       await time.calm();
       captures.push(
@@ -88,12 +138,15 @@ export async function play(scene, side, { browser, clipboard }) {
 }
 
 /** Puts documents and settings into the browser before the app opens. */
-async function prepare({ page, origin, scene }) {
+async function prepare({ page, devtools, origin, scene }) {
   const { stored } = scene;
   if (!stored && !scene.theme) return;
   const address = `${origin}/nothing-here-yet`;
   const blank = (route) =>
     route.fulfill({ contentType: 'text/html', body: '<!doctype html>' });
+  const limit = (quotaSize) =>
+    devtools.send('Storage.overrideQuotaForOrigin', { origin, quotaSize });
+  if (stored?.space) await limit(stored.space);
   await page.route(address, blank);
   await page.goto(address);
   await page.evaluate(store, {
@@ -104,11 +157,15 @@ async function prepare({ page, origin, scene }) {
     raw: stored?.raw ?? {},
     documents: stored?.documents ?? [],
     versions: stored?.versions ?? [],
+    rules: stored?.rules ?? [],
+    newer: stored?.newer ?? false,
+    full: stored?.full ?? false,
   });
   await page.unroute(address, blank);
+  if (stored?.full) await limit(1);
 }
 
-function listen({ page, context, log, downloads, outside }) {
+function listen({ page, context, log, downloads }) {
   page.on('console', (message) => {
     if (['error', 'warning', 'assert'].includes(message.type()))
       log.push(`console ${message.type()}: ${message.text()}`);
@@ -126,17 +183,10 @@ function listen({ page, context, log, downloads, outside }) {
       })()
     )
   );
-  context.on('page', (opened) => {
-    opened.once('request', (request) => {
+  // Only where a window goes matters, so it's closed at once.
+  context.on('request', (request) => {
+    if (request.isNavigationRequest() && !isFrom(page, request))
       log.push(`opens a window: ${request.url()}`);
-      outside.asked = outside.asked.filter(
-        (line) => !line.includes(request.url())
-      );
-    });
-    void opened
-      .waitForEvent('request', { timeout: 5000 })
-      .catch(() => {})
-      .then(() => opened.close())
-      .catch(() => {});
   });
+  context.on('page', (opened) => void opened.close().catch(() => {}));
 }

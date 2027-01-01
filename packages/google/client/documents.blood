@@ -1,0 +1,82 @@
+/// The content of a Google Doc: reading it and changing it.
+namespace google
+
+/// A document as Google gives it, for [[read_document]].
+pub struct Source {
+    pub data: json.Value
+    /// Google only says how the document looks with all that was suggested taken or refused. Its indexes are wrong for
+    /// changes then.
+    pub is_preview: bool = false
+}
+
+/// Reads a document with its suggestions and comments. Some people may not see those, and then it comes without.
+pub fn fetch(token: Token, id: str) -> Source needs { host.Net, std.sys.Clock } fails { Trouble } {
+    let url = "${document_url(id)?}?includeTabsContent=true"
+    let inline = "$url&suggestionsViewMode=SUGGESTIONS_INLINE"
+    if allowed(try get(token, "$inline&commentsViewMode=COMMENTS_VIEW_MODE_INCLUDED"))? is .Some(data) { return Source { data } }
+    if allowed(try get(token, inline))? is .Some(data) { return Source { data } }
+    Source { data: get(token, url)?, is_preview: true }
+}
+/// What Google answered, or nothing when it may answer if it is asked for less.
+priv fn allowed(move answer: Result<json.Value, Trouble>) -> Option<json.Value> fails { Trouble } {
+    match move answer {
+        .Ok(data) => .Some(data)
+        .Err(why) => if why is .Invalid | .Denied { .None } else { fail why }
+    }
+}
+
+/// The revision that the document has now, which is empty when Google doesn't say.
+pub fn revision(token: Token, id: str) -> str needs { host.Net, std.sys.Clock } fails { Trouble } {
+    text_at(get(token, "${document_url(id)?}?fields=revisionId")?, "revisionId")
+}
+
+/// Which revision Google has to have for changes that were made in another one.
+@derive(Copy, Eq, Show)
+pub enum Basis {
+    /// The same one. Anything else is a [[Trouble.Conflict]].
+    Exact,
+    /// That or a later one. Google moves the changes to where they belong then.
+    Merging,
+}
+
+/// Makes all of the changes or none of them. Gives the revision that the document has after that, or nothing when Google
+/// doesn't say. Then the document has to be read again.
+pub fn save(token: Token, id: str, revision: str, changes: Vec<Change>, basis: Basis) -> Option<str> needs { host.Net, std.sys.Clock } fails { Trouble } {
+    let result = change(token, id, revision, changes, basis)?
+    if result.has("documentId") && text_at(result, "documentId") != id { return .None }
+    let next = text_at(inside(result, "writeControl"), "requiredRevisionId")
+    if trimmed(next).is_empty() { .None } else { .Some(next) }
+}
+
+/// Puts a comment on a range of a tab, and gives its id.
+pub fn insert_comment(token: Token, id: str, revision: str, range: Range, text: str) -> str needs { host.Net, std.sys.Clock } fails { Trouble } {
+    if (range.tab_id ?? "").is_empty() || range.start_index < 1 || range.end_index <= range.start_index { fail .Invalid }
+    if bytes(text) > MOST_COMMENT { fail .Invalid }
+    let result = change(token, id, revision, [.InsertComment(InsertComment { content: filled(text.clone())?, range: range.clone() })], .Exact)?
+    // Google can answer that all went well when it didn't keep the comment.
+    let replies = list_at(result, "replies")
+    if text_at(result, "commentUpdateState") != "ALL_SAVED" || replies.is_empty() { fail .Unavailable }
+    let made = text_at(inside(inside(replies[0], "insertComment"), "commentThread"), "commentId")
+    if made.is_empty() { fail .Unavailable } else { made }
+}
+/// How many bytes a comment on a range can have.
+priv const MOST_COMMENT: u64 = 2048
+/// How long a text is in UTF-8.
+/// js: new TextEncoder().encode(#0).length
+priv fn bytes(text: str) -> u64 { text.len() }
+
+priv fn change(token: Token, id: str, revision: str, changes: Vec<Change>, basis: Basis) -> json.Value needs { host.Net, std.sys.Clock } fails { Trouble } {
+    if trimmed(revision).is_empty() { fail .Conflict }
+    if changes.is_empty() { return json.object().done() }
+    let write_control = match basis {
+        .Exact => WriteControl { required_revision_id: .Some(revision.clone()) }
+        .Merging => WriteControl { target_revision_id: .Some(revision.clone()) }
+    }
+    send(token, .Post, "${document_url(id)?}:batchUpdate", Batch.to_json(Batch { requests: changes.clone(), write_control }))?
+}
+@derive(json.Json)
+priv struct Batch { requests: Vec<Change>, write_control: WriteControl }
+@derive(json.Json)
+priv struct WriteControl { target_revision_id: Option<str> = .None, required_revision_id: Option<str> = .None }
+
+priv fn document_url(id: str) -> str fails { Trouble } { "$DOCS/${checked(id)?}" }

@@ -1,7 +1,8 @@
 // Plays the same scenes in the original and in the new version, and says where they differ.
 //
 //   pnpm compare:app                  all scenes
-//   pnpm compare:app toolbar          those whose name has that word
+//   pnpm compare:app toolbar          those whose name, or whose group's name, has that word
+//   pnpm compare:app sidebar top-bar  those that have one of these words
 //   pnpm compare:app --list           only says which scenes there are
 //
 // See README.md for the other options and how to write a scene.
@@ -31,13 +32,17 @@ const { values: options, positionals: words } = parseArgs({
   },
 });
 
-const scenes = (await loadScenes()).filter(({ name, group }) =>
-  words.every((word) =>
-    `${group} ${name}`.toLowerCase().includes(word.toLowerCase())
-  )
+// `top-bar` is the name of a file, and the group is called “top bar”.
+const plain = (text) => text.toLowerCase().replaceAll('-', ' ');
+const scenes = (await loadScenes()).filter(
+  ({ name, group }) =>
+    !words.length ||
+    words.some((word) => plain(`${group} ${name}`).includes(plain(word)))
 );
 if (!scenes.length) {
-  console.error(`No scene is called “${words.join(' ')}”. --list shows all.`);
+  console.error(
+    `No scene is called “${words.join('” or “')}”. --list shows all.`
+  );
   process.exit(1);
 }
 if (options.list) {
@@ -90,6 +95,13 @@ const inWords = ({ parts }) =>
     .filter(([, lines]) => lines.length)
     .map(([name, lines]) => `# ${name}\n${lines.join('\n')}\n`)
     .join('\n');
+
+/** Why a play ended early. If something never came, what that was. */
+function why({ message }) {
+  const [first, ...more] = message.split('\n').map((line) => line.trim());
+  const awaited = more.find((line) => line.startsWith('- waiting for'));
+  return awaited ? `${first.replace(/\.$/, '')} ${awaited.slice(2)}` : first;
+}
 
 /** Both plays of a scene, compared, in words. */
 function report(scene, [original, other]) {
@@ -144,7 +156,7 @@ function report(scene, [original, other]) {
       said.push(
         '',
         `${scene.group} › ${scene.name}`,
-        `  The ${side} version stopped: ${failure.message.split('\n')[0]}`
+        `  The ${side} version stopped: ${why(failure)}`
       );
   return {
     said,

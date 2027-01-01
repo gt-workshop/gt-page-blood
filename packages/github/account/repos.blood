@@ -1,0 +1,72 @@
+/// The repositories and branches that the account can open.
+namespace github
+
+/// A page of the account's repositories, with the ones that changed last in front.
+@derive(Eq, Show)
+pub struct Repos {
+    pub repos: Vec<library.Repo>
+    /// Whether another page comes after it.
+    pub more: bool
+    /// Whether the person can add repositories by giving the app access to them.
+    pub can_install: bool
+}
+/// A page of a repository's branches.
+@derive(Eq, Show)
+pub struct Branches { pub names: Vec<str>, pub more: bool }
+
+/// A page of the repositories, which count from 1.
+pub fn repos(page: u32) -> Repos needs { host.Net, host.Secrets, Session } fails { Failure } {
+    let me = account()?
+    if page == 0 { fail .Invalid }
+    let found = records(me.get("/user/repos?sort=pushed&per_page=$PAGE&page=$page")?)?
+    let repos: Vec<library.Repo> = []
+    for v in found { if repo_in(v) is .Some(r) { repos.push(r) } }
+    Repos { repos, more: found.len() == PAGE, can_install: Session.app() == APP }
+}
+
+/// A repository by its name.
+pub fn repo(name: str) -> library.Repo needs { host.Net, host.Secrets, Session } fails { Failure } {
+    let me = account()?
+    if !is_repo(name) { fail .Invalid }
+    let found = repo_in(me.get("/repos/$name")?) ?? fail .Unavailable
+    // Capitals don't matter to GitHub. A repository with another name took the place of this one, and edits for this
+    // one shouldn't go there.
+    if !std.text.eq_ignore_ascii_case(found.name, name) { fail .Missing }
+    found
+}
+
+/// A repository in an answer, or nothing when a part of it isn't right.
+priv fn repo_in(v: json.Value) -> Option<library.Repo> {
+    let name = text_at(v, "full_name")
+    let branch = text_at(v, "default_branch")
+    let private = v.get("private")?.as_bool()?
+    if is_repo(name) && is_branch(branch) { .Some(library.Repo { name, branch, private }) } else { .None }
+}
+
+/// A page of the branches, which count from 1.
+pub fn branches(repo: str, page: u32) -> Branches needs { host.Net, host.Secrets, Session } fails { Failure } {
+    let me = account()?
+    if !is_repo(repo) || page == 0 { fail .Invalid }
+    let found = records(me.get("/repos/$repo/branches?per_page=$PAGE&page=$page")?)?
+    let names = [text_at(v, "name") for v in found]
+    Branches { names: [n.clone() for n in names if is_branch(n)], more: found.len() == PAGE }
+}
+
+/// The commit that a branch is at. Fails with `.Missing` when there is no branch with exactly this name.
+pub fn branch(repo: str, name: str) -> str needs { host.Net, host.Secrets, Session } fails { Failure } {
+    let me = account()?
+    if !is_repo(repo) || !is_branch(name) { fail .Invalid }
+    me.tip(repo, name)?
+}
+fn Account.tip(a: Account, repo: str, branch: str) -> str needs { host.Net, host.Secrets, Session } fails { Failure } {
+    tip_in(a.get("/repos/$repo/git/ref/heads/${encoded(branch)}")?, branch)?
+}
+/// The commit in an answer about a branch. GitHub also answers with a tag or with a branch whose name only begins so.
+priv fn tip_in(v: json.Value, branch: str) -> str fails { Failure } {
+    let object = record_at(v, "object")?
+    if text_at(v, "ref") != "refs/heads/$branch" || text_at(object, "type") != "commit" { fail .Unavailable }
+    sha_of(object)?
+}
+
+/// A path as a part of an address.
+priv fn encoded(path: str) -> str { std.text.join([urls.encode(part) for part in path.split("/")], "/") }

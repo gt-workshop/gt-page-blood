@@ -8,7 +8,9 @@ export type Site = {
   /** What runs in a browser: a name, and the file in this folder that starts it. */
   scripts: Record<string, string>;
   /** Files that are served as they are: their address, and where they come from. */
-  files: () => Map<string, string>;
+  files: () => Promise<Map<string, string>>;
+  /** What the scripts can use by name, because only the build knows it. */
+  constants?: (file: Made['file']) => Record<string, unknown>;
   /** The pages, once the scripts and files have their names. */
   pages: (made: Made) => Promise<Page[]>;
   /** What answers a request that no file does: a file that exports a function. */
@@ -23,8 +25,10 @@ export type Made = {
   file: (address: string) => string;
   /** The tags that load a script without holding up the page. */
   script: (name: string) => string;
-  /** A small script without comments and spaces, for a `<script>` in the page. */
-  inline: (path: string) => string;
+  /** The same for a small script, which goes into the page. It can only import one of the scripts later. */
+  embed: (path: string) => Promise<string>;
+  /** A classic script without comments and spaces, to run before the page shows. */
+  early: (path: string) => string;
 };
 
 export type Page = {

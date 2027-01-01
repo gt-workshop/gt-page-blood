@@ -15,19 +15,33 @@ export type Bundle = {
   scripts: Map<string, { address: string; loads: string[] }>;
 };
 
+type Options = { constants: Record<string, unknown>; minify: boolean };
+
+const input = (constants: Options['constants']) => ({
+  cwd: app,
+  platform: 'browser' as const,
+  transform: {
+    target: BROWSERS,
+    define: Object.fromEntries(
+      Object.entries(constants).map(([name, value]) => [
+        name,
+        JSON.stringify(value),
+      ])
+    ),
+  },
+});
+
 /** Code that several scripts share gets a file of its own. */
 export async function bundle(
   entries: Record<string, string>,
-  minify: boolean
+  { constants, minify }: Options
 ): Promise<Bundle> {
   const files: Bundle['files'] = new Map();
   const scripts: Bundle['scripts'] = new Map();
   if (!Object.keys(entries).length) return { files, scripts };
   const build = await rolldown({
-    cwd: app,
+    ...input(constants),
     input: entries,
-    platform: 'browser',
-    transform: { target: BROWSERS },
     plugins: [workers],
   });
   const { output } = await build.generate({
@@ -84,6 +98,35 @@ const workers: Plugin = {
     },
   },
 };
+
+/** The code of a script that goes into a page. What it imports later is one of the bundled scripts. */
+export async function embed(
+  path: string,
+  entries: Record<string, string>,
+  scripts: Bundle['scripts'],
+  { constants, minify }: Options
+) {
+  const later: Plugin = {
+    name: 'later',
+    resolveId(asked, importer, { kind }) {
+      if (kind !== 'dynamic-import') return null;
+      const file = resolve(importer!, '..', asked);
+      const name = Object.keys(entries).find(
+        (one) => resolve(app, entries[one]!) === file
+      );
+      if (!name) throw new Error(`${asked} has to be one of the scripts`);
+      return { id: scripts.get(name)!.address, external: 'absolute' };
+    },
+  };
+  const build = await rolldown({
+    ...input(constants),
+    input: path,
+    plugins: [later],
+  });
+  const { output } = await build.generate({ format: 'esm', minify });
+  await build.close();
+  return output[0].code.trim().replaceAll('</script', '<\\/script');
+}
 
 /** The code of the function that answers requests, in one file. */
 export async function bundleServer(entry: string) {

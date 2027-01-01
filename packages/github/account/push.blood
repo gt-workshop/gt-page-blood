@@ -1,0 +1,194 @@
+/// Sends several files as one commit. All of them arrive or none, and nothing that someone else changed meanwhile is
+/// overwritten.
+namespace github
+
+@derive(Eq, Show)
+pub struct Push {
+    /// Whose edits they are.
+    pub login: str
+    pub repo: str
+    pub branch: str
+    /// The branch to begin with when `branch` is a writing branch that isn't on GitHub yet.
+    pub base: Option<str> = .None
+    pub files: Vec<Change>
+    pub message: str
+}
+/// A file with its new text.
+@derive(Eq, Show)
+pub struct Change {
+    pub path: str
+    /// The version that the edits began with, or nothing for a new file.
+    pub sha: Option<str> = .None
+    pub text: str
+}
+
+/// Makes a commit of the files, moves the branch to it and says which commit it is.
+pub fn push(p: Push) -> str needs { host.Net, host.Secrets, Session } fails { Failure } {
+    let me = account()?
+    check_push(p, me.login)?
+    let from = p.base ?? p.branch
+    for f in p.files {
+        if f.sha is .Some(sha) && !is_known(address_of(p.repo, f.path, from), sha) { fail .Conflict }
+    }
+    if p.base is .Some && me.find_tip(p.repo, p.branch)? is .Some(tip) {
+        // The branch is there already. Either an earlier push made it and the answer got lost, or it is someone's own.
+        if !is_known(attempt(p), tip) { fail .Conflict }
+        return p.finish(tip)
+    }
+    let parent = me.tip(p.repo, from)?
+    let old = record(me.get("/repos/${p.repo}/git/commits/$parent")?)?
+    if text_at(old, "sha") != parent { fail .Unavailable }
+    let root = sha_of(record_at(old, "tree")?)?
+    let tree = me.write_tree(p, root)?
+    if tree == root { fail .Conflict }
+    let made = sha_of(me.send(.Post, "/repos/${p.repo}/git/commits", commit_of(trimmed(p.message), tree, parent))?)?
+    if p.base is .Some { Session.set_version(attempt(p), made) }
+    // Until here nobody sees anything of it.
+    let moved = try me.move_branch(p, made)
+    if moved is .Err(why) {
+        if p.base is .Some && why == .Unavailable && me.find_tip(p.repo, p.branch)? is .Some(tip) {
+            // It was made although the answer got lost.
+            if tip == made { return p.finish(made) }
+            fail .Conflict
+        }
+        // GitHub also calls it invalid when the branch has moved or its name is taken.
+        fail if why == .Invalid { Failure.Conflict } else { why }
+    }
+    p.finish(made)
+}
+
+/// The versions on the branch aren't the ones that were read any more.
+fn Push.finish(p: Push, commit: str) -> str needs { Session } {
+    for f in p.files { Session.forget_version(address_of(p.repo, f.path, p.branch)) }
+    commit.clone()
+}
+
+priv fn check_push(p: Push, login: str) fails { Failure } {
+    if !is_repo(p.repo) || !is_branch(p.branch) || p.login != login || !is_message(p.message) { fail .Invalid }
+    if p.base is .Some(base) && (!is_branch(base) || !is_writing_branch(login, p.branch) || p.branch == base) { fail .Invalid }
+    if p.files.is_empty() { fail .Invalid }
+    if p.files.len() > PUSH_FILES { fail .Large }
+    let bytes: u64 = 0
+    for i in 0..p.files.len() {
+        let f = p.files[i]
+        if !is_path(f.path) || !library.is_markdown_file(f.path) || !is_text(f.text) { fail .Invalid }
+        if f.sha is .Some(sha) && !is_hash(sha) { fail .Invalid }
+        // Git would put a file in the place of a folder with the same path.
+        for other in 0..i { if is_around(p.files[other].path, f.path) || is_around(f.path, p.files[other].path) { fail .Invalid } }
+        let size = bytes_of(f.text)
+        bytes += size
+        if size > FILE_BYTES || bytes > PUSH_BYTES { fail .Large }
+    }
+}
+/// Whether `path` is `outer` or inside it.
+priv fn is_around(outer: str, path: str) -> bool {
+    path.starts_with(outer) && (path.len() == outer.len() || path.byte(outer.len()) == '/')
+}
+
+/// The name under which the session keeps the commit of a push to a new branch. Only exactly the same push finds it again.
+priv fn attempt(p: Push) -> str {
+    let all = json.list([json.list([json.text(f.path), if f.sha is .Some(sha) { json.text(sha) } else { json.null() }, json.text(f.text)]) for f in p.files])
+    let base = p.base ?? ""
+    let parts: Vec<json.Value> = [json.text(p.repo), json.text(p.login), json.text(p.branch), json.text(base), json.text(trimmed(p.message)), move all]
+    "push:${std.enc.hex_32(std.crypto.sha256(json.list(move parts).write()))}"
+}
+
+/// The commit that a branch is at, or nothing when there is no such branch.
+fn Account.find_tip(a: Account, repo: str, branch: str) -> Option<str> needs { host.Net, host.Secrets, Session } fails { Failure } {
+    let tip = try a.tip(repo, branch)
+    if tip is .Err(.Missing) { .None } else { .Some(tip?) }
+}
+
+/// Stores the files and names the tree that has them in place of the old ones.
+fn Account.write_tree(a: Account, p: Push, root: str) -> str needs { host.Net, host.Secrets, Session } fails { Failure } {
+    let folders = Folders { me: a.clone(), repo: p.repo.clone() }
+    let files: Vec<json.Value> = []
+    for f in p.files {
+        let file = json.object()
+        file.put("path", json.text(f.path))
+        file.put("type", json.text("blob"))
+        file.put("mode", json.text(folders.mode_of(f, root)?))
+        file.put("content", json.text(f.text))
+        files.push(file.done())
+    }
+    let body = json.object()
+    body.put("base_tree", json.text(root))
+    body.put("tree", json.list(move files))
+    sha_of(a.send(.Post, "/repos/${p.repo}/git/trees", body.done())?)?
+}
+
+priv fn commit_of(message: str, tree: str, parent: str) -> json.Value {
+    let body = json.object()
+    body.put("message", json.text(message))
+    body.put("tree", json.text(tree))
+    body.put("parents", json.list([json.text(parent)]))
+    body.done()
+}
+
+/// Lets the branch point to a commit, which GitHub refuses when the branch has moved.
+fn Account.move_branch(a: Account, p: Push, commit: str) needs { host.Net, host.Secrets, Session } fails { Failure } {
+    let body = json.object()
+    let answer = if p.base is .Some {
+        body.put("ref", json.text("refs/heads/${p.branch}"))
+        body.put("sha", json.text(commit))
+        a.send(.Post, "/repos/${p.repo}/git/refs", body.done())?
+    } else {
+        body.put("sha", json.text(commit))
+        body.put("force", json.boolean(false))
+        a.send(.Patch, "/repos/${p.repo}/git/refs/heads/${encoded(p.branch)}", body.done())?
+    }
+    if tip_in(answer, p.branch)? != commit { fail .Unavailable }
+}
+
+/// The folders around the files of a push. Only these are read, however large the repository is. They also show a link or
+/// a folder in the place of a file, which would otherwise look as if nothing was there.
+struct Folders {
+    me: Account
+    repo: str
+    /// What is in them, by version and name.
+    seen: Map<str, Map<str, Entry>> = Map.new()
+}
+struct Entry { mode: str, kind: str, sha: str }
+
+/// The most folders that a push reads.
+priv const FOLDERS: u64 = 200
+
+/// The mode that the file gets. Fails with `.Conflict` unless the file is as the push expects it.
+fn Folders.mode_of(mut d: Folders, f: Change, root: str) -> str needs { host.Net, host.Secrets, Session } fails { Failure } {
+    let parts = f.path.split("/")
+    let tree = root.clone()
+    for i in 0..parts.len() {
+        let .Some(entry) = d.find(tree, parts[i])? else {
+            if f.sha is .Some { fail .Conflict }
+            return "100644"
+        }
+        if i + 1 == parts.len() {
+            let is_file = entry.kind == "blob" && (entry.mode == "100644" || entry.mode == "100755")
+            if !is_file || f.sha != .Some(entry.sha.clone()) { fail .Conflict }
+            return entry.mode
+        }
+        if entry.kind != "tree" { fail .Conflict }
+        tree = entry.sha
+    }
+    fail .Invalid
+}
+/// What a folder has under `name`.
+fn Folders.find(mut d: Folders, sha: str, name: str) -> Option<Entry> needs { host.Net, host.Secrets, Session } fails { Failure } {
+    if d.seen.get_view(sha) is .Some(entries) { return entries.get_cloned(name) }
+    if d.seen.len() >= FOLDERS { fail .Large }
+    let entries = entries_in(d.me.get("/repos/${d.repo}/git/trees/$sha")?, sha)?
+    let found = entries.get_cloned(name)
+    d.seen.insert(sha.clone(), move entries)
+    found
+}
+priv fn entries_in(v: json.Value, sha: str) -> Map<str, Entry> fails { Failure } {
+    let tree = record(v)?
+    if is_set(tree, "truncated") { fail .Large }
+    if text_at(tree, "sha") != sha || !is_false(tree, "truncated") { fail .Unavailable }
+    let out: Map<str, Entry> = Map.new()
+    for item in records(tree.get("tree") ?? fail .Unavailable)? {
+        if !has_text(item, "path") || !has_text(item, "mode") || !has_text(item, "type") { fail .Unavailable }
+        out.insert(text_at(item, "path"), Entry { mode: text_at(item, "mode"), kind: text_at(item, "type"), sha: sha_of(item)? })
+    }
+    out
+}
