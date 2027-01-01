@@ -396,7 +396,7 @@ function partsOf(r, kinds, text, look, depth = 0) {
       };
       if (kinds.paint && r.chance(0.7)) {
         open.paint = paintOf(r);
-        open.marked = !!(open.paint.fill || open.paint.stroke);
+        open.marked = !!open.paint.fill;
       }
       parts.push({ open }, ...partsOf(r, kinds, some, own, depth + 1), {
         close: true,

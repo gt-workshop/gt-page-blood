@@ -63,7 +63,7 @@ export function nameOf(step) {
  */
 export async function compare(
   sessions,
-  { atOnce = 2, seconds = 80, isKnown = () => false } = {}
+  { atOnce = 4, seconds = 160, isKnown = () => false } = {}
 ) {
   const ours = player()(sessions);
   const until = Date.now() + seconds * 1000;

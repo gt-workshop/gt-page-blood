@@ -2,7 +2,7 @@
 // so this does for it what Page.tsx does with ProseMirror's view.
 import { Original, originals, whole } from '../../../google/test/theirs.mjs';
 
-const { history, linked, react, schema, state } = originals;
+const { autoLink, history, linked, react, schema, state } = originals;
 const { useLayoutEffect, useRef, useState } = react;
 
 /** As much of ProseMirror's view as the plugins of a linked document need. */
@@ -15,6 +15,7 @@ class View {
       doc: schema.nodeFromJSON(content),
       plugins: [
         linked.undoHistory,
+        autoLink(),
         linked.incomingHighlights(),
         linked.commentHighlights(),
       ],
@@ -152,7 +153,7 @@ export class Theirs extends Original {
       return { open: title, ...(content && { copied: whole(content) }) };
     }
     const now = this.view.state;
-    const [, incoming, quoted] = now.plugins.map((own) => own.getState(now));
+    const [, , incoming, quoted] = now.plugins.map((own) => own.getState(now));
     return {
       written: now.doc.toJSON(),
       selection: [now.selection.anchor, now.selection.head],

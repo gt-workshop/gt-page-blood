@@ -1,7 +1,9 @@
 // The world outside of a native window, made up: other machines, the computer with its keychain and the person's browser,
 // and the app around the page. The window asks a small server for all of it. What the questions are like is said in
 // packages/page/native/trial/world.blood and app.blood.
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { join } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { openAccounts } from '../app/accounts.mjs';
 import { google as names } from '../app/build.mjs';
@@ -35,11 +37,16 @@ export class World {
 
   /** Ends the wait for the computer's list of apps. */
   #added;
+  /** The folder for the files that the person brings, and the paths of the last ones. */
+  #folder;
+  #files = [];
   /** What the app is like, and what comes of something that it does. */
   #app;
 
-  constructor(scene) {
+  /** `folder` is a place for files of the person. */
+  constructor(scene, folder) {
     const { google, app = {} } = scene;
+    this.#folder = folder;
     this.#app = {
       google: () => (google === false ? undefined : NAMES),
       update: () => app.updates,
@@ -50,6 +57,7 @@ export class World {
         resume();
         return isThere;
       },
+      files: () => this.#files,
     };
     const { accounts, sites, surround } = openAccounts(scene);
     this.accounts = accounts;
@@ -59,6 +67,17 @@ export class World {
         new Ours({ time: this.time, outside: this.outside, log: [], ...given })
     );
     for (const address of scene.holds ?? []) this.outside.hold(address);
+  }
+
+  /** The files that the person picks in every panel from now on. */
+  bring(files) {
+    const folder = join(this.#folder, 'brought');
+    mkdirSync(folder, { recursive: true });
+    this.#files = files.map(({ name, text: content = '', bytes }) => {
+      const path = join(folder, name);
+      writeFileSync(path, bytes ? Buffer.from(bytes) : content);
+      return path;
+    });
   }
 
   /** Says whether the app is in the computer's list of apps now. */

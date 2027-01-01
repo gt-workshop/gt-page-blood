@@ -33,6 +33,7 @@ struct request {
   uint32_t flags;
   bool is_begun, is_ended;
   bool is_busy, is_closing;  // whether WinHTTP still knows it, and whether it was told to forget it
+  bool has_connected, is_second;  // whether it has a connection of its own, and whether it is asked again
   bool has_body_left;
   wchar_t host[256];
   struct session *session;
@@ -94,7 +95,9 @@ static void CALLBACK take_news(HINTERNET handle, DWORD_PTR context, DWORD status
   bool is_wrong = false;
   AcquireSRWLockExclusive(&net->lock);
   switch (status) {
+    // Only when it doesn't take one that was kept.
     case WINHTTP_CALLBACK_STATUS_CONNECTING_TO_SERVER: {
+      r->has_connected = true;
       if (!(r->flags & STRAIGHT) || r->is_closing) break;
       struct text address = { 0 };
       add_wide(&address, info);
@@ -148,6 +151,13 @@ static struct session *open_session(bool is_straight) {
   DWORD tls = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2, newer = tls | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
   // Older ones don't know 1.3, and take neither then.
   if (!WinHttpSetOption(session, WINHTTP_OPTION_SECURE_PROTOCOLS, &newer, sizeof newer)) WinHttpSetOption(session, WINHTTP_OPTION_SECURE_PROTOCOLS, &tls, sizeof tls);
+  // Sessions without a limit of their own share their connections, which then outlive them.
+  DWORD many = 256;
+  WinHttpSetOption(session, WINHTTP_OPTION_MAX_CONNS_PER_SERVER, &many, sizeof many);
+  // A server with several addresses is tried at the next one soon when the first doesn't answer. Windows 10 knows this
+  // since 2019.
+  BOOL yes = TRUE;
+  WinHttpSetOption(session, WINHTTP_OPTION_IPV6_FAST_FALLBACK, &yes, sizeof yes);
   // A request has one time limit for everything, which Blood keeps.
   WinHttpSetTimeouts(session, 0, 60000, 0, 0);
   DWORD weeks = 0x7FFFFFFF;
@@ -172,9 +182,9 @@ static struct server *server_in(struct session *s, const wchar_t *host, INTERNET
   wcscpy(at->host, host);
   return s->servers = at;
 }
-// Finds the connections for a request. WinHTTP asks again when a kept one turns out to be closed. What mustn't be asked
-// twice gives its body only once, after the head, or is on a new one. It doesn't take one that was idle for long either,
-// because the server may be closing it just then. What is straight is on its own too.
+// Finds the connections for a request. What mustn't be asked twice gives its body only once, after the head, or is on a
+// new one. It doesn't take one that was idle for long either, because the server may be closing it just then. What is
+// straight is on its own too.
 static void find_session(struct net *net, struct request *r, const char *method, INTERNET_PORT port) {
   bool is_straight = r->flags & STRAIGHT;
   if (is_straight || (is_once(method) && !r->sent.size)) {
@@ -191,7 +201,9 @@ static void find_session(struct net *net, struct request *r, const char *method,
 }
 
 static void begin(struct net *net, struct request *r) {
-  char *rest = r->asked.bytes, *method = cut(&rest, ' '), *address = cut(&rest, '\n');
+  struct text asked = { 0 };
+  add(&asked, r->asked.bytes, r->asked.size);
+  char *rest = asked.bytes, *method = cut(&rest, ' '), *address = cut(&rest, '\n');
   wchar_t *url = widen(address), *verb = widen(method), *headers = NULL;
   URL_COMPONENTSW parts = { .dwStructSize = sizeof parts, .lpszHostName = r->host, .dwHostNameLength = 256, .dwUrlPathLength = (DWORD)-1, .dwExtraInfoLength = (DWORD)-1 };
   bool is_straight = r->flags & STRAIGHT, is_fine = WinHttpCrackUrl(url, 0, 0, &parts);
@@ -219,7 +231,8 @@ static void begin(struct net *net, struct request *r) {
     MultiByteToWideChar(CP_UTF8, 0, last ? last + 1 : r->only.bytes, -1, checked, 32);
     WinHttpSetOption(r->handle, WINHTTP_OPTION_RESOLUTION_HOSTNAME, checked, (DWORD)(wcslen(checked) * sizeof *checked));
   } else {
-    DWORD newest = WINHTTP_PROTOCOL_FLAG_HTTP2, packed = WINHTTP_DECOMPRESSION_FLAG_ALL;
+    // What it takes for `deflate` isn't what servers mean by it, so they don't hear that word.
+    DWORD newest = WINHTTP_PROTOCOL_FLAG_HTTP2, packed = WINHTTP_DECOMPRESSION_FLAG_GZIP;
     WinHttpSetOption(r->handle, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, &newest, sizeof newest);
     WinHttpSetOption(r->handle, WINHTTP_OPTION_DECOMPRESSION, &packed, sizeof packed);
   }
@@ -238,6 +251,7 @@ static void begin(struct net *net, struct request *r) {
   if (is_fine) is_fine = WinHttpSendRequest(r->handle, WINHTTP_NO_ADDITIONAL_HEADERS, 0, body, body ? (DWORD)r->sent.size : 0, (DWORD)r->sent.size, context);
 done:
   if (!is_fine) fail(r, GetLastError());
+  free(asked.bytes);
   free(url);
   free(verb);
   free(headers);
@@ -263,7 +277,7 @@ static bool is_whole(struct request *r) {
   DWORD size = sizeof length;
   bool has_length = WinHttpQueryHeaders(r->handle, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER64, WINHTTP_HEADER_NAME_BY_INDEX, &length, &size, WINHTTP_NO_HEADER_INDEX);
   // These have no body, whatever they say, or had another length before they were unpacked.
-  bool is_bare = !strcmp(r->asked.bytes, "HEAD") || strstr(r->parts[HEAD].bytes, " 304 ") || has_header(r, WINHTTP_QUERY_CONTENT_ENCODING);
+  bool is_bare = !strncmp(r->asked.bytes, "HEAD ", 5) || strstr(r->parts[HEAD].bytes, " 304 ") || has_header(r, WINHTTP_QUERY_CONTENT_ENCODING);
   return !has_length || is_bare || r->parts[BODY].size >= length;
 }
 static bool take_body(struct request *r) {
@@ -296,6 +310,23 @@ static void go_on(struct request *r, enum event event) {
   if (!is_fine) fail(r, GetLastError());
 }
 
+// Whether the server hung up without an answer, which may happen just when a request comes over a kept connection. Then
+// it can be asked again, unless it would matter that it is asked twice.
+static bool can_ask_again(struct request *r) {
+  bool hung_up = r->number == ERROR_WINHTTP_INVALID_SERVER_RESPONSE || r->number == ERROR_WINHTTP_CONNECTION_ERROR;
+  bool matters = !strncmp(r->asked.bytes, "POST ", 5) || !strncmp(r->asked.bytes, "PATCH ", 6);
+  return hung_up && !matters && !r->has_connected && !r->is_second && !r->parts[HEAD].size;
+}
+// Only after WinHTTP has forgotten the first one. The connections that are kept may all be closed.
+static void ask_again(struct net *net, struct request *r) {
+  WinHttpCloseHandle(r->connection);
+  if (net->session == r->session) leave(net->session), net->session = NULL;
+  leave(r->session);
+  r->connection = r->handle = NULL, r->session = NULL, r->server = NULL;
+  r->is_closing = false;
+  begin(net, r);
+}
+
 static void put_away(struct request *r) {
   if (r->handle && !r->is_closing) WinHttpCloseHandle(r->handle);
   if (r->connection) WinHttpCloseHandle(r->connection);
@@ -309,7 +340,8 @@ static void put_away(struct request *r) {
 }
 static bool is_due(struct request *r) {
   if (r->is_ended) return !r->is_busy || (r->handle && !r->is_closing);
-  return !r->is_begun || (r->event && !r->is_closing);
+  if (r->is_closing) return r->is_second && !r->is_busy;
+  return !r->is_begun || r->event;
 }
 // Does one thing, or waits for one, but not longer than this. The lock is held before and after, and never while WinHTTP
 // is called, because it may call back at once.
@@ -328,16 +360,18 @@ static void work(struct net *net, DWORD wait) {
     if (!idle) return;
   }
   enum event event = r ? r->event : NOTHING;
-  bool is_gone = r && r->is_ended && !r->is_busy, closes = r && r->is_ended && !is_gone, begins = r && !r->is_begun;
+  bool is_gone = r && r->is_ended && !r->is_busy, begins = r && !r->is_begun, goes_again = r && r->is_closing;
+  bool starts_over = event == FAILED && !r->is_ended && can_ask_again(r), closes = starts_over || (r && r->is_ended && !is_gone);
   if (is_gone) *at = r->next, net->idle_since = GetTickCount64();
-  else if (closes) r->is_closing = true;
   else if (r) r->is_begun = true, r->event = NOTHING;
+  if (closes) r->is_closing = true, r->is_second = starts_over;
   ReleaseSRWLockExclusive(&net->lock);
   if (idle) leave(idle);
   else if (is_gone) put_away(r);
   else if (closes) WinHttpCloseHandle(r->handle);
+  else if (goes_again) ask_again(net, r);
   else if (begins) begin(net, r);
-  else go_on(r, event);
+  else if (r) go_on(r, event);
   AcquireSRWLockExclusive(&net->lock);
 }
 

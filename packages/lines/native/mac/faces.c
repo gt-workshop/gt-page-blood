@@ -172,11 +172,11 @@ static bool is_classic(CTFontRef font) {
 
 // All in pixels of the screen, not rounded: how far the font goes up and down, the space between lines, the height of an x
 // and of capital letters, how far below the baseline an underline is and its thickness, the width of the sign for a
-// character that isn't there, 1 for one of the three old fonts, 65,536 times what is added behind every letter, and 1 if
-// no letter changes another one.
+// character that isn't there, 1 for one of the three old fonts, 65,536 times what is added behind every letter, 1 if no
+// letter changes another one, and 1 if letters don't join those beside the text.
 void lines_sizes(uint64_t handle, double *out, size_t count) {
   Face *face = (Face *)(uintptr_t)handle;
-  if (!face || count < 11) return;
+  if (!face || count < 12) return;
   CTFontRef font = face->font;
   CGGlyph x = glyph_of(font, 'x');
   CGRect bounds = x ? CTFontGetBoundingRectsForGlyphs(font, kCTFontOrientationHorizontal, &x, NULL, 1) : CGRectZero;
@@ -192,6 +192,7 @@ void lines_sizes(uint64_t handle, double *out, size_t count) {
   out[8] = is_classic(font);
   out[9] = face->tracking;
   out[10] = face->is_plain;
+  out[11] = has_table(font, 'morx');
 }
 
 // The name by which the system knows the font. Gives its length, and only writes it when there is room.
