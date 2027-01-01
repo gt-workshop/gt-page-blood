@@ -1,0 +1,65 @@
+namespace json
+
+@derive(Json, Copy, Eq, Show)
+priv enum Side { Left, FarRight, @Json(name: "MIDDLE") Center }
+@derive(Json, Copy, Eq, Show)
+@Json(spell: "upper")
+priv enum Shout { NormalText, Title }
+
+@derive(Json, Eq, Show)
+priv struct Reply {
+    id: str
+    updated_at: f64
+    side: Side = .Left
+    labels: Vec<str> = []
+    note: Option<str>
+    count: u32 = 3
+    @Json(name: "$$schema") schema: Option<Shout>
+}
+
+@derive(Json, Eq, Show)
+@Json(tag: "type")
+priv enum Block { Rule, Heading { level: u8, text: str }, Reply(Reply), Group { blocks: Vec<Block> } }
+
+priv fn failure<T: Json>(text: str) -> Bad {
+    try { let _ = decode<T>(text)?; Bad { wanted: "a failure" } } catch { e => e }
+}
+
+test "a struct as JSON and back" {
+    let text = r#"{"id":"é\"7","updatedAt":12.5,"side":"far-right","labels":["a","b"],"note":"n","count":4,"$schema":"NORMAL_TEXT"}"#
+    let reply = decode<Reply>(text)?
+    assert(reply.id == "é\"7" && reply.updated_at == 12.5 && reply.side == .FarRight && reply.labels.len() == 2)
+    assert(reply.note == .Some("n") && reply.count == 4 && reply.schema == .Some(.NormalText))
+    assert(encode(reply) == text)
+}
+
+test "fields that are missing, null or unknown" {
+    let reply = decode<Reply>(r#"{"id":"1","updatedAt":0,"note":null,"more":[1,{"a":2}]}"#)?
+    assert(reply == Reply { id: "1", updated_at: 0.0, note: .None, schema: .None })
+    assert(encode(reply) == r#"{"id":"1","updatedAt":0,"side":"left","labels":[],"count":3}"#)
+}
+
+test "an enum says which variant it is" {
+    let text = r#"[{"type":"rule"},{"type":"heading","level":2,"text":"Hi"},{"type":"group","blocks":[{"type":"rule"}]},{"type":"reply","id":"1","updatedAt":0,"side":"MIDDLE","labels":[],"count":3}]"#
+    let blocks = decode<Vec<Block>>(text)?
+    assert(blocks.len() == 4 && blocks[1] == .Heading { level: 2, text: "Hi" } && blocks[2] is .Group { blocks: inner } && inner.len() == 1)
+    assert(encode(blocks) == text)
+}
+
+test "a failure says where it is" {
+    assert(failure<Reply>("{") == Bad { wanted: "JSON" })
+    assert(failure<Reply>("[]") == Bad { wanted: "an object" })
+    assert(failure<Reply>(r#"{"updatedAt":0}"#) == Bad { at: "id", wanted: "something" })
+    assert(failure<Reply>(r#"{"id":"1","updatedAt":0,"labels":["a",2]}"#) == Bad { at: "labels.1", wanted: "text" })
+    assert(failure<Reply>(r#"{"id":"1","updatedAt":0,"side":"up"}"#) == Bad { at: "side", wanted: "one of left, far-right, MIDDLE" })
+    assert(failure<Reply>(r#"{"id":"1","updatedAt":0,"count":-1}"#) == Bad { at: "count", wanted: "a whole number from 0 to 4294967295" })
+    assert(failure<Vec<Block>>(r#"[{"type":"group","blocks":[{"type":"line"}]}]"#) == Bad { at: "0.blocks.0.type", wanted: "one of rule, heading, reply, group" })
+}
+
+test "looking into any value" {
+    let v = parse(r#"{"a":null,"b":[1,true],"c":{"d":"x"}}"#)?
+    assert(v.get("a") is .None && v.has("a") && !v.has("z") && v.is_object())
+    assert(v.get("b") is .Some(b) && b.items().len() == 2 && b.items()[1].as_bool() == .Some(true))
+    assert(v.entries().len() == 3 && v.get("c") is .Some(c) && c.get("d") is .Some(d) && d.as_str() == .Some("x"))
+    assert(v.write() == r#"{"a":null,"b":[1,true],"c":{"d":"x"}}"#)
+}

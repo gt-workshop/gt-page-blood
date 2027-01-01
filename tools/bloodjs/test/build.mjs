@@ -23,23 +23,28 @@ const env = { ...process.env, BLOOD_STD_STORE: join(dirname(compiler), 'std') };
 const dir = mkdtempSync(join(tmpdir(), 'bloodjs-'));
 after(() => rmSync(dir, { recursive: true }));
 
-const bindings = fileURLToPath(
-  new URL('../../../packages/js', import.meta.url)
-);
+const packages = fileURLToPath(new URL('../../../packages', import.meta.url));
 
 let count = 0;
-/** Both builds of the namespace `demo`, and the code and the types of the fast one. */
-export async function build(source) {
+/**
+ * Both builds of the namespace `demo`, and the code and the types of the fast one. The code can use `js` and these
+ * packages of ours.
+ */
+export async function build(source, uses = []) {
   const cwd = join(dir, `p${count++}`);
   mkdirSync(join(cwd, 'demo'), { recursive: true });
-  cpSync(bindings, join(cwd, 'js'), { recursive: true });
+  const deps = ['js', ...uses];
+  for (const dep of deps)
+    cpSync(join(packages, dep), join(cwd, dep), { recursive: true });
+  const members = ['demo', ...deps].map((name) => `"${name}"`).join(', ');
   writeFileSync(
     join(cwd, 'workspace.blood'),
-    'Workspace { members: ["demo", "js"] }\n'
+    `Workspace { members: [${members}] }\n`
   );
+  const wants = deps.map((name) => `Dep { name: "${name}" }`).join(', ');
   writeFileSync(
     join(cwd, 'demo/package.blood'),
-    'Package { name: "demo", caps: [], deps: [Dep { name: "js" }] }\n'
+    `Package { name: "demo", caps: [], deps: [${wants}] }\n`
   );
   writeFileSync(join(cwd, 'demo/demo.blood'), `namespace demo\n${source}`);
   const run = async (out, ...flags) => {

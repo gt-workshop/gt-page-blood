@@ -1,0 +1,135 @@
+/// How the types of Blood are read from JSON and written to it.
+namespace json
+
+/// A type that can be read from JSON and written to it. `@derive(json.Json)` does that for a struct or an enum:
+///
+/// - A struct is an object. A field's key is its name in camel case, so `updated_at` is `updatedAt`. A field with a
+///   default may be missing, and so may an `Option`, which is `.None` for `null` too and isn't written then. Keys that
+///   the struct doesn't have are skipped.
+/// - An enum whose variants hold nothing is a text, which [[Attrs.spell]] says how to write.
+/// - Any other enum is an object that says with [[Attrs.tag]] which variant it is, beside the fields of that variant. A
+///   variant that holds one struct without a name is that struct's object with the tag.
+@deriver(json.derive_json, attrs: json.Attrs, uses: [json.Object, json.object, json.Object.put, json.Object.done, json.put_some, json.tagged, json.text, json.check_object, json.field, json.optional, json.Value.has, json.name_in, json.unknown])
+pub trait Json {
+    fn to_json(x: Self) -> Value
+    fn from_json(v: Value) -> Self fails { Bad }
+}
+
+/// What `@json.Json(..)` can say about a type, a field or a variant.
+pub struct Attrs {
+    /// The key of a field, or the text for a variant.
+    pub name: str = ""
+    /// How an enum spells its variants: `camel`, `kebab`, `snake`, `upper` with underscores, or `same`. It is `kebab`
+    /// unless the enum says something else.
+    pub spell: str = ""
+    /// The key that says which variant of an enum an object is, which is `kind` unless the enum says something else.
+    pub tag: str = ""
+}
+
+impl Json for Value {
+    fn to_json(x: Self) -> Value { x.clone() }
+    fn from_json(v: Value) -> Self fails { Bad } { v.clone() }
+}
+impl Json for str {
+    fn to_json(x: Self) -> Value { text(x) }
+    fn from_json(v: Value) -> Self fails { Bad } { v.as_str() ?? fail Bad { wanted: "text" } }
+}
+impl Json for bool {
+    fn to_json(x: Self) -> Value { boolean(x) }
+    fn from_json(v: Value) -> Self fails { Bad } { v.as_bool() ?? fail Bad { wanted: "true or false" } }
+}
+impl Json for f64 {
+    fn to_json(x: Self) -> Value { number(x) }
+    fn from_json(v: Value) -> Self fails { Bad } { v.as_f64() ?? fail Bad { wanted: "a number" } }
+}
+impl Json for u8 {
+    fn to_json(x: Self) -> Value { number(x.to_f64()) }
+    fn from_json(v: Value) -> Self fails { Bad } { whole(v, 0.0, 255.0)?.to_u8() }
+}
+impl Json for u32 {
+    fn to_json(x: Self) -> Value { number(x.to_f64()) }
+    fn from_json(v: Value) -> Self fails { Bad } { whole(v, 0.0, 4294967295.0)?.to_u32() }
+}
+impl Json for i32 {
+    fn to_json(x: Self) -> Value { number(x.to_f64()) }
+    fn from_json(v: Value) -> Self fails { Bad } { whole(v, -2147483648.0, 2147483647.0)?.to_i32() }
+}
+/// JavaScript holds whole numbers exactly up to this one.
+priv const LARGEST: f64 = 9007199254740991.0
+impl Json for u64 {
+    fn to_json(x: Self) -> Value { number(x.to_f64()) }
+    fn from_json(v: Value) -> Self fails { Bad } { whole(v, 0.0, LARGEST)?.to_u64() }
+}
+impl Json for i64 {
+    fn to_json(x: Self) -> Value { number(x.to_f64()) }
+    fn from_json(v: Value) -> Self fails { Bad } { whole(v, 0.0 - LARGEST, LARGEST)?.to_i64() }
+}
+
+/// A whole number between two others.
+priv fn whole(v: Value, from: f64, to: f64) -> f64 fails { Bad } {
+    let x = v.as_f64() ?? fail Bad { wanted: "a number" }
+    if x < from || x > to || x.floor() != x { fail Bad { wanted: "a whole number from ${from.to_i64()} to ${to.to_i64()}" } }
+    x
+}
+
+impl<T: Json> Json for Vec<T> {
+    fn to_json(x: Self) -> Value { list([T.to_json(item) for item in x]) }
+    fn from_json(v: Value) -> Self fails { Bad } {
+        if !v.is_list() { fail Bad { wanted: "a list" } }
+        let items = v.items()
+        let out: Vec<T> = []
+        for i in 0..items.len() {
+            out.push(try { T.from_json(items[i])? } catch { Bad { at, wanted } => fail Bad { at: inside("$i", at), wanted } })
+        }
+        out
+    }
+}
+impl<T: Json> Json for Option<T> {
+    fn to_json(x: Self) -> Value { if x is .Some(inner) { T.to_json(inner) } else { null() } }
+    fn from_json(v: Value) -> Self fails { Bad } { if v.is_null() { .None } else { .Some(T.from_json(v)?) } }
+}
+impl<T: Json> Json for Map<str, T> {
+    fn to_json(x: Self) -> Value {
+        let o = object()
+        for key in x.keys_view() { if x.get_view(key) is .Some(value) { o.put(key, T.to_json(value)) } }
+        o.done()
+    }
+    fn from_json(v: Value) -> Self fails { Bad } {
+        check_object(v)?
+        let out: Map<str, T> = Map.new()
+        for (key, value) in v.entries() {
+            out.insert(key.clone(), try { T.from_json(value)? } catch { Bad { at, wanted } => fail Bad { at: inside(key, at), wanted } })
+        }
+        out
+    }
+}
+
+// What derived code calls.
+
+priv fn inside(key: str, at: str) -> str { if at.is_empty() { key.clone() } else { "$key.$at" } }
+
+pub fn check_object(v: Value) fails { Bad } { if !v.is_object() { fail Bad { wanted: "an object" } } }
+
+/// A field that has to be there, and can't be `null`.
+pub fn field<T: Json>(v: Value, key: str) -> T fails { Bad } {
+    let found = v.get(key) ?? fail Bad { at: key.clone(), wanted: "something" }
+    try { T.from_json(found)? } catch { Bad { at, wanted } => fail Bad { at: inside(key, at), wanted } }
+}
+/// A field that may be missing or `null`.
+pub fn optional<T: Json>(v: Value, key: str) -> Option<T> fails { Bad } {
+    let .Some(found) = v.get(key) else { return .None }
+    .Some(try { T.from_json(found)? } catch { Bad { at, wanted } => fail Bad { at: inside(key, at), wanted } })
+}
+pub fn put_some<T: Json>(mut o: Object, key: str, x: Option<T>) { if x is .Some(value) { o.put(key, T.to_json(value)) } }
+/// The name of a variant: the whole value, or what an object has for `tag`.
+pub fn name_in(v: Value, tag: str) -> str fails { Bad } { if tag.is_empty() { v.as_str() ?? fail Bad { wanted: "text" } } else { field<str>(v, tag)? } }
+/// What to say about a name that no variant has.
+pub fn unknown(tag: str, known: str) -> Bad { Bad { at: tag.clone(), wanted: "one of $known" } }
+/// An object with one more key, which says which variant of an enum it is.
+/// js: ({ [#1]: #2, ...#0 })
+pub fn tagged(move v: Value, tag: str, name: str) -> Value {
+    let o = object()
+    o.put(tag, text(name))
+    for (key, value) in v.entries() { o.put(key, value.clone()) }
+    o.done()
+}

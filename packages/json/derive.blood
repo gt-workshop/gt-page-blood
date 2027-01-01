@@ -1,0 +1,194 @@
+/// Writes the code behind `@derive(json.Json)`. `quote` puts what it makes into the builder `b`.
+namespace json
+
+/// What the deriver knows about the type.
+priv struct Plan { schema: std.meta.Schema, spell: str, tag: str }
+
+@budget(max_steps: 4000000)
+pub fn derive_json(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try {
+        std.meta.check_target_non_linear(s)?
+        let header = std.meta.def_attrs(s, s.target)
+        let p = Plan { schema: s.clone(), spell: std.meta.attr_str(header, "spell", "kebab")?, tag: std.meta.attr_str(header, "tag", "kind")? }
+        let b = std.meta.builder(s)
+        let (to, from) = match std.meta.def_info(s, s.target).shape {
+            .Struct { fields, .. } => (write_struct(p, mut b, fields)?, read_struct(p, mut b, fields)?)
+            .Enum { variants, .. } => (write_enum(p, mut b, variants)?, read_enum(p, mut b, variants)?)
+            _ => fail std.meta.Refused { field: "", reason: "only a struct or an enum can derive `json.Json`" }
+        }
+        std.meta.emit(b, [
+            std.meta.ImplFn { name: "to_json", overflow: .Default, body: to }
+            std.meta.ImplFn { name: "from_json", overflow: .Default, body: from }
+        ])
+    } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+}
+
+priv fn Plan.use_of(p: Plan, path: str) -> std.meta.Def fails { std.meta.Refused } { std.meta.declared_use(p.schema, path)? }
+
+// Names.
+
+/// `some_name` as `someName`.
+priv fn camel(name: str) -> str {
+    let out = ""
+    let upper = false
+    for i in 0..name.len() {
+        if name.byte(i) == '_' { upper = true; continue }
+        let letter = name[i..i + 1].clone()
+        out.push(if upper { letter.ascii_upper_str() } else { letter })
+        upper = false
+    }
+    out
+}
+
+/// A variant's name as JSON spells it.
+priv fn name_of(p: Plan, v: std.meta.Variant) -> str fails { std.meta.Refused } {
+    let own = std.meta.attr_str(v.attrs, "name", "")?
+    if !own.is_empty() { return own }
+    let words = std.text.camel_case(v.name, '_')
+    match p.spell {
+        "kebab" => words.replace("_", "-")
+        "snake" => words
+        "upper" => std.text.ascii_upper_str(words)
+        "camel" => camel(words)
+        "same" => v.name.clone()
+        other => fail std.meta.Refused { field: "", reason: "`$other` is no way to spell a name" }
+    }
+}
+priv fn key_of(f: std.meta.Field) -> str fails { std.meta.Refused } {
+    let own = std.meta.attr_str(f.attrs, "name", "")?
+    if own.is_empty() { camel(f.name) } else { own }
+}
+
+// Writing.
+
+priv fn write_struct(p: Plan, mut b: std.meta.Builder, fields: [std.meta.Field]) -> std.meta.Expr fails { std.meta.Refused } {
+    let x = std.meta.param(mut b, 0)
+    let values = [std.meta.field_expr(mut b, x, f.name) for f in fields]
+    write_object(p, mut b, fields, values, "")?
+}
+
+/// An object with these fields. It begins with the variant that it is, unless `name` is empty.
+priv fn write_object(p: Plan, mut b: std.meta.Builder, fields: [std.meta.Field], values: [std.meta.Expr], name: str) -> std.meta.Expr fails { std.meta.Refused } {
+    let object = p.use_of("json.object")?
+    let done = p.use_of("json.Object.done")?
+    let put = p.use_of("json.Object.put")?
+    let put_some = p.use_of("json.put_some")?
+    let text = p.use_of("json.text")?
+    let json = p.schema.trait_def
+    let tag = p.tag
+    let ty = std.meta.push_ty(mut b, .Named { def: p.use_of("json.Object")?, args: [] })
+    let o = std.meta.local(mut b, "o")
+    let steps: Vec<std.meta.Step> = [.Let { name: "o", ty, value: quote { $object() } }]
+    if !name.is_empty() { steps.push(.Do { expr: quote { $put(mut $o, $tag, $text($name)) } }) }
+    for i in 0..fields.len() {
+        let key = key_of(fields[i])?
+        let value = values[i]
+        steps.push(.Do { expr: match std.meta.instance_item(p.schema, fields[i].ty, "std.Option") {
+            .Some(inner) => quote { $put_some::<$(inner)>(mut $o, $key, $value) }
+            .None => quote { $put(mut $o, $key, $json.to_json($value)) }
+        } })
+    }
+    let tail = quote { $done(move $o) }
+    std.meta.seq(mut b, steps, tail)
+}
+
+priv fn write_enum(p: Plan, mut b: std.meta.Builder, variants: [std.meta.Variant]) -> std.meta.Expr fails { std.meta.Refused } {
+    let json = p.schema.trait_def
+    let text = p.use_of("json.text")?
+    let tagged = p.use_of("json.tagged")?
+    let only_names = !(variants.any { v => v.fields.len() > 0 })
+    let tag = p.tag
+    let arms: Vec<std.meta.MatchArm> = []
+    for v in variants {
+        let name = name_of(p, v)?
+        let pat = std.meta.variant_bind_pat(mut b, p.schema.target, v.name, "v_", v.fields)
+        let values = [std.meta.local(mut b, "v_${f.name}") for f in v.fields]
+        let body = if only_names {
+            quote { $text($name) }
+        } else if v.positional {
+            if values.len() > 1 { fail std.meta.Refused { field: v.name.clone(), reason: "give the fields names, or put them in a struct" } }
+            let value = values[0]
+            quote { $tagged($json.to_json($value), $tag, $name) }
+        } else {
+            write_object(p, mut b, v.fields, values, name)?
+        }
+        arms.push(std.meta.arm(mut b, pat, body))
+    }
+    let x = std.meta.param(mut b, 0)
+    quote { match $x { ..$arms } }
+}
+
+// Reading.
+
+priv fn read_struct(p: Plan, mut b: std.meta.Builder, fields: [std.meta.Field]) -> std.meta.Expr fails { std.meta.Refused } {
+    let check = p.use_of("json.check_object")?
+    let v = std.meta.param(mut b, 0)
+    let first = quote { $check($v)? }
+    let inits: Vec<std.meta.FieldInit> = []
+    let rest: Vec<std.meta.Expr> = []
+    let out = std.meta.local(mut b, "out")
+    let has = p.use_of("json.Value.has")?
+    for f in fields {
+        let value = read_field(p, mut b, f)?
+        if f.default is .Required {
+            inits.push(std.meta.FieldInit { name: f.name.clone(), value })
+        } else {
+            let key = key_of(f)?
+            let name = f.name
+            rest.push(quote { if $has($v, $key) { $out.$name = $value } })
+        }
+    }
+    let target = p.schema.target
+    let made = quote { $target { ..$inits } }
+    let steps: Vec<std.meta.Step> = [.Do { expr: first }]
+    if rest.is_empty() { return std.meta.seq(mut b, steps, made) }
+    steps.push(.Let { name: "out", ty: std.meta.push_ty(mut b, .SelfType), value: made })
+    for e in rest { steps.push(.Do { expr: e }) }
+    std.meta.seq(mut b, steps, out)
+}
+
+priv fn read_field(p: Plan, mut b: std.meta.Builder, f: std.meta.Field) -> std.meta.Expr fails { std.meta.Refused } {
+    let field = p.use_of("json.field")?
+    let optional = p.use_of("json.optional")?
+    let key = key_of(f)?
+    let v = std.meta.param(mut b, 0)
+    match std.meta.instance_item(p.schema, f.ty, "std.Option") {
+        .Some(inner) => quote { $optional::<$(inner)>($v, $key)? }
+        .None => {
+            let ty = f.ty
+            quote { $field::<$(ty)>($v, $key)? }
+        }
+    }
+}
+
+priv fn read_enum(p: Plan, mut b: std.meta.Builder, variants: [std.meta.Variant]) -> std.meta.Expr fails { std.meta.Refused } {
+    let json = p.schema.trait_def
+    let target = p.schema.target
+    let name_in = p.use_of("json.name_in")?
+    let unknown = p.use_of("json.unknown")?
+    let tag = if (variants.any { v => v.fields.len() > 0 }) { p.tag.clone() } else { "" }
+    let v = std.meta.param(mut b, 0)
+    let arms: Vec<std.meta.MatchArm> = []
+    let known: Vec<str> = []
+    for variant in variants {
+        let name = name_of(p, variant)?
+        let own = variant.name
+        let body = if variant.fields.is_empty() {
+            std.meta.enum_unit(mut b, target, own)
+        } else if variant.positional {
+            let ty = variant.fields[0].ty
+            quote { $target.$own($json.from_json::<$(ty)>($v)?) }
+        } else {
+            let inits = [std.meta.FieldInit { name: f.name.clone(), value: read_field(p, mut b, f)? } for f in variant.fields]
+            quote { $target.$own { ..$inits } }
+        }
+        let pat = std.meta.str_pat(mut b, name)
+        arms.push(std.meta.arm(mut b, pat, body))
+        known.push(name)
+    }
+    let all = std.text.join(known, ", ")
+    let other = std.meta.wild_pat(mut b)
+    let refused = quote { fail $unknown($tag, $all) }
+    arms.push(std.meta.arm(mut b, other, refused))
+    quote { match $name_in($v, $tag)? { ..$arms } }
+}
