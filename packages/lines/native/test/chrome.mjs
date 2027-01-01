@@ -1,7 +1,7 @@
 // Lays paragraphs out in Chrome, and says where everything in them is. See paragraphs.mjs for what a paragraph is.
 import { readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { join } from 'node:path';
+import { CHROME, playwright } from '../../../../tools/bloodjs/test/chrome.mts';
 import { root } from './ours.mjs';
 
 export const FONTS = {
@@ -23,15 +23,11 @@ const PAGE = `<!doctype html><html lang=en><meta charset=utf-8><style>
 
 /**
  * Opens Chrome as it is on a screen with `scale` pixels to a CSS pixel. Playwright's own way to ask for a scale lays
- * pages out without it, which puts letters in other places. With CHROME=playwright it is the browser that Playwright
- * brings, as in the scenes of the app. That one is newer and faster than the one that is installed.
+ * pages out without it, which puts letters in other places.
  */
 export async function openChrome(scale = 2) {
-  const { chromium } = createRequire(join(root, 'apps/desktop/package.json'))(
-    'playwright-core'
-  );
-  const browser = await chromium.launch({
-    channel: process.env.CHROME === 'playwright' ? undefined : 'chrome',
+  const browser = await playwright.chromium.launch({
+    executablePath: CHROME,
     args: [
       `--force-device-scale-factor=${scale}`,
       // Newer ones let tabs go further.

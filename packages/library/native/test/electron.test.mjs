@@ -5,7 +5,8 @@ import { cpSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { build } from '../../../../tools/bloodjs/kept.mjs';
-import { chromium, site, visit } from '../../test/chrome.mjs';
+import { CHROME, playwright } from '../../../../tools/bloodjs/test/chrome.mts';
+import { site, visit } from '../../test/chrome.mjs';
 import { workspace } from '../../test/program.mjs';
 import {
   chance,
@@ -136,8 +137,8 @@ const address = await site(
 );
 /** Chrome with a folder of its own, which an app would have as `folder`. */
 async function person(profile = mkdtempSync(join(dir, 'profile-'))) {
-  const context = await chromium.launchPersistentContext(profile, {
-    channel: 'chrome',
+  const context = await playwright.chromium.launchPersistentContext(profile, {
+    executablePath: CHROME,
   });
   after(() => context.close());
   const page = await visit(context, address);
