@@ -1,0 +1,104 @@
+diff --git a/ui/win/d3d12_win.c b/ui/win/d3d12_win.c
+index 0133407..77de46f 100644
+--- a/ui/win/d3d12_win.c
++++ b/ui/win/d3d12_win.c
+@@ -801,6 +801,7 @@ struct UiGpu {
+     bool                        headless;
+     bool                        theme_light;
+     uint32_t                    width_pt, height_pt;
++    uint32_t                    own_w, own_h; // GT Page: see ui_gpu_set_pixels
+     uint32_t                    px_w, px_h;
+     float                       scale;
+     uint32_t                    frame_ix;
+@@ -1364,6 +1365,10 @@ static void wait_frame_latency(UiGpu *g, DWORD timeout_ms) {
+ static bool configure_targets(UiGpu *g) {
+     uint32_t pw = (uint32_t)lroundf((float)g->width_pt * g->scale);
+     uint32_t ph = (uint32_t)lroundf((float)g->height_pt * g->scale);
++    if (g->own_w > 0u && g->own_h > 0u) { // GT Page
++        pw = g->own_w;
++        ph = g->own_h;
++    }
+     if (pw == 0u) pw = 1u;
+     if (ph == 0u) ph = 1u;
+     if (pw > MAX_IMAGE_DIM) pw = MAX_IMAGE_DIM;
+@@ -2330,6 +2335,17 @@ void ui_gpu_set_theme(UiGpu *g, bool light) {
+     g->surf.theme_light = light;
+ }
+ 
++// GT Page: the next size has exactly so many pixels. The points alone are whole numbers, so that at 150 % every third size
++// comes out with one pixel more than the window has, and the system makes it smaller, which is soft.
++void ui_gpu_set_pixels(UiGpu *g, uint32_t width, uint32_t height) {
++    if (!g) return;
++    g->own_w = width;
++    g->own_h = height;
++}
++// How many points a side of the picture has, whose last pixel can be a part of one. So everything meets the pixels exactly.
++static float side_in_points(const UiGpu *g, uint32_t pixels, uint32_t points) {
++    return pixels < MAX_IMAGE_DIM ? (float)pixels / g->scale : (float)points;
++}
+ bool ui_gpu_resize(UiGpu *g, uint32_t width_pt, uint32_t height_pt, float scale) {
+     if (!g) return false;
+     g->width_pt = width_pt > 0u ? width_pt : 1u;
+@@ -3898,7 +3914,7 @@ static bool note_frame(
+     UiGpu *g, const UiLastFrame *f, const StrokeInst *strokes, uint32_t clip_count, bool has_ct, bool is_opaque, uint64_t look
+ ) {
+     if (!g->shared->is_warp || g->surf.kind == UI_WIN_SURFACE_DCOMP || !gt_changes_begin(
+-        &g->changes, g->px_w, g->px_h, (float)g->width_pt, (float)g->height_pt, look
++        &g->changes, g->px_w, g->px_h, side_in_points(g, g->px_w, g->width_pt), side_in_points(g, g->px_h, g->height_pt), look
+     )) return false;
+     GtFrame frame = { &g->changes, g->clips, clip_count };
+     gt_add_quads(&frame, g->quads, f->base_q + f->ov_q);
+@@ -4197,15 +4213,16 @@ shape_again:;
+ 
+     // Copy frame data directly into the persistently mapped UPLOAD ring slot.
+     uint8_t *slot_cpu = g->ring_ptr + (size_t)ri * (size_t)g->ring_slot_bytes;
++    float width = side_in_points(g, g->px_w, g->width_pt), height = side_in_points(g, g->px_h, g->height_pt); // GT Page
+     FrameUniforms u = {
+-        .viewport_pt = { (float)g->width_pt, (float)g->height_pt },
++        .viewport_pt = { width, height },
+         .scale = g->scale,
+         .frame_ix = g->frame_ix++,
+     };
+     // Snap in cached CPU staging before copying into the write-combined UPLOAD ring so both the
+     // initial draw and any last_frame readback replay consume the snapped instances.
+-    float kx = (g->width_pt > 0u) ? ((float)g->px_w / (float)g->width_pt) : 0.0f;
+-    float ky = (g->height_pt > 0u) ? ((float)g->px_h / (float)g->height_pt) : 0.0f;
++    float kx = width > 0.0f ? (float)g->px_w / width : 0.0f;
++    float ky = height > 0.0f ? (float)g->px_h / height : 0.0f;
+     memcpy(slot_cpu + g->off_uni, &u, sizeof(u));
+     if (qn > 0u) {
+         snap_hairline_quads(g->quads, qn, kx, ky);
+diff --git a/ui/win/shell_win.c b/ui/win/shell_win.c
+index c30e050..d0ac19a 100644
+--- a/ui/win/shell_win.c
++++ b/ui/win/shell_win.c
+@@ -1825,6 +1825,9 @@ static uint64_t toggle_fullscreen_shell(WinShell *s) {
+ static void resize_gpu_for_shell(WinShell *s) {
+     if (!s || !s->gpu) return;
+     s->cap_frame.valid = false;
++    RECT own = { 0 }; // GT Page: the picture has every pixel of the window, and not one more.
++    if (!s->headless && s->hwnd) (void)GetClientRect(s->hwnd, &own);
++    ui_gpu_set_pixels(s->gpu, (uint32_t)own.right, (uint32_t)own.bottom);
+     (void)ui_gpu_resize(s->gpu, s->w_pt, s->h_pt, effective_scale(s));
+     (void)sync_dcomp_swapchain(s);
+ }
+@@ -3276,6 +3279,7 @@ static bool init_windowed_surface(WinShell *s) {
+             UiGpu *gpu = ui_gpu_create(&surf, s->w_pt, s->h_pt, effective_scale(s));
+             if (gpu) {
+                 s->gpu = gpu;
++                resize_gpu_for_shell(s); // GT Page
+                 if (dcomp_dev) (void)dcomp_dev->lpVtbl->Release(dcomp_dev);
+                 (void)apply_dwm_attributes(s);
+                 return true;
+diff --git a/ui/win/ui_win.h b/ui/win/ui_win.h
+index dc1047b..a564abe 100644
+--- a/ui/win/ui_win.h
++++ b/ui/win/ui_win.h
+@@ -219,6 +219,7 @@ UiGpu   *ui_gpu_create(const UiWinSurface *surf, uint32_t width_pt, uint32_t hei
+ void     ui_gpu_destroy(UiGpu *g);
+ // Sets the opaque background clear theme (false = dark, true = light), matching macOS content_bg.
+ void     ui_gpu_set_theme(UiGpu *g, bool light);
++void     ui_gpu_set_pixels(UiGpu *g, uint32_t width, uint32_t height); // GT Page
+ bool     ui_gpu_resize(UiGpu *g, uint32_t width_pt, uint32_t height_pt, float scale);
+ uint64_t ui_gpu_pending_fence(UiGpu *g, uint64_t token);
+ // Renders one full frame (quads, vibrancy, tris, images, strokes, text) and returns encode+submit us.

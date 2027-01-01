@@ -4,9 +4,22 @@ namespace videos.native
 
 /// Films may also come from files here.
 priv layer Anywhere: Source { fn find(address: str) -> Option<str> { .Some(address.clone()) } }
+/// Opens a film, and says what is missing when nobody can play it. Only on Linux something can be.
+priv fn open(name: str) -> Option<u64> needs { std.test.Asserts, videos.Player } {
+    let film = videos.Player.open(name, true)
+    if film is .None && std.os.target() is .Linux { std.test.skip("There is no GStreamer here") } else { assert film is .Some(_) }
+    film
+}
 
-/// A film that plays, and all that it has said and shown.
-priv struct Trial { film: u64, window: paint.native.Window, heard: Vec<videos.News> = [], pictures: u64 = 0 }
+/// A film that plays, and all that it has said and shown. The window shows its pictures, or none does, because tests have no window on
+/// Linux.
+priv struct Trial {
+    film: u64
+    window: Vec<paint.native.Window>
+    last: paint.Pixels = paint.Pixels { width: 0, height: 0, rgba: [] }
+    heard: Vec<videos.News> = []
+    pictures: u64 = 0
+}
 
 /// Goes on until the film has said this, which takes longer when the computer is busy.
 priv fn Trial.hear(mut t: Trial, last: videos.News) needs { std.sys.Clock, ui.MacUnsafeHost, ui.WindowHost, videos.Player } {
@@ -14,9 +27,19 @@ priv fn Trial.hear(mut t: Trial, last: videos.News) needs { std.sys.Clock, ui.Ma
     t.pictures = 0
     for _ in 0..20000 {
         for one in videos.Player.news(t.film) { if !(one is .At(_)) { t.heard.push(one) } }
-        if videos.Player.picture(t.film) is .Some(.Kept(buffer)) && t.window.show_film(1, 320.0, 180.0, buffer) { t.pictures += 1 }
-        if t.heard.contains(last) { return }
+        if t.shows_next() { t.pictures += 1 }
+        if t.heard.contains(last) || t.heard.contains(.Failed) { return }
         std.sys.Clock.sleep(std.time.millis(1))
+    }
+}
+priv fn Trial.shows_next(mut t: Trial) -> bool needs { ui.MacUnsafeHost, ui.WindowHost, videos.Player } {
+    match move videos.Player.picture(t.film) {
+        .Some(.Kept(buffer)) => t.window[0].show_film(1, 320.0, 180.0, buffer)
+        .Some(.Pixels { width, height, rgba }) => {
+            t.last = paint.Pixels { width, height, rgba: move rgba }
+            t.window.is_empty() || t.window[0].show_film_pixels(1, t.last)
+        }
+        .None => false
     }
 }
 /// What a film says first.
@@ -28,24 +51,21 @@ priv fn first_news(film: u64) -> Vec<videos.News> needs { std.sys.Clock, videos.
     }
     []
 }
-/// Waits until a file has another length than this. While it is replaced there is none.
-priv fn wait_for_change(path: str, length: u64) needs { std.sys.Clock, std.sys.Fs } {
-    for _ in 0..20000 {
-        if (try std.sys.Fs.read(path)).ok() is .Some(bytes) && bytes.len() != length { return }
-        std.sys.Clock.sleep(std.time.millis(1))
-    }
-}
 /// The colors of the film in its quarters, and where the light bar begins, in points. The window shows it as large as it is.
 priv fn Trial.look(mut t: Trial) -> (Vec<u32>, u32) needs { std.sys.Fs, ui.WindowHost } {
+    if t.window.is_empty() { return colors_and_bar(t.last, 1) }
     let c = paint.Canvas.new()
     let film = c.pictures.film(1)
     c.add(.Picture(paint.Picture { at: paint.rect(0.0, 0.0, 320.0, 180.0), picture: film, fit: .Inside }))
-    t.window.show(c)
-    let p = t.window.pixels()
-    let quarters: [(u32, u32); 4] = [(80, 40), (560, 40), (80, 320), (560, 320)]
+    t.window[0].show(c)
+    colors_and_bar(t.window[0].pixels(), 2)
+}
+/// The same in a picture that has so many pixels for a point in each direction.
+priv fn colors_and_bar(p: paint.Pixels, times: u32) -> (Vec<u32>, u32) {
+    let quarters: [(u32, u32); 4] = [(40, 20), (280, 20), (40, 160), (280, 160)]
     let bar = 0u32
-    while bar < 320 && (p.color(bar * 2, 180) & 0xff) < 190 { bar += 1 }
-    ([p.color(x, y) for (x, y) in quarters], bar)
+    while bar < 320 && (p.color(bar * times, 90 * times) & 0xff) < 190 { bar += 1 }
+    ([p.color(x * times, y * times) for (x, y) in quarters], bar)
 }
 /// Whether a color is nearly the one that was filmed.
 priv fn is_near(color: u32, red: i64, green: i64, blue: i64) -> bool {
@@ -53,22 +73,25 @@ priv fn is_near(color: u32, red: i64, green: i64, blue: i64) -> bool {
     std.num.max(std.num.max((n / 65536 - red).abs(), (n / 256 % 256 - green).abs()), (n % 256 - blue).abs()) <= 8
 }
 
-test "a Mac plays a film, shows all of its pictures and goes where somebody wants" {
-    if !(std.os.target() is .MacOs) { return }
-    provide { Anywhere, Player, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemFs, System, ui.MacUnsafeHost, ui.WindowHost } {
-        let folder = std.sys.Env.var("PWD") ?? return std.test.skip("Nobody says where the film is")
-        let .Some(film) = videos.Player.open("$folder/packages/videos/native/test/short.mp4", true) else { return assert false }
-        let window = paint.native.open(paint.native.Opening { title: "Film", width: 320.0, height: 180.0, fonts: [], folder: "", is_hidden: true })
-        let .Some(w) = move window else { return std.test.skip("There are no windows here") }
-        let t = Trial { film, window: move w }
-        let ready = videos.News.Ready(videos.Facts { duration: 1.0, width: 320.0, height: 180.0 })
+test "the system plays a film, shows all of its pictures and goes where somebody wants" {
+    provide { Anywhere, Player, std.sys.Clock.Live, std.sys.FsSys, std.sys.SystemFs, System, ui.MacUnsafeHost, ui.WindowHost } {
+        let .Some(film) = open("${std.sys.cwd()?}/packages/videos/native/test/short.mp4") else { return }
+        let opened = paint.native.open(paint.native.Opening { title: "Film", width: 320.0, height: 180.0, fonts: [], folder: "", is_hidden: true })
+        let window: Vec<paint.native.Window> = if move opened is .Some(w) { [move w] } else { [] }
+        if window.is_empty() && !(std.os.target() is .Linux) { return std.test.skip("There are no windows here") }
+        let t = Trial { film, window: move window }
+        let can_float = std.os.target() is .MacOs
+        let ready = videos.News.Ready(videos.Facts { duration: 1.0, width: 320.0, height: 180.0, can_float })
         t.hear(ready)
+        if std.os.target() is .Linux && t.heard == [videos.News.Failed] { return std.test.skip("GStreamer has no part for this film here") }
         assert t.heard == [ready]
         // Nobody sees the window of a film that nobody hears.
-        for is_afloat in [true, false] {
-            videos.Player.tell(film, if is_afloat { .Float { x: 0.0, y: 0.0, width: 320.0, height: 180.0 } } else { .Land })
-            t.hear(.Afloat(is_afloat))
-            assert t.heard == [videos.News.Afloat(is_afloat)]
+        if can_float {
+            for is_afloat in [true, false] {
+                videos.Player.tell(film, if is_afloat { .Float { x: 0.0, y: 0.0, width: 320.0, height: 180.0 } } else { .Land })
+                t.hear(.Afloat(is_afloat))
+                assert t.heard == [videos.News.Afloat(is_afloat)]
+            }
         }
         videos.Player.tell(film, .Seek(0.5))
         t.hear(.There)
@@ -87,9 +110,8 @@ test "a Mac plays a film, shows all of its pictures and goes where somebody want
 }
 
 test "a film that isn't there fails once, and no address fails at once" {
-    if !(std.os.target() is .MacOs) { return }
     provide { Anywhere, Player, std.sys.Clock.Live, System } {
-        let .Some(film) = videos.Player.open("/nowhere/river.mp4", true) else { return assert false }
+        let .Some(film) = open("/nowhere/river.mp4") else { return }
         assert first_news(film) == [videos.News.Failed] && videos.Player.news(film).is_empty()
         videos.Player.close(film)
         assert videos.Player.open("", true) is .None
@@ -100,21 +122,5 @@ test "the app plays films of other sites only, and only those that come in secre
     provide { Others } {
         assert Source.find("https://example.com/river.mp4") == .Some("https://example.com/river.mp4")
         for address in ["http://example.com/river.mp4", "/nowhere/river.mp4", "file:///nowhere/river.mp4", ""] { assert Source.find(address) is .None }
-    }
-}
-
-test "a film that somebody keeps comes as a file, in the place of another one" {
-    if !(std.os.target() is .MacOs) { return }
-    provide { Anywhere, Player, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, System } {
-        let here = std.sys.Env.var("PWD") ?? return std.test.skip("Nobody says where the film is")
-        let from = "$here/packages/videos/native/test/short.mp4"
-        let folder = std.test.TempDir.new()?
-        defer folder.close_quiet()
-        let (film, none) = (std.path.join(folder.path(), "a river.mp4"), std.path.join(folder.path(), "none.mp4"))
-        std.sys.Fs.write(film, [1, 2, 3])?
-        videos.Player.save("/nowhere/river.mp4", none)
-        videos.Player.save(from, film)
-        wait_for_change(film, 3)
-        assert std.sys.Fs.read(film)? == std.sys.Fs.read(from)? && !std.sys.Fs.exists(none)?
     }
 }

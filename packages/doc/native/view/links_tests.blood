@@ -1,0 +1,102 @@
+/// Tab goes to the links of a document that can only be read.
+namespace doc.native
+
+/// A document with links in some of its blocks: `[1:text]` is a text with the first address, which can have a mark after the
+/// number, and `[x:text]` one with an address that isn't safe.
+priv fn linked(mut p: doc.Pool, text: str) -> doc.Node {
+    let blocks: Vec<doc.Node> = []
+    for one in text.split("|") {
+        let inside: Vec<doc.Node> = []
+        for part in one.replace("[", "^[").replace("]", "^").split("^") {
+            if part.is_empty() { continue }
+            if !part.starts_with("[") {
+                inside.push(p.words(part))
+                continue
+            }
+            let (name, said) = (part[1..part.find(":") ?? 1].clone(), part[(part.find(":") ?? 0) + 1..].clone())
+            let marks: Vec<doc.Mark> = [.Link { href: if name.starts_with("x") { "javascript:run()" } else { "https://${name[..1]}.b" }, title: .None }]
+            if name.ends_with("*") { marks.push(.Strong) }
+            let set = p.mark_set(move marks)
+            inside.push(p.text_node(said, set))
+        }
+        let line = p.node(.Paragraph, move inside)
+        blocks.push(if one.starts_with("> ") { p.node(.Blockquote, [line]) } else { line })
+    }
+    p.node(.Doc(.Mdx), move blocks)
+}
+/// What the links say that Tab goes to from a position on.
+priv fn walk(p: doc.Pool, d: doc.Node, from: u64, is_back: bool) -> str {
+    let (out, at): (Vec<str>, u64) = ([], from)
+    while link_beside(p, d, 0, at, is_back) is .Some(h) {
+        out.push(p.text_between(d, h.from, h.to, doc.Gaps {}))
+        at = if is_back { h.from } else { h.to }
+    }
+    std.text.join(out, ", ")
+}
+
+test "texts beside each other with the same link are one, and one without an address is none" {
+    let p = doc.Pool.new()
+    let d = linked(mut p, "See [1:one] and [2:tw][2*:o][2: too][3:three].|No [x:link] here|> [1:in a quote]|[1:last]")
+    let end = p.content(d).size()
+    assert walk(p, d, 0, false) == "one, two too, three, in a quote, last"
+    assert walk(p, d, end, true) == "last, in a quote, three, two too, one"
+    // From where somebody has pressed, it goes on to what comes after that or before it.
+    let after_one: u64 = 1 + "See one".len()
+    assert walk(p, d, after_one, false) == "two too, three, in a quote, last" && walk(p, d, after_one, true) == "one"
+    assert walk(p, d, after_one - 1, false) == "two too, three, in a quote, last" && walk(p, d, after_one - 1, true) == ""
+}
+
+test "the place where Tab goes on stays where it is when something else changes" {
+    let p = doc.Pool.new()
+    let before = linked(mut p, "See [1:one].|And [2:two].|[3:three]")
+    let second = link_beside(p, before, 0, 9, false) ?? return std.test.fail_msg("There is no second link")
+    // The document then, which link has the focus, and which ones come after that.
+    let after: [(str, str, str)] = [
+        ("See [1:one].|And [2:two].|[3:three] [4:four]", "two", "three, four"), ("New|See [1:one].|And [2:two].|[3:three]", "two", "three")
+        ("See [1:one].|And [2:twelve].|[3:three]", "twelve", "three"), ("See [1:one].|And two.|[3:three]", "", "three")
+        ("See [1:one].|And [4:two].|[3:three]", "", "two, three"), ("See [1:one].|[3:three]", "", "three")
+    ]
+    for (text, focused, behind) in after {
+        let now = linked(mut p, text)
+        let h = second.followed(p, before, now)
+        let at = if h.is_link { p.text_between(now, h.from, h.to, doc.Gaps {}) } else { "" }
+        assert at == focused && walk(p, now, h.to, false) == behind
+    }
+}
+
+/// A window with such a document, which is long enough to scroll.
+priv fn linked_page(text: str) -> Option<Trial> needs { view.native.Host, std.sys.Clock.TestControl } {
+    let t = open_around("$SCROLLS a:focus-visible { outline: 2px solid #102030 }", "a")?
+    let d = linked(mut t.raw.desk.state.pool, text)
+    t.raw.desk.state.shown = Shown { doc: d, selection: t.raw.desk.state.pool.selection_at_start(d), editable: false, can_drag: true }
+    t.raw.screen.let_write("document", false)
+    t.raw.desk.draw_again()
+    t.step(0)
+    .Some(move t)
+}
+/// Presses Tab, and gives the places of the rings that are painted then.
+priv fn Trial.tab(mut t: Trial, is_back: bool = false) -> Vec<paint.Rect> needs { view.native.Host, std.sys.Clock.TestControl } {
+    let _ = t.raw.screen.window.ui.post_event(ui.engine.EV_KEY, if is_back { 2 } else { 0 }, 9, 0)
+    t.step(0)
+    let out: Vec<paint.Rect> = []
+    for mark in t.raw.screen.canvas.marks { if mark is .Fill(f) && f.line > 0.0 && f.line_color == styles.rgba(0x102030ff) { out.push(f.at) } }
+    out
+}
+
+test "a link with the focus has a ring, and comes to the middle when it was out of sight" {
+    provide { view.native.Unseen } {
+        let lines = std.text.join(["Line $i" for i in 0..30], "|")
+        let .Some(t) = linked_page("[1:one] and [2:two]|$lines|[3:three]|$lines") else { return std.test.skip("There are no windows here") }
+        let first = t.tab()
+        assert !first.is_empty() && t.raw.desk.state.view.focused_link() == .Some(1)
+        let y = t.raw.desk.state.view.y
+        assert t.tab() != first && t.raw.desk.state.view.y == y
+        // The third one is far below.
+        let _ = t.tab()
+        let (v, at): (view View, u64) = (t.raw.desk.state.view, t.raw.desk.state.view.focused_link() ?? 0)
+        let place = v.rects(at, at + 5)[0]
+        assert v.y < y && std.f64.abs(place.y + place.h / 2.0 - 100.0) <= 1.0
+        // After the last one nothing in there has the focus, and the ring is gone.
+        assert t.tab().is_empty() && t.raw.screen.ring_in("document") is .None
+    }
+}

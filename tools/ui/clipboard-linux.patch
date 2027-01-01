@@ -1,31 +1,52 @@
 diff --git a/ui/linux/wayland_linux.c b/ui/linux/wayland_linux.c
-index 6963041..7d52a35 100644
+index 6963041..fa79345 100644
 --- a/ui/linux/wayland_linux.c
 +++ b/ui/linux/wayland_linux.c
-@@ -103,6 +103,12 @@ typedef struct WlClipState {
+@@ -103,6 +103,15 @@ typedef struct WlClipState {
      uint64_t                       pend_ns;
  } WlClipState;
  
-+// GT Page: its own clipboard has more formats than the one below. It hears when there is a connection, when something may
-+// have come in, with the number of the last key or click, and when the connection ends. Other programs have none of these.
++// GT Page: its own clipboard has more formats than the one below, and what is dragged comes over the same object. It hears
++// when there is a connection, when something may have come in, with the number of the last key or click and the keys that are
++// held, when somebody presses the left button on a surface, with the number of that, or lets go of it, with 0, and when the
++// connection ends. Other programs have none of these.
 +__attribute__((weak)) void gt_clip_meet(struct wl_display *display);
-+__attribute__((weak)) void gt_clip_hear(struct wl_display *display, uint32_t serial);
++__attribute__((weak)) void gt_clip_hear(struct wl_display *display, uint32_t serial, uint32_t mods);
++__attribute__((weak)) void gt_clip_press(struct wl_display *display, struct wl_surface *surface, uint32_t serial);
 +__attribute__((weak)) void gt_clip_part(struct wl_display *display);
 +
  static pthread_mutex_t g_wl_clip_mu = PTHREAD_MUTEX_INITIALIZER;
  static WlClipState     g_wl_clip[UI_MAX_WINDOWS];
  static uint64_t        g_wl_clip_nonce = 0uLL;
-@@ -280,7 +286,9 @@ static bool wl_clip_dispatch_src_pending(const LinuxShell *s) {
+@@ -280,7 +289,9 @@ static bool wl_clip_dispatch_src_pending(const LinuxShell *s) {
      pthread_mutex_lock(&g_wl_clip_mu);
      WlClipState *cs = wl_clip_find_locked(s);
      struct wl_event_queue *q = cs ? cs->src_queue : NULL;
 +    uint32_t serial = cs ? cs->last_serial : 0u; // GT Page
      pthread_mutex_unlock(&g_wl_clip_mu);
-+    if (gt_clip_hear) gt_clip_hear(s->wl_dpy, serial); // GT Page
++    if (gt_clip_hear) gt_clip_hear(s->wl_dpy, serial, xkb_mods(s->xkb_st)); // GT Page
      if (!q) return true;
      return wl_display_dispatch_queue_pending(s->wl_dpy, q) >= 0;
  }
-@@ -1433,6 +1441,7 @@ static bool create_toplevel(LinuxShell *s, const char *app_id) {
+@@ -685,6 +696,9 @@ static const struct wl_data_source_listener wl_clip_ds_l = {
+ };
+ 
+ static void wl_clip_ensure_device(LinuxShell *s) {
++    // GT Page: desktops give everything that is dragged to each such object of a program. This one would be done with it at
++    // once, and the desktop then ends the drag for the other one too.
++    if (gt_clip_meet) return;
+     if (!s || !s->wl_seat) return;
+     WlClipState *cs = wl_clip_find(s);
+     if (!cs || cs->dev || !cs->mgr) return;
+@@ -891,6 +905,7 @@ static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t,
+         bool pressed = state == WL_POINTER_BUTTON_STATE_PRESSED;
+         uint8_t bit = (uint8_t)(1u << btn);
+         if (pressed) s->ptr_buttons |= bit; else s->ptr_buttons &= (uint8_t)~bit;
++        if (gt_clip_press && btn == UI_BUTTON_LEFT) gt_clip_press(s->wl_dpy, s->wl_surf, pressed ? ser : 0u); // GT Page
+         push_point(s, pressed ? EV_DOWN : EV_UP, xkb_mods(s->xkb_st) | (btn << UI_BUTTON_SHIFT), s->ptr_x, s->ptr_y);
+     }
+ }
+@@ -1433,6 +1448,7 @@ static bool create_toplevel(LinuxShell *s, const char *app_id) {
  }
  
  UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
@@ -33,7 +54,7 @@ index 6963041..7d52a35 100644
      wl_clip_release(s);
  #if UI_LINUX_HAS_TEXT_INPUT
      if (s->ti) { zwp_text_input_v3_destroy(s->ti); s->ti = NULL; }
-@@ -1501,6 +1510,7 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
+@@ -1501,6 +1517,7 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
      s->scale = (float)sc;
      s->wl_buffer_scale = 1;
  

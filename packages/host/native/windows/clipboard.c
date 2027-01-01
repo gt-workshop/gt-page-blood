@@ -1,12 +1,16 @@
-// The clipboard of Windows. It has only one, so a name is left out.
+// The clipboard of Windows, and what somebody drops. There is only one clipboard, so a name is left out.
+#define COBJMACROS
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <objidl.h>
+#include <ole2.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
-enum { HTML, TEXT, MADE_UP, FORMATS };
+// Only something dropped has addresses.
+enum { HTML, TEXT, MADE_UP, ADDRESSES, FORMATS };
 struct clip { uint8_t *data[FORMATS]; size_t size[FORMATS]; };
 
 // Another program may be using it for a moment.
@@ -25,14 +29,24 @@ static void keep(struct clip *clip, int format, const void *data, size_t size) {
   memcpy(clip->data[format], data, size);
   clip->size[format] = size;
 }
-static void keep_text(struct clip *clip, const wchar_t *text, size_t length) {
+static void keep_wide(struct clip *clip, int format, const wchar_t *text, size_t length) {
   // A text ends at its first zero, and the memory behind it can be longer.
   int count = (int)wcsnlen(text, length);
   int size = count ? WideCharToMultiByte(CP_UTF8, 0, text, count, NULL, 0, NULL, NULL) : 0;
-  clip->data[TEXT] = malloc(size ? (size_t)size : 1);
-  if (!clip->data[TEXT]) return;
-  clip->size[TEXT] = size ? (size_t)WideCharToMultiByte(CP_UTF8, 0, text, count, (char *)clip->data[TEXT], size, NULL, NULL) : 0;
+  clip->data[format] = malloc(size ? (size_t)size : 1);
+  if (!clip->data[format]) return;
+  clip->size[format] = size ? (size_t)WideCharToMultiByte(CP_UTF8, 0, text, count, (char *)clip->data[format], size, NULL, NULL) : 0;
 }
+// What another program gives in one of these formats.
+static void keep_memory(struct clip *clip, int format, HGLOBAL found, bool is_wide) {
+  const void *data = found ? GlobalLock(found) : NULL;
+  if (!data) return;
+  size_t size = GlobalSize(found);
+  if (is_wide) keep_wide(clip, format, data, size / sizeof(wchar_t));
+  else keep(clip, format, data, format == MADE_UP ? size : strnlen(data, size));
+  GlobalUnlock(found);
+}
+static UINT made_up_format(void) { return RegisterClipboardFormatW(L"Chromium Web Custom MIME Data Format"); }
 
 // Keeps what is on the clipboard now. Returns 0 when it can't be had.
 uint64_t gt_clip_take(const uint8_t *name, size_t name_size) {
@@ -40,17 +54,32 @@ uint64_t gt_clip_take(const uint8_t *name, size_t name_size) {
   struct clip *clip = calloc(1, sizeof *clip);
   if (!clip) return 0;
   if (!open_clipboard(NULL)) { free(clip); return 0; }
-  const UINT formats[FORMATS] = { html_format(), CF_UNICODETEXT, RegisterClipboardFormatW(L"Chromium Web Custom MIME Data Format") };
-  for (int i = 0; i < FORMATS; i++) {
-    HGLOBAL found = IsClipboardFormatAvailable(formats[i]) ? GetClipboardData(formats[i]) : NULL;
-    const void *data = found ? GlobalLock(found) : NULL;
-    if (!data) continue;
-    size_t size = GlobalSize(found);
-    if (i == TEXT) keep_text(clip, data, size / sizeof(wchar_t));
-    else keep(clip, i, data, i == HTML ? strnlen(data, size) : size);
-    GlobalUnlock(found);
-  }
+  const UINT formats[] = { html_format(), CF_UNICODETEXT, made_up_format() };
+  for (int i = 0; i < ADDRESSES; i++)
+    if (IsClipboardFormatAvailable(formats[i])) keep_memory(clip, i, GetClipboardData(formats[i]), i == TEXT);
   CloseClipboard();
+  return (uint64_t)(uintptr_t)clip;
+}
+// The same for what another program drops, which comes in one of these formats, and the address that it stands for. Browsers
+// say where a link or a picture leads to, and never where a file is.
+uint64_t gt_clip_take_dropped(IDataObject *from) {
+  struct clip *clip = calloc(1, sizeof *clip);
+  if (!clip) return 0;
+  const struct { int format; UINT name; bool is_wide; } ways[] = {
+    { HTML, html_format(), false }, { TEXT, CF_UNICODETEXT, true }, { TEXT, CF_TEXT, false }, { MADE_UP, made_up_format(), false },
+    { ADDRESSES, RegisterClipboardFormatW(L"text/x-moz-url"), true }, { ADDRESSES, RegisterClipboardFormatW(L"UniformResourceLocatorW"), true },
+    { ADDRESSES, RegisterClipboardFormatW(L"UniformResourceLocator"), false },
+  };
+  for (size_t i = 0; i < sizeof ways / sizeof *ways; i++) {
+    FORMATETC format = { (CLIPFORMAT)ways[i].name, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
+    STGMEDIUM found;
+    if (clip->data[ways[i].format] || FAILED(IDataObject_GetData(from, &format, &found))) continue;
+    keep_memory(clip, ways[i].format, found.hGlobal, ways[i].is_wide);
+    ReleaseStgMedium(&found);
+  }
+  // The title of a link follows in the next line.
+  const uint8_t *end = clip->size[ADDRESSES] ? memchr(clip->data[ADDRESSES], '\n', clip->size[ADDRESSES]) : NULL;
+  if (end) clip->size[ADDRESSES] = (size_t)(end - clip->data[ADDRESSES]);
   return (uint64_t)(uintptr_t)clip;
 }
 // Whether somebody has copied files. Programs say that in one of these ways.
@@ -76,7 +105,7 @@ uint64_t gt_clip_take_picture(const uint8_t *name, size_t name_size) {
   CloseClipboard();
   return (uint64_t)(uintptr_t)clip;
 }
-// How long a format is: 0 is HTML, 1 plain text, and 2 what a page has made up.
+// How long a format is: 0 is HTML, 1 plain text, 2 what a page has made up, and 3 an address.
 uint64_t gt_clip_size(uint64_t clip, int32_t format) { return ((struct clip *)(uintptr_t)clip)->size[format]; }
 void gt_clip_copy(uint64_t clip, int32_t format, uint8_t *out, size_t room) {
   struct clip *from = (struct clip *)(uintptr_t)clip;
@@ -114,15 +143,27 @@ static HGLOBAL plain_memory(const uint8_t *text, size_t size) {
   GlobalUnlock(memory);
   return memory;
 }
-// Puts a text on the clipboard in both formats, or only as plain text when there is no HTML. Returns whether it is there.
+// A text in the formats that other programs get of it, as plain text and as HTML if there is any. Returns how many these are.
+size_t gt_clip_pack(const uint8_t *html, size_t html_size, const uint8_t *text, size_t text_size, UINT formats[2], HGLOBAL memory[2]) {
+  formats[0] = CF_UNICODETEXT;
+  memory[0] = wide_memory(text, text_size);
+  if (!html_size) return 1;
+  formats[1] = html_format();
+  memory[1] = plain_memory(html, html_size);
+  return 2;
+}
+// Puts a text on the clipboard. Returns whether it is there.
 bool gt_clip_put(const uint8_t *name, size_t name_size, const uint8_t *html, size_t html_size, const uint8_t *text, size_t text_size) {
   (void)name; (void)name_size;
   // What is copied has to belong to a window, even to one that nobody sees.
   HWND window = CreateWindowExW(0, L"STATIC", NULL, 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, NULL, NULL);
   bool is_there = window && open_clipboard(window);
   if (is_there) {
-    is_there = EmptyClipboard() && give(CF_UNICODETEXT, wide_memory(text, text_size));
-    if (html_size) is_there = give(html_format(), plain_memory(html, html_size)) && is_there;
+    UINT formats[2];
+    HGLOBAL memory[2];
+    size_t count = gt_clip_pack(html, html_size, text, text_size, formats, memory);
+    is_there = EmptyClipboard();
+    for (size_t i = 0; i < count; i++) is_there = give(formats[i], memory[i]) && is_there;
     CloseClipboard();
   }
   if (window) DestroyWindow(window);

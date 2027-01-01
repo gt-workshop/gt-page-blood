@@ -16,6 +16,10 @@ struct Images {
     next: Option<f64> = .None
     /// Whether they wait, because nobody sees the window.
     is_waiting: bool = false
+    /// The large ones that somebody paints beside the window.
+    later: Later = .{}
+    /// Whether the processor has got more since [[Window.tidy_up]] last looked.
+    has_new: bool = false
 }
 
 /// A picture in one size, in pixels, turned by so many steps.
@@ -25,7 +29,7 @@ struct Shown { picture: u32, width: u32, height: u32, turn: u32, colors: Colors 
 /// all of it. Then `seen` says how much is left of its own, from 0 to 255.
 @derive(Copy, Eq, Hash)
 enum Colors { Own, White, Mixed { red: u8, green: u8, blue: u8, seen: u8 } }
-priv fn Shown.pixels(s: Shown) -> u64 { s.width.to_u64() * s.height.to_u64() }
+fn Shown.pixels(s: Shown) -> u64 { s.width.to_u64() * s.height.to_u64() }
 @derive(Copy)
 struct There { id: ui.ImageId, used: u64, is_solid: bool }
 /// A picture that the graphics processor has, where it goes, and the part of it that is seen there, from 0 to 1. Nothing
@@ -36,6 +40,8 @@ struct Image { id: ui.ImageId, is_shape: bool, is_solid: bool, at: paint.Rect, p
 priv const MOST_IMAGES: u64 = 900
 /// These take 128 megabytes.
 priv const MOST_PIXELS: u64 = 32 << 20
+/// It takes none with a longer side. One that is higher, such as that of a whole website, is painted smaller and stretched.
+priv const LONGEST_SIDE: f64 = 16384.0
 /// A turned picture is painted again for each of these steps.
 const STEPS: f64 = 120.0
 
@@ -43,30 +49,45 @@ const STEPS: f64 = 120.0
 fn Window.image(
     mut w: Window, pictures: paint.Pictures, p: paint.Picture, colors: Colors = .Own
 ) -> Option<Image> needs { ui.WindowHost, std.sys.Fs } {
+    let fit = w.fit_of(pictures, p, colors)
+    if w.images.read.get_view(p.picture) is .Some(.Film(n)) { return w.film_image(n, p.now(fit.at), fit.part) }
+    if fit.key.width == 0 || fit.key.height == 0 { return .None }
+    let there = w.image_in(pictures, fit.key)?
+    let is_shape = if w.images.read.get_view(p.picture) is .Some(.Shapes(s)) { s.is_shape } else { false }
+    .Some(Image { id: there.id, is_shape, is_solid: there.is_solid, at: p.now(fit.at), part: fit.part })
+}
+/// Where a picture goes, the part of it that is seen there, and the size in which the whole of it has to be painted for that.
+struct Fitted { at: paint.Rect, part: paint.Rect, key: Shown }
+fn Window.fit_of(mut w: Window, pictures: paint.Pictures, p: paint.Picture, colors: Colors) -> Fitted needs { std.sys.Fs } {
     w.read(pictures, p.picture)
     let (at, part) = if w.size_of(p.picture) is .Some((width, height)) { fitted(p, width, height, w.scale) } else { (p.rest ?? p.at, ALL_OF_IT) }
-    if w.images.read.get_view(p.picture) is .Some(.Film(n)) { return w.film_image(n, p.now(at), part) }
-    let key = Shown {
-        picture: p.picture
-        width: (at.w / part.w * w.scale + 0.5).to_u32()
-        height: (at.h / part.h * w.scale + 0.5).to_u32()
-        turn: steps(p.turn), colors
-    }
-    if key.width == 0 || key.height == 0 { return .None }
-    let there = w.image_in(pictures, key)?
-    let is_shape = if w.images.read.get_view(p.picture) is .Some(.Shapes(s)) { s.is_shape } else { false }
-    .Some(Image { id: there.id, is_shape, is_solid: there.is_solid, at: p.now(at), part })
+    let (width, height) = (at.w / part.w * w.scale, at.h / part.h * w.scale)
+    let by = std.num.min(LONGEST_SIDE / std.num.max(width, height), 1.0)
+    let key = Shown { picture: p.picture, width: (width * by + 0.5).to_u32(), height: (height * by + 0.5).to_u32(), turn: steps(p.turn), colors }
+    Fitted { at, part, key }
 }
 priv fn Window.image_in(mut w: Window, pictures: paint.Pictures, key: Shown) -> Option<There> needs { ui.WindowHost } {
     w.move_on(pictures, key.picture)
-    if w.images.there.lookup(key) is .Some(there) {
-        if there.used != w.images.clock { let _ = w.images.there.put(key, There { used: w.images.clock, ..there }) }
-        return .Some(there)
-    }
+    if w.has(key) is .Some(there) { return .Some(there) }
     let .Some(read) = w.images.read.get_view(key.picture) else { return .None }
     let frame: Option<Vec<u8>> = .None
     if w.images.moving.get_view(key.picture) is .Some(m) { frame = .Some(m.pixels(key.width, key.height).pixels) }
-    let .Some(now) = move read.painted(pictures, key, move frame) else {
+    if w.images.later.is_on && frame is .None && read.is_large(key) {
+        w.images.later.lack(key)
+        return w.has(w.nearest(key)?)
+    }
+    let painted = read.painted(file_of(pictures, key.picture), key, move frame)
+    w.keep(key, move painted)
+}
+/// A picture that the processor has in this size. This frame needs it.
+fn Window.has(mut w: Window, key: Shown) -> Option<There> {
+    let there = w.images.there.lookup(key)?
+    if there.used != w.images.clock { let _ = w.images.there.put(key, There { used: w.images.clock, ..there }) }
+    .Some(there)
+}
+/// Gives the processor what was painted of a picture.
+fn Window.keep(mut w: Window, key: Shown, move painted: Option<Painted>) -> Option<There> needs { ui.WindowHost } {
+    let .Some(now) = move painted else {
         // Nobody has to try again.
         let _ = w.images.read.put(key.picture, .Nothing)
         return .None
@@ -76,6 +97,7 @@ priv fn Window.image_in(mut w: Window, pictures: paint.Pictures, key: Shown) -> 
     if id.is_none() { return .None }
     let there = There { id, used: w.images.clock, is_solid: now.is_solid }
     w.images.pixels += key.pixels()
+    w.images.has_new = true
     let _ = w.images.there.put(key, there)
     .Some(there)
 }
@@ -93,15 +115,17 @@ priv fn Window.move_on(mut w: Window, pictures: paint.Pictures, picture: u32) ne
     if next is .Some(at) { w.images.next = .Some(std.num.min(at, w.images.next ?? at)) }
     if !is_new { return }
     // What the processor has of it is the frame before.
-    for key in w.images.there.keys() {
-        if key.picture != picture { continue }
-        let .Some(there) = w.images.there.remove(key) else { continue }
-        w.images.pixels -= key.pixels()
-        w.ui.release_image(there.id)
-    }
+    for key in w.images.there.keys() { if key.picture == picture { w.let_go(key) } }
 }
-/// When a picture on the canvas that was shown last goes on by itself, in the time that [[Window.show]] was told.
-pub fn Window.next_frame(w: Window) -> Option<f64> { if w.images.is_waiting { .None } else { w.images.next } }
+priv fn Window.let_go(mut w: Window, key: Shown) needs { ui.WindowHost } {
+    let .Some(there) = w.images.there.remove(key) else { return }
+    w.images.pixels -= key.pixels()
+    w.ui.release_image(there.id)
+}
+/// When a picture on the canvas that was shown last goes on by itself or has come, in the time that [[Window.show]] was told.
+pub fn Window.next_frame(w: Window) -> Option<f64> {
+    if w.images.is_waiting { .None } else if w.images.later.is_ready { .Some(w.images.now) } else { w.images.next }
+}
 /// Says whether somebody can see some of the window. As in a browser, GIFs wait while nobody does.
 pub fn Window.set_seen(mut w: Window, is_seen: bool) { w.images.is_waiting = !is_seen }
 
@@ -116,9 +140,22 @@ priv fn Window.make_room(mut w: Window, pixels: u64) needs { ui.WindowHost } {
         }
         let .Some((key, there)) = oldest else { return }
         if there.used == w.images.clock { return }
-        let _ = w.images.there.remove(key)
-        w.images.pixels -= key.pixels()
-        w.ui.release_image(there.id)
+        w.let_go(key)
+    }
+}
+/// The side of a picture from which it counts whether the processor still needs it.
+priv const SIDE: u64 = 256
+/// Takes the pictures away whose place another size has taken since, as while somebody makes the window larger, and those that
+/// the canvas has forgotten. Small ones stay for the next time, such as icons in the colors that they have below the mouse.
+fn Window.tidy_up(mut w: Window, pictures: paint.Pictures) needs { ui.WindowHost } {
+    if !std.mem.replace(mut w.images.has_new, false) { return }
+    let (shown, others): (Vec<Shown>, Vec<Shown>) = ([], [])
+    for (key, there) in w.images.there.entries() {
+        if key.pixels() < SIDE * SIDE { continue }
+        if there.used == w.images.clock { shown.push(key) } else { others.push(key) }
+    }
+    for key in others {
+        if pictures.all[key.picture.to_u64()] is .Gone || shown.any({ one => one.is_same_picture(key) }) { w.let_go(key) }
     }
 }
 

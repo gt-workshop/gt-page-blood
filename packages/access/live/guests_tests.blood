@@ -10,7 +10,7 @@ priv struct Block { id: u32, words: Vec<str>, has_bar: bool = false, tab: str = 
 priv fn draw_whole(mut v: view.View<u32>, body: |mut view.View<u32>| -> ()) {
     v.div("") { mut v =>
         v.attr(.Contenteditable, "true")
-        v.role("textbox")
+        v.role(.Textbox)
         v.label("Document")
         body(mut v)
     }
@@ -21,7 +21,7 @@ priv fn Block.tree(b: Block) -> view.Tree {
         v.div("") { mut v =>
             v.div("") { mut v => v.attr(.Contenteditable, "false") }
             v.div("") { mut v =>
-                if !b.tab.is_empty() { v.role("tabpanel"); v.label(b.tab) }
+                if !b.tab.is_empty() { v.role(.Tabpanel); v.label(b.tab) }
                 for word in b.words { v.say(.P, "", word) }
             }
         }
@@ -65,9 +65,9 @@ priv fn Register.open(mut r: Register, blocks: [Block], name: str = "Before") {
             v.button("") { mut v => v.text("Edit ${b.id}") }
             if !b.tab.is_empty() {
                 v.div("") { mut v =>
-                    v.role("tablist")
+                    v.role(.Tablist)
                     for tab in ["Other", b.tab.clone()] {
-                        v.button("") { mut v => v.role("tab"); v.bool(.AriaSelected, tab == b.tab); v.text(tab) }
+                        v.button("") { mut v => v.role(.Tab); v.bool(.AriaSelected, tab == b.tab); v.text(tab) }
                     }
                 }
             }
@@ -132,10 +132,13 @@ test "a tab that the window draws and what it opens in a block lead to each othe
 
 test "a guest that changes is told as if all of it was new" (seed: u64) {
     let dice = std.rand.seeded(seed)
-    let r = Register {}
+    let r = Register { counts_things: true }
     let blocks: Vec<Block> = []
     let next: u32 = 0
     r.open(blocks)
+    let _ = r.take_news()
+    let kept: Map<u32, Vec<u32>> = Map.new()
+    r.write_down(view.NOWHERE, mut kept)
     for _ in 0..40 {
         let changed: Set<u32> = Set.new()
         for _ in 0..dice.below(3) {
@@ -158,16 +161,45 @@ test "a guest that changes is told as if all of it was new" (seed: u64) {
         // The window can show something else before its guest does, or after that.
         let name = "Before ${dice.below(3)}"
         let is_early = dice.below(2) == 0
-        if is_early { r.open(blocks, name) }
+        if is_early { r.open(blocks, name); assert r.follow(mut kept) == "" }
         let known = [(b.id, r.named("a${b.id} ")) for b in blocks]
         let _ = r.visit(visit_of(blocks, { b => changed.contains(b.id) }))
-        if !is_early { r.open(blocks, name) }
+        assert r.follow(mut kept) == ""
+        if !is_early { r.open(blocks, name); assert r.follow(mut kept) == "" }
         let fresh = Register {}
         fresh.open(blocks, name)
         let _ = fresh.visit(visit_of(blocks, { _ => true }))
         assert r.all() == fresh.all()
         for (id, was) in known { if was != view.NOWHERE { assert r.named("a$id ") == was } }
     }
+}
+
+/// Notes what is in a thing, and what is in all of that.
+priv fn Register.write_down(r: Register, at: u32, mut kept: Map<u32, Vec<u32>>) {
+    kept.insert(at, r.children(at).to_vec())
+    for one in r.children(at) { r.write_down(one, mut kept) }
+}
+/// Does to such a copy what the news say. Gives what is wrong in it then.
+priv fn Register.follow(mut r: Register, mut kept: Map<u32, Vec<u32>>) -> str {
+    let news = r.take_news()
+    for one in news.gone {
+        let all = kept.lookup(one.parent) ?? []
+        assert all.try_remove(one.place.to_u64()) == .Some(one.thing)
+        kept.insert(one.parent, move all)
+    }
+    for at in news.come {
+        let all = kept.lookup(r.parent(at)) ?? []
+        all.insert(r.entry(at).place.to_u64(), at) ?? ()
+        kept.insert(r.parent(at), move all)
+        r.write_down(at, mut kept)
+    }
+    // What is in another order is only told for the thing around it.
+    for c in news.changes { if c.what is .Inside { kept.insert(c.thing, r.children(c.thing).to_vec()) } }
+    let now: Map<u32, Vec<u32>> = Map.new()
+    r.write_down(view.NOWHERE, mut now)
+    let wrong = ["$at has ${kept.lookup(at) ?? []} and not $inside" for (at, inside) in now.entries() if (kept.lookup(at) ?? []) != inside]
+    if wrong.is_empty() { return "" }
+    "${std.text.join(wrong, ", ")} whole ${r.guest.whole} gone ${news.gone} come ${news.come} ${[c.thing for c in news.changes if c.what is .Inside]}"
 }
 
 test "what somebody writes in a guest is an edit of all of it" {
@@ -178,13 +210,13 @@ test "what somebody writes in a guest is an edit of all of it" {
     let whole = r.parent(r.parent(r.named("One")))
     let first = r.take_news()
     assert first.edits == [Edit { thing: whole, start: Point { of: r.named("One") }, new: "OneTwoThree" }]
-    assert first.changes.len() == 1 && first.changes[0] == Change { thing: whole, what: .Written }
+    assert [(c.thing, c.what) for c in first.changes] == [(view.NOWHERE, .Inside), (whole, .Inside), (whole, .Written)]
     // A letter in the second block. Its text has another name for that.
     blocks[1].words[0].push("!")
     let _ = r.visit(visit_of(blocks, { b => b.id == 2 }))
     let news = r.take_news()
     assert news.edits == [Edit { thing: whole, start: Point { of: r.named("Two!"), at: 3 }, new: "!" }]
-    assert [c.what for c in news.changes] == [.Named, .Written]
+    assert [c.what for c in news.changes] == [.Written, .Named]
     // It goes away. What follows is where it was.
     let _ = blocks.try_remove(1)
     let _ = r.visit(visit_of(blocks, { _ => false }))

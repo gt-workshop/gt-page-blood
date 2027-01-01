@@ -12,6 +12,37 @@ fn Brush.paint_picture(b: Brush, mut c: paint.Canvas, t: view.Tree, node: u32, o
     let box = at.snapped(b.on.scale)
     c.add(.Picture(tinted(paint.Picture { at: box, picture: number, corners: paint.corners_of(style.paint.radius, box) }, style.paint)))
 }
+/// Puts the pictures on the canvas that nobody sees yet but that are near, as far as the document is laid out. To paint a large
+/// one takes the window a moment, and then it is there before somebody scrolls to it. See `packages/paint/native/later.blood`.
+fn Brush.put_ahead(b: Brush, mut c: paint.Canvas, all: Block, at: paint.Rect) {
+    let (first, end) = all.between(Reach { from: b.on.seen.y - MARGIN - at.y, to: b.on.seen.bottom() + MARGIN - at.y })
+    for i in first..end {
+        let one: view Block = all.inside[i]
+        let .Some(body) = b.bodies.get(one.id) else { continue }
+        let place = one.at.moved(at.x, at.y)
+        match body.holds {
+            .Blocks => b.put_ahead(mut c, one, place)
+            .Words(w) => b.put_insets_ahead(mut c, body, w, place)
+            .Thing => if one.kind is .Image && !b.on.seen.meets(place) {
+                let own = body.elements.own
+                b.paint_picture(mut c, body.elements.tree, own, one.node, body.looks[own.to_u64()], place)
+            }
+            .Described(_) | .Nothing => ()
+        }
+    }
+}
+/// The same for those in the lines of a block.
+priv fn Brush.put_insets_ahead(b: Brush, mut c: paint.Canvas, body: Body, w: Words, at: paint.Rect) {
+    if w.insets.is_empty() { return }
+    let (x, y) = body.corner(at)
+    for line in w.lines.lines {
+        for p in w.lines.pieces_of(line) {
+            let r = w.lines.whole_rect(line, p)
+            let place = paint.rect(x + r.left, y + r.top, r.width, r.height)
+            if p.kind is .Box && !b.on.seen.meets(place) { let _ = b.put_inset(mut c, body, w, p.box, place) }
+        }
+    }
+}
 /// How a picture looks with the color that its element puts over it. How faint the element is counts for all that is in it,
 /// see [[paint.Canvas.change]].
 priv fn tinted(move p: paint.Picture, s: styles.Paint) -> paint.Picture {
@@ -38,15 +69,21 @@ fn Brush.paint_inset(
     if style.ink.is_hidden { return }
     c.begin_change(paint.Change { seen: style.paint.opacity })
     c.dress(at, style, b.on.scale)
-    let own = framing(style.frame, at.w, b.on.scale).inside(at)
     if w.labels.find_index({ one => one.inset == number }) is .Some(i) {
-        b.paint_label(mut c, inset.look, w.labels[i], own, cover is .Some(_))
-    } else if inset.id == 0 && body.elements.runs.find({ r => r.node == inset.node }) is .Some(run) {
-        b.paint_picture(mut c, body.elements.tree, inset.node, run.of, inset.look, own)
-        if cover is .Some(all) { b.cover(mut c, inset.look, all) }
-    }
+        b.paint_label(mut c, inset.look, w.labels[i], framing(style.frame, at.w, b.on.scale).inside(at), cover is .Some(_))
+    } else if b.put_inset(mut c, body, w, number, at) && cover is .Some(all) { b.cover(mut c, inset.look, all) }
     c.end_change()
     if style.paint.outline.width > 0.0 { outlines.push(Outline { at, look: inset.look }) }
+}
+
+/// Puts a picture in a line on the canvas. Says whether it is one, and not the controls of a component.
+priv fn Brush.put_inset(b: Brush, mut c: paint.Canvas, body: Body, w: Words, number: u32, at: paint.Rect) -> bool {
+    let inset = w.insets[number.to_u64()]
+    if inset.id != 0 { return false }
+    let .Some(run) = body.elements.runs.find({ r => r.node == inset.node }) else { return false }
+    let own = framing(b.looks.look_at(inset.look).style.frame, at.w, b.on.scale).inside(at)
+    b.paint_picture(mut c, body.elements.tree, inset.node, run.of, inset.look, own)
+    true
 }
 
 /// Paints the words of a picture that can't be shown into its box, with the small one in front of them.

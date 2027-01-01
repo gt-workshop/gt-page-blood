@@ -101,7 +101,7 @@ test('the command is the one for the folder that a test is in', async () => {
   }
 });
 
-test('native tests are found in what Blood says about them', () => {
+test('native tests are found in what Blood says about them', (t) => {
   const failures = [
     {
       name: 'spelling.native.a Mac says which words are wrong',
@@ -125,6 +125,12 @@ test('native tests are found in what Blood says about them', () => {
   assert.deepEqual(failedIn(NATIVE), failures);
   assert.deepEqual(failedIn(NATIVE.replaceAll('\n', '\r\n')), failures);
   assert.deepEqual(failedIn('blood: no such package'), []);
+  t.after(() => delete process.env.SANITIZER);
+  process.env.SANITIZER = 'asan';
+  assert.equal(
+    failedIn(NATIVE)[1].command,
+    'SANITIZER=asan SEED=374689 pnpm alone styles test'
+  );
 });
 
 test('the check tells them, although Blood names them where errors go', (t) => {
