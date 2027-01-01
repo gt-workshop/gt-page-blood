@@ -9,7 +9,7 @@ pnpm compare:app sidebar links # those that have one of these words
 pnpm compare:app --list        # which scenes there are
 ```
 
-The original has to answer at http://localhost:9464 (`pnpm build:web && pnpm preview`) and the new version at http://localhost:9463. Once per machine, install the browser with `pnpm --filter gt-page-desktop exec playwright-core install chromium-headless-shell`.
+The original has to answer at http://localhost:9464 (`pnpm original:build:web && pnpm original:preview`) and the new version at http://localhost:9463 (`pnpm dev`, or `pnpm build:web && pnpm preview`). Once per machine, install the browsers with `pnpm browsers`.
 
 | Option                        | What it does                                                             |
 | ----------------------------- | ------------------------------------------------------------------------ |
