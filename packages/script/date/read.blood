@@ -1,0 +1,333 @@
+/// Reading dates the way QuickJS does: first as ISO 8601 has them, and then as people write them.
+namespace script.date
+
+/// A date that was read.
+pub struct Found {
+    pub parts: Vec<f64>
+    /// Whether the parts are in local time, and if not, how many minutes they are ahead of UTC
+    pub is_local: bool
+    pub zone: f64
+}
+/// QuickJS looks at no more than this.
+priv const MOST: u64 = 127
+/// The most that each part after the year can be
+priv const LARGEST: [f64; 5] = [11.0, 31.0, 24.0, 59.0, 59.0]
+
+/// Reads a date, unless there is none.
+pub fn read(text: script.Text) -> Option<Found> {
+    let r = Reader { bytes: [] }
+    for i in 0..std.num.min(text.len(), MOST) {
+        let c = text.unit(i)
+        // A real minus sign counts as a hyphen.
+        r.bytes.push(if c < 256 { c } else if c == 0x2212 { '-' } else { 'x' })
+    }
+    let found = r.iso()
+    if found is .None {
+        r.at = 0
+        found = r.loose()
+    }
+    let .Some(date) = found else { return .None }
+    for i in 0..LARGEST.len() { if date.parts[i + 1] > LARGEST[i] { return .None } }
+    let is_after_midnight = date.parts[MINUTES] + date.parts[SECONDS] + date.parts[MILLISECONDS] > 0.0
+    if date.parts[HOURS] == 24.0 && is_after_midnight { return .None }
+    .Some(date)
+}
+
+priv struct Reader { bytes: Vec<u32>, at: u64 = 0 }
+
+/// The unit ahead, or 0 at the end, which also ends a text in QuickJS
+priv fn Reader.now(r: Reader) -> u32 { if r.at < r.bytes.len() { r.bytes[r.at] } else { 0 } }
+priv fn Reader.eat(mut r: Reader, c: u32) -> bool {
+    if r.now() != c || c == 0 { return false }
+    r.at += 1
+    true
+}
+priv fn is_digit(c: u32) -> bool { c >= '0' && c <= '9' }
+/// Reads a whole number with `least` to `most` digits.
+priv fn Reader.number(mut r: Reader, least: u64, most: u64) -> Option<f64> {
+    let start = r.at
+    let n: f64 = 0.0
+    while is_digit(r.now()) && r.at - start < most {
+        if n >= 100000000.0 {
+            r.at = start
+            return .None
+        }
+        n = n * 10.0 + (r.now() - '0').to_f64()
+        r.at += 1
+    }
+    if r.at - start >= least { return .Some(n) }
+    r.at = start
+    .None
+}
+/// Reads `.123` and leaves the digits after the third one out. Without digits, the milliseconds stay as they are.
+priv fn Reader.milliseconds(mut r: Reader, mut found: Found) -> () {
+    let start = r.at
+    if !(r.eat('.') || r.eat(',')) { return }
+    let (n, worth): (f64, f64) = (0.0, 100.0)
+    while is_digit(r.now()) && r.at - start < 10 {
+        n += (r.now() - '0').to_f64() * worth
+        worth = (worth / 10.0).floor()
+        r.at += 1
+    }
+    if r.at == start + 1 { r.at = start } else { found.parts[MILLISECONDS] = n }
+}
+/// Reads how far a time is ahead of UTC, in minutes: `Z`, `+01:30` or `+0130`, and unless it is strict, also `+1`.
+priv fn Reader.zone(mut r: Reader, is_strict: bool) -> Option<f64> {
+    let start = r.at
+    if r.eat('Z') { return .Some(0.0) }
+    let is_behind = r.now() == '-'
+    if r.eat('+') || r.eat('-') {
+        if r.hours_and_minutes(is_strict) is .Some(n) { return .Some(if is_behind { -n } else { n }) }
+    }
+    r.at = start
+    .None
+}
+priv fn Reader.hours_and_minutes(mut r: Reader, is_strict: bool) -> Option<f64> {
+    let start = r.at
+    let .Some(hours) = r.number(1, 100) else { return .None }
+    let count = r.at - start
+    if is_strict && count != 2 && count != 4 { return .None }
+    while count > 4 {
+        count -= 2
+        hours = (hours / 100.0).floor()
+    }
+    let minutes: f64 = 0.0
+    if count > 2 {
+        minutes = rest(hours, 100.0)
+        hours = (hours / 100.0).floor()
+    } else if r.eat(':') {
+        let .Some(n) = r.number(2, 2) else { return .None }
+        minutes = n
+    } else if is_strict { return .None }
+    if hours > 23.0 || minutes > 59.0 { .None } else { .Some(hours * 60.0 + minutes) }
+}
+
+/// Reads `2018-01-02T23:02:56.927Z` and its shorter forms.
+priv fn Reader.iso(mut r: Reader) -> Option<Found> {
+    let found = Found { parts: [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0], is_local: false, zone: 0.0 }
+    let is_negative = r.now() == '-'
+    if r.eat('-') || r.eat('+') {
+        let .Some(year) = r.number(6, 6) else { return .None }
+        if is_negative && year == 0.0 { return .None }
+        found.parts[YEAR] = if is_negative { -year } else { year }
+    } else {
+        let .Some(year) = r.number(4, 4) else { return .None }
+        found.parts[YEAR] = year
+    }
+    if r.eat('-') {
+        let .Some(month) = r.number(2, 2) else { return .None }
+        if month < 1.0 { return .None }
+        found.parts[MONTH] = month - 1.0
+        if r.eat('-') {
+            let .Some(day) = r.number(2, 2) else { return .None }
+            if day < 1.0 { return .None }
+            found.parts[DAY] = day
+        }
+    }
+    if r.eat('T') {
+        found.is_local = true
+        if !r.iso_time(mut found) {
+            // With a date like this one, what follows has to be right, so nothing else is tried.
+            found.parts[HOURS] = 100.0
+            return .Some(found)
+        }
+        if r.eat(':') {
+            let .Some(seconds) = r.number(2, 2) else { return .None }
+            found.parts[SECONDS] = seconds
+            r.milliseconds(mut found)
+        }
+    }
+    if r.now() != 0 {
+        found.is_local = false
+        let .Some(zone) = r.zone(true) else { return .None }
+        found.zone = zone
+    }
+    if r.now() == 0 { .Some(found) } else { .None }
+}
+priv fn Reader.iso_time(mut r: Reader, mut found: Found) -> bool {
+    let .Some(hours) = r.number(2, 2) else { return false }
+    if !r.eat(':') { return false }
+    let .Some(minutes) = r.number(2, 2) else { return false }
+    found.parts[HOURS] = hours
+    found.parts[MINUTES] = minutes
+    true
+}
+
+/// The names of time zones, with the minutes that they are ahead of UTC. The first one that fits counts.
+priv const ZONES: [(str, f64); 18] = [
+    ("GMT", 0.0)
+    ("UTC", 0.0)
+    ("UT", 0.0)
+    ("Z", 0.0)
+    ("EDT", -240.0)
+    ("EST", -300.0)
+    ("CDT", -300.0)
+    ("CST", -360.0)
+    ("MDT", -360.0)
+    ("MST", -420.0)
+    ("PDT", -420.0)
+    ("PST", -480.0)
+    ("WET", 0.0)
+    ("WEST", 60.0)
+    ("CET", 60.0)
+    ("CEST", 120.0)
+    ("EET", 120.0)
+    ("EEST", 180.0)
+]
+priv const MONTHS: [str; 12] = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
+
+/// What was found of a date in any order.
+priv struct Loose {
+    found: Found
+    has_year: bool = false
+    has_month: bool = false
+    has_time: bool = false
+    /// The numbers that could be a month, a day or a year
+    numbers: Vec<f64> = []
+}
+/// Reads `Jan 2, 2018 11:02 PM`, `1/2/2018` and the like, from left to right.
+priv fn Reader.loose(mut r: Reader) -> Option<Found> {
+    let d = Loose { found: Found { parts: [2001.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0], is_local: true, zone: 0.0 } }
+    loop {
+        while r.eat(' ') {}
+        if r.now() == 0 { break }
+        let c = r.now()
+        // After these, a separator doesn't belong to them.
+        if d.has_time && (r.word("PM") || r.word("AM")) {
+            let is_late = r.bytes[r.at - 2] is 'P' | 'p'
+            let hours = d.found.parts[HOURS]
+            if is_late && hours < 12.0 { d.found.parts[HOURS] = hours + 12.0 }
+            if !is_late && hours == 12.0 { d.found.parts[HOURS] = 0.0 }
+            continue
+        }
+        if c == '+' || c == '-' {
+            if !r.sign(mut d) { return .None }
+        } else if is_digit(c) {
+            if !r.digits(mut d) { return .None }
+        } else if r.month() is .Some(month) {
+            d.found.parts[MONTH] = month
+            d.has_month = true
+            r.skip_word(true)
+        } else if r.zone_name() is .Some(zone) {
+            d.found.zone = zone
+            d.found.is_local = false
+            continue
+        } else if c == '(' {
+            if !r.skip_brackets() { return .None }
+        } else if c == ')' { return .None } else {
+            if d.has_year || d.has_month || d.has_time || d.numbers.len() > 0 { return .None }
+            r.skip_word(false)
+        }
+        while r.now() is '-' | '/' | '.' | ',' { r.at += 1 }
+    }
+    if !place_numbers(mut d) { return .None }
+    d.found.parts[MONTH] -= 1.0
+    .Some(d.found)
+}
+/// Decides which number is the day, the month and the year.
+priv fn place_numbers(mut d: Loose) -> bool {
+    let count = d.numbers.len() + if d.has_year { 1 } else { 0 } + if d.has_month { 1 } else { 0 }
+    if count > 3 { return false }
+    match d.numbers.len() {
+        0 => if !d.has_year { return false }
+        1 => d.found.parts[if d.has_month { DAY } else { MONTH }] = d.numbers[0]
+        2 => if d.has_month && !d.has_year {
+            d.found.parts[YEAR] = full_year(d.numbers[1])
+            d.found.parts[DAY] = d.numbers[0]
+        } else {
+            d.found.parts[MONTH] = d.numbers[0]
+            d.found.parts[DAY] = d.numbers[1]
+        }
+        _ => {
+            d.found.parts[YEAR] = full_year(d.numbers[2])
+            d.found.parts[MONTH] = d.numbers[0]
+            d.found.parts[DAY] = d.numbers[1]
+        }
+    }
+    d.found.parts[MONTH] >= 1.0 && d.found.parts[DAY] >= 1.0
+}
+/// A year of two digits is one between 1950 and 2049.
+priv fn full_year(n: f64) -> f64 { if n < 50.0 { n + 2000.0 } else if n < 100.0 { n + 1900.0 } else { n } }
+
+/// What a sign starts: after a time, how far it is from UTC, and otherwise a year.
+priv fn Reader.sign(mut r: Reader, mut d: Loose) -> bool {
+    if d.has_time && r.zone(false) is .Some(zone) {
+        d.found.zone = zone
+        d.found.is_local = false
+        return true
+    }
+    let is_negative = r.now() == '-'
+    r.at += 1
+    let .Some(year) = r.number(1, 100) else { return true }
+    if is_negative && year == 0.0 { return false }
+    d.found.parts[YEAR] = if is_negative { -year } else { year }
+    d.has_year = true
+    true
+}
+/// What a digit starts: a time, or one of the numbers of the date.
+priv fn Reader.digits(mut r: Reader, mut d: Loose) -> bool {
+    let start = r.at
+    let .Some(n) = r.number(1, 100) else {
+        // More digits than QuickJS reads are a word to it.
+        if d.has_year || d.has_month || d.has_time || d.numbers.len() > 0 { return false }
+        r.skip_word(false)
+        return true
+    }
+    if r.eat(':') {
+        d.found.parts[HOURS] = n
+        let .Some(minutes) = r.number(1, 2) else { return false }
+        d.found.parts[MINUTES] = minutes
+        if r.eat(':') {
+            let .Some(seconds) = r.number(1, 2) else { return false }
+            d.found.parts[SECONDS] = seconds
+            r.milliseconds(mut d.found)
+        }
+        d.has_time = true
+        if r.now() is '+' | '-' && r.zone(false) is .Some(zone) {
+            d.found.zone = zone
+            d.found.is_local = false
+        }
+        return true
+    }
+    if !d.has_year && (r.at - start > 2 || n < 1.0 || n > 31.0) {
+        d.found.parts[YEAR] = if r.at - start > 2 { n } else { full_year(n) }
+        d.has_year = true
+        return true
+    }
+    if d.numbers.len() == 3 { return false }
+    d.numbers.push(n)
+    true
+}
+priv fn Reader.month(mut r: Reader) -> Option<f64> {
+    for i in 0..MONTHS.len() { if r.word(MONTHS[i]) { return .Some(i.to_f64() + 1.0) } }
+    .None
+}
+priv fn Reader.zone_name(mut r: Reader) -> Option<f64> {
+    for (name, zone) in ZONES { if r.word(name) { return .Some(zone) } }
+    .None
+}
+/// Reads a word in capitals or small letters.
+priv fn Reader.word(mut r: Reader, word: str) -> bool {
+    if r.at + word.len() > r.bytes.len() { return false }
+    for i in 0..word.len() {
+        let c = r.bytes[r.at + i]
+        if (if c >= 'a' && c <= 'z' { c - 32 } else { c }) != word.byte(i).to_u32() { return false }
+    }
+    r.at += word.len()
+    true
+}
+/// Goes on to the next space or bracket, or also to the next digit.
+priv fn Reader.skip_word(mut r: Reader, stops_at_digits: bool) -> () {
+    while !(r.now() is 0 | ' ' | '-' | '/' | '(') && !(stops_at_digits && is_digit(r.now())) { r.at += 1 }
+}
+priv fn Reader.skip_brackets(mut r: Reader) -> bool {
+    let depth: u32 = 0
+    while r.now() != 0 {
+        let c = r.now()
+        r.at += 1
+        if c == '(' { depth += 1 }
+        if c == ')' { depth -= 1 }
+        if depth == 0 { return true }
+    }
+    false
+}

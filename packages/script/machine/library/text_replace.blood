@@ -1,0 +1,156 @@
+/// The functions of texts that look for a part, or hand the work to a regular expression.
+namespace script.machine
+
+/// `match`, `matchAll` and `search`: asks the pattern, or a regular expression made of it.
+fn Machine.text_match(mut m: Machine, this: Value, pattern: Value, key: u32) -> Value needs { World } fails { Thrown } {
+    if is_nothing(this) { fail m.type_error("cannot convert to object") }
+    if pattern is .Object {
+        let method = m.get_of(pattern, key)?
+        if key == SYMBOL_MATCH_ALL { m.need_global(pattern)? }
+        if !is_nothing(method) { return m.call(method, pattern, [this])? }
+    }
+    let t = m.to_text(this)?
+    let args: Vec<Value> = [pattern]
+    if key == SYMBOL_MATCH_ALL { args.push(.Text(m.text_of("g"))) }
+    let class = m.known(REGEX)
+    let regex = m.construct(class, args, class)?
+    let method = m.get_of(regex, key)?
+    m.call(method, regex, [.Text(t)])?
+}
+/// Fails for a regular expression without the flag `g`.
+priv fn Machine.need_global(mut m: Machine, pattern: Value) -> () needs { World } fails { Thrown } {
+    if !m.is_regex(pattern)? { return }
+    let flags = m.get_of(pattern, FLAGS)?
+    if is_nothing(flags) { fail m.type_error("cannot convert to object") }
+    if !m.str_of(m.to_text(flags)?).contains("g") { fail m.type_error("regexp must have the 'g' flag") }
+}
+
+fn Machine.text_split(mut m: Machine, this: Value, by: Value, limit: Value) -> Value needs { World } fails { Thrown } {
+    if is_nothing(this) { fail m.type_error("cannot convert to object") }
+    if by is .Object {
+        let method = m.get_of(by, SYMBOL_SPLIT)?
+        if !is_nothing(method) { return m.call(method, by, [this, limit])? }
+    }
+    let t = m.to_text(this)?
+    let most = if limit is .Undefined { 0xffff_ffffu32 } else { m.to_u32(limit)? }.to_u64()
+    let part = m.to_text(by)?
+    let list = m.new_list([])
+    let (length, size) = (m.length(t), m.length(part))
+    if most == 0 || length == 0 && size == 0 { return .Object(list) }
+    if !(by is .Undefined) {
+        if size == 0 { return m.split_units(list, t, std.num.min(length, most))? }
+        let from: u64 = 0
+        loop {
+            let found = m.find(t, part, from)
+            if found < 0 { break }
+            m.add_piece(list, t, from, found.to_u64())?
+            if m.objects[list.id.to_u64()].items.len() == most { return .Object(list) }
+            from = found.to_u64() + size
+        }
+        m.add_piece(list, t, from, length)?
+    } else { m.push(list, .Text(t)) }
+    .Object(list)
+}
+fn Machine.add_piece(
+    mut m: Machine, list: Handle, t: Words, from: u64, to: u64
+) -> () needs { World } fails { Thrown } {
+    m.room_for(list, 1)?
+    m.blocks += 1
+    m.spend(1 + (to - from) / 256)?
+    m.push(list, .Text(m.part(t, from, to)))
+}
+/// The first units of a text, each as a text.
+priv fn Machine.split_units(
+    mut m: Machine, list: Handle, t: Words, count: u64
+) -> Value needs { World } fails { Thrown } {
+    for i in 0..count {
+        m.room_for(list, 1)?
+        m.blocks += 1
+        if i % 8 == 0 { m.spend(1)? }
+        m.push(list, .Text(m.single_at(t, i)))
+    }
+    .Object(list)
+}
+
+fn Machine.text_replace(
+    mut m: Machine, this: Value, wanted: Value, by: Value, is_all: bool
+) -> Value needs { World } fails { Thrown } {
+    if is_nothing(this) { fail m.type_error("cannot convert to object") }
+    if wanted is .Object {
+        if is_all { m.need_global(wanted)? }
+        let method = m.get_of(wanted, SYMBOL_REPLACE)?
+        if !is_nothing(method) { return m.call(method, wanted, [this, by])? }
+    }
+    let t = m.to_text(this)?
+    let part = m.to_text(wanted)?
+    let calls = m.is_callable(by)
+    let plain = if calls { empty() } else { m.to_text(by)? }
+    let length = m.length(t)
+    let at = m.find(t, part, 0)
+    if at < 0 { return .Text(t) }
+    let b = Builder.new()
+    let from: u64 = 0
+    while at >= 0 {
+        let found = at.to_u64()
+        m.write_text(mut b, m.part(t, from, found))?
+        m.spend(1)?
+        if calls {
+            let answer = m.call(by, .Undefined, [.Text(part), .Number(found.to_f64()), .Text(t)])?
+            m.write_text(mut b, m.to_text(answer)?)?
+        } else { m.write_replacement(mut b, t, found, [.Text(part)], .Undefined, plain)? }
+        from = found + m.length(part)
+        if !is_all { break }
+        at = if m.length(part) > 0 { m.find(t, part, from) } else if from < length { from.to_i64() + 1 } else { -1 }
+    }
+    m.write_text(mut b, m.part(t, from, length))?
+    .Text(m.finish_text(mut b))
+}
+/// Writes a replacement, where `$$` and its like stand for parts of what was found at `at`. `captures` holds that
+/// itself, and then what its groups hold.
+fn Machine.write_replacement(
+    mut m: Machine, mut b: Builder, t: Words, at: u64, captures: Vec<Value>, groups: Value, by: Words
+) -> () needs { World } fails { Thrown } {
+    let dollar = m.single('$')
+    let length = m.length(by)
+    let .Text(found) = captures[0] else { return }
+    let done: u64 = 0
+    loop {
+        let next = m.find(by, dollar, done)
+        if next < 0 || next.to_u64() + 1 >= length { break }
+        let start = next.to_u64()
+        m.write_text(mut b, m.part(by, done, start))?
+        done = start + 2
+        let c = m.unit(by, start + 1)
+        match c {
+            '$' => m.write_text(mut b, dollar)?
+            '&' => m.write_text(mut b, found)?
+            '`' => m.write_text(mut b, m.part(t, 0, at))?
+            '\'' => m.write_text(mut b, m.part(t, std.num.min(at + m.length(found), m.length(t)), m.length(t)))?
+            '<' if !(groups is .Undefined) => {
+                let end = m.find(by, m.single('>'), done)
+                if end < 0 { m.write_text(mut b, m.part(by, start, done))? } else {
+                    let value = m.get_of(groups, m.key_of_words(m.part(by, done, end.to_u64())))?
+                    if !(value is .Undefined) { m.write_text(mut b, m.to_text(value)?)? }
+                    done = end.to_u64() + 1
+                }
+            }
+            _ => {
+                let group = if c >= '0' && c <= '9' { (c - '0').to_u64() } else { 0 }
+                if c >= '0' && c <= '9' && done < length {
+                    let second = m.unit(by, done)
+                    if second >= '0' && second <= '9' {
+                        let both = group * 10 + (second - '0').to_u64()
+                        if both >= 1 && both < captures.len() {
+                            group = both
+                            done += 1
+                        }
+                    }
+                }
+                if group == 0 || group >= captures.len() { m.write_text(mut b, m.part(by, start, done))? } else {
+                    if !(captures[group] is .Undefined) { m.write_text(mut b, m.to_text(captures[group])?)? }
+                }
+            }
+        }
+    }
+    m.write_text(mut b, m.part(by, done, length))?
+}

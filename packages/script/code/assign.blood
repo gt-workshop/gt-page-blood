@@ -1,0 +1,160 @@
+/// Writes assignments.
+namespace script.code
+
+/// What an assignment changes, with its parts in registers.
+@derive(Copy)
+priv enum Target {
+    /// A variable, by the node of its name
+    Name(u64)
+    /// A property by its key
+    Member { object: u32, key: u32 }
+    /// A property whose key is in a register or constant
+    Item { object: u32, key: u32 }
+    Private { object: u32, name: u32 }
+    Super { object: u32, key: u32, method: u32 }
+}
+/// Evaluates the parts of a target. They stay in their registers until the text up to `end` has run. When somebody reads
+/// it first, its key is made only once.
+priv fn target_of(mut k: Maker, t: script.syntax.Tree, node: u64, end: u64, is_read: bool) -> Target {
+    let .Member { object, property, computed, .. } = t.nodes[node] else { return .Name(node) }
+    if t.nodes[object] is .Super {
+        let receiver = special(mut k, .This)
+        let key = super_key(mut k, t, property, computed)
+        return .Super { object: receiver, key, method: special(mut k, .Active) }
+    }
+    let held = evaluate_before(mut k, t, object, end)
+    if t.nodes[property] is .PrivateName { return .Private { object: held, name: evaluate(mut k, t, property) } }
+    if !computed { return .Member { object: held, key: key_of(mut k, t, property) } }
+    let known = constant_of(mut k, t, property)
+    if known != NONE { return .Item { object: held, key: known } }
+    let key = evaluate_before(mut k, t, property, end)
+    if is_read {
+        let made = take(mut k)
+        put(mut k, .ToKey, made, key, 0)
+        key = made
+    }
+    .Item { object: held, key }
+}
+priv fn read_target(mut k: Maker, t: script.syntax.Tree, target: Target, to: u32) -> () {
+    match target {
+        .Name(node) => name_to(mut k, t, node, to, false)
+        .Member { object, key } => put(mut k, .GetName, to, object, key)
+        .Item { object, key } => put(mut k, .GetItem, to, object, key)
+        .Private { object, name } => put(mut k, .GetPrivate, to, object, name)
+        .Super { object, key, method } => put_all(mut k, .GetSuper, to, object, key, method)
+    }
+}
+priv fn write_target(mut k: Maker, t: script.syntax.Tree, target: Target, value: u32) -> () {
+    match target {
+        .Name(node) => write_name(mut k, t, node, value)
+        .Member { object, key } => put_all(mut k, .SetName, object, value, key, strictness(k))
+        .Item { object, key } => put_all(mut k, .SetItem, object, value, key, strictness(k))
+        .Private { object, name } => put(mut k, .SetPrivate, object, value, name)
+        .Super { object, key, method } => put_all(mut k, .SetSuper, object, value, key, method)
+    }
+}
+/// 1 where an assignment that isn't possible is an error, and 0 in old programs, where nothing happens.
+priv fn strictness(k: Maker) -> u32 { if k.code.is_strict { 1 } else { 0 } }
+
+/// Assigns the value in a register to a target.
+priv fn assign_to(mut k: Maker, t: script.syntax.Tree, node: u64, value: u32) -> () {
+    let place = target_of(mut k, t, without_parens(t, node), 0, false)
+    write_target(mut k, t, place, value)
+}
+
+/// The register of a variable that an assignment can change directly, or [[NONE]].
+priv fn open_register(k: Maker, t: script.syntax.Tree, node: u64) -> u32 {
+    let variable = if t.nodes[node] is .Name { variable_of(k, node) } else { NONE }
+    if variable == NONE || k.plan.variables[variable.to_u64()].binding is .Const | .Own | .Private { return NONE }
+    plain_register(k, variable)
+}
+
+/// An assignment. Answers with the register that has the value.
+priv fn assign(mut k: Maker, t: script.syntax.Tree, op: Option<script.syntax.Op>, target: u64, value: u64) -> u32 {
+    let node = without_parens(t, target)
+    if t.nodes[node] is .ObjectPattern | .ArrayPattern {
+        let from = evaluate(mut k, t, value)
+        take_apart(mut k, t, node, from, false)
+        return from
+    }
+    let at = k.at
+    let .Some(operator) = op else {
+        if t.nodes[node] is .Name { return assign_variable(mut k, t, node, value) }
+        let place = target_of(mut k, t, node, t.end(value), false)
+        let from = evaluate(mut k, t, value)
+        k.at = at
+        write_target(mut k, t, place, from)
+        return from
+    }
+    if operator is .And | .Or | .Coalesce { return assign_maybe(mut k, t, operator, node, value) }
+    let own = open_register(k, t, node)
+    if own != NONE {
+        let before = evaluate_before(mut k, t, node, t.end(value))
+        let more = evaluate_or_constant(mut k, t, value)
+        k.at = at
+        put(mut k, step_of(operator), own, before, more)
+        return own
+    }
+    let place = target_of(mut k, t, node, t.end(value), true)
+    let held = take(mut k)
+    read_target(mut k, t, place, held)
+    let more = evaluate_or_constant(mut k, t, value)
+    k.at = at
+    put(mut k, step_of(operator), held, held, more)
+    write_target(mut k, t, place, held)
+    held
+}
+/// `a ||= b` and its like, which assign only when the value of `a` asks for it.
+priv fn assign_maybe(mut k: Maker, t: script.syntax.Tree, op: script.syntax.Op, node: u64, value: u64) -> u32 {
+    let place = target_of(mut k, t, node, t.end(value), true)
+    let held = take(mut k)
+    read_target(mut k, t, place, held)
+    let end = new_label(mut k)
+    jump(mut k, match op { .And => .JumpUnless, .Or => .JumpIf, _ => .JumpUnlessNothing }, end, held, 0)
+    evaluate_named_to(mut k, t, value, held, if t.nodes[node] is .Name { key_of(mut k, t, node) } else { NONE })
+    write_target(mut k, t, place, held)
+    set_label(mut k, end)
+    held
+}
+priv fn assign_variable(mut k: Maker, t: script.syntax.Tree, node: u64, value: u64) -> u32 {
+    let own = open_register(k, t, node)
+    let key = key_of(mut k, t, node)
+    if own != NONE && is_written_last(t, value) {
+        evaluate_named_to(mut k, t, value, own, key)
+        return own
+    }
+    let at = k.at
+    let from = evaluate_named(mut k, t, value, key)
+    k.at = at
+    write_name(mut k, t, node, from)
+    from
+}
+/// Whether [[evaluate_to]] writes to its target only as the last thing, so that the expression can still read it.
+priv fn is_written_last(t: script.syntax.Tree, node: u64) -> bool {
+    match t.nodes[without_parens(t, node)] {
+        .Conditional { yes, no, .. } => is_written_last(t, yes) && is_written_last(t, no)
+        .Array | .Object | .Class | .Update | .Logical | .Sequence | .Yield | .Await | .Import => false
+        _ => true
+    }
+}
+
+/// `++a` and `a++`. Without a register `to`, nobody wants the value.
+priv fn update_to(mut k: Maker, t: script.syntax.Tree, op: script.syntax.Op, prefix: bool, target: u64, to: u32) -> () {
+    let node = without_parens(t, target)
+    let step: Op = if op == .Increment { .Increment } else { .Decrement }
+    let own = open_register(k, t, node)
+    let place = if own != NONE { Target.Name(node) } else { target_of(mut k, t, node, 0, true) }
+    let held = own
+    if own == NONE {
+        held = take(mut k)
+        read_target(mut k, t, place, held)
+    }
+    if prefix || to == NONE {
+        put(mut k, step, held, held, 0)
+        if to != NONE { put(mut k, .Move, to, held, 0) }
+    } else {
+        put(mut k, .ToNumeric, to, held, 0)
+        put(mut k, step, held, to, 0)
+    }
+    if own == NONE { write_target(mut k, t, place, held) }
+}

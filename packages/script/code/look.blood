@@ -1,0 +1,334 @@
+/// Goes through a program to find the names in it and the scopes that they belong to.
+namespace script.code
+
+priv fn look_at_all(mut p: Plan, t: script.syntax.Tree, mut names: script.machine.Names, nodes: Vec<u64>) -> () {
+    for node in nodes { look_at(mut p, t, mut names, node) }
+}
+priv fn look_at_maybe(mut p: Plan, t: script.syntax.Tree, mut names: script.machine.Names, node: Option<u64>) -> () {
+    if node is .Some(n) { look_at(mut p, t, mut names, n) }
+}
+/// Goes through a statement or an expression.
+priv fn look_at(mut p: Plan, t: script.syntax.Tree, mut names: script.machine.Names, start: u64) -> () {
+    // Long chains such as `a + b + c` and `a.b.c` go down on their left side, which this loop follows.
+    let node = start
+    loop {
+        match t.nodes[node] {
+            .Binary { left, right, .. } | .Logical { left, right, .. } => {
+                look_at(mut p, t, mut names, right)
+                node = left
+            }
+            .Member { object, property, computed, .. } => {
+                if computed || t.nodes[property] is .PrivateName { look_at(mut p, t, mut names, property) }
+                node = object
+            }
+            .Tagged { tag, template } => {
+                look_at(mut p, t, mut names, template)
+                node = tag
+            }
+            .Call { callee, arguments, .. } => {
+                look_at_all(mut p, t, mut names, arguments)
+                if t.nodes[callee] is .Name(name) && name == "eval" { look_from_eval(mut p, node, t.start(node)) }
+                if t.nodes[callee] is .Super {
+                    refer(mut p, NO_NODE, script.machine.NEW_TARGET, t.start(node), .Read)
+                }
+                node = callee
+            }
+            .Expression(value) | .Paren(value) | .Chain(value) => node = value
+            _ => return look_at_one(mut p, t, mut names, node)
+        }
+    }
+}
+priv fn look_at_one(mut p: Plan, t: script.syntax.Tree, mut names: script.machine.Names, node: u64) -> () {
+    let at = t.start(node)
+    match t.nodes[node] {
+        .Name(name) => refer(mut p, node, names.key_of_str(name), at, .Read)
+        .PrivateName(name) => refer(mut p, node, private_key(mut names, name), at, .Read)
+        .This => refer(mut p, node, script.machine.THIS_NAME, at, .Read)
+        .NewTarget => refer(mut p, node, script.machine.NEW_TARGET, at, .Read)
+        .Super => {
+            refer(mut p, node, script.machine.SUPER_NAME, at, .Read)
+            // `this` comes along. It has no node, so the function only learns that it needs it.
+            refer(mut p, NO_NODE, script.machine.THIS_NAME, at, .Read)
+        }
+        .Template { values, .. } => look_at_all(mut p, t, mut names, values)
+        .Array(items) => for item in items { look_at_maybe(mut p, t, mut names, item) }
+        .Object(items) | .Sequence(items) => look_at_all(mut p, t, mut names, items)
+        .Property { key, value, computed, .. } => {
+            if computed { look_at(mut p, t, mut names, key) }
+            look_at(mut p, t, mut names, value)
+        }
+        .Function(f) => look_at_function(mut p, t, mut names, node, f)
+        .Class(c) => look_at_class(mut p, t, mut names, node, c)
+        .Unary { value, .. } | .Spread(value) | .Await(value) | .Import(value) | .Throw(value) => {
+            look_at(mut p, t, mut names, value)
+        }
+        .Update { target, .. } => look_at_target(mut p, t, mut names, target)
+        .Assign { target, value, .. } => {
+            look_at_target(mut p, t, mut names, target)
+            look_at(mut p, t, mut names, value)
+        }
+        .Conditional { condition, yes, no } => look_at_all(mut p, t, mut names, [condition, yes, no])
+        .New { callee, arguments } => {
+            look_at(mut p, t, mut names, callee)
+            look_at_all(mut p, t, mut names, arguments)
+        }
+        .Yield { value, .. } | .Return(value) => look_at_maybe(mut p, t, mut names, value)
+        _ => look_at_statement(mut p, t, mut names, node)
+    }
+}
+priv fn private_key(mut names: script.machine.Names, name: str) -> u32 { names.key_of_str("#$name") }
+/// A call of `eval` can use everything around it, so that has to be there.
+priv fn look_from_eval(mut p: Plan, node: u64, at: u64) -> () {
+    p.evals.insert(node, p.scope)
+    for key in [
+        script.machine.THIS_NAME, script.machine.NEW_TARGET, script.machine.SUPER_NAME, script.machine.ARGUMENTS
+    ] { refer(mut p, NO_NODE, key, at, .Read) }
+}
+
+priv fn look_at_statement(mut p: Plan, t: script.syntax.Tree, mut names: script.machine.Names, node: u64) -> () {
+    match t.nodes[node] {
+        .Block(body) => {
+            p.scope_of[node] = enter(mut p, .Block) + 1
+            look_at_all(mut p, t, mut names, body)
+            leave(mut p)
+        }
+        .If { condition, yes, no } => {
+            look_at_all(mut p, t, mut names, [condition, yes])
+            look_at_maybe(mut p, t, mut names, no)
+        }
+        .For { start, condition, step, body } => {
+            p.scope_of[node] = enter(mut p, .Block) + 1
+            for part in [start, condition, step] { look_at_maybe(mut p, t, mut names, part) }
+            look_at(mut p, t, mut names, body)
+            leave(mut p)
+        }
+        .ForIn { target, object, body } | .ForOf { target, list: object, body, .. } => {
+            p.scope_of[node] = enter(mut p, .Block) + 1
+            if t.nodes[target] is .Variables { kind, items } {
+                for item in items { look_at_variable(mut p, t, mut names, item, kind, t.end(object)) }
+            } else { look_at_target(mut p, t, mut names, target) }
+            look_at_all(mut p, t, mut names, [object, body])
+            leave(mut p)
+        }
+        .While { condition: first, body: second } | .DoWhile { body: first, condition: second }
+            | .With { object: first, body: second } => look_at_all(mut p, t, mut names, [first, second])
+        .Try { block, error, handler, finalizer } => {
+            look_at(mut p, t, mut names, block)
+            if handler is .Some(h) {
+                p.scope_of[node] = enter(mut p, .Block) + 1
+                if error is .Some(target) { look_at_binding(mut p, t, mut names, target, .Let, t.end(target)) }
+                look_at(mut p, t, mut names, h)
+                leave(mut p)
+            }
+            look_at_maybe(mut p, t, mut names, finalizer)
+        }
+        .Switch { value, cases } => {
+            look_at(mut p, t, mut names, value)
+            p.scope_of[node] = enter(mut p, .Switch) + 1
+            for case in cases {
+                look_at_maybe(mut p, t, mut names, case.condition)
+                look_at_all(mut p, t, mut names, case.body)
+            }
+            leave(mut p)
+        }
+        .Labeled { body, .. } => look_at(mut p, t, mut names, body)
+        .Variables { kind, items } => for item in items {
+            look_at_variable(mut p, t, mut names, item, kind, t.end(item))
+        }
+        _ => {}
+    }
+}
+priv fn look_at_variable(
+    mut p: Plan, t: script.syntax.Tree, mut names: script.machine.Names, item: u64, kind: script.syntax.VariableKind
+    from: u64
+) -> () {
+    let .Variable { target, value } = t.nodes[item] else { return }
+    let binding: Binding = match kind { .Var => .Var, .Let => .Let, .Const => .Const }
+    look_at_binding(mut p, t, mut names, target, binding, from)
+    look_at_maybe(mut p, t, mut names, value)
+}
+/// Declares the names in a pattern.
+priv fn look_at_binding(
+    mut p: Plan, t: script.syntax.Tree, mut names: script.machine.Names, target: u64, binding: Binding, from: u64
+) -> () {
+    match t.nodes[target] {
+        .Name(name) => {
+            let key = names.key_of_str(name)
+            let _ = declare(mut p, key, binding, from)
+            refer(mut p, target, key, t.start(target), .Declare)
+        }
+        .ObjectPattern(items) => for item in items { look_at_binding(mut p, t, mut names, item, binding, from) }
+        .ArrayPattern(items) => for item in items {
+            if item is .Some(part) { look_at_binding(mut p, t, mut names, part, binding, from) }
+        }
+        .Property { key, value, computed, .. } => {
+            if computed { look_at(mut p, t, mut names, key) }
+            look_at_binding(mut p, t, mut names, value, binding, from)
+        }
+        .Default { target: inner, value } => {
+            look_at_binding(mut p, t, mut names, inner, binding, from)
+            look_at(mut p, t, mut names, value)
+        }
+        .Rest(inner) => look_at_binding(mut p, t, mut names, inner, binding, from)
+        _ => look_at(mut p, t, mut names, target)
+    }
+}
+/// Goes through what an assignment changes.
+priv fn look_at_target(mut p: Plan, t: script.syntax.Tree, mut names: script.machine.Names, target: u64) -> () {
+    match t.nodes[target] {
+        .Name(name) => refer(mut p, target, names.key_of_str(name), t.start(target), .Write)
+        .Paren(inner) | .Rest(inner) => look_at_target(mut p, t, mut names, inner)
+        .ObjectPattern(items) => for item in items { look_at_target(mut p, t, mut names, item) }
+        .ArrayPattern(items) => for item in items {
+            if item is .Some(part) { look_at_target(mut p, t, mut names, part) }
+        }
+        .Property { key, value, computed, .. } => {
+            if computed { look_at(mut p, t, mut names, key) }
+            look_at_target(mut p, t, mut names, value)
+        }
+        .Default { target: inner, value } => {
+            look_at_target(mut p, t, mut names, inner)
+            look_at(mut p, t, mut names, value)
+        }
+        _ => look_at(mut p, t, mut names, target)
+    }
+}
+
+// Functions and classes.
+
+/// What a function leaves behind when it starts, to go back there.
+@derive(Copy)
+priv struct Outside { function: u32, open: u64 }
+/// Goes into a function.
+priv fn enter_function(mut p: Plan, is_arrow: bool) -> Outside {
+    let outside = Outside { function: p.function, open: p.scopes[p.scope.to_u64()].open.len() }
+    p.functions.push(FunctionPlan { parent: p.function, is_arrow })
+    p.function = (p.functions.len() - 1).to_u32()
+    outside
+}
+/// Goes back out of it. From there, everything that the function uses is used where it is made.
+priv fn leave_function(mut p: Plan, outside: Outside, at: u64) -> () {
+    let scope = p.scope.to_u64()
+    for i in outside.open..p.scopes[scope].open.len() { p.scopes[scope].open[i].at = at }
+    p.function = outside.function
+}
+priv fn look_at_function(
+    mut p: Plan, t: script.syntax.Tree, mut names: script.machine.Names, node: u64, f: script.syntax.Function
+) -> () {
+    let at = t.start(node)
+    if f.is_declaration && f.name is .Some(name) {
+        let key = key_of_name(t, mut names, name)
+        let _ = declare(mut p, key, .Function, AFTER_START)
+        refer(mut p, name, key, at, .Declare)
+        p.scopes[p.scope.to_u64()].declared.push(node)
+    }
+    let outside = enter_function(mut p, f.shape == .Arrow)
+    p.function_of[node] = p.function + 1
+    let _ = enter(mut p, .Own)
+    if !f.is_declaration && f.name is .Some(name) {
+        let key = key_of_name(t, mut names, name)
+        let _ = declare(mut p, key, .Own, 0)
+        refer(mut p, name, key, at, .Declare)
+    }
+    p.scope_of[node] = enter(mut p, .Function) + 1
+    let is_simple = true
+    for param in f.params { if !(t.nodes[param] is .Name) { is_simple = false } }
+    for param in f.params {
+        look_at_binding(mut p, t, mut names, param, .Param, if is_simple { 0 } else { t.end(param) })
+    }
+    if t.nodes[f.body] is .Block(body) { look_at_all(mut p, t, mut names, body) }
+        else { look_at(mut p, t, mut names, f.body) }
+    leave(mut p)
+    leave(mut p)
+    // A function that is declared can be called before its text is reached.
+    leave_function(mut p, outside, if f.is_declaration { 0 } else { at })
+}
+priv fn key_of_name(t: script.syntax.Tree, mut names: script.machine.Names, node: u64) -> u32 {
+    if t.nodes[node] is .Name(name) { names.key_of_str(name) } else { script.machine.NAMES }
+}
+
+priv fn look_at_class(
+    mut p: Plan, t: script.syntax.Tree, mut names: script.machine.Names, node: u64, c: script.syntax.Class
+) -> () {
+    let end = t.end(node)
+    if c.is_declaration && c.name is .Some(name) {
+        // The name means this variable outside, and another one inside.
+        let id = declare(mut p, key_of_name(t, mut names, name), .Class, end)
+        if !is_global(p, id) { p.meaning[node] = id + 1 }
+    }
+    p.scope_of[node] = enter(mut p, .Own) + 1
+    if c.name is .Some(name) {
+        let key = key_of_name(t, mut names, name)
+        let _ = declare(mut p, key, .Const, end)
+        refer(mut p, name, key, t.start(name), .Declare)
+    }
+    for member in c.members {
+        let .Some(name) = private_name_of(t, member) else { continue }
+        let key = private_key(mut names, name)
+        if find_variable(p, p.scope.to_u64(), key) == NONE { let _ = declare(mut p, key, .Private, 0) }
+    }
+    look_at_maybe(mut p, t, mut names, c.parent)
+    for member in c.members { look_at_member(mut p, t, mut names, member) }
+    // What a class sets up for each object is a function of its own, and so is what it sets up once for itself.
+    let for_objects = look_at_fields(mut p, t, mut names, node, c, false)
+    p.function_of[node] = for_objects + 1
+    p.statics.insert(node, look_at_fields(mut p, t, mut names, node, c, true))
+    leave(mut p)
+}
+/// The name of a member with `#` in front.
+priv fn private_name_of(t: script.syntax.Tree, member: u64) -> Option<str> {
+    let key = match t.nodes[member] { .Method { key, .. } => key, .Field { key, .. } => key, _ => return .None }
+    if t.nodes[key] is .PrivateName(name) { .Some(name.clone()) } else { .None }
+}
+priv fn look_at_member(mut p: Plan, t: script.syntax.Tree, mut names: script.machine.Names, member: u64) -> () {
+    match t.nodes[member] {
+        .Method { key, value, computed, .. } => {
+            if computed { look_at(mut p, t, mut names, key) }
+            // Private methods are made once, and every object gets them.
+            if t.nodes[key] is .PrivateName { keep_for_objects(mut p, member) }
+            look_at(mut p, t, mut names, value)
+        }
+        .Field { key, computed: true, .. } => {
+            look_at(mut p, t, mut names, key)
+            // The name is found out once, for all objects.
+            keep_for_objects(mut p, member)
+        }
+        _ => {}
+    }
+}
+/// Makes a variable for something that a class finds out once.
+priv fn keep_for_objects(mut p: Plan, member: u64) -> () {
+    p.meaning[member] = declare_in(mut p, p.scope, NONE, .Private, 0) + 1
+}
+/// Goes through what sets up the fields of the objects, or of the class itself, and answers with its function.
+priv fn look_at_fields(
+    mut p: Plan, t: script.syntax.Tree, mut names: script.machine.Names, node: u64, c: script.syntax.Class, statics: bool
+) -> u32 {
+    let outside = enter_function(mut p, false)
+    let function = p.function
+    let _ = enter(mut p, .Function)
+    for member in c.members {
+        match t.nodes[member] {
+            .Field { key, value, is_static, .. } if is_static == statics => {
+                if p.meaning[member] > 0 { share(mut p, p.meaning[member] - 1, function) }
+                if t.nodes[key] is .PrivateName { look_at(mut p, t, mut names, key) }
+                look_at_maybe(mut p, t, mut names, value)
+                refer(mut p, NO_NODE, script.machine.THIS_NAME, t.start(member), .Read)
+            }
+            .Method { key, is_static, .. } if is_static == statics && p.meaning[member] > 0 => {
+                share(mut p, p.meaning[member] - 1, function)
+                look_at(mut p, t, mut names, key)
+                refer(mut p, NO_NODE, script.machine.THIS_NAME, t.start(member), .Read)
+            }
+            .StaticBlock(body) if statics => {
+                p.scope_of[member] = enter(mut p, .Function) + 1
+                look_at_all(mut p, t, mut names, body)
+                leave(mut p)
+            }
+            _ => {}
+        }
+    }
+    leave(mut p)
+    leave_function(mut p, outside, t.end(node))
+    function
+}

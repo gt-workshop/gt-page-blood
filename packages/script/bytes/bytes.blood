@@ -1,0 +1,204 @@
+/// The bytes of a buffer, which can be read and written as numbers of several kinds.
+namespace script.bytes
+
+/// The kinds of numbers that a list of them can have, in the order of their classes.
+/// js: numbers
+@derive(Copy, Eq)
+pub enum NumberKind {
+    /// What is too small becomes 0 in these, and what is too large 255.
+    Clamped8
+    Signed8
+    Unsigned8
+    Signed16
+    Unsigned16
+    Signed32
+    Unsigned32
+    Signed64
+    Unsigned64
+    Float16
+    Float32
+    Float64
+}
+/// How many bytes such a number has.
+pub fn size_of(kind: NumberKind) -> u64 {
+    match kind {
+        .Clamped8 | .Signed8 | .Unsigned8 => 1
+        .Signed16 | .Unsigned16 | .Float16 => 2
+        .Signed32 | .Unsigned32 | .Float32 => 4
+        .Signed64 | .Unsigned64 | .Float64 => 8
+    }
+}
+/// Whether a program sees such numbers as `BigInt`s.
+pub fn is_big(kind: NumberKind) -> bool { kind is .Signed64 | .Unsigned64 }
+
+/// ts: DataView
+pub struct Bytes { priv list: Vec<u8> }
+
+/// js: new DataView(new ArrayBuffer(#0))
+pub fn Bytes.new(count: u64) -> Bytes { Bytes { list: Vec.filled<u8>(count, 0) } }
+/// js: #0.byteLength
+pub fn Bytes.len(b: Bytes) -> u64 { b.list.len() }
+/// A copy of `count` bytes.
+/// js: new DataView(#0.buffer.slice(#1, #1 + #2))
+pub fn Bytes.part(b: Bytes, from: u64, count: u64) -> Bytes { Bytes { list: b.list.slice(from, from + count) } }
+/// Puts other bytes in the place of those from `at` on.
+/// js: !new Uint8Array(#0.buffer).set(new Uint8Array(#2.buffer), #1)
+pub fn Bytes.put(mut b: Bytes, at: u64, part: Bytes) -> () {
+    for i in 0..part.list.len() { b.list[at + i] = part.list[i] }
+}
+/// The first `count` bytes, with zeros behind them when there are fewer.
+pub fn Bytes.resized(b: Bytes, count: u64) -> Bytes {
+    let out = Bytes.new(count)
+    out.put(0, b.part(0, std.num.min(count, b.len())))
+    out
+}
+
+// Numbers.
+
+/// The number that starts at byte `at`, for every kind except the big ones. The bytes of a little one start with the
+/// lowest.
+pub fn Bytes.number(b: Bytes, kind: NumberKind, at: u64, is_little: bool) -> f64 {
+    match kind {
+        .Clamped8 | .Unsigned8 => b.unsigned8(at)
+        .Signed8 => b.signed8(at)
+        .Signed16 => b.signed16(at, is_little)
+        .Unsigned16 => b.unsigned16(at, is_little)
+        .Signed32 => b.signed32(at, is_little)
+        .Unsigned32 => b.unsigned32(at, is_little)
+        .Float16 => from_half(b.unsigned16(at, is_little))
+        .Float32 => b.float32(at, is_little)
+        .Float64 => b.float64(at, is_little)
+        .Signed64 | .Unsigned64 => 0.0
+    }
+}
+/// js: #0.getUint8(#1)
+priv fn Bytes.unsigned8(b: Bytes, at: u64) -> f64 { b.bits(at, 1, true).to_f64() }
+/// js: #0.getInt8(#1)
+priv fn Bytes.signed8(b: Bytes, at: u64) -> f64 { signed(b.bits(at, 1, true), 128) }
+/// js: #0.getUint16(#1, #2)
+priv fn Bytes.unsigned16(b: Bytes, at: u64, is_little: bool) -> f64 { b.bits(at, 2, is_little).to_f64() }
+/// js: #0.getInt16(#1, #2)
+priv fn Bytes.signed16(b: Bytes, at: u64, is_little: bool) -> f64 { signed(b.bits(at, 2, is_little), 32768) }
+/// js: #0.getUint32(#1, #2)
+priv fn Bytes.unsigned32(b: Bytes, at: u64, is_little: bool) -> f64 { b.bits(at, 4, is_little).to_f64() }
+/// js: #0.getInt32(#1, #2)
+priv fn Bytes.signed32(b: Bytes, at: u64, is_little: bool) -> f64 { signed(b.bits(at, 4, is_little), 2147483648) }
+/// js: #0.getFloat32(#1, #2)
+priv fn Bytes.float32(b: Bytes, at: u64, is_little: bool) -> f64 {
+    f32.from_bits(b.bits(at, 4, is_little).to_u32()).to_f64()
+}
+/// js: #0.getFloat64(#1, #2)
+priv fn Bytes.float64(b: Bytes, at: u64, is_little: bool) -> f64 { f64.from_bits(b.bits(at, 8, is_little)) }
+
+/// The bits of `count` bytes.
+priv fn Bytes.bits(b: Bytes, at: u64, count: u64, is_little: bool) -> u64 {
+    let out: u64 = 0
+    for i in 0..count { out = out << 8 | b.list[if is_little { at + count - 1 - i } else { at + i }].to_u64() }
+    out
+}
+priv fn Bytes.set_bits(mut b: Bytes, at: u64, count: u64, bits: u64, is_little: bool) -> () {
+    for i in 0..count {
+        b.list[if is_little { at + i } else { at + count - 1 - i }] = ((bits >> (8 * i)) & 255).to_u8()
+    }
+}
+/// The number that bits stand for when those from `half` on stand for negative ones.
+priv fn signed(bits: u64, half: u64) -> f64 {
+    if bits < half { bits.to_f64() } else { bits.to_f64() - half.to_f64() * 2.0 }
+}
+
+/// Writes a number of every kind except the big ones. Whole ones lose their fraction and the bits that are too high.
+pub fn Bytes.set_number(mut b: Bytes, kind: NumberKind, at: u64, n: f64, is_little: bool) -> () {
+    match kind {
+        .Clamped8 => b.set8(at, clamped(n))
+        .Signed8 | .Unsigned8 => b.set8(at, n)
+        .Signed16 | .Unsigned16 => b.set16(at, n, is_little)
+        .Signed32 | .Unsigned32 => b.set32(at, n, is_little)
+        .Float16 => b.set16(at, to_half(n), is_little)
+        .Float32 => b.set_float32(at, plain(n), is_little)
+        .Float64 => b.set_float64(at, plain(n), is_little)
+        .Signed64 | .Unsigned64 => {}
+    }
+}
+/// js: !#0.setInt8(#1, #2)
+priv fn Bytes.set8(mut b: Bytes, at: u64, n: f64) -> () { b.set_bits(at, 1, low_bits(n), true) }
+/// js: !#0.setInt16(#1, #2, #3)
+priv fn Bytes.set16(mut b: Bytes, at: u64, n: f64, is_little: bool) -> () { b.set_bits(at, 2, low_bits(n), is_little) }
+/// js: !#0.setInt32(#1, #2, #3)
+priv fn Bytes.set32(mut b: Bytes, at: u64, n: f64, is_little: bool) -> () { b.set_bits(at, 4, low_bits(n), is_little) }
+/// js: !#0.setFloat32(#1, #2, #3)
+priv fn Bytes.set_float32(mut b: Bytes, at: u64, n: f64, is_little: bool) -> () {
+    b.set_bits(at, 4, n.to_f32().to_bits().to_u64(), is_little)
+}
+/// js: !#0.setFloat64(#1, #2, #3)
+priv fn Bytes.set_float64(mut b: Bytes, at: u64, n: f64, is_little: bool) -> () {
+    b.set_bits(at, 8, n.to_bits(), is_little)
+}
+/// The same number, where there is only one `NaN` and not one for each way to write it.
+priv fn plain(n: f64) -> f64 { if n.is_nan() { std.f64.NAN } else { n } }
+/// The lowest 32 bits of a number without its fraction.
+priv fn low_bits(n: f64) -> u64 {
+    if !n.is_finite() { return 0 }
+    let rest = n.trunc() % 4294967296.0
+    (if rest < 0.0 { rest + 4294967296.0 } else { rest }).to_u64()
+}
+/// The nearest whole number from 0 to 255, and of two the even one.
+priv fn clamped(n: f64) -> f64 {
+    if n.is_nan() { return 0.0 }
+    let size = n.clamp(0.0, 255.0)
+    let (below, rest) = (size.floor(), size - size.floor())
+    if rest > 0.5 || rest == 0.5 && below % 2.0 == 1.0 { below + 1.0 } else { below }
+}
+
+// Numbers with half precision, for which not every browser has functions. Their bits are a sign, 5 for the exponent
+// and 10 more.
+/// The distance between the smallest ones, which is 2 ** -24
+priv const SMALLEST_STEP: f64 = 1.0 / 16777216.0
+
+/// The number for 16 bits
+priv fn from_half(bits: f64) -> f64 {
+    let size = bits % 32768.0
+    let (exponent, digits) = ((size / 1024.0).floor(), size % 1024.0)
+    if exponent == 31.0 && digits > 0.0 { return std.f64.NAN }
+    let n: f64 = if exponent == 31.0 { std.f64.INFINITY }
+        else { (if exponent == 0.0 { digits } else { digits + 1024.0 }) * SMALLEST_STEP }
+    let power: f64 = 1.0
+    while power < exponent {
+        n *= 2.0
+        power += 1.0
+    }
+    if bits >= 32768.0 { -n } else { n }
+}
+/// The 16 bits for a number
+priv fn to_half(n: f64) -> f64 {
+    if n.is_nan() { return 31745.0 }
+    let sign: f64 = if n < 0.0 || n == 0.0 && 1.0 / n < 0.0 { 32768.0 } else { 0.0 }
+    let size = script.number.to_half(n).abs()
+    if size.is_infinite() { return sign + 31744.0 }
+    let (step, exponent): (f64, f64) = (SMALLEST_STEP, 0.0)
+    while size / step >= 2048.0 {
+        step *= 2.0
+        exponent += 1.0
+    }
+    // The highest digit of all but the smallest numbers counts as one more in the exponent.
+    sign + exponent * 1024.0 + size / step
+}
+
+// Big ones.
+
+/// The number of 64 bits that starts at byte `at`.
+pub fn Bytes.big(b: Bytes, kind: NumberKind, at: u64, is_little: bool) -> script.big.Integer {
+    if kind == .Signed64 { b.signed64(at, is_little) } else { b.unsigned64(at, is_little) }
+}
+/// js: #0.getBigInt64(#1, #2)
+priv fn Bytes.signed64(b: Bytes, at: u64, is_little: bool) -> script.big.Integer {
+    script.big.as_signed(b.unsigned64(at, is_little), 64)
+}
+/// js: #0.getBigUint64(#1, #2)
+priv fn Bytes.unsigned64(b: Bytes, at: u64, is_little: bool) -> script.big.Integer {
+    script.big.from_u64(b.bits(at, 8, is_little))
+}
+/// Writes the lowest 64 bits of a number.
+/// js: !#0.setBigUint64(#1, #2, #3)
+pub fn Bytes.set_big(mut b: Bytes, at: u64, n: script.big.Integer, is_little: bool) -> () {
+    b.set_bits(at, 8, script.big.to_u64(n), is_little)
+}

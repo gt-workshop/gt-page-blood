@@ -1,0 +1,177 @@
+/// Buffers, and the lists of numbers that are in them.
+namespace script.machine
+
+pub struct Buffer {
+    bytes: script.bytes.Bytes
+    /// How many bytes it can get, or -1 when it keeps its length
+    most: f64
+    /// Whether it gave its bytes away
+    is_detached: bool = false
+}
+/// The part of a buffer that a list of numbers, or a `DataView`, is for.
+@derive(Copy)
+pub struct Window {
+    buffer: Handle
+    kind: script.bytes.NumberKind
+    /// Its first byte, and how many it has
+    start: u64
+    length: u64
+    /// Whether it ends where the buffer ends, however long that gets
+    is_open: bool
+}
+/// The most bytes that a buffer can have
+const MOST_BYTES: f64 = 2147483647.0
+/// How much of the memory QuickJS needs for itself, in pieces
+priv const OWN_MEMORY: u64 = 1_021
+
+/// Makes a buffer for a function of the library, as `new` makes one when there is a `target`.
+fn Machine.new_buffer(
+    mut m: Machine, kind: Kind, target: Value, count: f64, most: f64
+) -> Handle needs { World } fails { Thrown } {
+    let proto = m.proto_from(target, if kind == .Buffer { BUFFER_PROTOTYPE } else { SHARED_BUFFER_PROTOTYPE })?
+    if count > MOST_BYTES { fail m.range_error("invalid array buffer length") }
+    if most > MOST_BYTES { fail m.range_error("invalid max array buffer length") }
+    m.need_bytes(count)?
+    let o = m.new_object(kind, proto)
+    m.set_buffer(o, script.bytes.Bytes.new(count.to_u64()), most)
+    o
+}
+/// Gives a new object the bytes of a buffer.
+fn Machine.set_buffer(mut m: Machine, o: Handle, move bytes: script.bytes.Bytes, most: f64) -> () {
+    m.blocks += 2
+    let buffer = Buffer { bytes, most }
+    if m.free_buffers.try_pop() is .Some(at) {
+        m.buffers[at.to_u64()] = move buffer
+        m.objects[o.id.to_u64()].at = at
+    } else {
+        m.buffers.push(move buffer)
+        m.objects[o.id.to_u64()].at = (m.buffers.len() - 1).to_u32()
+    }
+}
+/// Fails when a piece of memory for `count` bytes is more than there is.
+fn Machine.need_bytes(mut m: Machine, count: f64) -> () needs { World } fails { Thrown } {
+    m.long_units += count.to_u64() / 2
+    m.spend(count.to_u64() / 1000)?
+    // The next turn collects what nobody needs any more, unless this is too much already.
+    if m.long_units >= LONG_UNITS { m.fuel = 0 }
+    if m.long_units >= LONG_UNITS * 2 { m.collect()? }
+    m.need_memory(count.to_u64() / BLOCK + OWN_MEMORY)?
+}
+fn Machine.free_buffer(mut m: Machine, at: u32) -> () {
+    m.buffers[at.to_u64()] = Buffer { bytes: script.bytes.Bytes.new(0), most: -1.0 }
+    m.free_buffers.push(at)
+}
+/// The place of the buffer that an object is.
+fn Machine.buffer_in(m: Machine, o: Handle) -> u64 { m.objects[o.id.to_u64()].at.to_u64() }
+
+// Lists of numbers.
+
+/// Makes an object for a part of a buffer.
+fn Machine.new_window(mut m: Machine, kind: Kind, proto: Value, move window: Window) -> Handle {
+    let o = m.new_object(kind, proto)
+    m.blocks += 1
+    if m.free_windows.try_pop() is .Some(at) {
+        m.windows[at.to_u64()] = move window
+        m.objects[o.id.to_u64()].at = at
+    } else {
+        m.windows.push(move window)
+        m.objects[o.id.to_u64()].at = (m.windows.len() - 1).to_u32()
+    }
+    o
+}
+fn Machine.window_of(m: Machine, o: Handle) -> view Window from { m } { m.windows[m.objects[o.id.to_u64()].at.to_u64()] }
+/// What kind of numbers a list of them has.
+fn Machine.number_kind(m: Machine, o: Handle) -> script.bytes.NumberKind { m.window_of(o).kind }
+/// How many bytes the buffer of a window has.
+fn Machine.bytes_around(m: Machine, o: Handle) -> u64 { m.buffers[m.buffer_in(m.window_of(o).buffer)].bytes.len() }
+/// How many numbers a list of them has now.
+fn Machine.typed_length(m: Machine, o: Handle) -> u64 {
+    let (w, end) = (m.window_of(o), m.bytes_around(o))
+    let size = script.bytes.size_of(w.kind)
+    if w.is_open { return if end >= w.start + size { (end - w.start) / size } else { 0 } }
+    if end >= w.start + w.length { w.length / size } else { 0 }
+}
+/// Whether a buffer lost what one of its windows is for.
+fn Machine.is_outside(m: Machine, o: Handle) -> bool {
+    let (w, end) = (m.window_of(o), m.bytes_around(o))
+    m.buffers[m.buffer_in(w.buffer)].is_detached || w.start > end || !w.is_open && w.start + w.length > end
+}
+
+/// Whether the numbers of a list can come and go with the length of its buffer.
+fn Machine.can_lose_numbers(m: Machine, o: Handle) -> bool {
+    let (w, buffer) = (m.window_of(o), m.window_of(o).buffer)
+    w.is_open || m.kind_of(buffer) == .Buffer && m.buffers[m.buffer_in(buffer)].most >= 0.0
+}
+
+/// An element of a list of numbers, or [[MISSING]] when it has fewer.
+fn Machine.typed_element(mut m: Machine, o: Handle, i: u64) -> Value {
+    if i >= m.typed_length(o) { return MISSING }
+    let w = m.window_of(o)
+    let (buffer, kind, at) = (m.buffer_in(w.buffer), w.kind, w.start + i * script.bytes.size_of(w.kind))
+    m.read_number(buffer, kind, at, true)
+}
+/// The number in a buffer that starts at byte `at`.
+fn Machine.read_number(
+    mut m: Machine, buffer: u64, kind: script.bytes.NumberKind, at: u64, is_little: bool
+) -> Value {
+    if !script.bytes.is_big(kind) { return .Number(m.buffers[buffer].bytes.number(kind, at, is_little)) }
+    let n = m.buffers[buffer].bytes.big(kind, at, is_little)
+    .Big(m.big(move n))
+}
+/// What a value is as a number of this kind: a `BigInt`, or a plain one that still has to be cut.
+fn Machine.to_kind(
+    mut m: Machine, v: Value, kind: script.bytes.NumberKind
+) -> Value needs { World } fails { Thrown } {
+    if script.bytes.is_big(kind) { .Big(m.to_big(v)?) } else { .Number(m.to_number(v)?) }
+}
+/// Writes what [[Machine.to_kind]] answered.
+fn Machine.write_number(
+    mut m: Machine, buffer: u64, kind: script.bytes.NumberKind, at: u64, v: Value, is_little: bool
+) -> () {
+    if v is .Number(n) { m.buffers[buffer].bytes.set_number(kind, at, n, is_little) }
+    if v is .Big(b) {
+        let n = script.big.as_unsigned(m.integer(b), 64)
+        m.buffers[buffer].bytes.set_big(at, n, is_little)
+    }
+}
+/// `numbers[i] = value`. Nothing happens when there is no such element, but the value becomes a number before.
+fn Machine.set_typed_element(
+    mut m: Machine, o: Handle, key: u32, value: Value
+) -> () needs { World } fails { Thrown } {
+    let n = m.to_kind(value, m.number_kind(o))?
+    if is_element(key) { m.set_number(o, key.to_u64(), n) }
+}
+/// The same for what is a number of the right kind already.
+fn Machine.set_number(mut m: Machine, o: Handle, i: u64, n: Value) -> () {
+    if i >= m.typed_length(o) { return }
+    let w = m.window_of(o)
+    let (buffer, kind, at) = (m.buffer_in(w.buffer), w.kind, w.start + i * script.bytes.size_of(w.kind))
+    m.write_number(buffer, kind, at, n, true)
+}
+
+/// Whether a name is the text of a number, such as `1.5`, `-1` and `NaN`. Lists of numbers have no such properties,
+/// and don't inherit them either.
+fn Machine.is_odd_number(m: Machine, key: u32) -> bool {
+    if is_element(key) || !(m.name(key).kind is .Text | .FarElement) { return false }
+    let text = m.name(key).text
+    if text.len() == 0 { return false }
+    let first = text.unit(0)
+    if !is_digit(first) && first != '-' && first != 'I' && first != 'N' { return false }
+    let name = text.to_str()
+    name == "-0" || name == script.number.show(script.number.read(text))
+}
+/// Gives a list of numbers an element as `Object.defineProperty` does. Answers whether that is allowed.
+fn Machine.define_typed(mut m: Machine, o: Handle, key: u32, p: Property) -> bool needs { World } fails { Thrown } {
+    if !is_element(key) || key.to_u64() >= m.typed_length(o) { return false }
+    if p.said & (SAYS_GET | SAYS_SET) != 0 || p.said & p.flags & OPEN != p.said & OPEN { return false }
+    if p.said & SAYS_VALUE != 0 { m.set_typed_element(o, key, p.value)? }
+    true
+}
+/// Why it isn't.
+fn Machine.typed_refusal(m: Machine, o: Handle, key: u32) -> str {
+    let n = if is_element(key) { key.to_f64() } else { script.number.read(m.name(key).text) }
+    if !n.is_finite() || n.trunc() != n { "non integer index in typed array" }
+    else if n < 0.0 || n == 0.0 && !is_element(key) { "negative index in typed array" }
+    else if n >= m.typed_length(o).to_f64() { "out-of-bound index in typed array" }
+    else { "invalid descriptor flags" }
+}

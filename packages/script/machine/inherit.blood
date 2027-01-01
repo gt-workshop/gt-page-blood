@@ -1,0 +1,89 @@
+/// The keys of objects, their prototypes, and whether they can get more properties.
+namespace script.machine
+
+
+/// The keys of an object in the order of the language: elements by number, names, then symbols.
+pub fn Machine.keys_plain(mut m: Machine, o: Handle) -> Vec<u32> {
+    m.open(o)
+    let id = o.id.to_u64()
+    let out: Vec<u32> = []
+    let count = match m.objects[id].kind {
+        .List | .Arguments => m.objects[id].items.len()
+        .Text => if m.objects[id].value is .Text(t) { m.length(t) } else { 0 }
+        .Typed => m.typed_length(o)
+        _ => 0
+    }
+    for i in 0..count { out.push(i.to_u32()) }
+    let shape = m.objects[id].shape.to_u64()
+    let has_numbers = false
+    let has_symbols = false
+    let names: Vec<u32> = []
+    for key in m.shapes[shape].keys {
+        if key == NOWHERE { continue }
+        if m.index_of_key(key) >= 0.0 {
+            has_numbers = true
+            out.push(key)
+        } else if m.is_symbol(key) { has_symbols = true } else { names.push(key) }
+    }
+    if has_numbers { out.sort_by { (a: u32, b: u32) -> Ordering => std.Ord.cmp(m.index_of_key(a), m.index_of_key(b)) } }
+    if m.objects[id].kind is .List | .Text { out.push(LENGTH) }
+    out.append_copy(names)
+    if has_symbols {
+        for key in m.shapes[shape].keys { if key != NOWHERE && m.is_symbol(key) && !m.is_private(key) { out.push(key) } }
+    }
+    out
+}
+pub fn Machine.keys_of(mut m: Machine, o: Handle) -> Vec<u32> needs { World } fails { Thrown } {
+    if m.kind_of(o) == .Proxy { m.proxy_keys(o)? } else { m.keys_plain(o) }
+}
+/// The names of an object's own properties that a `for` loop goes through.
+pub fn Machine.visible_keys(mut m: Machine, o: Handle) -> Vec<u32> needs { World } fails { Thrown } {
+    let out: Vec<u32> = []
+    for key in m.keys_of(o)? {
+        if m.is_symbol(key) { continue }
+        if m.own(o, key)? is .Some(p) && p.flags & ENUMERABLE != 0 { out.push(key) }
+    }
+    out
+}
+
+// The prototype, and whether there can be more properties.
+
+/// Gives an object another prototype. Answers whether that is allowed.
+pub fn Machine.set_proto(mut m: Machine, o: Handle, proto: Value) -> bool needs { World } fails { Thrown } {
+    if m.kind_of(o) == .Proxy { return m.proxy_set_proto(o, proto)? }
+    let old = m.proto_plain(o)
+    if m.is_same(old, proto) { return true }
+    if m.objects[o.id.to_u64()].locks & (CLOSED | IMMUTABLE_PROTO) != 0 { return false }
+    let at = proto
+    while at is .Object(h) {
+        if h.id == o.id { return false }
+        if m.kind_of(h) == .Proxy { break }
+        at = m.proto_plain(h)
+    }
+    m.replace_proto(o, proto)
+    true
+}
+pub fn Machine.replace_proto(mut m: Machine, o: Handle, proto: Value) -> () {
+    m.changed(o)
+    m.open(o)
+    let root = m.root_shape(proto)
+    if m.objects[o.id.to_u64()].slots.len() == 0 {
+        m.objects[o.id.to_u64()].shape = root
+        return
+    }
+    let shape = m.own_shape(o)
+    m.shapes[shape.to_u64()].proto = proto
+}
+pub fn Machine.is_open(mut m: Machine, o: Handle) -> bool needs { World } fails { Thrown } {
+    if m.kind_of(o) == .Proxy { m.proxy_is_open(o)? } else { m.objects[o.id.to_u64()].locks & CLOSED == 0 }
+}
+/// Lets an object have no more properties. Answers whether that is allowed.
+pub fn Machine.close(mut m: Machine, o: Handle) -> bool needs { World } fails { Thrown } {
+    if m.kind_of(o) == .Proxy { return m.proxy_close(o)? }
+    if m.kind_of(o) == .Typed && m.can_lose_numbers(o) { return false }
+    m.open(o)
+    // Steps that add properties to others of its shape must not do so here.
+    let _ = m.own_shape(o)
+    m.objects[o.id.to_u64()].locks |= CLOSED
+    true
+}

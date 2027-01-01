@@ -1,0 +1,92 @@
+/// Errors as programs make them and see them.
+namespace script.machine
+
+/// js: numbers
+@derive(Copy, Eq)
+pub enum ErrorFunction { IsError, ToText }
+
+/// Gives the constructor or the prototype of a kind of error its own properties.
+fn Machine.fill_errors(mut m: Machine, o: Handle) -> () {
+    if o.id == ERROR_CLASS { m.give(o, "isError", 1, .Error(.IsError)) }
+    if o.id == ERROR_CLASS + 1 { m.give(o, "toString", 0, .Error(.ToText)) }
+    if o.id % 2 == 0 { return }
+    let name = m.functions[m.objects[o.id.to_u64() - 1].at.to_u64()].name
+    m.add(o, NAME, .Text(m.text_of_key(name)), HIDDEN)
+    m.add(o, MESSAGE, .Text(empty()), HIDDEN)
+}
+
+/// `new Error(message, { cause })` and its like.
+fn Machine.construct_error(mut m: Machine, kind: ErrorKind, args: Args) -> Value needs { World } fails { Thrown } {
+    let o = m.new_from(args.target, .Error, error_prototype(kind))?
+    let first: u64 = if kind == .Aggregate { 1 } else { 0 }
+    let message = m.argument(args, first)
+    if !(message is .Undefined) {
+        let text = m.to_text(message)?
+        m.add(o, MESSAGE, .Text(text), HIDDEN)
+    }
+    if m.argument(args, first + 1) is .Object(options) && m.has(options, CAUSE)? {
+        let cause = m.get(options, CAUSE)?
+        m.add(o, CAUSE, cause, HIDDEN)
+    }
+    if kind == .Aggregate {
+        let list = m.new_list([])
+        m.append_all(list, m.argument(args, 0))?
+        m.add(o, ERRORS, .Object(list), HIDDEN)
+    }
+    m.add_stack(o)
+    .Object(o)
+}
+fn Machine.do_error(mut m: Machine, does: ErrorFunction, args: Args) -> Value needs { World } fails { Thrown } {
+    if does == .IsError { return .Bool(m.has_kind(m.argument(args, 0), .Error)) }
+    let .Object(o) = m.this_of(args) else { fail m.type_error("not an object") }
+    let name = m.get(o, NAME)?
+    let first = if name is .Undefined { m.text_of("Error") } else { m.to_text(name)? }
+    let message = m.get(o, MESSAGE)?
+    let second = if message is .Undefined { empty() } else { m.to_text(message)? }
+    if m.length(first) > 0 && m.length(second) > 0 { first = m.together(first, m.text_of(": "))? }
+    .Text(m.together(first, second)?)
+}
+
+/// Writes down where the program is, as the property `stack` of an error.
+pub fn Machine.add_stack(mut m: Machine, o: Handle) -> () {
+    let text = ""
+    let pc = m.pc
+    for i in 0..m.depth {
+        let depth = m.depth - i
+        let (code, base) = (m.frames[depth].code, m.frames[depth].base)
+        text.push("    at ${m.shown_name(m.stack[base])}")
+        if code >= m.first_code.to_u64() {
+            let source = m.codes[code].source.to_u64()
+            let (line, column) = m.line_of(source, m.codes[code].place_of(pc - 1))
+            text.push(" (${m.sources[source].name}:$line:$column)\n")
+        } else { text.push(" (native)\n") }
+        pc = m.frames[depth - 1].pc
+    }
+    let stack = m.text_of(text)
+    m.add(o, STACK, .Text(stack), HIDDEN)
+}
+/// The name of a function for a list of calls.
+priv fn Machine.shown_name(mut m: Machine, f: Value) -> str {
+    let .Object(o) = f else { return "<eval>" }
+    if m.kind_of(o) != .Function { return "<anonymous>" }
+    let name = if m.objects[o.id.to_u64()].shape == LAZY_FUNCTION { m.name_of_function(m.objects[o.id.to_u64()].at) } else {
+        if m.own_plain(o, NAME) is .Some(p) && p.value is .Text(t) { t } else { empty() }
+    }
+    if m.length(name) == 0 { "<anonymous>" } else { m.str_of(name) }
+}
+/// The line and the column of a place in a program, both counted from 1.
+fn Machine.line_of(mut m: Machine, source: u64, at: u64) -> (u64, u64) {
+    if m.sources[source].lines.is_empty() {
+        let lines: Vec<u64> = [0]
+        for i in 0..m.sources[source].text.len() {
+            if m.sources[source].text.byte(i) == '\n' { lines.push(i + 1) }
+        }
+        m.sources[source].lines = move lines
+    }
+    let (low, high): (u64, u64) = (0, m.sources[source].lines.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if m.sources[source].lines[middle] <= at { low = middle + 1 } else { high = middle }
+    }
+    (low, at - m.sources[source].lines[low - 1] + 1)
+}
