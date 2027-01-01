@@ -1,0 +1,75 @@
+namespace doc
+
+fn size_of_selection(mut e: Editor) -> SelectedSize { e.s.font_size(mut e.p, { _ => .None }) }
+fn change(mut e: Editor, by: SizeChange) -> bool {
+    e.run({ s, p => s.change_font_size(mut p, by, { _ => .None }) })
+}
+/// Text with a size.
+priv fn sized(mut p: Pool, text: str, pt: f64) -> Node { p.text_node(text, p.mark_set([.FontSize(pt)])) }
+/// An editor with a single paragraph.
+priv fn with_text(move p: Pool, move nodes: Vec<Node>, selection: Selection) -> Editor {
+    let s = State.new(p, p.node(.Doc(.Page), [p.node(.Paragraph, move nodes)]))
+    s.selection = selection
+    Editor { p, s }
+}
+
+test "a size at the cursor is for what is typed next, and keeps the other marks" {
+    let e = editor("p(strong(small(A<a>B)))")
+    let before = e.s.doc
+    assert(size_of_selection(mut e) == .Points(8.0))
+    assert(change(mut e, .Points(17.5)) && e.s.doc == before && size_of_selection(mut e) == .Points(17.5))
+    let _ = e.write("new")
+    let text = e.p.child(e.p.first_child(e.s.doc) ?? before, 1)
+    assert(e.p.text(text) == "new" && e.p.list_marks(e.p.marks(text)) == [.Strong, .FontSize(17.5)])
+}
+test "each size in a selection changes by itself, and all are undone at once" {
+    let p = Pool.new()
+    let nodes: Vec<Node> = [sized(mut p, "a🌲", 10.0), sized(mut p, "bc", 14.0)]
+    let end = 1 + p.size(nodes[0]) + 1
+    let e = with_text(move p, nodes, .Text { anchor: end, head: 2 })
+    let before = e.shown()
+    assert(size_of_selection(mut e) is .Several && change(mut e, .Increase))
+    assert(e.s.selection == .Text { anchor: end, head: 2 })
+    let sizes: Vec<f64> = []
+    let paragraph = e.p.child(e.s.doc, 0)
+    for i in 0..e.p.count(paragraph) {
+        sizes.push(own_size(e.p, e.p.marks(e.p.child(paragraph, i))) ?? 0.0)
+    }
+    assert(sizes == [10.0, 11.0, 15.0, 14.0])
+    assert(e.undo() && e.shown() == before && e.redo())
+    assert(change(mut e, .Points(18.0)) && size_of_selection(mut e) == .Points(18.0))
+}
+test "everything gets a size but code and pictures" {
+    let e = editor("title(Title) {img} pre(code) p(Body)")
+    e.s.selection = e.p.select_all(e.s.doc)
+    assert(change(mut e, .Points(8.0)) && e.shown() == shown("title(small(Title)) {img} pre(code) p(small(Body))"))
+    let code = editor("pre(co<a>de)")
+    assert(size_of_selection(mut code) is .None && !change(mut code, .Points(18.0)))
+}
+test "Enter keeps the size of body text, and not that of a title" {
+    for (text, next) in [("p(small(First<a>))", "p(small(Next))"), ("title(small(First<a>))", "p(Next)")] {
+        let e = editor(text)
+        assert(e.run({ s, p =>
+            let tr = s.enter(mut p)?
+            s.keep_font_size(mut p, mut tr)
+            .Some(move tr)
+        }))
+        assert(e.write("Next") == shown("$text $next"))
+    }
+}
+test "sizes stay between 1 and 400 points" {
+    let e = editor("p(<a>)")
+    let wrong: Vec<f64> = [0.0, 0.0 - 1.0, 400.1, std.f64.NAN, std.f64.INFINITY]
+    for pt in wrong { assert(!change(mut e, .Points(pt))) }
+    let bounds: Vec<(f64, SizeChange)> = [(1.0, .Decrease), (400.0, .Increase)]
+    for (bound, step) in bounds {
+        let _ = change(mut e, .Points(bound))
+        let _ = change(mut e, step)
+        assert(size_of_selection(mut e) == .Points(bound))
+    }
+    // Without a size of its own, text starts from the one that it has on the page.
+    let heading = editor("h1(o<a>ne)")
+    assert(heading.s.font_size(mut heading.p, { pos => if pos == 1 { .Some(24.0) } else { .None } }) == .Points(24.0))
+    assert(heading.run({ s, p => s.change_font_size(mut p, .Decrease, { _ => .Some(24.0) }) }))
+    assert(size_of_selection(mut heading) == .Points(23.0))
+}

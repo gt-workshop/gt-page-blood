@@ -1,6 +1,7 @@
 // Plays one scene in one version of the app and brings back what there was to see.
 import { readFileSync } from 'node:fs';
 import { capture } from './capture.mjs';
+import { configure, Google } from './google.mjs';
 import { isFrom, Outside } from './outside.mjs';
 import { read } from './page/read.mjs';
 import { still } from './page/still.mjs';
@@ -40,10 +41,10 @@ const SYSTEMS = {
 };
 
 /**
- * `side` is `{ name, url }`. Gives a list of captures, each with a name, a picture and its parts as lines of text,
- * and the error that ended the scene early, if any.
+ * `side` is `{ name, url }`, and `without` a selector for parts that are left out. Gives a list of captures, each with
+ * a name, a picture and its parts as lines of text, and the error that ended the scene early, if any.
  */
-export async function play(scene, side, { browser, clipboard }) {
+export async function play(scene, side, { browser, clipboard, without }) {
   const origin = new URL(side.url).origin;
   const { media = {}, size = [1280, 800] } = scene;
   const system = SYSTEMS[scene.system ?? (scene.phone ? 'iphone' : 'mac')];
@@ -69,17 +70,20 @@ export async function play(scene, side, { browser, clipboard }) {
     // The scene before this one may have left something.
     await clipboard.write({ text: '(nothing was copied)' });
     const page = await context.newPage();
-    const traffic = new Traffic(page);
+    const devtools = await context.newCDPSession(page);
+    const traffic = new Traffic(page, devtools);
+    await traffic.start();
+    const google = scene.google && new Google(scene.google);
     const outside = new Outside({
       page,
-      sites: scene.sites,
+      sites: { ...google?.sites, ...scene.sites },
       origin,
       traffic,
+      configure: google && configure,
     });
     if (scene.slow) outside.hold('scripts');
     await outside.open(context);
-    await context.addInitScript(still, { start: START, seed: 1 });
-    const devtools = await context.newCDPSession(page);
+    await context.addInitScript(still, { start: START, seed: 1, without });
     await devtools.send('Emulation.setUserAgentOverride', system);
     await devtools.send('Animation.enable');
     // ./page/still.mjs moves animations on when time passes.
@@ -122,14 +126,18 @@ export async function play(scene, side, { browser, clipboard }) {
           downloads,
           origin,
           read,
+          without,
         })
       );
     };
-    await page.goto(new URL(scene.address ?? '/', origin).href, {
+    // An address may be written in a way that `new URL` would tidy up.
+    const answer = await page.goto(origin + (scene.address ?? '/'), {
       waitUntil: 'commit',
     });
+    if (answer?.status() >= 500)
+      throw new Error(`${origin} answered with status ${answer.status()}`);
     await time.pass(scene.opening ?? 1000);
-    if (scene.play) await scene.play({ ...actor, capture: shoot });
+    if (scene.play) await scene.play({ ...actor, google, capture: shoot });
     else await shoot();
   } catch (error) {
     failure = error;

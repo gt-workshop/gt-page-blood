@@ -1,0 +1,132 @@
+/// What can be undone and redone. Changes that follow each other quickly in the same place count as one.
+namespace doc
+
+pub struct History {
+    priv done: Branch = Branch {}
+    priv undone: Branch = Branch {}
+    /// Where the last change was, when it was made, and the composition it was a part of. The time is 0 when the next
+    /// change can't go together with it.
+    priv ranges: Option<Vec<(u64, u64)>> = .None
+    priv time: u64 = 0
+    priv composition: Option<u64> = .None
+    /// Whether something was selected after it.
+    priv selection_moved: bool = false
+}
+/// What the history has to do for an edit that undoes or redoes others.
+priv struct Undone {
+    redo: bool
+    popped: Popped
+    /// What was selected before it.
+    selection: Bookmark
+}
+/// Changes that are this far apart, in milliseconds, are undone one by one.
+priv const PAUSE: u64 = 500
+
+pub fn History.new() -> History { History {} }
+pub fn History.can_undo(h: History) -> bool { h.done.events > 0 }
+pub fn History.can_redo(h: History) -> bool { h.undone.events > 0 }
+
+/// The edit that undoes the last change, if there is one.
+pub fn State.undo(s: State, mut p: Pool) -> Option<Transaction> { s.take_back(mut p, false) }
+/// The edit that makes the last change again that was undone.
+pub fn State.redo(s: State, mut p: Pool) -> Option<Transaction> { s.take_back(mut p, true) }
+
+priv fn State.take_back(s: State, mut p: Pool, redo: bool) -> Option<Transaction> {
+    let tr = s.tr()
+    let h = s.history
+    let popped = (if redo { pop_changes(h.undone, mut p, mut tr) } else { pop_changes(h.done, mut p, mut tr) })?
+    let before = if h.selection_moved { first_change(p, s, tr) } else { s.selection }
+    tr.set_selection(look_up(p, tr.doc, popped.selection))
+    tr.undone = .Some(Undone { redo, popped, selection: bookmark(before) })
+    tr.scroll_into_view = true
+    .Some(tr)
+}
+/// What to select when an edit is undone again: the place of its first change.
+priv fn first_change(p: Pool, s: State, tr: Transaction) -> Selection {
+    for i in 0..tr.steps.len() {
+        let changes = tr.mapping.maps[i].changes
+        if !changes.is_empty() { return p.selection_near(p.resolve(s.doc, changes[changes.len() - 1].to)) }
+        if tr.steps[i] is .Mark(range) { return p.selection_near(p.resolve(s.doc, range.to)) }
+    }
+    s.selection
+}
+
+/// Takes in an edit. `selected` is what was selected before it.
+priv fn record(mut h: History, mut p: Pool, tr: Transaction, selected: Selection, now: u64) {
+    if tr.undone is .Some(undone) { return h.exchange(mut p, tr, undone) }
+    if tr.close_history { h.forget_last() }
+    if tr.steps.is_empty() {
+        if tr.selection_set { h.selection_moved = true }
+        return
+    }
+    let appended = tr.appended_to is .Some(_)
+    match tr.appended_to ?? .Change {
+        .Redo => {
+            add_changes(mut h.done, mut p, tr, .None)
+            add_maps(mut h.undone, tr.mapping)
+            h.ranges = .Some(changed_ranges(tr.mapping))
+        }
+        .Undo => {
+            add_changes(mut h.undone, mut p, tr, .None)
+            add_maps(mut h.done, tr.mapping)
+            h.ranges = .None
+        }
+        .Change if tr.add_to_history => {
+            let goes_on = h.time != 0 && (appended || h.is_composing(tr) || now <= h.time + PAUSE && h.is_beside(tr))
+            add_changes(mut h.done, mut p, tr, if goes_on { .None } else { .Some(bookmark(selected)) })
+            h.undone = Branch {}
+            h.ranges = if appended { h.ranges_after(tr.mapping) } else { .Some(changed_ranges(tr.mapping)) }
+            h.time = now
+            if tr.composition is .Some(_) { h.composition = tr.composition }
+            h.selection_moved = false
+        }
+        _ => {
+            add_maps(mut h.done, tr.mapping)
+            add_maps(mut h.undone, tr.mapping)
+            h.ranges = h.ranges_after(tr.mapping)
+        }
+    }
+}
+/// Moves the changes that an edit undoes to the other list.
+priv fn History.exchange(mut h: History, mut p: Pool, tr: Transaction, undone: Undone) {
+    if undone.redo {
+        shorten(mut h.undone, undone.popped)
+        add_changes(mut h.done, mut p, tr, .Some(undone.selection))
+    } else {
+        shorten(mut h.done, undone.popped)
+        add_changes(mut h.undone, mut p, tr, .Some(undone.selection))
+    }
+    h.forget_last()
+    h.selection_moved = true
+}
+priv fn History.forget_last(mut h: History) {
+    h.ranges = .None
+    h.time = 0
+    h.composition = .None
+}
+priv fn History.is_composing(h: History, tr: Transaction) -> bool {
+    tr.composition is .Some(c) && h.composition is .Some(last) && c == last
+}
+/// Whether an edit changes something right beside the last change.
+priv fn History.is_beside(h: History, tr: Transaction) -> bool {
+    let .Some(ranges) = h.ranges else { return false }
+    for c in tr.mapping.maps[0].changes { for (from, to) in ranges { if c.from <= to && c.to >= from { return true } } }
+    false
+}
+/// Where the last change was, after another one.
+priv fn History.ranges_after(h: History, m: Mapping) -> Option<Vec<(u64, u64)>> {
+    let out: Vec<(u64, u64)> = []
+    for (from, to) in h.ranges? {
+        let (start, end) = (m.map(from, .After), m.map(to, .Before))
+        if start <= end { out.push((start, end)) }
+    }
+    .Some(out)
+}
+/// What the last step of an edit changed that changes positions.
+priv fn changed_ranges(m: Mapping) -> Vec<(u64, u64)> {
+    for back in 1..=m.maps.len() {
+        let changes = m.maps[m.maps.len() - back].changes
+        if !changes.is_empty() { return [(c.new_from, c.new_to) for c in changes] }
+    }
+    []
+}

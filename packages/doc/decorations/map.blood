@@ -1,0 +1,133 @@
+/// Moving a set along when the document changes.
+namespace doc.decorations
+
+/// The set after an edit, where `d` is the document that the steps of the mapping lead to. What was on something that
+/// is deleted is gone then.
+pub fn DecorationSet.map(move s: DecorationSet, p: doc.Pool, d: doc.Node, m: doc.Mapping) -> DecorationSet {
+    s.map_telling(p, d, m) { _ => () }
+}
+/// The same. `gone` gets the number of each decoration that is gone.
+pub fn DecorationSet.map_telling(
+    move s: DecorationSet, p: doc.Pool, d: doc.Node, m: doc.Mapping, gone: |u32| -> ()
+) -> DecorationSet {
+    if s.is_empty() || m.maps.is_empty() { return s }
+    let changes = changes_of(m)
+    let (first, last) = if changes.is_empty() { (1u64, 0u64) } else { (changes[0].from, changes[changes.len() - 1].to) }
+    map_node(move s, Edit { p, m, changes, first, last }, d, Inner { old: 0, now: 0 }, gone)
+}
+
+/// An edit, with all its changes as one list, where the first of them starts and where the last one ends.
+priv struct Edit { p: view doc.Pool, m: view doc.Mapping, changes: Vec<doc.Change>, first: u64, last: u64 }
+/// Where what is in a node starts, before the edit and after it.
+@derive(Copy)
+priv struct Inner { old: u64, now: u64 }
+
+priv fn map_node(move s: DecorationSet, e: Edit, n: doc.Node, at: Inner, gone: |u32| -> ()) -> DecorationSet {
+    let local: Vec<Decoration> = []
+    for d in s.local {
+        let moved = d.map(e.m, at)
+        if moved is .Some(m) && (!m.is_on_node() || child_at(e.p, n, m.from, m.to) is .Some(_)) { local.push(move m) }
+        else { gone(d.number) }
+    }
+    if s.starts.is_empty() { return DecorationSet { local: in_order(move local) } }
+    map_children(move s, move local, e, n, at, gone)
+}
+
+/// Moves one decoration, if it isn't gone.
+priv fn Decoration.map(d: Decoration, m: doc.Mapping, at: Inner) -> Option<Decoration> {
+    let from = d.from + at.old
+    let to = d.to + at.old
+    let (start, end) = match d.look {
+        .Caret | .SelectedImage => {
+            let (start, end) = (m.map_result(from, .After), m.map_result(to, if from == to { .After } else { .Before }))
+            if start.deleted() || end.deleted() || end.pos <= start.pos && from < to { return .None }
+            (start.pos, end.pos)
+        }
+        _ => {
+            let (start, end) = (m.map(from, .After), m.map(to, .Before))
+            if start >= end { return .None }
+            (start, end)
+        }
+    }
+    if start < at.now { .None } else { .Some(d.at(start - at.now, end - at.now)) }
+}
+
+/// Moves what is inside the children of a node. Most of them move as a whole, and those that changed inside are looked
+/// at one by one. Where a child isn't there any more, a place has to be found again for its decorations.
+priv fn map_children(
+    move s: DecorationSet, move local: Vec<Decoration>, e: Edit, n: doc.Node, at: Inner, gone: |u32| -> ()
+) -> DecorationSet {
+    let starts: Vec<u64> = []
+    let ends: Vec<u64> = []
+    let inside: Vec<DecorationSet> = []
+    let lost: Vec<u64> = []
+    let is_same_tree = true
+    let sets = move s.inside
+    for i in 0..s.starts.len() {
+        let old = at.old + s.starts[i]
+        let old_end = at.old + s.ends[i]
+        if !e.touches(old, old_end) {
+            let start = e.shift(at.old, old)
+            starts.push(start)
+            ends.push(start + old_end - old)
+            inside.push(take_set(mut sets, i))
+            continue
+        }
+        let now = e.m.map(old, .After)
+        let now_end = e.m.map(old_end, .Before)
+        let is_cut = e.touches(old, old) || now < at.now || now_end < now
+        let child: Option<doc.Node> = if is_cut { .None } else { child_at(e.p, n, now - at.now, now_end - at.now) }
+        let .Some(still) = child else {
+            lost.push(i)
+            continue
+        }
+        let had_children = !sets[i].starts.is_empty()
+        let made = map_node(take_set(mut sets, i), e, still, Inner { old: old + 1, now: now + 1 }, gone)
+        if made.is_empty() && !had_children {
+            is_same_tree = false
+            continue
+        }
+        starts.push(now - at.now)
+        ends.push(now_end - at.now)
+        inside.push(move made)
+    }
+    if is_same_tree && lost.is_empty() { return DecorationSet { local: in_order(move local), starts, ends, inside } }
+    for i in lost { gather(sets[i], e.m, Inner { old: at.old + s.starts[i] + 1, now: at.now }, mut local, gone) }
+    let found = build(e.p, n, 0, in_order(move local), gone)
+    join_sets(DecorationSet { starts, ends, inside }, move found, false)
+}
+/// The child of a node that takes up exactly a range, unless it is text.
+priv fn child_at(p: doc.Pool, n: doc.Node, from: u64, to: u64) -> Option<doc.Node> {
+    if from >= p.content(n).size() { return .None }
+    let place = p.child_after(n, from)
+    let child = place.node?
+    if place.offset == from && from + p.size(child) == to && !p.type_of(child).is_text() { .Some(child) } else { .None }
+}
+/// Adds all decorations in a set to a list, for a node that is somewhere around it.
+priv fn gather(s: DecorationSet, m: doc.Mapping, at: Inner, mut out: Vec<Decoration>, gone: |u32| -> ()) {
+    for d in s.local { if d.map(m, at) is .Some(moved) { out.push(move moved) } else { gone(d.number) } }
+    for i in 0..s.starts.len() {
+        gather(s.inside[i], m, Inner { old: at.old + s.starts[i] + 1, now: at.now }, mut out, gone)
+    }
+}
+
+/// Whether something changed between two positions or right beside them.
+priv fn Edit.touches(e: Edit, from: u64, to: u64) -> bool {
+    if to < e.first || from > e.last { return false }
+    for c in e.changes {
+        if c.from > to { return false }
+        if c.to >= from { return true }
+    }
+    false
+}
+/// Where something is now that no change touches. Both places count from the start of what is in the node around it,
+/// which was at `around`.
+priv fn Edit.shift(e: Edit, around: u64, pos: u64) -> u64 {
+    let out = pos - around
+    if pos < e.first { return out }
+    for c in e.changes {
+        if c.from >= pos { break }
+        if c.from >= around { out = out + c.new_to - c.new_from - (c.to - c.from) }
+    }
+    out
+}

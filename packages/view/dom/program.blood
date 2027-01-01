@@ -9,6 +9,19 @@ pub struct App<S, Msg, Job> {
     pub on: fn(mut S, move Msg, mut view.Commands<Msg, Job>) -> ()
     /// Starts work that takes a while, sends what comes of it, and gives what stops it.
     pub work: js.Fn<fn(js.Ref<Job>, Sender<Msg>) -> js.Stopper>
+    pub guest: Option<Guest<S, Msg, Job>> = .None
+}
+
+/// Shows something in an element that is `foreign`, such as a document. Its functions are called whenever the state has
+/// changed.
+@derive(Copy)
+pub struct Guest<S, Msg, Job> {
+    /// Comes first, so that the page shows what someone types even when all the rest can wait.
+    pub changed: js.Fn<fn(Running<S, Msg, Job>) -> ()>
+    /// Comes right before the page is drawn, and can put into the state what only the page knows.
+    pub drawing: js.Fn<fn(Running<S, Msg, Job>) -> ()>
+    /// Comes after that, when all elements are there.
+    pub drawn: js.Fn<fn(Running<S, Msg, Job>) -> ()>
 }
 
 /// Tells a program something.
@@ -16,12 +29,34 @@ pub struct App<S, Msg, Job> {
 pub struct Sender<Msg> { priv tell: js.Fn<fn(js.Ref<Msg>) -> ()> }
 pub fn Sender.send<Msg>(s: Sender<Msg>, move msg: Msg) { s.tell.send(js.Ref.of(move msg)) }
 
+/// A program that runs in a page, for those who work beside it.
+@derive(Copy)
+pub struct Running<S, Msg, Job> { priv program: js.Ref<Program<S, Msg, Job>> }
+/// Tells it something. Unless it is at work already, its state and the page have changed when this returns.
+pub fn Running.send<S, Msg: std.Storable, Job: std.Storable>(r: Running<S, Msg, Job>, move msg: Msg) { tell(r.program, js.Ref.of(move msg)) }
+pub fn Running.sender<S, Msg: std.Storable, Job: std.Storable>(r: Running<S, Msg, Job>) -> Sender<Msg> { sender_of(r.program) }
+/// Looks at its state. Don't ask or tell the program anything else meanwhile.
+pub fn Running.look<S, Msg, Job, R>(r: Running<S, Msg, Job>, f: |S| -> R) -> R { r.program.use { mut p => f(p.state) } }
+/// The same for what changes the state without showing that, such as a question that leaves something behind.
+pub fn Running.reach<S, Msg, Job, R>(r: Running<S, Msg, Job>, f: |mut S| -> R) -> R { r.program.use { mut p => f(mut p.state) } }
+/// Lets the program draw into an element that isn't its own, with [[view.View.inside]]. Each one needs a name of its own.
+pub fn Running.lend<S, Msg, Job>(r: Running<S, Msg, Job>, name: str, node: js.Node) { r.program.use { mut p => lend(mut p.shown, name, node) } }
+/// The element goes away. What the program still draws under this name can't be seen.
+pub fn Running.take_back<S, Msg, Job>(r: Running<S, Msg, Job>, name: str) { r.program.use { mut p => { let _ = p.shown.lent.remove(name) } } }
+/// The page's node for the element with this name.
+pub fn Running.node<S, Msg, Job>(r: Running<S, Msg, Job>, name: str) -> Option<js.Node> { r.program.use { mut p => named(p.shown, name) } }
+
 priv struct Program<S, Msg, Job> {
     app: App<S, Msg, Job>
     state: S
     shown: Shown
     /// What it still has to hear.
     waiting: Vec<Msg> = []
+    /// What it hears once the browser has painted, and what stops that. The page isn't drawn for its state before then.
+    late: Vec<Msg> = []
+    paint: Option<js.Fn<fn() -> ()>> = .None
+    /// Whether the page can wait for that, because nothing has happened that asks for more.
+    can_wait: bool = false
     /// Whether it is changing its state or the page right now.
     busy: bool = false
     /// Stops each timer that is still running.
@@ -31,13 +66,13 @@ priv struct Program<S, Msg, Job> {
 }
 
 /// Shows a program in `root` and keeps it running as long as the page is there.
-pub fn start<S, Msg: std.Storable, Job: std.Storable>(root: js.Node, move app: App<S, Msg, Job>, move state: S) -> Sender<Msg> {
-    let shown = Shown { root, tell: js.unset() }
+pub fn start<S, Msg: std.Storable, Job: std.Storable>(root: js.Node, move app: App<S, Msg, Job>, move state: S) -> Running<S, Msg, Job> {
+    let shown = Shown { root, lent: Map.new(), tell: js.unset() }
     let program = js.Ref.of(Program<S, Msg, Job> { app: move app, state: move state, shown: move shown, timers: Map.new(), running: Map.new() })
     program.use { mut p => p.shown.tell = js.on { h => hear(program, h) } }
     root.set_html("")
-    program.use { mut p => p.refresh() }
-    sender_of(program)
+    draw(program)
+    Running { program }
 }
 
 priv fn sender_of<S, Msg: std.Storable, Job: std.Storable>(program: js.Ref<Program<S, Msg, Job>>) -> Sender<Msg> {
@@ -45,6 +80,12 @@ priv fn sender_of<S, Msg: std.Storable, Job: std.Storable>(program: js.Ref<Progr
 }
 
 /// Makes the page show the state.
+priv fn draw<S, Msg: std.Storable, Job: std.Storable>(program: js.Ref<Program<S, Msg, Job>>) {
+    let guest = program.use { mut p => p.app.guest }
+    if guest is .Some(g) { g.drawing.send(Running { program }) }
+    program.use { mut p => p.refresh() }
+    if guest is .Some(g) { g.drawn.send(Running { program }) }
+}
 priv fn Program.refresh<S, Msg: std.Storable, Job: std.Storable>(mut p: Program<S, Msg, Job>) {
     let tree = view.draw<Msg> { mut v => (p.app.draw)(p.state, mut v) }
     show(mut p.shown, move tree)
@@ -52,7 +93,8 @@ priv fn Program.refresh<S, Msg: std.Storable, Job: std.Storable>(mut p: Program<
 
 /// Runs the listener for something that happened.
 priv fn Program.hear<S, Msg: std.Storable, Job: std.Storable>(p: Program<S, Msg, Job>, h: Happened) -> view.Heard<Msg> {
-    let listener = listener_of(p.shown.tree, h.at, h.kind)
+    let at = h.slot.use { mut slot => slot.at }
+    let listener = if at == view.NOWHERE { at } else { listener_of(p.shown.tree, at, h.kind) }
     view.hear<Msg>(listener, event_of(h)) { mut v => (p.app.draw)(p.state, mut v) }
 }
 
@@ -64,13 +106,28 @@ priv fn Program.queue<S, Msg: std.Storable, Job: std.Storable>(mut p: Program<S,
     was
 }
 
-/// Changes the state for the messages that wait, and shows what came of it.
+/// Changes the state for the messages that wait.
 priv fn Program.step<S, Msg: std.Storable, Job: std.Storable>(mut p: Program<S, Msg, Job>) -> view.Commands<Msg, Job> {
     let asked = view.Commands<Msg, Job>.none()
-    let waiting = std.mem.take(mut p.waiting)
-    for msg in move waiting { (p.app.on)(mut p.state, move msg, mut asked) }
-    p.refresh()
+    p.can_wait = true
+    for msg in move std.mem.take(mut p.waiting) {
+        let before = asked.late.len()
+        (p.app.on)(mut p.state, move msg, mut asked)
+        p.can_wait = p.can_wait && asked.late.len() > before
+    }
+    for command in asked.now { if command.needs_window() { p.can_wait = false } }
+    p.late.append_move(std.mem.take(mut asked.late))
+    if !p.can_wait { p.catch_up(mut asked) }
     move asked
+}
+/// Changes the state for what was left until the browser has painted, because the page is drawn now.
+priv fn Program.catch_up<S, Msg: std.Storable, Job: std.Storable>(mut p: Program<S, Msg, Job>, mut asked: view.Commands<Msg, Job>) {
+    if p.paint is .Some(stop) { stop.call() }
+    p.paint = .None
+    while !p.late.is_empty() {
+        for msg in move std.mem.take(mut p.late) { (p.app.on)(mut p.state, move msg, mut asked) }
+        p.late = std.mem.take(mut asked.late)
+    }
 }
 
 /// Whether nothing waits any more, so that the program can rest.
@@ -93,6 +150,9 @@ priv fn Program.replace<S, Msg: std.Storable, Job: std.Storable>(mut p: Program<
 
 /// Sends what the listener for something that happened answers.
 priv fn hear<S, Msg: std.Storable, Job: std.Storable>(program: js.Ref<Program<S, Msg, Job>>, h: Happened) {
+    // Which listener it is depends on what the page shows, so nothing can be left for later.
+    let is_late = program.use { mut p => !p.late.is_empty() && !p.busy }
+    if is_late { finish(program) }
     let heard = program.use { mut p => p.hear(h) }
     if heard.prevented && h.event is .Some(event) { event.prevent() }
     if move heard.sent is .Some(msg) { tell(program, js.Ref.of(move msg)) }
@@ -102,14 +162,37 @@ priv fn hear<S, Msg: std.Storable, Job: std.Storable>(program: js.Ref<Program<S,
 priv fn tell<S, Msg: std.Storable, Job: std.Storable>(program: js.Ref<Program<S, Msg, Job>>, msg: js.Ref<Msg>) {
     // The page can say that something happened while it is changed, such as a field that loses the focus.
     let is_busy = program.use { mut p => p.queue(msg.take()) }
-    if is_busy { return }
+    if !is_busy { work_off(program) }
+}
+/// Does what was left until the browser has painted.
+priv fn finish<S, Msg: std.Storable, Job: std.Storable>(program: js.Ref<Program<S, Msg, Job>>) {
+    program.use { mut p =>
+        p.busy = true
+        p.waiting = std.mem.take(mut p.late)
+    }
+    work_off(program)
+}
+priv fn work_off<S, Msg: std.Storable, Job: std.Storable>(program: js.Ref<Program<S, Msg, Job>>) {
+    let guest = program.use { mut p => p.app.guest }
     let is_done = false
     while !is_done {
         let asked = program.use { mut p => p.step() }
+        if guest is .Some(g) { g.changed.send(Running { program }) }
+        let can_wait = program.use { mut p => p.can_wait }
+        if can_wait { draw_later(program) } else { draw(program) }
         for command in move asked.now { carry_out(program, move command) }
         for work in move asked.work { begin(program, move work) }
         is_done = program.use { mut p => p.rest() }
     }
+}
+priv fn draw_later<S, Msg: std.Storable, Job: std.Storable>(program: js.Ref<Program<S, Msg, Job>>) {
+    let is_waiting = program.use { mut p => p.paint is .Some(_) }
+    if is_waiting { return }
+    let stop = js.after_paint { =>
+        program.use { mut p => p.paint = .None }
+        finish(program)
+    }
+    program.use { mut p => p.paint = .Some(stop) }
 }
 
 priv fn begin<S, Msg: std.Storable, Job: std.Storable>(program: js.Ref<Program<S, Msg, Job>>, move work: view.Work<Job>) {

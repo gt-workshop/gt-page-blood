@@ -1,0 +1,322 @@
+/// The rules of grammars, which are made ready when they are first needed.
+namespace highlight
+
+/// What a language was loaded as.
+struct Grammar {
+    language: u32
+    /// The grammars that its rules are from. It is the first one itself, and once more if it includes itself by its scope.
+    parts: Vec<Part> = []
+    /// How many languages were loaded when it was first used. It never sees those that came later. 0 before its first use.
+    loaded: u32 = 0
+    injections: Vec<Injection> = []
+    /// The lists of injections that apply in nodes of [[Scopes]], where list 0 is empty, and which one does in each node.
+    lists: Vec<Vec<u32>> = [[]]
+    applied: Map<u32, u32>
+}
+struct Part {
+    source: u32
+    language: u32
+    /// The number of each of its rules among all rules, or 0 for one that isn't made yet.
+    rules: Vec<u32>
+}
+/// Rules that come into a grammar where a selector fits.
+struct Injection { selector: Selector, rule: u32 }
+
+struct Rule {
+    kind: u32 = GROUP
+    grammar: u32 = 0
+    part: u32 = 0
+    source: u32 = 0
+    /// The names of all its code, and of what is between its start and its end.
+    name: u32 = 0
+    content: u32 = 0
+    /// The patterns that it starts and ends with, as numbers of its source. In a `while` rule the second is what each
+    /// further line has to match. `open` says that this one has places for what groups of the start matched, and `last`
+    /// that it is looked for after all that can be inside of the rule.
+    start: u32 = 0
+    end: u32 = 0
+    open: bool = false
+    last: bool = false
+    /// Where its lists are in the numbers of its source.
+    captures: u32 = 0
+    end_captures: u32 = 0
+    includes: u32 = 0
+    /// Whether it is left out because nothing that it includes is there, once that is known.
+    missing: Option<bool> = .None
+    /// The scanner for what can come inside of it, and for its end unless that is open.
+    scanner: Option<u32> = .None
+}
+
+fn Grammar.new(language: u32) -> Grammar { Grammar { language, applied: Map.new() } }
+
+/// Gets a grammar ready for its first use.
+fn Grammars.begin(mut g: Grammars, grammar: u32) -> () {
+    let n = grammar.to_u64()
+    if g.all[n].loaded != 0 { return }
+    g.all[n].loaded = g.loaded.len().to_u32()
+    let language = g.all[n].language
+    let source = g.source(language)
+    g.all[n].parts.push(Part { source, language, rules: Vec.filled(g.sources[source.to_u64()].rules.len(), 0) })
+    for i in 0..g.sources[source.to_u64()].selectors.len() {
+        let s = source.to_u64()
+        let selector = g.sources[s].selectors[i].clone()
+        let rule = g.rule(grammar, 0, g.sources[s].numbers[g.sources[s].starts.to_u64() + i])
+        g.inject(grammar, selector, rule)
+    }
+    for i in 0..g.languages[language.to_u64()].injected.len() {
+        let other = g.languages[language.to_u64()].injected[i]
+        if g.part(grammar, other) is .Some(part) {
+            let rule = g.rule(grammar, part, 0)
+            g.inject(grammar, LANGUAGES[other.to_u64()].selector, rule)
+        }
+    }
+}
+
+/// Adds rules that are injected, in the order of when they are tried.
+priv fn Grammars.inject(mut g: Grammars, grammar: u32, selector: str, rule: u32) -> () {
+    let n = grammar.to_u64()
+    for one in move selectors(selector) { g.all[n].injections.push(Injection { selector: one, rule }) }
+    g.all[n].injections.sort_by { a, b => a.selector.order.cmp(b.selector.order) }
+}
+
+/// The list of injections that apply in a node.
+fn Grammars.applied(mut g: Grammars, grammar: u32, node: u32) -> u32 {
+    let n = grammar.to_u64()
+    if g.all[n].injections.is_empty() { return 0 }
+    if g.all[n].applied.lookup(node) is .Some(known) { return known }
+    let scopes = g.scopes.texts(node)
+    let list = [i.to_u32() for i in 0..g.all[n].injections.len() if g.all[n].injections[i].selector.fits(scopes)]
+    let found: u64 = 0
+    while found < g.all[n].lists.len() && g.all[n].lists[found] != list { found += 1 }
+    if found == g.all[n].lists.len() { g.all[n].lists.push(list) }
+    g.all[n].applied.insert(node, found.to_u32())
+    found.to_u32()
+}
+
+/// The part of a grammar that is from another one, if that one was loaded in time.
+fn Grammars.part(mut g: Grammars, grammar: u32, language: u32) -> Option<u32> {
+    let n = grammar.to_u64()
+    for i in 1..g.all[n].parts.len() { if g.all[n].parts[i].language == language { return .Some(i.to_u32()) } }
+    let place = g.languages[language.to_u64()].place
+    if place == 0 || place > g.all[n].loaded { return .None }
+    let source = g.source(language)
+    g.all[n].parts.push(Part { source, language, rules: Vec.filled(g.sources[source.to_u64()].rules.len(), 0) })
+    .Some((g.all[n].parts.len() - 1).to_u32())
+}
+
+/// The rule for all text of a grammar, and the node for its scope.
+fn Grammars.root(mut g: Grammars, grammar: u32) -> u32 { g.rule(grammar, 0, 0) }
+fn Grammars.root_node(mut g: Grammars, grammar: u32) -> u32 {
+    let name = g.names.add(LANGUAGES[g.all[grammar.to_u64()].language.to_u64()].scope, mut g.scopes)
+    g.names.within(name, 0, mut g.scopes)
+}
+/// A rule from the same source as another one, by its number there.
+fn Grammars.beside(mut g: Grammars, other: u32, rule: u32) -> u32 {
+    let o = other.to_u64()
+    let (grammar, part) = (g.rules[o].grammar, g.rules[o].part)
+    g.rule(grammar, part, rule)
+}
+
+/// The number of a rule of one of the parts of a grammar.
+priv fn Grammars.rule(mut g: Grammars, grammar: u32, part: u32, rule: u32) -> u32 {
+    let (n, p) = (grammar.to_u64(), part.to_u64())
+    let known = g.all[n].parts[p].rules[rule.to_u64()]
+    if known != 0 { return known }
+    let number = g.rules.len().to_u32()
+    g.all[n].parts[p].rules[rule.to_u64()] = number
+    let source = g.all[n].parts[p].source
+    let made = g.read_rule(source, g.sources[source.to_u64()].rules[rule.to_u64()])
+    g.rules.push(Rule { grammar, part, source, ..made })
+    number
+}
+
+/// Reads the rule at a place in the numbers of a source.
+priv fn Grammars.read_rule(mut g: Grammars, source: u32, at: u32) -> Rule {
+    let s = source.to_u64()
+    let i = at.to_u64()
+    let kind = g.sources[s].numbers[i]
+    if kind == GROUP {
+        let content = g.name(source, g.sources[s].numbers[i + 1])
+        return Rule { kind, content, includes: at + 2 }
+    }
+    let name = g.name(source, g.sources[s].numbers[i + 1])
+    if kind != SPAN && kind != WHILE {
+        return Rule { kind, name, start: g.sources[s].numbers[i + 2], captures: at + 3, missing: .Some(false) }
+    }
+    let content = g.name(source, g.sources[s].numbers[i + 2])
+    let start = g.sources[s].numbers[i + 3]
+    let captures = at + 4
+    let next = captures + 1 + 3 * g.sources[s].numbers[captures.to_u64()]
+    let end = g.sources[s].numbers[next.to_u64()]
+    let end_captures = next + 1
+    let rest = end_captures + 1 + 3 * g.sources[s].numbers[end_captures.to_u64()]
+    let last = kind == SPAN && g.sources[s].numbers[rest.to_u64()] == 1
+    Rule {
+        kind, name, content, start, end, last, captures, end_captures
+        open: has_references(g.sources[s].patterns[end.to_u64()])
+        includes: if kind == SPAN { rest + 1 } else { rest }
+    }
+}
+
+/// The number of a name of a source.
+fn Grammars.name(mut g: Grammars, source: u32, name: u32) -> u32 {
+    let (s, i) = (source.to_u64(), name.to_u64())
+    let known = g.sources[s].known_names[i]
+    if known != 0 || i == 0 { return known }
+    let number = g.names.add(g.sources[s].names[i], mut g.scopes)
+    g.sources[s].known_names[i] = number
+    number
+}
+
+/// The number of a pattern of a source in the engine.
+priv fn Grammars.pattern(mut g: Grammars, source: u32, pattern: u32) -> u32 {
+    let (s, i) = (source.to_u64(), pattern.to_u64())
+    let known = g.sources[s].known_patterns[i]
+    if known != 0 { return known - 1 }
+    let number = g.engine.pattern(g.sources[s].patterns[i], g.sources[s].groups_of(i))
+    g.sources[s].known_patterns[i] = number + 1
+    number
+}
+
+// What rules include.
+
+/// The rule that one includes in place `i`, or 0 if it isn't there or has nothing to offer.
+priv fn Grammars.include(mut g: Grammars, rule: u32, i: u32) -> u32 {
+    let r = rule.to_u64()
+    let s = g.rules[r].source.to_u64()
+    let number = g.sources[s].numbers[(g.rules[r].includes + 1 + i).to_u64()]
+    let own = g.sources[s].rules.len().to_u32()
+    let (grammar, part) = (g.rules[r].grammar, g.rules[r].part)
+    let found = if number < own { g.rule(grammar, part, number) } else { g.outside(grammar, s, number - own) }
+    if found == 0 || g.is_missing(found) { 0 } else { found }
+}
+/// How many rules one includes.
+priv fn Grammars.includes(g: Grammars, rule: u32) -> u32 {
+    let r = rule.to_u64()
+    g.sources[g.rules[r].source.to_u64()].numbers[g.rules[r].includes.to_u64()]
+}
+
+/// A rule that isn't in the same grammar, or 0.
+priv fn Grammars.outside(mut g: Grammars, grammar: u32, source: u64, i: u32) -> u32 {
+    let include = g.sources[source].outside[i.to_u64()].clone()
+    if include == "$$base" { return g.rule(grammar, 0, 0) }
+    let end = chars.skip(include, 0) { c => c != '#' && c != chars.END }
+    let .Some(language) = g.index.scopes.lookup(include[0..end]) else { return 0 }
+    let .Some(part) = g.part(grammar, language) else { return 0 }
+    if end == include.len() { return g.rule(grammar, part, 0) }
+    let other = g.all[grammar.to_u64()].parts[part.to_u64()].source
+    let .Some(entry) = g.sources[other.to_u64()].entry(include[end + 1..include.len()]) else { return 0 }
+    g.rule(grammar, part, entry)
+}
+
+/// Whether a rule includes others, and none of them is there.
+priv fn Grammars.is_missing(mut g: Grammars, rule: u32) -> bool {
+    let r = rule.to_u64()
+    if g.rules[r].missing is .Some(known) { return known }
+    // This is what it finds if it includes itself.
+    g.rules[r].missing = .Some(false)
+    let count = g.includes(rule)
+    for i in 0..count { if g.include(rule, i) != 0 { return false } }
+    g.rules[r].missing = .Some(count > 0)
+    count > 0
+}
+
+// Scanners.
+
+/// Patterns that are looked for together, and the rules that they belong to.
+struct Wanted { patterns: Vec<u32> = [], rules: Vec<u32> = [] }
+
+/// Adds what starts the rules that one includes.
+priv fn Grammars.collect(mut g: Grammars, rule: u32, mut wanted: Wanted) -> () {
+    for i in 0..g.includes(rule) {
+        let found = g.include(rule, i)
+        if found == 0 { continue }
+        if g.rules[found.to_u64()].kind == GROUP {
+            g.collect(found, mut wanted)
+        } else {
+            wanted.patterns.push(g.pattern(g.rules[found.to_u64()].source, g.rules[found.to_u64()].start))
+            wanted.rules.push(found)
+        }
+    }
+}
+
+/// The scanner for what can come inside of a rule.
+fn Grammars.scanner(mut g: Grammars, rule: u32) -> u32 {
+    let r = rule.to_u64()
+    if g.rules[r].scanner is .Some(known) { return known }
+    let wanted = Wanted {}
+    let ends = g.rules[r].kind == SPAN && !g.rules[r].open
+    if ends && !g.rules[r].last { wanted.patterns.push(g.pattern(g.rules[r].source, g.rules[r].end)); wanted.rules.push(0) }
+    g.collect(rule, mut wanted)
+    if ends && g.rules[r].last { wanted.patterns.push(g.pattern(g.rules[r].source, g.rules[r].end)); wanted.rules.push(0) }
+    let scanner = g.add_scanner(wanted.patterns, move wanted.rules)
+    g.rules[r].scanner = .Some(scanner)
+    scanner
+}
+priv fn Grammars.add_scanner(mut g: Grammars, patterns: [u32], move rules: Vec<u32>) -> u32 {
+    let scanner = g.engine.scanner(patterns)
+    while g.targets.len() < scanner.to_u64() { g.targets.push([]) }
+    g.targets.push(rules)
+    scanner
+}
+
+/// The scanner for the end of a rule alone, or for what its further lines have to match. `group` gives the texts of the
+/// groups of its start.
+fn Grammars.end_scanner(mut g: Grammars, rule: u32, group: |u32| -> str) -> u32 {
+    let r = rule.to_u64()
+    let (source, end) = (g.rules[r].source, g.rules[r].end)
+    let text = g.sources[source.to_u64()].patterns[end.to_u64()].clone()
+    if g.rules[r].open { text = with_groups(text, group) }
+    let key = "$source $end $text"
+    if g.ends.lookup(key) is .Some(known) { return known }
+    let pattern = g.engine.pattern(text, g.sources[source.to_u64()].groups_of(end.to_u64()))
+    let scanner = g.add_scanner([pattern], [0])
+    g.ends.insert(key, scanner)
+    scanner
+}
+
+/// Whether a pattern has a place for what a group of another one matched: a `\` with digits after it.
+fn has_references(pattern: str) -> bool {
+    for i in 1..pattern.len() {
+        if pattern.byte(i - 1) == '\\' && pattern.byte(i) >= '0' && pattern.byte(i) <= '9' { return true }
+    }
+    false
+}
+/// A pattern with the texts of groups in those places. They stand for themselves there.
+priv fn with_groups(pattern: str, group: |u32| -> str) -> str {
+    let out = ""
+    let (from, i): (u64, u64) = (0, 0)
+    while i < pattern.len() {
+        let end = i + 1
+        let number: u32 = 0
+        while pattern.byte(i) == '\\' && end < pattern.len() && pattern.byte(end) >= '0' && pattern.byte(end) <= '9' {
+            number = std.num.min(10 * number + pattern.byte(end).to_u32() - '0', 9999)
+            end += 1
+        }
+        if end > i + 1 {
+            out.push(pattern[from..i])
+            out.push(escaped(group(number)))
+            from = end
+        }
+        i = end
+    }
+    out.push(pattern[from..pattern.len()])
+    out
+}
+/// A text as a pattern that matches it.
+priv fn escaped(text: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let c = chars.at(text, i)
+        if chars.is_space(c) || c < 128 && r"-\{}*+?|^$.,[]()#".contains(text[i..i + 1]) {
+            out.push(text[from..i])
+            out.push("\\")
+            from = i
+        }
+        i += chars.width(c)
+    }
+    out.push(text[from..text.len()])
+    out
+}

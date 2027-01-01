@@ -1,0 +1,85 @@
+/// Keeps for each account where its edits went last, and which repositories it imported.
+namespace github
+
+/// The most imported repositories that are kept.
+priv const PROJECTS: u64 = 20
+
+priv fn workspace_setting(login: str) -> str { "github-$login" }
+priv fn projects_setting(login: str) -> str { "github-$login/projects" }
+
+/// Where the edits of an account went last. What can't be read never lets anything be pushed.
+pub fn saved_workspace(login: str) -> Option<Workspace> needs { host.Settings } { read_workspace(login, saved_json(workspace_setting(login))?) }
+
+/// The repositories that an account imported, the last one first.
+pub fn saved_projects(login: str) -> Vec<Workspace> needs { host.Settings } {
+    let out: Vec<Workspace> = []
+    if saved_json(projects_setting(login)) is .Some(list) {
+        for v in list.items() { if read_workspace(login, v) is .Some(w) && w.is_project { out.push(w) } }
+    }
+    out
+}
+priv fn saved_json(name: str) -> Option<json.Value> needs { host.Settings } {
+    let text = host.Settings.get(name)?
+    try { .Some(json.parse(text)?) } catch { json.Bad { .. } => .None }
+}
+
+pub fn save_workspace(w: Workspace) needs { host.Settings } fails { Failure } {
+    if !w.is_sound() { fail .BadTarget }
+    try {
+        if w.is_project {
+            let all: Vec<json.Value> = [w.json()]
+            for other in saved_projects(w.login) { if other.repo != w.repo && all.len() < PROJECTS { all.push(other.json()) } }
+            host.Settings.set(projects_setting(w.login), json.list(move all).write())?
+        }
+        host.Settings.set(workspace_setting(w.login), w.json().write())?
+    } catch { host.NotKept { .. } => fail .NotSaved }
+}
+
+/// A repository with its whole list of files. Edits go to the branch that they went to before, which one of `projects`
+/// knows, or else to the writing branch `fresh`.
+pub fn import_project(login: str, source: library.Repo, projects: [Workspace], fresh: str) -> Workspace {
+    for own in projects { if own.repo == source.name && own.source.branch == source.branch { return Workspace { source: source.clone(), ..own.clone() } } }
+    new_project(login, source, fresh)
+}
+/// The same with a branch of its own, whatever there was before.
+pub fn new_project(login: str, source: library.Repo, branch: str) -> Workspace {
+    Workspace { login: login.clone(), repo: source.name.clone(), branch: branch.clone(), base: .Some(source.branch.clone()), source: source.clone(), is_project: true }
+}
+
+// As JSON. A part that is left out isn't there, and one that is `null` is a mistake.
+
+fn Workspace.json(w: Workspace) -> json.Value {
+    let o = json.object()
+    o.put("login", json.text(w.login))
+    o.put("source", library.Repo.to_json(w.source))
+    o.put("repo", json.text(w.repo))
+    o.put("branch", json.text(w.branch))
+    json.put_some(mut o, "base", w.base)
+    json.put_some(mut o, "pull", w.pull)
+    if w.is_project { o.put("project", json.boolean(true)) }
+    json.put_some(mut o, "published", w.published)
+    json.put_some(mut o, "interval", .Some(w.interval))
+    o.done()
+}
+
+priv fn read_workspace(login: str, v: json.Value) -> Option<Workspace> {
+    let source = v.get("source")?
+    let w = Workspace {
+        login: login.clone(), repo: text_at(v, "repo"), branch: text_at(v, "branch"), is_project: v.has("project"), interval: interval_in(v)?
+        source: library.Repo { name: text_at(source, "name"), branch: text_at(source, "branch"), private: source.get("private")?.as_bool()? }
+    }
+    if text_at(v, "login") != login || w.is_project && !is_true(v, "project") { return .None }
+    if v.has("base") { w.base = .Some(v.get("base")?.as_str()?) }
+    if v.has("published") { w.published = .Some(count_at(v, "published")?) }
+    if v.has("pull") { w.pull = .Some(read_pull(v.get("pull")?)?) }
+    if w.is_sound() { .Some(w) } else { .None }
+}
+priv fn read_pull(v: json.Value) -> Option<library.Pull> {
+    if !has_text(v, "title") { return .None }
+    .Some(library.Pull { repo: text_at(v, "repo"), number: count_at(v, "number")?, title: text_at(v, "title") })
+}
+priv fn interval_in(v: json.Value) -> Option<u32> {
+    let minutes = v.get("interval")?.as_f64()?
+    for own in INTERVALS { if own.to_f64() == minutes { return .Some(own) } }
+    .None
+}

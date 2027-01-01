@@ -1,0 +1,118 @@
+/// Colors for code, the same as those of Shiki with the themes github-light and github-dark.
+///
+/// The grammars are files that `scripts/grammars.mjs` writes, one for each language. This package doesn't fetch them. It
+/// says which ones it needs and takes their text:
+///
+/// ```blood
+/// let h = highlight.Highlighter.new()
+/// for name in h.missing(blocks) { h.add(name, read("grammars/$name.json")) }
+/// for range in h.colors(blocks)[0] { paint(range.from, range.to, highlight.css(range.color)) }
+/// ```
+namespace highlight
+
+/// Code, and the name of its language as Shiki knows it, such as `ts` or `typescript`.
+pub struct Block {
+    pub lang: str
+    pub text: str
+}
+
+/// So many blocks can get colors at once, and so long can one of them be, all of them, and the name of a language. Texts
+/// are measured in UTF-16 units.
+pub const MOST_BLOCKS: u64 = 128
+pub const LONGEST_BLOCK: u64 = 32_768
+pub const LONGEST_BLOCKS: u64 = 100_000
+pub const LONGEST_NAME: u64 = 64
+/// So many ranges they can have. Each of them becomes an element of the page.
+pub const MOST_RANGES: u64 = 4096
+/// A line of this length or more stays as it is, as in Shiki with the limit that GT Page gives it.
+priv const LONGEST_LINE: u64 = 4096
+
+/// Whether these blocks keep to the limits.
+pub fn fits(blocks: [Block]) -> bool {
+    if blocks.len() > MOST_BLOCKS { return false }
+    let total: u64 = 0
+    for block in blocks {
+        let size = chars.units(block.text)
+        if size > LONGEST_BLOCK || chars.units(block.lang) > LONGEST_NAME { return false }
+        total += size
+    }
+    total <= LONGEST_BLOCKS
+}
+
+/// Finds the colors of code. It keeps the grammars that it was given and all that it made of them, so use one for
+/// everything.
+pub struct Highlighter {
+    grammars: Grammars
+    tokenizer: Tokenizer
+}
+
+pub fn Highlighter.new() -> Highlighter { Highlighter { grammars: Grammars.new(), tokenizer: Tokenizer.new() } }
+
+/// The names of the grammars that these blocks need and that weren't added yet.
+pub fn Highlighter.missing(h: Highlighter, blocks: [Block]) -> Vec<str> {
+    let all: Vec<u32> = []
+    for block in blocks { if h.to_load(block.lang) is .Some(language) { h.grammars.with_brought(language, mut all) } }
+    [LANGUAGES[i.to_u64()].name.clone() for i in all if !h.grammars.languages[i.to_u64()].is_added()]
+}
+
+/// Adds a grammar that was missing. Without one of its grammars a language has no colors.
+pub fn Highlighter.add(mut h: Highlighter, name: str, file: str) -> () {
+    let .Some(language) = h.grammars.index.names.lookup(name) else { return }
+    if !h.grammars.languages[language.to_u64()].is_added() { h.grammars.languages[language.to_u64()].text = file.clone() }
+}
+
+/// The ranges with colors of each block. A block whose language isn't known has none, and so does one with far too many.
+/// The list ends early when all blocks together have as many as they can.
+pub fn Highlighter.colors(mut h: Highlighter, blocks: [Block]) -> Vec<Vec<Range>> {
+    h.load(blocks)
+    let out: Vec<Vec<Range>> = []
+    let rest = MOST_RANGES
+    for block in blocks {
+        let ranges = h.color(block)
+        if ranges.len() > rest { break }
+        rest -= ranges.len()
+        out.push(ranges)
+        if rest == 0 { break }
+    }
+    out
+}
+
+/// The language with this name, if Shiki has it and it isn't loaded.
+priv fn Highlighter.to_load(h: Highlighter, name: str) -> Option<u32> {
+    let language = h.grammars.index.names.lookup(name)?
+    if LANGUAGES[language.to_u64()].hidden || h.grammars.languages[language.to_u64()].grammar != 0 { return .None }
+    .Some(language)
+}
+
+/// Loads the languages of these blocks, except for those with a grammar that is missing.
+fn Highlighter.load(mut h: Highlighter, blocks: [Block]) -> () {
+    let languages: Vec<u32> = []
+    for block in blocks {
+        let .Some(language) = h.to_load(block.lang) else { continue }
+        let all: Vec<u32> = []
+        h.grammars.with_brought(language, mut all)
+        let added = all.all { i => h.grammars.languages[i.to_u64()].is_added() }
+        if added && !languages.contains(language) { languages.push(language) }
+    }
+    if !languages.is_empty() { h.grammars.load(languages) }
+}
+
+priv fn Highlighter.color(mut h: Highlighter, block: Block) -> Vec<Range> {
+    let .Some(language) = h.grammars.index.names.lookup(block.lang) else { return [] }
+    let grammar = h.grammars.languages[language.to_u64()].grammar
+    if grammar == 0 { return [] }
+    h.tokenizer.spans.reset(block.text, block.lang == "http")
+    let text = block.text
+    let (from, started): (u64, bool) = (0, false)
+    while from < text.len() && !h.tokenizer.spans.failed {
+        let to = chars.skip(text, from) { c => c != '\n' && c != chars.END }
+        let end = if to > from && to < text.len() && text.byte(to - 1) == '\r' { to - 1 } else { to }
+        if end > from && !chars.has_units(text, from, end, LONGEST_LINE) {
+            if !started { h.tokenizer.start(mut h.grammars, grammar) }
+            started = true
+            h.tokenizer.read(mut h.grammars, text, from, end)
+        }
+        from = to + 1
+    }
+    h.tokenizer.spans.taken()
+}

@@ -162,6 +162,8 @@ pub fn expr(names: Names, n: Js, min: u8, depth: u64) -> str {
         .Await => ("await ${expr(names, n.kids[0], 14, depth)}", 14u8)
         .Yield => ("yield${n.text} ${expr(names, n.kids[0], 2, depth)}", 2u8)
         .Load => { let (path, name) = names.loads.lookup(n.text) ?? (n.text.clone(), "*"); ("(await import(${quoted(path)}))${if name == "*" { "" } else { member(name) }}", 17u8) }
+        // Bundlers look for exactly this, and make a bundle for the worker.
+        .Worker => ("new Worker(new URL(\"./${worker_name(n.text)}\", import.meta.url), { type: \"module\" })", 17u8)
         .Set => ("${names.vars[n.id.to_u64()]} = ${expr(names, n.kids[0], 2, depth)}", 2u8)
         _ => ("undefined", 18u8)
     }
@@ -374,7 +376,8 @@ priv fn plain_text(s: str) -> bool {
 /// The innermost loop a jump would leave without a label.
 priv fn needs_label(n: Js, label: u32, inside: bool) -> bool {
     match n.op {
-        .Break | .Continue => inside && n.id == label
+        // `mark_jumps` also marks none of the `break`s that leave a loop from inside a `switch`.
+        .Break | .Continue => (inside || !n.fixed) && n.id == label
         .Loop | .For | .ForOf => { let b = n.kids.len() - 1; needs_label(n.kids[b], label, inside || n.id != label) }
         .Arrow => false
         _ => n.kids.any { k => needs_label(k, label, inside) }
@@ -437,6 +440,11 @@ priv fn unplaced(names: Names, n: Js, depth: u64) -> str {
             else { out.push("\n") }
             out
         }
+        .Switch => {
+            let out = "${p}switch (${expr(names, n.kids[0], 1, depth)}) {\n"
+            for i in 1..n.kids.len() { out.push(case_of(names, n.kids[i], i + 1 == n.kids.len(), depth + 1)) }
+            "$out$p}\n"
+        }
         .Loop | .For | .ForOf => {
             let last = n.kids.len() - 1
             let label = if needs_label(n.kids[last], n.id, false) { "${label_name(n.id)}: " } else { "" }
@@ -491,15 +499,27 @@ priv fn loaded(names: Names, n: Js) -> str {
 /// `parse, render: draw` for exports and the names they get.
 priv fn taken(parts: Vec<(str, str)>) -> str { std.text.join([if p.0 == p.1 { p.0.clone() } else { "${p.0}: ${p.1}" } for p in parts], ", ") }
 
-/// Marks each jump that leaves the innermost loop, which needs no label.
-pub fn mark_jumps(mut n: Js, inner: Option<u32>) {
-    if n.op is .Break | .Continue { n.fixed = inner is .Some(l) && l == n.id }
+/// One `case` of a `switch`.
+priv fn case_of(names: Names, n: Js, last: bool, depth: u64) -> str {
+    let p = pad(depth)
+    let heads = if n.kids.len() == 1 { "default:" } else { std.text.join(["case ${expr(names, n.kids[k], 2, depth)}:" for k in 1..n.kids.len()], " ") }
+    let body = n.kids[0]
+    if step_count(body) == 0 { return "$p$heads break;\n" }
+    let steps = if body.op is .Seq { statements(names, body.kids, depth + 1) } else { statement(names, body, depth + 1) }
+    "$p$heads {\n$steps${if last || body.jumps() { "" } else { "${pad(depth + 1)}break;\n" }}$p}\n"
+}
+
+/// Marks each jump that leaves the innermost loop, which needs no label. In a `switch`, a `break` leaves that.
+pub fn mark_jumps(mut n: Js, inner: Option<u32>, in_switch: bool) {
+    if n.op is .Break | .Continue { n.fixed = inner is .Some(l) && l == n.id && !(in_switch && n.op is .Break) }
     let last = if n.kids.len() > 0 { n.kids.len() - 1 } else { 0 }
     let own = n.op is .Loop | .For | .ForOf
+    let switches = n.op is .Switch
     let id = n.id
     let i: u64 = 0
     for k in mut n.kids {
-        mark_jumps(mut k, if own && i == last { .Some(id) } else { inner })
+        let body = own && i == last
+        mark_jumps(mut k, if body { .Some(id) } else { inner }, !body && (in_switch || switches))
         i += 1
     }
 }

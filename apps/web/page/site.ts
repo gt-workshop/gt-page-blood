@@ -1,9 +1,11 @@
 /** gt.page: the editor and the pages around it. */
-import { globSync } from 'node:fs';
+import { globSync, readFileSync } from 'node:fs';
+import { findPackageJSON } from 'node:module';
 import { join } from 'node:path';
 import type { Page as Written } from '#blood/site/site.js';
 import { root } from '../build/folders.ts';
 import type { Made, Page, Site } from '../build/site.ts';
+import { google } from '../signin/names.ts';
 import { addresses, EDITOR } from './addresses.ts';
 import { depot } from './depot.ts';
 import { editor } from './editor-page.ts';
@@ -34,6 +36,16 @@ type Head = Omit<import('#blood/site/site.js').Head, 'styles'>;
 const built = process.env.VERCEL
   ? undefined
   : join(root, 'apps/desktop/dist/downloads');
+
+/** What the settings say about this build. The checks are those that the original has installed. */
+function versions() {
+  const app = join(original, 'package.json');
+  const grader = findPackageJSON('gt-grader', app);
+  if (!grader) throw new Error('gt-grader isn’t installed');
+  return { app: version(app), grader: version(grader) };
+}
+const version = (manifest: string) =>
+  (JSON.parse(readFileSync(manifest, 'utf8')) as { version: string }).version;
 
 /** The installers that the server has. */
 async function installersThere() {
@@ -108,7 +120,9 @@ export const site: Site = {
     INSTALLERS: await installersThere(),
     ART: file('/celsus.png'),
     BUILT: built,
+    GOOGLE: google(),
     IS_APP: false,
+    VERSIONS: versions(),
   }),
   files: async () =>
     new Map([
@@ -130,7 +144,7 @@ export const site: Site = {
     const lost = missing();
     const pages: Page[] = [
       {
-        path: '/404',
+        path: '/404.html',
         styles: SHEETS,
         markup: [lost, ...LATER],
         html: (styles) => writePage({ ...head, styles }, lost),

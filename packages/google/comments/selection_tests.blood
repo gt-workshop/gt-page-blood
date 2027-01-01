@@ -1,0 +1,107 @@
+/// Where comments go, from the original's examples.
+namespace google
+
+/// What is selected between two positions, and its range in Google's document.
+priv fn range_told(p: doc.Pool, tab: Tab, from: u64, to: u64) -> str {
+    let at = selected(p, tab.content, from, to) ?? return "no words"
+    if range_of(p, tab, at) is .Some(r) { "${r.start_index}..${r.end_index}" } else { "nowhere" }
+}
+/// The position that UTF-16 counts as `units`.
+priv fn pos(p: doc.Pool, tab: Tab, units: u64) -> u64 { p.from_units(tab.content, units) }
+
+test "a comment goes on the words that were selected, not on the same words elsewhere" {
+    let p = doc.Pool.new()
+    let runs = "{'textRun':{'content':'🦊 same sa'}},{'textRun':{'content':'me\\n','textStyle':{'bold':true}}}"
+    let blocks = [
+        line(1, "First")
+        line_with(7, "same", ",'bullet':{'listId':'list'}")
+        "{'startIndex':12,'endIndex':25,'paragraph':{'elements':[$runs],'bullet':{'listId':'list','nestingLevel':1}}}"
+    ]
+    let tab = read_one(mut p, "${blocks[0]},${blocks[1]},${blocks[2]}", ",'commentAnchors':{'anchor':{'ranges':[{'startIndex':19,'endIndex':21}]}}")?
+    assert tab.paragraphs[2].is_protected
+    assert range_told(p, tab, pos(p, tab, 26), pos(p, tab, 30)) == "20..24"
+}
+
+test "line breaks and empty paragraphs count as one" {
+    let p = doc.Pool.new()
+    let tab = read_one(mut p, "${line(1, "A\u{B} B")},${line(6, "")},${line(7, "C ")}", "")?
+    assert range_told(p, tab, 1, 11) == "1..9"
+    assert range_told(p, tab, 3, 5) == "3..5"
+}
+
+test "a comment can be on two paragraphs of a cell, but not on two cells" {
+    let p = doc.Pool.new()
+    let cells = "{'content':[${line(8, "One")},${line(12, "Two")}]},{'content':[${line(16, "Two")}]}"
+    let tab = read_one(mut p, "{'table':{'tableRows':[{'tableCells':[$cells]}]}}", "")?
+    assert range_told(p, tab, 4, 12) == "8..15"
+    assert range_told(p, tab, 16, 19) == "16..19"
+    assert range_told(p, tab, 9, 19) == "nowhere"
+}
+
+test "a selection that is out of date goes nowhere" {
+    let p = doc.Pool.new()
+    let tab = plain_tab(mut p, ["A🦊B"])?
+    assert range_of(p, tab, Selected { quote: "A", from: 1, to: 2 }) is .Some(_)
+    let stale: Vec<(u64, u64, str)> = [(1, 2, "B"), (2, 3, "x"), (1, 1, ""), (0, 2, "A"), (1, 90, "A🦊B"), (4, 7, "🦊B"), (2, 4, "🦊")]
+    for (from, to, quote) in stale {
+        assert range_of(p, tab, Selected { quote: quote.clone(), from, to }) is .None
+    }
+    assert range_of(p, Tab { id: "", ..tab.clone() }, Selected { quote: "A", from: 1, to: 2 }) is .None
+}
+
+test "a place that isn't certain has no comments, even when the words are right" {
+    let p = doc.Pool.new()
+    assert range_told(p, read_one(mut p, "${line(1, "A")},${line(7, "B")}", "")?, 1, 5) == "nowhere"
+    assert range_told(p, read_one(mut p, "${line(1, "abc")},${line(2, "def")}", "")?, 1, 4) == "nowhere"
+    let broken = "{'startIndex':1,'endIndex':5,'paragraph':{'elements':[{'textRun':{'content':'a'},'endIndex':3},{'textRun':{'content':'bc\\n'}}]}}"
+    assert range_told(p, read_one(mut p, broken, "")?, 1, 4) == "nowhere"
+    assert range_told(p, plain_tab(mut p, ["a\u{E907}b"])?, 3, 4) == "nowhere"
+}
+
+test "a selection is its text, with a line break after each line and paragraph" {
+    let p = doc.Pool.new()
+    let n = page(mut p, "p(🌳 Green|strong( hill){br}Water) p( Birds)")
+    let tab = Tab { id: "t", title: "", depth: 0, content: n, paragraphs: [], details: [] }
+    let (from, to) = (pos(p, tab, 3), p.size(p.child(n, 0)) + 3)
+    assert selected(p, n, from, to) == .Some(Selected { quote: " Green hill\nWater\n B", from, to })
+    assert selected(p, n, 1, 1) is .None
+    assert selected(p, n, from, from + 1) is .None
+    assert quote_places(p, n, [Quote { id: "one", quote: " Green hill\nWater\n B" }]) == [QuotePlace { id: "one", from, to }]
+}
+
+priv fn thread_on(id: str, quote: str, is_resolved: bool) -> Thread {
+    Thread { post: Post { id: id.clone(), author: "", is_mine: false, text: "", created: "" }, quote: quote.clone(), is_resolved, replies: [] }
+}
+test "a quote has to be in the whole document once, unless Google says where the comment is" {
+    let p = doc.Pool.new()
+    let first = page(mut p, "p(comment:native(Here){object:}and there) p(aaaa)")
+    let second = page(mut p, "p(Here) p(Sunrise)")
+    let tabs: Vec<Tab> = [
+        Tab { id: "first", title: "", depth: 0, content: first, paragraphs: [], details: [] }
+        Tab { id: "second", title: "", depth: 0, content: second, paragraphs: [], details: [] }
+    ]
+    let threads: Vec<Thread> = [
+        thread_on("native", "Sunrise", false)
+        thread_on("unique", "Sunrise", false)
+        thread_on("both", "Here", false)
+        thread_on("overlap", "aaa", false)
+        thread_on("case", "sunrise", false)
+        thread_on("across an object", "Hereand", false)
+        thread_on("across tabs", "aaaa\nHere", false)
+        thread_on("closed", "there", true)
+    ]
+    let found = comment_tabs(p, tabs, threads)
+    assert found.len() == 2 && found.get("native")? == "first" && found.get("unique")? == "second"
+    assert selected(p, first, 1, 10) is .None
+    assert quote_places(p, first, [Quote { id: "native", quote: "there" }]).is_empty()
+    assert comment_tabs(p, tabs, []).is_empty()
+}
+
+test "an image before a quote takes one position, like a character" {
+    let p = doc.Pool.new()
+    let n = page(mut p, "p(é{object:}{image:x} word) p(other{object:}) p(end)")
+    let quotes: Vec<Quote> = [Quote { id: "a", quote: "word" }, Quote { id: "b", quote: "word\nother" }, Quote { id: "c", quote: "\nend" }]
+    let at = p.size(p.child(p.child(n, 0), 0)) + 4
+    let found = [(x.from, x.to) for x in quote_places(p, n, quotes)]
+    assert found == [(at, at + 4), (at, at + 11), (at + 12, at + 17)]
+}

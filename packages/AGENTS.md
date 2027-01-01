@@ -11,6 +11,7 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `texts`                                  | What people read: problems that say what to do next, numbers, dates, order of names |
 | `urls`                                   | Web addresses, read as browsers read them                                           |
 | `segments`                               | Where the characters, words and sentences of a text begin and end                   |
+| `diff`                                   | What changed between two texts                                                      |
 | `host`, `host.web`                       | Services of the machine: requests, settings, secrets, files, browser                |
 | `doc`                                    | The document: nodes, marks, the schema, changes, selections, history and commands   |
 | `markdown`                               | Markdown, GFM, front matter and MDX as a tree with positions                        |
@@ -91,6 +92,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: view.Commands<Msg, Job>) -> () { .
 - Text offsets count UTF-16 units there and bytes natively. Never add a number you know for only one of them. Convert at the edge where a server or a file expects one of the two.
 - JavaScript belongs in a binding: a function whose whole body is `js.expr("..", pure: true)`. General ones are in `packages/js`, others in your `.web` package. `wait: true` waits for a promise and needs `std.tasks.Tasks`.
 - `js.later { => markdown.parse(text) }` loads what the block uses when it runs, so that a page starts with less code. Put everything in one that the first screen can do without, such as dialogs, connections and exports. Natively the block just runs.
+- `js.Worker` runs work that takes long beside a page. The worker's code is an ordinary function: `pub fn serve(page: js.Port<Job, Answer>) needs { std.tasks.Tasks } { let session = Session.new(); while true { page.post(session.answer(page.next())) } }`. The page calls `let worker = js.Worker.start(grading.web.serve)?` once and keeps it, then `worker.ask(job)?` for each job. Where a job has several answers or none, use `post` and `listen`. Put a limit on work that can hang, `with_timeout(std.time.seconds(2)) { worker.ask(job)? }`, then `worker.end()` and start another. A `js.Error` says that the worker is gone or never came: `js.Worker.here` runs the same function in the page. Messages are plain values: no functions, maps or sets.
 - A `/// js: CODE` line gives a function other code in fast builds. Keep those few: the Blood body stays the definition, and tests cover both.
 - For speed, look at what was printed. Don't `.clone()` structs or lists that also change, because their type then checks for sharing at every change. Read maps with `lookup` or `get_view`, and lists with `try_pop`, since `m.get(k) ?? x` catches an exception. A `mut` parameter that is a number or a `Copy` struct becomes an object. Use `u32` for bit masks.
 - A loop that runs on every keystroke shouldn't make objects or cut texts for each character.

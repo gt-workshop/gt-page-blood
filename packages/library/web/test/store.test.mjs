@@ -10,9 +10,10 @@ import {
   seed,
   some,
 } from '../../test/random.mjs';
+import { buildFast, library, workspace } from '../../test/program.mjs';
 import { chrome } from './chrome.mjs';
 
-const { open, tab, address } = await chrome(
+const demo = workspace(
   `
 /// One thing to do with the store.
 pub struct Step { pub name: str, pub id: str, pub document: Option<json.Value>, pub is_confirmed: bool }
@@ -47,19 +48,12 @@ fn broken() -> str needs { std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     provide { library.web.Indexed } { library.try_store() ?? "it can't keep documents" }
 }
 `,
-  [
-    'chars',
-    'host',
-    'js',
-    'json',
-    'library',
-    'library.web',
-    'segments',
-    'texts',
-    'urls',
-  ],
+  [...library, 'js', 'library.web']
+);
+const { open, tab, address } = await chrome(
   `export { localDocuments } from './library/storage.ts';
-   export { readDocument } from './library/documents.ts';`
+   export { readDocument } from './library/documents.ts';`,
+  buildFast(demo)
 );
 
 /** Lets a page take steps with either store, at the moments they say, and look at what is saved. */
@@ -181,6 +175,15 @@ const save = (document) => ({ name: 'save', who: 'ours', document });
 const list = { name: 'list', who: 'ours' };
 const titles = ({ documents }) => documents.map(({ title }) => title);
 
+/** What a document doesn't have can still be there without a value. */
+const unset = Object.fromEntries(
+  [
+    ...['formatVersion', 'title', 'importFormat', 'markdownUrl', 'githubUrl'],
+    ...['githubAccess', 'githubSource', 'githubTarget', 'githubDirty'],
+  ].map((name) => [name, undefined])
+);
+const withoutUnset = (answers) => JSON.parse(JSON.stringify(answers));
+
 // Made before the tests, which run side by side, so that a seed makes the same ones again.
 const same = steps(400);
 const mixed = steps(150).flatMap((step) => [
@@ -190,7 +193,10 @@ const mixed = steps(150).flatMap((step) => [
     { name, id: step.id, who: 'theirs' },
   ]),
 ]);
-const old = some(60, 60, (_, i) => ({ ...draft(), id: `id-${i}` }));
+const old = some(100, 100, (_, i) => {
+  const document = { ...draft(), id: `id-${i}` };
+  return i % 2 ? document : { ...unset, ...document };
+});
 // It has a title, because ours never deletes one that it can't read, even if it looks blank.
 const newer = { ...draft(), id: 'new', title: 'New', formatVersion: 5 };
 
@@ -237,7 +243,7 @@ suite('documents in Chrome', { concurrency: true }, () => {
       { name: 'list', who },
       ...old.map(({ id }) => ({ name: 'versions', id, who })),
     ]);
-    const answers = await take(reads);
+    const answers = withoutUnset(await take(reads));
     const half = reads.length / 2;
     assert.equal(answers[0].documents.length, old.length);
     assert.deepEqual(

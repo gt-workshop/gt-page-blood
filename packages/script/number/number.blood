@@ -1,0 +1,314 @@
+/// Numbers as texts, the way JavaScript writes and reads them.
+namespace script.number
+
+/// The text of a number in base 10: the shortest one that no other number is closer to.
+/// js: ("" + #0)
+pub fn show(n: f64) -> str {
+    if n.is_nan() { return "NaN" }
+    if n == 0.0 { return "0" }
+    if n.is_infinite() { return if n > 0.0 { "Infinity" } else { "-Infinity" } }
+    let d = shortest(n.abs())
+    let sign = if n < 0.0 { "-" } else { "" }
+    "$sign${spread(d.digits, d.point, 21)}"
+}
+/// Digits without zeros at either end, and where the point is: after `point` of them.
+priv struct Digits { digits: str, point: i64 }
+priv fn shortest(n: f64) -> Digits {
+    let text = ""
+    std.text.push_f64_shortest(mut text, n)
+    let digits = ""
+    let point: i64 = -1
+    let exponent: i64 = 0
+    for i in 0..text.len() {
+        match text.byte(i) {
+            '.' => point = digits.len().to_i64()
+            'e' => {
+                exponent = std.num.parse_i64(text[i + 1..text.len()]) ?? 0
+                break
+            }
+            _ => digits.push(text[i..i + 1])
+        }
+    }
+    if point < 0 { point = digits.len().to_i64() }
+    let start: u64 = 0
+    while start < digits.len() && digits.byte(start) == '0' { start += 1 }
+    let end = digits.len()
+    while end > start && digits.byte(end - 1) == '0' { end -= 1 }
+    Digits { digits: digits[start..end].clone(), point: point - start.to_i64() + exponent }
+}
+
+/// Digits with a point after `point` of them, or with an exponent when that is far away.
+priv fn spread(digits: str, point: i64, most: i64) -> str {
+    if point <= -6 || point > most { "${pointed(digits, 1)}${exponent(point - 1)}" } else { plain(digits, point) }
+}
+priv fn plain(digits: str, point: i64) -> str {
+    if point <= 0 { return "0.${"0".repeat((-point).to_u64())}$digits" }
+    let count = digits.len().to_i64()
+    if point >= count { "$digits${"0".repeat((point - count).to_u64())}" } else { pointed(digits, point.to_u64()) }
+}
+priv fn pointed(digits: str, at: u64) -> str {
+    if digits.len() <= at { digits.clone() } else { "${digits[0..at]}.${digits[at..digits.len()]}" }
+}
+priv fn exponent(e: i64) -> str { if e < 0 { "e-${-e}" } else { "e+$e" } }
+
+// Exact digits.
+
+/// A positive number as a whole one of up to 53 bits, times 2 to the power of `exponent`.
+priv struct Parts { whole: script.big.Integer, exponent: i64 }
+priv fn parts(n: f64) -> Parts {
+    let x = n
+    let exponent: i64 = 0
+    while x >= 9007199254740992.0 {
+        let is_far = x >= 1e30
+        x = x / if is_far { 4294967296.0 } else { 2.0 }
+        exponent += if is_far { 32 } else { 1 }
+    }
+    while x < 4503599627370496.0 && x != x.floor() {
+        let is_far = x < 1000.0
+        x = x * if is_far { 4294967296.0 } else { 2.0 }
+        exponent -= if is_far { 32 } else { 1 }
+    }
+    Parts { whole: script.big.from_f64(x), exponent }
+}
+/// A fraction that is exactly `n` times `radix` to the power of `f`.
+priv struct Fraction { top: script.big.Integer, bottom: script.big.Integer }
+priv fn scaled(p: Parts, radix: u32, f: i64) -> Fraction {
+    let scale = script.big.power(script.big.from_u64(radix.to_u64()), f.abs().to_u64())
+    let out = Fraction { top: p.whole.clone(), bottom: script.big.from_u64(1) }
+    if f >= 0 { out.top = script.big.times(out.top, scale) } else { out.bottom = move scale }
+    if p.exponent >= 0 { out.top = script.big.up(out.top, p.exponent.to_u64()) }
+    else { out.bottom = script.big.up(out.bottom, (-p.exponent).to_u64()) }
+    out
+}
+/// The closest whole number, and of two that are as close the bigger one, or the even one.
+priv fn rounded(f: Fraction, to_even: bool) -> script.big.Integer {
+    let whole = script.big.over(f.top, f.bottom)
+    let left = script.big.up(script.big.rest(f.top, f.bottom), 1)
+    let side = script.big.order(left, f.bottom)
+    let is_odd = script.big.to_u64(script.big.both(whole, script.big.from_u64(1))) == 1
+    if side > 0 || side == 0 && (!to_even || is_odd) { script.big.plus(whole, script.big.from_u64(1)) } else { whole }
+}
+/// The closest number to a fraction, and the even one of two that are as close.
+pub fn ratio(top: script.big.Integer, bottom: script.big.Integer) -> f64 {
+    if script.big.is_zero(top) { return 0.0 }
+    // Two digits more than a number holds, and one that says whether anything is left.
+    let shift = 56 - (script.big.bit_length(top).to_i64() - script.big.bit_length(bottom).to_i64())
+    let a = if shift > 0 { script.big.up(top, shift.to_u64()) } else { top.clone() }
+    let b = if shift < 0 { script.big.up(bottom, (-shift).to_u64()) } else { bottom.clone() }
+    let whole = script.big.over(a, b)
+    let has_rest = !script.big.is_zero(script.big.rest(a, b))
+    let size = script.big.bit_length(whole).to_i64()
+    let end = size - shift
+    if end > 1024 { return std.f64.INFINITY }
+    // Small numbers hold fewer digits.
+    let kept = std.num.min(53, 1074 + end)
+    if kept < 0 { return 0.0 }
+    let cut = (size - kept).to_u64()
+    let twice = script.big.plus(script.big.up(whole, 1), script.big.from_u64(if has_rest { 1 } else { 0 }))
+    let digits = rounded(Fraction { top: twice, bottom: script.big.up(script.big.from_u64(2), cut) }, true)
+    times_power(script.big.to_f64(digits), end - kept)
+}
+/// `n` times 2 to the power of `e`, which a number can hold exactly.
+priv fn times_power(n: f64, e: i64) -> f64 {
+    let power: f64 = 2.0
+    if e < -1000 { return n * std.f64.pow(power, (e + 100).to_f64()) * std.f64.pow(power, -100.0) }
+    if e > 900 { return n * std.f64.pow(power, (e - 100).to_f64()) * std.f64.pow(power, 100.0) }
+    n * std.f64.pow(power, e.to_f64())
+}
+
+/// How many digits are enough for any number, by base.
+priv const ENOUGH: [i64; 35] = [
+    54, 35, 28, 24, 22, 20, 19, 18, 17, 17, 16, 16, 15, 15, 15, 14, 14, 14, 14, 14, 13, 13, 13, 13, 13, 13, 13, 12, 12,
+    12, 12, 12, 12, 12, 12
+]
+/// The text of a number in another base than 10. QuickJS finds the shortest one by trying, and so do we.
+pub fn show_radix(n: f64, radix: u32) -> str {
+    if radix == 10 || n.is_nan() || n.is_infinite() || n == 0.0 { return show(n) }
+    let sign = if n < 0.0 { "-" } else { "" }
+    let size = n.abs()
+    if size <= 9007199254740992.0 && size == size.floor() {
+        return "$sign${script.big.show(script.big.from_f64(size), radix)}"
+    }
+    let p = parts(size)
+    let base = script.big.from_u64(radix.to_u64())
+        let first = digits_before_point(size, radix)
+    let found = ""
+    let found_point: i64 = 0
+    let count = ENOUGH[(radix - 2).to_u64()]
+    loop {
+        let limit = script.big.power(base, count.to_u64())
+        let point = first
+        let digits = rounded(scaled(p, radix, count - point), true)
+        if script.big.order(digits, limit) >= 0 {
+            point += 1
+            digits = rounded(scaled(p, radix, count - point), true)
+        }
+        while script.big.is_zero(script.big.rest(digits, base)) {
+            digits = script.big.over(digits, base)
+            count -= 1
+        }
+        if !found.is_empty() {
+            let back = script.big.power(base, (point - count).abs().to_u64())
+            let value = if point >= count { ratio(script.big.times(digits, back), script.big.from_u64(1)) } else { ratio(digits, back) }
+            if value != size { break }
+        }
+        found = script.big.show(digits, radix)
+        found_point = point
+        if count == 1 { break }
+        count -= 1
+    }
+    "$sign${plain(found, found_point)}"
+}
+/// How many digits a number has before its point, or less than 1 when it starts with zeros.
+priv fn digits_before_point(size: f64, radix: u32) -> i64 {
+    // The logarithm may be off by a little, so the power decides.
+    let guess = (std.f64.ln(size) / std.f64.ln(radix.to_f64())).floor().to_i64()
+    let p = parts(size)
+    for e in guess - 1..=guess + 1 {
+        let f = scaled(p, radix, -e - 1)
+        if script.big.order(f.top, f.bottom) < 0 { return e + 1 }
+    }
+    guess + 2
+}
+
+/// `n.toFixed(count)` for a number below `1e21`
+/// js: #0.toFixed(#1)
+pub fn fixed(n: f64, count: u64) -> str {
+    let sign = if n < 0.0 { "-" } else { "" }
+    let digits = script.big.show(rounded(scaled(parts(n.abs()), 10, count.to_i64()), false), 10)
+    if digits.len() <= count { digits = "${"0".repeat(count + 1 - digits.len())}$digits" }
+    "$sign${pointed(digits, digits.len() - count)}"
+}
+/// `n.toExponential(count)`, or as many digits as it takes when there is no count
+/// js: #0.toExponential(#1)
+pub fn exponential(n: f64, count: Option<u64>) -> str {
+    let sign = if n < 0.0 { "-" } else { "" }
+    let d = if count is .Some(after) { rounded_digits(n.abs(), after + 1) }
+        else if n == 0.0 { Digits { digits: "0", point: 1 } }
+        else { shortest(n.abs()) }
+    "$sign${pointed(d.digits, 1)}${exponent(d.point - 1)}"
+}
+/// `n.toPrecision(count)`
+/// js: #0.toPrecision(#1)
+pub fn precision(n: f64, count: u64) -> str {
+    let sign = if n < 0.0 { "-" } else { "" }
+    let d = rounded_digits(n.abs(), count)
+    "$sign${spread(d.digits, d.point, count.to_i64())}"
+}
+/// The first `count` digits of a number, rounded.
+priv fn rounded_digits(n: f64, count: u64) -> Digits {
+    if n == 0.0 { return Digits { digits: "0".repeat(count), point: 1 } }
+    let point = digits_before_point(n, 10)
+    let p = parts(n)
+    let digits = script.big.show(rounded(scaled(p, 10, count.to_i64() - point), false), 10)
+    if digits.len() > count {
+        digits = digits[0..count].clone()
+        point += 1
+    }
+    Digits { digits, point }
+}
+
+// Reading.
+
+/// The number that a text means, as in `Number(text)`.
+/// js: +#0
+pub fn read(text: script.Text) -> f64 {
+    let (from, to) = trimmed(text)
+    if from == to { return 0.0 }
+    if to - from > 2 && text.unit(from) == '0' {
+        let radix: u32 = match text.unit(from + 1) { 'x' | 'X' => 16, 'o' | 'O' => 8, 'b' | 'B' => 2, _ => 10 }
+        if radix != 10 {
+            let end = digits_end(text, from + 2, to, radix)
+            return if end == to { read_digits(text, from + 2, end, radix) } else { std.f64.NAN }
+        }
+    }
+    let end = decimal_end(text, from, to)
+    if end == to { read_decimal(text, from, to) } else { std.f64.NAN }
+}
+/// The number at the start of a text, as in `parseFloat(text)`.
+/// js: parseFloat(#0)
+pub fn read_start(text: script.Text) -> f64 {
+    let (from, to) = trimmed(text)
+    let end = decimal_end(text, from, to)
+    if end == from { std.f64.NAN } else { read_decimal(text, from, end) }
+}
+/// The whole number at the start of a text, as in `parseInt(text, radix)`, where a radix of 0 means that the text says.
+pub fn read_whole(text: script.Text, radix: u32) -> f64 {
+    let (at, to) = trimmed(text)
+    let is_negative = at < to && text.unit(at) == '-'
+    if at < to && text.unit(at) is '-' | '+' { at += 1 }
+    let base = if radix == 0 { 10 } else { radix }
+    if radix is 0 | 16 && at + 1 < to && text.unit(at) == '0' && text.unit(at + 1) is 'x' | 'X' {
+        at += 2
+        base = 16
+    }
+    let end = digits_end(text, at, to, base)
+    if end == at { return std.f64.NAN }
+    let size = read_digits(text, at, end, base)
+    if is_negative { -size } else { size }
+}
+
+/// Where a text begins and ends without the space around it.
+pub fn trimmed(text: script.Text) -> (u64, u64) {
+    let (from, to): (u64, u64) = (0, text.len())
+    while from < to && is_space(text.unit(from)) { from += 1 }
+    while to > from && is_space(text.unit(to - 1)) { to -= 1 }
+    (from, to)
+}
+/// Whether a unit is space or the end of a line.
+pub fn is_space(c: u32) -> bool {
+    if c < 128 { return c == ' ' || c >= 9 && c <= 13 }
+    c == 0xa0 || c == 0xfeff || c == 0x1680 || c >= 0x2000 && c <= 0x200a || c is 0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000
+}
+priv fn digits_end(text: script.Text, from: u64, to: u64, radix: u32) -> u64 {
+    let i = from
+    while i < to && script.syntax.digit(text.unit(i)) < radix { i += 1 }
+    i
+}
+priv fn read_digits(text: script.Text, from: u64, to: u64, radix: u32) -> f64 {
+    from_digits(text.part(from, to).to_str(), radix)
+}
+/// The closest number to whole digits.
+pub fn from_digits(digits: str, radix: u32) -> f64 {
+    let value: f64 = 0.0
+    for i in 0..digits.len() {
+        value = value * radix.to_f64() + script.syntax.digit(digits.byte(i).to_u32()).to_f64()
+        if value > 9007199254740992.0 { return ratio(script.big.read_any(digits, radix), script.big.from_u64(1)) }
+    }
+    value
+}
+/// Where a decimal number that starts at `from` ends, which is `from` when there is none.
+priv fn decimal_end(text: script.Text, from: u64, to: u64) -> u64 {
+    let i = from
+    if i < to && text.unit(i) is '-' | '+' { i += 1 }
+    if text.has_at(script.Text.from_str("Infinity"), i) { return i + 8 }
+    let whole = digits_end(text, i, to, 10)
+    let end = whole
+    if whole < to && text.unit(whole) == '.' {
+        end = digits_end(text, whole + 1, to, 10)
+        if end == whole + 1 && whole == i { return from }
+    }
+    if end == i { return from }
+    if end < to && text.unit(end) is 'e' | 'E' {
+        let digits = end + 1
+        if digits < to && text.unit(digits) is '-' | '+' { digits += 1 }
+        let last = digits_end(text, digits, to, 10)
+        if last > digits { end = last }
+    }
+    end
+}
+priv fn read_decimal(text: script.Text, from: u64, to: u64) -> f64 {
+    let source = text.part(from, to).to_str()
+    let is_negative = source.byte(0) == '-'
+    let digits = ""
+    for i in 0..source.len() {
+        let c = source.byte(i)
+        if c == 'I' { return if is_negative { std.f64.NEG_INFINITY } else { std.f64.INFINITY } }
+        if c == '+' && i == 0 { continue }
+        // Blood wants a digit on both sides of the point.
+        if c == '.' && (i == 0 || !(source.byte(i - 1) >= '0' && source.byte(i - 1) <= '9')) { digits.push("0") }
+        digits.push(source[i..i + 1])
+        if c == '.' && (i + 1 == source.len() || !(source.byte(i + 1) >= '0' && source.byte(i + 1) <= '9')) { digits.push("0") }
+    }
+    std.num.parse_f64(digits) ?? std.f64.NAN
+}

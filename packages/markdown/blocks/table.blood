@@ -1,0 +1,102 @@
+/// Tables. The line of dashes below the first row makes one, so that row is a paragraph until then.
+namespace markdown
+
+/// How many cells a row has, or 0 when it is nothing but one bar.
+priv fn cells_in(text: str, from: u64, end: u64) -> u64 {
+    let count: u64 = 0
+    let parts: u64 = 0
+    // A cell starts at the start and after each bar, but only counts when something follows.
+    let starts = text.byte(from) != '|'
+    let i = from
+    while i < end {
+        let c = text.byte(i).to_u32()
+        if is_space(c) { i += 1; continue }
+        if starts { starts = false; count += 1 }
+        parts += 1
+        if c == '|' { starts = true; i += 1 } else { i = after_word(text, i, end) }
+    }
+    if parts > 1 || text.byte(from) != '|' { count } else { 0 }
+}
+
+/// Where the run at `from` ends that has no spaces and no bars, except for bars after a backslash.
+priv fn after_word(text: str, from: u64, end: u64) -> u64 {
+    let i = from
+    while i < end {
+        let c = text.byte(i).to_u32()
+        if c == '|' || is_space(c) { break }
+        i += 1
+        if c == '\\' && i < end && (text.byte(i) == '|' || text.byte(i) == '\\') { i += 1 }
+    }
+    i
+}
+
+/// How the columns are lined up when this is the line of dashes below the first row. It is empty for any other line.
+priv fn columns_of(text: str, from: u64, end: u64) -> Vec<Align> {
+    let columns: Vec<Align> = []
+    // Without a bar or a colon it is a line across the page or below a heading.
+    let marked = false
+    let i = from
+    if unit(text, i, end) == '|' { marked = true; i = after_spaces(text, i + 1, end) }
+    while i < end {
+        let left = text.byte(i) == ':'
+        if left { i += 1 }
+        let dashes = after_run(text, i, end, '-')
+        if dashes == i { return [] }
+        let right = unit(text, dashes, end) == ':'
+        columns.push(if left && right { .Center } else if left { .Left } else if right { .Right } else { .None })
+        marked = marked || left || right
+        i = after_spaces(text, if right { dashes + 1 } else { dashes }, end)
+        if i == end { break }
+        if text.byte(i) != '|' { return [] }
+        marked = true
+        i = after_spaces(text, i + 1, end)
+    }
+    if marked { columns } else { [] }
+}
+
+/// Reads a table whose first row is between `from` and `to` and whose line of dashes is loaded.
+fn Blocks.table(mut b: Blocks, from: u64, to: u64, move align: Vec<Align>) -> () fails { SyntaxError } {
+    let table = b.add(.Table { align }, from, b.end)
+    b.row(table, from, to)
+    loop {
+        b.trace_solid()
+        b.trace_ending(false)
+        b.tree.nodes[table.to_u64()].to = b.end
+        if !b.advance() { return }
+        if !b.is_whole() { b.after_table = b.is_lazy(); return }
+        if b.is_blank() || b.starts_container() { return }
+        let start = b.place()
+        if b.skip_spaces(ALL) > b.most_indent() || b.starts_block(false)? { b.back_to(start); return }
+        b.row(table, b.at, b.end)
+    }
+}
+
+/// Adds a row. Each cell starts with the bar before it, and the last one has the bar at the end too.
+priv fn Blocks.row(mut b: Blocks, table: u32, from: u64, to: u64) {
+    let row = b.tree.add(table, .TableRow, from, to)
+    let start = from
+    // What is in the cell, without the spaces around it.
+    let (first, last) = (to, to)
+    let i = if b.text.byte(from) == '|' { from + 1 } else { from }
+    while i < to {
+        let c = b.text.byte(i).to_u32()
+        if is_space(c) { i += 1; continue }
+        if c != '|' {
+            if first == to { first = i }
+            i = after_word(b.text, i, to)
+            last = i
+            continue
+        }
+        if after_spaces(b.text, i + 1, to) == to { break }
+        b.cell(row, start, i, first, last)
+        start = i
+        first = to
+        i += 1
+    }
+    b.cell(row, start, to, first, last)
+}
+
+priv fn Blocks.cell(mut b: Blocks, row: u32, from: u64, to: u64, first: u64, last: u64) {
+    let node = b.tree.add(row, .TableCell, from, to)
+    if first < last { b.texts.push(Passage { node, stretch: 0, from: first, to: last, cell: true }) }
+}

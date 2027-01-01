@@ -1,6 +1,8 @@
 // The world outside of this machine, made up. A scene says what its websites and servers answer. Nothing leaves the
 // machine: an address that no scene knows is refused, and the capture says so.
 const ANYONE = { 'access-control-allow-origin': '*' };
+/** Without this header Playwright would allow everyone. */
+const NOBODY = { 'access-control-allow-origin': 'https://elsewhere.invalid' };
 
 /** Whether a page asks for something itself. A window that it opens may not even have a frame yet. */
 export function isFrom(page, request) {
@@ -11,20 +13,50 @@ export function isFrom(page, request) {
   }
 }
 
+/** What the editor's own server makes of a file that other pages may not read: library/markdownDownload.server.ts. */
+function readFor({ status = 200, type = 'text/plain', text = '' }) {
+  if (Buffer.byteLength(text) > 2 * 1024 * 1024) return { status: 413 };
+  const isMarkdown =
+    status === 200 &&
+    /\/(?:x-)?(?:markdown|mdx|plain|octet-stream)\b/i.test(type) &&
+    /\S/.test(text) &&
+    !/^\s*<(?:!doctype\s+html|html|head|body)\b/i.test(text);
+  return isMarkdown
+    ? { contentType: 'text/plain; charset=utf-8', body: text }
+    : { status: 502 };
+}
+
+/** Scripts that were changed on their way, by their address. They are the same in every scene. */
+const configured = new Map();
+function isMeant(pattern, address) {
+  if (pattern instanceof RegExp) return pattern.test(address);
+  return pattern.endsWith('*')
+    ? address.startsWith(pattern.slice(0, -1))
+    : pattern === address;
+}
+
 /**
- * `sites` maps an address to its answer: a text, `{ status, type, text, headers, private }`, or a function of the
- * request that gives one of them. `private` sites don't let other pages read them. `hold()` keeps an answer back.
+ * `sites` maps an address to its answer: a text, `{ status, type, text, headers, private, down, waits }`, or a
+ * function of the request that gives one of them. An address that ends with * is the start of many. `private` sites
+ * don't let other pages read them, and those that are `down` don't answer at all. One that `waits`, and any after
+ * `hold(address)`, answers only after `release(address)`. `change(address, answer)` gives another answer from then on,
+ * and without one the first again. In all of these an address may be a regular expression.
  */
 export class Outside {
   /** What was asked for, in order, for the next capture. */
   asked = [];
-  #holds = new Map();
+  #holds = [];
+  #changes = [];
 
-  constructor({ page, sites = {}, origin, traffic }) {
+  /** `configure` may change a script of the page on its way, and gives nothing for those that stay as they are. */
+  constructor({ page, sites = {}, origin, traffic, configure }) {
+    this.configure = configure;
     this.page = page;
     this.sites = { ...sites };
     this.origin = origin;
     this.traffic = traffic;
+    for (const [address, { waits }] of Object.entries(sites))
+      if (waits) this.hold(address);
   }
 
   async open(context) {
@@ -34,36 +66,65 @@ export class Outside {
       (url) => !isOurs(url) || url.pathname === '/markdown',
       (route) => this.#answer(route)
     );
-    if (this.#holds.has('scripts'))
+    if (this.#held('scripts') || this.configure)
       await context.route(
         (url) => isOurs(url) && /\.m?js$/.test(url.pathname),
-        (route) => this.#wait(route)
+        (route) => this.#program(route)
       );
   }
 
-  /** Keeps back the program itself, which the page that comes from the server works without for a moment. */
-  async #wait(route) {
-    const held = this.#holds.get('scripts');
-    if (held && route.request().resourceType() === 'script') {
-      const released = this.traffic.hold(route.request());
+  /** The program itself. It can be kept back, and the page that comes from the server works without it for a moment. */
+  async #program(route) {
+    const request = route.request();
+    const held = this.#held('scripts');
+    if (held && request.resourceType() === 'script') {
+      const released = this.traffic.hold(request);
       await held.promise;
       released();
     }
-    await route.continue().catch(() => {});
+    const url = request.url();
+    if (this.configure && !configured.has(url))
+      configured.set(
+        url,
+        fetch(url)
+          .then((response) => response.text())
+          .then(this.configure)
+      );
+    const body = this.configure && (await configured.get(url));
+    await (
+      body
+        ? route.fulfill({ contentType: 'text/javascript', body })
+        : route.continue()
+    ).catch(() => {});
+  }
+
+  #held(address) {
+    return this.#holds.find(({ pattern }) => isMeant(pattern, address));
   }
 
   /** Keeps the answers of an address back until `release` is called. `scripts` are those of the page itself. */
-  hold(address) {
-    this.#holds.set(address, Promise.withResolvers());
+  hold(pattern) {
+    this.#holds.push({ pattern, ...Promise.withResolvers() });
   }
 
-  release(address) {
-    this.#holds.get(address)?.resolve();
-    this.#holds.delete(address);
+  release(pattern) {
+    const isIt = (held) => String(held.pattern) === String(pattern);
+    for (const held of this.#holds.filter(isIt)) held.resolve();
+    this.#holds = this.#holds.filter((held) => !isIt(held));
+  }
+
+  change(pattern, answer) {
+    this.#changes = this.#changes.filter(
+      (change) => String(change.pattern) !== String(pattern)
+    );
+    if (answer) this.#changes.push({ pattern, answer });
   }
 
   async #find(address, request) {
-    const answer = this.sites[address];
+    const answer =
+      this.#changes.find(({ pattern }) => isMeant(pattern, address))?.answer ??
+      this.sites[address] ??
+      Object.entries(this.sites).find(([key]) => isMeant(key, address))?.[1];
     const value = typeof answer === 'function' ? await answer(request) : answer;
     return typeof value === 'string' ? { text: value } : value;
   }
@@ -93,7 +154,7 @@ export class Outside {
         .filter(Boolean)
         .join(' · ')
     );
-    const held = this.#holds.get(address);
+    const held = this.#held(address);
     if (held) {
       const released = this.traffic.hold(request);
       await held.promise;
@@ -109,17 +170,12 @@ export class Outside {
       if (!answer || answer.down) {
         if (!answer) this.asked.push(`refused ${address}`);
         await route.abort(isReader ? 'failed' : 'connectionrefused');
-      } else if (isReader)
-        await route.fulfill(
-          (answer.status ?? 200) === 200
-            ? { contentType: 'text/plain; charset=utf-8', body: answer.text }
-            : { status: 502, body: '' }
-        );
+      } else if (isReader) await route.fulfill(readFor(answer));
       else
         await route.fulfill({
           status: answer.status ?? 200,
           contentType: answer.type ?? 'text/plain; charset=utf-8',
-          headers: { ...(answer.private ? {} : ANYONE), ...answer.headers },
+          headers: { ...(answer.private ? NOBODY : ANYONE), ...answer.headers },
           body: answer.text ?? '',
         });
     } catch {

@@ -1,0 +1,218 @@
+/// Makes the nodes of a text from its tokens.
+namespace markdown
+
+struct Writer {
+    tree: Growing
+    /// The nodes that are open, and how many of them are links.
+    open: Vec<u32> = []
+    links: u32 = 0
+    /// The plain text since the last node, and where it starts and ends. [[NOWHERE]] says that there is none.
+    words: Gathered
+    words_from: u64 = UNKNOWN
+    words_to: u64 = 0
+    /// The target of the image we are in, and the token that ends it. What is in an image only counts as text.
+    image: u32 = NOWHERE
+    image_end: u32 = NOWHERE
+    /// The text comes after the box of a task, so its first space doesn't count.
+    boxed: bool = false
+}
+
+/// Adds what the tokens of `t` say to the node of a passage.
+fn Writer.write(mut w: Writer, t: Inline, s: Stretch, source: str, p: Passage) {
+    w.open.push(p.node)
+    let at = t.from
+    for i in 0..t.tokens.len() {
+        w.plain(s, at, t.tokens[i].from)
+        w.token(t, i.to_u32(), s, source, p)
+        at = t.tokens[i].to
+    }
+    w.plain(s, at, t.to)
+    w.end_words(t, s)
+    w.open.clear()
+}
+
+/// Adds plain text.
+priv fn Writer.plain(mut w: Writer, s: Stretch, from: u64, to: u64) {
+    if from == to { return }
+    if w.words_from == UNKNOWN { w.words_from = from }
+    w.words.add(s.text, from, to, 0)
+    w.words_to = to
+}
+
+/// Adds other text, which is what stands between `from` and `to`.
+priv fn Writer.put(mut w: Writer, s: Stretch, text: str, from: u64, to: u64) {
+    if w.words_from == UNKNOWN { w.words_from = from }
+    w.words.put(s.text, text)
+    w.words_to = to
+}
+
+priv fn Writer.token(mut w: Writer, t: Inline, i: u32, s: Stretch, source: str, p: Passage) {
+    let token = t.tokens[i.to_u64()]
+    let (from, to) = (token.from, token.to)
+    let in_image = w.image_end != NOWHERE
+    match token.what {
+        .Gap => {}
+        .Escape => if w.words_from == UNKNOWN { w.words_from = from }
+        .Entity(text) => w.put(s, text, from, to)
+        .Break => if !in_image { w.node(t, s, .Break, from, to) }
+        .Code => {
+            let code = code_text(s, from, to, p.cell)
+            if in_image { w.put(s, code, from, to) } else { w.node(t, s, .InlineCode { value: code }, from, to) }
+        }
+        .Html => {
+            // Up to three columns at the start of its lines don't count.
+            let html = s.without_indent(source, from, to, 3, true).text
+            if in_image { w.put(s, html, from, to) } else { w.node(t, s, .Html { value: html }, from, to) }
+        }
+        .Address(scheme) => w.address(t, s, scheme, from, to)
+        .Run(id) => w.run(t, s, t.runs[id.to_u64()], from)
+        .Start(id) => if id == NOWHERE { w.plain(s, from, to) } else { w.start(t, s, id, from) }
+        .End => w.end(t, i, s, to)
+        .Note => if !in_image {
+            let note: Kind = .FootnoteReference { identifier: identifier(s.text, from + 2, to - 1), label: decode(s.text, from + 2, to - 1) }
+            w.node(t, s, move note, from, to)
+        }
+        .Tag(tag) => {
+            // The tags in an image are only there to be checked.
+            if !in_image { w.end_words(t, s) }
+            w.tree.add_tag(w.parent(), tag.clone(), false)
+        }
+        .Script(code) => if in_image { w.put(s, code, from, to) } else { w.node(t, s, .TextExpression { value: code.clone() }, from, to) }
+        .Box(checked) => {
+            if p.item != NOWHERE { w.tree.nodes[p.item.to_u64()].kind = .ListItem { spread: w.is_spread(p.item), checked: .Some(checked) } }
+            w.boxed = p.leads
+        }
+    }
+}
+
+priv fn Writer.is_spread(w: Writer, item: u32) -> bool {
+    if w.tree.nodes[item.to_u64()].kind is .ListItem { spread, .. } { spread } else { false }
+}
+
+/// The node that gets what follows.
+@inline
+priv fn Writer.parent(w: Writer) -> u32 { w.open[w.open.len() - 1] }
+
+/// Adds a node with nothing inside.
+priv fn Writer.node(mut w: Writer, t: Inline, s: Stretch, move kind: Kind, from: u64, to: u64) {
+    w.end_words(t, s)
+    let _ = w.tree.add(w.parent(), move kind, s.source(from), t.end_in(s, to))
+}
+
+/// Opens a node. Its end is known when it is closed.
+priv fn Writer.enter(mut w: Writer, t: Inline, s: Stretch, move kind: Kind, from: u64) {
+    w.end_words(t, s)
+    w.open.push(w.tree.add(w.parent(), move kind, s.source(from), 0))
+}
+
+priv fn Writer.leave(mut w: Writer, t: Inline, s: Stretch, to: u64) {
+    w.end_words(t, s)
+    let node = w.open.try_pop() ?? { return }
+    w.tree.nodes[node.to_u64()].to = t.end_in(s, to)
+}
+
+/// Ends the plain text, and adds the nodes for it.
+priv fn Writer.end_words(mut w: Writer, t: Inline, s: Stretch) {
+    if w.words_from == UNKNOWN { w.boxed = false; return }
+    let (from, to) = (s.source(w.words_from), t.end_in(s, w.words_to))
+    let text = w.words.take(s.text)
+    w.words_from = UNKNOWN
+    if w.boxed {
+        // The space after a box doesn't belong to the text, and neither do the box and the space to the paragraph.
+        w.boxed = false
+        text = text[1..].clone()
+        if text.is_empty() { return }
+        from += 1
+        w.tree.tasks.push((w.open[0], from))
+    }
+    if t.syntax.gfm && t.addresses.seen && w.links == 0 {
+        let parts = split_addresses(text.clone())
+        if parts.len() > 1 || !parts[0].url.is_empty() { w.add_parts(move parts); return }
+    }
+    let _ = w.tree.add(w.parent(), .Text { value: text }, from, to)
+}
+
+/// Adds the parts of a text in which addresses were found. The original doesn't know where they are.
+priv fn Writer.add_parts(mut w: Writer, move parts: Vec<Part>) {
+    for p in move parts {
+        if p.url.is_empty() { w.tree.add(w.parent(), .Text { value: p.text }, UNKNOWN, UNKNOWN); continue }
+        let link = w.tree.add(w.parent(), .Link { url: p.url, title: .None }, UNKNOWN, UNKNOWN)
+        w.tree.add(link, .Text { value: p.text }, UNKNOWN, UNKNOWN)
+    }
+}
+
+/// Adds an address as a link.
+priv fn Writer.address(mut w: Writer, t: Inline, s: Stretch, scheme: Scheme, from: u64, to: u64) {
+    let (start, end) = if s.text.byte(from) == '<' { (from + 1, to - 1) } else { (from, to) }
+    if w.image_end != NOWHERE { w.plain(s, start, end); return }
+    let shown = s.text[start..end].clone()
+    let url = match scheme {
+        .Written => shown.clone()
+        .Mail => "mailto:$shown"
+        .Web => "http://$shown"
+    }
+    w.enter(t, s, .Link { url, title: .None }, from)
+    w.tree.add(w.parent(), .Text { value: shown }, s.source(start), t.end_in(s, end))
+    w.leave(t, s, to)
+}
+
+/// Ends and starts the emphasis at a run. What has no partner is plain.
+priv fn Writer.run(mut w: Writer, t: Inline, s: Stretch, r: Run, from: u64) {
+    if w.image_end != NOWHERE { w.plain(s, r.from, r.to); return }
+    let at = from
+    for _ in 0..r.ends {
+        at += if w.tree.nodes[w.parent().to_u64()].kind is .Emphasis { 1 } else { 2 }
+        w.leave(t, s, at)
+    }
+    w.plain(s, r.from, r.to)
+    at = r.to
+    let next = r.span
+    while next != NOWHERE {
+        let span = t.spans[next.to_u64()]
+        w.enter(t, s, if r.marker == '~' { .Delete } else if span.size == 2 { .Strong } else { .Emphasis }, at)
+        at += span.size.to_u64()
+        next = span.next
+    }
+}
+
+/// Starts a link or an image.
+priv fn Writer.start(mut w: Writer, t: Inline, s: Stretch, id: u32, from: u64) {
+    if w.image_end != NOWHERE { return }
+    let target = t.targets[id.to_u64()]
+    w.enter(t, s, target.kind(s.text, ""), from)
+    if target.image {
+        w.image = id
+        w.image_end = target.end
+    } else { w.links += 1 }
+}
+
+/// Ends the link or the image that the token `i` ends.
+priv fn Writer.end(mut w: Writer, t: Inline, i: u32, s: Stretch, to: u64) {
+    if w.image_end == NOWHERE {
+        w.leave(t, s, to)
+        w.links -= 1
+        return
+    }
+    if w.image_end != i { return }
+    let alt = w.words.take(s.text)
+    w.words_from = UNKNOWN
+    w.image_end = NOWHERE
+    w.tree.nodes[w.parent().to_u64()].kind = t.targets[w.image.to_u64()].kind(s.text, alt)
+    w.leave(t, s, to)
+}
+
+/// The node for a link or an image. Only an image has an `alt`.
+fn Target.kind(t: Target, text: str, move alt: str) -> Kind {
+    match t.goal {
+        .Address { url, url_to, title, title_to } => {
+            let address = decode(text, url, url_to)
+            let named: Option<str> = if title < title_to { .Some(title_text(text, title, title_to)) } else { .None }
+            if t.image { .Image { url: address, title: named, alt } } else { .Link { url: address, title: named } }
+        }
+        .Label { how, from, to } => {
+            let name = identifier(text, from, to)
+            let label = decode(text, from, to)
+            if t.image { .ImageReference { identifier: name, label, reference: how, alt } } else { .LinkReference { identifier: name, label, reference: how } }
+        }
+    }
+}

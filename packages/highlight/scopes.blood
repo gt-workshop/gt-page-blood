@@ -1,0 +1,175 @@
+/// The scopes of code, such as `string.quoted.js`, and how the themes color what is in them.
+namespace highlight
+
+/// The scopes that a piece of code can be in, as a tree. A node stands for all scopes of the node above it and one more.
+/// Node 0 has none.
+struct Scopes {
+    /// The single scopes by their text.
+    known: Map<str, u32>
+    all: Vec<Scope>
+    /// For each node the one above it, its scope, and its [[Style]] in one number.
+    above: Vec<u32>
+    scopes: Vec<u32>
+    styles: Vec<u32>
+    /// The nodes below others, by what was added: a table with the node above, the name and the node that came of it.
+    table: Vec<u32>
+    used: u64
+    /// Where the rows of each scope start in [[TINTS]].
+    tints: Map<str, u32>
+}
+
+struct Scope {
+    text: str
+    /// The row of the themes for it, or the closest scope that holds it.
+    tint: u32
+    /// What kind of text it says this is.
+    kind: u32
+}
+
+/// What the themes say about code in a scope that is inside of others, the closest first.
+struct Tint { scope: str = "", within: str = "", font: u32 = KEEP, color: u32 = 0, ground: u32 = 0 }
+
+/// A style is a number: the kind of the text in its lowest 2 bits, its font in 4, its color in 8, and its background in 8.
+/// Pieces of code next to each other with the same style are one.
+priv const FONT: u32 = 2
+priv const COLOR: u32 = 6
+priv const GROUND: u32 = 14
+/// Stands for a font or a kind that stays what it was.
+priv const KEEP: u32 = 99
+
+fn Scopes.new() -> Scopes {
+    let tints: Map<str, u32> = Map.new()
+    for i in 0..TINTS.len() { if !tints.contains(TINTS[i].scope) { tints.insert(TINTS[i].scope.clone(), i.to_u32()) } }
+    Scopes {
+        known: Map.new(), all: [Scope { text: "", tint: 0, kind: KEEP }], above: [0], scopes: [0]
+        styles: [1 << COLOR | 1 << GROUND], table: Vec.filled(3 * 1024, 0), used: 0, tints
+    }
+}
+
+/// The number of a color, from 1 on.
+fn color_of(style: u32) -> u32 { style >> COLOR & 255 }
+
+/// The number of a single scope.
+fn Scopes.scope(mut s: Scopes, text: str) -> u32 {
+    if s.known.lookup(text) is .Some(known) { return known }
+    let number = s.all.len().to_u32()
+    s.all.push(Scope { text: text.clone(), tint: s.tint_of(text), kind: kind_of(text) })
+    s.known.insert(text.clone(), number)
+    number
+}
+
+/// The first row for a scope, or for what is left of it when its last parts are taken away.
+priv fn Scopes.tint_of(s: Scopes, scope: str) -> u32 {
+    let end = scope.len()
+    while end > 0 {
+        if s.tints.lookup(scope[0..end]) is .Some(at) { return at }
+        end -= 1
+        while end > 0 && scope.byte(end) != '.' { end -= 1 }
+    }
+    0
+}
+
+/// The kind of text that a scope says it is, by the first of these words in it: another, a comment, a string or a pattern.
+priv fn kind_of(scope: str) -> u32 {
+    let kinds: [str; 4] = ["meta.embedded", "comment", "string", "regex"]
+    for i in 0..scope.len() {
+        if i > 0 && is_word_at(scope, i - 1) { continue }
+        for kind in 0..4u64 {
+            if chars.has_at(scope, i, kinds[kind]) && !is_word_at(scope, i + kinds[kind].len()) { return kind.to_u32() }
+        }
+    }
+    KEEP
+}
+priv fn is_word_at(text: str, i: u64) -> bool {
+    if i >= text.len() { return false }
+    let c = text.byte(i)
+    c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_'
+}
+
+/// The node below another one with one more scope.
+fn Scopes.add(mut s: Scopes, node: u32, scope: u32) -> u32 {
+    let style = s.styles[node.to_u64()]
+    let kind = s.all[scope.to_u64()].kind
+    if kind != KEEP { style = (style >> FONT << FONT) + kind }
+    if s.find_tint(node, scope) is .Some(row) {
+        let t = TINTS[row]
+        let (font, color, ground) = (style >> FONT & 15, color_of(style), style >> GROUND)
+        if t.font != KEEP { font = t.font }
+        if t.color != 0 { color = t.color }
+        if t.ground != 0 { ground = t.ground }
+        style = style & 3 | font << FONT | color << COLOR | ground << GROUND
+    }
+    s.above.push(node)
+    s.scopes.push(scope)
+    s.styles.push(style)
+    (s.above.len() - 1).to_u32()
+}
+
+/// The first row of the themes for a scope that fits what it is in.
+priv fn Scopes.find_tint(s: Scopes, node: u32, scope: u32) -> Option<u64> {
+    let row = s.all[scope.to_u64()].tint.to_u64()
+    let first = row
+    while row < TINTS.len() && TINTS[row].scope == TINTS[first].scope {
+        if s.is_within(node, TINTS[row].within) { return .Some(row) }
+        row += 1
+    }
+    .None
+}
+/// Whether a node has all of these scopes, the closest first.
+priv fn Scopes.is_within(s: Scopes, node: u32, scopes: str) -> bool {
+    if scopes.is_empty() { return true }
+    let at = node.to_u64()
+    for scope in scopes.split(" ") {
+        while at != 0 && !is_in(s.all[s.scopes[at].to_u64()].text, scope) { at = s.above[at].to_u64() }
+        if at == 0 { return false }
+        at = s.above[at].to_u64()
+    }
+    true
+}
+
+/// Whether a scope is another one or a part of it, as `string.quoted` is of `string`.
+fn is_in(scope: str, whole: str) -> bool {
+    scope.starts_with(whole) && (scope.len() == whole.len() || scope.byte(whole.len()) == '.')
+}
+
+/// The texts of all scopes of a node, from the outermost on.
+fn Scopes.texts(s: Scopes, node: u32) -> Vec<str> {
+    let out: Vec<str> = []
+    let at = node.to_u64()
+    while at != 0 {
+        out.push(s.all[s.scopes[at].to_u64()].text.clone())
+        at = s.above[at].to_u64()
+    }
+    out.reverse()
+    out
+}
+
+// The table of what was added to nodes.
+
+/// Where the table has a node and a name, or has room for them.
+priv fn Scopes.slot(s: Scopes, node: u32, name: u32) -> u64 {
+    let size = s.table.len() / 3
+    let at = ((node & 0xffff) * 31 + (name & 0xffff) * 0x3d1).to_u64() & size - 1
+    while s.table[3 * at] != 0 && (s.table[3 * at] != name || s.table[3 * at + 1] != node) { at = at + 1 & size - 1 }
+    3 * at
+}
+/// The node that came of adding a name to another one, or 0.
+fn Scopes.below(s: Scopes, node: u32, name: u32) -> u32 {
+    let at = s.slot(node, name)
+    if s.table[at] == 0 { 0 } else { s.table[at + 2] }
+}
+fn Scopes.keep(mut s: Scopes, node: u32, name: u32, below: u32) -> () {
+    if 6 * s.used >= s.table.len() {
+        let old = std.mem.take(mut s.table)
+        s.table = Vec.filled(2 * old.len(), 0)
+        for i in 0..old.len() / 3 { if old[3 * i] != 0 { s.put(old[3 * i + 1], old[3 * i], old[3 * i + 2]) } }
+    }
+    s.used += 1
+    s.put(node, name, below)
+}
+priv fn Scopes.put(mut s: Scopes, node: u32, name: u32, below: u32) -> () {
+    let at = s.slot(node, name)
+    s.table[at] = name
+    s.table[at + 1] = node
+    s.table[at + 2] = below
+}

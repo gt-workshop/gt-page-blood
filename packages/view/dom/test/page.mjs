@@ -115,6 +115,23 @@ export function openPage() {
   return root;
 }
 
+/** What waits until the browser paints, by its number. */
+const frames = new Map();
+let lastFrame = 0;
+globalThis.requestAnimationFrame = (run) => {
+  frames.set(++lastFrame, run);
+  return lastFrame;
+};
+globalThis.cancelAnimationFrame = (frame) => frames.delete(frame);
+/** Paints the page, and lets everything happen that waited for that. */
+export async function paint() {
+  const waiting = [...frames.values()];
+  frames.clear();
+  for (const run of waiting) run();
+  await new Promise((done) => setTimeout(done, 2));
+  return waiting.length;
+}
+
 /** An event with these properties. */
 export function event(name, properties = {}) {
   return Object.assign(new Event(name, { cancelable: true }), properties);

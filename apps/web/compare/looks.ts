@@ -1,10 +1,15 @@
 /** What a site's own file says about how to compare it, such as `page/looks.ts`. */
-import type { Page } from 'playwright-core';
+import type { BrowserContext, Page } from 'playwright-core';
 import type { Asked } from './answers.ts';
 
 export type Looks = {
   /** Where the original runs. */
   original: string;
+  /**
+   * For pages that an app serves: answers a browser in the place of the app, as
+   * our version or the original. Then neither has to run.
+   */
+  stage?: (context: BrowserContext, isOurs: boolean) => Promise<void>;
   /** The setting that holds the choice of light or dark. */
   theme: string;
   pages: Look[];

@@ -1,0 +1,269 @@
+/// A small world for the connection in the tests. What it asks for happens there one thing after another, with servers, a
+/// browser, a keychain and a clock that are made up.
+namespace pangram
+
+priv layer Around = { std.tasks.PoolTasks, std.sys.Clock.Test, Counted, host.Settings.Brief, Keychain, Tabs, Servers }
+
+/// A browser that only opens pages. The tests make the visits themselves.
+priv layer Tabs: host.Browser, host.Visits, host.Seen {
+    let pages: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new(no_pages())
+    let given: std.sync.Mutex<Vec<host.Page>> = std.sync.Mutex.new(no_answers())
+    fn open(url: str) fails { host.NoBrowser } { std.sync.Mutex.with(pages, |mut p: Vec<str>| -> () { p.push(url.clone()) }) }
+    fn listen() fails { host.Occupied } {}
+    fn next(_paths: Vec<str>) -> host.Visit { host.Visit { id: 0, path: "" } }
+    fn answer(_visit: u32, move page: host.Page) { std.sync.Mutex.with(given, |mut g: Vec<host.Page>| -> () { g.push(page.clone()) }) }
+    fn opened() -> Vec<str> { std.sync.Mutex.with(pages, |mut p: Vec<str>| -> Vec<str> { p.clone() }) }
+    fn answers() -> Vec<host.Page> { std.sync.Mutex.with(given, |mut g: Vec<host.Page>| -> Vec<host.Page> { g.clone() }) }
+}
+priv fn no_pages() -> Vec<str> { [] }
+priv fn no_answers() -> Vec<host.Page> { [] }
+
+/// Pangram and the server that signs people in. `host.Stock.put` changes what one of their addresses answers.
+priv layer Servers: host.Net, host.Asked, host.Stock {
+    let desk: std.sync.Mutex<Desk> = std.sync.Mutex.new(Desk { turns: turns_when_well() })
+    fn send(move request: host.Request) -> host.Response fails { host.NoAnswer } {
+        std.sync.Mutex.with(desk, |mut d: Desk| -> Result<host.Response, host.NoAnswer> { d.answer(request) })?
+    }
+    fn requests() -> Vec<host.Request> { std.sync.Mutex.with(desk, |mut d: Desk| -> Vec<host.Request> { d.asked.clone() }) }
+    fn put(move turn: host.Turn) { std.sync.Mutex.with(desk, |mut d: Desk| -> () { d.put(turn) }) }
+}
+struct Desk { turns: Vec<host.Turn>, asked: Vec<host.Request> = [] }
+fn Desk.answer(mut d: Desk, r: host.Request) -> Result<host.Response, host.NoAnswer> {
+    d.asked.push(r.clone())
+    for t in d.turns { if t.method == r.method && t.url == r.url { return t.answer.clone() } }
+    if r.url == RESOURCE { .Ok(reply_of_pangram(r)) } else { .Err(.Unreachable { detail: "private-network" }) }
+}
+fn Desk.put(mut d: Desk, turn: host.Turn) {
+    d.turns.retain({ t => t.method != turn.method || t.url != turn.url })
+    d.turns.push(turn.clone())
+}
+priv fn turns_when_well() -> Vec<host.Turn> {
+    let turns = about(SERVICE_JSON, with(SERVER_JSON, [("client_id_metadata_document_supported", "true")]))
+    turns.append_move([at_description(200, "application/json", DESCRIBED), grant(300), post_to("revoke", 200, "")])
+    turns
+}
+/// What the server gives for a code or for the token of a session: tokens that end after this many seconds.
+priv fn grant(seconds: u32) -> host.Turn { post_to("token", 200, "{\"access_token\":\"private-access\",\"refresh_token\":\"private-refresh\",\"token_type\":\"Bearer\",\"expires_in\":$seconds}") }
+
+/// Pangram takes the first seven characters of each text for the work of an AI.
+priv fn reply_of_pangram(r: host.Request) -> host.Response {
+    let said = json.parse(r.body) ?? json.null()
+    let what = match text_in(said, "method") {
+        "initialize" => r#"{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}"#
+        "tools/list" => TOOLS.clone()
+        "tools/call" => {
+            let text = text_in((said.get("params") ?? json.null()).get("arguments") ?? json.null(), "text")
+            let window = object_of([("label", "AI-Generated"), ("text", text[0..chars.units_after(text, 0, 7)].clone())])
+            window.put("start_index", json.number(0.0))
+            window.put("end_index", json.number(7.0))
+            let data = object_of([("stage", "STAGE_SUCCESS"), ("text", text)])
+            data.put("windows", json.list([window.done()]))
+            structured(data.done().write())
+        }
+        _ => return host.Response { status: 202 }
+    }
+    let id = (said.get("id") ?? json.null()).write()
+    host.Response { status: 200, headers: [("content-type", "application/json")], body: "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$what}" }
+}
+
+/// A keychain that a test can lock.
+priv service Keys {
+    /// From now on the system refuses whoever reads, or whoever writes.
+    fn lock(reading: bool, writing: bool)
+    /// How often anybody read something.
+    fn reads() -> u32
+    /// What is there now.
+    fn all() -> Vec<str>
+}
+priv struct Kept { secrets: Map<str, str>, reads: u32 = 0, no_reading: bool = false, no_writing: bool = false }
+priv layer Keychain: host.Secrets, Keys {
+    let kept: std.sync.Mutex<Kept> = std.sync.Mutex.new(Kept { secrets: Map.new<str, str>() })
+    fn get(name: str) -> Option<str> fails { host.Locked } { std.sync.Mutex.with(kept, |mut k: Kept| -> Result<Option<str>, host.Locked> { k.read(name) })? }
+    fn get_quietly(name: str) -> Option<str> fails { host.Locked } { std.sync.Mutex.with(kept, |mut k: Kept| -> Result<Option<str>, host.Locked> { k.read(name) })? }
+    fn set(name: str, secret: str) fails { host.Locked } { std.sync.Mutex.with(kept, |mut k: Kept| -> Result<(), host.Locked> { k.write(name, .Some(secret.clone())) })? }
+    fn remove(name: str) fails { host.Locked } { std.sync.Mutex.with(kept, |mut k: Kept| -> Result<(), host.Locked> { k.write(name, .None) })? }
+    fn lock(reading: bool, writing: bool) { std.sync.Mutex.with(kept, |mut k: Kept| -> () { k.no_reading = reading; k.no_writing = writing }) }
+    fn reads() -> u32 { std.sync.Mutex.with(kept, |mut k: Kept| -> u32 { k.reads }) }
+    fn all() -> Vec<str> { std.sync.Mutex.with(kept, |mut k: Kept| -> Vec<str> { k.secrets.values() }) }
+}
+fn Kept.read(mut k: Kept, name: str) -> Result<Option<str>, host.Locked> {
+    k.reads += 1
+    if k.no_reading { .Err(host.Locked { detail: "private-keychain" }) } else { .Ok(k.secrets.get_cloned(name)) }
+}
+fn Kept.write(mut k: Kept, name: str, secret: Option<str>) -> Result<(), host.Locked> {
+    if k.no_writing { return .Err(host.Locked { detail: "private-keychain" }) }
+    if secret is .Some(text) { k.secrets.insert(name.clone(), text.clone()) } else { let _ = k.secrets.remove(name) }
+    .Ok(())
+}
+
+struct World {
+    state: State
+    /// The jobs that aren't done yet, with the names that they were started with.
+    jobs: Vec<(str, Job)> = []
+    timers: Vec<Timer> = []
+    /// Kinds of jobs that nobody does until the test does.
+    held: Vec<str> = []
+    /// How many visits there were. Each gets its number from that, as in `host.Visits`.
+    visits: u32 = 0
+    /// What the next checks find. Pangram is asked for those after them.
+    answers: Vec<Result<Vec<Passage>, Trouble>> = []
+    /// What was sent to Pangram, and the token with it.
+    sent: Vec<(str, str)> = []
+}
+priv struct Timer { name: str, at: u64, msg: Msg }
+
+priv const ENDINGS: Endings = Endings { connected: "Pangram connected\n{nonce}", stopped: "Pangram didn’t connect" }
+priv const FLAGGED: Vec<Passage> = [Passage { from: 0, to: 7, confidence: .None }]
+priv const HERE: str = "this build"
+
+fn World.start(build: str) -> World needs { host.Settings } { World { state: State.start(build) } }
+/// Ends the app and starts it again.
+fn World.restart(mut w: World, build: str) needs { host.Settings } {
+    w.state = State.start(build)
+    w.jobs = []
+    w.timers = []
+}
+
+priv fn kind_of(job: Job) -> str {
+    match job {
+        .Begin => "Begin"
+        .Visit => "Visit"
+        .Refuse(_) => "Refuse"
+        .Answer { .. } => "Answer"
+        .Exchange { .. } => "Exchange"
+        .Keep { .. } => "Keep"
+        .Undo(_) => "Undo"
+        .Revoke(_) => "Revoke"
+        .Unlock { .. } => "Unlock"
+        .Turn { .. } => "Turn"
+        .SignOut => "SignOut"
+        .Check { .. } => "Check"
+    }
+}
+
+/// Tells the connection something, and starts what it asks for.
+fn World.hear(mut w: World, move msg: Msg) needs { Around } {
+    let asks: Vec<Ask> = []
+    w.state.on(move msg, mut asks)
+    for ask in move asks {
+        match move ask {
+            .Do(job) => w.jobs.push(("", job))
+            .DoAs { name, job } => {
+                w.jobs.retain({ j => j.0 != name })
+                w.jobs.push((name, job))
+            }
+            .Stop(name) => w.jobs.retain({ j => j.0 != name })
+            .After { name, ms, msg: later } => {
+                w.timers.retain({ t => t.name != name })
+                w.timers.push(Timer { name, at: std.sys.Clock.now() + ms.to_u64() * MS_NS, msg: later })
+            }
+            .Forget(name) => w.timers.retain({ t => t.name != name })
+        }
+    }
+}
+/// The same, and then does all the work that comes of it.
+fn World.tell(mut w: World, move msg: Msg) needs { Around } {
+    w.hear(move msg)
+    w.work()
+}
+
+/// Does every job that waits, except for those that are held, and the visit, which is for the person to make.
+fn World.work(mut w: World) needs { Around } {
+    loop {
+        let held = w.held.clone()
+        let i = w.jobs.find_index({ j => !(j.1 is .Visit) && !held.contains(kind_of(j.1)) }) ?? break
+        w.do_at(i)
+    }
+}
+/// Does the first held job of this kind, and what comes of it.
+fn World.let_go(mut w: World, kind: str) needs { Around } {
+    w.held.retain({ k => k != kind })
+    w.work()
+}
+fn World.do_at(mut w: World, i: u64) needs { Around } {
+    let .Some((_name, job)) = w.jobs.try_remove(i) else { return }
+    if job is .Check { run, pass, text, .. } {
+        let id = run
+        w.sent.push((pass.token.clone(), text.clone()))
+        if w.answers.try_remove(0) is .Some(found) { return w.hear(.Done(.Checked { run: id, found })) }
+    }
+    w.hear(perform(move job, ENDINGS))
+}
+fn World.has_job(w: World, kind: str) -> bool { w.jobs.any { j => kind_of(j.1) == kind } }
+
+/// Lets time pass, with all that happens meanwhile.
+fn World.wait(mut w: World, ms: u64) needs { Around } {
+    let end = std.sys.Clock.now() + ms * MS_NS
+    loop {
+        let next: Option<u64> = .None
+        for i in 0..w.timers.len() {
+            let is_sooner = if next is .Some(n) { w.timers[i].at < w.timers[n].at } else { w.timers[i].at <= end }
+            if is_sooner { next = .Some(i) }
+        }
+        let timer = w.timers.try_remove(next ?? break) ?? break
+        w.pass_until(timer.at)
+        w.tell(timer.msg.clone())
+    }
+    w.pass_until(end)
+}
+fn World.pass_until(_w: World, at: u64) needs { Around } {
+    let now = std.sys.Clock.now()
+    if at > now { std.sys.Clock.TestControl.advance(std.time.nanos(at - now)) }
+}
+
+// What a person does.
+
+/// The visit that the page which was opened last ends with.
+priv fn visit_from_page(more: str) -> host.Visit needs { Around } {
+    let opened = host.Seen.opened()
+    let state = urls.param(opened[opened.len() - 1].split("?")[1], "state") ?? ""
+    visit_with("?state=$state&iss=${urls.encode(ISSUER)}$more")
+}
+/// The browser comes with a visit, if anybody waits for one.
+fn World.visit(mut w: World, move v: host.Visit) needs { Around } {
+    let .Some(i) = w.jobs.find_index({ j => j.1 is .Visit }) else { return }
+    let _ = w.jobs.try_remove(i)
+    w.visits += 1
+    w.tell(.Done(.Visited(host.Visit { id: w.visits, ..v })))
+}
+/// Signs in, and leaves the window after that with this choice.
+fn World.sign_in(mut w: World) needs { Around } {
+    w.tell(.Press)
+    w.visit(visit_from_page("&code=private-code"))
+}
+fn World.connect(mut w: World, automatic: bool) needs { Around } {
+    w.sign_in()
+    w.tell(.Setup(.Choose(automatic)))
+    w.tell(.Setup(.Leave))
+}
+fn World.disconnect(mut w: World) needs { Around } {
+    w.tell(.Press)
+    w.tell(.Settings(.Disconnect))
+}
+fn World.turn(mut w: World, on: bool) needs { Around } {
+    w.tell(.Press)
+    w.tell(.Settings(.Choose(on)))
+    w.tell(.Settings(.Save))
+}
+/// Opens a document that says this.
+fn World.show(mut w: World, document: str, text: str) needs { Around } {
+    w.tell(.Open { document: document.clone(), barrier: .None })
+    w.tell(.Read { text: text.clone(), gaps: [] })
+}
+/// Changes the document. The page reads it a moment later.
+fn World.write(mut w: World, text: str) needs { Around } {
+    w.tell(.Edit)
+    w.wait(60)
+    w.tell(.Read { text: text.clone(), gaps: [] })
+}
+
+// What the person sees.
+
+fn World.label(w: World) -> str { w.state.button().label }
+fn World.error(w: World) -> str { w.state.button().error }
+fn World.passages(w: World) -> Vec<Passage> { (w.state.marks() ?? Marks {}).passages }
+fn World.texts(w: World) -> Vec<str> { [s.1.clone() for s in w.sent] }
+/// The pages that the tabs in the browser got.
+priv fn tabs() -> Vec<str> needs { Around } { [if page.status == 200 { page.body.split("\n")[0].clone() } else { "${page.status} ${page.body}" } for page in host.Seen.answers()] }
+/// The requests to one of the servers' addresses.
+priv fn asked_of(name: str) -> Vec<host.Request> needs { Around } { [r.clone() for r in host.Asked.requests() if r.url == "$OAUTH/$name"] }

@@ -191,6 +191,18 @@ test('Escape asks the program, unless a command is at work', async () => {
   await end();
 });
 
+test('a dialog at work that goes away stays away', async () => {
+  const { page, show, focused, end } = await open();
+  await show(dialog().slice(0, 2));
+  await page.focus('#opener');
+  await show(dialog({ busy: true }));
+  await show(dialog().slice(0, 2));
+  // The page says a moment later that the dialog has closed.
+  await page.evaluate(() => new Promise((done) => setTimeout(done, 50)));
+  assert.equal(await focused(), 'opener');
+  await end();
+});
+
 test('a command that fails gets the focus back, and so does its field', async () => {
   const { page, show, focused, end } = await open();
   await show(dialog({}, []));

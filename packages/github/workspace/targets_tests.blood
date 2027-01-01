@@ -1,0 +1,90 @@
+namespace github
+
+priv const FORK: str = "{'title': 'Notes', 'state': 'open', 'head': {'ref': 'work/edits', 'repo': {'full_name': 'writer/manual'}}, 'changed_files': 1}"
+/// A repository with a pull request.
+priv fn open_manual() -> Vec<host.Turn> {
+    [
+        told(MANUAL, "{'full_name': 'example/manual', 'default_branch': 'main', 'private': true}"), told("$MANUAL/pulls/57", FORK)
+        told("$MANUAL/pulls/57/files?per_page=100&page=1", "[{'status': 'modified', 'filename': 'docs/notes.md'}]")
+        told("$MANUAL/git/ref/heads/main", head_of("main", same("a"))), refused(.Get, "$MANUAL/git/ref/heads/$DRAFTS", 404)
+    ]
+}
+/// The questions about it.
+priv const PULL: str = "Get $MANUAL/pulls/57"
+priv const PULL_LIST: str = "$PULL/files?per_page=100&page=1"
+
+test "a choice becomes a workspace once GitHub confirms what has to exist" {
+    provide { host.Net.Stocked(open_manual()), host.Secrets.Brief, Session.Of("id") } {
+        sign_in()?
+        assert resolve(WRITER, manual(), .New { branch: DRAFTS, interval: 5 })? == writing()
+        assert (try resolve(WRITER, manual(), .New { branch: "main", interval: 0 })) is .Err(.BadTarget)
+        assert (try resolve(WRITER, manual(), .Pull("https://github.com/other/manual/pull/5"))) is .Err(.BadPull)
+        assert asked().is_empty()
+        assert resolve(WRITER, manual(), .Existing { branch: "main", interval: 15 })? == Workspace { branch: "main", base: .None, interval: 15, ..writing() }
+        assert (try resolve(WRITER, manual(), .Existing { branch: DRAFTS, interval: 0 })) is .Err(.Missing)
+        assert resolve(WRITER, manual(), .Pull("#57"))? == reviewing()
+        assert asked() == ["Get $MANUAL/git/ref/heads/main", "Get $MANUAL/git/ref/heads/$DRAFTS", PULL, PULL_LIST]
+    }
+}
+
+test "an address leads to a repository or a pull request" {
+    provide { host.Net.Stocked(open_manual()), host.Secrets.Brief, Session.Of("id") } {
+        sign_in()?
+        // GitHub says how it writes the name.
+        host.Stock.put(told("/repos/Example/manual", "{'full_name': 'example/manual', 'default_branch': 'main', 'private': true}"))
+        for text in ["example/manual", " https://github.com/Example/manual/?tab=readme ", "HTTPS://github.com/example/manual#a"] { assert look_up(WRITER, text)? == .Repo(manual()) }
+        assert look_up(WRITER, "https://github.com/example/manual/pull/57/files")? == .Pull(reviewing())
+        let count = asked().len()
+        for text in ["", "https://elsewhere.test/example/manual", "github.com/example/manual", "example/manual/tree/main", "example/manual/pull/57", "HTTPS://github.com/example/manual/pull/57"] {
+            assert (try look_up(WRITER, text)) is .Err(.BadRepo)
+        }
+        assert asked().len() == count
+        // The repository is asked for before the number turns out to be none.
+        assert (try look_up(WRITER, "https://github.com/example/manual/pull/0")) is .Err(.BadPull)
+        assert (try look_up(WRITER, "example/..")) is .Err(.Invalid)
+    }
+}
+
+test "a pull request that leads somewhere else by now gets nothing" {
+    provide { host.Net.Stocked(open_manual()), host.Secrets.Brief, Session.Of("id") } {
+        sign_in()?
+        assert check_pull(reviewing())?.files == ["docs/notes.md"]
+        assert (try check_pull(writing())) is .Err(.BadPull)
+        for (part, other) in [("work/edits", "other"), ("writer/manual", "other/manual")] {
+            host.Stock.put(told("$MANUAL/pulls/57", FORK.replace(part, other)))
+            assert (try check_pull(reviewing())) is .Err(.BadTarget)
+        }
+    }
+}
+
+test "a draft leads back to its branch, without a schedule and even before the branch exists" {
+    provide { host.Net.Stocked(open_manual()), host.Secrets.Brief, host.Settings.Brief, Session.Of("id") } {
+        sign_in()?
+        let d = writing().attach(blank(), "chapter.md")?
+        let t = d.github_target ?? fail Failure.Missing
+        let w = resume(WRITER, t)?
+        assert w == Workspace { interval: 0, ..writing() } && w.covers(d)
+        host.Stock.put(told("$MANUAL/git/ref/heads/$DRAFTS", head_of(DRAFTS, same("b"))))
+        let w = resume(WRITER, t)?
+        assert w.base is .None && w.covers(d)
+        host.Stock.put(refused(.Get, "$MANUAL/git/ref/heads/$DRAFTS", 403))
+        assert (try resume(WRITER, t)) is .Err(.Denied)
+        let count = asked().len()
+        assert (try resume("another-user", t)) is .Err(.OtherAccount)
+        assert asked().len() == count
+    }
+}
+
+test "a draft of a project or a pull request leads back to that" {
+    provide { host.Net.Stocked(open_manual()), host.Secrets.Brief, host.Settings.Brief, Session.Of("id") } {
+        sign_in()?
+        let d = reviewing().attach(blank(), "docs/notes.md")?
+        assert resume(WRITER, d.github_target ?? fail Failure.Missing)? == reviewing()
+        let d = project().attach(blank(), "docs/notes.md")?
+        host.Stock.put(told("$MANUAL/git/ref/heads/$DRAFTS", head_of(DRAFTS, same("b"))))
+        let t = d.github_target ?? fail Failure.Missing
+        assert resume(WRITER, t)? == Workspace { base: .None, ..project() }
+        save_workspace(Workspace { base: .None, published: .Some(7), ..project() })?
+        assert resume(WRITER, t)? == Workspace { base: .None, published: .Some(7), ..project() }
+    }
+}

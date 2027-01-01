@@ -55,6 +55,10 @@ const MISTAKES = {
       window.setTimeout = (run, ms, ...more) => wait(run, ms === 2000 ? 500 : ms, ...more);`,
     found: { copied: ['page', 'accessibility', 'picture'] },
   },
+  'a text in two pieces is no mistake': {
+    script: `setTimeout(() => document.querySelector('.new-doc').lastChild.splitText(3), 500);`,
+    found: {},
+  },
   'the title of the window is another one': {
     script: `new MutationObserver(() => {
         if (document.title && !document.title.endsWith('!')) document.title += '!';
@@ -125,11 +129,11 @@ describe(
 
     /** Plays the scene in one version, in a browser that no other test uses at the time. */
     let turn = 0;
-    async function see(url) {
+    async function see(url, without) {
       const lane = turn++ % LANES;
       const played = lanes[lane].then(async (own) => [
         own,
-        await play(scene, { url }, own),
+        await play(scene, { url }, { ...own, without }),
       ]);
       lanes[lane] = played.then(([own]) => own);
       const [, { captures, failure }] = await played;
@@ -138,15 +142,30 @@ describe(
     }
     let first;
     const right = () => (first ??= see(original));
-    async function wrong(mistake) {
+    async function wrong(mistake, without) {
       const broken = await breakIt(original, mistake);
-      return see(broken.url).finally(broken.stop);
+      return see(broken.url, without).finally(broken.stop);
     }
 
     test('a copy without a mistake is the same', async () => {
       const [one, two] = await Promise.all([right(), wrong({})]);
       for (const [i, capture] of one.entries())
         assert.equal(compare(capture, two[i])?.said.join('\n'), undefined);
+    });
+
+    test('a mistake in a part that is left out does not count', async () => {
+      const without = '.real-page, .stats-slot';
+      const style = `.real-page { color: red !important }
+        .stats-slot { visibility: hidden !important }`;
+      const [one, two] = await Promise.all([
+        see(original, without),
+        wrong({ style }, without),
+      ]);
+      const all = await right();
+      for (const [i, capture] of one.entries()) {
+        assert.equal(compare(capture, two[i])?.said.join('\n'), undefined);
+        assert.ok(compare(capture, all[i]).parts.includes('picture'));
+      }
     });
 
     for (const [name, { found, ...mistake }] of Object.entries(MISTAKES))

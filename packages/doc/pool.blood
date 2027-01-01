@@ -9,7 +9,7 @@ namespace doc
 /// Keeps nodes. They never change, so versions of a document share what is the same in them.
 pub struct Pool {
     priv nodes: Vec<Entry> = []
-    priv children: Vec<Node> = []
+    priv children: Vec<Child> = []
     /// What nodes are, first of all text. Copies of a node share one.
     priv kinds: Vec<Kind>
     priv texts: Vec<str> = []
@@ -22,7 +22,7 @@ pub struct Node { priv id: u32 }
 
 /// The nodes inside another one, in their order. Nodes of text that have the same marks never stand next to each other.
 @derive(Copy)
-pub struct Fragment { priv from: u32, priv nodes: u32, priv size: u32 }
+pub struct Fragment { priv from: u32, priv nodes: u32, priv size: u32, priv sorts: u32 }
 
 /// The marks on a node, in the order of [[MarkType]].
 @derive(Copy)
@@ -31,7 +31,11 @@ pub struct Marks { priv from: u32, priv count: u32 }
 @derive(Copy)
 priv struct Entry { r#type: Type, kind: u32, text: u32, content: Fragment, marks: Marks, size: u32 }
 
-/// js: ({ empty: { nodes: [], size: 0 }, bare: [] })
+/// A node in a fragment, and where it ends there.
+@derive(Copy)
+priv struct Child { node: Node, end: u32 }
+
+/// js: ({ empty: { nodes: [], size: 0, sorts: 0, index: 0, start: 0 }, bare: [] })
 pub fn Pool.new() -> Pool { Pool { kinds: [.Text] } }
 
 // Reading.
@@ -73,10 +77,40 @@ pub fn Fragment.count(f: Fragment) -> u64 { f.nodes.to_u64() }
 /// The node at an index, which has to be there.
 /// js: #1.nodes[#2]
 @inline
-pub fn Pool.at(p: Pool, f: Fragment, i: u64) -> Node { p.children[f.from.to_u64() + i] }
+pub fn Pool.at(p: Pool, f: Fragment, i: u64) -> Node { p.children[f.from.to_u64() + i].node }
 /// The nodes of a fragment as a list that can change.
 /// js: #1.nodes.slice()
 pub fn Pool.nodes(p: Pool, f: Fragment) -> Vec<Node> { [p.at(f, i) for i in 0..f.count()] }
+/// A list with the nodes of a fragment from one index up to another after its own.
+/// js: #0.concat(#2.nodes.slice(#3, #4))
+priv fn with_nodes(move list: Vec<Node>, p: Pool, f: Fragment, from: u64, to: u64) -> Vec<Node> {
+    for i in from..to { list.push(p.at(f, i)) }
+    move list
+}
+/// The sorts of nodes that can be in it, see [[sort_of]]. There may be some that it doesn't hold any more.
+/// js: #0.sorts
+@inline
+priv fn sorts_in(f: Fragment) -> u32 { f.sorts }
+
+/// A node in a fragment by its index, and where it starts.
+@derive(Copy)
+priv struct Near { index: u64, start: u64 }
+/// Where to start looking for the node at a position. Natively that is the one, since nodes have their ends noted. In
+/// JavaScript it is the one that was found last, and most of the time the next one is near.
+/// js: #1
+priv fn near(p: Pool, f: Fragment, pos: u64) -> Near {
+    let first = f.from.to_u64()
+    let low: u64 = 0
+    let high = f.count()
+    while low < high {
+        let middle = (low + high) / 2
+        if p.children[first + middle].end.to_u64() > pos { high = middle } else { low = middle + 1 }
+    }
+    Near { index: low, start: if low == 0 { 0 } else { p.children[first + low - 1].end.to_u64() } }
+}
+/// Notes where a node was found.
+/// js: !(#0.index = #1, #0.start = #2)
+priv fn found(_: Fragment, _: u64, _: u64) {}
 
 /// How many marks there are.
 /// js: #0.length
@@ -116,18 +150,23 @@ priv fn is_kind(p: Pool, a: Node, b: Node) -> bool { p.nodes[a.id.to_u64()].kind
 /// No nodes.
 /// js: #0.empty
 @inline
-pub fn Pool.empty(_: Pool) -> Fragment { Fragment { from: 0, nodes: 0, size: 0 } }
+pub fn Pool.empty(_: Pool) -> Fragment { Fragment { from: 0, nodes: 0, size: 0, sorts: 0 } }
 /// No marks.
 /// js: #0.bare
 @inline
 pub fn Pool.no_marks(_: Pool) -> Marks { Marks { from: 0, count: 0 } }
 
 /// A fragment of nodes that take `size` positions, where no two nodes of text have to be joined.
-/// js: { nodes: #1, size: #2 }
-priv fn hold(mut p: Pool, move nodes: Vec<Node>, size: u64) -> Fragment {
+/// js: { nodes: #1, size: #2, sorts: #3, index: 0, start: 0 }
+priv fn hold(mut p: Pool, move nodes: Vec<Node>, size: u64, sorts: u32) -> Fragment {
     let from = p.children.len().to_u32()
-    for n in nodes { p.children.push(n) }
-    Fragment { from, nodes: nodes.len().to_u32(), size: size.to_u32() }
+    let end: u32 = 0
+    for node in nodes {
+        end += p.size(node).to_u32()
+        p.children.push(Child { node, end })
+    }
+    assert(end.to_u64() == size)
+    Fragment { from, nodes: nodes.len().to_u32(), size: end, sorts }
 }
 /// A set of marks that are in their order.
 /// js: #1

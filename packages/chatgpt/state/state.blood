@@ -1,0 +1,100 @@
+/// The connection to ChatGPT: whose account it is, and the fixes of the document on the screen. It is told what happens
+/// and answers with what to do, so that nothing here waits.
+///
+/// ```blood
+/// let asks: Vec<chatgpt.Ask> = []
+/// s.chatgpt.on(.Report(report), mut asks)
+/// // Start the jobs and the timers that it asks for, and tell it what `chatgpt.perform` makes of each job.
+/// ```
+namespace chatgpt
+
+pub struct State {
+    /// What the app knew about the account when it started. That counts until it has read the profile.
+    hint: Hint
+    profile: Option<Profile> = .None
+    /// Whether the person waits for something that they want to do with the account.
+    is_busy: bool = false
+    /// What went wrong with that, and what there is to know about the last sign-in or the end of a session.
+    error: Option<Trouble> = .None
+    notice: Option<Trouble> = .None
+    sign_in: Option<SignIn> = .None
+    /// The switch in the window after a sign-in, while that is open.
+    setup: Option<bool> = .None
+    settings: Option<Settings> = .None
+    /// The models of the account, once anybody has asked for them.
+    models: Option<Vec<Model>> = .None
+    /// What waits for the account, and what is at it now. See [[State.at_account]].
+    line: Vec<Turn> = []
+    turn: Option<Turn> = .None
+    document: Option<str> = .None
+    can_fix: bool = false
+    /// Whether the document gets fixes, and how far they are.
+    is_fixing: bool = false
+    fixes: Queue = .{}
+    saved: Cache = .{}
+    request: Option<Request> = .None
+    pace: host.Pace
+    /// How often the models were asked for.
+    lists: u32 = 0
+}
+
+/// The connection as it is when the app starts. It has to hear [[Msg.Start]] then.
+pub fn State.new() -> State needs { host.Settings } { State { hint: Hint.read(), pace: host.Pace.new(REQUESTS_PER_MINUTE) } }
+
+pub fn State.on(mut s: State, move msg: Msg, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    match move msg {
+        .Start => if s.hint is .Active { s.at_account(.Look, mut asks) }
+        .Press => s.press(false, mut asks)
+        .PressOther => s.press(true, mut asks)
+        .Cancel => if !s.is_busy { s.end_sign_in(.None, mut asks) }
+        .Setup(m) => s.set_up(m, mut asks)
+        .Settings(m) => s.settle(m, mut asks)
+        .Open { document, can_fix } => s.open(document, can_fix, mut asks)
+        .Edit => if s.is_fixing { s.fixes.pause(mut asks) }
+        .Report(report) => if s.is_fixing { s.fixes.report(report, mut s.saved, mut asks) }
+        .Want(mark) => s.fixes.want(mark, mut asks)
+        .Tried { id, found } => s.fixes.tried(id, found, mut asks)
+        .Due(due) => s.wake(due, mut asks)
+        .Done(done) => s.hear(move done, mut asks)
+    }
+    s.follow(mut asks)
+}
+
+priv fn State.wake(mut s: State, due: Due, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    match due {
+        .SignIn => s.look_at_sign_in(mut asks)
+        .Models => s.list_settings(.Err(.Models), mut asks)
+        .Quiet => s.fixes.calm_down(mut asks)
+        .Room => s.wait_for_room(mut asks)
+        .Fixes => s.end_request(.Err(.Stopped), mut asks)
+    }
+}
+
+priv fn State.hear(mut s: State, move done: Done, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    match move done {
+        .Nothing => ()
+        .Visited(visit) => s.visited(visit, mut asks)
+        .Listed { reader, token, models } => s.listed(reader, token, models, mut asks)
+        .Suggested { id, token, replies } => s.suggested(id, token, replies, mut asks)
+        // Everything else comes from a job that was at the account.
+        other => {
+            let turn = s.turn.take() ?? return
+            s.end_turn(move turn, other, mut asks)
+            s.go_on(mut asks)
+        }
+    }
+}
+
+/// Whether somebody is signed in, as far as the app knows.
+fn State.is_connected(s: State) -> bool { if s.profile is .Some(p) { p.active is .Some } else { s.hint != .Nobody } }
+/// The account, once the profile has been read.
+fn State.account(s: State) -> Option<Credentials> { if s.profile is .Some(p) { p.active.clone() } else { .None } }
+
+/// Forgets everything that belonged to the account.
+fn State.lose_account(mut s: State, move profile: Profile, mut asks: Vec<Ask>) {
+    s.close_settings(mut asks)
+    s.profile = .Some(profile)
+    s.setup = .None
+    s.models = .None
+    s.saved = Cache {}
+}
