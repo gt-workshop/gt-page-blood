@@ -2,7 +2,8 @@
 //
 // That happens when a line starts with the rest of a broken word and ends with a space before text in the other direction. Chrome
 // has then measured the line in two parts. It counts them from the left although they are read from the right, and so takes the
-// space for a letter of the word. When the space isn't kept at the end of a line, the letter goes with it: لف.
+// space for a letter of the word. When the space isn't kept at the end of a line, the letter goes with it: لف. If only one
+// letter is left then, it has the form that it has alone.
 import { textOf } from './ours.mjs';
 
 const BROKEN_WORD = /^\p{scx=Arab}{2}/u;
@@ -22,13 +23,14 @@ export function linesWithMovedSpace(p, ours, chrome, near) {
     if (numbers(from, to).every((at) => near(own.get(at), theirs.get(at), 2)))
       return false;
     const isKept = own.get(end) > 0;
+    const isAlone = end - from === 2;
     /** Whether Chrome shows the letter `at` in the place of the one at `place`. */
     const isSeen = (at, place) => {
       const width = theirs.get(place);
       if (isKept) return near(own.get(at), width, 2);
       return place >= end
         ? width === 0
-        : at >= end
+        : at >= end || isAlone
           ? width > 0
           : near(own.get(at), width, 2);
     };

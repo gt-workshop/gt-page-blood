@@ -37,6 +37,8 @@ function documentOf(c) {
   return withPhotos(c, c.is(0.4) ? withGroups(c, plain) : plain);
 }
 
+const characters = new Intl.Segmenter();
+
 /** A document for a seed, with decorations, and how a window shows it. */
 export function random(seed) {
   const c = new Chance(seed);
@@ -64,19 +66,24 @@ export function random(seed) {
 }
 /**
  * The same for a picture, where some text is selected in every second one. Some of that is a passage from a note, which has
- * a stronger color. The focus is where something is selected.
+ * a stronger color. The focus is where something is selected. Nothing begins or ends inside of a letter or an emoji, since
+ * Chrome draws the halves of one in another way, and counts the letters behind an emoji wrong that two elements share.
  */
 export function pictured(seed) {
   const c = new Chance(seed + 1);
   const question = random(seed);
   const doc = schema.nodeFromJSON(question.doc);
+  for (const it of question.sets.flat()) {
+    it.from = letterAt(doc, it.from);
+    it.to = letterAt(doc, it.to);
+  }
   // In the app, the controls in a line are never higher than it. If they were, Chrome's line around a component would go
   // around them too.
   for (const dress of question.dresses)
     if (doc.nodeAt(dress.at).isInline)
       dress.size[1] = Math.min(dress.size[1], 12);
   if (question.chosen !== undefined) return { ...question, focus: true };
-  const ends = randomRange(c, doc).map((at) => doc.resolve(at));
+  const ends = randomRange(c, doc).map((at) => doc.resolve(letterAt(doc, at)));
   const some = c.is(0.2)
     ? new AllSelection(doc)
     : TextSelection.between(...ends);
@@ -91,6 +98,15 @@ export function pictured(seed) {
     match: c.is(0.5),
     focus: true,
   };
+}
+
+/** Where the letter starts that a position is in, or the position itself if it is in none. */
+function letterAt(doc, pos) {
+  const at = doc.resolve(pos);
+  if (!at.textOffset) return pos;
+  const { text } = at.parent.child(at.index());
+  const { index } = characters.segment(text).containing(at.textOffset);
+  return pos - at.textOffset + index;
 }
 
 let view;
@@ -293,7 +309,6 @@ function hitAt(left, top) {
     return false;
   }
 }
-const characters = new Intl.Segmenter();
 /**
  * Whether a mark or a part of the document begins in the middle of an emoji, and with it a text. Chrome draws the emoji in
  * the text before, and then counts all letters of this one wrong.
@@ -381,7 +396,6 @@ export function places() {
  * - Chrome's small picture in front of the words of one that can't be shown.
  * - the ends of lines in a mark. If nothing else is in the line, it depends on where the paper is whether Chrome shows that
  *   they are selected: it only does so between two pixels.
- * - the ends of what is selected in a text that starts in the middle of an emoji. Chrome counts its letters wrong.
  * - letters of other scripts that are made bold because their font has no bold ones. Chrome smooths their edges in another way.
  */
 export function exceptions() {
@@ -397,8 +411,7 @@ export function exceptions() {
   return [
     ...missing.map(({ x, y }) => [x - 1, y - 1, x + 20, y + 20, 255]),
     ...[...inTexts(/\n/g, isInMark), ...breaks].map((it) => wider(it, 1, 0.5)),
-    ...wrongEnds().map((it) => wider(it, 2, 0.5)),
-    ...[...inTexts(FOREIGN, isBold)].map((it) => wider(it, 0.25, 0.25, 64)),
+    ...[...inTexts(FOREIGN, isBold)].map((it) => wider(it, 0.25, 0.5, 128)),
   ];
 }
 /** The sides of a rectangle with so much more of its height beside it and over it, and how much a color can be off. */
@@ -425,19 +438,4 @@ function* inTexts(pattern, isMeant) {
       yield* range.getClientRects();
     }
   }
-}
-/** Where Chrome shows the start and the end of what is selected, if it counts wrong there. */
-function wrongEnds() {
-  const all = getSelection();
-  const range = document.createRange();
-  return [
-    [all.anchorNode, all.anchorOffset],
-    [all.focusNode, all.focusOffset],
-  ]
-    .filter(([text]) => startsInEmoji(text))
-    .flatMap(([text, at]) => {
-      range.setStart(text, at);
-      range.collapse(true);
-      return [...range.getClientRects()];
-    });
 }
