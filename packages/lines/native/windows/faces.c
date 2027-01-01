@@ -117,8 +117,13 @@ void close_designed(Font *font) {
   RELEASE(font->utmost);
 }
 
-// The first font in a file, or 0.
-uint64_t lines_file(const uint8_t *path, size_t size) { return (uint64_t)(uintptr_t)open_letters((const char *)path, size, 0, 0); }
+// The first font in a file, or the one that the system has for a name, which has no `/` or `\\`. 0 if there is none.
+uint64_t lines_file(const uint8_t *path, size_t size) {
+  const char *name = (const char *)path;
+  if (memchr(name, '/', size) || memchr(name, '\\', size)) return (uint64_t)(uintptr_t)open_letters(name, size, 0, 0);
+  const Font *font = font_called(name, size);
+  return font ? (uint64_t)(uintptr_t)font->letters : 0;
+}
 
 void ask_for(Face *face, uint32_t name, uint32_t value) {
   if (face->feature_count < sizeof face->features / sizeof *face->features) face->features[face->feature_count++] = (Feature){ name, value };

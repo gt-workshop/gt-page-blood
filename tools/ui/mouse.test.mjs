@@ -9,13 +9,16 @@ import { linesOf } from './native.mjs';
 const PROGRAM = fileURLToPath(new URL('mouse.m', import.meta.url));
 
 test(
-  'a window in the background keeps still until a click has brought it to the front',
+  'a window hears of the mouse what one of a browser does, in front and in the background',
   { skip: process.platform !== 'darwin' && 'This needs a Mac' },
   (t) => {
     const dir = mkdtempSync(join(tmpdir(), 'mouse-'));
     t.after(() => rmSync(dir, { recursive: true }));
     assert.deepEqual(linesOf(dir, [PROGRAM]), [
       'over the window: at 10,10',
+      'there without its name: at 20,15',
+      'over what lies on it:',
+      'beside it:',
       'a click: down 1 times at 50,20 up',
       'the second of two: down 2 times at 50,20 up',
       'the wheel: at 40,30 turned -8',

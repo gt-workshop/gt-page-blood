@@ -1,0 +1,130 @@
+/// Long documents. For each key, a browser goes through all of their blocks, also those that nobody sees. So it leaves
+/// out the ones that are far from the window. They have the class `far`, and the page's stylesheet does the rest, as
+/// `apps/web/page/far.css` shows.
+///
+/// This is what a long document needs before it is laid out for the first time. What follows the window from then on is
+/// in [[doc.web.far]], which a view loads for long documents alone.
+namespace doc.web
+
+/// What follows the window over a long document, once it is here.
+@derive(Copy)
+pub struct Follower {
+    /// The view has drawn something else than before, and nobody has asked yet where anything is.
+    pub changed: js.Fn<fn() -> ()>
+    /// Somebody presses a key, and nobody has done anything for it yet.
+    pub pressed: js.Fn<fn(js.Event) -> ()>
+    /// Somebody wants to know where this position is.
+    pub sought: js.Fn<fn(u64) -> ()>
+    /// Answers [[View.tops_at]].
+    pub tops: js.Fn<fn(Vec<u64>) -> Vec<f64>>
+    /// Answers [[View.is_only_measured]].
+    pub is_measuring: js.Fn<fn() -> bool>
+    pub stop: js.Fn<fn() -> ()>
+}
+
+priv fn View.far(v: View) -> Option<Far> { v.use { mut e => e.asks.far } }
+/// Whether the document is long, and the browser can leave out something of it that it still finds when somebody
+/// searches.
+priv fn View.is_long(v: View) -> bool { v.far() is .Some(far) && pool().size(v.doc()) >= far.from && can_leave_out() }
+priv fn can_leave_out() -> bool { js.expr("CSS.supports('content-visibility', 'auto')", pure: true) }
+
+/// Before a long document is shown, leaves out all but its start. How much room the rest takes is a guess, until
+/// [[doc.web.far]] has measured it.
+fn View.leave_out_most(v: View) {
+    if !v.is_long() { return }
+    let .Some(tree) = v.tree() else { return }
+    let letters = std.f64.min(js.window_width() - 48.0, WIDTH) / LETTER
+    let end = START * js.window_height()
+    let y = 0.0
+    for i in 0..tree.count() - 1 {
+        let t = tree.child(i)
+        let height = std.f64.ceil(t.size().to_f64() / letters) * LINE
+        if y > end { leave_out(t.dom(), height) }
+        y += height + GAP
+    }
+    let _ = js.after_paint { => v.follow_window() }
+}
+/// How many windows are laid out at once. That is more than anybody sees, because the guesses may be wrong.
+priv const START: f64 = 3.0
+// What our pages look like: how wide the text is at most, a letter, the height of a line, and the gap between two
+// blocks.
+priv const WIDTH: f64 = 680.0
+priv const LETTER: f64 = 8.7
+priv const LINE: f64 = 29.0
+priv const GAP: f64 = 18.0
+priv fn leave_out(block: js.Node, height: f64) {
+    js.expr("((n, px) => { n.style.setProperty('--far-guess', px + 'px'); n.classList.add('far'); })(#0, #1)")
+}
+
+/// Lets the program load what follows the window over a document, once that is long.
+fn View.follow_window(v: View) {
+    if v.use({ mut e => e.is_followed }) || v.is_gone() || !v.is_long() { return }
+    v.use { mut e => e.is_followed = true }
+    if v.far() is .Some(far) { far.load.send(v) }
+}
+pub fn View.calm(v: View) -> u32 { if v.far() is .Some(far) { far.calm } else { 0 } }
+pub fn View.piece(v: View) -> u64 { if v.far() is .Some(far) { far.piece } else { 0 } }
+/// Lets something follow the window over the document until the view is gone.
+pub fn View.set_follower(v: View, follower: Follower) { v.use { mut e => e.follower = .Some(follower) } }
+fn View.follower(v: View) -> Option<Follower> { v.use { mut e => e.follower } }
+/// Before something scrolls to a position: lets the browser lay out what is there, if it has left that out, and finds
+/// out how far away it is.
+pub fn View.seek(v: View, pos: u64) { if v.follower() is .Some(f) { f.sought.send(pos) } }
+/// Lets the browser lay out everything, because nothing will follow the window.
+pub fn View.lay_out_all(v: View) {
+    if v.tree() is .Some(tree) { for i in 0..tree.count() { tree.child(i).dom().remove_class("far") } }
+}
+
+// When results come for a long document, almost every block gets other decorations. So those that are left out get them
+// in pieces, and the view says that it is behind until all of them have theirs.
+
+/// Until when there is time for them now, if something goes on with it later.
+fn View.time_for_unseen(v: View) -> Option<u64> {
+    if v.follower() is .Some(_) && v.far() is .Some(far) { .Some(js.now() + far.piece) } else { .None }
+}
+/// So many get them in any case, so that this comes to an end.
+priv const AT_LEAST: u64 = 16
+/// Goes on to the block that a node has already, if that only lacks its decorations. Another one further on, such as an
+/// empty paragraph, may look just as this one has to, but then all those in between would be drawn again.
+fn Updater.finds_late(mut u: Updater, c: Coming) -> bool {
+    if u.until is .None || u.next == u.end() { return false }
+    let t = u.own_part(c) ?? u.top.child(u.next)
+    let is_late = t.damage() == OLD_LOOKS && t.node() is .Some(n) && pool().eq(n, c.node)
+    if !is_late || u.is_for_other(t, c) { return false }
+    let .Some(at) = u.index_of(t) else { return false }
+    u.drop_until(at)
+    true
+}
+/// Leaves the next block as it is, if it only has other decorations now, nobody sees it and there is no time left.
+fn Updater.puts_off(mut u: Updater, c: Coming) -> bool {
+    let .Some(until) = u.until else { return false }
+    if u.next == u.end() { return false }
+    let t = u.top.child(u.next)
+    let is_same = t.node() is .Some(n) && n == c.node && (t.damage() == 0 || t.damage() == OLD_LOOKS)
+    if !is_same || u.is_for_other(t, c) || !t.dom().has_class("far") { return false }
+    u.unseen += 1
+    if u.unseen <= AT_LEAST || js.now() < until { return false }
+    t.use { mut k => k.damage = OLD_LOOKS }
+    u.next += 1
+    u.v.use { mut e => e.is_behind = true }
+    true
+}
+pub fn View.is_behind(v: View) -> bool { v.use { mut e => e.is_behind } }
+/// Gives more blocks their decorations, and all of those that aren't left out any more. It does nothing while something
+/// in the page has changed that the view still has to look at.
+pub fn View.draw_more(v: View) {
+    let .Some(tree) = v.tree() else { return }
+    if tree.damage() != 0 || v.has_changes() { return }
+    let ends = v.read_ends()
+    v.unwatched { =>
+        if v.is_composing() { v.find_written_text() }
+        let _ = v.update_all(tree)
+    }
+    // Something like a dictionary can put it into a block that nobody sees.
+    if !ends.is(v.read_ends()) { v.write_selection(true) }
+}
+
+/// Whether the document has another height than before only because blocks below the window were measured. Then nothing
+/// that somebody sees has moved, and [[Far.moved]] comes once all of them are.
+pub fn View.is_only_measured(v: View) -> bool { v.follower() is .Some(f) && f.is_measuring.get() }
+pub fn View.tell_moved(v: View) { if v.far() is .Some(far) { far.moved.call() } }

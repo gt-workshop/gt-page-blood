@@ -151,10 +151,10 @@ Face *face_of(Font *font, const Face *like) {
   return face;
 }
 
-// The first font in a file, or 0.
+// The first font in a file, or the one that the system has for a name, which has no `/`. 0 if there is none.
 uint64_t lines_file(const uint8_t *path, size_t size) {
   char *name = strndup((const char *)path, size);
-  Font *font = name ? font_at(name, 0) : NULL;
+  Font *font = !name ? NULL : strchr(name, '/') ? font_at(name, 0) : font_called(name);
   free(name);
   return (uint64_t)(uintptr_t)font;
 }

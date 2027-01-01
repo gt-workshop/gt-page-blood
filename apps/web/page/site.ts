@@ -25,8 +25,10 @@ export const SHEETS = [
   'editor/page.css',
   'editor/surfaces.css',
 ].map(style);
-/** What the editor has besides, so that a large library is fast. */
+/** What makes a large library fast. */
 export const ROWS = join(import.meta.dirname, 'rows.css');
+/** What makes a long document fast in a browser. */
+export const FAR = join(import.meta.dirname, 'far.css');
 /** What its HTML needs until the editor runs. */
 const OPENING = join(import.meta.dirname, 'opening.css');
 
@@ -202,7 +204,7 @@ export const site: Site = {
         path: '/',
         also: EDITOR,
         has,
-        styles: [...SHEETS, ROWS, OPENING],
+        styles: [...SHEETS, ROWS, FAR, OPENING],
         more,
         first,
         html: (styles) => writePage({ ...head, early, styles, scripts }, body),

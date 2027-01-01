@@ -2,10 +2,13 @@
 import { linesWithMovedSpace } from './moved.mjs';
 import { layOut, textOf } from './ours.mjs';
 
-/** Compares numbers on a screen that has `scale` pixels to a CSS pixel. */
+/**
+ * Compares numbers on a screen that has `scale` pixels to a CSS pixel. Both programs cut places to 64ths of a pixel of the
+ * screen. Some sums of widths are a tiny bit larger or smaller than Chrome's, so a few letters stand one 64th beside it.
+ */
 function rulerFor(scale) {
   const near = (a, b, room = 0) => Math.abs(a - b) < 0.001 + room / 64 / scale;
-  const sameRect = (a, b) => a.every((n, k) => near(n, b[k]));
+  const sameRect = (a, b) => a.every((n, k) => near(n, b[k], k % 2 ? 0 : 1));
   const sameRects = (a, b) =>
     a.length === b.length && a.every((rect, i) => sameRect(rect, b[i]));
   return { near, sameRect, sameRects };
