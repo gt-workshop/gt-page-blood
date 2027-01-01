@@ -80,9 +80,9 @@ export class NotPlayed extends Error {}
 
 /**
  * `open` opens the window again, with what is stored by then, and at an address if it gets one. `keep` gets what a capture
- * shows. `world` is around it.
+ * shows. `world` is around it, and `size` is that of the window.
  */
-export function person({ open, keep, world }) {
+export function person({ open, keep, world, size }) {
   let window = open();
   let mouse = { x: -1, y: -1 };
   let held = 0;
@@ -137,8 +137,17 @@ export function person({ open, keep, world }) {
     return { x: x + w / 2, y: y + h / 2 };
   }
 
+  /** The middle of the part that is in the window. Playwright clicks there. */
+  const middle = (from, length, room) => {
+    const [start, end] = [from, from + length].map((n) =>
+      Math.min(Math.max(n, 0), room)
+    );
+    return start < end ? (start + end) / 2 : from + length / 2;
+  };
   const center = ([x, y, w, h], at) =>
-    at ? { x: x + at.x, y: y + at.y } : { x: x + w / 2, y: y + h / 2 };
+    at
+      ? { x: x + at.x, y: y + at.y }
+      : { x: middle(x, w, size[0]), y: middle(y, h, size[1]) };
   const place = async (target) => {
     if (Array.isArray(target))
       return center(await reach(...target), target[2]?.at);
@@ -388,6 +397,7 @@ export function person({ open, keep, world }) {
       await after(options);
     },
     async resize(width, height, options) {
+      size = [width, height];
       await window.ask({ size: [width, height] });
       await after(options);
     },

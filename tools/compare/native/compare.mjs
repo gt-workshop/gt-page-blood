@@ -185,13 +185,15 @@ async function playNatively(scene, folder) {
   const world = await new World(scene, folder).open();
   const raw = { ...world.computer.settings, ...stored?.raw };
   makeHome(folder, { ...scene, stored: { ...stored, raw } });
+  const size = scene.size ?? [1280, 800];
   const steps = person({
     world,
+    size,
     open(address = scene.address) {
       const window = new NativeWindow({
         ...built,
         home: folder,
-        size: scene.size ?? [1280, 800],
+        size,
         world: world.url,
         scale,
         isSafe: address === SAFE,
