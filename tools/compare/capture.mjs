@@ -87,9 +87,9 @@ export async function capture({
   for (const lines of Object.values(parts))
     for (const [i, line] of lines.entries())
       lines[i] = line
+        .replace(secrets, '(made up)')
         .replaceAll(origin, 'http://page')
         .replace(hashes, '$1$2')
-        .replace(secrets, '(made up)')
         .replace(uuid, (id) => {
           if (!ids.has(id)) ids.set(id, `id-${ids.size + 1}`);
           return ids.get(id);

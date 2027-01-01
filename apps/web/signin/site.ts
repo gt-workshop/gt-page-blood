@@ -32,6 +32,8 @@ export const site: Site = {
         'connection-art.js',
         'rosetta.jpg',
         'fonts/InterVariable.woff2',
+        // Whatever Google's own window takes from the page.
+        'fonts/KatagamiText-s.p.0pcx5ymlqbm5x.woff2',
       ].map((file) => [`/${file}`, join(original, 'public', file)])
     ),
   async pages(made) {
