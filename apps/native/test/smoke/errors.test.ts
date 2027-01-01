@@ -6,7 +6,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { test, type TestContext } from 'node:test';
-import { homeFor, PROGRAM, say, start, tell, until } from './door.ts';
+import { fail, homeFor, PROGRAM, start, until } from './door.ts';
 import { pageOf } from './page.ts';
 
 /** The line about a start, and the one about the mistake in automation.blood. Libraries of the system may say something too. */
@@ -20,13 +20,6 @@ const read = (folder: string) => readFileSync(fileIn(folder), 'utf8');
 /** Starts the app so that nobody reads what it says, as after a click. */
 const click = (t: TestContext, folder: string) =>
   start(t, folder, undefined, {}, [], 'ignore');
-
-/** Lets it make a mistake, and waits until that has ended it. */
-async function fail(folder: string, ended: Promise<number | null>) {
-  await tell(folder, 'version');
-  assert.equal(await say(folder, 'fail'), undefined);
-  assert.equal(await ended, 101);
-}
 
 test('after a mistake the document is there, and a file says what it was', async (t) => {
   const folder = homeFor(t);
