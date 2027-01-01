@@ -1,6 +1,7 @@
 /** A wrong word in the packaged app: the line below it, and the system’s menu with its corrections. Only a Mac knows wrong words. */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { setTimeout as pause } from 'node:timers/promises';
 import { homeFor, start, until } from './door.ts';
 import { pageOf } from './page.ts';
 
@@ -34,9 +35,14 @@ test(
       async () => (await lines())[0]
     );
 
-    // The menu opens for the word above the line, at the mouse.
+    // What somebody changes within half a second is taken back at once, and nobody types and corrects a word that quickly.
+    await pause(600);
+
+    // The menu opens for the word above the line, at the mouse. With Shift, a press moves the end of what is selected, so the
+    // word gets the cursor first.
     await app.tell('plan words');
     const [x, y] = [Math.round(line.x + line.w / 2), Math.round(line.y - 8)];
+    await app.tell(`click ${x} ${y}`);
     await app.tell(`menu ${x} ${y}`);
     await titled('A words');
     const offers = JSON.parse(await app.tell('offers')) as Offer[];
