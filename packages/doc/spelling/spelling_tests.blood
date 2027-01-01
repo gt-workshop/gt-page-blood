@@ -1,0 +1,304 @@
+namespace doc.spelling
+
+/// Somebody who writes in a document, and a checker that knows which words are wrong.
+struct Writing { p: doc.Pool, d: doc.Node, book: Book = .{}, questions: spelling.Questions }
+fn writing(make: |mut doc.Pool| -> Vec<doc.Node>) -> Writing {
+    let p = doc.Pool.new()
+    let blocks = make(mut p)
+    let d = p.node(.Doc(.Page), move blocks)
+    Writing { p, d, questions: spelling.Questions.new() }
+}
+fn paragraph(mut p: doc.Pool, text: str) -> doc.Node { block(mut p, .Paragraph, text) }
+/// A block with this text. `*` begins and ends what is bold, `/` is the end of a line, and `#` an object.
+fn block(mut p: doc.Pool, move kind: doc.Kind, text: str) -> doc.Node {
+    let inside: Vec<doc.Node> = []
+    let (from, is_bold) = (0u64, false)
+    for i in 0..=text.len() {
+        let c = if i < text.len() { text.byte(i).to_u32() } else { chars.END }
+        if c != '*' && c != '/' && c != '#' && c != chars.END { continue }
+        if from < i {
+            let marks = if is_bold { p.mark_set([.Strong]) } else { p.no_marks() }
+            inside.push(p.text_node(text[from..i].clone(), marks))
+        }
+        if c == '*' { is_bold = !is_bold }
+        if c == '/' { inside.push(p.node(.HardBreak, [])) }
+        if c == '#' { inside.push(p.node(.GoogleObject { id: "", label: "" }, [])) }
+        from = i + 1
+    }
+    p.node(move kind, move inside)
+}
+
+/// Makes an edit, and lets the marks follow.
+fn Writing.edit(mut w: Writing, change: |mut doc.Transaction, mut doc.Pool| -> Result<(), doc.ReplaceError>) {
+    let tr = doc.Transaction.new(w.p, w.d)
+    assert(change(mut tr, mut w.p) is .Ok(_))
+    w.book.follow(w.p, w.d, tr.doc)
+    w.d = tr.doc
+}
+/// Writes letter by letter.
+fn Writing.types(mut w: Writing, at: u64, text: str) {
+    let i: u64 = 0
+    while i < text.len() {
+        let c = chars.width(chars.at(text, i))
+        let letter = text[i..i + c].clone()
+        w.edit { mut tr, mut p => try tr.insert_text_at(mut p, letter, at + i, at + i) }
+        i += c
+        w.book.look(w.p, w.d, at + i, mut w.questions)
+    }
+}
+/// What is asked now, one after another.
+fn Writing.asks(mut w: Writing) -> str needs { spelling.Checker } {
+    let asked = w.questions.take()
+    for q in asked { spelling.Checker.ask(7, q) }
+    std.text.join([q.text.clone() for q in asked], "|")
+}
+fn Writing.hears(mut w: Writing) needs { spelling.Checker } { for a in spelling.Checker.answers(7) { let _ = w.book.hear(a) } }
+/// The document with its wrong words in brackets, once everything has an answer.
+fn Writing.shown(mut w: Writing) -> str needs { spelling.Checker } {
+    let _ = w.asks()
+    w.hears()
+    w.marked()
+}
+fn Writing.marked(w: Writing) -> str {
+    let (out, from) = ("", 0u64)
+    for m in w.book.marks.all {
+        out.push("${w.between(from, m.from)}[${w.between(m.from, m.to)}]")
+        from = m.to
+    }
+    "$out${w.between(from, w.p.content(w.d).size())}"
+}
+/// The text between two positions, with `/` where a block starts.
+fn Writing.between(w: Writing, from: u64, to: u64) -> str {
+    let out = ""
+    w.p.nodes_between(w.d, from, to) { n, pos, _, _ =>
+        let t = w.p.type_of(n)
+        if t.is_textblock() && pos >= from { out.push("/") }
+        if t.is_text() { out.push(w.p.text(n)[if pos < from { from - pos } else { 0 }..std.num.min(w.p.size(n), to - pos)]) }
+        true
+    }
+    out
+}
+fn learn() needs { spelling.Teacher } {
+    spelling.Teacher.teach("wrods", ["words"])
+    spelling.Teacher.teach("mistak", ["mistake"])
+}
+
+test "a document is read as Chrome reads its page" {
+    let w = writing { p => [
+        block(mut p, .Title, "Title"), paragraph(mut p, "A wr*ods*/and # object"), paragraph(mut p, "")
+        block(mut p, .CodeBlock { info: "" }, "code"), block(mut p, .MdxBlock { html: false }, "<Source />"), paragraph(mut p, "End")
+    ] }
+    let r = read(w.p, w.d, 0, w.p.content(w.d).size())
+    assert r.text == "Title\nA wrods\nand \u{FFFC} object\n\n\n\ncode\nEnd"
+    // The word in two looks is one run.
+    let at = spelling.Part { from: 8, to: 13 }
+    assert r.text[at.from..at.to] == "wrods"
+    assert places(r.runs, at) == [spelling.Part { from: 10, to: 15 }]
+    assert r.offset(10) == .Some(8) && r.offset(15) == .Some(13)
+    // What has something else in it is in two places.
+    assert places(r.runs, spelling.Part { from: 8, to: 15 }) == [spelling.Part { from: 10, to: 15 }, spelling.Part { from: 16, to: 17 }]
+    for pos in 0..w.p.content(w.d).size() {
+        if r.offset(pos) is .Some(offset) { assert places(r.runs, spelling.Part { from: offset, to: offset + 1 }).all({ part => part.from >= pos }) }
+    }
+}
+
+test "a short document is looked at when a word is finished in it" {
+    provide { spelling.Checker.Taught } {
+        learn()
+        let w = writing { p => [block(mut p, .Title, "A mistak"), paragraph(mut p, "So"), block(mut p, .Heading { level: 2 }, "And wrods")] }
+        w.types(13, " ")
+        assert w.asks() == "A mistak\nSo \n\nAnd wrods"
+        w.hears()
+        w.types(14, "wrods")
+        assert w.asks() == ""
+        assert w.marked() == "/A [mistak]/So wrods/And [wrods]"
+        w.types(19, " ")
+        assert w.shown() == "/A [mistak]/So [wrods] /And [wrods]"
+        // Whoever goes on with a word is writing it again.
+        w.types(19, "s")
+        assert w.shown() == "/A [mistak]/So wrodss /And [wrods]"
+        w.types(1, "No ")
+        assert w.shown() == "/No A [mistak]/So wrodss /And [wrods]"
+    }
+}
+
+test "where a word begins depends on what is before it" {
+    provide { spelling.Checker.Taught } {
+        learn()
+        // For Chrome a space at the very start is a word that goes on, and so is the end of a line.
+        let w = writing { p => [paragraph(mut p, "wrods"), paragraph(mut p, "wrods/x")] }
+        w.types(1, " ")
+        assert w.asks() == ""
+        w.types(9, " ")
+        assert w.asks() == " wrods\n\n wrods\nx"
+        w.edit { mut tr, mut p => try tr.delete(mut p, 16, 17) }
+        w.book.look(w.p, w.d, 16, mut w.questions)
+        assert w.asks() == ""
+        // The one between two paragraphs isn't.
+        w.edit { mut tr, mut p => try tr.delete(mut p, 9, 16) }
+        w.book.look(w.p, w.d, 9, mut w.questions)
+        assert w.asks() == " wrods\n\n"
+    }
+}
+
+test "only the paragraph is looked at in a longer one" {
+    provide { spelling.Checker.Taught } {
+        learn()
+        let long = "This one has wrods in it. ".repeat(5).clone()
+        let w = writing { p => [paragraph(mut p, "A wrods"), paragraph(mut p, long), paragraph(mut p, "A wrods")] }
+        w.types(10, "So ")
+        assert w.asks() == "So $long"
+        w.hears()
+        assert w.book.marks.all.len() == 5
+        w.types(w.p.content(w.d).size() - 1, " ")
+        assert w.asks() == "A wrods "
+        w.hears()
+        assert w.book.marks.all.len() == 6
+        // Of a paragraph that is very long, that is what is near, in whole sentences. Here it begins with the one before.
+        let longer = long.repeat(10).clone()
+        w = writing { p => [paragraph(mut p, "A wrods"), paragraph(mut p, longer)] }
+        w.types(10, "So ")
+        assert w.asks() == "A wrods\n\nSo ${"This one has wrods in it. ".repeat(20)}"
+        w.hears()
+        assert w.book.marks.all.len() == 21
+    }
+}
+
+test "marks stay with their words" {
+    provide { spelling.Checker.Taught } {
+        learn()
+        let w = writing { p => [paragraph(mut p, "A wrods and a mistak"), paragraph(mut p, "So wrods")] }
+        w.types(1, "So ")
+        assert w.shown() == "/So A [wrods] and a [mistak]/So [wrods]"
+        // Enter, and Backspace after it.
+        w.edit { mut tr, mut p => try tr.split(mut p, 11) }
+        assert w.marked() == "/So A [wrods]/ and a [mistak]/So [wrods]"
+        w.edit { mut tr, mut p => try tr.join(mut p, 12) }
+        assert w.marked() == "/So A [wrods] and a [mistak]/So [wrods]"
+        // Another look of a part of a word.
+        w.edit { mut tr, mut p => try tr.add_mark(mut p, 7, 22, .Strong) }
+        assert w.marked() == "/So A [wrods] and a [mistak]/So [wrods]"
+        // A heading, and a quote around both.
+        w.edit { mut tr, mut p => try tr.set_block_type(mut p, 1, 1, .Heading { level: 1 }) }
+        assert w.marked() == "/So A [wrods] and a [mistak]/So [wrods]"
+        let quote = w.p.node_with(.Blockquote, w.p.content(w.d))
+        w.edit { mut tr, mut p =>
+            let (end, all) = (p.content(tr.doc).size(), p.fragment([quote]))
+            try tr.replace_with(mut p, 0, end, all)
+        }
+        assert w.marked() == "/So A [wrods] and a [mistak]/So [wrods]"
+        w.types(w.p.content(w.d).size() - 2, "!")
+        assert w.marked() == "/So A [wrods] and a [mistak]/So [wrods]!"
+        // What isn't the same any more loses its mark.
+        w.edit { mut tr, mut p => try tr.delete(mut p, 8, 10) }
+        assert w.marked() == "/So A wds and a [mistak]/So [wrods]!"
+    }
+}
+
+test "marks go with a paragraph that moves" {
+    provide { spelling.Checker.Taught } {
+        learn()
+        let w = writing { p => [paragraph(mut p, "A wrods"), paragraph(mut p, "So a mistak"), paragraph(mut p, "End")] }
+        w.types(w.p.content(w.d).size() - 1, " ")
+        assert w.shown() == "/A [wrods]/So a [mistak]/End "
+        w.edit { mut tr, mut p =>
+            let first = p.fragment([p.child(tr.doc, 0)])
+            let .Ok(_) = (try tr.delete(mut p, 0, 9)) else { return try tr.delete(mut p, 0, 1) }
+            try tr.insert(mut p, 13, first)
+        }
+        assert w.marked() == "/So a [mistak]/A [wrods]/End "
+    }
+}
+
+test "an answer that comes too late is no good any more" {
+    provide { spelling.Checker.Taught } {
+        learn()
+        let long = "This one has wrods in it. ".repeat(5).clone()
+        let w = writing { p => [paragraph(mut p, "First"), paragraph(mut p, long), paragraph(mut p, "Last")] }
+        w.types(8, "So ")
+        let _ = w.asks()
+        w.edit { mut tr, mut p => try tr.insert_text_at(mut p, "x", 9, 9) }
+        w.hears()
+        assert w.book.marks.all.is_empty()
+        // What changes elsewhere doesn't matter.
+        w.types(9, " ")
+        let _ = w.asks()
+        w.edit { mut tr, mut p => try tr.insert_text_at(mut p, "The ", 1, 1) }
+        w.edit { mut tr, mut p => try tr.insert_text_at(mut p, "!", 13, 13) }
+        w.hears()
+        assert w.book.marks.all.is_empty()
+        w.types(14, " ")
+        let _ = w.asks()
+        w.edit { mut tr, mut p => try tr.insert_text_at(mut p, "The ", 1, 1) }
+        w.hears()
+        assert w.book.marks.all.len() == 5
+        for m in w.book.marks.all { assert w.between(m.from, m.to) == "wrods" }
+    }
+}
+
+/// A few words, some of them wrong.
+fn some_words(mut r: std.rand.Rng) -> str {
+    let words = ["a", "wrods", "mistak", "word", "é🌳", "wrods,"]
+    std.text.join([words[r.below(words.len())].clone() for _ in 0..r.below(6)], " ")
+}
+/// Marks every wrong word of the document, as if each had been looked at.
+fn Writing.mark_all(mut w: Writing) needs { spelling.Checker } {
+    let r = read(w.p, w.d, 0, w.p.content(w.d).size())
+    let number = w.questions.ask(r.text.clone())
+    w.book.open.push(Open { number, runs: r.runs.clone() })
+    let _ = w.shown()
+}
+fn random_edit(mut r: std.rand.Rng, mut tr: doc.Transaction, mut p: doc.Pool) -> Result<(), doc.ReplaceError> {
+    let size = p.content(tr.doc).size()
+    let (a, b) = (r.below(size + 1), r.below(size + 1))
+    let (from, to) = (std.num.min(a, b), std.num.min(std.num.max(a, b), std.num.min(a, b) + 12))
+    if !p.is_edge(tr.doc, from) || !p.is_edge(tr.doc, to) { return .Ok(()) }
+    match r.below(7) {
+        0 | 1 => if p.resolve(tr.doc, from).parent() != tr.doc { try tr.insert_text_at(mut p, some_words(mut r), from, from) } else { .Ok(()) }
+        2 => try tr.delete(mut p, from, to)
+        3 => if p.type_of(p.resolve(tr.doc, from).parent()).is_textblock() { try tr.split(mut p, from) } else { .Ok(()) }
+        4 => try tr.add_mark(mut p, from, to, .Strong)
+        5 => try tr.set_block_type(mut p, from, to, .Heading { level: 1 })
+        _ => {
+            let at = r.below(p.count(tr.doc))
+            let one = p.child(tr.doc, at)
+            let start: u64 = 0
+            for i in 0..at { start += p.size(p.child(tr.doc, i)) }
+            if (try tr.delete(mut p, start, start + p.size(one))) is .Err(_) || p.count(tr.doc) == 0 { return .Ok(()) }
+            let (place, block) = (if r.below(2) == 0 { 0 } else { p.content(tr.doc).size() }, p.fragment([one]))
+            try tr.insert(mut p, place, block)
+        }
+    }
+}
+
+test "after any edits, marks are on the words that they were on, and none is lost" (seed: u64) {
+    provide { spelling.Checker.Taught } {
+        learn()
+        let r = std.rand.seeded(seed)
+        let w = writing { p => [paragraph(mut p, some_words(mut r)) for _ in 0..1 + r.below(5)] }
+        for _ in 0..20 {
+            w.mark_all()
+            let before = w.book.marks.all.clone()
+            let (old, was, had) = (w.d, [w.between(m.from, m.to) for m in before], w.marked())
+            let tr = doc.Transaction.new(w.p, w.d)
+            let count = 1 + r.below(2)
+            for _ in 0..count { let _ = random_edit(mut r, mut tr, mut w.p) }
+            w.book.follow(w.p, old, tr.doc)
+            w.d = tr.doc
+            let end: u64 = 0
+            for m in w.book.marks.all {
+                let text = w.between(m.from, m.to)
+                assert m.from >= end && (text == "wrods" || text == "mistak")
+                end = m.to
+            }
+            // What ProseMirror finds again is there, too. Of two edits that join blocks and split others, nobody can always tell.
+            if count > 1 { continue }
+            let kept: u64 = 0
+            for i in 0..before.len() {
+                let (from, to) = (tr.mapping.map(before[i].from), tr.mapping.map(before[i].to, .Before))
+                if from < to && w.between(from, to) == was[i] { kept += 1 }
+            }
+            if w.book.marks.all.len() < kept { assert had == w.marked() }
+        }
+    }
+}

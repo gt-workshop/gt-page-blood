@@ -126,6 +126,12 @@ export class Traffic {
     this.#ends.delete(request);
   }
 
+  /** Waits for its end too, and then for nothing more. A worker may be gone that wanted it, and nobody tells of that. */
+  async forget(request) {
+    await this.end(request);
+    this.#close(request);
+  }
+
   /** An answer that a scene holds back doesn't keep the page from being calm. Gives a way to end that. */
   hold(request) {
     const url = withoutHash(request.url());

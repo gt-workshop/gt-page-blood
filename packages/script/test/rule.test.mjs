@@ -183,6 +183,48 @@ const rules = {
   ].map((code) =>
     telling(`const o = Object.preventExtensions({ a: 1 }); ${code}`)
   ),
+  'errors in loops over things that want to be closed': [
+    'try { for (const a of list(1)) for (const b of list(2)) throw 3 } catch (e) { found.push(e) }',
+    'try { const [a] = list(1), [b] = null } catch (e) { found.push(e.name) }',
+    'try { [found.none.a] = list(1) } catch (e) { found.push(e.name) }',
+    'for (const a of list(1)) { try { for (const b of list(2)) throw 3 } catch (e) { found.push(e); continue } finally { break } }',
+    'try { try { for (const a of list(1)) throw 2 } finally { found.push(3) } } catch (e) { found.push(e) }',
+    'try { for (const a of list(1)) try { throw 2 } finally { for (const b of list(3)) throw 4 } } catch (e) { found.push(e) }',
+    'out: for (const a of list(1)) for (const b of list(2)) { try { continue out } finally { if (found.length > 3) break out } }',
+    'const go = function* () { try { for (const a of list(1)) yield a } catch (e) { yield e } }, g = go(); g.next(); found.push(g.throw(2).value)',
+    'for (const a of list(1, () => { throw 2 })) break',
+    'try { for (const a of list(1, () => { throw 2 })) throw 3 } catch (e) { found.push(e) }',
+    'try { for (const a of list(1, () => 2)) break } catch (e) { found.push(e.name) }',
+  ].map((code) =>
+    telling(`const list = (name, close = () => ({})) => ({
+      [Symbol.iterator]: () => ({ next: () => ({ value: name }), return() { found.push(name); return close() } }),
+    }); ${code}`)
+  ),
+  'deleting from `super`, and names': [
+    'class A { b() { delete super.c } } found.push(typeof A); new A().b()',
+    'class A { b(c) { delete super[c()] } } new A().b(() => found.push(1))',
+    'class A { b(c) { delete super[c()] } } new A().b(() => { throw 1 })',
+    'class A {} class B extends A { constructor() { delete super[found.push(1)]; super() } } new B()',
+    'y = 1; found.push(delete y, typeof y)',
+    'eval("var y = 1"); found.push(delete y, typeof y)',
+    'found.push(delete found, typeof found, delete Math, typeof Math, delete missing)',
+  ].map(telling),
+  'everything that a rule sees is `this` at its top': [
+    [
+      'const top = () => this; const detect = () => top().marks; this.marks = [{ start: 0, end: 1 }]',
+      text,
+    ],
+    ['const detect = () => (() => this === globalThis ? [] : null)()', text],
+    [
+      'this.detect = () => eval("(() => this)()") === globalThis ? [] : null',
+      text,
+    ],
+    [
+      'const detect = function () { return (() => this)() === undefined ? [] : null }',
+      text,
+    ],
+    ['class detect { static { this.a = 1 } }', text],
+  ],
   'nothing but the text': [
     ...['first document', 'second document'].map((text) => [
       `function detect(text) {

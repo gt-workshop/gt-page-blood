@@ -11,6 +11,7 @@ import {
 } from '../../../../test/random.mjs';
 import { longer } from '../../../test/page/longer.mjs';
 import { barOf, dresses, wear, withGroups } from './groups.mjs';
+import { withoutLater } from './later.mjs';
 
 export { tables } from './tables.mjs';
 
@@ -23,21 +24,10 @@ const FONTS = [
 export const ready = () =>
   Promise.all(FONTS.map((font) => document.fonts.load(font)));
 
-/** What isn't laid out as in Chrome yet, and letters that other fonts have: small ones are half a pixel wider in ours. */
-const LATER = new Set(['google_image', 'google_table', 'image']);
-const ELSEWHERE = /[\u3000-\u9fff\u{1f000}-\u{1ffff}]/u;
-/** A document that has nothing of that, unless everything is wanted. */
 function documentOf(c, hasAll) {
-  for (;;) {
-    const plain = longer(c, randomDocument(c), c.is(0.3));
-    const doc = c.is(0.4) ? withGroups(c, plain) : plain;
-    let isDone = !ELSEWHERE.test(doc.textContent);
-    doc.descendants((node) => {
-      isDone &&= !LATER.has(node.type.name);
-      return isDone;
-    });
-    if (hasAll || isDone) return doc;
-  }
+  const plain = longer(c, randomDocument(c), c.is(0.3));
+  const doc = c.is(0.4) ? withGroups(c, plain) : plain;
+  return hasAll ? doc : withoutLater(doc);
 }
 
 /** A document for a seed, with decorations, and how a window shows it. */
@@ -228,10 +218,17 @@ function randomPoints(c, count) {
     ([x, y]) => x > 0 && y > 0 && x < innerWidth - 1 && y < innerHeight - 1
   );
 }
-/** What Chrome says about the element at a point, and about the mark around it. */
+/**
+ * What Chrome says about the element at a point, and about the mark around it. What the program draws into the controls of
+ * a component isn't an element of the document. In a line, ours are as large as that.
+ */
 function namedAt(x, y) {
-  const found = document.elementFromPoint(x, y);
-  if (!found || found === view.dom || !view.dom.contains(found)) return null;
+  const top = document.elementFromPoint(x, y);
+  if (!top || top === view.dom || !view.dom.contains(top)) return null;
+  const controls = top.closest('.jsx-controls');
+  const found = top.matches('span.jsx-controls')
+    ? top.parentElement
+    : (controls ?? top);
   const named = (element) => [
     element.localName,
     element.className,
@@ -288,6 +285,7 @@ export function places() {
   return {
     left: area.x,
     top: area.y,
+    width: view.dom.getBoundingClientRect().width,
     height: area.height,
     blocks,
     bars,

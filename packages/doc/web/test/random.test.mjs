@@ -8,7 +8,7 @@ import { bundle } from './build.mjs';
 const seed = Number(process.env.SEED ?? Math.floor(Math.random() * 2 ** 32));
 const times = Number(process.env.TIMES ?? 1);
 const names = (process.env.BROWSERS ?? 'chrome,webkit,firefox').split(',');
-const checks = (process.env.CHECKS ?? 'draw,coords').split(',');
+const checks = (process.env.CHECKS ?? 'draw,coords,edges').split(',');
 /** How many documents each check has. Firefox takes much longer for each. */
 const OFTEN = { chrome: 200, webkit: 200, firefox: 30 };
 console.log(`SEED=${seed}`);
