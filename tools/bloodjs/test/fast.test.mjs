@@ -137,3 +137,45 @@ pub fn add_later(tally: js.Ref<Tally>, by: js.Value) -> u64 needs { std.tasks.Ta
   for (const { tally, addLater } of [checked, fast])
     assert.equal(await addLater(tally(), 4), 5);
 });
+
+test('an enum says its name however JavaScript spells it', async () => {
+  const { checked, fast } = await build(`
+/// js: kebab
+@derive(Copy, Eq, Show)
+pub enum Side { Left, FarRight }
+@derive(Copy, Eq, Show)
+pub enum Turn { Once }
+pub fn names() -> str { "\${Side.FarRight} \${Turn.Once}" }
+pub fn is_left(s: Side) -> bool { s == .Left }`);
+  for (const { names, is_left: isLeft } of [checked, fast].map((m) => ({
+    is_left: m.isLeft,
+    ...m,
+  }))) {
+    assert.equal(names(), 'Side.FarRight Turn.Once');
+    assert.deepEqual([isLeft('left'), isLeft('far-right')], [true, false]);
+  }
+});
+
+test('a function in a generic struct changes what it is lent', async () => {
+  const { checked, fast } = await build(`
+pub struct State { pub n: u32, pub log: Vec<str> = [] }
+pub struct Rules<S> { pub step: fn(mut S) -> () }
+fn run<S>(mut s: S, rules: Rules<S>) { (rules.step)(mut s) }
+fn bump(mut s: State) { s.n += 1; s.log.push("bump") }
+fn add(mut n: u32) { n += 2 }
+pub fn after_one() -> (u32, u64, u32) {
+    let s = State { n: 4 }
+    run(mut s, Rules<State> { step: bump })
+    let n: u32 = 1
+    run(mut n, Rules<u32> { step: add })
+    (s.n, s.log.len(), n)
+}`);
+  for (const { afterOne } of [checked, fast])
+    assert.deepEqual(afterOne().map(Number), [5, 1, 3]);
+});
+
+test('a check for something missing reads forwards', async () => {
+  const { text } = await build(`
+pub fn has_name(name: str, tags: Vec<u32>) -> bool { !name.is_empty() && !tags.is_empty() }`);
+  assert.match(text, /\(name !== ""\) && \(tags\.length > 0\)/);
+});

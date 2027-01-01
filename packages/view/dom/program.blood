@@ -1,0 +1,137 @@
+/// Runs a program in a page: shows its state, tells it what happens and does what it asks for.
+namespace view.dom
+
+@derive(Copy)
+pub struct App<S, Msg, Job> {
+    /// Says what the page shows for a state.
+    pub draw: fn(S, mut view.View<Msg>) -> ()
+    /// Changes the state when something has happened.
+    pub on: fn(mut S, move Msg, mut view.Commands<Msg, Job>) -> ()
+    /// Starts work that takes a while, and sends what comes of it.
+    pub work: fn(move Job, Sender<Msg>) -> ()
+}
+
+/// Tells a program something.
+@derive(Copy)
+pub struct Sender<Msg> { priv tell: js.Fn<fn(js.Ref<Msg>) -> ()> }
+pub fn Sender.send<Msg>(s: Sender<Msg>, move msg: Msg) { s.tell.send(js.Ref.of(move msg)) }
+
+priv struct Program<S, Msg, Job> {
+    app: App<S, Msg, Job>
+    state: S
+    shown: Shown
+    /// What it still has to hear.
+    waiting: Vec<Msg> = []
+    /// Whether it is changing its state or the page right now.
+    busy: bool = false
+    /// Stops each timer that is still running.
+    timers: Map<str, js.Fn<fn() -> ()>>
+}
+
+/// Shows a program in `root` and keeps it running as long as the page is there.
+pub fn start<S, Msg: std.Storable, Job: std.Storable>(root: js.Node, move app: App<S, Msg, Job>, move state: S) -> Sender<Msg> {
+    let shown = Shown { root, tell: js.unset() }
+    let program = js.Ref.of(Program<S, Msg, Job> { app: move app, state: move state, shown: move shown, timers: Map.new() })
+    program.use { mut p => p.shown.tell = js.on { h => hear(program, h) } }
+    root.set_html("")
+    program.use { mut p => p.refresh() }
+    sender_of(program)
+}
+
+priv fn sender_of<S, Msg: std.Storable, Job: std.Storable>(program: js.Ref<Program<S, Msg, Job>>) -> Sender<Msg> {
+    Sender { tell: js.on { msg => tell(program, msg) } }
+}
+
+/// Makes the page show the state.
+priv fn Program.refresh<S, Msg: std.Storable, Job: std.Storable>(mut p: Program<S, Msg, Job>) {
+    let tree = view.draw<Msg> { mut v => (p.app.draw)(p.state, mut v) }
+    show(mut p.shown, move tree)
+}
+
+/// Runs the listener for something that happened.
+priv fn Program.hear<S, Msg: std.Storable, Job: std.Storable>(p: Program<S, Msg, Job>, h: Happened) -> view.Heard<Msg> {
+    let listener = listener_of(p.shown.tree, h.at, h.kind)
+    view.hear<Msg>(listener, event_of(h)) { mut v => (p.app.draw)(p.state, mut v) }
+}
+
+/// Puts a message behind those that wait, and says whether the program is at work already.
+priv fn Program.queue<S, Msg: std.Storable, Job: std.Storable>(mut p: Program<S, Msg, Job>, move msg: Msg) -> bool {
+    p.waiting.push(move msg)
+    let was = p.busy
+    p.busy = true
+    was
+}
+
+/// Changes the state for the messages that wait, and shows what came of it.
+priv fn Program.step<S, Msg: std.Storable, Job: std.Storable>(mut p: Program<S, Msg, Job>) -> view.Commands<Msg, Job> {
+    let asked = view.Commands<Msg, Job>.none()
+    let waiting = std.mem.take(mut p.waiting)
+    for msg in move waiting { (p.app.on)(mut p.state, move msg, mut asked) }
+    p.refresh()
+    move asked
+}
+
+/// Whether nothing waits any more, so that the program can rest.
+priv fn Program.rest<S, Msg: std.Storable, Job: std.Storable>(mut p: Program<S, Msg, Job>) -> bool {
+    p.busy = !p.waiting.is_empty()
+    !p.busy
+}
+
+/// Stops a timer.
+priv fn Program.forget<S, Msg: std.Storable, Job: std.Storable>(mut p: Program<S, Msg, Job>, name: str) {
+    if p.timers.get_view(name) is .Some(stop) { stop.call() }
+    let _ = p.timers.remove(name)
+}
+
+/// Sends what the listener for something that happened answers.
+priv fn hear<S, Msg: std.Storable, Job: std.Storable>(program: js.Ref<Program<S, Msg, Job>>, h: Happened) {
+    let heard = program.use { mut p => p.hear(h) }
+    if heard.prevented { h.event.prevent() }
+    if move heard.sent is .Some(msg) { tell(program, js.Ref.of(move msg)) }
+}
+
+/// Changes the state for a message, and for those that it leads to, and shows what came of it.
+priv fn tell<S, Msg: std.Storable, Job: std.Storable>(program: js.Ref<Program<S, Msg, Job>>, msg: js.Ref<Msg>) {
+    // The page can say that something happened while it is changed, such as a field that loses the focus.
+    let is_busy = program.use { mut p => p.queue(msg.take()) }
+    if is_busy { return }
+    let is_done = false
+    while !is_done {
+        let asked = program.use { mut p => p.step() }
+        for command in move asked.now { carry_out(program, move command) }
+        let work = program.use { mut p => p.app.work }
+        for job in move asked.jobs { work(move job, sender_of(program)) }
+        is_done = program.use { mut p => p.rest() }
+    }
+}
+
+priv fn carry_out<S, Msg: std.Storable, Job: std.Storable>(program: js.Ref<Program<S, Msg, Job>>, move command: view.Command<Msg>) {
+    match move command {
+        .Focus(name) => with_node(program, name) { node => node.focus() }
+        .Select(name) => with_node(program, name) { node => node.focus(); node.select() }
+        .Press(name) => with_node(program, name) { node => node.click() }
+        .Scroll { name, to } => with_node(program, name) { node => node.scroll_to(place_name(to)) }
+        .ShowPopover(name) => with_node(program, name) { node => node.show_popover() }
+        .HidePopover(name) => with_node(program, name) { node => node.hide_popover() }
+        .After { name, ms, msg } => set_timer(program, name, ms, move msg)
+        .Forget(name) => program.use { mut p => p.forget(name) }
+        // The program is still busy, so this only waits for its turn.
+        .Next(msg) => tell(program, js.Ref.of(move msg))
+    }
+}
+
+priv fn with_node<S, Msg: std.Storable, Job: std.Storable>(program: js.Ref<Program<S, Msg, Job>>, name: str, f: (js.Node) -> ()) {
+    let found = program.use { mut p => named(p.shown, name) }
+    if found is .Some(node) { f(node) }
+}
+
+priv fn set_timer<S, Msg: std.Storable, Job: std.Storable>(program: js.Ref<Program<S, Msg, Job>>, name: str, ms: u32, move msg: Msg) {
+    program.use { mut p => p.forget(name) }
+    let id = js.Text.of(name)
+    let later = js.Ref.of(move msg)
+    let stop = js.after(ms) { =>
+        program.use { mut p => p.forget(id.to_str()) }
+        tell(program, later)
+    }
+    program.use { mut p => p.timers.insert(name.clone(), stop) }
+}

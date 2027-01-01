@@ -240,11 +240,12 @@ priv fn scalar_impl(name: str, prefix: str) -> Option<Scalar> {
 priv fn is_same_value(w: Whole, name: str) -> bool {
     if scalar_impl(name, "std.Eq_for_") is .Some || name == "std.Eq_for_Ordering" { return true }
     let .Some(m) = w.members.get_view_str(name) else { return false }
-    let blood.SigNode.Impl { self_ty, .. } = m.sig.node else { return false }
+    let blood.SigNode.Impl { self_ty, target, .. } = m.sig.node else { return false }
+    if !m.derived || (row_label(m, m.row(target)) ?? "") != "std.Eq" { return false }
     let blood.TyNode.Named { slot, .. } = m.sig.types.nodes[blood.Ordinal.index(self_ty)] else { return false }
     let .Some(row) = m.row(slot) else { return false }
     let blood.SigNode.Enum { variants, .. } = m.env.sig_view(row.to_u64()).node else { return false }
-    m.derived && (variants.all { v => v.fields.len() == 0 })
+    variants.all { v => v.fields.len() == 0 }
 }
 /// The operator that compares two values as their `Eq` does, if one can. The `.None` of an `Option` may
 /// be `null` as well as `undefined`.
@@ -538,6 +539,31 @@ priv fn given_pause(c: Low, m: Member, g: Body, a: blood.cfg.Arg) -> Pause {
     if ty_node(g.cfg, arg_ty(g, a)) is .Closure && arg_local(g.cfg, a, 0) is .Some(l) && l < m.graphs[c.at].header.param_count { c.through } else { .Never }
 }
 
+/// Which `mut` arguments generic code lends through a cell where a function takes the object itself. `asked`
+/// is the type of the function as the generic declaration `sig` writes it, and `got` is what it is here.
+pub fn lent_through_cells(m: Member, g: blood.cfg.Cfg, sig: blood.Sig, asked: blood.TyId, got: blood.TyId) -> Vec<bool> {
+    let wants = params_of(sig.types.nodes[blood.Ordinal.index(asked)])
+    let takes = params_of(ty_node(g, got))
+    if wants.len() != takes.len() { return [] }
+    [wants[k].binder is .Mut && sig.types.nodes[blood.Ordinal.index(wants[k].ty)] is .Param && in_place(m, g, takes[k].ty) for k in 0..wants.len()]
+}
+priv fn params_of(t: blood.TyNode) -> Vec<blood.SigParam> {
+    match t {
+        .Closure { params, .. } | .Fn { params, .. } => params.clone()
+        _ => []
+    }
+}
+/// The function `f`, with what generic code lends through a cell taken out of it.
+pub fn through_cells(mut c: Low, lent: [bool], move f: Js, stops: bool, yields: bool) -> Js {
+    let vars = [c.fresh("cell", .Hidden) for _ in lent]
+    let inner = [if lent[k] { js_named(.Get, "v", [js_var(vars[k])]) } else { js_var(vars[k]) } for k in 0..vars.len()]
+    if stops { vars.push(c.fresh("signal", .Param)); inner.push(js_var(vars[vars.len() - 1])) }
+    let call = js_call(f, inner)
+    let out = js_node(.Arrow, [js_node(.Params, [js_var(v) for v in vars]), js_node(.Seq, [js_node(.Return, [if yields { js_named(.Yield, "*", [call]) } else { call }])])])
+    if yields { out.text = GENERATOR }
+    out
+}
+
 priv fn call_named(mut c: Low, m: Member, g: Body, dst: blood.cfg.TempId, name: str, sig: blood.Sig, args: Vec<blood.cfg.Arg>, evidence: Vec<blood.EvidenceId>, type_args: Vec<blood.TyId>, builder: Option<u32>, mut out: Vec<Js>) fails { Refused } {
     // `Percent(x)` asks the rule of the type, and the graph traps when it answers no.
     if sig.node is .Refined {
@@ -573,20 +599,11 @@ priv fn call_named(mut c: Low, m: Member, g: Body, dst: blood.cfg.TempId, name: 
         // What a layer holds follows the arguments.
         if i >= params.len() { states.push(pass(mut c, m, g, args[i], false)?); continue }
         if builder_of(m, g, args[i]) is .Some { continue }
-        let want = sig.types.nodes[blood.Ordinal.index(params[i].ty)].clone()
-        let x = pass(mut c, m, g, args[i], params[i].binder is .Mut && want is .Param)?
-        // A generic callback lends its `mut T` through a cell; this literal takes the object.
-        if want is .Closure { params: asked, .. } && ty_node(g.cfg, arg_ty(g, args[i])) is .Closure { params: got, .. } {
-            let lent = [asked[k].binder is .Mut && sig.types.nodes[blood.Ordinal.index(asked[k].ty)] is .Param && in_place(m, g.cfg, got[k].ty) for k in 0..asked.len()]
-            if lent.contains(true) {
-                let vars = [c.fresh("cell", .Hidden) for _ in asked]
-                let inner = [if lent[k] { js_named(.Get, "v", [js_var(vars[k])]) } else { js_var(vars[k]) } for k in 0..vars.len()]
-                if halts(fact, i) && given_pause(c, m, g, args[i]) is .Waits { vars.push(c.fresh("signal", .Param)); inner.push(js_var(vars[vars.len() - 1])) }
-                let call = js_call(x, inner)
-                let yields = given_pause(c, m, g, args[i]) is .Yields
-                x = js_node(.Arrow, [js_node(.Params, [js_var(v) for v in vars]), js_node(.Seq, [js_node(.Return, [if yields { js_named(.Yield, "*", [call]) } else { call }])])])
-                if yields { x.text = GENERATOR }
-            }
+        let x = pass(mut c, m, g, args[i], params[i].binder is .Mut && sig.types.nodes[blood.Ordinal.index(params[i].ty)] is .Param)?
+        let lent = lent_through_cells(m, g.cfg, sig, params[i].ty, arg_ty(g, args[i]))
+        if lent.contains(true) {
+            let pause = given_pause(c, m, g, args[i])
+            x = through_cells(mut c, lent, x, halts(fact, i) && pause is .Waits, pause is .Yields)
         }
         values.push(x)
     }

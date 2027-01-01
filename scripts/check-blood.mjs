@@ -63,7 +63,7 @@ const steps = {
   // What our compiler makes of the packages, against JavaScript's own answers.
   js() {
     const tests = globSync(
-      ['tools/bloodjs/test/*.test.mjs', 'packages/chars/test/*.test.mjs'],
+      ['tools/bloodjs/test/*.test.mjs', 'packages/**/test/*.test.mjs'],
       { cwd }
     );
     const run = spawnSync(process.execPath, ['--test', ...tests], {

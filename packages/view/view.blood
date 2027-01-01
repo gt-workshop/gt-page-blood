@@ -1,0 +1,157 @@
+/// Writes down the elements of a window.
+///
+/// ```blood
+/// fn draw(s: State, mut v: view.View<Msg>) {
+///     v.form("search") { mut v =>
+///         v.on_submit(.Search)
+///         v.input("") { mut v =>
+///             v.value(s.query)
+///             v.on_input { text => .Typed(text) }
+///         }
+///         v.button("dark-button") { mut v => v.text("Search") }
+///     }
+/// }
+/// ```
+///
+/// What an element is given comes before what is inside of it.
+///
+/// Listeners are never kept. When something happens, the program draws again for the same state, up to the listener
+/// that heard it, and only that one runs. So a listener can use anything that `draw` can.
+namespace view
+
+pub struct View<Msg> {
+    priv core: Core
+    priv sent: Option<Msg>
+}
+
+/// All that doesn't depend on the messages of a program.
+priv struct Core {
+    tree: Tree = .{}
+    /// The innermost element that isn't finished.
+    at: u32 = NOWHERE
+    /// The listener to run, or `NOWHERE` while the tree is written.
+    to: u32
+    /// How many listeners came by on the way there.
+    passed: u32 = 0
+    event: Event
+    prevented: bool = false
+    /// Whether that listener has run, so that nothing else has to.
+    done: bool = false
+}
+
+/// What came of something that happened.
+@derive(Copy)
+pub struct Heard<Msg> { pub sent: Option<Msg>, pub prevented: bool }
+
+/// Draws a window.
+pub fn draw<Msg: std.Storable>(body: |mut View<Msg>| -> ()) -> Tree {
+    let v = View<Msg> { core: Core { to: NOWHERE, event: .Plain }, sent: .None }
+    body(mut v)
+    move v.core.tree
+}
+
+/// Runs the listener with this number, or none for `NOWHERE`. `body` has to draw what it drew before.
+pub fn hear<Msg: std.Storable>(listener: u32, move event: Event, body: |mut View<Msg>| -> ()) -> Heard<Msg> {
+    if listener == NOWHERE { return Heard<Msg> { sent: .None, prevented: false } }
+    let v = View<Msg> { core: Core { to: listener, event: move event }, sent: .None }
+    body(mut v)
+    Heard { sent: move v.sent, prevented: v.core.prevented }
+}
+
+priv fn begin(mut c: Core, tag: Tag, class: str) {
+    if c.to != NOWHERE { return }
+    let at = c.tree.nodes.len().to_u32()
+    let given = c.tree.given.len().to_u32()
+    let hears = c.tree.hears.len().to_u32()
+    c.tree.nodes.push(Node {
+        tag
+        class: class.clone()
+        parent: c.at
+        end: at + 1
+        given_from: given
+        given_to: given
+        hears_from: hears
+        hears_to: hears
+    })
+    c.at = at
+}
+
+priv fn finish(mut c: Core) {
+    if c.to != NOWHERE { return }
+    let end = c.tree.nodes.len().to_u32()
+    let n = c.at.to_u64()
+    c.tree.nodes[n].end = end
+    c.at = c.tree.nodes[n].parent
+}
+
+/// Changes the node that is being written.
+priv fn note(mut c: Core, change: |mut Node| -> ()) {
+    if c.to != NOWHERE { return }
+    change(mut c.tree.nodes[c.at.to_u64()])
+}
+
+/// Whether nothing is inside of the innermost element yet, so that it can still be given something.
+priv fn Core.is_bare(c: Core) -> bool { c.to != NOWHERE || c.tree.nodes.len() == c.at.to_u64() + 1 }
+
+priv fn give(mut c: Core, name: Attr, property: str, value: str) requires c.is_bare() {
+    if c.to != NOWHERE { return }
+    c.tree.given.push(Given { name, property: property.clone(), value: value.clone() })
+    c.tree.nodes[c.at.to_u64()].given_to += 1
+}
+
+/// Whether the listener that comes now is the one to run.
+priv fn listen(mut c: Core, kind: Event.Kind) -> bool requires c.is_bare() {
+    if c.to == NOWHERE {
+        c.tree.hears.push(kind)
+        c.tree.nodes[c.at.to_u64()].hears_to += 1
+        return false
+    }
+    if c.done { return false }
+    c.passed += 1
+    c.done = c.passed > c.to
+    c.done
+}
+
+/// An element with its class, or `""` for none, and what is inside of it.
+pub fn View.el<Msg: std.Storable>(mut v: View<Msg>, tag: Tag, class: str, body: |mut View<Msg>| -> ()) {
+    if v.core.done { return }
+    begin(mut v.core, tag, class)
+    body(mut v)
+    finish(mut v.core)
+}
+
+/// An element that only holds text.
+pub fn View.say<Msg: std.Storable>(mut v: View<Msg>, tag: Tag, class: str, text: str) {
+    v.el(tag, class) { mut v => v.text(text) }
+}
+
+pub fn View.text<Msg: std.Storable>(mut v: View<Msg>, text: str) {
+    begin(mut v.core, .Text, "")
+    note(mut v.core) { mut n => n.text = text.clone() }
+    finish(mut v.core)
+}
+
+/// Markup that is already written, such as the lines of an icon. It fills the element, which can hold nothing else.
+pub fn View.raw<Msg: std.Storable>(mut v: View<Msg>, markup: str) {
+    note(mut v.core) { mut n =>
+        n.text = markup.clone()
+        n.raw = true
+    }
+}
+
+/// Leaves what is inside the element to something else, such as the editor.
+pub fn View.foreign<Msg: std.Storable>(mut v: View<Msg>) { note(mut v.core) { mut n => n.foreign = true } }
+
+/// Tells the element apart from others beside it, so that it stays the same when they change places.
+pub fn View.key<Msg: std.Storable>(mut v: View<Msg>, key: str) { note(mut v.core) { mut n => n.key = key.clone() } }
+
+/// What commands call the element, such as [[Command.Focus]].
+pub fn View.name<Msg: std.Storable>(mut v: View<Msg>, name: str) { note(mut v.core) { mut n => n.name = name.clone() } }
+
+/// Gives the element the focus when it appears, or when `on` turns true.
+pub fn View.focus<Msg: std.Storable>(mut v: View<Msg>, on: bool) { note(mut v.core) { mut n => n.focus = on } }
+
+pub fn View.behavior<Msg: std.Storable>(mut v: View<Msg>, move b: Behavior) {
+    if v.core.to != NOWHERE { return }
+    v.core.tree.nodes[v.core.at.to_u64()].behavior = move b
+}

@@ -411,6 +411,11 @@ priv fn reach_place(c: Low, m: Member, g: Body, id: blood.cfg.PlaceId, why: Reac
         .Arena => fail Refused { text: "uses an arena" }
     }
 }
+/// Whether the function in a field takes cells, because the struct is generic.
+priv fn is_for_generic(m: Member, g: blood.cfg.Cfg, sig: blood.Sig, field: u64, got: blood.TyId) -> bool {
+    let blood.SigNode.Struct { fields, .. } = sig.node else { return false }
+    lent_through_cells(m, g, sig, fields[field].ty, got).contains(true)
+}
 /// The last step of a place, from the value of the one it is in.
 priv fn last_step(c: Low, m: Member, g: Body, id: blood.cfg.PlaceId, move from: Js, why: Reach) -> Js fails { Refused } {
     let row = g.cfg.places.rows[blood.Ordinal.index(id)]
@@ -429,6 +434,9 @@ priv fn last_step(c: Low, m: Member, g: Body, id: blood.cfg.PlaceId, move from: 
             .Named => {
                 if is_named(m, g.cfg, ty, "std.Vec") { return from }
                 let name = field_name(c, m, g.cfg, ty, .None, index.to_u64())?
+                if ty_node(g.cfg, row.ty) is .Fn && is_for_generic(m, g.cfg, type_sig(m, g.cfg, ty)?, index.to_u64(), row.ty) {
+                    fail Refused { text: "takes the function out of `$name`, which was made for generic code to call; do that in a generic function" }
+                }
                 if by.is_empty() { Js { op: .Get, text: name, fixed, kids: [from] } } else { js_rt(by, [from, js_text(name)]) }
             }
             _ => fail Refused { text: "reads a field of a type that has none" }
@@ -618,7 +626,7 @@ priv fn styled(style: str, words: str) -> str {
         _ => camel(words)
     }
 }
-priv fn make_value(c: Low, m: Member, g: Body, dst: blood.cfg.TempId, shape: blood.cfg.Shape, parts: Vec<blood.cfg.TempId>) -> Js fails { Refused } {
+priv fn make_value(mut c: Low, m: Member, g: Body, dst: blood.cfg.TempId, shape: blood.cfg.Shape, parts: Vec<blood.cfg.TempId>) -> Js fails { Refused } {
     let ty = g.cfg.temp_ty(dst)
     let values = [temp_of(g, p) for p in parts]
     match shape {
@@ -631,6 +639,10 @@ priv fn make_value(c: Low, m: Member, g: Body, dst: blood.cfg.TempId, shape: blo
             let row = blood.row_at(m.env, slot) ?? fail Refused { text: "names a type this build did not load" }
             let sig = m.env.sig_view(row.to_u64())
             let blood.SigNode.Struct { fields, .. } = sig.node else { fail Refused { text: "makes a type that is not a struct" } }
+            for i in 0..values.len() {
+                let lent = lent_through_cells(m, g.cfg, sig, fields[i].ty, g.cfg.temp_ty(parts[i]))
+                if lent.contains(true) { values[i] = through_cells(mut c, lent, values[i].clone(), false, false) }
+            }
             js_node(.Obj, [Js { op: .Field, text: struct_field(c.w, type_name(m, g.cfg, ty) ?? "", fields[i].name), fixed: is_default(g, sig, fields[i], parts[i]), kids: [values[i].clone()] } for i in 0..values.len() if !(c.w.fast && is_absent(m, g, sig, fields[i], parts[i]))])
         }
         .Enum { variant } => {
@@ -765,7 +777,7 @@ priv fn lower_op(mut c: Low, m: Member, g: Body, id: blood.cfg.OpId, mut out: Ve
                 out.push(js_set(l, reach_place(c, m, g, u.place, if u.how is .Mut { .Change } else if c.taken_from[l.to_u64()] { .Take } else { .Look })?))
             }
         }
-        .Make { dst, shape, parts } => out.push(give(g, dst, make_value(c, m, g, dst, shape, parts)?))
+        .Make { dst, shape, parts } => out.push(give(g, dst, make_value(mut c, m, g, dst, shape, parts)?))
         .Call { dst, callee, args, evidence, type_args, .. } => if g.groups.get_view(blood.Ordinal.index(id)) is .Some(group) { lower_group(mut c, m, g, g.cfg.ops.rows[blood.Ordinal.index(id)], group, mut out)? } else { lower_call(mut c, m, g, dst, callee, args, evidence, type_args, mut out)? }
         // Where a `dbg` is.
         .Intrinsic { dst, row: .SiteHere, .. } => {

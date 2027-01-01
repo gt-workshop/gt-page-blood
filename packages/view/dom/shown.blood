@@ -1,0 +1,313 @@
+/// Keeps a part of a page the same as a tree, and changes only what differs from the tree before.
+namespace view.dom
+
+/// What the page has for one node of the tree. Its listeners share it, so they know which node they belong to now.
+priv struct Slot {
+    node: js.Node
+    /// Its place in the tree, or `NOWHERE` once it is gone.
+    at: u32
+    /// What it already tells about.
+    hears: Vec<view.Event.Kind> = []
+}
+
+/// Something that happened to the node at `at`.
+@derive(Copy)
+priv struct Happened { at: u32, kind: view.Event.Kind, event: js.Event }
+
+priv struct Shown {
+    root: js.Node
+    tree: view.Tree = .{}
+    /// One for each node of the tree.
+    slots: Vec<js.Ref<Slot>> = []
+    /// Hears what happens to the nodes.
+    tell: js.Fn<fn(Happened) -> ()>
+}
+
+/// The page's node for the element with this name.
+priv fn named(s: Shown, name: str) -> Option<js.Node> {
+    for i in 0..s.slots.len() { if s.tree.nodes[i].name == name { return .Some(node_at(s, i.to_u32())) } }
+    .None
+}
+
+/// Makes the page show `next`.
+priv fn show(mut s: Shown, move next: view.Tree) {
+    let old = std.mem.replace(mut s.tree, move next)
+    let old_slots = std.mem.take(mut s.slots)
+    let work = Work { old: move old, old_slots: move old_slots, wants_focus: .None }
+    let end = s.tree.nodes.len().to_u32()
+    let had_focus = js.focused()
+    children(mut s, mut work, s.root, 0, work.old.nodes.len().to_u32(), 0, end)
+    if work.wants_focus is .Some(node) {
+        node.focus()
+    } else if had_focus is .Some(node) && node.is_connected() && !node.is_focused() {
+        // A browser takes the focus from an element that moves.
+        node.focus_still()
+    }
+}
+
+priv struct Work {
+    old: view.Tree
+    old_slots: Vec<js.Ref<Slot>>
+    wants_focus: Option<js.Node>
+}
+
+priv fn alike(a: view.Node, b: view.Node) -> bool { a.tag == b.tag && a.key == b.key }
+
+/// Whether a node of this kind has a place among the elements around it.
+priv fn is_placed(t: view.Tag) -> bool { !(t is .Window | .Document) }
+
+/// Makes the children of `parent` the same as the nodes from `at` up to `end`, which were those from `was` up to
+/// `was_end` before.
+priv fn children(mut s: Shown, mut w: Work, parent: js.Node, was: u32, was_end: u32, at: u32, end: u32) {
+    let i = was
+    let j = at
+    while i < was_end && j < end && alike(w.old.nodes[i.to_u64()], s.tree.nodes[j.to_u64()]) {
+        change(mut s, mut w, i, j)
+        i = w.old.next(i)
+        j = s.tree.next(j)
+    }
+    if j >= end {
+        while i < was_end {
+            leave(w, i)
+            i = w.old.next(i)
+        }
+        return
+    }
+    if i >= was_end {
+        while j < end {
+            let node = create(mut s, mut w, j)
+            if is_placed(s.tree.nodes[j.to_u64()].tag) { parent.insert(node, .None) }
+            j = s.tree.next(j)
+        }
+        return
+    }
+    rearrange(mut s, mut w, parent, i, was_end, j, end)
+}
+
+/// The same for children of which some are new, gone or somewhere else.
+priv fn rearrange(mut s: Shown, mut w: Work, parent: js.Node, was: u32, was_end: u32, at: u32, end: u32) {
+    let before: Vec<u32> = []
+    let keyed = Map.new<str, u64>()
+    let i = was
+    while i < was_end {
+        let key = w.old.nodes[i.to_u64()].key
+        if !key.is_empty() { keyed.insert(key.clone(), before.len()) }
+        before.push(i)
+        i = w.old.next(i)
+    }
+    let used: Vec<bool> = [false for _ in before]
+    // Where each child was among those of before, or `NOWHERE` for a new one.
+    let came: Vec<u32> = []
+    let nodes: Vec<js.Node> = []
+    let free: u64 = 0
+    let j = at
+    while j < end {
+        let n = s.tree.nodes[j.to_u64()]
+        let found = if n.key.is_empty() {
+            while free < before.len() && (used[free] || !w.old.nodes[before[free].to_u64()].key.is_empty()) { free += 1 }
+            for k in free..before.len() { if !used[k] && alike(w.old.nodes[before[k].to_u64()], n) { break k } } else { before.len() }
+        } else {
+            let k = keyed.lookup(n.key) ?? before.len()
+            if k < before.len() && alike(w.old.nodes[before[k].to_u64()], n) { k } else { before.len() }
+        }
+        let placed = is_placed(n.tag)
+        if found < before.len() {
+            used[found] = true
+            change(mut s, mut w, before[found], j)
+        } else {
+            let _ = create(mut s, mut w, j)
+        }
+        if placed {
+            came.push(if found < before.len() { found.to_u32() } else { view.NOWHERE })
+            nodes.push(node_at(s, j))
+        }
+        j = s.tree.next(j)
+    }
+    for k in 0..before.len() { if !used[k] { leave(w, before[k]) } }
+    let stays = longest_rise(came)
+    let next: Option<js.Node> = .None
+    let k = nodes.len()
+    while k > 0 {
+        k -= 1
+        if !stays[k] { parent.insert(nodes[k], next) }
+        next = .Some(nodes[k])
+    }
+}
+
+priv fn node_at(s: Shown, at: u32) -> js.Node { s.slots[at.to_u64()].use { mut slot => slot.node } }
+
+/// Which of these numbers can stay where they are when the others move, so that they go up. `NOWHERE` never stays.
+priv fn longest_rise(numbers: [u32]) -> Vec<bool> {
+    // For each length, where the shortest climb of that length ends. And for each number, the one before it.
+    let ends: Vec<u64> = []
+    let from: Vec<u64> = []
+    for i in 0..numbers.len() {
+        from.push(0)
+        if numbers[i] == view.NOWHERE { continue }
+        let low: u64 = 0
+        let high = ends.len()
+        while low < high {
+            let middle = (low + high) / 2
+            if numbers[ends[middle]] < numbers[i] { low = middle + 1 } else { high = middle }
+        }
+        if low > 0 { from[i] = ends[low - 1] }
+        if low == ends.len() { ends.push(i) } else { ends[low] = i }
+    }
+    let stays: Vec<bool> = [false for _ in numbers]
+    let left = ends.len()
+    let at = if left > 0 { ends[left - 1] } else { 0 }
+    while left > 0 {
+        stays[at] = true
+        at = from[at]
+        left -= 1
+    }
+    stays
+}
+
+/// Takes a node off the page with everything inside. Their listeners are told nothing, even if the page then says that
+/// one of them lost the focus.
+priv fn leave(w: Work, at: u32) {
+    for i in at..w.old.nodes[at.to_u64()].end { w.old_slots[i.to_u64()].use { mut slot => slot.at = view.NOWHERE } }
+    if is_placed(w.old.nodes[at.to_u64()].tag) { w.old_slots[at.to_u64()].use { mut slot => slot.node.remove() } }
+}
+
+/// Makes the page's node for the node at `at`, with everything inside.
+priv fn create(mut s: Shown, mut w: Work, at: u32) -> js.Node {
+    let n = s.tree.nodes[at.to_u64()]
+    let node = match n.tag {
+        .Text => js.Node.new_text(n.text)
+        .Window => js.window()
+        .Document => js.document()
+        .Svg => js.Node.new_in(js.SVG, "svg")
+        _ => js.Node.new(tag_name(n.tag))
+    }
+    s.slots.push(js.Ref.of(Slot { node, at }))
+    if n.tag == .Text { return node }
+    if !n.class.is_empty() { node.set_attribute("class", n.class) }
+    for i in n.given_from..n.given_to { give(node, s.tree.given[i.to_u64()]) }
+    listen(s, at)
+    if n.raw { node.set_html(n.text) } else { children(mut s, mut w, node, 0, 0, at + 1, n.end) }
+    settle(s, node, at)
+    if n.focus { w.wants_focus = .Some(node) }
+    node
+}
+
+/// Changes the page's node for `was` to what the node at `at` says.
+priv fn change(mut s: Shown, mut w: Work, was: u32, at: u32) {
+    let slot = w.old_slots[was.to_u64()]
+    s.slots.push(slot)
+    let node = slot.use { mut slot => slot.at = at; slot.node }
+    let old = w.old.nodes[was.to_u64()]
+    let n = s.tree.nodes[at.to_u64()]
+    if n.tag == .Text {
+        if n.text != old.text { node.set_data(n.text) }
+        return
+    }
+    if n.class != old.class { if n.class.is_empty() { node.remove_attribute("class") } else { node.set_attribute("class", n.class) } }
+    change_given(s, w.old, node, old, n)
+    listen(s, at)
+    if n.raw {
+        if !old.raw || n.text != old.text { node.set_html(n.text) }
+    } else if !n.foreign {
+        if old.raw { node.set_html("") }
+        children(mut s, mut w, node, was + 1, old.end, at + 1, n.end)
+    }
+    settle(s, node, at)
+    if n.focus && !old.focus { w.wants_focus = .Some(node) }
+}
+
+priv fn change_given(s: Shown, was: view.Tree, node: js.Node, old: view.Node, n: view.Node) {
+    let count = n.given_to - n.given_from
+    let kept: u32 = 0
+    // Most elements are given the same things as before, in the same order.
+    while kept < count && old.given_from + kept < old.given_to {
+        let a = was.given[(old.given_from + kept).to_u64()]
+        let b = s.tree.given[(n.given_from + kept).to_u64()]
+        if a.name != b.name || a.property != b.property { break }
+        if a.value != b.value { give(node, b) }
+        kept += 1
+    }
+    for i in old.given_from + kept..old.given_to {
+        let a = was.given[i.to_u64()]
+        let stays = for j in n.given_from + kept..n.given_to {
+            let b = s.tree.given[j.to_u64()]
+            if a.name == b.name && a.property == b.property { break true }
+        } else { false }
+        if !stays { take_away(node, a) }
+    }
+    for j in n.given_from + kept..n.given_to {
+        let b = s.tree.given[j.to_u64()]
+        let same = for i in old.given_from + kept..old.given_to {
+            let a = was.given[i.to_u64()]
+            if a.name == b.name && a.property == b.property { break a.value == b.value }
+        } else { false }
+        if !same { give(node, b) }
+    }
+}
+
+priv fn give(node: js.Node, g: view.Given) {
+    match g.name {
+        .Style => node.set_style(g.property, g.value)
+        // `settle` sets these once everything inside is there.
+        .Value | .Checked => ()
+        .Viewbox => node.set_attribute("viewBox", g.value)
+        _ => node.set_attribute(attr_name(g.name), g.value)
+    }
+}
+
+priv fn take_away(node: js.Node, g: view.Given) {
+    match g.name {
+        .Style => node.remove_style(g.property)
+        .Value => node.set_value("")
+        .Checked => node.set_checked(false)
+        .Viewbox => node.remove_attribute("viewBox")
+        _ => node.remove_attribute(attr_name(g.name))
+    }
+}
+
+/// What a field holds is the program's to say, whatever someone typed or pressed. A `select` can only hold what is
+/// among its options.
+priv fn settle(s: Shown, node: js.Node, at: u32) {
+    let n = s.tree.nodes[at.to_u64()]
+    for i in n.given_from..n.given_to {
+        let g = s.tree.given[i.to_u64()]
+        if g.name == .Value {
+            if node.value() != g.value { node.set_value(g.value) }
+        } else if g.name == .Checked {
+            let on = g.value == "true"
+            if node.checked() != on { node.set_checked(on) }
+        }
+    }
+}
+
+/// Adds the listeners that the page's node doesn't have yet. One that isn't needed any more stays and tells nobody.
+priv fn listen(s: Shown, at: u32) {
+    let n = s.tree.nodes[at.to_u64()]
+    if n.hears_from == n.hears_to { return }
+    let slot = s.slots[at.to_u64()]
+    for i in n.hears_from..n.hears_to {
+        let kind = s.tree.hears[i.to_u64()]
+        let is_new = slot.use { mut slot =>
+            let is_new = !slot.hears.contains(kind)
+            if is_new { slot.hears.push(kind) }
+            is_new
+        }
+        if is_new { attach(slot, kind, s.tell) }
+    }
+}
+
+priv fn attach(slot: js.Ref<Slot>, kind: view.Event.Kind, tell: js.Fn<fn(Happened) -> ()>) {
+    let node = slot.use { mut slot => slot.node }
+    node.hear(event_name(kind), kind == .KeyDownFirst || kind == .FocusIn, { event =>
+        let at = slot.use { mut slot => slot.at }
+        if at != view.NOWHERE { tell.send(Happened { at, kind, event }) }
+    })
+}
+
+/// The number of the listener for something that happened to the node at `at`, or `NOWHERE` when the program doesn't
+/// listen any more.
+priv fn listener_of(tree: view.Tree, at: u32, kind: view.Event.Kind) -> u32 {
+    let n = tree.nodes[at.to_u64()]
+    for i in n.hears_from..n.hears_to { if tree.hears[i.to_u64()] == kind { return i } }
+    view.NOWHERE
+}
