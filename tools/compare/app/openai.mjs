@@ -83,8 +83,8 @@ export class OpenAI {
    * one, or a list of them, of which it tries the next one when something is wrong with the one before. With
    * `isUnsure` it declines its own fix in the end.
    *
-   * With `kept`, somebody has signed in earlier: `{ enabled, model, expires }`, where `expires` is in milliseconds from
-   * the beginning of the scene. If they signed out again it's `{ signedOut: true }`.
+   * With `kept`, somebody has signed in earlier: `{ enabled, model, expires, scopes }`, where `expires` is in
+   * milliseconds from the beginning of the scene. If they signed out again it's `{ signedOut: true }`.
    */
   constructor({
     email = 'ada@example.com',
@@ -106,7 +106,13 @@ export class OpenAI {
   }
 
   /** What the original's app keeps of an account: apps/desktop/src/chatgpt.ts. */
-  #keep({ enabled = true, model = '', expires = 3_600_000, signedOut }) {
+  #keep({
+    enabled = true,
+    model = '',
+    expires = 3_600_000,
+    scopes = SCOPES,
+    signedOut,
+  }) {
     const account = {
       clientId: CLIENT,
       subject: this.subject,
@@ -118,7 +124,7 @@ export class OpenAI {
       accessToken: TOKEN,
       refreshToken: REFRESH,
       expiresAt: START + expires,
-      scopes: SCOPES.split(' '),
+      scopes: scopes.split(' '),
     };
     return {
       '/chatgpt.enc': JSON.stringify({

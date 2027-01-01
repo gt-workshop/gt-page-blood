@@ -135,12 +135,13 @@ export class Host {
 
   #world() {
     const now = () => this.time.now;
+    const today = () => Math.floor(now());
     class StillDate extends Date {
       constructor(...args) {
         if (args.length) super(...args);
-        else super(now());
+        else super(today());
       }
-      static now = now;
+      static now = today;
     }
     const wait = (run, ms = 0, ...args) => {
       const id = ++this.#lastId;
