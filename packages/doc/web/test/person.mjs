@@ -24,6 +24,8 @@ export class Both {
   constructor(pages) {
     this.pages = pages;
     this.story = [];
+    /** What doesn't count in the HTML. */
+    this.ignored = '';
     this.errors = [[], []];
     pages.forEach((page, i) =>
       page.on('pageerror', (error) => this.errors[i].push(error))
@@ -68,6 +70,7 @@ export class Both {
     );
     const [ours, theirs] = seen.map(({ box, ...one }, i) => ({
       ...one,
+      html: this.ignored ? one.html.replaceAll(this.ignored, '') : one.html,
       answer: JSON.stringify(answers[i] ?? null),
     }));
     this.box = seen[1].box;
@@ -181,6 +184,7 @@ function randomDeed(c, box, kind) {
   if (kind === 'copy') return randomCopy(c);
   if (kind === 'paste') return randomPaste(c);
   if (kind === 'early') return earlyPaste(c);
+  if (kind in EARLY_DROPS) return earlyDrop(c, kind);
   if (kind === 'compose') return randomWriting(c);
   if (kind === 'correct') return seeded(c, 'correcting a word', 'correct');
   if (kind === 'format')
@@ -302,6 +306,69 @@ function earlyPaste(c) {
   ];
 }
 
+/** What somebody does in the first line around a drop that ours can't read yet, and what there is to see in between. */
+const EARLY_DROPS = {
+  async 'drop, type'({ drop, click, catchUp }, page, text) {
+    await drop();
+    await click();
+    await page.keyboard.type(text);
+    await catchUp();
+  },
+  async 'drop, leave'({ drop, click, catchUp, look }, page) {
+    await drop();
+    await page.evaluate(() => window.tests.leave());
+    await catchUp();
+    const { document, focus } = await look();
+    await click();
+    return { document, focus };
+  },
+  async 'drop, write'({ drop, click, catchUp, look }, page, text) {
+    await drop();
+    await click();
+    await writeOn(page, text);
+    await catchUp();
+    await writeOn(page, text + text);
+    await writeForGood(page, text);
+    await look();
+  },
+  async 'write, drop'({ drop, catchUp, look }, page, text) {
+    await writeOn(page, text);
+    await drop();
+    await catchUp();
+    const { document, selection, focus } = await look();
+    await writeForGood(page, text);
+    return { document, selection, focus };
+  },
+};
+/** The cursor has to stay where somebody has gone on, and nothing of what they write may get lost. */
+function earlyDrop(c, kind) {
+  const seed = c.below(2 ** 31);
+  const text = c.pick(kind.includes('write') ? WRITTEN : ['a', 'so', '.']);
+  return [
+    `${kind}: ${seed} and "${text}"`,
+    async (page) => {
+      const ask = (name, given) =>
+        page.evaluate(
+          ([name, given]) => window.tests[name](given),
+          [name, given]
+        );
+      const line = await ask('firstLine');
+      const person = {
+        async click() {
+          await page.mouse.click(...line);
+          // So soon after the last one, WebKit doesn't always send the event `click`.
+          await ask('forget');
+        },
+        drop: () => ask('dropEarly', seed),
+        catchUp: () => ask('catchUp'),
+        look: () => ask('look', 100),
+      };
+      await person.click();
+      return EARLY_DROPS[kind](person, page, text);
+    },
+  ];
+}
+
 const WRITTEN = [
   'm',
   'み',
@@ -323,6 +390,15 @@ async function protocol(page) {
     sessions.set(page, await page.context().newCDPSession(page));
   return sessions.get(page);
 }
+/** Shows a text that an input method is still working on, with the cursor in it. */
+const writeOn = async (page, text, caret = text.length) =>
+  (await protocol(page)).send('Input.imeSetComposition', {
+    text,
+    selectionStart: caret,
+    selectionEnd: caret,
+  });
+const writeForGood = async (page, text) =>
+  (await protocol(page)).send('Input.insertText', { text });
 /** Writes on with an input method, takes over what was written, or gives up. */
 function randomWriting(c) {
   const text = c.pick(WRITTEN);
@@ -343,14 +419,9 @@ function randomWriting(c) {
           type: 'rawKeyDown',
           ...key,
         });
-      if (kind === 'done') await session.send('Input.insertText', { text });
-      else {
-        const shown =
-          kind === 'on'
-            ? { text, selectionStart: caret, selectionEnd: caret }
-            : { text: '', selectionStart: 0, selectionEnd: 0 };
-        await session.send('Input.imeSetComposition', shown);
-      }
+      if (kind === 'done') await writeForGood(page, text);
+      else if (kind === 'on') await writeOn(page, text, caret);
+      else await writeOn(page, '');
       if (hasKey)
         await session.send('Input.dispatchKeyEvent', { type: 'keyUp', ...key });
     },

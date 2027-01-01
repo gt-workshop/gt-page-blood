@@ -278,8 +278,9 @@ test('random programs cut at the ends of lines', () => {
       if (index >= read || breaks.has(index)) continue;
       const cut = source.slice(0, index);
       const { kind, at } = check(builds.fast, cut, 'Module');
-      // These words look at what follows, which is less now.
+      // These words look at what follows, which is less now. At the end of a text, `?.` is `?` and `.` for acorn too.
       if (/^(async|import|let)\b/.test(cut.slice(at))) continue;
+      if (cut.endsWith('?.')) continue;
       assert.equal(kind, 'Unfinished', `SEED=${seed}: ${JSON.stringify(cut)}`);
       cuts++;
     }

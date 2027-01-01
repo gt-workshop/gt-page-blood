@@ -56,6 +56,30 @@ uint64_t gt_clip_take(const uint8_t *name, size_t size) {
     }
   }
 }
+
+// A picture as PNG, which most programs copy by itself. Others copy a TIFF or a PDF, and browsers make a PNG of that. What
+// stands for a file is no picture, also when there is one in the file.
+static NSData *picture_of(NSPasteboard *board) {
+  NSData *png = [board dataForType:NSPasteboardTypePNG];
+  if (png.length) return png;
+  if ([board.types containsObject:NSPasteboardTypeFileURL] || ![NSImage canInitWithPasteboard:board]) return nil;
+  CGImageRef image = [[[NSImage alloc] initWithPasteboard:board] CGImageForProposedRect:nil context:nil hints:nil];
+  return image ? [[[NSBitmapImageRep alloc] initWithCGImage:image] representationUsingType:NSBitmapImageFileTypePNG properties:@{}] : nil;
+}
+// The same for a picture, which is the only format then. Returns 0 when there is none.
+uint64_t gt_clip_take_picture(const uint8_t *name, size_t size) {
+  @autoreleasepool {
+    @try {
+      ALONE {
+        NSData *picture = picture_of(board_of(name, size));
+        return picture ? (uint64_t)CFBridgingRetain(@[ picture ]) : 0;
+      }
+    } @catch (NSException *problem) {
+      return 0;
+    }
+  }
+}
+
 static NSData *part_of(uint64_t clip, int32_t format) { return ((__bridge NSArray<NSData *> *)(void *)clip)[(NSUInteger)format]; }
 // How long a format is: 0 is HTML, 1 plain text, and 2 what a page has made up.
 uint64_t gt_clip_size(uint64_t clip, int32_t format) { return part_of(clip, format).length; }
