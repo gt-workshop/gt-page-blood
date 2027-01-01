@@ -1,18 +1,14 @@
 // Random numbers that a seed decides.
 
+import { Chance } from '../../../tools/bloodjs/test/chance.mts';
 import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
 
 export const seed = seedOr(1);
-let state = seed >>> 0 || 1;
+const c = new Chance(seed);
 /** A whole number below `n`. */
-export function below(n) {
-  state = (state + 0x6d2b79f5) >>> 0;
-  let t = Math.imul(state ^ (state >>> 15), state | 1);
-  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-  return Math.floor((((t ^ (t >>> 14)) >>> 0) / 2 ** 32) * n);
-}
+export const below = (n) => c.below(n);
 /** Whether what happens once in `n` times does. */
 export const once = (n) => below(n) === 0;
-export const pick = (list) => list[below(list.length)];
+export const pick = (list) => c.pick(list);
 /** From one to `n` of what `make` makes. */
 export const some = (n, make) => Array.from({ length: 1 + below(n) }, make);

@@ -1,15 +1,13 @@
 // Random documents as they are saved.
+import { Chance } from '../../../tools/bloodjs/test/chance.mts';
 import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
 
 export const seed = seedOr(1);
-let state = seed;
+const c = new Chance(seed);
 /** A whole number below `n`. */
-export function random(n) {
-  state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
-  return Math.floor((state / 2 ** 32) * n);
-}
-export const pick = (list) => list[random(list.length)];
-export const chance = (p) => random(1000) < p * 1000;
+export const random = (n) => c.below(n);
+export const pick = (list) => c.pick(list);
+export const chance = (share) => c.is(share);
 /** A list of `from` to `to` things. */
 export const some = (from, to, make) =>
   Array.from({ length: from + random(to - from + 1) }, make);

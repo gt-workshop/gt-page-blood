@@ -50,7 +50,7 @@ test('the same happens in both', async (t) => {
     Object.entries(LEAST).every(([what, least]) => seen.get(what) >= least);
   let i = 0;
   for (; i < LIVES || (i < MOST_LIVES && !isComplete()); i++) {
-    const own = i ? ((seed + i * 7919) % 2147483646) + 1 : seed;
+    const own = (seed + i * 7919) >>> 0;
     startFrom(own);
     clock.clear();
     const life = await begin(t, clock, directory, (html) => {
