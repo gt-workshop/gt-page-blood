@@ -5,9 +5,23 @@
 //   pnpm measure:app --list           only says which parts there are
 //
 // See README.md for the other options and for what the numbers mean.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
-import { arch, availableParallelism, cpus, loadavg, platform } from 'node:os';
+import {
+  arch,
+  availableParallelism,
+  cpus,
+  loadavg,
+  platform,
+  tmpdir,
+} from 'node:os';
+import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { get } from './get.mjs';
 import { makeCertificate, openFront } from './speed/front.mjs';
@@ -70,16 +84,28 @@ if (!original && saved)
     `The numbers of the original are those of ${saved.date}: ${saved.machine}, load ${saved.load}.`
   );
 
-const browser = await chromium.launch({
+const launch = {
   headless: true,
   args: [
     certificate.flag,
     '--host-resolver-rules=MAP localhost localhost, MAP * ~NOTFOUND',
   ],
-});
+};
+const browser = await chromium.launch(launch);
 
 /** Takes the numbers of one part once. */
 async function take(part, { front, numbers }) {
+  const profiles = [];
+  /** A window as people have them. In the others, which are private, the browser doesn't keep what it has compiled. */
+  async function openProfile(options) {
+    const folder = mkdtempSync(join(tmpdir(), 'gt-page-profile-'));
+    const context = await chromium.launchPersistentContext(folder, {
+      ...launch,
+      ...options,
+    });
+    profiles.push({ context, folder });
+    return context;
+  }
   const late = Promise.withResolvers();
   const timer = setTimeout(
     () => late.reject(new Error('It got stuck.')),
@@ -87,7 +113,7 @@ async function take(part, { front, numbers }) {
   );
   try {
     const found = await Promise.race([
-      part.measure({ browser, front }),
+      part.measure({ browser, front, openProfile }),
       late.promise,
     ]);
     for (const [name, value] of Object.entries(found))
@@ -95,6 +121,10 @@ async function take(part, { front, numbers }) {
   } finally {
     clearTimeout(timer);
     for (const context of browser.contexts()) await context.close();
+    for (const { context, folder } of profiles) {
+      await context.close();
+      rmSync(folder, { recursive: true, maxRetries: 3 });
+    }
   }
 }
 

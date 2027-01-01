@@ -2,10 +2,12 @@
 // numbers, regular expressions, lists and maps are JavaScript's own where there is JavaScript.
 import { test } from 'node:test';
 import { twins } from '../../../tools/bloodjs/test/twins.mjs';
+import { CASES } from './cases.mjs';
 import { program } from './player.mjs';
 import { Programs } from './programs.mjs';
 import { Chance, seed } from './random.mjs';
 import { parsers } from './original.mjs';
+import { SHOW, Stories } from './stories.mjs';
 
 const play = twins(
   `namespace script.machine
@@ -19,14 +21,21 @@ layer Ticking(): World {
     fn chance() -> f64 { 0.375 }
 }
 
-/// The first text given is the player, and the others are programs.
+/// The first text given is the player. The second one writes values for programs that have all names to themselves, which
+/// start with U+2. The others find a few values.
 pub fn play(mut r: std.rand.Rng, steps: u64, given: str) needs { twins.Out } {
     let parts = given.split("\\u{1}")
     provide { Ticking() } {
-        for program in parts[1..] {
+        for program in parts[2..] {
             twins.Out.step(program)
+            let rigor: Rigor = if r.below(2) == 0 { .Strict } else { .Loose }
+            if program.starts_with("\\u{2}") {
+                let m = ready("var own = { show: \${parts[1]} }")
+                twins.Out.say("gives", m.told(program[1..].clone(), rigor))
+                continue
+            }
             let m = started(parts[0], r.below(1_000_000))
-            twins.Out.say("gives", m.told(program, if r.below(2) == 0 { .Strict } else { .Loose }))
+            twins.Out.say("gives", m.told(program, rigor))
             twins.Out.say("leaves", m.told("[a, b, c, x, y]", .Loose))
         }
         let m = started(parts[0], r.below(1_000_000))
@@ -42,9 +51,13 @@ pub fn play(mut r: std.rand.Rng, steps: u64, given: str) needs { twins.Out } {
 }
 /// A machine with the player and a few values for programs.
 fn started(player: str, seed: u64) -> Machine needs { World } {
+    ready("var own = ($player)($seed); var [a, b, c, x, y] = own.values()")
+}
+/// A machine that has run a program.
+fn ready(program: str) -> Machine needs { World } {
     let m = Machine.new()
     m.stop_at(World.now() + 1_000_000_000)
-    let _ = try m.evaluate("var own = ($player)($seed); var [a, b, c, x, y] = own.values(); 0", .Loose)
+    let _ = try m.evaluate("$program; 0", .Loose)
     m
 }
 /// What a program is worth, as the player writes it. A text is given as it is.
@@ -105,8 +118,19 @@ const alike = (line) =>
     'half'
   );
 
+/** Programs for which `engine.test.mjs` compares the JavaScript with the original. */
+function* compared(count) {
+  for (const { programs } of CASES) yield* programs;
+  const chance = new Chance();
+  for (let i = 0; i < count; i++) yield new Stories(chance).program();
+}
+
 test('random programs and calls do the same', async () => {
   const steps = Number(process.env.STEPS ?? 100);
-  const given = [program, EDGES, ...programs(steps)].join('\u{1}');
+  const given = [
+    ...[program, `(() => { ${SHOW} return show })()`, EDGES],
+    ...programs(steps),
+    ...Array.from(compared(steps), (program) => `\u{2}${program}`),
+  ].join('\u{1}');
   await play({ seed, steps, given, alike });
 });

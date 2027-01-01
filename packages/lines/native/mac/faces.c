@@ -24,18 +24,6 @@ static CFDictionaryRef looks_of(CTFontRef font, int way, bool has_kerning) {
   return looks;
 }
 
-static bool has_optical_sizes(CTFontRef font) {
-  CFArrayRef axes = CTFontCopyVariationAxes(font);
-  bool has = false;
-  for (CFIndex i = 0; axes && i < CFArrayGetCount(axes); i++) {
-    int axis = 0;
-    CFNumberRef number = CFDictionaryGetValue(CFArrayGetValueAtIndex(axes, i), kCTFontVariationAxisIdentifierKey);
-    if (number && CFNumberGetValue(number, kCFNumberIntType, &axis) && axis == 'opsz') has = true;
-  }
-  if (axes) CFRelease(axes);
-  return has;
-}
-
 // The same font with one thing about it that is different. Releases `value`.
 static CTFontRef copy_with(CTFontRef font, CFStringRef name, CFTypeRef value) {
   const void *key = name;
@@ -62,7 +50,7 @@ Face *face_of(CTFontRef font, const Face *like) {
     .size = like->size, .points = like->points, .zoom = 1, .weight = like->weight, .is_italic = like->is_italic,
     .has_no_kerning = like->has_no_kerning, .has_no_ligatures = like->has_no_ligatures
   };
-  if (like->points > 0 && has_optical_sizes(font)) {
+  if (like->points > 0 && has_axis(font, 'opsz')) {
     face->zoom = like->size / like->points;
     font = CTFontCreateCopyWithAttributes(font, like->points, NULL, NULL);
   } else if (has_table(font, 'sbix')) {
@@ -172,11 +160,11 @@ static bool is_classic(CTFontRef font) {
 
 // All in pixels of the screen, not rounded: how far the font goes up and down, the space between lines, the height of an x
 // and of capital letters, how far below the baseline an underline is and its thickness, the width of the sign for a
-// character that isn't there, 1 for one of the three old fonts, 65,536 times what is added behind every letter, and 1 if
-// no letter changes another one.
+// character that isn't there, 1 for one of the three old fonts, 65,536 times what is added behind every letter, 1 if no
+// letter changes another one, and 1 if letters don't join those beside the text.
 void lines_sizes(uint64_t handle, double *out, size_t count) {
   Face *face = (Face *)(uintptr_t)handle;
-  if (!face || count < 11) return;
+  if (!face || count < 12) return;
   CTFontRef font = face->font;
   CGGlyph x = glyph_of(font, 'x');
   CGRect bounds = x ? CTFontGetBoundingRectsForGlyphs(font, kCTFontOrientationHorizontal, &x, NULL, 1) : CGRectZero;
@@ -192,6 +180,7 @@ void lines_sizes(uint64_t handle, double *out, size_t count) {
   out[8] = is_classic(font);
   out[9] = face->tracking;
   out[10] = face->is_plain;
+  out[11] = has_table(font, 'morx');
 }
 
 // The name by which the system knows the font. Gives its length, and only writes it when there is room.

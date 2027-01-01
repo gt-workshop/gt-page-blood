@@ -15,13 +15,13 @@ test "a server sees what it saw of the first version" {
             asked.join_ok()
         }
         // Node writes these in a different order, and adds `connection: keep-alive`, which goes without saying.
-        assert lines_of(requests[0]) == ["Accept-Encoding: gzip, deflate", "GET /a%20b?c=d|e HTTP/1.1", "accept-language: *", "accept: */*", "sec-fetch-mode: cors", "user-agent: node"]
+        assert lines_of(requests[0]) == ["GET /a%20b?c=d|e HTTP/1.1", packing(), "accept-language: *", "accept: */*", "sec-fetch-mode: cors", "user-agent: node"]
         assert lines_of(requests[1]) == [
-            "Accept-Encoding: gzip, deflate", "Content-Length: 9", "Content-Type: application/json", "POST /post HTTP/1.1"
-            "User-Agent: GT-Page", "accept-language: *", "accept: */*", "sec-fetch-mode: cors", "{\"é\": 1}"
+            "POST /post HTTP/1.1", packing(), "accept-language: *", "accept: */*", "content-length: 9", "content-type: application/json"
+            "sec-fetch-mode: cors", "user-agent: GT-Page", "{\"é\": 1}"
         ]
         assert requests[0].contains("\r\nHost: 127.0.0.1:${server.port}\r\n")
-        for wanted in ["content-type: text/plain;charset=UTF-8", "X-Empty:", "text"] { assert lines_of(requests[2]).any({ line => line.trim() == wanted }) }
+        for wanted in ["content-type: text/plain;charset=utf-8", "x-empty:", "text"] { assert lines_of(requests[2]).any({ line => line.lower().trim() == wanted }) }
         assert lines_of(requests[3]).any({ line => line == "DELETE / HTTP/1.1" }) && !requests[3].lower().contains("content-")
     }
 }
@@ -35,7 +35,8 @@ test "an answer comes whole, whichever way it is sent" {
         let answers: Vec<Vec<u8>> = [
             b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nGr\r\n1;x=y\r\n\xC3\r\n4\r\n\xBC\xC3\x9Fe\r\n0\r\nTrailer: late\r\n\r\n".to_vec()
             answer("200 OK\r\nContent-Encoding: gzip", packed)
-            answer("200 OK\r\nContent-Encoding: deflate", std.compress.deflate.deflate_zlib([97, 97, 97]))
+            // Windows doesn't ask for this one.
+            if std.os.target() == .Windows { page("aaa") } else { answer("200 OK\r\nContent-Encoding: deflate", std.compress.deflate.deflate_zlib([97, 97, 97])) }
             raw("HTTP/1.1 103 Early Hints\r\nLink: </a.css>\r\n\r\nHTTP/1.1 404 Not Found\r\nB: 2\r\nA: 1\r\nb:3\r\nSet-Cookie: x\r\nSet-Cookie: y\r\nContent-Length: 4\r\n\r\nnone")
             raw("HTTP/1.1 204 No Content\r\n\r\n")
             raw("HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n")
@@ -129,7 +130,7 @@ test "what has no body isn't sent twice either, where that could matter" {
             // A second try would wait for an answer, and come too late.
             assert (try host.Net.send(host.Request { method: .Post, wait_ms: 2000, ..server.request("/b") })) is .Err(.Unreachable { .. })
             let requests = asked.join_ok()
-            assert requests.len() == 2 && requests[1].starts_with("POST /b ") && requests[1].contains("\r\ncontent-length: 0\r\n")
+            assert requests.len() == 2 && requests[1].starts_with("POST /b ") && requests[1].lower().contains("\r\ncontent-length: 0\r\n")
         }
     }
 }
@@ -218,7 +219,7 @@ test "an answer has to come in time, all of it" {
                         let _ = hear(fd)?
                         say(fd, start)?
                         // Nothing more comes from there than that the connection ends.
-                        hear(fd)?
+                        hear_the_end(fd)
                     } catch { std.sys.IoError { .. } => "broken" }
                 }
                 errdefer end.cancel()

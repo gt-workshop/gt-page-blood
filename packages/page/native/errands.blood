@@ -20,6 +20,17 @@ pub shareable service Errands {
     /// Comes back when nobody waits for this work any more.
     fn wait_for_stop(number: u32)
     fn finish(number: u32, move msg: page.Msg)
+
+    /// Lets somebody choose files for a field of the window.
+    fn wish(wish: view.native.FileWish)
+    /// The next of these wishes, for the task that shows a panel. Nothing comes when that is stopped.
+    fn next_wish() -> Option<view.native.FileWish>
+    /// Somebody has chosen these files for a field, or none.
+    fn choose(field: u32, files: Vec<Found>)
+    /// What somebody has chosen since the last time.
+    fn chosen() -> Vec<Picked>
+    /// Where a file is that somebody has chosen.
+    fn path_of(file: view.File) -> Option<str>
 }
 pub struct Done { pub number: u32, pub msg: page.Msg }
 /// Who does the work.
@@ -37,9 +48,10 @@ pub shareable service Alarm { fn ring() }
 pub layer Desk: Errands needs { Alarm } {
     let errands: std.sync.Channel<u32> = nothing()
     let texts: std.sync.Channel<u32> = nothing()
+    let wishes: std.sync.Channel<view.native.FileWish> = no_wishes()
     let board: std.sync.Mutex<Board> = std.sync.Mutex.new(Board {})
     let bell: host.native.Bell = host.native.Bell.new()
-    defer forget(move errands, move texts, move bell)
+    defer forget(move errands, move texts, move wishes, move bell)
     fn begin(number: u32, move job: page.Job) {
         let is_text = job is .Grade(_)
         board.with { mut b => b.add(number, move job) }
@@ -62,11 +74,21 @@ pub layer Desk: Errands needs { Alarm } {
         board.with { mut b => b.finish(number, move msg) }
         Alarm.ring()
     }
+    fn wish(wish: view.native.FileWish) { let _ = wishes.try_send(wish.clone()) }
+    fn next_wish() -> Option<view.native.FileWish> { (try wishes.recv()).ok() }
+    fn choose(field: u32, files: Vec<Found>) {
+        board.with { mut b => b.choose(field, files) }
+        Alarm.ring()
+    }
+    fn chosen() -> Vec<Picked> { board.with { mut b => std.mem.take(mut b.chosen) } }
+    fn path_of(file: view.File) -> Option<str> { board.with { mut b => b.paths.get_cloned(file.slot.to_u64()) } }
 }
 priv fn nothing() -> std.sync.Channel<u32> { std.sync.Channel.new(0) }
-priv fn forget(move a: std.sync.Channel<u32>, move b: std.sync.Channel<u32>, move bell: host.native.Bell) {
+priv fn no_wishes() -> std.sync.Channel<view.native.FileWish> { std.sync.Channel.new(0) }
+priv fn forget(move a: std.sync.Channel<u32>, move b: std.sync.Channel<u32>, move wishes: std.sync.Channel<view.native.FileWish>, move bell: host.native.Bell) {
     std.sync.Channel.release(move a)
     std.sync.Channel.release(move b)
+    std.sync.Channel.release(move wishes)
     bell.release()
 }
 
@@ -76,6 +98,9 @@ priv struct Board {
     running: Map<u32, bool> = Map.new()
     done: Vec<Done> = []
     last: u32 = 0
+    /// The files that somebody has chosen so far, by their numbers.
+    paths: Vec<str> = []
+    chosen: Vec<Picked> = []
 }
 priv fn Board.add(mut b: Board, number: u32, move job: page.Job) {
     b.last = std.num.max(b.last, number)
@@ -90,4 +115,12 @@ priv fn Board.stop(mut b: Board, number: u32) {
 /// Only what nobody has stopped has an end that somebody hears of.
 priv fn Board.finish(mut b: Board, number: u32, move msg: page.Msg) {
     if b.running.remove(number) is .Some(_) { b.done.push(Done { number, msg: move msg }) }
+}
+priv fn Board.choose(mut b: Board, field: u32, files: Vec<Found>) {
+    let all: Vec<view.File> = []
+    for f in files {
+        all.push(told(f, b.paths.len().to_u32()))
+        b.paths.push(f.path.clone())
+    }
+    b.chosen.push(Picked { field, files: move all })
 }

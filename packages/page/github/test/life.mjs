@@ -20,6 +20,23 @@ import { Numbers } from './world.mjs';
 const SHORT = [0, 0, 1, 5, 40, 300, 1500, 5000, 6000];
 const LONG = [16_000, 61_000, 300_000];
 
+/**
+ * What GitHub was asked, with what was read at one moment in an order of its own. A sign-in lets two things begin that each
+ * read something, and which of them is first says nothing. What was changed stays where it was.
+ */
+function inOrder(asked) {
+  const groups = [];
+  for (const one of asked) {
+    const reads = one.what.startsWith('GET ');
+    const last = groups.at(-1);
+    if (reads && last?.reads && last.at === one.at) last.all.push(one);
+    else groups.push({ reads, at: one.at, all: [one] });
+  }
+  return groups.flatMap(({ all }) =>
+    all.toSorted((a, b) => a.what.localeCompare(b.what))
+  );
+}
+
 export class Life {
   /** What they have done. */
   path = [];
@@ -202,7 +219,7 @@ export class Life {
       const { opened, copied, github } = computer;
       const numbered = this.numbers[i].in;
       return {
-        asked: github.asked.slice(from),
+        asked: inOrder(github.asked.slice(from)),
         html: numbered(computer.html()),
         kept: JSON.parse(numbered(JSON.stringify(computer.kept()))),
         saved: computer.saved(),

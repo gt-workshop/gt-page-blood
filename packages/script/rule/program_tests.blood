@@ -1,0 +1,299 @@
+/// Tests for what programs do. `engine.test.mjs` compares many more with the original's engine.
+namespace script.rule
+
+/// Whether the program makes this text.
+priv fn gives(program: str, expected: str) -> bool needs { script.machine.World } {
+    let source = "const top = () => this
+      function detect(expected) { return (function () { 'use strict'; $program })() === expected ? [] : [{ start: 0, end: 1 }] }"
+    answer(source, expected) == ""
+}
+/// Whether the attempts that the program makes give this, or go wrong like this.
+priv fn attempts(program: str, expected: Vec<str>) -> bool needs { script.machine.World } {
+    gives("const said = [], attempt = (f) => { try { said.push(f()) } catch (e) { said.push(e.name + ': ' + e.message) } }
+      $program
+      return said.join('; ')", std.text.join(expected, "; "))
+}
+
+test "`this` at the top of a rule is everything that a rule sees" {
+    provide { Ticking() } {
+        assert gives("return [top() === globalThis, (() => top())() === globalThis, typeof this].join(' ')", "true true undefined")
+        let marked = "const top = () => () => this
+          function detect() { return top()().marks }
+          this.marks = [{ start: 0, end: 1 }]"
+        assert answer(marked, "a") == "0-1"
+    }
+}
+
+test "parameters with a default have names of their own" {
+    provide { Ticking() } {
+        assert gives("
+          const f = (a, b = () => a, c = a = 5) => { var a; const before = a; a = 7; return [before, b(), c] }
+          const g = (a, { b } = { b: a + 1 }, ...rest) => { var b; return [b, rest.length, g.length] }
+          const h = function (x = arguments.length, y = () => x) { var x = 9; return [x, y()] }
+          return [f(1), g(1), h(), ((a = b, b) => a + b).length].join(' ')", "1,5,5 2,0,1 9,0 0")
+    }
+}
+
+test "a pattern can change what it takes apart" {
+    provide { Ticking() } {
+        assert gives("
+          let a = { a: 1, b: { a: 2, b: 3 } }, b;
+          ({ a, b } = a)
+          const first = [a, b.a]
+          let i = 0, list = [5, 6, 7];
+          [i, list[i], list] = [2, 9, list.slice(i)]
+          const keys = [], { [(keys.push('k'), 'x')]: x = keys.push('v') } = {}
+          return [first, i, list, keys, x].join(' ')", "1,2 2 5,6,7 k,v 2")
+    }
+}
+
+test "an object gets its fields before the constructor goes on" {
+    provide { Ticking() } {
+        assert gives("
+          const order = []
+          class Base { first = order.push('field'); constructor(...rest) { order.push(rest.length) } }
+          class Child extends Base {
+            second = order.push('second')
+            constructor(...all) { order.push('before'); super(...all, 1); order.push(all.length) }
+          }
+          const made = new Child(1, 2)
+          return [order, made.first, made.second].join(' ')", "before,field,3,second,2 2 4")
+    }
+}
+
+test "a slash starts a pattern or divides" {
+    provide { Ticking() } {
+        assert gives("
+          function* g(a) { const r = yield /b/.test(a) ? 1 : 2; return r / 2 / 1 }
+          const it = g('abc'), async = 8, of = 2, o = { if: (x) => x }
+          return [it.next().value, it.next(8).value, async / of / 2, o.if(6) / 3, +{} / 1, [] / 1 / 2].join()
+        ", "1,4,2,2,NaN,0")
+    }
+}
+
+test "errors say what is wrong" {
+    provide { Ticking() } {
+        assert attempts("const c = 1, none = undefined
+          attempt(() => { c = 2 })
+          attempt(() => { early = 2; let early })
+          attempt(() => none.name)
+          attempt(() => none['name'])
+          attempt(() => { none.name = 1 })
+          attempt(() => ({}).name())
+          attempt(() => new (() => 1)())
+          attempt(() => { const { name } = null })
+          attempt(() => { const [name] = {} })
+          attempt(() => missing)", [
+            "TypeError: 'c' is read-only", "ReferenceError: early is not initialized"
+            "TypeError: cannot read property 'name' of undefined", "TypeError: cannot read property of undefined"
+            "TypeError: cannot set property 'name' of undefined", "TypeError: not a function"
+            "TypeError:  is not a constructor", "TypeError: cannot convert to object", "TypeError: value is not iterable"
+            "ReferenceError: 'missing' is not defined"
+        ])
+    }
+}
+
+test "an object can refuse a property" {
+    provide { Ticking() } {
+        assert attempts("const fixed = Object.freeze([1])
+          attempt(() => { Object.freeze({ name: 1 }).name = 2 })
+          attempt(() => { fixed.length = 0 })
+          attempt(() => { fixed.name = 1 })
+          attempt(() => { Object.seal([1]).length = 0 })
+          attempt(() => { ({ get name() { return 1 } }).name = 2 })
+          attempt(() => class { static set name(v) {} static { super.name = 1 } })
+          attempt(() => class { static set other(v) {} static { super.other = 1 } })
+          attempt(() => Object.defineProperty(fixed, 0, { value: 2 }))
+          attempt(() => Object.defineProperty(new Uint8Array(1), 1, { value: 2 }))
+          attempt(() => Reflect.set(fixed, 0, 2))", [
+            "TypeError: 'name' is read-only", "TypeError: 'length' is read-only", "TypeError: object is not extensible"
+            "TypeError: not configurable", "TypeError: no setter for property", "TypeError: 'name' is read-only"
+            "TypeError: setter is forbidden", "TypeError: property is not configurable"
+            "TypeError: out-of-bound index in typed array", "false"
+        ])
+    }
+}
+
+test "only a class sees its private members" {
+    provide { Ticking() } {
+        assert attempts("class A {
+            #n = 1; static #count = 0; #m() { return 'm' } get #g() { return 'g' } set #s(v) { this.#n = v }
+            constructor() { A.#count++ }
+            static all(o) { return [o.#n, o.#m(), o.#g, #n in o, A.#count, eval('o.#n + 1')].join() }
+            static change(o) { o.#s = 5; o.#n += 2; return o.#n++ }
+            static wrong(o) { o.#m = 1 }
+            static inside(o) { return class B { #n = 9; static read = (b) => [b.#n, #n in o] } }
+          }
+          const a = new A(), B = A.inside(a)
+          attempt(() => A.all(a))
+          attempt(() => A.change(a))
+          attempt(() => A.all(a))
+          attempt(() => A.all({}))
+          attempt(() => A.wrong(a))
+          attempt(() => B.read(new B))", [
+            "1,m,g,true,1,2", "7", "8,m,g,true,1,9", "TypeError: private class field '#n' does not exist"
+            "TypeError: '#m' is read-only", "9,false"
+        ])
+    }
+}
+
+test "a class can build on those of the library" {
+    provide { Ticking() } {
+        assert gives("
+          class List extends Array {
+            sum() { return this.reduce((a, b) => a + b, 0) }
+            static get [Symbol.species]() { return List }
+          }
+          const list = new List(1, 2, 3), twice = list.map((x) => x * 2), plain = list.toSorted()
+          twice.length = 2
+          const more = [List.from([4, 5]).sum(), List.of(7).length, twice.concat([1]).sum()]
+          return [list.length, twice.sum(), twice instanceof List, plain instanceof List, more].join()
+        ", "3,6,true,false,9,1,7")
+    }
+}
+
+test "a loop over names asks everything above for them first" {
+    provide { Ticking() } {
+        assert gives("
+          const said = []
+          const above = new Proxy({ b: 1, c: 2 }, {
+            ownKeys(o) { said.push('names'); return Reflect.ownKeys(o) },
+            getOwnPropertyDescriptor(o, key) { said.push('about ' + key); return Reflect.getOwnPropertyDescriptor(o, key) }
+          })
+          const o = Object.create(above, { a: { value: 1, enumerable: true }, c: { value: 1 } })
+          for (const key in o) said.push(key)
+          return said.join()
+        ", "a,names,about b,about c,names,about b,about c,about b,b")
+    }
+}
+
+test "`super`, `arguments` and `new.target`" {
+    provide { Ticking() } {
+        assert gives("
+          const a = { m() { return 'a' + this.n }, get g() { return 'g' + this.n }, set s(v) { this.v = 's' + v } }
+          const b = {
+            __proto__: a, n: 1, m() { return super.m() + super['m'](), super.m.call({ n: 5 }) + super.g },
+            w() { super.s = 2; super.x = 3; return [this.v, this.x, a.x] }
+          }
+          class C { static who() { return 'C' + this.name } }
+          class D extends C { static who() { return super.who() + '!' } constructor() { super(); return { odd: 1 } } }
+          return [b.m(), b.w(), D.who(), new D().odd].join()", "a5g1,s2,3,,CD!,1")
+        assert gives("
+          function f() { return [...arguments, arguments.length, (() => arguments[0])()] }
+          function G() { return new.target === undefined ? 'call' : { how: new.target === G ? 'new' : 'other' } }
+          class H extends G {}
+          const made = Reflect.construct(function () { this.name = new.target.name }, [], H)
+          return [f(1, 2), G(), new G().how, new H().how, made.name].join()", "1,2,2,1,call,new,other,H")
+    }
+}
+
+test "`eval` sees what is around it, and under another name only what all see" {
+    provide { Ticking() } {
+        assert gives("
+          var hidden = 1
+          const indirect = eval, out = []
+          out.push(eval('hidden + 1'), indirect('typeof hidden'), eval('var inner = 3; inner'), typeof inner)
+          const f = (x) => eval('((y) => { x += y; return x })'), g = f(1)
+          out.push(g(2), g(2), eval('let z = 1; z'), typeof z, eval('if (0) 1; else { 5 }'), eval('this') === this)
+          indirect('var shared = 4')
+          out.push(shared, delete globalThis.shared, typeof shared)
+          return out.join()", "2,undefined,3,undefined,3,5,1,undefined,5,true,4,true,undefined")
+        assert gives("
+          const attempt = (code) => { try { return (0, eval)(code) } catch (e) { return e.name } }
+          attempt('var one; function two() {} var three')
+          const wrong = attempt('var lost; function NaN() {}')
+          return [Object.keys(globalThis), wrong, typeof lost, attempt('let made = 1; made + 1'), typeof made].join()
+        ", "detect,one,two,three,TypeError,undefined,2,undefined")
+    }
+}
+
+test "a bound function keeps its arguments" {
+    provide { Ticking() } {
+        assert gives("
+          const add = (...all) => all.join('+'), bound = add.bind(null, 1).bind(null, 2)
+          class P { constructor(...all) { this.all = all.join('') } }
+          const Q = P.bind(null, 1).bind(null, 2)
+          let chain = (...all) => all.length
+          for (let i = 0; i < 1000; i++) chain = chain.bind(null)
+          return [bound(3), bound.name, bound.length, new Q(3).all, new Q instanceof Q, chain(1, 2), chain.name.length].join()
+        ", "1+2+3,bound bound add,0,123,true,2,6005")
+    }
+}
+
+test "the largest and the smallest numbers" {
+    provide { Ticking() } {
+        assert gives("
+          const least = 5e-324, most = Number.MAX_VALUE
+          return [Math.sumPrecise([least, least, most, -most]) / least, Math.sumPrecise([most, most]), Math.sumPrecise([0.1, 0.2]),
+            most.toString(2).length, least.toPrecision(3), (least * 3).toString(32).length, BigInt(most) % 1000n].join()
+        ", "2,Infinity,0.30000000000000004,1024,4.94e-324,217,368")
+    }
+}
+
+test "calls that never end can be caught, those of the library too" {
+    provide { Ticking() } {
+        assert attempts("
+          const count = (n) => count(n + 1), o = {}, list = []
+          o.toString = String.prototype.concat.bind('', o)
+          list.push(list)
+          const deep = (n) => [1].toSorted().sort(() => deep(n + 1)) && [2, 1].sort(() => deep(n + 1))
+          attempt(() => count(0))
+          attempt(() => o + '')
+          attempt(() => String(list))
+          attempt(() => deep(0))
+          attempt(() => 'still here')", [
+            "InternalError: stack overflow", "InternalError: stack overflow", "InternalError: stack overflow"
+            "InternalError: stack overflow", "still here"
+        ])
+    }
+}
+
+test "an iterator is closed unless it failed itself" {
+    provide { Ticking() } {
+        assert gives("
+          const said = []
+          const list = (fails) => {
+            let i = 0
+            return {
+              [Symbol.iterator]() { return this },
+              next() { if (i === 1 && fails) throw 'E'; return { value: i++, done: i > 3 } },
+              return() { said.push('closed'); return {} }
+            }
+          }
+          const attempt = (name, f) => { try { f(list(true)) } catch (e) { said.push(name + ' ' + (e.name ?? e)) } }
+          attempt('spread', (l) => [...l])
+          attempt('from', (l) => Array.from(l))
+          attempt('loop', (l) => { for (const a of l); })
+          attempt('entries', (l) => Object.fromEntries(l))
+          attempt('pattern', (l) => { const [a, b] = l })
+          const [a] = list(false)
+          for (const b of list(false)) break
+          return said.join()", "closed,spread E,from E,loop E,closed,entries TypeError,pattern E,closed,closed")
+    }
+}
+
+test "a function is its text" {
+    provide { Ticking() } {
+        assert gives("
+          class A { static 'b c'() { return 1 } static get d() { return 2 } }
+          const o = { get() { return 1 }, get a() { return 2 }, async *b() {}, 'c d'(x, y = 1) { return x + y } }
+          const getter = (o, key) => Object.getOwnPropertyDescriptor(o, key).get
+          const texts = [`'b c'() { return 1 }`, 'get d() { return 2 }', 'get() { return 1 }',
+            `'c d'(x, y = 1) { return x + y }`, 'get a() { return 2 }', '(a) => a', 'class { }']
+          return [A['b c'], getter(A, 'd'), o.get, o['c d'], getter(o, 'a'), (a) => a, class { }]
+            .filter((f, i) => String(f) !== texts[i]).join()", "")
+    }
+}
+
+test "code with very many names or very deep nesting" {
+    provide { Ticking() } {
+        assert gives("
+          const many = Array.from({ length: 4000 }, (_, i) => 'n' + i)
+          const sum = new Function('let ' + many.join(' = 1, ') + ' = 1; return () => ' + many.join(' + '))()()
+          const failed = ['new ', '(', '[', '!', 'a => '].map((part) => {
+            try { (0, eval)(part.repeat(20000) + '1') } catch (e) { return e.name }
+          })
+          return [sum, new Set(failed).size, failed[0], (0, eval)('<!--\\n'.repeat(20000) + '3')].join()
+        ", "4000,1,SyntaxError,3")
+    }
+}

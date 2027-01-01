@@ -10,6 +10,18 @@ const require = createRequire(
 );
 const { chromium } = require('playwright-core');
 
+/** Runs in the page: whether nothing in it has the focus. */
+const hasNoFocus = () => document.activeElement === document.body;
+/** After the last stop Chrome goes on in its own toolbar. The window of an app begins again, as after another Tab. */
+function goRound(page) {
+  const press = page.keyboard.press.bind(page.keyboard);
+  page.keyboard.press = async (key, options) => {
+    await press(key, options);
+    const isTab = key === 'Tab' || key === 'Shift+Tab';
+    if (isTab && (await page.evaluate(hasNoFocus))) await press(key, options);
+  };
+}
+
 /**
  * A browser that draws two pixels for each point, as a Mac's own display has them. When it only pretends to, which is
  * what Playwright makes of a scale, letters have other edges.
@@ -46,6 +58,7 @@ export async function openBrowser() {
         await measure(size);
       };
       await measure(options.viewport);
+      goRound(page);
       page.takePicture = async () => {
         const { data } = await devtools.send('Page.captureScreenshot', {
           format: 'png',
