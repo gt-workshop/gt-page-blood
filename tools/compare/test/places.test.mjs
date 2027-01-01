@@ -69,7 +69,7 @@ test('one that takes what is in it along is named once', () => {
 test('a thing that somebody can see is named with its place', () => {
   const { said, moved } = compare(
     [box([0, 0, 100, 60], card([0, 0, 100, 20], hill(0)), lake(30))],
-    [box([0, 0, 100, 60], card([0, 0, 100, 24], hill(2)), lake(30.05))]
+    [box([0, 0, 100, 60], card([0, 0, 100, 24], hill(2)), lake(30.003))]
   );
   assert.deepEqual(said, [
     '“Hill” is at 0 2 30 20 and should be at 0 0 30 20',
@@ -98,19 +98,15 @@ test('what only one of them shows', () => {
 
 test('the parts of a large library are no elements of their own', () => {
   const row = ['button', 'row', [0, 0, 99, 20], [hill(0)]];
-  const list = (...children) => [
-    'div',
-    'document-list',
-    [0, 0, 99, 99],
-    children,
-  ];
-  assert.deepEqual(
-    compare(
-      [list(row, row)],
-      [list(['div', 'rows calm', [0, 0, 99, 40], [row, row]])]
-    ),
-    { said: [], count: 4, moved: 0 }
-  );
+  const list = (name, ...children) => ['div', name, [0, 0, 99, 99], children];
+  for (const name of ['document-list', 'long-list'])
+    assert.deepEqual(
+      compare(
+        [list('document-list', row, row)],
+        [list(name, ['div', 'rows calm', [0, 0, 99, 40], [row, row]])]
+      ),
+      { said: [], count: 4, moved: 0 }
+    );
 });
 
 test('what a run leaves out', () => {

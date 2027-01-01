@@ -4,13 +4,19 @@ import { noise } from '../noise.mjs';
 /** Both sides count in 128ths of a point, so what is closer than half of that is the same place. */
 const NEAR = 0.004;
 
-/** Elements that only divide others into groups, by their class and that of the one around them. */
+/** Elements that only divide others into groups, by their class and those that the one around them can have. */
 const WRAPPERS = noise.wrappers
-  .map((selector) => selector.match(/^\.([\w-]+) > \.([\w-]+)$/))
+  .map((selector) => selector.match(/^(?::is\()?([^()]+)\)? > \.([\w-]+)$/))
   .filter(Boolean)
-  .map(([, around, own]) => ({ around, own }));
+  .map(([, around, own]) => ({
+    around: around.split(', ').map((one) => one.slice(1)),
+    own,
+  }));
 const classesOf = (text) =>
-  text.split(' ').filter((one) => one && !noise.classes.includes(one));
+  text
+    .split(' ')
+    .filter((one) => one && !noise.classes.includes(one))
+    .map((one) => noise.names[one] ?? one);
 const has = ({ tag, text }, name) =>
   Boolean(tag) && classesOf(text).includes(name);
 
@@ -39,8 +45,10 @@ function grow(lines) {
       continue;
     }
     const isWrapper = WRAPPERS.some(
-      ({ around: one, own }) =>
-        tag && classesOf(text).includes(own) && has(around, one)
+      (wrapper) =>
+        tag &&
+        classesOf(text).includes(wrapper.own) &&
+        wrapper.around.some((one) => has(around, one))
     );
     if (isWrapper) {
       path.push(around);
