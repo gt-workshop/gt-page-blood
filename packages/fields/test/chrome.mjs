@@ -170,8 +170,10 @@ function tell({ kind, text, from, to }) {
     const i = Math.floor(it.value.length * share);
     return /[\udc00-\udfff]/.test(it.value[i] ?? '') ? i - 1 : i;
   };
-  if (kind === 'set') it.value = text ?? it.value;
-  else if (kind === 'select') it.setSelectionRange(at(from), at(to));
+  if (kind === 'set') {
+    it.value = text ?? it.value;
+    window.give();
+  } else if (kind === 'select') it.setSelectionRange(at(from), at(to));
   else if (kind === 'leave') it.blur();
   else if (kind === 'return') it.focus();
   else if (kind === 'copied') return navigator.clipboard.writeText(text);
@@ -197,9 +199,15 @@ function show(session) {
   if (session.most !== null) it.maxLength = session.most;
   room.replaceChildren(it);
   it.value = session.text;
+  // React and our pages say again what the field holds whenever it has changed. An area has that as its text then.
+  window.give = () => {
+    if (session.isGiven) it.defaultValue = it.value;
+  };
+  window.give();
   window.log = [];
   for (const type of ['input', 'select', 'change'])
     it.addEventListener(type, () => window.log.push(type));
+  it.addEventListener('input', window.give);
   it.addEventListener('dragstart', (event) => event.preventDefault());
   it.focus();
   it.setSelectionRange(it.value.length, it.value.length);

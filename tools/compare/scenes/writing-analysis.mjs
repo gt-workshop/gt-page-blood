@@ -121,6 +121,17 @@ export const scenes = [
     },
   },
   {
+    name: 'the checks cannot be saved',
+    stored: { documents: mixed(), full: true },
+    async play({ click, capture }) {
+      await rules({ click });
+      await click('switch', 'Passive voice');
+      await capture('says so');
+      await click('button', 'Back');
+      await capture('off all the same');
+    },
+  },
+  {
     name: 'every check is off',
     stored: {
       documents: mixed(),

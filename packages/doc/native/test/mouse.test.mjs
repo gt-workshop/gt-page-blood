@@ -94,5 +94,8 @@ test('the mouse at random', { timeout: 600_000 }, async () => {
     bundle('person.mjs'),
     start('chrome'),
   ]);
-  playAgain(await sessionsOf((own) => record(browser, script, own)));
+  const sessions = await sessionsOf((own) => record(browser, script, own));
+  // Chrome also scrolls by itself while the mouse drags something near an edge of the window, and doesn't say when. That is
+  // in one or two of 24 sessions, and a new mistake in far more.
+  playAgain(sessions, sessions.length / 6);
 });

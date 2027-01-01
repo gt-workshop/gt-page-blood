@@ -1,0 +1,110 @@
+// Random paragraphs in Chrome and in ours: they have the same lines, every character is in the same place, and every point and
+// part of the text gives the same answer. SEEDS=new tries others, and SEED=<the seed that was printed> tries those again.
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, before, test } from 'node:test';
+import { seedOr } from '../../../../tools/bloodjs/test/seeds.mts';
+import { openChrome } from './chrome.mjs';
+import { compare, describe } from './compared.mjs';
+import { build } from './ours.mjs';
+import {
+  ALL,
+  LANGUAGES,
+  NONE,
+  paragraphOf,
+  randomFrom,
+} from './paragraphs.mjs';
+
+const seed = seedOr(1);
+const dir = mkdtempSync(join(tmpdir(), 'lines-'));
+const chromes = {};
+let program;
+
+before(async () => {
+  program = build('lines.native.trial.main', join(dir, 'trial'));
+  for (const scale of [1, 2]) chromes[scale] = await openChrome(scale);
+});
+after(async () => {
+  for (const chrome of Object.values(chromes)) await chrome.close();
+  rmSync(dir, { recursive: true });
+});
+
+async function expectSame(t, paragraphs, scale = 2) {
+  const found = await compare(program, chromes[scale], paragraphs, scale);
+  const differences = found.flatMap((difference, i) =>
+    difference ? [`number ${i}: ${describe(paragraphs[i], difference)}`] : []
+  );
+  const same = paragraphs.length - differences.length;
+  t.diagnostic(`${same} of ${paragraphs.length} are the same`);
+  assert.equal(differences.length, 0, differences.slice(0, 5).join('\n'));
+}
+
+const KINDS = {
+  'our fonts': { ...ALL, languages: ['latin', 'greek', 'cyrillic'] },
+  'other scripts': {
+    ...NONE,
+    languages: Object.keys(LANGUAGES),
+    spans: true,
+    spaces: true,
+    aligns: true,
+    breaks: true,
+    rtl: true,
+  },
+  'a cursor that moves': {
+    ...NONE,
+    languages: Object.keys(LANGUAGES),
+    spans: true,
+    boxes: true,
+    breaks: true,
+    spacing: true,
+    aligns: true,
+    rtl: true,
+    moves: true,
+  },
+};
+for (const [name, kinds] of Object.entries(KINDS))
+  for (const scale of [1, 2])
+    test(`200 paragraphs with ${name} and ${scale} pixels to a point, from seed ${seed}`, (t) => {
+      const r = randomFrom(seed + scale);
+      const list = Array.from({ length: 200 }, () => paragraphOf(r, kinds));
+      return expectSame(t, list, scale);
+    });
+
+test('names of documents in Arabic, Persian, Urdu and Hebrew, as the screens of the app show them', (t) => {
+  const names = [
+    'رسالة إلى آدا',
+    'گزارش سالانه',
+    'چند یادداشت کوتاه',
+    'میری پہلی تحریر',
+    'ٹوپی اور کتاب',
+    'מכתב לעדה',
+    'טיוטה ראשונה',
+  ];
+  // Sizes, weights and the space between letters, for lists and for titles.
+  const looks = [
+    [13, 450, 0],
+    [13, 550, 0],
+    [12, 500, 0],
+    [13, 600, -0.13],
+    [32, 600, -1.376],
+    [40.6, 600, -1.7458],
+    [48, 600, -2.064],
+  ];
+  const plain = paragraphOf(randomFrom(1), NONE);
+  const list = names.flatMap((text) =>
+    looks.map(([size, weight, spacing]) => ({
+      ...plain,
+      width: 1000,
+      look: {
+        ...plain.look,
+        ...{ family: 0, size, weight, spacing, italic: false, height: 1.4 },
+        ...{ tabular: false, ligatures: true, forms: [], wraps: false },
+      },
+      parts: [{ text }],
+      questions: [{ range: [0, text.length] }],
+    }))
+  );
+  return expectSame(t, list);
+});
