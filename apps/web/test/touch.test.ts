@@ -6,7 +6,7 @@ import { visit } from './visit.ts';
 
 const { origin } = await visit('page');
 
-test('a tap beside a button does nothing', () =>
+test('a tap that misses a button does nothing', () =>
   everywhere(async (_, engine, browser) => {
     const context = await browser.newContext({
       viewport: { width: 393, height: 659 },
@@ -21,7 +21,8 @@ test('a tap beside a button does nothing', () =>
     const button = page.locator('.new-doc');
     await button.waitFor();
     const { x, y, height } = (await button.boundingBox())!;
-    await page.touchscreen.tap(x - 4, y + height / 2);
+    // Safari takes one that is even nearer for a tap on the button.
+    await page.touchscreen.tap(x - 8, y + height / 2);
     await page.evaluate(() => new Promise(requestAnimationFrame));
     // A new document would be there in place of the library.
     assert.ok(await button.isVisible(), engine);
