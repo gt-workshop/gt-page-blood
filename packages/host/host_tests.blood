@@ -61,6 +61,41 @@ test "a person who signs in" {
     }
 }
 
+test "a form in a request" {
+    let r = Request.get("https://example.com/token").header("Accept", "application/json").with_form([("code", "a b"), ("client", "é")])
+    assert r.method == .Post && r.body == "code=a+b&client=%C3%A9"
+    assert r.headers == [("Accept", "application/json"), ("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8")]
+}
+
+priv fn came(move headers: Vec<(str, str)>) -> bool { Visit { id: 1, path: "/", headers }.is_from_here() }
+
+test "only a browser on this computer comes straight from here" {
+    assert came([("host", "127.0.0.1:9465"), ("accept", "*/*")])
+    for other in ["localhost:9465", "127.0.0.1", "127.0.0.1:9466", "http://127.0.0.1:9465", ""] { assert !came([("host", other.clone())]) }
+    assert !came([]) && !came([("host", "127.0.0.1:9465"), ("host", "example.org")])
+    for name in ["forwarded", "x-forwarded-for", "x-forwarded-host"] { assert !came([("host", "127.0.0.1:9465"), (name.clone(), "")]) }
+}
+
+priv const POLICY: str = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+
+test "nothing keeps an answer or shows it somewhere else" {
+    let guards: Vec<(str, str)> = [("cache-control", "no-store"), ("referrer-policy", "no-referrer"), ("x-content-type-options", "nosniff"), ("content-security-policy", POLICY)]
+    let page = Page.guarded(403, "application/json", "{}")
+    assert page.headers[0..4] == guards && page.headers[4..] == [("content-type", "application/json")] && page.status == 403 && page.body == "{}"
+}
+
+test "only the page's own scripts run, each time with another nonce" {
+    let seen: Vec<str> = []
+    for _ in 0..2 {
+        let page = provide { std.sys.Random.Live } { Page.with_scripts("<script nonce=\"$NONCE\"></script>$NONCE") }
+        let nonce = page.body[page.body.len() - 24..].clone()
+        assert page.body == "<script nonce=\"$nonce\"></script>$nonce" && !seen.contains(nonce)
+        assert page.headers[3].1 == "$POLICY; script-src 'nonce-$nonce'; style-src 'self'; img-src 'self'; font-src 'self'"
+        assert page.headers[4] == ("content-type", "text/html; charset=utf-8") && page.status == 200
+        seen.push(nonce)
+    }
+}
+
 test "secrets and files" {
     provide { Secrets.Brief, Files.Brief } {
         Secrets.set("token", "abc")?

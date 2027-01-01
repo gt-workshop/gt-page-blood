@@ -11,21 +11,14 @@ import { join } from 'node:path';
 import type { TestContext } from 'node:test';
 import { setTimeout as pause } from 'node:timers/promises';
 import { NAME } from '../../build/about.ts';
-import { LINUX_PROGRAM } from '../../build/app.ts';
 import { dist } from '../../build/folders.ts';
-import { HERE } from '../../build/program.ts';
+import { HERE, programIn } from '../../build/program.ts';
 
 /** The app that `pnpm build` makes. Another one goes by `APP=PATH`. */
 export const APP =
   process.env.APP ??
   join(dist, process.platform === 'darwin' ? `${NAME}.app` : `${NAME}-${HERE}`);
 
-/** The program of an app that lies in this folder. */
-export function programIn(app: string) {
-  if (process.platform === 'darwin') return join(app, 'Contents/MacOS', NAME);
-  const isWindows = process.platform === 'win32';
-  return join(app, isWindows ? `${NAME}.exe` : LINUX_PROGRAM);
-}
 export const resourcesIn = (app: string) =>
   join(app, process.platform === 'darwin' ? 'Contents/Resources' : 'resources');
 
@@ -35,6 +28,8 @@ export function folderFor(t: TestContext) {
   t.after(() => rmSync(folder, { recursive: true, maxRetries: 5 }));
   return folder;
 }
+/** Where the app keeps its data. It isn’t there yet, as on a computer where nobody has started the app. */
+export const homeFor = (t: TestContext) => join(folderFor(t), NAME);
 
 /** How long anything may take, in milliseconds. A busy computer needs some of it. */
 const LIMIT = 30_000;

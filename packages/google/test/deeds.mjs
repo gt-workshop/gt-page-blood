@@ -3,11 +3,11 @@
 import { schema } from '../../doc/test/original.mjs';
 import { randomRange } from '../../doc/test/random.mjs';
 import { document, Event, type, window } from './browser.mjs';
-import { originals } from './desks.mjs';
+import { originals } from './theirs.mjs';
 import { isWhole } from './world.mjs';
 import { randomEdits, TYPING } from './edits.mjs';
 
-const { commentSelection } = originals;
+const { commentSelection } = originals.linked;
 const click = (node, tell) =>
   node && {
     name: node.getAttribute('aria-label') ?? node.textContent,
@@ -146,6 +146,20 @@ const isKept = (c, node) =>
   /^(Close|Disconnect|Done)/.test(label(node)) && c.is(0.7);
 /** Whether something is worth doing that only changes much while a document is open. */
 const isWorth = (c, desk) => !!desk.google.file || c.is(0.1);
+/** The shortcut for saving. */
+const pressSave = () =>
+  document.body.dispatchEvent(
+    new Event('keydown', {
+      bubbles: true,
+      cancelable: true,
+      key: 's',
+      metaKey: true,
+      ctrlKey: false,
+      shiftKey: false,
+      altKey: false,
+      repeat: false,
+    })
+  );
 /** What can happen, and how often. */
 export const DEEDS = {
   row: [
@@ -354,25 +368,9 @@ export const DEEDS = {
   ],
   save: [
     3,
+    // It works in front of everything.
     (c, desk) =>
-      desk.front || !isWorth(c, desk)
-        ? undefined
-        : {
-            act: () =>
-              document.body.dispatchEvent(
-                new Event('keydown', {
-                  bubbles: true,
-                  cancelable: true,
-                  key: 's',
-                  metaKey: true,
-                  ctrlKey: false,
-                  shiftKey: false,
-                  altKey: false,
-                  repeat: false,
-                })
-              ),
-            tell: 'Save',
-          },
+      isWorth(c, desk) ? { act: pressSave, tell: 'Save' } : undefined,
   ],
   leave: [
     1,

@@ -14,10 +14,16 @@ const { build } = createRequire(join(workspace, 'Workspace.tsx'))('esbuild');
 const dir = mkdtempSync(join(tmpdir(), 'google-screens-'));
 after(() => rmSync(dir, { recursive: true }));
 
-/** Puts the parts where Workspace.tsx has them, with what it does about them. `page` hears what comes of it. */
+/**
+ * Puts the parts where Workspace.tsx has them, with what it does about them. `page` hears what comes of it, and can have an
+ * `Editor` for the document and say which one of this computer is open.
+ */
 const SCREENS = `
 import { createRoot } from 'react-dom/client';
-import { commentSelection } from '../editor/linked';
+import * as react from 'react';
+import * as state from 'prosemirror-state';
+import * as history from 'prosemirror-history';
+import * as linked from '../editor/linked';
 import { schema } from '../editor/schema';
 import { UserError } from '../editor/locale';
 import { GoogleClient } from '../library/googleClient';
@@ -30,17 +36,19 @@ import { GoogleConnection, GoogleDialogs } from './GoogleConnection';
 import { GoogleActions, GoogleDiscardDialog, GoogleFeedback, GoogleMenu, GoogleTabs } from './GoogleDocs';
 import { useDocumentLinks } from './useDocumentLinks';
 import { useGoogleDocs } from './useGoogleDocs';
-export { commentSelection, GoogleClient, libraryErrors, localDocuments, schema, UserError };
+export { GoogleClient, history, libraryErrors, linked, localDocuments, react, schema, state, UserError };
 
 const local = { id: 'local' };
 function Screens({ integration, page }) {
   const google = useGoogleDocs(integration, page.onOpen, page.onCopy);
   const integrations = { resolve: integration.resolve, current: () => undefined, follow: () => undefined };
-  const links = useDocumentLinks(integrations, [], local, google.busy || page.isCovered, () => {}, () => {}, google.opened, () => {});
+  const links = useDocumentLinks(integrations, [], page.local ?? local, google.busy || page.isCovered, () => {}, () => {}, google.opened, () => {});
   Object.assign(page, { google, links });
   const { file } = google;
+  const { Editor } = page;
   return (
     <>
+      {Editor && file && <Editor google={google} />}
       <div id='row'><GoogleConnection google={google} /></div>
       <div id='menu'>{file && <GoogleMenu google={google} />}</div>
       <div id='actions'>{file && <GoogleActions google={google} />}</div>
