@@ -71,8 +71,11 @@ export const touch = (what, at, x, y, { finger = 0, ms = 10 } = {}) => ({
   kind: 'touch',
   ...{ what, at, x, y, finger, ms },
 });
-/** A finger that stays for so long and leaves again, all in one step. */
-export const hold = (at, x = 5, y = 5, ms = 700) => [
+/**
+ * A finger that stays for so long and leaves again, all in one step. In Chrome that time really passes, and it has to notice after
+ * 650 ms that the finger is still there. A busy computer can be late with that, so the finger stays much longer.
+ */
+export const hold = (at, x = 5, y = 5, ms = 1600) => [
   touch('hold', at, x, y, { ms }),
 ];
 /** Each tap comes long enough after the one before it to be the first of its own. */

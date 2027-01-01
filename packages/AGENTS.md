@@ -16,7 +16,7 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `fingers`                                      | What the fingers on a touch screen mean: taps, holds, scrolling, and what slides on after  |
 | `diff`                                         | What changed between two texts                                                             |
 | `spelling`, `spelling.native`                  | What a Mac says to a text: its wrong words, and what it puts in place of typed ones        |
-| `videos`, `videos.native`                      | The controls of a video as Chrome draws them in a window, and the player of a Mac          |
+| `videos`, `videos.native`                      | The controls of a video as Chrome draws them in a window, and the player of each system    |
 | `host`, `host.web`, `host.native`              | Services of the machine: requests, settings, secrets, files, clipboard, window, browser    |
 | `doc`                                          | The document: nodes, marks, the schema, changes, selections, history and commands          |
 | `doc.markdown`, `doc.html`                     | Documents as Markdown, MDX and HTML: files, copying and pasting                            |
@@ -45,7 +45,7 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `lines`, `lines.native`, `lines.drawing`       | Puts text into lines as Chrome does, measures it with the fonts of a window, and paints it |
 | `layout`                                       | Where every element and every line of text goes in the window, as Chrome puts it           |
 | `paint`, `paint.native`                        | What a window shows, as plain data, and the window that shows it                           |
-| `paint.native.photos`                          | Reads the files of pictures, brings them to the size in which they are shown, plays GIFs   |
+| `paint.native.photos`                          | Reads the files of pictures, also of those that move, in the size in which they are shown  |
 | `access`, `access.*`                           | What a screen reader finds in a window: what things are, their names and their states      |
 | `drops.native`                                 | Lets the system move what people drag, from one program into another                       |
 | `icons`                                        | Icons                                                                                      |
