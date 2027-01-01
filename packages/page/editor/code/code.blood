@@ -1,0 +1,102 @@
+/// The colors of the code in the document that is open.
+///
+/// They are found beside everything else, a moment after someone has typed. Only blocks that have changed are looked at
+/// again. Until the new colors are here, the old ones stay on the text that they were on.
+namespace page.editor.code
+
+pub struct State {
+    /// The colors as they are shown.
+    pub marks: doc.decorations.DecorationSet = no_marks()
+    /// The blocks that they were made for, or nothing when an edit has taken one of them away.
+    shown: Option<Vec<doc.Node>> = .Some([])
+    known: Known = .{}
+    /// What is being colored now.
+    asked: Option<Asked> = .None
+    /// Whether it will look at the document soon.
+    is_waiting: bool = false
+}
+priv fn no_marks() -> doc.decorations.DecorationSet { doc.decorations.DecorationSet.default() }
+/// Blocks that colors were asked for, and the document that has them.
+priv struct Asked { page: doc.Node, blocks: Vec<doc.Node> }
+
+pub enum Msg {
+    /// Looks at the document, now that nobody types.
+    Look
+    /// The colors of the blocks that were asked for. The list ends early when there are too many, and when something went
+    /// wrong.
+    Found(Vec<Vec<highlight.Range>>)
+}
+
+/// What the timer and the work are called.
+priv const NAME: str = "code"
+/// So many milliseconds nobody has to type before code gets new colors.
+priv const PAUSE: u32 = 90
+
+/// Looks at a document that was just opened.
+pub fn State.start(mut s: State, mut c: view.Commands<page.Msg, page.Job>) { s.wait(0, mut c) }
+/// Follows an edit, where `page` is the document after it. What is pasted gets its colors at once.
+pub fn State.follow(mut s: State, p: doc.Pool, page: doc.Node, tr: doc.Transaction, mut c: view.Commands<page.Msg, page.Job>) {
+    if !tr.doc_changed() { return }
+    let is_gone = false
+    s.marks = std.mem.take(mut s.marks).map_telling(p, page, tr.mapping) { _ => is_gone = true }
+    if is_gone { s.shown = .None }
+    if page != tr.before() { s.wait(if tr.ui_event is .Some(.Paste) { 0 } else { PAUSE }, mut c) }
+}
+priv fn State.wait(mut s: State, ms: u32, mut c: view.Commands<page.Msg, page.Job>) {
+    s.is_waiting = true
+    c.after(NAME, ms, .Editor(.Code(.Look)))
+}
+
+pub fn on(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, page.Job>) {
+    let was = std.mem.take(mut s.editor.open)
+    let .Some(o) = move was else { return }
+    match move msg {
+        .Look => {
+            o.code.is_waiting = false
+            if o.code.asked is .None { o.code.look(o.pool, o.now.doc, mut c) }
+        }
+        .Found(colors) => o.code.take(o.pool, o.now.doc, move colors, mut c)
+    }
+    s.editor.open = .Some(move o)
+}
+
+/// Asks for the colors of what is new, or shows them when there are all.
+priv fn State.look(mut s: State, p: doc.Pool, page: doc.Node, mut c: view.Commands<page.Msg, page.Job>) {
+    let blocks = blocks_of(p, page)
+    if s.shown is .Some(nodes) && is_same(nodes, blocks) { return }
+    let new = [b.node for b in blocks if s.known.place_of(b.node) is .None]
+    if new.is_empty() { return s.show(p, page, blocks) }
+    s.known.forget_old(blocks)
+    c.run_as(NAME, .Color([highlight.Block { lang: language_of(p, n) ?? "", text: p.text_content(n) } for n in new]))
+    s.asked = .Some(Asked { page, blocks: move new })
+}
+priv fn is_same(nodes: Vec<doc.Node>, blocks: Vec<Block>) -> bool {
+    if nodes.len() != blocks.len() { return false }
+    for i in 0..nodes.len() { if nodes[i] != blocks[i].node { break false } } else { true }
+}
+
+/// Keeps colors that were found, and shows them unless the document has changed since then.
+priv fn State.take(mut s: State, p: doc.Pool, page: doc.Node, move colors: Vec<Vec<highlight.Range>>, mut c: view.Commands<page.Msg, page.Job>) {
+    // They can be for a document that was open before.
+    let .Some(asked) = move std.mem.take(mut s.asked) else { return }
+    let i: u64 = 0
+    for ranges in move colors {
+        if i < asked.blocks.len() { s.known.add(asked.blocks[i], move ranges) }
+        i += 1
+    }
+    if page == asked.page { s.show(p, page, blocks_of(p, page)) } else if !s.is_waiting { s.wait(0, mut c) }
+}
+
+/// Shows the colors that are known. A block with too many for the rest of the page has none.
+priv fn State.show(mut s: State, p: doc.Pool, page: doc.Node, blocks: Vec<Block>) {
+    let marks: Vec<doc.decorations.Decoration> = []
+    for b in blocks {
+        let .Some(at) = s.known.place_of(b.node) else { continue }
+        if marks.len() + s.known.blocks[at].ranges.len() > highlight.MOST_RANGES { continue }
+        for r in s.known.blocks[at].ranges {
+            marks.push(.{ from: b.start + r.from, to: b.start + r.to, look: .Token { color: highlight.css(r.color) } })
+        }
+    }
+    s.marks = doc.decorations.DecorationSet.new(p, page, move marks)
+    s.shown = .Some([b.node for b in blocks])
+}
