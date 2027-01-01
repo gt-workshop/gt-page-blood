@@ -1,0 +1,196 @@
+/// What a Mac is told when it asks.
+namespace access.mac
+
+/// The answer to a question about something, by the system's name for it.
+pub fn Window.answer(w: Window, of: Item, name: str) -> Value {
+    match name {
+        "AXChildren" | "AXVisibleChildren" | "AXChildrenInNavigationOrder" => return .Items(w.children(of))
+        "AXParent" => return if w.around(of) is .Some(up) { .Item(up) } else { .Nothing }
+        "AXWindow" | "AXTopLevelUIElement" => return .Window
+        "AXLanguage" => return .Words(w.language.clone())
+        "AXVisited" => return .Flag(false)
+        _ => ()
+    }
+    match of {
+        .Page => w.page_answer(name)
+        .Thing(at) => w.thing_answer(at, name)
+        .Column { table, at } => w.column_answer(table, at, name)
+        .Headings { .. } => part_answer(name, "AXGroup")
+    }
+}
+
+priv fn Window.page_answer(w: Window, name: str) -> Value {
+    match name {
+        "AXRole" => .Words("AXWebArea")
+        "AXRoleDescription" => .Words("HTML content")
+        "AXTitle" => .Words(w.title.clone())
+        "AXFocused" => .Flag(w.focus() is .Page)
+        "AXLoaded" => .Flag(true)
+        "AXLoadingProgress" => .Number(1.0)
+        _ => part_answer(name, "")
+    }
+}
+
+/// What there is to say about a part that is no thing.
+priv fn part_answer(name: str, role: str) -> Value {
+    match name {
+        "AXRole" => .Words(role.clone())
+        "AXTitle" | "AXDescription" | "AXValue" | "AXDOMIdentifier" => .Words("")
+        "AXEnabled" => .Flag(true)
+        "AXFocused" | "AXSelected" | "AXElementBusy" => .Flag(false)
+        "AXLinkedUIElements" => .Items([])
+        "AXDOMClassList" => .List([])
+        "AXBlockQuoteLevel" => .Number(0.0)
+        _ => .Nothing
+    }
+}
+
+priv fn Window.column_answer(w: Window, table: u32, at: u32, name: str) -> Value {
+    match name {
+        "AXIndex" => .Number(at.to_f64())
+        "AXHeader" => first_of(w.headings_of(w.grid(table), at))
+        "AXRows" | "AXVisibleRows" => .Items(w.column_cells(table, at))
+        _ => part_answer(name, "AXColumn")
+    }
+}
+
+priv fn first_of(items: [Item]) -> Value { if items.is_empty() { .Nothing } else { .Item(items[0]) } }
+
+/// Some items, or nothing if there are none.
+priv fn some_of(move items: Vec<Item>) -> Value { if items.is_empty() { .Nothing } else { .Items(move items) } }
+
+priv fn words(text: Option<view str>) -> Value { if text is .Some(it) { .Words(it.to_owned()) } else { .Nothing } }
+
+/// What has the focus: the chosen item of a list while the focus is in its field, and the page when nothing has it.
+pub fn Window.focus(w: Window) -> Item {
+    let at = w.register.focus
+    if at == view.NOWHERE { return .Page }
+    let active = w.register.tied(at, .Active)
+    if active.is_empty() { .Thing(at) } else { .Thing(active[0]) }
+}
+
+priv fn Window.thing_answer(w: Window, at: u32, name: str) -> Value {
+    let t = w.thing(at)
+    let s = t.state
+    match name {
+        "AXRole" => .Words(w.role(at).to_owned())
+        "AXSubrole" => words(w.subrole(at))
+        "AXRoleDescription" => words(w.kind_in_words(at))
+        "AXTitle" => .Words(w.title_of(at).to_owned())
+        "AXDescription" => .Words(w.label_of(at).to_owned())
+        "AXHelp" => w.help_of(at)
+        "AXValue" => w.value_of(at)
+        "AXValueDescription" => w.number_in_words(at)
+        "AXPlaceholderValue" => w.placeholder_of(at)
+        "AXTitleUIElement" => if w.title_thing(at) is .Some(it) { .Item(.Thing(it)) } else { .Nothing }
+        "AXEnabled" => .Flag(!s.is_disabled)
+        "AXFocused" => .Flag(w.focus() is .Thing(it) && it == at)
+        "AXSelected" => .Flag(s.selected is .Yes)
+        "AXExpanded" => .Flag(s.expanded is .Yes)
+        "AXElementBusy" | "AXARIABusy" => .Flag(s.is_busy)
+        "AXInvalid" => .Words(if s.is_invalid { "true" } else { "false" })
+        "AXRequired" => .Flag(s.is_required)
+        "AXHasPopup" => .Flag(!(s.popup is .Nothing))
+        "AXValueAutofillAvailable" => .Flag(false)
+        "AXMenuItemMarkChar" => .Words(if s.checked is .Yes { "✓" } else { "" })
+        "AXDOMIdentifier" => .Words(t.id.clone())
+        "AXDOMClassList" => .List([one.clone() for one in t.class.split(" ") if !one.is_empty()])
+        "AXURL" => if t.address.is_empty() { .Nothing } else { .Address(t.address.clone()) }
+        "AXKeyShortcutsValue" => .Words(t.keys.clone())
+        "AXARIAPosInSet" => .Number(t.place.to_f64())
+        "AXARIASetSize" => .Number(t.count.to_f64())
+        "AXMinValue" => .Number(if t.range is .Some(r) { r.least } else { 0.0 })
+        "AXMaxValue" => .Number(if t.range is .Some(r) { r.most } else { 0.0 })
+        "AXARIARelevant" => .Words("additions text")
+        "AXARIAAtomic" => .Flag(s.is_atomic)
+        _ => w.more_answer(at, name)
+    }
+}
+
+/// Answers that lead to other things.
+priv fn Window.more_answer(w: Window, at: u32, name: str) -> Value {
+    match name {
+        "AXLinkedUIElements" => .Items([Item.Thing(tie.to) for tie in w.register.entry(at).ties if tie.why is .Controls | .Linked])
+        "AXFocusableAncestor" => if w.focusable_around(at) is .Some(up) { .Item(.Thing(up)) } else { .Nothing }
+        "AXEditableAncestor" | "AXHighestEditableAncestor" => {
+            if w.text_field_around(at) is .Some(up) { .Item(.Thing(up)) } else { .Nothing }
+        }
+        "AXOwns" => w.list_of(at)
+        "AXBlockQuoteLevel" => .Number(w.count_around(at, .Blockquote).to_f64())
+        "AXSelectedChildren" => .Items(w.chosen_children(at))
+        "AXTabs" => .Items(w.tabs_in(at))
+        "AXOrientation" => .Words(if w.thing(at).state.lies is .Upright { "AXVerticalOrientation" } else { "AXHorizontalOrientation" })
+        "AXARIALive" | "AXARIACurrent" | "AXAutocompleteValue" | "AXPopupValue" => word_for(w.thing(at).state, name)
+        _ => w.row_answer(at, name)
+    }
+}
+
+/// States in the words of ARIA.
+priv fn word_for(s: access.State, name: str) -> Value {
+    .Words(match name {
+        "AXARIALive" => match s.live { .Silent => "off", .Polite => "polite", .Assertive => "assertive" }
+        "AXARIACurrent" => match s.current {
+            .Not => "false"
+            .Yes => "true"
+            .Page => "page"
+            .Step => "step"
+            .Location => "location"
+            .Date => "date"
+            .Time => "time"
+        }
+        "AXAutocompleteValue" => match s.suggests { .Nothing => "none", .List => "list", .Inline => "inline", .Both => "both" }
+        _ => match s.popup {
+            .Nothing => "false"
+            .Menu => "menu"
+            .ListBox => "listbox"
+            .Tree => "tree"
+            .Grid => "grid"
+            .Dialog => "dialog"
+        }
+    })
+}
+
+/// What a tree, a table or a part of one is asked.
+priv fn Window.row_answer(w: Window, at: u32, name: str) -> Value {
+    if w.thing(at).role is .Tree | .TreeItem | .Heading { return w.tree_answer(at, name) }
+    let table = w.table_around(at) ?? return .Nothing
+    if w.is_cell(at) { return w.cell_answer(table, at, name) }
+    match name {
+        "AXRows" | "AXVisibleRows" => .Items([Item.Thing(row) for row in w.grid(table).rows])
+        "AXColumns" | "AXVisibleColumns" => .Items([Item.Column { table, at: column } for column in 0..w.grid(table).columns])
+        "AXVisibleCells" => .Items([Item.Thing(one.cell) for one in w.grid(table).cells])
+        "AXHeader" => if w.is_table(at) { .Item(.Headings { table }) } else { .Nothing }
+        "AXRowHeaderUIElements" => some_of(w.row_headings(table))
+        "AXColumnHeaderUIElements" => some_of(w.headings(table))
+        "AXARIAColumnCount" => .Number(w.grid(table).columns.to_f64())
+        "AXARIARowCount" => .Number(w.grid(table).rows.len().to_f64())
+        "AXSelectedRows" => .Items([Item.Thing(row) for row in w.grid(table).rows if w.thing(row).state.selected is .Yes])
+        "AXIndex" => if w.grid(table).rows.find_index({ row => row == at }) is .Some(i) { .Number(i.to_f64()) } else { .Nothing }
+        _ => .Nothing
+    }
+}
+
+priv fn Window.cell_answer(w: Window, table: u32, at: u32, name: str) -> Value {
+    let here = spot_of(w.grid(table), at) ?? return .Nothing
+    match name {
+        "AXColumnIndexRange" => .Range { from: here.column.to_u64(), count: here.columns.to_u64() }
+        "AXRowIndexRange" => .Range { from: here.row.to_u64(), count: here.rows.to_u64() }
+        "AXARIAColumnIndex" => .Number((here.column + 1).to_f64())
+        "AXARIARowIndex" => .Number((here.row + 1).to_f64())
+        "AXRowHeaderUIElements" => some_of(w.headings_for(at, .RowHeader))
+        "AXColumnHeaderUIElements" => some_of(w.headings_for(at, .ColumnHeader))
+        _ => .Nothing
+    }
+}
+
+priv fn Window.tree_answer(w: Window, at: u32, name: str) -> Value {
+    match name {
+        "AXRows" => .Items(w.tree_rows(at))
+        "AXColumns" => .Items([])
+        "AXSelectedRows" => .Items([one for one in w.tree_rows(at) if one is .Thing(row) && w.thing(row).state.selected is .Yes])
+        "AXIndex" => if w.tree_place(at) is .Some(i) { .Number(i.to_f64()) } else { .Nothing }
+        "AXDisclosing" => .Flag(w.thing(at).state.expanded is .Yes)
+        "AXDisclosureLevel" => .Number((std.num.max(w.thing(at).level, 1) - 1).to_f64())
+        _ => .Nothing
+    }
+}

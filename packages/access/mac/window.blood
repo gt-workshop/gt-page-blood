@@ -1,0 +1,137 @@
+/// A window as a Mac sees it: a page with things in it, as in a browser, because VoiceOver knows its way around those.
+namespace access.mac
+
+pub struct Window {
+    pub register: access.live.Register = .{}
+    pub title: str = ""
+    /// The language of the texts of the program.
+    pub language: str = "en"
+}
+
+/// Something that a Mac asks about.
+@derive(Copy, Eq, Show)
+pub enum Item {
+    /// All that is in the window.
+    Page
+    /// A thing by its number.
+    Thing(u32)
+    /// The column at a place of a table. Only Macs know these.
+    Column { table: u32, at: u32 }
+    /// The headings of all columns of a table together.
+    Headings { table: u32 }
+}
+
+/// An answer.
+pub enum Value {
+    /// There's nothing to say.
+    Nothing
+    Words(str)
+    Flag(bool)
+    Number(f64)
+    Item(Item)
+    Items(Vec<Item>)
+    List(Vec<str>)
+    /// So many characters or columns from a place on.
+    Range { from: u64, count: u64 }
+    /// Where a link leads.
+    Address(str)
+    /// The window itself, which belongs to the system.
+    Window
+}
+
+fn Window.thing(w: Window, at: u32) -> view access.Thing { w.register.thing(at) }
+fn Window.is(w: Window, at: u32, role: access.Role) -> bool { w.register.thing(at).role == role }
+
+/// What is right inside of something.
+pub fn Window.children(w: Window, of: Item) -> Vec<Item> {
+    match of {
+        .Page => w.items(w.register.top)
+        .Thing(at) => {
+            if w.hides_children(at) { return [] }
+            if w.is(at, .Select) { return w.shown_choices(at) }
+            let out = w.items(w.register.children(at))
+            if w.is_table(at) { w.add_table_parts(at, mut out) }
+            out
+        }
+        .Column { table, at } => w.column_cells(table, at)
+        .Headings { table } => w.headings(table)
+    }
+}
+
+/// What something is inside of. Nothing for the page.
+pub fn Window.around(w: Window, of: Item) -> Option<Item> {
+    match of {
+        .Page => .None
+        .Thing(at) => {
+            let up = w.register.parent(at)
+            .Some(if up == view.NOWHERE { Item.Page } else { Item.Thing(up) })
+        }
+        .Column { table, .. } | .Headings { table } => .Some(.Thing(table))
+    }
+}
+
+/// What is chosen in a `select`. The others only show while the system shows its list.
+priv fn Window.shown_choices(w: Window, at: u32) -> Vec<Item> {
+    [Item.Thing(one) for one in w.register.children(at) if w.thing(one).state.selected is .Yes]
+}
+
+/// The ends of lines are in the texts already, and a picture that says nothing was left out on purpose.
+priv fn Window.items(w: Window, numbers: [u32]) -> Vec<Item> {
+    [Item.Thing(at) for at in numbers if !w.is_skipped(at)]
+}
+
+priv fn Window.is_skipped(w: Window, at: u32) -> bool {
+    let t = w.thing(at)
+    t.role is .LineBreak || t.role is .Image && t.named_by is .Empty
+}
+
+/// Whether a Mac is told nothing about what is inside, because its name says it all.
+fn Window.hides_children(w: Window, at: u32) -> bool {
+    let t = w.thing(at)
+    let children = w.register.children(at)
+    if children.is_empty() { return true }
+    match t.role {
+        .Text | .Slider | .SpinButton | .Separator | .Progress => true
+        .TextField | .SearchField | .Combobox => t.tag is .Input | .Textarea
+        .Image => t.has_own_role
+        .Button => children.all({ one => w.only_decorates(one) })
+        .Checkbox | .Choice | .SelectOption | .MenuItem | .MenuItemCheckbox | .MenuItemRadio | .PopUpButton => w.has_only_texts(at)
+        .ToggleButton | .Radio | .Switch | .Tab => w.has_only_texts(at)
+        _ => false
+    }
+}
+
+priv fn Window.is_text(w: Window, at: u32) -> bool { w.thing(at).role is .Text | .LineBreak }
+
+/// Whether nobody can do anything with a part of a button, so that the button's name is enough.
+priv fn Window.only_decorates(w: Window, at: u32) -> bool {
+    if w.is_text(at) { return true }
+    let t = w.thing(at)
+    if t.role.is_text_field() || t.state.can_press || t.state.can_focus || w.holds_number(at) { return false }
+    w.register.children(at).all({ one => w.only_decorates(one) })
+}
+
+/// Whether it stands for a number. A line that separates parts only does where people can move it.
+fn Window.holds_number(w: Window, at: u32) -> bool {
+    let t = w.thing(at)
+    t.role.has_range() || (t.role is .Separator && t.state.can_focus)
+}
+
+/// Whether there are only one or two texts in it. Two, because the dot of a list item is one too.
+priv fn Window.has_only_texts(w: Window, at: u32) -> bool {
+    let children = w.register.children(at)
+    children.len() <= 2 && !w.is_editable(at) && children.all({ one => w.is_text(one) })
+}
+
+/// Whether people can write in it, or in the text that it's a part of.
+fn Window.is_editable(w: Window, at: u32) -> bool { w.text_field_around(at) is .Some(_) }
+
+/// The field that something is a part of, which can be the thing itself.
+fn Window.text_field_around(w: Window, at: u32) -> Option<u32> {
+    let up = at
+    while up != view.NOWHERE {
+        if w.thing(up).role.is_text_field() { return .Some(up) }
+        up = w.register.parent(up)
+    }
+    .None
+}

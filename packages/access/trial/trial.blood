@@ -1,143 +1,19 @@
-/// Reads pages that were captured in a browser, and prints what a screen reader finds in them.
+/// Reads pages that were captured in a browser, and writes down what a screen reader finds in them, to compare it with
+/// what the browser says.
 ///
-/// Each argument is a file, and the answer goes beside it with `.things` at the end. Every line has a word and some
-/// values, with tabs between them: `page NAME`, `node DEPTH TAG FLOW PLACE LOOKS` with letters for its looks,
-/// `text DEPTH WORDS`, and lines about the last one: `given NAME VALUE`, `hears`, `is focus`, `holds WORDS`. `end` ends a
-/// page.
+/// `mac` or `things` comes first, then files. The answer goes beside each of them, with that word at its end.
 namespace access.trial
 
 pub fn main() -> u8 {
     provide { std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemFs } {
-        for path in std.os.args() {
-            let text = std.sys.Fs.read_text(path) ?? ""
-            std.sys.write_text("$path.things", read_pages(text)) ?? std.sys.Stdio.eprintln("can't write $path.things")
+        let given = std.os.args()
+        for path in given[1..given.len()] {
+            let out = ""
+            for page in read_pages(std.sys.Fs.read_text(path) ?? "") {
+                if given[0] == "mac" { page.write_for_mac(mut out) } else { page.write_things(mut out) }
+            }
+            std.sys.write_text("$path.${given[0]}", out) ?? std.sys.Stdio.eprintln("can't write beside $path")
         }
     }
     0
-}
-
-priv struct Names { tags: Map<str, view.Tag>, attributes: Map<str, view.Attr> }
-
-priv fn read_pages(text: str) -> str {
-    let names = Names { tags: Map.new(), attributes: Map.new() }
-    for t in view.Tag.values() { let _ = names.tags.put(t.html_name(), t) }
-    for a in view.Attr.values() { let _ = names.attributes.put(a.html_name(), a) }
-    let out = ""
-    let page = Page {}
-    for line in text.split("\n") {
-        let words = line.split("\t")
-        match words[0] {
-            "page" => { page = Page { name: words[1].clone() } }
-            "end" => page.write(mut out)
-            _ => page.read(names, words)
-        }
-    }
-    out
-}
-
-/// A page while its lines are read.
-priv struct Page {
-    name: str = ""
-    tree: view.Tree = .{}
-    looks: Vec<access.Look> = []
-    now: access.Now = .{}
-    /// The innermost node at each depth.
-    path: Vec<u32> = []
-}
-
-priv fn Page.read(mut p: Page, names: Names, words: [str]) {
-    let last = if p.tree.nodes.is_empty() { 0 } else { p.tree.nodes.len() - 1 }
-    match words[0] {
-        "node" => {
-            let tag = names.tags.lookup(words[2]) ?? view.Tag.Bdi
-            p.add(whole(words[1]), view.Node { tag, parent: 0, end: 0, given_from: 0, given_to: 0, hears_from: 0, hears_to: 0 })
-            p.looks.push(look_of(words))
-        }
-        "text" => {
-            p.add(whole(words[1]), view.Node {
-                tag: .Text, text: plain(words[2]), parent: 0, end: 0, given_from: 0, given_to: 0, hears_from: 0, hears_to: 0
-            })
-            p.looks.push(.{})
-        }
-        "given" => if names.attributes.lookup(words[1]) is .Some(name) {
-            p.tree.given.push(view.Given { name, value: plain(words[2]) })
-            p.tree.nodes[last].given_to += 1
-        }
-        "hears" => {
-            p.tree.hears.push(.Click)
-            p.tree.nodes[last].hears_to += 1
-        }
-        "holds" => { let _ = p.now.fields.put(last.to_u32(), plain(words[1])) }
-        "is" => match words[1] {
-            "focus" => p.now.focus = last.to_u32()
-            "problem" => p.now.problems.insert(last.to_u32(), "wrong")
-            "open" => p.now.open.push(last.to_u32())
-            "modal" => {
-                p.now.open.push(last.to_u32())
-                p.tree.nodes[last].behavior = .Dialog(.{})
-            }
-            "first" => p.tree.nodes[last].focus = true
-            "raw" => p.tree.nodes[last].text = "x"
-            _ => ()
-        }
-        _ => ()
-    }
-}
-
-priv fn whole(text: str) -> u64 { std.num.parse_u64(text) ?? 0 }
-priv fn plain(text: str) -> str { text.replace("\\n", "\n").replace("\\t", "\t").replace("\\\\", "\\") }
-
-priv fn look_of(words: [str]) -> access.Look {
-    let flow: access.Flow = match words[3] { "none" => .None, "through" => .Through, "inline" => .Inline, "letter" => .Letter, _ => .Block }
-    let place: access.Place = match words[4] { "moved" => .Moved, "free" => .Free, _ => .InFlow }
-    let says = words[5].clone()
-    access.Look {
-        flow, place, is_hidden: says.contains("h"), overflows: says.contains("o"), spreads: says.contains("s"), keeps_spaces: says.contains("k")
-    }
-}
-
-priv fn Page.add(mut p: Page, depth: u64, move n: view.Node) {
-    let at = p.tree.nodes.len().to_u32()
-    let (given, hears) = (p.tree.given.len().to_u32(), p.tree.hears.len().to_u32())
-    p.path.truncate(depth)
-    let parent = if depth == 0 { view.NOWHERE } else { p.path[depth - 1] }
-    p.tree.nodes.push(view.Node { parent, end: at + 1, given_from: given, given_to: given, hears_from: hears, hears_to: hears, ..n })
-    p.path.push(at)
-    for up in p.path { p.tree.nodes[up.to_u64()].end = at + 1 }
-}
-
-priv fn Page.write(p: Page, mut out: str) {
-    let began = std.perf.now_ns()
-    let found = access.read(p.tree, p.looks, p.now)
-    out.push("page\t${p.name}\t${(std.perf.now_ns() - began) / 1000}\t${p.tree.nodes.len()}\n")
-    for t in found.all {
-        let around = if t.parent == view.NOWHERE { -1i64 } else { found.all[t.parent.to_u64()].node.to_i64() }
-        let text: Vec<str> = [marked(t.name), marked(t.description), marked(t.value), marked(t.placeholder), marked(t.keys), marked(t.address)]
-        out.push("thing\t${t.node}\t$around\t${short("${t.role}")}\t${short("${t.named_by}")}\t${std.text.join(text, "\t")}\t${t.level}\t${states(t)}\n")
-    }
-    for tie in found.ties { out.push("tie\t${tie.from}\t${tie.to}\t${short("${tie.why}")}\n") }
-}
-
-priv fn marked(text: str) -> str { text.replace("\\", "\\\\").replace("\n", "\\n").replace("\t", "\\t") }
-
-/// The name of a variant without the name of its type.
-priv fn short(text: str) -> str { let at = text.find(".") ?? return text.clone(); text[at + 1..text.len()].clone() }
-
-/// The states that aren't as usual.
-priv fn states(t: access.Thing) -> str {
-    let out: Vec<str> = []
-    let s = t.state
-    let flags = [
-        ("focused", s.has_focus), ("focusable", s.can_focus), ("clickable", s.can_press), ("disabled", s.is_disabled), ("readonly", s.is_read_only)
-        ("required", s.is_required), ("invalid", s.is_invalid), ("busy", s.is_busy), ("modal", s.is_modal), ("multiline", s.has_lines)
-        ("multiselectable", s.allows_several), ("atomic", s.is_atomic)
-    ]
-    for f in flags { if f.1 { out.push(f.0.clone()) } }
-    for one in ["checked=${s.checked}", "expanded=${s.expanded}", "selected=${s.selected}", "current=${s.current}", "popup=${s.popup}"
-        "lies=${s.lies}", "live=${s.live}", "suggests=${s.suggests}"] {
-        let value = short(one)
-        if !(value is "Never" | "Not" | "Nothing" | "Unsaid" | "Silent") { out.push("${one[0..one.find("=") ?? 0]}=$value") }
-    }
-    if t.range is .Some(r) { out.push("range=${r.now},${r.least},${r.most}") }
-    std.text.join(out, " ")
 }
