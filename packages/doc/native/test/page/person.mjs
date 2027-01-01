@@ -186,16 +186,20 @@ globalThis.clearTimeout = (timer) => {
   due.delete(timer);
   forget(timer);
 };
-/** Whether the page is on its way to where a key has sent it. */
-let isScrolling = false;
-addEventListener('scroll', () => (isScrolling = true));
-addEventListener('scrollend', () => (isScrolling = false));
+/**
+ * Until when the page is on its way to where a key has sent it. While somebody drags to an edge of the window, Chrome scrolls
+ * by itself, and doesn't always say when that is over.
+ */
+let scrollsUntil = 0;
+addEventListener('scroll', () => (scrollsUntil = performance.now() + 2000));
+addEventListener('scrollend', () => (scrollsUntil = 0));
 /** Gives the browser time to tell of what it did, and the view to answer. */
 async function settle() {
   await new Promise((done) =>
     later(() => requestAnimationFrame(() => later(done, 20)), 0)
   );
-  while (due.size || isScrolling) await new Promise((done) => later(done, 5));
+  while (due.size || performance.now() < scrollsUntil)
+    await new Promise((done) => later(done, 5));
 }
 
 /** How high a page is for a key that goes by one. */
