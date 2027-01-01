@@ -162,6 +162,7 @@ Four of GitHub's Macs play all of it at once, for a branch that you have pushed,
 ```sh
 gh workflow run compare-native.yml --ref BRANCH                            # all that a window can play
 gh workflow run compare-native.yml --ref BRANCH -f scenes="sidebar looks"  # those that have one of these words
+gh workflow run compare-native.yml --ref BRANCH -f scale=1                 # as on an ordinary screen
 ```
 
 The page of the run has the table, what differs most often, and a link to the pictures. For each thing that differs, “Only this” says in how many moments there is nothing else, so these would look the same without it. “Hardly differ” counts the moments in which everything is at its place and fewer than 100 pixels are different, which nobody would notice. They still count as different. As long as much still differs, that alone doesn't make a run fail: it does when scenes weren't played, or when the program ended by itself.
@@ -176,6 +177,7 @@ The world outside is the same as in scenes of the app: the same servers with the
 | `--program PATH --resources DIR`         | Plays with a program that is there already, and the files that it reads |
 | `--build`, `--built`                     | Only builds what a run needs, or takes what is there already            |
 | `--part 2/4`                             | Plays only the second quarter of the scenes                             |
+| `--scale 1`                              | As on an ordinary screen, with one pixel to a point instead of two      |
 
 Each run keeps what it found in `results.json`, and [native/together.mjs](native/together.mjs) makes one report of several. [native/window.mjs](native/window.mjs) talks to the window. Anybody else can do that too: each order is a line of JSON, and [player.blood](../../packages/page/native/trial/player.blood) lists them.
 

@@ -7,11 +7,14 @@ const FAINT = 8;
 /** From this much on, a pixel has clearly another color, and from the second on nobody can miss it. */
 const CLEAR = 48;
 const STRONG = 128;
-/** The side of a cell in pixels. Cells that differ and touch each other are one area. */
-const CELL = 40;
-/** So many clear or strong pixels make an area. A period has more strong ones, and smoothed edges have hardly any. */
-const LEAST = 40;
-const LEAST_STRONG = 8;
+/** The side of a cell in points. Cells that differ and touch each other are one area. */
+const CELL = 20;
+/**
+ * So many clear or strong pixels for each pixel that a point has make an area. A period has more strong ones, and smoothed
+ * edges have hardly any.
+ */
+const LEAST = 10;
+const LEAST_STRONG = 2;
 /** How many points around the areas the parts of the pictures show. */
 const AROUND = 48;
 
@@ -38,7 +41,8 @@ export function comparePictures(original, native, { without = [], scale = 2 }) {
       );
   }
   const shown = Buffer.alloc(width * height * 4, 255);
-  const [columns, rows] = [Math.ceil(width / CELL), Math.ceil(height / CELL)];
+  const side = CELL * scale;
+  const [columns, rows] = [Math.ceil(width / side), Math.ceil(height / side)];
   const cells = new Uint32Array(columns * rows);
   const strong = new Uint32Array(columns * rows);
   let [count, all] = [0, 0];
@@ -60,7 +64,7 @@ export function comparePictures(original, native, { without = [], scale = 2 }) {
         count++;
         shown[at] = 230;
         shown[at + 1] = shown[at + 2] = by > CLEAR ? 0 : 150;
-        const cell = Math.floor(y / CELL) * columns + Math.floor(x / CELL);
+        const cell = Math.floor(y / side) * columns + Math.floor(x / side);
         if (by > CLEAR) cells[cell]++;
         if (by > STRONG) strong[cell]++;
       } else
@@ -68,11 +72,15 @@ export function comparePictures(original, native, { without = [], scale = 2 }) {
           shown[at + c] = 255 - ((255 - b.pixels[at + c]) >> 2);
     }
   const areas = joined(cells, strong, columns, rows)
-    .filter((one) => one.count >= LEAST || one.strong >= LEAST_STRONG)
+    .filter(
+      (one) =>
+        one.count >= LEAST * scale ** 2 ||
+        one.strong >= LEAST_STRONG * scale ** 2
+    )
     .map(({ count: clear, left, top, right, bottom }) => ({
       count: clear,
       rect: [left, top, right - left, bottom - top].map(
-        (value) => (value * CELL) / scale
+        (value) => value * CELL
       ),
     }))
     .toSorted((one, two) => two.count - one.count);

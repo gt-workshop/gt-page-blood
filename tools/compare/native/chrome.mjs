@@ -23,15 +23,15 @@ function goRound(page) {
 }
 
 /**
- * A browser that draws two pixels for each point, as a Mac's own display has them. When it only pretends to, which is
- * what Playwright makes of a scale, letters have other edges.
+ * A browser that draws so many pixels for each point: two, as a Mac's own display has them, or one, as most others do.
+ * When it only pretends to, which is what Playwright makes of a scale, letters have other edges.
  */
-export async function openBrowser() {
+export async function openBrowser(scale = 2) {
   const browser = await chromium.launch({
     headless: true,
     args: [
       '--disable-partial-raster',
-      '--force-device-scale-factor=2',
+      `--force-device-scale-factor=${scale}`,
       // Tabs as people have them in Chrome now. This browser is ahead of that, and its tabs go further.
       '--disable-blink-features=TabStopThresholdCh',
       '--host-resolver-rules=MAP localhost localhost, MAP * ~NOTFOUND',
