@@ -7,6 +7,7 @@ export function read({ noise, without, within }) {
   const closed = noise.contents.join(',');
   const wrappers = noise.wrappers.join(',');
   const last = noise.last.join(',');
+  const frames = noise.frames.join(',');
   const dropped = new Set(noise.attributes);
   const references = new Set(noise.references);
   const generated = noise.generatedIds.map((pattern) => new RegExp(pattern));
@@ -47,6 +48,7 @@ export function read({ noise, without, within }) {
       list.push(value === '' ? name : `${name}=${quote(value)}`);
     for (const { name, value } of element.attributes) {
       if (dropped.has(name) || name === 'class' || name === 'style') continue;
+      if (/^src(?:doc)?$/.test(name) && element.matches(frames)) continue;
       // ../names.mjs compares these with the other version.
       if (name === 'id') say('id', isGenerated(value) ? '(made up)' : value);
       else if (references.has(name)) {
