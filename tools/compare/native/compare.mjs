@@ -108,7 +108,7 @@ const file = (text) =>
 const home = mkdtempSync(join(tmpdir(), 'gt-page-native-'));
 const built = options.program
   ? { program: options.program, resources: options.resources }
-  : buildProgram();
+  : await buildProgram();
 const app = await serveApp();
 const source = (name) =>
   readFileSync(new URL(`${name}.mjs`, import.meta.url), 'utf8');
