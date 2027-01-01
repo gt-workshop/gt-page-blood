@@ -77,9 +77,9 @@ const compose = (devtools, { text, from, to, done }) =>
       });
 
 /** What somebody did to a document, and what Chrome had before each step. */
-async function record(browser, script, own) {
+async function record(browser, script, own, hasTables) {
   const c = new Chance(own);
-  const { page, devtools } = await open(browser, script, own, c);
+  const { page, devtools } = await open(browser, script, own, c, hasTables);
   await page.evaluate(() => globalThis.tests.simplify());
   const steps = [];
   const none = { text: '', from: 0, to: 0 };
@@ -107,10 +107,13 @@ async function record(browser, script, own) {
   return steps;
 }
 
-test('an input method at random', { timeout: 600_000 }, async () => {
-  const [script, browser] = await Promise.all([
-    bundle('person.mjs'),
-    start('chrome'),
-  ]);
-  playAgain(await sessionsOf((own) => record(browser, script, own)));
-});
+for (const where of ['', ' in tables'])
+  test(`an input method at random${where}`, { timeout: 600_000 }, async () => {
+    const [script, browser] = await Promise.all([
+      bundle('person.mjs'),
+      start('chrome'),
+    ]);
+    playAgain(
+      await sessionsOf((own) => record(browser, script, own, Boolean(where)))
+    );
+  });

@@ -1,6 +1,7 @@
 // What is measured, and how. Each part gives numbers by their names, and is taken several times.
 import { few, library } from '../documents.mjs';
 import { store } from '../page/store.mjs';
+import { SYSTEMS } from '../systems.mjs';
 import { Line } from './line.mjs';
 import { record } from './trace.mjs';
 import { story } from './story.mjs';
@@ -52,15 +53,38 @@ function beginTyping(EDITOR) {
     });
 }
 
-const WINDOW = { viewport: { width: 1280, height: 800 }, locale: 'en-US' };
+/** The window of a computer, or the screen of one of the `DEVICES` in ../devices.mjs. */
+const windowOn = (device) => {
+  const [width, height] = device?.size ?? [1280, 800];
+  return {
+    viewport: { width, height },
+    locale: 'en-US',
+    ...(device && {
+      ...{ isMobile: true, hasTouch: true, deviceScaleFactor: 2 },
+      userAgent: SYSTEMS[device.system].userAgent,
+    }),
+  };
+};
+
+/** A new tab. On a device, the processor does everything that the page asks of it so many times slower. */
+async function openTab(context, device) {
+  const page = await context.newPage();
+  if (device) {
+    const devtools = await context.newCDPSession(page);
+    await devtools.send('Emulation.setCPUThrottlingRate', {
+      rate: device.slower,
+    });
+  }
+  return page;
+}
 
 /** A page with a storage of its own, which may be filled. */
-async function open({ browser, front }, documents, settings) {
-  const context = await browser.newContext(WINDOW);
-  return openIn(context, front, documents, settings);
+async function open({ browser, front, device }, documents, settings) {
+  const context = await browser.newContext(windowOn(device));
+  return openIn(context, { front, device }, documents, settings);
 }
-async function openIn(context, front, documents, settings = {}) {
-  const page = await context.newPage();
+async function openIn(context, { front, device }, documents, settings = {}) {
+  const page = await openTab(context, device);
   if (documents) {
     await page.goto(`${front.url}/nothing-here-yet`);
     await page.evaluate(store, {
@@ -104,8 +128,8 @@ async function visited(page, trace) {
 }
 const sum = (list) => list.reduce((all, { bytes }) => all + bytes, 0);
 
-async function firstVisit({ browser, front }, line) {
-  const { context, page } = await open({ browser, front });
+async function firstVisit({ browser, front, device }, line = device?.line) {
+  const { context, page } = await open({ browser, front, device });
   await prepareVisits(context);
   front.sent.length = 0;
   front.line = line && new Line(line);
@@ -128,9 +152,9 @@ async function firstVisit({ browser, front }, line) {
 /** As in a train or a hotel. */
 const SLOW = { delay: 40, speed: 10 };
 
-async function laterVisit({ front, openProfile }, documents) {
-  const context = await openProfile(WINDOW);
-  const { page: before } = await openIn(context, front, documents);
+async function laterVisit({ front, openProfile, device }, documents) {
+  const context = await openProfile(windowOn(device));
+  const { page: before } = await openIn(context, { front }, documents);
   await prepareVisits(context);
   // The browser keeps the compiled program only after the second visit.
   await visit(before, front);
@@ -139,10 +163,12 @@ async function laterVisit({ front, openProfile }, documents) {
   await sleep(1000);
   // In the same tab it might draw the old page once more, which would count for the new one.
   await before.close();
-  const page = await context.newPage();
+  const page = await openTab(context, device);
   await sleep(500);
   front.sent.length = 0;
+  front.line = device && new Line(device.line);
   const { trace } = await record(context.browser(), () => visit(page, front));
+  front.line = undefined;
   const numbers = await visited(page, trace);
   numbers.requests = front.sent.length;
   await context.close();
@@ -159,9 +185,9 @@ const isChecked = (page, mark) =>
     mark
   );
 
-async function typing({ browser, front }, words) {
+async function typing({ browser, front, device }, words) {
   const { context, page } = await open(
-    { browser, front },
+    { browser, front, device },
     library(story('A long story', words))
   );
   await page.goto(front.url);
@@ -198,7 +224,7 @@ async function typing({ browser, front }, words) {
     return [right - 1, (top + bottom) / 2];
   });
   await sleep(500);
-  await page.mouse.click(...spot);
+  await (device ? page.touchscreen.tap(...spot) : page.mouse.click(...spot));
   await sleep(1000);
   const { trace } = await record(browser, async () => {
     await page.evaluate(() => performance.mark('typing begins'));
@@ -297,6 +323,10 @@ async function memory({ browser, front }, documents) {
   return trace.memory(trace.mark('measured').pid);
 }
 
+const typingIn = (words) => ({
+  name: `typing in ${words.toLocaleString('en-US')} words`,
+  measure: (side) => typing(side, words),
+});
 const long = () => library(story('A long story', LONG));
 export const PARTS = [
   { name: 'first visit', measure: (side) => firstVisit(side) },
@@ -309,10 +339,7 @@ export const PARTS = [
     name: 'later visit with 100,000 words',
     measure: (side) => laterVisit(side, long()),
   },
-  ...[500, 10_000, LONG].map((words) => ({
-    name: `typing in ${words.toLocaleString('en-US')} words`,
-    measure: (side) => typing(side, words),
-  })),
+  ...[500, 10_000, LONG].map(typingIn),
   { name: 'opening 100,000 words', measure: opening },
   {
     name: 'memory',
@@ -321,4 +348,16 @@ export const PARTS = [
       'memory with 100,000 words': await memory(side, long()),
     }),
   },
+];
+
+/**
+ * What a phone is for Google's Lighthouse, whose numbers many people know: its processor takes four times as long as the one
+ * of a computer, and its line is one of a busy mobile network.
+ */
+export const MOBILE = { slower: 4, line: { delay: 150, speed: 1.6 } };
+/** What is measured on a phone or a tablet. All visits there come through its slow line. */
+export const PARTS_ON_A_DEVICE = [
+  { name: 'first visit', measure: (side) => firstVisit(side) },
+  { name: 'later visit', measure: (side) => laterVisit(side, few()) },
+  ...[1000, 10_000].map(typingIn),
 ];
