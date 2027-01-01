@@ -40,6 +40,8 @@ What to know about Blood 0.0.28 to write code here. The language's own guides ar
 - `while true` has no value, `loop` does.
 - `"$x"` of an enum is its full name, such as `Tag.Div`.
 - A text `const` can't be a pattern in a `match`. Compare with `==`.
+- One arm of a `match move x` that looks deeper, such as `.RunAs { job: .Link(.Read { .. }), .. }`, makes what all other arms bind borrowed. Bind the whole there, `.RunAs { job, .. } => if job is .Link(..) { .. }`.
+- A group of layers can't hold one that takes arguments: name that one beside the group in each `provide`.
 - `chars.at(text, i + 1)` stops the program natively when `i` is a wide character, so add `chars.width(c)`.
 - `std.text.find` fails, and `text.find(..)` gives an `Option`.
 - A default for a field can't be a tuple, a tuple can't be assigned to, and long tuples can't be compared.

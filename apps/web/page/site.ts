@@ -4,6 +4,7 @@ import { findPackageJSON } from 'node:module';
 import { join } from 'node:path';
 import type { Page as Written } from '#blood/site/site.js';
 import { root } from '../build/folders.ts';
+import { LATIN } from '../build/fonts.ts';
 import type { Made, Page, Site } from '../build/site.ts';
 import { google } from '../signin/names.ts';
 import { addresses, EDITOR } from './addresses.ts';
@@ -37,7 +38,7 @@ type Head = Omit<import('#blood/site/site.js').Head, 'styles'>;
 export const headOf = (made: Made): Head => ({
   title: 'GT Page',
   logo: made.file(LOGO),
-  font: made.file(FONT),
+  font: made.font(FONT),
   early: made.early(style('workspace/appearance.js')),
   scripts: '',
 });
@@ -127,6 +128,8 @@ export const site: Site = {
   },
   server: 'page/server.ts',
   sheets: { '/mdx.css': ['editor/mdx.css', 'editor/mdxDocs.css'].map(style) },
+  // People write here, and a name from anywhere is in many texts.
+  letters: LATIN,
   constants: async ({ file }) => ({
     INSTALLERS: await installersThere(),
     ART: file('/celsus.png'),
@@ -158,14 +161,14 @@ export const site: Site = {
         html: (styles) => writePage({ ...head, styles }, lost),
       },
     ];
+    const scripts = (await made.embed('page/fonts.ts')) + made.script('editor');
     for (const { body, has } of await editor())
       pages.push({
         path: '/',
         also: EDITOR,
         has,
         styles: SHEETS,
-        html: (styles) =>
-          writePage({ ...head, styles, scripts: made.script('editor') }, body),
+        html: (styles) => writePage({ ...head, styles, scripts }, body),
       });
     return [...pages, ...(await around(made, head))];
   },

@@ -45,7 +45,9 @@ async function until(asked: string[], name: string) {
 test('a guide loads its fonts and the logo, and the rest when someone is about to use it', async () => {
   const { page, asked } = await open('/page/writing');
   // The date is in italics, and keys are as wide as each other. The logo is the icon of the tab too.
-  const names = asked.map((one) => one.replace(/^\/fonts\/(\w+).*/, '$1'));
+  const names = asked.map((one) =>
+    one.replace(/^\/fonts\/(\w+)-latin.*/, '$1')
+  );
   assert.deepEqual(Array.from(new Set(names)).sort(), [
     '/page/writing',
     'KatagamiMono',

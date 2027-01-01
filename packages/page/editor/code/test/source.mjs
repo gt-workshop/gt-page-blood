@@ -1,4 +1,6 @@
 // GT Page with documents that have code, whose time and colors a test makes up. It is asked with texts in JSON.
+import '../../../test/app.mjs';
+
 export const packages = ['page'];
 
 export const source = String.raw`
