@@ -75,37 +75,8 @@ void gt_app_menus(uint64_t window, const uint8_t *rows, size_t size, int64_t sho
 }
 void gt_app_allow(const uint8_t *lines, size_t count) { (void)lines, (void)count; }
 int64_t gt_app_next(void) { return -1; }
-
-// Takes what comes before the next mark, and goes on behind it.
-static char *take(char **rest, char mark) {
-    char *own = *rest, *end = strchr(own, mark);
-    *rest = end ? end + 1 : own + strlen(own);
-    if (end) *end = 0;
-    return own;
-}
-// Opens a menu with such rows at a place of the window, and waits until somebody has chosen one of them or gone elsewhere. Gives
-// its number, or -1.
-int64_t gt_app_open_menu(uint64_t number, const uint8_t *rows, size_t size, double x, double y) {
-    HWND window = blood_win_hwnd_for_host(number);
-    char *text = calloc(size + 1, 1), *rest = text;
-    if (!window || !text) return free(text), -1;
-    memcpy(text, rows, size);
-    HMENU menu = CreatePopupMenu();
-    for (UINT_PTR line = 1; *rest; line++) {
-        char *row = take(&rest, '\n');
-        // What it says comes after four other things.
-        for (int i = 0; i < 4; i++) take(&row, '\t');
-        wchar_t *label = wide(row, strlen(row));
-        AppendMenuW(menu, *row ? MF_STRING : MF_SEPARATOR, line, label);
-        free(label);
-    }
-    free(text);
-    double scale = GetDpiForWindow(window) / 96.0;
-    POINT at = {(LONG)(x * scale), (LONG)(y * scale)};
-    ClientToScreen(window, &at);
-    int line = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, at.x, at.y, window, NULL);
-    DestroyMenu(menu);
-    return line - 1;
+int64_t gt_app_open_menu(uint64_t window, const uint8_t *rows, size_t size, double x, double y) {
+    return (void)window, (void)rows, (void)size, (void)x, (void)y, -1;
 }
 
 // The window.
