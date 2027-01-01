@@ -34,7 +34,7 @@ static Font *open_font(const char *path, int index, uint32_t weight) {
   if (!library() || FT_New_Face(library(), path, index, &letters)) return NULL;
   Font *font = calloc(1, sizeof(Font));
   bool is_pictures = !FT_IS_SCALABLE(letters) && FT_HAS_FIXED_SIZES(letters);
-  if (!font || !(font->path = strdup(path)) || !(FT_IS_SCALABLE(letters) || is_pictures)) return FT_Done_Face(letters), free(font), NULL;
+  if (!font || !(FT_IS_SCALABLE(letters) || is_pictures) || !(font->path = strdup(path))) return FT_Done_Face(letters), free(font), NULL;
   font->is_pictures = is_pictures;
   font->index = index;
   font->weight = weight;

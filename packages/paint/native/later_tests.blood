@@ -1,0 +1,156 @@
+/// Large pictures that somebody paints beside a window, which goes on meanwhile.
+namespace paint.native
+
+/// A window of 200 by 200 points that nobody sees.
+priv fn opened(has_painter: bool) -> Option<Window> needs { ui.WindowHost } {
+    open(Opening { title: "Test", width: 200.0, height: 200.0, fonts: [], folder: "", is_hidden: true, has_painter })
+}
+/// The file of a red picture with so many pixels on each side.
+priv fn red_square(side: u32) -> Vec<u8> {
+    let rgba: Vec<u8> = Vec.filled(side.to_u64() * side.to_u64() * 4, 255)
+    for i in 0..rgba.len() { if i % 4 == 1 || i % 4 == 2 { rgba[i] = 0 } }
+    (try image.png_encode(image.Image { w: side, h: side, pixels: move rgba })).ok() ?? []
+}
+/// Shows a picture that is so many points wide and high, in the corner of a white page. Says which color is near its right edge.
+priv fn Window.show_square(mut w: Window, mut c: paint.Canvas, picture: u32, side: f64) -> u32 needs { ui.WindowHost, std.sys.Fs } {
+    c.clear()
+    c.fill(paint.rect(0.0, 0.0, 200.0, 200.0), styles.WHITE)
+    c.add(.Picture(paint.Picture { at: paint.rect(0.0, 0.0, side, side), picture }))
+    w.show(c)
+    w.pixels().color((side * 2.0).to_u32() - 3, 10)
+}
+/// How wide the pictures are that the processor has, in pixels.
+priv fn Window.widths(w: Window) -> Vec<u32> {
+    let out = [one.width for one in w.images.there.keys_view()]
+    out.sort()
+    out
+}
+
+test "the place of a large picture stays empty until somebody has painted it, and then another size is shown until the right one is there" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let .Some(w) = opened(true) else { return std.test.skip("There are no windows here") }
+        let c = paint.Canvas.new()
+        let picture = c.pictures.photo(red_square(600))
+        assert w.show_square(mut c, picture, 140.0) == WHITE && w.awaits_paintings() && w.next_frame() is .None
+        let .Some(first) = move w.next_painting(c.pictures) else { assert false; return }
+        // There is only one at a time, and the window goes on.
+        assert w.next_painting(c.pictures) is .None && w.awaits_paintings()
+        assert w.show_square(mut c, picture, 150.0) == WHITE
+        assert w.show_square(mut c, picture, 160.0) == WHITE
+        w.take_painting(first.done())
+        assert w.next_frame() is .Some(_)
+        assert w.show_square(mut c, picture, 160.0) == RED && w.next_frame() is .None && w.widths() == [280u32]
+        // What is painted next has the last size, and nobody paints the one between them.
+        let .Some(next) = move w.next_painting(c.pictures) else { assert false; return }
+        w.take_painting(next.done())
+        assert w.show_square(mut c, picture, 160.0) == RED && w.widths() == [320u32] && !w.awaits_paintings()
+        assert w.next_painting(c.pictures) is .None
+        w.close()
+    }
+}
+
+/// Shows a page that goes on below the window, where its second picture is. Somebody has scrolled that far up.
+priv fn Window.show_page(mut w: Window, mut c: paint.Canvas, second: u32, first: u32, up: f64) needs { ui.WindowHost, std.sys.Fs } {
+    c.clear()
+    c.begin_clip(paint.rect(0.0, 0.0, 200.0, 200.0), paint.round(0.0))
+    c.add(.Picture(paint.Picture { at: paint.rect(0.0, 210.0 - up, 150.0, 150.0), picture: second }))
+    c.add(.Picture(paint.Picture { at: paint.rect(0.0, 0.0 - up, 150.0, 150.0), picture: first }))
+    c.end_clip()
+    w.show(c)
+}
+
+test "a photo that is out of sight is painted last, and no frame waits for it" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let .Some(w) = opened(true) else { return std.test.skip("There are no windows here") }
+        let c = paint.Canvas.new()
+        let (near, seen) = (c.pictures.photo(red_square(600)), c.pictures.photo(red_square(600)))
+        w.show_page(mut c, near, seen, 0.0)
+        assert w.awaits_paintings()
+        let .Some(first) = move w.next_painting(c.pictures) else { assert false; return }
+        assert first.key.picture == seen
+        w.take_painting(first.done())
+        w.show_page(mut c, near, seen, 0.0)
+        assert !w.awaits_paintings()
+        let .Some(second) = move w.next_painting(c.pictures) else { assert false; return }
+        assert second.key.picture == near && !w.awaits_paintings()
+        // Somebody scrolls to it before it is done.
+        w.show_page(mut c, near, seen, 50.0)
+        assert w.awaits_paintings() && w.next_frame() is .None
+        w.take_painting(second.done())
+        assert w.next_frame() is .Some(_)
+        w.show_page(mut c, near, seen, 50.0)
+        assert !w.awaits_paintings() && w.next_painting(c.pictures) is .None && w.pixels().color(20, 390) == RED
+        w.close()
+    }
+}
+
+test "a small picture is there at once, and so is a large one where nobody paints beside the window" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let (.Some(w), .Some(other)) = (opened(true), opened(false)) else { return std.test.skip("There are no windows here") }
+        let c = paint.Canvas.new()
+        let (small, large) = (c.pictures.photo(red_square(500)), c.pictures.photo(red_square(600)))
+        assert w.show_square(mut c, small, 40.0) == RED && !w.awaits_paintings()
+        assert other.show_square(mut c, large, 40.0) == RED && !other.awaits_paintings()
+        w.close()
+        other.close()
+    }
+}
+
+test "a picture that is higher than the processor takes one is painted smaller, and stretched" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let .Some(w) = opened(false) else { return std.test.skip("There are no windows here") }
+        let c = paint.Canvas.new()
+        let picture = c.pictures.photo(red_square(600))
+        c.add(.Picture(paint.Picture { at: paint.rect(0.0, -9000.0, 100.0, 10000.0), picture }))
+        w.show(c)
+        assert w.pixels().color(197, 390) == RED && w.widths() == [164u32]
+        w.close()
+    }
+}
+
+test "nobody paints a picture again that is broken, and what was painted for another window is nobody's" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let (.Some(w), .Some(other)) = (opened(true), opened(true)) else { return std.test.skip("There are no windows here") }
+        let c = paint.Canvas.new()
+        let file = red_square(600)
+        file[file.len() / 2] = file[file.len() / 2] ^ 0xff
+        let picture = c.pictures.photo(move file)
+        assert w.show_square(mut c, picture, 40.0) == WHITE && other.show_square(mut c, picture, 40.0) == WHITE
+        let .Some(own) = move w.next_painting(c.pictures) else { assert false; return }
+        other.take_painting(own.done())
+        assert other.next_frame() is .None && other.awaits_paintings() && w.awaits_paintings()
+        let .Some(again) = move other.next_painting(c.pictures) else { assert false; return }
+        other.take_painting(again.done())
+        assert other.next_frame() is .Some(_)
+        assert other.show_square(mut c, picture, 40.0) == WHITE && !other.awaits_paintings()
+        // One that the document has lost meanwhile isn't painted any more.
+        let gone = c.pictures.photo(red_square(600))
+        assert other.show_square(mut c, gone, 40.0) == WHITE
+        c.pictures.forget(gone)
+        assert other.next_painting(c.pictures) is .None && !other.awaits_paintings()
+        w.close()
+        other.close()
+    }
+}
+
+test "the processor only keeps the size of a picture that is shown, and one for the next time that it comes into sight" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let .Some(w) = opened(false) else { return std.test.skip("There are no windows here") }
+        let c = paint.Canvas.new()
+        let picture = c.pictures.photo(red_square(600))
+        for side in [130.0f64, 140.0, 150.0] { let _ = w.show_square(mut c, picture, side) }
+        assert w.widths() == [300u32]
+        c.clear()
+        w.show(c)
+        assert w.widths() == [300u32]
+        // Those of icons stay, in all colors and sizes.
+        for side in [20.0f64, 30.0] { let _ = w.show_square(mut c, picture, side) }
+        assert w.widths() == [40u32, 60, 300]
+        // Once the document is gone, the next picture takes the place of its own.
+        c.pictures.forget(picture)
+        let another = c.pictures.photo(red_square(8))
+        let _ = w.show_square(mut c, another, 20.0)
+        assert w.widths() == [40u32, 40, 60]
+        w.close()
+    }
+}
