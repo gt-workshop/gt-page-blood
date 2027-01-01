@@ -80,16 +80,28 @@ export function finger({
 
   const isThere = async (target) => (await steps.find(...target).count()) > 0;
 
-  /** Opens what an element is in, if that's closed: the library or the notes. */
+  /** The buttons that open something in which an element can be: the library, the notes and the menu of the document. */
+  const doors = () => [
+    page.getByRole('button', { name: 'Toggle library', exact: true }),
+    page.getByRole('button', {
+      name: 'Toggle writing suggestions',
+      exact: true,
+    }),
+    page.getByRole('banner').locator('.dropdown > button').first(),
+  ];
+  /** Opens what an element is in, if that's closed. */
   async function open(target) {
     if (target[0] === 'frame' || (await isThere(target))) return;
-    for (const door of ['Toggle library', 'Toggle writing suggestions']) {
-      const button = ['button', door];
-      if (!(await isThere(button))) continue;
+    for (const [i, door] of doors().entries()) {
+      if (!(await door.count())) continue;
+      const use = async () => {
+        await asFinger(() => door.tap());
+        await after();
+      };
       await closeLibrary();
-      await steps.tap(...button);
+      await use();
       if (await isThere(target)) return;
-      if (door !== 'Toggle library') await steps.tap(...button);
+      if (i) await use();
     }
     await closeLibrary();
   }
@@ -225,7 +237,9 @@ export function finger({
     },
     async write(role, name, text, options = {}) {
       await press(await reach([role, name, options]));
-      await steps.press('Mod+a', { time: 0 });
+      // A phone has “Select all” in a menu of its own.
+      const field = steps.find(role, name, options);
+      await field.evaluate((element) => element.select());
       await steps.type(text, options);
     },
 

@@ -224,14 +224,13 @@ export function read({ noise, without, within }) {
     return said;
   }
 
-  function focus() {
+  /** Where an element is in the page. */
+  function pathTo(element) {
     const path = [];
-    let at = document.activeElement;
-    if (isLeftOut(at)) return LEFT_OUT;
-    while (at && at !== document.documentElement) {
-      if (!isWrapper(at)) path.unshift(title(at));
-      at = at.parentElement;
-    }
+    if (isLeftOut(element)) return LEFT_OUT;
+    for (let at = element; at; at = at.parentElement)
+      if (at !== document.documentElement && !isWrapper(at))
+        path.unshift(title(at));
     return path.slice(-4).join(' > ');
   }
 
@@ -299,7 +298,8 @@ export function read({ noise, without, within }) {
 
   return stored().then((kept) => ({
     page: lines,
-    focus: focus(),
+    focus: pathTo(document.activeElement),
+    pointed: pathTo([...document.querySelectorAll(':hover')].at(-1)),
     selection: selection(),
     stored: kept,
     title: document.title,

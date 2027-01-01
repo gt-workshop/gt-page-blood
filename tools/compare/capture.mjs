@@ -25,6 +25,7 @@ export async function capture({
   origin,
   read,
   without,
+  hasFinger,
 }) {
   const { data } = await devtools.send('Page.captureScreenshot', {
     format: 'png',
@@ -71,6 +72,8 @@ export async function capture({
     frames,
     accessibility: tree(nodes, leftOut, last),
     focus: [seen.focus],
+    // What a finger has touched looks as if a mouse were over it, until the next touch.
+    pointed: hasFinger ? [seen.pointed] : [],
     selection: seen.selection,
     title: [seen.title],
     address: [seen.address],
