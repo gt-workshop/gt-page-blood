@@ -21,7 +21,7 @@ export function hands() {
       element.localName
     ).slice(0, 60);
 
-  /** Without the document. What somebody does there is in the scenes of ../random.mjs. */
+  /** Without the document, in which ./walks.mjs finds its places with ../random.mjs. */
   function canPress(element, front) {
     if (!front && element.closest('.real-page')) return false;
     // A menu that fades away can't be clicked any more.
