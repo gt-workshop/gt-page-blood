@@ -1,0 +1,252 @@
+/// The types that only the JavaScript printed here looks into. A fast build gives their fields a letter each and their
+/// variants a number, which no minifier can do: it can't tell who else reads them.
+///
+/// Others see what the entry takes and gives, and what a binding hands to code that isn't ours, each with all that is in
+/// it. A binding that only passes a value on, such as `js.expr("#0")`, `js.expr("#1(#0)")` or one that says `opaque`,
+/// doesn't look into it. But then one object has two types, so whoever looks into one of them looks into the other.
+namespace blood.js
+
+priv struct Outside {
+    /// The names of the types that are looked into.
+    open: Set<str> = Set.new()
+    /// The types that were followed, by their text, and those still to follow.
+    followed: Set<str> = Set.new()
+    next: Vec<Outline> = []
+    /// What else an object of a type is, by the text of the type.
+    same: Map<str, Vec<Outline>> = Map.new()
+    /// The types of what bindings put in a property and get from one, by its name. One that is in both keeps what is ours.
+    put: Map<str, Vec<str>> = Map.new()
+    got: Map<str, Vec<str>> = Map.new()
+}
+
+/// The structs and enums of the project that nobody else looks into. `wanted` is what the entry exports.
+pub fn find_unseen(w: Whole, wanted: Vec<str>) -> Set<str> {
+    let out = Set.new<str>()
+    if !w.fast || w.survey.cut { return out }
+    let s = Outside {}
+    for m in w.members.values_view() {
+        if !w.survey.called.contains(m.name) { continue }
+        let code = plain_code(code_of(w, m) ?? continue)
+        if property_set(code) is .Some((name, k)) { for all in instances(w, m) { if k < all.len() { s.put.push_entry(name.clone(), stripped(all[k]).text()) } } }
+        if property_in(code, code.len()) is .Some(name) { for all in instances(w, m) { s.got.push_entry(name.clone(), stripped(all[all.len() - 1]).text()) } }
+    }
+    for m in w.members.values_view() {
+        // What nobody calls looks into nothing.
+        if m.sig.node is .Fn && !w.survey.called.contains(m.name) || fact_of(w.facts, m.name).binding is .Some(b) && b.opaque { continue }
+        if code_of(w, m) is .Some(code) { for all in instances(w, m) { s.reads(w, code, all) } }
+        // Each of these is a part of somebody else's library.
+        else if fact_of(w.facts, m.name).binding is .Some { for all in instances(w, m) { for o in all { s.look(o) } } }
+        // React makes the object that a component takes.
+        else if returns_element(m) { for o in types_of(m) { s.look(o) } }
+        // What tells the variants of an untagged enum apart is what they hold.
+        else if w.untagged.contains(m.name) { for f in fields_of(m) { s.look(f) } }
+    }
+    for name in wanted { if w.members.get_view_str(name) is .Some(m) { s.exports(w, m) } }
+    while s.next.try_pop() is .Some(o) { s.follow(w, o) }
+    for m in w.members.values_view() { if can_hide(w, m) && !s.open.contains(m.name) { let _ = out.insert(m.name.clone()) } }
+    out
+}
+
+/// Whether the names in a type are this compiler's to choose: nobody said how JavaScript spells them.
+priv fn can_hide(w: Whole, m: Member) -> bool {
+    if ["std.", "js.", "react.", "bind."].any({ p => m.name.starts_with(p) }) { return false }
+    if w.untagged.contains(m.name) || w.frozen.contains(m.name) || w.settable.contains(m.name) || directive(m.docs, "ts: ") is .Some { return false }
+    if w.cases.lookup(m.name) is .Some(style) && style != NUMBERS { return false }
+    match m.sig.node { .Struct { fields, .. } => fields.len() > 0 && !is_handle(m), .Enum => true, _ => false }
+}
+/// Whether the type is a name for an object that only bindings know.
+priv fn is_handle(m: Member) -> bool { m.sig.node is .Struct { fields, .. } && fields.len() == 1 && is_raw(fields[0]) }
+
+/// The JavaScript of a function that is nothing else: a binding's, or its twin in a fast build.
+priv fn code_of(w: Whole, m: Member) -> Option<str> {
+    if fact_of(w.facts, m.name).binding is .Some(b) { return if b.mark is .Expr { b.texts.get_cloned(0) } else { .None } }
+    let code = m.twin.clone() ?? return .None
+    .Some(if code.starts_with("!") { code[1..code.len()].clone() } else { code })
+}
+/// What a function takes, and then what it gives.
+priv fn types_of(m: Member) -> Vec<Outline> {
+    let .Fn { params, ret, .. } = m.sig.node else { return [] }
+    let out = [outline_of(m, m.sig.types, m.own, p.ty) for p in params]
+    out.push(outline_of(m, m.sig.types, m.own, ret))
+    out
+}
+/// The same, for all the types that a generic function is used at.
+priv fn instances(w: Whole, m: Member) -> Vec<Vec<Outline>> {
+    let all = types_of(m)
+    if m.sig.generics.len() == 0 { return [all] }
+    let .Some(uses) = w.survey.uses.get_view_str(m.name) else { return [] }
+    [[o.filled(with) for o in all] for with in uses]
+}
+/// An `Option` is its value, and a `js.Fn` its function.
+priv fn stripped(o: Outline) -> view Outline from { o } {
+    let at: view Outline = o
+    loop { if (at.name == OPTION || at.name == "js.Fn") && at.parts.len() == 1 { at = at.parts[0] } else { break } }
+    at
+}
+/// Whether a value has no parts that anyone could look into, or nobody knows which.
+priv fn is_flat(o: Outline) -> bool { o.parts.len() == 0 && (is_plain_name(o.name) || o.name == ANY || o.name == PARAM) }
+
+/// Notes that others look into values of this type.
+priv fn Outside.look(mut s: Outside, o: Outline) {
+    let of = stripped(o)
+    if is_flat(of) { return }
+    // One that gets larger inside of itself is followed part by part.
+    if of.size() > MOST_PARTS { for p in of.parts { s.look(p) }; s.look(Outline { name: of.name.clone() }); return }
+    if s.followed.insert(of.text()) { s.next.push(of.to_owned()) }
+}
+/// Goes on to what is in a value that others look into.
+priv fn Outside.follow(mut s: Outside, w: Whole, o: Outline) {
+    for p in o.parts { s.look(p) }
+    for x in s.same.get_cloned(o.text()) ?? [] { s.look(x) }
+    let .Some(m) = w.members.get_view_str(o.name) else { return }
+    let _ = s.open.insert(o.name.clone())
+    for f in fields_of(m) { s.look(f.filled(o.parts)) }
+    if m.sig.node is .Refined { base, .. } { s.look(outline_of(m, m.sig.types, m.own, base)) }
+}
+/// Notes that a value of one type is the same object as one of the other.
+priv fn Outside.link(mut s: Outside, w: Whole, one: Outline, other: Outline) {
+    let (a, b) = (stripped(one), stripped(other))
+    if a.text() == b.text() || a.name == TUPLE && a.parts.len() == 0 || b.name == TUPLE && b.parts.len() == 0 { return }
+    if a.name == b.name && a.parts.len() == b.parts.len() && a.parts.len() > 0 { for i in 0..a.parts.len() { s.link(w, a.parts[i], b.parts[i]) }; return }
+    let handles = [a, b].any { o => w.members.get_view_str(o.name) is .Some(m) && is_handle(m) }
+    // Two types that name the parts of one object have to agree on them, and text made of a variant is its name.
+    if is_flat(a) || is_flat(b) || !handles { s.look(a); s.look(b); return }
+    s.same.push_entry(a.text(), b.to_owned())
+    s.same.push_entry(b.text(), a.to_owned())
+}
+
+/// Notes what the code of a binding does with what it takes, and with what it gives, which is the last of `all`.
+priv fn Outside.reads(mut s: Outside, w: Whole, code: str, all: Vec<Outline>) {
+    let gives = all.len() - 1
+    let text = plain_code(code)
+    if text == "undefined" || text == "null" { return }
+    if argument_of(text) is .Some(k) && k < gives { s.link(w, all[k], all[gives]); return }
+    if text.len() == 9 && (text[2..7] == " === " || text[2..7] == " !== ") && argument_of(text[0..2]) is .Some && argument_of(text[7..9]) is .Some { return }
+    if property_set(text) is .Some((name, k)) && k < gives {
+        s.look(all[argument_of(text[0..2]) ?? 0])
+        if !is_noted(s.got, name, all[k]) { s.look(all[k]) }
+        return
+    }
+    if property_in(text, text.len()) is .Some(name) {
+        s.look(all[argument_of(text[0..2]) ?? 0])
+        if !is_noted(s.put, name, all[gives]) { s.look(all[gives]) }
+        return
+    }
+    let at = std.text.find(text, "(") ?? text.len()
+    if at < text.len() && closes(text, at) == text.len() - 1 {
+        let args = arguments(text[at + 1..text.len() - 1])
+        let known = args.all { a => argument_of(a) is .Some(k) && k < gives || is_digits(a) || a == "#signal" }
+        // A function of the program that is only called.
+        if argument_of(text[0..at]) is .Some(f) && f < gives && stripped(all[f]).name == "fn" {
+            let takes = stripped(all[f]).parts.clone()
+            let back = takes.try_pop() ?? Outline { name: ANY.clone() }
+            for i in 0..args.len() {
+                let to = takes.get_cloned(i) ?? Outline { name: ANY.clone() }
+                if argument_of(args[i]) is .Some(k) && k < gives { s.link(w, all[k], to) } else { s.look(to); s.looks_in(args[i], all) }
+            }
+            s.link(w, back, all[gives])
+            return
+        }
+        // The runtime only hands on what it gets, and the types of a binding say where it comes out again.
+        if known && text.starts_with("$$.") && is_chain(text[1..at]) { return }
+        // A list of ours holds what it is given.
+        if known && argument_of(text[0..std.num.min(2, at)]) is .Some(k) && k < gives && stripped(all[k]).name == LIST && [".splice", ".push", ".unshift"].any({ name => text[2..at] == name }) { return }
+    }
+    s.looks_in(text, all)
+    s.look(all[gives])
+}
+priv fn is_noted(types: Map<str, Vec<str>>, name: str, o: Outline) -> bool { types.get_view(name) is .Some(known) && known.contains(stripped(o).text()) }
+/// Notes that code looks into each of these that it names.
+priv fn Outside.looks_in(mut s: Outside, code: str, all: Vec<Outline>) {
+    for i in 0..code.len() { if i + 2 <= code.len() && code.byte(i) == '#' && argument_of(code[i..i + 2]) is .Some(k) && k + 1 < all.len() { s.look(all[k]) } }
+}
+
+/// Code without the parentheses around it, and without what it says for nothing.
+priv fn plain_code(code: str) -> str {
+    let text = code.trim()
+    for end in [" ?? null", " ?? undefined"] { if text.ends_with(end) && argument_of(text[0..text.len() - end.len()]) is .Some { return text[0..2].clone() } }
+    if text.starts_with("(") && closes(text, 0) == text.len() - 1 { return plain_code(text[1..text.len() - 1].clone()) }
+    for end in [" ?? null", " ?? undefined"] { if text.ends_with(end) && property_in(text, text.len() - end.len()) is .Some { return text[0..text.len() - end.len()].clone() } }
+    text
+}
+/// `3` for `#3`.
+priv fn argument_of(code: str) -> Option<u64> { if code.len() == 2 && code.byte(0) == '#' && code.byte(1) >= '0' && code.byte(1) <= '9' { .Some((code.byte(1) - '0').to_u64()) } else { .None } }
+/// `name` for `#0.name`, in code that ends at `to`.
+priv fn property_in(code: str, to: u64) -> Option<str> {
+    if to < 4 || argument_of(code[0..2]) is .None || !is_chain(code[2..to]) || code[3..to].contains(".") { return .None }
+    .Some(code[3..to].clone())
+}
+/// `name` and 1 for `#0.name = #1`.
+priv fn property_set(code: str) -> Option<(str, u64)> {
+    if code.len() < 9 || code[code.len() - 5..code.len() - 2] != " = " { return .None }
+    let k = argument_of(code[code.len() - 2..code.len()])?
+    .Some((property_in(code, code.len() - 5)?, k))
+}
+/// Whether this is names with a dot before each.
+priv fn is_chain(code: str) -> bool {
+    if code.len() < 2 || code.byte(0) != '.' { return false }
+    for i in 0..code.len() { if !(is_word(code.byte(i)) || code.byte(i) == '.') { break false } } else { true }
+}
+/// The arguments of a call, which commas part.
+priv fn arguments(code: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let (from, i): (u64, u64) = (0, 0)
+    while i < code.len() {
+        let b = code.byte(i)
+        if b == '(' || b == '[' || b == '{' { i = closes(code, i) + 1; continue }
+        if b == '"' || b == '\'' || b == '`' { i = past_quote(code, i); continue }
+        if b == ',' { out.push(code[from..i].clone().trim()); from = i + 1 }
+        i += 1
+    }
+    if !code[from..code.len()].clone().trim().is_empty() { out.push(code[from..code.len()].clone().trim()) }
+    out
+}
+
+/// Notes what someone who imports a definition can look into.
+priv fn Outside.exports(mut s: Outside, w: Whole, m: Member) {
+    for g in m.sig.generics { for b in g.bounds { s.operations(m, m.row(b.target)) } }
+    match m.sig.node {
+        .Fn { needs, fails, .. } => {
+            for o in types_of(m) { s.look(o) }
+            for f in fails { s.look(Outline { name: named_from(m, m.own, f).to_owned() }) }
+            for n in needs { s.operations(m, m.row(n)) }
+        }
+        .Const { ty, .. } => s.look(outline_of(m, m.sig.types, m.own, ty))
+        .Struct | .Enum | .Refined => s.look(Outline { name: m.name.clone() })
+        .Impl { target, args, self_ty, .. } => {
+            s.look(outline_of(m, m.sig.types, m.own, self_ty))
+            for a in args { s.look(outline_of(m, m.sig.types, m.own, a)) }
+            s.operations(m, m.row(target))
+        }
+        .Layer { params, services, .. } => {
+            for p in params { s.look(outline_of(m, m.sig.types, m.own, p.ty)) }
+            for x in services { s.operations(m, m.row(x)) }
+        }
+        _ => ()
+    }
+}
+/// Notes what the operations of a service or a trait take and give, for one that JavaScript calls or makes. `m` is who
+/// mentions it: a service by itself doesn't know what the types of its operations are called.
+priv fn Outside.operations(mut s: Outside, m: Member, row: Option<u32>) {
+    let sig = m.env.sig_view((row ?? return).to_u64())
+    let .Service { ops, .. } | .Trait { ops, .. } = sig.node else { return }
+    for op in ops {
+        for p in op.params { s.look(outline_of(m, sig.types, row, p.ty)) }
+        s.look(outline_of(m, sig.types, row, op.ret))
+        for f in op.fails { s.look(Outline { name: named_from(m, row, f).to_owned() }) }
+    }
+}
+
+/// The name of a part by its place: a letter, without the `v` that a cell keeps its value in.
+priv fn letter(i: u64) -> str {
+    let all = "abcdefghijklmnopqrstuwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    if i < all.len() { all[i..i + 1].clone() } else { "${letter(i / all.len() - 1)}${letter(i % all.len())}" }
+}
+/// What a field of a struct is called, the one at `i`.
+priv fn struct_field(w: Whole, owner: str, name: str, i: u64) -> str {
+    if w.unseen.contains(owner) { return letter(i) }
+    let style = w.cases.lookup(owner) ?? return js_field(name)
+    if style == "Camel" { js_field(name) } else { styled(style, name) }
+}
+/// The same for what a variant of an enum holds.
+priv fn variant_field(w: Whole, owner: str, name: str, i: u64) -> str { if w.unseen.contains(owner) { letter(i) } else { js_field(name) } }
