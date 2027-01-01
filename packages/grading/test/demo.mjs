@@ -104,8 +104,22 @@ fn mark_in(v: json.Value) -> doc.Mark fails { json.Bad } {
 }
 fn place(v: json.Value, key: str, p: doc.Pool, d: doc.Node) -> u64 fails { json.Bad } { p.from_units(d, json.field<u64>(v, key)?) }
 ${world}`;
-const uses = ['chars', 'doc', 'doc.decorations', 'grader.core', 'grading', 'json'];
-const theirs = ['grader', 'grader.en', 'grader.en_us', 'segments', 'urls', 'yaml'];
+const uses = [
+  'chars',
+  'doc',
+  'doc.decorations',
+  'grader.core',
+  'grading',
+  'json',
+];
+const theirs = [
+  'grader',
+  'grader.en',
+  'grader.en_us',
+  'segments',
+  'urls',
+  'yaml',
+];
 // `urls.decode`, which reads the tags of YAML, has no checked build.
 const { fast } = await build(source, uses, { onlyFast: true });
 
@@ -116,8 +130,12 @@ export const builds = Object.entries({
 }).map(([name, answer]) => ({
   name,
   ask: (questions) =>
-    answer(questions.map((question) => JSON.stringify(question))).map((text, i) => {
-      if (/^[[{]/.test(text)) return JSON.parse(text);
-      throw new Error(`${name} says ${text} to ${JSON.stringify(questions[i])}`);
-    }),
+    answer(questions.map((question) => JSON.stringify(question))).map(
+      (text, i) => {
+        if (/^[[{]/.test(text)) return JSON.parse(text);
+        throw new Error(
+          `${name} says ${text} to ${JSON.stringify(questions[i])}`
+        );
+      }
+    ),
 }));
