@@ -1,0 +1,144 @@
+/// A list with all of its choices in sight, for a dialog. A picker there would open a second list over the first. A long
+/// one has a field for searching.
+namespace page.ui
+
+/// One of the choices.
+pub struct Row {
+    pub value: str
+    pub label: str
+    pub icon: Option<icons.Icon> = .None
+    pub note: str = ""
+    /// How far it is indented.
+    pub level: u32 = 0
+    /// What it is in. That takes the place of the indent among the results of a search.
+    pub context: str = ""
+}
+
+/// What is chosen, and what someone looks for.
+pub struct Choice {
+    pub value: str
+    pub query: str = ""
+    /// What was chosen when the list appeared. It is chosen again when a search finds nothing.
+    pub first: str
+}
+pub fn Choice.of(value: str) -> Choice { Choice { value: value.clone(), first: value.clone() } }
+
+/// From how many choices on there is a field for searching.
+priv const MANY: u64 = 10
+
+/// Shows the choices. `send` gets what is chosen and looked for after every change.
+pub fn choices(mut v: view.View<page.Msg>, label: str, c: Choice, rows: [Row], send: |Choice| -> page.Msg) {
+    let is_long = rows.len() > MANY
+    let found = search(rows, c.query)
+    let searching = !library.trim(c.query).is_empty()
+    if is_long { search_field(mut v, c, rows, send) }
+    v.el(.Fieldset, "choices") { mut v =>
+        v.label(label)
+        v.flag(.DataSearchable, is_long)
+        v.style("--rows", "${rows.len()}")
+        v.behavior(.Chosen(c.query.clone()))
+        if is_long { result_line(mut v, c, rows, found, searching) }
+        // The arrows lead from the field to the row that is chosen, or to the first one.
+        let has_chosen = found.any { i => rows[i].value == c.value }
+        for k in 0..found.len() {
+            let row = rows[found[k]]
+            let is_entry = row.value == c.value || !has_chosen && k == 0
+            choice(mut v, c, row, searching, is_entry, send)
+        }
+    }
+}
+
+priv fn search_field(mut v: view.View<page.Msg>, c: Choice, rows: [Row], send: |Choice| -> page.Msg) {
+    v.input("") { mut v =>
+        v.name("choice-search")
+        v.role("searchbox")
+        v.label(SEARCH)
+        v.placeholder(SEARCH)
+        v.attr(.Autocomplete, "off")
+        v.value(c.query)
+        v.on_input { text => send(c.look_for(rows, text)) }
+        v.on_key { key => if key.key == "ArrowDown" && !key.composing && !search(rows, c.query).is_empty() { .Take(.Ui(.Focus("choice"))) } else { .Pass } }
+    }
+}
+
+/// Chooses the best match, so that Enter never acts on a row that the search has hidden.
+priv fn Choice.look_for(c: Choice, rows: [Row], text: str) -> Choice {
+    let found = if library.trim(text).is_empty() { [] } else { search(rows, text) }
+    let best = for i in found { if rows[i].value != c.first { break rows[i].value.clone() } } else { c.first.clone() }
+    Choice { value: best, query: text.clone(), first: c.first.clone() }
+}
+
+/// Says what the search has chosen, or that it found nothing.
+priv fn result_line(mut v: view.View<page.Msg>, c: Choice, rows: [Row], found: [u64], searching: bool) {
+    v.el(.Output, "") { mut v =>
+        if found.is_empty() {
+            v.flag(.DataEmpty, true)
+            v.text(NO_MATCHES)
+        } else if searching {
+            for i in found {
+                if rows[i].value == c.value { v.text(if rows[i].context.is_empty() { rows[i].label.clone() } else { "${rows[i].label}, ${rows[i].context}" }) }
+            }
+        }
+    }
+}
+
+priv fn choice(mut v: view.View<page.Msg>, c: Choice, row: Row, searching: bool, is_entry: bool, send: |Choice| -> page.Msg) {
+    v.el(.Label, "") { mut v =>
+        v.key(row.value)
+        v.style("--level", if searching { "0" } else { "${row.level}" })
+        v.input("") { mut v =>
+            if is_entry { v.name("choice") }
+            v.kind("radio")
+            v.attr(.Name, "choice")
+            v.value(row.value)
+            v.checked(row.value == c.value)
+            v.on(.Change, send(Choice { value: row.value.clone(), ..c.clone() }))
+            // Text that is typed on a row goes on in the field.
+            v.on_key { key => if is_letter(key) { .Send(.Ui(.Focus("choice-search"))) } else { .Pass } }
+        }
+        if row.icon is .Some(mark) { inline_icon(mut v, mark) }
+        v.span("") { mut v =>
+            v.text(row.label)
+            if searching && !row.context.is_empty() {
+                v.el(.Small, "") { mut v =>
+                    v.title(row.context)
+                    v.text(row.context)
+                }
+            }
+        }
+        if !row.note.is_empty() { v.say(.Small, "", row.note) }
+        icons.show(mut v, icons.CHECK, 14)
+    }
+}
+
+/// Whether a key types something other than a space.
+priv fn is_letter(key: view.Key) -> bool {
+    key.key != " " && chars.units(key.key) == 1 && !(key.held.command() || key.held.alt)
+}
+
+/// The rows that fit a search, by their numbers. Every word has to be in a row, and one of them in its own name. Names that
+/// start with what someone typed come first.
+pub fn search(rows: [Row], query: str) -> Vec<u64> {
+    let text = library.trim(fold(query))
+    if text.is_empty() { return [i for i in 0..rows.len()] }
+    let words = [word.clone() for word in std.text.split_whitespace(text)]
+    let first: Vec<u64> = []
+    let others: Vec<u64> = []
+    for i in 0..rows.len() {
+        let name = fold(rows[i].label)
+        let place = fold(rows[i].context)
+        if words.any({ word => name.contains(word) }) && words.all({ word => name.contains(word) || place.contains(word) }) {
+            if name.starts_with(text) { first.push(i) } else { others.push(i) }
+        }
+    }
+    first.append_copy(others)
+    first
+}
+
+/// A text without accents and capitals, so that `cafe` finds `Café`.
+/// js: #0.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+priv fn fold(text: str) -> str {
+    let out = ""
+    for c in chars.decomposed(text).chars() { if !chars.is_mark(c) { out.push_char(c) } }
+    chars.lower(out)
+}
