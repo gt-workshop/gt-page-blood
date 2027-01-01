@@ -33,6 +33,7 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `paint`, `paint.native`                        | What a window shows, as plain data, and the window that shows it                           |
 | `icons`                                        | Icons                                                                                      |
 | `page`, `page.web`                             | GT Page: its state, its messages and its screens, and how it starts in a browser           |
+| `app.native`                                   | GT Page as an app on a computer: one copy at a time, its window, its menus, its updates    |
 | `site`, `site.web`, `site.node`, `site.google` | The other pages of gt.page, what its server answers, and the page that signs in to Google  |
 | `docs`, `docs.web`                             | The documentation: its guides, its search, and what its pages do in a browser              |
 | `js`, `npm.*`                                  | What only JavaScript needs: bindings, and gt-grader's npm packages                         |
