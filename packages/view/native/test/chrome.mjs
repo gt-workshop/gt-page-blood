@@ -331,6 +331,10 @@ async function look() {
       !/^(checkbox|radio|range|file|hidden|button|submit|reset|color)$/.test(
         e.type
       ));
+  const isInField = () => {
+    const { isCollapsed, anchorNode, anchorOffset } = getSelection();
+    return isCollapsed && isField(anchorNode?.childNodes[anchorOffset]);
+  };
   const saysAll = () =>
     ![...document.querySelectorAll('input, select, textarea, [alt]')].some(
       (e) => getSelection().containsNode(e, true)
@@ -383,13 +387,9 @@ async function look() {
       .sort(),
     places,
     fields,
-    // What is selected on the page. A field says that by itself, and for the page that is a place without a length. Only a
+    // What is selected on the page. A field says that by itself, and for the page that is the place before the field. Only a
     // copy has what the controls say in between.
-    selected: getSelection().isCollapsed
-      ? ''
-      : saysAll()
-        ? String(getSelection())
-        : null,
+    selected: isInField() ? '' : saysAll() ? String(getSelection()) : null,
     copied: window.copied ?? null,
     markup: window.markup ?? '',
     scrolled,
