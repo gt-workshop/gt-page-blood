@@ -16,6 +16,7 @@ GT Page's window is drawn with `ui`, Blood's own library for windows. Some thing
 - `held-keys.patch` (Mac): somebody who holds a key and picks an accented letter gets that one in the place of the first. Blood's `ui` doesn't tell the system which letter stands before the cursor, and doesn't pass on that one goes, so that both are there afterwards. `held-keys.m` tries it in a window that nobody sees.
 - `menu-key.patch` (all systems): the key that opens menus, as most keyboards for Windows and Linux have it. Blood's `ui` doesn't tell about it.
 - `narrow.patch` (all systems): a text is seen through an opening of one pixel too, as in the strips of something that gets fainter towards one side. Blood's `ui` leaves a text out where no more than half a point of it is seen, which is a whole pixel on most screens of today.
+- `older-linux.patch` (Linux): the window can also be built for systems with a Wayland before 1.20, such as Ubuntu 20.04 and Debian 11, which the app is linked with. The generated code in `ui` calls a function that came with that version.
 - `zoom.patch` (all systems): what is in a window can be zoomed from 25 % to 500 % as in a browser, and the window keeps its size. Blood's `ui` stops at 75 % and 200 %, and on Windows and Linux it makes the window itself larger or smaller, up to 160 %.
 
 They go in by the order of their names.

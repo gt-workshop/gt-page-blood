@@ -31,11 +31,11 @@ An app that is packaged without a signature keeps its secrets in the keychain un
 | Linux x64          | `pnpm package:desktop --target=linux-x64`     | `GT-Page-Linux-x64.AppImage` and `GT-Page-Linux-x64.deb`     |
 | Linux ARM64        | `pnpm package:desktop --target=linux-arm64`   | `GT-Page-Linux-arm64.AppImage` and `GT-Page-Linux-arm64.deb` |
 
-A Mac builds the programs for both kinds of Macs and of Linux. For Linux it needs `brew install llvm lld`, and the first build downloads the libraries of Debian 12, which are the same on every computer: see [build/linux.ts](build/linux.ts).
+A Mac builds the programs for both kinds of Macs and of Linux. For Linux it needs `brew install llvm lld`, and the first build downloads the libraries of Debian 11, which are the same on every computer: see [build/linux.ts](build/linux.ts).
 
 The program for Windows has to be built on Windows, and the files beside it on one of the others, because our compiler to JavaScript makes some of them. `pnpm build:desktop --resources=FOLDER` writes those files, and `pnpm package:desktop --resources=FOLDER` takes them. `--program=PATH` packs a program that is there already, on any computer.
 
-The app needs macOS 14.4, or a Linux with glibc 2.35 and a driver for Vulkan, such as Ubuntu 22.04 and Debian 12. Intel and AMD processors need AVX2.
+The app needs macOS 14.4, Windows 10 from version 1809 on, or a Linux with glibc 2.30 and a driver for Vulkan, such as Ubuntu 20.04, Debian 11 and Red Hat 9. It runs on every processor that these systems run on.
 
 [A workflow](../../.github/workflows/app.yml) does all of this on GitHub's computers. It makes the installers on each system, installs them, tries the installed app and removes it again. For a change it does so on the newest systems, and every night on the oldest ones as well. `gh workflow run app.yml --ref BRANCH` starts it for a branch, and the run keeps its installers for a week. Nobody has signed them, so they are only for trying out.
 
@@ -78,10 +78,12 @@ Nothing here publishes anything by itself.
 
 People who have the Electron app get this one as an update, and nothing changes in how they do that. It reads the same lists, looks for the same file names, and finds an app with the same name and identifier:
 
-- **On a Mac** it downloads the ZIP and hands it to Squirrel. That only accepts an app with the same identifier, signed by the same team, puts it in the place of the old one, and starts a program of its own out of the new app to open it. Ours has a script at that place, see `followElectron` in [build/mac-app.ts](build/mac-app.ts). The list asks for macOS 14.4, so an older Mac keeps the Electron app and hears of nothing.
+- **On a Mac** it downloads the ZIP and hands it to Squirrel. That only accepts an app with the same identifier, signed by the same team, puts it in the place of the old one, and starts a program of its own out of the new app to open it. Ours has a script at that place, see `followElectron` in [build/mac-app.ts](build/mac-app.ts).
 - **On Windows** it checks the publisher if it was packaged with one, and runs our wizard without showing it. That removes the old app, installs ours in the same folder, with the same shortcuts, and starts it.
 - **An AppImage** is replaced by ours under its old name and started. The entry in the menu of applications still leads to it.
 - **A Debian package** is installed over the old one, after the system has asked for the password, because both have the same name.
+
+The Electron app runs on older systems than ours. The lists say how old a system can be, and on one before that the Electron app stays as it is and hears of nothing.
 
 The documents and settings of the Electron app are taken over at the first start and stay where they are. Connected accounts are encrypted with a key of Electron's, which ours can't ask for without a question that would frighten people, so they connect again.
 
