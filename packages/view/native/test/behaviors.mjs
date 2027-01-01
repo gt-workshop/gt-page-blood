@@ -390,6 +390,15 @@ const beside = (state, { above = 0, inside = [], ...size } = {}) => [
       ]
     : []),
 ];
+/** Rows, and a window beside the text below them. */
+const listed = (...names) => [
+  named(0, 'div', 'list', { hears: ['Click'] }),
+  ...names.map((name) =>
+    named(1, 'button', name, { class: 'row', text: name, hears: ['Click'] })
+  ),
+  named(0, 'div', 'text', { text: 'Read the guide today.' }),
+  ...beside({}).slice(5),
+];
 const scrolled = (y) => [mouse('move', 'area', 400, 100), wheel(0, y)];
 const item = button(1, 'item');
 const windows = () => [
@@ -463,6 +472,17 @@ const windows = () => [
     show(beside({ turn: 3 }, { inside: [item] })),
     ...keys('Tab', 'Tab', 'Tab', 'Escape'),
     show(beside())
+  ),
+  play(
+    'nothing closes for a row that is taken out and put back further down',
+    show(listed('a', 'b', 'c')),
+    mouse('down', 'a', 10, 10),
+    show(listed('b', 'c', 'a')),
+    mouse('up', 'b', 10, 10),
+    // For one that goes up, the others go down.
+    mouse('down', 'a', 10, 10),
+    show(listed('a', 'b', 'c')),
+    mouse('up', 'c', 10, 10)
   ),
 ];
 
