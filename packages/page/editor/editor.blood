@@ -77,12 +77,12 @@ pub enum Msg {
     DismissProblem
     /// Gives the document the focus.
     Focus
+    /// The same, with everything in it selected.
+    SelectEverything
     Writing(page.editor.writing.Msg)
     Notes(page.editor.notes.Msg)
     Fixes(page.editor.fixes.Msg)
     Mdx(page.editor.mdx.Msg)
-    /// The same, with everything in it selected.
-    SelectEverything
 }
 
 /// What only the view of the document can do. Each platform does it at once.
@@ -133,7 +133,8 @@ pub fn on_rest(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, 
         .Fixes(own) => if page.is_app() { page.editor.fixes.on(mut s, own, mut c) }
         .Mdx(own) => page.editor.mdx.on(mut s, move own, mut c)
         .SelectEverything => select_everything(mut s, mut c)
-        _ => ()
+        // For [[on]].
+        .Edit(_) | .Settle | .Warn(_) | .DismissProblem | .Focus => ()
     }
 }
 
@@ -164,7 +165,7 @@ priv fn edit(mut s: page.State, move tr: doc.Transaction, mut c: view.Commands<p
 priv fn Open.apply(mut o: Open, mut tr: doc.Transaction, now: u64) {
     o.now.apply(mut o.pool, mut tr, now)
     if tr.doc_changed() { o.changed_at = now }
-    o.images = selected_images(o.pool, o.now)
+    o.images = doc.decorations.selected_images(o.pool, o.now.doc, o.now.selection)
     o.is_behind = true
 }
 /// Lets what a browser loads later follow an edit, before which `was` was selected.
@@ -191,17 +192,22 @@ priv fn Open.tell(mut o: Open, mut s: State, tr: doc.Transaction, mut c: view.Co
 }
 /// Makes an edit that a command gives, if it gives one. Says whether it does.
 pub fn carry_out(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>, command: |doc.State, mut doc.Pool| -> Option<doc.Transaction>) -> bool {
-    let .Some(tr) = edit_by(mut s, command) else { return false }
+    let .Some(tr) = in_document(mut s, command) else { return false }
     edit(mut s, move tr, mut c)
     true
 }
-/// The edit of the open document that a command gives, if it gives one.
-pub fn edit_by(mut s: page.State, command: |doc.State, mut doc.Pool| -> Option<doc.Transaction>) -> Option<doc.Transaction> {
+/// The same as a message, for a platform that asks what something does.
+pub fn edit_message(mut s: page.State, command: |doc.State, mut doc.Pool| -> Option<doc.Transaction>) -> Option<page.Msg> {
+    let .Some(tr) = in_document(mut s, command) else { return .None }
+    .Some(.Editor(.Edit(move tr)))
+}
+/// What a command makes of the open document, such as an edit, or nothing without a document.
+pub fn in_document<T>(mut s: page.State, command: |doc.State, mut doc.Pool| -> Option<T>) -> Option<T> {
     let was = std.mem.take(mut s.editor.open)
     let .Some(o) = move was else { return .None }
-    let found = command(o.now, mut o.pool)
+    let made = command(o.now, mut o.pool)
     s.editor.open = .Some(move o)
-    found
+    made
 }
 
 /// Lets an edit that nobody has made, such as one that reads an old document in a new way, wait for the next one to be
@@ -275,7 +281,7 @@ priv fn read(d: library.Document, generation: u32) -> Option<Open> {
 /// A document with its nodes, before anything was done in it.
 pub fn Open.of(id: str, move pool: doc.Pool, page: doc.Node, generation: u32) -> Open {
     let now = doc.State.new(pool, page)
-    let images = selected_images(pool, now)
+    let images = doc.decorations.selected_images(pool, now.doc, now.selection)
     Open { id: id.clone(), pool, now, images, known: page, reader: library.Reader.new(), generation }
 }
 
@@ -297,6 +303,7 @@ pub fn open_rest(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
 pub fn close(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) -> Option<Open> {
     let was = std.mem.take(mut s.editor.open)
     if was is .Some(_) { page.follow_rest(mut s, .Open, mut c) }
+    page.forget_document(mut s)
     s.editor.menu = .{}
     s.editor.links.panel = .None
     s.links.otherwise = .None

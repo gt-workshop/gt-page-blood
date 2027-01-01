@@ -6,9 +6,15 @@ namespace script.machine
 @derive(Copy)
 pub struct Big { priv place: u32 }
 
+/// Counts the memory of a long number like that of a long text.
+fn Machine.count_big(mut m: Machine, n: script.big.Integer) -> () {
+    let units = script.big.bit_length(n) / 16
+    if units > LONG { m.long_units += units }
+}
 /// Keeps a number.
 /// js: #1
 pub fn Machine.big(mut m: Machine, move n: script.big.Integer) -> Big {
+    m.count_big(n)
     let big = if m.free_bigs.try_pop() is .Some(place) {
         m.bigs[place.to_u64()] = move n
         Big { place }
@@ -20,46 +26,173 @@ pub fn Machine.big(mut m: Machine, move n: script.big.Integer) -> Big {
     big
 }
 /// js: #1
-pub fn Machine.integer(m: Machine, b: Big) -> view script.big.Integer from { m } { m.bigs[b.place.to_u64()] }
+fn Machine.integer(m: Machine, b: Big) -> view script.big.Integer from { m } { m.bigs[b.place.to_u64()] }
 
 /// js: (#1 === 0n)
 pub fn Machine.is_zero(m: Machine, b: Big) -> bool { script.big.is_zero(m.integer(b)) }
 /// js: (#1 === #2)
-pub fn Machine.is_same_big(m: Machine, a: Big, b: Big) -> bool { script.big.is_same(m.integer(a), m.integer(b)) }
-/// js: #1.toString(#2)
-pub fn Machine.text_of_big(mut m: Machine, b: Big, radix: u32) -> Words {
+fn Machine.is_same_big(mut m: Machine, a: Big, b: Big) -> bool {
+    m.pay_for_digits(a)
+    script.big.is_same(m.integer(a), m.integer(b))
+}
+/// Pays for going through the digits of a number once.
+fn Machine.pay_for_digits(mut m: Machine, b: Big) -> () {
+    if !script.big.is_short(m.integer(b)) { m.pay(script.big.limbs(m.integer(b)) / 8) }
+}
+/// The same for a result that is as long as the number.
+fn Machine.need_digits(mut m: Machine, b: Big) -> () fails { Thrown } {
+    m.pay_for_digits(b)
+    if !script.big.is_short(m.integer(b)) && script.big.limbs(m.integer(b)) > MOST_LIMBS { fail m.too_large() }
+}
+/// The error for a `BigInt` that QuickJS has no room for.
+priv fn Machine.too_large(mut m: Machine) -> Thrown { m.range_error("BigInt is too large to allocate") }
+
+// Arithmetic. QuickJS looks at how many digits in base 2^32 a result could have before it makes it.
+
+/// The most digits that it has room for, and how many bits that is
+priv const MOST_LIMBS: u64 = 32_768
+priv const MOST_BITS: u64 = 1_048_576
+/// The highest exponent, and how far a number can be shifted
+priv const MOST_TIMES: u64 = 0x7fff_ffff
+
+/// What an operator makes of two whole numbers.
+fn Machine.big_result(
+    mut m: Machine, op: script.code.Op, x: Big, y: Big
+) -> Value needs { World } fails { Thrown } {
+    if op is .Divide | .Remainder && m.is_zero(y) { fail m.range_error("BigInt division by zero") }
+    if !script.big.is_short(m.integer(x)) || !script.big.is_short(m.integer(y)) { m.pay_for_result(op, x, y)? }
+    let n = match op {
+        .Add => script.big.plus(m.integer(x), m.integer(y))
+        .Subtract => script.big.minus(m.integer(x), m.integer(y))
+        .Multiply => script.big.times(m.integer(x), m.integer(y))
+        .Divide => script.big.over(m.integer(x), m.integer(y))
+        .Remainder => script.big.rest(m.integer(x), m.integer(y))
+        .Power => m.big_power(x, y)?
+        .BitAnd => script.big.both(m.integer(x), m.integer(y))
+        .BitOr => script.big.either(m.integer(x), m.integer(y))
+        .BitXor => script.big.one_of(m.integer(x), m.integer(y))
+        .ShiftLeft | .ShiftRight => m.big_shifted(op, x, y)?
+        _ => fail m.type_error("bigint operands are forbidden for >>>")
+    }
+    .Big(m.big(move n))
+}
+/// Pays for what an operator does with long numbers.
+priv fn Machine.pay_for_result(
+    mut m: Machine, op: script.code.Op, x: Big, y: Big
+) -> () needs { World } fails { Thrown } {
+    let (a, b) = (script.big.limbs(m.integer(x)), script.big.limbs(m.integer(y)))
+    m.spend((a + b) / 4)?
+    let (size, time): (u64, u64) = match op {
+        .Multiply => (a + b, time_for(a, b))
+        .Divide | .Remainder => (a + 2, if a > b { time_for(a - b, b) } else { 0 })
+        .Power | .ShiftLeft | .ShiftRight => (0, 0)
+        _ => (std.num.max(a, b), 0)
+    }
+    if size > MOST_LIMBS { fail m.too_large() }
+    m.need_time(time)?
+}
+/// About how many nanoseconds it takes to multiply or divide numbers with so many digits in base 2^32.
+/// js: (#0 + #1) * 50
+priv fn time_for(a: u64, b: u64) -> u64 { a * b * 2 }
+
+/// `x ** y`
+priv fn Machine.big_power(
+    mut m: Machine, x: Big, y: Big
+) -> script.big.Integer needs { World } fails { Thrown } {
+    if script.big.is_negative(m.integer(y)) { fail m.range_error("BigInt negative exponent") }
+    let size = script.big.bit_length(m.integer(x))
+    if size <= 1 {
+        // With 0, 1 and -1, it only matters whether the exponent is 0, and whether it is odd.
+        let times = if m.is_zero(y) { 0 } else { script.big.to_u64(m.integer(y)) % 2 + 2 }
+        return script.big.power(m.integer(x), times)
+    }
+    if script.big.order(m.integer(y), script.big.from_u64(MOST_TIMES)) > 0 { fail m.range_error("BigInt is too large") }
+    let times = script.big.to_u64(m.integer(y))
+    let sign: u64 = if script.big.is_negative(m.integer(x)) { times % 2 } else { 0 }
+    let bits = (size - 1) * times
+    if script.big.limbs(m.integer(x)) == 1 && m.is_power_of_2(x) {
+        if bits > MOST_BITS { fail m.range_error("BigInt is too large") }
+        if (bits + 33 - sign) / 32 > MOST_LIMBS { fail m.too_large() }
+        m.spend(bits / 1000)?
+        let n = script.big.up(script.big.from_u64(1), bits)
+        return if sign == 1 { script.big.negated(n) } else { n }
+    }
+    if bits >= MOST_BITS { fail m.too_large() }
+    // The last steps take the most time, and they work with halves of the result.
+    m.need_time(time_for(size * times / 64, size * times / 64) * 2)?
+    let n = script.big.power(m.integer(x), times)
+    if size * times >= MOST_BITS && script.big.limbs(n) >= MOST_LIMBS { fail m.too_large() }
+    n
+}
+/// Whether a number is a power of 2, or is one without its sign.
+priv fn Machine.is_power_of_2(m: Machine, b: Big) -> bool {
+    let n = m.integer(b)
+    let size = if script.big.is_negative(n) { script.big.negated(n) } else { n.to_owned() }
+    script.big.is_zero(script.big.both(size, script.big.minus(size, script.big.from_u64(1))))
+}
+/// `x << y` or `x >> y`
+priv fn Machine.big_shifted(
+    mut m: Machine, op: script.code.Op, x: Big, y: Big
+) -> script.big.Integer fails { Thrown } {
+    let is_back = script.big.is_negative(m.integer(y))
+    let far = if is_back { script.big.negated(m.integer(y)) } else { m.integer(y).to_owned() }
+    let is_too_far = script.big.order(far, script.big.from_u64(MOST_TIMES)) > 0
+    let count = if is_too_far { MOST_TIMES } else { script.big.to_u64(far) }
+    let size = script.big.limbs(m.integer(x))
+    if op == .ShiftLeft == is_back {
+        if size > MOST_LIMBS + count / 32 { fail m.too_large() }
+        return script.big.down(m.integer(x), count)
+    }
+    if m.is_zero(x) { return script.big.from_u64(0) }
+    if size + count / 32 > MOST_LIMBS { fail m.too_large() }
+    m.pay(count / 1000)
+    script.big.up(m.integer(x), count)
+}
+/// `BigInt.asUintN(bits, b)`, or `BigInt.asIntN(bits, b)` when it is signed.
+fn Machine.cut_big(mut m: Machine, b: Big, bits: f64, is_signed: bool) -> Big {
+    m.pay_for_digits(b)
+    // QuickJS leaves numbers alone that don't have more digits than that, and so a negative one stays negative.
+    if bits >= (script.big.limbs(m.integer(b)) * 32).to_f64() { return b }
+    let count = bits.to_u64()
+    let n = if is_signed { script.big.as_signed(m.integer(b), count) } else { script.big.as_unsigned(m.integer(b), count) }
+    m.big(move n)
+}
+
+// Texts.
+
+fn Machine.text_of_big(mut m: Machine, b: Big, radix: u32) -> Words needs { World } fails { Thrown } {
+    if !script.big.is_short(m.integer(b)) {
+        let size = script.big.limbs(m.integer(b))
+        m.need_time(if is_even_base(radix) { size * 32 } else { time_for(size, size) })?
+    }
     let text = script.big.show(m.integer(b), radix)
     m.text_of(text)
 }
-
-/// The most bits that a `BigInt` can have.
-pub const MOST_BITS: u64 = 1_048_576
-/// A `BigInt` that a program made, unless it is too large.
-pub fn Machine.made_big(mut m: Machine, move n: script.big.Integer) -> Value fails { Thrown } {
-    if script.big.bit_length(n) >= MOST_BITS { fail m.range_error("BigInt is too large to allocate") }
-    .Big(m.big(move n))
-}
+/// Whether each digit in this base is a whole number of bits.
+fn is_even_base(radix: u32) -> bool { radix & (radix - 1) == 0 }
 /// What `BigInt(text)` reads, or nothing when it is no whole number.
-pub fn Machine.big_of_text(mut m: Machine, t: Words) -> Option<Big> {
+fn Machine.big_of_text(mut m: Machine, t: Words) -> Option<Big> needs { World } fails { Thrown } {
+    m.spend(m.length(t) / 8)?
     m.settle(t)
-    let text = m.whole(t)
-    let (from, to) = script.number.trimmed(text)
+    let (from, to) = script.number.trimmed(m.whole(t))
     if from == to { return .Some(m.big(script.big.from_u64(0))) }
-    let digits = text.part(from, to).to_str()
-    let first = digits.byte(0)
-    let is_signed = first == '-' || first == '+'
-    let radix: u32 = if !digits.starts_with("0") || digits.len() < 2 { 10 } else {
-        match digits.byte(1) { 'x' | 'X' => 16, 'o' | 'O' => 8, 'b' | 'B' => 2, _ => 10 }
+    let source = m.whole(t).part(from, to).to_str()
+    let first = source.byte(0)
+    let radix: u32 = if first != '0' || source.len() < 2 { 10 } else {
+        match source.byte(1) { 'x' | 'X' => 16, 'o' | 'O' => 8, 'b' | 'B' => 2, _ => 10 }
     }
-    let start: u64 = if radix != 10 { 2 } else if is_signed { 1 } else { 0 }
-    if start == digits.len() { return .None }
-    for i in start..digits.len() { if digit_value(digits.byte(i)) >= radix { return .None } }
-    let n = script.big.read_any(digits[start..], radix)
+    let start: u64 = if radix != 10 { 2 } else if first == '-' || first == '+' { 1 } else { 0 }
+    let end = start
+    while end < source.len() && chars.digit_value(source.byte(end).to_u32()) < radix { end += 1 }
+    if end == start { return .None }
+    // Zeros in front don't count.
+    while start + 1 < end && source.byte(start) == '0' { start += 1 }
+    // QuickJS looks at the size before it looks at what follows.
+    let count = end - start
+    let bits = match radix { 10 => (count * 27 + 7) / 8, 16 => count * 4, 8 => count * 3, _ => count }
+    if bits >= MOST_BITS { fail m.too_large() }
+    if end < source.len() { return .None }
+    m.need_time(if radix == 10 { time_for(bits / 32, bits / 32) / 2 } else { count })?
+    let n = script.big.read(source[start..end], radix)
     .Some(m.big(if first == '-' { script.big.negated(n) } else { n }))
-}
-/// What a digit is worth, or 99 for others.
-pub fn digit_value(b: u8) -> u32 {
-    if b >= '0' && b <= '9' { return (b - '0').to_u32() }
-    let lower = b | 32
-    if lower >= 'a' && lower <= 'z' { (lower - 'a').to_u32() + 10 } else { 99 }
 }

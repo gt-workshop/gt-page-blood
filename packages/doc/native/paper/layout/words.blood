@@ -9,13 +9,21 @@ pub struct Words {
     pub insets: Vec<Inset> = []
     /// Where each of the runs in [[Elements]] is in the text of the lines.
     pub parts: Vec<Part> = []
+    /// What stands between two lines.
+    gaps: Vec<Gap> = []
+    /// The margin of the first thing, if that stands above all lines. It goes out of the block.
+    over: f64 = 0.0
 }
+/// A picture that nobody sees, which ProseMirror puts beside something in the text for the cursor. Our stylesheet makes it
+/// a block with margins, so it stands between two lines: where it is in the text, and how far below the top of its line.
+@derive(Copy, Eq, Show)
+priv struct Gap { at: u64, over: f64 }
 /// An element in the lines: its node, the number of the span around it, and the number of its look.
 @derive(Copy, Eq, Show)
 pub struct Inline { pub node: u32, pub up: u32, pub look: u32 }
-/// A picture, or something that the program draws.
+/// A picture, or the controls of the component with this number. That is 0 for a picture.
 @derive(Copy, Eq, Show)
-pub struct Inset { pub node: u32, pub look: u32, pub size: lines.Box }
+pub struct Inset { pub node: u32, pub look: u32, pub id: u32, pub size: lines.Box }
 @derive(Copy, Eq, Show)
 pub struct Part { pub from: u64, pub to: u64 }
 
@@ -25,21 +33,32 @@ priv struct Setter {
     spans: Vec<Inline>
     insets: Vec<Inset> = []
     parts: Vec<Part> = []
+    gaps: Vec<Gap> = []
+    over: f64 = 0.0
+    /// Whether the margin of what comes first goes out of the block.
+    is_open: bool
     /// The span that is open.
     open: u32 = 0
+    /// The components in the text, and how many of them have started.
+    components: view Vec<Span>
+    started: u64 = 0
 }
 
-/// Breaks the text of a block into lines that are this wide. `numbers` are those of the looks of its elements.
+/// Breaks the text of a block into lines that are this wide. `numbers` are those of the looks of its elements, and
+/// `components` is what has controls in the text. `is_open` says that the block has neither a border nor room above.
 fn words_of(
-    e: Elements, numbers: Vec<u32>, looks: styles.Page, mut k: Known, a: Around, width: f64
+    e: Elements, numbers: Vec<u32>, components: Vec<Span>, looks: styles.Page, mut k: Known, a: Around, width: f64, is_open: bool
 ) -> Words needs { lines.Measure } {
     let own = looks.look_at(numbers[e.own.to_u64()])
     let s = Setter {
         paragraph: lines.Paragraph.new(a.families.look(own.style.letters), rules_of(own.style, a.window.scale))
-        spans: [Inline { node: e.own, up: 0, look: numbers[e.own.to_u64()] }]
+        spans: [Inline { node: e.own, up: 0, look: numbers[e.own.to_u64()] }], is_open, components
     }
     s.put_inside(e, e.own, numbers, looks, mut k, a, width)
-    Words { lines: lines.Layout.new(move s.paragraph, width), spans: move s.spans, insets: move s.insets, parts: move s.parts }
+    Words {
+        lines: lines.Layout.new(move s.paragraph, width), spans: move s.spans, insets: move s.insets, parts: move s.parts
+        gaps: move s.gaps, over: s.over
+    }
 }
 
 priv fn Setter.put_inside(mut s: Setter, e: Elements, node: u32, numbers: Vec<u32>, looks: styles.Page, mut k: Known, a: Around, width: f64) {
@@ -63,13 +82,16 @@ priv fn Setter.put(mut s: Setter, e: Elements, at: u32, numbers: Vec<u32>, looks
         s.paragraph.break_line()
         return s.note(e, at, from)
     }
-    if n.tag is .Img || !n.name.is_empty() {
-        let size = size_of_inset(e.tree, at, style, mut k, a.window.scale, width)
+    let is_start = s.parts.len() < e.runs.len() && e.runs[s.parts.len()].node == at && e.runs[s.parts.len()].sort is .Start
+    let id = if is_start { s.start_component() } else { 0 }
+    if n.class == SEPARATOR { return s.put_gap(at, number, framing(style.frame, width, a.window.scale)) }
+    // What the program draws is as large as it says.
+    if n.tag is .Img || is_start && n.end == at + 1 {
+        let size = if is_start { box_of_bar(style, k.bar(id, width)) } else { size_of_inset(e.tree, at, style, mut k, a.window.scale, width) }
         let _ = s.paragraph.put(size)
-        s.insets.push(Inset { node: at, look: number, size })
+        s.insets.push(Inset { node: at, look: number, id, size })
         return s.note(e, at, from)
     }
-    let is_start = s.parts.len() < e.runs.len() && e.runs[s.parts.len()].node == at && e.runs[s.parts.len()].sort is .Start
     let up = s.open
     s.open = s.paragraph.open(span_of(style, a.families, a.window.scale))
     s.spans.push(Inline { node: at, up, look: number })
@@ -78,6 +100,37 @@ priv fn Setter.put(mut s: Setter, e: Elements, at: u32, numbers: Vec<u32>, looks
     s.paragraph.close()
     s.open = up
     if s.ends(e, at) { s.note(e, at, s.paragraph.text.len()) } else if !is_start { s.note(e, at, from) }
+}
+/// Puts something between two lines. Its margins don't meet any other, except for the one above all lines. An element that
+/// has started with some room of its own makes a line too.
+priv fn Setter.put_gap(mut s: Setter, node: u32, look: u32, f: Framing) {
+    let at = s.paragraph.text.len()
+    let is_out = at == 0 && s.is_open && s.paragraph.spans.all { one => one.start == 0.0 && one.margin_start == 0.0 }
+    if is_out { s.over = f.margin.top }
+    let over = if is_out { 0.0 } else { f.margin.top }
+    let size = lines.Box { width: 0.0, height: over + f.margin.bottom, is_alone: true }
+    let _ = s.paragraph.put(size)
+    s.insets.push(Inset { node, look, id: 0, size })
+    s.gaps.push(Gap { at, over })
+}
+/// The cursor at a place beside something that stands between two lines. Chrome draws it there, as high as the letters.
+fn Words.cursor_in_gap(w: Words, at: u64) -> Option<lines.Rect> {
+    for g in w.gaps {
+        if g.at != at && g.at + lines.BOX.len() != at { continue }
+        let (line, letters) = (w.lines.lines[w.lines.line_of(lines.Spot { at: g.at })], w.lines.metrics_of(0))
+        return .Some(lines.Rect { left: 0.0, top: line.top + g.over, width: 1.0, height: (letters.ascent + letters.descent) / w.lines.scale() })
+    }
+    .None
+}
+/// The number of the component that starts now.
+priv fn Setter.start_component(mut s: Setter) -> u32 {
+    s.started += 1
+    s.components[s.started - 1].id
+}
+/// The controls of a component as a box in a line.
+priv fn box_of_bar(s: styles.Style, size: BarSize) -> lines.Box {
+    if s.frame.display is .None { return lines.Box { width: 0.0, height: 0.0 } }
+    lines.Box { width: size.width, height: size.height, below: size.below, align: align_of(s.frame.vertical_align) }
 }
 /// Whether what comes next in the document is the end of this element.
 priv fn Setter.ends(s: Setter, e: Elements, at: u32) -> bool {
@@ -88,16 +141,9 @@ priv fn Setter.note(mut s: Setter, e: Elements, at: u32, from: u64) {
     if s.parts.len() < e.runs.len() && e.runs[s.parts.len()].node == at { s.parts.push(Part { from, to: s.paragraph.text.len() }) }
 }
 
-/// How large a picture in a line is, or what the program draws there.
+/// How large a picture in a line is.
 priv fn size_of_inset(t: view.Tree, at: u32, s: styles.Style, mut k: Known, scale: f64, room: f64) -> lines.Box {
-    let n = t.nodes[at.to_u64()]
     let align = align_of(s.frame.vertical_align)
-    // Nothing is seen of a picture that the view has only put there for the cursor.
-    if n.class == SEPARATOR { return lines.Box { width: 0.0, height: 0.0 } }
-    if !n.name.is_empty() {
-        let size = k.bar(n.name, room)
-        return lines.Box { width: size.width, height: size.height, align }
-    }
     let f = framing(s.frame, room, scale)
     let size = size_of_picture(t, at, s.frame, mut k, scale, room)
     let width = size.width + f.margin.left + f.margin.right

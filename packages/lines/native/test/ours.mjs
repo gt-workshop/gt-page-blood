@@ -75,7 +75,8 @@ function bytesOf(text) {
   return bytes;
 }
 
-function write(p, scale) {
+/** What our programs read: a paragraph and everything about it, and what `more` says besides. */
+export function write(p, scale, more = []) {
   const r = p.rules;
   const bytes = bytesOf(textOf(p));
   const lines = [
@@ -117,8 +118,9 @@ function write(p, scale) {
     else lines.push(['span', q.span + 1]);
   }
   return (
-    lines.map((words) => words.join(AFTER_WORD)).join(AFTER_LINE) +
-    AFTER_PARAGRAPH
+    [...lines, ...more]
+      .map((words) => words.join(AFTER_WORD))
+      .join(AFTER_LINE) + AFTER_PARAGRAPH
   );
 }
 
@@ -155,8 +157,12 @@ export function layOut(program, paragraphs, scale = 2) {
 }
 
 function read(answer, p) {
-  const bytes = bytesOf(textOf(p));
-  const units = new Map(bytes.map((byte, i) => [byte, i]).reverse());
+  const text = textOf(p);
+  const units = new Map();
+  bytesOf(text).forEach((byte, i) => {
+    // The second half of a character has no place of its own.
+    if ((text.charCodeAt(i) & 0xfc00) !== 0xdc00) units.set(byte, i);
+  });
   const out = {
     height: 0,
     isCut: false,

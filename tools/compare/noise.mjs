@@ -13,19 +13,30 @@ export const noise = {
     'img.ProseMirror-separator',
   ],
 
-  /** Elements that are only there for a program to start in. What is in them counts as if it stood in their place. */
-  wrappers: ['#root'],
+  /**
+   * Elements that are only there for a program to start in, or to divide a long list into groups. What is in them counts
+   * as if it stood in their place.
+   */
+  wrappers: ['#root', '.document-list > .rows'],
+
+  /** What tells a browser which parts of a large library it can leave out while they are out of sight. */
+  classes: ['calm'],
+  properties: ['--calm'],
 
   /**
    * Elements that count themselves, but not with what is in them. The new version fills a menu only when it opens,
    * because that saves time with thousands of documents, and nobody can see or reach what is in a closed one. In the
-   * same way it leaves the bar of a tab's panel empty, which is never shown because the group has controls for it. The
-   * text inside of a field with several lines only says what was in it at first, or what React wrote there last. What
-   * people see is its value, which is read.
+   * same way it leaves the bar of a tab's panel empty, which is never shown because the group has controls for it. A
+   * component gets its controls when it comes close to what is in sight. One in a closed tab or accordion can have been
+   * there for a moment while the page was put together, which depends on the steps of that. The text inside of a field
+   * with several lines only says what was in it at first, or what React wrote there last. What people see is its value,
+   * which is read.
    */
   contents: [
     '.menu[inert]',
     '.jsx-tabs > .jsx-body > .jsx-block > .jsx-controls',
+    '[role="tabpanel"][hidden] .jsx-controls',
+    '[data-jsx-collapsed] > .jsx-body .jsx-controls',
     'textarea',
   ],
 

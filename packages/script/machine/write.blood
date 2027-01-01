@@ -1,17 +1,16 @@
 /// Writing properties, and adding them.
 namespace script.machine
 
-
 /// `o[key] = value`, which has to work.
 pub fn Machine.put(mut m: Machine, o: Handle, key: u32, value: Value) -> () needs { World } fails { Thrown } {
     if !m.write(o, key, value, .Object(o))? { fail m.cannot_write(o, key, .Object(o)) }
 }
-pub fn Machine.put_element(mut m: Machine, o: Handle, i: f64, value: Value) -> () needs { World } fails { Thrown } {
+fn Machine.put_element(mut m: Machine, o: Handle, i: f64, value: Value) -> () needs { World } fails { Thrown } {
     let key = if i < NAMES.to_f64() { i.to_u32() } else { m.key_of_index(i) }
     m.put(o, key, value)?
 }
 /// Why an assignment didn't work, where the search for the property started at `o`.
-pub fn Machine.cannot_write(mut m: Machine, o: Handle, key: u32, receiver: Value) -> Thrown {
+fn Machine.cannot_write(mut m: Machine, o: Handle, key: u32, receiver: Value) -> Thrown {
     let at: Value = .Object(o)
     while at is .Object(h) {
         if m.kind_of(h) == .Proxy { return m.type_error("proxy: cannot set property") }
@@ -30,6 +29,8 @@ pub fn Machine.write(
     mut m: Machine, o: Handle, key: u32, value: Value, receiver: Value
 ) -> bool needs { World } fails { Thrown } {
     let at = o
+    // Whether the receiver turned out not to have the property
+    let is_new = false
     loop {
         let id = at.id.to_u64()
         let is_receiver = receiver is .Object(r) && r.id == at.id
@@ -69,12 +70,15 @@ pub fn Machine.write(
             m.objects[id].slots[slot.to_u64()] = value
             return true
         }
+        if is_receiver { is_new = true }
         let .Object(next) = m.proto_plain(at) else { break }
         m.fuel -= 1
         at = next
     }
     let .Object(r) = receiver else { return false }
-    if r.id == at.id || m.kind_of(r) != .Proxy && m.own_plain(r, key) is .None { return m.append(r, key, value) }
+    // Through another object nobody can change a closed one, not even the properties that it has.
+    if m.objects[r.id.to_u64()].locks & CLOSED != 0 { return false }
+    if is_new || m.kind_of(r) != .Proxy && m.own_plain(r, key) is .None { return m.append(r, key, value) }
     let .Some(there) = m.own(r, key)? else { return m.define(r, key, data_property(value, OPEN))? }
     if there.flags & ACCESSOR != 0 || there.flags & WRITABLE == 0 { return false }
     m.define(r, key, Property { value, said: SAYS_VALUE })?
@@ -82,11 +86,11 @@ pub fn Machine.write(
 /// Adds a property that an object doesn't have yet, unless the object is closed.
 priv fn Machine.append(mut m: Machine, o: Handle, key: u32, value: Value) -> bool {
     let locks = m.objects[o.id.to_u64()].locks
-    if locks & CLOSED != 0 || m.ends_search(o, key) { return false }
+    if m.ends_search(o, key) { return false }
     if locks & FIXED_LENGTH != 0 && m.kind_of(o) == .List && m.index_of_key(key) >= m.list_length(o).to_f64() {
         return false
     }
-    m.add(o, key, value, OPEN)
+    if m.kind_of(o) is .List | .Arguments { m.add(o, key, value, OPEN) } else { m.add_slot(o, key, value, OPEN) }
     true
 }
 
@@ -101,6 +105,11 @@ pub fn Machine.add(mut m: Machine, o: Handle, key: u32, value: Value, flags: u32
         m.objects[id].slots[slot.to_u64()] = value
         return
     }
+    m.add_slot(o, key, value, flags)
+}
+/// The same for a property that an object doesn't have.
+priv fn Machine.add_slot(mut m: Machine, o: Handle, key: u32, value: Value, flags: u32) -> () {
+    let id = o.id.to_u64()
     m.changed(o)
     if m.objects[id].locks & PROTO != 0 && is_element(key) { m.inherits_elements = true }
     let shape = m.grown_shape(m.objects[id].shape, key, flags)
@@ -140,7 +149,7 @@ priv fn Machine.add_element(mut m: Machine, o: Handle, key: u32, value: Value, f
     false
 }
 /// Moves the elements of a list from `from` on to slots, where each can have its own flags and some can be missing.
-pub fn Machine.scatter(mut m: Machine, o: Handle, from: u64) -> () {
+fn Machine.scatter(mut m: Machine, o: Handle, from: u64) -> () {
     let id = o.id.to_u64()
     let items = m.objects[id].items.slice(from, m.objects[id].items.len())
     let locks = m.objects[id].locks
@@ -163,14 +172,14 @@ priv fn Machine.write_length(mut m: Machine, o: Handle, value: Value) -> bool ne
     m.set_length(o, n)
 }
 /// A number that a list can have as its length.
-pub fn Machine.length_from(mut m: Machine, value: Value) -> f64 needs { World } fails { Thrown } {
+fn Machine.length_from(mut m: Machine, value: Value) -> f64 needs { World } fails { Thrown } {
     let whole = m.to_u32(value)?.to_f64()
     let n = m.to_number(value)?
     if whole != n { fail m.range_error("invalid array length") }
     whole
 }
 /// Cuts a list or makes it longer. Answers whether everything that had to go could be deleted.
-pub fn Machine.set_length(mut m: Machine, o: Handle, length: f64) -> bool {
+fn Machine.set_length(mut m: Machine, o: Handle, length: f64) -> bool {
     let id = o.id.to_u64()
     let count = m.objects[id].items.len().to_f64()
     if length < count {

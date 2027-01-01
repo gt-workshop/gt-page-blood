@@ -53,6 +53,21 @@ test "a rule can have types" {
     }
 }
 
+test "a rule can ask for properties of characters" {
+    provide { Ticking() } {
+        assert found("/\\p{Lu}\\p{Ll}+/gu") == "0-3"
+        assert found("/\\p{Uppercase}{2,}|\\p{Script=Cyrillic}/gu") == "5-10 11-12"
+        assert found("/\\P{L}$/gu") == "36-37"
+        assert found("/\\p{RGI_Emoji}/gv") == "13-20 21-35"
+    }
+}
+/// Where a pattern matches in a text with letters of two scripts and two emoji.
+priv fn found(pattern: str) -> str needs { script.machine.World } {
+    let rule = "const detect = (text) => [...text.matchAll($pattern)].map((m) => (
+      { start: m.index, end: m.index + m[0].length }))"
+    answer(rule, "Zoë, ÉMILE и 👩🏽‍🚀 🏴󠁧󠁢󠁥󠁮󠁧󠁿 3")
+}
+
 test "a rule sees nothing but the text" {
     provide { Ticking() } {
         let source = "function detect(text) {
@@ -110,4 +125,67 @@ test "a rule has limits" {
         assert answer(many, "500").split(" ").len() == 500
         assert answer(many, "501") == "limit"
     }
+}
+
+test "steps with long texts and numbers use up the time" {
+    provide { Ticking() } {
+        let steps = [
+            "(' ' + t + ' ').trim()", "same === t + 'a'", "same < t + 'b'", "t.replace('zzz', '')", "t.indexOf('zzz')"
+            "t.lastIndexOf('zzz')", "t.startsWith(t)", "t.endsWith(t)", "t.isWellFormed()", "(t + i).toUpperCase()", "o[t + 'a']"
+            "o[t + i] = 1", "map.get(t + 'a')", "map.set(t + i, 1)", "new Set([t + i])", "list.includes(t + 'b')"
+            "list.sort()", "Number(digits)", "parseFloat(digits)", "encodeURI(t)", "Symbol(t).toString() === same"
+            "BigInt('0x' + digits)", "big * big", "big === other", "BigInt.asIntN(9, big)", "Number(big)", "big.toString(7)"
+            "numbers.sort()", "numbers.copyWithin(1)", "numbers.slice()", "Object.getOwnPropertyNames(items)"
+            "items.slice().sort((a, b) => a - b)"
+        ]
+        for step in steps {
+            let source = "function detect(text) {
+              const t = text.repeat(31_000), same = t + 'a', digits = '1'.repeat(100_000), o = {}, map = new Map(), list = [same]
+              const big = 3n ** 200_000n, other = 3n ** 200_000n, numbers = new Uint8Array(1_000_000)
+              const items = Array.from({ length: 20_000 }, (_, i) => -i)
+              for (let i = 0; i < 20_000; i++) { $step }
+              return []
+            }"
+            assert "$step: ${answer(source, "now and then ")}" == "$step: limit"
+        }
+    }
+}
+
+test "numbers that are too large are refused before they are made" {
+    provide { Ticking() } {
+        let sizes = [
+            "BigInt('9'.repeat(1_000_000))", "BigInt('0x' + 'f'.repeat(10_000_000))", "3n ** 10_000_000n", "1n << 100_000_000n"
+        ]
+        for size in sizes {
+            let source = "const detect = () => { try { $size } catch (e) { return [{ start: 0, end: e.name.length }] } }"
+            assert "$size: ${answer(source, "a longer text")}" == "$size: 0-10"
+        }
+    }
+}
+
+test "an error in a loop closes the list and reaches the `try` around it" {
+    provide { Ticking() } {
+        let lists = "const log = [], list = (name) => ({
+            [Symbol.iterator]: () => ({ next: () => ({ value: 1 }), return() { log.push(name); return {} } })
+          })"
+        assert gives("$lists
+          try { for (const a of list('outer')) for (const b of list('inner')) throw 'lost' } catch (e) { log.push(e) }
+          try { const [x] = list('pattern'), [y] = null } catch (e) { log.push(e.name) }
+          for (const a of list('around')) { try { for (const b of list('within')) throw 'once' } catch (e) { log.push(e) } break }
+          try { try { for (const a of list('last')) throw 'twice' } finally { log.push('finally') } } catch (e) { log.push(e) }
+          return log.join(' ')", "inner outer lost pattern TypeError within once around last finally twice")
+    }
+}
+
+test "`this` at the top of a rule is everything that a rule sees" {
+    provide { Ticking() } {
+        assert gives("return [top() === globalThis, (() => top())() === globalThis, typeof this].join(' ')", "true true undefined")
+        assert answer("const top = () => () => this; function detect() { return top()().marks }; this.marks = [{ start: 0, end: 1 }]", "a") == "0-1"
+    }
+}
+/// Whether the program makes this text.
+priv fn gives(program: str, expected: str) -> bool needs { script.machine.World } {
+    let source = "const top = () => this
+      function detect(expected) { return (function () { 'use strict'; $program })() === expected ? [] : [{ start: 0, end: 1 }] }"
+    answer(source, expected) == ""
 }

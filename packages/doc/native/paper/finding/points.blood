@@ -1,0 +1,93 @@
+/// Finds what is at a point of the paper, as ProseMirror does it with what Chrome says.
+namespace doc.native.paper
+
+/// What is at a point.
+@derive(Copy, Eq, Show)
+pub struct Hit {
+    pub pos: u64
+    /// The position before the innermost node that the point is in, or nothing when it is only in the document.
+    pub inside: Option<u64> = .None
+    /// Whether the point is at what comes before the position, which is below 0, or after it.
+    pub side: i32 = 0
+}
+
+/// What is at a point, counted from the corner of the paper, or nothing when that is beside the document. A block that wasn't
+/// laid out yet is added to `wanted`.
+pub fn Paper.hit(s: Paper, x: f64, y: f64, mut wanted: Vec<u32>) -> Option<Hit> {
+    let r = s.root.at
+    if x < r.x || x > r.right() || y < r.y || y > r.bottom() { return .None }
+    let inside = inside_at(s.root, r, 0, x, y)
+    let all: view Vec<Block> = s.root.inside
+    if all.is_empty() { return .Some(Hit { pos: 0, inside, side: 1 }) }
+    let last: view Block = all[all.len() - 1]
+    if y > r.y + last.at.bottom() { return .Some(Hit { pos: last.from + last.size, inside, side: -1 }) }
+    let hit = s.hit_in(s.root, r, 0, x, y, mut wanted)?
+    .Some(Hit { inside: if hit.inside is .Some(_) { hit.inside } else { inside }, ..hit })
+}
+/// What is at a point that is as high as a block with others in it, or nothing when none of them is shown.
+priv fn Paper.hit_in(s: Paper, b: Block, around: paint.Rect, start: u64, x: f64, y: f64, mut wanted: Vec<u32>) -> Option<Hit> {
+    if s.hides_inside(b) { return .None }
+    let c: view Block = b.inside[block_near(b.inside, x - around.x, y - around.y)?]
+    let (pos, at) = (start + c.from, c.at.moved(around.x, around.y))
+    // A point above or below a block is beside all of it.
+    if y < at.y { return .Some(Hit { pos, side: 1 }) }
+    if y > at.bottom() { return .Some(Hit { pos: pos + c.size, side: -1 }) }
+    if c.kind.is_textblock() { return .Some(s.hit_in_text(c, at, pos + 1, x, y, mut wanted)) }
+    if s.hit_in(c, at, pos + 1, x, y, mut wanted) is .Some(found) { return .Some(found) }
+    let is_before = if c.kind.is_leaf() { x <= at.x + at.w / 2.0 } else { y < at.y + at.h / 2.0 }
+    .Some(if is_before { Hit { pos, side: 1 } } else { Hit { pos: pos + c.size, side: -1 } })
+}
+/// Whether a block doesn't show the blocks in it, such as an accordion that is closed.
+fn Paper.hides_inside(s: Paper, b: Block) -> bool { s.bench.bodies.get(b.id) is .Some(body) && body.room_inside() is .None }
+/// The innermost block whose box a point is in, by its position.
+priv fn inside_at(b: Block, around: paint.Rect, start: u64, x: f64, y: f64) -> Option<u64> {
+    let c: view Block = b.inside[block_near(b.inside, x - around.x, y - around.y)?]
+    let at = c.at.moved(around.x, around.y)
+    if !at.holds(x, y) { return .None }
+    .Some(inside_at(c, at, start + c.from + 1, x, y) ?? start + c.from)
+}
+
+/// What is at a point in the lines of a block whose text starts at a position.
+priv fn Paper.hit_in_text(s: Paper, b: Block, at: paint.Rect, start: u64, x: f64, y: f64, mut wanted: Vec<u32>) -> Hit {
+    let .Some(body) = s.bench.bodies.get(b.id) else {
+        wanted.push(b.id)
+        return Hit { pos: start }
+    }
+    let .Words(w) = body.holds else { return Hit { pos: start } }
+    let (left, top) = body.corner(at)
+    let (px, py) = (x - left, y - top)
+    let spot = w.lines.spot_at(px, py)
+    let pos = start + body.from_text(spot)
+    let side: i32 = if b.size <= 2 || spot.at == 0 { 1 } else if spot.at >= w.end() { -1 } else { w.side_of(spot, px) }
+    Hit { pos, inside: inside_line(body, w, start, px, py), side }
+}
+/// Whether a point is at what comes before a spot, which is below 0, or after it.
+priv fn Words.side_of(w: Words, spot: lines.Spot, x: f64) -> i32 {
+    let (before, after) = (w.lines.line_of(lines.Spot { at: spot.at, side: .Before }), w.lines.line_of(lines.Spot { at: spot.at }))
+    if before != after { return if spot.side is .Before { -1 } else { 1 } }
+    if x < w.lines.x_of(spot) { -1 } else { 1 }
+}
+/// Where the text of the lines ends.
+fn Words.end(w: Words) -> u64 { if w.parts.is_empty() { 0 } else { w.parts[w.parts.len() - 1].to } }
+
+/// The component or the picture in a line that a point is in, by its position.
+priv fn inside_line(body: Body, w: Words, start: u64, x: f64, y: f64) -> Option<u64> {
+    let found: Option<u64> = .None
+    let open: Vec<u64> = []
+    let runs: view Vec<Run> = body.elements.runs
+    for i in 0..runs.len() {
+        let r = runs[i]
+        match r.sort {
+            .Start => open.push(i)
+            .End => if open.try_pop() is .Some(first) && is_in_rects(w, w.parts[first].from, w.parts[i].to, x, y) {
+                if found is .None { found = .Some(start + runs[first].from) }
+            }
+            .Thing => if is_in_rects(w, w.parts[i].from, w.parts[i].to, x, y) { return .Some(start + r.from) }
+            .Text => ()
+        }
+    }
+    found
+}
+priv fn is_in_rects(w: Words, from: u64, to: u64, x: f64, y: f64) -> bool {
+    w.lines.rects(from, to).any { r => x >= r.left && x < r.left + r.width && y >= r.top && y < r.top + r.height }
+}

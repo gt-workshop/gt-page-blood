@@ -1,107 +1,199 @@
-/// Letters that our fonts don't have come from the fonts of the system, which are chosen as Chrome chooses them.
+/// Letters that our fonts don't have come from the fonts of the system. They are chosen as Chrome chooses them: a font is
+/// found for the first such letter and has to give all others that it has, then one for the next that is left, and so on.
 namespace lines.native
 
-/// Measures a word in which some letters come from other fonts.
-fn Desk.measure_word(
-    mut d: Desk, word: str, n: u64, key: u32, is_leftward: bool, at: u64, mut steps: Vec<i32>, mut others: Vec<lines.Other>
-) needs { CoreText } {
-    let found: Vec<i32> = Vec.filled(word.len(), 0)
-    let own = d.faces[n].handle
-    if CoreText.widths(own, is_leftward, std.bytes.of_str(word), mut found) {
-        d.words.keep(word, key, found, 0)
-        for i in 0..word.len() { steps[at + i] = found[i] }
-        return
-    }
-    for part in parts_of(word, own) {
-        let text = word[part.from..part.to]
-        let some: Vec<i32> = Vec.filled(text.len(), 0)
-        if part.face == 0 || !CoreText.widths(part.face, is_leftward, std.bytes.of_str(text), mut some) {
-            some = d.faces[n].missing_steps(text)
-        }
-        for i in 0..text.len() { steps[at + part.from + i] = some[i] }
-        if part.face != 0 && part.face != own {
-            others.push(lines.Other { from: at + part.from, to: at + part.to, font: d.stranger(part.face) })
-        }
-    }
-}
-
-priv fn Desk.stranger(mut d: Desk, face: u64) -> u32 {
-    let n = d.strangers.find_index({ s => s == face }) ?? d.strangers.len()
-    if n == d.strangers.len() { d.strangers.push(face) }
-    n.to_u32()
-}
-
-/// The steps of characters that no font has.
-priv fn Face.missing_steps(f: Face, text: str) -> Vec<i32> {
-    let steps: Vec<i32> = []
-    let i: u64 = 0
-    while i < text.len() {
-        let c = chars.at(text, i)
-        steps.push(if is_unseen(c) { 0 } else { f.missing })
-        for _ in 1..chars.width(c) { steps.push(0) }
-        i += chars.width(c)
-    }
-    steps
-}
-
-/// A part of a text with the face that has its letters, or 0 when no font does.
+/// A part of a text with the face that has its letters, or [[NOBODY]] when no font does.
 @derive(Copy)
 struct Part { from: u64, to: u64, face: u64 }
+const NOBODY: u64 = 0xffff_ffff
+
+/// What [[CoreText.other]] is asked for.
+priv const A_LETTER: u32 = 0
+priv const AN_IDEOGRAPH: u32 = 1
+priv const A_PLAIN_EMOJI: u32 = 2
+priv const A_COLORED_EMOJI: u32 = 3
+priv const TIMES: u32 = 4
+
+/// How many characters a face remembers, which are those of the first two planes.
+priv const REMEMBERED: u32 = 0x20000
+
+/// What a face remembers about a character: whether it has it, not as one but all of its parts, or not at all.
+priv const YES: u8 = 1
+priv const IN_PARTS: u8 = 2
+priv const NO: u8 = 3
+
+/// Whether one of our faces has every letter of a text.
+fn Desk.has_all(mut d: Desk, n: u64, text: str) -> bool needs { CoreText } {
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) >= 0x20 && text.byte(i) < 0x7f {
+            i += 1
+            continue
+        }
+        let c = chars.at(text, i)
+        // An emoji in color can start with a letter that the face has.
+        if c == AS_EMOJI || !lines.is_silent(c) && !d.has(n, text, i) { return false }
+        i += chars.width(c)
+    }
+    true
+}
+/// Whether a face has the character at a place.
+priv fn Desk.has(mut d: Desk, n: u64, text: str, at: u64) -> bool needs { CoreText } {
+    let c = chars.at(text, at)
+    if c >= REMEMBERED { return CoreText.has(d.faces[n].handle, std.bytes.of_str(text[at..at + chars.width(c)])) }
+    if d.faces[n].known.is_empty() { d.faces[n].known = Vec.zeroed_u8((REMEMBERED / 4).to_u64()) }
+    let answer = d.faces[n].answer(c)
+    if answer == 0 {
+        answer = d.find_out(n, text[at..at + chars.width(c)])
+        let place = (c / 4).to_u64()
+        d.faces[n].known[place] = d.faces[n].known[place] | answer << (c % 4 * 2).to_u8()
+    }
+    answer != NO
+}
+@inline
+priv fn Face.answer(f: Face, c: u32) -> u8 { f.known[(c / 4).to_u64()] >> (c % 4 * 2).to_u8() & 3 }
+priv fn Desk.find_out(d: Desk, n: u64, letter: str) -> u8 needs { CoreText } {
+    if CoreText.has(d.faces[n].handle, std.bytes.of_str(letter)) { return YES }
+    let parts = chars.decomposed(letter)
+    if parts != letter && CoreText.has(d.faces[n].handle, std.bytes.of_str(parts)) { IN_PARTS } else { NO }
+}
+/// Whether the font has the parts of a letter, and not the letter itself. It was asked for that letter before.
+fn Desk.has_parts_of(d: Desk, n: u64, c: u32) -> bool {
+    c < REMEMBERED && !d.faces[n].known.is_empty() && d.faces[n].answer(c) == IN_PARTS
+}
+/// Whether it has all characters of a letter that can be seen.
+priv fn Desk.has_letter(mut d: Desk, n: u64, text: str, from: u64, to: u64) -> bool needs { CoreText } {
+    let i = from
+    while i < to {
+        let c = chars.at(text, i)
+        if !lines.is_silent(c) && !d.has(n, text, i) { return false }
+        i += chars.width(c)
+    }
+    true
+}
+
+/// Where a letter ends, as HarfBuzz divides a text: behind its accents, and behind all parts of an emoji.
+fn letter_end(text: str, i: u64) -> u64 {
+    let first = chars.at(text, i)
+    let end = i + chars.width(first)
+    if is_flag(first) && is_flag(chars.at(text, end)) { end += chars.width(first) }
+    while end < text.len() {
+        let c = chars.at(text, end)
+        if !belongs_to_last(c) { break }
+        end += chars.width(c)
+        let next = chars.at(text, end)
+        if c == JOINER && next > 0xa8 && is_emoji(next) { end += chars.width(next) }
+    }
+    end
+}
+/// Whether a character belongs to the letter before it.
+@inline
+fn belongs_to_last(c: u32) -> bool { c >= 0x300 && (chars.is_mark(c) || is_extender(c)) }
+/// What isn't an accent and still does: joiners, a vowel of Thai and Lao, and what changes an emoji.
+priv fn is_extender(c: u32) -> bool {
+    c == JOINER || c == 0xe33 || c == 0xeb3 || c == 0xff9e || c == 0xff9f || c >= 0x1f3fb && c <= 0x1f3ff || c >= 0xe0020 && c <= 0xe007f
+}
 
 /// Divides a text among the fonts that have its letters.
-priv fn parts_of(text: str, own: u64) -> Vec<Part> needs { CoreText } {
+fn Desk.divide(mut d: Desk, text: str, own: u64) -> Vec<Part> needs { CoreText } {
+    let letters: Vec<Part> = []
+    // The first letter behind the last emoji in color. What is before such an emoji has no part in the fonts behind it.
+    let first: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let end = letter_end(text, i)
+        let is_color = is_color(text[i..end])
+        // A selector that asks for color asks for another font.
+        let has_all = !chars.any(text, i, end, { c => c == AS_EMOJI }) && d.has_letter(own, text, i, end)
+        let face = if has_all { own } else if is_color { d.other(own, chars.at(text, i), A_COLORED_EMOJI) } else { NOBODY }
+        if is_color { d.find_faces(text, own, first, mut letters) }
+        letters.push(Part { from: i, to: end, face })
+        if is_color { first = letters.len() }
+        i = end
+    }
+    d.find_faces(text, own, first, mut letters)
+    joined(letters)
+}
+/// The same with one part for letters of the same font that stand side by side.
+priv fn joined(letters: Vec<Part>) -> Vec<Part> {
     let parts: Vec<Part> = []
-    // The fonts that were found for this kind of letters, in the order in which Chrome asks for them.
-    let tried: Vec<u64> = []
-    for s in segments.all(text, .Character) {
-        let letter = text[s.from..s.to].clone()
-        let seen = bare(letter)
-        let is_ours = seen.is_empty() || !wants_color(letter) && CoreText.has(own, std.bytes.of_str(seen))
-        let face = if is_ours { own } else { face_for(letter, seen, own, mut tried) }
-        if !parts.is_empty() && parts[parts.len() - 1].face == face {
-            let last = parts.len() - 1
-            parts[last] = Part { to: s.to, ..parts[last] }
-        } else {
-            parts.push(Part { from: s.from, to: s.to, face })
-        }
+    for letter in letters {
+        let n = parts.len()
+        if n > 0 && parts[n - 1].face == letter.face { parts[n - 1].to = letter.to } else { parts.push(letter) }
     }
     parts
 }
-
-/// The font for a letter of which `seen` is what has a sign.
-priv fn face_for(letter: str, seen: str, own: u64, mut tried: Vec<u64>) -> u64 needs { CoreText } {
-    let first = chars.at(letter, 0)
-    if is_color(letter) { return CoreText.other(own, first, 3) }
-    let wanted = std.bytes.of_str(seen)
-    for face in tried { if CoreText.has(face, wanted) { return face } }
-    let kind: u32 = if is_ideograph(first) { 1 } else if is_emoji(first) { 2 } else { 0 }
-    let face = CoreText.other(own, first, kind)
-    if face == 0 { return 0 }
-    tried.push(face)
-    if CoreText.has(face, wanted) { face } else { 0 }
+/// Gives a face to the letters from `first` on that have none.
+priv fn Desk.find_faces(mut d: Desk, text: str, own: u64, first: u64, mut letters: Vec<Part>) needs { CoreText } {
+    let asked: Vec<u32> = []
+    loop {
+        let .Some(c) = hint_in(text, letters, first) else { return }
+        // When the font for a letter doesn't have it after all, none has.
+        if asked.contains(c) { break }
+        asked.push(c)
+        let face = d.other(own, c, if is_ideograph(c) { AN_IDEOGRAPH } else if is_emoji(c) { A_PLAIN_EMOJI } else { A_LETTER })
+        if face == NOBODY { break }
+        d.give(text, face, first, mut letters)
+    }
+    let times = d.other(own, ' ', TIMES)
+    if times != NOBODY { d.give(text, times, first, mut letters) }
+}
+/// Gives a face all letters without one that it has.
+priv fn Desk.give(mut d: Desk, text: str, face: u64, first: u64, mut letters: Vec<Part>) needs { CoreText } {
+    for k in first..letters.len() {
+        if letters[k].face == NOBODY && d.has_letter(face, text, letters[k].from, letters[k].to) { letters[k].face = face }
+    }
+}
+/// The character for which Chrome asks the system next, or nothing when every letter has a face. That is the first one
+/// without a face that says which script it is in, and from the second one on also a sign that stands among the letters of
+/// one script. If there is none, it is the first of all.
+priv fn hint_in(text: str, letters: Vec<Part>, first: u64) -> Option<u32> {
+    let sign: Option<u32> = .None
+    for k in first..letters.len() {
+        if letters[k].face != NOBODY { continue }
+        let i = letters[k].from
+        while i < letters[k].to {
+            let c = chars.at(text, i)
+            if lines.has_script(c) || sign is .Some(_) && is_likely(c) { return .Some(c) }
+            if sign is .None { sign = .Some(c) }
+            i += chars.width(c)
+        }
+    }
+    sign
+}
+/// Whether a sign that many scripts use is among the letters of one.
+priv fn is_likely(c: u32) -> bool {
+    c >= 0x370 && c < 0x400 || c >= 0x530 && c < 0x590 || c >= 0x600 && c < 0x700 || c >= 0x900 && c < 0x980
+        || c >= 0xc80 && c < 0xd00 || c >= 0xe00 && c < 0xe80 || c >= 0x10a0 && c < 0x1100 || c >= 0x3000 && c < 0x3100
 }
 
-/// A letter without the characters that nobody sees.
-priv fn bare(letter: str) -> str {
-    if letter.len() < 4 { return letter.clone() }
-    let out = ""
+/// The place in `faces` of the font that has a character which the face `own` doesn't have, or [[NOBODY]].
+priv fn Desk.other(mut d: Desk, own: u64, c: u32, kind: u32) -> u64 needs { CoreText } {
+    if d.faces[own].found.lookup((c, kind)) is .Some(known) { return known }
+    let handle = CoreText.other(d.faces[own].handle, c, kind)
+    let n = if handle == 0 { NOBODY } else { d.faces.find_index({ f => f.handle == handle }) ?? d.faces.len() }
+    if n == d.faces.len() { d.faces.push(Face.new(handle, .None)) }
+    let _ = d.faces[own].found.put((c, kind), n)
+    n
+}
+
+/// Adds the steps of letters that no font has. Each character that our font doesn't have is a box.
+fn Desk.measure_missing(mut d: Desk, text: str, n: u64, mut steps: Vec<i32>) needs { CoreText } {
     let i: u64 = 0
-    while i < letter.len() {
-        let c = chars.at(letter, i)
+    let letter = steps.len()
+    while i < text.len() {
+        let c = chars.at(text, i)
         let end = i + chars.width(c)
-        if !is_unseen(c) { out.push(letter[i..end]) }
+        let own: Vec<i32> = Vec.filled(end - i, 0)
+        let has = lines.is_silent(c) || d.has(n, text, i) && CoreText.widths(d.faces[n].handle, false, std.bytes.of_str(text[i..end]), mut own)
+        if !has { own[0] = d.faces[n].missing }
+        if !belongs_to_last(c) { letter = steps.len() }
+        for _ in i..end { steps.push(0) }
+        steps[letter] += own[0]
         i = end
     }
-    out
 }
 
-/// Characters that have an effect and no sign of their own, such as joiners and variation selectors.
-fn is_unseen(c: u32) -> bool {
-    c == 0xad || c == 0x34f || c == 0x61c || c == 0x115f || c == 0x1160 || c == 0x17b4 || c == 0x17b5 || c >= 0x180b && c <= 0x180f
-        || c >= 0x200b && c <= 0x200f || c >= 0x202a && c <= 0x202e || c >= 0x2060 && c <= 0x206f || c == 0x3164
-        || c >= 0xfe00 && c <= 0xfe0f || c == 0xfeff || c == 0xffa0 || c >= 0xfff0 && c <= 0xfff8 || c >= 0x1bca0 && c <= 0x1bca3
-        || c >= 0x1d173 && c <= 0x1d17a || c >= 0xe0000 && c <= 0xe0fff
-}
 priv fn is_ideograph(c: u32) -> bool {
     c >= 0x4e00 && c <= 0x9fff || c >= 0x3400 && c <= 0x4dbf || c == 0x3006 || c == 0x3007 || c >= 0x3021 && c <= 0x3029
         || c >= 0xf900 && c <= 0xfaff || c >= 0x20000 && c <= 0x323af

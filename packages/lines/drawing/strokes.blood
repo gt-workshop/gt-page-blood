@@ -1,0 +1,115 @@
+/// The lines under text and through it, which are `text-decoration` in CSS. This follows Blink's `text_decoration_info.cc`,
+/// `text_decoration_painter.cc` and `text_painter.cc`.
+namespace lines.drawing
+
+/// A line that an element draws at its text.
+@derive(Copy, Eq, Show)
+pub struct Stroke {
+    /// The element, by the number of its span, which has to be marked: see [[lines.Span.is_marked]]. For the elements around
+    /// the whole paragraph it is 0.
+    pub span: u32 = 0
+    /// Whether the line goes through the letters rather than under them.
+    pub is_through: bool = false
+    /// How far it is below the baseline if `text-underline-offset` says so, in points.
+    pub offset: Option<f64> = .None
+    pub color: styles.Color
+}
+
+/// A stroke on the screen, in its pixels. Where its top is isn't rounded yet.
+@derive(Copy, Eq, Show)
+struct Bar { left: f64, right: f64, top: f64, thickness: f64 }
+
+/// A place that is left free because letters cross a line there, in whole pixels. It is a little higher than the line, and
+/// those that are painted later and reach into it have a gap there too.
+@derive(Copy, Eq, Show)
+struct Gap { left: f64, right: f64, top: f64, bottom: f64 }
+
+/// How far gaps are from the letters at most.
+priv const WIDEST_ROOM: f64 = 13.0
+
+/// Where a stroke goes at a piece.
+fn bar_of(l: lines.Layout, n: u64, p: lines.Piece, x: f64, y: f64, s: Stroke) -> Bar {
+    let scale = l.scale()
+    let left = units(x + p.left, scale).to_f64() / 64.0
+    let bar = Bar {
+        left, right: left + units(p.width, scale).to_f64() / 64.0, top: 0.0
+        thickness: std.num.max(l.look_in(s.span).size * scale / 10.0, 1.0)
+    }
+    let ascent = l.metrics_of(s.span).ascent
+    if s.is_through {
+        // It goes through the middle of small letters as they are in the element, wherever this text stands.
+        let top = standing(l, n, p, y).to_f64() / 64.0 - l.metrics_of(p.span).ascent
+        return Bar { top: top + 2.0 * ascent / 3.0 - bar.thickness / 2.0, ..bar }
+    }
+    // It stays below the baseline of the element, even where letters are raised.
+    let base = units(y + l.lines[n].baseline + (l.drop_of(n, s.span) ?? p.drop), scale).to_f64() / 64.0
+    let room = match s.offset {
+        .Some(by) => std.f64.round(by * scale)
+        .None => std.num.max(std.f64.ceil(bar.thickness / 2.0), 1.0)
+    }
+    Bar { top: base + room, ..bar }
+}
+
+/// Adds the gaps in a bar to those of the bars before it. `baseline` is that of the text.
+fn add_gaps(l: lines.Layout, p: lines.Piece, b: Bar, baseline: f64, mut gaps: Vec<Gap>) needs { lines.Measure } {
+    let scale = l.scale()
+    let look = l.look_of(p)
+    let own = lines.Measure.font_of(look, scale)
+    let room = std.num.min(b.thickness, WIDEST_ROOM)
+    // What touches less than half a pixel of it doesn't count.
+    let (over, under) = (b.top + 0.5, b.top + b.thickness - 0.5)
+    let found: Vec<f64> = []
+    for r in l.runs_of(p) {
+        found.clear()
+        let spacing = if r.font is .None { look.spacing * scale } else { 0.0 }
+        ask(r, own, over - baseline, under - baseline, spacing, mut found)
+        let left = b.left + (r.left - p.left) * scale
+        for i in 0..found.len() / 2 {
+            gaps.push(Gap {
+                left: nearest_pixel(left + found[i * 2] - room), right: nearest_pixel(left + found[i * 2 + 1] + room)
+                top: nearest_pixel(over - 1.0), bottom: nearest_pixel(under + 1.0)
+            })
+        }
+    }
+    gaps.sort_by({ one, other => one.left.cmp(other.left) })
+}
+priv fn ask(r: lines.Run, own: u32, over: f64, under: f64, spacing: f64, mut found: Vec<f64>) needs { lines.Measure } {
+    lines.Measure.crossings(r.font ?? own, r.text, r.is_right_to_left, over, under, spacing, mut found)
+}
+priv fn nearest_pixel(at: f64) -> f64 { std.f64.floor(at + 0.5) }
+
+/// Paints what the gaps leave of a bar.
+fn paint_bar(mut c: paint.Canvas, b: Bar, gaps: Vec<Gap>, color: styles.Color, scale: f64) {
+    let top = nearest_pixel(b.top)
+    let bottom = top + std.num.max(std.f64.floor(b.thickness), 1.0)
+    while top < bottom {
+        // The next rows of pixels that have the same gaps.
+        let end = bottom
+        for g in gaps { for edge in [g.top, g.bottom] { if edge > top && edge < end { end = edge } } }
+        let at = b.left
+        for g in gaps {
+            if g.top > top || g.bottom < end { continue }
+            if g.left > at { paint_part(mut c, at, std.num.min(g.left, b.right), top, end, color, scale) }
+            at = std.num.max(at, g.right)
+        }
+        paint_part(mut c, at, b.right, top, end, color, scale)
+        top = end
+    }
+}
+/// Paints a box in pixels. A window only has whole ones, so those at the sides that the box covers in part are painted on
+/// their own, and more faintly.
+priv fn paint_part(mut c: paint.Canvas, left: f64, right: f64, top: f64, bottom: f64, color: styles.Color, scale: f64) {
+    if left >= right { return }
+    let first = std.f64.ceil(left)
+    let last = std.f64.floor(right)
+    let parts: [(f64, f64, f64); 3] = if first > last {
+        [(last, first, right - left), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)]
+    } else {
+        [(first - 1.0, first, first - left), (first, last, 1.0), (last, last + 1.0, right - last)]
+    }
+    for (from, to, share) in parts {
+        if to <= from || share <= 0.0 { continue }
+        let at = paint.between(from / scale, top / scale, to / scale, bottom / scale)
+        c.fill(at, styles.Color { a: color.a * share, ..color })
+    }
+}

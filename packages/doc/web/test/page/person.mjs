@@ -130,12 +130,36 @@ export async function pasteEarly(seed) {
   view.setReads?.(false);
   return paste(view.dom, { 'text/plain': randomLines(new Chance(seed)) });
 }
+/** Drops something random below the first block. Ours can't read it before `catchUp`. */
+export async function dropEarly(seed) {
+  await pass(50);
+  const c = new Chance(seed);
+  const { left, width, bottom } = view.dom.getBoundingClientRect();
+  // Right below the block it would still go into its text.
+  const from = view.dom.firstChild.getBoundingClientRect().bottom + 30;
+  const to = Math.min(bottom, innerHeight);
+  const point = [left + c.next() * width, from + c.next() * (to - from)];
+  view.setReads?.(false);
+  return dropFrom(randomClipboard(c), point);
+}
 export async function catchUp() {
   await pass(50);
   view.setReads?.(true);
-  // Ours has asked about the paste later than the original.
+  // Ours has asked about it later than the original.
+  forget();
+}
+/** Leaves out of the next look what the view has asked so far. */
+export function forget() {
   told = [];
 }
+/** The end of the first line. It is in sight then, and nobody has clicked for a while. */
+export async function firstLine() {
+  await pass(600);
+  scrollTo(0, 0);
+  const { right, top } = view.dom.firstChild.getBoundingClientRect();
+  return [right - 5, top + 20];
+}
+export const leave = () => document.activeElement.blur();
 /** Drops something random from another window at a point. */
 export const dropRandom = (seed, point) =>
   bring(seed, (clipboard) => dropFrom(clipboard, point));

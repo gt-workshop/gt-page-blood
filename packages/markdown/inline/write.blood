@@ -6,13 +6,15 @@ struct Writer {
     /// The nodes that are open, and how many of them are links.
     open: Vec<u32> = []
     links: u32 = 0
-    /// The plain text since the last node, and where it starts and ends. [[NOWHERE]] says that there is none.
+    /// The plain text since the last node, and where it starts and ends. [[UNKNOWN]] says that there is none.
     words: Gathered
     words_from: u64 = UNKNOWN
     words_to: u64 = 0
-    /// The target of the image we are in, and the token that ends it. What is in an image only counts as text.
+    /// The target of the image we are in, the token that ends it, and how many tags came before it. What is in an image only
+    /// counts as text.
     image: u32 = NOWHERE
     image_end: u32 = NOWHERE
+    image_tags: u64 = 0
     /// The text comes after the box of a task, so its first space doesn't count.
     boxed: bool = false
 }
@@ -73,8 +75,7 @@ priv fn Writer.token(mut w: Writer, t: Inline, i: u32, s: Stretch, source: str, 
             w.node(t, s, move note, from, to)
         }
         .Tag(tag) => {
-            // The tags in an image are only there to be checked.
-            if !in_image { w.end_words(t, s) }
+            w.end_words(t, s)
             w.tree.add_tag(w.parent(), tag.clone(), false)
         }
         .Script(code) => if in_image { w.put(s, code, from, to) } else { w.node(t, s, .TextExpression { value: code.clone() }, from, to) }
@@ -92,6 +93,11 @@ priv fn Writer.is_spread(w: Writer, item: u32) -> bool {
 /// The node that gets what follows.
 @inline
 priv fn Writer.parent(w: Writer) -> u32 { w.open[w.open.len() - 1] }
+
+/// Whether nodes get others inside where we are. In an image they only do for the tags of MDX: each has to end in the node
+/// that it starts in.
+@inline
+priv fn Writer.has_nodes(w: Writer, t: Inline) -> bool { w.image_end == NOWHERE || t.mdx }
 
 /// Adds a node with nothing inside.
 priv fn Writer.node(mut w: Writer, t: Inline, s: Stretch, move kind: Kind, from: u64, to: u64) {
@@ -111,8 +117,9 @@ priv fn Writer.leave(mut w: Writer, t: Inline, s: Stretch, to: u64) {
     w.tree.nodes[node.to_u64()].to = t.end_in(s, to)
 }
 
-/// Ends the plain text, and adds the nodes for it.
+/// Ends the plain text, and adds the nodes for it. That of an image goes on to its end.
 priv fn Writer.end_words(mut w: Writer, t: Inline, s: Stretch) {
+    if w.image_end != NOWHERE { return }
     if w.words_from == UNKNOWN { w.boxed = false; return }
     let (from, to) = (s.source(w.words_from), t.end_in(s, w.words_to))
     let text = w.words.take(s.text)
@@ -158,7 +165,7 @@ priv fn Writer.address(mut w: Writer, t: Inline, s: Stretch, scheme: Scheme, fro
 
 /// Ends and starts the emphasis at a run. What has no partner is plain.
 priv fn Writer.run(mut w: Writer, t: Inline, s: Stretch, r: Run, from: u64) {
-    if w.image_end != NOWHERE { w.plain(s, r.from, r.to); return }
+    if !w.has_nodes(t) { w.plain(s, r.from, r.to); return }
     let at = from
     for _ in 0..r.ends {
         at += if w.tree.nodes[w.parent().to_u64()].kind is .Emphasis { 1 } else { 2 }
@@ -177,12 +184,14 @@ priv fn Writer.run(mut w: Writer, t: Inline, s: Stretch, r: Run, from: u64) {
 
 /// Starts a link or an image.
 priv fn Writer.start(mut w: Writer, t: Inline, s: Stretch, id: u32, from: u64) {
-    if w.image_end != NOWHERE { return }
+    if !w.has_nodes(t) { return }
     let target = t.targets[id.to_u64()]
     w.enter(t, s, target.kind(s.text, ""), from)
+    if w.image_end != NOWHERE { return }
     if target.image {
         w.image = id
         w.image_end = target.end
+        w.image_tags = w.tree.tags.len()
     } else { w.links += 1 }
 }
 
@@ -193,11 +202,17 @@ priv fn Writer.end(mut w: Writer, t: Inline, i: u32, s: Stretch, to: u64) {
         w.links -= 1
         return
     }
-    if w.image_end != i { return }
+    if w.image_end != i {
+        if t.mdx { w.leave(t, s, to) }
+        return
+    }
     let alt = w.words.take(s.text)
     w.words_from = UNKNOWN
     w.image_end = NOWHERE
-    w.tree.nodes[w.parent().to_u64()].kind = t.targets[w.image.to_u64()].kind(s.text, alt)
+    let image = w.parent().to_u64()
+    w.tree.nodes[image].kind = t.targets[w.image.to_u64()].kind(s.text, alt)
+    // With tags in it, [[join_tags]] takes out the rest once it has checked them.
+    if w.tree.tags.len() == w.image_tags { w.tree.nodes[image].child = NOWHERE }
     w.leave(t, s, to)
 }
 

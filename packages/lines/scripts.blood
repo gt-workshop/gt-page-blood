@@ -1,0 +1,188 @@
+/// Which script each part of a text is in, such as Latin or Hebrew, as Blink finds it in `script_run_iterator.cc`. Letters
+/// of two scripts are never drawn closer to each other or as one.
+namespace lines
+
+/// A part of a text in one script. It starts where the one before it ends.
+@derive(Copy, Eq, Show)
+struct Writing { to: u64, script: u8 }
+
+/// What [[Features.script]] says about it.
+fn Writing.name(w: Writing) -> u32 {
+    if w.script <= LATIN { return 0 }
+    let name: u32 = 0
+    for i in 0..4 { name = name << 8 | (SCRIPT_NAMES.byte(w.script.to_u64() * 4 + i) | 0x20).to_u32() }
+    name
+}
+/// Whether its letters are joined, so that no space goes between them.
+fn Writing.is_joined(w: Writing) -> bool { is_one_of(JOINED, w.script) }
+/// Whether digits and signs are drawn in it as they are in Latin.
+fn Writing.is_like_latin(w: Writing) -> bool { w.script <= LATIN || is_one_of(LIKE_LATIN, w.script) }
+/// Whether its letters look the same whatever stands beside them.
+fn Writing.is_plain(w: Writing) -> bool { w.is_like_latin() || is_one_of(PLAIN, w.script) }
+
+/// The number of the part with the text at a place. There are none when the whole text is in one script.
+fn Content.writing_at(c: Content, at: u64) -> u64 {
+    let (low, high) = (0u64, c.writings.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if c.writings[middle].to <= at { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+/// The part with a number, or one until `to` when all of the text is in one script.
+fn Content.writing(c: Content, n: u64, to: u64) -> Writing {
+    if n < c.writings.len() { c.writings[n] } else { Writing { to, script: ALL } }
+}
+
+/// Signs such as spaces and digits belong to the script before them.
+priv const ALL: u8 = 0
+/// Accents do too.
+priv const SAME: u8 = 1
+priv const LATIN: u8 = 2
+/// How many brackets may be open at once. Blink forgets the first ones then.
+priv const MOST_BRACKETS: u64 = 32
+
+priv struct Scribe {
+    /// The scripts in which everything since the last edge can be written, the most likely one first.
+    now: Vec<u8> = [ALL]
+    /// The script that signs are in when no letter says another one.
+    likely: u8 = ALL
+    /// What closes each open bracket, and the script that it is in.
+    open: Vec<Bracket> = []
+    /// How many of them opened since the last edge.
+    fresh: u64 = 0
+    /// The characters from `low` up to `high` have the scripts with the number `set`.
+    low: u32 = 1
+    high: u32 = 0
+    set: u64 = 0
+}
+@derive(Copy)
+priv struct Bracket { closer: u32, script: u8 }
+
+/// Whether a text may have more than one script, or one of which something here depends.
+fn has_scripts(text: str) -> bool {
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        // Dashes, quotes, arrows and the like belong to every script.
+        if b < 0xcd { i += 1 } else if b == 0xe2 && text.byte(i + 1) < 0xb0 { i += 3 } else { return true }
+    }
+    false
+}
+
+/// Whether a character says which script it is in. Spaces, digits and most signs don't.
+pub fn has_script(c: u32) -> bool {
+    let s = Scribe {}
+    s.look_up(c)
+    s.set >= SIGN_SETS
+}
+
+/// The parts of a text by their scripts.
+fn writings_of(text: str) -> Vec<Writing> {
+    let out: Vec<Writing> = []
+    let s = Scribe {}
+    let next = s.scripts_at(text, 0)
+    let i: u64 = 0
+    while i < text.len() {
+        let c = chars.at(text, i)
+        let end = i + chars.width(c)
+        let after = s.scripts_at(text, end)
+        // Accents of certain scripts say which one the sign before them is in.
+        if after.len() > 1 && after[0] == SAME {
+            if next[0] == ALL { next = after[1..after.len()].to_vec() }
+            after = [SAME]
+        }
+        let (closer, is_opener) = if Way.of(c) is .On { bracket(c) } else { (0u32, false) }
+        if is_opener { s.open_bracket(c, closer, mut next) } else if closer != 0 { s.close_bracket(closer, mut next) }
+        if !s.takes(next) {
+            let script = s.script()
+            out.push(Writing { to: i, script })
+            s.settle(script, is_opener)
+            s.now = next.clone()
+        }
+        next = move after
+        i = end
+    }
+    out.push(Writing { to: text.len(), script: s.script() })
+    out
+}
+
+/// The scripts that the character at a place is used in.
+priv fn Scribe.scripts_at(mut s: Scribe, text: str, at: u64) -> Vec<u8> {
+    if at >= text.len() { return [ALL] }
+    let c = chars.at(text, at)
+    if c < s.low || c >= s.high { s.look_up(c) }
+    SCRIPT_SETS[SCRIPT_STARTS[s.set].to_u64()..SCRIPT_STARTS[s.set + 1].to_u64()].to_vec()
+}
+priv fn Scribe.look_up(mut s: Scribe, c: u32) {
+    let (first, end) = (0u64, SCRIPT_RUNS.len())
+    while end - first > 1 {
+        let middle = (first + end) / 2
+        if SCRIPT_RUNS[middle] / 512 <= c { first = middle } else { end = middle }
+    }
+    s.low = SCRIPT_RUNS[first] / 512
+    s.high = if end < SCRIPT_RUNS.len() { SCRIPT_RUNS[end] / 512 } else { chars.END }
+    s.set = (SCRIPT_RUNS[first] % 512).to_u64()
+}
+
+priv fn Scribe.open_bracket(mut s: Scribe, c: u32, closer: u32, mut next: Vec<u8>) {
+    if s.open.len() == MOST_BRACKETS {
+        s.open = s.open[1..MOST_BRACKETS].to_vec()
+        s.fresh = std.num.min(s.fresh, MOST_BRACKETS - 1)
+    }
+    if next.len() == 1 && next[0] == ALL && is_wide(c) { next = EASTERN.to_vec() }
+    s.open.push(Bracket { closer, script: ALL })
+    s.fresh += 1
+}
+/// A bracket closes in the script in which it was opened.
+priv fn Scribe.close_bracket(mut s: Scribe, closer: u32, mut next: Vec<u8>) {
+    let n = s.open.len()
+    while n > 0 {
+        n -= 1
+        if s.open[n].closer != closer { continue }
+        let script = s.open[n].script
+        if is_one_of(HAN, script) { script = s.now.find({ other => is_one_of(HAN, other) }) ?? script }
+        if script != ALL { next = [script] }
+        let inner = s.open.len() - 1 - n
+        s.open.truncate(n + 1)
+        s.fresh -= std.num.min(s.fresh, inner)
+        return
+    }
+}
+
+/// Keeps the scripts that go on with a character, or gives false when none does.
+priv fn Scribe.takes(mut s: Scribe, next: Vec<u8>) -> bool {
+    let first = s.now[0]
+    if next[0] <= SAME {
+        if next.len() == 2 && first <= SAME && s.likely == ALL { s.likely = next[1] }
+        return true
+    }
+    if first <= SAME {
+        s.now = next.clone()
+        return true
+    }
+    let goes_on = next.contains(first)
+    if s.now.len() == 1 { return goes_on }
+    // When the first one doesn't go on, the first one of the next character counts, if it is there.
+    let both: Vec<u8> = if !goes_on && s.now.contains(next[0]) { [next[0]] } else { [] }
+    for n in s.now { if next.contains(n) && !both.contains(n) { both.push(n) } }
+    if both.is_empty() { return false }
+    s.now = move both
+    true
+}
+
+/// The script of everything since the last edge.
+priv fn Scribe.script(s: Scribe) -> u8 { if s.now[0] == ALL { s.likely } else { s.now[0] } }
+/// Gives it to the brackets that opened there. One that opens now belongs to what follows.
+priv fn Scribe.settle(mut s: Scribe, script: u8, opens_now: bool) {
+    let end = s.open.len() - (if opens_now { 1u64 } else { 0u64 })
+    let from = s.open.len() - std.num.min(s.fresh, s.open.len())
+    for i in from..end { s.open[i].script = script }
+    s.fresh = if opens_now { 1 } else { 0 }
+}
+
+priv fn is_one_of(scripts: [u8], script: u8) -> bool {
+    for s in scripts { if s == script { return true } }
+    false
+}

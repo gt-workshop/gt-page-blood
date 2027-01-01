@@ -1,0 +1,99 @@
+/// What the mouse points at in a paragraph, as Chrome finds it.
+namespace lines
+
+/// A pixel of the screen. Chrome takes the whole pixel that the mouse is on, and looks for what has a part of it.
+@derive(Copy, Eq, Show)
+pub struct Pixel { priv left: f64, priv top: f64, priv scale: f64 }
+
+/// The one with a point of the window, on a screen that has `scale` pixels to a point.
+pub fn Pixel.at(x: f64, y: f64, scale: f64) -> Pixel { Pixel { left: std.f64.floor(x * scale), top: std.f64.floor(y * scale), scale } }
+/// How far down the window it is.
+pub fn Pixel.y(p: Pixel) -> f64 { p.top / p.scale }
+/// Whether a part of it is in a rectangle of the window.
+pub fn Pixel.is_in(p: Pixel, left: f64, top: f64, width: f64, height: f64) -> bool {
+    width > 0.0 && height > 0.0 && left * p.scale < p.left + 1.0 && (left + width) * p.scale > p.left && top * p.scale < p.top + 1.0 && (top + height) * p.scale > p.top
+}
+/// The same for letters, which stand on whole pixels.
+priv fn Pixel.is_on(p: Pixel, r: Rect) -> bool {
+    let (left, right) = (std.f64.round(r.left * p.scale), std.f64.round((r.left + r.width) * p.scale))
+    let (top, bottom) = (std.f64.round(r.top * p.scale), std.f64.round((r.top + r.height) * p.scale))
+    p.left >= left && p.left < right && p.top >= top && p.top < bottom
+}
+
+/// Something in a paragraph that the mouse can point at.
+@derive(Copy, Eq, Show)
+pub enum Target {
+    /// The span with this number: its letters, or the box around them. Between the letters, it is 0 for the paragraph.
+    Span(u32)
+    /// The box with this number.
+    Box(u32)
+}
+
+/// The innermost of them at a pixel, or nothing when that is beside all lines. The corner of the paragraph is at `left` and
+/// `top` in the window. Letters can be higher than their lines, and what comes last is in front.
+pub fn Layout.target_at(l: Layout, left: f64, top: f64, at: Pixel) -> Option<Target> {
+    let highest: f64 = 0.0
+    for m in l.content.metrics { highest = std.num.max(highest, (m.ascent + m.descent) / at.scale) }
+    let y = at.y() - top
+    let n = l.first_line_to(y + highest)
+    while n > 0 {
+        n -= 1
+        if l.lines[n].top + l.lines[n].height + highest < y { return .None }
+        if l.target_in(n, left, top, at) is .Some(found) { return .Some(found) }
+    }
+    .None
+}
+/// How many lines start above a height or there.
+priv fn Layout.first_line_to(l: Layout, y: f64) -> u64 {
+    let (low, high) = (0u64, l.lines.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if l.lines[middle].top <= y { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+/// The same in one line, from its end to its start. A span comes after all that is in it.
+priv fn Layout.target_in(l: Layout, n: u64, left: f64, top: f64, at: Pixel) -> Option<Target> {
+    let line = l.lines[n]
+    let pieces = l.pieces_of(line)
+    let open: u32 = 0
+    for i in 0..pieces.len() {
+        let p = pieces[pieces.len() - 1 - i]
+        while !l.is_around(open, p.span) {
+            if l.has_span(n, open, left, top, at) { return .Some(.Span(open)) }
+            open = l.outer_of(open)
+        }
+        open = p.span
+        let r = l.whole_rect(line, p)
+        let there = Rect { left: left + r.left, top: top + r.top, ..r }
+        match p.kind {
+            .Box => if at.is_in(there.left, there.top, there.width, there.height) { return .Some(.Box(p.box)) }
+            .Dots => ()
+            _ => if at.is_on(there) { return .Some(.Span(p.span)) }
+        }
+    }
+    while open != 0 {
+        if l.has_span(n, open, left, top, at) { return .Some(.Span(open)) }
+        open = l.outer_of(open)
+    }
+    if at.is_in(left + line.left, top + line.top, line.width, line.height) { .Some(.Span(0)) } else { .None }
+}
+/// Whether a span is another one or around it.
+priv fn Layout.is_around(l: Layout, outer: u32, span: u32) -> bool {
+    let at = span
+    while at != 0 && at != outer { at = l.outer_of(at) }
+    at == outer
+}
+/// Whether a pixel is in a span in a line. One without a box of its own is as large as what is in it.
+priv fn Layout.has_span(l: Layout, n: u64, span: u32, left: f64, top: f64, at: Pixel) -> bool {
+    let frames = l.frames_of(n)
+    if l.content.own_boxes[span.to_u64()] {
+        return frames.any { f => f.span == span && at.is_on(Rect { left: left + f.rect.left, top: top + f.rect.top, ..f.rect }) }
+    }
+    frames.any({ f => l.is_around(span, f.span) && at.is_in(left + f.rect.left, top + f.rect.top, f.rect.width, f.rect.height) })
+        || l.pieces_of(l.lines[n]).any { p =>
+            let r = l.whole_rect(l.lines[n], p)
+            l.is_around(span, p.span) && at.is_in(left + r.left, top + r.top, r.width, r.height)
+        }
+}

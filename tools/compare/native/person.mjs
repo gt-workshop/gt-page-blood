@@ -1,0 +1,298 @@
+// What a person does in a scene, in a native window. These are the steps of ../person.mjs as far as they make sense there.
+const PACE = 1000;
+const KEY = 50;
+
+/** What the system tells a window, by the numbers of Blood's `ui`. */
+const MOVE = 3;
+const DOWN = 4;
+const UP = 5;
+const SCROLL = 6;
+const PRESS = 7;
+const TEXT = 8;
+
+const HELD = { Meta: 1, Shift: 2, Alt: 4, Control: 8 };
+const BUTTONS = { left: 0, right: 1, middle: 2 };
+const KEYS = {
+  Tab: 9,
+  Enter: 13,
+  Escape: 27,
+  Space: 32,
+  ' ': 32,
+  Backspace: 127,
+  ArrowUp: 0xf700,
+  ArrowDown: 0xf701,
+  ArrowLeft: 0xf702,
+  ArrowRight: 0xf703,
+  Delete: 0xf728,
+  Home: 0xf729,
+  End: 0xf72b,
+  PageUp: 0xf72c,
+  PageDown: 0xf72d,
+};
+for (let i = 1; i <= 12; i++) KEYS[`F${i}`] = 0xf703 + i;
+
+/** What browsers call the roles that `packages/access` has other names for. */
+const ROLES = {
+  PopUpButton: 'button',
+  ToggleButton: 'button',
+  TextField: 'textbox',
+  SearchField: 'searchbox',
+  ComboboxButton: 'combobox',
+  ComboboxGroup: 'combobox',
+  Select: 'combobox',
+  SelectOption: 'option',
+  Choice: 'option',
+  Image: 'img',
+  Progress: 'progressbar',
+  SpinButton: 'spinbutton',
+};
+const roleOf = (name) => {
+  const own = name.split('.').at(-1);
+  return ROLES[own] ?? own.toLowerCase();
+};
+const tidy = (text) => text.replaceAll(/\s+/g, ' ').trim();
+/** Whether something has the name that a scene asks for, which can be a pattern. */
+const fits = (name, asked) =>
+  asked === undefined ||
+  (asked instanceof RegExp ? asked.test(name) : tidy(name) === tidy(asked));
+
+/** What another program copies, by the names of browsers: `{ text, html }` and so on, or a text. */
+const SHORT = { text: 'text/plain', html: 'text/html' };
+const formatsOf = (content) =>
+  Object.fromEntries(
+    Object.entries(
+      typeof content === 'string' ? { text: content } : content
+    ).map(([type, text]) => [SHORT[type] ?? type, text])
+  );
+
+export class NotPlayed extends Error {}
+
+/** `open` opens the window again, with what is stored by then. `keep` gets what a capture shows. */
+export function person({ open, keep }) {
+  let window = open();
+  let mouse = { x: -1, y: -1 };
+  let held = 0;
+
+  const pass = (ms) => window.ask({ pass: ms });
+  const after = (options) => pass(options?.time ?? PACE);
+
+  async function find(role, name, { in: place, nth = 0 } = {}) {
+    const { things } = await window.ask({ things: true });
+    const around = new Map(things.map(([node, up]) => [node, up]));
+    const isIn = (node, outer) => {
+      for (let at = node; at !== undefined; at = around.get(at))
+        if (at === outer) return true;
+      return false;
+    };
+    const look = ([itsRole, itsName, more = {}], all) => {
+      const scope = more.in ? look(more.in, all) : undefined;
+      const found = all.filter(
+        ([node, , kind, called]) =>
+          roleOf(kind) === itsRole &&
+          fits(called, itsName) &&
+          (!scope || (node !== scope[0] && isIn(node, scope[0])))
+      );
+      return found[more.nth ?? 0];
+    };
+    const found = look([role, name, { in: place, nth }], things);
+    if (!found) throw new Error(`There is no ${role} “${name}” in the window`);
+    return { node: found[0], at: found[4] };
+  }
+  /** The place of something, once all of it can be seen if that is possible. */
+  async function reach(role, name, options) {
+    const { node } = await find(role, name, options);
+    await window.ask({ show: node });
+    return (await find(role, name, options)).at;
+  }
+
+  /** The place of a text. `side` is start, middle or end. */
+  async function word(text, { nth = 0, side = 'middle', within } = {}) {
+    if (within) throw new NotPlayed('“within” is a selector of the page');
+    const { word: found } = await window.ask({ word: [text, nth] });
+    if (!found) throw new Error(`There is no text “${text}” in the window`);
+    const [[x, y, w, h], last] = found;
+    if (side === 'start') return { x: x + 0.5, y: y + h / 2 };
+    if (side === 'end')
+      return { x: last[0] + last[2] - 0.5, y: last[1] + last[3] / 2 };
+    return { x: x + w / 2, y: y + h / 2 };
+  }
+
+  const center = ([x, y, w, h], at) =>
+    at ? { x: x + at.x, y: y + at.y } : { x: x + w / 2, y: y + h / 2 };
+  const place = async (target) => {
+    if (Array.isArray(target))
+      return center(await reach(...target), target[2]?.at);
+    return 'text' in target ? word(target.text, target) : target;
+  };
+
+  const tellMouse = (kind, button = 0) =>
+    window.post(kind, held | (button << 16), mouse.x * 16, mouse.y * 16);
+  async function move(to) {
+    mouse = to;
+    await tellMouse(MOVE);
+  }
+  async function holding(names, act) {
+    const before = held;
+    for (const name of names ?? [])
+      held |= HELD[name.replace('Mod', 'Meta')] ?? 0;
+    await act();
+    held = before;
+  }
+  async function press(to, { times = 1, button = 'left', holding: names }) {
+    await holding(names, async () => {
+      await move(to);
+      for (let i = 0; i < times; i++) {
+        await tellMouse(DOWN, BUTTONS[button]);
+        await tellMouse(UP, BUTTONS[button]);
+      }
+    });
+  }
+
+  /** Presses a key, or several together such as Mod+b. */
+  async function strike(combination) {
+    const names = combination
+      .replaceAll('Mod', 'Meta')
+      .split(/\+(?=.)/)
+      .map((name) => (name === '' ? '+' : name));
+    const key = names.pop();
+    const mods = names.reduce((all, name) => all | (HELD[name] ?? 0), held);
+    if (KEYS[key] !== undefined) return window.post(PRESS, mods, KEYS[key]);
+    if ([...key].length > 1)
+      throw new NotPlayed(`the key ${key} isn't known natively`);
+    if (mods & ~HELD.Shift)
+      return window.post(PRESS, mods, key.toLowerCase().codePointAt(0));
+    const typed = mods & HELD.Shift ? key.toUpperCase() : key;
+    return window.post(TEXT, mods, 0, typed.codePointAt(0));
+  }
+
+  const steps = {
+    async click(role, name, options = {}) {
+      await press(
+        center(await reach(role, name, options), options.at),
+        options
+      );
+      await after(options);
+    },
+    async clickText(text, options = {}) {
+      await press(await word(text, options), options);
+      await after(options);
+    },
+    async clickAt(x, y, options = {}) {
+      await press({ x, y }, options);
+      await after(options);
+    },
+    async hover(role, name, options = {}) {
+      await move(await place([role, name, options]));
+      await after(options);
+    },
+    async hoverText(text, options = {}) {
+      await move(await word(text, options));
+      await after(options);
+    },
+    async select(from, to = from, options = {}) {
+      const start = await word(from, { ...options, side: 'start' });
+      const end = await word(to, { ...options, side: 'end' });
+      await move(start);
+      await tellMouse(DOWN);
+      await move({ x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 });
+      await move(end);
+      await tellMouse(UP);
+      await after(options);
+    },
+    async drag(from, to, { over = [], drop = true, ...options } = {}) {
+      let at = await place(from);
+      await move(at);
+      await tellMouse(DOWN);
+      for (const target of [...over, to]) {
+        const end = await place(target);
+        for (let done = 0.25; done <= 1; done += 0.25) {
+          await move({
+            x: at.x + (end.x - at.x) * done,
+            y: at.y + (end.y - at.y) * done,
+          });
+          await pass(KEY);
+        }
+        at = end;
+      }
+      if (drop) await tellMouse(UP);
+      await after(options);
+    },
+    async drop(options) {
+      await tellMouse(UP);
+      await after(options);
+    },
+    async press(combination, options = {}) {
+      for (let i = 0; i < (options.times ?? 1); i++) {
+        if (i) await pass(KEY);
+        await strike(combination);
+      }
+      await after(options);
+    },
+    async type(text, options = {}) {
+      for (const character of text) {
+        await strike(character === '\n' ? 'Enter' : character);
+        await pass(KEY);
+      }
+      await after(options);
+    },
+    async walk(times, { back = false, ...options } = {}) {
+      for (let i = 0; i < times; i++) {
+        await strike(back ? 'Shift+Tab' : 'Tab');
+        await pass(KEY);
+      }
+      await after(options);
+    },
+    async write(role, name, text, options = {}) {
+      await press(center(await reach(role, name, options)), {});
+      await strike('Mod+a');
+      await steps.type(text, options);
+    },
+    async paste(content, options = {}) {
+      if (content) await window.ask({ copy: formatsOf(content) });
+      await strike(options.plain ? 'Mod+Shift+v' : 'Mod+v');
+      await after(options);
+    },
+    async choose(role, name, option, options = {}) {
+      await press(center(await reach(role, name, options)), {});
+      await press(center(await reach('option', option)), {});
+      await after(options);
+    },
+    async scroll(target, by, options = {}) {
+      await move(await place(target));
+      await window.post(SCROLL, 0, 0, -by * 16);
+      await after(options);
+    },
+    async resize(width, height, options) {
+      await window.ask({ size: [width, height] });
+      await after(options);
+    },
+    wait: (ms) => pass(ms),
+    async see(role, name, options = {}) {
+      await find(role, name, options);
+    },
+    async restart(options) {
+      window.close();
+      window = open();
+      await after(options);
+    },
+    async capture(name) {
+      await keep(name, window);
+    },
+    close: () => window.close(),
+  };
+  steps.reload = steps.restart;
+  return new Proxy(steps, {
+    get: (target, name) =>
+      name in target || typeof name === 'symbol'
+        ? target[name]
+        : unplayed(name),
+  });
+}
+
+/** Something that only a page has. Scenes take all that they might need at once, so only using it is a mistake. */
+function unplayed(name) {
+  const fail = () => {
+    throw new NotPlayed(`“${name}” isn't played natively`);
+  };
+  return new Proxy(fail, { get: () => fail });
+}

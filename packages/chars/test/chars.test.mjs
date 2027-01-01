@@ -2,7 +2,7 @@
 // runs the Blood code that native builds run, and the fast one its JavaScript twins.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -38,6 +38,14 @@ const classes = {
   isNumber: /^\p{N}$/u,
   isSpace: /^\s$/u,
   isLineBreak: /^[\r\n\v\f\u0085\u2028\u2029]$/u,
+  // What `.` leaves out.
+  isJsLineEnd: /^(?!.)[^]$/u,
+  isControl: /^\p{Cc}$/u,
+  isAsciiDigit: /^[0-9]$/,
+  isAsciiLetter: /^[A-Za-z]$/,
+  isAsciiAlnum: /^[A-Za-z0-9]$/,
+  isAsciiWord: /^\w$/,
+  isHexDigit: /^[0-9A-Fa-f]$/,
 };
 const characters = Array.from({ length: 0x110000 }, (_, c) => c).filter(
   (c) => c < 0xd800 || c > 0xdfff
@@ -55,6 +63,16 @@ for (const [kind, chars] of Object.entries(builds)) {
       );
       assert.equal(chars[name](chars.END), false);
     });
+
+  test(`${kind}: digitValue`, () => {
+    // `parseInt` would skip spaces and signs, but it gives nothing for any of them alone.
+    const worth = (c) => parseInt(String.fromCodePoint(c), 36);
+    const wrong = characters.filter(
+      (c) => chars.digitValue(c) !== (Number.isNaN(worth(c)) ? 99 : worth(c))
+    );
+    assert.deepEqual(wrong, []);
+    assert.equal(chars.digitValue(chars.END), 99);
+  });
 
   // The checked build is slow, so it gets the characters that change and one in 50 of the others.
   const texts = characters
@@ -110,6 +128,12 @@ for (const [kind, chars] of Object.entries(builds)) {
     ]);
   });
 
+  test(`${kind}: white space around a text`, () => {
+    const around = [...texts, ...texts.map((text) => `${text}a b${text}`)];
+    compare('trimmed', (text) => text.trim(), around);
+    compare('isAllSpace', (text) => text.trim() === '', ['', ' \n', ...around]);
+  });
+
   test(`${kind}: lower case`, () => {
     // Blood's tables come from a newer Unicode, with a few letters V8 doesn't know yet.
     const known = texts.filter((text) => !/\p{Cn}/u.test(text));
@@ -127,7 +151,8 @@ for (const [kind, chars] of Object.entries(builds)) {
 }
 
 test('fast: parts and edges of a text', () => {
-  const { hasAt, hasUnits, isEdge } = builds.fast;
+  const { find, findOrEnd, hasAt, hasAtAnyCase, hasUnits, isEdge } =
+    builds.fast;
   const text = 'n\u00e9 \u{1f600}!';
   const edges = Array.from({ length: text.length + 3 }, (_, i) => i).filter(
     (i) => isEdge(text, i)
@@ -136,4 +161,33 @@ test('fast: parts and edges of a text', () => {
   assert(hasAt(text, 0, 'n') && hasAt(text, 1, '\u00e9 '));
   assert(hasAt(text, 6, '') && !hasAt(text, 5, '!!') && !hasAt('', 0, 'n'));
   assert(hasUnits(text, 3, 5, 2) && !hasUnits(text, 3, 5, 3));
+  assert(hasAtAnyCase('\u{1f600}Md', 2, 'md'));
+  assert(!hasAtAnyCase('\u212a\u017f', 0, 'ks'));
+  assert.deepEqual([find(text, '!', 0), find(text, 'n', 1)], [5, undefined]);
+  assert.deepEqual([findOrEnd(text, ' ', 1), findOrEnd(text, 'n', 1)], [2, 6]);
+});
+
+/**
+ * In code that has run often, V8 can put half a character where it still needs the position, and reads past the end of a part
+ * of a text. Which code that is depends on everything around it, so no test finds it for sure.
+ */
+test("fast: nothing uses V8's codePointAt, which is wrong now and then", () => {
+  const code = readFileSync(join(dir, 'fast/chars.js'), 'utf8');
+  assert.match(code, /charCodeAt/);
+  assert.doesNotMatch(code, /codePointAt/);
+});
+
+test('fast: half a character at the end of a part of a text stays half', () => {
+  const { at, before, isEdge, skip } = builds.fast;
+  const text = 'somebody writes \u{1f600} and more';
+  const end = text.indexOf('\u{1f600}') + 1;
+  let wrong = 0;
+  // V8 only gets it wrong in code that has run often, and in parts that aren't very short.
+  for (let i = 0; i < 300_000; i++) {
+    const part = text.slice(0, end);
+    if (at(part, end - 1) !== 0xd83d || before(part, end) !== 0xd83d) wrong++;
+    if (skip(part, 0, (c) => c < 0x110000) !== end || !isEdge(part, end))
+      wrong++;
+  }
+  assert.equal(wrong, 0);
 });

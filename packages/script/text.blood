@@ -35,11 +35,10 @@ pub fn Text.len(t: Text) -> u64 { t.units.len() }
 @inline
 pub fn Text.unit(t: Text, i: u64) -> u32 { t.units[i].to_u32() }
 /// The character that starts at `i`, or the half of a pair that stands there alone.
-/// js: #0.codePointAt(#1)
 pub fn Text.char_at(t: Text, i: u64) -> u32 {
-    let first = t.units[i].to_u32()
-    if !is_first_half(first) || i + 1 >= t.units.len() { return first }
-    let second = t.units[i + 1].to_u32()
+    let first = t.unit(i)
+    if !is_first_half(first) || i + 1 >= t.len() { return first }
+    let second = t.unit(i + 1)
     if is_second_half(second) { joined(first, second) } else { first }
 }
 
@@ -84,20 +83,35 @@ pub fn Text.plus_char(move t: Text, c: u32) -> Text {
 /// js: #0.slice(#1, #2)
 pub fn Text.part(t: Text, from: u64, to: u64) -> Text { Text { units: t.units.slice(from, to) } }
 
+/// How many units of `part` are in `t` at `i`, up to the first one that differs.
+pub fn Text.common(t: Text, part: Text, i: u64) -> u64 {
+    let count = std.num.min(t.units.len() - i, part.units.len())
+    let k: u64 = 0
+    // Many at once, as long as they are the same.
+    while k + 64 <= count && t.units[i + k..i + k + 64] == part.units[k..k + 64] { k += 64 }
+    while k < count && t.units[i + k] == part.units[k] { k += 1 }
+    k
+}
 /// Whether `part` is at `i`.
 /// js: #0.startsWith(#1, #2)
 pub fn Text.has_at(t: Text, part: Text, i: u64) -> bool {
-    if i + part.units.len() > t.units.len() { return false }
-    for k in 0..part.units.len() { if t.units[i + k] != part.units[k] { return false } }
-    true
+    i + part.units.len() <= t.units.len() && t.common(part, i) == part.units.len()
 }
 /// Where `part` first is from `from` on, or -1.
 /// js: #0.indexOf(#1, #2)
 pub fn Text.find(t: Text, part: Text, from: u64) -> i64 {
+    let (length, size) = (t.units.len(), part.units.len())
+    if size == 0 { return std.num.min(from, length).to_i64() }
+    let first = part.units[0]
+    let in_vain: u64 = 0
     let i = from
-    if part.units.len() == 0 { return std.num.min(from, t.units.len()).to_i64() }
-    while i + part.units.len() <= t.units.len() {
-        if t.units[i] == part.units[0] && t.has_at(part, i) { return i.to_i64() }
+    while i + size <= length {
+        if t.units[i] == first {
+            let same = t.common(part, i)
+            if same == size { return i.to_i64() }
+            in_vain += same
+            if in_vain > (i - from) * 4 + 1000 { return t.find_steadily(part, i + 1, .Forward) }
+        }
         i += 1
     }
     -1
@@ -105,11 +119,48 @@ pub fn Text.find(t: Text, part: Text, from: u64) -> i64 {
 /// Where `part` last is at `from` or before it, or -1.
 /// js: #0.lastIndexOf(#1, #2)
 pub fn Text.find_last(t: Text, part: Text, from: u64) -> i64 {
-    if part.units.len() > t.units.len() { return -1 }
-    let i = std.num.min(from, t.units.len() - part.units.len()).to_i64()
-    while i >= 0 {
-        if t.has_at(part, i.to_u64()) { return i }
-        i -= 1
+    let (length, size) = (t.units.len(), part.units.len())
+    if size > length { return -1 }
+    let last = std.num.min(from, length - size)
+    if size == 0 { return last.to_i64() }
+    let first = part.units[0]
+    let in_vain: u64 = 0
+    for back in 0..last + 1 {
+        let i = last - back
+        if t.units[i] != first { continue }
+        let same = t.common(part, i)
+        if same == size { return i.to_i64() }
+        in_vain += same
+        if in_vain > back * 4 + 1000 { return t.find_steadily(part, length + 1 - i - size, .Back) }
+    }
+    -1
+}
+@derive(Copy, Eq)
+priv enum Way { Forward, Back }
+/// The unit at `i`, counted from the start of the text or from its end.
+@inline
+priv fn Text.along(t: Text, i: u64, way: Way) -> u16 {
+    t.units[if way == .Back { t.units.len() - 1 - i } else { i }]
+}
+/// The same as [[Text.find]] and [[Text.find_last]] in a time that only grows with the lengths of the texts. The others
+/// are quicker, unless `part` nearly is at many places. This is the method of Knuth, Morris and Pratt.
+priv fn Text.find_steadily(t: Text, part: Text, from: u64, way: Way) -> i64 {
+    let (length, size) = (t.units.len(), part.units.len())
+    // For each place in `part`, how many units before and at it are the same as those at its start
+    let repeats: Vec<u32> = [0]
+    let k: u64 = 0
+    for i in 1..size {
+        let c = part.along(i, way)
+        while k > 0 && c != part.along(k, way) { k = repeats[k - 1].to_u64() }
+        if c == part.along(k, way) { k += 1 }
+        repeats.push(k.to_u32())
+    }
+    k = 0
+    for i in from..length {
+        let c = t.along(i, way)
+        while k > 0 && c != part.along(k, way) { k = repeats[k - 1].to_u64() }
+        if c == part.along(k, way) { k += 1 }
+        if k == size { return if way == .Back { length - 1 - i } else { i + 1 - size }.to_i64() }
     }
     -1
 }

@@ -14,17 +14,22 @@ pub layer Ada: google.SignIn needs { std.sys.Clock } {
     fn revoke(_: google.Token) fails { google.Trouble } { }
 }
 
-/// A Google that has one document, which nobody has commented on.
+/// A Google that has two documents with the same text, which nobody has commented on.
 pub layer Drive: host.Net {
     fn send(move request: host.Request) -> host.Response fails { host.NoAnswer } {
         let site = request.url.split("?")[0]
+        let parts = site.split("/")
+        let id = parts[parts.len() - 1]
         let text = if site.ends_with("/comments") { "{'comments':[]}" }
-            else if site.starts_with("https://www.googleapis.com/drive/v3/files/") { "{'mimeType':'application/vnd.google-apps.document','version':'1','capabilities':{$ALL}}" }
+            else if site == FILES { "{'files':[{'id':'plan','name':'Plan','modifiedTime':'$DAY'},{'id':'trip','name':'Trip','modifiedTime':'$DAY'}]}" }
+            else if site.starts_with(FILES) { "{'mimeType':'application/vnd.google-apps.document','version':'1','capabilities':{$ALL}}" }
             else if request.url.ends_with("?fields=revisionId") { "{'revisionId':'r1'}" }
-            else { "{'documentId':'plan','title':'Plan','revisionId':'r1','tabs':[$FIRST,$SECOND]}" }
+            else { "{'documentId':'$id','title':'Plan','revisionId':'r1','tabs':[$FIRST,$SECOND]}" }
         host.Response { status: 200, body: text.replace("'", "\"") }
     }
 }
+priv const FILES: str = "https://www.googleapis.com/drive/v3/files"
+priv const DAY: str = "2026-12-01T10:00:00.000Z"
 priv const ALL: str = "'canEdit':true,'canModifyContent':true,'canCopy':true,'canDownload':true,'canComment':true,'canRename':true"
 priv const FIRST: str = "{'tabProperties':{'tabId':'t.0','title':'Tab 1'},'documentTab':{'body':{'content':[$TEXT]}}}"
 priv const SECOND: str = "{'tabProperties':{'tabId':'t.1','title':'Tab 2'},'documentTab':{'body':{'content':[$TEXT]}}}"
@@ -65,6 +70,101 @@ test "nothing of a document stays once it is closed, also while the library is" 
         p.tell(.Files(.Open("a")))
         work(mut p)
         assert !p.s.google.is_open() && p.s.editor.open is .Some(o) && o.id == "a"
+    } }
+}
+
+/// Opens the document that somebody chooses in the settings.
+priv fn opens(mut p: page.Person) needs { google.SignIn, page.Desk, library.Store } {
+    if !p.s.google.docs.is_connected() { let _ = presses(mut p, google.CONNECT) }
+    let _ = p.press(google.SETTINGS) && p.submits()
+    work(mut p)
+}
+
+test "the library has one entry for Google Docs, and its mark turns while that is at work" {
+    provide { page.Desk, library.Store.Brief([]) } { provide { Around } {
+        let p = page.open_page(1280.0)
+        assert presses(mut p, google.CONNECT)
+        for is_busy in [false, true] {
+            if is_busy { p.tell(.Google(.Docs(.Recent))) }
+            let html = p.html_of("connection-button")
+            let row = html.split("</button>")[0]
+            assert row.contains(google.SETTINGS) && row.contains("aria-busy=\"true\"") == is_busy && row.split("<svg").len() == 2
+            assert html.split(google.SETTINGS).len() == 2
+        }
+    } }
+}
+
+test "the end of the access is noticed with whatever happens next" {
+    provide { page.Desk, library.Store.Brief([]) } { provide { Around } {
+        let p = page.open_page(1280.0)
+        assert presses(mut p, google.CONNECT) && !p.press(google.CONNECT)
+        std.sys.Clock.Test.advance(std.time.seconds(3599))
+        p.tell(.Nothing)
+        assert p.s.google.docs.is_connected()
+        std.sys.Clock.Test.advance(std.time.seconds(1))
+        p.tell(.Nothing)
+        assert !p.s.google.docs.is_connected() && p.press(google.CONNECT)
+    } }
+}
+
+test "nothing is selected in a tab that has just opened" {
+    provide { page.Desk, library.Store.Brief([]) } { provide { Around } {
+        let p = page.open_page(1280.0)
+        opens(mut p)
+        let .Some(o) = p.s.editor.open else { assert false; return }
+        let tr = o.now.tr()
+        tr.set_selection(.Text { anchor: 1, head: 6 })
+        p.tell(.Editor(.Edit(move tr)))
+        assert p.s.google.docs.offers_comment()
+        p.tell(.Google(.Docs(.Select("t.1"))))
+        assert p.s.google.is_open() && !p.s.google.docs.offers_comment()
+    } }
+}
+
+test "a recent document stays chosen while it opens" {
+    provide { page.Desk, library.Store.Brief([]) } { provide { Around } {
+        let p = page.open_page(1280.0)
+        assert presses(mut p, google.CONNECT)
+        p.tell(.Google(.Docs(.Recent)))
+        work(mut p)
+        p.tell(.Google(.Choose(page.ui.Choice.of("trip"))))
+        assert p.submits() && p.s.google.looks.choice is .Some(c) && c.value == "trip"
+        // Somebody looks for another one while it opens.
+        p.tell(.Google(.Choose(page.ui.Choice.of("plan"))))
+        assert p.s.google.looks.choice is .Some(c) && c.value == "trip"
+        work(mut p)
+        assert p.s.google.docs.session.file is .Some(f) && f.document.id == "trip"
+    } }
+}
+
+test "comments are looked for again after another document has opened, which closes their panel" {
+    provide { page.Desk, library.Store.Brief([]) } { provide { Around } {
+        let p = page.open_page(1280.0)
+        p.s.google.docs = google.State.start(true)
+        opens(mut p)
+        p.tell(.Google(.Docs(.Comments(.Toggle))))
+        work(mut p)
+        page.links.pastes(mut p, "https://docs.google.com/document/d/trip/edit")
+        assert p.s.google.docs.has_panel()
+        work(mut p)
+        assert p.s.google.docs.session.file is .Some(f) && f.document.id == "trip" && !p.s.google.docs.has_panel()
+        for name in ["google look", "google comments"] { assert p.timers.any({ timer => timer.0 == name }) }
+    } }
+}
+
+test "a menu in the bar closes with the document that it belongs to" {
+    provide { page.Desk, library.Store.Brief([page.page_with("a", "Notes", [])]) } { provide { Around } {
+        let p = page.open_page(1280.0)
+        p.tell(.Ui(.OpenMenu { name: page.files.MENU, from_end: false }))
+        opens(mut p)
+        assert p.s.google.is_open() && !p.s.ui.is_open
+        p.tell(.Ui(.OpenMenu { name: MENU, from_end: false }))
+        assert p.s.ui.is_open
+        p.tell(.Files(.Open("a")))
+        work(mut p)
+        assert !p.s.google.is_open() && !p.s.ui.is_open
+        opens(mut p)
+        assert p.s.google.is_open() && !p.s.ui.is_open
     } }
 }
 

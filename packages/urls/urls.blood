@@ -29,19 +29,44 @@ pub struct Url {
 }
 
 /// Reads a whole address, or gives nothing for text that isn't one.
-///
-/// Natively this also reads a few addresses that browsers refuse, because Blood's library doesn't check two rules for the
-/// name of a server: that none of its parts mixes writing directions, as in `https://aא`, and that invisible joiners
-/// (U+200C, U+200D) only stand where a script needs them.
 /// js: ((text) => { const u = URL.parse(text); return u ? { href: u.href, protocol: u.protocol, username: u.username, password: u.password, hostname: u.hostname, port: u.port, pathname: u.pathname, search: u.search, hash: u.hash, origin: u.origin } : undefined; })(#0)
-pub fn parse(text: str) -> Option<Url> { try { .Some(parts_of(std.url.parse(text)?)) } catch { std.Malformed { .. } => .None } }
+pub fn parse(text: str) -> Option<Url> { try { parts_of(std.url.parse(text)?, text) } catch { std.Malformed { .. } => .None } }
 
 /// Reads an address such as `../notes.md` as a link in the page `base`.
 /// js: ((text, base) => { const u = URL.parse(text, base); return u ? { href: u.href, protocol: u.protocol, username: u.username, password: u.password, hostname: u.hostname, port: u.port, pathname: u.pathname, search: u.search, hash: u.hash, origin: u.origin } : undefined; })(#0, #1)
-pub fn resolve(text: str, base: str) -> Option<Url> { try { .Some(parts_of(std.url.resolve(base, text)?)) } catch { std.Malformed { .. } => .None } }
+pub fn resolve(text: str, base: str) -> Option<Url> {
+    try {
+        let page = std.url.parse(base)?
+        if has_name(page, base) { parts_of(page.resolve(text)?, "$text $base") } else { .None }
+    } catch { std.Malformed { .. } => .None }
+}
 
-priv fn parts_of(u: std.url.Url) -> Url {
-    Url {
+/// Whether a character is in no address as it is, such as a space or a `"`. An address in a text ends before it.
+pub fn ends_address(c: u32) -> bool { chars.is_space(c) || chars.is_control(c) || c is '<' | '>' | '"' | '\\' }
+
+/// Whether the name of the server is one. Only these schemes have such names. In other addresses it is a text like the rest.
+/// Browsers take any name that `source` has in ASCII.
+priv fn has_name(u: std.url.Url, source: str) -> bool {
+    !(u.scheme is "https" | "http" | "wss" | "ws" | "ftp" | "file") || is_name(u.host) || is_written(u.host, source)
+}
+/// Whether an address has the whole name as it is, but for capitals, escapes, and what browsers take out.
+priv fn is_written(name: str, source: str) -> bool {
+    let (bytes, _) = bytes_of(source.replace("\t", "").replace("\n", "").replace("\r", ""))
+    let text = std.text.ascii_lower_str(bytes.into_str_lossy())
+    let from: u64 = 0
+    loop {
+        let i = text.find_from(name, from) ?? return false
+        let end = i + name.len()
+        if (i == 0 || is_beside(text.byte(i - 1))) && (end == text.len() || is_beside(text.byte(end))) { return true }
+        from = i + 1
+    }
+}
+/// Whether this can stand right before or after the name of a server.
+priv fn is_beside(b: u8) -> bool { b <= ' ' || (b is '/' | '\\' | '@' | ':' | '?' | '#') }
+
+priv fn parts_of(u: std.url.Url, source: str) -> Option<Url> {
+    if !has_name(u, source) { return .None }
+    .Some(Url {
         href: u.href()
         protocol: "${u.scheme}:"
         username: u.username().to_owned()
@@ -51,8 +76,9 @@ priv fn parts_of(u: std.url.Url) -> Url {
         pathname: u.path.clone()
         search: marked("?", u.query)
         hash: marked("#", u.fragment)
-        origin: u.origin()
-    }
+        // An address of something that a page has made begins with that of the page.
+        origin: if u.scheme == "blob" && parse(u.path) is .None { "null" } else { u.origin() }
+    })
 }
 /// A mark and what follows it, or nothing when nothing does.
 priv fn marked(mark: str, rest: Option<str>) -> str { if rest is .Some(text) && !text.is_empty() { "$mark$text" } else { "" } }
@@ -145,6 +171,8 @@ pub fn param(query: str, name: str) -> Option<str> {
     for (own, value) in move params(query) { if own == name { return .Some(value) } }
     .None
 }
+/// All values with this name.
+pub fn values(query: str, name: str) -> Vec<str> { [value for (own, value) in move params(query) if own == name] }
 /// A query without its `?`: `a=1&b=two+words`.
 /// js: new URLSearchParams(#0).toString()
 pub fn query(params: Vec<(str, str)>) -> str {

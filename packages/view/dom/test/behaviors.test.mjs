@@ -644,14 +644,47 @@ test('a row is dragged over others, and the click after that does nothing', asyn
   await mouse.up();
   assert.deepEqual((await log()).split(','), [
     'a press 12',
-    'a move 90: b 80 0 0 own; rows 50 80 3',
-    'a move 145: rows 50 80 3 own',
+    'a move 90: b 80 0 own; rows 50 80',
+    'a move 145: rows 50 80 own',
     'a move 170',
-    'a move 111: c 110 0 0 own; rows 50 80 3',
+    'a move 111: c 110 0 own; rows 50 80',
     // Where it is released counts again.
-    'a move 111: c 110 0 0 own; rows 50 80 3',
+    'a move 111: c 110 0 own; rows 50 80',
     'a drop',
   ]);
+  await end();
+});
+
+test('a row is dragged over others that come later', async () => {
+  const { page, show, log, end } = await open();
+  // The browser doesn't get to paint.
+  await page.evaluate(() => {
+    window.requestAnimationFrame = () => 0;
+    window.setTimeout = () => 0;
+  });
+  const [area, above, list, a, b, c] = rows(LETTERS);
+  await show([
+    line(0, 'div', { style: [['display', 'none']] }),
+    ...Array.from({ length: 3000 }, () => line(1, 'i')),
+    ...[area, above, list, a],
+    line(2, 'div', {
+      ...id('more'),
+      name: 'more',
+      style: [['height', '60px']],
+      fillsLater: true,
+    }),
+    ...[b, c].map((row) => ({ ...row, depth: 3 })),
+    LOG,
+  ]);
+  const count = () => page.evaluate(() => window.more.childElementCount);
+  assert.equal(await count(), keeps ? 0 : 2);
+  await page.mouse.move(10, 62);
+  await page.mouse.down();
+  assert.equal(await count(), keeps ? 0 : 2);
+  await page.mouse.move(10, 90);
+  await page.mouse.up();
+  const place = 'a move 90: b 80 0 own; more 80 110; rows 50 80';
+  assert.equal(await log(), ['a press 12', place, place, 'a drop'].join(','));
   await end();
 });
 
@@ -713,7 +746,7 @@ test('a drag at the edge scrolls until there is no more of the area', async () =
   // The area ends at 50 + 20 * 30 + 20 pixels.
   await page.waitForFunction(() => window.area.scrollTop === 670 - 300);
   // Every step says what is below the pointer by then.
-  assert.match(await log(), /move 290: rows -320 -290 20 own$/);
+  assert.match(await log(), /move 290: rows -320 -290 own$/);
   await mouse.move(10, 2);
   // What is above the area stays out of sight.
   await page.waitForFunction(() => window.area.scrollTop === 50);

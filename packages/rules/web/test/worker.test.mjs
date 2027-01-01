@@ -72,7 +72,7 @@ const open = async () => {
   };
 };
 const words = (word) =>
-  `function* detect(text) { for (const m of text.matchAll(/${word}/g)) yield { start: m.index, end: m.index + m[0].length } }`;
+  `function* detect(text: string) { for (const m of text.matchAll(/${word}/g)) yield { start: m.index!, end: m.index! + m[0].length } }`;
 
 test('one worker runs all rules, and starts with the first', async () => {
   const find = await open();

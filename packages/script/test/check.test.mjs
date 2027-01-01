@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { globSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { native } from '../../../tools/bloodjs/test/native.mjs';
 import * as original from './original.mjs';
 import { builds, check } from './ours.mjs';
 import { change, Programs } from './programs.mjs';
@@ -157,6 +158,13 @@ function randomText(chance, goal) {
   if (goal === 'Spread' && chance.is(0.8)) source = `...${source}`;
   return change(source, chance, chance.is(0.4) ? 0 : chance.below(4));
 }
+/** What the lines before an import or export bring with them. */
+function namesBefore(chance, source) {
+  const isLink = /^(import|export)\b/.test(source);
+  return isLink && chance.is(0.4)
+    ? ['a', 'b', 'React'].slice(chance.below(3))
+    : [];
+}
 function compareRandom(build, count, place) {
   const chance = new Chance();
   for (let i = 0; i < count; i++) {
@@ -169,11 +177,7 @@ function compareRandom(build, count, place) {
       if (!place) assert.deepEqual(...parse(build, source, goal), where);
       continue;
     }
-    const isLink = /^(import|export)\b/.test(source);
-    const names =
-      goal === 'Module' && isLink && chance.is(0.4)
-        ? ['a', 'b', 'React'].slice(chance.below(3))
-        : [];
+    const names = goal === 'Module' ? namesBefore(chance, source) : [];
     const mine = check(build, source, goal, names);
     if (place && mine.message) mine.at = place(source, mine.at);
     assert.deepEqual(
@@ -186,6 +190,66 @@ function compareRandom(build, count, place) {
 test('random texts, fast', () => compareRandom(builds.fast, 60_000 * more));
 test('random texts, checked', () =>
   compareRandom(builds.checked, 3000 * more, utf16));
+
+test('files, their pieces and random texts in native code', () => {
+  const code = `
+/// A question has a goal, the names that a module knows already, and the text.
+pub fn answer(question: str) -> str {
+    let q = question.splitn("\\u{1}", 3)
+    let goal: script.Goal = match q[0] {
+        "Expression" => .Expression
+        "Spread" => .Spread
+        _ => .Module { names: if q[1].is_empty() { [] } else { q[1].split(",") } }
+    }
+    let o = json.object()
+    match try script.check(q[2], goal) {
+        .Err(e) => {
+            o.put("message", json.text(e.message))
+            o.put("at", json.number(e.at.to_f64()))
+            o.put("kind", json.text("\${e.kind}".split(".")[1]))
+        }
+        .Ok(found) => if found.is_blank { o.put("isBlank", json.boolean(true)) } else {
+            if found.value is .Some(value) { o.put("value", told(value)) }
+            if q[0] == "Module" { o.put("imports", json.list([json.text(name) for name in found.imports])) }
+        }
+    }
+    o.done().write()
+}
+priv fn told(value: script.Literal) -> json.Value {
+    match value {
+        .Bool(on) => json.boolean(on)
+        .Number(n) => json.number(n)
+        .Text(text) => json.text(text)
+        .Texts(texts) => json.list([json.text(text) for text in texts])
+    }
+}`;
+  const chance = new Chance(seed + 1);
+  const asked = [...files.keys(), ...links].map((source) => ['Module', source]);
+  asked.push(...values.map((source) => ['Expression', source]));
+  for (let i = 0; i < 6000 * more; i++) {
+    const goal = chance.pick(GOALS);
+    asked.push([goal, randomText(chance, goal)]);
+  }
+  const questions = asked
+    .filter(([, source]) => source.isWellFormed())
+    .map(([goal, source]) => [
+      goal,
+      goal === 'Module' ? namesBefore(chance, source) : [],
+      source,
+    ]);
+  const answers = native(code, ['json', 'script'])(
+    questions.map((question) => question.join('\u{1}'))
+  );
+  for (const [i, [goal, names, source]] of questions.entries()) {
+    const mine = JSON.parse(answers[i]);
+    if (mine.message) mine.at = utf16(source, mine.at);
+    assert.equal(
+      JSON.stringify(plain(source, mine)),
+      JSON.stringify(plain(source, original.check(source, goal, names))),
+      `SEED=${seed}, ${goal}: ${JSON.stringify(source)}`
+    );
+  }
+});
 
 /** A text that stops at the end of a line isn't over there, unless the parser says that it could be. */
 test('random programs cut at the ends of lines', () => {
@@ -214,8 +278,9 @@ test('random programs cut at the ends of lines', () => {
       if (index >= read || breaks.has(index)) continue;
       const cut = source.slice(0, index);
       const { kind, at } = check(builds.fast, cut, 'Module');
-      // These words look at what follows, which is less now.
+      // These words look at what follows, which is less now. At the end of a text, `?.` is `?` and `.` for acorn too.
       if (/^(async|import|let)\b/.test(cut.slice(at))) continue;
+      if (cut.endsWith('?.')) continue;
       assert.equal(kind, 'Unfinished', `SEED=${seed}: ${JSON.stringify(cut)}`);
       cuts++;
     }

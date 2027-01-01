@@ -26,6 +26,8 @@ pub struct Life {
 }
 /// What their computer has. The servers come with each life, and so do the documents.
 priv layer Machine = { Desk, Seals, Belongings, page.connections.Notary, host.Files.Brief, host.Secrets.Guarded, host.Browser.Bare }
+/// All that a life needs besides the documents.
+priv layer Around = { Machine, github.Session.Brief, Internet }
 
 @derive(Copy)
 priv struct Ears { told: fn(Msg) -> str, asked: fn(view.Commands<Msg, Job>) -> str }
@@ -39,7 +41,7 @@ fn Life.picks<T: std.Clone>(mut l: Life, xs: Vec<T>) -> T { xs[l.r.below(xs.len(
 fn Life.is_rare(mut l: Life, n: u64) -> bool { l.r.below(n) == 0 }
 
 /// Somebody with some documents, who has just opened GT Page.
-priv fn born(move r: std.rand.Rng, has_any: bool, ears: Option<Ears> = .None) -> Life needs { Machine, github.Session, github.Hub, library.Store } {
+priv fn born(move r: std.rand.Rng, has_any: bool, ears: Option<Ears> = .None) -> Life needs { Around, library.Store } {
     let l = Life { p: Person { s: start(0.0, false) }, r, has_any, news: updates.State.new("1.2.3"), ears }
     if l.is_rare(3) { l.own.push(.HasRules) }
     if l.is_rare(8) { l.own.push(.HasEditor) }
@@ -52,10 +54,11 @@ priv fn born(move r: std.rand.Rng, has_any: bool, ears: Option<Ears> = .None) ->
         if made is .Some(document) { library.Store.save(document) ?? () }
         std.sys.Clock.TestControl.advance(std.time.seconds(1))
     }
+    if has_any { for _ in 0..3u64 { l.visit_google() } }
     l.open()
     for path in ["Notes", "Notes/Old", "Plans"] { if !l.is_rare(3) { l.make_folder(path) } }
     if l.is_rare(2) { l.open_document { _ => () } }
-    for i in 0..3u64 { if l.is_rare(2) { l.connect(i) } }
+    for i in 0..4u64 { if l.is_rare(2) { l.connect(i) } }
     l
 }
 /// Makes a folder with a document in it, if the one around it is there.
@@ -68,30 +71,37 @@ priv fn Life.make_folder(mut l: Life, path: str) needs { Desk } {
     if library.files.read_markdown("idea.md", "An idea, which was written down in $path.") is .Some(document) { l.tell(.Files(.Add { document, path: path.clone() })) }
 }
 /// Opens GT Page in a new window, at an address sometimes.
-fn Life.open(mut l: Life) needs { Machine, github.Session, github.Hub, library.Store } {
+fn Life.open(mut l: Life) needs { Around, library.Store } {
     l.p = Person { s: start(l.picks([1440.0, 1000.0, 500.0]), l.is_rare(12)) }
     page.connections.add(mut l.p.s, "build")
+    l.p.s.google = page.google.State.start(true)
     l.p.s.platform = l.picks([doc.Platform.Mac, .Ios, .Windows, .Other])
     // An app that somebody has built for themselves gets no new versions.
     if l.is_rare(2) { l.p.s.updates = .Some(l.news.clone()) }
-    // An app has the rest of GT Page and the controls of components from the start.
-    l.p.s.rest.parts = if l.is_rare(2) { .Some(parts()) } else { .None }
-    if l.is_rare(2) { l.p.s.editor.mdx.add(page.editor.mdx.parts()) }
+    // An app has the rest of GT Page and the controls of components from the start. A browser loads one after the other.
+    l.p.s.rest.parts = .None
+    if l.is_rare(2) {
+        l.p.s.rest.parts = .Some(parts())
+        l.p.s.editor.mdx.add(page.editor.mdx.parts())
+    }
     l.answers.clear()
     l.paper.frames.clear()
     if !l.p.s.is_safe && !l.own.is_empty() {
         l.p.s.own.add(page.own.parts())
+        // The app has none, so their editor never runs there.
+        l.p.s.own.has_browser = !l.is_rare(4)
         // No document opens in our editor until it is clear whether there is another one.
-        l.p.s.own.is_awaited = l.own.any { own => own is .HasEditor }
+        l.p.s.own.is_awaited = l.p.s.own.has_browser && l.own.any { own => own is .HasEditor }
     }
     l.p.goes_to("https://gt.page/${if l.is_rare(3) { l.picks(ADDRESSES) } else { "" }}")
     l.tell(.Start)
     if !l.p.s.is_safe { for own in l.own { l.tell(.Own(own.clone())) } }
+    if l.is_rare(10) { l.tell(.Shortcut(.Offer("/home/ada/Downloads/GT-Page.AppImage"))) }
     while !l.to_do().is_empty() { l.work() }
 }
 
 /// One thing that happens. `say` hears first what it is.
-fn Life.step(mut l: Life, say: |str| -> ()) needs { Machine, github.Session, github.Hub, library.Store } {
+fn Life.step(mut l: Life, say: |str| -> ()) needs { Around, library.Store } {
     l.p.asked.clear()
     std.sys.Clock.TestControl.advance(std.time.millis(l.picks([5i64, 40, 200, 700, 5000, 600000])))
     if host.Seen.opened().len() > l.pages && l.is_rare(8) {
@@ -101,10 +111,13 @@ fn Life.step(mut l: Life, say: |str| -> ()) needs { Machine, github.Session, git
     } else if l.has_asked() && !l.is_rare(4) {
         // Whoever has opened something mostly goes on with it.
         l.go_on(say)
+    } else if l.p.s.google.docs.is_connected() && l.is_rare(3) {
+        say("go on in Google Docs")
+        if l.p.s.google.is_open() { l.go_on_in_google() } else { l.connect_google() }
     } else { l.do_something(say) }
     if l.is_rare(3) { l.see_components(false) }
 }
-priv fn Life.go_on(mut l: Life, say: |str| -> ()) needs { Machine, github.Session, github.Hub, library.Store } {
+priv fn Life.go_on(mut l: Life, say: |str| -> ()) needs { Around, library.Store } {
     match l.r.below(8) {
         0 | 1 => l.fill_in(say)
         2 | 3 => l.agree(say)
@@ -117,8 +130,8 @@ priv fn Life.go_on(mut l: Life, say: |str| -> ()) needs { Machine, github.Sessio
         _ => l.use_screen(say)
     }
 }
-priv fn Life.do_something(mut l: Life, say: |str| -> ()) needs { Machine, github.Session, github.Hub, library.Store } {
-    match l.r.below(70) {
+priv fn Life.do_something(mut l: Life, say: |str| -> ()) needs { Around, library.Store } {
+    match l.r.below(75) {
         0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 => {
             let text = l.word()
             say("write $text")
@@ -152,13 +165,15 @@ priv fn Life.do_something(mut l: Life, say: |str| -> ()) needs { Machine, github
             for _ in 0..l.r.below(3) + 1 { l.ring() }
         }
         33 | 34 => { say("rest"); l.rest() }
-        35 => { say("connect an account"); l.connect(l.r.below(3)) }
+        35 => { say("connect an account"); l.connect(l.r.below(4)) }
         36 => { say("somebody uses GitHub"); l.visit_github() }
         37 => { say("want something from GitHub"); l.want_from_github() }
         38 => { say("a new version gets further"); l.update() }
         39 => { say("use the menu of the app"); l.use_menu() }
         40 | 41 | 42 => l.open_menu(say)
         43 => if l.p.s.own.is_framed() { say("their editor says something"); l.tell(l.said_in_frame()) } else { l.use_screen(say) }
+        44 | 45 => { say("want something from Google Docs"); l.want_from_google() }
+        46 | 47 => { say("somebody uses Google Docs"); l.visit_google() }
         _ => l.use_screen(say)
     }
 }
@@ -215,12 +230,12 @@ fn is_visit(job: Job) -> bool { job is .Account(.Chatgpt(.Visit)) | .Account(.Pa
 /// The jobs that can be done now, by their places.
 fn Life.to_do(l: Life) -> Vec<u64> { [i for i in 0..l.p.work.len() if !is_visit(l.p.work[i].1)] }
 /// Finishes one of the jobs, if there are any.
-fn Life.work(mut l: Life) needs { Machine, github.Session, github.Hub, library.Store } {
+fn Life.work(mut l: Life) needs { Around, library.Store } {
     let all = l.to_do()
     if !all.is_empty() { l.work_at(l.picks(all)) }
 }
 /// Finishes a job. That fails now and then, and sometimes the answer takes a while.
-fn Life.work_at(mut l: Life, i: u64) needs { Machine, github.Session, github.Hub, library.Store } {
+fn Life.work_at(mut l: Life, i: u64) needs { Around, library.Store } {
     let .Some((name, job)) = l.p.work.try_remove(i) else { return }
     // Mostly nobody does that.
     if job is .Reload { return if l.is_rare(4) { l.open() } }
@@ -228,11 +243,13 @@ fn Life.work_at(mut l: Life, i: u64) needs { Machine, github.Session, github.Hub
     let msg = if move failure is .Some(own) { own } else { l.does(move job) }
     if l.is_rare(5) { l.answers.push((name, .Say(move msg))) } else { l.tell(move msg) }
 }
-fn Life.does(mut l: Life, move job: Job) -> Msg needs { Machine, github.Session, library.Store } {
+fn Life.does(mut l: Life, move job: Job) -> Msg needs { Around, library.Store } {
     match move job {
         .Account(own) => l.serve(move own)
         .Update(own) => l.hear_of_update(move own)
         .Own(own) => l.serve_own(move own)
+        .Google(own) => l.serve_google(move own)
+        .Shortcut(own) => l.serve_shortcut(own)
         other => l.p.finish(move other)
     }
 }
@@ -279,7 +296,7 @@ fn Life.ring_at(mut l: Life, i: u64) needs { Desk } {
 }
 
 /// Nothing happens for a while, so that all work gets done.
-fn Life.rest(mut l: Life) needs { Machine, github.Session, github.Hub, library.Store } {
+fn Life.rest(mut l: Life) needs { Around, library.Store } {
     for _ in 0..20u64 {
         if l.to_do().is_empty() && l.answers.is_empty() && l.p.timers.is_empty() { return }
         l.work()
@@ -296,7 +313,7 @@ fn Life.open_document(mut l: Life, say: |str| -> ()) needs { Desk } {
 }
 /// Something changes that GT Page can't decide.
 fn Life.look_elsewhere(mut l: Life) needs { Machine } {
-    match l.r.below(7) {
+    match l.r.below(9) {
         0 => l.p.is_offline = !l.p.is_offline
         1 => host.Board.refuse(l.is_rare(2))
         2 => l.p.s.editor.has_focus = !l.p.s.editor.has_focus
@@ -304,6 +321,8 @@ fn Life.look_elsewhere(mut l: Life) needs { Machine } {
         4 => l.tell(.Github(.Focus))
         // The keychain asks the person, who can say no.
         5 => host.Guard.lock(l.is_rare(3), l.is_rare(3))
+        6 => l.tell(.Google(.Docs(.Online)))
+        7 => l.tell(.Google(.Docs(.Visible(!l.is_rare(3)))))
         _ => if l.p.s.editor.notes.emphasis is .Some(e) { l.tell(.Editor(.Notes(.Fade(e.id)))) }
     }
 }
@@ -343,9 +362,9 @@ fn Life.use_screen(mut l: Life, say: |str| -> ()) needs { Desk } {
     let t = l.p.tree()
     let all = in_reach(t)
     if all.is_empty() { return say("nothing to use") }
-    // Whoever has opened a menu mostly takes something from it.
-    let items = if l.p.s.ui.is_open { [own for own in all if is_within(t, own.0, "menu-${l.p.s.ui.menu}")] } else { [] }
-    if !items.is_empty() && !l.is_rare(3) { all = items }
+    // Whoever has opened a menu mostly takes something from it, and whoever reads comments often has something to say.
+    let near = if l.p.s.ui.is_open { [own for own in all if is_within(t, own.0, "menu-${l.p.s.ui.menu}")] } else { l.in_comments(t, all) }
+    if !near.is_empty() && !l.is_rare(3) { all = near }
     let (at, kind) = match l.r.below(8) { 0 => l.picks(all), 1 | 2 => l.pick_inward(t, all), _ => l.pick_sort(t, all) }
     let label = t.attr(at, .AriaLabel) ?? text_in(t, at)
     say("$kind ${t.nodes[at.to_u64()].tag} $label")
@@ -558,7 +577,7 @@ fn Life.drag(mut l: Life, t: view.Tree, row: u32, step: view.DragStep) -> view.D
         if !n.name.is_empty() {
             let inner = [i for i in around + 1..n.end if t.nodes[i.to_u64()].parent == around]
             let first: Option<view.Bounds> = if inner.is_empty() { .None } else { .Some(bounds_of(t, inner[0])) }
-            places.push(view.Spot { name: n.name.clone(), bounds: bounds_of(t, around), first, count: inner.len().to_u32(), own: around == at })
+            places.push(view.Spot { name: n.name.clone(), bounds: bounds_of(t, around), first, own: around == at })
             if n.name == DOCUMENTS { break }
         }
         around = n.parent
@@ -626,7 +645,7 @@ priv fn painted(text: str) -> Vec<highlight.Range> {
 
 test "whatever somebody does, the library has what the page shows" (seed: u64) {
     provide { Machine, github.Session.Brief, library.Store.Brief([]) } {
-        provide { Crayons, Dice(seed), Internet(seed), view.Files.Told(FILE_TEXTS.clone()), library.Downloads.Straight, library.files.Pictures.Fetched } {
+        provide { Crayons, Dice(seed), Internet, view.Files.Told(FILE_TEXTS.clone()), library.Downloads.Straight, library.files.Pictures.Fetched } {
             let l = born(std.rand.seeded(seed), seed % 2 == 1)
             for i in 0..100u64 {
                 let doing = ""

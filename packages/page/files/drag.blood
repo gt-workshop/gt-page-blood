@@ -9,6 +9,10 @@ priv struct Held {
     path: str
     siblings: Vec<str>
     from: u64
+    /// The first and the last place that it has been at on its way. The rows between them have made room for it, and some may
+    /// still be on their way back.
+    first: u64
+    last: u64
     /// Where it goes when they let go of it now.
     target: Option<Target> = .None
 }
@@ -41,7 +45,11 @@ priv fn drag(mut s: page.State, id: str, d: view.Drag, mut c: view.Commands<page
     let was = std.mem.take(mut s.files.held)
     match d.step {
         .Press => s.files.held = held(s.files, id)
-        .Move => if move was is .Some(h) { s.files.held = .Some(Held { target: target_of(s.files, h, d), ..h }) }
+        .Move => if move was is .Some(h) {
+            let target = target_of(s.files, h, d)
+            let at = if target is .Some(.Place { to, .. }) { to } else { h.from }
+            s.files.held = .Some(Held { target, first: std.num.min(h.first, at), last: std.num.max(h.last, at), ..h })
+        }
         .Drop => if move was is .Some(Held { target: .Some(target), .. }) {
             // Nothing else closes an open menu then. Safari doesn't focus a row that is pressed, and a row that moves gets
             // no click.
@@ -55,7 +63,7 @@ priv fn held(f: State, id: str) -> Option<Held> {
     let path = f.folder_of(id)
     let siblings = ids_in(f, path)
     let from = siblings.find_index { own => own == id }?
-    .Some(Held { id: id.clone(), path, siblings, from })
+    .Some(Held { id: id.clone(), path, siblings, from, first: from, last: from })
 }
 priv fn ids_in(f: State, path: str) -> Vec<str> { [f.shelf.entries[i].document.id.clone() for i in f.shelf.places_in(path)] }
 
@@ -88,9 +96,10 @@ priv fn target_of(f: State, h: Held, d: view.Drag) -> Option<Target> {
             let list = d.places[at]
             let path = path_in(list.name, "list ")?
             let grab: Option<f64> = if path == h.path { .Some(d.grab) } else { .None }
-            let spot = list_position(d.y - list.bounds.top, list.bounds.height(), list.count, grab)
+            let count = f.shelf.places_in(path).len()
+            let spot = list_position(d.y - list.bounds.top, list.bounds.height(), count, grab)
             if path != h.path { return .Some(.Gap { path, at: spot.index }) }
-            return .Some(.Place { to: spot.index, below: spot.top - h.from.to_f64() * (list.bounds.height() / list.count.to_f64()) })
+            return .Some(.Place { to: spot.index, below: spot.top - h.from.to_f64() * (list.bounds.height() / count.to_f64()) })
         }
         .Folder(path) => path
         .Nothing => return .None
@@ -132,7 +141,7 @@ priv struct Position { top: f64, index: u64 }
 /// Finds the place for a row in a list of `count` rows that are equally high. `offset` is how far the pointer is below the
 /// top of the list, and `grab` how far below the top of its own row it holds that. A row of this list has as many places as
 /// there are rows. One from elsewhere, which has no `grab`, can go into one more gap.
-priv fn list_position(offset: f64, height: f64, count: u32, grab: Option<f64>) -> Position {
+priv fn list_position(offset: f64, height: f64, count: u64, grab: Option<f64>) -> Position {
     if count == 0 || height <= 0.0 { return Position { top: 0.0, index: 0 } }
     let row = height / count.to_f64()
     let end = if grab is .Some(_) { height - row } else { height }
@@ -160,5 +169,7 @@ priv fn gap_at(held: Option<Held>, path: str, at: u64, count: u64) -> Option<str
     let .Gap { path: into, at: gap } = held?.target? else { return .None }
     if path != into { .None } else if gap == at { .Some("before") } else if gap == count && at + 1 == count { .Some("after") } else { .None }
 }
+/// Whether a row has made room for the document that someone drags, or is that one.
+priv fn is_passed(held: Option<Held>, path: str, at: u64) -> bool { held is .Some(h) && h.path == path && h.first <= at && at <= h.last }
 /// Whether a document goes there.
 priv fn is_target(held: Option<Held>, move target: Target) -> bool { if held is .Some(h) { h.target == .Some(target) } else { false } }

@@ -6,7 +6,7 @@ import { WORK_MS } from './theirs.mjs';
 const { fast } = await build(
   `
 pub fn start(has_chatgpt: bool) -> page.State {
-    provide { host.Settings.Brief } {
+    provide { host.Settings.Brief, pangram.Memory.Brief } {
         // It remembers that somebody is connected.
         if has_chatgpt { host.Settings.set("chatgpt", "active") ?? () }
         let s = page.start(1440.0, false)
@@ -112,7 +112,17 @@ pub fn close_popup(s: page.State) -> page.Msg {
     let popup = t.nodes.find_index { n => n.class == "writing" } ?? return .Nothing
     told(s, listener_of(t, popup, .Toggle) ?? return .Nothing, .On(false))
 }`,
-  ['chatgpt', 'doc', 'grading', 'host', 'json', 'library', 'page', 'view'],
+  [
+    'chatgpt',
+    'doc',
+    'grading',
+    'host',
+    'json',
+    'library',
+    'page',
+    'pangram',
+    'view',
+  ],
   { onlyFast: true }
 );
 

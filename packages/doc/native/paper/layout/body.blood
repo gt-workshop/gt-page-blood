@@ -6,7 +6,12 @@ pub struct Body {
     /// The number of the look of each of its elements.
     pub looks: Vec<u32>
     pub holds: Holds
+    hint: Option<Hint> = .None
+    /// How high a line of its letters is.
+    pub line: f64
     frame: Framing
+    /// What is around the blocks in a component.
+    nest: Option<Nest> = .None
     /// The elements as stylesheets see them, for the blocks inside.
     scene: styles.Scene
     /// What all of this was made for.
@@ -22,6 +27,19 @@ pub enum Holds {
     Blocks
     /// A picture or a line, as large as the block.
     Thing
+    /// Nothing that is shown.
+    Nothing
+}
+/// How much room the blocks in a block have, if they are shown.
+fn Body.room_inside(d: Body) -> Option<f64> {
+    let room = d.frame.room(d.made_for.room)
+    let n: view Nest = d.nest ?? return .Some(room)
+    if n.body.is_there { .Some(n.body.frame.room(room)) } else { .None }
+}
+
+/// How wide the columns are in which those blocks stand, if they aren't one below the other.
+fn Body.columns(d: Body) -> Option<view Vec<f64>> {
+    if d.nest is .Some(n) && n.grid is .Some(g) { .Some(g.columns) } else { .None }
 }
 
 /// Everything that the look of a block depends on, besides what is around it.
@@ -35,50 +53,54 @@ struct MadeFor {
 
 /// What the blocks of a document are laid out with.
 struct Bench {
-    /// By the numbers of the blocks.
-    bodies: Map<u32, Body>
+    bodies: Bodies = .{}
     known: Known
+    frames: Vec<Frame>
     /// Counts how often somebody looked at the document, and how many blocks were laid out in this round.
     round: u32 = 0
     made: u32 = 0
 }
 
 /// Forgets the blocks with an element that is given something like this.
-fn Bench.forget(mut t: Bench, is_it: |view.Given| -> bool) {
-    let old = [id for (id, d) in t.bodies.entries() if d.elements.tree.given.any(is_it)]
-    for id in old { let _ = t.bodies.remove(id) }
-}
+fn Bench.forget(mut t: Bench, is_it: |view.Given| -> bool) { t.bodies.forget { d => d.elements.tree.given.any(is_it) } }
 
 /// Finds out how a block looks, and breaks its text into lines.
 fn Bench.make(
     mut t: Bench, mut looks: styles.Page, a: Around, outer: Outer, b: Block, move m: MadeFor, beside: Beside
-    draw: |doc.Node| -> Option<Drawing>
 ) -> Body needs { lines.Measure } {
     t.made += 1
-    let elements = elements_of(a.pool, b.node, m.over, beside, draw)
+    let elements = elements_of(a.pool, b.node, m.over, beside, t.frames)
     let scene = styles.Scene.new()
     looks.show_inside(mut scene, elements.tree, .None, styles.Now {}, outer.scene, outer.tree, outer.node)
     looks.reach_all(mut scene, elements.tree, { _ => .None }, { l => a.families.sizes(l, a.window.scale) })
     let numbers = [scene.look(i.to_u32()) for i in 0..elements.tree.nodes.len()]
-    let frame = framing(looks.look_at(numbers[elements.own.to_u64()]).style.frame, m.room, a.window.scale)
-    let wide = m.room - frame.margin.left - frame.margin.right
-    let holds: Holds = if b.kind.is_textblock() {
-        .Words(words_of(elements, numbers, looks, mut t.known, a, wide - frame.left() - frame.right()))
-    } else if b.kind.is_leaf() { .Thing } else { .Blocks }
-    Body { elements, looks: numbers, holds: move holds, frame, scene: move scene, made_for: move m, round: t.round }
+    let style = looks.look_at(numbers[elements.own.to_u64()]).style
+    let of_cells = looks.look_at(numbers[elements.cell().to_u64()]).style.frame.border
+    let frame = b.share_border(framing(style.frame, m.room, a.window.scale), of_cells)
+    let line = a.families.sizes(style.letters, a.window.scale).line
+    let inside = frame.room(m.room)
+    let (holds, hint): (Holds, Option<Hint>) = if style.frame.display is .None { (.Nothing, .None) } else if b.kind.is_textblock() {
+        let words = words_of(elements, numbers, b.spans, looks, mut t.known, a, inside, frame.top() == 0.0)
+        (.Words(move words), hint_of(looks.look_at(numbers[elements.own.to_u64()]), a, inside))
+    } else { (if b.kind.is_leaf() { .Thing } else { .Blocks }, .None) }
+    let nest = nest_of(elements, numbers, looks, b.inside.len(), inside, a.window.scale)
+    Body { elements, looks: numbers, holds: move holds, hint: move hint, line, frame, nest: move nest, scene: move scene, made_for: move m, round: t.round }
 }
 
 /// Gives a block the size that its body says.
-fn Block.size_up(mut b: Block, d: Body, looks: styles.Page, mut k: Known, scale: f64) {
+fn Block.size_up(mut b: Block, mut d: Body, looks: styles.Page, mut k: Known, scale: f64) {
     let f = d.frame
     let room = d.made_for.room
     b.room = room
     b.left = f.margin.left
+    b.is_gone = d.holds is .Nothing
     b.at.w = std.num.max(room - f.margin.left - f.margin.right, f.left() + f.right())
+    // The table puts the cells of a row in their places.
+    if b.role is .Row { .. } { return }
     match d.holds {
         .Words(w) => {
             b.at.h = f.top() + w.lines.height + f.bottom()
-            b.over = margin(f.margin.top)
+            b.over = margin(f.margin.top).and(margin(w.over))
             b.under = margin(f.margin.bottom)
         }
         .Thing => {
@@ -92,11 +114,23 @@ fn Block.size_up(mut b: Block, d: Body, looks: styles.Page, mut k: Known, scale:
             b.over = margin(f.margin.top)
             b.under = margin(f.margin.bottom)
         }
+        .Nothing => {
+            b.at.w = 0.0
+            b.at.h = 0.0
+        }
         .Blocks => {
-            let done = b.stack(f.left(), f.top(), f.top() == 0.0, f.bottom() == 0.0)
+            let done = if move d.nest.take() is .Some(nest) {
+                let all = b.stack_nest(mut nest, f, f.room(room), mut k)
+                d.nest = .Some(move nest)
+                all
+            } else {
+                b.set_rows(f.room(room), scale)
+                b.stack(f.left(), f.top(), Open { above: f.top() == 0.0, below: f.bottom() == 0.0 })
+            }
             b.at.h = f.top() + done.height + f.bottom()
             b.over = margin(f.margin.top).and(done.over)
             b.under = margin(f.margin.bottom).and(done.under)
+            b.keep_height()
         }
     }
 }

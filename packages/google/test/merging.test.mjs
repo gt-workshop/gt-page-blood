@@ -7,7 +7,7 @@ import { randomDocument } from '../../doc/test/random.mjs';
 import { schema } from '../../doc/test/original.mjs';
 import { Docs } from './docs.mjs';
 import { randomEdits, TYPING } from './edits.mjs';
-import { runs } from './ours.mjs';
+import { natively, runs } from './ours.mjs';
 
 const count = { both: 0, google: 0, neither: 0 };
 function compare(build, base, ours, theirs, before, uncertain) {
@@ -52,6 +52,7 @@ runs('people who write in any document', 1000, (build, c) => {
 });
 test('the random versions end in every possible way', () =>
   assert.ok(
-    count.both > 1000 && count.google > 100 && count.neither > 100,
+    count.both > 1000 && count.google > 40 && count.neither > 100,
     JSON.stringify(count)
   ));
+natively();

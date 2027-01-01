@@ -61,12 +61,15 @@ priv fn exec_js_v2(inv: CliInvocation, root: str, mut lib: QueryStd, identity: b
     let check = CliInvocation { cmd: Command.Check { names: [] }, ..inv.clone() }
     let checked = qv2_run(check, root, mut lib, identity, mut prof)?
     if checked.code != 0u8 { return checked }
+    // What the check needed goes back to the system, which has other builds to run.
+    if blood.query.release_should_trim(std.perf.rss_bytes()) { let _ = std.rt.trim_heap() }
     let disk = blood.drive_core.system_disk()
     let stale = admit_stale_policy(mut disk, inv.db, inv.branch, root, query_std_upstream(lib))
     let owner = match lint_open_owner(inv, query_std_backing(lib), stale) { .Ok(value) => value, .Err(error) => return qv2_host_refused(HostRefusal { text: "the store cannot be opened: $error" }, fmt, 2u8) }
     let read = match js_read(inv, root, mut lib, identity, move owner, mut prof)? { .Ok(value) => value, .Err(error) => return error }
     defer read.cs.close()
     if !read.cs.is_clean() { return qv2_b2b_verdict(mut read, fmt, "build") }
+    read.cs.keep_at_most(JS_STORE_BYTES)
     try { js_write(mut read, entry, out, fast, mut wasm, fmt)? } catch { fault => qv2_b2b_qfault(fault, fmt) }
 }
 
@@ -83,20 +86,40 @@ priv fn js_read(inv: CliInvocation, root: str, mut lib: QueryStd, identity: bloo
     qv2_b2b_prepare(inv, root, mut lib, identity, Command.Check { names: [] }, [], .None, [], mut prof)?
 }
 
+/// How much of the store stays in memory once it was read, and how many definitions are read at a time.
+priv const JS_STORE_BYTES: u64 = 64 * 1024 * 1024
+priv const JS_AT_ONCE: u64 = 1024
+
 /// What reading some definitions leaves for the next: the signatures, which many share, and the
 /// names of all these mention.
 priv struct JsSeen {
     contracts: Map<blood_core.DefId, Option<blood.query.FrontSigRow>> = Map.new()
     closed: Set<blood_core.DefId> = Set.new()
     names: Map<blood_core.DefId, str> = Map.new()
+    /// Each signature once, in pools that never change. A definition borrows all that it mentions, directly or not,
+    /// since copies of them took a gigabyte for a large program.
+    pools: Vec<Vec<blood.Sig>> = []
+    /// The pool of a signature and its place there.
+    pooled: Map<blood_core.DefId, (u32, u32)> = Map.new()
 }
 /// A definition as the store holds it, and what its checked body says.
 priv struct JsRow { id: blood_core.DefId, input: blood.query.MemberInput, core: Option<Vec<u8>> }
 priv struct JsBody { graphs: Vec<blood.cfg.Cfg> = [], slins: Vec<Option<blood.ingest.Lineage>>, hashes: Vec<blood.Hash> = [], derived: bool = false, cleanups: Vec<blood.js.Cleanup> = [] }
 
-/// The definitions `wanted` as the check left them, without those that have no signature. The store
-/// is read in order, and what it holds is decoded on every core.
+/// The definitions `wanted` as the check left them, without those that have no signature.
 priv fn js_members(mut read: Qv2Read, wanted: Vec<blood_core.DefEntry>, mut seen: JsSeen) -> Vec<blood.js.Member> needs { std.sys.Fs } fails { blood.query.QueryFault } {
+    let out: Vec<blood.js.Member> = []
+    let from: u64 = 0
+    while from < wanted.len() {
+        let to = std.num.min(from + JS_AT_ONCE, wanted.len())
+        out.append_move(js_some_members(mut read, wanted[from..to], mut seen)?)
+        from = to
+    }
+    out
+}
+
+/// The store is read in order, and what it holds is decoded on every core.
+priv fn js_some_members(mut read: Qv2Read, wanted: [blood_core.DefEntry], mut seen: JsSeen) -> Vec<blood.js.Member> needs { std.sys.Fs } fails { blood.query.QueryFault } {
     let products: Vec<blood_core.Product> = []
     let ids = [e.id for e in wanted]
     for id in ids { for phase in [blood_core.Phase.Check, blood_core.Phase.Contract] { products.push(blood.query.member_product(id, phase)) } }
@@ -113,14 +136,19 @@ priv fn js_members(mut read: Qv2Read, wanted: Vec<blood_core.DefEntry>, mut seen
         lint_ensure_env_contracts(mut read.cs, mut seen.contracts, mut seen.closed, rows[bodies.len()].id, body.slins.view_of())?
         bodies.push(body)
     }
+    let pool: Vec<blood.Sig> = []
     for id in seen.closed.items_view() {
         if !seen.names.contains(id) && read.cs.binding(id) is .Some(name) { seen.names.insert(id, blood.declared_join(name.ns, name.label)) }
+        if !seen.pooled.contains(id) && seen.contracts.get_view(id) is .Some(.Some(row)) {
+            seen.pooled.insert(id, (seen.pools.len().to_u32(), pool.len().to_u32()))
+            pool.push(row.sig.clone())
+        }
     }
+    if pool.len() > 0 { seen.pools.push(pool) }
     let numbers = [i for i in 0..rows.len()]
     let sites = read.sites
-    let contracts = seen.contracts
-    let names = seen.names
-    let made = provide { std.tasks.Tasks = std.tasks.PoolTasks } { std.tasks.par_map_dynamic(numbers.view_of(), 1, |i: u64| -> Option<blood.js.Member> { js_member(rows[i], bodies[i], contracts, names, sites) }) }
+    let known: JsSeen = seen
+    let made = provide { std.tasks.Tasks = std.tasks.PoolTasks } { std.tasks.par_map_dynamic(numbers.view_of(), 1, |i: u64| -> Option<blood.js.Member> { js_member(rows[i], bodies[i], known, sites) }) }
     let out: Vec<blood.js.Member> = []
     let k: u64 = 0
     for one in move made {
@@ -151,13 +179,27 @@ priv fn js_body(r: JsRow) -> JsBody fails { blood.query.QueryFault } {
     body
 }
 
+/// What `b` mentions, and all that this mentions.
+priv fn js_env(r: JsRow, b: JsBody, own_hash: blood.Hash, seen: JsSeen) -> blood.Sigs {
+    let own = blood.query.as_lineage(r.id)
+    let rows = blood.query.RowsEnvBuilder.new(own, b.slins.view_of())
+    while rows.next_needed() is .Some(id) {
+        let .Some(.Some(row)) = seen.contracts.get_view(id) else { rows.supply_missing(id); continue }
+        let (pool, at) = seen.pooled.get_cloned(id) ?? { rows.supply_missing(id); continue }
+        let lent = std.rt.vec_backing<blood.Sig>(seen.pools[pool.to_u64()])
+        // Blood's own interpreter lends nothing.
+        if lent.len() > 0 { rows.supply_shared_row(id, row.def_hash, lent, at, row.edges.view_of()) } else { rows.supply_row(id, row.def_hash, row.sig.clone(), row.edges.view_of()) }
+    }
+    rows.finish(own, own_hash, b.slins.view_of(), b.hashes.view_of())
+}
+
 /// Everything but the graphs, which stay in `b`, or `.None` for a definition without a signature.
-priv fn js_member(r: JsRow, b: JsBody, contracts: Map<blood_core.DefId, Option<blood.query.FrontSigRow>>, names: Map<blood_core.DefId, str>, sites: ImportSites) -> Option<blood.js.Member> {
+priv fn js_member(r: JsRow, b: JsBody, seen: JsSeen, sites: ImportSites) -> Option<blood.js.Member> {
     let name = r.input.name
-    let .Some(.Some(row)) = contracts.get_view(r.id) else { return .None }
+    let .Some(.Some(row)) = seen.contracts.get_view(r.id) else { return .None }
     let full = blood.declared_join(name.ns, name.label)
-    let env = if b.graphs.len() > 0 || row.sig.node is .Struct | .Enum { lint_build_env_from_cache(contracts, blood.query.as_lineage(r.id), row.def_hash, b.slins.view_of(), b.hashes.view_of()) } else { blood.Sigs.empty() }
-    env.names = [if blood.query.inst_lineage(subject) is .Some(l) { names.get_cloned(blood.query.as_id(l)) ?? "" } else { "" } for subject in env.lineages]
+    let env = if b.graphs.len() > 0 || row.sig.node is .Struct | .Enum { js_env(r, b, row.def_hash, seen) } else { blood.Sigs.empty() }
+    env.names = [if blood.query.inst_lineage(subject) is .Some(l) { seen.names.get_cloned(blood.query.as_id(l)) ?? "" } else { "" } for subject in env.lineages]
     let path = if sites.names.get_view(name) is .Some(s) { s.path.clone() } else { "" }
     let line: u64 = 0
     let locals: Vec<str> = []
@@ -206,15 +248,38 @@ priv fn js_map(file: str, trace: blood.js.Trace, root: str, out: str) -> str nee
     std.json.encode(JsMap { version: 3, file: steps[steps.len() - 1].clone(), sources, contents, names: [], mappings: trace.mappings.clone() })
 }
 
+/// The name of the package that holds a namespace: the longest one above it.
+priv fn js_home(pkgs: Vec<blood.PkgMeta>, ns: str) -> Option<str> {
+    let home = ""
+    for p in pkgs { if p.name.len() > home.len() && (ns == p.name || blood.pkg_name_under(ns, p.name)) { home = p.name.clone() } }
+    if home.is_empty() { .None } else { .Some(home) }
+}
+
+/// The packages below an entry that its own package doesn't depend on, such as `doc.native` below `doc`. They aren't
+/// a part of what it builds.
+priv fn js_apart(pkgs: Vec<blood.PkgMeta>, entry: str) -> Set<str> {
+    let needed = Set.new<str>()
+    let next: Vec<str> = [js_home(pkgs, entry) ?? return Set.new()]
+    while next.try_pop() is .Some(name) {
+        for p in pkgs { if p.name == name && needed.insert(name.clone()) { next.append_cloned(p.deps) } }
+    }
+    let apart = Set.new<str>()
+    for p in pkgs { if blood.pkg_name_under(p.name, entry) && !needed.contains_str(p.name) { let _ = apart.insert(p.name.clone()) } }
+    apart
+}
+
 /// Prints every public function and constant `entry` names, and all they use, into `out`.
 priv fn js_write(mut read: Qv2Read, entry: str, out: str, fast: bool, mut wasm: Vec<str>, fmt: blood.diag.RenderFormat) -> blood.diag.Rendered needs { std.sys.Fs } fails { blood.query.QueryFault } {
     let all = read.entries.clone()
     let by_name = Map.with_capacity<str, u64>(all.len())
     let chosen: Vec<blood_core.DefEntry> = []
-    let inside = "$entry."
+    let pkgs = read.program.pkgs
+    let apart = js_apart(pkgs, entry)
     for i in 0..all.len() {
-        let full = blood.declared_join(all[i].name.ns, all[i].name.label)
-        if full == entry || all[i].name.ns == entry || all[i].name.ns.starts_with(inside) { chosen.push(all[i].clone()) }
+        let ns = all[i].name.ns
+        let full = blood.declared_join(ns, all[i].name.label)
+        let is_below = blood.pkg_name_under(ns, entry) && !(js_home(pkgs, ns) is .Some(home) && apart.contains_str(home))
+        if full == entry || ns == entry || is_below { chosen.push(all[i].clone()) }
         by_name.insert(full, i)
     }
     let seen = JsSeen {}

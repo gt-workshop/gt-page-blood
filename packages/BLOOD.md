@@ -1,6 +1,6 @@
 # Blood in short
 
-What to know about Blood 0.0.28 to write code here. The language's own guides are in `~/.blood/default/share/guide/*.md`. Look things up with `blood show --docs NAME` and `blood map --sig 'std.Vec.*'` instead of guessing.
+What to know about Blood 0.0.28 to write code here. The language's own guides are in `~/.blood/default/share/guide/*.md`. Look things up with `blood show --docs NAME` and `blood map --sig 'std.Vec.*'` instead of guessing. The program is in `~/.blood/bin`.
 
 ## The language
 
@@ -28,9 +28,9 @@ What to know about Blood 0.0.28 to write code here. The language's own guides ar
 
 **Ownership.** Nothing is shared: a tree with shared parts is a list of nodes and ids into it. A borrowed slice can't outlive what it came from; when the compiler says `view_escapes`, clone it into a `let` first. What a `fn(str) -> T` gives counts as borrowed from its argument, so write `fn(move str) -> T` for one that is kept.
 
-**Types.** `@derive(Copy, Eq, Show)`; `Clone` comes by itself. A struct that can be copied has at most 64 bytes, and lint wants `Copy` on every struct of plain values. There are no type aliases. An enum that contains itself goes through `std.Box<T>`. A trait can have type parameters and default bodies. `type`, `test`, `is`, `fork` and other keywords can name a field as `r#type`. Methods can only be added in the package of the type. Companions are `Event.Kind`. A generic function that keeps messages or jobs asks for `Msg: std.Storable`.
+**Types.** `@derive(Copy, Eq, Show)`; `Clone` comes by itself. A struct that can be copied has at most 64 bytes, and lint wants `Copy` on every struct of plain values. `@derive(std.Enum)` on an enum without values saves a list of names: `std.Name.name(t)` is `code_block` for `.CodeBlock`, `std.FromName.from_name(text)` reads that, and `std.Variants.values<Type>()` has all of them. There are no type aliases. An enum that contains itself goes through `std.Box<T>`. A trait can have type parameters and default bodies. `type`, `test`, `is`, `fork` and other keywords can name a field as `r#type`. Methods can only be added in the package of the type. Companions are `Event.Kind`. A generic function that keeps messages or jobs asks for `Msg: std.Storable`.
 
-**Visibility.** `priv` functions and structs can be used from every file of the package, and `priv` methods only from their own file. Mark what other packages use `pub`.
+**Visibility.** `priv` functions, structs and constants can be used from every file of their namespace, and `priv` methods only from their own file. Mark what other namespaces use `pub`, also those of the same package.
 
 **Manifests.** `Package { name: "doc.web", src: ".", caps: [], deps: [Dep { name: "doc" }] }`. A package that waits or provides a layer that does needs `caps: [.Scheduler]`, also on its `js` dependency, and `test_caps` are for its tests alone. First-party packages such as `http` are `Dep { name: "http", source: .Blood }`; try `blood pkg search` before writing your own. A new one goes into `package.lock`, where the entries are sorted by name.
 

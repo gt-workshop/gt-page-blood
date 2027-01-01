@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { build } from './build.mjs';
-import { event, Node, openPage } from './page.mjs';
+import { event, Node, openPage, paint } from './page.mjs';
 
 const dir = build('show');
 const trial = await import(pathToFileURL(join(dir, 'view/dom/trial.js')).href);
@@ -32,6 +32,7 @@ const line = (depth, tag, more = {}) => ({
   hears: [],
   behavior: 'None',
   kept: false,
+  fillsLater: false,
   ...more,
 });
 
@@ -167,13 +168,110 @@ test('a page with elements that are kept is the same as a new one', () => {
   }
 });
 
+/** A part of a page that has more than enough to show: a hundred rows that can come later than what is above them. */
+const ROWS = 100;
+const group = (key) => [
+  line(0, 'section', {
+    key,
+    given: [['id', key]],
+    style: [['height', `${ROWS}em`]],
+    kept: true,
+    fillsLater: true,
+  }),
+  ...Array.from({ length: ROWS }, (_, i) =>
+    line(1, 'button', {
+      ...button(`${key}.${i}`),
+      depth: 1,
+      name: `${key}.${i}`,
+    })
+  ),
+];
+/** Every time that somebody asks, a millisecond has passed. So some of them are filled each time that the browser paints. */
+function countTime(t) {
+  let now = 0;
+  t.mock.method(Date, 'now', () => now++);
+}
+const isEmpty = (node) => !node.children.length;
+
+test('what can come later does once the browser has painted', async (t) => {
+  countTime(t);
+  const keys = Array.from({ length: 60 }, (_, i) => `g${i}`);
+  const { page, program } = open([LOG, ...keys.flatMap(group)]);
+  const groups = page.children.slice(1);
+  const before = groups.findIndex(isEmpty);
+  // So many nodes come at once.
+  assert.equal(before, 3000 / ROWS);
+  assert.ok(groups.slice(before).every(isEmpty));
+  assert.equal(
+    groups[59].html(),
+    `<section id="g59" style="height:${ROWS}em;"></section>`
+  );
+  assert.ok(await paint());
+  const now = groups.findIndex(isEmpty);
+  assert.ok(now > before && now < 50);
+  // A command is about something that isn't there yet.
+  assert.ok(!trial.node(program, 'g50.7'));
+  trial.send(program, { $: 'Ask', _0: { $: 'Focus', _0: 'g50.7' } });
+  assert.ok(document.activeElement);
+  assert.equal(document.activeElement, page.find('g50.7'));
+  assert.ok(!isEmpty(groups[50]) && isEmpty(groups[51]));
+  while (await paint());
+  assert.ok(!groups.some(isEmpty));
+  page.find('g59.99').dispatchEvent(event('click'));
+  assert.equal(heard(page), 'g59.99 click,late g59.99');
+});
+
+test('a page that changes before all of it is there is the same as a new one', async (t) => {
+  const seed = Number(process.env.SEED) || Date.now() % 2147483648;
+  console.log(`SEED=${seed}`);
+  const roll = dice(seed);
+  countTime(t);
+  const { page, program, show } = open([]);
+  let made = 0;
+  const fresh = () => Array.from({ length: 45 }, () => group(`g${made++}`));
+  let groups = fresh();
+  const seen = { empty: 0, full: 0 };
+  for (let round = 0; round < 60; round++) {
+    const at = roll(groups.length);
+    const what = roll(12);
+    if (what === 0) groups = fresh();
+    else if (what < 4) groups[at][1 + roll(ROWS)].text = `t${round}`;
+    else if (what < 6) groups.splice(roll(45), 0, groups.splice(at, 1)[0]);
+    else if (what === 6) groups[at] = group(`g${made++}`);
+    else if (what === 7) groups[at][0].style = [['height', `${round}em`]];
+    else if (what < 10) {
+      // A row goes to another group.
+      const [row] = groups[at].splice(1, 1);
+      groups[roll(groups.length)].splice(1 + roll(9), 0, row);
+    } else await paint();
+    const lines = structuredClone(groups.flat());
+    show(lines);
+    if (!roll(9)) while (await paint());
+    const isDone = !page.children.some(isEmpty);
+    const other = new Node('div');
+    const plain = lines.map((own) => ({ ...own, kept: false }));
+    trial.send(trial.start(other), { $: 'Show', _0: structuredClone(plain) });
+    for (const [i, node] of other.children.entries()) {
+      const own = page.children[i];
+      seen[isEmpty(own) ? 'empty' : 'full']++;
+      if (isEmpty(own)) for (const row of node.children.slice()) row.remove();
+      assert.equal(own.html(true), node.html(true), `round ${round}, ${i}`);
+    }
+    assert.equal(page.children.length, other.children.length);
+    const name = groups[at]?.[1]?.name;
+    if (isDone && name)
+      assert.equal(trial.node(program, name), page.find(name));
+  }
+  assert.ok(seen.empty > 99 && seen.full > 99, JSON.stringify(seen));
+});
+
 /** A program in an empty page, with what it has shown since. */
 function open(lines) {
   const page = openPage();
   const program = trial.start(page);
   const show = (next) => trial.send(program, { $: 'Show', _0: next });
   show(lines);
-  return { page, show };
+  return { page, program, show };
 }
 const heard = (page) => page.find('log').inside();
 const LOG = line(0, 'p', { given: [['id', 'log']] });
@@ -215,6 +313,27 @@ test('only what has changed in an element that is kept is drawn again', () => {
   show([...second, LOG]);
   for (const node of nodes) node.dispatchEvent(event('click'));
   assert.equal(heard(page), 'a click,late a,c click,late c');
+});
+
+test('what is kept keeps the focus when it goes to another part', () => {
+  const list = (key, ...rows) => [
+    line(0, 'div', { key, kept: true }),
+    ...rows.flatMap((row) => [
+      line(1, 'div', { key: row, kept: true }),
+      line(2, 'button', { ...button(row), depth: 2, key: '', name: row }),
+    ]),
+  ];
+  const { page, show } = open([...list('x', 'a', 'b'), ...list('y', 'c'), LOG]);
+  const focused = () => document.activeElement?.attributes.get('id');
+  page.find('b').focus();
+  show([...list('x', 'a'), ...list('y', 'b', 'c'), LOG]);
+  assert.equal(document.activeElement, page.find('b'));
+  show([...list('x', 'b', 'a'), ...list('y', 'c'), LOG]);
+  assert.equal(focused(), 'b');
+  // What isn't there any more loses it for good.
+  show([...list('x', 'a'), ...list('y', 'c'), LOG]);
+  show([...list('x', 'a', 'b'), ...list('y', 'c'), LOG]);
+  assert.equal(focused(), undefined);
 });
 
 test('an element that is gone tells nothing', () => {

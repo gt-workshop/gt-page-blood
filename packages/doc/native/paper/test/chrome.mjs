@@ -2,21 +2,17 @@
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
+import { joined, STYLES } from '../../../../../apps/native/build/styles.ts';
 import { root } from '../../../../lines/native/test/ours.mjs';
 import { bundle } from '../../test/build.mjs';
 
 export const app = join(root, 'apps/page');
-/** The styles of the document and of what is around it, in the order in which the app loads them. */
-export const SHEETS = {
-  'host.css': 'src/workspace/host.css',
-  'page.css': 'src/editor/page.css',
-  'surfaces.css': 'src/editor/surfaces.css',
-  'mdx.css': 'src/editor/mdx.css',
-  'mdxDocs.css': 'src/editor/mdxDocs.css',
-};
-const links = Object.keys(SHEETS).map(
-  (name) => `<link rel=stylesheet href="/${name}">`
-);
+/** The stylesheets as the app for computers has them, by their names and in their order. */
+export const SHEETS = Object.entries(STYLES).map(([name, paths]) => [
+  name,
+  joined(paths),
+]);
+const links = SHEETS.map(([name]) => `<link rel=stylesheet href="/${name}">`);
 const PAGE = `<!doctype html><meta charset=utf-8><title>Test</title>${links.join('')}<body></body>`;
 const PICTURE =
   '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"/>';
@@ -25,12 +21,8 @@ async function answer(route) {
   const { pathname } = new URL(route.request().url());
   if (pathname === '/')
     return route.fulfill({ contentType: 'text/html', body: PAGE });
-  const sheet = SHEETS[pathname.slice(1)];
-  if (sheet)
-    return route.fulfill({
-      contentType: 'text/css',
-      body: await readFile(join(app, sheet)),
-    });
+  const sheet = SHEETS.find(([name]) => pathname === `/${name}`);
+  if (sheet) return route.fulfill({ contentType: 'text/css', body: sheet[1] });
   if (pathname.startsWith('/fonts/'))
     return route.fulfill({
       contentType: 'font/woff2',
@@ -57,6 +49,7 @@ export async function openChrome(scale = 2) {
   });
   const context = await browser.newContext({ viewport: null });
   await context.route('**/*', answer);
+  let devtools;
   const script = await bundle('../../paper/test/page/drawn.mjs');
   return {
     browser,
@@ -68,6 +61,23 @@ export async function openChrome(scale = 2) {
       await page.addScriptTag({ content: script });
       await page.evaluate(() => globalThis.tests.ready());
       return page;
+    },
+    /** Shows the document for a seed. Gives it, as a question for ours, and where everything in it is. */
+    async show(page, seed, kind = 'random') {
+      // ALL puts in what isn't done yet too.
+      const question = await page.evaluate(
+        ([kind, seed, hasAll]) => globalThis.tests[kind](seed, hasAll),
+        [kind, seed, Boolean(process.env.ALL)]
+      );
+      return [question, await this.place(page, question)];
+    },
+    async place(page, question) {
+      const { width, height } = question;
+      devtools ??= await context.newCDPSession(page);
+      // The scale stays that of the screen.
+      const size = { width, height, deviceScaleFactor: 0, mobile: false };
+      await devtools.send('Emulation.setDeviceMetricsOverride', size);
+      return page.evaluate((all) => globalThis.tests.show(all), question);
     },
     close: () => browser.close(),
   };

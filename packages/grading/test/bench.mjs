@@ -4,9 +4,10 @@
 //   node packages/grading/test/bench.mjs 10000 --runs 9     this size, as often as you like
 //
 // Times are in ms. "before" is what has to be done before the letter can be painted, "page" is all that the thread of the
-// page does, with that, and "worker" what goes on beside it. In JavaScript that includes the messages between the two. Each
-// run has a process of its own, and the middle one counts, as does the middle one of the letters. JavaScript counts
-// computing time. The native program counts all time, so leave the computer alone meanwhile.
+// page does, with that, and "worker" what goes on beside it. In JavaScript that includes the messages between the two. Only
+// computing counts, not waiting for other programs. Each run has a process of its own, and the middle one counts, as does the
+// middle one of the letters. The original prepares its word lists while its code loads, which isn't in its first grade here
+// and takes 10 to 14 ms. Ours does that in the first grade.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mock } from 'node:test';
@@ -219,16 +220,28 @@ struct Times { before: f64, page: f64, worker: f64, all: f64 }
 @derive(json.Json)
 struct Result { first: Times, letter: Times, seen: str }
 
+@repr(C) @derive(Copy)
+struct Span { seconds: i64, rest: i64 }
+extern service System {
+    fn clock(kind: i32, mut span: Span) -> i32 = "clock_gettime"
+}
+/// For how long this thread has been computing, in nanoseconds.
+priv fn now() -> u64 needs { System } {
+    let span = Span { seconds: 0, rest: 0 }
+    let _ = System.clock(${process.platform === 'darwin' ? 16 : 3}, mut span)
+    span.seconds.to_u64() * 1000000000 + span.rest.to_u64()
+}
+
 priv fn ms(from: u64, to: u64) -> f64 { (to - from).to_f64() / 1000000.0 }
 /// Does what is to be done now, after \`before\`.
-priv fn work(mut b: Bench, mut a: grading.Analyzer, before: f64) -> Times needs { std.sys.Clock } {
-    let t0 = std.sys.Clock.now()
+priv fn work(mut b: Bench, mut a: grading.Analyzer, before: f64) -> Times needs { System } {
+    let t0 = now()
     let job = due(mut b)
-    let t1 = std.sys.Clock.now()
+    let t1 = now()
     let found: Option<grading.Done> = if move job is .Some(own) { .Some(a.perform(move own)) } else { .None }
-    let t2 = std.sys.Clock.now()
+    let t2 = now()
     if move found is .Some(own) { done(mut b, move own) }
-    let t3 = std.sys.Clock.now()
+    let t3 = now()
     let page = before + ms(t0, t1) + ms(t2, t3)
     Times { before, page, worker: ms(t1, t2), all: page + ms(t1, t2) }
 }
@@ -238,21 +251,21 @@ priv fn median(all: Vec<Times>, of: |Times| -> f64) -> f64 {
     list[list.len() / 2]
 }
 /// The question is where to write, the letters, and the document.
-pub fn answer(question: str) -> str needs { std.sys.Clock } {
+pub fn answer(question: str) -> str needs { System } {
     let parts = question.split("\\u{1}")
     let at = std.num.parse_u64(parts[0]) ?? 0
     let b = start(parts[2])
     let a = worker()
-    let t0 = std.sys.Clock.now()
+    let t0 = now()
     open(mut b)
-    let t1 = std.sys.Clock.now()
+    let t1 = now()
     let first = work(mut b, mut a, ms(t0, t1))
     let letters: Vec<Times> = []
     for i in 0..parts[1].len() {
         let tr = letter(mut b, parts[1][i..i + 1].clone(), at + i)
-        let from = std.sys.Clock.now()
+        let from = now()
         edit(mut b, tr)
-        let to = std.sys.Clock.now()
+        let to = now()
         let times = work(mut b, mut a, ms(from, to))
         if i >= ${WARM} { letters.push(times) }
     }

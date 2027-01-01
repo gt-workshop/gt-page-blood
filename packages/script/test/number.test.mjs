@@ -2,9 +2,10 @@
 // proves the parts that the fast build leaves to JavaScript.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { native } from '../../../tools/bloodjs/test/native.mjs';
 import { builds } from './ours.mjs';
 import { run } from './engine.mjs';
-import { Chance } from './random.mjs';
+import { Chance, seed } from './random.mjs';
 
 const chance = new Chance();
 const many = 400 * Number(process.env.MORE ?? 1);
@@ -128,20 +129,17 @@ const texts = [
   '0x1p3',
   '١',
 ];
+/** Texts that say a number, or nearly. */
+const randomNumbers = () =>
+  Array.from({ length: many }, signed).flatMap((n) => [
+    String(n),
+    n.toExponential(chance.below(30)),
+    `${n}`.slice(0, 1 + chance.below(8)),
+    `${n}${chance.pick(['', 'e', 'e5', 'x', ' ', '.', '5'])}`,
+  ]);
 test('texts are read as JavaScript reads them', () => {
-  const list = [...texts];
-  for (let i = 0; i < many; i++) {
-    const n = signed();
-    list.push(
-      String(n),
-      n.toExponential(chance.below(30)),
-      `${n}`.slice(0, 1 + chance.below(8)),
-      `${n}${chance.pick(['', 'e', 'e5', 'x', ' ', '.', '5'])}`
-    );
-  }
-  const radixes = [0, 2, 3, 7, 8, 10, 11, 16, 32, 36];
   for (const { number: ours } of Object.values(builds))
-    for (const text of list) {
+    for (const text of [...texts, ...randomNumbers()]) {
       assert.equal(
         ours.read(held(ours, text)),
         Number(text),
@@ -152,14 +150,25 @@ test('texts are read as JavaScript reads them', () => {
         parseFloat(text),
         `parseFloat(${JSON.stringify(text)})`
       );
-      for (const radix of radixes)
-        if (text.length < 15 || [0, 2, 8, 10, 16, 32].includes(radix))
-          assert.equal(
-            ours.readWhole(held(ours, text), radix),
-            parseInt(text, radix),
-            `parseInt(${JSON.stringify(text)}, ${radix})`
-          );
     }
+});
+
+test('whole numbers in any base are read as the original reads them', () => {
+  const list = [...texts, ...randomNumbers()];
+  for (const radix of [0, 2, 3, 7, 8, 10, 11, 16, 32, 36]) {
+    // Node only comes close to large ones in most bases, and how close depends on the processor.
+    const told = run(
+      `(${JSON.stringify(list)}).map((text) => parseInt(text, ${radix})).map((n) => Object.is(n, -0) ? '-0' : String(n))`
+    );
+    for (const { number: ours } of Object.values(builds))
+      list.forEach((text, i) =>
+        assert.equal(
+          ours.readWhole(held(ours, text), radix),
+          Number(told[i]),
+          `parseInt(${JSON.stringify(text)}, ${radix})`
+        )
+      );
+  }
 });
 /** A text as the build holds it. */
 function held(ours, text) {
@@ -233,3 +242,96 @@ function ratio(a, b) {
   const left = (x * scale) % y ? 1n : 0n;
   return Number(`${(x * scale) / y}${left}e-131`);
 }
+
+test('native code writes, reads and counts the same', () => {
+  const code = `
+/// A question says what to do, and with what.
+pub fn answer(question: str) -> str {
+    let q = question.splitn(" ", 2)
+    match q[0] {
+        "write" => written(q[1].split(" "))
+        "read" => read(q[1])
+        _ => counted(q[1].split(" "))
+    }
+}
+priv fn whole(text: str) -> u64 { std.text.parse_u64(text) ?? 0 }
+
+/// The bits of a number, how many digits to write, and the base.
+priv fn written(q: Vec<str>) -> str {
+    let (n, count, radix) = (std.f64.from_bits(whole(q[0])), whole(q[1]), whole(q[2]).to_u32())
+    let all: Vec<str> = [script.number.show(n), script.number.show_radix(n, radix)]
+    if n.abs() < 1e21 { all.push(script.number.fixed(n, count)) }
+    if n.is_finite() {
+        all.push(script.number.exponential(n, .Some(count)))
+        all.push(script.number.exponential(n, .None))
+        all.push(script.number.precision(n, count % 100 + 1))
+    }
+    std.text.join(all, " ")
+}
+
+/// What a text says as a number, in all ways that JavaScript has for it.
+priv fn read(question: str) -> str {
+    let text = script.Text.from_str(question)
+    let all: Vec<f64> = [script.number.read(text), script.number.read_start(text)]
+    for radix in [0u32, 2, 8, 10, 16, 32] { all.push(script.number.read_whole(text, radix)) }
+    std.text.join([if n.is_nan() { "NaN" } else { "\${n.to_bits()}" } for n in all], " ")
+}
+
+/// Two whole numbers of any size, a small one and a base.
+priv fn counted(q: Vec<str>) -> str {
+    let (a, b, n) = (size(q[0]), size(q[1]), whole(q[2]))
+    let all: Vec<script.big.Integer> = [
+        script.big.plus(a, b), script.big.minus(a, b), script.big.times(a, b), script.big.both(a, b)
+        script.big.either(a, b), script.big.one_of(a, b), script.big.up(a, n), script.big.down(a, n)
+        script.big.as_unsigned(a, n), script.big.as_signed(a, n), script.big.power(a, n % 6)
+    ]
+    if !script.big.is_zero(b) {
+        all.push(script.big.over(a, b))
+        all.push(script.big.rest(a, b))
+    }
+    let radix = whole(q[3]).to_u32()
+    "\${std.text.join([script.big.show(x, radix) for x in all], " ")} \${script.big.to_f64(a).to_bits()} \${script.big.order(a, b)}"
+}
+priv fn size(text: str) -> script.big.Integer {
+    if text.starts_with("-") { script.big.negated(script.big.read(text[1..], 10)) } else { script.big.read(text, 10) }
+}`;
+  const bitsOf = (n) => {
+    bits.setFloat64(0, n);
+    return Number.isNaN(n) ? 'NaN' : `${bits.getBigUint64(0)}`;
+  };
+  const asked = [];
+  for (let i = 0; i < many; i++) {
+    const n = signed() || 0;
+    const count = chance.below(chance.is(0.8) ? 22 : 101);
+    const radix = 2 + chance.below(35);
+    const all = [String(n), run(`(${n}).toString(${radix})`)];
+    if (Math.abs(n) < 1e21) all.push(n.toFixed(count));
+    if (Number.isFinite(n))
+      all.push(
+        n.toExponential(count),
+        n.toExponential(),
+        n.toPrecision((count % 100) + 1)
+      );
+    asked.push([`write ${bitsOf(n)} ${count} ${radix}`, all.join(' ')]);
+  }
+  for (const text of [...texts, ...randomNumbers()]) {
+    const all = [Number(text), parseFloat(text)];
+    all.push(...[0, 2, 8, 10, 16, 32].map((radix) => parseInt(text, radix)));
+    asked.push([`read ${text}`, all.map(bitsOf).join(' ')]);
+  }
+  for (let i = 0; i < many; i++) {
+    const [a, b] = [whole(), whole(chance.pick([40, 100, 300]))];
+    const n = chance.below(200);
+    const [wide, radix] = [BigInt(n), 2 + chance.below(35)];
+    const all = [a + b, a - b, a * b, a & b, a | b, a ^ b, a << wide];
+    all.push(a >> wide, BigInt.asUintN(n, a), BigInt.asIntN(n, a));
+    all.push(a ** BigInt(n % 6), ...(b ? [a / b, a % b] : []));
+    asked.push([
+      `count ${a} ${b} ${n} ${radix}`,
+      `${all.map((x) => x.toString(radix)).join(' ')} ${bitsOf(Number(a))} ${a < b ? -1 : a > b ? 1 : 0}`,
+    ]);
+  }
+  const answers = native(code, ['script'])(asked.map(([question]) => question));
+  for (const [i, [question, answer]] of asked.entries())
+    assert.equal(answers[i], answer, `SEED=${seed}: ${question}`);
+});

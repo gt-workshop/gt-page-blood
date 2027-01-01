@@ -53,6 +53,21 @@ uint64_t gt_clip_take(const uint8_t *name, size_t name_size) {
   CloseClipboard();
   return (uint64_t)(uintptr_t)clip;
 }
+// The same for a picture as PNG, which is the only format then. Returns 0 when there is none.
+uint64_t gt_clip_take_picture(const uint8_t *name, size_t name_size) {
+  (void)name; (void)name_size;
+  UINT format = RegisterClipboardFormatW(L"PNG");
+  if (!IsClipboardFormatAvailable(format) || !open_clipboard(NULL)) return 0;
+  struct clip *clip = calloc(1, sizeof *clip);
+  HGLOBAL found = clip ? GetClipboardData(format) : NULL;
+  const void *data = found ? GlobalLock(found) : NULL;
+  if (data) {
+    keep(clip, 0, data, GlobalSize(found));
+    GlobalUnlock(found);
+  }
+  CloseClipboard();
+  return (uint64_t)(uintptr_t)clip;
+}
 // How long a format is: 0 is HTML, 1 plain text, and 2 what a page has made up.
 uint64_t gt_clip_size(uint64_t clip, int32_t format) { return ((struct clip *)(uintptr_t)clip)->size[format]; }
 void gt_clip_copy(uint64_t clip, int32_t format, uint8_t *out, size_t room) {

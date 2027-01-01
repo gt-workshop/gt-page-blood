@@ -1,6 +1,9 @@
 /// `Number`, `Boolean` and `BigInt`.
 namespace script.machine
 
+/// About how many nanoseconds it takes to write a fraction in another base than 10
+priv const FRACTION: u64 = 30_000
+
 /// js: numbers
 @derive(Copy, Eq)
 pub enum NumberFunction {
@@ -77,7 +80,10 @@ fn Machine.construct_number(mut m: Machine, args: Args) -> Value needs { World }
     if args.count > 0 {
         n = match m.to_numeric(m.argument(args, 0))? {
             .Number(x) => x
-            .Big(b) => script.big.to_f64(m.integer(b))
+            .Big(b) => {
+                m.pay_for_digits(b)
+                script.big.to_f64(m.integer(b))
+            }
             _ => 0.0
         }
     }
@@ -126,7 +132,11 @@ fn Machine.do_number(mut m: Machine, does: NumberFunction, args: Args) -> Value 
             m.spend(text.len() / 16)?
             .Number(script.number.read_whole(text, radix.to_u32()))
         }
-        .ParseFloat => .Number(script.number.read_start(m.read_text(first)?))
+        .ParseFloat => {
+            let text = m.read_text(first)?
+            m.spend(text.len() / 8)?
+            .Number(script.number.read_start(text))
+        }
         .AnyIsNan => .Bool(m.to_number(first)?.is_nan())
         .AnyIsFinite => .Bool(m.to_number(first)?.is_finite())
         .IsNan => .Bool(first is .Number(n) && n.is_nan())
@@ -137,7 +147,9 @@ fn Machine.do_number(mut m: Machine, does: NumberFunction, args: Args) -> Value 
             let value = m.plain_for(this, .Number)?
             let .Number(n) = value else { return value }
             if first is .Undefined { return .Text(m.text_of_number(n)) }
-            .Text(m.text_of(script.number.show_radix(n, m.to_radix(first)?)))
+            let radix = m.to_radix(first)?
+            if radix != 10 && n != n.trunc() { m.need_time(FRACTION)? }
+            .Text(m.text_of(script.number.show_radix(n, radix)))
         }
         .ToLocaleText => .Text(m.to_text(m.plain_for(this, .Number)?)?)
         .ValueOf => m.plain_for(this, .Number)?
@@ -147,16 +159,13 @@ fn Machine.do_number(mut m: Machine, does: NumberFunction, args: Args) -> Value 
         .BigToText => {
             let value = m.plain_for(this, .Big)?
             let .Big(b) = value else { return value }
-            .Text(m.text_of_big(b, if first is .Undefined { 10 } else { m.to_radix(first)? }))
+            .Text(m.text_of_big(b, if first is .Undefined { 10 } else { m.to_radix(first)? })?)
         }
         .BigValueOf => m.plain_for(this, .Big)?
         .AsUnsigned | .AsSigned => {
             let bits = m.to_place_number(first)?
             let b = m.to_big(m.argument(args, 1))?
-            // No number here has as many bits as that.
-            let count = std.num.min(bits, (MOST_BITS * 2).to_f64()).to_u64()
-            if does == .AsUnsigned { m.made_big(script.big.as_unsigned(m.integer(b), count))? }
-                else { m.made_big(script.big.as_signed(m.integer(b), count))? }
+            .Big(m.cut_big(b, bits, does == .AsSigned))
         }
     }
 }
@@ -204,13 +213,12 @@ fn Machine.construct_big(mut m: Machine, args: Args) -> Value needs { World } fa
     .Big(m.to_big(plain)?)
 }
 /// A `BigInt` where nothing else will do.
-pub fn Machine.to_big(mut m: Machine, v: Value) -> Big needs { World } fails { Thrown } {
+fn Machine.to_big(mut m: Machine, v: Value) -> Big needs { World } fails { Thrown } {
     match m.to_plain(v, .Number)? {
         .Big(b) => b
         .Bool(b) => m.big(script.big.from_u64(if b { 1 } else { 0 }))
         .Text(t) => {
-            m.spend(m.length(t))?
-            let .Some(b) = m.big_of_text(t) else { fail m.syntax_error("invalid bigint literal") }
+            let .Some(b) = m.big_of_text(t)? else { fail m.syntax_error("invalid bigint literal") }
             b
         }
         _ => fail m.type_error("cannot convert to bigint")

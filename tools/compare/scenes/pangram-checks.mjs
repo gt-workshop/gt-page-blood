@@ -19,7 +19,7 @@ import {
 } from '../documents.mjs';
 import { json, refusal } from '../app/openai.mjs';
 import { AT, found, says } from '../app/pangram.mjs';
-import { inside, withEditor } from '../saved-editor.mjs';
+import { withEditor } from '../saved-editor.mjs';
 
 export const covers = [
   'library/pangram.ts',
@@ -224,17 +224,19 @@ export const scenes = [
     await person.clickText('line');
     await person.capture();
   }),
+  // The original's app shows the document in such an editor. There Pangram doesn't check it, and its settings say so. Ours
+  // has no browser for an editor, so the one of GT Page opens at once and Pangram checks the document from the start. Both
+  // show the same after somebody goes back to the one of GT Page.
   scene(
-    'in an editor of one’s own',
+    'back from an editor of one’s own',
     [TEXT],
     async (person) => {
       const { click, capture } = person;
-      await capture('at rest');
+      await click('button', 'Notes', { in: ['banner'] });
+      await click('button', 'Restore default editor', { in: ['banner'] });
+      await capture('flagged');
       await settings(person);
       await capture('the settings');
-      await person.press('Escape');
-      await click('button', 'Change the text', inside);
-      await capture('the text has changed');
     },
     { stored: { documents: library(notes(TEXT)), ...withEditor() } }
   ),

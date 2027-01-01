@@ -2,7 +2,7 @@
 
 This app builds [gt.page](https://gt.page/) and its docs out of the Blood packages, with [our compiler](../../tools/bloodjs/README.md). Every page is HTML that is written once, when the site is built. A page that does something loads a small script.
 
-These commands work in this folder. In the root, `pnpm check web` checks this app, and `pnpm dev`, `pnpm build:web` and `pnpm preview` are the same as here.
+These commands work in this folder. In the root, `pnpm check web` checks this app, and `pnpm dev:web`, `pnpm build:web` and `pnpm preview` do the same as `dev`, `build` and `preview` here.
 
 ```sh
 pnpm dev                 # gt.page at http://localhost:9463, built again after every change
@@ -19,11 +19,11 @@ pnpm compare page /legal # the pages beside those of the original, see compare.t
 
 1. [blood.ts](build/blood.ts) compiles the Blood packages into `dist/blood`. Code imports them as `#blood/site/site.js`, with their types.
 2. [scripts.ts](build/scripts.ts) bundles what runs in a browser. `new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })` gets a file of its own. Small scripts go into the page, and load one of the others when somebody is about to use it.
-3. [fonts.ts](build/fonts.ts) lets a page load 40 to 65 kB of a font instead of 300: the `letters` that the site names. Another letter brings the whole font.
+3. [fonts.ts](build/fonts.ts) lets a page load 40 to 65 kB of a font instead of 300: the `letters` that the site names, without `light` ones if its styles don't ask for them. Anything else brings the whole font.
 4. [styles.ts](build/styles.ts) puts the stylesheets of a page together, inside of its HTML, so that it can be drawn after one request. A page that says what `markup` it can ever show gets only the rules for that.
 5. [output.ts](build/output.ts) writes the site in [Vercel's format](https://vercel.com/docs/build-output-api). Files that change have a hash in their name and are cached forever.
 
-[serve](serve) answers requests on this computer by the same rules, so what works there works on Vercel. The fonts, pictures, stylesheets and guides are still those of the original in `apps/page` and `apps/docs`.
+[serve](serve) answers requests on this computer by the same rules, so what works there works on Vercel. The fonts, pictures, stylesheets and guides are still those of the original in `apps/page` and `apps/docs`, apart from [rows.css](page/rows.css), which makes a large library fast.
 
 A page can have several versions: `has` says who gets one. [visitors.ts](page/visitors.ts) gives everybody the one that offers the installer for their computer. The build has to know the installers: those that were built on this computer, or those at the addresses in `GT_PAGE_MACOS_DOWNLOAD_URL` and [similar settings](../../packages/site/downloads/releases.blood). Without any, the pages say that there are no downloads yet.
 

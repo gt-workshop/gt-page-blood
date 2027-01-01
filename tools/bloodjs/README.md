@@ -8,12 +8,17 @@ tools/bloodjs/bloodjs --test                                    # the backend's 
 node --test 'tools/bloodjs/test/*.test.mjs'                     # programs built both ways and run
 ```
 
+You build a function, or a namespace with all that is `pub` in it and below it. A package with a name below it is only a part of that when it is one of its dependencies: `build npm` has `npm.core` in it, and `build doc` doesn't have `doc.native`.
+
 It is the official compiler at a pinned commit with one more backend laid over it:
 
 - `js/` is the backend, the namespace `blood.js`. It lowers checked Blood to JavaScript syntax trees, tidies them (`tidy.blood`, `shorten.blood`) and prints one ES module per namespace with its declarations (`types.blood`). `runtime.blood` and `fast.blood` hold the small runtime it writes beside them. A new function there needs a line in `acts.blood`, which says whether a call may go when nobody uses its value.
 - `driver/` is the `blood build --emit js` command.
 - `upstream.patch` changes the few official files that need to know about the command.
-- `bloodjs` fetches the commit, adds all of this and caches the build by the hash of its sources. Edit a file and run it again to rebuild. Several can start at once: one builds and the others wait for it.
+- `bloodjs` fetches the commit, adds all of this and caches the build by the hash of its sources. Edit a file and run it again to rebuild: it builds in one checkout that stays, so only what changed is compiled. Several can start at once: one builds and the others wait for it.
+- `kept.mjs` runs each build of a program, or copies what an equal one has made before. At most four run at a time on a computer, fewer with less than 16 GB of memory.
+
+A workspace keeps what was checked for all compilers with the same commit and the same `upstream.patch`. After a change to these two, the next build of each workspace checks everything again, which takes about a minute and 3 GB. A change to `js/` costs nothing like that.
 
 ## Checked and fast builds
 
@@ -77,12 +82,14 @@ A few lines in a `///` comment speak to this compiler. The declarations leave th
 | `args: text, listener(event)`                   | a field, a variant or a type | Names for the parameters of the function it holds.                                                                                                 |
 
 ```blood
-/// The character at `i`, or `END` past the last one.
-/// js: (#0.codePointAt(#1) ?? 1114112)
-pub fn char_at(text: str, i: u64) -> u32 { .. }
+/// Where `part` comes next in `text`, or `NONE`.
+/// js: #0.indexOf(#1, #2)
+pub fn find(text: str, part: str, from: u64) -> i64 { .. }
 ```
 
 The Blood body stays the definition: native and checked builds run it, and tests should cover both.
+
+Never write `codePointAt` in such a line. V8 gives a wrong number for it now and then, in code that has run often, and which code that is depends on everything around it. Use `chars.at`.
 
 A `match` or a row of `if` that compares one value with four or more whole numbers prints as a `switch`, in every build. Together with `js: numbers`, that is the fastest way to choose between many things, as an interpreter does for every step.
 

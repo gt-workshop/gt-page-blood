@@ -1,0 +1,132 @@
+/// The pieces that texts consist of: what a text has in one line.
+namespace access.texts
+
+/// What something that holds nothing else has in one line. All of it for something without a text.
+@derive(Copy, Eq, Show)
+struct Piece { thing: u32, in_line: access.live.Stretch }
+
+/// A place in a piece, as an offset into the text of the thing.
+@derive(Copy, Eq, Show)
+struct Place { piece: Piece, at: u64 }
+
+fn Place.is_start(p: Place) -> bool { p.at == p.piece.in_line.from }
+fn Place.is_end(p: Place) -> bool { p.at == p.piece.in_line.to }
+fn Piece.start(p: Piece) -> Place { Place { piece: p, at: p.in_line.from } }
+fn Piece.end(p: Piece) -> Place { Place { piece: p, at: p.in_line.to } }
+fn Piece.is_empty(p: Piece) -> bool { p.in_line.from == p.in_line.to }
+
+/// The piece of a thing that a place is in.
+fn Texts.piece(t: Texts, thing: u32, at: u64, is_before: bool) -> Piece {
+    let size = t.words(thing).len()
+    Piece { thing, in_line: if size == 0 { t.live.box_stretch(thing) } else { t.live.stretch(thing, size, at, is_before) } }
+}
+fn Texts.words_of(t: Texts, p: Piece) -> str { t.words(p.thing)[p.in_line.from..p.in_line.to] }
+
+/// The place of a spot in the thing that holds nothing else where it is. A spot in something larger is found by counting.
+fn Texts.place_of(t: Texts, s: Spot) -> Place {
+    if !(t.kind(s.thing) is .Holder) { return Place { piece: t.piece(s.thing, s.at, s.is_before), at: s.at } }
+    let (rest, at) = (s.at, t.edge(s.thing, false))
+    let last = t.edge(s.thing, true)
+    while at != last {
+        let size = t.words(at).len()
+        if rest < size || rest == 0 || rest == size && s.is_before { break }
+        rest -= size
+        at = t.after(at) ?? break
+    }
+    rest = t.words(at).floor_char_boundary(std.num.min(rest, t.words(at).len()))
+    Place { piece: t.piece(at, rest, s.is_before), at: rest }
+}
+
+/// The spot of a place in something around it, or in the thing itself if it isn't in there.
+fn Texts.spot_in(t: Texts, outer: u32, p: Place) -> Spot {
+    let at = p.piece.thing
+    if outer == at || !(t.kind(outer) is .Holder) || !t.is_in(at, outer) { return Spot { thing: at, at: p.at } }
+    let before: u64 = 0
+    let first = t.edge(outer, false)
+    if first != at { t.each(first, at) { one => if one != at { before += t.words(one).len() } } }
+    Spot { thing: outer, at: before + p.at }
+}
+
+/// The same spot, as far as it is still there when the text has become another one since.
+pub fn Texts.settled(t: Texts, s: Spot) -> Spot {
+    let at = std.num.min(s.at, t.size(s.thing))
+    Spot { at: if t.kind(s.thing) is .Holder { at } else { t.words(s.thing).floor_char_boundary(at) }, ..s }
+}
+/// How many units of UTF-16 are before a spot in the text of its thing, and the spot behind so many of them.
+pub fn Texts.units_before(t: Texts, s: Spot) -> u64 {
+    let p = t.place_of(s)
+    let out = chars.units(t.words(p.piece.thing)[0..p.at])
+    let first = t.edge(s.thing, false)
+    if first != p.piece.thing { t.each(first, p.piece.thing) { one => if one != p.piece.thing { out += chars.units(t.words(one)) } } }
+    out
+}
+pub fn Texts.spot_after(t: Texts, thing: u32, units: u64) -> Spot {
+    let (left, before) = (units, 0u64)
+    let at = t.edge(thing, false)
+    let last = t.edge(thing, true)
+    while at != last && chars.units(t.words(at)) < left {
+        left -= chars.units(t.words(at))
+        before += t.words(at).len()
+        at = t.after(at) ?? break
+    }
+    Spot { thing, at: before + chars.units_after(t.words(at), 0, left) }
+}
+
+/// Where the text of a thing starts, and where it ends.
+pub fn Texts.start_of(t: Texts, thing: u32) -> Spot { Spot { thing } }
+pub fn Texts.end_of(t: Texts, thing: u32) -> Spot { Spot { thing, at: t.size(thing) } }
+/// How long the text of something is, in bytes.
+pub fn Texts.size(t: Texts, thing: u32) -> u64 {
+    if !(t.kind(thing) is .Holder) { return t.words(thing).len() }
+    let out: u64 = 0
+    t.each(t.edge(thing, false), t.edge(thing, true)) { one => out += t.words(one).len() }
+    out
+}
+
+/// The next piece, in the same text or after it, and whether a block begins or ends between the two.
+fn Texts.next(t: Texts, p: Piece) -> Option<(Piece, bool)> {
+    if p.in_line.to < t.words(p.thing).len() { return .Some((t.piece(p.thing, p.in_line.to, false), false)) }
+    let (at, is_apart) = t.step(p.thing, false)?
+    .Some((t.piece(at, 0, false), is_apart))
+}
+fn Texts.previous(t: Texts, p: Piece) -> Option<(Piece, bool)> {
+    if p.in_line.from > 0 { return .Some((t.piece(p.thing, p.in_line.from, true), false)) }
+    let (at, is_apart) = t.step(p.thing, true)?
+    .Some((t.piece(at, t.words(at).len(), true), is_apart))
+}
+/// The next piece with a text, or the one before.
+fn Texts.other_with_text(t: Texts, p: Piece, is_back: bool) -> Option<Piece> {
+    let at = p
+    loop {
+        at = (if is_back { t.previous(at) } else { t.next(at) })?.0
+        if !at.is_empty() { return .Some(at) }
+    }
+}
+
+/// Whether it is only the end of a line.
+fn Texts.is_break(t: Texts, p: Piece) -> bool { t.words_of(p) == "\n" }
+/// Whether it is the end of a line in a field. Each of those is a paragraph.
+priv fn Texts.is_break_in_field(t: Texts, p: Piece) -> bool { t.is_field(p.thing) && t.is_break(p) }
+priv fn Texts.is_field(t: Texts, at: u32) -> bool { t.kind(at) is .Words && !(t.live.thing(at).role is .Text | .Select | .SelectOption) }
+/// Whether nothing around it is in the same paragraph, so that nobody misses it: something without a text, a `<br>`, a field,
+/// and a text with several lines of its own.
+priv fn Texts.stands_alone(t: Texts, at: u32) -> bool {
+    match t.kind(at) {
+        .Object | .Nothing | .Break => true
+        .Words => !(t.live.thing(at).role is .Text) || t.words(at).contains("\n")
+        _ => false
+    }
+}
+priv fn Texts.parts(t: Texts, before: Piece, after: Piece, is_apart: bool) -> bool {
+    if before.thing != after.thing { return is_apart || t.stands_alone(before.thing) || t.stands_alone(after.thing) }
+    t.is_break_in_field(before) || t.is_break_in_field(after)
+}
+/// Whether a paragraph ends with a piece. It does before the end of a line, but not after it.
+fn Texts.ends_paragraph(t: Texts, p: Piece) -> bool {
+    let (next, is_apart) = t.next(p) ?? return true
+    t.parts(p, next, is_apart) || t.is_break(next)
+}
+fn Texts.starts_paragraph(t: Texts, p: Piece) -> bool {
+    let (last, is_apart) = t.previous(p) ?? return true
+    t.parts(last, p, is_apart) || t.is_break(last)
+}

@@ -8,10 +8,11 @@
 // See README.md for the other options and how to write a scene.
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, homedir, loadavg } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { serveApp, serveOurs } from './app/server.mjs';
+import { buildApp } from './app/build.mjs';
+import { buildOurs, serveApp, serveOurs } from './app/server.mjs';
 import { openBrowser } from './browser.mjs';
 import { compare } from './difference.mjs';
 import { openKept } from './kept.mjs';
@@ -37,10 +38,18 @@ const { values: options, positionals: words } = parseArgs({
     unchecked: { type: 'boolean' },
     fresh: { type: 'boolean' },
     random: { type: 'string' },
+    part: { type: 'string' },
+    build: { type: 'boolean' },
+    built: { type: 'boolean' },
   },
 });
 original.url = options.original;
 const { unchecked } = options;
+if (options.build) {
+  await buildApp();
+  buildOurs();
+  process.exit();
+}
 /** Parts of the page that don't count in this run, as one selector. */
 const without = options.without?.join(', ');
 
@@ -51,7 +60,7 @@ const plain = (text) =>
     .toLowerCase()
     .replaceAll(/-| ›/g, ' ')
     .replaceAll(/ +/g, ' ');
-const scenes = (await loadScenes()).filter(({ name, group }) =>
+let scenes = (await loadScenes()).filter(({ name, group }) =>
   words.length
     ? words.some((word) => plain(`${group} ${name}`).includes(plain(word)))
     : !options.random
@@ -66,6 +75,11 @@ if (!scenes.length) {
     `No scene is called “${words.join('” or “')}”. --list shows all.`
   );
   process.exit(1);
+}
+// If there are fewer scenes than parts, some parts have none, and nothing to say.
+if (options.part) {
+  const [part, of] = options.part.split('/').map(Number);
+  scenes = scenes.filter((_, i) => i % of === part - 1);
 }
 if (options.list) {
   let last;
@@ -87,7 +101,7 @@ const results =
   );
 const isForApp = scenes.some((scene) => scene.app);
 const app = isForApp && (await serveApp());
-const ours = options.same ? app : isForApp && (await serveOurs());
+const ours = options.same ? app : isForApp && (await serveOurs(options.built));
 const sides = [
   {
     name: 'original',
@@ -144,12 +158,25 @@ function why({ message }) {
   return awaited ? `${first.replace(/\.$/, '')} ${awaited.slice(2)}` : first;
 }
 
-/** Both plays of a scene, compared, in words. */
+/** Both plays of a scene, compared: what each moment that differs has to say, and its pictures by their names. */
 function report(scene, [original, other]) {
   const folder = join(results, file(scene.group), file(scene.name));
   rmSync(folder, { recursive: true, force: true });
-  const said = [];
-  let different = 0;
+  const full = `${scene.group} › ${scene.name}`;
+  const moments = [];
+  function add(moment, made) {
+    mkdirSync(folder, { recursive: true });
+    const said = [];
+    const pictures = {};
+    moments.push({ scene: full, moment, recipe: made, said, pictures });
+    return {
+      say: (...lines) => said.push(...lines),
+      show(name, path, picture) {
+        writeFileSync(path, picture);
+        pictures[name] = path;
+      },
+    };
+  }
   const count = Math.max(original.captures.length, other.captures.length);
   for (let i = 0; i < count; i++) {
     const a = original.captures[i];
@@ -167,30 +194,19 @@ function report(scene, [original, other]) {
       if (a) writeFileSync(`${path}.original.png`, a.picture);
     }
     if (a && b && !difference) continue;
-    different++;
-    mkdirSync(folder, { recursive: true });
-    said.push('', `${scene.group} › ${scene.name} › ${name}`);
-    if (scene.isRandom)
-      said.push(...recipe(scene, original.captures).map((one) => `  ${one}`));
+    const made = scene.isRandom && recipe(scene, original.captures);
+    const { say, show } = add(name, made || undefined);
     if (difference) {
-      said.push(...difference.said.map((line) => `  ${line}`));
+      say(...difference.said);
       writeFileSync(`${path}.differences.txt`, difference.full.join('\n'));
-      if (options.full)
-        said.push(...difference.full.map((line) => `    ${line}`));
-    } else said.push(`  The ${a ? 'new' : 'original'} version never got here.`);
-    for (const [side, capture] of [
-      ['original', a],
-      ['new', b],
-    ]) {
-      if (!capture) continue;
-      writeFileSync(`${path}.${side}.png`, capture.picture);
-      said.push(`  ${side.padEnd(14)}${path}.${side}.png`);
-    }
-    if (difference?.picture) {
-      writeFileSync(`${path}.difference.png`, difference.picture.shown);
-      said.push(`  ${'difference'.padEnd(14)}${path}.difference.png`);
-    }
+      if (options.full) say(...difference.full.map((line) => `  ${line}`));
+    } else say(`The ${a ? 'new' : 'original'} version never got here.`);
+    if (a) show('original', `${path}.original.png`, a.picture);
+    if (b) show('new', `${path}.new.png`, b.picture);
+    if (difference?.picture)
+      show('difference', `${path}.difference.png`, difference.picture.shown);
   }
+  const different = moments.length;
   const failures = [
     ['original', original],
     ['new', other],
@@ -199,25 +215,22 @@ function report(scene, [original, other]) {
   );
   if (failures.length) {
     const [first, second] = failures;
-    said.push('', `${scene.group} › ${scene.name}`);
+    const { say, show } = add();
     if (first.reason === second?.reason)
-      said.push(`  Both versions stopped: ${first.reason}`);
+      say(`Both versions stopped: ${first.reason}`);
     else
       for (const { side, reason } of failures)
-        said.push(`  The ${side} version stopped: ${reason}`);
-    mkdirSync(folder, { recursive: true });
-    for (const { side, picture } of failures) {
-      if (!picture) continue;
-      const path = join(folder, `stopped.${side}.png`);
-      writeFileSync(path, picture);
-      said.push(`  ${side.padEnd(14)}${path}`);
-    }
+        say(`The ${side} version stopped: ${reason}`);
+    for (const { side, picture } of failures)
+      if (picture) show(side, join(folder, `stopped.${side}.png`), picture);
   }
   return {
-    said,
+    moments,
     different,
     captures: count,
     failed: original.failure || other.failure,
+    // With --same, the original plays twice, and may never differ.
+    isMeant: Boolean(scene.differs && !options.same && !original.failure),
   };
 }
 
@@ -234,12 +247,34 @@ const isSame = ([a, b]) =>
   a.captures.length === b.captures.length &&
   a.captures.every((capture, i) => !compare(capture, b.captures[i]));
 
-function count({ said, different, captures, failed }) {
+/** Every moment that differs, and the scenes that do so on purpose, by their group and the reason. */
+const found = [];
+const meant = new Map();
+
+function count(scene, { moments, different, captures, failed, isMeant }) {
   totals.captures += captures;
-  if (failed) totals.failed++;
-  else if (different) totals.different++;
-  else totals.scenes++;
-  if (said.length) console.log(said.join('\n'));
+  const isSame = !different && !failed;
+  if (isMeant && isSame)
+    moments.push({
+      scene: `${scene.group} › ${scene.name}`,
+      said: ['It’s the same now, so it needs no `differs` any more.'],
+      pictures: {},
+    });
+  if (isSame) totals.scenes++;
+  else if (isMeant) {
+    const about = `${scene.group}: ${scene.differs}`;
+    meant.set(about, (meant.get(about) ?? 0) + 1);
+    if (!options.full) return;
+  } else if (failed) totals.failed++;
+  else totals.different++;
+  for (const one of moments) {
+    const { scene: full, moment, recipe: made = [], said, pictures } = one;
+    console.log(`\n${[full, moment].filter(Boolean).join(' › ')}`);
+    for (const line of [...made, ...said]) console.log(`  ${line}`);
+    for (const [name, path] of Object.entries(pictures))
+      console.log(`  ${name.padEnd(14)}${path}`);
+  }
+  found.push(...moments);
 }
 
 const hosts = ['localhost', ...sides.map(({ url }) => new URL(url).hostname)];
@@ -269,7 +304,7 @@ async function lane() {
   for (let task; (task = tasks.shift()); ) {
     if (task.scene.isRandom) {
       const found = await explore(task.scene, playBoth);
-      count(report(found.scene, found.both));
+      count(found.scene, report(found.scene, found.both));
       continue;
     }
     const { scene, index } = task;
@@ -282,7 +317,7 @@ async function lane() {
     // Only what the original shows now can say that something differs.
     if (both[0].isKept && !isSame(both)) both[0] = await playOriginal(scene);
     if (both[0].isKept) totals.kept++;
-    count(report(scene, both));
+    count(scene, report(scene, both));
   }
   await own.browser.close();
 }
@@ -294,10 +329,12 @@ for (const one of new Set([app, ours])) if (one) one.close();
 kept?.tidy();
 
 const seconds = ((performance.now() - started) / 1000).toFixed(1);
+const onPurpose = [...meant.values()].reduce((sum, one) => sum + one, 0);
 const parts = [
   `${totals.scenes} of ${scenes.length} scenes are the same`,
   totals.different && `${totals.different} differ`,
   totals.failed && `${totals.failed} stopped early`,
+  onPurpose && `${onPurpose} differ on purpose`,
 ].filter(Boolean);
 console.log(
   `\n${parts.join(', ')}. ${totals.captures} captures of each version in ${seconds} s.`
@@ -306,6 +343,35 @@ if (totals.kept)
   console.log(
     `What the original shows in ${totals.kept} of them is from an earlier run.`
   );
+if (onPurpose) {
+  console.log('On purpose, and --full shows how:');
+  for (const [about, number] of meant) console.log(`  ${number} in ${about}`);
+}
 if (without) console.log(`Left out of this run: ${without}`);
 if (unchecked) console.log('All writing checks were off in this run.');
 process.exitCode = totals.different || totals.failed ? 1 : 0;
+
+// For ./together.mjs, which puts the results of several runs into one report.
+mkdirSync(results, { recursive: true });
+writeFileSync(
+  join(results, 'results.json'),
+  JSON.stringify({
+    scenes: scenes.length,
+    same: totals.scenes,
+    different: totals.different,
+    failed: totals.failed,
+    captures: totals.captures,
+    seconds: Number(seconds),
+    part: options.part,
+    meant: [...meant],
+    found: found.map((one) => ({
+      ...one,
+      pictures: Object.fromEntries(
+        Object.entries(one.pictures).map(([name, path]) => [
+          name,
+          relative(results, path),
+        ])
+      ),
+    })),
+  })
+);

@@ -2,6 +2,7 @@
 // the checked one in bytes, as native code.
 import { test } from 'node:test';
 import { build } from '../../../tools/bloodjs/test/build.mjs';
+import { remembered } from '../../../tools/bloodjs/test/native.mjs';
 import { Chance, seed } from '../../doc/test/random.mjs';
 
 const source = String.raw`
@@ -114,8 +115,10 @@ fn thread_of(v: json.Value) -> google.Thread {
 fn text_in(v: json.Value, key: str) -> str { if v.get(key) is .Some(found) { found.as_str() ?? "" } else { "" } }
 fn node_of(mut p: doc.Pool, text: str) -> doc.Node { match try p.from_json(parsed(text)) { .Ok(n) => n, .Err(_) => p.node(.Title, []) } }
 `;
-
-const { fast, checked } = await build(source, ['json', 'google']);
+const uses = ['json', 'google'];
+const { fast, checked: real } = await build(source, uses);
+/** `natively` ends a file of tests: native code has to say all that the checked build said. */
+export const { checked, natively } = remembered(source, uses, real);
 /** Our functions in both builds. */
 export const ours = { fast, checked };
 

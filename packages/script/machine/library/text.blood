@@ -130,7 +130,7 @@ fn Machine.fill_text_prototype(mut m: Machine, o: Handle) -> () {
 fn Machine.construct_text(mut m: Machine, args: Args) -> Value needs { World } fails { Thrown } {
     let first = m.argument(args, 0)
     let t = if args.count == 0 { empty() }
-        else if args.target is .Undefined && first is .Symbol(s) { m.text_of(m.show_symbol(s)) }
+        else if args.target is .Undefined && first is .Symbol(s) { m.show_symbol(s) }
         else { m.to_text(first)? }
     if args.target is .Undefined { return .Text(t) }
     let o = m.new_from(args.target, .Text, TEXT_PROTOTYPE)?
@@ -183,9 +183,10 @@ fn Machine.do_text(mut m: Machine, does: TextFunction, args: Args) -> Value need
             m.spend(m.length(t) / 16)?
             .Text(if does == .ToLower { m.lowered(t) } else { m.raised(t) })
         }
-        .Trim => .Text(m.trimmed(t, .Both))
-        .TrimStart => .Text(m.trimmed(t, .Start))
-        .TrimEnd => .Text(m.trimmed(t, .End))
+        .Trim | .TrimStart | .TrimEnd => {
+            m.spend(m.length(t) / 128)?
+            .Text(m.trimmed(t, match does { .TrimStart => .Start, .TrimEnd => .End, _ => .Both }))
+        }
         .Concat => {
             let out = t
             for i in 0..args.count { out = m.together(out, m.to_text(m.argument(args, i))?)? }
@@ -194,8 +195,10 @@ fn Machine.do_text(mut m: Machine, does: TextFunction, args: Args) -> Value need
         .Repeat => m.text_repeat(t, first)?
         .PadEnd | .PadStart => m.text_pad(t, does, args)?
         .Values => .Object(m.new_steps(.Text, .Text(t), .Values))
-        .IsWellFormed => .Bool(!m.copy_of(t).has_lone_half())
-        .ToWellFormed => .Text(m.well_formed(t))
+        .IsWellFormed | .ToWellFormed => {
+            m.spend(m.length(t) / 4)?
+            if does == .IsWellFormed { .Bool(!m.copy_of(t).has_lone_half()) } else { .Text(m.well_formed(t)) }
+        }
         .Normalize => .Text(m.text_normalize(t, first)?)
         .LocaleCompare => .Number(m.text_compare(t, m.to_text(first)?)?)
         _ => m.text_in_tag(t, does, first)?
@@ -288,8 +291,12 @@ priv fn Machine.text_has(
             m.spend(place(length - from) / 256)?
             m.find(t, part, place(from)) >= 0
         }
-        .StartsWith => m.has_at(t, part, place(from))
+        .StartsWith => {
+            m.spend(m.length(part) / 128)?
+            m.has_at(t, part, place(from))
+        }
         _ => {
+            m.spend(m.length(part) / 128)?
             let start = from - m.length(part).to_f64()
             start >= 0.0 && m.has_at(t, part, place(start))
         }
@@ -350,6 +357,16 @@ priv fn Machine.text_raw(mut m: Machine, args: Args) -> Value needs { World } fa
     }
     .Text(m.finish_text(mut b))
 }
+priv fn quoted_in_tag(text: script.Text) -> script.Text {
+    let quote = script.Text.from_str("\"")
+    let (quoted, from) = (script.Text.new(), 0u64)
+    loop {
+        let at = text.find(quote, from)
+        if at < 0 { return quoted.plus(text.part(from, text.len())) }
+        quoted = quoted.plus(text.part(from, at.to_u64())).plus_str("&quot;")
+        from = at.to_u64() + 1
+    }
+}
 priv fn Machine.text_in_tag(
     mut m: Machine, t: Words, does: TextFunction, value: Value
 ) -> Value needs { World } fails { Thrown } {
@@ -358,9 +375,10 @@ priv fn Machine.text_in_tag(
         if tag_does != does { continue }
         m.append_str(mut b, "<$tag")
         if attribute != "" {
-            let quoted = m.copy_of(m.text_for(value)?).to_str().replace("\"", "&quot;")
+            let given = m.text_for(value)?
+            m.spend(m.length(given) / 8)?
             m.append_str(mut b, " $attribute=\"")
-            m.write_text(mut b, m.text_of(quoted))?
+            m.write_text(mut b, m.text(quoted_in_tag(m.copy_of(given))))?
             m.append_str(mut b, "\"")
         }
         m.append_str(mut b, ">")

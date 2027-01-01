@@ -6,11 +6,13 @@ import { readFileSync } from 'node:fs';
 import { parse } from 'node:path';
 import {
   transform,
-  type FontFaceProperty,
   type FontFaceRule,
+  type FontWeight,
+  type Source,
   type UnicodeRange,
 } from 'lightningcss';
 import { hashed } from './names.ts';
+import type { Site } from './site.ts';
 import { charactersOf, cut } from './subset.ts';
 
 /** The letters of Western Europe and the signs that go with them, as Google serves them, with some more signs. */
@@ -32,17 +34,19 @@ type Split = {
 export class Fonts {
   private readonly files: Map<string, string>;
   private readonly letters: string | undefined;
+  private readonly light: boolean;
   private readonly serve: (address: string, content: Buffer) => void;
   private readonly made = new Map<string, Promise<Split>>();
 
   /** `files` has the whole fonts. Without `letters`, pages load those. */
   constructor(
     files: Map<string, string>,
-    letters: string | undefined,
+    { letters, light = false }: Pick<Site, 'letters' | 'light'>,
     serve: (address: string, content: Buffer) => void
   ) {
     this.files = files;
     this.letters = letters;
+    this.light = light;
     this.serve = serve;
   }
 
@@ -52,9 +56,15 @@ export class Fonts {
     return (await this.parts(address, this.letters)).first;
   }
 
+  /** A font with only the characters of a text, as an address that has all of it inside. */
+  async only(address: string, text: string): Promise<string> {
+    const font = await cut(this.whole(address), text, this.light);
+    return `data:font/woff2;base64,${font.toString('base64')}`;
+  }
+
   /** Lets a stylesheet load its fonts in two steps. */
   async split(css: string): Promise<string> {
-    const { letters } = this;
+    const { letters, light } = this;
     if (!letters) return css;
     const named = Array.from(this.files.keys()).filter(
       (one) => one.endsWith('.woff2') && css.includes(one)
@@ -71,7 +81,7 @@ export class Fonts {
       visitor: {
         Rule: {
           'font-face': ({ value }) =>
-            faces(value, splits, letters).map((one) => ({
+            faces(value, splits, letters, light).map((one) => ({
               type: 'font-face',
               value: one,
             })),
@@ -87,11 +97,15 @@ export class Fonts {
     return made;
   }
 
-  private async make(address: string, letters: string): Promise<Split> {
+  private whole(address: string): Buffer {
     const path = this.files.get(address);
     if (!path) throw new Error(`There is no font ${address}`);
-    const font = readFileSync(path);
-    const content = await cut(font, textOf(ranges(letters)));
+    return readFileSync(path);
+  }
+
+  private async make(address: string, letters: string): Promise<Split> {
+    const font = this.whole(address);
+    const content = await cut(font, textOf(ranges(letters)), this.light);
     const [name] = parse(address).name.split('-');
     const first = hashed(`${name}-latin.woff2`, content, '/fonts');
     this.serve(first, content);
@@ -99,11 +113,16 @@ export class Fonts {
   }
 }
 
-/** Two faces in the place of one. Where both have a character, the last one counts, so the whole font comes first. */
+/**
+ * Two faces in the place of one. Where both have a character, the last one
+ * counts, so the whole font comes first. A third one has the light weights when
+ * the first part is without them.
+ */
 function faces(
   face: FontFaceRule,
   splits: Map<string, Split>,
-  letters: string
+  letters: string,
+  light: boolean
 ): FontFaceRule[] {
   const source = face.properties.find((one) => one.type === 'source');
   const [font] = source?.value ?? [];
@@ -113,24 +132,38 @@ function faces(
   if (font?.type !== 'url' || !split || isSplit) return [face];
   const url = { ...font.value.url, url: split.first };
   const first = { ...font, value: { ...font.value, url } };
-  const rest = face.properties.filter((one) => one !== source);
-  const only = (value: UnicodeRange[]): FontFaceProperty => ({
-    type: 'unicode-range',
-    value,
+  const weights = face.properties.find((one) => one.type === 'font-weight');
+  const [lightest, heaviest] = weights?.value ?? [];
+  if (!lightest || !heaviest) throw new Error('A font has no weights');
+  const rest = face.properties.filter(
+    (one) => one !== source && one !== weights
+  );
+  const made = (
+    value: Source[],
+    weights: [FontWeight, FontWeight],
+    characters: UnicodeRange[]
+  ): FontFaceRule => ({
+    ...face,
+    properties: [
+      ...rest,
+      { type: 'font-weight', value: weights },
+      { type: 'source', value },
+      { type: 'unicode-range', value: characters },
+    ],
   });
+  const from = light ? lightest : weighing(400);
   return [
-    { ...face, properties: [...face.properties, only(split.all)] },
-    {
-      ...face,
-      properties: [
-        ...rest,
-        // A browser that can't read the part takes the whole font here too.
-        { type: 'source', value: [first, font] },
-        only(ranges(letters)),
-      ],
-    },
+    made([font], [from, heaviest], split.all),
+    // A browser that can't read the part takes the whole font here too.
+    made([first, font], [from, heaviest], ranges(letters)),
+    ...(light ? [] : [made([font], [lightest, weighing(399)], split.all)]),
   ];
 }
+
+const weighing = (value: number): FontWeight => ({
+  type: 'absolute',
+  value: { type: 'weight', value },
+});
 
 const ranges = (letters: string): UnicodeRange[] =>
   letters.split(', ').map((one) => {
