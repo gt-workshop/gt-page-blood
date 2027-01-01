@@ -75,15 +75,14 @@ fn Queues.drop_running(mut queues: Queues, number: u64) {
         job.remaining -= 1
         left = job.remaining
     }
-    if left == 0 {
-        queues.end(number)
-        queues.orders.push(.Stop { job: number })
-    }
+    if left == 0 && queues.end(number) { queues.orders.push(.Stop { job: number }) }
 }
 
-/// Removes a job.
-priv fn Queues.end(mut queues: Queues, number: u64) {
-    if queues.jobs.remove(number) is .Some(job) { queues.all[job.queue].running -= 1 }
+/// Removes a job, and tells whether it was there.
+priv fn Queues.end(mut queues: Queues, number: u64) -> bool {
+    let .Some(job) = queues.jobs.remove(number) else { return false }
+    queues.all[job.queue].running -= 1
+    true
 }
 
 /// Starts all that can run. An edit makes a check that has more to do wait anew, unless it has to run `now`.
@@ -157,22 +156,25 @@ fn Queues.pending(queues: Queues) -> Vec<u32> { [queue.check for queue in queues
 /// The units that a job still has to look at.
 fn Units.units_of<D>(units: Units<D>, job: u64) -> Vec<u64> {
     let .Some(work) = units.queues.jobs.get_view(job) else { return [] }
-    [number for number in work.units if units.needs(job, number)]
+    let index = units.queues.all[work.queue].index
+    [number for number in work.units if units.all[number].runs(index, job)]
 }
 
 /// Whether a job still has to look at a unit.
 fn Units.needs<D>(units: Units<D>, job: u64, number: u64) -> bool {
     let .Some(work) = units.queues.jobs.get_view(job) else { return false }
-    let index = units.queues.all[work.queue].index
-    index < units.all[number].states.len() && units.all[number].states[index] == .Running { job }
+    units.all[number].runs(units.queues.all[work.queue].index, job)
 }
+
+/// Whether the queue at `index` of its group has a job look at a unit.
+priv fn Unit.runs<D>(unit: Unit<D>, index: u64, job: u64) -> bool { index < unit.states.len() && unit.states[index] == .Running { job } }
 
 /// Takes in what a job found in a unit, or why it failed.
 fn Units.answer<D>(mut units: Units<D>, job: u64, number: u64, move answer: Result<Vec<Issue<D>>, str>) {
-    if !units.needs(job, number) { return }
     let .Some(work) = units.queues.jobs.get_view(job) else { return }
     let queue = work.queue
     let index = units.queues.all[queue].index
+    if !units.all[number].runs(index, job) { return }
     match move answer {
         .Ok(issues) => {
             units.all[number].states[index] = .Done
@@ -192,8 +194,7 @@ fn Units.answer<D>(mut units: Units<D>, job: u64, number: u64, move answer: Resu
 
 /// Ends a job that has all its answers. An edit may have ended it before.
 fn Units.finish<D>(mut units: Units<D>, job: u64) -> bool {
-    if !units.queues.jobs.contains(job) { return false }
-    units.queues.end(job)
+    if !units.queues.end(job) { return false }
     units.start_jobs()
     true
 }
