@@ -8,6 +8,8 @@ const PACE = 1000;
 /** The time between two keys of someone who types. */
 export const KEY = 50;
 const PATIENCE = 5000;
+/** For how long the browser shows what somebody has just touched in another color, by a clock of its own. */
+const LIT = 400;
 
 /** Where a text is: in the document if it's there, otherwise anywhere in the page. Runs in the page. */
 function locate({ text, nth, within }) {
@@ -149,11 +151,14 @@ export function person({
   const keys = (text) => text.replaceAll('Mod', isApple ? 'Meta' : 'Control');
 
   let touched = -Infinity;
+  /** Waits until the last touch is so many real milliseconds ago. */
+  async function sinceTouch(ms) {
+    const left = ms - (performance.now() - touched);
+    if (left > 0) await new Promise((resolve) => setTimeout(resolve, left));
+  }
   /** The browser measures the time between two taps itself, and would take two steps for a double tap. */
   async function asFinger(act) {
-    const since = performance.now() - touched;
-    if (since < 400)
-      await new Promise((resolve) => setTimeout(resolve, 400 - since));
+    await sinceTouch(400);
     await act();
     touched = performance.now();
   }
@@ -450,6 +455,12 @@ export function person({
 
     /** Only waits. */
     wait: (ms) => time.pass(ms),
+
+    /** Comes before a picture: nothing looks touched any more, and the page is calm. */
+    async calm() {
+      await sinceTouch(LIT);
+      await time.calm();
+    },
 
     /** Lets the computer sleep. When it wakes up, everything that was due in that time happens at once. */
     async sleep(ms, options) {

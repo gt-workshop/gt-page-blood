@@ -18,16 +18,11 @@ import { on } from './devices.mjs';
 import { compare } from './difference.mjs';
 import { get } from './get.mjs';
 import { openKept } from './kept.mjs';
+import { known } from './known.mjs';
 import { original } from './original.mjs';
 import { play } from './play.mjs';
 import { touchScene } from './random-finger.mjs';
-import {
-  explore,
-  known,
-  randomScene,
-  randomScenes,
-  recipe,
-} from './random.mjs';
+import { explore, randomScene, randomScenes, recipe } from './random.mjs';
 import { loadScenes } from './scenes.mjs';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
@@ -178,17 +173,23 @@ function why({ message }) {
   return awaited ? `${first.replace(/\.$/, '')} ${awaited.slice(2)}` : first;
 }
 
+/** Why a scene may differ, if somebody has written that down for it, or for what chance and fingers find again and again. */
+const reasonFor = (scene, original, moments) =>
+  (!original.failure && scene.differs) ||
+  ((scene.isRandom || scene.device) && known(scene, moments)) ||
+  undefined;
+
 /** Both plays of a scene, compared: what each moment that differs has to say, and its pictures by their names. */
 function report(scene, [original, other]) {
   const folder = join(results, file(scene.group), file(scene.name));
   rmSync(folder, { recursive: true, force: true });
   const full = `${scene.group} › ${scene.name}`;
   const moments = [];
-  function add(moment, made) {
+  function add(moment, made, parts) {
     mkdirSync(folder, { recursive: true });
     const said = [];
     const pictures = {};
-    moments.push({ scene: full, moment, recipe: made, said, pictures });
+    moments.push({ scene: full, moment, recipe: made, parts, said, pictures });
     return {
       say: (...lines) => said.push(...lines),
       show(name, path, picture) {
@@ -215,7 +216,7 @@ function report(scene, [original, other]) {
     }
     if (a && b && !difference) continue;
     const made = scene.isRandom && recipe(scene, original.captures);
-    const { say, show } = add(name, made || undefined);
+    const { say, show } = add(name, made || undefined, difference?.parts);
     if (difference) {
       say(...difference.said);
       writeFileSync(`${path}.differences.txt`, difference.full.join('\n'));
@@ -257,7 +258,7 @@ function report(scene, [original, other]) {
     hasEnded: hasEnded && failures[0].reason,
     failed: !hasEnded && (original.failure || other.failure),
     // With --same, the original plays twice, and may never differ.
-    isMeant: Boolean(scene.differs && !options.same && !original.failure),
+    reason: options.same ? undefined : reasonFor(scene, original, moments),
   };
 }
 
@@ -281,19 +282,20 @@ const meant = new Map();
 const ended = [];
 
 function count(scene, result) {
-  const { moments, different, captures, failed, isMeant, hasEnded } = result;
+  const { moments, different, captures, failed, reason, hasEnded } = result;
   totals.captures += captures;
   if (hasEnded) ended.push(`${scene.group} › ${scene.name}: ${hasEnded}`);
   const isSame = !different && !failed;
-  if (isMeant && isSame)
+  // On a phone, a scene may not get as far as to what differs.
+  if (reason && isSame && !scene.device)
     moments.push({
       scene: `${scene.group} › ${scene.name}`,
       said: ['It’s the same now, so it needs no `differs` any more.'],
       pictures: {},
     });
   if (isSame) totals.scenes++;
-  else if (isMeant) {
-    const about = `${scene.group}: ${scene.differs}`;
+  else if (reason) {
+    const about = `${scene.group}: ${reason}`;
     meant.set(about, (meant.get(about) ?? 0) + 1);
     if (!options.full) return;
   } else if (failed) totals.failed++;
@@ -335,9 +337,7 @@ async function lane() {
   for (let task; (task = tasks.shift()); ) {
     if (task.scene.isRandom) {
       const { scene, both } = await explore(task.scene, playBoth);
-      const result = report(scene, both);
-      const differs = known(scene, result.moments);
-      count({ ...scene, differs }, { ...result, isMeant: Boolean(differs) });
+      count(scene, report(scene, both));
       continue;
     }
     const { scene, index } = task;
