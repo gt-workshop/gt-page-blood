@@ -85,8 +85,9 @@ addEventListener(
   'beforeinput',
   () => {
     const s = document.getSelection();
-    const n = s.rangeCount ? s.getRangeAt(0).commonAncestorContainer : null;
-    if (n) hasMerged ||= !(n.closest ? n : n.parentNode).closest(BLOCKS);
+    if (!s.rangeCount) return;
+    const n = s.getRangeAt(0).commonAncestorContainer;
+    hasMerged ||= !(n.closest ? n : n.parentElement)?.closest(BLOCKS);
   },
   true
 );
