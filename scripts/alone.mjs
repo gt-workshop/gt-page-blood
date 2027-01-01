@@ -157,6 +157,7 @@ for (const dir of ['tools/bloodjs', 'tools/ui'])
 for (const path of [
   ...['blood-lint.json', '.oxlintrc.json', '.oxfmtrc.json'],
   ...['scripts/check-blood.mjs', 'scripts/lint.mjs'],
+  ...globSync('*.md', { cwd: root }),
 ])
   put(path, readFileSync(join(root, path)));
 // Blood's own `ui` may only be in there for a package that says it uses it.
@@ -166,8 +167,9 @@ const manifests = Array.from(wanted, ([name, content]) =>
 );
 put('package.lock', Buffer.from(lockWithout(lock, manifests.join('\n'))));
 if (hasUi) layOut(join(stage, 'ui'));
-// Tests compare with the original's libraries, which are installed here.
-for (const path of ['node_modules', 'apps'])
+// Tests compare with the original's libraries, which are installed here, and take texts from all of these. A pattern
+// that finds no file is no error, so a folder that is missing here only makes them compare less.
+for (const path of ['node_modules', 'apps', 'npm'])
   if (!existsSync(join(stage, path)))
     symlinkSync(join(root, path), join(stage, path));
 const toolchain = readFileSync(join(root, 'workspace.blood'), 'utf8').match(
