@@ -1,0 +1,126 @@
+/// One of the two lists of the history: what can be undone, or what can be redone.
+///
+/// A change from outside isn't undone, but the changes before it have to go around it. So the list has the maps of all
+/// changes, and steps for those that can be undone.
+namespace doc
+
+/// A change, or one from outside.
+priv struct Item {
+    /// Where positions went with it.
+    map: StepMap
+    /// The step that takes it back, unless it is from outside.
+    step: Option<Step> = .None
+    /// What was selected before it, when it is the first one of some that are undone together.
+    selection: Option<Bookmark> = .None
+    /// It takes back what is so many items before it.
+    mirror: Option<u64> = .None
+}
+priv struct Branch {
+    items: Vec<Item> = []
+    /// How many times something can be undone.
+    events: u64 = 0
+}
+/// What is left of a list after undoing once.
+priv struct Popped {
+    /// So many of its items stay, and these come after them.
+    keep: u64
+    items: Vec<Item>
+    /// What was selected before the changes.
+    selection: Bookmark
+}
+
+/// How often changes can be undone, and how many more are kept before the oldest ones go.
+priv const DEPTH: u64 = 100
+priv const OVERFLOW: u64 = 20
+
+/// Adds the steps of an edit. They are undone together with those before them, unless there is a selection to go back
+/// to.
+priv fn add_changes(mut b: Branch, mut p: Pool, tr: Transaction, selection: Option<Bookmark>) {
+    for i in 0..tr.steps.len() {
+        let step = tr.steps[i].invert(mut p, tr.docs[i])
+        let start: Option<Bookmark> = if i == 0 { selection } else { .None }
+        if start is .None && b.grow(mut p, step) { continue }
+        b.items.push(Item { map: same_map(tr.mapping.maps[i]), step: .Some(move step), selection: start })
+    }
+    if selection is .Some(_) && tr.doc_changed() { b.events += 1 }
+    if b.events > DEPTH + OVERFLOW { b.drop_first(b.events - DEPTH) }
+}
+/// Makes one step of the last one and another one, if that is possible.
+priv fn Branch.grow(mut b: Branch, mut p: Pool, step: Step) -> bool {
+    if b.items.is_empty() { return false }
+    let last = b.items.len() - 1
+    let .Some(before) = b.items[last].step else { return false }
+    let .Some(both) = step.merge(mut p, before) else { return false }
+    b.items[last].map = both.step_map().invert()
+    b.items[last].step = .Some(move both)
+    true
+}
+/// Forgets the oldest changes.
+priv fn Branch.drop_first(mut b: Branch, events: u64) {
+    let left = events
+    let first = for i in 0..b.items.len() {
+        if b.items[i].selection is .Some(_) {
+            if left == 0 { break i }
+            left -= 1
+        }
+    } else { 0 }
+    b.items = b.items[first..].to_vec()
+    b.events -= events
+}
+/// Adds changes from outside.
+priv fn add_maps(mut b: Branch, m: Mapping) {
+    if b.events == 0 { return }
+    for map in m.maps { b.items.push(Item { map: same_map(map) }) }
+}
+
+/// Puts what is left after undoing in the place of a list.
+priv fn shorten(mut b: Branch, popped: Popped) {
+    b.items.truncate(popped.keep)
+    for item in popped.items { b.items.push(item.clone()) }
+    b.events -= 1
+}
+
+/// Takes back the last changes that belong together, with the steps of an edit.
+priv fn pop_changes(b: Branch, mut p: Pool, mut tr: Transaction) -> Option<Popped> {
+    if b.events == 0 { return .None }
+    let start = b.items.len() - 1
+    while b.items[start].selection is .None { start -= 1 }
+    let selection = b.items[start].selection?
+    // The last steps fit as they are.
+    let i = b.items.len()
+    while i > start && b.items[i - 1].step is .Some(step) {
+        if (try tr.step(mut p, step.clone())) is .Err(_) { break }
+        i -= 1
+    }
+    if i == start { return .Some(Popped { keep: start, items: [], selection }) }
+    // Something came from outside, or can't be taken back. The steps before it have to go around that, and around what
+    // takes back the others.
+    let after = b.maps_between(start, i)
+    let before: Vec<Item> = []
+    let undoing: Vec<Item> = []
+    while i > start {
+        i -= 1
+        before.push(Item { map: same_map(b.items[i].map), mirror: b.items[i].mirror })
+        let .Some(step) = b.items[i].step else { continue }
+        before[before.len() - 1].mirror = .None
+        let .Some(moved) = step.map(after, i + 1 - start) else { continue }
+        if (try tr.step(mut p, move moved)) is .Err(_) { continue }
+        let map = tr.mapping.maps[tr.mapping.maps.len() - 1]
+        undoing.push(Item { map: same_map(map), mirror: .Some(undoing.len() + before.len()) })
+        after.add_mirror(same_map(map), i - start)
+    }
+    before.reverse()
+    before.append_move(move undoing)
+    .Some(Popped { keep: start, items: before, selection: map_bookmark(selection, after, 0) })
+}
+/// The maps of the items between two indices.
+priv fn Branch.maps_between(b: Branch, start: u64, end: u64) -> Mapping {
+    let out = Mapping {}
+    for i in start..end {
+        let map = same_map(b.items[i].map)
+        if b.items[i].mirror is .Some(back) && i >= start + back {
+            out.add_mirror(move map, out.maps.len() - back)
+        } else { out.add(move map) }
+    }
+    out
+}

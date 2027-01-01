@@ -1,0 +1,75 @@
+/// Finding a place for the cursor, or a node that can be selected, near a position.
+namespace doc
+
+/// The first selection on one side of a position, which can be the position itself. With `text_only`, it is never a
+/// node.
+pub fn Pool.find_selection(p: Pool, at: ResolvedPos, side: Side, text_only: bool = false) -> Option<Selection> {
+    if find_in(p, at.parent(), at.pos, at.index(at.depth), side, text_only) is .Some(found) { return .Some(found) }
+    for up in 1..=at.depth {
+        let depth = at.depth - up
+        let (pos, index) = match side {
+            .Before => (at.before(depth + 1), at.index(depth))
+            .After => (at.after(depth + 1), at.index(depth) + 1)
+        }
+        if find_in(p, at.node(depth), pos, index, side, text_only) is .Some(found) { return .Some(found) }
+    }
+    .None
+}
+/// Looks through the children of a node, from a position before the child at an index on.
+priv fn find_in(p: Pool, n: Node, start: u64, index: u64, side: Side, text_only: bool) -> Option<Selection> {
+    if p.type_of(n).has_inline_content() { return .Some(Selection.cursor_at(start)) }
+    let pos = start
+    let i = index
+    while if side is .After { i < p.count(n) } else { i > 0 } {
+        if side is .Before { i -= 1 }
+        let child = p.child(n, i)
+        let size = p.size(child)
+        if side is .Before { pos -= size }
+        if !p.type_of(child).is_atom() {
+            let inside = if side is .After { pos + 1 } else { pos + size - 1 }
+            let first = if side is .After { 0 } else { p.count(child) }
+            if find_in(p, child, inside, first, side, text_only) is .Some(found) { return .Some(found) }
+        } else if !text_only && p.type_of(child).is_selectable() {
+            return .Some(.Node { from: pos, to: pos + size })
+        }
+        if side is .After {
+            pos += size
+            i += 1
+        }
+    }
+    .None
+}
+
+/// The selection nearest to a position, looking on one side first.
+pub fn Pool.selection_near(p: Pool, at: ResolvedPos, side: Side = .After) -> Selection {
+    p.find_selection(at, side) ?? p.find_selection(at, opposite(side)) ?? p.select_all(at.node(0))
+}
+/// The first place in a document for the cursor, or the node that is selected there.
+pub fn Pool.selection_at_start(p: Pool, doc: Node) -> Selection {
+    find_in(p, doc, 0, 0, .After, false) ?? p.select_all(doc)
+}
+pub fn Pool.selection_at_end(p: Pool, doc: Node) -> Selection {
+    find_in(p, doc, p.content(doc).size(), p.count(doc), .Before, false) ?? p.select_all(doc)
+}
+
+/// Selects text from one position to another, or as near to that as there can be text. `side` is where to look first
+/// when the two are the same.
+pub fn Pool.selection_between(p: Pool, anchor: ResolvedPos, head: ResolvedPos, side: Side = .After) -> Selection {
+    let first: Side = if anchor.pos == head.pos { side } else if anchor.pos > head.pos { .After } else { .Before }
+    let to = head.pos
+    if !p.type_of(head.parent()).has_inline_content() {
+        let .Some(near) = text_near(p, head, first) else { return p.selection_near(head, first) }
+        to = near
+    }
+    if p.type_of(anchor.parent()).has_inline_content() { return .Text { anchor: anchor.pos, head: to } }
+    if anchor.pos == head.pos { return .Text { anchor: to, head: to } }
+    let from = text_near(p, anchor, opposite(first)) ?? to
+    // Not on the other side of the head.
+    if (from < to) != (anchor.pos < head.pos) { from = to }
+    .Text { anchor: from, head: to }
+}
+/// The nearest place for the cursor, looking on one side first.
+priv fn text_near(p: Pool, at: ResolvedPos, side: Side) -> Option<u64> {
+    for s in [side, opposite(side)] { if p.find_selection(at, s, true) is .Some(found) { return found.cursor() } }
+    .None
+}

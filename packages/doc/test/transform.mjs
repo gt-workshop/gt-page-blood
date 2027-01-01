@@ -37,7 +37,7 @@ export class Both {
   }
   start(original) {
     this.tr = new Transform(original);
-    this.own = this.doc.Transaction_new(this.ours.read(original));
+    this.own = this.doc.Transaction_new(this.p, this.ours.read(original));
   }
   /** A position in the document as it is now. */
   pos(units) {
