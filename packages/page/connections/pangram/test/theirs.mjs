@@ -1,5 +1,6 @@
 // The original as somebody has it on their computer. Its main process, its connection, its checks and its screens are as they
 // are. Only the editor shows nothing.
+import { resource } from '../../../../../apps/desktop/src/pangramAuth.ts';
 import { appOrigin } from '../../../../../apps/page/src/library/platform.ts';
 import { state } from '../../../../doc/test/original.mjs';
 import { marksOf } from '../../../../grading/test/marks.mjs';
@@ -97,6 +98,9 @@ class Paper {
     }
     this.#change({ key, canCopy, view, graded: view.graded });
   }
+  close() {
+    this.#now.view?.destroy();
+  }
   #change(changes) {
     this.#now = { ...this.#now, ...changes };
     for (const notify of this.#listeners) notify();
@@ -108,23 +112,37 @@ export class TheirComputer extends TheirMain {
   isSigningIn = false;
   /** Whether that is over, and the page hasn't asked about it since. */
   #isUnaware = false;
-  /** How much the page asks of the main process right now. */
-  #asks = 0;
+  /** What the page asks of the main process right now. */
+  #asks = new Set();
   start(build) {
     super.start(build);
+    this.#load();
+  }
+  reload() {
+    super.reload();
+    this.#load();
+  }
+  #load() {
     this.isSigningIn = this.#isUnaware = false;
-    this.#asks = 0;
+    this.#asks = new Set();
     this.screen?.close();
+    this.paper?.close();
     const paper = (this.paper = new Paper());
     this.screen = new Screen(() => element(page.Workspace, { paper }));
     this.screen.html();
+  }
+  /** Whether its window can be loaded again without losing what it does with the account. */
+  get canReload() {
+    const isChecking = this.asked.at(-1)?.url === resource;
+    return !this.isSigningIn && (!this.#asks.size || isChecking);
   }
   /**
    * Whether the page doesn't know yet what the main process does: that a sign-in is over, or that it checks nothing any more,
    * because a new token came after an edit had stopped the check, and couldn't be saved.
    */
   get isBehind() {
-    const hasStopped = this.paper.isOn && !this.#asks && !this.kept().build;
+    const hasStopped =
+      this.paper.isOn && !this.#asks.size && !this.kept().build;
     return this.#isUnaware || hasStopped;
   }
   /** What the page asks its main process. */
@@ -136,13 +154,14 @@ export class TheirComputer extends TheirMain {
     const stopped = new Promise((_, fail) =>
       signal?.addEventListener('abort', () => fail(signal.reason))
     );
-    this.#asks++;
+    const asks = this.#asks;
+    asks.add(answer);
     try {
       const response = await Promise.race([answer, stopped]);
       if (JSON.parse(body).action === 'status') this.#isUnaware = false;
       return response;
     } finally {
-      this.#asks--;
+      asks.delete(answer);
     }
   }
   async visit({ query, isAnswer }) {

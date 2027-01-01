@@ -9,13 +9,27 @@ const SHORT = [0, 0, 1, 59, 60, 300, 800];
 const LONG = [1999, 2000, 3000, 7000];
 const often = (times, name) => Array(times).fill(name);
 const DISMISS = 'Dismiss comment';
+const CANCEL = 'Cancel Pangram sign-in';
+/** What is on the screen when Pangram has found something. */
+export const PASSAGE = 'gt-pangram.likelyAI';
+// What people do who know what they want: they sign in, or turn the checks off or on.
+const SIGN_IN = ['Connect Pangram', 'visit', 'Done'];
+const TURN = [
+  'Pangram Settings',
+  'Check documents automatically',
+  'Save changes',
+];
 
 export class Life {
   /** What they have done. */
   path = [];
   /** Their documents, as they were at first and as they are now, and whether anybody may copy what is in them. */
   library = [];
+  /** What they have in mind. They do each of it as soon as they can. */
+  #plan = maybe(2) ? [...SIGN_IN] : [];
   #compared = 0;
+  /** What both have shown last. */
+  #html = '';
   /** `saw` hears what was on the screen whenever both have shown the same. */
   constructor(clock, keychain, theirs, ours, saw) {
     Object.assign(this, { clock, keychain, theirs, ours, saw });
@@ -25,8 +39,12 @@ export class Life {
   /** Does something, and waits for a while. */
   async step() {
     const { names, waits } = this.#choices();
-    const [name, ms] = [pick(names), pick(waits)];
+    const isPlanned = names.includes(this.#plan[0]);
+    const name = isPlanned ? this.#plan.shift() : pick(names);
+    const ms = pick(waits);
     this.path.push(`${name} ${ms}`);
+    // Whoever takes a note away may want to see it again.
+    if (name === DISMISS && maybe(2)) this.#plan = [...TURN, ...TURN];
     if (name in this.#acts) this.#acts[name]();
     else if (name !== 'wait') this.#press(name);
     await this.clock.settle();
@@ -49,8 +67,10 @@ export class Life {
         waits: [...SHORT, ...LONG, 61_000],
       };
     const more = ['wait', 'type', 'open'];
-    if (canDismiss) more.push(DISMISS);
-    if (controls.includes('Cancel Pangram sign-in')) {
+    if (theirs.canReload) more.push('reload');
+    if (canDismiss)
+      more.push(...often(this.#html.includes(PASSAGE) ? 5 : 1, DISMISS));
+    if (controls.includes(CANCEL)) {
       // Whoever cancels now stops the original's last request. Ours waits for the answer, and gives the session back.
       if (theirs.isSigningIn) return { names: more, waits: SHORT };
       // After half of its ten minutes nobody comes back any more, so that the time is over before or after a visit.
@@ -61,6 +81,8 @@ export class Life {
         waits: [...SHORT, 7000, pick([800, 800, 301_000])],
       };
     }
+    // The browser can also come back from a sign-in that is over.
+    if (theirs.isOpen && theirs.opened.length) more.push('visit');
     const { noReading, noWriting } = this.keychain;
     more.push('restart', ...often(noReading || noWriting ? 5 : 1, 'lock'));
     if (controls.includes('Connect Pangram'))
@@ -106,7 +128,11 @@ export class Life {
       ),
     /** The browser comes back from the sign-in, mostly with a code. */
     visit: () => {
-      const visit = someVisit(this.theirs.opened.at(-1));
+      const { screen, opened } = this.theirs;
+      const visit = someVisit(
+        opened.at(-1),
+        screen.controls().includes(CANCEL)
+      );
       this.#both((computer) => void computer.visit(visit));
     },
     lock: () =>
@@ -114,6 +140,11 @@ export class Life {
         noReading: maybe(4),
         noWriting: maybe(4),
       }),
+    /** Loads the window again. */
+    reload: () => {
+      this.#both((computer) => computer.reload());
+      this.#show(this.document);
+    },
     /** Starts GT Page again, now and then another build of it. */
     restart: () => {
       this.clock.clear();
@@ -150,21 +181,22 @@ export class Life {
     assertSame(ours.html(), html, 'on the screen');
     assert.deepEqual(ours.marks(), theirs.marks(), 'in the document');
     assert.deepEqual(plain(ours.kept()), plain(theirs.kept()), 'kept');
+    this.#html = html;
     this.saw(html);
   }
 }
 
-/** How the browser comes back: mostly with a code, or because the person said no, or because of somebody else. */
-function someVisit(url) {
+/**
+ * How the browser comes back from this page: mostly with a code, or because the person said no, or because of somebody else.
+ * It can only end a sign-in that still goes on.
+ */
+function someVisit(url, goesOn) {
   const own = new URL(url).searchParams.get('state');
-  const isAnswer = !maybe(8);
-  const query = new URLSearchParams({
-    state: isAnswer ? own : 'x',
-    iss: issuer,
-  });
+  const isOwn = !maybe(8);
+  const query = new URLSearchParams({ state: isOwn ? own : 'x', iss: issuer });
   if (maybe(8)) query.set('error', 'access_denied');
   else query.set('code', `code-${below(99)}`);
-  return { query: String(query), isAnswer };
+  return { query: String(query), isAnswer: isOwn && goesOn };
 }
 
 /** What a page in the browser says. How it looks belongs to `site`. */

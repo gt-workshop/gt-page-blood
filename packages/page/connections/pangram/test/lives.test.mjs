@@ -12,7 +12,7 @@ import {
   seed,
   startFrom,
 } from '../../../../pangram/test/texts.mjs';
-import { Life } from './life.mjs';
+import { Life, PASSAGE } from './life.mjs';
 import { OurComputer } from './ours.mjs';
 import { TheirComputer } from './theirs.mjs';
 import { Chance, Clock, Servers } from './world.mjs';
@@ -20,7 +20,7 @@ import { Chance, Clock, Servers } from './world.mjs';
 /** With TIMES there are more of them. */
 const LIVES = 20 * Number(process.env.TIMES ?? 1);
 const STEPS = 60;
-/** What has to come up in them, and how often at least. It's about ten times as often. */
+/** What has to come up in them, and how often at least. It's more than ten times as often. */
 const LEAST = {
   'the window Connect Pangram': 5,
   'the window Pangram Settings': 5,
@@ -92,7 +92,7 @@ function* kinds(html) {
   if (window) yield `the window ${window}`;
   const [, problem] = /role="alert"[^>]*>([^<]*)/.exec(html) ?? [];
   if (problem) yield `“${problem}”`;
-  if (html.includes('gt-pangram.likelyAI')) yield 'passages';
+  if (html.includes(PASSAGE)) yield 'passages';
   const [checking] = /note-checking"[^]*?<\/div>/.exec(html) ?? [];
   if (checking)
     yield checking.includes('note-advice')
