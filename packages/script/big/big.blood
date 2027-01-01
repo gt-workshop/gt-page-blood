@@ -1,0 +1,383 @@
+/// Whole numbers of any size, which JavaScript calls `BigInt`. In a JavaScript build they are just that.
+namespace script.big
+
+/// ts: bigint
+pub struct Integer {
+    priv is_negative: bool
+    /// The digits in base 2^32, the lowest first and without zeros at the end. Zero has none and is not negative.
+    priv limbs: Vec<u32>
+}
+priv const BASE: u64 = 0x1_0000_0000
+
+priv fn made(is_negative: bool, move limbs: Vec<u32>) -> Integer {
+    while limbs.len() > 0 && limbs[limbs.len() - 1] == 0 { let _ = limbs.try_pop() }
+    Integer { is_negative: is_negative && limbs.len() > 0, limbs }
+}
+/// js: BigInt(#0)
+pub fn from_u64(n: u64) -> Integer { made(false, [(n % BASE).to_u32(), (n / BASE).to_u32()]) }
+/// js: BigInt(#0)
+pub fn from_i64(n: i64) -> Integer { if n < 0 { negated(from_u64((-(n + 1)).to_u64() + 1)) } else { from_u64(n.to_u64()) } }
+/// A number that is whole.
+/// js: BigInt(#0)
+pub fn from_f64(n: f64) -> Integer {
+    let size = n.abs()
+    let whole = if size < 18446744073709551616.0 { from_u64(size.to_u64()) } else {
+        let bits = size.to_bits()
+        up(from_u64(bits % (1 << 52) + (1 << 52)), (bits >> 52) - 1075)
+    }
+    if n < 0.0 { negated(whole) } else { whole }
+}
+
+/// The closest number there is, and the even one of two that are as close.
+/// js: Number(#0)
+pub fn to_f64(a: Integer) -> f64 {
+    let size = bit_length(a)
+    if size == 0 { return 0.0 }
+    if size > 1024 { return if a.is_negative { std.f64.NEG_INFINITY } else { std.f64.INFINITY } }
+    let out: f64 = 0.0
+    if size <= 64 { out = low_u64(a.limbs).to_f64() } else {
+        // The highest 64 bits, where the last one stands for all that were left out.
+        let down = size - 64
+        let top = low_u64(shifted_down(a.limbs, down))
+        if has_low_bits(a.limbs, down) { top = top | 1 }
+        out = top.to_f64() * std.f64.pow(2.0, down.to_f64())
+    }
+    if a.is_negative { -out } else { out }
+}
+priv fn low_u64(limbs: Vec<u32>) -> u64 {
+    let low: u64 = if limbs.len() > 0 { limbs[0].to_u64() } else { 0 }
+    if limbs.len() > 1 { low + limbs[1].to_u64() * BASE } else { low }
+}
+priv fn has_low_bits(limbs: Vec<u32>, count: u64) -> bool {
+    for i in 0..count / 32 { if limbs[i] != 0 { return true } }
+    count % 32 > 0 && limbs[count / 32].to_u64() % (1 << (count % 32)) != 0
+}
+/// The number in 64 bits, where higher ones are lost.
+/// js: Number(BigInt.asUintN(64, #0))
+pub fn to_u64(a: Integer) -> u64 {
+    let size = low_u64(a.limbs)
+    if a.is_negative { (0u64).wrapping_sub(size) } else { size }
+}
+
+/// How many bits the number has without its sign.
+/// js: (#0 === 0n ? 0 : (#0 < 0n ? -#0 : #0).toString(2).length)
+pub fn bit_length(a: Integer) -> u64 {
+    if a.limbs.len() == 0 { return 0 }
+    let top = a.limbs[a.limbs.len() - 1]
+    let bits: u64 = 0
+    while top > 0 { top = top >> 1; bits += 1 }
+    (a.limbs.len() - 1) * 32 + bits
+}
+/// js: (#0 === 0n)
+pub fn is_zero(a: Integer) -> bool { a.limbs.len() == 0 }
+/// js: (#0 < 0n)
+pub fn is_negative(a: Integer) -> bool { a.is_negative }
+/// js: -#0
+pub fn negated(a: Integer) -> Integer { made(!a.is_negative, a.limbs.clone()) }
+
+/// Less than 0 when `a` is smaller, and more when it is bigger.
+/// js: (#0 === #1 ? 0 : #0 < #1 ? -1 : 1)
+pub fn order(a: Integer, b: Integer) -> i32 {
+    if a.is_negative != b.is_negative { return if a.is_negative { -1 } else { 1 } }
+    let sizes = order_sizes(a.limbs, b.limbs)
+    if a.is_negative { -sizes } else { sizes }
+}
+/// js: (#0 === #1)
+pub fn is_same(a: Integer, b: Integer) -> bool { order(a, b) == 0 }
+priv fn order_sizes(a: Vec<u32>, b: Vec<u32>) -> i32 {
+    if a.len() != b.len() { return if a.len() < b.len() { -1 } else { 1 } }
+    let i = a.len()
+    while i > 0 {
+        i -= 1
+        if a[i] != b[i] { return if a[i] < b[i] { -1 } else { 1 } }
+    }
+    0
+}
+
+/// js: (#0 + #1)
+pub fn plus(a: Integer, b: Integer) -> Integer {
+    if a.is_negative == b.is_negative { return made(a.is_negative, add_sizes(a.limbs, b.limbs)) }
+    match order_sizes(a.limbs, b.limbs) {
+        0 => made(false, [])
+        1 => made(a.is_negative, take_sizes(a.limbs, b.limbs))
+        _ => made(b.is_negative, take_sizes(b.limbs, a.limbs))
+    }
+}
+/// js: (#0 - #1)
+pub fn minus(a: Integer, b: Integer) -> Integer { plus(a, negated(b)) }
+priv fn add_sizes(a: Vec<u32>, b: Vec<u32>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let carry: u64 = 0
+    for i in 0..std.num.max(a.len(), b.len()) {
+        if i < a.len() { carry += a[i].to_u64() }
+        if i < b.len() { carry += b[i].to_u64() }
+        out.push((carry % BASE).to_u32())
+        carry = carry / BASE
+    }
+    out.push(carry.to_u32())
+    out
+}
+/// `a - b`, where `b` is no bigger.
+priv fn take_sizes(a: Vec<u32>, b: Vec<u32>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let borrow: i64 = 0
+    for i in 0..a.len() {
+        let left = a[i].to_i64() - borrow - if i < b.len() { b[i].to_i64() } else { 0 }
+        borrow = if left < 0 { 1 } else { 0 }
+        out.push(if left < 0 { (left + BASE.to_i64()).to_u32() } else { left.to_u32() })
+    }
+    out
+}
+/// js: (#0 * #1)
+pub fn times(a: Integer, b: Integer) -> Integer {
+    let out = Vec.filled<u32>(a.limbs.len() + b.limbs.len(), 0)
+    for i in 0..a.limbs.len() {
+        let carry: u64 = 0
+        let x = a.limbs[i].to_u64()
+        for k in 0..b.limbs.len() {
+            carry += x * b.limbs[k].to_u64() + out[i + k].to_u64()
+            out[i + k] = (carry % BASE).to_u32()
+            carry = carry / BASE
+        }
+        out[i + b.limbs.len()] = carry.to_u32()
+    }
+    made(a.is_negative != b.is_negative, out)
+}
+/// `a` to the power of `n`.
+/// js: #0 ** BigInt(#1)
+pub fn power(a: Integer, n: u64) -> Integer {
+    let out = from_u64(1)
+    let square = a.clone()
+    let left = n
+    while left > 0 {
+        if left % 2 == 1 { out = times(out, square) }
+        left = left / 2
+        if left > 0 { square = times(square, square) }
+    }
+    out
+}
+
+/// `a / b` without what is left over. `b` is not zero.
+/// js: (#0 / #1)
+pub fn over(a: Integer, b: Integer) -> Integer {
+    let (whole, _) = divided(a.limbs, b.limbs)
+    made(a.is_negative != b.is_negative, move whole)
+}
+/// What is left over, with the sign of `a`.
+/// js: (#0 % #1)
+pub fn rest(a: Integer, b: Integer) -> Integer {
+    let (_, left) = divided(a.limbs, b.limbs)
+    made(a.is_negative, move left)
+}
+/// Divides as on paper, digit by digit (Knuth, algorithm D).
+priv fn divided(a: Vec<u32>, b: Vec<u32>) -> (Vec<u32>, Vec<u32>) {
+    if order_sizes(a, b) < 0 { return ([], a.clone()) }
+    if b.len() == 1 { return divided_by_digit(a, b[0].to_u64()) }
+    // The highest digit of the divisor has to be at least half the base.
+    let shift: u64 = 0
+    while b[b.len() - 1].to_u64() << shift < 0x8000_0000 { shift += 1 }
+    let v = shifted_up(b, shift)
+    while v.len() > b.len() { let _ = v.try_pop() }
+    let u = shifted_up(a, shift)
+    while u.len() <= a.len() { u.push(0) }
+    let n = v.len()
+    let out = Vec.filled<u32>(u.len() - n, 0)
+    let j = u.len() - n
+    while j > 0 {
+        j -= 1
+        let top = u[j + n].to_u64() * BASE + u[j + n - 1].to_u64()
+        let digit = top / v[n - 1].to_u64()
+        let left = top % v[n - 1].to_u64()
+        while digit >= BASE || digit * v[n - 2].to_u64() > left * BASE + u[j + n - 2].to_u64() {
+            digit -= 1
+            left += v[n - 1].to_u64()
+            if left >= BASE { break }
+        }
+        if take_times(mut u, v, digit, j) {
+            // The guess was one too high.
+            digit -= 1
+            add_at(mut u, v, j)
+        }
+        out[j] = digit.to_u32()
+    }
+    u.truncate(n)
+    (out, shifted_down(u, shift))
+}
+/// Takes `digit` times `v` from `u` at `at`. Answers whether that was too much.
+priv fn take_times(mut u: Vec<u32>, v: Vec<u32>, digit: u64, at: u64) -> bool {
+    let carry: u64 = 0
+    let borrow: i64 = 0
+    for i in 0..=v.len() {
+        if i < v.len() { carry += digit * v[i].to_u64() }
+        let left = u[at + i].to_i64() - borrow - (carry % BASE).to_i64()
+        carry = carry / BASE
+        borrow = if left < 0 { 1 } else { 0 }
+        u[at + i] = (if left < 0 { left + BASE.to_i64() } else { left }).to_u32()
+    }
+    borrow > 0
+}
+priv fn add_at(mut u: Vec<u32>, v: Vec<u32>, at: u64) -> () {
+    let carry: u64 = 0
+    for i in 0..=v.len() {
+        carry += u[at + i].to_u64() + if i < v.len() { v[i].to_u64() } else { 0 }
+        u[at + i] = (carry % BASE).to_u32()
+        carry = carry / BASE
+    }
+}
+priv fn divided_by_digit(a: Vec<u32>, b: u64) -> (Vec<u32>, Vec<u32>) {
+    let out = a.clone()
+    let left: u64 = 0
+    let i = a.len()
+    while i > 0 {
+        i -= 1
+        let value = left * BASE + a[i].to_u64()
+        out[i] = (value / b).to_u32()
+        left = value % b
+    }
+    (out, [left.to_u32()])
+}
+
+// Bits.
+
+priv fn shifted_up(a: Vec<u32>, n: u64) -> Vec<u32> {
+    let out = Vec.filled<u32>(n / 32, 0)
+    let carry: u64 = 0
+    for limb in a {
+        carry += limb.to_u64() << (n % 32)
+        out.push((carry % BASE).to_u32())
+        carry = carry / BASE
+    }
+    if carry > 0 { out.push(carry.to_u32()) }
+    out
+}
+priv fn shifted_down(a: Vec<u32>, n: u64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let skip = n / 32
+    for i in skip..std.num.max(a.len(), skip) {
+        let high: u64 = if i + 1 < a.len() { a[i + 1].to_u64() } else { 0 }
+        out.push((((high * BASE + a[i].to_u64()) >> (n % 32)) % BASE).to_u32())
+    }
+    out
+}
+/// `a` times 2 to the power of `n`.
+/// js: (#0 << BigInt(#1))
+pub fn up(a: Integer, n: u64) -> Integer { made(a.is_negative, shifted_up(a.limbs, n)) }
+/// `a` divided by 2 to the power of `n` and rounded down.
+/// js: (#0 >> BigInt(#1))
+pub fn down(a: Integer, n: u64) -> Integer {
+    if n >= a.limbs.len() * 32 { return if a.is_negative { from_i64(-1) } else { from_u64(0) } }
+    let out = made(a.is_negative, shifted_down(a.limbs, n))
+    if a.is_negative && has_low_bits(a.limbs, n) { minus(out, from_u64(1)) } else { out }
+}
+
+@derive(Copy)
+priv enum Joint { Both, Either, One }
+/// js: (#0 & #1)
+pub fn both(a: Integer, b: Integer) -> Integer { bits_of(a, b, .Both) }
+/// js: (#0 | #1)
+pub fn either(a: Integer, b: Integer) -> Integer { bits_of(a, b, .Either) }
+/// js: (#0 ^ #1)
+pub fn one_of(a: Integer, b: Integer) -> Integer { bits_of(a, b, .One) }
+/// Joins the bits of two numbers, where a negative one has endless ones in front.
+priv fn bits_of(a: Integer, b: Integer, joint: Joint) -> Integer {
+    let count = std.num.max(a.limbs.len(), b.limbs.len()) + 1
+    let x = complement(a, count)
+    let y = complement(b, count)
+    let out: Vec<u32> = []
+    for i in 0..count {
+        out.push(match joint { .Both => x[i] & y[i], .Either => x[i] | y[i], .One => x[i] ^ y[i] })
+    }
+    from_complement(move out)
+}
+/// The lowest `count` digits, where a negative number is counted back from zero.
+priv fn complement(a: Integer, count: u64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let carry: u64 = 1
+    for i in 0..count {
+        let limb: u32 = if i < a.limbs.len() { a.limbs[i] } else { 0 }
+        if a.is_negative {
+            carry += (limb ^ 0xffff_ffff).to_u64()
+            limb = (carry % BASE).to_u32()
+            carry = carry / BASE
+        }
+        out.push(limb)
+    }
+    out
+}
+priv fn from_complement(move limbs: Vec<u32>) -> Integer {
+    if limbs[limbs.len() - 1] < 0x8000_0000 { return made(false, move limbs) }
+    let count = limbs.len()
+    made(true, complement(Integer { is_negative: true, limbs }, count))
+}
+/// The lowest `bits` bits as a number that isn't negative.
+/// js: BigInt.asUintN(#1, #0)
+pub fn as_unsigned(a: Integer, bits: u64) -> Integer {
+    if !a.is_negative && bit_length(a) <= bits { return a.clone() }
+    let out = complement(a, bits / 32 + 1)
+    let top = bits / 32
+    out[top] = if bits % 32 == 0 { 0 } else { out[top] & ((1u32 << (bits % 32).to_u32()) - 1) }
+    made(false, move out)
+}
+/// The lowest `bits` bits as a number with a sign, which is the highest of them.
+/// js: BigInt.asIntN(#1, #0)
+pub fn as_signed(a: Integer, bits: u64) -> Integer {
+    if bits == 0 { return from_u64(0) }
+    let low = as_unsigned(a, bits)
+    if bit_length(low) < bits { low } else { minus(low, up(from_u64(1), bits)) }
+}
+
+// Texts.
+
+priv const DIGITS: str = "0123456789abcdefghijklmnopqrstuvwxyz"
+/// js: #0.toString(#1)
+pub fn show(a: Integer, radix: u32) -> str {
+    if is_zero(a) { return "0" }
+    // As many digits at once as fit into a limb.
+    let chunk = radix.to_u64()
+    let size: u64 = 1
+    while chunk * radix.to_u64() < BASE { chunk = chunk * radix.to_u64(); size += 1 }
+    let parts: Vec<u64> = []
+    let left = a.limbs.clone()
+    while left.len() > 0 {
+        let (next, part) = divided_by_digit(left, chunk)
+        parts.push(part[0].to_u64())
+        left = made(false, move next).limbs
+    }
+    let out = if a.is_negative { "-" } else { "" }
+    let i = parts.len()
+    while i > 0 {
+        i -= 1
+        let digits: Vec<u64> = []
+        let part = parts[i]
+        while part > 0 || i + 1 < parts.len() && digits.len() < size {
+            digits.push(part % radix.to_u64())
+            part = part / radix.to_u64()
+        }
+        let k = digits.len()
+        while k > 0 {
+            k -= 1
+            out.push(DIGITS[digits[k]..digits[k] + 1])
+        }
+    }
+    out
+}
+/// Reads digits in base 2, 8, 10 or 16, which have to be right.
+/// js: BigInt((#1 === 16 ? "0x" : #1 === 8 ? "0o" : #1 === 2 ? "0b" : "") + #0)
+pub fn read(digits: str, radix: u32) -> Integer { read_any(digits, radix) }
+/// The same in any base up to 36.
+pub fn read_any(digits: str, radix: u32) -> Integer {
+    let out = from_u64(0)
+    // As many digits at once as fit into a limb.
+    let part: u64 = 0
+    let scale: u64 = 1
+    for i in 0..digits.len() {
+        part = part * radix.to_u64() + script.syntax.digit(digits.byte(i).to_u32()).to_u64()
+        scale = scale * radix.to_u64()
+        if scale >= 100_000_000 {
+            out = plus(times(out, from_u64(scale)), from_u64(part))
+            part = 0
+            scale = 1
+        }
+    }
+    plus(times(out, from_u64(scale)), from_u64(part))
+}
