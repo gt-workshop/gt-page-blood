@@ -1,0 +1,194 @@
+/// The files of photos keep how bright a pixel is apart from its tint, and mostly have one tint for two or four pixels. Chrome
+/// leaves both apart until it paints: each is made smaller by itself, and the processor only puts them together in the place.
+namespace paint.native.photos
+
+/// How many pixels share a tint, across and down.
+@derive(Copy, Eq, Show)
+struct Shared { across: u32, down: u32 }
+/// How the pixels of a photo share their tints, if Chrome keeps these apart. There is none for other pictures.
+fn shared_in(file: [u8]) -> Option<Shared> {
+    for p in parts_of(file) {
+        // The start of one of three kinds of photos. Each of its three numbers for a pixel says how often it is there.
+        if p.kind < 0xc0 || p.kind > 0xc2 { continue }
+        let part: [u8] = file[p.from..p.to]
+        if part.len() != 15 || part[5] != 3 || part[10] != 0x11 || part[13] != 0x11 { return .None }
+        return match part[7] {
+            0x11 => .Some(Shared { across: 1, down: 1 })
+            0x21 => .Some(Shared { across: 2, down: 1 })
+            0x22 => .Some(Shared { across: 2, down: 2 })
+            _ => .None
+        }
+    }
+    .None
+}
+
+/// Puts a photo into a place. `has_halves` says whether the processor mixes in pictures of half the size.
+fn photo_in(move photo: image.Image, shared: Shared, place: Head, has_halves: bool, profile: Option<Profile>) -> image.Image {
+    let whole = Head { width: photo.w, height: photo.h }
+    if whole == place {
+        // Light and tints were put together when the file was read, just as the processor does it.
+        if profile is .Some(p) { p.paint(mut photo) }
+        return photo
+    }
+    let sent = whole.sent_for(place)
+    let (bright, tints) = (brightness_of(photo).sent(sent), tints_of(photo, shared))
+    let by = if has_halves { Maker.Program } else { Maker.Nobody }
+    // There are as many tints as pixels in one that Chrome has made smaller. In others, the last tint can belong to less than all.
+    let size = (sent.width.to_f64(), sent.height.to_f64())
+    let own = if sent == whole { (size.0 / shared.across.to_f64(), size.1 / shared.down.to_f64()) } else {
+        tints = tints.sent(sent)
+        size
+    }
+    together(bright.seen(size, place, by), tints.seen(own, place, by), place, profile)
+}
+priv fn together(bright: Seen, tints: Seen, place: Head, profile: Option<Profile>) -> image.Image {
+    let count = place.width.to_u64()
+    let (light, color) = (bright.rows(place), tints.rows(place))
+    let (line, tint): (Vec<u32>, Vec<u32>) = (Vec.filled(count, 0), Vec.filled(count * 2, 0))
+    let out: Vec<u8> = Vec.filled(count * place.height.to_u64() * 4, 255)
+    for y in 0..place.height {
+        light.next(y, mut line)
+        color.next(y, mut tint)
+        let row = y.to_u64() * count
+        for x in 0..count {
+            let c = color_of(line[x], tint[x * 2], tint[x * 2 + 1])
+            // The processor only knows the real colors once it has put them together.
+            let shown = if profile is .Some(p) { p.shown(Light.of(part(c[0]), part(c[1]), part(c[2]))) } else {
+                [whole(c[0]), whole(c[1]), whole(c[2])]
+            }
+            for i in 0..3u64 { out[(row + x) * 4 + i] = shown[i] }
+        }
+    }
+    image.Image { w: place.width, h: place.height, pixels: out }
+}
+
+/// Red, green and blue of a pixel, `MORE` times as large, which still fits. Its light and tints are 65,536 times as large, and
+/// a tint is above 128 when there is more blue or red than green.
+@overflow(wrap)
+priv fn color_of(light: u32, blue: u32, red: u32) -> [i32; 3] {
+    let (l, b, r) = ((light << 6).to_i32(), (blue >> 8).to_i32() - 32768, (red >> 8).to_i32() - 32768)
+    // 1.402, 0.344136, 0.714136 and 1.772, each 16,384 times as large.
+    [l + r * 22970, l - b * 5638 - r * 11700, l + b * 29032]
+}
+priv const MORE: i32 = 4194304
+@overflow(wrap)
+priv fn whole(v: i32) -> u8 { std.num.clamp((v + MORE / 2) >> 22, 0, 255).to_u8() }
+priv fn part(v: i32) -> f64 { v.to_f64() / MORE.to_f64() }
+
+/// How bright each pixel is, with the numbers that the files of photos are written with: 19,595, 38,470 and 7,471 of 65,536.
+@overflow(wrap)
+priv fn brightness_of(p: image.Image) -> Layer {
+    let all: [u8] = p.pixels
+    let count = all.len() / 4
+    // Four pixels at a time, with the two bytes of each number.
+    let (high, low) = (for_each([76, 150, 29, 0]), for_each([139, 70, 47, 0]))
+    let (none, half) = (std.simd.u32x4.splat(0), std.simd.u32x4.splat(0x8000))
+    let (one_byte, two_bytes) = (std.simd.u32x4.splat(8), std.simd.u32x4.splat(16))
+    let out: Vec<u8> = Vec.filled(count + 3, 0)
+    for i in 0..(count + 3) / 4 {
+        let four = std.simd.u8x16.load_tail(all, i * 16, 0)
+        let sums = (std.simd.u8x16.udot(none, four, high) << one_byte) + std.simd.u8x16.udot(half, four, low)
+        let bright = (sums >> two_bytes).to_array()
+        for j in 0..4u64 { out[i * 4 + j] = bright[j].to_u8() }
+    }
+    out.truncate(count)
+    Layer { w: p.w, h: p.h, each: 1, bytes: out }
+}
+priv fn for_each(pixel: [u8; 4]) -> simd<u8, 16> {
+    let out = [0u8; 16]
+    for i in 0..16u64 { out[i] = pixel[i % 4] }
+    std.simd.u8x16.from_array(out)
+}
+
+/// The tints of a photo as they are in its file, one for blue and one for red. When it was read, each was spread over its
+/// pixels: they have three quarters of the one that is nearest, and one of the next. Three times the two pixels that share
+/// it, without the two beside them, give it back.
+fn tints_of(p: image.Image, shared: Shared) -> Layer {
+    let (w, h) = ((p.w + shared.across - 1) / shared.across, (p.h + shared.down - 1) / shared.down)
+    let row = w.to_u64() * 2
+    let out: Vec<u8> = Vec.filled(row * h.to_u64(), 0)
+    // Nothing is spread in pictures that are so small.
+    let is_spread = shared.across == 2 && w > 2
+    let line: Vec<i16> = Vec.filled((p.w.to_u64() + 3) * 4, 0)
+    for y in 0..h.to_u64() {
+        let own = out.slice_mut(y * row, (y + 1) * row)
+        if is_spread {
+            mix_rows(p, around(y, shared.down, p.h.to_u64()), mut line)
+            tints_in(line, mut own)
+        } else { tints_at(p, y * shared.down.to_u64(), shared.across.to_u64(), mut own) }
+    }
+    Layer { w, h, each: 2, bytes: out }
+}
+/// How much red, green and blue count in each tint, of 4,096.
+priv const BLUE: [i16; 3] = [-691, -1357, 2048]
+priv const RED: [i16; 3] = [2048, -1715, -333]
+/// How a tint is written in the file, where 128 stands for none. It is 65,536 times as large here.
+@overflow(wrap)
+priv fn tint(v: i32) -> u8 { std.num.clamp(((v + 0x8000) >> 16) + 128, 0, 255).to_u8() }
+
+/// The tints of a row in which each pixel of so many has its own.
+@overflow(wrap)
+priv fn tints_at(p: image.Image, y: u64, step: u64, mut out: [u8]) {
+    let row = y * p.w.to_u64()
+    for x in 0..out.len() / 2 {
+        let at = (row + x * step) * 4
+        let (r, g, b) = (p.pixels[at].to_i32() * 16, p.pixels[at + 1].to_i32() * 16, p.pixels[at + 2].to_i32() * 16)
+        out[x * 2] = tint(r * BLUE[0].to_i32() + g * BLUE[1].to_i32() + b * BLUE[2].to_i32())
+        out[x * 2 + 1] = tint(r * RED[0].to_i32() + g * RED[1].to_i32() + b * RED[2].to_i32())
+    }
+}
+/// The tints of a row that [[mix_rows]] has made.
+@overflow(wrap)
+priv fn tints_in(line: [i16], mut out: [u8]) {
+    let (blue, red) = (Weights.of(BLUE), Weights.of(RED))
+    for x in 0..out.len() / 2 {
+        let (left, right) = (std.simd.i16x8.load_slice(line, x * 8), std.simd.i16x8.load_slice(line, x * 8 + 8))
+        out[x * 2] = tint(blue.sum(left, right))
+        out[x * 2 + 1] = tint(red.sum(left, right))
+    }
+}
+/// How much each number of four pixels counts. The two in the middle share the tint.
+@derive(Copy)
+priv struct Weights { left: simd<i16, 8>, right: simd<i16, 8> }
+priv fn Weights.of(w: [i16; 3]) -> Weights {
+    let (r, g, b) = (w[0], w[1], w[2])
+    Weights {
+        left: std.simd.i16x8.from_array([-r, -g, -b, 0, 3 * r, 3 * g, 3 * b, 0])
+        right: std.simd.i16x8.from_array([3 * r, 3 * g, 3 * b, 0, -r, -g, -b, 0])
+    }
+}
+@overflow(wrap)
+priv fn Weights.sum(w: Weights, left: simd<i16, 8>, right: simd<i16, 8>) -> i32 {
+    (std.simd.i16x8.madd(left, w.left) + std.simd.i16x8.madd(right, w.right)).reduce_add()
+}
+
+/// The four pixels in which a tint can be found, along an edge of so many. The first and the last two can be the same.
+@derive(Copy)
+priv struct Around { before: u64, first: u64, second: u64, after: u64 }
+priv fn around(i: u64, shared: u32, count: u64) -> Around {
+    if shared == 1 { return .{ before: i, first: i, second: i, after: i } }
+    let first = i * 2
+    let before = if i == 0 { 0 } else { first - 1 }
+    // The last one of an odd number has its tint alone.
+    if first + 1 == count { return .{ before, first, second: first, after: before } }
+    .{ before, first, second: first + 1, after: std.num.min(first + 2, count - 1) }
+}
+/// Mixes the rows in which the tints of a row are, each number four times as large. There is one pixel more before the line,
+/// and two behind it, as [[around]] has them.
+@overflow(wrap)
+priv fn mix_rows(p: image.Image, rows: Around, mut line: Vec<i16>) {
+    let count = p.w.to_u64() * 4
+    let (first, second) = (row_at(p, rows.first), row_at(p, rows.second))
+    let (before, after) = (row_at(p, rows.before), row_at(p, rows.after))
+    let own = line.slice_mut(4, 4 + count)
+    for i in 0..count { own[i] = (first[i].to_i16() + second[i].to_i16()) * 3 - before[i].to_i16() - after[i].to_i16() }
+    for c in 0..4u64 {
+        line[c] = line[4 + c]
+        line[count + 4 + c] = line[count + c]
+        line[count + 8 + c] = line[if count > 4 { count - 4 + c } else { 4 + c }]
+    }
+}
+priv fn row_at(p: image.Image, y: u64) -> [u8] {
+    let count = p.w.to_u64() * 4
+    p.pixels[y * count..y * count + count]
+}
