@@ -36,6 +36,7 @@ The original doesn't change, so what it shows is kept in `~/.cache/gt-page/compa
 git push origin HEAD
 gh workflow run compare.yml --ref BRANCH                              # all scenes
 gh workflow run compare.yml --ref BRANCH -f scenes="toolbar top-bar"  # those that have one of these words
+gh workflow run compare.yml --ref BRANCH -f measure=9                 # only measures how fast both versions are
 gh run list --workflow compare.yml                                    # the numbers of the runs
 ```
 
@@ -148,7 +149,7 @@ pnpm measure:app --new http://localhost:9471      # a build of your own
 pnpm measure:app --list                           # which parts there are
 ```
 
-Measures both versions in the same browser, one after the other, and says what each needed and how they compare: a first visit, also on a slow line, later visits, typing in documents of 500, 10,000 and 100,000 words, opening one of 100,000 words, and memory. `--runs 9` takes more runs than three. Measure a real build and not the development server, because that one may be building while you measure.
+Measures both versions in the same browser, one after the other, and says what each needed and how they compare: a first visit, also on a slow line, later visits, typing in documents of 500, 10,000 and 100,000 words, opening one of 100,000 words, and memory. `--runs 9` takes more runs than three. Measure a real build and not the development server, because that one may be building while you measure. If your computer is busy, [a machine of GitHub's](#on-githubs-machines) isn't.
 
 [`pnpm bench:app`](../bench/README.md) measures in the way of the original's own benchmark, with limits that ours has to keep. This tool says what is behind such a number: how long the processor worked, what went through the line, and how both grow with a document.
 
