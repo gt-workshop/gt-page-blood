@@ -86,6 +86,8 @@ void gt_app_begin(const uint8_t *id, size_t size, bool is_hidden) {
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:is_hidden ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular];
 }
+// Squirrel waits until the Electron app has ended, and starts this one.
+void gt_app_follow(void) {}
 // A Mac lets every app come to the front.
 void gt_app_let_front(void) {}
 

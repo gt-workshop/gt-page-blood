@@ -20,6 +20,7 @@ import {
   span,
   title,
 } from './documents.mjs';
+import { KEY } from './person.mjs';
 
 /** Makes the same choices for the same number. */
 export class Dice {
@@ -297,6 +298,24 @@ export const where = ([part, along]) =>
 /** Pages in which somebody has clicked into the text. */
 const clicked = new WeakSet();
 
+/**
+ * Whether somebody is in the text without ever having clicked there, such as after a button of the toolbar. In the original,
+ * Chrome leaves the cursor in front of what comes next then: after Enter in front of a title, one goes on writing in the line
+ * above it. The new version puts the cursor where it belongs.
+ */
+const isLeftBehind = async ({ page }) =>
+  !clicked.has(page) &&
+  page.evaluate(() => Boolean(document.activeElement?.isContentEditable));
+
+/**
+ * Whether a button of a note has the focus. What is pasted then still goes into the text. While that is checked, nobody can
+ * dismiss the note, so Chrome takes the focus from its button a moment later, unless the checks are done by then.
+ */
+const isOnNote = async ({ page }) =>
+  page.evaluate(() =>
+    Boolean(document.activeElement?.closest('.margin-notes'))
+  );
+
 /** Clicks the element at this part of a list, also if it's disabled. Says what it was called. */
 export async function clickOne({ clickAt, page }, found, part, options) {
   const all = await found.all();
@@ -349,7 +368,17 @@ function step(dice) {
         const text = dice.one(TYPED);
         return {
           name: `type ${shown(text)}`,
-          act: ({ type }) => type(text, { time }),
+          async act(person) {
+            const lines = text.split('\n');
+            for (const [i, line] of lines.entries()) {
+              if (i && (await isLeftBehind(person)))
+                return 'no Enter before a click into the text';
+              const isLast = i === lines.length - 1;
+              await person.type(i ? `\n${line}` : line, {
+                time: isLast ? time : 0,
+              });
+            }
+          },
         };
       },
     ],
@@ -360,7 +389,14 @@ function step(dice) {
         const times = dice.upTo(most);
         return {
           name: `press ${keys}${times > 1 ? ` ${times} times` : ''}`,
-          act: ({ press }) => press(keys, { times, time }),
+          async act(person) {
+            for (let left = times; left > 0; left--) {
+              // Enter in a field, such as the font size, can lead into the text, so this is asked each time.
+              if (keys.endsWith('Enter') && (await isLeftBehind(person)))
+                return 'not before a click into the text';
+              await person.press(keys, { time: left > 1 ? KEY : time });
+            }
+          },
         };
       },
     ],
@@ -431,7 +467,12 @@ function step(dice) {
         const what = content ? shown(content.html ?? content) : 'what is there';
         return {
           name: `paste ${what}${isPlain ? ' without its looks' : ''}`,
-          act: ({ paste }) => paste(content, { plain: isPlain, time }),
+          async act(person) {
+            if (await isLeftBehind(person))
+              return 'not before a click into the text';
+            if (await isOnNote(person)) return 'not from a note';
+            await person.paste(content, { plain: isPlain, time });
+          },
         };
       },
     ],
@@ -649,6 +690,47 @@ export async function explore(scene, playBoth) {
   }
   return found;
 }
+
+/** What differs in the lines that the comparison says about a moment, each with its sign. `--full` says them twice. */
+const signed = (said) => [
+  ...new Set(
+    said.filter((line) => /^\s+[-+…]|more (?:places|lines)/.test(line))
+  ),
+];
+const BAR =
+  /^\s+[-+] section\.linkbar … style="left: (?<left>[\d.]+)px; top: (?<top>[\d.]+)px/;
+
+/** What chance finds again and again and nobody has to mend: why it is so, and how to tell. */
+const KNOWN = [
+  {
+    why: 'When no note is chosen any more, all go back to their places. In the original, Chrome scrolls after the lower edge of the text then, which moves down with them, and the text jumps.',
+    fits: ({ steps }, lines) =>
+      steps.some(({ name }) => name === 'a note') &&
+      lines.some((line) => line.includes('(scrolled)=')) &&
+      lines.every((line) =>
+        /^\s+[-+] (?:div\.scroll-page \(scrolled\)=|from |to |caret )/.test(
+          line
+        )
+      ),
+  },
+  {
+    why: 'The bar of a link may stand up to a pixel beside its place, so it stays where it first was on its way there. The original measures once more on that way.',
+    fits(_, lines) {
+      const bars = lines.map((line) => BAR.exec(line)?.groups);
+      return (
+        bars.length === 2 &&
+        bars.every(Boolean) &&
+        bars[0].left === bars[1].left &&
+        Math.abs(bars[0].top - bars[1].top) <= 1
+      );
+    },
+  },
+];
+/** Why what was found in a scene may stay as it is, if that is known. `moments` have what was `said` about each. */
+export const known = (scene, moments) =>
+  moments.length === 1
+    ? KNOWN.find(({ fits }) => fits(scene, signed(moments[0].said)))?.why
+    : undefined;
 
 /** What a scene begins with and what happens in it, in lines. `captures` are those of a play, which say it exactly. */
 export const recipe = ({ look, blocks, steps }, captures) => [

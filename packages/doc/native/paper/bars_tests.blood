@@ -47,6 +47,43 @@ test "the controls of components have elements before anybody knows how large th
     }
 }
 
+test "controls that nobody has drawn yet are as high as an element with nothing in it" {
+    provide { lines.Measure.Even } {
+        let p = doc.Pool.new()
+        let rules: Vec<(str, f64)> = [
+            ("", 0.0), ("min-height: 39px", 39.0), ("padding: 6px 0", 12.0), ("min-height: 39px; padding: 6px 0", 51.0)
+            ("box-sizing: border-box; min-height: 39px; padding: 6px 0", 39.0), ("box-sizing: border-box; min-height: 0; padding: 6px 0", 12.0)
+        ]
+        for (css, high) in rules {
+            let s = Paper.new(p, page(mut p, [block(mut p, "Card", "one")]), frames())
+            let e = empty("body { line-height: 20px } p { margin: 0 } .block-bar { $css }")?
+            let _ = e.fit(p, mut s)
+            assert s.height() == high + 20.0
+        }
+    }
+}
+test "a component that nobody has seen is guessed to be as high as it is before it has controls" {
+    provide { lines.Measure.Even } {
+        let p = doc.Pool.new()
+        // These rules are those of GT Page.
+        let e = empty("
+            body { line-height: 1.72 } p { margin: 1.07em 0 }
+            .block { margin: 1.1em 0; border: 1px solid }
+            .block-bar { min-height: 39px; padding: 0 5px; box-sizing: border-box }
+            .block > .body { border-top: 1px solid; padding: 13px 16px }
+            .body > :first-child { margin-top: 0 } .body > :last-child { margin-bottom: 0 }
+        ")?
+        let all = [words(mut p, "x") for _ in 0..20]
+        all.push(p.node(.MdxComponent(named("Folder")), [block(mut p, "Card", "one"), words(mut p, "two"), words(mut p, "three")]))
+        all.push(words(mut p, "x"))
+        let s = Paper.new(p, page(mut p, move all), frames())
+        let _ = e.fit(p, mut s)
+        let guess = s.height()
+        let _ = e.fit(p, mut s, guess - 300.0)
+        assert s.height() == guess
+    }
+}
+
 test "what is seen stays where it is when a component gets its controls" {
     provide { lines.Measure.Even } {
         let p = doc.Pool.new()
@@ -58,6 +95,39 @@ test "what is seen stays where it is when a component gets its controls" {
             // A component is seen from its top, and the controls come below that. Otherwise its text is what is seen.
             assert e.fit(p, mut s, from) == moved
         }
+    }
+}
+
+test "nothing shifts while nothing changes, although a card is made as high as the one beside it" {
+    provide { lines.Measure.Even } {
+        let p = doc.Pool.new()
+        let long = p.node(.MdxComponent(named("Card")), [words(mut p, "two"), words(mut p, "three")])
+        let cards = p.node(.MdxComponent(named("Cards")), [block(mut p, "Card", "one"), long])
+        let s = Paper.new(p, page(mut p, [cards]), frames())
+        let _ = s.dress(numbers(s)[0], Dress { class: "cards" })
+        let e = empty("body { line-height: 20px } .cards > .body { display: grid; grid-template-columns: repeat(auto-fit, minmax(50px, 1fr)) }")?
+        let _ = e.fit(p, mut s)
+        let (all, shifts): (view Vec<Block>, u32) = (s.root.inside[0].inside, s.shifts())
+        assert all[0].at.h == all[1].at.h && all[0].high < all[1].high
+        let _ = e.fit(p, mut s)
+        assert s.shifts() == shifts
+    }
+}
+
+test "what is seen stays where it is when something that the view holds on to gets hidden" {
+    provide { lines.Measure.Even } {
+        let p = doc.Pool.new()
+        let all: Vec<doc.Node> = [block(mut p, "Card", "one"), words(mut p, "two"), block(mut p, "Tab", "three")]
+        let s = Paper.new(p, page(mut p, all), frames())
+        let e = empty("body { line-height: 20px } p { margin: 30px 0 } .gone { display: none }")?
+        // The second paragraph is the first thing that is seen, from 80 on.
+        let _ = e.fit(p, mut s, 60.0)
+        let ids = numbers(s)
+        s.hold(ids[1])
+        let _ = s.dress(ids[1], Dress { class: "gone" })
+        // The card above it gets its controls at the same time.
+        let _ = s.learn_bar(Wanted { id: ids[0], room: s.wanted_bars()[0].room }, BarSize { width: 100.0, height: 39.0 })
+        assert e.fit(p, mut s, 60.0) == 39.0
     }
 }
 
@@ -96,7 +166,9 @@ test "the cursor stands behind the letter before it, whatever starts or ends the
     }
 }
 
-test "nothing in a closed component has controls or is near, and all of it comes back" {
+/// The components that nothing hides.
+priv fn shown(s: Paper) -> Vec<u32> { [one.component.id for one in s.components_near(EVERYWHERE, 0.0) if !one.is_hidden] }
+test "nothing in a closed component has controls, it is known to be hidden, and all of it comes back" {
     provide { lines.Measure.Even } {
         let p = doc.Pool.new()
         let card = block(mut p, "Card", "one")
@@ -108,10 +180,10 @@ test "nothing in a closed component has controls or is near, and all of it comes
         let _ = e.fit(p, mut s)
         let ids = numbers(s)
         assert ids.len() == 3
-        assert [b.id for b in s.bars(EVERYWHERE)] == ids && [c.id for c in s.shown_components(EVERYWHERE)] == ids
+        assert [b.id for b in s.bars(EVERYWHERE)] == ids && shown(s) == ids
         let _ = s.dress(ids[0], Dress { class: "closed" })
         let _ = e.fit(p, mut s)
-        assert [b.id for b in s.bars(EVERYWHERE)] == [ids[0]] && [c.id for c in s.shown_components(EVERYWHERE)] == [ids[0]]
+        assert [b.id for b in s.bars(EVERYWHERE)] == [ids[0]] && shown(s) == [ids[0]]
         assert numbers(s) == ids
         let _ = s.dress(ids[0], Dress {})
         let _ = e.fit(p, mut s)
@@ -131,5 +203,12 @@ test "the content of a closed component and all of one that isn't shown are hidd
         for (i, class) in [(0u64, "closed"), (1, "gone")] { let _ = s.dress(ids[i], Dress { class: class.clone() }) }
         let _ = e.fit(p, mut s)
         assert s.hidden() == [Hidden { from: 1, to: 6 }, Hidden { from: 7, to: 14 }]
+        let blocks = [s.root.inside[0].inside[0].id, s.root.inside[1].id, s.root.inside[1].inside[0].id, s.root.inside[2].id]
+        assert [s.is_hidden(id) for id in blocks] == [true, true, true, false]
+        // They are open now. Nobody has laid that out yet, as when they are far away.
+        for id in ids { let _ = s.dress(id, Dress {}) }
+        assert s.hidden().is_empty() && !blocks.any { id => s.is_hidden(id) }
+        let _ = e.fit(p, mut s)
+        assert s.hidden().is_empty()
     }
 }

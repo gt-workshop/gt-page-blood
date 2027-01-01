@@ -98,6 +98,22 @@ export const scenes = [
     },
   },
   {
+    name: 'the keys go on from a document that somebody clicks',
+    stored,
+    async play({ scroll, click, press, capture }) {
+      await scroll(LIST, 32 * 88);
+      await click(...note(93));
+      await capture('in a folder');
+      await press('ArrowDown');
+      await capture('the next one in the folder');
+      await scroll(LIST, 32 * 30);
+      await click(...note(125));
+      await capture('where a group begins');
+      await press('ArrowUp');
+      await capture('the last one of the group before');
+    },
+  },
+  {
     name: 'a document moves from group to group with the keyboard',
     stored,
     async play({ scroll, find, press, capture }) {

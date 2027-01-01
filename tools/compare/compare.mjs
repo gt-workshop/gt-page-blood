@@ -21,7 +21,13 @@ import { openKept } from './kept.mjs';
 import { original } from './original.mjs';
 import { play } from './play.mjs';
 import { touchScene } from './random-finger.mjs';
-import { explore, randomScene, randomScenes, recipe } from './random.mjs';
+import {
+  explore,
+  known,
+  randomScene,
+  randomScenes,
+  recipe,
+} from './random.mjs';
 import { loadScenes } from './scenes.mjs';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
@@ -328,8 +334,10 @@ async function lane() {
   }
   for (let task; (task = tasks.shift()); ) {
     if (task.scene.isRandom) {
-      const found = await explore(task.scene, playBoth);
-      count(found.scene, report(found.scene, found.both));
+      const { scene, both } = await explore(task.scene, playBoth);
+      const result = report(scene, both);
+      const differs = known(scene, result.moments);
+      count({ ...scene, differs }, { ...result, isMeant: Boolean(differs) });
       continue;
     }
     const { scene, index } = task;
