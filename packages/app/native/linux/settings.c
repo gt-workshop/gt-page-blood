@@ -24,11 +24,12 @@ static struct { const char *group, *name; int type; uint32_t number; double valu
   {"org.freedesktop.appearance", "reduced-motion", NUMBER, 0, 0}, {"org.gnome.desktop.interface", "enable-animations", BOOLEAN, 0, true},
   {"org.gnome.desktop.interface", "cursor-blink", BOOLEAN, 0, true}, {"org.gnome.desktop.interface", "cursor-blink-time", INTEGER, 0, 1200},
   {"org.gnome.desktop.interface", "text-scaling-factor", EXACT, 0, 0},
-  {"org.freedesktop.appearance", "color-scheme", NUMBER, 0, 0}, {"org.gnome.desktop.interface", "font-name", TEXT, 0, 0},
+  {"org.freedesktop.appearance", "color-scheme", NUMBER, 0, 0}, {"org.gnome.desktop.interface", "font-antialiasing", TEXT, 0, 0},
+  {"org.gnome.desktop.interface", "font-rgba-order", TEXT, 0, 0}, {"org.gnome.desktop.interface", "font-name", TEXT, 0, 0},
   {"org.gnome.desktop.interface", "gtk-theme", TEXT, 0, 0}, {"org.gnome.desktop.interface", "cursor-theme", TEXT, 0, 0},
   {"org.gnome.desktop.interface", "cursor-size", INTEGER, 0, 0},
 };
-enum { REDUCED, ANIMATED, BLINKS, BLINK_TIME, TEXT_SIZE, COLORS, FONT, THEME, POINTERS, POINTER_SIZE, COUNT };
+enum { REDUCED, ANIMATED, BLINKS, BLINK_TIME, TEXT_SIZE, COLORS, EDGES, ORDER, FONT, THEME, POINTERS, POINTER_SIZE, COUNT };
 static atomic_bool is_still;
 static atomic_uint blink = 600;
 // How large text is now and was at the start, or 0 as long as nobody has said that.
@@ -54,6 +55,7 @@ static void learn(int i, Place at) {
   dbus_message_iter_get_basic(&at, &value);
   if (i >= COLORS) {
     if (i == COLORS) note_dark(value.whole == 1);
+    else if (i == EDGES || i == ORDER) note_edges(i == EDGES ? value.text : NULL, i == ORDER ? value.text : NULL);
     else if (i == FONT) note_font(value.text);
     else if (i == THEME) note_theme(value.text);
     else blood_linux_pointer_theme(i == POINTERS ? value.text : NULL, i == POINTER_SIZE ? value.whole : 0);

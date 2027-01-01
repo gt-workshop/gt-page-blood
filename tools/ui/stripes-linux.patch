@@ -42,10 +42,10 @@ index 177acce..a583cc3 100644
  
 diff --git a/ui/linux/gt_page_stripes.h b/ui/linux/gt_page_stripes.h
 new file mode 100644
-index 0000000..d5f36eb
+index 0000000..2f3ba30
 --- /dev/null
 +++ b/ui/linux/gt_page_stripes.h
-@@ -0,0 +1,134 @@
+@@ -0,0 +1,142 @@
 +// GT Page: letters whose edges use the three stripes of each pixel, as Chromium has them where the desktop asks for that, such as
 +// on Ubuntu. A system's FreeType may come without them, so they are made here of letters that are three times as fine.
 +#ifndef GT_PAGE_STRIPES_LINUX_H
@@ -64,6 +64,14 @@ index 0000000..d5f36eb
 +// The colors of a pixel's stripes, from left to right or, in the last two, from top to bottom.
 +typedef enum { GT_NO_STRIPES, GT_RGB, GT_BGR, GT_VRGB, GT_VBGR } GtStripes;
 +enum { GT_LARGEST_STRIPED = 48 }; // In pixels. Skia gives larger letters gray edges.
++
++// The order by the name that desktops have for it, which ends with a line.
++static inline GtStripes gt_stripes_named(const char *name) {
++    static const char *const names[] = { "", "rgb", "bgr", "vrgb", "vbgr" };
++    size_t size = strcspn(name, " \t\r\n");
++    for (GtStripes i = GT_RGB; i <= GT_VBGR; i++) if (strlen(names[i]) == size && !memcmp(names[i], name, size)) return i;
++    return GT_NO_STRIPES;
++}
 +
 +// What fontconfig says in `letters`. Chromium asks the desktop first, and this has the last word.
 +static inline GtStripes gt_stripes_in(const FcPattern *letters, GtStripes desktop) {
@@ -215,10 +223,18 @@ index 28198d7..24e910a 100644
      return select(1.055 * pow(max(l, 0.0031308), 1.0 / 2.4) - 0.055, l * 12.92, l <= 0.0031308);
  }
 diff --git a/ui/linux/text_linux.c b/ui/linux/text_linux.c
-index ccb8edb..9c40a08 100644
+index ccb8edb..45755b7 100644
 --- a/ui/linux/text_linux.c
 +++ b/ui/linux/text_linux.c
-@@ -77,6 +77,7 @@ typedef struct {
+@@ -12,6 +12,7 @@ UI_LINUX_DEP_LIB("harfbuzz");
+ UI_LINUX_DEP_LIB("fontconfig");
+ UI_LINUX_DEP_LIB("freetype");
+ #include <math.h>
++#include <stdatomic.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -77,6 +78,7 @@ typedef struct {
      int16_t  bx, by;
      bool     used;
      bool     is_picture; // GT Page: it is in the other atlas
@@ -226,34 +242,48 @@ index ccb8edb..9c40a08 100644
  } GlyphEntry;
  
  // One shaped glyph: its id in its face (the fallback face when fb), its advance and offsets in pixels.
-@@ -123,6 +124,9 @@ struct UiText {
+@@ -123,6 +125,9 @@ struct UiText {
      GlyphEntry   glyphs[GLYPH_CAP];
      uint8_t     *atlas;
      PictureAtlas pictures; // GT Page
-+    GtStripes    stripes;
++    GtStripes    stripes, desktop;
 +    GtStrengths  strengths;
 +    FT_Bitmap    room;
      uint32_t     shelf_x, shelf_y, shelf_h;
      uint32_t     dirty_y0, dirty_y1;
      // Set when a glyph did not fit: ui_text_begin_frame starts the atlas over.
-@@ -163,6 +167,7 @@ static void forget_glyphs(UiText *t) {
+@@ -163,6 +168,22 @@ static void forget_glyphs(UiText *t) {
      t->age++; // GT Page
  }
  uint64_t ui_text_age(const UiText *t) { return t->age; } // GT Page
 +bool ui_text_has_stripes(const UiText *t) { return t->stripes != GT_NO_STRIPES; }
++
++// GT Page: what the desktop asks for, in the words of GTK, such as "rgb" or "none". Any thread can say that.
++static atomic_int desktop_stripes;
++void blood_linux_stripes(const char *order);
++void blood_linux_stripes(const char *order) { atomic_store(&desktop_stripes, (int)gt_stripes_named(order)); }
++
++// Asks fontconfig again when the desktop has said something else, and gives whether letters look different now.
++static bool learn_stripes(UiText *t, bool is_first) {
++    GtStripes desktop = (GtStripes)atomic_load(&desktop_stripes), before = t->stripes;
++    if (desktop == t->desktop && !is_first) return false;
++    t->desktop = desktop;
++    t->stripes = gt_ask_for_stripes(NULL, desktop);
++    if (t->stripes) gt_make_strengths(&t->strengths);
++    return t->stripes != before;
++}
  
  static void forget_shapes(UiText *t) {
      for (uint32_t i = 0; i < SHAPE_CACHE_CAP; i++) {
-@@ -202,6 +207,8 @@ UiText *ui_text_create(float scale) {
+@@ -202,6 +223,7 @@ UiText *ui_text_create(float scale) {
          ui_text_destroy(t);
          return NULL;
      }
-+    t->stripes = gt_ask_for_stripes(NULL, GT_NO_STRIPES); // GT Page
-+    if (t->stripes) gt_make_strengths(&t->strengths);
++    learn_stripes(t, true); // GT Page
      forget_glyphs(t);
      return t;
  }
-@@ -218,6 +225,7 @@ void ui_text_destroy(UiText *t) {
+@@ -218,6 +240,7 @@ void ui_text_destroy(UiText *t) {
      free(t->shaped);
      free(t->atlas);
      free(t->pictures.pixels);
@@ -261,7 +291,16 @@ index ccb8edb..9c40a08 100644
      forget_shapes(t);
      free(t);
  }
-@@ -383,9 +391,9 @@ static const GlyphEntry *raster_picture(UiText *t, SizedFont *f, GlyphEntry *e,
+@@ -234,7 +257,7 @@ void ui_text_set_scale(UiText *t, float scale) {
+ }
+ 
+ bool ui_text_begin_frame(UiText *t) {
+-    if (!t || !t->atlas_full) return false;
++    if (!t || (!learn_stripes(t, false) && !t->atlas_full)) return false; // GT Page
+     forget_glyphs(t);
+     return true;
+ }
+@@ -383,9 +406,9 @@ static const GlyphEntry *raster_picture(UiText *t, SizedFont *f, GlyphEntry *e,
      return e;
  }
  
@@ -274,7 +313,7 @@ index ccb8edb..9c40a08 100644
      uint32_t home = (uint32_t)((key * 0x9E3779B97F4A7C15uLL) >> (64u - GLYPH_BITS));
      uint32_t ix = GLYPH_CAP;
      for (uint32_t probe = 0; probe < 64u; probe++) {
-@@ -398,7 +406,9 @@ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t
+@@ -398,7 +421,9 @@ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t
      GlyphEntry *e = &t->glyphs[ix];
      if (f->steps.pictures) return raster_picture(t, f, e, key, gid, subbin); // GT Page
  
@@ -285,7 +324,7 @@ index ccb8edb..9c40a08 100644
      const FT_Bitmap *bm = &f->ft->glyph->bitmap;
      uint32_t gw = err ? 0u : bm->width;
      uint32_t gh = err ? 0u : bm->rows;
-@@ -436,9 +446,9 @@ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t
+@@ -436,9 +461,9 @@ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t
      if (ay + gh > t->dirty_y1) t->dirty_y1 = ay + gh;
      *e = (GlyphEntry){
          .key = key,
@@ -297,7 +336,7 @@ index ccb8edb..9c40a08 100644
      };
      return e;
  }
-@@ -581,6 +591,7 @@ typedef struct {
+@@ -581,6 +606,7 @@ typedef struct {
      uint32_t    cap;
      // The run's TextRun.shift in pixels and its TextRun.loose: zero for a run at rest.
      float       shift_x, shift_y, loose, zoom, zoom_y;
@@ -305,7 +344,7 @@ index ccb8edb..9c40a08 100644
  } Emit;
  
  static void emit_glyph(UiText *t, Emit *em, SizedFont *f, uint32_t gid, float gx, float base_px, float dy) {
-@@ -589,7 +600,8 @@ static void emit_glyph(UiText *t, Emit *em, SizedFont *f, uint32_t gid, float gx
+@@ -589,7 +615,8 @@ static void emit_glyph(UiText *t, Emit *em, SizedFont *f, uint32_t gid, float gx
      if (!single_bin) gx += 0.125f; // GT Page: the nearest quarter of a pixel
      float fl = single_bin ? roundf(gx) : floorf(gx);
      uint32_t subbin = single_bin ? 0u : ((uint32_t)floorf((gx - fl) * 4.0f) & 3u);
@@ -315,7 +354,7 @@ index ccb8edb..9c40a08 100644
      if (!e || e->w == 0 || e->h == 0) return;
      float inv = 1.0f / (float)(e->is_picture ? UI_PICTURES_DIM : UI_ATLAS_DIM); // GT Page
      GlyphInst *g = &em->out[em->n++];
-@@ -610,8 +622,8 @@ static void emit_glyph(UiText *t, Emit *em, SizedFont *f, uint32_t gid, float gx
+@@ -610,8 +637,8 @@ static void emit_glyph(UiText *t, Emit *em, SizedFont *f, uint32_t gid, float gx
      g->color = em->color;
      g->size = (blood_f16x2){ (_Float16)(e->w * em->zoom), (_Float16)(e->h * em->zoom_y) };
      g->uv_pos = (blood_f16x2){ (_Float16)((float)e->x * inv), (_Float16)((float)e->y * inv) };
@@ -326,7 +365,7 @@ index ccb8edb..9c40a08 100644
  }
  
  // Shaped glyphs [i0, i1) from pen x_px on the baseline base_px.
-@@ -873,8 +885,11 @@ uint32_t ui_text_shape_band(
+@@ -873,8 +900,11 @@ uint32_t ui_text_shape_band(
              uint32_t feather = (uint32_t)lrintf(fminf(255.0f, tr->fade_y) * 64.0f) & 0x3FFFu;
              clip_ix |= feather << 16;
          }
@@ -340,6 +379,16 @@ index ccb8edb..9c40a08 100644
          float a = (float)tr->rgba[3] / 255.0f;
          em.color = (blood_f16x4){
              (_Float16)(srgb_to_lin(tr->rgba[0]) * a), (_Float16)(srgb_to_lin(tr->rgba[1]) * a),
+@@ -963,6 +993,9 @@ UiText *ui_text_create(float scale) {
+ void ui_text_destroy(UiText *t) {
+     (void)t;
+ }
++void blood_linux_stripes(const char *order);
++void blood_linux_stripes(const char *order) { (void)order; } // GT Page
++bool ui_text_has_stripes(const UiText *t) { (void)t; return false; }
+ 
+ void ui_text_set_scale(UiText *t, float scale) {
+     (void)t; (void)scale;
 diff --git a/ui/linux/ui_linux.h b/ui/linux/ui_linux.h
 index 02cdead..28d2ed8 100644
 --- a/ui/linux/ui_linux.h

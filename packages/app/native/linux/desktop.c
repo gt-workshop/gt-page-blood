@@ -13,6 +13,8 @@
 
 // The title of our window has the color of the desktop too, where `ui` draws it, as on GNOME.
 void blood_linux_is_dark(bool is_dark);
+// `ui` gives letters colored edges where the screen's stripes have this order, such as "rgb", and fontconfig doesn't say anything.
+void blood_linux_stripes(const char *order);
 
 // What is used of xcb.h and xproto.h, as they have been since libxcb 1.0. Windows and names are numbers there.
 struct connection;
@@ -43,7 +45,7 @@ static bool is_loaded(void) {
 
 // What is known so far. The main thread reads it.
 enum { ROOM = 128 };
-static struct known { char font[ROOM], theme[ROOM]; } of_desktop, of_files;
+static struct known { char font[ROOM], theme[ROOM], stripes[ROOM]; } of_desktop, of_files;
 static bool is_dark, is_asked, is_told;
 static pthread_mutex_t knows = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t learned = PTHREAD_COND_INITIALIZER;
@@ -100,8 +102,10 @@ static void ask(struct connection *c, int screen, struct known *out) {
   size_t size = (size_t)xcb_get_property_value_length(all);
   find(bytes, size, "Gtk/FontName", out->font);
   find(bytes, size, "Net/ThemeName", out->theme);
+  find(bytes, size, "Xft/RGBA", out->stripes);
   free(all);
 }
+static void pass_on_stripes(void) { blood_linux_stripes(of_desktop.stripes[0] ? of_desktop.stripes : of_files.stripes); }
 static bool has_x11(void) { return getenv("DISPLAY") && !getenv("WAYLAND_DISPLAY"); }
 static void look_at_x11(void) {
   static bool was_tried, is_there;
@@ -116,6 +120,7 @@ static void look_at_x11(void) {
   pthread_mutex_lock(&knows);
   of_desktop = now;
   pthread_mutex_unlock(&knows);
+  pass_on_stripes();
   if (now.font[0]) end_waiting();
 }
 
@@ -137,6 +142,7 @@ static void read_file(const char *path) {
     line[length] = 0;
     if (!strcmp(line, "gtk-font-name")) keep_word(of_files.font, value + 1);
     else if (!strcmp(line, "gtk-theme-name")) keep_word(of_files.theme, value + 1);
+    else if (!strcmp(line, "gtk-xft-rgba")) keep_word(of_files.stripes, value + 1);
     else if (!strcmp(line, "gtk-application-prefer-dark-theme")) {
       keep_word(word, value + 1);
       is_dark = !strcmp(word, "1") || !strcmp(word, "true");
@@ -152,6 +158,7 @@ void look_at_desktop(void) {
   read_file("/etc/gtk-3.0/settings.ini");
   snprintf(path, sizeof path, "%s%s/gtk-3.0/settings.ini", is_moved ? config : home ? home : "", is_moved ? "" : "/.config");
   read_file(path);
+  pass_on_stripes();
   if (has_x11()) look_at_x11();
 }
 
@@ -164,6 +171,15 @@ static void note(char *out, const char *text) {
 }
 void note_font(const char *font) { note(of_desktop.font, font); }
 void note_theme(const char *theme) { note(of_desktop.theme, theme); }
+// GTK makes one setting of these two.
+void note_edges(const char *edges, const char *order) {
+  static bool has_stripes;
+  static char last[ROOM] = "rgb";
+  if (edges) has_stripes = !strcmp(edges, "rgba");
+  if (order) keep(last, order, strlen(order));
+  note(of_desktop.stripes, has_stripes ? last : "none");
+  if (!has_x11()) pass_on_stripes();
+}
 void note_dark(bool is_wanted) {
   pthread_mutex_lock(&knows);
   is_dark = is_wanted;
