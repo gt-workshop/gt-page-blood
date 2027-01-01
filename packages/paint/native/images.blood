@@ -1,71 +1,87 @@
 /// The pictures that the graphics processor has, each in the sizes in which it is shown.
 namespace paint.native
 
-priv struct Images {
+struct Images {
     folder: str = ""
     /// What the pictures are, by their numbers, once somebody has asked.
     read: Map<u32, Read> = Map.new()
     there: Map<Shown, There> = Map.new()
-    /// Counts up with every use, to find out what hasn't been used for long.
+    /// How many pixels those have together.
+    pixels: u64 = 0
+    /// Counts the frames, to find out what hasn't been used for long.
     clock: u64 = 0
 }
 
-priv enum Read {
-    /// The text of an SVG, before and after the place where it can be turned.
-    Shapes(Shapes)
-    Pixels(image.Image)
-    /// There is no such picture, or nobody can read it.
-    Nothing
-}
-priv struct Shapes {
-    start: str
-    end: str
-    /// The middle of its grid.
-    x: f64
-    y: f64
-    /// Whether it only is a shape, which takes the color of the text.
-    is_shape: bool
-    inverts: bool = false
-}
-
-/// A picture in one size, in pixels, turned by so many steps.
+/// A picture in one size, in pixels, turned by so many steps. Instead of its colors it can have only its shape, in white.
 @derive(Copy, Eq, Hash)
-priv struct Shown { picture: u32, width: u32, height: u32, turn: u32 }
+struct Shown { picture: u32, width: u32, height: u32, turn: u32, is_shade: bool }
+priv fn Shown.pixels(s: Shown) -> u64 { s.width.to_u64() * s.height.to_u64() }
 @derive(Copy)
-priv struct There { id: ui.ImageId, used: u64 }
-/// A picture that the graphics processor has, where it goes, and the part of it that is seen there, from 0 to 1.
-priv struct Image { id: ui.ImageId, is_shape: bool, at: paint.Rect, part: paint.Rect }
+struct There { id: ui.ImageId, used: u64, is_solid: bool }
+/// A picture that the graphics processor has, where it goes, and the part of it that is seen there, from 0 to 1. Nothing
+/// shines through one that is solid.
+struct Image { id: ui.ImageId, is_shape: bool, is_solid: bool, at: paint.Rect, part: paint.Rect }
 
 /// The system keeps 1,024 pictures at most.
 priv const MOST_IMAGES: u64 = 900
+/// These take 128 megabytes.
+priv const MOST_PIXELS: u64 = 32 << 20
 /// A turned picture is painted again for each of these steps.
-priv const STEPS: f64 = 120.0
+const STEPS: f64 = 120.0
 
-/// The picture of a mark, which is painted or read when it isn't there yet.
-fn Window.image(mut w: Window, pictures: paint.Pictures, p: paint.Picture) -> Option<Image> needs { ui.WindowHost, std.sys.Fs } {
+/// The picture of a mark, or only its shape. It is painted or read when it isn't there yet.
+fn Window.image(
+    mut w: Window, pictures: paint.Pictures, p: paint.Picture, is_shade: bool = false
+) -> Option<Image> needs { ui.WindowHost, std.sys.Fs } {
     w.read(pictures, p.picture)
     let (at, part) = w.fitted(p)
     let key = Shown {
         picture: p.picture
         width: (at.w / part.w * w.scale + 0.5).to_u32()
         height: (at.h / part.h * w.scale + 0.5).to_u32()
-        turn: steps(p.turn)
+        turn: steps(p.turn), is_shade
     }
     if key.width == 0 || key.height == 0 { return .None }
-    let .Some(read) = w.images.read.get_view(p.picture) else { return .None }
-    let is_shape = if read is .Shapes(s) { s.is_shape } else { false }
-    w.images.clock += 1
-    let now = w.images.clock
-    if w.images.there.lookup(key) is .Some(there) {
-        let _ = w.images.there.put(key, There { used: now, ..there })
-        return .Some(Image { id: there.id, is_shape, at, part })
-    }
-    let .Some(pixels) = read.painted(key) else { return .None }
-    let id = w.ui.replace_image(w.free_image(), pixels, key.width.to_u64(), key.height.to_u64())
-    if id.is_none() { return .None }
-    let _ = w.images.there.put(key, There { id, used: now })
-    .Some(Image { id, is_shape, at, part })
+    let there = w.image_in(pictures, key)?
+    let is_shape = if w.images.read.get_view(p.picture) is .Some(.Shapes(s)) { s.is_shape } else { false }
+    .Some(Image { id: there.id, is_shape, is_solid: there.is_solid, at, part })
 }
+priv fn Window.image_in(mut w: Window, pictures: paint.Pictures, key: Shown) -> Option<There> needs { ui.WindowHost } {
+    if w.images.there.lookup(key) is .Some(there) {
+        if there.used != w.images.clock { let _ = w.images.there.put(key, There { used: w.images.clock, ..there }) }
+        return .Some(there)
+    }
+    let .Some(read) = w.images.read.get_view(key.picture) else { return .None }
+    let .Some(now) = move read.painted(pictures, key) else {
+        // Nobody has to try again.
+        let _ = w.images.read.put(key.picture, .Nothing)
+        return .None
+    }
+    w.make_room(key.pixels())
+    let id = w.ui.upload_image(now.rgba, key.width.to_u64(), key.height.to_u64())
+    if id.is_none() { return .None }
+    let there = There { id, used: w.images.clock, is_solid: now.is_solid }
+    w.images.pixels += key.pixels()
+    let _ = w.images.there.put(key, there)
+    .Some(there)
+}
+/// Takes those away that haven't been shown for the longest time, until there is room for one with so many pixels. What is
+/// shown right now stays.
+priv fn Window.make_room(mut w: Window, pixels: u64) needs { ui.WindowHost } {
+    while w.images.there.len() >= MOST_IMAGES || w.images.pixels + pixels > MOST_PIXELS {
+        let oldest: Option<(Shown, There)> = .None
+        for (key, there) in w.images.there.entries() {
+            if oldest is .Some((_, one)) && one.used <= there.used { continue }
+            oldest = .Some((key, there))
+        }
+        let .Some((key, there)) = oldest else { return }
+        if there.used == w.images.clock { return }
+        let _ = w.images.there.remove(key)
+        w.images.pixels -= key.pixels()
+        w.ui.release_image(there.id)
+    }
+}
+
 /// Where a picture goes, and the part of it that is seen there.
 priv fn Window.fitted(w: Window, p: paint.Picture) -> (paint.Rect, paint.Rect) {
     let all = paint.rect(0.0, 0.0, 1.0, 1.0)
@@ -91,111 +107,8 @@ priv fn steps(turn: f64) -> u32 {
     ((part - std.f64.floor(part)) * STEPS + 0.5).to_u32() % STEPS.to_u32()
 }
 
-/// The place of the picture that hasn't been used for the longest time, when all are taken.
-priv fn Window.free_image(mut w: Window) -> ui.ImageId {
-    if w.images.there.len() < MOST_IMAGES { return ui.ImageId.none() }
-    let oldest: u64 = 0
-    let all = w.images.there.values_view()
-    for i in 0..all.len { if all[i].used < all[oldest].used { oldest = i } }
-    let key = w.images.there.keys_view()[oldest]
-    let .Some(there) = w.images.there.lookup(key) else { return ui.ImageId.none() }
-    let _ = w.images.there.remove(key)
-    there.id
-}
-
 /// How large a picture is by itself, in points, if it can be read.
 pub fn Window.picture_size(mut w: Window, pictures: paint.Pictures, picture: u32) -> Option<(f64, f64)> needs { std.sys.Fs } {
     w.read(pictures, picture)
     w.size_of(picture)
-}
-priv fn Window.size_of(w: Window, picture: u32) -> Option<(f64, f64)> {
-    let .Some(read) = w.images.read.get_view(picture) else { return .None }
-    match read {
-        .Pixels(p) => .Some((p.w.to_f64(), p.h.to_f64()))
-        .Shapes(s) => {
-            let text = "${s.start}${s.end}"
-            let size = (try svg.probe_svg_viewport(std.bytes.of_str(text), 0, 0)).ok()
-            let .Some(port) = size else { return .None }
-            .Some((port.width.to_f64(), port.height.to_f64()))
-        }
-        .Nothing => .None
-    }
-}
-
-/// Finds out what a picture is, the first time that somebody needs it.
-priv fn Window.read(mut w: Window, pictures: paint.Pictures, picture: u32) needs { std.sys.Fs } {
-    if w.images.read.contains(picture) || picture.to_u64() >= pictures.all.len() { return }
-    let read = match pictures.all[picture.to_u64()] {
-        .Drawing(d) => Read.Shapes(shapes_of(d))
-        .File(f) => read_file("${w.images.folder}${f.name}", f)
-        .Pixels(p) => Read.Pixels(image.Image { w: p.width, h: p.height, pixels: p.rgba.clone() })
-        .Gone => Read.Nothing
-    }
-    let _ = w.images.read.put(picture, move read)
-}
-
-priv fn shapes_of(d: paint.Drawing) -> Shapes {
-    let grid: Vec<f64> = [std.num.parse_f64(n) ?? 0.0 for n in d.grid.split(" ")]
-    let is_known = grid.len() == 4
-    let is_shape = d.with.contains("currentColor") || d.shapes.contains("currentColor")
-    Shapes {
-        start: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"${d.grid}\"${colored(d.with)}>"
-        end: "${colored(d.shapes)}</svg>"
-        x: if is_known { grid[0] + grid[2] / 2.0 } else { 0.0 }
-        y: if is_known { grid[1] + grid[3] / 2.0 } else { 0.0 }
-        is_shape
-    }
-}
-/// A shape is painted in white, and gets its color when it is shown.
-priv fn colored(text: str) -> str { text.replace("currentColor", "#fff") }
-
-priv fn read_file(path: str, f: paint.File) -> Read needs { std.sys.Fs } {
-    let .Ok(bytes) = try std.sys.Fs.read(path) else { return .Nothing }
-    if path.ends_with(".svg") {
-        let .Ok(text) = try std.text.from_utf8(bytes) else { return .Nothing }
-        return .Shapes(Shapes { start: "", end: styled(text, f.is_dark), x: 0.0, y: 0.0, is_shape: false, inverts: f.inverts })
-    }
-    let .Ok(i) = try image.decode(bytes, image.Caps.default()) else { return .Nothing }
-    if f.inverts { invert(mut i.pixels) }
-    .Pixels(move i)
-}
-/// A drawing can say in its `<style>` which color all its paths have, and that they have another one in the dark. `svg`
-/// doesn't read that, and we have no drawing that says anything else there.
-priv fn styled(text: str, is_dark: bool) -> str {
-    let .Some(rules) = between_of(text, "<style>", "</style>") else { return text.clone() }
-    let light = between_of(rules, "path{fill:", "}") ?? return text.clone()
-    let dark = between_of(rules, "(prefers-color-scheme:dark){path{fill:", "}") ?? light
-    text.replace(rules, "").replace("<svg ", "<svg fill=\"${if is_dark { dark } else { light }}\" ")
-}
-priv fn between_of(text: str, start: str, end: str) -> Option<str> {
-    let from = (text.find(start) ?? return .None) + start.len()
-    let to = text[from..text.len()].find(end) ?? return .None
-    .Some(text[from..from + to].clone())
-}
-
-/// Changes light and dark.
-priv fn invert(mut rgba: Vec<u8>) { for i in 0..rgba.len() { if i % 4 != 3 { rgba[i] = 255 - rgba[i] } } }
-
-/// The pixels of a picture in one size.
-priv fn Read.painted(r: Read, key: Shown) -> Option<Vec<u8>> {
-    match r {
-        .Shapes(s) => {
-            let text = if key.turn == 0 { "${s.start}${s.end}" } else {
-                let turn = key.turn.to_f64() * 360.0 / STEPS
-                "${s.start}<g transform=\"rotate($turn ${s.x} ${s.y})\">${s.end.replace("</svg>", "</g></svg>")}"
-            }
-            let done = (try svg.render(std.bytes.of_str(text), key.width.to_u64(), key.height.to_u64())).ok()
-            let .Some(surface) = move done else { return .None }
-            let pixels = surface.pixels.clone()
-            if s.inverts { invert(mut pixels) }
-            .Some(move pixels)
-        }
-        .Pixels(p) => {
-            if p.w == key.width && p.h == key.height { return .Some(p.pixels.clone()) }
-            let done = (try image.resize(p, key.width, key.height)).ok()
-            let .Some(out) = move done else { return .None }
-            .Some(out.pixels)
-        }
-        .Nothing => .None
-    }
 }

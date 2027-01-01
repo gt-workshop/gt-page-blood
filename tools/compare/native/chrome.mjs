@@ -10,6 +10,18 @@ const require = createRequire(
 );
 const { chromium } = require('playwright-core');
 
+/** Runs in the page: whether nothing in it has the focus. */
+const hasNoFocus = () => document.activeElement === document.body;
+/** After the last stop Chrome goes on in its own toolbar. The window of an app begins again, as after another Tab. */
+function goRound(page) {
+  const press = page.keyboard.press.bind(page.keyboard);
+  page.keyboard.press = async (key, options) => {
+    await press(key, options);
+    const isTab = key === 'Tab' || key === 'Shift+Tab';
+    if (isTab && (await page.evaluate(hasNoFocus))) await press(key, options);
+  };
+}
+
 /**
  * A browser that draws two pixels for each point, as a Mac's own display has them. When it only pretends to, which is
  * what Playwright makes of a scale, letters have other edges.
@@ -46,6 +58,7 @@ export async function openBrowser() {
         await measure(size);
       };
       await measure(options.viewport);
+      goRound(page);
       const draw = (clip) =>
         devtools.send('Page.captureScreenshot', {
           format: 'png',
@@ -87,9 +100,6 @@ function takeMessage() {
   return noted.at(-1)?.match(/^hint at (?:".*"|undefined): (.*)$/s)?.[1];
 }
 
-/** Runs in the page: whether nothing in it has the focus. */
-const hasNoFocus = () => document.activeElement === document.body;
-
 /** A scene as it is for a window: with what it says about that in `native`. */
 export const inWindow = (scene) => ({ ...scene, ...scene.native });
 
@@ -106,15 +116,7 @@ export async function playInChrome(scene, app, opened) {
         message: await person.page.evaluate(takeMessage),
       });
     };
-    // After the last stop Chrome goes on in its own toolbar. The window of an app begins again, as after another Tab.
-    const walk = async (times, options) => {
-      for (let i = 0; i < times; i++) {
-        await person.walk(1, options);
-        if (await person.page.evaluate(hasNoFocus))
-          await person.walk(1, options);
-      }
-    };
-    if (scene.play) await scene.play({ ...person, capture, walk });
+    if (scene.play) await scene.play({ ...person, capture });
     else await capture();
   };
   const side = { name: 'original', url: app.url, computer: app.computer };

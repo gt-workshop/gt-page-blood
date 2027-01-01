@@ -4,14 +4,19 @@ import { noise } from '../noise.mjs';
 /** Both sides count in 128ths of a point, so what is closer than half of that is the same place. */
 const NEAR = 0.004;
 
-/** Elements that only divide others into groups, by their class and those of the ones that can be around them. */
-const WRAPPERS = noise.wrappers
-  .map((selector) => selector.match(/^(.+) > \.([\w-]+)$/))
-  .filter(Boolean)
-  .map(([, around, own]) => ({
-    around: [...around.matchAll(/\.([\w-]+)/g)].map(([, one]) => one),
-    own,
-  }));
+/** Selectors by their class and those of the ones that can be around them. */
+const byClass = (selectors) =>
+  selectors
+    .map((selector) => selector.match(/^(.+) > \.([\w-]+)$/))
+    .filter(Boolean)
+    .map(([, around, own]) => ({
+      around: [...around.matchAll(/\.([\w-]+)/g)].map(([, one]) => one),
+      own,
+    }));
+/** Elements that only divide others into groups. */
+const WRAPPERS = byClass(noise.wrappers);
+/** Those that count as the last ones in what is around them. */
+const LAST = byClass(noise.last);
 const classesOf = (text) =>
   text
     .split(' ')
@@ -19,6 +24,10 @@ const classesOf = (text) =>
     .map((one) => noise.names[one] ?? one);
 const has = ({ tag, text }, name) =>
   Boolean(tag) && classesOf(text).includes(name);
+const isOneOf = (list, node, outer) =>
+  list.some(
+    ({ around, own }) => has(node, own) && around.some((one) => has(outer, one))
+  );
 
 /** What somebody sees or clicks, whatever is drawn for it. */
 const THINGS = new Set(
@@ -30,7 +39,8 @@ const THINGS = new Set(
 
 /**
  * The lines of ./read.mjs as a tree. Texts beside each other are one. `isSeen` says that somebody can see a thing itself,
- * and `holds` that there is such a thing in it. Only the original says what is drawn for an element.
+ * and `holds` that there is such a thing in it. Only the original says what is drawn for an element, so `isKnown` and
+ * `shows` are the same without that.
  */
 function grow(lines) {
   const tree = { tag: 'window', text: '', children: [] };
@@ -44,13 +54,7 @@ function grow(lines) {
       before.rect = joinedRect(before.rect, rect);
       continue;
     }
-    const isWrapper = WRAPPERS.some(
-      ({ around: lists, own }) =>
-        tag &&
-        classesOf(text).includes(own) &&
-        lists.some((one) => has(around, one))
-    );
-    if (isWrapper) {
+    if (isOneOf(WRAPPERS, { tag, text }, around)) {
       path.push(around);
       continue;
     }
@@ -58,18 +62,22 @@ function grow(lines) {
       tag,
       text: tag ? classesOf(text).join(' ') : text,
       rect: rect ?? undefined,
-      isSeen: !tag || isDrawn || THINGS.has(tag),
+      isKnown: !tag || THINGS.has(tag),
       children: [],
     };
+    node.isSeen = node.isKnown || isDrawn;
     around.children.push(node);
     path.push(node);
   }
   takeControls(tree);
   (function look(node) {
+    const isLast = (child) => isOneOf(LAST, child, node);
+    if (node.children.some(isLast))
+      node.children.sort((a, b) => isLast(a) - isLast(b));
     for (const child of node.children) look(child);
-    node.holds = inside(node).some(
-      (one) => (one.isSeen && one.rect) || one.holds
-    );
+    const all = inside(node);
+    node.holds = all.some((one) => (one.isSeen && one.rect) || one.holds);
+    node.shows = all.some((one) => (one.isKnown && one.rect) || one.shows);
   })(tree);
   return tree;
 }
@@ -91,7 +99,9 @@ function joinedRect(a, b) {
 function takeControls(tree) {
   const found = [];
   let sight;
-  const isControls = (node) => has(node, 'jsx-controls') || node.tag === INSIDE;
+  // One around all of them has no place.
+  const isControls = (node) =>
+    has(node, 'jsx-controls') || (node.tag === INSIDE && node.rect);
   (function visit(node) {
     if (has(node, 'scroll-page')) sight = node.rect;
     found.push(...node.children.filter(isControls));
@@ -233,8 +243,8 @@ export function comparePlaces(original, native, without = []) {
       }
       if (!one.tag && one.text !== two.text)
         say(`${called(two)} should be ${called(one)}`);
-      if (one.isSeen ? !one.rect !== !two.rect : one.holds !== two.holds) {
-        const isThere = one.isSeen ? one.rect : one.holds;
+      if (one.isSeen ? !one.rect !== !two.rect : one.shows !== two.shows) {
+        const isThere = one.isSeen ? one.rect : one.shows;
         differs(
           `${called(one)} can only be seen in ${isThere ? 'the original' : 'the native window'}`
         );

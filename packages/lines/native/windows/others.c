@@ -204,9 +204,12 @@ static Face *substitute_for(Face *face, uint32_t c, const WCHAR *names) {
 
 // The font that shows a character which the face doesn't have, or 0 when nothing on this computer has it. `kind` is 1 for a
 // Chinese character, 2 for an emoji that is shown as text, 3 for one in color, and 4 for the font of pages that ask for none.
+// From 5 on it is one that the CSS of our pages names after ours: Arial, `sans-serif` and `monospace`.
 uint64_t lines_other(uint64_t handle, uint32_t c, uint32_t kind) {
   Face *face = (Face *)(uintptr_t)handle;
   if (!face) return 0;
   if (kind == 4) return (uint64_t)(uintptr_t)first_of(face, L"Times New Roman\0Arial\0");
+  // Nobody has worked out yet which fonts Chrome takes for those here.
+  if (kind > 4) return 0;
   return (uint64_t)(uintptr_t)substitute_for(face, c, kind == 3 ? COLORED_EMOJI : kind == 2 ? PLAIN_EMOJI : NULL);
 }

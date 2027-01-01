@@ -3,17 +3,18 @@
 //   measure()    one run in a fresh profile: { coldStart, typing: [..], initialGrade, regrade, reopen }, in milliseconds,
 //                and more lists or numbers by the names in report.mjs
 //   stop()       ends what `start` has begun
-//
-// The native app gets an entry here that drives its window in its own way and gives the same numbers.
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { APP } from '../../apps/native/test/smoke/door.ts';
 import { Built, serve } from '../../apps/web/serve/server.ts';
-import { measure } from './page.mjs';
+import { measure as inWindow } from './window.mjs';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
+/** Only this needs Chrome and a built `gt-grader`. */
+const inPage = async (url) => (await import('./page.mjs')).measure(url);
 
 export const VERSIONS = {
   ours: {
@@ -26,9 +27,16 @@ export const VERSIONS = {
       await new Promise((ready) => server.once('listening', ready));
       const url = `http://localhost:${server.address().port}/`;
       return {
-        measure: () => measure(url),
+        measure: () => inPage(url),
         stop: () => new Promise((done) => server.close(done)),
       };
+    },
+  },
+  app: {
+    isOurs: true,
+    async start() {
+      assert.ok(existsSync(APP), 'Run `pnpm build:desktop` first');
+      return { measure: () => inWindow(APP), stop() {} };
     },
   },
   original: {
@@ -49,7 +57,7 @@ export const VERSIONS = {
       });
       const [url] = server.resolvedUrls.local;
       return {
-        measure: () => measure(url),
+        measure: () => inPage(url),
         async stop() {
           await server.close();
           process.chdir(cwd);
