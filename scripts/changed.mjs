@@ -56,10 +56,10 @@ function ownerOf(path, packages) {
     if (packages.has(nameOf(dir))) return nameOf(dir);
 }
 
-/** The packages of ours in a manifest. Those of Blood say where they come from. */
+/** The packages of ours in a manifest. Those of Blood say where they come from, and one of them has our changes. */
 const dependencies = (manifest) =>
   [...manifest.matchAll(/Dep\s*\{[^}]*?name:\s*"([^"]+)"[^}]*/g)]
-    .filter(([dep]) => !dep.includes('source:'))
+    .filter(([dep, name]) => name === 'ui' || !dep.includes('source:'))
     .map(([, name]) => name);
 
 /** The packages from whose files a test imports, and those of which it builds a program: `['doc', 'json']`. */
@@ -101,7 +101,10 @@ export function affected(files, packages) {
       .filter(Boolean);
   const isCode = (path) =>
     ![UNIT, SCRIPT, TEXT].some((pattern) => pattern.test(path));
-  const code = withUsers(changed(isCode), packages, 'uses');
+  const ui = has(/^tools\/ui\/.*(?<!\.md)$/) ? ['ui'] : [];
+  const code = withUsers([...changed(isCode), ...ui], packages, 'uses').filter(
+    (name) => name !== 'ui'
+  );
   const units = changed((path) => UNIT.test(path));
   const scripts = changed((path) => SCRIPT.test(path) && !TEXT.test(path));
 
@@ -109,7 +112,7 @@ export function affected(files, packages) {
   const compiler = all || has(/^tools\/bloodjs\/.*(?<!\.md)$/);
   return {
     lint: files.length > 0,
-    types: all || has(/^packages\/.*\.blood$/),
+    types: all || ui.length > 0 || has(/^packages\/.*\.blood$/),
     tools: all || has(/^(?:scripts|tools)\//),
     unit: all || [...new Set([...code, ...units])].sort(),
     web: compiler || has(/^apps\//) || code.some((name) => WEB.test(name)),

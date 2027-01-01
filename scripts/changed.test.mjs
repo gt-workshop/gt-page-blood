@@ -7,7 +7,10 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { affected, changedFiles, readPackages } from './changed.mjs';
 
-/** A small repository: `page` uses `doc`, which uses `chars`. The tests of `paint` borrow from those of `doc`. */
+/**
+ * A small repository: `page` uses `doc`, which uses `chars`. The tests of `paint` borrow from those of `doc`, and
+ * `paint.native` draws with Blood's `ui`.
+ */
 const PACKAGES = new Map(
   Object.entries({
     chars: { uses: [], tests: [] },
@@ -17,6 +20,7 @@ const PACKAGES = new Map(
     page: { uses: ['doc'], tests: [] },
     'page.web': { uses: ['page', 'js'], tests: [] },
     paint: { uses: [], tests: ['doc'] },
+    'paint.native': { uses: ['paint', 'ui'], tests: [] },
   })
 );
 const NOTHING = {
@@ -36,8 +40,8 @@ const CHANGES = {
   'packages/doc/test/README.md': {},
   'packages/paint/paint.blood': {
     types: true,
-    unit: ['paint'],
-    js: ['paint'],
+    unit: ['paint', 'paint.native'],
+    js: ['paint', 'paint.native'],
   },
   'packages/doc/steps/insert.blood': {
     types: true,
@@ -60,6 +64,13 @@ const CHANGES = {
   'apps/web/serve.ts': { web: true },
   'apps/docs/content/page/index.md': { web: true },
   'tools/compare/play.mjs': { tools: true },
+  'tools/ui/README.md': { tools: true },
+  'tools/ui/fonts.patch': {
+    types: true,
+    tools: true,
+    unit: ['paint.native'],
+    js: ['paint.native'],
+  },
   'tools/bloodjs/README.md': { tools: true },
   'tools/bloodjs/js/emit.blood': {
     tools: true,
@@ -101,7 +112,7 @@ test('the packages of this repository', () => {
   assert.ok(js.includes('page'));
   for (const [name, one] of packages)
     for (const used of [...one.uses, ...one.tests])
-      assert.ok(packages.has(used), `${name} uses ${used}`);
+      assert.ok(used === 'ui' || packages.has(used), `${name} uses ${used}`);
 });
 
 test('changed files are the committed, the edited and the new ones', (t) => {
