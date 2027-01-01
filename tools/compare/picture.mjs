@@ -23,31 +23,50 @@ export function decode(file) {
   const raw = inflateSync(Buffer.concat(parts));
   const stride = width * channels;
   const pixels = Buffer.alloc(width * height * 4, 255);
-  let previous = Buffer.alloc(stride);
   for (let y = 0; y < height; y++) {
-    const start = y * (stride + 1);
-    const filter = raw[start];
-    const row = raw.subarray(start + 1, start + 1 + stride);
-    for (let i = 0; i < stride; i++) {
-      const left = i < channels ? 0 : row[i - channels];
-      const up = previous[i];
-      const corner = i < channels ? 0 : previous[i - channels];
-      if (filter === 1) row[i] += left;
-      else if (filter === 2) row[i] += up;
-      else if (filter === 3) row[i] += (left + up) >> 1;
-      else if (filter === 4) {
-        const guess = left + up - corner;
-        const a = Math.abs(guess - left);
-        const b = Math.abs(guess - up);
-        const c = Math.abs(guess - corner);
-        row[i] += a <= b && a <= c ? left : b <= c ? up : corner;
+    const from = y * (stride + 1) + 1;
+    unfilter(raw, from, stride, channels);
+    let at = y * width * 4;
+    if (channels === 4) raw.copy(pixels, at, from, from + stride);
+    else
+      for (let i = from; i < from + stride; i += 3, at += 4) {
+        pixels[at] = raw[i];
+        pixels[at + 1] = raw[i + 1];
+        pixels[at + 2] = raw[i + 2];
       }
-    }
-    for (let x = 0; x < width; x++)
-      row.copy(pixels, (y * width + x) * 4, x * channels, (x + 1) * channels);
-    previous = row;
   }
   return { width, height, pixels };
+}
+
+/**
+ * Gives the row that starts at `from` its real bytes. In the file, each is only what has to be added to a guess from the
+ * bytes before it and above it. The byte in front of a row says which guess. A picture has millions of them, so this is
+ * written to be fast.
+ */
+function unfilter(raw, from, stride, channels) {
+  const [filter, end, line] = [raw[from - 1], from + stride, stride + 1];
+  const isFirst = from === 1;
+  if (filter === 1 || (filter === 4 && isFirst))
+    for (let i = from + channels; i < end; i++) raw[i] += raw[i - channels];
+  else if (filter === 2 && !isFirst)
+    for (let i = from; i < end; i++) raw[i] += raw[i - line];
+  else if (filter === 3)
+    for (let i = from; i < end; i++) {
+      const left = i < from + channels ? 0 : raw[i - channels];
+      raw[i] += (left + (isFirst ? 0 : raw[i - line])) >> 1;
+    }
+  else if (filter === 4) {
+    for (let i = from; i < from + channels; i++) raw[i] += raw[i - line];
+    for (let i = from + channels; i < end; i++) {
+      const left = raw[i - channels];
+      const up = raw[i - line];
+      const corner = raw[i - line - channels];
+      const a = Math.abs(up - corner);
+      const b = Math.abs(left - corner);
+      const c = Math.abs(left + up - 2 * corner);
+      raw[i] += a <= b && a <= c ? left : b <= c ? up : corner;
+    }
+  }
 }
 
 /** Up to this much of 255, nobody sees that a color is another one. */

@@ -6,7 +6,6 @@
  */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { once } from 'node:events';
 import {
   cpSync,
   mkdirSync,
@@ -14,13 +13,12 @@ import {
   readFileSync,
   writeFileSync,
 } from 'node:fs';
-import { createServer, type IncomingMessage } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { NAME } from '../../build/about.ts';
 import { signForHere } from '../../build/mac-app.ts';
 import { writeUpdate } from '../../build/mac-installer.ts';
+import { programIn } from '../../build/program.ts';
 import { run } from '../../build/run.ts';
 import {
   APP,
@@ -31,6 +29,7 @@ import {
   start,
   tell,
 } from './door.ts';
+import { serve } from './shop.ts';
 
 const MADE_UP = 'org.example.gt-page-smoke-test';
 
@@ -62,21 +61,6 @@ function versionOf(folder: string, version: string, feed: string) {
   return app;
 }
 
-/** A folder on the web. It remembers who asked for what. */
-async function serve(t: TestContext, folder: string) {
-  const asked: IncomingMessage[] = [];
-  const server = createServer((request, answer) => {
-    asked.push(request);
-    answer.end(
-      readFileSync(join(folder, new URL(request.url!, 'http://a').pathname))
-    );
-  });
-  t.after(() => server.close());
-  await once(server.listen(0, '127.0.0.1'), 'listening');
-  const { port } = server.address() as AddressInfo;
-  return { asked, url: `http://127.0.0.1:${port}/` };
-}
-
 test(
   'an app replaces itself with its next version',
   { skip: process.platform !== 'darwin' },
@@ -93,7 +77,7 @@ test(
     const installed = versionOf(join(work, 'installed'), '1.0.0', feed);
     writeUpdate(versionOf(join(work, 'next'), '1.1.0', feed), '1.1.0', shop);
 
-    const old = start(t, data, installed);
+    const old = start(t, data, programIn(installed));
     assert.equal(await old.tell('version'), '1.0.0');
     assert.equal(await old.tell('update check'), 'true');
     assert.match(await phase(data, /Available|Failed/), /Available/);
@@ -111,13 +95,10 @@ test(
     assert.match(await phase(data, /Current|Available|Failed/), /Current/);
     assert.equal(await quit(data), 'true');
 
-    assert.deepEqual(
-      asked.map((request) => `${request.method} ${request.url}`),
-      [
-        'GET /latest-mac.yml',
-        'GET /GT-Page-macOS-universal.zip',
-        'GET /latest-mac.yml',
-      ]
-    );
+    assert.deepEqual(asked, [
+      'GET /latest-mac.yml',
+      'GET /GT-Page-macOS-universal.zip',
+      'GET /latest-mac.yml',
+    ]);
   }
 );
