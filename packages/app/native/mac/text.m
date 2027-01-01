@@ -67,3 +67,5 @@ double gt_app_blink(void) {
     begin();
     return blink;
 }
+// Each app has a size of its own for its text here, and a browser doesn't ask for it.
+double gt_app_text_size(uint64_t window) { return (void)window, 1; }
