@@ -51,7 +51,7 @@ pnpm install --frozen-lockfile
 pnpm dev:web
 ```
 
-Open [localhost:9463](http://localhost:9463/) in your browser. The first start also builds our compiler, which takes about a minute. After that, the page loads itself again when you change something. To launch [the desktop app](apps/native/README.md) instead, run `pnpm dev`.
+Open [localhost:9463](http://localhost:9463/) in your browser. The first start also builds our compiler, which takes a minute on a fast computer and up to a quarter of an hour on a small one. After that, the page loads itself again when you change something. To launch [the desktop app](apps/native/README.md) instead, run `pnpm dev`.
 
 | Command                          | What it does                                                                                                 |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------ |
