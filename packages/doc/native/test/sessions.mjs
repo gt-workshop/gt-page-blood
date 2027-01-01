@@ -16,6 +16,8 @@ const OWN_STYLE = `
   .jsx-body:empty, [data-closed] > .jsx-body { display: none }
   .jsx-inline { padding: 2px 4px } .jsx-inline > .jsx-controls { font-size: 12px }
   .ProseMirror img.google-image { display: inline-block; width: 30px; height: 20px }
+  /* Our page has this for all pictures, so that one that ProseMirror hides has a line of its own. */
+  .ProseMirror img.ProseMirror-separator { display: block; width: 100%; height: auto; margin: 1.3em 0 1.55em }
   .ProseMirror table { margin: 1.2em 0; font-size: 0.94em }
   .ProseMirror td { padding: 0.35em 0.65em; border: 1px solid; vertical-align: top; overflow-wrap: anywhere }
   .ProseMirror td p { margin: 0 }
