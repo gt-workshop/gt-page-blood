@@ -1,4 +1,4 @@
-/** The stylesheets of the app, which are those of the website's editor and of what only the app has. */
+/** The stylesheets of the app, which are those of the website's editor. */
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { root } from './folders.ts';
@@ -8,14 +8,18 @@ const style = (path: string) => join(root, 'apps/page/src', path);
 /** What each of the app's files is made of, where a later one wins over those before it. */
 export const STYLES = {
   'styles.css': [
-    'workspace/host.css',
-    'workspace/githubCommit.css',
-    'workspace/githubSettings.css',
-    'editor/page.css',
-    'editor/surfaces.css',
-    'workspace/githubProject.css',
-    'workspace/githubTree.css',
-  ].map(style),
+    ...[
+      'workspace/host.css',
+      'workspace/githubCommit.css',
+      'workspace/githubSettings.css',
+      'editor/page.css',
+      'editor/surfaces.css',
+      'workspace/githubProject.css',
+      'workspace/githubTree.css',
+    ].map(style),
+    // What makes a large library fast.
+    join(root, 'apps/web/page/rows.css'),
+  ],
   'mdx.css': ['editor/mdx.css', 'editor/mdxDocs.css'].map(style),
 };
 
