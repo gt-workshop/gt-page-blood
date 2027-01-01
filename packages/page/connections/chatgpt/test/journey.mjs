@@ -52,6 +52,8 @@ export class Journey {
   path = [];
   visits = 0;
   documents = 0;
+  /** Whether somebody has loaded the window again at any time so far. */
+  hasReloaded = false;
   /**
    * `kind` says what somebody does most: tries again and again what doesn't work, writes, decides about the account, or does
    * all there is.
@@ -68,7 +70,6 @@ export class Journey {
   /** Starts the app in both versions. */
   async start() {
     const build = pick(this.builds);
-    this.hasReloaded = false;
     this.theirs = this.computer.theirs(build);
     await settle();
     this.ours = this.computer.ours(this.screen, build);
@@ -425,7 +426,8 @@ export class Journey {
       [...ours.orphans, ...ours.jobs].filter(
         (one) => one.job.$ === name && one.isStarted
       );
-    // Ours reads them again, and then doesn't know which ones were used since they were written.
+    // Ours reads them again, and then doesn't know which ones were used since they were written. So it writes them in another
+    // order from then on.
     const inOrder = (all) =>
       this.hasReloaded
         ? all?.toSorted((a, b) => (a.key < b.key ? -1 : 1))

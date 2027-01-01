@@ -80,6 +80,22 @@ test "a box is where it was asked for, over what came before it" {
     }
 }
 
+test "a box that may end between two pixels covers a part of them, and any other none or all" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let seen = shown { mut c =>
+            c.fill_exactly(paint.rect(10.125, 10.25, 20.0, 20.0), color(BLACK))
+            c.fill(paint.rect(50.125, 10.25, 20.0, 20.0), color(BLACK))
+        }
+        let .Some(p) = move seen else { return std.test.skip("There are no windows here") }
+        // It covers three quarters of a pixel on the left, one on the right, and half of one above and below.
+        let edges: Vec<(u32, u32, f64)> = [
+            (20, 40, 63.75), (60, 40, 191.25), (40, 20, 127.5), (40, 60, 127.5), (19, 40, 255.0), (21, 40, 0.0)
+        ]
+        for (x, y, light) in edges { assert std.f64.abs(light_of(p, x.to_f64(), y.to_f64()) - light) <= 2.0 }
+        for (x, y, _) in edges { assert p.color(x + 80, y) == WHITE || p.color(x + 80, y) == BLACK }
+    }
+}
+
 test "one color runs into another from the top of a box to its bottom" {
     provide { ui.WindowHost, std.sys.SystemFs } {
         let seen = shown { mut c =>
@@ -351,6 +367,42 @@ test "a drawing on a box that is half seen with it has the color behind both in 
         let .Some(p) = move seen else { return std.test.skip("There are no windows here") }
         assert are_near(p.color(10, 40), 0x808080) && are_near(p.color(30, 40), 0xff8080)
         assert are_near(p.color(40, 40), 0xbf8080) && are_near(p.color(41, 40), 0x808080)
+    }
+}
+
+test "a GIF shows its next frame when it is time for that" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        // One pixel that is red for 50 ms and then blue.
+        let file: Vec<u8> = []
+        file.push_bytes(b"GIF89a")
+        file.push_bytes([1, 0, 1, 0, 0x91, 0, 0, 0, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 0])
+        for color in [0x4cu8, 0x54] {
+            file.push_bytes([0x21, 0xf9, 4, 4, 5, 0, 0, 0, 0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, color, 1, 0])
+        }
+        file.push(0x3b)
+        let .Some(w) = open(Opening { title: "Test", width: 20.0, height: 20.0, fonts: [], folder: "", is_hidden: true }) else {
+            return std.test.skip("There are no windows here")
+        }
+        let c = paint.Canvas.new()
+        let picture = c.pictures.photo(move file)
+        let at = paint.rect(0.0, 0.0, 20.0, 20.0)
+        c.add(.Picture(paint.Picture { at, picture }))
+        w.show(c, false, 7.0)
+        assert w.pixels().color(20, 20) == RED && w.next_frame() == .Some(57.0)
+        // Nothing goes on while nobody sees the window, or while the picture is out of sight.
+        w.set_seen(false)
+        assert w.next_frame() == .None
+        w.set_seen(true)
+        c.clear()
+        w.show(c, false, 30.0)
+        assert w.next_frame() == .None
+        c.add(.Picture(paint.Picture { at, picture }))
+        let steps: Vec<(f64, u32, Option<f64>)> = [(56.0, RED, .Some(57.0)), (57.0, BLUE, .Some(107.0)), (107.0, BLUE, .None)]
+        for (now, color, next) in steps {
+            w.show(c, false, now)
+            assert w.pixels().color(20, 20) == color && w.next_frame() == next
+        }
+        w.close()
     }
 }
 

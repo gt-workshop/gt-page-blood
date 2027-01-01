@@ -57,7 +57,8 @@ priv fn Screen.hear_of(mut s: Screen, system: styles.Window) {
     s.system = system
 }
 
-/// Says whether a page or a step is scrolled in one movement, as most systems want it. Otherwise it's there at once.
+/// Says whether the wheel, keys and bars scroll in movements that take some time, as most systems want it. Otherwise everything
+/// is there at once.
 pub fn Screen.let_glide(mut s: Screen, glides: bool) { s.glides = glides }
 
 /// The window as the stylesheet sees it.
@@ -66,9 +67,12 @@ pub fn Screen.size(s: Screen) -> styles.Window {
 }
 /// What goes on with the elements, as the stylesheet sees it.
 fn Screen.goes_on(s: Screen) -> styles.Now {
+    let pressed = if s.controls.held_down == view.NOWHERE { s.mouse.pressed } else { s.controls.held_down }
     styles.Now {
         hover: s.elements.node(s.mouse.hover)
-        press: s.elements.node(if s.controls.held_down == view.NOWHERE { s.mouse.pressed } else { s.controls.held_down })
+        press: s.elements.node(pressed)
+        hover_for: s.elements.node(s.control_labeled_around(s.mouse.hover))
+        press_for: s.elements.node(s.control_labeled_around(pressed))
         // Nothing looks like that while somebody works in another window.
         focus: if s.controls.is_away { view.NOWHERE } else { s.elements.node(s.focus.at) }
         shows_focus: s.focus.is_shown
@@ -105,7 +109,7 @@ pub fn Screen.settle(mut s: Screen) needs { lines.Measure } {
 fn Screen.guest_nodes(s: Screen) -> Vec<u32> { [i.to_u32() for i in 0..s.tree.nodes.len() if s.tree.nodes[i].foreign] }
 /// Where a guest is, if it can be seen. This is right once everything has settled, and also while the window still has to
 /// follow the guest, see [[Screen.take_shift]].
-fn Screen.guest_place(s: Screen, node: u32) -> Option<Place> {
+pub fn Screen.guest_place(s: Screen, node: u32) -> Option<Place> {
     let p = s.layout.plan()
     let i = p.box_of(node)
     if i == view.NOWHERE { return .None }
@@ -121,11 +125,12 @@ fn Screen.width_to_ask(mut s: Screen, node: u32, place: Place) -> Option<f64> {
 }
 /// Takes in how high a guest is. Everything gets its place again if that is new.
 fn Screen.fit_guest(mut s: Screen, node: u32, width: f64, height: f64) needs { lines.Measure } {
-    let now = Fitted { width, height, below: std.mem.replace(mut s.below, 0.0) }
+    let (above, below) = std.mem.replace(mut s.left_around, (0.0, 0.0))
+    let now = Fitted { width, height, above, below }
     let known = s.guests.lookup(s.elements.of(node)) ?? Fitted {}
     let _ = s.guests.put(s.elements.of(node), now)
-    s.layout.set_guest(node, height, now.below)
-    if known.height == height && known.below == now.below { return }
+    s.layout.set_guest(node, height, above, below)
+    if known == (Fitted { width: known.width, ..now }) { return }
     // The layout takes back what is scrolled beyond the new end. What somebody sees has to follow its blocks before that, or a
     // page that was at its end goes up twice.
     s.take_shift(false)
@@ -155,7 +160,7 @@ fn Screen.paint(mut s: Screen) -> Vec<Gap> needs { lines.Measure } {
 fn Screen.paint_with(mut s: Screen, how: |layout.Painter, Own, mut paint.Canvas| -> ()) {
     let (open, fading, window, painted, bars) = (s.nodes_in_front(), s.fading_lists(), s.size(), s.painted(), s.bars_now())
     let selection: Option<layout.Selection> = if s.selected() is .Some(all) {
-        .Some(.{ all: s.layout.plan().trimmed(s.tree, all), is_active: painted.is_active })
+        .Some(.{ all: s.layout.plan().trimmed(s.tree, all), colors: painted.selected })
     } else { .None }
     let tree: view view.Tree = s.tree
     let looks: view styles.Page = s.looks
@@ -192,12 +197,27 @@ fn Own.paint(o: Own, mut c: paint.Canvas, hole: layout.Hole) needs { lines.Measu
     for cross in o.crosses { if cross.node == hole.node { cross.paint(mut c, hole.at, look.style, how.scale) } }
 }
 
+/// How long a display takes for a picture at most, in milliseconds. It doesn't say when it is done with one that nobody sees.
+priv const LONGEST: f64 = 100.0
+
+/// Until when the next picture has to wait, if the display still has the last one. It can be ready sooner, and everything else
+/// goes on meanwhile.
+fn Screen.held_up_until(s: Screen) -> Option<f64> {
+    let at = s.given_at? + LONGEST
+    if s.now < at { .Some(at) } else { .None }
+}
+/// Whether something has happened that the window doesn't show yet.
+pub fn Screen.is_behind(s: Screen) -> bool { !s.is_shown || !(s.stale is .Nothing) }
+
 /// Shows the canvas, unless the window has it already. Says whether it has done that.
 fn Screen.present(mut s: Screen) -> bool needs { std.sys.Fs, ui.WindowHost } {
     s.show_cursor()
-    if s.is_shown { return false }
+    // A GIF can need its next frame while everything else stays as it is.
+    let is_due = s.window.next_frame() is .Some(at) && at <= s.now
+    if s.is_shown && !is_due { return false }
     s.is_shown = true
-    s.window.show(s.canvas, s.moves())
+    s.window.show(s.canvas, s.moves(), s.now)
+    if s.window.tells_when_free { s.given_at = .Some(s.now) }
     if std.mem.replace(mut s.ends_composing, false) { let _ = s.window.ui.set_ime_cursor(ui.ImeCursor.inactive()) }
     let _ = s.window.ui.set_ime_cursor(s.ime_cursor())
     s.show_title()

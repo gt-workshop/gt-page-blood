@@ -1,22 +1,20 @@
 /// Paints fields: what they hold, what is selected there, and the cursor.
 namespace view.native
 
-/// How long the cursor can be seen, and then can't, in milliseconds.
-const BLINK: f64 = 500.0
-
 /// How a field has to be painted now.
 @derive(Copy)
 struct Painted {
-    /// Whether keys write there, and whether the window is the one in which people work.
+    /// Whether keys write there.
     has_focus: bool = false
-    is_active: bool = false
     has_cursor: bool = false
+    /// The colors of what is selected.
+    selected: styles.Selected = .{}
     /// Where something would go that somebody drags over the field.
     drops_at: Option<lines.Spot> = .None
     scale: f64
 }
 fn Screen.painted(s: Screen) -> Painted {
-    Painted { has_focus: true, is_active: !s.controls.is_away, has_cursor: s.shows_cursor(), scale: s.window.scale }
+    Painted { has_focus: true, has_cursor: s.shows_cursor(), selected: s.selected_colors(), scale: s.window.scale }
 }
 
 /// Paints what is inside of a field.
@@ -35,33 +33,35 @@ fn Own.paint_field(o: Own, mut c: paint.Canvas, w: Written, look: styles.Look, h
         let hint = look.part(.Placeholder) ?? s
         if o.tree.attr(hole.node, .Placeholder) is .Some(text) { paint_hint(mut c, text, f, o.families, hint, at, contrast) }
     } else if s.ink.plate(contrast) is .Some(color) { lines.drawing.paint_plates(mut c, f.shown, left, top, color) }
-    let in_contrast = s.ink.selected(contrast)
-    if how.has_focus {
-        let ground = if in_contrast is .Some((ground, _)) { ground } else { s.ink.behind_selected(how.is_active) }
-        for r in f.selection() { c.fill(placed(r, at).snapped(how.scale), ground) }
+    // Behind what is selected, and its letters if they get a color of their own.
+    let ground = s.ink.behind_selected(how.selected)
+    let letters: Option<styles.Color> = if how.selected.letters is .Some(color) { .Some(styles.rgba(color)) } else { .None }
+    if s.ink.selected(contrast) is .Some((behind, before)) {
+        ground = behind
+        letters = .Some(before)
     }
+    if how.has_focus { for r in f.selection() { c.fill(placed(r, at).snapped(how.scale), ground) } }
     let underlined = wrong_in(f, w.proof.marks, room, top)
     let selected: Option<(u64, u64)> = if how.has_focus { .Some((f.ends.from(), f.ends.to())) } else { .None }
     spelling.underline(mut c, f.shown, [s for s in underlined if s.is_below(f.shown, selected)], left, top)
-    // The ground is there already. Only a contrast theme has a color for the letters in front of it.
-    let chosen: Option<lines.drawing.Selected> = if in_contrast is .Some((_, letters)) && selected is .Some((from, to)) {
-        .Some(lines.drawing.Selected { from, to, color: letters })
-    } else { .None }
+    let chosen: Option<lines.drawing.Selected> = .None
+    if selected is .Some((from, to)) && letters is .Some(color) { chosen = .Some(lines.drawing.Selected { from, to, color }) }
     paint_lines(mut c, f.shown, left, top, s, room, chosen)
     spelling.underline(mut c, f.shown, [s for s in underlined if !s.is_below(f.shown, selected)], left, top)
-    if f.marked is .Some(m) { paint_marked(mut c, f, m, at, s.ink.color) }
+    if f.marked is .Some(m) { paint_marked(mut c, f, m, at, o.families, s, how.scale) }
     if how.has_cursor && !f.ends.is_range() && !f.rules.is_fixed { c.fill(placed(f.cursor(), at).snapped(how.scale), s.ink.color) }
     if how.drops_at is .Some(spot) { c.fill(placed(f.cursor_at(spot), at).snapped(how.scale), s.ink.color) }
     c.end_clip()
 }
-/// Paints the letters of a text whose top left corner is at `x` and `y`, as far as they can be seen.
+/// Paints the letters of a text whose top left corner is at `x` and `y`, as far as they can be seen. What is selected can have
+/// letters of another color.
 priv fn paint_lines(
-    mut c: paint.Canvas, l: lines.Layout, x: f64, y: f64, s: styles.Style, seen: paint.Rect, chosen: Option<lines.drawing.Selected> = .None
+    mut c: paint.Canvas, l: lines.Layout, x: f64, y: f64, s: styles.Style, seen: paint.Rect, selected: Option<lines.drawing.Selected>
 ) needs { lines.Measure } {
     for n in 0..l.lines.len() {
         let line = l.lines[n]
         if y + line.top + line.height < seen.y || y + line.top > seen.bottom() { continue }
-        for p in l.pieces_of(line) { lines.drawing.paint_piece(mut c, l, n, p, x, y, s.letters, s.ink.color, [], chosen.clone()) }
+        for p in l.pieces_of(line) { lines.drawing.paint_piece(mut c, l, n, p, x, y, s.letters, s.ink.color, [], selected) }
     }
 }
 priv fn placed(r: lines.Rect, at: paint.Rect) -> paint.Rect { paint.rect(at.x + r.left, at.y + r.top, r.width, r.height) }
@@ -75,25 +75,19 @@ priv fn paint_hint(
     let l = lines.Layout.new(lines.Paragraph.of(text, look, f.room.rules), at.w)
     let top = f.text_top() + f.shown.lines[0].baseline - l.lines[0].baseline
     if s.ink.plate(contrast) is .Some(color) { lines.drawing.paint_plates(mut c, l, at.x, at.y + top, color) }
-    paint_lines(mut c, l, at.x, at.y + top, s, at)
+    paint_lines(mut c, l, at.x, at.y + top, s, at, .None)
 }
 
-/// Text that isn't finished yet has a line below it, which is thicker where something can be chosen.
-priv fn paint_marked(mut c: paint.Canvas, f: fields.Field, m: fields.Marked, at: paint.Rect, color: styles.Color) {
-    let parts: Vec<(u64, u64, f64)> = [(m.from, m.to, 1.0)]
-    if f.ends.is_range() { parts.push((f.ends.from(), f.ends.to(), 2.0)) }
-    for (from, to, thick) in parts {
-        for r in f.rects(from, to) {
-            let box = placed(r, at)
-            c.fill(paint.rect(box.x + 1.0, box.bottom() - thick, box.w - 2.0, thick), color)
-        }
-    }
+/// Text that isn't finished yet has a line below it, and another one where something can be chosen.
+priv fn paint_marked(
+    mut c: paint.Canvas, f: fields.Field, m: fields.Marked, at: paint.Rect, families: layout.Families, s: styles.Style, scale: f64
+) needs { lines.Measure } {
+    layout.underline_marked(mut c, [placed(r, at) for r in f.rects(m.from, m.to)], families, s, scale, .All)
+    if f.ends.is_range() { layout.underline_marked(mut c, [placed(r, at) for r in f.rects(f.ends.from(), f.ends.to())], families, s, scale, .Chosen) }
 }
 
-/// Whether the cursor can be seen right now.
-fn Screen.shows_cursor(s: Screen) -> bool {
-    !s.controls.is_away && (s.is_posed || ((s.now - s.controls.still_since) / BLINK).to_u64() % 2 == 0)
-}
+/// Whether the cursor of a field can be seen right now.
+fn Screen.shows_cursor(s: Screen) -> bool { s.shows_cursor_since(s.controls.still_since) }
 /// The cursor has moved, so it is seen for a while.
 fn Screen.hold_cursor(mut s: Screen) {
     s.controls.still_since = s.now
@@ -108,9 +102,7 @@ fn Screen.next_change(s: Screen) -> Option<f64> {
     if s.next_pull() is .Some(at) { return .Some(at) }
     if s.next_turn() is .Some(at) { return .Some(at) }
     if s.controls.is_away || !s.is_field(s.focus.at) { return .None }
-    if s.is_posed { return s.next_look() }
-    let passed = ((s.now - s.controls.still_since) / BLINK).to_u64().to_f64()
-    let blinks = s.controls.still_since + (passed + 1.0) * BLINK
+    let blinks = s.next_blink(s.controls.still_since) ?? return s.next_look()
     .Some(std.num.min(blinks, s.next_look() ?? blinks))
 }
 /// Does what has to happen by now.

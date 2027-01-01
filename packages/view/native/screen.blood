@@ -32,8 +32,11 @@ pub struct Screen {
     /// What the system says about the person and their computer: whether they want little to move, their contrast theme, and what
     /// they point with. How large the window is stands elsewhere, see [[Screen.size]].
     priv system: styles.Window = .{}
-    /// Whether scrolling by a page or a step is one movement. See [[Screen.let_glide]].
+    /// How it shows selected text and a cursor.
+    system_look: SystemLook = .{}
+    /// Whether the wheel, keys and bars scroll in movements that take some time, see [[Screen.let_glide]], and those that go on.
     pub glides: bool = true
+    gliding: Vec<Glide> = []
     /// Whether it stands still for pictures that are compared, see [[Screen.pose]].
     pub is_posed: bool = false
     /// What somebody has written in fields, and all else that elements remember by themselves.
@@ -44,6 +47,10 @@ pub struct Screen {
     pub gesture: Gesture = .{}
     /// Where somebody writes, for the window in which an input method shows its words.
     pub writes_at: Option<paint.Rect> = .None
+    /// The end of what is selected that moves when somebody selects more, which is the cursor if nothing is selected. The system's
+    /// Zoom follows that, and knows this much.
+    pub head_at: Option<paint.Rect> = .None
+    priv magnified: Magnified = .{}
     /// Whether an input method is putting together a text right now, and whether it has to hear that nobody waits for it any
     /// more.
     priv is_composing: bool = false
@@ -74,8 +81,9 @@ pub struct Screen {
     /// What has to be done again before the canvas is right, and whether the window shows it.
     priv stale: Stale = .Places
     priv is_shown: bool = false
-    /// The time of the last picture.
+    /// The time of the last picture, and when the display was given one that it still has to show.
     pictured: f64 = 0.0
+    given_at: Option<f64> = .None
     /// Whether the window became wider or narrower the last time that it got another size.
     priv has_new_width: bool = false
     /// What can be scrolled, for the program that wants to know how far it is.
@@ -87,15 +95,18 @@ pub struct Screen {
     asked: u32 = view.NOWHERE
     /// The name of the one in which nobody can write now, see [[Screen.let_write]].
     only_read: str = ""
-    priv below: f64 = 0.0
+    /// The margins that the guest leaves, see [[Screen.leave_around]].
+    priv left_around: (f64, f64) = (0.0, 0.0)
     /// The parts of the tree that the guest wants to be painted in it.
     insides: Vec<u32> = []
     /// What somebody should see in one of them.
     sought: Option<Sought> = .None
-    /// When the guest wants to hear of the time, and where it wants to be seen.
+    /// When a guest wants to hear of the time. All of them hear of it then.
     priv alarm: Option<f64> = .None
+    /// Where the guest wants to be seen, and how much higher it is now above what somebody sees of it. Neither says which guest
+    /// that is, because only one asks for this so far. With a second document beside the first one they belong in [[Fitted]],
+    /// or both would scroll for one of them.
     priv wish: Option<Wish> = .None
-    /// How much higher the guest is now above what somebody sees of it.
     priv shifted: f64 = 0.0
     priv title: str = ""
     priv readers: Readers = .{}
@@ -115,9 +126,10 @@ priv enum Stale {
     Places
 }
 
-/// How high a guest is when it is this wide, and the margin below it. Nobody has asked it while the width is negative.
+/// How high a guest is when it is this wide, and the margins above and below it. Nobody has asked it while the width is
+/// negative.
 @derive(Copy, Eq)
-priv struct Fitted { width: f64 = -1.0, height: f64 = 0.0, below: f64 = 0.0 }
+priv struct Fitted { width: f64 = -1.0, height: f64 = 0.0, above: f64 = 0.0, below: f64 = 0.0 }
 
 /// A part of a guest that somebody has to see, counted from the top left corner of the guest.
 @derive(Copy)
@@ -139,9 +151,9 @@ fn Screen.spoil(mut s: Screen, how: Stale) { s.stale = std.num.max(s.stale, how)
 
 /// The guest looks different now, in a place that is as high as before.
 pub fn Screen.repaint(mut s: Screen) { s.stale = std.num.max(s.stale, .Paint) }
-/// The guest that says how high it is has a margin below that. As in a browser, it isn't a part of the guest, and can share
-/// its room with other margins there.
-pub fn Screen.leave_below(mut s: Screen, margin: f64) { s.below = margin }
+/// The guest that says how high it is has margins above and below that. As in a browser, they aren't a part of the guest, and
+/// can share their room with other margins there.
+pub fn Screen.leave_around(mut s: Screen, above: f64, below: f64) { s.left_around = (above, below) }
 /// The guest can have another height now.
 pub fn Screen.lay_out_again(mut s: Screen) {
     s.ask_guests_again()
@@ -150,7 +162,7 @@ pub fn Screen.lay_out_again(mut s: Screen) {
 /// Lets every guest say again how high it is, before the window is painted. What is around it only has to move if that is new.
 fn Screen.ask_guests_again(mut s: Screen) {
     for element in s.guests.keys_view().to_vec() {
-        if s.guests.lookup(element) is .Some(f) { let _ = s.guests.put(element, Fitted { height: f.height }) }
+        if s.guests.lookup(element) is .Some(f) { let _ = s.guests.put(element, Fitted { width: -1.0, ..f }) }
     }
 }
 
@@ -161,9 +173,12 @@ pub fn Screen.end_composing(mut s: Screen) {
     s.is_shown = false
 }
 
-/// Lets the guest hear of [[Input.Time]] after this many milliseconds, for a cursor that blinks or to scroll on. Only the
-/// last call counts.
-pub fn Screen.wake(mut s: Screen, ms: f64) { s.alarm = .Some(s.now + ms) }
+/// Lets the guest hear of [[Input.Time]] after this many milliseconds, for a cursor that blinks or to scroll on. Whoever wants
+/// that first wakes it for all, and the others ask again then.
+pub fn Screen.wake(mut s: Screen, ms: f64) {
+    let at = s.now + ms
+    s.alarm = .Some(if s.alarm is .Some(sooner) { std.num.min(sooner, at) } else { at })
+}
 
 /// Scrolls everything around the guest until a part of it can be seen, with a margin to the edges. The part is counted from
 /// the top left corner of the guest. This is done once the guest has its new height.

@@ -1,4 +1,4 @@
-// Asks the trial program where the parts of documents go.
+// Asks the trial program where the parts of documents go, and for pictures of them.
 import { execFile, execFileSync } from 'node:child_process';
 import { cpSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

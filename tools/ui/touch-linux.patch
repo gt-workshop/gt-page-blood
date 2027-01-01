@@ -1,0 +1,199 @@
+diff --git a/ui/linux/shell_linux.c b/ui/linux/shell_linux.c
+index d7fdecd..ac1f4d0 100644
+--- a/ui/linux/shell_linux.c
++++ b/ui/linux/shell_linux.c
+@@ -412,6 +412,14 @@ UI_LINUX_INTERNAL void push_point(LinuxShell *s, uint32_t kind, uint32_t mods, d
+     push(s, (HostEvent){ .kind = kind, .mods = mods, .a = clamp_fp16(x_pt), .b = clamp_fp16(y_pt), .t_ns = mono_ns() });
+ }
+ 
++// GT Page: what a finger does, at a time of the system in milliseconds, which Wayland and X11 count as we do.
++UI_LINUX_INTERNAL void push_touch(LinuxShell *s, uint32_t does, UiTouch at, uint32_t mods, uint32_t ms) {
++    uint64_t now = mono_ns();
++    uint32_t ago = (uint32_t)(now / 1000000uLL) - ms;
++    HostEvent ev = ui_touch_take(&s->touches, does, at, mods, ui_touch_time((uint64_t)ago * 1000000uLL, now));
++    if (ev.kind != 0u) push(s, ev);
++}
++
+ UI_LINUX_INTERNAL float ui_scale_of(const LinuxShell *s) {
+     return (s && s->ui_scale > 0.0f) ? s->ui_scale : 1.0f;
+ }
+diff --git a/ui/linux/shell_linux.h b/ui/linux/shell_linux.h
+index 10f59a5..5235b65 100644
+--- a/ui/linux/shell_linux.h
++++ b/ui/linux/shell_linux.h
+@@ -147,6 +147,9 @@ typedef struct LinuxShell {
+     uint32_t              ptr_serial;
+     bool                  ptr_inside;
+     uint8_t               ptr_buttons; // bit 0 left, bit 1 right, bit 2 middle
++    struct wl_touch      *wl_fingers; // GT Page
++    UiTouches             touches;    // GT Page, on X11 too
++    uint8_t               x11_xi_op;  // GT Page: XInput's number on this server, or 0
+     struct wl_output     *wl_out[MAX_OUTPUTS];
+     int32_t               out_x[MAX_OUTPUTS];
+     int32_t               out_y[MAX_OUTPUTS];
+@@ -309,6 +312,7 @@ UI_LINUX_INTERNAL int      ui_linux_poll_fds(LinuxShell *s, uint64_t host, struc
+ UI_LINUX_INTERNAL void     drain_wake(LinuxShell *s);
+ UI_LINUX_INTERNAL void     set_focus(LinuxShell *s, bool on);
+ UI_LINUX_INTERNAL int32_t  clamp_fp16(double v);
++UI_LINUX_INTERNAL void     push_touch(LinuxShell *s, uint32_t does, UiTouch at, uint32_t mods, uint32_t ms); // GT Page
+ UI_LINUX_INTERNAL void     push_point(LinuxShell *s, uint32_t kind, uint32_t mods, double x_pt, double y_pt);
+ UI_LINUX_INTERNAL float    ui_scale_of(const LinuxShell *s);
+ UI_LINUX_INTERNAL float    effective_scale(const LinuxShell *s);
+diff --git a/ui/linux/wayland_linux.c b/ui/linux/wayland_linux.c
+index 84908e3..a7be35b 100644
+--- a/ui/linux/wayland_linux.c
++++ b/ui/linux/wayland_linux.c
+@@ -927,6 +927,46 @@ static const struct wl_pointer_listener ptr_l = {
+     .frame = ptr_frame, .axis_source = ptr_source, .axis_stop = ptr_stop, .axis_discrete = ptr_discrete,
+ };
+ 
++// GT Page: fingers on a touch screen. Nobody says here how wide they are, and Chromium doesn't ask either.
++static void touch_down(void *d, struct wl_touch *t, uint32_t ser, uint32_t ms, struct wl_surface *sf, int32_t id, wl_fixed_t x, wl_fixed_t y) {
++    (void)t;
++    LinuxShell *s = d;
++    if (!sf || sf != s->wl_surf || !ui_shell_core_is_visible(&s->core)) return;
++    wl_clip_set_serial(s, ser);
++    double us = (double)ui_scale_of(s);
++    UiTouch at = ui_touch_at((uint32_t)id, clamp_fp16(wl_fixed_to_double(x) / us), clamp_fp16(wl_fixed_to_double(y) / us), 0.0, false);
++    push_touch(s, UI_TOUCH_DOWN, at, xkb_mods(s->xkb_st), ms);
++}
++static void touch_motion(void *d, struct wl_touch *t, uint32_t ms, int32_t id, wl_fixed_t x, wl_fixed_t y) {
++    (void)t;
++    LinuxShell *s = d;
++    double us = (double)ui_scale_of(s);
++    UiTouch at = ui_touch_at((uint32_t)id, clamp_fp16(wl_fixed_to_double(x) / us), clamp_fp16(wl_fixed_to_double(y) / us), 0.0, false);
++    push_touch(s, UI_TOUCH_MOVE, at, xkb_mods(s->xkb_st), ms);
++}
++static void touch_up(void *d, struct wl_touch *t, uint32_t ser, uint32_t ms, int32_t id) {
++    (void)t; (void)ser;
++    LinuxShell *s = d;
++    const UiTouch *last = ui_touch_find(&s->touches, (uint32_t)id);
++    if (last) push_touch(s, UI_TOUCH_UP, *last, xkb_mods(s->xkb_st), ms);
++}
++// The compositor makes something else of the fingers, or there is no touch screen any more.
++static void touches_gone(LinuxShell *s) {
++    while (s->touches.n > 0u) push_touch(s, UI_TOUCH_GONE, s->touches.all[0], 0u, 0u);
++}
++static void touch_cancel(void *d, struct wl_touch *t) { (void)t; touches_gone(d); }
++static void touch_frame(void *d, struct wl_touch *t) { (void)d; (void)t; }
++static const struct wl_touch_listener touch_l = {
++    .down = touch_down, .up = touch_up, .motion = touch_motion, .frame = touch_frame, .cancel = touch_cancel,
++};
++static void release_wl_touch(LinuxShell *s) {
++    touches_gone(s);
++    if (!s->wl_fingers) return;
++    if (s->wl_seat_ver >= 3u) wl_touch_release(s->wl_fingers);
++    else wl_touch_destroy(s->wl_fingers);
++    s->wl_fingers = NULL;
++}
++
+ static void release_wl_keyboard(LinuxShell *s) {
+     if (!s->wl_kbd) return;
+     if (s->wl_seat_ver >= 3u) wl_keyboard_release(s->wl_kbd);
+@@ -963,6 +1003,15 @@ static void seat_caps(void *d, struct wl_seat *seat, uint32_t caps) {
+     } else if (s->wl_ptr) {
+         release_wl_pointer(s);
+     }
++    // GT Page
++    if (!s->ignores_mouse && (caps & WL_SEAT_CAPABILITY_TOUCH)) {
++        if (!s->wl_fingers) {
++            s->wl_fingers = wl_seat_get_touch(seat);
++            if (s->wl_fingers) wl_touch_add_listener(s->wl_fingers, &touch_l, s);
++        }
++    } else if (s->wl_fingers) {
++        release_wl_touch(s);
++    }
+ }
+ static void seat_name(void *d, struct wl_seat *seat, const char *name) { (void)d; (void)seat; (void)name; }
+ static const struct wl_seat_listener seat_l = { .capabilities = seat_caps, .name = seat_name };
+@@ -1453,6 +1502,7 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
+     if (s->wl_surf) { wl_surface_destroy(s->wl_surf); s->wl_surf = NULL; }
+     release_wl_keyboard(s);
+     release_wl_pointer(s);
++    release_wl_touch(s); // GT Page
+     if (s->cur_mgr) { wp_cursor_shape_manager_v1_destroy(s->cur_mgr); s->cur_mgr = NULL; }
+     s->cur_kind = UI_CURSOR_DEFAULT;
+     s->ptr_serial = 0u;
+diff --git a/ui/linux/x11_linux.c b/ui/linux/x11_linux.c
+index 29d6960..7553a5e 100644
+--- a/ui/linux/x11_linux.c
++++ b/ui/linux/x11_linux.c
+@@ -1352,6 +1352,61 @@ static void x11_finish_withdraw(LinuxShell *s) {
+     }
+ }
+ 
++// GT Page: fingers on a touch screen, from XInput 2.2 over libxcb alone. The server makes a mouse of the first one for a
++// window that doesn't ask for them.
++enum { X11_XI_TOUCH_BEGIN = 18, X11_XI_TOUCH_UPDATE = 19, X11_XI_TOUCH_END = 20, X11_XI_ALL_MASTERS = 1 };
++typedef struct {
++    uint8_t  response_type, extension;
++    uint16_t sequence;
++    uint32_t length;
++    uint16_t event_type, device;
++    uint32_t time, detail, root, event, child;
++    uint32_t full_sequence; // libxcb puts this in after 32 bytes
++    int32_t  root_x, root_y, event_x, event_y; // 16.16
++    uint16_t buttons_len, valuators_len, source, pad;
++    uint32_t flags, base_mods, latched_mods, locked_mods, effective_mods;
++} XiTouchWire;
++_Static_assert(offsetof(XiTouchWire, full_sequence) == 32u && sizeof(XiTouchWire) == 80u, "XIDeviceEvent size");
++
++static void x11_listen_to_touch(LinuxShell *s) {
++    static xcb_extension_t xi_ext = { "XInputExtension", 0 };
++    const xcb_query_extension_reply_t *qr = xcb_get_extension_data(s->xcb, &xi_ext);
++    if (!qr || !qr->present) return;
++    struct { uint8_t major, minor; uint16_t len, want_maj, want_min; } ver_req = { qr->major_opcode, 47u, 2u, 2u, 2u };
++    _Static_assert(sizeof(ver_req) == 8u, "XIQueryVersion size");
++    const xcb_protocol_request_t vmeta = { .count = 1u, .ext = &xi_ext, .opcode = 47u, .isvoid = 0u };
++    struct iovec vp[3] = { { 0 }, { 0 }, { &ver_req, sizeof(ver_req) } };
++    xcb_generic_error_t *verr = NULL;
++    uint8_t *vrep = (uint8_t *)xcb_wait_for_reply(s->xcb, xcb_send_request(s->xcb, XCB_REQUEST_CHECKED, &vp[2], &vmeta), &verr);
++    uint16_t has[2] = { 0u, 0u };
++    if (!verr && vrep) memcpy(has, vrep + 8, sizeof(has));
++    free(vrep);
++    free(verr);
++    if (has[0] < 2u || (has[0] == 2u && has[1] < 2u)) return;
++    struct {
++        uint8_t major, minor; uint16_t len; uint32_t win; uint16_t count, pad, device, mask_len; uint32_t mask;
++    } sel_req = {
++        qr->major_opcode, 46u, 5u, s->xwin, 1u, 0u, X11_XI_ALL_MASTERS, 1u,
++        1u << X11_XI_TOUCH_BEGIN | 1u << X11_XI_TOUCH_UPDATE | 1u << X11_XI_TOUCH_END
++    };
++    _Static_assert(sizeof(sel_req) == 20u, "XISelectEvents size");
++    const xcb_protocol_request_t smeta = { .count = 1u, .ext = &xi_ext, .opcode = 46u, .isvoid = 1u };
++    struct iovec sp[3] = { { 0 }, { 0 }, { &sel_req, sizeof(sel_req) } };
++    xcb_void_cookie_t sc = { xcb_send_request(s->xcb, XCB_REQUEST_CHECKED, &sp[2], &smeta) };
++    xcb_generic_error_t *serr = xcb_request_check(s->xcb, sc);
++    if (!serr) s->x11_xi_op = qr->major_opcode;
++    free(serr);
++}
++static void x11_take_touch(LinuxShell *s, const xcb_generic_event_t *ev) {
++    const XiTouchWire *t = (const XiTouchWire *)ev;
++    if (s->x11_xi_op == 0u || t->extension != s->x11_xi_op || t->event != s->xwin) return;
++    if (t->event_type < X11_XI_TOUCH_BEGIN || t->event_type > X11_XI_TOUCH_END) return;
++    uint32_t does = t->event_type == X11_XI_TOUCH_BEGIN ? UI_TOUCH_DOWN : t->event_type == X11_XI_TOUCH_END ? UI_TOUCH_UP : UI_TOUCH_MOVE;
++    double es = 65536.0 * (double)effective_scale(s);
++    UiTouch at = ui_touch_at(t->detail, clamp_fp16(t->event_x / es), clamp_fp16(t->event_y / es), 0.0, false);
++    push_touch(s, does, at, x11_pointer_mods(s, (uint16_t)t->effective_mods), t->time);
++}
++
+ UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
+     int screen_num = 0;
+     s->xcb = xcb_connect(NULL, &screen_num);
+@@ -1437,6 +1492,7 @@ UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
+         (void)x11_write_wm_state_prop(s, states);
+     }
+     x11_set_identity(s);
++    if (!s->ignores_mouse) x11_listen_to_touch(s); // GT Page
+     if (ui_shell_core_is_visible(&s->core)) {
+         xcb_void_cookie_t mc = xcb_map_window(s->xcb, s->xwin);
+         s->x11_map_seq = (uint32_t)mc.sequence;
+@@ -1552,6 +1608,8 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+                 push_point(s, EV_MOVE, x11_pointer_mods(s, mn->state),
+                            mn->event_x / effective_scale(s), mn->event_y / effective_scale(s));
+             }
++        } else if (type == XCB_GE_GENERIC) {
++            x11_take_touch(s, ev); // GT Page
+         } else if (type == XCB_LEAVE_NOTIFY) {
+             if (!s->ignores_mouse) {
+                 const xcb_leave_notify_event_t *ln = (const xcb_leave_notify_event_t *)ev;

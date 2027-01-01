@@ -132,9 +132,11 @@ const ODD = [
     !node.attrs.label,
   // Option with Up only goes to the other side of a picture, and not to the start of the paragraph.
   (key, { $from }) => key === 'Alt+ArrowUp' && isPicture($from.nodeBefore),
-  // Option with Page Up does nothing when a picture is selected that comes right after another one.
-  (key, { $from, node }) =>
-    key === 'Alt+PageUp' && node?.isLeaf && $from.nodeBefore?.isLeaf,
+  // Option with Page Up does nothing when a picture is selected that comes right after another one. In a document that doesn't
+  // start with text, it goes to the words above the document.
+  (key, { $from, node }, doc) =>
+    (key === 'Alt+PageUp' && node?.isLeaf && $from.nodeBefore?.isLeaf) ||
+    (/^Alt\+(Shift\+)?PageUp$/.test(key) && !startsWithText(doc)),
 
   // Behind a line break at the end of a component, the cursor is in it for some keys and behind it for others. So it is in
   // front of one that starts with a break.

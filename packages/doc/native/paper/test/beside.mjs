@@ -5,7 +5,7 @@ import { openChrome } from './chrome.mjs';
 import { ask, build } from './ours.mjs';
 import { compare } from './compare.mjs';
 
-/** Compares documents that the function with this name in page/drawn.mjs makes from seeds. */
+/** Compares documents that a function makes from seeds, or the one with this name in page/drawn.mjs. */
 export async function compareAll(kind) {
   const scale = process.env.SCALE ? Number(process.env.SCALE) : 2;
   const program = build();

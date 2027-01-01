@@ -32,10 +32,31 @@ priv fn answer_around(move ask: view.native.Ask<str>, mut p: PageAround, mut scr
         .Height { place, width } => return .Height(p.view.fit(p.pool, mut screen, place, width))
         .Paint(place) => p.view.paint(p.pool, mut screen, place)
         .Work(job) => return .Back(move job)
-        .Hear { input, .. } => if input is .Time { p.view.tick(p.pool, mut screen) }
+        .Read { is_first, .. } => p.view.tell_readers(p.pool, mut screen, about_document(), is_first)
+        .Hear { input, .. } => match input {
+            .Time => p.view.tick(p.pool, mut screen)
+            .Wish(wish) => {
+                let outcome = p.view.grant_reader(mut p.pool, mut screen, wish)
+                p.take(move outcome)
+                screen.repaint()
+            }
+            _ => ()
+        }
         .Awake | .Drawing | .Painted | .Settled | .Shown | .Find { .. } => ()
     }
     .Done
+}
+/// Makes an edit, as a program would.
+fn PageAround.take(mut p: PageAround, move outcome: Outcome) {
+    if move outcome is .Edit(tr) {
+        let selection = tr.selection(p.pool)
+        p.shown = Shown { doc: tr.doc, selection, ..p.shown }
+    }
+    p.view.show(p.pool, p.shown, [], 0.0)
+}
+/// What the page says about its document.
+priv fn about_document() -> access.doc.About {
+    access.doc.About { label: "Document body", can_edit: true, hint: "", bars: "bar ", button: "Edit" }
 }
 
 /// A window with a page that has these rules, around a document with these texts. There is none where there are no windows.
@@ -48,18 +69,31 @@ fn open_around(rules: str, texts: str) -> Option<Trial> needs { access.native.Sy
     .Some(Trial { raw: view.native.Program.new(app, move page, move window, move sheet, ["Even"]) })
 }
 /// Lets so many milliseconds pass, and the window do what it has to do then.
-fn Trial.step(mut t: Trial, ms: i64) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Fs, ui.WindowHost } {
+fn Trial.step(mut t: Trial, ms: i64) needs { view.native.Host, std.sys.Clock.TestControl } {
     std.sys.Clock.Test.advance(std.time.millis(ms))
     let _ = t.raw.step(0.0) { move ask, mut desk, mut screen => answer_around(move ask, mut desk.state, mut screen) }
 }
 
 test "the document keeps its place when the page around it changes twice before anybody sees it" {
-    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+    provide { view.native.Unseen } {
         let .Some(t) = open_around("", "a") else { return std.test.skip("There are no windows here") }
         t.step(0)
         assert t.raw.desk.state.view.y == 20.0
         t.raw.send(.Grow)
         t.step(0)
         assert t.raw.desk.state.view.y == 1620.0
+    }
+}
+test "the margin above the first block shares its room with that of what is above the document" {
+    provide { view.native.Unseen } {
+        let rules = ".room div:first-child { margin-bottom: 25px } .ProseMirror p { margin: 30px 0 } .ProseMirror h2 { margin: 10px 0 }"
+        let .Some(t) = open_around(rules, "a|b") else { return std.test.skip("There are no windows here") }
+        t.step(0)
+        // What is above is 20 points high, like each line.
+        assert t.raw.desk.state.view.place().y == 50.0
+        assert t.top_of(0) == 50.0 && t.top_of(1) == 100.0
+        t.change_to("#0 1")
+        assert t.raw.desk.state.view.place().y == 45.0
+        assert t.top_of(0) == 45.0
     }
 }

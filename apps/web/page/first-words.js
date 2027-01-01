@@ -59,8 +59,11 @@
     on(field, 'compositionstart compositionend blur', ({ type }) => {
       isComposing = type === 'compositionstart';
     });
+    /** Whether somebody has typed a no-break space, as Option and Space do on a Mac. */
+    let hasHardSpace = false;
     on(field, 'beforeinput', (event) => {
       if (!TYPING.test(event.inputType)) event.preventDefault();
+      hasHardSpace ||= event.data?.includes('\xa0');
     });
     on(field, 'dragover drop', (event) => event.preventDefault());
     // Some browsers take the last paragraph away together with its text.
@@ -99,7 +102,9 @@
         over.abort();
         const lines = (around) =>
           Array.from(around.childNodes, (node) => node.textContent).join('\n');
-        const text = lines(field);
+        let text = lines(field);
+        // WebKit makes one of the space before the cursor when somebody splits a line there. GT Page doesn't.
+        if (!hasHardSpace) text = text.replaceAll('\xa0', ' ');
         const selection = getSelection();
         const places = ['anchor', 'focus'].map((end) => {
           const node = selection[end + 'Node'];

@@ -48,7 +48,7 @@ priv fn Plan.spot_in(p: Plan, t: view.Tree, i: u32, x: f64, y: f64) -> Option<Sp
         .Blocks => p.block_at(i, y)
         .Row | .Column | .Grid => p.nearest_in(i, x, y)
     }
-    if inner is .Some(one) { p.spot_in(t, one, x, y) } else { p.spot_beside(t, b.node) }
+    if inner is .Some(one) { p.spot_in(t, one, x, y) } else { p.spot_beside(t, i) }
 }
 /// Whether a box counts as one letter for somebody who selects: a picture, a control, what somebody else shows, or a block
 /// with nothing in it. Nobody gets beside an icon.
@@ -97,7 +97,7 @@ priv fn Plan.spot_in_text(p: Plan, t: view.Tree, i: u32, text: Text, x: f64, y: 
     // At the end of everything it is behind the last thing, also when nothing but the end of the line comes after that.
     let side: lines.Side = if spot.at >= text.lines.last_place() { .Before } else { spot.side }
     if text.inset_at(lines.Spot { side, ..spot }) is .Some(inner) { return p.spot_in_inset(t, inner, side is .Before, x, y) }
-    if text.spot_of(t, spot) is .Some(found) { .Some(found) } else { p.spot_beside(t, p.boxes[i.to_u64()].node) }
+    if text.spot_of(t, spot) is .Some(found) { .Some(found) } else { p.spot_beside(t, i) }
 }
 /// The box that a place in a paragraph is at the edge of, and not at the edge of a text beside it.
 priv fn Text.inset_at(t: Text, spot: lines.Spot) -> Option<u32> {
@@ -139,18 +139,52 @@ fn Text.says(text: Text, t: view.Tree, r: Run) -> bool {
     }
 }
 
-/// The closest place in the text for an element that says nothing: where the next text starts, or else where the one before
-/// ends.
-priv fn Plan.spot_beside(p: Plan, t: view.Tree, node: u32) -> Option<Spot> {
+/// The closest place in the text for a box that says nothing. As in Chrome, an icon in a line of text is where the text
+/// before it ends, or else where the one after it starts. Anything else is where the next text starts, unless only the one
+/// before is in the same block.
+priv fn Plan.spot_beside(p: Plan, t: view.Tree, i: u32) -> Option<Spot> {
+    if p.spot_in_line(t, i) is .Some(found) { return .Some(found) }
+    let node = p.boxes[i.to_u64()].node
+    let around = if node != view.NOWHERE && p.boxes[i.to_u64()].holds is .Thing(_) { t.nodes[node.to_u64()].parent } else { node }
+    let (before, next) = p.spots_around(t, node)
+    let .Some(one) = next else { return before }
+    let .Some(other) = before else { return next }
+    if p.is_same_block(t, around, other.node) && !p.is_same_block(t, around, one.node) { before } else { next }
+}
+/// The place beside something that stands in a line like a letter, if there is any text in these lines.
+priv fn Plan.spot_in_line(p: Plan, t: view.Tree, i: u32) -> Option<Spot> {
+    let up = p.boxes[i.to_u64()].up
+    if up == view.NOWHERE { return .None }
+    let text = p.text_in(up)?
+    let piece = text.lines.pieces.find({ one => one.kind is .Box && text.boxes[one.box.to_u64()].box == i })?
+    text.spot_of(t, lines.Spot { at: piece.from, side: .Before })
+}
+/// Where the last text before a node ends and where the next one starts.
+priv fn Plan.spots_around(p: Plan, t: view.Tree, node: u32) -> (Option<Spot>, Option<Spot>) {
     let before: Option<Spot> = .None
     for text in p.texts {
         for r in text.runs {
             if !text.says(t, r) { continue }
-            if node == view.NOWHERE || r.node > node { return .Some(Spot { node: r.node }) }
+            if node == view.NOWHERE || r.node > node { return (before, .Some(Spot { node: r.node })) }
             before = .Some(Spot { node: r.node, at: r.to - r.from })
         }
     }
-    before
+    (before, .None)
+}
+/// Whether a text is in an element, or in the block that this is in, and in no other one there. Rows and buttons don't count
+/// as blocks.
+priv fn Plan.is_same_block(p: Plan, t: view.Tree, around: u32, text: u32) -> bool {
+    if around == view.NOWHERE || around < text && text < t.next(around) { return true }
+    p.block_around(t, around) == p.block_around(t, text)
+}
+priv fn Plan.block_around(p: Plan, t: view.Tree, node: u32) -> u32 {
+    let at = node
+    while at != view.NOWHERE {
+        let i = p.box_of(at)
+        if i != view.NOWHERE && p.boxes[i.to_u64()].holds is .Blocks && !(t.nodes[at.to_u64()].tag is .Button) { return at }
+        at = t.nodes[at.to_u64()].parent
+    }
+    at
 }
 
 /// What somebody can select of a box by itself: each text in its lines, or all of it when it counts as a letter.

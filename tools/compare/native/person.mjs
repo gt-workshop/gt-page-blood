@@ -1,4 +1,5 @@
 // What a person does in a scene, in a native window. These are the steps of ../person.mjs as far as they make sense there.
+import { NOTHING } from '../clipboard.mjs';
 import { preferred } from './window.mjs';
 
 const PACE = 1000;
@@ -95,7 +96,22 @@ export class NotPlayed extends Error {}
  * shows. `world` is around it, `size` is that of the window, and `media` is what its system prefers.
  */
 export function person({ open, keep, world, size, media }) {
-  let window = open();
+  /** What somebody could paste. Before anybody has copied anything that is what ../play.mjs lets Chrome have. */
+  let board = formatsOf(NOTHING);
+  /** Each window has a clipboard of its own, while that of a browser stays when the page is loaded again. */
+  const begin = (address) => {
+    const opened = open(address);
+    // If the window is gone, the next order says so.
+    opened.ask({ copy: board }).catch(() => {});
+    return opened;
+  };
+  /** Ends the window, and notes what was copied there. */
+  const end = async () => {
+    const { copied } = await window.ask({ copied: true });
+    if (copied) board = formatsOf({ text: copied.text, html: copied.html });
+    await window.close();
+  };
+  let window = begin();
   let mouse = { x: -1, y: -1 };
   let held = 0;
   /** Whether somebody is in another program now. */
@@ -188,12 +204,16 @@ export function person({ open, keep, world, size, media }) {
     mouse = to;
     await tellMouse(MOVE);
   }
+  /** Does something while keys are held down, which the window hears of by themselves, before and after that. */
   async function holding(names, act) {
     const before = held;
     for (const name of names ?? [])
       held |= HELD[name.replace('Mod', 'Meta')] ?? 0;
+    const isHeld = held !== before;
+    if (isHeld) await window.post(MODIFIERS, held);
     await act();
     held = before;
+    if (isHeld) await window.post(MODIFIERS, held);
   }
   async function press(to, { times = 1, button = 'left', holding: names }) {
     await holding(names, async () => {
@@ -390,7 +410,10 @@ export function person({ open, keep, world, size, media }) {
       await steps.type(text, options);
     },
     async paste(content, options = {}) {
-      if (content) await window.ask({ copy: formatsOf(content) });
+      if (content) {
+        board = formatsOf(content);
+        await window.ask({ copy: board });
+      }
       await strike(options.plain ? 'Mod+Shift+v' : 'Mod+v');
       await after(options);
     },
@@ -419,6 +442,8 @@ export function person({ open, keep, world, size, media }) {
       await window.ask({ scroll: elements });
     },
     wait: (ms) => pass(ms),
+    /** The window lets films run to their end after each step. */
+    watch: (options) => after(options),
     async sleep(ms, options) {
       world.time.now += ms;
       await window.ask({ sleep: ms });
@@ -465,15 +490,15 @@ export function person({ open, keep, world, size, media }) {
       await after(options);
     },
     async restart(options) {
-      await window.close();
+      await end();
       world.computer.start();
-      window = open();
+      window = begin();
       await after(options);
     },
     /** The app only has one other address, which is its safe mode. */
     async go(address, options) {
-      await window.close();
-      window = open(address);
+      await end();
+      window = begin(address);
       await after(options);
     },
     bring: (...files) => world.bring(files),
