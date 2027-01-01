@@ -1,0 +1,98 @@
+/// Runs the rules that people saved: programs in JavaScript with a function `detect`, which gets a text and gives the
+/// passages to mark. They see nothing besides that text, and the limits always hold.
+///
+/// This works in native programs and in fast JavaScript builds. Checked builds can't hold the machine's values.
+namespace script.rule
+
+/// A passage that a program marks. It counts UTF-16 units on every platform, as JavaScript does.
+@derive(Copy, Eq, Show)
+pub struct Span { pub start: u64, pub end: u64 }
+
+/// Why a program gave no answer. None of what it says itself is ever told, since that could hold the person's text.
+@derive(Copy, Eq, Show)
+pub enum Trouble {
+    /// It can't be read, or has no function `detect`.
+    Syntax
+    /// It stopped with an error.
+    Failed
+    /// It gave something else than a passage inside of one line.
+    Range
+    /// It took too long or marked too much.
+    Limit
+}
+
+/// How long a program can run, in nanoseconds, and how many passages it can mark.
+priv const TIME: u64 = 150_000_000
+priv const MOST_SPANS: u64 = 500
+
+/// Runs a program in a machine of its own, and gives what its function `detect` marks in `text`, in its own order.
+/// [[script.machine.RealWorld]] has the clock and the chance that it needs.
+pub fn detect(source: str, text: str) -> Vec<Span> needs { script.machine.World } fails { Trouble } {
+    let deadline = script.machine.World.now() + TIME
+    let m = script.machine.Machine.new()
+    m.stop_at(deadline)
+    let detector: script.machine.Value = .Undefined
+    detector = detector_of(mut m, source) catch { script.machine.Thrown { .. } => .Undefined }
+    if !m.is_callable(detector) { fail if m.is_late() { Trouble.Limit } else { Trouble.Syntax } }
+    let found = Found { text: script.Text.from_str(text) }
+    let has_failed = false
+    scan(mut m, detector, mut found) catch { script.machine.Thrown { .. } => has_failed = true }
+    if m.is_late() { fail .Limit }
+    if found.trouble is .Some(trouble) { fail trouble }
+    if has_failed { fail .Failed }
+    found.spans
+}
+
+/// What a program has under the name `detect`.
+priv fn detector_of(
+    mut m: script.machine.Machine, code: str
+) -> script.machine.Value needs { script.machine.World } fails { script.machine.Thrown } {
+    let program = m.load("$code\n;detect", "rule.ts", .Strict, .None)?
+    m.run_program(program, .None)?
+}
+
+/// What a program marked so far, and what was wrong with its last passage.
+priv struct Found { text: script.Text, spans: Vec<Span> = [], trouble: Option<Trouble> = .None }
+
+/// Goes through everything that the function gives, as `for (const span of detect(text))` does.
+priv fn scan(
+    mut m: script.machine.Machine, detector: script.machine.Value, mut found: Found
+) -> () needs { script.machine.World } fails { script.machine.Thrown } {
+    let (start, end) = (m.key_of_str("start"), m.key_of_str("end"))
+    let text = m.text(found.text.clone())
+    let given = m.call(detector, .Undefined, [.Text(text)])?
+    let walk = m.walk(given)?
+    while m.next_of(walk)? is .Some(item) {
+        let (from, to): (script.machine.Value, script.machine.Value) = (.Undefined, .Undefined)
+        if !(item is .Undefined | .Null) {
+            from = m.get_of(item, start) catch { script.machine.Thrown { .. } => fail m.give_up_walk(walk) }
+            to = m.get_of(item, end) catch { script.machine.Thrown { .. } => fail m.give_up_walk(walk) }
+        }
+        found.trouble = problem(mut m, found, from, to)?
+        if found.trouble is .Some(_) { return m.leave_walk(walk)? }
+        found.spans.push(Span { start: whole(from) ?? 0, end: whole(to) ?? 0 })
+    }
+    m.end_walk(walk)
+}
+
+/// What is wrong with a passage, if anything is.
+priv fn problem(
+    mut m: script.machine.Machine, found: Found, start: script.machine.Value, end: script.machine.Value
+) -> Option<Trouble> needs { script.machine.World } fails { script.machine.Thrown } {
+    if found.spans.len() == MOST_SPANS { return .Some(.Limit) }
+    let .Some(from) = whole(start) else { return .Some(.Range) }
+    let .Some(to) = whole(end) else { return .Some(.Range) }
+    let text = found.text
+    if from >= to || to > text.len() || splits_pair(text, from) || splits_pair(text, to) { return .Some(.Range) }
+    m.spend(to - from)?
+    for i in from..to { if text.unit(i) is 10 | 13 { return .Some(.Range) } }
+    .None
+}
+/// A place in a text, if it is one.
+priv fn whole(v: script.machine.Value) -> Option<u64> {
+    if v is .Number(n) && n >= 0.0 && n <= 1_000_000_000.0 && n.floor() == n { .Some(n.to_u64()) } else { .None }
+}
+/// Whether a place is in the middle of a character that takes two units.
+priv fn splits_pair(text: script.Text, at: u64) -> bool {
+    at > 0 && at < text.len() && script.is_first_half(text.unit(at - 1)) && script.is_second_half(text.unit(at))
+}
