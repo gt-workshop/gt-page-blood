@@ -15,6 +15,7 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `fields`                                       | A text that somebody writes in a window, in one line or several, as Chrome has it          |
 | `diff`                                         | What changed between two texts                                                             |
 | `spelling`, `spelling.native`                  | Which words of a text are wrong, as a Mac says, and the line of dots below them            |
+| `videos`, `videos.native`                      | The controls of a video as Chrome draws them in a window, and the player of a Mac          |
 | `host`, `host.web`, `host.native`              | Services of the machine: requests, settings, secrets, files, clipboard, window, browser    |
 | `doc`                                          | The document: nodes, marks, the schema, changes, selections, history and commands          |
 | `doc.markdown`, `doc.html`                     | Documents as Markdown, MDX and HTML: files, copying and pasting                            |

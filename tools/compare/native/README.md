@@ -41,7 +41,7 @@ The page of the run has the table, what differs most often, and a link to the pi
 
 ## The world outside
 
-The world outside is the same as in scenes of the app: the same servers with the same accounts, and the same made-up keychain, browser, menu and updates. [world.mjs](world.mjs) is a small server on this computer that stands for all of it. The window sends its real requests there, and asks it for what a computer does, so nothing ever leaves the machine. [world.blood](../../../packages/page/native/trial/world.blood) has the questions, and [app.blood](../../../packages/page/native/trial/app.blood) connects the accounts and the app around the page with it. An answer that a scene holds back keeps the window from being calm, so the server also says which questions it lets wait.
+The world outside is the same as in scenes of the app: the same servers with the same accounts, and the same made-up keychain, browser, menu and updates. [world.mjs](world.mjs) is a small server on this computer that stands for all of it. The window sends its real requests there, and asks it for what a computer does, so nothing ever leaves the machine. [world.blood](../../../packages/page/native/trial/world.blood) has the questions, and [app.blood](../../../packages/page/native/trial/app.blood) connects the accounts and the app around the page with it. An answer that a scene holds back keeps the window from being calm, so the server also says which questions it lets wait. Films come from there as well, and the window plays them with the system's player after each step until they end, without a sound.
 
 ## Options
 
