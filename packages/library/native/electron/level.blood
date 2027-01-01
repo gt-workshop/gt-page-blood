@@ -26,19 +26,21 @@ struct Level { folder: str, lock: std.os.Fd, items: Vec<Item> }
 
 /// Opens a database, or gives nothing when there is none. On Linux, nobody can tell that the app is open.
 fn open_level(folder: str) -> Option<Level> needs { std.sys.Fs } fails { NotRead } {
-    if !(try { std.sys.Fs.exists("$folder/CURRENT")? } catch { e => fail not_read(e) }) { return .None }
-    let lock = try { std.sys.Fs.open("$folder/LOCK", .Read)? } catch { e => fail not_read(e) }
+    if !is_there("$folder/CURRENT")? { return .None }
+    // An app that is open holds this file. Without it, any other does for us.
+    let own = if is_there("$folder/LOCK")? { "LOCK" } else { "CURRENT" }
+    let lock = try { std.sys.Fs.open("$folder/$own", .Read)? } catch { e => fail not_read(e) }
     errdefer std.sys.Fs.close_quiet(move lock)
     try { std.sys.Fs.lock(lock, .SharedNonBlocking)? } catch { e => if e.kind is .WouldBlock { fail .Busy } }
     let items = try { read_items(folder)? } catch { e => fail not_read(e) }
     .Some(Level { folder: folder.clone(), lock, items })
 }
+priv fn is_there(path: str) -> bool needs { std.sys.Fs } fails { NotRead } { try { std.sys.Fs.exists(path)? } catch { e => fail not_read(e) } }
 fn Level.close(move l: Level) needs { std.sys.Fs } { std.sys.Fs.close_quiet(move l.lock) }
 
 /// Reads which keys there are. What is damaged or missing is left out.
 priv fn read_items(folder: str) -> Vec<Item> needs { std.sys.Fs } fails { std.sys.IoError } {
-    let current = std.text.from_utf8_lossy(read_file("$folder/CURRENT")?)
-    let files = read_files(read_file("$folder/${current.trim()}")?)
+    let files = read_files(read_manifest(folder)?)
     let items: Vec<Item> = []
     for table in numbers_of(folder, ".ldb")? {
         if !files.gone.contains(table) { items.append_move(read_table(read_file(path_of(folder, table, ".ldb"))?, table) ?? []) }
@@ -49,6 +51,12 @@ priv fn read_items(folder: str) -> Vec<Item> needs { std.sys.Fs } fails { std.sy
     }
     settle(mut items)
     items
+}
+/// The manifest that counts. Its name is in a file of its own, which can be damaged too.
+priv fn read_manifest(folder: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let name = std.text.from_utf8_lossy(read_file("$folder/CURRENT")?).trim()
+    let number = (name.strip_prefix("MANIFEST-") ?? "").parse_u64() ?? 0
+    if number > 0 { read_file("$folder/$name")? } else { [] }
 }
 /// The bytes of a file. One that isn't there is empty.
 priv fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
