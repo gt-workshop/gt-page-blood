@@ -15,9 +15,11 @@ priv struct Told {
 priv struct Point { x: f64, y: f64, hit: Option<doc.native.Hit>, is_selected: bool }
 /// A textblock, with both sides of its box.
 priv struct Text { start: u64, left: f64, right: f64, lines: Vec<Row> }
-priv struct Row { from: u64, to: u64, runs: Vec<Run> }
-/// A piece of a line, with every place for the cursor in it.
-priv struct Run { piece: doc.native.Piece, top: f64, bottom: f64, stops: Vec<Mark> }
+priv struct Row { from: u64, to: u64, top: f64, bottom: f64, runs: Vec<Run> }
+/// A piece of a line, with every place for the cursor in it. Behind something that can't be edited, the cursor `is_beside` it
+/// if no text follows. Beside a picture it is as high as the line, and beside the words of a component's controls
+/// (`has_words`) as high as these.
+priv struct Run { piece: doc.native.Piece, top: f64, bottom: f64, stops: Vec<Mark>, is_beside: bool, has_words: bool }
 @derive(Copy)
 priv struct Mark { pos: u64, x: f64 }
 @derive(Copy)
@@ -30,7 +32,8 @@ priv fn told_of(p: doc.Pool, d: doc.Node, v: json.Value) -> Told {
         let rows: Vec<Row> = []
         for line in list(text, "lines") {
             let runs: Vec<Run> = [run_of(p, d, run) for run in list(line, "runs")]
-            rows.push(Row { from: pos_of(p, d, line, "from"), to: pos_of(p, d, line, "to"), runs })
+            let (from, to) = (pos_of(p, d, line, "from"), pos_of(p, d, line, "to"))
+            rows.push(Row { from, to, top: number(line, "top"), bottom: number(line, "bottom"), runs })
         }
         let (left, right) = (number(text, "left"), number(text, "right"))
         t.texts.push(Text { start: pos_of(p, d, text, "start"), left, right, lines: rows })
@@ -60,8 +63,10 @@ priv fn run_of(p: doc.Pool, d: doc.Node, v: json.Value) -> Run {
         from: pos_of(p, d, v, "from"), to: pos_of(p, d, v, "to"), left: r.left, right: r.right
         is_fixed: is_on(v, "fixed")
     }
-    let stops: Vec<Mark> = [Mark { pos: pos_of(p, d, s, "pos"), x: number(s, "x") } for s in list(v, "stops")]
-    Run { piece, top: r.top, bottom: r.bottom, stops }
+    let stops: Vec<Mark> = [
+        Mark { pos: doc.native.settled(p, d, pos_of(p, d, s, "pos")), x: number(s, "x") } for s in list(v, "stops")
+    ]
+    Run { piece, top: r.top, bottom: r.bottom, stops, is_beside: is_on(v, "isBeside"), has_words: is_on(v, "hasWords") }
 }
 pub fn list(v: json.Value, name: str) -> Vec<json.Value> { if v.get(name) is .Some(x) { x.items() } else { [] } }
 pub fn number(v: json.Value, name: str) -> f64 { if v.get(name) is .Some(x) { x.as_f64() ?? 0.0 } else { 0.0 } }
@@ -84,8 +89,12 @@ impl doc.native.Places for Told {
         best
     }
     fn cursor(mut t: Told, p: doc.Pool, place: doc.native.Place) -> doc.native.Rect {
+        // Chrome has no cursor there.
+        if place.stop is .Ahead(_) { return doc.native.Rect {} }
         let pos = place.stop.pos()
+        if t.cursor_behind(pos, place.side) is .Some(r) { return r }
         if t.cursor_in_text(pos, place.side) is .Some(r) { return r }
+        if t.cursor_before(pos) is .Some(r) { return r }
         for b in t.boxes {
             if place.stop is .After(_) && b.to == pos {
                 return doc.native.Rect { left: b.rect.right, top: b.rect.top, right: b.rect.right, bottom: b.rect.bottom }
@@ -125,13 +134,43 @@ priv fn Told.cursor_in_text(t: Told, pos: u64, side: doc.Side) -> Option<doc.nat
                 for s in run.stops {
                     if s.pos != pos { continue }
                     let left = text.pixel_of(s.x, row.runs[0].piece.left)
-                    found = .Some(doc.native.Rect { left, top: run.top, right: left + 1.0, bottom: run.bottom })
+                    // The picture that ProseMirror hides has no height.
+                    let (top, bottom) = if run.top < run.bottom { (run.top, run.bottom) } else { (row.top, row.bottom) }
+                    found = .Some(doc.native.Rect { left, top, right: left + 1.0, bottom })
                     if side is .Before { return found }
                 }
             }
         }
     }
     found
+}
+/// The cursor right behind something in the text that can't be edited.
+priv fn Told.cursor_behind(t: Told, pos: u64, side: doc.Side) -> Option<doc.native.Rect> {
+    for text in t.texts {
+        for i in 0..text.lines.len() {
+            let row = text.lines[i]
+            // Where the line is full, the cursor is in the next one.
+            if side is .After && row.to == pos && i + 1 < text.lines.len() && text.lines[i + 1].from == pos { continue }
+            for run in row.runs {
+                if run.is_beside && run.piece.to == pos { return .Some(row.cursor_beside(run, .After)) }
+            }
+        }
+    }
+    .None
+}
+/// The cursor in front of something in the text that can't be edited.
+priv fn Told.cursor_before(t: Told, pos: u64) -> Option<doc.native.Rect> {
+    for text in t.texts {
+        for row in text.lines {
+            for run in row.runs { if run.piece.is_fixed && run.piece.from == pos { return .Some(row.cursor_beside(run, .Before)) } }
+        }
+    }
+    .None
+}
+priv fn Row.cursor_beside(r: Row, run: Run, side: doc.Side) -> doc.native.Rect {
+    let x = if side is .Before { run.piece.left } else if run.has_words { run.piece.right } else { run.piece.right - 1.0 }
+    let (top, bottom) = if run.has_words { (run.top, run.bottom) } else { (r.top, r.bottom) }
+    doc.native.Rect { left: x, top, right: x + 1.0, bottom }
 }
 /// Where Chrome draws the cursor: on whole pixels from the left side of the block, half a pixel before its place and then
 /// rounded.
