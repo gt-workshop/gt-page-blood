@@ -10,9 +10,7 @@ const checks = { draw, coords, edges, far };
 const unheard = [];
 addEventListener('error', ({ error, message }) =>
   // Browsers say this when a size changes once more while they tell of others.
-  message.startsWith('ResizeObserver loop')
-    ? null
-    : unheard.push(error ?? new Error(message))
+  message.startsWith('ResizeObserver loop') ? null : unheard.push(error)
 );
 
 /** Runs a check `often` times, each with a seed of its own, and says what went wrong. */

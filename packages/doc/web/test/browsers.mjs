@@ -39,14 +39,19 @@ export const STYLE = `
 `;
 /** What a page has for long documents. */
 const FAR = readFileSync(join(root, 'apps/web/page/far.css'), 'utf8');
+const PAGE = `<!doctype html><meta charset="utf-8"><title>Test</title><style>${STYLE}${FAR}</style><body>`;
 /** A page with a script. What goes wrong there is an error here. */
 export async function open(browser, script) {
   const page = await browser.newPage();
   const errors = [];
   page.on('pageerror', (error) => errors.push(error));
-  await page.setContent(
-    `<!doctype html><title>Test</title><style>${STYLE}${FAR}</style><body>`
+  // It has an address, because Safari says nothing about what goes wrong in a page without one.
+  await page.route('**/*', (route) =>
+    route.request().isNavigationRequest()
+      ? route.fulfill({ contentType: 'text/html', body: PAGE })
+      : route.abort()
   );
+  await page.goto('http://localhost/');
   await page.addScriptTag({ content: script });
   if (errors.length) throw errors[0];
   return page;
