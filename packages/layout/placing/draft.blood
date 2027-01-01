@@ -8,9 +8,10 @@ struct Draft {
     /// The box that holds all others here, and the first one after them.
     first: u32 = 0
     end: u32 = 0
-    /// How much room there is around it, or less than 0 when that is up to what is inside.
+    /// How much room there is around it, or less than 0 when that is up to what is inside. `most` is how wide it can be.
     wide: f64 = -1.0
     high: f64 = -1.0
+    most: f64 = ENDLESS
     /// What is known about each of them, from the first one on.
     known: Vec<Known> = []
     /// The texts among them, and how large each is.
@@ -18,8 +19,18 @@ struct Draft {
     sizes: Measured = .{}
     /// Boxes that stand beside the place that `ui` gives them, because their margins are less than nothing.
     shifts: Vec<Shift> = []
+    overs: Vec<Over> = []
     /// Whether something was needed that isn't known yet.
     asks: bool = false
+    /// The round, and how each box is written down in it. What was asked of each in the first round and in the last.
+    round: u32 = 0
+    ways: Vec<Way> = []
+    heard_first: Vec<Asked> = []
+    heard_last: Vec<Asked> = []
+    /// Whether some that were closed had to be opened.
+    has_opened: bool = false
+    /// Whether the last round came to the same as the one before. A part of a width that depends on that part never does.
+    has_settled: bool = false
 }
 
 /// `ui` can send messages from its boxes. There are none here.
@@ -33,14 +44,16 @@ struct Known {
     slot: u32 = view.NOWHERE
     /// The number of a box of `ui` around it that has its margins, if it has one.
     around: u32 = view.NOWHERE
-    /// How much room there is inside, or less than 0 before the first round. Whether somebody has asked.
+    /// How much room there is inside, or less than 0 before the first round. Whether somebody has asked for its width or its
+    /// height.
     room: f64 = -1.0
     room_down: f64 = -1.0
     was_asked: bool = false
+    was_asked_down: bool = false
     /// How wide it is when no line breaks, and when every line breaks that can.
     longest: f64 = -1.0
     least: f64 = -1.0
-    /// How high it is when nobody else decides that, and whether it was decided in this round.
+    /// How high it is when nobody else decides that, and whether it has been given another height in this round.
     height: f64 = -1.0
     keeps_height: bool = false
     /// How much of its padding at the right and at the bottom `ui` doesn't know, because margins reach into it.
@@ -70,7 +83,16 @@ fn Draft.start(mut d: Draft, p: Plan, first: u32, wide: f64, high: f64) {
     d.high = high
     d.end = p.boxes[first.to_u64()].end
     d.known.clear()
-    for _ in d.first..d.end { d.known.push(Known {}) }
+    d.ways.clear()
+    d.heard_first.clear()
+    d.heard_last.clear()
+    d.has_opened = false
+    for _ in d.first..d.end {
+        d.known.push(Known {})
+        d.ways.push(.Any)
+        d.heard_first.push(NOTHING_ASKED)
+        d.heard_last.push(NOTHING_ASKED)
+    }
 }
 /// Starts to write the boxes down for `ui`.
 fn Draft.begin(mut d: Draft) {
@@ -78,6 +100,7 @@ fn Draft.begin(mut d: Draft) {
     d.texts.clear()
     d.sizes.all.clear()
     d.shifts.clear()
+    d.overs.clear()
     d.asks = false
     for k in 0..d.known.len() { d.known[k] = Known { slot: view.NOWHERE, around: view.NOWHERE, keeps_height: false, lent: 0.0, lent_down: 0.0, ..d.known[k] } }
 }
@@ -103,7 +126,7 @@ fn Draft.room(mut d: Draft, i: u32) -> Option<f64> {
 fn Draft.room_down(mut d: Draft, i: u32) -> Option<f64> {
     if i < d.first || i == view.NOWHERE { return if d.high < 0.0 { .None } else { .Some(d.high) } }
     let at = (i - d.first).to_u64()
-    d.known[at].was_asked = true
+    d.known[at].was_asked_down = true
     if d.known[at].room_down < 0.0 {
         d.asks = true
         return .None
@@ -126,12 +149,17 @@ fn Draft.target(d: Draft, i: u32) -> Option<ui.Rect> {
 fn Draft.put_text(mut d: Draft, p: Plan, i: u32, n: u32, b: ui.Box) {
     d.note(i)
     let slot = d.view.decl.len()
-    d.view.text_box("text$i", "x", b.w, b.h, ui.StyleId.none())
-    d.view.decl.text_at[slot] = TEXTS + d.sizes.all.len().to_u32()
+    d.put_size(i, b.w, b.h, ui.engine.GlyphMetrics { w: p.texts[n.to_u64()].longest.to_f32(), h: 0.0, base: 0.0 })
     d.view.decl.min_w[slot] = b.min_w
     d.view.decl.max_w[slot] = b.max_w
+}
+/// Writes something down that is so large when nobody else decides that. It's a text for `ui`.
+fn Draft.put_size(mut d: Draft, i: u32, w: ui.Sizing, h: ui.Sizing, own: ui.engine.GlyphMetrics) {
+    let slot = d.view.decl.len()
+    d.view.text_box("text$i", "x", w, h, ui.StyleId.none())
+    d.view.decl.text_at[slot] = TEXTS + d.sizes.all.len().to_u32()
     d.texts.push(i)
-    d.sizes.all.push(ui.engine.GlyphMetrics { w: p.texts[n.to_u64()].longest.to_f32(), h: 0.0, base: 0.0 })
+    d.sizes.all.push(own)
 }
 
 /// Breaks the texts into lines now that they have a width, and tells `ui` how high they are.
@@ -165,9 +193,11 @@ fn Plan.set_width(mut p: Plan, looks: styles.Page, n: u32, width: f64) needs { l
     if p.texts[at].lines.width == room { return }
     for k in 0..p.texts[at].boxes.len() {
         let one = p.texts[at].boxes[k]
-        if !one.gives_way && one.size.width <= room { continue }
+        let has_room = one.longest.to_f64() <= room
+        if !one.gives_way && has_room && one.has_room { continue }
+        p.texts[at].boxes[k].has_room = has_room
         let d = Draft {}
-        let size = p.letter(mut d, looks, one.box, width)
+        let size = p.letter(mut d, looks, one.box, width, one.least.to_f64())
         if size == one.size { continue }
         p.texts[at].boxes[k].size = size
         p.texts[at].lines.set_box(k.to_u32(), size)

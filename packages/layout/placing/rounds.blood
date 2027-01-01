@@ -10,8 +10,15 @@ priv const MOST_ROUNDS: u32 = 8
 /// Gives a box and all that is inside of it their places, counted from its own corner. `b` is its size in a box that is
 /// `width` wide and `height` high.
 fn Draft.settle(mut d: Draft, mut p: Plan, looks: styles.Page, width: f64, height: f64, b: |mut Draft, view Plan| -> ui.Box) -> Size needs { lines.Measure } {
+    d.most = width
+    d.find(mut p, looks, width, height, b)
+    while d.open_wrong(p) { d.find(mut p, looks, width, height, b) }
+    d.read(mut p, looks)
+}
+priv fn Draft.find(mut d: Draft, mut p: Plan, looks: styles.Page, width: f64, height: f64, b: |mut Draft, view Plan| -> ui.Box) needs { lines.Measure } {
     for round in 0..MOST_ROUNDS {
         d.begin()
+        d.round = round
         let size = b(mut d, p)
         let g = d.view.open_col("window", ui.Box { w: .Fill, h: .Fill })
         d.write(p, looks, d.first, size)
@@ -19,42 +26,54 @@ fn Draft.settle(mut d: Draft, mut p: Plan, looks: styles.Page, width: f64, heigh
         d.run(width, height)
         d.fill_lines(mut p, looks)
         d.run(width, height)
-        if round == 0 { d.learn_widths(mut p) }
-        if !d.learn(p, looks) { break }
+        d.measure_overs(p, looks, width, height)
+        if round == 0 { d.learn_widths(mut p, looks) }
+        d.has_settled = !d.learn(p, looks)
+        if d.has_settled { break }
     }
     for _ in 0..MOST_ROUNDS {
         if !d.fit_columns(p, looks) { break }
         d.run(width, height)
+        d.place_overs(p, looks, width, height)
     }
-    d.read(mut p, looks)
 }
 
 /// Notes how wide every box would like to be, and how narrow it can get.
-priv fn Draft.learn_widths(mut d: Draft, mut p: Plan) needs { lines.Measure } {
+priv fn Draft.learn_widths(mut d: Draft, mut p: Plan, looks: styles.Page) needs { lines.Measure } {
     for k in 0..d.known.len() {
         let slot = d.known[k].slot
         if slot != view.NOWHERE { d.known[k].longest = d.laid.nat[slot.to_u64()].w.to_f64() }
     }
-    if !d.is_narrow() { return }
     let sizes = d.sizes.all.clone()
     for k in 0..d.texts.len() {
-        if p.boxes[d.texts[k].to_u64()].holds is .Text(n) { d.sizes.all[k].w = p.texts[n.to_u64()].least_width().to_f32() }
+        let i = d.texts[k]
+        d.sizes.all[k].w = if p.boxes[i.to_u64()].holds is .Text(n) { p.texts[n.to_u64()].least_width().to_f32() } else { p.least_in(i) }
+    }
+    // What is in a row that goes on in other lines can all stand below each other.
+    let rows: Vec<(u64, ui.engine.Kind)> = []
+    for k in 0..d.known.len() {
+        let (i, slot) = (d.first + k.to_u32(), d.known[k].slot.to_u64())
+        if d.known[k].slot == view.NOWHERE || d.ways[k] is .Closed || !(p.boxes[i.to_u64()].holds is .Row) || !p.frame(looks, i).wraps { continue }
+        rows.push((slot, d.view.decl.kind[slot]))
+        d.view.decl.kind[slot] = .Col { align: .Start }
     }
     let laid = ui.engine.Laid.new(d.view.decl.len())
     ui.engine.place(d.view.decl, 0.0, 0.0, d.sizes, mut laid)
+    for (slot, kind) in rows { d.view.decl.kind[slot] = kind }
     for k in 0..d.known.len() {
         let slot = d.known[k].slot
         if slot != view.NOWHERE { d.known[k].least = laid.nat[slot.to_u64()].w.to_f64() }
     }
     d.sizes.all = move sizes
 }
-/// Whether any box got less room than it would like to have.
-priv fn Draft.is_narrow(d: Draft) -> bool {
-    d.known.any({ k => k.slot != view.NOWHERE && d.laid.target[k.slot.to_u64()].w.to_f64() < k.longest - CLOSE })
-}
 /// How wide the longest part of a text is that can't be broken.
 priv fn Text.least_width(mut t: Text) -> f64 needs { lines.Measure } {
-    if t.least < 0.0 { t.least = t.lines.narrowest() }
+    if t.least >= 0.0 { return t.least }
+    if t.boxes.all({ one => one.size.width == one.least.to_f64() }) { t.least = t.lines.narrowest() } else {
+        let l = t.lines.clone()
+        for k in 0..t.boxes.len() { l.set_box(k.to_u32(), lines.Box { width: t.boxes[k].least.to_f64(), ..t.boxes[k].size }) }
+        t.least = l.narrowest()
+    }
     t.least
 }
 
@@ -69,10 +88,14 @@ priv fn Draft.learn(mut d: Draft, p: Plan, looks: styles.Page) -> bool {
         let pad = d.view.decl.pad[about.slot.to_u64()]
         let room = std.num.max((at.w - pad.left - pad.right - about.lent).to_f64(), 0.0)
         let room_down = std.num.max((at.h - pad.top - pad.bottom - about.lent_down).to_f64(), 0.0)
-        if about.was_asked && (std.f64.abs(room - about.room) > CLOSE || std.f64.abs(room_down - about.room_down) > CLOSE) { again = true }
+        if about.was_asked && std.f64.abs(room - about.room) > CLOSE { again = true }
+        if about.was_asked_down && std.f64.abs(room_down - about.room_down) > CLOSE { again = true }
         let height = if about.keeps_height { about.height } else { d.laid.nat[about.slot.to_u64()].h.to_f64() }
         d.known[k] = Known { room, room_down, height, ..about }
-        if !(p.boxes[i.to_u64()].holds is .Row) || about.is_tight { continue }
+        // `ui` makes something narrower than it can be when there is less room.
+        let is_squeezed = d.heard_last[k].w is .Hug && at.w.to_f64() < about.longest - CLOSE
+        if is_squeezed && d.fitting(p, looks, i) is .Some(n) && std.f64.abs(at.w.to_f64() - n) > CLOSE { again = true }
+        if !(p.boxes[i.to_u64()].holds is .Row) || about.is_tight || d.ways[k] is .Closed { continue }
         if d.differs(p, looks, i) {
             d.known[k].is_tight = true
             again = true
@@ -81,9 +104,10 @@ priv fn Draft.learn(mut d: Draft, p: Plan, looks: styles.Page) -> bool {
     d.asks = false
     again
 }
-/// Whether CSS would make something in a row wider or narrower than `ui` did.
+/// Whether CSS would make something in a row wider or narrower than `ui` did, or would go on in another line.
 priv fn Draft.differs(mut d: Draft, p: Plan, looks: styles.Page, i: u32) -> bool {
     let inside = p.inside(i)
+    if p.frame(looks, i).wraps && d.first_line(p, looks, i, inside, d.about(i).room) < inside.len() { return true }
     let sizes = d.row_sizes(p, looks, i, inside, d.about(i).room)
     for n in 0..inside.len() {
         let at = d.target(inside[n]) ?? continue
@@ -104,8 +128,10 @@ priv fn Draft.read(mut d: Draft, mut p: Plan, looks: styles.Page) -> Size {
         let (left, top) = (landed(x, p.scale), landed(y, p.scale))
         let (right, bottom) = (landed(x + at.w.to_f64(), p.scale), landed(y + at.h.to_f64(), p.scale))
         p.boxes[i.to_u64()].at = paint.rect(corner.x + left, corner.y + top, right - left, bottom - top)
+        d.note_found(mut p, looks, i)
     }
     for s in d.shifts { p.move_by(s.box, s.x, s.y) }
+    for o in d.overs { p.move_by(o.box, 0.0, o.top) }
     for i in d.first + 1..d.end { if d.about(i).slot != view.NOWHERE { p.move_beside(looks, i) } }
     let slot = d.about(d.first).slot.to_u64()
     let own = p.boxes[d.first.to_u64()].at

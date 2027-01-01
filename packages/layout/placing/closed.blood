@@ -1,0 +1,135 @@
+/// Boxes that are the same as in the layout before. They are written down as they were found then, without what is in them,
+/// so a layout costs as much as what is new in it.
+namespace layout
+
+/// How a box is written down.
+@derive(Copy, Eq)
+enum Way {
+    /// With what is in it, unless it turns out to be the same as before.
+    Any
+    /// As it was found before.
+    Closed
+    /// With what is in it, in any case.
+    Open
+}
+
+/// What the box around another has asked of it.
+@derive(Copy, Eq)
+struct Asked {
+    w: ui.Sizing, h: ui.Sizing
+    min_w: f32, max_w: f32, min_h: f32, max_h: f32
+    pad: ui.Insets
+}
+const NOTHING_ASKED: Asked = Asked { w: .Fill, h: .Fill, min_w: 0.0, max_w: 0.0, min_h: 0.0, max_h: 0.0, pad: ui.Insets {} }
+priv fn asked_of(b: ui.Box) -> Asked {
+    Asked { w: b.w, h: b.h, min_w: b.min_w, max_w: b.max_w, min_h: b.min_h, max_h: b.max_h, pad: b.pad }
+}
+
+/// What was found out about a box when everything had its place. All sizes are those with its border.
+@derive(Eq)
+struct Found {
+    /// What was asked of it in the first round and in the last, and how large it was then.
+    first: Asked
+    last: Asked
+    width: f32
+    height: f32
+    /// How wide it is in these two rounds when that is left to it, how narrow it can get, and how high it is.
+    longest: f32
+    wide: f32
+    least: f32
+    high: f32
+    /// How far its first line of text is below its top.
+    base: f32
+    /// What is around it that matters for what is in it: whether its height is given, and whether the margins in it go through
+    /// its edges.
+    has_height: bool
+    meets: bool
+}
+
+/// Whether the margins of what is in a box could meet those outside, going by what is around it.
+priv fn Draft.meets(d: Draft, p: Plan, i: u32) -> bool { i != d.first && p.boxes[p.boxes[i.to_u64()].up.to_u64()].holds is .Blocks }
+
+/// Notes what is asked of a box in this round.
+fn Draft.hear(mut d: Draft, i: u32, b: ui.Box) {
+    let at = (i - d.first).to_u64()
+    d.heard_last[at] = asked_of(b)
+    if d.round == 0 { d.heard_first[at] = asked_of(b) }
+}
+
+/// Whether a box can be written down as it was found before. This is decided in the first round.
+fn Draft.closes(mut d: Draft, p: Plan, looks: styles.Page, i: u32) -> bool {
+    let at = (i - d.first).to_u64()
+    if d.round == 0 && d.ways[at] is .Any && p.kin[i.to_u64()].is_same && p.found_before(i) is .Some(f) {
+        let is_alike = f.first == d.heard_first[at] && f.has_height == d.has_height(p, looks, i) && f.meets == d.meets(p, i)
+        if is_alike && f.has_room(f.first.pad) && f.has_room(f.last.pad) { d.ways[at] = .Closed }
+    }
+    d.ways[at] is .Closed
+}
+/// Whether there is something between its edges. `ui` can't be told of less than nothing.
+priv fn Found.has_room(f: Found, pad: ui.Insets) -> bool { f.least >= pad.left + pad.right && f.high >= pad.top + pad.bottom && f.base >= pad.top }
+priv fn Plan.found_before(p: Plan, i: u32) -> Option<view Found> {
+    let was = p.kin[i.to_u64()].was
+    if was == view.NOWHERE { return .None }
+    match p.before.found[was.to_u64()] { .Some(f) => .Some(f), .None => .None }
+}
+
+/// Writes a box down that holds something as large as what is in it was before.
+fn Draft.put_closed(mut d: Draft, p: Plan, i: u32, b: ui.Box) {
+    let .Some(f) = p.found_before(i) else { return }
+    let g = d.open(i, b)
+    d.put_size(i, .Fill, .Hug, ui.engine.GlyphMetrics {
+        w: (if d.round == 0 { f.longest } else { f.wide }) - b.pad.left - b.pad.right, h: f.high - b.pad.top - b.pad.bottom, base: f.base - b.pad.top
+    })
+    d.view.end(move g)
+}
+/// How narrow what is in a closed box can get.
+fn Plan.least_in(p: Plan, i: u32) -> f32 {
+    if p.found_before(i) is .Some(f) { f.least - f.first.pad.left - f.first.pad.right } else { 0.0 }
+}
+
+/// Opens the boxes of which something else was asked in the end than before, or that have another size, and all that is in
+/// them. Says whether there were any, because everything has to be found again then.
+fn Draft.open_wrong(mut d: Draft, p: Plan) -> bool {
+    let wrong = [d.first + k.to_u32() for k in 0..d.ways.len() if d.ways[k] is .Closed && !d.is_as_found(p, d.first + k.to_u32())]
+    if wrong.is_empty() { return false }
+    // Others can turn out to be wrong because of these. The second time all are opened, so that it ends there.
+    if d.has_opened { wrong = [d.first] }
+    d.has_opened = true
+    for i in wrong { for k in i..p.boxes[i.to_u64()].end { d.ways[(k - d.first).to_u64()] = .Open } }
+    for k in 0..d.ways.len() {
+        if d.ways[k] is .Closed { d.ways[k] = .Any }
+        d.known[k] = Known {}
+    }
+    true
+}
+priv fn Draft.is_as_found(d: Draft, p: Plan, i: u32) -> bool {
+    let (.Some(f), .Some(at)) = (p.found_before(i), d.target(i)) else { return false }
+    f.last == d.heard_last[(i - d.first).to_u64()] && std.f32.abs(at.w - f.width) <= CLOSE.to_f32() && std.f32.abs(at.h - f.height) <= CLOSE.to_f32()
+}
+
+/// Notes what was found out about a box that has its place now, or takes it over with the places of all that is in it.
+fn Draft.note_found(d: Draft, mut p: Plan, looks: styles.Page, i: u32) {
+    let at = (i - d.first).to_u64()
+    if d.ways[at] is .Closed { return p.take_insides(i) }
+    // The texts in it can have other lines now than before.
+    p.kin[i.to_u64()].is_same = false
+    p.loops = p.loops || !d.has_settled
+    if !d.has_settled || p.boxes[i.to_u64()].holds is .Text(_) | .Thing(_) | .Guest(_) { return }
+    let about = d.known[at]
+    let slot = about.slot.to_u64()
+    let target = d.laid.target[slot]
+    p.found[i.to_u64()] = .Some(Found {
+        first: d.heard_first[at], last: d.heard_last[at], width: target.w, height: target.h
+        longest: about.longest.to_f32(), wide: d.laid.nat[slot].w, least: about.least.to_f32(), high: about.height.to_f32()
+        base: ui.engine.resolved_base(d.view.decl, d.laid, slot, target.h), has_height: d.has_height(p, looks, i), meets: d.meets(p, i)
+    })
+}
+priv fn Plan.take_insides(mut p: Plan, i: u32) {
+    let was = p.kin[i.to_u64()].was
+    let (x, y) = (p.boxes[i.to_u64()].at.x - p.before.boxes[was.to_u64()].at.x, p.boxes[i.to_u64()].at.y - p.before.boxes[was.to_u64()].at.y)
+    for k in i..p.boxes[i.to_u64()].end {
+        let old = (k - i + was).to_u64()
+        p.found[k.to_u64()] = p.before.found[old].clone()
+        if k > i { p.boxes[k.to_u64()].at = p.before.boxes[old].at.moved(x, y) }
+    }
+}

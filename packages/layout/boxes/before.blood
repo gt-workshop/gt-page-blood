@@ -1,0 +1,107 @@
+/// What the layout before has left. Most of the time only a little is different, such as a word in the bar at the top or one
+/// note among many, and everything else needn't be found out again.
+namespace layout
+
+/// The boxes as they were, with what is known about them.
+struct Before {
+    boxes: Vec<Box> = []
+    /// Those that nobody has taken over yet.
+    texts: Vec<Option<Text>> = []
+    things: Vec<Thing> = []
+    found: Vec<Option<Found>> = []
+    /// The box of each node that is in the tree now.
+    of_node: Vec<u32> = []
+}
+
+/// What a box has to do with the ones before.
+@derive(Copy)
+struct Kin {
+    /// The one that stood for the same thing, or [[view.NOWHERE]].
+    was: u32
+    /// Whether that looked the same and had the same in it.
+    is_same: bool = false
+}
+
+/// Makes room for the boxes of a tree with so many nodes. Those that are there stay to be compared with, if `keeps`.
+fn Plan.start_over(mut p: Plan, nodes: u64, keeps: bool) {
+    let was = Before {
+        boxes: std.mem.take(mut p.boxes), texts: [.Some(move one) for one in move std.mem.take(mut p.texts)], things: std.mem.take(mut p.things)
+        found: std.mem.take(mut p.found), of_node: std.mem.take(mut p.of_node)
+    }
+    p.before = if keeps { move was } else { Before {} }
+    p.kin.clear()
+    p.lists.clear()
+    p.loops = false
+    p.of_node = [view.NOWHERE for _ in 0..nodes]
+}
+
+/// The box that stood before for what a new one with the number `i` stands for.
+fn Plan.box_before(p: Plan, b: Box, i: u32) -> u32 {
+    if b.up == view.NOWHERE { return if p.before.boxes.is_empty() { view.NOWHERE } else { 0 } }
+    if b.piece is .Whole {
+        return if b.node == view.NOWHERE || b.node.to_u64() >= p.before.of_node.len() { view.NOWHERE } else { p.before.of_node[b.node.to_u64()] }
+    }
+    // Parts of an element and the text in it are found by how far they are from its box.
+    let up = p.kin[b.up.to_u64()].was
+    if up == view.NOWHERE { return up }
+    let at = up + (i - b.up)
+    if at < p.before.boxes[up.to_u64()].end && p.before.boxes[at.to_u64()].piece == b.piece { at } else { view.NOWHERE }
+}
+
+/// Whether a box that has all its insides is the same as the one before, and everything in it too.
+fn Plan.is_as_before(p: Plan, i: u32) -> bool {
+    let was = p.kin[i.to_u64()].was
+    if was == view.NOWHERE { return false }
+    let (b, old) = (p.boxes[i.to_u64()], p.before.boxes[was.to_u64()])
+    if b.look != old.look || !styles.stays(b.look) || b.piece != old.piece || b.is_free != old.is_free || b.hugs != old.hugs { return false }
+    if b.end - i != old.end - was || !p.holds_as_before(b.holds, old.holds) { return false }
+    let at = i + 1
+    while at < b.end {
+        let kin = p.kin[at.to_u64()]
+        if !kin.is_same || kin.was != was + (at - i) { return false }
+        at = p.boxes[at.to_u64()].end
+    }
+    true
+}
+priv fn Plan.holds_as_before(p: Plan, now: Holds, was: Holds) -> bool {
+    match now {
+        .Text(n) => was is .Text(_) && p.texts[n.to_u64()].is_kept
+        .Thing(n) => if was is .Thing(k) { p.things[n.to_u64()] == p.before.things[k.to_u64()] } else { false }
+        .Guest(n) => if was is .Guest(k) { p.things[n.to_u64()] == p.before.things[k.to_u64()] } else { false }
+        _ => now == was
+    }
+}
+
+/// Takes over a box that stands in a line of text with all that is in it, if it is the same as before. Its size is the one
+/// in a line with room for it, while what is in it stands as in the line before.
+fn Plan.take_inset(mut p: Plan, i: u32) -> Option<Inset> {
+    let Kin { was, is_same } = p.kin[i.to_u64()]
+    if !is_same { return .None }
+    let .Text(n) = p.before.boxes[p.before.boxes[was.to_u64()].up.to_u64()].holds else { return .None }
+    let .Some(text) = p.before.texts[n.to_u64()] else { return .None }
+    let k = text.boxes.find_index({ one => one.box == was })?
+    let (one, size) = (text.boxes[k], text.written.boxes[k])
+    for at in i..p.boxes[i.to_u64()].end {
+        let old = (at - i + was).to_u64()
+        p.boxes[at.to_u64()].at = p.before.boxes[old].at
+        p.found[at.to_u64()] = p.before.found[old].clone()
+    }
+    .Some(Inset { box: i, size, ..one })
+}
+/// Takes over the text that a box held before, if it has the same words with the same looks, and boxes of the same size in it.
+/// Then its lines are right as long as they are as wide as they were.
+fn Plan.take_text(mut p: Plan, i: u32, written: lines.Paragraph, boxes: [Inset]) -> Option<Text> {
+    let was = p.kin[i.to_u64()].was
+    if was == view.NOWHERE { return .None }
+    let .Text(n) = p.before.boxes[was.to_u64()].holds else { return .None }
+    let .Some(old) = p.before.texts[n.to_u64()] else { return .None }
+    if old.written != written { return .None }
+    for k in 0..boxes.len {
+        let (now, one) = (boxes[k], old.boxes[k])
+        if now.least != one.least || now.gives_way != one.gives_way { return .None }
+        // The size of this one went with the line that it was in, and with all that is in it.
+        let kin = p.kin[now.box.to_u64()]
+        if (one.gives_way || !one.has_room) && !(kin.is_same && kin.was == one.box) { return .None }
+    }
+    std.mem.take(mut p.before.texts[n.to_u64()])
+}
