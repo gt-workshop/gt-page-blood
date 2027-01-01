@@ -1,5 +1,6 @@
 // The whole page does the same in the app and on the website, whatever somebody does and in whatever order the work that it
-// asks for is done.
+// asks for is done. And it works without what only the app has.
+import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { twins } from '../../../tools/bloodjs/test/twins.mjs';
 
@@ -89,5 +90,21 @@ test('the app and the website show the same page', async () => {
         ? play({ seed, steps: 400, given: 'any', alike: any })
         : play({ seed, steps: 400, alike: plain })
     )
+  );
+});
+
+// The accounts that a website can't keep safe, with the sites where somebody signs in to them.
+const ONLY_IN_THE_APP =
+  /^request .*?url: https:\/\/(?:api\.github|[\w.-]+\.(?:openai|authkit|pangram))\./m;
+
+test('a website never asks for an account that only the app has', async () => {
+  const seeds = [4, 5].map((i) => seed + i);
+  await Promise.all(
+    seeds.map(async (seed, i) => {
+      const given = i % 2 ? 'any' : '';
+      const said = await play({ seed, steps: 400, given, isWebsite: true });
+      assert.match(said, /^request /m);
+      assert.doesNotMatch(said, ONLY_IN_THE_APP);
+    })
   );
 });

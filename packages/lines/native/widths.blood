@@ -29,6 +29,11 @@ fn Desk.widths(
         let from = steps.len()
         if part.face == NOBODY { d.measure_missing(text[part.from..part.to], n, mut steps) } else if part.face == n && is_backward {
             d.measure_backward(text[part.from..part.to], n, is_leftward, mut steps)
+        } else if part.face == n && chars.at(text, part.to) == 0x3000 {
+            // HarfBuzz makes the wide space of Chinese text from our narrow one, and letters move closer to that. Chrome then
+            // takes the space itself from another font.
+            d.measure("${text[part.from..part.to]} ", n, is_leftward, mut steps)
+            steps.truncate(steps.len() - 1)
         } else {
             d.measure(text[part.from..part.to], part.face, is_leftward, mut steps)
             if part.face != n { others.push(lines.Other { from, to: steps.len(), font: part.face.to_u32() }) }
@@ -110,10 +115,18 @@ priv fn Desk.push_seen(d: Desk, n: u64, word: str, is_leftward: bool, mut all: s
     }
     let i: u64 = 0
     while i < word.len() {
-        let end = i + chars.width(chars.at(word, i))
+        let end = d.seen_end(n, word, i)
         all.push(d.seen(n, word, i, end, is_leftward))
         i = end
     }
+}
+/// Where the part of a word ends that [[Desk.seen]] is asked for next: a character, or a letter with an accent that the
+/// font has only together with it.
+priv fn Desk.seen_end(d: Desk, n: u64, word: str, i: u64) -> u64 {
+    let end = i + chars.width(chars.at(word, i))
+    if !chars.is_mark(chars.at(word, end)) { return end }
+    let to = letter_end(word, i)
+    if chars.any(word, end, to, { c => d.lacks(n, c) }) { to } else { end }
 }
 /// Whether a word is measured just as it is written.
 priv fn Desk.is_as_written(d: Desk, n: u64, word: str, is_leftward: bool) -> bool {
@@ -122,7 +135,7 @@ priv fn Desk.is_as_written(d: Desk, n: u64, word: str, is_leftward: bool) -> boo
     for i in 0..word.len() {
         if word.byte(i) < 0xc2 { continue }
         let c = chars.at(word, i)
-        if is_ours && lines.is_silent(c) || d.has_parts_of(n, c) { return false }
+        if is_ours && lines.is_silent(c) || d.has_parts_of(n, c) || d.lacks(n, c) { return false }
     }
     true
 }
@@ -131,6 +144,7 @@ priv fn Desk.is_as_written(d: Desk, n: u64, word: str, is_leftward: bool) -> boo
 /// each other as without it, and what is written from the right is measured from the left, with brackets turned around.
 priv fn Desk.seen(d: Desk, n: u64, word: str, from: u64, to: u64, is_leftward: bool) -> str {
     let c = chars.at(word, from)
+    if to - from > chars.width(c) { return chars.composed(word[from..to].clone()) }
     let is_ours = d.faces[n].kind is .Some(_)
     if is_ours && lines.is_silent(c) { return "" }
     if d.has_parts_of(n, c) { return bare(word[from..to]) }
@@ -180,18 +194,41 @@ priv fn Desk.measure_backward(mut d: Desk, text: str, n: u64, is_leftward: bool,
         end -= seen.len()
         d.spread(n, letter, is_leftward, found, end, base + starts[k - 1], mut steps)
     }
+    join_backward(text, starts, base, mut steps)
+}
+/// Letters that are drawn as one have their step at the last of them here, and it belongs to the first.
+priv fn join_backward(text: str, starts: Vec<u64>, base: u64, mut steps: Vec<i32>) {
+    let first: Option<u64> = .None
+    for k in 1..starts.len() {
+        let at = starts[k - 1]
+        if lines.is_silent(chars.at(text, at)) { continue }
+        let step = steps[base + at]
+        if step == 0 {
+            first = .Some(first ?? at)
+            continue
+        }
+        if first is .Some(to) {
+            steps[base + to] = step
+            steps[base + at] = 0
+        }
+        first = .None
+    }
 }
 
 /// Puts the steps of what [[Desk.push_seen]] has added where they belong. What accents and other marks add belongs to the
 /// letter that has them, or to the first one of several that are drawn as one.
 priv fn Desk.spread(d: Desk, n: u64, word: str, is_leftward: bool, found: Vec<i32>, at: u64, base: u64, mut steps: Vec<i32>) {
     let is_as_written = d.is_as_written(n, word, is_leftward)
-    let (i, k, letter) = (0u64, at, 0u64)
+    let (i, k) = (0u64, at)
+    // Where the letter starts that gets the steps, and where the one ends that is read.
+    let (letter, stop) = (0u64, 0u64)
     while i < word.len() {
-        let c = chars.at(word, i)
-        let end = i + chars.width(c)
+        let end = d.seen_end(n, word, i)
         let next = k + (if is_as_written { end - i } else { d.seen(n, word, i, end, is_leftward).len() })
-        if !belongs_to_last(c) && k < next && found[k] != 0 { letter = i }
+        if i == stop {
+            stop = letter_end(word, i)
+            if k < next && found[k] != 0 { letter = i }
+        }
         for j in k..next { steps[base + letter] += found[j] }
         k = next
         i = end
