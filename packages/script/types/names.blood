@@ -1,0 +1,92 @@
+/// Which names of a program stand for values, and which only for types. An import that no value needs goes away.
+namespace script.types
+
+priv struct Names {
+    /// Names that the program uses as values, where nothing else hides the import
+    used: Set<str>
+    /// Names that only types have at the top of the program
+    type_only: Set<str>
+}
+
+priv fn names_in(source: str, mut p: Parser) -> Names fails { Error } {
+    let imported = imported_names(source, p.tokens)?
+    if !imported.is_empty() { hide_names(source, mut p, imported)? }
+    let used: Set<str> = Set.new()
+    let type_only: Set<str> = Set.new()
+    for t in p.tokens {
+        if t.kind == .Name && t.role == .Use && !t.is_type && !t.is_hidden { used.insert(name_of(source, t)) }
+        if is_top(t) && t.is_type { type_only.insert(name_of(source, t)) }
+    }
+    for t in p.tokens { if is_top(t) && !t.is_type { type_only.remove(name_of(source, t)) } }
+    Names { used, type_only }
+}
+/// Whether a token names something for the whole program.
+priv fn is_top(t: Token) -> bool { t.kind == .Name && (t.role is .Top | .Import) }
+priv fn name_of(source: str, t: Token) -> str { source[t.start..t.end].clone() }
+
+// What imports bring.
+
+priv fn imported_names(source: str, tokens: Vec<Token>) -> Set<str> fails { Error } {
+    let names: Set<str> = Set.new()
+    for i in 0..tokens.len() {
+        if tokens[i].kind != .Import { continue }
+        let at = i + 1
+        if tokens[at].kind == .Name {
+            if tokens[at + 1].kind == .Equals { continue }
+            names.insert(name_of(source, tokens[at]))
+            at += 1
+            if tokens[at].kind == .Comma { at += 1 }
+        }
+        if tokens[at].kind == .Star { names.insert(name_of(source, tokens[at + 2])) }
+        if tokens[at].kind == .BraceL { add_names_in_braces(source, tokens, at + 1, mut names)? }
+    }
+    names
+}
+priv fn add_names_in_braces(
+    source: str, tokens: Vec<Token>, first: u64, mut names: Set<str>
+) -> () fails { Error } {
+    let at = first
+    while tokens[at].kind != .BraceR {
+        let count: u64 = 1
+        while !(tokens[at + count].kind is .BraceR | .Comma) { count += 1 }
+        if count > 4 { fail .Wrong }
+        if count % 2 == 1 { names.insert(name_of(source, tokens[at + count - 1])) }
+        at += count
+        if tokens[at].kind == .Comma { at += 1 }
+    }
+}
+
+// Names inside of functions and blocks that hide an import.
+
+priv fn hide_names(source: str, mut p: Parser, names: Set<str>) -> () fails { Error } {
+    let has_hidden = p.tokens.any { (t: Token) -> bool => is_inner(t) && names.contains(name_of(source, t)) }
+    if !has_hidden { return }
+    // The scopes around a token, found from the last token to the first. Those that end later are further out.
+    let open: Vec<Scope> = []
+    let left = p.scopes.len()
+    let i = p.tokens.len()
+    loop {
+        while open.len() > 0 && open[open.len() - 1].start == i { let _ = open.try_pop() }
+        while left > 0 && p.scopes[left - 1].end == i {
+            left -= 1
+            open.push(p.scopes[left])
+        }
+        if i == 0 { break }
+        i -= 1
+        let t = p.tokens[i]
+        if open.len() < 2 || !is_inner(t) { continue }
+        let name = name_of(source, t)
+        if !names.contains(name) { continue }
+        let scope = open.len() - 1
+        if t.role == .InFunction { while scope > 0 && !open[scope].is_function { scope -= 1 } }
+        hide(source, mut p.tokens, name, open[scope])
+    }
+    if open.len() > 0 { fail .Wrong }
+}
+/// Whether a token names something for a part of the program only.
+priv fn is_inner(t: Token) -> bool { t.kind == .Name && !t.is_type && (t.role is .InBlock | .InFunction) }
+priv fn hide(source: str, mut tokens: Vec<Token>, name: str, scope: Scope) -> () {
+    for i in scope.start..scope.end {
+        if tokens[i].kind == .Name && source[tokens[i].start..tokens[i].end] == name { tokens[i].is_hidden = true }
+    }
+}

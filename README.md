@@ -57,7 +57,7 @@ Open [localhost:9463](http://localhost:9463/) in your browser. The first start a
 | Command                          | What it does                                                                                                 |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------ |
 | `pnpm dev`, `pnpm dev:docs`      | Start gt.page at localhost:9463 and the docs at [localhost:3012](http://localhost:3012/).                    |
-| `pnpm dev:desktop`               | Opens [the app for computers](apps/native/README.md). Its window is still empty.                             |
+| `pnpm dev:desktop`               | Opens [the app for computers](apps/native/README.md). It doesn't show the text of a document yet.            |
 | `pnpm build`                     | Builds both websites for production and `gt-grader`.                                                         |
 | `pnpm preview`, `preview:docs`   | Serve what was built at the same addresses.                                                                  |
 | `pnpm browsers`                  | Installs the browsers for the tests, which also need Google Chrome.                                          |
