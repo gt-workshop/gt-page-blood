@@ -284,20 +284,23 @@ const KEYS = [
 ];
 const TYPED = [..."abcdefghijklmnopqrstuvwxyz0123456789;=,-./`[]\\'"];
 const HELD = ['shift', 'ctrl', 'alt', 'meta'];
-const PLATFORMS = {
+/** What a browser calls each system. */
+const SYSTEMS = {
   Mac: 'MacIntel',
-  Ios: 'iPhone',
+  IPhone: 'iPhone',
+  IPad: 'iPad',
   Windows: 'Win32',
-  Other: 'Linux x86_64',
+  Linux: 'Linux x86_64',
 };
+const hasCommand = (system) => ['Mac', 'IPhone', 'IPad'].includes(system);
 /** All names that a key can have with others held, written our way. */
-function* namesOf(key, platform) {
-  const command = platform === 'Mac' || platform === 'Ios';
+function* namesOf(key, system) {
+  const command = hasCommand(system);
   const held = ['Mod-', command ? 'Ctrl-' : 'Meta-', 'Alt-', 'Shift-'];
   for (let i = 0; i < 16; i++)
     yield held.filter((_, k) => i & (1 << k)).join('') + key;
 }
-async function load([platform, name]) {
+async function load([system, name]) {
   const { keymap, codes } = await loadKeymap(
     JSON.stringify({ platform: name, userAgent: '' })
   );
@@ -309,7 +312,7 @@ async function load([platform, name]) {
   ]);
   const names = [...keys]
     .filter(Boolean)
-    .flatMap((key) => [...namesOf(key, platform)]);
+    .flatMap((key) => [...namesOf(key, system)]);
   // Every name has something to do that notes it, and then lets the next one try.
   const looked = [];
   const handler = keymap.keydownHandler(
@@ -317,17 +320,17 @@ async function load([platform, name]) {
   );
   const look = (event) => handler({}, event) || looked.splice(0);
   return {
-    platform,
+    system,
     name,
     names,
     codes: { ...codes.base, ...codes.shift },
     look,
   };
 }
-const platforms = await Promise.all(Object.entries(PLATFORMS).map(load));
-runs('names of keys', 20000, ({ doc }, c) => {
-  const { platform, name, codes, look } = c.pick(platforms);
-  assert.equal(doc.Platform_named(name), platform);
+const loaded = await Promise.all(Object.entries(SYSTEMS).map(load));
+runs('names of keys', 20000, ({ doc, systems }, c) => {
+  const { system, name, codes, look } = c.pick(loaded);
+  assert.equal(systems.System_named(name), system);
   const code = c.is(0.1) ? c.below(256) : Number(c.pick(Object.keys(codes)));
   const typed = c.is(0.3)
     ? c.pick(KEYS)
@@ -339,25 +342,21 @@ runs('names of keys', 20000, ({ doc }, c) => {
   const event = { key: press.key, keyCode: code };
   for (const held of HELD) event[`${held}Key`] = press[held];
   assert.deepEqual(
-    doc.KeyPress_names(press, platform),
+    doc.KeyPress_names(press, system),
     look(event),
-    text(press) + platform
+    text(press) + system
   );
 });
 test('keys that are the same in every editor', () => {
   const [{ doc }] = builds;
-  for (const { platform, names } of platforms) {
+  for (const { system, names } of loaded) {
     const theirs =
-      commands[
-        platform === 'Mac' || platform === 'Ios'
-          ? 'macBaseKeymap'
-          : 'pcBaseKeymap'
-      ];
+      commands[hasCommand(system) ? 'macBaseKeymap' : 'pcBaseKeymap'];
     for (const name of [...names, ...Object.keys(theirs)]) {
       assert.equal(
-        doc.baseCommand(name, platform) !== undefined,
+        doc.baseCommand(name, system) !== undefined,
         name in theirs,
-        `${name} on ${platform}`
+        `${name} on ${system}`
       );
     }
   }

@@ -13,7 +13,7 @@ struct Act { act: str, text: str, key: str, at: u64, to: u64, nth: u64, content:
 
 fn session(content: json.Value, acts: Vec<Act>) -> str {
     let s = provide { host.Settings.Brief } { page.start(1440.0, false) }
-    s.platform = .Mac
+    s.system = .Mac
     s.now = 1000
     let d = library.Document { id: "a", markdown_url: .Some("https://example.org/docs/a.md"), content: content.clone(), created_at: 0.0, updated_at: 0.0 }
     let _ = tell(mut s, .Files(.Loaded(page.files.Loaded { entries: [library.Entry.of(d)], folders: [], is_ordered: false, active: "a" })))

@@ -23,8 +23,8 @@ fn asked(task: google.Task) -> str {
 fn granted(answer: str) -> google.Grant {
     let v = read(answer)
     google.Grant {
-        token: if v.get("token") is .Some(own) { .Some(google.Token.new(own.as_str() ?? "", (value_of(v, "expires").as_f64() ?? 0.0))) } else { .None }
-        file: value_of(v, "id").as_str()
+        token: if v.get("token") is .Some(own) { .Some(google.Token.new(own.as_str() ?? "", v.number_at("expires") ?? 0.0)) } else { .None }
+        file: v.text_at("id")
         trouble: match text_of(v, "failure") { "auth" => .Some(.Auth), "load" => .Some(.Load), "file" => .Some(.File), "expired" => .Some(.Expired), "browser" => .Some(.Browser), "setup" => .Some(.Setup), _ => .None }
     }
 }
@@ -41,8 +41,7 @@ priv layer Room: library.Store needs { std.tasks.Tasks } {
 priv fn has_room() -> bool needs { std.tasks.Tasks } { js.expr("globalThis.googleRoom()", wait: true) }
 
 fn read(text: str) -> json.Value { json.parse(text) ?? json.null() }
-fn value_of(v: json.Value, key: str) -> json.Value { v.get(key) ?? json.null() }
-fn text_of(v: json.Value, key: str) -> str { value_of(v, key).as_str() ?? "" }
+fn text_of(v: json.Value, key: str) -> str { v.text_at(key) ?? "" }
 `;
 
 /** What a program of ours tells the test about Google Docs. */

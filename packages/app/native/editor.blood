@@ -6,6 +6,8 @@ priv const SIZE: (f64, f64) = (1380.0, 900.0)
 priv const LEAST: (f64, f64) = (420.0, 360.0)
 
 pub struct Editor {
+    /// The system that it follows the rules of.
+    priv system: systems.System
     priv page: page.native.Window
     /// The system's number for it, as [[System]] wants it.
     pub number: u64
@@ -55,7 +57,7 @@ pub struct Outside {
     pub fills_screen: bool = false
 }
 /// What the system says of that now.
-pub fn Outside.of(window: u64) -> Outside needs { System } {
+pub fn Outside.of(window: u64, system: systems.System) -> Outside needs { System } {
     let pointers = System.pointers()
     Outside {
         is_seen: System.is_seen(window), is_online: System.is_online(), is_still: System.keeps_still(), glides: System.glides()
@@ -63,8 +65,8 @@ pub fn Outside.of(window: u64) -> Outside needs { System } {
         contrast: contrast_now(), pointers: .{ has_mouse: pointers & 1 != 0, has_touch: pointers & 2 != 0 }
         covered: System.covered(window)
         bars_jump: System.bars_jump()
-        bars: if System.keeps_bars() { layout.BarKind.staying() } else { .Passing }
-        look: look_of_system(), theme: own_theme(), fills_screen: System.fills_screen(window)
+        bars: if System.keeps_bars() { layout.BarKind.staying(system) } else { .Passing }
+        look: look_of_system(system), theme: own_theme(system), fills_screen: System.fills_screen(window)
     }
 }
 /// The contrast theme of the system, if it has one.
@@ -80,6 +82,7 @@ priv const UNSEEN: u64 = 250000000
 
 /// How a window opens.
 pub struct Opening {
+    pub system: systems.System
     /// The folder with the app's own files.
     pub resources: str
     pub versions: page.frame.Versions = .{}
@@ -110,27 +113,27 @@ pub fn Editor.open(o: Opening) -> Editor
     }
     let number = page.number()
     System.frame(number, SIZE.0 * text_size, SIZE.1 * text_size, LEAST.0 * text_size, LEAST.1 * text_size)
-    if std.os.target() is .Linux && !o.is_hidden { System.show_icon(number, std.sys.Fs.read(std.path.join(o.resources, "icon.argb")) ?? []) }
+    if o.system is .Linux && !o.is_hidden { System.show_icon(number, std.sys.Fs.read(std.path.join(o.resources, "icon.argb")) ?? []) }
     let e = Editor {
-        page: move page, number, zoom: o.zoom, text_size
+        system: o.system, page: move page, number, zoom: o.zoom, text_size
         appears_at: if o.is_hidden { .None } else { .Some(std.sys.Clock.now() + UNSEEN) }
         // Nobody drags anything over a window that nobody sees.
         drops: if o.is_hidden { drops.native.no_link() } else { drops.native.link(number) }
-        has_hints: !o.is_hidden && std.os.target() is .MacOs
+        has_hints: !o.is_hidden && o.system is .Mac
         is_hidden: o.is_hidden, menus: o.menus.clone()
     }
     e.show_tips()
     // No Mac has a screen that somebody could touch.
-    if std.os.target() is .Linux | .Windows { e.page.show_handles() }
-    if !o.is_hidden { e.follow(Outside.of(number)) }
+    if !(o.system is .Mac) { e.page.show_handles() }
+    if !o.is_hidden { e.follow(Outside.of(number, o.system)) }
     e
 }
 priv fn open_page(o: Opening, text_size: f64) -> page.native.Window
     needs { host.Settings, page.native.Errands, page.Shell, std.sys.Fs, System, ui.WindowHost } fails { page.native.NotOpened } {
     // On Linux only a window without a place on the screen gives pictures of itself.
-    let has_no_place = o.is_hidden && std.os.target() is .Linux
+    let has_no_place = o.is_hidden && o.system is .Linux
     page.native.open(page.native.Opening {
-        resources: o.resources.clone(), width: System.width_inside(SIZE.0) * text_size, height: System.height_inside(SIZE.1) * text_size
+        system: o.system, resources: o.resources.clone(), width: System.width_inside(SIZE.0) * text_size, height: System.height_inside(SIZE.1) * text_size
         zoom: together(o.zoom, text_size), is_hidden: has_no_place, is_shown_later: true, is_safe: o.is_safe, is_blank: o.is_blank
         versions: o.versions.clone()
     })?
@@ -144,7 +147,7 @@ pub fn Editor.start_over(mut e: Editor, is_safe: bool) needs { host.Settings, pa
 pub fn Editor.step(mut e: Editor) -> Vec<Event> needs { Host } {
     let is_dragging = e.hear_drags()
     // A Mac goes on saying when it can show the next picture. The others only do so after one, and a film has none yet then.
-    let has_to_look = e.page.plays() && !(std.os.target() is .MacOs)
+    let has_to_look = e.page.plays() && !(e.system is .Mac)
     let events = e.page.step(if is_dragging { 0.0 } else if has_to_look { FILM } else if e.appears_at is .Some(_) { SOON } else { WAIT })
     e.page.play_videos(e.is_hidden)
     e.follow_films()
@@ -156,7 +159,7 @@ pub fn Editor.step(mut e: Editor) -> Vec<Event> needs { Host } {
         e.appears_at = .None
         System.front(e.number)
     }
-    let meant = [meant_by(own, e.menus) ?? continue for own in events]
+    let meant = [e.meant_by(own) ?? continue for own in events]
     if e.page.take_chosen() is .Some(line) && e.menus[line.to_u64()].choice is .Some(choice) { meant.push(.Chose(choice)) }
     meant
 }
@@ -193,7 +196,7 @@ priv fn Editor.follow(mut e: Editor, now: Outside) needs { lines.Measure, ui.Win
     e.page.cover(now.covered)
     e.page.set_bars(now.bars, now.bars_jump)
     e.page.follow_look(now.look)
-    if !(std.os.target() is .MacOs) { e.show_menus(now) }
+    if !(e.system is .Mac) { e.show_menus(now) }
 }
 /// Shows the menus above the page, but not while the window fills the screen.
 priv fn Editor.show_menus(mut e: Editor, now: Outside) needs { lines.Measure, ui.WindowHost } {
@@ -201,7 +204,7 @@ priv fn Editor.show_menus(mut e: Editor, now: Outside) needs { lines.Measure, ui
         letters: now.look.letters, text_size: now.text_size, is_dark: now.look.is_dark, theme: now.theme.clone(), contrast: now.contrast
     }
     if e.desktop is .None || e.desktop is .Some(before) && before != desktop {
-        e.page.show_menu_bar(bar_menus(e.menus), desktop.look(std.os.target()))
+        e.page.show_menu_bar(bar_menus(e.menus), desktop.look(e.system))
         e.desktop = .Some(move desktop)
     }
     e.page.hide_menu_bar(now.fills_screen)
@@ -220,11 +223,11 @@ priv const WAIT: f64 = 1000.0
 priv const SOON: f64 = 10.0
 priv const FILM: f64 = 4.0
 
-priv fn meant_by(own: ui.engine.HostEvent, menus: [Line]) -> Option<Event> {
+priv fn Editor.meant_by(e: Editor, own: ui.engine.HostEvent) -> Option<Event> {
     match own.kind {
         ui.engine.EV_QUIT => .Some(.Closing { is_app: own.mods & ui.QUIT_APP != 0 })
         // Nobody else had a use for it.
-        ui.engine.EV_KEY => if !(std.os.target() is .MacOs) && choice_for(menus, keys_of(own)) is .Some(choice) { .Some(.Chose(choice)) } else { .None }
+        ui.engine.EV_KEY => if !(e.system is .Mac) && choice_for(e.menus, keys_of(own)) is .Some(choice) { .Some(.Chose(choice)) } else { .None }
         _ => .None
     }
 }

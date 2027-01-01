@@ -19,15 +19,14 @@ pub fn answer(question: str) -> str {
         }
     } catch { e => "invalid $e" }
 }
-fn field(q: json.Value, name: str) -> json.Value { q.get(name) ?? json.null() }
-fn text(q: json.Value, name: str) -> str { field(q, name).as_str() ?? "" }
+fn text(q: json.Value, name: str) -> str { q.text_at(name) ?? "" }
 fn number(v: json.Value) -> u64 { (v.as_f64() ?? 0.0).to_u64() }
-fn yes(q: json.Value, name: str) -> bool { field(q, name).as_bool() ?? false }
+fn yes(q: json.Value, name: str) -> bool { q.flag_at(name) ?? false }
 
 /// What a style says, as a list.
 fn style(q: json.Value) -> str {
     let s = doc.html.Style.new()
-    for css in field(q, "css").items() { s.add(css.as_str() ?? "") }
+    for css in q.items_at("css") { s.add(css.as_str() ?? "") }
     let looks = s.looks()
     json.list([
         json.text(looks.slant), json.text(looks.weight), json.text(looks.size)
@@ -77,23 +76,23 @@ fn nodes(t: doc.html.Tree) -> str {
 /// What the original reads in an element of a page.
 fn read(q: json.Value) -> str fails { doc.Invalid } {
     let p = doc.Pool.new()
-    let rules = rules(mut p, field(q, "rules"))?
+    let rules = rules(mut p, q.value_at("rules"))?
     let how = doc.html.Reading {
         space: match text(q, "space") { "full" => .KeepLines, "true" => .Keep, _ => .Collapse }
-        from: number(field(q, "from"))
-        to: if field(q, "to").is_null() { .None } else { .Some(number(field(q, "to"))) }
+        from: number(q.value_at("from"))
+        to: if q.value_at("to").is_null() { .None } else { .Some(number(q.value_at("to"))) }
         top_open: yes(q, "topOpen")
-        find: [doc.html.Spot { node: number(s.items()[0]), offset: number(s.items()[1]) } for s in field(q, "find").items()]
+        find: [doc.html.Spot { node: number(s.items()[0]), offset: number(s.items()[1]) } for s in q.items_at("find")]
     }
-    let t = tree(field(q, "nodes"))
+    let t = tree(q.value_at("nodes"))
     if yes(q, "slice") {
         let slice = doc.html.read_slice(mut p, move t, 0, move how) { t, n => .{ rule: rules[n].clone(), looks: t.looks(n) } }
         return p.slice_to_json(slice).write()
     }
-    if !field(q, "top").is_null() {
-        let top = p.from_json(field(q, "top"))?
+    if !q.value_at("top").is_null() {
+        let top = p.from_json(q.value_at("top"))?
         how.top = .Some(p.kind(top).to_owned())
-        if !field(q, "topAt").is_null() { how.top_match = p.match_at(top, number(field(q, "topAt"))) }
+        if !q.value_at("topAt").is_null() { how.top_match = p.match_at(top, number(q.value_at("topAt"))) }
     }
     let found = doc.html.read(mut p, move t, 0, move how) { t, n => .{ rule: rules[n].clone(), looks: t.looks(n) } }
     let places = [if at is .Some(pos) { json.number(pos.to_f64()) } else { json.null() } for at in found.positions]
@@ -102,13 +101,13 @@ fn read(q: json.Value) -> str fails { doc.Invalid } {
 /// A document as HTML.
 fn write(q: json.Value) -> str fails { doc.Invalid } {
     let p = doc.Pool.new()
-    let n = p.from_json(field(q, "doc"))?
+    let n = p.from_json(q.value_at("doc"))?
     doc.html.write(p, p.content(n))
 }
 /// What is on the clipboard after copying a slice.
 fn copy(q: json.Value) -> str fails { doc.Invalid } {
     let p = doc.Pool.new()
-    let s = p.slice_from_json(field(q, "slice"))?
+    let s = p.slice_from_json(q.value_at("slice"))?
     let c = doc.html.copy(mut p, s)
     json.list([json.text(c.html), json.text(c.text)]).write()
 }
@@ -127,10 +126,10 @@ fn source(q: json.Value) -> str {
 /// The slice that something on the clipboard becomes at a place in a document.
 fn paste(q: json.Value) -> str fails { doc.Invalid } {
     let p = doc.Pool.new()
-    let n = p.from_json(field(q, "doc"))?
-    let at = p.resolve(n, p.from_units(n, number(field(q, "at"))))
+    let n = p.from_json(q.value_at("doc"))?
+    let at = p.resolve(n, p.from_units(n, number(q.value_at("at"))))
     let what = doc.html.Pasted { html: text(q, "html"), text: text(q, "text"), is_plain: yes(q, "plain") }
-    let nodes = field(q, "nodes")
+    let nodes = q.value_at("nodes")
     let s = doc.html.paste(mut p, what, at) { html => if nodes.is_null() { doc.html.parse(html) } else { tree(nodes) } } ?? {
         return "nothing"
     }

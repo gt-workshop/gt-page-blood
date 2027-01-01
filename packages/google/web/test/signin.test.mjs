@@ -33,23 +33,23 @@ pub fn hidden(token: str) -> str { js.to_json(google.Token.new(token, 5.0)) }
 // The page for the app.
 
 pub struct Shown { stage: str, title: str, text: str, is_open: bool }
-fn shown(e: google.web.Errand) -> Shown {
-    let title = match e.stage { .Done(end) => end.title(), _ => "" }
-    let text = match e.stage { .Done(.Failed { why, .. }) => why.text(), _ => "" }
-    let stage = match e.stage { .Asking => "asking", .Opening => "opening", .Blocked => "blocked", .Done(_) => "done" }
-    Shown { stage, title, text, is_open: e.is_open }
+fn shown(p: google.web.SignInPage) -> Shown {
+    let title = match p.stage { .Done(end) => end.title(), _ => "" }
+    let text = match p.stage { .Done(.Failed { why, .. }) => why.text(), _ => "" }
+    let stage = match p.stage { .Asking => "asking", .Opening => "opening", .Blocked => "blocked", .Done(_) => "done" }
+    Shown { stage, title, text, is_open: p.is_open }
 }
-pub struct Step { errand: google.web.Errand, job: Option<google.web.ErrandJob>, closes: bool, shown: Shown }
+pub struct Step { page: google.web.SignInPage, job: Option<google.web.SignInJob>, closes: bool, shown: Shown }
 pub fn start() -> Step {
-    let (errand, job) = google.web.start_errand()
-    Step { shown: shown(errand), errand, job: .Some(job), closes: false }
+    let (page, job) = google.web.start_signin()
+    Step { shown: shown(page), page, job: .Some(job), closes: false }
 }
-pub fn step(move errand: google.web.Errand, move msg: google.web.ErrandMsg) -> Step {
-    let (job, closes) = errand.on(move msg)
-    Step { shown: shown(errand), errand, job, closes }
+pub fn step(move page: google.web.SignInPage, move msg: google.web.SignInMsg) -> Step {
+    let (job, closes) = page.on(move msg)
+    Step { shown: shown(page), page, job, closes }
 }
-pub fn work(move job: google.web.ErrandJob) -> google.web.ErrandMsg needs { std.tasks.Tasks } {
-    provide { js.Clock, google.web.InPage(names(true)) } { google.web.perform_errand(move job) }
+pub fn work(move job: google.web.SignInJob) -> google.web.SignInMsg needs { std.tasks.Tasks } {
+    provide { js.Clock, google.web.InPage(names(true)) } { google.web.perform_signin(move job) }
 }`,
   ['chars', 'host', 'json', 'texts', 'urls', 'google', 'google.web']
 );
@@ -338,7 +338,7 @@ async function run(act = () => undefined) {
   let now = fast.start();
   const shown = [now.shown];
   const go = (msg) => {
-    now = fast.step(now.errand, msg);
+    now = fast.step(now.page, msg);
     shown.push(now.shown);
   };
   for (;;) {
@@ -447,16 +447,16 @@ test('a page that closes still tells the app, at once', async (t) => {
       (close = () => error_callback({ type: 'popup_closed' }))
   );
   let now = fast.start();
-  now = fast.step(now.errand, await fast.work(now.job));
+  now = fast.step(now.page, await fast.work(now.job));
   const window = fast.work(now.job);
-  now = fast.step(now.errand, 'Leave');
+  now = fast.step(now.page, 'Leave');
   assert.equal(now.closes, true);
   void fast.work(now.job);
   // Nothing may wait before this request, because the page is gone right after.
   assert.equal(page.sent.length, 2);
   assert.deepEqual(await (await answer).json(), {});
   close();
-  const late = fast.step(now.errand, await window);
+  const late = fast.step(now.page, await window);
   assert.equal(late.job, undefined);
   assert.deepEqual(late.shown, now.shown);
 });
