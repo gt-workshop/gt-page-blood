@@ -1,0 +1,210 @@
+/// A `select` with the list of its options, as Chrome has one when a stylesheet gives the list its own looks. An open list is
+/// in front of everything else, as a popover is, and the focus goes through its options.
+namespace view.native
+
+/// A press that opens a list chooses nothing when the mouse hasn't gone further than this since, in points.
+priv const STILL: f64 = 4.0
+
+/// Whether an element is a `select`, of which only the list opens.
+fn Screen.is_select(s: Screen, element: u32) -> bool { s.node(element) is .Some(n) && n.tag is .Select }
+/// The option that an element is or is in, or [[view.NOWHERE]].
+priv fn Screen.option_around(s: Screen, element: u32) -> u32 {
+    let at = element
+    while s.node(at) is .Some(n) && !(n.tag is .Option) { at = s.around(at) }
+    at
+}
+/// The `select` that an option is in.
+fn Screen.select_around(s: Screen, option: u32) -> u32 {
+    let at = s.around(option)
+    while at != view.NOWHERE && !s.is_select(at) { at = s.around(at) }
+    at
+}
+priv fn Screen.options_of(s: Screen, select: u32) -> Vec<u32> {
+    let node = s.elements.node(select)
+    if node == view.NOWHERE { return [] }
+    [s.elements.of(i) for i in node + 1..s.tree.nodes[node.to_u64()].end if s.tree.nodes[i.to_u64()].tag is .Option]
+}
+/// The option that is chosen: the one with the value of its `select`, or the first one without that.
+priv fn Screen.chosen_in(s: Screen, options: [u32], select: u32) -> u32 {
+    let value = s.attr(select, .Value)
+    for one in options { if s.attr(one, .Value) == value { return one } }
+    if options.is_empty() { view.NOWHERE } else { options[0] }
+}
+
+/// Opens the list of a `select`, with the focus on the option that is chosen, or else on the first one that can have it.
+pub fn Screen.open_list(mut s: Screen, select: u32) needs { lines.Measure } {
+    if !s.is_select(select) || s.is_open(select) || s.is_off(select) { return }
+    s.show_popover(select)
+    s.settle()
+    let options = s.options_of(select)
+    let start = s.chosen_in(options, select)
+    if !s.can_focus(start) { start = options[options.find_index({ one => s.can_focus(one) }) ?? return] }
+    s.give_focus(start, .Program)
+}
+
+/// Chooses an option, and closes the list once the program has heard of that.
+fn Screen.choose(mut s: Screen, option: u32) {
+    let select = s.select_around(option)
+    if select == view.NOWHERE || s.is_off(option) { return }
+    s.pick(select, option)
+    s.coming.push(.Do(.CloseList(select)))
+}
+/// Shows another option than before until the program draws the next time, and lets the program hear of it.
+priv fn Screen.pick(mut s: Screen, select: u32, option: u32) {
+    if s.chosen_in(s.options_of(select), select) == option { return }
+    let value = s.attr(option, .Value) ?? ""
+    s.show_as(select, .Value, value)
+    s.say(select, .Input, .Value(value))
+    s.coming.push(.Do(.TellChoice(select)))
+}
+/// What it says counts from when everybody hears of it. The program can have drawn it again since somebody chose something.
+fn Screen.tell_choice(mut s: Screen, select: u32) {
+    let is_open = s.focus.at != select && s.is_within(s.focus.at, select)
+    s.say(select, .Change, .Choice { value: s.attr(select, .Value) ?? "", is_open })
+}
+
+// The mouse.
+
+/// The main button was pressed on a `select`: its list opens right then, or closes if it was open. False for anything else,
+/// such as a press in the list.
+fn Screen.press_select(mut s: Screen, element: u32, p: view.Pointer) -> bool needs { lines.Measure } {
+    s.front.opened_at = .None
+    if p.button != 0 || s.opens_menu(p.button) || !s.is_select(element) { return false }
+    if !(s.place(element) is .Some(own) && own.holds(p.x, p.y)) { return false }
+    s.focus.by_mouse = true
+    if s.is_open(element) {
+        s.hide_popover(element, true)
+        return true
+    }
+    s.open_list(element)
+    // The button goes up somewhere else than in the list, which doesn't close it.
+    s.front.pressed = element
+    s.front.opened_at = .Some((p.x, p.y))
+    true
+}
+/// The button is released, which chooses the option below the mouse.
+fn Screen.release_in_list(mut s: Screen, h: Happened) {
+    let from = std.mem.replace(mut s.front.opened_at, .None)
+    let .Pointer(p) = h.event else { return }
+    let option = s.option_around(h.at)
+    if p.button != 0 || option == view.NOWHERE || !s.is_open(s.select_around(option)) { return }
+    if from is .Some(at) && std.f64.hypot(p.x - at.0, p.y - at.1) <= STILL { return }
+    s.choose(option)
+}
+
+// The keys.
+
+/// What a key does to a `select` that has the focus. False when it has no use for it.
+fn Screen.use_key_on_select(mut s: Screen, select: u32, k: view.Key, types: str) -> bool needs { lines.Measure } {
+    let writes = !k.held.command() && !k.held.alt
+    match k.key {
+        "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight" if !s.is_open(select) => s.open_list(select)
+        "F4" if !k.held.ctrl && !k.held.alt => s.open_list(select)
+        // In the middle of a name, a space belongs to it.
+        " " if writes && !s.front.search.goes_on(s.now) => s.open_list(select)
+        "Enter" if writes => s.press_enter(select)
+        _ => return writes && s.search_option(select, types)
+    }
+    true
+}
+/// What a key does to an option that has the focus.
+fn Screen.use_key_in_list(mut s: Screen, option: u32, k: view.Key, types: str) -> bool needs { lines.Measure } {
+    let select = s.select_around(option)
+    let writes = !k.held.command() && !k.held.alt
+    match k.key {
+        "Tab" if writes => s.hide_popover(select, true)
+        " " | "Enter" if k.held.none() => s.choose(option)
+        "Enter" if writes => s.press_enter(select)
+        _ => return k.held.none() && s.step_in_list(select, option, k.key) || writes && s.search_option(select, types)
+    }
+    true
+}
+/// Moves the focus to another option. The first one doesn't come after the last one.
+priv fn Screen.step_in_list(mut s: Screen, select: u32, option: u32, key: str) -> bool needs { lines.Measure } {
+    s.settle()
+    let all = [one for one in s.options_of(select) if s.can_focus(one)]
+    let at = all.find_index({ one => one == option }) ?? return false
+    let last = all.len() - 1
+    let to = match key {
+        "ArrowUp" => if at > 0 { at - 1 } else { at }
+        "ArrowDown" => std.num.min(at + 1, last)
+        "Home" => 0
+        "End" => last
+        "PageUp" | "PageDown" => s.page_in_list(select, all, at, key == "PageDown")
+        _ => return false
+    }
+    s.give_focus(all[to], .Program)
+    true
+}
+/// Where a page up or down ends: at the last option that can be seen whole, and from there as many further as can be seen.
+priv fn Screen.page_in_list(mut s: Screen, select: u32, all: [u32], at: u64, is_down: bool) -> u64 {
+    if !s.is_seen_whole(all[at], select) {
+        s.scroll_to(all[at], .Nearest)
+        return at
+    }
+    let step: i64 = if is_down { 1 } else { -1 }
+    let last = all.len().to_i64() - 1
+    let to = at.to_i64()
+    if to + step >= 0 && to + step <= last && !s.is_seen_whole(all[(to + step).to_u64()], select) { s.scroll_to(all[at], if is_down { .Start } else { .End }) }
+    while to + step >= 0 && to + step <= last && s.is_seen_whole(all[(to + step).to_u64()], select) { to += step }
+    to.to_u64()
+}
+priv fn Screen.is_seen_whole(s: Screen, option: u32, select: u32) -> bool {
+    let (at, room) = (s.place(option) ?? return false, s.room_in(select) ?? return false)
+    at.y >= room.y && at.bottom() <= room.bottom()
+}
+
+// Finding an option by its name.
+
+/// What somebody types to find an option. Letters that come soon after each other belong together.
+pub struct Search {
+    priv select: u32 = view.NOWHERE
+    priv typed: str = ""
+    /// The letter that was typed again and again, or only once so far.
+    priv again: str = ""
+    priv typed_at: f64 = -1.0e9
+}
+/// How long somebody can wait before the next letter, in milliseconds.
+priv const PAUSE: f64 = 1000.0
+fn Search.goes_on(s: Search, now: f64) -> bool { now - s.typed_at <= PAUSE }
+
+/// The name that somebody means who types another letter now: the next one after the chosen one that begins with all of them.
+/// The same letter again and again goes through those that begin with it.
+fn Search.find(mut s: Search, letter: str, now: f64, names: [str], chosen: u64) -> Option<u64> {
+    if !s.goes_on(now) { s.typed = "" }
+    s.typed_at = now
+    s.typed.push(letter)
+    let is_first = s.typed == letter
+    let begins = if letter == s.again || is_first { folded(letter) } else { folded(s.typed) }
+    let from = if letter == s.again || is_first { chosen + 1 } else { chosen }
+    s.again = if letter == s.again || is_first { letter.clone() } else { "" }
+    for i in 0..names.len() {
+        let at = (from + i) % names.len()
+        if folded(chars.trimmed(names[at])).starts_with(begins) { return .Some(at) }
+    }
+    .None
+}
+/// A text without accents and capitals.
+priv fn folded(text: str) -> str {
+    let out = ""
+    for c in chars.decomposed(text).chars() { if !chars.is_mark(c) { out.push_char(c) } }
+    chars.lower(out)
+}
+
+/// Goes to the option whose name somebody types. A list that isn't open shows it as chosen right away.
+priv fn Screen.search_option(mut s: Screen, select: u32, types: str) -> bool needs { lines.Measure } {
+    if types.is_empty() { return false }
+    let options = s.options_of(select)
+    let names = [if s.is_off(one) { "" } else { s.text_in(one) } for one in options]
+    let chosen = options.find_index({ one => one == s.chosen_in(options, select) }) ?? return true
+    if s.front.search.select != select { s.front.search = Search { select } }
+    let found = s.front.search.find(types, s.now, names, chosen) ?? return true
+    if s.is_open(select) { s.give_focus(options[found], .Program) } else { s.pick(select, options[found]) }
+    true
+}
+priv fn Screen.text_in(s: Screen, element: u32) -> str {
+    let node = s.elements.node(element)
+    let out = ""
+    for i in node..s.tree.nodes[node.to_u64()].end { if s.tree.nodes[i.to_u64()].tag is .Text { out.push(s.tree.nodes[i.to_u64()].text) } }
+    out
+}
