@@ -1,10 +1,31 @@
-// The machine beside the engine that the original runs rules in.
+// The machine beside the engine that the original runs rules in, which is QuickJS.
+//
+// Known to be different, in what nobody has seen a rule do:
+// - Old mode, which only `Function` and `(0, eval)` lead to: there is no `with`, `arguments` don't follow the parameters, and
+//   what a direct `eval` or a block declares stays inside.
+// - Messages of syntax errors are acorn's. `stack` leaves out library functions that other ones call, and where a JSON text
+//   is wrong.
+// - A negated class with the flag `v` is refused when its longer texts cancel each other out. Natively, letters follow
+//   Unicode 18 instead of 17, half characters are lost in the code for `Function`, and dates after 2262 have the time zone
+//   of that year.
+// - Library functions can call each other 250 deep instead of 400 to 800. A rule that calls itself without an end fails,
+//   where the original's engine breaks down. All long lists, functions and objects hold 8 million values, and a rule's
+//   functions take along a million variables. With more, a rule has reached its limit, which there is the time.
+// - `super.x = 1` is an error when a proxy refuses it, as the standard wants, `take` and `drop` of an iterator don't start
+//   from 0 again after 2^63, and a full memory never throws `null`.
+// - Mistakes of the original: a few numbers have a digit more than they need. `yield` in the head of a loop and some iterators
+//   break its engine. When the pattern of a `catch` fails, `finally` is left out. `resize(Infinity)` empties a buffer, lists
+//   of numbers show memory of others when their buffer gets shorter (see `RiskyBuffers`), and `lastIndexOf` finds no
+//   negative number in an `Int8Array`.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { asked, ASKS } from './asked.mjs';
+import { Buffers } from './buffers.mjs';
 import { CASES } from './cases.mjs';
+import { Dates } from './dates.mjs';
 import { Losses } from './losses.mjs';
 import { ours, theirs } from './machines.mjs';
+import { Patterns } from './patterns.mjs';
 import { Chance, seed } from './random.mjs';
 import { Stories } from './stories.mjs';
 import { FAILURES, USES, walk } from './walks.mjs';
@@ -86,6 +107,12 @@ test('random programs', () =>
   compareMany((chance) => new Stories(chance).program()));
 test('random programs that lose things', () =>
   compareMany((chance) => new Losses(chance).program()));
+test('random uses of regular expressions', () =>
+  compareMany((chance) => new Patterns(chance).program()));
+test('random dates', () =>
+  compareMany((chance) => new Dates(chance).program()));
+test('random uses of buffers', () =>
+  compareMany((chance) => new Buffers(chance).program()));
 
 test('what proxies are asked for', () => {
   const different = [];
