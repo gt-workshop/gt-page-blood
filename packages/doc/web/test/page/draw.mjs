@@ -168,8 +168,11 @@ export function draw(c, root, story) {
     same('What is selected', ...shown);
     if (c.is(0.1)) {
       const on = c.is(0.5);
-      for (const view of [ours, theirs]) view.setEditable(on);
+      const shown = [ours, theirs].map((view) =>
+        selectedBy(view, isIn, () => view.setEditable(on))
+      );
       compare(c, ours, theirs);
+      same('What is selected after that', ...shown);
     }
   }
   ours.destroy();
