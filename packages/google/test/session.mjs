@@ -81,8 +81,7 @@ fn shown_file(p: doc.Pool, f: google.File) -> json.Value {
 pub fn local_content(content: str) -> str {
     let p = doc.Pool.new()
     let n = node_of(mut p, content)
-    let copy = google.local_content(mut p, n)
-    p.to_json(copy).write()
+    google.local_content(p, n).write()
 }
 fn node_of(mut p: doc.Pool, text: str) -> doc.Node { p.from_json(json.parse(text) ?? json.null()) ?? p.node(.Title, []) }
 `;
@@ -252,7 +251,7 @@ export const sessionOf = (ours) =>
     }
   };
 export const canEdit = ({ doc, metadata }) => !!doc.revisionId && metadata.canEdit;
-/** The original's copy for this machine, when ours is the same. Ours joins texts that stand next to each other. */
+/** The original's copy for this machine, when ours is the same but for how it divides a text. */
 export function localTabContent(node) {
   const copy = localCopy(node);
   const joined = schema.node(copy.type, copy.attrs, copy.content.map((child) => schema.nodeFromJSON(child)));

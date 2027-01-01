@@ -228,6 +228,7 @@ export const scenes = [
   {
     name: 'a link without the settings for signing in',
     stored,
+    google: false,
     address,
   },
   {
