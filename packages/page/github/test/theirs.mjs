@@ -1,10 +1,7 @@
 // The original as somebody has it on their computer: its page with everything around the editor, and its main process for
 // GitHub. Only the editor shows nothing, and the documents are kept here.
 import { createGitHub } from '../../../../apps/desktop/src/github.ts';
-import {
-  createDevice,
-  gtPageClientId,
-} from '../../../../apps/desktop/src/githubDevice.ts';
+import { createDevice } from '../../../../apps/desktop/src/githubDevice.ts';
 import { appOrigin } from '../../../../apps/page/src/library/platform.ts';
 import { plain } from '../../test/html.mjs';
 import { around } from './world.mjs';
@@ -162,7 +159,8 @@ export class TheirComputer {
   opened = [];
   copied = [];
   settings = new Map();
-  constructor(github, names, documents) {
+  constructor(app, github, names, documents) {
+    this.app = app;
     this.github = github;
     this.names = names;
     page.kept.clear();
@@ -171,7 +169,7 @@ export class TheirComputer {
   start() {
     this.screen?.close();
     this.main = createGitHub(
-      createDevice(gtPageClientId, async (url) => void this.opened.push(url))
+      createDevice(this.app, async (url) => void this.opened.push(url))
     );
     const { settings, names } = this;
     this.window = new Window(this.opened);

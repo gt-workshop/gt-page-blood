@@ -17,12 +17,16 @@ const WORDS = [
   'incomprehensibilities',
   '👩‍💻',
 ];
-/** Chrome does odd things beside these that nobody needs, so they are only there if RARE asks for them. */
-const isRare = (node) =>
-  node.type.name === 'google_object' ||
-  (/^mdx_(span|component)$/.test(node.type.name) && !node.content.size);
-/** The same document with longer texts, so that lines break, and with pictures that the editor shows. */
-export function longer(c, node, hasRare) {
+/** Chrome does odd things beside this that nobody needs, so it is only there if RARE asks for it. */
+const isRare = (node) => node.type.name === 'google_object';
+/** What is only in documents of Google, and what is only in those with components. */
+const isFromOthers = (node, format) =>
+  (format === 'mdx' ? /^google_/ : /^mdx_/).test(node.type.name);
+/**
+ * The same document with longer texts, so that lines break, with pictures that the editor shows, and with nothing that a
+ * document of its format can't have.
+ */
+export function longer(c, node, hasRare, format = node.attrs.format) {
   // It asks no server for one, and Chrome takes a picture that it can't show for a text.
   if (node.type.name === 'image')
     return node.type.create({ ...node.attrs, src: '/landscape.svg' });
@@ -35,7 +39,8 @@ export function longer(c, node, hasRare) {
   }
   const inside = [];
   node.forEach((child) => {
-    if (hasRare || !isRare(child)) inside.push(longer(c, child, hasRare));
+    if (isFromOthers(child, format) || (isRare(child) && !hasRare)) return;
+    inside.push(longer(c, child, hasRare, format));
   });
   const content = Fragment.from(inside);
   return node.type.validContent(content) ? node.copy(content) : node;
