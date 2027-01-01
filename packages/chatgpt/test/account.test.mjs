@@ -707,7 +707,13 @@ test('the same happens to an account', async (t) => {
   );
   const seen = {};
   const count = (name) => (seen[name] = (seen[name] ?? 0) + 1);
-  for (let round = 0; round < 12; round += 1) {
+  // All that can happen has to happen, or this compares nothing.
+  const isEnough = () =>
+    Object.keys(seen).length > 14 &&
+    seen['a fix'] > 10 &&
+    seen.Reviewing > 5 &&
+    seen['chatgpt room'] > 0;
+  for (let round = 0; round < 12 || (!isEnough() && round < 60); round += 1) {
     journey = new Journey(t, directory);
     // Somebody tries again and again what doesn't work, or writes without thinking of the account.
     journey.kind = pick(
@@ -731,12 +737,5 @@ test('the same happens to an account', async (t) => {
     await settle();
   }
   t.diagnostic(JSON.stringify(seen));
-  // All that can happen has to happen, or this compares nothing.
-  assert.ok(
-    Object.keys(seen).length > 14 &&
-      seen['a fix'] > 10 &&
-      seen.Reviewing > 5 &&
-      seen['chatgpt room'] > 0,
-    `seed ${seed}: ${JSON.stringify(seen)}`
-  );
+  assert.ok(isEnough(), `seed ${seed}: ${JSON.stringify(seen)}`);
 });
