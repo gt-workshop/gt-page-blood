@@ -1,7 +1,12 @@
 /** Bundles what runs in a browser, and what runs on the server. */
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { rolldown, type OutputChunk, type Plugin } from 'rolldown';
+import { basename, resolve } from 'node:path';
+import {
+  rolldown,
+  type OutputAsset,
+  type OutputChunk,
+  type Plugin,
+} from 'rolldown';
 import { minifySync } from 'rolldown/utils';
 import { app } from './folders.ts';
 
@@ -16,6 +21,7 @@ export type Bundle = {
 };
 
 type Options = { constants: Record<string, unknown>; minify: boolean };
+type Made = OutputChunk | OutputAsset;
 
 const input = (constants: Options['constants'], isServer = false) => ({
   cwd: app,
@@ -76,12 +82,14 @@ export async function bundle(
 async function bundleOne(
   name: string,
   path: string,
-  { constants, minify }: Options
-) {
+  options: Options
+): Promise<Made[]> {
+  const { constants, minify } = options;
+  const beside: Made[] = [];
   const build = await rolldown({
     ...input(constants),
     input: { [name]: path },
-    plugins: [workers],
+    plugins: [workers(options, beside)],
   });
   const { output } = await build.generate({
     format: 'esm',
@@ -92,29 +100,37 @@ async function bundleOne(
     assetFileNames: 'assets/[name]-[hash][extname]',
   });
   await build.close();
-  return output;
+  return [...output, ...beside];
 }
 
-/** `new URL('./worker.ts', import.meta.url)` gives the address of a script of its own. */
-const workers: Plugin = {
+/**
+ * `new URL('./worker.ts', import.meta.url)` gives the address of a script of
+ * its own. It shares no files with the page, so that neither of them loads what
+ * only the other needs, and the worker comes in one piece. What is made for it
+ * goes to `beside`.
+ */
+const workers = (options: Options, beside: Made[]): Plugin => ({
   name: 'workers',
   transform: {
     filter: { code: 'import.meta.url' },
-    handler(code, id) {
-      const found = code.replace(
-        /new URL\(\s*(['"])(\.{1,2}\/[^'"]+\.[cm]?[jt]s)\1,\s*import\.meta\.url\s*\)/g,
-        (_, __, path: string) => {
-          const chunk = this.emitFile({
-            type: 'chunk',
-            id: resolve(id, '..', path),
-          });
-          return `new URL(import.meta.ROLLUP_FILE_URL_${chunk})`;
-        }
-      );
-      return found === code ? undefined : found;
+    async handler(code, id) {
+      let text = code;
+      for (const [whole, , path] of code.matchAll(
+        /new URL\(\s*(['"])(\.{1,2}\/[^'"]+\.[cm]?[jt]s)\1,\s*import\.meta\.url\s*\)/g
+      )) {
+        const name = basename(path!).replace(/\.[cm]?[jt]s$/, '');
+        const made = await bundleOne(name, resolve(id, '..', path!), options);
+        beside.push(...made);
+        const { fileName } = made.find(
+          (one) => one.type === 'chunk' && one.isEntry
+        )!;
+        const address = JSON.stringify(`./${basename(fileName)}`);
+        text = text.replace(whole, `new URL(${address}, import.meta.url)`);
+      }
+      return text === code ? undefined : text;
     },
   },
-};
+});
 
 /** The code of a script that goes into a page. What it imports later is one of the bundled scripts. */
 export async function embed(
