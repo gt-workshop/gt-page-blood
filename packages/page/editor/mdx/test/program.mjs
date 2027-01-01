@@ -1,12 +1,6 @@
 // GT Page built from Blood, as a browser runs it, with one document and functions that say what it has.
 import { execFileSync } from 'node:child_process';
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after } from 'node:test';
@@ -112,9 +106,6 @@ export function program() {
   after(() => rmSync(cwd, { recursive: true }));
   const { members } = copyPackages(['page.web'], cwd);
   writeFileSync(join(cwd, 'workspace.blood'), workspaceOf(members));
-  const manifest = join(cwd, 'page/web/package.blood');
-  const given = readFileSync(manifest, 'utf8');
-  writeFileSync(manifest, given.replace('deps: [', '$&Dep { name: "json" }, '));
   mkdirSync(join(cwd, 'page/web/trial'));
   writeFileSync(join(cwd, 'page/web/trial/trial.blood'), SOURCE);
   const bloodjs = join(root, 'tools/bloodjs/bloodjs');
