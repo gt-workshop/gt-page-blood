@@ -11,11 +11,11 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `texts`                                        | What people read: problems that say what to do next, numbers, dates, order of names        |
 | `urls`                                         | Web addresses, read as browsers read them                                                  |
 | `segments`                                     | Where characters, words and sentences begin and end, with dictionaries for Chinese or Thai |
-| `typing`                                       | What the keys of a computer do in a text: moving, deleting, words                          |
+| `typing`                                       | What keys do in a text, also those of a person’s own: moving, deleting, words              |
 | `fields`                                       | A text that somebody writes in a window, in one line or several, as Chrome has it          |
 | `fingers`                                      | What the fingers on a touch screen mean: taps, holds, scrolling, and what slides on after  |
 | `diff`                                         | What changed between two texts                                                             |
-| `spelling`, `spelling.native`                  | Which words of a text are wrong, as a Mac says, and the line of dots below them            |
+| `spelling`, `spelling.native`                  | What a Mac says to a text: its wrong words, and what it puts in place of typed ones        |
 | `videos`, `videos.native`                      | The controls of a video as Chrome draws them in a window, and the player of a Mac          |
 | `host`, `host.web`, `host.native`              | Services of the machine: requests, settings, secrets, files, clipboard, window, browser    |
 | `doc`                                          | The document: nodes, marks, the schema, changes, selections, history and commands          |
@@ -50,7 +50,7 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `drops.native`                                 | Lets the system move what people drag, from one program into another                       |
 | `icons`                                        | Icons                                                                                      |
 | `page`, `page.web`, `page.native`              | GT Page: its state, its messages and its screens, and how it starts in a page or a window  |
-| `app.native`                                   | GT Page as an app on a computer: one copy at a time, its window, its menus, its updates    |
+| `app.native`                                   | GT Page as an app on a computer: its window, menus, updates, and what other apps ask for   |
 | `site`, `site.web`, `site.node`, `site.google` | The other pages of gt.page, what its server answers, and the page that signs in to Google  |
 | `docs`, `docs.web`                             | The documentation: its guides, its search, and what its pages do in a browser              |
 | `js`, `npm`, `npm.*`                           | What only JavaScript needs: bindings, and gt-grader's npm packages                         |

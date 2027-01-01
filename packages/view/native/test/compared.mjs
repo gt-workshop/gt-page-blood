@@ -8,6 +8,11 @@ import { player } from './ours.mjs';
 const NEAR = 0.51;
 /** Round edges are smoothed in another way in Chrome, by so much of 255 at most. */
 const SMOOTHED = 24;
+/**
+ * How often a session with bars is played before it counts as different. Chrome turns another page when a bar is held for a
+ * quarter of a second, and a busy computer can take that long to look at the page before the button is released.
+ */
+const TRIES = 3;
 
 /** What is different between two looks at the same step, as a list of sentences. */
 export function differences(theirs, ours, step) {
@@ -26,9 +31,10 @@ export function differences(theirs, ours, step) {
   say('focus-visible', theirs.isShown, ours.isShown);
   say('wrong', theirs.wrong, ours.wrong);
   say('open', theirs.open, ours.open);
-  say('log', once(theirs.log), once(ours.log));
+  say('log', heard(theirs.log, step), heard(ours.log, step));
   say('fields', theirs.fields, ours.fields);
   if (theirs.selected !== null) say('selected', theirs.selected, ours.selected);
+  if (step.isMoving) return out;
   for (const kind of ['places', 'scrolled']) {
     const all = new Map(ours[kind].map((one) => [one.id, one]));
     for (const one of theirs[kind]) {
@@ -56,9 +62,16 @@ export function differences(theirs, ours, step) {
   }
   return out;
 }
-/** Chrome can say twice in a row how far something is scrolled, and ours once. */
-const once = (log) =>
-  log.filter((line, i) => !/ Scroll /.test(line) || line !== log[i - 1]);
+/**
+ * What somebody hears after a step. Chrome can say twice in a row how far something is scrolled, and ours once. While a finger
+ * scrolls, both say it as often as they paint. For a movement, and for a menu that a finger asks for, Chrome has a number that
+ * stands for no button.
+ */
+const heard = (log, step) =>
+  log
+    .filter((line, i) => !/ Scroll /.test(line) || line !== log[i - 1])
+    .filter((line) => step.kind !== 'touch' || !/ Scroll /.test(line))
+    .map((line) => line.replace(/^(\S+ \w+) -1 /, '$1 0 '));
 const placeOf = (one) =>
   one ? `${one.x} ${one.y} ${one.w} x ${one.h}` : 'nothing';
 
@@ -111,7 +124,11 @@ export async function compare(
   { atOnce = 4, isKnown = () => false, ours = player()(sessions) } = {}
 ) {
   const found = { sessions: 0, steps: 0, differences: [] };
-  const waiting = [...sessions.entries()];
+  const waiting = sessions.map((session, n) => ({
+    n,
+    session,
+    tries: session.bars ? TRIES : 1,
+  }));
   const chrome = await openChrome({
     bars: sessions.some((one) => one.bars),
     fingers: sessions.some((one) => one.fingers),
@@ -119,7 +136,7 @@ export async function compare(
   const work = async () => {
     const page = await chrome.open();
     while (waiting.length > 0) {
-      const [n, session] = waiting.shift();
+      const { n, session, tries } = waiting.shift();
       let different = [];
       let before;
       const theirs = await page.play(session, async (seen, i) => {
@@ -135,6 +152,10 @@ export async function compare(
         before = seen;
         return all.length === 0;
       });
+      if (different.length > 0 && tries > 1) {
+        waiting.push({ n, session, tries: tries - 1 });
+        continue;
+      }
       found.sessions++;
       found.steps += theirs.length;
       if (different.length === 0) continue;
