@@ -382,7 +382,7 @@ export function places() {
  * - the ends of lines in a mark. If nothing else is in the line, it depends on where the paper is whether Chrome shows that
  *   they are selected: it only does so between two pixels.
  * - the ends of what is selected in a text that starts in the middle of an emoji. Chrome counts its letters wrong.
- * - Chinese letters that are made bold because their font has no bold ones. Chrome smooths their edges in another way.
+ * - letters of other scripts that are made bold because their font has no bold ones. Chrome smooths their edges in another way.
  */
 export function exceptions() {
   const isInMark = (it) => getComputedStyle(it).display === 'inline';
@@ -398,9 +398,7 @@ export function exceptions() {
     ...missing.map(({ x, y }) => [x - 1, y - 1, x + 20, y + 20, 255]),
     ...[...inTexts(/\n/g, isInMark), ...breaks].map((it) => wider(it, 1, 0.5)),
     ...wrongEnds().map((it) => wider(it, 2, 0.5)),
-    ...[...inTexts(/\p{Script=Han}+/gu, isBold)].map((it) =>
-      wider(it, 0.25, 0, 64)
-    ),
+    ...[...inTexts(FOREIGN, isBold)].map((it) => wider(it, 0.25, 0.25, 64)),
   ];
 }
 /** The sides of a rectangle with so much more of its height beside it and over it, and how much a color can be off. */
@@ -411,6 +409,9 @@ const wider = ({ x, y, right, bottom, height }, beside, over, off = 255) => [
   bottom + height * over,
   off,
 ];
+/** Letters that our fonts don't have. */
+const FOREIGN =
+  /[^\p{scx=Latin}\p{scx=Greek}\p{scx=Cyrillic}\p{scx=Common}]+/gu;
 /** The places of what a pattern finds in the texts of some elements. */
 function* inTexts(pattern, isMeant) {
   const walk = document.createTreeWalker(view.dom, NodeFilter.SHOW_TEXT);
