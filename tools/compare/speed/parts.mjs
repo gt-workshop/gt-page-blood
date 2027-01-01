@@ -52,12 +52,14 @@ function beginTyping(EDITOR) {
     });
 }
 
+const WINDOW = { viewport: { width: 1280, height: 800 }, locale: 'en-US' };
+
 /** A page with a storage of its own, which may be filled. */
-async function open({ browser, front }, documents, settings = {}) {
-  const context = await browser.newContext({
-    viewport: { width: 1280, height: 800 },
-    locale: 'en-US',
-  });
+async function open({ browser, front }, documents, settings) {
+  const context = await browser.newContext(WINDOW);
+  return openIn(context, front, documents, settings);
+}
+async function openIn(context, front, documents, settings = {}) {
   const page = await context.newPage();
   if (documents) {
     await page.goto(`${front.url}/nothing-here-yet`);
@@ -70,7 +72,7 @@ async function open({ browser, front }, documents, settings = {}) {
       rules: [],
     });
   }
-  await page.addInitScript(helper);
+  await context.addInitScript(helper);
   return { context, page };
 }
 
@@ -81,10 +83,11 @@ async function visit(page, front) {
   await page.goto(front.url, { waitUntil: 'commit' });
   await promise;
 }
-async function prepareVisits(page) {
-  await page.exposeBinding('__type', () => page.keyboard.press('q'));
-  await page.exposeBinding('__done', () => page.__done());
-  await page.addInitScript(beginTyping, EDITOR);
+/** Every tab types a letter from now on, once it shows an editor. */
+async function prepareVisits(context) {
+  await context.exposeBinding('__type', ({ page }) => page.keyboard.press('q'));
+  await context.exposeBinding('__done', ({ page }) => page.__done());
+  await context.addInitScript(beginTyping, EDITOR);
 }
 async function visited(page, trace) {
   const painted = await page.evaluate(
@@ -103,7 +106,7 @@ const sum = (list) => list.reduce((all, { bytes }) => all + bytes, 0);
 
 async function firstVisit({ browser, front }, line) {
   const { context, page } = await open({ browser, front });
-  await prepareVisits(page);
+  await prepareVisits(context);
   front.sent.length = 0;
   front.line = line && new Line(line);
   const { trace } = await record(browser, () => visit(page, front));
@@ -125,16 +128,21 @@ async function firstVisit({ browser, front }, line) {
 /** As in a train or a hotel. */
 const SLOW = { delay: 40, speed: 10 };
 
-async function laterVisit({ browser, front }, documents) {
-  const { context, page } = await open({ browser, front }, documents);
-  await prepareVisits(page);
+async function laterVisit({ front, openProfile }, documents) {
+  const context = await openProfile(WINDOW);
+  const { page: before } = await openIn(context, front, documents);
+  await prepareVisits(context);
   // The browser keeps the compiled program only after the second visit.
-  await visit(page, front);
+  await visit(before, front);
   await sleep(1000);
-  await visit(page, front);
+  await visit(before, front);
   await sleep(1000);
+  // In the same tab it might draw the old page once more, which would count for the new one.
+  await before.close();
+  const page = await context.newPage();
+  await sleep(500);
   front.sent.length = 0;
-  const { trace } = await record(browser, () => visit(page, front));
+  const { trace } = await record(context.browser(), () => visit(page, front));
   const numbers = await visited(page, trace);
   numbers.requests = front.sent.length;
   await context.close();

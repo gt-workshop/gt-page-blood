@@ -16,6 +16,15 @@ test('the patches fit the ui of this version of Blood', (t) => {
   const shell = readFileSync(join(dir, 'ui/ui/mac/shell_mac.m'), 'utf8');
   assert.match(shell, /id accessSource/);
   assert.match(shell, /id<NSDraggingDestination> dropTarget/);
+  for (const file of [
+    'mac/shell_mac.m',
+    'win/shell_win.c',
+    'linux/shell_linux.c',
+  ])
+    assert.match(
+      readFileSync(join(dir, 'ui/ui', file), 'utf8'),
+      /return 0xF735;/
+    );
   for (const file of ['win/shell_win.c', 'linux/shell_linux.c'])
     assert.match(
       shell + readFileSync(join(dir, 'ui/ui', file), 'utf8'),
