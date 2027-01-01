@@ -1,6 +1,6 @@
 // The same life with the original and with ours: somebody signs in, changes the settings, opens documents and writes in them,
 // while servers and the keychain do as they like. Whenever something happens, both show the same in their windows, in the
-// notes and in the document, have asked the same at the same time and keep the same.
+// notes, in the popup of the grade and in the document, have asked the same at the same time and keep the same.
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -26,6 +26,7 @@ const LEAST = {
   'the window Pangram Settings': 5,
   passages: 3,
   'places to check': 5,
+  'a list of passages': 1,
 };
 const LEAST_PROBLEMS = 4;
 
@@ -88,11 +89,12 @@ async function begin(t, clock, directory, saw) {
 
 /** What there is to see: a window, a problem, and how far the check of the document is. */
 function* kinds(html) {
-  const [, window] = /<h2[^>]*>([^<]*)/.exec(html) ?? [];
+  const [, window] = /<h2[^>]*>([^<]*Pangram[^<]*)/.exec(html) ?? [];
   if (window) yield `the window ${window}`;
   const [, problem] = /role="alert"[^>]*>([^<]*)/.exec(html) ?? [];
   if (problem) yield `“${problem}”`;
   if (html.includes(PASSAGE)) yield 'passages';
+  if (html.includes('"match-link"')) yield 'a list of passages';
   const [checking] = /note-checking"[^]*?<\/div>/.exec(html) ?? [];
   if (checking)
     yield checking.includes('note-advice')
