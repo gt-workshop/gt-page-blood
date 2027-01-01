@@ -44,15 +44,19 @@ fn Session.send(mut s: Session, method: str, move params: json.Value, wants_answ
     message.put("method", json.text(method))
     message.put("params", move params)
     let request = host.Request { url: RESOURCE.clone(), method: .Post, headers: s.headers.clone(), body: message.done().write(), wait_ms: 0, most: MOST, redirects: .Refuse }
-    let answer = host.Net.send(move request) catch {
+    // A stream can stay open after the answer.
+    let answer = host.Net.send_until(move request, { data => is_last(data, id) }) catch {
         host.NoAnswer.Unreachable { .. } | host.NoAnswer.Late => fail .Failed
         host.NoAnswer.TooLong => fail .Unverified
     }
     if answer.is_ok() { answer } else { fail refusal(answer.status, json.null()) }
 }
+/// Whether nothing that comes after an event is of use: it's the answer, or it isn't what the server should say.
+priv fn is_last(data: str, id: u32) -> bool { (try reply_in(data, id)) is .Err(_) | .Ok(.Some(_)) }
 
 /// What an answer says to message `id`.
 priv fn result_in(answer: host.Response, id: u32) -> json.Value fails { Trouble } {
+    if !answer.is_utf8 { fail .Failed }
     let parts: Vec<str> = match (answer.header("content-type") ?? "").split(";")[0].trim() {
         "application/json" => [answer.body.clone()]
         "text/event-stream" => events_in(answer.body)
@@ -75,15 +79,10 @@ priv fn reply_in(data: str, id: u32) -> Option<json.Value> fails { Trouble } {
 
 /// The data of each event in a stream.
 priv fn events_in(stream: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let data: Vec<str> = []
-    for raw in stream.split("\n") {
-        let line = raw.strip_suffix("\r") ?? raw
-        if line.starts_with("data:") { data.push(line[5..line.len()].trim_start().clone()) }
-        if line.is_empty() { out.push(std.text.join(std.mem.take(mut data), "\n")) }
-    }
-    out.push(std.text.join(data, "\n"))
-    [event.clone() for event in out if !event.is_empty()]
+    let events = host.Events.new()
+    let out = events.take(stream)
+    if events.finish() is .Some(data) { out.push(data) }
+    out
 }
 
 /// What a refusal means. A tool can refuse inside an answer that is otherwise fine, and then only its words say why. They

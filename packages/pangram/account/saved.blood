@@ -14,17 +14,25 @@ priv const NAME: str = "pangram-client"
 fn is_saved() -> bool needs { host.Settings } { host.Settings.get(IS_THERE) is .Some }
 fn automatic_build() -> Option<str> needs { host.Settings } { host.Settings.get(BUILD) }
 fn last_name() -> Option<str> needs { host.Settings } { host.Settings.get(NAME) }
-/// Remembers a name that the server gave.
-fn keep_name(name: str) needs { host.Settings } { if name != DESCRIPTION { host.Settings.set(NAME, name) } }
+/// Remembers a name that the server gave. Without it there is a new one next time.
+fn keep_name(name: str) needs { host.Settings } { if name != DESCRIPTION { host.Settings.set(NAME, name) ?? () } }
 
-fn read_account() -> Account needs { host.Secrets } fails { Trouble } {
-    let text = host.Secrets.get(SECRET) catch { host.Locked { .. } => fail .Storage }
-    let account = json.try_decode<Account>(text ?? fail .Expired) ?? fail .Storage
+/// What a person wants to change may ask them for the keychain.
+fn read_account() -> Account needs { host.Secrets } fails { Trouble } { account_in(host.Secrets.get(SECRET) catch { host.Locked { .. } => fail .Storage })? }
+/// A check that starts by itself may not.
+fn read_quietly() -> Account needs { host.Secrets } fails { Trouble } { account_in(host.Secrets.get_quietly(SECRET) catch { host.Locked { .. } => fail .Storage })? }
+priv fn account_in(secret: Option<str>) -> Account fails { Trouble } {
+    let account = json.try_decode<Account>(secret ?? fail .Expired) ?? fail .Storage
     if account.is_sound() { account } else { fail .Storage }
 }
+
 fn save_account(a: Account) needs { host.Secrets, host.Settings } fails { Trouble } {
     host.Secrets.set(SECRET, json.encode(a)) catch { host.Locked { .. } => fail .Storage }
-    host.Settings.set(IS_THERE, "yes")
+    if is_saved() { return }
+    host.Settings.set(IS_THERE, "yes") catch { host.NotKept => {
+        host.Secrets.remove(SECRET) ?? ()
+        fail .Storage
+    } }
 }
 fn remove_account() needs { host.Secrets, host.Settings } fails { Trouble } {
     host.Secrets.remove(SECRET) catch { host.Locked { .. } => fail .Storage }
@@ -52,7 +60,7 @@ fn unlock(build: str) -> Pass needs { host.Net, host.Secrets, host.Settings, std
     Pass { token: account.access_token }
 }
 priv fn open_account(build: str) -> Account needs { host.Net, host.Secrets, host.Settings, std.sys.Clock } fails { Trouble } {
-    let account = read_account()?
+    let account = read_quietly()?
     if (account.automatic ?? "") != build { fail .Access }
     if !account.is_old() { return account }
     let next = account.renew() catch { why => {
@@ -72,7 +80,7 @@ fn set_automatic(on: bool, build: str) needs { host.Secrets, host.Settings } fai
     } }
     account.automatic = if on { .Some(build.clone()) } else { .None }
     save_account(account)?
-    if on { host.Settings.set(BUILD, build) } else { stop_automatic() }
+    if on { host.Settings.set(BUILD, build) catch { host.NotKept => fail .Storage } } else { stop_automatic() }
 }
 
 /// Removes the account from this computer, and then ends the session at the server. It fails with `.Logout` when only the
