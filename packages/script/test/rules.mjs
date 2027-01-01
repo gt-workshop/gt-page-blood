@@ -8,7 +8,7 @@ const names = new Map(
   Object.entries(ruleErrors).map(([name, text]) => [text, name])
 );
 /** A machine at GitHub computes a few times slower, so this clock is slower there too, for both engines. */
-const SLOWER = process.env.CI ? 4 : 1;
+export const SLOWER = process.env.CI ? 4 : 1;
 /** Milliseconds */
 export const computed = () => {
   const { user, system } = process.threadCpuUsage();

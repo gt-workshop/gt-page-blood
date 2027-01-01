@@ -2,14 +2,21 @@
 /// them, so a part of the word is measured again. Chrome goes back to the last place that is safe, and no further.
 namespace lines
 
-/// Steps that count in a line instead of those of the whole word, from `at` on in [[Breaker.changed]].
+/// Steps that count in a line instead of those of the whole word, from `at` on in [[Breaker.changed]]. The letters that come
+/// from other fonts there are those from `first_other` to `end_other` in [[Breaker.changed_others]].
 @derive(Copy, Eq, Show)
-struct Change { from: u64, to: u64, at: u64, width: i64 }
+struct Change { from: u64, to: u64, at: u64, width: i64, first_other: u64, end_other: u64 }
+
+/// A part of the text whose letters come from other fonts than in the whole text.
+@derive(Eq)
+struct NewFonts { from: u64, to: u64, others: Vec<Other> }
 
 /// Whether the letters before a place are where they would be without those after it. Characters that take no room, such as
 /// a soft hyphen, don't keep the letters on both sides of them apart.
 priv fn Content.is_safe(c: Content, item: Item, at: u64) -> bool needs { Measure } {
-    if at <= item.from || at >= item.to || is_line_space(chars.before(c.text, at)) { return true }
+    if at >= item.to { return true }
+    if c.is_tight(at) { return false }
+    if at <= item.from || is_line_space(chars.before(c.text, at)) { return true }
     if c.is_inside(at) { return false }
     let start = at
     loop {
@@ -28,7 +35,7 @@ fn Content.safe_after(c: Content, item: Item, at: u64) -> u64 needs { Measure } 
 }
 fn Content.safe_before(c: Content, item: Item, at: u64) -> u64 needs { Measure } {
     let i = at
-    while !c.is_safe(item, i) { i -= chars.width(chars.before(c.text, i)) }
+    while i > item.from && !c.is_safe(item, i) { i -= chars.width(chars.before(c.text, i)) }
     i
 }
 
@@ -43,18 +50,21 @@ fn Content.is_exact(c: Content, span: u32) -> bool {
 /// How wide a part of a word is on its own.
 fn Content.part_width(c: Content, item: Item, from: u64, to: u64) -> i64 needs { Measure } {
     let own: Vec<i32> = []
-    c.measure_part(item.span, item.is_leftward(), from, to, mut own)
+    let others: Vec<Other> = []
+    c.measure_alone(item.span, item.is_leftward(), from, to, .{}, mut own, mut others)
     let width: i64 = 0
     for step in own { width += step.to_i64() }
     width
 }
-/// Measures a part of a word on its own. Gives the number of the change.
-fn Breaker.change(mut b: Breaker, c: Content, item: Item, from: u64, to: u64) -> u16 needs { Measure } {
-    let at = b.changed.len()
-    c.measure_part(item.span, item.is_leftward(), from, to, mut b.changed)
+/// Measures a part of the text on its own. Gives the number of the change.
+fn Breaker.change(
+    mut b: Breaker, c: Content, item: Item, from: u64, to: u64, edges: Edges = .{}
+) -> u16 needs { Measure } {
+    let (at, first_other) = (b.changed.len(), b.changed_others.len())
+    c.measure_alone(item.span, item.is_leftward(), from, to, edges, mut b.changed, mut b.changed_others)
     let width: i64 = 0
     for i in at..b.changed.len() { width += b.changed[i].to_i64() }
-    b.changes.push(Change { from, to, at, width })
+    b.changes.push(Change { from, to, at, width, first_other, end_other: b.changed_others.len() })
     b.changes.len().to_u16()
 }
 fn Breaker.change_width(b: Breaker, n: u16) -> i64 { if n == 0 { 0 } else { b.changes[(n - 1).to_u64()].width } }
@@ -83,15 +93,46 @@ fn Breaker.shorten(mut b: Breaker, c: Content, t: Taken, to: u64) -> Taken needs
 }
 
 /// Notes how far the letters of broken words are from each other in this line.
-fn Breaker.keep_changes(mut b: Breaker) {
+fn Breaker.keep_changes(mut b: Breaker, c: Content) {
     if b.changes.is_empty() { return }
     for t in b.taken {
         for n in [t.first_change, t.last_change] {
             if n == 0 { continue }
             let change = b.changes[(n - 1).to_u64()]
-            for i in change.from..std.num.min(change.to, t.to) { b.kept.push((i, b.changed[change.at + i - change.from])) }
+            let to = std.num.min(change.to, t.to)
+            for i in change.from..to { b.kept.push((i, b.changed[change.at + i - change.from])) }
+            b.keep_fonts(c, change, to)
         }
     }
+}
+priv fn Breaker.keep_fonts(mut b: Breaker, c: Content, change: Change, to: u64) {
+    if change.first_other == change.end_other && c.others.is_empty() { return }
+    let others = clipped(b.changed_others[change.first_other..change.end_other], change.from, to)
+    if others != c.others_in(change.from, to) { b.new_fonts.push(NewFonts { from: change.from, to, others: move others }) }
+}
+/// The letters between two places that come from other fonts.
+priv fn Content.others_in(c: Content, from: u64, to: u64) -> Vec<Other> { clipped(c.others[c.other_at(from)..], from, to) }
+priv fn clipped(others: [Other], from: u64, to: u64) -> Vec<Other> {
+    let out: Vec<Other> = []
+    for o in others {
+        if o.from >= to { break }
+        out.push(Other { from: std.num.max(o.from, from), to: std.num.min(o.to, to), font: o.font })
+    }
+    out
+}
+/// The other fonts that letters of a text in the line come from.
+fn Breaker.fonts_in(b: Breaker, c: Content, t: Taken) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let from = t.from
+    for n in [t.first_change, t.last_change] {
+        if n == 0 { continue }
+        let change = b.changes[(n - 1).to_u64()]
+        for o in c.others_in(from, change.from) { out.push(o.font) }
+        for o in clipped(b.changed_others[change.first_other..change.end_other], change.from, t.to) { out.push(o.font) }
+        from = change.to
+    }
+    for o in c.others_in(from, t.to) { out.push(o.font) }
+    out
 }
 /// Puts all of that in its place when the lines are done. Until then, every line needs the steps of whole words.
 fn Content.change_steps(mut c: Content, kept: Vec<(u64, i32)>) {
@@ -101,8 +142,25 @@ fn Content.change_steps(mut c: Content, kept: Vec<(u64, i32)>) {
         c.steps[i] = step
     }
 }
+/// The same for the fonts of letters.
+fn Content.change_fonts(mut c: Content, parts: Vec<NewFonts>) needs { Measure } {
+    if parts.is_empty() { return }
+    let all: Vec<Other> = []
+    let from: u64 = 0
+    for p in parts {
+        for o in c.others_in(from, p.from) { all.push(o) }
+        for o in p.others { all.push(o) }
+        from = p.to
+    }
+    for o in c.others_in(from, c.text.len()) { all.push(o) }
+    c.whole_others = .Some(c.others.clone())
+    c.others = move all
+    c.find_halves()
+}
 /// Puts broken words together again.
 fn Content.mend(mut c: Content) {
+    if c.whole_others is .Some(others) { c.others = others.clone() }
+    c.whole_others = .None
     for n in 0..c.altered.len() {
         let (i, step) = c.altered[c.altered.len() - 1 - n]
         c.steps[i] = step

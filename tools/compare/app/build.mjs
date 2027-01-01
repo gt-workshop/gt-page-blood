@@ -37,8 +37,9 @@ const places = [
   join(root, 'pnpm-lock.yaml'),
   fileURLToPath(import.meta.url),
 ];
-/** The pictures that a build makes are no sources. */
-const isMade = /\/public\/(?:vendor\.js|celsus\.png|oauth\/logo\.png)$/;
+/** What a build makes is no source. */
+const isMade =
+  /\/(?:src\/routeTree\.gen\.ts|public\/(?:vendor\.js|celsus\.png|oauth\/logo\.png))$/;
 
 function files(path) {
   if (!statSync(path).isDirectory()) return isMade.test(path) ? [] : [path];
