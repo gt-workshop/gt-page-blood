@@ -19,6 +19,8 @@ void blood_ui_wait(uint64_t ms);
 uint64_t blood_ui_set_visible(uint64_t window, uint64_t visible);
 // In settings.c: colors, devices and the size of text may be different now.
 void gt_app_look_again(void);
+// In again.c: an input method wants to make another word of a finished one.
+LRESULT gt_app_convert(uint64_t window, WPARAM what, LPARAM with);
 
 #define COUNT(array) (sizeof(array) / sizeof *(array))
 
@@ -66,9 +68,6 @@ bool gt_app_withdraw(uint64_t window) { return (void)window, true; }
 // Only a Mac hands what is selected to other programs, and has a dictionary and a voice for every app.
 void gt_app_serve(uint64_t window, bool has_text, bool takes_text) { (void)window, (void)has_text, (void)takes_text; }
 void gt_app_give(uint64_t window, const uint8_t *text, size_t size) { (void)window, (void)text, (void)size; }
-void gt_app_surround(uint64_t window, const uint8_t *text, size_t size, uint64_t from, uint64_t to) {
-    (void)window, (void)text, (void)size, (void)from, (void)to;
-}
 int64_t gt_app_returned(uint64_t window) { return (void)window, -1; }
 void gt_app_take(uint64_t window, uint8_t *out, size_t room) { (void)window, (void)out, (void)room; }
 bool gt_app_looked_up(uint64_t window, double *out, size_t room) { return (void)window, (void)out, (void)room, false; }
@@ -94,8 +93,9 @@ enum { FIRST = 0x100 };
 static HACCEL keys;
 static ACCEL listed[64];
 static int listed_count;
-// The window's own procedure, and the least size of the window in points.
+// The window's own procedure, its number in `ui`, and its least size in points.
 static WNDPROC original;
+static uint64_t own_number;
 static double least_width, least_height;
 
 // Another key does the same as a line.
@@ -194,6 +194,9 @@ static LRESULT CALLBACK hear(HWND window, UINT message, WPARAM one, LPARAM two) 
         ((MINMAXINFO *)two)->ptMinTrackSize = (POINT){(LONG)(least_width * scale), (LONG)(least_height * scale)};
         return result;
     }
+    case WM_IME_REQUEST:
+        if (one == IMR_RECONVERTSTRING || one == IMR_CONFIRMRECONVERTSTRING) return gt_app_convert(own_number, one, two);
+        break;
     // Windows doesn't tell everybody about a new size of text, but whoever chooses one comes back to this window.
     case WM_ACTIVATE:
     case WM_SYSCOLORCHANGE:
@@ -265,6 +268,7 @@ void gt_app_frame(uint64_t number, double width, double height, double lowest_wi
     WNDPROC now = (WNDPROC)GetWindowLongPtrW(window, GWLP_WNDPROC);
     if (now != hear) {
         original = now;
+        own_number = number;
         SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)hear);
     }
     MONITORINFO screen = {.cbSize = sizeof screen};
