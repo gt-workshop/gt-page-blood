@@ -1,0 +1,287 @@
+/// Types, as they stand after a colon or in angle brackets.
+namespace script.types
+
+/// `: T`, if there is one.
+priv fn type_if_any(mut p: Parser) -> () {
+    if p.kind != .Colon { return }
+    let was_type = start_type(mut p, 0)
+    next(mut p)
+    any_type(mut p)
+    p.is_type = was_type
+}
+
+/// The type of what a function gives, which follows `first`. It can also say something about a parameter, such as
+/// `a is T`, `asserts a` or `asserts a is T`.
+priv fn result_type(mut p: Parser, first: Kind) -> () {
+    let was_type = start_type(mut p, 0)
+    expect(mut p, first)
+    if !predicate(mut p) { any_type(mut p) }
+    p.is_type = was_type
+}
+priv fn predicate(mut p: Parser) -> bool {
+    let here = place(p)
+    if p.word == .Asserts {
+        next(mut p)
+        if eat_word(mut p, .Is) {
+            any_type(mut p)
+            return true
+        }
+        if p.kind is .Name | .This {
+            next(mut p)
+            if eat_word(mut p, .Is) { any_type(mut p) }
+            return true
+        }
+    } else if p.kind is .Name | .This {
+        next(mut p)
+        if p.word == .Is && !after_line(p) {
+            next(mut p)
+            any_type(mut p)
+            return true
+        }
+    } else {
+        return false
+    }
+    // It was the name of a type.
+    go_back(mut p, here)
+    false
+}
+
+/// Reads a type, which can be a condition: `T extends U ? V : W`.
+priv fn any_type(mut p: Parser) -> () {
+    descend(mut p)
+    plain_type(mut p)
+    if !p.no_condition && !after_line(p) && eat(mut p, .Extends) {
+        p.no_condition = true
+        plain_type(mut p)
+        p.no_condition = false
+        expect(mut p, .Question)
+        any_type(mut p)
+        expect(mut p, .Colon)
+        any_type(mut p)
+    }
+    p.nested -= 1
+}
+
+/// Reads a type that isn't a condition: a function, or types with `|` and `&` between them.
+priv fn plain_type(mut p: Parser) -> () {
+    if p.kind == .Less || p.kind == .ParenL && starts_function_type(mut p) { return function_type(mut p) }
+    if p.kind == .New {
+        next(mut p)
+        return function_type(mut p)
+    }
+    if p.word == .Abstract && kind_ahead(mut p) == .New {
+        next(mut p)
+        next(mut p)
+        return function_type(mut p)
+    }
+    let _ = eat(mut p, .BitOr)
+    loop {
+        let _ = eat(mut p, .BitAnd)
+        loop {
+            operator_type(mut p)
+            if !eat(mut p, .BitAnd) { break }
+        }
+        if !eat(mut p, .BitOr) { return }
+    }
+}
+
+/// Whether parentheses hold the parameters of a function type, and not a type: `()`, `(...`, `(a:`, `(a,`, `(a?`, `(a=`
+/// or `(a) =>`.
+priv fn starts_function_type(mut p: Parser) -> bool {
+    let here = place(p)
+    next(mut p)
+    let found = (p.kind is .ParenR | .Dots) || skip_parameter(mut p) && ((p.kind is .Colon | .Comma | .Question | .Equals)
+        || eat(mut p, .ParenR) && p.kind == .Arrow)
+    go_back(mut p, here)
+    found
+}
+/// Goes over a name, or over brackets and all that is in them.
+priv fn skip_parameter(mut p: Parser) -> bool {
+    if p.kind is .Name | .This {
+        next(mut p)
+        return true
+    }
+    if !(p.kind is .BraceL | .BracketL) { return false }
+    next(mut p)
+    let open: u32 = 1
+    while open > 0 && !p.is_wrong {
+        if p.kind is .BraceL | .BracketL { open += 1 } else if p.kind is .BraceR | .BracketR { open -= 1 }
+        next(mut p)
+    }
+    true
+}
+priv fn function_type(mut p: Parser) -> () {
+    let before = p.no_condition
+    p.no_condition = false
+    signature(mut p)
+    result_type(mut p, .Arrow)
+    p.no_condition = before
+}
+/// Reads the parameters of a type, which nobody can use as values.
+priv fn signature(mut p: Parser) -> () {
+    type_parameters_if_any(mut p)
+    expect(mut p, .ParenL)
+    p.depth += 1
+    targets(mut p, .ParenR, false, 0, .Plain)
+    p.depth -= 1
+}
+
+/// Reads a type with the words in front of it.
+priv fn operator_type(mut p: Parser) -> () {
+    while p.word is .KeyOf | .Unique | .Readonly { next(mut p) }
+    if p.word == .Infer { return inferred(mut p) }
+    let before = p.no_condition
+    p.no_condition = false
+    simple_type(mut p)
+    while !after_line(p) && eat(mut p, .BracketL) {
+        // `T[]` is a list, and `T[K]` a property.
+        if !eat(mut p, .BracketR) {
+            any_type(mut p)
+            expect(mut p, .BracketR)
+        }
+    }
+    p.no_condition = before
+}
+
+/// `infer T`, or `infer T extends U`. The `extends` can belong to a condition as well.
+priv fn inferred(mut p: Parser) -> () {
+    next(mut p)
+    any_name(mut p)
+    if p.kind != .Extends { return }
+    let here = place(p)
+    next(mut p)
+    p.no_condition = true
+    any_type(mut p)
+    p.no_condition = here.no_condition
+    if p.is_wrong || !p.no_condition && p.kind == .Question { go_back(mut p, here) }
+}
+
+priv fn simple_type(mut p: Parser) -> () {
+    descend(mut p)
+    match p.kind {
+        .Name => {
+            entity(mut p)
+            if !after_line(p) && p.kind == .Less { type_arguments(mut p) }
+        }
+        .Void | .Null | .Text | .Number | .BigInt | .Decimal | .True | .False => next(mut p)
+        .Minus => {
+            next(mut p)
+            next(mut p)
+        }
+        .This => {
+            next(mut p)
+            if p.word == .Is && !after_line(p) {
+                // `this is T` has no colon, though Sucrase asks for one.
+                next(mut p)
+                type_after_colon(mut p)
+            }
+        }
+        .TypeOf => {
+            next(mut p)
+            if p.kind == .Import { imported_type(mut p) } else { entity(mut p) }
+            if !after_line(p) && p.kind == .Less { type_arguments(mut p) }
+        }
+        .Import => imported_type(mut p)
+        .BraceL => if starts_mapped_type(mut p) { mapped_type(mut p) } else { members(mut p) }
+        .BracketL => tuple(mut p)
+        .ParenL => {
+            next(mut p)
+            any_type(mut p)
+            expect(mut p, .ParenR)
+        }
+        .Backquote => template_type(mut p)
+        _ => if is_keyword(p.kind) { any_name(mut p) } else { wrong(mut p) }
+    }
+    p.nested -= 1
+}
+priv fn type_after_colon(mut p: Parser) -> () {
+    let was_type = start_type(mut p, 0)
+    expect(mut p, .Colon)
+    any_type(mut p)
+    p.is_type = was_type
+}
+
+/// A name with dots in it, `a.b.c`
+priv fn entity(mut p: Parser) -> () {
+    any_name(mut p)
+    while eat(mut p, .Dot) { any_name(mut p) }
+}
+/// `import("a").b<T>`
+priv fn imported_type(mut p: Parser) -> () {
+    next(mut p)
+    expect(mut p, .ParenL)
+    expect(mut p, .Text)
+    expect(mut p, .ParenR)
+    if eat(mut p, .Dot) { entity(mut p) }
+    if p.kind == .Less { type_arguments(mut p) }
+}
+/// `[A, b: B, c?: C, ...D]`
+priv fn tuple(mut p: Parser) -> () {
+    next(mut p)
+    while !eat(mut p, .BracketR) && !p.is_wrong {
+        if eat(mut p, .Dots) {
+            any_type(mut p)
+        } else {
+            any_type(mut p)
+            let _ = eat(mut p, .Question)
+        }
+        // What was read was only a name for the item.
+        if eat(mut p, .Colon) { any_type(mut p) }
+        let _ = eat(mut p, .Comma)
+    }
+}
+priv fn template_type(mut p: Parser) -> () {
+    next_in_template(mut p)
+    next_in_template(mut p)
+    while p.kind != .Backquote && !p.is_wrong {
+        expect(mut p, .DollarBrace)
+        any_type(mut p)
+        next_in_template(mut p)
+        next_in_template(mut p)
+    }
+    next(mut p)
+}
+
+// Types in angle brackets.
+
+priv fn type_parameters_if_any(mut p: Parser) -> () {
+    if p.kind == .Less { type_parameters(mut p) }
+}
+/// `<const A, in B, out C extends D = E>`
+priv fn type_parameters(mut p: Parser) -> () {
+    let was_type = start_type(mut p, 0)
+    expect(mut p, .Less)
+    while !eat(mut p, .Greater) && !p.is_wrong {
+        let _ = eat(mut p, .Const)
+        let has_in = eat(mut p, .In)
+        let has_out = eat_word(mut p, .Out)
+        let _ = eat(mut p, .Const)
+        // Without a name after them, `in` and `out` are the name.
+        if (has_in || has_out) && p.kind != .Name { set_kind(mut p, .Name) } else { any_name(mut p) }
+        if eat(mut p, .Extends) { any_type(mut p) }
+        if eat(mut p, .Equals) { any_type(mut p) }
+        let _ = eat(mut p, .Comma)
+    }
+    p.is_type = was_type
+}
+
+/// `<A, B>` after a name. In an expression, a `>=` or `>>` shows that it was no list of types.
+priv fn type_arguments(mut p: Parser) -> () {
+    let was_type = start_type(mut p, 0)
+    expect(mut p, .Less)
+    while p.kind != .Greater && !p.is_wrong {
+        any_type(mut p)
+        let _ = eat(mut p, .Comma)
+    }
+    p.is_type = was_type
+    if was_type {
+        p.is_type = true
+        expect(mut p, .Greater)
+        return
+    }
+    read_greater_again(mut p)
+    if p.kind != .Greater { return wrong(mut p) }
+    next(mut p)
+    let n = last(p)
+    p.tokens[n].is_type = true
+}

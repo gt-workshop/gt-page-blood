@@ -123,6 +123,9 @@ export class Theirs {
     const { left, top, right, bottom } = this.view.coordsAtPos(pos, side);
     return { left, top, right, bottom };
   }
+  topsAt(positions) {
+    return positions.map((pos) => this.coordsAt(pos, 1).top);
+  }
   hitAt(x, y) {
     return this.view.posAtCoords({ left: x, top: y });
   }
