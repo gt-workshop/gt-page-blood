@@ -199,6 +199,7 @@ export const DEEDS = {
 /** Lets ours do what somebody has done with the original. */
 export function follow(deed, our, desk) {
   const { places } = desk;
+  const before = places.map(({ value }) => value);
   let touched;
   const hear = ({ type, target }) => {
     touched ??= { type, target };
@@ -212,6 +213,8 @@ export function follow(deed, our, desk) {
   if (!touched) return deed.ours(our);
   const at = places.indexOf(touched.target);
   if (touched.target !== desk.opened) our.leaveMenu();
-  if (touched.type === 'input') our.writeAt(at, touched.target.value);
-  else our.pressAt(at);
+  const { type, target } = touched;
+  if (type !== 'input') our.pressAt(at);
+  // React doesn't tell the original of a text that was in the field already.
+  else if (target.value !== before[at]) our.writeAt(at, target.value);
 }

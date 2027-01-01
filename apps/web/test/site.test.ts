@@ -4,15 +4,9 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { dist, root } from '../build/folders.ts';
-import { visit } from './visit.ts';
+import { linked, visit } from './visit.ts';
 
 const { get, read: html } = await visit('page');
-/** The scripts and styles that a page asks for right away. */
-const linked = (page: string) =>
-  Array.from(
-    page.matchAll(/(?:src|href)="(\/assets\/[^"]+\.(?:js|css))"/g),
-    (found) => found[1]!
-  );
 const client = JSON.parse(
   readFileSync(join(root, 'apps/page/public/oauth/client.json'), 'utf8')
 ) as Record<

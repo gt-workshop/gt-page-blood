@@ -75,6 +75,7 @@ export const scenes = [
       await click('link', /^Download for macOS/);
       await capture('without a guide');
     },
-    { installers: false }
+    // The app offers no installer of itself.
+    { installers: false, native: { needs: 'the website' } }
   ),
 ];

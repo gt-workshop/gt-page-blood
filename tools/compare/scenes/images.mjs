@@ -219,12 +219,12 @@ export const scenes = [
   {
     name: 'an image is dragged with Shift',
     stored: { documents: text() },
-    async play({ page, drag, drop, capture }) {
-      await page.keyboard.down('Shift');
+    async play({ keyDown, keyUp, drag, drop, capture }) {
+      await keyDown('Shift');
       await drag(mountains, { text: 'The last paragraph.' }, { drop: false });
       await capture('on its way');
       await drop();
-      await page.keyboard.up('Shift');
+      await keyUp('Shift');
       await capture('moved');
     },
   },

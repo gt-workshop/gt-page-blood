@@ -25,6 +25,9 @@ void gt_app_menus(uint64_t window, const uint8_t *rows, size_t size, int64_t sho
 }
 void gt_app_allow(const uint8_t *lines, size_t count) { (void)lines, (void)count; }
 int64_t gt_app_next(void) { return -1; }
+int64_t gt_app_open_menu(uint64_t window, const uint8_t *rows, size_t size, double x, double y) {
+  return (void)window, (void)rows, (void)size, (void)x, (void)y, -1;
+}
 
 void gt_app_wake(void) { blood_linux_wake_ui(); }
 void gt_app_wait(uint32_t ms) { blood_ui_wait(ms); }
