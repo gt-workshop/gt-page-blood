@@ -1,0 +1,179 @@
+/// A window in which a menu, a button and a list of choices take their time.
+namespace view.native
+
+priv const SLOW: str = "
+    body { margin: 0; font-size: 16px; line-height: 20px }
+    button, select { display: block; width: 100px; height: 20px; border: 0; padding: 0; font: inherit }
+    button { background: #fff; transition: background-color 100ms linear }
+    button:hover { background: #000 }
+    .menu { position: absolute; top: 50px; left: 0; width: 100px; height: 100px; background: #f00; transition: opacity 100ms linear, scale 100ms linear }
+    .menu[inert] {
+        display: none; visibility: hidden; opacity: 0; scale: .5;
+        transition: opacity 100ms linear, scale 100ms linear, visibility 100ms linear, display 100ms linear allow-discrete
+    }
+    @starting-style { .menu { opacity: 0; scale: .5 } }
+    select::picker(select) { background: #00f; border: 0; opacity: 0; transition: opacity 100ms linear, display 100ms linear allow-discrete }
+    select:open::picker(select) { opacity: 1 }
+    option { height: 30px }
+    .sign { width: 10px; height: 10px; animation: turn 1s linear infinite }
+    @keyframes turn { to { transform: rotate(1turn) } }
+"
+
+priv struct Slow { is_open: bool = false, is_busy: bool = false, said: Vec<str> = [] }
+priv enum Do { Open(bool), Busy(bool), Say(str) }
+
+priv fn draw_slow(s: Slow, mut v: view.View<Do>) {
+    v.button("go") { mut _v => }
+    v.el(.Select, "") { mut v =>
+        v.name("list")
+        v.attr(.Value, "a")
+        for one in ["a", "b"] {
+            v.el(.Option, "") { mut v =>
+                v.attr(.Value, one)
+                v.text(one)
+            }
+        }
+    }
+    v.div("menu") { mut v =>
+        v.name("menu")
+        if !s.is_open { v.attr(.Inert, "") }
+        v.on(.Click, .Say("menu"))
+    }
+    if s.is_busy { v.div("sign") { mut _v => } }
+}
+priv fn hear_slow(mut s: Slow, move msg: Do, mut _out: view.Commands<Do, str>) {
+    match move msg {
+        .Open(is_open) => s.is_open = is_open
+        .Busy(is_busy) => s.is_busy = is_busy
+        .Say(text) => s.said.push(text)
+    }
+}
+
+priv struct Movie { program: Program<Slow, Do, str> }
+
+priv fn film(scene: |mut Movie| -> ()) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, std.test.Asserts, ui.WindowHost } fails { styles.Refused } {
+    let sheet = styles.read([styles.File { name: "a.css", text: SLOW }])?
+    let window = paint.native.open(paint.native.Opening { title: "Trial", width: 400.0, height: 300.0, fonts: [], folder: "", is_hidden: true })
+    let .Some(w) = move window else { return std.test.skip("There are no windows here") }
+    let m = Movie { program: Program.new<Slow, Do, str>(App { draw: draw_slow, on: hear_slow }, Slow {}, move w, move sheet, ["Even"]) }
+    m.step()
+    scene(mut m)
+}
+priv fn Movie.step(mut m: Movie) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    let _ = m.program.step(0.0) { move _, mut _, mut _ => .Done }
+}
+priv fn Movie.tell(mut m: Movie, kind: u32, x: i32, y: i32) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    let _ = m.program.screen.window.ui.post_event(kind, 0, x * 16, y * 16)
+    m.step()
+}
+priv fn Movie.click(mut m: Movie, x: i32, y: i32) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    m.tell(ui.engine.EV_DOWN, x, y)
+    m.tell(ui.engine.EV_UP, x, y)
+}
+priv fn Movie.send(mut m: Movie, move msg: Do) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    m.program.send(move msg)
+    m.step()
+}
+/// Lets so many milliseconds pass.
+priv fn Movie.pass(mut m: Movie, ms: i64) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Fs, ui.WindowHost } {
+    std.sys.Clock.Test.advance(std.time.millis(ms))
+    m.step()
+}
+/// The last box with a color at a point.
+priv fn Movie.color_at(m: Movie, x: f64, y: f64) -> styles.Color {
+    let out = styles.CLEAR
+    for mark in m.program.screen.canvas.marks { if mark is .Fill(f) && f.at.holds(x, y) && f.at.w < 400.0 { out = f.color } }
+    out
+}
+/// How much of an element is seen, or of its list.
+priv fn Movie.opacity(m: Movie, name: str) -> f64 {
+    let look = m.program.screen.look(m.program.screen.named(name)) ?? return 0.0
+    if look.part(.Picker) is .Some(list) { list.paint.opacity } else { look.style.paint.opacity }
+}
+priv fn is_about(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 0.001 }
+
+test "a menu comes and goes slowly, and nobody can use it while it goes" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        film { mut m =>
+            assert m.program.time_left(1000.0) == 1000.0
+            m.send(.Open(true))
+            assert m.color_at(50.0, 100.0) == styles.CLEAR
+            assert m.program.time_left(1000.0) <= 8.0
+            m.pass(50)
+            assert is_about(m.opacity("menu"), 0.5)
+            // It is three quarters as large as it is going to be, which doesn't matter for those who measure it.
+            assert m.color_at(10.0, 100.0) == styles.CLEAR && m.color_at(15.0, 100.0) != styles.CLEAR
+            assert m.program.screen.size_of(m.program.screen.below(50.0, 100.0)) == .Some((100.0, 100.0))
+            m.pass(50)
+            assert m.color_at(5.0, 100.0).a == 1.0
+            assert m.program.time_left(1000.0) == 1000.0
+            m.click(50, 100)
+            assert m.program.desk.state.said == ["menu"]
+            m.send(.Open(false))
+            m.pass(50)
+            assert is_about(m.opacity("menu"), 0.5) && m.color_at(50.0, 100.0) != styles.CLEAR
+            m.click(50, 100)
+            assert m.program.desk.state.said == ["menu"]
+            m.pass(50)
+            assert m.color_at(50.0, 100.0) == styles.CLEAR
+            assert m.program.time_left(1000.0) == 1000.0
+        }?
+    }
+}
+
+test "a color follows the mouse, and turns back in the middle" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        film { mut m =>
+            m.tell(ui.engine.EV_MOVE, 50, 10)
+            assert m.color_at(50.0, 10.0) == styles.WHITE
+            m.pass(40)
+            assert is_about(m.color_at(50.0, 10.0).r, 0.6)
+            m.tell(ui.engine.EV_MOVE, 300, 250)
+            m.pass(20)
+            assert is_about(m.color_at(50.0, 10.0).r, 0.8)
+            m.pass(20)
+            assert m.color_at(50.0, 10.0) == styles.WHITE
+            assert m.program.time_left(1000.0) == 1000.0
+        }?
+    }
+}
+
+test "a list of choices can be seen while it fades, but not used any more" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        film { mut m =>
+            let select = m.program.screen.named("list")
+            m.program.screen.front.open.push(Opened { element: select, kind: .Auto })
+            m.program.screen.spoil(.Looks)
+            m.step()
+            m.pass(100)
+            assert m.color_at(50.0, 60.0).b == 1.0
+            assert m.program.screen.below(50.0, 60.0) != view.NOWHERE
+            m.program.screen.front.open.clear()
+            m.program.screen.spoil(.Looks)
+            m.step()
+            m.pass(50)
+            assert is_about(m.opacity("list"), 0.5) && m.color_at(50.0, 60.0) != styles.CLEAR
+            assert m.program.screen.below(50.0, 60.0) == view.NOWHERE
+            m.pass(50)
+            assert m.color_at(50.0, 60.0) == styles.CLEAR
+        }?
+    }
+}
+
+test "what never stops is painted less often, and not at all once it is gone" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        film { mut m =>
+            m.send(.Busy(true))
+            assert m.program.time_left(1000.0) == 15.0
+            m.pass(10)
+            assert m.program.time_left(1000.0) == 5.0
+            m.pass(5000)
+            assert m.program.time_left(1000.0) == 15.0
+            m.program.screen.stop_endless()
+            m.pass(15)
+            assert m.program.time_left(1000.0) == 1000.0
+            m.send(.Busy(false))
+            assert m.program.time_left(1000.0) == 1000.0
+        }?
+    }
+}

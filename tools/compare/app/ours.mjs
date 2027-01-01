@@ -49,7 +49,8 @@ export class Ours extends Computer {
   }
   async calm() {}
 
-  get #answers() {
+  /** What the computer does for somebody who asks. */
+  #answers(asker) {
     const unlocked = () => {
       if (this.isLocked) throw new Error('The keychain is locked');
       return this.secrets;
@@ -66,6 +67,7 @@ export class Ours extends Computer {
         if (!this.hasPort) throw new Error('The port is in use');
         this.#isOpen = true;
       },
+      next: (paths) => this.#nextVisit(asker, paths),
       answer: (visit, page) => this.#visits.get(visit)(page),
       opened(key, nonce, sealed) {
         const [text, tag] = [sealed.slice(0, -16), sealed.slice(-16)];
@@ -88,32 +90,36 @@ export class Ours extends Computer {
     };
   }
 
+  /**
+   * Answers a question, which is what the computer should do and with what. `asker` has `isGone()`, and `pause()`, which
+   * is called when the answer takes longer, because a person has to do something. It gives what to call when that is over.
+   */
+  async reply([what, ...given], asker) {
+    try {
+      return { value: await this.#answers(asker)[what](...given) };
+    } catch ({ message }) {
+      return { problem: message };
+    }
+  }
+
   /** Answers a question of the page. */
   async answer(route) {
     const request = route.request();
-    const [what, ...given] = request.postDataJSON();
-    const give = (said) =>
-      this.outside.line().give(request, () => route.fulfill({ json: said }));
-    if (what === 'next') {
-      const value = await this.#nextVisit(request, ...given);
-      await give({ value });
-      return;
-    }
-    let said;
-    try {
-      said = { value: this.#answers[what](...given) };
-    } catch ({ message }) {
-      said = { problem: message };
-    }
-    await give(said);
+    const said = await this.reply(request.postDataJSON(), {
+      isGone: () => Boolean(request.failure()),
+      pause: () => this.outside.traffic.hold(request),
+    });
+    await this.outside
+      .line()
+      .give(request, () => route.fulfill({ json: said }));
   }
 
   /** Waits for a browser, which doesn't keep time from passing. Gives a visit without a path if none can come. */
-  async #nextVisit(request, paths) {
+  async #nextVisit(asker, paths) {
     if (!this.#isOpen) return { id: 0, path: '' };
-    const resume = this.outside.traffic.hold(request);
+    const resume = asker.pause();
     const visit = await new Promise((come) =>
-      this.#waiting.add({ request, paths, come })
+      this.#waiting.add({ asker, paths, come })
     );
     resume();
     return visit;
@@ -124,7 +130,7 @@ export class Ours extends Computer {
     const isMeant = (top) =>
       path === top || (top.endsWith('/') && path.startsWith(top));
     const question = [...this.#waiting].find(
-      ({ request, paths }) => !request.failure() && paths.some(isMeant)
+      ({ asker, paths }) => !asker.isGone() && paths.some(isMeant)
     );
     if (question) {
       this.#waiting.delete(question);
