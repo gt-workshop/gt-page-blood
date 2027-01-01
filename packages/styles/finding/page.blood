@@ -5,7 +5,8 @@ namespace styles
 @derive(Copy, Eq, Hash)
 priv struct Key { around: u32, kind: u32, given: u32, states: u32 }
 /// What the look of an element comes from: its key, the look of the element around it, and that of the outermost one, by whose
-/// letters `rem` is counted. The room that it has and the size of the window are 0 when its look doesn't depend on them.
+/// letters `rem` is counted. The room that it has and the size of the window are 0 when its look doesn't depend on them. When
+/// it only asks whether the room is wide enough for something, the first one stands for all others that are.
 @derive(Copy, Eq, Hash)
 priv struct Source { key: u32, around: u32, root: u32, room: u32, window: u32 }
 
@@ -22,6 +23,8 @@ struct Kind {
     ties: Vec<u32> = []
     /// The ties that could look for one of them.
     wanted_by: Vec<u32> = []
+    /// Whether some of its rules only count in some containers.
+    asks_room: bool = false
     /// Whether its looks depend on how wide the container is, on how large the window is, or on where anchors are.
     needs_room: bool = false
     needs_window: bool = false
@@ -55,6 +58,8 @@ pub struct Page {
     priv scopes: Scopes
     /// How wide the containers are, by number. The first one is the window.
     priv rooms: Vec<f64> = []
+    /// For each of them, the first one in which the same rules count.
+    priv alike: Vec<u32> = []
     /// How large the window was, by number from 1 on, and the number of how large it is.
     priv sizes: Vec<(f64, f64)> = []
     priv size: u32 = 0
@@ -243,6 +248,7 @@ priv fn Page.forget(mut p: Page) {
     p.is_loose = false
     p.scopes.all.clear()
     p.rooms = [0.0]
+    p.alike = [0]
     p.sizes.clear()
     p.age += 1
 }
@@ -294,6 +300,7 @@ priv fn Sheet.kind(s: Sheet, tag: view.Tag, class: str) -> Kind {
         let rule = s.rules[i]
         if !has_part(tag, rule.selector.part) || !could_suit(rule.selector.parts[0], tag, classes) { continue }
         out.rules.push(i.to_u32())
+        out.asks_room = out.asks_room || rule.asks_room
         out.needs_room = out.needs_room || rule.needs_room
         out.needs_window = out.needs_window || rule.needs_window
         out.needs_anchors = out.needs_anchors || rule.needs_anchors
@@ -343,10 +350,7 @@ priv fn Page.find_look(mut p: Page, mut s: Scene, t: view.Tree, at: u32, e: Elem
     let kind = e.kind.to_u64()
     let states = if p.kinds[kind].states == 0 { 0 } else { s.states(t, at, p.kinds[kind].states) }
     let given = p.given_to(s, t, at, kind)
-    let from = p.source_of(s, at, outer, Key { around: outer.key, kind: e.kind, given, states })
-    s.needs_window = s.needs_window || from.window != 0
-    // What depends on the window can do so because there is no container.
-    s.needs_room = s.needs_room || from.room != 0 || from.window != 0 && outer.room == 0
+    let from = p.source_of(mut s, at, outer, Key { around: outer.key, kind: e.kind, given, states })
     let look = p.sources.lookup(from) ?? {
         let made = p.look_for(s, t, at, outer, measure)
         let number = p.number_of(move made)
@@ -359,16 +363,20 @@ priv fn Page.find_look(mut p: Page, mut s: Scene, t: view.Tree, at: u32, e: Elem
     if frame.is_container && p.width_of(s, at, area) is .Some(width) { out.room = p.room_number(width) }
     out
 }
-/// What the look of an element with this key comes from.
-priv fn Page.source_of(mut p: Page, s: Scene, at: u32, outer: Element, key: Key) -> Source {
+/// What the look of an element with this key comes from. The scene notes what its looks depend on.
+priv fn Page.source_of(mut p: Page, mut s: Scene, at: u32, outer: Element, key: Key) -> Source {
+    let kind = p.kinds[key.kind.to_u64()]
     let is_sized = p.is_loose || key.given != 0 && !p.sized.is_empty() && p.sized.contains(key.given)
-    let needs_room = is_sized || p.kinds[key.kind.to_u64()].needs_room
+    let needs_room = is_sized || kind.needs_room
     // Without a container around it, the window counts as one.
-    let needs_window = is_sized || p.kinds[key.kind.to_u64()].needs_window || needs_room && outer.room == 0
+    let needs_window = is_sized || kind.needs_window || needs_room && outer.room == 0
+    s.needs_room = s.needs_room || needs_room
+    s.needs_window = s.needs_window || needs_window
     Source {
         key: p.keys.ensure(key, p.keys.len().to_u32()).to_u32()
         around: outer.look, root: if at == ROOT_ELEMENT { view.NOWHERE } else { s.at(ROOT_ELEMENT).look }
-        room: if needs_room { outer.room } else { 0 }, window: if needs_window { p.size } else { 0 }
+        room: if needs_room { outer.room } else if kind.asks_room { p.alike[outer.room.to_u64()] } else { 0 }
+        window: if needs_window { p.size } else { 0 }
     }
 }
 /// How wide a container is inside, if somebody knows that.
@@ -380,8 +388,17 @@ priv fn Page.width_of(p: Page, s: Scene, at: u32, area: |u32| -> Option<Area>) -
 
 priv fn Page.room_number(mut p: Page, width: f64) -> u32 {
     for i in 1..p.rooms.len() { if p.rooms[i] == width { return i.to_u32() } }
+    let number = p.rooms.len().to_u32()
+    p.alike.push(p.room_like(width) ?? number)
     p.rooms.push(width)
-    (p.rooms.len() - 1).to_u32()
+    number
+}
+/// The first container in which the same rules count as in one of this width.
+priv fn Page.room_like(p: Page, width: f64) -> Option<u32> {
+    for i in 1..p.rooms.len() {
+        if p.sheet.conditions.all({ c => c.allows_width(p.rooms[i]) == c.allows_width(width) }) { return .Some(i.to_u32()) }
+    }
+    .None
 }
 
 priv fn Scene.put_anchor(mut s: Scene, move name: str, place: Option<Area>) {
