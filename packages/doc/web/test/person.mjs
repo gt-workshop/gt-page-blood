@@ -152,14 +152,14 @@ export class Both {
     const timer = setTimeout(() => this.tellLate(ms).then(reject, reject), ms);
     await Promise.race([work, promise]).finally(() => clearTimeout(timer));
   }
-  /** Says which page hangs, and after what. */
+  /** Says which page hangs, and after what. If both do, the browser does: for WebKit, one of its own commands can be endless. */
   async tellLate(ms) {
     const [ours, theirs] = await Promise.all(
       this.pages.map((page) =>
         Promise.race([page.evaluate(() => 'answers'), soon(5000, 'hangs')])
       )
     );
-    const Kind = ours === 'answers' && theirs === 'hangs' ? Broken : Error;
+    const Kind = theirs === 'hangs' ? Broken : Error;
     return new Kind(
       `After ${ms} ms our page ${ours}, and the original's ${theirs}:\n  ${this.story.slice(-15).join('\n  ')}`
     );
