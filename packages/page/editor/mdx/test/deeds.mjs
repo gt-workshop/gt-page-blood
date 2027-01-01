@@ -148,9 +148,17 @@ function change(c, content) {
     if (!node.isText) nodes.push({ node, pos });
   });
   const { node, pos } = c.pick(nodes);
+  // No key and no part of the page selects from a place outside of text. The original could leave the cursor there.
+  const isInText = [from, to].every(
+    (at) => doc.resolve(at).parent.inlineContent
+  );
   const given = c.pick([
-    { kind: 'select', from, to },
-    { kind: 'select', from: to, to: from },
+    ...(isInText
+      ? [
+          { kind: 'select', from, to },
+          { kind: 'select', from: to, to: from },
+        ]
+      : []),
     { kind: 'node', from: pos },
     { kind: 'delete', from, to },
     { kind: 'delete', from: pos, to: pos + node.nodeSize },
