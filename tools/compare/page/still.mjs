@@ -286,9 +286,14 @@ export function still({ start, seed, without, endless = 700 }) {
       };
     }
 
-  // ---- Whether the clipboard may have changed since someone asked.
+  // ---- Whether the clipboard may have changed since someone asked. It hasn't when the page doesn't let somebody copy.
   const copied = () => (window.__still.copied = true);
-  for (const type of ['copy', 'cut']) addEventListener(type, copied);
+  for (const type of ['copy', 'cut'])
+    addEventListener(type, (event) => {
+      const isStopped =
+        event.defaultPrevented && !event.clipboardData.types.length;
+      if (!isStopped) copied();
+    });
   if (window.Clipboard)
     for (const name of ['write', 'writeText']) {
       const write = Clipboard.prototype[name];
