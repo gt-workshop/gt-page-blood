@@ -1,0 +1,106 @@
+/// How large boxes want to be, as `ui` takes it.
+namespace layout
+
+/// The border and the padding of a box.
+fn Draft.edges(mut d: Draft, p: Plan, looks: styles.Page, i: u32) -> styles.Edges<f64> {
+    let f = p.frame(looks, i)
+    let e = f.padding
+    let is_fixed = e.top.is_fixed() && e.right.is_fixed() && e.bottom.is_fixed() && e.left.is_fixed()
+    edges_of(f, if is_fixed { 0.0 } else { d.room(p.boxes[i.to_u64()].up) ?? 0.0 })
+}
+fn Draft.margins(mut d: Draft, p: Plan, looks: styles.Page, i: u32) -> styles.Edges<f64> {
+    let f = p.frame(looks, i)
+    let all = [f.margin.top, f.margin.right, f.margin.bottom, f.margin.left]
+    let is_fixed = all.all({ one => if one is .Is(l) { l.is_fixed() } else { true } })
+    margins_of(f, if is_fixed { 0.0 } else { d.room(p.boxes[i.to_u64()].up) ?? 0.0 })
+}
+
+/// A width that a stylesheet gives a box, if it gives one and the room around it is known.
+fn Draft.given_wide(mut d: Draft, p: Plan, i: u32, s: styles.Size) -> Option<f64> {
+    let .Is(l) = s else { return .None }
+    if l.is_fixed() { return .Some(l.within(0.0)) }
+    .Some(l.within(d.room(p.boxes[i.to_u64()].up) ?? return .None))
+}
+/// The same for a height. A part of a height that is left to the content is left to the content too.
+fn Draft.given_high(mut d: Draft, p: Plan, looks: styles.Page, i: u32, s: styles.Size) -> Option<f64> {
+    let .Is(l) = s else { return .None }
+    if l.is_fixed() { return .Some(l.within(0.0)) }
+    let up = p.boxes[i.to_u64()].up
+    if !d.has_height(p, looks, up) { return .None }
+    .Some(l.within(d.room_down(up) ?? return .None))
+}
+/// Whether something else than its content decides how high a box is.
+fn Draft.has_height(d: Draft, p: Plan, looks: styles.Page, i: u32) -> bool {
+    if i == view.NOWHERE || i < d.first { return d.high >= 0.0 }
+    let f = p.frame(looks, i)
+    let up = p.boxes[i.to_u64()].up
+    match f.height {
+        .Is(l) => return l.is_fixed() || d.has_height(p, looks, up)
+        .Longest | .Fitting => return false
+        .Auto => ()
+    }
+    let around = p.frame(looks, up)
+    let fills = match p.boxes[up.to_u64()].holds {
+        .Row | .Grid => stretches(f.align_self, around.align_items)
+        .Column => f.grow > 0.0
+        _ => false
+    }
+    fills && d.has_height(p, looks, up)
+}
+
+/// The size of a box. `w` and `h` are for what a stylesheet leaves open.
+fn Draft.sized(mut d: Draft, p: Plan, looks: styles.Page, i: u32, w: ui.Sizing, h: ui.Sizing) -> ui.Box {
+    let f = p.frame(looks, i)
+    let e = d.edges(p, looks, i)
+    let wider = if f.border_box { 0.0 } else { across(e) }
+    let higher = if f.border_box { 0.0 } else { down(e) }
+    let wide = d.given_wide(p, i, f.width)
+    let high = d.given_high(p, looks, i, f.height)
+    let b = ui.Box {
+        w: match wide { .Some(n) => fixed(n + wider), .None => if f.width is .Longest | .Fitting { .Hug } else { w } }
+        h: match high { .Some(n) => fixed(n + higher), .None => if f.height is .Longest | .Fitting { .Hug } else { h } }
+        min_w: bound(d.given_wide(p, i, f.min_width), wider), max_w: bound(d.given_wide(p, i, f.max_width), wider)
+        min_h: bound(d.given_high(p, looks, i, f.min_height), higher), max_h: bound(d.given_high(p, looks, i, f.max_height), higher)
+        pad: insets(e)
+    }
+    if p.boxes[i.to_u64()].holds is .Thing(n) {
+        let own = p.things[n.to_u64()]
+        let ratio = if f.ratio > 0.0 { f.ratio } else if own.keeps && own.height > 0.0 { own.width / own.height } else { 0.0 }
+        let (own_w, own_h) = thing_size(ratio, own.width, own.height, wide, high)
+        if wide is .None && !(f.width is .Auto && w is .Fill) { b.w = fixed(own_w + across(e)) }
+        if high is .None { if h is .Fill { b.min_h = std.num.max(b.min_h, (own_h + down(e)).to_f32()) } else { b.h = fixed(own_h + down(e)) } }
+    }
+    b
+}
+priv fn bound(size: Option<f64>, more: f64) -> f32 { if size is .Some(n) { std.num.max(n + more, 0.001).to_f32() } else { 0.0 } }
+
+/// The size of something that has one of its own. When only one side is given, the other follows with the proportions,
+/// unless there are none.
+priv fn thing_size(ratio: f64, width: f64, height: f64, wide: Option<f64>, high: Option<f64>) -> (f64, f64) {
+    let w = wide ?? { if high is .Some(h) && ratio > 0.0 { h * ratio } else { width } }
+    let h = high ?? { if wide is .Some(n) && ratio > 0.0 { n / ratio } else { height } }
+    (w, h)
+}
+
+fn fixed(n: f64) -> ui.Sizing { .Fixed { pt: std.num.max(n, 0.0).to_f32() } }
+fn insets(e: styles.Edges<f64>) -> ui.Insets {
+    ui.Insets { top: e.top.to_f32(), right: e.right.to_f32(), bottom: e.bottom.to_f32(), left: e.left.to_f32() }
+}
+
+/// Whether something in a row is as high as the row, or in a column as wide as that.
+fn stretches(own: styles.Align, around: styles.Align) -> bool {
+    match own {
+        .Stretch => true
+        .Normal => around is .Normal | .Stretch
+        _ => false
+    }
+}
+/// The side on which something stands that doesn't take all the room.
+fn side_of(own: styles.Align, around: styles.Align) -> ui.Align {
+    match if own is .Normal { around } else { own } {
+        .Center | .SafeCenter => .Center
+        .End => .End
+        .Baseline => .Baseline
+        _ => .Start
+    }
+}

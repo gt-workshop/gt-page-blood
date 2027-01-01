@@ -2,6 +2,7 @@
 namespace view.dom.trial
 
 /// One element. Those that are deeper than the one before it are inside of it.
+@derive(Eq)
 pub struct Line {
     pub depth: u32
     pub tag: view.Tag
@@ -16,6 +17,8 @@ pub struct Line {
     pub style: Vec<(str, str)>
     pub hears: Vec<view.Event.Kind>
     pub behavior: view.Behavior = .None
+    /// Whether it stays as it is until something in it changes.
+    pub kept: bool = false
 }
 
 pub enum Msg {
@@ -26,6 +29,7 @@ pub enum Msg {
     Clear
 }
 
+@derive(Eq)
 pub struct State { pub lines: Vec<Line> = [], pub log: Vec<str> = [] }
 
 pub enum Job { Wait(str) }
@@ -35,24 +39,46 @@ pub fn draw(s: State, mut v: view.View<Msg>) {
     while i < s.lines.len() { i = draw_line(s, i, mut v) }
 }
 
+/// Draws the element at `at` with all that is inside of it, and says which one comes after that.
 priv fn draw_line(s: State, at: u64, mut v: view.View<Msg>) -> u64 {
     let line = s.lines[at]
-    let next = at + 1
-    v.el(line.tag, line.class) { mut v =>
-        if !line.key.is_empty() { v.key(line.key) }
-        v.name(line.name)
-        for (name, value) in line.given { v.attr(name, value) }
-        for (property, value) in line.style { v.style(property, value) }
-        for kind in line.hears { hear_line(line.key, kind, mut v) }
-        v.behavior(line.behavior.clone())
-        if line.tag == .P {
-            v.text(std.text.join(s.log, ","))
-        } else if line.raw {
-            v.raw(line.text)
-        } else if !line.text.is_empty() { v.text(line.text) }
-        while next < s.lines.len() && s.lines[next].depth > line.depth { next = draw_line(s, next, mut v) }
+    let end = at + 1
+    while end < s.lines.len() && s.lines[end].depth > line.depth { end += 1 }
+    if line.kept { v.keep(line.tag, line.class, line.key, s.part(at, end), draw_kept) } else {
+        v.el(line.tag, line.class) { mut v =>
+            if !line.key.is_empty() { v.key(line.key) }
+            fill_line(s, at, mut v)
+        }
     }
-    next
+    end
+}
+/// What an element that is kept shows, and nothing else.
+priv fn State.part(s: State, from: u64, end: u64) -> State {
+    let lines = [line.clone() for line in s.lines[from..end]]
+    let shows_log = lines.any { line => line.tag == .P }
+    State { log: if shows_log { s.log.clone() } else { [] }, lines }
+}
+priv fn draw_kept(s: State, mut v: view.View<Msg>) {
+    count_drawn(s.lines[0].key)
+    fill_line(s, 0, mut v)
+}
+/// Counts how often each element that is kept was drawn, by its key.
+priv fn count_drawn(key: str) { js.expr("((drawn) => { drawn[#0] = (drawn[#0] ?? 0) + 1; })(globalThis.drawn ??= {})") }
+
+priv fn fill_line(s: State, at: u64, mut v: view.View<Msg>) {
+    let line = s.lines[at]
+    v.name(line.name)
+    for (name, value) in line.given { v.attr(name, value) }
+    for (property, value) in line.style { v.style(property, value) }
+    for kind in line.hears { hear_line(line.key, kind, mut v) }
+    v.behavior(line.behavior.clone())
+    if line.tag == .P {
+        v.text(std.text.join(s.log, ","))
+    } else if line.raw {
+        v.raw(line.text)
+    } else if !line.text.is_empty() { v.text(line.text) }
+    let next = at + 1
+    while next < s.lines.len() && s.lines[next].depth > line.depth { next = draw_line(s, next, mut v) }
 }
 
 priv fn hear_line(key: str, kind: view.Event.Kind, mut v: view.View<Msg>) {
@@ -100,9 +126,9 @@ priv fn work(job: js.Ref<Job>, sender: view.dom.Sender<Msg>) -> js.Stopper {
 }
 
 /// Starts the program in `root`.
-pub fn start(root: js.Node) -> view.dom.Sender<Msg> {
+pub fn start(root: js.Node) -> view.dom.Running<State, Msg, Job> {
     let app = view.dom.App<State, Msg, Job> { draw: draw, on: on, work: js.answer2 { job, sender => work(job, sender) }, guest: .Some(guest()) }
-    view.dom.start(root, app, State {}).sender()
+    view.dom.start(root, app, State {})
 }
 /// Somebody who only knows where the characters of the element `text` are.
 priv fn guest() -> view.dom.Guest<State, Msg, Job> {
@@ -122,7 +148,9 @@ priv fn character(text: js.Node, at: u64) -> js.Rect {
     js.expr("((text, at) => { const range = document.createRange(); range.setStart(text, at); range.setEnd(text, at + 1); return range.getBoundingClientRect(); })(#0, #1)")
 }
 
-pub fn send(program: view.dom.Sender<Msg>, move msg: Msg) { program.send(move msg) }
+pub fn send(program: view.dom.Running<State, Msg, Job>, move msg: Msg) { program.send(move msg) }
+/// The page's node for the line with this name.
+pub fn node(program: view.dom.Running<State, Msg, Job>, name: str) -> Option<js.Node> { program.node(name) }
 
 /// What the page should say.
 pub fn html(s: State) -> str { view.draw<Msg>({ mut v => draw(s, mut v) }).to_html() }

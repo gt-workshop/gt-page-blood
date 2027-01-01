@@ -34,7 +34,7 @@ export type Files = {
   /** The address of a file that can be cached forever, for `/gt-logo.svg`. */
   file: (address: string) => string;
   /** The same for what a page loads first of a font, for `/fonts/KatagamiText-s.woff2`. */
-  font: (address: string) => string;
+  font: (address: string) => Promise<string>;
   /** Serves a text at an address of its own. */
   text: (address: string, content: string) => void;
   /** Serves a text that can be cached forever, and gives its address. */

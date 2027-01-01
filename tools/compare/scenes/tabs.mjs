@@ -1,11 +1,11 @@
 import { code, component, h, library, mdx, p } from '../documents.mjs';
 
 export const covers = [
-  'src/editor/MdxControls.tsx',
-  'src/editor/mdxTabs.ts',
-  'src/editor/mdxProps.ts',
-  'src/editor/reveal.ts',
-  'src/editor/mdx.css',
+  'editor/MdxControls.tsx',
+  'editor/mdxTabs.ts',
+  'editor/mdxProps.ts',
+  'editor/reveal.ts',
+  'editor/mdx.css',
 ];
 
 const guide = (...blocks) =>

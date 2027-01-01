@@ -1,10 +1,10 @@
 import { few, h, id, library, p, title, versions } from '../documents.mjs';
 
 export const covers = [
-  'src/workspace/Dialog.tsx',
-  'src/library/versions.ts',
-  'src/library/storage.ts',
-  'src/library/documentName.ts',
+  'workspace/Dialog.tsx',
+  'library/versions.ts',
+  'library/storage.ts',
+  'library/documentName.ts',
 ];
 
 const history = ['button', 'Version history'];

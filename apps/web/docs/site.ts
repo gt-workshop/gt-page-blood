@@ -75,7 +75,7 @@ export const site: Site = {
     };
     const head = {
       logo: made.file('/gt-logo.svg'),
-      font: made.font(`/fonts/${TEXT}`),
+      font: await made.font(`/fonts/${TEXT}`),
       early: made.early(join(import.meta.dirname, 'appearance.js')),
       styles: '',
       scripts: '',
