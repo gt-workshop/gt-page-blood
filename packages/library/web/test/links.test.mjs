@@ -129,9 +129,12 @@ fn World.after(mut w: World, name: str, what: str) -> Seen {
             w.hear(.Follow { link: link(url), hash: what[at..what.len()].clone() })
         }
         "known" => w.opened(.Known(what.clone()))
-        "new" => w.opened(.New(library.Document {
-            id: what.clone(), markdown_url: .Some("https://example.org/$what.md"), content: library.blank_page(), created_at: 0.0, updated_at: 0.0
-        }))
+        // No two documents have the same id.
+        "new" => if !w.has(what) {
+            w.opened(.New(library.Document {
+                id: what.clone(), markdown_url: .Some("https://example.org/$what.md"), content: library.blank_page(), created_at: 0.0, updated_at: 0.0
+            }))
+        }
         "live" => w.opened(.Live)
         "ask" => w.opened(prompt(what, false))
         "cover" => w.opened(prompt(what, true))
