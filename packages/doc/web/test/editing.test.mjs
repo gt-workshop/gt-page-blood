@@ -122,6 +122,11 @@ const LONG = node(
   'doc',
   Array.from({ length: 80 }, (_, i) => text('paragraph', `${i} one two three`))
 );
+/** The same with an empty block after each. Whoever deletes one up to there keeps the element of the empty one. */
+const WITH_GAPS = node(
+  'doc',
+  LONG.content.flatMap((block) => [block, node('paragraph')])
+);
 /** What somebody writes at once or in several steps. */
 const WAYS = {
   insert: [(page) => page.keyboard.insertText('two words')],
@@ -137,16 +142,31 @@ async function writeFarAway(browser, both) {
     `a click with ${held}`,
     (page) => holding(page, held, () => page.mouse.click(60, 100)),
   ];
+  const press = (key) => [key, (page) => page.keyboard.press(key)];
   const selections = [
-    [scrollTo(400), click()],
-    [scrollTo(400), click(), scrollTo(2000), click(['Shift'])],
-    [scrollTo(2000), click(), scrollTo(400), click(['Shift'])],
+    [LONG, scrollTo(400), click()],
+    [LONG, scrollTo(400), click(), scrollTo(2000), click(['Shift'])],
+    [LONG, scrollTo(2000), click(), scrollTo(400), click(['Shift'])],
+    [
+      WITH_GAPS,
+      scrollTo(2000),
+      click(),
+      press('Home'),
+      press('Shift+ArrowDown'),
+    ],
+    [
+      WITH_GAPS,
+      scrollTo(2047),
+      click(),
+      press('Home'),
+      press('Shift+ArrowDown'),
+    ],
   ];
   const canWrite = OTHERS[browser.name]?.includes('compose');
   for (const way of canWrite ? ['insert', 'compose'] : ['insert'])
-    for (const selection of selections) {
-      await both.show({ json: LONG, long: true });
-      for (const deed of [...selection, scrollTo(3000)])
+    for (const [json, ...deeds] of selections) {
+      await both.show({ json, long: true });
+      for (const deed of [...deeds, scrollTo(3000)])
         await both.do(...deed, 500);
       for (const write of WAYS[way]) await both.do(way, write, 300);
     }
