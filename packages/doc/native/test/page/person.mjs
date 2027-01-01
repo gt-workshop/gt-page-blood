@@ -58,6 +58,10 @@ export async function start(seed, hasRare) {
   return said;
 }
 function open(doc, width) {
+  // Our page has words above the document, and Chrome finds them when it looks for the one before the document's first.
+  const above = document.body.appendChild(document.createElement('header'));
+  above.textContent = 'gt.page';
+  above.style.cssText = 'position: absolute; top: -100px';
   const root = document.body.appendChild(document.createElement('div'));
   root.style.width = `${width}px`;
   view = new Theirs(root, doc);

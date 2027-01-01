@@ -1,5 +1,6 @@
-// Whether somebody has asked their desktop for less motion. Its portal knows, and says when that changes. This listens in a
-// thread of its own, because a desktop that has just started can take a while to answer.
+// What somebody has set on their desktop: whether they want less motion, and how the cursor in a text blinks. Its portal knows,
+// and says when that changes. This listens in a thread of its own, because a desktop that has just started can take a while to
+// answer.
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -10,7 +11,7 @@
 void gt_app_wake(void);
 
 // What is used of libdbus, as dbus.h has it. `ui` needs the library too, so it is there.
-enum { SESSION = 0, END = 0, TEXT = 's', VARIANT = 'v', BOOLEAN = 'b', NUMBER = 'u' };
+enum { SESSION = 0, END = 0, TEXT = 's', VARIANT = 'v', BOOLEAN = 'b', NUMBER = 'u', INTEGER = 'i' };
 typedef struct { _Alignas(void *) char room[128]; } Place;
 #define EACH_FUNCTION(f) \
   f(dbus_bus_get_private, void *, (int, void *)) f(dbus_connection_set_exit_on_disconnect, void, (void *, uint32_t)) \
@@ -35,13 +36,16 @@ static bool is_loaded(void) {
 
 #define PORTAL "org.freedesktop.portal.Desktop"
 #define SETTINGS "org.freedesktop.portal.Settings"
-// The settings that say something about it. GNOME and those like it have one that stops all motion, and newer desktops one that
-// asks for less. `number` is that of the question.
-static struct { const char *group, *name; uint32_t number; bool is_still; } settings[] = {
-  {"org.freedesktop.appearance", "reduced-motion", 0, false}, {"org.gnome.desktop.interface", "enable-animations", 0, false},
+// GNOME and desktops like it have a setting that stops all motion, and newer ones one that asks for less. How long the cursor
+// takes to go and come back is in milliseconds. `number` is that of the question, and `value` is the usual one until the desktop
+// has said another.
+static struct { const char *group, *name; int type; uint32_t number, value; } settings[] = {
+  {"org.freedesktop.appearance", "reduced-motion", NUMBER, 0, 0}, {"org.gnome.desktop.interface", "enable-animations", BOOLEAN, 0, true},
+  {"org.gnome.desktop.interface", "cursor-blink", BOOLEAN, 0, true}, {"org.gnome.desktop.interface", "cursor-blink-time", INTEGER, 0, 1200},
 };
-enum { REDUCED, ANIMATED, COUNT };
+enum { REDUCED, ANIMATED, BLINKS, BLINK_TIME, COUNT };
 static atomic_bool is_still;
+static atomic_uint blink = 600;
 
 static void ask(void *bus, int i) {
   void *question = dbus_message_new_method_call(PORTAL, "/org/freedesktop/portal/desktop", SETTINGS, "Read");
@@ -56,12 +60,12 @@ static void learn(int i, Place at) {
     Place outer = at;
     dbus_message_iter_recurse(&outer, &at);
   }
-  uint32_t value = 0;
-  if (dbus_message_iter_get_arg_type(&at) != (i == REDUCED ? NUMBER : BOOLEAN)) return;
-  dbus_message_iter_get_basic(&at, &value);
-  settings[i].is_still = i == REDUCED ? value == 1 : !value;
-  bool now = settings[REDUCED].is_still || settings[ANIMATED].is_still;
-  if (atomic_exchange(&is_still, now) != now) gt_app_wake();
+  if (dbus_message_iter_get_arg_type(&at) != settings[i].type) return;
+  dbus_message_iter_get_basic(&at, &settings[i].value);
+  bool stays = settings[REDUCED].value == 1 || !settings[ANIMATED].value;
+  uint32_t time = settings[BLINKS].value ? settings[BLINK_TIME].value / 2 : 0;
+  bool is_same = atomic_exchange(&is_still, stays) == stays;
+  if (atomic_exchange(&blink, time) != time || !is_same) gt_app_wake();
 }
 // Goes on to the next value if this one is the text.
 static bool is_next(Place *at, const char *text) {
@@ -90,11 +94,23 @@ static void *listen(void *none) {
   return none;
 }
 
-// The first time, it begins to listen. Until the desktop has said something, everything moves.
-bool gt_app_keeps_still(void) {
+// The first time, it begins to listen. Only the main thread asks.
+static void begin(void) {
   static bool has_begun;
   pthread_t thread;
   if (!has_begun && !pthread_create(&thread, NULL, listen, NULL)) pthread_detach(thread);
   has_begun = true;
+}
+bool gt_app_keeps_still(void) {
+  begin();
   return atomic_load(&is_still);
 }
+// How long the cursor can be seen and then can't, in milliseconds, or 0 when it doesn't blink. Chromium takes half of the
+// desktop's time for each.
+double gt_app_blink(void) {
+  begin();
+  return atomic_load(&blink);
+}
+// Chromium has its own colors for what is selected here, unless somebody lets it look like the desktop, which our app can't.
+uint32_t gt_app_selected(bool is_dark) { return (void)is_dark, 0; }
+uint32_t gt_app_selected_behind(bool is_dark) { return (void)is_dark, 0; }
