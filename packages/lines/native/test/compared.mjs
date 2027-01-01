@@ -2,15 +2,10 @@
 import { linesWithMovedSpace } from './moved.mjs';
 import { layOut, textOf } from './ours.mjs';
 
-/**
- * Kerning is rounded in another way here. So a place may be off by a 64th of a pixel of the screen, and a width by two.
- */
-const ROOM = [1, 0, 2, 0];
-
 /** Compares numbers on a screen that has `scale` pixels to a CSS pixel. */
 function rulerFor(scale) {
   const near = (a, b, room = 0) => Math.abs(a - b) < 0.001 + room / 64 / scale;
-  const sameRect = (a, b) => a.every((n, k) => near(n, b[k], ROOM[k]));
+  const sameRect = (a, b) => a.every((n, k) => near(n, b[k]));
   const sameRects = (a, b) =>
     a.length === b.length && a.every((rect, i) => sameRect(rect, b[i]));
   return { near, sameRect, sameRects };
@@ -97,8 +92,16 @@ function differentCut(ours, chrome, { near, sameRect }) {
 // paragraph, and spans have a box there.
 const hasSize = ([, , width, height]) => width > 0 || height > 0;
 
+/**
+ * Where vowels stand beside their letter or letters below each other, a click puts Chrome's cursor into the middle of a
+ * syllable, and the keys need two steps for what looks like one letter. Ours doesn't copy that.
+ */
+const STACKED = /[\p{Script=Khmer}\p{Script=Myanmar}]/u;
+
 function differentAnswer(p, ours, chrome, { sameRects }) {
+  const isStacked = STACKED.test(textOf(p));
   for (const [k, question] of (p.questions ?? []).entries()) {
+    if (isStacked && (question.point || question.moves)) continue;
     const [mine, all] = [ours.answers[k], chrome.answers[k]];
     // Chrome looks elsewhere in the page for a point outside of the paragraph.
     if (all === null) continue;

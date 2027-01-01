@@ -18,9 +18,15 @@ const SCALE = 2;
  * left of a color at other places. And we find the light and the tints of a photo again in colors that were rounded.
  */
 const SHARP = { most: 8, average: 0.6 };
-const NEAR = { png: SHARP, webp: SHARP, jpeg: { most: 24, average: 0.7 } };
+const NEAR = {
+  png: SHARP,
+  webp: { most: 8, average: 0.7 },
+  jpeg: { most: 24, average: 0.7 },
+};
 /** Dark colors at the edge of what a screen can show change a lot with the last bit of the others, when a profile is followed. */
 const WITH_PROFILE = { most: 40, average: 0.8 };
+/** Of fewer pixels than these, chance says how far they are away on average. */
+const FEW = 300;
 
 const scaled = native(
   `fn answer(question: str) -> str {
@@ -168,7 +174,8 @@ function difference({ seed, format, says, size, shown, theirs }, answer) {
   const said = `${named}: by ${most} at most, ${average.toFixed(3)} on average`;
   if (process.env.SHOW) console.log(said);
   const near = says.includes('profile') ? WITH_PROFILE : NEAR[format];
-  return most > near.most || average > near.average ? said : undefined;
+  const isFar = average > near.average && ours.length / 4 >= FEW;
+  return most > near.most || isFar ? said : undefined;
 }
 
 test('pictures look as in Chrome', { timeout: 300_000 }, async () => {

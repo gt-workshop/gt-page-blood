@@ -4,18 +4,23 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after } from 'node:test';
+import { setTimeout as later } from 'node:timers/promises';
 import { isGiven, seedsOr } from '../../../../tools/bloodjs/test/seeds.mts';
 import { root } from '../../../lines/native/test/ours.mjs';
 import { schema } from '../../test/original.mjs';
 import { STYLE } from '../../web/test/browsers.mjs';
 
 const [SESSIONS, AT_ONCE] = [24, 4];
+/** How long one may take. Each needs some seconds, but once in a while Chrome never answers. */
+const MOST_MS = 120_000;
 
 const OWN_STYLE = `
   .jsx-block { border: 1px solid; margin: 8px 0 } .jsx-block > .jsx-body { padding: 13px 16px }
   .jsx-body:empty, [data-closed] > .jsx-body { display: none }
   .jsx-inline { padding: 2px 4px } .jsx-inline > .jsx-controls { font-size: 12px }
   .ProseMirror img.google-image { display: inline-block; width: 30px; height: 20px }
+  /* Our page has this for all pictures, so that one that ProseMirror hides has a line of its own. */
+  .ProseMirror img.ProseMirror-separator { display: block; width: 100%; height: auto; margin: 1.3em 0 1.55em }
   .ProseMirror table { margin: 1.2em 0; font-size: 0.94em }
   .ProseMirror td { padding: 0.35em 0.65em; border: 1px solid; vertical-align: top; overflow-wrap: anywhere }
   .ProseMirror td p { margin: 0 }
@@ -55,8 +60,12 @@ export async function sessionsOf(record) {
   const seeds = seedsOr(1, SESSIONS);
   const sessions = [];
   const work = async () => {
-    for (let own; (own = seeds.shift()) !== undefined; )
-      sessions.push({ own, steps: await record(own) });
+    for (let own; (own = seeds.shift()) !== undefined; ) {
+      const late = later(MOST_MS, undefined, { ref: false });
+      const steps = await Promise.race([record(own), late]);
+      if (!steps) throw new Error(`SEED=${own} never ended in Chrome`);
+      sessions.push({ own, steps });
+    }
   };
   await Promise.all(Array.from({ length: AT_ONCE }, work));
   return sessions;
