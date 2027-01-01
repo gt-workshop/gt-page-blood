@@ -1,0 +1,93 @@
+/// Which piece of which line has the cursor at a place in the text, as Blink finds it in `inline_caret_position.cc`. Most
+/// places are beside two pieces, and at the start of a line one of them is in the line above.
+namespace lines
+
+/// A piece by its number in its line.
+@derive(Copy, Eq, Show)
+struct Holder { line: u64, piece: u64 }
+
+/// What is asked for: a place in the text that is shown, from which line to which, and in the text of which part. In its
+/// own text Chrome takes the first piece that is beside the place, and in others the last one.
+@derive(Copy)
+priv struct Wish { at: u64, first: u64, last: u64, part: u32, side: Side = .After }
+
+/// The piece that has the cursor at a spot. It is the one that ends there rather than the one that starts there, unless the
+/// line ends with it.
+fn Layout.holder_of(l: Layout, spot: Spot) -> Option<Holder> {
+    let wish = l.wish_for(spot)
+    let found = l.held(wish)
+    if wish.first == wish.last { return found }
+    let is_above = found is .Some(h) && h.line == wish.first
+    if spot.side is .Before { return if is_above { found } else { l.held(Wish { side: .Before, ..wish }) } }
+    if !is_above || !l.starts_text(wish) { return found }
+    let start = l.end_of_line(wish.last, true)
+    l.held(Wish { at: l.content.shown(start.at), first: wish.last, part: 0, ..wish })
+}
+/// Whether a step to this spot from the letter before it stays in the line above, where another text ends than the one that
+/// starts here. Chrome knows two places there.
+fn Layout.stays_above(l: Layout, spot: Spot) -> bool {
+    let wish = l.wish_for(spot)
+    wish.first < wish.last && l.starts_text(wish) && l.held(wish) is .Some(h) && h.line == wish.first
+}
+
+priv fn Layout.wish_for(l: Layout, spot: Spot) -> Wish {
+    let at = l.content.shown(spot.at)
+    let last = l.line_of(Spot { at: spot.at })
+    let is_start = last > 0 && l.lines[last].from == spot.at && !l.ends_hard(last - 1)
+    let wish = Wish { at, first: if is_start { last - 1 } else { last }, last, part: 0 }
+    for n in wish.first..last + 1 {
+        for p in l.pieces_of(l.lines[n]) {
+            if l.content.shown(p.from) >= at || p.kind is .Hyphen | .Dots | .Break || at > l.content.shown(p.to) { continue }
+            return if p.kind is .Box { wish } else { Wish { part: p.part, ..wish } }
+        }
+    }
+    wish
+}
+/// Whether a line starts with another text than the one in which the line above ends.
+priv fn Layout.starts_text(l: Layout, wish: Wish) -> bool {
+    l.pieces_of(l.lines[wish.last]).any({ p =>
+        l.content.shown(p.from) == wish.at && p.part != wish.part && p.kind is .Text | .Tab
+    })
+}
+
+/// Goes through the pieces as they are seen, from the first one of the text that the place is in.
+priv fn Layout.held(l: Layout, wish: Wish) -> Option<Holder> {
+    let found: Option<Holder> = .None
+    let has_begun = wish.part == 0 || wish.first > 0 && l.has_part(wish.first - 1, wish.part)
+    for line in wish.first..wish.last + 1 {
+        let pieces = l.pieces_of(l.lines[line])
+        for piece in 0..pieces.len() {
+            let p = pieces[piece]
+            has_begun = has_begun || p.part == wish.part
+            if !has_begun || p.kind is .Hyphen | .Dots { continue }
+            let (from, to) = (l.content.shown(p.from), l.content.shown(p.to))
+            let is_behind = wish.side is .Before && wish.at == to + 1 && l.has_lost_space(p)
+            if !is_behind && (wish.at < from || wish.at > to) { continue }
+            let starts = wish.at == from && l.may_start(line, piece, wish.side)
+            let ends = wish.at == to && !(p.kind is .Break) && l.may_end(line, piece, wish.side)
+            let is_sure = is_behind || starts || ends || wish.at > from && wish.at < to
+            if is_sure && (wish.part == 0 || p.part == wish.part) { return .Some(Holder { line, piece }) }
+            if is_sure || found is .None { found = .Some(Holder { line, piece }) }
+        }
+    }
+    found
+}
+priv fn Layout.has_part(l: Layout, line: u64, part: u32) -> bool { l.pieces_of(l.lines[line]).any({ p => p.part == part }) }
+/// Whether the space behind a piece is gone because the line ends there.
+priv fn Layout.has_lost_space(l: Layout, p: Piece) -> bool {
+    let to = l.content.shown(p.to)
+    to < l.content.text.len() && l.content.text.byte(to) == ' ' && !l.look_of(p).space.keeps_spaces()
+}
+
+/// Whether a piece can have the cursor at its start, or at its end. What is outermost in its line can't where the text goes
+/// on in the next line, since that is the same place again. Chrome looks at what is seen there, which may be something else
+/// than what comes last in the text.
+priv fn Layout.may_start(l: Layout, line: u64, piece: u64, side: Side) -> bool {
+    side is .After || !l.is_outermost(line, piece, true) || line == 0 || l.ends_hard(line - 1)
+}
+priv fn Layout.may_end(l: Layout, line: u64, piece: u64, side: Side) -> bool {
+    side is .Before || !l.is_outermost(line, piece, false) || line + 1 == l.lines.len() || l.ends_hard(line)
+}
+priv fn Layout.is_outermost(l: Layout, line: u64, piece: u64, is_start: bool) -> bool {
+    piece == (if is_start != l.content.rules.is_right_to_left { 0 } else { l.lines[line].piece_count.to_u64() - 1 })
+}
