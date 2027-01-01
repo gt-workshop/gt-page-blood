@@ -98,6 +98,20 @@ test('text functions of std give what a checked build gives', async () => {
     built:
       '{ let out = ""; for c in s.chars() { out.push_char(c); out.push("-") }; out }',
     counted: '"${std.text.count(s, "a")} ${s < "b"} ${s == "a"}"',
+    stripPrefix:
+      's.strip_prefix("é") ?? s.strip_prefix(" ") ?? s.strip_prefix("a") ?? "none"',
+    stripSuffix:
+      's.strip_suffix("漢") ?? s.strip_suffix("b") ?? s.strip_suffix("\\n") ?? "none"',
+    splitOnce:
+      '{ let p = s.split_once("b") ?? { return "none" }; "${p.before}|${p.after}" }',
+    splitLast:
+      '{ let p = s.rsplit_once("a") ?? { return "none" }; "${p.before}|${p.after}" }',
+    splitFirst:
+      'std.text.join([std.text.join(s.splitn("a", n), "|") for n in 0..4], "/")',
+    trimBytes: 's.trim_bytes({ b => b == 97 || b == 32 })',
+    trimMatches: 's.trim_matches("a")',
+    quoted:
+      '{ let out = std.text.fmt_quoted(s); std.text.push_quoted(mut out, s); out }',
   };
   const { checked, fast } = await build(
     Object.entries(calls)
@@ -115,6 +129,8 @@ test('text functions of std give what a checked build gives', async () => {
     '99999999999999999999',
     'ÀÉ Ñ a b',
     '😀a😀b😀',
+    'é😀"\\\0\u007f\u001b',
+    'a long text with an é, a "quote" and 😀 in it\r\n',
   ];
   for (const name of Object.keys(calls))
     for (const text of texts)

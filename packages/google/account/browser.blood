@@ -1,0 +1,52 @@
+/// Signing in with the person's browser, for an app on their computer.
+namespace google
+
+/// How long a person can take.
+priv const PATIENCE: std.time.Duration = std.time.seconds(180)
+
+/// The pages that say whether signing in at Google worked, as HTML. Where a script has its nonce, they say [[NONCE]].
+pub struct Endings { pub connected: str, pub stopped: str }
+/// Stands for a text that is another one every time, without which a script in such a page doesn't run.
+pub const NONCE: str = "{nonce}"
+
+/// Opens Google, or our own page that the app serves, in the browser, and waits for what comes back.
+///
+/// ```blood
+/// provide { google.InBrowser(names.for_desktop(), google.Endings { connected: .., stopped: .. }) } { .. }
+/// ```
+pub layer InBrowser(config: Config, endings: Endings): SignIn
+    needs { host.Browser, host.Visits, host.Net, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    fn prepare() fails { Trouble } { if !config.is_enough() { fail .Setup } }
+    fn ask(move task: Task) -> Grant {
+        match try ask_browser(task, config, endings, PATIENCE) { .Ok(grant) => grant, .Err(why) => Grant { trouble: .Some(why) } }
+    }
+    fn revoke(token: Token) fails { Trouble } { give_back(token)? }
+}
+
+priv fn ask_browser(task: Task, config: Config, endings: Endings, patience: std.time.Duration) -> Grant
+    needs { host.Browser, host.Visits, host.Net, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { Trouble } {
+    if !config.is_enough() || task.pick && !config.can_pick() { fail .Setup }
+    with_timeout(patience) { converse(task, config, endings)? } catch {
+        std.tasks.Timeout => fail .Browser
+        _ => ?
+    }
+}
+
+/// Opens the browser and answers it until the person is done there.
+priv fn converse(task: Task, config: Config, endings: Endings) -> Grant
+    needs { host.Browser, host.Visits, host.Net, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { Trouble } {
+    let (attempt, page) = start_handoff(task, config)?
+    host.Visits.listen() catch { host.Occupied { .. } => fail .Browser }
+    host.Browser.open(page) catch { host.NoBrowser { .. } => fail .Browser }
+    loop {
+        let visit = host.Visits.next([CALLBACK, CLAIM, FINISH])
+        // Waiting ends too when nobody wants the answer any more.
+        if is_stopped() { fail .Browser }
+        let reply = answer_visit(mut attempt, visit, endings)?
+        host.Visits.answer(visit.id, reply.page)
+        if reply.end is .Some(grant) { break grant }
+    }
+}
+
+/// Whether the task that runs this was told to stop.
+priv fn is_stopped() -> bool needs { std.tasks.Tasks } { scope { std.tasks.scope_token().is_cancelled() } }

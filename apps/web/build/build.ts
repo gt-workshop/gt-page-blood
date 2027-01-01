@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { compile } from './blood.ts';
 import { hashed } from './names.ts';
 import { Output } from './output.ts';
-import { bundle, bundleServer, shorten } from './scripts.ts';
+import { bundle, bundleServer, embed, shorten } from './scripts.ts';
 import type { Made, Page, Site } from './site.ts';
 import { join, trim } from './styles.ts';
 
@@ -15,7 +15,7 @@ export async function build(name: string, quick: boolean) {
   const { site } = (await import(`../${name}/site.ts`)) as { site: Site };
   compile(site.blood);
   const output = new Output(name);
-  const files = site.files();
+  const files = await site.files();
   const names = new Map<string, string>();
 
   /** Serves a file under a name that changes with it, and remembers the name. */
@@ -26,14 +26,15 @@ export async function build(name: string, quick: boolean) {
     // The names of fonts change with them already.
     if (!path || address.startsWith('/fonts/')) return address;
     const content = readFileSync(path);
-    const made = hashed(path, content);
+    const made = hashed(address, content);
     output.file(made, content);
     names.set(address, made);
     return made;
   };
   for (const [address, path] of files) output.file(address, readFileSync(path));
 
-  const { files: bundled, scripts } = await bundle(site.scripts, !quick);
+  const options = { constants: site.constants?.(file) ?? {}, minify: !quick };
+  const { files: bundled, scripts } = await bundle(site.scripts, options);
   for (const [address, content] of bundled) output.file(address, content);
   const made: Made = {
     file,
@@ -45,15 +46,25 @@ export async function build(name: string, quick: boolean) {
       );
       return `${loads.join('')}<script type="module" src="${script.address}"></script>`;
     },
-    inline: shorten,
+    async embed(path) {
+      const code = await embed(path, site.scripts, scripts, options);
+      return `<script type="module">${code}</script>`;
+    },
+    early: shorten,
   };
 
   const sheets = new Map<string, Promise<string>>();
+  /** The versions of a page have the same markup, and so the same rules. */
+  const trimmed = new Map<string[], string>();
   const style = async ({ styles, markup }: Page) => {
     const key = styles.join();
     const whole = sheets.get(key) ?? join(styles, file);
     sheets.set(key, whole);
-    if (markup) return `<style>${trim(await whole, markup)}</style>`;
+    if (markup) {
+      const own = trimmed.get(markup) ?? trim(await whole, markup);
+      trimmed.set(markup, own);
+      return `<style>${own}</style>`;
+    }
     const address = hashed('styles.css', await whole);
     output.file(address, await whole);
     return `<link rel="stylesheet" href="${address}">`;

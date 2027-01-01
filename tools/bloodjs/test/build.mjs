@@ -32,9 +32,17 @@ function withTheirs(names, all = new Set()) {
   for (const name of names) {
     if (all.has(name)) continue;
     all.add(name);
-    const manifest = readFileSync(join(packages, folder(name), 'package.blood'), 'utf8');
-    const deps = [...manifest.matchAll(/Dep\s*\{[^}]*?name:\s*"([^"]+)"[^}]*/g)];
-    withTheirs(deps.filter(([dep]) => !dep.includes('source:')).map(([, dep]) => dep), all);
+    const manifest = readFileSync(
+      join(packages, folder(name), 'package.blood'),
+      'utf8'
+    );
+    const deps = [
+      ...manifest.matchAll(/Dep\s*\{[^}]*?name:\s*"([^"]+)"[^}]*/g),
+    ];
+    withTheirs(
+      deps.filter(([dep]) => !dep.includes('source:')).map(([, dep]) => dep),
+      all
+    );
   }
   return all;
 }
@@ -53,6 +61,8 @@ export async function build(source, uses = [], { onlyFast = false } = {}) {
     cpSync(join(packages, folder(dep)), join(cwd, folder(dep)), {
       recursive: true,
     });
+  // Blood's own packages, such as `crypto`, have to be locked.
+  cpSync(join(packages, '../package.lock'), join(cwd, 'package.lock'));
   const members = ['demo', ...deps].map((name) => `"${folder(name)}"`);
   writeFileSync(
     join(cwd, 'workspace.blood'),

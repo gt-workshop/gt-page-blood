@@ -1,0 +1,105 @@
+/// Google Docs as files in Google Drive: making one, its name, and what a person may do with it.
+namespace google
+
+/// A document that a person changed lately.
+@derive(Eq, Show)
+pub struct Recent {
+    pub id: str
+    pub title: str
+    /// When, in milliseconds since 1970.
+    pub changed: Option<f64>
+}
+
+/// How many documents [[recent]] gives at most.
+pub const MOST_RECENT: u64 = 20
+
+/// Makes an empty document, and gives its id.
+pub fn create(token: Token, title: str) -> str needs { host.Net, std.sys.Clock } fails { Trouble } {
+    let made = send(token, .Post, "$DOCS?fields=documentId", object_of([("title", filled(trimmed(title))?)]))?
+    let id = text_at(made, "documentId")
+    if is_file_id(id) { id } else { fail .Unavailable }
+}
+
+pub fn rename(token: Token, id: str, title: str) needs { host.Net, std.sys.Clock } fails { Trouble } {
+    let url = "${file_url(id)?}?supportsAllDrives=true&fields=id"
+    let named = send(token, .Patch, url, object_of([("name", filled(trimmed(title))?)]))?
+    if text_at(named, "id") != id { fail .Unavailable }
+}
+
+/// The documents that were changed last, the latest first. Google only gives those that a person chose for GT Page or made
+/// with it. Its pages can have only a few of them, or none, before the last page.
+pub fn recent(token: Token) -> Vec<Recent> needs { host.Net, std.sys.Clock } fails { Trouble } {
+    let found: Vec<Recent> = []
+    let marks: Vec<str> = []
+    loop {
+        let page = get(token, "$DRIVE?${urls.query(recent_query(marks))}")?
+        for entry in list_at(page, "files") {
+            let file = Recent { id: text_at(entry, "id"), title: text_at(entry, "name"), changed: moment(text_at(entry, "modifiedTime")) }
+            let is_known = found.find_index({ old => old.id == file.id }) is .Some(_)
+            if !is_known && is_file_id(file.id) && !trimmed(file.title).is_empty() { found.push(move file) }
+            if found.len() == MOST_RECENT { return found }
+        }
+        let next = text_at(page, "nextPageToken")
+        if next.is_empty() { return found }
+        if marks.contains(next) { fail .Unavailable }
+        marks.push(next)
+    }
+}
+/// What to ask for, where the last of `marks` says which page comes next.
+priv fn recent_query(marks: Vec<str>) -> Vec<(str, str)> {
+    let query: Vec<(str, str)> = [
+        ("q", "mimeType = '$MIME' and trashed = false")
+        ("orderBy", "modifiedTime desc")
+        ("spaces", "drive")
+        ("supportsAllDrives", "true")
+        ("includeItemsFromAllDrives", "true")
+        ("pageSize", "$MOST_RECENT")
+        ("fields", "nextPageToken,files(id,name,modifiedTime)")
+    ]
+    if !marks.is_empty() { query.push(("pageToken", marks[marks.len() - 1].clone())) }
+    query
+}
+
+/// What a person may do with a document, and which version of it Google has.
+@derive(Eq, Show)
+pub struct Access {
+    /// Google counts every change, also one to the name or to who may see it.
+    pub version: str = ""
+    pub can_edit: bool = false
+    pub can_copy: bool = false
+    pub can_comment: bool = false
+    pub can_rename: bool = false
+}
+
+priv const CAPABILITIES: str = "canEdit,canModifyContent,canCopy,canDownload,canComment,canRename"
+
+pub fn access(token: Token, id: str) -> Access needs { host.Net, std.sys.Clock } fails { Trouble } {
+    let file = get(token, "${file_url(id)?}?supportsAllDrives=true&fields=mimeType,trashed,version,capabilities($CAPABILITIES)")?
+    if flag_at(file, "trashed") { fail .Missing }
+    if text_at(file, "mimeType") != MIME { fail .File }
+    let can = inside(file, "capabilities")
+    Access {
+        version: text_at(file, "version")
+        can_edit: flag_at(can, "canEdit") && flag_at(can, "canModifyContent")
+        can_copy: flag_at(can, "canCopy") && flag_at(can, "canDownload")
+        can_comment: flag_at(can, "canComment")
+        can_rename: flag_at(can, "canRename")
+    }
+}
+
+priv fn file_url(id: str) -> str fails { Trouble } { "$DRIVE/${checked(id)?}" }
+
+// Checks.
+
+/// An id that can stand in an address. Those of comments can have dots in them, as `doco.reply_2` does.
+priv fn checked(id: str) -> str fails { Trouble } { if is_dotted(id) { id.clone() } else { fail .File } }
+/// Whether Google can have given this id to a file.
+priv fn is_file_id(id: str) -> bool { is_word(id) && id.len() <= 1024 }
+/// The text, if it has more than white space in it.
+priv fn filled(move text: str) -> str fails { Trouble } { if trimmed(text).is_empty() { fail .Invalid } else { text } }
+
+/// When a date such as `2026-07-02T10:00:00.000Z` is, in milliseconds since 1970.
+/// js: ((at) => Number.isFinite(at) ? at : undefined)(Date.parse(#0))
+priv fn moment(date: str) -> Option<f64> {
+    try { .Some((std.time.parse_rfc3339(date)?.ns / 1000000).to_f64()) } catch { std.Malformed { .. } => .None }
+}

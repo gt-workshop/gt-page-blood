@@ -1,0 +1,162 @@
+/// Where words begin and end, as ICU's `word.txt` has it, which changes a few of Unicode's rules. What is written
+/// without spaces is one word here until `unspaced.blood` divides it.
+namespace segments
+
+/// The classes of ICU's rules for words.
+@derive(Copy, Eq)
+enum Word {
+    /// Joins nothing, as most signs.
+    Other
+    Cr, Lf, Newline, Space
+    /// Accents and characters that nobody sees. They belong to what stands before them.
+    Mark, Joiner
+    Letter, Hebrew, Digit
+    /// Joins letters and digits, such as `_`.
+    Line
+    /// Stands between two letters, between two digits, or between two of either.
+    MidLetter, MidDigit, Mid, Quote
+    /// Stands between two Hebrew letters.
+    DoubleQuote
+    /// Half of a flag.
+    Flag
+    Emoji
+    /// An emoji that is also a letter, such as `Ⓜ`.
+    EmojiLetter
+    /// A Korean syllable.
+    Syllable
+    Hiragana, Katakana, Han
+    /// A part of a Chinese character, or a sign that repeats one.
+    HanPart
+    /// A character of another script of ideographs, each of which is a word.
+    Ideograph
+    /// No character: the end of the text.
+    End
+}
+
+fn Word.of(c: u32) -> Word { if c == chars.END { .End } else { WORDS[number_of(c)] } }
+priv fn Word.at(text: str, i: u64) -> Word { Word.of(chars.at(text, i)) }
+
+fn Word.is_mark(a: Word) -> bool { a is .Mark | .Joiner }
+priv fn Word.is_letter(a: Word) -> bool { a is .Letter | .Hebrew | .EmojiLetter }
+priv fn Word.is_break(a: Word) -> bool { a is .Newline | .Lf | .Cr }
+/// Whether it is written without spaces between words.
+priv fn Word.is_unspaced(a: Word) -> bool { a is .Han | .Hiragana | .Katakana | .HanPart }
+/// Whether one of these is a word by itself, also with marks after it.
+priv fn Word.is_word(a: Word) -> bool { a.is_letter() || a is .Digit | .Han | .Hiragana | .Katakana | .Ideograph }
+
+/// Whether `b` goes on with a word that `a` is the last letter of, with or without marks between them.
+priv fn Word.joins(a: Word, b: Word, has_marks: bool) -> bool {
+    match b {
+        .Letter | .Hebrew | .EmojiLetter | .Digit => a.is_letter() || a is .Digit | .Line
+        .Line => a.is_letter() || a is .Digit | .Line | .Katakana
+        .Katakana => a is .Katakana | .Line || a.is_unspaced() && !has_marks
+        .Hiragana | .Han | .HanPart => a.is_unspaced() && !has_marks
+        .Syllable => a is .Syllable && !has_marks
+        .Space => a is .Space && !has_marks
+        .Flag => a is .Flag
+        _ => false
+    }
+}
+
+/// Whether `mark` may stand between two letters or digits of a word, of which `a` is the first.
+priv fn Word.allows(a: Word, mark: Word) -> bool {
+    match mark {
+        .Mid | .Quote => a.is_letter() || a is .Digit
+        .MidLetter => a.is_letter()
+        .MidDigit => a is .Digit
+        .DoubleQuote => a is .Hebrew
+        _ => false
+    }
+}
+
+/// The word, or what stands between two words, that starts at `from`.
+priv fn word_after(text: str, from: u64) -> Segment requires from < text.len() {
+    let c = chars.at(text, from)
+    // The last character that isn't a mark. Marks at the start follow nothing.
+    let last = Word.of(c)
+    if last.is_break() { return Segment { from, to: line_end(text, from) } }
+    let is_word = last.is_word() || last is .Syllable || last is .HanPart && Word.of(chars.before(text, from)).is_unspaced()
+    let to = if last.is_mark() { from } else { from + chars.width(c) }
+    let common = common_at(text, from, c)
+    loop {
+        c = chars.at(text, to)
+        let next = Word.of(c)
+        let has_marks = next.is_mark()
+        if has_marks {
+            let marks = to
+            to = past_marks(text, to)
+            // The one mark that is an ideograph as well makes a word of anything.
+            is_word = last.is_word() || chars.any(text, marks, to, { c => c == 0x16fe4 })
+            c = chars.at(text, to)
+            next = Word.of(c)
+            if next is .Emoji | .EmojiLetter && chars.before(text, to) == 0x200d {
+                is_word = next is .EmojiLetter
+                last = next
+                to += chars.width(c)
+                continue
+            }
+        }
+        let after = to + chars.width(c)
+        if last.joins(next, has_marks) {
+            if c >= 0xe01 && starts_unspaced(text, from, to, common) {
+                is_word = true
+                break
+            }
+            is_word = !(next is .Space | .Flag)
+            // A flag has two halves.
+            if next is .Flag { next = .Other }
+        } else if last.allows(next) && is_between(text, after, last, next) {
+            let far = past_marks(text, after)
+            c = chars.at(text, far)
+            next = Word.of(c)
+            after = far + chars.width(c)
+            is_word = true
+        } else if last is .Hebrew && next is .Quote {
+            is_word = true
+        } else { break }
+        last = next
+        to = after
+    }
+    Segment { from, to, is_word }
+}
+
+/// Whether the word goes on after a mark between letters or digits, which ends at `i`.
+priv fn is_between(text: str, i: u64, last: Word, mark: Word) -> bool {
+    let next = Word.at(text, past_marks(text, i))
+    if last is .Digit { next is .Digit } else if mark is .DoubleQuote { next is .Hebrew } else { next.is_letter() }
+}
+
+priv fn past_marks(text: str, i: u64) -> u64 {
+    let end = i
+    loop {
+        let c = chars.at(text, end)
+        if !Word.of(c).is_mark() { return end }
+        end += chars.width(c)
+    }
+}
+
+/// Whether two neighbors can be parts of one word, whatever is around them.
+priv fn Word.can_join(a: Word, b: Word) -> bool {
+    match b {
+        .Mark | .Joiner => !a.is_break()
+        .Other | .Newline | .Cr | .End => false
+        .Lf => a is .Cr
+        .Space => a is .Space
+        .Emoji => a is .Joiner
+        _ => !a.is_break() && !(a is .Other | .Space | .Emoji)
+    }
+}
+
+/// A place at or before `i` where a word surely starts.
+priv fn word_start(text: str, i: u64) -> u64 {
+    let start = i
+    let next = Word.at(text, start)
+    while start > 0 {
+        let c = chars.before(text, start)
+        let last = Word.of(c)
+        if !last.can_join(next) { break }
+        start -= chars.width(c)
+        next = last
+    }
+    start
+}
