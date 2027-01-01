@@ -1,0 +1,117 @@
+/// A database of LevelDB, which is a folder of files. It is only read.
+namespace library.native.electron
+
+/// Why nobody can read what the app kept.
+@derive(Eq, Show)
+pub enum NotRead {
+    /// The app is open, and may change it at any moment.
+    Busy
+    Failed { detail: str }
+}
+fn not_read(e: std.sys.IoError) -> NotRead { .Failed { detail: "${e.path}: ${e.kind.message()}" } }
+
+/// A key with the number of the change that gave it its value. The last change counts.
+struct Item { key: Vec<u8>, order: u64, place: Place }
+/// Where a value is.
+enum Place {
+    /// Nowhere, because the key was removed.
+    Gone
+    Here(Vec<u8>)
+    /// In a block of a table, which is only read again when someone needs the value.
+    Inside { table: u64, block: Block, from: u64, size: u64 }
+}
+
+/// All keys of a database, in the order of their bytes. The app can't open it until this is closed.
+struct Level { folder: str, lock: std.os.Fd, items: Vec<Item> }
+
+/// Opens a database, or gives nothing when there is none. On Linux, nobody can tell that the app is open.
+fn open_level(folder: str) -> Option<Level> needs { std.sys.Fs } fails { NotRead } {
+    if !(std.sys.Fs.exists("$folder/CURRENT") ?? false) { return .None }
+    let lock = try { std.sys.Fs.open("$folder/LOCK", .Read)? } catch { e => fail not_read(e) }
+    errdefer std.sys.Fs.close_quiet(move lock)
+    try { std.sys.Fs.lock(lock, .SharedNonBlocking)? } catch { e => if e.kind is .WouldBlock { fail .Busy } }
+    let items = try { read_items(folder)? } catch { e => fail not_read(e) }
+    .Some(Level { folder: folder.clone(), lock, items })
+}
+fn Level.close(move l: Level) needs { std.sys.Fs } { std.sys.Fs.close_quiet(move l.lock) }
+
+/// Reads which keys there are. What is damaged is left out.
+priv fn read_items(folder: str) -> Vec<Item> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let files = which_files(folder)?
+    let items: Vec<Item> = []
+    for table in files.tables { items.append_move(read_table(std.sys.Fs.read(path_of(folder, table, ".ldb"))?, table) ?? []) }
+    for number in numbers_of(folder, ".log")? {
+        if number < files.log && number != files.other_log { continue }
+        for record in records(std.sys.Fs.read(path_of(folder, number, ".log"))?) { items.append_move(changes(record) ?? []) }
+    }
+    settle(mut items)
+    items
+}
+/// Keeps the last change of every key.
+fn settle(mut items: Vec<Item>) {
+    items.sort_by({ a, b => std.bytes.cmp(a.key, b.key).then(b.order.cmp(a.order)) })
+    items.dedup_by({ a, b => a.key == b.key })
+}
+
+priv fn which_files(folder: str) -> Files needs { std.sys.Fs } fails { std.sys.IoError } {
+    let current = std.text.from_utf8_lossy(std.sys.Fs.read("$folder/CURRENT")?)
+    let manifest = std.sys.Fs.read("$folder/${current.trim()}")?
+    // Without the manifest, all files count. Each key says itself which of its values is the last.
+    read_files(manifest) ?? Files { tables: numbers_of(folder, ".ldb")? }
+}
+/// The numbers of the files with this ending, which are their names.
+priv fn numbers_of(folder: str, ending: str) -> Vec<u64> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<u64> = []
+    for file in std.sys.Fs.list(folder)? {
+        let name = file.name.strip_suffix(ending) ?? continue
+        out.push(name.parse_u64() ?? continue)
+    }
+    out.sort()
+    out
+}
+priv fn path_of(folder: str, number: u64, ending: str) -> str {
+    let path = "$folder/"
+    std.text.push_u64_pad_start(mut path, number, 6, std.text.Char('0'))
+    "$path$ending"
+}
+
+/// The place of the first key that isn't before this one. The keys are in order.
+priv fn Level.place_of(l: Level, key: [u8]) -> u64 {
+    let (from, to) = (0u64, l.items.len())
+    while from < to {
+        let middle = (from + to) / 2
+        if std.bytes.cmp(l.items[middle].key, key) == .Less { from = middle + 1 } else { to = middle }
+    }
+    from
+}
+/// Where the keys are that begin with these bytes and have a value.
+fn Level.beginning(l: Level, start: [u8]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for at in l.place_of(start)..l.items.len() {
+        if !std.bytes.starts_with(l.items[at].key, start) { break }
+        if !(l.items[at].place is .Gone) { out.push(at) }
+    }
+    out
+}
+/// Where this key is.
+fn Level.find(l: Level, key: [u8]) -> u64 fails { Broken } {
+    let at = l.place_of(key)
+    if at == l.items.len() || l.items[at].key[..] != key { fail Broken {} }
+    at
+}
+/// The value of a key.
+fn Level.value(l: Level, at: u64) -> Vec<u8> needs { std.sys.Fs } fails { NotRead, Broken } {
+    match l.items[at].place {
+        .Gone => fail Broken {}
+        .Here(value) => value.clone()
+        .Inside { table, block, from, size } => l.block(table, block)?[from..from + size].to_vec()
+    }
+}
+priv fn Level.block(l: Level, table: u64, b: Block) -> Vec<u8> needs { std.sys.Fs } fails { NotRead, Broken } {
+    let data = try {
+        let file = std.sys.Fs.open(path_of(l.folder, table, ".ldb"), .Read)?
+        defer std.sys.Fs.close_quiet(move file)
+        std.sys.Fs.read_exact_at(file, b.from, b.size + 5)?
+    } catch { e => fail not_read(e) }
+    unpacked(data, Block { from: 0, size: b.size })?
+}

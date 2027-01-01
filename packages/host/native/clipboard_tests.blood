@@ -1,0 +1,56 @@
+namespace host.native
+
+/// A board that nobody else has.
+priv fn new_board() -> str needs { std.sys.Random } fails { std.os.Errno } { "GT Page test ${std.enc.hex_str(std.sys.Random.bytes(8)?)}" }
+
+/// Lets another program do something with a board: `osascript`, which reaches all that a Mac offers.
+priv fn with_board(board: str, script: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let start = "ObjC.import('AppKit'); const board = $$.NSPasteboard.pasteboardWithName('$board'); const text = (type) => ObjC.unwrap(board.stringForType(type))"
+    let other = std.sys.command("osascript")
+    other.args = ["-l", "JavaScript", "-e", "$start; $script"]
+    std.sys.Process.run(other)?.stdout.trim()
+}
+
+@target(os: "macos")
+test "a text and its looks go to other programs and come back" {
+    provide { System, std.sys.Random.Live, std.sys.SystemProcess } {
+        let board = new_board()?
+        provide { Clipboard(board) } {
+            assert host.Clipboard.read()? == host.Clip {}
+            host.Clipboard.write(host.Clip { html: "<p>Grüße ☃</p>", text: "Grüße ☃\n" })?
+            assert host.Clipboard.read()? == host.Clip { html: "<meta charset='utf-8'><p>Grüße ☃</p>", text: "Grüße ☃\n" }
+            assert with_board(board, "JSON.stringify([text('public.html'), text('public.utf8-plain-text'), Number(board.pasteboardItems.count)])")? ==
+                "[\"<meta charset='utf-8'><p>Grüße ☃</p>\",\"Grüße ☃\\n\",1]"
+            // Only the text, and nothing of what was there.
+            host.Clipboard.write(host.Clip { text: "Ice" })?
+            assert host.Clipboard.read()? == host.Clip { text: "Ice" } && host.Clipboard.read_text()? == "Ice"
+            let copy = host.Clipboard.begin(false)
+            host.Clipboard.give_up(host.Clipboard.begin(true))
+            host.Clipboard.finish(copy, host.Clip { text: "" })?
+            assert host.Clipboard.read()? == host.Clip {}
+        }
+        // The board is gone with the layer.
+        assert with_board(board, "board.types.count")? == "0"
+    }
+}
+
+@target(os: "macos")
+test "what other programs copy" {
+    provide { System, std.sys.Random.Live, std.sys.SystemProcess } {
+        let board = new_board()?
+        provide { Clipboard(board) } {
+            // Safari and TextEdit: RTF and a text.
+            let _ = with_board(board, r#"board.clearContents; board.setStringForType('{\\rtf1\\ansi Some \\b bold\\b0  words}', 'public.rtf'); board.setStringForType('Some bold words', 'public.utf8-plain-text')"#)?
+            let clip = host.Clipboard.read()?
+            assert clip.html.contains("Some <b>bold</b> words") && clip.text == "Some bold words"
+            // A page in Chromium that copies Markdown, and nothing else.
+            let packed = pack_web_formats([("text/markdown", "# Snow"), ("text/uri-list", "https://example.com/")])
+            let data = "$$.NSData.alloc.initWithBase64EncodedStringOptions('${std.enc.base64_str(packed, .Standard)}', 0)"
+            let _ = with_board(board, "board.clearContents; board.setDataForType($data, 'org.chromium.web-custom-data')")?
+            assert host.Clipboard.read()? == host.Clip { markdown: "# Snow", addresses: "https://example.com/" }
+            // A picture has no text.
+            let _ = with_board(board, "board.clearContents; board.setStringForType('GIF89a', 'com.compuserve.gif')")?
+            assert host.Clipboard.read()? == host.Clip {}
+        }
+    }
+}

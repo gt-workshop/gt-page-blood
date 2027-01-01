@@ -1,0 +1,154 @@
+/// JavaScript's values as V8 keeps them, read as JSON.
+namespace library.native.electron
+
+/// How deep a value may be, and how many places a list with holes may have. Documents are far from both.
+priv const DEEPEST: u32 = 1000
+priv const MOST_PLACES: u64 = 1 << 24
+
+/// The JSON of a value. What JSON doesn't have is left out of objects and is `null` in lists, as with `JSON.stringify`.
+fn json_of(data: [u8]) -> str fails { Broken } {
+    let r = std.bytes.Reader.new(data)
+    skip_heads(mut r)?
+    let j = Json {}
+    if !j.value(mut r)? { fail Broken {} }
+    std.text.from_utf8_lossy(j.text)
+}
+/// What comes first: the versions of Chromium's form and of V8's, and where more could be that documents don't have.
+priv fn skip_heads(mut r: std.bytes.Reader) fails { Broken } {
+    while r.peek_u8() == .Some(0xff) {
+        r.skip(1) ?? fail Broken {}
+        let _version = varint(mut r)?
+        if r.peek_u8() == .Some(0xfe) { r.skip(13) ?? fail Broken {} }
+    }
+}
+
+/// The JSON so far. An object that comes again has only its number there, which counts from the first one that began.
+priv struct Json { text: Vec<u8> = [], depth: u32 = 0, objects: Vec<Range> = [] }
+/// Where an object or a list is in the JSON. It ends at 0 until it is finished.
+@derive(Copy)
+priv struct Range { from: u64, to: u64 = 0 }
+
+fn Json.add(mut j: Json, text: str) { j.text.push_bytes(std.bytes.of_str(text)) }
+/// Adds a comma, unless this is the first thing in an object or a list.
+fn Json.separate(mut j: Json) { if j.text[j.text.len() - 1] != '{' && j.text[j.text.len() - 1] != '[' { j.add(",") } }
+
+/// Adds the next value, and says whether there is one that JSON has.
+fn Json.value(mut j: Json, mut r: std.bytes.Reader) -> bool fails { Broken } {
+    let tag = next_tag(mut r)?
+    match tag {
+        '_' | '-' => return false
+        '0' => j.add("null")
+        'T' => j.add("true")
+        'F' => j.add("false")
+        'I' | 'U' | 'N' => j.add(number_after(tag, mut r)?)
+        '"' | 'c' | 'S' => j.add(json.encode(text_after(tag, mut r)?))
+        'o' => j.object(mut r)?
+        'A' => j.list(mut r)?
+        'a' => j.list_with_holes(mut r)?
+        '^' => j.again(varint(mut r)?)?
+        _ => fail Broken {}
+    }
+    true
+}
+/// What kind of value comes next. Some are after a byte that puts them at an even place.
+priv fn next_tag(mut r: std.bytes.Reader) -> u8 fails { Broken } {
+    while r.peek_u8() == .Some(0) { r.skip(1) ?? fail Broken {} }
+    r.u8() ?? fail Broken {}
+}
+priv fn number_after(tag: u8, mut r: std.bytes.Reader) -> str fails { Broken } {
+    let number = match tag {
+        // The lowest bit says whether it is below zero.
+        'I' => { let n = varint(mut r)?; if n % 2 == 0 { (n / 2).to_f64() } else { -(n / 2).to_f64() - 1.0 } }
+        'U' => varint(mut r)?.to_f64()
+        _ => std.f64.from_bits(r.u64_le() ?? fail Broken {})
+    }
+    if number.is_finite() { json.number(number).write() } else { "null" }
+}
+priv fn text_after(tag: u8, mut r: std.bytes.Reader) -> str fails { Broken } {
+    let bytes = counted(mut r)?
+    match tag {
+        '"' => narrow_text(bytes)
+        'c' => wide_text(bytes, .Low)
+        _ => std.text.from_utf8_lossy(bytes)
+    }
+}
+
+/// Opens an object or a list, and gives its number.
+fn Json.begin(mut j: Json, sign: str) -> u64 fails { Broken } {
+    j.depth += 1
+    if j.depth > DEEPEST { fail Broken {} }
+    j.objects.push(Range { from: j.text.len() })
+    j.add(sign)
+    j.objects.len() - 1
+}
+fn Json.end(mut j: Json, number: u64, sign: str) {
+    j.add(sign)
+    j.objects[number].to = j.text.len()
+    j.depth -= 1
+}
+/// An object has names, each with its value, up to `{` and how many there were.
+fn Json.object(mut j: Json, mut r: std.bytes.Reader) fails { Broken } {
+    let number = j.begin("{")?
+    loop {
+        let tag = next_tag(mut r)?
+        if tag == '{' { break }
+        let before = j.text.len()
+        j.separate()
+        j.add(json.encode(name_after(tag, mut r)?))
+        j.add(":")
+        if !j.value(mut r)? { j.text.truncate(before) }
+    }
+    let _count = varint(mut r)?
+    j.end(number, "}")
+}
+priv fn name_after(tag: u8, mut r: std.bytes.Reader) -> str fails { Broken } {
+    match tag {
+        '"' | 'c' | 'S' => text_after(tag, mut r)?
+        'I' | 'U' => number_after(tag, mut r)?
+        _ => fail Broken {}
+    }
+}
+/// A list has how long it is, its values, and `$`. Nothing of ours has more than that in a list.
+fn Json.list(mut j: Json, mut r: std.bytes.Reader) fails { Broken } {
+    let number = j.begin("[")?
+    for _ in 0..varint(mut r)? { j.item(mut r)? }
+    end_list(mut r, '$')?
+    j.end(number, "]")
+}
+fn Json.item(mut j: Json, mut r: std.bytes.Reader) fails { Broken } {
+    j.separate()
+    if !j.value(mut r)? { j.add("null") }
+}
+/// A list with holes has the place of each value before it, and `@` at the end.
+fn Json.list_with_holes(mut j: Json, mut r: std.bytes.Reader) fails { Broken } {
+    let number = j.begin("[")?
+    let size = varint(mut r)?
+    if size > MOST_PLACES { fail Broken {} }
+    let at: u64 = 0
+    while r.peek_u8() != .Some('@') {
+        let place = place_after(next_tag(mut r)?, mut r)?
+        if place < at || place >= size { fail Broken {} }
+        j.add_holes(place - at)
+        j.item(mut r)?
+        at = place + 1
+    }
+    end_list(mut r, '@')?
+    j.add_holes(size - at)
+    j.end(number, "]")
+}
+priv fn place_after(tag: u8, mut r: std.bytes.Reader) -> u64 fails { Broken } {
+    let n = varint(mut r)?
+    match tag { 'I' => n / 2, 'U' => n, _ => fail Broken {} }
+}
+fn Json.add_holes(mut j: Json, count: u64) { for _ in 0..count { j.separate(); j.add("null") } }
+priv fn end_list(mut r: std.bytes.Reader, sign: u8) fails { Broken } {
+    if next_tag(mut r)? != sign { fail Broken {} }
+    let (_names, _size) = (varint(mut r)?, varint(mut r)?)
+}
+/// Adds an object that was there before. One that isn't finished would have itself in it.
+fn Json.again(mut j: Json, number: u64) fails { Broken } {
+    if number >= j.objects.len() { fail Broken {} }
+    let Range { from, to } = j.objects[number]
+    if to == 0 || j.text.len() + to - from > MOST { fail Broken {} }
+    j.text.push_bytes(j.text[from..to].to_vec())
+}

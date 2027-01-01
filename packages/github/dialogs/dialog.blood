@@ -1,0 +1,199 @@
+/// Which dialog is open, and what leads from one to another.
+namespace github
+
+/// A dialog, with what someone did in it so far.
+pub enum Dialog {
+    Account
+    Picker(Picker)
+    Lookup(LookupForm)
+    Resume(ResumeForm)
+    Settings(SettingsForm)
+    NewFile(FileForm)
+    Refresh(RefreshForm)
+    /// Getting the edits ready for a review.
+    Review(Review)
+    Push(PushForm)
+    Pull(PullForm)
+    Commit(CommitForm)
+}
+
+/// What someone does in a dialog. Each dialog listens to what it knows.
+pub enum DialogMsg {
+    /// Gives the command.
+    Submit
+    /// Types in the field, or in the second one.
+    Type(str)
+    Describe(str)
+    /// Changes the box with the check mark.
+    Check(bool)
+    /// Chooses in the list.
+    Choose(Picked)
+    /// Chooses what gets the edits, and how often.
+    Kind(TargetKind)
+    Schedule(u32)
+    /// Loads the next page of a list.
+    More
+    /// Goes to GitHub to let the app see more repositories.
+    Install
+    /// Opens the list of branches, or goes back from it.
+    Browse
+    Back
+}
+
+/// The dialog that is open, once there is something to show in it.
+pub fn State.dialog(s: State) -> Option<view Dialog> { if s.dialog is .Some(own) && own.waiting().is_empty() { .Some(own) } else { .None } }
+/// What the person waits for before the dialog opens. It goes above the editor with a button that says [[CANCEL]], for
+/// [[Msg.Close]].
+pub fn State.waiting(s: State) -> str { if s.dialog is .Some(own) { own.waiting() } else { "" } }
+priv fn Dialog.waiting(d: Dialog) -> str {
+    match d {
+        .Picker(p) => p.waiting()
+        .Review(r) => r.waiting()
+        .Commit(f) => f.waiting()
+        _ => ""
+    }
+}
+
+/// What is around the dialog, whichever it is.
+pub fn State.window(s: State) -> Option<Window> {
+    let .Some(own) = s.dialog() else { return .None }
+    .Some(match own {
+        .Account => s.account().window
+        .Picker(p) => p.window()
+        .Lookup(f) => f.window()
+        .Resume(f) => f.window()
+        .Settings(f) => if f.branches is .Some(b) { b.window() } else { f.window() }
+        .NewFile(f) => f.window()
+        .Refresh(f) => f.window()
+        .Review(r) => r.window()
+        .Push(f) => f.window()
+        .Pull(f) => f.window()
+        .Commit(f) => f.window()
+    })
+}
+
+/// The job whose answer it waits for.
+fn Dialog.waits(d: Dialog) -> Option<u32> {
+    match d {
+        .Account => .None
+        .Picker(p) => p.waits
+        .Lookup(f) => f.waits
+        .Resume(f) => f.waits
+        .Settings(f) => f.waits
+        .NewFile(f) => f.waits
+        .Refresh(f) => f.waits
+        .Review(r) => r.waits
+        .Push(f) => f.waits
+        .Pull(f) => f.waits
+        .Commit(f) => f.waits
+    }
+}
+/// Whether it does something that may reach GitHub or replace the draft even if the app is left now.
+fn Dialog.is_at_work(d: Dialog) -> bool {
+    match d {
+        .Refresh(_) | .Push(_) | .Pull(_) => d.waits() is .Some
+        .Commit(f) => f.is_at_work()
+        _ => false
+    }
+}
+
+// What opens and closes them.
+
+/// Begins what a person wants to do.
+fn State.go(mut s: State, move action: Action, docs: [library.Entry], now: Now) {
+    let is_same = s.action == .Some(action.clone())
+    s.action = .Some(action.clone())
+    if s.login is .None { if s.sign_in is .None { s.begin_sign_in() } } else if !is_same || s.dialog is .None { s.show(move action, docs, now) }
+}
+
+fn State.close(mut s: State) {
+    s.action = .None
+    s.end_sign_in()
+    s.drop_dialog()
+}
+priv fn State.drop_dialog(mut s: State) {
+    let .Some(own) = s.dialog.take() else { return }
+    // A push goes on without its dialog.
+    if own.waits() != s.sync.waits { s.work.stop(own.waits()) }
+}
+
+/// Opens the dialog for an action.
+priv fn State.show(mut s: State, move action: Action, docs: [library.Entry], now: Now) {
+    let is_import = action == .Import
+    let is_list = is_import || action == .Repos || action == .Open && s.workspace is .None
+    if is_list && s.dialog is .Some(.Picker(p)) && !p.has_files() {
+        // The list that is there already stays, with what was chosen in it.
+        s.change_picker(is_import)
+        return
+    }
+    s.drop_dialog()
+    for own in docs { if own.document.id == now.active && s.dialog_about(action, own) is .Some(d) { s.dialog = .Some(d); return } }
+    s.dialog = .Some(s.dialog_for(move action, docs, now))
+}
+
+/// The dialog for something that depends on where the open document came from.
+priv fn State.dialog_about(mut s: State, action: Action, own: library.Entry) -> Option<Dialog> {
+    let .Some(t) = own.document.github_target else { return if action == .Commit { .Some(.Commit(s.commit_of(own))) } else { .None } }
+    let is_covered = s.workspace is .Some(w) && w.is_target(t)
+    if action == .Resume && !is_covered { return .Some(.Resume(ResumeForm { target: t.clone() })) }
+    if action == .Refresh && s.workspace is .Some(w) && is_covered { return .Some(.Refresh(RefreshForm { id: own.document.id.clone(), workspace: w.clone(), path: t.path.clone() })) }
+    .None
+}
+priv fn State.dialog_for(mut s: State, move action: Action, docs: [library.Entry], now: Now) -> Dialog {
+    let is_import = action is .Import | .ImportLookup
+    match (action, s.workspace.clone()) {
+        (.Account, _) => .Account
+        (.Lookup | .ImportLookup, _) => .Lookup(LookupForm { is_import })
+        (.Repo(source), _) => .Settings(s.settings_of(source))
+        (.Repos | .Import, _) => .Picker(s.repositories(is_import))
+        (.Settings, .Some(w)) => .Settings(s.settings_of(w.source))
+        (.New, .Some(w)) => .NewFile(FileForm { workspace: w })
+        (.Copy, .Some(w)) => .NewFile(FileForm.copying(w, docs, now.active))
+        (.Review | .Resume, .Some(w)) => .Review(s.review_of(w, false, docs))
+        (.Publish, .Some(w)) if w.is_project => .Review(s.review_of(w, true, docs))
+        (_, .Some(w)) => .Picker(s.files_of(w))
+        (_, .None) => .Picker(s.repositories(false))
+    }
+}
+
+/// Edits go where someone has decided. An imported repository is in the library now, and of another one they can open a
+/// file.
+fn State.enter(mut s: State, move home: Home, docs: [library.Entry], now: Now) {
+    s.close()
+    s.settle(move home)
+    if !s.shows_project { s.go(.Open, docs, now) }
+}
+
+// Every dialog takes what is for it, and stays open unless it says otherwise.
+
+fn State.on_dialog(mut s: State, move msg: DialogMsg, docs: [library.Entry], now: Now) {
+    match move s.dialog.take() {
+        .Some(.Account) => s.on_account(msg, docs, now)
+        .Some(.Picker(p)) => s.on_picker(move p, move msg, docs, now)
+        .Some(.Lookup(f)) => s.on_lookup(move f, move msg)
+        .Some(.Resume(f)) => s.on_resume(move f, msg)
+        .Some(.Settings(f)) => s.on_settings(move f, move msg)
+        .Some(.NewFile(f)) => s.on_new_file(move f, move msg, docs)
+        .Some(.Refresh(f)) => s.on_refresh(move f, msg, docs)
+        .Some(.Review(r)) => s.on_review(move r, msg, docs)
+        .Some(.Push(f)) => s.on_push(move f, move msg)
+        .Some(.Pull(f)) => s.on_pull(move f, move msg)
+        .Some(.Commit(f)) => s.on_commit(move f, move msg, docs)
+        .None => ()
+    }
+}
+fn State.hear_dialog(mut s: State, move done: Done, docs: [library.Entry], now: Now) {
+    match move s.dialog.take() {
+        .Some(.Picker(p)) => s.hear_picker(move p, move done, docs, now)
+        .Some(.Lookup(f)) => s.hear_lookup(move f, move done, docs, now)
+        .Some(.Resume(f)) => s.hear_resume(move f, move done)
+        .Some(.Settings(f)) => s.hear_settings(move f, move done, docs, now)
+        .Some(.NewFile(f)) => s.hear_new_file(move f, move done)
+        .Some(.Refresh(f)) => s.hear_refresh(move f, move done, docs)
+        .Some(.Review(r)) => s.hear_review(move r, move done)
+        .Some(.Push(f)) => s.hear_push_form(move f, move done)
+        .Some(.Pull(f)) => s.hear_pull(move f, move done)
+        .Some(.Commit(f)) => s.hear_commit(move f, move done, docs)
+        .Some(.Account) | .None => ()
+    }
+}

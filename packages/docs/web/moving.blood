@@ -1,0 +1,154 @@
+/// Goes from one guide to another without loading everything again. So the sidebar stays as it is, with the focus in it.
+namespace docs.web
+
+/// Where this tab has been.
+priv struct Trail {
+    /// How far the page was scrolled when each entry of the browser's history was left. The state of an entry holds
+    /// its number.
+    tops: Vec<f64>
+    /// The number of the current entry. A link to a place in the same guide makes an entry without one.
+    entry: Option<u64>
+    /// The path of the guide that shows.
+    shown: str
+    /// The pages that were asked for, by path.
+    pages: Map<str, js.Promise<Option<str>>>
+    /// Counts the times that someone went somewhere. A page that comes too late doesn't show.
+    trips: u64 = 0
+}
+/// An entry that nobody has left yet.
+const NEVER_LEFT: f64 = -1.0
+
+/// Starts to follow links and the history. `arrived` is called once another guide shows.
+priv fn start_moving(arrived: js.Fn<fn() -> ()>) -> Mover needs { std.tasks.Tasks } {
+    let tops = kept_tops()
+    let m = Mover { trail: js.Ref.of(Trail { entry: .None, shown: path(), pages: Map.new(), tops }), arrived }
+    if history_entry() is .Some(entry) {
+        m.enter(.Some(entry))
+        m.find_place()
+    } else {
+        number_entry(m.next_entry())
+        m.enter(history_entry())
+    }
+    js.window().hear("popstate", false) { _ => let _ = js.start { => m.follow_history() } }
+    js.window().hear("pagehide", false) { _ =>
+        // When this entry is loaded again, the browser scrolls better than a script that comes late.
+        scroll_by("auto")
+        m.leave()
+        keep_tops(m.trail.use { mut t => js.to_json(t.tops) })
+    }
+    js.window().hear("pageshow", false) { _ => scroll_by("manual") }
+    m
+}
+
+@derive(Copy)
+struct Mover { trail: js.Ref<Trail>, arrived: js.Fn<fn() -> ()> }
+
+/// Remembers where the page is scrolled, for when someone comes back.
+priv fn Mover.leave(m: Mover) { m.trail.use { mut t => if t.entry is .Some(entry) { t.tops[entry] = scrolled() } } }
+
+priv fn Mover.next_entry(m: Mover) -> u64 { m.trail.use { mut t => t.tops.len() } }
+/// Makes an entry of the history the current one.
+priv fn Mover.enter(m: Mover, entry: Option<u64>) {
+    m.trail.use { mut t =>
+        t.entry = entry
+        if entry is .Some(number) { for _ in t.tops.len()..number + 1 { t.tops.push(NEVER_LEFT) } }
+    }
+}
+/// Scrolls to where the current entry was left, or else to the place that the address names.
+priv fn Mover.find_place(m: Mover) {
+    let top = m.trail.use { mut t => if t.entry is .Some(entry) { t.tops[entry] } else { NEVER_LEFT } }
+    if top >= 0.0 { return scroll(top) }
+    let place = place_of(address())
+    if place.is_empty() { return scroll(0.0) }
+    if js.document().find("[id=\"$place\"]") is .Some(heading) { heading.scroll_into_view() }
+}
+
+/// Goes to an address of this website, such as `/page/writing#highlights`.
+fn Mover.go(m: Mover, to: str) needs { std.tasks.Tasks } {
+    let trip = m.depart()
+    if to == address() { return }
+    let guide = path_of(to)
+    let next: Option<str> = .None
+    if guide != m.trail.use({ mut t => t.shown.clone() }) {
+        next = m.ready(guide).wait()
+        if m.trips() != trip { return }
+        if next is .None { return load_whole(to) }
+    }
+    m.leave()
+    add_entry(m.next_entry(), to)
+    m.enter(history_entry())
+    if next is .Some(page) { m.show(page) }
+    m.find_place()
+}
+/// The path of an address such as `/page/writing#highlights`, and the place in it.
+priv fn path_of(to: str) -> str { to[0..to.find("#") ?? to.len()].clone() }
+priv fn place_of(to: str) -> str { urls.decode(to[(to.find("#") ?? return "") + 1..to.len()]) ?? "" }
+
+/// Shows what belongs to an entry that someone went to in the browser's history.
+priv fn Mover.follow_history(m: Mover) needs { std.tasks.Tasks } {
+    // The page is still where it was.
+    m.leave()
+    let trip = m.depart()
+    if path() != m.trail.use({ mut t => t.shown.clone() }) {
+        let page = m.ready(path()).wait()
+        if m.trips() != trip { return }
+        m.enter(history_entry())
+        m.show(page ?? return load_whole(address()))
+    } else {
+        m.enter(history_entry())
+    }
+    m.find_place()
+}
+
+priv fn Mover.depart(m: Mover) -> u64 { m.trail.use { mut t => t.trips += 1; t.trips } }
+priv fn Mover.trips(m: Mover) -> u64 { m.trail.use { mut t => t.trips } }
+
+/// Loads a guide while someone is about to go there.
+fn Mover.ready(m: Mover, path: str) -> js.Promise<Option<str>> needs { std.tasks.Tasks } {
+    if m.trail.use({ mut t => t.pages.lookup(path) }) is .Some(page) { return page }
+    let asked = path.clone()
+    let page = js.start { => load(asked) }
+    m.trail.use { mut t => t.pages.insert(path.clone(), page) }
+    page
+}
+
+/// The markup of a page, or nothing if it can't take the place of this one.
+priv fn load(path: str) -> Option<str> needs { std.tasks.Tasks } {
+    try {
+        let answer = js.fetch(path)?
+        let text = answer.text()?
+        if answer.ok() && parts_of(document_of(text)) == parts_of(js.document()) { .Some(text) } else { .None }
+    } catch { js.Error { .. } => .None }
+}
+/// The styles and scripts that a page has. After a change to the website they are others.
+priv fn parts_of(page: js.Node) -> str { std.text.join([text_in(one) for one in page.find_all("head style, head script")], "") }
+
+/// Puts another guide into the place of this one.
+priv fn Mover.show(m: Mover, markup: str) {
+    let (old, new) = (js.document(), document_of(markup))
+    if new.find("title") is .Some(title) { js.set_title(text_in(title)) }
+    if window_of("drawer") is .Some(window) && window.find(".sidebar") is .Some(was) && drawer_sidebar(new) is .Some(next) { change(was, next) }
+    for part in ["meta[name=\"description\"]", "link[rel=\"alternate\"]", "aside", ".controls"] {
+        if old.find(part) is .Some(was) && new.find(part) is .Some(next) { change(was, next) }
+    }
+    for part in [".toc", ".mobile-toc", "main"] { if old.find(part) is .Some(was) && new.find(part) is .Some(next) { replace(was, next) } }
+    m.trail.use { mut t => t.shown = path() }
+    m.arrived.call()
+}
+
+/// The address without the website.
+priv fn address() -> str { js.expr("(location.pathname + location.search + location.hash)") }
+priv fn path() -> str { js.expr("location.pathname") }
+priv fn load_whole(address: str) { js.expr("location.assign(#0)") }
+priv fn document_of(markup: str) -> js.Node { js.expr("new DOMParser().parseFromString(#0, 'text/html')") }
+priv fn scroll(top: f64) { js.expr("scrollTo(0, #0)") }
+
+priv fn history_entry() -> Option<u64> { js.expr("(history.state?.entry ?? undefined)") }
+priv fn number_entry(entry: u64) { js.expr("history.replaceState({ entry: #0 }, '')") }
+priv fn add_entry(entry: u64, address: str) { js.expr("history.pushState({ entry: #0 }, '', #1)") }
+/// Who scrolls when someone goes back: the browser for `auto`, and we for `manual`.
+priv fn scroll_by(who: str) { js.expr("history.scrollRestoration = #0") }
+
+/// What this tab remembers when a page is loaded again. Some browsers are set to keep nothing.
+priv fn kept_tops() -> Vec<f64> { js.expr("(() => { try { return JSON.parse(sessionStorage.getItem('gt-docs-tops') ?? '[]') } catch { return [] } })()") }
+priv fn keep_tops(tops: str) { js.expr("(() => { try { sessionStorage.setItem('gt-docs-tops', #0) } catch {} })()") }

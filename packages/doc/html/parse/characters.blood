@@ -1,0 +1,82 @@
+/// Characters that HTML has written as `&amp;` or `&#38;`.
+namespace doc.html
+
+/// The text with the characters that its references stand for. In the value of an attribute, an old one without a
+/// semicolon doesn't count when a letter or a `=` comes after it, because addresses have a `&` too.
+priv fn decoded(text: str, in_value: bool) -> str {
+    let at = find_from(text, "&", 0) ?? { return text.clone() }
+    let (out, done): (str, u64) = ("", 0)
+    loop {
+        let (meant, end) = reference_at(text, at + 1, in_value)
+        if !meant.is_empty() {
+            out.push(text[done..at])
+            out.push(meant)
+            done = end
+        }
+        at = find_from(text, "&", end) ?? { break }
+    }
+    out.push(text[done..])
+    out
+}
+
+/// What the reference whose `&` is right before `from` stands for, and where it ends. It is nothing when it isn't one.
+priv fn reference_at(text: str, from: u64, in_value: bool) -> (str, u64) {
+    if chars.at(text, from) == '#' { return numbered(text, from + 1) }
+    let end = chars.skip(text, from, { c => is_ascii_letter(c) || is_figure(c) })
+    if chars.at(text, end) == ';' && named(text[from..end], false) is .Some(meant) { return (meant, end + 1) }
+    // An old name can also be the start of a longer word.
+    let to = std.num.min(end, from + LONGEST_OLD_NAME)
+    while to > from + 1 {
+        if named(text[from..to], true) is .Some(meant) {
+            if in_value && (to < end || chars.at(text, to) == '=') { break }
+            return (meant, to)
+        }
+        to -= 1
+    }
+    ("", end)
+}
+priv const LONGEST_OLD_NAME: u64 = 6
+
+/// The character of a number that starts at `from`, and where it ends.
+priv fn numbered(text: str, from: u64) -> (str, u64) {
+    let is_hex = chars.at(text, from) is 'x' | 'X'
+    let (base, start): (u32, u64) = if is_hex { (16, from + 1) } else { (10, from) }
+    let (c, end): (u32, u64) = (0, start)
+    while hex_digit(chars.at(text, end)) is .Some(digit) && digit < base {
+        c = std.num.min(c * base + digit, chars.END)
+        end += 1
+    }
+    if end == start { return ("", start) }
+    if c >= 128 && c < 160 {
+        // These numbers come from old programs for Windows.
+        let meant: u32 = std.text.windows_1252_char(c.to_u8())
+        c = meant
+    }
+    if c == 0 || c == chars.END || c > 0xd7ff && c < 0xe000 { c = 0xfffd }
+    (std.text.from_scalar(c), if chars.at(text, end) == ';' { end + 1 } else { end })
+}
+
+/// The character with this name, which may have to be an old one.
+priv fn named(name: str, is_old: bool) -> Option<str> {
+    // Nearly all that programs write.
+    match name {
+        "amp" => return .Some("&")
+        "lt" => return .Some("<")
+        "gt" => return .Some(">")
+        "quot" => return .Some("\"")
+        "nbsp" => return .Some("\u{a0}")
+        _ => ()
+    }
+    // The last line that starts with this name or with one before it.
+    let (low, high): (u64, u64) = (0, CHARACTER_NAMES.len())
+    let after = " $name<"
+    while low + 1 < high {
+        let mid = (low + high) / 2
+        if std.text.cmp(CHARACTER_NAMES[mid], after) == .Less { low = mid } else { high = mid }
+    }
+    let line = CHARACTER_NAMES[low]
+    let old = find_from(line, " $name;", 0)
+    let at = if is_old || old is .Some(_) { old? } else { find_from(line, " $name:", 0)? }
+    let from = at + name.len() + 2
+    .Some(line[from..chars.skip(line, from, { c => c != ' ' && c != chars.END })].clone())
+}

@@ -1,0 +1,134 @@
+/// How the components follow an edit. A document can have hundreds of them, so an edit only looks at those that it is in.
+namespace page.editor.mdx
+
+/// The part of a document that an edit changed: where it starts and ended before, and how much longer the document is now.
+@derive(Copy)
+priv struct Changed { from: u64, to: u64, by: i64 }
+
+/// Lets the components follow an edit that has just been made. Says whether that changes any controls.
+priv fn follow_edit(mut m: State, p: doc.Pool, now: doc.State, was: doc.Selection, tr: doc.Transaction) -> bool {
+    let is_changed = if changed_by(p, tr) is .Some(change) { shift(mut m, p, now, tr, change) } else { false }
+    if tr.selection_set && now.selection != was && reveal(mut m, p, now.doc, now.selection.head()) { is_changed = true }
+    is_changed
+}
+priv fn shift(mut m: State, p: doc.Pool, now: doc.State, tr: doc.Transaction, change: Changed) -> bool {
+    let address = m.address.clone()
+    let is_changed = false
+    for c in mut m.components {
+        if c.is_lost || c.pos + p.size(c.node) <= change.from { continue }
+        if c.pos >= change.to {
+            c.pos = (c.pos.to_i64() + change.by).to_u64()
+        } else if c.follow(p, now, tr, address) {
+            is_changed = true
+            if c.look is .Tabs(_) { m.strips.push(c.id) }
+        }
+    }
+    if is_changed { find_panels(mut m, p) }
+    is_changed
+}
+/// All that the steps of an edit changed, and what is between. Nodes outside of it are the same as before.
+priv fn changed_by(p: doc.Pool, tr: doc.Transaction) -> Option<Changed> {
+    let all: Option<Changed> = .None
+    for i in 0..tr.steps.len() {
+        let .Some((from, to)) = range_of(tr.steps[i]) else { continue }
+        let size = p.content(tr.docs[i]).size().to_i64()
+        let next = if i + 1 < tr.docs.len() { tr.docs[i + 1] } else { tr.doc }
+        let by = p.content(next).size().to_i64() - size
+        // Positions after the earlier changes are as much later now as the document is longer.
+        all = .Some(if all is .Some(a) {
+            Changed { from: std.num.min(a.from, from), to: std.num.max(a.to, std.num.max(0, to.to_i64() - a.by).to_u64()), by: a.by + by }
+        } else { Changed { from, to, by } })
+    }
+    all
+}
+/// What a step touches, as the document before it counts.
+priv fn range_of(step: doc.Step) -> Option<(u64, u64)> {
+    match step {
+        .Replace { from, to, .. } | .ReplaceAround { from, to, .. } => .Some((from, to))
+        .Mark(range) => .Some((range.from, range.to))
+        .MarkSet(ranges) => {
+            if ranges.is_empty() { return .None }
+            let (from, to) = (ranges[0].from, ranges[0].to)
+            for range in ranges {
+                from = std.num.min(from, range.from)
+                to = std.num.max(to, range.to)
+            }
+            .Some((from, to))
+        }
+        .NodeMark { pos, .. } | .Attributes { pos, .. } => .Some((pos, pos + 1))
+        .DocFormat(_) => .None
+    }
+}
+
+/// Finds a component that the edit is in again. Says whether its controls change.
+fn Component.follow(mut c: Component, p: doc.Pool, now: doc.State, tr: doc.Transaction, address: Option<str>) -> bool {
+    let end = tr.mapping.map(c.pos + p.size(c.node))
+    let at = tr.mapping.map_result(c.pos)
+    // What was deleted may have given way to something new in the same place.
+    let is_gone = at.deleted_after() && end <= at.pos
+    let node: Option<doc.Node> = if is_gone { .None } else { p.node_at(now.doc, at.pos) }
+    if node is .Some(n) && is_same_component(p, c.node, n) { return c.put(p, now, at.pos, n, address) }
+    c.is_lost = true
+    true
+}
+/// Whether one component can go on as another one. A block never goes on as a word, nor a card as a callout.
+priv fn is_same_component(p: doc.Pool, a: doc.Node, b: doc.Node) -> bool { p.type_of(a) == p.type_of(b) && is_component(p, b) && name_of(p, a) == name_of(p, b) }
+
+/// Puts a component where it is now, with what follows from what it is now. Says whether its controls change.
+fn Component.put(mut c: Component, p: doc.Pool, now: doc.State, pos: u64, n: doc.Node, address: Option<str>) -> bool {
+    let was_lost = c.is_lost
+    c.pos = pos
+    c.is_lost = false
+    if n == c.node { return was_lost }
+    let is_alike = p.same_kind(c.node, n) && has_alike_parts(p, c.node, n)
+    c.node = n
+    if is_alike { return was_lost }
+    c.look_again(p, now, address)
+    // Undo can bring back a tab before the one that is open. So the cursor says which one is when their number changes.
+    if c.look is .Tabs(_) && p.count(n) != c.tabs {
+        c.tab = c.tab_with_cursor(p, now) ?? c.open_tab(p)
+        c.tabs = p.count(n)
+    }
+    true
+}
+/// Whether the components in two others are the same, apart from what is in them.
+priv fn has_alike_parts(p: doc.Pool, a: doc.Node, b: doc.Node) -> bool {
+    if p.count(a) != p.count(b) { return false }
+    for i in 0..p.count(a) {
+        let (one, other) = (p.child(a, i), p.child(b, i))
+        if one != other && (is_component(p, one) || is_component(p, other)) && !p.same_kind(one, other) { break false }
+    } else { true }
+}
+fn Component.look_again(mut c: Component, p: doc.Pool, now: doc.State, address: Option<str>) {
+    let was = std.mem.replace(mut c.look, look_of(p, c.node, address))
+    let (before, after) = (starts_open(was), starts_open(c.look))
+    if before != after {
+        let anchor = now.selection.anchor()
+        c.is_open = after ?? true || anchor > c.pos && anchor < c.pos + p.size(c.node)
+    }
+    if !(was is .Docs(.Video { src }) && c.look is .Docs(.Video { src: next }) && src == next) { c.video = .Waiting }
+}
+
+/// Opens the tab, the accordion or the folder around a position, and all those around that one, so that it can be seen.
+/// Says whether that changes anything.
+priv fn reveal(mut m: State, p: doc.Pool, root: doc.Node, pos: u64) -> bool {
+    let at = p.resolve(root, pos)
+    if at.depth < 2 { return false }
+    let is_changed = false
+    for c in mut m.components {
+        if c.is_lost || c.pos >= pos || c.pos + p.size(c.node) <= pos { continue }
+        for depth in 1..=at.depth {
+            if at.before(depth) != c.pos { continue }
+            if c.look is .Docs(_) && !c.is_open {
+                c.is_open = true
+                is_changed = true
+            }
+            if c.look is .Tabs(_) && depth < at.depth && c.open_tab(p) != at.index(depth) {
+                c.tab = at.index(depth)
+                m.strips.push(c.id)
+                is_changed = true
+            }
+        }
+    }
+    is_changed
+}

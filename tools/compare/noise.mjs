@@ -15,9 +15,13 @@ export const noise = {
 
   /**
    * Elements that count themselves, but not with what is in them. The new version fills a menu only when it opens,
-   * because that saves time with thousands of documents, and nobody can see or reach what is in a closed one.
+   * because that saves time with thousands of documents, and nobody can see or reach what is in a closed one. In the
+   * same way it leaves the bar of a tab's panel empty, which is never shown because the group has controls for it.
    */
-  contents: ['.menu[inert]'],
+  contents: [
+    '.menu[inert]',
+    '.jsx-tabs > .jsx-body > .jsx-block > .jsx-controls',
+  ],
 
   /** Attributes without a meaning of their own. `value`, `checked` and `selected` are read from the live field. */
   attributes: [
@@ -31,6 +35,9 @@ export const noise = {
     'data-pm-slice',
     // Heroicons mark their drawings with it, for styles that GT Page doesn't have.
     'data-slot',
+    // Numbers what the writing checks have found. The original counts again for every grade, and the new version keeps
+    // the number of a finding, so that one more doesn't change all the marks after it.
+    'data-issue',
   ],
 
   /**
@@ -79,8 +86,14 @@ export const noise = {
   secrets:
     '(?<=\\b(?:state|nonce|code_challenge|code_verifier|ext_agent_host_id)=)[^&\\s"]+|(?<=//127\\.0\\.0\\.1:9465/[\\w.]+#)\\w+',
 
-  /** Questions that the editor asks again and again. What it asks counts, and not how often between two captures. */
-  repeated: '^GET · https://(?:docs|www)\\.googleapis\\.com/',
+  /**
+   * Requests and messages that count once between two captures: questions that the editor asks again and again, and what
+   * a browser without a connection says about every file, because how many there are depends on how a version was built.
+   */
+  repeated: [
+    '^GET · https://(?:docs|www)\\.googleapis\\.com/',
+    'Failed to load resource: net::ERR_INTERNET_DISCONNECTED',
+  ],
 
   /** Messages in the console that say nothing about the page. */
   messages: ['Download the React DevTools'],

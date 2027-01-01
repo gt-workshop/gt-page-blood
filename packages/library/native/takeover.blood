@@ -1,0 +1,92 @@
+/// The documents that GT Page kept while it was an Electron app. They come into the folder once, before anything else
+/// happens there. The files of that app stay as they are.
+namespace library.native
+
+/// Takes them over, unless that was done before. When it is interrupted, it begins again the next time, and leaves alone
+/// what is in the folder by then.
+fn Places.take_over(p: Places, app: electron.App) needs { std.sys.Fs } fails { library.NotKept } {
+    if exists(p.taken())? { return }
+    let old = (try { electron.Database.open(app, "gt.page")? } catch { why => fail refused(why) }) ?? return
+    defer old.close()
+    let t = Takeover { places: Places { folder: p.folder.clone() }, versions: versions_in(old)? }
+    for row in rows_in(old, "documents")? { t.take(old, row)? }
+    if !t.lines.is_empty() { let _ = add_line(p.list(), std.text.join(t.lines, "\n"))? }
+    replace(p.taken(), std.text.join(t.lost, ""))?
+}
+priv fn refused(why: electron.NotRead) -> library.NotKept {
+    .Refused { detail: match why { .Busy => "The GT Page from before is still open", .Failed { detail } => detail.clone() } }
+}
+priv fn rows_in(old: electron.Database, store: str) -> Vec<electron.Row> needs { std.sys.Fs } fails { library.NotKept } {
+    try { old.rows(store)? } catch { why => fail refused(why) }
+}
+priv fn text_in(old: electron.Database, row: electron.Row) -> Option<str> needs { std.sys.Fs } fails { library.NotKept } {
+    try { old.value(row)? } catch { why => fail refused(why) }
+}
+
+/// A version, and when it is from.
+priv struct Version { moment: f64, row: electron.Row }
+/// The versions of each document, by its identifier.
+priv fn versions_in(old: electron.Database) -> Map<str, Vec<Version>> needs { std.sys.Fs } fails { library.NotKept } {
+    let out: Map<str, Vec<Version>> = Map.new()
+    for row in move rows_in(old, "versions")? {
+        let (id, moment) = version_key(row.key) ?? continue
+        let own = out.take_or_default(id)
+        own.push(Version { moment, row })
+        out.insert(id, own)
+    }
+    out
+}
+priv fn version_key(key: electron.Key) -> Option<(str, f64)> {
+    let .List(parts) = key else { return .None }
+    if parts.len() != 2 { return .None }
+    let .Text(id) = parts[0] else { return .None }
+    let .Number(moment) = parts[1] else { return .None }
+    .Some((id.clone(), moment))
+}
+
+priv struct Takeover {
+    places: Places
+    versions: Map<str, Vec<Version>>
+    /// What the list has to say about the documents.
+    lines: Vec<str> = []
+    /// A line for each thing that nobody can read.
+    lost: Vec<str> = []
+}
+/// Takes over one document with its versions.
+fn Takeover.take(mut t: Takeover, old: electron.Database, row: electron.Row) needs { std.sys.Fs } fails { library.NotKept } {
+    let .Text(id) = row.key else { return }
+    let text = text_in(old, row)? ?? ""
+    let (name, d) = (file_name(id) ?? "", try read_saved(text))
+    let .Ok(own) = d else { t.lost.push("$id\n"); return }
+    if name.is_empty() { t.lost.push("$id\n"); return }
+    if (t.places.read(name) ?? .None) is .Some(there) && there.updated_at >= own.updated_at { return }
+    if !exists(t.places.versions(name))? { t.take_versions(old, id, name)? }
+    // All that was saved goes into the file, also what only a newer GT Page understands.
+    replace(t.places.document(name), text)?
+    t.lines.push("$name\t${own.listed(library.Facts.of(own))}")
+}
+fn Takeover.take_versions(mut t: Takeover, old: electron.Database, id: str, name: str) needs { std.sys.Fs } fails { library.NotKept } {
+    let all = t.versions.take_or_default(id)
+    all.sort_by { a, b => if a.moment < b.moment { .Less } else if a.moment > b.moment { .Greater } else { .Equal } }
+    let lines = ""
+    for v in all {
+        if text_in(old, v.row)? is .Some(text) { lines.push("$text\n") } else { t.lost.push("$id ${v.moment}\n") }
+    }
+    if !lines.is_empty() { replace(t.places.versions(name), lines)? }
+}
+
+// Settings.
+
+/// Puts the settings of the Electron app where this one looks for them, which are the order of the documents, their folders
+/// and the theme among others. What can't be read now is tried again the next time, and what was set here already stays.
+pub fn take_settings(app: electron.App) needs { std.sys.Fs, host.Settings } {
+    if host.Settings.get(TAKEN) is .Some(_) { return }
+    let found = electron.local_storage(app) ?? return
+    for (name, text) in found {
+        let own = name.strip_prefix("gt-page-") ?? continue
+        if host.Settings.get(own) is .None { host.Settings.set(own, text) ?? () }
+    }
+    if !found.is_empty() { host.Settings.set(TAKEN, "1") ?? () }
+}
+/// Is there when that was done.
+priv const TAKEN: str = "taken"

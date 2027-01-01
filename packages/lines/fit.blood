@@ -1,0 +1,179 @@
+/// How much of a text fits into the rest of a line, as Blink's `shaping_line_breaker.cc` finds it.
+namespace lines
+
+/// A part of a text that ends where a line may end.
+@derive(Copy, Eq, Show)
+struct Fit {
+    to: u64
+    width: i64 = 0
+    /// Whether it is too wide, because there was nothing shorter.
+    is_too_wide: bool = false
+    /// Whether it has nothing but spaces.
+    is_blank: bool = false
+    first_change: u16 = 0
+    last_change: u16 = 0
+}
+
+/// A place where a line may end. The spaces before it, if there are any, start at `spaces`.
+@derive(Copy, Eq)
+priv struct Chance { at: u64, spaces: u64, has_spaces: bool }
+
+/// Finds how much of `item` from `from` on fits into `room`. Gives nothing if that is less than a word and
+/// `is_strict`, so that words can be broken instead.
+fn Breaker.fit(mut b: Breaker, c: Content, item: Item, from: Place, room: i64, is_strict: bool) -> Option<Fit> needs { Measure } {
+    if from.at == item.from && room >= up(item.width) { return .Some(Fit { to: item.to, width: item.width }) }
+    let every = c.look(item.span).space is .Break
+    let start_x = up(from.sum)
+    // The line may start inside of a word, whose first letters are then somewhere else.
+    let whole = c.whole_after(item, from.at)
+    let head: u16 = 0
+    let end_x = start_x + room
+    if whole != from.at {
+        head = b.change(c, item, from.at, whole)
+        end_x = std.num.max(room + up(from.sum + c.width_of(from.at, whole)) - up(b.change_width(head)), start_x)
+    }
+    let (most, _) = c.reach(from, item.to, end_x)
+    if most >= item.to { return .Some(b.rest(c, item, from.at, whole, head)) }
+
+    let next = from.at + chars.width(chars.at(c.text, from.at))
+    let is_space = is_line_space(chars.at(c.text, most))
+    let too_wide = false
+    let found = b.chance_before(c, most, from.at)
+    if !is_space || every {
+        if found.at <= from.at {
+            if is_strict { return .None }
+            too_wide = true
+            found = b.chance_after(c, std.num.max(most, next), item.to)
+        }
+    } else {
+        let later = b.chance_after(c, std.num.max(most, next), item.to)
+        let is_later = later.at > most && (!later.has_spaces || later.spaces > most)
+        if is_later && found.at <= from.at {
+            if is_strict { return .None }
+            too_wide = true
+        }
+        if !is_later || found.at <= from.at { found = later }
+        if found.has_spaces && found.spaces <= from.at {
+            let to = std.num.min(item.to, found.at)
+            return .Some(Fit { to, width: c.width_of(from.at, to), is_too_wide: too_wide, is_blank: true })
+        }
+    }
+    if found.at >= item.to {
+        if too_wide { return .Some(Fit { is_too_wide: true, ..b.rest(c, item, from.at, whole, head) }) }
+        let has_spaces = is_line_space(chars.before(c.text, item.to))
+        found = Chance { at: item.to, spaces: if has_spaces { spaces_before(c.text, item.to) } else { item.to }, has_spaces }
+    }
+    b.cut(c, item, from, found, most, end_x, whole, head, too_wide, every)
+}
+
+/// Ends the text at a chance, or at an earlier one if its last word is too wide without the letters after it.
+priv fn Breaker.cut(mut b: Breaker, c: Content, item: Item, from: Place, move found: Chance, most: u64, end_x: i64, whole: u64, head: u16, move too_wide: bool, every: bool) -> Option<Fit> needs { Measure } {
+    let next = from.at + chars.width(chars.at(c.text, from.at))
+    loop {
+        let to = if !every && found.has_spaces { std.num.max(next, found.spaces) } else { found.at }
+        if whole >= to && whole != from.at {
+            let only = b.change(c, item, from.at, to)
+            return .Some(Fit { to, width: b.change_width(only), is_too_wide: too_wide, first_change: only })
+        }
+        let safe = c.whole_before(item, to)
+        if safe == to {
+            let middle = c.width_of(whole, to)
+            return .Some(Fit { to, width: b.change_width(head) + middle, is_too_wide: too_wide, first_change: head })
+        }
+        let is_first = safe < whole
+        if is_first { safe = from.at }
+        let last = b.change(c, item, safe, to)
+        let safe_sum = from.sum + c.width_of(from.at, safe)
+        if too_wide || b.change_width(last) <= (end_x - up(safe_sum)) << 10 {
+            if is_first { return .Some(Fit { to, width: b.change_width(last), is_too_wide: too_wide, last_change: last }) }
+            let width = b.change_width(head) + c.width_of(whole, safe) + b.change_width(last)
+            return .Some(Fit { to, width, is_too_wide: too_wide, first_change: head, last_change: last })
+        }
+        found = b.chance_before(c, to - chars.width(chars.before(c.text, to)), from.at)
+        if found.at > from.at { continue }
+        too_wide = true
+        found = b.chance_before(c, most, from.at)
+        if found.at <= from.at { found = b.chance_after(c, std.num.max(most, next), item.to) }
+        if found.at >= item.to { return .Some(Fit { is_too_wide: true, ..b.rest(c, item, from.at, whole, head) }) }
+    }
+}
+
+/// All of the text that is left.
+priv fn Breaker.rest(b: Breaker, c: Content, item: Item, from: u64, whole: u64, head: u16) -> Fit {
+    Fit { to: item.to, width: b.change_width(head) + c.width_of(whole, item.to), first_change: head }
+}
+
+/// The last character from `from` on that starts before `end_x`, or `to` if all do.
+priv fn Content.reach(c: Content, from: Place, to: u64, end_x: i64) -> (u64, i64) {
+    let most = end_x << 10
+    let sum = from.sum
+    let i = from.at
+    while i < to {
+        let next = sum + c.steps[i].to_i64()
+        if next > most { break }
+        sum = next
+        i += 1
+    }
+    if i == to { return (to, sum) }
+    // The letters of a ligature all start with it.
+    let end = i + chars.width(chars.at(c.text, i))
+    while end < to && c.marks[end] >= INSIDE { end += chars.width(chars.at(c.text, end)) }
+    (end - chars.width(chars.before(c.text, end)), sum)
+}
+
+priv fn Breaker.chance_before(b: Breaker, c: Content, at: u64, from: u64) -> Chance {
+    c.chance(if b.breaks_anywhere(c) { letter_before(c.text, at, from) } else { c.end_before(at, from) })
+}
+priv fn Breaker.chance_after(b: Breaker, c: Content, at: u64, to: u64) -> Chance {
+    c.chance(if b.breaks_anywhere(c) { std.num.min(letter_after(c.text, at), to) } else { c.end_after(at, to) })
+}
+priv fn Content.chance(c: Content, at: u64) -> Chance {
+    let has_spaces = is_line_space(chars.before(c.text, at))
+    Chance { at, spaces: if has_spaces { spaces_before(c.text, at) } else { at }, has_spaces }
+}
+/// Whether every letter may end a line.
+fn Breaker.breaks_anywhere(b: Breaker, c: Content) -> bool { b.is_desperate && !(c.look(b.span).breaks is .Never) }
+
+/// The last edge between two characters, as people see them, from `from` to `at`.
+fn letter_before(text: str, at: u64, from: u64) -> u64 {
+    if at >= text.len() { return text.len() }
+    let .Some(s) = segments.at(text, at, .Character) else { return at }
+    std.num.max(s.from, from)
+}
+/// The first one from `at` on.
+fn letter_after(text: str, at: u64) -> u64 {
+    let .Some(s) = segments.at(text, at, .Character) else { return at }
+    if s.from == at { at } else { s.to }
+}
+
+@inline
+fn is_line_space(c: u32) -> bool { c == ' ' || c == '\t' || c == 0x3000 }
+fn spaces_before(text: str, at: u64) -> u64 { chars.skip_back(text, at, { c => is_line_space(c) }) }
+
+/// Where the word ends that `at` is in, or `at` if it is at the edge of one. Past that, the width of a text is that of
+/// its parts.
+fn Content.whole_after(c: Content, item: Item, at: u64) -> u64 {
+    if c.is_edge(item, at) { return at }
+    let i = at
+    while !c.is_edge(item, i) { i += chars.width(chars.at(c.text, i)) }
+    i
+}
+fn Content.whole_before(c: Content, item: Item, at: u64) -> u64 {
+    let i = at
+    while !c.is_edge(item, i) { i -= chars.width(chars.before(c.text, i)) }
+    i
+}
+priv fn Content.is_edge(c: Content, item: Item, at: u64) -> bool {
+    at <= item.from || at >= item.to || is_line_space(chars.before(c.text, at)) || is_line_space(chars.at(c.text, at))
+}
+
+/// Measures a part of a word on its own. Gives the number of the change.
+fn Breaker.change(mut b: Breaker, c: Content, item: Item, from: u64, to: u64) -> u16 needs { Measure } {
+    let at = b.changed.len()
+    c.measure_part(item.span, from, to, mut b.changed)
+    let width: i64 = 0
+    for i in at..b.changed.len() { width += b.changed[i].to_i64() }
+    b.changes.push(Change { from, to, at, width })
+    b.changes.len().to_u16()
+}
+fn Breaker.change_width(b: Breaker, n: u16) -> i64 { if n == 0 { 0 } else { b.changes[(n - 1).to_u64()].width } }

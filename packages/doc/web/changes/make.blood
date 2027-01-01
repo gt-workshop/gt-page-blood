@@ -1,0 +1,124 @@
+/// Asking the program for a change that was found in the page.
+namespace doc.web
+
+/// Makes a change, or does what the key is for that seems to have made it.
+pub fn View.make_change(v: View, read: PageRead, change: Change, added: Vec<js.Node>, composition: Option<u64>) {
+    let p = pool()
+    let d = v.doc()
+    let c = change
+    let from = p.resolve(read.node, c.start - read.from)
+    let to = p.resolve(read.node, c.new_end - read.from)
+    let start = p.resolve(d, c.start)
+    let is_in_line = from.same_parent(to) && p.type_of(from.parent()).has_inline_content()
+        && start.end(start.depth) >= c.old_end
+    let is_enter = v.is_enter_on_iphone(!is_in_line, added) || !is_in_line && looks_like_enter(read.node, from.pos, to.pos)
+    if is_enter && v.ask_for_enter() { return }
+    let is_backspace = v.selection().anchor() > c.start
+        && if is_in_line { c.old_end > c.start && c.new_end == c.start } else { looks_like_join(d, c, from, to) }
+    if is_backspace && v.ask_named_key("Backspace") {
+        if browser().android && browser().chrome { v.hold_selection() }
+        return
+    }
+    if browser().chrome && c.new_end == c.start {
+        let now = v.now()
+        v.use { mut e => e.input.deleted_at = now }
+    }
+    if browser().android && !is_in_line && is_early_enter(read, c, from, to) {
+        // The keyboard has put in what somebody picked and an Enter at once. The Enter comes after that.
+        c = Change { new_end: c.new_end - 2, ..c }
+        to = p.resolve(read.node, c.new_end - read.from)
+        let _ = js.after(20) { => let _ = v.ask_named_key("Enter") }
+    }
+    let made = if is_in_line { v.edit_line(read, c, from, to) } else { v.edit_any(read, c) }
+    let .Some(tr) = move made else { return }
+    if selection_in(tr.doc, read) is .Some(s) && !v.is_wrong_place(s, tr, c) { tr.set_selection(s) }
+    tr.composition = composition
+    tr.scroll_into_view = true
+    // Text that is typed next looks like the text that was deleted.
+    if is_in_line && from.pos == to.pos && start.marks_across(mut p, p.resolve(d, c.old_end)) is .Some(marks) {
+        tr.ensure_marks(mut p, marks)
+    }
+    v.make(move tr)
+}
+priv fn is_early_enter(read: PageRead, c: Change, from: doc.ResolvedPos, to: doc.ResolvedPos) -> bool {
+    from.start(from.depth) != to.start(to.depth) && to.parent_offset == 0 && from.depth == to.depth
+        && read.selection is .Some((anchor, head)) && anchor == head && head == c.old_end.to_i64()
+}
+
+/// An edit that puts everything from the page in the place of what was there.
+priv fn View.edit_any(v: View, read: PageRead, c: Change) -> Option<doc.Transaction> {
+    let p = pool()
+    let tr = v.tr()
+    let slice = p.slice(read.node, c.start - read.from, c.new_end - read.from, false)
+    (try tr.replace(mut p, c.start, c.old_end, slice)).ok()?
+    .Some(move tr)
+}
+/// The same for a change in a line of text. Text that somebody types gets the marks of the text around it.
+priv fn View.edit_line(
+    v: View, read: PageRead, c: Change, from: doc.ResolvedPos, to: doc.ResolvedPos
+) -> Option<doc.Transaction> {
+    let p = pool()
+    let tr = v.tr()
+    if from.pos == to.pos {
+        (try tr.delete(mut p, c.start, c.old_end)).ok()?
+        return .Some(move tr)
+    }
+    if c.old_end == c.new_end && v.find_mark(read, c, from, to) is .Some(found) {
+        let MarkChange { mark, is_added } = found
+        let done = if is_added { try tr.add_mark(mut p, c.start, c.old_end, mark) }
+            else { try tr.remove_mark(mut p, c.start, c.old_end, mark) }
+        done.ok()?
+        return .Some(move tr)
+    }
+    let line = from.parent()
+    let last = to.index(to.depth) - if to.text_offset() > 0 { 0 } else { 1 }
+    if p.type_of(p.child(line, from.index(from.depth))).is_text() && from.index(from.depth) == last {
+        let text = p.text_between(line, from.parent_offset, to.parent_offset, doc.Gaps {})
+        (try tr.insert_text_at(mut p, text, c.start, c.old_end)).ok()?
+        return .Some(move tr)
+    }
+    v.edit_any(read, c)
+}
+priv fn View.find_mark(
+    v: View, read: PageRead, c: Change, from: doc.ResolvedPos, to: doc.ResolvedPos
+) -> Option<MarkChange> {
+    let p = pool()
+    let start = p.resolve(v.doc(), c.start)
+    let now = p.cut(p.content(from.parent()), from.parent_offset, to.parent_offset)
+    let old = p.cut(p.content(start.parent()), start.parent_offset, c.old_end - start.start(start.depth))
+    find_mark_change(now, old)
+}
+
+/// Chrome can report the cursor in the wrong place while somebody writes with an input method.
+priv fn View.is_wrong_place(v: View, s: doc.Selection, tr: doc.Transaction, c: Change) -> bool {
+    if !browser().chrome || !v.is_composing() || !s.is_empty() { return false }
+    let now = v.now()
+    let is_put_back = c.start == c.new_end && v.use({ mut e => e.input.deleted_at >= now - 100 })
+    !is_put_back && (s.head() == c.start || s.head() + 1 == tr.mapping.map(c.old_end))
+}
+
+// Keys that the change looks like.
+
+/// Whether something on a phone may have been Enter: a new block is there.
+pub fn View.is_enter_on_phone(v: View, added: Vec<js.Node>) -> bool {
+    if !(browser().android || browser().ios && v.has_just_entered()) { return false }
+    for n in added { if n.is_element() && !is_in_line(n) { break true } } else { false }
+}
+priv fn View.is_enter_on_iphone(v: View, is_block: bool, added: Vec<js.Node>) -> bool {
+    if !browser().ios || !v.has_just_entered() { return false }
+    if is_block { return true }
+    for n in added { if n.tag() is "div" | "p" { break true } } else { false }
+}
+priv fn View.has_just_entered(v: View) -> bool {
+    let now = v.now()
+    v.use { mut e => e.input.enter_at > now - 225 }
+}
+pub fn View.ask_for_enter(v: View) -> bool {
+    if !v.ask_named_key("Enter") { return false }
+    v.use { mut e => e.input.enter_at = 0 }
+    true
+}
+/// Whether an element usually stands in a line of text.
+priv fn is_in_line(n: js.Node) -> bool {
+    js.expr("/^(a|abbr|acronym|b|bd[io]|big|br|button|cite|code|data(list)?|del|dfn|em|i|img|ins|kbd|label|map|mark|meter|output|q|ruby|s|samp|small|span|strong|su[bp]|time|u|tt|var)$/i.test(#0.nodeName)", pure: true)
+}

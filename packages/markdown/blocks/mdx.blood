@@ -75,7 +75,7 @@ fn Blocks.parts(mut b: Blocks) -> Parts fails { SyntaxError } {
         let end = b.text.len()
         read_parts(b.stretches[0], b.text, b.at, end) catch { Stop { at, .. } => fail SyntaxError { at: if at == UNKNOWN { end } else { at } } }
     } else { b.parts_in_containers()? }
-    if found.list.is_empty() { b.plain_to = found.at + 1 }
+    if found.list.is_empty() { b.plain_to = std.num.max(b.plain_to, found.at + 1) }
     found
 }
 
@@ -148,20 +148,105 @@ fn Blocks.module(mut b: Blocks) -> bool fails { SyntaxError } {
     true
 }
 
+/// How many times the text can be read to find where its modules end. Only blank lines in the middle of thousands of
+/// statements take more.
+priv const MAX_READS: u64 = 50
+
+/// Where they end that start at `from`. Most blank lines of a long module are in brackets or in a text. The original tries them
+/// all, and we let the parser for JavaScript tell after a few.
 priv fn Blocks.module_end(mut b: Blocks, from: u64) -> u64 fails { SyntaxError } {
-    let end = b.end
-    loop {
-        let next = after_ending(b.text, end)
-        let to = line_end(b.text, next, b.returns)
-        if after_spaces(b.text, next, to) < to { end = to; continue }
-        try {
-            let code = b.text[from..end].clone()
-            let found = script.check(code, .Module { names: b.imports.clone() })?
-            for name in move found.imports { b.imports.push(name) }
-            return end
-        } catch {
-            script.SyntaxError { at, kind, .. } => if kind != .Unfinished || end == b.text.len() { fail SyntaxError { at: from + at } }
+    let end = b.before_blank(from)
+    let stop: u64 = 0
+    let tries: u64 = 1
+    while !b.is_module(from, end)? {
+        if tries == TRIES {
+            let (at, is_over) = b.long_module_end(from, end)?
+            if is_over { return at }
+            stop = at
         }
-        end = to
+        loop {
+            end = b.before_blank(after_ending(b.text, end))
+            if end >= stop { break }
+        }
+        tries += 1
     }
+    end
+}
+
+/// Where a module is over that goes on after `tried`, or else where its JavaScript stops. The parser doesn't need to see much
+/// more than what it reads.
+priv fn Blocks.long_module_end(mut b: Blocks, from: u64, tried: u64) -> (u64, bool) fails { SyntaxError } {
+    let size = 2 * (tried - from)
+    let last = tried
+    // After the same token, one blank line says as much as the next.
+    let token: u64 = 0
+    loop {
+        let to = std.num.min(from + size, b.text.len())
+        while !chars.is_edge(b.text, to) { to += 1 }
+        let code = b.text[from..to].clone()
+        let p = script.syntax.Parser.new(code, ELEMENTS)
+        for name in b.imports_in(code) { p.know(name) }
+        let stop = to
+        try { let _ = p.program()? } catch { script.syntax.Error { read, .. } => stop = from + read }
+        for line in p.breaks {
+            let end = from + line.at
+            if end <= last || line.after == token || !b.is_before_blank(end) { continue }
+            if b.is_module(from, end)? { return (end, true) }
+            last = end
+            token = line.after
+        }
+        if stop < to || to == b.text.len() { return (std.num.min(stop, to), false) }
+        size *= 2
+    }
+}
+
+/// The end of the first line from `start` on that has something in it and a blank line or nothing after it, or of the text.
+priv fn Blocks.before_blank(b: Blocks, start: u64) -> u64 {
+    let end = line_end(b.text, start, b.returns)
+    let is_empty = after_spaces(b.text, start, end) == end
+    while end < b.text.len() && (is_empty || !b.is_before_blank(end)) {
+        let next = after_ending(b.text, end)
+        end = line_end(b.text, next, b.returns)
+        is_empty = after_spaces(b.text, next, end) == end
+    }
+    end
+}
+
+/// Whether a line ends at `end` that has a blank one or nothing after it.
+priv fn Blocks.is_before_blank(b: Blocks, end: u64) -> bool {
+    if !is_ending(unit(b.text, end, b.text.len())) { return false }
+    let next = after_ending(b.text, end)
+    let to = line_end(b.text, next, b.returns)
+    after_spaces(b.text, next, to) == to
+}
+
+/// Whether the text from `from` to `end` is a module. If it isn't, more lines may make it one.
+priv fn Blocks.is_module(mut b: Blocks, from: u64, end: u64) -> bool fails { SyntaxError } {
+    b.effort += end - from
+    if b.effort > MAX_READS * (b.text.len() + 100_000) { fail SyntaxError { at: end } }
+    let code = b.text[from..end].clone()
+    let names = b.imports_in(code)
+    let found = script.check(code, .Module { names }) catch {
+        script.SyntaxError { at, kind, .. } => {
+            if kind != .Unfinished || end == b.text.len() { fail SyntaxError { at: from + at } }
+            return false
+        }
+    }
+    for name in move found.imports { b.imports.insert(move name) }
+    true
+}
+
+/// The words of `code` that modules before it import. It can't declare those again, and it can export them.
+priv fn Blocks.imports_in(b: Blocks, code: str) -> Vec<str> {
+    let found: Vec<str> = []
+    if b.imports.is_empty() { return found }
+    // A name can have escapes.
+    if code.contains("\\u") { return [name.clone() for name in b.imports.items_view()] }
+    let i: u64 = 0
+    while i < code.len() {
+        let end = chars.skip(code, i, script.syntax.continues_name)
+        if end > i && b.imports.contains(code[i..end]) { found.push(code[i..end].clone()) }
+        i = end + chars.width(chars.at(code, end))
+    }
+    found
 }

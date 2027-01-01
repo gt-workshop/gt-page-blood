@@ -3,11 +3,12 @@ import * as checked from 'ours/checked';
 import * as fast from 'ours/fast';
 import { Chance } from './chance.mjs';
 import { copy, paste } from './clipboard.mjs';
+import { parse } from './html.mjs';
 import { read } from './read.mjs';
 import { styles } from './styles.mjs';
 import { write } from './write.mjs';
 
-const all = { styles, read, write, copy, paste };
+const all = { styles, read, write, copy, paste, parse };
 
 /**
  * Runs a check `often` times, each with a seed of its own. It gets chance, and a function that asks our code. Gives some
@@ -38,6 +39,8 @@ export function run(name, seed, often) {
   }
   return { asked };
 }
+
+export { chrome } from './html.mjs';
 
 /** What one question gives, for looking at it alone. */
 export const ask = (question) => fast.answer(JSON.stringify(question));

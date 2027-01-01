@@ -1,0 +1,103 @@
+/// Pangram and the server that signs people in, as a test makes them up. No app uses them.
+namespace pangram
+
+/// What Pangram takes for the work of an AI there, wherever it is in a text.
+pub const SUSPECT: str = "A line to flag."
+
+/// Both of them on a good day. `host.Stock.put` gives one of their addresses another answer.
+///
+/// ```blood
+/// provide { pangram.Servers } {
+///     host.Stock.put(host.Turn.new(.Post, "https://mcp.pangram.com/mcp", 402, ""))
+/// }
+/// ```
+pub layer Servers: host.Net, host.Asked, host.Stock {
+    let desk: std.sync.Mutex<Desk> = std.sync.Mutex.new(Desk { turns: turns_when_well() })
+    fn send(move request: host.Request) -> host.Response fails { host.NoAnswer } {
+        std.sync.Mutex.with(desk, |mut d: Desk| -> Result<host.Response, host.NoAnswer> { d.answer(request) })?
+    }
+    fn requests() -> Vec<host.Request> { std.sync.Mutex.with(desk, |mut d: Desk| -> Vec<host.Request> { d.asked.clone() }) }
+    fn put(move turn: host.Turn) { std.sync.Mutex.with(desk, |mut d: Desk| -> () { d.put(turn) }) }
+}
+/// What they answer to other requests than the questions to Pangram, and all that they were asked.
+struct Desk { turns: Vec<host.Turn>, asked: Vec<host.Request> = [] }
+fn Desk.answer(mut d: Desk, r: host.Request) -> Result<host.Response, host.NoAnswer> {
+    d.asked.push(r.clone())
+    for t in d.turns { if t.method == r.method && t.url == r.url { return t.answer.clone() } }
+    if r.url == RESOURCE { .Ok(reply_of_pangram(r)) } else { .Err(.Unreachable { detail: "private-network" }) }
+}
+fn Desk.put(mut d: Desk, turn: host.Turn) {
+    d.turns.retain({ t => t.method != turn.method || t.url != turn.url })
+    d.turns.push(turn.clone())
+}
+
+// Signing in.
+
+const SERVICE_JSON: str = r#"{"resource":"https://mcp.pangram.com/mcp","authorization_servers":["https://straightforward-velocity-64.authkit.app"]}"#
+const SERVER_JSON: str = r#"{"issuer":"https://straightforward-velocity-64.authkit.app","authorization_endpoint":"https://straightforward-velocity-64.authkit.app/oauth2/authorize","registration_endpoint":"https://straightforward-velocity-64.authkit.app/oauth2/register","token_endpoint":"https://straightforward-velocity-64.authkit.app/oauth2/token","revocation_endpoint":"https://straightforward-velocity-64.authkit.app/oauth2/revoke","code_challenge_methods_supported":["S256"]}"#
+
+fn turns_when_well() -> Vec<host.Turn> {
+    let turns = about(SERVICE_JSON, with(SERVER_JSON, [("client_id_metadata_document_supported", "true")]))
+    turns.append_move([at_description(200, "application/json", DESCRIBED), grant(300), post_to("revoke", 200, "")])
+    turns
+}
+/// What both servers say about themselves.
+fn about(service: str, server: str) -> Vec<host.Turn> {
+    [
+        host.Turn.new(.Get, "https://mcp.pangram.com/.well-known/oauth-protected-resource", 200, service)
+        host.Turn.new(.Get, "$ISSUER/.well-known/oauth-authorization-server", 200, server)
+    ]
+}
+/// The same object with other values for some keys, or without them for an empty text.
+fn with(object: str, changes: Vec<(str, str)>) -> str {
+    let o = json.object()
+    for (key, x) in (json.parse(object) ?? json.null()).entries() { if !(changes.any { c => c.0 == key }) { o.put(key, x.clone()) } }
+    for (key, text) in changes { if !text.is_empty() { o.put(key, json.parse(text) ?? json.null()) } }
+    o.done().write()
+}
+/// What the website has at the address of the description.
+fn at_description(status: u32, kind: str, body: str) -> host.Turn {
+    host.Turn { url: DESCRIPTION.clone(), answer: .Ok(host.Response { status, headers: [("content-type", kind.clone())], body: body.clone() }) }
+}
+fn post_to(name: str, status: u32, body: str) -> host.Turn { host.Turn.new(.Post, "$OAUTH/$name", status, body) }
+/// What the server gives for a code or for the token of a session: tokens that end after this many seconds.
+fn grant(seconds: u32) -> host.Turn {
+    post_to("token", 200, "{\"access_token\":\"private-access\",\"refresh_token\":\"private-refresh\",\"token_type\":\"Bearer\",\"expires_in\":$seconds}")
+}
+
+// Checking texts.
+
+const TOOLS: str = r#"{"tools":[{"name":"other"},{"name":"check_for_ai","inputSchema":{"properties":{"text":{},"include_segments":{},"model":{},"task_id":{}}}}]}"#
+
+priv fn reply_of_pangram(r: host.Request) -> host.Response {
+    let said = json.parse(r.body) ?? json.null()
+    let what = match text_in(said, "method") {
+        "initialize" => r#"{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}"#
+        "tools/list" => TOOLS.clone()
+        "tools/call" => structured(opinion_about(text_in((said.get("params") ?? json.null()).get("arguments") ?? json.null(), "text")))
+        _ => return host.Response { status: 202 }
+    }
+    let id = (said.get("id") ?? json.null()).write()
+    host.Response { status: 200, headers: [("content-type", "application/json")], body: "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$what}" }
+}
+fn structured(what: str) -> str { "{\"structuredContent\":$what}" }
+/// What Pangram says about a text. It counts characters.
+priv fn opinion_about(text: str) -> str {
+    let windows: Vec<json.Value> = []
+    let (at, count) = (0u64, 0u64)
+    while at < text.len() {
+        if text[at..].starts_with(SUSPECT) {
+            let window = object_of([("label", "AI-Generated"), ("confidence", "High"), ("text", SUSPECT.clone())])
+            window.put("calibrated_confidence", json.number(0.9569))
+            window.put("start_index", json.number(count.to_f64()))
+            window.put("end_index", json.number((count + SUSPECT.len()).to_f64()))
+            windows.push(window.done())
+        }
+        at += chars.width(chars.at(text, at))
+        count += 1
+    }
+    if windows.is_empty() { windows.push(object_of([("label", "Human Written"), ("text", text.clone())]).done()) }
+    let data = object_of([("stage", "STAGE_SUCCESS"), ("text", text.clone())])
+    data.put("windows", json.list(move windows))
+    data.done().write()
+}

@@ -1,0 +1,126 @@
+/// What the library shows of an imported repository.
+namespace github
+
+@derive(Eq, Show)
+pub struct PanelView {
+    /// The repository, and its two names one above the other.
+    pub repo: str
+    pub owner: str
+    pub name: str
+    /// What the files are based on, and the branch that gets the edits, as a whole and without the account.
+    pub base: str
+    pub branch: str
+    pub short_branch: str
+    /// How many files there are, or that they are being listed.
+    pub count: str
+    pub is_listing: bool
+    /// Whether the buttons for another repository and a new file can't be used now.
+    pub is_busy: bool
+    pub can_refresh: bool
+    /// What to say in place of the tree.
+    pub nothing: str
+    /// What goes on or went wrong, below the tree, and whether it still goes on.
+    pub feedback: str
+    pub is_opening: bool
+    /// Its pull request, by name and address. Without one there is a button that makes it.
+    pub pull: Option<(str, str)>
+    pub can_publish: bool
+    /// How many files have edits that can be reviewed.
+    pub edits: u64
+    pub can_review: bool
+    /// Whether another branch can be begun, which has a button only when this one is at its end.
+    pub has_fresh: bool
+    pub can_begin: bool
+    pub fresh_help: str
+}
+
+/// The panel, while the library shows it in place of the documents.
+pub fn State.panel(s: State) -> Option<PanelView> {
+    let .Some(p) = s.panel else { return .None }
+    let .Some(w) = s.workspace else { return .None }
+    let (is_listing, is_opening) = (p.lists is .Some, p.opens is .Some)
+    let is_busy = is_opening || s.is_pushing()
+    let edits = s.dirty_paths().len()
+    let count = s.files.paths.files.len()
+    let slash = w.repo.find("/") ?? w.repo.len()
+    let prefix = "${w.login}/"
+    .Some(PanelView {
+        repo: w.repo.clone(), owner: w.repo[0..slash].clone(), name: w.repo[std.num.min(slash + 1, w.repo.len())..].clone()
+        base: "Based on ${w.source.branch}", branch: w.branch.clone(), short_branch: w.branch.strip_prefix(prefix) ?? w.branch.clone()
+        count: if is_listing { LOADING_PROJECT } else { texts.count(count, "# file", "# files") }
+        is_listing, is_busy, can_refresh: !is_listing && !is_busy
+        nothing: if count == 0 && !is_listing && p.error.is_empty() { NO_FILES } else { "" }
+        feedback: if is_opening { OPENING_FILE } else if !p.error.is_empty() { p.error.clone() } else { s.sync.error.clone() }, is_opening
+        pull: if w.published is .Some(number) { .Some(("View pull request #$number", "https://github.com/${w.repo}/pull/$number")) } else { .None }
+        can_publish: !is_busy && (edits > 0 || w.base is .None), edits, can_review: !is_busy && edits > 0
+        has_fresh: w.published is .Some || !p.error.is_empty() && !is_listing && s.files.listed is .None, can_begin: !is_busy && edits == 0
+        fresh_help: "Start a separate branch from ${w.source.branch}. Your existing drafts stay in the Library."
+    })
+}
+/// The files with edits.
+priv fn State.dirty_paths(s: State) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for d in s.drafts { if d.is_dirty { let _ = out.insert(d.path.clone()) } }
+    out
+}
+/// How many changes there are, for the number beside [[REVIEW]].
+pub fn changes_title(edits: u64) -> str { texts.count(edits, "# change", "# changes") }
+
+/// A row of the tree, `place` rows from the top.
+@derive(Eq, Show)
+pub struct TreeRow {
+    pub place: u64
+    pub row: Row
+    /// What it says, and below that the folder that a file is in, as long as someone searches.
+    pub name: str
+    pub folder: str
+    /// What a screen reader says.
+    pub label: str
+    /// Whether the keyboard gets to the tree here.
+    pub has_cursor: bool
+    pub is_open: bool
+    pub is_active: bool
+    pub is_opening: bool
+    /// Whether it has edits, or a file inside does.
+    pub is_changed: bool
+}
+
+/// The tree, when there is one.
+pub fn State.tree(s: State) -> Option<view FileTree> { if s.panel is .Some(p) && p.tree is .Some(t) { .Some(t) } else { .None } }
+/// The rows to draw now.
+pub fn State.tree_rows(s: State) -> Vec<TreeRow> {
+    let out: Vec<TreeRow> = []
+    if s.panel is .Some(p) && p.tree is .Some(t) {
+        let files = s.dirty_paths()
+        let folders = folders_around(files.items())
+        for at in rows_in_sight(t.rows.len(), t.height, t.top, t.row_height(), t.index) {
+            let row = s.files.paths.row(t.rows, at)
+            out.push(t.shown(at, move row, p.path, files, folders))
+        }
+    }
+    out
+}
+fn FileTree.shown(t: FileTree, place: u64, move row: Row, opening: str, files: Set<str>, folders: Set<str>) -> TreeRow {
+    let from = last_from(row.path)
+    let name = row.path[from..].clone()
+    let folder = if t.is_searching() && from > 0 { row.path[0..from - 1].clone() } else { "" }
+    let is_opening = row.path == opening
+    let is_changed = if row.is_folder { folders.contains(row.path) } else { files.contains(row.path) }
+    let own = if t.is_searching() { row.path.clone() } else { name.clone() }
+    let label = if is_opening { "$own · $OPENING_FILE" } else if is_changed { "$own · $UNPUSHED" } else { own }
+    TreeRow {
+        place, name, folder, label, has_cursor: place == t.index, is_open: row.is_folder && t.open.contains(row.path)
+        is_active: t.active == .Some(row.path.clone()), is_opening, is_changed, row
+    }
+}
+
+pub const BACK_TO_LIBRARY: str = "Back to Library"
+pub const SWITCH_REPO: str = "Switch repository"
+pub const REFRESH_LIST: str = "Refresh file list"
+pub const NEW_WORKSPACE: str = "New workspace"
+pub const TREE: str = "Repository files"
+pub const SEARCH_FILES: str = "Search files"
+pub const NO_MATCHES: str = "No matching files"
+pub const UNPUSHED: str = "Unpushed changes"
+priv const OPENING_FILE: str = "Opening file"
+priv const LOADING_PROJECT: str = "Loading repository"

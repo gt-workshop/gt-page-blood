@@ -36,6 +36,10 @@ pub fn pairs(m: Map<str, u64>, xs: [f64]) -> Vec<(str, bool)> { [] }
 pub fn later() -> str needs { std.tasks.Tasks } { js.yield_now(); "late" }
 pub fn risky(n: u64) -> u64 fails { Bad } { fail Bad { n } }
 pub struct Bad { n: u64 }
+pub struct Reader { color: js.Fn<fn(str) -> Option<str>>, note: Option<js.Fn<fn() -> Option<str>>> }
+/// A function that is always there, although it may give nothing.
+pub fn paint(text: str, color: |str| -> Option<str>) -> str { color(text) ?? "" }
+pub fn listen(text: str, heard: Option<js.Fn<fn(str) -> Option<str>>>) {}
 priv fn hidden() {}
 `);
 const says = (text) => assert.ok(types.includes(text), `${text}\n\n${types}`);
@@ -73,4 +77,11 @@ test('functions say what they take, give and throw', () => {
     '/** Throws a `BloodError` of type `demo.Bad`. */\nexport function risky(n: number): number;'
   );
   assert.doesNotMatch(types, /hidden|raw/);
+});
+
+test('a function that may give nothing is there itself', () => {
+  says('paint(text: string, color: (a: string) => string | undefined): string;');
+  says('listen(text: string, heard?: (a: string) => string | undefined): void;');
+  says('  color(a: string): string | undefined;\n');
+  says('  note?: (() => string | undefined) | undefined;\n');
 });

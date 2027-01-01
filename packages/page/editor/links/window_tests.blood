@@ -1,0 +1,179 @@
+namespace page.editor.links
+
+priv const ADDRESS: str = "Open link, Copy link, Edit link, Remove link"
+
+test "the window comes when the cursor moves into a link, and goes when it leaves" {
+    let s = opened()
+    select(mut s, GUIDE_FROM, GUIDE_FROM)
+    assert offers(s) == ADDRESS
+    let html = drawn(s)
+    assert html.starts_with("<section class=\"linkbar\" aria-label=\"Link\" popover=\"auto\"><a href=\"$GUIDE\" title=\"$GUIDE\" target=\"_blank\"")
+    select(mut s, GUIDE_FROM + 4, GUIDE_FROM + 4)
+    assert offers(s) == ADDRESS
+    select(mut s, GUIDE_TO, GUIDE_TO)
+    assert drawn(s) == ""
+}
+
+test "a click, a selected text and a cursor without the keys bring no window" {
+    let s = opened()
+    for (head, pointer, has_focus) in [(8u64, true, true), (10, false, true), (8, false, false)] {
+        select(mut s, 8, 8)
+        assert offers(s) == ADDRESS
+        s.editor.has_focus = has_focus
+        select(mut s, 2, 2)
+        select(mut s, 8, head, pointer)
+        assert drawn(s) == ""
+        s.editor.has_focus = true
+        select(mut s, 2, 2)
+    }
+    // In a document that nobody can change, a click says everything. The browser can move its selection after that.
+    s.editor.can_edit = false
+    let _ = tell(mut s, click(s, 6, false) ?? .Nothing)
+    assert offers(s) == "Open link, Copy link"
+    select(mut s, 2, 2)
+    assert offers(s) == "Open link, Copy link"
+}
+
+test "the window goes with any change of the text, and with the document" {
+    let s = opened()
+    select(mut s, 8, 8)
+    let c = view.Commands<page.Msg, page.Job>.none()
+    assert(page.editor.carry_out(mut s, mut c) { now, mut p => now.edit { tr => try tr.insert_text(mut p, "x") } })
+    // It may not stay beside another text until the rest follows.
+    assert drawn(s) == "" && c.is_urgent
+    select(mut s, 7, 7)
+    assert offers(s) == ADDRESS
+    s.files.entries.push(library.Entry.of(library.Document { id: "b", ..guide_page() }))
+    let _ = tell(mut s, .Files(.Open("b")))
+    assert drawn(s) == ""
+}
+
+test "someone changes the text and the address of a link" {
+    provide { page.Desk, library.Store.Brief([guide_page()]) } {
+        let p = page.open_page(1440.0)
+        p.s.editor.has_focus = true
+        select(mut p.s, 8, 8)
+        assert p.press(EDIT_LINK) && offers(p.s) == "Link address, Apply link"
+        assert drawn(p.s).contains("<label>Text<input placeholder=\"$GUIDE\" value=\"the guide\"></label>")
+        // Nothing has changed, so there is nothing to apply.
+        assert !p.press(APPLY_LINK)
+        assert p.types(LINK_ADDRESS, " ") && !p.press(APPLY_LINK)
+        assert p.types(LINK_ADDRESS, "ftp://example.com") && p.press(APPLY_LINK)
+        assert drawn(p.s).contains("aria-invalid=\"true\"")
+        assert drawn(p.s).contains("<span role=\"alert\">GT Page can’t use this link format. Enter a web address or email address.</span>")
+        assert p.types(LINK_ADDRESS, "example.net") && !drawn(p.s).contains("alert")
+        p.tell(.Editor(.Link(.Text("the book"))))
+        assert p.press(APPLY_LINK) && drawn(p.s) == ""
+        assert text_of(p.s).starts_with(r#"Read [the ](https://example.net "A guide")[*book*](https://example.net "A guide") today."#)
+    }
+}
+
+test "a link without a text says its address, and one without an address can't be" {
+    let s = opened()
+    select(mut s, 1, 5)
+    assert tell(mut s, .Editor(.Tool(.Link))) == "select $FIELD"
+    assert drawn(s).starts_with("<section class=\"linkbar\" aria-label=\"Insert link\"") && !drawn(s).contains(REMOVE_LINK)
+    let _ = tell(mut s, send(.Text("")))
+    let _ = tell(mut s, send(.Address(" example.net ")))
+    assert tell(mut s, send(.Apply)) == "write" && drawn(s) == ""
+    assert text_of(s).starts_with("[example.net](https://example.net) [the ]")
+    select(mut s, 2, 2, true)
+    let _ = tell(mut s, .Editor(.Tool(.Link)))
+    let _ = tell(mut s, send(.Address("no address")))
+    assert tell(mut s, send(.Apply)) == "focus $FIELD" && drawn(s).contains("role=\"alert\"")
+}
+
+test "a link that is removed keeps its text" {
+    for is_editing in [true, false] {
+        let s = opened()
+        select(mut s, 8, 8)
+        if is_editing { let _ = tell(mut s, .Editor(.Tool(.Link))) }
+        assert drawn(s).contains(REMOVE_LINK)
+        assert tell(mut s, send(.Remove)) == "write"
+        assert drawn(s) == "" && text_of(s).starts_with("Read the *guide* today.")
+    }
+}
+
+test "the button only shows the form where a link can be" {
+    let s = opened()
+    let problem = "Nothing works"
+    s.editor.problem = problem
+    let .Some(o) = s.editor.open else { assert false }
+    let everything = o.now.tr()
+    everything.set_selection(o.pool.select_all(o.now.doc))
+    let _ = tell(mut s, .Editor(.Edit(move everything)))
+    assert tell(mut s, .Editor(.Tool(.Link))) == "select $FIELD"
+    assert !drawn(s).contains("<label>Text")
+}
+
+test "an address that was copied needs no window any more" {
+    let s = opened()
+    select(mut s, 8, 8)
+    assert tell(mut s, send(.Copy)) == "copy $GUIDE"
+    let .Some(p) = s.editor.links.panel else { assert false }
+    let id = p.id
+    assert tell(mut s, send(.Copied { id: id + 1, is_done: true })) == "" && offers(s) == ADDRESS
+    assert tell(mut s, send(.Copied { id, is_done: true })) == "write" && drawn(s) == ""
+    // Someone who went on to the form keeps it.
+    select(mut s, 2, 2)
+    select(mut s, 8, 8)
+    let _ = tell(mut s, .Editor(.Tool(.Link)))
+    assert tell(mut s, send(.Copied { id: id + 1, is_done: true })) == "" && drawn(s).contains("<form>")
+}
+
+test "an address that the system doesn't copy can be copied by hand" {
+    provide { page.Desk, library.Store.Brief([guide_page()]) } {
+        let p = page.open_page(1440.0)
+        p.s.editor.has_focus = true
+        select(mut p.s, 8, 8)
+        host.Board.refuse(true)
+        assert p.press(COPY_LINK) && offers(p.s) == "Copy link, Edit link, Remove link"
+        let html = drawn(p.s)
+        assert html.contains("<label>The link wasn’t copied. Select the address and press ⌘C.<input readonly=\"\" value=\"$GUIDE\"></label>")
+        host.Board.refuse(false)
+        assert p.press(COPY_LINK) && drawn(p.s) == ""
+        assert host.Clipboard.read_text()? == GUIDE
+    }
+}
+
+test "the window asks once for the focus, and keeps what was typed" {
+    let s = opened()
+    select(mut s, 8, 8)
+    assert tell(mut s, .Editor(.Tool(.Link))) == "select $FIELD"
+    let _ = tell(mut s, send(.Address("example.net")))
+    assert tell(mut s, .Editor(.Tool(.Link))) == ""
+    assert drawn(s).contains("value=\"example.net\"")
+    // A click on the same link shows the address that it has, and the form is as it was after that.
+    let _ = tell(mut s, click(s, 6, false) ?? .Nothing)
+    assert offers(s) == ADDRESS && !drawn(s).contains("example.net")
+    assert tell(mut s, .Editor(.Tool(.Link))) == "select $FIELD" && drawn(s).contains("value=\"example.net\"")
+    // Another link starts over.
+    let _ = tell(mut s, click(s, TO_OTHER, false) ?? .Nothing)
+    let _ = tell(mut s, click(s, 6, false) ?? .Nothing)
+    assert tell(mut s, .Editor(.Tool(.Link))) == "select $FIELD" && !drawn(s).contains("example.net")
+}
+
+test "the keys of the form" {
+    let form = [("Escape", false, false, true, true), ("Escape", false, true, false, false), ("Enter", true, false, false, true), ("Enter", false, false, false, false)]
+    for (name, repeat, composing, closes, prevents) in form {
+        let s = opened()
+        select(mut s, 8, 8)
+        let _ = tell(mut s, .Editor(.Tool(.Link)))
+        let t = view.draw<page.Msg>({ mut v => window(mut v, s) })
+        let listener = t.hears.find_index({ kind => kind is .KeyDownFirst }) ?? assert false
+        let key = view.Key { key: name.clone(), repeat: repeat == true, composing: composing == true, own: false, field: true }
+        let heard = view.hear<page.Msg>(listener.to_u32(), .Key(key)) { mut v => window(mut v, s) }
+        assert heard.prevented == prevents && heard.sent is .Some(_) == closes
+        if move heard.sent is .Some(msg) { assert tell(mut s, move msg) == "write" && drawn(s) == "" }
+    }
+}
+
+test "what someone may do with a document decides what the window offers" {
+    let s = opened()
+    select(mut s, 8, 8)
+    for (can_edit, can_copy, offered) in [(true, true, ADDRESS), (true, false, "Open link, Edit link, Remove link"), (false, true, "Open link, Copy link"), (false, false, "Open link")] {
+        s.editor.can_edit = can_edit
+        s.editor.can_copy = can_copy
+        assert offers(s) == offered
+    }
+}

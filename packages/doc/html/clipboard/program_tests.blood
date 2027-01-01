@@ -1,0 +1,226 @@
+namespace doc.html
+
+/// The slice that HTML becomes in an empty paragraph.
+priv fn paste_html(mut p: doc.Pool, html: str, engine: Engine) -> doc.Slice {
+    let empty = p.create(.Doc) ?? p.words("")
+    let what = Pasted { html: html.clone(), text: "", engine }
+    paste(mut p, what, p.resolve(empty, 1), parse) ?? doc.Slice.closed(p.fragment([]))
+}
+priv fn pasted_html(html: str) -> str {
+    let p = doc.Pool.new()
+    let s = paste_html(mut p, html, .Chrome)
+    shown_slice(p, s)
+}
+/// Each of its blocks in a line of its own.
+priv fn pasted_blocks(html: str) -> str {
+    let p = doc.Pool.new()
+    let s = paste_html(mut p, html, .Chrome)
+    let out = ""
+    for i in 0..s.content.count() {
+        if i > 0 { out.push("\n") }
+        out.push(p.show(p.at(s.content, i)))
+    }
+    out
+}
+
+test "what was copied here comes back" {
+    assert(pasted_html(r#"<p data-pm-slice="1 1 []">Link</p>"#) == r#"1 paragraph("Link") 1"#)
+    assert(pasted_html(r#"<pre data-pm-slice="0 0 []"># Notes</pre>"#) == r##"0 code_block("# Notes") 0"##)
+    let list = r#"["bullet_list",null,"list_item",null]"#
+    let item = "<meta charset='utf-8'><p data-pm-slice='1 1 $list'>one</p>"
+    assert(pasted_html(item) == r#"3 bullet_list(list_item(paragraph("one"))) 3"#)
+}
+
+test "pieces of a page" {
+    assert(pasted_html(r#"<a href="https://example.org/a">Link</a>"#) == r#"0 link("Link") 0"#)
+    assert(pasted_html(r#"<div style="white-space: pre"><span>a  b</span></div>"#) == r#"1 paragraph("a  b") 1"#)
+    assert(pasted_html(r#"<strong style="white-space:pre-wrap">a  b</strong>"#) == r#"0 strong("a  b") 0"#)
+    assert(pasted_html("<td>a</td><td>b</td>") == r#"0 "ab" 0"#)
+    assert(pasted_html("<table><tr><td>a</td><td>b</td></tr></table>") == r#"1 paragraph("ab") 1"#)
+    assert(pasted_html("<ol start=2><li>a<p>b<br>") == r#"3 ordered_list(list_item(paragraph("a"), paragraph("b"))) 3"#)
+}
+
+/// The size of text with this style, if it has one.
+priv fn size_read(css: str) -> Option<f64> {
+    let p = doc.Pool.new()
+    let t = parse("<span style=\"font-size: $css\">x</span>")
+    let s = read_slice(mut p, move t, ROOT, Reading {}) { _, _ => .None }
+    let marks = p.marks(p.at(s.content, 0))
+    if marks.count() == 1 && p.mark_at(marks, 0) is .FontSize(pt) { .Some(pt) } else { .None }
+}
+test "sizes of text are read in points" {
+    assert(size_read("18.5pt") == .Some(18.5))
+    assert(size_read("24px") == .Some(18.0))
+    for css in ["-1pt", "0px", "900pt", "1em"] { assert(size_read(css) == .None) }
+}
+
+// Samples of what programs put on the clipboard. The original makes the same of them.
+
+test "Google Docs" {
+    let html = """
+        <meta charset='utf-8'><meta charset="utf-8"><b style="font-weight:normal;" id="docs-internal-guid-1f2e"><h2
+        dir="ltr"><span style="font-size:16pt;font-weight:400;white-space:pre;white-space:pre-wrap;">Hills</span></h2><p
+        dir="ltr"><span style="font-size:11pt;font-weight:700;text-decoration:none;white-space:pre-wrap;">One  </span><span
+        style="font-style:italic;text-decoration:underline">two</span></p><ul><li dir="ltr" aria-level="1"><p dir="ltr"
+        role="presentation"><span>a</span></p></li><ol><li dir="ltr" aria-level="2"><p dir="ltr">b</p></li></ol></ul></b>
+        """
+    assert(pasted_blocks(html) == """
+        heading(font_size("Hills"))
+        paragraph(strong(font_size("One  ")), em(underline("two")))
+        bullet_list(list_item(paragraph("a"), ordered_list(list_item(paragraph("b")))))
+        """)
+}
+
+test "Word" {
+    let html = """
+        <html xmlns:o="urn:schemas-microsoft-com:office:office"
+        xmlns="http://www.w3.org/TR/REC-html40">
+        <head>
+        <meta name=Generator content="Microsoft Word 15">
+        <!--[if gte mso 9]><xml>
+         <w:View>Normal</w:View>
+        </xml><![endif]-->
+        <style>
+        <!--
+         /* Style Definitions */
+         p.MsoNormal, li.MsoNormal
+            {mso-style-unhide:no;
+            font-size:12.0pt;}
+        @page WordSection1
+            {size:8.5in 11.0in;}
+        -->
+        </style>
+        </head>
+        <body lang=EN-US>
+        <!--StartFragment-->
+
+        <p class=MsoNormal>One <b style='mso-bidi-font-weight:normal'>two
+        three</b><o:p></o:p></p>
+
+        <p class=MsoListParagraph style='text-indent:-.25in;mso-list:l0 level1 lfo1'><![if !supportLists]><span
+        style='mso-list:Ignore'>·<span style='font:7.0pt "Times New Roman"'>&nbsp;&nbsp;
+        </span></span><![endif]>Item<o:p></o:p></p>
+
+        <!--EndFragment-->
+        </body>
+        </html>
+        """
+    assert(pasted_blocks(html) == """
+        paragraph(font_size("One "), strong(font_size("two three")))
+        paragraph("·", font_size("\u{a0}\u{a0} "), "Item")
+        """)
+}
+
+test "Excel" {
+    let html = """
+        <html xmlns:x="urn:schemas-microsoft-com:office:excel">
+        <head>
+        <style>
+        <!--table
+            {mso-displayed-decimal-separator:"\\.";}
+        .xl65
+            {font-weight:700;}
+        -->
+        </style>
+        </head>
+        <body link="#467886">
+        <table border=0 width=174 style='border-collapse:
+         collapse;width:130pt'>
+        <!--StartFragment-->
+         <col width=87 span=2 style='width:65pt'>
+         <tr height=21 style='height:16.0pt'>
+          <td height=21 class=xl65 width=87>a &lt; b</td>
+          <td align=right>12.5</td>
+         </tr>
+        <!--EndFragment-->
+        </table>
+        </body>
+        </html>
+        """
+    assert(pasted_html(html) == r#"1 paragraph(strong("a < b"), " 12.5") 1"#)
+}
+
+test "Pages" {
+    let html = """
+        <!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.01//EN" "http://www.w3.org/TR/html4/strict.dtd">
+        <html>
+        <head>
+        <title></title>
+        <meta name="Generator" content="Cocoa HTML Writer">
+        <style type="text/css">
+        p.p1 {margin: 0.0px 0.0px 0.0px 0.0px; font: 12.0px 'Helvetica Neue'}
+        span.s1 {text-decoration: underline}
+        </style>
+        </head>
+        <body>
+        <p class="p1">One<span class="Apple-converted-space">\u{a0} </span><span class="s1"><b>two</b></span></p>
+        <ul class="ul1">
+        <li class="li1">a</li>
+        </ul>
+        </body>
+        </html>
+        """
+    assert(pasted_blocks(html) == """
+        paragraph(font_size("One\u{a0} "), strong(underline(font_size("two"))))
+        bullet_list(list_item(paragraph("a")))
+        """)
+}
+
+test "Notion" {
+    let html = """
+        <meta charset='utf-8'><h1>Hills</h1>
+        <ul>
+        <li>a
+        <ul>
+        <li><strong>b</strong></li>
+        </ul>
+        </li>
+        </ul>
+        <pre><code class="language-javascript">let a = 1
+        let b = 2
+        </code></pre>
+        <!-- notionvc: 01234567-89ab-cdef-0123-456789abcdef -->
+        """
+    assert(pasted_blocks(html) == """
+        heading("Hills")
+        bullet_list(list_item(paragraph("a"), bullet_list(list_item(paragraph(strong("b"))))))
+        code_block("let a = 1\\nlet b = 2\\n")
+        """)
+}
+
+test "VS Code" {
+    let html = """
+        <meta charset='utf-8'><div style="color: #cccccc;font-family: Menlo, 'Courier New';font-size: 12px;white-space: pre;"><div><span
+        style="color: #569cd6;">if</span><span style="color: #cccccc;"> (a &lt; 2)  {</span></div><br><div>    }</div></div>
+        """
+    assert(pasted_blocks(html) == """
+        paragraph(font_size("if (a < 2)  {"))
+        paragraph(font_size(hard_break))
+        paragraph(font_size("    }"))
+        """)
+}
+
+test "Slack" {
+    let html = """
+        <meta charset='utf-8'><div class="p-rich_text_section" style="box-sizing: inherit; font-size: 15px;">See <a
+        class="c-link" data-stringify-link="https://example.org/" href="https://example.org/">this</a> <b
+        data-stringify-type="bold" style="box-sizing: inherit;">now</b><span class="c-mrkdwn__br"></span></div><ul
+        data-indent="0"><li data-stringify-indent="0">a</li></ul><ul data-indent="1"><li>b</li></ul>
+        """
+    assert(pasted_blocks(html) == """
+        paragraph(font_size("See "), link(font_size("this")), font_size(" "), strong(font_size("now")))
+        bullet_list(list_item(paragraph("a")))
+        bullet_list(list_item(paragraph("b")))
+        """)
+}
+
+test "Chrome and Safari" {
+    let chrome = """
+        <meta charset='utf-8'><span style="font-size: medium; font-weight: 400;">one<span>&nbsp;</span></span><b>two</b><br
+        class="Apple-interchange-newline">
+        """
+    assert(pasted_html(chrome) == r#"0 "one ", strong("two") 0"#)
+    let p = doc.Pool.new()
+    let s = paste_html(mut p, r#"one<span class="Apple-converted-space">&nbsp;</span>two"#, .Safari)
+    assert(shown_slice(p, s) == r#"0 "one two" 0"#)
+}

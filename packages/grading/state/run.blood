@@ -1,0 +1,85 @@
+/// Grading a document: reading its text, handing it out, and taking in what comes back.
+namespace grading
+
+/// Hands out the document as it is now, unless something is at work already. Then that answers first.
+fn State.run(mut s: State, p: doc.Pool, document: doc.Node, mut asks: Vec<Ask>) {
+    if s.work.is_busy { return }
+    s.work.is_busy = true
+    let has_settings = s.work.settings is .Some(own) && own == s.settings
+    let is_known = s.reading is .Some(r) && r.document == document
+    // With other settings the grader starts over, and then the document is read from the start too.
+    let edit: Option<grader.core.Edit> = if has_settings || is_known { s.follow(p, document) } else { .None }
+    if edit is .None {
+        match try read(p, document, mut s.known) {
+            .Ok(snapshot) => s.reading = .Some(Reading { document, snapshot })
+            .Err(unread) => {
+                asks.push(.Do(.Read([block.clone() for block in unread.blocks])))
+                s.unread = .Some(unread)
+                return
+            }
+        }
+    }
+    let .Some(r) = s.reading else { return }
+    s.work.id += 1
+    s.work.is_due = false
+    s.is_read = true
+    s.score = .None
+    if !is_known { asks.push(.Read) }
+    s.rules.ruling = .None
+    s.rules.is_due = s.settings.has_rules()
+    s.start_rules(mut asks)
+    let change: Change = if !has_settings {
+        s.work.settings = .Some(s.settings.clone())
+        s.work.found = []
+        .Open { settings: s.settings.clone(), text: r.snapshot.text.clone(), opaque: r.snapshot.opaque.clone() }
+    } else if edit is .Some(e) {
+        .Edit(e)
+    } else {
+        .All { text: r.snapshot.text.clone(), opaque: r.snapshot.opaque.clone() }
+    }
+    asks.push(.Do(.Grade { id: s.work.id, text: change }))
+}
+
+/// Changes the text that was read last for the document as it is now, if it can.
+priv fn State.follow(mut s: State, p: doc.Pool, document: doc.Node) -> Option<grader.core.Edit> {
+    let r = s.reading.take()?
+    let edit = r.follow(p, document)
+    s.reading = .Some(r)
+    edit
+}
+
+/// Runs somebody's rules on the last text, one text after the other.
+fn State.start_rules(mut s: State, mut asks: Vec<Ask>) {
+    if s.rules.is_busy || !s.rules.is_due { return }
+    s.rules.is_due = false
+    let .Some(r) = s.reading else { return }
+    if s.work.is_due { return }
+    s.rules.is_busy = true
+    asks.push(.Rule { id: s.work.id, text: r.snapshot.text.clone() })
+}
+
+/// Takes in the answer to a job, and says whether it was the grade of the text as it is now.
+fn State.learn(mut s: State, move done: Done) -> bool {
+    s.work.is_busy = false
+    match move done {
+        .Read(prose) => if s.unread.take() is .Some(unread) { s.known.learn(unread, move prose) }
+        .Graded { id, grade } => {
+            grade.update(mut s.work.found)
+            if id == s.work.id && !s.work.is_due {
+                s.score = .Some(Score { score: grade.score, counts: grade.counts })
+                return true
+            }
+        }
+        .Failed => {
+            s.unread = .None
+            s.work.settings = .None
+            s.work.has_worker = false
+        }
+    }
+    false
+}
+/// Shows what an answer says about the document. When that has changed in the meantime, it is graded again at once.
+fn State.hear(mut s: State, move done: Done, p: doc.Pool, document: doc.Node, mut asks: Vec<Ask>) {
+    let is_hopeless = done is .Failed && !s.work.has_worker
+    if s.learn(move done) { s.show(p, document) } else if !s.work.is_timed && !is_hopeless { s.run(p, document, mut asks) }
+}

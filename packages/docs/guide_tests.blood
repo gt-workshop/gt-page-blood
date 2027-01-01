@@ -1,0 +1,96 @@
+namespace docs
+
+/// Reads a guide without colors, in the place of the one about documents.
+fn read(text: str) -> Guide fails { Flaw } { read_guide(PLACES[1], text, { _, _ => .None })? }
+const INTRO: str = "# Title\n\nA short description.\n\n"
+
+test "every guide has its own address, and each product begins with a quickstart" {
+    let paths = Set.new<str>()
+    for place in PLACES { paths.insert(place.path()) }
+    assert paths.len() == PLACES.len()
+    assert [product.name() for product in PRODUCTS] == ["GT Page", "gt-grader"]
+    for product in PRODUCTS {
+        let own = [place.clone() for place in PLACES if place.product == product]
+        assert own[0].is_first() && own[0].path() == product.path()
+        assert own[0].file() == "${product.path()}/index.md"
+        let groups: Vec<str> = []
+        for place in own { if !groups.contains(place.group) { groups.push(place.group.clone()) } }
+        assert groups == [START, GUIDES, REFERENCE]
+    }
+}
+
+test "a guide starts with its title and its description" {
+    let guide = read("$INTRO## First part\n\nSome *words*.\n\n```ts\nconst code = 1;\n```\n\n- more\n\n## Second part\n\nThe `end`.\n")?
+    assert guide.title == "Title" && guide.description == "A short description."
+    assert guide.path == "page/documents" && guide.label() == "Title"
+    let sections = [(one.id.clone(), one.title.clone(), one.text.clone()) for one in guide.sections]
+    // The code isn't part of what a section says.
+    let expected: Vec<(str, str, str)> = [("first-part", "First part", " Some words. more"), ("second-part", "Second part", " The end.")]
+    assert sections == expected
+    assert read_guide(PLACES[0], INTRO, { _, _ => .None })?.label() == "Quickstart"
+}
+
+test "a guide without a description, or with headings that links can't tell apart" {
+    for text in ["", "# Title", "# Title\n\n## Heading", "## Title\n\nA short description.", "A short description."] {
+        assert (try read(text)) is .Err(.NoDescription)
+    }
+    assert (try read("$INTRO## !!!")) is .Err(.BadHeading(_))
+    assert (try read("$INTRO## Try it!\n\n## Try it")) is .Err(.BadHeading(title)) && title == "Try it"
+}
+
+test "the address of a section" {
+    for (title, id) in [
+        ("Save and restore a version", "save-and-restore-a-version"), ("What’s new?", "what-s-new")
+        ("`grade(text, options)`", "grade-text-options"), ("  — 2 × 3 —  ", "2-3"), ("Über", "ber"), ("…", "")
+    ] { assert id_of(title) == id }
+}
+
+test "only code in a language that is known has colors" {
+    let text = "$INTRO## Demo\n\n```ts\nlet a = '<b>';\n```\n\n```text\nlet b;\n```\n"
+    let guide = read_guide(PLACES[1], text, { lang, code => if lang == "ts" { .Some("<i>${code.len()}</i>") } else { .None } })?
+    let html = guide_body(site_of(guide.clone()), guide)
+    assert html.contains("<code><i>14</i></code>") && html.contains("<code>let b;</code>")
+}
+priv fn site_of(move g: Guide) -> Site { Site { guides: [move g], editor: "https://gt.page/", origin: "https://docs.example" } }
+
+test "where links lead" {
+    let guide = read("$INTRO## Links\n\n[here](/page/documents#links) [the editor](https://gt.page) [nobody](/page/nothing)")?
+    let html = guide_body(site_of(guide.clone()), guide)
+    assert html.contains("<a class=\"active\" href=\"/page/documents#links\" aria-current=\"page\">here</a>")
+    assert html.contains("<a href=\"https://gt.page/\" target=\"_blank\" rel=\"noreferrer\">the editor<svg")
+    assert html.contains("<a href=\"/page/nothing\" target=\"_blank\" rel=\"noreferrer\">nobody<svg")
+}
+
+test "what the page of a guide says about itself" {
+    let guide = read("# A & B\n\nSay \"hi\".\n\n## Part\n\nText.")?
+    let head = Head { logo: "/logo.svg", font: "/font.woff2", styles: "<style>a{}</style>", early: "early()", scripts: "<script>late()</script>" }
+    let html = write_guide(site_of(guide.clone()), guide, head)
+    assert html.starts_with("<!DOCTYPE html><html lang=\"en-US\"><head><meta charset=\"utf-8\">")
+    for part in [
+        "<title>A &amp; B | GT Page Docs</title>", "<meta name=\"description\" content=\"Say &quot;hi&quot;.\">"
+        "<link rel=\"alternate\" type=\"text/plain\" href=\"/page/documents.md\">", "<link rel=\"describedby\" href=\"/llms.txt\">"
+        "<script>early()</script><style>a{}</style><script>late()</script></head><body><a"
+        "/edit/main/apps/docs/content/page/documents.md\"", "/issues/new?title=%2Fpage%2Fdocuments\""
+        "https%3A%2F%2Fdocs.example%2Fpage%2Fdocuments.md\""
+    ] { assert html.contains(part) }
+    let missing = write_missing(head)
+    assert missing.contains("<title>GT Page Docs</title>") && missing.contains("<h1>Page not found</h1>")
+}
+
+test "the guides as text" {
+    let guide = read(INTRO)?
+    let list = write_index([guide.listed(), Listed { product: .Grader, path: "grader", title: "Start", description: "It." }], "https://a.example")
+    assert list == """
+# GT Page and gt-grader documentation
+
+## GT Page
+
+- [Title](https://a.example/page/documents.md): A short description.
+
+## gt-grader
+
+- [Start](https://a.example/grader.md): It.
+
+"""
+    assert write_full(Site { guides: [guide.clone(), guide.clone()], editor: "", origin: "" }) == "$INTRO\n$INTRO"
+}

@@ -1,0 +1,83 @@
+/// Where a link leads, and going there.
+namespace page.editor.links
+
+@derive(Copy, Eq, Show)
+pub enum Destination {
+    /// A page on the web or someone's mail, which opens in a window of its own.
+    Site
+    /// A heading of the same document, which starts at this position.
+    Heading(u64)
+    /// A file beside the document.
+    File
+}
+
+/// Where an address in the document leads, or nothing when it can't be reached from here.
+pub fn destination(s: page.State, href: str) -> Option<Destination> {
+    if can_open_link(s, href) { return .Some(.Site) }
+    if href.starts_with("#") { return .Some(.Heading(find_heading(s, href)?)) }
+    if doc.markdown.is_link(href) && !doc.markdown.is_safe_link(href) && page.links.can_follow(s) { .Some(.File) } else { .None }
+}
+
+/// Goes where an address leads, if it leads anywhere.
+pub fn go(mut s: page.State, href: str, mut c: view.Commands<page.Msg, page.Job>) {
+    match destination(s, href) {
+        .Some(.Site) => c.run(.LinkAddress(.Visit(href.clone())))
+        .Some(.Heading(at)) => reveal(mut s, at, mut c)
+        .Some(.File) => page.links.go(mut s, href, mut c)
+        .None => ()
+    }
+}
+/// Goes to a heading of the document, by its number.
+pub fn go_to_heading(mut s: page.State, index: u64, mut c: view.Commands<page.Msg, page.Job>) {
+    let .Some(o) = s.editor.open else { return }
+    let found = headings(o.pool, o.now.doc)
+    if index < found.len() { reveal(mut s, found[index].at, mut c) }
+}
+priv fn reveal(mut s: page.State, heading: u64, mut c: view.Commands<page.Msg, page.Job>) {
+    page.editor.mdx.open_around(mut s, heading)
+    page.editor.ask(mut c, .Reveal(heading))
+}
+
+priv struct Heading { at: u64, title: str }
+/// The title and all the headings of a document.
+priv fn headings(p: doc.Pool, root: doc.Node) -> Vec<Heading> {
+    let out: Vec<Heading> = []
+    p.descendants(root) { n, at, _, _ =>
+        if p.type_of(n) is .Title | .Heading { out.push(Heading { at, title: p.text_between(n, 0, p.content(n).size(), .{}) }) }
+        !p.type_of(n).is_textblock()
+    }
+    out
+}
+/// Where the heading is that an address such as `#usage` names.
+priv fn find_heading(s: page.State, hash: str) -> Option<u64> {
+    let .Some(o) = s.editor.open else { return .None }
+    let found = headings(o.pool, o.now.doc)
+    let titles: Vec<str> = [h.title.clone() for h in found]
+    .Some(found[library.heading_index(titles, hash)?].at)
+}
+
+/// An element that opens an address: a link for what is on the web, and else a button, because a browser can't know where
+/// the address leads. `msg` opens it then. An address that leads nowhere has only what `otherwise` draws.
+pub fn opener(
+    mut v: view.View<page.Msg>, s: page.State, href: str, label: str, move msg: page.Msg
+    otherwise: |mut view.View<page.Msg>| -> (), body: |mut view.View<page.Msg>| -> ()
+) {
+    match destination(s, href) {
+        .None => otherwise(mut v)
+        .Some(.Site) => v.a("") { mut v =>
+            v.href(href)
+            v.title(href)
+            v.attr(.Target, "_blank")
+            v.attr(.Rel, "noopener noreferrer")
+            if !label.is_empty() { v.label(label) }
+            v.attr(.Draggable, "false")
+            body(mut v)
+        }
+        .Some(_) => v.button("open-link") { mut v =>
+            v.title(href)
+            if !label.is_empty() { v.label(label) }
+            v.on_click(msg.clone())
+            body(mut v)
+        }
+    }
+}

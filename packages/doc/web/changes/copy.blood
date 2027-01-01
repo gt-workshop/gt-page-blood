@@ -1,0 +1,115 @@
+/// Reading a part of the page as a part of the document. What the view has drawn itself stands for what it was drawn for,
+/// and everything else is read like any HTML.
+namespace doc.web
+
+/// A copy of some nodes of the page as a plain tree, with the nodes themselves in the same order.
+priv struct PageCopy {
+    tree: doc.html.Tree
+    nodes: Vec<js.Node>
+    /// Whether somebody may have edited them, so that they can have the mistakes that browsers make then.
+    is_edited: bool
+}
+
+/// Copies the nodes of an element from an index up to another one. They are the children of the first element there.
+priv fn copy_nodes(around: js.Node, first: u64, last: u64, is_edited: bool) -> PageCopy {
+    let copy = PageCopy { tree: doc.html.Tree.new(around.tag()), nodes: [around], is_edited }
+    let at = around.at(first)
+    for _ in first..last {
+        let .Some(n) = at else { break }
+        copy.add(doc.html.ROOT, n)
+        at = n.next()
+    }
+    copy
+}
+priv fn PageCopy.add(mut copy: PageCopy, parent: u64, n: js.Node) {
+    if n.is_text() {
+        let _ = copy.tree.add_text(parent, n.data())
+        copy.nodes.push(n)
+        return
+    }
+    if !n.is_element() {
+        let _ = copy.tree.add_comment(parent, "")
+        copy.nodes.push(n)
+        return
+    }
+    let is_item = copy.is_edited && is_lost_item(n)
+    let i = copy.tree.add_element(parent, if is_item { "li" } else { n.tag() })
+    copy.nodes.push(n)
+    if is_item { return }
+    for a in attributes_of(n) { copy.tree.add_attribute(i, a.name, a.value) }
+    let at = n.first()
+    while at is .Some(child) {
+        copy.add(i, child)
+        at = child.next()
+    }
+}
+/// Whether Safari has put a `br` in the place of a whole item, whose last character somebody deleted.
+priv fn is_lost_item(n: js.Node) -> bool {
+    browser().safari && n.tag() == "br" && part_of(n) is .None && n.parent() is .Some(list) && list.tag() is "ul" | "ol"
+}
+priv fn attributes_of(n: js.Node) -> Vec<doc.html.Attribute> {
+    js.expr("Array.from(#0.attributes, ({ name, value }) => ({ name, value }))")
+}
+/// The number of a node that is the one with number `i` or inside of it.
+priv fn number_of(nodes: Vec<js.Node>, t: doc.html.Tree, n: js.Node, i: u64) -> Option<u64> {
+    for k in i..nodes.len() { if nodes[k].same(n) { return if t.contains(i, k) { .Some(k) } else { .None } } }
+    .None
+}
+
+/// What an element stands for, where the view knows that better than the usual rules. `added` are the nodes that
+/// somebody has just put into the page.
+priv fn rule_on_page(nodes: Vec<js.Node>, t: doc.html.Tree, i: u64, added: Vec<js.Node>) -> Option<doc.html.Rule> {
+    let n = nodes[i]
+    if part_of(n) is .Some(part) { return part.rule(nodes, t, i, added) }
+    if n.tag() == "img" && n.has_attribute("mark-placeholder") { return .Some(.Ignore) }
+    if t.name(i) != "br" { return .None }
+    // The last one in a block only keeps it open. Safari also puts them between the rows and cells of a table.
+    let .Some(around) = n.parent() else { return .None }
+    let is_last = around.last() is .Some(last) && last.same(n)
+    if is_last || browser().safari && around.tag() is "tr" | "table" { .Some(.Ignore) } else { .None }
+}
+priv fn Part.rule(
+    t: Part, nodes: Vec<js.Node>, tree: doc.html.Tree, i: u64, added: Vec<js.Node>
+) -> Option<doc.html.Rule> {
+    match t.sort() {
+        .Caret | .Filler => .Some(.Ignore)
+        .Composed => .None
+        // Its element is there for a decoration.
+        .Text => if t.innermost_wrapper() is .Some(n) && number_of(nodes, tree, n, i) is .Some(k) && k != i {
+            .Some(.SkipTo(k))
+        } else { .Some(.Skip) }
+        .Mark => {
+            if t.damage() & DAMAGED_ELEMENT != 0 { return .None }
+            let mark = t.use { mut k => pool().mark_at(k.marks, k.mark).to_owned() }
+            .Some(.Mark(mark, number_of(nodes, tree, t.inside()?, i) ?? i))
+        }
+        .Node => {
+            let p = pool()
+            let n = t.node()?
+            let kind = p.kind(n).to_owned()
+            if t.inside() is .None { return .Some(.Made(kind, p.content(n))) }
+            let .Some(inside) = t.found_inside(added) else { return .Some(.Made(kind, p.empty())) }
+            .Some(.Node(kind, number_of(nodes, tree, inside, i) ?? i))
+        }
+    }
+}
+/// The element that a decoration has put right around a text.
+priv fn Part.innermost_wrapper(t: Part) -> Option<js.Node> {
+    let at = t.own().parent()
+    while at is .Some(n) && !n.same(t.dom()) && !is_wrapper(n) { at = n.parent() }
+    at
+}
+/// The element with what is in a node. Chrome likes to make that anew while somebody deletes something, so it can be
+/// another one than the view has made.
+priv fn Part.found_inside(t: Part, added: Vec<js.Node>) -> Option<js.Node> {
+    let inside = t.inside()?
+    if t.dom().contains(inside) { return .Some(inside) }
+    for back in 1..=t.count() {
+        if t.child(t.count() - back).dom().parent() is .Some(around) && t.dom().contains(around) { return .Some(around) }
+    }
+    for n in added {
+        let is_new_below = n.parent() is .Some(around) && has_node_in(added, around)
+        if n.is_element() && !is_new_below && t.dom().contains(n) { return .Some(n) }
+    }
+    .None
+}

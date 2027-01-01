@@ -1,0 +1,159 @@
+/// The box of an element: its shadows, its background, its border and the line around it.
+namespace paint
+
+/// Paints all of that for an element with this style, `at` being its box with the border. There are `scale` pixels to
+/// a point, and everything is put on whole ones, as in a browser. A picture in the background is up to the caller.
+pub fn Canvas.dress(mut c: Canvas, at: Rect, style: styles.Style, scale: f64) {
+    let box = at.snapped(scale)
+    let corners = corners_of(style.paint.radius, box)
+    // The first shadow is over the others.
+    for i in 0..style.paint.shadows.len() {
+        let shadow: view styles.Shadow = style.paint.shadows[style.paint.shadows.len() - 1 - i]
+        if !shadow.inside { c.shade(box, corners, shadow) }
+    }
+    let edges = lines_of(style.frame.border, scale)
+    let colors = style.paint.border_color
+    let is_even = edges.left == edges.top && edges.right == edges.top && edges.bottom == edges.top
+        && colors.left == colors.top && colors.right == colors.top && colors.bottom == colors.top
+    c.add(.Fill(Fill {
+        at: box
+        color: style.paint.background
+        corners
+        line: if is_even { edges.top } else { 0.0 }
+        line_color: colors.top
+    }))
+    if style.paint.picture is .Gradient(g) { c.bands(box, g) }
+    c.shade_inside(box.within(edges), corners_within(corners, edges.top), style.paint.shadows)
+    if !is_even { c.sides(box, edges, colors) }
+}
+
+/// The line around an element, such as the one of the field that has the focus. It is painted after everything that is
+/// inside of the element.
+pub fn Canvas.outline(mut c: Canvas, at: Rect, style: styles.Style, scale: f64) {
+    let o = style.paint.outline
+    if o.width <= 0.0 { return }
+    let box = at.snapped(scale)
+    let by = o.offset + o.width
+    let corners = corners_around(corners_of(style.paint.radius, box), by)
+    c.add(.Fill(Fill { at: box.grown(by), corners, line: o.width, line_color: o.color }))
+}
+
+/// The round corners of a box. Together they are never larger than it.
+pub fn corners_of(radius: styles.Corners, at: Rect) -> Corners {
+    let side = std.num.min(at.w, at.h)
+    let c = Corners {
+        top_left: radius.top_left.within(side)
+        top_right: radius.top_right.within(side)
+        bottom_right: radius.bottom_right.within(side)
+        bottom_left: radius.bottom_left.within(side)
+    }
+    let most = std.num.max(
+        std.num.max((c.top_left + c.top_right) / at.w, (c.bottom_left + c.bottom_right) / at.w)
+        std.num.max((c.top_left + c.bottom_left) / at.h, (c.top_right + c.bottom_right) / at.h)
+    )
+    if !(most > 1.0) { return c }
+    Corners {
+        top_left: c.top_left / most
+        top_right: c.top_right / most
+        bottom_right: c.bottom_right / most
+        bottom_left: c.bottom_left / most
+    }
+}
+/// The corners on the inside of a border, and those of a line around the box. Sharp ones stay sharp.
+pub fn corners_within(c: Corners, border: f64) -> Corners { each_corner(c, -border) }
+pub fn corners_around(c: Corners, by: f64) -> Corners { each_corner(c, by) }
+priv fn each_corner(c: Corners, by: f64) -> Corners {
+    Corners {
+        top_left: shifted(c.top_left, by)
+        top_right: shifted(c.top_right, by)
+        bottom_right: shifted(c.bottom_right, by)
+        bottom_left: shifted(c.bottom_left, by)
+    }
+}
+priv fn shifted(radius: f64, by: f64) -> f64 { if radius > 0.0 { std.num.max(radius + by, 0.0) } else { 0.0 } }
+
+/// Borders on whole pixels. Each is rounded down, but one that is there can be seen.
+pub fn lines_of(border: styles.Edges<f64>, scale: f64) -> styles.Edges<f64> {
+    styles.Edges<f64> {
+        top: line_of(border.top, scale)
+        right: line_of(border.right, scale)
+        bottom: line_of(border.bottom, scale)
+        left: line_of(border.left, scale)
+    }
+}
+pub fn line_of(width: f64, scale: f64) -> f64 {
+    if width <= 0.0 { 0.0 } else { std.num.max(std.f64.floor(width * scale), 1.0) / scale }
+}
+
+/// Borders that aren't the same on all sides.
+priv fn Canvas.sides(mut c: Canvas, at: Rect, edges: styles.Edges<f64>, colors: styles.Edges<styles.Color>) {
+    c.fill(rect(at.x, at.y, at.w, edges.top), colors.top)
+    c.fill(rect(at.x, at.bottom() - edges.bottom, at.w, edges.bottom), colors.bottom)
+    let between = at.h - edges.top - edges.bottom
+    c.fill(rect(at.x, at.y + edges.top, edges.left, between), colors.left)
+    c.fill(rect(at.right() - edges.right, at.y + edges.top, edges.right, between), colors.right)
+}
+
+priv fn Canvas.shade(mut c: Canvas, box: Rect, corners: Corners, s: styles.Shadow) {
+    let at = box.grown(s.spread)
+    let around = corners_around(corners, s.spread)
+    if s.blur > 0.0 {
+        c.add(.Shadow(Shadow { at: at.moved(s.x, 0.0), corners: around, y: s.y, blur: s.blur, color: s.color }))
+        if s.x != 0.0 { c.shade_beside(at, s) }
+    } else {
+        // Without a blur it is a line around the box.
+        c.add(.Fill(Fill { at: at.moved(s.x, s.y), corners: around, line: s.spread, line_color: s.color }))
+    }
+}
+
+/// A shadow isn't painted under its own box. When it has moved to a side, this is the part of that which is seen.
+priv fn Canvas.shade_beside(mut c: Canvas, box: Rect, s: styles.Shadow) {
+    let far = std.f64.abs(s.x)
+    let at: f64 = 0.0
+    while at < far {
+        let wide = std.num.min(0.5, far - at)
+        // How dark a shadow is at this distance inside of its edge.
+        let share = 0.5 * (1.0 + gauss((at + wide / 2.0) / (s.blur / 2.0)))
+        let x = if s.x < 0.0 { box.x - far + at } else { box.right() + far - at - wide }
+        c.fill(rect(x, box.y, wide, box.h), styles.Color { a: s.color.a * share, ..s.color })
+        at += wide
+    }
+}
+
+/// How much of a bell curve is within this many widths of its middle.
+priv fn gauss(n: f64) -> f64 {
+    // Abramowitz and Stegun, 7.1.26, for the error function of n / sqrt(2).
+    let x = std.f64.abs(n) / 1.4142135623730951
+    let t = 1.0 / (1.0 + 0.3275911 * x)
+    let sum = ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t
+    let y = 1.0 - sum * std.f64.exp(-x * x)
+    if n < 0.0 { -y } else { y }
+}
+
+/// Shadows that fall into the box. Ours aren't blurred, so they are lines along its edges.
+priv fn Canvas.shade_inside(mut c: Canvas, box: Rect, corners: Corners, shadows: Vec<styles.Shadow>) {
+    for s in shadows {
+        if !s.inside { continue }
+        if s.x == 0.0 && s.y == 0.0 {
+            c.add(.Fill(Fill { at: box, corners, line: s.spread, line_color: s.color }))
+            continue
+        }
+        let edges = styles.Edges<f64> {
+            top: std.num.max(s.spread + s.y, 0.0)
+            right: std.num.max(s.spread - s.x, 0.0)
+            bottom: std.num.max(s.spread - s.y, 0.0)
+            left: std.num.max(s.spread + s.x, 0.0)
+        }
+        c.sides(box, edges, styles.Edges<styles.Color> { top: s.color, right: s.color, bottom: s.color, left: s.color })
+    }
+}
+
+/// A gradient from the bottom to the top whose colors don't run into each other, which is the only kind that we have.
+priv fn Canvas.bands(mut c: Canvas, box: Rect, g: styles.Gradient) {
+    let from: f64 = 0.0
+    for stop in g.stops {
+        let to = std.num.min(stop.at.within(box.h), box.h)
+        if to > from { c.fill(between(box.x, box.bottom() - to, box.right(), box.bottom() - from), stop.color) }
+        from = std.num.max(from, to)
+    }
+}

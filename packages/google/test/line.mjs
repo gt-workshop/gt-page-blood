@@ -27,7 +27,8 @@ const lines = new Map();
 /** Gives a request to the client that the session with this token has, as Google would answer it. */
 globalThis.googleReply = async (asked) => {
   const { token, ...request } = JSON.parse(asked);
-  return lines.get(token.replace('Bearer ', ''))(request);
+  // A test can have several tokens for the same client, such as `s1.2`.
+  return lines.get(token.replace(/^Bearer /, '').split('.')[0])(request);
 };
 
 /** Google's form of a comment that a client answers with. */
@@ -74,6 +75,11 @@ function serve(client) {
       return { id };
     },
   };
+  // The list of all files has no file in its address, and neither has the one that a new document comes from.
+  const lists = {
+    GET: async () => ({ files: (await client.recent()).map(({ id, title, modified }) => ({ id, name: title, modifiedTime: modified })) }),
+    POST: async (_url, _ids, { title }) => ({ documentId: await client.create(title) }),
+  };
   const comments = {
     GET: async (_url, [id]) => ({ comments: (await client.comments(id)).map(commented) }),
     POST: async (_url, [id, , thread], { content, quotedFileContent, action }) => {
@@ -86,9 +92,9 @@ function serve(client) {
   };
   return async ({ method, url, body }) => {
     const address = new URL(url);
-    const [, kind, path] = address.pathname.match(/^\/(drive|v1)\/(?:v3\/files|documents)\/(.*?)(?::batchUpdate)?$/);
-    const ids = path.split('/').map(decodeURIComponent);
-    const call = kind === 'v1' ? files : ids.length > 1 ? comments : drive;
+    const [, kind, path] = address.pathname.match(/^\/(drive|v1)\/(?:v3\/files|documents)(?:\/(.*?))?(?::batchUpdate)?$/);
+    const ids = path?.split('/').map(decodeURIComponent);
+    const call = !ids ? lists : kind === 'v1' ? files : ids.length > 1 ? comments : drive;
     try {
       return '200' + JSON.stringify((await call[method](address, ids, body && JSON.parse(body))) ?? {});
     } catch (error) {
