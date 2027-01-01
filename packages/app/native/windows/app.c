@@ -310,6 +310,7 @@ double gt_app_blink(void) {
 // Chromium has its own colors for what is selected here.
 uint32_t gt_app_selected(bool is_dark) { return (void)is_dark, 0; }
 uint32_t gt_app_selected_behind(bool is_dark) { return (void)is_dark, 0; }
+bool gt_app_wants_contrast(void) { return false; }
 void gt_app_minimize(uint64_t number) { ShowWindow(blood_win_hwnd_for_host(number), SW_MINIMIZE); }
 void gt_app_maximize(uint64_t number) {
     HWND window = blood_win_hwnd_for_host(number);
