@@ -70,7 +70,7 @@ const refused = () => ({
 function comparison(t) {
   let answer;
   const requests = theirNet(t, () => answer);
-  const timeless = (list) => list.map(({ wait, ...rest }) => rest);
+  const timeless = (list) => list.map(({ wait: _, ...rest }) => rest);
   return async (next, theirs, ours) => {
     answer = next;
     requests.length = 0;
