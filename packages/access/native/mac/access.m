@@ -328,6 +328,17 @@ void gt_access_close(uint64_t number) {
     }
 }
 
+// Has the system's Zoom show where somebody writes, or what has got the focus. Zoom counts from the top of the first screen, where
+// windows count from its bottom.
+void gt_access_guide_zoom(uint64_t window, double x, double y, double w, double h, bool is_cursor) {
+    if (!UAZoomEnabled()) return;
+    @autoreleasepool {
+        CGRect at = [window_of(window) onScreen:@[ @(x), @(y), @(w), @(h) ]];
+        at.origin.y = NSMaxY(NSScreen.screens.firstObject.frame) - CGRectGetMaxY(at);
+        UAZoomChangeFocus(&at, is_cursor ? &at : NULL, is_cursor ? kUAZoomFocusTypeInsertionPoint : kUAZoomFocusTypeOther);
+    }
+}
+
 bool gt_access_is_asked(uint64_t window) { return window_of(window).isAsked; }
 
 // These things aren't there any more.
