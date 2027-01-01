@@ -11,6 +11,7 @@ import { availableParallelism, homedir, loadavg } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { serveApp } from './app/server.mjs';
 import { openBrowser } from './browser.mjs';
 import { compare } from './difference.mjs';
 import { play } from './play.mjs';
@@ -37,7 +38,7 @@ const without = options.without?.join(', ');
 
 // `top-bar` is the name of a file, and the group is called “top bar”.
 const plain = (text) => text.toLowerCase().replaceAll('-', ' ');
-const scenes = (await loadScenes()).filter(
+let scenes = (await loadScenes()).filter(
   ({ name, group }) =>
     !words.length ||
     words.some((word) => plain(`${group} ${name}`).includes(plain(word)))
@@ -66,6 +67,10 @@ const results =
     'compare',
     basename(dirname(root))
   );
+// Only the original can be played as the app so far.
+const unplayed = options.same ? [] : scenes.filter((scene) => scene.app);
+scenes = scenes.filter((scene) => !unplayed.includes(scene));
+const app = scenes.some((scene) => scene.app) && (await serveApp());
 const sides = [
   { name: 'original', url: options.original },
   { name: 'new', url: options.same ? options.original : options.new },
@@ -174,7 +179,11 @@ function report(scene, [original, other]) {
 
 const started = performance.now();
 const tasks = scenes.flatMap((scene) =>
-  sides.map((side, index) => ({ scene, side, index }))
+  sides.map((side, index) => ({
+    scene,
+    side: scene.app ? { ...side, ...app } : side,
+    index,
+  }))
 );
 const plays = new Map(scenes.map((scene) => [scene, []]));
 const totals = { scenes: 0, captures: 0, different: 0, failed: 0 };
@@ -203,6 +212,8 @@ await Promise.all(
   Array.from({ length: Math.min(pages, tasks.length) }, () => lane())
 );
 
+if (app) app.close();
+
 const seconds = ((performance.now() - started) / 1000).toFixed(1);
 const parts = [
   `${totals.scenes} of ${scenes.length} scenes are the same`,
@@ -210,6 +221,11 @@ const parts = [
   totals.failed && `${totals.failed} stopped early`,
 ].filter(Boolean);
 console.log(
-  `\n${parts.join(', ')}. ${totals.captures} captures of each version in ${seconds} s.${without ? `\nLeft out of this run: ${without}` : ''}`
+  `\n${parts.join(', ')}. ${totals.captures} captures of each version in ${seconds} s.`
 );
+if (without) console.log(`Left out of this run: ${without}`);
+if (unplayed.length)
+  console.log(
+    `Left out of this run: ${unplayed.length} scenes of the app, which only --same can play so far.`
+  );
 process.exitCode = totals.different || totals.failed ? 1 : 0;

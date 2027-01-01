@@ -1,7 +1,7 @@
 /// The document that is open: the page with its text, the toolbar above it, and what follows from every change.
 ///
 /// Each platform has a view that draws the text and hears what people do in it. That view never changes the document. It
-/// sends [[Msg.Edit]], asks [[press]] what a key does, and then shows [[Open.now]].
+/// sends [[Msg.Edit]], asks [[press]] what a key does, and then shows [[Open.now]] with [[Open.decorations]].
 namespace page.editor
 
 pub struct State {
@@ -22,6 +22,10 @@ pub struct Open {
     pub pool: doc.Pool
     /// What it says, what is selected and what can be undone.
     pub now: doc.State
+    /// How often an edit wanted the person to see the place of the selection. The view scrolls there when this grows.
+    pub scrolls: u64 = 0
+    /// The images in a selected text.
+    images: doc.decorations.DecorationSet
     /// Whether the rest of GT Page still has to follow an edit. See [[settle]].
     is_behind: bool = true
     /// The text as the library has it, and what reads the changes for it.
@@ -51,6 +55,8 @@ pub enum Msg {
 /// What only the view of the document can do. Each platform does it at once.
 pub enum Ask {
     Focus
+    /// Gives a page without any text the focus, so that someone can start to write. A browser may only allow that once they do.
+    Invite
     /// Makes the selected text larger or smaller. Only the page knows how large it is without a size of its own. Answers
     /// with [[Msg.Edit]].
     Resize(doc.SizeChange)
@@ -77,6 +83,8 @@ pub fn ask(mut c: view.Commands<page.Msg, page.Job>, move what: Ask) { c.run(.Do
 
 /// What commands call the element that the document is in.
 pub const DOCUMENT: str = "document"
+/// What the document is called for somebody who doesn't see it.
+pub const DOCUMENT_BODY: str = "Document body"
 
 // Editing.
 
@@ -85,7 +93,11 @@ priv fn edit(mut s: page.State, move tr: doc.Transaction, mut c: view.Commands<p
     let now = s.now
     let was = std.mem.take(mut s.editor.open)
     let .Some(o) = move was else { return }
+    let selected = o.now.selection
+    if tr.scroll_into_view { o.scrolls += 1 }
     o.now.apply(mut o.pool, mut tr, now)
+    if page.editor.links.auto_link(o.now, mut o.pool, selected, tr) is .Some(link) { o.now.apply(mut o.pool, mut link, now) }
+    o.images = selected_images(o.pool, o.now)
     o.is_behind = true
     s.editor.open = .Some(move o)
     c.later(.Editor(.Settle))
@@ -136,7 +148,7 @@ pub fn follow(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
         s.problem = library.INVALID_DOCUMENT.text()
         return
     }
-    if is_blank(o) { ask(mut c, .Focus) }
+    if is_blank(o) { ask(mut c, .Invite) }
     s.editor.open = .Some(move o)
     settle(mut s, mut c)
 }
@@ -144,7 +156,8 @@ priv fn read(d: library.Document, generation: u32) -> Option<Open> {
     let pool = doc.Pool.new()
     let .Ok(page) = try pool.from_json(d.content) else { return .None }
     let now = doc.State.new(pool, page)
-    .Some(Open { id: d.id.clone(), pool, now, known: page, reader: library.Reader.new(), generation })
+    let images = selected_images(pool, now)
+    .Some(Open { id: d.id.clone(), pool, now, images, known: page, reader: library.Reader.new(), generation })
 }
 /// Whether the page is a single empty paragraph, where the person wants to start writing.
 priv fn is_blank(o: Open) -> bool {

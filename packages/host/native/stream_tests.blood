@@ -1,0 +1,103 @@
+namespace host.native
+
+test "a stream is over at the event that somebody waits for" {
+    provide { Machine, System, Near(near()) } {
+        let server = Stub.open()?
+        defer server.close()
+        let has_first = std.sync.WaitFlag.new()
+        defer has_first.close()
+        scope {
+            let end = fork {
+                try {
+                    let fd = server.accept()?
+                    defer std.sys.Net.close_quiet(move fd)
+                    let _ = hear(fd)?
+                    say(fd, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\u{FEFF}data: one\n\nda")?
+                    // The rest comes only after somebody has read the first event.
+                    let _ = has_first.wait_timeout(5000000000)
+                    std.sys.Net.send(fd, b"ta: zw\xC3")?
+                    std.sys.Net.send(fd, b"\xB6lf\r\n\r\ndata: last\n\ndata: more\n\ndata")?
+                    hear(fd)?
+                } catch { std.sys.IoError { .. } => "broken" }
+            }
+            errdefer end.cancel()
+            let seen: Vec<str> = []
+            let answer = host.Net.send_until(server.request("/"), { data =>
+                seen.push(data.clone())
+                has_first.notify_all()
+                data == "last"
+            })?
+            assert seen == ["one", "zwölf", "last"]
+            assert answer.body == "data: one\n\ndata: zwölf\r\n\r\ndata: last\n\n" && answer.has_mark && answer.status == 200
+            // The server would go on, but the connection is closed.
+            assert end.join_ok() == ""
+        }
+    }
+}
+
+test "a stream that ends before is an answer like any other" {
+    provide { Machine, System, Near(near()) } {
+        let server = Stub.open()?
+        defer server.close()
+        scope {
+            let asked = fork { server.answer([answer("401 No", raw("{\"error\": 1}")), page("data: a\n\ndata: b\n\n"), page("data: a\n\ndata: b")]) }
+            errdefer asked.cancel()
+            let count: u32 = 0
+            let refused = host.Net.send_until(server.request("/"), { _ => true })?
+            assert refused.status == 401 && refused.body == "{\"error\": 1}"
+            assert host.Net.send_until(server.request("/"), { _ => count += 1; false })?.body == "data: a\n\ndata: b\n\n" && count == 2
+            assert (try host.Net.send_until(host.Request { most: 10, ..server.request("/") }, { _ => false })) is .Err(.TooLong)
+            let _ = asked.join_ok()
+        }
+    }
+}
+
+test "a request ends with the task that waits for it" {
+    provide { Machine, System, Near(near()) } {
+        let server = Stub.open()?
+        defer server.close()
+        let has_come = std.sync.WaitFlag.new()
+        defer has_come.close()
+        scope {
+            let end = fork {
+                try {
+                    let fd = server.accept()?
+                    defer std.sys.Net.close_quiet(move fd)
+                    let _ = hear(fd)?
+                    has_come.notify_all()
+                    hear(fd)?
+                } catch { e => "$e" }
+            }
+            // Stopping a task stops everything in its scope, so this one has its own.
+            scope {
+                let waiting = fork { let _ = try host.Net.send(server.request("/")) }
+                assert has_come.wait_timeout(5000000000)
+                waiting.cancel()
+            }
+            assert end.join_ok() == ""
+        }
+    }
+}
+
+test "several requests go on at the same time" {
+    provide { Machine, System, Near(near()) } {
+        let server = Stub.open()?
+        defer server.close()
+        scope {
+            let a = fork { (try host.Net.send(server.request("/a"))).ok() }
+            let b = fork { (try host.Net.send(server.request("/b"))).ok() }
+            errdefer { a.cancel(); b.cancel() }
+            // Both are open before the first has an answer.
+            let first = server.accept()?
+            defer std.sys.Net.close_quiet(move first)
+            let second = server.accept()?
+            defer std.sys.Net.close_quiet(move second)
+            let name = if hear(first)?.starts_with("GET /a ") { "a" } else { "b" }
+            let _ = hear(second)?
+            std.sys.Net.send(second, page(if name == "a" { "b" } else { "a" }))?
+            std.sys.Net.send(first, page(name))?
+            let (one, two) = (a.join_ok(), b.join_ok())
+            assert (one ?? host.Response { status: 0 }).body == "a" && (two ?? host.Response { status: 0 }).body == "b"
+        }
+    }
+}

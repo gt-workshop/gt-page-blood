@@ -15,7 +15,6 @@ import {
   versionPreview,
 } from '../../../apps/page/src/library/versions.ts';
 import { both } from './both.mjs';
-import { library } from './program.mjs';
 import { chance, draft, edited, pick, random, seed, some } from './random.mjs';
 
 const [ask, askNatively] = await both(
@@ -37,6 +36,9 @@ struct Look { name: str, format: Option<library.Format>, is_blank: bool, text: s
 fn look(v: json.Value) -> str {
     let d = library.read_document(v) ?? return "null"
     let e = library.Entry.of(d.clone())
+    // An app's list doesn't have the content, and has to say the same.
+    let line = library.read_listed(d.listed(e.facts)) ?? return "0"
+    if (line.name, line.format, line.is_blank, line.is_whole) != (e.name.clone(), e.format, e.is_blank, false) { return "1" }
     json.encode(Look { name: e.name, format: e.format, is_blank: e.is_blank, text: library.plain_text(d.content), saved: d })
 }
 @derive(json.Json)
@@ -66,7 +68,7 @@ fn order(q: Vec<str>) -> str {
     json.encode<Vec<Vec<str>>>([[e.document.id.clone() for e in all], [e.document.id.clone() for e in same]])
 }
 `,
-  library
+  ['library']
 );
 const rounds = 400;
 
