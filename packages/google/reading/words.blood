@@ -1,0 +1,81 @@
+/// The text of a paragraph: runs in different styles, with suggestions and comments.
+namespace google
+
+/// The marks for the style of a run, and for what people suggest about it.
+priv fn read_marks(run: json.Value) -> Vec<doc.Mark> fails { Trouble } {
+    let style = part(run, "textStyle")?
+    let marks: Vec<doc.Mark> = []
+    if flag_at(style, "bold") { marks.push(.Strong) }
+    if flag_at(style, "italic") { marks.push(.Em) }
+    if flag_at(style, "underline") { marks.push(.Underline) }
+    if flag_at(style, "strikethrough") { marks.push(.Strike) }
+    let size = part(style, "fontSize")?
+    let pt = inside(size, "magnitude").as_f64() ?? 0.0
+    if text_at(size, "unit") == "PT" && pt >= doc.SMALLEST && pt <= doc.LARGEST { marks.push(.FontSize(pt)) }
+    let href = text_at(part(style, "link")?, "url")
+    if is_safe_link(href) { marks.push(.Link { href, title: .None }) }
+    for id in move names_at(run, "suggestedInsertionIds") { marks.push(.GoogleInsert(id)) }
+    for id in move names_at(run, "suggestedDeletionIds") { marks.push(.GoogleDelete(id)) }
+    marks
+}
+
+/// Whether a link can't do more than open a page or an email.
+pub fn is_safe_link(url: str) -> bool {
+    after(url, "https://") is .Some(_) || after(url, "http://") is .Some(_) || after(url, "mailto:") is .Some(_)
+}
+
+/// The marks with those for the threads about a range.
+priv fn with_threads(mut p: doc.Pool, marks: Vec<doc.Mark>, anchors: Vec<Anchor>, from: u64, to: u64) -> doc.Marks {
+    let all = marks.clone()
+    let found: Vec<str> = []
+    for anchor in anchors {
+        if anchor.start >= to || anchor.end <= from { continue }
+        for id in anchor.threads { if !found.contains(id) { found.push(id.clone()) } }
+    }
+    for id in move found { all.push(.GoogleComment(id)) }
+    p.mark_set(all)
+}
+
+/// Adds a run of text that starts at an index. It is cut where comments start and end, and at what Google writes as a
+/// character though it is none.
+priv fn add_text(mut p: doc.Pool, mut nodes: Vec<doc.Node>, text: str, start: u64, marks: Vec<doc.Mark>, anchors: Vec<Anchor>) {
+    if text.is_empty() { return }
+    if anchors.is_empty() {
+        add_pieces(mut p, mut nodes, text, p.mark_set(marks.clone()))
+        return
+    }
+    let from = start
+    let at: u64 = 0
+    for to in cuts_in(start, start + chars.units(text), anchors) {
+        let next = chars.units_after(text, 0, to - start)
+        add_pieces(mut p, mut nodes, text[at..next], with_threads(mut p, marks, anchors, from, to))
+        from = to
+        at = next
+    }
+}
+/// Where a range has to be cut, and its end.
+priv fn cuts_in(start: u64, end: u64, anchors: Vec<Anchor>) -> Vec<u64> {
+    let cuts: Vec<u64> = [end]
+    for anchor in anchors {
+        for at in [anchor.start, anchor.end] { if at > start && at < end && !cuts.contains(at) { cuts.push(at) } }
+    }
+    cuts.sort()
+    cuts
+}
+/// Adds the text between what is no text, and a node for each such character.
+priv fn add_pieces(mut p: doc.Pool, mut nodes: Vec<doc.Node>, text: str, marks: doc.Marks) {
+    let from: u64 = 0
+    while from < text.len() {
+        let end = chars.skip(text, from, { c => c != chars.END && !is_placeholder(c) })
+        if end > from { nodes.push(p.text_node(text[from..end].clone(), marks)) }
+        if end == text.len() { return }
+        let c = chars.at(text, end)
+        let node = p.node(if c == OBJECT_CHARACTER { object_kind("", "") } else { .HardBreak }, [])
+        nodes.push(p.with_marks(node, marks))
+        from = end + chars.width(c)
+    }
+}
+/// Google's character for something that it can't say more about.
+priv const OBJECT_CHARACTER: u32 = 0xe907
+/// Whether a character stands for a line break or an object.
+priv fn is_placeholder(c: u32) -> bool { c == 10 || c == 11 || c == OBJECT_CHARACTER }

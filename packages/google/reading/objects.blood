@@ -1,0 +1,52 @@
+/// What is in a text of Google's besides characters, such as pictures, people and page breaks. A picture is shown, and of
+/// the others only what they are.
+namespace google
+
+/// What an object in the text is shown as. `name` is the field that it is in.
+priv fn read_object(tab: json.Value, name: str, data: json.Value) -> doc.Kind fails { Trouble } {
+    match name {
+        "inlineObjectElement" => {
+            let id = text_at(data, "inlineObjectId")
+            read_picture(part(part(part(tab, "inlineObjects")?, id)?, "inlineObjectProperties")?, id)?
+        }
+        "person" => {
+            let person = part(data, "personProperties")?
+            object_kind(first_of(text_at(person, "name"), text_at(person, "email")), text_at(data, "personId"))
+        }
+        "richLink" => object_kind(text_at(part(data, "richLinkProperties")?, "title"), text_at(data, "richLinkId"))
+        "dateElement" => object_kind(first_of(text_at(part(data, "dateElementProperties")?, "displayText"), DATE), text_at(data, "dateId"))
+        "dropdown" => object_kind(text_at(part(data, "dropdownProperties")?, "displayValue"), text_at(data, "dropdownId"))
+        "footnoteReference" => object_kind(first_of(text_at(data, "footnoteNumber"), FOOTNOTE), text_at(data, "footnoteId"))
+        "pageBreak" => object_kind(PAGE_BREAK, "")
+        "columnBreak" => object_kind(COLUMN_BREAK, "")
+        "equation" => object_kind(EQUATION, "")
+        "horizontalRule" => object_kind("———", "")
+        _ => object_kind("", "")
+    }
+}
+/// Something that only its label tells about.
+priv fn object_kind(label: str, id: str) -> doc.Kind { .GoogleObject { id: id.clone(), label: first_of(label, OBJECT) } }
+priv fn first_of(text: str, other: str) -> str { if text.is_empty() { other.clone() } else { text.clone() } }
+
+/// A picture, or another thing that was put into the document.
+priv fn read_picture(properties: json.Value, id: str) -> doc.Kind fails { Trouble } {
+    let data = part(properties, "embeddedObject")?
+    let src = text_at(part(data, "imageProperties")?, "contentUri")
+    let alt = first_of(text_at(data, "description"), text_at(data, "title"))
+    if !is_image_address(src) { return object_kind(if data.has("imageProperties") { first_of(alt, IMAGE) } else { alt }, id) }
+    let size = part(data, "size")?
+    .GoogleImage { id: id.clone(), src, alt: first_of(alt, IMAGE), width: pixels(part(size, "width")?), height: pixels(part(size, "height")?) }
+}
+priv fn pixels(size: json.Value) -> Option<f64> {
+    let n = inside(size, "magnitude").as_f64() ?? 0.0
+    if !(n > 0.0) || !std.f64.is_finite(n) { return .None }
+    let wide = (n * if text_at(size, "unit") == "PT" { 4.0 / 3.0 } else { 1.0 }).round()
+    .Some(std.num.min(4096.0, std.num.max(1.0, wide)))
+}
+
+/// Whether a picture comes from Google itself. Its addresses only work for the person's account and for a short time.
+pub fn is_image_address(url: str) -> bool {
+    let .Some(u) = urls.parse(url) else { return false }
+    u.protocol == "https:" && u.username.is_empty() && u.password.is_empty() && u.port.is_empty()
+        && (u.hostname == "googleusercontent.com" || u.hostname.ends_with(".googleusercontent.com"))
+}
