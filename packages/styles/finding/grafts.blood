@@ -1,0 +1,146 @@
+/// Parts of a tree that stand somewhere else than the tree has them: what a program draws into a document stands among the
+/// elements of the document, which has a tree of its own. What is around such a part is written down as for [[Outside]], and
+/// belongs to the scene from then on.
+namespace styles
+
+struct Graft {
+    /// The node that holds the part, and the one in whose element the other tree is shown.
+    node: u32
+    host: u32
+    /// The elements of the other tree around the part, from the outermost.
+    chain: Vec<Stem> = []
+    /// The place of the first of them in [[Scene.elements]], and how many are there.
+    from: u32 = 0
+    planted: u32 = 0
+    /// What told the innermost one apart in its own scene, so that nobody has to write down the same things again.
+    key: u32 = view.NOWHERE
+    room: u32 = 0
+    age: u32 = 0
+    /// Whether nobody has looked at these elements since.
+    is_new: bool = true
+}
+/// One of these elements.
+struct Stem {
+    tag: view.Tag
+    kind: u32
+    about: Outside
+    /// How wide it is inside, if it is a container.
+    width: Option<f64>
+}
+
+/// Says that what is in a node of the tree stands inside of an element of another tree, which is shown in the element of
+/// `host`. That one is the element of `at` in `outer`, which shows the tree `around`, and its look has to be known. Says
+/// whether any of that is new. [[Page.follow]] finds out then what looks different.
+pub fn Page.graft(mut p: Page, mut s: Scene, node: u32, host: u32, outer: Scene, around: view.Tree, at: u32) -> bool {
+    if outer.age != p.age || outer.element(at) == view.NOWHERE { return false }
+    let inner = outer.at(outer.element(at))
+    let i = s.grafts.find_index({ g => g.node == node }) ?? {
+        s.grafts.push(Graft { node, host })
+        s.grafts.len() - 1
+    }
+    let g = s.grafts[i]
+    if g.key == inner.key && g.room == inner.room && g.age == p.age && g.host == host { return false }
+    let chain = p.chain_inside(s, host, outer, around, outer.element(at))
+    s.grafts[i].host = host
+    s.grafts[i].chain = move chain
+    s.grafts[i].key = inner.key
+    s.grafts[i].room = inner.room
+    s.grafts[i].age = p.age
+    s.grafts[i].is_new = true
+    s.plant()
+    true
+}
+/// Whether somebody has said where a part of the tree stands.
+pub fn Scene.is_grafted(s: Scene, node: u32) -> bool { s.grafts.any({ g => g.node == node }) }
+/// The number of the look of what is around the element that such a part stands in. [[Scene.look]] has that of the element
+/// itself, by the node of the part.
+pub fn Scene.look_around(s: Scene, node: u32) -> u32 { s.at(s.at(s.at(s.element(node)).parent).parent).look }
+
+/// What is known about the elements from the one of `host` to another one, without that of `host`.
+priv fn Page.chain_inside(p: Page, s: Scene, host: u32, outer: Scene, around: view.Tree, at: u32) -> Vec<Stem> {
+    let all = outer.chain(at)
+    let out: Vec<Stem> = []
+    for one in all[s.chain(s.element(host)).len()..] {
+        let e = outer.at(one)
+        // Who lays out the part knows how wide the element around it is.
+        let is_container = one != at && e.look != view.NOWHERE && p.looks[e.look.to_u64()].style.frame.is_container
+        let width: Option<f64> = if is_container { .Some(p.rooms[e.room.to_u64()]) } else { .None }
+        out.push(Stem { tag: e.tag, kind: e.kind, about: p.told(outer, around, one), width })
+    }
+    out
+}
+/// An element with all that are around it, from the outermost.
+fn Scene.chain(s: Scene, move at: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    while at != view.NOWHERE {
+        if is_element(s.at(at).tag) { out.push(at) }
+        at = s.at(at).parent
+    }
+    out.reverse()
+    out
+}
+
+/// Puts the elements of all chains behind those of the tree, and the parts into them.
+fn Scene.plant(mut s: Scene) {
+    let end = (s.top + s.count).to_u64()
+    let before = s.elements[end..].to_vec()
+    s.elements.truncate(end)
+    for i in 0..s.grafts.len() { s.plant_one(i, before) }
+}
+priv fn Scene.plant_one(mut s: Scene, i: u64, before: [Element]) {
+    let (from, was, known) = (s.elements.len().to_u32(), s.grafts[i].from, s.grafts[i].planted)
+    let (inside, count) = (s.element(s.grafts[i].node), s.grafts[i].chain.len().to_u32())
+    let around = s.element(s.grafts[i].host)
+    let end = s.at(inside).end
+    for k in 0..count {
+        let Stem { tag, kind, .. } = s.grafts[i].chain[k.to_u64()]
+        let e = Element { tag, kind, parent: around, end }
+        // What it looked like is there for whoever wants to know what has changed.
+        if k < known {
+            let old = before[(was - s.top - s.count + k).to_u64()]
+            e = Element { tag, kind, parent: around, end, look: old.look, key: old.key, room: old.room, turn: old.turn }
+        }
+        s.elements.push(e)
+        around = from + k
+    }
+    s.grafts[i].from = from
+    s.grafts[i].planted = count
+    s.elements[around.to_u64()].last = s.at(inside).last
+    s.elements[inside.to_u64()].parent = around
+    let at = inside + 1
+    while at < end {
+        s.elements[at.to_u64()].parent = around
+        at = s.at(at).end
+    }
+}
+/// Takes in that the tree is another one. `now_at` says which of its nodes stands for what this one stood for before, or
+/// [[view.NOWHERE]] when that is gone.
+pub fn Scene.rename(mut s: Scene, now_at: |u32| -> u32) {
+    for i in 0..s.grafts.len() {
+        s.grafts[i].node = now_at(s.grafts[i].node)
+        s.grafts[i].host = now_at(s.grafts[i].host)
+    }
+    s.grafts.retain({ g => g.node != view.NOWHERE && g.host != view.NOWHERE })
+}
+
+// Finding them again.
+
+/// The element with a number, if it is around such a part.
+fn Scene.stem(s: Scene, at: u32) -> Option<view Stem> {
+    if at < s.top + s.count { return .None }
+    for g in s.grafts { if at >= g.from && at < g.from + g.planted { return .Some(g.chain[(at - g.from).to_u64()]) } }
+    .None
+}
+/// The node of the part that stands right inside of such an element, or [[view.NOWHERE]].
+fn Scene.node_in_stem(s: Scene, at: u32) -> u32 {
+    for g in s.grafts { if at + 1 == g.from + g.planted { return g.node } }
+    view.NOWHERE
+}
+/// The part that an element of the tree is in, if it is in one.
+fn Scene.graft_around(s: Scene, at: u32) -> Option<view Graft> {
+    for g in s.grafts {
+        let inside = s.element(g.node)
+        if at >= inside && at < s.at(inside).end { return .Some(g) }
+    }
+    .None
+}

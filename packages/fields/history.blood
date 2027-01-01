@@ -7,11 +7,9 @@ struct Step {
     at: u64
     was: str
     now: str
-    /// What was selected before, and what is selected after it.
-    before: Ends
+    /// What is selected once it is undone. Nothing if Chrome can't find that any more and leaves what is selected then.
+    before: Option<Ends>
     after: Ends
-    /// Whether it began with Backspace.
-    began_back: bool = false
 }
 
 struct History {
@@ -28,40 +26,137 @@ enum Typing {
     Back
 }
 
+/// How an edit belongs to the one before.
+@derive(Copy, Eq)
+enum Edit {
+    /// Typing. It is a part of the last step, if that goes on.
+    Goes
+    /// Typing that is a step of its own.
+    Starts
+    /// Something else, such as pasting.
+    Whole
+}
+
 /// The most steps that are kept.
 priv const MOST: u64 = 1000
 
 /// Ends the step, because somebody has moved the cursor.
 fn History.close(mut h: History) { h.typing = .Over }
 
-/// Puts other text in place of a part of it, and notes that. Afterwards the cursor is behind it. With `joins` this is a part
-/// of the last step.
-fn Field.change(mut f: Field, from: u64, to: u64, with: str, joins: bool) needs { lines.Measure } {
+/// Notes that a key has deleted this, which makes the last step select it when it is undone, as on a Mac. What was deleted
+/// before it at the same place of the line is selected with it, except with the first letter of a line.
+fn Field.note_erased(mut f: Field, gone: str, caret: u64, is_back: bool) {
+    let .Some(s) = f.history.done.try_pop() else { return }
+    let b = s.before ?? Ends.at(s.at)
+    let is_line = gone.contains("\n")
+    let end = s.at + s.was.len()
+    s.before = if is_back {
+        let adds = b.is_range() && b.from() == caret && !is_line && !s.was[gone.len()..s.was.len()].starts_with("\n")
+        .Some(Ends { anchor: if adds { b.to() } else { caret }, head: s.at, is_directed: b.is_directed })
+    } else {
+        let (line, start) = (f.line_before(s), f.paragraph_start(caret))
+        let (from, size) = (chars.units(f.text[start..caret]), chars.units(gone))
+        let adds = b.is_range() && from > 0 && b.from() == line.place(from) && !s.was.starts_with("\n")
+        if is_line || adds && b.to() > line.end() {
+            .Some(Ends { anchor: if adds { b.from() } else { end - gone.len() }, head: end, is_directed: b.is_directed })
+        } else {
+            // Chrome adds to what it finds in the line as it was before this key.
+            let was = chars.units(f.text[start..f.paragraph_end(caret)]) + size
+            line.range(from, (if adds { std.num.min(line.units(b.to()), was) } else { from }) + size, b.is_directed)
+        }
+    }
+    f.history.done.push(s)
+}
+/// Notes that other text took the place of an input method's text, which began here and had this many units of UTF-16. Chrome
+/// selects as much there when the last step is undone, unless that text had filled an empty line, which has no size here.
+fn Field.note_marked(mut f: Field, from: u64, size: Option<u64>) {
+    let .Some(s) = f.history.done.try_pop() else { return }
+    let (line, start, end) = (f.line_before(s), f.paragraph_start(from), s.at + s.now.len())
+    let is_directed = (s.before ?? f.ends).is_directed
+    let units = chars.units(f.text[start..from])
+    // In a line that a line feed has just begun, only what was there before has a place.
+    let has_place = start == line.start || f.paragraph_end(end) > end
+    s.before = if size is .Some(n) && has_place { line.range(units, units + n, is_directed) } else { .None }
+    f.history.done.push(s)
+}
+
+/// The paragraph in which a step began, as it was before. Chrome counts places from its start, and if a line feed has divided
+/// it meanwhile, those of its second part too.
+priv struct Line {
+    start: u64
+    text: str
+}
+priv fn Field.line_before(f: Field, s: Step) -> Line {
+    let start = f.paragraph_start(s.at)
+    let end = s.at + s.now.len()
+    let text = "${f.text[start..s.at]}${s.was}${f.text[end..f.paragraph_end(end)]}"
+    Line { start, text: text[0..chars.skip(text, 0, in_paragraph)].clone() }
+}
+priv fn Line.end(l: Line) -> u64 { l.start + l.text.len() }
+/// The place after this many units, or the end of the line.
+priv fn Line.place(l: Line, units: u64) -> u64 { l.start + chars.units_after(l.text, 0, units) }
+priv fn Line.units(l: Line, place: u64) -> u64 { chars.units(l.text[0..place - l.start]) }
+/// What is between two places, if the line is long enough for that.
+priv fn Line.range(l: Line, from: u64, to: u64, is_directed: bool) -> Option<Ends> {
+    if to > chars.units(l.text) { .None } else { .Some(Ends { anchor: l.place(from), head: l.place(to), is_directed }) }
+}
+
+/// Puts there what somebody types. The first letter of a new line at the end ends the step that it belongs to.
+fn Field.put(mut f: Field, from: u64, to: u64, text: str) needs { lines.Measure } {
+    let is_first = f.rules.is_long && from == f.text.len() && f.paragraph_start(from) == from && !text.contains("\n")
+    let ends_it = is_first && !(f.history.typing is .Over)
+    let has_emptied = ends_it && f.text.is_empty()
+    f.change(from, to, text, .Goes)
+    f.history.typing = if ends_it { .Over } else { .Text }
+    if !has_emptied { return }
+    // What was selected in the letters of a field that this step has emptied can't be found any more.
+    let .Some(s) = f.history.done.try_pop() else { return }
+    let has_letters = chars.skip(s.was, 0, in_paragraph) > 0
+    f.history.done.push(Step { before: if has_letters { .None } else { s.before }, ..s })
+}
+/// Puts other text in place of a part of it, and notes that. Afterwards the cursor is behind it.
+fn Field.change(mut f: Field, from: u64, to: u64, with: str, edit: Edit) needs { lines.Measure } {
     let e = f.ends
-    let after = Ends { is_directed: e.is_directed, ..Ends.at(from + with.len()) }
-    // The cursor stays where it is, and so does the place in the line that it wants to be at.
-    if with.is_empty() && !e.is_range() && e.head == from { after.x = e.x }
-    // Where the last line wasn't empty before, Chrome has none for a moment when it gets empty.
-    let empties = from < to && to == f.text.len() && !f.text.ends_with("\n") && from > 0 && chars.before(f.text, from) == '\n'
     let has_lines = f.text[from..to].contains("\n")
+    // Behind a space that somebody types, the cursor stays in the line that it ends.
+    let side: lines.Side = if edit is .Goes && with == " " { .Before } else { .After }
+    let after = Ends { is_directed: e.is_directed, side, ..Ends.at(from + with.len()) }
+    // While letters go away, the cursor keeps the place that it wants to be at in other lines.
+    let has_more = f.paragraph_start(from) < from || to < f.paragraph_end(to)
+    if with.is_empty() && (!has_lines && has_more || !e.is_range() && e.head == from) { after.x = e.x }
+    // Where the last line was never empty before, Chrome has none for a moment when it gets empty.
+    let empties = from < to && to == f.text.len() && !f.has_end && from > 0 && chars.before(f.text, from) == '\n'
     f.history.undone.clear()
-    let goes_on = joins && !(f.history.typing is .Over)
+    let goes_on = edit is .Goes && !(f.history.typing is .Over)
     if goes_on && f.history.done.try_pop() is .Some(last) {
         f.history.done.push(last.joined(f.text, from, to, with, after))
     } else {
         if f.history.done.len() >= MOST { let _ = f.history.done.try_remove(0) }
-        f.history.done.push(Step { at: from, was: f.text[from..to].clone(), now: with.clone(), before: e, after })
+        f.history.done.push(Step { at: from, was: f.text[from..to].clone(), now: with.clone(), before: .Some(e), after })
     }
-    // What somebody types over goes first, and the text can scroll back because of that. What is pasted takes its place at once.
-    let is_at_once = from == to || !with.is_empty() && !joins
-    f.replace(from, to, if is_at_once { with } else { "" })
-    if empties && !is_at_once && !goes_on && (with.is_empty() || has_lines) { f.leave_last_line() }
-    if !is_at_once && !with.is_empty() { f.replace(from, from, with) }
+    // Letters take the place of others in the same paragraph at once, and so does what is pasted. Otherwise what was selected
+    // goes first, and the text can scroll back because of that.
+    let is_word = !has_lines && !with.contains(" ") && !with.contains("\n")
+    let is_at_once = from == to || !with.is_empty() && (is_word || edit is .Whole)
+    // The first key of a step doesn't scroll for the sake of what is above.
+    let keeps = goes_on || edit is .Whole
+    f.replace(.{ from, to, with: if is_at_once { with.clone() } else { "" } }, keeps)
+    if empties && !is_at_once {
+        f.leave_last_line()
+        if keeps { f.keep_held() }
+    }
+    if !is_at_once && !with.is_empty() { f.replace(.{ from, to: from, with: with.clone() }, keeps) }
     f.ends = after
 }
-fn Field.replace(mut f: Field, from: u64, to: u64, with: str) needs { lines.Measure } {
-    f.text = "${f.text[0..from]}$with${f.text[to..f.text.len()]}"
+/// With `keeps` what was in sight stays where it is.
+fn Field.replace(mut f: Field, c: Change, keeps: bool) needs { lines.Measure } {
+    f.hold(c)
+    f.follow_held(c)
+    f.text = "${f.text[0..c.from]}${c.with}${f.text[c.to..f.text.len()]}"
+    if c.is_undone { f.join_held() }
+    f.has_end = f.has_end && !f.text.is_empty() && !c.is_undone || f.text.ends_with("\n")
     f.lay_out()
+    if keeps { f.keep_held() }
 }
 
 /// This step and the next change as one. `text` is what there is between them.
@@ -81,14 +176,32 @@ priv fn Step.joined(s: Step, text: str, from: u64, to: u64, with: str, after: En
 /// Goes back by a step. The text that is there again is selected if it was deleted. Chrome doesn't scroll to it.
 pub fn Field.undo(mut f: Field) -> Done needs { lines.Measure } {
     let .Some(s) = f.history.done.try_pop() else { return Done { is_used: true } }
-    f.replace(s.at, s.at + s.now.len(), s.was)
-    f.ends = Ends { by: .Character, ..s.before }
+    let c = Change { from: s.at, to: s.at + s.now.len(), with: s.was.clone(), is_undone: true }
+    let ends = s.before ?? f.kept(c)
+    f.replace(c, true)
+    f.ends = Ends { by: .Character, ..ends }
     f.history.undone.push(s)
     f.end_step()
 }
+/// What is selected after this change if nobody selects anything else.
+priv fn Field.kept(f: Field, c: Change) -> Ends {
+    let (e, size) = (f.ends, f.text.len())
+    if e.is_range() && e.from() == 0 && e.to() == size {
+        let most = size - (c.to - c.from) + c.with.len()
+        return if e.is_back() { Ends { anchor: most, head: 0, ..e } } else { Ends { anchor: 0, head: most, ..e } }
+    }
+    Ends { anchor: f.kept_place(c, e.anchor), head: f.kept_place(c, e.head), ..e }
+}
+/// Where a place is afterwards. A paragraph that gets back what a line feed had divided from it has Chrome's cursor at its
+/// start.
+priv fn Field.kept_place(f: Field, c: Change, at: u64) -> u64 {
+    let start = f.paragraph_start(c.from)
+    let divides = start < c.from && c.to < f.paragraph_end(c.to) && f.text[c.from..c.to].contains("\n")
+    if divides && at >= start && at <= c.to { start } else { c.moved(at) }
+}
 pub fn Field.redo(mut f: Field) -> Done needs { lines.Measure } {
     let .Some(s) = f.history.undone.try_pop() else { return Done { is_used: true } }
-    f.replace(s.at, s.at + s.was.len(), s.now)
+    f.replace(.{ from: s.at, to: s.at + s.was.len(), with: s.now.clone() }, true)
     f.ends = s.after
     f.history.done.push(s)
     f.end_step()
@@ -96,7 +209,6 @@ pub fn Field.redo(mut f: Field) -> Done needs { lines.Measure } {
 priv fn Field.end_step(mut f: Field) -> Done {
     f.history.close()
     f.marked = .None
-    f.settle(false)
     Done { is_used: true, has_changed: true }
 }
 pub fn Field.can_undo(f: Field) -> bool { !f.history.done.is_empty() }
