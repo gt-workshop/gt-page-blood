@@ -2,18 +2,13 @@
 // and every rule that our stylesheets use.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { Chance } from '../../../../tools/bloodjs/test/chance.mts';
 import { root } from './ours.mjs';
 
 /** Random numbers that are the same for the same seed. */
 export function randomFrom(seed) {
-  let state = seed >>> 0;
-  const next = () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let t = state;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
+  const chance = new Chance(seed);
+  const next = () => chance.next();
   const r = {
     next,
     /** A whole number below `n`. */
@@ -371,7 +366,7 @@ const paintOf = (r) => ({
 
 const LETTERS = new Intl.Segmenter('en', { granularity: 'grapheme' });
 /** Where every letter of a text ends, as people see them. */
-const endsOf = (text) =>
+export const endsOf = (text) =>
   [...LETTERS.segment(text)].map(
     ({ index, segment }) => index + segment.length
   );
@@ -437,6 +432,22 @@ const widestSpace = (look, parts) =>
       widthOfSpace
     )
   );
+
+/**
+ * Where Chrome has to know the end of a line exactly, it measures the last letters again without the space behind them. If
+ * an element ends there, it takes the letter spacing of the text around it by mistake, and ours doesn't. So all letters of
+ * such a paragraph are equally far apart.
+ */
+function withOneSpacing(p) {
+  const spans = p.parts.flatMap(({ open }) => open ?? []);
+  const looks = [p.look, ...spans.map(({ look }) => look)];
+  const isExact =
+    !['start', 'left'].includes(p.rules.align) ||
+    [p, ...spans].some(({ marked, paint }) => marked || paint?.stroke);
+  if (isExact && looks.some(({ spacing }) => spacing !== p.look.spacing))
+    for (const look of looks) look.spacing = 0;
+  return p;
+}
 
 /** A paragraph: its width, the rules for all of it, its look, its parts, and what is asked about it. */
 export function paragraphOf(r, kinds = ALL) {
@@ -510,7 +521,7 @@ export function paragraphOf(r, kinds = ALL) {
   for (let n = 0; n < Math.min(boxes.length, 3); n++)
     questions.push({ span: r.of(boxes) });
   const paint = kinds.paint ? { ...paintOf(r), fill: null } : undefined;
-  return {
+  return withOneSpacing({
     width: Math.round(width * 100) / 100,
     paint,
     rules: {
@@ -532,5 +543,5 @@ export function paragraphOf(r, kinds = ALL) {
     look,
     parts,
     questions,
-  };
+  });
 }
