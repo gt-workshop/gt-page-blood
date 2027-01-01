@@ -24,6 +24,9 @@ export class Traffic {
   /** The scripts that the browser has read in this page. */
   #read = new Set();
   #waiting = [];
+  /** What to call at the end of a request, and those that have ended. */
+  #ends = new Map();
+  #over = new WeakSet();
   /** When the last request ended that only Playwright sees. What it brought still has to be read and run. */
   ended = 0;
 
@@ -36,6 +39,8 @@ export class Traffic {
         this.#open.set(request, { url });
     });
     const end = (request) => {
+      this.#over.add(request);
+      this.#ends.get(request)?.();
       if (!this.#open.has(request)) return;
       this.ended = performance.now();
       this.#close(request);
@@ -106,6 +111,19 @@ export class Traffic {
 
   #close(id) {
     if (this.#open.delete(id)) this.#tell();
+  }
+
+  /** Ends when the page has the answer to a request, or doesn't want it any more. */
+  async end(request) {
+    if (this.#over.has(request)) return;
+    let timer;
+    await new Promise((resolve) => {
+      this.#ends.set(request, resolve);
+      // Nobody tells of a request whose page went away.
+      timer = setTimeout(resolve, 1000);
+    });
+    clearTimeout(timer);
+    this.#ends.delete(request);
   }
 
   /** An answer that a scene holds back doesn't keep the page from being calm. Gives a way to end that. */
