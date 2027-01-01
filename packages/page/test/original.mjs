@@ -11,6 +11,7 @@ export const SOURCE = realpathSync(
   fileURLToPath(new URL('../../../apps/page/src', import.meta.url))
 );
 const { build } = createRequire(join(SOURCE, 'main.tsx'))('esbuild');
+const find = createRequire(import.meta.url);
 const dir = mkdtempSync(join(tmpdir(), 'page-original-'));
 after(() => rmSync(dir, { recursive: true }));
 
@@ -30,6 +31,12 @@ const once = {
         createRequire(importer)
           .resolve(path)
           .replace(/\.cjs$/, '.js')
+      )
+    );
+    // Its grader is the last version in TypeScript, which ours is compared with too. It doesn't have to be built first.
+    onResolve({ filter: /^gt-grader(\/plugins)?$/ }, ({ path }) =>
+      share(
+        find.resolve(path.replace('gt-grader', 'gt-grader-typescript'))
       )
     );
     onResolve({ filter: /\/schema(\.ts)?$/ }, ({ path, resolveDir }) => {
