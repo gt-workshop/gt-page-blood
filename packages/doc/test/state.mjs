@@ -106,17 +106,21 @@ runs('selections', 2000, (ours, c) => {
   }
 });
 
-/** How many steps the original has to make to undo something, unless it has to go around others. */
-function stepsToUndo(state, name) {
+/**
+ * Whether the original makes steps in the wrong places when it undoes something. It leaves out one that can't be made,
+ * and only goes around that when a change from outside came after it.
+ */
+function losesItsWay(state, name) {
   const { items, eventCount } =
     state.history$[name === 'undo' ? 'done' : 'undone'];
-  for (let i = items.length - 1, steps = 0; eventCount; i--) {
+  const { tr } = state;
+  for (let i = items.length - 1; eventCount; i--) {
     const { step, selection } = items.get(i);
-    if (!step) break;
-    steps++;
-    if (selection) return steps;
+    if (!step) return false;
+    if (tr.maybeStep(step).failed) return true;
+    if (selection) return false;
   }
-  return 0;
+  return false;
 }
 
 /** An editor of the original and one of ours, which make the same edits. */
@@ -219,15 +223,13 @@ export class Editors extends Both {
    */
   undo(name) {
     const { ours, doc, p } = this;
-    const steps = stepsToUndo(this.state, name);
     let tr;
     this.broken ||=
-      crashes(() => void history[name](this.state, (made) => (tr = made))) ===
-      'refused';
-    if (this.broken || (tr?.steps.length ?? 0) < steps) {
-      this.broken = true;
-      return false;
-    }
+      crashes(() => {
+        history[name](this.state, (made) => (tr = made));
+        return losesItsWay(this.state, name);
+      }) !== false;
+    if (this.broken) return false;
     const own = doc[`State_${name}`](this.ownState, p);
     assert.equal(own !== undefined, tr !== undefined, name);
     if (!tr) return false;

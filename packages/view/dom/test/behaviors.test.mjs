@@ -76,10 +76,14 @@ async function open(own = browser) {
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto(`http://localhost:${server.address().port}/`);
   await page.waitForFunction(() => window.show);
-  const show = (lines) =>
+  /** Shows these lines, and gives one of them the focus in the same moment. */
+  const show = (lines, focus) =>
     page.evaluate(
-      (all) => window.show(all),
-      lines.map((own) => ({ ...own, kept: keeps && own.key !== '' }))
+      ([all, focus]) => {
+        window.show(all);
+        if (focus) window.focusOn(focus);
+      },
+      [lines.map((own) => ({ ...own, kept: keeps && own.key !== '' })), focus]
     );
   const focused = () => page.evaluate(() => document.activeElement?.id);
   const log = () => page.locator('#log').textContent();
@@ -200,6 +204,22 @@ test('something new gets the focus while a dialog goes, in Safari too', async ()
     [list, row('new'), LOG]
   );
   assert.equal(await focused(), 'new');
+  await end();
+});
+
+// After a click, Safari shows no ring around what a program focuses, unless a dialog has given the focus back before.
+test('a dialog gives the focus back before the button that opened it goes', async () => {
+  const { page, show, focused, end } = await open(safari);
+  const list = (name) => line(0, 'div', id(name));
+  const own = line(1, 'button', { ...id('own'), name: 'own', text: 'own' });
+  const before = [list('first'), own, list('second'), LOG];
+  await show(before);
+  await page.focus('#own');
+  await show([...before, ...dialog({}, [field]).slice(2)]);
+  await page.click('#cancel');
+  await show([list('first'), list('second'), own, LOG], 'own');
+  assert.equal(await focused(), 'own');
+  assert.equal(await page.locator('#second :focus-visible').count(), 1);
   await end();
 });
 
