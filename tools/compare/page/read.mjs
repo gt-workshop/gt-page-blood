@@ -6,6 +6,7 @@ export function read({ noise, without, within }) {
   const skipped = [...noise.elements, ...(without ? [without] : [])].join(',');
   const closed = noise.contents.join(',');
   const wrappers = noise.wrappers.join(',');
+  const last = noise.last.join(',');
   const dropped = new Set(noise.attributes);
   const references = new Set(noise.references);
   const generated = noise.generatedIds.map((pattern) => new RegExp(pattern));
@@ -86,10 +87,11 @@ export function read({ noise, without, within }) {
 
   const isWrapper = (node) =>
     node.nodeType === ELEMENT && node.matches(wrappers);
+  const isLast = (node) => node.nodeType === ELEMENT && node.matches(last);
   const inside = (node) =>
-    [...node.childNodes].flatMap((child) =>
-      isWrapper(child) ? inside(child) : [child]
-    );
+    [...node.childNodes]
+      .flatMap((child) => (isWrapper(child) ? inside(child) : [child]))
+      .sort((a, b) => isLast(a) - isLast(b));
 
   const isBetween = (child, parent) =>
     typeof child === 'string' &&

@@ -26,6 +26,12 @@ export const noise = {
     '.jsx-tabs > .jsx-body > .jsx-block > .jsx-controls',
   ],
 
+  /**
+   * Elements that count as the last ones in their parent. React puts them there from somewhere else, so in the original
+   * they come before or after the others by what was there first. CSS says where they are seen.
+   */
+  last: ['.stats-slot > .desktop-update'],
+
   /** Attributes without a meaning of their own. `value`, `checked` and `selected` are read from the live field. */
   attributes: [
     'value',
