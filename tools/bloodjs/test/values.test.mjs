@@ -271,3 +271,35 @@ pub fn run(steps: Vec<u32>, move seen: Vec<u32>) -> Vec<u32> {
     assert.deepEqual(run([0, 7, 6], []), []);
   }
 });
+
+test('an arm whose condition says no leaves the value to the last one, also in a switch', async () => {
+  const { checked, fast, text } = await build(`
+pub fn told(x: u32, is_on: bool) -> str {
+    let out: str = ""
+    match x {
+        0 => return "zero"
+        1 => out.push("one")
+        2 | 3 => out.push("few")
+        4 => out.push("four")
+        5 if is_on => out.push("five")
+        6 => {
+            for c in 0..3 { out.push("$c") }
+            return out
+        }
+        _ => out.push("other")
+    }
+    "$out."
+}`);
+  assert.match(text, /switch \(x\) \{/);
+  for (const { told } of [checked, fast]) {
+    const all = (isOn) => [0, 1, 3, 4, 5, 6, 7].map((x) => told(x, isOn));
+    assert.deepEqual(
+      all(true).join(' '),
+      'zero one. few. four. five. 012 other.'
+    );
+    assert.deepEqual(
+      all(false).join(' '),
+      'zero one. few. four. other. 012 other.'
+    );
+  }
+});

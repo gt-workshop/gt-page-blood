@@ -1,4 +1,4 @@
-// What the clipboard of a Linux desktop (`clipboard.c`) and the way to it over X11 (`clip_x11.c`) have in common.
+// What the clipboard over X11 (`clip_x11.c`) and the one over Wayland (`clip_wayland.c`) have in common.
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
@@ -35,7 +35,7 @@ struct bytes gt_copied_as(const struct copied *one, const struct format *format)
 enum { PATIENCE = 5000 };
 uint64_t gt_now(void);
 
-// A way to the clipboard. `board` is the name of a clipboard that only a test has, and empty for the one of the desktop.
+// One of the two ways. `board` is the name of a clipboard that only a test has, and empty for the one of the desktop.
 struct way {
   // Gets what is there in each of these formats, and nothing for the others. False when there is no clipboard.
   bool (*read)(const char *board, const struct format *const *formats, int count, struct bytes *out);
@@ -44,4 +44,6 @@ struct way {
   // Comes before the program ends.
   void (*leave)(const char *board);
 };
-extern const struct way GT_X11;
+extern const struct way GT_X11, GT_WAYLAND;
+// Whether a window of this program is shown over Wayland.
+bool gt_is_on_wayland(void);

@@ -60,6 +60,35 @@ export const click = (at, x = 5, y = 5, more = {}) => [
   mouse('up', at, x, y, more),
 ];
 export const wheel = (x, y) => ({ kind: 'wheel', x, y });
+/**
+ * What a finger does at such a point, so many milliseconds after the step before it: it comes `down`, goes on with a `move`,
+ * and leaves with `up`.
+ */
+export const touch = (what, at, x, y, { finger = 0, ms = 10 } = {}) => ({
+  kind: 'touch',
+  ...{ what, at, x, y, finger, ms },
+});
+/** A finger that stays for so long and leaves again, all in one step. */
+export const hold = (at, x = 5, y = 5, ms = 700) => [
+  touch('hold', at, x, y, { ms }),
+];
+/** Each tap comes long enough after the one before it to be the first of its own. */
+export const tap = (at, x = 5, y = 5, { ms = 600 } = {}) => [
+  touch('down', at, x, y, { ms }),
+  touch('up', at, x, y, { ms: 40 }),
+];
+/** A finger that goes from one point to another in steps of 10 milliseconds, and rests there before it leaves. */
+export const pull = (at, from, to, { steps = 8, rest = 200 } = {}) => {
+  const along = (n) =>
+    from.map((start, i) => start + ((to[i] - start) * n) / steps);
+  return [
+    touch('down', at, ...from, { ms: 600 }),
+    ...Array.from({ length: steps }, (_, n) =>
+      touch('move', at, ...along(n + 1))
+    ),
+    touch('up', at, ...to, { ms: rest }),
+  ];
+};
 export const wait = (ms) => ({ kind: 'wait', ms });
 /**
  * Something from the Edit menu: `SelectAll`, or `Copy` with what is selected on the page. The mouse is anywhere after that, and
