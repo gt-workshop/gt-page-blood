@@ -47,9 +47,9 @@ pub impl doc.Holder for Paper {
     }
 }
 
-/// A block that stays where it is while others change, and where it starts in the document.
+/// A block that stays where it is while others change.
 @derive(Copy)
-priv struct Anchor { id: u32, top: f64, pos: u64 }
+priv struct Anchor { id: u32, top: f64 }
 
 /// How far beyond what is seen everything is laid out too. Components have their controls there already, and Tab only stops
 /// at those that were laid out.
@@ -66,13 +66,9 @@ pub fn Paper.new(p: doc.Pool, move what: What, move frames: Vec<Frame> = []) -> 
 
 /// Shows something else, such as the document after an edit.
 pub fn Paper.show(mut s: Paper, p: doc.Pool, move what: What) {
-    if s.anchor is .None { s.anchor = s.root.anchor_at(s.seen.from, 0) }
-    let changed = p.find_diff_start(p.content(s.root.node), p.content(what.doc))
     s.root.follow(mut s.ids, p, what.doc)
-    // What comes in front of the first block in sight takes its place there, and doesn't go out of sight above it.
-    if s.anchor is .Some(one) && changed is .Some(at) && at >= one.pos && s.block_at(one.pos) is .Some(f) {
-        s.anchor = .Some(Anchor { id: f.id, ..one })
-    }
+    // Chrome looks for it among what is still there, by where that was.
+    if !(s.anchor is .Some(one) && s.root.find_shown(one.id) is .Some(_)) { s.anchor = s.root.anchor_at(s.seen) }
     if what.has_focus != s.what.has_focus || what.class != s.what.class { s.body = .None }
     s.what = move what
 }
@@ -88,32 +84,47 @@ pub fn Paper.set_focus(mut s: Paper, has_focus: bool) {
     s.body = .None
 }
 
-/// The first block that is seen below a height from its top, or the innermost one that reaches over it. `start` is where the
-/// blocks start in the document.
-priv fn Block.anchor_at(b: Block, y: f64, start: u64) -> Option<Anchor> {
-    let i = first_below(b.inside, y)
-    while i < b.inside.len() && b.inside[i].is_gone { i += 1 }
-    if i >= b.inside.len() { return .None }
+/// The first block that somebody sees, or the innermost one that reaches over the upper edge of what they see.
+priv fn Block.anchor_at(b: Block, seen: Reach) -> Option<Anchor> {
+    // New ones have no place yet, and can be anywhere between the others.
+    let i = if b.has_new { 0 } else { first_below(b.inside, seen.from) }
+    while i < b.inside.len() && (!b.inside[i].is_seen() || b.inside[i].at.bottom() <= seen.from) { i += 1 }
+    if i == b.inside.len() || b.inside[i].at.y >= seen.to { return .None }
     let c: view Block = b.inside[i]
-    let own = Anchor { id: c.id, top: c.at.y, pos: start + c.from }
+    let own = Anchor { id: c.id, top: c.at.y }
     // What is in it can still go down, such as the text of a component that gets its controls.
-    if c.at.y >= y || c.is_closed { return .Some(own) }
-    let inner = c.anchor_at(y - c.at.y, start + c.from + 1) ?? return .Some(own)
+    if c.at.y >= seen.from || c.is_closed { return .Some(own) }
+    let inner = c.anchor_at(Reach { from: seen.from - c.at.y, to: seen.to - c.at.y }) ?? return .Some(own)
     .Some(Anchor { top: inner.top + c.at.y, ..inner })
+}
+/// What is above and below a block and all those around it, as far as their styles say that.
+priv fn Paper.edges_around(s: Paper, b: Block, id: u32) -> Option<Vec<f64>> {
+    let all: Vec<f64> = []
+    if b.id != id {
+        let found: Option<Vec<f64>> = .None
+        for c in b.inside { if found is .None { found = s.edges_around(c, id) } }
+        all = found?
+    }
+    if s.bench.bodies.get(b.id) is .Some(d) {
+        let f = d.frame
+        for edge in [f.margin.top, f.top(), f.bottom(), f.margin.bottom] { all.push(edge) }
+    }
+    .Some(move all)
 }
 /// Keeps the block with this number where it is the next time that something is laid out.
 pub fn Paper.hold(mut s: Paper, id: u32) {
-    if s.place_of(id) is .Some(at) { s.held = .Some(Anchor { id, top: at.y - s.root.at.y, pos: 0 }) }
+    if s.place_of(id) is .Some(at) { s.held = .Some(Anchor { id, top: at.y - s.root.at.y }) }
 }
 /// The same for the top of the paper, so that everything below a block that becomes higher goes down.
 pub fn Paper.hold_start(mut s: Paper) { s.hold(s.root.id) }
 /// How far the block has moved down that stays where it is seen. That is the one that the view holds on to. If there is none,
 /// or nobody can see it any more, it is the first one in sight.
-priv fn Paper.moved(s: Paper, held: Option<Anchor>, first: Option<Anchor>) -> Option<f64> {
-    for a in [held, first] {
-        if a is .Some(one) && s.root.find_shown(one.id) is .Some(now) { return .Some(now.y - s.root.at.y - one.top) }
-    }
-    .None
+priv fn Paper.moved(s: Paper, held: Option<Anchor>, first: Option<Anchor>, seen: Reach, scale: f64) -> Option<f64> {
+    if held is .Some(one) && s.root.find_shown(one.id) is .Some(now) { return .Some(now.y - s.root.at.y - one.top) }
+    let one = first?
+    let top = s.root.find_shown(one.id)?.y - s.root.at.y
+    // Chrome counts from one pixel of the screen to the other.
+    .Some((((top - seen.from) * scale).round() - ((one.top - seen.from) * scale).round()) / scale)
 }
 /// The same for the end, unless a block has to stay where it is already. So somebody who goes there is at the end, whatever
 /// turns out about the blocks that come into sight.
@@ -136,18 +147,25 @@ pub fn Paper.fit(
     let f = body.frame
     let style = looks.look_at(body.looks[0]).style
     let room = width - f.margin.left - f.margin.right - f.left() - f.right()
-    let first: Option<Anchor> = if s.anchor is .Some(one) { .Some(one) } else { s.root.anchor_at(seen.from, 0) }
+    let first: Option<Anchor> = if s.anchor is .Some(one) { .Some(one) } else { s.root.anchor_at(seen) }
+    let edges: Option<Vec<f64>> = if s.anchor is .Some(one) { s.edges_around(s.root, one.id) } else { .None }
     let held = s.held.take()
     s.anchor = .None
     s.root.at = paint.rect(f.margin.left, f.margin.top, width - f.margin.left - f.margin.right, s.root.at.h)
     for i in 0..s.root.inside.len() { s.root.inside[i].guess(a.pool, room, style.letters.size, a.window.scale) }
+    s.root.has_new = false
     let inner = Outer { scene: body.scene, tree: body.elements.tree, node: body.elements.inside }
     let least = if style.frame.min_height is .Is(l) { cut(l.within(0.0), a.window.scale) } else { 0.0 }
     let _ = s.settle(f, least)
     let holds_end = std.mem.replace(mut s.holds_end, false)
     let (moved, high): (f64, f64) = (0.0, s.stacked)
     for round in 0..MOST_ROUNDS {
-        moved = if holds_end && round > 0 { moved + s.stacked - high } else { s.moved(held, first) ?? moved }
+        // Chrome lets go of a block when there is another margin around it now, such as after a heading.
+        if round > 0 && edges is .Some(_) && first is .Some(one) && s.edges_around(s.root, one.id) != edges {
+            first = .None
+            moved = 0.0
+        }
+        moved = if holds_end && round > 0 { moved + s.stacked - high } else { s.moved(held, first, seen, a.window.scale) ?? moved }
         high = s.stacked
         s.bench.made = 0
         let reaches: Vec<Reach> = [Reach { from: seen.from + moved - MARGIN, to: seen.to + moved + MARGIN }]
