@@ -44,6 +44,14 @@ export const scenes = [
     },
   },
   {
+    name: 'on paper there is no room for a sidebar',
+    stored: stored(),
+    async play({ print, capture }) {
+      await print();
+      await capture('printed');
+    },
+  },
+  {
     name: 'what somebody closed stays closed in a wider window',
     size: [1000, 800],
     stored: {

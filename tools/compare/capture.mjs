@@ -53,7 +53,9 @@ export async function capture({
         ...inside.selection.map((line) => `selection: ${line}`)
       );
   }
+  await page.evaluate(layOutAll, noise.classes);
   const { nodes } = await devtools.send('Accessibility.getFullAXTree');
+  await page.evaluate(leaveOutAgain);
   const leftOut = await numbers(devtools, without);
   const last = await numbers(devtools, noise.last.join(', '));
   const { copied, hints } = await page.evaluate(() => {
@@ -107,6 +109,19 @@ export async function capture({
   };
 }
 
+/**
+ * Lets the browser lay out what it leaves out while it's out of sight. Until then, a screen reader gets the texts in it, but
+ * not the signs of a list. As soon as somebody reads there, all of it is laid out. Runs in the page.
+ */
+function layOutAll(classes) {
+  const sheet = new CSSStyleSheet();
+  const all = classes.map((name) => `.${name}`).join(', ');
+  sheet.replaceSync(`${all} { content-visibility: visible !important; }`);
+  document.adoptedStyleSheets.push(sheet);
+}
+function leaveOutAgain() {
+  document.adoptedStyleSheets.pop();
+}
 /** Whether two fingers have made the page larger, and whether they had at an earlier moment. */
 function howLarge() {
   const isLarger = visualViewport.scale !== 1;
