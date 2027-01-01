@@ -60,6 +60,8 @@ async function pasteLink({ clickText, paste }) {
 }
 /** Google's own window in that page. */
 const files = { in: ['dialog', 'Google Drive'] };
+/** For scenes in which somebody does something in that page, which no native window shows. */
+const inBrowser = { native: { needs: 'the page in the browser' } };
 
 /** What Google may answer when GT Page asks for its token. */
 const NO_TOKEN = {
@@ -176,46 +178,62 @@ export const scenes = [
     },
     { app: { hasPort: false } }
   ),
-  scene('the page in the browser', async (person) => {
-    const { capture, google, visit } = person;
-    await start(person);
-    await visit(google.back(), async (tab) => {
-      await tab.capture('connected');
-      await tab.click('button', 'Return to GT Page');
-      await tab.capture('after returning');
-    });
-    await capture('back in the app');
-  }),
+  scene(
+    'the page in the browser',
+    async (person) => {
+      const { capture, google, visit } = person;
+      await start(person);
+      await visit(google.back(), async (tab) => {
+        await tab.capture('connected');
+        await tab.click('button', 'Return to GT Page');
+        await tab.capture('after returning');
+      });
+      await capture('back in the app');
+    },
+    inBrowser
+  ),
   scene('the page in the browser after declining', async (person) => {
     const { capture, google, visit } = person;
     await start(person);
     await visit(google.back({ error: 'access_denied' }));
     await capture('back in the app');
   }),
-  scene('choosing a document', async (person) => {
-    await choose(person, async ({ capture, click }) => {
-      await capture('the files');
-      await click('button', 'Rivers', files);
-      await capture('chosen');
-      await click('button', 'Return to GT Page');
-      await capture('after returning');
-    });
-    await person.capture('open');
-  }),
-  scene('choosing no document', async (person) => {
-    await choose(person, async ({ capture, click }) => {
-      await click('button', 'Cancel', files);
-      await capture('nothing chosen');
-    });
-    await person.capture('back in the app');
-  }),
-  scene('giving up in the browser', async (person) => {
-    await choose(person, async ({ capture, click }) => {
-      await click('button', 'Cancel', { nth: 0 });
-      await capture('given up');
-    });
-    await person.capture('back in the app');
-  }),
+  scene(
+    'choosing a document',
+    async (person) => {
+      await choose(person, async ({ capture, click }) => {
+        await capture('the files');
+        await click('button', 'Rivers', files);
+        await capture('chosen');
+        await click('button', 'Return to GT Page');
+        await capture('after returning');
+      });
+      await person.capture('open');
+    },
+    inBrowser
+  ),
+  scene(
+    'choosing no document',
+    async (person) => {
+      await choose(person, async ({ capture, click }) => {
+        await click('button', 'Cancel', files);
+        await capture('nothing chosen');
+      });
+      await person.capture('back in the app');
+    },
+    inBrowser
+  ),
+  scene(
+    'giving up in the browser',
+    async (person) => {
+      await choose(person, async ({ capture, click }) => {
+        await click('button', 'Cancel', { nth: 0 });
+        await capture('given up');
+      });
+      await person.capture('back in the app');
+    },
+    inBrowser
+  ),
   scene(
     'choosing another kind of file',
     async (person) => {
@@ -225,7 +243,7 @@ export const scenes = [
       });
       await person.capture('back in the app');
     },
-    { google: { others: [budget] } }
+    { ...inBrowser, google: { others: [budget] } }
   ),
   scene(
     'the window with files doesn’t load',
@@ -233,23 +251,35 @@ export const scenes = [
       await choose(person);
       await person.capture('back in the app');
     },
-    { sites: { [AT.picker]: { down: true } } }
+    { ...inBrowser, sites: { [AT.picker]: { down: true } } }
   ),
-  scene('closing the tab without choosing', async (person) => {
-    await choose(person, () => {});
-    await person.capture('back in the app');
-  }),
-  scene('the page with files is loaded twice', async (person) => {
-    await choose(person, async ({ capture, reload }) => {
-      await reload();
-      await capture('not any more');
-    });
-    await person.capture('back in the app');
-  }),
-  scene('the page with files is opened without a reason', async (person) => {
-    await person.click('button', 'Connect Pangram');
-    await person.visit('http://127.0.0.1:9465/google.html');
-  }),
+  scene(
+    'closing the tab without choosing',
+    async (person) => {
+      await choose(person, () => {});
+      await person.capture('back in the app');
+    },
+    inBrowser
+  ),
+  scene(
+    'the page with files is loaded twice',
+    async (person) => {
+      await choose(person, async ({ capture, reload }) => {
+        await reload();
+        await capture('not any more');
+      });
+      await person.capture('back in the app');
+    },
+    inBrowser
+  ),
+  scene(
+    'the page with files is opened without a reason',
+    async (person) => {
+      await person.click('button', 'Connect Pangram');
+      await person.visit('http://127.0.0.1:9465/google.html');
+    },
+    inBrowser
+  ),
   scene('choosing takes more than three minutes', async (person) => {
     const { capture, click, wait } = person;
     await settings(person);
@@ -296,7 +326,7 @@ export const scenes = [
       });
       await capture('open');
     },
-    { google: { files: [rivers, boats] } }
+    { ...inBrowser, google: { files: [rivers, boats] } }
   ),
   scene(
     'another document than that of the link is chosen',
@@ -312,7 +342,7 @@ export const scenes = [
       );
       await capture();
     },
-    { google: { files: [rivers, boats] } }
+    { ...inBrowser, google: { files: [rivers, boats] } }
   ),
   scene('signing out', async (person) => {
     const { capture, click, hold, release } = person;
@@ -427,7 +457,7 @@ export const scenes = [
           await tab.capture('nothing chosen');
         });
       },
-      more
+      { ...inBrowser, ...more }
     )
   ),
 ];
