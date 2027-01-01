@@ -110,6 +110,7 @@ fn open(start: Start) -> Life needs { host.Settings, library.Editors, library.Ru
     l.s.origin = start.origin.clone()
     l.s.add_dialogs(page.dialog_parts())
     l.s.own.add(page.own.parts())
+    l.s.own.has_browser = true
     l.s.own.is_awaited = true
     let entries = [library.Entry.of(d.clone()) for d in start.documents]
     l.tell(.Files(.Loaded(page.files.Loaded { entries, folders: [], is_ordered: false, active: start.active.clone() })))
