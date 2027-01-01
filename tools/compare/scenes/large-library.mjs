@@ -182,6 +182,20 @@ export const scenes = [
     },
   },
   {
+    name: 'a document is dropped into a folder that ends far below',
+    stored,
+    async play({ scroll, drag, drop, press, capture }) {
+      await scroll(LIST, 32 * 88);
+      // Left of the documents in a folder is the folder around it.
+      await drag(note(95), { x: 15, y: 532 }, { drop: false });
+      await capture('beside the list');
+      await drop();
+      await capture('the list has followed it');
+      await press('ArrowUp');
+      await capture('the focus goes on from there');
+    },
+  },
+  {
     name: 'folders close and open',
     stored,
     async play({ click, scroll, capture }) {
