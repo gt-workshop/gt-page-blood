@@ -93,8 +93,13 @@ export async function start(kind, { seed = 1, json, editable = true, long }) {
   view = new VIEWS[kind](root, doc, options);
   return String(doc);
 }
+/**
+ * While the mouse is down this close to an edge of the window, a browser scrolls on and on, and how far depends on how busy
+ * the computer is.
+ */
+const EDGE = 25;
 /** Points from which something can be dragged: on what is selected, and on pictures. */
-function grips() {
+function grips(edge) {
   const selection = document.getSelection();
   const selected = selection.isCollapsed
     ? []
@@ -107,7 +112,9 @@ function grips() {
       (left + right) / 2,
       (top + bottom) / 2,
     ])
-    .filter(([x, y]) => x > 0 && y > 0 && x < innerWidth && y < innerHeight);
+    .filter(
+      ([x, y]) => x > 0 && y > edge && x < innerWidth && y < innerHeight - edge
+    );
 }
 /**
  * The HTML of the view. Its element has classes for the focus and for the selection, and which of them comes first depends
@@ -122,10 +129,13 @@ function html() {
 function box() {
   const { left, top, width, height } = view.dom.getBoundingClientRect();
   if (!isLong)
-    return { left, top, width, height: Math.min(height, 700), grips: grips() };
-  const seen = Math.max(top, 0);
-  const bottom = Math.min(top + height, innerHeight);
-  return { left, top: seen, width, height: bottom - seen, grips: grips() };
+    return {
+      ...{ left, top, width, height: Math.min(height, 700) },
+      grips: grips(0),
+    };
+  const seen = Math.max(top, EDGE);
+  const bottom = Math.min(top + height, innerHeight - EDGE);
+  return { left, top: seen, width, height: bottom - seen, grips: grips(EDGE) };
 }
 /** Where the document is in the window, and how far that is scrolled if it is a long one. */
 export function place() {
