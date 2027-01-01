@@ -1,11 +1,30 @@
-// Serves the built page of the original as the app to browsers, as Electron does it at gtpage://app.
+// Serves both versions of the app's page to browsers. Each gives the address of the page, and `computer`, which makes
+// what is around it for one scene.
+import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
-import { buildApp } from './build.mjs';
+import { join } from 'node:path';
+import { app as web, dist } from '../../../apps/web/build/folders.ts';
+import { Built, serve } from '../../../apps/web/serve/server.ts';
+import { buildApp, google } from './build.mjs';
+import { Host } from './host.mjs';
+import { Ours } from './ours.mjs';
 
 const APP = 'gtpage://app';
 
-/** Gives the address of the page, and the file with what the app does outside of it. */
+/** Listens at a port that is free. */
+async function open(server) {
+  await new Promise((resolve) => server.listen(0, 'localhost', resolve));
+  return {
+    url: `http://localhost:${server.address().port}`,
+    close() {
+      server.close();
+      server.closeAllConnections();
+    },
+  };
+}
+
+/** The original, as Electron shows it at gtpage://app. */
 export async function serveApp() {
   const built = await buildApp();
   const { asset, frameShell } = createRequire(import.meta.url)(built.host);
@@ -16,8 +35,8 @@ export async function serveApp() {
     const { status, headers, body } = await answers.get(path);
     response.writeHead(status, headers).end(body);
   });
-  await new Promise((resolve) => server.listen(0, 'localhost', resolve));
-  const origin = `http://localhost:${server.address().port}`;
+  const opened = await open(server);
+  const origin = opened.url;
   async function answer(path) {
     const response =
       path === '/preview.html'
@@ -37,12 +56,20 @@ export async function serveApp() {
     const body = Buffer.from(await response.arrayBuffer());
     return { status: response.status, headers, body };
   }
-  return {
-    url: origin,
-    program: built.host,
-    close() {
-      server.close();
-      server.closeAllConnections();
-    },
-  };
+  const program = built.host;
+  return { ...opened, computer: (around) => new Host({ program, ...around }) };
+}
+
+/**
+ * The new version as it is in this repository now, which apps/web/app shows in a browser, and the pages that the app
+ * serves for a sign-in.
+ */
+export async function serveOurs() {
+  execFileSync(process.execPath, [join(web, 'build.ts'), 'app', 'signin'], {
+    env: { ...process.env, ...google },
+    stdio: 'inherit',
+  });
+  const built = new Built(join(dist, 'app'));
+  const opened = await open(serve(() => built));
+  return { ...opened, computer: (around) => new Ours(around) };
 }

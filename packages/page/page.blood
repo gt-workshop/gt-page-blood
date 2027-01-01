@@ -17,10 +17,11 @@ pub struct State {
     pub pangram: Option<pangram.State> = .None
     /// What the app knows about new versions, unless it is one that can't update itself.
     pub updates: Option<updates.State> = .None
+    pub shortcut: page.shortcut.State = .{}
     /// The rules and the editor that somebody made with an older GT Page.
     pub own: page.own.State = .{}
     pub ui: page.ui.State = .{}
-    pub dialogs: Dialogs
+    pub rest: Rest
     /// The time in milliseconds since 1970. Each platform sets it before something happens.
     pub now: u64 = 0
     /// What the keys are like.
@@ -33,6 +34,8 @@ pub struct State {
     pub is_safe: bool = false
     /// Whether it is inside of another page, where it can't open windows.
     pub is_framed: bool = false
+    /// Whether people touch the screen instead of using a mouse, so that what they press has to be larger.
+    pub is_touch: bool = false
 }
 
 @derive(doc.Holder)
@@ -48,11 +51,12 @@ pub enum Msg {
     Link(library.LinkMsg)
     Google(page.google.Msg)
     Installer(page.installer.Msg)
-    Dialogs(DialogsMsg)
+    Rest(RestMsg)
     Github(github.Msg)
     Chatgpt(chatgpt.Msg)
     Pangram(pangram.Msg)
     Update(page.update.Msg)
+    Shortcut(page.shortcut.Msg)
     Own(page.own.Msg)
     /// Says what went wrong.
     Warn(str)
@@ -77,11 +81,13 @@ pub enum Job {
     Grade(grading.Job)
     /// The work of an account that only the app has. Its shell does it with [[page.connections.perform]].
     Account(page.connections.Job)
-    /// Loads [[dialog_parts]], puts them into the state with [[State.add_dialogs]] and answers with [[DialogsMsg.Loaded]] or
-    /// [[DialogsMsg.Unloaded]]. Only what runs the program can do that.
-    LoadDialogs
+    /// Loads [[parts]], puts them into the state with [[State.add_rest]] and answers with [[RestMsg.Loaded]] or
+    /// [[RestMsg.Unloaded]]. Only what runs the program can do that.
+    LoadRest
     /// What somebody wants to do about a new version. The app's shell tells its `updates.Updater`.
     Update(updates.Msg)
+    /// What the app's shell does about the computer's list of apps.
+    Shortcut(page.shortcut.Job)
     /// Work for the rules and the editor of somebody's own. Their shell does it with [[page.own.perform]].
     Own(page.own.Job)
     /// Starts over, as if someone had just opened GT Page.
@@ -98,14 +104,31 @@ pub fn perform(move job: Job) -> Msg
         .Clipboard(own) => page.editor.clipboard.perform(move own)
         .Color(blocks) => .Editor(.Code(.Found(highlight.Painter.colors(move blocks))))
         .LinkAddress(own) => page.editor.links.perform(move own)
-        .Document(_) | .Grade(_) | .Account(_) | .Google(_) | .Update(_) | .Own(_) | .LoadDialogs => .Nothing
+        .Document(_) | .Grade(_) | .Account(_) | .Google(_) | .Update(_) | .Shortcut(_) | .Own(_) | .LoadRest => .Nothing
         .Reload => { host.Window.reload(); .Nothing }
+    }
+}
+
+/// Whether the first screen or whatever someone writes needs this work, so that it can't wait for [[page.rest]].
+pub fn Job.is_first(job: Job) -> bool { job is .Keep { .. } || job is .Files(own) && own.is_first() }
+/// Does only such work.
+pub fn perform_first(move job: Job) -> Msg needs { library.Store, host.Settings, std.sys.Clock, std.sys.Random } {
+    match move job {
+        .Keep { name, text, problem } => keep(name, text, problem)
+        .Files(own) => page.files.perform_first(move own)
+        _ => .Nothing
     }
 }
 
 /// The state at the start, in a window of this width. Nothing happens until it hears [[Msg.Start]].
 pub fn start(window: f64, is_safe: bool) -> State needs { host.Settings } {
-    State { frame: page.frame.State.read(window), editor: .{ writing: page.editor.writing.State.read() }, dialogs: Dialogs.new(), is_safe }
+    let s = start_early(window, is_safe)
+    s.add_rest(parts())
+    s
+}
+/// The same without [[page.rest]], which a browser loads later.
+pub fn start_early(window: f64, is_safe: bool) -> State needs { host.Settings } {
+    State { frame: page.frame.State.read(window), editor: .{ writing: page.editor.writing.State.read() }, rest: Rest { parts: .None }, is_safe }
 }
 
 pub fn on(mut s: State, move msg: Msg, mut c: view.Commands<Msg, Job>) {
@@ -116,42 +139,33 @@ pub fn on(mut s: State, move msg: Msg, mut c: view.Commands<Msg, Job>) {
         .Nothing => ()
         .Start => {
             c.run(.Files(.Load))
-            load_soon(mut c)
+            load_rest(mut s.rest, mut c)
             if is_app() {
-                page.github.on(mut s, .Start, mut c)
-                page.connections.chatgpt.on(mut s, .Start, mut c)
+                page.google.on(mut s, .Docs(.Start), mut c)
+                if s.github is .Some(_) { leave(mut s, .Github(.Start), mut c) }
+                if s.chatgpt is .Some(_) { leave(mut s, .Chatgpt(.Start), mut c) }
+                if s.pangram is .Some(_) { leave(mut s, .Pangram(.Start), mut c) }
             }
         }
         .Ui(own) => page.ui.on(mut s.ui, move own, mut c)
         .Frame(own) => page.frame.on(mut s, move own, mut c)
         .Files(own) => page.files.on(mut s, move own, mut c)
         .Editor(own) => page.editor.on(mut s, move own, mut c)
-        .Link(own) => page.links.on(mut s, move own, mut c)
         .Google(own) => page.google.on(mut s, move own, mut c)
-        .Installer(own) => page.installer.on(mut s.installer, own)
-        .Dialogs(own) => on_dialogs(mut s, own, mut c)
-        .Github(own) => if is_app() { page.github.on(mut s, move own, mut c) }
-        .Chatgpt(own) => if is_app() { page.connections.chatgpt.on(mut s, move own, mut c) }
-        .Pangram(own) => if is_app() { page.connections.pangram.on(mut s, move own, mut c) }
-        .Update(own) => if is_app() { page.update.on(mut s, move own, mut c) }
         .Own(own) => page.own.on(mut s, move own, mut c)
+        .Installer(own) => if own is .Found(installer) { s.installer.own = installer } else { leave(mut s, .Installer(own), mut c) }
+        .Rest(own) => on_loading(mut s, own, mut c)
         .Warn(problem) => s.problem = problem
         .DismissWarning => if s.problem.is_empty() { s.own.close_notice() } else { s.problem = "" }
+        other => leave(mut s, move other, mut c)
     }
-    if !is_edit {
-        page.google.follow(mut s, mut c)
-        page.links.follow(mut s, mut c)
-        if is_app() { page.github.follow(mut s, mut c) }
-    }
+    if !is_edit { follow_rest(mut s, .Before, mut c) }
     page.files.follow(mut s)
-    follow_dialogs(mut s, mut c)
     if !s.is_opening() {
         page.own.follow(mut s, mut c)
         if !s.own.has_page() { page.editor.follow(mut s, mut c) }
     }
-    page.editor.writing.follow(mut s, mut c)
-    page.editor.fixes.follow(mut s, mut c)
-    page.editor.notes.follow(mut s, mut c)
+    follow_rest(mut s, .After, mut c)
 }
 
 /// Whether the window only shows what always stays the same, because the document to show isn't here yet.
@@ -161,11 +175,14 @@ pub fn State.is_opening(s: State) -> bool { !s.files.is_ready || s.links.now.is_
 pub fn State.has_dialog(s: State) -> bool { s.has_own_dialog() || s.google.docs.has_dialog() }
 /// The same without the dialogs of Google Docs.
 pub fn State.has_own_dialog(s: State) -> bool {
-    wants_dialog(s) || s.links.now.prompt() is .Some(_) || page.connections.has_dialog(s) || page.github.has_dialog(s) || s.editor.mdx.has_dialog()
+    if s.files.dialog is .Some(_) || s.frame.settings.is_open || s.installer.guide is .Some(_) || s.shortcut.is_open() { return true }
+    s.links.now.prompt() is .Some(_) || page.connections.has_dialog(s) || page.github.has_dialog(s) || s.editor.mdx.has_dialog()
 }
 
 /// Whether the app's own menu can do something, because nothing else has to end first.
-pub fn State.is_free(s: State) -> bool { !s.is_opening() && s.links.now.loading().is_empty() && !s.has_dialog() }
+pub fn State.is_free(s: State) -> bool {
+    !s.is_opening() && s.links.now.loading().is_empty() && !s.google.is_busy() && !page.github.is_open(s) && !s.has_dialog()
+}
 
 /// Whether this is the app. A website can't keep an account of ChatGPT, GitHub or Pangram safe, so it has less.
 /// js: IS_APP

@@ -1,0 +1,88 @@
+/// What can be scrolled, and how.
+namespace view.native
+
+/// Takes in that somebody turns the wheel, or moves two fingers, by so many points.
+fn Screen.turn_wheel(mut s: Screen, x: f64, y: f64, _phase: u32) {
+    let at = s.mouse.over
+    while at != view.NOWHERE {
+        if s.turn_field(at, x, y) || s.scroll_by(at, x, y) { return }
+        at = s.around(at)
+    }
+}
+priv fn phase_of(mods: u32) -> u32 { mods >> 16 }
+
+/// Moves what is in an element, if there is more to see in that direction.
+fn Screen.scroll_by(mut s: Screen, element: u32, x: f64, y: f64) -> bool {
+    let node = s.elements.node(element)
+    let i = s.layout.plan().box_of(node)
+    if i == view.NOWHERE { return false }
+    let f = s.layout.plan().style(s.looks, i).frame
+    if !(f.overflow_x is .Auto) && !(f.overflow_y is .Auto) { return false }
+    let most = s.layout.plan().most_scroll(s.looks, i)
+    let now = s.scrolled(element)
+    let next = layout.Scroll {
+        x: if f.overflow_x is .Auto { std.num.clamp(now.x - x, 0.0, most.x) } else { now.x }
+        y: if f.overflow_y is .Auto { std.num.clamp(now.y - y, 0.0, most.y) } else { now.y }
+    }
+    if next == now { return false }
+    s.set_scroll(element, next)
+    true
+}
+/// How far something is scrolled.
+pub fn Screen.scrolled(s: Screen, element: u32) -> layout.Scroll {
+    s.layout.plan().scrolled.lookup(s.elements.node(element)) ?? .{}
+}
+fn Screen.set_scroll(mut s: Screen, element: u32, to: layout.Scroll) {
+    let node = s.elements.node(element)
+    if node == view.NOWHERE { return }
+    s.layout.set_scroll(node, to)
+    s.repaint()
+    s.say(element, .Scroll)
+}
+
+/// Scrolls to what the guest wants somebody to see.
+fn Screen.grant_wish(mut s: Screen) {
+    let .Some(Wish { at, margin }) = s.wish else { return }
+    s.wish = .None
+    for node in s.guest_nodes() {
+        let place = s.guest_place(node) ?? continue
+        s.show_rect(s.elements.of(node), at.moved(place.at.x, place.at.y), .Nearest, margin)
+    }
+}
+
+/// Scrolls everything around an element until it can be seen.
+fn Screen.scroll_to(mut s: Screen, element: u32, to: view.Place) {
+    let at = s.place(element) ?? return
+    s.show_rect(s.around(element), at, to, 0.0)
+}
+/// Scrolls an element and all around it until a rectangle in the window can be seen, as far as that is possible.
+fn Screen.show_rect(mut s: Screen, element: u32, move at: paint.Rect, to: view.Place, margin: f64) {
+    let around = element
+    while around != view.NOWHERE {
+        let node = s.elements.node(around)
+        let i = s.layout.plan().box_of(node)
+        if i != view.NOWHERE && s.layout.plan().style(s.looks, i).frame.overflow_y is .Auto | .Hidden {
+            let room = s.layout.plan().seen(i).within(s.layout.plan().style(s.looks, i).frame.border)
+            let now = s.scrolled(around)
+            let most = s.layout.plan().most_scroll(s.looks, i)
+            let y = std.num.clamp(now.y + way_to(at.y - margin, at.bottom() + margin, room, to), 0.0, most.y)
+            if y != now.y {
+                s.set_scroll(around, layout.Scroll { x: now.x, y })
+                at = at.moved(0.0, now.y - y)
+            }
+        }
+        around = s.around(around)
+    }
+}
+/// How far something has to go up to be where it should be.
+priv fn way_to(top: f64, bottom: f64, room: paint.Rect, to: view.Place) -> f64 {
+    let (up, down) = (top - room.y, bottom - room.bottom())
+    match to {
+        .Start => up
+        .End => down
+        .Center => (up + down) / 2.0
+        // All of it can be seen, or nothing but it.
+        .Nearest if up < 0.0 && down > 0.0 || up >= 0.0 && down <= 0.0 => 0.0
+        .Nearest => if (up < 0.0) == (bottom - top <= room.h) { up } else { down }
+    }
+}

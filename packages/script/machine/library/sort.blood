@@ -1,0 +1,184 @@
+/// Sorting lists.
+///
+/// A program can give a comparison that contradicts itself, such as one that says only whether `a > b`. Then the order
+/// depends on which elements are compared and when, so this compares them exactly as QuickJS does.
+namespace script.machine
+
+priv struct Sorting {
+    values: Vec<Value>
+    /// The values as texts, as far as they were compared, when the program has no comparison of its own
+    texts: Vec<Value> = []
+    /// The places of the values, which are what moves
+    order: Vec<u32>
+    compare: Value
+    /// A list of numbers that is sorted instead of `values`. Its numbers are read again for every comparison.
+    numbers: Option<Handle> = .None
+    /// Whether that list lost some of them, so that there is nothing to sort any more
+    is_over: bool = false
+}
+
+/// Sorts the elements of something like a list.
+fn Machine.sort_list(mut m: Machine, o: Handle, compare: Value) -> () needs { World } fails { Thrown } {
+    let length = m.length_of(o)?
+    let (values, places): (Vec<Value>, Vec<f64>) = ([], [])
+    let empty_count: u64 = 0
+    let i: f64 = 0.0
+    while i < length {
+        m.spend(1)?
+        let item = m.element_of(o, i)?
+        if item is .Undefined { empty_count += 1 } else if !is_missing(item) {
+            values.push(item)
+            places.push(i)
+        }
+        i += 1.0
+    }
+    m.need_memory(values.len() * 3)?
+    let count = values.len()
+    // A list with the same values keeps them in use meanwhile.
+    let _ = m.new_list(script.copied(values))
+    let s = Sorting { values: move values, order: [k.to_u32() for k in 0..count], compare }
+    if compare is .Undefined { s.texts = Vec.filled<Value>(count, MISSING) }
+    m.sort_all(mut s)?
+    for k in 0..count {
+        let from = s.order[k].to_u64()
+        if places[from] != k.to_f64() { m.set_element(o, k.to_f64(), s.values[from])? }
+    }
+    i = count.to_f64()
+    for _ in 0..empty_count {
+        m.set_element(o, i, .Undefined)?
+        i += 1.0
+    }
+    while i < length {
+        m.spend(1)?
+        m.delete_element(o, i)?
+        i += 1.0
+    }
+}
+
+/// Whether what is at place `a` of the order belongs after what is at place `b`.
+priv fn Machine.is_after(mut m: Machine, mut s: Sorting, a: u64, b: u64) -> bool needs { World } fails { Thrown } {
+    let (first, second) = (s.order[a], s.order[b])
+    if s.numbers is .Some(o) { return m.is_number_after(mut s, o, first, second)? }
+    let (x, y) = (s.values[first.to_u64()], s.values[second.to_u64()])
+    let order: f64 = 0.0
+    if s.compare is .Undefined {
+        m.spend(1)?
+        order = m.order_of(m.sort_text(mut s, first.to_u64())?, m.sort_text(mut s, second.to_u64())?).to_f64()
+    } else if x is .Text || !m.is_identical(x, y) {
+        let answer = m.call(s.compare, .Undefined, [x, y])?
+        order = m.to_number(answer)?
+    }
+    if order > 0.0 { true } else if order < 0.0 { false } else { first > second }
+}
+priv fn Machine.is_number_after(
+    mut m: Machine, mut s: Sorting, o: Handle, first: u32, second: u32
+) -> bool needs { World } fails { Thrown } {
+    let (x, y) = (m.typed_element(o, first.to_u64()), m.typed_element(o, second.to_u64()))
+    if s.is_over || is_missing(x) || is_missing(y) {
+        s.is_over = true
+        return false
+    }
+    let answer = m.call(s.compare, .Undefined, [x, y])?
+    let order = m.to_number(answer)?
+    order > 0.0 || !(order < 0.0) && first > second
+}
+priv fn Machine.sort_text(mut m: Machine, mut s: Sorting, i: u64) -> Words needs { World } fails { Thrown } {
+    if s.texts[i] is .Text(known) { return known }
+    let text = m.to_text(s.values[i])?
+    s.texts[i] = m.keep(.Text(text))
+    text
+}
+
+/// A quicksort, which leaves short parts to an insertion sort.
+fn Machine.sort_all(mut m: Machine, mut s: Sorting) -> () needs { World } fails { Thrown } {
+    // The parts that are still to be sorted, each with its depth.
+    let rest: Vec<(u64, u64, u32)> = [(0, s.order.len(), 0)]
+    while rest.try_pop() is .Some((from, length, level)) {
+        let (start, count, depth) = (from, length, level)
+        while count > 6 {
+            depth += 1
+            if depth > 50 {
+                m.sort_heap(mut s, start, count)?
+                count = 0
+                break
+            }
+            let middle = m.middle_of(mut s, start + count / 4, start + count / 4 * 2, start + count / 4 * 3)?
+            s.order.swap(start, middle)
+            let split = m.split_part(mut s, start, count)?
+            // What belongs before the value in the middle, and what belongs after it. The longer part waits.
+            let (before, after) = (split - start - 1, start + count - split)
+            if before > after {
+                rest.push((start, before, depth))
+                start = split
+                count = after
+            } else {
+                rest.push((split, after, depth))
+                count = before
+            }
+        }
+        for i in start + 1..start + count {
+            let k = i
+            while k > start && m.is_after(mut s, k - 1, k)? {
+                s.order.swap(k, k - 1)
+                k -= 1
+            }
+        }
+    }
+}
+/// Moves what belongs after the first value behind everything else. Answers where that starts, with the value itself in
+/// front of it.
+priv fn Machine.split_part(
+    mut m: Machine, mut s: Sorting, start: u64, count: u64
+) -> u64 needs { World } fails { Thrown } {
+    let (i, k) = (start + 1, start + count)
+    loop {
+        while i < k && m.is_after(mut s, start, i)? { i += 1 }
+        k -= 1
+        while i < k && !m.is_after(mut s, start, k)? { k -= 1 }
+        if i >= k { break }
+        s.order.swap(i, k)
+        i += 1
+    }
+    if i > start + 1 { s.order.swap(start, i - 1) }
+    i
+}
+/// Which of three places has the value in the middle
+priv fn Machine.middle_of(
+    mut m: Machine, mut s: Sorting, a: u64, b: u64, c: u64
+) -> u64 needs { World } fails { Thrown } {
+    if !m.is_after(mut s, a, b)? {
+        if !m.is_after(mut s, b, c)? { b } else if !m.is_after(mut s, a, c)? { c } else { a }
+    } else {
+        if m.is_after(mut s, b, c)? { b } else if !m.is_after(mut s, a, c)? { a } else { c }
+    }
+}
+/// A heapsort, for parts that the quicksort doesn't get smaller.
+priv fn Machine.sort_heap(
+    mut m: Machine, mut s: Sorting, start: u64, count: u64
+) -> () needs { World } fails { Thrown } {
+    let i = count / 2
+    while i > 0 {
+        i -= 1
+        m.sink(mut s, start, i, count)?
+    }
+    i = count - 1
+    while i > 0 {
+        s.order.swap(start, start + i)
+        m.sink(mut s, start, 0, i)?
+        i -= 1
+    }
+}
+/// Lets the value at `from` sink to its place in a heap of `count` values.
+priv fn Machine.sink(
+    mut m: Machine, mut s: Sorting, start: u64, from: u64, count: u64
+) -> () needs { World } fails { Thrown } {
+    let at = from
+    loop {
+        let child = at * 2 + 1
+        if child >= count { return }
+        if child + 1 < count && !m.is_after(mut s, start + child, start + child + 1)? { child += 1 }
+        if m.is_after(mut s, start + at, start + child)? { return }
+        s.order.swap(start + at, start + child)
+        at = child
+    }
+}

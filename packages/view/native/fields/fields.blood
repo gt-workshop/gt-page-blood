@@ -1,0 +1,138 @@
+/// The fields of a window: what somebody has written in them, and where the cursor is.
+namespace view.native
+
+/// What the window keeps of what somebody does with its elements, besides what the program draws.
+pub struct Controls {
+    priv fields: Vec<Written> = []
+    /// The nodes of the fields that the tree has now.
+    priv nodes: Vec<u32> = []
+    /// What was deleted last with a key that takes more than a character. All that somebody writes in here shares it.
+    pub killed: fields.Killed = .{}
+    /// What was copied here last, if it was whole words. They get spaces around them where they are pasted.
+    priv words: str = ""
+    /// Whether what is copied now is taken out.
+    priv cuts: bool = false
+    /// The field whose cursor should be in sight.
+    priv reveals: u32 = view.NOWHERE
+    /// The field in which the button of the mouse was pressed, and when.
+    priv pressed: u32 = view.NOWHERE
+    priv pressed_at: f64 = 0.0
+    /// When its text has scrolled last because the mouse was near its edge.
+    priv scrolled_at: f64 = 0.0
+    /// Since when the cursor stands where it is. It blinks from then on. And whether the window shows it right now.
+    priv still_since: f64 = 0.0
+    priv is_cursor_shown: bool = false
+    /// Whether another window is the one in which people work now.
+    priv is_away: bool = false
+}
+
+/// A field, with what it held before somebody changed it. The program hears of such a change once they go elsewhere.
+priv struct Written { element: u32, field: fields.Field, before: Option<str> = .None }
+
+/// What a field holds, and what is selected in it. None for an element that isn't one, or that nobody has seen yet.
+pub fn Screen.field(s: Screen, element: u32) -> Option<view fields.Field> { s.controls.field_of(element) }
+/// Where the text of a field is seen now, without its border and its padding. [[fields.Field]] counts from there.
+pub fn Screen.field_place(s: Screen, element: u32) -> Option<paint.Rect> {
+    let p = s.layout.plan()
+    let i = p.box_of(s.elements.node(element))
+    if i == view.NOWHERE { .None } else { .Some(p.room(s.looks, i)) }
+}
+fn Controls.field_of(c: Controls, element: u32) -> Option<view fields.Field> { .Some(c.fields[c.index_of(element)?].field) }
+fn Controls.index_of(c: Controls, element: u32) -> Option<u64> { c.fields.find_index({ w => w.element == element }) }
+
+/// Whether somebody can write in a node.
+fn is_text_field(t: view.Tree, node: u32) -> bool {
+    match t.nodes[node.to_u64()].tag {
+        .Textarea => true
+        .Input => match t.attr(node, .Type) ?? "text" {
+            "checkbox" | "radio" | "range" | "file" | "hidden" | "button" | "submit" | "reset" | "color" => false
+            _ => true
+        }
+        _ => false
+    }
+}
+/// Whether an element is a field in which somebody can write.
+fn Screen.is_field(s: Screen, element: u32) -> bool {
+    let node = s.elements.node(element)
+    node != view.NOWHERE && is_text_field(s.tree, node)
+}
+priv fn rules_for(t: view.Tree, node: u32) -> fields.Rules {
+    fields.Rules {
+        is_long: t.nodes[node.to_u64()].tag is .Textarea
+        is_fixed: t.attr(node, .Readonly) is .Some(_) || t.attr(node, .Disabled) is .Some(_)
+        most: if t.attr(node, .Maxlength) is .Some(most) { number_in(most) } else { .None }
+    }
+}
+priv fn number_in(text: str) -> Option<u64> { .Some(std.num.parse_u64(text) ?? return .None) }
+
+/// Takes over what the program says now about its fields. What it says that a field holds counts, whatever somebody has
+/// written there.
+fn Screen.follow_fields(mut s: Screen) needs { lines.Measure } {
+    s.controls.nodes = [i.to_u32() for i in 0..s.tree.nodes.len() if is_text_field(s.tree, i.to_u32())]
+    let i: u64 = 0
+    while i < s.controls.fields.len() {
+        let node = s.elements.node(s.controls.fields[i].element)
+        if node == view.NOWHERE {
+            let _ = s.controls.fields.try_remove(i)
+            continue
+        }
+        s.controls.fields[i].field.allow(rules_for(s.tree, node))
+        if s.tree.attr(node, .Value) is .Some(value) { s.controls.fields[i].field.set(value) }
+        i += 1
+    }
+}
+
+/// Gets the fields ready to be painted, where they are now. This is right once everything has settled.
+fn Screen.show_fields(mut s: Screen) needs { lines.Measure } {
+    s.fit_fields()
+    let element = std.mem.replace(mut s.controls.reveals, view.NOWHERE)
+    if s.cursor_place(element) is .Some(at) { s.show_rect(s.around(element), at, .Nearest, 0.0) }
+    s.controls.is_cursor_shown = s.shows_cursor()
+    if !s.is_field(s.focus.at) { return }
+    let is_fixed = if s.field(s.focus.at) is .Some(f) { f.rules.is_fixed } else { true }
+    s.writes_at = if is_fixed { .None } else { s.cursor_place(s.focus.at) }
+}
+/// Where the cursor of a field is in the window.
+priv fn Screen.cursor_place(s: Screen, element: u32) -> Option<paint.Rect> {
+    .Some(placed(s.field(element)?.cursor(), s.field_place(element)?))
+}
+priv fn Screen.fit_fields(mut s: Screen) needs { lines.Measure } {
+    for node in s.controls.nodes.clone() {
+        let room = s.room_for_text(node) ?? continue
+        let element = s.elements.of(node)
+        if s.controls.index_of(element) is .Some(i) { s.controls.fields[i].field.fit(room) } else { s.begin_field(node, room) }
+    }
+}
+/// The room that a field has for its text, and what its letters look like.
+priv fn Screen.room_for_text(s: Screen, node: u32) -> Option<fields.Room> {
+    let p = s.layout.plan()
+    let i = p.box_of(node)
+    if i == view.NOWHERE { return .None }
+    let (box, room) = (p.seen(i), p.room(s.looks, i))
+    let style = p.style(s.looks, i)
+    .Some(fields.Room {
+        look: s.layout.families().look(style.letters)
+        rules: lines.Rules { scale: s.window.scale }
+        width: room.w
+        height: room.h
+        over: room.y - box.y - style.frame.border.top
+        under: box.bottom() - style.frame.border.bottom - room.bottom()
+        border: style.frame.border.top
+    })
+}
+/// The cursor of a new field is behind its text, but in front of several lines.
+priv fn Screen.begin_field(mut s: Screen, node: u32, room: fields.Room) needs { lines.Measure } {
+    let rules = rules_for(s.tree, node)
+    let field = fields.Field.new(s.tree.attr(node, .Value) ?? "", rules, room)
+    if rules.is_long { let _ = field.select(0, 0) }
+    s.controls.fields.push(Written { element: s.elements.of(node), field: move field })
+}
+/// The number of a field, which begins now if nobody has seen it yet.
+fn Screen.find_field(mut s: Screen, element: u32) -> Option<u64> needs { lines.Measure } {
+    if s.controls.index_of(element) is .Some(i) { return .Some(i) }
+    let node = s.elements.node(element)
+    if node == view.NOWHERE || !is_text_field(s.tree, node) { return .None }
+    s.settle()
+    s.begin_field(node, s.room_for_text(node)?)
+    .Some(s.controls.fields.len() - 1)
+}

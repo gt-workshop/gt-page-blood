@@ -1,0 +1,264 @@
+/// The loop with a small program in a window that nobody sees, which is told what the system tells it.
+namespace view.native
+
+priv const SCREEN: str = "
+    body { margin: 0; font-size: 16px; line-height: 20px }
+    button, input { border: 0; padding: 0; margin: 0; font: inherit }
+    button { display: block; width: 100px; height: 20px; background: #fff }
+    button:hover { background: #f00 }
+    button:active { background: #0f0 }
+    .list { height: 40px; overflow: auto }
+    .list div { height: 20px }
+    .wide:hover { height: 30px }
+    dialog { position: fixed; top: 100px; left: 100px; width: 200px; height: 100px; margin: 0; border: 0; padding: 0; display: none }
+    dialog:open { display: block }
+    .paper { width: 200px }
+"
+
+priv struct Count {
+    said: Vec<str> = []
+    is_open: bool = false
+    /// What the guest has heard.
+    heard: Vec<str> = []
+}
+priv enum Msg {
+    Say(str)
+    Open
+    Close
+    Soon
+    Later
+    Work
+}
+
+priv fn draw(c: Count, mut v: view.View<Msg>) {
+    v.el(.Window, "") { mut v =>
+        v.on_resize { width, height => .Say("${width.to_u64()} x ${height.to_u64()}") }
+        v.on_key { key => if key.key == "q" { .Take(.Say("q")) } else { .Pass } }
+    }
+    v.div("") { mut v =>
+        v.on(.Click, .Say("outer"))
+        v.button("a") { mut v =>
+            v.on_click(.Say("a"))
+            v.text("${c.said.len()}")
+        }
+        v.button("open wide") { mut v => v.on_click(.Open) }
+        v.button("") { mut v =>
+            v.disabled(true)
+            v.on_click(.Say("never"))
+        }
+    }
+    v.div("list") { mut v => for i in 0..10 { v.div("") { mut v => v.on_click(.Say("row $i")) } } }
+    v.div("paper") { mut v =>
+        v.name("paper")
+        v.foreign()
+    }
+    if c.is_open {
+        v.el(.Dialog, "") { mut v =>
+            v.behavior(.Dialog(.{}))
+            v.on_dismiss(.Close)
+            v.button("") { mut v => v.on_click(.Say("inside")) }
+        }
+    }
+}
+priv fn on(mut c: Count, move msg: Msg, mut out: view.Commands<Msg, str>) {
+    match move msg {
+        .Say(text) => c.said.push(text)
+        .Open => c.is_open = true
+        .Close => c.is_open = false
+        .Soon => out.after("soon", 50, .Say("soon"))
+        .Later => {
+            c.said.push("now")
+            out.later(.Say("later"))
+        }
+        .Work => out.run_as("work", "job ${c.said.len()}")
+    }
+}
+
+priv struct Trial { program: Program<Count, Msg, str> }
+
+/// Plays with the program in a new window.
+priv fn play(scene: |mut Trial| -> ()) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, std.test.Asserts, ui.WindowHost } fails { styles.Refused } {
+    let sheet = styles.read([styles.File { name: "a.css", text: SCREEN }])?
+    let window = paint.native.open(paint.native.Opening { title: "Trial", width: 400.0, height: 300.0, fonts: [], folder: "", is_hidden: true })
+    let .Some(w) = move window else { return std.test.skip("There are no windows here") }
+    let t = Trial { program: Program.new<Count, Msg, str>(App { draw, on }, Count {}, move w, move sheet, ["Even"]) }
+    t.step()
+    scene(mut t)
+}
+/// Goes one step without waiting, with a guest that is 60 points high and notes what it hears.
+priv fn Trial.step(mut t: Trial) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    let _ = t.program.step(0.0) { move ask, mut desk, mut screen => answer_as_guest(move ask, mut screen, mut desk.state.heard) }
+}
+priv fn answer_as_guest(move ask: Ask<str>, mut screen: Screen, mut heard: Vec<str>) -> Answer<str> {
+    match move ask {
+        .Height { .. } => .Height(60.0)
+        .Paint(place) => {
+            screen.canvas.fill(place.at, styles.BLACK)
+            .Done
+        }
+        .Hear { input, .. } => {
+            heard.push(words_for(input))
+            .Done
+        }
+        .Work(job) => .Back(move job)
+        .Awake | .Changed | .Drawing => .Done
+    }
+}
+priv fn words_for(input: Input) -> str {
+    match input {
+        .Down(p) => "down ${p.x.to_u64()} ${p.y.to_u64()}"
+        .Move(p) => "move ${p.x.to_u64()} ${p.y.to_u64()}"
+        .Up(_) => "up"
+        .Key(k) => "key ${k.key}"
+        .Typed(text) => "typed $text"
+        .Focus(is_on) => "focus $is_on"
+        .Leave => "leave"
+        .Marked(_) | .Active(_) | .Time => "other"
+    }
+}
+
+/// Tells the window something as the system does, and lets the program go a step.
+priv fn Trial.tell(mut t: Trial, kind: u32, a: i32, b: i32, mods: u32 = 0) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    let _ = t.program.screen.window.ui.post_event(kind, mods, a, b)
+    t.step()
+}
+priv fn Trial.click(mut t: Trial, x: i32, y: i32) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    t.tell(ui.engine.EV_DOWN, x * 16, y * 16)
+    t.tell(ui.engine.EV_UP, x * 16, y * 16)
+}
+priv fn Trial.press(mut t: Trial, key: i32) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } { t.tell(ui.engine.EV_KEY, key, 0) }
+priv fn Trial.type_letter(mut t: Trial, c: i32) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } { t.tell(ui.engine.EV_TEXT, 0, c) }
+/// What the program has heard so far, and forgets that.
+priv fn Trial.said(mut t: Trial) -> str { std.text.join(std.mem.take(mut t.program.desk.state.said), ", ") }
+priv fn Trial.heard_there(mut t: Trial) -> str { std.text.join(std.mem.take(mut t.program.desk.state.heard), ", ") }
+
+/// The color of the box that is painted at a point, the last one.
+priv fn Trial.color_at(t: Trial, x: f64, y: f64) -> styles.Color {
+    let out = styles.CLEAR
+    for mark in t.program.screen.canvas.marks { if mark is .Fill(f) && f.at.holds(x, y) { out = f.color } }
+    out
+}
+
+test "a click is heard by what was clicked, and then by all around it" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        play { mut t =>
+            t.click(10, 10)
+            assert t.said() == "a, outer"
+            // A button that is off says nothing, and neither does anything around it.
+            t.click(10, 50)
+            assert t.said() == ""
+            // Released elsewhere, only what holds both is clicked.
+            t.tell(ui.engine.EV_DOWN, 160, 160)
+            t.tell(ui.engine.EV_UP, 160, 480)
+            assert t.said() == "outer"
+        }?
+    }
+}
+
+test "the mouse changes how things look, and keeps the one it has pressed" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        play { mut t =>
+            let (white, red, lime) = (styles.WHITE, styles.Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }, styles.Color { r: 0.0, g: 1.0, b: 0.0, a: 1.0 })
+            assert t.color_at(50.0, 10.0) == white
+            t.tell(ui.engine.EV_MOVE, 160, 160)
+            assert t.color_at(50.0, 10.0) == red
+            t.tell(ui.engine.EV_DOWN, 160, 160)
+            assert t.color_at(50.0, 10.0) == lime
+            t.tell(ui.engine.EV_MOVE, 160, 480)
+            assert t.color_at(50.0, 10.0) == lime && t.color_at(50.0, 30.0) == white
+            t.tell(ui.engine.EV_UP, 160, 480)
+            assert t.color_at(50.0, 10.0) == white && t.color_at(50.0, 30.0) == red
+            // That one is higher under the mouse, so the next one moves down.
+            assert t.program.screen.place(t.program.screen.below(10.0, 55.0)) == .Some(paint.rect(0.0, 50.0, 100.0, 20.0))
+            t.tell(ui.engine.EV_MOVE, -16, -16)
+            assert t.color_at(50.0, 30.0) == white
+        }?
+    }
+}
+
+test "a dialog is in front of everything until the program takes it away" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        play { mut t =>
+            t.click(10, 30)
+            t.click(10, 10)
+            assert t.said() == "outer"
+            t.click(110, 110)
+            assert t.said() == "inside"
+            t.press(27)
+            t.click(10, 10)
+            assert t.said() == "a, outer"
+        }?
+    }
+}
+
+test "the wheel scrolls what is below the mouse" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        play { mut t =>
+            t.click(10, 70)
+            assert t.said() == "row 0"
+            t.tell(ui.engine.EV_SCROLL, 0, -50 * 16)
+            t.click(10, 70)
+            assert t.said() == "row 3"
+            t.tell(ui.engine.EV_SCROLL, 0, -500 * 16)
+            t.click(10, 90)
+            assert t.said() == "row 9"
+        }?
+    }
+}
+
+test "a guest hears of the mouse that it has caught, and of the keys while it has the focus" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        play { mut t =>
+            assert t.color_at(50.0, 110.0) == styles.BLACK && t.color_at(50.0, 161.0) == styles.WHITE
+            t.type_letter('a')
+            assert t.heard_there() == ""
+            t.tell(ui.engine.EV_DOWN, 160, 1760)
+            t.tell(ui.engine.EV_MOVE, 160, 160)
+            t.tell(ui.engine.EV_UP, 160, 160)
+            assert t.heard_there() == "move 10 110, down 10 110, focus true, move 10 10, up, leave"
+            t.type_letter('b')
+            t.press(13)
+            assert t.heard_there() == "key b, typed b, key Enter"
+            // The program has another use for this one.
+            t.type_letter('q')
+            assert t.heard_there() == "key q" && t.said() == "q"
+        }?
+    }
+}
+
+test "timers, work and what can wait come in their time" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        play { mut t =>
+            t.program.send(.Soon)
+            t.step()
+            assert t.said() == ""
+            std.sys.Clock.Test.advance(std.time.millis(51))
+            t.step()
+            assert t.said() == "soon"
+            t.program.send(.Work)
+            t.program.send(.Work)
+            t.step()
+            let errands = t.program.errands()
+            assert errands.len() == 3 && errands[1] is .Stop(1)
+            t.program.done(1, .Say("too late"))
+            t.program.done(2, .Say("done"))
+            t.step()
+            assert t.said() == "done"
+            t.program.send(.Later)
+            t.step()
+            assert t.said() == "now"
+            t.step()
+            assert t.said() == "later"
+        }?
+    }
+}
+
+test "the program hears of another size of the window" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        play { mut t =>
+            t.tell(ui.engine.EV_RESIZE, 800 * 16, 600 * 16)
+            assert t.said() == "800 x 600"
+            assert t.program.screen.size().width == 800.0
+        }?
+    }
+}

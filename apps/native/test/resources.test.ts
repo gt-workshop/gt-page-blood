@@ -1,0 +1,73 @@
+/** What is in the folder that the program reads while it runs. */
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
+import { about, ID, NAME } from '../build/about.ts';
+import { root } from '../build/folders.ts';
+import { teamOf } from '../build/mac-release.ts';
+import { writeResources } from '../build/resources.ts';
+import { STYLES } from '../build/styles.ts';
+
+const folder = mkdtempSync(join(tmpdir(), 'gt-page-resources-'));
+after(() => rmSync(folder, { recursive: true }));
+const read = (name: string) => readFileSync(join(folder, name), 'utf8');
+
+test('the program finds everything that it looks for', () => {
+  const made = { ...about('local'), version: '1.2.3' };
+  writeResources(folder, made);
+  assert.deepEqual(JSON.parse(read('about.json')), made);
+  for (const name of Object.keys(STYLES)) {
+    const styles = read(name);
+    assert.doesNotMatch(styles, /@import/, name);
+    for (const [, address] of styles.matchAll(/url\('([^']+)'\)/g))
+      assert.ok(existsSync(join(folder, address!)), address);
+  }
+  for (const file of ['gt-logo.svg', 'landscape.svg', 'grammars/go.json'])
+    assert.ok(existsSync(join(folder, file)), file);
+  // Each page of a sign-in with the scripts and pictures that it loads.
+  const page = read('signin/google.html');
+  const addresses = [...page.matchAll(/(?:src|href)="(\/[^"]*)"/g)];
+  assert.ok(addresses.length);
+  for (const [, address] of addresses)
+    assert.ok(existsSync(join(folder, 'signin', address!)), address);
+});
+
+test('the notes of everybody whose work is in the app come along', () => {
+  for (const [name, says] of [
+    ['GT Page.md', /MIT License/],
+    ['Blood.txt', /Licen[cs]e/],
+    ['Unicode.txt', /UNICODE/],
+    ['lines.txt', /./],
+  ] as const)
+    assert.match(read(`licenses/${name}`), says, name);
+  for (const name of ['fonts/Katagami-OFL.txt', 'signin/fonts/Inter-OFL.txt'])
+    assert.match(read(name), /SIL OPEN FONT LICENSE/i, name);
+});
+
+test('the app looks like the website', async () => {
+  const site = new URL('../../web/page/site.ts', import.meta.url);
+  const { SHEETS } = (await import(site.href)) as { SHEETS: string[] };
+  assert.deepEqual(STYLES['styles.css'], SHEETS);
+});
+
+test('only a release stays the same app for the keychain', () => {
+  const team = teamOf({
+    identity: 'Developer ID Application: Example (AB01234567)',
+    profile: 'example',
+  });
+  assert.equal(about('release', team).identity, 'team:AB01234567');
+  assert.equal(about('release').identity, 'release');
+  for (const build of ['local', 'development'] as const)
+    assert.match(about(build).identity, new RegExp(`^${build}:\\d+$`));
+});
+
+test('the program and the packager have the same names for the app', () => {
+  const main = readFileSync(
+    join(root, 'packages/app/native/main.blood'),
+    'utf8'
+  );
+  for (const [name, text] of Object.entries({ NAME, ID }))
+    assert.match(main, new RegExp(`pub const ${name}: str = "${text}"\n`));
+});

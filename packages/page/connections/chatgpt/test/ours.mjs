@@ -10,7 +10,7 @@ const { fast: blood, folder } = await build(
 /// GT Page in the app, when its documents are there.
 pub fn start() -> page.State needs { host.Settings } {
     let s = page.start(1440.0, false)
-    page.connections.add(mut s, "x")
+    provide { pangram.Memory.Brief } { page.connections.add(mut s, "x") }
     s.files.is_ready = true
     s
 }
@@ -21,7 +21,10 @@ pub fn on(mut s: page.State, move msg: chatgpt.Msg, mut asks: Vec<chatgpt.Ask>) 
     s.chatgpt = .Some(move own)
 }
 pub fn perform(move job: chatgpt.Job) -> chatgpt.Msg
-    needs { host.Net, host.Secrets, host.Settings, host.Files, host.Browser, host.Visits, crypto.Crypto, chatgpt.Signatures, std.sys.Clock, std.sys.Random } {
+    needs {
+        host.Net, host.Secrets, host.Settings, host.Files, host.Browser, host.Visits, crypto.Crypto, chatgpt.Signatures
+        std.sys.Clock, std.sys.Random, std.tasks.Tasks
+    } {
     chatgpt.perform(move job) { is_connected => site.answer_signin(.Chatgpt, is_connected) }
 }
 pub fn card(s: page.State, mark: u32) -> Option<chatgpt.Card> { if s.chatgpt is .Some(own) { own.card(mark) } else { .None } }
@@ -34,7 +37,7 @@ fn shown(mut v: view.View<page.Msg>, s: page.State) {
     page.connections.dialogs(mut v, s)
 }
 ${PERSON}`,
-  ['chatgpt', 'crypto', 'host', 'page', 'site', 'view'],
+  ['chatgpt', 'crypto', 'host', 'page', 'pangram', 'site', 'view'],
   { onlyFast: true }
 );
 export { blood };
@@ -56,6 +59,17 @@ function call(f, given, services) {
   );
 }
 
+/** Does something whose pauses are over at once, because the original has waited for the same ones before. */
+async function quickly(work) {
+  const { setTimeout } = globalThis;
+  globalThis.setTimeout = (done) => queueMicrotask(done);
+  try {
+    return await work();
+  } finally {
+    globalThis.setTimeout = setTimeout;
+  }
+}
+
 export class Ours {
   jobs = [];
   timers = new Map();
@@ -66,10 +80,9 @@ export class Ours {
   constructor(services, screen, { isLocked, isHeld, patience }) {
     Object.assign(this, { services, screen, isLocked, isHeld, patience });
     this.state = call(blood.start, [], services);
-    this.tell('Start');
   }
   /** Tells it something, and does all that comes of it but the visit, which the test makes, and what has to wait. */
-  tell(msg) {
+  async tell(msg) {
     this.#hear(msg);
     for (;;) {
       const next = this.jobs.find(
@@ -77,20 +90,21 @@ export class Ours {
       );
       if (!next) return;
       next.isStarted = true;
-      this.#perform(next);
+      await this.#perform(next);
     }
   }
-  #perform(one) {
+  async #perform(one) {
     if (this.isLocked(one)) return;
     const isHeld = this.isHeld(one);
-    const msg = call(blood.perform, [one.job], this.services);
+    const work = () => call(blood.perform, [one.job], this.services);
+    const msg = await quickly(work);
     if (isHeld) return void (one.lateAt = Date.now() + this.patience());
     this.jobs = this.jobs.filter((other) => other !== one);
-    this.tell(msg);
+    await this.tell(msg);
   }
   /** Does a job of one of these kinds, which had to wait. */
   letGo(...kinds) {
-    this.#perform(this.jobs.find(({ job }) => kinds.includes(job.$)));
+    return this.#perform(this.jobs.find(({ job }) => kinds.includes(job.$)));
   }
   #hear(msg) {
     const asks = [];
@@ -134,11 +148,11 @@ export class Ours {
     );
   }
   /** Lets the timers end whose time is over. */
-  ring() {
+  async ring() {
     for (const [name, { at, msg }] of this.timers) {
       if (at > Date.now()) continue;
       this.timers.delete(name);
-      this.tell(msg);
+      await this.tell(msg);
     }
   }
 }

@@ -4,6 +4,7 @@ import { randomPosition } from '../../../../doc/test/random.mjs';
 import {
   gradedDocument,
   randomEdit,
+  sentence,
 } from '../../../../grading/test/documents.mjs';
 import { below, maybe, pick, prose } from '../../../../pangram/test/texts.mjs';
 
@@ -38,11 +39,18 @@ function someBlock(isLong) {
   if (maybe(12)) return code_block.create({ info: 'js' }, plain(below(9)));
   if (maybe(9)) return heading.create({ level: 2 }, marked(below(6)));
   const words = isLong ? 30 + below(60) : below(30);
-  return paragraph.create(null, [...marked(words), ...marked(below(3))]);
+  // Our own checks find something in some of them right at the start.
+  const first = maybe(3) ? [schema.text(`${sentence(chance)} `)] : [];
+  return paragraph.create(null, [
+    ...first,
+    ...marked(words),
+    ...marked(below(3)),
+  ]);
 }
 
-/** Changes a document, mostly in one place. */
+/** Changes a document, mostly in one place. Now and then somebody erases all of it. */
 export function someEdit({ tr }) {
+  if (maybe(20)) return tr.delete(0, tr.doc.content.size);
   const places = [];
   tr.doc.descendants((node, pos) => {
     if (node.isTextblock) places.push([pos + 1, pos + 1 + node.content.size]);

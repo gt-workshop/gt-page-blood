@@ -12,6 +12,9 @@ export const ENDINGS = {
 export class Ours {
   opened = [];
   pages = [];
+  timers = new Map();
+  /** What the app knows until it ends. */
+  #earlier;
   /** `services` are the network, the clock and chance, and `blood` has `start`, `on`, `perform` and what the screens show. */
   static async make(blood, folder, keychain, services) {
     const ours = new this();
@@ -45,6 +48,10 @@ export class Ours {
         },
         remove: (name) => void secrets.delete(name),
       },
+      memory: {
+        earlier: () => ours.#earlier,
+        keep: (now) => void (ours.#earlier = now),
+      },
       browser: { open: (url) => void ours.opened.push(url) },
       visits: {
         listen() {},
@@ -59,20 +66,33 @@ export class Ours {
     };
     return ours;
   }
+  /** Starts this build of the app, which knows nothing of the time before. */
   start(build) {
-    this.state = call(this.blood.start, [build], this.services);
+    this.#earlier = undefined;
+    this.build = build;
+    this.reload();
+  }
+  /** Loads its window. */
+  reload() {
+    this.state = call(this.blood.start, [this.build], this.services);
+    this.isExpecting = false;
     this.jobs = [];
     this.timers = new Map();
+    this.hear('Start');
   }
-  /** Tells it something, and does all that comes of it but the visit, which the test makes. */
+  /** Tells it something, and does all that comes of it. */
   async tell(msg) {
     this.hear(msg);
-    for (;;) {
-      const i = this.jobs.findIndex(({ job }) => job !== 'Visit');
-      if (i < 0) return;
-      const [{ job }] = this.jobs.splice(i, 1);
+    while (this.jobs.length) {
+      const { job } = this.jobs.shift();
       this.hear(await call(this.blood.perform, [job, ENDINGS], this.services));
     }
+  }
+  /** A browser comes, which somebody has to wait for. */
+  async visit(visit) {
+    if (!this.isExpecting) assertNever('this visit');
+    this.isExpecting = false;
+    await this.tell({ $: 'Done', _0: { $: 'Visited', _0: visit } });
   }
   hear(msg) {
     const asks = [];
@@ -82,7 +102,8 @@ export class Ours {
       if (ask.$ === 'DoAs' || ask.$ === 'Stop')
         this.jobs = this.jobs.filter((other) => other.name !== name);
       if (ask.$ === 'Do') this.jobs.push({ job: ask._0 });
-      if (ask.$ === 'DoAs') this.jobs.push({ name, job: ask.job });
+      if (ask.job === 'Visit') this.isExpecting = true;
+      else if (ask.$ === 'DoAs') this.jobs.push({ name, job: ask.job });
       if (ask.$ === 'After')
         this.timers.set(name, {
           at: this.services.clock.now() + ask.ms * 1e6,
@@ -108,5 +129,5 @@ export class Ours {
   }
 }
 const assertNever = (what) => {
-  throw new Error(`Nobody asks for ${what}`);
+  throw new Error(`Nobody waits for ${what}`);
 };

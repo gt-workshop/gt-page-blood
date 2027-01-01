@@ -164,6 +164,24 @@ test('a dialog starts on its field and gives the focus back', async () => {
   await end();
 });
 
+test('who gets the focus back from a dialog hears nothing of it, as with React', async () => {
+  const { page, show, focused, log, end } = await open();
+  const [button, , ...own] = dialog({}, [field]);
+  const opener = { ...button, hears: ['Focus'] };
+  await show([opener, LOG]);
+  await page.focus('#opener');
+  await show([opener, LOG, ...own]);
+  assert.equal(await log(), 'opener focus');
+  // The page is still on its way from one tree to the next when the dialog closes.
+  await show([opener, LOG]);
+  assert.equal(await focused(), 'opener');
+  assert.equal(await log(), 'opener focus');
+  await page.evaluate(() => document.activeElement.blur());
+  await page.focus('#opener');
+  assert.equal(await log(), 'opener focus,opener focus');
+  await end();
+});
+
 test('a dialog without a field starts on its command, or on the way out', async () => {
   const { show, focused, end } = await open();
   await show(dialog());
@@ -701,5 +719,34 @@ test('a drag at the edge scrolls until there is no more of the area', async () =
   await page.waitForFunction(() => window.area.scrollTop === 50);
   await mouse.up();
   assert.match(await log(), /move 2: row0 [^,]*,row0 drop$/);
+  await end();
+});
+
+test('a list says how far it is scrolled and how high it is', async () => {
+  const { page, show, end } = await open();
+  const list = (height) => [
+    line(0, 'div', {
+      ...id('list'),
+      hears: ['Scroll'],
+      style: [
+        ['height', `${height}px`],
+        ['overflow', 'auto'],
+      ],
+    }),
+    line(1, 'div', { style: [['height', '900px']] }),
+    LOG,
+  ];
+  const said = (text) =>
+    page.waitForFunction(
+      (text) => document.getElementById('log').textContent === text,
+      text
+    );
+  // At once, so that the program knows which rows are in sight.
+  await show(list(100));
+  await said('list scroll 0 100');
+  await page.evaluate(() => (window.list.scrollTop = 250));
+  await said('list scroll 0 100,list scroll 250 100');
+  await show(list(140));
+  await said('list scroll 0 100,list scroll 250 100,list scroll 250 140');
   await end();
 });

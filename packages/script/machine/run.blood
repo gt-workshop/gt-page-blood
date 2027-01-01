@@ -1,0 +1,369 @@
+/// The loop that takes the steps of a program.
+///
+/// It does by itself what programs do most, with numbers, lists, texts and objects that look as they did the last
+/// time. Everything else is in functions of its own, so that JavaScript's engines can make the loop fast.
+namespace script.machine
+
+/// Where the numbers of constants start, as in the steps
+priv const CONSTANT: u32 = 0x1_0000
+
+/// Takes steps until a call ends that the library waits for.
+fn Machine.take_steps(mut m: Machine) -> () needs { World } fails { Thrown } {
+    let pc = m.pc
+    let base = m.base
+    loop {
+        let i = m.steps[pc]
+        pc += 1
+        m.pc = pc
+        match i.op {
+            .Move => m.stack[base + i.a.to_u64()] = m.stack[base + i.b.to_u64()]
+            .Load => m.stack[base + i.a.to_u64()] = m.constants[i.b.to_u64()]
+
+            // Variables.
+            .GetBox => if m.stack[base + i.b.to_u64()] is .Cell(box) {
+                m.stack[base + i.a.to_u64()] = m.cells[box.cell.to_u64()]
+            }
+            .GetBoxChecked => if m.stack[base + i.b.to_u64()] is .Cell(box) {
+                let held = m.cells[box.cell.to_u64()]
+                if is_missing(held) { fail m.too_early(i.c) }
+                m.stack[base + i.a.to_u64()] = held
+            }
+            .SetBox => if m.stack[base + i.a.to_u64()] is .Cell(box) {
+                m.cells[box.cell.to_u64()] = m.stack[base + i.b.to_u64()]
+            }
+            .SetBoxChecked => if m.stack[base + i.a.to_u64()] is .Cell(box) {
+                if is_missing(m.cells[box.cell.to_u64()]) { fail m.too_early(i.c) }
+                m.cells[box.cell.to_u64()] = m.stack[base + i.b.to_u64()]
+            }
+            .GetFixed => m.stack[base + i.a.to_u64()] = m.fixed[i.b.to_u64()]
+            .GetFixedChecked => {
+                let held = m.fixed[i.b.to_u64()]
+                if is_missing(held) { fail m.too_early(i.c) }
+                m.stack[base + i.a.to_u64()] = held
+            }
+            .SetFixed => m.fixed[i.a.to_u64()] = m.stack[base + i.b.to_u64()]
+            .SetFixedChecked => {
+                if is_missing(m.fixed[i.a.to_u64()]) { fail m.too_early(i.c) }
+                m.fixed[i.a.to_u64()] = m.stack[base + i.b.to_u64()]
+            }
+            .GetGlobal => m.stack[base + i.a.to_u64()] =
+                if m.objects[GLOBAL_OBJECT.to_u64()].shape == i.shape { m.objects[GLOBAL_OBJECT.to_u64()].slots[i.slot.to_u64()] }
+                else { m.get_global(i.c, i.b == 1, pc - 1)? }
+
+            // Numbers.
+            .Add => {
+                let x = m.stack[base + i.b.to_u64()]
+                let y = if i.c >= CONSTANT { m.constants[(i.c - CONSTANT).to_u64()] } else { m.stack[base + i.c.to_u64()] }
+                m.stack[base + i.a.to_u64()] = if x is .Number(p) && y is .Number(q) { Value.Number(p + q) } else { m.sum(x, y)? }
+            }
+            .Subtract => {
+                let x = m.stack[base + i.b.to_u64()]
+                let y = if i.c >= CONSTANT { m.constants[(i.c - CONSTANT).to_u64()] } else { m.stack[base + i.c.to_u64()] }
+                m.stack[base + i.a.to_u64()] =
+                    if x is .Number(p) && y is .Number(q) { Value.Number(p - q) } else { m.calculate(i.op, x, y)? }
+            }
+            .Multiply => {
+                let x = m.stack[base + i.b.to_u64()]
+                let y = if i.c >= CONSTANT { m.constants[(i.c - CONSTANT).to_u64()] } else { m.stack[base + i.c.to_u64()] }
+                m.stack[base + i.a.to_u64()] =
+                    if x is .Number(p) && y is .Number(q) { Value.Number(p * q) } else { m.calculate(i.op, x, y)? }
+            }
+            .Divide => {
+                let x = m.stack[base + i.b.to_u64()]
+                let y = if i.c >= CONSTANT { m.constants[(i.c - CONSTANT).to_u64()] } else { m.stack[base + i.c.to_u64()] }
+                m.stack[base + i.a.to_u64()] =
+                    if x is .Number(p) && y is .Number(q) { Value.Number(p / q) } else { m.calculate(i.op, x, y)? }
+            }
+            .Remainder => {
+                let x = m.stack[base + i.b.to_u64()]
+                let y = if i.c >= CONSTANT { m.constants[(i.c - CONSTANT).to_u64()] } else { m.stack[base + i.c.to_u64()] }
+                m.stack[base + i.a.to_u64()] =
+                    if x is .Number(p) && y is .Number(q) { Value.Number(p % q) } else { m.calculate(i.op, x, y)? }
+            }
+            .Power | .BitAnd | .BitOr | .BitXor | .ShiftLeft | .ShiftRight | .ShiftRightZero => {
+                let x = m.stack[base + i.b.to_u64()]
+                let y = if i.c >= CONSTANT { m.constants[(i.c - CONSTANT).to_u64()] } else { m.stack[base + i.c.to_u64()] }
+                m.stack[base + i.a.to_u64()] =
+                    if x is .Number(p) && y is .Number(q) { Value.Number(number_result(i.op, p, q)) } else { m.calculate(i.op, x, y)? }
+            }
+            .Increment => {
+                let x = m.stack[base + i.b.to_u64()]
+                m.stack[base + i.a.to_u64()] = if x is .Number(n) { Value.Number(n + 1.0) } else { m.stepped(x, 1)? }
+            }
+            .Decrement => {
+                let x = m.stack[base + i.b.to_u64()]
+                m.stack[base + i.a.to_u64()] = if x is .Number(n) { Value.Number(n - 1.0) } else { m.stepped(x, -1)? }
+            }
+            .Negate => {
+                let x = m.stack[base + i.b.to_u64()]
+                m.stack[base + i.a.to_u64()] = if x is .Number(n) { Value.Number(-n) } else { m.negated(x)? }
+            }
+
+            // Comparing.
+            .Less | .AtMost | .Greater | .AtLeast => {
+                let x = m.stack[base + i.b.to_u64()]
+                let y = if i.c >= CONSTANT { m.constants[(i.c - CONSTANT).to_u64()] } else { m.stack[base + i.c.to_u64()] }
+                let is_so = m.is_ordered(i.op, x, y)?
+                m.stack[base + i.a.to_u64()] = .Bool(is_so)
+            }
+            .Same => {
+                let x = m.stack[base + i.b.to_u64()]
+                let y = if i.c >= CONSTANT { m.constants[(i.c - CONSTANT).to_u64()] } else { m.stack[base + i.c.to_u64()] }
+                m.stack[base + i.a.to_u64()] = .Bool(m.is_same(x, y))
+            }
+            .NotSame => {
+                let x = m.stack[base + i.b.to_u64()]
+                let y = if i.c >= CONSTANT { m.constants[(i.c - CONSTANT).to_u64()] } else { m.stack[base + i.c.to_u64()] }
+                m.stack[base + i.a.to_u64()] = .Bool(!m.is_same(x, y))
+            }
+            .Not => m.stack[base + i.a.to_u64()] = .Bool(!m.is_true(m.stack[base + i.b.to_u64()]))
+
+            // Jumps. Each one that goes back is a turn of a loop, which costs fuel.
+            .Jump => {
+                if i.a.to_u64() < pc { m.turn()? }
+                pc = i.a.to_u64()
+            }
+            .JumpIf => if m.is_true(m.stack[base + i.b.to_u64()]) {
+                if i.a.to_u64() < pc { m.turn()? }
+                pc = i.a.to_u64()
+            }
+            .JumpUnless => if !m.is_true(m.stack[base + i.b.to_u64()]) {
+                if i.a.to_u64() < pc { m.turn()? }
+                pc = i.a.to_u64()
+            }
+            .JumpIfLess => {
+                let x = m.stack[base + i.b.to_u64()]
+                let y = if i.c >= CONSTANT { m.constants[(i.c - CONSTANT).to_u64()] } else { m.stack[base + i.c.to_u64()] }
+                if if x is .Number(p) && y is .Number(q) { p < q } else { m.is_ordered(.Less, x, y)? } {
+                    if i.a.to_u64() < pc { m.turn()? }
+                    pc = i.a.to_u64()
+                }
+            }
+            .JumpUnlessLess => {
+                let x = m.stack[base + i.b.to_u64()]
+                let y = if i.c >= CONSTANT { m.constants[(i.c - CONSTANT).to_u64()] } else { m.stack[base + i.c.to_u64()] }
+                if if x is .Number(p) && y is .Number(q) { !(p < q) } else { !m.is_ordered(.Less, x, y)? } {
+                    if i.a.to_u64() < pc { m.turn()? }
+                    pc = i.a.to_u64()
+                }
+            }
+            .JumpIfAtMost | .JumpIfGreater | .JumpIfAtLeast => {
+                let x = m.stack[base + i.b.to_u64()]
+                let y = if i.c >= CONSTANT { m.constants[(i.c - CONSTANT).to_u64()] } else { m.stack[base + i.c.to_u64()] }
+                let op: script.code.Op = if i.op == .JumpIfAtMost {
+                    .AtMost
+                } else if i.op == .JumpIfGreater { .Greater } else { .AtLeast }
+                if m.is_ordered(op, x, y)? {
+                    if i.a.to_u64() < pc { m.turn()? }
+                    pc = i.a.to_u64()
+                }
+            }
+            .JumpUnlessAtMost | .JumpUnlessGreater | .JumpUnlessAtLeast => {
+                let x = m.stack[base + i.b.to_u64()]
+                let y = if i.c >= CONSTANT { m.constants[(i.c - CONSTANT).to_u64()] } else { m.stack[base + i.c.to_u64()] }
+                let op: script.code.Op = if i.op == .JumpUnlessAtMost {
+                    .AtMost
+                } else if i.op == .JumpUnlessGreater { .Greater } else { .AtLeast }
+                if !m.is_ordered(op, x, y)? {
+                    if i.a.to_u64() < pc { m.turn()? }
+                    pc = i.a.to_u64()
+                }
+            }
+            .JumpIfSame => {
+                let y = if i.c >= CONSTANT { m.constants[(i.c - CONSTANT).to_u64()] } else { m.stack[base + i.c.to_u64()] }
+                if m.is_same(m.stack[base + i.b.to_u64()], y) {
+                    if i.a.to_u64() < pc { m.turn()? }
+                    pc = i.a.to_u64()
+                }
+            }
+            .JumpUnlessSame => {
+                let y = if i.c >= CONSTANT { m.constants[(i.c - CONSTANT).to_u64()] } else { m.stack[base + i.c.to_u64()] }
+                if !m.is_same(m.stack[base + i.b.to_u64()], y) {
+                    if i.a.to_u64() < pc { m.turn()? }
+                    pc = i.a.to_u64()
+                }
+            }
+            .JumpIfNothing => if is_nothing(m.stack[base + i.b.to_u64()]) { pc = i.a.to_u64() }
+            .JumpUnlessNothing => if !is_nothing(m.stack[base + i.b.to_u64()]) { pc = i.a.to_u64() }
+            .JumpUnlessUndefined => if !(m.stack[base + i.b.to_u64()] is .Undefined) { pc = i.a.to_u64() }
+
+            // Properties.
+            .GetName => {
+                let v = m.stack[base + i.b.to_u64()]
+                if v is .Object(o) && m.objects[o.id.to_u64()].shape == i.shape && (i.holder == 0 || i.epoch == m.epoch) {
+                    let id = if i.holder == 0 { o.id } else { i.holder }
+                    m.stack[base + i.a.to_u64()] = m.objects[id.to_u64()].slots[i.slot.to_u64()]
+                } else { m.stack[base + i.a.to_u64()] = m.look_up(v, i.c, pc - 1)? }
+            }
+            .GetMethod => {
+                let v = m.stack[base + i.b.to_u64()]
+                m.stack[base + i.a.to_u64() + 1] = v
+                if v is .Object(o) && m.objects[o.id.to_u64()].shape == i.shape && (i.holder == 0 || i.epoch == m.epoch) {
+                    let id = if i.holder == 0 { o.id } else { i.holder }
+                    m.stack[base + i.a.to_u64()] = m.objects[id.to_u64()].slots[i.slot.to_u64()]
+                } else if v is .Text && i.shape == OF_TEXTS && i.epoch == m.epoch {
+                    m.stack[base + i.a.to_u64()] = m.objects[i.holder.to_u64()].slots[i.slot.to_u64()]
+                } else { m.stack[base + i.a.to_u64()] = m.look_up(v, i.c, pc - 1)? }
+            }
+            .GetLength => {
+                let v = m.stack[base + i.b.to_u64()]
+                if v is .Text(t) { m.stack[base + i.a.to_u64()] = .Number(m.length(t).to_f64()) }
+                    else if v is .Object(o) && m.objects[o.id.to_u64()].kind == .List {
+                        m.stack[base + i.a.to_u64()] = .Number(m.list_length(o).to_f64())
+                    } else { m.stack[base + i.a.to_u64()] = m.read_any(v, LENGTH)? }
+            }
+            .GetItem => {
+                let v = m.stack[base + i.b.to_u64()]
+                let key = if i.c >= CONSTANT { m.constants[(i.c - CONSTANT).to_u64()] } else { m.stack[base + i.c.to_u64()] }
+                if key is .Number(n) && v is .Object(o) && m.objects[o.id.to_u64()].kind == .List
+                    && is_place(n, m.objects[o.id.to_u64()].items.len()) {
+                    m.stack[base + i.a.to_u64()] = m.objects[o.id.to_u64()].items[place(n)]
+                } else if key is .Number(n) && v is .Text(t) && is_place(n, m.length(t)) {
+                    m.stack[base + i.a.to_u64()] = .Text(m.single_at(t, place(n)))
+                } else { m.stack[base + i.a.to_u64()] = m.get_item(v, key)? }
+            }
+            .SetName => {
+                let v = m.stack[base + i.a.to_u64()]
+                if v is .Object(o) && m.objects[o.id.to_u64()].shape == i.shape && (i.holder == 0 || i.epoch == m.epoch) {
+                    if i.holder == 0 { m.objects[o.id.to_u64()].slots[i.slot.to_u64()] = m.stack[base + i.b.to_u64()] }
+                        else {
+                            m.objects[o.id.to_u64()].slots.push(m.stack[base + i.b.to_u64()])
+                            m.objects[o.id.to_u64()].shape = i.holder
+                        }
+                } else { m.set_name(v, i.c, m.stack[base + i.b.to_u64()], i.d == 1, pc - 1)? }
+            }
+            .SetItem => {
+                let v = m.stack[base + i.a.to_u64()]
+                let key = if i.c >= CONSTANT { m.constants[(i.c - CONSTANT).to_u64()] } else { m.stack[base + i.c.to_u64()] }
+                if key is .Number(n) && v is .Object(o) && m.objects[o.id.to_u64()].kind == .List
+                    && m.objects[o.id.to_u64()].locks == 0 && is_place(n, m.objects[o.id.to_u64()].items.len()) {
+                    m.objects[o.id.to_u64()].items[place(n)] = m.stack[base + i.b.to_u64()]
+                } else { m.set_item(v, key, m.stack[base + i.b.to_u64()], i.d == 1)? }
+            }
+
+            // What is made.
+            .MakeShaped => m.stack[base + i.a.to_u64()] = .Object(m.new_literal(i.d, base + i.b.to_u64(), i.c, i.shape, pc - 1))
+            .MakeList => {
+                let first = base + i.b.to_u64()
+                let items = m.stack.slice(first, first + i.c.to_u64())
+                m.stack[base + i.a.to_u64()] = .Object(m.allocate_list(move items))
+            }
+            .MakeFunction => m.stack[base + i.a.to_u64()] = .Object(m.new_function(i.b, base))
+
+            // Calls.
+            .Call => {
+                let row = base + i.a.to_u64()
+                m.stack[row + 1] = .Undefined
+                m.turn()?
+                m.begin(m.stack[base + i.d.to_u64()], row, i.b.to_u64(), base + i.c.to_u64(), .Plain)?
+                pc = m.pc
+                base = m.base
+            }
+            .CallMethod => {
+                m.turn()?
+                m.begin(m.stack[base + i.d.to_u64()], base + i.a.to_u64(), i.b.to_u64(), base + i.c.to_u64(), .Plain)?
+                pc = m.pc
+                base = m.base
+            }
+            .Return => {
+                let value = m.stack[base + i.a.to_u64()]
+                let depth = m.depth
+                if m.frames[depth].how == .Plain && !m.frames[depth].is_last {
+                    m.stack[m.frames[depth].to] = value
+                    m.depth = depth - 1
+                    pc = m.frames[depth - 1].pc
+                    base = m.frames[depth - 1].base
+                    m.base = base
+                } else {
+                    if m.leave(value) { return }
+                    pc = m.pc
+                    base = m.base
+                }
+            }
+
+            // Going through things.
+            .Step => {
+                let state = base + i.b.to_u64()
+                if m.stack[state + 2] is .Number(way) && way == IN_LIST && m.stack[state] is .Object(o)
+                    && m.stack[state + 1] is .Number(at) && at < m.objects[o.id.to_u64()].items.len().to_f64() {
+                    m.stack[base + i.c.to_u64()] = m.objects[o.id.to_u64()].items[place(at)]
+                    m.stack[state + 1] = .Number(at + 1.0)
+                } else if m.next_step(state, base + i.c.to_u64())? {
+                    pc = m.pc
+                    base = m.base
+                } else { pc = i.a.to_u64() }
+            }
+            _ => {
+                if m.take_rare_step(i, base)? { return }
+                pc = m.pc
+                base = m.base
+            }
+        }
+    }
+}
+
+/// Whether a number is the place of one of the first `count` things.
+/// js: (#0 >>> 0 === #0 && #0 < #1)
+pub fn is_place(n: f64, count: u64) -> bool { n >= 0.0 && n < count.to_f64() && n.trunc() == n }
+/// A number that is a place.
+/// js: #0
+pub fn place(n: f64) -> u64 { n.to_u64() }
+
+/// Pays for a turn of a loop or a call.
+@inline
+fn Machine.turn(mut m: Machine) -> () needs { World } fails { Thrown } {
+    m.fuel -= 1
+    if m.fuel < 0 { m.look_around()? }
+}
+/// Looks at the clock and at the memory. Nothing that the library holds may be waiting for this call to end.
+priv fn Machine.look_around(mut m: Machine) -> () needs { World } fails { Thrown } {
+    m.check_time()?
+    m.fuel = FUEL
+    m.fresh.truncate(m.fresh_mark)
+    if m.blocks >= m.next_collection || m.long_units >= LONG_UNITS { m.collect()? }
+}
+/// Pays for work of the library: about one for what a step does.
+pub fn Machine.spend(mut m: Machine, n: u64) -> () needs { World } fails { Thrown } {
+    m.work -= n.to_i64()
+    if m.work < 0 {
+        m.check_time()?
+        // The next step that loops or calls looks at the memory, too.
+        m.fuel = 0
+    }
+}
+priv fn Machine.check_time(mut m: Machine) -> () needs { World } fails { Thrown } {
+    m.work = FUEL
+    if World.now() > m.deadline { fail m.stop() }
+}
+/// Gives programs time until this moment of [[World.now]].
+pub fn Machine.stop_at(mut m: Machine, moment: u64) -> () { m.deadline = moment }
+/// Whether that time is over, or wasn't enough for what a program wanted.
+pub fn Machine.is_late(m: Machine) -> bool needs { World } { m.is_stopped || World.now() >= m.deadline }
+
+/// Pays for reading a program or a pattern of `length` units. Nothing can interrupt that, so it only starts when enough
+/// time is left for it.
+fn Machine.need_time_for(mut m: Machine, length: u64) -> () needs { World } fails { Thrown } {
+    if length > 1000 && World.now() + length * READING > m.deadline { fail m.stop() }
+    m.spend(10 + length)?
+}
+
+/// Whether `a < b`, or another operator that `op` stands for.
+priv fn Machine.is_ordered(
+    mut m: Machine, op: script.code.Op, a: Value, b: Value
+) -> bool needs { World } fails { Thrown } {
+    let order: Order = .None
+    if a is .Number(x) && b is .Number(y) {
+        return match op { .Less => x < y, .AtMost => x <= y, .Greater => x > y, _ => x >= y }
+    }
+    order = m.order(a, b)?
+    match op {
+        .Less => order == .Less
+        .AtMost => order is .Less | .Same
+        .Greater => order == .More
+        _ => order is .More | .Same
+    }
+}
+/// The error for a variable without a value yet.
+fn Machine.too_early(mut m: Machine, key: u32) -> Thrown {
+    m.reference_error("${m.show_key(key)} is not initialized")
+}

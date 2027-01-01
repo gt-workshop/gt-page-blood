@@ -1,0 +1,138 @@
+/// From what the program has drawn to what the window shows.
+namespace view.native
+
+/// A place on the canvas that a guest paints once everything else is there.
+priv struct Gap {
+    place: Place
+    /// How many marks are behind it.
+    at: u64
+}
+
+/// Takes in what the program has drawn.
+fn Screen.take_in(mut s: Screen, move tree: view.Tree) needs { lines.Measure } {
+    let news = s.elements.follow(s.tree, tree)
+    let e = s.elements
+    s.layout.rename({ node => e.node(news.was.get_cloned(node.to_u64()) ?? view.NOWHERE) })
+    s.tree = move tree
+    for element in s.guests.keys_view().to_vec() {
+        if s.elements.node(element) == view.NOWHERE { let _ = s.guests.remove(element) }
+    }
+    s.stale = .Places
+    s.follow_fields()
+    s.behave(news)
+}
+
+/// The window as the stylesheet sees it.
+pub fn Screen.size(s: Screen) -> styles.Window {
+    styles.Window { width: s.window.width, height: s.window.height, scale: s.window.scale }
+}
+/// What goes on with the elements, as the stylesheet sees it.
+fn Screen.goes_on(s: Screen) -> styles.Now {
+    styles.Now {
+        hover: s.elements.node(s.mouse.hover)
+        press: s.elements.node(s.mouse.pressed)
+        focus: s.elements.node(s.focus.at)
+        shows_focus: s.focus.is_shown
+        open: s.nodes_in_front()
+    }
+}
+fn Screen.nodes_in_front(s: Screen) -> Vec<u32> {
+    [s.elements.node(one) for one in s.front if s.elements.node(one) != view.NOWHERE]
+}
+
+/// Finds out how everything looks and where it is, as far as that can be another answer than before. A guest has the
+/// height that it had last.
+pub fn Screen.settle(mut s: Screen) needs { lines.Measure } {
+    s.note_news()
+    let (window, now) = (s.size(), s.goes_on())
+    match s.stale {
+        .Nothing | .Paint => return
+        .Looks => s.layout.follow(mut s.looks, mut s.scene, s.tree, now, window)
+        .Places => {
+            s.looks.show(mut s.scene, s.tree, now.clone(), window)
+            s.layout.run(mut s.looks, mut s.scene, s.tree, now, window)
+        }
+    }
+    s.stale = .Paint
+}
+
+/// The nodes that guests fill.
+fn Screen.guest_nodes(s: Screen) -> Vec<u32> { [i.to_u32() for i in 0..s.tree.nodes.len() if s.tree.nodes[i].foreign] }
+/// Where a guest is, if it can be seen. This is right once everything has settled.
+fn Screen.guest_place(s: Screen, node: u32) -> Option<Place> {
+    let p = s.layout.plan()
+    let i = p.box_of(node)
+    if i == view.NOWHERE { return .None }
+    let at = p.room(s.looks, i)
+    let seen = at.shared(p.window_of(s.looks, i, paint.rect(0.0, 0.0, s.window.width, s.window.height)))
+    .Some(Place { name: s.tree.nodes[node.to_u64()].name.clone(), at, seen })
+}
+/// How wide a guest is now, if nobody has asked yet how high that makes it.
+fn Screen.width_to_ask(s: Screen, node: u32, place: Place) -> Option<f64> {
+    let known = s.guests.lookup(s.elements.of(node)) ?? Fitted {}
+    if known.width == place.at.w { .None } else { .Some(place.at.w) }
+}
+/// Takes in how high a guest is. Everything gets its place again if that is new.
+fn Screen.fit_guest(mut s: Screen, node: u32, width: f64, height: f64) needs { lines.Measure } {
+    let known = s.guests.lookup(s.elements.of(node)) ?? Fitted {}
+    let _ = s.guests.put(s.elements.of(node), Fitted { width, height })
+    s.layout.set_guest(node, height)
+    if known.height != height { s.layout.run(mut s.looks, mut s.scene, s.tree, s.goes_on(), s.size()) }
+}
+
+/// Paints everything but the guests, and says where those are.
+fn Screen.paint(mut s: Screen) -> Vec<Gap> needs { lines.Measure } {
+    s.show_fields()
+    let (open, window) = (s.nodes_in_front(), s.size())
+    let gaps: Vec<Gap> = []
+    s.canvas.clear()
+    let tree: view view.Tree = s.tree
+    let looks: view styles.Page = s.looks
+    let scene: view styles.Scene = s.scene
+    let families: view layout.Families = s.layout.families()
+    let controls: view Controls = s.controls
+    let elements: view Elements = s.elements
+    let painted = s.painted()
+    let focused = elements.node(s.focus.at)
+    let p = layout.Painter { plan: s.layout.plan(), looks, scene, tree, window, open }
+    p.paint(mut s.canvas) { mut c, hole =>
+        let n = tree.nodes[hole.node.to_u64()]
+        if !n.foreign {
+            let f = controls.field_of(elements.of(hole.node)) ?? return
+            let how = if hole.node == focused { painted } else { Painted { scale: window.scale } }
+            return paint_field(mut c, f, families, looks.look(scene, hole.node), tree, hole, how)
+        }
+        gaps.push(Gap { place: Place { name: n.name.clone(), at: hole.at, seen: hole.at.shared(hole.seen) }, at: c.marks.len() })
+    }
+    s.stale = .Nothing
+    s.is_shown = false
+    gaps
+}
+
+/// Shows the canvas, unless the window has it already.
+fn Screen.present(mut s: Screen) needs { std.sys.Fs, ui.WindowHost } {
+    if s.is_shown { return }
+    s.is_shown = true
+    s.window.show(s.canvas, s.moves())
+    let _ = s.window.ui.set_cursor(pointer_of(s.cursor_now()))
+    let _ = s.window.ui.set_ime_cursor(s.ime_cursor())
+    s.show_title()
+}
+/// Where an input method shows its suggestions. Without that the system sends letters as plain keys.
+priv fn Screen.ime_cursor(s: Screen) -> ui.ImeCursor {
+    let r = s.writes_at ?? return ui.ImeCursor.inactive()
+    ui.ImeCursor.at(ui.Rect { x: r.x.to_f32(), y: r.y.to_f32(), w: r.w.to_f32(), h: r.h.to_f32() }, 0, 0)
+}
+/// The name of the window is the title that the page has been given.
+priv fn Screen.show_title(mut s: Screen) needs { ui.WindowHost } {
+    for node in s.elements.outer {
+        let title = s.tree.attr(node, .Title) ?? continue
+        if title == s.title { return }
+        let _ = s.window.ui.set_title(title)
+        s.title = title.clone()
+        return
+    }
+}
+
+/// Whether something on the screen moves by itself.
+fn Screen.moves(_s: Screen) -> bool { false }

@@ -1,0 +1,117 @@
+/// Takes in what the system says that somebody does.
+namespace view.native
+
+/// How many events are taken at once.
+priv const MOST_EVENTS: u64 = 64
+
+/// Waits until something happens, but not longer than this many milliseconds.
+fn Screen.wait(s: Screen, ms: u64) -> Vec<ui.engine.HostEvent> needs { ui.WindowHost } {
+    let nothing = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
+    let events = Vec.filled(MOST_EVENTS, nothing)
+    events.truncate(s.window.ui.poll(ms, mut events))
+    // Nobody has to see where the mouse was on the way.
+    let out: Vec<ui.engine.HostEvent> = []
+    for i in 0..events.len() {
+        if events[i].kind == ui.engine.EV_MOVE && i + 1 < events.len() && events[i + 1].kind == ui.engine.EV_MOVE { continue }
+        out.push(events[i])
+    }
+    out
+}
+
+/// Whether the canvas has to be right for an event, because it says where something is.
+priv fn is_at_a_place(e: ui.engine.HostEvent) -> bool {
+    e.kind == ui.engine.EV_MOVE || e.kind == ui.engine.EV_DOWN || e.kind == ui.engine.EV_UP || e.kind == ui.engine.EV_SCROLL
+}
+
+/// Takes in an event. False for one that isn't about what the window shows.
+fn Screen.take(mut s: Screen, e: ui.engine.HostEvent) -> bool needs { lines.Measure, ui.WindowHost } {
+    let held = held_of(e.mods)
+    match e.kind {
+        ui.engine.EV_TICK => ()
+        ui.engine.EV_RESIZE => s.resize(points(e.a), points(e.b))
+        ui.engine.EV_MOVE if e.a == GONE && e.b == GONE => s.take_mouse_away()
+        ui.engine.EV_MOVE => s.move_mouse(points(e.a), points(e.b), held)
+        ui.engine.EV_DOWN | ui.engine.EV_UP => {
+            s.move_if_elsewhere(points(e.a), points(e.b), held)
+            let button = button_of(e.mods)
+            if e.kind == ui.engine.EV_DOWN { s.press_mouse(button) } else { s.release_mouse(button) }
+        }
+        ui.engine.EV_SCROLL => s.turn_wheel(points(e.a), points(e.b), phase_of(e.mods))
+        ui.engine.EV_KEY => s.press_key(key_of(e.a, held, e.mods & REPEATS != 0), typed_by(e.a, held))
+        ui.engine.EV_TEXT => s.press_letter(written(e.b), held, e.mods & REPEATS != 0)
+        ui.engine.EV_COMMIT => s.take_words(e)
+        ui.engine.EV_PREEDIT => s.take_unfinished(e)
+        ui.engine.EV_BLUR => s.activate(false)
+        ui.engine.EV_FOCUS => s.activate(true)
+        ui.engine.EV_MODS => s.mouse.held = held
+        _ => return false
+    }
+    true
+}
+/// The place that the system gives for a mouse that has left the window, and how it counts points.
+priv const GONE: i32 = -16
+priv fn points(n: i32) -> f64 { n.to_f64() / 16.0 }
+
+priv fn Screen.move_if_elsewhere(mut s: Screen, x: f64, y: f64, held: view.Held) {
+    if !s.mouse.is_here || s.mouse.x != x || s.mouse.y != y { s.move_mouse(x, y, held) }
+    s.mouse.held = held
+}
+
+priv fn Screen.resize(mut s: Screen, width: f64, height: f64) {
+    if width == s.window.width && height == s.window.height { return }
+    s.window.width = width
+    s.window.height = height
+    s.stale = .Places
+    s.say(view.NOWHERE, .Resize, .Size { width, height })
+}
+/// The window is the one in which people work now, or another one is.
+priv fn Screen.activate(mut s: Screen, is_active: bool) {
+    let guest = s.focused_guest()
+    if guest != view.NOWHERE { s.ask(guest, .Active(is_active)) }
+}
+
+/// What `ui` calls the keys that are held, and a key that comes again because it is held down.
+priv const COMMAND: u32 = 1
+priv const SHIFT: u32 = 2
+priv const OPTION: u32 = 4
+priv const CONTROL: u32 = 8
+priv const REPEATS: u32 = 16
+priv fn held_of(mods: u32) -> view.Held {
+    view.Held { shift: mods & SHIFT != 0, ctrl: mods & CONTROL != 0, alt: mods & OPTION != 0, meta: mods & COMMAND != 0 }
+}
+/// The button as browsers count them: the main one, the one in the middle and the one for menus.
+priv fn button_of(mods: u32) -> u8 {
+    match mods >> 16 & 3 {
+        0 => 0
+        1 => 2
+        _ => 1
+    }
+}
+
+// Text. A letter has a key of its own too, which everybody hears of first.
+
+/// What a key writes that the system tells of as a key: a space, which never breaks a line with Option.
+priv fn typed_by(key: i32, held: view.Held) -> str { if key != ' ' || held.command() { "" } else if held.alt { "\u{a0}" } else { " " } }
+
+/// A letter that was typed while nobody writes, so that no input method has looked at it.
+priv fn Screen.press_letter(mut s: Screen, text: str, held: view.Held, is_repeat: bool) {
+    s.press_key(Key { key: text.clone(), code: code_of(text), held, is_repeat }, text)
+}
+/// Text from the system while somebody writes: a letter, or what an input method has put together.
+priv fn Screen.take_words(mut s: Screen, e: ui.engine.HostEvent) needs { lines.Measure, ui.WindowHost } {
+    let bytes: Vec<u8> = Vec.filled(std.num.max(e.a, 0).to_u64(), 0)
+    let _ = s.window.ui.ime_commit(mut bytes)
+    let text = move bytes.into_str_lossy()
+    let is_letter = e.mods & ui.engine.COMMIT_COMPOSED == 0 && chars.count(text) == 1
+    // The event has no place for what is held down.
+    if is_letter { s.press_letter(text, s.mouse.held, e.mods & REPEATS != 0) } else { s.write(text) }
+}
+priv fn Screen.take_unfinished(mut s: Screen, e: ui.engine.HostEvent) needs { lines.Measure, ui.WindowHost } {
+    let bytes: Vec<u8> = Vec.filled(e.mods.to_u64(), 0)
+    let _ = s.window.ui.ime_preedit(mut bytes)
+    let text = move bytes.into_str_lossy()
+    let end = text.len()
+    let (from, to) = (std.num.max(e.a, 0).to_u64(), std.num.max(e.b, 0).to_u64())
+    s.mark(Marked { text, from: std.num.min(from, end), to: std.num.min(to, end) })
+}
+priv fn written(character: i32) -> str { std.text.from_scalar(std.num.max(character, 0).to_u32()) }

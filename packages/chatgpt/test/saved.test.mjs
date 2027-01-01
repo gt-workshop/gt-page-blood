@@ -142,7 +142,9 @@ test('the same fixes stay', async (t) => {
         if (fix.replacement === null) return { $: 'Nothing', isDecided: true };
         return { $: 'Approved', draft: fix };
       });
-      for (const one of wanted) one ? (found += 1) : (missing += 1);
+      const count = wanted.filter(Boolean).length;
+      found += count;
+      missing += wanted.length - count;
       both(({ get }, i) => {
         const got = keys.map((key) => get(ours[i], key, clock));
         assert.deepEqual(

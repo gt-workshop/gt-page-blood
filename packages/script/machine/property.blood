@@ -1,0 +1,120 @@
+/// The properties of objects: reading, writing, defining, deleting and listing them.
+///
+/// Functions with `plain` in their name know no proxies and call nothing.
+namespace script.machine
+
+/// A property, or what somebody says about one.
+@derive(Copy)
+pub struct Property {
+    pub value: Value = .Undefined
+    pub get: Value = .Undefined
+    pub set: Value = .Undefined
+    /// What it allows, and [[ACCESSOR]]
+    pub flags: u32 = 0
+    /// Which flags were said, and which of these
+    pub said: u32 = 0
+}
+pub const SAYS_VALUE: u32 = 16
+pub const SAYS_GET: u32 = 32
+pub const SAYS_SET: u32 = 64
+
+/// A plain property with all that can be said about it.
+pub fn data_property(value: Value, flags: u32) -> Property { Property { value, flags, said: OPEN | SAYS_VALUE } }
+
+/// Makes the properties of an object that are still to be made.
+@inline
+pub fn Machine.open(mut m: Machine, o: Handle) -> () {
+    if m.objects[o.id.to_u64()].shape <= LAZY_FUNCTION { m.fill(o) }
+}
+/// Where a property is in the slots of an object, or [[NOWHERE]].
+pub fn Machine.slot_of(mut m: Machine, o: Handle, key: u32) -> u32 {
+    m.open(o)
+    m.shapes[m.objects[o.id.to_u64()].shape.to_u64()].find(key)
+}
+/// What a slot allows.
+pub fn Machine.slot_flags(m: Machine, o: Handle, slot: u32) -> u32 {
+    m.shapes[m.objects[o.id.to_u64()].shape.to_u64()].flags[slot.to_u64()]
+}
+/// Tells the steps that remember where a prototype has something that they have to look again.
+pub fn Machine.changed(mut m: Machine, o: Handle) -> () {
+    if m.objects[o.id.to_u64()].locks & PROTO != 0 { m.epoch += 1 }
+}
+
+// What lists, texts and the like have without a slot.
+
+/// The element or the length that an object has without a slot, or [[MISSING]].
+pub fn Machine.special(mut m: Machine, o: Handle, key: u32) -> Value {
+    let id = o.id.to_u64()
+    match m.objects[id].kind {
+        .List | .Arguments => {
+            if is_element(key) {
+                let i = key.to_u64()
+                return if i < m.objects[id].items.len() { m.objects[id].items[i] } else { MISSING }
+            }
+            if key == LENGTH && m.objects[id].kind == .List { .Number(m.list_length(o).to_f64()) } else { MISSING }
+        }
+        .Text => {
+            let .Text(t) = m.objects[id].value else { return MISSING }
+            if key == LENGTH { return .Number(m.length(t).to_f64()) }
+            if !is_element(key) || key.to_u64() >= m.length(t) { return MISSING }
+            .Text(m.single_at(t, key.to_u64()))
+        }
+        .Typed => if is_element(key) { m.typed_element(o, key.to_u64()) } else { MISSING }
+        _ => MISSING
+    }
+}
+/// What such an element or length allows.
+priv fn Machine.special_flags(m: Machine, o: Handle, key: u32) -> u32 {
+    let object = m.objects[o.id.to_u64()]
+    match object.kind {
+        .Text => if key == LENGTH { 0 } else { ENUMERABLE }
+        .List if key == LENGTH => if object.locks & FIXED_LENGTH != 0 { 0 } else { WRITABLE }
+        .Typed => OPEN
+        _ => if object.locks & FROZEN_ITEMS != 0 { ENUMERABLE }
+            else if object.locks & SEALED_ITEMS != 0 { ENUMERABLE | WRITABLE }
+            else { OPEN }
+    }
+}
+/// Whether the elements of an object end where they end, so that nothing else can have one with a higher number.
+fn Machine.ends_search(m: Machine, o: Handle, key: u32) -> bool {
+    m.objects[o.id.to_u64()].kind == .Typed && (is_element(key) || m.is_odd_number(key))
+}
+
+/// A property that an object has itself.
+pub fn Machine.own_plain(mut m: Machine, o: Handle, key: u32) -> Option<Property> {
+    let value = m.special(o, key)
+    if !is_missing(value) { return .Some(data_property(value, m.special_flags(o, key))) }
+    if m.ends_search(o, key) { return .None }
+    let slot = m.slot_of(o, key)
+    if slot == NOWHERE { return .None }
+    let flags = m.slot_flags(o, slot)
+    let held = m.objects[o.id.to_u64()].slots[slot.to_u64()]
+    if flags & ACCESSOR == 0 { return .Some(data_property(held, flags)) }
+    let pair = m.pair_of(held)
+    .Some(Property { get: pair.0, set: pair.1, flags, said: flags & OPEN | SAYS_GET | SAYS_SET })
+}
+/// The two functions of an accessor.
+pub fn Machine.pair_of(m: Machine, held: Value) -> (Value, Value) {
+    let .Object(pair) = held else { return (.Undefined, .Undefined) }
+    let slots = m.objects[pair.id.to_u64()].slots
+    (slots[0], slots[1])
+}
+pub fn Machine.new_pair(mut m: Machine, get: Value, set: Value) -> Value {
+    let pair = m.new_object(.Pair, .Null)
+    m.objects[pair.id.to_u64()].slots = [get, set]
+    .Object(pair)
+}
+
+/// A property that an object has itself, asking a proxy.
+pub fn Machine.own(mut m: Machine, o: Handle, key: u32) -> Option<Property> needs { World } fails { Thrown } {
+    if m.kind_of(o) == .Proxy { m.proxy_own(o, key)? } else { m.own_plain(o, key) }
+}
+
+/// The prototype of an object, or `null`.
+pub fn Machine.proto_plain(mut m: Machine, o: Handle) -> Value {
+    m.open(o)
+    m.shapes[m.objects[o.id.to_u64()].shape.to_u64()].proto
+}
+pub fn Machine.proto_of(mut m: Machine, o: Handle) -> Value needs { World } fails { Thrown } {
+    if m.kind_of(o) == .Proxy { m.proxy_proto(o)? } else { m.proto_plain(o) }
+}

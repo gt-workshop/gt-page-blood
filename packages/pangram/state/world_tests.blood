@@ -2,11 +2,13 @@
 /// browser, a keychain and a clock that are made up.
 namespace pangram
 
-priv layer Around = { std.tasks.PoolTasks, std.sys.Clock.Test, Counted, host.Settings.Brief, host.Secrets.Guarded, host.Browser.Bare, Servers }
+priv layer Around = { std.tasks.PoolTasks, std.sys.Clock.Test, Counted, host.Settings.Brief, host.Secrets.Guarded, host.Browser.Bare, Servers, Memory.Brief }
 
 struct World {
     state: State
-    /// The jobs that aren't done yet, with the names that they were started with.
+    /// Whether it waits for a browser to come. That is for the person to do.
+    is_open: bool = false
+    /// The other jobs that aren't done yet, with the names that they were started with.
     jobs: Vec<(str, Job)> = []
     timers: Vec<Timer> = []
     /// Kinds of jobs that nobody does until the test does.
@@ -25,12 +27,23 @@ priv const ENDINGS: Endings = Endings { connected: "Pangram connected\n{nonce}",
 priv const FLAGGED: Vec<Passage> = [Passage { from: 0, to: 15, confidence: .Some(.Share(0.9569)) }]
 priv const HERE: str = "this build"
 
-fn World.start(build: str) -> World needs { host.Settings } { World { state: State.start(build) } }
+fn World.start(build: str) -> World needs { Around } {
+    let w = World { state: State.start(build) }
+    w.hear(.Start)
+    w
+}
 /// Ends the app and starts it again.
-fn World.restart(mut w: World, build: str) needs { host.Settings } {
+fn World.restart(mut w: World, build: str) needs { Around } {
+    Memory.keep(.{})
+    w.load(build)
+}
+/// Loads only its window again.
+fn World.reload(mut w: World) needs { Around } { w.load(w.state.build.clone()) }
+priv fn World.load(mut w: World, build: str) needs { Around } {
     w.state = State.start(build)
     w.jobs = []
     w.timers = []
+    w.hear(.Start)
 }
 
 priv fn kind_of(job: Job) -> str {
@@ -47,6 +60,7 @@ priv fn kind_of(job: Job) -> str {
         .Turn { .. } => "Turn"
         .SignOut => "SignOut"
         .Check { .. } => "Check"
+        .Remember(_) => "Remember"
     }
 }
 
@@ -57,7 +71,7 @@ fn World.hear(mut w: World, move msg: Msg) needs { Around } {
     for ask in move asks {
         match move ask {
             .Do(job) => w.jobs.push(("", job))
-            .DoAs { name, job } => {
+            .DoAs { name, job } => if job is .Visit { w.is_open = true } else {
                 w.jobs.retain({ j => j.0 != name })
                 w.jobs.push((name, job))
             }
@@ -76,11 +90,11 @@ fn World.tell(mut w: World, move msg: Msg) needs { Around } {
     w.work()
 }
 
-/// Does every job that waits, except for those that are held, and the visit, which is for the person to make.
+/// Does every job that waits, except for those that are held.
 fn World.work(mut w: World) needs { Around } {
     loop {
         let held = w.held.clone()
-        let i = w.jobs.find_index({ j => !(j.1 is .Visit) && !held.contains(kind_of(j.1)) }) ?? break
+        let i = w.jobs.find_index({ j => !held.contains(kind_of(j.1)) }) ?? break
         w.do_at(i)
     }
 }
@@ -130,10 +144,10 @@ priv fn visit_from_page(more: str) -> host.Visit needs { Around } {
     let opened = host.Seen.opened()
     visit_from(opened[opened.len() - 1], more)
 }
-/// The browser comes with a visit, if anybody waits for one.
+/// The browser comes with a visit, which is always expected.
 fn World.visit(mut w: World, move v: host.Visit) needs { Around } {
-    let .Some(i) = w.jobs.find_index({ j => j.1 is .Visit }) else { return }
-    let _ = w.jobs.try_remove(i)
+    assert w.is_open
+    w.is_open = false
     w.visits += 1
     w.tell(.Done(.Visited(host.Visit { id: w.visits, ..v })))
 }
@@ -158,7 +172,7 @@ fn World.turn(mut w: World, on: bool) needs { Around } {
 }
 /// Opens a document that says this.
 fn World.show(mut w: World, document: str, text: str) needs { Around } {
-    w.tell(.Open { document: document.clone(), can_copy: true })
+    w.tell(.Open { document: document.clone(), barrier: .None })
     w.tell(.Read { text: text.clone(), gaps: [] })
 }
 /// Changes the document. The page reads it a moment later.

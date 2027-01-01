@@ -1,0 +1,143 @@
+/// Objects, and making them.
+namespace script.machine
+
+pub struct Object {
+    /// The one handle of this object
+    pub me: Handle
+    pub kind: Kind = .Plain
+    /// The place of its shape
+    pub shape: u32
+    /// The values of its properties, in the order of the shape
+    pub slots: Vec<Value> = []
+    /// The elements of a list from the first on, as long as none is missing
+    pub items: Vec<Value> = []
+    /// For a list, how many elements are missing after `items`. For others, where what belongs to their kind is.
+    pub at: u32 = 0
+    /// What an object around a plain value holds, and the time of a date
+    pub value: Value = .Undefined
+    /// What can't be done to it
+    pub locks: u32 = 0
+}
+
+/// Bits of `locks`: no more properties, no change of a list's length, no change of the elements of a list.
+pub const CLOSED: u32 = 1
+pub const FIXED_LENGTH: u32 = 2
+/// The elements of a list can't be deleted, or also not changed
+pub const SEALED_ITEMS: u32 = 4
+pub const FROZEN_ITEMS: u32 = 8
+/// Whether it is the prototype of something
+pub const PROTO: u32 = 16
+/// Its prototype can't be replaced.
+pub const IMMUTABLE_PROTO: u32 = 32
+/// Steps that go through lists and texts rely on its values, so that a change of one counts as a change of the object.
+pub const WATCHED: u32 = 64
+
+/// js: numbers
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    Plain
+    List
+    Arguments
+    Function
+    Error
+    /// Objects around a plain value
+    Bool
+    Number
+    Text
+    Symbol
+    Big
+    Date
+    Regex
+    Map
+    Set
+    WeakMap
+    WeakSet
+    WeakRef
+    Registry
+    /// What goes through a list, a map, a text or the matches of a regular expression
+    Steps
+    /// What a helper such as `map` makes of an iterator
+    Helper
+    Generator
+    AsyncGenerator
+    Promise
+    Proxy
+    Buffer
+    SharedBuffer
+    /// A list of numbers in a buffer
+    Typed
+    View
+    /// The functions that read and write a property. No program sees it.
+    Pair
+    /// The keys that a `for (.. in ..)` goes through. No program sees it.
+    Keys
+    /// A place for a new object
+    Free
+}
+
+/// Makes an object for a step of a program, which has it from then on.
+pub fn Machine.allocate(
+    mut m: Machine, kind: Kind, shape: u32, move slots: Vec<Value>, move items: Vec<Value>
+) -> Handle {
+    m.blocks += 2
+    m.fuel -= 1
+    if m.free_objects.try_pop() is .Some(id) {
+        let me = m.objects[id.to_u64()].me
+        m.objects[id.to_u64()] = Object { me, kind, shape, slots, items }
+        return me
+    }
+    let me = Handle { id: m.objects.len().to_u32() }
+    m.objects.push(Object { me, kind, shape, slots, items })
+    me
+}
+/// Makes an object for a function of the library. It is kept until that returns.
+pub fn Machine.new_shaped(mut m: Machine, kind: Kind, shape: u32) -> Handle {
+    let o = m.allocate(kind, shape, [], [])
+    m.fresh.push(.Object(o))
+    o
+}
+/// The same for an object without properties whose prototype is `proto`.
+pub fn Machine.new_object(mut m: Machine, kind: Kind, proto: Value) -> Handle {
+    let shape = m.root_shape(proto)
+    m.new_shaped(kind, shape)
+}
+/// Makes an object as `{}` does.
+pub fn Machine.new_plain(mut m: Machine) -> Handle { m.new_shaped(.Plain, m.plain_shape) }
+/// Makes a list as `[..]` does.
+pub fn Machine.new_list(mut m: Machine, move items: Vec<Value>) -> Handle {
+    let list = m.new_shaped(.List, m.list_shape)
+    m.blocks += 1
+    m.objects[list.id.to_u64()].items = move items
+    list
+}
+
+/// The handle of an object by its number.
+@inline
+pub fn Machine.handle(m: Machine, id: u32) -> Handle { m.objects[id.to_u64()].me }
+/// An object of the library by its number, as a value.
+@inline
+pub fn Machine.known(m: Machine, id: u32) -> Value { .Object(m.objects[id.to_u64()].me) }
+@inline
+pub fn Machine.kind_of(m: Machine, o: Handle) -> Kind { m.objects[o.id.to_u64()].kind }
+/// The kind of an object, or nothing for other values.
+pub fn Machine.has_kind(m: Machine, v: Value, kind: Kind) -> bool {
+    v is .Object(o) && m.objects[o.id.to_u64()].kind == kind
+}
+
+/// How many elements a list has.
+pub fn Machine.list_length(m: Machine, o: Handle) -> u64 {
+    let list = m.objects[o.id.to_u64()]
+    list.items.len() + list.at.to_u64()
+}
+/// The elements of a list that the library made, or that it checked with [[Machine.is_simple_list]].
+pub fn Machine.items_of(m: Machine, o: Handle) -> view Vec<Value> from { m } { m.objects[o.id.to_u64()].items }
+/// Whether a list has all its elements, so that reading one is no more than that.
+pub fn Machine.is_simple_list(m: Machine, v: Value) -> bool {
+    v is .Object(o) && m.objects[o.id.to_u64()].kind == .List && m.objects[o.id.to_u64()].at == 0
+}
+
+/// Keeps a value that the library holds until the library function that runs returns.
+pub fn Machine.keep(mut m: Machine, v: Value) -> Value {
+    if v is .Object | .Text | .Big { m.fresh.push(v) }
+    v
+}

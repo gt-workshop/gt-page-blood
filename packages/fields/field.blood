@@ -1,0 +1,161 @@
+/// A field: its text, what is selected in it, and how far it is scrolled. Whoever shows it says how large it is and what its
+/// letters look like, and tells it what somebody does:
+///
+/// ```blood
+/// let f = fields.Field.new("", .{}, room)
+/// f.write("Hello")
+/// let done = f.press_key(.Mac, "Backspace", .{ alt: true }, mut killed)
+/// f.press(12.0, 5.0, 2, false)
+/// ```
+namespace fields
+
+pub struct Field {
+    /// What somebody has written, with a line feed between two lines.
+    pub text: str
+    pub ends: Ends
+    pub rules: Rules
+    /// Where its letters are.
+    pub shown: lines.Layout
+    pub room: Room
+    /// How far its text is scrolled.
+    pub left: f64 = 0.0
+    pub top: f64 = 0.0
+    /// How far it was scrolled to show the cursor. When the text gets shorter it scrolls back, and as soon as there is enough
+    /// text again, it is there again, unless somebody has scrolled by hand.
+    priv wanted: f64 = 0.0
+    /// What an input method is still putting together.
+    pub marked: Option<Marked> = .None
+    priv history: History = .{}
+    /// What the button of the mouse does until it is released, where it was pressed, and where the mouse is.
+    priv hold: Hold = .Nothing
+    priv pressed: Point = .{}
+    priv mouse: Point = .{}
+}
+
+/// What a field lets somebody do.
+@derive(Copy, Eq, Show)
+pub struct Rules {
+    /// Whether it has several lines, and Enter starts a new one.
+    pub is_long: bool = false
+    /// Whether its text can only be read.
+    pub is_fixed: bool = false
+    /// How much can be written, in units of UTF-16.
+    pub most: Option<u64> = .None
+}
+
+/// What decides where the letters are.
+@derive(Eq, Show)
+pub struct Room {
+    pub look: lines.Look = .{}
+    pub rules: lines.Rules = .{}
+    /// The room for the text, inside of the border and the padding.
+    pub width: f64
+    pub height: f64
+    /// The padding above and below. Text of several lines scrolls through it.
+    pub over: f64 = 0.0
+    pub under: f64 = 0.0
+    /// How wide the border above and below is.
+    pub border: f64 = 0.0
+}
+
+/// What is selected. Places are offsets in the text.
+@derive(Copy, Eq, Show)
+pub struct Ends {
+    pub anchor: u64
+    /// The end that moves. The cursor is here.
+    pub head: u64
+    /// Which of two places the cursor is at where a line is full and goes on in the next one.
+    pub side: lines.Side = .After
+    /// How far from the left a cursor wants to be that has moved up or down through lines that are shorter.
+    x: Option<f64> = .None
+    /// Whether the head is the end that moves next. If not, as after a double click, both ends can move.
+    pub is_directed: bool = false
+    /// The unit that the mouse has selected with, such as words after a double click.
+    by: typing.Unit = .Character
+}
+pub fn Ends.at(place: u64) -> Ends { Ends { anchor: place, head: place } }
+pub fn Ends.is_range(e: Ends) -> bool { e.anchor != e.head }
+pub fn Ends.is_back(e: Ends) -> bool { e.head < e.anchor }
+pub fn Ends.from(e: Ends) -> u64 { std.num.min(e.anchor, e.head) }
+pub fn Ends.to(e: Ends) -> u64 { std.num.max(e.anchor, e.head) }
+/// Where the cursor is, on its side of the end of a line.
+pub fn Ends.spot(e: Ends) -> lines.Spot { lines.Spot { at: e.head, side: if e.is_range() { .After } else { e.side } } }
+
+/// What came of something that somebody did with a field.
+@derive(Copy, Eq, Show)
+pub struct Done {
+    /// Whether the field had a use for it. If not, something around it may have one.
+    pub is_used: bool = false
+    /// Whether the text is another one now.
+    pub has_changed: bool = false
+    /// Whether something was selected.
+    pub has_selected: bool = false
+    /// What something around the field should scroll, because the field had nothing more to see.
+    pub scroll: Option<typing.Scroll> = .None
+}
+
+/// A field with a text that the program gives it. The cursor is at the end.
+pub fn Field.new(text: str, rules: Rules, room: Room) -> Field needs { lines.Measure } {
+    let own = clean(text, rules)
+    let shown = lay_out(own, rules, room)
+    Field { ends: Ends.at(own.len()), text: move own, rules, shown: move shown, room: room.clone() }
+}
+
+/// Gives it a text that the program wants there. Another text than it has moves the cursor to the end, even if that is out of
+/// sight, and what was typed before can't be undone any more.
+pub fn Field.set(mut f: Field, text: str) needs { lines.Measure } {
+    let own = clean(text, f.rules)
+    if own == f.text { return }
+    f.text = move own
+    f.ends = Ends.at(f.text.len())
+    f.marked = .None
+    f.history = .{}
+    f.hold = .Nothing
+    f.lay_out()
+    f.settle(false)
+}
+
+/// Fits it into other room, or gives its letters another look.
+pub fn Field.fit(mut f: Field, room: Room) needs { lines.Measure } {
+    if room == f.room { return }
+    let looks_same = room.look == f.room.look && room.rules == f.room.rules
+    f.room = room.clone()
+    if !looks_same { return f.lay_out() }
+    if room.width != f.shown.width { f.shown.set_width(room.width) }
+    f.keep_inside()
+}
+/// Changes what somebody can do with it.
+pub fn Field.allow(mut f: Field, rules: Rules) { f.rules = rules }
+
+/// Selects everything, as the key does that goes to the next field.
+pub fn Field.select_all(mut f: Field) -> bool { f.select(0, f.text.len()) }
+/// Selects a part, or puts the cursor at a place, without scrolling there. Gives whether that is something else.
+pub fn Field.select(mut f: Field, from: u64, to: u64) -> bool {
+    let e = f.ends
+    f.ends = Ends { anchor: from, head: to }
+    f.history.close()
+    from != e.from() || to != e.to() || e.is_directed && e.is_range()
+}
+pub fn Field.selected(f: Field) -> str { f.text[f.ends.from()..f.ends.to()].clone() }
+/// Whether the mouse has selected whole words. As on a Mac, a space goes with them when they are deleted, and where they are
+/// pasted they get spaces around them.
+pub fn Field.has_words(f: Field) -> bool { f.ends.is_range() && f.ends.by is .Word }
+
+/// A text as a field with these rules can hold it.
+priv fn clean(text: str, rules: Rules) -> str {
+    if !text.contains("\r") && (rules.is_long || !text.contains("\n")) { return text.clone() }
+    let even = text.replace("\r\n", "\n").replace("\r", "\n")
+    if rules.is_long { even } else { even.replace("\n", "") }
+}
+
+priv fn lay_out(text: str, rules: Rules, room: Room) -> lines.Layout needs { lines.Measure } {
+    let look = lines.Look { space: .Keep, wraps: rules.is_long, breaks: if rules.is_long { .Word } else { .Never }, ..room.look }
+    // The line behind a line feed only is one when there is something in it, so a field without text, and one whose last line
+    // is empty, have one line feed more here.
+    let shown = if text.is_empty() || text.ends_with("\n") { "$text\n" } else { text.clone() }
+    lines.Layout.new(lines.Paragraph.of(shown, look, room.rules), room.width)
+}
+fn Field.lay_out(mut f: Field) needs { lines.Measure } {
+    f.shown = lay_out(f.text, f.rules, f.room)
+    f.keep_inside()
+}

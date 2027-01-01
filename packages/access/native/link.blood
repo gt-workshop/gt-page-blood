@@ -1,0 +1,72 @@
+/// Lets screen readers ask what is in a window, and does nothing at all until one of them does.
+///
+/// ```blood
+/// let link = access.native.link(window)
+/// // After every drawing:
+/// if link.is_asked() {
+///     link.show(tree, looks, now, title)
+///     link.place(places, room, scale, canvas)
+/// }
+/// // When something has happened:
+/// for wish in link.wishes() { .. }
+/// ```
+namespace access.native
+
+/// The tie between a window and the system. Nothing happens where the system can't ask.
+@derive(Copy)
+pub struct Link {
+    priv box: u64 = 0
+    priv window: u64 = 0
+}
+
+/// Lets the system ask about a window of `ui` from now on.
+pub fn link(window: ui.Window) -> Link needs { System } {
+    let told = Told { window: access.mac.Window { is_loaded: false } }
+    let box = std.hot.box_new<Told>(move told)
+    let number = System.open(window.core.host_handle(), box)
+    if number == 0 {
+        let _ = std.hot.try_box_drop<Told>(box)
+        return .{}
+    }
+    Link { box, window: number }
+}
+
+/// Whether somebody wants to know what is in the window.
+pub fn Link.is_asked(l: Link) -> bool needs { System } { l.window != 0 && System.is_asked(l.window) }
+
+/// Says what the window shows now.
+pub fn Link.show(l: Link, t: view.Tree, looks: [access.Look], now: access.Now, title: str) needs { System } {
+    let gone = std.hot.try_with_box_mut<Told, Vec<u64>>(l.box, { mut told =>
+        told.window.is_loaded = true
+        told.window.title = title.clone()
+        let dropped = told.window.register.show(t, access.read(t, looks, now), now.focus)
+        [access.mac.Item.Thing(at).number() for at in dropped]
+    }) ?? []
+    System.drop(l.window, gone)
+}
+
+/// Says where everything is now, which is enough when something was only scrolled. There is a place for each node of the tree
+/// that was shown last. `room` is the inside of the window, of which each point has `scale` pixels, and what it shows is
+/// `painted`.
+pub fn Link.place(l: Link, places: [access.live.Place], room: paint.Rect, scale: f64, painted: paint.Canvas) {
+    let _ = std.hot.try_with_box_mut<Told, bool>(l.box, { mut told =>
+        told.window.register.put(places, room)
+        told.window.scale = scale
+        told.window.spots.marks.clear()
+        for mark in painted.marks { if mark is .Clip(_) | .End | .Spot(_) { told.window.spots.marks.push(mark.clone()) } }
+        true
+    })
+}
+
+/// What people want to be done since the last time.
+pub fn Link.wishes(l: Link) -> Vec<access.live.Wish> {
+    if l.window == 0 { return [] }
+    std.hot.try_with_box_mut<Told, Vec<access.live.Wish>>(l.box, { mut told => std.mem.take(mut told.wishes) }) ?? []
+}
+
+/// The window closes.
+pub fn Link.close(mut l: Link) needs { System } {
+    if l.window != 0 { System.close(l.window) }
+    if l.box != 0 { let _ = std.hot.try_box_drop<Told>(l.box) }
+    l = .{}
+}

@@ -1,0 +1,216 @@
+/// `Date`
+namespace script.machine
+
+/// js: numbers
+@derive(Copy, Eq)
+pub enum DateFunction {
+    Now
+    Parse
+    Utc
+    // What dates inherit.
+    GetTime
+    SetTime
+    GetYear
+    SetYear
+    ToPlain
+    ToJson
+    ZoneOffset
+    /// One of the parts, in local time or in UTC
+    Get { part: u64, is_local: bool }
+    /// The parts from `first` on, before `end`
+    Set { first: u64, end: u64, is_local: bool }
+    Show { style: script.date.Style, piece: script.date.Piece }
+}
+priv const DATE_METHODS: [(str, u32, DateFunction); 9] = [
+    ("valueOf", 0, .GetTime)
+    ("toString", 0, .Show { style: .Plain, piece: .Both })
+    ("toUTCString", 0, .Show { style: .Utc, piece: .Both })
+    ("toISOString", 0, .Show { style: .Iso, piece: .Both })
+    ("toDateString", 0, .Show { style: .Plain, piece: .Date })
+    ("toTimeString", 0, .Show { style: .Plain, piece: .Time })
+    ("toLocaleString", 0, .Show { style: .Local, piece: .Both })
+    ("toLocaleDateString", 0, .Show { style: .Local, piece: .Date })
+    ("toLocaleTimeString", 0, .Show { style: .Local, piece: .Time })
+]
+/// The parts that have functions to read them, in the order of these
+priv const DATE_PARTS: [(str, u64); 8] = [
+    ("FullYear", script.date.YEAR)
+    ("Month", script.date.MONTH)
+    ("Date", script.date.DAY)
+    ("Hours", script.date.HOURS)
+    ("Minutes", script.date.MINUTES)
+    ("Seconds", script.date.SECONDS)
+    ("Milliseconds", script.date.MILLISECONDS)
+    ("Day", script.date.WEEKDAY)
+]
+/// Those that have functions to set them, which can set some of the smaller parts as well: how many parts there are in
+/// all, and the last of them
+priv const DATE_SETTERS: [(str, u32, u64); 6] = [
+    ("Milliseconds", 1, script.date.MILLISECONDS)
+    ("Seconds", 2, script.date.MILLISECONDS)
+    ("Minutes", 3, script.date.MILLISECONDS)
+    ("Hours", 4, script.date.MILLISECONDS)
+    ("Date", 1, script.date.DAY)
+    ("Month", 2, script.date.DAY)
+]
+
+fn Machine.fill_date(mut m: Machine, o: Handle) -> () {
+    m.give(o, "now", 0, .Date(.Now))
+    m.give(o, "parse", 1, .Date(.Parse))
+    m.give(o, "UTC", 7, .Date(.Utc))
+}
+fn Machine.fill_date_prototype(mut m: Machine, o: Handle) -> () {
+    for (name, length, does) in DATE_METHODS {
+        m.give(o, name, length, .Date(does))
+        if name == "toUTCString" { m.give_again(o, "toGMTString", name) }
+    }
+    m.add(o, SYMBOL_TO_PRIMITIVE, m.new_builtin(SYMBOL_TO_PRIMITIVE, 1, .Date(.ToPlain), 0), CONFIGURABLE)
+    m.give(o, "getTimezoneOffset", 0, .Date(.ZoneOffset))
+    m.give(o, "getTime", 0, .Date(.GetTime))
+    m.give(o, "getYear", 0, .Date(.GetYear))
+    for (name, part) in DATE_PARTS {
+        m.give(o, "get$name", 0, .Date(.Get { part, is_local: true }))
+        m.give(o, "getUTC$name", 0, .Date(.Get { part, is_local: false }))
+    }
+    m.give(o, "setTime", 1, .Date(.SetTime))
+    for (name, count, last) in DATE_SETTERS { m.give_setters(o, name, count, last) }
+    m.give(o, "setYear", 1, .Date(.SetYear))
+    m.give_setters(o, "FullYear", 3, script.date.DAY)
+    m.give(o, "toJSON", 1, .Date(.ToJson))
+}
+priv fn Machine.give_setters(mut m: Machine, o: Handle, name: str, count: u32, last: u64) -> () {
+    let (first, end) = (last + 1 - count.to_u64(), last + 1)
+    m.give(o, "set$name", count, .Date(.Set { first, end, is_local: true }))
+    m.give(o, "setUTC$name", count, .Date(.Set { first, end, is_local: false }))
+}
+
+/// `new Date(..)`, or the current time as a text for `Date()`
+fn Machine.construct_date(mut m: Machine, args: Args) -> Value needs { World } fails { Thrown } {
+    if args.target is .Undefined { return .Text(m.show_date(World.date(), .Plain, .Both)?) }
+    let time = match args.count {
+        0 => World.date()
+        1 => m.time_of_value(m.argument(args, 0))?
+        _ => m.time_of_arguments(args, true)?
+    }
+    let o = m.new_from(args.target, .Date, DATE_PROTOTYPE)?
+    m.objects[o.id.to_u64()].value = .Number(time)
+    .Object(o)
+}
+priv fn Machine.time_of_value(mut m: Machine, v: Value) -> f64 needs { World } fails { Thrown } {
+    if v is .Object(o) && m.kind_of(o) == .Date && m.objects[o.id.to_u64()].value is .Number(time) { return time }
+    let plain = m.to_plain(v, .Any)?
+    script.date.clip(if plain is .Text { m.read_date(plain)? } else { m.to_number(plain)? })
+}
+/// The time for a year, a month and so on. A year of one or two digits is one of the last century.
+priv fn Machine.time_of_arguments(mut m: Machine, args: Args, is_local: bool) -> f64 needs { World } fails { Thrown } {
+    let parts: Vec<f64> = [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]
+    for i in 0..std.num.min(args.count, parts.len()) { parts[i] = m.to_number(m.argument(args, i))? }
+    for i in 0..parts.len() {
+        if !parts[i].is_finite() { return std.f64.NAN }
+        parts[i] = parts[i].trunc()
+    }
+    parts[script.date.YEAR] = full_year(parts[script.date.YEAR])
+    time_from(parts, is_local)
+}
+priv fn full_year(year: f64) -> f64 { if year >= 0.0 && year < 100.0 { year + 1900.0 } else { year } }
+/// The time that parts in local time or in UTC stand for.
+priv fn time_from(parts: Vec<f64>, is_local: bool) -> f64 needs { World } {
+    let time = script.date.time_of(parts)
+    script.date.clip(if is_local { time - zone_at(time) * script.date.MS_PER_MINUTE } else { time })
+}
+/// How many minutes local time is ahead of UTC.
+priv fn zone_at(time: f64) -> f64 needs { World } {
+    if time.abs() <= 8.65e15 { World.zone(time).trunc() + 0.0 } else { 0.0 }
+}
+/// `Date.parse(v)`
+priv fn Machine.read_date(mut m: Machine, v: Value) -> f64 needs { World } fails { Thrown } {
+    let .Some(found) = script.date.read(m.read_text(v)?) else { return std.f64.NAN }
+    time_from(found.parts, found.is_local) - found.zone * script.date.MS_PER_MINUTE
+}
+
+fn Machine.do_date(mut m: Machine, does: DateFunction, args: Args) -> Value needs { World } fails { Thrown } {
+    let (this, first) = (m.this_of(args), m.argument(args, 0))
+    match does {
+        .Now => return .Number(World.date())
+        .Parse => return .Number(m.read_date(first)?)
+        .Utc => return .Number(if args.count == 0 { std.f64.NAN } else { m.time_of_arguments(args, false)? })
+        .ToPlain => return m.date_to_plain(this, first)?
+        .ToJson => return m.date_to_json(this)?
+        _ => {}
+    }
+    if !m.has_kind(this, .Date) { fail m.type_error("not a Date object") }
+    let .Object(o) = this else { return .Undefined }
+    let time = m.time_in(o)
+    match does {
+        .SetTime => m.set_time(o, script.date.clip(m.to_number(first)?))
+        .ZoneOffset => .Number(if time.is_nan() { time } else { 0.0 - zone_at(time) })
+        .GetYear => .Number(date_part(time, script.date.YEAR, true) - 1900.0)
+        .SetYear => {
+            let year = full_year(m.to_number(first)?.trunc())
+            m.set_parts(o, m.time_in(o), [year], script.date.YEAR, true)
+        }
+        .Get { part, is_local } => .Number(date_part(time, part, is_local))
+        .Set { first: start, end, is_local } => {
+            let given: Vec<f64> = []
+            for i in 0..std.num.min(args.count, end - start) { given.push(m.to_number(m.argument(args, i))?) }
+            m.set_parts(o, time, given, start, is_local)
+        }
+        .Show { style, piece } => .Text(m.show_date(time, style, piece)?)
+        _ => .Number(time)
+    }
+}
+/// The time in a date.
+priv fn Machine.time_in(m: Machine, o: Handle) -> f64 {
+    if m.objects[o.id.to_u64()].value is .Number(time) { time } else { std.f64.NAN }
+}
+priv fn Machine.set_time(mut m: Machine, o: Handle, time: f64) -> Value {
+    m.objects[o.id.to_u64()].value = .Number(time)
+    .Number(time)
+}
+priv fn date_part(time: f64, part: u64, is_local: bool) -> f64 needs { World } {
+    if time.is_nan() { time } else { local_parts(time, is_local)[part] }
+}
+priv fn local_parts(time: f64, is_local: bool) -> Vec<f64> needs { World } {
+    script.date.parts_of(if is_local { time + zone_at(time) * script.date.MS_PER_MINUTE } else { time })
+}
+/// Changes the parts of a date from `first` on, which was at `time`. Only a year makes a date of one that was none.
+priv fn Machine.set_parts(
+    mut m: Machine, o: Handle, time: f64, given: Vec<f64>, first: u64, is_local: bool
+) -> Value needs { World } {
+    if time.is_nan() && first != script.date.YEAR { return .Number(time) }
+    let parts = if time.is_nan() { script.date.parts_of(0.0) } else { local_parts(time, is_local) }
+    let is_right = given.len() > 0
+    for i in 0..given.len() {
+        if !given[i].is_finite() { is_right = false }
+        parts[first + i] = given[i].trunc()
+    }
+    m.set_time(o, if is_right { time_from(parts, is_local) } else { std.f64.NAN })
+}
+
+priv fn Machine.show_date(
+    mut m: Machine, time: f64, style: script.date.Style, piece: script.date.Piece
+) -> Words needs { World } fails { Thrown } {
+    if time.is_nan() {
+        if style == .Iso { fail m.range_error("Date value is NaN") }
+        return m.text_of("Invalid Date")
+    }
+    let is_local = style is .Plain | .Local
+    m.text_of(script.date.show(local_parts(time, is_local), if is_local { zone_at(time) } else { 0.0 }, style, piece))
+}
+/// `date[Symbol.toPrimitive](hint)`: without a wish for a number, a date is its text.
+priv fn Machine.date_to_plain(mut m: Machine, this: Value, hint: Value) -> Value needs { World } fails { Thrown } {
+    let o = m.need_object(this)?
+    let word = if hint is .Text(t) { m.str_of(t) } else { "" }
+    match word {
+        "number" | "integer" => m.to_plain_as_usual(o, .Number)?
+        "string" | "default" => m.to_plain_as_usual(o, .Text)?
+        _ => fail m.type_error("invalid hint")
+    }
+}
+priv fn Machine.date_to_json(mut m: Machine, this: Value) -> Value needs { World } fails { Thrown } {
+    let o = m.to_object(this)?
+    if m.to_plain(.Object(o), .Number)? is .Number(n) && !n.is_finite() { return .Null }
+    let method = m.get(o, m.key_of_str("toISOString"))?
+    if !m.is_callable(method) { fail m.type_error("object needs toISOString method") }
+    m.call(method, .Object(o), [])?
+}

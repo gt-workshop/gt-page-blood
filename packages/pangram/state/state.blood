@@ -28,13 +28,14 @@ pub struct State {
     is_at_account: bool = false
     is_leaving: bool = false
     document: Option<str> = .None
-    /// Whether its text may leave this computer.
-    can_copy: bool = true
+    /// Why its text doesn't leave this computer.
+    barrier: Option<Barrier> = .None
     /// What the document says now, once the page has read it.
     text: Option<Text> = .None
     watch: Watch = .{}
-    known: Known = .{}
-    pace: host.Pace
+    earlier: Earlier
+    /// Whether [[Memory]] still has to hear of that.
+    is_earlier_new: bool = false
     /// How many checks there were.
     runs: u32 = 0
 }
@@ -42,20 +43,23 @@ pub struct State {
 @derive(Copy, Eq)
 enum Deed { SignIn, Turn, SignOut }
 
-/// The connection as it is when the app starts.
-pub fn State.start(build: str) -> State needs { host.Settings } {
+/// The connection as it is when the app starts, or when its window is loaded again. It has to hear [[Msg.Start]] then, and
+/// nobody does what one before it has asked for any more.
+pub fn State.start(build: str) -> State needs { host.Settings, Memory } {
     let is_connected = is_saved()
     let is_automatic = is_connected && automatic_build() == .Some(build.clone())
-    State { build: build.clone(), is_connected, is_automatic, pace: host.Pace.new(24) }
+    State { build: build.clone(), is_connected, is_automatic, earlier: Memory.earlier() ?? .{} }
 }
 
 pub fn State.on(mut s: State, move msg: Msg, mut asks: Vec<Ask>) needs { std.sys.Clock } {
     match move msg {
+        // A window that was loaded again forgot its sign-in, but the browser can still come back from it.
+        .Start => asks.push(.DoAs { name: VISIT, job: .Visit })
         .Press => s.press(mut asks)
         .Cancel => if s.deed is .None { s.end_sign_in(.None, mut asks) }
         .Setup(m) => s.set_up(m, mut asks)
         .Settings(m) => s.settle(m, mut asks)
-        .Open { document, can_copy } => s.open(document, can_copy, mut asks)
+        .Open { document, barrier } => s.open(document, barrier, mut asks)
         .Edit => s.edit(mut asks)
         .Read { text, gaps } => s.read(Text { text, gaps }, mut asks)
         .Due(.SignIn) => s.look_at_sign_in(mut asks)
@@ -64,7 +68,12 @@ pub fn State.on(mut s: State, move msg: Msg, mut asks: Vec<Ask>) needs { std.sys
         .Done(done) => s.hear(move done, mut asks)
     }
     s.follow(mut asks)
+    if s.is_earlier_new {
+        s.is_earlier_new = false
+        asks.push(.DoAs { name: MEMORY, job: .Remember(s.earlier.clone()) })
+    }
 }
+priv const MEMORY: str = "pangram memory"
 
 priv fn State.hear(mut s: State, move done: Done, mut asks: Vec<Ask>) needs { std.sys.Clock } {
     match move done {
@@ -117,5 +126,6 @@ fn State.lose_account(mut s: State) {
 /// From now on no document is checked automatically, and nothing is left of earlier checks.
 fn State.stop_automatic(mut s: State) {
     s.is_automatic = false
-    s.known = Known {}
+    s.earlier.known = Known {}
+    s.is_earlier_new = true
 }

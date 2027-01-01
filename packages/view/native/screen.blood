@@ -1,42 +1,95 @@
-/// What a window shows of a program.
+/// What a window shows of a program, and what goes on there.
 namespace view.native
 
+/// Elements go by the numbers of [[Elements]] everywhere here, because those of nodes change whenever the program draws.
 pub struct Screen {
     /// The window of the system, with its fonts and pictures.
     pub window: paint.native.Window
     /// What the window shows next.
     pub canvas: paint.Canvas = paint.Canvas.new()
-    /// The names of the fonts, by the numbers that the layer of `lines.Measure` has for them.
-    pub families: layout.Families
-    /// How everything looks. A guest shows its own tree on it, as a [[styles.Scene]] of its own.
+    /// How everything looks, and where it is. A guest shows its own tree with the same looks, as a [[styles.Scene]] of its
+    /// own.
     pub looks: styles.Page
-    /// What the pointer looks like while it is over the guest.
-    pub cursor: styles.Cursor = .Default
+    pub scene: styles.Scene = styles.Scene.new()
+    pub layout: layout.Layout
+    /// What the program has drawn last.
+    pub tree: view.Tree = .{}
+    pub elements: Elements = .{}
     /// The time in milliseconds, by a clock that only goes forward.
     pub now: f64 = 0.0
-    /// What the program has drawn, and what is going on there.
-    priv tree: view.Tree = .{}
-    priv scene: styles.Scene = styles.Scene.new()
-    /// What has to be done again before the window is shown.
-    priv stale: Stale = .Nothing
+
+    // What goes on.
+    pub mouse: Mouse = .{}
+    pub focus: Focus = .{}
+    /// What is in front of everything else, such as dialogs and menus. The last one is in front of the others.
+    pub front: Vec<u32> = []
+    /// What the pointer looks like while it is over the guest.
+    pub cursor: styles.Cursor = .Default
+    /// What somebody has written in fields, and all else that elements remember by themselves.
+    pub controls: Controls = .{}
+    /// Where somebody writes, for the window in which an input method shows its words.
+    pub writes_at: Option<paint.Rect> = .None
+    /// Addresses that somebody wants to see beside the app. Whoever runs the program opens them.
+    pub addresses: Vec<str> = []
+
+    /// What the program still has to hear.
+    priv coming: Vec<Coming> = []
+    /// What has to be done again before the canvas is right, and whether the window shows it.
+    priv stale: Stale = .Places
+    priv is_shown: bool = false
+    /// The guests, with the height that each has for a width.
+    priv guests: Map<u32, Fitted> = Map.new()
     /// When the guest wants to hear of the time, and where it wants to be seen.
     priv alarm: Option<f64> = .None
     priv wish: Option<Wish> = .None
+    priv title: str = ""
+    priv readers: Readers = .{}
 }
 
+/// What isn't right any more. Each of them means those before it too.
 @derive(Copy, Eq, Ord)
-priv enum Stale { Nothing, Paint, Layout }
+priv enum Stale {
+    Nothing
+    /// Something looks different that doesn't depend on the stylesheet, such as the text in a field.
+    Paint
+    /// The stylesheet can have something else to say, because of the pointer or the focus.
+    Looks
+    /// The program has drawn, or the window has another size.
+    Places
+}
+
+/// How high a guest is when it is this wide. Nobody has asked it while the width is negative.
+@derive(Copy)
+priv struct Fitted { width: f64 = -1.0, height: f64 = 0.0 }
 
 /// A part of a guest that somebody has to see, counted from the top left corner of the guest.
 @derive(Copy)
 priv struct Wish { at: paint.Rect, margin: f64 }
+
+/// The element that hears the keys, or [[view.NOWHERE]].
+@derive(Copy, Eq, Show)
+pub struct Focus {
+    pub at: u32 = view.NOWHERE
+    /// Whether a line around it shows that, because it came from the keyboard or is in a field.
+    pub is_shown: bool = false
+}
+
+/// `families` has the names of the fonts, by the numbers that the layer of `lines.Measure` has for them.
+fn Screen.new(move window: paint.native.Window, move sheet: styles.Sheet, move families: Vec<str>) -> Screen {
+    Screen { window: move window, looks: styles.Page.new(move sheet), layout: layout.Layout.new(move families) }
+}
+
+fn Screen.spoil(mut s: Screen, how: Stale) { s.stale = std.num.max(s.stale, how) }
 
 // What a guest can ask for.
 
 /// The guest looks different now, in a place that is as high as before.
 pub fn Screen.repaint(mut s: Screen) { s.stale = std.num.max(s.stale, .Paint) }
 /// The guest can have another height now.
-pub fn Screen.lay_out_again(mut s: Screen) { s.stale = .Layout }
+pub fn Screen.lay_out_again(mut s: Screen) {
+    s.guests.clear()
+    s.stale = .Places
+}
 
 /// Lets the guest hear of [[Input.Time]] after this many milliseconds, for a cursor that blinks or to scroll on. Only the
 /// last call counts.
@@ -51,17 +104,46 @@ pub fn Screen.bring(mut s: Screen, at: paint.Rect, margin: f64) {
 
 /// Shows a tree of the guest's own on the screen's looks, as if its elements were inside of the guest's element.
 pub fn Screen.show_inside(mut s: Screen, mut scene: styles.Scene, t: view.Tree, move now: styles.Now, place: Place) {
-    s.looks.show_inside(mut scene, t, .None, move now, s.scene, s.tree, s.named(place.name))
+    s.looks.show_inside(mut scene, t, .None, move now, s.scene, s.tree, s.node_of(place.name))
 }
 /// Whether the looks in such a scene are still right. Otherwise something around the guest is different now, such as the
 /// theme, and the tree has to be shown again.
-pub fn Screen.stands(s: Screen, scene: styles.Scene, place: Place) -> bool { s.looks.stands(scene, s.scene, s.named(place.name)) }
-
-/// The node with a name, or [[view.NOWHERE]].
-fn Screen.named(s: Screen, name: str) -> u32 {
-    for i in 0..s.tree.nodes.len() { if s.tree.nodes[i].name == name { return i.to_u32() } }
-    view.NOWHERE
+pub fn Screen.stands(s: Screen, scene: styles.Scene, place: Place) -> bool {
+    s.looks.stands(scene, s.scene, s.node_of(place.name))
 }
 
 /// How wide a zero is in some letters, and how high a line, for lengths that are counted in them.
-pub fn Screen.sizes(s: Screen, l: styles.Letters) -> styles.Sizes needs { lines.Measure } { s.families.sizes(l, s.window.scale) }
+pub fn Screen.sizes(s: Screen, l: styles.Letters) -> styles.Sizes needs { lines.Measure } {
+    s.layout.families().sizes(l, s.window.scale)
+}
+
+// Finding elements.
+
+/// The node with a name, or [[view.NOWHERE]].
+fn Screen.node_of(s: Screen, name: str) -> u32 {
+    if name.is_empty() { return view.NOWHERE }
+    for i in 0..s.tree.nodes.len() { if s.tree.nodes[i].name == name { return i.to_u32() } }
+    view.NOWHERE
+}
+/// The element that the program calls by this name, or [[view.NOWHERE]].
+pub fn Screen.named(s: Screen, name: str) -> u32 { s.elements.of(s.node_of(name)) }
+/// The node of an element, if it is there.
+pub fn Screen.node(s: Screen, element: u32) -> Option<view view.Node> {
+    let node = s.elements.node(element)
+    if node == view.NOWHERE { .None } else { .Some(s.tree.nodes[node.to_u64()]) }
+}
+/// What an element was given under a name.
+pub fn Screen.attr(s: Screen, element: u32, name: view.Attr) -> Option<str> {
+    let node = s.elements.node(element)
+    if node == view.NOWHERE { .None } else { s.tree.attr(node, name) }
+}
+/// Where an element is seen now, if anybody can see it. This is right once the window has shown it.
+pub fn Screen.place(s: Screen, element: u32) -> Option<paint.Rect> {
+    let node = s.elements.node(element)
+    if node == view.NOWHERE { .None } else { s.layout.plan().place(node) }
+}
+/// How an element looks now.
+pub fn Screen.look(s: Screen, element: u32) -> Option<view styles.Look> {
+    let node = s.elements.node(element)
+    if node == view.NOWHERE || s.scene.look(node) == view.NOWHERE { .None } else { .Some(s.looks.look(s.scene, node)) }
+}

@@ -1,0 +1,137 @@
+/// Dates as JavaScript counts them: milliseconds since 1970 in UTC, without leap seconds.
+namespace script.date
+
+/// The parts of a date, by their place in a list. All of them are whole numbers.
+pub const YEAR: u64 = 0
+/// From 0 on
+pub const MONTH: u64 = 1
+/// From 1 on
+pub const DAY: u64 = 2
+pub const HOURS: u64 = 3
+pub const MINUTES: u64 = 4
+pub const SECONDS: u64 = 5
+pub const MILLISECONDS: u64 = 6
+/// From Sunday on, which is 0. What makes a date out of parts doesn't look at it.
+pub const WEEKDAY: u64 = 7
+
+pub const MS_PER_MINUTE: f64 = 60000.0
+priv const MS_PER_DAY: f64 = 86400000.0
+/// The last moment that a date can be, and the first one on the other side
+priv const LAST: f64 = 8.64e15
+priv const MONTH_DAYS: [f64; 12] = [31.0, 28.0, 31.0, 30.0, 31.0, 30.0, 31.0, 31.0, 30.0, 31.0, 30.0, 31.0]
+
+/// A time as a date can have it, or `NaN`.
+pub fn clip(time: f64) -> f64 { if time >= -LAST && time <= LAST { time.trunc() + 0.0 } else { std.f64.NAN } }
+
+/// How many days lie between 1970 and the start of a year.
+priv fn days_from_year(y: f64) -> f64 {
+    365.0 * (y - 1970.0) + ((y - 1969.0) / 4.0).floor() - ((y - 1901.0) / 100.0).floor() + ((y - 1601.0) / 400.0).floor()
+}
+priv fn is_leap_year(y: f64) -> bool { rest(y, 4.0) == 0.0 && (rest(y, 100.0) != 0.0 || rest(y, 400.0) == 0.0) }
+/// What is left of `a` after dividing, never less than 0
+priv fn rest(a: f64, b: f64) -> f64 { a - (a / b).floor() * b }
+priv fn days_in_month(year: f64, month: u64) -> f64 {
+    if month == 1 && is_leap_year(year) { 29.0 } else { MONTH_DAYS[month] }
+}
+
+/// The parts of a time.
+pub fn parts_of(time: f64) -> Vec<f64> {
+    let in_day = rest(time, MS_PER_DAY)
+    let days = (time - in_day) / MS_PER_DAY
+    let weekday = rest(days + 4.0, 7.0)
+    // This is at most a year off.
+    let year = (days * 10000.0 / 3652425.0).floor() + 1970.0
+    while days < days_from_year(year) { year -= 1.0 }
+    while days >= days_from_year(year + 1.0) { year += 1.0 }
+    let day = days - days_from_year(year)
+    let month: u64 = 0
+    while day >= days_in_month(year, month) {
+        day -= days_in_month(year, month)
+        month += 1
+    }
+    let seconds = (in_day / 1000.0).floor()
+    let minutes = (seconds / 60.0).floor()
+    [
+        year, month.to_f64(), day + 1.0, (minutes / 60.0).floor(), rest(minutes, 60.0), rest(seconds, 60.0)
+        rest(in_day, 1000.0), weekday
+    ]
+}
+/// The time that some parts make, or `NaN`. They can be more than a month or a day has.
+pub fn time_of(parts: Vec<f64>) -> f64 {
+    let year = parts[YEAR] + (parts[MONTH] / 12.0).floor()
+    if !(year >= -271821.0 && year <= 275760.0) { return std.f64.NAN }
+    let days = days_from_year(year)
+    for month in 0..rest(parts[MONTH], 12.0).to_u64() { days += days_in_month(year, month) }
+    // The order of these sums decides the last bits of large ones.
+    let time = parts[HOURS] * 3600000.0 + parts[MINUTES] * MS_PER_MINUTE + parts[SECONDS] * 1000.0 + parts[MILLISECONDS]
+    let all = (days + parts[DAY] - 1.0) * MS_PER_DAY + time
+    if all.is_finite() { all } else { std.f64.NAN }
+}
+
+/// How a date is shown.
+/// js: numbers
+@derive(Copy, Eq)
+pub enum Style {
+    /// `Tue, 02 Jan 2018 23:04:46 GMT`
+    Utc
+    /// `Wed Jan 03 2018 00:05:22 GMT+0100`
+    Plain
+    /// `2018-01-02T23:02:56.927Z`
+    Iso
+    /// `01/02/2018, 11:40:40 PM`
+    Local
+}
+/// Which part of it.
+/// js: numbers
+@derive(Copy, Eq)
+pub enum Piece { Date, Time, Both }
+
+/// Writes a date. `zone` says how many minutes its parts are ahead of UTC.
+pub fn show(parts: Vec<f64>, zone: f64, style: Style, piece: Piece) -> str {
+    let date = if piece == .Time { "" } else { show_day(parts, style) }
+    if piece == .Date { return date }
+    let between = if piece == .Time { "" } else {
+        match style { .Plain => " ", .Local => ", ", _ => "" }
+    }
+    "$date$between${show_time(parts, zone, style)}"
+}
+priv fn show_day(parts: Vec<f64>, style: Style) -> str {
+    let year = parts[YEAR]
+    let (month, day) = (parts[MONTH], digits(parts[DAY], 2))
+    let name = name_at("JanFebMarAprMayJunJulAugSepOctNovDec", month)
+    let weekday = name_at("SunMonTueWedThuFriSat", parts[WEEKDAY])
+    match style {
+        .Utc => "$weekday, $day $name ${digits(year, 4)} "
+        .Plain => "$weekday $name $day ${digits(year, 4)}"
+        .Iso => {
+            let sign = if year > 9999.0 { "+" } else { "" }
+            let width: u64 = if year >= 0.0 && year <= 9999.0 { 4 } else { 6 }
+            "$sign${digits(year, width)}-${digits(month + 1.0, 2)}-${day}T"
+        }
+        .Local => "${digits(month + 1.0, 2)}/$day/${digits(year, 4)}"
+    }
+}
+priv fn show_time(parts: Vec<f64>, zone: f64, style: Style) -> str {
+    let hours = parts[HOURS]
+    let rest_of_time = "${digits(parts[MINUTES], 2)}:${digits(parts[SECONDS], 2)}"
+    match style {
+        .Utc => "${digits(hours, 2)}:$rest_of_time GMT"
+        .Plain => {
+            let ahead = zone.abs()
+            let sign = if zone < 0.0 { "-" } else { "+" }
+            "${digits(hours, 2)}:$rest_of_time GMT$sign${digits((ahead / 60.0).floor(), 2)}${digits(rest(ahead, 60.0), 2)}"
+        }
+        .Iso => "${digits(hours, 2)}:$rest_of_time.${digits(parts[MILLISECONDS], 3)}Z"
+        .Local => "${digits(rest(hours + 11.0, 12.0) + 1.0, 2)}:$rest_of_time ${if hours < 12.0 { "AM" } else { "PM" }}"
+    }
+}
+priv fn name_at(names: str, i: f64) -> str {
+    let from = i.to_u64() * 3
+    names[from..from + 3].clone()
+}
+/// A whole number with at least `width` digits.
+priv fn digits(n: f64, width: u64) -> str {
+    let out = "${n.abs().to_u64()}"
+    while out.len() < width { out = "0$out" }
+    if n < 0.0 { "-$out" } else { out }
+}

@@ -1,5 +1,6 @@
 // The original as somebody has it on their computer. Its main process, its connection, its checks and its screens are as they
 // are. Only the editor shows nothing.
+import { resource } from '../../../../../apps/desktop/src/pangramAuth.ts';
 import { appOrigin } from '../../../../../apps/page/src/library/platform.ts';
 import { state } from '../../../../doc/test/original.mjs';
 import { marksOf } from '../../../../grading/test/marks.mjs';
@@ -12,6 +13,7 @@ import { Screen, element } from '../../../test/react.mjs';
 const page = await original(
   `
 import { useEffect, useSyncExternalStore } from 'react';
+import { Writing } from '../editor/Writing';
 import { WritingNotes } from '../editor/WritingNotes';
 import { createGradingPlugin, pendingPassages, updateExternalCheck } from '../grading';
 import { pangram as texts } from '../library/messages.en-US';
@@ -22,9 +24,10 @@ export { createGradingPlugin };
 
 /** What the workspace and the page of a document show about Pangram. */
 export function Workspace({ paper }) {
-  const { key, canCopy, view, graded } = useSyncExternalStore(paper.listen, paper.read);
-  const { controls, check, progress } = usePangram(false, key, canCopy ? '' : texts.restricted);
-  const own = canCopy ? check : undefined;
+  const { key, isCustom, canCopy, view, graded } = useSyncExternalStore(paper.listen, paper.read);
+  const unavailable = isCustom ? texts.custom : canCopy ? '' : texts.restricted;
+  const { controls, check, progress } = usePangram(false, key, unavailable);
+  const own = unavailable ? undefined : check;
   useEffect(() => { if (view) updateExternalCheck(view, own); }, [view, own]);
   paper.isOn = controls.enabled;
   return <>
@@ -32,6 +35,11 @@ export function Workspace({ paper }) {
     {graded && <Notes view={view} {...graded} check={own} progress={progress} />}
     <ConnectionSetups pangram={controls} />
   </>;
+}
+/** The grade in the bar, and its popup with all that was found. */
+export function Grade({ paper, settings }) {
+  const { key, view, graded } = useSyncExternalStore(paper.listen, paper.read);
+  return view ? <Writing key={key} report={graded?.report} settings={settings} onSettings={() => {}} select={() => {}} /> : null;
 }
 function Notes({ view, report, doc, check, progress }) {
   const now = view.state.doc;
@@ -89,13 +97,19 @@ class Paper {
     this.#listeners.add(notify);
     return () => this.#listeners.delete(notify);
   };
-  open({ key, doc, canCopy }) {
+  /** Shows a document. GT Page doesn't read one that is in a custom editor. */
+  open({ key, doc, canCopy }, isCustom) {
     let { view } = this.#now;
-    if (key !== this.#now.key) {
+    if (isCustom || key !== this.#now.key) {
       view?.destroy();
-      view = new View(doc, () => this.#change({ graded: view.graded }));
+      view = undefined;
     }
-    this.#change({ key, canCopy, view, graded: view.graded });
+    if (!isCustom)
+      view ??= new View(doc, () => this.#change({ graded: view.graded }));
+    this.#change({ key, canCopy, isCustom, view, graded: view?.graded });
+  }
+  close() {
+    this.#now.view?.destroy();
   }
   #change(changes) {
     this.#now = { ...this.#now, ...changes };
@@ -108,23 +122,41 @@ export class TheirComputer extends TheirMain {
   isSigningIn = false;
   /** Whether that is over, and the page hasn't asked about it since. */
   #isUnaware = false;
-  /** How much the page asks of the main process right now. */
-  #asks = 0;
+  /** What the page asks of the main process right now. */
+  #asks = new Set();
   start(build) {
     super.start(build);
+    this.#load();
+  }
+  reload() {
+    super.reload();
+    this.#load();
+  }
+  #load() {
     this.isSigningIn = this.#isUnaware = false;
-    this.#asks = 0;
+    this.#asks = new Set();
     this.screen?.close();
+    this.grade?.close();
+    this.paper?.close();
     const paper = (this.paper = new Paper());
     this.screen = new Screen(() => element(page.Workspace, { paper }));
+    this.grade = new Screen(() =>
+      element(page.Grade, { paper, settings: SETTINGS })
+    );
     this.screen.html();
+  }
+  /** Whether its window can be loaded again without losing what it does with the account. */
+  get canReload() {
+    const isChecking = this.asked.at(-1)?.url === resource;
+    return !this.isSigningIn && (!this.#asks.size || isChecking);
   }
   /**
    * Whether the page doesn't know yet what the main process does: that a sign-in is over, or that it checks nothing any more,
    * because a new token came after an edit had stopped the check, and couldn't be saved.
    */
   get isBehind() {
-    const hasStopped = this.paper.isOn && !this.#asks && !this.kept().build;
+    const hasStopped =
+      this.paper.isOn && !this.#asks.size && !this.kept().build;
     return this.#isUnaware || hasStopped;
   }
   /** What the page asks its main process. */
@@ -136,13 +168,14 @@ export class TheirComputer extends TheirMain {
     const stopped = new Promise((_, fail) =>
       signal?.addEventListener('abort', () => fail(signal.reason))
     );
-    this.#asks++;
+    const asks = this.#asks;
+    asks.add(answer);
     try {
       const response = await Promise.race([answer, stopped]);
       if (JSON.parse(body).action === 'status') this.#isUnaware = false;
       return response;
     } finally {
-      this.#asks--;
+      asks.delete(answer);
     }
   }
   async visit({ query, isAnswer }) {
@@ -155,14 +188,25 @@ export class TheirComputer extends TheirMain {
   }
   press = (name) =>
     name === 'Escape' ? this.screen.dismiss() : this.screen.press(name);
-  open = (document) => this.paper.open(document);
+  /** What opens the list of Pangram's passages in the popup of the grade, if there are any. */
+  get list() {
+    const names = this.grade.controls();
+    return names.find((name) => name.startsWith('Likely AI-generated'));
+  }
+  expand = () => this.grade.press(this.list);
+  open = (document, isCustom) => this.paper.open(document, isCustom);
   edit = (tr) => this.paper.read().view.dispatch(tr);
 
   /** It cuts a long quote anywhere, even in the middle of a character. Ours never does. */
-  html = () => plain(this.screen.html()).replace(/[\ud800-\udbff](?=”)/g, '');
+  html = () =>
+    plain(this.screen.html() + this.grade.html()).replace(
+      /[\ud800-\udbff](?=”)/g,
+      ''
+    );
   /** What is marked in the document. */
   marks() {
     const { view } = this.paper.read();
+    if (!view) return [];
     const own = view.plugin.getState(view.state);
     return marksOf(own, own.issues);
   }

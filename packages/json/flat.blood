@@ -1,0 +1,85 @@
+/// JSON as text that knows how long its parts are. That is what a value is natively, because a tree of many small pieces
+/// takes long to copy, and nothing changes a value once it is made.
+namespace json
+
+struct Flat {
+    /// The value as JavaScript writes it, without spaces.
+    text: str
+    /// A mark for each value and each key inside it, in the order of the text. A text or a number has none.
+    inside: Vec<Mark> = []
+}
+/// How many bytes a value or a key has, and how many marks it has with those inside it.
+@derive(Copy)
+struct Mark { size: u32, count: u32 }
+/// Where a value or a key begins in the text, and which mark is its own.
+@derive(Copy)
+struct Place { at: u64 = 1, mark: u64 = 0 }
+
+fn Flat.begins_with(f: Flat, c: u8) -> bool { f.text.byte(0) == c }
+fn Flat.has(f: Flat, p: Place) -> bool { p.mark < f.inside.len() }
+/// What comes next, after one byte. After a key, that is its value.
+fn Flat.after(f: Flat, p: Place) -> Place {
+    let m = f.inside[p.mark]
+    Place { at: p.at + m.size.to_u64() + 1, mark: p.mark + m.count.to_u64() }
+}
+fn Flat.part(f: Flat, p: Place) -> Flat {
+    let next = f.after(p)
+    Flat { text: f.text[p.at..next.at - 1].clone(), inside: f.inside[p.mark + 1..next.mark].to_vec() }
+}
+/// The value that an object has for a key. If there are two, the last one counts.
+fn Flat.find(f: Flat, key: str) -> Option<Place> {
+    let found: Option<Place> = .None
+    if !f.begins_with('{') { return found }
+    let p = Place {}
+    while f.has(p) {
+        let value = f.after(p)
+        if std.json.key_eq(f.text[p.at + 1..value.at - 2], key) { found = .Some(value) }
+        p = f.after(value)
+    }
+    found
+}
+/// What stands between two quotes.
+fn Flat.unquoted(f: Flat, from: u64, to: u64) -> str {
+    let own = f.text[from + 1..to - 1]
+    if own.contains("\\") { std.json.key_str(own) ?? "" } else { own.clone() }
+}
+
+// Making one.
+
+fn quoted(text: str) -> str { std.json.Value.Str { value: text.clone() }.encode() }
+/// Adds a value or a key to a list or an object that isn't complete yet.
+fn Flat.add(mut f: Flat, text: str, inside: Vec<Mark>) {
+    f.text.push(text)
+    f.inside.push(Mark { size: text.len().to_u32(), count: (inside.len() + 1).to_u32() })
+    f.inside.append_copy(inside)
+}
+
+/// A number as JavaScript writes it, which is without an exponent while it has up to 21 digits before the point, or up to
+/// six zeros after it.
+fn number_text(x: f64) -> str {
+    if x == 0.0 { return "0" }
+    if !x.is_finite() { return "null" }
+    if x.floor() == x && x.abs() <= LARGEST { return "${x.to_i64()}" }
+    let sign = if x < 0.0 { "-" } else { "" }
+    let (digits, point) = digits_of(x.abs())
+    let n = digits.len().to_i64()
+    if point > 21 || point < -5 {
+        let e = point - 1
+        return "$sign${digits[0..1]}${if n > 1 { "." } else { "" }}${digits[1..]}e${if e < 0 { "-" } else { "+" }}${e.abs()}"
+    }
+    if point <= 0 { return "${sign}0.${"0".repeat((0 - point).to_u64())}$digits" }
+    if point >= n { return "$sign$digits${"0".repeat((point - n).to_u64())}" }
+    "$sign${digits[0..point.to_u64()]}.${digits[point.to_u64()..]}"
+}
+/// The fewest digits that mean a number above 0, and where its point is among them. 250 is `25` and 3, and 0.025 is `25`
+/// and -1.
+priv fn digits_of(x: f64) -> (str, i64) {
+    let text = std.json.Value.from_f64(x).encode()
+    let end = text.find("e") ?? text.len()
+    let own = text[0..end].clone()
+    let all = own.replace(".", "")
+    let digits = all.trim_matches("0")
+    let exponent = if end < text.len() { text[end + 1..].clone() } else { "0" }
+    let moved = std.num.parse_i64(exponent.replace("+", "")) ?? 0
+    (digits.clone(), (own.find(".") ?? end).to_i64() - (all.find(digits) ?? 0).to_i64() + moved)
+}

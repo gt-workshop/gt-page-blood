@@ -253,6 +253,74 @@ test "jobs wait for their turn and for the end of the edits" {
     assert s.take_orders() == []
 }
 
+/// Slow checks of parts of every size. Each size has units of its own, and so has a check that wants its inputs again.
+priv fn slow_checks() -> Plan {
+    .{
+        context: .Some(AHEAD)
+        history: 0
+        concurrency: 3
+        checks: [
+            .{ name: "words", scope: .Word, remote: .Some(.{ batch: 3 }) }
+            .{ name: "sentences", scope: .Sentence, remote: .Some(.{ limit: .Some(1) }) }
+            .{ name: "again", scope: .Sentence, keeps: false, remote: .Some(.{}) }
+            .{ name: "document", scope: .Document, remote: .Some(.{}) }
+        ]
+    }
+}
+
+/// A job that runs, and its check.
+@derive(Copy, Eq)
+priv struct Running { job: u64, check: u32 }
+
+/// Starts and stops jobs as the session says. Each one has to start with inputs of its check's size.
+priv fn follow(mut s: Session<u32>, mut jobs: Vec<Running>) {
+    for order in s.take_orders() {
+        match order {
+            .Start { job, check } => {
+                assert s.units_of(job).len() > 0
+                for unit in s.units_of(job) {
+                    let size: u32 = match s.input(unit).detail { .Word { .. } => 0, .Sentence { .. } => 1, .Text { .. } => 3 }
+                    assert size == if check == 2 { 1 } else { check }
+                }
+                jobs.push(.{ job, check })
+            }
+            .Stop { job } => jobs.retain({ one => one.job != job })
+            _ => ()
+        }
+    }
+}
+
+/// Answers the job at `i`. It finds all of each input.
+priv fn answer_one(mut s: Session<u32>, mut jobs: Vec<Running>, i: u64) {
+    let Running { job, check } = jobs[i]
+    jobs.retain({ one => one.job != job })
+    for unit in s.units_of(job) {
+        let end = s.input(unit).text.len()
+        s.answer(job, unit, .Ok([.{ check, code: "all", start: 0, end }]))
+    }
+    assert s.finish(job)
+    follow(mut s, mut jobs)
+}
+
+test "slow checks of different parts get their own inputs after any edits" (seed: u64) {
+    let random = std.rand.seeded(seed)
+    let s = Session.new(Plain {}, slow_checks())
+    let jobs: Vec<Running> = []
+    for _ in 0..40 {
+        write(mut s, random_text(mut random, random.below(12), 4))
+        follow(mut s, mut jobs)
+        while jobs.len() > 0 && random.below(3) > 0 { answer_one(mut s, mut jobs, random.below(jobs.len())) }
+    }
+    while jobs.len() > 0 { answer_one(mut s, mut jobs, 0) }
+    assert s.is_done()
+    // A session that never saw anything else finds the same.
+    let fresh = Session.new(Plain {}, slow_checks())
+    fresh.update(Plain {}, s.source())
+    follow(mut fresh, mut jobs)
+    while jobs.len() > 0 { answer_one(mut fresh, mut jobs, 0) }
+    assert s.snapshot(Plain {}).issues == fresh.snapshot(Plain {}).issues
+}
+
 test "a check that failed runs again when asked" {
     let s = remote_session(.{})
     write(mut s, "One is here. Two is here.")

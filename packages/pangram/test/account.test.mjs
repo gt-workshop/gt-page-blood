@@ -19,10 +19,10 @@ import { Theirs } from './theirs.mjs';
 
 const { fast, folder } = await build(
   `
-pub fn start(build: str) -> pangram.State needs { host.Settings } { pangram.State.start(build) }
+pub fn start(build: str) -> pangram.State needs { host.Settings, pangram.Memory } { pangram.State.start(build) }
 pub fn on(mut s: pangram.State, move msg: pangram.Msg, mut asks: Vec<pangram.Ask>) needs { std.sys.Clock } { s.on(move msg, mut asks) }
 pub fn perform(move job: pangram.Job, endings: pangram.Endings) -> pangram.Msg
-    needs { host.Net, host.Secrets, host.Settings, host.Browser, host.Visits, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    needs { host.Net, host.Secrets, host.Settings, host.Browser, host.Visits, pangram.Memory, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     pangram.perform(move job, endings)
 }
 pub fn settings_of(s: pangram.State) -> Option<pangram.SettingsWindow> { s.settings_window() }
@@ -127,6 +127,13 @@ class Journey {
 
   /** What the person can do now. */
   choices() {
+    const { isOpen, opened, status } = this.theirs;
+    const choices = [...this.#choices(), 'reload'];
+    // They can also come back from a sign-in that is over.
+    const isLate = isOpen && opened.length && !status.pending;
+    return isLate ? [...choices, 'visit'] : choices;
+  }
+  #choices() {
     const { status, setup } = this.theirs;
     if (status.pending)
       return [
@@ -244,7 +251,7 @@ class Journey {
     };
     return this.both(
       (t) => t.visit(visit),
-      (o) => o.tell({ $: 'Done', _0: { $: 'Visited', _0: given } })
+      (o) => o.visit(given)
     );
   };
   /** A visit when the time is nearly over, or just now. */
@@ -332,15 +339,15 @@ class Journey {
   open = () =>
     this.both(
       () => {},
-      async (o) => {
-        await o.tell({
-          $: 'Open',
-          document: this.document.key,
-          canCopy: true,
-        });
-        await o.tell({ $: 'Read', text: this.document.text, gaps: [] });
-      }
+      (o) => this.#show(o)
     );
+  /** Shows the document in ours. In the original, `both` does that. */
+  async #show(ours) {
+    if (!this.document) return;
+    const { key: document, text } = this.document;
+    await ours.tell({ $: 'Open', document });
+    await ours.tell({ $: 'Read', text, gaps: [] });
+  }
   openAgain = () => this.open();
   lock = () =>
     this.both(
@@ -356,15 +363,17 @@ class Journey {
   restart = ({ build }) =>
     this.both(
       (t) => t.start(build),
-      async (o) => {
+      (o) => {
         o.start(`active:${build}`);
-        if (!this.document) return;
-        await o.tell({
-          $: 'Open',
-          document: this.document.key,
-          canCopy: true,
-        });
-        await o.tell({ $: 'Read', text: this.document.text, gaps: [] });
+        return this.#show(o);
+      }
+    );
+  reload = () =>
+    this.both(
+      (t) => t.reload(),
+      (o) => {
+        o.reload();
+        return this.#show(o);
       }
     );
 
