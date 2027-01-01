@@ -53,7 +53,7 @@ fn said(ask: page.editor.Ask) -> str {
         .Copy => "copy"
         .PasteHtml(html) => "html $html"
         .PasteText(text) => "text $text"
-        .Resize(_) | .ReadPicture(_) => "other"
+        .Invite | .Resize(_) | .ReadPicture(_) | .Reveal(_) => "other"
     }
 }
 /// The same. Says whether the document gets the focus.
