@@ -159,15 +159,24 @@ function report(scene, [original, other]) {
   const failures = [
     ['original', original],
     ['new', other],
-  ].flatMap(([side, { failure }]) => (failure ? [[side, why(failure)]] : []));
-  const [first, second] = failures;
-  if (first) {
+  ].flatMap(([side, { failure }]) =>
+    failure ? [{ side, reason: why(failure), picture: failure.picture }] : []
+  );
+  if (failures.length) {
+    const [first, second] = failures;
     said.push('', `${scene.group} › ${scene.name}`);
-    if (first[1] === second?.[1])
-      said.push(`  Both versions stopped: ${first[1]}`);
+    if (first.reason === second?.reason)
+      said.push(`  Both versions stopped: ${first.reason}`);
     else
-      for (const [side, reason] of failures)
+      for (const { side, reason } of failures)
         said.push(`  The ${side} version stopped: ${reason}`);
+    mkdirSync(folder, { recursive: true });
+    for (const { side, picture } of failures) {
+      if (!picture) continue;
+      const path = join(folder, `stopped.${side}.png`);
+      writeFileSync(path, picture);
+      said.push(`  ${side.padEnd(14)}${path}`);
+    }
   }
   return {
     said,

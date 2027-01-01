@@ -65,6 +65,7 @@ export async function play(scene, side, { browser, clipboard, without }) {
     userAgent: system.userAgent,
   });
   const captures = [];
+  let page;
   /** What happened beside the page: messages, downloads and windows that were opened. */
   const log = [];
   const downloads = [];
@@ -72,7 +73,7 @@ export async function play(scene, side, { browser, clipboard, without }) {
   try {
     // The scene before this one may have left something.
     await clipboard.write({ text: '(nothing was copied)' });
-    const page = await context.newPage();
+    page = await context.newPage();
     const devtools = await context.newCDPSession(page);
     const traffic = new Traffic(page, devtools);
     await traffic.start();
@@ -156,7 +157,8 @@ export async function play(scene, side, { browser, clipboard, without }) {
       await scene.play({ ...actor, google, github, host, capture: shoot });
     else await shoot();
   } catch (error) {
-    failure = error;
+    const picture = await page?.screenshot({ timeout: 2000 }).catch(() => {});
+    failure = { message: error.message, picture };
   } finally {
     await context.close();
   }
