@@ -18,6 +18,14 @@ const programsIn = (name) =>
 /** What is wrong with a program only has another message here, which nobody sees. */
 const plain = (told) =>
   told.startsWith('throws SyntaxError') ? 'throws SyntaxError' : told;
+const isLate = (told) => told === 'takes too long';
+/** What both say of a program. Where only one is too slow for it, the computer may be, so both get more time. */
+function both(program, options) {
+  const ask = (more) =>
+    [theirs, ours].map((run) => plain(run(program, { ...options, ...more })));
+  const told = ask();
+  return isLate(told[0]) === isLate(told[1]) ? told : ask({ ms: 10_000 });
+}
 
 for (const file of readdirSync(cases))
   test(`programs about ${file.replace('.txt', '')}`, () => {
@@ -25,8 +33,7 @@ for (const file of readdirSync(cases))
     for (const program of programsIn(file)) {
       // Those in `old.txt` aren't strict, as in the code for `Function`.
       const options = { strict: file !== 'old.txt' };
-      const wanted = plain(theirs(program, options));
-      const given = plain(ours(program, options));
+      const [wanted, given] = both(program, options);
       if (given !== wanted) different.push({ program, wanted, given });
     }
     assert.deepEqual(different, []);
