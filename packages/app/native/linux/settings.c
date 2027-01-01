@@ -130,5 +130,6 @@ double gt_app_text_size(uint64_t window) {
 // Chromium has its own colors for what is selected here, unless somebody lets it look like the desktop, which our app can't.
 uint32_t gt_app_selected(bool is_dark) { return (void)is_dark, 0; }
 uint32_t gt_app_selected_behind(bool is_dark) { return (void)is_dark, 0; }
+bool gt_app_wants_contrast(void) { return false; }
 // There is only one setting for everything that moves.
 bool gt_app_glides(void) { return !gt_app_keeps_still(); }

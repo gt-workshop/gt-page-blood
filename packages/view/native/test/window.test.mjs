@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { isGiven, seedsOr } from '../../../../tools/bloodjs/test/seeds.mts';
+import { aim } from './aims.mjs';
 import { sessions as bars } from './bars.mjs';
 import { sessions as behaviors } from './behaviors.mjs';
 import { compare, report } from './compared.mjs';
@@ -46,6 +47,9 @@ play('what stays in sight in a list that changes', () =>
 );
 play('sliders', sliders);
 play('fingers on a touch screen', fingers);
+play('fingers on small things and just beside them', () =>
+  seedsOr(1, 20).map((seed) => aim(seed))
+);
 play('sizes that change', sizes);
 play('bars that stay beside what is scrolled', bars);
 play('the text of a page', selecting);

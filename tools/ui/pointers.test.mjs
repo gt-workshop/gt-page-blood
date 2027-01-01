@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { layOut } from './ui.mjs';
+import { uiIn } from './native.mjs';
 
 /** A file with pointers, as `Xcursor` has it: each is a picture with the size that it is for, and the pixel that points. */
 function pointerFile(pictures) {
@@ -29,7 +29,6 @@ function pointerFile(pictures) {
 test('a desktop that has no pointers of its own gets those of the theme', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'pointers-'));
   t.after(() => rmSync(dir, { recursive: true }));
-  layOut(join(dir, 'ui'));
   const themes = join(dir, 'themes');
   const put = (path, content) => {
     mkdirSync(dirname(join(themes, path)), { recursive: true });
@@ -50,7 +49,7 @@ test('a desktop that has no pointers of its own gets those of the theme', (t) =>
   const source = fileURLToPath(new URL('pointers.c', import.meta.url));
   const program = join(dir, 'program');
   const warnings = ['-Wall', '-Wextra', '-Werror'];
-  const headers = join(dir, 'ui/ui/linux');
+  const headers = join(uiIn(dir), 'linux');
   execFileSync('clang', [
     ...['-std=c23', ...warnings, '-I', headers, source],
     ...['-lm', '-o', program],
