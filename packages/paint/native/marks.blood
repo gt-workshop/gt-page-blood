@@ -1,0 +1,180 @@
+/// Writes marks as `ui` sends them to the graphics processor.
+namespace paint.native
+
+/// Which marks go over which. The graphics processor draws everything with the same number at once, and then first the
+/// boxes, then the pictures and then the text. A mark that has to be over one of a later kind gets the next number.
+priv struct Order {
+    number: u32 = 0
+    /// Where the pictures and the texts with this number are.
+    pictures: Places = .{}
+    texts: Places = .{}
+    /// The boxes outside of which nothing is seen now, the innermost last.
+    clips: Vec<Clipped> = []
+}
+priv struct Clipped { at: paint.Rect, corners: paint.Corners, slot: u32 }
+
+/// Places of which one only asks whether something is over any of them.
+priv struct Places { all: Vec<paint.Rect> = [], around: paint.Rect = paint.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+fn Places.add(mut p: Places, at: paint.Rect) {
+    p.around = if p.all.is_empty() { at } else { p.around.joined(at) }
+    p.all.push(at)
+}
+fn Places.meets(p: Places, at: paint.Rect) -> bool {
+    if p.all.is_empty() || !p.around.meets(at) { return false }
+    for other in p.all { if other.meets(at) { return true } }
+    false
+}
+
+fn Order.next(mut o: Order) {
+    o.number = std.num.min(o.number + 1, ui.engine.MAX_DRAW_BAND)
+    o.pictures.all.clear()
+    o.texts.all.clear()
+}
+/// The clip that counts now, or `NO_CLIP`.
+fn Order.slot(o: Order) -> u32 {
+    if o.clips.is_empty() { ui.engine.NO_CLIP } else { o.clips[o.clips.len() - 1].slot }
+}
+/// Whether nothing of this place is seen.
+fn Order.hides(o: Order, at: paint.Rect) -> bool { !o.clips.is_empty() && !o.clips[o.clips.len() - 1].at.meets(at) }
+
+fn Window.put(mut w: Window, mark: paint.Mark, mut o: Order) needs { ui.WindowHost, std.sys.Fs } {
+    match mark {
+        .Fill(f) => w.put_fill(f, mut o)
+        .Shadow(s) => w.put_shadow(s, mut o)
+        .Text(t) => w.put_text(t, mut o)
+        .Picture(p) => w.put_picture(p, mut o)
+        .Clip(c) => w.begin_clip(c, mut o)
+        .End => { let _ = o.clips.try_pop() }
+    }
+}
+
+priv fn Window.put_fill(mut w: Window, f: paint.Fill, mut o: Order) {
+    if o.hides(f.at) { return }
+    if o.pictures.meets(f.at) || o.texts.meets(f.at) { o.next() }
+    let quad = ui.engine.quad(
+        box(f.at), ui.Rect.zero(), ui.engine.QUAD_RECT, band(o), 0.0, f.line.to_f32(), ink(f.color), ink(f.line_color),
+        0.0, 0.0, 0.0, 1.0
+    )
+    w.ui.core.fb.quads.push(rounded(quad, f.corners).with_clip_ix(o.slot()))
+}
+
+/// `ui` only has black shadows, and so have we.
+priv fn Window.put_shadow(mut w: Window, s: paint.Shadow, mut o: Order) {
+    let reach = s.at.grown(s.blur * 1.25 + std.f64.abs(s.y))
+    if o.hides(reach) { return }
+    if o.pictures.meets(reach) || o.texts.meets(reach) { o.next() }
+    let none = ui.Color.clear()
+    let quad = ui.engine.quad(
+        box(s.at), ui.Rect.zero(), ui.engine.QUAD_RECT, band(o), 0.0, 0.0, none, none,
+        s.blur.to_f32(), s.y.to_f32(), s.color.a.to_f32(), 1.0
+    )
+    w.ui.core.fb.quads.push(rounded(quad, s.corners).with_clip_ix(o.slot()))
+}
+
+priv fn Window.put_text(mut w: Window, t: paint.Text, mut o: Order) needs { ui.WindowHost } {
+    let rise = w.rise(t.font, t.size)
+    // Letters can be higher than their font says. `ui` puts the line in the middle of the box, so this has to be the
+    // same above and below.
+    let more = t.size * 0.3
+    let at = paint.rect(t.x, t.baseline - rise.up - more, t.width + 4.0, rise.up + rise.down + 2.0 * more)
+    let seen = if t.scale == 1.0 { at } else {
+        let up = (rise.up + more) * t.scale
+        paint.rect(t.x, t.baseline - up, at.w * t.scale, at.h * t.scale)
+    }
+    if o.hides(seen) { return }
+    o.texts.add(seen)
+    let run = ui.engine.text_run(
+        box(seen), ui.Rect.zero(), t.from.to_u32(), (t.to - t.from).to_u32(), t.size.to_f32(), slot(t.font),
+        ui.engine.RUN_BANDED | ui.engine.RUN_CLIP_INDEX, byte(t.color.r), byte(t.color.g), byte(t.color.b), byte(t.color.a)
+    )
+    let scale: f32 = if t.scale == 1.0 { 0.0 } else { t.scale.to_f32() }
+    w.ui.core.fb.runs.push(ui.engine.TextRun {
+        clip: std.simd.f32x4.from_array([std.f32.from_bits(o.slot()), std.f32.from_bits(o.number), scale, 0.0])
+        ..run
+    })
+}
+
+priv fn Window.put_picture(mut w: Window, p: paint.Picture, mut o: Order) needs { ui.WindowHost, std.sys.Fs } {
+    if o.hides(p.at) { return }
+    let .Some(image) = w.image(p) else { return }
+    if o.texts.meets(p.at) { o.next() }
+    o.pictures.add(p.at)
+    let is_round = p.corners != paint.round(0.0)
+    if is_round { w.begin_clip(paint.Clip { at: p.at, corners: p.corners }, mut o) }
+    let tint = if image.is_shape { styles.Color { a: p.color.a * p.seen, ..p.color } } else {
+        styles.Color { a: p.seen, ..styles.WHITE }
+    }
+    let all: [f32; 4] = if p.is_mirrored { [1.0, 0.0, 0.0, 1.0] } else { [0.0, 0.0, 1.0, 1.0] }
+    let inst = ui.engine.image_inst(box(p.at), ui.Rect.zero(), image.id, band(o), 1.0)
+    w.ui.core.fb.images.push(ui.engine.ImageInst {
+        uv: std.simd.f32x4.from_array(all)
+        tint: light(tint)
+        ..inst.with_clip_ix(o.slot())
+    })
+    if is_round { let _ = o.clips.try_pop() }
+}
+
+/// Only what is inside of this and of all the boxes around it is seen from now on.
+priv fn Window.begin_clip(mut w: Window, c: paint.Clip, mut o: Order) {
+    let next = Clipped { at: c.at, corners: c.corners, slot: 0 }
+    if !o.clips.is_empty() {
+        let around: view Clipped = o.clips[o.clips.len() - 1]
+        next.at = c.at.shared(around.at)
+        next.corners = corners_of_both(next.at, c, around)
+    }
+    // An empty box would clip nothing at all.
+    let at = if next.at.is_empty() { paint.rect(-10.0, -10.0, 1.0, 1.0) } else { next.at }
+    next.at = at
+    next.slot = w.ui.core.fb.clips.len().to_u32()
+    let r = next.corners
+    w.ui.core.fb.clips.push(ui.engine.clip_rect_rounded(
+        box(at), r.top_left.to_f32(), r.top_right.to_f32(), r.bottom_right.to_f32(), r.bottom_left.to_f32()
+    ))
+    o.clips.push(next)
+}
+
+/// What two boxes share has a round corner where the corner of one of them is.
+priv fn corners_of_both(at: paint.Rect, a: paint.Clip, b: Clipped) -> paint.Corners {
+    let (one, two) = (a.corners, b.corners)
+    let (left, top, right, bottom) = (at.x, at.y, at.right(), at.bottom())
+    let (a_right, a_bottom, b_right, b_bottom) = (a.at.right(), a.at.bottom(), b.at.right(), b.at.bottom())
+    paint.Corners {
+        top_left: std.num.max(
+            kept(one.top_left, left == a.at.x && top == a.at.y)
+            kept(two.top_left, left == b.at.x && top == b.at.y)
+        )
+        top_right: std.num.max(
+            kept(one.top_right, right == a_right && top == a.at.y)
+            kept(two.top_right, right == b_right && top == b.at.y)
+        )
+        bottom_right: std.num.max(
+            kept(one.bottom_right, right == a_right && bottom == a_bottom)
+            kept(two.bottom_right, right == b_right && bottom == b_bottom)
+        )
+        bottom_left: std.num.max(
+            kept(one.bottom_left, left == a.at.x && bottom == a_bottom)
+            kept(two.bottom_left, left == b.at.x && bottom == b_bottom)
+        )
+    }
+}
+priv fn kept(radius: f64, is_there: bool) -> f64 { if is_there { radius } else { 0.0 } }
+
+priv fn band(o: Order) -> u32 { o.number << ui.engine.QUAD_DRAW_BAND_SHIFT }
+priv fn rounded(quad: ui.engine.QuadInst, c: paint.Corners) -> ui.engine.QuadInst {
+    quad.with_radii(c.top_left.to_f32(), c.top_right.to_f32(), c.bottom_right.to_f32(), c.bottom_left.to_f32())
+}
+priv fn box(r: paint.Rect) -> ui.Rect { ui.Rect.new(r.x.to_f32(), r.y.to_f32(), r.w.to_f32(), r.h.to_f32()) }
+
+/// A color as `ui` wants it, which counts light.
+priv fn ink(c: styles.Color) -> ui.Color {
+    ui.Color { r: linear(c.r), g: linear(c.g), b: linear(c.b), a: c.a.to_f32() }
+}
+/// The same with its alpha multiplied in.
+priv fn light(c: styles.Color) -> simd<f16, 4> {
+    let a = c.a.to_f32()
+    std.simd.f16x4.from_array([(linear(c.r) * a).to_f16(), (linear(c.g) * a).to_f16(), (linear(c.b) * a).to_f16(), a.to_f16()])
+}
+priv fn linear(n: f64) -> f32 {
+    (if n <= 0.04045 { n / 12.92 } else { std.f64.pow((n + 0.055) / 1.055, 2.4) }).to_f32()
+}
+priv fn byte(n: f64) -> u8 { (std.num.max(std.num.min(n, 1.0), 0.0) * 255.0 + 0.5).to_u8() }

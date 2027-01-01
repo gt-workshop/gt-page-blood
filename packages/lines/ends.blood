@@ -1,0 +1,214 @@
+/// Where a line may end, by the rules of Unicode's annex 14 as ICU has them for `line-break: normal`.
+namespace lines
+
+/// What the rules have to know about the text before a place.
+@derive(Copy)
+priv struct Before {
+    /// The last character that is neither a mark nor a space, and whether it is as wide as a Chinese one.
+    last: Kind
+    is_wide: bool
+    /// Whether spaces stand after it.
+    has_space: bool = false
+    /// Whether the character right before the place is a joiner.
+    is_joined: bool = false
+    /// Whether `last` is a digit, or a sign or bracket that belongs to the number before it.
+    number: Number = .No
+    /// Whether `last` is the first half of a flag.
+    is_half_flag: bool = false
+    /// Whether `last` is a quotation mark that opens, so that nothing ends after it.
+    opens: bool = false
+    /// Whether `last` is a hyphen with nothing before it, and whether it follows a Hebrew letter.
+    is_lone: bool = false
+    is_after_hebrew: bool = false
+    /// Whether the character before the quotation mark `last` is as wide as a Chinese one.
+    was_wide: bool = false
+    /// Whether `last` joins two letters of an Indic script.
+    is_virama: bool = false
+}
+@derive(Copy, Eq)
+priv enum Number { No, Inside, Closed }
+
+/// Calls `mark` with each place in `text` where a line may end. Spaces at the end of a line belong to it.
+fn ends_in(text: str, mark: |u64| -> ()) {
+    if text.is_empty() { return }
+    let c = chars.at(text, 0)
+    let b = Before.first(c)
+    let i = chars.width(c)
+    while i < text.len() {
+        c = chars.at(text, i)
+        let kind = Kind.of(c)
+        let after = i + chars.width(c)
+        if b.last is .Letter && kind is .Letter && !b.has_space {
+            b.take_letter()
+        } else {
+            if b.ends(text, kind, c, after) { mark(i) }
+            b.take(kind, c)
+        }
+        i = after
+    }
+}
+
+/// Whether a line may end between two characters if nothing else stands around them.
+fn ends_in_pair(last: u32, c: u32) -> bool { Before.first(last).ends("", Kind.of(c), c, 0) }
+
+priv fn Kind.is_letter(k: Kind) -> bool { k is .Letter | .Hebrew | .Unspaced | .Circle }
+priv fn Kind.is_hard(k: Kind) -> bool { k is .Hard | .Cr | .Lf }
+priv fn Kind.is_hyphen(k: Kind) -> bool { k is .Hyphen | .TrueHyphen }
+fn Kind.is_syllable(k: Kind) -> bool { k is .Lead | .Vowel | .Tail | .OpenSyllable | .ClosedSyllable }
+priv fn Kind.is_aksara(k: Kind) -> bool { k is .Aksara | .AksaraStart | .Circle }
+/// Whether nothing that stands after it can take a mark.
+priv fn Kind.takes_no_mark(k: Kind) -> bool { k is .Space | .Gap || k.is_hard() }
+
+priv fn Before.first(c: u32) -> Before {
+    let b = Before { last: .Hard, is_wide: false }
+    b.take(Kind.of(c), c)
+    b
+}
+
+/// A letter after a letter, which is what most of a text is.
+@inline
+priv fn Before.take_letter(mut b: Before) {
+    b.is_joined = false
+    b.number = .No
+}
+
+/// Goes on past one character.
+priv fn Before.take(mut b: Before, kind: Kind, c: u32) {
+    if kind is .Space {
+        b.has_space = true
+        b.is_joined = false
+        return
+    }
+    let is_mark = kind is .Mark | .Joiner
+    if is_mark && !b.has_space && !b.last.takes_no_mark() {
+        b.is_joined = kind is .Joiner
+        return
+    }
+    // A mark without a letter counts as one.
+    let now = if is_mark { Kind.Letter } else { kind }
+    let was = b
+    b = Before { last: now, is_wide: is_wide(c), is_joined: kind is .Joiner, number: was.number_with(now) }
+    let is_start = was.has_space || was.last.is_hard() || was.last is .Gap
+    match now {
+        .Flag => b.is_half_flag = !(was.last is .Flag && !was.has_space && was.is_half_flag)
+        .QuoteStart => b.opens = is_start || was.last is .Open | .Quote | .QuoteStart | .QuoteEnd | .Tie
+        .Hyphen | .TrueHyphen => {
+            b.is_lone = is_start || was.last is .Box | .Tie
+            b.is_after_hebrew = was.last is .Hebrew && !was.has_space
+        }
+        .Virama => b.is_virama = was.last.is_aksara() && !was.has_space
+        _ => {}
+    }
+    b.was_wide = was.is_wide && !was.has_space
+}
+priv fn Before.number_with(b: Before, now: Kind) -> Number {
+    if now is .Digit { return .Inside }
+    if b.number is .Inside && !b.has_space {
+        if now is .Comma | .Slash { return .Inside }
+        if now is .Close | .Paren { return .Closed }
+    }
+    .No
+}
+
+/// Whether a line may end before the character `c` of this kind, which goes until `after`.
+priv fn Before.ends(b: Before, text: str, kind: Kind, c: u32, after: u64) -> bool {
+    let last = b.last
+    if !b.has_space && last.is_hard() { return !(last is .Cr && kind is .Lf) }
+    if kind.is_hard() || kind is .Space | .Gap { return false }
+    if last is .Gap { return true }
+    if b.is_joined { return false }
+    let now = kind
+    if kind is .Mark | .Joiner {
+        if !b.has_space { return false }
+        now = .Letter
+    }
+    if now is .Glue || last is .Glue | .Tie && !b.has_space { return false }
+    if now is .Tie && !b.has_space { return last is .After | .Hyphen | .TrueHyphen }
+    if now is .Close | .Paren | .End | .Slash { return false }
+    if last is .Open || b.opens { return false }
+    if now is .QuoteEnd && closes(text, after) { return false }
+    if now is .Comma { return b.has_space && past_marks(text, after) is .Digit }
+    if last is .Close | .Paren && now is .Small || last is .Dash && now is .Dash { return false }
+    if b.has_space { return true }
+    b.ends_between(text, now, c, after)
+}
+
+/// The same without spaces before the place.
+priv fn Before.ends_between(b: Before, text: str, now: Kind, c: u32, after: u64) -> bool {
+    let last = b.last
+    if now is .Quote | .QuoteEnd || last is .Quote | .QuoteStart { return false }
+    if now is .QuoteStart && !(b.is_wide && starts_wide(text, after)) { return false }
+    if last is .QuoteEnd && !(b.was_wide && is_wide(c)) { return false }
+    if now is .Box || last is .Box { return true }
+    if b.is_lone && now.is_letter() { return false }
+    if now is .After | .Hyphen | .TrueHyphen | .Small || last is .Before { return false }
+    if b.is_after_hebrew && !(now is .Hebrew) { return false }
+    if last is .Slash && now is .Hebrew || now is .Dots { return false }
+    if b.joins_number(text, now, after) || b.joins_letters(now, c) { return false }
+    !(b.joins_syllables(now) || b.joins_aksaras(text, now, after) || b.joins_pictures(now))
+}
+
+priv fn Before.joins_number(b: Before, text: str, now: Kind, after: u64) -> bool {
+    let is_sign = b.last is .Prefix | .Postfix
+    match now {
+        .Digit => b.last.is_letter() || is_sign || b.last is .Hyphen | .Comma | .Digit || b.number is .Inside
+        .Prefix | .Postfix => b.last.is_letter() || !(b.number is .No)
+        .Open => is_sign && starts_number(text, after)
+        _ => now.is_letter() && (b.last is .Digit || is_sign)
+    }
+}
+priv fn Before.joins_letters(b: Before, now: Kind, c: u32) -> bool {
+    if now is .Open { return (b.last.is_letter() || b.last is .Digit) && !is_wide(c) }
+    if b.last is .Paren && !b.is_wide { return now.is_letter() || now is .Digit }
+    now.is_letter() && (b.last.is_letter() || b.last is .Comma)
+}
+priv fn Before.joins_syllables(b: Before, now: Kind) -> bool {
+    match b.last {
+        .Lead => now is .Lead | .Vowel | .OpenSyllable | .ClosedSyllable | .Postfix
+        .Vowel | .OpenSyllable => now is .Vowel | .Tail | .Postfix
+        .Tail | .ClosedSyllable => now is .Tail | .Postfix
+        .Prefix => now.is_syllable()
+        _ => false
+    }
+}
+priv fn Before.joins_aksaras(b: Before, text: str, now: Kind, after: u64) -> bool {
+    if b.last is .AksaraBefore { return now.is_aksara() }
+    if b.is_virama { return now is .Aksara | .Circle }
+    if !b.last.is_aksara() { return false }
+    now is .Virama | .ViramaEnd || now.is_aksara() && past_marks(text, after) is .ViramaEnd
+}
+priv fn Before.joins_pictures(b: Before, now: Kind) -> bool {
+    match b.last {
+        .Prefix => now is .Ideograph | .NewEmoji | .Person | .Tone
+        .Ideograph | .Tone => now is .Postfix
+        .NewEmoji | .Person => now is .Postfix | .Tone
+        .Flag => now is .Flag && b.is_half_flag
+        _ => false
+    }
+}
+
+/// The kind of the next character from `i` on that isn't a mark, or `Hard` at the end of the text.
+priv fn past_marks(text: str, i: u64) -> Kind { kind_at(text, skip_marks(text, i)) }
+priv fn skip_marks(text: str, i: u64) -> u64 {
+    chars.skip(text, i, { c => c != chars.END && Kind.of(c) is .Mark | .Joiner })
+}
+priv fn kind_at(text: str, i: u64) -> Kind {
+    let c = chars.at(text, i)
+    if c == chars.END { .Hard } else { Kind.of(c) }
+}
+/// Whether what comes after a quotation mark says that it closes.
+priv fn closes(text: str, after: u64) -> bool {
+    let next = past_marks(text, after)
+    next.is_hard() || next is .Space | .Tie | .Glue | .Close | .Quote | .QuoteStart | .QuoteEnd | .Paren | .End | .Comma
+        | .Slash | .Gap
+}
+priv fn starts_wide(text: str, i: u64) -> bool {
+    let c = chars.at(text, skip_marks(text, i))
+    c != chars.END && is_wide(c)
+}
+/// Whether a number comes next, such as `.5`.
+priv fn starts_number(text: str, i: u64) -> bool {
+    let at = skip_marks(text, i)
+    let next = kind_at(text, at)
+    next is .Digit || next is .Comma && past_marks(text, at + chars.width(chars.at(text, at))) is .Digit
+}

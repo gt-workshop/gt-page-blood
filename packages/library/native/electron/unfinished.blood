@@ -1,0 +1,64 @@
+/// The transactions that weren't finished when the app stopped.
+///
+/// Chromium writes what a transaction changes at once, together with how to take each change back. A transaction that is
+/// done has no locks any more. The others are taken back before the database is used again, which this does in memory.
+namespace library.native.electron
+
+/// The numbers of changes that take something back, which come after all others.
+priv const LATER: u64 = 1 << 62
+
+fn Level.take_back(mut l: Level) needs { std.sys.Fs } fails { NotRead } {
+    let more: Vec<Item> = []
+    for at in l.beginning(b"\0\0\0\0\x32\x01") {
+        // One that is damaged doesn't keep anybody from the others.
+        let own = try { l.undoing(at)? } catch { Broken {} => [], _ => ? }
+        for item in move own { more.push(Item { order: LATER + more.len(), ..item }) }
+    }
+    l.items.append_move(move more)
+    settle(mut l.items)
+}
+/// What takes one transaction back, if it wasn't finished.
+priv fn Level.undoing(l: Level, at: u64) -> Vec<Item> needs { std.sys.Fs } fails { NotRead, Broken } {
+    let out: Vec<Item> = []
+    // The first field has its locks.
+    if !fields(l.value(at)?)?.any({ field => field.0 == 1 }) { return out }
+    let tasks = b"\0\0\0\0\x32\x02".to_vec()
+    tasks.push_bytes(l.items[at].key[6..])
+    tasks.push(0)
+    // The last change comes first.
+    for task in l.beginning(tasks) { l.undo(l.value(task)?, mut out)? }
+    out
+}
+/// Adds what one task does: it puts a value back, or removes a key or all keys between two.
+priv fn Level.undo(l: Level, task: [u8], mut out: Vec<Item>) fails { Broken } {
+    for (kind, content) in fields(task)? {
+        let parts = fields(content)?
+        if parts.is_empty() { fail Broken {} }
+        let first = parts[0].1.clone()
+        let second = if parts.len() > 1 { parts[1].1.clone() } else { [] }
+        match kind {
+            1 => out.push(Item { key: first, order: 0, place: .Here(second) })
+            2 => out.push(Item { key: first, order: 0, place: .Gone })
+            3 => for item in l.items {
+                let is_between = std.bytes.cmp(item.key, first) != .Less && std.bytes.cmp(item.key, second) == .Less
+                if is_between { out.push(Item { key: item.key.clone(), order: 0, place: .Gone }) }
+            }
+            _ => fail Broken {}
+        }
+    }
+}
+
+/// The parts of a message in the form of Protocol Buffers that are bytes, with their numbers.
+priv fn fields(message: [u8]) -> Vec<(u64, Vec<u8>)> fails { Broken } {
+    let r = std.bytes.Reader.new(message)
+    let out: Vec<(u64, Vec<u8>)> = []
+    while !r.is_empty() {
+        let about = varint(mut r)?
+        match about % 8 {
+            0 => { let _ = varint(mut r)? }
+            2 => out.push((about / 8, counted(mut r)?))
+            _ => fail Broken {}
+        }
+    }
+    out
+}

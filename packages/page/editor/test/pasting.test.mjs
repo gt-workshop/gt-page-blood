@@ -131,11 +131,14 @@ class Pasting extends Both {
     ours.setFocus(this.ours, true);
     const ask = (name) => (what) => !!this.asks.push(name + what);
     Object.assign(this.view, {
-      isDestroyed: false,
       hasFocus: () => this.hasFocus,
       pasteHTML: ask('html '),
       pasteText: ask('text '),
       dom: { ownerDocument: { execCommand: ask('') } },
+    });
+    // In a browser the document is another one after that, and what waited for Markdown behind it has no place there.
+    Object.defineProperty(this.view, 'isDestroyed', {
+      get: () => this.asks.length > 0,
     });
   }
   /** Looks for a document behind an address, if ours can. `fallback` pastes the address after all. */

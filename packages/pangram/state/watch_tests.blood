@@ -1,7 +1,8 @@
 namespace pangram
 
-priv const SAMPLE: str = "Private sample."
-priv const CHECKING_MARKS: Marks = Marks { is_checking: true }
+priv const SAMPLE: str = SUSPECT
+/// What there is to see of a first check.
+priv const CHECKING_MARKS: Marks = Marks { waiting: .Some([]) }
 
 /// A world in which somebody has signed in and lets documents be checked.
 priv fn watching() -> World needs { Around } {
@@ -26,7 +27,7 @@ test "a document is checked as it opens, and again two seconds after the last ed
     assert w.state.marks() is .None
     w.wait(60)
     w.tell(.Read { text: "$SAMPLE More.", gaps: [] })
-    assert w.state.marks() == .Some(Marks { is_checking: true, waiting: [Span { from: 0, to: 21 }] })
+    assert w.state.marks() == .Some(Marks { waiting: .Some([Span { from: 0, to: 21 }]) })
     w.wait(1900)
     w.write("$SAMPLE More and more.")
     w.wait(1939)
@@ -43,7 +44,11 @@ test "an edit that was undone leaves nothing to check" { provide { Around } {
     let w = watching()
     w.show("one", SAMPLE)
     w.write(SAMPLE)
-    assert w.state.marks() == .Some(Marks { passages: FLAGGED })
+    assert w.state.marks() == .Some(Marks { passages: FLAGGED, waiting: .Some([]) }) && !w.state.is_checking()
+    // The next edit makes up for that at once, before the page has read it.
+    w.tell(.Edit)
+    assert w.state.is_checking() && w.state.marks() is .None
+    w.write(SAMPLE)
     w.wait(5000)
     assert w.sent.len() == 1 && w.state.marks() == .Some(Marks { passages: FLAGGED }) && w.problem() == ""
 } }
@@ -81,9 +86,9 @@ test "there is nothing to check in an empty document" { provide { Around } {
         assert w.state.marks() == .Some(Marks {})
     }
     w.write("")
-    assert w.state.marks() == .Some(Marks {})
+    assert w.state.marks() == .Some(CHECKING_MARKS)
     w.wait(5000)
-    assert w.sent.is_empty() && w.problem() == ""
+    assert w.state.marks() == .Some(Marks {}) && w.sent.is_empty() && w.problem() == ""
 } }
 
 test "a text that Pangram can't take isn't sent" { provide { Around } {
@@ -113,7 +118,7 @@ test "in a long document only the text around an edit is sent, and the other pas
     let moved = after.find("Paragraph30 ")?
     let kept = Passage { from: moved, to: moved + 20, confidence: .Some(.Low) }
     let change = Span { from: near, to: after.find("\nParagraph6 ")? }
-    assert w.state.marks() == .Some(Marks { passages: [kept], is_checking: true, waiting: [change] })
+    assert w.state.marks() == .Some(Marks { passages: [kept], waiting: .Some([change]) })
     w.answers = [.Ok([Passage { from: near, to: near + 9, confidence: .Some(.Share(0.9569)) }])]
     w.wait(2000)
     assert w.sent.len() == 2 && after.contains(w.texts()[1]) && w.texts()[1].len() < after.len() / 2
@@ -164,7 +169,7 @@ test "whoever stops a check in the settings sees no progress until the next edit
     assert w.state.marks() == .Some(Marks { passages: [] }) && w.jobs.is_empty()
     w.write("$SAMPLE More again.")
     w.wait(2000)
-    assert w.has_job("Check") && (w.state.marks() ?? Marks {}).is_checking
+    assert w.has_job("Check") && w.state.is_checking()
 } }
 
 test "a check that fails says why in the settings, and keeps what is still true" { provide { Around } {
@@ -174,7 +179,7 @@ test "a check that fails says why in the settings, and keeps what is still true"
     w.show("one", before)
     w.write(after)
     w.wait(2000)
-    assert w.passages() == [Passage { from: 0, to: 29, confidence: .None }] && !(w.state.marks() ?? Marks {}).is_checking
+    assert w.passages() == [Passage { from: 0, to: 29, confidence: .None }] && !w.state.is_checking()
     assert w.state.button() == Button { label: SETTINGS }
     let credits = "Pangram needs API credits for this check. Check your developer balance in Pangram."
     assert w.problem() == credits && w.problem() == credits
@@ -227,8 +232,18 @@ test "a document that can't be checked says why" { provide { Around } {
     w.tell(.Press)
     assert !(w.state.settings_window() ?? fail Trouble.Failed).can_choose
     w.tell(.Settings(.Close))
-    w.tell(.Open { document: "one", barrier: .None })
     w.turn(true)
+    w.tell(.Open { document: "one", barrier: .None })
+    assert w.sent.is_empty() && w.state.marks() is .None
+    w.tell(.Read { text: SAMPLE, gaps: [] })
+    assert w.texts() == [SAMPLE]
+} }
+
+test "a document that may be copied again is checked at once, since it was read" { provide { Around } {
+    let w = watching()
+    w.tell(.Open { document: "one", barrier: .Some(.NoCopy) })
+    w.tell(.Read { text: SAMPLE, gaps: [] })
+    w.tell(.Open { document: "one", barrier: .None })
     assert w.texts() == [SAMPLE]
 } }
 
@@ -243,13 +258,14 @@ test "the same text isn't sent again, whether something was found in it or not" 
         w.show("one", SAMPLE)
         assert w.passages() == FLAGGED
         w.show("two", "Another sample.")
-        assert w.passages().is_empty() && !(w.state.marks() ?? Marks {}).is_checking
+        assert w.passages().is_empty() && !w.state.is_checking()
     }
     assert w.sent.len() == 2
+    // One that failed wasn't found out.
     w.answers = [.Err(.Credits)]
-    w.show("three", "A third sample.")
+    w.show("three", "$SAMPLE And another.")
     w.show("one", SAMPLE)
-    w.show("three", "A third sample.")
+    w.show("three", "$SAMPLE And another.")
     assert w.sent.len() == 4 && w.passages() == FLAGGED
     w.turn(false)
     w.turn(true)
@@ -296,7 +312,7 @@ test "only 24 checks begin in any minute, whatever document they are about" { pr
     w.wait(49999)
     assert w.sent.len() == 24
     w.wait(1)
-    assert w.sent.len() == 25 && w.passages() == FLAGGED
+    assert w.sent.len() == 25 && w.state.marks() == .Some(Marks {})
     w.show("newer", "Another draft.")
     w.wait(9999)
     assert w.sent.len() == 25

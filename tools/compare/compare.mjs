@@ -31,13 +31,20 @@ const { values: options, positionals: words } = parseArgs({
     full: { type: 'boolean' },
     keep: { type: 'boolean' },
     without: { type: 'string', multiple: true },
+    unchecked: { type: 'boolean' },
   },
 });
+const { unchecked } = options;
 /** Parts of the page that don't count in this run, as one selector. */
 const without = options.without?.join(', ');
 
 // `top-bar` is the name of a file, and the group is called “top bar”.
-const plain = (text) => text.toLowerCase().replaceAll('-', ' ');
+// A name may be copied from a report, where › stands behind the group.
+const plain = (text) =>
+  text
+    .toLowerCase()
+    .replaceAll(/-| ›/g, ' ')
+    .replaceAll(/ +/g, ' ');
 let scenes = (await loadScenes()).filter(
   ({ name, group }) =>
     !words.length ||
@@ -159,15 +166,24 @@ function report(scene, [original, other]) {
   const failures = [
     ['original', original],
     ['new', other],
-  ].flatMap(([side, { failure }]) => (failure ? [[side, why(failure)]] : []));
-  const [first, second] = failures;
-  if (first) {
+  ].flatMap(([side, { failure }]) =>
+    failure ? [{ side, reason: why(failure), picture: failure.picture }] : []
+  );
+  if (failures.length) {
+    const [first, second] = failures;
     said.push('', `${scene.group} › ${scene.name}`);
-    if (first[1] === second?.[1])
-      said.push(`  Both versions stopped: ${first[1]}`);
+    if (first.reason === second?.reason)
+      said.push(`  Both versions stopped: ${first.reason}`);
     else
-      for (const [side, reason] of failures)
+      for (const { side, reason } of failures)
         said.push(`  The ${side} version stopped: ${reason}`);
+    mkdirSync(folder, { recursive: true });
+    for (const { side, picture } of failures) {
+      if (!picture) continue;
+      const path = join(folder, `stopped.${side}.png`);
+      writeFileSync(path, picture);
+      said.push(`  ${side.padEnd(14)}${path}`);
+    }
   }
   return {
     said,
@@ -196,6 +212,7 @@ async function lane() {
       browser,
       clipboard,
       without,
+      unchecked,
     });
     if (!both[0] || !both[1]) continue;
     plays.delete(task.scene);
@@ -224,6 +241,7 @@ console.log(
   `\n${parts.join(', ')}. ${totals.captures} captures of each version in ${seconds} s.`
 );
 if (without) console.log(`Left out of this run: ${without}`);
+if (unchecked) console.log('All writing checks were off in this run.');
 if (unplayed.length)
   console.log(
     `Left out of this run: ${unplayed.length} scenes of the app, which only --same can play so far.`

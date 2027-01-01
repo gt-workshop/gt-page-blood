@@ -102,17 +102,25 @@ export function useOurs(manifest) {
 }
 
 /**
- * The lock file of a workspace that has our `ui`. What only `ui` used before is now used by the workspace itself. What
- * is there for the tests of some package stays only if these manifests name it.
+ * The lock file of a workspace that has our `ui`. What only `ui` asked for before is now asked for by the workspace
+ * itself, which Blood marks with a `ref`. What is there for the tests of some package stays only if these manifests
+ * name it.
  */
 export function lockWithout(lock, manifests = '') {
   const ref = lock.match(/name: "ui"\n[^]*?( {6}ref: .+\n)/)?.[1];
+  const asked = [...lock.matchAll(ENTRY)]
+    .flatMap(([entry]) => entry.match(/^ {6}deps: \[(.*)\]/m)?.[1].split(', '))
+    .filter(Boolean);
+  const ofUi = new RegExp(
+    `( {6}name: (?:${asked.join('|')})\\n(?: {6}.*\\n)*? {6}version: .+\\n)(?! {6}ref: )`,
+    'g'
+  );
   return lock
     .replace(ENTRY, '')
     .replace(FOR_TESTS, (entry, name) =>
       manifests.includes(`"${name}"`) ? entry : ''
     )
-    .replace(/( {6}version: .+\n)(?! {6}ref: )/g, `$1${ref}`);
+    .replace(ofUi, `$1${ref}`);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

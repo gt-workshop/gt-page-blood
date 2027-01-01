@@ -1,0 +1,120 @@
+/// The writing checks of the document that is open: its grade in the bar, and the popup with what they have found and with
+/// their settings. What the checks do is in the package `grading`.
+namespace page.editor.writing
+
+pub struct State {
+    pub checks: grading.State = usual_checks()
+    /// Whether the popup shows the rules instead of the grade, and whether somebody has just come back from them.
+    shows_rules: bool = false
+    is_back: bool = false
+    /// The check whose findings are listed in the popup.
+    expanded: str = ""
+    /// The check of Pangram.
+    service: Service = .{}
+}
+priv fn usual_checks() -> grading.State { grading.State.new(.{}) }
+
+pub enum Msg {
+    /// Tells the checks something, such as what came of their work.
+    Checks(grading.Msg)
+    /// Shows the rules in the popup, or the grade again.
+    Manage, Back
+    /// Lists what a check has found, or hides that again.
+    Expand(str)
+    /// Goes from the popup to what was found, by its number.
+    Find(u32)
+    /// From which grades on a sentence is hard to read, and very hard.
+    Limit(library.Target)
+    /// Turns a check on or off.
+    Toggle(str)
+    /// The popup has closed.
+    Closed
+}
+
+/// The checks with the settings that were kept.
+pub fn State.read() -> State needs { host.Settings } {
+    let kept = library.WritingSettings.read(page.recall("settings") ?? json.null()) ?? library.WritingSettings.usual()
+    State { checks: grading.State.new(.{ hard: kept.target.hard, very_hard: kept.target.very_hard, disabled: kept.disabled.clone() }) }
+}
+
+pub fn on(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, page.Job>) {
+    match move msg {
+        .Checks(own) => tell(mut s, move own, mut c)
+        .Manage => s.editor.writing.shows_rules = true
+        .Back => {
+            s.editor.writing.shows_rules = false
+            s.editor.writing.is_back = true
+        }
+        .Expand(check) => s.editor.writing.expanded = if s.editor.writing.expanded == check { "" } else { check }
+        .Find(id) => {
+            c.hide(POPUP)
+            page.editor.notes.select(mut s, id, mut c)
+        }
+        .Limit(target) => {
+            let settings = s.editor.writing.checks.settings.clone()
+            choose(mut s, .{ hard: target.hard, very_hard: target.very_hard, ..settings }, mut c)
+        }
+        .Toggle(check) => {
+            let settings = s.editor.writing.checks.settings.clone()
+            if settings.is_on(check) { settings.disabled.push(check) } else { settings.disabled.retain { off => off != check } }
+            choose(mut s, move settings, mut c)
+        }
+        .Closed => s.editor.writing.close_popup()
+    }
+}
+/// The popup starts with the grade when it opens the next time.
+priv fn State.close_popup(mut w: State) {
+    w.shows_rules = false
+    w.is_back = false
+    w.expanded = ""
+}
+
+/// Checks the document with other settings from now on, and keeps them. The rules that somebody has added are kept
+/// elsewhere.
+priv fn choose(mut s: page.State, move settings: grading.Settings, mut c: view.Commands<page.Msg, page.Job>) {
+    page.editor.notes.unselect(mut s)
+    let kept = library.WritingSettings { target: .{ hard: settings.hard, very_hard: settings.very_hard }, disabled: settings.disabled.clone() }
+    tell(mut s, .Choose(move settings), mut c)
+    page.remember(mut c, "settings", kept.to_json(), SETTINGS_PROBLEM.text())
+}
+
+// What the checks are told, and what they ask for.
+
+priv fn tell(mut s: page.State, move msg: grading.Msg, mut c: view.Commands<page.Msg, page.Job>) {
+    let asks: Vec<grading.Ask> = []
+    if s.editor.open is .Some(o) { s.editor.writing.checks.on(move msg, o.pool, o.now.doc, mut asks) } else { s.editor.writing.checks.on_closed(move msg) }
+    s.editor.writing.carry_out(move asks, mut c)
+}
+/// Says what came of a [[page.Job.Grade]].
+pub fn graded(move done: grading.Done) -> page.Msg { .Editor(.Writing(.Checks(.Done(move done)))) }
+/// Starts over for the document that is open now, or rests without one.
+pub fn start(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
+    s.editor.writing.close_popup()
+    s.editor.writing.service = .{}
+    let asks: Vec<grading.Ask> = []
+    if s.editor.open is .Some(o) { s.editor.writing.checks.open(o.pool, o.now.doc, mut asks) } else { asks.push(s.editor.writing.checks.close()) }
+    s.editor.writing.carry_out(move asks, mut c)
+}
+/// Follows an edit of the document that is open.
+pub fn State.edit(mut s: State, p: doc.Pool, tr: doc.Transaction, mut c: view.Commands<page.Msg, page.Job>) {
+    let asks: Vec<grading.Ask> = []
+    s.checks.edit(p, tr, mut asks)
+    if tr.doc_changed() { s.service.edit() }
+    s.carry_out(move asks, mut c)
+}
+/// Follows everything that happens.
+pub fn follow(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
+    if s.pangram is .Some(_) && page.is_app() { follow_pangram(mut s, mut c) }
+}
+
+priv fn State.carry_out(mut s: State, move asks: Vec<grading.Ask>, mut c: view.Commands<page.Msg, page.Job>) {
+    for ask in move asks {
+        match move ask {
+            .Do(job) => c.run(.Grade(job))
+            .Wake(ms) => c.after("grade", ms, .Editor(.Writing(.Checks(.Due))))
+            .Sleep => c.forget("grade")
+            .Read => s.service.is_read = true
+            .Rule { .. } => ()
+        }
+    }
+}

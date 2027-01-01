@@ -1,0 +1,89 @@
+namespace github
+
+/// A document that says this, apart from any file.
+priv fn saying(move content: json.Value) -> library.Document { library.Document { id: "1", title: "", content, created_at: 0.0, updated_at: 0.0 } }
+/// What becomes of a file when its draft says what `text` says.
+priv fn rewritten(original: str, text: str, path: str = "README.md") -> str fails { Failure } {
+    provide { std.sys.Clock.Fixed } { text_of(saying(content_of(path, text)?), path, .Some(original.clone()))? }
+}
+/// What a file says whose draft has this page.
+priv fn page_text(p: doc.Pool, page: doc.Node, path: str, original: Option<str> = .None) -> str fails { Failure } {
+    provide { std.sys.Clock.Fixed } { text_of(saying(p.to_json(page)), path, original)? }
+}
+
+test "a file that nobody changed keeps every byte" {
+    let texts = [
+        "", "\r\n", "\u{FEFF}\r\nTitle\r\n=====\r\n\r\n  + __one__\r\n  + _two_\r\n"
+        "See <https://example.com> or [this][page].\n\n[page]: ./README.md", "~~~js\nfoo()\n~~~\n\n"
+    ]
+    for text in texts { std.test.assert_eq("the text", rewritten(text, text)?, text) }
+}
+
+test "a small edit keeps the Markdown around it, its spaces and the different ends of its lines" {
+    let text = "\u{FEFF}Title\r\n=====\r\n\r\n\r\n* _one_\n* __two__\n\nOld text.\n\n~~~ts\r\nfoo()\r\n~~~"
+    let next = text.replace("Old text.", "New text.")
+    std.test.assert_eq("a word", rewritten(text, next, "notes.markdown")?, next)
+    let two = rewritten(text, next.replace("New text.", "One.\n\nTwo."))?
+    std.test.assert_eq("two paragraphs", two, next.replace("New text.", "One.\r\n\r\nTwo."))
+}
+
+test "blocks that come and go leave the others alone, and the lines at the end" {
+    let text = "Title\n=====\n\n__hello__\n\n* one\n* two\n\n"
+    let longer = "# New\n\nTitle\n=====\n\n__hello__\n\nExtra\n\n* one\n* two\n\nEnd\n\n"
+    std.test.assert_eq("more", rewritten(text, longer)?, longer)
+    std.test.assert_eq("less", rewritten(longer, text)?, text)
+    std.test.assert_eq("something", rewritten("", "Hello")?, "Hello")
+    std.test.assert_eq("nothing", rewritten("Hello\r\n", "")?, "\r\n")
+    std.test.assert_eq("a second line", rewritten("Hello\r\n", "Hello\nWorld\n")?, "Hello\r\nWorld\r\n")
+    let fence = "# Title\r\n\r\n~~~js\r\nexample()\r\n"
+    let next = fence.replace("Title", "Updated")
+    std.test.assert_eq("code without an end", rewritten(fence, next)?, next)
+}
+
+test "paragraphs stay apart when a heading between them goes or becomes one" {
+    for text in ["One\n\nTwo\n\nThree", "One\n\nThree"] { std.test.assert_eq("the text", rewritten("One\n## Two\nThree", text)?, text) }
+}
+
+test "a new word leaves the underline of a heading, the bullets of a list and its stars" {
+    let text = "Original\n========\n\n* _one_\n* two\n* __three__\n"
+    for next in [text.replace("Original", "New"), text.replace("two", "revised")] { std.test.assert_eq("the text", rewritten(text, next)?, next) }
+}
+
+test "the title and the empty paragraphs of a draft are no changes once they are committed" {
+    let p = doc.Pool.new()
+    let blocks = [p.node(.Paragraph, []), p.node(.Title, [p.words("Résumé")]), p.node(.Paragraph, [p.words("A paragraph.")]), p.node(.Paragraph, [])]
+    let page = p.node(.Doc(.Page), blocks.to_vec())
+    let originals: Vec<Option<str>> = [.None, .Some("\u{FEFF}# Title\r\n\r\nBody\r\n"), .Some("Title\n=====")]
+    for original in originals {
+        let text = page_text(p, page, "README.md", original)?
+        std.test.assert_eq("the second time", page_text(p, page, "README.md", .Some(text.clone()))?, text)
+    }
+}
+
+test "pictures in different blocks are numbered through the whole file" {
+    let p = doc.Pool.new()
+    let before = "> ![sky](data:image/png;base64,ABCD)\n\nUnchanged\n\n<Card>\n\n![sun](data:image/png;base64,EFGH)\n\n</Card>\n"
+    let page = doc.markdown.read_source(mut p, before)?
+    let text = page_text(p, page, "guide.mdx", .Some("> Before\n\nUnchanged\n\n<Card>After</Card>\n"))?
+    let shown = "> ![sky][image-1]\n\nUnchanged\n\n<Card>\n\n![sun][image-2]\n\n</Card>\n"
+    std.test.assert_eq("the text", text, "$shown\n[image-1]: data:image/png;base64,ABCD\n\n[image-2]: data:image/png;base64,EFGH\n")
+}
+
+test "components stay as they are, and the name of the file says how words are written" {
+    let p = doc.Pool.new()
+    let page = p.node(.Doc(.Page), [p.node(.Paragraph, [p.words("{hello}")])])
+    assert page_text(p, page, "draft.MDX")? == "\\{hello\\}\n" && page_text(p, page, "draft.mdx", .Some("Old"))? == "\\{hello\\}"
+    for path in ["draft.md", "draft.markdown"] { assert page_text(p, page, path)? == "{hello}\n" }
+    let text = "import Card from './card'\r\n\r\n<Card count={3} />\r\n\r\nold\r\n"
+    let next = text.replace("old", "new")
+    std.test.assert_eq("the text", rewritten(text, next, "guide.mdx")?, next)
+}
+
+test "a mark at the start of a file isn't in its draft, and what isn't Markdown can't be one" {
+    let content = content_of("Guide.md", "\u{FEFF}# Guide\r\n\r\nFirst draft\r\n")?
+    std.test.assert_eq("the page", library.plain_text(content), "Guide\n\nFirst draft")
+    let note = content_of("Notes.mdx", "<Note value={42} />")?.write()
+    assert note.contains("\"type\":\"mdx_component\"") && note.contains("\"open\":\"<Note value={42} />\"")
+    assert (try content_of("Notes.mdx", "<Broken>{")) is .Err(.NotMarkdown) && (try content_of("Notes.md", "a\0")) is .Err(.NotMarkdown)
+    assert content_of("Notes.md", "<Broken>{")?.write().contains("Broken")
+}

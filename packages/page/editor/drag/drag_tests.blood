@@ -1,0 +1,101 @@
+/// A document with an image, a quote, a list and some text, as it looks in a window of its own.
+namespace page.editor.drag
+
+priv fn text(mut p: doc.Pool, words: str) -> doc.Node { p.node(.Paragraph, [p.words(words)]) }
+priv fn picture(mut p: doc.Pool) -> doc.Node {
+    p.node(.Image { src: "data:image/png;base64,AA==", alt: .Some("Hills"), title: .None }, [])
+}
+priv fn editing(mut p: doc.Pool, move blocks: Vec<doc.Node>) -> doc.State { doc.State.new(p, p.node(.Doc(.Page), move blocks)) }
+/// What each block of the document says, or its type when that is nothing.
+priv fn said(p: doc.Pool, root: doc.Node) -> str {
+    let blocks: Vec<str> = []
+    for i in 0..p.count(root) {
+        let n = p.child(root, i)
+        let words = p.text_content(n)
+        blocks.push(if words.is_empty() { p.type_of(n).name().clone() } else { words })
+    }
+    std.text.join(blocks, ", ")
+}
+/// The document after the image at `from` has moved into a gap, when it can.
+priv fn moved(now: doc.State, mut p: doc.Pool, from: u64, to: u64) -> Option<doc.State> {
+    let tr = move_image(now, mut p, from, to)?
+    let after = now.clone()
+    after.apply(mut p, mut tr, 0)
+    assert((try p.check(after.doc)) is .Ok(_))
+    .Some(move after)
+}
+
+test "a dragged image moves down or up and stays selected" {
+    let p = doc.Pool.new()
+    let now = editing(mut p, [text(mut p, "one"), picture(mut p), text(mut p, "two"), text(mut p, "three")])
+    let .Some(down) = moved(now, mut p, 5, 11) else { assert false }
+    assert said(p, down.doc) == "one, two, image, three"
+    assert down.selection == doc.Selection.Node { from: 10, to: 11 } && p.node_at(down.doc, 10) is .Some(n) && p.eq(n, p.child(now.doc, 1))
+    let .Some(up) = moved(now, mut p, 5, 0) else { assert false }
+    assert said(p, up.doc) == "image, one, two, three"
+}
+
+test "dropping an image beside itself changes nothing" {
+    let p = doc.Pool.new()
+    let now = editing(mut p, [text(mut p, "one"), picture(mut p), text(mut p, "two")])
+    for (from, to) in [(5u64, 5u64), (5, 6), (0, 6)] { assert move_image(now, mut p, from, to) is .None }
+}
+
+test "an image can move into and out of a quote" {
+    let p = doc.Pool.new()
+    let now = editing(mut p, [picture(mut p), p.node(.Blockquote, [text(mut p, "quoted")])])
+    let .Some(inside) = moved(now, mut p, 0, 2) else { assert false }
+    assert said(p, inside.doc) == "quoted"
+    assert(p.type_of(p.child(p.child(inside.doc, 0), 0)) is .Image)
+    let .Some(outside) = moved(inside, mut p, 1, 0) else { assert false }
+    assert p.eq(outside.doc, now.doc)
+}
+
+/// A text, an image, a quote with a text, a list with a text, and another text, with the height at which each starts. All
+/// of them are 20 pixels high, and the quote and the list have 10 more on each side.
+priv fn page_of(mut p: doc.Pool) -> doc.State {
+    editing(mut p, [
+        text(mut p, "one"), picture(mut p), p.node(.Blockquote, [text(mut p, "two")])
+        p.node(.BulletList, [p.node(.ListItem, [text(mut p, "three")])]), text(mut p, "four")
+    ])
+}
+priv fn box_of(pos: u64) -> Option<view.Bounds> {
+    let (top, bottom, left): (f64, f64, f64) = match pos {
+        0 => (0.0, 20.0, 50.0), 5 => (30.0, 50.0, 50.0), 6 => (60.0, 100.0, 50.0), 7 => (70.0, 90.0, 60.0)
+        13 => (110.0, 150.0, 50.0), 14 => (120.0, 140.0, 60.0), 15 => (120.0, 140.0, 80.0), 24 => (160.0, 180.0, 50.0)
+        _ => return .None
+    }
+    .Some(view.Bounds { left, top, right: 250.0, bottom })
+}
+
+test "the gap is before or after the innermost block that takes an image beside it" {
+    let p = doc.Pool.new()
+    let page = page_of(mut p).doc
+    for (pos, inside, y, gap) in [
+        (2u64, 0u64, 4.0f64, 0u64), (2, 0, 16.0, 5), (5, 5, 31.0, 5), (6, 5, 49.0, 6), (9, 7, 72.0, 7), (9, 7, 88.0, 12)
+        // An item of a list begins with a text, so an image only goes behind that, or into the gap before the list.
+        (17, 15, 138.0, 22), (17, 15, 122.0, 13), (26, 24, 179.0, 30)
+    ] {
+        assert gap_at(p, page, pos, .Some(inside), y, box_of) == .Some(gap)
+    }
+    // Between two blocks, it is the gap itself.
+    assert gap_at(p, page, 5, .None, 25.0, box_of) == .Some(5)
+    assert gap_at(p, page, 30, .None, 400.0, box_of) == .Some(30)
+}
+
+test "a line is in the middle of its gap, or a little outside of the first and the last block" {
+    let p = doc.Pool.new()
+    let page = page_of(mut p).doc
+    let window = view.Bounds { left: 0.0, top: 0.0, right: 300.0, bottom: 185.0 }
+    assert line_at(p, page, 5, window, box_of) == .Some(Line { left: 50.0, top: 23.5, width: 200.0 })
+    assert line_at(p, page, 7, window, box_of) == .Some(Line { left: 60.0, top: 62.5, width: 190.0 })
+    assert line_at(p, page, 12, window, box_of) == .Some(Line { left: 60.0, top: 94.5, width: 190.0 })
+    // These two are out of sight.
+    assert line_at(p, page, 0, window, box_of) is .None && line_at(p, page, 30, window, box_of) is .None
+}
+
+test "the pointer can be beside the document" {
+    let paper = view.Bounds { left: 100.0, top: 50.0, right: 300.0, bottom: 400.0 }
+    assert nearest_point(paper, 200.0, 60.0) == (200.0, 60.0)
+    assert nearest_point(paper, 20.0, 900.0) == (101.0, 399.0)
+}

@@ -350,6 +350,19 @@ export class GitHub {
 }
 
 /**
+ * What the app remembers of a repository that was chosen before, for a scene's settings:
+ * `{ 'github-ada': remembered(manual, { branch: 'review/topic' }) }`. Without a branch it's the repository's own.
+ */
+export const remembered = ({ name, branch, isPublic }, more) => ({
+  login: 'ada',
+  source: { name, branch, private: !isPublic },
+  repo: name,
+  branch,
+  interval: 0,
+  ...more,
+});
+
+/**
  * Begins every scene of a file with the same repositories and with a signed-in account:
  * `const scene = begin(repos, stored)`, and then `scene('name', play, more)`.
  */
