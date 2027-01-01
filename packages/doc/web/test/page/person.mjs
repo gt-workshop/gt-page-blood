@@ -47,6 +47,13 @@ const program = {
 };
 
 addEventListener('dragstart', (event) => told.push(`drags ${dragged(event)}`));
+// Nothing leaves this page. In a document that nobody can edit, the browser would follow a link.
+addEventListener('click', (event) => {
+  const link = event.target.closest('a');
+  if (!link) return;
+  told.push(`clicks on ${link.href}, prevented: ${event.defaultPrevented}`);
+  event.preventDefault();
+});
 // Without a focus, some keys would scroll the window, and how far depends on how fast the computer is.
 addEventListener(
   'keydown',
