@@ -1,0 +1,145 @@
+/// Things that are dragged over a window with a guest that somebody can scroll.
+namespace view.native
+
+priv const DROPS: str = "
+    body { margin: 0 }
+    .head { height: 20px }
+    .page { width: 200px; height: 100px; overflow: auto }
+    .grip { width: 50px; height: 10px }
+"
+/// What the guest has heard, and whether it lets somebody drag something out of it.
+priv struct Heard { all: Vec<str> = [], gives: bool = true }
+
+priv fn draw_paper(_: Heard, mut v: view.View<str>) {
+    v.div("head") { mut v => v.on_click("head") }
+    v.div("page") { mut v =>
+        v.div("paper") { mut v =>
+            v.name("paper")
+            v.foreign()
+        }
+    }
+}
+priv fn on_paper(mut h: Heard, move msg: str, mut _out: view.Commands<str, str>) { h.all.push(move msg) }
+
+/// Plays with it in a new window.
+priv fn play_drops(scene: |mut Program<Heard, str, str>| -> ()) needs { std.test.Asserts, ui.WindowHost } fails { styles.Refused } {
+    let sheet = styles.read([styles.File { name: "a.css", text: DROPS }])?
+    let window = paint.native.open(paint.native.Opening { title: "Drops", width: 400.0, height: 300.0, fonts: [], folder: "", is_hidden: true })
+    let .Some(w) = move window else { return std.test.skip("There are no windows here") }
+    let p = Program.new<Heard, str, str>(App { draw: draw_paper, on: on_paper }, Heard {}, move w, move sheet, ["Even"])
+    scene(mut p)
+}
+/// The guest is 300 points high, and drags what somebody has pressed on.
+priv fn answer_about_drops(move ask: Ask<str>, mut h: Heard, mut screen: Screen) -> Answer<str> {
+    if ask is .Height { .. } { return .Height(300.0) }
+    let .Hear { input, .. } = move ask else { return .Done }
+    match move input {
+        .Down(_) => h.all.push("down")
+        .Up(_) => h.all.push("up")
+        .Move(p) => if p.is_pressed && h.gives { screen.drag(Load { clip: host.Clip { text: "Ice" } }) }
+        .DragOver(p) => {
+            h.all.push("over ${p.x.to_u64()} ${p.y.to_u64()}")
+            return .Taken
+        }
+        .Drop { at, clip } => h.all.push("drop ${if clip is .Some(c) { c.text.clone() } else { "own" }} ${at.y.to_u64()}${if at.held.alt { " again" } else { "" }}")
+        .DragEnd => h.all.push("end")
+        _ => ()
+    }
+    .Done
+}
+/// What was heard since the last time.
+priv fn hears_drops(mut p: Program<Heard, str, str>) -> str needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    let _ = p.step(0.0) { move ask, mut desk, mut screen => answer_about_drops(move ask, mut desk.state, mut screen) }
+    std.text.join(std.mem.take(mut p.desk.state.all), ", ")
+}
+/// Does something with the mouse, and says what was heard of it.
+priv fn by_mouse(mut p: Program<Heard, str, str>, kind: u32, x: i32, y: i32, mods: u32 = 0) -> str
+    needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    let _ = p.screen.window.ui.post_event(kind, mods, x * 16, y * 16)
+    hears_drops(mut p)
+}
+priv fn at(x: f64, y: f64) -> Pointer { Pointer { x, y } }
+
+test "the mouse drags something from a guest to another place in it" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        play_drops { mut p =>
+            assert by_mouse(mut p, ui.engine.EV_DOWN, 10, 30) == "down"
+            assert by_mouse(mut p, ui.engine.EV_MOVE, 12, 33) == ""
+            assert by_mouse(mut p, ui.engine.EV_MOVE, 20, 60) == "over 20 60"
+            // Nobody takes it there, and it isn't a click either.
+            assert by_mouse(mut p, ui.engine.EV_MOVE, 20, 10) == "" && p.screen.drop_area() is .None
+            assert by_mouse(mut p, ui.engine.EV_UP, 20, 10) == "end"
+            let _ = by_mouse(mut p, ui.engine.EV_DOWN, 10, 30)
+            let _ = by_mouse(mut p, ui.engine.EV_MOVE, 12, 33)
+            assert by_mouse(mut p, ui.engine.EV_UP, 20, 90, OPTION) == "drop own 90 again, end"
+            // Escape gives up, and the button that comes up then does nothing.
+            let _ = by_mouse(mut p, ui.engine.EV_DOWN, 10, 30)
+            let _ = by_mouse(mut p, ui.engine.EV_MOVE, 12, 33)
+            let _ = p.screen.window.ui.post_event(ui.engine.EV_KEY, 0, 27, 0)
+            assert hears_drops(mut p) == "end"
+            assert by_mouse(mut p, ui.engine.EV_UP, 20, 90) == ""
+        }?
+    }
+}
+
+test "the system can move what a guest gives, and then only the system says what becomes of it" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        play_drops { mut p =>
+            let _ = by_mouse(mut p, ui.engine.EV_DOWN, 10, 30)
+            let _ = by_mouse(mut p, ui.engine.EV_MOVE, 12, 33)
+            assert p.screen.take_load() is .Some(load) && load.clip.text == "Ice" && p.screen.take_load() is .None
+            assert by_mouse(mut p, ui.engine.EV_UP, 20, 10) == ""
+            p.screen.follow_system(.Over(at(40.0, 50.0)))
+            assert hears_drops(mut p) == "over 40 50"
+            // It comes back after it was elsewhere.
+            p.screen.follow_system(.Away)
+            p.screen.follow_system(.Drop { at: at(40.0, 70.0), clip: .None })
+            p.screen.follow_system(.End)
+            assert hears_drops(mut p) == "drop own 70, end"
+            assert p.screen.mouse.button is .None && p.screen.mouse.y == 70.0
+        }?
+    }
+}
+
+test "something from another program" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        play_drops { mut p =>
+            let _ = hears_drops(mut p)
+            p.screen.follow_system(.Over(at(40.0, 50.0)))
+            assert hears_drops(mut p) == "over 40 50" && p.screen.drop_area() == .Some(paint.rect(0.0, 20.0, 200.0, 100.0))
+            p.screen.follow_system(.Over(at(40.0, 10.0)))
+            assert hears_drops(mut p) == "" && p.screen.drop_area() is .None
+            p.screen.follow_system(.Drop { at: at(40.0, 60.0), clip: .Some(host.Clip { text: "Snow" }) })
+            assert hears_drops(mut p) == "drop Snow 60"
+            p.screen.follow_system(.Over(at(40.0, 50.0)))
+            p.screen.follow_system(.Away)
+            assert hears_drops(mut p) == "over 40 50" && p.screen.drop_area() is .None
+            // The mouse is as it was.
+            assert by_mouse(mut p, ui.engine.EV_DOWN, 10, 30) == "down" && by_mouse(mut p, ui.engine.EV_UP, 10, 30) == "up"
+        }?
+    }
+}
+
+test "what is held near an edge scrolls" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        play_drops { mut p =>
+            let _ = hears_drops(mut p)
+            let page = p.screen.around(p.screen.named("paper"))
+            // 5 points from the edge, so that it goes on by what is missing to 20, and by the point itself.
+            p.screen.follow_system(.Over(at(40.0, 115.0)))
+            for (ms, top) in [(190u64, 0.0f64), (10, 16.0), (17, 32.0), (17, 48.0)] {
+                std.sys.Clock.Test.advance(std.time.millis(ms.to_i64()))
+                let _ = hears_drops(mut p)
+                assert p.screen.scrolled(page).y == top
+            }
+            // In the middle nothing moves, and at the other edge it takes a moment again.
+            for (y, ms, top) in [(70.0f64, 300u64, 48.0f64), (21.0, 190, 48.0), (21.0, 10, 29.0), (21.0, 17, 10.0), (21.0, 17, 0.0)] {
+                p.screen.follow_system(.Over(at(40.0, y)))
+                let _ = hears_drops(mut p)
+                std.sys.Clock.Test.advance(std.time.millis(ms.to_i64()))
+                let _ = hears_drops(mut p)
+                assert p.screen.scrolled(page).y == top
+            }
+        }?
+    }
+}

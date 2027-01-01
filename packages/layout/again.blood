@@ -7,6 +7,11 @@ pub fn Layout.rename(mut l: Layout, now_at: |u32| -> u32) {
     l.maker.guests = renamed(l.maker.guests, now_at)
     l.maker.areas = renamed(l.maker.areas, now_at)
     l.maker.plan.scrolled = renamed(l.maker.plan.scrolled, now_at)
+    for i in 0..l.maker.parts.len() {
+        l.maker.parts[i].node = now_at(l.maker.parts[i].node)
+        l.maker.parts[i].guest = now_at(l.maker.parts[i].guest)
+    }
+    l.maker.parts.retain({ p => p.node != view.NOWHERE && p.guest != view.NOWHERE })
 }
 priv fn renamed<T: std.Clone>(all: Map<u32, T>, now_at: |u32| -> u32) -> Map<u32, T> {
     let out: Map<u32, T> = Map.new()
@@ -17,13 +22,14 @@ priv fn renamed<T: std.Clone>(all: Map<u32, T>, now_at: |u32| -> u32) -> Map<u32
     out
 }
 
-/// Takes in what goes on in the same tree now, such as another element under the pointer. Most of the time nothing gets
-/// another place for that.
+/// Takes in what goes on in the same tree now, such as another element under the pointer, and that time has passed. Most of
+/// the time nothing gets another place for that.
 pub fn Layout.follow(
     mut l: Layout, mut looks: styles.Page, mut s: styles.Scene, t: view.Tree, now: styles.Now, window: styles.Window
 ) needs { lines.Measure } {
     let m = l.maker
     looks.follow(mut s, t, now.clone(), { at => m.areas.lookup(at) }, { letters => m.families.sizes(letters, m.scale) })
+    looks.move_on(mut s)
     if !l.dress(looks, s) { l.run(mut looks, mut s, t, now, window) }
 }
 
@@ -33,23 +39,29 @@ priv fn Layout.dress(mut l: Layout, looks: styles.Page, s: styles.Scene) -> bool
     let (body, was) = (s.body_look(), l.maker.plan.boxes[0].look)
     if !keeps_place(looks.look_at(was), looks.look_at(body)) { return false }
     for c in s.changed { if !keeps_place(looks.look_at(c.before), looks.look_at(s.look(c.node))) { return false } }
-    if body != was { l.maker.plan.dress(0, body) }
+    // What is around a part that stands in a guest has no node.
+    let around = [(p.box, s.look_around(p.node)) for p in l.maker.parts if p.box != view.NOWHERE]
+    for (i, look) in around { if !keeps_place(looks.look_at(l.maker.plan.boxes[i.to_u64()].look), looks.look_at(look)) { return false } }
+    if body != was { l.maker.plan.dress(looks, 0, body) }
+    for (i, look) in around { l.maker.plan.boxes[i.to_u64()].look = look }
     for c in s.changed {
         let i = l.maker.plan.box_of(c.node)
-        if i == view.NOWHERE { continue }
-        l.maker.plan.dress(i, s.look(c.node))
-        l.maker.plan.note_if_displaced(looks, i)
+        if i != view.NOWHERE { l.maker.plan.dress(looks, i, s.look(c.node)) }
     }
     true
 }
 /// Gives a box another look, with the boxes inside that belong to the same element.
-priv fn Plan.dress(mut p: Plan, i: u32, look: u32) {
+priv fn Plan.dress(mut p: Plan, looks: styles.Page, i: u32, look: u32) {
     let (node, end) = (p.boxes[i.to_u64()].node, p.boxes[i.to_u64()].end)
-    for k in i..end { if p.boxes[k.to_u64()].node == node { p.boxes[k.to_u64()].look = look } }
+    for k in i..end {
+        if p.boxes[k.to_u64()].node != node { continue }
+        p.boxes[k.to_u64()].look = look
+        p.note_if_displaced(looks, k)
+    }
 }
 
 /// Whether everything stays where it is when an element that looked like one of two looks like the other.
-priv fn keeps_place(a: styles.Look, b: styles.Look) -> bool {
+pub fn keeps_place(a: styles.Look, b: styles.Look) -> bool {
     if a.parts.len() != b.parts.len() || !are_alike(a.style, b.style) { return false }
     for i in 0..a.parts.len() {
         if a.parts[i].part != b.parts[i].part || !are_alike(a.parts[i].style, b.parts[i].style) { return false }

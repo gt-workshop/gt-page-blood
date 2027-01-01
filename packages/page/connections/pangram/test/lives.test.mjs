@@ -70,7 +70,8 @@ async function begin(t, clock, directory, saw) {
   const [toTheirs, toOurs] = [servers.line(clock), servers.line(clock)];
   chance.mock(t);
   const theirs = new TheirComputer(directory, keychain);
-  theirs.asked = toTheirs.asked;
+  const { asked, waiting } = toTheirs;
+  Object.assign(theirs, { asked, waiting });
   const ours = await OurComputer.make(clock, toOurs, keychain, chance.line());
   t.mock.method(globalThis, 'fetch', (url, options) => {
     if (url === '/pangram') return theirs.ask(options);

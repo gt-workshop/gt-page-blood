@@ -7,13 +7,21 @@ fn Plan.letter(mut p: Plan, mut d: Draft, looks: styles.Page, i: u32, room: f64)
     d.start(p, i, room, -1.0)
     let size = d.settle(mut p, looks, if room < 0.0 { ENDLESS } else { room }, ENDLESS, { mut d, p => d.sized(p, looks, i, .Hug, .Hug) })
     let f = p.frame(looks, i)
-    let e = margins_of(f, std.num.max(room, 0.0))
-    let stands_on_text = !(p.boxes[i.to_u64()].holds is .Thing(_)) && !cuts_off(f)
-    lines.Box {
-        width: size.width + across(e), height: size.height + down(e)
-        below: if stands_on_text { size.height - size.baseline + e.bottom } else { 0.0 }
-        align: align_in_line(f.vertical_align)
+    let e = margins_of(f, std.num.max(room, 0.0), p.scale)
+    let below = if p.below_text(looks, i, size) is .Some(own) { own + e.bottom } else { 0.0 }
+    lines.Box { width: size.width + across(e), height: size.height + down(e), below, align: align_in_line(f.vertical_align) }
+}
+/// How far its lower edge is below the text on which it stands in a line. One without text stands on that edge.
+priv fn Plan.below_text(p: Plan, looks: styles.Page, i: u32, size: Size) -> Option<f64> {
+    let f = p.frame(looks, i)
+    if p.boxes[i.to_u64()].holds is .Thing(n) {
+        let field = p.things[n.to_u64()]
+        let base = field.base?
+        let e = edges_of(f, size.width, p.scale)
+        // The line of a field is in the middle of its room.
+        return .Some(e.bottom + styles.cut((size.height - down(e) - field.height) / 2.0, p.scale) + field.height - base)
     }
+    if cuts_off(f) { .None } else { .Some(size.height - size.baseline) }
 }
 
 /// Whether something about the size of a box is a part of the room around it.
@@ -35,7 +43,7 @@ fn Plan.place_letters(mut p: Plan, looks: styles.Page, from: u32, to: u32) {
             for piece in text.lines.pieces_of(line) {
                 if !(piece.kind is .Box) { continue }
                 let Inset { box, size, .. } = text.boxes[piece.box.to_u64()]
-                let e = margins_of(p.frame(looks, box), 0.0)
+                let e = margins_of(p.frame(looks, box), 0.0, p.scale)
                 let top = line.baseline + piece.drop - (size.height - size.below)
                 moves.push((box, at.x + piece.left + e.left, at.y + top + e.top))
             }
@@ -48,9 +56,9 @@ fn Plan.move_to(mut p: Plan, i: u32, x: f64, y: f64) {
     p.move_by(i, x - at.x, y - at.y)
 }
 
-/// Gives all boxes their places that aren't in a row with others, from the outermost.
-fn Maker.place_free(mut m: Maker, looks: styles.Page, window: paint.Rect) needs { lines.Measure } {
-    for i in 1..m.plan.boxes.len().to_u32() {
+/// Gives those boxes their places that aren't in a row with others, from the outermost.
+fn Maker.place_free(mut m: Maker, looks: styles.Page, from: u32, end: u32, window: paint.Rect) needs { lines.Measure } {
+    for i in from..end {
         let b = m.plan.boxes[i.to_u64()]
         let holder = if b.is_free { m.plan.holder_of(looks, i) } else { b.up }
         m.plan.boxes[i.to_u64()].carrier = m.plan.carrier_in(looks, holder)
@@ -75,10 +83,11 @@ priv fn Plan.carrier_in(p: Plan, looks: styles.Page, i: u32) -> u32 {
 
 priv fn Maker.place_one(mut m: Maker, looks: styles.Page, i: u32, ground: paint.Rect) needs { lines.Measure } {
     let f = m.plan.frame(looks, i)
-    let e = margins_of(f, ground.w)
+    let scale = m.plan.scale
+    let e = margins_of(f, ground.w, scale)
     let (frees_x, frees_y) = ((is_auto(f.margin.left), is_auto(f.margin.right)), (is_auto(f.margin.top), is_auto(f.margin.bottom)))
-    let (left, right) = (given(f.inset.left, ground.w), given(f.inset.right, ground.w))
-    let (top, bottom) = (given(f.inset.top, ground.h), given(f.inset.bottom, ground.h))
+    let (left, right) = (given(f.inset.left, ground.w, scale), given(f.inset.right, ground.w, scale))
+    let (top, bottom) = (given(f.inset.top, ground.h, scale), given(f.inset.bottom, ground.h, scale))
     let wide = std.num.max(ground.w - (left ?? 0.0) - (right ?? 0.0) - across(e), 0.0)
     let high = std.num.max(ground.h - (top ?? 0.0) - (bottom ?? 0.0) - down(e), 0.0)
     let b = m.plan.boxes[i.to_u64()]
@@ -92,15 +101,15 @@ priv fn Maker.place_one(mut m: Maker, looks: styles.Page, i: u32, ground: paint.
     })
     m.plan.place_letters(looks, i, m.plan.boxes[i.to_u64()].end)
     let still = m.plan.still_place(looks, i, size)
-    let x = along(ground.x, ground.w, (left, right), (e.left, e.right), frees_x, size.width) ?? still.0 + e.left
-    let y = along(ground.y, ground.h, (top, bottom), (e.top, e.bottom), frees_y, size.height) ?? still.1 + e.top
+    let x = along(ground.x, ground.w, (left, right), (e.left, e.right), frees_x, size.width, scale) ?? still.0 + e.left
+    let y = along(ground.y, ground.h, (top, bottom), (e.top, e.bottom), frees_y, size.height, scale) ?? still.1 + e.top
     m.plan.move_to(i, x, y)
 }
 
 /// The list of a `select` stands below it, or above it when there is more room, and is at least as wide.
 priv fn Maker.place_picker(mut m: Maker, looks: styles.Page, i: u32, window: paint.Rect) needs { lines.Measure } {
     let by = m.plan.seen(m.plan.boxes[i.to_u64()].up)
-    let e = margins_of(m.plan.frame(looks, i), window.w)
+    let e = margins_of(m.plan.frame(looks, i), window.w, m.plan.scale)
     let is_above = by.y - window.y > window.bottom() - by.bottom()
     let high = (if is_above { by.y - window.y } else { window.bottom() - by.bottom() }) - down(e)
     m.draft.start(m.plan, i, window.w, window.h)
@@ -112,14 +121,16 @@ priv fn Maker.place_picker(mut m: Maker, looks: styles.Page, i: u32, window: pai
     m.plan.place_letters(looks, i, m.plan.boxes[i.to_u64()].end)
     m.plan.move_to(i, by.x + e.left, if is_above { by.y - e.bottom - size.height } else { by.bottom() + e.top })
 }
-priv fn given(s: styles.Size, around: f64) -> Option<f64> { if s is .Is(l) { .Some(l.within(around)) } else { .None } }
+priv fn given(s: styles.Size, around: f64, scale: f64) -> Option<f64> { if s is .Is(l) { .Some(l.used(around, scale)) } else { .None } }
 
 /// Where something starts that is counted from one end or the other, or stands between both. `margins` are the room before
 /// and after it, and `frees` says which of them take what is left.
-priv fn along(from: f64, room: f64, ends: (Option<f64>, Option<f64>), margins: (f64, f64), frees: (bool, bool), size: f64) -> Option<f64> {
+priv fn along(
+    from: f64, room: f64, ends: (Option<f64>, Option<f64>), margins: (f64, f64), frees: (bool, bool), size: f64, scale: f64
+) -> Option<f64> {
     if ends.0 is .Some(a) {
         let rest = if ends.1 is .Some(z) { std.num.max(room - a - z - size - margins.0 - margins.1, 0.0) } else { 0.0 }
-        let moved = if frees.0 && frees.1 { rest / 2.0 } else if frees.0 { rest } else { 0.0 }
+        let moved = if frees.0 && frees.1 { styles.cut(rest / 2.0, scale) } else if frees.0 { rest } else { 0.0 }
         return .Some(from + a + margins.0 + moved)
     }
     if ends.1 is .Some(z) { return .Some(from + room - z - margins.1 - size) }
@@ -131,22 +142,22 @@ priv fn Plan.still_place(p: Plan, looks: styles.Page, i: u32, size: Size) -> (f6
     let up = p.boxes[i.to_u64()].up
     let f = p.frame(looks, i)
     let around = p.frame(looks, up)
-    let at = p.boxes[up.to_u64()].at.within(edges_of(around, 0.0))
-    let over = f.margin
-    let (w, h) = (size.width + pixels(over.left, 0.0) + pixels(over.right, 0.0), size.height + pixels(over.top, 0.0) + pixels(over.bottom, 0.0))
+    let at = p.boxes[up.to_u64()].at.within(edges_of(around, 0.0, p.scale))
+    let e = margins_of(f, 0.0, p.scale)
+    let (w, h) = (size.width + across(e), size.height + down(e))
     match p.boxes[up.to_u64()].holds {
-        .Row => (at.x + beside(at.w, w, justify_side(around.justify_content)), at.y + beside(at.h, h, side_of(f.align_self, around.align_items)))
-        .Column => (at.x + beside(at.w, w, side_of(f.align_self, around.align_items)), at.y + beside(at.h, h, justify_side(around.justify_content)))
-        .Grid => (at.x + beside(at.w, w, side_of(f.justify_self, around.justify_items)), at.y + beside(at.h, h, side_of(f.align_self, around.align_items)))
+        .Row => (at.x + beside(at.w, w, justify_side(around.justify_content), p.scale), at.y + beside(at.h, h, side_of(f.align_self, around.align_items), p.scale))
+        .Column => (at.x + beside(at.w, w, side_of(f.align_self, around.align_items), p.scale), at.y + beside(at.h, h, justify_side(around.justify_content), p.scale))
+        .Grid => (at.x + beside(at.w, w, side_of(f.justify_self, around.justify_items), p.scale), at.y + beside(at.h, h, side_of(f.align_self, around.align_items), p.scale))
         _ => {
             // Below what comes before it.
             let y = at.y
-            for c in p.inside(up) { if c < i { y = p.boxes[c.to_u64()].at.bottom() + pixels(p.frame(looks, c).margin.bottom, 0.0) } }
+            for c in p.inside(up) { if c < i { y = p.boxes[c.to_u64()].at.bottom() + pixels(p.frame(looks, c).margin.bottom, 0.0, p.scale) } }
             (at.x, y)
         }
     }
 }
-priv fn beside(room: f64, size: f64, side: ui.Align) -> f64 {
-    match side { .Center => (room - size) / 2.0, .End => room - size, _ => 0.0 }
+priv fn beside(room: f64, size: f64, side: ui.Align, scale: f64) -> f64 {
+    match side { .Center => styles.cut((room - size) / 2.0, scale), .End => room - size, _ => 0.0 }
 }
 priv fn justify_side(a: styles.Align) -> ui.Align { match a { .Center | .SafeCenter => .Center, .End => .End, _ => .Start } }

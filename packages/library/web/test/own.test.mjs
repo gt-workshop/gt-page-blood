@@ -24,6 +24,8 @@ fn change(what: str, now: library.OwnEditor) -> Option<library.OwnEditor> needs 
         _ => library.own_editor()?
     }
 }
+/// What the page looks for before it shows anything.
+pub fn look() -> str { match library.web.look_for_editor() { .None => "nothing", .Old => "old", .Usable => "usable" } }
 
 pub struct Answer { pub ids: Vec<str> = [], pub source: str = "", pub problem: str = "" }
 pub fn rules() -> Answer needs { std.tasks.Tasks } {
@@ -76,6 +78,32 @@ test('an editor that an older GT Page made can be used, undone and given up', as
   assert.deepEqual(one, { ...nothing, id: 'one', css: 'one', problem: '' });
   assert.match(over.problem, /no matching editor version/);
   assert.deepEqual([reset, gone, left], [none, none, 0]);
+});
+
+test('a quick look finds an editor that can be used', async () => {
+  const page = await open();
+  const found = await page.evaluate(() =>
+    [
+      undefined,
+      '',
+      '{',
+      'null',
+      '{"documentVersion":3}',
+      '{"documentVersion":4}',
+    ].map((text) => {
+      localStorage.clear();
+      if (text !== undefined) localStorage.setItem('gt-page-build', text);
+      return window.ours.look();
+    })
+  );
+  assert.deepEqual(found, [
+    'nothing',
+    'nothing',
+    'nothing',
+    'old',
+    'old',
+    'usable',
+  ]);
 });
 
 test('checks that an older GT Page saved are there', async () => {

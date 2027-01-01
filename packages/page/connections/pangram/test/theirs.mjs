@@ -1,6 +1,9 @@
 // The original as somebody has it on their computer. Its main process, its connection, its checks and its screens are as they
 // are. Only the editor shows nothing.
-import { resource } from '../../../../../apps/desktop/src/pangramAuth.ts';
+import {
+  issuer,
+  resource,
+} from '../../../../../apps/desktop/src/pangramAuth.ts';
 import { appOrigin } from '../../../../../apps/page/src/library/platform.ts';
 import { state } from '../../../../doc/test/original.mjs';
 import { marksOf } from '../../../../grading/test/marks.mjs';
@@ -62,6 +65,8 @@ globalThis.Worker = class extends SlowWorker {
   }
 };
 const SETTINGS = { target: { hard: 10, veryHard: 14 }, disabled: [] };
+/** Where the original gets its tokens. */
+const tokens = `${issuer}/oauth2/token`;
 
 /** The view of a document, as far as its plugins see it. `tell` hears when something has changed. */
 class View {
@@ -122,8 +127,8 @@ export class TheirComputer extends TheirMain {
   isSigningIn = false;
   /** Whether that is over, and the page hasn't asked about it since. */
   #isUnaware = false;
-  /** What the page asks of the main process right now. */
-  #asks = new Set();
+  /** What the page asks of the main process right now, with the name of each. */
+  #asks = new Map();
   start(build) {
     super.start(build);
     this.#load();
@@ -134,7 +139,7 @@ export class TheirComputer extends TheirMain {
   }
   #load() {
     this.isSigningIn = this.#isUnaware = false;
-    this.#asks = new Set();
+    this.#asks = new Map();
     this.screen?.close();
     this.grade?.close();
     this.paper?.close();
@@ -145,18 +150,23 @@ export class TheirComputer extends TheirMain {
     );
     this.screen.html();
   }
-  /** Whether its window can be loaded again without losing what it does with the account. */
+  /**
+   * Whether its window can be loaded again without losing what it does with the account. The next check would have to wait for
+   * tokens that are still on their way, and ours only looks every 50 ms whether they are there.
+   */
   get canReload() {
     const isChecking = this.asked.at(-1)?.url === resource;
-    return !this.isSigningIn && (!this.#asks.size || isChecking);
+    const isRenewing = [...this.waiting].some(({ url }) => url === tokens);
+    return !this.isSigningIn && !isRenewing && (!this.#asks.size || isChecking);
   }
   /**
    * Whether the page doesn't know yet what the main process does: that a sign-in is over, or that it checks nothing any more,
-   * because a new token came after an edit had stopped the check, and couldn't be saved.
+   * because a new token came after an edit or another document had stopped the check, and couldn't be saved. It hears of that
+   * with the answer to the next check.
    */
   get isBehind() {
-    const hasStopped =
-      this.paper.isOn && !this.#asks.size && !this.kept().build;
+    const isChecking = [...this.#asks.values()].every((it) => it === 'scan');
+    const hasStopped = this.paper.isOn && isChecking && !this.kept().build;
     return this.#isUnaware || hasStopped;
   }
   /** What the page asks its main process. */
@@ -169,10 +179,11 @@ export class TheirComputer extends TheirMain {
       signal?.addEventListener('abort', () => fail(signal.reason))
     );
     const asks = this.#asks;
-    asks.add(answer);
+    const { action } = JSON.parse(body);
+    asks.set(answer, action);
     try {
       const response = await Promise.race([answer, stopped]);
-      if (JSON.parse(body).action === 'status') this.#isUnaware = false;
+      if (action === 'status') this.#isUnaware = false;
       return response;
     } finally {
       asks.delete(answer);

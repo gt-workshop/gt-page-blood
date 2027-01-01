@@ -63,12 +63,82 @@ test "what was typed together is undone together" {
     }
 }
 
+test "a step ends where the cursor is moved, and with the last letter of a line" {
+    provide { lines.Measure.Even } {
+        let f = long("a\nbc")
+        assert press(mut f, "Backspace Backspace Backspace") == "a|"
+        assert press(mut f, "Meta+z") == "a|\n|" && press(mut f, "Meta+z") == "a\n|bc|"
+        // The first letter in a last line that is empty belongs to the step that made the line.
+        let g = long("a")
+        assert press(mut g, "Enter b c Meta+z") == "a\nb|" && press(mut g, "Meta+z") == "a|"
+        // A key that moves ends it even if there is nowhere to go, other than by a character.
+        let h = long("ab")
+        assert press(mut h, "x ArrowRight y Meta+z") == "ab|"
+        assert press(mut h, "x Meta+ArrowDown y Meta+z") == "abx|"
+    }
+}
+
+test "what is undone is selected, with places that Chrome counts in a line" {
+    provide { lines.Measure.Even } {
+        let f = of("äbcdef")
+        assert press(mut f, "Meta+ArrowLeft ArrowRight Delete Delete Meta+z") == "ä|bc|def"
+        assert press(mut f, "Meta+ArrowLeft Delete Delete Meta+z") == "|ä|bcdef"
+        // A line feed has divided the line, and its second part starts at zero.
+        let g = long("äbcd")
+        assert press(mut g, "ArrowLeft ArrowLeft Enter Delete Meta+z") == "|ä|bcd"
+        // Words of several bytes, in a field that gets another text with them.
+        let h = long("日本\n語")
+        assert press(mut h, "Meta+a x Meta+z") == "|日本\n語|" && press(mut h, "Meta+Shift+z") == "x|"
+    }
+}
+
+test "what was in sight stays where it is while the text above it changes" {
+    provide { lines.Measure.Even } {
+        let f = long("1\n2\n3\n4\n5\n6\n7")
+        let _ = f.select(0, 0)
+        assert f.paste("a\nb\n", false) && f.top == 0.0
+        f.scroll_to(0.0, 64.0)
+        // Undoing doesn't scroll to the cursor, and there are two lines less above the third one.
+        assert f.undo().has_changed && f.top == 32.0
+    }
+}
+
+test "a place in a line is kept while letters are deleted, and a typed space stays in its line" {
+    provide { lines.Measure.Even } {
+        let f = long("abcdefgh\nij\nklmnopqr")
+        let _ = f.select(4, 4)
+        assert press(mut f, "ArrowDown Backspace ArrowDown") == "abcdefgh\ni\nklmn|opqr"
+        assert press(mut f, "ArrowUp x ArrowDown") == "abcdefgh\nix\nkl|mnopqr"
+        // Ten letters fit, and the space ends the line.
+        let g = long("123456789")
+        let _ = g.select(5, 5)
+        let _ = g.write(" ")
+        assert shown(g) == "12345 |6789" && g.cursor().top == 0.0
+        let h = long("1234567890123")
+        let _ = h.select(8, 8)
+        let _ = h.write(" ")
+        assert h.cursor().top == 0.0 && h.ends.side is .Before
+    }
+}
+
+test "words end at line feeds too" {
+    provide { lines.Measure.Even } {
+        let f = long("ab\n  cd\n,e")
+        assert press(mut f, "Meta+ArrowUp Alt+ArrowRight") == "ab|\n  cd\n,e"
+        // Not behind one that spaces follow.
+        assert press(mut f, "Alt+ArrowRight") == "ab\n  cd|\n,e"
+        assert press(mut f, "Alt+ArrowRight") == "ab\n  cd\n|,e"
+        assert press(mut f, "Alt+ArrowLeft Alt+ArrowLeft Alt+ArrowLeft") == "ab\n|  cd\n,e"
+    }
+}
+
 test "what was cut with keys comes back" {
     provide { lines.Measure.Even } {
         let f = of("one two three")
         assert press(mut f, "Control+a Control+k Control+y Control+y") == "one two threeone two three|"
-        assert press(mut f, "Alt+Backspace Alt+Backspace Control+a Control+y") == "two three|one two threeone "
-        assert press(mut f, "Control+a Control+f Control+t") == "wt|o threeone two threeone "
+        // What goes with the next key is added behind it, even if it was before it in the text.
+        assert press(mut f, "Alt+Backspace Alt+Backspace Control+a Control+y") == "threetwo |one two threeone "
+        assert press(mut f, "Control+a Control+f Control+t") == "ht|reetwo one two threeone "
     }
 }
 
@@ -129,19 +199,43 @@ test "a text that is longer than its room scrolls with the cursor" {
     }
 }
 
+test "a single line is in the middle of its room, and so is the cursor as long as there are no letters" {
+    provide { lines.Measure.Even } {
+        let room = Room { look: lines.Look { height: .Px(21.0) }, rules: lines.Rules { scale: 1.0 }, width: 80.0, height: 21.0 }
+        let f = Field.new("", .{}, room)
+        assert f.text_top() == 0.0 && f.cursor().top == 2.5
+        // Letters stand on whole pixels.
+        let _ = f.write("a")
+        assert f.cursor().top == 2.0
+        f.fit(Room { look: lines.Look {}, height: 23.0, ..room.clone() })
+        assert f.shown.height == 16.0 && f.text_top() == 3.5 && f.cursor().top == 3.5
+        // Chrome knows no smaller part of a pixel than a 64th, and loses what is left.
+        f.fit(Room { look: lines.Look {}, height: 23.05, ..room })
+        assert f.text_top() == 3.515625
+    }
+}
+
 test "what the program sets" {
     provide { lines.Measure.Even } {
         let f = of("one")
         let _ = f.select(0, 1)
-        f.set("one")
+        assert !f.set("one")
         assert shown(f) == "|o|ne"
-        f.set("two\nlines")
+        assert f.set("two\nlines")
         assert shown(f) == "twolines|" && !f.can_undo()
         f.allow(Rules { most: .Some(10) })
         assert press(mut f, "a b c") == "twolinesab|"
         assert f.paste("x", false) && shown(f) == "twolinesab|"
         f.allow(Rules { is_fixed: true })
         assert press(mut f, "a Backspace Meta+a") == "|twolinesab|" && !f.cut()
+        // Where nobody can write, Space shows more of the text, or of what is around it.
+        let g = long("1\n2\n3\n4\n5\n6")
+        g.allow(Rules { is_long: true, is_fixed: true })
+        g.scroll_to(0.0, 0.0)
+        let killed = Killed {}
+        assert g.press_key(.Mac, " ", .{}, mut killed).scroll is .None && g.top > 0.0
+        g.scroll_to(0.0, 1000.0)
+        assert g.press_key(.Mac, " ", .{}, mut killed).scroll == .Some(.PageDown)
     }
 }
 

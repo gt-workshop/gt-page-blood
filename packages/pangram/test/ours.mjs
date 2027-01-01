@@ -20,10 +20,6 @@ export class Ours {
       new BloodError('host.Locked', { detail: 'private-keychain' });
     const secrets = new Map();
     const settings = new Map();
-    const read = (name) => {
-      if (keychain.noReading) throw locked();
-      return secrets.get(name);
-    };
     ours.blood = blood;
     ours.secrets = secrets;
     ours.settings = settings;
@@ -35,8 +31,10 @@ export class Ours {
         remove: (name) => void settings.delete(name),
       },
       secrets: {
-        get: read,
-        getQuietly: read,
+        get(name) {
+          if (keychain.noReading) throw locked();
+          return secrets.get(name);
+        },
         set(name, text) {
           if (keychain.noWriting) throw locked();
           secrets.set(name, text);

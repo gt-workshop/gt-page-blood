@@ -1,0 +1,93 @@
+/// The paragraph that stays where somebody sees it while the text above it changes, as browsers do it on every page. It is
+/// the first one that was in sight when the field was scrolled last. If there is too little text for a while, the field
+/// scrolls back to it as soon as there is enough again.
+namespace fields
+
+@derive(Copy)
+struct Held {
+    /// Where the paragraph starts, or what is left of it.
+    at: u64
+    /// How far below the upper edge of the field it was seen, in pixels of the screen.
+    top: f64
+}
+
+/// A part of the text that is about to become another.
+struct Change {
+    from: u64
+    to: u64
+    with: str
+    /// Whether it brings back what was there before.
+    is_undone: bool = false
+}
+priv fn Change.has_lines(c: Change) -> bool { c.with.contains("\n") }
+/// Where a place is afterwards. One in the text that goes away is where that began.
+fn Change.moved(c: Change, at: u64) -> u64 { if at <= c.from { at } else if at <= c.to { c.from } else { at - (c.to - c.from) + c.with.len() } }
+
+/// Chooses a paragraph, unless there is one already that stays.
+fn Field.hold(mut f: Field, c: Change) {
+    if f.top == 0.0 { f.held = .None }
+    if f.held is .Some(h) && !f.loses(h.at, c) { return }
+    f.held = .None
+    if f.top == 0.0 { return }
+    let n = f.first_line_in_sight()
+    while n < f.shown.lines.len() && f.letters_of(n).top < f.top - f.room.over + f.window_height() {
+        let at = f.paragraph_start(f.shown.lines[n].from)
+        // Two paragraphs that become two again were two for the browser all the time.
+        if c.is_undone && c.has_lines() && at < c.from && c.from < f.paragraph_end(at) { at = c.from }
+        if f.paragraph_end(at) > at && f.can_hold(at, c) {
+            f.held = .Some(Held { at, top: f.seen_at(at) })
+            return
+        }
+        n += 1
+    }
+}
+/// Whether nothing is left of the paragraph that starts here.
+priv fn Field.loses(f: Field, at: u64, c: Change) -> bool {
+    c.from <= at && c.to >= f.paragraph_end(at) && c.from < c.to && !(c.is_undone && c.from == at && !c.with.is_empty())
+}
+/// Whether the paragraph that starts here can be the one. A browser passes over the one before a line feed that comes or goes,
+/// other than with an empty last line.
+priv fn Field.can_hold(f: Field, at: u64, c: Change) -> bool {
+    let end = f.paragraph_end(at)
+    if c.from >= at && (c.from < end || c.is_undone) && c.to == f.text.len() && c.to == end + 1 { return true }
+    if f.loses(at, c) { return false }
+    if at > c.from || end < c.from { return true }
+    if c.to > end { return false }
+    !c.has_lines() || c.to < end || c.from == at
+}
+priv fn Field.letters_of(f: Field, line: u64) -> lines.Rect { f.shown.cursor(.{ at: f.shown.lines[line].from }) }
+/// The first line of which at least a part is in sight.
+priv fn Field.first_line_in_sight(f: Field) -> u64 {
+    let (low, high) = (0u64, f.shown.lines.len())
+    while low < high {
+        let middle = (low + high) / 2
+        let r = f.letters_of(middle)
+        if r.top + r.height <= f.top - f.room.over { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+/// How far below the upper edge of the field a place of the text is, in pixels of the screen.
+priv fn Field.seen_at(f: Field, at: u64) -> f64 {
+    std.f64.round((f.shown.cursor(.{ at }).top + f.room.over - f.top) * f.room.rules.scale)
+}
+
+/// Follows the paragraph through a change.
+fn Field.follow_held(mut f: Field, c: Change) {
+    let .Some(h) = f.held else { return }
+    let end = f.paragraph_end(h.at)
+    if c.from < h.at {
+        // Either the change is before it, or its first part goes away.
+        h.at = if c.to <= h.at { h.at - (c.to - c.from) + c.with.len() } else if f.paragraph_start(c.from) == c.from { c.from } else { c.from + c.with.len() }
+    } else if c.has_lines() && c.from < end && c.to < end {
+        // What is behind a new line feed counts as the one that was there before.
+        h.at = c.from + c.with.len()
+    }
+    f.held = .Some(h)
+}
+/// Once a line feed is undone, the paragraph is whole again.
+fn Field.join_held(mut f: Field) { if f.held is .Some(h) { f.held = .Some(Held { at: f.paragraph_start(h.at), ..h }) } }
+/// Scrolls until the paragraph is where it was before.
+fn Field.keep_held(mut f: Field) {
+    let .Some(h) = f.held else { return }
+    f.place(f.left, f.top + (f.seen_at(h.at) - h.top) / f.room.rules.scale)
+}

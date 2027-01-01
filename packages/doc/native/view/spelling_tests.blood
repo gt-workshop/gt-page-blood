@@ -1,0 +1,122 @@
+/// Somebody writes in a document that is in a window which nobody sees, and a checker knows a few words.
+namespace doc.native
+
+priv struct Author { program: view.native.Program<PageAround, AroundMsg, str>, questions: spelling.Questions }
+priv fn with_author(
+    document: str, scene: |mut Author| -> ()
+) needs { access.native.System, host.Clipboard, lines.Measure, spelling.Teacher, std.sys.Clock, std.sys.Fs, std.test.Asserts, ui.WindowHost }
+fails { styles.Refused } {
+    let sheet = styles.read([styles.File { name: "a.css", text: PLAIN }])?
+    spelling.Teacher.teach("wrods", ["words"])
+    let w = writer(document, "1")
+    let page = PageAround { view: View.new("document", w.pool, w.shown(), [], []), shown: w.shown(), pool: move w.pool, rows: 0 }
+    let opened = paint.native.open(paint.native.Opening { title: "Trial", width: 400.0, height: 300.0, fonts: [], folder: "", is_hidden: true })
+    let .Some(window) = move opened else { return std.test.skip("There are no windows here") }
+    let app = view.native.App<PageAround, AroundMsg, str> { draw: draw_around, on: on_around }
+    let a = Author { program: view.native.Program.new(app, move page, move window, move sheet, ["Even"]), questions: spelling.Questions.new() }
+    a.step()
+    scene(mut a)
+}
+priv fn Author.step(mut a: Author) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    a.program.screen.repaint()
+    let _ = a.program.step(0.0) { move ask, mut desk, mut screen => answer_around(move ask, mut desk.state, mut screen) }
+}
+/// Does something in the document, and shows what came of it.
+priv fn act(mut p: PageAround, what: |mut View, mut doc.Pool| -> Outcome) {
+    let .Edit(tr) = what(mut p.view, mut p.pool) else { return }
+    p.shown = Shown { doc: tr.doc, selection: tr.selection(p.pool), ..p.shown }
+    p.view.show(p.pool, p.shown, [], 0.0)
+}
+/// Writes letter by letter at the cursor, and asks whatever comes up.
+priv fn Author.types(mut a: Author, text: str) needs { spelling.Checker, std.test.Asserts } {
+    for c in text.split("") {
+        if c.is_empty() { continue }
+        act(mut a.program.desk.state) { mut v, mut p => v.write(mut p, c) }
+        a.looks()
+    }
+}
+priv fn Author.looks(mut a: Author) needs { spelling.Checker, std.test.Asserts } {
+    a.program.desk.state.view.proofread(a.program.desk.state.pool, mut a.questions)
+    for q in a.questions.take() { spelling.Checker.ask(1, q) }
+    for answer in spelling.Checker.answers(1) { assert a.program.desk.state.view.hear_spelling(answer) }
+}
+/// The document, with its wrong words in brackets.
+priv fn Author.text(a: Author) -> str {
+    let p = a.program.desk.state
+    let (out, from) = ("", 0u64)
+    let gaps = doc.Gaps { blocks: "|", leaves: "*" }
+    for w in p.view.proof.marks().all {
+        out.push("${p.pool.text_between(p.shown.doc, from, w.from, gaps)}[${p.pool.text_between(p.shown.doc, w.from, w.to, gaps)}]")
+        from = w.to
+    }
+    "$out${p.pool.text_between(p.shown.doc, from, p.pool.content(p.shown.doc).size(), gaps)}"
+}
+/// Which letters have a line below them, and where the line is. Each letter is 8 wide.
+priv fn Author.lines(a: Author) -> str {
+    let all = ["${(r.x / 8.0).to_u64()}-${std.f64.ceil(r.right() / 8.0).to_u64()}:${r.y.to_u64()}" for r in spelling.underlined(a.program.screen.canvas)]
+    std.text.join(all, " ")
+}
+
+test "what somebody writes is looked at, and a wrong word gets a line until it is corrected" {
+    provide {
+        access.native.System, host.Clipboard.Brief, lines.Measure.Even, spelling.Checker.Taught, std.sys.Clock.Test, std.sys.SystemFs
+        ui.WindowHost
+    } {
+        with_author("|two") { mut a =>
+            a.types("A wrods")
+            assert a.text() == "A wrods|two"
+            a.types(" ")
+            assert a.text() == "A [wrods] |two"
+            a.step()
+            assert a.lines() == "2-7:15"
+            act(mut a.program.desk.state) { mut v, mut _p => v.shown.select(.Text { anchor: 2, head: 8 }) }
+            assert a.program.desk.state.view.wrong_word(a.program.desk.state.pool) == .Some("wrods")
+            act(mut a.program.desk.state) { mut v, mut p => v.correct(mut p, "words") }
+            a.looks()
+            assert a.text() == "A words |two" && a.program.desk.state.shown.selection.head() == 8
+            a.step()
+            assert a.lines() == ""
+        }?
+    }
+}
+test "lines go with their words, and are only where the words can be seen" {
+    provide {
+        access.native.System, host.Clipboard.Brief, lines.Measure.Even, spelling.Checker.Taught, std.sys.Clock.Test, std.sys.SystemFs
+        ui.WindowHost
+    } {
+        with_author("|a|b|c|d|e|f|g|h|i|j|k|l|m|n|o|p|q|r|s|t") { mut a =>
+            a.types("wrods and wrods ")
+            a.step()
+            assert a.lines() == "0-5:15 10-15:15"
+            // The first paragraph goes to the end, which is below the window.
+            act(mut a.program.desk.state) { mut v, mut p =>
+                let tr = v.shown.tr()
+                let (one, size) = (p.child(tr.doc, 0), p.content(tr.doc).size())
+                let all = p.fragment([one])
+                if (try tr.insert(mut p, size, all)) is .Err(_) || (try tr.delete(mut p, 0, p.size(one))) is .Err(_) { return .Done }
+                .Edit(move tr)
+            }
+            a.looks()
+            a.step()
+            assert a.text().ends_with("t|[wrods] and [wrods] ") && a.lines() == ""
+        }?
+    }
+}
+
+/// What is selected after a press for the system's menu, in a text where `wrods` is wrong. Every letter is 10 wide.
+priv fn selected_for_menu(selection: str, x: f64) -> str {
+    let w = writer("The wrods is", selection)
+    let (before, page) = (w.shown(), Even { doc: w.state.doc })
+    let at = Pointer { x, y: 5.0, held: view.Held { shift: true } }
+    let wrong = spelling.Marks { all: [spelling.Part { from: 5, to: 10 }] }
+    if move w.hands.push_own_menu(mut page, w.pool, before, at, wrong) is .Edit(tr) { w.state.apply(mut w.pool, mut tr, 0) }
+    w.selected()
+}
+test "a press for the system's menu takes the wrong word at the cursor, or moves the end of what is selected" {
+    for (selection, x) in [("7", 60.0f64), ("5", 40.0), ("10", 90.0)] { assert selected_for_menu(selection, x) == "5-10" }
+    assert selected_for_menu("2", 10.0) == "2"
+    assert selected_for_menu("1", 60.0) == "1-7"
+    assert selected_for_menu("5", 90.0) == "5-10"
+    assert selected_for_menu("5-10", 60.0) == "10-7"
+    assert selected_for_menu("5-10", 110.0) == "5-12"
+}

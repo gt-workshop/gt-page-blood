@@ -8,6 +8,7 @@ import {
   randomText,
 } from '../../../../test/random.mjs';
 import { dresses } from './groups.mjs';
+import { withoutLater } from './later.mjs';
 
 const { paragraph, google_table, google_row, google_cell } = schema.nodes;
 
@@ -56,9 +57,7 @@ function table(c) {
   );
 }
 
-/** A document with tables for a seed, and how a window shows it. */
-export function tables(seed) {
-  const c = new Chance(seed);
+function documentOf(c, hasAll) {
   const blocks = [];
   do {
     if (c.is(0.3)) blocks.push(...inCell(c));
@@ -66,6 +65,12 @@ export function tables(seed) {
   } while (c.is(0.3));
   if (c.is(0.5)) blocks.push(...inCell(c));
   const doc = schema.nodes.doc.create({ format: 'page' }, blocks);
+  return hasAll ? doc : withoutLater(doc);
+}
+/** A document with tables for a seed, and how a window shows it. */
+export function tables(seed, hasAll = false) {
+  const c = new Chance(seed);
+  const doc = documentOf(c, hasAll);
   return {
     doc: doc.toJSON(),
     dresses: dresses(c, doc),

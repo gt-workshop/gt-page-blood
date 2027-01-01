@@ -193,6 +193,20 @@ export const scenes = [
     },
   },
   {
+    name: 'undo in the source',
+    stored: { documents: few() },
+    async play({ click, type, press, capture }) {
+      await click(...insert);
+      await type('<Tip>');
+      await press('Mod+z');
+      await capture('once');
+      await press('Mod+z', { times: 2 });
+      await capture('three times');
+      await press('Shift+Mod+z');
+      await capture('and one step forward');
+    },
+  },
+  {
     name: 'the changes are taken back while it asks',
     stored: { documents: guide() },
     async play({ click, type, press, capture }) {
