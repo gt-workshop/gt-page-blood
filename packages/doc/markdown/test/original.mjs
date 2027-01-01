@@ -38,6 +38,24 @@ export function read(text, way) {
   doc?.check();
   return doc ? doc.toJSON() : null;
 }
+/** Where the blocks of a file are, which the original finds out to write an edit back into the file. */
+export function places(text, way) {
+  const mark = text.startsWith('\ufeff') ? 1 : 0;
+  const starts = [mark];
+  for (const end of text.matchAll(/\r\n?|\n/g))
+    starts.push(end.index + end[0].length);
+  const places = [];
+  const placeOf = ({ line, column }) => starts[line - 1] + column - 1;
+  try {
+    parseMarkdown(text.slice(mark), way, ({ start, end }) =>
+      places.push([placeOf({ ...start, column: 1 }), placeOf(end)])
+    );
+  } catch (error) {
+    if (!error.ruleId) throw error;
+    return null;
+  }
+  return places;
+}
 /** A node that is given as JSON, written as Markdown. */
 export const write = (node, form, landscape) =>
   serializeMarkdown(schema.nodeFromJSON(node), form, landscape || undefined);

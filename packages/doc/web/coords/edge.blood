@@ -1,0 +1,94 @@
+/// Whether the cursor would leave its textblock when it moves on. Only the page knows that where lines break and where
+/// text is read from right to left.
+namespace doc.web
+
+/// Where the cursor goes: to another line, or on in the text as it is read.
+@derive(Copy, Eq)
+pub enum Way { Up, Down, Backward, Forward }
+
+/// What is known about a way until something else is shown.
+@derive(Copy)
+priv struct Edge { way: Way, is_reached: bool }
+
+/// Whether the cursor would leave its textblock on that way.
+pub fn View.is_at_edge(v: View, way: Way) -> bool {
+    let known = v.use { mut e => e.edge }
+    if known is .Some(edge) && edge.way == way { return edge.is_reached }
+    let is_reached = if way is .Up | .Down { v.leaves_lines(way is .Up) } else { v.leaves_text(way is .Forward) }
+    v.use { mut e => e.edge = .Some(Edge { way, is_reached }) }
+    is_reached
+}
+
+/// Asks the page something while the view has the focus.
+priv fn View.while_focused<R>(v: View, f: () -> R) -> R {
+    if v.has_focus() { return f() }
+    let before = js.focused()
+    v.focus()
+    let answer = f()
+    if before is .Some(n) { n.focus() }
+    answer
+}
+
+/// Whether no line of the textblock is above the selection, or below it.
+priv fn View.leaves_lines(v: View, is_up: bool) -> bool {
+    let .Some(tree) = v.tree() else { return true }
+    let pos = if is_up { v.selection().from() } else { v.selection().to() }
+    v.while_focused { =>
+        let block = block_around(tree, tree.spot_at(pos, if is_up { -1 } else { 1 }).node)
+        let cursor = v.coords_at(pos)
+        let child = block.first()
+        let is_last = true
+        while is_last && child is .Some(n) {
+            for r in lines_of(n) { if is_beyond(r, cursor, is_up) { is_last = false } }
+            child = n.next()
+        }
+        is_last
+    }
+}
+/// The element with the lines of the block that a node is in.
+priv fn block_around(tree: Part, n: js.Node) -> js.Node {
+    let at = n
+    loop {
+        let .Some(t) = tree.nearest_node(at) else { return at }
+        if t.is_block() { return t.inside() ?? t.dom() }
+        at = t.dom().parent() ?? return at
+    }
+}
+/// Whether a line is so much higher or lower than the cursor that it must be another one.
+priv fn is_beyond(r: js.Rect, cursor: js.Rect, is_up: bool) -> bool {
+    r.bottom > r.top + 1.0 && if is_up { cursor.top - r.top > (r.bottom - cursor.top) * 2.0 }
+        else { r.bottom - cursor.bottom > (cursor.bottom - r.top) * 2.0 }
+}
+
+/// Whether the cursor is at the end of its textblock, or at the start, as people see it.
+priv fn View.leaves_text(v: View, is_forward: bool) -> bool {
+    let p = pool()
+    let head = p.resolve(v.doc(), v.selection().head())
+    let block = head.parent()
+    if !p.type_of(block).is_textblock() { return false }
+    let is_at_start = head.parent_offset == 0
+    let is_at_end = head.parent_offset == p.content(block).size()
+    let .Some(page) = js.selection() else { return is_at_start || is_at_end }
+    if !can_go_left(p.text_content(block)) { return if is_forward { is_at_end } else { is_at_start } }
+    let around = if head.depth > 0 && v.tree() is .Some(tree) { tree.element_at(head.before(head.depth)) ?? v.dom() }
+        else { v.dom() }
+    // Nothing else tells but to move the cursor by one character, and to see where it gets.
+    v.while_focused { =>
+        let before = v.read_ends()
+        page.move_by(if is_forward { "forward" } else { "backward" }, "character")
+        let after = v.read_ends()
+        select_ends(page, before)
+        let has_left = after.focus is .Some(n) && !holds(around, n)
+        has_left || is_same_node(before.focus, after.focus) && before.focus_offset == after.focus_offset
+    }
+}
+/// Whether a text can have characters that are read from right to left.
+priv fn can_go_left(text: str) -> bool { js.expr("/[\\u0590-\\u08ac]/.test(#0)", pure: true) }
+/// Selects what was selected before.
+priv fn select_ends(page: js.Selection, e: Ends) {
+    let .Some(anchor) = e.anchor else { return }
+    page.collapse(anchor, e.anchor_offset)
+    if e.focus is .Some(focus) && !(focus.same(anchor) && e.focus_offset == e.anchor_offset) {
+        page.extend(focus, e.focus_offset)
+    }
+}

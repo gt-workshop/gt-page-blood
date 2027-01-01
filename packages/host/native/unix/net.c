@@ -4,13 +4,10 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <pthread.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
+#include "../net.h"
 
 // What is used of curl.h. These numbers never change.
 enum {
@@ -53,15 +50,6 @@ static void load(void) {
   is_loaded = curl_global_init(3) == 0;
 }
 
-struct text { char *bytes; size_t size, room; };
-static void *kept(void *memory) { return memory ? memory : (abort(), NULL); }
-static void add(struct text *t, const void *bytes, size_t size) {
-  // One byte more is always 0, for those who read it as a string.
-  if (t->size + size >= t->room) t->bytes = kept(realloc(t->bytes, t->room = (t->size + size + 1) * 2));
-  if (size) memcpy(t->bytes + t->size, bytes, size);
-  t->bytes[t->size += size] = 0;
-}
-
 // Everything that one `Net` layer has open. One thread works in it, and any other one may ask.
 struct net {
   pthread_mutex_t lock;
@@ -72,13 +60,10 @@ struct net {
   uint64_t idle_ms, idle_since;  // how long connections are kept when nobody asks, and when the last request ended
   bool has_news, is_over;
 };
-// How far a request is, as [[Step]] has it in Blood.
-enum step { WAITING, WHOLE, TOO_LONG, STRANGER, BROKEN };
-enum { EAGER = 1, STRAIGHT = 2 };
 struct request {
   struct net *net;
   struct request *next;
-  struct text asked, sent, only;  // the method, the address and the headers; the body; the address it may connect to
+  struct text asked, sent, only;  // the method, the address and the headers; the body; the addresses it may connect to
   size_t given;  // how much of the body is on its way
   uint64_t most;
   uint32_t flags;
@@ -89,8 +74,6 @@ struct request {
   struct text parts[3];  // the head and the body of the answer, and what went wrong
   bool is_headed;
 };
-enum { HEAD, BODY, PROBLEM };
-enum { MOST_HEAD = 256 << 10 };
 
 static void rouse(struct net *net) {
   if (net->multi) curl_multi_wakeup(net->multi);
@@ -143,7 +126,7 @@ static int open_socket(void *request, int purpose, struct curl_sockaddr *to) {
   if (r->flags & STRAIGHT) {
     char address[INET_ADDRSTRLEN] = "";
     if (to->family == AF_INET) inet_ntop(AF_INET, &((struct sockaddr_in *)&to->addr)->sin_addr, address, sizeof address);
-    if (strcmp(address, r->only.bytes)) return end(r, STRANGER, address), -1;
+    if (!is_among(address, r->only.bytes)) return end(r, STRANGER, address), -1;
   }
   int fd = socket(to->family, to->socktype, to->protocol);
   // A program that the app starts has no part in this.
@@ -168,24 +151,28 @@ static void begin(struct net *net, struct request *r) {
     net->multi = multi;
     pthread_mutex_unlock(&net->lock);
   }
-  char *rest = r->asked.bytes, *method = strsep(&rest, " "), *address = strsep(&rest, "\n");
+  char *rest = r->asked.bytes, *method = cut(&rest, ' '), *address = cut(&rest, '\n');
   // These take out what libcurl would add by itself.
   for (const char *own = "Accept:\0Content-Type:\0Expect:\0"; *own; own += strlen(own) + 1) r->headers = kept(curl_slist_append(r->headers, own));
-  while (rest && *rest) r->headers = kept(curl_slist_append(r->headers, strsep(&rest, "\n")));
+  while (*rest) {
+    char *line = cut(&rest, '\n'), *value = strchr(line, ':');
+    // It leaves out a header without a value, unless that is written in this way.
+    if (value && !strcmp(value, ": ")) strcpy(value, ";");
+    r->headers = kept(curl_slist_append(r->headers, line));
+  }
 
   void *easy = r->easy = kept(curl_easy_init());
   curl_easy_setopt(easy, CURLOPT_URL, address);
   curl_easy_setopt(easy, CURLOPT_CUSTOMREQUEST, method);
   if (!strcmp(method, "HEAD")) curl_easy_setopt(easy, CURLOPT_NOBODY, 1L);
   curl_easy_setopt(easy, CURLOPT_HTTPHEADER, r->headers);
-  // libcurl asks again when a kept connection turns out to be closed. What could happen twice by that is either on a new
+  // libcurl asks again when a kept connection turns out to be closed. What mustn't be asked twice is either on a new
   // connection or gives its body only once.
-  bool is_once = !strcmp(method, "POST") || !strcmp(method, "PATCH");
-  if (is_once && !r->sent.size) curl_easy_setopt(easy, CURLOPT_FRESH_CONNECT, 1L);
+  if (is_once(method) && !r->sent.size) curl_easy_setopt(easy, CURLOPT_FRESH_CONNECT, 1L);
   if (r->sent.size) {
     curl_easy_setopt(easy, CURLOPT_POST, 1L);
     curl_easy_setopt(easy, CURLOPT_POSTFIELDSIZE_LARGE, (int64_t)r->sent.size);
-    if (!is_once) curl_easy_setopt(easy, CURLOPT_POSTFIELDS, r->sent.bytes);
+    if (!is_once(method)) curl_easy_setopt(easy, CURLOPT_POSTFIELDS, r->sent.bytes);
     curl_easy_setopt(easy, CURLOPT_READFUNCTION, give_body);
     curl_easy_setopt(easy, CURLOPT_READDATA, r);
   }

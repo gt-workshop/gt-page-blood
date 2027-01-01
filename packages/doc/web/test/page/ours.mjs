@@ -26,8 +26,9 @@ export class Ours {
     };
   }
   /** Shows what comes out of an edit, with other decorations. */
-  make({ doc, selection, storedMarks }, marks) {
+  make({ doc, selection, storedMarks, scrolledIntoView }, marks) {
     const own = storedMarks ? ourMarks(storedMarks) : undefined;
+    if (scrolledIntoView) trial.Trial_scroll(this.trial);
     trial.Trial_set(this.trial, ourNode(doc), ourSelection(selection), own, marks);
   }
   setEditable(on) {
@@ -43,6 +44,21 @@ export class Ours {
   }
   nodeAt(pos) {
     return trial.Trial_nodeAt(this.trial, pos);
+  }
+  coordsAt(pos, side) {
+    const { left, top, right, bottom } = trial.Trial_coordsAt(this.trial, pos, side);
+    return { left, top, right, bottom };
+  }
+  hitAt(x, y) {
+    const hit = trial.Trial_posAtPoint(this.trial, x, y);
+    return hit ? { pos: hit.pos, inside: hit.inside ?? -1, affinity: hit.side } : null;
+  }
+  /** Whether the cursor would leave its textblock. The way is `Up`, `Down`, `Backward` or `Forward`. */
+  isAtEdge(way) {
+    return trial.Trial_isAtEdge(this.trial, way);
+  }
+  focus() {
+    trial.Trial_focus(this.trial);
   }
   destroy() {
     trial.Trial_destroy(this.trial);
