@@ -1,0 +1,69 @@
+/// Asking other sites for Markdown.
+namespace library
+
+/// Gets a file or a page from another site, within this many milliseconds. An answer with a status such as 404 is one too.
+/// What is too large comes without its text and with the status 413.
+pub shareable service Downloads {
+    fn get(page: WebPage, wait_ms: u32) -> host.Response fails { host.NoAnswer }
+}
+
+/// For an app on the person's computer, which may read what it likes. It leaves servers in the person's own network alone.
+pub layer Downloads.Straight: Downloads needs { host.Net, std.sys.Clock } {
+    fn get(page: WebPage, wait_ms: u32) -> host.Response fails { host.NoAnswer } {
+        fetched(host.Request { public_only: true, ..request_for(page) }, moment_in(wait_ms))?
+    }
+}
+
+/// For a page of our website. Most sites keep a page from reading their files even when everybody can open them, so our
+/// server gets those.
+pub layer Downloads.Relayed: Downloads needs { host.Net, std.sys.Clock } {
+    fn get(page: WebPage, wait_ms: u32) -> host.Response fails { host.NoAnswer } { relayed(page, moment_in(wait_ms))? }
+}
+
+priv fn request_for(page: WebPage) -> host.Request {
+    host.Request.get(page.url).header("Accept", "text/markdown, text/mdx, text/plain;q=0.9")
+}
+
+/// Sends a request that has to be answered by then.
+priv fn sent(move r: host.Request, end: u64) -> host.Response needs { host.Net, std.sys.Clock } fails { host.NoAnswer } {
+    host.Net.send(host.Request { wait_ms: time_until(end) ?? fail .Late, most: MOST_MARKDOWN, redirects: .Refuse, ..r })?
+}
+
+/// The answer to a request. When it is too long, it asks what it is. Many sites answer with a page in HTML, and that one
+/// isn't too large but not what anybody asked for.
+priv fn fetched(move r: host.Request, end: u64) -> host.Response needs { host.Net, std.sys.Clock } fails { host.NoAnswer } {
+    try { sent(r.clone(), end)? } catch {
+        host.NoAnswer.TooLong => {
+            let head = sent(host.Request { method: .Head, ..r }, end)?
+            let is_text = head.status == 200 && media_type(head.header("content-type") ?? "") is .Some(_)
+            host.Response { status: if is_text { 413 } else { head.status }, ..head }
+        }
+        host.NoAnswer.Late => fail .Late
+        host.NoAnswer.Unreachable { detail } => fail .Unreachable { detail }
+    }
+}
+
+priv fn relayed(page: WebPage, end: u64) -> host.Response needs { host.Net, std.sys.Clock } fails { host.NoAnswer } {
+    try { fetched(request_for(page), end)? } catch {
+        // Our server only takes the address of a file, and only on the usual port.
+        host.NoAnswer.Unreachable { detail } => {
+            if !page.is_file || has_port(page.url) { fail .Unreachable { detail } }
+            let asked = json.object()
+            asked.put("url", json.text(page.url))
+            sent(host.Request.post("/markdown", asked.done().write()).header("Content-Type", "application/json"), end)?
+        }
+        host.NoAnswer.Late => fail .Late
+        host.NoAnswer.TooLong => fail .TooLong
+    }
+}
+priv fn has_port(url: str) -> bool { if urls.parse(url) is .Some(u) { !u.port.is_empty() } else { true } }
+
+// Time. Several requests can share a time.
+
+/// The moment in so many milliseconds, by the machine's clock.
+priv fn moment_in(wait_ms: u32) -> u64 needs { std.sys.Clock } { std.sys.Clock.now().saturating_add(wait_ms.to_u64() * 1000000) }
+/// How many milliseconds there are until then, or nothing when it is over.
+priv fn time_until(end: u64) -> Option<u32> needs { std.sys.Clock } {
+    let ms = end.saturating_sub(std.sys.Clock.now()) / 1000000
+    if ms == 0 { .None } else { .Some(ms.to_u32()) }
+}
