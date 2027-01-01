@@ -1,0 +1,98 @@
+/// New versions of the app. The bar and the settings always offer the same next step, and only a restart that somebody has
+/// asked for ends what they are doing.
+namespace page.update
+
+pub enum Msg {
+    /// What the computer knows about new versions now.
+    Now(updates.State)
+    /// Looks for a newer version, and shows in the settings what comes of it.
+    Look
+    /// Takes the step that was offered.
+    Step(updates.Msg)
+}
+
+pub fn on(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, page.Job>) {
+    match move msg {
+        .Now(state) => s.updates = .Some(state)
+        .Look => {
+            if !s.has_dialog() { s.frame.settings.is_open = true }
+            c.run(.Update(.Check { is_asked: true }))
+        }
+        .Step(step) => c.run(.Update(move step))
+    }
+}
+
+/// The next step to a newer version, and how it goes.
+pub struct Offer {
+    /// What the button says.
+    pub label: str
+    /// Whether it says what is going on, and not what it does.
+    pub is_working: bool
+    /// Whether the app is about to start again. The settings have to stay until then.
+    pub is_installing: bool
+    pub status: str
+    pub problem: str
+    /// What the button does, or nothing when it can't be pressed.
+    pub run: Option<updates.Msg>
+}
+
+/// What there is to do, in an app that can update itself.
+pub fn offer(s: page.State) -> Option<Offer> {
+    if !page.is_app() { return .None }
+    let .Some(own) = s.updates else { return .None }
+    let wait = if own.phase is .Ready(_) { reason_to_wait(s) } else { "" }
+    .Some(Offer {
+        label: own.phase.label()
+        is_working: own.phase is .Checking | .Downloading { .. } | .Installing(_)
+        is_installing: own.phase is .Installing(_)
+        status: if !wait.is_empty() { wait.clone() } else { status_of(own.phase) }
+        problem: if own.phase is .Failed(step) { step.problem().text() } else { "" }
+        run: if wait.is_empty() { step_after(own.phase) } else { .None }
+    })
+}
+priv fn status_of(p: updates.Phase) -> str {
+    if p.version() is .Some(version) { updates.version_name(version) } else if p is .Current { updates.CURRENT } else { "" }
+}
+priv fn step_after(p: updates.Phase) -> Option<updates.Msg> {
+    match p {
+        .Idle | .Current | .Failed(_) => .Some(.Check { is_asked: true })
+        .Available(_) => .Some(.Download)
+        .Ready(_) => .Some(.Restart)
+        .Checking | .Downloading { .. } | .Installing(_) => .None
+    }
+}
+/// What has to happen before a restart, which would lose it, or nothing.
+priv fn reason_to_wait(s: page.State) -> str { if s.files.saving.open.is_empty() { "" } else { updates.SAVE_FIRST } }
+
+/// Shows the offer in the bar once there is a newer version.
+pub fn button(mut v: view.View<page.Msg>, s: page.State) {
+    let .Some(own) = s.updates else { return }
+    if own.phase.version() is .None && !(own.phase is .Failed(.Download | .Install)) { return }
+    let .Some(offer) = offer(s) else { return }
+    let has_problem = !offer.problem.is_empty()
+    v.button("desktop-update") { mut v =>
+        v.label(offer.label)
+        if offer.run is .None { v.attr(.AriaDisabled, "true") }
+        v.title("${offer.label} · ${if has_problem { offer.problem } else { offer.status }}")
+        // The settings show how another try goes, also when the look for a new version fails.
+        if has_problem { v.on_click(.Update(.Look)) } else if offer.run is .Some(step) { v.on_click(.Update(.Step(step.clone()))) }
+        // A download can be over before somebody lets go of the key that has started it.
+        v.on_key { key => if key.key == "Enter" && key.repeat { .Prevent } else { .Pass } }
+        icons.show(mut v, icon_of(own.phase), 16)
+        page.ui.steady(mut v, updates.LABELS) { mut v => if offer.is_working { page.ui.loading(mut v, offer.label) } else { v.text(offer.label) } }
+        if own.phase is .Downloading { percent, .. } {
+            v.el(.Progress, "") { mut v =>
+                v.label(offer.label)
+                v.attr(.Max, "100")
+                v.value("$percent")
+            }
+        }
+    }
+}
+priv fn icon_of(p: updates.Phase) -> icons.Icon {
+    match p {
+        .Failed(_) => icons.ROTATE_CW
+        .Ready(_) | .Installing(_) => icons.REFRESH_CW
+        _ => icons.DOWNLOAD
+    }
+}
