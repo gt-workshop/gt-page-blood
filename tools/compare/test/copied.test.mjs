@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { openBrowser } from '../browser.mjs';
+import { NOTHING } from '../clipboard.mjs';
 import { compareCopied } from '../native/copied.mjs';
 import { noise } from '../noise.mjs';
 import { readCopied } from '../page/copied.mjs';
@@ -68,6 +69,8 @@ test('whether something was copied at all', async () => {
   assert.deepEqual(await compare(undefined, clip(OURS)), [
     'Something was copied that the original doesn’t copy',
   ]);
+  // What was there before the scene stays when somebody cuts an empty selection.
+  assert.deepEqual(await compare({ 'text/plain': NOTHING }, undefined), []);
 });
 
 test('a copy in a page is told in lines, without the order of its styles', async () => {
