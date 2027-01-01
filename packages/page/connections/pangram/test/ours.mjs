@@ -39,6 +39,7 @@ fn stopped(signal: js.Signal) -> page.Msg needs { std.tasks.Tasks } {
     .Nothing
 }
 pub fn marks(s: page.State) -> Option<pangram.Marks> { if s.pangram is .Some(own) { own.marks() } else { .None } }
+pub fn is_checking(s: page.State) -> bool { s.pangram is .Some(own) && own.is_checking() }
 pub fn advice(c: Option<pangram.Confidence>) -> str { pangram.advice(c) }
 
 fn shown(mut v: view.View<page.Msg>, s: page.State) {
@@ -185,14 +186,16 @@ export class OurComputer extends Ours {
           advice: fast.advice(confidence),
         }))
       );
+    // Nothing is said in an empty document.
+    const isChecking =
+      fast.isChecking(this.state) && !!this.doc.textContent.trim();
     return {
       // As the editor puts them among the other notes.
       passages: find(marks.passages).sort(
         (a, b) => a.from - b.from || b.to - a.to
       ),
-      waiting: find(marks.waiting).map(place),
-      // Nothing is said in an empty document.
-      isChecking: marks.isChecking && !!this.doc.textContent.trim(),
+      waiting: isChecking ? find(marks.waiting ?? []).map(place) : [],
+      isChecking,
     };
   }
 }
