@@ -1,224 +1,195 @@
-import { few, h, library, p } from '../documents.mjs';
-import { inside, savedEditor, withEditor } from '../saved-editor.mjs';
+import { code, few, h, id, library, p, title } from '../documents.mjs';
+import { savedEditor } from '../editor.mjs';
 
 export const covers = [
   'remix/Frame.tsx',
   'remix/frameShell.ts',
-  'remix/useRevisions.ts',
   'remix/revisions.ts',
-  'remix/useRules.ts',
+  'remix/useRevisions.ts',
+  'remix/compiler.ts',
   'workspace/Workspace.tsx',
-  'workspace/appearance.js',
   'editor/pageDocument.ts',
 ];
 
-const file = ['button', /^Letter to Ada/, { in: ['banner'] }];
-const menu = { in: ['banner'] };
-const mine = () => ({ documents: few(), ...withEditor() });
-/** An editor that says which one it is, so that two of them can be told apart. */
-const another = (id, words) =>
-  savedEditor({
-    id,
-    js: savedEditor().js.replace('An editor of my own', words),
+/** Somebody who has the editor of GT Page as one of their own. */
+const withEditor = (more = {}) =>
+  saved(() => savedEditor(), { documents: few(), ...more });
+const saved = (editor, more) => async () => ({
+  ...more,
+  raw: { 'gt-page-build': await editor() },
+});
+
+const buttons = (answers) => `
+  export default function Page({ doc, ...page }) {
+    return <main>
+      <h1>{doc.title}</h1>
+      ${Object.entries(answers)
+        .map(
+          ([name, answer]) =>
+            `<button onClick={() => page.${answer}}>${name}</button>`
+        )
+        .join('\n')}
+    </main>;
+  }`;
+/** A small editor with a button for everything that it says to GT Page. */
+const withButtons = (answers, more) =>
+  saved(() => savedEditor({ 'Page.tsx': buttons(answers) }), {
+    documents: few(),
+    ...more,
   });
 
-/** A scene for things that the editor does, one after the other. */
-const does = (name, ...acts) => ({
-  name,
-  stored: mine(),
-  async play({ click, capture }) {
-    for (const act of acts) {
-      await click('button', act, inside);
-      await capture(act.toLowerCase());
-    }
-  },
-});
+const inside = (page) => page.frameLocator('.custom-frame');
+/** Clicks something in the editor. */
+async function press({ page, wait }, role, name) {
+  await inside(page).getByRole(role, { name, exact: true }).click();
+  await wait(1000);
+}
+/** Puts the caret at the end of a paragraph in the editor. */
+async function goTo({ page, press, wait }, text) {
+  await inside(page).getByText(text).first().click();
+  await wait(1000);
+  await press('End');
+}
+
+const file = (name) => ['button', name, { in: ['banner'] }];
+const row = { in: ['banner'] };
+const named = (name) => ['button', `${name} · GT Page document`];
 
 export const scenes = [
   {
-    name: 'it’s there instead of the one of GT Page',
-    stored: mine(),
+    name: 'shows a document',
+    stored: withEditor(),
     async play({ click, capture }) {
-      await capture('with a document');
-      await click('button', /^Groceries/, { in: ['complementary'] });
-      await capture('with another one');
-      await click('button', /^Groceries/, menu);
-      await capture('the menu of the file');
+      await capture('the first one');
+      await click(...named('Groceries'));
+      await capture('another one');
     },
   },
   {
-    name: 'before the program is there',
-    stored: mine(),
-    holds: ['scripts'],
-    opening: 0,
-    async play({ release, capture }) {
-      await capture('as the server sends it');
-      await release('scripts');
-      await capture('started');
-    },
-  },
-  { name: 'in the dark', theme: 'dark', stored: mine() },
-  { name: 'in a narrow window', size: [420, 700], stored: mine() },
-  {
-    name: 'in the app',
-    app: {},
-    stored: mine(),
-    async play({ click, capture }) {
-      await capture('with a document');
-      await click('button', 'Ask another computer', inside);
-      await capture('what it can’t reach');
-      await click('button', 'Fail', inside);
-      await capture('it breaks');
-    },
-  },
-  {
-    name: 'the one of GT Page comes back',
-    stored: mine(),
-    async play({ click, reload, capture }) {
-      await click(...file);
-      await click('button', 'Restore default editor', menu);
-      await capture('back');
+    name: 'somebody writes in it',
+    stored: withEditor(),
+    async play({ reload, capture, type, ...steps }) {
+      await goTo(steps, 'The river was high');
+      await type(' It rained, and was very cold.');
+      await capture('written');
       await reload();
-      await capture('after the page loads again');
+      await capture('still there after the page loads again');
     },
   },
   {
-    name: 'the editor before it comes back',
-    stored: {
-      documents: few(),
-      ...withEditor(
-        another('editor-2', 'The newer one'),
-        another('editor-1', 'The older one')
-      ),
-    },
-    async play({ click, capture }) {
-      await click(...file);
-      await capture('the menu of the file');
-      await click('button', 'Undo editor change', menu);
-      await capture('the older one');
-      await click(...file);
-      await capture('no other change to undo');
+    name: 'an empty document takes the focus',
+    stored: withEditor(),
+    async play({ click, type, capture }) {
+      await click('button', 'New document');
+      await capture('empty');
+      await type('# Winter');
+      await capture('written');
     },
   },
   {
-    name: 'the first change of the editor is undone',
-    stored: { documents: few(), ...withEditor(savedEditor(), null) },
-    async play({ click, capture }) {
-      await click(...file);
-      await click('button', 'Undo editor change', menu);
+    name: 'its document gets another name',
+    stored: withEditor(),
+    async play({ click, type, press, capture }) {
+      await click(...file('Letter to Ada'));
+      await click('button', 'Rename', row);
+      await type('For Ada');
+      await press('Enter');
       await capture();
     },
   },
   {
-    name: 'a change of another tab can’t be undone here',
-    stored: {
-      documents: few(),
-      ...withEditor(),
-      session: { 'gt-page-previous-build': 'editor-7\nnull' },
-    },
+    name: 'its document leads to headings',
+    size: [1280, 500],
+    stored: withEditor({
+      documents: library({
+        title: 'Rivers',
+        content: [
+          title('Rivers'),
+          ...['Spring', 'Summer', 'Autumn'].flatMap((name) => [
+            h(2, name),
+            p(`In ${name.toLowerCase()} the river is quiet. `.repeat(20)),
+          ]),
+        ],
+      }),
+    }),
     async play({ click, capture }) {
-      await click(...file);
-      await capture('the menu of the file');
+      await click('button', 'Autumn');
+      await capture('goes there');
+      await click('button', 'Spring');
+      await capture('and back');
+      await click('button', 'Spring');
+      await capture('twice to the same one');
     },
   },
   {
-    name: 'another tab has saved another editor meanwhile',
-    stored: mine(),
-    async play({ page, click, capture }) {
-      const other = JSON.stringify(another('editor-9', 'The one of the tab'));
-      await page.evaluate(
-        (other) => localStorage.setItem('gt-page-build', other),
-        other
-      );
-      await click(...file);
-      await click('button', 'Restore default editor', menu);
-      await capture('it says so');
-      await click('button', 'Dismiss');
-      await capture('dismissed');
+    name: 'its writing notes are closed and opened',
+    stored: withEditor({
+      documents: library(
+        { title: 'Letter', content: 'The letter was written by Ada.' },
+        { title: 'Groceries', content: 'The bread was made by Bo.' }
+      ),
+    }),
+    async play({ click, reload, capture, ...steps }) {
+      const notes = ['button', 'Toggle writing suggestions'];
+      await capture('open');
+      await click(...notes);
+      await capture('closed');
+      await reload();
+      await capture('still closed after the page loads again');
+      await click(...named('Groceries'));
+      await click(...notes);
+      await capture('open again in another document');
+      await press(steps, 'button', 'Dismiss comment');
+      await capture('read one');
     },
   },
   {
-    name: 'an editor for an older form of documents',
-    stored: {
-      documents: few(),
-      ...withEditor(savedEditor({ documentVersion: 3 })),
-    },
-    async play({ click, capture }) {
-      await capture('it says so');
-      await click('button', 'Dismiss');
-      await capture('dismissed');
-      await click(...file);
-      await capture('the menu of the file');
-      await click('button', 'Restore default editor', menu);
-      await capture('gone');
+    name: 'its window becomes smaller',
+    stored: withEditor(),
+    async play({ resize, capture }) {
+      await resize(1000, 700);
+      await capture('without the library');
+      await resize(600, 700);
+      await capture('small');
     },
   },
-  ...[
-    ['that isn’t JSON', { raw: { 'gt-page-build': '{"id": "editor-1"' } }],
-    ['without a program', withEditor(savedEditor({ js: undefined }))],
-    ['that is empty', { raw: { 'gt-page-build': 'null' } }],
-  ].map(([name, kept]) => ({
-    name: `an editor ${name}`,
-    stored: { documents: few(), ...kept },
-    async play({ click, capture }) {
-      await capture('with the one of GT Page');
-      await click(...file);
-      await capture('the menu of the file');
-    },
-  })),
   {
-    name: 'in safe mode',
-    address: '/?safe=1',
-    stored: mine(),
-    async play({ click, capture }) {
-      await capture('with the one of GT Page');
-      await click(...file);
-      await capture('the menu of the file');
+    name: 'its settings of the checks',
+    stored: withEditor({
+      documents: library({
+        title: 'Letter',
+        content: 'The letter was written by Ada. It was very, very long.',
+      }),
+    }),
+    async play({ capture, reload, ...steps }) {
+      await press(steps, 'button', /^Readability/);
+      await press(steps, 'button', 'Manage rules');
+      await press(steps, 'switch', 'Passive voice');
+      await capture('one is off');
+      await reload();
+      await capture('still off after the page loads again');
     },
   },
-  does('it changes the document', 'Change the title', 'Change the text'),
   {
-    name: 'the document is changed around it',
-    stored: mine(),
-    async play({ click, type, press, capture }) {
-      await click('button', 'More actions for “Letter to Ada”');
-      await click('button', 'Rename', { in: ['complementary'] });
-      await type('Letter to Grace');
-      await press('Enter');
-      await capture('renamed');
-      await click('button', 'Change the title', inside);
-      await capture('renamed by the editor');
-    },
+    name: 'it colors code',
+    stored: withEditor({
+      documents: library({
+        title: 'Code',
+        content: [
+          code('js', 'const river = `high`;\nexport { river };'),
+          code('', 'no language'),
+          code('css', 'p { color: red }'),
+        ],
+      }),
+    }),
   },
-  ...[
-    'Send a number as the title',
-    'Send a paragraph as the document',
-    'Send something unknown',
-    'Send a change without a change',
-    'Send broken settings',
-  ].map((act) => ({
-    name: `it does wrong: ${act.toLowerCase()}`,
-    stored: mine(),
-    async play({ click, capture }) {
-      await click('button', act, inside);
-      await capture('it says so');
-      await click('button', 'Restore default editor', { in: ['alert'] });
-      await capture('with the one of GT Page');
-    },
-  })),
-  does(
-    'it changes the settings',
-    'Count fewer sentences as hard',
-    'Open or close the notes',
-    'Make the notes wider',
-    'Give the notes their own width',
-    'Send a word as the width'
-  ),
-  does('it has code colored', 'Color some code', 'Color what is no code'),
   {
-    name: 'it has the rules run',
-    stored: {
-      ...mine(),
+    name: 'it uses the saved rules',
+    stored: withEditor({
+      documents: library({
+        title: 'Rivers',
+        content: 'The river runs past the old mill. A river is a river.',
+      }),
       rules: [
         {
           id: 'rivers',
@@ -226,87 +197,276 @@ export const scenes = [
           description: 'Say which one it is.',
           color: '#0a7d4f',
           source: `function detect(text: string) {
-  return [...text.matchAll(/river/gi)].map((match) => ({
+  return [...text.matchAll(/river/g)].map((match) => ({
     start: match.index,
     end: match.index + match[0].length,
   }));
 }`,
         },
+        {
+          id: 'broken',
+          name: 'Broken',
+          description: 'It doesn’t work.',
+          color: '#c0392b',
+          source: 'function detect(text) {',
+        },
       ],
-    },
-    async play({ click, capture }) {
-      await click('button', 'Run the rules', inside);
-      await capture('what they find');
-      await click('button', 'Run the rules on a number', inside);
-      await capture('nothing');
+    }),
+    async play({ capture, type, ...steps }) {
+      await capture('at rest');
+      await goTo(steps, 'The river runs');
+      await type(' Then the river rose.');
+      await capture('after somebody wrote');
+      await press(steps, 'button', /^Readability/);
+      await capture('their groups');
+      await press(steps, 'button', 'Manage rules');
+      await capture('among the rules');
+      await press(steps, 'switch', 'Rivers');
+      await capture('one is off');
     },
   },
-  does('there are no rules', 'Run the rules'),
   {
-    name: 'it gets what changes in GT Page',
-    stored: {
-      documents: library({
-        title: 'With headings',
-        content: [h(2, 'The first part'), p('Text.'), h(2, 'The second part')],
-      }),
-      ...withEditor(),
+    name: 'everything is selected with a key',
+    stored: withEditor(),
+    async play({ find, press, type, capture }) {
+      await press('Mod+a');
+      await capture('from the page around it');
+      await type('New');
+      await capture('and replaced');
+      await find(...file('Letter to Ada')).focus();
+      await press('Mod+a');
+      await capture('from a button');
     },
-    async play({ click, clickText, capture }) {
-      await capture('at first');
-      await click('button', 'Toggle theme');
+  },
+  {
+    name: 'in the dark',
+    theme: 'dark',
+    stored: withEditor(),
+    async play({ click, capture }) {
       await capture('dark');
-      await clickText('The second part', { within: 'aside' });
-      await capture('a heading of the outline');
+      await click('button', 'Toggle theme');
+      await capture('light');
     },
   },
   {
-    name: 'selecting everything',
-    stored: mine(),
-    async play({ click, press, capture }) {
-      await click('button', 'Toggle library');
-      await press('Mod+a');
-      await capture('the editor does it');
-      await click('textbox', 'Notes', inside);
-      await press('Mod+a');
-      await capture('in a field of the editor');
+    name: 'on a phone',
+    phone: true,
+    stored: withEditor(),
+  },
+  {
+    name: 'a picture and its fonts',
+    stored: withEditor({
+      documents: library({
+        title: 'Mountains',
+        content: [
+          p('Look:'),
+          {
+            type: 'image',
+            attrs: { src: '/landscape.svg', alt: 'Mountains', title: null },
+          },
+        ],
+      }),
+    }),
+  },
+  {
+    name: 'the file menu',
+    stored: withEditor(),
+    async play({ click, reload, capture }) {
+      await click(...file('Letter to Ada'));
+      await capture('offers the editor of GT Page');
+      await click('button', 'Restore default editor', row);
+      await capture('which opens');
+      await click(...file('Letter to Ada'));
+      await capture('and offers nothing more');
+      await reload();
+      await capture('also after the page loads again');
     },
   },
   {
-    name: 'a new document has the focus in it',
-    stored: mine(),
+    name: 'its last change is undone',
+    stored: async () => {
+      const before = await savedEditor(
+        { 'Page.tsx': buttons({ Before: 'onPanel(false)' }) },
+        { id: 'before' }
+      );
+      return {
+        documents: few(),
+        raw: { 'gt-page-build': await savedEditor() },
+        session: { 'gt-page-previous-build': `their-editor\n${before}` },
+      };
+    },
     async play({ click, capture }) {
-      await click('button', 'New document');
+      await click(...file('Letter to Ada'));
+      await capture('the menu offers it');
+      await click('button', 'Undo editor change', row);
+      await capture('the one before it');
+      await click(...file('Letter to Ada'));
+      await capture('without another one');
+    },
+  },
+  {
+    name: 'its first change is undone',
+    stored: async () => ({
+      documents: few(),
+      raw: { 'gt-page-build': await savedEditor() },
+      session: { 'gt-page-previous-build': 'their-editor\nnull' },
+    }),
+    async play({ click, capture }) {
+      await click(...file('Letter to Ada'));
+      await click('button', 'Undo editor change', row);
       await capture();
     },
   },
-  ...['Fail', 'Fail a moment later'].map((act) => ({
-    name: `it breaks: ${act.toLowerCase()}`,
-    stored: mine(),
-    async play({ click, capture }) {
-      await click('button', act, inside);
-      await capture('it says so');
+  {
+    name: 'another tab has changed it',
+    stored: withEditor(),
+    async play({ page, click, capture }) {
+      await page.evaluate(() => {
+        const now = JSON.parse(localStorage.getItem('gt-page-build'));
+        const other = JSON.stringify({ ...now, id: 'other', js: '' });
+        localStorage.setItem('gt-page-build', other);
+      });
+      await click(...file('Letter to Ada'));
+      await click('button', 'Restore default editor', row);
+      await capture('so this one can’t');
       await click('button', 'Dismiss');
-      await capture('dismissed');
+      await capture('read');
     },
-  })),
-  ...[
-    ['when it starts', 'throw new Error("No")'],
-    ['with a program that isn’t one', 'const = 3'],
-    ['without a page', 'globalThis.React = {}'],
-  ].map(([name, js]) => ({
-    name: `it breaks ${name}`,
-    stored: { documents: few(), ...withEditor(savedEditor({ js })) },
+  },
+  {
+    name: 'it is too old',
+    stored: async () => ({
+      documents: few(),
+      raw: {
+        'gt-page-build': await savedEditor(undefined, { documentVersion: 3 }),
+      },
+    }),
     async play({ click, capture }) {
-      await capture('it says so');
-      await click('button', 'Restore default editor', { in: ['alert'] });
-      await capture('with the one of GT Page');
+      await capture('says so');
+      await click(...file('Letter to Ada'));
+      await capture('the menu');
+      await click('button', 'Dismiss');
+      await capture('read');
+      await click(...file('Letter to Ada'));
+      await click('button', 'Restore default editor', row);
+      await capture('gone');
     },
-  })),
-  does(
-    'what it can’t reach',
-    'Ask another computer',
-    'Look into the storage',
-    'Open a window',
-    'Go somewhere else'
-  ),
+  },
+  {
+    name: 'it can’t be read',
+    stored: { documents: few(), raw: { 'gt-page-build': '{"id":"half' } },
+    async play({ click, capture }) {
+      await click(...file('Letter to Ada'));
+      await capture();
+    },
+  },
+  {
+    name: 'it never starts',
+    stored: saved(
+      () =>
+        savedEditor({ 'Page.tsx': 'throw new Error("No"); export default 1' }),
+      { documents: few() }
+    ),
+    async play({ click, capture }) {
+      await capture('says so');
+      await click('button', 'Restore default editor');
+      await capture('without it');
+    },
+  },
+  {
+    name: 'it stops working',
+    stored: withButtons({ Stop: 'nothing.at.all' }),
+    async play({ click, capture, ...steps }) {
+      await press(steps, 'button', 'Stop');
+      await capture('says so');
+      await click('button', 'Dismiss');
+      await capture('read');
+    },
+  },
+  {
+    name: 'what it says is wrong',
+    stored: withButtons({
+      Title: 'onChange({ title: 7 })',
+      Nothing: 'onChange({})',
+      Paragraph: 'onChange({ content: { type: "paragraph" } })',
+      Unknown: 'onChange({ content: { type: "castle" } })',
+      Empty: 'onChange({ content: { type: "doc", content: [] } })',
+      Settings: 'onSettings({ target: 1 })',
+      Good: 'onChange({ title: "Good" })',
+    }),
+    async play({ click, capture, ...steps }) {
+      for (const name of [
+        'Title',
+        'Nothing',
+        'Paragraph',
+        'Unknown',
+        'Empty',
+        'Settings',
+      ]) {
+        await press(steps, 'button', name);
+        await capture(name);
+        await click('button', 'Dismiss');
+      }
+      await press(steps, 'button', 'Good');
+      await capture('Good');
+    },
+  },
+  {
+    name: 'it hides and shows the writing notes',
+    stored: withButtons({
+      Hide: 'onPanel(false)',
+      Show: 'onPanel(true)',
+      Wide: 'onWritingWidth(400)',
+      Usual: 'onWritingWidth(null)',
+    }),
+    async play({ capture, ...steps }) {
+      for (const name of ['Hide', 'Show', 'Wide', 'Usual']) {
+        await press(steps, 'button', name);
+        await capture(name);
+      }
+    },
+  },
+  {
+    name: 'a document that only an account can read',
+    stored: withEditor({
+      documents: library(
+        { title: 'Private', content: 'Only for us.', githubAccess: 'private' },
+        { title: 'Ours', content: 'For everybody.' }
+      ),
+    }),
+    async play({ click, capture }) {
+      await capture('opens in the editor of GT Page');
+      await click(...named('Ours'));
+      await capture('another one in theirs');
+      await click(...named('Private'));
+      await capture('and back');
+    },
+  },
+  {
+    name: 'an earlier version of its document comes back',
+    stored: withEditor({
+      versions: [
+        {
+          ...few()[0],
+          id: id(1),
+          content: { type: 'doc', content: [p('As it was before.')] },
+          updatedAt: Date.parse('2026-01-15T12:30:00Z'),
+        },
+      ],
+    }),
+    async play({ click, capture }) {
+      await click('button', 'Version history');
+      await click('button', 'Restore', { in: ['dialog'] });
+      await capture();
+    },
+  },
+  {
+    name: 'none in safe mode',
+    address: '/?safe=1',
+    stored: withEditor(),
+    async play({ click, capture }) {
+      await click(...file('Letter to Ada'));
+      await capture();
+    },
+  },
 ];

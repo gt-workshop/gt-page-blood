@@ -13,7 +13,7 @@ import { makeCertificate, openFront } from './speed/front.mjs';
 import { PARTS } from './speed/parts.mjs';
 
 const { chromium } = createRequire(
-  new URL('../../apps/desktop/package.json', import.meta.url)
+  new URL('../../apps/web/package.json', import.meta.url)
 )('playwright-core');
 /** What the original needed, for the times when it isn't running. */
 const SAVED = new URL('original.json', import.meta.url);

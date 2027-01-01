@@ -166,9 +166,7 @@ export async function play(
         ...scene.sites,
       },
       origin,
-      configure:
-        !scene.app &&
-        (google ? configure : scene.google === false && unset),
+      configure: changeFor(scene),
     });
     const { context, page, devtools, outside, time } = app;
     const host =
@@ -252,6 +250,12 @@ export async function play(
     await Promise.all(contexts.map((context) => context.close()));
   }
   return { captures, failure };
+}
+
+/** What changes the scripts on their way. Scenes of the app have their settings from the build. */
+function changeFor({ app, google }) {
+  if (google === false) return unset;
+  return google && !app && configure;
 }
 
 /** Puts documents and settings into the browser before the app opens. */
