@@ -42,10 +42,11 @@ export class Computer {
   }
 
   /** What the app answers a browser that comes back from a sign-in. */
-  #visit(address, { method = 'GET', headers = {}, body } = {}) {
+  #visit(address, { headers = {}, ...request } = {}) {
     const { host } = new URL(COMPANION);
-    const all = { ...headers, host };
-    return this.visit(new Request(address, { method, headers: all, body }));
+    return this.visit(
+      new Request(address, { ...request, headers: { ...headers, host } })
+    );
   }
 
   /** Brings a browser back from a sign-in, and notes what the person sees there. */

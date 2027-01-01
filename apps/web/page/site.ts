@@ -17,7 +17,7 @@ import { visitors } from './visitors.ts';
 /** The original holds the styles, the fonts and the pictures until it is gone. */
 const original = join(root, 'apps/page');
 const files = join(original, 'public');
-const style = (path: string) => join(original, 'src', path);
+export const style = (path: string) => join(original, 'src', path);
 
 /** What every page loads, before styles of its own. */
 export const SHEETS = [
