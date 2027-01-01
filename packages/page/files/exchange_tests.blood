@@ -1,0 +1,126 @@
+namespace page.files
+
+/// Two documents, of which the first has the picture of the sample.
+priv fn lakes() -> Vec<library.Document> {
+    let picture = json.object()
+    picture.put("src", json.text(library.LANDSCAPE))
+    picture.put("alt", json.text("A lake"))
+    let image = json.object()
+    image.put("type", json.text("image"))
+    image.put("attrs", picture.done())
+    let content = library.page_of([page.block_of("heading", "Lakes"), image.done()])
+    let plain = page.page_with("b", "Notes.md", [("paragraph", "Snow.")])
+    plain.updated_at = 1.0
+    [library.Document { id: "a", title: "", content, created_at: 0.0, updated_at: 2.0 }, plain]
+}
+/// Puts the picture where GT Page keeps it.
+priv fn draw_lake() needs { page.Desk } { host.Stock.put(host.Turn.new(.Get, library.LANDSCAPE, 200, "<svg/>")) }
+
+/// Chooses files with these names in the field that the menu opens.
+priv fn chooses(mut p: page.Person, names: Vec<str>) -> bool needs { library.Store, page.Desk } {
+    let t = p.tree()
+    let i = t.nodes.find_index { n => n.name == "import" } ?? return false
+    p.does(t, i.to_u32(), .Change, .Files([view.File { name: names[i].clone(), slot: i.to_u32() } for i in 0..names.len()]))
+}
+/// Chooses something in the menu of the open document.
+priv fn picks(mut p: page.Person, document: str, item: str) -> bool needs { library.Store, page.Desk } { p.press(document) && p.press(item) }
+
+test "a file becomes a document on top of the others" {
+    provide { page.Desk, library.Store.Brief(lakes()) } {
+        let p = page.open_page(1280.0)
+        assert picks(mut p, "Lakes", IMPORT) && p.asks().ends_with("press import")
+        provide { view.Files.Told(["# Ice\n\nCold."]) } { assert chooses(mut p, ["ice.md"]) }
+        assert p.names() == "ice Lakes Notes.md" && p.s.files.name_of(p.s.files.active) == "ice"
+        assert library.Store.list()?.len() == 3
+        assert chooses(mut p, []) && p.names() == "ice Lakes Notes.md"
+    }
+}
+
+test "a file that can't be read says so" {
+    provide { page.Desk, library.Store.Brief(lakes()) } {
+        let p = page.open_page(1280.0)
+        provide { view.Files.Told(["{"]) } { assert chooses(mut p, ["copy.json"]) }
+        assert p.names() == "Lakes Notes.md" && p.reads("warning") == "${library.IMPORT_FAILED.text()} Dismiss"
+        assert p.press("Dismiss") && !p.sees("warning")
+        // Somebody can have deleted it by the time it is read.
+        assert chooses(mut p, ["gone.md"]) && p.reads("warning") == "${library.IMPORT_FAILED.text()} Dismiss"
+    }
+}
+
+test "a document is copied as MDX, and the window says so for two seconds" {
+    provide { page.Desk, library.Store.Brief(lakes()) } {
+        draw_lake()
+        let p = page.open_page(1280.0)
+        assert picks(mut p, "Lakes", COPY_MDX) && p.reads("warning") == COPIED
+        assert host.Clipboard.read_text()? == "# Lakes\n\n![A lake][image-1]\n\n[image-1]: data:image/svg+xml;base64,PHN2Zy8+\n"
+        // It is about that document.
+        p.tell(.Files(.Open("b")))
+        assert !p.sees("warning")
+        p.tell(.Files(.Open("a")))
+        assert p.sees("warning")
+        p.ring("copied")
+        assert !p.sees("warning") && p.timers.find_index({ timer => timer.0 == "copied" }) is .None
+    }
+}
+
+test "a copy that works takes back what was said about the last one" {
+    provide { page.Desk, library.Store.Brief(lakes()) } {
+        let p = page.open_page(1280.0)
+        p.tell(.Files(.Open("b")))
+        host.Board.refuse(true)
+        assert picks(mut p, "Notes.md", COPY_MDX) && p.reads("warning") == "${library.COPY_FAILED.text()} Dismiss"
+        host.Board.refuse(false)
+        assert picks(mut p, "Notes.md", COPY_MDX) && p.reads("warning") == COPIED
+        // Nothing else that went wrong goes away with it.
+        p.tell(.Warn("Broken."))
+        assert picks(mut p, "Notes.md", COPY_MDX) && p.reads("warning") == "Broken. Dismiss"
+        p.tell(.DismissWarning)
+        assert p.reads("warning") == COPIED
+    }
+}
+
+test "a document is given as a file" {
+    provide { page.Desk, library.Store.Brief(lakes()) } {
+        draw_lake()
+        let p = page.open_page(1280.0)
+        assert picks(mut p, "Lakes", DOWNLOAD_MARKDOWN) && !p.sees("warning")
+        p.tell(.Files(.Open("b")))
+        assert picks(mut p, "Notes.md", DOWNLOAD_MDX)
+        let files = host.Saved.files()
+        assert files.len() == 2 && files[0].name == "Lakes.md" && files[0].text.starts_with("# Lakes\n\n![A lake][image-1]")
+        std.test.assert_eq("mdx", files[1], host.TextFile { name: "Notes.mdx", kind: "text/mdx;charset=utf-8", text: "Snow.\n" })
+    }
+}
+
+test "a document whose picture is missing isn't given" {
+    provide { page.Desk, library.Store.Brief(lakes()) } {
+        host.Stock.put(host.Turn.new(.Get, library.LANDSCAPE, 404, ""))
+        let p = page.open_page(1280.0)
+        assert picks(mut p, "Lakes", COPY_MDX) && p.reads("warning") == "${library.NO_ILLUSTRATION.text()} Dismiss"
+        assert p.press("Dismiss") && picks(mut p, "Lakes", DOWNLOAD_MDX) && p.reads("warning") == "${library.NO_ILLUSTRATION.text()} Dismiss"
+        assert host.Saved.files().is_empty()
+    }
+    // Without a connection it is the same as a browser that says no.
+    provide { page.Desk, library.Store.Brief(lakes()) } {
+        let p = page.open_page(1280.0)
+        assert picks(mut p, "Lakes", DOWNLOAD_MDX) && p.reads("warning") == "${library.DOWNLOAD_FAILED.text()} Dismiss"
+    }
+}
+
+test "the app's own menu does nothing while something else is going on" {
+    provide { page.Desk, library.Store.Brief(lakes()) } {
+        let p = page.open_page(1280.0)
+        let read = page.Msg.Files(.Exchange(.Menu(.Import { name: "ice.txt", text: "Cold." })))
+        p.tell(read.clone())
+        assert p.names() == "ice Lakes Notes.md"
+        p.tell(.Files(.Exchange(.Menu(.New))))
+        assert p.names() == "Untitled ice Lakes Notes.md"
+        assert p.press("Settings")
+        p.tell(.Files(.Exchange(.Menu(.New))))
+        p.tell(read.clone())
+        assert p.press("Close") && p.names() == "Untitled ice Lakes Notes.md"
+        p.s.files.is_ready = false
+        p.tell(move read)
+        assert p.names() == "Untitled ice Lakes Notes.md"
+    }
+}
