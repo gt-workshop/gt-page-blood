@@ -113,3 +113,40 @@ test(`30 selected texts look as in Chrome, from seed ${seed}`, (t) => {
   });
   return expectSame(t, list, r);
 });
+
+test('words in six scripts of India look as in Chrome', (t) => {
+  const texts = [
+    'नमस्ते दुनिया, त्योहार की शुभकामनाएँ',
+    'বিশ্বের প্রত্যেক ব্যক্তি স্বাধীন',
+    'ਪੰਜਾਬੀ ਵਿੱਚ ਪ੍ਰਬੰਧ',
+    'ગુજરાતી વ્યક્તિ અને સ્વતંત્રતા',
+    'ଓଡ଼ିଆ ବ୍ୟକ୍ତି ଏବଂ ସ୍ୱାଧୀନତା',
+    'നിങ്ങൾക്കും സ്വന്തം കുറിപ്പുകൾ ഉപയോഗിക്കുന്നു, പുതിയ മാറ്റം',
+  ];
+  const r = randomFrom(1);
+  const plain = paragraphOf(r, NONE);
+  const list = texts.flatMap((text) =>
+    [
+      [16, 400],
+      [32, 400],
+      [32, 700],
+    ].map(([size, weight]) => ({
+      ...plain,
+      width: 1000,
+      look: {
+        ...plain.look,
+        ...{ family: 0, size, weight, spacing: 0, italic: false, height: 1.5 },
+        ...{ tabular: false, ligatures: true, forms: [] },
+      },
+      parts: [{ text }],
+      questions: [],
+    }))
+  );
+  // A part of a word that is selected has another color than the rest of it.
+  const colors = { ground: [180, 215, 255], ink: [200, 30, 30] };
+  const chosen = list.slice(-2).map((p) => ({
+    ...p,
+    selected: { from: 3, to: 29, ...colors, isBefore: false },
+  }));
+  return expectSame(t, [...list, ...chosen], r);
+});
