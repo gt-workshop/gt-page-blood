@@ -1,0 +1,171 @@
+/// Plays what somebody does with documents in the window of GT Page, which nobody sees, and prints what there is after every
+/// step.
+///
+/// The arguments are the folder with the app's files, as `apps/native/build/resources.ts` writes it, an empty folder for what
+/// belongs to the person, a file with sessions, one in each line, and the width and the height of the window. An answer is a
+/// line too.
+namespace page.native.sessions
+
+/// A document, and what somebody does with it.
+@derive(json.Json)
+priv struct Session { doc: json.Value, is_dark: bool, steps: Vec<Act> }
+
+@derive(json.Json)
+priv enum Act {
+    Key { key: str, shift: bool, ctrl: bool, alt: bool, meta: bool }
+    /// A point of the document, counted from its corner, or of the window.
+    Mouse { what: str, in_document: bool, x: f64, y: f64, button: u32, shift: bool, ctrl: bool, alt: bool, meta: bool }
+    Wheel { x: f64, y: f64 }
+    Wait { ms: u64 }
+    /// Something is selected, by positions that count units of UTF-16.
+    Select { what: str, anchor: u64, head: u64 }
+    /// Keeps a picture of the window.
+    Picture { path: str }
+    Nothing
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemFs, std.sys.Random.Live, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        if args.len() < 5 {
+            std.sys.Stdio.eprintln("Needs RESOURCES HOME SESSIONS WIDTH HEIGHT")
+            return 2
+        }
+        let (resources, home) = (args[0].clone(), args[1].clone())
+        let size = ((try std.num.parse_f64(args[3])).ok() ?? 1200.0, (try std.num.parse_f64(args[4])).ok() ?? 800.0)
+        let text = std.sys.Fs.read_text(args[2]) ?? return 3
+        let sessions: Vec<Session> = []
+        for line in text.split("\n") {
+            if line.is_empty() { continue }
+            sessions.push(json.decode<Session>(line) catch {
+                problem => {
+                    std.sys.Stdio.eprintln("$problem")
+                    return 4
+                }
+            })
+        }
+        put_documents(sessions, home) ?? return 5
+        provide {
+            std.sys.Clock.Test, access.native.System, lines.native.CoreText, lines.native.Fonts(page.native.fonts(resources)), ui.WindowHost
+            host.native.Settings("$home/settings.jsonl"), library.native.Folder("$home/documents", .None), host.Net.Bare, host.Clipboard.Brief
+            host.Window.Brief, view.Files.Bare, library.Downloads.Straight, highlight.native.InFolder("$resources/grammars")
+            page.native.Pictures(resources), github.Trees.Brief, pangram.Memory.Brief, page.native.Desk, Still, Accounts
+        } {
+            scope {
+                let tasks = fork { page.native.work() }
+                let o = page.native.Opening { resources: resources.clone(), width: size.0, height: size.1, is_hidden: true }
+                let code = play_all(sessions, move o)
+                tasks.cancel()
+                code
+            }
+        }
+    }
+}
+/// Nobody has to be roused, because the window looks for news all the time.
+layer Still: page.native.Alarm { fn ring() { } }
+/// The accounts of the app are in the library, but nobody can connect one.
+layer Accounts: page.native.Shell needs { host.Settings, pangram.Memory } {
+    fn equip(mut s: page.State) { page.connections.add(mut s, "trial") }
+}
+
+/// Puts the documents of all sessions into the library.
+priv fn put_documents(sessions: Vec<Session>, home: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$home/documents/versions")?
+    for i in 0..sessions.len() {
+        let id = id_of(i)
+        let o = json.object()
+        o.put("id", json.text(id))
+        o.put("title", json.text("Test"))
+        o.put("content", sessions[i].doc.clone())
+        for name in ["createdAt", "updatedAt"] { o.put(name, json.number(1.0 + i.to_f64())) }
+        o.put("formatVersion", json.number(4.0))
+        std.sys.Fs.write("$home/documents/$id.json", std.bytes.of_str(o.done().write()))?
+    }
+}
+priv fn id_of(i: u64) -> str { "4fde4ff8-0000-4000-8000-${100000000000 + i}" }
+
+/// Plays all sessions in one window, and prints what there was to see in each, as a list in JSON.
+priv fn play_all(sessions: Vec<Session>, move o: page.native.Opening) -> u8
+    needs { page.native.Errands, page.native.Shell, access.native.System, host.Clipboard, host.Settings, lines.Measure, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Fs, std.sys.Stdio, ui.WindowHost } {
+    let window = page.native.open(move o) catch {
+        page.native.NotOpened.NoWindow => { std.sys.Stdio.eprintln("There is no window"); return 1 }
+        page.native.NotOpened.NoStyles { problem } => { std.sys.Stdio.eprintln(problem); return 1 }
+    }
+    let is_dark = false
+    for i in 0..sessions.len() {
+        if !open_document(mut window, id_of(i)) {
+            std.sys.Stdio.write_out("\"The document doesn't open\"\n") ?? return 1
+            continue
+        }
+        if sessions[i].is_dark != is_dark {
+            is_dark = !is_dark
+            window.send(.Frame(.ToggleTheme))
+        }
+        for _ in 0..4 { go_on(mut window) }
+        std.sys.Stdio.write_out("${play(mut window, sessions[i])}\n") ?? return 1
+    }
+    window.close()
+    0
+}
+/// Opens a document, once the library knows it, and says whether it is there.
+priv fn open_document(mut w: page.native.Window, id: str) -> bool
+    needs { page.native.Errands, access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Fs, ui.WindowHost } {
+    let began = std.perf.now_ns()
+    while std.perf.now_ns() - began < LONGEST {
+        post(w, ui.engine.EV_TICK, 0, 0, 0)
+        let _ = w.step(2.0)
+        if w.program.desk.state.editor.open is .Some(o) {
+            if o.id == id { return true }
+            w.send(.Files(.Open(id.clone())))
+        }
+        std.sys.Clock.TestControl.advance(std.time.millis(20))
+    }
+    false
+}
+/// How long the computer has to open a document, in nanoseconds.
+priv const LONGEST: u64 = 20000000000
+
+/// Lets the window do all that it can do now.
+priv fn go_on(mut w: page.native.Window)
+    needs { page.native.Errands, access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    for _ in 0..2 {
+        post(w, ui.engine.EV_TICK, 0, 0, 0)
+        let _ = w.step(0.0)
+    }
+}
+priv fn post(w: page.native.Window, kind: u32, a: i32, b: i32, mods: u32) needs { ui.WindowHost } {
+    let _ = w.program.screen.window.ui.post_event(kind, mods, a, b)
+}
+
+/// Plays one session, and gives what there was to see after each step.
+priv fn play(mut w: page.native.Window, s: Session) -> str
+    needs { page.native.Errands, access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Fs, ui.WindowHost } {
+    let out: Vec<json.Value> = []
+    for act in s.steps {
+        let began = std.perf.now_ns()
+        play_act(mut w, act)
+        go_on(mut w)
+        out.push(seen(w, (std.perf.now_ns() - began).to_f64() / 1.0e6))
+    }
+    json.list(move out).write()
+}
+
+/// What there is now: the document, what is selected in it, and where the document and the cursor are.
+priv fn seen(w: page.native.Window, took: f64) -> json.Value {
+    let out = json.object()
+    out.put("ms", json.number(took))
+    let s: view view.native.Screen = w.program.screen
+    if w.program.desk.state.editor.open is .Some(o) {
+        let (d, now) = (o.now.doc, o.now.selection)
+        out.put("doc", o.pool.to_json(d))
+        let chosen = json.object()
+        chosen.put("type", json.text(match now { .Text { .. } => "text", .Node { .. } => "node", .All { .. } => "all" }))
+        chosen.put("anchor", json.number(o.pool.to_units(d, now.anchor()).to_f64()))
+        chosen.put("head", json.number(o.pool.to_units(d, now.head()).to_f64()))
+        out.put("selection", chosen.done())
+    }
+    if s.place(s.named("document")) is .Some(at) { out.put("at", rect(at)) }
+    if s.writes_at is .Some(at) { out.put("cursor", rect(at)) }
+    out.done()
+}
+priv fn rect(r: paint.Rect) -> json.Value { json.list([json.number(r.x), json.number(r.y), json.number(r.w), json.number(r.h)]) }

@@ -1,0 +1,55 @@
+/// What somebody does, told to the window as the system would tell it.
+namespace page.native.sessions
+
+/// What `ui` calls the keys that are held.
+priv fn mods_of(held: view.Held) -> u32 {
+    (if held.meta { 1u32 } else { 0 }) | (if held.shift { 2u32 } else { 0 }) | (if held.alt { 4u32 } else { 0 }) | (if held.ctrl { 8u32 } else { 0 })
+}
+
+priv fn play_act(mut w: page.native.Window, act: Act) needs { std.sys.Clock.TestControl, ui.WindowHost } {
+    match act {
+        .Key { key, shift, ctrl, alt, meta } => press(w, key, mods_of(.{ shift, ctrl, alt, meta }))
+        .Mouse { what, in_document, x, y, button, shift, ctrl, alt, meta } => {
+            let corner = paint.rect(0.0, 0.0, 0.0, 0.0)
+            if in_document {
+                let s: view view.native.Screen = w.program.screen
+                corner = s.place(s.named("document")) ?? corner
+            }
+            let mods = mods_of(.{ shift, ctrl, alt, meta }) | (match button { 2 => 1u32, 1 => 2, _ => 0 }) << 16
+            let kind = match what { "down" => ui.engine.EV_DOWN, "up" => ui.engine.EV_UP, _ => ui.engine.EV_MOVE }
+            post(w, kind, ((corner.x + x) * 16.0).to_i32(), ((corner.y + y) * 16.0).to_i32(), mods)
+        }
+        .Wheel { x, y } => post(w, ui.engine.EV_SCROLL, (-x * 16.0).to_i32(), (-y * 16.0).to_i32(), 0)
+        .Wait { ms } => std.sys.Clock.TestControl.advance(std.time.millis(ms.to_i64()))
+        .Select { what, anchor, head } => select(mut w, what, anchor, head)
+        .Picture { path } => { let _ = w.keep_picture(path) }
+        .Nothing => ()
+    }
+}
+priv fn select(mut w: page.native.Window, kind: str, anchor: u64, head: u64) {
+    let .Some(o) = w.program.desk.state.editor.open else { return }
+    let (d, from, to) = (o.now.doc, o.pool.from_units(o.now.doc, anchor), o.pool.from_units(o.now.doc, head))
+    let s: doc.Selection = match kind {
+        "node" => o.pool.select_node(d, from) ?? return
+        "all" => o.pool.select_all(d)
+        _ => .Text { anchor: from, head: to }
+    }
+    let now = doc.native.Shown { doc: d, selection: o.now.selection, stored_marks: .None }
+    if move now.select(s) is .Edit(tr) { w.send(.Editor(.Edit(move tr))) }
+}
+
+/// Presses a key as the system tells of it: letters come as text, unless Command or Control is held.
+priv fn press(w: page.native.Window, key: str, mods: u32) needs { ui.WindowHost } {
+    let code = code_of(key)
+    let is_text = chars.count(key) == 1 && key != " " && mods & 9 == 0
+    if is_text { post(w, ui.engine.EV_TEXT, 0, code, mods) } else { post(w, ui.engine.EV_KEY, code, 0, mods) }
+    post(w, ui.engine.EV_KEY_UP, code, 0, mods)
+}
+priv fn code_of(key: str) -> i32 {
+    match key {
+        "Tab" => 9, "Enter" => 13, "Escape" => 27, "Backspace" => 127, "Delete" => 0xF728
+        "ArrowUp" => 0xF700, "ArrowDown" => 0xF701, "ArrowLeft" => 0xF702, "ArrowRight" => 0xF703
+        "Home" => 0xF729, "End" => 0xF72B, "PageUp" => 0xF72C, "PageDown" => 0xF72D
+        _ => chars.at(key, 0).to_i32()
+    }
+}

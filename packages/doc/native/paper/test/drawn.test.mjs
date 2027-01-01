@@ -16,20 +16,30 @@ test('random documents', { timeout: 600_000 }, async () => {
   const program = build();
   try {
     const page = await chrome.open();
-    const seeds = Array.from({ length: COUNT }, (_, i) => (seed + i * 7919) >>> 0);
+    const seeds = Array.from(
+      { length: COUNT },
+      (_, i) => (seed + i * 7919) >>> 0
+    );
     const asked = [];
     for (const seed of seeds) asked.push(await chrome.show(page, seed));
-    const answers = await ask(program, asked.map(([question]) => ({ ...question, scale })));
+    const answers = await ask(
+      program,
+      asked.map(([question]) => ({ ...question, scale }))
+    );
     const wrong = [];
     for (const [i, [question, theirs]] of asked.entries()) {
       const said = compare(answers[i], theirs);
       if (said.length) wrong.push({ seed: seeds[i], question, said });
     }
     if (!wrong.length) return;
-    const told = wrong.slice(0, Number(process.env.SHOW ?? 5)).map(
-      ({ seed, said }) => `SEED=${seed}\n  ${said.slice(0, 8).join('\n  ')}`
+    const told = wrong
+      .slice(0, Number(process.env.SHOW ?? 5))
+      .map(
+        ({ seed, said }) => `SEED=${seed}\n  ${said.slice(0, 8).join('\n  ')}`
+      );
+    throw new Error(
+      `${wrong.length} of ${COUNT} documents:\n${told.join('\n')}`
     );
-    throw new Error(`${wrong.length} of ${COUNT} documents:\n${told.join('\n')}`);
   } finally {
     await chrome.close();
     rmSync(program.dir, { recursive: true });
