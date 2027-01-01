@@ -1,0 +1,127 @@
+/// What the elements of HTML stand for in a document.
+namespace doc.html
+
+/// What to do with an element. The numbers are those of elements in the tree.
+pub enum Rule {
+    /// Leave it out, with everything in it.
+    Ignore
+    /// Read what is in it as if the element weren't there.
+    Skip
+    /// Read what is in this other element instead.
+    SkipTo(u64)
+    /// End the node that is being made, and then read what is in the element.
+    CloseParent
+    /// Put a mark on what is in this element, which is the same one or one inside it.
+    Mark(doc.Mark, u64)
+    /// Make a node with what is in this element, which is the same one or one inside it.
+    Node(doc.Kind, u64)
+    /// Make a node with this content instead of what is in the element.
+    Made(doc.Kind, doc.Fragment)
+}
+
+/// What an element stands for by itself, if anything.
+priv fn rule_for(t: Tree, n: u64, style: Style) -> Option<Rule> {
+    let name = t.name(n)
+    let mark = mark_for(t, n, name, style)
+    if mark is .Some(m) { return .Some(.Mark(m.clone(), n)) }
+    let kind: doc.Kind = match name {
+        "p" => .Paragraph
+        "h1" => if has_class(t, n, "doc-title") { .Title } else { .Heading(1) }
+        "h2" => .Heading(2)
+        "h3" => .Heading(3)
+        "h4" => .Heading(4)
+        "h5" => .Heading(5)
+        "h6" => .Heading(6)
+        "br" => .HardBreak
+        "li" => .ListItem
+        "ul" => .BulletList
+        "ol" => .OrderedList(if t.attribute(n, "start") is .Some(start) { number_of(start) } else { 1.0 })
+        "blockquote" => .Blockquote
+        "hr" => .HorizontalRule
+        "pre" => if t.attribute(n, "data-mdx") is .Some(source) {
+            .MdxBlock(source == "html")
+        } else {
+            .CodeBlock(said(t, n, "data-info"))
+        }
+        "img" => {
+            let src = said(t, n, "src")
+            if !is_safe_image(src) { return .None }
+            .Image { src, alt: copied(t, n, "alt"), title: .None }
+        }
+        "div" => .MdxComponent(component_in(t, n)?)
+        "span" => .MdxSpan(component_in(t, n)?)
+        _ => return .None
+    }
+    .Some(.Node(kind, n))
+}
+priv fn mark_for(t: Tree, n: u64, name: str, style: Style) -> Option<doc.Mark> {
+    match name {
+        "a" => .Some(.Link { href: copied(t, n, "href")?, title: copied(t, n, "title") })
+        "em" | "i" => .Some(.Em)
+        "strong" => .Some(.Strong)
+        // Google Docs puts everything that is copied there into a `b` that isn't bold.
+        "b" => if style.font_weight() == "normal" { .None } else { .Some(.Strong) }
+        "u" => .Some(.Underline)
+        "s" | "del" => .Some(.Strike)
+        "code" => .Some(if t.attribute(n, "data-mdx") is .Some(source) { .MdxInline(source == "html") } else { .Code })
+        _ => .None
+    }
+}
+
+/// What an attribute says, and nothing when it isn't there.
+priv fn said(t: Tree, n: u64, name: str) -> str { copied(t, n, name) ?? "" }
+priv fn copied(t: Tree, n: u64, name: str) -> Option<str> {
+    if t.attribute(n, name) is .Some(value) { .Some(value.to_owned()) } else { .None }
+}
+priv fn has_class(t: Tree, n: u64, class: str) -> bool {
+    if t.attribute(n, "class") is .Some(classes) { has_word(classes, class) } else { false }
+}
+/// The component of MDX that an element keeps in its attributes.
+priv fn component_in(t: Tree, n: u64) -> Option<doc.Element> {
+    .Some(doc.Element {
+        name: copied(t, n, "data-jsx")?
+        open: copied(t, n, "data-open")?
+        close: copied(t, n, "data-close")?
+        compact: t.has(n, "data-compact")
+        indented: t.has(n, "data-indented")
+    })
+}
+
+/// The marks with those that a style adds, and without those that it takes away.
+priv fn marks_with(mut p: doc.Pool, marks: doc.Marks, style: Style) -> doc.Marks {
+    if style.is_empty() { return marks }
+    let out = marks
+    let slant = style.font_style()
+    if slant == "italic" { out = p.add_mark(out, .Em) }
+    if slant == "normal" { out = p.remove_mark_type(out, .Em) }
+    let weight = style.font_weight()
+    if weight == "400" { out = p.remove_mark_type(out, .Strong) }
+    if is_bold(weight) { out = p.add_mark(out, .Strong) }
+    if style.is_underlined() { out = p.add_mark(out, .Underline) }
+    if size_in_points(style.font_size()) is .Some(pt) { out = p.add_mark(out, .FontSize(pt)) }
+    out
+}
+/// `bold`, `bolder`, or a whole number from 500 to 999.
+priv fn is_bold(weight: str) -> bool {
+    weight == "bold" || weight == "bolder" || weight.len() == 3 && weight.byte(0) is '5' | '6' | '7' | '8' | '9'
+}
+/// A size such as `12pt` or `16px`, when text in a document can have it.
+priv fn size_in_points(size: str) -> Option<f64> {
+    let is_pixels = size.ends_with("px")
+    if !is_pixels && !size.ends_with("pt") { return .None }
+    let n = number_of(size[0..size.len() - 2])
+    let pt = if is_pixels { two_decimals(n * 72.0 / 96.0) } else { n }
+    if pt >= doc.SMALLEST && pt <= doc.LARGEST { .Some(pt) } else { .None }
+}
+
+/// Elements that start a new line, so that what is before, in and after them stays apart.
+priv fn is_block(name: str) -> bool {
+    match name {
+        "p" | "div" | "li" | "ul" | "ol" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "table" | "section" | "pre"
+        | "blockquote" | "hr" | "header" | "footer" | "article" | "aside" | "body" | "dd" | "dl" | "figure" | "figcaption"
+        | "address" | "canvas" | "fieldset" | "form" | "hgroup" | "noscript" | "output" | "tfoot" => true
+        _ => false
+    }
+}
+/// Elements that say nothing to a reader.
+priv fn is_hidden(name: str) -> bool { name is "script" | "style" | "head" | "title" | "object" | "noscript" }

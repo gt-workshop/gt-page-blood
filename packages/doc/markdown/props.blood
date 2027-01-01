@@ -1,0 +1,67 @@
+/// The attributes in the tag of a component. Nothing in them is ever run.
+namespace doc.markdown
+
+/// An attribute with a name.
+pub struct Prop {
+    pub name: str
+    /// Where it starts and ends in the tag.
+    pub from: u64
+    pub to: u64
+    /// What it is set to when that is a plain value, and nothing when it is other JavaScript.
+    pub value: Option<script.Literal>
+}
+
+/// The attributes in the tag of a component, in their order, with nothing for each `{...props}`. There is no list for a
+/// tag that can't be read.
+pub fn props_in(element: doc.Element) -> Option<Vec<Option<Prop>>> {
+    let source = "${element.open}\n${element.close}"
+    let tree = markdown.parse_mdx(source, markdown.Syntax {}) catch { markdown.Mistake { .. } => return .None }
+    let first = tree.nodes[0].child
+    if first == markdown.NOWHERE { return .None }
+    let n = tree.nodes[first.to_u64()]
+    if n.next != markdown.NOWHERE || n.child != markdown.NOWHERE { return .None }
+    let .FlowElement { name: .Some(name), attributes } = n.kind else { return .None }
+    if name == element.name { .Some([prop(a) for a in attributes]) } else { .None }
+}
+priv fn prop(a: markdown.Attribute) -> Option<Prop> {
+    let name = (a.name?).clone()
+    let value: Option<script.Literal> = match a.value {
+        .None => .Some(.Bool(true))
+        .Text(text) => .Some(.Text(text.clone()))
+        // Only tabs have lists of names.
+        .Code { literal, .. } => if literal is .Some(.Texts(_)) && name != "items" { .None } else { literal.clone() }
+    }
+    .Some(Prop { name, from: a.from, to: a.to, value })
+}
+
+/// The plain values in the tag of a component. There are none when it has a `{...props}`, which can set anything, and
+/// an attribute that is there twice doesn't count.
+pub struct Props { priv values: Map<str, Option<script.Literal>> }
+
+pub fn Props.of(element: doc.Element) -> Props {
+    let values: Map<str, Option<script.Literal>> = Map.new()
+    let .Some(props) = props_in(element) else { return Props { values } }
+    for p in move props {
+        let .Some(given) = p else { return Props { values: Map.new() } }
+        let is_hidden = values.contains(given.name) || given.value is .Some(.Texts(_))
+        values.insert(given.name, if is_hidden { Option.None } else { given.value })
+    }
+    Props { values }
+}
+pub fn Props.get(p: Props, name: str) -> Option<script.Literal> { p.values.lookup(name) ?? .None }
+/// A text that isn't blank.
+pub fn Props.text(p: Props, name: str) -> Option<str> {
+    if p.get(name) is .Some(.Text(text)) && !is_blank(text) { .Some(text.clone()) } else { .None }
+}
+/// Whether an attribute is there by itself or set to `{true}`.
+pub fn Props.is_on(p: Props, name: str) -> bool { p.get(name) is .Some(.Bool(true)) }
+
+/// An attribute that is set to a text, whatever is in that.
+priv fn attribute(name: str, text: str) -> str {
+    let value = text.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")
+    "$name=\"$value\""
+}
+
+/// Whether a person can use a text as a name: something is in it, and it has no control characters.
+priv fn is_name(text: str) -> bool { !is_blank(text) && !chars.any(text, 0, text.len(), is_control) }
+priv fn is_control(c: u32) -> bool { c < 32 || c >= 127 && c < 160 }

@@ -1,5 +1,6 @@
 // A made-up GitHub, whose repositories and moods a seed decides. It answers as the real one does, and now and then it
 // fails, lies or loses an answer.
+import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
 
 const sha = (data) => createHash('sha1').update(data).digest('hex');
@@ -90,7 +91,7 @@ export class Server {
     this.calm = calm;
     /** More entries than this are too many for one tree. */
     this.most = most;
-    this.repos = ['example/manual', 'org.x/Big_one'.replace('.', '-'), 'test-writer/notes'].map((name) => new Repo(name, r));
+    this.repos = ['example/manual', 'org-x/Big_one', 'test-writer/notes', 'fork/manual'].map((name) => new Repo(name, r));
     for (const repo of this.repos)
       for (let number = 1; number < 4; number++)
         repo.pulls.push({
@@ -122,14 +123,18 @@ export class Server {
     const headers = Object.fromEntries(request.headers);
     const answer = this.ask({ method, url, headers, body: await request.text(), redirect });
     if (!answer) throw new TypeError('fetch failed');
-    return new Response(answer.text ?? JSON.stringify(answer.data), answer);
+    return new Response(answer.bytes ?? answer.text ?? JSON.stringify(answer.data), answer);
   };
   /** And for ours, where a request and its answer are JSON. */
-  reply = (text) => {
-    const { headers, ...request } = JSON.parse(text);
-    const names = Object.fromEntries(headers.map(([name, value]) => [name.toLowerCase(), value]).sort());
+  reply = (asked) => {
+    const request = JSON.parse(asked);
+    const names = Object.fromEntries(request.headers.map(([name, value]) => [name.toLowerCase(), value]).sort());
     const answer = this.ask({ ...request, headers: names });
-    return answer ? JSON.stringify({ status: answer.status, headers: Object.entries(answer.headers), body: answer.text ?? JSON.stringify(answer.data) }) : '';
+    if (!answer) return '';
+    const { status, headers, text, bytes, data } = answer;
+    const body = bytes ? new TextDecoder().decode(bytes) : (text ?? JSON.stringify(data));
+    const mark = !!bytes?.subarray(0, 3).equals(Buffer.from('\uFEFF'));
+    return JSON.stringify({ status, headers: Object.entries(headers), body, mark, exact: !bytes || isUtf8(bytes) });
   };
   /** The same answer with something wrong in it. */
   twist(data) {
@@ -147,9 +152,11 @@ export class Server {
   answer({ method, url, headers, body }) {
     const { origin, pathname, searchParams } = new URL(url);
     if (origin === 'https://github.com') return this.sign(pathname, new URLSearchParams(body));
-    if (origin !== 'https://api.github.com') throw new Error('Nobody is at ' + url);
-    if (headers.authorization !== 'Bearer ' + this.token) return json({}, 401);
     const parts = pathname.slice(1).split('/').map(decodeURIComponent);
+    if (origin === 'https://raw.githubusercontent.com') return this.raw(parts);
+    if (origin !== 'https://api.github.com') throw new Error('Nobody is at ' + url);
+    if (!headers.authorization && !this.open(parts[1] + '/' + parts[2])) return json({}, 404);
+    if (headers.authorization && headers.authorization !== 'Bearer ' + this.token) return json({}, 401);
     const page = Number(searchParams.get('page') ?? 1);
     const paged = (list) => json(list.slice((page - 1) * 100, page * 100));
     if (pathname === '/user') return json({ login: this.login, email: 'private@example.org' });
@@ -168,6 +175,19 @@ export class Server {
     if (rest[0] === 'contents') return this.contents(repo, method, rest.slice(1).join('/'), searchParams.get('ref'), data);
     if (rest[0] === 'pulls') return this.pull(repo, method, rest.slice(1), searchParams, data, paged);
     return this.git(repo, method, rest.slice(1), searchParams, data);
+  }
+  /** A repository that everybody can see. */
+  open = (name) => this.repos.find((repo) => !repo.private && repo.name.toLowerCase() === name.toLowerCase());
+  /** The text of a public file, where Git finds out which part of the address is the branch. */
+  raw([owner, name, ...rest]) {
+    const repo = this.open(owner + '/' + name);
+    for (let i = 1; repo && i < rest.length; i++) {
+      const branch = rest.slice(0, i).join('/');
+      const file = repo.branches.has(branch) && repo.files(branch).get(rest.slice(i).join('/'));
+      const text = file && repo.objects.get(file.sha)?.text;
+      if (text !== undefined && file) return { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' }, bytes: Buffer.from(text, 'base64') };
+    }
+    return json('404: Not Found', 404);
   }
   sign(path, fields) {
     if (!fields.get('client_id')) return json({ error: 'incorrect_client_credentials' });
@@ -225,14 +245,20 @@ export class Server {
       const entries = repo.entries(tree, query.has('recursive'));
       return json({ sha: tree, tree: entries.slice(0, this.most), truncated: entries.length > this.most });
     }
+    // Nothing can be made of what isn't there, such as a name that an earlier answer got wrong.
+    const has = (part, ...shas) => shas.every((sha) => repo.objects.get(sha)?.[part]);
     if (kind === 'trees') {
+      if (!has('entries', data.base_tree)) return json({}, 422);
       const files = new Map(repo.entries(data.base_tree, true).filter(({ type }) => type !== 'tree').map(({ path, ...entry }) => [path, entry]));
       for (const { path, mode, content } of data.tree) files.set(path, { ...repo.blob(content), mode });
       return json({ sha: repo.tree(files) }, 201);
     }
-    if (kind === 'commits') return json({ sha: repo.commit(data.tree, data.parents, data.message) }, 201);
+    if (kind === 'commits') {
+      if (!has('entries', data.tree) || !has('tree', ...data.parents)) return json({}, 422);
+      return json({ sha: repo.commit(data.tree, data.parents, data.message) }, 201);
+    }
     const branch = method === 'POST' ? data.ref.slice('refs/heads/'.length) : name.slice('heads/'.length);
-    if (kind !== 'refs' || (method === 'POST') === repo.branches.has(branch)) return json({}, 422);
+    if (kind !== 'refs' || (method === 'POST') === repo.branches.has(branch) || !has('tree', data.sha)) return json({}, 422);
     if (method === 'PATCH' && !repo.objects.get(data.sha).parents.includes(repo.branches.get(branch))) return json({}, 422);
     repo.branches.set(branch, data.sha);
     return json({ ref: 'refs/heads/' + branch, object: { type: 'commit', sha: data.sha } });

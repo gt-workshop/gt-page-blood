@@ -23,6 +23,7 @@ const line = (depth, tag, more = {}) => ({
   depth,
   tag,
   key: '',
+  name: '',
   class: '',
   text: '',
   raw: false,

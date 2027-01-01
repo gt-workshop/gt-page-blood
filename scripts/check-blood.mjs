@@ -87,14 +87,20 @@ const steps = {
       )
     );
     if (names.length && !tested.length) return;
-    pass('test', blood('test', ...tested.map((name) => `${name}.*`)));
+    const which = tested.map((name) => `${name}.*`);
+    // Without this, Blood refuses to run more than 500 tests at once.
+    pass('test', blood('test', '--all-reaching', ...which));
   },
   // What our compiler makes of the packages, against JavaScript's own answers.
   js() {
     const tests = globSync(
       folders.length
         ? folders.map((path) => `${path}**/test/*.test.mjs`)
-        : ['tools/bloodjs/test/*.test.mjs', 'packages/**/test/*.test.mjs'],
+        : [
+            'tools/bloodjs/test/*.test.mjs',
+            'tools/ui/*.test.mjs',
+            'packages/**/test/*.test.mjs',
+          ],
       { cwd }
     );
     if (!tests.length) return;

@@ -1,0 +1,78 @@
+/// The queue by itself, with a ChatGPT that says what a test wants.
+namespace chatgpt
+
+struct Desk {
+    q: Queue = .{}
+    saved: Cache = .{}
+    asks: Vec<Ask> = []
+    /// The time in milliseconds, and when the queue wants to hear that nobody has typed for a while.
+    now: u64 = 0
+    quiet_at: Option<u64> = .None
+    editor: Editor
+}
+fn Desk.new() -> Desk { Desk { editor: Editor.new() } }
+
+/// The checks report about the same text, all of it or a part.
+fn Desk.report(mut d: Desk, move marks: Vec<Mark>) needs { std.sys.Clock } {
+    d.editor.page.marks = marks
+    d.q.report(d.editor.page, mut d.saved, mut d.asks)
+    d.work()
+}
+/// Somebody types, and the checks report about the new text.
+fn Desk.write(mut d: Desk, move marks: Vec<Mark>) needs { std.sys.Clock } {
+    d.q.pause(mut d.asks)
+    d.editor.page.version += 1
+    d.report(move marks)
+}
+fn Desk.click(mut d: Desk, mark: u32) needs { std.sys.Clock } {
+    d.q.want(mark, mut d.asks)
+    d.work()
+}
+/// Does what the queue asks the app for.
+fn Desk.work(mut d: Desk) needs { std.sys.Clock } {
+    while !d.asks.is_empty() {
+        for ask in std.mem.take(mut d.asks) {
+            match ask {
+                .After { ms, .. } => d.quiet_at = .Some(d.now + ms.to_u64())
+                .Forget(_) => d.quiet_at = .None
+                .Try { id, trials } => d.q.tried(id, d.editor.try_out(trials), mut d.asks)
+                _ => assert false
+            }
+        }
+    }
+}
+fn Desk.wait(mut d: Desk, ms: u64) needs { std.sys.Clock, std.sys.Clock.TestControl } {
+    let end = d.now + ms
+    while d.quiet_at is .Some(at) && at <= end {
+        d.sleep_until(at)
+        d.quiet_at = .None
+        d.q.calm_down(mut d.asks)
+        d.work()
+    }
+    d.sleep_until(end)
+}
+fn Desk.sleep_until(mut d: Desk, at: u64) needs { std.sys.Clock.TestControl } {
+    std.sys.Clock.TestControl.advance(std.time.millis((at - d.now).to_i64()))
+    d.now = at
+}
+
+fn Desk.asked(d: Desk) -> Vec<str> { if d.q.batch() is .Some(b) { in_short(b.questions) } else { [] } }
+fn Desk.card(d: Desk, mark: u32) -> str { word_for(d.q.card(mark)) }
+
+fn Desk.reply(mut d: Desk, replies: Vec<Reply>) needs { std.sys.Clock } { d.tell(.Ok(replies.clone())) }
+fn Desk.fail_it(mut d: Desk) needs { std.sys.Clock } { d.tell(.Err(.Connection)) }
+fn Desk.tell(mut d: Desk, replies: Result<Vec<Reply>, Trouble>) needs { std.sys.Clock } {
+    d.q.answered(d.q.batch_id() ?? 0, replies, mut d.asks)
+    d.work()
+}
+/// ChatGPT writes this for all passages that it's asked about, or approves the drafts that it's asked about.
+fn Desk.answer(mut d: Desk, text: str) needs { std.sys.Clock } {
+    let .Some(b) = d.q.batch() else { return }
+    let replies: Vec<Reply> = []
+    for question in b.questions { replies.push(if question.review is .Some(r) { .Approved { draft: r.draft.clone() } } else { .Change { draft: to(text) } }) }
+    d.reply(replies)
+}
+priv fn to(text: str) -> Draft { Draft { replacement: text.clone(), original: .None } }
+priv fn quote(original: str, text: str) -> Draft { Draft { replacement: text.clone(), original: .Some(original.clone()) } }
+priv fn rewrite(text: str) -> Vec<Reply> { [.Change { draft: to(text) }] }
+priv fn nothing() -> Vec<Reply> { [.Nothing { is_decided: true }] }

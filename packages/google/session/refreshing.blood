@@ -1,0 +1,142 @@
+/// Looking for what others have changed, and reading it.
+namespace google
+
+/// What is being read.
+priv struct Fetching {
+    id: str
+    purpose: Purpose
+    /// The tab to show.
+    tab: Option<str> = .None
+    /// What the person may do with the document, once that is known.
+    access: Access = .{}
+    is_cancelled: bool = false
+    /// When it began, and what was asked then.
+    start: f64 = 0.0
+    how: Refresh = .{}
+    probes: bool = false
+}
+/// How to look for news.
+@derive(Copy)
+priv struct Refresh {
+    /// The person asks, so nothing holds it back.
+    is_forced: bool = false
+    /// Asks what the person may do too. Google Drive can say that the document is the same for many seconds after a change,
+    /// so that alone isn't enough.
+    checks_access: bool = true
+    /// Who wants to hear that it is over.
+    tag: u32 = 0
+}
+
+/// Looks for news, as often as Google allows. [[News.Polled]] brings `tag` back when that is over, which can be at once.
+pub fn Session.poll(mut s: Session, tag: u32, now: f64, mut out: Steps) {
+    let (has_revision, has_conflict) = if s.file is .Some(f) { (f.document.revision is .Some(_), f.has_conflict) } else { (false, false) }
+    let checks_access = !has_revision || now - s.times.access_at >= CHECK
+    let waits = now < s.next_poll() || has_conflict && !checks_access
+    if waits || !start_refresh(mut s, Refresh { checks_access, tag }, now, mut out) { out.news.push(.Polled(tag)) }
+}
+/// Looks for news now. `is_forced` says that the person asks for it. Then it doesn't wait after a failure, and the whole
+/// document is read.
+pub fn Session.refresh(mut s: Session, is_forced: bool, now: f64, mut out: Steps) {
+    let _ = start_refresh(mut s, Refresh { is_forced }, now, mut out)
+}
+
+/// Starts to look for news unless something else goes on, and says whether it did.
+priv fn start_refresh(mut s: Session, how: Refresh, now: f64, mut out: Steps) -> bool {
+    if s.is_saving || s.reading is .Some(r) && (r.purpose is .Opening || !how.is_forced) { return false }
+    if !how.is_forced && now < s.times.retry_at { return false }
+    let .Some(f) = s.file else { return false }
+    let has_revision = f.document.revision is .Some(_)
+    let probes = !how.is_forced && f.pending is .None && !f.has_conflict
+        && now - s.times.read_at < (if has_revision { WHOLE } else { WHOLE_WITHOUT_REVISION })
+    let probe: Probe = if probes && f.is_small && now < s.times.direct_until { .Whole } else if probes && has_revision { .Revision } else { .Nothing }
+    let look = Look { id: f.document.id.clone(), checks_access: how.checks_access, probe, revision: f.document.revision.clone(), access: f.access.clone() }
+    let r = Fetching { id: f.document.id.clone(), purpose: .Refreshing, tab: .Some(f.tab().id.clone()), access: f.access.clone(), start: now, how, probes }
+    turn(mut s)
+    let t = ticket(s, .Refreshing, how.tag)
+    if !how.checks_access && probe == .Nothing {
+        read_next(mut s, t, move r, now, mut out)
+        return true
+    }
+    if probe != .Nothing { count_read(mut s.times, now) }
+    s.reading = .Some(move r)
+    out.jobs.push(SessionJob { ticket: t, work: .Look(move look) })
+    true
+}
+
+/// What was being read, if the answer to a ticket isn't too late for it.
+priv fn finish_reading(mut s: Session, t: Ticket) -> Option<Fetching> {
+    if t.round == s.round { std.mem.replace(mut s.reading, .None) } else { .None }
+}
+/// Reads the whole document next.
+priv fn read_next(mut s: Session, t: Ticket, move r: Fetching, now: f64, mut out: Steps) {
+    count_read(mut s.times, now)
+    out.jobs.push(SessionJob { ticket: t, work: .Read(r.id.clone()) })
+    s.reading = .Some(move r)
+}
+
+priv fn on_refreshing(mut s: Session, mut p: doc.Pool, t: Ticket, move result: SessionResult, now: f64, mut out: Steps) {
+    if finish_reading(mut s, t) is .Some(r) {
+        match move result {
+            .Looked(.Ok(seen)) => compare(mut s, mut p, t, move r, move seen, now, mut out)
+            .Read(.Ok(copy)) => take_in(mut s, mut p, r, move copy, now)
+            .Looked(.Err(why)) | .Read(.Err(why)) => fail_reading(mut s, why, now)
+            _ => ()
+        }
+    }
+    let goes_on = s.reading is .Some(_) && t.round == s.round
+    if t.tag != 0 && !goes_on { out.news.push(.Polled(t.tag)) }
+}
+
+/// Reads the document if something about it is new.
+priv fn compare(mut s: Session, mut p: doc.Pool, t: Ticket, move r: Fetching, move seen: Seen, now: f64, mut out: Steps) {
+    let .Some(f) = take(mut s) else { return }
+    if r.how.checks_access { s.times.access_at = r.start }
+    let is_same = !r.how.checks_access || is_same_access(seen.access, f.access)
+    let access = if r.how.checks_access { seen.access.clone() } else { f.access.clone() }
+    if r.probes && seen.revision == f.document.revision && is_same || f.has_conflict && !r.how.is_forced {
+        s.times.failures = 0
+        if s.offline is .Some(_) || !is_same {
+            s.offline = .None
+            f.access = access
+        }
+        put(mut s, move f)
+        return
+    }
+    let is_probe = r.probes && f.document.revision is .Some(_)
+    put(mut s, move f)
+    let start = r.start
+    let next = Fetching { access, ..move r }
+    match move seen.whole {
+        .Some(.Ok(copy)) => take_in(mut s, mut p, next, move copy, now)
+        .Some(.Err(why)) => fail_reading(mut s, why, now)
+        .None => {
+            if is_probe { s.times.probe_at = start + PROBE }
+            read_next(mut s, t, move next, now, mut out)
+        }
+    }
+}
+/// Whether Google says the same as before about a document, which it can only do with a version.
+priv fn is_same_access(now: Access, before: Access) -> bool { !now.version.is_empty() && now == before }
+
+/// Takes over what Google has now, together with what the person changed in the meantime.
+priv fn take_in(mut s: Session, mut p: doc.Pool, r: Fetching, move copy: Fetched, now: f64) {
+    let incoming = bring_file(mut p, move copy, r, s.file)
+    let .Some(f) = s.file else { return }
+    if f.pending is .Some(pending) { return settle(mut s, mut p, pending.clone(), move incoming, now) }
+    if f.draft is .None { return accept(mut s, move incoming, now) }
+    let has_conflict = f.has_conflict || incoming.document.revision != f.document.revision
+    let access = incoming.access.clone()
+    if has_conflict && rebase(mut s, mut p, move incoming, .None, true, now) { return }
+    s.times.read_at = if has_conflict { 0.0 } else { now }
+    s.offline = .None
+    let .Some(mine) = take(mut s) else { return }
+    mine.access = access
+    mine.has_conflict = has_conflict
+    put(mut s, move mine)
+}
+
+priv fn fail_reading(mut s: Session, why: Trouble, now: f64) {
+    s.times.failures += 1
+    s.times.retry_at = now + patience(s.times.failures, why)
+    if why is .Denied | .Missing { lose_access(mut s, why) } else { s.offline = .Some(why) }
+}

@@ -1,0 +1,85 @@
+/// Makes documents of the parts of a source, in the steps of the npm package's composer, and finds what isn't valid.
+namespace yaml
+
+struct Composer {
+    /// What the directives up to here ask for, and whether some of them wait for their document.
+    directives: Directives
+    has_directives: bool = false
+    /// What the directives of this document ask for.
+    now: Directives
+    /// How many collections are around the next node.
+    depth: u64 = 0
+    /// Errors since the last document.
+    errors: Vec<Error> = []
+}
+
+priv fn compose(source: str, p: Parser) -> Vec<Document> {
+    let c = Composer { directives: Directives {}, now: Directives {} }
+    let out: Vec<Document> = []
+    for id in p.done {
+        let part = p.parts[id]
+        let last = out.len()
+        match part.form {
+            .Directive => {
+                if c.directives.follow(source[part.from..part.to]) is .Some(at) { c.error(.BadDirective, part.from + at, part.to) }
+                c.has_directives = true
+            }
+            .Document => out.push(c.document(source, p.parts, part))
+            .Stop if last > 0 => {
+                out[last - 1].end = c.end(source, part.end, part.to, true)
+                out[last - 1].errors.append_move(std.mem.take(mut c.errors))
+            }
+            _ => {
+                // An error counts for the document before it, except after directives.
+                let error = error_in(source, .UnexpectedToken, part)
+                if last > 0 && !c.has_directives { out[last - 1].errors.push(error) } else { c.errors.push(error) }
+            }
+        }
+    }
+    let last = out.len()
+    if last > 0 { out[last - 1].errors.append_move(std.mem.take(mut c.errors)) }
+    out
+}
+
+priv fn Composer.document(mut c: Composer, source: str, parts: [Part], part: Part) -> Document {
+    c.now = c.directives.at_document()
+    let value: Option<u64> = if part.items.is_empty() { .None } else { part.items[0].value }
+    let next = next_of(parts, value, part.end)
+    let props = c.props(source, part.start, Place { sign: .Start, next, from: part.from })
+    if props.sign is .Some(_) && !props.has_newline && next is .Some(Next { form: .Some(.Map | .List), .. }) {
+        c.error_at(source, .MissingChar, props.to)
+    }
+    let root = c.node(source, parts, value, part.start, props)
+    let end = c.end(source, part.end, root.end, false)
+    if c.has_directives && props.sign is .None { c.error_at(source, .MissingChar, part.from) }
+    c.has_directives = false
+    Document { from: part.from, to: root.end, end, errors: std.mem.take(mut c.errors), root }
+}
+
+fn Composer.error(mut c: Composer, code: Code, from: u64, to: u64) { c.errors.push(Error { code, from, to }) }
+/// An error in the character at `i`.
+fn Composer.error_at(mut c: Composer, source: str, code: Code, i: u64) { c.error(code, i, end_of_char(source, i)) }
+fn Composer.error_token(mut c: Composer, source: str, code: Code, token: Token) {
+    c.error(code, token.from, end_of_error(source, token))
+}
+fn Composer.error_part(mut c: Composer, source: str, code: Code, part: Part) { c.errors.push(error_in(source, code, part)) }
+fn Composer.error_node(mut c: Composer, code: Code, node: Node) { c.error(code, node.from, node.to) }
+
+/// An error in the text of a scalar, or at the start of anything else.
+priv fn error_in(source: str, code: Code, part: Part) -> Error {
+    let from = part.from
+    let to = match part.form {
+        .Plain | .Single | .Double | .Alias | .Stop => part.to
+        .Error => end_of_error(source, part.start[0])
+        // As long as its text, but from the header on.
+        .Block => chars.units_after(source, from, chars.units(source[part.start[part.start.len() - 1].to..part.to]))
+        _ => end_of_char(source, from)
+    }
+    Error { code, from, to }
+}
+/// Tokens that mark a place count as the character after it.
+priv fn end_of_error(source: str, token: Token) -> u64 {
+    if token.kind is .Begin | .Break { end_of_char(source, token.from) } else { token.to }
+}
+/// The offset after the character at `i`, if there is one.
+priv fn end_of_char(source: str, i: u64) -> u64 { if i < source.len() { i + chars.width(chars.at(source, i)) } else { i } }
