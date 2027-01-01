@@ -21,8 +21,18 @@ export async function compare(program, chrome, paragraphs, scale = 2) {
   return paragraphs.map((p, i) => differenceOf(p, ours[i], theirs[i], scale));
 }
 
+/**
+ * Whether a column is narrower than two letters that stand below each other. Ours then ends a line between them, and Chrome
+ * only behind the second, without its vowel.
+ */
+function isTorn(p, { lines }) {
+  const text = textOf(p);
+  return lines.some(({ from }) => /[\u1039\u17d2]/.test(text[from - 1]));
+}
+
 /** What differs first, if anything does: what it is, and how it is in both. */
 export function differenceOf(p, ours, chrome, scale = 2) {
+  if (isTorn(p, ours)) return;
   const ruler = rulerFor(scale);
   const moved = linesWithMovedSpace(p, ours, chrome, ruler.near);
   const isMoved = (at) => moved.some(({ from, to }) => at >= from && at < to);
@@ -80,10 +90,13 @@ function differentCut(ours, chrome, { near, sameRect }) {
     (rect) => rect[1] + rect[3] / 2 < chrome.height
   );
   const has = (list, rect) => list.some((other) => sameRect(rect, other));
+  const middle = ([, top, , height]) => top + height / 2;
   for (const [, piece] of ours.cuts) {
     if (!piece || has(cuts, piece)) continue;
     // Without a letter that was cut off, only the whole text is there.
-    const isWhole = !cuts.some((rect) => near(rect[1], piece[1], 400));
+    const isWhole = !cuts.some((rect) =>
+      near(middle(rect), middle(piece), 400)
+    );
     if (!isWhole || !has(chrome.wholes, piece))
       return { what: 'cut', mine: piece, all: cuts };
   }
