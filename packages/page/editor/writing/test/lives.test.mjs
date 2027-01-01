@@ -3,7 +3,7 @@
 // marks and the same selection, show the same statistics and notes, and ask ChatGPT the same.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { seed, seedNow } from '../../../../chatgpt/test/random.mjs';
+import { seed, startFrom } from '../../../../chatgpt/test/random.mjs';
 import { Time } from '../../../../host/test/time.mjs';
 import { Life } from './life.mjs';
 
@@ -39,9 +39,10 @@ test('both show the same beside the same document', async (t) => {
   let lives = 0;
   for (; lives < LIVES || (lives < MOST && missing().length); lives++) {
     time.clear();
-    const own = seedNow();
-    // In a document with many findings, each fix needs a click.
-    const life = new Life(time, count, lives % 4 === 3);
+    const own = (seed + lives * 7919) >>> 0;
+    startFrom(own);
+    // In a document with many findings, each fix needs a click. That's every fourth one.
+    const life = new Life(time, count, own % 4 === 3);
     try {
       for (let n = 0; n < STEPS; n++) await life.step();
     } catch (problem) {
