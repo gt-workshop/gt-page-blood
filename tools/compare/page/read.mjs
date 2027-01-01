@@ -1,8 +1,9 @@
 // Reads what is in a page, in a form that is the same for two programs that show the same. Runs in the page.
-export function read(noise) {
+// `without` is a selector for parts that are left out of this run.
+export function read({ noise, without }) {
   const TEXT = 3;
   const ELEMENT = 1;
-  const skipped = noise.elements.join(',');
+  const skipped = [...noise.elements, ...(without ? [without] : [])].join(',');
   const closed = noise.contents.join(',');
   const dropped = new Set(noise.attributes);
   const references = new Set(noise.references);
@@ -13,8 +14,18 @@ export function read(noise) {
   const isGenerated = (id) => generated.some((pattern) => pattern.test(id));
 
   const quote = (text) => JSON.stringify(text);
-  const plain = (text) =>
-    text.replaceAll(location.origin, 'http://page').replace(hashes, '$1$2');
+  function plain(text) {
+    const own = text
+      .replaceAll(location.origin, 'http://page')
+      .replace(hashes, '$1$2');
+    return noise.moved[own] ?? own;
+  }
+  /** What a focus or a selection in a part that is left out says. ../difference.mjs doesn't compare it. */
+  const LEFT_OUT = '(left out)';
+  function isLeftOut(node) {
+    const element = node?.nodeType === TEXT ? node.parentElement : node;
+    return Boolean(without && element?.closest?.(without));
+  }
 
   // ---- Elements
   function styles(element) {
@@ -117,6 +128,7 @@ export function read(noise) {
   }
   function selection() {
     const field = document.activeElement;
+    if (isLeftOut(field)) return [LEFT_OUT];
     if (field?.matches('input, textarea')) {
       let start = null;
       try {
@@ -132,6 +144,7 @@ export function read(noise) {
     const selected = getSelection();
     if (!selected?.rangeCount || !selected.anchorNode) return [];
     const from = selected.anchorNode;
+    if (isLeftOut(from)) return [LEFT_OUT];
     const host = (
       from.nodeType === ELEMENT ? from : from.parentElement
     )?.closest('[contenteditable], .ProseMirror');
@@ -160,6 +173,7 @@ export function read(noise) {
   function focus() {
     const path = [];
     let at = document.activeElement;
+    if (isLeftOut(at)) return LEFT_OUT;
     while (at && at !== document.documentElement) {
       path.unshift(title(at));
       at = at.parentElement;
@@ -203,7 +217,9 @@ export function read(noise) {
           request.onsuccess = () => resolve(request.result);
           request.onerror = () => reject(request.error);
         });
-        list.push([`${name} ${store}`, rows.map(sorted)]);
+        const label = `${name} ${store}`;
+        if (rows.length || !noise.emptyStores.includes(label))
+          list.push([label, rows.map(sorted)]);
       }
       db.close();
     }
