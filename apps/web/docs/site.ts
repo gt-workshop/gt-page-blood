@@ -39,6 +39,8 @@ export const site: Site = {
   scripts: { search: 'docs/search.ts', grading: 'docs/grading.ts' },
   server: 'docs/server.ts',
   letters: WESTERN,
+  // The slash beside the logo is.
+  light: true,
   async constants({ keep }) {
     const { closeButton, Guide_listed, Guide_searched, PRODUCTS } =
       await import('#blood/docs/docs.js');
