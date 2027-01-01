@@ -107,7 +107,15 @@ static void make(struct film *f) {
   // The voices in a film that runs faster stay as high as they are, if there is a part for that.
   void *sound = gst_parse_bin_from_description("scaletempo ! audioconvert ! volume name=loudness", 1, NULL);
   if (!sound) sound = gst_parse_bin_from_description("volume name=loudness", 1, NULL);
-  if (!f->player || !f->pictures || !sound) { f->is_broken = true; return; }
+  if (!f->player || !f->pictures || !sound) {
+    // GStreamer is there without some of its parts.
+    if (f->pictures) gst_object_unref(f->pictures);
+    if (sound) gst_object_unref(sound);
+    g_free(own);
+    f->pictures = NULL;
+    f->is_broken = true;
+    return;
+  }
   f->loudness = gst_bin_get_by_name(sound, "loudness");
   f->bus = gst_element_get_bus(f->player);
   void *kind = gst_caps_from_string("video/x-raw,format=RGBA,pixel-aspect-ratio=1/1");
@@ -280,7 +288,7 @@ uint64_t gt_videos_news(uint64_t number, double *out, size_t room) {
   struct film *f = film_of(number);
   if (!f || room < 4) return NOTHING;
   int now_at = atomic_load(&stage);
-  if (!f->player && now_at == IS_HERE) make(f);
+  if (!f->player && !f->is_broken && now_at == IS_HERE) make(f);
   if (f->bus) hear(f);
   if (f->is_broken || now_at == IS_NOT_HERE) {
     if (f->has_failed) return NOTHING;
