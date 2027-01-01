@@ -23,20 +23,19 @@ pub enum Said {
 /// Reads a message, or gives nothing for one that means nothing. In a browser it can have anything in it that one window
 /// can send to another.
 pub fn read(message: json.Value) -> Option<Said> {
-    let kind = part(message, "type")?.as_str()?
+    let kind = part(message, "type").as_str()?
     let value = part(message, "value")
     match kind {
         "connected" => .Some(.Connected)
         "ready" => .Some(.Ready)
         "edit" => .Some(read_edit(value))
-        "highlight" => .Some(.Highlight(if value is .Some(v) { read_blocks(v) } else { .None }))
-        "rules" => .Some(.Check(if value is .Some(v) { v.as_str() } else { .None }))
-        "settings" => .Some(read_settings(value))
-        "panel" => .Some(.Panel((value?).as_bool()?))
+        "highlight" => .Some(.Highlight(read_blocks(value)))
+        "rules" => .Some(.Check(value.as_str()))
+        "settings" => .Some(if library.WritingSettings.read(value) is .Some(kept) { .Settings(kept) } else { .Wrong(WRONG_SETTINGS) })
+        "panel" => .Some(.Panel(value.as_bool()?))
         "writingWidth" => {
-            let v = value?
-            if v.is_null() { return .Some(.Width(.None)) }
-            let width = v.as_f64()?
+            if value.is_null() && has_part(message, "value") { return .Some(.Width(.None)) }
+            let width = value.as_f64()?
             if width.is_finite() { .Some(.Width(.Some(width))) } else { .None }
         }
         "error" => .Some(.Wrong(STOPPED))
@@ -46,19 +45,20 @@ pub fn read(message: json.Value) -> Option<Said> {
 /// What the page takes for a message that can't even be read.
 pub fn unreadable() -> Said { .Wrong(WRONG_MESSAGE) }
 
-/// What a value has for a key. `null` is something too.
-/// js: (#0 === null || #0 === undefined ? undefined : #0[#1])
-priv fn part(v: json.Value, key: str) -> Option<json.Value> { if v.has(key) { .Some(v.get(key) ?? json.null()) } else { .None } }
+/// What a value has for a key, or `null` when there is nothing.
+/// js: (#0?.[#1] ?? null)
+priv fn part(v: json.Value, key: str) -> json.Value { v.get(key) ?? json.null() }
+/// Whether it has something for that key, even `null`.
+/// js: (#0?.[#1] !== undefined)
+priv fn has_part(v: json.Value, key: str) -> bool { v.has(key) }
 
-priv fn read_edit(value: Option<json.Value>) -> Said {
-    let .Some(v) = value else { return .Wrong(WRONG_MESSAGE) }
+priv fn read_edit(v: json.Value) -> Said {
     if v.is_null() { return .Wrong(WRONG_MESSAGE) }
-    let title = part(v, "title")
-    let text: Option<str> = if title is .Some(t) { t.as_str() } else { .None }
-    if title is .Some(_) && text is .None { return .Wrong(WRONG_TITLE) }
-    let .Some(given) = part(v, "content") else { return if text is .Some(_) { .Edit { title: text, content: .None } } else { .Wrong(EMPTY_EDIT) } }
-    match try read_document(given) {
-        .Ok(content) => .Edit { title: text, content: .Some(content) }
+    let title = part(v, "title").as_str()
+    if title is .None && has_part(v, "title") { return .Wrong(WRONG_TITLE) }
+    if !has_part(v, "content") { return if title is .None { .Wrong(EMPTY_EDIT) } else { .Edit { title, content: .None } } }
+    match try read_document(part(v, "content")) {
+        .Ok(content) => .Edit { title, content: .Some(content) }
         .Err(n) => .Wrong(match n { .Unsupported => WRONG_DOCUMENT, .Broken => WRONG_MESSAGE })
     }
 }
@@ -73,13 +73,9 @@ priv fn read_document(v: json.Value) -> json.Value fails { NoDocument } {
     p.to_json(n)
 }
 
-priv fn read_settings(value: Option<json.Value>) -> Said {
-    if value is .Some(v) && library.WritingSettings.read(v) is .Some(kept) { .Settings(kept) } else { .Wrong(WRONG_SETTINGS) }
-}
-
 priv fn read_blocks(v: json.Value) -> Option<Vec<highlight.Block>> {
     if !v.is_list() { return .None }
     let blocks: Vec<highlight.Block> = []
-    for block in v.items() { blocks.push(.{ lang: part(block, "lang")?.as_str()?, text: part(block, "text")?.as_str()? }) }
+    for block in v.items() { blocks.push(.{ lang: part(block, "lang").as_str()?, text: part(block, "text").as_str()? }) }
     if highlight.fits(blocks) { .Some(blocks) } else { .None }
 }
