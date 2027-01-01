@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { grade, Grader } from 'gt-grader';
-import { defaultDifficulty } from 'gt-grader/plugins';
+import { adverb, defaultDifficulty } from 'gt-grader/plugins';
 import { EditorState, type Transaction } from 'prosemirror-state';
 import { Decoration, type EditorView } from 'prosemirror-view';
 import { parseMarkdown } from '../src/editor/markdown.ts';
@@ -24,7 +24,8 @@ import {
   textEdit,
 } from '../src/grading/projection.ts';
 import {
-  defaultSettings as settings,
+  defaultSettings,
+  loadSettings,
   readSettings,
 } from '../src/library/settings.ts';
 import {
@@ -36,6 +37,37 @@ import {
   pendingPassages,
   updateGrading,
 } from '../src/grading/index.ts';
+
+// Turn on every check, including the adverbs that are off by default.
+const settings: Settings = { ...defaultSettings, disabled: [] };
+
+test('the adverb check is off until a writer turns it on', () => {
+  const { target } = defaultSettings;
+  const run = (value: Settings) =>
+    analyze({
+      snapshot: {
+        text: 'We quickly left. It was very cold.',
+        opaque: [],
+        runs: [{ start: 0, pos: 1 }],
+      },
+      settings: value,
+    }).issues.map(({ type }) => type);
+  assert.deepEqual(run(defaultSettings), ['english.intensifier']);
+  assert.deepEqual(run(settings), ['english.adverb', 'english.intensifier']);
+
+  assert.deepEqual(loadSettings(null, null), defaultSettings);
+  // Preferences saved by an earlier version keep their other choices.
+  assert.deepEqual(
+    loadSettings(null, { target, disabled: ['english.passive'] }),
+    { target, disabled: ['english.passive', 'english.adverb'] }
+  );
+  assert.deepEqual(
+    loadSettings(null, { target, disabled: ['english.adverb'] }),
+    defaultSettings
+  );
+  // Once saved, turning the check on lasts.
+  assert.deepEqual(loadSettings(settings, defaultSettings), settings);
+});
 
 test('read custom thresholds and reject invalid settings before grading', () => {
   const { hard, veryHard } = defaultDifficulty;
@@ -114,7 +146,7 @@ test('the two difficulty controls hide their own findings independently', () => 
 test('projection preserves distinct plugin, built-in and custom IDs with the same suffix', () => {
   const text = '🌲 We quickly left.';
   const snapshot = { text, opaque: [], runs: [{ start: 0, pos: 3 }] };
-  const result = grade(text);
+  const result = new Grader({ plugins: [adverb()] }).grade(text);
   const builtIn = result.issues[0]!;
   assert.equal(builtIn.type, 'english.adverb');
   const { range } = builtIn;

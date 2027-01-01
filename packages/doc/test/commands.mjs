@@ -66,7 +66,7 @@ globalThis.getComputedStyle ??= ({ pixels }) => ({ fontSize: `${pixels}px` });
 const nodeDOM = (pos) =>
   pixels(pos) && Object.assign(new Element(), { pixels: pixels(pos) });
 /** The same for ours, in whole points. */
-const usual = (e) => (pos) => {
+const usual = (e) => (_pool, pos) => {
   const size = pixels(e.ours.units(e.ownState.doc, pos));
   return size && Math.round(Number(((size * 72) / 96).toFixed(2)));
 };

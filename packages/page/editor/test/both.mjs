@@ -11,7 +11,7 @@ const { AllSelection, EditorState, NodeSelection } = state;
 const pixels = (pos) => [16, 24, undefined, 18.7][pos % 4];
 globalThis.Element ??= class {};
 globalThis.getComputedStyle = ({ pixels }) => ({ fontSize: `${pixels}px` });
-export const usual = (pos) => {
+export const usual = (_pool, pos) => {
   const size = pixels(pos);
   return size && Math.round(Number(((size * 72) / 96).toFixed(2)));
 };

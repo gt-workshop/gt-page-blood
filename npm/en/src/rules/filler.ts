@@ -9,7 +9,7 @@ export const filler = phraseDetector('filler', (forms, i) => {
     const prev = forms[i - 1];
     if (
       prev &&
-      (!next || ruleAdjuncts.has(next)) &&
+      (!next || next === 'rather' || ruleAdjuncts.has(next)) &&
       !ruleBe.has(prev) &&
       !rulePronouns.has(prev)
     )
@@ -18,7 +18,9 @@ export const filler = phraseDetector('filler', (forms, i) => {
       ? -1
       : i;
   }
+  // In "don't just want", the word means "only".
   return forms[i] === 'just' &&
+    !/(?:^not|n't)$/u.test(forms[i - 1] ?? '') &&
     (next === 'want' || next === 'wanted' || next === 'think')
     ? i
     : -1;

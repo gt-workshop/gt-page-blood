@@ -14,8 +14,8 @@ import { Grader } from '@gt-grader/core';
 
 const grader = new Grader({ languages: [enUS] });
 const { issues } = grader.grade('It was quickly reviewed.');
-issues.map(({ type }) => type); // ['english.passive', 'english.adverb']
-issues.map(({ type }) => issueLabels[type]); // ['Passive voice', 'Adverb']
+issues.map(({ type }) => type); // ['english.passive']
+issues.map(({ type }) => issueLabels[type]); // ['Passive voice']
 ```
 
 `enUS` has the same parts as `en` from `@gt-grader/en`. The segmenter and thresholds are the same. The rules and scoring also cover the American words. See that package for the individual parts.
