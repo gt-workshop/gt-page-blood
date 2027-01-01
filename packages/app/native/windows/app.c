@@ -35,6 +35,8 @@ void gt_app_begin(const uint8_t *id, size_t size, bool is_hidden) {
     if (name) SetCurrentProcessExplicitAppUserModelID(name);
     free(name);
 }
+// The installer waits until the Electron app has ended, and starts this one.
+void gt_app_follow(void) {}
 // Only the program that somebody has just started may say who comes to the front.
 void gt_app_let_front(void) { AllowSetForegroundWindow(ASFW_ANY); }
 

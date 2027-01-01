@@ -1,0 +1,211 @@
+diff --git a/ui/win/d3d12_win.c b/ui/win/d3d12_win.c
+index e5f4a61..0c17130 100644
+--- a/ui/win/d3d12_win.c
++++ b/ui/win/d3d12_win.c
+@@ -765,6 +765,7 @@ typedef struct UiLastFrame {
+     bool        valid;
+     bool        theme_light;
+     bool        ct_ready;
++    bool        has_pictures; // GT Page
+     bool        bg_opaque;
+     uint32_t    ct_params;
+     uint32_t    gray_params;
+@@ -988,7 +989,7 @@ static D3D12_CPU_DESCRIPTOR_HANDLE srv_cpu(UiGpu *g, uint32_t slot) {
+     return h;
+ }
+ 
+-static D3D12_GPU_DESCRIPTOR_HANDLE srv_gpu(UiGpu *g, uint32_t slot) {
++static D3D12_GPU_DESCRIPTOR_HANDLE srv_gpu(const UiGpu *g, uint32_t slot) {
+     D3D12_GPU_DESCRIPTOR_HANDLE h = heap_gpu_start(g->srv_heap);
+     h.ptr += (UINT64)slot * (UINT64)g->srv_inc;
+     return h;
+@@ -3050,7 +3051,47 @@ static void draw_simple(
+     ID3D12GraphicsCommandList_DrawInstanced(cmd, 6u, count, 0u, first);
+ }
+ 
++// GT Page: letters that are pictures are drawn like images, from the atlas for ClearType. That pipeline wants each of them in
++// its own list, behind the images of the frame.
++static bool is_picture(const GlyphInst *glyph) { return (glyph->clip_ix & UI_GLYPH_PICTURE) == UI_GLYPH_PICTURE; }
++static uint32_t count_pictures(const GlyphInst *glyphs, uint32_t count) {
++    uint32_t n = 0u;
++    for (uint32_t i = 0u; i < count; i++) n += is_picture(&glyphs[i]);
++    return n;
++}
++// Lists them from `at` on, and keeps the place of each in its clip_ix.
++static void list_pictures(GlyphInst *glyphs, uint32_t count, float scale, uint32_t clip_cnt, uint8_t *list, uint32_t at) {
++    float pt = 1.0f / fmaxf(scale, 1e-4f);
++    for (uint32_t i = 0u; i < count; i++) {
++        GlyphInst *g = &glyphs[i];
++        if (!is_picture(g)) continue;
++        uint16_t size[2], from[2], span[2], color[4];
++        memcpy(size, &g->size, sizeof(size));
++        memcpy(from, &g->uv_pos, sizeof(from));
++        memcpy(span, &g->uv_size, sizeof(span));
++        memcpy(color, &g->color, sizeof(color));
++        float a = ui_f16_bits_to_f32(color[3]), u = ui_f16_bits_to_f32(from[0]), v = ui_f16_bits_to_f32(from[1]);
++        uint32_t slot = g->clip_ix & 0xFFFFu;
++        ImageInst image = {
++            .rect = { g->pos[0] * pt, g->pos[1] * pt, ui_f16_bits_to_f32(size[0]) * pt, ui_f16_bits_to_f32(size[1]) * pt },
++            .uv = { u, v, u + ui_f16_bits_to_f32(span[0]), v + ui_f16_bits_to_f32(span[1]) },
++            .tint = ui_f16x4(a, a, a, a),
++            .flags = slot < clip_cnt ? UI_FLAG_CLIP_INDEX | slot << 16u : 0u,
++        };
++        memcpy(list + (size_t)at * sizeof(image), &image, sizeof(image));
++        g->clip_ix = UI_GLYPH_PICTURE | at++;
++    }
++}
++static void draw_pictures(const UiGpu *g, ID3D12GraphicsCommandList *cmd, const UiPsoSet *psos, uint32_t first, uint32_t count, uint32_t clip_cnt) {
++    uint32_t at = g->glyphs[first].clip_ix & ~UI_GLYPH_PICTURE;
++    ID3D12GraphicsCommandList_SetPipelineState(cmd, psos->pso[UI_PSO_IMAGE]);
++    ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cmd, 4u, srv_gpu(g, SRV_SLOT_ATLAS_CT));
++    set_draw_cb(cmd, at, clip_cnt, 1u, 0u); // Their colors are multiplied with how solid they are.
++    ID3D12GraphicsCommandList_DrawInstanced(cmd, 6u, count, 0u, at);
++}
++
+ static inline uint32_t glyph_draw_mode(const UiGpu *g, uint32_t i, bool use_ct, bool bg_opaque) {
++    if (g->last_frame.has_pictures && is_picture(&g->glyphs[i])) return 3u; // GT Page
+     if (use_ct && glyph_ct_get(g->glyph_ct_bits, i)) return 2u;
+     if (bg_opaque || glyph_ct_get(g->glyph_op_bits, i)) return 1u;
+     return 0u;
+@@ -3062,7 +3103,7 @@ static void draw_glyphs(
+     bool use_ct, uint32_t ct_params, bool bg_opaque, uint32_t gray_params
+ ) {
+     if (count == 0u) return;
+-    if (!use_ct && bg_opaque) {
++    if (!use_ct && bg_opaque && !g->last_frame.has_pictures) {
+         ID3D12GraphicsCommandList_SetPipelineState(cmd, psos->pso[UI_PSO_GLYPH]);
+         set_draw_cb(cmd, first, clip_cnt, 0u, gray_params);
+         ID3D12GraphicsCommandList_DrawInstanced(cmd, 6u, count, 0u, first);
+@@ -3073,6 +3114,11 @@ static void draw_glyphs(
+         uint32_t mode = glyph_draw_mode(g, i, use_ct, bg_opaque);
+         uint32_t j = i + 1u;
+         while (j < end && glyph_draw_mode(g, j, use_ct, bg_opaque) == mode) j++;
++        if (mode == 3u) { // GT Page
++            draw_pictures(g, cmd, psos, i, j - i, clip_cnt);
++            i = j;
++            continue;
++        }
+         ID3D12GraphicsCommandList_SetPipelineState(
+             cmd, (mode == 2u) ? psos->pso[UI_PSO_GLYPH_CT] : psos->pso[UI_PSO_GLYPH]
+         );
+@@ -3870,6 +3916,7 @@ uint64_t ui_gpu_render(
+     lf->valid = false;
+     lf->theme_light = theme_light;
+     lf->ct_ready = false;
++    lf->has_pictures = false;
+     lf->ct_params = 0u;
+ 
+     // 1. Partition quads (base then overlay, band-sorted), prepending opaque sidebar backing on
+@@ -4156,6 +4203,11 @@ shape_again:;
+         (const size_t[]){ offsetof(StrokeInst, ink) }, 1u);
+     lf->base_s_band_n = collect_stroke_bands(s_src, 0u, base_s, base_max_band, lf->base_s_bands);
+     lf->ov_s_band_n = collect_stroke_bands(s_src, base_s, ov_s, ov_max_band, lf->ov_s_bands);
++    // GT Page: the images need more room for letters that are pictures.
++    uint32_t pictures = ui_text_atlas_rgba(g->text) ? count_pictures(g->glyphs, gn) : 0u;
++    bool has_pictures = pictures > 0u && (in_n + pictures <= g->img_cap[ri] || grow_inst_ring_buf(
++        g, ri, in_n + pictures, &img_spec, &g->img_buf[ri], &g->img_ptr[ri], &g->img_cap[ri]
++    ));
+     if (in_n > 0u) {
+         if (in_n > g->img_cap[ri] && !grow_inst_ring_buf(
+             g, ri, in_n, &img_spec, &g->img_buf[ri], &g->img_ptr[ri], &g->img_cap[ri]
+@@ -4170,6 +4222,7 @@ shape_again:;
+                 (const size_t[]){ offsetof(ImageInst, tint) }, 1u);
+         }
+     }
++    if (has_pictures) list_pictures(g->glyphs, gn, g->scale, cn, g->img_ptr[ri], in_n); // GT Page
+ 
+     lf->ri = ri;
+     lf->clip_cnt = cn;
+@@ -4230,7 +4283,7 @@ shape_again:;
+     uint32_t cy0 = 0u, cy1 = 0u;
+     bool need_ct = false;
+     bool ct_ready = false;
+-    const uint8_t *ct_rgba = any_ct_glyph ? ui_text_atlas_rgba(g->text) : NULL;
++    const uint8_t *ct_rgba = any_ct_glyph || has_pictures ? ui_text_atlas_rgba(g->text) : NULL; // GT Page
+     if (ct_rgba) {
+         bool had_ct_tex = (g->atlas_ct_tex != NULL);
+         if (ensure_ct_atlas_gpu(g)) {
+@@ -4240,7 +4293,8 @@ shape_again:;
+                 cy1 = UI_ATLAS_DIM;
+                 need_ct = true;
+             }
+-            ct_ready = true;
++            ct_ready = any_ct_glyph; // GT Page
++            lf->has_pictures = has_pictures;
+         }
+     }
+     if (need_r8 || need_ct) {
+diff --git a/ui/win/text_win.c b/ui/win/text_win.c
+index 2ad74d6..b0464be 100644
+--- a/ui/win/text_win.c
++++ b/ui/win/text_win.c
+@@ -65,7 +65,7 @@ _Static_assert(FACE_ID_CAP >= UI_FACE_SLOTS && FACE_ID_CAP <= 0x3FFFu, "face_cac
+ // GT Page: fonts whose names have a "#" are those of packages/lines/native/windows/drawn.c, which finds and draws their letters
+ // as Chrome does. In a program without that package, `ui_without_lines` stands for its functions, and ui draws everything.
+ typedef struct { uint32_t glyph, at; int32_t step, right, up; } GtGlyph; // the last three in 65,536ths of a pixel
+-typedef struct { int32_t left, top; uint32_t width, height; const uint8_t *grey, *stripes; } GtPixels;
++typedef struct { int32_t left, top; uint32_t width, height; const uint8_t *grey, *stripes, *colors; } GtPixels;
+ extern void    *lines_drawn_open(const char *name, size_t size);
+ extern void     lines_drawn_close(void *font);
+ extern void    *lines_drawn_letters(void *font);
+@@ -120,6 +120,7 @@ typedef struct GlyphEntry {
+     int16_t  bx, by;
+     bool     used;
+     bool     has_ct;
++    bool     is_picture; // GT Page: it has colors of its own, in the atlas for ClearType
+ } GlyphEntry;
+ 
+ typedef struct ShapedGlyph {
+@@ -1868,7 +1869,8 @@ static const GlyphEntry *gt_raster(UiText *t, const EmitCtx *em, uint32_t size,
+     }
+     GtPixels p = { 0 };
+     bool is_there = lines_drawn_pixels(em->gt->gt, (float)size / 64.0f, gid, quarter, em->gt_shade, &p);
+-    if (!is_there || p.width + 2u >= UI_ATLAS_DIM || p.height + 2u >= UI_ATLAS_DIM) {
++    bool has_room = p.width + 2u < UI_ATLAS_DIM && p.height + 2u < UI_ATLAS_DIM && (!p.colors || ensure_ct_atlas(t));
++    if (!is_there || !has_room) {
+         *e = (GlyphEntry){ .key = key, .used = true };
+         return e;
+     }
+@@ -1883,7 +1885,11 @@ static const GlyphEntry *gt_raster(UiText *t, const EmitCtx *em, uint32_t size,
+     }
+     uint32_t x = t->shelf_x, y = t->shelf_y;
+     bool has_stripes = t->cleartype && p.stripes && ensure_ct_atlas(t);
+-    for (uint32_t row = 0u; row < p.height; row++) {
++    for (uint32_t row = 0u; p.colors && row < p.height; row++) {
++        size_t pitch = (size_t)p.width * 4u;
++        memcpy(t->atlas_rgba + ((size_t)(y + row) * UI_ATLAS_DIM + x) * 4u, p.colors + row * pitch, pitch);
++    }
++    for (uint32_t row = 0u; !p.colors && row < p.height; row++) {
+         const uint8_t *grey = p.grey + (size_t)row * p.width, *stripes = has_stripes ? p.stripes + (size_t)row * p.width * 3u : NULL;
+         size_t at = (size_t)(y + row) * UI_ATLAS_DIM + x;
+         memcpy(t->atlas + at, grey, p.width);
+@@ -1902,6 +1908,7 @@ static const GlyphEntry *gt_raster(UiText *t, const EmitCtx *em, uint32_t size,
+     *e = (GlyphEntry){
+         .key = key, .x = (uint16_t)x, .y = (uint16_t)y, .w = (uint16_t)p.width, .h = (uint16_t)p.height,
+         .bx = (int16_t)p.left, .by = (int16_t)-p.top, .used = true, .has_ct = has_stripes,
++        .is_picture = p.colors != NULL,
+     };
+     return e;
+ }
+@@ -1937,7 +1944,7 @@ static void emit_glyph(
+     g->size = ui_f16x2(e->w * em->zoom, e->h * em->zoom_y);
+     g->uv_pos = ui_f16x2((float)e->x * inv, (float)e->y * inv);
+     g->uv_size = ui_f16x2((float)e->w * inv, (float)e->h * inv);
+-    g->clip_ix = em->clip_ix;
++    g->clip_ix = e->is_picture ? em->clip_ix | UI_GLYPH_PICTURE : em->clip_ix; // GT Page
+     if (t->ct_mask && out_ix < t->ct_mask_cap) {
+         uint32_t word = out_ix >> 5u;
+         uint32_t bit = 1u << (out_ix & 31u);
+diff --git a/ui/win/ui_win.h b/ui/win/ui_win.h
+index f68a67c..6ec2d49 100644
+--- a/ui/win/ui_win.h
++++ b/ui/win/ui_win.h
+@@ -25,6 +25,8 @@ static inline uint32_t ui_win_sanitize_caller_face(uint32_t face) {
+     return face < UI_FACE_SLOTS ? face : 0u;
+ }
+ // TextRun.align: bits 0..1 horizontal align (0..2), bits 4..5 backdrop polarity, bit 7 overlay.
++// GT Page: the sign in GlyphInst.clip_ix for a letter that is a picture. Runs for light and dark backgrounds have 1 and 2 there.
++#define UI_GLYPH_PICTURE (3u << 30)
+ #ifndef UI_RUN_ON_LIGHT
+ #define UI_RUN_ON_LIGHT      0x10u
+ #endif

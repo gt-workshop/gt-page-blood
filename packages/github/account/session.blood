@@ -1,12 +1,13 @@
 /// Who is signed in.
 namespace github
 
-/// What the app knows about the account until someone disconnects it or the app ends. The account's token is with the
-/// system's other secrets, in `host.Secrets`.
+/// What the app knows about the account until someone disconnects it or the app ends. Nothing of it is ever written down.
 pub shareable service Session {
-    /// Whose account it is, once someone is signed in.
+    /// Whose account it is, once someone is signed in, and what lets the app ask in their name.
     fn login() -> Option<str>
-    fn begin(login: str)
+    fn token() -> Option<Secret>
+    /// Lets someone in whose sign-in began in this round. False when it has ended since then.
+    fn begin(round: u32, login: str, move token: Secret) -> bool
     /// Forgets everything that is known.
     fn end()
     /// Counts how often a session ended, so that an answer to what an earlier one asked is noticed.
@@ -24,7 +25,8 @@ pub shareable service Session {
 pub layer Session.Brief: Session {
     let kept: std.sync.Mutex<Kept> = std.sync.Mutex.new(Kept {})
     fn login() -> Option<str> { std.sync.Mutex.with(kept, |mut k: Kept| -> Option<str> { k.login.clone() }) }
-    fn begin(login: str) { std.sync.Mutex.with(kept, |mut k: Kept| -> () { k.login = .Some(login.clone()) }) }
+    fn token() -> Option<Secret> { std.sync.Mutex.with(kept, |mut k: Kept| -> Option<Secret> { k.token.clone() }) }
+    fn begin(round: u32, login: str, move token: Secret) -> bool { std.sync.Mutex.with(kept, |mut k: Kept| -> bool { k.begin(round, login, token) }) }
     fn end() { std.sync.Mutex.with(kept, |mut k: Kept| -> () { k = Kept { round: k.round.wrapping_add(1) } }) }
     fn round() -> u32 { std.sync.Mutex.with(kept, |mut k: Kept| -> u32 { k.round }) }
     fn code() -> Option<Code> { std.sync.Mutex.with(kept, |mut k: Kept| -> Option<Code> { k.code.clone() }) }
@@ -33,14 +35,21 @@ pub layer Session.Brief: Session {
     fn set_version(file: str, sha: str) { std.sync.Mutex.with(kept, |mut k: Kept| -> () { k.versions.insert(file.clone(), sha.clone()) }) }
     fn forget_version(file: str) { std.sync.Mutex.with(kept, |mut k: Kept| -> () { let _ = k.versions.remove(file) }) }
 }
-struct Kept { round: u32 = 0, login: Option<str> = .None, code: Option<Code> = .None, versions: Map<str, str> = Map.new() }
+struct Kept { round: u32 = 0, login: Option<str> = .None, token: Option<Secret> = .None, code: Option<Code> = .None, versions: Map<str, str> = Map.new() }
+priv fn Kept.begin(mut k: Kept, round: u32, login: str, token: Secret) -> bool {
+    if k.round != round { return false }
+    k.login = .Some(login.clone())
+    k.token = .Some(token.clone())
+    true
+}
 
 /// A text that only GitHub may see. It has no way to be printed, so that it never gets into a text or an error.
 pub struct Secret { priv text: str }
 
 /// A code that waits for someone to enter it.
 pub struct Code {
-    /// What tells GitHub which code is meant.
+    /// Which app it lets in, and what tells GitHub which code is meant.
+    priv app: str
     priv device: Secret
     /// How many seconds to wait between two questions.
     priv interval: u32

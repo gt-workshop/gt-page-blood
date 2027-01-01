@@ -2,13 +2,16 @@
 // from GTK, which is there wherever a desktop is. It is loaded when it is first needed. All of this belongs to the main
 // thread, apart from gt_app_wake.
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <ifaddrs.h>
 #include <net/if.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 // What `ui` has for a window of its own, which it knows by a number.
 void blood_linux_wake_ui(void);
@@ -17,6 +20,23 @@ uint64_t blood_ui_set_visible(uint64_t window, uint64_t visible);
 uint64_t blood_ui_set_min_size(uint64_t window, float width, float height);
 float blood_ui_ui_scale(uint64_t window);
 
+// The Electron app waits for a byte from its helper before it ends, and its windows are closed by then: see
+// shell/browser/relauncher.cc of Electron. After that, this program belongs to another parent.
+void gt_app_follow(void) {
+  enum { BYTE_FOR_PARENT = 3, WAITS = 1500 };
+  pid_t last = getppid();
+  // Nobody may be there to read it.
+  void (*before)(int) = signal(SIGPIPE, SIG_IGN);
+  bool is_heard = write(BYTE_FOR_PARENT, "", 1) == 1;
+  signal(SIGPIPE, before);
+  close(BYTE_FOR_PARENT);
+  for (int i = 0; is_heard && i < WAITS && getppid() == last; i++) usleep(20000);
+  // What it was writing to may be gone with it.
+  int nothing = open("/dev/null", O_RDWR);
+  for (int i = 0; nothing >= 0 && i < BYTE_FOR_PARENT; i++) dup2(nothing, i);
+  if (nothing >= BYTE_FOR_PARENT) close(nothing);
+  setsid();
+}
 void gt_app_begin(const uint8_t *id, size_t size, bool is_hidden) { (void)id, (void)size, (void)is_hidden; }
 void gt_app_let_front(void) {}
 

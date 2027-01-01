@@ -657,7 +657,9 @@ priv fn call_named(mut c: Low, m: Member, g: Body, dst: blood.cfg.TempId, name: 
         let plain = args.all({ a => is_value(m, g.cfg, arg_ty(g, a)) || is_text(g.cfg, arg_ty(g, a)) })
         let id: u32 = if !c.w.fast || !quiet || acts || runs || !own && !only_computes(name, code) { 0 } else if failures.len() > 0 { MAY_FAIL } else if plain { PURE } else { LOOKS }
         let text = without_same(with_signal(c.signal, if acts { code[1..code.len()].clone() } else { code }, mut values), values)
-        let raw = Js { op: .Raw, text, id, fixed: quiet, kids: values }
+        let raw = code_with(name, text, values)?
+        raw.id = id
+        raw.fixed = quiet
         out.push(give(g, dst, paused(c, pause, raw)))
         return
     }
@@ -680,6 +682,29 @@ priv fn let_go(mut c: Low, m: Member, g: Body, a: blood.cfg.Arg) -> Js fails { R
     let given = [js_var(c.fresh("", .Hidden)) for _ in params]
     js_node(.Arrow, [js_node(.Params, given.clone()), js_node(.Seq, [js_node(.Return, [js_call(x, given)])])])
 }
+/// The code that a function stands for, with what it is given. The operands are in the order in which the code names them
+/// first, so that each argument runs in its turn. One that the code doesn't name is no operand, and runs all the same.
+priv fn code_with(name: str, code: str, values: Vec<Js>) -> Js fails { Refused } {
+    let text: str = ""
+    let named: Vec<u64> = []
+    let i: u64 = 0
+    while i < code.len() {
+        if code.byte(i) == '#' && i + 1 < code.len() && code.byte(i + 1) >= '0' && code.byte(i + 1) <= '9' {
+            let at = (code.byte(i + 1) - '0').to_u64()
+            if at >= values.len() { fail Refused { text: "calls `$name`, whose JavaScript names `#$at`, an argument it does not have" } }
+            let k = named.index_of(at) ?? named.len()
+            if k == named.len() { named.push(at) }
+            text.push("#$k")
+            i += 2
+            continue
+        }
+        let end = i + 1
+        while end < code.len() && !code.is_char_boundary(end) { end += 1 }
+        text.push(code[i..end])
+        i = end
+    }
+    Js { op: .Raw, text, kids: [values[at].clone() for at in named] }
+}
 /// The JavaScript a binding stands for.
 priv fn bound_call(mut c: Low, m: Member, g: Body, name: str, b: Binding, sig: blood.Sig, args: Vec<blood.cfg.Arg>, mut out: Vec<Js>) -> Js fails { Refused } {
     let blood.SigNode.Fn { params, .. } = sig.node else { fail Refused { text: "calls `$name`, which is not a function" } }
@@ -698,27 +723,10 @@ priv fn bound_call(mut c: Low, m: Member, g: Body, name: str, b: Binding, sig: b
                 .Construct => { let call = js_call(from, values); call.text = "new"; call.fixed = true; call }
                 .Import => { let call = js_call(from, values); call.fixed = true; if fact_of(c.w.facts, name).kind is .Hook { call.text = HOOK }; call }
                 .Expr => {
-                    // Each `#n` gets an operand of its own, so one named twice runs once.
-                    let code: str = ""
-                    let own: Vec<Js> = []
-                    let text = with_signal(c.signal, text, mut values)
-                    let i: u64 = 0
-                    while i < text.len() {
-                        let digit = text.byte(i) == '#' && i + 1 < text.len() && text.byte(i + 1) >= '0' && text.byte(i + 1) <= '9'
-                        if digit && own.len() < 10 {
-                            let at = (text.byte(i + 1) - '0').to_u64()
-                            if at >= values.len() { fail Refused { text: "calls `$name`, whose JavaScript names `#$at`, an argument it does not have" } }
-                            code.push("#${own.len()}")
-                            own.push(values[at].clone())
-                            i += 2
-                            continue
-                        }
-                        let end = i + 1
-                        while end < text.len() && !text.is_char_boundary(end) { end += 1 }
-                        code.push(text[i..end])
-                        i = end
-                    }
-                    Js { op: .Raw, text: code, id: if fact_of(c.w.facts, name).kind is .Hook { HOOKED } else { 0 }, fixed: true, kids: own }
+                    let raw = code_with(name, with_signal(c.signal, text, mut values), values)?
+                    raw.fixed = true
+                    if fact_of(c.w.facts, name).kind is .Hook { raw.id = HOOKED }
+                    raw
                 }
                 _ => {
                     // `write_deps` fills in what the callback reads, so nobody writes the list.

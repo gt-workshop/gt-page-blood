@@ -263,6 +263,8 @@ async function begin(css) {
 
 /** Runs in the page: what it shows once the next frames are there. */
 async function look() {
+  // Some events are tasks of their own, such as the one for a popover that has closed, and a frame can come before them.
+  await new Promise((done) => setTimeout(done));
   const frame = () => new Promise((done) => requestAnimationFrame(done));
   await frame();
   await frame();
