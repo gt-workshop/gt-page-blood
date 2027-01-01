@@ -76,6 +76,7 @@ test('what differs only at one exact time doesn’t count', async () => {
   const playBoth = (isAlways) => async (one) => {
     const waited = [];
     await one.with({ steps: [{ act: () => {} }] }).play({
+      page: { evaluate: async () => {} },
       capture: async () => {},
       wait: async (ms) => waited.push(ms),
     });

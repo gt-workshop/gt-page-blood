@@ -40,6 +40,42 @@ export function keyOf(name) {
   return { key, code: codeOf(key), ...Object.fromEntries(held) };
 }
 
+/** On a Mac, Control with a letter does what these keys do. */
+const LETTERS = {
+  ...{ a: 'Home', e: 'End', b: 'ArrowLeft', f: 'ArrowRight' },
+  ...{
+    p: 'ArrowUp',
+    n: 'ArrowDown',
+    v: 'PageDown',
+    d: 'Delete',
+    h: 'Backspace',
+  },
+};
+/** And these are for the same as Command with an arrow or Backspace there. */
+const ENDS = {
+  ...{ ArrowLeft: 'Home', ArrowRight: 'End' },
+  ...{ ArrowUp: 'Control+Home', ArrowDown: 'Control+End' },
+  Backspace: 'Control+Shift+Backspace',
+};
+/**
+ * The key of this system for what a key of a Mac does in a text, so that tests press much of what there is on each system.
+ * What only a Mac has becomes Escape.
+ */
+export function keyHere(name) {
+  if (isMac) return name;
+  const { key, shift, ctrl, alt, meta } = keyOf(name);
+  if (meta && ENDS[key]) return withShift(ENDS[key], shift);
+  const isLetter = ctrl && key.length === 1;
+  const plain = isLetter ? LETTERS[key] : key;
+  if (!plain) return 'Escape';
+  const isFar =
+    meta || alt || (ctrl && !isLetter) || (shift && /^(Home|End)$/.test(key));
+  const isPage = plain.startsWith('Page');
+  return withShift(isFar && !isPage ? `Control+${plain}` : plain, shift);
+}
+const withShift = (name, shift) =>
+  shift ? name.replace(/[^+]+$/, 'Shift+$&') : name;
+
 /** The system's table: for a key and the signs of what is held down, sorted, the names of methods. */
 function readTable() {
   const file =

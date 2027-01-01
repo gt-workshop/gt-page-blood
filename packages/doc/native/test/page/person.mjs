@@ -16,7 +16,7 @@ import { randomNodePosition } from '../../../decorations/test/edits.mjs';
 import { documentOfTables } from '../../paper/test/page/tables.mjs';
 import { Theirs } from '../../../web/test/page/theirs.mjs';
 import { hidden, reveal, veil } from './hidden.mjs';
-import { texts } from './lines.mjs';
+import { plain, texts } from './lines.mjs';
 import { longer } from './longer.mjs';
 
 let view;
@@ -61,6 +61,10 @@ export async function start(seed, { hasRare, hasTables }) {
   return said;
 }
 function open(doc, width) {
+  // Our page has words above the document, and Chrome finds them when it looks for the one before the document's first.
+  const above = document.body.appendChild(document.createElement('header'));
+  above.textContent = 'gt.page';
+  above.style.cssText = 'position: absolute; top: -100px';
   const root = document.body.appendChild(document.createElement('div'));
   root.style.width = `${width}px`;
   view = new Theirs(root, doc);
@@ -194,12 +198,9 @@ async function settle() {
   while (due.size || isScrolling) await new Promise((done) => later(done, 5));
 }
 
-/** How far a page is, as Chrome counts it. */
-function pageStep() {
-  const { height: all } = view.dom.getBoundingClientRect();
-  const height = Math.min(Math.trunc(all), innerHeight);
-  return Math.max(Math.trunc(height * 0.875), height - 40, 1);
-}
+/** How high a page is for a key that goes by one. */
+const pageHeight = () =>
+  Math.min(Math.trunc(view.dom.getBoundingClientRect().height), innerHeight);
 
 /** Whether a point is on something that is selected, as the view asks. */
 function isSelected(x, y) {
@@ -209,6 +210,16 @@ function isSelected(x, y) {
   return [...page.getRangeAt(0).getClientRects()].some(
     (r) => r.left <= x && r.right >= x && r.top <= y && r.bottom >= y
   );
+}
+/** The points of the document closest to one beside it, which is at the start or the end on a Mac when it is above or below. */
+function closest([x, y]) {
+  if (isInside(x, y)) return [];
+  const { left, top, right, bottom } = view.dom.getBoundingClientRect();
+  const within = Math.min(Math.max(y, top), bottom);
+  return [Math.min(Math.max(x, left), right), left, right].map((x) => [
+    x,
+    within,
+  ]);
 }
 /** What the view finds at a point of the window. */
 const pointAt = ([x, y]) => ({
@@ -221,10 +232,6 @@ const pointAt = ([x, y]) => ({
 
 export const isInside = (x, y) =>
   view.dom.contains(document.elementFromPoint(x, y));
-/** Whether the view has handled the last press by itself, so that Chrome does nothing with it. */
-let lastPress;
-addEventListener('mousedown', (event) => (lastPress = event));
-export const isOurs = () => lastPress.defaultPrevented;
 
 /**
  * A point that somebody could click at: on a line or beside it, on a block, or anywhere, though only in the document if it
@@ -279,11 +286,10 @@ function selected() {
   };
 }
 
-/** What there is now, and what is at some points. */
-export async function look(points = []) {
+/** What there is now, and what is at some points. A press beside the document takes the focus away until the button is up. */
+export async function look(points = [], isPressed = false) {
   await settle();
-  // A click beside the document takes the focus away.
-  if (!view.view.hasFocus()) {
+  if (!isPressed && !view.view.hasFocus()) {
     view.view.focus();
     await settle();
   }
@@ -293,10 +299,11 @@ export async function look(points = []) {
     doc: doc.toJSON(),
     selection: selected(),
     marks: storedMarks?.map((mark) => mark.toJSON()) ?? null,
-    step: pageStep(),
+    pageHeight: pageHeight(),
     atTop: scrollY < 1,
     atBottom: scrollY + innerHeight > document.documentElement.scrollHeight - 1,
-    points: points.map(pointAt),
+    points: points.flatMap((at) => [at, ...closest(at)]).map(pointAt),
+    edges: plain(view.dom.getBoundingClientRect()),
     hidden: hidden(view.view),
     canDrag,
     ...texts(view.view),

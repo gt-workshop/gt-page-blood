@@ -46,6 +46,7 @@ What to know about Blood 0.0.28 to write code here. The language's own guides ar
 - `chars.at(text, i + 1)` stops the program natively when `i` is a wide character, so add `chars.width(c)`.
 - `std.text.find` fails, and `text.find(..)` gives an `Option`.
 - A default for a field can't be a tuple, a tuple can't be assigned to, and long tuples can't be compared.
+- `blood check` and the tests accept some code that only a build refuses, with `[lower] unsupported ownership`. So after work on a native package also build the program: `pnpm alone NAMES,app.native blood build app.native.main -o FILE`.
 - `blood test` runs at most 500 tests, unless it gets `--all-reaching`.
 - Blood has no formatter: keep lines below about 120 characters and look at the files around yours.
 

@@ -19,7 +19,15 @@ pub struct Shown {
     layout: layout.Layout
     /// What is in the fields, by their nodes.
     fields: Vec<(u32, fields.Field)> = []
+    /// What is selected in the other texts.
+    selected: access.live.Selection = .{}
+    /// What stands for the document, if our own editing view shows it, and where the controls of its components belong.
+    guest: Option<access.Thing> = .None
+    moved: Vec<Moved> = []
 }
+/// So far the nodes from `first` to `end` are from where they belong.
+@derive(Copy)
+struct Moved { first: u64, end: u64, x: f64, y: f64 }
 
 /// Reads the file of a screen and lays it out. None if something is wrong with it.
 pub fn show(path: str) -> Option<Shown> needs { lines.Measure, std.sys.Fs } {
@@ -37,7 +45,8 @@ pub fn show(path: str) -> Option<Shown> needs { lines.Measure, std.sys.Fs } {
     let all = layout.Layout.new([name.clone() for name in FAMILIES])
     for node in s.scrolled.keys_view() { all.set_scroll(node, layout.Scroll { y: s.scrolled.lookup(node) ?? 0.0 }) }
     for node in s.guests.keys_view() { all.set_guest(node, s.guests.lookup(node) ?? 0.0) }
-    let out = Shown { screen: move s, page: styles.Page.new(move sheet), scene: styles.Scene.new(), layout: move all }
+    let selected = selected_in(std.sys.Fs.read_text(path) ?? "")
+    let out = Shown { screen: move s, page: styles.Page.new(move sheet), scene: styles.Scene.new(), layout: move all, selected }
     out.page.show(mut out.scene, out.screen.tree, out.screen.now.clone(), out.screen.window)
     out.layout.run(mut out.page, mut out.scene, out.screen.tree, out.screen.now, out.screen.window)
     for node in 0..out.screen.tree.nodes.len().to_u32() {
@@ -62,18 +71,38 @@ priv fn Shown.field_at(s: Shown, node: u32) -> Option<fields.Field> needs { line
     .Some(move field)
 }
 
-pub fn Shown.looks(s: Shown) -> Vec<access.Look> { access.seen.looks(s.screen.tree, s.page, s.scene, s.layout.plan()) }
+pub fn Shown.looks(s: Shown) -> Vec<access.Look> {
+    let out = access.seen.looks(s.screen.tree, s.page, s.scene, s.layout.plan())
+    for at in 0..out.len() {
+        if s.is_carrier(at.to_u32()) || s.screen.tree.nodes[at].name.starts_with(BAR) { out[at] = access.Look { flow: .Through } }
+    }
+    out
+}
 pub fn Shown.now(s: Shown) -> access.Now {
     let texts: Map<u32, str> = Map.new()
     for (node, field) in s.fields { texts.insert(node, field.text.clone()) }
-    access.Now { focus: s.screen.now.focus, open: s.screen.now.open.clone(), fields: move texts }
+    access.Now { focus: s.screen.now.focus, open: s.screen.now.open.clone(), fields: move texts, guest: s.guest.clone() }
 }
 /// The lines of all texts, and where everything is.
 pub fn Shown.written(s: Shown) -> access.live.Written {
     access.seen.written(s.screen.tree, s.page, s.scene, s.layout.plan(), s.fields_seen())
 }
 pub fn Shown.places(s: Shown) -> access.live.Places {
-    access.live.Places { nodes: access.seen.places(s.screen.tree, s.layout.plan()), sheets: access.seen.corners(s.layout.plan(), s.fields_seen()) }
+    let out = access.live.Places {
+        nodes: access.seen.places(s.screen.tree, s.layout.plan()), sheets: access.seen.corners(s.layout.plan(), s.fields_seen())
+    }
+    let parts = if s.moved.is_empty() { [] } else { s.written().parts }
+    for m in s.moved {
+        let sheets = Set.new<u32>()
+        for at in m.first..m.end {
+            out.nodes[at].at = out.nodes[at].at.moved(m.x, m.y)
+            let sheet = parts[at].sheet
+            if sheet == view.NOWHERE || !sheets.insert(sheet) { continue }
+            let corner = out.sheets[sheet.to_u64()]
+            out.sheets[sheet.to_u64()] = access.live.Corner { x: corner.x + m.x, y: corner.y + m.y, ..corner }
+        }
+    }
+    out
 }
 pub fn Shown.room(s: Shown) -> paint.Rect { paint.rect(0.0, 0.0, s.screen.window.width, s.screen.window.height) }
 
@@ -87,14 +116,28 @@ priv fn Shown.fields_seen(s: Shown) -> Vec<access.seen.Field> {
     out
 }
 
-/// What is selected in the field that has the focus.
+/// What is selected, in the field that has the focus or in a document.
 pub fn Shown.selection(s: Shown) -> access.live.Selection {
     for (node, f) in s.fields {
-        if node == s.screen.now.focus { return access.live.Selection { anchor: f.ends.anchor, head: f.ends.head } }
+        if node == s.screen.now.focus { return access.live.select_in(node, f.ends.anchor, f.ends.head) }
     }
-    .{}
+    s.selected
 }
-/// That field, or [[view.NOWHERE]].
-pub fn Shown.selected_in(s: Shown) -> u32 {
-    if s.fields.any({ one => one.0 == s.screen.now.focus }) { s.screen.now.focus } else { view.NOWHERE }
+
+/// Lines with `anchor` and `head` say how many bytes are before the two ends in the text above them. In an element without a
+/// text it is a smaller number than 0.
+priv fn selected_in(file: str) -> access.live.Selection {
+    let out = access.live.Selection {}
+    let nodes: u32 = 0
+    for line in file.split("\n") {
+        let words = line.split("\t")
+        match words[0] {
+            "document" | "element" | "text" => nodes += 1
+            "anchor" => out.anchor = access.live.Point { of: nodes - 1, at: std.num.parse_u64(words[1]) ?? 0 }
+            "head" => out.head = access.live.Point { of: nodes - 1, at: std.num.parse_u64(words[1]) ?? 0 }
+            _ => ()
+        }
+    }
+    if out.anchor.of == view.NOWHERE { out.anchor = out.head }
+    out
 }

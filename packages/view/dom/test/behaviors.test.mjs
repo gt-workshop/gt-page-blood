@@ -507,6 +507,48 @@ test('a list opens below its field and shows its item', async () => {
   await end();
 });
 
+test('a press in a list below a field leaves the focus there, though the list itself does not listen', async () => {
+  const { page, show, log, end } = await open();
+  await show([
+    line(0, 'span', { key: 'picker' }),
+    line(1, 'input', { ...id('size') }),
+    line(1, 'div', {
+      key: 'list',
+      class: 'prevents',
+      given: [
+        ['id', 'list'],
+        ['popover', 'manual'],
+      ],
+      behavior: { $: 'Below' },
+      hears: ['MouseDown'],
+      tells: true,
+    }),
+    line(2, 'button', { ...id('item'), text: 'An item' }),
+    LOG,
+  ]);
+  await page.focus('#size');
+  await page.hover('#item');
+  await page.mouse.down();
+  await page.mouse.up();
+  const focused = () => page.evaluate(() => document.activeElement.id);
+  assert.equal(await focused(), 'size');
+  assert.match(await log(), /^list MouseDown/m);
+  // Safari gives a tap beside an element that listens to that element.
+  const devtools = await page.context().newCDPSession(page);
+  const { result } = await devtools.send('Runtime.evaluate', {
+    expression: 'document.getElementById("list")',
+  });
+  const { listeners } = await devtools.send('DOMDebugger.getEventListeners', {
+    objectId: result.objectId,
+  });
+  assert.deepEqual(listeners, []);
+  await page.mouse.move(400, 400);
+  await page.mouse.down();
+  await page.mouse.up();
+  assert.notEqual(await focused(), 'size');
+  await end();
+});
+
 /** An area that scrolls, with a text in it, and a window beside the word `guide`. */
 const beside = (state, { above = 0, inside = [], ...size } = {}) => [
   line(0, 'button', { ...id('outside'), text: 'Outside' }),

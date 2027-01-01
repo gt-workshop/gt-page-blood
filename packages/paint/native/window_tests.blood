@@ -12,11 +12,15 @@ priv fn color(rgb: u32) -> styles.Color {
 
 priv fn part_of(n: u32) -> f64 { (n & 0xff).to_f64() / 255.0 }
 
-/// Shows what `draw` puts on a white page of 100 by 100 points. A machine without windows has nothing to test.
-priv fn shown(draw: |mut paint.Canvas| -> ()) -> Option<paint.Pixels> needs { ui.WindowHost, std.sys.Fs } {
+/// A window of 100 by 100 points that nobody sees.
+priv fn hidden() -> Option<Window> needs { ui.WindowHost } {
     let fonts: Vec<styles.Font> = [styles.Font { family: "Katagami Text", file: "/fonts/KatagamiText-s.p.0pcx5ymlqbm5x.woff2", italic: false }]
-    let opening = Opening { title: "Test", width: 100.0, height: 100.0, fonts, folder: "apps/page/public", is_hidden: true }
-    let .Some(w) = open(move opening) else { return .None }
+    open(Opening { title: "Test", width: 100.0, height: 100.0, fonts, folder: "apps/page/public", is_hidden: true })
+}
+
+/// Shows what `draw` puts on a white page. A machine without windows has nothing to test.
+priv fn shown(draw: |mut paint.Canvas| -> ()) -> Option<paint.Pixels> needs { ui.WindowHost, std.sys.Fs } {
+    let .Some(w) = hidden() else { return .None }
     let c = paint.Canvas.new()
     c.fill(paint.rect(0.0, 0.0, 100.0, 100.0), styles.WHITE)
     draw(mut c)
@@ -24,6 +28,42 @@ priv fn shown(draw: |mut paint.Canvas| -> ()) -> Option<paint.Pixels> needs { ui
     let pixels = w.pixels()
     w.close()
     .Some(move pixels)
+}
+
+/// A page of which a little is different each time: a word is typed and deleted, a box with a shadow comes and goes, and an
+/// opening moves over a text that stays where it is.
+priv fn paint_step(mut c: paint.Canvas, step: u64) {
+    let font = c.fonts.number(paint.Font { family: "Katagami Text", weight: 500 })
+    let typed = ["A page", "A page w", "A page with", "A page with", "A page", "A page"]
+    c.text(typed[step], 10.0, 30.0, 85.0, font, 14.0, color(BLACK))
+    c.text("that stays", 10.0, 92.0, 85.0, font, 14.0, color(BLACK))
+    if step > 1 && step < 5 {
+        let at = paint.rect(40.0, 15.0, 40.0, 25.0)
+        c.add(.Shadow(paint.Shadow { at, corners: .{}, y: 2.0, blur: 6.0, color: color(BLACK) }))
+        c.fill(at, styles.Color { a: 0.5, ..color(RED) }, 4.0)
+    }
+    c.clip(paint.rect(step.to_f64() * 12.0, 50.0, 30.0, 15.0), .{}) { mut c =>
+        c.fill(paint.rect(0.0, 0.0, 100.0, 100.0), color(BLUE))
+        c.text("through an opening", 2.0, 62.0, 95.0, font, 11.0, styles.WHITE)
+    }
+}
+
+test "a window that changes looks like one that has never shown anything else" {
+    // A computer without a graphics card draws only what has changed.
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let .Some(w) = hidden() else { return std.test.skip("There are no windows here") }
+        let c = paint.Canvas.new()
+        for step in [0u64, 1, 2, 3, 4, 5, 5, 0] {
+            c.clear()
+            c.fill(paint.rect(0.0, 0.0, 100.0, 100.0), styles.WHITE)
+            paint_step(mut c, step)
+            w.show(c)
+            let changed = w.pixels()
+            let .Some(fresh) = shown({ mut c => paint_step(mut c, step) }) else { return std.test.skip("There is only one window here") }
+            assert changed.rgba == fresh.rgba
+        }
+        w.close()
+    }
 }
 
 test "a box is where it was asked for, over what came before it" {
@@ -37,6 +77,35 @@ test "a box is where it was asked for, over what came before it" {
         assert p.color(19, 20) == WHITE && p.color(20, 20) == RED
         assert p.color(40, 40) == BLUE && p.color(39, 39) == RED
         assert p.color(79, 79) == BLUE && p.color(80, 80) == WHITE
+    }
+}
+
+test "a box that may end between two pixels covers a part of them, and any other none or all" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let seen = shown { mut c =>
+            c.fill_exactly(paint.rect(10.125, 10.25, 20.0, 20.0), color(BLACK))
+            c.fill(paint.rect(50.125, 10.25, 20.0, 20.0), color(BLACK))
+        }
+        let .Some(p) = move seen else { return std.test.skip("There are no windows here") }
+        // It covers three quarters of a pixel on the left, one on the right, and half of one above and below.
+        let edges: Vec<(u32, u32, f64)> = [
+            (20, 40, 63.75), (60, 40, 191.25), (40, 20, 127.5), (40, 60, 127.5), (19, 40, 255.0), (21, 40, 0.0)
+        ]
+        for (x, y, light) in edges { assert std.f64.abs(light_of(p, x.to_f64(), y.to_f64()) - light) <= 2.0 }
+        for (x, y, _) in edges { assert p.color(x + 80, y) == WHITE || p.color(x + 80, y) == BLACK }
+    }
+}
+
+test "one color runs into another from the top of a box to its bottom" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let seen = shown { mut c =>
+            c.add(.Fill(paint.Fill { at: paint.rect(10.0, 0.0, 10.0, 50.0), color: styles.Color { a: 0.0, ..styles.BLACK }, below: .Some(styles.BLACK) }))
+        }
+        let .Some(p) = move seen else { return std.test.skip("There are no windows here") }
+        for y in 0u32..100u32 {
+            let wanted = 255.0 * (1.0 - (y.to_f64() + 0.5) / 100.0)
+            assert std.f64.abs((p.color(30, y) & 0xff).to_f64() - wanted) <= 1.0
+        }
     }
 }
 
@@ -73,20 +142,21 @@ test "letters stand on their baseline, and a scaled text does too" {
     }
 }
 
-test "what is smaller for a moment is the picture of it at rest, made smaller" {
+test "what is smaller for a moment, or on its way, is the picture of it at rest, made smaller or moved" {
     // See scaled.patch in tools/ui/README.md.
     if std.os.target() is .Windows { return std.test.skip("Only Microsoft's compiler can change how letters are drawn there") }
     provide { ui.WindowHost, std.sys.SystemFs } {
-        let change = paint.Change { scale: 0.93, x: 7.3, y: 4.1 }
-        let now = shown { mut c => c.change(change.clone()) { mut c => paint_some(mut c) } }
-        let (.Some(rest), .Some(now)) = (shown { mut c => paint_some(mut c) }, move now) else { return std.test.skip("There are no windows here") }
-        let most: f64 = 0.0
-        for y in 0u32..200 { for x in 0u32..200 {
-            let (from_x, from_y) = ((x.to_f64() + 0.5 - 2.0 * change.x) / change.scale, (y.to_f64() + 0.5 - 2.0 * change.y) / change.scale)
-            let goal = light_between(rest, from_x - 0.5, from_y - 0.5)
-            most = std.num.max(most, std.f64.abs((now.color(x, y) & 0xff).to_f64() - goal))
-        } }
-        assert most <= 3.0
+        for change in [paint.Change { scale: 0.93, x: 7.3, y: 4.1 }, paint.Change { glides: true, ..paint.moved(0.2, 7.35) }] {
+            let now = shown { mut c => c.change(change.clone()) { mut c => paint_some(mut c) } }
+            let (.Some(rest), .Some(now)) = (shown { mut c => paint_some(mut c) }, move now) else { return std.test.skip("There are no windows here") }
+            let most: f64 = 0.0
+            for y in 0u32..200 { for x in 0u32..200 {
+                let (from_x, from_y) = ((x.to_f64() + 0.5 - 2.0 * change.x) / change.scale, (y.to_f64() + 0.5 - 2.0 * change.y) / change.scale)
+                let goal = light_between(rest, from_x - 0.5, from_y - 0.5)
+                most = std.num.max(most, std.f64.abs((now.color(x, y) & 0xff).to_f64() - goal))
+            } }
+            assert most <= 3.0
+        }
     }
 }
 /// Letters that aren't on whole pixels at rest, and a circle.
@@ -108,7 +178,7 @@ priv fn light_of(p: paint.Pixels, x: f64, y: f64) -> f64 {
     if x < 0.0 || y < 0.0 || x >= p.width.to_f64() || y >= p.height.to_f64() { return 255.0 }
     (p.color(x.to_u32(), y.to_u32()) & 0xff).to_f64()
 }
-test "letters stand on whole pixels while something moves them by less, and boxes don't" {
+test "letters stand on whole pixels where something has moved them by less, and boxes don't, also those with sharp corners" {
     provide { ui.WindowHost, std.sys.SystemFs } {
         let seen = shown { mut c =>
             let font = c.fonts.number(paint.Font { family: "Katagami Text", weight: 500 })
@@ -118,6 +188,7 @@ test "letters stand on whole pixels while something moves them by less, and boxe
                 c.change(paint.moved(0.0, by)) { mut c =>
                     c.text("H", x, 30.0, 14.0, font, 16.0, color(BLACK))
                     c.fill(paint.rect(x, 50.0, 10.0, 10.0), color(BLUE), 2.0)
+                    c.fill(paint.rect(x, 65.0, 1.0, 10.0), color(BLUE))
                 }
             }
         }
@@ -125,7 +196,11 @@ test "letters stand on whole pixels while something moves them by less, and boxe
         let lowest: Vec<u32> = [rows(p, 0, 90, x, x + 30).1 for x in [10u32, 50, 90, 130, 170]]
         assert lowest == [60, 61, 60, 60, 61]
         // A box that is half a pixel lower has half of its color there.
-        assert p.color(20, 99) == WHITE && p.color(20, 100) == BLUE && p.color(60, 100) != BLUE && p.color(60, 100) != WHITE
+        for (left, top) in [(20u32, 100u32), (10, 130)] {
+            assert p.color(left, top - 1) == WHITE && p.color(left, top) == BLUE
+            let half = p.color(left + 40, top)
+            assert half != BLUE && half != WHITE && p.color(left + 40, top + 1) == BLUE
+        }
     }
 }
 
@@ -295,6 +370,41 @@ test "a drawing on a box that is half seen with it has the color behind both in 
     }
 }
 
+test "a GIF shows its next frame when it is time for that" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        // One pixel that is red for 50 ms and then blue.
+        let file: Vec<u8> = []
+        file.push_bytes(b"GIF89a")
+        file.push_bytes([1, 0, 1, 0, 0x91, 0, 0, 0, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 0])
+        for color in [0x4cu8, 0x54] {
+            file.push_bytes([0x21, 0xf9, 4, 4, 5, 0, 0, 0, 0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, color, 1, 0])
+        }
+        file.push(0x3b)
+        let .Some(w) = open(Opening { title: "Test", width: 20.0, height: 20.0, fonts: [], folder: "", is_hidden: true }) else {
+            return std.test.skip("There are no windows here")
+        }
+        let c = paint.Canvas.new()
+        let picture = c.pictures.photo(move file)
+        let at = paint.rect(0.0, 0.0, 20.0, 20.0)
+        c.add(.Picture(paint.Picture { at, picture }))
+        w.show(c, false, 7.0)
+        assert w.pixels().color(20, 20) == RED && w.next_frame() == .Some(57.0)
+        // Nothing goes on while nobody sees the window, or while the picture is out of sight.
+        w.set_seen(false)
+        assert w.next_frame() == .None
+        w.set_seen(true)
+        c.clear()
+        w.show(c, false, 30.0)
+        assert w.next_frame() == .None
+        c.add(.Picture(paint.Picture { at, picture }))
+        for (now, color, next) in [(56.0, RED, .Some(57.0)), (57.0, BLUE, .Some(107.0)), (107.0, BLUE, .None)] {
+            w.show(c, false, now)
+            assert w.pixels().color(20, 20) == color && w.next_frame() == next
+        }
+        w.close()
+    }
+}
+
 test "a picture that keeps its pixels has them as squares" {
     let p = image.Image { w: 2, h: 2, pixels: [1, 1, 1, 255, 2, 2, 2, 255, 3, 3, 3, 255, 4, 4, 4, 255] }
     let reds = [in_squares(p, 5, 3)[i * 4] for i in 0u64..15]
@@ -365,6 +475,16 @@ test "a picture in the middle of its place is as large as the pixels there, and 
     let (at, _) = fitted(p, 207.4, 207.4, 1.25)
     assert at.x == 26.0 / 1.25 && at.y == 20.0 / 1.25
     assert paint.snap(at.right(), 1.25) == 57.0 / 1.25 && paint.snap(at.bottom(), 1.25) == 51.0 / 1.25
+}
+
+/// Whether our landscape fills a place with so many pixels.
+priv fn fills(width: u32, height: u32) -> bool {
+    filling("<svg viewBox=\"0 0 1200 322\" width=\"1200\" height=\"322\"></svg>", width, height).contains("preserveAspectRatio=\"none\"")
+}
+test "a drawing fills a place of its proportions whose edges are on whole pixels, and keeps its own in any other" {
+    // 1360.18 x 364.97 pixels, from wherever it starts.
+    assert fills(1360, 364) && fills(1361, 364) && fills(1360, 365) && fills(1361, 365)
+    assert !fills(1361, 363) && !fills(1000, 365) && !fills(1360, 400)
 }
 
 test "a drawing has the colors that it says for the light and for the dark" {

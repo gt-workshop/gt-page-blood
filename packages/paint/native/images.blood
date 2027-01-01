@@ -10,6 +10,12 @@ struct Images {
     pixels: u64 = 0
     /// Counts the frames, to find out what hasn't been used for long.
     clock: u64 = 0
+    /// Those that go on by themselves, the time of this frame, and when the first of them needs another one.
+    moving: Map<u32, paint.native.photos.Motion> = Map.new()
+    now: f64 = 0.0
+    next: Option<f64> = .None
+    /// Whether they wait, because nobody sees the window.
+    is_waiting: bool = false
 }
 
 /// A picture in one size, in pixels, turned by so many steps.
@@ -39,6 +45,7 @@ fn Window.image(
 ) -> Option<Image> needs { ui.WindowHost, std.sys.Fs } {
     w.read(pictures, p.picture)
     let (at, part) = if w.size_of(p.picture) is .Some((width, height)) { fitted(p, width, height, w.scale) } else { (p.rest ?? p.at, ALL_OF_IT) }
+    if w.images.read.get_view(p.picture) is .Some(.Film(n)) { return w.film_image(n, p.now(at), part) }
     let key = Shown {
         picture: p.picture
         width: (at.w / part.w * w.scale + 0.5).to_u32()
@@ -51,12 +58,15 @@ fn Window.image(
     .Some(Image { id: there.id, is_shape, is_solid: there.is_solid, at: p.now(at), part })
 }
 priv fn Window.image_in(mut w: Window, pictures: paint.Pictures, key: Shown) -> Option<There> needs { ui.WindowHost } {
+    w.move_on(pictures, key.picture)
     if w.images.there.lookup(key) is .Some(there) {
         if there.used != w.images.clock { let _ = w.images.there.put(key, There { used: w.images.clock, ..there }) }
         return .Some(there)
     }
     let .Some(read) = w.images.read.get_view(key.picture) else { return .None }
-    let .Some(now) = move read.painted(pictures, key) else {
+    let frame: Option<Vec<u8>> = .None
+    if w.images.moving.get_view(key.picture) is .Some(m) { frame = .Some(m.pixels(key.width, key.height).pixels) }
+    let .Some(now) = move read.painted(pictures, key, move frame) else {
         // Nobody has to try again.
         let _ = w.images.read.put(key.picture, .Nothing)
         return .None
@@ -69,6 +79,32 @@ priv fn Window.image_in(mut w: Window, pictures: paint.Pictures, key: Shown) -> 
     let _ = w.images.there.put(key, there)
     .Some(there)
 }
+/// Goes on to the frame of a picture that belongs to this time, if it is one that moves.
+priv fn Window.move_on(mut w: Window, pictures: paint.Pictures, picture: u32) needs { ui.WindowHost } {
+    if !w.images.moving.contains(picture) { return }
+    let .Photo(file) = pictures.all[picture.to_u64()] else { return }
+    let now = w.images.now
+    let is_new = false
+    let next: Option<f64> = .None
+    let _ = w.images.moving.modify(picture, { m =>
+        is_new = m.go_on(file, now)
+        next = m.until()
+    })
+    if next is .Some(at) { w.images.next = .Some(std.num.min(at, w.images.next ?? at)) }
+    if !is_new { return }
+    // What the processor has of it is the frame before.
+    for key in w.images.there.keys() {
+        if key.picture != picture { continue }
+        let .Some(there) = w.images.there.remove(key) else { continue }
+        w.images.pixels -= key.pixels()
+        w.ui.release_image(there.id)
+    }
+}
+/// When a picture on the canvas that was shown last goes on by itself, in the time that [[Window.show]] was told.
+pub fn Window.next_frame(w: Window) -> Option<f64> { if w.images.is_waiting { .None } else { w.images.next } }
+/// Says whether somebody can see some of the window. As in a browser, GIFs wait while nobody does.
+pub fn Window.set_seen(mut w: Window, is_seen: bool) { w.images.is_waiting = !is_seen }
+
 /// Takes those away that haven't been shown for the longest time, until there is room for one with so many pixels. What is
 /// shown right now stays.
 priv fn Window.make_room(mut w: Window, pixels: u64) needs { ui.WindowHost } {

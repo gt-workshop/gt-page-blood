@@ -5,7 +5,7 @@
 //   pnpm compare:app sidebar top-bar  those that have one of these words
 //   pnpm compare:app --list           only says which scenes there are
 //
-// See README.md for the other options and how to write a scene.
+// See README.md for the other options, and scenes/README.md for how to write a scene.
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, homedir, loadavg } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
@@ -16,7 +16,7 @@ import { buildOurs, serveApp, serveOurs } from './app/server.mjs';
 import { openBrowser } from './browser.mjs';
 import { on } from './devices.mjs';
 import { compare } from './difference.mjs';
-import { get } from './get.mjs';
+import { isThere } from './get.mjs';
 import { openKept } from './kept.mjs';
 import { known } from './known.mjs';
 import { original } from './original.mjs';
@@ -139,11 +139,7 @@ const sides = [
 ];
 const isForWeb = scenes.some((scene) => !scene.app);
 for (const { name, url, start } of isForWeb ? sides : []) {
-  const isThere = await get(url).then(
-    (response) => response.ok,
-    () => false
-  );
-  if (!isThere) {
+  if (!(await isThere(url))) {
     console.error(
       `Nothing answers at ${url}, where the ${name} version should be. \`${start}\` starts it.`
     );

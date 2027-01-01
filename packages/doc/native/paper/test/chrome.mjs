@@ -94,6 +94,11 @@ export async function openChrome(scale = 2) {
       await devtools.send('Emulation.setDeviceMetricsOverride', size);
       return page.evaluate((all) => globalThis.tests.show(all), question);
     },
+    /** What can be seen of the page now, as a PNG. */
+    async picture() {
+      const { data } = await devtools.send('Page.captureScreenshot');
+      return Buffer.from(data, 'base64');
+    },
     close: () => browser.close(),
   };
 }

@@ -3,12 +3,19 @@
 import { createRequire } from 'node:module';
 import { openClipboard } from '../clipboard.mjs';
 import { play } from '../play.mjs';
+import { withBars } from './bars.mjs';
+import { sixteenthsOf } from './person.mjs';
 import { read } from './read.mjs';
 
 const require = createRequire(
   new URL('../../../apps/web/package.json', import.meta.url)
 );
 const { chromium } = require('playwright-core');
+/** Where the browser is that Playwright starts when nobody sees it. */
+const pathOfBrowser = () =>
+  require('playwright-core/lib/coreBundle')
+    .registry.registry.findExecutable('chromium-headless-shell')
+    .executablePath();
 
 /** Runs in the page: whether nothing in it has the focus. */
 const hasNoFocus = () => document.activeElement === document.body;
@@ -22,13 +29,26 @@ function goRound(page) {
   };
 }
 
+/** The mouse only goes where that of a window can be. A page hears of parts of a point while somebody drags something. */
+function countAsWindow({ mouse }) {
+  const move = mouse.move.bind(mouse);
+  mouse.move = (x, y, options) => {
+    const [across, down] = sixteenthsOf({ x, y });
+    return move(across / 16, down / 16, options);
+  };
+}
+
 /**
  * A browser that draws so many pixels for each point, such as two, as a Mac's own display has them. When it only pretends
- * to, which is what Playwright makes of a scale, letters have other edges.
+ * to, which is what Playwright makes of a scale, letters have other edges. It has no scroll bars, or some that stay.
  */
-export async function openBrowser(scale = 2) {
+export async function openBrowser(scale = 2, hasBars = false) {
   const browser = await chromium.launch({
     headless: true,
+    ...(hasBars && {
+      executablePath: withBars(pathOfBrowser()),
+      ignoreDefaultArgs: ['--hide-scrollbars'],
+    }),
     args: [
       '--disable-partial-raster',
       `--force-device-scale-factor=${scale}`,
@@ -62,6 +82,7 @@ export async function openBrowser(scale = 2) {
       };
       await measure(options.viewport);
       goRound(page);
+      countAsWindow(page);
       const draw = (clip) =>
         devtools.send('Page.captureScreenshot', {
           format: 'png',
@@ -70,11 +91,19 @@ export async function openBrowser(scale = 2) {
         });
       const hurry = (playbackRate) =>
         devtools.send('Animation.setPlaybackRate', { playbackRate });
+      const glance = () => draw({ x: 0, y: 0, width: 1, height: 1, scale: 1 });
       page.takePicture = async () => {
         const isMoving = await page.evaluate(creep, true);
         if (isMoving) await hurry(1);
+        if (await page.evaluate(arrive, true)) {
+          await glance();
+          await hurry(0);
+          await glance();
+          await page.evaluate(arrive, false);
+          await hurry(1);
+        }
         await page.evaluate(drawAnew, true);
-        await draw({ x: 0, y: 0, width: 1, height: 1, scale: 1 });
+        await glance();
         await page.evaluate(drawAnew, false);
         const { data } = await draw();
         if (isMoving) {
@@ -112,13 +141,48 @@ function creep(isOn) {
 }
 
 /**
+ * Runs in the page: lets all that only changes its place stand at its goal, or go back to where it was, and says whether
+ * there is anything. Chrome draws what moves once and shows that picture between the pixels. It has to have drawn it on
+ * whole ones for that, as where it comes from and where it goes to. Here time stands still on the way, and each time it
+ * does Chrome draws it for the part of a pixel where it is. Its letters would be up to half a pixel beside where people
+ * see them from then on.
+ */
+function arrive(isOn) {
+  if (!isOn)
+    for (const { effect, easing } of window.__arrived)
+      effect.updateTiming({ easing });
+  else
+    window.__arrived = window.__creeping
+      .map(({ animation: { effect } }) => effect)
+      .filter(({ target, pseudoElement }) => {
+        const style = getComputedStyle(target, pseudoElement);
+        const { a, b, c, d } = new DOMMatrix(style.transform);
+        const isMoved =
+          style.transform !== 'none' || style.translate !== 'none';
+        return (
+          isMoved && style.scale === 'none' && `${[a, b, c, d]}` === '1,0,0,1'
+        );
+      })
+      .map((effect) => {
+        const { easing } = effect.getTiming();
+        effect.updateTiming({ easing: 'step-start' });
+        return { effect, easing };
+      });
+  return window.__arrived.length > 0;
+}
+
+/**
  * Runs in the page, and makes Chrome draw everything again. While something becomes larger or smaller, as a menu that
  * opens, it has its letters on whole pixels. Chrome leaves them there, up to half a pixel beside their place, until
- * something about them changes. What changes here can't be seen on a screen.
+ * something about them changes. What changes here can't be seen on a screen. What is behind an open dialog stays as it
+ * is: people still see there what they have selected, and Chrome would no longer draw it.
  */
 function drawAnew(isOn) {
   const sheet = (window.__anew ??= new CSSStyleSheet());
-  sheet.replaceSync(isOn ? '* { print-color-adjust: exact !important }' : '');
+  const all = document.querySelector(':modal') ? ':modal, :modal *' : '*';
+  sheet.replaceSync(
+    isOn ? `${all} { print-color-adjust: exact !important }` : ''
+  );
   if (!document.adoptedStyleSheets.includes(sheet))
     document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
 }
@@ -149,20 +213,25 @@ async function readCopied(page, clipboard) {
 /** A scene as it is for a window: with what it says about that in `native`. */
 export const inWindow = (scene) => ({ ...scene, ...scene.native });
 
+/** What somebody sees of a page: a picture, the places of everything, and the message beside a field. */
+const see = async (page) => ({
+  picture: await page.takePicture(),
+  places: await page.evaluate(read),
+  message: await page.evaluate(takeMessage),
+});
+
 /**
- * Plays a scene. Gives its captures, each with a name, a picture, the places of everything and what was copied, and why
- * it ended early.
+ * Plays a scene. Gives its captures, each with a name, what `take` finds in the page and what was copied, and why it ended
+ * early.
  */
-export async function playInChrome(scene, app, opened) {
+export async function playInChrome(scene, app, opened, take = see) {
   const captures = [];
   const act = async (person) => {
     const capture = async (name = scene.name) => {
       await person.wait(0);
       captures.push({
         name,
-        picture: await person.page.takePicture(),
-        places: await person.page.evaluate(read),
-        message: await person.page.evaluate(takeMessage),
+        ...(await take(person.page)),
         copied: await readCopied(person.page, opened.clipboard),
       });
     };

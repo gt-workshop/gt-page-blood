@@ -2,6 +2,7 @@
 //
 // Chrome copies a part of a page with the styles of everything around it, which it writes in its own words. So HTML that
 // isn't the same text goes into an empty page, and what counts is what comes of it there.
+import { NOTHING } from '../clipboard.mjs';
 import { noise } from '../noise.mjs';
 
 /** What follows from other styles, and what a scene sets itself so that everything stands still. */
@@ -100,7 +101,8 @@ function quote(text, other) {
  * What to say about what was copied since the last moment, as texts by their type or `undefined`. `open` opens an empty
  * page.
  */
-export async function compareCopied(theirs, ours, open) {
+export async function compareCopied(given, ours, open) {
+  const theirs = given?.['text/plain'] === NOTHING ? undefined : given;
   if (!theirs && !ours) return [];
   if (!ours) return ['Nothing was copied'];
   if (!theirs) return ['Something was copied that the original doesn’t copy'];
