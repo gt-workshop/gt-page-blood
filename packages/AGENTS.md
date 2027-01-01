@@ -4,49 +4,49 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 
 ## Packages
 
-| Package                                        | Holds                                                                                                |
-| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `chars`                                        | Steps through the characters of a text, and tells their kinds                                        |
-| `json`, `yaml`                                 | JSON into types and back, and YAML as a tree with positions and the errors of npm's `yaml`           |
-| `texts`                                        | What people read: problems that say what to do next, numbers, dates, order of names                  |
-| `urls`                                         | Web addresses, read as browsers read them                                                            |
-| `segments`                                     | Where the characters, words and sentences of a text begin and end                                    |
-| `typing`                                       | What the keys of a computer do in a text: moving, deleting, words                                    |
-| `fields`                                       | A text that somebody writes in a window, in one line or several, as Chrome has it                    |
-| `diff`                                         | What changed between two texts                                                                       |
-| `host`, `host.web`, `host.native`              | Services of the machine: requests, settings, secrets, files, clipboard, window, browser              |
-| `doc`                                          | The document: nodes, marks, the schema, changes, selections, history and commands                    |
-| `doc.markdown`, `doc.html`                     | Documents as Markdown, MDX and HTML: files, copying and pasting                                      |
-| `doc.decorations`                              | Highlights and other marks over a document, which follow its changes                                 |
-| `doc.web`                                      | The view in which people edit a document in a browser                                                |
-| `doc.native`, `doc.native.paper`               | The same view in a window, and what the document looks like there                                    |
-| `markdown`                                     | Markdown, GFM, front matter and MDX as a tree with positions                                         |
-| `highlight`                                    | Colors for code                                                                                      |
-| `highlight.regex`                              | Regular expressions as the grammars for code have them                                               |
-| `highlight.web`, `highlight.native`            | Find them in a worker, and with the files of the app                                                 |
-| `script`                                       | JavaScript: a parser for MDX, and an interpreter for saved rules                                     |
-| `library`, `library.web`, `library.native`     | The documents on this machine: saving, versions, folders, links                                      |
-| `library.files`                                | Documents from the files that people have, and as files                                              |
-| `library.native.electron`                      | Reads what GT Page kept on a computer when it was an Electron app                                    |
-| `github`, `google`, `chatgpt`, `pangram`       | What each connection does, without its screens                                                       |
-| `google.web`, `google.native`                  | Sign in to Google, in a page and with the browser of a computer                                      |
-| `updates`, `updates.native`                    | New versions of the app: which ones it accepts, what happens until one runs, installing              |
-| `grading`, `grading.web`                       | Grades the document in the editor with `grader`, in a worker of a page, and keeps the marks in place |
-| `rules`, `rules.web`                           | Runs people's own writing checks, and does that in a worker of a page                                |
-| `grader.*`                                     | gt-grader                                                                                            |
-| `view`                                         | A screen as a tree of typed elements                                                                 |
-| `view.dom`, `view.native`                      | Run a program with such screens in a page, and in a window                                           |
-| `styles`                                       | Reads our stylesheets and works out how an element looks, for the window                             |
-| `lines`, `lines.native`                        | Puts text into lines where Chrome breaks them, and measures it with the fonts of a window            |
-| `layout`                                       | Where every element and every line of text goes in the window, as Chrome puts it                     |
-| `paint`, `paint.native`                        | What a window shows, as plain data, and the window that shows it                                     |
-| `access.*`                                     | What a screen reader finds in a window: what things are, their names and their states                |
-| `icons`                                        | Icons                                                                                                |
-| `page`, `page.web`, `page.native`              | GT Page: its state, its messages and its screens, and how it starts in a browser and in a window     |
-| `app.native`                                   | GT Page as an app on a computer: one copy at a time, its window, its menus, its updates              |
-| `site`, `site.web`, `site.node`, `site.google` | The other pages of gt.page, what its server answers, and the page that signs in to Google            |
-| `docs`, `docs.web`                             | The documentation: its guides, its search, and what its pages do in a browser                        |
-| `js`, `npm`, `npm.*`                           | What only JavaScript needs: bindings, and gt-grader's npm packages                                   |
+| Package                                        | Holds                                                                                      |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `chars`                                        | Steps through the characters of a text, and tells their kinds                              |
+| `json`, `yaml`                                 | JSON into types and back, and YAML as a tree with positions and the errors of npm's `yaml` |
+| `texts`                                        | What people read: problems that say what to do next, numbers, dates, order of names        |
+| `urls`                                         | Web addresses, read as browsers read them                                                  |
+| `segments`                                     | Where the characters, words and sentences of a text begin and end                          |
+| `typing`                                       | What the keys of a computer do in a text: moving, deleting, words                          |
+| `fields`                                       | A text that somebody writes in a window, in one line or several, as Chrome has it          |
+| `diff`                                         | What changed between two texts                                                             |
+| `host`, `host.web`, `host.native`              | Services of the machine: requests, settings, secrets, files, clipboard, window, browser    |
+| `doc`                                          | The document: nodes, marks, the schema, changes, selections, history and commands          |
+| `doc.markdown`, `doc.html`                     | Documents as Markdown, MDX and HTML: files, copying and pasting                            |
+| `doc.decorations`                              | Highlights and other marks over a document, which follow its changes                       |
+| `doc.web`                                      | The view in which people edit a document in a browser                                      |
+| `doc.native`, `doc.native.paper`               | The same view in a window, and what the document looks like there                          |
+| `markdown`                                     | Markdown, GFM, front matter and MDX as a tree with positions                               |
+| `highlight`                                    | Colors for code                                                                            |
+| `highlight.regex`                              | Regular expressions as the grammars for code have them                                     |
+| `highlight.web`, `highlight.native`            | Find them in a worker, and with the files of the app                                       |
+| `script`                                       | JavaScript: a parser for MDX, and an interpreter for saved rules                           |
+| `library`, `library.web`, `library.native`     | The documents on this machine: saving, versions, folders, links                            |
+| `library.files`                                | Documents from the files that people have, and as files                                    |
+| `library.native.electron`                      | Reads what GT Page kept on a computer when it was an Electron app                          |
+| `github`, `google`, `chatgpt`, `pangram`       | What each connection does, without its screens                                             |
+| `google.web`, `google.native`                  | Sign in to Google, in a page and with the browser of a computer                            |
+| `updates`, `updates.native`                    | New versions of the app: which ones it accepts, what happens until one runs, installing    |
+| `grading`, `grading.web`                       | Grades the document in the editor with `grader`, and keeps the marks in place              |
+| `rules`, `rules.web`                           | Runs people's own writing checks, and does that in a worker of a page                      |
+| `grader.*`                                     | gt-grader                                                                                  |
+| `view`                                         | A screen as a tree of typed elements                                                       |
+| `view.dom`, `view.native`                      | Run a program with such screens in a page, and in a window                                 |
+| `styles`                                       | Reads our stylesheets and works out how an element looks, for the window                   |
+| `lines`, `lines.native`                        | Puts text into lines where Chrome breaks them, and measures it with the fonts of a window  |
+| `layout`                                       | Where every element and every line of text goes in the window, as Chrome puts it           |
+| `paint`, `paint.native`                        | What a window shows, as plain data, and the window that shows it                           |
+| `access`, `access.*`                           | What a screen reader finds in a window: what things are, their names and their states      |
+| `icons`                                        | Icons                                                                                      |
+| `page`, `page.web`, `page.native`              | GT Page: its state, its messages and its screens, and how it starts in a page or a window  |
+| `app.native`                                   | GT Page as an app on a computer: one copy at a time, its window, its menus, its updates    |
+| `site`, `site.web`, `site.node`, `site.google` | The other pages of gt.page, what its server answers, and the page that signs in to Google  |
+| `docs`, `docs.web`                             | The documentation: its guides, its search, and what its pages do in a browser              |
+| `js`, `npm`, `npm.*`                           | What only JavaScript needs: bindings, and gt-grader's npm packages                         |
 
 A package that only works in a browser is named after the one it serves, with `.web` at the end, and one that only works in an app on a computer ends in `.native`. One that ends in `.trial` is a small program that tests talk to. Everything else compiles both ways.
 
