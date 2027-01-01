@@ -18,86 +18,107 @@ priv fn told(acts: [LinkAct]) -> str {
             .Add { document, hash } => "add ${document.id}$hash"
             .ShowLive => "live"
             .PutText(text) => "put $text"
+            .Address(source) => "address $source"
         })
     }
     std.text.join(out, ", ")
 }
+/// What it has to do after a message, without what it says about the address.
+priv fn Links.hear(mut l: Links, move msg: LinkMsg, now: Open) -> str {
+    let acts = l.on(move msg, now)
+    let more = l.watch(now)
+    for act in move more { acts.push(move act) }
+    told([act for act in move acts if !(act is .Address(_))])
+}
+/// The same when something else happened.
+priv fn Links.see(mut l: Links, now: Open) -> str { told([act for act in move l.watch(now) if !(act is .Address(_))]) }
 
 test "a pasted link opens, and a page without a document stays a link" {
     let l = Links {}
-    assert(told(l.on(.Paste { link: guess(), text: "example.org/docs" }, opened_now())) == "open 1 https://example.org/docs" && l.loading() == "Looking")
-    assert(told(l.on(.Opened { turn: 1, what: .Known("b") }, opened_now())) == "show b" && l.loading() == "")
-    let _ = l.on(.Paste { link: guess(), text: "example.org/docs" }, opened_now())
-    assert(told(l.on(.Failed { turn: 2, problem: "No", needs_account: false }, opened_now())) == "put example.org/docs" && l.problem == "" && l.loading() == "")
+    assert(l.hear(.Paste { link: guess(), text: "example.org/docs" }, opened_now()) == "open 1 https://example.org/docs" && l.loading() == "Looking")
+    assert(l.hear(.Opened { turn: 1, what: .Known("b") }, opened_now()) == "show b" && l.loading() == "")
+    let _ = l.hear(.Paste { link: guess(), text: "example.org/docs" }, opened_now())
+    assert(l.hear(.Failed { turn: 2, problem: "No", needs_account: false }, opened_now()) == "put example.org/docs" && l.problem == "" && l.loading() == "")
     // A file is what the person wanted, so they hear why it doesn't open.
-    let _ = l.on(.Paste { link: file_link(), text: "a.md" }, opened_now())
-    assert(l.on(.Failed { turn: 3, problem: "No", needs_account: false }, opened_now()).is_empty() && l.problem == "No")
-    let _ = l.on(.Dismiss, opened_now())
+    let _ = l.hear(.Paste { link: file_link(), text: "a.md" }, opened_now())
+    assert(l.hear(.Failed { turn: 3, problem: "No", needs_account: false }, opened_now()) == "" && l.problem == "No")
+    let _ = l.hear(.Dismiss, opened_now())
     assert(l.problem == "")
 }
 
 test "a link doesn't take anyone away from what they do since" {
     for now in [edited_now(), Open { id: "b" }, Open { id: "a", is_busy: true }] {
         let l = Links {}
-        let _ = l.on(.Paste { link: guess(), text: "" }, opened_now())
-        assert(told(l.watch(now)) == "stop" && l.loading() == "" && l.problem == "")
-        assert(l.on(.Opened { turn: 1, what: .Known("c") }, now).is_empty())
+        let _ = l.hear(.Paste { link: guess(), text: "" }, opened_now())
+        assert(l.see(now) == "stop" && l.loading() == "" && l.problem == "")
+        assert(l.hear(.Opened { turn: 1, what: .Known("c") }, now) == "")
     }
     let busy = Open { id: "a", is_busy: true }
     let l = Links {}
-    assert(told(l.on(.Paste { link: guess(), text: "x" }, busy)) == "put x" && l.on(.Follow { link: .Some(guess()), hash: "" }, busy).is_empty())
+    assert(l.hear(.Paste { link: guess(), text: "x" }, busy) == "put x" && l.hear(.Follow { link: .Some(guess()), hash: "" }, busy) == "")
 }
 
 test "only the last link counts" {
     let l = Links {}
-    let _ = l.on(.Paste { link: guess(), text: "" }, opened_now())
-    assert(told(l.on(.Follow { link: .Some(file_link()), hash: "#install" }, opened_now())) == "open 2 ${file_link().url}")
-    assert(l.on(.Opened { turn: 1, what: .Live }, opened_now()).is_empty() && l.loading() == "Opening")
-    assert(told(l.on(.Opened { turn: 2, what: .Known("b") }, opened_now())) == "show b#install")
-    assert(l.on(.Follow { link: .None, hash: "" }, opened_now()).is_empty() && l.problem == NO_PAGE.text())
+    let _ = l.hear(.Paste { link: guess(), text: "" }, opened_now())
+    assert(l.hear(.Follow { link: .Some(file_link()), hash: "#install" }, opened_now()) == "open 2 ${file_link().url}")
+    assert(l.hear(.Opened { turn: 1, what: .Live }, opened_now()) == "" && l.loading() == "Opening")
+    assert(l.hear(.Opened { turn: 2, what: .Known("b") }, opened_now()) == "show b#install")
+    assert(l.hear(.Follow { link: .None, hash: "" }, opened_now()) == "" && l.problem == NO_PAGE.text())
 }
 
 test "the address that the program starts with waits for the documents" {
     let l = Links {}
     let none = Open { id: "" }
-    assert(l.on(.Start(.Some(file_link())), none).is_empty() && l.is_starting() && l.loading() == "Opening")
-    assert(told(l.watch(opened_now())) == "open 1 ${file_link().url}" && l.watch(edited_now()).is_empty())
-    assert(told(l.on(.Opened { turn: 1, what: .Live }, edited_now())) == "live" && !l.is_starting())
-    assert(l.on(.Start(.None), none).is_empty() && l.is_starting() && l.problem == "")
-    assert(l.watch(opened_now()).is_empty() && !l.is_starting() && l.problem == LINK_UNSUPPORTED.text())
+    assert(l.hear(.Start(.Some(file_link())), none) == "" && l.is_starting() && l.loading() == "Opening")
+    assert(l.see(opened_now()) == "open 1 ${file_link().url}" && l.see(edited_now()) == "")
+    assert(l.hear(.Opened { turn: 1, what: .Live }, edited_now()) == "live" && !l.is_starting())
+    assert(l.hear(.Start(.None), none) == "" && l.is_starting() && l.problem == "")
+    assert(l.see(opened_now()) == "" && !l.is_starting() && l.problem == LINK_UNSUPPORTED.text())
 }
 
 test "a prompt stays until its step worked" {
     let l = Links {}
-    let _ = l.on(.Paste { link: file_link(), text: "" }, opened_now())
-    let _ = l.on(.Opened { turn: 1, what: prompted() }, opened_now())
+    let _ = l.hear(.Paste { link: file_link(), text: "" }, opened_now())
+    let _ = l.hear(.Opened { turn: 1, what: prompted() }, opened_now())
     let .Some((prompt, url)) = l.prompt() else { assert false }
     assert(prompt.title == "Open" && url == file_link().url && !prompt.is_busy)
-    assert(told(l.on(.Agree, opened_now())) == "proceed 1" && l.on(.Agree, opened_now()).is_empty())
+    assert(l.hear(.Agree, opened_now()) == "proceed 1" && l.hear(.Agree, opened_now()) == "")
     assert(l.prompt() is .Some((busy, _)) && busy.is_busy)
-    let _ = l.on(.Failed { turn: 1, problem: "No", needs_account: false }, opened_now())
+    let _ = l.hear(.Failed { turn: 1, problem: "No", needs_account: false }, opened_now())
     assert(l.prompt() is .Some((again, _)) && !again.is_busy && again.problem == "No" && l.problem == "")
-    assert(told(l.on(.Cancel, opened_now())) == "stop" && l.prompt() is .None)
+    assert(l.hear(.Cancel, opened_now()) == "stop" && l.prompt() is .None)
 }
 
 test "a prompt makes way for the provider's own window" {
     let l = Links {}
-    let _ = l.on(.Paste { link: file_link(), text: "" }, opened_now())
-    let _ = l.on(.Opened { turn: 1, what: .Ask(Prompt { title: "Allow", message: "", label: "", pending: "", view: "", is_covered: true }) }, opened_now())
-    let _ = l.on(.Agree, opened_now())
+    let _ = l.hear(.Paste { link: file_link(), text: "" }, opened_now())
+    let _ = l.hear(.Opened { turn: 1, what: .Ask(Prompt { title: "Allow", message: "", label: "", pending: "", view: "", is_covered: true }) }, opened_now())
+    let _ = l.hear(.Agree, opened_now())
     assert(l.prompt() is .None && l.loading() == "Opening")
-    let _ = l.on(.Opened { turn: 1, what: prompted() }, opened_now())
+    let _ = l.hear(.Opened { turn: 1, what: prompted() }, opened_now())
     assert(l.prompt() is .Some((next, _)) && next.title == "Open")
 }
 
 test "a link that needed an account is tried again with one" {
     let l = Links {}
-    let _ = l.on(.Paste { link: file_link(), text: "" }, opened_now())
-    let _ = l.on(.Failed { turn: 1, problem: "Private", needs_account: true }, opened_now())
+    let _ = l.hear(.Paste { link: file_link(), text: "" }, opened_now())
+    let _ = l.hear(.Failed { turn: 1, problem: "Private", needs_account: true }, opened_now())
     assert(l.problem == "Private" && l.needs_account)
-    assert(told(l.on(.Retry, opened_now())) == "open 2 ${file_link().url}" && l.problem == "" && !l.needs_account)
-    let _ = l.on(.Failed { turn: 2, problem: "Private", needs_account: true }, opened_now())
-    assert(l.on(.Retry, edited_now()).is_empty() && l.on(.Retry, opened_now()).is_empty())
+    assert(l.hear(.Retry, opened_now()) == "open 2 ${file_link().url}" && l.problem == "" && !l.needs_account)
+    let _ = l.hear(.Failed { turn: 2, problem: "Private", needs_account: true }, opened_now())
+    assert(l.hear(.Retry, edited_now()) == "" && l.hear(.Retry, opened_now()) == "")
+}
+
+test "the address bar hears once where the open document came from" {
+    let l = Links {}
+    let from_site = Open { id: "b", source: "https://example.org/a.md" }
+    assert(told(l.watch(Open { id: "" })) == "" && told(l.watch(opened_now())) == "address " && told(l.watch(edited_now())) == "")
+    assert(told(l.watch(from_site)) == "address https://example.org/a.md" && told(l.watch(from_site)) == "")
+    // It names what is open once a link is done with.
+    assert(l.on(.Paste { link: guess(), text: "" }, from_site).is_empty() && told(l.watch(from_site)) == "open 1 https://example.org/docs")
+    assert(told(l.on(.Opened { turn: 1, what: .Known("a") }, from_site)) == "show a" && told(l.watch(opened_now())) == "address ")
+    assert(l.on(.Unaddressed, opened_now()).is_empty() && l.problem == ADDRESS_FAILED.text() && l.watch(opened_now()).is_empty())
 }
 
 test "the text of a link can be an address of GT Page" {
