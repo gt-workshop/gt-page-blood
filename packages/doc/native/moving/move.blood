@@ -23,26 +23,39 @@ pub fn Ends.is_back(e: Ends) -> bool { e.head.is_before(e.anchor) }
 pub fn Ends.start(e: Ends) -> Stop { if e.is_back() { e.head } else { e.anchor } }
 pub fn Ends.end(e: Ends) -> Stop { if e.is_back() { e.anchor } else { e.head } }
 
-/// The ends where a selection of the document has them.
-pub fn ends_of(p: doc.Pool, d: doc.Node, s: doc.Selection) -> Ends {
-    let (start, end) = (stop_at(p, d, s.from()), stop_at(p, d, s.to()))
+/// The ends where a selection of the document has them. What is hidden isn't known here, see [[Ends.seen]].
+pub fn ends_of(p: doc.Pool, d: doc.Node, s: doc.Selection) -> Ends { ends_between(p, d, Hidden {}, s.anchor(), s.head()) }
+priv fn ends_between(p: doc.Pool, d: doc.Node, hidden: Hidden, anchor: u64, head: u64) -> Ends {
+    let (first, last) = (std.num.min(anchor, head), std.num.max(anchor, head))
+    let (start, end) = (stop_at(p, d, hidden, first), stop_at(p, d, hidden, last))
     let .Some(from) = (if start is .Some(_) { start } else { end }) else {
-        let stop: Stop = .Inside(s.from())
+        let stop: Stop = .Inside(first)
         return Ends { anchor: stop, head: stop, is_nowhere: true }
     }
     let to = end ?? from
     if from == to { return Ends { anchor: from, head: from } }
     let (from, to) = (from.as_start(p, d), to.as_end(p, d))
-    if s.head() < s.anchor() { Ends { anchor: to, head: from, is_directed: true } }
+    if head < anchor { Ends { anchor: to, head: from, is_directed: true } }
         else { Ends { anchor: from, head: to, is_directed: true } }
 }
-priv fn stop_at(p: doc.Pool, d: doc.Node, pos: u64) -> Option<Stop> {
-    if holds_text(p, d, pos) { .Some(.Inside(settled(p, d, pos))) } else { stop_between(p, d, pos) }
+/// Where the cursor is at a position of the document: there, or else where somebody can see it.
+priv fn stop_at(p: doc.Pool, d: doc.Node, hidden: Hidden, pos: u64) -> Option<Stop> {
+    let here: Stop = .Inside(pos)
+    if holds_text(p, d, pos) && !hidden.holds(here) { .Some(.Inside(settled(p, d, pos))) } else { stop_between(p, d, hidden, pos) }
+}
+/// The ends that a move begins with. One that is in something hidden is first brought to where somebody can see it.
+priv fn Ends.seen(e: Ends, p: doc.Pool, d: doc.Node, hidden: Hidden) -> Option<Ends> {
+    if !hidden.holds(e.anchor) && !hidden.holds(e.head) { return .Some(e) }
+    let ends = ends_between(p, d, hidden, e.anchor.pos(), e.head.pos())
+    ends.x = e.x
+    if ends.is_nowhere { .None } else { .Some(ends) }
 }
 
 /// What is selected after one move, or nothing when there is nowhere to go.
-pub fn moved<S: Places>(mut s: S, p: doc.Pool, d: doc.Node, e: Ends, way: typing.Way, by: typing.Unit, extends: bool) -> Option<Ends> {
-    if e.is_nowhere { return .None }
+pub fn moved<S: Places>(mut s: S, p: doc.Pool, d: doc.Node, before: Ends, way: typing.Way, by: typing.Unit, extends: bool) -> Option<Ends> {
+    if before.is_nowhere { return .None }
+    let hidden = s.hidden()
+    let e = before.seen(p, d, hidden)?
     let now = e
     // Which end of a selection moves that the mouse has made depends on where it goes.
     if extends && e.is_range() && !e.is_directed && e.is_back() != way.is_back() {
@@ -55,7 +68,7 @@ pub fn moved<S: Places>(mut s: S, p: doc.Pool, d: doc.Node, e: Ends, way: typing
         let known: Option<f64> = if by is .Page { .None } else { e.x }
         m.x = known ?? s.cursor(p, Place { stop: now.head, side: if now.is_range() { .After } else { now.side } }).left
     }
-    let to = m.target(mut s, p, d, now)?
+    let to = m.target(mut s, p, d, hidden, now)?
     let x: Option<f64> = if by is .Line | .Paragraph { .Some(m.x) } else { .None }
     let ends = if extends { now.extended(way, by, to.stop).grown(p, d) } else {
         Ends { anchor: to.stop, head: to.stop, side: to.side }
@@ -97,7 +110,7 @@ priv fn Ends.extended(e: Ends, way: typing.Way, by: typing.Unit, to: Stop) -> En
 priv struct Move { way: typing.Way, by: typing.Unit, extends: bool, x: f64 }
 
 /// Where a move leads, if there is something.
-priv fn Move.target<S: Places>(m: Move, mut s: S, p: doc.Pool, d: doc.Node, e: Ends) -> Option<Place> {
+priv fn Move.target<S: Places>(m: Move, mut s: S, p: doc.Pool, d: doc.Node, hidden: Hidden, e: Ends) -> Option<Place> {
     let is_back = m.way.is_back()
     let head = Place { stop: e.head, side: if !e.is_range() { e.side } else if e.is_back() { .Before } else { .After } }
     let edge = if !e.is_range() { head } else if is_back { Place { stop: e.start() } } else {
@@ -106,36 +119,42 @@ priv fn Move.target<S: Places>(m: Move, mut s: S, p: doc.Pool, d: doc.Node, e: E
     let from = if m.extends { head } else { edge }
     let stop: Option<Stop> = match m.by {
         .Character if e.is_range() && !m.extends => .Some(edge.stop)
-        .Character => if is_back { previous_stop(p, d, e.head) } else { next_stop(p, d, e.head) }
-        // At the last word of the document, a selection ends all the same.
-        .Word => .Some((if is_back { previous_word(p, d, e.head) } else { next_word(p, d, e.head) }) ?? e.head)
-        .Line => return line_beside(mut s, p, d, from, m.x, is_back)
-        .Paragraph => return m.out_of_paragraph(mut s, p, d, from)
-        .Page => return m.over_page(mut s, p, d, from)
+        .Character => {
+            let next = if is_back { previous_stop(p, d, e.head) } else { next_stop(p, d, e.head) }
+            hidden.seen_from(p, d, next?, is_back)
+        }
+        .Word => {
+            let next = if is_back { previous_word(p, d, hidden, e.head) } else { next_word(p, d, hidden, e.head) }
+            // At the last word of the document, a selection ends all the same.
+            .Some(hidden.seen_from(p, d, next ?? e.head, is_back) ?? e.head)
+        }
+        .Line => return line_beside(mut s, p, d, hidden, from, m.x, is_back)
+        .Paragraph => return m.out_of_paragraph(mut s, p, d, hidden, from)
+        .Page => return m.over_page(mut s, p, d, hidden, from)
         .LineEnd => {
             // Left and right, both ends are those of the first line.
             let start = if m.way is .Right && !m.extends && e.is_range() { Place { stop: e.start() } } else { edge }
-            return line_end(mut s, p, d, start, is_back)
+            return line_end(mut s, p, d, hidden, start, is_back)
         }
         .ParagraphEnd => .Some(paragraph_end(p, d, edge.stop, is_back, if m.extends { .Stop } else { .Skip }))
-        .DocumentEnd => end_stop(p, d, is_back)
+        .DocumentEnd => end_stop(p, d, hidden, is_back)
     }
     .Some(Place { stop: stop? })
 }
 /// Line by line until the paragraph is left.
-priv fn Move.out_of_paragraph<S: Places>(m: Move, mut s: S, p: doc.Pool, d: doc.Node, from: Place) -> Option<Place> {
+priv fn Move.out_of_paragraph<S: Places>(m: Move, mut s: S, p: doc.Pool, d: doc.Node, hidden: Hidden, from: Place) -> Option<Place> {
     let is_back = m.way.is_back()
     let start = paragraph_end(p, d, from.stop, true, .Cross)
     let at = from
     loop {
-        let .Some(next) = line_beside(mut s, p, d, at, m.x, is_back) else { return .Some(at) }
+        let .Some(next) = line_beside(mut s, p, d, hidden, at, m.x, is_back) else { return .Some(at) }
         if next.stop == at.stop { return .Some(at) }
         at = next
         if paragraph_end(p, d, at.stop, true, .Cross) != start { return .Some(at) }
     }
 }
 /// Line by line for as long as the cursor stays on the page.
-priv fn Move.over_page<S: Places>(m: Move, mut s: S, p: doc.Pool, d: doc.Node, from: Place) -> Option<Place> {
+priv fn Move.over_page<S: Places>(m: Move, mut s: S, p: doc.Pool, d: doc.Node, hidden: Hidden, from: Place) -> Option<Place> {
     let is_back = m.way.is_back()
     let step = s.page_step()
     let start = s.cursor(p, from).middle()
@@ -143,7 +162,7 @@ priv fn Move.over_page<S: Places>(m: Move, mut s: S, p: doc.Pool, d: doc.Node, f
     let at = from
     let found: Option<Place> = .None
     loop {
-        let .Some(next) = line_beside(mut s, p, d, at, m.x, is_back) else { break }
+        let .Some(next) = line_beside(mut s, p, d, hidden, at, m.x, is_back) else { break }
         if next.stop == at.stop || is_beside_rule(p, d, next.stop) { break }
         let y = s.cursor(p, next).middle()
         let way = if is_back { start - y } else { y - start }
