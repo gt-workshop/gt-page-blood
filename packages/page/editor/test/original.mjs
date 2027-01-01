@@ -41,9 +41,17 @@ const shared = {
 const dir = mkdtempSync(join(tmpdir(), 'page-editor-'));
 after(() => rmSync(dir, { recursive: true }));
 
-/** Runs a file of the original, as a computer of this kind does. */
-async function load(contents, platform) {
-  const outfile = join(dir, `${platform}.mjs`);
+/**
+ * Runs a file of the original, as a computer of this kind does. `name` tells files for the same computer from each other,
+ * and `navigator` is what the file takes for what browsers call so.
+ */
+export async function load(
+  contents,
+  platform,
+  name = platform,
+  navigator = JSON.stringify({ platform, userAgent: '' })
+) {
+  const outfile = join(dir, `${name}.mjs`);
   await build({
     outfile,
     stdin: {
@@ -58,7 +66,7 @@ async function load(contents, platform) {
     mainFields: ['module', 'main'],
     jsx: 'automatic',
     logLevel: 'error',
-    define: { navigator: JSON.stringify({ platform, userAgent: '' }) },
+    define: { navigator },
     plugins: [shared],
     // What a file imports and doesn't use is left out.
     tsconfigRaw: { compilerOptions: { verbatimModuleSyntax: false } },
