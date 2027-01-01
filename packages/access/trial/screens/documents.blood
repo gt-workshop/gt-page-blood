@@ -1,0 +1,109 @@
+/// The document in a screen, shown as our own editing view would show it. What is in it stands beside the screen's file as JSON,
+/// with positions in units of UTF-16.
+namespace access.trial.screens
+
+/// Lays out the document of a screen and tells all about it. None for a screen without one.
+pub fn Shown.read_document(mut s: Shown, path: str) -> Option<access.live.Visit> needs { lines.Measure, std.sys.Fs } {
+    let v = json.parse(std.sys.Fs.read_text("$path.json") ?? return .None) catch { json.Bad { .. } => return .None }
+    let p = doc.Pool.new()
+    let d = (try p.from_json(v.get("doc") ?? return .None)).ok()?
+    let at = s.screen.tree.nodes.find_index({ n => n.foreign })?.to_u32()
+    let paper = doc.native.paper.Paper.new(p, doc.native.paper.What { doc: d, sets: [marks_of(p, d, v)], chosen: position(p, d, v, "chosen") }, [
+        doc.native.paper.Frame { of: .MdxComponent, class: "jsx-block", bar: "jsx-controls", body: "jsx-body" }
+        doc.native.paper.Frame { of: .MdxSpan, class: "jsx-inline", bar: "jsx-controls", body: "jsx-body" }
+    ])
+    let components = paper.components(doc.native.paper.EVERYWHERE)
+    for one in items(v, "dresses") {
+        let pos = position(p, d, one, "at") ?? 0
+        if components.find({ c => c.pos == pos }) is .Some(c) { let _ = paper.dress(c.id, dress_of(one)) }
+    }
+    let with_controls = [p.from_units(d, (one.as_f64() ?? 0.0).to_u64()) for one in items(v, "bars")]
+    s.name_controls([c.id for c in components if with_controls.contains(c.pos)])
+    let (x, y) = s.fit(mut paper, p, at)
+    let about = access.doc.About { label: word(v, "label"), can_edit: is_on(v, "can_edit"), hint: word(v, "hint"), bars: BAR }
+    s.guest = .Some(access.doc.thing_for(about))
+    let selection: Option<doc.Selection> = if v.get("selection") is .Some(ends) {
+        .Some(.Text { anchor: position(p, d, ends, "anchor") ?? 0, head: position(p, d, ends, "head") ?? 0 })
+    } else { .None }
+    let shown = access.doc.Shown { pool: p, paper, looks: s.page, x, y, scale: s.screen.window.scale }
+    let reader = access.doc.Reader.new()
+    .Some(reader.read(shown, about, selection))
+}
+const BAR: str = "bar "
+
+/// Lays out the document, and the screen again around it. Gives the corner of the document in the window.
+priv fn Shown.fit(mut s: Shown, mut paper: doc.native.paper.Paper, p: doc.Pool, at: u32) -> (f64, f64) needs { lines.Measure } {
+    let families = layout.Families { names: [name.clone() for name in FAMILIES] }
+    let all = doc.native.paper.Reach { from: 0.0, to: 1.0e6 }
+    for round in 0..3u32 {
+        let place = s.layout.plan().room(s.page, s.layout.plan().box_of(at))
+        let around = doc.native.paper.Around { pool: p, families, window: s.screen.window }
+        let _ = paper.fit(mut s.page, around, doc.native.paper.Outer { scene: s.scene, tree: s.screen.tree, node: at }, place.w, all, [])
+        for n in paper.wanted_pictures() { paper.learn_picture(n, .None) }
+        for w in paper.wanted_bars() {
+            let bar = s.screen.tree.nodes.find_index({ n => n.name == "$BAR${w.id}" }) ?? continue
+            let box = s.layout.plan().box_of(bar.to_u32())
+            let size = if box == view.NOWHERE { paint.rect(0.0, 0.0, 0.0, 0.0) } else { s.layout.plan().room(s.page, box) }
+            let _ = paper.learn_bar(w, doc.native.paper.BarSize { width: size.w, height: size.h })
+        }
+        s.layout.set_guest(at, paper.height())
+        s.layout.run(mut s.page, mut s.scene, s.screen.tree, s.screen.now, s.screen.window)
+        if round == 2 { return (place.x, place.y) }
+    }
+    (0.0, 0.0)
+}
+
+/// The controls of the components stand behind everything else, in elements that are there only for the stylesheets.
+priv fn Shown.name_controls(mut s: Shown, ids: Vec<u32>) {
+    let i: u64 = 0
+    for at in 0..s.screen.tree.nodes.len() {
+        let up = s.screen.tree.nodes[at].parent
+        if s.screen.tree.nodes[at].class != "jsx-controls" || !s.is_carrier(up) || i >= ids.len() { continue }
+        s.screen.tree.nodes[at].name = "$BAR${ids[i]}"
+        i += 1
+    }
+}
+/// Whether an element only carries the controls of a component.
+fn Shown.is_carrier(s: Shown, at: u32) -> bool { at != view.NOWHERE && s.screen.tree.attr(at, .Spellcheck) is .Some("carrier") }
+/// The tree as the program would have it, which draws the controls into elements of their own kind.
+pub fn Shown.tree(s: Shown) -> view.Tree {
+    let out = s.screen.tree.clone()
+    for i in 0..out.nodes.len() { if out.nodes[i].name.starts_with(BAR) { out.nodes[i].tag = .Inside } }
+    out
+}
+
+priv fn marks_of(p: doc.Pool, d: doc.Node, v: json.Value) -> doc.decorations.DecorationSet {
+    let out: Vec<doc.decorations.Decoration> = []
+    for set in items(v, "sets") {
+        for m in set.items() {
+            let (from, to) = (position(p, d, m, "from") ?? 0, position(p, d, m, "to") ?? 0)
+            out.push(doc.decorations.Decoration { from, to, look: look_of(m), number: whole(m, "number").to_u32() })
+        }
+    }
+    doc.decorations.DecorationSet.new(p, d, move out)
+}
+priv fn look_of(v: json.Value) -> doc.decorations.Look {
+    let look = v.get("look") ?? return .Incoming
+    match word(look, "$") {
+        "Issue" => .Issue { name: word(look, "name"), color: if look.has("color") { .Some(word(look, "color")) } else { .None } }
+        "Token" => .Token { color: word(look, "color") }
+        _ => if look.as_str() == .Some("SelectedImage") { .SelectedImage } else { .Incoming }
+    }
+}
+/// What the program writes on a component.
+priv fn dress_of(v: json.Value) -> doc.native.paper.Dress {
+    let says: Vec<doc.native.paper.Said> = []
+    if v.has("docs") { says.push(.{ name: .DataDocs, value: word(v, "docs") }) }
+    if v.has("tone") { says.push(.{ name: .DataTone, value: word(v, "tone") }) }
+    if is_on(v, "closed") { says.push(.{ name: .DataJsxCollapsed }) }
+    let open: Option<u64> = if v.has("tab") { .Some(whole(v, "tab")) } else { .None }
+    let inside: Vec<Vec<doc.native.paper.Said>> = []
+    for name in items(v, "tabs") { inside.push([.{ name: .Role, value: "tabpanel" }, .{ name: .AriaLabel, value: name.as_str() ?? "" }]) }
+    doc.native.paper.Dress { class: if open is .Some(_) { "jsx-tabs" } else { "" }, says, open, inside }
+}
+
+priv fn position(p: doc.Pool, d: doc.Node, v: json.Value, key: str) -> Option<u64> { .Some(p.from_units(d, v.get(key)?.as_f64()?.to_u64())) }
+priv fn items(v: json.Value, key: str) -> Vec<json.Value> { if v.get(key) is .Some(all) { all.items() } else { [] } }
+priv fn whole(v: json.Value, key: str) -> u64 { if v.get(key) is .Some(one) { (one.as_f64() ?? 0.0).to_u64() } else { 0 } }
+priv fn word(v: json.Value, key: str) -> str { if v.get(key) is .Some(one) { one.as_str() ?? "" } else { "" } }
+priv fn is_on(v: json.Value, key: str) -> bool { if v.get(key) is .Some(one) { one.as_bool() ?? false } else { false } }
