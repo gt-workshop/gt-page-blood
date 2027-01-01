@@ -1,0 +1,111 @@
+/// Where everything is for the rules that say what keys and the mouse do. All places are in the window.
+namespace doc.native
+
+struct OnPaper {
+    paper: view doc.native.paper.Paper
+    /// The corner of the paper.
+    x: f64
+    y: f64
+    page: f64
+    /// Whether there is more to see above and below.
+    is_more_above: bool
+    is_more_below: bool
+    /// Blocks that the rules need and that nobody has laid out. The rules have to be asked again then.
+    wanted: Vec<u32> = []
+}
+
+impl Places for OnPaper {
+    fn lines(mut s: OnPaper, p: doc.Pool, start: u64) -> Vec<Line> {
+        let .Some(f) = s.paper.block_around(start) else { return [] }
+        if s.paper.body(f.id) is .Some(body) { return lines_of(body, s.x + body.corner(f.at).0, start) }
+        s.wanted.push(f.id)
+        []
+    }
+    fn nearest(mut s: OnPaper, p: doc.Pool, piece: Piece, x: f64) -> u64 {
+        if piece.from == piece.to { return piece.from }
+        let .Some(f) = s.paper.block_around(piece.from) else { return piece.from }
+        let .Some(body) = s.paper.body(f.id) else { return piece.from }
+        let .Words(w) = body.holds else { return piece.from }
+        let start = f.pos + 1
+        let line = w.lines.lines[w.lines.line_of(lines.Spot { at: body.to_text(piece.from - start) })]
+        let inside = std.num.clamp(x, piece.left, std.num.max(piece.right - 0.01, piece.left))
+        let spot = w.lines.spot_at(inside - s.x - body.corner(f.at).0, line.top + line.height / 2.0)
+        std.num.clamp(start + body.from_text(spot), piece.from, piece.to)
+    }
+    fn cursor(mut s: OnPaper, p: doc.Pool, place: Place) -> Rect {
+        if s.cursor_at(place) is .Some(r) { return r }
+        let found = match place.stop {
+            .Before(pos) => s.paper.block_at(pos)
+            .After(pos) => s.paper.block_before(pos)
+            other => s.paper.block_around(other.pos())
+        }
+        let .Some(f) = found else { return Rect {} }
+        let at = f.at.moved(s.x, s.y)
+        Rect { left: if place.stop is .After(_) { at.right() } else { at.x }, top: at.y, right: at.right(), bottom: at.bottom() }
+    }
+    fn page_step(s: OnPaper) -> f64 { s.page }
+    fn can_scroll(s: OnPaper, scroll: Scroll) -> bool {
+        match scroll { .ToStart | .PageUp => s.is_more_above, .ToEnd | .PageDown => s.is_more_below, .ToCursor => true }
+    }
+    fn hit(mut s: OnPaper, p: doc.Pool, x: f64, y: f64) -> Option<Hit> {
+        let found = s.paper.hit(x - s.x, y - s.y, mut s.wanted)?
+        .Some(Hit { pos: found.pos, inside: found.inside, side: found.side })
+    }
+    fn is_on(mut s: OnPaper, p: doc.Pool, from: u64, to: u64, x: f64, y: f64) -> bool { s.paper.is_on(from, to, x - s.x, y - s.y) }
+}
+
+/// Where the cursor is at a place in a text.
+fn OnPaper.cursor_at(mut s: OnPaper, place: Place) -> Option<Rect> {
+    let (pos, side): (u64, lines.Side) = match place.stop {
+        .Before(_) | .After(_) => return .None
+        .Ahead(pos) => (pos - 1, .After)
+        other => (other.pos(), if place.side is .Before { .Before } else { .After })
+    }
+    let r = s.paper.cursor(pos, side, mut s.wanted)?
+    .Some(Rect { left: s.x + r.x, top: s.y + r.y, right: s.x + r.right(), bottom: s.y + r.bottom() })
+}
+
+/// The lines of a text that starts at a position, with what is in each. `left` is where the lines start in the window.
+priv fn lines_of(body: doc.native.paper.Body, left: f64, start: u64) -> Vec<Line> {
+    let .Words(w) = body.holds else { return [] }
+    let out: Vec<Line> = []
+    for line in w.lines.lines {
+        let pieces: Vec<Piece> = []
+        for p in w.lines.pieces_of(line) { add_piece(mut pieces, body, p, left, start) }
+        if pieces.is_empty() {
+            let pos = start + body.from_text(lines.Spot { at: line.from })
+            pieces.push(Piece { from: pos, to: pos, left: left + line.left, right: left + line.left })
+        }
+        let (from, to) = (pieces[0].from, pieces[pieces.len() - 1].to)
+        out.push(Line { from, to, pieces })
+    }
+    out
+}
+priv fn add_piece(mut out: Vec<Piece>, body: doc.native.paper.Body, p: lines.Piece, left: f64, start: u64) {
+    if p.kind is .Hyphen | .Dots { return }
+    let (x, right) = (left + p.left, left + p.left + p.width)
+    let from = start + body.from_text(lines.Spot { at: p.from })
+    // The cursor can be before what ends a line.
+    if p.kind is .Break { return out.push(Piece { from, to: from, left: x, right: x }) }
+    let .Some(i) = body.run_at(p.from) else { return out.push(Piece { from, to: from, left: x, right: x }) }
+    let r = body.elements.runs[i]
+    let last: Option<Piece> = if out.is_empty() { .None } else { .Some(out[out.len() - 1]) }
+    let piece = match r.sort {
+        .Text => Piece { from, to: start + body.from_text(lines.Spot { at: p.to, side: .Before }), left: x, right }
+        .Thing => Piece { from: start + r.from, to: start + r.to, left: x, right, is_fixed: true }
+        .Start | .End => Piece { from: start + r.from, to: start + r.from + 1, left: x, right, is_fixed: true }
+    }
+    // What is one on the page is one here, whatever it consists of.
+    if last is .Some(l) && l.is_fixed == piece.is_fixed && (l.right - x).abs() < 0.1 {
+        let goes_on = if piece.is_fixed { l.from == piece.from && l.to == piece.to } else { l.to == piece.from && l.from < l.to }
+        if goes_on {
+            out[out.len() - 1] = Piece { from: l.from, to: piece.to, left: l.left, right, is_fixed: l.is_fixed }
+            return
+        }
+    }
+    out.push(piece)
+    // Nobody can click into a component that has nothing in it, but the cursor can be there.
+    if r.sort is .Start && body.elements.runs[i + 1].sort is .End {
+        out.push(Piece { from: start + r.to, to: start + r.to, left: right, right, is_fixed: true })
+    }
+}

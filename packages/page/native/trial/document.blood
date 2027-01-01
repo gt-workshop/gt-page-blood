@@ -1,0 +1,55 @@
+/// Orders about the document, and what there is to say about it. Positions count units of UTF-16 there.
+///
+/// | Order | What happens |
+/// |---|---|
+/// | `{"open": "4fde4ff8-…"}` | Opens a document of the library |
+/// | `{"select": ["text", 3, 9]}` | Selects a part of it, a `node`, or `all` |
+/// | `{"document": true}` | Says what is in it, what is selected, and where it and the cursor are |
+namespace page.native.trial
+
+fn Player.obey_about_document(mut p: Player, order: json.Value) -> Option<json.Value>
+    needs { page.native.Errands, access.native.System, host.Clipboard, host.Window, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    if order.get("open") is .Some(id) {
+        p.window.send(.Files(.Open(id.as_str() ?? "")))
+        p.settle()
+    }
+    if order.get("select") is .Some(v) {
+        p.select(v.items())
+        p.settle()
+    }
+    if order.has("document") { .Some(p.document()) } else { .None }
+}
+priv fn Player.select(mut p: Player, parts: Vec<json.Value>) {
+    let (from, to) = ((parts[1].as_f64() ?? 0.0).to_u64(), (parts[2].as_f64() ?? 0.0).to_u64())
+    let edit = p.window.look { s => selecting(s, parts[0].as_str() ?? "", from, to) }
+    if move edit is .Some(tr) { p.window.send(.Editor(.Edit(move tr))) }
+}
+priv fn selecting(s: page.State, what: str, from: u64, to: u64) -> Option<doc.Transaction> {
+    let o = s.editor.open?
+    let (d, anchor, head) = (o.now.doc, o.pool.from_units(o.now.doc, from), o.pool.from_units(o.now.doc, to))
+    let chosen: doc.Selection = match what {
+        "node" => o.pool.select_node(d, anchor)?
+        "all" => o.pool.select_all(d)
+        _ => .Text { anchor, head }
+    }
+    let tr = o.now.tr()
+    tr.set_selection(chosen)
+    .Some(move tr)
+}
+
+priv fn Player.document(p: Player) -> json.Value {
+    let out = json.object()
+    p.window.look { s =>
+        if s.editor.open is .Some(o) {
+            let (d, now) = (o.now.doc, o.now.selection)
+            out.put("doc", o.pool.to_json(d))
+            let what = match now { .Text { .. } => "text", .Node { .. } => "node", .All { .. } => "all" }
+            let ends = [json.number(o.pool.to_units(d, now.anchor()).to_f64()), json.number(o.pool.to_units(d, now.head()).to_f64())]
+            out.put("selected", json.list([json.text(what), ends[0].clone(), ends[1].clone()]))
+        }
+    }
+    let s = p.window.screen()
+    if s.place(s.named(page.editor.DOCUMENT)) is .Some(at) { out.put("at", rect(at)) }
+    if s.writes_at is .Some(at) { out.put("cursor", rect(at)) }
+    out.done()
+}

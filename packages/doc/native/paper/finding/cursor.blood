@@ -1,0 +1,75 @@
+/// Where the cursor is, and what is selected.
+namespace doc.native.paper
+
+/// Where the cursor is at a position in a text, counted from the corner of the paper. Where a line is full, `side` says
+/// whether it is at the end of that or at the start of the next one. Nothing for a position that isn't in a text, or in one
+/// that wasn't laid out, which is then added to `wanted`.
+pub fn Paper.cursor(s: Paper, pos: u64, side: lines.Side, mut wanted: Vec<u32>) -> Option<paint.Rect> {
+    let f = s.block_around(pos)?
+    if !f.kind.is_textblock() { return .None }
+    let .Some(body) = s.bench.bodies.get(f.id) else {
+        wanted.push(f.id)
+        return .None
+    }
+    let .Words(w) = body.holds else { return .None }
+    let (x, y) = body.corner(f.at)
+    let offset = pos - f.pos - 1
+    let r = w.lines.cursor(lines.Spot { at: body.to_text(offset, side), side })
+    .Some(paint.rect(x + r.left, y + r.top, r.width, r.height))
+}
+/// The cursor beside a picture, a rule or a table. It is as high as the letters around it.
+pub fn Paper.cursor_beside(s: Paper, f: Found, is_after: bool, mut wanted: Vec<u32>) -> Option<paint.Rect> {
+    let .Some(body) = s.bench.bodies.get(f.id) else {
+        wanted.push(f.id)
+        return .None
+    }
+    let height = if f.kind is .GoogleTable { f.at.h } else { body.line }
+    .Some(paint.rect(if is_after { f.at.right() - 1.0 } else { f.at.x }, f.at.y, 1.0, height))
+}
+
+/// How the text at a position looks, or the block there, by the number of its look.
+pub fn Paper.look_at(s: Paper, pos: u64, side: lines.Side, mut wanted: Vec<u32>) -> Option<u32> {
+    let f = s.block_around(pos) ?? s.block_at(pos)?
+    let .Some(body) = s.bench.bodies.get(f.id) else {
+        wanted.push(f.id)
+        return .None
+    }
+    let own = body.looks[body.elements.own.to_u64()]
+    let .Words(w) = body.holds else { return .Some(own) }
+    if pos <= f.pos { return .Some(own) }
+    let at = lines.Spot { at: body.to_text(pos - f.pos - 1, side), side }
+    .Some(w.look_at(at) ?? own)
+}
+/// The look of the element that the letter beside a spot is in.
+priv fn Words.look_at(w: Words, at: lines.Spot) -> Option<u32> {
+    let line = w.lines.lines[w.lines.line_of(at)]
+    let found: Option<u32> = .None
+    for p in w.lines.pieces_of(line) {
+        if p.kind is .Box { continue }
+        let is_there = if at.side is .After { p.from <= at.at } else { p.from < at.at }
+        if is_there || found is .None { found = .Some(w.spans[p.span.to_u64()].look) }
+    }
+    found
+}
+
+/// Whether a point is on what is between two positions: on letters there, or in a block that is between them as a whole.
+pub fn Paper.is_on(s: Paper, from: u64, to: u64, x: f64, y: f64) -> bool { is_on_in(s.bench, s.root, s.root.at, 0, from, to, x, y) }
+priv fn is_on_in(t: Bench, b: Block, at: paint.Rect, start: u64, from: u64, to: u64, x: f64, y: f64) -> bool {
+    for i in first_below(b.inside, y - at.y)..b.inside.len() {
+        let c: view Block = b.inside[i]
+        let place = c.at.moved(at.x, at.y)
+        if place.y > y { return false }
+        let (first, last) = (start + c.from, start + c.from + c.size)
+        if last <= from || first >= to { continue }
+        if first >= from && last <= to { if x >= place.x && x <= place.right() && y <= place.bottom() { return true } else { continue } }
+        if !c.kind.is_textblock() { return is_on_in(t, c, place, first + 1, from, to, x, y) }
+        let .Some(body) = t.bodies.get(c.id) else { return false }
+        let .Words(w) = body.holds else { return false }
+        let (left, top) = body.corner(place)
+        let (a, z) = (std.num.max(from, first + 1) - first - 1, std.num.min(to, last - 1) - first - 1)
+        for r in w.lines.rects(body.to_text(a), body.to_text(z, .Before)) {
+            if x >= left + r.left && x <= left + r.left + r.width && y >= top + r.top && y <= top + r.top + r.height { return true }
+        }
+    }
+    false
+}

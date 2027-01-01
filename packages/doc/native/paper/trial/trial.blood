@@ -1,0 +1,126 @@
+/// Lays documents out and prints where everything in them is.
+///
+/// The arguments are a folder with the stylesheets and the fonts, and a file with questions, one in each line. The answers
+/// are lines too. See test/drawn.mjs, which writes one and reads the other.
+namespace doc.native.paper.trial
+
+/// The fonts of GT Page, in the order of their numbers.
+priv const FAMILIES: [str; 2] = ["Katagami Text", "Katagami Mono"]
+priv const SHEETS: [str; 2] = ["styles.css", "mdx.css"]
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemFs } {
+        let args = std.os.args()
+        if args.len() < 2 { return 2 }
+        let folder = args[0].clone()
+        let files: Vec<lines.native.File> = [
+            lines.native.File { family: 0, path: "$folder/KatagamiText-s.p.0pcx5ymlqbm5x.woff2" }
+            lines.native.File { family: 0, is_italic: true, path: "$folder/KatagamiText_Italic-s.p.2k9c1o9it6lv2.woff2" }
+            lines.native.File { family: 1, path: "$folder/KatagamiMono-s.3ab16mv8-q1q8.woff2" }
+        ]
+        let sheets = [styles.File { name: name.clone(), text: std.sys.Fs.read_text("$folder/$name") ?? "" } for name in SHEETS]
+        let text = std.sys.Fs.read_text(args[1]) ?? return 3
+        provide { lines.native.CoreText, lines.native.Fonts(files) } {
+            let out = ""
+            for line in text.split("\n") {
+                if line.is_empty() { continue }
+                out.push(try { answered(line, sheets)? } catch {
+                    json.Bad { at, wanted } => wrong("$wanted is missing at $at")
+                    doc.Invalid.Type(name) => wrong("no $name")
+                    doc.Invalid.Attribute { of, name } => wrong("$of has no $name")
+                    doc.Invalid.Shape | doc.Invalid.Text | doc.Invalid.Content(_) | doc.Invalid.Marks(_) => wrong("no document")
+                    styles.Refused { problems } => wrong("$problems")
+                })
+                out.push("\n")
+            }
+            std.sys.Stdio.write_out(out) ?? return 4
+        }
+    }
+    0
+}
+
+priv fn wrong(what: str) -> str {
+    let out = json.object()
+    out.put("wrong", json.text(what))
+    out.done().write()
+}
+priv fn answered(text: str, sheets: [styles.File]) -> str
+needs { lines.Measure, std.sys.Stdio } fails { json.Bad, doc.Invalid, styles.Refused } {
+    let q = question_of(text)?
+    let looks = styles.Page.new(styles.read(sheets)?)
+    for problem in looks.problems { std.sys.Stdio.eprintln("${problem.file}:${problem.line}: ${problem.what}") }
+    let tree = tree_around(q)
+    let scene = styles.Scene.new()
+    let all = layout.Layout.new([name.clone() for name in FAMILIES])
+    looks.show(mut scene, tree, styles.Now {}, q.window)
+    all.run(mut looks, mut scene, tree, styles.Now {}, q.window)
+    let node = guest_of(tree)
+    let plan = all.plan()
+    let place = plan.room(looks, plan.box_of(node))
+    let families = layout.Families { names: [name.clone() for name in FAMILIES] }
+    let paper = doc.native.paper.Paper.new(q.pool, doc.native.paper.What {
+        doc: q.doc, sets: q.sets.clone(), chosen: q.chosen, has_focus: q.has_focus
+    }, [
+        doc.native.paper.Frame { of: .MdxComponent, class: "jsx-block", bar: "jsx-controls", body: "jsx-body" }
+        doc.native.paper.Frame { of: .MdxSpan, class: "jsx-inline", bar: "jsx-controls", body: "jsx-body" }
+    ])
+    let around = doc.native.paper.Around { pool: q.pool, families, window: q.window }
+    let outer = doc.native.paper.Outer { scene, tree, node }
+    let began = std.perf.now_ns()
+    let seen = doc.native.paper.Reach { from: 0.0, to: 1.0e6 }
+    let _ = paper.fit(mut looks, around, outer, place.w, seen, [])
+    for address in paper.wanted_pictures() { paper.learn_picture(address, .Some(.{ width: 40.0, height: 30.0 })) }
+    let _ = paper.fit(mut looks, around, outer, place.w, seen, [])
+    let took = (std.perf.now_ns() - began).to_f64() / 1.0e6
+    let out = json.object()
+    out.put("ms", json.number(took))
+    out.put("left", json.number(place.x))
+    out.put("top", json.number(place.y))
+    out.put("height", json.number(paper.height()))
+    let blocks: Vec<json.Value> = []
+    let texts: Vec<json.Value> = []
+    paper.each_block { _, at, start =>
+        let all: Vec<json.Value> = [json.number(q.pool.to_units(q.doc, start).to_f64())]
+        all.append_move(numbers(at))
+        blocks.push(json.list(move all))
+    }
+    paper.each_body { _, body, at, _ =>
+        if body.holds is .Words(w) {
+            let (x, y) = body.corner(at)
+            for i in 0..w.parts.len() {
+                if body.elements.runs[i].sort is .Start | .End { continue }
+                let (from, to) = (w.parts[i].from, w.parts[i].to)
+                let rects = [json.list(numbers(paint.rect(r.left + x, r.top + y, r.width, r.height))) for r in w.lines.rects(from, to)]
+                texts.push(json.list([json.number(from.to_f64()), json.list(move rects)]))
+            }
+        }
+    }
+    out.put("blocks", json.list(move blocks))
+    out.put("texts", json.list(move texts))
+    out.done().write()
+}
+priv fn numbers(r: paint.Rect) -> Vec<json.Value> { [json.number(n) for n in [r.x, r.y, r.w, r.h]] }
+
+/// The elements of GT Page around a document, from the outermost, as test/page/drawn.mjs has them too.
+priv const AROUND: [str; 8] = ["workspace", "body", "real-page", "page-workspace", "editor-area", "scroll-page", "page-content", "paper"]
+priv fn tree_around(q: Question) -> view.Tree {
+    view.draw<Nothing> { mut v =>
+        v.el(.Document, "") { mut v => v.attr(.DataTheme, if q.is_dark { "dark" } else { "light" }) }
+        put_in(mut v, 0)
+    }
+}
+priv fn put_in(mut v: view.View<Nothing>, n: u64) {
+    if n < AROUND.len() { return v.div(AROUND[n]) { mut v => put_in(mut v, n + 1) } }
+    v.div("writing-surface") { mut v =>
+        v.attr(.DataMatchSelected, "true")
+        v.style("--empty-body", "\"Start writing\"")
+        v.foreign()
+    }
+}
+@derive(Copy)
+priv enum Nothing { Nothing }
+
+priv fn guest_of(t: view.Tree) -> u32 {
+    for i in 0..t.nodes.len() { if t.nodes[i].foreign { return i.to_u32() } }
+    0
+}

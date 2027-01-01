@@ -1,0 +1,161 @@
+/// A document that is laid out for a window, as far as somebody has seen it.
+namespace doc.native.paper
+
+pub struct Paper {
+    /// The element around the document, with all blocks in it. Its corner is where all places are counted from.
+    root: Block
+    /// How that element looks.
+    body: Option<Body> = .None
+    bench: Bench
+    ids: Ids = .{}
+    what: What
+    /// Where the block was that has to stay where it is seen, when the document has changed.
+    anchor: Option<Anchor> = .None
+    /// What was seen last.
+    seen: Reach = Reach { from: 0.0, to: 0.0 }
+}
+
+/// What a paper shows.
+pub struct What {
+    pub doc: doc.Node
+    pub sets: Vec<doc.decorations.DecorationSet> = []
+    /// Where the node starts that is selected as a whole.
+    pub chosen: Option<u64> = .None
+    /// The classes of the element around the document.
+    pub class: str = "ProseMirror"
+    pub has_focus: bool = false
+}
+
+/// A block that stays where it is while others change.
+@derive(Copy)
+priv struct Anchor { id: u32, top: f64 }
+
+/// How far beyond what is seen everything is laid out too.
+const MARGIN: f64 = 300.0
+/// How many blocks are kept although nobody sees them.
+priv const KEPT: u64 = 300
+
+/// `frames` are what the program shows around what is in some nodes.
+pub fn Paper.new(p: doc.Pool, move what: What, move frames: Vec<Frame> = []) -> Paper {
+    let ids = Ids {}
+    let root = ids.blocks(p, what.doc)
+    Paper { root: move root, ids, bench: Bench { known: Known.new(), frames: move frames }, what: move what }
+}
+
+/// Shows something else, such as the document after an edit.
+pub fn Paper.show(mut s: Paper, p: doc.Pool, move what: What) {
+    if s.anchor is .None { s.anchor = s.root.anchor_at(s.seen.from) }
+    s.root.follow(mut s.ids, p, what.doc)
+    if what.has_focus != s.what.has_focus || what.class != s.what.class { s.body = .None }
+    s.what = move what
+}
+
+/// The keys go to the document now, or to something else. Some styles depend on that.
+pub fn Paper.set_focus(mut s: Paper, has_focus: bool) {
+    if s.what.has_focus == has_focus { return }
+    s.what.has_focus = has_focus
+    s.body = .None
+}
+
+/// The innermost block at a height.
+priv fn Block.anchor_at(b: Block, y: f64) -> Option<Anchor> {
+    let i = first_below(b.inside, y)
+    if i >= b.inside.len() { return .None }
+    let c = b.inside[i]
+    let inner = c.anchor_at(y - c.at.y) ?? return .Some(Anchor { id: c.id, top: c.at.y })
+    .Some(Anchor { id: inner.id, top: inner.top + c.at.y })
+}
+
+/// Lays out what is seen of a paper in a room that is this wide, and the blocks with the numbers in `also`, wherever they
+/// are. `outer` is the element that it stands in. Blocks above what is seen can turn out to be higher or lower than it
+/// seemed, and this says by how much everything that is seen has moved down.
+pub fn Paper.fit(
+    mut s: Paper, mut looks: styles.Page, a: Around, outer: Outer, width: f64, seen: Reach, also: Vec<u32>
+) -> f64 needs { lines.Measure } {
+    s.bench.round += 1
+    let old = s.body.take()
+    let body = match move old {
+        .Some(d) if d.made_for.room == width && looks.stands(d.scene, outer.scene, outer.node) => d
+        _ => s.make_root(mut looks, a, outer, width)
+    }
+    let f = body.frame
+    let style = looks.look_at(body.looks[0]).style
+    let room = width - f.margin.left - f.margin.right - f.left() - f.right()
+    let anchor: Option<Anchor> = if s.anchor is .Some(one) { .Some(one) } else { s.root.anchor_at(seen.from) }
+    s.anchor = .None
+    s.root.at = paint.rect(f.margin.left, f.margin.top, width - f.margin.left - f.margin.right, s.root.at.h)
+    for i in 0..s.root.inside.len() { s.root.inside[i].guess(a.pool, room, style.letters.size) }
+    let inner = Outer { scene: body.scene, tree: body.elements.tree, node: body.elements.inside }
+    let least = if style.frame.min_height is .Is(l) { cut(l.within(0.0), a.window.scale) } else { 0.0 }
+    s.settle(f, least)
+    let moved: f64 = 0.0
+    for _ in 0..MOST_ROUNDS {
+        if anchor is .Some(one) && s.root.find(one.id) is .Some(now) { moved = now.y - s.root.at.y - one.top }
+        s.bench.made = 0
+        let reaches: Vec<Reach> = [Reach { from: seen.from + moved - MARGIN, to: seen.to + moved + MARGIN }]
+        for id in also { if s.root.find(id) is .Some(one) { reaches.push(Reach { from: one.y - s.root.at.y, to: one.y - s.root.at.y }) } }
+        let above = Above { sets: s.what.sets, chosen: s.what.chosen }
+        for reach in reaches { s.root.fit_inside(mut s.bench, mut looks, a, inner, above, room, reach) }
+        if s.bench.made == 0 { break }
+        s.settle(f, least)
+    }
+    s.body = .Some(move body)
+    s.seen = Reach { from: seen.from + moved, to: seen.to + moved }
+    s.forget_most()
+    moved
+}
+/// More often than that nothing new comes into view while blocks above it get their height.
+priv const MOST_ROUNDS: u32 = 12
+
+/// Puts the blocks one below the other. The element around them lets no margins out.
+priv fn Paper.settle(mut s: Paper, f: Framing, least: f64) {
+    let done = s.root.stack(f.left(), f.top(), CLOSED)
+    s.root.at.h = std.num.max(done.height + f.top() + f.bottom(), least)
+}
+
+priv fn Paper.make_root(mut s: Paper, mut looks: styles.Page, a: Around, outer: Outer, width: f64) -> Body needs { lines.Measure } {
+    let elements = elements_of_paper(s.what.class)
+    let scene = styles.Scene.new()
+    let now = styles.Now { focus: if s.what.has_focus { elements.own } else { view.NOWHERE } }
+    looks.show_inside(mut scene, elements.tree, .None, move now, outer.scene, outer.tree, outer.node)
+    looks.reach_all(mut scene, elements.tree, { _ => .None }, { l => a.families.sizes(l, a.window.scale) })
+    let number = scene.look(0)
+    let style = looks.look_at(number).style
+    let frame = framing(style.frame, width, a.window.scale)
+    let line = a.families.sizes(style.letters, a.window.scale).line
+    let m = MadeFor { node: s.root.node, room: width, over: .{}, before: .None, has_after: false }
+    Body { elements, looks: [number], holds: .Blocks, line, frame, scene: move scene, made_for: move m, round: 0 }
+}
+
+/// Forgets how blocks look that were seen some time ago.
+priv fn Paper.forget_most(mut s: Paper) {
+    if s.bench.bodies.len() <= KEPT { return }
+    let now = s.bench.round
+    s.bench.bodies.forget { d => d.round != now }
+}
+
+/// How high the paper is.
+pub fn Paper.height(s: Paper) -> f64 { s.root.at.y + s.root.at.h }
+/// The addresses of pictures whose size was needed and isn't known yet. They are only told once.
+pub fn Paper.wanted_pictures(mut s: Paper) -> Vec<str> { std.mem.take(mut s.bench.known.wanted_pictures) }
+/// The same for what the program draws into the document.
+pub fn Paper.wanted_bars(mut s: Paper) -> Vec<Wanted> { std.mem.take(mut s.bench.known.wanted_bars) }
+/// Takes in how large a picture is, or that it can't be shown. It has to be laid out again after that.
+pub fn Paper.learn_picture(mut s: Paper, address: str, size: Option<Size>) {
+    s.bench.known.learn_picture(address, size)
+    s.bench.forget { given => given.name is .Src && given.value == address }
+}
+
+/// Goes through all blocks, with the place of each and the position in the document where it starts.
+pub fn Paper.each_block(s: Paper, visit: |Block, paint.Rect, u64| -> ()) { s.root.each(s.root.at, 0, visit) }
+/// Goes through the blocks that are laid out, in the same way.
+pub fn Paper.each_body(s: Paper, visit: |Block, Body, paint.Rect, u64| -> ()) {
+    s.each_block { b, at, start => if s.bench.bodies.get(b.id) is .Some(body) { visit(b, body, at, start) } }
+}
+priv fn Block.each(b: Block, at: paint.Rect, start: u64, visit: |Block, paint.Rect, u64| -> ()) {
+    for c in b.inside {
+        let place = c.at.moved(at.x, at.y)
+        visit(c, place, start + c.from)
+        c.each(place, start + c.from + 1, visit)
+    }
+}
