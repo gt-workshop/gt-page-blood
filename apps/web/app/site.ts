@@ -15,12 +15,11 @@ import {
 
 const github = (name: string) => style(`workspace/github${name}.css`);
 /** The styles for GitHub are where the original has them among the others. */
-const STYLES = [
+export const STYLES = [
   ...SHEETS.slice(0, 1),
   ...['Commit', 'Settings'].map(github),
   ...SHEETS.slice(1),
   ...['Project', 'Tree'].map(github),
-  ROWS,
 ];
 
 export const site: Site = {
@@ -39,7 +38,7 @@ export const site: Site = {
     return [
       {
         path: '/',
-        styles: STYLES,
+        styles: [...STYLES, ROWS],
         // The same head as in the original's apps/page/desktop/index.html.
         html: (styles) => `<!doctype html>
 <html lang="en-US">
