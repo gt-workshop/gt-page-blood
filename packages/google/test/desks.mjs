@@ -8,7 +8,12 @@ import { connect } from './line.mjs';
 
 const originals = await load(true);
 const { schema, localDocuments, UserError, libraryErrors } = originals;
-const CONFIG = { clientId: 'client', desktopClientId: 'desktop', apiKey: 'key', appId: 'project' };
+const CONFIG = {
+  clientId: 'client',
+  desktopClientId: 'desktop',
+  apiKey: 'key',
+  appId: 'project',
+};
 /** Content with all attributes, so that one that is left out because it's the usual one makes no difference. */
 const whole = (content) => content && schema.nodeFromJSON(content).toJSON();
 const text = (node) => node?.textContent ?? '';
@@ -56,7 +61,8 @@ export class Original {
     for (const name of ['metadata', 'get', 'revision']) {
       const ask = this.client[name].bind(this.client);
       this.client[name] = (id) => {
-        if (last?.id !== id || last.at !== Date.now()) last = { id, at: Date.now(), hasFailed: false };
+        if (last?.id !== id || last.at !== Date.now())
+          last = { id, at: Date.now(), hasFailed: false };
         const own = last;
         return look
           .run(own, () => ask(id))
@@ -69,20 +75,36 @@ export class Original {
   }
 
   async #fetch(url, { method = 'GET', headers, body, signal }) {
-    const answer = (status, data) => ({ ok: status < 300, status, json: async () => data });
+    const answer = (status, data) => ({
+      ok: status < 300,
+      status,
+      json: async () => data,
+    });
     if (!url.startsWith('/google/')) {
-      const reply = await globalThis.googleReply(JSON.stringify({ token: headers.get('Authorization'), method, url, body: body ?? '' }));
-      if (!reply || look.getStore()?.hasFailed) throw new TypeError('Failed to fetch');
+      const reply = await globalThis.googleReply(
+        JSON.stringify({
+          token: headers.get('Authorization'),
+          method,
+          url,
+          body: body ?? '',
+        })
+      );
+      if (!reply || look.getStore()?.hasFailed)
+        throw new TypeError('Failed to fetch');
       return answer(Number(reply.slice(0, 3)), JSON.parse(reply.slice(3)));
     }
     const data = JSON.parse(body);
-    if (url.endsWith('cancel')) return this.drive.note('cancel', []), answer(200, {});
-    if (url.endsWith('revoke')) return answer((await this.drive.revoke(data.session)) ? 200 : 502, {});
+    if (url.endsWith('cancel'))
+      return (this.drive.note('cancel', []), answer(200, {}));
+    if (url.endsWith('revoke'))
+      return answer((await this.drive.revoke(data.session)) ? 200 : 502, {});
     return new Promise((resolve, reject) => {
       signal?.addEventListener('abort', () => reject(signal.reason));
       void this.drive.ask(data).then((result) => {
         if (result.session) this.#noticeEnd(result.session.expires);
-        resolve(result.failure === 'browser' ? answer(502, {}) : answer(200, result));
+        resolve(
+          result.failure === 'browser' ? answer(502, {}) : answer(200, result)
+        );
       });
     });
   }
@@ -108,8 +130,13 @@ export class Original {
   /** What can be pressed in one of the parts. */
   controls(part, selector = 'button, input, textarea') {
     const place = document.getElementById(part);
-    const isFree = (node) => node.matches(':enabled') && !node.closest('[inert]:not(.menu)') && node.getAttribute('aria-disabled') !== 'true';
-    return [...place.querySelectorAll(selector)].filter((node) => isFree(node) && (!this.front || this.front.contains(node)));
+    const isFree = (node) =>
+      node.matches(':enabled') &&
+      !node.closest('[inert]:not(.menu)') &&
+      node.getAttribute('aria-disabled') !== 'true';
+    return [...place.querySelectorAll(selector)].filter(
+      (node) => isFree(node) && (!this.front || this.front.contains(node))
+    );
   }
 
   #dialog() {
@@ -117,7 +144,9 @@ export class Original {
     const own = document.querySelector('#dialogs dialog');
     if (!own) return null;
     const command = own.querySelector('button[type="submit"]');
-    const field = own.querySelector(action.kind === 'recent' ? 'input[type="radio"]:checked' : 'input');
+    const field = own.querySelector(
+      action.kind === 'recent' ? 'input[type="radio"]:checked' : 'input'
+    );
     const isNamed = action.kind !== 'settings';
     return {
       kind: action.kind,
@@ -125,19 +154,43 @@ export class Original {
       busy: own.getAttribute('closedby') === 'none',
       canSubmit: !!command && !command.disabled && !command.closest('[inert]'),
       ...(isNamed && { name: field?.value ?? '' }),
-      ...(action.kind === 'new' && { created: !!text(own.querySelector('output')) }),
-      ...(action.kind === 'recent' && { files: action.files.map(({ id, title }) => `${id} ${title}`) }),
+      ...(action.kind === 'new' && {
+        created: !!text(own.querySelector('output')),
+      }),
+      ...(action.kind === 'recent' && {
+        files: action.files.map(({ id, title }) => `${id} ${title}`),
+      }),
     };
   }
   #link() {
     const { loading, error, prompt } = this.page.links;
     const own = document.querySelector('#link dialog');
-    const parts = own && [text(own.querySelector('h2')), text(own.querySelector('p')), prompt.error ?? '', prompt.busy ? prompt.pending : prompt.label, prompt.view, prompt.url];
+    const parts = own && [
+      text(own.querySelector('h2')),
+      text(own.querySelector('p')),
+      prompt.error ?? '',
+      prompt.busy ? prompt.pending : prompt.label,
+      prompt.view,
+      prompt.url,
+    ];
     return [loading ?? '', error, ...(parts ?? [])];
   }
   #file() {
-    const { page, editable, busy, comments, canComment, selected, notes, anchor, targets, quotes, unsent } = this.google;
-    const told = ({ id, author, text, mine }) => [id, author, text, mine].join(' ');
+    const {
+      page,
+      editable,
+      busy,
+      comments,
+      canComment,
+      selected,
+      notes,
+      anchor,
+      targets,
+      quotes,
+      unsent,
+    } = this.google;
+    const told = ({ id, author, text, mine }) =>
+      [id, author, text, mine].join(' ');
     const form = document.querySelector('.comment-form button[type="submit"]');
     return {
       page: page.id,
@@ -149,7 +202,12 @@ export class Original {
       canComment,
       offers: canComment && selected && !comments && !notes.draft,
       anchor: anchor?.id ?? '',
-      threads: notes.threads?.map((t) => [told(t), t.quote, t.resolved, ...t.replies.map(told)].join(' ')).join(' | ') ?? 'none',
+      threads:
+        notes.threads
+          ?.map((t) =>
+            [told(t), t.quote, t.resolved, ...t.replies.map(told)].join(' ')
+          )
+          .join(' | ') ?? 'none',
       targets: (notes.threads ?? []).map((t) => targets.get(t.id) ?? ''),
       quotes: (quotes ?? []).map(({ id }) => id),
       unsent,
@@ -160,7 +218,16 @@ export class Original {
     };
   }
   state() {
-    const { connected, busy, cancelSignIn, message, error, confirmDiscard, discards, highlight } = this.google;
+    const {
+      connected,
+      busy,
+      cancelSignIn,
+      message,
+      error,
+      confirmDiscard,
+      discards,
+      highlight,
+    } = this.google;
     return {
       ...(this.google.page && this.#file()),
       connected,
@@ -170,7 +237,9 @@ export class Original {
       error: !!error,
       discarding: confirmDiscard,
       counts: `${discards} ${highlight}`,
-      guarded: !window.dispatchEvent(new Event('beforeunload', { cancelable: true })),
+      guarded: !window.dispatchEvent(
+        new Event('beforeunload', { cancelable: true })
+      ),
       dialog: this.#dialog(),
       link: this.#link(),
     };
@@ -191,11 +260,25 @@ export class Ours {
       revoke: (value) => drive.revoke({ value }),
       ask: async (task) => {
         const asked = JSON.parse(task);
-        const { id, session, failure } = await drive.ask({ ...asked, session: this.#session(asked.session) });
+        const { id, session, failure } = await drive.ask({
+          ...asked,
+          session: this.#session(asked.session),
+        });
         // What the page in the browser sends has to be right, which the layer of the app checks.
         const isOver = session && session.expires <= Date.now();
-        if (session) this.#timers.set(session.expires, setTimeout(() => this.tell({ $: 'Covered', _0: this.isCovered }), session.expires - Date.now()));
-        return JSON.stringify(isOver ? { failure: 'browser' } : { id, failure, token: session?.value, expires: session?.expires });
+        if (session)
+          this.#timers.set(
+            session.expires,
+            setTimeout(
+              () => this.tell({ $: 'Covered', _0: this.isCovered }),
+              session.expires - Date.now()
+            )
+          );
+        return JSON.stringify(
+          isOver
+            ? { failure: 'browser' }
+            : { id, failure, token: session?.value, expires: session?.expires }
+        );
       },
     };
   }
@@ -227,7 +310,8 @@ export class Ours {
     this.#carryOut();
   }
   #carryOut() {
-    for (let ask; (ask = ours.nextAsk(this.#app)) !== undefined; ) this.#does[ask.$ ?? ask](ask);
+    for (let ask; (ask = ours.nextAsk(this.#app)) !== undefined; )
+      this.#does[ask.$ ?? ask](ask);
   }
   #does = {
     Do: ({ _0: job }) => void this.#run(job),
@@ -240,14 +324,19 @@ export class Ours {
     },
     After: ({ name, ms, msg }) => {
       clearTimeout(this.#timers.get(name));
-      const set = () => this.#timers.set(name, setTimeout(() => this.tell(msg), ms));
+      const set = () =>
+        this.#timers.set(
+          name,
+          setTimeout(() => this.tell(msg), ms)
+        );
       if (msg._0 === 'Save') this.drive.time.last(set);
       else set();
     },
     Forget: ({ _0: name }) => clearTimeout(this.#timers.get(name)),
     Show: () => this.note('show'),
     Left: () => this.note('left'),
-    ShowCopy: ({ _0: copy }) => this.note('copy', copy.title, whole(copy.content)),
+    ShowCopy: ({ _0: copy }) =>
+      this.note('copy', copy.title, whole(copy.content)),
     Link: ({ _0: msg }) => this.tellLinks(msg),
   };
   async #run(job, name) {

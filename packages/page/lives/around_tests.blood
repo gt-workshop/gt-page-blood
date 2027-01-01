@@ -1,0 +1,112 @@
+/// What happens around GT Page in its random lives: somebody signs in in the browser, others change files on GitHub, and there
+/// are new versions of the app.
+namespace page
+
+/// Does a piece of work for an account.
+fn Life.serve(mut l: Life, move job: page.connections.Job) -> Msg needs { Machine, github.Session, library.Store } {
+    match move job {
+        .Chatgpt(.Visit) => .Chatgpt(.Done(.Visited(l.return_to_chatgpt())))
+        .Pangram(.Visit) => {
+            let ends: Vec<str> = ["&code=private-code", "&code=private-code", "&code=private-code", "&error=access_denied", "&state=other"]
+            .Pangram(.Done(.Visited(pangram.visit_from(last_page("authkit.app"), l.picks(ends)))))
+        }
+        other => page.connections.perform(move other)
+    }
+}
+/// The browser comes back from the page of OpenAI, mostly with a code.
+fn Life.return_to_chatgpt(mut l: Life) -> host.Visit needs { Machine } {
+    let query = last_page("auth.openai.com").split("?")[1]
+    let state = if l.is_rare(8) { "other" } else { urls.param(query, "state") ?? "" }
+    let end = if l.is_rare(5) { "error=access_denied" } else { "code=${urls.param(query, "nonce") ?? ""}&client_id=oaiapp_a" }
+    host.Visit { id: 1, path: "/auth/callback", query: "state=$state&$end", headers: [("host", "127.0.0.1:9465")] }
+}
+/// The address of the page that was opened last at a site.
+priv fn last_page(site: str) -> str needs { Machine } {
+    let pages = [page.clone() for page in host.Seen.opened() if page.contains(site)]
+    pages.pop() ?? "?"
+}
+
+/// Signs in to one of the accounts, and does what that takes.
+fn Life.connect(mut l: Life) needs { Machine, github.Session, github.Hub, library.Store } {
+    l.tell(l.picks([Msg.Github(.Go(.Account)), .Chatgpt(.Press), .Pangram(.Press)]))
+    for _ in 0..12u64 {
+        let i = l.p.work.find_index { work => work.1 is .Account(_) } ?? {
+            // GitHub is asked from time to time whether somebody has entered the code.
+            l.ring_for("github sign-in")
+            continue
+        }
+        l.work_at(i)
+    }
+}
+fn Life.ring_for(mut l: Life, name: str) needs { Desk } {
+    let i = l.p.timers.find_index { timer => timer.0 == name } ?? return
+    if l.p.timers.try_remove(i) is .Some((_, msg)) { l.tell(msg) }
+}
+
+/// Somebody else does something on GitHub, or the person does it there.
+fn Life.visit_github(mut l: Life) needs { github.Hub } {
+    let site = github.Hub.site()
+    match l.r.below(6) {
+        0 => site.is_entered = !site.is_entered
+        1 => site.is_installed = !site.is_installed
+        _ => {
+            let (branch, _) = l.picks(site.repos[0].branches())
+            let paths: Vec<str> = ["docs/manual.md", "README.md", "docs/new.md"]
+            let path = l.picks(paths)
+            site.repos[0].write(branch, path, "${site.repos[0].files(branch).get_cloned(path) ?? "# New\n"}\nIt was written by ${l.word()}.\n")
+        }
+    }
+    github.Hub.put(site)
+}
+
+/// The computer gets further with a new version of the app.
+fn Life.update(mut l: Life) needs { Desk } {
+    let release = updates.Release { version: "1.3.0", file: updates.File { name: "GT-Page-macOS-universal.zip", size: 1, sha512: "" } }
+    let next: updates.Msg = match l.news.phase {
+        .Checking => .Checked(match l.r.below(4) { 0 => .Nothing, 1 => .Trouble, _ => .Newer(release) })
+        .Downloading { .. } => if l.is_rare(2) { .Downloaded { is_whole: !l.is_rare(4) } } else { .Grown(l.r.below(100).to_u32()) }
+        .Installing(_) => if l.is_rare(2) { .Stay } else { .Refused }
+        _ => .Check { is_asked: false }
+    }
+    l.tell(l.hear_of_update(move next))
+}
+/// What the page hears when something has happened to a new version.
+fn Life.hear_of_update(mut l: Life, move msg: updates.Msg) -> Msg {
+    let _ = l.news.on(move msg)
+    .Update(.Now(l.news.clone()))
+}
+
+/// Chooses something in the app's own menu.
+fn Life.use_menu(mut l: Life) needs { Desk } {
+    let (name, text) = l.picks(FILES)
+    l.tell(l.picks([Msg.Files(.Exchange(.Menu(.New))), .Files(.Exchange(.Menu(.Import { name, text }))), .Update(.Look)]))
+}
+
+/// Seals what ChatGPT has answered with a hash, and hides nothing. Blood's own ciphers don't run in JavaScript.
+priv layer Seals: crypto.Crypto {
+    fn aes_gcm_seal_into(key: [u8], nonce: [u8; 12], aad: [u8], plain: [u8], mut out: Vec<u8>) fails { crypto.Error } {
+        for b in plain { out.push(b) }
+        for b in seal_of(key, nonce, aad, plain) { out.push(b) }
+    }
+    fn aes_gcm_open_into(key: [u8], nonce: [u8; 12], aad: [u8], sealed: [u8], mut out: Vec<u8>) fails { crypto.Error } {
+        if sealed.len() < 32 { fail .AuthFailed }
+        let plain = sealed[0..sealed.len() - 32]
+        let seal = seal_of(key, nonce, aad, plain)
+        for i in 0..seal.len() { if sealed[plain.len() + i] != seal[i] { fail .AuthFailed } }
+        for b in plain { out.push(b) }
+    }
+    // Nobody here needs the others.
+    fn hmac_sha256(_: [u8], _: [u8]) -> [u8; 32] fails { crypto.Error } { fail .Unsupported }
+    fn hmac_sha384(_: [u8], _: [u8]) -> [u8; 48] fails { crypto.Error } { fail .Unsupported }
+    fn hmac_sha512(_: [u8], _: [u8]) -> [u8; 64] fails { crypto.Error } { fail .Unsupported }
+    fn pbkdf2_sha256_into(_: [u8], _: [u8], _: u32, mut _: [u8]) fails { crypto.Error } { fail .Unsupported }
+    fn argon2_hash_into(_: [u8], _: [u8], _: crypto.argon2.Params, mut _: [u8]) fails { crypto.Error } { fail .Unsupported }
+    fn ed25519_public_key(_: [u8]) -> [u8; 32] fails { crypto.Error } { fail .Unsupported }
+    fn ed25519_sign(_: [u8], _: [u8]) -> [u8; 64] fails { crypto.Error } { fail .Unsupported }
+    fn ed25519_verify(_: [u8; 32], _: [u8], _: [u8; 64]) -> bool { false }
+}
+priv fn seal_of(key: [u8], nonce: [u8; 12], aad: [u8], plain: [u8]) -> [u8; 32] {
+    let all = [b for b in nonce]
+    for part in [key, aad, plain] { for b in part { all.push(b) } }
+    std.crypto.sha256(all.view_of())
+}

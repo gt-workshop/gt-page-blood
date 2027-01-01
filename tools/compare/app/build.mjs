@@ -27,7 +27,7 @@ const cache = join(
 );
 
 /** Everything that the build depends on. */
-const sources = [
+const places = [
   join(page, 'src'),
   join(page, 'desktop'),
   join(page, 'public'),
@@ -46,6 +46,11 @@ function files(path) {
     .toSorted()
     .flatMap((name) => files(join(path, name)));
 }
+/** Their names and contents. */
+export const sources = () =>
+  places
+    .flatMap(files)
+    .flatMap((path) => [path.slice(root.length), readFileSync(path)]);
 
 /** Settings for a Google project that only ../google.mjs knows. */
 export const google = {
@@ -132,8 +137,7 @@ async function buildHost(file) {
 /** Gives the folder with the built page, and the file with the part around it. */
 export async function buildApp() {
   const hash = createHash('sha256');
-  for (const path of sources.flatMap(files))
-    hash.update(path.slice(root.length)).update(readFileSync(path));
+  for (const part of sources()) hash.update(part);
   const folder = join(cache, hash.digest('hex').slice(0, 16));
   const built = { page: join(folder, 'page'), host: join(folder, 'host.cjs') };
   if (existsSync(folder)) return built;

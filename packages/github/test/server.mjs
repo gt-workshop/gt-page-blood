@@ -139,9 +139,11 @@ export class Server {
   login = 'test-writer';
   token = 'a-token-that-nobody-may-see';
   requests = [];
-  constructor(r, { calm = 0.94, most = 1e9 } = {}) {
+  constructor(r, { calm = 0.94, most = 1e9, enters = 0.5 } = {}) {
     this.r = r;
     this.calm = calm;
+    /** How likely somebody has entered the code whenever the app asks. */
+    this.enters = enters;
     /** More entries than this are too many for one tree. */
     this.most = most;
     this.repos = [
@@ -195,19 +197,18 @@ export class Server {
     const request = new Request(url, init);
     const { method, redirect } = request;
     const headers = Object.fromEntries(request.headers);
-    const answer = this.ask({
-      method,
-      url,
-      headers,
-      body: await request.text(),
-      redirect,
-    });
+    const body = await request.text();
+    const asked = { method, url, headers, body, redirect };
+    const answer = this.ask(asked);
+    await this.pause(asked, init?.signal);
     if (!answer) throw new TypeError('fetch failed');
     return new Response(
       answer.bytes ?? answer.text ?? JSON.stringify(answer.data),
       answer
     );
   };
+  /** What an answer waits for on its way, which is nothing here. */
+  pause() {}
   /** And for ours, where a request and its answer are JSON. */
   reply = (asked) => {
     const request = JSON.parse(asked);
@@ -343,7 +344,7 @@ export class Server {
         expires_in: 900,
         interval: 5,
       });
-    if (this.r.chance(0.5)) return json({ access_token: this.token });
+    if (this.r.chance(this.enters)) return json({ access_token: this.token });
     return json({
       error: this.r.pick([
         'authorization_pending',

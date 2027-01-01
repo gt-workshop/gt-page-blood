@@ -1,0 +1,510 @@
+// Scenes that chance makes up: a document, and what somebody does with it. They look for what nobody has thought of.
+// Each has a number, which always gives the same scene. Every moment is compared, and the first one that differs counts.
+import {
+  br,
+  bullets,
+  code,
+  component,
+  h,
+  image,
+  library,
+  link,
+  marked,
+  mdx,
+  numbers,
+  p,
+  picture,
+  quote,
+  rule,
+  source,
+  span,
+  title,
+} from './documents.mjs';
+
+/** Makes the same choices for the same number. */
+class Dice {
+  #state;
+  constructor(number) {
+    this.#state = number;
+  }
+  /** From 0 to just below 1. */
+  roll() {
+    this.#state = (this.#state + 0x6d2b79f5) | 0;
+    let mixed = Math.imul(this.#state ^ (this.#state >>> 15), this.#state | 1);
+    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 2 ** 32;
+  }
+  /** From 1 to `most`. */
+  upTo(most) {
+    return 1 + Math.floor(this.roll() * most);
+  }
+  one(list) {
+    return list[Math.floor(this.roll() * list.length)];
+  }
+  isLucky(share) {
+    return this.roll() < share;
+  }
+  list(length, make) {
+    return Array.from({ length }, () => make(this));
+  }
+  /** One of several `[weight, value]`. */
+  weighted(list) {
+    let left = this.roll() * list.reduce((all, [weight]) => all + weight, 0);
+    return list.find(([weight]) => (left -= weight) < 0)[1];
+  }
+}
+
+const SENTENCES = [
+  'The river was very cold.',
+  'Two boats were repaired by Sam.',
+  'We really hope so.',
+  'In order to leave, they waited.',
+  'Bread, milk and two lemons.',
+  'It was “quoted” in Zürich – at a café.',
+  '家 is a house, and 👩‍👩‍👧 live there.',
+  'Although it rained for most of the morning, the people who had come from the other side of the river to see the old boats stayed until the evening and talked about the years when the harbor was full.',
+];
+const WORDS = ['boats', 'really good', 'a', 'was written', 'Ada’s', 'über'];
+/** In the order in which the original keeps them. */
+const MARKS = ['em', 'strong', 'underline', 'strike', 'code'];
+
+/** Plain and marked pieces take turns, because the original joins two that look the same. */
+function line(dice, isMdx) {
+  const pieces = [dice.one(SENTENCES)];
+  for (let more = dice.upTo(3) - 1; more; more--) {
+    const words = dice.one(WORDS);
+    const first = dice.upTo(MARKS.length) - 1;
+    const marks = MARKS.filter(
+      (_, i) => i === first || (i > first && dice.isLucky(0.2))
+    );
+    pieces.push(
+      ' ',
+      dice.weighted([
+        [5, marked(words, ...marks)],
+        [2, link(words, 'https://example.com/boats')],
+        [1, br],
+        [1, marked(words, { type: 'font_size', attrs: { pt: 18 } })],
+        [isMdx ? 2 : 0, span('Kbd', 'wide', words)],
+      ]),
+      dice.one([' and more.', ', ', ' ' + dice.one(SENTENCES)])
+    );
+  }
+  // Two plain texts beside each other are one.
+  return pieces.reduce((joined, piece) => {
+    if (typeof piece === 'string' && typeof joined.at(-1) === 'string')
+      joined.push(joined.pop() + piece);
+    else joined.push(piece);
+    return joined;
+  }, []);
+}
+
+const PROGRAMS = [
+  ['js', "const boats = ['red', 2]; // very old"],
+  ['', 'plain\n  text'],
+  ['json', '{ "boats": "were sold", "count": 2 }'],
+  ['yaml', 'boats:\n  - very old\n  - new'],
+  ['python', 'def boats():\n    return None'],
+];
+
+function block(dice, isMdx, depth = 0) {
+  const inside = () =>
+    dice.list(dice.upTo(2), () => block(dice, isMdx, depth + 1));
+  const items = () =>
+    dice.list(dice.upTo(3), () => [
+      p(line(dice, isMdx)),
+      ...(depth < 2 && dice.isLucky(0.25)
+        ? [bullets(...dice.list(dice.upTo(2), () => dice.one(SENTENCES)))]
+        : []),
+    ]);
+  const isDeep = depth > 1;
+  const make = dice.weighted([
+    [7, () => p(line(dice, isMdx))],
+    [1, () => p()],
+    [2, () => h(dice.upTo(4), line(dice, isMdx))],
+    [isDeep ? 0 : 1, () => quote(...inside())],
+    [isDeep ? 0 : 1.5, () => bullets(...items())],
+    [isDeep ? 0 : 1, () => numbers(...items())],
+    [1, () => code(...dice.one(PROGRAMS))],
+    [0.5, () => image(picture(120, 40), 'A boat')],
+    [0.7, () => rule],
+    [isMdx && !isDeep ? 2 : 0, () => component('Note', 'deep', ...inside())],
+    [isMdx ? 0.7 : 0, () => source('export const boats = 2;')],
+  ]);
+  return make();
+}
+
+/**
+ * Where something is in the document: in which block, and how far into its text, both as a part of 1. The document
+ * scrolls there. Runs in the page.
+ */
+function locate([part, along]) {
+  const editor = document.querySelector('.ProseMirror');
+  const blocks = [
+    ...(editor?.querySelectorAll('p, h1, h2, h3, h4, h5, h6, pre') ?? []),
+  ].filter((one) => one.checkVisibility());
+  const block = blocks[Math.floor(part * blocks.length)];
+  if (!block) return undefined;
+  const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+  const texts = [];
+  let length = 0;
+  while (walker.nextNode()) {
+    texts.push({ node: walker.currentNode, from: length });
+    length += walker.currentNode.data.length;
+  }
+  const at = Math.floor(along * (length + 1));
+  const text = texts.findLast(({ from }) => from <= Math.min(at, length - 1));
+  const range = document.createRange();
+  const point = () => {
+    const box = block.getBoundingClientRect();
+    if (!text) return { x: box.left + 2, y: box.top + box.height / 2 };
+    const offset = at - text.from;
+    const isEnd = offset >= text.node.data.length;
+    range.setStart(text.node, isEnd ? offset - 1 : offset);
+    range.setEnd(text.node, isEnd ? offset : offset + 1);
+    const [rect = box] = range.getClientRects();
+    return {
+      x: isEnd ? rect.right - 0.3 : rect.left + 0.3,
+      y: (rect.top + rect.bottom) / 2,
+    };
+  };
+  const isSeen = ({ x, y }) =>
+    block.contains(document.elementFromPoint(x, y) ?? null);
+  const now = point();
+  if (isSeen(now)) return now;
+  block.scrollIntoView({ block: 'center' });
+  return point();
+}
+
+/** What somebody can press, as `[how likely, keys, how often at most]`. */
+const KEYS = [
+  [4, 'Enter', 2],
+  [6, 'Backspace', 5],
+  [3, 'Delete', 4],
+  [2, 'ArrowLeft', 8],
+  [2, 'ArrowRight', 8],
+  [2, 'ArrowUp', 4],
+  [2, 'ArrowDown', 4],
+  [2, 'Shift+ArrowRight', 12],
+  [2, 'Shift+ArrowLeft', 12],
+  [2, 'Shift+ArrowDown', 3],
+  [1, 'Shift+ArrowUp', 3],
+  [1, 'Alt+ArrowRight', 3],
+  [1, 'Alt+Shift+ArrowLeft', 3],
+  [1, 'Mod+ArrowRight', 1],
+  [1, 'Mod+ArrowLeft', 1],
+  [1, 'Mod+ArrowDown', 1],
+  [1, 'Mod+ArrowUp', 1],
+  [1, 'Mod+Shift+ArrowDown', 1],
+  [1, 'Alt+Backspace', 2],
+  [1, 'Mod+Backspace', 1],
+  [2, 'Tab', 2],
+  [2, 'Shift+Tab', 2],
+  [0.5, 'Shift+Enter', 1],
+  [1, 'Mod+Enter', 1],
+  [2, 'Escape', 1],
+  [1, 'Mod+b', 2],
+  [1, 'Mod+i', 1],
+  [1, 'Mod+u', 1],
+  [1, 'Mod+Shift+.', 3],
+  [0.5, 'Mod+Shift+,', 3],
+  [1, 'Mod+Alt+1', 1],
+  [0.5, 'Mod+Alt+2', 1],
+  [1, 'Mod+Alt+0', 1],
+  [4, 'Mod+z', 4],
+  [2, 'Mod+Shift+z', 3],
+  [1, 'Mod+a', 1],
+  [1, 'Mod+k', 1],
+  [1, 'Mod+c', 1],
+  [1, 'Mod+x', 1],
+];
+const TYPED = [
+  'The boats are very old. ',
+  'really ',
+  'a',
+  ' ',
+  '# ',
+  '## ',
+  '- ',
+  '1. ',
+  '> ',
+  '```',
+  '---',
+  '**bold** ',
+  '*it* ',
+  '`code` ',
+  '~~gone~~ ',
+  '[Ada](https://ada.example) ',
+  'https://ada.example ',
+  '"quoted" and it\'s ',
+  'so -- well... ',
+  'one\n',
+  'one\n\ntwo',
+  '<Note>',
+  '家👍 ',
+];
+const PASTED = [
+  'plain words',
+  'two\nlines\n\nand a third',
+  '## Boats\n\n- One is **red**.\n- Two\n\n> Quoted',
+  '```js\nlet boats = 1;\n```',
+  'https://example.com/boats',
+  {
+    text: 'A bold link',
+    html: '<p>A <b>bold</b> <a href="https://b.example/">link</a></p>',
+  },
+  {
+    text: 'Boats\nOne\nTwo\nDeep',
+    html: '<h2>Boats</h2><ul><li>One</li><li>Two<ol><li>Deep</li></ol></li></ul>',
+  },
+  { text: 'let a = 1;\n', html: '<pre><code>let a = 1;\n</code></pre>' },
+  { text: 'Quoted', html: '<blockquote><p>Quoted</p></blockquote>' },
+  { text: '1\t2', html: '<table><tr><td>1</td><td>2</td></tr></table>' },
+];
+
+const shown = (text) => JSON.stringify(text).slice(0, 40);
+const percent = (part) => `${Math.round(part * 100)} %`;
+const where = ([part, along]) =>
+  `${percent(part)} of the blocks, ${percent(along)} of its text`;
+
+/** Clicks the element at this part of a list, also if it's disabled. Says what it was called. */
+async function clickOne({ clickAt }, found, part, options) {
+  const all = await found.all();
+  const one = all[Math.floor(part * all.length)];
+  if (!one) return 'there is none';
+  await one.scrollIntoViewIfNeeded({ timeout: 1000 }).catch(() => {});
+  const box = await one.boundingBox();
+  if (!box) return 'it can’t be seen';
+  const name = await one.evaluate(
+    (element) => element.ariaLabel || element.textContent
+  );
+  await clickAt(box.x + box.width / 2, box.y + box.height / 2, options);
+  return shown(name.replaceAll(/\s+/g, ' ').trim());
+}
+
+/** What somebody does, as `{ name, act }`. What `act` gives is added to the name. */
+function step(dice) {
+  const time = dice.one([0, 50, 300, 1000, 1000, 1000]);
+  const spot = [dice.roll(), dice.roll()];
+  const part = dice.roll();
+  const at = async ({ page }, place) => page.evaluate(locate, place);
+  return dice.weighted([
+    [
+      8,
+      () => {
+        const text = dice.one(TYPED);
+        return {
+          name: `type ${shown(text)}`,
+          act: ({ type }) => type(text, { time }),
+        };
+      },
+    ],
+    [
+      12,
+      () => {
+        const [, keys, most] = dice.weighted(KEYS.map((key) => [key[0], key]));
+        const times = dice.upTo(most);
+        return {
+          name: `press ${keys}${times > 1 ? ` ${times} times` : ''}`,
+          act: ({ press }) => press(keys, { times, time }),
+        };
+      },
+    ],
+    [
+      7,
+      () => {
+        const times = dice.weighted([
+          [8, 1],
+          [1, 2],
+          [1, 3],
+        ]);
+        const holding = dice.isLucky(0.15) ? ['Shift'] : undefined;
+        const how = ['', 'twice ', 'three times '][times - 1];
+        return {
+          name: `click ${how}${holding ? 'with Shift ' : ''}at ${where(spot)}`,
+          async act(person) {
+            const point = await at(person, spot);
+            if (point)
+              await person.clickAt(point.x, point.y, { times, holding, time });
+          },
+        };
+      },
+    ],
+    [
+      3,
+      () => {
+        const to = [dice.isLucky(0.5) ? spot[0] : dice.roll(), dice.roll()];
+        return {
+          name: `drag from ${where(spot)} to ${where(to)}`,
+          async act(person) {
+            const from = await at(person, spot);
+            const end = await at(person, to);
+            if (from && end) await person.drag(from, end, { time });
+          },
+        };
+      },
+    ],
+    [
+      4,
+      () => ({
+        name: 'the toolbar',
+        act: (person) =>
+          clickOne(person, person.find('toolbar').getByRole('button'), part, {
+            time,
+          }),
+      }),
+    ],
+    [
+      2,
+      () => ({
+        name: `the menu at ${where(spot)}`,
+        async act(person) {
+          const point = await at(person, spot);
+          if (!point) return 'there is none';
+          await person.clickAt(point.x, point.y, { button: 'right' });
+          return clickOne(person, person.find('menuitem'), part, { time });
+        },
+      }),
+    ],
+    [
+      4,
+      () => {
+        const isPlain = dice.isLucky(0.15);
+        const content = dice.isLucky(0.3) ? undefined : dice.one(PASTED);
+        const what = content ? shown(content.html ?? content) : 'what is there';
+        return {
+          name: `paste ${what}${isPlain ? ' without its looks' : ''}`,
+          act: ({ paste }) => paste(content, { plain: isPlain, time }),
+        };
+      },
+    ],
+    [
+      1,
+      () => ({
+        name: 'a note',
+        act: (person) =>
+          clickOne(
+            person,
+            person.find('region', 'Suggestions').getByRole('article'),
+            part,
+            { time }
+          ),
+      }),
+    ],
+    [
+      1,
+      () => ({
+        name: 'the library',
+        act: (person) =>
+          clickOne(
+            person,
+            person.find('complementary').getByRole('button'),
+            part,
+            { time }
+          ),
+      }),
+    ],
+    [
+      1,
+      () => ({
+        name: 'undo everything',
+        act: ({ press }) => press('Mod+z', { times: 12, time }),
+      }),
+    ],
+    [1, () => ({ name: 'wait', act: ({ wait }) => wait(3000) })],
+  ])();
+}
+
+/** A scene that can lose single blocks and steps. */
+const build = (number, look, blocks, steps) => ({
+  group: 'random',
+  name: String(number),
+  isRandom: true,
+  blocks,
+  steps,
+  ...look.scene,
+  stored: {
+    documents: library(
+      look.isMdx
+        ? {
+            title: 'notes.mdx',
+            importFormat: 'mdx',
+            content: mdx(...(blocks.length ? blocks : [p()])),
+          }
+        : { title: 'Notes', content: blocks.length ? blocks : [p()] },
+      { title: 'Groceries', content: 'Bread, milk and two lemons.' }
+    ),
+  },
+  async play(person) {
+    await person.capture('at first');
+    for (const { name, act } of steps) {
+      const what = await act(person);
+      await person.capture(what ? `${name}: ${what}` : name);
+    }
+  },
+  /** The same scene, with only these. */
+  with: (changed) =>
+    build(number, look, changed.blocks ?? blocks, changed.steps ?? steps),
+});
+
+export function randomScene(number) {
+  const dice = new Dice(number);
+  const isMdx = dice.isLucky(0.3);
+  const scene = {
+    size: dice.weighted([
+      [8, [1280, 800]],
+      [1, [1000, 600]],
+      [1, [640, 800]],
+    ]),
+    theme: dice.isLucky(0.1) ? 'dark' : undefined,
+    google: false,
+  };
+  const blocks = [
+    ...(!isMdx && dice.isLucky(0.7) ? [title('Notes')] : []),
+    ...dice.list(dice.upTo(5), () => block(dice, isMdx)),
+  ];
+  const steps = dice.list(4 + dice.upTo(10), step);
+  return build(number, { isMdx, scene }, blocks, steps);
+}
+
+/** As many scenes as somebody wants, which are others each time. */
+export function randomScenes(count) {
+  const first = Math.floor(Math.random() * 1_000_000);
+  return Array.from({ length: count }, (_, i) => randomScene(first + i));
+}
+
+/**
+ * Plays a scene with `playBoth`, which gives both plays and the first moment that differs, if there is one. Then leaves
+ * out every step and block that isn't needed to see a difference. Gives the scene that remains, and its plays.
+ */
+export async function explore(scene, playBoth) {
+  /** Nothing counts any more after the first difference. */
+  async function play(one) {
+    const { both, at } = await playBoth(one);
+    if (at === undefined) return { scene: one, both };
+    return {
+      isOdd: true,
+      scene: one.with({ steps: one.steps.slice(0, at) }),
+      both: both.map(({ captures, failure }) => ({
+        captures: captures.slice(0, at + 1),
+        failure: at < captures.length ? undefined : failure,
+      })),
+    };
+  }
+  let found = await play(scene);
+  if (!found.isOdd) return found;
+  for (const kind of ['steps', 'blocks'])
+    for (let i = found.scene[kind].length - 1; i >= 0; i--) {
+      const all = found.scene[kind];
+      if (i >= all.length) continue;
+      const without = { [kind]: all.toSpliced(i, 1) };
+      const shorter = await play(found.scene.with(without));
+      if (shorter.isOdd) found = shorter;
+    }
+  return found;
+}
+
+/** What a scene begins with and what happens in it, in lines. */
+export const recipe = ({ blocks, steps }) => [
+  ...blocks.map((one) => `a block     ${JSON.stringify(one)}`),
+  ...steps.map(({ name }) => `a step      ${name}`),
+];

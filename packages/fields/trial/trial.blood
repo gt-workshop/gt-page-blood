@@ -1,0 +1,191 @@
+/// Plays what somebody does with some fields, and prints what each field holds after every step.
+///
+/// The arguments are a file with sessions, one in each line, and the folder of the fonts.
+namespace fields.trial
+
+/// A field and what somebody does with it.
+@derive(json.Json)
+priv struct Session {
+    text: str
+    is_long: bool
+    is_fixed: bool
+    most: Option<u64>
+    is_mono: bool
+    size: f64
+    weight: u32
+    spacing: f64
+    line_height: Option<f64>
+    align: str
+    width: f64
+    height: f64
+    /// The padding above and below.
+    over: f64
+    under: f64
+    scale: f64
+    steps: Vec<Act>
+}
+
+@derive(json.Json)
+priv enum Act {
+    Key { key: str, shift: bool, ctrl: bool, alt: bool, meta: bool }
+    /// With a key, or else with an input method that has shown nothing before.
+    Write { text: str, is_typed: bool }
+    Press { x: f64, y: f64, clicks: u32, extends: bool }
+    /// `ms` is how long the button has been pressed.
+    Drag { x: f64, y: f64, ms: u64 }
+    Release { x: f64, y: f64 }
+    /// The program sets a text, or the same as there is.
+    Set { text: Option<str> }
+    /// The program selects from one share of the text to another.
+    Select { from: f64, to: f64 }
+    /// Places in what an input method shows are counted in units of UTF-16.
+    Mark { text: str, from: u64, to: u64 }
+    Commit { text: str }
+    /// Somebody copies this elsewhere.
+    Copied { text: str }
+    Leave
+    Return
+}
+
+/// What a field holds. Places are counted in units of UTF-16.
+@derive(json.Json)
+priv struct Seen {
+    text: str
+    from: u64
+    to: u64
+    way: str
+    left: f64
+    top: f64
+    has_changed: bool
+    has_selected: bool
+    /// Where the cursor is in the whole text, and how far the field can be scrolled. Chrome doesn't tell where its cursor is.
+    cursor: Vec<f64>
+    most: Vec<f64>
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemFs } {
+        let args = std.os.args()
+        if args.len() < 2 { return 2 }
+        let folder = args[1].clone()
+        let files: Vec<lines.native.File> = [
+            lines.native.File { family: 0, path: "$folder/KatagamiText-s.p.0pcx5ymlqbm5x.woff2" }
+            lines.native.File { family: 1, path: "$folder/KatagamiMono-s.3ab16mv8-q1q8.woff2" }
+        ]
+        provide { lines.native.CoreText, lines.native.Fonts(files) } { run(args[0]) }
+    }
+}
+
+priv fn run(path: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, lines.Measure } {
+    let text = std.sys.Fs.read_text(path) ?? return 3
+    let out = ""
+    for line in text.split("\n") {
+        if line.is_empty() { continue }
+        let .Some(s) = json.try_decode<Session>(line) else { return 4 }
+        let seen: Vec<Seen> = play(s)
+        out.push(json.list([json.Json.to_json(one) for one in seen]).write())
+        out.push("\n")
+    }
+    std.sys.Stdio.write_out(out) ?? return 5
+    0
+}
+
+priv fn room_of(s: Session) -> fields.Room {
+    let look = lines.Look {
+        font: lines.Font { family: if s.is_mono { 1 } else { 0 }, weight: s.weight.to_u16() }
+        size: s.size, spacing: s.spacing, height: if s.line_height is .Some(h) { .Px(h) } else { .Normal }
+    }
+    let align: lines.TextAlign = match s.align { "center" => .Center, "right" => .Right, _ => .Start }
+    fields.Room { look, rules: lines.Rules { align, scale: s.scale }, width: s.width, height: s.height, over: s.over, under: s.under, border: 1.0 }
+}
+
+priv fn play(s: Session) -> Vec<Seen> needs { lines.Measure } {
+    let f = fields.Field.new(s.text, fields.Rules { is_long: s.is_long, is_fixed: s.is_fixed, most: s.most }, room_of(s))
+    f.enter()
+    let killed = fields.Killed { text: "first" }
+    let clipboard = "copied"
+    let out: Vec<Seen> = []
+    for act in s.steps {
+        let done = act.done(mut f, mut killed, mut clipboard)
+        out.push(Seen.of(f, done))
+    }
+    out
+}
+priv fn changed(has_changed: bool) -> fields.Done { fields.Done { is_used: true, has_changed } }
+
+priv fn Act.done(act: Act, mut f: fields.Field, mut killed: fields.Killed, mut clipboard: str) -> fields.Done needs { lines.Measure } {
+    match act {
+        .Key { key, shift, ctrl, alt, meta } => {
+            let held = view.Held { shift, ctrl, alt, meta }
+            let action = typing.action_of(.Mac, key, held)
+            if action is .Some(.Copy | .Cut) && f.ends.is_range() { clipboard = f.selected() }
+            match action {
+                .Some(.Cut) => changed(f.cut())
+                // The clipboard of a Chrome without a window doesn't know whether whole words were copied.
+                .Some(.Paste) => changed(f.paste(clipboard, false))
+                _ => f.press_key(.Mac, key, held, mut killed)
+            }
+        }
+        .Write { text, is_typed } => changed(if is_typed { f.write(text) } else { f.commit(text) })
+        .Press { x, y, clicks, extends } => {
+            f.press(x, y, clicks, extends)
+            .{}
+        }
+        .Drag { x, y, ms } => {
+            // As in chrome.mjs, where the mouse moves twice.
+            f.drag(x, y, ms)
+            f.drag(x, y, ms + 1)
+            while f.drag_on() {}
+            .{}
+        }
+        .Release { x, y } => f.release(x, y)
+        .Set { text } => {
+            f.set(text ?? f.text.clone())
+            .{}
+        }
+        .Select { from, to } => fields.Done { has_selected: f.select(at_share(f, from), at_share(f, to)) }
+        .Mark { text, from, to } => changed(f.mark(text, chars.units_after(text, 0, from), chars.units_after(text, 0, to)))
+        .Commit { text } => changed(f.commit(text))
+        .Copied { text } => {
+            clipboard = text.clone()
+            .{}
+        }
+        .Leave => {
+            f.leave()
+            .{}
+        }
+        .Return => {
+            f.enter()
+            .{}
+        }
+    }
+}
+/// The character that is after this share of the text.
+priv fn at_share(f: fields.Field, share: f64) -> u64 {
+    let units = std.f64.floor(chars.units(f.text).to_f64() * share)
+    let (i, count) = (0u64, 0.0f64)
+    while i < f.text.len() {
+        let c = chars.at(f.text, i)
+        count += if c >= 0x10000 { 2.0 } else { 1.0 }
+        if count > units { break }
+        i += chars.width(c)
+    }
+    i
+}
+
+priv fn Seen.of(f: fields.Field, done: fields.Done) -> Seen {
+    let e = f.ends
+    let c = f.shown.cursor(e.spot())
+    Seen {
+        text: f.text.clone()
+        from: chars.units(f.text[0..e.from()])
+        to: chars.units(f.text[0..e.to()])
+        way: if !e.is_directed || !e.is_range() { "none" } else if e.is_back() { "backward" } else { "forward" }
+        left: f.left
+        top: f.top
+        has_changed: done.has_changed
+        has_selected: done.has_selected
+        cursor: [c.left, c.top, c.left + c.width, c.top + c.height]
+        most: [f.most_left(), f.most_top()]
+    }
+}

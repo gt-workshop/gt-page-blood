@@ -1,12 +1,148 @@
-/// Changes from outside.
+/// Changes from outside. An edit for them only touches what is different, so that the cursor and what can be undone stay with
+/// the text that they belong to.
 namespace page.editor.linked
 
-/// The edit that leads from what the editor has to `next`. It can't be undone here.
-priv fn external_update(now: doc.State, mut p: doc.Pool, next: doc.Node, _: bool) -> Option<doc.Transaction> {
-    let (before, after) = (p.content(now.doc), p.content(next))
-    if p.find_diff_start(before, after) is .None { return .None }
-    let tr = now.tr()
-    (try tr.replace_with(mut p, 0, before.size(), after)).ok()?
-    tr.add_to_history = false
-    .Some(tr)
+/// An edit that takes over what others have changed. It can't be undone here.
+pub struct Update {
+    pub tr: doc.Transaction
+    /// Where others have written something, if that should be marked.
+    pub marks: Vec<doc.decorations.Decoration> = []
+    priv has_marks: bool
+    /// Whether anything but the look of a text was replaced.
+    priv is_replaced: bool = false
+    /// What the person here has typed last, once somebody has asked for that.
+    priv typed: Option<Option<Typed>> = .None
+    /// Where the cursor goes, if it would end up behind what others have written.
+    priv cursor: Option<u64> = .None
+}
+/// What the person here has typed last: text within a block.
+@derive(Copy)
+priv struct Typed { block: doc.Node, from: u64, to: u64 }
+
+/// The edit that leads from what the editor has to `next`, or nothing when both are the same.
+pub fn external_update(now: doc.State, mut p: doc.Pool, next: doc.Node, has_marks: bool) -> Option<Update> {
+    let start = p.find_diff_start(p.content(now.doc), p.content(next))?
+    let u = Update { tr: now.tr(), has_marks }
+    let is_right = (try u.make(now, mut p, next, start)) is .Ok(_) && p.eq(u.tr.doc, next)
+    if is_right { u.keep_typing(now) } else {
+        u.tr = now.tr()
+        (try u.tr.replace_with(mut p, 0, p.content(now.doc).size(), p.content(next))).ok()?
+    }
+    u.tr.add_to_history = false
+    .Some(u)
+}
+priv fn Update.make(mut u: Update, now: doc.State, mut p: doc.Pool, next: doc.Node, start: u64) fails { doc.ReplaceError } {
+    if p.count(now.doc) == p.count(next) { return u.blocks(now, mut p, now.doc, next, 0)? }
+    let (from, was_to, to) = difference(p, now.doc, next, start)
+    let changed = p.slice(next, from, to, false)
+    u.put(mut p, from, was_to, changed)?
+    if p.text_content(now.doc) != p.text_content(next) { u.mark(from, to) }
+}
+/// What differs between two nodes, of which `start` is known: where it starts, and where it ends in each of them.
+/// Something that is there twice can count for both ends, so the end is never before the start.
+priv fn difference(p: doc.Pool, was: doc.Node, next: doc.Node, start: u64) -> (u64, u64, u64) {
+    let end = p.find_diff_end(p.content(was), p.content(next)) ?? return (start, start, start)
+    let first = std.num.min(end.a, end.b)
+    let more = if start > first { start - first } else { 0 }
+    (start, end.a + more, end.b + more)
+}
+
+priv fn Update.put(mut u: Update, mut p: doc.Pool, from: u64, to: u64, slice: doc.Slice) fails { doc.ReplaceError } {
+    u.tr.replace(mut p, from, to, slice)?
+    u.is_replaced = true
+}
+priv fn Update.mark(mut u: Update, from: u64, to: u64) { if u.has_marks && to > from { u.marks.push(.{ from, to, look: .Incoming }) } }
+/// The cursor stays beside what the person has typed, and the next text looks as they have chosen.
+priv fn Update.keep_typing(mut u: Update, now: doc.State) {
+    if u.cursor is .Some(at) { u.tr.set_selection(.Text { anchor: at, head: at }) }
+    if (!u.is_replaced || u.cursor is .Some(_)) && now.stored_marks is .Some(marks) { u.tr.set_stored_marks(.Some(marks)) }
+}
+
+// Block by block. One edit from the first difference to the last would also replace the text between them, in which the
+// person may be writing.
+
+/// Leads from the blocks in `was` to those in `next`, which are as many. They start at `at` in the document after the edit, and
+/// all that comes before them is as it should be.
+priv fn Update.blocks(
+    mut u: Update, now: doc.State, mut p: doc.Pool, was: doc.Node, next: doc.Node, at: u64
+) fails { doc.ReplaceError } {
+    let pos = at
+    for i in 0..p.count(next) {
+        let child = p.child(next, i)
+        u.block(now, mut p, p.child(was, i), child, pos)?
+        pos += p.size(child)
+    }
+}
+priv fn Update.block(
+    mut u: Update, now: doc.State, mut p: doc.Pool, was: doc.Node, next: doc.Node, pos: u64
+) fails { doc.ReplaceError } {
+    if p.eq(was, next) { return }
+    let has_text = p.type_of(next).is_textblock()
+    if !p.same_markup(was, next) || !has_text && p.count(was) != p.count(next) {
+        let whole = doc.Slice.closed(p.fragment([next]))
+        u.put(mut p, pos, pos + p.size(was), whole)?
+        if p.text_content(was) != p.text_content(next) { u.mark(pos + 1, pos + 1 + p.content(next).size()) }
+    } else if has_text { u.text(now, mut p, was, next, pos + 1)? } else { u.blocks(now, mut p, was, next, pos + 1)? }
+}
+
+// In a block with text, which starts at `at`.
+
+priv fn Update.text(
+    mut u: Update, now: doc.State, mut p: doc.Pool, was: doc.Node, next: doc.Node, at: u64
+) fails { doc.ReplaceError } {
+    let block = was
+    if line_of(p, was) is .Some(old) && line_of(p, next) is .Some(new) && old != new {
+        let edits = diff.edits(old, new)
+        if edits.any({ e => could_be_earlier(e, old, new) }) && u.typed_in(now, mut p, was) is .Some(own) { keep_apart(mut edits, old, new, own) }
+        u.words(now, mut p, was, next, at, edits)?
+        block = p.node_at(u.tr.doc, at - 1) ?? was
+    }
+    let Some(start) = p.find_diff_start(p.content(block), p.content(next)) else { return }
+    let (from, was_to, to) = difference(p, block, next, start)
+    if p.size(block) != p.size(next) || !same_without_marks(mut p, block, next) {
+        let changed = p.slice(next, from, to, false)
+        return u.put(mut p, at + from, at + was_to, changed)?
+    }
+    // Google can answer with marks for what was just saved. Those leave the cursor and what can be undone where they are.
+    u.tr.remove_marks(mut p, at + from, at + was_to)?
+    let pos = at + from
+    for run in p.nodes(p.cut(p.content(next), from, to)) {
+        let end = pos + p.size(run)
+        for m in p.list_marks(p.marks(run)) { u.tr.add_mark(mut p, pos, end, m)? }
+        pos = end
+    }
+}
+/// Changes the text, from its end on, so that the places before that stay where they are.
+priv fn Update.words(
+    mut u: Update, now: doc.State, mut p: doc.Pool, was: doc.Node, next: doc.Node, at: u64, edits: Vec<diff.Edit>
+) fails { doc.ReplaceError } {
+    let head = p.resolve(now.doc, now.selection.head())
+    let has_cursor = now.selection.is_empty() && head.parent() == was
+    for back in 1..=edits.len() {
+        let e = edits[edits.len() - back]
+        // Others can write right behind what the person has just typed.
+        if has_cursor && e.from == e.to && head.parent_offset == e.from && u.typed_in(now, mut p, was) is .Some(own) && own.to == e.from {
+            u.cursor = .Some(at + e.at)
+        }
+        let written = p.slice(next, e.at, e.end, false)
+        u.put(mut p, at + e.from, at + e.to, written)?
+        u.mark(at + e.at, at + e.end)
+    }
+}
+/// The text of a block, in which every place is where it is in the document. That doesn't work with a component, which
+/// somebody can have pasted.
+priv fn line_of(p: doc.Pool, block: doc.Node) -> Option<str> {
+    let size = p.content(block).size()
+    let line = p.text_with(block, 0, size, "") { leaf => if p.type_of(leaf) is .HardBreak { "\n" } else { "\u{1}" } }
+    if line.len() == size { .Some(line) } else { .None }
+}
+/// Whether two blocks only differ in their marks.
+priv fn same_without_marks(mut p: doc.Pool, a: doc.Node, b: doc.Node) -> bool {
+    let (x, y) = (without_marks(mut p, a), without_marks(mut p, b))
+    p.same_content(x, y)
+}
+priv fn without_marks(mut p: doc.Pool, block: doc.Node) -> doc.Fragment {
+    let none = p.no_marks()
+    let plain = [p.with_marks(child, none) for child in p.nodes(p.content(block))]
+    p.fragment(move plain)
 }

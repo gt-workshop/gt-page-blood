@@ -66,14 +66,18 @@ struct State {
     engine: grader.core.Session<js.Object>
     /// Those who wait until nothing is left to do.
     waiting: Vec<js.Settler<SessionSnapshot<Issue<str>>>> = []
-    /// What stops the jobs, by their numbers.
-    jobs: Map<u64, js.Stopper>
+    /// The jobs that run, by their numbers.
+    jobs: Map<u64, Running>
     /// What stops the timers, by the number of the check that waits.
     timers: Map<u32, js.Fn<fn() -> ()>>
     /// What stops the timer that publishes what came in.
     publishing: Option<js.Fn<fn() -> ()>> = .None
     disposed: bool = false
 }
+
+/// A job of a plugin, and what stops it.
+@derive(Copy)
+struct Running { check: u32, stopper: js.Stopper }
 
 /// A session that is running.
 @derive(Copy)
@@ -182,7 +186,10 @@ priv fn Live.dispose(live: Live) {
     live.with { _, mut s => s.disposed = true }
     live.rest()
     for (_, stop) in live.with({ _, mut s => std.mem.take(mut s.timers) }).entries() { stop.call() }
-    for (_, stopper) in live.with({ _, mut s => std.mem.take(mut s.jobs) }).entries() { stopper.stop() }
+    // Plugin by plugin, in the order in which their jobs began.
+    let jobs = live.with({ _, mut s => std.mem.take(mut s.jobs) }).entries()
+    jobs.sort_by { a, b => a.1.check.cmp(b.1.check).then(a.0.cmp(b.0)) }
+    for (_, running) in jobs { running.stopper.stop() }
     live.with { g, mut s => s.engine = grader.core.Session.new(g, .{}) }
     live.listeners.clear()
     for settler in live.with({ _, mut s => std.mem.take(mut s.waiting) }) { settler.reject.send(js.error_value(Problem.Disposed.message())) }
@@ -193,10 +200,10 @@ priv fn Live.carry_out(live: Live) needs { std.tasks.Tasks } {
     for order in live.with({ _, mut s => s.engine.take_orders() }) {
         match order {
             .Start { job, check } => {
-                live.with { _, mut s => s.jobs.insert(job, js.Stopper.new()) }
+                live.with { _, mut s => s.jobs.insert(job, .{ check, stopper: js.Stopper.new() }) }
                 let _ = js.start { => live.run(job, check) }
             }
-            .Stop { job } => if live.with({ _, mut s => s.jobs.remove(job) }) is .Some(stopper) { stopper.stop() }
+            .Stop { job } => if live.with({ _, mut s => s.jobs.remove(job) }) is .Some(running) { running.stopper.stop() }
             .Wake { check, delay } => live.with { _, mut s => s.timers.insert(check, js.after(delay.to_u32(), { => live.wake(check) })) }
             .Rest { check } => if live.with({ _, mut s => s.timers.remove(check) }) is .Some(stop) { stop.call() }
         }
@@ -235,8 +242,8 @@ priv fn Request.send(request: Request) -> js.Value {
 priv fn Live.run(live: Live, job: u64, check: u32) needs { std.tasks.Tasks } {
     // The edit comes to its end first, and its listeners hear about it. Another one can take the job away.
     js.yield_now()
-    let .Some(stopper) = live.with({ _, mut s => s.jobs.lookup(job) }) else { return }
-    let task = live.task(job, check, stopper.signal())
+    let .Some(running) = live.with({ _, mut s => s.jobs.lookup(job) }) else { return }
+    let task = live.task(job, check, running.stopper.signal())
     match js.attempt_later({ => task.request.send() }) {
         .Ok(found) => live.take_in(job, check, task, found)
         .Err(cause) => for unit in task.units { live.answer(job, unit, .Err(failure_message(cause))) }

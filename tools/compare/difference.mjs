@@ -45,7 +45,7 @@ function narrowed(before, after) {
  * the element around one of them. So lines that differ in nothing else are made the same. What the text and the labels
  * of the elements say is compared in `page`, with its spaces.
  */
-function spaced(...lists) {
+export function spaced(...lists) {
   const known = new Map();
   return lists.map((lines) =>
     lines.map((line) => {
