@@ -16,12 +16,20 @@ const VERSIONS = ['apps/page', 'npm/grader'].map(
     ).version
 );
 
+/** What a scene can say that the system prefers, in the words of Playwright, and a native window hears of too. */
+export const PREFERENCES = ['forcedColors', 'colorScheme', 'reducedMotion'];
+/** The same in the words of the window. Chrome without a window has one contrast theme for light pages and one for dark ones. */
+export const preferred = ({ forcedColors, colorScheme, reducedMotion }) => ({
+  contrast: forcedColors === 'active' ? (colorScheme ?? 'light') : 'none',
+  still: reducedMotion === 'reduce',
+});
+
 export class NativeWindow {
   #waiting = [];
 
   /**
    * `home` is the folder with what belongs to the person, see ./home.mjs, and `world` the address of a ./world.mjs. `scale`
-   * is how many pixels the window has to a point.
+   * is how many pixels the window has to a point, and `media` what the system prefers.
    */
   constructor({
     program,
@@ -31,12 +39,16 @@ export class NativeWindow {
     world = '',
     scale = 2,
     isSafe,
+    media = {},
   }) {
+    const { contrast, still } = preferred(media);
     this.child = spawn(
       program,
       [
         ...[resources, home, ...size.map(String), ...VERSIONS, world],
         `--scale=${scale}`,
+        `--contrast=${contrast}`,
+        ...(still ? ['--still'] : []),
         ...(isSafe ? ['--safe'] : []),
       ],
       { env: { ...process.env, TZ: 'America/New_York' } }

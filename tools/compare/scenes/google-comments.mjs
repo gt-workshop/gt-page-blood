@@ -194,6 +194,20 @@ export const scenes = [
     },
     { files: [{ ...rivers, can: { ...rivers.can, edit: false } }] }
   ),
+  scene(
+    'with the keyboard in a document that may only be read',
+    async (person) => {
+      await person.select('high');
+      await person.press('Alt+Shift+ArrowRight', { times: 2 });
+      await person.capture('more is selected');
+      await person.press('Alt+Mod+m');
+      await person.capture('a comment on that');
+      await person.type('When?');
+      await person.press('Mod+Enter');
+      await person.capture('written');
+    },
+    { files: [{ ...rivers, can: { ...rivers.can, edit: false } }] }
+  ),
   scene('from the text to a comment', async (person) => {
     await person.clickText('high in', inText);
     await person.capture('the first');

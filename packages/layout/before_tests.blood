@@ -1,13 +1,13 @@
-/// Changes trees at random, and compares each layout, which keeps what it can of the one before, with one from nothing.
+/// Changes trees at random, and compares each layout, which keeps what it can of the one before, with one that keeps nothing.
 namespace layout
 
 @derive(Copy, Eq, Show)
 priv struct Bit { id: u32, up: u32, tag: u32, class: u64, other: u64, words: u64 }
 
-priv const CLASSES: [str; 36] = [
+priv const CLASSES: [str; 39] = [
     "", "row", "line", "wrap", "col", "cells", "pile", "grow", "fix", "half", "low", "full", "pad", "edge", "over", "end", "mid", "free", "by"
     "cut", "two", "inline", "flex", "small", "most", "base", "gone", "through", "room", "narrow", "under", "hot", "part", "share"
-    "even", "fit"
+    "even", "fit", "list", "code", "bare"
 ]
 priv const CSS: str = ".row { display: flex; gap: 4px } .line { display: flex; align-items: center; justify-content: space-between } .wrap { display: flex; flex-wrap: wrap; gap: 6px }
 .col { display: flex; flex-direction: column; gap: 3px } .cells { display: grid; grid-template-columns: 1fr 80px; gap: 5px } .pile { display: grid }
@@ -17,11 +17,12 @@ priv const CSS: str = ".row { display: flex; gap: 4px } .line { display: flex; a
 .inline { display: inline-block; max-width: 60% } .flex { display: inline-flex; gap: 2px } .small { font-size: 12px; line-height: 15px } .most { max-width: 120px; min-height: 30px }
 .base { display: flex; align-items: baseline } .gone { display: none } .through { display: contents } .room { container-type: inline-size } @container (width < 150px) { .narrow { padding: 11px } }
 .under { margin-bottom: -4px } .hot:hover { padding: 9px } .part { padding: 2% 5% } .share { width: 30%; min-width: 0; flex: 1 2 20% }
-.even { display: grid; grid-template-columns: 1fr 2fr 1fr; gap: 7px } .fit { display: grid; grid-template-columns: repeat(auto-fit, minmax(60px, 1fr)); gap: 6px }"
+.even { display: grid; grid-template-columns: 1fr 2fr 1fr; gap: 7px } .fit { display: grid; grid-template-columns: repeat(auto-fit, minmax(60px, 1fr)); gap: 6px }
+.list { max-height: 90px; overflow: auto } .code { overflow-x: auto; overflow-y: hidden; white-space: nowrap } .bare { scrollbar-width: none }"
 priv const WORDS: [str; 8] = ["a", "some words", "a word that is rather long and goes on", "one", "two of them", "consequences", "", "this is a text that needs more than a single line in most of the boxes that there are"]
 
-/// What is drawn, in the order of the list.
-priv struct Drawn { all: Vec<Bit>, next: u32, wide: f64, high: f64, guest: f64, hover: u32 }
+/// What is drawn, in the order of the list. `bar` is how wide bars are that stay.
+priv struct Drawn { all: Vec<Bit>, next: u32, wide: f64, high: f64, guest: f64, hover: u32, bar: f64 }
 
 /// Whether something else than what is in it decides how wide it is. Only then, a part of its width says anything: what comes
 /// of a part of something that is as wide as its parts depends on where one begins.
@@ -103,6 +104,7 @@ priv fn Laid.take(mut l: Laid, d: Drawn) needs { lines.Measure } {
     l.all.rename({ node => now.get_cloned(node.to_u64()) ?? view.NOWHERE })
     l.window = styles.Window { width: d.wide, height: d.high, ..l.window }
     l.now.hover = node_of(l.tree, "${d.hover}")
+    l.all.set_bar_width(d.bar)
     for i in 0..l.tree.nodes.len() { if l.tree.nodes[i].foreign { l.all.set_guest(i.to_u32(), d.guest, d.guest / 5.0) } }
     l.again()
 }
@@ -124,21 +126,34 @@ priv fn difference(a: Laid, b: Laid) -> str {
     ""
 }
 
+/// Two windows that show the same. Only the first one keeps what it can of the layout before.
+priv struct Pair { kept: Laid, fresh: Laid }
+priv fn pair() -> Pair needs { lines.Measure } fails { styles.Refused } { Pair { kept: empty(true)?, fresh: empty(false)? } }
+priv fn empty(keeps: bool) -> Laid needs { lines.Measure } fails { styles.Refused } {
+    let l = laid(CSS) { mut v => v.div("") { mut _v => } }?
+    l.all.maker.keeps = keeps
+    l
+}
+priv fn Pair.take(mut b: Pair, d: Drawn) needs { lines.Measure } fails { styles.Refused } {
+    b.kept.take(d)
+    // Without bars that stay, nothing at all comes from before. Which of those there are depends on the ones that there were.
+    if d.bar == 0.0 { b.fresh = empty(false)? }
+    b.fresh.take(d)
+}
+/// What differs between them, if anything does.
+priv fn Pair.off(b: Pair) -> str {
+    if b.fresh.all.plan().loops { return "" }
+    let off = difference(b.kept, b.fresh)
+    if !off.is_empty() && b.fresh.all.plan().boxes.len() < 16 { off.push("${list_of(b.kept)}${list_of(b.fresh)}") }
+    off
+}
+
 /// What is wrong when one of these is drawn after the other, if anything is.
 priv fn off_after(before: Drawn, now: Drawn) -> str needs { lines.Measure } fails { styles.Refused } {
-    let kept = laid(CSS) { mut v => v.div("") { mut _v => } }?
-    kept.take(before)
-    kept.take(now)
-    off_from(kept, now)?
-}
-priv fn off_from(kept: Laid, now: Drawn) -> str needs { lines.Measure } fails { styles.Refused } {
-    let fresh = laid(CSS) { mut v => v.div("") { mut _v => } }?
-    fresh.all.maker.keeps = false
-    fresh.take(now)
-    if fresh.all.plan().loops { return "" }
-    let off = difference(kept, fresh)
-    if !off.is_empty() && fresh.all.plan().boxes.len() < 16 { off.push("${list_of(kept)}${list_of(fresh)}") }
-    off
+    let b = pair()?
+    b.take(before)?
+    b.take(now)?
+    b.off()
 }
 priv fn list_of(l: Laid) -> str {
     let out = "\n--"
@@ -160,17 +175,17 @@ priv fn smallest(before: Drawn, now: Drawn) -> str needs { lines.Measure } fails
 }
 
 /// Makes changes at random, and says what is wrong after the first one that isn't as it should be.
-priv fn play_changes(seed: u64, steps: u64) -> str needs { lines.Measure } fails { styles.Refused } {
+priv fn play_changes(seed: u64, steps: u64, bar: f64) -> str needs { lines.Measure } fails { styles.Refused } {
     let r = std.rand.seeded(seed)
-    let d = Drawn { all: [], next: 1, wide: 400.0, high: 300.0, guest: 30.0, hover: 0 }
+    let d = Drawn { all: [], next: 1, wide: 400.0, high: 300.0, guest: 30.0, hover: 0, bar }
     for _ in 0..25 { d.add(mut r) }
-    let kept = laid(CSS) { mut v => v.div("") { mut _v => } }?
-    kept.take(d)
+    let b = pair()?
+    b.take(d)?
     for step in 0..steps {
         let before = d.clone()
         for _ in 0..1 + r.below(2) { d.change(mut r) }
-        kept.take(d)
-        let off = off_from(kept, d)?
+        b.take(d)?
+        let off = b.off()
         if off.is_empty() { continue }
         return "seed $seed after $step steps: $off${if off_after(before, d)?.is_empty() { ", only after more than one:\n${before.tree().to_html()}\n${d.tree().to_html()}" } else { smallest(before, d)? }}"
     }
@@ -178,5 +193,8 @@ priv fn play_changes(seed: u64, steps: u64) -> str needs { lines.Measure } fails
 }
 
 test "what is kept of a layout is as if all was laid out again" (seed: u64) {
-    provide { lines.Measure.Even } { assert play_changes(seed, 30)? == "" }
+    provide { lines.Measure.Even } { assert play_changes(seed, 30, 0.0)? == "" }
+}
+test "the same goes for a layout with bars that stay" (seed: u64) {
+    provide { lines.Measure.Even } { assert play_changes(seed, 30, 15.0)? == "" }
 }

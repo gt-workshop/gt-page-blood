@@ -13,7 +13,8 @@ type Editor = {
   has?: Has[];
 };
 
-export async function editor(): Promise<Editor[]> {
+/** `firstWords` is the script for the blank page behind the frame, which safe mode doesn't have. */
+export async function editor(firstWords: string): Promise<Editor[]> {
   // The compiled code knows by this name that it isn't in the app.
   Object.assign(globalThis, { IS_APP: false });
   const { openingHtml } = await import('#blood/page.opening_html/page.js');
@@ -24,7 +25,7 @@ export async function editor(): Promise<Editor[]> {
     })),
     ...visitors.map(({ has, installer }) => ({
       has,
-      body: openingHtml(installer, false),
+      body: openingHtml(installer, false) + firstWords,
     })),
   ];
 }

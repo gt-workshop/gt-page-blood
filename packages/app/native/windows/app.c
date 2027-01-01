@@ -53,6 +53,13 @@ static uint8_t allowed[256];
 void gt_app_wake(void) { blood_win_wake_ui(); }
 // The app says nothing about what is below the pointer yet.
 void gt_app_hint(uint64_t window, const uint8_t *text, size_t size) { (void)window, (void)text, (void)size; }
+
+// Only a Mac puts something in the place of a word, and has a bubble for that.
+void gt_app_suggest(uint64_t window, const uint8_t *text, size_t size, double x, double y, double width, double height) {
+    (void)window, (void)text, (void)size, (void)x, (void)y, (void)width, (void)height;
+}
+int32_t gt_app_said(uint64_t window) { return (void)window, 0; }
+bool gt_app_withdraw(uint64_t window) { return (void)window, true; }
 int64_t gt_app_next(void) {
     if (!chosen_count) return -1;
     int64_t line = chosen[0];
@@ -256,6 +263,9 @@ bool gt_app_keeps_still(void) {
     BOOL is_moving = TRUE;
     return SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &is_moving, 0) && !is_moving;
 }
+// Bars for what is scrolled always stay here. A press beside the piece of one goes by a page.
+bool gt_app_keeps_bars(void) { return true; }
+bool gt_app_bars_jump(void) { return false; }
 void gt_app_minimize(uint64_t number) { ShowWindow(blood_win_hwnd_for_host(number), SW_MINIMIZE); }
 void gt_app_maximize(uint64_t number) {
     HWND window = blood_win_hwnd_for_host(number);

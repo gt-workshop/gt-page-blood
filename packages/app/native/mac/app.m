@@ -47,6 +47,14 @@ static GTApp *app;
 // A field in one of the system's panels does these by itself. The window gets them as a choice.
 - (void)pasteAsPlainText:(NSMenuItem *)item { choose(item.tag); }
 - (void)delete:(NSMenuItem *)item { choose(item.tag); }
+- (void)orderFrontSubstitutionsPanel:(NSMenuItem *)item { choose(item.tag); }
+- (void)toggleAutomaticQuoteSubstitution:(NSMenuItem *)item { choose(item.tag); }
+- (void)toggleAutomaticDashSubstitution:(NSMenuItem *)item { choose(item.tag); }
+- (void)toggleAutomaticTextReplacement:(NSMenuItem *)item { choose(item.tag); }
+- (void)startSpeaking:(NSMenuItem *)item { choose(item.tag); }
+// The system adds a line of its own for full screen unless it finds one whose action is called like this. The window hears of
+// it as a choice too, because the program has to know.
+- (void)toggleFullScreenMode:(NSMenuItem *)item { choose(item.tag); }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     if (item.tag < 0 || (NSUInteger)item.tag >= allowed.length) return NO;
     // A panel or a question comes first.
@@ -109,12 +117,13 @@ static NSMenu *add_menu(NSMenu *to, NSString *label, NSString *own) {
     item.submenu = [[NSMenu alloc] initWithTitle:label];
     if ([own isEqual:@"services"]) NSApp.servicesMenu = item.submenu;
     if ([own isEqual:@"window"]) NSApp.windowsMenu = item.submenu;
+    // As in Electron, everything in such a menu can always be chosen.
+    if ([own isEqual:@"menu"]) item.submenu.autoenablesItems = NO;
     return item.submenu;
 }
 static void add_line(NSMenu *to, NSArray<NSString *> *row, NSInteger line) {
     NSString *own = row[3], *label = row[4];
     if (!label.length) return [to addItem:NSMenuItem.separatorItem];
-    if (own.length && ![own hasSuffix:@":"]) return (void)add_menu(to, label, own);
     unichar key = (unichar)row[2].integerValue;
     SEL action = own.length ? NSSelectorFromString(own) : @selector(choose:);
     NSMenuItem *item = [to addItemWithTitle:label action:action keyEquivalent:key ? [NSString stringWithCharacters:&key length:1] : @""];
@@ -143,13 +152,17 @@ void gt_app_menus(uint64_t window, const uint8_t *rows, size_t size, int64_t sho
             [NSAppleEventManager.sharedAppleEventManager setEventHandler:app andSelector:@selector(quit:answer:)
                                                            forEventClass:kCoreEventClass andEventID:kAEQuitApplication];
         }
-        NSMenu *bar = [[NSMenu alloc] initWithTitle:@""], *last = bar;
+        // The menu that a line of each depth goes into now.
+        NSMutableArray<NSMenu *> *into = [NSMutableArray arrayWithObject:[[NSMenu alloc] initWithTitle:@""]];
+        NSMenu *bar = into[0];
         NSInteger line = 0;
         for (NSString *text in [gt_app_text(rows, size) componentsSeparatedByString:@"\n"]) {
             NSArray<NSString *> *row = [text componentsSeparatedByString:@"\t"];
-            if (row.count == 5) {
-                if ([row[0] isEqual:@"0"]) last = add_menu(bar, row[4], row[3]);
-                else add_line(last, row, line);
+            NSUInteger depth = row.count == 5 ? (NSUInteger)row[0].integerValue : NSNotFound;
+            if (depth < into.count) {
+                [into removeObjectsInRange:NSMakeRange(depth + 1, into.count - depth - 1)];
+                bool is_menu = !depth || (row[3].length && ![row[3] hasSuffix:@":"]);
+                if (is_menu) [into addObject:add_menu(into[depth], row[4], row[3])]; else add_line(into[depth], row, line);
             }
             line++;
         }
@@ -216,6 +229,7 @@ void gt_app_maximize(uint64_t number) { [gt_app_window(number) zoom:nil]; }
 // Takes away a panel or a question that is still on the window, before that closes.
 void gt_app_clear(uint64_t number) {
     NSWindow *window = gt_app_window(number);
+    gt_app_withdraw(number);
     if (window.attachedSheet) [window endSheet:window.attachedSheet returnCode:NSModalResponseCancel];
 }
 

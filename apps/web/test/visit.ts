@@ -7,6 +7,29 @@ import type { Page } from 'playwright-core';
 import { dist } from '../build/folders.ts';
 import { Built, serve } from '../serve/server.ts';
 
+/**
+ * The document, once GT Page runs. Whoever is here for the first time can write
+ * in the HTML before that.
+ */
+export const DOCUMENT = '.workspace:not(.opening) .ProseMirror';
+
+/**
+ * Waits until the database of the documents is there. `early.js` has asked for
+ * it before, so the page knows by then whether somebody is new.
+ */
+export const answered = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<void>((done) => {
+        const request = indexedDB.open('gt.page');
+        request.onsuccess = () => {
+          request.result.close();
+          // Safari draws nothing for the others until GT Page is there, so no frame can tell.
+          setTimeout(done, 50);
+        };
+      })
+  );
+
 /** The scripts and styles that a page asks for right away. */
 export const linked = (page: string) =>
   Array.from(
