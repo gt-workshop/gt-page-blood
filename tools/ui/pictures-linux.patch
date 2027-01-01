@@ -1,0 +1,465 @@
+diff --git a/ui/linux/gt_page_font.h b/ui/linux/gt_page_font.h
+index dd91c29..177acce 100644
+--- a/ui/linux/gt_page_font.h
++++ b/ui/linux/gt_page_font.h
+@@ -18,6 +18,7 @@
+ #include FT_MULTIPLE_MASTERS_H
+ #include FT_OUTLINE_H
+ #include "../ui_ime.h"
++#include "gt_page_pictures.h"
+ 
+ typedef struct {
+     int          index;
+@@ -92,15 +93,19 @@ static void gt_drop_tables(FontTables *all) {
+ 
+ // A font in one size.
+ typedef struct {
+-    hb_font_t *font;  // in 65,536ths of a pixel
+-    hb_font_t *units; // tells how wide letters are, in units of the font
+-    FT_Fixed   scale; // from those to 64ths of a pixel
++    hb_font_t *font;     // in 65,536ths of a pixel
++    hb_font_t *units;    // tells how wide letters are, in units of the font
++    FT_Fixed   scale;    // from those to 64ths of a pixel
++    FT_Face    pictures; // a font of pictures, which says itself how wide they are, and by how much they are scaled
++    float      picture_scale;
+ } FontSteps;
+ 
+ // As wide as letters are in Chrome, which rounds to whole units first. Hinting never changes that.
+ static hb_position_t gt_step(hb_font_t *font, void *steps, hb_codepoint_t glyph, void *none) {
+     (void)font; (void)none;
+-    return (hb_position_t)FT_MulDiv(hb_font_get_glyph_h_advance(((FontSteps *)steps)->units, glyph), ((FontSteps *)steps)->scale, 64);
++    const FontSteps *s = steps;
++    if (s->pictures) return (hb_position_t)(gt_picture_width(s->pictures, s->picture_scale, glyph) * 65536.0f);
++    return (hb_position_t)FT_MulDiv(hb_font_get_glyph_h_advance(s->units, glyph), s->scale, 64);
+ }
+ static float gt_width(const FontSteps *steps, hb_codepoint_t glyph) { return (float)hb_font_get_glyph_h_advance(steps->font, glyph) / 65536.0f; }
+ 
+@@ -116,6 +121,13 @@ static void gt_set_weight(FT_Face letters, FontSteps *steps, uint32_t weight) {
+     if (count) FT_Set_Var_Design_Coordinates(letters, count, places);
+ }
+ 
++// Gives a font its size, in 64ths of a pixel.
++static bool gt_set_size(FontSteps *steps, FT_Face letters, uint32_t size) {
++    *steps = (FontSteps){ 0 };
++    if (!gt_is_pictures(letters)) return FT_Set_Char_Size(letters, 0, (FT_F26Dot6)size, 72, 72) == 0;
++    steps->pictures = letters;
++    return (steps->picture_scale = gt_pick_pictures(letters, (float)size / 64.0f)) > 0.0f;
++}
+ // `style` is the number of the font, as fontconfig counts them, and `size` is in 64ths of a pixel. `steps` has to stay where it
+ // is as long as it is used.
+ static void gt_open_steps(FontSteps *steps, FT_Face letters, hb_face_t *tables, int style, const FontUse *use, uint32_t size) {
+diff --git a/ui/linux/gt_page_pictures.h b/ui/linux/gt_page_pictures.h
+new file mode 100644
+index 0000000..9d15e71
+--- /dev/null
++++ b/ui/linux/gt_page_pictures.h
+@@ -0,0 +1,129 @@
++// GT Page: fonts whose letters are pictures, as those with emoji are, drawn as Chrome draws them on Linux. They have an atlas
++// of their own, with colors.
++#ifndef GT_PAGE_PICTURES_LINUX_H
++#define GT_PAGE_PICTURES_LINUX_H
++
++#include <math.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++#include <ft2build.h>
++#include FT_FREETYPE_H
++
++// Blue, green, red and how solid it is, the first one in the lowest bits. The colors are multiplied with the last one.
++typedef uint32_t Pixel;
++
++// Pictures of letters that were drawn, one behind the other on shelves.
++typedef struct {
++    Pixel   *pixels; // none before there is a picture
++    uint32_t x, y, height; // where the next one comes, and how high its shelf is
++    uint32_t dirty_y0, dirty_y1;
++} PictureAtlas;
++
++static bool gt_is_pictures(FT_Face letters) { return !FT_IS_SCALABLE(letters) && FT_HAS_FIXED_SIZES(letters); }
++
++// Pictures exist in a few sizes. Takes the smallest one that is large enough, or else the largest, and says by how much that
++// has to be scaled, or 0 when there is none.
++static float gt_pick_pictures(FT_Face letters, float size) {
++    int best = 0;
++    for (int i = 1; i < letters->num_fixed_sizes; i++) {
++        float here = (float)letters->available_sizes[i].y_ppem / 64.0f, last = (float)letters->available_sizes[best].y_ppem / 64.0f;
++        if (last < size ? here > last : here >= size && here < last) best = i;
++    }
++    if (FT_Select_Size(letters, best) || !letters->size->metrics.y_ppem) return 0.0f;
++    return size / (float)letters->size->metrics.y_ppem;
++}
++// How wide a picture is, in pixels.
++static float gt_picture_width(FT_Face letters, float scale, FT_UInt glyph) {
++    return FT_Load_Glyph(letters, glyph, FT_LOAD_COLOR | FT_LOAD_BITMAP_METRICS_ONLY) ? 0.0f : (float)letters->glyph->advance.x / 64.0f * scale;
++}
++
++// Half as wide and high: every pixel from four, and from more where a side is odd.
++static Pixel *gt_halved(const Pixel *from, int width, int height) {
++    static const uint32_t SHARES[3][3] = { { 4, 0, 0 }, { 2, 2, 0 }, { 1, 2, 1 } };
++    const uint32_t *across = SHARES[width == 1 ? 0 : 1 + width % 2], *down = SHARES[height == 1 ? 0 : 1 + height % 2];
++    int w = width > 1 ? width / 2 : 1, h = height > 1 ? height / 2 : 1;
++    Pixel *to = calloc((size_t)w * (size_t)h, sizeof(Pixel));
++    for (int at = 0; to && at < w * h; at++) {
++        for (int part = 0; part < 32; part += 8) {
++            uint32_t sum = 0;
++            for (int i = 0; i < 9; i++) {
++                uint32_t share = across[i % 3] * down[i / 3];
++                if (share) sum += share * (from[(at / w * 2 + i / 3) * width + at % w * 2 + i % 3] >> part & 255u);
++            }
++            to[at] |= sum / 16u << part;
++        }
++    }
++    return to;
++}
++// The color at a place, mixed from the four pixels around it.
++static Pixel gt_mixed(const Pixel *from, int width, int height, float x, float y) {
++    float left = floorf(x - 0.5f), top = floorf(y - 0.5f), across = x - 0.5f - left, down = y - 0.5f - top;
++    Pixel all = 0;
++    for (int part = 0; part < 32; part += 8) {
++        float sum = 0.5f;
++        for (int i = 0; i < 4; i++) {
++            int column = (int)left + i % 2, row = (int)top + i / 2;
++            column = column < 0 ? 0 : column < width ? column : width - 1;
++            row = row < 0 ? 0 : row < height ? row : height - 1;
++            sum += (i % 2 ? across : 1.0f - across) * (i / 2 ? down : 1.0f - down) * (float)(from[row * width + column] >> part & 255u);
++        }
++        all |= (Pixel)sum << part;
++    }
++    return all;
++}
++
++// A drawn picture: its pixels, which somebody has to free, and how far it is from the place of its letter.
++typedef struct { Pixel *pixels; int width, height, left, top; } Picture;
++
++// Draws a picture `over` pixels to the right. Like Chrome it starts from a copy that is up to three times as large.
++static Picture gt_draw_picture(FT_Face letters, float scale, bool is_leaned, FT_UInt glyph, float over) {
++    const FT_Bitmap *bitmap = &letters->glyph->bitmap;
++    if (FT_Load_Glyph(letters, glyph, FT_LOAD_COLOR) || bitmap->pixel_mode != FT_PIXEL_MODE_BGRA || !bitmap->width || !bitmap->rows) return (Picture){ 0 };
++    int width = (int)bitmap->width, height = (int)bitmap->rows, w = width, h = height;
++    Pixel *from = malloc((size_t)width * (size_t)height * sizeof(Pixel));
++    for (int y = 0; from && y < height; y++) memcpy(from + y * width, bitmap->buffer + (ptrdiff_t)y * bitmap->pitch, (size_t)width * sizeof(Pixel));
++    float lean = is_leaned ? 0.25f : 0.0f;
++    // Skia goes by the middle between its scales across and down.
++    for (int halvings = (int)lroundf(log2f(powf(1.0f + lean * lean, 0.25f) / scale) - 0.5f); from && halvings > 0; halvings--) {
++        Pixel *smaller = gt_halved(from, w, h);
++        free(from);
++        from = smaller;
++        w = w > 1 ? w / 2 : 1;
++        h = h > 1 ? h / 2 : 1;
++    }
++    float left = (float)letters->glyph->bitmap_left * scale + over, top = -(float)letters->glyph->bitmap_top * scale;
++    float right = left + (float)width * scale, bottom = top + (float)height * scale;
++    Picture out = { .left = (int)floorf(left - lean * bottom), .top = (int)floorf(top) };
++    out.width = (int)ceilf(right - lean * top) - out.left;
++    out.height = (int)ceilf(bottom) - out.top;
++    out.pixels = from && out.width > 0 && out.height > 0 ? calloc((size_t)out.width * (size_t)out.height, sizeof(Pixel)) : NULL;
++    for (int at = 0; out.pixels && at < out.width * out.height; at++) {
++        float y = (float)(out.top + at / out.width) + 0.5f, x = (float)(out.left + at % out.width) + 0.5f + lean * y;
++        if (x < left || x >= right || y < top || y >= bottom) continue;
++        out.pixels[at] = gt_mixed(from, w, h, (x - left) / (right - left) * (float)w, (y - top) / (bottom - top) * (float)h);
++    }
++    free(from);
++    return out;
++}
++
++static void gt_forget_pictures(PictureAtlas *atlas, uint32_t side) {
++    if (atlas->pixels) memset(atlas->pixels, 0, (size_t)side * side * sizeof(Pixel));
++    *atlas = (PictureAtlas){ .pixels = atlas->pixels, .x = 1, .y = 1, .dirty_y0 = 0, .dirty_y1 = atlas->pixels ? side : 0 };
++}
++// Puts a picture into the atlas, or says that there is no room left.
++static bool gt_keep_picture(PictureAtlas *atlas, uint32_t side, const Picture *picture, uint32_t *x, uint32_t *y) {
++    uint32_t width = (uint32_t)picture->width, height = (uint32_t)picture->height;
++    if (!atlas->pixels && !(atlas->pixels = calloc((size_t)side * side, sizeof(Pixel)))) return false;
++    if (atlas->x + width + 1u >= side) { atlas->x = 1; atlas->y += atlas->height + 1u; atlas->height = 0; }
++    if (atlas->y + height + 1u >= side) return false;
++    *x = atlas->x, *y = atlas->y;
++    for (uint32_t row = 0; row < height; row++) memcpy(atlas->pixels + (*y + row) * side + *x, picture->pixels + row * width, width * sizeof(Pixel));
++    atlas->x += width + 1u;
++    if (height > atlas->height) atlas->height = height;
++    if (*y < atlas->dirty_y0) atlas->dirty_y0 = *y;
++    if (*y + height > atlas->dirty_y1) atlas->dirty_y1 = *y + height;
++    return true;
++}
++#endif
+diff --git a/ui/linux/shaders.wgsl.inc b/ui/linux/shaders.wgsl.inc
+index 10c8fbf..58c3ce6 100644
+--- a/ui/linux/shaders.wgsl.inc
++++ b/ui/linux/shaders.wgsl.inc
+@@ -77,6 +77,7 @@ struct ClipRect {
+ @group(0) @binding(5) var<storage, read> images: array<ImageInst>;
+ @group(0) @binding(6) var atlas: texture_2d<f32>;
+ @group(0) @binding(7) var atlas_samp: sampler;
++@group(0) @binding(10) var pictures: texture_2d<f32>; // GT Page: letters with colors of their own
+ @group(0) @binding(9) var<uniform> target_px: vec2<f32>;
+ @group(1) @binding(0) var image_tex: texture_2d<f32>;
+ @group(1) @binding(1) var image_samp: sampler;
+@@ -520,6 +521,7 @@ fn glyph_fs(in: GlyphVOut) -> @location(0) vec4<f32> {
+             coverage_scale = coverage_scale * clamp(edge * (64.0 / f32(feather)), 0.0, 1.0);
+         }
+     }
++    if (pol == 3u) { return textureSampleLevel(pictures, atlas_samp, in.uv, 0.0) * (in.color.a * coverage_scale); } // GT Page
+     var cov = textureSampleLevel(atlas, atlas_samp, in.uv, 0.0).r;
+     if (in.frac.x > 0.0 || in.frac.y > 0.0) {
+         // The glyph is frac of a pixel right of and below this pixel grid, so each pixel takes its
+diff --git a/ui/linux/text_linux.c b/ui/linux/text_linux.c
+index 01c5dce..e48c1db 100644
+--- a/ui/linux/text_linux.c
++++ b/ui/linux/text_linux.c
+@@ -76,6 +76,7 @@ typedef struct {
+     uint16_t x, y, w, h;
+     int16_t  bx, by;
+     bool     used;
++    bool     is_picture; // GT Page: it is in the other atlas
+ } GlyphEntry;
+ 
+ // One shaped glyph: its id in its face (the fallback face when fb), its advance and offsets in pixels.
+@@ -121,6 +122,7 @@ struct UiText {
+     uint64_t     clock;
+     GlyphEntry   glyphs[GLYPH_CAP];
+     uint8_t     *atlas;
++    PictureAtlas pictures; // GT Page
+     uint32_t     shelf_x, shelf_y, shelf_h;
+     uint32_t     dirty_y0, dirty_y1;
+     // Set when a glyph did not fit: ui_text_begin_frame starts the atlas over.
+@@ -155,6 +157,7 @@ static void forget_glyphs(UiText *t) {
+     memset(t->atlas, 0, (size_t)UI_ATLAS_DIM * UI_ATLAS_DIM);
+     t->shelf_x = 1; t->shelf_y = 1; t->shelf_h = 0;
+     t->dirty_y0 = 0; t->dirty_y1 = UI_ATLAS_DIM;
++    gt_forget_pictures(&t->pictures, UI_PICTURES_DIM); // GT Page
+     t->atlas_full = false;
+ }
+ 
+@@ -211,6 +214,7 @@ void ui_text_destroy(UiText *t) {
+     if (t->ft) FT_Done_FreeType(t->ft);
+     free(t->shaped);
+     free(t->atlas);
++    free(t->pictures.pixels);
+     forget_shapes(t);
+     free(t);
+ }
+@@ -315,7 +319,7 @@ static SizedFont *get_font(UiText *t, uint32_t slot, uint16_t size_milli) {
+     FT_Face face = NULL;
+     if (FT_New_Face(t->ft, ff->path, ff->index, &face) != 0) return NULL;
+     hb_face_t *tables = gt_tables(t->ft, &t->tables, ff->path, ff->index);
+-    if (!tables || FT_Set_Char_Size(face, 0, (FT_F26Dot6)px_q64, 72, 72) != 0) {
++    if (!tables || !gt_set_size(&f->steps, face, px_q64)) {
+         FT_Done_Face(face);
+         return NULL;
+     }
+@@ -330,6 +334,11 @@ static SizedFont *get_font(UiText *t, uint32_t slot, uint16_t size_milli) {
+     f->ascent_px = (float)face->ascender * unit;
+     f->descent_px = -(float)face->descender * unit;
+     f->line_px = fmaxf((float)face->height * unit, f->ascent_px + f->descent_px);
++    if (f->steps.pictures) {
++        f->ascent_px = (float)face->size->metrics.ascender / 64.0f * f->steps.picture_scale;
++        f->descent_px = -(float)face->size->metrics.descender / 64.0f * f->steps.picture_scale;
++        f->line_px = (float)face->size->metrics.height / 64.0f * f->steps.picture_scale;
++    }
+     float cap_px = 0.0f;
+     const TT_OS2 *os2 = (const TT_OS2 *)FT_Get_Sfnt_Table(face, FT_SFNT_OS2);
+     if (os2 && os2->version >= 2u && os2->version != 0xFFFFu && os2->sCapHeight > 0 && face->units_per_EM > 0u) {
+@@ -351,6 +360,26 @@ static SizedFont *get_font(UiText *t, uint32_t slot, uint16_t size_milli) {
+     return f;
+ }
+ 
++// GT Page: draws a letter that is a picture. One that can't be drawn is remembered as an empty one.
++static const GlyphEntry *raster_picture(UiText *t, SizedFont *f, GlyphEntry *e, uint64_t key, uint32_t gid, uint32_t subbin) {
++    Picture picture = gt_draw_picture(f->ft, f->steps.picture_scale, f->use->is_leaned, gid, (float)subbin * 0.25f);
++    uint32_t x = 0, y = 0;
++    bool is_drawn = picture.pixels && picture.width < (int)UI_PICTURES_DIM - 2 && picture.height < (int)UI_PICTURES_DIM - 2;
++    if (is_drawn && !gt_keep_picture(&t->pictures, UI_PICTURES_DIM, &picture, &x, &y)) {
++        free(picture.pixels);
++        t->atlas_full = true;
++        return NULL;
++    }
++    free(picture.pixels);
++    *e = (GlyphEntry){ .key = key, .used = true };
++    if (!is_drawn) return e;
++    *e = (GlyphEntry){
++        .key = key, .x = (uint16_t)x, .y = (uint16_t)y, .w = (uint16_t)picture.width, .h = (uint16_t)picture.height,
++        .bx = (int16_t)picture.left, .by = (int16_t)-picture.top, .used = true, .is_picture = true,
++    };
++    return e;
++}
++
+ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t subbin) {
+     // slot and size 25 bits | glyph 24 | subpixel bin 2.
+     uint64_t key = ((uint64_t)f->key << 26) | ((uint64_t)(gid & 0xFFFFFFu) << 2) | (uint64_t)(subbin & 3u);
+@@ -364,6 +393,7 @@ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t
+     // 64 occupied probes is a saturated map, not a missing glyph: start over.
+     if (ix == GLYPH_CAP) { t->atlas_full = true; return NULL; }
+     GlyphEntry *e = &t->glyphs[ix];
++    if (f->steps.pictures) return raster_picture(t, f, e, key, gid, subbin); // GT Page
+ 
+     FT_Error err = gt_draw(f->ft, f->use, f->px, t->screen <= 1.0f, gid, subbin); // GT Page
+     const FT_Bitmap *bm = &f->ft->glyph->bitmap;
+@@ -558,7 +588,7 @@ static void emit_glyph(UiText *t, Emit *em, SizedFont *f, uint32_t gid, float gx
+     uint32_t subbin = single_bin ? 0u : ((uint32_t)floorf((gx - fl) * 4.0f) & 3u);
+     const GlyphEntry *e = raster(t, f, gid, subbin);
+     if (!e || e->w == 0 || e->h == 0) return;
+-    float inv = 1.0f / (float)UI_ATLAS_DIM;
++    float inv = 1.0f / (float)(e->is_picture ? UI_PICTURES_DIM : UI_ATLAS_DIM); // GT Page
+     GlyphInst *g = &em->out[em->n++];
+     // At rest a glyph is the raster of its quarter-pixel bin on a whole pixel, and its baseline is
+     // on a whole pixel. A run in motion is that same raster moved by its shift, between pixels
+@@ -578,7 +608,7 @@ static void emit_glyph(UiText *t, Emit *em, SizedFont *f, uint32_t gid, float gx
+     g->size = (blood_f16x2){ (_Float16)(e->w * em->zoom), (_Float16)(e->h * em->zoom_y) };
+     g->uv_pos = (blood_f16x2){ (_Float16)((float)e->x * inv), (_Float16)((float)e->y * inv) };
+     g->uv_size = (blood_f16x2){ (_Float16)((float)e->w * inv), (_Float16)((float)e->h * inv) };
+-    g->clip_ix = em->clip_ix;
++    g->clip_ix = e->is_picture ? em->clip_ix | UI_GLYPH_PICTURE : em->clip_ix; // GT Page
+ }
+ 
+ // Shaped glyphs [i0, i1) from pen x_px on the baseline base_px.
+@@ -876,6 +906,17 @@ const uint8_t *ui_text_atlas(const UiText *t) {
+     return t ? t->atlas : NULL;
+ }
+ 
++// GT Page
++bool ui_text_take_dirty_pictures(UiText *t, uint32_t *y0, uint32_t *y1) {
++    if (!t || t->pictures.dirty_y1 <= t->pictures.dirty_y0) return false;
++    *y0 = t->pictures.dirty_y0;
++    *y1 = t->pictures.dirty_y1;
++    t->pictures.dirty_y0 = UI_PICTURES_DIM;
++    t->pictures.dirty_y1 = 0;
++    return true;
++}
++const uint32_t *ui_text_pictures(const UiText *t) { return t ? t->pictures.pixels : NULL; }
++
+ // Matches ui.engine.size_pt_to_milli in pkg/ui/gpu/abi.blood for finite sizes; invalid/non-finite sizes return 0.
+ static uint16_t ft_size_milli(float size_pt) {
+     if (!(size_pt > 0.0f) || !isfinite(size_pt)) return 0u;
+@@ -942,6 +983,8 @@ bool ui_text_face_features(UiText *t, uint32_t face, const uint8_t *names, uint6
+     return false;
+ }
+ void ui_text_set_screen(UiText *t, float scale) { (void)t; (void)scale; }
++bool ui_text_take_dirty_pictures(UiText *t, uint32_t *y0, uint32_t *y1) { (void)t; (void)y0; (void)y1; return false; }
++const uint32_t *ui_text_pictures(const UiText *t) { (void)t; return NULL; }
+ 
+ uint32_t ui_text_shape(
+     UiText *t,
+diff --git a/ui/linux/ui_linux.h b/ui/linux/ui_linux.h
+index 30d3d20..5abef31 100644
+--- a/ui/linux/ui_linux.h
++++ b/ui/linux/ui_linux.h
+@@ -151,6 +151,10 @@ uint64_t blood_linux_window_display(uint64_t host, UiDisplayMetrics *out, uint64
+ // QuadInst.flags, ImageInst.flags and StrokeInst.meta[2]: this bit puts the instance on the overlay layer.
+ #define UI_FLAG_OVERLAY 4u
+ #define UI_ATLAS_DIM    2048u
++// GT Page: the atlas of letters that are pictures, and the sign for them in GlyphInst.clip_ix. Runs for light and dark
++// backgrounds have 1 and 2 there.
++#define UI_PICTURES_DIM  1024u
++#define UI_GLYPH_PICTURE (3u << 30)
+ // The most pixels a side the Linux host asks a GPU for, in an image or a window.
+ #define UI_MAX_IMAGE_DIM 16384u
+ #define UI_NO_CLIP      0xFFFFFFFFu
+@@ -205,6 +209,9 @@ uint32_t       ui_text_shape_band(
+ // The atlas rows written since the last call, [*y0, *y1); false when there are none.
+ bool           ui_text_take_dirty(UiText *t, uint32_t *y0, uint32_t *y1);
+ const uint8_t *ui_text_atlas(const UiText *t);
++// GT Page: the same for letters that are pictures, in blue, green, red and how solid they are.
++bool           ui_text_take_dirty_pictures(UiText *t, uint32_t *y0, uint32_t *y1);
++const uint32_t *ui_text_pictures(const UiText *t);
+ float          ui_text_measure(UiText *t, float scale, const uint8_t *text, uint64_t text_len, float size_pt, uint32_t weight, const uint8_t *family, uint64_t family_len);
+ // out[0..4] = ascent, descent (positive), leading, cap height in points.
+ bool           ui_text_font_metrics(UiText *t, float size_pt, uint32_t face, float out[4]);
+diff --git a/ui/linux/wgpu_linux.c b/ui/linux/wgpu_linux.c
+index 4c02b52..a73bb89 100644
+--- a/ui/linux/wgpu_linux.c
++++ b/ui/linux/wgpu_linux.c
+@@ -121,6 +121,8 @@ struct UiGpu {
+     WGPUBuffer          image_buf;
+     WGPUTexture         atlas_tex;
+     WGPUTextureView     atlas_view;
++    WGPUTexture         pictures_tex; // GT Page: none before there is a letter that is a picture
++    WGPUTextureView     pictures_view;
+     WGPUSampler         nearest;
+     WGPUSampler         linear;
+     WGPUBindGroup       frame_bg;
+@@ -499,7 +501,7 @@ static bool make_pipelines(UiGpu *g) {
+     if (!g->shader) return false;
+ 
+     // Group 0, every pipeline: uniforms, the six instance/clip buffers, glyph atlas, target size.
+-    WGPUBindGroupLayoutEntry fe[10];
++    WGPUBindGroupLayoutEntry fe[11];
+     memset(fe, 0, sizeof(fe));
+     for (uint32_t b = 0; b < 6; b++) {
+         fe[b].binding = b;
+@@ -512,7 +514,8 @@ static bool make_pipelines(UiGpu *g) {
+     WGPUBindGroupLayoutDescriptor fd = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+     fe[8] = fe[1]; fe[8].binding = 8;
+     fe[9] = fe[0]; fe[9].binding = 9; fe[9].visibility = WGPUShaderStage_Fragment;
+-    fd.entryCount = 10; fd.entries = fe;
++    fe[10] = fe[6]; fe[10].binding = 10; // GT Page
++    fd.entryCount = 11; fd.entries = fe;
+     g->frame_bgl = wgpuDeviceCreateBindGroupLayout(g->device, &fd);
+ 
+     // Group 1, images only: the image's texture and a linear sampler.
+@@ -548,7 +551,7 @@ static bool make_pipelines(UiGpu *g) {
+ }
+ 
+ static WGPUBindGroup make_frame_group(UiGpu *g) {
+-    WGPUBindGroupEntry be[10];
++    WGPUBindGroupEntry be[11];
+     memset(be, 0, sizeof(be));
+     WGPUBuffer bufs[6] = { g->uni_buf, g->quad_buf, g->glyph_buf, g->clip_buf, g->stroke_buf, g->image_buf };
+     for (uint32_t b = 0; b < 6; b++) {
+@@ -561,11 +564,38 @@ static WGPUBindGroup make_frame_group(UiGpu *g) {
+     be[9].size = wgpuBufferGetSize(g->target_px_buf);
+     be[6].binding = 6; be[6].textureView = g->atlas_view;
+     be[7].binding = 7; be[7].sampler = g->nearest;
++    be[10].binding = 10; be[10].textureView = g->pictures_view ? g->pictures_view : g->atlas_view; // GT Page
+     WGPUBindGroupDescriptor bgd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+-    bgd.layout = g->frame_bgl; bgd.entryCount = 10; bgd.entries = be;
++    bgd.layout = g->frame_bgl; bgd.entryCount = 11; bgd.entries = be;
+     return wgpuDeviceCreateBindGroup(g->device, &bgd);
+ }
+ 
++// GT Page: brings new letters that are pictures to the GPU. The first ones get a texture.
++static void upload_pictures(UiGpu *g) {
++    uint32_t y0 = 0, y1 = 0;
++    if (!ui_text_take_dirty_pictures(g->text, &y0, &y1)) return;
++    if (!g->pictures_tex) {
++        WGPUTextureDescriptor d = WGPU_TEXTURE_DESCRIPTOR_INIT;
++        d.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
++        d.size = (WGPUExtent3D){ UI_PICTURES_DIM, UI_PICTURES_DIM, 1 };
++        d.format = WGPUTextureFormat_BGRA8Unorm;
++        g->pictures_tex = wgpuDeviceCreateTexture(g->device, &d);
++        g->pictures_view = g->pictures_tex ? wgpuTextureCreateView(g->pictures_tex, NULL) : NULL;
++        WGPUBindGroup group = g->pictures_view ? make_frame_group(g) : NULL;
++        if (!group) return;
++        wgpuBindGroupRelease(g->frame_bg);
++        g->frame_bg = group;
++    }
++    WGPUTexelCopyTextureInfo to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
++    to.texture = g->pictures_tex;
++    to.origin = (WGPUOrigin3D){ 0, y0, 0 };
++    WGPUTexelCopyBufferLayout rows = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
++    rows.bytesPerRow = UI_PICTURES_DIM * 4u;
++    rows.rowsPerImage = y1 - y0;
++    WGPUExtent3D size = { UI_PICTURES_DIM, y1 - y0, 1 };
++    wgpuQueueWriteTexture(g->queue, &to, ui_text_pictures(g->text) + (size_t)y0 * UI_PICTURES_DIM, (size_t)(y1 - y0) * UI_PICTURES_DIM * 4u, &rows, &size);
++}
++
+ // Doubles the storage buffer in *buf until `need` instances fit, points the frame's bind group at it
+ // and returns a CPU copy of the same size, which the caller owns. Returns NULL with nothing changed
+ // when they already fit or there is no memory; past the device's limit it grows as far as that.
+@@ -1488,6 +1518,7 @@ uint64_t ui_gpu_render_scene(
+         WGPUExtent3D ext = { UI_ATLAS_DIM, dy1 - dy0, 1 };
+         wgpuQueueWriteTexture(g->queue, &dst, ui_text_atlas(g->text) + (size_t)dy0 * UI_ATLAS_DIM, (size_t)(dy1 - dy0) * UI_ATLAS_DIM, &lay, &ext);
+     }
++    upload_pictures(g); // GT Page
+     FrameUniforms u = { .viewport_pt = { (float)g->width_pt, (float)g->height_pt }, .scale = g->scale, .frame_ix = g->frame_ix++ };
+     wgpuQueueWriteBuffer(g->queue, g->uni_buf, 0, &u, sizeof(u));
+     if (gn) wgpuQueueWriteBuffer(g->queue, g->glyph_buf, 0, g->glyphs, (size_t)gn * sizeof(GlyphInst));
+@@ -2019,6 +2050,8 @@ void ui_gpu_destroy(UiGpu *g) {
+     if (g->frame_bg) wgpuBindGroupRelease(g->frame_bg);
+     if (g->linear) wgpuSamplerRelease(g->linear);
+     if (g->nearest) wgpuSamplerRelease(g->nearest);
++    if (g->pictures_view) wgpuTextureViewRelease(g->pictures_view); // GT Page
++    if (g->pictures_tex) wgpuTextureRelease(g->pictures_tex);
+     if (g->atlas_view) wgpuTextureViewRelease(g->atlas_view);
+     if (g->atlas_tex) wgpuTextureRelease(g->atlas_tex);
+     WGPUBuffer bufs[6] = { g->uni_buf, g->quad_buf, g->glyph_buf, g->clip_buf, g->stroke_buf, g->image_buf };
