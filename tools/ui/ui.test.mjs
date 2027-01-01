@@ -13,6 +13,8 @@ test('the patches fit the ui of this version of Blood', (t) => {
   const host = readFileSync(join(dir, 'ui/ui/mac/metal_mac.m'), 'utf8');
   assert.match(host, /#define MTLPixelFormatBGRA8Unorm_sRGB/);
   assert.match(host, /with_axis_weight/);
+  const shell = readFileSync(join(dir, 'ui/ui/mac/shell_mac.m'), 'utf8');
+  assert.match(shell, /id accessSource/);
   const manifest = readFileSync(join(dir, 'ui/ui/package.blood'), 'utf8');
   assert.match(manifest, /name: "gpu", source: \.Blood/);
   assert.doesNotMatch(manifest, /test_deps/);

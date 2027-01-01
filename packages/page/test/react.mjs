@@ -47,14 +47,23 @@ export class Screen {
   #outside = [];
   #elementFor;
   #measures;
-  /** `elementFor` gives what stands for a node in the page, and `measures` says which effects run that only look at it. */
+  #hears;
+  /**
+   * `elementFor` gives what stands for a node in the page, which has its `place` as long as it is there, `measures` says which effects run that only look at it, and
+   * `hears` gets each node that someone presses before the node itself hears of that.
+   */
   constructor(
     draw,
-    { elementFor = () => nothing, measures = () => false } = {}
+    {
+      elementFor = () => nothing,
+      measures = () => false,
+      hears = () => {},
+    } = {}
   ) {
     this.#draw = draw;
     this.#elementFor = elementFor;
     this.#measures = measures;
+    this.#hears = hears;
   }
 
   html() {
@@ -86,8 +95,9 @@ export class Screen {
       (node) => canPress(node) && this.#nameOf(node) === name
     );
     if (!found) return false;
+    this.#hears(found);
     const { props } = found;
-    if (props.role === 'switch')
+    if (isSwitch(props))
       props.onChange({ target: { checked: !props.checked } });
     else if (props.type === 'radio') props.onChange(eventOn(found));
     else if (props.type === 'submit') {
@@ -97,6 +107,18 @@ export class Screen {
     } else props.onClick(eventOn(found));
     this.#show();
     return true;
+  }
+  /** The fields that someone can write in, by their names. */
+  fields() {
+    return this.#inFront().filter(canWrite).map(this.#nameOf);
+  }
+  /** Writes this in a field, in place of what it says. */
+  write(name, value) {
+    const found = this.#inFront().findLast(
+      (node) => canWrite(node) && this.#nameOf(node) === name
+    );
+    found.props.onChange({ ...eventOn(found), target: { value } });
+    this.#show();
   }
   /** Whether a dialog is in front of everything else. */
   get hasDialog() {
@@ -121,17 +143,18 @@ export class Screen {
   #all() {
     return within(this.#show());
   }
-  /** The elements that someone can reach. Nothing behind a dialog is. */
+  /** The elements that someone can reach. Nothing behind a dialog is, and nothing that is inert. */
   #inFront() {
-    const all = this.#all();
-    const dialog = all.findLast(({ tag }) => tag === 'dialog');
-    return dialog ? within([dialog]) : all;
+    const shown = this.#show();
+    const dialog = within(shown).findLast(({ tag }) => tag === 'dialog');
+    return within(dialog ? [dialog] : shown, ({ props }) => !props.inert);
   }
   #nameOf = (node) => {
     const { id, 'aria-label': label } = node.props;
     if (label) return label;
     const own = id && this.#all().find(({ props }) => props.htmlFor === id);
-    return textOf(own || (node.tag === 'input' && node.parent) || node);
+    const isField = node.tag === 'input' || node.tag === 'textarea';
+    return textOf(own || (isField && node.parent) || node);
   };
 
   /** Draws it until nothing changes any more. What has a place outside comes last. */
@@ -174,7 +197,7 @@ export class Screen {
     return this.#run(draw, `${inside}:${own.name}`);
   }
   #element({ type: tag, key, props }, place) {
-    const node = { tag, key, props };
+    const node = { tag, key, props, place };
     node.children = this.#expand(props.children, place);
     for (const child of node.children)
       if (typeof child === 'object') child.parent = node;
@@ -277,21 +300,28 @@ export class Screen {
   }
 }
 
-/** These elements and all that are inside, in order. */
-const within = (nodes) =>
+/** These elements and all that are inside, in order, without those that don't count and what they have inside. */
+export const within = (nodes, counts = () => true) =>
   nodes.flatMap((node) =>
-    typeof node === 'string' ? [] : [node, ...within(node.children)]
+    typeof node === 'string' || !counts(node)
+      ? []
+      : [node, ...within(node.children, counts)]
   );
+const isSwitch = ({ role, type }) => role === 'switch' || type === 'checkbox';
+const canWrite = ({ tag, props: { disabled, type = 'text' } }) =>
+  !disabled &&
+  (tag === 'textarea' ||
+    (tag === 'input' && ['text', 'search', 'url'].includes(type)));
 /** Nothing comes of a press on a choice that is already made. */
-const canPress = ({ tag, props }) =>
+export const canPress = ({ tag, props }) =>
   !props.disabled &&
-  (props.role === 'switch' ||
+  (isSwitch(props) ||
     (props.type === 'radio' && !props.checked) ||
     (tag === 'button' && !!(props.onClick || props.type === 'submit')));
 /** What is written in an element. */
-const textOf = (node) =>
+export const textOf = (node) =>
   typeof node === 'string' ? node : node.children.map(textOf).join('');
-const eventOn = (target) => ({
+export const eventOn = (target) => ({
   target,
   currentTarget: target,
   preventDefault() {},

@@ -6,7 +6,7 @@ import { Page } from '../../links/test/theirs.mjs';
 const { Slice } = model;
 const { resolve } = createIntegrations();
 Object.defineProperty(globalThis, 'navigator', {
-  value: computer,
+  value: globalThis.computer,
   configurable: true,
 });
 
@@ -34,7 +34,7 @@ export class Pasting extends Page {
     // In a browser the document is another one after that, and what waited for Markdown behind it has no place there.
     const isPasted = () => this.asks.some((what) => what.startsWith('paste '));
     Object.defineProperty(view, 'isDestroyed', { get: isPasted });
-    Object.assign(computer.clipboard, {
+    Object.assign(globalThis.computer.clipboard, {
       read: async () => {
         ask('read');
         const formats = await later();

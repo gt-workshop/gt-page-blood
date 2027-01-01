@@ -1,0 +1,188 @@
+/// The mouse over a window: what is below it, what it presses, and what elements hear of that.
+namespace view.native
+
+pub struct Mouse {
+    /// Where it is, in points from the top left corner of the window, and whether that is in the window.
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub is_here: bool = false
+    pub held: view.Held = .{}
+    /// The innermost element below it, or the one that has caught it.
+    pub over: u32 = view.NOWHERE
+    /// The innermost element that looks as if the mouse was over it. While a button is down, that is only one around the
+    /// pressed element.
+    pub hover: u32 = view.NOWHERE
+    /// The innermost element that the button which is down has pressed.
+    pub pressed: u32 = view.NOWHERE
+    pub button: Option<u8> = .None
+    /// The element that hears all that the mouse does until the button is released. See [[view.Command.Capture]].
+    catcher: u32 = view.NOWHERE
+    /// How many times somebody has clicked in the same place, and where and when that was.
+    pub clicks: u32 = 0
+    clicked_at: f64 = 0.0
+    clicked_x: f64 = 0.0
+    clicked_y: f64 = 0.0
+}
+
+/// Two clicks belong together when there is less time between them, in milliseconds, and less room, in points.
+priv const CLICK_TIME: f64 = 500.0
+priv const CLICK_ROOM: f64 = 4.0
+
+/// The number that browsers have for the mouse, in contrast to fingers.
+priv const MOUSE: i32 = 1
+
+fn Screen.move_mouse(mut s: Screen, x: f64, y: f64, held: view.Held) {
+    s.mouse.x = x
+    s.mouse.y = y
+    s.mouse.is_here = true
+    s.mouse.held = held
+    let _ = s.look_below()
+    s.tell_mouse(.PointerMove, 0)
+    s.tell_mouse(.MouseMove, 0)
+}
+fn Screen.take_mouse_away(mut s: Screen) {
+    s.mouse.is_here = false
+    let _ = s.look_below()
+}
+
+fn Screen.press_mouse(mut s: Screen, button: u8) {
+    let m = s.mouse.clone()
+    let is_near = std.f64.abs(m.x - m.clicked_x) < CLICK_ROOM && std.f64.abs(m.y - m.clicked_y) < CLICK_ROOM
+    let goes_on = is_near && s.now - m.clicked_at < CLICK_TIME
+    s.mouse.clicks = if goes_on { m.clicks + 1 } else { 1 }
+    s.mouse.clicked_at = s.now
+    s.mouse.clicked_x = m.x
+    s.mouse.clicked_y = m.y
+    s.mouse.button = .Some(button)
+    s.mouse.pressed = m.over
+    s.spoil(.Looks)
+    s.tell_mouse(.PointerDown, button)
+}
+
+fn Screen.release_mouse(mut s: Screen, button: u8) {
+    if s.mouse.button != .Some(button) { return }
+    s.tell_mouse(.PointerUp, button)
+    let pressed = s.mouse.pressed
+    s.mouse.button = .None
+    s.mouse.pressed = view.NOWHERE
+    s.spoil(.Looks)
+    if s.mouse.catcher != view.NOWHERE {
+        s.tell_mouse(.LostCapture, button)
+        s.mouse.catcher = view.NOWHERE
+    }
+    // A guest hears of the mouse until the button is released, so it hears only now that the mouse is elsewhere.
+    let guest = s.guest_around(pressed)
+    if guest != view.NOWHERE && s.guest_around(s.mouse.over) != guest { s.ask(guest, .Leave) }
+    let _ = s.look_below()
+    if button != 0 || s.opens_menu(button) { return }
+    let target = s.shared(pressed, s.mouse.over)
+    if target == view.NOWHERE || s.is_off(target) { return }
+    s.tell(Happened { at: target, kind: .Click, event: .Pointer(s.pointer(button)) })
+    if s.mouse.clicks % 2 == 0 { s.tell(Happened { at: target, kind: .DoubleClick, event: .Pointer(s.pointer(button)) }) }
+}
+
+/// Lets an element hear all that the mouse does until its button is released.
+fn Screen.catch_mouse(mut s: Screen, element: u32) {
+    if s.mouse.button is .None || element == view.NOWHERE { return }
+    s.mouse.catcher = element
+    let _ = s.look_below()
+}
+
+/// Finds out again what is below the mouse. Says whether that is something else now. The canvas has to be painted.
+fn Screen.look_below(mut s: Screen) -> bool {
+    let below = if s.mouse.is_here { s.below(s.mouse.x, s.mouse.y) } else { view.NOWHERE }
+    let found = if s.mouse.catcher != view.NOWHERE { s.mouse.catcher } else { below }
+    let hover = if s.mouse.button is .Some(_) { s.shared(s.mouse.pressed, found) } else { found }
+    if hover != s.mouse.hover {
+        s.mouse.hover = hover
+        s.spoil(.Looks)
+    }
+    let before = s.mouse.over
+    if found == before { return false }
+    s.mouse.over = found
+    let entered: Vec<u32> = []
+    let at = found
+    while at != view.NOWHERE && !s.is_within(before, at) {
+        entered.push(at)
+        at = s.around(at)
+    }
+    while entered.try_pop() is .Some(one) { s.tell(Happened { at: one, kind: .PointerEnter, event: .Pointer(s.pointer(0)) }) }
+    let guest = s.guest_around(before)
+    if guest != view.NOWHERE && s.mouse.button is .None && s.guest_around(found) != guest { s.ask(guest, .Leave) }
+    true
+}
+/// The innermost element at a point that can be used.
+pub fn Screen.below(s: Screen, x: f64, y: f64) -> u32 {
+    let node = s.canvas.find(x, y) ?? return view.NOWHERE
+    if node.to_u64() >= s.tree.nodes.len() { return view.NOWHERE }
+    // Of something `inert`, only what is around it can be pointed at.
+    let (at, out) = (node, node)
+    while at != view.NOWHERE {
+        let around = s.tree.nodes[at.to_u64()].parent
+        if s.tree.attr(at, .Inert) is .Some(_) { out = around }
+        at = around
+    }
+    s.elements.of(out)
+}
+/// The innermost element that has both in it.
+priv fn Screen.shared(s: Screen, a: u32, b: u32) -> u32 {
+    let at = a
+    while at != view.NOWHERE && !s.is_within(b, at) { at = s.around(at) }
+    at
+}
+
+/// Tells of something that the mouse does, from the element below it. A guest that was pressed hears of the mouse wherever
+/// it goes.
+fn Screen.tell_mouse(mut s: Screen, kind: view.Event.Kind, button: u8) {
+    let at = s.mouse.over
+    let own = s.pointer(button)
+    let event: view.Event = .Pointer(own)
+    if kind is .MouseDown | .MouseMove && s.is_off(at) { return }
+    let guest = if s.mouse.button is .Some(_) { s.guest_around(s.mouse.pressed) } else { s.guest_around(at) }
+    let is_pressed = s.mouse.button is .Some(_)
+    let told = Pointer { x: own.x, y: own.y, button, held: own.held, clicks: s.mouse.clicks, is_pressed }
+    let input: Option<Input> = match kind {
+        .MouseDown => .Some(.Down(told))
+        .PointerMove => .Some(.Move(told))
+        .PointerUp => .Some(.Up(told))
+        _ => .None
+    }
+    let hears = if input is .Some(_) { guest } else { view.NOWHERE }
+    s.tell(Happened { at, kind, event: move event, guest: hears, input: move input })
+}
+priv fn Screen.pointer(s: Screen, button: u8) -> view.Pointer {
+    view.Pointer { x: s.mouse.x, y: s.mouse.y, button, held: s.mouse.held, id: MOUSE }
+}
+
+/// The guest that an element is in, or that it is.
+pub fn Screen.guest_around(s: Screen, element: u32) -> u32 {
+    let at = s.elements.node(element)
+    while at != view.NOWHERE && !s.tree.nodes[at.to_u64()].foreign { at = s.tree.nodes[at.to_u64()].parent }
+    s.elements.of(at)
+}
+/// Whether an element is a button or a field that can't be used now, or something in one.
+pub fn Screen.is_off(s: Screen, element: u32) -> bool {
+    let at = s.elements.node(element)
+    while at != view.NOWHERE {
+        let n = s.tree.nodes[at.to_u64()]
+        if n.tag is .Button | .Input | .Select | .Textarea { return s.tree.attr(at, .Disabled) is .Some(_) }
+        at = n.parent
+    }
+    false
+}
+
+/// Whether a press asks for the menu of what is below the mouse, as the right button does, and on a Mac the other one with
+/// Control.
+fn Screen.opens_menu(s: Screen, button: u8) -> bool {
+    button == 2 || button == 0 && s.mouse.held.ctrl && std.os.target() is .MacOs
+}
+
+/// What the window does by itself about the mouse.
+fn Screen.go_on_with_mouse(mut s: Screen, h: Happened) {
+    let .Pointer(p) = h.event else { return }
+    if h.kind is .PointerDown {
+        if !h.is_prevented { s.tell_mouse(.MouseDown, p.button) }
+        if s.opens_menu(p.button) { s.tell(Happened { at: h.at, kind: .ContextMenu, event: .Pointer(p) }) }
+    }
+    if h.kind is .MouseDown && !h.is_prevented { s.focus_from(h.at) }
+}
