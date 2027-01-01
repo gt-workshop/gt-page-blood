@@ -9,6 +9,8 @@
 static uint64_t host;
 static NSView *page;
 static bool is_in_front;
+// Whether another program's window lies over it.
+static bool is_covered;
 
 // Something that happens to the window, as far as `ui` asks for it.
 @interface Happening : NSObject
@@ -17,6 +19,7 @@ static bool is_in_front;
 @property (nonatomic) NSPoint locationInWindow;
 @property (nonatomic) NSEventModifierFlags modifierFlags;
 @property (nonatomic) NSInteger clickCount, buttonNumber;
+@property (nonatomic) NSTimeInterval timestamp;
 @property (nonatomic) CGFloat scrollingDeltaX, scrollingDeltaY;
 @property (nonatomic) NSEventPhase phase, momentumPhase;
 @property (nonatomic) BOOL hasPreciseScrollingDeltas;
@@ -29,6 +32,7 @@ static bool is_in_front;
 @property (nonatomic) NSMutableArray *coming;
 @end
 @implementation Trial
+- (NSWindow *)keyWindow { return is_in_front ? page.window : nil; }
 - (NSEvent *)nextEventMatchingMask:(NSEventMask)mask untilDate:(NSDate *)until inMode:(NSRunLoopMode)mode dequeue:(BOOL)takes {
     (void)mask, (void)until, (void)mode, (void)takes;
     NSEvent *next = self.coming.firstObject;
@@ -66,6 +70,13 @@ static Happening *at(NSEventType type, double x, double y) {
     one.clickCount = 1;
     return one;
 }
+// A move of which the system doesn't say in which window it is. Then its place counts from the corner of the screen.
+static NSArray *nameless_move(double x, double y) {
+    Happening *one = at(NSEventTypeMouseMoved, x, y);
+    one.locationInWindow = [page.window convertPointToScreen:one.locationInWindow];
+    one.window = nil;
+    return @[ one ];
+}
 static NSArray *clicks(NSEventType down, NSEventType drag, NSEventType up, NSInteger count) {
     Happening *press = at(down, 30, 20);
     press.clickCount = count;
@@ -100,6 +111,11 @@ int main(void) {
         IMP in_front = imp_implementationWithBlock(^BOOL(NSWindow *window) { return is_in_front && window == page.window; });
         class_replaceMethod(page.window.class, @selector(isKeyWindow), in_front, "c@:");
         class_replaceMethod(page.window.class, @selector(isMainWindow), in_front, "c@:");
+        method_setImplementation(class_getClassMethod(NSWindow.class, @selector(windowNumberAtPoint:belowWindowWithWindowNumber:)),
+                                 imp_implementationWithBlock(^NSInteger(Class class, NSPoint point, NSInteger below) {
+                                     (void)class, (void)point, (void)below;
+                                     return is_covered ? 1 : page.window.windowNumber;
+                                 }));
         // What the page passes on would move the window along with the mouse.
         class_replaceMethod(page.window.class, @selector(mouseDown:), imp_implementationWithBlock(^(id window, id event) { (void)window, (void)event; }), "v@:@");
         method_setImplementation(class_getClassMethod(NSCursor.class, @selector(setHiddenUntilMouseMoves:)),
@@ -111,6 +127,11 @@ int main(void) {
         Happening *moved = at(NSEventTypeMouseMoved, 10, 10);
         is_in_front = true;
         play("over the window", @[ moved ]);
+        play("there without its name", nameless_move(20, 15));
+        is_covered = true;
+        play("over what lies on it", nameless_move(30, 15));
+        is_covered = false;
+        play("beside it", nameless_move(-30, 15));
         play("a click", click(1));
         play("the second of two", click(2));
         play("the wheel", turn(-8));
