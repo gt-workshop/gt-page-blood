@@ -1,0 +1,68 @@
+/// Who is signed in.
+namespace github
+
+/// What the app knows about the account until someone disconnects it or the app ends. The account's token is with the
+/// system's other secrets, in `host.Secrets`.
+pub shareable service Session {
+    /// The public name of the app that people give access to their repositories.
+    fn app() -> str
+    /// Whose account it is, once someone is signed in.
+    fn login() -> Option<str>
+    fn begin(login: str)
+    /// Forgets everything that is known.
+    fn end()
+    /// Counts how often a session ended, so that an answer to what an earlier one asked is noticed.
+    fn round() -> u32
+    /// The code that someone is entering in their browser.
+    fn code() -> Option<Code>
+    fn set_code(move code: Option<Code>)
+    /// Which version of a file was read last, by the file's address.
+    fn version(file: str) -> Option<str>
+    fn set_version(file: str, sha: str)
+    fn forget_version(file: str)
+}
+
+/// A session of the app with this name, where nobody is signed in yet.
+///
+/// ```blood
+/// provide { github.Session.Of(github.APP) } { .. }
+/// ```
+pub layer Session.Of(name: str): Session {
+    let kept: std.sync.Mutex<Kept> = std.sync.Mutex.new(Kept {})
+    fn app() -> str { name.clone() }
+    fn login() -> Option<str> { std.sync.Mutex.with(kept, |mut k: Kept| -> Option<str> { k.login.clone() }) }
+    fn begin(login: str) { std.sync.Mutex.with(kept, |mut k: Kept| -> () { k.login = .Some(login.clone()) }) }
+    fn end() { std.sync.Mutex.with(kept, |mut k: Kept| -> () { k = Kept { round: k.round.wrapping_add(1) } }) }
+    fn round() -> u32 { std.sync.Mutex.with(kept, |mut k: Kept| -> u32 { k.round }) }
+    fn code() -> Option<Code> { std.sync.Mutex.with(kept, |mut k: Kept| -> Option<Code> { k.code.clone() }) }
+    fn set_code(move code: Option<Code>) { std.sync.Mutex.with(kept, |mut k: Kept| -> () { k.code = code.clone() }) }
+    fn version(file: str) -> Option<str> { std.sync.Mutex.with(kept, |mut k: Kept| -> Option<str> { k.versions.get_cloned(file) }) }
+    fn set_version(file: str, sha: str) { std.sync.Mutex.with(kept, |mut k: Kept| -> () { k.versions.insert(file.clone(), sha.clone()) }) }
+    fn forget_version(file: str) { std.sync.Mutex.with(kept, |mut k: Kept| -> () { let _ = k.versions.remove(file) }) }
+}
+struct Kept { round: u32 = 0, login: Option<str> = .None, code: Option<Code> = .None, versions: Map<str, str> = Map.new() }
+
+/// A text that only GitHub may see. It has no way to be printed, so that it never gets into a text or an error.
+pub struct Secret { priv text: str }
+
+/// A code that waits for someone to enter it.
+pub struct Code {
+    /// What tells GitHub which code is meant.
+    priv device: Secret
+    /// How many seconds to wait between two questions.
+    priv interval: u32
+    /// When to ask next and when the code ends, in milliseconds since 1970.
+    priv next: f64
+    priv expires: f64
+}
+
+/// The account while a piece of work goes on, which fails as soon as another session begins.
+@derive(Eq)
+struct Account { login: str, round: u32 }
+
+priv fn account() -> Account needs { Session } fails { Failure } {
+    let round = Session.round()
+    Account { login: Session.login() ?? fail .Disconnected, round }
+}
+/// Fails if the session ended since `round`.
+priv fn still(round: u32) needs { Session } fails { Failure } { if Session.round() != round { fail .Cancelled } }

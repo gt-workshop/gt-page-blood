@@ -1,0 +1,152 @@
+namespace github
+
+priv const NEW: str = "test-writer/gt-page/123abc"
+priv const GIT: str = "$MANUAL/git"
+
+priv fn head_of(branch: str, sha: str) -> str { "{'ref': 'refs/heads/$branch', 'object': {'type': 'commit', 'sha': '$sha'}}" }
+/// The folder with the file that the pushes change.
+priv fn docs_with(mode: str, sha: str) -> str { tree(same("f"), ["{'path': 'Price #1.md', 'type': 'blob', 'mode': '$mode', 'sha': '$sha'}"]) }
+priv fn root_folder() -> str {
+    tree(same("e"), [folder("docs", same("f")), "{'path': 'existing', 'type': 'blob', 'mode': '100644', 'sha': '${same("a")}'}", folder("folder.md", same("f"))])
+}
+/// A repository that takes every push.
+priv fn willing() -> Vec<host.Turn> {
+    [
+        told("$NOTES?ref=work%2Fedits", described("docs/Price #1.md", same("a"), "# Notes"))
+        refused(.Get, "$GIT/ref/heads/$NEW", 404), told("$GIT/ref/heads/work/edits", head_of("work/edits", same("d")))
+        told("$GIT/commits/${same("d")}", "{'sha': '${same("d")}', 'tree': {'sha': '${same("e")}'}}")
+        told("$GIT/trees/${same("e")}", root_folder()), told("$GIT/trees/${same("f")}", docs_with("100755", same("a")))
+        replied(.Post, "$GIT/trees", "{'sha': '${same("b")}'}"), replied(.Post, "$GIT/commits", "{'sha': '${same("c")}'}")
+        replied(.Post, "$GIT/refs", head_of(NEW, same("c"))), replied(.Patch, "$GIT/refs/heads/work/edits", head_of("work/edits", same("c")))
+    ]
+}
+priv fn page() -> Change { Change { path: "docs/New file.md", text: "# New\n" } }
+priv fn edits() -> Push {
+    Push { login: WRITER, repo: "example/manual", branch: NEW, base: .Some("work/edits"), files: [Change { path: "docs/Price #1.md", sha: .Some(same("a")), text: "# Νέο\n" }, page()], message: "  Save two files  " }
+}
+/// A push of one new page.
+priv fn with(path: str) -> Push { Push { files: [Change { path: path.clone(), ..page() }], ..edits() } }
+
+test "a first push makes one commit and then the branch" {
+    provide { host.Net.Stocked(willing()), host.Secrets.Brief, Session.Of("id") } {
+        sign_in()?
+        // The file has to be read first.
+        assert (try push(edits())) is .Err(.Conflict)
+        assert host.Asked.requests().is_empty()
+        let _ = read(notes())?
+        assert push(edits())? == same("c")
+        assert sent() == [
+            "{'base_tree':'${same("e")}','tree':[{'path':'docs/Price #1.md','type':'blob','mode':'100755','content':'# Νέο\\n'},{'path':'docs/New file.md','type':'blob','mode':'100644','content':'# New\\n'}]}"
+            "{'message':'Save two files','tree':'${same("b")}','parents':['${same("d")}']}"
+            "{'ref':'refs/heads/$NEW','sha':'${same("c")}'}"
+        ]
+        assert asked() == [
+            "Get $NOTES?ref=work%2Fedits", "Get $GIT/ref/heads/$NEW", "Get $GIT/ref/heads/work/edits", "Get $GIT/commits/${same("d")}"
+            "Get $GIT/trees/${same("e")}", "Get $GIT/trees/${same("f")}", "Post $GIT/trees", "Post $GIT/commits", "Post $GIT/refs"
+        ]
+    }
+}
+
+test "a first push whose answer got lost is looked for once" {
+    provide { host.Net.Stocked(willing()), host.Secrets.Brief, Session.Of("id") } {
+        sign_in()?
+        let _ = read(notes())?
+        host.Stock.put(lost(.Post, "$GIT/refs"))
+        // Nobody heard of it.
+        assert (try push(edits())) is .Err(.Unavailable)
+        assert sent().len() == 3
+        host.Stock.put(told("$GIT/ref/heads/$NEW", head_of(NEW, same("c"))))
+        // It was made after all. Another push doesn't find it, and the same one does.
+        let _ = read(notes())?
+        assert (try push(Push { files: [edits().files[0].clone(), Change { text: "# Later edit", ..page() }], ..edits() })) is .Err(.Conflict)
+        assert push(edits())? == same("c")
+        host.Stock.put(told("$GIT/ref/heads/$NEW", head_of(NEW, same("d"))))
+        let _ = read(notes())?
+        assert (try push(edits())) is .Err(.Conflict)
+        assert sent().len() == 3
+    }
+}
+
+test "a branch that was made without an answer is the push" {
+    for (sha, is_own) in [(same("c"), true), (same("d"), false)] {
+        let turns = willing()
+        turns.retain({ t => !t.url.ends_with(NEW) && t.url != "$API$GIT/refs" })
+        turns.push(refused(.Get, "$GIT/ref/heads/$NEW", 404))
+        turns.push(told("$GIT/ref/heads/$NEW", head_of(NEW, sha)))
+        turns.push(lost(.Post, "$GIT/refs"))
+        provide { host.Net.Stocked(move turns), host.Secrets.Brief, Session.Of("id") } {
+            sign_in()?
+            let _ = read(notes())?
+            let done = try push(edits())
+            if is_own { assert done? == same("c") } else { assert done is .Err(.Conflict) }
+            assert sent().len() == 3
+        }
+    }
+}
+
+test "later pushes only go forward" {
+    let next = Push { base: .None, branch: "work/edits", ..edits() }
+    provide { host.Net.Stocked(willing()), host.Secrets.Brief, Session.Of("id") } {
+        sign_in()?
+        let _ = read(notes())?
+        host.Stock.put(refused(.Patch, "$GIT/refs/heads/work/edits", 422))
+        assert (try push(next)) is .Err(.Conflict)
+        host.Stock.put(replied(.Patch, "$GIT/refs/heads/work/edits", head_of("work/edits", same("c"))))
+        assert push(next)? == same("c")
+        assert sent()[5] == "{'sha':'${same("c")}','force':false}"
+        // The versions that were read aren't the branch's any more.
+        assert (try push(next)) is .Err(.Conflict)
+        assert sent().len() == 6
+    }
+}
+
+test "anything in the way stops the whole push" {
+    provide { host.Net.Stocked(willing()), host.Secrets.Brief, Session.Of("id") } {
+        sign_in()?
+        let _ = read(notes())?
+        // A file, a folder and a file in place of a folder that are there already.
+        for path in ["docs/Price #1.md", "folder.md", "existing/page.md"] {
+            assert (try push(with(path))) is .Err(.Conflict)
+        }
+        let at = "$GIT/trees/${same("f")}"
+        for (body, why) in [(docs_with("100755", same("b")), Failure.Conflict), (docs_with("120000", same("a")), .Conflict), (part_of(same("f")), .Large), (docs_with("100755", same("a")).replace("'truncated': false, ", ""), .Unavailable)] {
+            host.Stock.put(told(at, body))
+            let .Err(said) = try push(edits()) else { assert false }
+            assert said == why
+        }
+        host.Stock.put(told("$GIT/ref/heads/$NEW", head_of(NEW, same("d"))))
+        assert (try push(edits())) is .Err(.Conflict)
+        disconnect()?
+        assert (try push(edits())) is .Err(.Disconnected)
+        assert sent().is_empty()
+    }
+}
+
+test "a push that changes nothing is no push" {
+    provide { host.Net.Stocked(willing()), host.Secrets.Brief, Session.Of("id") } {
+        sign_in()?
+        let _ = read(notes())?
+        host.Stock.put(replied(.Post, "$GIT/trees", "{'sha': '${same("e")}'}"))
+        assert (try push(edits())) is .Err(.Conflict)
+        assert sent().len() == 1
+    }
+}
+
+test "a push that can't be asks nothing" {
+    provide { host.Net.Stocked([]), host.Secrets.Brief, Session.Of("id") } {
+        sign_in()?
+        let bad: Vec<Push> = [
+            Push { login: "other", ..edits() }, Push { branch: "main", ..edits() }, Push { branch: "test-writer/gt-page/a/b", ..edits() }
+            Push { branch: "someone-else/gt-page/xyz", ..edits() }, Push { base: .Some("../../main"), ..edits() }, Push { files: [], ..edits() }
+            Push { files: [page(), page()], ..edits() }, Push { files: [page(), Change { path: "docs/New file.md/subpage.md", ..page() }], ..edits() }
+            with("../notes.md"), with("./article.md"), with("app.js"), Push { files: [Change { text: "\0", ..page() }], ..edits() }, Push { message: "", ..edits() }
+            Push { files: [Change { sha: .Some("x"), ..page() }], ..edits() }
+        ]
+        for p in bad { assert (try push(p)) is .Err(.Invalid) }
+        assert (try push(Push { files: [page() for _ in 0..51u32], ..edits() })) is .Err(.Large)
+        assert (try push(Push { files: [Change { text: std.text.repeat("é", 524289), ..page() }], ..edits() })) is .Err(.Large)
+        // Each file is short enough here, but not all of them together.
+        assert (try push(Push { files: [Change { path: "$i.md", text: std.text.repeat("a", 1000000), sha: .None } for i in 0..5u32], ..edits() })) is .Err(.Large)
+        assert host.Asked.requests().is_empty()
+    }
+}

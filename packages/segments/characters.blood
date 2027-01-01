@@ -1,0 +1,89 @@
+/// What a reader sees as one character: a letter with its accents, a flag, or an emoji of several parts.
+namespace segments
+
+/// The classes of Unicode's rules for characters.
+@derive(Copy, Eq)
+priv enum Cluster {
+    Other, Cr, Lf, Control
+    /// Joins the character before it. A `Linker` ties two consonants of an Indic script, and a `Divider` keeps them apart.
+    Mark, Linker, Divider, Joiner, Spacing
+    Consonant
+    /// Joins the character after it.
+    Prepend
+    Emoji
+    /// Half of a flag.
+    Flag
+    /// The parts of Korean syllables, and syllables without and with a last consonant.
+    Lead, Vowel, Tail, Open, Closed
+    /// No character: the end of the text.
+    End
+}
+
+priv fn Cluster.of(c: u32) -> Cluster { if c == chars.END { .End } else { CLUSTERS[number_of(c)] } }
+
+/// Whether two neighbors can be parts of one character. For flags, emoji and consonants it also depends on what is
+/// before them.
+priv fn Cluster.can_join(a: Cluster, b: Cluster) -> bool {
+    match b {
+        .Mark | .Linker | .Divider | .Joiner | .Spacing => !(a is .Cr | .Lf | .Control)
+        .Cr | .Control | .End => false
+        .Lf => a is .Cr
+        .Other | .Prepend => a is .Prepend
+        .Consonant => a is .Prepend | .Mark | .Linker | .Joiner
+        .Emoji => a is .Prepend | .Joiner
+        .Flag => a is .Prepend | .Flag
+        .Lead | .Open | .Closed => a is .Prepend | .Lead
+        .Vowel => a is .Prepend | .Lead | .Vowel | .Open
+        .Tail => a is .Prepend | .Vowel | .Tail | .Open | .Closed
+    }
+}
+
+/// What a later part depends on, besides the one right before it.
+@derive(Copy, Eq)
+priv enum Earlier { Nothing, Emoji, JoinedEmoji, Consonant, LinkedConsonant, HalfFlag }
+
+/// The same after one more part, or nothing when that one starts a new character.
+priv fn Earlier.then(e: Earlier, last: Cluster, next: Cluster) -> Option<Earlier> {
+    if !last.can_join(next) { return .None }
+    match next {
+        .Emoji => if last is .Joiner && !(e is .JoinedEmoji) { .None } else { .Some(.Emoji) }
+        .Consonant => if last is .Prepend || e is .LinkedConsonant { .Some(.Consonant) } else { .None }
+        .Flag => if last is .Prepend { .Some(.HalfFlag) } else if e is .HalfFlag { .Some(.Nothing) } else { .None }
+        .Mark | .Linker | .Divider | .Joiner => .Some(match e {
+            .Emoji => if next is .Joiner { .JoinedEmoji } else { .Emoji }
+            .Consonant | .LinkedConsonant => if next is .Divider { .Nothing } else if next is .Linker { .LinkedConsonant } else { e }
+            _ => .Nothing
+        })
+        _ => .Some(.Nothing)
+    }
+}
+
+/// Where the character that starts at `from` ends.
+priv fn character_end(text: str, from: u64) -> u64 requires from < text.len() {
+    let c = chars.at(text, from)
+    let last = Cluster.of(c)
+    let to = from + chars.width(c)
+    let earlier: Earlier = match last { .Emoji => .Emoji, .Consonant => .Consonant, .Flag => .HalfFlag, _ => .Nothing }
+    loop {
+        c = chars.at(text, to)
+        let next = Cluster.of(c)
+        let .Some(known) = earlier.then(last, next) else { return to }
+        earlier = known
+        last = next
+        to += chars.width(c)
+    }
+}
+
+/// A place at or before `i` where a character surely starts.
+priv fn character_start(text: str, i: u64) -> u64 {
+    let start = i
+    let next = Cluster.of(chars.at(text, start))
+    while start > 0 {
+        let c = chars.before(text, start)
+        let last = Cluster.of(c)
+        if !last.can_join(next) { break }
+        start -= chars.width(c)
+        next = last
+    }
+    start
+}

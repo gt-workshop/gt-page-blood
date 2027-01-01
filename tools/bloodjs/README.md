@@ -21,6 +21,18 @@ A plain `--emit js` build behaves like native Blood: arithmetic that overflows a
 
 `--fast` is for code that ships. It prints JavaScript's own operators and unchecked indexes, and text offsets count UTF-16 units, as JavaScript's own do. Code for both builds steps through text with the `chars` package instead of assuming the width of a character.
 
+## Code that loads later
+
+`js.later` loads the code that a block uses, then runs the block:
+
+```blood
+pub fn open(text: str) -> Doc needs { std.tasks.Tasks } { js.later { => markdown.parse(text) } }
+```
+
+This prints `(await import("./markdown.js")).parse(text)`, and a bundler puts that code in a file of its own. `js.try_later` also fails with a `js.Error` when the code can't be loaded. Natively, where all code is there, both just run the block.
+
+The program is split by definition, not by namespace. Where a page uses `markdown.title` at once and the rest later, `markdown.js` holds `title` and `markdown-later.js` the rest. Everything `pub` in the namespace you build is an export and stays in its module, so build the function that a page starts with: `bloodjs build page.main`. The build prints a `note:` for a block that has nothing to load and says what uses its code at once.
+
 ## Types
 
 Each module comes with a `.d.ts` file that says all the Blood code knows: names in camel case, `///` docs as JSDoc, which fields may be missing, which lists are only read, what a function throws, and the exact value of a constant made of texts and numbers.
