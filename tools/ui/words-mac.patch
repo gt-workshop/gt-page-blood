@@ -1,8 +1,18 @@
 diff --git a/ui/mac/shell_mac.m b/ui/mac/shell_mac.m
-index 423c9a2..60c4942 100644
+index 423c9a2..d7a40aa 100644
 --- a/ui/mac/shell_mac.m
 +++ b/ui/mac/shell_mac.m
-@@ -532,6 +532,7 @@ static void inbox_drop_stale_preedit_locked(MacShell *s) {
+@@ -209,6 +209,9 @@ static OSType mac_next_hotkey_signature(void) {
+     _Atomic uint32_t   cursor_kind;
+     UiMacA11y         *a11y;
+     UiImeCursor        ime_cursor;
++    // GT Page: where the letters of the unfinished text are, one for each UTF-16 unit and one for its end.
++    UiImeCursor        ime_places[256];
++    uint32_t           ime_place_count;
+     UiImeBuf           ime_preedit;
+     uint32_t           ime_preedit_sel_start;
+     uint32_t           ime_preedit_sel_end;
+@@ -532,6 +535,7 @@ static void inbox_drop_stale_preedit_locked(MacShell *s) {
      // events are self-contained clears marking cancellation boundaries and must stay intact.
      uint32_t dst = s->inbox_head;
      for (uint32_t src = s->inbox_head; src != s->inbox_tail; src = (src + 1u) % INBOX_CAP) {
@@ -10,7 +20,7 @@ index 423c9a2..60c4942 100644
          if (s->inbox[src].kind != UI_EV_PREEDIT || s->inbox[src].mods == 0u) {
              if (dst != src) s->inbox[dst] = s->inbox[src];
              dst = (dst + 1u) % INBOX_CAP;
-@@ -1918,6 +1919,30 @@ - (void)doCommandBySelector:(SEL)selector {
+@@ -1918,6 +1922,30 @@ - (void)doCommandBySelector:(SEL)selector {
      pthread_mutex_unlock(&s->mu);
  }
  
@@ -41,7 +51,7 @@ index 423c9a2..60c4942 100644
  - (void)setMarkedText:(id)string selectedRange:(NSRange)selectedRange replacementRange:(NSRange)replacementRange {
      BORROW_SHELL(s, self.shellHandle);
      if (!s) return;
-@@ -1965,6 +1990,7 @@ - (void)setMarkedText:(id)string selectedRange:(NSRange)selectedRange replacemen
+@@ -1965,6 +1993,7 @@ - (void)setMarkedText:(id)string selectedRange:(NSRange)selectedRange replacemen
      if (inbox_tail_is_preedit_clear_locked(s)) {
          s->inbox_tail = (s->inbox_tail + INBOX_CAP - 1u) % INBOX_CAP;
      }
@@ -49,13 +59,66 @@ index 423c9a2..60c4942 100644
      bool pushed = inbox_push_locked(s, (HostEvent){
          .kind = UI_EV_PREEDIT,
          .mods = copy_len | goes << 24,
-@@ -2097,7 +2123,8 @@ - (nullable NSAttributedString *)attributedSubstringForProposedRange:(NSRange)ra
+@@ -2097,7 +2126,15 @@ - (nullable NSAttributedString *)attributedSubstringForProposedRange:(NSRange)ra
  }
  
  - (NSArray<NSAttributedStringKey> *)validAttributesForMarkedText {
 -    return @[];
 +    // GT Page: what push_parts_locked reads, and where a word ends, as in Chromium.
 +    return @[ NSUnderlineStyleAttributeName, NSUnderlineColorAttributeName, NSMarkedClauseSegmentAttributeName ];
++}
++
++// GT Page: an edge of a place in the window, in points. Chromium takes the pixel further outside, and of these the nearest one
++// further inside that is also a whole point (BlinkSpaceToEnclosedDIPs there).
++static double whole_points(double at, double scale, bool is_end) {
++    const double close = 1e-3; // of a pixel, which a float may be off
++    return is_end ? floor(ceil(at * scale - close) / scale + close) : ceil(floor(at * scale + close) / scale - close);
  }
  
  - (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(nullable NSRangePointer)actualRange {
+@@ -2106,13 +2143,19 @@ - (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(nullable NSRang
+     if (!s) return NSZeroRect;
+     pthread_mutex_lock(&s->mu);
+     UiImeCursor c = s->ime_cursor;
++    // GT Page: an input method asks for the letters that its list is for.
++    const NSUInteger start = c.active ? (NSUInteger)c.sel_start : 0u;
++    if (range.location >= start && range.location - start < s->ime_place_count) c = s->ime_places[range.location - start];
+     float ui_sc = s->ui_scale > 0.0f ? s->ui_scale : 1.0f;
+     pthread_mutex_unlock(&s->mu);
+     double x = isfinite(c.x) ? (double)c.x : 0.0;
+     double y = isfinite(c.y) ? (double)c.y : 0.0;
+     double w = (isfinite(c.w) && c.w > 0.0f) ? (double)c.w : 1.0;
+     double h = (isfinite(c.h) && c.h > 0.0f) ? (double)c.h : 16.0;
+-    NSRect vr = NSMakeRect(x * (double)ui_sc, y * (double)ui_sc, w * (double)ui_sc, h * (double)ui_sc);
++    const double scale = self.window ? self.window.backingScaleFactor : 1.0;
++    const double left = whole_points(x * (double)ui_sc, scale, false), top = whole_points(y * (double)ui_sc, scale, false);
++    const double right = whole_points((x + w) * (double)ui_sc, scale, true), bottom = whole_points((y + h) * (double)ui_sc, scale, true);
++    NSRect vr = NSMakeRect(left, top, fmax(right - left, 0.0), fmax(bottom - top, 0.0));
+     if (!self.window) return vr;
+     NSRect wr = [self convertRect:vr toView:nil];
+     return [self.window convertRectToScreen:wr];
+@@ -5161,6 +5204,11 @@ uint64_t blood_ui_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, uint6
+     pthread_mutex_lock(&s->mu);
+     deactivated = (s->ime_cursor.active != 0u && next.active == 0u);
+     s->ime_cursor = next;
++    // GT Page: behind the cursor come the places of the letters of the unfinished text.
++    const uint64_t places = next.active ? MIN(count - 1u, sizeof s->ime_places / sizeof *s->ime_places) : 0u;
++    const bool have_moved = places && (places != s->ime_place_count || memcmp(s->ime_places, cursor + 1, places * sizeof *cursor) != 0);
++    if (have_moved) memcpy(s->ime_places, cursor + 1, places * sizeof *cursor);
++    s->ime_place_count = (uint32_t)places;
+     if (next.active == 0u) {
+         ui_ime_buf_clear(&s->ime_preedit);
+         s->ime_preedit_sel_start = 0u;
+@@ -5175,6 +5223,12 @@ uint64_t blood_ui_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, uint6
+             [s->metal_view.inputContext discardMarkedText];
+         }
+     }
++    // Then the system asks for them again, and its list goes along.
++    if (have_moved && !s->headless && s->metal_view) {
++        @autoreleasepool {
++            [s->metal_view.inputContext invalidateCharacterCoordinates];
++        }
++    }
+     return 1u;
+ }
+ 
