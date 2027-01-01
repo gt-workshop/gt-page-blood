@@ -1,0 +1,57 @@
+/// Lists. In Google's document an item is a paragraph that names its list and its level, and here lists are inside each
+/// other.
+namespace google
+
+/// Blocks that are put together one after another, and the lists that can still get items, from the outside in.
+priv struct Blocks { done: Vec<doc.Node> = [], lists: Vec<OpenList> = [] }
+/// A list whose items still get more. Each item has its paragraph and the lists inside it.
+priv struct OpenList { id: str, depth: u64, kind: doc.Kind, items: Vec<Vec<doc.Node>> }
+
+/// Adds a block that isn't part of a list.
+priv fn add_block(mut p: doc.Pool, mut b: Blocks, node: doc.Node) {
+    end_lists(mut p, mut b)
+    b.done.push(node)
+}
+priv fn end_lists(mut p: doc.Pool, mut b: Blocks) { while !b.lists.is_empty() { end_list(mut p, mut b) } }
+/// Ends the innermost list, and adds it to the last item of the one around it.
+priv fn end_list(mut p: doc.Pool, mut b: Blocks) {
+    let .Some(list) = b.lists.try_pop() else { return }
+    let items: Vec<doc.Node> = []
+    for blocks in move list.items { items.push(p.node(.ListItem, blocks)) }
+    let node = p.node(list.kind, items)
+    let outer = b.lists.len()
+    if outer == 0 { b.done.push(node) } else {
+        let last = b.lists[outer - 1].items.len() - 1
+        b.lists[outer - 1].items[last].push(node)
+    }
+}
+
+/// Adds a paragraph to the list and the level that it names. A list goes on even after other paragraphs, and each new item
+/// starts the count of the levels inside it again.
+priv fn add_item(mut p: doc.Pool, mut r: Reading, mut b: Blocks, id: str, depth: u64, node: doc.Node) fails { Trouble } {
+    if depth > DEEPEST { fail .InvalidDocument }
+    let old = r.counts.get(id) ?? []
+    let counts: Vec<u64> = [old.get_cloned(level) ?? 0 for level in 0..depth + 1]
+    let before = counts[depth]
+    counts[depth] += 1
+    r.counts.insert(id.clone(), counts)
+    while !b.lists.is_empty() {
+        let list = b.lists[b.lists.len() - 1]
+        if list.depth <= depth && list.id == id { break }
+        end_list(mut p, mut b)
+    }
+    let open = b.lists.len()
+    if open > 0 && b.lists[open - 1].depth == depth { b.lists[open - 1].items.push([node]) } else {
+        b.lists.push(OpenList { id: id.clone(), depth, kind: list_kind(r.tab, id, depth, before)?, items: [[node]] })
+    }
+}
+/// What a list is, from how Google marks the items of a level. `before` items of it came already.
+priv fn list_kind(tab: json.Value, id: str, depth: u64, before: u64) -> doc.Kind fails { Trouble } {
+    let levels = parts(part(part(part(tab, "lists")?, id)?, "listProperties")?, "nestingLevels")?
+    let style = if depth < levels.len() { levels[depth].clone() } else { json.null() }
+    let glyph = text_at(style, "glyphType")
+    if !(glyph is "DECIMAL" | "ZERO_DECIMAL" | "UPPER_ALPHA" | "ALPHA" | "UPPER_ROMAN" | "ROMAN") { return .BulletList }
+    let first = index_at(style, "startNumber")
+    let starts_at_zero = glyph.ends_with("DECIMAL") && inside(style, "startNumber").as_f64() == .Some(0.0)
+    .OrderedList((if first == 0 && !starts_at_zero { 1 } else { first } + before).to_f64())
+}

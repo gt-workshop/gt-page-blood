@@ -66,6 +66,8 @@ export async function play(scene, side, { browser, clipboard }) {
   const downloads = [];
   let failure;
   try {
+    // The scene before this one may have left something.
+    await clipboard.write({ text: '(nothing was copied)' });
     const page = await context.newPage();
     const traffic = new Traffic(page);
     const outside = new Outside({
@@ -123,9 +125,12 @@ export async function play(scene, side, { browser, clipboard }) {
         })
       );
     };
-    await page.goto(new URL(scene.address ?? '/', origin).href, {
+    // An address may be written in a way that `new URL` would tidy up.
+    const answer = await page.goto(origin + (scene.address ?? '/'), {
       waitUntil: 'commit',
     });
+    if (answer?.status() >= 500)
+      throw new Error(`${origin} answered with status ${answer.status()}`);
     await time.pass(scene.opening ?? 1000);
     if (scene.play) await scene.play({ ...actor, capture: shoot });
     else await shoot();

@@ -1,0 +1,75 @@
+/// The files and secrets of this computer that the connection uses.
+namespace chatgpt
+
+/// The file with the fixes, and the secret with the profile.
+priv const FIXES_FILE: str = "chatgpt-fixes"
+priv const SECRET: str = "chatgpt"
+priv const NONCE_SIZE: u64 = 12
+
+/// Reads the profile. `is_quiet` is for a start of the app, when nobody asked for it: then the system doesn't ask for a
+/// password. Once a person refuses to give one, the next start doesn't read it either.
+pub fn open_profile(is_quiet: bool) -> Profile needs { host.Secrets, host.Settings, std.sys.Random } fails { Trouble } {
+    let found = try { if is_quiet { host.Secrets.get_quietly(SECRET)? } else { host.Secrets.get(SECRET)? } } catch {
+        host.Locked { .. } => {
+            if !is_quiet { Hint.save(.Nobody) }
+            fail .Storage
+        }
+    }
+    let .Some(text) = found else { return Profile.new()? }
+    let p = Profile.read(text) catch {
+        why => {
+            Hint.save(.Nobody)
+            fail why
+        }
+    }
+    Hint.save(p.hint())
+    p
+}
+
+pub fn Profile.save(p: Profile) needs { host.Secrets, host.Settings } fails { Trouble } {
+    host.Secrets.set(SECRET, p.write()) catch { host.Locked { .. } => fail .Storage }
+    Hint.save(p.hint())
+}
+
+/// Reads the saved fixes of whoever is signed in. A file that is missing, too large, for another account or for other
+/// instructions is the same as an empty one.
+pub fn Profile.fixes(p: Profile) -> Cache needs { host.Files, crypto.Crypto, std.sys.Clock } {
+    let .Some(text) = sealed_text(p) else { return Cache {} }
+    Cache.read(text)
+}
+priv fn sealed_text(p: Profile) -> Option<str> needs { host.Files, crypto.Crypto } {
+    let c = p.active.clone()?
+    let found = host.Files.read(FIXES_FILE) catch { host.NoFile { .. } => .None }
+    let data = found?
+    if data.len() > MOST_BYTES || data.len() < SEAL { return .None }
+    let plain = open_bytes(data, p.cache_key, scope_of(p, c)) ?? return .None
+    try { .Some(std.bytes.to_str(plain.view_of())?) } catch { std.Malformed { .. } => .None }
+}
+
+/// Writes them. If that fails, they last until the app ends.
+pub fn Profile.save_fixes(p: Profile, fixes: Cache) needs { host.Files, crypto.Crypto, std.sys.Random } {
+    let .Some(c) = p.active else { return }
+    let nonce = std.sys.Random.bytes(NONCE_SIZE) catch { std.os.Errno { .. } => return }
+    let sealed = seal_bytes(std.bytes.of_str(fixes.write()).view_of(), nonce, p.cache_key, scope_of(p, c)) ?? return
+    host.Files.write(FIXES_FILE, sealed) ?? ()
+}
+pub fn forget_fixes() needs { host.Files } { host.Files.remove(FIXES_FILE) ?? () }
+
+// The file has a nonce and then the text, sealed with the profile's key and with what the fixes depend on.
+
+priv fn seal_bytes(plain: [u8], nonce: Vec<u8>, key: str, scope: str) -> Vec<u8> needs { crypto.Crypto } fails { crypto.Error } {
+    let k = crypto.aes_gcm.Key.from_bytes(key_bytes(key).view_of())?
+    defer k.wipe()
+    let out = nonce.clone()
+    k.seal_into(crypto.aes_gcm.Nonce.from_bytes(nonce.view_of())?, std.bytes.of_str(scope).view_of(), plain, mut out)?
+    out
+}
+priv fn open_bytes(data: Vec<u8>, key: str, scope: str) -> Vec<u8> needs { crypto.Crypto } fails { crypto.Error } {
+    let k = crypto.aes_gcm.Key.from_bytes(key_bytes(key).view_of())?
+    defer k.wipe()
+    k.open(crypto.aes_gcm.Nonce.from_bytes(data[0..NONCE_SIZE])?, std.bytes.of_str(scope).view_of(), data[NONCE_SIZE..data.len()])?
+}
+/// The bytes of a key, or none for a text that isn't one, which no cipher takes.
+priv fn key_bytes(key: str) -> Vec<u8> {
+    std.enc.base64_decode_vec_with(std.bytes.of_str(key).view_of(), .Url, .Lenient) catch { std.Malformed { .. } => [] }
+}

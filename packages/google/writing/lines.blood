@@ -1,0 +1,82 @@
+/// A document as lines of text, which is how Google Docs has one: a list is only something that its lines say about
+/// themselves, and a table stands between two parts of the text.
+namespace google
+
+/// A block of text with the list that it is in.
+@derive(Copy)
+priv struct Line {
+    node: doc.Node
+    list: ListType = .None
+    /// How many lists it is in.
+    depth: u64 = 0
+    /// The number that its list starts with.
+    order: f64 = 1.0
+    /// Where it is in Google's document, if it is there already.
+    place: Option<Paragraph> = .None
+}
+@derive(Copy, Eq)
+priv enum ListType { None, Bullets, Numbers }
+
+/// What is between two sections of lines: where a table, a row or a cell starts or ends.
+@derive(Copy, Eq)
+priv enum Border { Table, Row, Cell { colspan: f64, rowspan: f64 }, End }
+
+/// The lines of a document. Each cell is a section, and so is the text before and after each table, because a line can't
+/// move from one to another.
+priv struct Layout { sections: Vec<Vec<Line>> = [[]], borders: Vec<Border> = [], lines: u64 = 0 }
+
+/// The lines of a document, with their places when those are known. Not every document can be one of Google's.
+priv fn lay_out(p: doc.Pool, n: doc.Node, places: Vec<Paragraph>) -> Layout fails { Unsupported } {
+    let out = Layout {}
+    if !(p.type_of(n) is .Doc) { fail Unsupported {} }
+    for i in 0..p.count(n) { add_lines(mut out, p, Line { node: p.child(n, i) }, places)? }
+    if !places.is_empty() && places.len() != out.lines { fail Unsupported {} }
+    out
+}
+/// Adds the lines of a node. `at` has the node, and what it is in.
+priv fn add_lines(mut out: Layout, p: doc.Pool, at: Line, places: Vec<Paragraph>) fails { Unsupported } {
+    match p.kind(at.node) {
+        .Paragraph | .Heading { .. } | .Title => {
+            let line = Line { place: places.get_cloned(out.lines), ..at }
+            out.sections[out.sections.len() - 1].push(line)
+            out.lines += 1
+        }
+        .BulletList => add_items(mut out, p, Line { list: .Bullets, depth: at.depth + 1, order: 1.0, ..at }, places)?
+        .OrderedList(order) => add_items(mut out, p, Line { list: .Numbers, depth: at.depth + 1, order, ..at }, places)?
+        .GoogleTable => add_cells(mut out, p, at.node, .Table, places)?
+        .GoogleRow => add_cells(mut out, p, at.node, .Row, places)?
+        .GoogleCell { colspan, rowspan } => add_cells(mut out, p, at.node, .Cell { colspan, rowspan }, places)?
+        _ => fail Unsupported {}
+    }
+}
+/// Adds the items of a list. Google has nothing for a second paragraph in an item.
+priv fn add_items(mut out: Layout, p: doc.Pool, list: Line, places: Vec<Paragraph>) fails { Unsupported } {
+    for i in 0..p.count(list.node) {
+        let item = p.child(list.node, i)
+        for k in 0..p.count(item) {
+            let node = p.child(item, k)
+            if k > 0 && !(p.type_of(node) is .BulletList | .OrderedList) { fail Unsupported {} }
+            add_lines(mut out, p, Line { node, ..list }, places)?
+        }
+    }
+}
+priv fn add_cells(mut out: Layout, p: doc.Pool, n: doc.Node, border: Border, places: Vec<Paragraph>) fails { Unsupported } {
+    add_border(mut out, border)
+    for i in 0..p.count(n) { add_lines(mut out, p, Line { node: p.child(n, i) }, places)? }
+    add_border(mut out, .End)
+}
+priv fn add_border(mut out: Layout, border: Border) {
+    out.borders.push(border)
+    out.sections.push([])
+}
+
+priv fn same_list(a: Line, b: Line) -> bool { a.list == b.list && a.depth == b.depth && a.order == b.order }
+priv fn same_line(p: doc.Pool, a: Line, b: Line) -> bool { same_list(a, b) && p.eq(a.node, b.node) }
+priv fn is_protected(line: Line) -> bool { line.place is .Some(place) && place.is_protected }
+/// How long the text of a line is for Google.
+priv fn line_units(p: doc.Pool, line: Line) -> u64 { p.units_of(line.node) - 2 }
+
+/// What Google calls the style of a line.
+priv fn style_name(p: doc.Pool, line: Line) -> str {
+    match p.kind(line.node) { .Heading(level) => "HEADING_$level", .Title => "TITLE", _ => "NORMAL_TEXT" }
+}

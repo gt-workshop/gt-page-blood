@@ -1,0 +1,203 @@
+/// Checking the document on the screen automatically.
+namespace pangram
+
+/// How long nobody may have typed before a document is checked again, in milliseconds.
+priv const QUIET_MS: u32 = 2000
+/// How long a check may take once there is room for it.
+priv const CHECK_NS: u64 = 120000000000
+priv const MS_NS: u64 = 1000000
+
+priv const QUIET: str = "pangram quiet"
+priv const ROOM: str = "pangram room"
+priv const CHECK: str = "pangram check"
+
+/// What a document says, and its gaps in order.
+struct Text { text: str, gaps: Vec<Span> }
+
+/// The checks of a document since it was opened, or since documents are checked automatically.
+struct Watch {
+    /// Whether the document is checked at all.
+    is_on: bool = false
+    /// The last check that finished.
+    last: Option<Scan> = .None
+    /// Whether somebody may still be typing.
+    is_typing: bool = false
+    run: Option<Run> = .None
+    /// Whether nothing is left to do for this text, and why its check didn't work.
+    is_done: bool = false
+    problem: Option<Trouble> = .None
+    /// What is sent of the text. See [[prose_in]].
+    prose: Option<str> = .None
+    /// Whether the last check was about the same.
+    is_same: bool = false
+    /// What is known for now, and where the next check can change it.
+    found: Vec<Passage> = []
+    waiting: Vec<Span> = []
+}
+
+/// A check that goes on.
+struct Run {
+    id: u32
+    /// Which part of the text it is about, unless that's all of it.
+    part: Option<Span>
+    /// What is sent.
+    text: str
+    digest: str
+    /// When it has taken too long, by the machine's clock. The time counts from when there was room for it.
+    until: Option<u64> = .None
+}
+
+fn State.open(mut s: State, document: str, barrier: Option<Barrier>, mut asks: Vec<Ask>) {
+    if s.document != .Some(document.clone()) {
+        s.stop_watch(mut asks)
+        s.document = .Some(document.clone())
+        s.text = .None
+    }
+    s.barrier = barrier
+}
+
+/// Begins to check the document or ends it, after anything that can decide that.
+fn State.follow(mut s: State, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    let may_check = s.is_connected && s.deed is .None && s.setup is .None && s.document is .Some && s.barrier is .None
+    let is_wanted = may_check && s.is_automatic
+    if is_wanted == s.watch.is_on { return }
+    if !is_wanted { return s.stop_watch(mut asks) }
+    s.watch = Watch { is_on: true }
+    s.plan()
+    s.check(mut asks)
+}
+priv fn State.stop_watch(mut s: State, mut asks: Vec<Ask>) {
+    if !s.watch.is_on { return }
+    s.stop_run(mut asks)
+    asks.push(.Forget(QUIET))
+    s.watch = Watch {}
+}
+
+fn State.edit(mut s: State, mut asks: Vec<Ask>) {
+    s.text = .None
+    if !s.watch.is_on { return }
+    s.stop_run(mut asks)
+    s.watch = Watch { is_on: true, last: s.watch.last.take(), is_typing: true }
+    asks.push(.After { name: QUIET, ms: QUIET_MS, msg: .Due(.Quiet) })
+}
+/// Nobody has typed for a while.
+fn State.calm_down(mut s: State, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    s.watch.is_typing = false
+    s.check(mut asks)
+}
+
+fn State.read(mut s: State, move text: Text, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    s.text = .Some(text)
+    s.plan()
+    s.check(mut asks)
+}
+
+/// Finds out what still holds of the last check.
+priv fn State.plan(mut s: State) {
+    let .Some(now) = s.text else { return }
+    if !s.watch.is_on || s.watch.is_done { return }
+    let prose = prose_in(now.text, now.gaps)
+    let plan = Plan {}
+    if s.watch.last is .Some(scan) && prose is .Some(p) && !p.is_empty() {
+        plan = scan.plan(p)
+        s.watch.is_same = scan.text == p
+    }
+    s.watch.prose = prose
+    s.watch.found = plan.kept
+    s.watch.waiting = plan.waiting
+}
+
+/// Starts a check, unless somebody is typing or this text already has one.
+priv fn State.check(mut s: State, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    if !s.watch.is_on || s.watch.is_typing || s.watch.is_done || s.watch.run is .Some || s.text is .None { return }
+    let .Some(prose) = s.watch.prose.clone() else { return s.watch.end(.Some(.Invalid)) }
+    if prose.is_empty() || s.watch.is_same { return s.watch.end(.None) }
+    let part = part_to_check(s.watch.last, prose)
+    let text = if part is .Some(at) { prose[at.from..at.to].clone() } else { prose }
+    if !is_clean(text) { return s.give_up(.Some(.Invalid)) }
+    let digest = digest_of(text)
+    let known = s.known.find(digest)
+    s.runs += 1
+    s.watch.run = .Some(Run { id: s.runs, part, text, digest })
+    if known is .Some(found) { s.take(found) } else { s.wait_for_room(mut asks) }
+}
+
+/// Goes on with a check when there is room for another one within this minute.
+fn State.wait_for_room(mut s: State, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    let .Some(run) = s.watch.run.clone() else { return }
+    if run.until is .Some { return }
+    let ms = s.pace.wait()
+    if ms > 0 { return asks.push(.After { name: ROOM, ms, msg: .Due(.Room) }) }
+    s.watch.run = .Some(Run { until: .Some(std.sys.Clock.now() + CHECK_NS), ..run })
+    s.at_account(.Unlock { run: s.runs, build: s.build.clone() }, mut asks)
+}
+
+/// The account is open, or it isn't, which matters even if nobody needs this check any more.
+fn State.unlocked(mut s: State, id: u32, move pass: Result<Pass, Trouble>, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    match move pass {
+        .Ok(own) => s.send(id, move own, mut asks)
+        .Err(why) => {
+            if s.run_with(id) is .Some { s.give_up(.Some(why)) }
+            if why == .Failed { return }
+            if why == .Expired { s.lose_account() } else { s.stop_automatic() }
+            // The person never let this build of the app check documents. There is nothing to tell them.
+            if why != .Access { s.error = .Some(why) }
+        }
+    }
+}
+priv fn State.send(mut s: State, id: u32, move pass: Pass, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    let .Some(run) = s.run_with(id) else { return }
+    let left = (run.until ?? 0).saturating_sub(std.sys.Clock.now()) / MS_NS
+    if left == 0 { return s.give_up(.Some(.Failed)) }
+    s.pace.record()
+    asks.push(.DoAs { name: CHECK, job: .Check { run: id, pass, text: run.text, wait_ms: left.to_u32() } })
+}
+
+fn State.checked(mut s: State, id: u32, move found: Result<Vec<Passage>, Trouble>, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    let .Some(run) = s.run_with(id) else { return }
+    match move found {
+        .Ok(passages) => {
+            s.known.keep(run.digest, passages)
+            s.take(move passages)
+        }
+        // The session is over, so the account goes first. Until then the check goes on for whoever looks at it.
+        .Err(why) => if why == .Expired { s.leave(mut asks) } else { s.give_up(.Some(why)) }
+    }
+}
+/// The check with this number, if it still goes on.
+priv fn State.run_with(s: State, id: u32) -> Option<Run> { s.watch.run.clone().filter({ run => run.id == id }) }
+
+/// Ends the check with what it found.
+priv fn State.take(mut s: State, move found: Vec<Passage>) {
+    let .Some(run) = s.watch.run else { return }
+    let scan = Scan.after(s.watch.last, s.watch.prose ?? "", run.part, move found)
+    s.watch.found = scan.passages.clone()
+    s.watch.last = .Some(scan)
+    s.watch.end(.None)
+}
+/// Ends it without a result. Passages that haven't changed since the last one keep their marks.
+priv fn State.give_up(mut s: State, why: Option<Trouble>) {
+    s.watch.found = if s.watch.last is .Some(scan) { scan.remaining(s.watch.prose ?? "") } else { [] }
+    s.watch.end(why)
+}
+/// Nothing is left to do until somebody changes the text.
+fn Watch.end(mut w: Watch, why: Option<Trouble>) {
+    w.run = .None
+    w.is_done = true
+    w.problem = why
+    w.waiting = []
+}
+
+fn State.stop_check(mut s: State, mut asks: Vec<Ask>) {
+    if s.watch.run is .None { return }
+    s.stop_run(mut asks)
+    s.give_up(.None)
+}
+priv fn State.stop_run(mut s: State, mut asks: Vec<Ask>) {
+    if s.watch.run is .None { return }
+    s.watch.run = .None
+    // Nobody has to open the account for it any more.
+    s.line.retain({ job => !(job is .Unlock { .. }) })
+    asks.push(.Stop(CHECK))
+    asks.push(.Forget(ROOM))
+}

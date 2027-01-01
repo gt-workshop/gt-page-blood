@@ -1,0 +1,216 @@
+/// Addresses that become links once the rest of a text is known, such as `https://a.b` in brackets that turned out to be
+/// plain.
+///
+/// The original looks for them with four regular expressions, one after the other.
+namespace markdown
+
+/// A part of a text. With an `url` it is a link.
+priv struct Part { text: str, url: str = "" }
+
+/// Splits a text at the addresses in it.
+priv fn split_addresses(move text: str) -> Vec<Part> {
+    let parts: Vec<Part> = [Part { text }]
+    for step in 0..4 {
+        let next: Vec<Part> = []
+        for p in move parts {
+            if !p.url.is_empty() { next.push(p); continue }
+            match step {
+                0 => split_web(p.text, mut next)
+                1 => split_mail(p.text, .Chat, mut next)
+                2 => split_mail(p.text, .Named, mut next)
+                _ => split_mail(p.text, .Plain, mut next)
+            }
+        }
+        parts = next
+    }
+    parts
+}
+
+/// Adds the plain text between `from` and `to`, to the part before it if that is plain too.
+priv fn add_plain(mut parts: Vec<Part>, first: u64, text: str, from: u64, to: u64) {
+    if from == to { return }
+    let n = parts.len()
+    if n > first && parts[n - 1].url.is_empty() { parts[n - 1].text.push(text[from..to]) } else { parts.push(Part { text: text[from..to].clone() }) }
+}
+
+/// A letter, a digit, `_` or `-`.
+@inline
+priv fn is_in_host(c: u32) -> bool { is_alphanumeric(c) || c == '_' || c == '-' }
+
+/// Finds addresses that start with `http://`, `https://` or `www.`
+priv fn split_web(text: str, mut parts: Vec<Part>) {
+    let first = parts.len()
+    let end = text.len()
+    let (i, start): (u64, u64) = (0, 0)
+    while i < end {
+        let after = after_protocol(text, i, end) ?? { i += 1; continue }
+        if i > 0 && is_alphanumeric(text.byte(i - 1).to_u32()) { i += 1; continue }
+        let is_www = after == i
+        let host = if is_www { i + 3 } else { after }
+        while host < end && is_in_host(text.byte(host).to_u32()) { host += 1 }
+        if unit(text, host, end) != '.' { i += 1; continue }
+        while host < end && (is_in_host(text.byte(host).to_u32()) || text.byte(host) == '.') { host += 1 }
+        if i > 0 && side(chars.before(text, i)) == .Word || side(text.byte(after).to_u32()) == .Mark { i += 1; continue }
+        let parts_from = last_parts(text, after, host)
+        if !is_right_host(text, parts_from, host) {
+            // Any other address in this host has the same last parts.
+            i = std.num.max(i + 1, parts_from)
+            continue
+        }
+        let to = after_path(text, host, end)
+        let kept = without_trail(text, after, to)
+        add_plain(mut parts, first, text, start, i)
+        let shown = text[i..kept].clone()
+        parts.push(Part { url: if is_www { "http://$shown" } else { shown.clone() }, text: shown })
+        add_plain(mut parts, first, text, kept, to)
+        i = to
+        start = to
+    }
+    add_plain(mut parts, first, text, start, end)
+}
+
+/// Where the host starts when a protocol is at `i`. For `www.` that is `i` itself.
+priv fn after_protocol(text: str, i: u64, end: u64) -> Option<u64> {
+    if i + 4 > end { return .None }
+    if is_www(text, i) { return if text.byte(i + 3) == '.' { .Some(i) } else { .None } }
+    if !is_http(text, i) { return .None }
+    let to = if unit(text, i + 4, end) | 32 == 's' { i + 5 } else { i + 4 }
+    if unit(text, to, end) == ':' && unit(text, to + 1, end) == '/' && unit(text, to + 2, end) == '/' { .Some(to + 3) } else { .None }
+}
+
+/// Where the last two parts of the host between `from` and `to` start.
+priv fn last_parts(text: str, from: u64, to: u64) -> u64 {
+    let i = to
+    let dots: u32 = 0
+    while i > from {
+        if text.byte(i - 1) == '.' {
+            dots += 1
+            if dots == 2 { return i }
+        }
+        i -= 1
+    }
+    from
+}
+
+/// Whether each of the two parts from `from` to `to` is empty or has a letter or a digit, and no `_`.
+priv fn is_right_host(text: str, from: u64, to: u64) -> bool {
+    let start = from
+    for i in from..=to {
+        if i < to && text.byte(i) != '.' { continue }
+        let has_letter = false
+        for k in start..i {
+            if text.byte(k) == '_' { return false }
+            has_letter = has_letter || text.byte(k) != '-'
+        }
+        if i > start && !has_letter { return false }
+        start = i + 1
+    }
+    true
+}
+
+priv fn after_path(text: str, from: u64, end: u64) -> u64 {
+    let i = from
+    while i < end && !is_blank(text.byte(i).to_u32()) { i += 1 }
+    i
+}
+
+/// Where the address ends without the punctuation after it. A `)` stays if a `(` is in the address.
+priv fn without_trail(text: str, from: u64, to: u64) -> u64 {
+    let end = to
+    while end > from && is_closing(text.byte(end - 1).to_u32()) { end -= 1 }
+    let (opened, closed): (u64, u64) = (0, 0)
+    for i in from..end {
+        if text.byte(i) == '(' { opened += 1 } else if text.byte(i) == ')' { closed += 1 }
+    }
+    let i = end
+    while i < to && opened > closed {
+        if text.byte(i) == ')' { closed += 1; end = i + 1 }
+        i += 1
+    }
+    end
+}
+
+/// Punctuation that an address found this way doesn't end with.
+priv fn is_closing(c: u32) -> bool {
+    c == '!' || c == '"' || c == '&' || c == '\'' || c == ')' || c == ',' || c == '.' || c == ':' || c == ';' || c == '<' || c == '>' || c == '?' || c == ']' || c == '}'
+}
+
+/// The addresses with an `@`: `xmpp:a@b.c/d`, `mailto:a@b.c` and `a@b.c`.
+@derive(Copy, Eq)
+priv enum MailKind { Chat, Named, Plain }
+
+priv fn split_mail(text: str, kind: MailKind, mut parts: Vec<Part>) {
+    let first = parts.len()
+    let end = text.len()
+    let (i, start): (u64, u64) = (0, 0)
+    loop {
+        i = find_or_end(text, "@", i)
+        if i == end { break }
+        let from = mail_start(text, start, i, kind)
+        let host = host_to(text, i + 1, end)
+        let to = if kind == .Chat { after_place(text, host, end) } else { host }
+        i += 1
+        if from == end || host == 0 || !is_alpha(text.byte(host - 1).to_u32()) || to > host && !is_right_place(text, to, end) { continue }
+        add_plain(mut parts, first, text, start, from)
+        let shown = text[from..to].clone()
+        parts.push(Part { url: if kind == .Plain { "mailto:$shown" } else { shown.clone() }, text: shown })
+        i = to
+        start = to
+    }
+    add_plain(mut parts, first, text, start, end)
+}
+
+/// Where the address starts whose `@` is at `at`, no further back than `start`, or the end of the text if it isn't one.
+priv fn mail_start(text: str, start: u64, at: u64, kind: MailKind) -> u64 {
+    let none = text.len()
+    let from = at
+    while from > start && is_in_mail(text.byte(from - 1).to_u32()) { from -= 1 }
+    if from == at || from > 0 && is_in_mail(text.byte(from - 1).to_u32()) { return none }
+    let limit = if kind == .Plain { 0 } else { start }
+    let name = if ends_with_name(text, limit, from, "xmpp:") { 5 } else if ends_with_name(text, limit, from, "mailto:") { 7 } else { 0 }
+    let c: u32 = if name < from { text.byte(from - name - 1).to_u32() } else { END }
+    match kind {
+        .Plain => if name > 0 && !is_alphanumeric(c) && c != '@' { none } else { from }
+        .Chat => if name == 5 && !is_in_mail(c) && c != '@' { from - 5 } else { none }
+        .Named => if name == 7 && !is_in_mail(c) && c != '@' { from - 7 } else { none }
+    }
+}
+
+priv fn ends_with_name(text: str, limit: u64, to: u64, name: str) -> bool {
+    to >= limit + name.len() && chars.has_at(text, to - name.len(), name)
+}
+
+/// Where the host at `from` ends, which has at least two parts, or 0.
+priv fn host_to(text: str, from: u64, end: u64) -> u64 {
+    let i = after_host_part(text, from, end)
+    if i == from { return 0 }
+    let found: u64 = 0
+    while unit(text, i, end) == '.' {
+        let to = after_host_part(text, i + 1, end)
+        if to == i + 1 { break }
+        i = to
+        found = to
+    }
+    found
+}
+
+priv fn after_host_part(text: str, from: u64, end: u64) -> u64 {
+    let i = from
+    while i < end && is_in_host(text.byte(i).to_u32()) { i += 1 }
+    i
+}
+
+/// Where the `/place` of a chat ends that can follow a host.
+priv fn after_place(text: str, from: u64, end: u64) -> u64 {
+    if from == 0 || unit(text, from, end) != '/' { return from }
+    let i = from + 1
+    while i < end {
+        let c = text.byte(i).to_u32()
+        if !(is_in_host(c) || c == '/' || c == '.' && is_alphanumeric(unit(text, i + 1, end))) { break }
+        i += 1
+    }
+    i
+}
+
+/// It has to end with a letter, and no `@` can follow.
+priv fn is_right_place(text: str, to: u64, end: u64) -> bool { is_alpha(text.byte(to - 1).to_u32()) && unit(text, to, end) != '@' }

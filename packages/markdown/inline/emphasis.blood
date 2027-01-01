@@ -1,0 +1,171 @@
+/// Emphasis: runs of `*`, `_` and `~~`, and which of them belong together.
+namespace markdown
+
+/// A run of one character, and what of it has no partner.
+priv struct Run {
+    marker: u32
+    from: u64
+    to: u64
+    /// Whether it can start something and end something.
+    opens: bool
+    closes: bool
+    /// How many spans end and start here, and the last one that was found to start here, which is around the others.
+    ends: u32 = 0
+    begins: u32 = 0
+    span: u32 = NOWHERE
+    /// The kinds of ends that looked for a start here and before it, and found none.
+    tried: u32 = 0
+}
+
+/// Something between two runs, which each give it `size` characters. `next` is the one inside of it that starts at the same
+/// run.
+@derive(Copy)
+priv struct Span { size: u32, next: u32 }
+
+/// Runs that could start something. Those before `floor` are out of reach, because something else has started since.
+priv struct Openers {
+    runs: Vec<u32> = []
+    floor: u64 = 0
+    floors: Vec<u64> = []
+}
+
+priv fn Openers.enter(mut o: Openers) {
+    o.floors.push(o.floor)
+    o.floor = o.runs.len()
+}
+
+priv fn Openers.leave(mut o: Openers) {
+    o.runs.truncate(o.floor)
+    o.floor = o.floors.try_pop() ?? 0
+}
+
+/// Reads a run of `*` or `_`.
+fn Inline.run(mut t: Inline, text: str, i: u64, marker: u32) -> u64 {
+    let to = after_run(text, i, t.to, marker)
+    let before: Side = if i == t.from { .Space } else { side(chars.before(text, i)) }
+    let after: Side = if to == t.to { .Space } else { side(chars.at(text, to)) }
+    let gfm = t.syntax.gfm
+    let opens = after == .Word || after == .Mark && before != .Word || gfm && unit(text, to, t.to) == '~'
+    let closes = before == .Word || before == .Mark && after != .Word || gfm && i > t.from && text.byte(i - 1) == '~'
+    if marker == '*' { t.add_run(marker, i, to, opens, closes) } else {
+        t.add_run(marker, i, to, opens && (before != .Word || !closes), closes && (after != .Word || !opens))
+    }
+}
+
+/// Reads tildes. Only two of them mean something.
+fn Inline.tildes(mut t: Inline, text: str, i: u64) -> u64 {
+    let to = after_run(text, i, t.to, '~')
+    if !t.syntax.gfm || to != i + 2 { return to }
+    let before: Side = if i == t.from { .Space } else { side(chars.before(text, i)) }
+    let after: Side = if to == t.to { .Space } else { side(chars.at(text, to)) }
+    let opens = after == .Word || after == .Mark && before != .Word
+    let closes = before == .Word || before == .Mark && after != .Word
+    if opens || closes { t.has_strikes = true }
+    t.add_run('~', i, to, opens, closes)
+}
+
+priv fn Inline.add_run(mut t: Inline, marker: u32, from: u64, to: u64, opens: bool, closes: bool) -> u64 {
+    if t.first_marker == 0 { t.first_marker = marker }
+    t.fresh = to
+    if !opens && !closes { return to }
+    let id = t.runs.len().to_u32()
+    t.runs.push(Run { marker, from, to, opens, closes })
+    t.waiting.push(id)
+    t.add(.Run(id), from, to)
+}
+
+/// Finds out what belongs together of the runs that wait from `m` on. Whether strikethrough or emphasis goes first matters
+/// where they cross. In a link strikethrough does, and in the whole text the one that comes first.
+fn Inline.pair(mut t: Inline, m: u64, strikes_first: bool) {
+    if t.waiting.len() == m { return }
+    if t.has_strikes && strikes_first { t.pair_strikes(m) }
+    t.pair_emphasis(m)
+    if t.has_strikes && !strikes_first { t.pair_strikes(m) }
+    t.waiting.truncate(m)
+}
+
+priv fn Inline.pair_strikes(mut t: Inline, m: u64) {
+    let o = Openers {}
+    for i in m..t.waiting.len() {
+        let id = t.waiting[i]
+        let r = t.runs[id.to_u64()]
+        if r.marker != '~' {
+            // What emphasis holds together can't cross it.
+            for _ in 0..r.ends { o.leave() }
+            for _ in 0..r.begins { o.enter() }
+        } else if r.closes && o.runs.len() > o.floor {
+            t.join(o.runs.try_pop() ?? id, id, 2)
+        } else if r.opens { o.runs.push(id) }
+    }
+}
+
+priv fn Inline.pair_emphasis(mut t: Inline, m: u64) {
+    let o = Openers {}
+    for i in m..t.waiting.len() {
+        let id = t.waiting[i]
+        let r = t.runs[id.to_u64()]
+        if r.marker == '~' {
+            if r.ends > 0 { o.leave() }
+            if r.begins > 0 { o.enter() }
+            continue
+        }
+        if r.closes { t.end_emphasis(mut o, id) }
+        if r.opens && t.rest(id) > 0 { o.runs.push(id) }
+    }
+}
+
+/// How many characters of a run have no partner.
+priv fn Inline.rest(t: Inline, id: u32) -> u32 { (t.runs[id.to_u64()].to - t.runs[id.to_u64()].from).to_u32() }
+
+/// Ends with a run what the runs before it start, for as long as something of it is left.
+priv fn Inline.end_emphasis(mut t: Inline, mut o: Openers, id: u32) {
+    loop {
+        let size = t.rest(id)
+        if size == 0 { return }
+        let kind = kind_of_end(t.runs[id.to_u64()], size)
+        let i = t.opener(o, id, size, kind)
+        if i == o.runs.len() {
+            // Nothing from here on back is right for this kind, so the next one doesn't have to look again.
+            if i > o.floor { t.runs[o.runs[i - 1].to_u64()].tried |= kind }
+            return
+        }
+        let open = o.runs[i]
+        let tried: u32 = 0
+        for k in i..o.runs.len() { tried |= t.runs[o.runs[k].to_u64()].tried }
+        t.join(open, id, if size > 1 && t.rest(open) > 1 { 2 } else { 1 })
+        t.runs[open.to_u64()].tried = 0
+        o.runs.truncate(if t.rest(open) > 0 { i + 1 } else { i })
+        if i > o.floor { t.runs[o.runs[i - 1].to_u64()].tried |= tried }
+    }
+}
+
+/// A bit for each kind of end that the same starts are right for.
+priv fn kind_of_end(r: Run, size: u32) -> u32 {
+    1 << (size % 3 + (if r.opens { 3 } else { 0 }) + (if r.marker == '_' { 6 } else { 0 }))
+}
+
+/// The place in `o` of the last run that can start what `id` ends, or the end of `o` if there is none.
+priv fn Inline.opener(t: Inline, o: Openers, id: u32, size: u32, kind: u32) -> u64 {
+    let end = t.runs[id.to_u64()]
+    let i = o.runs.len()
+    while i > o.floor {
+        i -= 1
+        let r = t.runs[o.runs[i].to_u64()]
+        if r.tried & kind != 0 { break }
+        if r.marker != end.marker { continue }
+        // A run that can do both only fits when the two aren't a multiple of three together, or each is one.
+        let fits = !(r.closes || end.opens) || size % 3 == 0 || (size + t.rest(o.runs[i])) % 3 != 0
+        if fits { return i }
+    }
+    o.runs.len()
+}
+
+/// Makes a span of the last `size` characters of one run, the first of another, and what is between them.
+priv fn Inline.join(mut t: Inline, open: u32, close: u32, size: u32) {
+    t.spans.push(Span { size, next: t.runs[open.to_u64()].span })
+    t.runs[open.to_u64()].span = t.spans.len().to_u32() - 1
+    t.runs[open.to_u64()].begins += 1
+    t.runs[open.to_u64()].to -= size.to_u64()
+    t.runs[close.to_u64()].from += size.to_u64()
+    t.runs[close.to_u64()].ends += 1
+}

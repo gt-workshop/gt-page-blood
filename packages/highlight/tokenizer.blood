@@ -1,0 +1,271 @@
+/// Goes through the lines of a block of code and finds the scopes of each part, as vscode-textmate does.
+namespace highlight
+
+/// A rule that has started and not ended yet.
+struct Frame {
+    rule: u32
+    /// Where the search was when it started, and where `\G` matched then.
+    entered: u32
+    anchor: u32
+    /// Whether what starts it went up to the end of the line.
+    full: bool
+    /// The scanner for an end that depends on its start, or for what each further line has to match, from 1 on.
+    end: u32
+    /// The nodes of all its code, and of what is between its start and its end.
+    outer: u32
+    inner: u32
+}
+
+/// Places in the lines are numbers as [[highlight.regex.Lines]] gives them, over all lines of a block. 0 is no place.
+struct Tokenizer {
+    grammar: u32
+    lines: highlight.regex.Lines
+    frames: Vec<Frame>
+    /// How many of the frames are in use.
+    depth: u64
+    /// Where the matches that are being looked at and their groups are: the start and the end of each. A match inside of a
+    /// group of another one comes after that one.
+    places: Vec<u32>
+    /// The groups with names that are open, with the end and the node of each.
+    groups: Vec<u32>
+    /// In how many groups of others the search is.
+    inside: u32
+    /// Where the line starts, and from where on it takes 1,000 bytes.
+    line: u32
+    long: u32
+    /// Where the search goes on, up to where, and where `\G` matches. `first` says that `\A` matches where the line starts.
+    at: u32
+    end: u32
+    anchor: u32
+    first: bool
+    /// What was found out about the code.
+    spans: Spans
+}
+
+/// Stands for a rule where nothing was found. 0 is the end of the rule on top.
+priv const NOTHING: u32 = 0x3fff_ffff
+/// A group can be in a group of another match, and so on, this many times.
+priv const DEEPEST: u32 = 200
+
+fn Tokenizer.new() -> Tokenizer {
+    Tokenizer {
+        grammar: 0, lines: highlight.regex.Lines.new(), frames: [], depth: 0, places: [], groups: [], inside: 0
+        line: 0, long: 0, at: 0, end: 0, anchor: 0, first: true, spans: Spans.new()
+    }
+}
+
+/// Gets ready for a block.
+fn Tokenizer.start(mut t: Tokenizer, mut g: Grammars, grammar: u32) -> () {
+    g.begin(grammar)
+    t.grammar = grammar
+    t.lines.clear()
+    t.places.clear()
+    t.groups.clear()
+    t.depth = 0
+    t.first = true
+    let (rule, node) = (g.root(grammar), g.root_node(grammar))
+    t.push(Frame { rule, entered: 0, anchor: 0, full: false, end: 0, outer: node, inner: node })
+}
+
+/// Goes through the line from `from` to `to` in the text.
+fn Tokenizer.read(mut t: Tokenizer, mut g: Grammars, text: str, from: u64, to: u64) -> () {
+    t.line = t.lines.add(text, from, to).to_u32()
+    t.end = t.lines.end().to_u32()
+    t.long = t.lines.long_from(t.line.to_u64()).to_u32()
+    t.at = t.line
+    t.spans.start(t.line, from, to - from == (t.end - 1 - t.line).to_u64())
+    t.check(mut g)
+    t.scan(mut g)
+    t.spans.finish(t.lines, t.end - 1)
+    t.first = false
+}
+
+fn Tokenizer.push(mut t: Tokenizer, move frame: Frame) -> () {
+    if t.depth == t.frames.len() { t.frames.push(frame) } else { t.frames[t.depth] = frame }
+    t.depth += 1
+}
+
+/// Goes on with the text until its end, one match after the other.
+fn Tokenizer.scan(mut t: Tokenizer, mut g: Grammars) -> () {
+    while t.step(mut g) {}
+    t.cover(g, t.frames[t.depth - 1].inner, t.end)
+}
+
+/// Gives the text up to a place to a node.
+fn Tokenizer.cover(mut t: Tokenizer, g: Grammars, node: u32, to: u32) -> () {
+    t.spans.cover(t.lines, g.scopes.styles[node.to_u64()], to)
+}
+
+/// Finds the next match and what comes of it, and says whether there can be more.
+priv fn Tokenizer.step(mut t: Tokenizer, mut g: Grammars) -> bool {
+    let base = t.places.len()
+    let rule = t.search(mut g, base)
+    if rule == NOTHING { return false }
+    let moved = t.places[base + 1] > t.at
+    t.cover(g, t.frames[t.depth - 1].inner, t.places[base])
+    let more = if rule == 0 {
+        t.leave(mut g, base, moved)
+    } else if g.rules[rule.to_u64()].kind == MATCH {
+        t.pass(mut g, rule, base, moved)
+    } else {
+        t.enter(mut g, rule, base, moved)
+    }
+    if moved { t.at = t.places[base + 1]; t.first = false }
+    t.places.truncate(base)
+    more && !t.spans.failed
+}
+
+/// The rule on top ends.
+priv fn Tokenizer.leave(mut t: Tokenizer, mut g: Grammars, base: u64, moved: bool) -> bool {
+    let top = t.depth - 1
+    let node = t.frames[top].outer
+    t.frames[top].inner = node
+    let (rule, anchor) = (t.frames[top].rule, t.frames[top].anchor)
+    t.capture(mut g, rule, g.rules[rule.to_u64()].end_captures, base, node)
+    t.cover(g, node, t.places[base + 1])
+    t.anchor = anchor
+    // A rule that started and ended here without taking anything would do so forever.
+    if !moved && t.frames[top].entered == t.at { return false }
+    t.depth -= 1
+    true
+}
+
+/// A rule matches, and that is all of it.
+priv fn Tokenizer.pass(mut t: Tokenizer, mut g: Grammars, rule: u32, base: u64, moved: bool) -> bool {
+    let r = rule.to_u64()
+    let name = t.name(mut g, g.rules[r].name, base)
+    let node = g.names.within(name, t.frames[t.depth - 1].inner, mut g.scopes)
+    t.push(Frame { rule, entered: t.at, anchor: t.anchor, full: false, end: 0, outer: node, inner: node })
+    t.capture(mut g, rule, g.rules[r].captures, base, node)
+    t.cover(g, node, t.places[base + 1])
+    t.depth -= 1
+    if !moved && t.depth > 1 { t.depth -= 1 }
+    moved
+}
+
+/// A rule starts.
+priv fn Tokenizer.enter(mut t: Tokenizer, mut g: Grammars, rule: u32, base: u64, moved: bool) -> bool {
+    let r = rule.to_u64()
+    if g.rules[r].kind == BROKEN { t.spans.failed = true; return false }
+    let top = t.depth
+    let to = t.places[base + 1]
+    let name = t.name(mut g, g.rules[r].name, base)
+    let node = g.names.within(name, t.frames[top - 1].inner, mut g.scopes)
+    t.push(Frame { rule, entered: t.at, anchor: t.anchor, full: to == t.end, end: 0, outer: node, inner: node })
+    t.capture(mut g, rule, g.rules[r].captures, base, node)
+    t.cover(g, node, to)
+    t.anchor = to
+    let content = t.name(mut g, g.rules[r].content, base)
+    t.frames[top].inner = g.names.within(content, node, mut g.scopes)
+    if g.rules[r].open || g.rules[r].kind == WHILE {
+        let scanner = g.end_scanner(rule) { group => t.group(base, group) ?? "" }
+        t.frames[top].end = scanner + 1
+    }
+    if moved || !t.has_same(top) { return true }
+    t.depth -= 1
+    false
+}
+
+/// Whether the same rule started at the same place before, with nothing taken since then.
+priv fn Tokenizer.has_same(t: Tokenizer, top: u64) -> bool {
+    let i = top
+    while i > 0 && t.frames[i - 1].entered == t.frames[top].entered {
+        i -= 1
+        if t.frames[i].rule == t.frames[top].rule { return true }
+    }
+    false
+}
+
+// Searches.
+
+/// Looks for the first match of what can come next, and gives its rule. Its places are added to `places` from `base` on.
+priv fn Tokenizer.search(mut t: Tokenizer, mut g: Grammars, base: u64) -> u32 {
+    let top = t.depth - 1
+    let (rule, end) = (t.frames[top].rule, t.frames[top].end)
+    let found = NOTHING
+    // An end that depends on its start has a scanner of its own.
+    if end != 0 && g.rules[rule.to_u64()].kind == SPAN && t.find(mut g, end - 1) != NOTHING {
+        found = 0
+        t.take(g)
+    }
+    let scanner = g.scanner(rule)
+    if found == NOTHING || t.places[base] > t.at || g.rules[rule.to_u64()].last {
+        let other = t.find(mut g, scanner)
+        if other != NOTHING {
+            let from = g.engine.places[0]
+            if found == NOTHING || from < t.places[base] || from == t.places[base] && g.rules[rule.to_u64()].last {
+                t.places.truncate(base)
+                t.take(g)
+                found = other
+            }
+        }
+    }
+    let list = g.applied(t.grammar, t.frames[top].inner)
+    if list == 0 { found } else { t.search_injected(mut g, list, base, found) }
+}
+
+/// Looks for what is injected, and gives the rule of that if it comes before what was found.
+priv fn Tokenizer.search_injected(mut t: Tokenizer, mut g: Grammars, list: u32, base: u64, found: u32) -> u32 {
+    let n = t.grammar.to_u64()
+    // The best match so far is kept in `places` after the one that was found.
+    let middle = t.places.len()
+    let (best, order) = (NOTHING, 0u32)
+    for i in 0..g.all[n].lists[list.to_u64()].len() {
+        let k = g.all[n].lists[list.to_u64()][i].to_u64()
+        let scanner = g.scanner(g.all[n].injections[k].rule)
+        let other = t.find(mut g, scanner)
+        if other == NOTHING || best != NOTHING && g.engine.places[0] >= t.places[middle] { continue }
+        t.places.truncate(middle)
+        t.take(g)
+        best = other
+        order = g.all[n].injections[k].selector.order
+        if t.places[middle] == t.at { break }
+    }
+    let is_first = found == NOTHING || best != NOTHING && (t.places[middle] < t.places[base]
+        || order == 0 && t.places[middle] == t.places[base])
+    if best == NOTHING || !is_first {
+        t.places.truncate(middle)
+        return found
+    }
+    let count = t.places.len() - middle
+    for i in 0..count { t.places[base + i] = t.places[middle + i] }
+    t.places.truncate(base + count)
+    best
+}
+
+/// Looks for the patterns of a scanner, and gives the rule of the one that matches first.
+priv fn Tokenizer.find(mut t: Tokenizer, mut g: Grammars, scanner: u32) -> u32 {
+    let found = g.engine.find(scanner, t.lines, highlight.regex.Search {
+        line: t.line, from: t.at, long: t.end >= t.long, first: if t.first { t.line } else { 0 }
+        searched_from: if t.at == t.anchor { t.at } else { 0 }
+    })
+    if found == highlight.regex.NONE { NOTHING } else { g.targets[scanner.to_u64()][found.to_u64()] }
+}
+/// Keeps the places of what was found.
+fn Tokenizer.take(mut t: Tokenizer, g: Grammars) -> () { for place in g.engine.places { t.places.push(place) } }
+
+/// Ends the rules that only go on in lines that match their condition, and takes what those matched.
+priv fn Tokenizer.check(mut t: Tokenizer, mut g: Grammars) -> () {
+    t.anchor = if t.frames[t.depth - 1].full { t.line } else { 0 }
+    let count = t.depth
+    for i in 0..count {
+        let rule = t.frames[i].rule
+        let r = rule.to_u64()
+        if g.rules[r].kind != WHILE { continue }
+        if t.find(mut g, t.frames[i].end - 1) == NOTHING {
+            t.depth = i
+            return
+        }
+        let base = t.places.len()
+        t.take(g)
+        let (node, to) = (t.frames[i].inner, t.places[base + 1])
+        t.cover(g, node, t.places[base])
+        t.push(Frame { rule, entered: 0, anchor: 0, full: false, end: 0, outer: node, inner: node })
+        t.capture(mut g, rule, g.rules[r].end_captures, base, node)
+        t.depth -= 1
+        t.cover(g, node, to)
+        t.anchor = to
+        if to > t.at { t.at = to; t.first = false }
+        t.places.truncate(base)
+    }
+}

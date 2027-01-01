@@ -1,0 +1,168 @@
+/// Puts together what the person wrote and what others wrote at the same time.
+namespace google
+
+/// What came of it.
+@derive(Copy)
+pub enum Merged {
+    /// The document with both changes.
+    Both(doc.Node)
+    /// Both rewrote the same words. Google can put that together, because it knows each single change.
+    ByGoogle
+    /// They don't fit together, and the person has to decide.
+    Neither
+}
+
+/// The versions of a document that are put together.
+@derive(Copy)
+pub struct Versions {
+    /// What both started from.
+    pub base: doc.Node
+    /// What the person has in the editor.
+    pub ours: doc.Node
+    /// What Google has.
+    pub theirs: doc.Node
+    /// It isn't known whether Google took our last changes. Then the same words may be ours already.
+    pub is_uncertain: bool = false
+    /// What was there before our last change that Google took. Text that goes on from there stays beside it.
+    pub before: Option<doc.Node> = .None
+}
+
+/// Merges two versions as deep as both still have the same parts.
+pub fn merge(mut p: doc.Pool, v: Versions) -> Merged {
+    if p.eq(v.ours, v.base) || p.eq(v.ours, v.theirs) { return .Both(v.theirs) }
+    if !p.same_markup(v.ours, v.base) || !p.same_markup(v.theirs, v.base) { return .Neither }
+    if p.eq(v.theirs, v.base) { return .Both(v.ours) }
+    if p.type_of(v.base).is_textblock() { return if v.is_uncertain { .Neither } else { merge_text(mut p, v) } }
+    let count = p.count(v.base)
+    if p.count(v.theirs) != count || p.count(v.ours) != count { return .Neither }
+    let children: Vec<doc.Node> = []
+    for i in 0..count {
+        let before: Option<doc.Node> = if v.before is .Some(n) && p.count(n) == count { .Some(p.child(n, i)) } else { .None }
+        let inner = Versions { base: p.child(v.base, i), ours: p.child(v.ours, i), theirs: p.child(v.theirs, i), is_uncertain: v.is_uncertain, before }
+        match merge(mut p, inner) { .Both(n) => children.push(n), .ByGoogle => return .ByGoogle, .Neither => return .Neither }
+    }
+    .Both(p.with_content(v.theirs, p.fragment(children)))
+}
+
+/// Merges two versions of one paragraph, character by character.
+priv fn merge_text(mut p: doc.Pool, v: Versions) -> Merged {
+    for n in [v.base, v.ours, v.theirs] { if !is_plain(p, n) { return .Neither } }
+    let text = p.text_content(v.base)
+    let ours = align(mut p, text, v.ours)
+    let theirs = align(mut p, text, v.theirs)
+    let cuts = cuts_of(p, v.base, ours, theirs)
+    let both_add = !ours.added.is_empty() && !theirs.added.is_empty()
+    // Two rewrites can have letters of the old words in common, and both together would be a third word.
+    if both_add && both_remove(cuts, ours, theirs) { return .ByGoogle }
+    let goes_on = if both_add && v.before is .Some(n) && p.type_of(n).is_textblock() { ends_of_new(p.text_content(n), text) } else { [] }
+    let out: Vec<doc.Node> = []
+    for i in 0..cuts.len() {
+        add_new(mut out, p, added_at(theirs, cuts[i]), added_at(ours, cuts[i]), goes_on.contains(cuts[i]))
+        if i + 1 == cuts.len() { break }
+        let .Some(mine) = marks_at(ours, cuts[i]) else { continue }
+        let .Some(other) = marks_at(theirs, cuts[i]) else { continue }
+        let old = p.marks(p.child_after(v.base, cuts[i]).node ?? v.base)
+        out.push(p.text_node(text[cuts[i]..cuts[i + 1]].clone(), merge_marks(mut p, old, mine, other)))
+    }
+    .Both(p.with_content(v.theirs, p.fragment(out)))
+}
+/// Whether a paragraph is only text that can be changed.
+priv fn is_plain(p: doc.Pool, n: doc.Node) -> bool {
+    for i in 0..p.count(n) {
+        let child = p.child(n, i)
+        if !p.type_of(child).is_text() { return false }
+        let marks = p.marks(child)
+        for k in 0..marks.count() { if p.mark_at(marks, k).r#type() is .GoogleInsert | .GoogleDelete | .GoogleComment { return false } }
+    }
+    true
+}
+
+/// A version of a paragraph, seen from the text that both versions started from.
+priv struct Aligned {
+    /// Parts of the old text that are still there, with the marks that they have now.
+    kept: Vec<Kept> = []
+    /// What is new, by its place in the old text. So taking text away never takes what somebody else put into it.
+    added: Vec<Added> = []
+}
+@derive(Copy)
+priv struct Kept { from: u64, to: u64, marks: doc.Marks }
+@derive(Copy)
+priv struct Added { at: u64, nodes: doc.Fragment }
+
+priv fn align(mut p: doc.Pool, base: str, n: doc.Node) -> Aligned {
+    let out = Aligned {}
+    // How far into the old and into the new text everything is done.
+    let (old, new) = (0u64, 0u64)
+    for e in diff.edits(base, p.text_content(n)) {
+        add_kept(mut out, p, n, old, new, e.at)
+        if e.at < e.end { out.added.push(Added { at: e.from, nodes: p.cut(p.content(n), e.at, e.end) }) }
+        old = e.to
+        new = e.end
+    }
+    add_kept(mut out, p, n, old, new, p.content(n).size())
+    out
+}
+/// Adds what a paragraph has from `from` to `to`, which is at `old` in the old text.
+priv fn add_kept(mut out: Aligned, p: doc.Pool, n: doc.Node, old: u64, from: u64, to: u64) {
+    p.nodes_between(n, from, to) { run, start, _, _ =>
+        let first = std.num.max(start, from)
+        let last = std.num.min(start + p.size(run), to)
+        out.kept.push(Kept { from: old + first - from, to: old + last - from, marks: p.marks(run) })
+        false
+    }
+}
+/// The marks that a character of the old text has now, if it is still there.
+priv fn marks_at(a: Aligned, at: u64) -> Option<doc.Marks> {
+    for part in a.kept { if part.from <= at && at < part.to { return .Some(part.marks) } }
+    .None
+}
+priv fn added_at(a: Aligned, at: u64) -> Option<doc.Fragment> {
+    for part in a.added { if part.at == at { return .Some(part.nodes) } }
+    .None
+}
+
+/// Every place in the old text where something starts or ends. Between two of them it is the same all through.
+priv fn cuts_of(p: doc.Pool, base: doc.Node, ours: Aligned, theirs: Aligned) -> Vec<u64> {
+    let cuts: Vec<u64> = [0]
+    for i in 0..p.count(base) { cuts.push(cuts[i] + p.size(p.child(base, i))) }
+    add_cuts(mut cuts, ours)
+    add_cuts(mut cuts, theirs)
+    cuts.sort()
+    let out: Vec<u64> = []
+    for at in cuts { if out.is_empty() || out[out.len() - 1] != at { out.push(at) } }
+    out
+}
+priv fn add_cuts(mut cuts: Vec<u64>, a: Aligned) {
+    for part in a.kept {
+        cuts.push(part.from)
+        cuts.push(part.to)
+    }
+    for part in a.added { cuts.push(part.at) }
+}
+/// Whether something in the old text is gone from both versions.
+priv fn both_remove(cuts: Vec<u64>, ours: Aligned, theirs: Aligned) -> bool {
+    for i in 1..cuts.len() { if marks_at(ours, cuts[i - 1]) is .None && marks_at(theirs, cuts[i - 1]) is .None { break true } } else { false }
+}
+
+/// Where text ends that is in the new version and wasn't in the old one.
+priv fn ends_of_new(old: str, new: str) -> Vec<u64> { [e.end for e in diff.edits(old, new) if e.end > e.at] }
+/// Adds what both put in the same place. Google puts what it gets later first, unless ours goes on from what we wrote.
+priv fn add_new(mut out: Vec<doc.Node>, p: doc.Pool, theirs: Option<doc.Fragment>, ours: Option<doc.Fragment>, ours_first: bool) {
+    if theirs is .Some(a) && ours is .Some(b) && p.same_content(a, b) { return add_all(mut out, p, theirs) }
+    if ours_first { add_all(mut out, p, ours) }
+    add_all(mut out, p, theirs)
+    if !ours_first { add_all(mut out, p, ours) }
+}
+priv fn add_all(mut out: Vec<doc.Node>, p: doc.Pool, nodes: Option<doc.Fragment>) {
+    if nodes is .Some(f) { for n in p.nodes(f) { out.push(n) } }
+}
+
+/// The marks of text that is still in both versions. What only one of them changed is as that one has it.
+priv fn merge_marks(mut p: doc.Pool, old: doc.Marks, ours: doc.Marks, theirs: doc.Marks) -> doc.Marks {
+    if p.same_marks(old, ours) { return theirs }
+    if p.same_marks(old, theirs) { return ours }
+    let out = theirs
+    for mark in p.list_marks(old) { if !p.has_mark(ours, mark) { out = p.remove_mark(out, mark) } }
+    for mark in p.list_marks(ours) { if !p.has_mark(old, mark) { out = p.add_mark(out, mark) } }
+    out
+}

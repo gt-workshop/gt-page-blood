@@ -1,0 +1,101 @@
+/// What a browser sends to this computer. Anything may be in it, so that only what a browser would send is let in.
+namespace host.native
+
+/// The most bytes that the lines in front of a body may have, and a body, which is JSON from a page of ours.
+priv const MOST_HEAD: u64 = 32768
+priv const MOST_BODY: u64 = 1500000
+
+enum Reading {
+    /// The request isn't whole yet.
+    Partial,
+    Whole { visit: host.Visit },
+    /// It gets this status and nothing else.
+    Refused { status: u32 },
+}
+
+/// Reads a request to `address`, such as `127.0.0.1:9465`, from all that came so far.
+fn read_request(data: [u8], address: str) -> Reading {
+    try {
+        let end = head_end(data)?
+        if end == 0 { return .Partial }
+        let visit = read_head(data[0..end - 4])?
+        check_sender(visit, address)?
+        let size = body_size(visit)?
+        if data.len() - end < size { return .Partial }
+        visit.body = std.text.from_utf8_lossy(data[end..end + size])
+        .Whole { visit }
+    } catch { Odd { status } => .Refused { status } }
+}
+/// A request that no browser sends, and the status it gets.
+@derive(Copy)
+priv struct Odd { status: u32 }
+
+/// Where the body begins, behind the first empty line. 0 when that hasn't come yet.
+priv fn head_end(data: [u8]) -> u64 fails { Odd } {
+    for i in 4..std.num.min(data.len(), MOST_HEAD) + 1 { if data[i - 4..i] == [13, 10, 13, 10] { return i } }
+    if data.len() >= MOST_HEAD { fail Odd { status: 431 } }
+    0
+}
+
+priv fn read_head(data: [u8]) -> host.Visit fails { Odd } {
+    let lines = std.text.from_utf8_lossy(data).split("\r\n")
+    if lines.any({ line => std.bytes.of_str(line).any({ b => b < ' ' && b != '\t' || b == 127 }) }) { fail Odd { status: 400 } }
+    let words = lines[0].split(" ")
+    if words.len() != 3 || words[2] != "HTTP/1.1" && words[2] != "HTTP/1.0" { fail Odd { status: 400 } }
+    let (path, query) = read_target(words[1])
+    host.Visit {
+        id: 0
+        method: method_of(words[0]) ?? fail Odd { status: 404 }
+        path
+        query
+        headers: [read_header(lines[i])? for i in 1..lines.len()]
+    }
+}
+priv fn method_of(name: str) -> Option<host.Method> {
+    match name {
+        "GET" => .Some(.Get)
+        "HEAD" => .Some(.Head)
+        "POST" => .Some(.Post)
+        "PUT" => .Some(.Put)
+        "PATCH" => .Some(.Patch)
+        "DELETE" => .Some(.Delete)
+        _ => .None
+    }
+}
+/// A path, and what follows the `?`.
+priv fn read_target(text: str) -> (str, str) {
+    let parts = text.split_once("?") ?? return (text.clone(), "")
+    (parts.before.clone(), parts.after.clone())
+}
+priv fn read_header(line: str) -> (str, str) fails { Odd } {
+    let parts = line.split_once(":") ?? fail Odd { status: 400 }
+    // With a space in its name, others could read a header differently or not at all.
+    if parts.before == "" || !std.bytes.of_str(parts.before).all({ b => is_name_byte(b) }) { fail Odd { status: 400 } }
+    (parts.before.lower(), parts.after.trim().clone())
+}
+priv fn is_name_byte(b: u8) -> bool {
+    b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || std.bytes.of_str("!#$%&'*+-.^_`|~").any({ c => c == b })
+}
+
+/// Only a browser on this computer may ask, and only for a page of ours. A website can point a name of its own to this
+/// computer, and a program can pass on what comes from elsewhere, but not without saying so in one of these.
+priv fn check_sender(v: host.Visit, address: str) fails { Odd } {
+    let hosts = values_of(v, "host")
+    let is_passed_on = ["forwarded", "x-forwarded-for", "x-forwarded-host"].any({ name => !values_of(v, name).is_empty() })
+    let is_odd = !v.path.starts_with("/") || v.path.starts_with("//") || v.path.contains("\\") || v.query.contains("\\")
+    if hosts.len() != 1 || hosts[0] != address || is_passed_on || is_odd { fail Odd { status: 403 } }
+}
+/// Every value of a header.
+fn values_of(v: host.Visit, name: str) -> Vec<str> { [value.clone() for (own, value) in v.headers if own == name] }
+
+/// How long the body is. As in the original, only a POST has one that counts.
+priv fn body_size(v: host.Visit) -> u64 fails { Odd } {
+    if v.method != .Post { return 0 }
+    if !values_of(v, "transfer-encoding").is_empty() { fail Odd { status: 411 } }
+    let sizes = values_of(v, "content-length")
+    if sizes.is_empty() { return 0 }
+    if sizes.len() > 1 || sizes[0] == "" || !std.bytes.of_str(sizes[0]).all({ b => b >= '0' && b <= '9' }) { fail Odd { status: 400 } }
+    let size = std.num.parse_u64(sizes[0]) ?? MOST_BODY + 1
+    if size > MOST_BODY { fail Odd { status: 413 } }
+    size
+}
