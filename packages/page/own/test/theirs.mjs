@@ -9,7 +9,7 @@ const { Workspace } = await original(
 import { useState } from 'react';
 import { panelWidth } from '../editor/sidebar';
 import { documentVersion } from '../library/documents';
-import { defaultSettings, readSettings } from '../library/settings';
+import { loadSettings } from '../library/settings';
 import Frame from '../remix/Frame';
 import { useRevisions } from '../remix/useRevisions';
 import { useRules } from '../remix/useRules';
@@ -43,7 +43,7 @@ export function Workspace({ browser }) {
     remember('writing-width', next);
   }
   const [panel, setPanel] = useState(() => viewport >= 900 && preference('writing', true));
-  const [settings, setSettings] = useState(() => readSettings(preference('settings', null)) ?? defaultSettings);
+  const [settings, setSettings] = useState(() => loadSettings(preference('checks', null), preference('settings', null)));
   const [theme, setTheme] = useState('light');
   const [jump, setJump] = useState();
   const [generation, reset] = useState(0);
@@ -63,7 +63,7 @@ export function Workspace({ browser }) {
   function changeSettings({ target, disabled }) {
     const next = { target, disabled };
     setSettings(next);
-    if (!remember('settings', next)) setError(problems.rules);
+    if (!remember('checks', next)) setError(problems.rules);
   }
   const key = doc.id + ':' + generation;
   browser.shows(useCustomEditor ? key + custom.id : undefined);
@@ -252,6 +252,7 @@ export class Browser {
     });
     globalThis.localStorage = browser.local = new Storage();
     globalThis.sessionStorage = browser.session = new Storage();
+    browser.local.put('gt-page-checks', start.checks);
     browser.local.put('gt-page-settings', start.settings);
     browser.put(start.kept);
     browser.screen = new Screen(() => element(Workspace, { browser }), {
@@ -404,7 +405,7 @@ export class Browser {
       ],
       has_notes: panel,
       width: writingWidth,
-      settings: ['settings', 'writing', 'writing-width'].map((name) =>
+      settings: ['checks', 'settings', 'writing', 'writing-width'].map((name) =>
         kept(this.local, name)
       ),
       kept: [kept(this.local, 'build'), kept(this.session, 'previous-build')],

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { globSync, readFileSync } from 'node:fs';
 import test from 'node:test';
-import { defaultPlugins } from 'gt-grader/plugins';
+import { adverb, defaultPlugins } from 'gt-grader/plugins';
 import { formatMessage, locale } from '../src/editor/locale.ts';
 import { checkMessages } from '../src/editor/messages.en-US.ts';
 import { dialog, workspace } from '../src/workspace/messages.en-US.ts';
@@ -44,7 +44,7 @@ test('interpolated document titles stay literal even when they look like templat
 });
 
 test('all built-ins have local labels and a disabled check never changes the score', () => {
-  const expected = defaultPlugins.flatMap(({ name }) =>
+  const expected = [...defaultPlugins, adverb()].flatMap(({ name }) =>
     name === 'difficulty'
       ? ['difficulty.hard', 'difficulty.veryHard']
       : ['english.' + name]

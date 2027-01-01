@@ -3,7 +3,7 @@ import {
   language,
   type LABELS,
 } from '../../build/npm/en_us.js';
-import type { EnglishRules } from '../../en/src/types.js';
+import type { EnglishRules, OptionalEnglishRules } from '../../en/src/types.js';
 
 // Libraries that extend enUS need these names to emit their declarations.
 export type { Sentence, Word } from '../../build/grader/core.js';
@@ -13,7 +13,10 @@ type Labels = {
 };
 
 /** Shared English with American spellings and terms. */
-export const enUS = /* @__PURE__ */ language<EnglishRules>();
+export const enUS = /* @__PURE__ */ language<
+  EnglishRules,
+  OptionalEnglishRules
+>();
 
 /** US English labels keyed by fully qualified built-in issue types. */
 export const issueLabels: Labels & {
