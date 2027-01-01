@@ -10,6 +10,7 @@ import {
   png,
   quote,
 } from '../documents.mjs';
+import { dawn, mist } from '../foreign.mjs';
 import { film } from '../moving.mjs';
 
 export const covers = [
@@ -253,6 +254,32 @@ export const scenes = [
     async play({ wait, capture }) {
       await wait(1000);
       await capture('the upper half of its last frame is there');
+    },
+  },
+  {
+    // The original takes no file that says it is one. What is in the others is up to the browser.
+    name: 'an AVIF with the name of another format',
+    stored: {
+      documents: library({
+        title: 'Rivers',
+        content: [
+          p('Above the dawn.'),
+          image(address('image/png', dawn()), 'Dawn'),
+          p('Between them.'),
+          image(address('image/jpeg', mist(1)), 'Mist'),
+          p('Below the mist.'),
+        ],
+      }),
+    },
+    async play({ click, press, bring, clickText, capture }) {
+      await capture('both are there');
+      await click('img', 'Dawn');
+      await capture('selected');
+      await press('Backspace');
+      await clickText('Between', { side: 'end' });
+      bring({ name: 'dawn.webp', type: 'image/webp', bytes: dawn(3) });
+      await click('button', 'Insert image');
+      await capture('another one from a file');
     },
   },
   {
