@@ -13,9 +13,20 @@ priv struct Around {
     state: u32 = NONE
     /// The ways that go through a `finally`
     exits: Vec<Exit> = []
+    /// For the steps of a `finally`, the register for what the program is worth outside. `state` has what they say of it.
+    answer: u32 = NONE
 }
 @derive(Copy, Eq)
-priv enum AroundKind { Loop, Switch, Block, Walk, Finally }
+priv enum AroundKind {
+    Loop
+    Switch
+    Block
+    Walk
+    /// A `try` with a `finally`
+    Finally
+    /// The `finally` itself
+    Last
+}
 
 /// A way out of the current statement.
 @derive(Copy, Eq)
@@ -27,9 +38,10 @@ priv struct Exit {
 @derive(Copy, Eq)
 priv enum ExitKind { Break, Continue, Return }
 
-/// Iterators are closed when an error leaves the steps from `from` up to `to`.
+/// The steps that close the iterator in the registers `state` after an error, which `handler` sends there. They belong to
+/// `around`, the handler for the steps around the loop, if there is one.
 @derive(Copy)
-priv struct Closer { handler: u64, state: u32 }
+priv struct Closer { handler: u64, state: u32, around: u64 }
 
 priv fn leave_statement(mut k: Maker, label: Option<str>, is_break: bool) -> () {
     let i = k.around.len()
@@ -53,6 +65,7 @@ priv fn leave_to(mut k: Maker, exit: Exit, value: u32) -> () {
         if i == exit.to && exit.kind != .Return { break }
         let state = k.around[i].state
         if k.around[i].kind == .Walk { put(mut k, .Close, state, 0, 0) }
+        if k.around[i].kind == .Last { put(mut k, .Move, k.around[i].answer, state, 0) }
         if k.around[i].kind == .Finally {
             // What is in `finally` comes first, and goes on from there.
             let known = k.around[i].exits.find_index({ e => e == exit })
@@ -75,15 +88,24 @@ priv fn way_number(exit: u64) -> f64 { exit.to_f64() + 2.0 }
 
 /// Sends errors in the steps from `from` up to this one to step `target`.
 priv fn handle(mut k: Maker, from: u64, target: u64, register: u32) -> u64 {
+    let handler = k.code.handlers.len()
     k.code.handlers.push(Handler { from, to: here(k), target, register })
-    k.code.handlers.len() - 1
+    while k.loose.try_pop() is .Some(i) {
+        if k.code.handlers[k.closers[i].handler].from < from {
+            k.loose.push(i)
+            break
+        }
+        k.closers[i].around = handler
+    }
+    handler
 }
 /// Closes the iterator in `state` after an error in the steps from `from` on. The register after its three is free.
 priv fn close_after_error(mut k: Maker, from: u64, state: u32) -> () {
     let handler = handle(mut k, from, 0, state + 3)
-    k.closers.push(Closer { handler, state })
+    k.loose.push(k.closers.len())
+    k.closers.push(Closer { handler, state, around: NOWHERE })
 }
-/// Writes the steps for that, at the end of a function. From there an error goes on to what is around the loop, which can
+/// Writes the steps for that, at the end of a function. From there the error goes on to what is around the loop, which can
 /// be a loop again.
 priv fn write_closers(mut k: Maker) -> () {
     let closers = std.mem.take(mut k.closers)
@@ -92,16 +114,10 @@ priv fn write_closers(mut k: Maker) -> () {
         let from = here(k)
         put(mut k, .CloseQuietly, closer.state, 0, 0)
         put(mut k, .Throw, closer.state + 3, 0, 0)
-        if handler_around(k, closer.handler) is .Some(h) {
-            k.code.handlers.push(Handler { from, to: here(k), target: h.target, register: h.register })
-        }
+        if closer.around == NOWHERE { continue }
+        let Handler { target, register, .. } = k.code.handlers[closer.around]
+        k.code.handlers.push(Handler { from, to: here(k), target, register })
     }
-}
-/// Where errors go that leave the steps of a handler.
-priv fn handler_around(k: Maker, inner: u64) -> Option<Handler> {
-    let own = k.code.handlers[inner]
-    for h in k.code.handlers[inner + 1..] { if h.from <= own.from && h.to >= own.to { return .Some(h) } }
-    .None
 }
 
 priv fn try_statement(
@@ -123,12 +139,19 @@ priv fn try_statement(
     let _ = handle(mut k, from, here(k), state + 1)
     load(mut k, state, number_constant(mut k, BY_ERROR))
     set_label(mut k, start)
-    // What a program is worth, `finally` doesn't say.
-    let answer = k.answer
-    k.answer = NONE
-    statement(mut k, t, last)
-    k.answer = answer
+    finally(mut k, t, last)
     go_on(mut k, state, move exits)
+}
+/// Writes what comes last. Only when it leaves in its own way, it says what the program is worth.
+priv fn finally(mut k: Maker, t: script.syntax.Tree, body: u64) -> () {
+    if k.answer == NONE { return statement(mut k, t, body) }
+    let answer = k.answer
+    k.answer = take(mut k)
+    answer_nothing(mut k)
+    k.around.push(Around { kind: .Last, state: k.answer, answer })
+    statement(mut k, t, body)
+    let _ = k.around.try_pop()
+    k.answer = answer
 }
 /// After a `finally`, goes on with what led there.
 priv fn go_on(mut k: Maker, state: u32, move exits: Vec<Exit>) -> () {

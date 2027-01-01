@@ -44,8 +44,10 @@ export class Ours {
       memory: {
         earlier: () => ours.#earlier,
         keep: (now) => void (ours.#earlier = now),
-        takeAccount: () => !ours.#isAtWork && (ours.#isAtWork = true),
-        leaveAccount: () => void (ours.#isAtWork = false),
+      },
+      accounts: {
+        take: () => !ours.#isAtWork && (ours.#isAtWork = true),
+        leave: () => void (ours.#isAtWork = false),
       },
       browser: { open: (url) => void ours.opened.push(url) },
       visits: {
