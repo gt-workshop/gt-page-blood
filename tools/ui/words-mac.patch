@@ -1,18 +1,20 @@
 diff --git a/ui/mac/shell_mac.m b/ui/mac/shell_mac.m
-index 423c9a2..d7a40aa 100644
+index 423c9a2..97b0a8c 100644
 --- a/ui/mac/shell_mac.m
 +++ b/ui/mac/shell_mac.m
-@@ -209,6 +209,9 @@ static OSType mac_next_hotkey_signature(void) {
+@@ -209,6 +209,11 @@ static OSType mac_next_hotkey_signature(void) {
      _Atomic uint32_t   cursor_kind;
      UiMacA11y         *a11y;
      UiImeCursor        ime_cursor;
 +    // GT Page: where the letters of the unfinished text are, one for each UTF-16 unit and one for its end.
 +    UiImeCursor        ime_places[256];
 +    uint32_t           ime_place_count;
++    // GT Page: whether a key that somebody holds writes nothing any more, because the list of accents for it is open.
++    bool               ime_has_accents;
      UiImeBuf           ime_preedit;
      uint32_t           ime_preedit_sel_start;
      uint32_t           ime_preedit_sel_end;
-@@ -532,6 +535,7 @@ static void inbox_drop_stale_preedit_locked(MacShell *s) {
+@@ -532,6 +537,7 @@ static void inbox_drop_stale_preedit_locked(MacShell *s) {
      // events are self-contained clears marking cancellation boundaries and must stay intact.
      uint32_t dst = s->inbox_head;
      for (uint32_t src = s->inbox_head; src != s->inbox_tail; src = (src + 1u) % INBOX_CAP) {
@@ -20,7 +22,22 @@ index 423c9a2..d7a40aa 100644
          if (s->inbox[src].kind != UI_EV_PREEDIT || s->inbox[src].mods == 0u) {
              if (dst != src) s->inbox[dst] = s->inbox[src];
              dst = (dst + 1u) % INBOX_CAP;
-@@ -1918,6 +1922,30 @@ - (void)doCommandBySelector:(SEL)selector {
+@@ -1833,6 +1839,7 @@ - (void)insertText:(id)string replacementRange:(NSRange)replacementRange {
+     bool had_preedit = s->ime_preedit.len > 0u;
+     bool composed = had_preedit || s->ime_had_preedit;
+     bool repeat = s->ime_in_key && s->ime_key_repeat && !composed;
++    s->ime_has_accents = false; // GT Page
+     // GT Page: from bit 8 on, the commit says how many UTF-16 units before the cursor go for it.
+     uint32_t goes = composed ? 0u : ime_replaced_units(s, replacementRange);
+     s->ime_letter_len = 0u;
+@@ -1912,12 +1919,37 @@ - (void)doCommandBySelector:(SEL)selector {
+     if (!s) return;
+     [s->key_commands appendString:NSStringFromSelector(selector)]; // GT Page
+     pthread_mutex_lock(&s->mu);
++    s->ime_has_accents = false; // GT Page
+     s->ime_handled_key = false;
+     s->ime_key_repeat = false;
+     s->ime_letter_len = 0u;
      pthread_mutex_unlock(&s->mu);
  }
  
@@ -51,7 +68,7 @@ index 423c9a2..d7a40aa 100644
  - (void)setMarkedText:(id)string selectedRange:(NSRange)selectedRange replacementRange:(NSRange)replacementRange {
      BORROW_SHELL(s, self.shellHandle);
      if (!s) return;
-@@ -1965,6 +1993,7 @@ - (void)setMarkedText:(id)string selectedRange:(NSRange)selectedRange replacemen
+@@ -1965,6 +1997,7 @@ - (void)setMarkedText:(id)string selectedRange:(NSRange)selectedRange replacemen
      if (inbox_tail_is_preedit_clear_locked(s)) {
          s->inbox_tail = (s->inbox_tail + INBOX_CAP - 1u) % INBOX_CAP;
      }
@@ -59,7 +76,7 @@ index 423c9a2..d7a40aa 100644
      bool pushed = inbox_push_locked(s, (HostEvent){
          .kind = UI_EV_PREEDIT,
          .mods = copy_len | goes << 24,
-@@ -2097,7 +2126,15 @@ - (nullable NSAttributedString *)attributedSubstringForProposedRange:(NSRange)ra
+@@ -2097,7 +2130,15 @@ - (nullable NSAttributedString *)attributedSubstringForProposedRange:(NSRange)ra
  }
  
  - (NSArray<NSAttributedStringKey> *)validAttributesForMarkedText {
@@ -76,7 +93,7 @@ index 423c9a2..d7a40aa 100644
  }
  
  - (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(nullable NSRangePointer)actualRange {
-@@ -2106,13 +2143,19 @@ - (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(nullable NSRang
+@@ -2106,13 +2147,19 @@ - (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(nullable NSRang
      if (!s) return NSZeroRect;
      pthread_mutex_lock(&s->mu);
      UiImeCursor c = s->ime_cursor;
@@ -97,7 +114,38 @@ index 423c9a2..d7a40aa 100644
      if (!self.window) return vr;
      NSRect wr = [self convertRect:vr toView:nil];
      return [self.window convertRectToScreen:wr];
-@@ -5161,6 +5204,11 @@ uint64_t blood_ui_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, uint6
+@@ -3900,6 +3947,10 @@ static uint64_t blood_ui_poll_impl(
+                             bool ime_on = key_tries_ime(
+                                 mods, named, dst->ime_cursor.active != 0u,
+                                 dst->ime_preedit.len > 0u);
++                            // GT Page: such a list takes the arrows, Enter and Escape too. What it has no use for comes back as a command.
++                            if (ime_on && e.isARepeat) dst->ime_has_accents = true;
++                            bool for_accents = !ime_on && dst->ime_has_accents && dst->ime_cursor.active != 0u && (named != 0 || (mods & UI_MOD_CMD) == 0u);
++                            if (for_accents) ime_on = true;
+                             // GT Page: AppKit is asked about the other keys too then, as Chromium does it for everybody.
+                             bool asks = dst->ime_cursor.active != 0u && has_own_keys();
+                             dst->key_commands = asks ? [NSMutableString new] : nil;
+@@ -3926,11 +3977,18 @@ static uint64_t blood_ui_poll_impl(
+                                     pthread_mutex_lock(&dst->mu);
+                                     has_commands = dst->key_commands.length > 0u; // GT Page: they come even behind a longer text
+                                     by_ime = dst->ime_handled_key && !has_commands;
++                                    // GT Page: as Chromium does it, the program hears of a key too that the list has taken, as long as there
++                                    // is no unfinished letter. So Enter makes a new line in a document, and closes only the list in a field.
++                                    bool is_heard = by_ime && for_accents && dst->ime_has_accents && !dst->ime_had_preedit && dst->ime_preedit.len == 0u;
++                                    if (is_heard) {
++                                        dst->key_commands = [@"noop:" mutableCopy];
++                                        by_ime = false;
++                                    }
+                                     dst->ime_in_key = false;
+                                     dst->ime_had_preedit = false;
+                                     dst->ime_key_repeat = false;
+                                     pthread_mutex_unlock(&dst->mu);
+-                                    if (asks && !by_ime) push_key_commands(dst, ts); // GT Page
++                                    if ((asks && !by_ime) || is_heard) push_key_commands(dst, ts); // GT Page
+                                     dst->key_commands = nil;
+                                     dst->key_types = nil;
+                                 }
+@@ -5161,6 +5219,11 @@ uint64_t blood_ui_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, uint6
      pthread_mutex_lock(&s->mu);
      deactivated = (s->ime_cursor.active != 0u && next.active == 0u);
      s->ime_cursor = next;
@@ -109,7 +157,7 @@ index 423c9a2..d7a40aa 100644
      if (next.active == 0u) {
          ui_ime_buf_clear(&s->ime_preedit);
          s->ime_preedit_sel_start = 0u;
-@@ -5175,6 +5223,12 @@ uint64_t blood_ui_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, uint6
+@@ -5175,6 +5238,12 @@ uint64_t blood_ui_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, uint6
              [s->metal_view.inputContext discardMarkedText];
          }
      }
