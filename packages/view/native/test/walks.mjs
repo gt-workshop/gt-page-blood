@@ -1,10 +1,12 @@
 // Random pages with everything that can have the focus, and somebody who goes through them with the keys and the mouse while
 // the program changes what it shows. What we know to be different stays out:
 // - Areas that scroll keep what is seen in place when something appears above it (`overflow-anchor`).
-// - `details` that the program draws open stay closed once somebody has closed them, and what is in them has an order of its
-//   own for Tab when it has numbers above 0.
+// - `details` that the program draws open stay closed once somebody has closed them.
+// - No element asks Tab to come earlier (`tabindex` above 0). None of our pages does, and after a press beside everything or
+//   in `details` Chrome has an order of its own for them.
 // - Home and End in a field first scroll what is around it.
-// - A radio button is a circle that somebody can only press inside. In Chrome its corners belong to it.
+// - `details` have no `tabindex`. With -1 Chrome goes past all that is in them.
+// - A dialog that the program leaves there after Escape closes with the next Escape in Chrome, and stays in the window.
 // - Where the program takes back what somebody writes, an element around the field hears that it is gone again.
 // - The program never selects what is in a field, which scrolls nothing in Chrome, and text areas show all of their text.
 import { randomFrom } from '../../../lines/native/test/paragraphs.mjs';
@@ -17,8 +19,11 @@ const CSS = `
   div, a, summary, label { min-height: 12px }
   fieldset { margin: 0; padding: 0; border: 0; min-width: 0 }
   details, summary { display: block }
+  summary::before { display: none }
   details:not([open]) > :not(summary) { display: none }
   input, textarea { box-sizing: border-box }
+  /* As in ours, where nobody can press its corners. */
+  input[type='radio'] { border-radius: 50% }
   textarea { height: 90px }
   dialog { position: fixed; inset: 0; width: 320px; height: fit-content; max-width: none; max-height: 400px; box-sizing: border-box;
     margin: auto; margin-top: var(--dialog-top, auto); padding: 0; border: 1px solid #888; background: #fff; overflow: auto }
@@ -36,9 +41,7 @@ const HEARS = ['Focus', 'Blur', 'Click', 'KeyDown', 'Input', 'Change'];
 /** What can keep people from an element, or lead them there. */
 const MARKS = [
   [6, ['tabindex', '-1']],
-  [5, ['tabindex', '0']],
-  [2, ['tabindex', '1']],
-  [2, ['tabindex', '2']],
+  [7, ['tabindex', '0']],
   [5, ['hidden', '']],
   [5, ['inert', '']],
   [5, ['class', 'unseen']],
@@ -127,11 +130,9 @@ function element(r, page, depth) {
   return r.mostly(kinds)();
 }
 
-const linesOf = (one, depth, isInDetails = false) => {
+const linesOf = (one, depth) => {
   const marks = one.marks.filter(
-    ([name, value]) =>
-      !one.given.some(([other]) => other === name) &&
-      !(isInDetails && name === 'tabindex' && Number(value) > 0)
+    ([name]) => !one.given.some(([other]) => other === name)
   );
   const isMarked = ([name]) => name === 'class';
   const isAround = one.inside.length > 0;
@@ -144,9 +145,7 @@ const linesOf = (one, depth, isInDetails = false) => {
       given: [...one.given, ...marks.filter((mark) => !isMarked(mark))],
       hears: one.hears.filter((kind) => !(isAround && kind === 'Input')),
     }),
-    ...one.inside.flatMap((child) =>
-      linesOf(child, depth + 1, isInDetails || one.tag === 'details')
-    ),
+    ...one.inside.flatMap((child) => linesOf(child, depth + 1)),
   ];
 };
 const DIALOG = {
@@ -207,7 +206,9 @@ function change(r, page) {
       () => {
         const one = r.of(everything(shown.flat()));
         if (one.tag === 'label' || one.given[0]?.[1] === 'radio') return;
-        one.marks = one.marks.length > 0 ? [] : [r.mostly(MARKS)];
+        const fits = ([, [name]]) =>
+          one.tag !== 'details' || name !== 'tabindex';
+        one.marks = one.marks.length > 0 ? [] : [r.mostly(MARKS.filter(fits))];
       },
     ],
     [2, () => (page.isAsking = !page.isAsking && !page.menuAt)],
@@ -258,15 +259,28 @@ export function walk(seed, length = 40) {
       ].flat()
     );
   const names = () => shown().map(({ name }) => name);
-  const press = () => {
-    const { name, given } = r.of(shown());
-    const isRound = given[0]?.[1] === 'radio';
-    return click(name, r.of([2, 5, 40]), r.of(isRound ? [6, 10] : [2, 6, 10]));
+  const press = () =>
+    click(
+      r.of(names()),
+      ...r.of([
+        [2, 6],
+        [5, 2],
+        [5, 6],
+        [5, 10],
+        [40, 2],
+        [40, 6],
+      ])
+    );
+  const hit = () => {
+    const name = r.mostly(KEYS);
+    if (name !== 'Escape' || !page.isAsking) return key(name);
+    page.isAsking = false;
+    return [key(name), draw(page)];
   };
   const steps = [draw(page)];
   const act = () =>
     r.mostly([
-      [60, () => key(r.mostly(KEYS))],
+      [60, hit],
       [16, press],
       [3, () => mouse('move', r.of(names()), 5, 5)],
       [

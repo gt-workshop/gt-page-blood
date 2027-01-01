@@ -23,16 +23,19 @@ const PAGE = `<!doctype html><html lang=en><meta charset=utf-8><style>
 
 /**
  * Opens Chrome as it is on a screen with `scale` pixels to a CSS pixel. Playwright's own way to ask for a scale lays
- * pages out without it, which puts letters in other places.
+ * pages out without it, which puts letters in other places. With CHROME=playwright it is the browser that Playwright
+ * brings, as in the scenes of the app. That one is newer and faster than the one that is installed.
  */
 export async function openChrome(scale = 2) {
   const { chromium } = createRequire(join(root, 'apps/desktop/package.json'))(
     'playwright-core'
   );
   const browser = await chromium.launch({
-    channel: 'chrome',
+    channel: process.env.CHROME === 'playwright' ? undefined : 'chrome',
     args: [
       `--force-device-scale-factor=${scale}`,
+      // Newer ones let tabs go further.
+      '--disable-blink-features=TabStopThresholdCh',
       '--window-size=1600,1600',
       '--hide-scrollbars',
     ],
@@ -317,6 +320,8 @@ function measure(paragraphs) {
       if (q.moves) {
         const [from, ...steps] = q.moves;
         const selection = getSelection();
+        // Chrome forgets from where it moved up or down only when it isn't there any more.
+        selection.removeAllRanges();
         selection.collapse(...placeOf(nodes, root, from));
         return steps.map((step) => {
           selection.modify('move', ...MOVES[step]);

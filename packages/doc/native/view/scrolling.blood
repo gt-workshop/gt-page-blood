@@ -19,9 +19,9 @@ pub enum Goal {
 /// The room that ProseMirror leaves beside the cursor.
 priv const BESIDE: f64 = 5.0
 
-/// What somebody should see: the selection, the cursor of a browser, what is between two positions, or what [[reveal_marked]] is
-/// about.
-enum Sight { Selected, Cursor, Between(u64, u64), Marked { at: u64, name: view.Attr, value: str } }
+/// What somebody should see: the selection, the cursor of a browser, where a key has moved that one before ProseMirror selects
+/// something, what is between two positions, or what [[reveal_marked]] is about.
+enum Sight { Selected, Cursor, Moved(Ends), Between(u64, u64), Marked { at: u64, name: view.Attr, value: str } }
 struct Wish { sight: Sight, goal: Goal }
 
 /// Scrolls until somebody can see what is between two positions, or the block that starts at the first of them.
@@ -34,7 +34,10 @@ pub fn View.reveal(
 /// The same for the selection, after an edit that wants it to be seen. Browsers have a way of their own for the moves that
 /// they make, and come before ProseMirror.
 fn View.reveal_selection(mut v: View) {
-    v.wish = .Some(Wish { sight: .Selected, goal: if v.hands.is_moving { .Needed } else { .Near(BESIDE) } })
+    v.wish = .Some(match v.hands.moved_to {
+        .Some(ends) => Wish { sight: .Moved(ends), goal: .Needed }
+        .None => Wish { sight: .Selected, goal: .Near(BESIDE) }
+    })
 }
 
 /// Shows somebody who has come to the document with a key where they are.
@@ -65,7 +68,7 @@ fn View.grant(mut v: View, p: doc.Pool, mut screen: view.native.Screen) needs { 
         return v.glide_to(mut screen, at.id, above, at.at.y - above - s.room.y)
     }
     v.scroll_by(p, mut screen, way_to(at.at, s.room, w.goal), .Some(at.id))
-    if w.sight is .Selected && w.goal is .Needed {
+    if w.sight is .Moved(_) {
         v.wish = .Some(Wish { sight: .Selected, goal: .Near(BESIDE) })
         v.grant(p, mut screen)
     }
@@ -121,6 +124,16 @@ fn View.scroller(v: View, screen: view.native.Screen) -> Option<Scroller> {
     }
     .None
 }
+/// Whether an element that scrolls around the document keeps the keys for that to itself, also when there is nothing more to
+/// see in it (`overscroll-behavior`).
+fn View.keeps_scroll(v: View, screen: view.native.Screen) -> bool {
+    let at = screen.around(screen.named(v.name))
+    while at != view.NOWHERE {
+        if screen.look(at) is .Some(look) && look.style.frame.overflow_y is .Auto && look.style.frame.keeps_scroll_y { return true }
+        at = screen.around(at)
+    }
+    false
+}
 
 /// Where something is in the window, and the block that it is in.
 @derive(Copy)
@@ -133,8 +146,9 @@ priv fn View.place_of(
     for _ in 0..3 {
         let wanted: Vec<u32> = []
         let found = match w.sight {
-            .Selected => v.selected_at(screen, w.goal, mut wanted)
-            .Cursor => v.cursor_of_browser(screen, mut wanted)
+            .Selected => v.selected_at(mut wanted)
+            .Cursor => v.cursor_of_browser(screen, v.hands.ends, mut wanted)
+            .Moved(ends) => v.cursor_of_browser(screen, ends, mut wanted)
             .Between(from, to) => v.between(from, to, mut wanted)
             .Marked { at, name, value } => v.marked(at, name, value, mut wanted)
         }
@@ -155,32 +169,43 @@ priv fn View.between(v: View, from: u64, to: u64, mut wanted: Vec<u32>) -> Optio
     .Some(Spotted { at: paint.between(a.x, a.y, b.right(), std.num.max(a.bottom(), b.bottom())).moved(v.x, v.y), id: v.paper.block_around(from)?.id })
 }
 /// What is selected, if that is a node, or else the end of the selection that somebody moves.
-priv fn View.selected_at(v: View, screen: view.native.Screen, goal: Goal, mut wanted: Vec<u32>) -> Option<Spotted> {
+priv fn View.selected_at(v: View, mut wanted: Vec<u32>) -> Option<Spotted> {
     let s = v.shown.selection
-    if goal is .Needed { return v.cursor_of_browser(screen, mut wanted) }
     if s is .Node { from, to } {
         if v.paper.block_at(from) is .Some(f) { return v.between(f.pos, f.pos, mut wanted) }
         let all: Option<paint.Rect> = .None
         for r in v.paper.rects(from, to, mut wanted) { all = if all is .Some(one) { .Some(one.joined(r)) } else { .Some(r) } }
         return .Some(Spotted { at: all?.moved(v.x, v.y), id: v.paper.block_around(from)?.id })
     }
-    let f = v.paper.block_around(s.head())?
+    let f = match v.paper.block_around(s.head()) {
+        .Some(f) if f.kind.is_textblock() => f
+        _ => return v.edge_at(s.head(), mut wanted)
+    }
     let .Some(body) = v.paper.body(f.id) else {
         wanted.push(f.id)
         return .None
     }
-    let at = v.paper.cursor(s.head(), .After, mut wanted)?
+    let at = v.paper.place_at(s.head(), mut wanted)?
     // Without a letter, the line says how high it is.
     let high = if f.size > 2 { at } else { paint.rect(at.x, at.y + (at.h - body.line) / 2.0, at.w, body.line) }
     .Some(Spotted { at: high.moved(v.x, v.y), id: f.id })
 }
+/// A position between blocks, such as the end when everything is selected: the upper edge of the block after it, or the lower
+/// one of the block before it if that is the last one in there.
+priv fn View.edge_at(v: View, pos: u64, mut wanted: Vec<u32>) -> Option<Spotted> {
+    let after = v.paper.block_at(pos)
+    let f = after ?? v.paper.block_before(pos)?
+    if v.paper.body(f.id) is .None { wanted.push(f.id) }
+    let y = if after is .Some(_) { f.at.y } else { f.at.bottom() }
+    .Some(Spotted { at: paint.rect(f.at.x, y, f.at.w, 0.0).moved(v.x, v.y), id: f.id })
+}
 /// The cursor as a browser has it, on whole pixels of the screen.
-priv fn View.cursor_of_browser(v: View, screen: view.native.Screen, mut wanted: Vec<u32>) -> Option<Spotted> {
-    let pos = v.hands.ends.head.pos()
+priv fn View.cursor_of_browser(v: View, screen: view.native.Screen, ends: Ends, mut wanted: Vec<u32>) -> Option<Spotted> {
+    let pos = ends.head.pos()
     let f = v.paper.block_around(pos) ?? v.paper.block_at(pos) ?? v.paper.block_before(pos)?
     if v.paper.body(f.id) is .None { wanted.push(f.id) }
     if !wanted.is_empty() { return .None }
-    let .Some((at, _)) = v.cursor_now(screen) else { return .None }
+    let at = v.cursor_at(screen, ends)?
     let scale = screen.window.scale
     let (top, bottom) = (std.f64.floor(at.y * scale) / scale, std.f64.ceil(at.bottom() * scale) / scale)
     .Some(Spotted { at: paint.between(at.x, top, at.right(), bottom), id: f.id })

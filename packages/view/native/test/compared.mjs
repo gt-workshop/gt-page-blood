@@ -18,9 +18,11 @@ export function differences(theirs, ours) {
   say('focus-visible', theirs.isShown, ours.isShown);
   say('wrong', theirs.wrong, ours.wrong);
   say('open', theirs.open, ours.open);
-  // The window of a page hears that it is left when Tab goes on in Chrome's own toolbar.
+  // What gets the focus back from Chrome's own toolbar had it from nobody in the page.
   const heard = (log) =>
-    once(log).filter((line) => !theirs.isOut || !/ Dismiss\b/.test(line));
+    once(log).map((line) =>
+      theirs.isOut ? line.replace(/ Focus true$/, ' Focus false') : line
+    );
   say('log', heard(theirs.log), heard(ours.log));
   say('fields', theirs.fields, ours.fields);
   for (const kind of ['places', 'scrolled']) {
@@ -68,7 +70,8 @@ export function nameOf(step) {
 
 /**
  * Plays every session, and gives how many steps were the same and the first difference of each. `isKnown` says whether we
- * know a difference already. The session ends there as well, because all that follows can come from it.
+ * know a difference already, from its sentence, the step, and what Chrome shows after that step and before it. The session
+ * ends there as well, because all that follows can come from it.
  */
 export async function compare(
   sessions,
@@ -83,14 +86,20 @@ export async function compare(
       const [n, session] = waiting.shift();
       let different = [];
       let focus = '';
+      let before;
       const theirs = await page.play(session, (seen, i) => {
-        // From the only stop of a page Tab comes back to it in Chrome, and never leaves it in the window of an app.
-        if (seen.isOut && seen.focus === focus) return false;
+        // After the last stop Tab goes on in Chrome's own toolbar, and never leaves the window of an app. A page with something
+        // open hears of that and shows itself again. And from its only stop Tab comes back to the same one, as it does where
+        // nothing is a stop.
+        const hearsIt = seen.log.some((line) => / Dismiss\b/.test(line));
+        if (seen.isOut && (hearsIt || ['', focus].includes(seen.focus)))
+          return false;
         focus = seen.focus;
         const all = differences(seen, ours[n][i]);
         different = all.filter(
-          (what) => !isKnown(what, session.steps[i], seen)
+          (what) => !isKnown(what, session.steps[i], seen, before)
         );
+        before = seen;
         return all.length === 0;
       });
       found.sessions++;

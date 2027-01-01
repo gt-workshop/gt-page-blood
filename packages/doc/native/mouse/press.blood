@@ -2,6 +2,7 @@
 namespace doc.native
 
 /// A button of the mouse that is down in the document.
+@derive(doc.Holder)
 priv struct Press {
     /// Where it went down, which is where the selection starts, or a drag.
     first: Hit
@@ -68,16 +69,20 @@ priv fn handle_at(p: doc.Pool, now: Shown, hit: Hit) -> Option<u64> {
 /// Whether a node of this type can be dragged without being selected first.
 priv fn is_draggable(t: doc.Type) -> bool { t is .Image }
 
+/// A mouse that has gone farther than this doesn't click any more, and selects also where it could have dragged something.
+const JUMP: f64 = 8.0
+
 /// Goes on with a button that is down.
 pub fn Hands.pull<S: Places>(mut h: Hands, mut s: S, mut p: doc.Pool, now: Shown, at: Pointer) -> Outcome {
     let .Some(k) = h.press.take() else { return .Nothing }
     let far = std.f64.max((k.at.x - at.x).abs(), (k.at.y - at.y).abs())
     let drags = k.may_drag && k.waits.is_dragging(at.time - k.at.time, far)
     if drags && now.can_drag {
-        h.start_drag(mut s, mut p, now, k)
-        return .Done
+        // ProseMirror has selected something up to there when Chrome starts the drag.
+        let done: Outcome = if far > JUMP && s.hit(p, at.x, at.y) is .Some(there) { h.select_to(mut s, mut k, mut p, now, there) } else { .Done }
+        return h.start_drag(mut s, mut p, now, k, move done)
     }
-    if !k.has_moved && far > 8.0 {
+    if !k.has_moved && far > JUMP {
         k.has_moved = true
         k.may_drag = false
         k.handle = .None
@@ -86,11 +91,15 @@ pub fn Hands.pull<S: Places>(mut h: Hands, mut s: S, mut p: doc.Pool, now: Shown
     let outcome: Outcome = .Done
     if !k.may_drag && hit is .Some(there) { outcome = h.select_to(mut s, mut k, mut p, now, there) }
     // Where a drag isn't allowed, Chrome does nothing with the move that would have started it, and selects from the next on.
-    if drags { k.waits.drags = .Some(false) } else if k.waits.is_chromes {
-        outcome = h.extend_waiting(mut k, p, s.hidden(), now, move outcome, hit)
+    if drags { k.waits.drags = .Some(false) } else if k.waits.is_chromes && k.look_up_first(mut s, p, now.doc) is .Some(first) {
+        outcome = h.extend_waiting(mut k, p, s.hidden(), now, move outcome, first, hit ?? first)
     }
     h.press = .Some(move k)
     outcome
+}
+/// What is where the mouse went down. That can be something else once somebody has changed the document.
+priv fn Press.look_up_first<S: Places>(k: Press, mut s: S, p: doc.Pool, d: doc.Node) -> Option<Hit> {
+    if d == k.doc { .Some(k.first) } else { s.hit(p, k.at.x, k.at.y) }
 }
 /// Says that the page was scrolled under the mouse, which is somewhere else on it now although nobody has moved it.
 pub fn Hands.scrolled(mut h: Hands, by: f64) {
@@ -134,7 +143,10 @@ priv fn Hands.select_to<S: Places>(
     let d = now.doc
     let .Some(found) = k.range_at(p, d, hit, is_first) else { return .Done }
     let sel = found
-    if is_first && !k.at.held.shift { k.anchor = .Some(Extent { from: sel.from(), to: sel.to() }) } else {
+    if is_first && !k.at.held.shift {
+        k.anchor = .Some(Extent { from: sel.from(), to: sel.to() })
+        k.anchor_doc = d
+    } else {
         k.find_anchor(mut s, p, d)
         if k.anchor is .Some(anchor) { sel = with_anchor(p, d, sel, anchor) }
     }

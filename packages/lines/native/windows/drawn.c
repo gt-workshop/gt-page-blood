@@ -13,6 +13,8 @@ typedef struct {
   // The space behind each letter, counted in sizes of the font.
   float spacing;
   bool is_leaned, is_tabular, has_no_ligatures;
+  // Whether some letters have colors of their own.
+  bool has_colors;
   // It in each size that it was asked for.
   Face *sizes;
 } Drawn;
@@ -58,7 +60,7 @@ void *lines_drawn_open(const char *name, size_t size) {
   *drawn = (Drawn){
     .font = { .letters = letters, .weight = wanted.is_of_system ? 0 : weight_in(&wanted), .units = all.units_per_em },
     .thick = wanted.is_thickened ? open_wanted(&wanted, wanted.made_up | MADE_BOLD) : NULL,
-    .spacing = wanted.spacing, .is_leaned = wanted.is_leaned
+    .spacing = wanted.spacing, .is_leaned = wanted.is_leaned, .has_colors = has_table(letters, NAME('C', 'O', 'L', 'R'))
   };
   open_designed(&drawn->font);
   return drawn;
@@ -135,5 +137,7 @@ uint32_t lines_drawn_shade(uint32_t color) { return shade_of(color); }
 bool lines_drawn_pixels(void *font, float size, uint32_t glyph, uint32_t quarter, uint32_t shade, Covered *out) {
   Drawn *drawn = font;
   const Face *face = in_size(drawn, size);
-  return face && draw_pixels(face, drawn->thick ? drawn->thick : drawn->font.letters, glyph, quarter, shade, out);
+  if (!face) return false;
+  if (drawn->has_colors && draw_colored(face, glyph, quarter, shade, out)) return true;
+  return draw_pixels(face, drawn->thick ? drawn->thick : drawn->font.letters, glyph, quarter, shade, out);
 }
