@@ -1,0 +1,73 @@
+/// Links that appear by themselves, when someone types an address and then a space or Enter.
+namespace page.editor.links
+
+/// The edit that makes a link of the address right before the cursor, when `change` has just ended it. `before` is what
+/// was selected before that change, and `now` comes after it. Nothing that is pasted, composed, undone or changed from
+/// outside becomes a link. Undo takes back the link alone at first, and leaves what was typed.
+pub fn auto_link(now: doc.State, mut p: doc.Pool, before: doc.Selection, change: doc.Transaction) -> Option<doc.Transaction> {
+    if !change.is_generic() || !change.doc_changed() || !before.is_empty() || !now.selection.is_empty() { return .None }
+    let (was, at) = (before.from(), now.selection.from())
+    if at <= was || change.mapping.map(was) != at || change.mapping.map(was, .Before) != was { return .None }
+    let end = end_of_word(p, now.doc, p.resolve(now.doc, at), was)?
+    let line = end.parent()
+    if !p.type_of(line).allows_marks() { return .None }
+    let found = address_before(p.text_between(line, 0, end.parent_offset, doc.Gaps { leaves: "\n" }))?
+    let target = Target { from: end.pos - found.back, to: end.pos - found.back + found.size }
+    // A component of MDX can start or end in the middle of the word.
+    if link_text(p, now, target) is .None { return .None }
+    for mark in [doc.MarkType.Link, doc.MarkType.Code, doc.MarkType.MdxInline] {
+        if p.range_has_mark_type(now.doc, target.from, target.to, mark) { return .None }
+    }
+    let tr = now.tr()
+    (try tr.add_mark(mut p, target.from, target.to, .Link { href: found.href, title: .None })).ok()?
+    tr.set_stored_marks(now.stored_marks)
+    tr.close_history = true
+    tr.append_to(change)
+    .Some(tr)
+}
+
+/// Where the word ends that was finished. After Enter the cursor is at the start of a new line, and the word is where the
+/// cursor `was`. Otherwise it is before the space that was typed, even if a browser gave it together with the text.
+priv fn end_of_word(p: doc.Pool, root: doc.Node, cursor: doc.ResolvedPos, was: u64) -> Option<doc.ResolvedPos> {
+    if cursor.parent_offset == 0 { return .Some(p.resolve(root, was)) }
+    let last = character_before(p, cursor)
+    if chars.is_space(last) { .Some(p.resolve(root, cursor.pos - chars.width(last))) } else { .None }
+}
+/// The character right before a position, or [[chars.END]] when that isn't text.
+priv fn character_before(p: doc.Pool, at: doc.ResolvedPos) -> u32 {
+    let (line, i, inside) = (at.parent(), at.index(at.depth), at.text_offset())
+    if inside > 0 { return chars.before(p.text(p.child(line, i)), inside) }
+    if i == 0 || !p.type_of(p.child(line, i - 1)).is_text() { return chars.END }
+    let text = p.text(p.child(line, i - 1))
+    chars.before(text, text.len())
+}
+
+/// An address in a text: how far before the end it starts, how long it is, and where it leads.
+priv struct Address { back: u64, size: u64, href: str }
+
+/// The address that a text ends with. Brackets and quotes around it don't belong to it, and neither does the punctuation
+/// of the sentence, but `https://example.org/wiki/Name_(film)` keeps its bracket.
+priv fn address_before(line: str) -> Option<Address> {
+    let from = chars.skip_back(line, line.len(), { c => c != chars.END && !chars.is_space(c) })
+    let start = chars.skip(line, from, { c => c is '<' | '(' | '[' | '{' | '“' | '‘' | '"' | '\'' })
+    let extra = closing_brackets(line[start..line.len()])
+    let end = line.len()
+    while end > start {
+        let last = chars.before(line, end)
+        if last is ')' | ']' | '}' && extra > 0 { extra -= 1 } else if !ends_sentence(last) { break }
+        end -= chars.width(last)
+    }
+    let word = line[start..end].clone()
+    .Some(Address { back: line.len() - start, size: end - start, href: auto_link_href(word)? })
+}
+/// How many closing brackets a text has more than opening ones.
+priv fn closing_brackets(text: str) -> i64 {
+    let extra: i64 = 0
+    for i in 0..text.len() {
+        match text.byte(i) { ')' | ']' | '}' => extra += 1, '(' | '[' | '{' => extra -= 1, _ => () }
+    }
+    extra
+}
+priv fn ends_sentence(c: u32) -> bool {
+    c is '.' | ',' | '!' | '?' | ':' | ';' | '>' | '"' | '\'' | '”' | '’' | '…'
+}
