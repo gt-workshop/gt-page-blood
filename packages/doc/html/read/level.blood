@@ -1,0 +1,93 @@
+/// A node that is being made while HTML is read.
+namespace doc.html
+
+struct Level {
+    /// What the node is, or nothing at the top of a slice.
+    kind: Option<doc.Kind>
+    /// The marks on the node itself.
+    marks: doc.Marks
+    /// Whether an element stands for the node. Others were only made because something needs them around it.
+    is_solid: bool = false
+    /// What may come next. When it isn't known what came before, there is nothing here until the first node.
+    next: Option<doc.ContentMatch>
+    space: Space
+    /// Whether it is at the start of a slice, where what came before is missing.
+    is_open_left: bool = false
+    content: Vec<doc.Node> = []
+    /// How many positions the content takes.
+    size: u64 = 0
+    /// Tells levels apart. Another one can be at the same depth later.
+    id: u64 = 0
+}
+
+fn Level.new(move kind: Option<doc.Kind>, marks: doc.Marks, next: Option<doc.ContentMatch>, space: Space) -> Level {
+    let is_open_left = kind is .None
+    Level { kind: move kind, marks, is_solid: true, next, space, is_open_left }
+}
+fn Level.r#type(l: Level) -> Option<doc.Type> { if l.kind is .Some(k) { .Some(k.r#type()) } else { .None } }
+
+/// Whether text can be here, which the content or else the element around the text says where there is no node.
+fn Level.holds_text(l: Level, p: doc.Pool, t: Tree, n: Option<u64>) -> bool {
+    if l.r#type() is .Some(known) { return known.has_inline_content() }
+    if l.content.len() > 0 { return p.type_of(l.content[0]).is_inline() }
+    !is_block(t.name(t.parent(n ?? { return false }) ?? { return false }))
+}
+/// Whether the node has content that starts with text or with something else that stands in a line of text.
+fn Level.starts_with_text(l: Level, p: doc.Pool) -> bool { l.content.len() > 0 && p.type_of(l.content[0]).is_inline() }
+/// Whether a node of this type keeps its marks here.
+fn Level.allows_marks(l: Level, t: doc.Type) -> bool {
+    if l.r#type() is .Some(known) { known.allows_marks() } else { t.is_inline() }
+}
+
+/// The types to put around a node of this type so that it fits here, or `.None` when that doesn't help.
+fn Level.wrapping(mut l: Level, t: doc.Type) -> Option<Vec<doc.Type>> {
+    let .Some(known) = l.r#type() else { return .Some([]) }
+    if l.next is .None { l.next = .Some(first_place(known, t)?) }
+    l.next?.find_wrapping(t)
+}
+/// Whether a node of this type fits here as it is. Like [[Level.wrapping]], this says what came before.
+fn Level.fits(mut l: Level, t: doc.Type) -> bool {
+    let .Some(known) = l.r#type() else { return true }
+    if l.next is .None { l.next = first_place(known, t) }
+    l.next is .Some(next) && next.match_type(t) is .Some(_)
+}
+/// Where a node of this type is in a node whose start is missing.
+priv fn first_place(around: doc.Type, t: doc.Type) -> Option<doc.ContentMatch> {
+    let start = around.content_match()
+    if start.match_type(t) is .Some(_) { return .Some(start) }
+    // What has to come first can be what is missing.
+    let second = start.match_type(start.default_type()?)?
+    if second.match_type(t) is .Some(_) { return .Some(second) }
+    if start.find_wrapping(t) is .Some(_) { .Some(start) } else { .None }
+}
+
+/// Says that a node of this type comes next, which has to fit.
+fn Level.step(mut l: Level, t: doc.Type) { if l.next is .Some(next) { l.next = next.match_type(t) } }
+/// Adds a node.
+fn Level.push(mut l: Level, p: doc.Pool, n: doc.Node) {
+    l.size += p.size(n)
+    l.content.push(n)
+}
+/// The content of the node, without white space at its end. Unless the end is open, what is missing there is added.
+fn Level.finish(mut l: Level, mut p: doc.Pool, is_open: bool) -> doc.Fragment {
+    if l.space is .Collapse { l.trim(mut p) }
+    let content = p.fragment(l.content.clone())
+    if is_open || l.next is .None { return content }
+    let missing = p.fill_before(l.next ?? .Nothing, p.empty(), true, 0) ?? p.empty()
+    p.append(content, missing)
+}
+priv fn Level.trim(mut l: Level, mut p: doc.Pool) {
+    if l.content.is_empty() { return }
+    let last = l.content[l.content.len() - 1]
+    if !p.type_of(last).is_text() { return }
+    let text = p.text(last)
+    let end = chars.skip_back(text, text.len(), is_white)
+    if end == text.len() { return }
+    let _ = l.content.try_pop()
+    if end > 0 { l.content.push(p.text_node(text[0..end].clone(), p.marks(last))) }
+}
+/// The whole node.
+fn Level.node(mut l: Level, mut p: doc.Pool, is_open: bool) -> doc.Node {
+    let content = l.finish(mut p, is_open)
+    p.with_marks(p.node_with(l.kind.clone() ?? .Doc(.Page), content), l.marks)
+}
