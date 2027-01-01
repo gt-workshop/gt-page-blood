@@ -59,11 +59,11 @@ const placeOf = (one) =>
 
 /**
  * Where whoever pastes what was copied as HTML gets something else. Chrome copies whole addresses, and a window has none of its
- * own.
+ * own. A page says to a dialog with an attribute where it begins, which means nothing elsewhere.
  */
 const compareMarkup = (theirs, ours, open) =>
   compareCopied(
-    { 'text/html': theirs.markup },
+    { 'text/html': theirs.markup?.replaceAll(' autofocus=""', '') },
     {
       'text/html': ours.markup?.replaceAll(
         ' href="#',
