@@ -1,0 +1,203 @@
+// Lays paragraphs out with `lines`, and says where everything in them is, as chrome.mjs does.
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const root = fileURLToPath(new URL('../../../..', import.meta.url));
+
+const AFTER_PARAGRAPH = '\u{10ffff}';
+const AFTER_LINE = '\u{10fffe}';
+const AFTER_WORD = '\u{10fffd}';
+const SPACES = ['collapse', 'keep', 'break', 'lines'];
+const BREAKS = ['never', 'word', 'anywhere'];
+const ALIGNS = ['start', 'left', 'center', 'right', 'end'];
+const BALANCES = ['auto', 'balance', 'pretty'];
+const BESIDE = [
+  'baseline',
+  'middle',
+  'top',
+  'bottom',
+  'text-top',
+  'text-bottom',
+  'sub',
+  'super',
+];
+
+/** The bits that `lines.Features` has for features such as `cv01` and `ss01`. */
+const formsOf = (forms) =>
+  forms.reduce(
+    (all, f) => all | (1 << (+f.slice(2) - 1 + (f.startsWith('ss') ? 16 : 0))),
+    0
+  );
+
+const lookOf = (l) => [
+  'look',
+  l.family,
+  l.weight,
+  +l.italic,
+  l.size,
+  l.spacing,
+  ...(l.height === 'normal'
+    ? [0, 'normal']
+    : typeof l.height === 'string'
+      ? [parseFloat(l.height), 'px']
+      : [l.height, 'times']),
+  +l.tabular,
+  +l.ligatures,
+  formsOf(l.forms),
+  SPACES.indexOf(l.space),
+  +l.wraps,
+  BREAKS.indexOf(l.breaks),
+  l.tab,
+];
+const alignOf = (align) =>
+  typeof align === 'number' ? ['raised', align] : [BESIDE.indexOf(align), 0];
+
+/** The whole text of a paragraph, as `lines` has it. */
+export const textOf = (p) =>
+  p.parts
+    .map((part) => part.text ?? (part.box ? '\ufffc' : part.br ? '\n' : ''))
+    .join('');
+
+/** How many bytes there are before each unit of a text. */
+function bytesOf(text) {
+  const bytes = new Array(text.length + 1).fill(0);
+  let sum = 0;
+  for (let i = 0; i < text.length; i++) {
+    bytes[i] = sum;
+    const c = text.codePointAt(i);
+    sum += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+    if (c > 0xffff) bytes[++i] = sum;
+  }
+  bytes[text.length] = sum;
+  return bytes;
+}
+
+function write(p, scale) {
+  const r = p.rules;
+  const bytes = bytesOf(textOf(p));
+  const lines = [
+    ['width', p.width],
+    [
+      'rules',
+      ALIGNS.indexOf(r.align),
+      r.indent,
+      +r.rtl,
+      BALANCES.indexOf(r.balance),
+      r.lines,
+      +r.ellipsis,
+      scale,
+    ],
+    lookOf(p.look),
+  ];
+  for (const { text, open, close, box } of p.parts) {
+    if (text !== undefined) lines.push(['text', text]);
+    else if (open)
+      lines.push(lookOf(open.look), [
+        'open',
+        ...alignOf(open.align),
+        open.marginStart,
+        open.marginEnd,
+        open.start,
+        open.end,
+        open.over,
+        open.under,
+      ]);
+    else if (close) lines.push(['close']);
+    else if (box)
+      lines.push(['box', box.width, box.height, 0, ...alignOf(box.align)]);
+    else lines.push(['break']);
+  }
+  for (const q of p.questions ?? []) {
+    if (q.point) lines.push(['point', ...q.point]);
+    else if (q.range) lines.push(['range', ...q.range.map((i) => bytes[i])]);
+    else lines.push(['span', q.span + 1]);
+  }
+  return (
+    lines.map((words) => words.join(AFTER_WORD)).join(AFTER_LINE) +
+    AFTER_PARAGRAPH
+  );
+}
+
+const rectsOf = (words) => words.map((word) => word.split(',').map(Number));
+
+/** Asks the program that `build` made to lay these out. */
+export function layOut(program, paragraphs, scale = 2) {
+  const dir = mkdtempSync(join(tmpdir(), 'lines-'));
+  try {
+    const file = join(dir, 'paragraphs.txt');
+    writeFileSync(file, paragraphs.map((p) => write(p, scale)).join(''));
+    const fonts = [
+      'KatagamiText-s.p.0pcx5ymlqbm5x',
+      'KatagamiText_Italic-s.p.2k9c1o9it6lv2',
+      'KatagamiMono-s.3ab16mv8-q1q8',
+    ];
+    const said = execFileSync(
+      program,
+      [
+        file,
+        ...fonts.map((name) =>
+          join(root, 'apps/page/public/fonts', `${name}.woff2`)
+        ),
+      ],
+      { encoding: 'utf8', maxBuffer: 1 << 30 }
+    );
+    return said
+      .split('end\n')
+      .slice(0, -1)
+      .map((answer, i) => read(answer, paragraphs[i]));
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+}
+
+function read(answer, p) {
+  const bytes = bytesOf(textOf(p));
+  const units = new Map(bytes.map((byte, i) => [byte, i]).reverse());
+  const out = {
+    height: 0,
+    isCut: false,
+    lines: [],
+    chars: [],
+    answers: [],
+    selections: [],
+  };
+  for (const line of answer.split('\n')) {
+    const [what, ...words] = line.split(' ');
+    if (what === 'height')
+      [out.height, out.isCut] = [+words[0], words[1] === 'true'];
+    else if (what === 'line') {
+      const [from, to, top, height, baseline, left, width] = words.map(Number);
+      out.lines.push({
+        from: units.get(from),
+        to: units.get(to),
+        top,
+        height,
+        baseline,
+        left,
+        width,
+      });
+    } else if (what === 'char')
+      out.chars.push([units.get(+words[0]), rectsOf(words.slice(1))]);
+    else if (what === 'point') out.answers.push(units.get(+words[0]));
+    else if (what === 'range' || what === 'span')
+      out.answers.push(rectsOf(words));
+    else if (what === 'selection') out.selections.push(rectsOf(words));
+  }
+  return out;
+}
+
+/** Builds the program, and gives its path. */
+export function build(out) {
+  execFileSync(
+    process.env.BLOOD ?? 'blood',
+    ['build', 'lines.native.trial.main', '-o', out],
+    {
+      cwd: root,
+      stdio: ['ignore', 'ignore', 'inherit'],
+    }
+  );
+  return out;
+}
