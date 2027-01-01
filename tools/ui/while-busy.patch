@@ -1,0 +1,148 @@
+diff --git a/ui/linux/gt_page_reader.h b/ui/linux/gt_page_reader.h
+new file mode 100644
+index 0000000..85804c8
+--- /dev/null
++++ b/ui/linux/gt_page_reader.h
+@@ -0,0 +1,91 @@
++// GT Page: reads what a desktop of Wayland says while the window's thread has something else to do, such as waiting for a program
++// that doesn't give what somebody has copied there. For a window that reads nothing, a desktop only keeps some hundred moves of
++// the mouse. Then it ends the connection, and the app with it (libwayland before 1.23, as in Ubuntu 24.04 and Debian 12).
++//
++// What is read here waits in its queue until the thread is back. Nothing is answered meanwhile, so that the desktop still finds
++// out when a window has stopped for good.
++#pragma once
++#include <errno.h>
++#include <poll.h>
++#include <pthread.h>
++#include <signal.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <sys/timerfd.h>
++#include <unistd.h>
++#include <wayland-client-core.h>
++
++// The thread is late after so many milliseconds, and then this reads each time that so many more have gone by.
++enum { GT_LATE = 100, GT_OFTEN = 16 };
++
++typedef struct GtReader {
++    struct wl_display *display;
++    struct wl_event_queue *silent; // where nobody says anything, so that reading can always begin
++    pthread_t thread;
++    pthread_mutex_t mu;
++    int timer;
++    bool is_needed, is_over;
++} GtReader;
++
++static void *gt_read(void *of) {
++    GtReader *r = of;
++    struct pollfd desk = { .fd = wl_display_get_fd(r->display), .events = POLLIN };
++    for (bool is_over = false; !is_over;) {
++        uint64_t times;
++        if (read(r->timer, &times, sizeof(times)) < 0 && errno != EINTR) break;
++        pthread_mutex_lock(&r->mu);
++        // 4 KB at a time.
++        for (int i = 0; r->is_needed && i < 64 && poll(&desk, 1, 0) > 0; i++)
++            if (wl_display_prepare_read_queue(r->display, r->silent) != 0 || wl_display_read_events(r->display) != 0) break;
++        is_over = r->is_over;
++        pthread_mutex_unlock(&r->mu);
++    }
++    return NULL;
++}
++
++static void gt_reader_wake(const GtReader *r, int after_ms, int every_ms) {
++    struct itimerspec when = { .it_value.tv_nsec = after_ms * 1000000L, .it_interval.tv_nsec = every_ms * 1000000L };
++    (void)timerfd_settime(r->timer, 0, &when, NULL);
++}
++// The window's thread has something else to do from now on, or it waits for the desktop itself again.
++static void gt_reader_stand_in(GtReader *r, bool is_needed) {
++    if (!r) return;
++    pthread_mutex_lock(&r->mu);
++    r->is_needed = is_needed;
++    pthread_mutex_unlock(&r->mu);
++    gt_reader_wake(r, is_needed ? GT_LATE : 0, GT_OFTEN);
++}
++
++static void gt_reader_free(GtReader *r) {
++    if (r->silent) wl_event_queue_destroy(r->silent);
++    if (r->timer >= 0) close(r->timer);
++    pthread_mutex_destroy(&r->mu);
++    free(r);
++}
++static GtReader *gt_reader_begin(struct wl_display *display) {
++    GtReader *r = calloc(1, sizeof(*r));
++    if (!r) return NULL;
++    *r = (GtReader){ .display = display, .silent = wl_display_create_queue(display), .timer = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC) };
++    pthread_mutex_init(&r->mu, NULL);
++    // Signals are for the other threads of the program.
++    sigset_t all, old;
++    sigfillset(&all);
++    pthread_sigmask(SIG_SETMASK, &all, &old);
++    bool has_begun = r->silent && r->timer >= 0 && pthread_create(&r->thread, NULL, gt_read, r) == 0;
++    pthread_sigmask(SIG_SETMASK, &old, NULL);
++    if (has_begun) return r;
++    gt_reader_free(r);
++    return NULL;
++}
++// Before the connection ends.
++static void gt_reader_end(GtReader *r) {
++    if (!r) return;
++    pthread_mutex_lock(&r->mu);
++    r->is_needed = false;
++    r->is_over = true;
++    pthread_mutex_unlock(&r->mu);
++    gt_reader_wake(r, 1, 0);
++    pthread_join(r->thread, NULL);
++    gt_reader_free(r);
++}
+diff --git a/ui/linux/shell_linux.h b/ui/linux/shell_linux.h
+index 5dc1d0a..26f97c3 100644
+--- a/ui/linux/shell_linux.h
++++ b/ui/linux/shell_linux.h
+@@ -194,6 +194,7 @@ typedef struct LinuxShell {
+     int32_t                           ti_preedit_pend_end;
+     UiImeBuf                          ti_commit_pend;
+ #endif
++    struct GtReader      *reader; // GT Page: see gt_page_reader.h
+     struct wl_callback   *frame_cb;
+     bool                  frame_skipped;
+     bool                  configured;
+diff --git a/ui/linux/wayland_linux.c b/ui/linux/wayland_linux.c
+index e48bb62..60c5998 100644
+--- a/ui/linux/wayland_linux.c
++++ b/ui/linux/wayland_linux.c
+@@ -1550,7 +1550,10 @@ static bool create_toplevel(LinuxShell *s, const char *app_id) {
+     return true;
+ }
+ 
++#include "gt_page_reader.h" // GT Page
+ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
++    gt_reader_end(s->reader); // GT Page
++    s->reader = NULL;
+     if (gt_clip_part && s->wl_dpy) gt_clip_part(s->wl_dpy); // GT Page
+     wl_clip_release(s);
+ #if UI_LINUX_HAS_TEXT_INPUT
+@@ -1675,6 +1678,7 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
+         ui_linux_wayland_gpu_dims(s, es2, &gw2, &gh2, &es2);
+         if (gw2 != gw || gh2 != gh || es2 != es) ui_gpu_resize(s->gpu, gw2, gh2, es2);
+     }
++    s->reader = gt_reader_begin(s->wl_dpy); // GT Page
+     return true;
+ fail:
+     teardown_wayland(s);
+@@ -1692,7 +1696,15 @@ fail:
+ }
+ 
+ // Waits for compositor input; false when the connection is gone and will never answer again.
++static bool wait_for_news(LinuxShell *s, uint64_t host, int timeout);
++// GT Page: this is the only place where the window's thread waits for the desktop.
+ UI_LINUX_INTERNAL bool wayland_wait(LinuxShell *s, uint64_t host, int timeout) {
++    gt_reader_stand_in(s->reader, false);
++    bool is_well = wait_for_news(s, host, timeout);
++    gt_reader_stand_in(s->reader, true);
++    return is_well;
++}
++static bool wait_for_news(LinuxShell *s, uint64_t host, int timeout) {
+     // Drain any queued wl_data_source events before sleeping; prepare_read checks only default.
+     if (!wl_clip_dispatch_src_pending(s)) return false;
+     // Read through prepare_read so no other reader of this display can lose an event.
