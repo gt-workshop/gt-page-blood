@@ -33,6 +33,7 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `styles`                                       | Reads our stylesheets and works out how an element looks, for the window                   |
 | `lines`, `lines.native`                        | Puts text into lines where Chrome breaks them, and measures it with the fonts of a window  |
 | `paint`, `paint.native`                        | What a window shows, as plain data, and the window that shows it                           |
+| `access`                                       | What a screen reader finds in a window: what things are, their names and their states      |
 | `icons`                                        | Icons                                                                                      |
 | `page`, `page.web`                             | GT Page: its state, its messages and its screens, and how it starts in a browser           |
 | `site`, `site.web`, `site.node`, `site.google` | The other pages of gt.page, what its server answers, and the page that signs in to Google  |
