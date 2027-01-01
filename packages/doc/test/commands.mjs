@@ -2,9 +2,21 @@
 // with prosemirror-keymap.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { commands, fontSize, lists, loadKeymap, schema, state } from './original.mjs';
+import {
+  commands,
+  fontSize,
+  lists,
+  loadKeymap,
+  schema,
+  state,
+} from './original.mjs';
 import { builds, runs } from './ours.mjs';
-import { randomDocument, randomMark, randomNode, randomPosition } from './random.mjs';
+import {
+  randomDocument,
+  randomMark,
+  randomNode,
+  randomPosition,
+} from './random.mjs';
 import { Editors, randomEdit, randomSelection } from './state.mjs';
 import { crashes, readStep, writeStep } from './transform.mjs';
 
@@ -12,30 +24,46 @@ const { nodes } = schema;
 const { Selection } = state;
 const text = (value) => JSON.stringify(value);
 
-const plain = (name, original) => () => [original, (s, p, doc) => doc[`State_${name}`](s, p)];
+const plain = (name, original) => () => [
+  original,
+  (s, p, doc) => doc[`State_${name}`](s, p),
+];
 const list = (name) => plain(name, lists[name](nodes.list_item));
 /** A command that asks the page whether the cursor is at the start or the end, which can differ from the position. */
 const atEdge = (original, edge, own) => (c, e) => {
   const at = c.is(0.9) ? e.doc[`State_is${edge}`](e.ownState, e.p) : c.is(0.5);
-  return [(s, dispatch) => original(s, dispatch, { endOfTextblock: () => at }), (s, p, doc) => own(s, p, at, doc)];
+  return [
+    (s, dispatch) => original(s, dispatch, { endOfTextblock: () => at }),
+    (s, p, doc) => own(s, p, at, doc),
+  ];
 };
-const withEdge = (name, edge) => atEdge(commands[name], edge, (s, p, at, doc) => doc[`State_${name}`](s, p, at));
+const withEdge = (name, edge) =>
+  atEdge(commands[name], edge, (s, p, at, doc) =>
+    doc[`State_${name}`](s, p, at)
+  );
 const withKind = (name, original, type, attrs) => (c, e) => {
   const given = attrs?.(c);
   const kind = e.kind(nodes[type], given);
-  return [original(nodes[type], given), (s, p, doc) => doc[`State_${name}`](s, p, kind)];
+  return [
+    original(nodes[type], given),
+    (s, p, doc) => doc[`State_${name}`](s, p, kind),
+  ];
 };
-const key = (names, edge = 'AtStart') => (c, e) => {
-  const name = c.pick(names);
-  const own = (s, p, at, doc) => doc.State_run(s, p, doc.baseCommand(name, 'Mac'), at);
-  return atEdge(commands.macBaseKeymap[name], edge, own)(c, e);
-};
+const key =
+  (names, edge = 'AtStart') =>
+  (c, e) => {
+    const name = c.pick(names);
+    const own = (s, p, at, doc) =>
+      doc.State_run(s, p, doc.baseCommand(name, 'Mac'), at);
+    return atEdge(commands.macBaseKeymap[name], edge, own)(c, e);
+  };
 
 /** What the page says about the size of text, in pixels, and nothing for some. */
 const pixels = (pos) => [16, 24, undefined, 18.7][pos % 4];
 globalThis.Element ??= class {};
 globalThis.getComputedStyle ??= ({ pixels }) => ({ fontSize: `${pixels}px` });
-const nodeDOM = (pos) => pixels(pos) && Object.assign(new Element(), { pixels: pixels(pos) });
+const nodeDOM = (pos) =>
+  pixels(pos) && Object.assign(new Element(), { pixels: pixels(pos) });
 /** The same for ours, in whole points. */
 const usual = (e) => (pos) => {
   const size = pixels(e.ours.units(e.ownState.doc, pos));
@@ -52,38 +80,68 @@ const COMMANDS = {
   lift: plain('lift', commands.lift),
   newlineInCode: plain('newlineInCode', commands.newlineInCode),
   exitCode: plain('exitCode', commands.exitCode),
-  createParagraphNear: plain('createParagraphNear', commands.createParagraphNear),
+  createParagraphNear: plain(
+    'createParagraphNear',
+    commands.createParagraphNear
+  ),
   liftEmptyBlock: plain('liftEmptyBlock', commands.liftEmptyBlock),
   splitBlock: plain('splitBlock', commands.splitBlock),
-  selectTextblockStart: plain('selectTextblockStart', commands.selectTextblockStart),
+  selectTextblockStart: plain(
+    'selectTextblockStart',
+    commands.selectTextblockStart
+  ),
   selectTextblockEnd: plain('selectTextblockEnd', commands.selectTextblockEnd),
   selectAll: plain('selectAll', commands.selectAll),
   quote: withKind('wrapIn', commands.wrapIn, 'blockquote'),
   wrapInTable: withKind('wrapIn', commands.wrapIn, 'google_table'),
-  wrapInCell: withKind('wrapIn', commands.wrapIn, 'google_cell', () => ({ colspan: 2 })),
+  wrapInCell: withKind('wrapIn', commands.wrapIn, 'google_cell', () => ({
+    colspan: 2,
+  })),
   paragraph: withKind('setBlockType', commands.setBlockType, 'paragraph'),
   title: withKind('setBlockType', commands.setBlockType, 'title'),
-  heading: withKind('setBlockType', commands.setBlockType, 'heading', (c) => ({ level: 1 + c.below(3) })),
+  heading: withKind('setBlockType', commands.setBlockType, 'heading', (c) => ({
+    level: 1 + c.below(3),
+  })),
   code: withKind('setBlockType', commands.setBlockType, 'code_block'),
   source: withKind('setBlockType', commands.setBlockType, 'mdx_block'),
   toggleMark(c, e) {
     const mark = randomMark(c);
     const own = e.mark(mark);
-    return [commands.toggleMark(mark.type, mark.attrs), (s, p, doc) => doc.State_toggleMark(s, p, own)];
+    return [
+      commands.toggleMark(mark.type, mark.attrs),
+      (s, p, doc) => doc.State_toggleMark(s, p, own),
+    ];
   },
   bullets: withKind('wrapInList', lists.wrapInList, 'bullet_list'),
-  numbers: withKind('wrapInList', lists.wrapInList, 'ordered_list', (c) => c.pick([null, { order: 3 }])),
+  numbers: withKind('wrapInList', lists.wrapInList, 'ordered_list', (c) =>
+    c.pick([null, { order: 3 }])
+  ),
   splitListItem: list('splitListItem'),
   liftListItem: list('liftListItem'),
   sinkListItem: list('sinkListItem'),
   fontSize(c, e) {
-    const change = c.pick(['increase', 'decrease', 'increase', 10, 12.345, 400, 401]);
-    const own = { increase: 'Increase', decrease: 'Decrease' }[change] ?? { $: 'Points', _0: change };
+    const change = c.pick([
+      'increase',
+      'decrease',
+      'increase',
+      10,
+      12.345,
+      400,
+      401,
+    ]);
+    const own = { increase: 'Increase', decrease: 'Decrease' }[change] ?? {
+      $: 'Points',
+      _0: change,
+    };
     const shown = fontSize.selectedFontSize({ state: e.state, nodeDOM });
     const size = e.doc.State_fontSize(e.ownState, e.p, usual(e));
-    assert.deepEqual(size, { undefined: 'None', '': 'Several' }[shown] ?? { $: 'Points', _0: shown });
+    assert.deepEqual(
+      size,
+      { undefined: 'None', '': 'Several' }[shown] ?? { $: 'Points', _0: shown }
+    );
     return [
-      (s, dispatch) => fontSize.changeFontSize(change)(s, dispatch, { nodeDOM }),
+      (s, dispatch) =>
+        fontSize.changeFontSize(change)(s, dispatch, { nodeDOM }),
       (s, p, doc) => doc.State_changeFontSize(s, p, own, usual(e)),
     ];
   },
@@ -96,25 +154,53 @@ const COMMANDS = {
     return [fontSize.keepFontSizeOnEnter(commands.macBaseKeymap.Enter), own];
   },
   enter: key(['Enter']),
-  backspace: key(['Backspace', 'Mod-Backspace', 'Shift-Backspace', 'Ctrl-h', 'Alt-Backspace']),
-  delete: key(['Delete', 'Mod-Delete', 'Ctrl-d', 'Ctrl-Alt-Backspace', 'Alt-Delete', 'Alt-d'], 'AtEnd'),
+  backspace: key([
+    'Backspace',
+    'Mod-Backspace',
+    'Shift-Backspace',
+    'Ctrl-h',
+    'Alt-Backspace',
+  ]),
+  delete: key(
+    [
+      'Delete',
+      'Mod-Delete',
+      'Ctrl-d',
+      'Ctrl-Alt-Backspace',
+      'Alt-Delete',
+      'Alt-d',
+    ],
+    'AtEnd'
+  ),
   others: key(['Mod-Enter', 'Mod-a', 'Ctrl-a', 'Ctrl-e']),
 };
 
 /** A document that is mostly lists in lists, with many empty blocks. */
 function randomLists(c) {
   const block = (depth) => {
-    if (c.is(0.15)) return randomNode(c, c.pick(['horizontal_rule', 'heading', 'code_block', 'blockquote']), 3);
+    if (c.is(0.15))
+      return randomNode(
+        c,
+        c.pick(['horizontal_rule', 'heading', 'code_block', 'blockquote']),
+        3
+      );
     if (depth < 3 && c.is(0.45)) return randomList(depth + 1);
-    return c.is(0.35) ? nodes.paragraph.create() : randomNode(c, 'paragraph', 3);
+    return c.is(0.35)
+      ? nodes.paragraph.create()
+      : randomNode(c, 'paragraph', 3);
   };
-  const blocks = (least, depth) => Array.from({ length: least + c.below(3) }, () => block(depth));
+  const blocks = (least, depth) =>
+    Array.from({ length: least + c.below(3) }, () => block(depth));
   const randomList = (depth) => {
-    const first = () => (c.is(0.3) ? nodes.paragraph.create() : randomNode(c, 'paragraph', 3));
+    const first = () =>
+      c.is(0.3) ? nodes.paragraph.create() : randomNode(c, 'paragraph', 3);
     const items = Array.from({ length: 1 + c.below(3) }, () =>
-      nodes.list_item.create(null, [first(), ...blocks(0, depth)]),
+      nodes.list_item.create(null, [first(), ...blocks(0, depth)])
     );
-    return nodes[c.pick(['bullet_list', 'bullet_list', 'ordered_list'])].create(null, items);
+    return nodes[c.pick(['bullet_list', 'bullet_list', 'ordered_list'])].create(
+      null,
+      items
+    );
   };
   const doc = nodes.doc.create(null, blocks(1, 0));
   doc.check();
@@ -127,10 +213,14 @@ function select(c, doc) {
     // A few characters, which can all be spaces.
     const from = randomPosition(c, doc);
     const to = Math.min(from + 1 + c.below(3), doc.content.size);
-    return state.TextSelection.between(doc.resolve(from), doc.resolve(randomPosition(c, doc, to, to)));
+    return state.TextSelection.between(
+      doc.resolve(from),
+      doc.resolve(randomPosition(c, doc, to, to))
+    );
   }
   const { $from, $to, empty } = randomSelection(c, doc);
-  if (!$from.parent.isTextblock || !$to.parent.isTextblock) return Selection.near($from);
+  if (!$from.parent.isTextblock || !$to.parent.isTextblock)
+    return Selection.near($from);
   const at = (pos) => Selection.near(doc.resolve(pos));
   if (empty || c.is(0.5)) return at(c.is(0.5) ? $from.start() : $from.end());
   return state.TextSelection.create(doc, $from.start(), $to.end());
@@ -148,7 +238,9 @@ function runBoth(c, e, name) {
   assert.equal(made !== undefined, applies, shown);
   if (!made) return false;
   [e.tr, e.own] = [tr, made];
-  const steps = made.steps.map((step, i) => writeStep(e.ours, made.docs[i], step));
+  const steps = made.steps.map((step, i) =>
+    writeStep(e.ours, made.docs[i], step)
+  );
   assert.deepEqual(steps, tr.steps.map(readStep), shown);
   e.compareEdit(shown);
   assert.equal(made.scrollIntoView, tr.scrolledIntoView, shown);
@@ -173,44 +265,99 @@ runs('commands', 3000, (ours, c) => {
 });
 
 /** What some keys type that the original's table doesn't have. */
-const KEYS = ['Dead', 'Unidentified', 'Process', 'Enter', 'Delete', '', ' ', '¡', 'é', '漢', '😀', 'ß', '€', 'e\u0301'];
-const TYPED = [...'abcdefghijklmnopqrstuvwxyz0123456789;=,-./`[]\\\''];
+const KEYS = [
+  'Dead',
+  'Unidentified',
+  'Process',
+  'Enter',
+  'Delete',
+  '',
+  ' ',
+  '¡',
+  'é',
+  '漢',
+  '😀',
+  'ß',
+  '€',
+  'e\u0301',
+];
+const TYPED = [..."abcdefghijklmnopqrstuvwxyz0123456789;=,-./`[]\\'"];
 const HELD = ['shift', 'ctrl', 'alt', 'meta'];
-const PLATFORMS = { Mac: 'MacIntel', Ios: 'iPhone', Windows: 'Win32', Other: 'Linux x86_64' };
+const PLATFORMS = {
+  Mac: 'MacIntel',
+  Ios: 'iPhone',
+  Windows: 'Win32',
+  Other: 'Linux x86_64',
+};
 /** All names that a key can have with others held, written our way. */
 function* namesOf(key, platform) {
   const command = platform === 'Mac' || platform === 'Ios';
   const held = ['Mod-', command ? 'Ctrl-' : 'Meta-', 'Alt-', 'Shift-'];
-  for (let i = 0; i < 16; i++) yield held.filter((_, k) => i & (1 << k)).join('') + key;
+  for (let i = 0; i < 16; i++)
+    yield held.filter((_, k) => i & (1 << k)).join('') + key;
 }
 async function load([platform, name]) {
-  const { keymap, codes } = await loadKeymap(JSON.stringify({ platform: name, userAgent: '' }));
-  const keys = new Set([...KEYS, ...TYPED, ...Object.values(codes.base), ...Object.values(codes.shift)]);
-  const names = [...keys].filter(Boolean).flatMap((key) => [...namesOf(key, platform)]);
+  const { keymap, codes } = await loadKeymap(
+    JSON.stringify({ platform: name, userAgent: '' })
+  );
+  const keys = new Set([
+    ...KEYS,
+    ...TYPED,
+    ...Object.values(codes.base),
+    ...Object.values(codes.shift),
+  ]);
+  const names = [...keys]
+    .filter(Boolean)
+    .flatMap((key) => [...namesOf(key, platform)]);
   // Every name has something to do that notes it, and then lets the next one try.
   const looked = [];
-  const handler = keymap.keydownHandler(Object.fromEntries(names.map((n) => [n, () => looked.push(n) && false])));
+  const handler = keymap.keydownHandler(
+    Object.fromEntries(names.map((n) => [n, () => looked.push(n) && false]))
+  );
   const look = (event) => handler({}, event) || looked.splice(0);
-  return { platform, name, names, codes: { ...codes.base, ...codes.shift }, look };
+  return {
+    platform,
+    name,
+    names,
+    codes: { ...codes.base, ...codes.shift },
+    look,
+  };
 }
 const platforms = await Promise.all(Object.entries(PLATFORMS).map(load));
 runs('names of keys', 20000, ({ doc }, c) => {
   const { platform, name, codes, look } = c.pick(platforms);
   assert.equal(doc.Platform_named(name), platform);
   const code = c.is(0.1) ? c.below(256) : Number(c.pick(Object.keys(codes)));
-  const typed = c.is(0.3) ? c.pick(KEYS) : c.is(0.5) ? codes[code] : c.pick(TYPED);
+  const typed = c.is(0.3)
+    ? c.pick(KEYS)
+    : c.is(0.5)
+      ? codes[code]
+      : c.pick(TYPED);
   const press = { key: typed ?? 'Unidentified', code };
   for (const held of HELD) press[held] = c.is(0.35);
   const event = { key: press.key, keyCode: code };
   for (const held of HELD) event[`${held}Key`] = press[held];
-  assert.deepEqual(doc.KeyPress_names(press, platform), look(event), text(press) + platform);
+  assert.deepEqual(
+    doc.KeyPress_names(press, platform),
+    look(event),
+    text(press) + platform
+  );
 });
 test('keys that are the same in every editor', () => {
   const [{ doc }] = builds;
   for (const { platform, names } of platforms) {
-    const theirs = commands[platform === 'Mac' || platform === 'Ios' ? 'macBaseKeymap' : 'pcBaseKeymap'];
+    const theirs =
+      commands[
+        platform === 'Mac' || platform === 'Ios'
+          ? 'macBaseKeymap'
+          : 'pcBaseKeymap'
+      ];
     for (const name of [...names, ...Object.keys(theirs)]) {
-      assert.equal(doc.baseCommand(name, platform) !== undefined, name in theirs, `${name} on ${platform}`);
+      assert.equal(
+        doc.baseCommand(name, platform) !== undefined,
+        name in theirs,
+        `${name} on ${platform}`
+      );
     }
   }
 });

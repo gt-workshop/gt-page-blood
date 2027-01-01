@@ -4,13 +4,13 @@ namespace github
 /// The link to a file in a text from `library.link_text`.
 pub fn document_link(text: str) -> Option<library.Link> {
     let l = link(text)?
-    .Some(library.Link { provider: .Github, url: l.url, loading: "Opening ${l.name} from GitHub" })
+    .Some(library.Link { provider: .Github, url: l.url, raw: l.raw, loading: "Opening ${l.name} from GitHub" })
 }
 /// The file on GitHub that a document came from.
 pub fn source_of(d: library.Document) -> Option<Link> { link(d.github_url.clone()?) }
 /// A link in the text of a document from GitHub. A [[Trail]] leads to the file behind it.
 pub fn follow_link(d: library.Document, href: str) -> Option<library.Link> {
-    .Some(library.Link { provider: .Github, url: source_of(d)?.url, loading: "Opening $href", href: href.clone() })
+    .Some(library.Link { provider: .Github, url: source_of(d)?.url, loading: "Opening $href", href: .Some(href.clone()) })
 }
 
 /// The document that was opened from this address before. One whose edits go somewhere doesn't count, so that a pasted link
@@ -19,11 +19,35 @@ pub fn opened_before(entries: [library.Entry], url: str) -> Option<str> {
     for e in entries { if e.document.github_target is .None && e.document.github_url == .Some(url.clone()) { break .Some(e.document.id.clone()) } } else { .None }
 }
 
+/// What a link from [[document_link]] or [[follow_link]] has to open.
+pub enum Route {
+    /// A file. `has_account` says whether the person signed in, even if GitHub has forgotten that by now: then they hear so.
+    To { file: Link, has_account: bool }
+    /// The file that a link in a draft from GitHub leads to.
+    Along(Trail)
+}
+/// The route of a link while `d` is open, or nothing when it isn't one to GitHub.
+pub fn Route.of(l: library.Link, d: library.Document, entries: [library.Entry], has_account: bool) -> Option<Route> {
+    .Some(if l.href is .Some(href) { .Along(Trail.of(d, href, entries, has_account)?) } else { .To { file: link(l.raw)?, has_account } })
+}
+/// Opens the file at its end when everybody can read it, and says so to whoever opens links. `turn` is their number for it.
+pub fn Route.open_public(r: Route, turn: u32) -> library.LinkMsg needs { host.Net, Trees, std.sys.Clock, std.sys.Random } {
+    try {
+        .Opened { turn, what: match r { .To { file, .. } => .New(open_public(file)?), .Along(trail) => trail.open_public()? } }
+    } catch { why => not_opened(turn, why) }
+}
+/// The same in the app, where the account may see more.
+pub fn Route.open(r: Route, turn: u32) -> library.LinkMsg needs { host.Net, host.Secrets, Session, Trees, std.sys.Clock, std.sys.Random } {
+    try {
+        .Opened { turn, what: match r { .To { file, has_account } => .New(open_link(file, has_account)?), .Along(trail) => trail.open()? } }
+    } catch { why => not_opened(turn, why) }
+}
+priv fn not_opened(turn: u32, why: Failure) -> library.LinkMsg { .Failed { turn, problem: why.text(), needs_account: why is .NotPublic } }
+
 /// Opens the file that a link leads to as a draft, when everybody can read it. It fails with `.NotPublic` when only an
 /// account could help.
 pub fn open_public(l: Link) -> library.Document needs { host.Net, std.sys.Clock, std.sys.Random } fails { Failure } { draft_of(l, read_public(l)?)? }
-/// The same in the app. `has_account` says whether the person signed in, even if GitHub has forgotten that by now: then
-/// they hear so.
+/// The same in the app, with the account if there is one and it takes one.
 pub fn open_link(l: Link, has_account: bool) -> library.Document needs { host.Net, host.Secrets, Session, std.sys.Clock, std.sys.Random } fails { Failure } {
     let answer = try open_public(l)
     if answer is .Err(.NotPublic) && has_account { open_with_account(l)? } else { answer? }

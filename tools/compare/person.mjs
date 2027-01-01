@@ -428,7 +428,7 @@ export function person({
       await time.calm();
     },
 
-    /** Keeps the answers of an address back, or lets them go. With `slow`, a scene begins with its scripts held. */
+    /** Keeps the answers of an address back, or lets them go. A scene's `holds` are kept back from the beginning. */
     hold: (address) => outside.hold(address),
     async release(address, options) {
       outside.release(address, options);

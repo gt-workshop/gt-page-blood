@@ -1,4 +1,6 @@
 // Ours, asked with texts in JSON.
+import '../../../test/app.mjs';
+
 export const packages = ['page'];
 
 export const source = String.raw`
