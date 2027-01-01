@@ -1,0 +1,96 @@
+/// Writes the choice between alternatives.
+namespace highlight.regex
+
+/// A node without the groups around it that nobody asks for.
+fn Pattern.plain(p: Pattern, id: u32) -> u32 {
+    let n = p.tree.at(id)
+    if n.kind != .Group || p.kept[n.value.to_u64()] || p.tree.called[n.value.to_u64()] { return id }
+    p.plain(p.tree.only(n))
+}
+
+/// The set of a part that takes a single character and is nothing but that. [[NONE]] for any other.
+fn Pattern.single(p: Pattern, id: u32, mut sets: Sets) -> u32 {
+    let n = p.tree.at(p.plain(id))
+    match n.kind {
+        .Set => n.value
+        .Text => if n.to - n.from == 1 { sets.of(p.tree.letter(n.from), n.value == 1) } else { NONE }
+        .Either => {
+            let all = NOTHING
+            for i in n.from..n.to {
+                let set = p.single(p.tree.part(i), mut sets)
+                if set == NONE { return NONE }
+                all = sets.join(all, set)
+            }
+            all
+        }
+        _ => NONE
+    }
+}
+
+fn Pattern.write_either(mut p: Pattern, n: Node, then: Then, mut out: Programs) -> () {
+    let parts: Vec<u32> = []
+    p.flatten(n, mut parts)
+    if p.are_tests(parts, mut out.sets) { p.write_any(parts, mut out); return }
+    let joined = p.join_singles(parts, mut out.sets)
+    let families = p.factored(joined, mut out.sets)
+    let heads: Vec<u32> = [p.before(part, then, mut out.sets).next for part in families]
+    let ends: Vec<u32> = []
+    let others = p.write_cases(families, mut heads, then, mut ends, mut out)
+    p.write_choices(others, heads, then, mut ends, mut out)
+    for end in ends { out.close(end) }
+}
+
+/// The alternatives with those of alternatives that are alternatives themselves.
+fn Pattern.flatten(p: Pattern, n: Node, mut parts: Vec<u32>) -> () {
+    for i in n.from..n.to {
+        let part = p.plain(p.tree.part(i))
+        let inner = p.tree.at(part)
+        if inner.kind == .Either { p.flatten(inner, mut parts) } else { parts.push(part) }
+    }
+}
+
+/// Makes one set of alternatives beside each other that take a single character.
+priv fn Pattern.join_singles(mut p: Pattern, parts: [u32], mut sets: Sets) -> Vec<u32> {
+    let out: Vec<u32> = []
+    // The set of the last part, if it has one.
+    let last = NONE
+    for part in parts {
+        let set = p.single(part, mut sets)
+        if set != NONE && last != NONE {
+            last = sets.join(last, set)
+            out.try_pop()
+            out.push(p.tree.simple(.Set, last))
+        } else {
+            out.push(part)
+            last = set
+        }
+    }
+    out
+}
+
+/// Tries one alternative after the other. Where the next character decides, no choice has to be remembered.
+priv fn Pattern.write_choices(mut p: Pattern, parts: [u32], heads: [u32], then: Then, mut ends: Vec<u32>, mut out: Programs) -> () {
+    if parts.len() == 0 { out.add([NEXT, NOTHING]); return }
+    // What the alternatives after each one can start with.
+    let later: Vec<u32> = [NOTHING]
+    let i = heads.len()
+    while i > 1 {
+        i -= 1
+        later.push(out.sets.join(heads[i], later[later.len() - 1]))
+    }
+    for k in 0..parts.len() - 1 {
+        let both = out.sets.meet(heads[k], later[parts.len() - 1 - k])
+        if then.sure && p.decided(parts[k], mut out.sets) != NONE { both = NOTHING }
+        let open = if both == NOTHING {
+            out.add_open([UNLESS, heads[k]])
+        } else if heads[k] == ALL && both == ALL {
+            out.add_open([PUSH])
+        } else {
+            out.add_open([CHOICE, heads[k], both])
+        }
+        p.write(parts[k], then, mut out)
+        ends.push(out.add_open([JUMP]))
+        out.close(open)
+    }
+    p.write(parts[parts.len() - 1], then, mut out)
+}

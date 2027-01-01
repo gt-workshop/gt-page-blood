@@ -1,0 +1,65 @@
+/// The open web, as a server with Node reaches it.
+namespace site.node
+
+/// The answer to a request, from [[site.answer]]. `gone` stops what goes on for someone who doesn't wait any longer.
+pub fn answer(request: site.Request, folder: Option<str>, gone: js.Signal) -> site.Answer needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs } {
+    provide { Web(gone) } { site.answer(request, folder) }
+}
+
+/// Gets Markdown, and nothing else, with a connection of its own for each request. An answer that can't be any comes without
+/// its body, and every request counts as `public_only`.
+layer Web(gone: js.Signal): host.Net needs { std.tasks.Tasks } {
+    fn send(move request: host.Request) -> host.Response fails { host.NoAnswer } { ask(request, gone)? }
+}
+
+/// An answer, or `late`, `long` or `gone` in place of it.
+struct Got { status: u32, headers: Vec<(str, str)>, body: str, exact: bool, problem: str }
+
+priv fn ask(r: host.Request, gone: js.Signal) -> host.Response needs { std.tasks.Tasks } fails { host.NoAnswer } {
+    let got = get(r.url, r.headers, r.wait_ms, r.most, { address => site.is_public(address) }, { start => site.may_be_markdown(start) }, gone)
+    match got.problem {
+        "" => host.Response { status: got.status, headers: got.headers, body: got.body, is_utf8: got.exact }
+        "late" => fail .Late
+        "long" => fail .TooLong
+        _ => fail .Unreachable { detail: got.body }
+    }
+}
+
+/// Connects to the address that `allows` has looked at. A name could lead to another one if it was looked up twice. Node
+/// doesn't look up an address in numbers at all, so those are refused before.
+priv fn get(url: str, headers: Vec<(str, str)>, wait_ms: u32, most: u32, allows: (str) -> bool, wants: (host.Response) -> bool, gone: js.Signal) -> Got needs { std.tasks.Tasks } {
+    js.expr(r#"(async (address, headers, wait, most, allows, wants, gone) => {
+    const [https, dns, net, { addAbortSignal }] = ["https", "dns", "net", "stream"].map((name) => process.getBuiltinModule(`node:${name}`));
+    const late = AbortSignal.timeout(wait), signal = AbortSignal.any([gone, late]);
+    const lookup = (name, _, done) => dns.lookup(name, 4, (error, ip) => !error && allows(ip) ? done(null, ip, 4) : done(error ?? new Error("Not on the open web"), ""));
+    const none = { status: 0, headers: [], body: "", exact: true, problem: "" };
+    let answer;
+    try {
+      signal.throwIfAborted();
+      const url = new URL(address);
+      if (url.protocol !== "https:" || net.isIP(url.hostname) || url.hostname.startsWith("[")) throw new Error("Not a name");
+      answer = await new Promise((resolve, reject) => {
+        https.get(url, { agent: false, family: 4, lookup, signal, headers: Object.fromEntries(headers) }, resolve).once("error", reject);
+      });
+      addAbortSignal(signal, answer);
+      const start = { ...none, status: answer.statusCode, headers: Object.entries(answer.headers).map(([name, value]) => [name, String(value)]) };
+      if (!wants(start)) return start;
+      if (Number(answer.headers["content-length"]) > most) return { ...none, problem: "long" };
+      const parts = [];
+      let size = 0;
+      for await (const part of answer) {
+        size += part.length;
+        if (size > most) return { ...none, problem: "long" };
+        parts.push(part);
+      }
+      signal.throwIfAborted();
+      const bytes = Buffer.concat(parts);
+      try { return { ...start, body: new TextDecoder("utf-8", { fatal: true }).decode(bytes) }; }
+      catch { return { ...start, body: new TextDecoder().decode(bytes), exact: false }; }
+    } catch (error) {
+      return { ...none, body: String(error?.message ?? error), problem: late.aborted ? "late" : "gone" };
+    } finally {
+      answer?.destroy();
+    }
+  })(#0, #1, #2, #3, #4, #5, #6)"#, wait: true)
+}

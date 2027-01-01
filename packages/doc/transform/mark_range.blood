@@ -1,0 +1,74 @@
+/// Marks on everything in a range, as a step.
+namespace doc
+
+/// A mark that is put on all text and other leaves in a range, or taken off everything in a line of text there.
+pub struct MarkRange { pub from: u64, pub to: u64, pub mark: Mark, pub add: bool }
+
+priv fn apply_range(r: MarkRange, mut p: Pool, doc: Node) -> Node fails { ReplaceError } {
+    check_range(p, doc, r.from, r.to)?
+    let at = p.resolve(doc, r.from)
+    let parent = at.node(at.shared_depth(r.to))
+    let old = p.slice(doc, r.from, r.to, false)
+    p.replace(doc, r.from, r.to, Slice { content: mark_inside(r, mut p, old.content, p.type_of(parent)), ..old })?
+}
+/// The nodes of a fragment, which are in a node of type `parent`, with the mark or without it.
+priv fn mark_inside(r: MarkRange, mut p: Pool, f: Fragment, parent: Type) -> Fragment {
+    let out: Vec<Node> = []
+    let changed = false
+    for i in 0..f.count() {
+        let old = p.at(f, i)
+        let t = p.type_of(old)
+        let n = if p.content(old).is_empty() {
+            old
+        } else {
+            p.with_content(old, mark_inside(r, mut p, p.content(old), t))
+        }
+        if t.is_inline() && !r.add { n = p.with_marks(n, p.remove_mark(p.marks(n), r.mark)) }
+        if t.is_inline() && r.add && t.is_atom() && parent.allows_marks() {
+            n = p.with_marks(n, p.add_mark(p.marks(n), r.mark))
+        }
+        if n != old { changed = true }
+        out.push(n)
+    }
+    if changed { p.fragment(move out) } else { f }
+}
+/// What undoes it in the document that it was made for.
+priv fn invert_range(r: MarkRange, p: Pool, doc: Node) -> Vec<MarkRange> {
+    let out: Vec<MarkRange> = []
+    p.nodes_between(doc, r.from, r.to) { n, pos, _, _ =>
+        let t = p.type_of(n)
+        if t.is_inline() && t.is_atom() && p.has_mark(p.marks(n), r.mark) != r.add {
+            let from = std.num.max(r.from, pos)
+            let to = std.num.min(r.to, pos + p.size(n))
+            push_range(mut out, from, to, r.mark, !r.add)
+            // The marks that it took the place of.
+            if r.add {
+                for i in 0..p.marks(n).count() {
+                    let other = p.mark_at(p.marks(n), i)
+                    if r.mark.r#type().excludes(other.r#type()) { push_range(mut out, from, to, other, true) }
+                }
+            }
+        }
+        true
+    }
+    out
+}
+/// Adds a range, or makes the last one longer when it is for the same mark and ends where this one starts.
+priv fn push_range(mut out: Vec<MarkRange>, from: u64, to: u64, mark: Mark, add: bool) {
+    let last = out.len()
+    if last > 0 && out[last - 1].to == from && out[last - 1].add == add && out[last - 1].mark == mark {
+        out[last - 1].to = to
+    } else {
+        out.push(MarkRange { from, to, mark: same_mark(mark), add })
+    }
+}
+priv fn map_range(r: MarkRange, m: Mapping, first: u64) -> Option<MarkRange> {
+    let from = m.map(r.from, .After, first)
+    let to = m.map(r.to, .Before, first)
+    if from >= to { .None } else { .Some(MarkRange { from, to, mark: same_mark(r.mark), add: r.add }) }
+}
+priv fn merge_ranges(r: MarkRange, next: MarkRange) -> Option<MarkRange> {
+    if r.add != next.add || r.mark != next.mark || r.from > next.to || r.to < next.from { return .None }
+    let from = std.num.min(r.from, next.from)
+    .Some(MarkRange { from, to: std.num.max(r.to, next.to), mark: same_mark(r.mark), add: r.add })
+}

@@ -44,13 +44,6 @@ runs('positions say what is around them', 2000, (ours, c) => {
   );
 });
 
-/** The position in a slice of ours for one in the original's. */
-function posInSlice(ours, slice, units) {
-  const { doc, p } = ours;
-  const around = doc.Pool_nodeWith(p, { $: 'doc', value: 'page' }, slice.content);
-  return ours.pos(around, units + slice.openStart) - slice.openStart;
-}
-
 runs('slices', 2000, (ours, c) => {
   const { doc, p } = ours;
   const original = randomDocument(c);
@@ -67,12 +60,16 @@ runs('slices', 2000, (ours, c) => {
     same(doc.Pool_maxOpen(p, own.content, isolating), model.Slice.maxOpen(slice.content, isolating));
   // Somewhere in the slice, where it isn't inside a character.
   const around = schema.nodes.doc.create(null, slice.content);
-  const [a, b] = randomRange(c, around, slice.openStart, slice.content.size - slice.openEnd).map((pos) => pos - slice.openStart);
+  const range = randomRange(c, around, slice.openStart, slice.content.size - slice.openEnd);
+  const [a, b] = range.map((pos) => pos - slice.openStart);
   if (a < 0 || b > slice.size) return;
   const [more, ownMore] = ours.both(randomFragment(c, original));
-  same(doc.Pool_insertAt(p, own, posInSlice(ours, own, a), ownMore), slice.insertAt(a, more));
+  same(doc.Pool_insertAt(p, own, ours.posInSlice(own, a), ownMore), slice.insertAt(a, more));
   const removed = outcome(() => slice.removeBetween(a, b));
-  same(doc.Pool_removeBetween(p, own, posInSlice(ours, own, a), posInSlice(ours, own, b)), removed === 'refused' ? null : removed);
+  same(
+    doc.Pool_removeBetween(p, own, ours.posInSlice(own, a), ours.posInSlice(own, b)),
+    removed === 'refused' ? null : removed,
+  );
 });
 
 runs('replacing', 2500, (ours, c) => {
@@ -93,7 +90,10 @@ runs('replacing', 2500, (ours, c) => {
     const [a, b] = [ours.pos(node, from), ours.pos(node, to)];
     const expected = outcome(() => original.replace(from, to, slice));
     const replaced = outcome(() => doc.Pool_replace(p, node, a, b, own));
-    assert.equal(replaced === 'refused' ? replaced : ours.write(replaced), expected === 'refused' ? expected : text(expected));
+    assert.equal(
+      replaced === 'refused' ? replaced : ours.write(replaced),
+      expected === 'refused' ? expected : text(expected),
+    );
     if (expected !== 'refused') [original, node] = [expected, replaced];
   }
 });

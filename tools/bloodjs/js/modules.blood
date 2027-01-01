@@ -7,8 +7,8 @@ pub struct File { path: str, text: str, trace: Option<Trace> = .None }
 /// A definition JavaScript can't express, and the definition that uses it.
 pub struct Refusal { name: str, path: str, line: u64, text: str, user: str }
 /// `wasm`: the entries of the Wasm modules the files load, which the caller builds. The module of
-/// `native.answer` goes to `native/answer.wasm`.
-pub struct Output { files: Vec<File>, refused: Vec<Refusal>, wasm: Vec<str> = [] }
+/// `native.answer` goes to `native/answer.wasm`. `notes` are for the person who reads what the build says.
+pub struct Output { files: Vec<File>, refused: Vec<Refusal>, wasm: Vec<str> = [], notes: Vec<str> = [] }
 
 /// One definition, lowered and tidied, waiting for names. `main` is the default export.
 priv struct Item { name: str, ns: str, path: str, line: u64 = 0, js: str, shape: Shape, code: Js, vars: Vec<Var>, public: bool, main: bool = false, server: bool = false }
@@ -108,6 +108,7 @@ pub fn build_as(roots: Vec<str>, extras: Vec<str>, fast: bool, load: |Vec<str>| 
         items = lowered
     }
     if out.refused.len() > 0 && extras.len() > 0 { leave_out(roots, extras, mut out, mut items) }
+    load_later(wanted, mut items, fast, mut out)
     // A value called as a hook, such as a zustand store, is named like one.
     let hooks = Set.new<str>()
     for it in items { called_as_hook(it.code, mut hooks) }
@@ -515,8 +516,10 @@ priv fn finish_code(mut n: Js, mut vars: Vec<Var>, fast: bool) fails { Refused }
     finish_tidied(mut n, mut vars, fast)?
 }
 /// The same for code that was checked and may have been tidied before.
-priv fn finish_tidied(mut n: Js, mut vars: Vec<Var>, fast: bool) fails { Refused } {
+pub fn finish_tidied(mut n: Js, mut vars: Vec<Var>, fast: bool) fails { Refused } {
     tidy(mut n, mut vars)
+    // `load_later` goes on from here, once the whole program is known.
+    if has_later(n) { return }
     to_jsx(mut n, mut vars)?
     tidy(mut n, mut vars)
     write_deps(mut n, mut vars)?
@@ -618,6 +621,7 @@ priv fn write_files(move items: Vec<Item>, fast: bool, mut wasm: Vec<str>) -> Ve
         let used: Vec<Job> = []
         uses_of(it.code, it.name, mut used)
         for u in used { if homes.lookup(u.name) is .Some((ns, _)) && ns != it.ns { let _ = wanted.insert(u.name.clone()) } }
+        loads_in(it.code, mut wanted)
     }
     let all = Homes { items, uses, ends, mains, homes, wanted, moved }
     let made = provide { std.tasks.Tasks = std.tasks.PoolTasks } { std.tasks.par_map_dynamic(spaces.view_of(), 1, |ns: str| -> Module { write_module(ns, all) }) }
@@ -784,12 +788,16 @@ priv fn write_module(ns: str, all: Homes) -> Module {
             imports.insert(u.text.clone(), name)
         }
     }
+    let late = Set.new<str>()
+    for i in mine { loads_in(all.items[i].code, mut late) }
+    let loads = Map.new<str, (str, str)>()
+    for name in late.items_view() {
+        if all.homes.lookup(name) is .Some((home, js)) {
+            loads.insert(name.clone(), (import_path(file, "${module_path(home)}${all.ends.lookup(home) ?? ".js"}"), if all.mains.contains(name) { "default" } else { js }))
+        } else if name.contains("\n") { let parts = name.split("\n"); loads.insert(name.clone(), (npm_path(parts[0], file, mut wasm), parts[1].clone())) }
+    }
     for (from, names) in lines.entries() {
-        let path = if from.starts_with(WASM) {
-            let entry = from[WASM.len()..from.len()].clone()
-            if !wasm.contains(entry) { wasm.push(entry.clone()) }
-            import_path(file, "${module_path(entry)}.wasm.js")
-        } else { from.clone() }
+        let path = npm_path(from, file, mut wasm)
         let plain = [n.clone() for n in names if !n.starts_with("* as ") && !n.starts_with("default as ")]
         for n in names {
             if n.starts_with("* as ") { head.push("import $n from ${quoted(path)};\n") }
@@ -809,7 +817,7 @@ priv fn write_module(ns: str, all: Homes) -> Module {
         let it = all.items[i]
         // What a derive wrote is in no file.
         let source = if it.path.is_empty() { 0 } else { for k in 0..sources.len() { if sources[k] == it.path { break k } } else { sources.push(it.path.clone()); sources.len() - 1 } }
-        let names = Names { vars: name_vars(it.code, it.vars, taken), defs, imports, source }
+        let names = Names { vars: name_vars(it.code, it.vars, taken), defs, imports, loads, source }
         let name = defs.lookup(it.name) ?? it.js.clone()
         let shared = it.public || all.wanted.contains(it.name)
         let export = if it.main { "export default " } else if shared && name == it.js { "export " } else { "" }
@@ -827,6 +835,13 @@ priv fn write_module(ns: str, all: Homes) -> Module {
     }
     let (plain, trace) = unmark(text, sources)
     Module { file: File { path: file, text: plain, trace: if trace.sources.len() == 0 { .None } else { .Some(trace) } }, wasm, runtime: calls_runtime }
+}
+/// Where `file` imports a module from that is not the program's own: as it is called, or the one written for a Wasm module.
+priv fn npm_path(from: str, file: str, mut wasm: Vec<str>) -> str {
+    if !from.starts_with(WASM) { return from.clone() }
+    let entry = from[WASM.len()..from.len()].clone()
+    if !wasm.contains(entry) { wasm.push(entry.clone()) }
+    import_path(file, "${module_path(entry)}.wasm.js")
 }
 /// Whether a module calls a hook, makes a context or hands an element a function, which only a
 /// browser can keep.

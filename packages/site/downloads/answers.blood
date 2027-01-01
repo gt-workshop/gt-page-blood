@@ -1,0 +1,52 @@
+/// The answers to `/download` and `/updates/..`. An address can name an installer, and never a file or another site.
+namespace site
+
+/// The answer to `/download`: the installer that the address names, or the one that suits the computer that asks.
+/// `folder` has those that were built on this machine, which only its own browsers get.
+pub fn answer_download(request: Request, folder: Option<str>) -> Answer needs { std.sys.Env, std.sys.Fs } {
+    let own: Option<str> = if request.is_from_here() { folder.clone() } else { .None }
+    let .Some(installer) = asked_installer(request) else { return .Page { page: send_to(DOWNLOADS) } }
+    match source_of(installer, own) {
+        .Some(.Release { url }) => .Page { page: send_to(url) }
+        .Some(.Local { path, seen }) => send_file(installer, path, seen, request.method == .Head)
+        .None => .Page { page: send_to(DOWNLOADS) }
+    }
+}
+priv fn asked_installer(request: Request) -> Option<Installer> {
+    let named = urls.param(urls.parse(request.url)?.search, "platform")
+    if named is .Some(name) { find_installer(name) } else { detect_installer(Device { agent: request.header("user-agent") ?? "" }) }
+}
+
+/// Opens the file that was `seen` at this path. By now something else can be there, such as a link to another file.
+priv fn send_file(installer: Installer, path: str, seen: std.sys.Stat, is_head: bool) -> Answer needs { std.sys.Fs } {
+    let .Ok(file) = try std.sys.Fs.open(path, .ReadNonBlockNoFollow) else { return .Page { page: send_to(DOWNLOADS) } }
+    let size = size_of(file, seen)
+    if size > 0 && !is_head { return .File { headers: about(installer, size), file } }
+    std.sys.Fs.close_quiet(move file)
+    .Page { page: if size > 0 { host.Page { headers: about(installer, size) } } else { send_to(DOWNLOADS) } }
+}
+/// The size of an open file, or 0 if it isn't the one that was seen.
+priv fn size_of(file: std.os.Fd, seen: std.sys.Stat) -> u64 needs { std.sys.Fs } {
+    let now = std.sys.Fs.stat_fd(file) ?? return 0
+    if now.kind == .File && now.dev == seen.dev && now.inode == seen.inode { now.len } else { 0 }
+}
+/// What a browser has to know about the file.
+priv fn about(installer: Installer, size: u64) -> Vec<(str, str)> {
+    [
+        ("content-type", installer.format().media_type()), ("content-length", "$size")
+        ("content-disposition", "attachment; filename=\"${installer.file()}\"")
+        ("cache-control", "no-store"), ("x-content-type-options", "nosniff")
+    ]
+}
+fn Format.media_type(f: Format) -> str {
+    match f {
+        .Macos => "application/x-apple-diskimage"
+        .Deb => "application/vnd.debian.binary-package"
+        .Windows | .AppImage => "application/octet-stream"
+    }
+}
+
+/// The answer to `/updates/NAME`, where the app looks for updates.
+pub fn answer_update(name: str) -> host.Page needs { std.sys.Env } {
+    if update_of(name) is .Some(address) { send_to(address) } else { host.Page { status: 404, headers: [("cache-control", "no-store")] } }
+}

@@ -1,0 +1,160 @@
+/// Reads what follows a backslash.
+namespace highlight.regex
+
+/// The character that an escape stands for, if it stands for a single one. The backslash is read already, and the
+/// escape stays unread if it is something else.
+fn Reader.escaped_literal(mut r: Reader) -> u32 {
+    let start = r.at
+    let c = r.take()
+    if is_digit(c) {
+        // `\1` to `\9` are always groups. A longer number is one if there are so many.
+        let n = if c == '0' { NONE } else { r.at = start; r.number() }
+        r.at = start
+        if n != NONE && (n < 10 || n.to_u64() < r.tree.members.len()) { return NONE }
+        return r.octal()
+    }
+    let found = match c {
+        't' => '\t'
+        'n' => '\n'
+        'r' => '\r'
+        'f' => 0xc
+        'v' => 0xb
+        'a' => 7
+        'e' => 0x1b
+        'x' | 'u' | 'c' => { r.at = start; return r.coded() }
+        'd' | 'D' | 'w' | 'W' | 's' | 'S' | 'h' | 'H' | 'p' | 'P' | 'b' | 'B' | 'A' | 'Z' | 'z' | 'G' => NONE
+        'R' | 'N' | 'O' | 'k' | 'g' => NONE
+        _ => c
+    }
+    if found == NONE { r.at = start }
+    found
+}
+
+/// Up to three octal digits.
+fn Reader.octal(mut r: Reader) -> u32 {
+    let (n, count): (u32, u32) = (0, 0)
+    while count < 3 && r.peek() >= '0' && r.peek() <= '7' {
+        n = n * 8 + (r.take() - '0')
+        count += 1
+    }
+    if count > 0 { n } else { r.take() }
+}
+
+/// The character after `x`, `u` or `c`. Oniguruma takes `\x80` and above for a byte of UTF-8, which no grammar writes.
+priv fn Reader.coded(mut r: Reader) -> u32 {
+    let c = r.take()
+    if c == 'c' { return r.take() & 0x1f }
+    if c == 'u' { return r.hex(4) }
+    if !r.skip("{") { return r.hex(2) }
+    let code = r.hex(8)
+    r.skip("}")
+    code
+}
+/// Up to so many hexadecimal digits.
+priv fn Reader.hex(mut r: Reader, count: u32) -> u32 {
+    let n: u32 = 0
+    for _ in 0..count {
+        let c = r.peek()
+        let lower = c | 32
+        let digit = if is_digit(c) { c - '0' } else if lower >= 'a' && lower <= 'f' { lower - 87 } else { break }
+        n = n * 16 + digit
+        r.at += 1
+    }
+    n
+}
+
+/// A class such as `\d` or `\p{Lu}`, after its letter `c`.
+fn Reader.class_of(mut r: Reader, c: u32, inside: bool) -> Option<Class> {
+    let lower = c | 32
+    let class = match lower {
+        'd' => Class.named("digit") ?? Class.empty()
+        's' => Class.named("space") ?? Class.empty()
+        'h' => Class.named("xdigit") ?? Class.empty()
+        'w' => if inside { Class.named("word") ?? Class.empty() } else { Class.word() }
+        'p' => r.property()
+        _ => return .None
+    }
+    if c != lower { class.invert() }
+    .Some(class)
+}
+/// `{Lu}` or `{^Lu}`.
+priv fn Reader.property(mut r: Reader) -> Class {
+    r.skip("{")
+    let not = r.skip("^")
+    let class = Class.named(r.name('}')) ?? Class.empty()
+    if not { class.invert() }
+    class
+}
+
+/// What an escape stands for that isn't a single character. The backslash is read already.
+fn Reader.escape(mut r: Reader, mut sets: Sets, options: u32) -> u32 {
+    let c = r.take()
+    if r.class_of(c, false) is .Some(class) { return r.tree.simple(.Set, sets.keep(class)) }
+    match c {
+        'b' => r.tree.simple(.WordEdge, 0)
+        'B' => r.tree.simple(.NotWordEdge, 0)
+        'A' => r.tree.simple(.TextStart, 0)
+        'Z' => r.tree.simple(.LineEnd, 0)
+        'z' => r.tree.simple(.TextEnd, 0)
+        'G' => r.tree.simple(.SearchStart, 0)
+        'N' => r.tree.add(Node { kind: .Set, value: ANY, low: 1 })
+        'O' => r.tree.simple(.Set, EVERYTHING)
+        'R' => r.newline(mut sets)
+        'k' => r.back(options)
+        'g' => r.call()
+        _ => { r.at -= 1; let n = r.number(); r.tree.back([n], options) }
+    }
+}
+
+/// `\R`: two characters, or one of several.
+priv fn Reader.newline(mut r: Reader, mut sets: Sets) -> u32 {
+    let class = Class.empty()
+    class.add_range('\n', '\r', sets.runs)
+    for c in [0x85u32, 0x2028, 0x2029] { class.add(c, sets.runs) }
+    let one = r.tree.simple(.Set, sets.keep(class))
+    let from = r.tree.text.len().to_u32()
+    r.tree.text.push('\r')
+    r.tree.text.push('\n')
+    let two = r.tree.add(Node { kind: .Text, from, to: from + 2 })
+    let either = r.tree.several(.Either, [two, one])
+    r.tree.around(.Atomic, either, 0)
+}
+
+/// `\k<name>`. Several groups can have that name.
+priv fn Reader.back(mut r: Reader, options: u32) -> u32 {
+    let end: u32 = if r.take() == '\'' { '\'' } else { '>' }
+    let name = r.name(end)
+    let groups: Vec<u32> = [group.id for group in r.named if group.name == name]
+    if groups.len() == 0 { groups.push(r.numbered(name)) }
+    r.tree.back(groups, options)
+}
+/// `\g<name>`.
+fn Reader.call(mut r: Reader) -> u32 {
+    let end: u32 = if r.take() == '\'' { '\'' } else { '>' }
+    let name = r.name(end)
+    let number = r.numbered(name)
+    let call = r.tree.simple(.Call, number)
+    if number == NONE { r.calls.push(Named { name, id: call }) }
+    call
+}
+/// The group that `3`, `-1` or `+1` means, or [[NONE]] for a name.
+priv fn Reader.numbered(r: Reader, name: str) -> u32 {
+    let sign = chars.at(name, 0)
+    let signed = sign == '-' || sign == '+'
+    let from: u64 = if signed { 1 } else { 0 }
+    let n: u32 = 0
+    for i in from..name.len() {
+        let c = chars.at(name, i)
+        if !is_digit(c) { return NONE }
+        n = n * 10 + (c - '0')
+    }
+    let count = r.tree.members.len().to_u32()
+    if sign == '-' { if n <= count { count - n } else { NONE } } else if sign == '+' { count + n - 1 } else { n }
+}
+
+/// What one of these groups matched.
+priv fn Tree.back(mut t: Tree, groups: [u32], options: u32) -> u32 {
+    let low = t.groups.len().to_u32()
+    for group in groups { t.groups.push(group) }
+    t.add(Node { kind: .Back, value: options & CASE, low, high: low + groups.len().to_u32() })
+}

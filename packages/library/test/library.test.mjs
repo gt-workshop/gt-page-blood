@@ -15,16 +15,7 @@ import {
   versionPreview,
 } from '../../../apps/page/src/library/versions.ts';
 import { both } from './both.mjs';
-import {
-  chance,
-  draft,
-  edited,
-  pick,
-  random,
-  seed,
-  some,
-  write,
-} from './random.mjs';
+import { chance, draft, edited, pick, random, seed, some } from './random.mjs';
 
 const [ask, askNatively] = await both(
   `
@@ -95,9 +86,6 @@ test('names, formats, texts and what is blank', () => {
 
 test('what a version says that its document does not', () => {
   for (let i = 0; i < rounds; i++) {
-    // Natively, sentences are only found in plain English yet.
-    const native = chance(0.5);
-    write(native);
     const version = draft();
     const current = chance(0.8) ? edited(version) : draft();
     const texts = [version, current].map((doc) => JSON.stringify(doc));
@@ -105,11 +93,9 @@ test('what a version says that its document does not', () => {
     ask(
       ['versions', ...texts],
       { preview: versionPreview(a, b), isSame: sameDraft(a, b) },
-      `seed ${seed}: ${texts}`,
-      native
+      `seed ${seed}: ${texts}`
     );
   }
-  write(false);
 });
 
 const names = ['a', 'b', 'a b', 'B', '..', ' a', '', 'é', 'a\tb', 'a\u0085'];

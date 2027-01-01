@@ -1,0 +1,116 @@
+/// Where positions go when a document changes.
+namespace doc
+
+/// One of the two sides of a position.
+@derive(Copy, Eq, Show)
+pub enum Side { Before, After }
+
+/// A range that a step replaced, in the document before it and in the one after it.
+@derive(Copy, Eq, Show)
+pub struct Change { pub from: u64, pub to: u64, pub new_from: u64, pub new_to: u64 }
+
+/// What a step changed: nothing, a range, or two ranges with something between them that only moved.
+@derive(Eq, Show)
+pub struct StepMap { pub changes: Vec<Change> = [] }
+
+/// The map of the step that undoes this one.
+pub fn StepMap.invert(m: StepMap) -> StepMap {
+    StepMap { changes: [Change { from: c.new_from, to: c.new_to, new_from: c.from, new_to: c.to } for c in m.changes] }
+}
+
+/// Where a position is after the step. When something was put exactly there, `side` says what the position stays next
+/// to: what was before it, or what was after it.
+pub fn StepMap.map(m: StepMap, pos: u64, side: Side = .After) -> u64 {
+    if m.change_at(pos) is .Some(i) { m.changes[i].map(pos, side) } else { pos }
+}
+/// The same, and what was deleted around the position.
+pub fn StepMap.map_result(m: StepMap, pos: u64, side: Side = .After) -> MapResult {
+    let .Some(i) = m.change_at(pos) else { return MapResult { pos, gone: 0 } }
+    MapResult { pos: m.changes[i].map(pos, side), gone: m.changes[i].gone(pos, side) }
+}
+/// The index of the change that a position is in, or else of the last one before it.
+priv fn StepMap.change_at(m: StepMap, pos: u64) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..m.changes.len() {
+        if m.changes[i].from > pos { break }
+        found = .Some(i)
+        if pos <= m.changes[i].to { break }
+    }
+    found
+}
+priv fn Change.map(c: Change, pos: u64, side: Side) -> u64 {
+    if pos > c.to { return pos - c.to + c.new_to }
+    let before = if c.from == c.to {
+        side is .Before
+    } else if pos == c.from {
+        true
+    } else if pos == c.to {
+        false
+    } else {
+        side is .Before
+    }
+    if before { c.new_from } else { c.new_to }
+}
+
+/// Where a position went, and whether what was around it is gone.
+@derive(Copy, Eq, Show)
+pub struct MapResult { pub pos: u64, priv gone: u32 }
+
+priv const GONE_BEFORE: u32 = 1
+priv const GONE_AFTER: u32 = 2
+priv const GONE_ACROSS: u32 = 4
+priv const GONE_SIDE: u32 = 8
+
+priv fn Change.gone(c: Change, pos: u64, side: Side) -> u32 {
+    if c.from == c.to || pos > c.to { return 0 }
+    let around = if pos == c.from { GONE_AFTER } else if pos == c.to { GONE_BEFORE } else { GONE_ACROSS }
+    if pos == (if side is .Before { c.from } else { c.to }) { around } else { around | GONE_SIDE }
+}
+/// Whether what was on the given side of the position was deleted.
+pub fn MapResult.deleted(r: MapResult) -> bool { r.gone & GONE_SIDE != 0 }
+pub fn MapResult.deleted_before(r: MapResult) -> bool { r.gone & (GONE_BEFORE | GONE_ACROSS) != 0 }
+pub fn MapResult.deleted_after(r: MapResult) -> bool { r.gone & (GONE_AFTER | GONE_ACROSS) != 0 }
+/// Whether one step deleted what was on both sides.
+pub fn MapResult.deleted_across(r: MapResult) -> bool { r.gone & GONE_ACROSS != 0 }
+
+/// The maps of steps that were made one after the other.
+pub struct Mapping {
+    pub maps: Vec<StepMap> = []
+    /// Pairs of maps where the later one undoes the earlier one. What both deleted and brought back is where it was.
+    priv mirrors: Vec<(u64, u64)> = []
+}
+pub fn Mapping.add(mut m: Mapping, move map: StepMap) { m.maps.push(move map) }
+/// Adds a map that undoes the one at an index.
+pub fn Mapping.add_mirror(mut m: Mapping, move map: StepMap, of: u64) {
+    m.mirrors.push((m.maps.len(), of))
+    m.maps.push(move map)
+}
+priv fn Mapping.mirror(m: Mapping, i: u64) -> Option<u64> {
+    for (a, b) in m.mirrors { if a == i { break .Some(b) } else if b == i { break .Some(a) } } else { .None }
+}
+
+/// Where a position is after all the steps, or after those from an index on.
+pub fn Mapping.map(m: Mapping, pos: u64, side: Side = .After, from: u64 = 0) -> u64 {
+    if !m.mirrors.is_empty() { return m.map_result(pos, side, from).pos }
+    let out = pos
+    for i in from..m.maps.len() { out = m.maps[i].map(out, side) }
+    out
+}
+/// The same, and what was deleted around the position.
+pub fn Mapping.map_result(m: Mapping, pos: u64, side: Side = .After, from: u64 = 0) -> MapResult {
+    let out = MapResult { pos, gone: 0 }
+    let i = from
+    while i < m.maps.len() {
+        let next = m.maps[i].map_result(out.pos, side)
+        if next.deleted() && m.mirror(i) is .Some(back) && back > i && m.maps[i].change_at(out.pos) is .Some(k) {
+            out = MapResult {
+                pos: m.maps[back].changes[k].new_from + out.pos - m.maps[i].changes[k].from, gone: out.gone
+            }
+            i = back + 1
+        } else {
+            out = MapResult { pos: next.pos, gone: out.gone | next.gone }
+            i += 1
+        }
+    }
+    out
+}

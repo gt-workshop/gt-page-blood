@@ -86,13 +86,17 @@ async function around(made: Made, head: Head): Promise<Page[]> {
 }
 
 export const site: Site = {
-  blood: ['site', 'site.web'],
+  blood: ['site', 'site.web', 'page.opening_html', 'page.web.main'],
   scripts: {
     editor: 'page/editor.ts',
     guide: 'page/guide.ts',
     link: 'page/link.ts',
   },
-  constants: (file) => ({ INSTALLERS: installers, ART: file('/celsus.png') }),
+  constants: (file) => ({
+    INSTALLERS: installers,
+    ART: file('/celsus.png'),
+    IS_APP: false,
+  }),
   files: async () =>
     new Map([
       ...globSync('{*.{svg,jpg,png,css,js},fonts/*,oauth/*}', {
@@ -119,16 +123,13 @@ export const site: Site = {
         html: (styles) => writePage({ ...head, styles }, lost),
       },
     ];
-    for (const { title, body, has } of editor())
+    for (const { body, has } of await editor())
       pages.push({
         path: '/',
         has,
         styles: SHEETS,
         html: (styles) =>
-          writePage(
-            { ...head, title, styles, scripts: made.script('editor') },
-            body
-          ),
+          writePage({ ...head, styles, scripts: made.script('editor') }, body),
       });
     return [...pages, ...(await around(made, head))];
   },

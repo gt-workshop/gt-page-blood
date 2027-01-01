@@ -1,0 +1,63 @@
+/// Signing in to Pangram, which a person does on a page in their browser. The browser then comes back to this computer with
+/// a code, which only this program can trade for tokens, because it alone knows the text that it began with (PKCE).
+namespace pangram
+
+/// A sign-in that waits for the browser to come back.
+pub struct Attempt {
+    /// What the server calls GT Page.
+    client: str
+    /// What only the page that was opened for this sign-in can bring back.
+    state: str
+    /// What only this program knows about the code.
+    verifier: str
+}
+
+fn Attempt.new(client: str) -> Attempt needs { std.sys.Random } fails { Trouble } {
+    if !is_client(client) { fail .Login }
+    Attempt { client: client.clone(), state: secret(32)?, verifier: secret(64)? }
+}
+/// A text that nobody can guess, made of this many random bytes.
+priv fn secret(size: u64) -> str needs { std.sys.Random } fails { Trouble } {
+    let bytes = std.sys.Random.bytes(size) catch { std.os.Errno { .. } => fail .Login }
+    std.enc.base64_str(bytes, .UrlNoPad)
+}
+
+/// The page where the person signs in.
+fn Attempt.page(a: Attempt) -> str {
+    let query = urls.query([
+        ("client_id", a.client.clone())
+        ("redirect_uri", CALLBACK)
+        ("response_type", "code")
+        ("scope", SCOPE)
+        ("resource", RESOURCE)
+        ("state", a.state.clone())
+        ("code_challenge_method", "S256")
+        ("code_challenge", std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(a.verifier)), .UrlNoPad))
+    ])
+    "$ISSUER/oauth2/authorize?$query"
+}
+
+/// Whether a visit comes from that page. Nothing else may end the sign-in.
+fn Attempt.knows(a: Attempt, v: host.Visit) -> bool {
+    v.method == .Get && v.path == CALLBACK_PATH && is_local(v) && all_named(v, "state") == [a.state.clone()] && all_named(v, "iss") == [ISSUER.clone()]
+}
+/// Where the visits go, for `host.Visits`.
+const CALLBACK_PATH: str = "/pangram/callback"
+/// Whether a browser on this computer sent it. A server in between would leave its name.
+priv fn is_local(v: host.Visit) -> bool {
+    let is_passed_on = v.headers.any { h => h.0 is "forwarded" | "x-forwarded-for" | "x-forwarded-host" }
+    !is_passed_on && v.headers.any { h => h.0 == "host" && h.1 == "127.0.0.1:9465" }
+}
+priv fn all_named(v: host.Visit, name: str) -> Vec<str> { [value.clone() for (own, value) in urls.params(v.query) if own == name] }
+
+/// The code that a visit brings, unless the person said no or something else is wrong.
+fn code_in(v: host.Visit) -> Option<str> {
+    let codes = all_named(v, "code")
+    if codes.len() == 1 && is_token(codes[0]) && all_named(v, "error").is_empty() { .Some(codes[0].clone()) } else { .None }
+}
+
+/// Trades the code for the tokens of the account.
+fn Attempt.finish(a: Attempt, code: str) -> Account needs { host.Net, std.sys.Clock } fails { Trouble } {
+    let what: Vec<(str, str)> = [("grant_type", "authorization_code"), ("redirect_uri", CALLBACK.clone()), ("code", code.clone()), ("code_verifier", a.verifier.clone())]
+    trade(a.client, move what, .None) ?? fail .Login
+}

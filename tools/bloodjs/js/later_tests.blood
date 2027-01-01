@@ -1,0 +1,50 @@
+/// What `js.later` refuses, what it says where it has no effect, and where the code goes that it loads.
+namespace blood.js
+
+priv const LATER_OF: str = """
+namespace std.tasks;
+pub service Tasks {}
+namespace js;
+@inline pub fn later<T>(f: () -> T fails E) -> T needs { std.tasks.Tasks } fails E { f()? }
+namespace notes;
+pub fn title(n: u32) -> u32 { n + 1 }
+pub fn parse(n: u32) -> u32 { n + 2 }
+namespace demo;
+"""
+priv fn later_files(src: str, root: str) -> Output fails { blood.Rejected, blood.Unsupported } { files("$LATER_OF$src", root)? }
+priv fn file_in(out: Output, path: str) -> str { for f in out.files { if f.path == path { break f.text.clone() } } else { "no $path" } }
+
+test "js: a block loads the module it uses, which nothing else imports" {
+    let out = later_files("pub fn main(n: u32) -> u32 needs { std.tasks.Tasks } { js.later { => notes.parse(n) } }", "demo.main")?
+    assert file_in(out, "demo.js").contains("return (await import(\"./notes.js\")).parse(n);") && !file_in(out, "demo.js").contains("from \"./notes.js\"")
+    assert out.notes.len() == 0
+}
+
+test "js: what is used at once stays apart from what a block loads" {
+    let out = later_files("""
+fn big(n: u32) -> u32 { n * 3 }
+pub fn main(n: u32) -> u32 needs { std.tasks.Tasks } { notes.title(n) + js.later { => big(notes.parse(n)) } }
+""", "demo.main")?
+    assert file_in(out, "demo.js").contains("import { title } from \"./notes.js\";")
+    assert file_in(out, "notes.js").contains("function title") && !file_in(out, "notes.js").contains("parse")
+    assert file_in(out, "notes-later.js").contains("export function parse") && file_in(out, "demo-later.js").contains("export function big")
+}
+
+test "js: a block that gains nothing runs as it is, and the build says why" {
+    let out = later_files("""
+pub fn used(n: u32) -> u32 { notes.parse(n) }
+pub fn main(n: u32) -> u32 needs { std.tasks.Tasks } { used(n) + js.later { => notes.parse(n) } }
+""", "demo.main")?
+    assert !file_in(out, "demo.js").contains("import(")
+    assert out.notes == ["`js.later` in `demo.main` has nothing to load: `demo.used` uses `notes.parse` at once"]
+}
+
+test "js: a block has to be written in the call and to name something" {
+    let other = later_files("""
+fn given(f: () -> u32) -> u32 needs { std.tasks.Tasks } { js.later(f) }
+pub fn main(n: u32) -> u32 needs { std.tasks.Tasks } { given { => notes.parse(n) } }
+""", "demo.main")?
+    assert other.refused.len() == 1 && other.refused[0].text.contains("write the block in the call")
+    let empty = later_files("pub fn main(n: u32) -> u32 needs { std.tasks.Tasks } { js.later { => n + 1 } }", "demo.main")?
+    assert empty.refused.len() == 1 && empty.refused[0].text.contains("there is nothing to load")
+}
