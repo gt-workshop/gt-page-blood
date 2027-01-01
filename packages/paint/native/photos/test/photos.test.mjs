@@ -12,12 +12,12 @@ import { grayPng, held, profile, saying } from './files.mjs';
 const SCALE = 2;
 /**
  * How far a color may be away, of 256: at a single pixel, and on average. The graphics processor and we cut off what is
- * left of a color at other places, and the files of photos only keep every other color.
+ * left of a color at other places. And we find the light and the tints of a photo again in colors that were rounded.
  */
 const SHARP = { most: 8, average: 0.6 };
-const NEAR = { png: SHARP, webp: SHARP, jpeg: { most: 24, average: 0.8 } };
+const NEAR = { png: SHARP, webp: SHARP, jpeg: { most: 24, average: 0.7 } };
 /** Dark colors at the edge of what a screen can show change a lot with the last bit of the others, when a profile is followed. */
-const WITH_PROFILE = { most: 40, average: 0.7 };
+const WITH_PROFILE = { most: 40, average: 0.8 };
 
 const scaled = native(
   `fn answer(question: str) -> str {
@@ -32,8 +32,8 @@ const scaled = native(
 );
 
 /**
- * Blocks of random colors, which show every mistake in the scaling. In photos, colors only change slowly here: their
- * files keep a quarter of them, and Chrome spreads these a little differently.
+ * Blocks of random colors, which show every mistake in the scaling. In photos, tints only change slowly here. Beside other
+ * tints, light can be brighter than a screen shows, and we don't find it again in such colors as they were read.
  */
 function noise(c, [width, height], isPhoto) {
   const block = c.pick([1, 1, 2, 5]);
@@ -57,10 +57,13 @@ function noise(c, [width, height], isPhoto) {
   return { width, height, pixels };
 }
 
-/** Draws a picture in Chrome, and lets it write the file in another format. */
-const convert = (page, address, format) =>
+/**
+ * Draws a picture in Chrome, and lets it write the file in another format. With a quality of 1, each pixel of a photo has
+ * tints of its own, and WebP keeps every color. Otherwise four pixels share their tints.
+ */
+const convert = (page, address, format, quality) =>
   page.evaluate(
-    async ([address, format]) => {
+    async ([address, format, quality]) => {
       const image = new Image();
       image.src = address;
       await image.decode();
@@ -71,9 +74,9 @@ const convert = (page, address, format) =>
       if (format === 'jpeg')
         context.fillRect(0, 0, canvas.width, canvas.height);
       context.drawImage(image, 0, 0);
-      return canvas.toDataURL(`image/${format}`, 0.9);
+      return canvas.toDataURL(`image/${format}`, quality);
     },
-    [address, format]
+    [address, format, quality]
   );
 
 const inAddress = (format, file) =>
@@ -91,7 +94,9 @@ async function pictureOf(page, seed) {
   const isGray = format === 'png' && c.below(5) === 0;
   const own = noise(c, size, format === 'jpeg');
   const png = inAddress('png', isGray ? grayPng(own) : encode(own));
-  const plain = format === 'png' ? png : await convert(page, png, format);
+  const quality = c.pick([0.9, 0.9, 1]);
+  const plain =
+    format === 'png' ? png : await convert(page, png, format, quality);
   const side = c.below(3) ? 0 : 1 + c.below(8);
   const exif = side ? held(side, c.below(2) === 1) : undefined;
   const icc = c.below(3) ? undefined : profile(c, isGray);
@@ -103,7 +108,12 @@ async function pictureOf(page, seed) {
   const even = width * (isTurned ? size[0] / size[1] : size[1] / size[0]);
   const height = Math.round(c.pick([even, (even * (50 + c.below(150))) / 100]));
   const shown = [width, Math.max(1, Math.min(480, height))];
-  const says = [isGray && 'gray', side && `held ${side}`, icc && 'profile'];
+  const says = [
+    isGray && 'gray',
+    format !== 'png' && `quality ${quality}`,
+    side && `held ${side}`,
+    icc && 'profile',
+  ];
   return { seed, format, says, address, shown };
 }
 

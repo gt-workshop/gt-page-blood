@@ -68,6 +68,8 @@ random › 4711 › press Enter
 
 `pnpm compare:app "random 4711"` plays that scene again, as long as nobody changes what scenes are made of. What it finds deserves a scene of its own in [scenes](scenes) or a test of the package. A difference has to be there with a little more time between the steps as well: when a color has faded one frame later than in the original, nobody sees it. The documents and steps are made in [random.mjs](random.mjs).
 
+Chance finds some things again and again that nobody has to mend, such as a text that jumps in the original. They stand in `KNOWN` in the same file, with the reason, and count as “on purpose”.
+
 ## In the engines of Safari and Firefox
 
 All scenes play in Chrome, because only there a tool can stop the clock. In the other two engines, somebody does things by chance in both versions side by side, while time goes by as it does for people:
@@ -150,6 +152,7 @@ GT Page in a native window has no browser in it: our own code finds the place of
 - **Places.** Only what somebody can see counts: texts, controls, pictures, and boxes with a background, a border or a shadow. If everything in a box has moved by the same amount, it's one line that names the box.
 - **Pixels.** Letters and smoothed edges are never the same to the last bit, so only what somebody could see counts. [native/pictures.mjs](native/pictures.mjs) has the limits.
 - **Messages.** Chrome draws the message beside a field with a mistake outside of the page. What it says is compared, and neither picture has it.
+- **Copies.** What somebody has copied before a moment is compared too: the plain text letter for letter, and the HTML by what comes of it in an empty page, because Chrome writes all styles around a copied part into it, in words of its own. [native/copied.mjs](native/copied.mjs) has what counts there, and a moment that differs keeps both as text.
 - **On purpose.** `native: { differs: 'why' }` in a scene is for one that is meant to look different in the window, and `native: { without: '.class' }` leaves elements with that class out. What [noise.mjs](noise.mjs) has for a large library counts here too.
 - **Another way there.** `native` can also have anything else of a scene that has to be different in the app, such as `native: { system: undefined }` or a `play` of its own. With `byLink(scene)` of [google.mjs](google.mjs), a scene that begins with the address of a Google document begins with its pasted link there.
 - **Around the page.** Chrome has a toolbar of its own, to which Tab goes after the last thing of a page. An app has none, and Electron goes straight on with the first thing, so here Tab does that in Chrome too.

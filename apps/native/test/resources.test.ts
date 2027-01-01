@@ -66,6 +66,20 @@ test('only a release stays the same app for the keychain', () => {
     assert.match(about(build).identity, new RegExp(`^${build}:\\d+$`));
 });
 
+test('a build can have a GitHub App of its own', (t) => {
+  const name = 'GT_PAGE_GITHUB_CLIENT_ID';
+  const before = process.env[name];
+  t.after(() => {
+    if (before === undefined) delete process.env[name];
+    else process.env[name] = before;
+  });
+  process.env[name] = ' Iv1.public-test\n';
+  assert.equal(about('local').github, 'Iv1.public-test');
+  // That is GT Page's own, whatever a file says.
+  process.env[name] = '';
+  assert.equal(about('local').github, '');
+});
+
 test('the program and the packager have the same names for the app', () => {
   const main = readFileSync(
     join(root, 'packages/app/native/main.blood'),
