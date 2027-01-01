@@ -1,0 +1,176 @@
+/// The first steps of functions that the library calls.
+///
+/// Many of these functions are as short as `(a, b) => a.start - b.start`, and sorting calls one for every comparison. So
+/// a small loop takes the first steps, before the call gets a frame. It only knows steps that can't fail and that call
+/// nothing. Most functions return there. The others get their frame where the small loop ends, and go on in the large
+/// one as if nothing had happened.
+namespace script.machine
+
+// What became of such a call when it isn't a step where it goes on. The first steps of all belong to functions of the
+// library, which don't start here.
+/// It has returned, and its answer is in the first place of its row.
+priv const RETURNED: u64 = 0
+/// It has to be called as usual.
+priv const NOT_STARTED: u64 = 1
+
+/// Starts a function whose arguments are in a row. Answers with the step where it goes on, or what else became of it.
+fn Machine.start_early(mut m: Machine, f: Value, row: u64, count: u64) -> u64 {
+    let .Object(o) = f else { return NOT_STARTED }
+    if m.objects[o.id.to_u64()].kind != .Function { return NOT_STARTED }
+    let at = m.objects[o.id.to_u64()].at.to_u64()
+    if m.functions[at].code == NOWHERE || m.functions[at].code < m.first_code { return NOT_STARTED }
+    let code = m.functions[at].code.to_u64()
+    if !m.codes[code].is_simple || m.codes[code].kind is .Class | .Derived { return NOT_STARTED }
+    let size = m.codes[code].size.to_u64()
+    if m.frames[m.depth].used + CALL_COST + size > MOST_VALUES || m.inner >= MOST_INNER { return NOT_STARTED }
+    if row + size + SPARE > m.stack.len() { m.make_room(row + size + SPARE) }
+    m.stack[row] = f
+    let params = m.codes[code].params.to_u64()
+    for i in count..params { m.stack[row + 2 + i] = .Undefined }
+    for i in 0..m.functions[at].held.len() { m.stack[row + 2 + params + i] = m.functions[at].held[i] }
+    m.take_early_steps(m.codes[code].start, row)
+}
+/// Gives a call its frame that [[Machine.start_early]] has started, and lets it go on at `step`.
+fn Machine.enter_at(mut m: Machine, f: Value, row: u64, to: u64, step: u64) -> () fails { Thrown } {
+    let .Object(o) = f else { return }
+    let code = m.functions[m.objects[o.id.to_u64()].at.to_u64()].code.to_u64()
+    m.add_frame(code, row, m.codes[code].size.to_u64(), to, .Plain)?
+    m.pc = step
+}
+
+/// Takes steps up to the first one that is for the large loop, and answers with that, or with [[RETURNED]].
+priv fn Machine.take_early_steps(mut m: Machine, start: u64, base: u64) -> u64 {
+    let pc = start
+    loop {
+        let i = m.steps[pc]
+        let a = base + i.a.to_u64()
+        let b = base + i.b.to_u64()
+        match i.op {
+            .Move => m.stack[a] = m.stack[b]
+            .Load => m.stack[a] = m.constants[i.b.to_u64()]
+            .GetBox | .GetBoxChecked => {
+                let .Cell(box) = m.stack[b] else { return pc }
+                if is_missing(m.cells[box.cell.to_u64()]) { return pc }
+                m.stack[a] = m.cells[box.cell.to_u64()]
+            }
+            .SetBox | .SetBoxChecked => {
+                let .Cell(box) = m.stack[a] else { return pc }
+                if is_missing(m.cells[box.cell.to_u64()]) { return pc }
+                m.cells[box.cell.to_u64()] = m.stack[b]
+            }
+            .GetFixed | .GetFixedChecked => {
+                if is_missing(m.fixed[i.b.to_u64()]) { return pc }
+                m.stack[a] = m.fixed[i.b.to_u64()]
+            }
+            .SetFixed | .SetFixedChecked => {
+                if is_missing(m.fixed[i.a.to_u64()]) { return pc }
+                m.fixed[i.a.to_u64()] = m.stack[b]
+            }
+            .Add | .Subtract | .Multiply | .Divide | .Remainder | .Power | .BitAnd | .BitOr | .BitXor | .ShiftLeft
+                | .ShiftRight | .ShiftRightZero => {
+                let .Number(x) = m.stack[b] else { return pc }
+                let .Number(y) = m.operand(base, i.c) else { return pc }
+                m.stack[a] = .Number(number_result(i.op, x, y))
+            }
+            .Increment | .Decrement | .Negate => {
+                let .Number(x) = m.stack[b] else { return pc }
+                m.stack[a] = .Number(if i.op == .Negate { -x } else if i.op == .Increment { x + 1.0 } else { x - 1.0 })
+            }
+            .Less | .AtMost | .Greater | .AtLeast => {
+                let .Some(is_so) = m.compared(i.op, m.stack[b], m.operand(base, i.c)) else { return pc }
+                m.stack[a] = .Bool(is_so)
+            }
+            .Same => m.stack[a] = .Bool(m.is_same(m.stack[b], m.operand(base, i.c)))
+            .NotSame => m.stack[a] = .Bool(!m.is_same(m.stack[b], m.operand(base, i.c)))
+            .Not => m.stack[a] = .Bool(!m.is_true(m.stack[b]))
+            .TypeOf => m.stack[a] = .Text(m.type_text(m.stack[b]))
+            .GetName => {
+                let .Object(o) = m.stack[b] else { return pc }
+                let value = if m.objects[o.id.to_u64()].shape == i.shape && i.holder == 0 {
+                    m.objects[o.id.to_u64()].slots[i.slot.to_u64()]
+                } else { m.own_value(o, i.c, pc) }
+                if is_missing(value) { return pc }
+                m.stack[a] = value
+            }
+            .GetLength => {
+                if m.stack[b] is .Text(t) { m.stack[a] = .Number(m.length(t).to_f64()) } else {
+                    let .Object(o) = m.stack[b] else { return pc }
+                    if m.objects[o.id.to_u64()].kind != .List { return pc }
+                    m.stack[a] = .Number(m.list_length(o).to_f64())
+                }
+            }
+            .GetItem => {
+                let .Number(n) = m.operand(base, i.c) else { return pc }
+                if m.stack[b] is .Text(t) {
+                    if !is_place(n, m.length(t)) { return pc }
+                    m.stack[a] = .Text(m.single_at(t, place(n)))
+                } else {
+                    let .Object(o) = m.stack[b] else { return pc }
+                    if m.objects[o.id.to_u64()].kind != .List || !is_place(n, m.objects[o.id.to_u64()].items.len()) { return pc }
+                    m.stack[a] = m.objects[o.id.to_u64()].items[place(n)]
+                }
+            }
+            .MakeShaped => m.stack[a] = .Object(m.new_literal(i.d, b, i.c, i.shape, pc))
+            .MakeList => m.stack[a] = .Object(m.allocate_list(script.cut(m.stack, b, b + i.c.to_u64())))
+            .Return => {
+                m.stack[base] = m.stack[a]
+                return RETURNED
+            }
+            .Jump | .JumpIf | .JumpUnless | .JumpIfNothing | .JumpUnlessNothing | .JumpUnlessUndefined | .JumpIfSame
+                | .JumpUnlessSame | .JumpIfLess | .JumpUnlessLess | .JumpIfAtMost | .JumpUnlessAtMost | .JumpIfGreater
+                | .JumpUnlessGreater | .JumpIfAtLeast | .JumpUnlessAtLeast => {
+                let .Some(is_so) = m.jumps(i, base) else { return pc }
+                if is_so {
+                    // Going back is a turn of a loop, which the large loop pays for.
+                    if i.a.to_u64() <= pc { return pc }
+                    pc = i.a.to_u64()
+                    continue
+                }
+            }
+            _ => return pc
+        }
+        pc += 1
+    }
+}
+/// Whether a jump is to be taken, or nothing when that takes more than comparing numbers or texts.
+priv fn Machine.jumps(mut m: Machine, i: script.code.Instruction, base: u64) -> Option<bool> {
+    let x = m.stack[base + i.b.to_u64()]
+    match i.op {
+        .Jump => .Some(true)
+        .JumpIf => .Some(m.is_true(x))
+        .JumpUnless => .Some(!m.is_true(x))
+        .JumpIfNothing => .Some(is_nothing(x))
+        .JumpUnlessNothing => .Some(!is_nothing(x))
+        .JumpUnlessUndefined => .Some(!(x is .Undefined))
+        .JumpIfSame => .Some(m.is_same(x, m.operand(base, i.c)))
+        .JumpUnlessSame => .Some(!m.is_same(x, m.operand(base, i.c)))
+        .JumpIfLess => m.compared(.Less, x, m.operand(base, i.c))
+        .JumpIfAtMost => m.compared(.AtMost, x, m.operand(base, i.c))
+        .JumpIfGreater => m.compared(.Greater, x, m.operand(base, i.c))
+        .JumpIfAtLeast => m.compared(.AtLeast, x, m.operand(base, i.c))
+        .JumpUnlessLess => turned(m.compared(.Less, x, m.operand(base, i.c)))
+        .JumpUnlessAtMost => turned(m.compared(.AtMost, x, m.operand(base, i.c)))
+        .JumpUnlessGreater => turned(m.compared(.Greater, x, m.operand(base, i.c)))
+        .JumpUnlessAtLeast => turned(m.compared(.AtLeast, x, m.operand(base, i.c)))
+        _ => .None
+    }
+}
+priv fn turned(answer: Option<bool>) -> Option<bool> { if answer is .Some(is_so) { .Some(!is_so) } else { .None } }
+/// Whether `x < y`, or another operator that `op` stands for, when both are numbers or both are texts.
+priv fn Machine.compared(mut m: Machine, op: script.code.Op, x: Value, y: Value) -> Option<bool> {
+    if x is .Number(p) && y is .Number(q) {
+        return .Some(match op { .Less => p < q, .AtMost => p <= q, .Greater => p > q, _ => p >= q })
+    }
+    let .Text(s) = x else { return .None }
+    let .Text(t) = y else { return .None }
+    let order = m.order_of(s, t)
+    .Some(match op { .Less => order < 0, .AtMost => order <= 0, .Greater => order > 0, _ => order >= 0 })
+}
+/// The value of a property that an ordinary object has itself, or [[MISSING]] when it takes more to ask for it.
+priv fn Machine.own_value(mut m: Machine, o: Handle, key: u32, step: u64) -> Value {
+    if m.objects[o.id.to_u64()].kind != .Plain { return MISSING }
+    let slot = m.slot_of(o, key)
+    if slot == NOWHERE || m.slot_flags(o, slot) & ACCESSOR != 0 { return MISSING }
+    m.remember(step, m.objects[o.id.to_u64()].shape, slot, 0)
+    m.objects[o.id.to_u64()].slots[slot.to_u64()]
+}
