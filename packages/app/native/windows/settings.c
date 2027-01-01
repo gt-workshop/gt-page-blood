@@ -1,5 +1,6 @@
-// The contrast theme that somebody has chosen in the settings of Windows, and what they can point with. Chromium asks for both
-// in the same way: see os_settings_provider_win.cc, native_color_mixers_win.cc and pointer_device_win.cc there.
+// The contrast theme that somebody has chosen in the settings of Windows, how large they want all text, and what they can point
+// with. Chromium asks for these in the same way: see os_settings_provider_win.cc, native_color_mixers_win.cc,
+// uwp_text_scale_factor.cc and pointer_device_win.cc there.
 #define UNICODE
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -18,6 +19,7 @@ static const int names[] = {
 };
 static uint32_t colors[COUNT(names)];
 static uint32_t pointers;
+static double text_size = 1;
 static bool is_known;
 
 static bool has_contrast(void) {
@@ -40,6 +42,12 @@ static uint32_t find_pointers(void) {
     bool is_touched = screen & NID_READY && screen & (NID_INTEGRATED_TOUCH | NID_EXTERNAL_TOUCH);
     return (GetSystemMetrics(SM_MOUSEPRESENT) ? MOUSE : 0) | (is_touched ? TOUCH : 0);
 }
+// "Text size" in the settings for accessibility: between 100 and 225 percent. Nothing is there before somebody has changed it.
+static double find_text_size(void) {
+    DWORD percent = 0, size = sizeof percent;
+    RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Accessibility", L"TextScaleFactor", RRF_RT_REG_DWORD, NULL, &percent, &size);
+    return percent > 100 && percent <= 225 ? percent / 100.0 : 1;
+}
 static void look(void) {
     if (is_known) return;
     is_known = true;
@@ -50,6 +58,7 @@ static void look(void) {
         colors[i] = is_on ? red << 24 | green << 16 | blue << 8 | 0xFF : 0;
     }
     pointers = find_pointers();
+    text_size = find_text_size();
 }
 
 // The window has heard that something may be different now.
@@ -59,3 +68,4 @@ void gt_app_look_again(void) {
 }
 uint32_t gt_app_contrast(uint32_t which) { look(); return which < COUNT(colors) ? colors[which] : 0; }
 uint32_t gt_app_pointers(void) { look(); return pointers; }
+double gt_app_text_size(uint64_t window) { (void)window; look(); return text_size; }

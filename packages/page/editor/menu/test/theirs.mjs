@@ -1,4 +1,5 @@
 // The context menu of the original, in a page without a browser.
+import '../../../../../tools/bloodjs/test/words.mjs';
 import { original } from '../../../test/original.mjs';
 import { Screen, element } from '../../../test/react.mjs';
 import { Page } from '../../links/test/theirs.mjs';

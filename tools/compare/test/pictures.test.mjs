@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { deflateSync, inflateSync } from 'node:zlib';
+import { compare } from '../difference.mjs';
 import { comparePictures, readWhole } from '../native/pictures.mjs';
 import { decode, encode } from '../picture.mjs';
 import { Dice } from '../random.mjs';
@@ -54,6 +55,29 @@ test('a picture is read right, whatever its rows were made smaller with', () => 
     const read = decode(filtered({ width, height, pixels }, filters));
     assert.deepEqual(read, { width, height, pixels }, `filters ${filters}`);
   }
+});
+
+test('another shade counts if somebody can see it', () => {
+  const draw = (count, shade) => {
+    const size = { width: 40, height: 20 };
+    const pixels = Buffer.alloc(size.width * size.height * 4, 255);
+    for (let i = 0; i < count; i++) pixels.fill(shade, i * 4, i * 4 + 3);
+    return encode({ ...size, pixels });
+  };
+  const differs = (count, shade, wasLarger) => {
+    const [one, other] = [draw(0, 255), draw(count, shade)].map((picture) => ({
+      picture,
+      parts: {},
+      wasLarger,
+    }));
+    return Boolean(compare(one, other));
+  };
+  assert.ok(!differs(80, 254, false));
+  assert.ok(differs(80, 250, false));
+  assert.ok(differs(400, 254, false));
+  // After a page was larger, shadows aren't as they were.
+  assert.ok(!differs(400, 220, true));
+  assert.ok(differs(1, 100, true));
 });
 
 test('a picture of a window is taken again until nobody can see through it', async () => {

@@ -340,6 +340,21 @@ export const scenes = [
     },
   },
   {
+    name: 'undo while a button beside the text has the focus',
+    stored: { documents: text() },
+    async play({ clickText, type, wait, click, press, capture }) {
+      await clickText('mill.', { side: 'end' });
+      await type(' One.');
+      await wait(2000);
+      await type(' Two.');
+      await click('button', 'Toggle library');
+      await press('Mod+z');
+      await capture('once');
+      await press('Mod+z');
+      await capture('twice');
+    },
+  },
+  {
     name: 'a change in the text ends what can be done again',
     stored: { documents: text() },
     async play({ clickText, type, press, capture }) {

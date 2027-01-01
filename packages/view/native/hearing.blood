@@ -13,6 +13,7 @@ pub fn heard(ask: |mut [ui.engine.HostEvent]| -> u64) -> Vec<ui.engine.HostEvent
     let nothing = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
     let events = Vec.filled(MOST_EVENTS, nothing)
     events.truncate(ask(mut events))
+    for i in 1..events.len() { events[i - 1] = note_passing(events[i - 1], events[i]) }
     [events[i] for i in 0..events.len() if i + 1 == events.len() || !is_over_with(events[i], events[i + 1])]
 }
 /// Whether the next event says all that somebody has to know of this one. Nobody has to see where the mouse was on the way, or
@@ -32,6 +33,7 @@ fn Screen.asks_for_place(s: Screen, e: ui.engine.HostEvent) -> bool {
         ui.engine.EV_DOWN | ui.engine.EV_UP => true
         ui.engine.EV_MOVE => !s.is_old_move(e)
         ui.engine.EV_SCROLL => s.begins_gesture(e.mods)
+        TOUCH => is_touching(e)
         _ => false
     }
 }
@@ -43,6 +45,7 @@ priv fn Screen.is_old_move(s: Screen, e: ui.engine.HostEvent) -> bool {
 /// Takes in an event. False for one that isn't about what the window shows.
 fn Screen.take(mut s: Screen, e: ui.engine.HostEvent) -> bool needs { lines.Measure, ui.WindowHost } {
     let held = held_of(e.mods)
+    if e.kind != ui.engine.EV_TICK { s.readers.is_due = true }
     if s.take_while_carrying(e, held) { return true }
     match e.kind {
         ui.engine.EV_TICK => {
@@ -58,6 +61,7 @@ fn Screen.take(mut s: Screen, e: ui.engine.HostEvent) -> bool needs { lines.Meas
             if e.kind == ui.engine.EV_DOWN { s.press_mouse(button) } else { s.release_mouse(button) }
         }
         ui.engine.EV_SCROLL => s.turn_wheel(points(e.a), points(e.b), e.mods)
+        TOUCH => s.take_finger(e, held)
         ui.engine.EV_KEY => s.press_key(key_of(e.a, held, e.mods & REPEATS != 0), typed_by(e.a, held))
         ui.engine.EV_KEY_UP => s.release_key(name_of(e.a))
         ui.engine.EV_TEXT => s.press_letter(written(e.b), held, e.mods & REPEATS != 0)
@@ -68,6 +72,7 @@ fn Screen.take(mut s: Screen, e: ui.engine.HostEvent) -> bool needs { lines.Meas
         ui.engine.EV_MODS => s.hold_keys(held)
         _ => return false
     }
+    s.leave_tip(e.kind)
     true
 }
 /// The place that the system gives for a mouse that has left the window, and how it counts points.
@@ -102,6 +107,7 @@ priv fn Screen.activate(mut s: Screen, is_active: bool) {
     let at = s.focus.at
     let guest = s.focused_guest()
     if !is_active {
+        s.keep_marked(at)
         s.finish_field(at)
         if at != view.NOWHERE { s.say(at, .Blur) }
         s.say(view.NOWHERE, .Blur)
@@ -153,9 +159,13 @@ priv fn Screen.press_letter(mut s: Screen, text: str, held: view.Held, is_repeat
 }
 /// Text from the system while somebody writes: a letter, what an input method has put together, or the accented letter that
 /// somebody has picked while a key was down, for the one that the key has written.
+///
+/// What an input method has shown until now stays there when somebody goes to another window. Some of them write it as soon as
+/// they hear of that, which would be a second time.
 priv fn Screen.take_words(mut s: Screen, e: ui.engine.HostEvent) needs { lines.Measure, ui.WindowHost } {
     let bytes: Vec<u8> = Vec.filled(std.num.max(e.a, 0).to_u64(), 0)
     let _ = s.window.ui.ime_commit(mut bytes)
+    if s.controls.is_away && is_composed(e) { return }
     let text = move bytes.into_str_lossy()
     let gone = (e.mods >> GOES & 0xff).to_u64()
     if gone > 0 { s.swap_typed(text, gone) } else if is_composed(e) { s.commit(text) } else if chars.count(text) == 1 {
@@ -170,6 +180,7 @@ priv const GOES_FOR_UNFINISHED: u32 = 24
 priv fn Screen.take_unfinished(mut s: Screen, e: ui.engine.HostEvent) needs { lines.Measure, ui.WindowHost } {
     let bytes: Vec<u8> = Vec.filled((e.mods & 0xffffff).to_u64(), 0)
     let _ = s.window.ui.ime_preedit(mut bytes)
+    if s.controls.is_away { return }
     let text = move bytes.into_str_lossy()
     let gone = (e.mods >> GOES_FOR_UNFINISHED).to_u64()
     if gone > 0 { s.swap_typed("", gone) }

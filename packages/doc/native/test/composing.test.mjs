@@ -1,7 +1,7 @@
 // Writes at random with an input method in the original's view, in Chrome, and plays the same once more with our rules. After
 // each step everything has to be the same: the document, what the page shows as selected, and the marks of the next text.
 import { test } from 'node:test';
-import { keyOf, press } from '../../../typing/test/keys.mjs';
+import { keyHere, keyOf, press } from '../../../typing/test/keys.mjs';
 import { schema, state } from '../../test/original.mjs';
 import { Chance } from '../../test/random.mjs';
 import { start } from '../../web/test/browsers.mjs';
@@ -33,18 +33,46 @@ const KEYS = [
 ];
 const STEPS = 15;
 
+const selected = ({ doc, selection }) =>
+  state.Selection.fromJSON(schema.nodeFromJSON(doc), selection);
+/** The nodes that a position is in, from a depth on. */
+const around = ($pos, from = 1) =>
+  Array.from({ length: $pos.depth - from + 1 }, (_, i) => $pos.node(from + i));
+
 /**
  * Whether ours does on purpose what Chrome doesn't when a text takes the place of what is selected. With a node selected,
  * Chrome writes behind the text before it, and it drops the first of several blocks that is selected from its start if the
- * last one stands farther to the right. Ours does the same as for a letter that somebody types.
+ * last one stands farther to the right. Of several cells in a table it empties each, and writes into the second one. Ours
+ * does the same as for a letter that somebody types.
  */
-function isOdd({ doc, selection }) {
-  if (selection.type !== 'text') return true;
-  const { $from, $to } = state.Selection.fromJSON(
-    schema.nodeFromJSON(doc),
-    selection
+function isOdd(step) {
+  if (step.selection.type !== 'text') return true;
+  const { $from, $to } = selected(step);
+  if ($from.sameParent($to)) return false;
+  const shared = $from.sharedDepth($to.pos) + 1;
+  return (
+    !$from.parentOffset ||
+    [$from, $to].some((at) =>
+      around(at, shared).some(({ type }) => type.name === 'google_cell')
+    )
   );
-  return $from.parentOffset === 0 && !$from.sameParent($to);
+}
+
+/**
+ * Whether Chrome loses more than it should when a text takes the place of the last one, and that was all of a component or
+ * of a code block: a given up text stays in the component, and one with a space is gone again from the code. It also takes
+ * a whole table away if that has a row without any cell, which only chance makes.
+ */
+function isLost(step, last, { text }) {
+  if (!last.text) return false;
+  const { $from } = selected(step);
+  const { type, content } = $from.parent;
+  const isAll = content.size === last.text.length;
+  if (isAll && type.name === 'mdx_span' && !text) return true;
+  if (isAll && type.spec.code && /\s/.test(text)) return true;
+  const hasEmptyRow = ({ type, content }) =>
+    type.name === 'google_table' && content.content.some((r) => !r.childCount);
+  return !text && around($from).some(hasEmptyRow);
 }
 
 /**
@@ -94,10 +122,11 @@ async function record(browser, script, own, hasTables) {
       );
     else if (!last.text && c.is(0.4)) {
       const key = c.pick(KEYS);
-      step.key = keyOf(key);
+      step.key = keyOf(keyHere(key));
       await press(page, devtools, step.key);
     } else {
-      step.composed = randomText(c, last, step.marks !== null);
+      do step.composed = randomText(c, last, step.marks !== null);
+      while (isLost(step, last, step.composed));
       await compose(devtools, step.composed);
       last = step.composed.done ? none : step.composed;
     }

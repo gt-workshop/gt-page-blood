@@ -41,6 +41,9 @@ async function expectSame(t, paragraphs, scale = 2) {
   assert.equal(differences.length, 0, differences.slice(0, 5).join('\n'));
 }
 
+/** Their words have no spaces between them, so only a dictionary knows where most of their lines may end. */
+const UNSPACED = ['chinese', 'japanese', 'thai', 'lao', 'khmer', 'burmese'];
+
 const KINDS = {
   'our fonts': { ...ALL, languages: ['latin', 'greek', 'cyrillic'] },
   'other scripts': {
@@ -51,6 +54,13 @@ const KINDS = {
     aligns: true,
     breaks: true,
     rtl: true,
+  },
+  'words without spaces between them': {
+    ...NONE,
+    languages: UNSPACED,
+    alone: true,
+    spans: true,
+    spaces: true,
   },
   'a cursor that moves': {
     ...NONE,
@@ -71,6 +81,24 @@ for (const [name, kinds] of Object.entries(KINDS))
       const list = Array.from({ length: 200 }, () => paragraphOf(r, kinds));
       return expectSame(t, list, scale);
     });
+
+test('words without spaces between them, in every width', (t) => {
+  const plain = paragraphOf(randomFrom(1), NONE);
+  const look = {
+    ...plain.look,
+    ...{ family: 0, size: 16, weight: 400, spacing: 0, italic: false },
+    ...{ height: 1.5, tabular: false, ligatures: true, forms: [] },
+  };
+  const list = UNSPACED.flatMap((language) => LANGUAGES[language]).flatMap(
+    (text) =>
+      Array.from({ length: 50 }, (_, i) => ({
+        ...plain,
+        ...{ width: i * 12, look, parts: [{ text }] },
+        questions: [{ range: [0, text.length] }],
+      }))
+  );
+  return expectSame(t, list);
+});
 
 test('names of documents in Arabic, Persian, Urdu and Hebrew, as the screens of the app show them', (t) => {
   const names = [

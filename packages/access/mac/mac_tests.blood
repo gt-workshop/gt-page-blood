@@ -1,21 +1,21 @@
 /// What a Mac is told about small windows, as Chrome tells it about the same pages.
 namespace access.mac
 
-priv fn window(now: access.Now, body: |mut view.View<u32>| -> ()) -> Window {
+fn window(now: access.Now, body: |mut view.View<u32>| -> ()) -> Window {
     let t = view.draw<u32>(body)
     let w = Window { title: "Trial" }
     let _ = w.register.show(t, access.read(t, [access.plain_look(n.tag) for n in t.nodes], now), now.focus)
     w
 }
 
-priv fn Window.says(w: Window, of: Item, name: str) -> str {
+fn Window.says(w: Window, of: Item, name: str) -> str {
     let out = ""
     w.answer(of, name).write(mut out)
     out
 }
 
 /// Everything in a window, a line for each part, with its names and what it holds.
-priv fn Window.outline(w: Window, of: Item = .Page, depth: u64 = 0) -> str {
+fn Window.outline(w: Window, of: Item = .Page, depth: u64 = 0) -> str {
     let out = "${" ".repeat(depth * 2)}${w.says(of, "AXRole").replace("\"", "")}"
     let subrole = w.says(of, "AXSubrole")
     if subrole != "null" { out.push("/${subrole.replace("\"", "")}") }
@@ -29,7 +29,7 @@ priv fn Window.outline(w: Window, of: Item = .Page, depth: u64 = 0) -> str {
 }
 
 /// The first part with a role.
-priv fn Window.first(w: Window, role: str, of: Item = .Page) -> Item {
+fn Window.first(w: Window, role: str, of: Item = .Page) -> Item {
     for child in w.children(of) {
         if w.says(child, "AXRole") == "\"$role\"" { return child }
         let inner = w.first(role, child)
@@ -112,7 +112,7 @@ test "a number stands for one thing only" (seed: u64) {
     }
 }
 
-priv fn Window.asks(w: Window, of: Item, name: str, numbers: [f64], words: str = "") -> str {
+fn Window.asks(w: Window, of: Item, name: str, numbers: [f64], words: str = "") -> str {
     let out = ""
     w.answer_about(of, name, numbers, words).write(mut out)
     out
@@ -158,12 +158,12 @@ test "a field says what is in its lines, and what is selected" {
     assert w.asks(field, "AXStringForRange", [4.0, 6.0]) == "\"😀 two\"" && w.asks(field, "AXStringForRange", [4.0, 8.0]) == "null"
     assert w.says(field, "AXSelectedTextRange") == "null"
     // From the end of "two" back to its start.
-    w.register.select(0, .{ anchor: 12, head: 9 })
+    w.register.select(access.live.select_in(0, 12, 9))
     assert w.says(field, "AXSelectedText") == "\"two\"" && w.says(field, "AXSelectedTextRange") == "{\"range\":[7,3]}"
     assert w.says(field, "AXInsertionPointLineNumber") == "9223372036854775807"
     let number = field.number()
     assert w.says(.Page, "AXSelectedTextMarkerRange") == "{\"markers\":[$number,12,0,$number,9,0]}"
-    w.register.select(0, .{ anchor: 9, head: 9 })
+    w.register.select(access.live.select_in(0, 9, 9))
     assert w.says(field, "AXSelectedText") == "\"\"" && w.says(field, "AXInsertionPointLineNumber") == "1.0"
 }
 
@@ -174,15 +174,38 @@ test "what somebody selects in a field" {
         v.input("") { mut v => v.value("off"); v.disabled(true) }
     }
     let (field, text, off) = (w.first("AXTextField"), w.first("AXStaticText"), w.children(.Page)[2])
-    assert w.give(field, "AXSelectedTextRange", [3.0, 2.0], "") == .Some(.Select { node: 0, from: 5, to: 7 })
+    assert w.give(field, "AXSelectedTextRange", [3.0, 2.0], "") == .Some(.Select { from: first_field(5), to: first_field(7) })
     // Markers can be the other way round.
-    assert w.give(field, "AXSelectedTextMarkerRange", between(field), "") == .Some(.Select { node: 0, from: 8, to: 5 })
+    assert w.give(field, "AXSelectedTextMarkerRange", between(field), "") == .Some(.Select { from: first_field(8), to: first_field(5) })
     for (to, one) in [(text, text), (.Page, field), (field, text), (off, off)] {
         assert w.give(to, "AXSelectedTextMarkerRange", between(one), "") is .None
     }
 }
+priv fn first_field(at: u64) -> access.live.Point { access.live.Point { of: 0, at } }
 /// The numbers of two markers.
 priv fn between(one: Item) -> Vec<f64> { [one.number().to_f64(), 8.0, 0.0, one.number().to_f64(), 5.0, 0.0] }
+
+test "wrong words are told with how they look" {
+    let t = view.draw<u32>({ mut v =>
+        v.p("") { mut v => v.text("Two  wrods more") }
+        v.el(.Input, "") { mut v => v.value("teh end") }
+    })
+    let field = t.nodes.find_index({ n => n.tag is .Input }) ?? 0
+    let w = Window { title: "Trial" }
+    let _ = w.register.show(t, access.read(t, [access.plain_look(n.tag) for n in t.nodes], .{}), view.NOWHERE)
+    let black = access.live.Color { r: 0, g: 0, b: 0, a: 255 }
+    let letters: Vec<Option<access.live.Letters>> = Vec.filled(t.nodes.len(), .Some(access.live.Letters { size: 16.0, color: black }))
+    // So many of the letters that were written, where a browser shows only one of the two spaces.
+    let wrong = [(1u32, access.live.Word { from: 5, to: 10 }), (field.to_u32(), access.live.Word { from: 0, to: 3 })]
+    let parts = [access.live.Part { from: 0, to: 15 } for _ in t.nodes]
+    w.register.write(access.live.Written { parts, letters, wrong: wrong.to_vec() })
+    let usual = "\"AXFont\":{\"AXFontSize\":16.0},\"AXForegroundColor\":[0.0,0.0,0.0,1.0]"
+    let says = ""
+    Value.Styled(w.styled(w.range_of(w.first("AXGroup")))).write(mut says)
+    assert says == "{\"styled\":[[\"Two \",{$usual}],[\"wrods\",{$usual,\"AXMarkedMisspelled\":true}],[\" more\",{$usual}]]}"
+    let in_field = w.asks(w.first("AXTextField"), "AXAttributedStringForRange", [1.0, 4.0])
+    assert in_field == "{\"styled\":[[\"eh\",{$usual,\"AXMarkedMisspelled\":true}],[\" e\",{$usual}]]}"
+}
 
 test "how letters look" {
     let black = access.live.Color { r: 0, g: 0, b: 0, a: 255 }

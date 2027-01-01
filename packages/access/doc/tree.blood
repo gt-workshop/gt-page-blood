@@ -1,0 +1,179 @@
+/// A block of the document with everything in it as one tree, with the elements that a browser's editor would have for it.
+namespace access.doc
+
+/// A block in such a tree.
+struct Part {
+    id: u32
+    /// Where it starts, counted from the start of the outermost block, and how large it is.
+    start: u64
+    size: u64
+    /// The node of its own element, and how many others come right after that which the paper knows nothing of.
+    own: u32
+    more: u32
+    /// How many elements the paper has for it, where each of them ends, and the one that holds what is in the block.
+    count: u32
+    ends: Vec<u32>
+    inside: u32
+    runs: Vec<doc.native.paper.Run>
+    /// Whether the last one is a `br` that isn't in the document, and that lets somebody see an empty line.
+    has_break: bool
+}
+/// The node for one of the elements that the paper has for the block.
+fn Part.at(p: Part, element: u32) -> u32 { p.own + element + (if element > 0 { p.more } else { 0 }) }
+fn Part.end(p: Part) -> u32 { p.at(p.count - 1) + 1 }
+/// The other way round. What the paper knows nothing of belongs to the element of the block.
+fn Part.element(p: Part, node: u32) -> u32 { if node > p.own + p.more { node - p.own - p.more } else { 0 } }
+
+/// How many columns and rows a cell fills, which its element doesn't have.
+@derive(Copy)
+struct Cell { node: u32, columns: u32, rows: u32 }
+
+/// Where the program draws the controls of a component. In a group of tabs, the chosen one of them opens the element `opens`.
+@derive(Copy)
+struct Controls { id: u32, node: u32, opens: u32 }
+
+struct Setter {
+    pool: view doc.Pool
+    tree: view.Tree
+    parts: Vec<Part> = []
+    cells: Vec<Cell> = []
+    bars: Vec<Controls> = []
+    /// What invites somebody to write, as long as nobody has written anything.
+    hint: str
+    hint_at: u32 = view.NOWHERE
+    /// What the button before a component in a line is called.
+    button: str
+}
+
+/// The element around the whole document.
+fn tree_of_all(a: About) -> view.Tree {
+    view.draw<u32>({ mut v => v.div("ProseMirror") { mut v =>
+        v.role("textbox")
+        v.label(a.label)
+        v.attr(.AriaMultiline, "true")
+        v.bool(.AriaReadonly, !a.can_edit)
+        v.bool(.Contenteditable, a.can_edit)
+        v.attr(.Spellcheck, "true")
+    } })
+}
+
+/// Writes a block into the element around the whole document.
+fn set(pool: doc.Pool, a: About, b: doc.native.paper.Whole, has_hint: bool) -> Setter {
+    let s = Setter { pool, tree: tree_of_all(a), hint: if has_hint { a.hint.clone() } else { "" }, button: a.button.clone() }
+    s.put(b, 0, 0)
+    s.tree.nodes[0].end = s.tree.nodes.len().to_u32()
+    s
+}
+
+priv fn Setter.put(mut s: Setter, b: doc.native.paper.Whole, up: u32, start: u64) {
+    let e: view doc.native.paper.Elements = b.elements
+    let own = s.tree.nodes.len().to_u32()
+    let has_blocks = !(s.pool.type_of(b.node).is_textblock() || s.pool.type_of(b.node).is_leaf())
+    // What the paper has in such an element is only there for the stylesheets.
+    let count = if has_blocks { e.inside + 1 } else { e.tree.nodes[0].end }
+    s.put_element(b, 0, up)
+    if b.sign is .Some(sign) { s.put_sign(own, sign) }
+    if !s.hint.is_empty() { s.put_hint(own) }
+    let more = s.tree.nodes.len().to_u32() - own - 1
+    let has_break = e.tree.nodes[count.to_u64() - 1].class == LAST_BREAK
+    let p = Part {
+        id: b.id, start, size: s.pool.size(b.node), own, more, count, ends: [n.end for n in e.tree.nodes[0..count.to_u64()]]
+        inside: e.inside, runs: e.runs.clone(), has_break
+    }
+    for k in 1..count { s.put_element(b, k, p.at(e.tree.nodes[k.to_u64()].parent)) }
+    let own_bar = s.bars.len()
+    for bar in b.bars { s.bars.push(Controls { id: bar.id, node: p.at(bar.node), opens: view.NOWHERE }) }
+    if s.pool.kind(b.node) is .GoogleCell { colspan, rowspan } {
+        s.cells.push(Cell { node: own, columns: count_of(colspan), rows: count_of(rowspan) })
+    }
+    let around = p.at(p.inside)
+    s.parts.push(p.clone())
+    for c in b.inside {
+        let at = s.tree.nodes.len().to_u32()
+        s.put(c, around, start + 1 + c.from)
+        if s.is_open_panel(at) && !b.bars.is_empty() { s.bars[own_bar].opens = at }
+    }
+    let end = s.tree.nodes.len().to_u32()
+    for k in 0..count {
+        let last = e.tree.nodes[k.to_u64()].end - 1
+        s.tree.nodes[p.at(k).to_u64()].end = if k == 0 || has_blocks && last >= e.inside { end } else { p.at(last) + 1 }
+    }
+}
+
+/// Whether an element holds what is in the open tab of a group.
+priv fn Setter.is_open_panel(s: Setter, at: u32) -> bool {
+    let t: view view.Tree = s.tree
+    t.attr(at, .Role) is .Some("tabpanel") && t.attr(at, .Hidden) is .None
+}
+
+/// Writes one of the elements of a block, with what a browser's editor gives some of them besides.
+priv fn Setter.put_element(mut s: Setter, b: doc.native.paper.Whole, k: u32, parent: u32) {
+    let t: view view.Tree = b.elements.tree
+    let n: view view.Node = t.nodes[k.to_u64()]
+    let from = s.tree.given.len().to_u32()
+    for i in n.given_from..n.given_to { s.tree.given.push(t.given[i.to_u64()].clone()) }
+    s.tree.given.append_move(s.given_besides(b, k))
+    // The button before a component is in the name of the heading or the link around it, wherever the program draws it.
+    let is_button = n.tag is .Span && b.bars.any({ one => one.node == k })
+    if is_button { s.tree.given.push(view.Given { name: .AriaLabel, value: s.button.clone() }) }
+    let tag: view.Tag = if is_button { .Inside } else { n.tag }
+    let (class, text, at) = (n.class.clone(), n.text.clone(), s.tree.nodes.len().to_u32())
+    s.tree.nodes.push(view.Node {
+        tag, class: move class, text: move text, parent, end: at + 1, given_from: from, given_to: s.tree.given.len().to_u32(), hears_from: 0
+        hears_to: 0
+    })
+}
+priv fn Setter.given_besides(s: Setter, b: doc.native.paper.Whole, k: u32) -> Vec<view.Given> {
+    if b.elements.tree.nodes[k.to_u64()].class == SEPARATOR { return [view.Given { name: .Alt, value: "" }] }
+    let out: Vec<view.Given> = []
+    let what = s.type_at(b, k)
+    // Nobody can write in something that holds nothing, nor in the controls of a component.
+    let is_leaf = if what is .Some(t) { t.is_leaf() && !(t is .HardBreak) } else { false }
+    if is_leaf || b.bars.any({ one => one.node == k }) { out.push(view.Given { name: .Contenteditable, value: "false" }) }
+    if what is .Some(.Image) { out.push(view.Given { name: .Draggable, value: "true" }) }
+    out
+}
+/// What of the document an element stands for, if it is the element of a block or of something in its lines.
+priv fn Setter.type_at(s: Setter, b: doc.native.paper.Whole, k: u32) -> Option<doc.Type> {
+    if k == 0 { return .Some(s.pool.type_of(b.node)) }
+    let i = b.elements.runs.find_index({ r => r.node == k && r.sort is .Thing })?
+    .Some(s.pool.type_of(b.elements.runs[i].of))
+}
+/// A picture that ProseMirror puts beside others for the cursor, and a `br` at the end of a block for the same.
+priv const SEPARATOR: str = "ProseMirror-separator"
+priv const LAST_BREAK: str = "ProseMirror-trailingBreak"
+
+fn Setter.widen_cells(s: Setter, mut found: access.Things) {
+    for c in s.cells {
+        let at = found.of_node[c.node.to_u64()].to_u64()
+        found.all[at].columns = c.columns
+        found.all[at].rows = c.rows
+    }
+}
+/// A browser takes no number that is larger than this.
+priv fn count_of(span: f64) -> u32 { std.num.clamp(span, 1.0, 1000.0).to_u32() }
+
+/// Writes what stands in front of a list item. A text with this role is one for [[access.read]].
+priv fn Setter.put_sign(mut s: Setter, up: u32, sign: doc.native.paper.Sign) {
+    let from = s.tree.given.len().to_u32()
+    s.tree.given.push(view.Given { name: .Role, value: "listmarker" })
+    s.put_node(.Text, words_of(sign), up)
+    s.tree.nodes[s.tree.nodes.len() - 1].given_from = from
+    s.tree.nodes[s.tree.nodes.len() - 1].given_to = from + 1
+}
+priv fn words_of(sign: doc.native.paper.Sign) -> str {
+    match sign { .Disc => "• ", .Circle => "◦ ", .Square => "■ ", .Number(n) => "$n. " }
+}
+/// Writes the hint that a stylesheet shows in front of an empty text. It stands for itself there, as a block would.
+priv fn Setter.put_hint(mut s: Setter, up: u32) {
+    s.hint_at = s.put_node(.Div, "", up)
+    let _ = s.put_node(.Text, std.mem.take(mut s.hint), s.hint_at)
+    s.tree.nodes[s.hint_at.to_u64()].end += 1
+}
+priv fn Setter.put_node(mut s: Setter, tag: view.Tag, text: str, parent: u32) -> u32 {
+    let (at, given) = (s.tree.nodes.len().to_u32(), s.tree.given.len().to_u32())
+    s.tree.nodes.push(view.Node {
+        tag, text: text.clone(), parent, end: at + 1, given_from: given, given_to: given, hears_from: 0, hears_to: 0
+    })
+    at
+}

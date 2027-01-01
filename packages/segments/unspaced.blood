@@ -1,82 +1,110 @@
-/// Guesses where the words are in scripts that have no spaces between them: Chinese, Japanese, Thai, Lao, Khmer and
-/// Burmese. ICU knows with dictionaries of several megabytes. Here frequent words stand alone, and what is between them
-/// goes by the script: two Chinese characters, kana of one kind, or a Burmese syllable.
-///
-/// Of the words that ICU finds in the Universal Declaration of Human Rights, this finds 90% in Chinese, 98% in Japanese,
-/// 91% in Thai, 75% in Lao, 66% in Khmer and 97% in Burmese. Of those it finds, 78%, 80%, 92%, 73%, 74% and 55% are
-/// words to ICU too. The others are mostly longer words in two parts.
+/// Words in scripts that are written without spaces between them: Chinese, Japanese, Thai, Lao, Khmer and Burmese. ICU
+/// finds them with dictionaries, and this does the same with those that Chromium has. See `chinese.blood` and `thai.blood`.
 namespace segments
 
-/// A script without spaces between its words.
+/// Whose words a letter can be in. Chinese and Japanese share a dictionary.
 @derive(Copy, Eq)
-priv enum Script { Han, Hiragana, Katakana, Thai, Lao, Khmer, Burmese }
+enum Script { Chinese, Thai, Lao, Khmer, Burmese }
 
-priv fn Script.of(c: u32) -> Option<Script> {
+/// Letters beside each other that can be in the same words.
+@derive(Copy)
+struct Run { script: Script, from: u64, to: u64 }
+
+fn Script.of(c: u32) -> Option<Script> {
     if c < 0xe01 { return .None }
-    if c < 0xf00 { return .Some(if c < 0xe80 { .Thai } else { .Lao }) }
-    if c >= 0x1000 && c < 0x10a0 { return .Some(.Burmese) }
-    if c >= 0x1780 && c < 0x1800 { return .Some(.Khmer) }
     match Word.of(c) {
-        .Han | .HanPart => .Some(.Han)
-        .Hiragana => .Some(.Hiragana)
-        .Katakana => .Some(.Katakana)
+        .Han | .HanPart | .Hiragana => .Some(.Chinese)
+        .Katakana => if is_lone_sign(c) { .None } else { .Some(.Chinese) }
+        .Letter | .Mark => {
+            if c < 0xe80 { .Some(.Thai) } else if c < 0xf00 { .Some(.Lao) } else if is_burmese(c) { .Some(.Burmese) } else if c >= 0x1780 && c < 0x1800 {
+                .Some(.Khmer)
+            } else if is_half_mark(c) { .Some(.Chinese) } else { .None }
+        }
         _ => .None
     }
 }
+priv fn is_burmese(c: u32) -> bool {
+    c >= 0x1000 && c < 0x10a0 || c >= 0xa9e0 && c < 0xaa00 || c >= 0xaa60 && c < 0xaa80
+}
+/// The marks that change a Japanese letter of half the width, and take as much room as one.
+priv fn is_half_mark(c: u32) -> bool { c == 0xff9e || c == 0xff9f }
+/// Signs between Japanese letters that no dictionary is for, such as a sound mark that stands by itself.
+priv fn is_lone_sign(c: u32) -> bool { c >= 0x3031 && c <= 0x3035 || c is 0x309b | 0x309c | 0x30a0 }
+/// What ICU passes over together with such a sign, because no single script has it.
+priv fn is_passed_over(c: u32) -> bool { is_lone_sign(c) || is_half_mark(c) || c == 0x30fc || c == 0xff70 || Word.of(c) is .Line }
 
-/// Whether another word starts at `i`, which has a letter that could go on with the word from `from`. `common` is how
-/// long the common word is that the first one starts with, if any.
-priv fn starts_unspaced(text: str, from: u64, i: u64, common: u64) -> bool requires from < i {
-    let c = chars.at(text, i)
-    let .Some(script) = Script.of(c) else { return false }
-    // Signs that repeat or lengthen what is before them.
-    if c == 0x3005 || c == 0x30fc { return false }
-    // ICU doesn't divide such a word from a Latin one or a number before it.
-    let .Some(before) = Script.of(chars.before(text, i)) else { return false }
-    if before != script { return script is .Han | .Hiragana | .Katakana }
-    if common > 0 { return i >= from + common }
-    if common_at(text, i, c) > 0 { return true }
-    match script {
-        .Han => i > from + chars.width(chars.at(text, from))
-        // A vowel that is written before the consonant it follows.
-        .Thai => c >= 0xe40 && c <= 0xe44
-        .Lao => c >= 0xec0 && c <= 0xec4
-        .Burmese => starts_syllable(text, i)
-        .Hiragana | .Katakana | .Khmer => false
+/// The first letters of one script from `i` on.
+priv fn next_run(text: str, i: u64, end: u64) -> Option<Run> {
+    let from = i
+    while from < end {
+        let c = chars.at(text, from)
+        if Script.of(c) is .Some(script) && !is_half_mark(c) {
+            let to = from + chars.width(c)
+            while to < end && Script.of(chars.at(text, to)) == .Some(script) { to += chars.width(chars.at(text, to)) }
+            return .Some(Run { script, from, to })
+        }
+        from += chars.width(c)
+        if is_lone_sign(c) { from = std.num.min(chars.skip(text, from, is_passed_over), end) }
     }
+    .None
 }
 
-/// How long the common word at `i` is, which starts with `c`, or 0 when there is none.
-priv fn common_at(text: str, i: u64, c: u32) -> u64 {
-    let .Some(script) = Script.of(c) else { return 0 }
-    match script {
-        .Han => find_common(text, i, c, HAN)
-        .Hiragana => find_common(text, i, c, KANA)
-        .Thai => find_common(text, i, c, THAI)
-        .Lao => find_common(text, i, c, LAO)
-        .Khmer => find_common(text, i, c, KHMER)
-        .Katakana | .Burmese => 0
+/// Adds the places between two words of what the rules have left in one piece, in order, up to the first one behind `last`.
+/// That can be in a later run than `last` is in, because there is none where one script follows another.
+priv fn divide(text: str, from: u64, to: u64, last: u64, mut ends: Vec<u64>) {
+    let i = from
+    while next_run(text, i, to) is .Some(run) {
+        if run.script is .Chinese {
+            let _ = find_cheapest(text, run.from, run.to, true, last, mut ends)
+        } else { divide_thai(text, run, last, mut ends) }
+        if ends.len() > 0 && ends[ends.len() - 1] > last { return }
+        i = run.to
     }
 }
-priv fn find_common(text: str, i: u64, c: u32, words: [str]) -> u64 {
-    let (low, high): (u64, u64) = (0, words.len())
-    while low < high {
-        let mid = (low + high) / 2
-        if chars.at(words[mid], 0) < c { low = mid + 1 } else { high = mid }
+/// The part of a segment that a place is in, when there are these places between its words.
+fn Segment.part_at(s: Segment, place: u64, ends: Vec<u64>) -> Segment {
+    let from = s.from
+    for end in ends {
+        if end > place { return Segment { from, to: end, is_word: s.is_word } }
+        from = end
     }
-    while low < words.len() && chars.at(words[low], 0) == c {
-        let end = i + words[low].len()
-        if chars.has_at(text, i, words[low]) && !Word.of(chars.at(text, end)).is_mark() { return end - i }
-        low += 1
-    }
-    0
+    Segment { from, ..s }
 }
 
-/// Whether the Burmese consonant at `i` starts a syllable, and doesn't end one or stand below another.
-priv fn starts_syllable(text: str, i: u64) -> bool {
-    let c = chars.at(text, i)
-    if c > 0x102a && c != 0x103f || chars.before(text, i) == 0x1039 { return false }
-    let next = i + chars.width(c)
-    if chars.at(text, next) == 0x1037 { next += chars.width(0x1037) }
-    !(chars.at(text, next) is 0x1039 | 0x103a)
+/// The places in a text where a line may end because a word of Thai, Lao, Khmer or Burmese does. In Chinese and Japanese a
+/// line may end anywhere in a word, which is for the rules of `lines` to say.
+pub fn line_ends(text: str) -> Vec<u64> {
+    let ends: Vec<u64> = []
+    let i = next_southern(text, 0)
+    while next_run(text, i, text.len()) is .Some(run) {
+        if !(run.script is .Chinese) { divide_thai(text, run, run.to, mut ends) }
+        i = next_southern(text, run.to)
+    }
+    ends
+}
+/// The next character of these four scripts, or the end. Most texts have none, so this only looks at the first two bytes of
+/// each.
+priv fn next_southern(text: str, from: u64) -> u64 {
+    for i in from..text.len() {
+        let first = text.byte(i)
+        if first < 0xe0 || first > 0xea { continue }
+        let second = text.byte(i + 1)
+        if first == 0xe0 && second >= 0xb8 || first == 0xe1 && (second < 0x83 || second is 0x9e | 0x9f) || first == 0xea && second is 0xa7 | 0xa9 {
+            return i
+        }
+    }
+    text.len()
+}
+
+/// Where the letters end that stay together when a line starts at `at`, if that is between two words of these scripts and
+/// too few letters are left for ICU to look for words.
+pub fn short_rest(text: str, at: u64) -> Option<u64> {
+    let .Some(script) = Script.of(chars.at(text, at)) else { return .None }
+    if script is .Chinese || Script.of(chars.before(text, at)) != .Some(script) { return .None }
+    let i = at
+    for _ in 0..script.most_whole() {
+        i += chars.width(chars.at(text, i))
+        if Script.of(chars.at(text, i)) != .Some(script) { return .Some(i) }
+    }
+    .None
 }

@@ -172,6 +172,19 @@ test('the controls of components, which a window has behind its document', () =>
   ]);
 });
 
+test('while a film fills the window, only the pictures count', () => {
+  const page = (film, text) => [
+    box([0, 0, 100, 60], ['video', '', film, []], hill(text)),
+  ];
+  assert.deepEqual(compare(page([0, 0, 100, 60], 10), page(undefined, 30)), {
+    said: [],
+    count: 0,
+    moved: 0,
+  });
+  const small = [0, 0, 50, 30];
+  assert.equal(compare(page(small, 10), page(small, 30)).moved, 1);
+});
+
 test('what a run leaves out', () => {
   assert.deepEqual(
     compare([card([0, 0, 9, 9], hill(0)), lake(0)], [lake(0)], ['card']),

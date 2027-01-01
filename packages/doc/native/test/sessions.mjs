@@ -68,7 +68,7 @@ after(() => built && rmSync(built, { recursive: true }));
 function build() {
   if (built) return built;
   const dir = mkdtempSync(join(tmpdir(), 'sessions-'));
-  const args = ['build', 'doc.native.trial.main', '-o', join(dir, 'trial')];
+  const args = ['build', 'doc.native.trial.main', '-o', join(dir, 'trial.out')];
   const stdio = ['ignore', 'ignore', 'inherit'];
   execFileSync(process.env.BLOOD ?? 'blood', args, { cwd: root, stdio });
   return (built = dir);
@@ -78,7 +78,7 @@ function play(sessions) {
   const dir = build();
   const file = join(dir, 'sessions.txt');
   writeFileSync(file, sessions.join('\n'));
-  const said = execFileSync(join(dir, 'trial'), [file], {
+  const said = execFileSync(join(dir, 'trial.out'), [file], {
     encoding: 'utf8',
     maxBuffer: 1 << 30,
   });
