@@ -1,0 +1,91 @@
+/// A place for an AppImage in the computer's list of apps. Nobody installs an AppImage, so the app offers that by itself.
+namespace app.native
+
+pub struct Shortcut {
+    /// The AppImage, which stays where it is.
+    pub image: str
+    /// The picture for the list, 512 pixels wide and high.
+    pub icon: str
+    /// The app's folder, where it remembers that it has asked.
+    pub profile: str
+    /// The folder with the person's own list of apps.
+    pub shared: str
+}
+
+/// What the list calls it. A Debian package has another name, so that both can be there.
+priv const LAUNCHER: str = "com.generaltranslation.page.AppImage"
+/// The file that is there as soon as somebody was asked.
+priv const ASKED: str = "appimage-shortcut-offered"
+
+/// What an AppImage needs for it. Any other app is in the list already.
+pub fn Shortcut.of(place: Place, profile: str) -> Option<Shortcut> needs { std.sys.Env } {
+    if !place.is_image { return .None }
+    let own = std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? ""
+    let shared = if own.starts_with("/") { own } else { std.path.join(std.sys.Env.var_non_empty("HOME")?, ".local/share") }
+    .Some(Shortcut { image: place.app.clone(), icon: std.path.join(place.resources, "icon.png"), profile: profile.clone(), shared })
+}
+
+/// Whether to ask now. That happens once, whatever somebody answers.
+pub fn Shortcut.is_new(s: Shortcut) -> bool needs { std.sys.Fs } {
+    can_be_named(s.image) && (try write_new(std.path.join(s.profile, ASKED), [])) is .Ok(_)
+}
+/// The list would take some characters for something else than a part of the path.
+priv fn can_be_named(path: str) -> bool {
+    for c in path.chars() {
+        if c == '=' || c < ' ' || c >= '\u{7F}' && c <= '\u{9F}' || c == '\u{2028}' || c == '\u{2029}' { return false }
+    }
+    path.starts_with("/")
+}
+
+/// Adds the AppImage to the list, and says whether that worked. Nothing that is there already changes.
+pub fn Shortcut.add(s: Shortcut) -> bool needs { std.sys.Fs } { s.is_there() && (try s.write()) is .Ok(_) }
+/// Somebody can have moved the AppImage in the meantime.
+priv fn Shortcut.is_there(s: Shortcut) -> bool needs { std.sys.Fs } {
+    let path = std.path.resolve(s.image) ?? return false
+    let found = std.sys.Fs.stat(path) ?? return false
+    found.kind is .File
+}
+priv fn Shortcut.write(s: Shortcut) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entry = std.path.join(s.shared, "applications/$LAUNCHER.desktop")
+    let picture = std.path.join(s.shared, "icons/hicolor/512x512/apps/$LAUNCHER.png")
+    std.sys.Fs.make_dir_all(std.path.parent(entry) ?? "")?
+    std.sys.Fs.make_dir_all(std.path.parent(picture) ?? "")?
+    write_new(picture, std.sys.Fs.read(s.icon)?)?
+    try { write_new(entry, std.bytes.of_str(s.entry()))? } catch {
+        why => {
+            std.sys.Fs.remove(picture) ?? ()
+            fail why
+        }
+    }
+}
+
+/// The entry in the list, as desktops read it.
+priv fn Shortcut.entry(s: Shortcut) -> str {
+    std.text.join([
+        "[Desktop Entry]"
+        "Type=Application"
+        "Name=$NAME"
+        "Exec=\"${as_argument(s.image)}\""
+        "Icon=$LAUNCHER"
+        "StartupWMClass=gt-page"
+        "Categories=Office;WordProcessor;"
+        ""
+    ], "\n")
+}
+/// A path as one argument. Desktops read it twice, as a text and then as a command, where a percent sign stands for a file.
+priv fn as_argument(path: str) -> str {
+    let safe = path.replace("\\", "\\\\\\\\")
+    for mark in ["\"", "$$", "`"] { safe = safe.replace(mark, "\\\\$mark") }
+    safe.replace("%", "%%")
+}
+
+/// Writes a file if there is none.
+priv fn write_new(path: str, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .CreateNew)?
+    let written = try std.sys.Fs.write_all(file, data)
+    std.sys.Fs.close(move file)?
+    if written is .Err(why) {
+        std.sys.Fs.remove(path) ?? ()
+        fail why
+    }
+}

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { updateConfig } from '../../desktop/scripts/updates.ts';
 import { about, NAME, type Build } from './about.ts';
 import { dist } from './folders.ts';
+import { writeIcon } from './icon.ts';
 import { makeMacApp, signForHere } from './mac-app.ts';
 import { signApp, teamOf, type Signer } from './mac-release.ts';
 import { compile, compileUniversal, type Computer } from './program.ts';
@@ -56,6 +57,8 @@ export function makeFolder(computer: Computer, program?: string) {
   cpSync(compiled, to);
   chmodSync(to, 0o755);
   writeResources(resources, about('release'));
+  // An AppImage adds itself to the computer's list of apps, with this picture.
+  if (!isWindows) writeIcon(join(resources, 'icon.png'));
   // The installers for Linux write this themselves, each with its own kind.
   if (isWindows)
     writeFileSync(
