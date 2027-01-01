@@ -140,7 +140,8 @@ for (const [kind, chars] of Object.entries(builds)) {
 }
 
 test('fast: parts and edges of a text', () => {
-  const { find, findOrEnd, hasAt, hasUnits, isEdge } = builds.fast;
+  const { find, findOrEnd, hasAt, hasAtAnyCase, hasUnits, isEdge } =
+    builds.fast;
   const text = 'n\u00e9 \u{1f600}!';
   const edges = Array.from({ length: text.length + 3 }, (_, i) => i).filter(
     (i) => isEdge(text, i)
@@ -149,6 +150,8 @@ test('fast: parts and edges of a text', () => {
   assert(hasAt(text, 0, 'n') && hasAt(text, 1, '\u00e9 '));
   assert(hasAt(text, 6, '') && !hasAt(text, 5, '!!') && !hasAt('', 0, 'n'));
   assert(hasUnits(text, 3, 5, 2) && !hasUnits(text, 3, 5, 3));
+  assert(hasAtAnyCase('\u{1f600}Md', 2, 'md'));
+  assert(!hasAtAnyCase('\u212a\u017f', 0, 'ks'));
   assert.deepEqual([find(text, '!', 0), find(text, 'n', 1)], [5, undefined]);
   assert.deepEqual([findOrEnd(text, ' ', 1), findOrEnd(text, 'n', 1)], [2, 6]);
 });
