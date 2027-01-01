@@ -11,6 +11,15 @@ const { chromium } = require('playwright-core');
 export const browserVersion = require('playwright-core/package.json').version;
 
 /**
+ * Scenes happen on a Mac, also when they are played on Linux. Playwright then sends what the keys of a Mac do in a text,
+ * and the browser marks the word under a right click. Zero is the Mac in Chromium's list of systems.
+ */
+const MAC = [
+  '--user-agent=Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+  '--blink-settings=editingBehaviorType=0',
+];
+
+/**
  * A browser without a window, and its clipboard. It reaches nothing but `hosts`, even if a page asks in a way that
  * ./outside.mjs doesn't see, and never an app that runs on this computer. It always paints whole tiles. Otherwise it
  * paints only what changed, and then the edge of a curve can come out a little different each time.
@@ -28,6 +37,7 @@ export async function openBrowser(hosts = ['localhost', '127.0.0.1']) {
       // What a screen reader gets. Otherwise the tree lacks what the browser has left out because it is out of sight.
       '--force-renderer-accessibility',
       `--host-resolver-rules=${rules.join(', ')}`,
+      ...MAC,
     ],
   });
   return { browser, clipboard: await openClipboard(browser) };

@@ -458,7 +458,7 @@ export function person({
     /** Loses the connection to the network, also to the app's own server, or gets it back. */
     async connect(isOn, options) {
       outside.isOffline = !isOn;
-      if (isOn) outside.first = undefined;
+      if (isOn) outside.complete();
       await page.context().setOffline(!isOn);
       await after(options);
     },
