@@ -1,17 +1,15 @@
 // Where letters cross a line that runs below them: see shared/band.h.
 #include "text.h"
-// The system has a `Point` of its own.
-#define Point BandPoint
 #include "../shared/band.h"
 #include <stdlib.h>
 
-static Point point_of(CGPoint p) { return (Point){ p.x, -p.y }; }
+static BandPoint point_of(CGPoint p) { return (BandPoint){ p.x, -p.y }; }
 static void add_element(void *band, const CGPathElement *e) {
   Band *b = band;
   if (e->type == kCGPathElementCloseSubpath) { band_close(b); return; }
   if (e->type == kCGPathElementMoveToPoint) { band_move(b, point_of(e->points[0])); return; }
   int n = e->type == kCGPathElementAddQuadCurveToPoint ? 2 : e->type == kCGPathElementAddCurveToPoint ? 3 : 1;
-  Point points[3];
+  BandPoint points[3];
   for (int i = 0; i < n; i++) points[i] = point_of(e->points[i]);
   band_line(b, points, n);
 }

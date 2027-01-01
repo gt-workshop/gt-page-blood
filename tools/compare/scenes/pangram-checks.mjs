@@ -326,7 +326,7 @@ export const scenes = [
       quote(p('A quote')),
       code('js', 'const code = true;'),
       rule,
-      p(image(picture(40, 20), 'A river')),
+      image(picture(40, 20), 'A river'),
       component('Callout', 'type="tip"', p('Mind the gap.')),
       source('import { Map } from "./map";'),
       p('The end.'),

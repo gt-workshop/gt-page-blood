@@ -138,7 +138,7 @@ fn Machine.do_list(mut m: Machine, does: ListFunction, args: Args) -> Value need
             let i = m.to_whole(first)?
             if i < 0.0 { i += length }
             if i < 0.0 || i >= length { return .Undefined }
-            let item = m.element_of(o, i)?
+            let item = m.seen_element(o, i)?
             if is_missing(item) { .Undefined } else { item }
         }
         .IndexOf => m.list_index_of(this, first, args)?
@@ -205,6 +205,17 @@ fn Machine.is_list(mut m: Machine, v: Value) -> bool fails { Thrown } {
 }
 /// An element of an object, or [[MISSING]] when it has none there and inherits none.
 fn Machine.element_of(mut m: Machine, o: Handle, i: f64) -> Value needs { World } fails { Thrown } {
+    let item = m.seen_element(o, i)?
+    m.keep(item)
+}
+/// What an object has at a place, which is nothing but `undefined` when it has no element there.
+fn Machine.item_at(mut m: Machine, o: Handle, i: f64) -> Value needs { World } fails { Thrown } {
+    let id = o.id.to_u64()
+    if m.objects[id].kind == .List && i < m.objects[id].items.len().to_f64() { return m.objects[id].items[place(i)] }
+    m.get_element(o, i)?
+}
+/// The same as [[Machine.element_of]] where nothing runs before the element is in a safe place.
+fn Machine.seen_element(mut m: Machine, o: Handle, i: f64) -> Value needs { World } fails { Thrown } {
     let id = o.id.to_u64()
     if m.objects[id].kind == .List {
         if i < m.objects[id].items.len().to_f64() { return m.objects[id].items[place(i)] }
@@ -306,11 +317,14 @@ priv fn Machine.list_from(mut m: Machine, this: Value, args: Args) -> Value need
     if !m.is_callable(method) { fail m.type_error("value is not iterable") }
     let out: Value = if m.is_constructor(this) { m.construct(this, [], this)? } else { .Object(m.new_list([])) }
     let .Object(list) = out else { fail m.type_error("not an object") }
-    if f is .Undefined && m.is_free_list(list) {
-        m.append_all(list, from)?
+    let is_simple = f is .Undefined && m.is_free_list(list)
+    if is_simple && m.append_usual(list, from)? { return out }
+    let w = m.walk_by(from, method)?
+    if is_simple {
+        m.append_rest(list, w)?
+        m.end_walk(w)
         return out
     }
-    let w = m.walk(from)?
     let i: f64 = 0.0
     while m.next_of(w)? is .Some(item) {
         m.add_mapped(list, i, item, f, f_this) catch { Thrown { .. } => fail m.give_up_walk(w) }
@@ -397,7 +411,7 @@ fn Machine.add_part(
     let i = from
     while i < to {
         m.spend(1)?
-        let item = m.element_of(o, i)?
+        let item = m.seen_element(o, i)?
         m.push(list, if is_missing(item) { .Undefined } else { item })
         i += 1.0
     }

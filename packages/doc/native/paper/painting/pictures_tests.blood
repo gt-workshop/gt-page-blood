@@ -1,14 +1,29 @@
 /// Tests of pictures, which somebody else reads. Every letter is 8 points wide here, and every line 20 high.
 namespace doc.native.paper
 
-priv const SHEET: str = ".room { font-size: 16px; line-height: 20px } p { margin: 0 } img { display: block; width: 100%; height: auto; margin: 10px 0; border-radius: 5px } [data-dragging] { opacity: 0.5 } .image-in-selection { filter: opacity(0.5) drop-shadow(0 0 0 #0000ff) }"
+priv const SHEET: str = ".room { font-size: 16px; line-height: 20px } p { margin: 0 } img { display: block; width: 100%; height: auto; margin: 10px 0; border-radius: 5px } [data-dragging] { opacity: 0.5 } .image-in-selection { filter: opacity(0.5) drop-shadow(0 0 0 #0000ff) } .google-image { display: inline-block; max-width: 100%; width: revert; margin: 0; border-radius: 0; vertical-align: middle }"
 
-/// What a window paints of some blocks around a picture, each with its place. `found` is what somebody finds out about it.
+/// What somebody finds out about a picture: what it is, that there is none, or that it still has to come.
+@derive(Copy)
+priv enum Photo { Here(Picture), Missing, Coming }
+
+/// What a window paints of some blocks around a picture, each with its place.
 priv fn seen_with(
     mut p: doc.Pool, alt: str, found: Option<Picture>, is_selected: bool = false, is_dragged: bool = false
 ) -> str needs { lines.Measure } {
     let picture = p.node(.Image { src: "data:image/png;base64,${"A".repeat(4000)}", alt: .Some(alt.clone()), title: .None }, [])
     let page = p.node(.Doc { format: .Page }, [words(mut p, "a"), picture, words(mut p, "b")])
+    painted_around(p, page, picture, if found is .Some(one) { .Here(one) } else { .Missing }, is_selected, is_dragged)
+}
+/// The same of a picture of Google Docs in a line.
+priv fn seen_in_line(mut p: doc.Pool, alt: str, width: Option<f64>, found: Photo) -> str needs { lines.Measure } {
+    let picture = p.node(.GoogleImage { id: "", src: "https://a.googleusercontent.com/b", alt: alt.clone(), width, height: .None }, [])
+    let line = p.node(.Paragraph, [p.words("a"), picture, p.words("b")])
+    painted_around(p, p.node(.Doc { format: .Page }, [line]), picture, found, false, false)
+}
+priv fn painted_around(
+    p: doc.Pool, page: doc.Node, picture: doc.Node, found: Photo, is_selected: bool, is_dragged: bool
+) -> str needs { lines.Measure } {
     let looks = styles.Page.new(styles.read([styles.File { name: "a.css", text: SHEET }]) ?? return "")
     let window = styles.Window { width: 400.0, height: 300.0, scale: 2.0 }
     let (room, scene, families) = (elements_of_paper("room"), styles.Scene.new(), layout.Families { names: ["Even"] })
@@ -19,7 +34,11 @@ priv fn seen_with(
     let (around, outer) = (Around { pool: p, families, window }, Outer { scene, tree: room.tree, node: room.inside })
     let _ = s.fit(mut looks, around, outer, 400.0, EVERYWHERE, [])
     assert s.wanted_pictures() == [picture]
-    s.learn_picture(picture, found)
+    match found {
+        .Here(one) => s.learn_picture(picture, .Some(one))
+        .Missing => s.learn_picture(picture, .None)
+        .Coming => s.await_picture(picture)
+    }
     if is_dragged { let _ = s.dress(s.root.inside[1].id, Dress { says: [Said { name: .DataDragging }] }) }
     let _ = s.fit(mut looks, around, outer, 400.0, EVERYWHERE, [])
     assert s.wanted_pictures().is_empty() && s.shows(picture)
@@ -49,8 +68,35 @@ test "one that can't be shown has its words with a small picture in front of the
     provide { lines.Measure.Even } {
         let p = doc.Pool.new()
         assert seen_with(mut p, "Two  words", .None) == "a 0.0 14.0, (, picture 7 0.0 30.0 16.0 16.0 1.0 0.0, Two words 16.0 44.0, ), b 0.0 74.0"
+        // While it is selected, a color shines through all of it.
+        assert seen_with(mut p, "Two", .None, true)
+            == "a 0.0 14.0, (, picture 7 0.0 30.0 16.0 16.0 0.5 0.5, Two 16.0 44.0, Two 16.0 44.0, ), b 0.0 74.0"
         // Without words nothing of it is left but the room around it.
         assert seen_with(mut p, "", .None) == "a 0.0 14.0, b 0.0 54.0"
+    }
+}
+test "a picture in a line is as wide as Google says, but not wider than the line" {
+    provide { lines.Measure.Even } {
+        let p = doc.Pool.new()
+        let found = Photo.Here(Picture { size: .{ width: 200.0, height: 50.0 }, number: .Some(3) })
+        assert seen_in_line(mut p, "words", .Some(80.0), found) == "a 0.0 14.0, picture 3 8.0 0.0 80.0 20.0 1.0 0.0, b 88.0 14.0"
+        assert seen_in_line(mut p, "words", .Some(2500.0), found) == "a 0.0 14.0, picture 3 0.0 20.0 400.0 100.0 1.0 0.0, b 0.0 134.0"
+    }
+}
+test "one that is still on its way has no height, and nobody asks for it twice" {
+    provide { lines.Measure.Even } {
+        let p = doc.Pool.new()
+        assert seen_in_line(mut p, "words", .Some(80.0), .Coming) == "a 0.0 14.0, b 88.0 14.0"
+        assert seen_in_line(mut p, "words", .None, .Coming) == "a 0.0 14.0, b 8.0 14.0"
+    }
+}
+test "the words of one that can't be shown are in its box" {
+    provide { lines.Measure.Even } {
+        let p = doc.Pool.new()
+        assert seen_in_line(mut p, "Two  words", .None, .Missing) == "a 0.0 14.0, (, picture 7 8.0 0.0 16.0 16.0 1.0 0.0, Two words 24.0 14.0, ), b 96.0 14.0"
+        // There is no room for a letter beside the small picture.
+        assert seen_in_line(mut p, "Two words", .Some(20.0), .Missing) == "a 0.0 32.0, (, picture 7 8.0 0.0 16.0 16.0 1.0 0.0, Two 8.0 30.0, words 8.0 50.0, ), b 28.0 32.0"
+        assert seen_in_line(mut p, "", .Some(80.0), .Missing) == "a 0.0 14.0, b 88.0 14.0"
     }
 }
 test "nobody copies the file of a picture to know how it looks" {

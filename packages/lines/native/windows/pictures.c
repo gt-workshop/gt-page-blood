@@ -1,6 +1,5 @@
 // Which fonts have pictures of their letters for a size, as Skia finds that out in SkScalerContext_win_dw.cpp. Old fonts for
-// Chinese, Japanese and Korean have some, and so has Cambria Math. (Chrome takes none from Calibri and Courier New, which no
-// list in others.c names.)
+// Chinese, Japanese and Korean have some, and so has Cambria Math.
 #include "faces.h"
 
 enum { VERSION = 0x20000, MOST = 1024, ONLY_FITTED = 1 };
@@ -38,6 +37,16 @@ static bool has_scaled(Table scales, Sizes sizes) {
   return false;
 }
 
+// These two also have some for Latin letters, which would stand unevenly. Chrome takes none from them: see its
+// bitmap_glyphs_block_list.cc.
+static bool is_avoided(Letters *letters) {
+  Names *names = NULL;
+  WCHAR name[32] = L"";
+  if (SUCCEEDED(letters->table->GetFamilyNames(letters, &names)) && names) names->table->GetString(names, 0, name, 32);
+  RELEASE(names);
+  return !wcscmp(name, L"Calibri") || !wcscmp(name, L"Courier New");
+}
+
 bool has_pictures(Letters *letters, double size) {
   if (has_table(letters, NAME('C', 'B', 'D', 'T'))) return false;
   Held fitting = hold_table(letters, NAME('g', 'a', 's', 'p')), places = hold_table(letters, NAME('E', 'B', 'L', 'C'));
@@ -47,5 +56,5 @@ bool has_pictures(Letters *letters, double size) {
   let_go(letters, fitting);
   let_go(letters, places);
   let_go(letters, scales);
-  return has;
+  return has && !is_avoided(letters);
 }
