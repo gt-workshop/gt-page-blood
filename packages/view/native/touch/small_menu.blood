@@ -1,0 +1,163 @@
+/// The small menu above what a finger has selected: Cut, Copy and Paste, and three dots that open the app's own menu. A tap on the
+/// handle of a cursor opens and closes it too. In Chromium it is a small window of its own
+/// (`ui/views/touchui/touch_selection_menu_views.cc`), and here it stays inside of ours.
+///
+/// In the original, a hold opens the app's menu as well, where the mouse is, and the handles can't be used until that is closed. Here,
+/// only the three dots open it when something is selected.
+namespace view.native
+
+@derive(std.Default)
+struct SmallMenu {
+    /// Whether somebody wants it, as soon as nothing else goes on.
+    is_wanted: bool = false
+    /// When something else has happened last, in milliseconds: a finger came or left, something scrolled, or the ends moved.
+    waits_from: f64 = 0.0
+    /// What was selected then, from one end to the other.
+    priv at: Option<paint.Rect> = .None
+    /// What it has while it is there, and where the last picture has each of them.
+    priv offers: Vec<Offer> = []
+    priv places: Vec<paint.Rect> = []
+    /// The finger that has come down on it, and on which of them.
+    priv pressed: Option<(u32, Option<u64>)> = .None
+}
+@derive(Copy, Eq, Show)
+enum Offer { Cut, Copy, Paste, More }
+priv fn Offer.says(o: Offer) -> str { match o { .Cut => "Cut", .Copy => "Copy", .Paste => "Paste", .More => "..." } }
+
+/// So long after everything else it comes, in milliseconds.
+priv const SMALL_MENU_WAITS: f64 = 100.0
+
+/// It isn't there any more, but comes back when nothing else goes on.
+fn SmallMenu.close(mut m: SmallMenu, now: f64) {
+    m.offers.clear()
+    m.places.clear()
+    m.waits_from = now
+}
+/// Lets it come and go with what is selected.
+fn Screen.follow_small_menu(mut s: Screen, ends: SeenEnds) needs { host.Clipboard } {
+    let (around, was_there) = (ends.around(), !s.touch.handles.small_menu.offers.is_empty())
+    if s.touch.handles.small_menu.at != .Some(around) || !s.touch.handles.small_menu.is_wanted {
+        s.touch.handles.small_menu.at = .Some(around)
+        s.touch.handles.small_menu.close(s.now)
+        if was_there { s.repaint() }
+    }
+    if s.next_small_menu() is .Some(at) && at <= s.now {
+        let offers = s.offers_for(ends)
+        // It doesn't come when nothing can be done.
+        s.touch.handles.small_menu.is_wanted = !offers.is_empty()
+        s.touch.handles.small_menu.offers = move offers
+        s.repaint()
+    }
+}
+/// When it comes, if it is about to. It waits for every finger to leave, and for what scrolls.
+fn Screen.next_small_menu(s: Screen) -> Option<f64> {
+    let h: view Handles = s.touch.handles
+    if !h.small_menu.is_wanted || !h.small_menu.offers.is_empty() || h.held is .Some(_) || h.shown() is .None || s.touch.hand.is_there() { return .None }
+    .Some(h.small_menu.waits_from + SMALL_MENU_WAITS)
+}
+/// What somebody can do with what is selected in a text that they can write in.
+priv fn Screen.offers_for(s: Screen, ends: SeenEnds) -> Vec<Offer> needs { host.Clipboard } {
+    let is_secret = s.holds_password(s.focus.at)
+    let has_text = (try host.Clipboard.read_text()) is .Ok(text) && !text.is_empty()
+    let out: Vec<Offer> = if ends.is_cursor || is_secret { [] } else { [.Cut, .Copy] }
+    if has_text { out.push(.Paste) }
+    if !out.is_empty() { out.push(.More) }
+    out
+}
+
+/// Takes what a finger does that has come down on it.
+fn Screen.take_on_small_menu(mut s: Screen, change: fingers.Change, f: fingers.Finger) -> bool {
+    let m = std.mem.take(mut s.touch.handles.small_menu)
+    let (on, was) = (m.places.find_index({ at => at.holds(f.x, f.y) }), m.pressed)
+    let is_new = was is .None && change is .Down && m.frame().holds(f.x, f.y)
+    if is_new { m.pressed = .Some((f.id, on)) }
+    let chosen: Option<Offer> = .None
+    if was is .Some(p) && p.0 == f.id && change is .Up | .Gone {
+        m.pressed = .None
+        if change is .Up && p.1 is .Some(i) && on == .Some(i) { chosen = .Some(m.offers[i]) }
+    }
+    s.touch.handles.small_menu = move m
+    if chosen is .Some(offer) { s.take_offer(offer) }
+    is_new || was is .Some(_)
+}
+/// Everything that it covers, which ends right behind the last of its parts.
+priv fn SmallMenu.frame(m: SmallMenu) -> paint.Rect {
+    if m.places.is_empty() { paint.rect(0.0, 0.0, 0.0, 0.0) } else { m.places[0].joined(m.places[m.places.len() - 1]) }
+}
+/// The handles go too.
+priv fn Screen.take_offer(mut s: Screen, offer: Offer) {
+    let ends = s.touch.handles.ends.take()
+    s.end_handles()
+    match offer {
+        .Cut => s.coming.push(.Do(.Own(.Edit(.Cut))))
+        .Copy => s.coming.push(.Do(.Own(.Edit(.Copy))))
+        .Paste => s.coming.push(.Do(.Own(.Edit(.Paste))))
+        .More => if ends is .Some(e) {
+            let at = e.around()
+            s.own_menu = .Some((at.x + at.w / 2.0, at.y))
+        }
+    }
+}
+
+// Its look. All sizes are in points of the system.
+
+/// How high each part is, and how far from the edges of it the text.
+priv const OFFER_HEIGHT: f64 = 40.0
+priv const BESIDE_OFFER: f64 = 16.0
+/// How far it is from what is selected, and from the edges of the window at least.
+priv const FROM_SELECTED: f64 = 8.0
+priv const SMALL_MENU_ROOM: f64 = 5.0
+/// How much larger its letters are than others of the system.
+priv const OFFER_LARGER: f64 = 2.0
+
+/// The box from one end of what is selected to the other.
+priv fn SeenEnds.around(e: SeenEnds) -> paint.Rect {
+    let (from, to) = (e.start.x, if e.is_cursor { e.start.x } else { e.end.right() })
+    let (top, bottom) = (std.num.min(e.start.y, e.end.y), std.num.max(e.start.bottom(), e.end.bottom()))
+    paint.between(std.num.min(from, to), top, std.num.max(from, to), bottom)
+}
+/// It stands above the middle of that, or below it and the handles where there is no room. `window` is where it can be.
+fn place_small_menu(around: paint.Rect, width: f64, height: f64, window: paint.Rect, point: f64) -> paint.Rect {
+    let x = ((around.x + around.w / 2.0 - width / 2.0) / point).floor() * point
+    let (gap, above) = (FROM_SELECTED * point, around.y - FROM_SELECTED * point - height)
+    let handles = if width > around.w - (HANDLE + 2.0 * AROUND_HANDLE) * point { (HANDLE + AROUND_HANDLE) * point } else { 0.0 }
+    let y = if above >= window.y { above } else { around.bottom() + handles + gap }
+    paint.rect(std.num.max(std.num.min(x, window.right() - width), window.x), std.num.min(y, window.bottom() - height), width, height)
+}
+
+fn Screen.paint_small_menu(mut s: Screen, ends: SeenEnds) needs { lines.Measure } {
+    let offers = s.touch.handles.small_menu.offers.clone()
+    if offers.is_empty() { return }
+    let (scale, point) = (s.window.scale, 1.0 / s.window.zoom)
+    let (look, letters) = s.own_letters((s.system_look.letters + OFFER_LARGER) * point)
+    let texts: Vec<lines.Layout> = [lines.Layout.new(lines.Paragraph.of(o.says(), look, lines.Rules { scale }), WIDEST_TEXT) for o in offers]
+    let width = point
+    for t in texts { width += whole(t.lines[0].width, point) + (2.0 * BESIDE_OFFER + 1.0) * point }
+    let window = paint.rect(0.0, 0.0, s.window.width, s.window.height).grown(-SMALL_MENU_ROOM * point)
+    let at = place_small_menu(ends.around(), width, (OFFER_HEIGHT + 2.0) * point, window, point).snapped(scale)
+    let c = small_menu_colors(s.looks.contrast(), s.system_look.is_dark)
+    let corners = paint.round(8.0 * point)
+    s.canvas.add(.Shadow(paint.Shadow { at, corners, y: 2.0 * point, blur: 3.5 * point, color: styles.rgba(0x00000036) }))
+    s.canvas.add(.Fill(paint.Fill { at, color: c.behind, corners, line: point, line_color: c.line }))
+    let (x, top, places) = (at.x + point, at.y + point, Vec<paint.Rect>.new())
+    for i in 0..texts.len() {
+        let t: view lines.Layout = texts[i]
+        if i > 0 { s.canvas.fill(paint.rect(x - point, top, point, OFFER_HEIGHT * point), c.between) }
+        let place = paint.rect(x, top, whole(t.lines[0].width, point) + 2.0 * BESIDE_OFFER * point, OFFER_HEIGHT * point)
+        let y = top + ((place.h - whole(t.height, point)) / 2.0 / point).floor() * point
+        for p in t.pieces_of(t.lines[0]) { lines.drawing.paint_letters(mut s.canvas, t, 0, p, x + BESIDE_OFFER * point, y, letters, c.ink) }
+        x = place.right() + point
+        places.push(place)
+    }
+    s.touch.handles.small_menu.places = move places
+}
+priv struct SmallMenuColors { behind: styles.Color, ink: styles.Color, line: styles.Color, between: styles.Color }
+priv fn small_menu_colors(contrast: styles.Contrast, is_dark: bool) -> SmallMenuColors {
+    if contrast.is_on {
+        let ink = contrast.color(.CanvasText)
+        return SmallMenuColors { behind: contrast.color(.Canvas), ink, line: ink, between: ink }
+    }
+    let (behind, ink, line, between) = if is_dark { (0x1f1f1fffu32, 0xe3e3e3ffu32, 0x444746ffu32, 0x5e5e5effu32) }
+        else { (0xffffffffu32, 0x1f1f1fffu32, 0xe1e3e1ffu32, 0xd3e3fdffu32) }
+    SmallMenuColors { behind: styles.rgba(behind), ink: styles.rgba(ink), line: styles.rgba(line), between: styles.rgba(between) }
+}

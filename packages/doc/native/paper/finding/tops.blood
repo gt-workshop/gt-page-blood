@@ -37,7 +37,7 @@ pub fn Paper.follow_tops(s: Paper, mut t: Tops) {
         blocks.push(now)
         if from == next { continue }
         if is_new || b.shift > t.shifts || t.blocks[k].height != now.height {
-            tops_in(s.bench, b, b.at.moved(x, y), b.from, t.positions[0..next], mut all)
+            tops_in(b, b.at.moved(x, y), b.from, t.positions[0..next], mut all)
         } else { for i in from..next { all.push(t.all[i] + now.top - t.blocks[k].top) } }
     }
     // Behind the last block there is only the lower edge of that.
@@ -48,32 +48,58 @@ pub fn Paper.follow_tops(s: Paper, mut t: Tops) {
 }
 
 /// Goes on with the positions from the start of a block to its end. Those before them are in `out`.
-priv fn tops_in(t: Bench, b: Block, at: paint.Rect, start: u64, positions: [u64], mut out: Vec<f64>) {
+priv fn tops_in(b: Block, at: paint.Rect, start: u64, positions: [u64], mut out: Vec<f64>) {
     while out.len() < positions.len && positions[out.len()] <= start { out.push(at.y) }
     if out.len() == positions.len || positions[out.len()] >= start + b.size { return }
-    if b.is_whole() { return tops_in_text(t, b, at, start + 1, positions, mut out) }
+    if b.is_whole() { return tops_in_text(b, at, start + 1, positions, mut out) }
     let (bottom, end) = (at.y, start + 1)
     for c in b.inside {
-        tops_in(t, c, c.at.moved(at.x, at.y), start + 1 + c.from, positions, mut out)
+        tops_in(c, c.at.moved(at.x, at.y), start + 1 + c.from, positions, mut out)
         bottom = at.y + c.at.bottom()
         end = start + 1 + c.from + c.size
     }
     while out.len() < positions.len && positions[out.len()] <= end { out.push(bottom) }
 }
-priv fn tops_in_text(t: Bench, b: Block, at: paint.Rect, start: u64, positions: [u64], mut out: Vec<f64>) {
-    let body = t.bodies.get(b.id)
+priv fn tops_in_text(b: Block, at: paint.Rect, start: u64, positions: [u64], mut out: Vec<f64>) {
+    let i = 0u64
     while out.len() < positions.len && positions[out.len()] <= start + b.size - 2 {
         let offset = positions[out.len()] - start
-        let top: Option<f64> = if body is .Some(d) { d.top_after(at, offset) } else { .None }
-        out.push(top ?? at.y + at.h * offset.to_f64() / b.size.to_f64())
+        while i + 1 < b.ledges.len() && b.ledges[i + 1].from <= offset { i += 1 }
+        out.push(at.y + (if b.ledges.is_empty() { at.h * offset.to_f64() / b.size.to_f64() } else { b.ledges[i].top }))
     }
+}
+
+/// A part of a text that starts there and whose letters are all as far down, counted from the top of the block. That is all
+/// that a block keeps of its lines when it is far from the window.
+@derive(Copy, Eq, Show)
+struct Ledge { from: u64, top: f64 }
+
+/// Those of a text, in order. Everything else that has a place in the text counts like a letter.
+fn Body.ledges(d: Body) -> Vec<Ledge> {
+    let .Words(w) = d.holds else { return [] }
+    let starts: Vec<u64> = [0]
+    for line in w.lines.lines { starts.push(d.from_text(lines.Spot { at: line.from })) }
+    // In one text without anything else in it, all letters of a line are as far down.
+    if d.elements.runs.len() > 1 {
+        for r in d.elements.runs {
+            starts.push(r.from)
+            starts.push(r.to)
+        }
+        for p in w.lines.pieces { for at in [p.from, p.to] { starts.push(d.from_text(lines.Spot { at })) } }
+    }
+    starts.sort_u64()
+    starts.dedup()
+    let out: Vec<Ledge> = []
+    for from in starts {
+        let top = d.top_after(w, from)
+        if out.is_empty() || out[out.len() - 1].top != top { out.push(Ledge { from, top }) }
+    }
+    out
 }
 /// How far down the letter after a place in the text of a block is, or what else is there. Somebody can ask for a place from
 /// before the last edit, and that is in the middle of a character now and then.
-priv fn Body.top_after(d: Body, at: paint.Rect, offset: u64) -> Option<f64> {
-    let .Words(w) = d.holds else { return .None }
+priv fn Body.top_after(d: Body, w: Words, offset: u64) -> f64 {
     let place = d.to_text(offset)
     let is_letter = d.run_at(place) is .Some(i) && d.elements.runs[i].sort is .Text
-    let top = if is_letter { w.lines.top_after(place) } else { Lines { body: d, words: w, all: d.atoms(w) }.after(offset).y }
-    .Some(d.corner(at).1 + top)
+    d.frame.top() + (if is_letter { w.lines.top_after(place) } else { Lines { body: d, words: w, all: d.atoms(w) }.after(offset).y })
 }
