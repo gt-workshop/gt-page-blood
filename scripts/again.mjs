@@ -26,7 +26,8 @@ function commandFor(path, seed) {
   const name = packageOf(path);
   // Another Chrome than the one of every check, and more than it tries: see chrome.mts and seeds.mts in tools/bloodjs/test.
   const { CHROME, TIMES } = process.env;
-  let play = isNative ? 'test' : `node --test ${path}`;
+  let play = `node --test ${path}`;
+  if (isNative) play = name ? 'test' : 'pnpm check unit';
   if (path.startsWith(WEB))
     play = `pnpm --filter gt-page-web exec node --test ${path.slice(WEB.length)}`;
   return [
@@ -72,9 +73,11 @@ export function failedIn(output) {
       /^(\S.*) \(depth \d+, \w+\) \w+\n {2}(fail cases=[^]*?)\n {2}rerun: /gm
     );
   return Array.from(tests, ([, name, said]) => {
-    const [, path, line] = /\b(packages\/[\w/]+\.blood):(\d+)/.exec(said) ?? [];
-    const command = path ? commandFor(path, seedsIn(said)) : 'pnpm check unit';
-    return { name, path: path ?? 'packages', line: line ?? 1, command };
+    // `std.test.assert_eq` only names a line of its own, but what a test is called begins with its package.
+    const [, path = 'packages', line = 1] =
+      /\b(packages\/[\w/]+\.blood):(\d+)/.exec(said) ?? [];
+    const test = `packages/${name.replaceAll('.', '/')}.blood`;
+    return { name, path, line, command: commandFor(test, seedsIn(said)) };
   });
 }
 
