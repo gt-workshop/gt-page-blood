@@ -1,0 +1,97 @@
+/// Data in a document, with the samples of the original: front matter, and fences with JSON or YAML.
+namespace grading
+
+/// Where the checks have found an adverb in the document.
+priv fn adverbs(a: Author) -> Vec<u64> { [f.from for f in a.report().findings if f.check == "english.adverb"] }
+
+test "front matter is read without its keys and comments" {
+    let source = "---
+quickly: \"🌲 We quickly left.\" # We quickly left.
+応募:
+  - 案内: 'Please quickly enter room #3.'
+  - 案内: La puerta está abierta.
+  - 案内: 入り口で切符をお見せください。
+---"
+    let a = Author.open_mdx("$source\n\nWe quickly left.\n".replace("\n", "\r\n"))?
+    assert a.text() == "🌲 We quickly left.\nPlease quickly enter room #3.\nLa puerta está abierta.\n入り口で切符をお見せください。\nWe quickly left."
+    let (first, second) = (source.find("quickly left.") ?? 0, source.find("quickly enter") ?? 0)
+    assert adverbs(a) == [1 + first, 1 + second, source.len() + 3 + "We ".len()]
+}
+
+test "YAML is read in every block, and so are its longer texts" {
+    for language in ["yaml", "YML"] {
+        let a = Author.open("First steps
+
+> ~~~$language title=\"guide.yml\"
+> - étape: |-
+>     We quickly closed the window.
+>     We quickly turned off the lights.
+>   suite: >-
+>     We quickly left.
+> ~~~")
+        assert a.text() == "First steps\nWe quickly closed the window.\nWe quickly turned off the lights.\nWe quickly left."
+        assert adverbs(a).len() == 3
+    }
+}
+
+test "JSON is marked in its source, also after quotes that are escaped" {
+    let source = "{\"We quickly left.\":[\"🌲 She said \\\"go\\\" and quickly left.\",{\"x\":\"We quickly left.\"}]}"
+    let a = Author.open("Intro\n\n~~~json\n$source\n~~~")
+    let start = "Intro".len() + 3
+    let first = source.find("quickly left.\",{") ?? 0
+    let second = source.rfind("quickly") ?? 0
+    assert adverbs(a) == [start + first, start + second]
+}
+
+test "keys, names, numbers and data with a mistake aren't graded" {
+    for source in [
+        "---\ntitle: getting-started\nquickly: 2026-01-01\n---"
+        "~~~yaml\nWe quickly left.: [false, null, 42, https://example.org/start]\n~~~"
+        "~~~json\n{\"We quickly left.\":[true,null,23,\"readonly\",\"start_here\"]}\n~~~"
+        "---\na: We quickly left.\nb: [\n---"
+        "~~~yml\na: We quickly left.\nb: [\n~~~"
+        "~~~json\n{\"a\":\"We quickly left.\",}\n~~~"
+    ] {
+        assert Author.open_mdx("$source\n\nNext step.")?.text() == "Next step."
+    }
+}
+
+test "paths, addresses, versions and names in JSON aren't prose" {
+    let values = "[\"\\\"We quickly left,\\\" she said.\",\"\\nWe quickly left.\",\"https://example.org/more details\",\"C:\\\\Program Files\\\\Useful Tool\",\"../Getting Started/setup.md\",\"2.1.0\",\"getting-started\",\"GT\"]"
+    let a = Author.open("~~~JSON title=\"sample.json\"\n$values\n~~~")
+    assert adverbs(a).len() == 2
+    assert a.text() == "\\\"We quickly left,\\\" she said.\nWe quickly left."
+}
+
+test "what YAML repeats is read once, and a line with an address isn't" {
+    let a = Author.open("~~~yaml\nx: &label We quickly left.\ny: [*label, *label]\n---\nz: |\n  https://example.org/quickly\n  Other useful notes.\n~~~")
+    assert a.text() == "We quickly left.\nOther useful notes."
+}
+
+test "only a block that has changed is read again" {
+    let a = Author.open("Intro\n\n~~~yaml\nkey: We quickly left.\n~~~\n\n~~~json\n[\"We quickly left.\"]\n~~~")
+    assert a.found() == "quickly | quickly"
+    a.write(1, 1, "🌲 ")
+    a.wait()
+    assert a.orders() == "edit 0 0 “🌲 ”"
+    a.rest()
+    assert a.text() == "🌲 Intro\nWe quickly left.\nWe quickly left." && a.found() == "quickly | quickly"
+    // Something else than JSON now.
+    a.write_before("[\"We", "!")
+    a.wait()
+    assert a.orders() == "read 1"
+    a.rest()
+    assert a.text() == "🌲 Intro\nWe quickly left."
+}
+
+test "a large block and a thousand small ones take little work, and what follows them is read" {
+    let pool = doc.Pool.new()
+    let blocks: Vec<doc.Node> = [pool.node(.CodeBlock { info: "yaml" }, [pool.words("x: ${"a".repeat(300000)}")])]
+    for _ in 0..1000 { blocks.push(pool.node(.CodeBlock { info: "json" }, [pool.words("[]")])) }
+    blocks.push(pool.node(.Paragraph, [pool.words("Check this sentence.")]))
+    let document = pool.node(.Doc(.Page), move blocks)
+    let known = Known.new()
+    let assert .Err(unread) = try read(pool, document, mut known)
+    assert unread.blocks.len() <= 256 && unread.blocks.all { block => block.source == "[]" }
+    assert Author.open_in(move pool, document, .{}).text() == "Check this sentence."
+}
