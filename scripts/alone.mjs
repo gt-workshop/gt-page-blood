@@ -140,8 +140,9 @@ for (const [path, data] of committed('tools/bloodjs'))
   put(path, data, path.endsWith('/bloodjs') ? 0o755 : undefined);
 for (const path of ['blood-lint.json', 'scripts/check-blood.mjs'])
   put(path, readFileSync(join(root, path)));
+// Blood's own `ui` may only be in there for a package that says it uses it.
 const lock = readFileSync(join(root, 'package.lock'), 'utf8');
-put('package.lock', Buffer.from(hasUi ? lockWithout(lock) : lock));
+put('package.lock', Buffer.from(lockWithout(lock)));
 if (hasUi) layOut(join(stage, 'ui'));
 // Tests compare with the original's libraries, which are installed here.
 for (const path of ['node_modules', 'apps'])
