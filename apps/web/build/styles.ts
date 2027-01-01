@@ -52,14 +52,11 @@ export function trim(css: string, markup: string[]) {
     code: Buffer.from(css),
     visitor: {
       Rule: {
-        style(rule) {
-          const { selectors } = rule.value;
-          const kept = selectors.filter((one) => seen.couldMatch(one));
-          if (!kept.length) return [];
-          if (kept.length === selectors.length) return;
-          return { ...rule, value: { ...rule.value, selectors: kept } };
-        },
+        style: ({ value }) =>
+          value.selectors.some((one) => seen.couldMatch(one)) ? undefined : [],
       },
+      // Some of the others in a rule that stays can go too.
+      Selector: (one) => (seen.couldMatch(one) ? undefined : []),
     },
   });
   const left = code.toString();

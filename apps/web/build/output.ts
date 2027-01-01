@@ -17,6 +17,10 @@ export class Output {
   private readonly overrides: Record<string, { path: string }> = {};
   /** Which file a request for a page gets when there are several. */
   private readonly choices: Route[] = [];
+  /** The files of those, by what is in them. */
+  private readonly versions = new Map<string, string>();
+  /** The pages that depend on a header of the request, which whoever keeps a copy has to know. */
+  private readonly varied = new Map<string, Set<string>>();
   private hasLast = false;
   private hasServer = false;
 
@@ -46,9 +50,15 @@ export class Output {
       else if (path !== '/') this.overrides[name + '.html'] = { path: name };
       return;
     }
-    const file = `/_/${this.choices.length}/${name}.html`;
-    this.write('static' + file, html);
-    this.choices.push({ src: `^${escape(path)}$`, has, dest: file });
+    const known = this.versions.get(html);
+    const file = known ?? `/_/${this.versions.size}/${name}.html`;
+    if (!known) this.write('static' + file, html);
+    this.versions.set(html, file);
+    const src = `^${escape(path)}$`;
+    this.choices.push({ src, has, dest: file });
+    for (const { type, key } of has)
+      if (type === 'header')
+        this.varied.set(src, (this.varied.get(src) ?? new Set()).add(key));
   }
 
   /** The function that answers what no file does. */
@@ -85,6 +95,11 @@ export class Output {
             continue: true,
           },
           ...first,
+          ...Array.from(this.varied, ([src, names]) => ({
+            src,
+            headers: { Vary: Array.from(names).join(', ') },
+            continue: true,
+          })),
           ...this.choices,
           { handle: 'filesystem' },
           ...after,
