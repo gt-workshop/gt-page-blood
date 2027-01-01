@@ -7,7 +7,10 @@ fn Machine.copy_all(
 ) -> () needs { World } fails { Thrown } {
     // The original leaves out the characters of a text.
     let .Object(o) = from else { return }
-    if m.kind_of(o) == .Plain && except.len() == 0 && m.has_only_open_values(o) { return m.copy_plain(to, o) }
+    if m.kind_of(o) == .Plain && except.len() == 0 && m.has_only_open_values(o) {
+        m.spend(m.objects[o.id.to_u64()].slots.len())?
+        return m.copy_plain(to, o)
+    }
     for key in m.keys_to_copy(o)? {
         if except.contains(key) || m.kind_of(o) == .Proxy && !m.is_visible(o, key)? { continue }
         m.spend(1)?
@@ -41,10 +44,12 @@ priv fn Machine.copy_plain(mut m: Machine, to: Handle, o: Handle) -> () {
     if target == m.plain_shape && m.objects[to.id.to_u64()].slots.len() == 0 && !m.shapes[m.objects[id].shape.to_u64()].is_own
         && m.is_same(m.proto_plain(o), m.known(OBJECT_PROTOTYPE)) {
         let slots = script.copied(m.objects[id].slots)
+        m.count_values(slots.len())
         m.objects[to.id.to_u64()].shape = m.objects[id].shape
         m.objects[to.id.to_u64()].slots = move slots
         return
     }
+    m.count_values(m.objects[id].slots.len() * NAMED)
     for i in 0..m.objects[id].slots.len() {
         let key = m.shapes[m.objects[id].shape.to_u64()].keys[i]
         m.add(to, key, m.objects[id].slots[i], OPEN)
@@ -94,12 +99,22 @@ pub fn Machine.add_last(mut m: Machine, list: Handle, v: Value) -> () needs { Wo
 
 /// The lengths at which QuickJS needs a longer piece of memory for a list, each one and a half times the one before
 priv const STEPS: [u64; 8] = [92_175, 138_262, 207_393, 311_089, 466_609, 699_913, 1_049_869, 1_574_803]
+/// After how many elements more a list that grows one by one is counted
+priv const PAGE: u64 = 1024
 /// Fails when there is no memory for `count` more elements in a list.
 fn Machine.room_for(mut m: Machine, list: Handle, count: u64) -> () fails { Thrown } {
     let length = m.objects[list.id.to_u64()].items.len()
+    if length % PAGE + count >= PAGE { m.count_values(count + PAGE) }
     if length + count < STEPS[0] { return }
     for step in STEPS { if length <= step && length + count > step { m.need_memory((length + count) * 3 / 2)? } }
     if length + count > STEPS[7] { m.need_memory((length + count) * 3 / 2)? }
+}
+/// Counts the values that something gets, when they are many.
+fn Machine.count_values(mut m: Machine, count: u64) -> () {
+    if count <= LONG { return }
+    m.long_values += count
+    // The next turn collects what nobody needs any more.
+    if m.long_values >= LONG_VALUES { m.fuel = 0 }
 }
 /// Fails when a piece of memory for `count` values is more than there is.
 fn Machine.need_memory(mut m: Machine, count: u64) -> () fails { Thrown } {

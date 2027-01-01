@@ -64,13 +64,14 @@ export async function openChrome({ bars = false } = {}) {
     'playwright-core'
   );
   const browser = await chromium.launch({
-    ...(bars ? withBars() : { channel: 'chrome' }),
-    ignoreDefaultArgs: ['--hide-scrollbars'],
+    // Playwright hides the bars by itself, and would take out the same argument of ours too.
+    ...(bars
+      ? { ...withBars(), ignoreDefaultArgs: ['--hide-scrollbars'] }
+      : { channel: 'chrome' }),
     args: [
       '--force-device-scale-factor=2',
       '--window-size=1200,1000',
       '--disable-smooth-scrolling',
-      ...(bars ? [] : ['--hide-scrollbars']),
     ],
   });
   const context = await browser.newContext({

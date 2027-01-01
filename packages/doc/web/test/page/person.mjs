@@ -106,9 +106,20 @@ function html() {
   const { className, classList, outerHTML } = view.dom;
   return outerHTML.replace(className, [...classList].sort().join(' '));
 }
+/**
+ * Waits until the window stands still. For some keys, Safari's engine scrolls it smoothly, and no test can stop the time for
+ * that. A click before the end could hit something else in one of both views.
+ */
+async function rest() {
+  for (let [frames, last] = [0, scrollY]; frames < 3; last = scrollY) {
+    await new Promise(requestAnimationFrame);
+    frames = scrollY === last ? frames + 1 : 0;
+  }
+}
 /** What there is to see and to know some time after something was done, and where the document is in the window. */
 export async function look(ms = 30) {
   await pass(ms);
+  if (navigator.vendor.startsWith('Apple')) await rest();
   const { selection, storedMarks } = view.state;
   const asked = told.join('\n');
   told = [];
