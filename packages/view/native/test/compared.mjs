@@ -25,12 +25,7 @@ export function differences(theirs, ours, step) {
   say('focus-visible', theirs.isShown, ours.isShown);
   say('wrong', theirs.wrong, ours.wrong);
   say('open', theirs.open, ours.open);
-  // What gets the focus back from Chrome's own toolbar had it from nobody in the page.
-  const heard = (log) =>
-    once(log).map((line) =>
-      theirs.isOut ? line.replace(/ Focus true$/, ' Focus false') : line
-    );
-  say('log', heard(theirs.log), heard(ours.log));
+  say('log', once(theirs.log), once(ours.log));
   say('fields', theirs.fields, ours.fields);
   if (theirs.selected !== null) say('selected', theirs.selected, ours.selected);
   for (const kind of ['places', 'scrolled']) {
@@ -104,19 +99,13 @@ export async function compare(
     while (waiting.length > 0) {
       const [n, session] = waiting.shift();
       let different = [];
-      let focus = '';
       let before;
       const theirs = await page.play(session, (seen, i) => {
         const step = session.steps[i];
         // By now Chrome has gone on with this by itself.
         if (step.goesOn) return true;
-        // After the last stop Tab goes on in Chrome's own toolbar, and never leaves the window of an app. A page with something
-        // open hears of that and shows itself again. And from its only stop Tab comes back to the same one, as it does where
-        // nothing is a stop.
-        const hearsIt = seen.log.some((line) => / Dismiss\b/.test(line));
-        if (seen.isOut && (hearsIt || ['', focus].includes(seen.focus)))
-          return false;
-        focus = seen.focus;
+        // Where nothing is a stop, Tab stays in Chrome's own toolbar, and an app has none.
+        if (seen.isOut && seen.focus === '') return false;
         const all = differences(seen, ours[n][i], step);
         different = all.filter((what) => !isKnown(what, step, seen, before));
         before = seen;
