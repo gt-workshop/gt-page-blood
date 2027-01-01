@@ -1,7 +1,7 @@
 // Finds out how two captures differ, and says it in a few lines.
 import { changes } from './changes.mjs';
 import { named } from './names.mjs';
-import { differ } from './picture.mjs';
+import { differ, FAINT } from './picture.mjs';
 
 /** Parts whose lines are elements. */
 const ELEMENTS = new Set(['page', 'frames']);
@@ -81,6 +81,22 @@ function summary(name, found) {
   return said;
 }
 
+/** How two pictures differ, in one line. */
+function inPicture({ count, clear, most, box, sizes }) {
+  const { left, top, right, bottom } = box;
+  const said = [
+    `${count} ${count === 1 ? 'pixel differs' : 'pixels differ'}, from ${left}, ${top} to ${right}, ${bottom}`,
+  ];
+  if (most <= FAINT) said.push(`by ${most} of 255 at most`);
+  else if (clear * 2 < count)
+    said.push(`${count - clear} of them by ${FAINT} of 255 at most`);
+  if (sizes) {
+    const [one, two] = sizes.map(({ width, height }) => `${width} × ${height}`);
+    said.push(`and it is ${two} instead of ${one}`);
+  }
+  return said.join(', ');
+}
+
 /** How two captures of the same moment differ, and in which parts. Gives nothing if they don't. */
 export function compare(original, other) {
   const parts = [];
@@ -89,10 +105,7 @@ export function compare(original, other) {
   const picture = differ(original.picture, other.picture);
   if (picture) {
     parts.push('picture');
-    const { left, top, right, bottom } = picture.box;
-    said.push(
-      `${'picture'.padEnd(14)}${picture.count} ${picture.count === 1 ? 'pixel differs' : 'pixels differ'}, from ${left}, ${top} to ${right}, ${bottom}${picture.most < 32 ? `, by ${picture.most} of 255 at most` : ''}${picture.sizes ? `, and it is ${picture.sizes[1].width} × ${picture.sizes[1].height} instead of ${picture.sizes[0].width} × ${picture.sizes[0].height}` : ''}`
-    );
+    said.push(`${'picture'.padEnd(14)}${inPicture(picture)}`);
   }
   for (const name of Object.keys(original.parts)) {
     const one = original.parts[name];

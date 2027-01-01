@@ -1,0 +1,267 @@
+/// Walks through a tree of HTML and makes nodes of it.
+namespace doc.html
+
+struct Reader {
+    tree: Tree
+    /// The nodes that aren't complete, from the outside in.
+    levels: Vec<Level>
+    /// The level where the next node goes. What is deeper is complete, and is closed once something comes next.
+    open: u64 = 0
+    /// Whether the elements that are being read keep white space.
+    keeps_spaces: bool = false
+    /// Whether text at the top of a slice needs a paragraph around it, because it isn't all in one line.
+    needs_block: bool = false
+    /// How many levels there have been, which gives each its own number.
+    made: u64 = 0
+    find: Vec<Spot> = []
+    positions: Vec<Option<i64>> = []
+}
+
+/// Reads the children of an element from one index up to another.
+fn Reader.add_all(
+    mut r: Reader, mut p: doc.Pool, n: u64, marks: doc.Marks, from: u64, to: Option<u64>, rule: |Tree, u64| -> Option<Rule>
+) {
+    let index = from
+    let at = r.tree.child(n, from)
+    while at is .Some(child) && !(to is .Some(end) && index >= end) {
+        r.find_at(mut p, n, index)
+        match r.tree.sort(child) {
+            .Text => r.add_text(mut p, r.tree.text(child).to_owned(), .Some(child), marks)
+            .Element => r.add_element(mut p, child, marks, rule)
+            .Comment => ()
+        }
+        at = r.tree.next(child)
+        index += 1
+    }
+    r.find_at(mut p, n, index)
+}
+
+fn Reader.add_element(
+    mut r: Reader, mut p: doc.Pool, n: u64, marks: doc.Marks, rule: |Tree, u64| -> Option<Rule>
+) {
+    let style = r.tree.style(n)
+    let keeps_spaces = r.keeps_spaces
+    if r.tree.name(n) == "pre" || style.keeps_spaces() { r.keeps_spaces = true }
+    if is_list(r.tree.name(n)) { r.tree.fix_list(n) }
+    let given = rule(r.tree, n)
+    let what = if given is .None { rule_for(r.tree, n, style) } else { given }
+    let all = marks_with(mut p, marks, style)
+    let top = r.open
+    match what {
+        .None => {
+            if is_hidden(r.tree.name(n)) { r.leave_out(mut p, n, marks) } else {
+                r.add_inside(mut p, n, n, top, marks, all, rule)
+            }
+        }
+        .Some(.Ignore) => r.leave_out(mut p, n, marks)
+        .Some(.Skip) => r.add_inside(mut p, n, n, top, marks, marks, rule)
+        .Some(.SkipTo(other)) => r.add_inside(mut p, n, other, top, marks, marks, rule)
+        .Some(.CloseParent) => {
+            if r.open > 0 { r.open -= 1 }
+            r.add_inside(mut p, n, n, top, marks, all, rule)
+        }
+        .Some(.Mark(mark, inside)) => {
+            all = p.add_mark(all, mark)
+            r.add_content(mut p, n, inside, all, rule)
+        }
+        .Some(.Node(kind, inside)) => r.add_node(mut p, n, kind, .None, inside, all, rule)
+        .Some(.Made(kind, content)) => r.add_node(mut p, n, kind, .Some(content), n, all, rule)
+    }
+    r.keeps_spaces = keeps_spaces
+}
+/// Leaves an element out.
+priv fn Reader.leave_out(mut r: Reader, mut p: doc.Pool, n: u64, marks: doc.Marks) {
+    r.find_inside(mut p, n)
+    // A line break still says that there is text here.
+    if r.tree.name(n) == "br" && !r.in_text() { let _ = r.find_place(mut p, .Text, marks, true) }
+}
+/// Reads what is in an element that stands for nothing, or what is in another one instead, with `all` marks. `marks` are
+/// those around the element, and `top` is the level that was open there.
+priv fn Reader.add_inside(
+    mut r: Reader, mut p: doc.Pool, n: u64, inside: u64, top: u64, marks: doc.Marks, all: doc.Marks
+    rule: |Tree, u64| -> Option<Rule>
+) {
+    if !is_block(r.tree.name(n)) {
+        if r.tree.first(inside) is .None { r.add_break(mut p, inside, marks) } else {
+            r.add_all(mut p, inside, all, 0, .None, rule)
+        }
+        return
+    }
+    // A block ends the line of text before it.
+    let outside = top
+    if r.open > 0 && r.levels[top].starts_with_text(p) {
+        r.open -= 1
+        outside = r.open
+    }
+    let id = r.levels[outside].id
+    let needs_block = r.needs_block
+    if r.levels[outside].kind is .None { r.needs_block = true }
+    r.add_all(mut p, inside, all, 0, .None, rule)
+    let _ = r.back_to(id)
+    r.needs_block = needs_block
+}
+/// Makes a node of an element, from what is in another one inside it or with content that is there already.
+priv fn Reader.add_node(
+    mut r: Reader, mut p: doc.Pool, n: u64, kind: doc.Kind, content: Option<doc.Fragment>, inside: u64, marks: doc.Marks
+    rule: |Tree, u64| -> Option<Rule>
+) {
+    let t = kind.r#type()
+    if t.is_leaf() {
+        let leaf = p.node_with(kind.clone(), p.empty())
+        if !r.add_leaf(mut p, leaf, marks, r.tree.name(n) == "br") { r.add_break(mut p, n, marks) }
+        r.find_inside(mut p, n)
+        return
+    }
+    let is_made = r.find_place(mut p, t, marks, false) is .Some(_)
+    let inner = if is_made { r.start(mut p, kind.clone(), marks, true) } else { marks }
+    let id = r.levels[r.open].id
+    if content is .Some(nodes) {
+        r.find_inside(mut p, n)
+        for i in 0..nodes.count() { let _ = r.add_leaf(mut p, p.at(nodes, i), inner, false) }
+    } else {
+        r.add_content(mut p, n, inside, inner, rule)
+    }
+    if is_made && r.back_to(id) { r.open -= 1 }
+}
+/// Reads what is in an element as the content of another one around it.
+priv fn Reader.add_content(
+    mut r: Reader, mut p: doc.Pool, n: u64, inside: u64, marks: doc.Marks, rule: |Tree, u64| -> Option<Rule>
+) {
+    r.find_around(mut p, n, inside, true)
+    r.add_all(mut p, inside, marks, 0, .None, rule)
+    r.find_around(mut p, n, inside, false)
+}
+
+// Texts and leaves.
+
+/// Adds a text of the tree, or one that stands for an element.
+priv fn Reader.add_text(mut r: Reader, mut p: doc.Pool, text: str, n: Option<u64>, marks: doc.Marks) {
+    let space = r.levels[r.open].space
+    if space is .Collapse && r.keeps_spaces { space = .Keep }
+    // White space between blocks says nothing.
+    if !(space is .KeepLines) && !r.levels[r.open].holds_text(p, r.tree, n) && is_all_white(text) { return }
+    let value = match space {
+        .KeepLines => with_lines(text, "\n")
+        .Keep => with_lines(text, " ")
+        .Collapse => collapsed(text)
+    }
+    if space is .Collapse && value.starts_with(" ") && r.is_after_space(p, n) { value = value[1..].clone() }
+    if !value.is_empty() {
+        let is_blank = chars.skip(value, 0, chars.is_space) == value.len()
+        if r.make_room(mut p, .Text, marks, is_blank) is .Some(all) {
+            r.levels[r.open].push(p, p.text_node(value, all))
+        }
+    }
+    if n is .Some(i) { r.find_in_text(mut p, i, text, value) }
+}
+/// Whether white space here would be the second one or at the start of a line.
+priv fn Reader.is_after_space(r: Reader, p: doc.Pool, n: Option<u64>) -> bool {
+    if r.open + 1 < r.levels.len() { return false }
+    let before = r.levels[r.open].content
+    if before.is_empty() { return true }
+    if n is .Some(i) && r.tree.previous(i) is .Some(element) && r.tree.name(element) == "br" { return true }
+    let last = before[before.len() - 1]
+    p.type_of(last).is_text() && is_white(chars.before(p.text(last), p.size(last)))
+}
+/// Adds what a line break stands for where there can only be text.
+priv fn Reader.add_break(mut r: Reader, mut p: doc.Pool, n: u64, marks: doc.Marks) {
+    if r.tree.name(n) == "br" && r.in_text() { r.add_text(mut p, "\n", .None, marks) }
+}
+priv fn Reader.in_text(r: Reader) -> bool {
+    r.levels[r.open].r#type() is .Some(known) && known.has_inline_content()
+}
+/// Adds a node that is complete, and says whether there was a place for it.
+priv fn Reader.add_leaf(mut r: Reader, mut p: doc.Pool, n: doc.Node, marks: doc.Marks, is_cautious: bool) -> bool {
+    let all = r.make_room(mut p, p.type_of(n), marks, is_cautious) ?? { return false }
+    if r.levels[r.open].allows_marks(p.type_of(n)) {
+        for m in p.list_marks(p.marks(n)) { all = p.add_mark(all, m) }
+    }
+    r.levels[r.open].push(p, p.with_marks(n, all))
+    true
+}
+
+// Levels.
+
+/// Makes the place for a node of this type, and gives the marks that the node gets there. `.None` when there is none.
+priv fn Reader.make_room(
+    mut r: Reader, mut p: doc.Pool, t: doc.Type, marks: doc.Marks, is_cautious: bool
+) -> Option<doc.Marks> {
+    let all = marks
+    if t.is_inline() && r.needs_block && r.levels[r.open].kind is .None { all = r.start(mut p, .Paragraph, all, false) }
+    all = r.find_place(mut p, t, all, is_cautious)?
+    r.close_deeper(mut p, false)
+    r.levels[r.open].step(t)
+    .Some(if r.levels[r.open].allows_marks(t) { all } else { p.no_marks() })
+}
+/// Opens the level where a node of this type fits best, with what has to be around it, and gives the marks that are
+/// still to be put on something. That is the level with the fewest new nodes, where leaving the node of an element counts
+/// as two. Someone who is cautious doesn't leave it.
+priv fn Reader.find_place(
+    mut r: Reader, mut p: doc.Pool, t: doc.Type, marks: doc.Marks, is_cautious: bool
+) -> Option<doc.Marks> {
+    if r.levels[r.open].fits(t) { return .Some(marks) }
+    let best: Option<(u64, Vec<doc.Type>)> = .None
+    let penalty: u64 = 0
+    for up in 0..=r.open {
+        let depth = r.open - up
+        if r.levels[depth].wrapping(t) is .Some(around) {
+            let is_best = if best is .Some((_, other)) { other.len() > around.len() + penalty } else { true }
+            let fits = around.is_empty()
+            if is_best { best = .Some((depth, around)) }
+            if is_best && fits { break }
+        }
+        if r.levels[depth].is_solid {
+            if is_cautious { break }
+            penalty += 2
+        }
+    }
+    let (depth, around) = best?
+    let _ = r.back_to(r.levels[depth].id)
+    let left = marks
+    for one in around { left = r.start(mut p, one.default_kind() ?? .Paragraph, left, false) }
+    .Some(left)
+}
+/// Starts a node in the level that is open, and gives the marks that are still to be put on something.
+priv fn Reader.start(
+    mut r: Reader, mut p: doc.Pool, move kind: doc.Kind, marks: doc.Marks, is_solid: bool
+) -> doc.Marks {
+    r.close_deeper(mut p, false)
+    let t = kind.r#type()
+    let top = r.open
+    r.levels[top].step(t)
+    let takes_marks = r.levels[top].allows_marks(t)
+    let is_open_left = r.levels[top].is_open_left && r.levels[top].content.is_empty()
+    r.made += 1
+    r.levels.push(Level {
+        kind: .Some(move kind)
+        marks: if takes_marks { marks } else { p.no_marks() }
+        is_solid
+        next: if is_open_left { .None } else { .Some(t.content_match()) }
+        space: if t.is_code() { .KeepLines } else { r.levels[top].space }
+        is_open_left
+        id: r.made
+    })
+    r.open += 1
+    if takes_marks { p.no_marks() } else { marks }
+}
+/// Opens the level with this number, when it is the open one or around it. Otherwise nothing changes, except that the
+/// levels keep their white space from now on if the elements do.
+priv fn Reader.back_to(mut r: Reader, id: u64) -> bool {
+    for up in 0..=r.open {
+        let depth = r.open - up
+        if r.levels[depth].id == id {
+            r.open = depth
+            return true
+        }
+        if r.keeps_spaces && r.levels[depth].space is .Collapse { r.levels[depth].space = .Keep }
+    }
+    false
+}
+/// Completes the nodes that are deeper than the open level.
+fn Reader.close_deeper(mut r: Reader, mut p: doc.Pool, is_open: bool) {
+    while r.levels.len() > r.open + 1 {
+        let .Some(level) = r.levels.try_pop() else { return }
+        let n = level.node(mut p, is_open)
+        r.levels[r.levels.len() - 1].push(p, n)
+    }
+}

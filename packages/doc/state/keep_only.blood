@@ -1,0 +1,118 @@
+/// Giving back the memory of nodes that nobody needs any more. JavaScript does that by itself, so nothing here does
+/// anything there.
+///
+/// What stays keeps its handles, and no handle is ever used for something else. So whoever only asks whether two nodes
+/// are one and the same has nothing to do. Reading a node that is gone stops the program.
+namespace doc
+
+/// Whether so much was added since the last time that [[Pool.keep_only]] is worth its time, which is less than a
+/// millisecond for a whole book.
+/// js: false
+pub fn Pool.is_full(p: Pool) -> bool { bytes(p) > 2 * p.kept + SPARE }
+/// So many bytes can be added before that.
+priv const SPARE: u64 = 8_000_000
+priv fn bytes(p: Pool) -> u64 { p.nodes.len() * ENTRY + p.children.len() * CHILD + p.letters }
+/// What an [[Entry]] and a [[Child]] take.
+priv const ENTRY: u64 = 40
+priv const CHILD: u64 = 8
+
+/// Drops all nodes but those of a state, with what can be undone and redone in it, and those of `others`: documents
+/// that someone still wants to read, such as the one to compare with later. Call it between two edits, such as after
+/// drawing one, when [[Pool.is_full]]. Tests can call it at any time.
+/// js: undefined
+pub fn Pool.keep_only(mut p: Pool, s: State, others: Vec<Node>) {
+    let old = Old {
+        nodes: std.mem.take(mut p.nodes)
+        children: std.mem.take(mut p.children)
+        kinds: std.mem.replace(mut p.kinds, [.Text])
+        texts: std.mem.take(mut p.texts)
+    }
+    old.new_kinds = Vec.filled(old.kinds.len(), GONE)
+    old.new_kinds[0] = 0
+    old.new_texts = Vec.filled(old.texts.len(), GONE)
+    p.letters = 0
+    keep_node(mut p, mut old, s.doc)
+    keep_branch(mut p, mut old, s.history.done)
+    keep_branch(mut p, mut old, s.history.undone)
+    for n in others { keep_node(mut p, mut old, n) }
+    p.kept = bytes(p)
+
+    std.slice.fill(mut p.places, GONE)
+    for i in 0..old.kept_nodes.len() { p.places[old.kept_nodes[i].to_u64()] = i.to_u32() }
+    std.slice.fill(mut p.starts, GONE)
+    p.starts[0] = 0
+    for (id, start) in old.kept_fragments { p.starts[id.to_u64()] = start }
+    refill(mut p.nodes, move old.nodes)
+    refill(mut p.children, move old.children)
+    refill(mut p.kinds, move old.kinds)
+    refill(mut p.texts, move old.texts)
+}
+/// Moves what is in a list to an older one, which has the room to grow. Asking for new room each time would add up.
+priv fn refill<T: std.Storable>(mut list: Vec<T>, move old: Vec<T>) {
+    old.clear()
+    let items = std.mem.replace(mut list, move old)
+    for item in move items { list.push(move item) }
+}
+
+/// What was in a pool, while the nodes that are needed move out of it.
+priv struct Old {
+    /// A node that has moved has the size 0 here, which no node has otherwise.
+    nodes: Vec<Entry>
+    /// Where the first child ends at 0, the whole fragment has moved.
+    children: Vec<Child>
+    kinds: Vec<Kind>
+    texts: Vec<str>
+    /// Where each kind and each text is now, or [[GONE]]. Several nodes can have the same one.
+    new_kinds: Vec<u32> = []
+    new_texts: Vec<u32> = []
+    /// The numbers of the nodes in their new order.
+    kept_nodes: Vec<u32> = []
+    /// The numbers of the fragments, and where they start now.
+    kept_fragments: Vec<(u32, u32)> = []
+}
+priv fn keep_branch(mut p: Pool, mut old: Old, b: Branch) {
+    for item in b.items {
+        let .Some(step) = item.step else { continue }
+        if step is .Replace { slice, .. } | .ReplaceAround { slice, .. } {
+            keep_fragment(mut p, mut old, slice.content)
+        }
+    }
+}
+priv fn keep_node(mut p: Pool, mut old: Old, n: Node) {
+    let at = p.places[n.id.to_u64()].to_u64()
+    let entry = old.nodes[at]
+    if entry.size == 0 { return }
+    old.nodes[at].size = 0
+    old.kept_nodes.push(n.id)
+    p.nodes.push(Entry {
+        kind: keep_kind(mut p, mut old, entry.kind.to_u64())
+        text: if entry.r#type is .Text { keep_text(mut p, mut old, entry.text.to_u64()) } else { 0 }
+        ..entry
+    })
+    keep_fragment(mut p, mut old, entry.content)
+}
+priv fn keep_fragment(mut p: Pool, mut old: Old, f: Fragment) {
+    if f.is_empty() { return }
+    let from = start_of(p, f)
+    let to = from + f.count()
+    if old.children[from].end == 0 { return }
+    old.kept_fragments.push((f.id, p.children.len().to_u32()))
+    for i in from..to { p.children.push(old.children[i]) }
+    old.children[from].end = 0
+    for i in from..to { keep_node(mut p, mut old, old.children[i].node) }
+}
+priv fn keep_kind(mut p: Pool, mut old: Old, i: u64) -> u32 {
+    if old.new_kinds[i] == GONE {
+        old.new_kinds[i] = p.kinds.len().to_u32()
+        p.kinds.push(std.mem.replace(mut old.kinds[i], .Text))
+    }
+    old.new_kinds[i]
+}
+priv fn keep_text(mut p: Pool, mut old: Old, i: u64) -> u32 {
+    if old.new_texts[i] == GONE {
+        old.new_texts[i] = p.texts.len().to_u32()
+        p.letters += old.texts[i].len()
+        p.texts.push(std.mem.take(mut old.texts[i]))
+    }
+    old.new_texts[i]
+}
