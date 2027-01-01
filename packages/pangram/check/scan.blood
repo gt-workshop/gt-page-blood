@@ -1,0 +1,190 @@
+/// What is checked again after an edit. A document is checked as a whole once, and after that only the text around
+/// what changed since the last check that finished. So an edit during a check is never missed.
+namespace pangram
+
+/// Pangram is wrong less and less often up to a text of 250 to 500 words. A longer excerpt costs more without being
+/// clearly better.
+priv const EXCERPT_WORDS: u64 = 500
+/// A shorter text is checked as a whole.
+priv const WHOLE_WORDS: u64 = 600
+/// An excerpt that is most of the text saves too little for what it leaves out.
+priv const LARGEST_SHARE: f64 = 0.8
+
+/// A finished check.
+pub struct Scan { pub text: str, pub passages: Vec<Passage> }
+
+/// What can be shown while a text is being checked.
+@derive(Eq, Show)
+pub struct Plan {
+    /// Passages that the check can't change.
+    pub kept: Vec<Passage> = []
+    /// Where it can change something.
+    pub waiting: Vec<Span> = []
+}
+
+/// The paragraphs that differ between two versions of a text, as one range for all edits. What is outside is the same.
+@derive(Copy, Eq, Show)
+struct Change {
+    from: u64
+    to: u64
+    /// Where they ended in the version before.
+    was_to: u64
+}
+
+/// Where something after the changed paragraphs is now.
+fn Change.shift(c: Change, offset: u64) -> u64 requires offset >= c.was_to { offset - c.was_to + c.to }
+
+fn Change.between(before: str, after: str) -> Change {
+    let limit = std.num.min(before.len(), after.len())
+    let from: u64 = 0
+    while from < limit && before.byte(from) == after.byte(from) { from += 1 }
+    let tail: u64 = 0
+    while tail < limit - from && before.byte(before.len() - 1 - tail) == after.byte(after.len() - 1 - tail) { tail += 1 }
+    let to = line_end(after, after.len() - tail)
+    Change { from: line_start(after, from), to, was_to: before.len() - (after.len() - to) }
+}
+
+/// Where the line starts that `i` is in.
+priv fn line_start(text: str, i: u64) -> u64 {
+    let start = i
+    while start > 0 && text.byte(start - 1) != '\n' { start -= 1 }
+    start
+}
+/// Where the line ends that `i` is in. An edit can end inside a character, where no search can begin.
+priv fn line_end(text: str, i: u64) -> u64 {
+    let end = i
+    while end < text.len() && text.byte(end) != '\n' { end += 1 }
+    end
+}
+
+/// How many words there are from `from` to `to`, where a word is anything between spaces.
+priv fn words(text: str, from: u64, to: u64) -> u64 {
+    let n: u64 = 0
+    let in_word = false
+    let i = from
+    while i < to {
+        let c = chars.at(text, i)
+        let is_space = chars.is_space(c)
+        if !is_space && !in_word { n += 1 }
+        in_word = !is_space
+        i += chars.width(c)
+    }
+    n
+}
+
+/// Adds whole paragraphs around what changed, as many words before it as after it.
+priv fn excerpt(text: str, c: Change) -> Span {
+    let out = Span { from: c.from, to: c.to }
+    let count = words(text, out.from, out.to)
+    let (before, after): (u64, u64) = (0, 0)
+    while count < EXCERPT_WORDS && (out.from > 0 || out.to < text.len()) {
+        let more: u64 = 0
+        if out.from > 0 && (before <= after || out.to == text.len()) {
+            let start = line_start(text, out.from - 1)
+            more = words(text, start, out.from)
+            before += more
+            out.from = start
+        } else {
+            let end = line_end(text, out.to + 1)
+            more = words(text, out.to, end)
+            after += more
+            out.to = end
+        }
+        count += more
+    }
+    out
+}
+
+/// The part of a text to check after a change, or nothing when it has to be checked as a whole.
+priv fn part_of(text: str, c: Change) -> Option<Span> {
+    let total = words(text, 0, text.len())
+    if total < WHOLE_WORDS { return .None }
+    let part = excerpt(text, c)
+    if words(text, part.from, part.to).to_f64() <= total.to_f64() * LARGEST_SHARE { .Some(part) } else { .None }
+}
+
+/// The part of `text` to check after the last check, or nothing when it has to be checked as a whole.
+pub fn part_to_check(last: Option<Scan>, text: str) -> Option<Span> { if last is .Some(scan) { part_of(text, Change.between(scan.text, text)) } else { .None } }
+
+/// What holds before the next check is done, and what that can change.
+pub fn Scan.plan(s: Scan, text: str) -> Plan {
+    if s.text == text { return Plan { kept: s.passages.clone() } }
+    let c = Change.between(s.text, text)
+    let is_part = part_of(text, c) is .Some
+    let plan = Plan {}
+    for p in s.passages {
+        let is_before = p.to <= c.from
+        let is_after = p.from >= c.was_to
+        let from = if is_after { c.shift(p.from) } else { p.from }
+        let to = if is_before { p.to } else if p.to >= c.was_to { c.shift(p.to) } else { c.to }
+        if is_part && (is_before || is_after) {
+            plan.kept.push(Passage { from, to, ..p })
+        } else {
+            plan.waiting.push(if is_before || is_after { Span { from, to } } else { Span { from: std.num.min(from, c.from), to } })
+        }
+    }
+    if is_part && plan.waiting.is_empty() { plan.waiting.push(Span { from: c.from, to: c.to }) }
+    plan
+}
+
+/// The passages in what hasn't changed, for when a check fails or is stopped.
+pub fn Scan.remaining(s: Scan, text: str) -> Vec<Passage> { if s.text == text { s.passages.clone() } else { combined(text, s, Change.between(s.text, text), []) } }
+
+/// The check that is finished once `found` is known for `part` of a text, or for all of it.
+pub fn Scan.after(last: Option<Scan>, text: str, part: Option<Span>, move found: Vec<Passage>) -> Scan {
+    let passages = match (last, part) {
+        (.Some(scan), .Some(at)) => {
+            let fresh = [Passage { from: p.from + at.from, to: p.to + at.from, ..p } for p in found]
+            combined(text, scan, Change.between(scan.text, text), fresh)
+        }
+        _ => found
+    }
+    Scan { text: text.clone(), passages: move passages }
+}
+
+/// Where a passage comes from: it is an earlier one that the change cut, or a new one.
+@derive(Copy, Eq)
+enum Side { Cut, New }
+@derive(Copy)
+struct Piece { passage: Passage, side: Option<Side> }
+
+/// Takes what is new only inside the changed paragraphs. Where an earlier passage ran through them, its two ends are
+/// joined with a new one that still connects them.
+priv fn combined(text: str, last: Scan, c: Change, fresh: Vec<Passage>) -> Vec<Passage> {
+    let pieces: Vec<Piece> = []
+    for p in last.passages {
+        let side: Option<Side> = if p.from < c.was_to && p.to > c.from { .Some(.Cut) } else { .None }
+        add(mut pieces, text, Passage { to: std.num.min(p.to, c.from), ..p }, side)
+        if p.to > c.was_to {
+            let from = if p.from >= c.was_to { c.shift(p.from) } else { c.to }
+            add(mut pieces, text, Passage { from, to: c.shift(p.to), ..p }, side)
+        }
+    }
+    for p in fresh { add(mut pieces, text, Passage { from: std.num.max(p.from, c.from), to: std.num.min(p.to, c.to), ..p }, .Some(.New)) }
+    pieces.sort_by_key({ p => p.passage.from })
+    joined(text, pieces)
+}
+
+/// Keeps a passage if there is something to read in it.
+priv fn add(mut pieces: Vec<Piece>, text: str, p: Passage, side: Option<Side>) {
+    if p.from < p.to && !is_blank(text, p.from, p.to) { pieces.push(Piece { passage: p, side }) }
+}
+
+/// Joins each new passage with the cut ones right beside it.
+priv fn joined(text: str, pieces: Vec<Piece>) -> Vec<Passage> {
+    let out: Vec<Piece> = []
+    for next in pieces {
+        let n = out.len()
+        if n > 0 && connects(text, out[n - 1], next) {
+            let prior = out[n - 1].passage
+            let to = std.num.max(prior.to, next.passage.to)
+            out[n - 1] = Piece { passage: Passage { from: prior.from, to, confidence: lower(prior.confidence, next.passage.confidence) }, side: .Some(.New) }
+        } else {
+            out.push(next)
+        }
+    }
+    [p.passage for p in out]
+}
+priv fn connects(text: str, a: Piece, b: Piece) -> bool {
+    a.side is .Some(x) && b.side is .Some(y) && x != y && is_blank(text, a.passage.to, b.passage.from)
+}
