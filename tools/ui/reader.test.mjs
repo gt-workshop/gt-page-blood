@@ -29,8 +29,10 @@ test(
     ]);
     const play = async (how) =>
       (await promisify(execFile)(program, [how], { timeout: 30_000 })).stdout;
-    assert.deepEqual(await Promise.all(['with', 'without'].map(play)), [
+    const ways = ['with it', 'with it and somebody else', 'without it'];
+    assert.deepEqual(await Promise.all(ways.map(play)), [
       'with it: the window is there, and has heard everything\n',
+      'with it and somebody else: the window is there, and has heard everything\n',
       "without it: the desktop has ended the connection, and hasn't heard everything\n",
     ]);
   }

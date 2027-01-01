@@ -55,12 +55,22 @@ static void on_global(void *none, struct wl_registry *all, uint32_t number, cons
 static void on_global_gone(void *none, struct wl_registry *all, uint32_t number) { (void)none, (void)all, (void)number; }
 static const struct wl_registry_listener globals = { .global = on_global, .global_remove = on_global_gone };
 
+// Somebody else asks the desktop something all the time on the same connection, as for the token that the browser needs for a link.
+static atomic_bool is_enough;
+static void *ask(void *of) {
+    struct wl_event_queue *own = wl_display_create_queue(of);
+    while (!is_enough && wl_display_roundtrip_queue(of, own) >= 0) usleep(5000);
+    wl_event_queue_destroy(own);
+    return NULL;
+}
+
 int main(int count, char **words) {
-    bool has_reader = count > 1 && !strcmp(words[1], "with");
+    const char *how = count > 1 ? words[1] : "without it";
+    bool has_reader = !strncmp(how, "with it", 7), has_other = strstr(how, "somebody else") != NULL;
     wl_log_set_handler_server(say_nothing);
     wl_log_set_handler_client(say_nothing);
     int ends[2];
-    pthread_t desktop;
+    pthread_t desktop, other;
     if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, ends) || pthread_create(&desktop, NULL, play_desktop, &ends[0])) return 1;
     struct wl_display *display = wl_display_connect_to_fd(ends[1]);
     struct wl_registry *all = wl_display_get_registry(display);
@@ -68,6 +78,7 @@ int main(int count, char **words) {
     wl_display_roundtrip(display);
     wl_display_roundtrip(display);
 
+    if (has_other && pthread_create(&other, NULL, ask, display)) return 1;
     GtReader *reader = has_reader ? gt_reader_begin(display) : NULL;
     gt_reader_stand_in(reader, true);
     sleep(3);
@@ -75,8 +86,10 @@ int main(int count, char **words) {
     gt_reader_stand_in(reader, false);
     // All that was said before is heard when this is answered.
     bool is_there = wl_display_roundtrip(display) >= 0;
-    printf("%s it: %s, and %s\n", has_reader ? "with" : "without", is_there ? "the window is there" : "the desktop has ended the connection",
+    printf("%s: %s, and %s\n", how, is_there ? "the window is there" : "the desktop has ended the connection",
            until_now > 700 && heard >= until_now ? "has heard everything" : "hasn't heard everything");
+    is_enough = true;
+    if (has_other) pthread_join(other, NULL);
     gt_reader_end(reader);
     wl_output_destroy(screen_there);
     wl_registry_destroy(all);
