@@ -116,7 +116,7 @@ void gt_app_keyboard(uint64_t window, bool comes) { (void)window, (void)comes; }
 double gt_app_covered(uint64_t window) { return (void)window, 0; }
 // Nothing in our window looks like one of the system's own.
 uint64_t gt_app_font(uint8_t *name, size_t room) { return (void)name, (void)room, 0; }
-double gt_app_letters(void) { return 12; }
+uint64_t gt_app_theme(uint8_t *name, size_t room) { return (void)name, (void)room, 0; }
 bool gt_app_is_dark(void) { return false; }
 // A Mac lets every app come to the front.
 void gt_app_let_front(void) {}
@@ -249,6 +249,7 @@ void gt_app_frame(uint64_t number, double width, double height, double least_wid
     double y = h < height ? NSMinY(room) : NSMidY(all) - h / 2;
     [window setFrame:NSMakeRect(x, y, w, h) display:NO];
 }
+void gt_app_icon(uint64_t number, const uint8_t *icon, size_t size) { (void)number, (void)icon, (void)size; }
 void gt_app_front(uint64_t number) {
     NSWindow *window = gt_app_window(number);
     if (NSApp.hidden) [NSApp unhide:nil];
@@ -262,6 +263,10 @@ bool gt_app_fills_screen(uint64_t number) { return (gt_app_window(number).styleM
 // Only a Mac's own menus do these.
 void gt_app_minimize(uint64_t number) { [gt_app_window(number) miniaturize:nil]; }
 void gt_app_maximize(uint64_t number) { [gt_app_window(number) zoom:nil]; }
+// The system asks the window before a session ends.
+bool gt_app_should_end(void) { return false; }
+bool gt_app_is_lost(uint64_t number) { return (void)number, false; }
+void gt_app_hold(bool is_held, const uint8_t *reason, size_t size) { (void)is_held, (void)reason, (void)size; }
 // Takes away a panel or a question that is still on the window, before that closes.
 void gt_app_clear(uint64_t number) {
     NSWindow *window = gt_app_window(number);

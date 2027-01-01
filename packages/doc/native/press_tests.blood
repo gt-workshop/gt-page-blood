@@ -9,6 +9,7 @@ priv struct Even {
     hidden: Hidden = .{}
     /// Whether the pictures that ProseMirror hides have a line of their own, as in our real page.
     has_gaps: bool = false
+    cuts: Vec<u64> = []
 }
 impl Places for Even {
     fn lines(mut e: Even, p: doc.Pool, start: u64) -> Vec<Line> { e.lines_from(p, start) }
@@ -58,6 +59,7 @@ impl Places for Even {
         from <= on && on < to
     }
     fn hidden(e: Even) -> Hidden { e.hidden.clone() }
+    fn cuts(e: Even, p: doc.Pool, d: doc.Node, pos: u64) -> Vec<u64> { e.cuts.clone() }
 }
 priv fn Even.lines_from(e: Even, p: doc.Pool, start: u64) -> Vec<Line> {
     let out: Vec<Line> = []
@@ -95,6 +97,8 @@ struct Writer {
     can_drag: bool = true
     can_write: bool = true
     has_gaps: bool = false
+    /// Where decorations start and end.
+    cuts: Vec<u64> = []
     /// Where a button of the mouse went down beside the document.
     beside: Option<Pointer> = .None
 }
@@ -203,7 +207,7 @@ fn Writer.marked(w: Writer, block: u64 = 0) -> str {
     for i in 0..w.pool.count(around) {
         let (n, names) = (w.pool.child(around, i), "")
         for mark in w.pool.list_marks(w.pool.marks(n)) {
-            names.push(if mark is .Em { "em " } else if mark is .Strong { "strong " } else { "strike " })
+            names.push(match mark { .Em => "em ", .Strong => "strong ", .Link { .. } => "link ", _ => "strike " })
         }
         out.push("$names${w.pool.text(n)}")
     }
@@ -229,10 +233,12 @@ fn Writer.press(mut w: Writer, names: str) {
 }
 fn Writer.write(mut w: Writer, text: str) {
     let before = w.shown()
-    if move write(mut w.pool, before, text) is .Edit(tr) { w.state.apply(mut w.pool, mut tr, 0) }
+    if move write(mut w.pool, before, w.cuts, text) is .Edit(tr) { w.state.apply(mut w.pool, mut tr, 0) }
     w.hands.follow(w.pool, before, w.shown())
 }
-fn Writer.page(w: Writer) -> Even { Even { doc: w.state.doc, hidden: hidden_in(w.pool, w.state.doc), has_gaps: w.has_gaps } }
+fn Writer.page(w: Writer) -> Even {
+    Even { doc: w.state.doc, hidden: hidden_in(w.pool, w.state.doc), has_gaps: w.has_gaps, cuts: w.cuts.clone() }
+}
 fn Writer.shown(w: Writer) -> Shown {
     Shown { doc: w.state.doc, selection: w.state.selection, can_drag: w.can_drag, editable: w.can_write }
 }
@@ -462,7 +468,7 @@ test "what somebody types while the cursor is in something closed goes where it 
     ] {
         let w = writer(text, selection)
         let (before, hidden) = (w.shown(), hidden_in(w.pool, w.state.doc))
-        if move w.hands.write(mut w.pool, before, hidden, "x") is .Edit(tr) { w.state.apply(mut w.pool, mut tr, 0) }
+        if move w.hands.write(mut w.pool, before, hidden, [], "x") is .Edit(tr) { w.state.apply(mut w.pool, mut tr, 0) }
         std.test.assert_eq_str(text, w.text(), left)
     }
 }
@@ -514,6 +520,47 @@ test "typing near the end of a line makes it a space" {
     let w = writer("one|# a\nb", "9")
     w.write("x")
     assert w.text() == "one|a\nbx"
+}
+test "typing leaves the ends of lines behind the next decoration as they are" {
+    for (selection, keys, now) in [
+        ("13", "x", "a\nbb cc de fx"), ("4", "x", "a bxb cc de\nf"), ("7", "x", "a bb cxc de f"), ("13", " ", "a\nbb cc de f ")
+        // Where a decoration starts or ends, the page writes behind the text before it.
+        ("6", "x", "a bb xcc de\nf"), ("8", "x", "a bb ccx de f")
+        ("13", "Backspace", "a\nbb cc de "), ("12", "Backspace", "a\nbb cc def"), ("3", "Backspace", "abb cc de\nf")
+        ("10", "Control+t", "a\nbb cc ed f"), ("13", "Alt+Backspace Control+y", "a\nbb cc de f"), ("9-11", "x", "a\nbb cc x f")
+        // What is selected is in two pieces, and the text goes to the one before both.
+        ("6-9", "x", "a bb xde f"), ("6-8", "x", "a bb x de f"), ("6-8", "Backspace", "a bb  de f")
+    ] {
+        let w = writer("a\nbb cc de\nf", selection)
+        w.cuts = [6, 8]
+        if chars.count(keys) == 1 { w.write(keys) } else { w.press(keys) }
+        std.test.assert_eq_str("$selection $keys", w.text(), now)
+    }
+    // What comes behind what is deleted is read, too, when it starts with a space.
+    for (text, end, now) in [("a\nb cd e\nf", 9u64, "a b c e f"), ("a\nb cd. e\nf", 10, "a b c. e\nf")] {
+        let w = writer(text, "7")
+        w.cuts = [7, end]
+        w.press("Backspace")
+        std.test.assert_eq_str(text, w.text(), now)
+    }
+    // Nothing that is written at an end of a link becomes a part of it, so that the text before the link stays as it is.
+    for (text, selection, typed, now) in [
+        ("a\nb <c\nd> e\nf", "8", "x", "a\nb |link c d|x e f"), ("a\nb <c\nd> e\nf", "5", "x", "a b x|link c d| e\nf")
+        ("<c\nd> e\nf", "1", "x", "x|link c d| e\nf"), ("<c\nd> e\nf", "1-4", "x", "x e f")
+        ("a\nb <c\nd> e\nf", "7-8", "x", "a b |link c x| e f"), ("a\nb <c\nd> e\nf", "7-8", " ", "a b |link c |  e f")
+        ("a\nb <c\nd> e\nf", "7-10", "x", "a b |link c |x f")
+    ] {
+        let w = writer(text, selection)
+        w.write(typed)
+        std.test.assert_eq_str("$text $selection", w.marked(), now)
+    }
+    // All that is bold is in one element, whatever is over a part of it.
+    for (selection, now) in [("3", "a xa b b c\nd"), ("6", "a a bx b c\nd"), ("7", "a\na b xb c d"), ("11", "a\na b b c xd")] {
+        let w = writer("a\na {strong b\nb} c\nd", selection)
+        w.cuts = [6]
+        w.write("x")
+        std.test.assert_eq_str("bold $selection", w.text(), now)
+    }
 }
 test "near the end of a line, what is typed over other marks goes to the text before it, unless only letters are swapped" {
     for (selection, typed, now, cursor) in [
