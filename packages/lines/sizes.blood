@@ -1,0 +1,100 @@
+/// How wide each character is, and the numbers in which Chrome counts.
+namespace lines
+
+// Chrome counts the place of everything in 64ths of a pixel of the screen, and the step from one letter to the next in
+// 65,536ths. Here the first are called `x`, and the second a width or a step.
+
+/// A width in 64ths of a pixel, rounded up as Chrome does it.
+@inline
+fn up(width: i64) -> i64 { -((-width) >> 10) }
+/// A length of CSS in 64ths of a pixel, without what is left.
+fn units(px: f64, scale: f64) -> i64 { (px * scale * 64.0).to_i64() }
+/// The other way round.
+@inline
+fn px(x: i64, scale: f64) -> f64 { x.to_f64() / 64.0 / scale }
+
+/// Asks how wide everything is.
+fn Content.measure(mut c: Content) needs { Measure } {
+    let steps: Vec<i32> = Vec.with_capacity(c.text.len())
+    let scale = c.rules.scale
+    let i: u64 = 0
+    while i < c.items.len() {
+        let item = c.items[i]
+        let next = c.run_end(i)
+        if item.kind is .Text && item.to > item.from {
+            let to = c.items[next - 1].to
+            let look = c.look(item.span)
+            Measure.widths(c.text[item.from..to], look, scale, mut steps)
+            if look.spacing != 0.0 { add_spacing(item.from, to, spacing_of(look, scale), mut steps) }
+        } else {
+            for _ in item.from..item.to { steps.push(0) }
+        }
+        i = next
+    }
+    c.steps = move steps
+    for n in 0..c.items.len() {
+        let item = c.items[n]
+        if item.kind is .Text { c.items[n] = Item { width: c.width_of(item.from, item.to), ..item } }
+    }
+}
+
+/// Puts broken words together again.
+fn Content.mend(mut c: Content) needs { Measure } {
+    for a in c.altered {
+        let steps: Vec<i32> = []
+        c.measure_part(a.span, a.from, a.to, mut steps)
+        for i in a.from..a.to { c.steps[i] = steps[i - a.from] }
+    }
+    c.altered.clear()
+}
+
+/// Measures a part of a word on its own.
+fn Content.measure_part(c: Content, span: u32, from: u64, to: u64, mut steps: Vec<i32>) needs { Measure } {
+    c.measure_part_of(c.text[from..to], span, mut steps)
+}
+/// Measures a text in the look of a span.
+fn Content.measure_part_of(c: Content, text: str, span: u32, mut steps: Vec<i32>) needs { Measure } {
+    let look = c.look(span)
+    let from = steps.len()
+    Measure.widths(text, look, c.rules.scale, mut steps)
+    if look.spacing != 0.0 { add_spacing(from, steps.len(), spacing_of(look, c.rules.scale), mut steps) }
+}
+fn spacing_of(look: Look, scale: f64) -> i32 { (look.spacing * scale * 65536.0).to_i32() }
+
+/// How wide the text from one place to another is.
+fn Content.width_of(c: Content, from: u64, to: u64) -> i64 {
+    let sum: i64 = 0
+    for i in from..to { sum += c.steps[i].to_i64() }
+    sum
+}
+
+/// Where the items end whose text is drawn as one, because it looks the same and nothing stands between: the number of
+/// the item after the last one. Letters are drawn closer to each other across the edges of an element.
+priv fn Content.run_end(c: Content, first: u64) -> u64 {
+    let end = first + 1
+    if !(c.items[first].kind is .Text) { return end }
+    let look = c.look(c.items[first].span)
+    for i in end..c.items.len() {
+        let item = c.items[i]
+        match item.kind {
+            .Text => {
+                if c.look(item.span) != look || item.level != c.items[first].level { break }
+                if chars.at(c.text, item.from) == 0x200c { break }
+                end = i + 1
+            }
+            .Open => if c.start_of(item.span) != 0.0 { break }
+            .Close => if c.end_of(item.span) != 0.0 { break }
+            _ => break
+        }
+    }
+    end
+}
+
+/// Adds space behind every letter.
+priv fn add_spacing(from: u64, to: u64, spacing: i32, mut steps: Vec<i32>) {
+    for i in from..to { if steps[i] != 0 { steps[i] += spacing } }
+}
+
+/// What a span adds before and after its text, in CSS pixels.
+fn Content.start_of(c: Content, span: u32) -> f64 { c.spans[span.to_u64()].margin_start + c.spans[span.to_u64()].start }
+fn Content.end_of(c: Content, span: u32) -> f64 { c.spans[span.to_u64()].margin_end + c.spans[span.to_u64()].end }
