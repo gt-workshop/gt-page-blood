@@ -98,3 +98,5 @@ bool gt_app_keeps_still(void) {
   has_begun = true;
   return atomic_load(&is_still);
 }
+// There is only one setting for everything that moves.
+bool gt_app_glides(void) { return !gt_app_keeps_still(); }
