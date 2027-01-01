@@ -231,6 +231,10 @@ function compareOne(scene, number, a, b) {
     keep('original.png', a.picture);
     keep('native.png', b.picture);
     if (pictures.picture) keep('difference.png', pictures.picture());
+    // The report shows these, and has no time to cut them out of all the large ones.
+    if (pictures.areas.length)
+      for (const [kind, part] of pictures.parts())
+        keep(`${kind}.part.png`, part);
     keep('differences.txt', `${places.said.join('\n')}\n`);
     keep('original.txt', inWords(a.places));
     keep('native.txt', inWords(b.places));
