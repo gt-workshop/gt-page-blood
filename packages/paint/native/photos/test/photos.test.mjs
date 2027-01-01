@@ -2,9 +2,9 @@
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { decode, encode } from '../../../../../tools/compare/picture.mjs';
+import { Chance } from '../../../../../tools/bloodjs/test/chance.mjs';
 import { native } from '../../../../../tools/bloodjs/test/native.mjs';
 import { seedsOr } from '../../../../../tools/bloodjs/test/seeds.mts';
-import { Chance } from '../../../../highlight/test/chance.mjs';
 
 /** How many pixels of the screen there are to a CSS pixel. */
 const SCALE = 2;

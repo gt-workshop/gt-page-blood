@@ -140,7 +140,7 @@ export async function live(
 }
 /** Lives one life after another, each with a seed that is in the error when it fails. */
 export async function liveAll(seed, often, options) {
-  const lives = often * Number(process.env.RUNS ?? 1);
+  const lives = often * Number(process.env.TIMES ?? 1);
   const steps = Number(process.env.STEPS ?? 80);
   for (let i = 0; i < lives; i++) {
     const own = (seed + i * 7919) >>> 0;
