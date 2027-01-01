@@ -1,0 +1,126 @@
+namespace github
+
+/// A world with an imported repository in the library, and nothing open yet.
+priv fn imported() -> World needs { Around, Session, library.Store } {
+    let w = World.with("example/manual", [("guide.md", "# Guide\n\nOne two.\n"), ("docs/notes.md", "# Notes\n\nThree.\n")])
+    w.sign_in_to(.Import)
+    w.pick("example/manual")
+    w
+}
+priv fn panel_in(w: World) -> PanelView fails { Failure } { w.state.panel() ?? fail .Missing }
+
+test "a repository shows its files once they are listed, and only while it is in sight" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = World.with("example/manual", [("guide.md", "# Guide\n")])
+    w.sign_in_to(.Import)
+    w.held = ["ListProject"]
+    w.pick("example/manual")
+    let own = panel_in(w)?
+    assert own.count == "Loading repository" && own.is_listing && !own.can_refresh && own.nothing.is_empty() && w.state.tree() is .None && !own.is_busy
+    assert own.repo == "example/manual" && own.owner == "example" && own.name == "manual" && own.base == "Based on main"
+    assert own.branch == heads_to(w) && "test-writer/${own.short_branch}" == own.branch && own.short_branch.starts_with("gt-page/")
+    w.let_go("ListProject")
+    let listed = panel_in(w)?
+    assert listed.count == "1 file" && !listed.is_listing && listed.can_refresh && !listed.can_publish && !listed.can_review && listed.edits == 0 && !listed.has_fresh
+    assert listed.pull is .None && listed.feedback.is_empty() && w.state.tree_rows().len() == 1
+    // The list stays while the library is closed, but what was going on there ends.
+    w.held = ["OpenFile"]
+    w.tell(.Tree(.Choose(0)))
+    assert panel_in(w)?.feedback == "Opening file" && panel_in(w)?.is_opening && panel_in(w)?.is_busy && w.state.tree_rows()[0].label == "guide.md · Opening file"
+    let late = w.answer("OpenFile")
+    w.has_library = false
+    w.look()
+    assert w.state.panel() is .None
+    w.tell(late)
+    assert w.docs.is_empty()
+    w.has_library = true
+    w.look()
+    assert panel_in(w)?.count == "1 file" && w.jobs.is_empty() && !panel_in(w)?.is_opening
+} }
+
+test "a list that didn't come can be asked for again, or another branch begins" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = World.with("example/manual", [("guide.md", "# Guide\n")])
+    w.sign_in_to(.Import)
+    meanwhile { mut s => s.turns = [host.Turn.new(.Get, "$API$MANUAL/git/trees/main?recursive=1", 403, "{}")] }
+    w.pick("example/manual")
+    let own = panel_in(w)?
+    assert own.feedback == Failure.text(.Denied) && own.nothing.is_empty() && own.has_fresh && own.can_begin && own.count == "0 files" && !own.is_listing
+    assert own.fresh_help == "Start a separate branch from main. Your existing drafts stay in the Library."
+    let branch = own.branch
+    w.tell(.Panel(.Fresh))
+    assert panel_in(w)?.branch != branch && panel_in(w)?.count == "1 file" && panel_in(w)?.feedback.is_empty() && !panel_in(w)?.has_fresh
+    w.held = ["ListProject"]
+    w.tell(.Panel(.Refresh))
+    w.tell(.Panel(.Refresh))
+    assert w.jobs.len() == 1 && panel_in(w)?.is_listing && w.state.tree_rows().len() == 1
+} }
+
+test "only the last file that someone chose opens" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = imported()
+    w.held = ["OpenFile"]
+    w.tell(.Tree(.Search("guide")))
+    w.tell(.Tree(.SearchKey(.Enter)))
+    let first = w.answer("OpenFile")
+    w.open("docs/notes.md")
+    w.tell(first)
+    assert w.docs.is_empty() && panel_in(w)?.is_opening
+    // The same file again changes nothing.
+    w.open("docs/notes.md")
+    assert w.jobs.len() == 1
+    w.let_go("OpenFile")
+    assert w.page().title == "notes" && !panel_in(w)?.is_opening
+    someone_writes("main", "docs/notes.md", "# Notes\n\nTheirs.\n")
+    let asked = host.Asked.requests().len()
+    w.open("docs/notes.md")
+    assert w.docs.len() == 1 && w.says().contains("Three.") && host.Asked.requests().len() == asked
+} }
+
+test "edits are counted, and nothing else can be done while they are pushed" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = imported()
+    w.open("guide.md")
+    w.write("One two.", "One two three.")
+    w.open("docs/notes.md")
+    w.write("Three.", "Four.")
+    let own = panel_in(w)?
+    assert own.edits == 2 && own.can_review && own.can_publish && changes_title(own.edits) == "2 changes" && changes_title(1) == "1 change"
+    w.tell(.Tree(.Search("")))
+    assert [(row.name.clone(), row.is_changed) for row in w.state.tree_rows()] == [("docs", true), ("notes.md", true), ("guide.md", true)]
+    w.held = ["Push"]
+    w.go(.Review)
+    w.do(.Submit)
+    let busy = panel_in(w)?
+    assert busy.is_busy && !busy.can_publish && !busy.can_review && !busy.can_refresh && !busy.can_begin
+    w.let_go("Push")
+    let pushed = panel_in(w)?
+    assert pushed.edits == 0 && pushed.can_publish && !pushed.can_review && pushed.feedback.is_empty()
+    w.tell(.Close)
+    // What goes wrong with a push is said here, too.
+    someone_writes(heads()[1].0, "docs/notes.md", "# Notes\n\nTheirs.\n")
+    w.write("Four.", "Five.")
+    w.go(.Review)
+    w.do(.Submit)
+    w.tell(.Close)
+    assert panel_in(w)?.feedback == Failure.Changed { path: "docs/notes.md" }.text()
+} }
+
+test "a new file is in the tree before GitHub has it" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = imported()
+    w.go(.New)
+    w.do(.Type("drafts/plan.md"))
+    w.do(.Submit)
+    let rows = w.state.tree_rows()
+    assert panel_in(w)?.count == "3 files" && [row.name.clone() for row in rows] == ["docs", "drafts", "plan.md", "guide.md"]
+    assert rows[2].is_active && rows[2].has_cursor && rows[2].is_changed && rows[2].label == "plan.md · Unpushed changes" && rows[1].is_open && rows[1].is_changed
+    // Once the list has it, it is there only once.
+    w.go(.Review)
+    w.do(.Submit)
+    w.tell(.Close)
+    w.tell(.Panel(.Refresh))
+    assert panel_in(w)?.count == "3 files" && w.state.files.listed == .Some(3)
+} }
+
+test "a repository without Markdown says so" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = World.with("example/manual", [("main.rs", "fn main() {}")])
+    w.sign_in_to(.Import)
+    w.pick("example/manual")
+    assert panel_in(w)?.count == "0 files" && panel_in(w)?.nothing == NO_FILES && !panel_in(w)?.has_fresh && w.state.tree() is .None && w.state.tree_rows().is_empty()
+} }

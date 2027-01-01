@@ -1,0 +1,104 @@
+/// Signing in, as the person sees it. The code stays in sight above the editor, whatever they do meanwhile.
+namespace github
+
+priv const SIGN_IN_TIMER: str = "github sign-in"
+/// The longest time between two questions, in seconds. A code is too old after that.
+priv const LONGEST_PAUSE: u32 = 900
+
+@derive(Copy, Eq, Show)
+pub enum SignInMsg {
+    /// Ends the sign-in.
+    Cancel
+    /// Asks for another code after something went wrong.
+    Retry
+    Copy
+    /// Whether the code was copied.
+    Copied(bool)
+}
+
+/// A sign-in that goes on.
+@derive(Eq, Show)
+pub struct SignIn {
+    waits: Option<u32> = .None
+    /// What the person has to enter on GitHub, once it is here.
+    pub code: str = ""
+    /// How long to wait before each question, in milliseconds.
+    pause_ms: u32 = 0
+    /// Whether the code was copied, if someone tried.
+    pub is_copied: Option<bool> = .None
+    /// What went wrong. Nothing happens then until the person tries again.
+    pub error: str = ""
+}
+/// The sign-in, while there is one. Without a code and an error it is about to begin.
+pub fn State.sign_in(s: State) -> Option<SignIn> { s.sign_in.clone() }
+
+/// The name of the button that copies the code.
+pub fn SignIn.copy_label(own: SignIn) -> str { if own.is_copied == .Some(true) { CODE_COPIED } else { COPY_CODE } }
+/// What to say below when that didn't work.
+pub fn SignIn.copy_problem(own: SignIn) -> str { if own.is_copied == .Some(false) { CODE_NOT_COPIED.text() } else { "" } }
+
+fn State.begin_sign_in(mut s: State) { s.sign_in = .Some(SignIn { waits: .Some(s.work.start(.Invite)) }) }
+
+fn State.on_sign_in(mut s: State, msg: SignInMsg) {
+    let .Some(own) = s.sign_in.clone() else { return }
+    match msg {
+        .Cancel => {
+            s.close()
+            let _ = s.work.start(.Forget)
+        }
+        .Retry => if !own.error.is_empty() { s.begin_sign_in() }
+        .Copy => s.work.ask(.Copy(own.code))
+        .Copied(is_there) => s.sign_in = .Some(SignIn { is_copied: .Some(is_there), ..own })
+    }
+}
+
+/// Ends waiting for the sign-in. The code that someone may still enter is of no use then.
+fn State.end_sign_in(mut s: State) {
+    let .Some(own) = s.sign_in.take() else { return }
+    s.work.stop(own.waits)
+    s.work.ask(.Forget(SIGN_IN_TIMER))
+}
+
+fn State.ask_again(mut s: State) {
+    let .Some(own) = s.sign_in.clone() else { return }
+    if own.waits is .None && own.error.is_empty() { s.sign_in = .Some(SignIn { waits: .Some(s.work.start(.Poll)), ..own }) }
+}
+priv fn State.wait_for_code(mut s: State, move own: SignIn) {
+    s.work.ask(.After { name: SIGN_IN_TIMER, ms: own.pause_ms, msg: .Due(.SignIn) })
+    s.sign_in = .Some(SignIn { waits: .None, ..own })
+}
+
+fn State.hear_sign_in(mut s: State, move done: Done, docs: [library.Entry], now: Now) {
+    let .Some(own) = s.sign_in.clone() else { return }
+    match move done {
+        .Invited(i) => s.wait_for_code(SignIn { code: i.code, pause_ms: std.num.min(i.interval, LONGEST_PAUSE) * 1000 })
+        .Pending => s.wait_for_code(own)
+        .Entered { login, home } => s.welcome(login, move home, docs, now)
+        .Failed(why) => s.sign_in = .Some(SignIn { error: why.text() })
+        _ => ()
+    }
+}
+
+/// Someone has signed in, so what they wanted happens now, unless they are in another dialog by then.
+priv fn State.welcome(mut s: State, login: str, move home: Home, docs: [library.Entry], now: Now) {
+    s.sign_in = .None
+    s.login = .Some(login.clone())
+    s.settle(move home)
+    let .Some(action) = s.action.take() else { return }
+    if now.has_dialog { return }
+    match move action {
+        .Link => s.work.ask(.RetryLink)
+        // The library shows its files now.
+        .Open if s.shows_project => ()
+        next => s.go(move next, docs, now)
+    }
+}
+
+pub const CONNECTING: str = "Connecting to GitHub"
+pub const ENTER_CODE: str = "Enter this code on GitHub"
+pub const COPY_CODE: str = "Copy GitHub sign-in code"
+pub const CODE_COPIED: str = "GitHub sign-in code copied"
+priv const CODE_NOT_COPIED: texts.Problem = texts.Problem { happened: "The sign-in code wasn’t copied.", fix: "Select the code and copy it manually." }
+priv const NOT_DISCONNECTED: texts.Problem = texts.Problem {
+    happened: "GT Page couldn’t confirm the GitHub disconnect.", fix: "Reload GT Page to end the connection."
+}
