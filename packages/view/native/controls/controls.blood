@@ -1,0 +1,146 @@
+/// What a window does by itself when something has happened and nobody has anything against it: what browsers do for the
+/// buttons, links and fields of a page.
+namespace view.native
+
+/// Something that the window does once everybody has heard of all that was before it.
+@derive(Copy)
+enum Deed {
+    /// The element gets the focus that somebody else had until now.
+    Focus(Way)
+    /// The mouse was pressed in a field, which has the focus by now.
+    Press(u32)
+    /// Selects the word below the mouse, for the menu of a field.
+    PickWord(u32)
+    SelectAll(u32)
+    /// Enter was pressed in a control of a form.
+    Enter(u32)
+}
+fn Screen.carry_on(mut s: Screen, d: Deed) needs { lines.Measure } {
+    match d {
+        .Focus(way) => s.take_focus(way)
+        .Press(element) => s.press_in_field(element)
+        .PickWord(element) => s.select_word_in_field(element)
+        .SelectAll(element) => s.select_field(element)
+        .Enter(element) => s.send_from(element)
+    }
+}
+
+/// Goes on with something that the program and the guest have heard of.
+fn Screen.go_on(mut s: Screen, move h: Happened) needs { host.Clipboard, lines.Measure } {
+    match h.kind {
+        // Everybody hears of the same key twice: first from the outside to the inside, and then the other way round.
+        .KeyDownFirst => s.tell(Happened { kind: .KeyDown, ..h })
+        .KeyDown => if !h.is_prevented { s.use_key(h) }
+        .PointerDown | .MouseDown => s.go_on_with_mouse(h)
+        .PointerMove => s.drag_in_field()
+        .PointerUp => s.release_in_field()
+        .Click => s.click(h)
+        .Copy => if !h.is_prevented { s.copy_from_field() }
+        .Paste => if !h.is_prevented { s.paste_in_field() }
+        _ => ()
+    }
+}
+
+/// A key goes to the field or the button that has the focus. Without a use for it there, it can move the focus, close what is
+/// in front or scroll, and only then it writes something.
+priv fn Screen.use_key(mut s: Screen, h: Happened) needs { lines.Measure } {
+    let .Key(k) = h.event else { return }
+    let at = s.focus.at
+    if k.key != "Tab" && s.use_key_in_field(k, h.types) || s.use_key_on(at, k) { return }
+    match k.key {
+        "Tab" => if !k.held.command() && !k.held.alt { return s.step_focus(k.held.shift) }
+        "Escape" => return s.dismiss_front()
+        _ => ()
+    }
+    if s.focused_guest() == view.NOWHERE && s.scroll_with_key(k) { return }
+    if !h.types.is_empty() { s.write(h.types) }
+}
+
+/// What a key does to the button, the link or the switch with the focus. False when it has no use for it.
+priv fn Screen.use_key_on(mut s: Screen, element: u32, k: view.Key) -> bool needs { lines.Measure } {
+    let n = s.node(element) ?? return false
+    let kind = s.attr(element, .Type) ?? ""
+    match (k.key, n.tag) {
+        ("Enter", .Button | .Summary) => s.press(element, .Keys)
+        ("Enter", .A) => if s.attr(element, .Href) is .Some(_) { s.press(element, .Keys) } else { return false }
+        ("Enter", .Input) => s.press_enter(element)
+        // A button looks pressed for as long as the key is down, and is pressed when it comes up.
+        (" ", .Button | .Summary) => s.hold_down(element)
+        (" ", .Input) if is_switch(kind) => s.hold_down(element)
+        ("ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight", .Input) if kind == "radio" => return s.step_radio(element, k)
+        _ => return false
+    }
+    true
+}
+
+/// Space holds a button down until it comes up.
+priv fn Screen.hold_down(mut s: Screen, element: u32) {
+    s.controls.held_down = element
+    s.spoil(.Looks)
+}
+/// A key comes up again.
+fn Screen.release_key(mut s: Screen, key: str) {
+    if key != " " || s.controls.held_down == view.NOWHERE { return }
+    let element = std.mem.replace(mut s.controls.held_down, view.NOWHERE)
+    s.spoil(.Looks)
+    let is_chosen = (s.attr(element, .Type) ?? "") == "radio" && s.is_on(element)
+    if element == s.focus.at && !is_chosen { s.press(element, .Keys) }
+}
+
+/// Presses an element as a click does, for somebody who uses the keys or because the program asks for it.
+fn Screen.press(mut s: Screen, element: u32, giver: Giver) {
+    let node = s.elements.node(element)
+    if node == view.NOWHERE || s.is_disabled(node) { return }
+    let at = if giver is .Keys { s.place(element) ?? paint.rect(0.0, 0.0, 0.0, 0.0) } else { paint.rect(0.0, 0.0, 0.0, 0.0) }
+    let p = view.Pointer { x: at.x + at.w / 2.0, y: at.y + at.h / 2.0, held: s.mouse.held, keyboard: true }
+    s.say(element, .Click, .Pointer(p))
+}
+
+/// What a click does for the innermost button, link or field around it.
+priv fn Screen.click(mut s: Screen, h: Happened) needs { lines.Measure } {
+    s.settle_switch(h)
+    if h.is_prevented { return }
+    let at = h.at
+    while at != view.NOWHERE {
+        let n = s.node(at) ?? return
+        let kind = s.attr(at, .Type) ?? ""
+        match n.tag {
+            .Button => return if kind.is_empty() || kind == "submit" { s.send_form(s.form_of(at)) }
+            .Input => return
+            .A => if s.attr(at, .Href) is .Some(address) { return s.addresses.push(address) }
+            .Label => if s.click_label(at, h) { return }
+            .Summary => return s.turn_details(s.around(at))
+            _ => ()
+        }
+        at = s.around(at)
+    }
+}
+/// Opens or closes something with a summary that somebody has pressed.
+priv fn Screen.turn_details(mut s: Screen, element: u32) {
+    let is_open = s.attr(element, .Open) is .Some(_)
+    if is_open { s.take_back(element, .Open) } else { s.give(element, .Open, "") }
+    s.say(element, .Toggle, .On(!is_open))
+}
+
+/// Whether a button or a field can't be used now, by itself or because of what it is in.
+fn Screen.is_disabled(s: Screen, node: u32) -> bool {
+    let n = s.tree.nodes[node.to_u64()]
+    if !(n.tag is .Button | .Input | .Select | .Textarea) { return false }
+    if s.tree.attr(node, .Disabled) is .Some(_) { return true }
+    let at = n.parent
+    while at != view.NOWHERE {
+        if s.tree.nodes[at.to_u64()].tag is .Fieldset && s.tree.attr(at, .Disabled) is .Some(_) { return true }
+        at = s.tree.nodes[at.to_u64()].parent
+    }
+    false
+}
+/// Whether an element is such a button or field, or something in one.
+pub fn Screen.is_off(s: Screen, element: u32) -> bool {
+    let at = s.elements.node(element)
+    while at != view.NOWHERE {
+        let n = s.tree.nodes[at.to_u64()]
+        if n.tag is .Button | .Input | .Select | .Textarea { return s.is_disabled(at) }
+        at = n.parent
+    }
+    false
+}
