@@ -16,8 +16,8 @@ fn Life.serve(mut l: Life, move job: page.connections.Job) -> Msg needs { Machin
 /// The browser comes back from the page of OpenAI, mostly with a code.
 fn Life.return_to_chatgpt(mut l: Life) -> host.Visit needs { Machine } {
     let query = last_page("auth.openai.com").split("?")[1]
-    let state = if l.is_rare(8) { "other" } else { urls.param(query, "state") ?? "" }
-    let end = if l.is_rare(5) { "error=access_denied" } else { "code=${urls.param(query, "nonce") ?? ""}&client_id=oaiapp_a" }
+    let state = if l.is_rare(12) { "other" } else { urls.param(query, "state") ?? "" }
+    let end = if l.is_rare(8) { "error=access_denied" } else { "code=${urls.param(query, "nonce") ?? ""}&client_id=oaiapp_a" }
     host.Visit { id: 1, path: "/auth/callback", query: "state=$state&$end", headers: [("host", "127.0.0.1:9465")] }
 }
 /// The address of the page that was opened last at a site.
@@ -26,21 +26,51 @@ priv fn last_page(site: str) -> str needs { Machine } {
     pages.pop() ?? "?"
 }
 
-/// Signs in to one of the accounts, and does what that takes.
-fn Life.connect(mut l: Life) needs { Machine, github.Session, github.Hub, library.Store } {
-    l.tell(l.picks([Msg.Github(.Go(.Account)), .Chatgpt(.Press), .Pangram(.Press)]))
-    for _ in 0..12u64 {
-        let i = l.p.work.find_index { work => work.1 is .Account(_) } ?? {
-            // GitHub is asked from time to time whether somebody has entered the code.
-            l.ring_for("github sign-in")
-            continue
+/// Signs in to one of the three accounts, and does what that takes.
+fn Life.connect(mut l: Life, which: u64) needs { Machine, github.Session, github.Hub, library.Store } {
+    l.tell(match which { 0 => Msg.Github(.Go(.Account)), 1 => .Chatgpt(.Press), _ => .Pangram(.Press) })
+    l.serve_all()
+    if which == 0 { l.ring_for("github sign-in") } else { l.come_back() }
+    l.serve_all()
+    // Most people leave the window after that as it is, which switches the checks on.
+    if l.is_rare(2) { l.send() }
+}
+/// The browser comes back from the page that was opened last, if somebody signs in there. Now and then another page does.
+fn Life.come_back(mut l: Life) needs { Machine, github.Session, github.Hub, library.Store } {
+    let pages = host.Seen.opened()
+    let page = pages.get_cloned(pages.len().saturating_sub(1)) ?? ""
+    l.pages = pages.len()
+    let is_any = l.is_rare(12)
+    let visited = l.p.work.find_index { work =>
+        match work.1 {
+            .Account(.Chatgpt(.Visit)) => is_any || page.contains("auth.openai.com")
+            .Account(.Pangram(.Visit)) => is_any || page.contains("authkit.app")
+            _ => false
         }
-        l.work_at(i)
+    }
+    if visited is .Some(i) { l.work_at(i) }
+}
+/// Lets the accounts do all that they can do now, and mostly waits for the answers too.
+fn Life.serve_all(mut l: Life) needs { Machine, github.Session, github.Hub, library.Store } {
+    for _ in 0..16u64 {
+        if [i for i in l.to_do() if l.p.work[i].1 is .Account(_)].get_cloned(0) is .Some(i) { l.work_at(i); continue }
+        if l.answers.is_empty() || l.is_rare(8) { return }
+        l.hear_late()
     }
 }
-fn Life.ring_for(mut l: Life, name: str) needs { Desk } {
-    let i = l.p.timers.find_index { timer => timer.0 == name } ?? return
-    if l.p.timers.try_remove(i) is .Some((_, msg)) { l.tell(msg) }
+fn Life.ring_for(mut l: Life, name: str) needs { Desk } { if l.p.timers.find_index({ timer => timer.0 == name }) is .Some(i) { l.ring_at(i) } }
+
+/// Wants something from GitHub, also what no button offers just now, and goes on with the dialogs for a while.
+fn Life.want_from_github(mut l: Life) needs { Machine, github.Session, github.Hub, library.Store } {
+    l.tell(.Github(.Go(l.picks([
+        github.Action.Open, .Open, .Import, .Import, .New, .Account, .Repos, .ImportLookup, .Lookup, .Settings, .Copy, .Review, .Review, .Publish, .Refresh, .Resume, .Commit, .Link
+    ]))))
+    for _ in 0..l.r.below(7) {
+        l.serve_all()
+        if !l.p.s.has_dialog() { return }
+        l.agree { _ => () }
+    }
+    l.serve_all()
 }
 
 /// Somebody else does something on GitHub, or the person does it there.
