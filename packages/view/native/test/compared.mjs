@@ -67,11 +67,19 @@ const once = (log) =>
 const placeOf = (one) =>
   one ? `${one.x} ${one.y} ${one.w} x ${one.h}` : 'nothing';
 
-/** Where whoever pastes what was copied as HTML gets something else. */
+/**
+ * Where whoever pastes what was copied as HTML gets something else. Chrome copies whole addresses, and a window has none of its
+ * own.
+ */
 const compareMarkup = (theirs, ours, open) =>
   compareCopied(
     { 'text/html': theirs.markup },
-    { 'text/html': ours.markup },
+    {
+      'text/html': ours.markup?.replaceAll(
+        ' href="#',
+        ' href="http://localhost/#'
+      ),
+    },
     open
   );
 
