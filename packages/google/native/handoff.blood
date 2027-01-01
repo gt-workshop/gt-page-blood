@@ -42,7 +42,7 @@ priv fn start_handoff(task: google.Task, config: google.Config) -> (Handoff, str
 fn Handoff.invite(mut h: Handoff) -> str needs { std.sys.Random } fails { google.Trouble } {
     let claim = std.enc.hex_str(chance(32)?)
     h.invitation = .Sent(claim.clone())
-    "${google.ORIGIN}/google.html#$claim"
+    "${host.LOOPBACK}/google.html#$claim"
 }
 
 /// Answers a request of the browser.
@@ -58,7 +58,7 @@ priv fn turn_away() needs { host.Visits } {
         // Waiting is over without anybody.
         if visit.path.is_empty() { return }
         // Our own page asks for something that was there.
-        let is_late = visit.path != CALLBACK && is_local(visit) && is_from_page(visit)
+        let is_late = visit.path != CALLBACK && visit.is_from_here() && is_from_page(visit)
         let reply = refuse(if is_late { 410 } else { 403 })
         host.Visits.answer(visit.id, reply.page)
     }
@@ -66,31 +66,33 @@ priv fn turn_away() needs { host.Visits } {
 
 /// The person comes back from Google.
 fn Handoff.come_back(mut h: Handoff, v: host.Visit, endings: Endings) -> Reply needs { host.Net, std.sys.Clock, std.sys.Random } fails { google.Trouble } {
-    let states = values_of(v.query, "state")
-    let is_answer = v.method is .Get && is_local(v) && states.len() == 1 && h.login is .Some(l) && l.state == states[0]
+    let states = urls.values(v.query, "state")
+    let is_answer = v.method is .Get && v.is_from_here() && states.len() == 1 && h.login is .Some(l) && l.state == states[0]
     if !is_answer { return refuse(403) }
     // Nothing else that says the same can be an answer, not even while Google checks this one.
     let .Some(login) = h.login.take() else { return refuse(403) }
-    let codes = values_of(v.query, "code")
-    let errors = values_of(v.query, "error")
+    let codes = urls.values(v.query, "code")
+    let errors = urls.values(v.query, "error")
     if codes.len() != 1 || codes[0].is_empty() || !errors.is_empty() {
         let grant = if !errors.is_empty() && errors[0] == "access_denied" { google.Grant {} } else { google.Grant { trouble: .Some(.Auth) } }
-        return Reply { page: ending_page(endings.stopped)?, end: .Some(grant) }
+        return Reply { page: host.Page.with_scripts(endings.stopped), end: .Some(grant) }
     }
     match try exchange(login, codes[0]) {
-        .Err(_) => Reply { page: ending_page(endings.stopped)?, end: .Some(google.Grant { trouble: .Some(.Auth) }) }
+        .Err(_) => Reply { page: host.Page.with_scripts(endings.stopped), end: .Some(google.Grant { trouble: .Some(.Auth) }) }
         .Ok(token) => {
-            if !h.task.pick { return Reply { page: ending_page(endings.connected)?, end: .Some(google.Grant { token: .Some(token) }) } }
+            if !h.task.pick { return Reply { page: host.Page.with_scripts(endings.connected), end: .Some(google.Grant { token: .Some(token) }) } }
             // The same tab goes on with the documents.
             h.task.token = .Some(token)
-            Reply { page: host.Page { status: 303, headers: headers_with([("location", h.invite()?)]) } }
+            let headers = host.guards()
+            headers.push(("location", h.invite()?))
+            Reply { page: host.Page { status: 303, headers } }
         }
     }
 }
 
 /// Our own page asks for its task, or says what came of it.
 fn Handoff.hear(mut h: Handoff, v: host.Visit) -> Reply needs { crypto.Crypto, std.sys.Clock } {
-    if !is_local(v) || !is_from_page(v) { return refuse(403) }
+    if !v.is_from_here() || !is_from_page(v) { return refuse(403) }
     if v.body.len() > MOST_BODY { return refuse(410) }
     let said = json.parse(v.body) catch { json.Bad { .. } => return refuse(410) }
     if !said.is_object() { return refuse(410) }
@@ -107,49 +109,11 @@ fn Handoff.hear(mut h: Handoff, v: host.Visit) -> Reply needs { crypto.Crypto, s
     Reply { page: json_page(200, json.object().done()), end: .Some(grant) }
 }
 
-// Requests.
-
-/// Whether a request comes straight from a browser on this computer. A server in between would leave its name.
-priv fn is_local(v: host.Visit) -> bool {
-    header_of(v, "host") == .Some("127.0.0.1:9465") && header_of(v, "forwarded") is .None && header_of(v, "x-forwarded-host") is .None
-        && header_of(v, "x-forwarded-for") is .None
-}
 /// Whether our own page sent it. Browsers don't let other pages say that.
 priv fn is_from_page(v: host.Visit) -> bool {
-    let kind = header_of(v, "content-type") ?? ""
-    v.method is .Post && header_of(v, "origin") == .Some(google.ORIGIN) && kind.split(";")[0] == "application/json"
+    let kind = v.header("content-type") ?? ""
+    v.method is .Post && v.header("origin") == .Some(host.LOOPBACK) && kind.split(";")[0] == "application/json"
 }
-priv fn header_of(v: host.Visit, name: str) -> Option<str> {
-    for (own, value) in v.headers { if own == name { return .Some(value.clone()) } }
-    .None
-}
-priv fn values_of(query: str, name: str) -> Vec<str> { [value.clone() for (own, value) in urls.params(query) if own == name] }
 
-// Answers.
-
-/// What every answer says: keep nothing of this, and let nobody show it inside another page.
-priv fn headers_with(more: Vec<(str, str)>) -> Vec<(str, str)> {
-    let all: Vec<(str, str)> = [
-        ("cache-control", "no-store")
-        ("referrer-policy", "no-referrer")
-        ("x-content-type-options", "nosniff")
-        ("content-security-policy", POLICY)
-    ]
-    for (name, value) in more {
-        all.retain({ h => h.0 != name })
-        all.push((name.clone(), value.clone()))
-    }
-    all
-}
-priv const POLICY: str = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
-
-priv fn json_page(status: u32, v: json.Value) -> host.Page { host.Page { status, headers: headers_with([("content-type", "application/json")]), body: v.write() } }
+priv fn json_page(status: u32, v: json.Value) -> host.Page { host.Page.guarded(status, "application/json", v.write()) }
 priv fn refuse(status: u32) -> Reply { Reply { page: json_page(status, json.object().done()) } }
-
-/// The page at the end of a sign-in at Google. Nothing of the request is in it.
-priv fn ending_page(html: str) -> host.Page needs { std.sys.Random } fails { google.Trouble } {
-    let nonce = std.enc.base64_str(chance(18)?, .Standard)
-    let policy = "$POLICY; script-src 'nonce-$nonce'; style-src 'self'; img-src 'self'; font-src 'self'"
-    let headers = headers_with([("content-type", "text/html; charset=utf-8"), ("content-security-policy", policy)])
-    host.Page { headers, body: html.replace(NONCE, nonce) }
-}

@@ -2,7 +2,7 @@
 import { join } from 'node:path';
 import { build, type CliOptions, type Configuration } from 'electron-builder';
 import { buildInstallers } from '../../desktop/scripts/installers.ts';
-import { LINUX_PROGRAM } from './app.ts';
+import { LINUX_PROGRAM } from './about.ts';
 import { app as native, dist, root } from './folders.ts';
 import { writeIcon } from './icon.ts';
 import type { Computer } from './program.ts';

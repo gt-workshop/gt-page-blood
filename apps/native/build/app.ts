@@ -2,16 +2,13 @@
 import { chmodSync, cpSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { updateConfig } from '../../desktop/scripts/updates.ts';
-import { about, NAME, type Build } from './about.ts';
+import { about, LINUX_PROGRAM, NAME, type Build } from './about.ts';
 import { dist } from './folders.ts';
 import { writeIcon } from './icon.ts';
 import { makeMacApp, signForHere } from './mac-app.ts';
 import { signApp, teamOf, type Signer } from './mac-release.ts';
 import { compile, compileUniversal, HERE, type Computer } from './program.ts';
 import { writeResources } from './resources.ts';
-
-/** What the program is called on Linux. Its window goes by the same name there. */
-export const LINUX_PROGRAM = 'gt-page';
 
 /** Somewhere for what only the packager needs. */
 function work(name: string) {

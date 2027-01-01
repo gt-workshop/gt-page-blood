@@ -7,6 +7,12 @@ export type Site = {
   blood: string[];
   /** What runs in a browser: a name, and the file in this folder that starts it. */
   scripts: Record<string, string>;
+  /**
+   * What those load later in one piece: a name, and the module that it begins
+   * with. Without it, all that other parts need too is in files of its own,
+   * and a browser finds most of them only after the first.
+   */
+  later?: Record<string, string>;
   /** Files that are served as they are: their address, and where they come from. */
   files: () => Promise<Map<string, string>>;
   /** Stylesheets that a script adds to a page later: an address for `file`, and what each is made of. */

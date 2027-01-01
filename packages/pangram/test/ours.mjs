@@ -3,12 +3,6 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { call } from './servers.mjs';
 
-/** What both pages say. A browser gets one of them at the end of a sign-in. */
-export const ENDINGS = {
-  connected: 'Pangram connected {nonce}',
-  stopped: 'Pangram didn’t connect {nonce}',
-};
-
 export class Ours {
   opened = [];
   pages = [];
@@ -72,6 +66,7 @@ export class Ours {
   /** Starts this build of the app, which knows nothing of the time before. */
   start(build) {
     this.#earlier = undefined;
+    this.#isAtWork = false;
     this.build = build;
     this.reload();
   }
@@ -88,7 +83,7 @@ export class Ours {
     this.hear(msg);
     while (this.jobs.length) {
       const { job } = this.jobs.shift();
-      this.hear(await call(this.blood.perform, [job, ENDINGS], this.services));
+      this.hear(await call(this.blood.perform, [job], this.services));
     }
   }
   /** A browser comes, which somebody has to wait for. */

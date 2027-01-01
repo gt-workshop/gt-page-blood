@@ -138,10 +138,8 @@ const randomNumbers = () =>
     `${n}${chance.pick(['', 'e', 'e5', 'x', ' ', '.', '5'])}`,
   ]);
 test('texts are read as JavaScript reads them', () => {
-  const list = [...texts, ...randomNumbers()];
-  const radixes = [0, 2, 3, 7, 8, 10, 11, 16, 32, 36];
   for (const { number: ours } of Object.values(builds))
-    for (const text of list) {
+    for (const text of [...texts, ...randomNumbers()]) {
       assert.equal(
         ours.read(held(ours, text)),
         Number(text),
@@ -152,14 +150,25 @@ test('texts are read as JavaScript reads them', () => {
         parseFloat(text),
         `parseFloat(${JSON.stringify(text)})`
       );
-      for (const radix of radixes)
-        if (text.length < 15 || [0, 2, 8, 10, 16, 32].includes(radix))
-          assert.equal(
-            ours.readWhole(held(ours, text), radix),
-            parseInt(text, radix),
-            `parseInt(${JSON.stringify(text)}, ${radix})`
-          );
     }
+});
+
+test('whole numbers in any base are read as the original reads them', () => {
+  const list = [...texts, ...randomNumbers()];
+  for (const radix of [0, 2, 3, 7, 8, 10, 11, 16, 32, 36]) {
+    // Node only comes close to large ones in most bases, and how close depends on the processor.
+    const told = run(
+      `(${JSON.stringify(list)}).map((text) => parseInt(text, ${radix})).map((n) => Object.is(n, -0) ? '-0' : String(n))`
+    );
+    for (const { number: ours } of Object.values(builds))
+      list.forEach((text, i) =>
+        assert.equal(
+          ours.readWhole(held(ours, text), radix),
+          Number(told[i]),
+          `parseInt(${JSON.stringify(text)}, ${radix})`
+        )
+      );
+  }
 });
 /** A text as the build holds it. */
 function held(ours, text) {

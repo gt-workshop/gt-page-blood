@@ -13,9 +13,9 @@ pub struct Words {
 /// An element in the lines: its node, the number of the span around it, and the number of its look.
 @derive(Copy, Eq, Show)
 pub struct Inline { pub node: u32, pub up: u32, pub look: u32 }
-/// A picture, or something that the program draws.
+/// A picture, or the controls of the component with this number. That is 0 for a picture.
 @derive(Copy, Eq, Show)
-pub struct Inset { pub node: u32, pub look: u32, pub size: lines.Box }
+pub struct Inset { pub node: u32, pub look: u32, pub id: u32, pub size: lines.Box }
 @derive(Copy, Eq, Show)
 pub struct Part { pub from: u64, pub to: u64 }
 
@@ -27,16 +27,20 @@ priv struct Setter {
     parts: Vec<Part> = []
     /// The span that is open.
     open: u32 = 0
+    /// The components in the text, and how many of them have started.
+    components: view Vec<Span>
+    started: u64 = 0
 }
 
-/// Breaks the text of a block into lines that are this wide. `numbers` are those of the looks of its elements.
+/// Breaks the text of a block into lines that are this wide. `numbers` are those of the looks of its elements, and
+/// `components` is what has controls in the text.
 fn words_of(
-    e: Elements, numbers: Vec<u32>, looks: styles.Page, mut k: Known, a: Around, width: f64
+    e: Elements, numbers: Vec<u32>, components: Vec<Span>, looks: styles.Page, mut k: Known, a: Around, width: f64
 ) -> Words needs { lines.Measure } {
     let own = looks.look_at(numbers[e.own.to_u64()])
     let s = Setter {
         paragraph: lines.Paragraph.new(a.families.look(own.style.letters), rules_of(own.style, a.window.scale))
-        spans: [Inline { node: e.own, up: 0, look: numbers[e.own.to_u64()] }]
+        spans: [Inline { node: e.own, up: 0, look: numbers[e.own.to_u64()] }], components
     }
     s.put_inside(e, e.own, numbers, looks, mut k, a, width)
     Words { lines: lines.Layout.new(move s.paragraph, width), spans: move s.spans, insets: move s.insets, parts: move s.parts }
@@ -64,11 +68,12 @@ priv fn Setter.put(mut s: Setter, e: Elements, at: u32, numbers: Vec<u32>, looks
         return s.note(e, at, from)
     }
     let is_start = s.parts.len() < e.runs.len() && e.runs[s.parts.len()].node == at && e.runs[s.parts.len()].sort is .Start
+    let id = if is_start { s.start_component() } else { 0 }
     // What the program draws is as large as it says.
     if n.tag is .Img || is_start && n.end == at + 1 {
-        let size = size_of_inset(e.tree, at, style, mut k, a.window.scale, width)
+        let size = if is_start { box_of_bar(style, k.bar(id, width)) } else { size_of_inset(e.tree, at, style, mut k, a.window.scale, width) }
         let _ = s.paragraph.put(size)
-        s.insets.push(Inset { node: at, look: number, size })
+        s.insets.push(Inset { node: at, look: number, id, size })
         return s.note(e, at, from)
     }
     let up = s.open
@@ -80,6 +85,16 @@ priv fn Setter.put(mut s: Setter, e: Elements, at: u32, numbers: Vec<u32>, looks
     s.open = up
     if s.ends(e, at) { s.note(e, at, s.paragraph.text.len()) } else if !is_start { s.note(e, at, from) }
 }
+/// The number of the component that starts now.
+priv fn Setter.start_component(mut s: Setter) -> u32 {
+    s.started += 1
+    s.components[s.started - 1].id
+}
+/// The controls of a component as a box in a line.
+priv fn box_of_bar(s: styles.Style, size: BarSize) -> lines.Box {
+    if s.frame.display is .None { return lines.Box { width: 0.0, height: 0.0 } }
+    lines.Box { width: size.width, height: size.height, below: size.below, align: align_of(s.frame.vertical_align) }
+}
 /// Whether what comes next in the document is the end of this element.
 priv fn Setter.ends(s: Setter, e: Elements, at: u32) -> bool {
     s.parts.len() < e.runs.len() && e.runs[s.parts.len()].node == at && e.runs[s.parts.len()].sort is .End
@@ -89,16 +104,12 @@ priv fn Setter.note(mut s: Setter, e: Elements, at: u32, from: u64) {
     if s.parts.len() < e.runs.len() && e.runs[s.parts.len()].node == at { s.parts.push(Part { from, to: s.paragraph.text.len() }) }
 }
 
-/// How large a picture in a line is, or what the program draws there.
+/// How large a picture in a line is.
 priv fn size_of_inset(t: view.Tree, at: u32, s: styles.Style, mut k: Known, scale: f64, room: f64) -> lines.Box {
     let n = t.nodes[at.to_u64()]
     let align = align_of(s.frame.vertical_align)
     // Nothing is seen of a picture that the view has only put there for the cursor.
     if n.class == SEPARATOR { return lines.Box { width: 0.0, height: 0.0 } }
-    if !(n.tag is .Img) {
-        let size = k.bar(n.class, room)
-        return lines.Box { width: size.width, height: size.height, align }
-    }
     let f = framing(s.frame, room, scale)
     let size = size_of_picture(t, at, s.frame, mut k, scale, room)
     let width = size.width + f.margin.left + f.margin.right
