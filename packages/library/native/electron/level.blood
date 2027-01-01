@@ -24,16 +24,24 @@ enum Place {
 /// All keys of a database, in the order of their bytes. The app can't open it until this is closed.
 struct Level { folder: str, lock: std.os.Fd, items: Vec<Item> }
 
-/// Opens a database, or gives nothing when there is none. On Linux, nobody can tell that the app is open.
+/// Opens a database, or gives nothing when there is none.
 fn open_level(folder: str) -> Option<Level> needs { std.sys.Fs } fails { NotRead } {
     if !is_there("$folder/CURRENT")? { return .None }
     // An app that is open holds this file. Without it, any other does for us.
     let own = if is_there("$folder/LOCK")? { "LOCK" } else { "CURRENT" }
     let lock = try { std.sys.Fs.open("$folder/$own", .Read)? } catch { e => fail not_read(e) }
     errdefer std.sys.Fs.close_quiet(move lock)
-    try { std.sys.Fs.lock(lock, .SharedNonBlocking)? } catch { e => if e.kind is .WouldBlock { fail .Busy } }
+    if is_taken(lock) { fail .Busy }
     let items = try { read_items(folder)? } catch { e => fail not_read(e) }
     .Some(Level { folder: folder.clone(), lock, items })
+}
+/// Whether the app holds this file. If it doesn't, it can't before this one is closed. There are two kinds of locks, which
+/// don't see each other on Linux. A disk without any is fine.
+priv fn is_taken(file: std.os.Fd) -> bool needs { std.sys.Fs } {
+    for how in [std.os.FlockMode.SharedNonBlocking, .RangeShared { start: 0, len: std.sys.MAX_FILE_LEN }] {
+        if (try std.sys.Fs.lock(file, how)) is .Err(e) && e.kind is .WouldBlock { return true }
+    }
+    false
 }
 priv fn is_there(path: str) -> bool needs { std.sys.Fs } fails { NotRead } { try { std.sys.Fs.exists(path)? } catch { e => fail not_read(e) } }
 fn Level.close(move l: Level) needs { std.sys.Fs } { std.sys.Fs.close_quiet(move l.lock) }

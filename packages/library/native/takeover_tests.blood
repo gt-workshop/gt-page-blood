@@ -105,15 +105,18 @@ test "while the Electron app is open, this one says so and waits" {
     provide { std.sys.Clock.Fixed, std.sys.MemFs } {
         keep([row("a", "A", 1.0)], [])?
         provide { Folder(AT, .Some(OLD)) } {
-            std.test.assert_eq("open", while_open()?, "The GT Page from before is still open")
+            // Which lock the app has depends on the system.
+            for how in [std.os.FlockMode.Exclusive, .RangeExclusive { start: 0, len: std.sys.MAX_FILE_LEN }] {
+                std.test.assert_eq("open", while_open(how)?, "The GT Page from before is still open")
+            }
             std.test.assert_eq("closed", names()?, "A")
         }
     }
 }
-priv fn while_open() -> str needs { std.sys.Fs, library.Store } fails { std.sys.IoError } {
+priv fn while_open(how: std.os.FlockMode) -> str needs { std.sys.Fs, library.Store } fails { std.sys.IoError } {
     let lock = std.sys.Fs.open("/app/IndexedDB/gtpage_app_0.indexeddb.leveldb/LOCK", .ReadWrite)?
     defer std.sys.Fs.close_quiet(move lock)
-    std.sys.Fs.lock(lock, .Exclusive)?
+    std.sys.Fs.lock(lock, how)?
     try { names()? } catch { why => if why is .Refused { detail } { detail.clone() } else { "$why" } }
 }
 
@@ -150,23 +153,22 @@ test "settings come once, and what is set here stays" {
     }
 }
 
-test "writing rules come once, in the order of their names" {
-    provide { std.sys.MemFs, host.Files.Brief } {
+test "writing checks come once, in the order of their identifiers" {
+    provide { std.sys.MemFs, host.Files.Brief, SavedRules } {
         take_rules(OLD)
         assert host.Files.read(RULES)? is .None
         OLD.make("gt-page-rules", electron.Kept { stores: [("rules", [rule("short"), rule("a-long-name"), rule("b")])] })?
         take_rules(OLD)
-        let all = "[{\"id\":\"a-long-name\"},{\"id\":\"b\"},{\"id\":\"short\"}]"
-        std.test.assert_eq("rules", rules()?, all)
+        std.test.assert_eq("checks", rule_ids()?, "a-long-name,b,short")
         // Nobody asks for them again, whatever is there now.
-        for text in ["[]", all] {
+        for (text, ids) in [("[]", ""), ("[${rule("b").1}]", "b")] {
             host.Files.write(RULES, std.bytes.of_str(text))?
             take_rules(OLD)
-            std.test.assert_eq("later", rules()?, text)
+            std.test.assert_eq("later", rule_ids()?, ids)
         }
     }
 }
-priv fn rule(id: str) -> (electron.Key, str) { (.Text(id.clone()), "{\"id\":\"$id\"}") }
-priv fn rules() -> str needs { host.Files } fails { host.NoFile } {
-    if host.Files.read(RULES)? is .Some(data) { std.text.from_utf8_lossy(data) } else { "none" }
+priv fn rule(id: str) -> (electron.Key, str) {
+    (.Text(id.clone()), "{\"id\":\"$id\",\"name\":\"Name\",\"description\":\"Text\",\"color\":\"#aB12cd\",\"source\":\"function* detect() {}\"}")
 }
+priv fn rule_ids() -> str needs { library.Rules } fails { library.NoRules } { std.text.join([r.id.clone() for r in library.Rules.list()?], ",") }

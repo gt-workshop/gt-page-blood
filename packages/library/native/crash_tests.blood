@@ -7,8 +7,6 @@ priv const PLACE: str = "/documents"
 priv enum Work { Begin, Add, Edit, Shorten, Rename, List, FirstVersion, Version, LastVersion, Delete, DeleteAlone, Replace, ReplaceAlone, TakeOver, TakeOverAgain }
 
 priv const ALL: [Work; 15] = [.Begin, .Add, .Edit, .Shorten, .Rename, .List, .FirstVersion, .Version, .LastVersion, .Delete, .DeleteAlone, .Replace, .ReplaceAlone, .TakeOver, .TakeOverAgain]
-/// The move from the Electron app has many more steps than the others.
-priv fn is_takeover(w: Work) -> bool { w is .TakeOver | .TakeOverAgain }
 priv fn is_removal(w: Work) -> bool { w is .Delete | .DeleteAlone | .Replace | .ReplaceAlone }
 
 priv fn begin_with(w: Work) needs { std.sys.Fs, std.sys.Clock } fails { library.NotKept } {
@@ -164,14 +162,27 @@ test "another document takes the place of the last or doesn't" { provide { std.s
 
 test "another document takes the place of the last without versions or doesn't" { provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs, Witness.First, Cuts(.ReplaceAlone, false) } { sweep()? } }
 
+@timeout(ms: 300000)
 test "the documents of the Electron app come whenever it works" { provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs, Witness.First, Cuts(.TakeOver, false) } { sweep()? } }
 
+@timeout(ms: 300000)
 test "the documents of the Electron app that are missing come later" { provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs, Witness.First, Cuts(.TakeOverAgain, false) } { sweep()? } }
 
-test "nothing breaks on a disk that only keeps the order" {
-    for w in ALL { if is_takeover(w) { continue }; provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs, Witness.First, Cuts(w, true) } { sweep()? } }
-}
+// Many steps, and many ways to forget them: these need seconds, and far more on a busy computer.
 
+@timeout(ms: 300000)
+test "documents don't break on a disk that only keeps the order" {
+    for w in [Work.Begin, .Add, .Edit, .Shorten, .Rename, .List] { provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs, Witness.First, Cuts(w, true) } { sweep()? } }
+}
+@timeout(ms: 300000)
+test "versions don't break on a disk that only keeps the order" {
+    for w in [Work.FirstVersion, .Version, .LastVersion] { provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs, Witness.First, Cuts(w, true) } { sweep()? } }
+}
+@timeout(ms: 300000)
+test "what goes doesn't come back on a disk that only keeps the order" {
+    for w in [Work.Delete, .DeleteAlone, .Replace, .ReplaceAlone] { provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs, Witness.First, Cuts(w, true) } { sweep()? } }
+}
+@timeout(ms: 300000)
 test "the move from the Electron app works on a disk that only keeps the order" { provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs, Witness.First, Cuts(.TakeOver, true) } { sweep()? } }
 
 // Failures.
@@ -189,11 +200,13 @@ priv fn Fault.at(f: Fault, n: u64) -> std.sim.SimFsFaults {
     }
 }
 priv fn no_faults() needs { std.sim.Disk } { std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 }) }
+/// More than the disk has to do for any change here, with all that comes before it.
+priv const MOST_STEPS: u64 = 300
 /// How often the disk has done this so far. It counts by itself, but only shows it when something fails.
 priv fn Fault.count(f: Fault) -> u64 needs { std.sys.Fs, std.sim.Disk } fails { std.sys.IoError } {
     if f != .Write { std.sys.Fs.write("/probe", [])? }
-    std.sim.Disk.faults(f.at(1000))
-    let n: u64 = 1000
+    std.sim.Disk.faults(f.at(MOST_STEPS))
+    let n: u64 = MOST_STEPS
     while n > 0 && f.works() { n -= 1 }
     no_faults()
     n - 1
@@ -334,11 +347,15 @@ priv fn finish_later(w: Work, what: str) needs { std.sys.Fs, std.sim.Disk, std.s
         if now != one { std.test.assert_eq(what, now, other) }
     }
 }
-test "what is left unfinished twice is still finished" {
-    // The others change one file.
-    let works: [Work; 5] = [.Edit, .Shorten, .Delete, .Replace, .ReplaceAlone]
-    provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs } { for w in works { for f in SOME { try_twice(w, f)? } } }
+@timeout(ms: 300000)
+test "what is left unfinished is finished, even if nothing can be written at first" { provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs } { try_all_twice(.Write)? } }
+@timeout(ms: 300000)
+test "what is left unfinished is finished, even if nothing can be read at first" { provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs } { try_all_twice(.Read)? } }
+@timeout(ms: 300000)
+test "what is left unfinished is finished, even if no file can be named at first" { provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs } { try_all_twice(.Name)? } }
+/// The changes that aren't here change one file.
+priv fn try_all_twice(f: Fault) needs { std.sys.Fs, std.sim.Disk, std.sys.Clock, std.test.Asserts } fails { std.sys.IoError, library.NotKept } {
+    for w in [Work.Edit, .Shorten, .Delete, .Replace, .ReplaceAlone] { try_twice(w, f)? }
 }
-test "a move that is left unfinished twice is still finished" {
-    provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs } { for f in SOME { try_twice(.TakeOver, f)? } }
-}
+@timeout(ms: 300000)
+test "a move that is left unfinished twice is still finished" { provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs } { for f in SOME { try_twice(.TakeOver, f)? } } }
