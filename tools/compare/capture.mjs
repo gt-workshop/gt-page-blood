@@ -49,9 +49,10 @@ export async function capture({
         ...inside.selection.map((line) => `selection: ${line}`)
       );
   }
-  const [{ nodes }, leftOut] = await Promise.all([
+  const [{ nodes }, leftOut, last] = await Promise.all([
     devtools.send('Accessibility.getFullAXTree'),
     numbers(devtools, without),
+    numbers(devtools, noise.last.join(',')),
   ]);
   const { copied, hints } = await page.evaluate(() => {
     const noted = {
@@ -69,7 +70,7 @@ export async function capture({
   const parts = {
     page: seen.page,
     frames,
-    accessibility: tree(nodes, leftOut),
+    accessibility: tree(nodes, { leftOut, last }),
     focus: [seen.focus],
     selection: seen.selection,
     title: [seen.title],
@@ -165,11 +166,15 @@ const COMMON = new Set([
 ]);
 const PLAIN = new Set(['none', 'generic', 'InlineTextBox', 'LineBreak']);
 
-/** The accessibility tree, as lines. Elements with the numbers in `leftOut` are skipped with all that's in them. */
-function tree(nodes, leftOut) {
+/**
+ * The accessibility tree, as lines. Elements with the numbers in `leftOut` are skipped with all that's in them, and those
+ * in `last` come after their neighbors.
+ */
+function tree(nodes, { leftOut, last }) {
   const byId = new Map(nodes.map((node) => [node.nodeId, node]));
   const lines = [];
   const isText = (node) => node.role?.value === 'StaticText' && !node.ignored;
+  const isLast = (node) => last.has(node.backendDOMNodeId);
   function visit(node, depth) {
     const role = node.role?.value;
     const name = node.name?.value ?? '';
@@ -197,7 +202,8 @@ function tree(nodes, leftOut) {
     }
     const children = (node.childIds ?? [])
       .map((id) => byId.get(id))
-      .filter(Boolean);
+      .filter(Boolean)
+      .sort((a, b) => isLast(a) - isLast(b));
     for (let i = 0; i < children.length; i++) {
       if (!isText(children[i])) {
         visit(children[i], next);
