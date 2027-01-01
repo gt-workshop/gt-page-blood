@@ -17,6 +17,8 @@ void *blood_win_hwnd_for_host(uint64_t window);
 void blood_win_wake_ui(void);
 void blood_ui_wait(uint64_t ms);
 uint64_t blood_ui_set_visible(uint64_t window, uint64_t visible);
+// In settings.c: colors and devices may be different now.
+void gt_app_look_again(void);
 
 #define COUNT(array) (sizeof(array) / sizeof *(array))
 
@@ -169,6 +171,9 @@ static LRESULT CALLBACK hear(HWND window, UINT message, WPARAM one, LPARAM two) 
         ((MINMAXINFO *)two)->ptMinTrackSize = (POINT){(LONG)(least_width * scale), (LONG)(least_height * scale)};
         return result;
     }
+    case WM_SYSCOLORCHANGE:
+    case WM_SETTINGCHANGE:
+    case WM_DEVICECHANGE: gt_app_look_again(); break;
     }
     return CallWindowProcW(original, window, message, one, two);
 }

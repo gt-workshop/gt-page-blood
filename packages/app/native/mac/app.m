@@ -108,6 +108,9 @@ void gt_app_follow(void) {}
 // Every Mac can draw the window.
 bool gt_app_bring_driver(const uint8_t *folder, size_t size) { return (void)folder, (void)size, false; }
 void gt_app_forget_driver(void) {}
+// Pages hear nothing of a Mac's settings for contrast, and there is always something to point with.
+uint32_t gt_app_contrast(uint32_t which) { return (void)which, 0; }
+uint32_t gt_app_pointers(void) { return 1; }
 // A Mac lets every app come to the front.
 void gt_app_let_front(void) {}
 
