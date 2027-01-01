@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { sessions as behaviors } from './behaviors.mjs';
 import { compare, report } from './compared.mjs';
 import { sessions as controls } from './controls.mjs';
+import { sessions as fields } from './fields.mjs';
 import { sessions as forms } from './forms.mjs';
 import { sessions as scrolls } from './scrolls.mjs';
 import { sessions as selects } from './selects.mjs';
@@ -17,6 +18,7 @@ const all = {
   'dialogs, menus, windows beside a text and drags': behaviors,
   'the list of a select': selects,
   'the cross of a search field and the corner of a long one': controls,
+  'what is undone in a field': fields,
   'forms that are not right yet': forms,
   'what scrolls in a field and around it': scrolls,
   sliders,
