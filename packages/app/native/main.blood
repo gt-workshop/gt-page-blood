@@ -1,0 +1,75 @@
+/// GT Page as an app on a person's computer.
+namespace app.native
+
+/// What the app calls itself.
+pub const NAME: str = "GT Page"
+/// What the systems call it.
+pub const ID: str = "com.generaltranslation.page"
+/// Where browsers come back to after a sign-in. The sites that people sign in at know it.
+priv const PORT: u16 = 9465
+
+/// What the computer does for every run.
+layer Computer = {
+    host.native.System, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.SystemEnv, std.sys.SystemFs
+    std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Threads.Live, std.tasks.PoolTasks, System, ui.WindowHost
+}
+
+fn main() -> u8 {
+    provide { Computer } {
+        let start = Start.read(arguments())
+        let place = Place.of(std.sys.Process.self_path() ?? "", std.os.target())
+        let about = About.read(place.resources)
+        System.begin(std.bytes.of_str(if about.build is .Development { "" } else { ID }), start.is_automatic)
+        if start.is_automatic { run_unseen(start, place) } else { run(start, place, about) }
+    }
+}
+priv fn arguments() -> Vec<str> needs { std.sys.Env } {
+    let all: Vec<str> = []
+    while std.sys.Env.arg(all.len()) is .Some(own) { all.push(own.clone()) }
+    all
+}
+
+/// The app that people start.
+priv fn run(start: Start, place: Place, about: About) -> u8 needs { Computer } {
+    let home = (try host.native.Home.of(NAME, about.build)).ok() ?? return fail_at_start()
+    if start.folder is .Some(own) { home.folder = own.clone() }
+    provide { host.native.Files(home.files()), host.native.Settings(home.settings()), host.native.Secrets(home.name), host.native.Browser, host.native.Net
+        host.native.Panels, host.native.Listener.On(PORT, host.native.Patience {}), host.native.Visits, Mail, updates.Updater.Never } {
+        let .Some(turn) = move (take_turn(home.folder) ?? .None) else { return 0 }
+        defer turn.release()
+        new_app(start, false).run()
+    }
+}
+/// An automatic run, in a folder of its own. Nobody sees it, and it leaves alone what belongs to the person.
+priv fn run_unseen(start: Start, place: Place) -> u8 needs { Computer } {
+    let folder = start.folder.clone() ?? {
+        std.sys.Stdio.eprintln("An automatic run needs --user-data-dir=FOLDER")
+        return 2
+    }
+    let home = host.native.Home { name: NAME, folder }
+    provide { host.native.Files(home.files()), host.native.Settings(home.settings()), host.Secrets.Brief, host.Browser.Bare
+        host.Panels.Told([], .None), Mail, updates.Updater.Never } {
+        let .Some(turn) = move (take_turn(home.folder) ?? .None) else { return 0 }
+        defer turn.release()
+        scope {
+            let commands = fork { hear_commands() }
+            let code = new_app(start, false).run()
+            // Nothing wakes a task that waits for the next line.
+            std.sys.Process.exit(code)
+            commands.cancel()
+            code
+        }
+    }
+}
+/// The system doesn't say where the person's files are.
+priv fn fail_at_start() -> u8 needs { System } {
+    System.tell(std.bytes.of_str(NAME), std.bytes.of_str(NO_WINDOW))
+    1
+}
+priv fn new_app(start: Start, has_updates: bool) -> App needs { host.Settings } {
+    App {
+        shell: Shell { stays: std.os.target() is .MacOs, opens_safely: start.is_safe, zoom: Zoom.read() }
+        lines: menus(std.os.target(), NAME, has_updates)
+        is_hidden: start.is_automatic
+    }
+}

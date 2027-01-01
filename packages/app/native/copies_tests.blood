@@ -1,0 +1,93 @@
+namespace app.native
+
+layer Machine = { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Random.Live, std.sys.SystemEnv, std.sys.SystemFs, std.tasks.PoolTasks, System }
+
+/// Whether another copy can begin to work in this folder.
+priv fn is_first(folder: str) -> bool needs { host.Files, std.sys.Clock, std.sys.Fs, std.sys.Net, std.tasks.Tasks, System } {
+    let .Some(lock) = move (take_turn(folder) ?? .None) else { return false }
+    lock.release()
+    true
+}
+/// The port and the secret of the door, as soon as it is open.
+priv fn door() -> std.text.Pair needs { host.Files, std.sys.Clock } {
+    for _ in 0..500 {
+        let note = std.text.from_utf8_lossy((host.Files.read("door") ?? .None) ?? [])
+        if (try note.split_once(" ")) is .Ok(door) { return door.clone() }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    std.text.Pair { before: "", after: "" }
+}
+
+test "a second copy calls the first one and ends" {
+    provide { Machine } {
+        let folder = std.test.TempDir.new()?
+        defer folder.close_quiet()
+        provide { host.native.Files(folder.path()), Mail } {
+            let .Some(lock) = move take_turn(folder.path())? else { assert false; return }
+            defer lock.release()
+            scope {
+                let copies = fork { hear_copies() ?? () }
+                let _ = door()
+                let (one, two) = (is_first(folder.path()), is_first(folder.path()))
+                copies.cancel()
+                assert !one && !two
+            }
+            assert Inbox.take().len() == 2
+            assert host.Files.read("door")?.is_none()
+        }
+    }
+}
+
+/// Files without a door, which tell when somebody has looked for one.
+layer NoDoor: host.Files needs { Inbox } {
+    fn read(_: str) -> Option<Vec<u8>> fails { host.NoFile } { Inbox.tell(.Called); .None }
+    fn write(_: str, _: Vec<u8>) fails { host.NoFile } { }
+    fn remove(_: str) fails { host.NoFile } { }
+}
+priv fn wait_for_news() needs { Inbox, std.sys.Clock } {
+    for _ in 0..500 {
+        if !Inbox.take().is_empty() { return }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+}
+test "a copy that starts while the other one ends takes its place" {
+    provide { Machine } {
+        let folder = std.test.TempDir.new()?
+        defer folder.close_quiet()
+        provide { Mail, NoDoor } {
+            let .Some(lock) = move take_turn(folder.path())? else { assert false; return }
+            let path = folder.path().clone()
+            scope {
+                let next = fork { is_first(path) }
+                wait_for_news()
+                lock.release()
+                assert next.join_ok()
+            }
+        }
+    }
+}
+
+test "the door is only for copies of the app" {
+    provide { Machine } {
+        let folder = std.test.TempDir.new()?
+        defer folder.close_quiet()
+        provide { host.native.Files(folder.path()), Mail } {
+            scope {
+                let copies = fork { hear_copies() ?? () }
+                let door = door()
+                let (port, secret) = (std.num.parse_u16(door.before) ?? 0, door.after.clone())
+                let wrong: Vec<str> = ["", "show", "$secret $secret", "GET / HTTP/1.1\r\n\r\n", "x".repeat(1000), secret.upper()]
+                let others = [say(port, w) for w in wrong]
+                // One that connects and says nothing keeps the others waiting only for a moment.
+                let silent = try std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)
+                let answer = say(port, secret)
+                if move silent is .Ok(fd) { std.sys.Net.close_quiet(move fd) }
+                copies.cancel()
+                assert secret.len() == 64
+                assert others.all { o => o == "" }
+                assert answer == "here"
+            }
+            assert Inbox.take().len() == 1
+        }
+    }
+}
