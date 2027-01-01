@@ -3,7 +3,6 @@
 import { connect, remembered, repo } from '../app/github.mjs';
 import { few, library, p, title } from '../documents.mjs';
 import { file, line, openInApp } from '../google.mjs';
-import { tell } from '../page/app.mjs';
 
 export const covers = [
   'workspace/fileMenu.ts',
@@ -20,9 +19,9 @@ const scene = (name, play, more) => ({
   play,
   ...more,
 });
-const create = (person) => tell(person, 'menu', { type: 'new' });
-const bring = (person, name, text) =>
-  tell(person, 'menu', { type: 'import', name, text });
+const create = ({ tell }) => tell('menu', { type: 'new' });
+const bring = ({ tell }, name, text) =>
+  tell('menu', { type: 'import', name, text });
 const rivers = file('river', 'Rivers', [
   line('Rivers', { style: 'HEADING_1' }),
   line('The boats stayed in.'),

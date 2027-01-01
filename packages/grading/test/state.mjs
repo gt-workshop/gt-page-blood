@@ -53,7 +53,13 @@ const EVENTS = {
     return { ms };
   },
   answer: (c, world) => (world.answer(), {}),
-  fail: (c, world) => (world.hasFailed ? undefined : (world.fail(), {})),
+  // What is to happen at once happens before the next event. Until then the original has no text for a service, and ours has.
+  fail(c, world) {
+    if (world.hasFailed) return undefined;
+    world.fail();
+    world.wait(0);
+    return {};
+  },
   choose(c, world) {
     const settings = randomSettings(c);
     const own = settingsOf(settings);

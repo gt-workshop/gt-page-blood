@@ -233,16 +233,18 @@ test('a page that changes before all of it is there is the same as a new one', a
   const seen = { empty: 0, full: 0 };
   for (let round = 0; round < 60; round++) {
     const at = roll(groups.length);
-    const what = roll(12);
+    // In a new page some of them are empty, and soon all are filled.
+    const what = round % 6 ? 1 + roll(11) : 0;
+    const row = 1 + roll(groups[at].length - 1);
     if (what === 0) groups = fresh();
-    else if (what < 4) groups[at][1 + roll(ROWS)].text = `t${round}`;
+    else if (what < 4) groups[at][row].text = `t${round}`;
     else if (what < 6) groups.splice(roll(45), 0, groups.splice(at, 1)[0]);
     else if (what === 6) groups[at] = group(`g${made++}`);
     else if (what === 7) groups[at][0].style = [['height', `${round}em`]];
     else if (what < 10) {
       // A row goes to another group.
-      const [row] = groups[at].splice(1, 1);
-      groups[roll(groups.length)].splice(1 + roll(9), 0, row);
+      const [moved] = groups[at].splice(row, 1);
+      groups[roll(groups.length)].splice(1 + roll(9), 0, moved);
     } else await paint();
     const lines = structuredClone(groups.flat());
     show(lines);

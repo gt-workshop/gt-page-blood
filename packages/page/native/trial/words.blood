@@ -5,18 +5,23 @@ namespace page.native.trial
 @derive(Copy)
 priv struct Piece { node: u32, from: u64 }
 
+/// What the element of the document is called.
+priv const DOCUMENT: str = ".ProseMirror"
+
 /// Scrolls until a text can be seen, and says where its first and its last letters are: `[[x, y, w, h], [x, y, w, h]]`, or
-/// nothing if the text isn't there. `nth` texts like it are left out. It is looked for in the document first.
-fn Player.word(mut p: Player, text: str, nth: u64) -> json.Value
-    needs { World, page.native.Errands, access.native.System, host.Clipboard, host.Window, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
-    let found = p.word_in_document(text, nth) ?? p.word_around(text, nth)
+/// nothing if the text isn't there. `nth` texts like it are left out. It is looked for in the document first, or only in the
+/// first element that is called `within`: a tag such as `header`, or a class such as `.paper`.
+fn Player.word(mut p: Player, text: str, nth: u64, within: str) -> json.Value
+    needs { World, page.native.Errands, page.native.OwnMenu, access.native.System, host.Clipboard, host.Window, lines.Measure, spelling.Checker, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    let in_document: Option<Vec<paint.Rect>> = if within.is_empty() || within == DOCUMENT { p.word_in_document(text, nth) } else { .None }
+    let found = in_document ?? p.word_around(text, nth, within)
     found.retain { r => r.w > 0.0 }
     if found.is_empty() { json.null() } else { json.list([rect(found[0]), rect(found[found.len() - 1])]) }
 }
 
 /// Where a text of the document is, or nothing if the document doesn't have it.
 priv fn Player.word_in_document(mut p: Player, text: str, nth: u64) -> Option<Vec<paint.Rect>>
-    needs { World, page.native.Errands, access.native.System, host.Clipboard, host.Window, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    needs { World, page.native.Errands, page.native.OwnMenu, access.native.System, host.Clipboard, host.Window, lines.Measure, spelling.Checker, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
     let (pieces, all) = p.window.look(read_document)
     let at = place_in(all, text, nth)?
     let end = at + text.len()
@@ -57,9 +62,9 @@ priv fn read_document(s: page.State) -> (Vec<Passage>, str) {
 }
 
 /// The same for a text of everything around the document, which is there.
-priv fn Player.word_around(mut p: Player, text: str, nth: u64) -> Vec<paint.Rect>
-    needs { World, page.native.Errands, access.native.System, host.Clipboard, host.Window, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
-    let (pieces, all) = p.read()
+priv fn Player.word_around(mut p: Player, text: str, nth: u64, within: str) -> Vec<paint.Rect>
+    needs { World, page.native.Errands, page.native.OwnMenu, access.native.System, host.Clipboard, host.Window, lines.Measure, spelling.Checker, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    let (pieces, all) = p.read(within)
     let at = place_in(all, text, nth) ?? return []
     let first = pieces[(pieces.find_index({ piece => piece.from > at }) ?? pieces.len()) - 1]
     p.center(p.window.screen().tree.nodes[first.node.to_u64()].parent)
@@ -79,18 +84,29 @@ priv fn place_in(all: str, text: str, nth: u64) -> Option<u64> {
     .Some(at)
 }
 
-/// Everything that somebody can read, without what is only in a list that isn't open.
-priv fn Player.read(p: Player) -> (Vec<Piece>, str) {
+/// The first element with a tag or a class, or the whole tree: its node, and the one after all that is in it.
+priv fn part_called(t: view.Tree, name: str) -> Option<(u64, u64)> {
+    if name.is_empty() { return .Some((0, t.nodes.len())) }
+    let class = name.strip_prefix(".") ?? ""
+    let at = t.nodes.find_index({ n =>
+        if class.is_empty() { !(n.tag is .Text) && n.tag.html_name() == name } else { n.class.split(" ").contains(class) }
+    })?
+    .Some((at, t.nodes[at].end.to_u64()))
+}
+
+/// Everything that somebody can read in an element, without what is only in a list that isn't open.
+priv fn Player.read(p: Player, within: str) -> (Vec<Piece>, str) {
     let s = p.window.screen()
     let pieces: Vec<Piece> = []
     let all = ""
     let hidden: Vec<bool> = []
-    for i in 0..s.tree.nodes.len() {
+    let (from, to) = part_called(s.tree, within) ?? return (pieces, all)
+    for i in 0..to {
         let n = s.tree.nodes[i]
         let is_around = n.parent != view.NOWHERE && hidden[n.parent.to_u64()]
         if n.tag is .Text {
             hidden.push(is_around)
-            let is_seen = !is_around && n.parent != view.NOWHERE && !s.looks.look(s.scene, n.parent).style.ink.is_hidden
+            let is_seen = i >= from && !is_around && n.parent != view.NOWHERE && !s.looks.look(s.scene, n.parent).style.ink.is_hidden
             if !is_seen { continue }
             pieces.push(Piece { node: i.to_u32(), from: all.len() })
             all.push(n.text)
@@ -120,7 +136,7 @@ priv fn Player.rects_in(p: Player, node: u32, from: u64, to: u64) -> Vec<paint.R
 
 /// An element that isn't in the window from top to bottom goes to the middle of what is around it.
 priv fn Player.center(mut p: Player, node: u32)
-    needs { World, page.native.Errands, access.native.System, host.Clipboard, host.Window, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    needs { World, page.native.Errands, page.native.OwnMenu, access.native.System, host.Clipboard, host.Window, lines.Measure, spelling.Checker, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
     let element = p.window.screen().elements.of(node)
     let at = p.window.screen().place(element) ?? return
     if at.y >= 0.0 && at.bottom() <= p.window.screen().size().height { return }
