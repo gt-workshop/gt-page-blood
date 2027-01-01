@@ -4,23 +4,26 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 
 ## Packages
 
-| Package                                  | Holds                                                                              |
-| ---------------------------------------- | ---------------------------------------------------------------------------------- |
-| `chars`                                  | Steps through the characters of a text, and tells their kinds                      |
-| `json`                                   | Reads JSON into types and writes it from them                                      |
-| `host`, `host.web`                       | Services that a program asks of its machine: requests and settings                 |
-| `doc`                                    | The document: nodes, marks, the schema, changes, selections, history and commands  |
-| `markdown`                               | Markdown, GFM, front matter and MDX as a tree with positions                       |
-| `highlight`                              | Colors for code                                                                    |
-| `script`                                 | A JavaScript parser and a small interpreter for saved rules                        |
-| `library`                                | The documents on this machine: saving, versions, folders, links, import and export |
-| `github`, `google`, `chatgpt`, `pangram` | What each connection does, without its screens                                     |
-| `grading`                                | Grades the document in the editor with `grader`, and keeps the marks in place      |
-| `grader.*`                               | gt-grader                                                                          |
-| `view`, `view.dom`                       | A screen as a tree of typed elements, and the browser that shows it                |
-| `icons`                                  | Icons                                                                              |
-| `page`                                   | GT Page: its state, its messages and its screens                                   |
-| `js`, `npm.*`                            | What only JavaScript needs: bindings, and gt-grader's npm packages                 |
+| Package                                  | Holds                                                                               |
+| ---------------------------------------- | ----------------------------------------------------------------------------------- |
+| `chars`                                  | Steps through the characters of a text, and tells their kinds                       |
+| `json`                                   | Reads JSON into types and writes it from them                                       |
+| `texts`                                  | What people read: problems that say what to do next, numbers, dates, order of names |
+| `urls`                                   | Web addresses, read as browsers read them                                           |
+| `segments`                               | Where the characters, words and sentences of a text begin and end                   |
+| `host`, `host.web`                       | Services that a program asks of its machine: requests and settings                  |
+| `doc`                                    | The document: nodes, marks, the schema, changes, selections, history and commands   |
+| `markdown`                               | Markdown, GFM, front matter and MDX as a tree with positions                        |
+| `highlight`                              | Colors for code                                                                     |
+| `script`                                 | A JavaScript parser and a small interpreter for saved rules                         |
+| `library`                                | The documents on this machine: saving, versions, folders, links, import and export  |
+| `github`, `google`, `chatgpt`, `pangram` | What each connection does, without its screens                                      |
+| `grading`                                | Grades the document in the editor with `grader`, and keeps the marks in place       |
+| `grader.*`                               | gt-grader                                                                           |
+| `view`, `view.dom`                       | A screen as a tree of typed elements, and the browser that shows it                 |
+| `icons`                                  | Icons                                                                               |
+| `page`                                   | GT Page: its state, its messages and its screens                                    |
+| `js`, `npm.*`                            | What only JavaScript needs: bindings, and gt-grader's npm packages                  |
 
 A package that only works in a browser is named after the one it serves, with `.web` at the end, such as `library.web`. Everything else has to compile natively too.
 
@@ -35,7 +38,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: view.Commands<Msg, Job>) -> () { .
 
 **Nothing waits in `on`.** Work that takes time is a `Job`, a plain value. `perform(move job) -> Msg needs { host.Net, .. }` does it and answers with a message. Timers, focus and scrolling are commands too. So the state changes in one place, and every feature can be tested without a page or a network.
 
-**Features don't know the app.** `google`, `github`, `library` and the others hold types, plain functions that say which services they need, and state machines for what goes on for a while. Only `page` turns them into messages and jobs. Errors are typed (`fails { .. }`), and the texts a person reads live in `page` or in the feature's `texts.blood`.
+**Features don't know the app.** `google`, `github`, `library` and the others hold types, plain functions that say which services they need, and state machines for what goes on for a while. Only `page` turns them into messages and jobs. Errors are typed (`fails { .. }`). What a person reads about them is a `texts.Problem`, in the feature's `texts.blood` with its other texts.
 
 **Services** are in `host`, or in the feature that is alone in needing one. An app provides the real ones and a test provides made-up ones, such as `host.Net.Told([..])`.
 
@@ -46,7 +49,8 @@ pub fn on(mut s: State, move msg: Msg, mut c: view.Commands<Msg, Job>) -> () { .
 ## Working here
 
 - `pnpm alone doc` checks, lints and tests one package by itself, natively and as JavaScript, with the last committed version of everything it uses. `pnpm alone doc test` is one step. `pnpm alone doc blood test 'doc.*' -k split` runs any command there, and `pnpm alone doc bloodjs build doc --emit js --fast -o out` builds JavaScript. Run `pnpm check:blood` only for changes that reach many packages.
-- Others work in the same folder at the same time. Stay in your own packages, and commit only those: `git add packages/doc && git commit -m ".." -- packages/doc`, then `git push origin main`. Never stash, reset, switch branches or rebase, and never `git add -A`. If Git says that its index is locked, try again.
+- Each agent that writes code has a checkout of its own, on its own branch. Run `pnpm install --frozen-lockfile` there first. Stay in your own packages, commit each step that works to your branch, and take what others have finished with `git merge main`. Whoever gave you the task merges your branch.
+- Several people can also share one folder. Then commit only your own packages, `git add packages/doc && git commit -m ".." -- packages/doc`, and push with `git push origin main`. Never stash, reset, switch branches or rebase there, and never `git add -A`. If Git says that its index is locked, try again. If the push is refused, run `git pull --no-rebase --no-edit` first.
 - Commit whenever a step works, because others only see what is committed. Put the shape of a public type first and change it as little as you can later.
 - Tests beside the code are `*_tests.blood`. Tests that run JavaScript or compare with the original are `test/*.test.mjs`; `build` of `tools/bloodjs/test/build.mjs` makes a small program for them. The original's libraries are installed for `apps/page`, so `createRequire` from there finds them. Random tests print their seed.
 - Long experiments, dumps and benchmarks stay out of the repository.

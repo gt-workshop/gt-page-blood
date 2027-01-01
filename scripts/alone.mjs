@@ -20,7 +20,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, dirname, join } from 'node:path';
+import { basename, delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const STEPS = ['check', 'lint', 'test', 'js'];
@@ -31,9 +31,12 @@ if (!names) {
   process.exit(1);
 }
 const named = names.split(',');
+// Another checkout of the repository has folders of its own.
+const isMain = lstatSync(join(root, '.git')).isDirectory();
 const stage = join(
   process.env.GT_PAGE_CACHE ?? join(homedir(), '.cache/gt-page'),
   'alone',
+  isMain ? '' : basename(dirname(join(root, '.'))),
   named.join('+')
 );
 

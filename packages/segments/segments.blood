@@ -1,0 +1,80 @@
+/// Where the characters, words and sentences of a text begin and end for the people who read it. An emoji of several
+/// parts is one character, and `e` with an accent after it too. This follows Unicode's annex 29, as the browser's
+/// `Intl.Segmenter` for `en-US` does, which answers in JavaScript.
+namespace segments
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Character, Word, Sentence }
+
+/// Part of a text. Every offset belongs to one: a sentence holds the spaces after it, and what stands between two words
+/// is a segment too.
+@derive(Copy, Eq, Show)
+pub struct Segment {
+    pub from: u64
+    pub to: u64
+    /// Whether it is a word or a number, and not what stands between them.
+    pub is_word: bool = false
+}
+
+/// All of them, in order.
+/// js: Array.from(((kind) => Intl.Segmenter[kind] ??= new Intl.Segmenter("en-US", { granularity: kind === "Character" ? "grapheme" : kind.toLowerCase() }))(#1).segment(#0), (s) => ({ from: s.index, to: s.index + s.segment.length, isWord: s.isWordLike ?? false }))
+pub fn all(text: str, kind: Kind) -> Vec<Segment> {
+    let out: Vec<Segment> = []
+    let from: u64 = 0
+    while from < text.len() {
+        let next = after(text, from, kind)
+        from = next.to
+        out.push(next)
+    }
+    out
+}
+
+/// The one that holds the offset `i`, or nothing past the end.
+/// js: ((text, i, kind) => { const s = (Intl.Segmenter[kind] ??= new Intl.Segmenter("en-US", { granularity: kind === "Character" ? "grapheme" : kind.toLowerCase() })).segment(text).containing(i); return s && { from: s.index, to: s.index + s.segment.length, isWord: s.isWordLike ?? false }; })(#0, #1, #2)
+pub fn at(text: str, i: u64, kind: Kind) -> Option<Segment> {
+    for s in all(text, kind) { if i < s.to { return .Some(s) } }
+    .None
+}
+
+/// The one that starts at `from`.
+priv fn after(text: str, from: u64, kind: Kind) -> Segment requires from < text.len() {
+    match kind {
+        .Character => Segment { from, to: std.text.next_grapheme(text, from) }
+        .Word => word_after(text, from)
+        .Sentence => Segment { from, to: sentence_end(text, from) }
+    }
+}
+
+// A first version, which is right for plain English.
+
+priv fn is_part(c: u32) -> bool { chars.is_letter(c) || chars.is_number(c) || chars.is_mark(c) || c == '_' }
+
+priv fn word_after(text: str, from: u64) -> Segment requires from < text.len() {
+    let to = chars.skip(text, from, { c => is_part(c) })
+    if to == from { return Segment { from, to: std.text.next_grapheme(text, from) } }
+    // An apostrophe or a dot between two letters or digits belongs to the word.
+    while to < text.len() && is_joint(chars.at(text, to)) {
+        let next = to + chars.width(chars.at(text, to))
+        let end = chars.skip(text, next, { c => is_part(c) })
+        if end == next { break }
+        to = end
+    }
+    Segment { from, to, is_word: true }
+}
+priv fn is_joint(c: u32) -> bool { c == '\'' || c == '’' || c == '.' }
+
+priv fn sentence_end(text: str, from: u64) -> u64 {
+    let i = from
+    while i < text.len() {
+        let c = chars.at(text, i)
+        i += chars.width(c)
+        if c == '\n' { return i }
+        if c == '.' || c == '?' || c == '!' || c == '…' {
+            let close = chars.skip(text, i, { c => c == '.' || c == '?' || c == '!' || c == '"' || c == '”' || c == '’' || c == ')' })
+            let next = chars.skip(text, close, { c => chars.is_space(c) })
+            if next == text.len() || next > close && !chars.is_lower(chars.at(text, next)) { return next }
+            i = close
+        }
+    }
+    text.len()
+}
