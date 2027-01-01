@@ -12,6 +12,7 @@ pub struct Generator {
     code: u64
     /// The step at which it waits
     at: u64
+    /// What its registers held when it began to wait
     registers: Vec<Value>
     /// Whether the step at which it waits throws what it was sent
     is_thrown_at: bool = false
@@ -32,7 +33,7 @@ fn Machine.start_generator(mut m: Machine, base: u64) -> bool needs { World } fa
     let o = if is_async {
         m.new_from(function, .AsyncGenerator, ASYNC_GENERATOR_PROTOTYPE)?
     } else { m.new_from(function, .Generator, GENERATOR_PROTOTYPE)? }
-    let registers = m.stack.slice(base, base + m.codes[code].size.to_u64())
+    let registers = script.cut(m.stack, base, base + m.codes[code].size.to_u64())
     let generator = Generator { code, at: m.pc - 1, registers }
     m.objects[o.id.to_u64()].at = m.add_generator(move generator)
     m.leave(.Object(o))
@@ -67,7 +68,7 @@ fn Machine.ask_async_generator(
             let _ = m.go_on(o, .Next, .Undefined, to, .Async)?
             return
         }
-        m.generators[m.function_at(this)].state = .Done
+        m.generators[m.function_at(this)].end()
     }
     m.answer(.Object(m.new_promise()), to, how)
 }
@@ -78,24 +79,17 @@ fn Machine.go_on(
     let g = m.objects[o.id.to_u64()].at.to_u64()
     let state = m.generators[g].state
     if state == .Running { fail m.type_error("cannot invoke a running generator") }
-    if state == .New && asked != .Next { m.generators[g].state = .Done }
+    if state == .New && asked != .Next { m.generators[g].end() }
     if m.generators[g].state == .Done {
         if asked == .Throw { fail m.throwing(value) }
         return false
     }
-    let code = m.generators[g].code
     let size = m.generators[g].registers.len()
-    let used = m.frames[m.depth].used + CALL_COST + size
-    if used > MOST_VALUES { fail m.internal_error("stack overflow") }
-    let row = m.new_row(size + SPARE)
+    let row = m.new_row(size)
+    m.add_frame(m.generators[g].code, row, size, to, how)?
+    m.frames[m.depth].object = .Object(o)
     for i in 0..size { m.stack[row + i] = m.generators[g].registers[i] }
-    m.generators[g].registers = []
     m.generators[g].state = .Running
-    m.frames[m.depth].pc = m.pc
-    m.depth += 1
-    if m.depth == m.frames.len() { m.frames.push(Frame {}) }
-    m.frames[m.depth] = Frame { code, base: row, top: row + size, to, how, object: .Object(o), used }
-    m.base = row
     let at = m.generators[g].at
     m.pc = at + 1
     if state == .New { return true }
@@ -114,7 +108,11 @@ fn Machine.go_on(
 /// The place of the generator that is running.
 fn Machine.running(m: Machine) -> u64 { m.function_at(m.frames[m.depth].object) }
 /// The current generator is at its end.
-fn Machine.end_generator(mut m: Machine) -> () { m.generators[m.running()].state = .Done }
+fn Machine.end_generator(mut m: Machine) -> () { m.generators[m.running()].end() }
+fn Generator.end(mut g: Generator) -> () {
+    g.state = .Done
+    g.registers = []
+}
 
 /// Gives the value at place `at` of the stack to whoever asked the current generator.
 fn Machine.yield_value(mut m: Machine, base: u64, at: u64) -> bool fails { Thrown } {
@@ -130,7 +128,7 @@ fn Machine.yield_value(mut m: Machine, base: u64, at: u64) -> bool fails { Throw
 /// Lets the current generator wait at this step, and gives what it has to whoever asked.
 priv fn Machine.hand_out(mut m: Machine, base: u64, value: Value) -> bool {
     let g = m.running()
-    m.generators[g].registers = m.stack.slice(base, m.frames[m.depth].top)
+    for i in 0..m.generators[g].registers.len() { m.generators[g].registers[i] = m.stack[base + i] }
     m.generators[g].at = m.pc - 1
     m.generators[g].state = .Waiting
     let (how, is_last, to) = (m.frames[m.depth].how, m.frames[m.depth].is_last, m.frames[m.depth].to)
@@ -146,6 +144,15 @@ fn Machine.end_step(mut m: Machine, to: u64, is_last: bool) -> () {
     if is_last { return }
     m.mark_ended()
     m.pc = m.steps[m.pc - 1].a.to_u64()
+}
+/// The step of a loop takes the value out of an object that `yield*` passed on. That object can say something else by
+/// now, and an error in it is one of the loop.
+priv fn Machine.unwrap_step(mut m: Machine, result: Handle, to: u64) -> () needs { World } fails { Thrown } {
+    let found = m.value_in(result) catch { Thrown { .. } => {
+        m.mark_ended()
+        fail Thrown {}
+    } }
+    if found is .Some(value) { m.stack[to] = value } else { m.end_step(to, false) }
 }
 /// The step that asked a generator asks no more.
 fn Machine.mark_ended(mut m: Machine) -> () {
@@ -192,15 +199,10 @@ fn Machine.ask_inner(
     let .Object(result) = answer else { fail m.type_error("iterator must return an object") }
     let done = m.get(result, DONE)?
     if !m.is_true(done) {
-        // Whoever asked gets the object as it is. A loop takes the value out itself, and an error in that is its own.
+        // Whoever asked gets the object as it is.
         let (is_loop, to) = (m.frames[m.depth].how == .Loop, m.frames[m.depth].to)
         let is_last = m.hand_out(base, answer)
-        if is_loop && is_last { m.is_wrapped = true } else if is_loop {
-            m.stack[to] = m.get(result, VALUE) catch { Thrown { .. } => {
-                m.mark_ended()
-                fail Thrown {}
-            } }
-        }
+        if is_loop && is_last { m.is_wrapped = true } else if is_loop { m.unwrap_step(result, to)? }
         return is_last
     }
     m.stack[at] = m.get(result, VALUE)?

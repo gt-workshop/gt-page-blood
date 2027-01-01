@@ -2,6 +2,7 @@
 import { after } from 'node:test';
 import { describe } from '../../../../../tools/compare/difference.mjs';
 import { named } from '../../../../../tools/compare/names.mjs';
+import { isCursorHidden } from './cursor.mjs';
 import { require } from './folders.mjs';
 
 const AT = 'http://localhost/';
@@ -16,6 +17,13 @@ const LAYOUT = `
 `;
 /** How much taller a field for a name can be than what it takes the place of, in pixels. */
 const STEP = 10;
+/** How high the controls of a component are, with their border. */
+const CONTROLS = 42;
+/**
+ * What goes wrong in the original by itself: ProseMirror looks beside the cursor when somebody presses an arrow, although
+ * that isn't in the document after a dialog with selected text was closed.
+ */
+const OWN_MISTAKE = /nextSibling.*\n\s*at skipIgnoredNodes/;
 /** How long the versions have until they show the same, in milliseconds. Some things come a moment later. */
 const WAITS = [0, 30, 100, 300, 1000, 2000];
 
@@ -93,19 +101,23 @@ export class Both {
   async do(name, act) {
     this.story.push(name);
     const wasNaming = await this.ask('isNaming');
+    await this.says('placeCursor');
     await Promise.all(this.pages.map(act));
     await this.compare(wasNaming && !(await this.ask('isNaming')));
   }
   /**
    * Scrolls ours to where the original is, if that is only a step away for one of two reasons. When a name has been
    * written, the original gives the button beside it the focus while the field is still there. That is a bit taller, so
-   * Chrome can scroll to where the button is no longer. And a page that gets shorter is scrolled to its end, which is a bit
-   * further down when a bar in it has got its controls. In the original they come a moment after the text.
+   * Chrome can scroll to where the button is no longer. And a page that gets shorter is scrolled to its end. In the
+   * original that is further up, because a component has no controls for a moment when it gets others.
    */
   async stepAlike(hasWritten) {
     const [theirs, ours] = await this.says('scrolled');
-    const isStep = Math.abs(theirs.top - ours.top) <= STEP;
-    if (isStep && (hasWritten || theirs.isAtEnd || ours.isAtEnd))
+    const by = ours.top - theirs.top;
+    const isStep = Math.abs(by) <= STEP;
+    const isAtEnd = Math.min(theirs.rest, ours.rest) < 1;
+    const wasAtEnd = by > 0 && by < theirs.rest + 1 && theirs.rest < CONTROLS;
+    if ((isStep && (hasWritten || isAtEnd)) || wasAtEnd)
       await this.pages[1].evaluate(
         (top) => globalThis.tests.scrollTo(top),
         theirs.top
@@ -119,6 +131,10 @@ export class Both {
       const [theirs, ours] = await Promise.all(
         this.pages.map((page) => page.evaluate(() => globalThis.tests.look()))
       );
+      if (this.pages[0].errors.some((one) => OWN_MISTAKE.test(one))) {
+        this.pages[0].errors.length = 0;
+        return void (this.isOver = true);
+      }
       for (const { errors } of this.pages)
         if (errors.length) throw new Error(this.tell([`Error ${errors[0]}`]));
       said = different(theirs, ours);
@@ -129,13 +145,15 @@ export class Both {
   }
   /**
    * Whether the original shows something that it doesn't mean to. Its controls of a group come after the edit that makes
-   * it one, so nothing opens the tab with the cursor then. And now and then Chrome puts the cursor to the start of the
-   * document when that gets the focus, without the original noticing.
+   * it one, so nothing opens the tab with the cursor then. Nor does that tab stay open after an edit that changes their
+   * number, if the open one was pressed before: React keeps such a press, which changed nothing, and does it once more.
+   * And now and then Chrome puts the cursor to the start of the document when that gets the focus, without the original
+   * noticing.
    */
   async isOriginalWrong() {
     const [isLoose] = await this.says('hasLooseTab');
     const [isLost] = await this.says('isLost');
-    const [theirs, ours] = await this.says('isCursorHidden');
+    const [theirs, ours] = await Promise.all(this.pages.map(isCursorHidden));
     return isLoose || isLost || (theirs && !ours);
   }
   /** What is different, and what was done before it. */

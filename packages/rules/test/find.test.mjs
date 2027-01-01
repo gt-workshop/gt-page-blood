@@ -30,6 +30,8 @@ pub fn answer(question: Vec<str>) -> str {
 );
 globalThis.computed = () => Math.round(computed() * 1e6);
 
+/** Milliseconds. A rule that fails for a reason of its own does so in less than 5 in the original. */
+const LONG = 30;
 /** One that goes on forever may run out of memory or of time, whichever comes first. */
 const ended = (answer) =>
   answer === 'Trouble.Failed' ? 'Trouble.Limit' : answer;
@@ -37,7 +39,7 @@ const ended = (answer) =>
 function same(source, text, known) {
   const start = computed();
   const { matches, trouble } = original(source, text);
-  const isLong = computed() - start > 100;
+  const isLong = computed() - start > LONG;
   const answer = trouble
     ? `Trouble.${trouble}`
     : matches.map(({ start, end }) => `${start}-${end}`);
