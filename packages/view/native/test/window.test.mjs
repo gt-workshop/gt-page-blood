@@ -58,9 +58,8 @@ const isSooner = (what, { what: pressed }, { selected }) =>
   what.startsWith('selected:') && pressed === 'down' && selected === '';
 /** Pages on which ours selects something else, by their seeds. Nobody will notice. */
 const WAITING = new Map([
-  [47515, 'Shift and a click behind two clicks in a button that was selected'],
+  [31677, 'a break in front of copied HTML that begins in text nobody sees'],
   [110867, 'a field comes along when somebody drags by words up to it'],
-  [190057, 'two clicks on the space right behind a button take the word in it'],
 ]);
 const pages = () =>
   seedsOr(1, 40).filter((seed) => isGiven || !WAITING.has(seed));

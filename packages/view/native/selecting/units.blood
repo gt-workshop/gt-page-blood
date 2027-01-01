@@ -7,6 +7,12 @@ fn Screen.unit_at(s: Screen, element: u32, by: typing.Unit) -> Option<layout.Pas
     if whole != view.NOWHERE { return s.passage_in(whole) }
     .Some(s.unit_around(s.spot_at(element)?, by))
 }
+/// The same for somebody who presses a button there. Behind a line that goes on in the next one without a space, as after a
+/// hyphen or in Chinese, this is on the word that comes next, while the mouse that selects up to there takes the one before.
+fn Screen.unit_pressed(s: Screen, element: u32, by: typing.Unit) -> Option<layout.Passage> {
+    if by is .Character || s.whole_around(s.node_to_select(element)) != view.NOWHERE { return s.unit_at(element, by) }
+    .Some(s.unit_around(.{ side: .After, ..s.spot_at(element)? }, by))
+}
 /// The place in the text that is closest to the mouse. All that is around an open dialog belongs to it, and is where its text
 /// begins.
 fn Screen.spot_at(s: Screen, element: u32) -> Option<layout.Spot> {
@@ -48,29 +54,29 @@ fn Screen.unit_around(s: Screen, spot: layout.Spot, by: typing.Unit) -> layout.P
     if is_last && one.next is .Some(_) { return layout.Passage { from: spot, to: end } }
     s.word_around(spot, is_last) ?? none
 }
-/// The word around a place, or what is between two. At the end of a line that goes on after a space in the next one, and at the
-/// end of everything, it is the word before. A picture or a control is one by itself.
+/// The word around a place, or what is between two. At the end of what a line shows, and at the end of everything, it is the
+/// word before. A picture or a control is one by itself. A label that stands in a line like a letter has words of its own, and
+/// right behind it is the last one of them.
 priv fn Screen.word_around(s: Screen, spot: layout.Spot, is_last: bool) -> Option<layout.Passage> {
     let p = s.layout.plan()
     let .Some((i, r)) = p.lines_of(spot.node) else { return s.passage_in(spot.node) }
     let text = p.text_in(i)?
     let l: view lines.Layout = text.lines
-    let place = r.from + spot.at
-    let (words, at) = l.text_around(place)
-    let is_end = at > 0 && (is_last || ends_line(l, place))
-    // A label that comes next has words of its own.
-    if !is_end && text.inset_at(.{ at: place }) is .Some(next) {
-        let first = (s.passage_in(p.boxes[next.to_u64()].node)?).from
-        if p.lines_of(first.node) is .Some(_) { return s.word_around(first, false) }
+    let place = lines.Spot { at: r.from + spot.at, side: spot.side }
+    let (words, at) = l.text_around(place.at)
+    let is_before = at > 0 && (is_last || ends_line(l, place))
+    for side in [lines.Side.Before, .After] {
+        if side is .After && is_before { break }
+        if p.place_in_label(s.looks, s.scene, s.tree, i, .{ at: place.at, side }) is .Some(inner) { return s.word_around(inner, false) }
     }
-    let i = if is_end { at - chars.width(chars.before(words, at)) } else { at }
-    let found = segments.at(words, i, .Word)?
+    let found = segments.at(words, if is_before { at - chars.width(chars.before(words, at)) } else { at }, .Word)?
     let (from, to) = (lines.Spot { at: l.place_of(found.from, false) }, lines.Spot { at: l.place_of(found.to, true), side: .Before })
     .Some(layout.Passage { from: text.spot_of(s.tree, from)?, to: text.spot_of(s.tree, to)? })
 }
-/// Whether a place is at the end of what a line shows, where the text goes on after it: behind a space in the next line, or
-/// after a label that stands in a line like a letter. Without that space, the place is the start of the next line.
-priv fn ends_line(l: lines.Layout, at: u64) -> bool {
-    let n = l.line_of(lines.Spot { at })
-    !l.ends_hard(n) && l.pieces_of(l.lines[n]).all({ p => p.to <= at })
+/// Whether a place is at the end of what a line shows, where the text goes on after it: in the next line, or after a label
+/// that stands in a line like a letter. Where nobody sees the space between two lines, both sides of the place are.
+priv fn ends_line(l: lines.Layout, spot: lines.Spot) -> bool {
+    let n = l.line_of(spot)
+    let is_there = spot.side is .Before || spot.at < l.lines[n].to || n + 1 == l.lines.len()
+    is_there && !l.ends_hard(n) && l.pieces_of(l.lines[n]).all({ p => p.to <= spot.at })
 }
