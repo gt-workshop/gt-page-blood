@@ -4,14 +4,14 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parentPort, workerData } from 'node:worker_threads';
 import { differ, original, ours, smallest } from './both.mjs';
-import { Chance } from './chance.mjs';
+import { Chance, seed } from './chance.mjs';
 import { hasGivenUp } from './patience.mjs';
 import { code, cut, read, samples } from './texts.mjs';
 
 // Shiki tells about patterns that it can't read.
 console.warn = () => {};
 
-const { folder, names, seed, rounds, calls } = workerData;
+const { folder, names, rounds, calls } = workerData;
 const build = { fast: await ours(folder, 'fast') };
 build.checked = await ours(folder, 'checked');
 const all = [...samples.values()];
