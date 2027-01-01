@@ -1,0 +1,229 @@
+/// A small world for the connection in the tests. What it asks for happens there one thing after another, with an OpenAI,
+/// a browser, a keychain, an editor and a clock that are made up.
+namespace chatgpt
+
+priv layer Around = {
+    std.sys.Clock.Test, Dice, Notary, crypto.Unaudited, host.Net.Bare, host.Browser.Bare
+    host.Settings.Brief, host.Files.Brief, host.Secrets.Guarded
+}
+
+priv const CATALOG: str = r#"{"default_model": "gpt-6.3-astra", "models": [
+    {"slug": "gpt-6.3-astra", "display_name": "GPT-6.3-Astra", "visibility": "list"}, {"slug": "gpt-6.1-sol", "display_name": "GPT-6.1-Sol", "visibility": "list"},
+    {"slug": "gpt-6.2-sol", "display_name": "GPT-6.2-Sol", "visibility": "list"}, {"slug": "gpt-6-luna", "display_name": "GPT-6-Luna", "visibility": "list"}
+]}"#
+priv const ENDINGS: Endings = Endings { connected: "ChatGPT connected\n{nonce}", stopped: "ChatGPT didn’t connect" }
+priv const EMAIL: str = "a@example.com"
+
+struct World {
+    state: State
+    /// The jobs that aren't done yet, with the names that they were started with.
+    jobs: Vec<(str, Job)> = []
+    timers: Vec<Timer> = []
+    /// Kinds of jobs that nobody does until the test does.
+    held: Vec<str> = []
+    editor: Editor
+}
+struct Timer { name: str, at: u64, msg: Msg }
+
+/// Starts the app.
+fn World.start() -> World needs { Around } {
+    for turn in [keys(), host.Turn.new(.Post, REVOKE, 200, ""), host.Turn.new(.Get, MODELS, 200, CATALOG)] { host.Stock.put(turn.clone()) }
+    let w = World { state: State.new(), editor: Editor.new() }
+    w.tell(.Start)
+    w
+}
+/// Ends it and starts it again.
+fn World.restart(mut w: World) needs { Around } {
+    w.state = State.new()
+    w.jobs = []
+    w.timers = []
+    w.tell(.Start)
+}
+
+priv fn kind_of(job: Job) -> str {
+    match job {
+        .Open { .. } => "Open"
+        .Begin { .. } => "Begin"
+        .Visit => "Visit"
+        .Answer { .. } => "Answer"
+        .Exchange { .. } => "Exchange"
+        .Enter(_) => "Enter"
+        .Undo { .. } => "Undo"
+        .Revoke(_) => "Revoke"
+        .Save { .. } => "Save"
+        .SignOut { .. } => "SignOut"
+        .Renew(_) => "Renew"
+        .Keep { .. } => "Keep"
+        .List { .. } => "List"
+        .Suggest { .. } => "Suggest"
+    }
+}
+
+/// Tells the connection something, and starts what it asks for.
+fn World.hear(mut w: World, move msg: Msg) needs { Around } {
+    let asks: Vec<Ask> = []
+    w.state.on(move msg, mut asks)
+    let answers: Vec<Msg> = []
+    for ask in move asks {
+        match move ask {
+            .Do(job) => w.jobs.push(("", job))
+            .DoAs { name, job } => {
+                w.jobs.retain({ j => j.0 != name })
+                w.jobs.push((name, job))
+            }
+            .Stop(name) => w.jobs.retain({ j => j.0 != name })
+            .After { name, ms, msg: later } => {
+                w.timers.retain({ t => t.name != name })
+                w.timers.push(Timer { name, at: std.sys.Clock.now() + ms.to_u64() * NS_IN_MS, msg: later })
+            }
+            .Forget(name) => w.timers.retain({ t => t.name != name })
+            .Report => answers.push(.Report(w.editor.page.clone()))
+            .Try { id, trials } => answers.push(.Tried { id, found: w.editor.try_out(trials) })
+        }
+    }
+    for answer in move answers { w.hear(answer) }
+}
+/// The same, and then does all the work that comes of it.
+fn World.tell(mut w: World, move msg: Msg) needs { Around } {
+    w.hear(move msg)
+    w.work()
+}
+
+/// Does every job that waits, except for those that are held, the visit, which is for the person to make, and what
+/// ChatGPT is asked. See [[World.answer]].
+fn World.work(mut w: World) needs { Around } {
+    loop {
+        let held = w.held.clone()
+        let i = w.jobs.find_index({ j => !(j.1 is .Visit | .Suggest { .. }) && !held.contains(kind_of(j.1)) }) ?? break
+        w.do_at(i)
+    }
+}
+/// Does the held jobs of this kind, and what comes of them.
+fn World.let_go(mut w: World, kind: str) needs { Around } {
+    w.held.retain({ k => k != kind })
+    w.work()
+}
+fn World.do_at(mut w: World, i: u64) needs { Around } {
+    let .Some((_name, job)) = w.jobs.try_remove(i) else { return }
+    w.hear(perform(move job, ENDINGS))
+}
+fn World.has_job(w: World, kind: str) -> bool { w.jobs.any { j => kind_of(j.1) == kind } }
+fn World.has_timer(w: World, name: str) -> bool { w.timers.any { t => t.name == name } }
+
+/// Lets time pass, with all that happens meanwhile.
+fn World.wait(mut w: World, ms: u64) needs { Around } {
+    let end = std.sys.Clock.now() + ms * NS_IN_MS
+    loop {
+        let next: Option<u64> = .None
+        for i in 0..w.timers.len() {
+            let is_sooner = if next is .Some(n) { w.timers[i].at < w.timers[n].at } else { w.timers[i].at <= end }
+            if is_sooner { next = .Some(i) }
+        }
+        let timer = w.timers.try_remove(next ?? break) ?? break
+        pass_until(timer.at)
+        w.tell(timer.msg.clone())
+    }
+    pass_until(end)
+}
+priv fn pass_until(at: u64) needs { Around } {
+    let now = std.sys.Clock.now()
+    if at > now { std.sys.Clock.TestControl.advance(std.time.nanos(at - now)) }
+}
+
+// What a person does.
+
+/// What the page that was opened last has in its address.
+priv fn on_page(name: str) -> Option<str> needs { Around } {
+    let opened = host.Seen.opened()
+    if opened.is_empty() { return .None }
+    urls.param(opened[opened.len() - 1].split("?")[1], name)
+}
+priv fn visit_with(query: str) -> host.Visit {
+    host.Visit { id: 1, path: CALLBACK_PATH.clone(), query: query.clone(), headers: [("host", "127.0.0.1:9465")] }
+}
+/// The visit that the page which was opened last ends with. OpenAI has tokens for its code, which last for an hour.
+priv fn visit_from_page() -> host.Visit needs { Around } {
+    let token = json.text(id_token(on_page("nonce") ?? "", []))
+    host.Stock.put(host.Turn.new(.Post, TOKENS, 200, given([("id_token", .Some(token))])))
+    visit_with("?state=${on_page("state") ?? ""}&code=code&client_id=$CLIENT")
+}
+/// The browser comes with a visit, if anybody waits for one.
+fn World.visit(mut w: World, move v: host.Visit) needs { Around } {
+    let .Some(i) = w.jobs.find_index({ j => j.1 is .Visit }) else { return }
+    let _ = w.jobs.try_remove(i)
+    w.tell(.Done(.Visited(move v)))
+}
+fn World.sign_in(mut w: World) needs { Around } {
+    w.tell(.Press)
+    w.visit(visit_from_page())
+}
+/// Signs in, and leaves the window after that with this choice.
+fn World.connect(mut w: World, is_on: bool) needs { Around } {
+    w.sign_in()
+    w.tell(.Setup(.Choose(is_on)))
+    w.tell(.Setup(.Leave))
+}
+/// Changes the settings and saves them.
+fn World.choose(mut w: World, is_on: bool, model: str) needs { Around } {
+    w.tell(.Press)
+    w.tell(.Settings(.Choose(is_on)))
+    w.tell(.Settings(.ChooseModel(model.clone())))
+    w.tell(.Settings(.Save))
+}
+fn World.sign_out(mut w: World) needs { Around } {
+    w.tell(.Press)
+    w.tell(.Settings(.Disconnect))
+}
+
+/// Opens a document in which the checks mark this.
+fn World.show(mut w: World, document: str, move marks: Vec<Mark>) needs { Around } {
+    w.editor.page.version += 1
+    w.editor.page.marks = marks
+    w.tell(.Open { document: document.clone(), can_fix: true })
+    w.tell(.Report(w.editor.page.clone()))
+}
+/// Changes the document.
+fn World.write(mut w: World, move marks: Vec<Mark>) needs { Around } {
+    w.tell(.Edit)
+    w.editor.page.version += 1
+    w.editor.page.marks = marks
+    w.tell(.Report(w.editor.page.clone()))
+}
+
+/// The request that waits for an answer of ChatGPT.
+fn World.asked(w: World) -> Vec<str> {
+    for (_, job) in w.jobs { if job is .Suggest { questions, .. } { return in_short(questions) } }
+    []
+}
+fn World.model(w: World) -> str {
+    for (_, job) in w.jobs { if job is .Suggest { model, .. } { return model.clone() } }
+    ""
+}
+/// ChatGPT writes this for all passages that it's asked about, or approves the drafts that it's asked about.
+fn World.answer(mut w: World, text: str) needs { Around } {
+    let approval = r#""decision":"approve","original":null,"replacement":null"#
+    let asked = w.asked()
+    w.reply([if asked[i].contains("?") { approval.clone() } else { "\"replacement\":${json.text(text).write()}" } for i in 0..asked.len()])
+}
+/// ChatGPT says this about each passage.
+fn World.reply(mut w: World, replies: Vec<str>) needs { Around } {
+    let numbered = ["{\"id\":$i,${replies[i]}}" for i in 0..replies.len()]
+    host.Stock.put(fixes("[${std.text.join(numbered, ",")}]"))
+    w.send()
+}
+fn World.send(mut w: World) needs { Around } {
+    if w.jobs.find_index({ j => j.1 is .Suggest { .. } }) is .Some(i) { w.do_at(i) }
+    w.work()
+}
+
+// What the person sees.
+
+fn World.label(w: World) -> str { w.state.button().label }
+fn World.error(w: World) -> str { w.state.button().error }
+fn World.card(w: World, mark: u32) -> str { word_for(w.state.card(mark)) }
+/// The pages that the tabs in the browser got.
+priv fn tabs() -> Vec<str> needs { Around } { [if page.status == 200 { page.body.split("\n")[0].clone() } else { "${page.status}" } for page in host.Seen.answers()] }
+/// The requests to an address.
+priv fn asked_of(url: str) -> Vec<host.Request> needs { Around } { [r.clone() for r in host.Asked.requests() if r.url == url] }
+/// What is saved about the account, without asking for it in the keychain.
+priv fn saved_text() -> str needs { Around } { (host.Secrets.get(SECRET) ?? .None) ?? "" }

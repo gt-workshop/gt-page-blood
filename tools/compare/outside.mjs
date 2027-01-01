@@ -26,17 +26,31 @@ function readFor({ status = 200, type = 'text/plain', text = '' }) {
     : { status: 502 };
 }
 
+/** Scripts that were changed on their way, by their address. They are the same in every scene. */
+const configured = new Map();
+function isMeant(pattern, address) {
+  if (pattern instanceof RegExp) return pattern.test(address);
+  return pattern.endsWith('*')
+    ? address.startsWith(pattern.slice(0, -1))
+    : pattern === address;
+}
+
 /**
  * `sites` maps an address to its answer: a text, `{ status, type, text, headers, private, down, waits }`, or a
- * function of the request that gives one of them. `private` sites don't let other pages read them, and those that are
- * `down` don't answer at all. One that `waits`, and any after `hold(address)`, answers only after `release(address)`.
+ * function of the request that gives one of them. An address that ends with * is the start of many. `private` sites
+ * don't let other pages read them, and those that are `down` don't answer at all. One that `waits`, and any after
+ * `hold(address)`, answers only after `release(address)`. `change(address, answer)` gives another answer from then on,
+ * and without one the first again. In all of these an address may be a regular expression.
  */
 export class Outside {
-  /** What was asked for, in order, for the next capture. */
+  /** What was asked for, in order, for the next capture: a list of lines for each request. */
   asked = [];
-  #holds = new Map();
+  #holds = [];
+  #changes = [];
 
-  constructor({ page, sites = {}, origin, traffic }) {
+  /** `configure` may change a script of the page on its way, and gives nothing for those that stay as they are. */
+  constructor({ page, sites = {}, origin, traffic, configure }) {
+    this.configure = configure;
     this.page = page;
     this.sites = { ...sites };
     this.origin = origin;
@@ -52,36 +66,65 @@ export class Outside {
       (url) => !isOurs(url) || url.pathname === '/markdown',
       (route) => this.#answer(route)
     );
-    if (this.#holds.has('scripts'))
+    if (this.#held('scripts') || this.configure)
       await context.route(
         (url) => isOurs(url) && /\.m?js$/.test(url.pathname),
-        (route) => this.#wait(route)
+        (route) => this.#program(route)
       );
   }
 
-  /** Keeps back the program itself, which the page that comes from the server works without for a moment. */
-  async #wait(route) {
-    const held = this.#holds.get('scripts');
-    if (held && route.request().resourceType() === 'script') {
-      const released = this.traffic.hold(route.request());
+  /** The program itself. It can be kept back, and the page that comes from the server works without it for a moment. */
+  async #program(route) {
+    const request = route.request();
+    const held = this.#held('scripts');
+    if (held && request.resourceType() === 'script') {
+      const released = this.traffic.hold(request);
       await held.promise;
       released();
     }
-    await route.continue().catch(() => {});
+    const url = request.url();
+    if (this.configure && !configured.has(url))
+      configured.set(
+        url,
+        fetch(url)
+          .then((response) => response.text())
+          .then(this.configure)
+      );
+    const body = this.configure && (await configured.get(url));
+    await (
+      body
+        ? route.fulfill({ contentType: 'text/javascript', body })
+        : route.continue()
+    ).catch(() => {});
+  }
+
+  #held(address) {
+    return this.#holds.find(({ pattern }) => isMeant(pattern, address));
   }
 
   /** Keeps the answers of an address back until `release` is called. `scripts` are those of the page itself. */
-  hold(address) {
-    this.#holds.set(address, Promise.withResolvers());
+  hold(pattern) {
+    this.#holds.push({ pattern, ...Promise.withResolvers() });
   }
 
-  release(address) {
-    this.#holds.get(address)?.resolve();
-    this.#holds.delete(address);
+  release(pattern) {
+    const isIt = (held) => String(held.pattern) === String(pattern);
+    for (const held of this.#holds.filter(isIt)) held.resolve();
+    this.#holds = this.#holds.filter((held) => !isIt(held));
+  }
+
+  change(pattern, answer) {
+    this.#changes = this.#changes.filter(
+      (change) => String(change.pattern) !== String(pattern)
+    );
+    if (answer) this.#changes.push({ pattern, answer });
   }
 
   async #find(address, request) {
-    const answer = this.sites[address];
+    const answer =
+      this.#changes.find(({ pattern }) => isMeant(pattern, address))?.answer ??
+      this.sites[address] ??
+      Object.entries(this.sites).find(([key]) => isMeant(key, address))?.[1];
     const value = typeof answer === 'function' ? await answer(request) : answer;
     return typeof value === 'string' ? { text: value } : value;
   }
@@ -97,9 +140,12 @@ export class Outside {
     const address = isReader
       ? JSON.parse(request.postData() ?? '{}').url
       : url.href;
+    // Its place is certain now. Reading the headers takes longer for some than for others.
+    const lines = [];
+    this.asked.push(lines);
     const headers = await request.allHeaders();
     const body = request.postData();
-    this.asked.push(
+    lines.push(
       [
         request.method(),
         isReader ? '/markdown' : url.href,
@@ -111,7 +157,7 @@ export class Outside {
         .filter(Boolean)
         .join(' · ')
     );
-    const held = this.#holds.get(address);
+    const held = this.#held(address);
     if (held) {
       const released = this.traffic.hold(request);
       await held.promise;
@@ -125,7 +171,7 @@ export class Outside {
     });
     try {
       if (!answer || answer.down) {
-        if (!answer) this.asked.push(`refused ${address}`);
+        if (!answer) lines.push(`refused ${address}`);
         await route.abort(isReader ? 'failed' : 'connectionrefused');
       } else if (isReader) await route.fulfill(readFor(answer));
       else

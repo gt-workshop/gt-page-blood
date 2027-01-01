@@ -1,6 +1,7 @@
 // Runs in a page before anything else. It stops the clock, makes chance repeat and knows whether the page still
 // has work to do. Time only passes when ../time.mjs says so, and then timers, frames and animations run in order.
-export function still({ start, seed }) {
+// `without` is a selector for parts that are left out of the pictures.
+export function still({ start, seed, without }) {
   if (window.__still) return;
   const real = {
     Date,
@@ -37,6 +38,19 @@ export function still({ start, seed }) {
     apply: () => new StillDate().toString(),
   });
   StillDate.prototype.constructor = window.Date;
+  const { Temporal } = window;
+  if (Temporal) {
+    const instant = () => Temporal.Instant.fromEpochMilliseconds(epoch());
+    const zoned = (zone = Temporal.Now.timeZoneId()) =>
+      instant().toZonedDateTimeISO(zone);
+    Object.assign(Temporal.Now, {
+      instant,
+      zonedDateTimeISO: zoned,
+      plainDateTimeISO: (zone) => zoned(zone).toPlainDateTime(),
+      plainDateISO: (zone) => zoned(zone).toPlainDate(),
+      plainTimeISO: (zone) => zoned(zone).toPlainTime(),
+    });
+  }
   Performance.prototype.now = () => now;
   Object.defineProperty(Performance.prototype, 'timeOrigin', {
     get: () => start,
@@ -201,6 +215,23 @@ export function still({ start, seed }) {
     return read.call(this, blob);
   };
 
+  // A person picks files in a window of the system, and ../person.mjs does it for them. A field that isn't in the
+  // page is only clicked by a script.
+  function asks(field) {
+    const done = busy();
+    for (const type of ['change', 'cancel'])
+      field.addEventListener(type, done, { once: true });
+  }
+  const isForFiles = (target) => target.matches?.('input[type="file"]');
+  addEventListener('click', ({ target }) => {
+    if (isForFiles(target)) asks(target);
+  });
+  const { click } = HTMLElement.prototype;
+  HTMLElement.prototype.click = function () {
+    if (isForFiles(this) && !this.isConnected) asks(this);
+    click.call(this);
+  };
+
   const { Worker } = window;
   window.Worker = class extends Worker {
     constructor(...args) {
@@ -278,14 +309,16 @@ export function still({ start, seed }) {
     true
   );
 
-  // ---- The caret doesn't blink, and stays visible. A tap leaves no highlight, which fades on the real clock.
+  // ---- The caret doesn't blink, and stays visible. A tap leaves no highlight, which fades on the real clock. Parts
+  // that are left out can't be seen, but keep their place.
   function steady() {
     const sheet = new CSSStyleSheet();
     sheet.replaceSync(
       `*, ::before, ::after {
         caret-animation: manual !important;
         -webkit-tap-highlight-color: transparent !important;
-      }`
+      }
+      ${without ? `${without} { opacity: 0 !important; }` : ''}`
     );
     document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
   }

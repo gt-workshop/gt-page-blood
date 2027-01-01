@@ -4,6 +4,7 @@ import { noise } from './noise.mjs';
 const uuid = new RegExp(noise.uuids, 'g');
 const hashes = new RegExp(noise.hashes, 'g');
 const silent = noise.messages.map((text) => new RegExp(text));
+const repeated = new RegExp(noise.repeated);
 
 export async function capture({
   name,
@@ -15,16 +16,19 @@ export async function capture({
   downloads,
   origin,
   read,
+  without,
 }) {
   const { data } = await devtools.send('Page.captureScreenshot', {
     format: 'png',
     optimizeForSpeed: true,
   });
-  const seen = await page.evaluate(read, noise);
+  const seen = await page.evaluate(read, { noise, without });
   // A saved editor runs in a frame of its own.
   const frames = [];
   for (const frame of page.frames().slice(1)) {
-    const inside = await frame.evaluate(read, noise).catch(() => undefined);
+    const inside = await frame
+      .evaluate(read, { noise, without })
+      .catch(() => undefined);
     if (inside)
       frames.push(
         ...inside.page.map((line) =>
@@ -38,7 +42,10 @@ export async function capture({
         ...inside.selection.map((line) => `selection: ${line}`)
       );
   }
-  const { nodes } = await devtools.send('Accessibility.getFullAXTree');
+  const [{ nodes }, leftOut] = await Promise.all([
+    devtools.send('Accessibility.getFullAXTree'),
+    numbers(devtools, without),
+  ]);
   const { copied, hints } = await page.evaluate(() => {
     const noted = {
       copied: window.__still.copied,
@@ -55,16 +62,21 @@ export async function capture({
   const parts = {
     page: seen.page,
     frames,
-    accessibility: tree(nodes),
+    accessibility: tree(nodes, leftOut),
     focus: [seen.focus],
     selection: seen.selection,
     title: [seen.title],
     address: [seen.address],
     stored: seen.stored.flatMap(([key, value]) => entry(key, value)),
-    requests: outside.asked.splice(0),
-    messages: [...log.splice(0), ...hints].filter(
-      (text) => !silent.some((p) => p.test(text))
-    ),
+    requests: outside.asked
+      .splice(0)
+      .flat()
+      .filter(
+        (line, i, all) => !repeated.test(line) || all.indexOf(line) === i
+      ),
+    messages: [...log.splice(0), ...hints]
+      .filter((text) => !silent.some((p) => p.test(text)))
+      .toSorted((a, b) => (kind(a) < kind(b) ? -1 : kind(a) > kind(b) ? 1 : 0)),
     clipboard: copies.flatMap(([type, text]) => block(type, text)),
     files: files.flatMap(([file, text]) => block(file, text)),
   };
@@ -81,6 +93,9 @@ export async function capture({
         });
   return { name, picture: Buffer.from(data, 'base64'), parts };
 }
+
+/** Messages come in on several ways, so only the order of those of one kind is certain. */
+const kind = (message) => message.split(':', 1)[0];
 
 const block = (name, text) => [
   name,
@@ -101,6 +116,20 @@ function entry(key, value) {
   ];
 }
 
+/** The numbers by which the browser knows the elements of a selector. */
+async function numbers(devtools, selector) {
+  if (!selector) return new Set();
+  const { root } = await devtools.send('DOM.getDocument', { depth: 0 });
+  const { nodeIds } = await devtools.send('DOM.querySelectorAll', {
+    nodeId: root.nodeId,
+    selector,
+  });
+  const found = await Promise.all(
+    nodeIds.map((nodeId) => devtools.send('DOM.describeNode', { nodeId }))
+  );
+  return new Set(found.map(({ node }) => node.backendNodeId));
+}
+
 /** Names of things that say nothing beyond what the page's elements say. */
 const COMMON = new Set([
   'focusable',
@@ -115,15 +144,16 @@ const COMMON = new Set([
 ]);
 const PLAIN = new Set(['none', 'generic', 'InlineTextBox', 'LineBreak']);
 
-/** The accessibility tree, as lines. */
-function tree(nodes) {
+/** The accessibility tree, as lines. Elements with the numbers in `leftOut` are skipped with all that's in them. */
+function tree(nodes, leftOut) {
   const byId = new Map(nodes.map((node) => [node.nodeId, node]));
   const lines = [];
+  const isText = (node) => node.role?.value === 'StaticText' && !node.ignored;
   function visit(node, depth) {
     const role = node.role?.value;
     const name = node.name?.value ?? '';
     let next = depth;
-    if (role === 'InlineTextBox') return;
+    if (role === 'InlineTextBox' || leftOut.has(node.backendDOMNodeId)) return;
     if (!node.ignored && !(PLAIN.has(role) && !name)) {
       const states = (node.properties ?? [])
         .filter(
@@ -144,9 +174,22 @@ function tree(nodes) {
       lines.push('  '.repeat(depth) + said.join(' '));
       next++;
     }
-    for (const id of node.childIds ?? []) {
-      const child = byId.get(id);
-      if (child) visit(child, next);
+    const children = (node.childIds ?? [])
+      .map((id) => byId.get(id))
+      .filter(Boolean);
+    for (let i = 0; i < children.length; i++) {
+      if (!isText(children[i])) {
+        visit(children[i], next);
+        continue;
+      }
+      // A text may be in several pieces. Nobody hears the spaces around it.
+      let text = '';
+      for (; i < children.length && isText(children[i]); i++)
+        text += children[i].name?.value ?? '';
+      i--;
+      const heard = text.replaceAll(/\s+/g, ' ').trim();
+      if (heard)
+        lines.push(`${'  '.repeat(next)}StaticText ${JSON.stringify(heard)}`);
     }
   }
   if (nodes[0]) visit(nodes[0], 0);

@@ -4,8 +4,9 @@ namespace page.files
 pub struct State {
     /// The documents, as the list has them.
     pub entries: Vec<library.Entry> = []
-    /// Their folders, by name.
+    /// Their folders in the order in which they are saved, and the numbers of these by name.
     pub folders: Vec<library.Folder> = []
+    by_name: Vec<u64> = []
     /// The one that is open, by its identifier.
     pub active: str = ""
     /// Whether they are here. Until then the window only shows what stays the same.
@@ -17,6 +18,11 @@ pub struct State {
     /// The folder that the open document was in when the list last made sure that it is in sight.
     shown: Shown = .{}
     pub dialog: Option<Dialog> = .None
+    pub outline: Outline = .{}
+    /// Counts how often a document got other content than its editor gave it, so that the editor starts over.
+    pub generation: u32 = 0
+    /// The empty document that is being deleted. Nothing covers its button, so a second click can come before it is gone.
+    deleting: str = ""
     moved: Moved = .{}
     pub saving: Saving = .{}
 }
@@ -31,6 +37,8 @@ pub enum Msg {
     /// A document whose content was left out is here as a whole. `again` is what has waited for that.
     Read { document: library.Document, again: std.Box<page.Msg> }
     Open(str)
+    /// Goes to a heading of the document that is open, by its number.
+    Jump(u64)
     /// Makes an empty document in a folder, or at the top.
     New(str)
     /// A document that was made goes into a folder, on top of the others, and opens.
@@ -85,6 +93,10 @@ pub fn on(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, page.
             c.next(again.into_inner())
         }
         .Open(id) => open(mut s, id, mut c)
+        .Jump(index) => {
+            jump(mut s, index)
+            if s.frame.is_narrow() { s.frame.library.show(false) }
+        }
         .New(path) => c.run(.Files(.Make { title: "", content: .None, format: .None, access: .None, path }))
         .Add { document, path } => add(mut s, move document, path, mut c)
         .Toggle(path) => if s.files.closed.contains(path) { s.files.closed.retain { own => own != path } } else { s.files.closed.push(path) }
@@ -106,16 +118,19 @@ pub fn on(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, page.
         .MoveFolder(path) => s.files.dialog = .Some(.Folder(FolderDialog.move_folder(path)))
         .MoveFile { id, in_bar } => if s.files.entry(id) is .Some(e) { s.files.dialog = .Some(.Folder(FolderDialog.move_file(s.files.folder_of(id), id, e.name, in_bar))) }
         .Dialog(own) => on_dialog(mut s, move own, mut c)
-        .Saving(own) => on_saving(mut s, move own)
+        .Saving(own) => on_saving(mut s, move own, mut c)
     }
     reveal_active(mut s.files)
     follow_saving(mut s, mut c)
 }
+/// Comes after everything that happens, whether it was about documents or not.
+pub fn follow(mut s: page.State) { follow_headings(mut s) }
 
 priv fn load(mut s: page.State, move saved: Loaded) {
     s.files.active = move saved.active
     s.files.entries = move saved.entries
-    s.files.folders = sorted(move saved.folders)
+    s.files.folders = move saved.folders
+    sort_folders(mut s.files)
     s.files.is_ordered = saved.is_ordered
     s.files.is_ready = true
 }
@@ -133,8 +148,8 @@ pub fn State.name_of(f: State, id: str) -> str { if f.entry(id) is .Some(e) { e.
 pub fn State.folder_of(f: State, id: str) -> str { library.folder_of(f.folders, id) }
 /// The documents right in a folder, by their places in the list of all.
 pub fn State.places_in(f: State, path: str) -> Vec<u64> { [i for i in 0..f.entries.len() if f.folder_of(f.entries[i].document.id) == path] }
-/// The folders right in another one.
-pub fn State.folders_in(f: State, path: str) -> Vec<u64> { [i for i in 0..f.folders.len() if library.parent_folder(f.folders[i].path) == path] }
+/// The folders right in another one, as people sort them.
+pub fn State.folders_in(f: State, path: str) -> Vec<u64> { [i for i in f.by_name if library.parent_folder(f.folders[i].path) == path] }
 
 // Changing them.
 
@@ -151,6 +166,7 @@ pub fn open(mut s: page.State, id: str, mut c: view.Commands<page.Msg, page.Job>
     s.files.active = id.clone()
     page.remember(mut c, "active", json.text(id), "")
     s.files.dialog = .None
+    s.files.outline.chosen = .None
     if s.frame.is_narrow() { s.frame.library.show(false) }
 }
 
@@ -212,15 +228,17 @@ priv fn keep_folders(s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
 
 // Folders.
 
-/// The folders by name, as people sort them.
-priv fn sorted(move folders: Vec<library.Folder>) -> Vec<library.Folder> {
-    folders.sort_by { a, b => texts.compare(a.path, b.path) }
-    move folders
+/// Has to come after a folder appeared, went or got another name.
+priv fn sort_folders(mut f: State) {
+    let paths = [folder.path.clone() for folder in f.folders]
+    let order: Vec<u64> = [i for i in 0..paths.len()]
+    order.sort_by { a, b => texts.compare(paths[a], paths[b]) }
+    f.by_name = move order
 }
 
 /// Keeps the folders after a change, and gives the focus to the row of a folder, or to that of a document in it.
 priv fn show_folders(mut s: page.State, path: str, id: str, mut c: view.Commands<page.Msg, page.Job>) {
-    s.files.folders = sorted(std.mem.take(mut s.files.folders))
+    sort_folders(mut s.files)
     s.files.dialog = .None
     reveal(mut s.files, path)
     keep_folders(s, mut c)

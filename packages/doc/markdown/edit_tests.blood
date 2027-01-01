@@ -1,0 +1,146 @@
+namespace doc.markdown
+
+/// A document that someone edits, with the cursor at its start.
+priv fn state_sample(mut p: doc.Pool, text: str) -> doc.State { doc.State.new(p, mdx_sample(mut p, text)) }
+/// A request for the source of the element at a position.
+priv fn request_at(p: doc.Pool, state: doc.State, pos: u64) -> SourceRequest {
+    SourceRequest { doc: state.doc, selection: state.selection, target: .Some(Target { node: p.node_at(state.doc, pos) ?? state.doc, pos }) }
+}
+priv fn request_for_new(state: doc.State) -> SourceRequest { SourceRequest { doc: state.doc, selection: state.selection } }
+/// Makes an edit of source in the document and tells why when that isn't possible.
+priv fn apply_source(mut state: doc.State, mut p: doc.Pool, request: SourceRequest, source: str) -> str {
+    match try edit_source(state, mut p, request, source) {
+        .Err(e) => e.text()
+        .Ok(edit) => {
+            let tr = edit
+            assert(tr.close_history && tr.scroll_into_view)
+            state.apply(mut p, mut tr, 0)
+            assert(is_sound(p, state.doc))
+            ""
+        }
+    }
+}
+priv fn undo_once(mut state: doc.State, mut p: doc.Pool) {
+    let .Some(tr) = state.undo(mut p) else { assert(false); return }
+    state.apply(mut p, mut tr, 0)
+}
+
+test "a new component and an edit of its source are undone one after the other" {
+    let p = doc.Pool.new()
+    let empty = p.node(.Paragraph, [])
+    let root = p.node(.Doc(.Page), [empty])
+    let state = doc.State.new(p, root)
+    assert(apply_source(mut state, mut p, request_for_new(state), tabs_template()).is_empty())
+    let s = state.selection
+    let at = p.resolve(state.doc, s.from())
+    assert(at.index(1) == 0 && p.text_content(at.parent()) == "Write here." && s.to() - s.from() == 11)
+    assert(labels_in(p, .Some(p.child(state.doc, 0))) == "Tab 1, Tab 2")
+    assert(p.kind(state.doc) is .Doc(.Mdx))
+    let before = state.doc
+    let request = request_at(p, state, 0)
+    let source = target_source(p, request.target)
+    let at_text = std.text.find(source, EXAMPLE) ?? 0
+    source = "${source[0..at_text]}**Important**${source[at_text + EXAMPLE.len()..]}"
+    assert(apply_source(mut state, mut p, request, source).is_empty())
+    assert(p.show(p.child(p.child(state.doc, 0), 0)) == "mdx_component(paragraph(strong(\"Important\")))")
+    undo_once(mut state, mut p)
+    assert(p.eq(state.doc, before))
+    undo_once(mut state, mut p)
+    assert(p.eq(state.doc, root))
+}
+test "what isn't one element changes nothing" {
+    let p = doc.Pool.new()
+    let state = state_sample(mut p, "<Note>Draft</Note>\n\nKeep this.")
+    let request = request_at(p, state, 0)
+    let mistake = "This source isn’t valid MDX. Check the JSX tags, quotes and braces. Line 3, column 1"
+    assert(apply_source(mut state, mut p, request, "<Note>\n\n</Other>") == mistake)
+    assert(apply_source(mut state, mut p, request, "<Note/>\n\nOops") == NOT_ONE.text())
+    assert(state.doc == request.doc)
+    let rest = p.child(state.doc, 1)
+    assert(apply_source(mut state, mut p, request, "<Card.Icon onClick={() => alert(1)} />").is_empty())
+    assert(tag_of(p, p.child(state.doc, 0)).name == "Card.Icon" && p.child(state.doc, 1) == rest)
+    // The document isn't the one anymore that the source comes from.
+    assert(apply_source(mut state, mut p, request, "<OK/>") == CHANGED.text())
+}
+test "an element in a line keeps the text and the marks around it" {
+    let p = doc.Pool.new()
+    let state = state_sample(mut p, "Before **<Badge>pending</Badge>** after")
+    let request = request_at(p, state, 8)
+    assert(target_source(p, request.target) == "<Badge>pending</Badge>")
+    assert(apply_source(mut state, mut p, request, "<Icon/> extra") == NOT_ONE.text())
+    assert(apply_source(mut state, mut p, request, "<Icon name=\"done\" />").is_empty())
+    assert(write(p, state.doc, .Mdx) == "Before **<Icon name=\"done\" />** after")
+}
+test "the source of a whole document leaves blocks alone that are the same" {
+    let p = doc.Pool.new()
+    let words = p.words("Doc")
+    let title = p.node(.Title, [words])
+    let empty = p.node(.Paragraph, [])
+    let state = doc.State.new(p, p.node(.Doc(.Page), [title, empty]))
+    let source = "# Doc\n\n<Banner />\n\n<Note>Body</Note>"
+    let edit = try edit_document(state, mut p, request_for_new(state), source)
+    assert(edit is .Ok(tr) && p.child(tr.doc, 0) == title && write(p, tr.doc, .Mdx) == source)
+}
+test "a line with a tag or a command becomes an element" {
+    let cases = [
+        ("/tabs", "Tabs"), ("<Tabs>", "Tabs"), ("<Box.Title>", "Box.Title"), ("<Box />", "Box"), (" <A b=\"c\"> ", "A")
+        ("/jsx", ""), ("<A", ""), ("<A>b", ""), ("text", "")
+    ]
+    for (text, name) in cases {
+        let p = doc.Pool.new()
+        let words = p.words(text)
+        let line = p.node(.Paragraph, [words])
+        let state = doc.State.new(p, p.node(.Doc(.Page), [line]))
+        state.selection = doc.Selection.cursor_at(text.len() + 1)
+        let made = render_line(state, mut p, Target { node: line, pos: 0 })
+        if made is .Some(tr) { assert(tag_of(p, p.child(tr.doc, 0)).name == name) } else { assert(name.is_empty()) }
+    }
+}
+test "an element without a source goes away" {
+    let cases: Vec<(str, u64, str)> = [("<Badge/>", 0, ""), ("Start <Badge/> end", 7, "Start  end")]
+    for (source, pos, rest) in cases {
+        let p = doc.Pool.new()
+        let state = state_sample(mut p, source)
+        let root = state.doc
+        assert(apply_source(mut state, mut p, request_at(p, state, pos), " \n").is_empty())
+        assert(write(p, state.doc, .Mdx) == rest)
+        undo_once(mut state, mut p)
+        assert(p.eq(state.doc, root))
+    }
+}
+test "pictures in a component stay, and those on other servers aren't looked up" {
+    let p = doc.Pool.new()
+    let view = p.node(.Image { src: LANDSCAPE, alt: .Some("View"), title: .None }, [])
+    let note = p.node(.MdxComponent(doc.Element { name: "Note", open: "<Note>", close: "</Note>" }), [view])
+    let state = doc.State.new(p, p.node(.Doc(.Page), [note]))
+    let request = request_at(p, state, 0)
+    let source = target_source(p, request.target).replace("<Note>", "<Note color=\"blue\">")
+    let remote = source.replace(LANDSCAPE, "https://example.com/img.png")
+    let other = try edit_source(state, mut p, request, remote)
+    assert(other is .Ok(tr) && p.type_of(p.child(p.child(tr.doc, 0), 0)) is .Paragraph)
+    assert(apply_source(mut state, mut p, request, source).is_empty())
+    assert(p.eq(p.child(p.child(state.doc, 0), 0), view))
+}
+test "the source to start with" {
+    let p = doc.Pool.new()
+    assert(target_source(p, .None) == "<Note>\n  Write here.\n</Note>")
+    let words = p.words("/jsx")
+    let line = p.node(.Paragraph, [words])
+    assert(target_source(p, .Some(Target { node: line, pos: 0 })) == "<Note>\n  Write here.\n</Note>")
+    let tag = p.words("<A>")
+    assert(target_source(p, .Some(Target { node: p.node(.Paragraph, [tag]), pos: 0 })) == "<A>")
+    let two = "<Tabs items={[\"Tab 1\",\"Tab 2\"]}>\n  <Tab value=\"Tab 1\">\n    Write here.\n  </Tab>\n\n"
+    assert(tabs_template() == "$two  <Tab value=\"Tab 2\">\n    Write here.\n  </Tab>\n</Tabs>")
+}
+test "a blank page, and the pictures in what is selected" {
+    let p = doc.Pool.new()
+    let empty = p.node(.Paragraph, [])
+    assert(is_blank_page(p, p.node(.Doc(.Page), [empty])))
+    let view = p.node(.Image { src: LANDSCAPE, alt: .None, title: .None }, [])
+    let root = p.node(.Doc(.Page), [empty, view, empty, view])
+    assert(!is_blank_page(p, root))
+    assert(selected_images(p, root, p.select_all(root)) == [2, 5])
+    assert(selected_images(p, root, .Text { anchor: 1, head: 4 }) == [2])
+    assert(selected_images(p, root, .Node { from: 2, to: 3 }).is_empty())
+    assert(selected_images(p, root, doc.Selection.cursor_at(1)).is_empty())
+}

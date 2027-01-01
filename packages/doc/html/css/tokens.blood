@@ -1,0 +1,220 @@
+/// The words and signs of CSS, taken apart as its standard says.
+namespace doc.html
+
+@derive(Copy, Eq, Show)
+priv enum TokenKind {
+    /// The end of the text.
+    End
+    /// White space and comments.
+    Space
+    /// A word, such as `bold`.
+    Word
+    /// A word with the `(` after it.
+    Function
+    /// `@` or `#` and a word.
+    At, Hash
+    /// Text in quotes.
+    Quoted
+    /// An address in `url(..)` without quotes.
+    Url
+    /// Text whose line ends before its quote, and an address that can't be one.
+    Broken
+    /// A number with what comes right after it: nothing, `%` or a unit.
+    Number
+    Colon, Semicolon, Comma
+    /// `(`, `[` and `{`, and what closes them.
+    Open, Close
+    /// `<!--` and `-->`, which older programs put around a sheet.
+    Fence
+    /// Any other character.
+    Sign
+}
+
+/// A token, from where it starts up to where it ends.
+@derive(Copy, Eq)
+priv struct Token { kind: TokenKind, from: u64, to: u64 }
+
+/// The token that starts at `i`.
+priv fn token_at(css: str, i: u64) -> Token {
+    let c = chars.at(css, i)
+    if c == chars.END { return Token { kind: .End, from: i, to: i } }
+    if is_white(c) || chars.has_at(css, i, "/*") { return Token { kind: .Space, from: i, to: skip_space(css, i) } }
+    if starts_number(css, i) { return Token { kind: .Number, from: i, to: number_end(css, i) } }
+    if starts_word(css, i) { return word_token(css, i) }
+    if c == '"' || c == '\'' { return quoted_token(css, i, c) }
+    let next = i + chars.width(c)
+    if c == '#' && is_word_part(css, next) { return Token { kind: .Hash, from: i, to: word_end(css, next) } }
+    if c == '@' && starts_word(css, next) { return Token { kind: .At, from: i, to: word_end(css, next) } }
+    if chars.has_at(css, i, "<!--") { return Token { kind: .Fence, from: i, to: i + 4 } }
+    if chars.has_at(css, i, "-->") { return Token { kind: .Fence, from: i, to: i + 3 } }
+    let kind: TokenKind = match c {
+        ':' => .Colon
+        ';' => .Semicolon
+        ',' => .Comma
+        '(' | '[' | '{' => .Open
+        ')' | ']' | '}' => .Close
+        _ => .Sign
+    }
+    Token { kind, from: i, to: next }
+}
+
+/// Where white space and comments end.
+priv fn skip_space(css: str, from: u64) -> u64 {
+    let i = from
+    loop {
+        if is_white(chars.at(css, i)) {
+            i += 1
+        } else if chars.has_at(css, i, "/*") {
+            i = find_end(css, "*/", i + 2)
+        } else {
+            break i
+        }
+    }
+}
+/// Where the next `part` ends, or the text.
+priv fn find_end(text: str, part: str, from: u64) -> u64 {
+    let at = std.text.find_from(text, part, from) ?? { return text.len() }
+    at + part.len()
+}
+
+priv fn is_figure(c: u32) -> bool { c >= '0' && c <= '9' }
+priv fn starts_number(css: str, i: u64) -> bool {
+    let c = chars.at(css, i)
+    let start = if c == '+' || c == '-' { i + 1 } else { i }
+    let first = chars.at(css, start)
+    is_figure(first) || first == '.' && is_figure(chars.at(css, start + 1))
+}
+/// Where a number ends, with its unit.
+priv fn number_end(css: str, from: u64) -> u64 {
+    let end = figures_end(css, from)
+    if chars.at(css, end) == '%' { end + 1 } else if starts_word(css, end) { word_end(css, end) } else { end }
+}
+/// Where a number ends, without its unit.
+priv fn figures_end(css: str, from: u64) -> u64 {
+    let c = chars.at(css, from)
+    let i = chars.skip(css, if c == '+' || c == '-' { from + 1 } else { from }, is_figure)
+    if chars.at(css, i) == '.' && is_figure(chars.at(css, i + 1)) { i = chars.skip(css, i + 1, is_figure) }
+    let e = chars.at(css, i)
+    if e != 'e' && e != 'E' { return i }
+    let sign = chars.at(css, i + 1)
+    let power = if sign == '+' || sign == '-' { i + 2 } else { i + 1 }
+    if is_figure(chars.at(css, power)) { chars.skip(css, power, is_figure) } else { i }
+}
+
+priv fn is_word_start(c: u32) -> bool {
+    c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c >= 128 && c < chars.END
+}
+/// Whether a word starts at `i`, which can also be with `-` or with an escaped character.
+priv fn starts_word(css: str, i: u64) -> bool {
+    let c = chars.at(css, i)
+    if c != '-' { return is_word_start(c) || is_escape(css, i) }
+    is_word_start(chars.at(css, i + 1)) || chars.at(css, i + 1) == '-' || is_escape(css, i + 1)
+}
+/// Whether a character that can be in a word is at `i`.
+priv fn is_word_part(css: str, i: u64) -> bool {
+    let c = chars.at(css, i)
+    is_word_start(c) || is_figure(c) || c == '-' || is_escape(css, i)
+}
+priv fn word_end(css: str, from: u64) -> u64 {
+    let i = from
+    while is_word_part(css, i) {
+        i = if chars.at(css, i) == '\\' { escape_end(css, i) } else { i + chars.width(chars.at(css, i)) }
+    }
+    i
+}
+/// Whether a backslash at `i` stands for a character.
+priv fn is_escape(css: str, i: u64) -> bool {
+    chars.at(css, i) == '\\' && !(chars.at(css, i + 1) is '\n' | '\r' | 12)
+}
+/// Where an escaped character ends: after its number with up to six digits and one space, or after one character.
+priv fn escape_end(css: str, from: u64) -> u64 {
+    let i = from + 1
+    if i == css.len() { return i }
+    while i < from + 7 && hex_digit(chars.at(css, i)) is .Some(_) { i += 1 }
+    if i == from + 1 { return i + chars.width(chars.at(css, i)) }
+    if is_white(chars.at(css, i)) { i + 1 } else { i }
+}
+priv fn hex_digit(c: u32) -> Option<u32> {
+    if is_figure(c) { return .Some(c - '0') }
+    let low = c | 32
+    if low >= 'a' && low <= 'f' { .Some(low - 'a' + 10) } else { .None }
+}
+
+/// A word, a function or an address.
+priv fn word_token(css: str, i: u64) -> Token {
+    let to = word_end(css, i)
+    if chars.at(css, to) != '(' { return Token { kind: .Word, from: i, to } }
+    if word_text(css, i, to) == "url" {
+        let inside = chars.skip(css, to + 1, is_white)
+        let c = chars.at(css, inside)
+        if c != '"' && c != '\'' { return url_token(css, i, inside) }
+    }
+    Token { kind: .Function, from: i, to: to + 1 }
+}
+/// The address whose first character is at `inside`.
+priv fn url_token(css: str, from: u64, inside: u64) -> Token {
+    let i = inside
+    loop {
+        let c = chars.at(css, i)
+        if c == chars.END { return Token { kind: .Url, from, to: i } }
+        if c == ')' { return Token { kind: .Url, from, to: i + 1 } }
+        if is_white(c) {
+            i = chars.skip(css, i, is_white)
+            if i < css.len() && chars.at(css, i) != ')' { break }
+        } else if c == '\\' && is_escape(css, i) {
+            i = escape_end(css, i)
+        } else if c is '"' | '\'' | '(' | '\\' || c < 32 || c == 127 {
+            break
+        } else {
+            i += chars.width(c)
+        }
+    }
+    while i < css.len() && chars.at(css, i) != ')' {
+        i = if is_escape(css, i) { escape_end(css, i) } else { i + chars.width(chars.at(css, i)) }
+    }
+    Token { kind: .Broken, from, to: std.num.min(i + 1, css.len()) }
+}
+priv fn quoted_token(css: str, from: u64, quote: u32) -> Token {
+    let i = from + 1
+    loop {
+        let c = chars.at(css, i)
+        if c == chars.END { return Token { kind: .Quoted, from, to: i } }
+        if c == quote { return Token { kind: .Quoted, from, to: i + 1 } }
+        if c is '\n' | '\r' | 12 { return Token { kind: .Broken, from, to: i } }
+        if c == '\\' {
+            i = if is_escape(css, i) { escape_end(css, i) } else { i + 2 }
+        } else {
+            i += chars.width(c)
+        }
+    }
+}
+
+/// A word with what its escaped characters stand for, in small letters.
+priv fn word_text(css: str, from: u64, to: u64) -> str { std.text.ascii_lower_str(exact_text(css, from, to)) }
+/// The same with its letters as they are, which also works for what is between two quotes.
+priv fn exact_text(css: str, from: u64, to: u64) -> str {
+    let out = ""
+    let start = from
+    let i = from
+    while i < to {
+        if css.byte(i) != '\\' { i += 1; continue }
+        out.push(css[start..i])
+        if is_escape(css, i) {
+            out.push(escaped(css, i))
+            i = escape_end(css, i)
+        } else {
+            i += 2
+        }
+        start = i
+    }
+    if start == from { css[from..to].clone() } else { out.push(css[start..to]); out }
+}
+/// The character that the backslash at `i` stands for.
+priv fn escaped(css: str, i: u64) -> str {
+    if i + 1 == css.len() { return "\u{fffd}" }
+    if hex_digit(chars.at(css, i + 1)) is .None { return std.text.from_scalar(chars.at(css, i + 1)) }
+    let n: u32 = 0
+    let at = i + 1
+    while at < i + 7 && hex_digit(chars.at(css, at)) is .Some(digit) { n = n * 16 + digit; at += 1 }
+    std.text.from_scalar(if n == 0 || n > 0x10ffff || n >= 0xd800 && n < 0xe000 { 0xfffd } else { n })
+}
