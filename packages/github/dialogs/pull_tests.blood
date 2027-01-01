@@ -1,0 +1,66 @@
+namespace github
+
+/// The review before a pull request of a public repository.
+priv fn pull_of(edits: [Edit], base: Option<str>) -> PullForm {
+    let source = library.Repo { name: "example/manual", branch: "main", private: false }
+    let w = Workspace { login: "writer", repo: "example/manual", branch: "writer/gt-page/test", base: base.clone(), is_project: true, source }
+    PullForm.of(w, edits.to_vec(), lines_of(edits))
+}
+
+test "a pull request shows every change, begins as a draft and says what comes of it" {
+    let f = pull_of([edit("intro.md", "Before", "After"), new_file("api/<note>.mdx", "<Note />")], .Some("main"))
+    let w = f.window()
+    assert w.title == "Create pull request" && w.command == "Push and create" && w.is_destructive && w.size == .Large && !w.is_disabled && !w.is_dirty
+    assert f.repo() == "example/manual" && f.from() == "From writer/gt-page/test" && f.into() == "Into main" && f.files() == "2 files in this commit"
+    assert f.summary() == "Signed in as @writer. These changes will be public. GitHub may run CI checks even for drafts."
+    assert f.title == "Update 2 files with GT Page" && f.body.is_empty() && f.is_draft && f.earlier().is_empty()
+}
+
+test "a pull request can be made of earlier pushes, and never of nothing" {
+    let f = pull_of([], .None)
+    assert f.window().command == "Create pull request" && !f.window().is_disabled && f.window().size == .Medium && f.files().is_empty()
+    assert f.earlier() == "https://github.com/example/manual/compare/main...writer%2Fgt-page%2Ftest" && f.title == "Update example/manual"
+    let none = pull_of([], .Some("main"))
+    assert none.is_done() && none.window() == Window { title: "Create pull request", command: "Done", dismiss: .None }
+    assert none.outcome() == "Edit a file before creating a pull request."
+}
+
+test "a title that is too long for GitHub isn't suggested" {
+    let f = pull_of([edit("${"long".repeat(80)}.md", "Before", "After")], .Some("main"))
+    assert f.title == "Update example/manual"
+}
+
+test "only the pull request is tried again once the edits are on GitHub" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = World.with("example/manual", [("guide.md", "# Guide\n\nOne two.\n")])
+    w.sign_in_to(.Import)
+    w.pick("example/manual")
+    w.open("guide.md")
+    w.write("One two.", "One two three.")
+    w.go(.Publish)
+    w.do(.Type(" "))
+    assert w.window().is_disabled && w.window().is_dirty
+    w.do(.Submit)
+    assert writes() == 0
+    w.do(.Type(" Three "))
+    w.do(.Describe("Why three.\n"))
+    w.do(.Check(false))
+    meanwhile { mut s => s.turns.push(host.Turn { answer: .Err(.Late), ..host.Turn.new(.Get, "$API$MANUAL/git/ref/heads/main", 200, "{}") }) }
+    w.do(.Submit)
+    assert w.error() == Failure.text(.Unavailable) && w.window().command == "Push and create" && heads().len() == 1
+    w.held = ["Push", "CreatePull"]
+    w.do(.Submit)
+    assert w.window().is_busy && w.window().working == "Pushing" && w.state.is_pushing()
+    w.do(.Type("Four"))
+    w.let_go("Push")
+    assert w.window().working == "Creating" && !w.state.is_pushing() && w.status() == SAVED_TO_GITHUB && w.state.is_at_work()
+    w.let_go("CreatePull")
+    assert w.window() == Window { title: "Pull request #19", command: "Done", dismiss: .None, size: .Medium }
+    let asked = host.Asked.requests().filter { r => r.method == .Post && r.url == "$API$MANUAL/pulls" }
+    let said = json.parse(asked[0].body)?
+    assert asked.len() == 1 && text_at(said, "title") == "Three" && text_at(said, "body") == "Why three.\n" && !is_true(said, "draft")
+    // The repository knows its pull request from now on, also the next time.
+    assert w.state.workspace is .Some(own) && own.published == .Some(19) && own.base is .None
+    assert saved_projects("test-writer")[0].published == .Some(19)
+    w.do(.Submit)
+    assert w.state.dialog is .None
+} }

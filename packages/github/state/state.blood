@@ -1,0 +1,111 @@
+/// The connection to GitHub: whose account it is, where its edits go and which dialog is open. It is told what happens
+/// and answers with what to do, so that nothing here waits.
+///
+/// ```blood
+/// for ask in s.github.on(move msg, s.files.entries, now) { .. }
+/// // Do what it asks for, and tell it what `github.perform` makes of each job.
+/// ```
+namespace github
+
+pub struct State {
+    /// Whose account it is, once someone has signed in.
+    login: Option<str> = .None
+    /// What the person is about to do. Without an account it waits for the sign-in, and then it has a dialog.
+    action: Option<Action> = .None
+    sign_in: Option<SignIn> = .None
+    dialog: Option<Dialog> = .None
+    /// Where the edits go, and the drafts that they are in.
+    workspace: Option<Workspace> = .None
+    drafts: Vec<Draft> = []
+    /// The repositories that the account imported, and a name for its next writing branch.
+    recent: Vec<library.Repo> = []
+    spare: str = ""
+    sync: Sync = .{}
+    /// The files of an imported repository, and whether the library shows them instead of the documents.
+    files: FileIndex = .{}
+    shows_project: bool = false
+    panel: Option<Panel> = .None
+    /// The job that signs out.
+    leaves: Option<u32> = .None
+    work: Work = .{}
+}
+
+/// The connection when the app starts. Say [[Msg.Start]] once.
+pub fn State.start() -> State { State {} }
+
+/// Hears what has happened, and says what to do about it. `docs` is the library.
+pub fn State.on(mut s: State, move msg: Msg, docs: [library.Entry], now: Now) -> Vec<Ask> {
+    match move msg {
+        .Start => { let _ = s.work.start(.Forget) }
+        .Go(action) => s.go(move action, docs, now)
+        .Close => s.close()
+        .Disconnect => s.sign_out()
+        .SignIn(own) => s.on_sign_in(own)
+        .Dialog(own) => s.on_dialog(move own, docs, now)
+        .Panel(own) => s.on_panel(own)
+        .Tree(own) => s.on_tree(move own)
+        .Focus => s.come_back()
+        .Due(.SignIn) => s.ask_again()
+        .Due(.Push) => s.push_on_its_own(docs, now)
+        .Done { turn, done } => s.hear(turn, move done, docs, now)
+    }
+    s.watch(docs, now)
+}
+
+/// Notices what has changed besides: the documents, which one is open and what else is in sight. Call it after every
+/// message of the page, which costs next to nothing when all is the same.
+pub fn State.watch(mut s: State, docs: [library.Entry], now: Now) -> Vec<Ask> {
+    if s.workspace is .Some(w) { if !w.has_drafts(s.drafts, docs) { s.drafts = w.drafts(docs) } } else { s.drafts = [] }
+    s.follow_draft(docs)
+    s.follow_panel(now)
+    std.mem.take(mut s.work.asks)
+}
+
+/// Hands what came of a job to whoever waits for it. Nobody does when that isn't wanted any more.
+priv fn State.hear(mut s: State, turn: u32, move done: Done, docs: [library.Entry], now: Now) {
+    let waits: Option<u32> = .Some(turn)
+    let is_save = s.work.has_saved(turn)
+    if s.sync.waits == waits { s.hear_push(done, docs) }
+    if s.sign_in is .Some(own) && own.waits == waits { s.hear_sign_in(move done, docs, now) }
+    else if s.dialog is .Some(own) && own.waits() == waits { s.hear_dialog(move done, docs, now) }
+    else if s.panel is .Some(own) && own.waits_for(turn) { s.hear_panel(turn, move done) }
+    else if s.leaves == waits {
+        s.leaves = .None
+        if done is .Failed(_) { s.work.ask(.Warn(NOT_DISCONNECTED.text())) }
+    }
+    else if is_save && done is .Failed(why) { s.sync.error = why.text() }
+}
+
+/// The account's name, which is missing only as long as nobody has signed in.
+fn State.name(s: State) -> str { if s.login is .Some(name) { name.clone() } else { "" } }
+
+/// Takes what is kept for the account, with the workspace that it has now.
+fn State.settle(mut s: State, move home: Home) {
+    s.recent = move home.recent
+    s.spare = move home.spare
+    s.change(move home.workspace)
+}
+
+/// Lets the edits go somewhere else, or nowhere. What was being pushed stops.
+fn State.change(mut s: State, move next: Option<Workspace>) {
+    s.work.stop(s.sync.waits)
+    s.work.forget_saves()
+    s.drop_panel()
+    s.sync = Sync {}
+    s.files = FileIndex {}
+    s.shows_project = if next is .Some(w) { w.is_project } else { false }
+    s.set_workspace(move next)
+}
+
+/// Signs out. The library shows that at once.
+priv fn State.sign_out(mut s: State) {
+    s.close()
+    s.login = .None
+    s.settle(Home { workspace: .None, recent: [], spare: "" })
+    s.leaves = .Some(s.work.start(.Disconnect))
+}
+
+/// Whether leaving the app now would cut something short that GitHub may have done already.
+pub fn State.is_at_work(s: State) -> bool { s.is_pushing() || s.dialog is .Some(own) && own.is_at_work() }
+/// Whether a push goes on.
+pub fn State.is_pushing(s: State) -> bool { s.sync.waits is .Some }

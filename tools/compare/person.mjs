@@ -348,6 +348,12 @@ export function person({
     /** Only waits. */
     wait: (ms) => time.pass(ms),
 
+    /** Lets the computer sleep. When it wakes up, everything that was due in that time happens at once. */
+    async sleep(ms, options) {
+      await time.sleep(ms);
+      await after(options);
+    },
+
     async go(address, options) {
       await page.goto(new URL(address, page.url()).href, {
         waitUntil: 'commit',
@@ -358,6 +364,13 @@ export function person({
     async reload(options) {
       await page.reload({ waitUntil: 'commit' });
       await after(options);
+    },
+
+    /** Quits the app and opens it again. */
+    async restart(options) {
+      time.host.start();
+      await page.evaluate(() => sessionStorage.clear());
+      await steps.reload(options);
     },
 
     async back(options) {
@@ -418,7 +431,7 @@ export function person({
     /** Keeps the answers of an address back, or lets them go. With `slow`, a scene begins with its scripts held. */
     hold: (address) => outside.hold(address),
     async release(address, options) {
-      outside.release(address);
+      outside.release(address, options);
       await after(options);
     },
 

@@ -1,0 +1,156 @@
+/// The pictures that the graphics processor has, each in the sizes in which it is shown.
+namespace paint.native
+
+priv struct Images {
+    folder: str = ""
+    /// What the pictures are, by their numbers, once somebody has asked.
+    read: Map<u32, Read> = Map.new()
+    there: Map<Shown, There> = Map.new()
+    /// Counts up with every use, to find out what hasn't been used for long.
+    clock: u64 = 0
+}
+
+priv enum Read {
+    /// The text of an SVG, before and after the place where it can be turned.
+    Shapes(Shapes)
+    Pixels(image.Image)
+    /// There is no such picture, or nobody can read it.
+    Nothing
+}
+priv struct Shapes {
+    start: str
+    end: str
+    /// The middle of its grid.
+    x: f64
+    y: f64
+    /// Whether it only is a shape, which takes the color of the text.
+    is_shape: bool
+}
+
+/// A picture in one size, in pixels, turned by so many steps.
+@derive(Copy, Eq, Hash)
+priv struct Shown { picture: u32, width: u32, height: u32, turn: u32 }
+@derive(Copy)
+priv struct There { id: ui.ImageId, used: u64 }
+@derive(Copy)
+priv struct Image { id: ui.ImageId, is_shape: bool }
+
+/// The system keeps 1,024 pictures at most.
+priv const MOST_IMAGES: u64 = 900
+/// A turned picture is painted again for each of these steps.
+priv const STEPS: f64 = 120.0
+
+/// The picture of a mark, which is painted or read when it isn't there yet.
+fn Window.image(mut w: Window, p: paint.Picture) -> Option<Image> needs { ui.WindowHost, std.sys.Fs } {
+    w.read(p.picture)
+    let key = Shown {
+        picture: p.picture
+        width: (p.at.w * w.scale + 0.5).to_u32()
+        height: (p.at.h * w.scale + 0.5).to_u32()
+        turn: steps(p.turn)
+    }
+    if key.width == 0 || key.height == 0 { return .None }
+    let .Some(read) = w.images.read.get_view(p.picture) else { return .None }
+    let is_shape = if read is .Shapes(s) { s.is_shape } else { false }
+    w.images.clock += 1
+    let now = w.images.clock
+    if w.images.there.lookup(key) is .Some(there) {
+        let _ = w.images.there.put(key, There { used: now, ..there })
+        return .Some(Image { id: there.id, is_shape })
+    }
+    let .Some(pixels) = read.painted(key) else { return .None }
+    let id = w.ui.replace_image(w.free_image(), pixels, key.width.to_u64(), key.height.to_u64())
+    if id.is_none() { return .None }
+    let _ = w.images.there.put(key, There { id, used: now })
+    .Some(Image { id, is_shape })
+}
+priv fn steps(turn: f64) -> u32 {
+    let part = turn / 360.0
+    ((part - std.f64.floor(part)) * STEPS + 0.5).to_u32() % STEPS.to_u32()
+}
+
+/// The place of the picture that hasn't been used for the longest time, when all are taken.
+priv fn Window.free_image(mut w: Window) -> ui.ImageId {
+    if w.images.there.len() < MOST_IMAGES { return ui.ImageId.none() }
+    let oldest: u64 = 0
+    let all = w.images.there.values_view()
+    for i in 0..all.len { if all[i].used < all[oldest].used { oldest = i } }
+    let key = w.images.there.keys_view()[oldest]
+    let .Some(there) = w.images.there.lookup(key) else { return ui.ImageId.none() }
+    let _ = w.images.there.remove(key)
+    there.id
+}
+
+/// How large a picture is by itself, in points, if it can be read.
+pub fn Window.picture_size(mut w: Window, picture: u32) -> Option<(f64, f64)> needs { std.sys.Fs } {
+    w.read(picture)
+    let .Some(read) = w.images.read.get_view(picture) else { return .None }
+    match read {
+        .Pixels(p) => .Some((p.w.to_f64(), p.h.to_f64()))
+        .Shapes(s) => {
+            let text = "${s.start}${s.end}"
+            let size = (try svg.probe_svg_viewport(std.bytes.of_str(text), 0, 0)).ok()
+            let .Some(port) = size else { return .None }
+            .Some((port.width.to_f64(), port.height.to_f64()))
+        }
+        .Nothing => .None
+    }
+}
+
+/// Finds out what a picture is, the first time that somebody needs it.
+priv fn Window.read(mut w: Window, picture: u32) needs { std.sys.Fs } {
+    if w.images.read.contains(picture) || picture.to_u64() >= w.pictures.all.len() { return }
+    let read = match w.pictures.all[picture.to_u64()] {
+        .Drawing(d) => Read.Shapes(shapes_of(d))
+        .File(name) => read_file("${w.images.folder}$name")
+        .Pixels(p) => Read.Pixels(image.Image { w: p.width, h: p.height, pixels: p.rgba.clone() })
+        .Gone => Read.Nothing
+    }
+    let _ = w.images.read.put(picture, move read)
+}
+
+priv fn shapes_of(d: paint.Drawing) -> Shapes {
+    let grid: Vec<f64> = [std.num.parse_f64(n) ?? 0.0 for n in d.grid.split(" ")]
+    let is_known = grid.len() == 4
+    let is_shape = d.with.contains("currentColor") || d.shapes.contains("currentColor")
+    Shapes {
+        start: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"${d.grid}\"${colored(d.with)}>"
+        end: "${colored(d.shapes)}</svg>"
+        x: if is_known { grid[0] + grid[2] / 2.0 } else { 0.0 }
+        y: if is_known { grid[1] + grid[3] / 2.0 } else { 0.0 }
+        is_shape
+    }
+}
+/// A shape is painted in white, and gets its color when it is shown.
+priv fn colored(text: str) -> str { text.replace("currentColor", "#fff") }
+
+priv fn read_file(path: str) -> Read needs { std.sys.Fs } {
+    let .Ok(bytes) = try std.sys.Fs.read(path) else { return .Nothing }
+    if path.ends_with(".svg") {
+        let .Ok(text) = try std.text.from_utf8(bytes) else { return .Nothing }
+        return .Shapes(Shapes { start: "", end: text, x: 0.0, y: 0.0, is_shape: false })
+    }
+    match try image.decode(bytes, image.Caps.default()) { .Ok(i) => .Pixels(move i), .Err(_) => .Nothing }
+}
+
+/// The pixels of a picture in one size.
+priv fn Read.painted(r: Read, key: Shown) -> Option<Vec<u8>> {
+    match r {
+        .Shapes(s) => {
+            let text = if key.turn == 0 { "${s.start}${s.end}" } else {
+                let turn = key.turn.to_f64() * 360.0 / STEPS
+                "${s.start}<g transform=\"rotate($turn ${s.x} ${s.y})\">${s.end.replace("</svg>", "</g></svg>")}"
+            }
+            let done = (try svg.render(std.bytes.of_str(text), key.width.to_u64(), key.height.to_u64())).ok()
+            let .Some(surface) = move done else { return .None }
+            .Some(surface.pixels)
+        }
+        .Pixels(p) => {
+            if p.w == key.width && p.h == key.height { return .Some(p.pixels.clone()) }
+            let done = (try image.resize(p, key.width, key.height)).ok()
+            let .Some(out) = move done else { return .None }
+            .Some(out.pixels)
+        }
+        .Nothing => .None
+    }
+}

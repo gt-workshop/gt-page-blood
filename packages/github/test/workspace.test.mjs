@@ -11,8 +11,17 @@ const { githubRequest } = await library('githubAccount');
 const { createGitHubIntegration } = await library('githubIntegration');
 const { projectFile, projectFiles } = await library('githubProject');
 const { pushEdits } = await library('githubSync');
-const { attachTarget, lookupTarget, resolveWorkspace, resumeTarget } = await library('githubTargets');
-const { belongsTo, importProject, loadWorkspace, newPath, projectsFor, pullNumber, saveWorkspace } = await library('githubWorkspace');
+const { attachTarget, lookupTarget, resolveWorkspace, resumeTarget } =
+  await library('githubTargets');
+const {
+  belongsTo,
+  importProject,
+  loadWorkspace,
+  newPath,
+  projectsFor,
+  pullNumber,
+  saveWorkspace,
+} = await library('githubWorkspace');
 
 const { fast } = await build(
   `
@@ -149,6 +158,7 @@ fn act(move s: Step) -> json.Value needs { host.Net, host.Browser, host.Secrets,
             match t.open()? {
                 .Known(id) => json.text(id)
                 .New(found) => library.Document.to_json(found)
+                .Live | .Ask(_) => nothing
             }
         }
     }
@@ -170,17 +180,82 @@ const plain = (value) => JSON.parse(JSON.stringify(value ?? null));
 
 test('paths and pull requests are read as the original reads them', () => {
   const r = random(seed);
-  const parts = ['docs', 'a b', '', '.', '..', '.git', '.GIT', 'x.md', 'x.MDX', 'x.markdown', 'x.txt', 'v1.2', 'ü', 'a\\b', 'a\u0085', ' ', 'README', '.md', 'x'.repeat(4090)];
+  const parts = [
+    'docs',
+    'a b',
+    '',
+    '.',
+    '..',
+    '.git',
+    '.GIT',
+    'x.md',
+    'x.MDX',
+    'x.markdown',
+    'x.txt',
+    'v1.2',
+    'ü',
+    'a\\b',
+    'a\u0085',
+    ' ',
+    'README',
+    '.md',
+    'x'.repeat(4090),
+  ];
   for (let i = 0; i < 20000; i++) {
-    const text = r.pick(['', '', ' ', '/']) + r.some(parts, 4).join('/') + r.pick(['', '', '\n', '/', '.md']);
-    assert.equal(fast.newPath(text), attempt(() => newPath(text)), JSON.stringify(text));
+    const text =
+      r.pick(['', '', ' ', '/']) +
+      r.some(parts, 4).join('/') +
+      r.pick(['', '', '\n', '/', '.md']);
+    assert.equal(
+      fast.newPath(text),
+      attempt(() => newPath(text)),
+      JSON.stringify(text)
+    );
   }
-  const starts = ['https://github.com/', 'HTTPS://GitHub.com/', 'http://github.com/', 'github.com/', '', '#', '##'];
-  const places = ['example/writing/pull/', 'Example/WRITING/PULL/', 'other/writing/pull/', 'example/writing/pulls/', 'example/writing/', 'example/writing', ''];
-  const ends = ['', '/', '/files', '/FILES/', '/files#diff-a', '?w=1', '#a\nb', '#a\u2028', '/commits', 'x', ' ', '/files/x', '//'];
+  const starts = [
+    'https://github.com/',
+    'HTTPS://GitHub.com/',
+    'http://github.com/',
+    'github.com/',
+    '',
+    '#',
+    '##',
+  ];
+  const places = [
+    'example/writing/pull/',
+    'Example/WRITING/PULL/',
+    'other/writing/pull/',
+    'example/writing/pulls/',
+    'example/writing/',
+    'example/writing',
+    '',
+  ];
+  const ends = [
+    '',
+    '/',
+    '/files',
+    '/FILES/',
+    '/files#diff-a',
+    '?w=1',
+    '#a\nb',
+    '#a\u2028',
+    '/commits',
+    'x',
+    ' ',
+    '/files/x',
+    '//',
+  ];
   for (let i = 0; i < 20000; i++) {
-    const text = r.pick(starts) + r.pick(places) + r.pick(['57', '0', '057', '', '-2', '5.0', '4294967295', '\u0665']) + r.pick(ends);
-    assert.equal(fast.pullNumber('example/writing', text), attempt(() => pullNumber('example/writing', text)), JSON.stringify(text));
+    const text =
+      r.pick(starts) +
+      r.pick(places) +
+      r.pick(['57', '0', '057', '', '-2', '5.0', '4294967295', '\u0665']) +
+      r.pick(ends);
+    assert.equal(
+      fast.pullNumber('example/writing', text),
+      attempt(() => pullNumber('example/writing', text)),
+      JSON.stringify(text)
+    );
   }
 });
 
@@ -190,18 +265,77 @@ test('only a sound setting is read, and only for its account', () => {
   const own = login + '/gt-page/123abc';
   const source = { name: 'example/writing', branch: 'main', private: true };
   const good = [
-    { login, source, repo: source.name, branch: own, base: 'main', interval: 5 },
+    {
+      login,
+      source,
+      repo: source.name,
+      branch: own,
+      base: 'main',
+      interval: 5,
+    },
     { login, source, repo: source.name, branch: 'main', interval: 15 },
-    { login, source, repo: 'fork/writing', branch: 'edits', pull: { repo: source.name, number: 4, title: 'A' }, interval: 0 },
-    { login, source, repo: source.name, branch: own, base: 'main', interval: 0, project: true },
-    { login, source, repo: source.name, branch: own, interval: 0, project: true, published: 7 },
+    {
+      login,
+      source,
+      repo: 'fork/writing',
+      branch: 'edits',
+      pull: { repo: source.name, number: 4, title: 'A' },
+      interval: 0,
+    },
+    {
+      login,
+      source,
+      repo: source.name,
+      branch: own,
+      base: 'main',
+      interval: 0,
+      project: true,
+    },
+    {
+      login,
+      source,
+      repo: source.name,
+      branch: own,
+      interval: 0,
+      project: true,
+      published: 7,
+    },
   ];
-  const odd = [null, 0, 1, 2, 5, -1, 1.5, '', 'x', 'a/b', '../x', 'a/..', 'a/b/c', own, 'main', true, false, [], {}, login, source.name];
+  const odd = [
+    null,
+    0,
+    1,
+    2,
+    5,
+    -1,
+    1.5,
+    '',
+    'x',
+    'a/b',
+    '../x',
+    'a/..',
+    'a/b/c',
+    own,
+    'main',
+    true,
+    false,
+    [],
+    {},
+    login,
+    source.name,
+  ];
   /** Puts something else in one place, or leaves it out. */
   const twist = (value) => {
     const key = r.pick(Object.keys(value));
     const inner = value[key];
-    if (inner && typeof inner === 'object' && !Array.isArray(inner) && Object.keys(inner).length && r.chance(0.7)) return { ...value, [key]: twist(inner) };
+    if (
+      inner &&
+      typeof inner === 'object' &&
+      !Array.isArray(inner) &&
+      Object.keys(inner).length &&
+      r.chance(0.7)
+    )
+      return { ...value, [key]: twist(inner) };
     const { [key]: _, ...rest } = value;
     return r.chance(0.3) ? rest : { ...value, [key]: r.pick(odd) };
   };
@@ -210,34 +344,60 @@ test('only a sound setting is read, and only for its account', () => {
   let sound = 0;
   for (let i = 0; i < 30000; i++) {
     let value = r.pick(good);
-    for (let n = r.below(4); n > 0; n--) value = twist({ ...r.pick([value, { ...r.pick(good), ...value }]) });
-    if (r.chance(0.1)) value = { ...value, [r.pick(['project', 'published', 'pull', 'base'])]: r.pick(odd) };
-    const text = r.chance(0.99) ? JSON.stringify(value) : r.pick(['', '{', 'null', '[]', '7', '"x"']);
+    for (let n = r.below(4); n > 0; n--)
+      value = twist({ ...r.pick([value, { ...r.pick(good), ...value }]) });
+    if (r.chance(0.1))
+      value = {
+        ...value,
+        [r.pick(['project', 'published', 'pull', 'base'])]: r.pick(odd),
+      };
+    const text = r.chance(0.99)
+      ? JSON.stringify(value)
+      : r.pick(['', '{', 'null', '[]', '7', '"x"']);
     kept.set('gt-page-github-' + login, text);
     const wanted = plain(loadWorkspace(login));
     if (wanted) sound++;
     assert.deepEqual(JSON.parse(fast.saved(login, text, false)), wanted, text);
-    const list = r.chance(0.9) ? JSON.stringify([value, r.pick(good), twist(r.pick(good))]) : text;
+    const list = r.chance(0.9)
+      ? JSON.stringify([value, r.pick(good), twist(r.pick(good))])
+      : text;
     kept.set('gt-page-github-' + login + '/projects', list);
-    assert.deepEqual(JSON.parse(fast.saved(login, list, true)), plain(projectsFor(login)), list);
+    assert.deepEqual(
+      JSON.parse(fast.saved(login, list, true)),
+      plain(projectsFor(login)),
+      list
+    );
     // The same parts say what a draft belongs to.
     const { interval: _, ...binding } = r.pick(good);
     const target = { ...binding, path: r.pick(['a.md', 'b.mdx', 'c.txt']) };
-    if (r.chance(0.3)) target[r.pick(['login', 'repo', 'branch'])] = 'other/one';
-    if (target.pull && r.chance(0.3)) target.pull = { ...target.pull, number: 5 };
-    const doc = { id: '1', title: '', content: { type: 'doc', content: [{ type: 'paragraph' }] }, createdAt: 0, updatedAt: 0, formatVersion: 4, githubTarget: target };
+    if (r.chance(0.3))
+      target[r.pick(['login', 'repo', 'branch'])] = 'other/one';
+    if (target.pull && r.chance(0.3))
+      target.pull = { ...target.pull, number: 5 };
+    const doc = {
+      id: '1',
+      title: '',
+      content: { type: 'doc', content: [{ type: 'paragraph' }] },
+      createdAt: 0,
+      updatedAt: 0,
+      formatVersion: 4,
+      githubTarget: target,
+    };
     const space = r.pick(good);
-    assert.equal(fast.covers(JSON.stringify(space), JSON.stringify(doc)), belongsTo(doc, space));
+    assert.equal(
+      fast.covers(JSON.stringify(space), JSON.stringify(doc)),
+      belongsTo(doc, space)
+    );
   }
   delete globalThis.localStorage;
   assert.ok(sound > 5000 && sound < 25000, `${sound} of 30000 were sound`);
 });
 
-/** Documents without what differs each time. Their content has tests of its own. */
+/** Documents without what differs each time. */
 const settled = (result) => {
   if (!result?.content) return result;
-  const { id, createdAt, updatedAt, content, ...rest } = result;
-  return { ...rest, is: 'document' };
+  const { id, createdAt, updatedAt, ...rest } = result;
+  return rest;
 };
 
 /** A person who does things in an order that a seed decides, and remembers what came of it. */
@@ -264,73 +424,262 @@ class Person {
   };
   hear(result) {
     const requests = this.server.requests.splice(0);
-    this.log.push({ step: this.step.action, result: settled(result), requests, kept: Object.fromEntries([...this.kept].map(([name, text]) => [name, JSON.parse(text)])) });
+    this.log.push({
+      step: this.step.action,
+      result: settled(result),
+      requests,
+      kept: Object.fromEntries(
+        [...this.kept].map(([name, text]) => [name, JSON.parse(text)])
+      ),
+    });
     const { action } = this.step;
     if (action === 'poll' && typeof result === 'string' && result[0] !== '!') {
       this.signedIn = true;
       this.login = result;
     }
-    if (action === 'disconnect' || /disconnected|couldn’t verify your sign-in/.test(result)) this.signedIn = false;
-    if (action === 'disconnect' && typeof result !== 'string') this.login = undefined;
+    if (
+      action === 'disconnect' ||
+      /disconnected|couldn’t verify your sign-in/.test(result)
+    )
+      this.signedIn = false;
+    if (action === 'disconnect' && typeof result !== 'string')
+      this.login = undefined;
     if (result?.interval !== undefined) this.spaces.push(result);
     if (action === 'save' && result[0] !== '!') this.space = this.step.space;
     // The next steps have to be the same for both, whatever each of them called its documents.
-    if (result?.content) this.docs.push({ ...result, id: 'd' + this.docs.length, content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'a' }] }] } });
+    if (result?.content)
+      this.docs.push({
+        ...result,
+        id: 'd' + this.docs.length,
+        content: {
+          type: 'doc',
+          content: [
+            { type: 'paragraph', content: [{ type: 'text', text: 'a' }] },
+          ],
+        },
+      });
     if (action === 'files' && Array.isArray(result)) this.files = result;
   }
   choose() {
     const { r, server } = this;
-    if (!this.signedIn && r.chance(0.9)) return { action: r.pick(['start', 'poll', 'poll', 'poll']) };
+    if (!this.signedIn && r.chance(0.9))
+      return { action: r.pick(['start', 'poll', 'poll', 'poll']) };
     const known = r.pick(server.repos);
     const source = server.info(known);
-    const own = { name: source.full_name, branch: source.default_branch, private: source.private };
+    const own = {
+      name: source.full_name,
+      branch: source.default_branch,
+      private: source.private,
+    };
     const login = r.chance(0.95) ? server.login : 'other';
-    const branch = r.chance(0.5) ? login + '/gt-page/' + r.pick(['123abc', '456def', '789', 'A']) : r.pick(['main', known.branch, 'work/edits', 'ü#%', 'none', '../x']);
-    const space = this.spaces.length && r.chance(0.97) ? r.pick([this.space, this.spaces.at(-1), r.pick(this.spaces)].filter(Boolean)) : undefined;
+    const branch = r.chance(0.5)
+      ? login + '/gt-page/' + r.pick(['123abc', '456def', '789', 'A'])
+      : r.pick(['main', known.branch, 'work/edits', 'ü#%', 'none', '../x']);
+    const space =
+      this.spaces.length && r.chance(0.97)
+        ? r.pick(
+            [this.space, this.spaces.at(-1), r.pick(this.spaces)].filter(
+              Boolean
+            )
+          )
+        : undefined;
     const interval = r.pick([0, 1, 5, 15]);
-    const path = r.chance(0.9) ? r.pick(paths) : r.pick(['../x.md', 'none.md', '/a.md']);
-    const site = r.pick(['https://github.com/', 'https://github.com/', 'HTTPS://GitHub.com/', '']);
+    const path = r.chance(0.9)
+      ? r.pick(paths)
+      : r.pick(['../x.md', 'none.md', '/a.md']);
+    const site = r.pick([
+      'https://github.com/',
+      'https://github.com/',
+      'HTTPS://GitHub.com/',
+      '',
+    ]);
     const number = r.pick(['1', '2', '3', '9', '0']);
-    const links = ['./x.md', 'README', '/docs/Price #1', '../README.md#a', 'docs/UPPER', 'none', '../../..', "it's%20(1)", 'x?a=1'];
-    const choices = ['choose', 'choose', 'choose', 'look up', 'import', 'import', 'open', 'open', 'disconnect'];
-    if (space) choices.push('save', 'save', 'save', 'files', 'file', 'file', 'file', 'file', 'attach', 'push', 'push', 'push', 'push', 'push');
+    const links = [
+      './x.md',
+      'README',
+      '/docs/Price #1',
+      '../README.md#a',
+      'docs/UPPER',
+      'none',
+      '../../..',
+      "it's%20(1)",
+      'x?a=1',
+    ];
+    const choices = [
+      'choose',
+      'choose',
+      'choose',
+      'look up',
+      'import',
+      'import',
+      'open',
+      'open',
+      'disconnect',
+    ];
+    if (space)
+      choices.push(
+        'save',
+        'save',
+        'save',
+        'files',
+        'file',
+        'file',
+        'file',
+        'file',
+        'attach',
+        'push',
+        'push',
+        'push',
+        'push',
+        'push'
+      );
     const doc = this.docs.length ? r.pick(this.docs) : undefined;
     const target = doc?.githubTarget ?? (space && { ...space, path });
     if (doc) choices.push('follow', 'follow', 'follow', 'follow');
     if (target) choices.push('resume', 'resume');
-    const action = r.pick(choices.filter((name) => name !== 'disconnect' || r.chance(0.2)));
+    const action = r.pick(
+      choices.filter((name) => name !== 'disconnect' || r.chance(0.2))
+    );
     switch (action) {
       case 'choose':
-        return { action, login, source: own, kind: r.pick(['new', 'existing', 'pull']), branch, interval, text: r.pick(['', '#', site + own.name + '/pull/']) + number };
+        return {
+          action,
+          login,
+          source: own,
+          kind: r.pick(['new', 'existing', 'pull']),
+          branch,
+          interval,
+          text: r.pick(['', '#', site + own.name + '/pull/']) + number,
+        };
       case 'look up':
-        return { action, login, text: site + r.pick([own.name, own.name.toUpperCase(), 'nobody/none', 'a/..', 'x']) + r.pick(['', '', '/', '/pull/' + number, '/pull/' + number + '/files', '/tree/main', '?tab=readme']) };
+        return {
+          action,
+          login,
+          text:
+            site +
+            r.pick([
+              own.name,
+              own.name.toUpperCase(),
+              'nobody/none',
+              'a/..',
+              'x',
+            ]) +
+            r.pick([
+              '',
+              '',
+              '/',
+              '/pull/' + number,
+              '/pull/' + number + '/files',
+              '/tree/main',
+              '?tab=readme',
+            ]),
+        };
       case 'import':
-        return { action, login, source: r.chance(0.9) ? own : { ...own, branch: 'trunk' }, branch: login + '/gt-page/' + r.pick(['aaaaaaaaaaaa', 'bbbbbbbbbbbb', 'cccccccccccc']) };
+        return {
+          action,
+          login,
+          source: r.chance(0.9) ? own : { ...own, branch: 'trunk' },
+          branch:
+            login +
+            '/gt-page/' +
+            r.pick(['aaaaaaaaaaaa', 'bbbbbbbbbbbb', 'cccccccccccc']),
+        };
       case 'resume':
         return { action, login, target };
       case 'save':
-        return { action, space: r.chance(0.9) ? space : { ...space, ...r.pick([{ interval: 3 }, { base: 'x' }, { branch: 'main' }, { published: 3, base: undefined }]) } };
+        return {
+          action,
+          space: r.chance(0.9)
+            ? space
+            : {
+                ...space,
+                ...r.pick([
+                  { interval: 3 },
+                  { base: 'x' },
+                  { branch: 'main' },
+                  { published: 3, base: undefined },
+                ]),
+              },
+        };
       case 'files':
         return { action, space };
       case 'file':
         return { action, space, path };
       case 'attach':
-        return { action, space, path, doc: doc ?? { id: '1', title: 'a', formatVersion: 4, createdAt: 0, updatedAt: 0, content: { type: 'doc', content: [{ type: 'paragraph' }] } } };
+        return {
+          action,
+          space,
+          path,
+          doc: doc ?? {
+            id: '1',
+            title: 'a',
+            formatVersion: 4,
+            createdAt: 0,
+            updatedAt: 0,
+            content: { type: 'doc', content: [{ type: 'paragraph' }] },
+          },
+        };
       case 'push': {
         // Mostly what someone opened before, and for a workspace that has some of it.
-        const belonging = (own) => this.docs.filter(({ githubTarget }) => githubTarget && belongsTo({ githubTarget }, own));
-        const own = this.spaces.findLast((one) => belonging(one).length && r.chance(0.5)) ?? space;
+        const belonging = (own) =>
+          this.docs.filter(
+            ({ githubTarget }) =>
+              githubTarget && belongsTo({ githubTarget }, own)
+          );
+        const own =
+          this.spaces.findLast(
+            (one) => belonging(one).length && r.chance(0.5)
+          ) ?? space;
         const edits = new Map();
         for (const { githubTarget, githubSource } of r.some(belonging(own), 3))
-          edits.set(githubTarget.path, { id: 'x', path: githubTarget.path, original: githubSource, text: githubSource + r.pick(['', 'Edited\n', 'Edited\n']) });
+          edits.set(githubTarget.path, {
+            id: 'x',
+            path: githubTarget.path,
+            original: githubSource,
+            text: githubSource + r.pick(['', 'Edited\n', 'Edited\n']),
+          });
         if (!edits.size || r.chance(0.2))
-          for (const path of r.some(paths, 2)) edits.set(path, { id: 'y', path, ...(r.chance(0.8) && { original: r.pick(contents) }), text: r.pick(contents) + r.pick(['', 'more\n']) });
-        return { action, space: own, edits: [...edits.values()], text: r.pick(['Edit', 'Edit', ' Edit ', '']), automatic: r.chance(0.2) };
+          for (const path of r.some(paths, 2))
+            edits.set(path, {
+              id: 'y',
+              path,
+              ...(r.chance(0.8) && { original: r.pick(contents) }),
+              text: r.pick(contents) + r.pick(['', 'more\n']),
+            });
+        return {
+          action,
+          space: own,
+          edits: [...edits.values()],
+          text: r.pick(['Edit', 'Edit', ' Edit ', '']),
+          automatic: r.chance(0.2),
+        };
       }
       case 'open':
-        return { action, text: r.pick(['https://github.com/', 'https://raw.githubusercontent.com/']).replace(/com\/$/, 'com/') + own.name + '/blob/' + encodeURI(r.pick([known.branch, 'work/edits', 'none'])) + '/' + path.split('/').map(encodeURIComponent).join('/'), docs: this.docs };
+        return {
+          action,
+          text:
+            r
+              .pick([
+                'https://github.com/',
+                'https://raw.githubusercontent.com/',
+              ])
+              .replace(/com\/$/, 'com/') +
+            own.name +
+            '/blob/' +
+            encodeURI(r.pick([known.branch, 'work/edits', 'none'])) +
+            '/' +
+            path.split('/').map(encodeURIComponent).join('/'),
+          docs: this.docs,
+        };
       case 'follow':
-        return { action, text: r.pick(links), doc, docs: this.docs, ...(space && { space }), ...(this.files && r.chance(0.7) && { files: this.files }) };
+        return {
+          action,
+          text: r.pick(links),
+          doc,
+          docs: this.docs,
+          ...(space && { space }),
+          ...(this.files && r.chance(0.7) && { files: this.files }),
+        };
       default:
         return { action };
     }
@@ -342,7 +691,8 @@ async function act(step, integration) {
   const { action, space, login, source, text, doc } = step;
   const { signal } = new AbortController();
   const request = githubRequest;
-  const unwrap = (result) => (result.kind === 'resume' ? result.id : result.doc);
+  const unwrap = (result) =>
+    result.kind === 'resume' ? result.id : result.doc;
   switch (action) {
     case 'start':
     case 'disconnect':
@@ -355,7 +705,13 @@ async function act(step, integration) {
       return login ?? [];
     }
     case 'choose':
-      return resolveWorkspace(login, source, step.kind === 'pull' ? { kind: 'pull', value: text } : { kind: step.kind, branch: step.branch, interval: step.interval });
+      return resolveWorkspace(
+        login,
+        source,
+        step.kind === 'pull'
+          ? { kind: 'pull', value: text }
+          : { kind: step.kind, branch: step.branch, interval: step.interval }
+      );
     case 'look up':
       return lookupTarget(login, text);
     case 'resume':
@@ -380,7 +736,10 @@ async function act(step, integration) {
       return pushEdits(space, step.edits, text, step.automatic, signal);
     default: {
       integration.setProject(space, step.files);
-      const link = action === 'open' ? integration.resolve(text) : integration.follow(doc, text);
+      const link =
+        action === 'open'
+          ? integration.resolve(text)
+          : integration.follow(doc, text);
       return link ? unwrap(await link.open({ drafts: step.docs, signal })) : [];
     }
   }
@@ -402,12 +761,16 @@ const original = (person) =>
   inApp(person.server, async (kept) => {
     const integration = createGitHubIntegration();
     for (let last = '', step; (step = person.next(last)); ) {
-      const result = await act(JSON.parse(step), integration).catch((error) => '!' + error.message);
-      for (const [name, text] of kept) person.kept.set(name.replace('gt-page-', ''), text);
+      const result = await act(JSON.parse(step), integration).catch(
+        (error) => '!' + error.message
+      );
+      for (const [name, text] of kept)
+        person.kept.set(name.replace('gt-page-', ''), text);
       last = JSON.stringify(result);
     }
   });
-const ours = ({ next, server, kept }) => fast.play(next, server.reply, (name, text) => kept.set(name, text));
+const ours = ({ next, server, kept }) =>
+  fast.play(next, server.reply, (name, text) => kept.set(name, text));
 
 test('whole sessions go as they do in the original', async () => {
   const seen = {};
@@ -420,7 +783,9 @@ test('whole sessions go as they do in the original', async () => {
       seen[kind] = (seen[kind] ?? 0) + 1;
     }
     const got = await run(ours);
-    for (const [i, one] of wanted.entries()) assert.deepEqual(got[i], one, `seed ${seed}, round ${round}, step ${i}`);
+    for (const [i, one] of wanted.entries())
+      assert.deepEqual(got[i], one, `seed ${seed}, round ${round}, step ${i}`);
   }
-  if (process.env.SHOW) console.log(Object.fromEntries(Object.entries(seen).sort()));
+  if (process.env.SHOW)
+    console.log(Object.fromEntries(Object.entries(seen).sort()));
 });

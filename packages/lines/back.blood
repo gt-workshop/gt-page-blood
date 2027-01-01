@@ -1,0 +1,232 @@
+/// What happens when a line got too long: the last items go to the next line, until it may end and fits.
+namespace lines
+
+/// Ends a line that is too long earlier. Says whether it was.
+fn Breaker.gives_back(mut b: Breaker, mut c: Content) -> bool needs { Measure } {
+    if !(b.state is .Taking) || b.fits() { return false }
+    b.give_back(mut c)
+    true
+}
+
+/// Goes back to the last place where the line may end and everything before it fits.
+fn Breaker.give_back(mut b: Breaker, mut c: Content) needs { Measure } {
+    let room = b.room + 1
+    let hyphen = b.hyphen
+    b.hide_hyphen()
+    let too_much = b.x - room
+    let breaks = !(c.look(b.span).breaks is .Never)
+    let earlier: u64 = 0
+    let i = b.taken.len()
+    while i > 0 {
+        i -= 1
+        let t = b.taken[i]
+        if t.breaks { breaks = true }
+        if i + 1 < b.taken.len() && t.may_end_after {
+            if too_much <= 0 {
+                b.x = room + too_much
+                b.end_after(c, i + 1)
+                return
+            }
+            earlier = i + 1
+        }
+        too_much -= t.size
+        if too_much < 0 && t.may_break_inside && t.to > t.from && b.cut_earlier(mut c, i, -too_much) { return }
+    }
+    if !b.is_desperate && breaks {
+        b.is_desperate = true
+        b.state = .Taking
+        if b.taken.len() > 0 { b.rewind(c, 0) }
+        return
+    }
+    b.is_too_wide = true
+    if hyphen >= 0 && hyphen < b.taken.len().to_i64() { b.show_hyphen(hyphen.to_u64()) }
+    if earlier > 0 { b.end_after(c, earlier) } else if b.may_end() { b.state = .Ending } else { b.state = .Full }
+}
+
+/// Ends the line inside of the text with the number `n`, if it then fits into `room`.
+priv fn Breaker.cut_earlier(mut b: Breaker, mut c: Content, n: u64, room: i64) -> bool needs { Measure } {
+    let was = b.taken[n]
+    let item = c.items[was.item]
+    if was.size <= 1 {
+        let at = c.end_before(was.to - 1, was.from)
+        if at <= was.from { return false }
+        b.taken[n] = Taken { to: at, size: std.num.max(up(c.width_of(was.from, at)), 0), may_end_after: true, ..was }
+        b.end_after(c, n + 1)
+        return true
+    }
+    let span = b.span
+    let x = b.x
+    b.span = item.span
+    let _ = b.break_text(c, n, std.num.min(room, was.size - 1), room)
+    let t = b.taken[n]
+    if t.may_end_after && t.size <= room && t.to < was.to {
+        if n + 1 == b.taken.len() {
+            b.x = b.width()
+            b.go_past(c)
+            b.take_last_spaces(c, item)
+        } else {
+            b.state = .Ending
+            b.rewind(c, n + 1)
+        }
+        return true
+    }
+    b.hyphen = -1
+    b.x = x
+    b.taken[n] = was
+    b.span = span
+    false
+}
+
+/// Ends the line before the item with the number `n`. Spaces and the ends of spans that follow stay in it.
+priv fn Breaker.end_after(mut b: Breaker, c: Content, n: u64) {
+    let opened: u64 = 0
+    let end = n
+    for i in n..b.taken.len() {
+        let t = b.taken[i]
+        let item = c.items[t.item]
+        let look = c.look(item.span)
+        match item.kind {
+            .Text | .Nothing => {
+                if t.to == t.from { continue }
+                let was_cut = t.is_cut || !(c.look(b.span).breaks is .Never) && !b.is_desperate
+                if was_cut && look.wraps && !(look.space is .Break) && is_tab_or_space(chars.at(c.text, t.from)) {
+                    if t.is_cut && is_blank(c.text, t.from + 1, t.to) { continue }
+                    b.state = .Ending
+                    b.rewind(c, i)
+                    return
+                }
+            }
+            .Tabs | .Break | .Gap => if look.wraps && !(look.space is .Break) { continue }
+            .Open => {
+                if opened == 0 { end = i }
+                opened += 1
+                continue
+            }
+            .Close => {
+                if opened > 0 { opened -= 1 }
+                continue
+            }
+            .Box => {}
+        }
+        b.state = .Done
+        b.rewind(c, if opened > 0 { end } else { i })
+        return
+    }
+    b.state = .Done
+    if opened > 0 {
+        b.rewind(c, end)
+        return
+    }
+    b.tail = .Unknown
+    b.x = b.width()
+    if b.now.item == c.items.len() { b.is_last = true }
+}
+
+/// Takes everything from the item with the number `n` on out of the line again.
+fn Breaker.rewind(mut b: Breaker, c: Content, n: u64) {
+    b.span = b.span_at(c, n)
+    if n > 0 {
+        b.now = b.taken[n - 1].next(c)
+        b.tail = .Unknown
+    } else {
+        b.now = b.start
+        b.tail = .Start
+    }
+    b.taken.truncate(n)
+    if b.hyphen >= n.to_i64() { b.hyphen = -1 }
+    b.x = b.width()
+    if b.hyphen < 0 { b.show_last_hyphen(c) }
+}
+/// The span that the line is in before the item with the number `n`.
+priv fn Breaker.span_at(b: Breaker, c: Content, n: u64) -> u32 {
+    let item = c.items[b.taken[n].item]
+    if item.kind is .Text | .Close { return item.span }
+    for i in 0..n {
+        let before = c.items[b.taken[n - 1 - i].item]
+        if before.kind is .Text | .Open { return before.span }
+        if before.kind is .Close { return c.outer(before.span) }
+    }
+    b.start_span
+}
+/// How much room is taken.
+fn Breaker.width(b: Breaker) -> i64 {
+    let x = b.indent
+    for t in b.taken { x += t.size }
+    x
+}
+
+priv fn Breaker.show_hyphen(mut b: Breaker, n: u64) {
+    b.hyphen = n.to_i64()
+    b.taken[n] = Taken { size: b.taken[n].size + b.hyphen_size, ..b.taken[n] }
+    b.x += b.hyphen_size
+}
+/// Shows a hyphen again if the line ends where it was.
+priv fn Breaker.show_last_hyphen(mut b: Breaker, c: Content) {
+    let n = b.taken.len()
+    while n > 0 {
+        n -= 1
+        if b.taken[n].had_hyphen {
+            b.show_hyphen(n)
+            return
+        }
+        if c.items[b.taken[n].item].kind is .Text | .Tabs | .Box { return }
+    }
+}
+
+/// Spans that open at the end of the line go to the next one.
+fn Breaker.leave_opened(mut b: Breaker, c: Content) {
+    let n = b.taken.len()
+    while n > 0 && c.items[b.taken[n - 1].item].kind is .Open { n -= 1 }
+    if n == 0 || n == b.taken.len() { return }
+    let from = b.taken[n]
+    b.rewind(c, n)
+    b.now = Place { item: from.item, at: from.from, sum: from.sum }
+}
+
+/// Takes away the space that the line ends with, if it isn't kept.
+fn Breaker.drop_last_space(mut b: Breaker, c: Content) {
+    if !(b.tail is .Unknown | .Collapsible) { return }
+    b.tail = .None
+    let n = b.taken.len()
+    while n > 0 {
+        n -= 1
+        let t = b.taken[n]
+        let item = c.items[t.item]
+        match item.kind {
+            .Open | .Close | .Gap | .Nothing | .Break => continue
+            .Box => return
+            .Tabs => {
+                b.tail = .Kept
+                return
+            }
+            .Text => if t.to == t.from { continue }
+        }
+        let last = chars.before(c.text, t.to)
+        if last == 0x3000 { b.tail = .Kept }
+        if !is_tab_or_space(last) { return }
+        if c.look(item.span).space.keeps_spaces() {
+            b.tail = .Kept
+            return
+        }
+        b.cut_space(c, n)
+        b.tail = .Collapsed
+        return
+    }
+}
+priv fn Breaker.cut_space(mut b: Breaker, c: Content, n: u64) {
+    let t = b.taken[n]
+    b.x -= t.size
+    let size = std.num.max(up(b.width_in(c, Taken { to: t.to - 1, ..t })), 0)
+    b.taken[n] = Taken { to: t.to - 1, size, ..t }
+    b.x += size
+}
+/// How wide the text in the line is, with the changes where words are broken.
+fn Breaker.width_in(b: Breaker, c: Content, t: Taken) -> i64 {
+    let width = c.width_of(t.from, t.to)
+    for n in [t.first_change, t.last_change] {
+        if n == 0 { continue }
+        let change = b.changes[(n - 1).to_u64()]
+        if change.to <= t.to { width += change.width - c.width_of(change.from, change.to) }
+    }
+    width
+}

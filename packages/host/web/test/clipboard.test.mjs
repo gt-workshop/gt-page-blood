@@ -16,17 +16,15 @@ pub fn read() -> str needs { std.tasks.Tasks } {
 pub fn read_text() -> str needs { std.tasks.Tasks } {
     provide { host.web.Clipboard } { match try host.Clipboard.read_text() { .Ok(text) => text, .Err(e) => "refused: \${e.detail}" } }
 }
-pub fn write(text: str) -> str needs { std.tasks.Tasks } {
-    provide { host.web.Clipboard } { match try host.Clipboard.write(text) { .Ok(()) => "copied", .Err(e) => "refused: \${e.detail}" } }
+fn told(answer: Result<(), host.NotCopied>) -> str { match answer { .Ok(()) => "copied", .Err(e) => "refused: \${e.detail}" } }
+pub fn write(move text: str, move html: str) -> str needs { std.tasks.Tasks } {
+    provide { host.web.Clipboard } { told(try host.Clipboard.write(.{ text, html })) }
 }
-/// Starts two copies, gives the first one up and ends the second one with this text.
-pub fn copy_late(text: str) -> str needs { std.tasks.Tasks } {
-    provide { host.web.Clipboard } {
-        let (first, second) = (host.Clipboard.begin(), host.Clipboard.begin())
-        host.Clipboard.give_up(first)
-        match try host.Clipboard.finish(second, text) { .Ok(()) => "copied", .Err(e) => "refused: \${e.detail}" }
-    }
-}`,
+pub fn begin(has_html: bool) -> u32 needs { std.tasks.Tasks } { provide { host.web.Clipboard } { host.Clipboard.begin(has_html) } }
+pub fn finish(id: u32, move text: str, move html: str) -> str needs { std.tasks.Tasks } {
+    provide { host.web.Clipboard } { told(try host.Clipboard.finish(id, .{ text, html })) }
+}
+pub fn give_up(id: u32) needs { std.tasks.Tasks } { provide { host.web.Clipboard } { host.Clipboard.give_up(id) } }`,
   ['host', 'host.web']
 );
 
@@ -53,11 +51,18 @@ const modern = () => ({
     asked.push('read text');
     return formats['text/plain'] ?? '';
   },
-  async write([item]) {
-    const blob = await item.data['text/plain'];
-    formats = { 'text/plain': await blob.text() };
+  async write([{ data }]) {
+    asked.push(`write ${Object.keys(data)}`);
+    const written = {};
+    for (const type of Object.keys(data)) {
+      const blob = await data[type];
+      assert.equal(blob.type, type);
+      written[type] = await blob.text();
+    }
+    formats = written;
   },
   async writeText(text) {
+    asked.push('write text');
     formats = { 'text/plain': text };
   },
 });
@@ -96,11 +101,20 @@ test('a page reads every format that there is, and asks for no other', async () 
   assert.equal(await fast.readText(), '');
 });
 
-test('an older browser only gives the text', async () => {
-  const { readText } = modern();
-  use({ readText });
+test('an older browser only gives and takes the text', async () => {
+  const { readText, writeText } = modern();
+  use({ readText, writeText });
   assert.equal(await fast.read(), 'mdx= markdown= html= text=Snow addresses=');
-  assert.deepEqual(asked, ['read text']);
+  assert.equal(await fast.write('Ice', '<i>Ice</i>'), 'copied');
+  const late = await fast.begin(true);
+  assert.deepEqual(asked, ['read text', 'write text']);
+  assert.equal(await fast.finish(late, 'Hail', '<i>Hail</i>'), 'copied');
+  assert.deepEqual(formats, { 'text/plain': 'Hail' });
+  // Firefox once had all of it but the items.
+  use(modern());
+  delete globalThis.ClipboardItem;
+  assert.equal(await fast.write('Rain', '<i>Rain</i>'), 'copied');
+  assert.deepEqual(formats, { 'text/plain': 'Rain' });
 });
 
 test('an empty clipboard has nothing of all that', async () => {
@@ -108,27 +122,47 @@ test('an empty clipboard has nothing of all that', async () => {
   assert.equal(await fast.read(), 'mdx= markdown= html= text= addresses=');
 });
 
+test('a page copies a text, with its looks if it has any', async () => {
+  assert.equal(await fast.write('Ridge', ''), 'copied');
+  assert.deepEqual(formats, { 'text/plain': 'Ridge' });
+  assert.equal(await fast.write('Ridge', '<b>Ridge</b>'), 'copied');
+  assert.deepEqual(formats, {
+    'text/plain': 'Ridge',
+    'text/html': '<b>Ridge</b>',
+  });
+});
+
+test('a copy starts with the click, and what it copies comes later', async () => {
+  const first = await fast.begin(false);
+  const second = await fast.begin(true);
+  assert.deepEqual(asked, ['write text/plain', 'write text/plain,text/html']);
+  assert.equal(await fast.finish(second, 'é', '<b>é</b>'), 'copied');
+  assert.deepEqual(formats, { 'text/plain': 'é', 'text/html': '<b>é</b>' });
+  assert.equal(await fast.finish(first, 'Valley', ''), 'copied');
+  assert.deepEqual(formats, { 'text/plain': 'Valley' });
+  // Each of them is copied once.
+  assert.match(await fast.finish(first, 'Again', ''), /^refused: /);
+  // Nothing complains about a copy without anything.
+  await fast.giveUp(await fast.begin(true));
+  await new Promise((resolve) => setTimeout(resolve));
+  assert.deepEqual(formats, { 'text/plain': 'Valley' });
+});
+
 test('a page hears that it may not read or copy', async () => {
   use({ read: refuse, readText: refuse, write: refuse, writeText: refuse });
+  const copy = await fast.begin(true);
   for (const answer of [
     fast.read(),
     fast.readText(),
-    fast.write('x'),
-    fast.copyLate('x'),
+    fast.write('x', ''),
+    fast.write('x', '<b>x</b>'),
+    fast.finish(copy, 'x', '<b>x</b>'),
   ])
     assert.equal(await answer, 'refused: no permission');
+  await fast.giveUp(await fast.begin(false));
   // A page without a secure address has no clipboard at all.
   use(undefined);
-  for (const answer of [fast.read(), fast.readText(), fast.write('x')])
+  for (const answer of [fast.read(), fast.readText(), fast.write('x', '')])
     assert.match(await answer, /^refused: ./);
-});
-
-test('a page copies a text at once, or one that takes a while', async () => {
-  assert.equal(await fast.write('Ridge'), 'copied');
-  assert.deepEqual(formats, { 'text/plain': 'Ridge' });
-  assert.equal(await fast.copyLate('Valley'), 'copied');
-  assert.deepEqual(formats, { 'text/plain': 'Valley' });
-  delete globalThis.ClipboardItem;
-  assert.equal(await fast.copyLate('River'), 'copied');
-  assert.deepEqual(formats, { 'text/plain': 'River' });
+  await fast.giveUp(await fast.begin(true));
 });

@@ -1,0 +1,86 @@
+// The pasteboards of a Mac: the one that all programs copy to and paste from, and others by a name of their own.
+#import <AppKit/AppKit.h>
+
+// Any thread may use one, but only one at a time.
+#define ALONE @synchronized(NSPasteboard.class)
+
+static NSString *text_of(const uint8_t *text, size_t size) {
+  return [[[NSString alloc] initWithBytes:text length:size encoding:NSUTF8StringEncoding] autorelease];
+}
+static NSPasteboard *board_of(const uint8_t *name, size_t size) {
+  return size ? [NSPasteboard pasteboardWithName:text_of(name, size)] : NSPasteboard.generalPasteboard;
+}
+
+// Some programs, such as Safari, copy a page only as RTF. Browsers make HTML of that.
+static NSData *html_of_rtf(NSData *rtf) {
+  NSAttributedString *text = rtf ? [[[NSAttributedString alloc] initWithRTF:rtf documentAttributes:nil] autorelease] : nil;
+  return [text dataFromRange:NSMakeRange(0, text.length) documentAttributes:@{ NSDocumentTypeDocumentAttribute : NSHTMLTextDocumentType } error:nil];
+}
+static NSData *data_of(NSPasteboard *board, NSPasteboardType type) {
+  if ([type isEqual:NSPasteboardTypeRTF]) return html_of_rtf([board dataForType:type]);
+  if ([type isEqual:NSPasteboardTypeHTML] || [type isEqual:NSPasteboardTypeString])
+    return [[board stringForType:type] dataUsingEncoding:NSUTF8StringEncoding allowLossyConversion:YES];
+  return [board dataForType:type];
+}
+// HTML, plain text and what a page in Chromium has made up, or nil when the system doesn't give them to this program.
+static NSArray<NSData *> *formats_of(NSPasteboard *board) {
+  NSArray *wanted = @[ @[ NSPasteboardTypeHTML, NSPasteboardTypeRTF ], @[ NSPasteboardTypeString ], @[ @"org.chromium.web-custom-data" ] ];
+  NSMutableArray *formats = [NSMutableArray array];
+  for (NSArray *types in wanted) {
+    NSPasteboardType type = nil;
+    for (NSPasteboardType each in types) if (!type && [board.types containsObject:each]) type = each;
+    NSData *data = type ? data_of(board, type) : [NSData data];
+    if (!data) return nil;
+    [formats addObject:data];
+  }
+  return formats;
+}
+
+// Keeps what is on a board now. Returns 0 when this program may not have it.
+uint64_t gt_clip_take(const uint8_t *name, size_t size) {
+  @autoreleasepool {
+    @try {
+      ALONE {
+        NSPasteboard *board = board_of(name, size);
+        NSArray *formats = nil;
+        // Somebody may copy in the middle.
+        for (int tries = 0; tries < 3; tries++) {
+          NSInteger count = board.changeCount;
+          formats = formats_of(board);
+          if (count == board.changeCount) break;
+        }
+        return (uint64_t)(uintptr_t)[formats retain];
+      }
+    } @catch (NSException *problem) {
+      return 0;
+    }
+  }
+}
+// How long a format is: 0 is HTML, 1 plain text, and 2 what a page has made up.
+uint64_t gt_clip_size(uint64_t clip, int32_t format) { return [((NSArray *)(uintptr_t)clip)[(NSUInteger)format] length]; }
+void gt_clip_copy(uint64_t clip, int32_t format, uint8_t *out, size_t room) { [((NSArray *)(uintptr_t)clip)[(NSUInteger)format] getBytes:out length:room]; }
+void gt_clip_free(uint64_t clip) { [(NSArray *)(uintptr_t)clip release]; }
+
+// Puts a text on a board in both formats, or only as plain text when there is no HTML. Returns whether it is there.
+bool gt_clip_put(const uint8_t *name, size_t size, const uint8_t *html, size_t html_size, const uint8_t *text, size_t text_size) {
+  @autoreleasepool {
+    @try {
+      ALONE {
+        NSPasteboard *board = board_of(name, size);
+        NSPasteboardItem *item = [[[NSPasteboardItem alloc] init] autorelease];
+        if (html_size) [item setString:text_of(html, html_size) forType:NSPasteboardTypeHTML];
+        [item setString:text_of(text, text_size) forType:NSPasteboardTypeString];
+        [board clearContents];
+        return [board writeObjects:@[ item ]];
+      }
+    } @catch (NSException *problem) {
+      return false;
+    }
+  }
+}
+// Forgets a board that has a name.
+void gt_clip_drop(const uint8_t *name, size_t size) {
+  @autoreleasepool {
+    if (size) [board_of(name, size) releaseGlobally];
+  }
+}

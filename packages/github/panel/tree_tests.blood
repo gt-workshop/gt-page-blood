@@ -1,0 +1,141 @@
+namespace github
+
+/// A tree by itself, with its files and what it asks for.
+priv struct Forest { tree: FileTree, paths: Paths, work: Work = .{}, loading: str = "", opened: Vec<str> = [] }
+priv fn forest(files: [str], active: Option<str>) -> Forest {
+    let (paths, work) = (Paths.of(files.to_vec()), Work {})
+    Forest { tree: FileTree.of(active, false, mut paths, mut work), paths, work }
+}
+priv const WOOD: [str; 6] = ["README.md", "docs/a.md", "docs/deep/b.md", "docs/deep/c.mdx", "notes/a.md", "zoo.md"]
+priv fn wood() -> Forest { forest(WOOD[..], .None) }
+priv fn Forest.tell(mut f: Forest, move msg: TreeMsg) {
+    f.work.asks = []
+    if f.tree.on(move msg, f.loading, mut f.paths, mut f.work) is .Some(path) { f.opened.push(path) }
+}
+priv fn Forest.press(mut f: Forest, keys: [TreeKey]) { for key in keys { f.tell(.Key(key)) } }
+/// The path of each row, and the one with the cursor.
+priv fn Forest.seen(mut f: Forest) -> Vec<str> { [f.paths.row(f.tree.rows, at).path.clone() for at in 0..f.tree.rows.len()] }
+priv fn Forest.place(f: Forest) -> str { f.paths.row(f.tree.rows, f.tree.index).path.clone() }
+/// What was asked for with the last message.
+priv fn Forest.wishes(f: Forest) -> Vec<str> { [match ask { .Reveal => "reveal", .Focus(.Row) => "row", .Focus(.Search) => "search", _ => "?" } for ask in f.work.asks] }
+
+test "a tree begins closed, or open around the file on the screen" {
+    let f = wood()
+    assert f.seen() == ["docs", "notes", "README.md", "zoo.md"] && f.place() == "docs" && f.wishes() == ["reveal"]
+    let deep = forest(WOOD[..], .Some("docs/deep/b.md"))
+    assert deep.seen() == ["docs", "docs/deep", "docs/deep/b.md", "docs/deep/c.mdx", "docs/a.md", "notes", "README.md", "zoo.md"]
+    assert deep.place() == "docs/deep/b.md" && deep.tree.full_height() == 256.0
+}
+
+test "the arrows go from row to row, and into and out of folders" {
+    let f = wood()
+    f.press([.Up])
+    assert f.place() == "docs" && f.wishes().is_empty()
+    f.press([.Right])
+    // The cursor has a row of its own from now on, and that comes in sight.
+    assert f.seen().len() == 6 && f.place() == "docs" && f.wishes() == ["reveal"]
+    f.press([.Right])
+    assert f.place() == "docs/deep" && f.wishes() == ["row", "reveal"]
+    f.press([.Right, .Right, .Down])
+    assert f.place() == "docs/deep/c.mdx"
+    // A file has nothing inside, and Left goes to the folder around it.
+    f.press([.Right])
+    assert f.place() == "docs/deep/c.mdx" && f.wishes().is_empty()
+    f.press([.Left])
+    assert f.place() == "docs/deep" && f.seen().len() == 8
+    f.press([.Left])
+    assert f.place() == "docs/deep" && f.seen().len() == 6
+    f.press([.Left, .Left])
+    assert f.place() == "docs" && f.seen().len() == 4
+    f.press([.Left])
+    assert f.place() == "docs" && f.wishes().is_empty()
+    f.press([.Last, .Down])
+    assert f.place() == "zoo.md"
+    f.press([.First])
+    assert f.place() == "docs" && f.opened.is_empty()
+    // Enter and Escape mean what they do elsewhere.
+    assert !f.tree.takes(.Enter) && !f.tree.takes(.Escape) && f.tree.takes(.Left)
+}
+
+test "pressing a row opens a folder or a file" {
+    let f = wood()
+    f.tell(.Choose(1))
+    assert f.seen() == ["docs", "notes", "notes/a.md", "README.md", "zoo.md"] && f.place() == "notes" && f.opened.is_empty()
+    f.tell(.Choose(2))
+    f.tell(.Choose(9))
+    assert f.opened == ["notes/a.md"] && f.place() == "notes/a.md"
+    // A file that opens already isn't asked for again.
+    f.loading = "notes/a.md"
+    f.tell(.Choose(2))
+    f.tell(.Enter(4))
+    f.tell(.Enter(9))
+    assert f.opened.len() == 1 && f.place() == "zoo.md"
+    f.tell(.Choose(1))
+    assert f.seen().len() == 4
+}
+
+test "a search finds files in closed folders, and its end leads back" {
+    let f = forest(WOOD[..], .Some("zoo.md"))
+    f.tell(.Search("a.md"))
+    assert f.seen() == ["docs/a.md", "notes/a.md"] && f.place() == "docs/a.md" && f.tree.row_height() == 44.0 && f.wishes() == ["reveal"]
+    f.tell(.SearchKey(.Down))
+    assert f.wishes() == ["row"]
+    f.press([.Down, .Left])
+    assert f.place() == "notes/a.md"
+    f.tell(.SearchKey(.Enter))
+    assert f.opened == ["docs/a.md"] && f.place() == "docs/a.md"
+    f.press([.Escape])
+    assert f.tree.query.is_empty() && f.place() == "zoo.md" && f.wishes() == ["search", "reveal"] && f.tree.row_height() == 32.0
+    f.tell(.Search("nothing like it"))
+    assert f.tree.is_empty() && f.seen().is_empty() && !f.tree.takes(.Down) && !f.tree.takes_in_search(.Enter) && f.tree.takes_in_search(.Escape)
+    f.press([.Down, .Escape])
+    f.tell(.SearchKey(.Enter))
+    assert f.tree.is_empty() && f.opened.len() == 1
+    f.tell(.SearchKey(.Escape))
+    assert f.seen().len() == 4 && f.wishes() == ["reveal"] && !f.tree.takes_in_search(.Escape) && !f.tree.takes_in_search(.Enter)
+    // Spaces alone look for nothing, but there is something to clear.
+    f.tell(.Search("  "))
+    assert !f.tree.is_searching() && f.seen().len() == 4 && f.tree.takes_in_search(.Escape)
+}
+
+test "the file on the screen comes in sight, even out of a search that hides it" {
+    let f = wood()
+    f.tell(.Search("docs"))
+    f.work.asks = []
+    f.tree.follow(false, .Some("docs/deep/b.md"), mut f.paths, mut f.work)
+    assert f.tree.query == "docs" && f.place() == "docs/deep/b.md" && f.wishes() == ["reveal"]
+    f.tree.follow(false, .Some("notes/a.md"), mut f.paths, mut f.work)
+    assert f.tree.query.is_empty() && f.place() == "notes/a.md" && f.seen().len() == 9
+    f.press([.First])
+    f.work.asks = []
+    f.tree.follow(false, .Some("notes/a.md"), mut f.paths, mut f.work)
+    assert f.place() == "docs" && f.wishes().is_empty()
+    // Without a file the tree stays as it is.
+    f.tree.follow(false, .None, mut f.paths, mut f.work)
+    assert f.place() == "docs" && f.seen().len() == 9 && f.wishes().is_empty()
+}
+
+test "the keys have the names that browsers give them" {
+    let names = ["Home", "End", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Escape", "Enter", "a", "home"]
+    assert [TreeKey.of(name) for name in names] == [.Some(.First), .Some(.Last), .Some(.Up), .Some(.Down), .Some(.Left), .Some(.Right), .Some(.Escape), .Some(.Enter), .None, .None]
+}
+
+test "a finger needs higher rows" {
+    let (paths, work) = (Paths.of(WOOD[..].to_vec()), Work {})
+    let t = FileTree.of(.None, true, mut paths, mut work)
+    assert t.row_height() == 44.0 && t.full_height() == 176.0
+}
+
+test "only the rows in sight and the one with the cursor are drawn" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let files: Vec<(str, str)> = [("page-$i.md", "# Page\n") for i in 0..3000]
+    let w = World.with("example/manual", files)
+    w.sign_in_to(.Import)
+    w.pick("example/manual")
+    let most = w.state.tree_rows().len()
+    w.tell(.Tree(.Resize(320.0)))
+    assert w.state.tree_rows().len() < most
+    w.tell(.Tree(.Scroll(32000.0)))
+    let rows = w.state.tree_rows()
+    assert rows[0].place == 0 && rows[0].has_cursor && rows[1].place > 900 && rows[1].place <= 1000 && rows[rows.len() - 1].place >= 1010 && rows.len() < 60
+    assert rows[1].row.position == rows[1].place + 1 && rows[1].row.size == 3000 && w.cursor() == (0, "page-0.md")
+} }

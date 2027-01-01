@@ -1,0 +1,108 @@
+namespace github
+
+priv fn notebook() -> Workspace {
+    Workspace { login: "writer", source: library.Repo { name: "writer/manual", branch: "main", private: true }, repo: "writer/manual", branch: "writer/gt-page/abc123" }
+}
+priv fn new_file(path: str, text: str) -> Edit { Edit { original: .None, ..edit(path, "", text) } }
+priv fn lines_of(edits: [Edit]) -> Vec<Vec<DiffLine>> { provide { std.sys.Clock.Fixed } { [changed_lines(e.original ?? "", e.text) for e in edits] } }
+priv fn push_of(w: Workspace, edits: [Edit]) -> PushForm { PushForm.of(w.clone(), edits.to_vec(), lines_of(edits)) }
+
+test "a review names the new branch and shows every change" {
+    let f = push_of(Workspace { base: .Some("main"), ..notebook() }, [edit("docs/intro.md", "Before", "After"), new_file("docs/<excerpt>.mdx", "<Note />")])
+    let w = f.window()
+    assert w.title == "Review changes for GitHub" && w.command == "Push changes" && w.dismiss == .Some("Cancel") && w.size == .Large
+    assert w.is_destructive && !w.is_disabled && !w.is_dirty && !w.is_busy
+    assert f.summary() == "Push 2 files in one commit. Signed in as @writer" && f.notes() == ["This push creates the branch from main."]
+    assert f.place() == Where { repo: "writer/manual", branch: "writer/gt-page/abc123" } && f.message == "Update 2 files with GT Page"
+    assert f.lines[0] == [DiffLine { mark: .Removed, text: "Before" }, DiffLine { mark: .Added, text: "After" }] && f.lines[1] == [DiffLine { mark: .Added, text: "<Note />" }]
+}
+
+test "a push to a pull request says so, and that checks may run" {
+    let pull = library.Pull { repo: "writer/manual", number: 12345, title: "Add a guide" }
+    let f = push_of(Workspace { repo: "contributor/fork", branch: "docs/intro", pull: .Some(pull), ..notebook() }, [edit("intro.md", "Before", "After")])
+    assert f.place() == Where { repo: "contributor/fork", branch: "docs/intro" } && f.message == "Update intro.md"
+    assert f.summary() == "Commit and push this file. Signed in as @writer"
+    assert f.notes() == ["This push updates pull request writer/manual#12345 and may start CI checks."]
+    let own = push_of(Workspace { is_project: true, published: .Some(1042), ..notebook() }, [edit("intro.md", "Before", "After")])
+    assert own.notes() == ["Pushing to the branch for pull request writer/manual#1042 may start CI checks."]
+}
+
+test "an empty file can be pushed, and without edits there is only Done" {
+    let f = push_of(notebook(), [new_file("docs/<excerpt>.mdx", "")])
+    assert f.lines[0].is_empty() && f.message == "Add <excerpt>.mdx" && !f.window().is_disabled
+    let none = push_of(notebook(), [])
+    assert none.window() == Window { title: "No changes to push", command: "Done", dismiss: .None, size: .Medium }
+    assert none.is_done() && none.summary() == NO_EDITS && none.link().is_empty()
+}
+
+test "a push that failed can be tried again with the same edits" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = at_work()
+    w.write("One two.", "One two three.")
+    w.held = ["Push"]
+    w.go(.Review)
+    assert w.title() == "Review changes for GitHub" && w.window().dismiss is .Some
+    w.do(.Type("  "))
+    assert w.window().is_disabled && w.window().is_dirty
+    w.do(.Submit)
+    assert w.jobs.is_empty()
+    w.do(.Type(" Explain three \n"))
+    w.do(.Submit)
+    assert w.window().is_busy && w.window().working == "Pushing" && w.state.is_at_work() && w.status() == PUSHING_CHANGES
+    // Nothing changes while it is sent, and what someone types in the document isn't part of it.
+    w.do(.Type("Something else"))
+    w.write("three.", "three four.")
+    meanwhile { mut s => s.turns.push(host.Turn { answer: .Err(.Late), ..host.Turn.new(.Get, "$API$MANUAL/git/ref/heads/main", 200, "{}") }) }
+    w.let_go("Push")
+    assert w.error() == Failure.text(.Unavailable) && w.state.connection().status == w.error() && w.status() == PUSH_FAILED && !w.window().is_busy
+    w.do(.Submit)
+    assert w.title() == "Changes pushed" && w.window().dismiss is .None && w.state.connection().status == PENDING
+    let (branch, message) = heads()[1].clone()
+    assert message == "Explain three" && on_github(branch, "guide.md") == "# Guide\n\nOne two three.\n" && w.status() == WAITING_TO_PUSH
+    let .Some(.Push(f)) = w.state.dialog() else { fail Failure.Missing }
+    assert f.link().starts_with("https://github.com/example/manual/commit/") && f.summary().is_empty() && f.place().branch == branch
+    w.do(.Submit)
+    assert w.state.dialog is .None
+} }
+
+test "a push that GitHub doesn't need says so" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = at_work()
+    w.write("One two.", "One two three.")
+    w.wait(300)
+    w.write("three.", "three four.")
+    w.go(.Review)
+    someone_writes(heads()[1].0, "guide.md", "# Guide\n\nOne two three four.\n")
+    w.do(.Submit)
+    let .Some(.Push(f)) = w.state.dialog() else { fail Failure.Missing }
+    assert w.title() == "Already up to date" && f.summary() == SAME_FILES && f.link().is_empty() && w.status() == SAVED_TO_GITHUB
+} }
+
+test "a review that can't be prepared can be tried again" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = at_work()
+    w.write("One two.", "One two three.")
+    w.docs[0].is_whole = false
+    library.Store.remove(w.active, true, .None)?
+    w.held = ["Prepare"]
+    w.go(.Review)
+    assert w.state.waiting() == PREPARING && w.state.dialog() is .None && w.state.window() is .None
+    w.let_go("Prepare")
+    assert w.window() == Window { title: "Review and push", command: "Try again", error: Failure.NotKept(.Unreadable).text() }
+    w.docs[0].is_whole = true
+    w.do(.Submit)
+    assert w.title() == "Review changes for GitHub"
+} }
+
+test "a review is about the edits that there were, and a push goes on without its dialog" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = at_work()
+    w.write("One two.", "One two three.")
+    w.go(.Review)
+    w.held = ["Push"]
+    w.do(.Submit)
+    w.tell(.Close)
+    assert w.state.dialog is .None && w.state.is_pushing() && w.has_job("Push")
+    // A second review of the same edits has to wait for the first.
+    w.go(.Review)
+    w.do(.Submit)
+    assert w.error() == Failure.text(.BadTarget) && w.jobs.len() == 1
+    w.let_go("Push")
+    assert w.status() == SAVED_TO_GITHUB && w.title() == "Review changes for GitHub" && heads().len() == 2
+} }

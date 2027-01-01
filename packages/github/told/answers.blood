@@ -1,0 +1,176 @@
+/// What the made-up GitHub answers.
+namespace github
+
+priv fn with_status(status: u32, body: json.Value) -> Result<host.Response, host.NoAnswer> { .Ok(host.Response { status, body: body.write() }) }
+priv fn found(body: json.Value) -> Result<host.Response, host.NoAnswer> { with_status(200, body) }
+priv fn not_found() -> Result<host.Response, host.NoAnswer> { with_status(404, json.object().done()) }
+priv fn fields(move all: Vec<(str, json.Value)>) -> json.Value {
+    let o = json.object()
+    for (name, value) in move all { o.put(name, value) }
+    o.done()
+}
+
+fn Site.answer(mut s: Site, r: host.Request) -> Result<host.Response, host.NoAnswer> {
+    if r.url.starts_with(LOGIN) { return s.answer_sign_in(r.url[LOGIN.len()..]) }
+    if r.url.starts_with(RAW_SITE) { return s.answer_raw(r.url[RAW_SITE.len()..]) }
+    if !r.url.starts_with("$API/") { return .Err(.Unreachable { detail: "Nobody is there" }) }
+    let address = r.url[API.len()..].clone()
+    let knows_who = r.headers.any { h => h.0 == "Authorization" && h.1 == "Bearer $GIVEN" }
+    // Without a token there are only the public repositories.
+    if !knows_who && (r.headers.any({ h => h.0 == "Authorization" }) || address.starts_with("/user")) { return with_status(401, json.object().done()) }
+    let end = address.find("?") ?? address.len()
+    let parts = decoded_parts(address[0..end])
+    if address == "/user" { return found(fields([("login", json.text(s.login))])) }
+    if address.starts_with("/user/repos?") { return found(json.list([shown_repo(own.info) for own in s.repos if s.is_installed && address.contains("&page=1")])) }
+    if parts.len() < 4 || parts[1] != "repos" { return not_found() }
+    for i in 0..s.repos.len() {
+        if (knows_who || !s.repos[i].info.private) && std.text.eq_ignore_ascii_case(s.repos[i].info.name, "${parts[2]}/${parts[3]}") {
+            return s.repos[i].answer(r, parts[4..], address[end..])
+        }
+    }
+    not_found()
+}
+/// The token that everybody gets.
+priv const GIVEN: str = "private-token"
+/// Where public files are.
+priv const RAW_SITE: str = "https://raw.githubusercontent.com/"
+priv fn path_of(parts: [str]) -> str { std.text.join(parts.to_vec(), "/") }
+
+priv fn Site.answer_sign_in(s: Site, path: str) -> Result<host.Response, host.NoAnswer> {
+    if path == "device/code" {
+        return found(fields([
+            ("device_code", json.text("private-device")), ("user_code", json.text("ABCD-EFGH")), ("verification_uri", json.text(CODE_PAGE))
+            ("expires_in", json.number(900.0)), ("interval", json.number(5.0))
+        ]))
+    }
+    found(if s.is_entered { fields([("access_token", json.text(GIVEN))]) } else { fields([("error", json.text("authorization_pending"))]) })
+}
+/// A public file, where the longest branch that fits has it.
+priv fn Site.answer_raw(s: Site, path: str) -> Result<host.Response, host.NoAnswer> {
+    let parts = decoded_parts(path)
+    for r in s.repos {
+        if r.info.private || parts.len() < 4 || r.info.name != "${parts[0]}/${parts[1]}" { continue }
+        for i in 3..parts.len() {
+            if r.files(path_of(parts[2..i])).get_cloned(path_of(parts[i..])) is .Some(text) { return .Ok(host.Response { status: 200, body: text }) }
+        }
+    }
+    .Ok(host.Response { status: 404, body: "404: Not Found" })
+}
+
+/// An answer about a repository. `path` is what follows its name.
+fn Hosted.answer(mut r: Hosted, request: host.Request, path: [str], query: str) -> Result<host.Response, host.NoAnswer> {
+    let said = json.parse(request.body) ?? json.null()
+    let rest = if path.len() > 1 { path_of(path[1..]) } else { "" }
+    if path.is_empty() { return found(shown_repo(r.info)) }
+    match path[0] {
+        "branches" => found(json.list([fields([("name", json.text(name))]) for (name, _message) in r.branches() if query.contains("&page=1")]))
+        "contents" => if request.method == .Put { r.replace(rest, said) } else { r.answer_file(rest, urls.param(query[1..], "ref") ?? "") }
+        "git" => if request.method == .Get { r.answer_git(path[1..], query) } else { r.change(path[1..], said) }
+        "pulls" => if request.method == .Post { r.open(said) } else { r.answer_pull(rest, query) }
+        _ => not_found()
+    }
+}
+priv fn shown_repo(own: library.Repo) -> json.Value { fields([("full_name", json.text(own.name)), ("default_branch", json.text(own.branch)), ("private", json.boolean(own.private))]) }
+/// The version of a file with this text.
+priv fn version_of(text: str) -> str { hash_of("blob $text") }
+
+priv fn Hosted.answer_file(r: Hosted, path: str, branch: str) -> Result<host.Response, host.NoAnswer> {
+    let text = r.files(branch).get_cloned(path) ?? { return not_found() }
+    found(fields([
+        ("type", json.text("file")), ("path", json.text(path)), ("sha", json.text(version_of(text))), ("size", json.number(bytes_of(text).to_f64()))
+        ("encoding", json.text("base64")), ("content", json.text(std.enc.base64_str(text, .Standard)))
+    ]))
+}
+/// A commit of a single file.
+priv fn Hosted.replace(mut r: Hosted, path: str, said: json.Value) -> Result<host.Response, host.NoAnswer> {
+    let branch = text_at(said, "branch")
+    let old = r.files(branch).get_cloned(path) ?? { return not_found() }
+    if version_of(old) != text_at(said, "sha") { return with_status(409, json.object().done()) }
+    let text = decoded(text_at(said, "content")) ?? ""
+    r.write(branch, path, text)
+    let commit = r.heads.get_cloned(branch) ?? ""
+    found(fields([("content", fields([("sha", json.text(version_of(text)))])), ("commit", fields([("sha", json.text(commit))]))]))
+}
+
+priv fn Hosted.answer_git(mut r: Hosted, path: [str], query: str) -> Result<host.Response, host.NoAnswer> {
+    let name = path_of(path[1..])
+    if path[0] == "ref" { return r.answer_head(name.strip_prefix("heads/") ?? "") }
+    if path[0] == "commits" {
+        let (tree, _message) = r.commits.get_cloned(name) ?? { return not_found() }
+        return found(fields([("sha", json.text(name)), ("tree", fields([("sha", json.text(tree))]))]))
+    }
+    if !query.is_empty() {
+        if !r.heads.contains(name) { return not_found() }
+        return found(fields([("truncated", json.boolean(false)), ("tree", json.list([shown_entry(file, "blob", version_of(text)) for (file, text) in r.files(name).entries()]))]))
+    }
+    let files = r.trees.get_cloned(name) ?? { return not_found() }
+    found(fields([("sha", json.text(name)), ("truncated", json.boolean(false)), ("tree", json.list(r.entries_in(files)))]))
+}
+priv fn Hosted.answer_head(r: Hosted, branch: str) -> Result<host.Response, host.NoAnswer> {
+    let commit = r.heads.get_cloned(branch) ?? { return not_found() }
+    found(fields([("ref", json.text("refs/heads/$branch")), ("object", fields([("type", json.text("commit")), ("sha", json.text(commit))]))]))
+}
+/// What is right inside of a folder. The folders in it can be asked for after that.
+priv fn Hosted.entries_in(mut r: Hosted, files: Map<str, str>) -> Vec<json.Value> {
+    let out: Vec<json.Value> = []
+    let folders: Map<str, Map<str, str>> = Map.new()
+    for (path, text) in files.entries() {
+        let end = path.find("/") ?? {
+            out.push(shown_entry(path, "blob", version_of(text)))
+            continue
+        }
+        let own = folders.get_cloned(path[0..end]) ?? Map.new()
+        own.insert(path[end + 1..].clone(), text.clone())
+        folders.insert(path[0..end].clone(), own)
+    }
+    for (name, inside) in folders.entries() { out.push(shown_entry(name, "tree", r.keep(inside.clone()))) }
+    out
+}
+priv fn shown_entry(path: str, kind: str, sha: str) -> json.Value {
+    fields([("path", json.text(path)), ("type", json.text(kind)), ("mode", json.text(if kind == "tree" { "040000" } else { "100644" })), ("sha", json.text(sha))])
+}
+
+/// The steps of a push.
+priv fn Hosted.change(mut r: Hosted, path: [str], said: json.Value) -> Result<host.Response, host.NoAnswer> {
+    let sha = match path[0] {
+        "trees" => {
+            let files = r.trees.get_cloned(text_at(said, "base_tree")) ?? Map.new()
+            for own in (said.get("tree") ?? json.null()).items() { files.insert(text_at(own, "path"), text_at(own, "content")) }
+            r.keep(move files)
+        }
+        "commits" => r.commit(text_at(said, "tree"), text_at(said, "message"))
+        _ => {
+            let is_new = path.len() == 1
+            let name = if is_new { text_at(said, "ref").strip_prefix("refs/heads/") ?? "" } else { path_of(path[2..]) }
+            if r.heads.contains(name) == is_new { return with_status(422, json.object().done()) }
+            r.heads.insert(name.clone(), text_at(said, "sha"))
+            return r.answer_head(name)
+        }
+    }
+    found(fields([("sha", json.text(sha))]))
+}
+
+priv fn Hosted.answer_pull(r: Hosted, path: str, query: str) -> Result<host.Response, host.NoAnswer> {
+    let head = urls.param(query.strip_prefix("?") ?? "", "head") ?? ""
+    if path.is_empty() { return found(json.list([shown_pull(p) for p in r.pulls if head.ends_with(":${p.branch}")])) }
+    for p in r.pulls {
+        if path == "${p.number}" { return found(shown_pull(p)) }
+        if path == "${p.number}/files" { return found(json.list([fields([("filename", json.text(name)), ("status", json.text("modified"))]) for name in p.files])) }
+    }
+    not_found()
+}
+priv fn Hosted.open(mut r: Hosted, said: json.Value) -> Result<host.Response, host.NoAnswer> {
+    let p = HostedPull { number: 19, title: text_at(said, "title"), repo: r.info.name.clone(), branch: text_at(said, "head"), base: text_at(said, "base") }
+    let shown = shown_pull(p)
+    r.pulls.push(p)
+    with_status(201, shown)
+}
+priv fn shown_pull(p: HostedPull) -> json.Value {
+    fields([
+        ("number", json.number(p.number.to_f64())), ("title", json.text(p.title)), ("state", json.text("open")), ("changed_files", json.number(p.files.len().to_f64()))
+        ("head", side_of(p, p.branch)), ("base", side_of(p, p.base))
+    ])
+}
+priv fn side_of(p: HostedPull, branch: str) -> json.Value { fields([("ref", json.text(branch)), ("repo", fields([("full_name", json.text(p.repo))]))]) }
+/// The names in a path, which are encoded in an address.
+priv fn decoded_parts(path: str) -> Vec<str> { [urls.decode(part) ?? "" for part in path.split("/")] }
