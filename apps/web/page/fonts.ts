@@ -14,7 +14,7 @@ function rulesIn(sheet: CSSStyleSheet) {
   }
 }
 
-/** The rules that name a file: that of the whole font, and then that of its first part. */
+/** The rules that name a file: that of the whole font, and then that of its first part. Another can follow for light letters. */
 export const rulesOf = (file: string) =>
   Array.from(document.styleSheets)
     .flatMap(rulesIn)
