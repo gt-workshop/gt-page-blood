@@ -1,0 +1,180 @@
+namespace doc.markdown
+
+/// An MDX file as a document. Those in the tests have no mistakes.
+priv fn mdx_sample(mut p: doc.Pool, text: str) -> doc.Node {
+    let root = (try read_mdx(mut p, text)).ok() ?? no_document(mut p)
+    assert(p.count(root) > 0 && is_sound(p, root))
+    root
+}
+priv fn is_sound(p: doc.Pool, n: doc.Node) -> bool { (try p.check(n)) is .Ok(_) }
+priv fn no_document(mut p: doc.Pool) -> doc.Node { p.node(.Doc(.Mdx), []) }
+/// Pasted text that has Markdown in it.
+priv fn pasted_sample(mut p: doc.Pool, text: str) -> doc.Node { read_pasted(mut p, text) ?? no_document(mut p) }
+/// The first block of an MDX file.
+priv fn block_sample(mut p: doc.Pool, text: str) -> doc.Node { p.child(mdx_sample(mut p, text), 0) }
+priv fn tag_of(p: doc.Pool, n: doc.Node) -> doc.Element {
+    match p.kind(n) {
+        .MdxComponent(element) | .MdxSpan(element) => element.clone()
+        _ => doc.Element { name: "not an element", open: "", close: "" }
+    }
+}
+priv fn lines_of(lines: Vec<str>) -> str { std.text.join(lines, "\n") }
+
+/// What a Markdown file reads as.
+priv fn read_shown(text: str) -> str {
+    let p = doc.Pool.new()
+    p.show(read(mut p, text))
+}
+
+test "a README opens as blocks, and is written as it was" {
+    let input = lines_of([
+        "# Guide", "", "Read [**Setup**](./docs/setup.md#start \"Guide\") or [jump](#end).", "", "- [x] ~~Install~~"
+        "- [ ] Ship", "", "> [!TIP]", "> Keep this handy.", "", "| Mode | Result |", "| --- | --- |", "| One | Two |", ""
+        "![Build](https://example.org/badge.svg) and ![Diagram](./diagram.png)", "", "Look here[^1].", ""
+        "[^1]: A footnote.", "", "## End"
+    ])
+    let p = doc.Pool.new()
+    let root = read(mut p, "${input.replace("\n", "\r\n")}\r\n")
+    assert(is_sound(p, root))
+    assert(p.kind(root) is .Doc(.Mdx))
+    assert(p.type_of(p.child(root, 0)) is .Heading)
+    let link = p.find_mark(p.marks(p.child(p.child(root, 1), 1)), .Link)
+    assert(link is .Some(.Link { href, title: .Some(title) }) && href == "./docs/setup.md#start" && title == "Guide")
+    assert(p.type_of(p.child(root, 2)) is .BulletList)
+    assert(p.type_of(p.child(root, 3)) is .Blockquote)
+    assert(p.kind(p.child(root, 4)) is .MdxBlock { html: false })
+    assert(write(p, root, .Markdown) == input)
+    assert(write(p, root, .Mdx) == input)
+}
+test "modules, expressions and front matter stay as they are" {
+    let input = lines_of([
+        "---", "title: Guide", "---", "", "import Note from \"./note\"", "", "export const version = 2", ""
+        "# Getting started", "", "Use <Badge value={version} /> in version {version}.", "", "<Note title=\"Setup\">", ""
+        "Read **carefully**.", "", "</Note>"
+    ])
+    let p = doc.Pool.new()
+    let root = mdx_sample(mut p, "$input\n")
+    assert(p.kind(root) is .Doc(.Mdx))
+    assert(p.type_of(p.child(root, 0)) is .MdxBlock)
+    let note = p.last_child(root) ?? root
+    assert(tag_of(p, note).open == "<Note title=\"Setup\">")
+    assert(p.text_content(note) == "Read carefully.")
+    let line = p.child(root, 4)
+    assert(tag_of(p, p.child(line, 1)).open == "<Badge value={version} />")
+    assert(p.has_mark(p.marks(p.child(line, 3)), .MdxInline(false)))
+    assert(write(p, root, .Mdx) == input)
+}
+
+test "ordinary text and addresses aren't Markdown" {
+    let p = doc.Pool.new()
+    let plain = [
+        "Some notes.\n\nSecond paragraph.", "See https://gt.page", "name@example.org", "#123", "people_count", "    indented", ""
+    ]
+    for text in plain { assert(read_pasted(mut p, text) is .None) }
+    for text in ["# a", "a *b*", "- c", "`d`", "<E/>", "[f](#g)", "> h"] { assert(read_pasted(mut p, text) is .Some(_)) }
+}
+test "a file with nothing in it has an empty paragraph" {
+    assert(read_shown("") == "doc(paragraph)")
+    assert(read_shown("\n\n") == "doc(paragraph)")
+    assert(read_shown("[a]: b") == "doc(mdx_block(\"[a]: b\"))")
+}
+test "a byte order mark and other line endings don't count" {
+    assert(read_shown("\u{feff}# a\r\rb\r\nc") == "doc(heading(\"a\"), paragraph(\"b\\nc\"))")
+}
+test "addresses that aren't safe go away, and the same mark inside of itself counts once" {
+    let text = "*A *second* style* and [plain](javascript:alert) ![bad](data:text/html,hi)"
+    let p = doc.Pool.new()
+    let root = read(mut p, text)
+    assert(is_sound(p, root))
+    assert(write(p, root, .Markdown) == "*A second style* and plain bad")
+}
+test "badges and comments are source, which is JSX in MDX" {
+    let text = lines_of([
+        "<!-- Project badge -->", "", "<div align=\"center\">"
+        "  <a href=\"guide.md\"><img alt=\"Guide\" src=\"https://example.org/badge.svg\"></a>", "</div>", "", "First<br>Second"
+    ])
+    let p = doc.Pool.new()
+    let root = read(mut p, text)
+    assert(write(p, root, .Markdown) == text)
+    let mdx = write(p, root, .Mdx)
+    assert(mdx.contains("{/* Project badge */}"))
+    assert(mdx.contains("badge.svg\" /></a>"))
+    assert(mdx.contains("First<br />Second"))
+    let _ = mdx_sample(mut p, mdx)
+}
+test "braces in pasted text are text, and a fence keeps what it says" {
+    let text = lines_of([
+        "# Config", "", "Use {name}.", "", "~~~js title=\"`index`\"", "import setup from \"./setup\"", "~~~"
+    ])
+    let p = doc.Pool.new()
+    let root = pasted_sample(mut p, text)
+    let mdx = write(p, root, .Mdx)
+    assert(mdx == text.replace("{name}", "\\{name\\}"))
+    assert(p.eq(mdx_sample(mut p, mdx), root))
+}
+
+test "tabs can be edited in MDX, in Markdown and in pasted text" {
+    let text = lines_of([
+        "<Tabs items={['npm', 'yarn']}>", "  <Tab value=\"npm\">", "    ```bash", "    npm i", "    ```", "  </Tab>", ""
+        "  <Tab value=\"yarn\">Install **Yarn**</Tab>", "</Tabs>"
+    ])
+    let p = doc.Pool.new()
+    for root in [mdx_sample(mut p, text), read(mut p, text), pasted_sample(mut p, text)] {
+        let group = p.child(root, 0)
+        let tag = doc.Element { name: "Tabs", open: "<Tabs items={['npm', 'yarn']}>", close: "</Tabs>", indented: true }
+        assert(tag_of(p, group) == tag)
+        assert(p.show(p.child(group, 0)) == "mdx_component(code_block(\"npm i\"))")
+        assert(p.show(p.child(group, 1)) == "mdx_component(paragraph(\"Install \", strong(\"Yarn\")))")
+        assert(p.kind(p.child(p.child(group, 0), 0)) is .CodeBlock { info } && info == "bash")
+    }
+}
+test "tabs that follow each other are components without a blank line too" {
+    let p = doc.Pool.new()
+    for space in ["", "\n  ", "\n\n  "] {
+        let group = block_sample(mut p, "<Tabs>$space<Tab>First</Tab>$space<Tab>Second</Tab>$space</Tabs>")
+        assert(p.count(group) == 2)
+        for i in 0..2 { assert(tag_of(p, p.child(group, i)).name == "Tab" && tag_of(p, p.child(group, i)).compact) }
+    }
+}
+test "elements keep their tags exactly" {
+    let open = "<Box.Card active={a => a > 2} icon={<Icon />} {...props}>"
+    let p = doc.Pool.new()
+    let fragment = block_sample(mut p, lines_of(["<>", open.clone(), "<Child />", "<Empty></Empty>", "</Box.Card >", "</>"]))
+    assert(tag_of(p, fragment).name.is_empty() && tag_of(p, fragment).open == "<>" && tag_of(p, fragment).close == "</>")
+    let card = p.child(fragment, 0)
+    assert(tag_of(p, card).open == open && tag_of(p, card).close == "</Box.Card >")
+    assert(tag_of(p, p.child(card, 0)).open == "<Child />" && tag_of(p, p.child(card, 0)).close.is_empty())
+    assert(p.show(card) == "mdx_component(mdx_component, mdx_component(paragraph))")
+}
+test "components inside of other Markdown are read in every way" {
+    let texts = [
+        "> <Catalog.Notice>Restocked</Catalog.Notice>", "- <Catalog.Notice>Restocked</Catalog.Notice>"
+        "Now **<Catalog.Notice>Restocked</Catalog.Notice>** here"
+        "<section>\n  <Catalog.Notice>Restocked</Catalog.Notice>\n</section>"
+    ]
+    let p = doc.Pool.new()
+    for text in texts {
+        let root = mdx_sample(mut p, text)
+        assert(p.eq(read(mut p, text), root))
+        assert(p.eq(pasted_sample(mut p, text), root))
+        let found = ""
+        p.descendants(root) { n, _, _, _ =>
+            if tag_of(p, n).name == "Catalog.Notice" { found = p.text_content(n) }
+            true
+        }
+        assert(found == "Restocked")
+    }
+}
+test "examples of code and ordinary HTML don't make MDX of Markdown" {
+    let text = "Use {name}.\n\n```mdx\n<Tabs items={[]}/>\n```\n\n<div>Hello</div>"
+    let p = doc.Pool.new()
+    for root in [read(mut p, text), pasted_sample(mut p, text)] {
+        assert(p.text_content(p.child(root, 0)) == "Use {name}.")
+        assert(p.kind(p.child(root, p.count(root) - 1)) is .MdxBlock { html: true })
+    }
+}
+test "a mistake has its place" {
+    let p = doc.Pool.new()
+    let wrong = try read_mdx(mut p, "a\n\n<Note>\n\n</Other>")
+    assert(wrong is .Err(m) && m.line == 5 && m.column == 1)
+}

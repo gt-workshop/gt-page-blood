@@ -99,8 +99,9 @@ test('what is checked again after an edit', async () => {
   let parts = 0;
   for (let round = 0; round < 600; round++) {
     const lines = 1 + below(60);
+    // Now and then a paragraph is longer than what is sent otherwise.
     let text = Array.from({ length: lines }, () =>
-      prose(below(40)).replaceAll('\n', ' ')
+      prose(below(maybe(200) ? 4000 : 40)).replaceAll('\n', ' ')
     ).join('\n');
     const versions = [];
     const answers = [];

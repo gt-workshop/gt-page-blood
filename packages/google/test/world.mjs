@@ -49,6 +49,9 @@ export class Time {
 
 const CODES = ['unavailable', 'unavailable', 'limit', 'denied', 'missing', 'expired', 'invalid', 'conflict'];
 
+/** Whether no character of a text is cut in half. A Blood `str` can't hold half of one. */
+export const isWhole = (text) => text.isWellFormed();
+
 /** Google with two documents, for one of the sessions. */
 export class Google {
   /** What was asked, with the time and everything that came along. */
@@ -96,6 +99,8 @@ export class Google {
     const copy = structuredClone(docs.tabs);
     try {
       docs.update(requests);
+      // Google refuses a change that cuts a character in half, which one for an older revision can do here.
+      for (const { units } of docs.tabs) if (!isWhole(units.map(({ text = ' ' }) => text).join(''))) throw new Error('This cuts a character');
     } catch {
       docs.tabs = copy;
       throw new GoogleError('invalid');
