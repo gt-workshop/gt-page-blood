@@ -196,7 +196,7 @@ static void correct_stripes(const Settings *s, uint32_t shade, size_t count) {
 bool draw_pixels(const Face *face, Letters *letters, uint32_t glyph, uint32_t quarter, uint32_t shade, Covered *out) {
   const Settings *s = settings_now();
   const Way smooth = way_of(face), rough = { ROUGH, smooth.measured, smooth.size };
-  const int kind = s->has_stripes ? STRIPED : WHOLE;
+  const int kind = s->has_stripes && !face->is_grey ? STRIPED : WHOLE;
   RECT edges;
   Pixels *drawn = analyze(face, letters, glyph, quarter, &smooth, kind, &edges);
   // DirectWrite says that nothing is there when a letter is too small or too large for it to be smooth.
