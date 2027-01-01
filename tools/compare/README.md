@@ -68,6 +68,8 @@ random › 4711 › press Enter
 
 `pnpm compare:app "random 4711"` plays that scene again, as long as nobody changes what scenes are made of. What it finds deserves a scene of its own in [scenes](scenes) or a test of the package. A difference has to be there with a little more time between the steps as well: when a color has faded one frame later than in the original, nobody sees it. The documents and steps are made in [random.mjs](random.mjs).
 
+`--random-google 50` makes up documents of Google Docs instead, which somebody writes in with the app while somebody else does the same: with suggestions, chips, pictures, tables and comments. `"random google 4711"` is one of them, and they are made in [random-google.mjs](random-google.mjs).
+
 Chance finds some things again and again that nobody has to mend, such as a text that jumps in the original. They stand in [known.mjs](known.mjs), with the reason, and count as “on purpose”.
 
 ## In the engines of Safari and Firefox
@@ -160,7 +162,7 @@ GT Page in a native window has no browser in it: our own code finds the place of
 - **Contrast themes.** With `media: { forcedColors: 'active' }` Chrome has one of two fixed themes, the one for dark pages if the scene also says `colorScheme: 'dark'`. The window gets the same colors, see [contrast.blood](../../packages/page/native/trial/contrast.blood). [contrast.mjs](scenes/contrast.mjs) has scenes about that, and `--contrast dark` plays all others with such a theme too.
 - **Only in a browser.** Scenes about a phone, a saved editor, an address, parts of the program that load later or Google's own windows are left out, and so are those that say why with `native: { needs: 'why' }`. `--list` has all the reasons.
 
-`--random 20` plays scenes that chance makes up here too, and `"random 4711"` plays that one again, as above. What somebody does in them depends on what is in the page, so the original plays first. Each click, key and drag is noted there, with its points and with how far everything was scrolled, and the window does the same again: see [native/random.mjs](native/random.mjs).
+`--random 20` and `--random-google 20` play scenes that chance makes up here too, and `"random 4711"` plays that one again, as above. What somebody does in them depends on what is in the page, so the original plays first. Each click, key and drag is noted there, with its points and with how far everything was scrolled, and the window does the same again: see [native/random.mjs](native/random.mjs).
 
 It only works on a Mac so far. The first run builds [the program](../../packages/page/native/trial) and plays everything in Chrome, which takes some minutes. What Chrome showed is kept, as above.
 

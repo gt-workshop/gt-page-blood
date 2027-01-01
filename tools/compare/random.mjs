@@ -55,7 +55,7 @@ export class Dice {
   }
 }
 
-const SENTENCES = [
+export const SENTENCES = [
   'The river was very cold.',
   'Two boats were repaired by Sam.',
   'We really hope so.',
@@ -65,7 +65,14 @@ const SENTENCES = [
   '家 is a house, and 👩‍👩‍👧 live there.',
   'Although it rained for most of the morning, the people who had come from the other side of the river to see the old boats stayed until the evening and talked about the years when the harbor was full.',
 ];
-const WORDS = ['boats', 'really good', 'a', 'was written', 'Ada’s', 'über'];
+export const WORDS = [
+  'boats',
+  'really good',
+  'a',
+  'was written',
+  'Ada’s',
+  'über',
+];
 /** In the order in which the original keeps them. */
 const MARKS = ['em', 'strong', 'underline', 'strike', 'code'];
 
@@ -401,7 +408,7 @@ export async function loading({ page, reload }) {
 }
 
 /** What somebody does, as `{ name, act }`. What `act` gives is added to the name. */
-function step(dice) {
+export function step(dice) {
   const time = dice.one([0, 50, 300, 1000, 1000, 1000]);
   const spot = [dice.roll(), dice.roll()];
   const part = dice.roll();
@@ -563,29 +570,11 @@ function step(dice) {
   ])();
 }
 
-/**
- * A scene that can lose single blocks and steps. The new version shows a letter first, and what is around the document
- * one frame later, so there is a `pause` after each step.
- */
-const build = (number, look, blocks, steps, pause = 100) => ({
-  group: look.device ? `random on a ${look.device}` : 'random',
-  name: String(number),
-  isRandom: true,
-  blocks,
-  steps,
-  look: [
-    look.isMdx ? 'an MDX document' : 'a document',
-    look.device
-      ? `a ${look.device}`
-      : `a window of ${look.scene.size.join(' × ')}`,
-    look.scene.theme,
-  ]
-    .filter(Boolean)
-    .join(', '),
-  ...look.scene,
+/** The documents of a scene, the first of which has these blocks. */
+const keeping = (blocks, { isMdx }) => ({
   stored: {
     documents: library(
-      look.isMdx
+      isMdx
         ? {
             title: 'notes.mdx',
             importFormat: 'mdx',
@@ -596,7 +585,32 @@ const build = (number, look, blocks, steps, pause = 100) => ({
     ),
     settings: { 'document-folders': [{ path: 'Letters', files: [] }] },
   },
+});
+
+/**
+ * A scene that can lose single blocks and steps. The new version shows a letter first, and what is around the document
+ * one frame later, so there is a `pause` after each step. A `look` of another sort has its own `group`, says `what` the
+ * document is, makes the scene that can `hold` the blocks, and tells how somebody gets to `open` it.
+ */
+export const build = (number, look, blocks, steps, pause = 100) => ({
+  group: look.group ?? (look.device ? `random on a ${look.device}` : 'random'),
+  name: String(number),
+  isRandom: true,
+  blocks,
+  steps,
+  look: [
+    look.what ?? (look.isMdx ? 'an MDX document' : 'a document'),
+    look.device
+      ? `a ${look.device}`
+      : `a window of ${look.scene.size.join(' × ')}`,
+    look.scene.theme,
+  ]
+    .filter(Boolean)
+    .join(', '),
+  ...look.scene,
+  ...(look.hold ?? keeping)(blocks, look),
   async play(person) {
+    await look.open?.(person);
     await person.capture('at first');
     for (const { name, act } of steps) {
       const what = await act(person);

@@ -22,6 +22,7 @@ import { known } from './known.mjs';
 import { original } from './original.mjs';
 import { play } from './play.mjs';
 import { touchScene } from './random-finger.mjs';
+import { googleScene } from './random-google.mjs';
 import { explore, randomScene, randomScenes, recipe } from './random.mjs';
 import { loadScenes } from './scenes.mjs';
 
@@ -42,6 +43,7 @@ const { values: options, positionals: words } = parseArgs({
     unchecked: { type: 'boolean' },
     fresh: { type: 'boolean' },
     random: { type: 'string' },
+    'random-google': { type: 'string' },
     on: { type: 'string', multiple: true },
     part: { type: 'string' },
     build: { type: 'boolean' },
@@ -68,7 +70,7 @@ const plain = (text) =>
 let scenes = (await loadScenes()).filter(({ name, group }) =>
   words.length
     ? words.some((word) => plain(`${group} ${name}`).includes(plain(word)))
-    : !options.random
+    : !options.random && !options['random-google']
 );
 if (options.on) scenes = options.on.flatMap((name) => on(name, scenes));
 for (const word of words) {
@@ -76,6 +78,8 @@ for (const word of words) {
     /^random (?:on a ([a-z ]+) )?(\d+)$/.exec(plain(word)) ?? [];
   if (name) scenes.push(touchScene(Number(number), name));
   else if (number) scenes.push(randomScene(Number(number)));
+  const [, google] = /^random google (\d+)$/.exec(plain(word)) ?? [];
+  if (google) scenes.push(googleScene(Number(google)));
 }
 if (options.random)
   for (const name of options.on ?? [undefined])
@@ -85,6 +89,8 @@ if (options.random)
         name && ((number) => touchScene(number, name))
       )
     );
+if (options['random-google'])
+  scenes.push(...randomScenes(Number(options['random-google']), googleScene));
 if (!scenes.length) {
   console.error(
     `No scene is called “${words.join('” or “')}”. --list shows all.`
