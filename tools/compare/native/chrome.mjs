@@ -1,0 +1,85 @@
+// Plays a scene in the original's app, in a browser whose pixels are as small as those of the native window, and keeps
+// pictures and places.
+import { createRequire } from 'node:module';
+import { openClipboard } from '../clipboard.mjs';
+import { play } from '../play.mjs';
+import { read } from './read.mjs';
+
+const require = createRequire(
+  new URL('../../../apps/web/package.json', import.meta.url)
+);
+const { chromium } = require('playwright-core');
+
+/**
+ * A browser that draws two pixels for each point, as a Mac's own display has them. When it only pretends to, which is
+ * what Playwright makes of a scale, letters have other edges.
+ */
+export async function openBrowser() {
+  const browser = await chromium.launch({
+    headless: true,
+    args: [
+      '--disable-partial-raster',
+      '--force-device-scale-factor=2',
+      '--host-resolver-rules=MAP localhost localhost, MAP * ~NOTFOUND',
+    ],
+  });
+  const clipboard = await openClipboard(browser);
+  const newContext = browser.newContext.bind(browser);
+  browser.newContext = async (options) => {
+    const context = await newContext(options);
+    const newPage = context.newPage.bind(context);
+    context.newPage = async () => {
+      const page = await newPage();
+      const devtools = await context.newCDPSession(page);
+      const measure = ({ width, height }) =>
+        devtools.send('Emulation.setDeviceMetricsOverride', {
+          width,
+          height,
+          deviceScaleFactor: 0,
+          mobile: false,
+          screenWidth: width,
+          screenHeight: height,
+        });
+      const resize = page.setViewportSize.bind(page);
+      page.setViewportSize = async (size) => {
+        await resize(size);
+        await measure(size);
+      };
+      await measure(options.viewport);
+      page.takePicture = async () => {
+        const { data } = await devtools.send('Page.captureScreenshot', {
+          format: 'png',
+          optimizeForSpeed: true,
+        });
+        return Buffer.from(data, 'base64');
+      };
+      return page;
+    };
+    return context;
+  };
+  return { browser, clipboard };
+}
+
+/** Plays a scene. Gives its captures, each with a name, a picture and the places of everything, and why it ended early. */
+export async function playInChrome(scene, app, opened) {
+  const captures = [];
+  const act = async (person) => {
+    const capture = async (name = scene.name) => {
+      await person.wait(0);
+      captures.push({
+        name,
+        picture: await person.page.takePicture(),
+        places: await person.page.evaluate(read),
+      });
+    };
+    if (scene.play) await scene.play({ ...person, capture });
+    else await capture();
+  };
+  const side = { name: 'original', url: app.url, computer: app.computer };
+  const { failure } = await play(
+    { ...scene, app: scene.app ?? {}, play: act },
+    side,
+    opened
+  );
+  return { captures, failure: failure?.message };
+}
