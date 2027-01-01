@@ -1,15 +1,16 @@
 # How fast GT Page is
 
-Measures how long a page takes to open, to show a letter, to grade a text and to open again, in our version and in [the original](../../README.md#the-original).
+Measures how long GT Page takes to open, to show a letter, to grade a text and to open again: our website, [the original](../../README.md#the-original)'s, and [our app for computers](#the-app).
 
 ```sh
-pnpm bench:app                            # builds both, and measures each five times
+pnpm bench:app                            # builds both websites, and measures each five times
+pnpm bench:desktop                        # builds the app for this computer, and measures that
 pnpm bench:app --runs 9 --check           # fails if ours is over a limit
 node tools/bench/run.mjs --only ours      # what `pnpm build:web` has built before, without the original
 node tools/bench/run.mjs --json           # all numbers, for another program
 ```
 
-Leave the computer alone meanwhile: other programs make all of these numbers worse. Windows stay hidden. It needs Google Chrome.
+Leave the computer alone meanwhile: other programs make all of these numbers worse. Windows stay hidden. The websites need Google Chrome.
 
 | Name           | What it measures                                                                                               |  Limit in ms |
 | -------------- | -------------------------------------------------------------------------------------------------------------- | -----------: |
@@ -29,9 +30,15 @@ The work, the way of measuring and the limits are those of [the original's bench
 
 The limits are for ours alone. They leave room for the computers that run [our checks](../../.github/workflows/check.yml), and a good result is far below them.
 
+## The app
+
+[The app's run](window.mjs) has the same steps and the same limits as [that of a page](page.mjs), in a window that nobody sees. It tells the app [at its door](../../apps/native/test/smoke/door.ts) what to do, and the next answer comes once the window has handed a new picture to the system. So `coldStart` and `reopen` begin with the start of the program, and each letter of `typing` includes the two ways to the door and back, which take about a millisecond. `APP=PATH` measures an app that was built somewhere else.
+
+[The workflow for the app](../../.github/workflows/app.yml) measures it on a Mac, on Windows and on Linux. The last two have no graphics card there and draw with the processor, so only the Mac has to keep the limits.
+
 ## Another version
 
-[versions.mjs](versions.mjs) lists what can be measured. An entry says how to start it, and gives a function for one run, which returns the numbers above. The native app gets its entry there: it has to drive a window instead of a page, in [the same steps](page.mjs).
+[versions.mjs](versions.mjs) lists what can be measured. An entry says how to start it, and gives a function for one run, which returns the numbers above.
 
 ## gt-grader
 
