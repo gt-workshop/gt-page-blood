@@ -1,0 +1,108 @@
+// Presses keys in Chrome as somebody at this computer would. On a Mac, every program asks the system what a key is for in a
+// text. Playwright has a copy of that table, which is wrong for pages, so this one asks the system's own.
+import { execFileSync } from 'node:child_process';
+
+export const isMac = process.platform === 'darwin';
+
+/** The numbers that browsers have for keys, and what a Mac has in their place. */
+const KEYS = {
+  Backspace: [8, '\x7f'],
+  PageUp: [33, '\uf72c'],
+  PageDown: [34, '\uf72d'],
+  End: [35, '\uf72b'],
+  Home: [36, '\uf729'],
+  ArrowLeft: [37, '\uf702'],
+  ArrowUp: [38, '\uf700'],
+  ArrowRight: [39, '\uf703'],
+  ArrowDown: [40, '\uf701'],
+  Delete: [46, '\uf728'],
+};
+const OTHERS = {
+  Tab: 9,
+  Enter: 13,
+  Escape: 27,
+  ' ': 32,
+  Insert: 45,
+  F13: 124,
+  '-': 189,
+  '.': 190,
+};
+const HELD = { Shift: 'shift', Control: 'ctrl', Alt: 'alt', Meta: 'meta' };
+
+const codeOf = (key) =>
+  KEYS[key]?.[0] ?? OTHERS[key] ?? key.toUpperCase().charCodeAt(0);
+
+/** What a browser says about a key with the name that Playwright has for it, such as `Alt+Shift+ArrowLeft`. */
+export function keyOf(name) {
+  const parts = name.split(/\+(?=.)/);
+  const key = parts.pop();
+  const held = parts.map((part) => [HELD[part], true]);
+  return { key, code: codeOf(key), ...Object.fromEntries(held) };
+}
+
+/** The system's table: for a key and the signs of what is held down, sorted, the names of methods. */
+function readTable() {
+  const file =
+    '/System/Library/Frameworks/AppKit.framework/Resources/StandardKeyBinding.dict';
+  const args = ['-convert', 'json', '-o', '-', file];
+  const table = JSON.parse(execFileSync('plutil', args, { encoding: 'utf8' }));
+  return new Map(
+    Object.entries(table).map(([keys, methods]) => [
+      [...keys.slice(0, -1)].sort().join('') + keys.at(-1),
+      [methods].flat(),
+    ])
+  );
+}
+const table = isMac ? readTable() : undefined;
+/** Chrome has other names for these. */
+const RENAMED = {
+  pageUp: 'MovePageUp',
+  pageDown: 'MovePageDown',
+  pageUpAndModifySelection: 'MovePageUpAndModifySelection',
+  pageDownAndModifySelection: 'MovePageDownAndModifySelection',
+};
+/** The commands that a Mac has for a key and Chrome does. It leaves out those that write something. */
+function commandsOf({ key, shift, ctrl, alt, meta }) {
+  const isLetter = key.length === 1;
+  const char = KEYS[key]?.[1] ?? (shift ? key.toUpperCase() : key);
+  const signs = (hasShift) =>
+    (hasShift && !isLetter ? '$' : '') +
+    (meta ? '@' : '') +
+    (ctrl ? '^' : '') +
+    (alt ? '~' : '');
+  // Where the system has nothing with Shift, it takes what is there without.
+  const methods =
+    table.get(signs(shift) + char) ?? table.get(signs(false) + char) ?? [];
+  return methods
+    .map((method) => method.replace(/:$/, ''))
+    .filter((method) => !method.startsWith('insert'))
+    .map((method) => RENAMED[method] ?? method);
+}
+
+/** Presses a key with what is held down, and lets go of all. */
+export async function press(page, devtools, k) {
+  const held = Object.keys(HELD).filter((name) => k[HELD[name]]);
+  // All others write something, or stand in a menu.
+  const isForText = k.key in KEYS || (k.key.length === 1 && k.ctrl);
+  if (!isMac || !isForText)
+    return page.keyboard.press([...held, k.key].join('+'));
+  for (const name of held) await page.keyboard.down(name);
+  await send(devtools, k, commandsOf(k));
+  for (const name of held.reverse()) await page.keyboard.up(name);
+}
+/** Lets Chrome do some commands by their names, for a key that has no other use. */
+export const run = (devtools, commands) =>
+  send(devtools, { key: 'F13' }, commands);
+
+async function send(devtools, { key, shift, ctrl, alt, meta }, commands) {
+  const event = {
+    key,
+    code: /^[a-z]$/i.test(key) ? `Key${key.toUpperCase()}` : key,
+    windowsVirtualKeyCode: codeOf(key),
+    modifiers:
+      (alt ? 1 : 0) + (ctrl ? 2 : 0) + (meta ? 4 : 0) + (shift ? 8 : 0),
+  };
+  const down = { type: 'rawKeyDown', ...event, commands };
+  await devtools.send('Input.dispatchKeyEvent', down);
+  await devtools.send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
+}
