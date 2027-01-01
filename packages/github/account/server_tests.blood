@@ -17,10 +17,7 @@ priv fn refused(method: host.Method, path: str, status: u32) -> host.Turn { host
 /// An answer that got lost.
 priv fn lost(method: host.Method, path: str) -> host.Turn { host.Turn { method, url: "$API$path", answer: .Err(.Unreachable { detail: "a detail of the network" }) } }
 
-priv fn sign_in() needs { host.Secrets, Session } fails { Failure } {
-    try { host.Secrets.set(TOKEN, "a-token")? } catch { host.Locked { .. } => fail .Locked }
-    Session.begin(WRITER)
-}
+priv fn sign_in() needs { Session } { let _ = Session.begin(Session.round(), WRITER, Secret { text: "a-token" }) }
 
 /// The requests so far, such as `Get /user`.
 priv fn asked() -> Vec<str> needs { host.Asked } {
@@ -30,8 +27,8 @@ priv fn asked() -> Vec<str> needs { host.Asked } {
 priv fn sent() -> Vec<str> needs { host.Asked } { [r.body.replace("\"", "'") for r in host.Asked.requests() if !r.body.is_empty()] }
 
 test "every request says whose it is, and nothing follows a redirect" {
-    provide { host.Net.Stocked([told("/repos/owner/docs", "{}")]), host.Secrets.Brief, Session.Brief } {
-        sign_in()?
+    provide { host.Net.Stocked([told("/repos/owner/docs", "{}")]), Session.Brief } {
+        sign_in()
         let me = account()?
         let _ = me.get("/repos/owner/docs")?
         let r = host.Asked.requests()[0].clone()
@@ -64,11 +61,20 @@ test "what each status means" {
     }
 }
 
-test "a token is never in a text" {
-    provide { host.Net.Stocked([lost(.Get, "/repos/owner/docs")]), host.Secrets.Brief, Session.Brief } {
-        sign_in()?
-        let .Err(why) = try repo("owner/docs") else { assert false }
-        assert why == .Unavailable
-        for text in ["$why", why.text()] { assert !text.contains("a-token") && !text.contains("detail") }
+test "a token is never in a text, even if the server says it" {
+    let url = "$API/repos/owner/docs"
+    let echo = quoted("{'message': 'Nobody knows a-token', 'full_name': 'a-token'}")
+    let answers: Vec<Result<host.Response, host.NoAnswer>> = [
+        .Err(.Unreachable { detail: "a-token" }), .Err(.Late), .Err(.TooLong), .Ok(host.Response { status: 200, body: "a-token" })
+    ]
+    for status in [200u32, 400, 401, 403, 404, 409, 422, 429, 500] {
+        answers.push(.Ok(host.Response { status, body: echo.clone(), headers: [("x-token", "a-token")] }))
+    }
+    for answer in move answers {
+        provide { host.Net.Stocked([host.Turn { method: .Get, url: url.clone(), answer }]), Session.Brief } {
+            sign_in()
+            let .Err(why) = try repo("owner/docs") else { assert false }
+            assert !"$why ${why.text()}".contains("a-token")
+        }
     }
 }

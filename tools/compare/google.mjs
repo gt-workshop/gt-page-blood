@@ -332,6 +332,7 @@ export async function openInApp(person, id) {
 export const byLink = (scene) => ({
   ...scene,
   native: {
+    ...scene.native,
     address: undefined,
     async play(person) {
       await pasteLink(person, scene.address);

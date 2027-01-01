@@ -83,7 +83,7 @@ struct Writer { pool: doc.Pool, state: doc.State, hands: Hands, now: u64 = 0, ca
 
 /// What is selected after some keys such as `Shift+ArrowLeft End`. The document is written as `some text|{image}|a {object}|> quote|
 /// # code|= component|+ closed accordion|~ tab that isn't open`, and what is selected before as `3`, `1-3` or `node 4`. A picture
-/// can have an address, as in `{image a.png}`. In a text there can also be a `{picture}` and a `{break}`.
+/// can have an address, as in `{image a.png}`. In a text there can also be a `{picture}`, a `{break}` and `{em words}` with a mark.
 priv fn pressed(text: str, selection: str, names: str) -> str {
     let w = writer(text, selection)
     w.press(names)
@@ -155,8 +155,8 @@ priv fn words(mut p: doc.Pool, text: str) -> Vec<doc.Node> {
                 out.push(p.text_node(part[1..].clone(), link))
             }
             _ if part.starts_with("[") => {
-                let inside = p.words(part[1..].clone())
-                out.push(p.node(.MdxSpan(doc.Element { name: "b", open: "<b>", close: "</b>" }), [inside]))
+                let inside: Vec<doc.Node> = if part.len() > 1 { [p.words(part[1..].clone())] } else { [] }
+                out.push(p.node(.MdxSpan(doc.Element { name: "b", open: "<b>", close: "</b>" }), move inside))
             }
             "{object" => out.push(p.node(.GoogleObject { id: "1", label: "Chart" }, []))
             "{break" => out.push(p.node(.HardBreak, []))
@@ -165,10 +165,31 @@ priv fn words(mut p: doc.Pool, text: str) -> Vec<doc.Node> {
                 out.push(p.with_marks(line, marks))
             }
             "{picture" => out.push(p.node(.GoogleImage { src: "a.png", alt: "", id: "1", width: .None, height: .None }, []))
-            _ => out.push(p.words(part))
+            _ => out.push(with_mark(mut p, part))
         }
     }
     out
+}
+/// A text that may have the name of a mark in front of it.
+priv fn with_mark(mut p: doc.Pool, part: str) -> doc.Node {
+    for (name, mark) in [("{em ", doc.Mark.Em), ("{strong ", doc.Mark.Strong), ("{strike ", doc.Mark.Strike)] {
+        let text = part.strip_prefix(name) ?? continue
+        let marks = p.mark_set([mark.clone()])
+        return p.text_node(text, marks)
+    }
+    p.words(part)
+}
+/// The texts of the first block, each after the names of its marks.
+priv fn Writer.marked(w: Writer) -> str {
+    let (out, first): (Vec<str>, doc.Node) = ([], w.pool.child(w.state.doc, 0))
+    for i in 0..w.pool.count(first) {
+        let (n, names) = (w.pool.child(first, i), "")
+        for mark in w.pool.list_marks(w.pool.marks(n)) {
+            names.push(if mark is .Em { "em " } else if mark is .Strong { "strong " } else { "strike " })
+        }
+        out.push("$names${w.pool.text(n)}")
+    }
+    std.text.join(out, "|")
 }
 fn Writer.press(mut w: Writer, names: str) {
     for name in names.split(" ") {
@@ -293,6 +314,72 @@ test "between two components, the cursor is at the end of the first one" {
     assert pressed("a[one]|[two][three]", "14", "Shift+ArrowRight") == "15"
     assert pressed("a[one]|[two][three]", "20", "Control+Alt+f") == "20"
 }
+test "a line feed before a component is as good as a line break" {
+    assert pressed("x\n[abc]y", "7", "Alt+ArrowLeft") == "4"
+    assert pressed("x\n[abc]y", "8", "Alt+ArrowUp ArrowUp") == "1"
+}
+test "keys select a component without text, and go past it" {
+    for (from, keys, to) in [
+        ("5", "Shift+ArrowLeft", "5-4"), ("5", "Shift+ArrowLeft Shift+ArrowLeft", "5-2"), ("3", "Shift+ArrowRight", "5-6")
+        ("6", "Alt+Shift+ArrowLeft", "6-4"), ("1", "Alt+Shift+ArrowRight Alt+Shift+ArrowRight", "1-6")
+        ("5", "ArrowLeft", "3"), ("3", "ArrowRight", "6")
+    ] { std.test.assert_eq_str("$from $keys", pressed("x []y", from, keys), to) }
+}
+test "a component goes with its last word, and with Control-K if it has none" {
+    for (text, from, keys, left, cursor) in [
+        ("x [abc]", "7", "Alt+Backspace", "x ", "3"), ("x [abc]", "7", "Meta+Backspace", "", "1")
+        ("x []y", "5", "Backspace", "x y", "3"), ("x []y", "3", "Control+k", "x y", "3"), ("x []y", "3-5", "Control+k", "x y", "3")
+        ("x []y", "3", "Control+k Control+k", "x ", "3")
+    ] {
+        let w = writer(text, from)
+        w.press(keys)
+        std.test.assert_eq_str("$text $keys", w.text(), left)
+        std.test.assert_eq_str("$text $keys", w.selected(), cursor)
+        assert w.pool.count(w.pool.child(w.state.doc, 0)) <= 1
+    }
+}
+test "after something is deleted, the cursor is in a component only if some of that was in it" {
+    for (from, keys, text, cursor) in [
+        ("6", "Meta+Backspace", "cy", "2"), ("4", "Meta+Backspace", "abcy", "1"), ("4", "Backspace", "xabcy", "2")
+    ] {
+        let w = writer("x [abc]y", from)
+        w.press(keys)
+        std.test.assert_eq_str("$from $keys", w.text(), text)
+        std.test.assert_eq_str("$from $keys", w.selected(), cursor)
+    }
+}
+test "Chrome remembers the place in the line while the cursor stays in the same text" {
+    for (text, from, keys, to) in [
+        ("abc|x.|xyz", "4", "ArrowDown Backspace ArrowDown", "12"), ("abcd|.|xyz|xyzab", "5", "ArrowDown Control+k ArrowDown", "17")
+        // ProseMirror puts the end of what is selected into the code.
+        ("abcd|# xyz|abcd", "4", "Shift+ArrowDown Shift+ArrowDown", "4-15")
+    ] { std.test.assert_eq_str("$text $keys", pressed(text, from, keys), to) }
+    // The program deletes an empty block after the cursor, and then the one that it is in.
+    for (text, from, cursor, to) in [("abc|.||xyz", 8u64, 7u64, "12"), ("abc|||xyz", 5, 6, "8")] {
+        let w = writer(text, "4")
+        w.press("ArrowDown")
+        let before = w.shown()
+        let tr = before.tr()
+        assert (try tr.delete(mut w.pool, from, from + 2)) is .Ok(_)
+        tr.set_selection(doc.Selection.cursor_at(cursor))
+        w.state.apply(mut w.pool, mut tr, 0)
+        w.hands.follow(w.pool, before, w.shown())
+        w.press("ArrowDown")
+        std.test.assert_eq_str(text, w.selected(), to)
+    }
+}
+test "what somebody types while the cursor is in something closed goes where it can be seen" {
+    for (text, selection, left) in [
+        ("+ ab|cd", "3", "ab|xcd"), ("+ ab|cd", "2-3", "ab|xcd"), ("cd|+ ab", "7", "cd|ab"), ("ef|+ ab|cd", "7", "ef|ab|xcd")
+        // ProseMirror writes over several blocks by itself, whoever can see them.
+        ("+ ab|cd", "3-8", "axd")
+    ] {
+        let w = writer(text, selection)
+        let (before, hidden) = (w.shown(), hidden_in(w.pool, w.state.doc))
+        if move w.hands.write(mut w.pool, before, hidden, "x") is .Edit(tr) { w.state.apply(mut w.pool, mut tr, 0) }
+        std.test.assert_eq_str(text, w.text(), left)
+    }
+}
 test "an empty block that is cut away leaves everything else as it is" {
     let w = writer("ab||> cd", "3")
     w.press("Control+k")
@@ -323,4 +410,19 @@ test "typing near the end of a line makes it a space" {
     let w = writer("one|# a\nb", "9")
     w.write("x")
     assert w.text() == "one|a\nbx"
+}
+test "near the end of a line, what is typed over other marks goes to the text before it, unless only letters are swapped" {
+    for (selection, typed, now, cursor) in [
+        // All that is selected is in one text.
+        ("7-9", "x", "em 1\n2|strong 3 4|x|strike 7 8", "8"), ("8-9", "x", "em 1\n2|strong 3 4|5x|strike 7 8", "9")
+        // A space is no letter that could be swapped, and then there are two texts.
+        ("7-9", " ", "em 1 2|strong 3 4 |strike 7 8", "8"), ("7-10", "x", "em 1 2|strong 3 4x|strike  8", "8")
+        // The first of them leaves its own mark to what is typed.
+        ("4-9", "x", "em 1 2|em strong x|strike 7 8", "5")
+    ] {
+        let w = writer("{em 1\n2}{strong 3\n4}56{strike 7\n8}", selection)
+        w.write(typed)
+        std.test.assert_eq_str("$selection $typed", w.marked(), now)
+        assert w.selected() == cursor
+    }
 }
