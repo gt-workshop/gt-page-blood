@@ -1,5 +1,7 @@
 // Builds a program, or copies what an equal build has made before. Tests and servers ask for the same programs again and
 // again, and most of what these are made from stays the same. What nobody has asked for in three hours goes.
+// Only a few builds run at the same time on a computer, since a large program takes more than a gigabyte, and who wants
+// what somebody else is building waits for that.
 //
 //   node tools/bloodjs/kept.mjs COMPILER build page.web.main --emit js --fast -o DIR
 import { execFileSync } from 'node:child_process';
@@ -18,7 +20,7 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, totalmem } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -27,6 +29,10 @@ const cache = join(
   'built'
 );
 const UNUSED_MS = 3 * 60 * 60 * 1000;
+/** How many builds may run at the same time. */
+const AT_ONCE = Math.max(1, Math.min(4, Math.floor(totalmem() / 2 ** 32)));
+/** Longer than any build takes. */
+const STUCK_MS = 20 * 60 * 1000;
 /** Stands for the folder that somebody asked for. */
 const OUT = '\0';
 
@@ -42,16 +48,10 @@ export function build(compiler, args, { cwd = process.cwd() } = {}) {
   const kept = join(cache, key);
   if (!existsSync(kept)) {
     mkdirSync(cache, { recursive: true });
-    const own = mkdtempSync(join(cache, 'new-'));
-    try {
-      const said = run(compiler, args.toSpliced(at, 1, join(own, 'out')), cwd);
-      writeFileSync(join(own, 'said'), said.replaceAll(join(own, 'out'), OUT));
-      renameSync(own, kept);
-    } catch (problem) {
-      rmSync(own, { recursive: true, force: true });
-      // Somebody else may have made the same in the meantime.
-      if (!existsSync(kept)) throw problem;
-    }
+    const isMade = () => existsSync(kept);
+    alone([`${key}.lock`], isMade, () =>
+      alone(TURNS, isMade, () => make(compiler, args, at, cwd, kept))
+    );
     forget();
   }
   const now = new Date();
@@ -62,6 +62,71 @@ export function build(compiler, args, { cwd = process.cwd() } = {}) {
     mode: constants.COPYFILE_FICLONE,
   });
   return readFileSync(join(kept, 'said'), 'utf8').replaceAll(OUT, args[at]);
+}
+
+function make(compiler, args, at, cwd, kept) {
+  const own = mkdtempSync(join(cache, 'new-'));
+  try {
+    const said = run(compiler, args.toSpliced(at, 1, join(own, 'out')), cwd);
+    writeFileSync(join(own, 'said'), said.replaceAll(join(own, 'out'), OUT));
+    renameSync(own, kept);
+  } catch (problem) {
+    rmSync(own, { recursive: true, force: true });
+    // Somebody else may have made the same in the meantime.
+    if (!existsSync(kept)) throw problem;
+  }
+}
+
+const TURNS = Array.from({ length: AT_ONCE }, (_, i) => `turn-${i}.lock`);
+/** Does `work` while this process holds one of the locks, or nothing when `isMade` says so before one is free. */
+function alone(names, isMade, work) {
+  const since = Date.now();
+  let hasSaid = false;
+  for (;;) {
+    if (isMade()) return;
+    for (const name of names) {
+      const lock = join(cache, name);
+      if (!take(lock)) continue;
+      try {
+        if (!isMade()) work();
+      } finally {
+        rmSync(lock, { force: true });
+      }
+      return;
+    }
+    if (!hasSaid && Date.now() - since > 5000) {
+      hasSaid = true;
+      console.error('bloodjs: waiting until another build is done');
+    }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+  }
+}
+/** A lock is a file with the process that holds it. One whose process has gone is free. */
+function take(lock) {
+  try {
+    writeFileSync(lock, String(process.pid), { flag: 'wx' });
+    return true;
+  } catch (problem) {
+    if (problem.code !== 'EEXIST') throw problem;
+  }
+  try {
+    const owner = Number(readFileSync(lock, 'utf8'));
+    if (Date.now() - statSync(lock).mtimeMs > STUCK_MS || !isAlive(owner))
+      rmSync(lock, { force: true });
+  } catch {
+    // It has just become free.
+  }
+  return false;
+}
+function isAlive(pid) {
+  // Its owner hasn't written it yet.
+  if (!pid) return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (problem) {
+    return problem.code !== 'ESRCH';
+  }
 }
 
 /** Ours is in a folder that is named after its sources, with the library of Blood that it was built with. */
