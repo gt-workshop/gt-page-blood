@@ -9,10 +9,17 @@ export function still({ start, seed, without }) {
     frame: window.requestAnimationFrame.bind(window),
     getAnimations: Document.prototype.getAnimations,
   };
-  // A reload goes on where the page before it stopped. Only window.name outlives a page without being stored.
-  const before = /^still (\S+) (\S+) (\S+)$/.exec(window.name);
+  // A page goes on where the page before it stopped. What that one left is taken away before anybody sees it.
+  const LEFT = '(where time stopped)';
+  let before;
+  try {
+    before = JSON.parse(sessionStorage.getItem(LEFT));
+    sessionStorage.removeItem(LEFT);
+  } catch {
+    // A frame may have no storage.
+  }
+  if (before) start = before.epoch;
   let now = 0;
-  if (before) start = Number(before[1]);
   let lastId = 0;
   let depth = 0;
   /** What waits for a time: timers and frames, by id. */
@@ -115,11 +122,17 @@ export function still({ start, seed, without }) {
     return { roll, state: () => state };
   }
   // Frameworks roll Math.random for themselves, so the app's ids have numbers of their own.
-  const common = dice(before ? Number(before[2]) : seed);
-  const secure = dice(before ? Number(before[3]) : seed + 1);
+  const common = dice(before?.common ?? seed);
+  const secure = dice(before?.secure ?? seed + 1);
   Math.random = common.roll;
   addEventListener('pagehide', () => {
-    window.name = `still ${epoch()} ${common.state()} ${secure.state()}`;
+    if (window !== window.top) return;
+    const left = {
+      epoch: epoch(),
+      common: common.state(),
+      secure: secure.state(),
+    };
+    sessionStorage.setItem(LEFT, JSON.stringify(left));
   });
   Crypto.prototype.getRandomValues = (array) => {
     const bytes = new Uint8Array(

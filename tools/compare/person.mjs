@@ -431,7 +431,7 @@ export function person({
     /** Keeps the answers of an address back, or lets them go. With `slow`, a scene begins with its scripts held. */
     hold: (address) => outside.hold(address),
     async release(address, options) {
-      outside.release(address);
+      outside.release(address, options);
       await after(options);
     },
 
