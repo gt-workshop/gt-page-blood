@@ -72,6 +72,15 @@ export function show(json, selection) {
   return said;
 }
 
+/** Takes some marks out of the document. */
+export function forget(...names) {
+  const { view: editor } = view;
+  const { doc, tr } = editor.state;
+  for (const name of names)
+    tr.removeMark(0, doc.content.size, schema.marks[name]);
+  editor.dispatch(tr.setMeta('addToHistory', false));
+}
+
 /** The position that the view reads for a place in the page. */
 export const posAt = (node, offset) => view.view.posAtDOM(node, offset, 1);
 
