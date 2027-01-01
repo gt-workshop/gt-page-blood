@@ -219,19 +219,20 @@ export function read({ noise, without, within }) {
       said.push(rect ? `caret at ${place(rect)}` : 'caret in an empty line');
     } else {
       said.push(quote(selected.toString()));
-      said.push(`from ${place(rects[0] ?? range.getBoundingClientRect())}`);
+      const { x, y, height } = rects[0] ?? range.getBoundingClientRect();
+      // How wide it is there only says how many texts a line is made of.
+      said.push(`from ${[x, y, height].map(round).join(' ')}`);
     }
     return said;
   }
 
-  function focus() {
+  /** Where an element is in the page. */
+  function pathTo(element) {
     const path = [];
-    let at = document.activeElement;
-    if (isLeftOut(at)) return LEFT_OUT;
-    while (at && at !== document.documentElement) {
-      if (!isWrapper(at)) path.unshift(title(at));
-      at = at.parentElement;
-    }
+    if (isLeftOut(element)) return LEFT_OUT;
+    for (let at = element; at; at = at.parentElement)
+      if (at !== document.documentElement && !isWrapper(at))
+        path.unshift(title(at));
     return path.slice(-4).join(' > ');
   }
 
@@ -299,7 +300,8 @@ export function read({ noise, without, within }) {
 
   return stored().then((kept) => ({
     page: lines,
-    focus: focus(),
+    focus: pathTo(document.activeElement),
+    pointed: pathTo([...document.querySelectorAll(':hover')].at(-1)),
     selection: selection(),
     stored: kept,
     title: document.title,

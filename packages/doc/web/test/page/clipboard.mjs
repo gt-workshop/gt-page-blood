@@ -56,20 +56,22 @@ export function randomClipboard(c) {
   return c.is(0.3) ? {} : { 'text/uri-list': 'https://a.b/1\r\nhttps://a.b/2' };
 }
 
-export function transferOf(formats) {
-  const transfer = new DataTransfer();
+function fill(transfer, formats) {
   for (const [name, text] of Object.entries(formats))
     transfer.setData(name, text);
   return transfer;
 }
+export const transferOf = (formats) => fill(new DataTransfer(), formats);
 /** Sends an event with a clipboard of its own, and says what is on it then. */
 function send(target, type, formats) {
-  const clipboardData = transferOf(formats);
   const event = new ClipboardEvent(type, {
-    clipboardData,
+    clipboardData: transferOf(formats),
     bubbles: true,
     cancelable: true,
   });
+  const { clipboardData } = event;
+  // Firefox gives the event an empty one instead.
+  if (!clipboardData.types.length) fill(clipboardData, formats);
   target.dispatchEvent(event);
   return { event, now: inTransfer(clipboardData) };
 }

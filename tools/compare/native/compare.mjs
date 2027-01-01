@@ -3,6 +3,7 @@
 //   pnpm compare:native                all scenes that a native window can play
 //   pnpm compare:native looks sidebar  those whose name, or whose group's name, has one of these words
 //   pnpm compare:native --list         only says which scenes there are, and which can't be played
+//   pnpm compare:native --random 20    so many scenes that chance makes up
 //
 // See ../README.md for the other options.
 import {
@@ -19,6 +20,7 @@ import { parseArgs } from 'node:util';
 import { buildApp } from '../app/build.mjs';
 import { serveApp } from '../app/server.mjs';
 import { openKept } from '../kept.mjs';
+import { explore, recipe } from '../random.mjs';
 import { loadScenes } from '../scenes.mjs';
 import { buildProgram, places as ready } from './build.mjs';
 import { inWindow, openBrowser, playInChrome } from './chrome.mjs';
@@ -28,17 +30,19 @@ import { makeHome } from './home.mjs';
 import { NotPlayed, person } from './person.mjs';
 import { comparePictures, readWhole } from './pictures.mjs';
 import { below, called, comparePlaces, rectsOf } from './places.mjs';
+import { firstDifference, followed, madeUp, noted } from './random.mjs';
 import {
   callsOf,
   FEW,
   groupTable,
+  isSlight,
   numbersOf,
   purposes,
   reasons,
   title,
   wordsFor,
 } from './results.mjs';
-import { NativeWindow } from './window.mjs';
+import { NativeWindow, PREFERENCES } from './window.mjs';
 import { World } from './world.mjs';
 
 const root = fileURLToPath(new URL('../../..', import.meta.url));
@@ -59,6 +63,8 @@ const { values: options, positionals: words } = parseArgs({
     program: { type: 'string' },
     resources: { type: 'string' },
     scale: { type: 'string', default: '2' },
+    random: { type: 'string' },
+    contrast: { type: 'string' },
   },
 });
 /**
@@ -68,6 +74,12 @@ const { values: options, positionals: words } = parseArgs({
 const scale = Number(options.scale);
 if (!(scale >= 0.5 && scale <= 4)) {
   console.error('A point can have half a pixel up to four here.');
+  process.exit(1);
+}
+/** The contrast theme that the system has in every scene, whatever the scene says: the one for light pages or for dark ones. */
+const { contrast } = options;
+if (contrast && !['light', 'dark'].includes(contrast)) {
+  console.error('The contrast themes here are light and dark.');
   process.exit(1);
 }
 /** Only makes what plays need, for other machines. */
@@ -85,7 +97,7 @@ const without = (options.without ?? [])
 
 /** What a scene needs that a native window doesn't have yet, or never will. */
 const WORLDS = [
-  ...['needs', 'phone', 'system', 'media'],
+  ...['needs', 'phone', 'system'],
   ...['address', 'installers', 'scale'],
 ];
 /** What a scene says about the app that counts for a native window too. */
@@ -99,6 +111,8 @@ function missing(scene) {
   const needs = WORLDS.find((name) => scene[name]);
   if (needs === 'needs') return scene.needs;
   if (needs && scene[needs] !== SAFE) return needs;
+  const isHeard = (name) => PREFERENCES.includes(name);
+  if (!Object.keys(scene.media ?? {}).every(isHeard)) return 'media';
   // The website signs in with a window of Google's, and the app with the person's browser.
   if (scene.google && !scene.app && !scene.native) return 'Google’s own window';
   if (scene.clipboard === false) return 'clipboard';
@@ -119,13 +133,20 @@ const plain = (text) =>
     .toLowerCase()
     .replaceAll(/-| ›/g, ' ')
     .replaceAll(/ +/g, ' ');
-const all = (await loadScenes())
+const withContrast = (scene) => ({
+  ...scene,
+  media: { ...scene.media, forcedColors: 'active', colorScheme: contrast },
+});
+const written = (await loadScenes())
   .map(inWindow)
-  .filter(
-    ({ name, group }) =>
-      !words.length ||
-      words.some((word) => plain(`${group} ${name}`).includes(plain(word)))
+  .filter(({ name, group }) =>
+    words.length
+      ? words.some((word) => plain(`${group} ${name}`).includes(plain(word)))
+      : !options.random
   );
+const all = [...written, ...madeUp(words, options.random)].map((scene) =>
+  contrast ? withContrast(scene) : scene
+);
 let scenes = all.filter((scene) => !missing(scene));
 if (options.list) {
   for (const scene of all)
@@ -174,6 +195,7 @@ const kept = await openKept(
     native: source('chrome') + source('read'),
     heard: options.heard && source('heard'),
     ...(scale !== 2 && { scale }),
+    ...(contrast && { contrast }),
   },
   options.fresh
 );
@@ -192,17 +214,22 @@ async function playNatively(scene, folder) {
   const world = await new World(scene, folder).open();
   const raw = { ...world.computer.settings, ...stored?.raw };
   makeHome(folder, { ...scene, stored: { ...stored, raw } });
+  const size = scene.size ?? [1280, 800];
+  const media = { ...scene.media };
   const steps = person({
     world,
+    size,
+    media,
     open(address = scene.address) {
       const window = new NativeWindow({
         ...built,
         home: folder,
-        size: scene.size ?? [1280, 800],
+        size,
         world: world.url,
         scale,
         isSafe: address === SAFE,
         isHeard: options.heard,
+        media,
       });
       windows.push(window);
       return window;
@@ -366,6 +393,10 @@ const moments = [];
 const stopped = [];
 async function compareScene(scene, browser, number) {
   const folder = join(home, String(number));
+  if (scene.isRandom) {
+    const found = await explore(scene, (one) => playBoth(one, browser, folder));
+    return report(found.scene, ...found.both, browser);
+  }
   let original = kept?.find(scene);
   if (!original) {
     original = await playInChrome(
@@ -376,26 +407,50 @@ async function compareScene(scene, browser, number) {
   }
   const native = await playNatively(scene, folder);
   rmSync(folder, { recursive: true, force: true });
+  await report(scene, original, native, browser);
+}
+/** Plays a scene that chance has made up. Gives both plays, and the first moment that differs. */
+async function playBoth(scene, browser, folder) {
+  const notes = [];
+  const shown = noted(scene, notes);
+  const original = await playInChrome(shown, app, await browser());
+  const native = await playNatively(followed(scene, notes), folder);
+  rmSync(folder, { recursive: true, force: true });
+  if (native.problems) native.failure ??= new Error(native.problems);
+  const at = firstDifference(original, native, scale);
+  return { both: [original, native], at };
+}
+/** Compares both plays of a scene, and says what differs. */
+async function report(scene, original, native, browser) {
   const openPage = async () =>
     (await browser()).browser.newPage({
       viewport: { width: 1280, height: 800 },
     });
-  for (const [i, capture] of original.captures.entries()) {
-    const own = native.captures[i];
-    if (!own) break;
-    const one = options.heard
-      ? compareSounds(scene, i + 1, capture, own)
-      : compareLooks(
-          ...[scene, i + 1, capture, own],
-          await compareCopies(capture, own, openPage)
-        );
-    moments.push(one);
-    tell(one);
+  const own = [];
+  for (const [i, theirs] of original.captures.entries()) {
+    const ours = native.captures[i];
+    if (!ours) break;
+    own.push(
+      options.heard
+        ? compareSounds(scene, i + 1, theirs, ours)
+        : compareLooks(
+            ...[scene, i + 1, theirs, ours],
+            await compareCopies(theirs, ours, openPage)
+          )
+    );
   }
+  moments.push(...own);
+  // Chance is no help to find what nobody would notice.
+  const odd = own.filter((one) => !(scene.isRandom && isSlight(one)));
+  odd.forEach(tell);
   const { failure, problems } = native;
   const where = { group: scene.group, scene: scene.name };
   if (problems)
     console.log(`\n${title(where)}\n  The program says: ${problems}`);
+  const isOdd = failure || original.failure || odd.some((one) => !one.isSame);
+  if (scene.isRandom && isOdd)
+    for (const line of recipe(scene, original.captures))
+      console.log(`  ${line}`);
   if (!failure && !original.failure) return;
   const isUnplayed = failure instanceof NotPlayed;
   const why = original.failure

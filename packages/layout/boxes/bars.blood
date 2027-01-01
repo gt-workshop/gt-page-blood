@@ -1,0 +1,83 @@
+/// Bars that stay beside what is scrolled, as Windows, Linux and a Mac with a mouse have them. They take room from what is in
+/// a box, at its right and its lower edge inside of the border, so all of that gets another place when one comes or goes.
+namespace layout
+
+/// On which sides of a box there is such a bar.
+@derive(Copy, Eq, Show)
+pub struct Sides { pub right: bool = false, pub bottom: bool = false }
+fn Sides.is_none(s: Sides) -> bool { !s.right && !s.bottom }
+
+/// Says how wide bars are that stay, in points. It is 0 for those that lie on what is scrolled.
+pub fn Layout.set_bar_width(mut l: Layout, width: f64) {
+    if width == l.maker.plan.bar { return }
+    l.maker.plan.bar = width
+    // Nothing can be taken over from the layout before.
+    l.maker.made_for = 0.0
+    if width == 0.0 { l.maker.plan.bars.clear() }
+}
+/// The elements that have such bars now.
+pub fn Layout.with_bars(l: Layout) -> Vec<u32> { l.maker.plan.bars.keys_view().to_vec() }
+/// Gives a field of several lines a bar, or takes it away. Only who shows its text knows whether all of it can be seen.
+pub fn Layout.set_bar(mut l: Layout, node: u32, has: bool) { l.maker.plan.keep_bars(node, Sides { right: has }) }
+priv fn Plan.keep_bars(mut p: Plan, node: u32, has: Sides) { if has.is_none() { let _ = p.bars.remove(node) } else { let _ = p.bars.put(node, has) } }
+
+/// The bars beside what is in a box. Those of a `select` belong to its list.
+fn Plan.sides(p: Plan, looks: styles.Page, i: u32) -> Sides {
+    if p.bar == 0.0 { return .{} }
+    let (f, node) = (p.frame(looks, i), p.boxes[i.to_u64()].node)
+    let is_scroller = (f.overflow_x is .Auto || f.overflow_y is .Auto) && p.scroller_of(node) == i
+    if is_scroller { p.bars.lookup(node) ?? .{} } else { .{} }
+}
+/// How much room they take from its width and from its height.
+fn Plan.taken(p: Plan, looks: styles.Page, i: u32) -> (f64, f64) {
+    let has = p.sides(looks, i)
+    (if has.right { p.bar } else { 0.0 }, if has.bottom { p.bar } else { 0.0 })
+}
+/// The border of a box with its bars.
+fn Plan.rim(p: Plan, looks: styles.Page, i: u32) -> styles.Edges<f64> {
+    let (e, (wide, high)) = (p.frame(looks, i).border, p.taken(looks, i))
+    styles.Edges<f64> { right: e.right + wide, bottom: e.bottom + high, ..e }
+}
+/// The same with its padding. `around` is how wide the box around it is inside.
+fn Plan.edges(p: Plan, looks: styles.Page, i: u32, around: f64) -> styles.Edges<f64> {
+    let (e, (wide, high)) = (edges_of(p.frame(looks, i), around, p.scale), p.taken(looks, i))
+    styles.Edges<f64> { right: e.right + wide, bottom: e.bottom + high, ..e }
+}
+/// The part of a box in which somebody can see what is in it, where that is now.
+pub fn Plan.sight(p: Plan, looks: styles.Page, i: u32) -> paint.Rect { p.seen(i).within(p.rim(looks, i)) }
+
+/// Gives each box the bars that it needs now that everything in it has a place, and takes those away that it doesn't need.
+/// Says whether that is another answer than before. Those that came since everything began to get its place stay until all of it
+/// has one, because without them there would be too much to see again.
+fn Plan.fit_bars(mut p: Plan, looks: styles.Page) -> bool {
+    p.measure_inside(looks)
+    for node in p.bars.keys_view().to_vec() { if p.scroller_of(node) == view.NOWHERE { let _ = p.bars.remove(node) } }
+    let changed = false
+    for i in 0..p.boxes.len().to_u32() {
+        let b = p.boxes[i.to_u64()]
+        if b.node == view.NOWHERE || p.scroller_of(b.node) != i || b.holds is .Thing(_) { continue }
+        let (before, stays) = (p.sides(looks, i), p.came.lookup(b.node) ?? Sides {})
+        let now = p.bars_for(looks, i, stays)
+        if now == before { continue }
+        changed = true
+        let _ = p.came.put(b.node, Sides { right: stays.right || now.right && !before.right, bottom: stays.bottom || now.bottom && !before.bottom })
+        p.keep_bars(b.node, now)
+    }
+    changed
+}
+/// The bars that a box needs, with those that have come already.
+priv fn Plan.bars_for(p: Plan, looks: styles.Page, i: u32, came: Sides) -> Sides {
+    let s = p.style(looks, i)
+    let (scrolls_across, scrolls_down) = (s.frame.overflow_x is .Auto, s.frame.overflow_y is .Auto)
+    if s.paint.hides_scroll_bar || !scrolls_across && !scrolls_down { return .{} }
+    let (all, at) = (p.insides.lookup(i) ?? return .{}, p.boxes[i.to_u64()].at)
+    let (room, whole) = (at.within(p.rim(looks, i)), at.within(s.frame.border))
+    let fits = scrolls_across && scrolls_down && all.x <= whole.w && all.y <= whole.h
+    if fits && came.is_none() { return .{} }
+    Sides {
+        right: came.right || scrolls_down && whole.w > 0.0 && p.exceeds(all.y, room.h)
+        bottom: came.bottom || scrolls_across && whole.h > 0.0 && p.exceeds(all.x, room.w)
+    }
+}
+/// Whether something is longer than its room in whole pixels of the screen.
+priv fn Plan.exceeds(p: Plan, all: f64, room: f64) -> bool { paint.snap(all, p.scale) > paint.snap(room, p.scale) }
