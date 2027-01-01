@@ -161,11 +161,31 @@ export function select(seed, isTextWanted = false) {
   return found.toJSON();
 }
 
+/**
+ * What is due soon. The view does some things a little later, such as to put the cursor back after a key that did nothing. A
+ * busy computer must not press the next key before that.
+ */
+const due = new Set();
+const { setTimeout: later, clearTimeout: forget } = globalThis;
+globalThis.setTimeout = (run, after = 0, ...args) => {
+  const timer = later(() => {
+    due.delete(timer);
+    run(...args);
+  }, after);
+  if (after < 200) due.add(timer);
+  return timer;
+};
+globalThis.clearTimeout = (timer) => {
+  due.delete(timer);
+  forget(timer);
+};
 /** Gives the browser time to tell of what it did, and the view to answer. */
-const settle = () =>
-  new Promise((done) =>
-    setTimeout(() => requestAnimationFrame(() => setTimeout(done, 20)), 0)
+async function settle() {
+  await new Promise((done) =>
+    later(() => requestAnimationFrame(() => later(done, 20)), 0)
   );
+  while (due.size) await new Promise((done) => later(done, 5));
+}
 
 /** How far a page is, as Chrome counts it. */
 function pageStep() {
