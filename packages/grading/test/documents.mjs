@@ -6,7 +6,7 @@ import {
   randomRange,
   randomSlice,
 } from '../../doc/test/random.mjs';
-import { blockFormat, schema, state } from './original.mjs';
+import { schema, state } from './original.mjs';
 
 const SENTENCES = [
   'We quickly left the house.',
@@ -267,22 +267,6 @@ export function gradedDocument(c, count = 1 + c.below(8)) {
   doc.check();
   return doc;
 }
-
-/**
- * Whether a document has data in a script without spaces between its words. Native code has no dictionary for those, so
- * it has to guess whether such a value is one word or several: see packages/segments/unspaced.blood.
- */
-export function hasGuesses(doc) {
-  let found = false;
-  doc.descendants((node) => {
-    found ||=
-      node.isTextblock &&
-      /json|yaml/.test(blockFormat(node)) &&
-      isUnspaced(node.textContent);
-  });
-  return found;
-}
-export const isUnspaced = (text) => /[\p{scx=Han}\p{scx=Hiragana}]/u.test(text);
 
 /** Most edits are somebody typing. */
 const EDITS = {
