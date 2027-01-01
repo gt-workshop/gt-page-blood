@@ -1,0 +1,83 @@
+/// A window with a list that wants to know how far it is scrolled.
+namespace view.native
+
+priv const LIST: str = "
+    body { margin: 0 }
+    .list { height: 40px; overflow: auto }
+    .low { height: 30px }
+    .list div { height: 20px }
+"
+
+priv struct Rows { count: u64, is_low: bool = false, said: Vec<str> = [] }
+@derive(Copy)
+priv enum RowsMsg {
+    Show(u64)
+    Lower
+    Seen { top: f64, height: f64 }
+    Back
+}
+
+priv fn draw_rows(r: Rows, mut v: view.View<RowsMsg>) {
+    v.el(.Window, "") { mut v => v.on(.Focus, .Back) }
+    v.div("") { _ => () }
+    if r.count == 0 { return }
+    v.div(if r.is_low { "list low" } else { "list" }) { mut v =>
+        v.on_scroll { top, height => .Seen { top, height } }
+        for _ in 0..r.count { v.div("") { _ => () } }
+    }
+}
+priv fn on_rows(mut r: Rows, move msg: RowsMsg, mut _out: view.Commands<RowsMsg, str>) {
+    match msg {
+        .Show(count) => r.count = count
+        .Lower => r.is_low = true
+        .Seen { top, height } => r.said.push("${top.to_u64()} of ${height.to_u64()}")
+        .Back => r.said.push("back")
+    }
+}
+
+/// Plays with ten rows in a new window.
+priv fn play_rows(scene: |mut Program<Rows, RowsMsg, str>| -> ()) needs { std.test.Asserts, ui.WindowHost } fails { styles.Refused } {
+    let sheet = styles.read([styles.File { name: "a.css", text: LIST }])?
+    let window = paint.native.open(paint.native.Opening { title: "Rows", width: 400.0, height: 300.0, fonts: [], folder: "", is_hidden: true })
+    let .Some(w) = move window else { return std.test.skip("There are no windows here") }
+    let p = Program.new<Rows, RowsMsg, str>(App { draw: draw_rows, on: on_rows }, Rows { count: 10 }, move w, move sheet, ["Even"])
+    scene(mut p)
+}
+/// What the program hears in the next step.
+priv fn hears_next(mut p: Program<Rows, RowsMsg, str>) -> str needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    let _ = p.step(0.0) { move _, mut _, mut _ => .Done }
+    std.text.join(std.mem.take(mut p.desk.state.said), ", ")
+}
+
+test "a list hears how far it is scrolled and how high it is" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        play_rows { mut p =>
+            assert hears_next(mut p) == "0 of 40" && hears_next(mut p) == ""
+            let _ = p.screen.window.ui.post_event(ui.engine.EV_MOVE, 0, 160, 160)
+            let _ = p.screen.window.ui.post_event(ui.engine.EV_SCROLL, 0, 0, -50 * 16)
+            assert hears_next(mut p) == "50 of 40" && hears_next(mut p) == ""
+            p.send(.Lower)
+            assert hears_next(mut p) == "50 of 30"
+            // Three rows have only as much room below the first one.
+            p.send(.Show(3))
+            assert hears_next(mut p) == "30 of 30"
+            // A new list begins at the top.
+            p.send(.Show(0))
+            assert hears_next(mut p) == ""
+            p.send(.Show(3))
+            assert hears_next(mut p) == "0 of 30"
+        }?
+    }
+}
+
+test "the program hears that somebody comes back to the window" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        play_rows { mut p =>
+            let _ = hears_next(mut p)
+            let _ = p.screen.window.ui.post_event(ui.engine.EV_BLUR, 0, 0, 0)
+            assert hears_next(mut p) == ""
+            let _ = p.screen.window.ui.post_event(ui.engine.EV_FOCUS, 0, 0, 0)
+            assert hears_next(mut p) == "back"
+        }?
+    }
+}

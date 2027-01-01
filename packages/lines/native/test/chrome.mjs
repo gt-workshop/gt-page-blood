@@ -13,7 +13,7 @@ const PAGE = `<!doctype html><meta charset=utf-8><style>
   @font-face { font-family: 'Katagami Text'; src: url(/fonts/${FONTS.text}); font-weight: 100 900 }
   @font-face { font-family: 'Katagami Text'; src: url(/fonts/${FONTS.italic}); font-weight: 100 900; font-style: italic }
   @font-face { font-family: 'Katagami Mono'; src: url(/fonts/${FONTS.mono}); font-weight: 100 700 }
-  html, body { margin: 0 }
+  html, body { margin: 0; -webkit-font-smoothing: antialiased }
   #it { position: absolute; left: 0; top: 0 }
   .box { display: inline-block }
 </style><div id=it></div>`;
@@ -55,17 +55,21 @@ export async function openChrome(scale = 2) {
     ];
     await Promise.all(all.map((font) => document.fonts.load(font)));
   });
+  await page.evaluate(`globalThis.build = ${build}`);
   return {
     page,
     close: () => browser.close(),
     layOut: (paragraphs) => page.evaluate(measure, paragraphs),
+    /** A picture of these, each of which has its place in `at`. */
+    draw: async (paragraphs, width, height) => {
+      await page.evaluate(draw, paragraphs);
+      return page.screenshot({ clip: { x: 0, y: 0, width, height } });
+    },
   };
 }
 
-/** Runs in the page. */
-function measure(paragraphs) {
-  const root = document.getElementById('it');
-  const rectOf = (r) => [r.left, r.top, r.width, r.height];
+/** Runs in the page, and makes elements of a paragraph inside of `root`. Gives its texts, boxes and spans. */
+function build(p, root) {
   const SPACES = {
     collapse: ['normal', 'nowrap'],
     keep: ['pre-wrap', 'pre'],
@@ -98,73 +102,110 @@ function measure(paragraphs) {
     element.style.verticalAlign =
       typeof value === 'number' ? `${value}px` : value;
   };
+  /** The colors of an element, and what it draws under and through its text. */
+  const paint = (element, { color, fill, stroke }) => {
+    const s = element.style;
+    const rgb = (c) => `rgb(${c.join()})`;
+    if (color) s.color = rgb(color);
+    if (fill) s.background = rgb(fill);
+    if (!stroke) return;
+    const lines = [
+      stroke.under ? 'underline' : '',
+      stroke.through ? 'line-through' : '',
+    ];
+    s.textDecoration = `${lines.join(' ')} ${rgb(stroke.color)}`;
+    if (stroke.offset !== null) s.textUnderlineOffset = `${stroke.offset}px`;
+  };
+  root.replaceChildren();
+  const s = root.style;
+  s.cssText = '';
+  dress(root, p.look);
+  if (p.paint) paint(root, p.paint);
+  s.width = `${p.width}px`;
+  const r = p.rules;
+  s.textAlign = r.align;
+  s.textIndent = `${r.indent}px`;
+  s.direction = r.rtl ? 'rtl' : 'ltr';
+  s.textWrapStyle = r.balance;
+  if (r.ellipsis) {
+    s.overflow = 'hidden';
+    s.textOverflow = 'ellipsis';
+  }
+  if (r.lines) {
+    s.display = '-webkit-box';
+    s.webkitBoxOrient = 'vertical';
+    s.webkitLineClamp = r.lines;
+    s.overflow = 'hidden';
+  }
+  const nodes = [];
+  const spans = [];
+  const open = [root];
+  let at = 0;
+  for (const part of p.parts) {
+    const parent = open.at(-1);
+    if (part.text !== undefined) {
+      const node = parent.appendChild(document.createTextNode(part.text));
+      nodes.push({ it: node, at, length: node.data.length });
+      at += part.text.length;
+    } else if (part.open) {
+      const span = document.createElement('span');
+      const o = part.open;
+      dress(span, o.look);
+      align(span, o.align);
+      // An element with a margin or a padding has a box of its own, even if they are 0.
+      const room = {
+        marginInlineStart: o.marginStart,
+        marginInlineEnd: o.marginEnd,
+        paddingInlineStart: o.start,
+        paddingInlineEnd: o.end,
+        paddingTop: o.over,
+        paddingBottom: o.under,
+      };
+      for (const [name, value] of Object.entries(room))
+        if (value) span.style[name] = `${value}px`;
+      if (o.paint) paint(span, o.paint);
+      else if (o.marked) span.style.background = '#eee';
+      parent.append(span);
+      open.push(span);
+      spans.push(span);
+    } else if (part.close) open.pop();
+    else if (part.box) {
+      const box = document.createElement('canvas');
+      box.className = 'box';
+      box.style.width = `${part.box.width}px`;
+      box.style.height = `${part.box.height}px`;
+      align(box, part.box.align);
+      parent.append(box);
+      nodes.push({ it: box, at, length: 1 });
+      at += 1;
+    } else {
+      const it = parent.appendChild(document.createElement('br'));
+      nodes.push({ it, at, length: 1 });
+      at += 1;
+    }
+  }
+  return { nodes, spans };
+}
+
+/** Runs in the page, and draws paragraphs, each at its own place. */
+function draw(paragraphs) {
+  for (const old of document.querySelectorAll('.drawn')) old.remove();
+  document.getElementById('it').replaceChildren();
+  for (const p of paragraphs) {
+    const around = document.createElement('div');
+    around.className = 'drawn';
+    around.style.cssText = `position: absolute; left: ${p.at[0]}px; top: ${p.at[1]}px`;
+    document.body.append(around);
+    build(p, around.appendChild(document.createElement('div')));
+  }
+}
+
+/** Runs in the page. */
+function measure(paragraphs) {
+  const root = document.getElementById('it');
+  const rectOf = (r) => [r.left, r.top, r.width, r.height];
   return paragraphs.map((p) => {
-    root.replaceChildren();
-    const s = root.style;
-    s.cssText = '';
-    dress(root, p.look);
-    s.width = `${p.width}px`;
-    const r = p.rules;
-    s.textAlign = r.align;
-    s.textIndent = `${r.indent}px`;
-    s.direction = r.rtl ? 'rtl' : 'ltr';
-    s.textWrapStyle = r.balance;
-    if (r.ellipsis) {
-      s.overflow = 'hidden';
-      s.textOverflow = 'ellipsis';
-    }
-    if (r.lines) {
-      s.display = '-webkit-box';
-      s.webkitBoxOrient = 'vertical';
-      s.webkitLineClamp = r.lines;
-      s.overflow = 'hidden';
-    }
-    const nodes = [];
-    const spans = [];
-    const open = [root];
-    let at = 0;
-    for (const part of p.parts) {
-      const parent = open.at(-1);
-      if (part.text !== undefined) {
-        const node = parent.appendChild(document.createTextNode(part.text));
-        nodes.push({ it: node, at, length: node.data.length });
-        at += part.text.length;
-      } else if (part.open) {
-        const span = document.createElement('span');
-        const o = part.open;
-        dress(span, o.look);
-        align(span, o.align);
-        // An element with a margin or a padding has a box of its own, even if they are 0.
-        const room = {
-          marginInlineStart: o.marginStart,
-          marginInlineEnd: o.marginEnd,
-          paddingInlineStart: o.start,
-          paddingInlineEnd: o.end,
-          paddingTop: o.over,
-          paddingBottom: o.under,
-        };
-        for (const [name, value] of Object.entries(room))
-          if (value) span.style[name] = `${value}px`;
-        if (o.marked) span.style.background = '#eee';
-        parent.append(span);
-        open.push(span);
-        spans.push(span);
-      } else if (part.close) open.pop();
-      else if (part.box) {
-        const box = document.createElement('canvas');
-        box.className = 'box';
-        box.style.width = `${part.box.width}px`;
-        box.style.height = `${part.box.height}px`;
-        align(box, part.box.align);
-        parent.append(box);
-        nodes.push({ it: box, at, length: 1 });
-        at += 1;
-      } else {
-        const it = parent.appendChild(document.createElement('br'));
-        nodes.push({ it, at, length: 1 });
-        at += 1;
-      }
-    }
+    const { nodes, spans } = build(p, root);
     const range = document.createRange();
     /** The rectangles of a part of what one node shows. */
     const rectsIn = ({ it }, from, to) => {
@@ -210,6 +251,8 @@ function measure(paragraphs) {
           rectsIn(n, Math.max(from - n.at, 0), Math.min(to - n.at, n.length))
         );
     });
+    const s = root.style;
+    const r = p.rules;
     const { height } = root.getBoundingClientRect();
     const extent = ['min-content', 'max-content'].map((width) => {
       s.width = width;

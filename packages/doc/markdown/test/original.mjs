@@ -14,18 +14,26 @@ const { readProps, tagAttributes } = await load('src/editor/mdxProps.ts');
 const mdxDocs = await load('src/editor/mdxDocs.ts');
 const mdxTabs = await load('src/editor/mdxTabs.ts');
 const mdxEdit = await load('src/editor/mdxEdit.ts');
-const page = await load('src/editor/pageDocument.ts');
 const { editorErrors } = await load('src/editor/errors.ts');
 const { userMessage } = await load('src/editor/locale.ts');
 // The same module that the app's own files load.
 export const state = await load('node_modules/prosemirror-state/dist/index.js');
 const { AllSelection, EditorState, NodeSelection, TextSelection } = state;
 
+/**
+ * A text without the byte order mark at its start. The original's parser takes one off and counts places without it, and
+ * then the original cuts source a letter too early. A second mark is a letter like any other. The parser would take that
+ * one too, so another letter of its kind, [[SECOND_MARK]], stands for it.
+ */
+const withoutMark = (text) =>
+  text.replace(/^\ufeff/, '').replace(/^\ufeff/, SECOND_MARK);
+export const SECOND_MARK = '\u3000';
+
 /** A document as JSON, or the line and the column of a mistake, or nothing. */
 export function read(text, way) {
   let doc;
   try {
-    doc = parseMarkdown(text, way);
+    doc = parseMarkdown(withoutMark(text), way);
   } catch (error) {
     if (!error.ruleId) throw error;
     const [, line, column] =
@@ -47,7 +55,7 @@ export function places(text, way) {
   const places = [];
   const placeOf = ({ line, column }) => starts[line - 1] + column - 1;
   try {
-    parseMarkdown(text.slice(mark), way, ({ start, end }) =>
+    parseMarkdown(withoutMark(text), way, ({ start, end }) =>
       places.push([placeOf({ ...start, column: 1 }), placeOf(end)])
     );
   } catch (error) {
@@ -160,10 +168,3 @@ export function renderLine(json, selection, pos) {
   mdxEdit.renderLine({ state: before, dispatch }, target);
   return edit;
 }
-
-export const selectedImages = (json, selection) =>
-  page
-    .selectedImages(stateOf(json, selection))
-    .find()
-    .map(({ from }) => from);
-export const isBlankPage = (json) => page.isBlankPage(json);

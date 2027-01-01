@@ -39,5 +39,6 @@ CTFontRef without_ligatures(CTFontRef font);
 // The glyph of a character, or 0, and how wide a glyph is.
 CGGlyph glyph_of(CTFontRef font, UniChar c);
 double width_of(CTFontRef font, CGGlyph glyph);
+bool has_table(CTFontRef font, CTFontTableTag tag);
 // Finds out about the tables of a new one.
 void read_tables(Face *face);
