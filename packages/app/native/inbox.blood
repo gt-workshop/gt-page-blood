@@ -1,0 +1,74 @@
+/// What the main thread and the tasks beside it have for each other.
+namespace app.native
+
+/// What tasks have for the main thread, which alone may touch the window.
+pub enum News {
+    /// Another copy of the app has started, and lets this one come to the front.
+    Called
+    /// What the updater does now.
+    Updates(updates.State)
+    /// The new version is in the place of this one, or couldn't be put there.
+    Replaced { is_done: bool }
+    /// A file that somebody has chosen to import.
+    Imported { name: str, text: str }
+    /// A file that can't be read.
+    Unread
+    /// The page wants to start over.
+    Reload
+    /// What an automatic run is told. The main thread has to [[Inbox.reply]].
+    Told(str)
+}
+/// What takes too long for the main thread. One is done after the other.
+@derive(Copy)
+pub enum Errand {
+    /// Lets somebody choose files to import.
+    Import
+    /// Puts the new version in the place of this one.
+    Replace
+}
+
+pub shareable service Inbox {
+    fn tell(move news: News)
+    /// What came since the last time.
+    fn take() -> Vec<News>
+    fn send(move errand: Errand)
+    /// The next errand, or nothing when the task is stopped.
+    fn next() -> Option<Errand>
+    /// Hands a line to the main thread and waits for its answer. Nothing comes when the task is stopped.
+    fn ask(line: str) -> Option<str>
+    fn reply(answer: str)
+    /// Whether this copy is about to end, so that another one waits for that instead of calling it.
+    fn expect_end(will_end: bool)
+    fn is_ending() -> bool
+}
+
+pub layer Mail: Inbox needs { System } {
+    let news: std.sync.Mutex<Vec<News>> = no_news()
+    let errands: std.sync.Channel<Errand> = no_errands()
+    let answers: std.sync.Channel<str> = no_answers()
+    let ending: std.sync.Mutex<bool> = no_end()
+    defer forget(move errands, move answers)
+    fn tell(move n: News) {
+        news.with { mut all => all.push(move n) }
+        System.wake()
+    }
+    fn take() -> Vec<News> { news.with { mut all => std.mem.take(mut all) } }
+    fn send(move e: Errand) { let _ = errands.try_send(move e) }
+    fn next() -> Option<Errand> { (try errands.recv()).ok() }
+    fn ask(line: str) -> Option<str> {
+        news.with { mut all => all.push(.Told(line.clone())) }
+        System.wake()
+        (try answers.recv()).ok()
+    }
+    fn reply(answer: str) { let _ = answers.try_send(answer.clone()) }
+    fn expect_end(will_end: bool) { ending.with { mut e => e = will_end } }
+    fn is_ending() -> bool { ending.with { mut e => e } }
+}
+priv fn no_news() -> std.sync.Mutex<Vec<News>> { std.sync.Mutex.new([]) }
+priv fn no_errands() -> std.sync.Channel<Errand> { std.sync.Channel.new(0) }
+priv fn no_answers() -> std.sync.Channel<str> { std.sync.Channel.new(0) }
+priv fn no_end() -> std.sync.Mutex<bool> { std.sync.Mutex.new(false) }
+priv fn forget(move errands: std.sync.Channel<Errand>, move answers: std.sync.Channel<str>) {
+    std.sync.Channel.release(move errands)
+    std.sync.Channel.release(move answers)
+}

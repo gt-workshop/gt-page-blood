@@ -1,4 +1,5 @@
 // What two screens have to have in common.
+import assert from 'node:assert/strict';
 
 /** What holds the id of an element. */
 const HOLDS_IDS =
@@ -32,4 +33,17 @@ export function plain(html) {
         });
       return `\n<${tag}${all.join('')}>`;
     });
+}
+
+/** What comes before a difference, and after it. */
+const NEAR = { before: 12, after: 3 };
+/** Two screens have to be the same. Otherwise this shows the first difference. To look for all of them takes minutes. */
+export function assertSame(ours, theirs, what) {
+  if (ours === theirs) return;
+  const [own, lines] = [ours.split('\n'), theirs.split('\n')];
+  let at = 0;
+  while (own[at] === lines[at]) at++;
+  const near = (all) =>
+    all.slice(Math.max(0, at - NEAR.before), at + NEAR.after);
+  assert.deepEqual(near(own), near(lines), what);
 }

@@ -1,0 +1,92 @@
+/// How wide a paragraph would like to be and how narrow it can get, which CSS calls `max-content` and `min-content`.
+namespace lines
+
+/// How wide the paragraph is when no line ends but where the text asks for it.
+pub fn Layout.widest(l: Layout) -> f64 needs { Measure } {
+    let c = l.content
+    let scale = c.rules.scale
+    let (most, x) = (0i64, c.indent())
+    let has_ended = false
+    for item in c.items {
+        // The ends of spans are still in the line before the break.
+        if has_ended && !(item.kind is .Close || item.is_empty_text()) {
+            most = std.num.max(most, x)
+            x = 0
+            has_ended = false
+        }
+        match item.kind {
+            .Text => x += std.num.max(up(item.width), 0)
+            .Tabs => {
+                let (first, every) = c.tab_steps(item.span, x)
+                x += up(first.to_i64() + every.to_i64() * (item.to - item.from - 1).to_i64())
+            }
+            .Open => x += units(c.start_of(item.span), scale)
+            .Close => x += units(c.end_of(item.span), scale)
+            .Box => x += units(c.boxes[item.box.to_u64()].width, scale)
+            .Break => has_ended = true
+            .Gap | .Nothing => {}
+        }
+    }
+    px(std.num.max(most, x), scale)
+}
+
+/// How narrow the paragraph can get before something in it sticks out.
+pub fn Layout.narrowest(l: Layout) -> f64 needs { Measure } {
+    let c = l.content.clone()
+    c.mend()
+    let b = Breaker { is_narrowest: true }
+    let most: i64 = 0
+    let indent = c.indent()
+    while b.now.item < c.items.len() {
+        b.next_line(mut c, 0, indent)
+        most = std.num.max(most, b.x)
+        indent = 0
+    }
+    px(most, c.rules.scale)
+}
+
+/// Takes the widest word of a text into a line that is as narrow as it can be. If something is in the line already, it takes
+/// the first word. The last one is left for the next line if it may go on after the text.
+fn Breaker.take_widest_word(mut b: Breaker, c: Content, item: Item) needs { Measure } {
+    let from = b.now.at
+    let end = if b.x != b.indent || b.indent > 0 { from + 1 } else { item.to }
+    let (start, next, stop) = (from, from, from)
+    let most: i64 = 0
+    let may_end = false
+    while start < end {
+        next = b.end_of_word(c, start, item.to)
+        if next > item.to {
+            // A line break after the text adds nothing to its last word.
+            if start > from && chars.at(c.text, item.to) != '\n' {
+                next = start
+                break
+            }
+            next = item.to
+            may_end = false
+        } else { may_end = true }
+        stop = next
+        if !(c.look(item.span).space is .Break) { while stop > start && is_tab_or_space(chars.before(c.text, stop)) { stop -= 1 } }
+        if stop > start { most = std.num.max(most, c.room_of(item, start, stop, may_end)) }
+        start = next
+    }
+    let collapses = c.look(item.span).space.collapses()
+    b.take(c, if collapses { stop } else { next })
+    b.set_last(Taken { size: most, may_end_after: may_end, ..b.last() })
+    b.x += most
+    b.tail = if stop == next { .None } else if collapses { .Collapsed } else { .Kept }
+    b.state = if may_end { .Ending } else { .Full }
+    let goes_on = next < item.to
+    b.now = if goes_on { Place { at: next, sum: b.now.sum + c.width_of(from, next), ..b.now } } else { Place { item: b.now.item + 1, at: item.to } }
+}
+/// Where the word that starts at a place ends, with the spaces behind it, or a place after `to` if it goes on there.
+priv fn Breaker.end_of_word(b: Breaker, c: Content, start: u64, to: u64) -> u64 {
+    let next = start + chars.width(chars.at(c.text, start))
+    if b.breaks_anywhere(c) { letter_after(c.text, next) } else { c.end_after(next, std.num.min(to + 1, c.text.len())) }
+}
+/// How much room a part of a text takes, with a hyphen if it ends with a soft one.
+priv fn Content.room_of(c: Content, item: Item, from: u64, to: u64, may_end: bool) -> i64 needs { Measure } {
+    let (a, b) = (c.place_in(item, from), c.place_in(item, to))
+    let size = if item.is_leftward() { a - b } else { b - a }
+    if may_end && chars.before(c.text, to) == 0xad { size += c.own_width(HYPHEN, item.span, item.is_leftward()) }
+    size
+}

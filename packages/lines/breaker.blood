@@ -28,11 +28,18 @@ struct Breaker {
     is_forced: bool = false
     is_last: bool = false
     is_too_wide: bool = false
+    /// Whether nothing is in it that makes it a line, such as a text. It then has no height.
+    is_empty: bool = false
     /// How narrow the paragraph can be is asked with lines that have no room.
     is_narrowest: bool = false
-    /// Words that are broken. Their letters may be at another distance than in the whole word.
+    /// Whether the line before this one ended because the text asked for it.
+    follows_break: bool = false
+    /// Where the line ends, if that was chosen before.
+    stop: Option<Stop> = .None
+    /// Parts of broken words that were measured for this line, and the steps that count in all lines so far.
     changes: Vec<Change> = []
     changed: Vec<i32> = []
+    kept: Vec<(u64, i32)> = []
 }
 
 @derive(Copy, Eq, Show)
@@ -82,9 +89,8 @@ enum State {
 @derive(Copy, Eq, Show)
 enum Tail { Start, None, Unknown, Collapsible, Collapsed, Kept }
 
-/// Steps that count in a line instead of those of the whole word, from `at` on in [[Breaker.changed]].
-@derive(Copy, Eq, Show)
-struct Change { from: u64, to: u64, at: u64, width: i64 }
+/// More room than any line needs.
+const ENDLESS: i64 = 1 << 40
 
 /// Fills the next line. `indent` is how far from the edge it starts.
 fn Breaker.next_line(mut b: Breaker, mut c: Content, room: i64, indent: i64) needs { Measure } {
@@ -93,34 +99,20 @@ fn Breaker.next_line(mut b: Breaker, mut c: Content, room: i64, indent: i64) nee
     b.taken.clear()
     b.changes.clear()
     b.changed.clear()
-    b.room = std.num.max(room, 0)
+    b.room = if b.stop is .Some(_) { ENDLESS } else { std.num.max(room, 0) }
     b.x = indent
     b.indent = indent
     b.is_desperate = false
     b.hyphen = -1
+    b.follows_break = b.is_forced
     b.is_forced = false
     b.is_last = false
     b.is_too_wide = false
     b.fill(mut c)
     if !b.is_forced { b.leave_opened(c) }
+    b.is_empty = b.taken.all({ t => !t.makes_line(c) })
     b.drop_last_space(c)
-    b.keep_changes(mut c)
-}
-/// Keeps how far the letters of broken words are from each other in this line.
-priv fn Breaker.keep_changes(b: Breaker, mut c: Content) {
-    if b.changes.is_empty() { return }
-    for t in b.taken {
-        for n in [t.first_change, t.last_change] {
-            if n == 0 { continue }
-            let change = b.changes[(n - 1).to_u64()]
-            for i in change.from..change.to { c.steps[i] = b.changed[change.at + i - change.from] }
-            let item = c.items[t.item]
-            c.altered.push(Altered {
-                span: item.span, is_leftward: item.is_leftward()
-                from: c.whole_before(item, change.from), to: c.whole_after(item, change.to)
-            })
-        }
-    }
+    b.keep_changes()
 }
 
 priv fn Breaker.fill(mut b: Breaker, mut c: Content) needs { Measure } {
@@ -133,6 +125,7 @@ priv fn Breaker.fill(mut b: Breaker, mut c: Content) needs { Measure } {
             b.is_last = true
             return
         }
+        if b.stop is .Some(s) && b.is_past(s) { return }
         if b.state is .Full && b.may_end() { b.state = .Ending }
         let item = c.items[b.now.item]
         match item.kind {
@@ -151,6 +144,18 @@ priv fn Breaker.fill(mut b: Breaker, mut c: Content) needs { Measure } {
                 b.take_box(mut c, item)
             }
         }
+    }
+}
+
+/// Whether a line with this in it is as high as its text.
+priv fn Taken.makes_line(t: Taken, c: Content) -> bool {
+    let item = c.items[t.item]
+    match item.kind {
+        .Text | .Tabs => t.to > t.from
+        .Box | .Break => true
+        .Open => c.spans[item.span.to_u64()].start != 0.0 || c.spans[item.span.to_u64()].margin_start != 0.0
+        .Close => c.spans[item.span.to_u64()].end != 0.0 || c.spans[item.span.to_u64()].margin_end != 0.0
+        .Gap | .Nothing => false
     }
 }
 
