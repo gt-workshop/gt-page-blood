@@ -74,18 +74,18 @@ class Writer {
   }
   single(depth) {
     const { c } = this;
-    const kind = c.below(depth ? 16 : 6);
-    if (kind < 5) return [c.pick(taking), false, true];
-    if (kind === 5) return [c.pick(tests), true];
-    if (kind < 9) return this.group(depth);
-    if (kind === 9 && this.groups.size)
+    const kind = c.below(depth ? 16 : 8);
+    if (kind === 0) return [c.pick(tests), true];
+    if (kind === 1 && this.groups.size)
       return [`\\${c.pick([...this.groups.keys()])}`, true];
-    if (kind === 10 && this.count)
+    if (kind === 2 && this.count)
       return [`\\g<${1 + c.below(this.count)}>`, true];
+    if (kind < 8) return [c.pick(taking), false, true];
+    if (kind < 12) return this.group(depth);
     const [source, empty, plain] = this.either(depth - 1);
-    if (kind === 11) return [`(?=${source})`, true];
-    if (kind === 12) return [`(?!${source})`, true];
-    if (kind === 13) return [`(?:${source})`, empty, plain];
+    if (kind === 12) return [`(?=${source})`, true];
+    if (kind === 13) return [`(?!${source})`, true];
+    if (kind === 14) return [`(?:${source})`, empty, plain];
     return [`(?>${source})`, empty];
   }
   group(depth) {
