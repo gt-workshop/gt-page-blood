@@ -11,6 +11,9 @@ import { START } from '../time.mjs';
 
 /** The number of a question, and the address that it is for if it isn't for the computer. */
 const QUESTION = /^\/(\d+)(?:\/(.+))?$/;
+/** The question that has waited as long as it can, and the answer to it. */
+const LATE = /^\/late\/(\d+)$/;
+const TOO_LATE = { status: 598 };
 /** What Google knows the app by, as in the original's build. */
 const NAMES = {
   client: names.VITE_GOOGLE_CLIENT_ID,
@@ -22,6 +25,8 @@ const NAMES = {
 export class World {
   /** The numbers of the questions that take longer. */
   #waiting = new Set();
+  /** What ends a question too early, by its number. */
+  #ends = new Map();
   /** The clock of the window, which goes on with what the person does. */
   time = { now: START };
   #server = createServer((request, response) => {
@@ -76,6 +81,11 @@ export class World {
 
   async #hear(request, response) {
     const body = await text(request);
+    const [, late] = LATE.exec(request.url) ?? [];
+    if (late) {
+      this.#waiting.delete(late);
+      this.#ends.get(late)?.(TOO_LATE);
+    }
     const [, number, address] = QUESTION.exec(request.url) ?? [];
     if (!number) {
       response.end(JSON.stringify([...this.#waiting].map(Number)));
@@ -101,7 +111,12 @@ export class World {
     const url = new URL(address);
     const question = { method, url, headers, body: body || undefined, pause };
     const answer =
-      !this.outside.isOffline && (await this.outside.ask(question));
+      !this.outside.isOffline &&
+      (await Promise.race([
+        this.outside.ask(question),
+        new Promise((end) => this.#ends.set(number, end)),
+      ]));
+    this.#ends.delete(number);
     if (!answer || answer.down) {
       response.destroy();
       return;
