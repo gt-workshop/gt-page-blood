@@ -15,6 +15,20 @@ static FT_Library library(void) {
 }
 static Font *fonts;
 
+// What HarfBuzz reads in a file. All weights and named styles of a font share it.
+static hb_face_t *tables_of(const char *path, int index, FT_Face letters) {
+  int plain = index & 0xffff;
+  for (Font *f = fonts; f; f = f->next) if ((f->index & 0xffff) == plain && !strcmp(f->path, path)) return hb_face_reference(f->tables);
+  hb_face_t *tables = hb_ft_face_create_referenced(letters);
+  hb_face_set_index(tables, (unsigned)plain);
+  return tables;
+}
+// Gives what HarfBuzz says about a font the weight or the named style of that, if it has several.
+static void set_style(hb_font_t *measures, const Font *font) {
+  hb_variation_t weight = { HB_TAG('w', 'g', 'h', 't'), (float)font->weight };
+  if (font->weight) hb_font_set_variations(measures, &weight, 1);
+  else if (font->index >> 16) hb_font_set_var_named_instance(measures, (unsigned)(font->index >> 16) - 1);
+}
 static Font *open_font(const char *path, int index, uint32_t weight) {
   FT_Face letters;
   if (!library() || FT_New_Face(library(), path, index, &letters)) return NULL;
@@ -23,8 +37,9 @@ static Font *open_font(const char *path, int index, uint32_t weight) {
   font->index = index;
   font->weight = weight;
   font->letters = letters;
-  font->tables = hb_ft_face_create_referenced(letters);
+  font->tables = tables_of(path, index, letters);
   font->units = hb_font_create(font->tables);
+  set_style(font->units, font);
   font->next = fonts;
   return fonts = font;
 }
@@ -33,15 +48,13 @@ Font *font_at(const char *path, int index) {
   return open_font(path, index, 0);
 }
 
-// Gives a font of several weights this one. FreeType has the outlines, and HarfBuzz the widths.
-static void set_weight(Font *font, uint32_t weight) {
-  hb_variation_t wanted = { HB_TAG('w', 'g', 'h', 't'), (float)weight };
-  hb_font_set_variations(font->units, &wanted, 1);
+// Gives the outlines of a font the weight that its widths have.
+static void set_weight(Font *font) {
   hb_ot_var_axis_info_t axes[16];
   FT_Fixed places[16];
   unsigned count = 16;
   hb_ot_var_get_axis_infos(font->tables, 0, &count, axes);
-  for (unsigned i = 0; i < count; i++) places[i] = (FT_Fixed)((axes[i].tag == wanted.tag ? wanted.value : axes[i].default_value) * 65536.0f);
+  for (unsigned i = 0; i < count; i++) places[i] = (FT_Fixed)((axes[i].tag == HB_TAG('w', 'g', 'h', 't') ? (float)font->weight : axes[i].default_value) * 65536.0f);
   FT_Set_Var_Design_Coordinates(font->letters, count, places);
 }
 Font *font_in(Font *font, uint32_t weight) {
@@ -49,7 +62,7 @@ Font *font_in(Font *font, uint32_t weight) {
   if (!hb_ot_var_find_axis_info(font->tables, HB_TAG('w', 'g', 'h', 't'), &axis)) return font;
   for (Font *f = fonts; f; f = f->next) if (f->weight == weight && f->index == font->index && !strcmp(f->path, font->path)) return f;
   Font *other = open_font(font->path, font->index, weight);
-  if (other) set_weight(other, weight);
+  if (other) set_weight(other);
   return other;
 }
 
@@ -58,10 +71,12 @@ static hb_position_t step_of(hb_font_t *font, void *face, hb_codepoint_t glyph, 
   (void)font, (void)none;
   return width_of(face, glyph);
 }
-int32_t width_of(const Face *face, hb_codepoint_t glyph) {
+int32_t width_of(const Face *face, uint32_t glyph) {
   return (int32_t)(float)FT_MulDiv(hb_font_get_glyph_h_advance(face->font->units, glyph), face->scale, 64);
 }
-hb_codepoint_t glyph_of(const Face *face, uint32_t c) {
+double size_of(const Face *face) { return face->size; }
+bool makes_wide_space(const Face *face) { return face->has_wide_space; }
+uint32_t glyph_of(const Face *face, uint32_t c) {
   hb_codepoint_t glyph = 0;
   hb_font_get_nominal_glyph(face->measures, c, &glyph);
   return glyph;
@@ -72,10 +87,7 @@ static hb_font_t *measures_of(const Font *font, const Face *face) {
   int whole = (int)(face->size * 65536.0);
   hb_font_set_scale(measures, whole, whole);
   hb_font_set_ptem(measures, (float)face->points);
-  if (font->weight) {
-    hb_variation_t weight = { HB_TAG('w', 'g', 'h', 't'), (float)font->weight };
-    hb_font_set_variations(measures, &weight, 1);
-  }
+  set_style(measures, font);
   return measures;
 }
 static hb_font_t *shapes_of(Face *face) {
@@ -147,7 +159,7 @@ uint64_t lines_face(
     uint32_t n = k % 16 + 1;
     if (forms >> k & 1) ask_for(face, k < 16 ? HB_TAG('c', 'v', '0' + n / 10, '0' + n % 10) : HB_TAG('s', 's', '0' + n / 10, '0' + n % 10), 1);
   }
-  face->makes_wide_space = is_tabular && !glyph_of(face, 0x3000);
+  face->has_wide_space = is_tabular && !glyph_of(face, WIDE_SPACE);
   return (uint64_t)(uintptr_t)face;
 }
 
