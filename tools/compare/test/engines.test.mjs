@@ -82,4 +82,14 @@ for (const engine of ENGINE ? [ENGINE] : ['webkit', 'firefox'])
         for (const part of parts)
           assert.ok(found.difference.parts.includes(part), part);
       });
+
+    test('a version that goes somewhere else can’t go on', async () => {
+      const { at, both, pictures } = await compare({
+        script: `addEventListener('click', () => { location.href = '/legal'; });`,
+      });
+      assert.equal(at, 1);
+      assert.equal(both[0].failure, undefined);
+      assert.match(both[1].failure.message, /never came to rest/);
+      assert.equal(pictures.length, 2);
+    });
   });

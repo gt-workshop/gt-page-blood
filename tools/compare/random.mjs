@@ -590,6 +590,12 @@ export function randomScenes(count) {
 /** Another pause, after which nothing happens at the same time as with the usual one. */
 const OTHER_PAUSE = 140;
 
+/** Half of a number, a quarter, and so on down to one. */
+function halves(number) {
+  const half = Math.ceil(number / 2);
+  return half > 1 ? [half, ...halves(half)] : [1];
+}
+
 /**
  * Plays a scene with `playBoth`, which gives both plays and the first moment that differs, if there is one. Then leaves
  * out every step and block that isn't needed to see a difference. Gives the scene that remains, and its plays.
@@ -615,14 +621,27 @@ export async function explore(scene, playBoth) {
   if (!found.isOdd) return found;
   const later = await play(scene.with({ pause: OTHER_PAUSE }));
   if (!later.isOdd) return later;
-  for (const kind of ['steps', 'blocks'])
-    for (let i = found.scene[kind].length - 1; i >= 0; i--) {
-      const all = found.scene[kind];
-      if (i >= all.length) continue;
-      const without = { [kind]: all.toSpliced(i, 1) };
-      const shorter = await play(found.scene.with(without));
-      if (shorter.isOdd) found = shorter;
-    }
+  /** Whether the two still differ with these steps or blocks. */
+  async function isEnough(part) {
+    const shorter = await play(found.scene.with(part));
+    if (shorter.isOdd) found = shorter;
+    return shorter.isOdd;
+  }
+  // What happened long before mostly has nothing to do with it.
+  const { steps } = found.scene;
+  for (let last = 1; last < steps.length; last *= 2)
+    if (await isEnough({ steps: steps.slice(-last) })) break;
+  for (const kind of ['steps', 'blocks']) {
+    // The two differ after the last step, so that one is needed.
+    const needed = kind === 'steps' ? 1 : 0;
+    for (const size of halves(found.scene[kind].length - needed))
+      for (let end = found.scene[kind].length - needed; end > 0; end -= size) {
+        const all = found.scene[kind];
+        const from = Math.max(0, end - size);
+        if (from < all.length)
+          await isEnough({ [kind]: all.toSpliced(from, end - from) });
+      }
+  }
   return found;
 }
 

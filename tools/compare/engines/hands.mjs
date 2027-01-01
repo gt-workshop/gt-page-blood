@@ -56,6 +56,14 @@ export function hands() {
     };
   }
 
+  /** What lies above the document at a place, such as an open menu, and whether a click there would lead away. */
+  function above({ x, y }) {
+    const element = document.elementFromPoint(x, y);
+    if (!element || element.closest('.real-page')) return undefined;
+    const name = called(element.closest(CONTROLS) ?? element);
+    return { name, isAway: AWAY.test(name) };
+  }
+
   const middle = (index) => {
     const box = elements[index].getBoundingClientRect();
     return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
@@ -76,5 +84,5 @@ export function hands() {
           effect?.getComputedTiming().endTime !== Infinity
       );
 
-  window.__hands = { look, reach, middle, isMoving };
+  window.__hands = { look, above, reach, middle, isMoving };
 }

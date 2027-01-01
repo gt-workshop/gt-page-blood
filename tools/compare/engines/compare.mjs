@@ -10,6 +10,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { original } from '../original.mjs';
 import { explore } from '../random.mjs';
@@ -22,7 +23,7 @@ const STEPS = 20;
 /** How often two versions have to differ in a walk before it counts. */
 const TIMES = 3;
 /** How long to look for a shorter walk that shows the same, in milliseconds. */
-const SHORTENING = 60_000;
+const SHORTENING = 90_000;
 
 const { values: options, positionals: words } = parseArgs({
   allowPositionals: true,
@@ -56,6 +57,17 @@ const playwright = createRequire(
   new URL('../../../apps/web/package.json', import.meta.url)
 )('playwright-core');
 
+/**
+ * Linux moves the edges of letters onto pixels, and how far depends on what else their font has. The new version first loads
+ * only parts of its fonts, and so nothing may move here, as in the pictures from Chrome.
+ */
+const env = {
+  ...process.env,
+  ...(process.platform === 'linux' && {
+    FONTCONFIG_FILE: fileURLToPath(new URL('fonts.conf', import.meta.url)),
+  }),
+};
+
 const started = performance.now();
 const totals = { scenes: 0, same: 0, different: 0, failed: 0, captures: 0 };
 /** Everything that differs, and how often something did that is known. */
@@ -64,8 +76,9 @@ const meant = new Map();
 
 /** Says how the two versions differ at the end of a walk, and keeps a picture of each. */
 function report(engine, { number, look, blocks, steps }, result) {
-  const { both, at, difference, pictures: taken } = result;
+  const { both, at, doing, difference, pictures: taken } = result;
   const names = both[0].captures.map(({ name }) => name);
+  names[at] ??= doing;
   const scene = `${engine} › ${number}`;
   const moment = names[at];
   const recipe = [
@@ -129,7 +142,9 @@ async function judge(engine, sides, scene) {
     if (one === scene) return result;
     if (performance.now() > end) return { both: result.both };
     const shorter = await walkBoth(sides, one);
-    if (shorter.at !== undefined) result = shorter;
+    if (shorter.at === undefined || knownAs(engine, shorter))
+      return { both: shorter.both };
+    result = shorter;
     return shorter;
   });
   report(engine, shortest.scene, result);
@@ -148,7 +163,7 @@ for (const engine of named.length ? named : ENGINES) {
     const sides = await Promise.all(
       urls.map(async (url) => ({
         url,
-        browser: await playwright[engine].launch(),
+        browser: await playwright[engine].launch({ env }),
       }))
     );
     for (let number; (number = take()) !== undefined; ) {
