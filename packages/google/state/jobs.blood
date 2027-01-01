@@ -25,7 +25,12 @@ enum Chore {
 
 /// What came of a job.
 @derive(doc.Holder)
-pub struct Done { account: u32, what: Upshot }
+pub struct Done {
+    account: u32
+    /// Whether there was an access that Google could still take.
+    was_asked: bool = true
+    what: Upshot
+}
 @derive(doc.Holder)
 enum Upshot {
     Nothing
@@ -37,12 +42,22 @@ enum Upshot {
     Created { tag: u32, id: Result<str, Trouble> }
     Copied { tag: u32, document: Result<library.Document, library.NotKept> }
 }
+/// Why Google didn't do it.
+priv fn Upshot.trouble(u: Upshot) -> Option<Trouble> {
+    match u {
+        .Session(answer) => answer.trouble()
+        .Threads(answer) => answer.trouble()
+        .Listed { files: .Err(why), .. } | .Created { id: .Err(why), .. } => .Some(why)
+        _ => .None
+    }
+}
 
 /// Does a job, and gives what to tell [[State.on]] about it.
 pub fn perform(move job: Job) -> Msg
     needs { SignIn, host.Net, library.Store, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let Job { token, account, work } = move job
-    .Done(Done { account, what: do_chore(token, move work) })
+    let was_asked = token is .Some(t) && t.is_valid(texts.now())
+    .Done(Done { account, was_asked, what: do_chore(token, move work) })
 }
 priv fn do_chore(token: Option<Token>, move work: Chore) -> Upshot
     needs { SignIn, host.Net, library.Store, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
@@ -79,28 +94,26 @@ fn State.job(s: State, move work: Chore) -> Job {
 }
 
 fn State.finish(mut s: State, mut p: doc.Pool, move done: Done, mut todo: Todo) {
-    let account = done.account
-    match move done.what {
+    let Done { account, was_asked, what } = move done
+    // What Google says to an account that isn't there any more comes too late.
+    let is_late = account != s.account.number
+    let has_ended = s.hear_end(account, was_asked, what.trouble())
+    match move what {
         .Nothing => ()
         .Session(answer) => {
-            let own = if s.is_late(account, answer.trouble()) { answer.too_late() } else { answer }
-            s.session.on(mut p, move own, s.now, mut todo.session)
+            let is_awaited = answer.ticket.round == s.session.round
+            s.session.on(mut p, if is_late { answer.too_late() } else { answer }, s.now, mut todo.session)
+            if has_ended && !is_awaited { s.session.expire(s.now) }
         }
         .Threads(answer) => {
-            let own = if s.is_late(account, answer.trouble()) { answer.too_late() } else { answer }
-            s.threads.on(move own, s.now, mut todo.threads)
+            let is_awaited = answer.ticket.round == s.threads.round
+            s.threads.on(if is_late { answer.too_late() } else { answer }, s.now, mut todo.threads)
+            if has_ended && !is_awaited { s.session.expire(s.now) }
         }
         .Granted { tag, grant } => s.granted(tag, move grant, mut todo)
         .Revoked { tag, trouble } => s.revoked(tag, trouble)
-        .Listed { tag, files } => {
-            let is_late = s.is_late(account, trouble_of(files))
-            s.listed(tag, if is_late { .Err(.Expired) } else { files })
-        }
-        .Created { tag, id } => {
-            let is_late = s.is_late(account, trouble_of(id))
-            s.created(tag, if is_late { .Err(.Expired) } else { id }, mut todo)
-        }
+        .Listed { tag, files } => s.listed(tag, if is_late { .Err(.Expired) } else { files })
+        .Created { tag, id } => s.created(tag, if is_late { .Err(.Expired) } else { id }, mut todo)
         .Copied { tag, document } => s.copied(tag, move document, mut todo)
     }
 }
-priv fn trouble_of<T>(r: Result<T, Trouble>) -> Option<Trouble> { if r is .Err(why) { .Some(why) } else { .None } }

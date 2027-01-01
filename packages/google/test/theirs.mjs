@@ -1,5 +1,6 @@
 // The original's GT Page on a desk of its own, with everything that it shows of Google Docs.
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { isDeepStrictEqual } from 'node:util';
 import { document, Event, window } from './browser.mjs';
 import { load } from './original.mjs';
 
@@ -16,8 +17,18 @@ const CONFIG = {
 export const whole = (content) =>
   content && schema.nodeFromJSON(content).toJSON();
 const text = (node) => node?.textContent ?? '';
-/** A request for a document with those that go together with it, for everything that it does. */
-const asking = new AsyncLocalStorage();
+/** The requests that look at a document together, for everything that one of them does. */
+const look = new AsyncLocalStorage();
+/** What the original can do with comments. */
+const COMMENTS = [
+  'comments',
+  'createComment',
+  'insertComment',
+  'reply',
+  'setResolved',
+  'editComment',
+  'deleteComment',
+];
 
 /** The original's GT Page, with the parts that it shows of Google Docs. */
 export class Original {
@@ -32,9 +43,7 @@ export class Original {
     };
     this.root = document.body.appendChild(document.createElement('div'));
     globalThis.fetch = (...all) => this.#fetch(...all);
-    localDocuments.save = async () => {
-      if (!(await drive.keep())) throw new UserError(libraryErrors.quota);
-    };
+    localDocuments.save = () => this.#keepCopy();
     this.client = new originals.GoogleClient(CONFIG, true);
     this.#joinLooks();
     this.#dropLateComments();
@@ -55,8 +64,8 @@ export class Original {
    * Two requests for a document that go together. Once one of them has failed, ours stops the other. The original lets it go
    * on for nobody, and could still hear from it that the access has ended. So here it finds nobody any more either.
    *
-   * When the access ends while both are on their way, the original says so with the first answer, and ours with the second.
-   * So here the first one waits, unless it failed anyway.
+   * When something else has found out that the access has ended, the original says so with the first of the two answers, and
+   * ours with the second.
    */
   #joinLooks() {
     let last;
@@ -64,15 +73,14 @@ export class Original {
       const ask = this.client[name].bind(this.client);
       this.client[name] = (id) => {
         if (last?.id !== id || last.at !== Date.now())
-          last = { id, at: Date.now(), hasFailed: false, answers: [] };
-        const request = { look: last, isAnswered: false };
-        const { look } = request;
-        const answer = asking.run(request, () => ask(id));
-        look.answers.push(answer);
-        return answer.catch(async (error) => {
-          if (request.isAnswered && error.code === 'expired')
-            await Promise.allSettled(look.answers);
-          look.hasFailed = true;
+          last = { id, at: Date.now(), asked: [], isRefused: false };
+        const own = last;
+        const asked = look.run(own, () => ask(id));
+        own.asked.push(asked);
+        return asked.catch(async (error) => {
+          if (error.code === 'expired' && !own.isRefused)
+            await Promise.allSettled(own.asked);
+          own.hasFailed = true;
           throw error;
         });
       };
@@ -80,27 +88,41 @@ export class Original {
   }
 
   /**
-   * Says no longer that a comment is still pending once it was posted. The original means to do that, but it only looks at what
-   * it said before the comment was sent. So that stays when somebody wanted to leave while it was on its way.
+   * What comes of comments after their document was closed. The original would take the next ones for changed and load the
+   * document once more, or show one of them. Ours doesn't hear them any more.
+   *
+   * It also goes on to say that a comment isn't posted, after it was, if it began to say so while that was on its way.
    */
-  forgetPosted() {
-    const { error, unsent, setError } = this.google;
-    if (error === driveErrors.unsent && !unsent) setError('');
+  #dropLateComments() {
+    for (const name of COMMENTS) {
+      const ask = this.client[name].bind(this.client);
+      this.client[name] = async (...all) => {
+        const { discussion } = this.google;
+        const answer = await ask(...all);
+        if (this.google.discussion !== discussion)
+          throw new TypeError('Failed to fetch');
+        if (name !== 'comments' && this.google.error === driveErrors.unsent)
+          this.google.setError('');
+        return answer;
+      };
+    }
   }
 
   /**
-   * Comments that come after their document was closed. The original would take the next one for changed and load it once
-   * more. Ours doesn't hear them any more.
+   * Saves a copy on this computer. The document makes room for it if it is still the same object then. Ours looks whether it
+   * still says the same, which it can also do after it was read again.
    */
-  #dropLateComments() {
-    const ask = this.client.comments.bind(this.client);
-    this.client.comments = async (id) => {
-      const { discussion } = this.google;
-      const threads = await ask(id);
-      if (this.google.discussion !== discussion)
-        throw new TypeError('Failed to fetch');
-      return threads;
-    };
+  async #keepCopy() {
+    const { session } = this.google;
+    const shown = ({ file }) => file.draft ?? file.tab.content;
+    const before = shown(session.snapshot());
+    const isKept = await this.drive.keep();
+    const now = session.snapshot();
+    if (isDeepStrictEqual(shown(now), before)) {
+      if (now.file.draft) now.file.draft = before;
+      else now.file.tab.content = before;
+    }
+    if (!isKept) throw new UserError(libraryErrors.quota);
   }
 
   async #fetch(url, { method = 'GET', headers, body, signal }) {
@@ -118,15 +140,13 @@ export class Original {
           body: body ?? '',
         })
       );
-      const request = asking.getStore();
-      if (!reply || request?.look.hasFailed)
-        throw new TypeError('Failed to fetch');
-      const said = answer(
-        Number(reply.slice(0, 3)),
-        JSON.parse(reply.slice(3))
-      );
-      if (request) request.isAnswered = said.ok;
-      return said;
+      const own = look.getStore();
+      if (!reply || own?.hasFailed) throw new TypeError('Failed to fetch');
+      if (reply.startsWith('401')) {
+        if (own) own.isRefused = true;
+        this.#noticeEnd(Date.now());
+      }
+      return answer(Number(reply.slice(0, 3)), JSON.parse(reply.slice(3)));
     }
     const data = JSON.parse(body);
     if (url.endsWith('cancel'))
