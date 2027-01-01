@@ -37,7 +37,7 @@ pub fn Type.content_match(t: Type) -> ContentMatch {
 }
 
 /// Whether nothing more has to come.
-pub fn ContentMatch.valid_end(m: ContentMatch) -> bool {
+fn ContentMatch.valid_end(m: ContentMatch) -> bool {
     !(m is .FirstBlock | .FirstParagraph | .FirstItem | .FirstRow)
 }
 
@@ -78,15 +78,15 @@ pub fn ContentMatch.default_type(m: ContentMatch) -> Option<Type> {
     if m is .Inline { .Some(.HardBreak) } else if m is .Text { .None } else { m.first_type() }
 }
 /// The first type of textblock that fits here.
-pub fn ContentMatch.default_textblock(m: ContentMatch) -> Option<Type> {
+fn ContentMatch.default_textblock(m: ContentMatch) -> Option<Type> {
     if m.first_type() is .Some(.Paragraph) { .Some(.Paragraph) } else { .None }
 }
 /// Whether a node that is allowed in one place can be allowed in the other.
-pub fn ContentMatch.is_compatible(m: ContentMatch, other: ContentMatch) -> bool {
+fn ContentMatch.is_compatible(m: ContentMatch, other: ContentMatch) -> bool {
     !(m is .Nothing) && m.first_type() == other.first_type()
 }
 /// Whether the content of a node of one type can be moved into one of the other.
-pub fn Type.compatible_content(t: Type, other: Type) -> bool {
+fn Type.compatible_content(t: Type, other: Type) -> bool {
     t == other || t.content_match().is_compatible(other.content_match())
 }
 
@@ -112,109 +112,4 @@ pub fn ContentMatch.find_wrapping(m: ContentMatch, t: Type) -> Option<Vec<Type>>
         at = around.content_match()
     }
     .Some(out)
-}
-
-// Content that is there already.
-
-/// What may come after the nodes of a fragment from one index up to another, or `.None` when they don't fit here.
-pub fn Pool.match_fragment(p: Pool, m: ContentMatch, f: Fragment, from: u64, to: u64) -> Option<ContentMatch> {
-    if from >= to { return .Some(m) }
-    let after = m.match_type(p.type_of(p.at(f, from)))?
-    // Only the first node can be special, and any number of others may follow.
-    if !holds_only(f, sorts_after(after) | MARKED) {
-        for i in from + 1..to { let _ = after.match_type(p.type_of(p.at(f, i)))? }
-    }
-    .Some(after)
-}
-/// The sorts of nodes that may follow the first one, see [[sort_of]].
-priv fn sorts_after(m: ContentMatch) -> u32 {
-    match m {
-        .Nothing => 0
-        .FirstBlock | .Blocks | .FirstParagraph => BLOCK
-        .Inline => INLINE | TEXT
-        .Text => TEXT
-        .FirstItem | .Items => ITEM
-        .FirstRow | .Rows => ROW
-        .Cells => CELL
-    }
-}
-/// What may come at an index in a node, or `.None` when what is before it doesn't belong there.
-pub fn Pool.match_at(p: Pool, n: Node, i: u64) -> Option<ContentMatch> {
-    p.match_fragment(p.type_of(n).content_match(), p.content(n), 0, i)
-}
-/// Whether the nodes of a fragment fit into a node of this type, and nothing is missing.
-pub fn Pool.valid_content(p: Pool, t: Type, f: Fragment) -> bool {
-    p.match_fragment(t.content_match(), f, 0, f.count()) is .Some(end) && end.valid_end() && p.allows_marks_of(t, f)
-}
-priv fn Pool.allows_marks_of(p: Pool, t: Type, f: Fragment) -> bool {
-    if t.allows_marks() || sorts_in(f) & MARKED == 0 { return true }
-    for i in 0..f.count() { if p.marks(p.at(f, i)).count() > 0 { break false } } else { true }
-}
-/// Whether nodes can take the place of the children from one index up to another.
-pub fn Pool.can_replace(p: Pool, n: Node, from: u64, to: u64, by: Fragment) -> bool {
-    let .Some(start) = p.match_at(n, from) else { return false }
-    let .Some(middle) = p.match_fragment(start, by, 0, by.count()) else { return false }
-    p.fits_before(middle, n, to) && p.allows_marks_of(p.type_of(n), by)
-}
-/// Whether a node of this type can take the place of the children from one index up to another.
-pub fn Pool.can_replace_with(p: Pool, n: Node, from: u64, to: u64, t: Type) -> bool {
-    let .Some(start) = p.match_at(n, from) else { return false }
-    let .Some(middle) = start.match_type(t) else { return false }
-    p.fits_before(middle, n, to)
-}
-/// Whether the children from an index on fit here, and nothing is missing at the end.
-priv fn Pool.fits_before(p: Pool, m: ContentMatch, n: Node, from: u64) -> bool {
-    p.match_fragment(m, p.content(n), from, p.count(n)) is .Some(end) && end.valid_end()
-}
-
-// Filling gaps.
-
-/// Nodes to put before a fragment, looked at from an index on, so that it fits here. With `to_end`, nothing may be
-/// missing after it either.
-pub fn Pool.fill_before(mut p: Pool, m: ContentMatch, after: Fragment, to_end: bool, from: u64) -> Option<Fragment> {
-    if p.fits(m, after, to_end, from) { return .Some(p.empty()) }
-    // Only the first node can be missing, since any number may follow it.
-    let t = m.default_type()?
-    let next = m.match_type(t)?
-    if next == m || !p.fits(next, after, to_end, from) { return .None }
-    .Some(p.fragment([p.create(t)?]))
-}
-priv fn Pool.fits(p: Pool, m: ContentMatch, f: Fragment, to_end: bool, from: u64) -> bool {
-    p.match_fragment(m, f, from, f.count()) is .Some(end) && (!to_end || end.valid_end())
-}
-/// A node of a type with the nodes that it can't be without, or `.None` when it needs attributes.
-pub fn Pool.create(mut p: Pool, t: Type) -> Option<Node> { p.create_around(t.default_kind()?, p.empty()) }
-/// A node around this content, and what is missing before and after it. `.None` when that doesn't help.
-pub fn Pool.create_around(mut p: Pool, move kind: Kind, content: Fragment) -> Option<Node> {
-    let m = kind.r#type().content_match()
-    let filled = if content.is_empty() { content } else { p.append(p.fill_before(m, content, false, 0)?, content) }
-    let end = p.match_fragment(m, filled, 0, filled.count())?
-    .Some(p.node_with(move kind, p.append(filled, p.fill_before(end, p.empty(), true, 0)?)))
-}
-
-// Checking.
-
-/// Checks that a node and everything in it are as the rules say.
-pub fn Pool.check(p: Pool, n: Node) -> () fails { Invalid } {
-    let t = p.type_of(n)
-    if !p.valid_content(t, p.content(n)) { fail Invalid.Content(t) }
-    if p.kind(n) is .Heading(level) && (level < 1 || level > 6) {
-        fail Invalid.Attribute { of: t.name(), name: "level" }
-    }
-    if !p.check_marks(p.marks(n)) { fail Invalid.Marks(t) }
-    for i in 0..p.count(n) { p.check(p.child(n, i))? }
-}
-/// Whether marks are in their order, can be together and have attributes that are allowed.
-priv fn Pool.check_marks(p: Pool, marks: Marks) -> bool {
-    for i in 0..marks.count() {
-        let m = p.mark_at(marks, i)
-        if m is .FontSize(pt) && !(pt >= SMALLEST && pt <= LARGEST) { return false }
-        for k in 0..i {
-            let before = p.mark_at(marks, k)
-            if before.r#type().rank() > m.r#type().rank() || m.r#type().excludes(before.r#type()) || before == m {
-                return false
-            }
-        }
-    }
-    true
 }
