@@ -22,7 +22,7 @@ pub fn open(build: str) -> page.State needs { host.Settings } {
 }
 /// Puts a document into the library.
 pub fn add(mut s: page.State, move id: str, content: str) -> () fails { json.Bad } {
-    s.files.entries.push(library.Entry.of(.{ id, content: json.parse(content)?, created_at: 0.0, updated_at: 0.0 }))
+    s.files.shelf.add(library.Entry.of(.{ id, content: json.parse(content)?, created_at: 0.0, updated_at: 0.0 }), "")
 }
 pub fn set_can_copy(mut s: page.State, can_copy: bool) { s.editor.can_copy = can_copy }
 /// The edit of the document that these steps make.
