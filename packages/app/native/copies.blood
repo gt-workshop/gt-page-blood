@@ -35,8 +35,8 @@ fn say(port: u16, words: str) -> str needs { std.sys.Net } {
     answer.ok() ?? ""
 }
 
-/// Lets in the copies that start later, until its task is stopped.
-pub fn hear_copies() needs { host.Files, Inbox, std.sys.Net, std.sys.Random, std.tasks.Tasks } fails { host.NoFile, std.os.Errno, std.sys.IoError } {
+/// Lets in the copies that start later, until its task is stopped. An automatic run also hears there what it has to do.
+pub fn hear_copies(is_automatic: bool) needs { host.Files, Inbox, std.sys.Net, std.sys.Random, std.tasks.Tasks } fails { host.NoFile, std.os.Errno, std.sys.IoError } {
     let secret = std.enc.hex_str(std.sys.Random.bytes(32)?)
     let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
     defer std.sys.Net.close_quiet(move listener)
@@ -46,12 +46,19 @@ pub fn hear_copies() needs { host.Files, Inbox, std.sys.Net, std.sys.Random, std
         let other = std.sys.Net.accept(listener)?
         // Any program can connect, and say anything or nothing.
         let said = (try { with_timeout(std.time.seconds(1)) { read_line(other) ?? "" } }).ok() ?? ""
-        if said == secret && !Inbox.is_ending() {
-            Inbox.tell(.Called)
-            std.sys.Net.send(other, std.bytes.of_str("$WELCOME\n")) ?? ()
-        }
+        if answer_to(said, secret, is_automatic) is .Some(own) { std.sys.Net.send(other, std.bytes.of_str("$own\n")) ?? () }
         std.sys.Net.close_quiet(move other)
     }
+}
+/// What somebody at the door gets to hear. Another copy only hears of this one if that stays.
+priv fn answer_to(said: str, secret: str, is_automatic: bool) -> Option<str> needs { Inbox } {
+    if said == secret {
+        if Inbox.is_ending() { return .None }
+        Inbox.tell(.Called)
+        return .Some(WELCOME)
+    }
+    let line = (try said.strip_prefix("$secret ")).ok()?
+    if is_automatic { Inbox.ask(line) } else { .None }
 }
 /// Whoever starts from now on waits until this copy has ended.
 priv fn forget_door() needs { host.Files } { host.Files.remove(DOOR) ?? () }
@@ -59,8 +66,8 @@ priv fn forget_door() needs { host.Files } { host.Files.remove(DOOR) ?? () }
 /// What comes before the first line break, if that is short.
 priv fn read_line(fd: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError } {
     let came = std.bytes.Bytes.new()
-    while came.len() < 256 {
-        if std.sys.Net.recv_upto(fd, mut came, 256)? == 0 { return "" }
+    while came.len() < 1024 {
+        if std.sys.Net.recv_upto(fd, mut came, 1024)? == 0 { return "" }
         let text = std.text.from_utf8_lossy(came.view_of())
         if (try text.find("\n")) is .Ok(at) { return text[0..at].clone() }
     }

@@ -13,7 +13,7 @@ priv fn door() -> std.text.Pair needs { host.Files, std.sys.Clock } {
     for _ in 0..500 {
         let note = std.text.from_utf8_lossy((host.Files.read("door") ?? .None) ?? [])
         if (try note.split_once(" ")) is .Ok(door) { return door.clone() }
-        std.sys.Clock.sleep(std.time.millis(10))
+        pause()
     }
     std.text.Pair { before: "", after: "" }
 }
@@ -26,7 +26,7 @@ test "a second copy calls the first one and ends" {
             let .Some(lock) = move take_turn(folder.path())? else { assert false; return }
             defer lock.release()
             scope {
-                let copies = fork { hear_copies() ?? () }
+                let copies = fork { hear_copies(false) ?? () }
                 let _ = door()
                 let (one, two) = (is_first(folder.path()), is_first(folder.path()))
                 copies.cancel()
@@ -47,7 +47,7 @@ layer NoDoor: host.Files needs { Inbox } {
 priv fn wait_for_news() needs { Inbox, std.sys.Clock } {
     for _ in 0..500 {
         if !Inbox.take().is_empty() { return }
-        std.sys.Clock.sleep(std.time.millis(10))
+        pause()
     }
 }
 test "a copy that starts while the other one ends takes its place" {
@@ -73,7 +73,7 @@ test "the door is only for copies of the app" {
         defer folder.close_quiet()
         provide { host.native.Files(folder.path()), Mail } {
             scope {
-                let copies = fork { hear_copies() ?? () }
+                let copies = fork { hear_copies(false) ?? () }
                 let door = door()
                 let (port, secret) = (std.num.parse_u16(door.before) ?? 0, door.after.clone())
                 let wrong: Vec<str> = ["", "show", "$secret $secret", "GET / HTTP/1.1\r\n\r\n", "x".repeat(1000), secret.upper()]
@@ -91,3 +91,29 @@ test "the door is only for copies of the app" {
         }
     }
 }
+
+test "an automatic run hears there what to do" {
+    provide { Machine } {
+        let folder = std.test.TempDir.new()?
+        defer folder.close_quiet()
+        provide { host.native.Files(folder.path()), Mail } {
+            scope {
+                let copies = fork { hear_copies(true) ?? () }
+                let door = door()
+                let port = std.num.parse_u16(door.before) ?? 0
+                let answer = fork { say(port, "${door.after} version please") }
+                let told: Vec<str> = []
+                for _ in 0..500 {
+                    told = [if n is .Told(line) { line.clone() } else { "" } for n in Inbox.take()]
+                    if !told.is_empty() { break }
+                    pause()
+                }
+                Inbox.reply("1.2.3")
+                let said = answer.join_ok()
+                copies.cancel()
+                assert told == ["version please"] && said == "1.2.3"
+            }
+        }
+    }
+}
+priv fn pause() needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(10)) }
