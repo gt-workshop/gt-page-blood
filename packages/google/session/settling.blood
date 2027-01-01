@@ -1,0 +1,91 @@
+/// Putting together what Google has, what was sent to it, and what the person has typed since then.
+namespace google
+
+/// Finds out from the document what has become of the changes that were sent. None may be sent twice, and none may be lost.
+priv fn settle(mut s: Session, mut p: doc.Pool, sent: Pending, move incoming: File, now: f64) {
+    let .Some(f) = s.file else { return }
+    let latest = f.content()
+    let theirs = incoming.tab().content
+    let is_same_tab = incoming.tab().id == f.tab().id
+    let is_same_revision = incoming.document.revision == f.document.revision
+    let is_as_sent = p.eq(theirs, sent.content)
+    // Google still gives the document from before the change that it has taken.
+    if sent.is_confirmed && is_same_revision && !is_as_sent { return wait_to_read(mut s, p, sent, .Unavailable, now) }
+    let has_all = sent.is_confirmed || is_same_tab && is_as_sent
+    if is_same_tab && p.eq(latest, theirs) || has_all && p.eq(latest, sent.content) { return accept(mut s, move incoming, now) }
+    if !has_all && is_same_revision && is_same_tab && p.eq(f.tab().content, theirs) {
+        // The changes didn't arrive. New ones from what was just read are safe, even if the person went on typing.
+        return accept(mut s, File { draft: .Some(latest), merged: .Some(latest), is_strict: true, ..incoming }, now)
+    }
+    let is_own_revision = sent.revision is .Some(own) && incoming.document.revision is .Some(new) && own == new
+    if is_same_tab && (is_as_sent || is_own_revision && same_layout(p, sent.content, theirs)) {
+        // Google may name styles that it had left out. What is typed next only has to be compared with what was sent.
+        incoming.document.tabs[incoming.at].content = sent.content
+        return accept(mut s, File { draft: .Some(latest), merged: .Some(latest), ..incoming }, now)
+    }
+    // Someone else changed the document after that.
+    let access = incoming.access.clone()
+    let base: Option<doc.Node> = if has_all { .Some(sent.content) } else { .None }
+    if rebase(mut s, mut p, move incoming, base, false, now) { return }
+    let .Some(mine) = take(mut s) else { return }
+    mine.access = access
+    mine.pending = .None
+    mine.draft = .Some(latest)
+    mine.has_conflict = true
+    clear(mut s)
+    put(mut s, move mine)
+}
+
+/// Puts the draft on top of a newer version, and says whether the two go together. `base` is what the draft started from when
+/// that isn't what Google had. `asks_google` allows Google to do it, because it knows each single change.
+priv fn rebase(mut s: Session, mut p: doc.Pool, move incoming: File, base: Option<doc.Node>, asks_google: bool, now: f64) -> bool {
+    let before: Option<doc.Node> = if s.earlier is .Some(e) && now - e.at < EARLIER { .Some(e.content) } else { .None }
+    let .Some(f) = s.file else { return false }
+    match combine(mut p, f, incoming, base, before) {
+        .Apart => return false
+        .ByGoogle => {
+            if !asks_google || !can_leave_to_google(p, f, incoming) { return false }
+            // The draft stays with what it started from, and the next save tells Google both.
+            let .Some(mine) = take(mut s) else { return false }
+            mine.access = incoming.access.clone()
+            go_on(mut s, move mine, now)
+        }
+        .Together(draft) => accept(mut s, File { draft, merged: draft, ..incoming }, now)
+    }
+    true
+}
+
+/// What comes of a draft and a newer version.
+@derive(Copy)
+priv enum Combined {
+    /// They don't go together, or Google has nothing for what comes of it.
+    Apart
+    /// Both rewrote the same words.
+    ByGoogle
+    /// The draft is this now, or nothing when Google has all of it.
+    Together(Option<doc.Node>)
+}
+priv fn combine(mut p: doc.Pool, f: File, incoming: File, base: Option<doc.Node>, before: Option<doc.Node>) -> Combined {
+    let .Some(draft) = f.draft else { return .Apart }
+    if f.has_conflict || !incoming.is_editable() || incoming.tab().id != f.tab().id { return .Apart }
+    let is_uncertain = f.pending is .Some(w) && !w.is_confirmed
+    let all = Versions { base: base ?? f.tab().content, ours: draft, theirs: incoming.tab().content, is_uncertain, before }
+    match merge(mut p, all) {
+        .Neither => .Apart
+        .ByGoogle => .ByGoogle
+        .Both(n) => {
+            // A draft that couldn't be saved before stays as it is.
+            if base is .None && (try write_changes(p, f.tab(), draft)) is .Err(_) { return .Apart }
+            let .Ok(patch) = try write_changes(p, incoming.tab(), n) else { return .Apart }
+            .Together(if patch.changes.is_empty() { .None } else { .Some(n) })
+        }
+    }
+}
+/// Whether Google can put changes that were made in the revision before into this one.
+priv fn can_leave_to_google(p: doc.Pool, f: File, incoming: File) -> bool {
+    let old = f.tab().paragraphs
+    let new = incoming.tab().paragraphs
+    if f.is_strict || old.len() != new.len() { return false }
+    for i in 0..old.len() { if old[i].is_protected != new[i].is_protected || old[i].in_table != new[i].in_table { return false } }
+    f.draft is .Some(draft) && (try write_changes(p, f.tab(), draft)) is .Ok(patch) && patch.is_inline
+}
