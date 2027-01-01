@@ -19,6 +19,7 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `doc.web`                                      | The view in which people edit a document in a browser                                      |
 | `markdown`                                     | Markdown, GFM, front matter and MDX as a tree with positions                               |
 | `highlight`                                    | Colors for code                                                                            |
+| `highlight.web`, `highlight.native`            | Find them in a worker, and with the files of the app                                       |
 | `script`                                       | A JavaScript parser and a small interpreter for saved rules                                |
 | `library`, `library.web`, `library.native`     | The documents on this machine: saving, versions, folders, links                            |
 | `library.files`                                | Documents from the files that people have, and as files                                    |
