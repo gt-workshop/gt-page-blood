@@ -36,9 +36,13 @@ typedef struct Face {
 Face *face_of(CTFontRef font, const Face *like);
 // The same font without signs that stand for several letters.
 CTFontRef without_ligatures(CTFontRef font);
+// The same font with a feature that isn't on by itself.
+CTFontRef with_feature(CTFontRef font, const char *name);
 // The glyph of a character, or 0, and how wide a glyph is.
 CGGlyph glyph_of(CTFontRef font, UniChar c);
 double width_of(CTFontRef font, CGGlyph glyph);
 bool has_table(CTFontRef font, CTFontTableTag tag);
+// Whether the font has a feature with this name that moves letters.
+bool has_place_feature(CTFontRef font, uint32_t name);
 // Finds out about the tables of a new one.
 void read_tables(Face *face);
