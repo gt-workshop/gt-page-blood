@@ -1,0 +1,81 @@
+/// Gives the elements in some files their places, and prints them.
+///
+/// The arguments are the folder of the fonts, and the files that [[styles.screens.Screen]] reads. What comes out is beside
+/// each of them in a file with `.places` at the end: a line for each box, with the number of its element, and one for each
+/// line of each text.
+namespace layout.trial
+
+/// The fonts of GT Page, in the order of their numbers.
+priv const FAMILIES: [str; 2] = ["Katagami Text", "Katagami Mono"]
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemFs } {
+        let args = std.os.args()
+        let folder = args[0].clone()
+        let files: Vec<lines.native.File> = [
+            lines.native.File { family: 0, path: "$folder/KatagamiText-s.p.0pcx5ymlqbm5x.woff2" }
+            lines.native.File { family: 0, is_italic: true, path: "$folder/KatagamiText_Italic-s.p.2k9c1o9it6lv2.woff2" }
+            lines.native.File { family: 1, path: "$folder/KatagamiMono-s.3ab16mv8-q1q8.woff2" }
+        ]
+        provide { lines.native.CoreText, lines.native.Fonts(files) } {
+            for n in 1..args.len() { if run(args[n]) is .Some(problem) { std.sys.Stdio.eprintln("${args[n]}: $problem") } }
+        }
+    }
+    0
+}
+
+priv fn run(path: str) -> Option<str> needs { std.sys.Fs, lines.Measure } {
+    let s = styles.screens.Screen.read(path) ?? return .Some("can't be read")
+    let sheet = styles.read(s.files) catch { styles.Refused { problems } => return .Some("${problems[0].file}:${problems[0].line}: ${problems[0].what}") }
+    let looks = styles.Page.new(move sheet)
+    let scene = styles.Scene.new()
+    let all = layout.Layout.new([name.clone() for name in FAMILIES])
+    for node in s.scrolled.keys_view() { all.set_scroll(node, layout.Scroll { y: s.scrolled.lookup(node) ?? 0.0 }) }
+    for node in s.guests.keys_view() { all.set_guest(node, s.guests.lookup(node) ?? 0.0) }
+    let times: Vec<u64> = []
+    for _ in 0..3 {
+        let began = std.perf.now_ns()
+        looks.show(mut scene, s.tree, s.now.clone(), s.window)
+        all.run(mut looks, mut scene, s.tree, s.now, s.window)
+        times.push((std.perf.now_ns() - began) / 1000)
+    }
+    let p = all.plan()
+    let out = "time\t${times[0]}\t${times[1]}\t${times[2]}\t${p.boxes.len()}\n"
+    for i in 0..p.boxes.len() {
+        let b = p.boxes[i]
+        out.push("box\t$i\t${b.node}\t${b.up}\t${name_of(b)}\t${b.at.x}\t${b.at.y}\t${b.at.w}\t${b.at.h}\t${b.carrier}\n")
+        if p.inside_of(i.to_u32()) is .Some(all) { out.push("inside\t${b.node}\t${all.x}\t${all.y}\n") }
+        if b.holds is .Text(n) { write_lines(p.texts[n.to_u64()], b.at, mut out) }
+    }
+    std.sys.write_text("$path.places", out) ?? return .Some("can't write")
+    .None
+}
+
+priv fn name_of(b: layout.Box) -> str {
+    let kind = match b.holds {
+        .Blocks => "blocks"
+        .Row => "row"
+        .Column => "column"
+        .Grid => "grid"
+        .Text(_) => "text"
+        .Thing(_) => "thing"
+        .Guest(_) => "guest"
+    }
+    match b.piece {
+        .Whole => "$kind whole"
+        .Part(part) => "$kind $part"
+        .Bare => "$kind bare"
+    }
+}
+
+/// Every line of each text node, and the boxes of the elements that stand in lines.
+priv fn write_lines(t: layout.Text, at: paint.Rect, mut out: str) {
+    for r in t.runs {
+        for a in t.lines.rects(r.from, r.to) { out.push("line\t${r.node}\t${at.x + a.left}\t${at.y + a.top}\t${a.width}\t${a.height}\n") }
+    }
+    for n in 1..t.spans.len() {
+        for a in t.lines.span_rects(n.to_u32()) {
+            out.push("span\t${t.spans[n]}\t${at.x + a.rect.left}\t${at.y + a.rect.top}\t${a.rect.width}\t${a.rect.height}\n")
+        }
+    }
+}
