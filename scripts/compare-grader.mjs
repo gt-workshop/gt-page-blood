@@ -1,6 +1,6 @@
-// Compares the built gt-grader with version 0.0.1, the last one written in TypeScript, on whole texts, on sessions
-// with random edits, and on sessions with checks that take time. Each result of a session also has to equal a fresh
-// grade of the same text. A difference is cut down to the shortest text that shows it.
+// Compares the built gt-grader with the original's, which is in TypeScript, on whole texts, on sessions with random
+// edits, and on sessions with checks that take time. Each result of a session also has to equal a fresh grade of the same
+// text. A difference is cut down to the shortest text that shows it.
 //
 //   pnpm compare:grader                       the same texts and edits each time
 //   SEEDS=new TIMES=10 pnpm compare:grader    ten times as many new ones, see tools/bloodjs/test/seeds.mts
@@ -8,24 +8,33 @@
 import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import * as original from 'gt-grader-typescript';
-import { corpus, MARKS, WORDS } from '../packages/grader/test/texts.mjs';
+import * as originalPlugins from 'gt-grader-typescript/plugins';
+import {
+  corpus,
+  dice,
+  MARKS,
+  nearMisses,
+  WORDS,
+} from '../packages/grader/test/texts.mjs';
 import { isGiven, seedsOr } from '../tools/bloodjs/test/seeds.mts';
 import { compareSlowChecks } from './compare-slow-checks.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const ours = await import(join(root, 'npm/grader/dist/index.js'));
+const ourPlugins = await import(join(root, 'npm/grader/dist/plugins.js'));
 const seeds = seedsOr(1, 20);
 
-/** Numbers that are the same for the same seed (mulberry32). */
-function dice(seed) {
-  let state = seed;
-  return (sides) => {
-    state = (state + 0x6d2b79f5) | 0;
-    let t = Math.imul(state ^ (state >>> 15), 1 | state);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) % sides;
-  };
-}
+/** Two graders of one version: with the checks that it has by itself, and with those too that somebody has to ask for. */
+const graders = ({ Grader }, { adverb, defaultPlugins }) => [
+  new Grader(),
+  new Grader({ plugins: [...defaultPlugins, adverb()] }),
+];
+const references = graders(original, originalPlugins);
+const pairs = graders(ours, ourPlugins).map((grader, i) => ({
+  name: ['usual checks', 'all checks'][i],
+  grader,
+  reference: references[i],
+}));
 
 /** Words and marks in any order, more often with spaces between them than in real code. */
 function jumble(roll) {
@@ -47,8 +56,8 @@ const edited = (text, { from, to, insert }) =>
   text.slice(0, from) + insert + text.slice(to);
 
 /** What an edit gives in a session that started with `text`, or nothing when the session refuses it. */
-function live({ Grader }, text, edit) {
-  const session = new Grader().createSession();
+function live(grader, text, edit) {
+  const session = grader.createSession();
   session.update(text);
   try {
     return session.apply(edit).result;
@@ -78,17 +87,15 @@ function report(seed, kind, example, got, wanted) {
   console.error(`  wanted ${JSON.stringify(wanted)}`);
 }
 
-function compareText(seed, text) {
-  const differs = (t) => !same(ours.grade(t), original.grade(t));
-  if (!differs(text)) return;
-  const least = shrink(text, differs);
-  report(
-    seed,
-    'grade',
-    least,
-    ours.grade(least).counts,
-    original.grade(least).counts
-  );
+function compareText(seed, text, some = pairs) {
+  for (const { name, grader, reference } of some) {
+    const differs = (t) => !same(grader.grade(t), reference.grade(t));
+    if (!differs(text)) continue;
+    const least = shrink(text, differs);
+    const [got, wanted] = [grader.grade(least), reference.grade(least)];
+    const part = Object.keys(wanted).find((k) => !same(got[k], wanted[k]));
+    report(seed, `${part} with the ${name}`, least, got[part], wanted[part]);
+  }
 }
 
 /** An edit as a person, a paste or a deletion makes it. */
@@ -106,7 +113,9 @@ function randomEdit(roll, text, texts) {
 }
 
 function compareSession(seed, roll, text, texts) {
-  const session = new ours.Grader().createSession();
+  const pair = pairs[roll(pairs.length)];
+  const { grader, reference } = pair;
+  const session = grader.createSession();
   session.update(text);
   for (let left = 40; left; left--) {
     const edit = randomEdit(roll, text, texts);
@@ -117,16 +126,16 @@ function compareSession(seed, roll, text, texts) {
       ({ result } = session.apply(edit));
     } catch {
       // An edit inside a pair of surrogates. The original has to refuse it too.
-      if (live(original, before, edit))
+      if (live(reference, before, edit))
         report(seed, 'refused', { text: before, edit }, 'nothing', 'a result');
       session.update(text);
       continue;
     }
-    compareText(seed, text);
-    if (same(result, ours.grade(text))) continue;
+    compareText(seed, text, [pair]);
+    if (same(result, grader.grade(text))) continue;
     const wrong = (t, e) => {
-      const now = live(ours, t, e);
-      return now !== undefined && !same(now, ours.grade(edited(t, e)));
+      const now = live(grader, t, e);
+      return now !== undefined && !same(now, grader.grade(edited(t, e)));
     };
     if (!wrong(before, edit))
       return report(
@@ -134,7 +143,7 @@ function compareSession(seed, roll, text, texts) {
         'session, only after earlier edits,',
         { text: before, edit },
         result.counts,
-        ours.grade(text).counts
+        grader.grade(text).counts
       );
     // The text before the edit, in it and after it, and what it puts there.
     const parts = [
@@ -155,20 +164,25 @@ function compareSession(seed, roll, text, texts) {
       seed,
       'session',
       { text: least, edit: leastEdit },
-      live(ours, least, leastEdit).counts,
-      ours.grade(edited(least, leastEdit)).counts
+      live(grader, least, leastEdit).counts,
+      grader.grade(edited(least, leastEdit)).counts
     );
   }
 }
 
 const real = corpus();
+const nearMiss = nearMisses(real);
+/** Something made up, a few sentences that the checks may say something about, or a part of something real. */
+function randomText(roll) {
+  if (roll(5) < 2) return jumble(roll);
+  if (roll(4) === 0) return real[roll(real.length)].slice(0, 400);
+  return Array.from({ length: 1 + roll(3) }, () => nearMiss(roll)).join(' ');
+}
 const counts = { seeds: 0, texts: 0, sessions: 0 };
 if (!isGiven) for (const text of real) compareText(seeds[0], text);
 for (const seed of seeds) {
   const roll = dice(seed);
-  const texts = Array.from({ length: 400 }, () =>
-    roll(4) ? jumble(roll) : real[roll(real.length)].slice(0, 400)
-  );
+  const texts = Array.from({ length: 400 }, () => randomText(roll));
   for (const text of texts) compareText(seed, text);
   for (let left = 12; left; left--) {
     const from = roll(texts.length - 12);
