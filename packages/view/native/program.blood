@@ -26,6 +26,8 @@ pub struct Program<S, Msg, Job> {
     priv errands: Vec<Errand<Job>> = []
     /// The number of the last work that was started.
     priv last_work: u32 = 0
+    /// Whether it is changing its state or the window right now. What it hears meanwhile waits until that is done.
+    priv is_busy: bool = false
 }
 
 /// Work for whoever runs the program, to be done beside the window.
@@ -134,17 +136,20 @@ pub fn Program.time_left<S, Msg: std.Storable, Job: std.Storable>(p: Program<S, 
 
 // What the program hears.
 
-/// Tells everybody what has happened, one thing after the other, and lets the window do its part.
+/// Tells everybody what has happened, one thing after the other, and lets the window do its part. While the program is at
+/// work, what it says to that waits.
 fn Program.work_off<S, Msg: std.Storable, Job: std.Storable>(
     mut p: Program<S, Msg, Job>, ask: |move Ask<Job>, mut Desk<S, Msg, Job>, mut Screen| -> Answer<Job>
 ) needs { host.Clipboard, lines.Measure, ui.WindowHost } {
     for next in move std.mem.take(mut p.screen.coming) {
         match move next {
             .Tell(h) => {
+                p.screen.turn_switch(mut h)
                 let is_prevented = p.tell(h, ask)
                 p.screen.go_on(Happened { is_prevented, ..h })
             }
             .Ask { guest, input } => { let _ = p.ask_guest(guest, move input, ask) }
+            .Do(deed) => p.screen.carry_on(deed)
         }
         // What came of this happens before anything else.
         p.work_off(ask)
@@ -154,7 +159,7 @@ fn Program.work_off<S, Msg: std.Storable, Job: std.Storable>(
 /// Tells of something all who listen, and says whether one of them keeps the window from doing its part.
 priv fn Program.tell<S, Msg: std.Storable, Job: std.Storable>(
     mut p: Program<S, Msg, Job>, h: Happened, ask: |move Ask<Job>, mut Desk<S, Msg, Job>, mut Screen| -> Answer<Job>
-) -> bool needs { lines.Measure } {
+) -> bool needs { host.Clipboard, lines.Measure, ui.WindowHost } {
     let is_prevented = h.is_prevented
     for element in p.screen.listeners(h) {
         if element == h.guest && !(h.kind is .KeyDownFirst) && h.input is .Some(input) {
@@ -162,7 +167,7 @@ priv fn Program.tell<S, Msg: std.Storable, Job: std.Storable>(
         }
         if !p.screen.listens(element, h.kind) { continue }
         // Which listener it is depends on what the window shows, so nothing can be left for later.
-        p.catch_up(ask)
+        if !p.is_busy { p.catch_up(ask) }
         let listener = p.screen.listener(element, h.kind)
         let heard = view.hear<Msg>(listener, h.event_for(element)) { mut v => (p.draw)(p.desk.state, mut v) }
         if heard.prevented { is_prevented = true }
@@ -178,7 +183,7 @@ priv fn Program.tell<S, Msg: std.Storable, Job: std.Storable>(
 priv fn Program.ask_guest<S, Msg: std.Storable, Job: std.Storable>(
     mut p: Program<S, Msg, Job>, guest: u32, move input: Input,
     ask: |move Ask<Job>, mut Desk<S, Msg, Job>, mut Screen| -> Answer<Job>
-) -> bool needs { lines.Measure } {
+) -> bool needs { host.Clipboard, lines.Measure, ui.WindowHost } {
     let node = p.screen.elements.node(guest)
     if node == view.NOWHERE { return false }
     let place = p.screen.guest_place(node) ?? return false
@@ -190,7 +195,7 @@ priv fn Program.ask_guest<S, Msg: std.Storable, Job: std.Storable>(
 /// Changes the state for what was left until the window had shown something, and for what was sent meanwhile.
 fn Program.catch_up<S, Msg: std.Storable, Job: std.Storable>(
     mut p: Program<S, Msg, Job>, ask: |move Ask<Job>, mut Desk<S, Msg, Job>, mut Screen| -> Answer<Job>
-) needs { lines.Measure } {
+) needs { host.Clipboard, lines.Measure, ui.WindowHost } {
     p.desk.finish()
     p.follow(ask)
 }
@@ -198,19 +203,27 @@ fn Program.catch_up<S, Msg: std.Storable, Job: std.Storable>(
 /// Shows what came of what the program has heard, and does what it has asked for, until nothing is left of both.
 priv fn Program.follow<S, Msg: std.Storable, Job: std.Storable>(
     mut p: Program<S, Msg, Job>, ask: |move Ask<Job>, mut Desk<S, Msg, Job>, mut Screen| -> Answer<Job>
-) needs { lines.Measure } {
+) needs { host.Clipboard, lines.Measure, ui.WindowHost } {
+    if p.is_busy { return }
+    p.is_busy = true
     loop {
         p.desk.hear_waiting()
-        if !p.desk.is_ahead { return }
+        if !p.desk.is_ahead { break }
         let can_wait = p.desk.is_calm()
         // The window is drawn now, so what was left for later comes first.
         if !can_wait { p.desk.finish() }
         let asked = p.desk.take_asked()
         let _ = ask(.Changed, mut p.desk, mut p.screen)
         if !can_wait { p.draw_again(ask) }
-        for command in move asked.now { p.carry_out(move command) }
+        // What moves the focus is heard at once, and answered when this is done.
+        p.work_off(ask)
+        for command in move asked.now {
+            p.carry_out(move command)
+            p.work_off(ask)
+        }
         for work in move asked.work { p.begin(move work, ask) }
     }
+    p.is_busy = false
 }
 /// Draws the window for the state.
 priv fn Program.draw_again<S, Msg: std.Storable, Job: std.Storable>(
@@ -232,11 +245,14 @@ priv fn Program.carry_out<S, Msg: std.Storable, Job: std.Storable>(
         .Next(msg) => p.send(move msg)
         .Focus(name) => p.screen.focus_on(name, true)
         .FocusStill(name) => p.screen.focus_on(name, false)
-        .Select(name) => p.screen.focus_on(name, false)
-        .Press(name) => p.screen.press_by_name(p.screen.named(name))
+        .Select(name) => {
+            p.screen.focus_on(name, false)
+            p.screen.coming.push(.Do(.SelectAll(p.screen.named(name))))
+        }
+        .Press(name) => p.screen.press(p.screen.named(name), .Program)
         .Scroll { name, to } => {
             p.screen.settle()
-            p.screen.scroll_to(p.screen.named(name), .To(to))
+            p.screen.scroll_to(p.screen.named(name), to)
         }
         .Step { .. } | .Complain { .. } => ()
         .Capture { name, .. } => p.screen.catch_mouse(p.screen.named(name))
@@ -311,6 +327,8 @@ priv fn Program.show<S, Msg: std.Storable, Job: std.Storable>(
 ) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Fs, ui.WindowHost } {
     for _ in 0..MOST_LOOKS {
         p.paint(ask)
+        p.screen.check_focus()
+        p.screen.begin_frame()
         // Something else can be below the mouse now, which looks different for that. And a guest can find out while it
         // paints that it is higher than it has said.
         let _ = p.screen.look_below()
