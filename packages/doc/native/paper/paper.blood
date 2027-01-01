@@ -11,6 +11,8 @@ pub struct Paper {
     what: What
     /// Where the block was that has to stay where it is seen, when the document has changed.
     anchor: Option<Anchor> = .None
+    /// Whether the end has to stay there, see [[Paper.hold_end]].
+    holds_end: bool = false
     /// What was seen last.
     seen: Reach = Reach { from: 0.0, to: 0.0 }
     /// Where the element around the document starts and ends, without the margins that go out of it.
@@ -32,6 +34,15 @@ pub struct What {
     /// The classes of the element around the document.
     pub class: str = "ProseMirror"
     pub has_focus: bool = false
+}
+
+/// The blocks have their nodes from the document that is shown. Blocks that nobody sees can have older ones, which are only
+/// compared.
+pub impl doc.Holder for Paper {
+    fn hold(s: Paper, mut held: doc.Held) {
+        doc.Holder.hold(s.what.doc, mut held)
+        doc.Holder.hold(s.bench.known, mut held)
+    }
 }
 
 /// A block that stays where it is while others change, and where it starts in the document.
@@ -64,7 +75,8 @@ pub fn Paper.show(mut s: Paper, p: doc.Pool, move what: What) {
     s.what = move what
 }
 
-pub fn Paper.sets(s: Paper) -> view Vec<doc.decorations.DecorationSet> { s.what.sets }
+/// Gives back the decorations until the next [[Paper.show]], which brings new ones.
+pub fn Paper.take_sets(mut s: Paper) -> Vec<doc.decorations.DecorationSet> { std.mem.take(mut s.what.sets) }
 /// Lets the node that starts here look selected as a whole, or none.
 pub fn Paper.choose(mut s: Paper, chosen: Option<u64>) { s.what.chosen = chosen }
 /// The keys go to the document now, or to something else. Some styles depend on that.
@@ -92,6 +104,9 @@ pub fn Paper.hold(mut s: Paper, id: u32) {
 }
 /// The same for the first block, so that everything below one that becomes higher goes down.
 pub fn Paper.hold_start(mut s: Paper) { if !s.root.inside.is_empty() { s.hold(s.root.inside[0].id) } }
+/// The same for the end, unless a block has to stay where it is already. So somebody who goes there is at the end, whatever
+/// turns out about the blocks that come into sight.
+pub fn Paper.hold_end(mut s: Paper) { s.holds_end = s.anchor is .None }
 /// Where a block is, counted from the corner of the paper.
 pub fn Paper.place_of(s: Paper, id: u32) -> Option<paint.Rect> { s.root.find(id) }
 
@@ -117,9 +132,14 @@ pub fn Paper.fit(
     let inner = Outer { scene: body.scene, tree: body.elements.tree, node: body.elements.inside }
     let least = if style.frame.min_height is .Is(l) { cut(l.within(0.0), a.window.scale) } else { 0.0 }
     let _ = s.settle(f, least)
-    let moved: f64 = 0.0
-    for _ in 0..MOST_ROUNDS {
-        if anchor is .Some(one) && s.root.find(one.id) is .Some(now) { moved = now.y - s.root.at.y - one.top }
+    let holds_end = std.mem.replace(mut s.holds_end, false)
+    let (moved, high): (f64, f64) = (0.0, s.stacked)
+    for round in 0..MOST_ROUNDS {
+        // One that gets hidden itself has no place any more that the others could follow. Chrome moves nothing then.
+        if holds_end && round > 0 { moved += s.stacked - high } else if anchor is .Some(one) && !s.is_hidden(one.id) && s.root.find(one.id) is .Some(now) {
+            moved = now.y - s.root.at.y - one.top
+        }
+        high = s.stacked
         s.bench.made = 0
         let reaches: Vec<Reach> = [Reach { from: seen.from + moved - MARGIN, to: seen.to + moved + MARGIN }]
         for id in also { if s.root.find(id) is .Some(one) { reaches.push(Reach { from: one.y - s.root.at.y, to: one.y - s.root.at.y }) } }
@@ -185,6 +205,10 @@ pub fn Paper.learn_picture(mut s: Paper, n: doc.Node, picture: Option<Picture>) 
     s.bench.known.learn_picture(n, picture)
     s.bench.bodies.forget { d => d.shows(n) }
 }
+/// Somebody brings this picture later, and says with [[Paper.learn_picture]] what it is.
+pub fn Paper.await_picture(mut s: Paper, n: doc.Node) { s.bench.known.await_picture(n) }
+/// Those that somebody still has to bring.
+pub fn Paper.awaited(s: Paper) -> Vec<doc.Node> { s.bench.known.awaited() }
 /// Forgets what a picture is, so that it is wanted again as soon as it is seen.
 pub fn Paper.forget_picture(mut s: Paper, n: doc.Node) {
     s.bench.known.forget_picture(n)
