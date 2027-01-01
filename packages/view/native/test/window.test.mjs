@@ -22,6 +22,7 @@ const only = process.env.WINDOW_ONLY ?? '';
 function play(what, those, options) {
   test(what, { timeout: 600_000 }, async (t) => {
     const sessions = those().filter(({ name }) => name.includes(only));
+    if (!sessions.length) return t.skip('No session has such a name');
     const found = await compare(sessions, options);
     t.diagnostic(`${found.steps} steps of ${found.sessions} sessions`);
     const different = found.differences.map(report);
