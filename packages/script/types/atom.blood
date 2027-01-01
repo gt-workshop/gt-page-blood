@@ -1,0 +1,162 @@
+/// The values that expressions are made of.
+namespace script.types
+
+/// Reads a value without what follows it, and says whether it was an arrow function.
+priv fn atom(mut p: Parser) -> bool {
+    // `%name` is a function inside V8.
+    if eat(mut p, .Percent) {
+        any_name(mut p)
+        return false
+    }
+    let can_be_arrow = p.arrow_at == p.start
+    match p.kind {
+        .Name => return name(mut p, can_be_arrow)
+        .ParenL => return parentheses(mut p, can_be_arrow)
+        .Slash | .Assign => {
+            read_regex(mut p)
+            next(mut p)
+        }
+        .Super | .This | .Regex | .Number | .BigInt | .Decimal | .Text | .Null | .True | .False => next(mut p)
+        .Import => {
+            next(mut p)
+            if p.kind == .Dot {
+                set_kind(mut p, .Name)
+                next(mut p)
+                any_name(mut p)
+            }
+        }
+        .BracketL => {
+            next(mut p)
+            items_up_to(mut p, .BracketR, .Empty)
+        }
+        .BraceL => object(mut p, .Value)
+        .Function => function_value(mut p)
+        .At => {
+            decorators(mut p)
+            class_value(mut p)
+        }
+        .Class => class_value(mut p)
+        .New => new_value(mut p)
+        .Backquote => template(mut p)
+        .Do => {
+            next(mut p)
+            block(mut p)
+        }
+        .DoubleColon => {
+            next(mut p)
+            value_to_call(mut p)
+        }
+        .Hash => if starts_word(char_ahead(p)) || char_ahead(p) == '\\' { member_name(mut p) } else { next(mut p) }
+        _ => wrong(mut p)
+    }
+    false
+}
+
+/// Reads a name, or the arrow function or the `async` function that starts with it.
+priv fn name(mut p: Parser, can_be_arrow: bool) -> bool {
+    let first = p.tokens.len()
+    let start = p.start
+    let word = p.word
+    any_name(mut p)
+    if word == .Await {
+        let _ = unary(mut p)
+        return false
+    }
+    if can_end(p) {
+        set_role(mut p, .Use)
+        return false
+    }
+    if word == .Async && p.kind == .Function {
+        next(mut p)
+        function(mut p, start, .InExpression)
+        return false
+    }
+    if can_be_arrow && word == .Async && p.kind == .Name {
+        p.depth += 1
+        declare_name(mut p, false)
+        expect(mut p, .Arrow)
+        arrow_body(mut p, first)
+        return true
+    }
+    if p.kind == .Do {
+        next(mut p)
+        block(mut p)
+        return false
+    }
+    if can_be_arrow && p.kind == .Arrow {
+        p.depth += 1
+        note_declared(mut p, false)
+        next(mut p)
+        arrow_body(mut p, first)
+        return true
+    }
+    set_role(mut p, .Use)
+    false
+}
+
+/// Reads what is in parentheses as values. When an arrow follows, they were parameters, and are read again.
+priv fn parentheses(mut p: Parser, can_be_arrow: bool) -> bool {
+    let here = place(p)
+    next(mut p)
+    let is_first = true
+    while p.kind != .ParenR && !p.is_wrong {
+        if is_first {
+            is_first = false
+        } else {
+            expect(mut p, .Comma)
+            if p.kind == .ParenR { break }
+        }
+        if p.kind == .Dots {
+            rest(mut p, false)
+            parameter_type(mut p)
+            break
+        }
+        expression(mut p, .Parentheses)
+    }
+    expect(mut p, .ParenR)
+    if !can_be_arrow || p.kind != .Colon && can_end(p) || !arrow(mut p) { return false }
+
+    go_back(mut p, here)
+    p.depth += 1
+    parameters(mut p, 0, .Plain)
+    let _ = arrow(mut p)
+    arrow_body(mut p, here.tokens)
+    if !p.is_wrong { return true }
+    // It only looked like a function.
+    go_back(mut p, here)
+    let _ = parentheses(mut p, false)
+    false
+}
+
+/// Takes the arrow of a function, with the type in front of it if there is one.
+priv fn arrow(mut p: Parser) -> bool {
+    if p.kind == .Colon {
+        let here = place(p)
+        result_type(mut p, .Colon)
+        if can_end(p) || p.kind != .Arrow { wrong(mut p) }
+        if p.is_wrong { go_back(mut p, here) }
+    }
+    eat(mut p, .Arrow)
+}
+
+/// `new a.b(c)` and `new.target`
+priv fn new_value(mut p: Parser) -> () {
+    next(mut p)
+    if eat(mut p, .Dot) { return any_name(mut p) }
+    value_to_call(mut p)
+    let _ = eat(mut p, .QuestionDot)
+    if eat(mut p, .ParenL) { call_arguments(mut p) }
+}
+
+/// The quotes, the texts and the marks of a template are tokens, and a text stands between each two of the others.
+priv fn template(mut p: Parser) -> () {
+    next_in_template(mut p)
+    next_in_template(mut p)
+    while p.kind != .Backquote && !p.is_wrong {
+        expect(mut p, .DollarBrace)
+        expressions(mut p, .Anywhere)
+        next_in_template(mut p)
+        next_in_template(mut p)
+    }
+    next(mut p)
+}

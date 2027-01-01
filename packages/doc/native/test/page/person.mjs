@@ -1,6 +1,5 @@
 // The original's view in a page, which somebody edits with real keys. Before each of them it says what there is, and
 // where all of it is.
-import { Fragment } from 'prosemirror-model';
 import {
   AllSelection,
   NodeSelection,
@@ -16,6 +15,7 @@ import {
 import { randomNodePosition } from '../../../decorations/test/edits.mjs';
 import { Theirs } from '../../../web/test/page/theirs.mjs';
 import { texts } from './lines.mjs';
+import { longer } from './longer.mjs';
 
 let view;
 /** The time stands still until a test moves it. */
@@ -39,42 +39,6 @@ const component = (node) => {
     m.type !== 'selection' && (m.target === dom || bar.contains(m.target));
   return { dom, contentDOM: content, ignoreMutation };
 };
-
-const WORDS = [
-  'a',
-  'long',
-  'line',
-  'of',
-  'words',
-  'don’t',
-  '漢字',
-  'x.y',
-  '(12)',
-  '3,5',
-  '—',
-  'incomprehensibilities',
-  '👩‍💻',
-];
-/** Chrome does odd things beside these that nobody needs, so they are only there if RARE asks for them. */
-const isRare = (node) =>
-  node.type.name === 'google_object' ||
-  (/^mdx_(span|component)$/.test(node.type.name) && !node.content.size);
-/** The same document with longer texts, so that lines break. */
-function longer(c, node, hasRare) {
-  if (node.isText) {
-    if (c.is(0.5)) return node;
-    const words = Array.from({ length: 1 + c.below(25) }, () =>
-      c.pick(c.is(0.6) ? WORDS.slice(0, 5) : WORDS)
-    );
-    return schema.text(words.join(' ') + c.pick(['', ' ', '  ']), node.marks);
-  }
-  const inside = [];
-  node.forEach((child) => {
-    if (hasRare || !isRare(child)) inside.push(longer(c, child, hasRare));
-  });
-  const content = Fragment.from(inside);
-  return node.type.validContent(content) ? node.copy(content) : node;
-}
 
 /** Shows a random document, and waits for its pictures. */
 export async function start(seed, hasRare) {
