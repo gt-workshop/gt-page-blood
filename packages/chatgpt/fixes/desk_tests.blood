@@ -1,0 +1,122 @@
+/// A document that a test writes, with checks that mark certain words and a ChatGPT that says what the test wants.
+namespace chatgpt
+
+struct Desk {
+    q: Queue = .{}
+    saved: Cache = .{}
+    asks: Vec<Ask> = []
+    /// The time in milliseconds, and when the queue wants to hear that nobody has typed for a while.
+    now: u64 = 0
+    quiet_at: Option<u64> = .None
+    page: Report
+    /// What the checks don't like in a text after an edit, and which of them it is.
+    bad: Vec<(str, str)>
+    /// What every draft became that the editor tried.
+    tries: Vec<str> = []
+}
+
+fn Desk.new() -> Desk {
+    let page = Report { version: 0, size: 100, rules: Rules { hard: 10.0, very_hard: 14.0, disabled: [] }, marks: [] }
+    Desk { page, bad: [("ly", "english.adverb"), ("were given", "english.passive")] }
+}
+
+/// An adverb that stands in a paragraph of its own.
+priv fn adverb(id: u32, before: str, text: str, after: str) -> Mark {
+    let passage = Passage { check: "english.adverb", text: text.clone(), before: before.clone(), after: after.clone(), sentence: .None }
+    Mark { id, passage, paragraph: id.to_u64(), at: before.len() }
+}
+priv fn quickly() -> Mark { adverb(0, "We ", "quickly", " left.") }
+priv fn carefully() -> Mark { adverb(1, "He ", "carefully", " read.") }
+
+/// The checks report about the same text, all of it or a part.
+fn Desk.report(mut d: Desk, move marks: Vec<Mark>) needs { std.sys.Clock } {
+    d.page.marks = marks
+    d.q.report(d.page, mut d.saved, mut d.asks)
+    d.work()
+}
+/// Somebody types, and the checks report about the new text.
+fn Desk.write(mut d: Desk, move marks: Vec<Mark>) needs { std.sys.Clock } {
+    d.q.pause(mut d.asks)
+    d.page.version += 1
+    d.report(move marks)
+}
+fn Desk.click(mut d: Desk, mark: u32) needs { std.sys.Clock } {
+    d.q.want(mark, mut d.asks)
+    d.work()
+}
+/// Does what the queue asks the app for.
+fn Desk.work(mut d: Desk) needs { std.sys.Clock } {
+    while !d.asks.is_empty() {
+        for ask in std.mem.take(mut d.asks) {
+            match ask {
+                .After { ms, .. } => d.quiet_at = .Some(d.now + ms.to_u64())
+                .Forget(_) => d.quiet_at = .None
+                .Try { id, trials } => {
+                    let found = [d.check(t) for t in trials]
+                    d.q.tried(id, found, mut d.asks)
+                }
+                _ => assert false
+            }
+        }
+    }
+}
+fn Desk.check(mut d: Desk, t: Trial) -> Option<Vec<str>> {
+    d.tries.push(t.edit.result.clone())
+    .Some([check.clone() for (text, check) in d.bad if t.edit.result.contains(text) && !d.page.rules.disabled.contains(check)])
+}
+fn Desk.wait(mut d: Desk, ms: u64) needs { std.sys.Clock, std.sys.Clock.TestControl } {
+    let end = d.now + ms
+    while d.quiet_at is .Some(at) && at <= end {
+        d.sleep_until(at)
+        d.quiet_at = .None
+        d.q.calm_down(mut d.asks)
+        d.work()
+    }
+    d.sleep_until(end)
+}
+fn Desk.sleep_until(mut d: Desk, at: u64) needs { std.sys.Clock.TestControl } {
+    std.sys.Clock.TestControl.advance(std.time.millis((at - d.now).to_i64()))
+    d.now = at
+}
+
+/// What ChatGPT is asked now: `quickly`, or `slowly? english.adverb` about a draft.
+fn Desk.asked(d: Desk) -> Vec<str> {
+    let .Some(b) = d.q.batch() else { return [] }
+    let out: Vec<str> = []
+    for question in b.questions {
+        out.push(if question.review is .Some(r) { "${r.draft.replacement}? ${std.text.join(r.problems, " ")}".trim().clone() } else { question.passage.text.clone() })
+    }
+    out
+}
+fn Desk.reply(mut d: Desk, replies: Vec<Reply>) needs { std.sys.Clock } { d.tell(.Ok(replies.clone())) }
+fn Desk.fail_it(mut d: Desk) needs { std.sys.Clock } { d.tell(.Err(.Connection)) }
+fn Desk.tell(mut d: Desk, replies: Result<Vec<Reply>, Trouble>) needs { std.sys.Clock } {
+    d.q.answered(d.q.batch_id() ?? 0, replies, mut d.asks)
+    d.work()
+}
+/// ChatGPT writes this for all passages that it's asked about, or approves the drafts that it's asked about.
+fn Desk.answer(mut d: Desk, text: str) needs { std.sys.Clock } {
+    let .Some(b) = d.q.batch() else { return }
+    let replies: Vec<Reply> = []
+    for question in b.questions { replies.push(if question.review is .Some(r) { .Approved { draft: r.draft.clone() } } else { .Change { draft: to(text) } }) }
+    d.reply(replies)
+}
+priv fn to(text: str) -> Draft { Draft { replacement: text.clone(), original: .None } }
+priv fn quote(original: str, text: str) -> Draft { Draft { replacement: text.clone(), original: .Some(original.clone()) } }
+priv fn rewrite(text: str) -> Vec<Reply> { [.Change { draft: to(text) }] }
+priv fn nothing() -> Vec<Reply> { [.Nothing { is_decided: true }] }
+
+/// What a person sees beside a mark: a word for its state, or the new text.
+fn Desk.card(d: Desk, mark: u32) -> str {
+    match d.q.card(mark) {
+        .None => "none"
+        .Some(.Manual) => "manual"
+        .Some(.Queued) => "queued"
+        .Some(.Waiting) => "waiting"
+        .Some(.Drafting) => "drafting"
+        .Some(.Reviewing) => "reviewing"
+        .Some(.Failed(_)) => "failed"
+        .Some(.Nothing) => "nothing"
+        .Some(.Fix { edit, .. }) => edit.result.clone()
+    }
+}

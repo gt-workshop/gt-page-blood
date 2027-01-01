@@ -29,6 +29,8 @@ export const noise = {
     'data-precedence',
     // Says how many wrappers a copied node needs; only ProseMirror reads it.
     'data-pm-slice',
+    // Heroicons mark their drawings with it, for styles that GT Page doesn't have.
+    'data-slot',
   ],
 
   /**
@@ -60,6 +62,12 @@ export const noise = {
 
   /** Files of our own are named after what is in them, so a name ends with a different hash in every build. */
   hashes: '(/assets/[\\w.-]+?)-[\\w-]{8}(\\.\\w+)',
+
+  /** Files that lie at another address in the new version, which gives all its files a hash. */
+  moved: { '/assets/gt-logo.svg': '/gt-logo.svg' },
+
+  /** Stores that don't count while they are empty, because the new version makes them when it needs them. */
+  emptyStores: ['gt-page-rules rules'],
 
   /** Random ids of documents. The first one that is met is 1, the next one 2, and so on. */
   uuids: '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',

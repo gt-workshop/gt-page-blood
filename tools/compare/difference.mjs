@@ -5,6 +5,8 @@ import { differ } from './picture.mjs';
 
 /** Parts whose lines are elements. */
 const ELEMENTS = new Set(['page', 'frames']);
+/** A focus or a selection in a part that is left out of the run. */
+const isLeftOut = ([line]) => line === '(left out)';
 
 const indent = (line) => line.length - line.trimStart().length;
 const shorten = (text, size) =>
@@ -95,6 +97,7 @@ export function compare(original, other) {
   for (const name of Object.keys(original.parts)) {
     const one = original.parts[name];
     const two = other.parts[name];
+    if (isLeftOut(one) || isLeftOut(two)) continue;
     const found = ELEMENTS.has(name)
       ? describe(...named(one, two))
       : describe(one, two);

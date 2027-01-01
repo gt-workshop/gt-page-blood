@@ -41,6 +41,23 @@ priv fn run_rare(
             (pc + 3, more)
         }
         ENDS => (pc + 2, pos == regs[code[pc + 1].to_u64()].to_u64())
+        // These two only come here when states are remembered.
+        KEEP | TRY => {
+            let free = start_state(tried, mut stack, mut regs, pc.to_u32(), pos.to_u32())
+            if free {
+                let r = code[pc + 1].to_u64()
+                regs[r] = pos.to_u32()
+                regs[r + 1] = regs[TOP]
+                regs[r + 2] = regs[CONTEXT]
+                if op == TRY { push(mut stack, mut regs, pos.to_u32(), code[pc + 2]) }
+                new_context(mut stack, mut regs)
+            }
+            (if op == KEEP { pc + 2 } else { pc + 3 }, free)
+        }
+        SEEN => {
+            if regs[CAREFUL] == 1 { new_context(mut stack, mut regs) }
+            (pc + 1, true)
+        }
         COUNT | MARK => {
             set_register(mut stack, mut regs, code[pc + 1].to_u64(), if op == MARK { pos.to_u32() } else { 0 })
             (pc + 2, true)
@@ -59,7 +76,10 @@ priv fn run_rare(
             (pc + 3 + count, found)
         }
         CLOSE => { close(code[pc + 1], mut stack, mut regs); (pc + 2, true) }
-        CALL => (call(code[pc + 1], pc, mut stack, mut regs), true)
+        CALL => {
+            let free = regs[CAREFUL] == 0 || start_state(tried, mut stack, mut regs, pc.to_u32(), pos.to_u32())
+            (if free { call(code[pc + 1], pc, mut stack, mut regs) } else { 0 }, free)
+        }
         RETURN => (come_back(mut stack, mut regs), true)
         ABSENT => {
             let low = pos
@@ -96,9 +116,11 @@ priv fn matches_at(
     code: [u32], sets: [u32], codes: [u32], kinds: [u32], mut stack: Vec<u32>, mut tried: Vec<u32>, mut regs: Vec<u32>,
     at: u64, pos: u64,
 ) -> bool {
-    let top = regs[TOP]
+    let (top, careful) = (regs[TOP], regs[CAREFUL])
+    regs[CAREFUL] = 0
     let found = run(code, sets, codes, kinds, mut stack, mut tried, mut regs, at, pos, top.to_u64()) != 0
     regs[TOP] = top
+    regs[CAREFUL] = careful
     found
 }
 
@@ -115,6 +137,7 @@ priv fn turn(code: [u32], sets: [u32], c: u32, kind: u32, mut stack: Vec<u32>, m
         }
     }
     set_register(mut stack, mut regs, r, done + 1)
+    if regs[CAREFUL] == 1 { new_context(mut stack, mut regs) }
     pc + 7
 }
 
@@ -178,6 +201,11 @@ priv fn call(to: u32, pc: u64, mut stack: Vec<u32>, mut regs: Vec<u32>) -> u64 {
     let aside = used * (depth + 1)
     set_register(mut stack, mut regs, FRAME, depth.to_u32() + 1)
     set_register(mut stack, mut regs, aside, pc.to_u32() + 2)
+    if regs[CAREFUL] == 1 {
+        let context = regs[CONTEXT]
+        set_register(mut stack, mut regs, aside + CONTEXT, context)
+        new_context(mut stack, mut regs)
+    }
     for r in REGISTERS.to_u64()..used {
         let value = regs[r]
         set_register(mut stack, mut regs, aside + r, value)
@@ -191,6 +219,10 @@ priv fn come_back(mut stack: Vec<u32>, mut regs: Vec<u32>) -> u64 {
     let used = regs[USED].to_u64()
     let aside = used * (depth + 1)
     set_register(mut stack, mut regs, FRAME, depth.to_u32())
+    if regs[CAREFUL] == 1 {
+        let context = regs[aside + CONTEXT]
+        set_register(mut stack, mut regs, CONTEXT, context)
+    }
     for r in REGISTERS.to_u64()..used {
         let value = regs[aside + r]
         set_register(mut stack, mut regs, r, value)

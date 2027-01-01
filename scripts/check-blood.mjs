@@ -96,7 +96,11 @@ const steps = {
     const tests = globSync(
       folders.length
         ? folders.map((path) => `${path}**/test/*.test.mjs`)
-        : ['tools/bloodjs/test/*.test.mjs', 'packages/**/test/*.test.mjs'],
+        : [
+            'tools/bloodjs/test/*.test.mjs',
+            'tools/ui/*.test.mjs',
+            'packages/**/test/*.test.mjs',
+          ],
       { cwd }
     );
     if (!tests.length) return;
