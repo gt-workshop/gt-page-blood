@@ -79,6 +79,16 @@ test('the editor loads nothing of the legal pages, and they load nothing of the 
   }
 });
 
+test('safe mode shows from the first screen on', async () => {
+  const mac = { 'user-agent': 'Macintosh; Mac OS X' };
+  for (const path of ['/?safe=1', '/?safe']) {
+    const page = await (await get(path, mac)).text();
+    assert.match(page, /class="workspace opening" data-safe="true"/, path);
+    assert.match(page, /Download for macOS/, path);
+  }
+  assert.doesNotMatch(await html('/?safer=1'), /data-safe/);
+});
+
 test('files with a name of their own are kept forever, and pages are asked for again', async () => {
   const page = await html('/');
   const file = /"(\/assets\/[^"]+\.js)"/.exec(page)![1]!;
