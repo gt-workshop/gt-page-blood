@@ -9,6 +9,7 @@ struct wl_message { const char *name, *signature; const struct wl_interface **ty
 struct wl_interface { const char *name; int version, method_count; const struct wl_message *methods; int event_count; const struct wl_message *events; };
 struct wl_proxy { const struct wl_interface *kind; };
 struct wl_display;
+struct wl_event_queue;
 struct xdg_toplevel;
 enum { WL_MARSHAL_FLAG_DESTROY = 1 };
 static const struct wl_interface wl_surface_interface = { .name = "the window" }, wl_seat_interface = { .name = "the keyboard" };
@@ -29,8 +30,9 @@ static void (*told)(void *, struct wl_proxy *, const char *);
 
 static WlClipState *wl_clip_find(const LinuxShell *s) { return &((LinuxShell *)s)->input; }
 static int wl_display_flush(struct wl_display *d) { return (void)d, 0; }
+static void *room;
 static int wl_proxy_add_listener(struct wl_proxy *p, void (**listener)(void), void *data) {
-    (void)p, (void)data;
+    (void)p, room = data;
     told = *(void (**)(void *, struct wl_proxy *, const char *))listener;
     return 0;
 }
@@ -52,6 +54,18 @@ static struct wl_proxy *wl_proxy_marshal_flags(struct wl_proxy *to, uint32_t req
     made.kind = kind;
     return &made;
 }
+// The ones for a question from any thread. The desktop answers it at once.
+static LinuxShell *g_shells;
+static struct wl_event_queue *wl_display_create_queue(struct wl_display *d) { return (void)d, (void *)&made; }
+static void wl_event_queue_destroy(struct wl_event_queue *q) { (void)q; }
+static void *wl_proxy_create_wrapper(void *p) { return p; }
+static void wl_proxy_set_queue(struct wl_proxy *p, struct wl_event_queue *q) { (void)p, (void)q; }
+static void wl_proxy_wrapper_destroy(void *p) { (void)p; }
+static int wl_display_roundtrip_queue(struct wl_display *d, struct wl_event_queue *q) { return (void)d, (void)q, told(room, &made, "for the browser"), 0; }
+static void *ui_host_table_borrow_matching(LinuxShell **all, bool (*fits)(void *, void *), void *d, uint64_t *handle) {
+    return *handle = 1, fits(*all, d) ? *all : NULL;
+}
+static void ui_linux_end_borrow_shell(uint64_t handle) { (void)handle; }
 #include "gt_page_front.h"
 
 int main(void) {
@@ -75,8 +89,12 @@ int main(void) {
     told(&s, s.own_token, "own");
     printf("\nin front:");
     wayland_front(&s, "", false);
-    printf("\na desktop that has none:");
+    printf("\nfor another program:");
+    char token[32];
+    g_shells = &s;
+    bool is_there = blood_linux_token(token, sizeof token);
+    printf(" %s\na desktop that has none:", is_there ? token : "nothing");
     s.starter = NULL;
     wayland_front(&s, "given", false);
-    printf("\n");
+    printf(" %s\n", blood_linux_token(token, sizeof token) ? token : "nothing");
 }
