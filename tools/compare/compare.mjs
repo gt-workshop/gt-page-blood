@@ -29,8 +29,11 @@ const { values: options, positionals: words } = parseArgs({
     list: { type: 'boolean' },
     full: { type: 'boolean' },
     keep: { type: 'boolean' },
+    without: { type: 'string', multiple: true },
   },
 });
+/** Parts of the page that don't count in this run, as one selector. */
+const without = options.without?.join(', ');
 
 // `top-bar` is the name of a file, and the group is called “top bar”.
 const plain = (text) => text.toLowerCase().replaceAll('-', ' ');
@@ -183,6 +186,7 @@ async function lane() {
     both[task.index] = await play(task.scene, task.side, {
       browser,
       clipboard,
+      without,
     });
     if (!both[0] || !both[1]) continue;
     plays.delete(task.scene);
@@ -206,6 +210,6 @@ const parts = [
   totals.failed && `${totals.failed} stopped early`,
 ].filter(Boolean);
 console.log(
-  `\n${parts.join(', ')}. ${totals.captures} captures of each version in ${seconds} s.`
+  `\n${parts.join(', ')}. ${totals.captures} captures of each version in ${seconds} s.${without ? `\nLeft out of this run: ${without}` : ''}`
 );
 process.exitCode = totals.different || totals.failed ? 1 : 0;
