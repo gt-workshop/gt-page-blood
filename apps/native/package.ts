@@ -42,16 +42,16 @@ if (values.release && !isMac)
 
 const downloads = join(dist, 'downloads');
 if (!isMac) {
-  const folder = makeFolder(computer, values.program);
+  const folder = await makeFolder(computer, values.program);
   await buildOtherInstallers(folder, computer, downloads);
 } else if (values.release) {
   const signer = signerFrom(process.env);
-  const app = makeMacRelease(signer);
+  const app = await makeMacRelease(signer);
   const release = join(dist, 'release');
   for (const file of await buildMacInstaller(app, VERSION, release, signer))
     console.warn(file);
 } else {
-  const app = makeLocalMacApp(computer, 'local');
+  const app = await makeLocalMacApp(computer, 'local');
   for (const file of await buildMacInstaller(app, VERSION, downloads))
     console.warn(file);
 }
