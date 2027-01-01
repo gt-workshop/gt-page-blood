@@ -22,7 +22,12 @@ fn Machine.take_rare_step(
         .NewBox => m.stack[a] = m.new_cell(if i.b == 1 { MISSING } else { .Undefined })
         .Renew => if m.stack[a] is .Cell(box) { m.stack[a] = m.new_cell(m.cells[box.cell.to_u64()]) }
         .SetGlobal => m.set_global(i.c, m.stack[b], i.a == 1)?
-        .DeclareGlobal => m.declare_global(i.c, if i.b == script.code.NONE { .None } else { .Some(m.stack[b]) })
+        .DeclareGlobal => m.declare_global(i.c, if i.b == script.code.NONE { .None } else { .Some(m.stack[b]) }, i.a == 1)?
+        .CheckGlobal => { let _ = m.check_global(i.c, i.b == 1)? }
+        .DeleteGlobal => {
+            let is_free = m.declared.find(i.c.to_u64()) == NOWHERE
+            m.stack[a] = .Bool(is_free && m.delete_from(m.known(GLOBAL_OBJECT), i.c, false)?)
+        }
         .ReadOnly => fail m.read_only(i.c)
 
         // Operators.
@@ -36,7 +41,13 @@ fn Machine.take_rare_step(
             m.stack[a] = n
         }
         .ToNumeric => m.stack[a] = m.to_numeric(m.stack[b])?
-        .ToKey => m.stack[a] = m.to_plain_key(m.stack[b])?
+        .ToKey => {
+            let key = m.stack[b]
+            if i.d == 1 && is_nothing(m.stack[base + i.c.to_u64()]) && !is_small_key(key) {
+                fail m.type_error("value has no property")
+            }
+            m.stack[a] = m.to_plain_key(key)?
+        }
         .BitNot => m.stack[a] = m.flipped(m.stack[b])?
         .TypeOf => m.stack[a] = .Text(m.type_text(m.stack[b]))
         .JumpIfEqual => if m.is_equal(m.stack[b], m.operand(base, i.c))? { m.jump_to(i.a)? }
@@ -52,21 +63,22 @@ fn Machine.take_rare_step(
         .DeleteName => m.stack[a] = .Bool(m.delete_from(m.stack[b], i.c, i.d == 1)?)
         .DeleteItem => {
             let v = m.stack[b]
-            if is_nothing(v) { fail m.type_error("cannot convert to object") }
             let key = m.to_key(m.operand(base, i.c))?
+            if is_nothing(v) { fail m.type_error("cannot convert to object") }
             m.stack[a] = .Bool(m.delete_from(v, key, i.d == 1)?)
         }
+        .SuperBase => m.stack[a] = m.super_of(m.stack[b])?
         .GetSuper => {
             let key = m.to_key(m.operand(base, i.c))?
-            let proto = m.super_of(m.stack[base + i.d.to_u64()])?
-            m.stack[a] = if proto is .Object(o) { m.read(o, key, m.stack[b])? } else { m.read_any(proto, key)? }
+            let from = m.stack[base + i.d.to_u64()]
+            m.stack[a] = if from is .Object(o) { m.read(o, key, m.stack[b])? } else { m.read_any(from, key)? }
         }
         .SetSuper => {
             let key = m.to_key(m.operand(base, i.c))?
             m.set_super(m.stack[a], key, m.stack[b], m.stack[base + i.d.to_u64()])?
         }
-        .GetPrivate => m.stack[a] = m.get_private(m.stack[b], m.stack[base + i.c.to_u64()])?
-        .SetPrivate => m.set_private(m.stack[a], m.stack[base + i.c.to_u64()], m.stack[b])?
+        .GetPrivate => m.stack[a] = m.get_private(m.stack[b], m.stack[base + i.c.to_u64()], i.d == 0)?
+        .SetPrivate => m.set_private(m.stack[a], m.stack[base + i.c.to_u64()], m.stack[b], i.d == 0)?
         .AddPrivate => m.add_private(m.stack[a], m.stack[base + i.c.to_u64()], m.stack[b], i.d)?
         .HasPrivate => {
             let .Object(o) = m.stack[b] else { fail m.type_error("invalid 'in' operand") }
@@ -75,13 +87,13 @@ fn Machine.take_rare_step(
         }
 
         // What is made.
-        .MakeObject => m.stack[a] = .Object(m.allocate(.Plain, m.plain_shape, [], []))
+        .MakeObject => m.stack[a] = .Object(m.allocate(.Plain, m.plain_shape))
         .Append => if m.stack[a] is .Object(list) {
             m.room_for(list, i.c.to_u64())?
             for k in 0..i.c.to_u64() { m.add_last(list, m.stack[b + k])? }
         }
         .Skip => if m.stack[a] is .Object(list) { m.objects[list.id.to_u64()].at += 1 }
-        .AppendAll => if m.stack[a] is .Object(list) { m.append_all(list, m.stack[b])? }
+        .AppendAll => if m.stack[a] is .Object(list) { m.append_spread(list, m.stack[b])? }
         .Define => if m.stack[a] is .Object(o) {
             let key = m.to_key(m.operand(base, i.c))?
             m.create(o, key, m.stack[b])?
@@ -101,7 +113,7 @@ fn Machine.take_rare_step(
         .MakeTemplate => m.stack[a] = m.template_literal(i.b.to_u64())
         .Join => m.stack[a] = .Text(m.join_row(b, i.c.to_u64())?)
         .NeedObject => if is_nothing(m.stack[a]) { fail m.type_error("cannot convert to object") }
-        .GetTarget => m.stack[a] = m.frames[m.depth].target
+        .GetTarget => m.stack[a] = if m.frames[m.depth].how == .New { m.frames[m.depth].target } else { .Undefined }
 
         // Calls.
         .CallList => {
@@ -112,18 +124,23 @@ fn Machine.take_rare_step(
         .New | .NewList => {
             m.turn()?
             let f = m.stack[base + i.d.to_u64()]
+            if i.op == .NewList && !m.is_callable(f) { fail m.type_error("not a function") }
             let count = if i.op == .New { i.b.to_u64() } else { m.lay_out(m.stack[b], a + 2)? }
             m.begin_new(f, a, count, base + i.c.to_u64(), f)?
         }
         .CallSuper | .CallSuperList => {
             m.turn()?
             let .Object(active) = m.stack[base + i.d.to_u64()] else { return false }
-            let parent = m.proto_of(active)?
+            let parent = m.keep(m.proto_of(active)?)
+            if i.op == .CallSuperList && !m.is_callable(parent) { fail m.type_error("not a function") }
             let target = m.stack[a + 1]
             let count = if i.op == .CallSuper { i.b.to_u64() } else { m.lay_out(m.stack[b], a + 2)? }
             m.begin_new(parent, a, count, base + i.c.to_u64(), target)?
         }
-        .CallEval => m.call_eval(a, i.b.to_u64(), base + i.c.to_u64(), i.d.to_u64(), base)?
+        .CallEval | .CallEvalList => {
+            let count = if i.op == .CallEval { i.b.to_u64() } else { m.lay_out(m.stack[b], a + 2)? }
+            m.call_eval(a, count, base + i.c.to_u64(), i.d.to_u64(), base)?
+        }
         .SetThis => {
             if !is_missing(m.stack[a]) { fail m.reference_error("'this' can be initialized only once") }
             m.stack[a] = m.stack[b]
@@ -134,7 +151,7 @@ fn Machine.take_rare_step(
         }
         .RunFields => m.run_fields(m.stack[a], m.stack[b], base + i.c.to_u64())?
         .ReturnObject => return m.return_object(m.stack[a], m.stack[b])?
-        .Throw => fail m.throwing(m.stack[a])
+        .Throw => return m.throw_here(m.stack[a])
         .Fail => fail m.reference_error(if m.operand(base, i.b) is .Text(t) { m.str_of(t) } else { "" })
 
         // Going through things.
@@ -160,6 +177,16 @@ fn Machine.take_rare_step(
 priv fn Machine.jump_to(mut m: Machine, to: u32) -> () needs { World } fails { Thrown } {
     if to.to_u64() < m.pc { m.turn()? }
     m.pc = to.to_u64()
+}
+/// The largest whole number that the original has as such.
+pub const MOST_SMALL: f64 = 2147483647.0
+/// Whether a key is a text, a symbol or such a number. It leaves those to the next step, with another error.
+priv fn is_small_key(key: Value) -> bool {
+    match key {
+        .Text | .Symbol => true
+        .Number(n) => n.trunc() == n && n.abs() <= MOST_SMALL && (n != 0.0 || n.to_bits() == 0)
+        _ => false
+    }
 }
 /// A key as a value that gives the same key again, without asking an object twice.
 priv fn Machine.to_plain_key(mut m: Machine, v: Value) -> Value needs { World } fails { Thrown } {
@@ -213,13 +240,30 @@ priv fn Machine.set_global(
     }
     let global = m.handle(GLOBAL_OBJECT)
     if is_strict && !m.has(global, key)? { fail m.reference_error("${m.quoted(key)} is not defined") }
-    if !m.write(global, key, value, .Object(global))? && is_strict { fail m.cannot_write(global, key, .Object(global)) }
+    if !m.write(global, key, value, .Object(global))? && is_strict { fail m.refused() }
 }
-priv fn Machine.declare_global(mut m: Machine, key: u32, value: Option<Value>) -> () {
+/// Makes a global variable, or a global function for `value`.
+priv fn Machine.declare_global(
+    mut m: Machine, key: u32, value: Option<Value>, can_go: bool
+) -> () needs { World } fails { Thrown } {
+    let flags = m.check_global(key, value is .Some)?
+    if flags is .Some && value is .None { return }
+    let can_go_on = if flags is .Some(now) { now & CONFIGURABLE != 0 && can_go } else { can_go }
+    let free: u32 = if can_go_on { CONFIGURABLE } else { 0 }
+    m.add(m.handle(GLOBAL_OBJECT), key, value ?? .Undefined, WRITABLE | ENUMERABLE | free)
+}
+/// Fails when a global variable or function can't be declared. Answers with what the property allows that is there.
+priv fn Machine.check_global(
+    mut m: Machine, key: u32, is_function: bool
+) -> Option<u32> needs { World } fails { Thrown } {
     let global = m.handle(GLOBAL_OBJECT)
-    let slot = m.slot_of(global, key)
-    if value is .Some(v) { return m.add(global, key, v, WRITABLE | ENUMERABLE) }
-    if slot == NOWHERE { m.add(global, key, .Undefined, WRITABLE | ENUMERABLE) }
+    let found = m.own_flags(global, key)?
+    let is_possible = if found is .Some(flags) {
+        !is_function || flags & CONFIGURABLE != 0 || flags & (ACCESSOR | OPEN) == WRITABLE | ENUMERABLE
+    } else { m.is_open(global)? }
+    if !is_possible { fail m.type_error("cannot define variable ${m.quoted(key)}") }
+    if m.declared.find(key.to_u64()) != NOWHERE { fail m.redeclared(key) }
+    found
 }
 
 // What steps make.
@@ -245,19 +289,21 @@ fn Machine.new_literal(mut m: Machine, literal: u32, first: u64, count: u32, kno
         }
         m.steps[step].shape = shape
     }
-    let slots = m.stack.slice(first, first + count.to_u64())
-    m.allocate(.Plain, shape, move slots, [])
+    let slots = script.cut(m.stack, first, first + count.to_u64())
+    m.allocate_with(.Plain, shape, move slots)
 }
 fn Machine.allocate_list(mut m: Machine, move items: Vec<Value>) -> Handle {
     m.blocks += 1
-    m.allocate(.List, m.list_shape, [], move items)
+    let list = m.allocate(.List, m.list_shape)
+    m.objects[list.id.to_u64()].items = move items
+    list
 }
 /// A function with code `code`, which takes along what it needs from the registers.
 fn Machine.new_function(mut m: Machine, code: u32, base: u64) -> Handle {
     let held = m.take_along(code.to_u64(), base)
     let (name, length) = (m.codes[code.to_u64()].name, m.codes[code.to_u64()].length.to_f64())
     let at = m.add_function(Function { code, held, name, length })
-    let f = m.allocate(.Function, LAZY_FUNCTION, [], [])
+    let f = m.allocate(.Function, LAZY_FUNCTION)
     m.objects[f.id.to_u64()].at = at
     f
 }
@@ -292,5 +338,5 @@ priv fn Machine.template_literal(mut m: Machine, literal: u64) -> Value {
 }
 /// The object that says what a step of an iterator gave.
 fn Machine.new_result(mut m: Machine, value: Value, is_done: bool) -> Handle {
-    m.allocate(.Plain, m.result_shape, [value, .Bool(is_done)], [])
+    m.allocate_with(.Plain, m.result_shape, [value, .Bool(is_done)])
 }

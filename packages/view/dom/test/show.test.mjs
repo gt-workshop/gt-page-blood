@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { seedOr } from '../../../../tools/bloodjs/test/seeds.mts';
 import { build } from './build.mjs';
 import { event, Node, openPage, paint } from './page.mjs';
 
@@ -149,9 +150,7 @@ function changed(lines, roll) {
 }
 
 test('a page with elements that are kept is the same as a new one', () => {
-  const seed = Number(process.env.SEED) || Date.now() % 2147483648;
-  console.log(`SEED=${seed}`);
-  const roll = dice(seed);
+  const roll = dice(seedOr(1));
   const page = openPage();
   const program = trial.start(page);
   let lines = [];
@@ -222,9 +221,7 @@ test('what can come later does once the browser has painted', async (t) => {
 });
 
 test('a page that changes before all of it is there is the same as a new one', async (t) => {
-  const seed = Number(process.env.SEED) || Date.now() % 2147483648;
-  console.log(`SEED=${seed}`);
-  const roll = dice(seed);
+  const roll = dice(seedOr(1));
   countTime(t);
   const { page, program, show } = open([]);
   let made = 0;
@@ -422,15 +419,15 @@ test('an element that moves keeps the focus', () => {
   assert.equal(document.activeElement, page.find('a'));
 });
 
-test('only what has to move does', () => {
+test('a row that goes down moves, and one that goes up lets the others move', () => {
   const rows = Array.from({ length: 100 }, (_, i) => button(`r${i}`));
   const { show } = open(rows);
   Node.moves = 0;
   show([...rows.slice(1), rows[0]]);
   assert.equal(Node.moves, 1);
-  show([rows[99], ...rows.slice(0, 99)]);
-  // The first row goes back in front, and the last one before it.
-  assert.equal(Node.moves, 3);
+  // It stays below the pointer that has dragged it, as in the original, and hears the click.
+  show(rows);
+  assert.equal(Node.moves, 1 + 99);
 });
 
 test('of two that change places, the one in front moves behind the other', () => {

@@ -3,21 +3,16 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { isGiven, seedsOr } from '../../../../tools/bloodjs/test/seeds.mts';
 import { root } from '../../../lines/native/test/ours.mjs';
 import { schema } from '../../test/original.mjs';
 import { STYLE } from '../../web/test/browsers.mjs';
 
-/**
- * New seeds for every run, unless SEED says which one, or SEEDS which ones, as in SEEDS=7,8. TIMES runs everything more
- * often, and RARE puts more into documents.
- */
-const given = (process.env.SEEDS ?? process.env.SEED)?.split(',').map(Number);
-const [SESSIONS, AT_ONCE] = [24 * Number(process.env.TIMES ?? 1), 4];
-const first = Math.floor(Math.random() * 2 ** 32);
-console.log(given ? `SEEDS=${given}` : `SEED=${first}`);
+const [SESSIONS, AT_ONCE] = [24, 4];
 
 const OWN_STYLE = `
-  .jsx-block { border: 1px solid; margin: 8px 0 } .jsx-block > .jsx-body { padding: 13px 16px } .jsx-body:empty { display: none }
+  .jsx-block { border: 1px solid; margin: 8px 0 } .jsx-block > .jsx-body { padding: 13px 16px }
+  .jsx-body:empty, [data-closed] > .jsx-body { display: none }
   .jsx-inline { padding: 2px 4px } .jsx-inline > .jsx-controls { font-size: 12px }
   .ProseMirror img.google-image { display: inline-block; width: 30px; height: 20px }
 `;
@@ -43,7 +38,7 @@ export async function open(browser, script, own, c) {
   await page.goto(`http://test${own}.test/`);
   await page.addScriptTag({ content: script });
   const devtools = await page.context().newCDPSession(page);
-  // Chrome takes a picture that it can't show for a text.
+  // RARE puts more of what is rare into documents.
   await page.evaluate(
     ([own, hasRare]) => globalThis.tests.start(own, hasRare),
     [own, Boolean(process.env.RARE)]
@@ -53,9 +48,7 @@ export async function open(browser, script, own, c) {
 
 /** Records all sessions, a few at a time. */
 export async function sessionsOf(record) {
-  const seeds = given
-    ? [...given]
-    : Array.from({ length: SESSIONS }, (_, i) => (first + i * 7919) >>> 0);
+  const seeds = seedsOr(1, SESSIONS);
   const sessions = [];
   const work = async () => {
     for (let own; (own = seeds.shift()) !== undefined; )
@@ -92,20 +85,17 @@ function tell(steps, said) {
   const at = Number(/^step (\d+)/.exec(said)?.[1] ?? 1);
   const told = steps
     .slice(Math.max(0, at - 3), at + 1)
-    .map(({ doc, selection, key, set, mouse, points, composed }) => {
+    .map(({ doc, selection, hidden, key, set, mouse, points, composed }) => {
       const did = set ? { set } : (key ?? mouse ?? composed);
       const act = did ? JSON.stringify(did) : 'the end';
+      const unseen = hidden.length ? ` without ${JSON.stringify(hidden)}` : '';
       const found = mouse ? `\n    with ${JSON.stringify(points)}` : '';
-      return `  ${schema.nodeFromJSON(doc)}\n  ${JSON.stringify(selection)} then ${act}${found}`;
+      return `  ${schema.nodeFromJSON(doc)}${unseen}\n  ${JSON.stringify(selection)} then ${act}${found}`;
     });
   return `${said}\n${told.join('\n')}`;
 }
-/**
- * Plays all of it once more, and fails if anything is different. Chrome does odd things that we leave alone in rare places,
- * mostly beside empty components and Google's objects. That is in one or two of 24 sessions, and a new mistake in far more,
- * so a sixth of them may differ unless somebody asked for these.
- */
-export function playAgain(sessions) {
+/** Plays all of it once more. Not more sessions than these may differ, and none that somebody asked for. */
+export function playAgain(sessions, mayDiffer = 0) {
   const answers = play(sessions.map(({ steps }) => JSON.stringify(steps)));
   const wrong = answers
     .map(
@@ -115,6 +105,6 @@ export function playAgain(sessions) {
     .filter(Boolean);
   if (!wrong.length) return;
   const said = `${wrong.length} of ${sessions.length} sessions:\n${wrong.join('\n\n')}`;
-  if (given || wrong.length > sessions.length / 6) throw new Error(said);
+  if (isGiven || wrong.length > mayDiffer) throw new Error(said);
   console.log(said);
 }

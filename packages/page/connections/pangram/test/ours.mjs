@@ -9,8 +9,8 @@ import { plain } from '../../../test/html.mjs';
 import { PERSON } from '../../../test/ours.mjs';
 
 /** What the work of the accounts needs from a computer, apart from requests. */
-const NEEDS = `host.Secrets, host.Settings, host.Files, host.Browser, host.Visits, crypto.Crypto, chatgpt.Signatures,
-        pangram.Memory, std.sys.Clock, std.sys.Random, std.tasks.Tasks`;
+const NEEDS = `host.Secrets, host.Settings, host.Accounts, host.Files, host.Browser, host.Visits, crypto.Crypto,
+        chatgpt.Signatures, pangram.Memory, std.sys.Clock, std.sys.Random, std.tasks.Tasks`;
 
 const { fast, folder } = await build(
   `
@@ -18,7 +18,7 @@ const { fast, folder } = await build(
 pub fn open(build: str) -> page.State needs { host.Settings, pangram.Memory } {
     let s = page.start(1440.0, false)
     s.add_rest(page.Parts { follow, ..page.parts() })
-    page.connections.add(mut s, build)
+    provide { chatgpt.Memory.Brief } { page.connections.add(mut s, build) }
     s.own.add(page.own.parts())
     s.own.has_browser = true
     s.files.is_ready = true
@@ -70,8 +70,11 @@ pub fn perform(job: js.Ref<page.connections.Job>, signal: js.Signal) -> page.Msg
 }
 fn work(move job: page.connections.Job) -> page.Msg
     needs { ${NEEDS} } {
-    // GitHub's jobs don't come here, but they are done by the same function.
-    provide { host.web.Fetch, host.Clipboard.Brief, github.Session.Brief, github.Trees.Brief, library.Store.Brief([]), library.files.Pictures.Given("") } {
+    // The jobs of ChatGPT and GitHub don't come here, but they are done by the same function.
+    provide {
+        host.web.Fetch, host.Clipboard.Brief, chatgpt.Memory.Brief, github.Session.Brief, github.Trees.Brief, library.Store.Brief([])
+        library.files.Pictures.Given("")
+    } {
         page.connections.perform(move job)
     }
 }

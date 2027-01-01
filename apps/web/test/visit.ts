@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { after } from 'node:test';
+import type { Page } from 'playwright-core';
 import { dist } from '../build/folders.ts';
 import { Built, serve } from '../serve/server.ts';
 
@@ -12,6 +13,13 @@ export const linked = (page: string) =>
     page.matchAll(/(?:src|href)="(\/assets\/[^"]+\.(?:js|css))"/g),
     (found) => found[1]!
   );
+
+/**
+ * Waits until a page that has loaded asks for nothing more. `waitUntil:
+ * 'networkidle'` alone doesn't wait for the page: the network is quiet as well
+ * before a busy browser has read it.
+ */
+export const quiet = (page: Page) => page.waitForLoadState('networkidle');
 
 export async function visit(name: string) {
   const built = new Built(join(dist, name));

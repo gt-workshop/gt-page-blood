@@ -46,6 +46,10 @@ fn Writing.types(mut w: Writing, at: u64, text: str) {
         w.book.look(w.p, w.d, at + i, mut w.questions)
     }
 }
+fn Writing.deletes(mut w: Writing, from: u64, to: u64) {
+    w.edit { mut tr, mut p => try tr.delete(mut p, from, to) }
+    w.book.look(w.p, w.d, from, mut w.questions)
+}
 /// What is asked now, one after another.
 fn Writing.asks(mut w: Writing) -> str needs { spelling.Checker } {
     let asked = w.questions.take()
@@ -125,19 +129,49 @@ test "a short document is looked at when a word is finished in it" {
 test "where a word begins depends on what is before it" {
     provide { spelling.Checker.Taught } {
         learn()
-        // For Chrome a space at the very start is a word that goes on, and so is the end of a line.
-        let w = writing { p => [paragraph(mut p, "wrods"), paragraph(mut p, "wrods/x")] }
+        // For Chrome, spaces at the very start of a block are a word that goes on.
+        let w = writing { p => [paragraph(mut p, "wrods"), paragraph(mut p, "wrods/x y/x")] }
         w.types(1, " ")
         assert w.asks() == ""
-        w.types(9, " ")
-        assert w.asks() == " wrods\n\n wrods\nx"
-        w.edit { mut tr, mut p => try tr.delete(mut p, 16, 17) }
-        w.book.look(w.p, w.d, 16, mut w.questions)
+        w.types(9, "  ")
         assert w.asks() == ""
-        // The one between two paragraphs isn't.
-        w.edit { mut tr, mut p => try tr.delete(mut p, 9, 16) }
-        w.book.look(w.p, w.d, 9, mut w.questions)
-        assert w.asks() == " wrods\n\n"
+        w.types(11, "(")
+        assert w.asks() == ""
+        w.types(12, " ")
+        assert w.asks() == " wrods\n\n  ( wrods\nx y\nx"
+        // Nothing is before a letter that somebody deletes at the start of a block or of a line.
+        w.deletes(1, 2)
+        assert w.asks() == "wrods\n\n  ( wrods\nx y\nx"
+        w.deletes(18, 19)
+        assert w.asks() == "wrods\n\n  ( wrods\n y\nx"
+        // Nobody looks at a line that is empty now, or has only got its first letter.
+        w.deletes(21, 22)
+        assert w.asks() == ""
+        w.types(21, " ")
+        assert w.asks() == ""
+        w.types(22, " ")
+        assert w.asks() == "wrods\n\n  ( wrods\n y\n  "
+        w.deletes(8, 23)
+        assert w.asks() == ""
+        w.types(8, "(")
+        assert w.asks() == ""
+        w.types(9, " ")
+        assert w.asks() == "wrods\n\n( "
+    }
+}
+
+test "below an empty line, the word behind the cursor is one that somebody writes" {
+    provide { spelling.Checker.Taught } {
+        learn()
+        for (above, start, asked) in [("", 3u64, ""), ("One/", 7, ""), ("One", 6, "One\n\nwrods mistak ")] {
+            let w = writing { p => [paragraph(mut p, above), paragraph(mut p, "wrods mistak")] }
+            w.types(start + 12, " ")
+            assert w.shown().ends_with("/[wrods] [mistak] ")
+            w.types(start, " ")
+            w.deletes(start, start + 1)
+            assert w.asks() == asked
+            assert w.marked().ends_with(if asked == "" { "/wrods [mistak] " } else { "/[wrods] [mistak] " })
+        }
     }
 }
 
@@ -195,6 +229,24 @@ test "marks stay with their words" {
     }
 }
 
+test "a word that becomes a part of a longer one loses its mark" {
+    provide { spelling.Checker.Taught } {
+        learn()
+        let w = writing { p => [paragraph(mut p, "wrods it"), paragraph(mut p, "mistak (wrods)")] }
+        w.types(9, "; ")
+        assert w.shown() == "/[wrods] it; /[mistak] ([wrods])"
+        // A space and a sign are no parts of a word, but a letter is.
+        w.edit { mut tr, mut p => try tr.join(mut p, 12) }
+        assert w.marked() == "/[wrods] it; [mistak] ([wrods])"
+        w.edit { mut tr, mut p => try tr.delete(mut p, 10, 11) }
+        assert w.marked() == "/[wrods] it;[mistak] ([wrods])"
+        w.edit { mut tr, mut p => try tr.delete(mut p, 9, 10) }
+        assert w.marked() == "/[wrods] itmistak ([wrods])"
+        w.edit { mut tr, mut p => try tr.insert_text_at(mut p, "2", 6, 6) }
+        assert w.marked() == "/wrods2 itmistak ([wrods])"
+    }
+}
+
 test "marks go with a paragraph that moves" {
     provide { spelling.Checker.Taught } {
         learn()
@@ -236,6 +288,12 @@ test "an answer that comes too late is no good any more" {
     }
 }
 
+/// Whether letters are right beside a part of a paragraph.
+fn Writing.goes_on(w: Writing, from: u64, to: u64) -> bool {
+    let r = read(w.p, w.d, from, to)
+    let at = r.offset(from) ?? return false
+    chars.is_letter(chars.before(r.text, at)) || chars.is_letter(chars.at(r.text, at + to - from))
+}
 /// A few words, some of them wrong.
 fn some_words(mut r: std.rand.Rng) -> str {
     let words = ["a", "wrods", "mistak", "word", "é🌳", "wrods,"]
@@ -296,7 +354,7 @@ test "after any edits, marks are on the words that they were on, and none is los
             let kept: u64 = 0
             for i in 0..before.len() {
                 let (from, to) = (tr.mapping.map(before[i].from), tr.mapping.map(before[i].to, .Before))
-                if from < to && w.between(from, to) == was[i] { kept += 1 }
+                if from < to && w.between(from, to) == was[i] && !w.goes_on(from, to) { kept += 1 }
             }
             if w.book.marks.all.len() < kept { assert had == w.marked() }
         }

@@ -1,4 +1,4 @@
-// Several rules on one text, beside the original's `runChecks`. Each run has other rules, texts and answers.
+// Several rules on one text, beside the original's `runChecks`: random rules, texts and answers.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { runChecks } from '../../../apps/page/src/remix/ruleTools.ts';
@@ -59,8 +59,7 @@ function marks(places, size) {
 
 const asked = [];
 test(`rules say together what they say in the original (seed ${seed})`, async () => {
-  const end = performance.now() + 8000;
-  for (let i = 0; i < 1500 && performance.now() < end; i++) {
+  for (let i = 0; i < 1500; i++) {
     const size = pick([0, 1, 2, 3, 5, 20]);
     const rules = Array.from({ length: size }, (_, n) => ({
       id: `r${n}`,
@@ -106,7 +105,6 @@ test(`rules say together what they say in the original (seed ${seed})`, async ()
       assert.equal(checked.answer(question), expected, `checked, round ${i}`);
     asked.push({ question, expected });
   }
-  assert.ok(asked.length > 200, `only ${asked.length} rounds`);
 });
 
 test('the native program says the same', () => {

@@ -53,6 +53,8 @@ priv struct Shown {
     /// Whether the page is on its way from one tree to the next. Nobody hears what it says meanwhile, such as who gets the
     /// focus back from a dialog that goes. React leaves that out too.
     is_changing: bool = false
+    /// Whether the program gives something the focus as soon as the page shows the next tree.
+    gives_focus: bool = false
 }
 
 /// The page's node for the element with this name.
@@ -89,13 +91,27 @@ priv fn children_of(t: view.Tree, at: u32) -> Vec<u32> {
 priv fn show(mut s: Shown, move next: view.Tree) {
     let work = Work { focused: js.focused() }
     s.is_changing = true
+    close_dialogs(s, next)
     redraw(s, mut work, s.all, s.root, move next)
     // A browser takes the focus from an element that moves. What is kept is made anew when it goes to another part.
     let focused = if work.lost.is_empty() { work.focused } else { named(s, work.lost) }
-    if focused is .Some(node) && node.is_connected() && !node.is_focused() { give_focus(node, true) }
+    // When the program is about to give the focus to something new, that can't have it yet: a browser doesn't scroll to what
+    // has it already.
+    let is_next = s.gives_focus && !work.lost.is_empty()
+    if !is_next && focused is .Some(node) && node.is_connected() && !node.is_focused() { give_focus(node, true) }
     s.is_changing = false
     end(mut s, move work)
 }
+/// Closes the dialogs that go, as React does before anything else changes. So a browser can give the focus back to the button that
+/// opened one even if that goes too. In Safari, what gets the focus after that has a ring only then.
+priv fn close_dialogs(s: Shown, next: view.Tree) {
+    let gone = s.all.use { mut p =>
+        [node_of(p.slots[i]) for i in 0..p.tree.nodes.len() if p.tree.nodes[i].tag == .Dialog && !has_dialog(next, p.tree.nodes[i].key)]
+    }
+    // One that is in front of another has come later.
+    for back in 1..=gone.len() { gone[gone.len() - back].close() }
+}
+priv fn has_dialog(t: view.Tree, key: str) -> bool { t.nodes.any { n => n.tag == .Dialog && n.key == key } }
 /// Does what is left once the page shows everything else.
 priv fn end(mut s: Shown, move w: Work) {
     behave(s, w)
@@ -254,7 +270,7 @@ priv fn rearrange(s: Shown, mut w: Work, mut t: Turn, parent: js.Node, was: u32,
         let k = before.len() - back
         if !used[k] { leave(s, mut w, t, before[k]) }
     }
-    let stays = longest_rise(came)
+    let stays = staying(came)
     let next: Option<js.Node> = .None
     let k = nodes.len()
     while k > 0 {
@@ -264,35 +280,16 @@ priv fn rearrange(s: Shown, mut w: Work, mut t: Turn, parent: js.Node, was: u32,
     }
 }
 
-/// Which of these numbers can stay where they are when the others move, so that they go up. `NOWHERE` never stays. Of two
-/// that change places, the one that is in front now does.
-priv fn longest_rise(numbers: [u32]) -> Vec<bool> {
-    // How long the longest climb is that begins at each number. And for each length, the highest number that begins one.
-    let lengths: Vec<u64> = [0 for _ in numbers]
-    let begins: Vec<u32> = []
-    let i = numbers.len()
-    while i > 0 {
-        i -= 1
-        if numbers[i] == view.NOWHERE { continue }
-        let low: u64 = 0
-        let high = begins.len()
-        while low < high {
-            let middle = (low + high) / 2
-            if begins[middle] > numbers[i] { low = middle + 1 } else { high = middle }
-        }
-        if low == begins.len() { begins.push(numbers[i]) } else { begins[low] = numbers[i] }
-        lengths[i] = low + 1
-    }
-    let left = begins.len()
-    let least: u32 = 0
+/// Which of these numbers stay where they are when the others move, so that they go up: those above all that stay before
+/// them. `NOWHERE` never does. React chooses in the same way, and not as few as possible. What moves loses the focus, and gets
+/// no click when the pointer that is pressed on it is released.
+priv fn staying(numbers: [u32]) -> Vec<bool> {
+    let highest: u32 = 0
     let stays: Vec<bool> = []
-    for i in 0..numbers.len() {
-        let is_next = left > 0 && lengths[i] == left && numbers[i] >= least
-        if is_next {
-            least = numbers[i]
-            left -= 1
-        }
-        stays.push(is_next)
+    for number in numbers {
+        let can_stay = number != view.NOWHERE && number >= highest
+        if can_stay { highest = number }
+        stays.push(can_stay)
     }
     stays
 }

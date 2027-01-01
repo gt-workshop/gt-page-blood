@@ -1,0 +1,124 @@
+/// ProseMirror's own search for the place at a point, which it uses where Chrome goes too far: it takes what is closest in the
+/// row of the point, or else below it, and goes on in there.
+namespace doc.native.paper
+
+/// What it has found so far among the things in an element.
+priv struct Row {
+    x: f64
+    y: f64
+    /// From where to where the row is, which grows with everything in it.
+    top: f64
+    bottom: f64
+    closest: Option<Near> = .None
+    below: Option<Near> = .None
+    /// So many of the things are before the point.
+    count: u64 = 0
+}
+/// One of the things: how far it is from the point to the side, and where to go on in it.
+priv struct Near { i: u64, at: paint.Rect, far: f64, x: f64, y: f64, is_text: bool }
+
+priv fn Row.at(x: f64, y: f64) -> Row { Row { x, y, top: y, bottom: y } }
+priv fn Row.see(mut r: Row, i: u64, at: paint.Rect, is_text: bool) {
+    let far = beside(r.x, at)
+    if at.y <= r.bottom && at.bottom() >= r.top {
+        r.bottom = std.num.max(r.bottom, at.bottom())
+        r.top = std.num.min(r.top, at.y)
+        if far < (if r.closest is .Some(one) { one.far } else { std.f64.INFINITY }) {
+            r.closest = .Some(Near { i, at, far, x: if is_text { std.num.clamp(r.x, at.x, at.right()) } else { r.x }, y: r.y, is_text })
+            if far > 0.0 && !is_text { r.count = if r.x >= at.x + at.w / 2.0 { i + 1 } else { i } }
+            return
+        }
+    } else if at.y > r.y && r.is_better(at, far) {
+        r.below = .Some(Near { i, at, far, x: std.num.clamp(r.x, at.x, at.right()), y: at.y, is_text })
+    }
+    let is_passed = r.x >= at.right() && r.y >= at.y || r.x >= at.x && r.y >= at.bottom()
+    if r.closest is .None && is_passed { r.count = i + 1 }
+}
+/// Whether something below the point is better than what was found there before.
+priv fn Row.is_better(r: Row, at: paint.Rect, far: f64) -> bool {
+    let .Some(one) = r.below else { return true }
+    if one.at.y >= at.y - 20.0 { return false }
+    if (far == 0.0) == (one.far == 0.0) { one.at.y > at.y } else { far == 0.0 }
+}
+/// What comes of it: the thing to go on in, or nothing when the point is beside [[Row.count]] of them.
+priv fn Row.end(mut r: Row) -> Option<Near> {
+    if r.closest is .None && r.below is .Some(one) {
+        r.count = one.i
+        r.closest = .Some(one)
+    }
+    let .Some(found) = r.closest else { return .None }
+    if found.is_text || found.far == 0.0 { .Some(found) } else { .None }
+}
+
+/// The place in the innermost node around a point. `depth` blocks are around what is in the block here.
+fn Paper.look_from(s: Paper, b: Block, at: paint.Rect, start: u64, depth: u64, aim: Aim, mut wanted: Vec<u32>) -> Place {
+    if depth < aim.reach && child_at(b, aim.path[depth].pos - start) is .Some(i) {
+        let c: view Block = b.inside[i]
+        return s.look_from(c, c.at.moved(at.x, at.y), start + c.from + 1, depth + 1, aim, mut wanted)
+    }
+    s.look_in(b, at, start, aim.at.x(), aim.at.y(), aim, mut wanted)
+}
+/// The same for a point that has moved to what is closest.
+priv fn Paper.look_in(s: Paper, b: Block, at: paint.Rect, start: u64, x: f64, y: f64, aim: Aim, mut wanted: Vec<u32>) -> Place {
+    if b.kind.is_textblock() { return s.look_in_text(b, at, start, x, y, aim, mut wanted) }
+    let row = Row.at(x, y)
+    for i in 0..b.inside.len() {
+        let c: view Block = b.inside[i]
+        if !c.is_gone && !c.kind.is_leaf() { row.see(i, c.at.moved(at.x, at.y), false) }
+    }
+    let .Some(next) = row.end() else { return place_beside(b, at, start, row.count, aim.at) }
+    let c: view Block = b.inside[next.i]
+    s.look_in(c, c.at.moved(at.x, at.y), start + c.from + 1, next.x, next.y, aim, mut wanted)
+}
+priv fn Paper.look_in_text(s: Paper, b: Block, at: paint.Rect, start: u64, x: f64, y: f64, aim: Aim, mut wanted: Vec<u32>) -> Place {
+    let .Some(body) = s.bench.bodies.get(b.id) else {
+        wanted.push(b.id)
+        return Place { pos: start, side: 0, is_held: true }
+    }
+    let .Words(w) = body.holds else { return Place { pos: start, side: 1, is_held: true } }
+    let l = Lines { body, words: w, all: body.atoms(w) }
+    let (left, top) = body.corner(at)
+    let c = l.look_in(s.node_in(b, body, aim), x - left, y - top)
+    Place { pos: start + l.pos_of(c), side: l.side_of(c, aim.at.x() - left, aim.at.y() - top), is_held: true }
+}
+/// The innermost node of a block that the point is in: a component in its lines, or the block.
+priv fn Paper.node_in(s: Paper, b: Block, body: Body, aim: Aim) -> u32 {
+    if aim.reach == 0 || aim.path[aim.reach - 1].block != b.id { return body.elements.inside }
+    let i = body.thing_around(aim.path[aim.reach - 1].node) ?? return body.elements.inside
+    let r = body.elements.runs[i]
+    if r.sort is .Start { body.elements.tree.nodes[r.node.to_u64()].parent } else { r.node }
+}
+/// The place among the things in an element, or further inside.
+priv fn Lines.look_in(l: Lines, node: u32, x: f64, y: f64) -> Caret {
+    let tree: view view.Tree = l.body.elements.tree
+    let all: Vec<u32> = []
+    let row = Row.at(x, y)
+    let at = node + 1
+    while at < tree.next(node) {
+        if l.is_open(at) { for r in l.boxes_of(at) { row.see(all.len(), r, l.tag(at) is .Text) } }
+        all.push(at)
+        at = tree.next(at)
+    }
+    if row.end() is .Some(next) {
+        let n = all[next.i]
+        return if next.is_text { Caret { node: n, offset: l.letter_at(n, next.x, next.y) } } else { l.look_in(n, next.x, next.y) }
+    }
+    Caret {
+        node, before: if row.count > 0 { .Some(all[row.count - 1]) } else { .None }
+        after: if row.count < all.len() { .Some(all[row.count]) } else { .None }
+    }
+}
+/// How far from the start of a text the letter is that a point is on, or the one after it.
+priv fn Lines.letter_at(l: Lines, node: u32, x: f64, y: f64) -> u64 {
+    let text: view str = l.body.elements.tree.nodes[node.to_u64()].text
+    let from = l.start_of(node)
+    let at: u64 = 0
+    while at < text.len() {
+        let next = at + chars.width(chars.at(text, at))
+        if l.letter(from + at, from + next, true) is .Some(r) && r.h > 0.0 && touches(r.grown(1.0), x, y) {
+            return if x >= r.x + r.w / 2.0 { next } else { at }
+        }
+        at = next
+    }
+    0
+}

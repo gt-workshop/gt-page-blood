@@ -6,11 +6,12 @@ priv const DROPS: str = "
     .head { height: 20px }
     .page { width: 200px; height: 100px; overflow: auto }
     .grip { width: 50px; height: 10px }
+    input, textarea { display: block; border: 0; padding: 0; margin: 0; width: 80px; height: 20px; font-size: 16px; line-height: 20px }
 "
-/// What the guest has heard, and whether it lets somebody drag something out of it.
-priv struct Heard { all: Vec<str> = [], gives: bool = true }
+/// What was heard, whether the guest lets somebody drag something out of it, and what the field holds.
+priv struct Heard { all: Vec<str> = [], gives: bool = true, line: str = "abcd" }
 
-priv fn draw_paper(_: Heard, mut v: view.View<str>) {
+priv fn draw_paper(h: Heard, mut v: view.View<str>) {
     v.div("head") { mut v => v.on_click("head") }
     v.div("page") { mut v =>
         v.div("paper") { mut v =>
@@ -18,8 +19,21 @@ priv fn draw_paper(_: Heard, mut v: view.View<str>) {
             v.foreign()
         }
     }
+    v.el(.Input, "") { mut v =>
+        v.name("line")
+        v.attr(.Value, h.line)
+        v.on_input { text => "holds $text" }
+        v.on(.Focus, "focus")
+    }
+    v.el(.Textarea, "") { mut v =>
+        v.name("lines")
+        v.attr(.Value, "1\n2\n3\n4")
+    }
 }
-priv fn on_paper(mut h: Heard, move msg: str, mut _out: view.Commands<str, str>) { h.all.push(move msg) }
+priv fn on_paper(mut h: Heard, move msg: str, mut _out: view.Commands<str, str>) {
+    h.line = msg.strip_prefix("holds ") ?? h.line.clone()
+    h.all.push(move msg)
+}
 
 /// Plays with it in a new window.
 priv fn play_drops(scene: |mut Program<Heard, str, str>| -> ()) needs { std.test.Asserts, ui.WindowHost } fails { styles.Refused } {
@@ -42,6 +56,7 @@ priv fn answer_about_drops(move ask: Ask<str>, mut h: Heard, mut screen: Screen)
             return .Taken
         }
         .Drop { at, clip } => h.all.push("drop ${if clip is .Some(c) { c.text.clone() } else { "own" }} ${at.y.to_u64()}${if at.held.alt { " again" } else { "" }}")
+        .DragMoved => h.all.push("moved")
         .DragEnd => h.all.push("end")
         _ => ()
     }
@@ -120,20 +135,60 @@ test "something from another program" {
     }
 }
 
+test "a field takes dropped text, and shows before where it would go" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        play_drops { mut p =>
+            let _ = hears_drops(mut p)
+            let line = p.screen.named("line")
+            p.screen.follow_system(.Over(at(17.0, 130.0)))
+            assert hears_drops(mut p) == "" && p.screen.drop_area() == .Some(paint.rect(0.0, 120.0, 80.0, 20.0))
+            assert p.screen.carried.target == .Some(Target { field: line, at: lines.Spot { at: 2 } })
+            p.screen.follow_system(.Drop { at: at(17.0, 130.0), clip: .Some(host.Clip { text: "Snow" }) })
+            assert hears_drops(mut p) == "focus, holds abSnowcd" && p.screen.carried.target is .None
+            assert p.screen.field(line) is .Some(f) && f.selected() == "Snow"
+            // What comes from the window goes away there, unless it is copied.
+            let copying = if std.os.target() is .MacOs { OPTION } else { SHORTCUT }
+            for (held, heard) in [(0u32, "moved, focus, holds abIceSnowcd, end"), (copying, "focus, holds abIceIceSnowcd, end")] {
+                let _ = by_mouse(mut p, ui.engine.EV_DOWN, 10, 30)
+                let _ = by_mouse(mut p, ui.engine.EV_MOVE, 12, 33)
+                assert by_mouse(mut p, ui.engine.EV_UP, 17, 130, held) == heard
+            }
+        }?
+    }
+}
+
+test "a field with several lines scrolls while something is held at its edge" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        play_drops { mut p =>
+            let _ = hears_drops(mut p)
+            let area = p.screen.named("lines")
+            p.screen.follow_system(.Over(at(40.0, 158.0)))
+            let _ = hears_drops(mut p)
+            std.sys.Clock.Test.advance(std.time.millis(300))
+            let _ = hears_drops(mut p)
+            // 2 points from the edge, so that it goes on by what is missing to 20 pixels, and by another pixel.
+            assert p.screen.field(area) is .Some(f) && f.top == 21.0 / p.screen.window.scale - 2.0
+        }?
+    }
+}
+
 test "what is held near an edge scrolls" {
     provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
         play_drops { mut p =>
             let _ = hears_drops(mut p)
             let page = p.screen.around(p.screen.named("paper"))
-            // 5 points from the edge, so that it goes on by what is missing to 20, and by the point itself.
+            // 5 points from the edge, so that it goes on by what is missing to 20 pixels, and by another pixel.
+            let pixel = 1.0 / p.screen.window.scale
+            let step = 21.0 * pixel - 5.0
             p.screen.follow_system(.Over(at(40.0, 115.0)))
-            for (ms, top) in [(190u64, 0.0f64), (10, 16.0), (17, 32.0), (17, 48.0)] {
+            for (ms, top) in [(190u64, 0.0f64), (10u64, step), (17u64, 2.0 * step), (17u64, 3.0 * step)] {
                 std.sys.Clock.Test.advance(std.time.millis(ms.to_i64()))
                 let _ = hears_drops(mut p)
                 assert p.screen.scrolled(page).y == top
             }
             // In the middle nothing moves, and at the other edge it takes a moment again.
-            for (y, ms, top) in [(70.0f64, 300u64, 48.0f64), (21.0, 190, 48.0), (21.0, 10, 29.0), (21.0, 17, 10.0), (21.0, 17, 0.0)] {
+            let (now, back) = (3.0 * step, 20.0 * pixel - 1.0)
+            for (y, ms, top) in [(70.0f64, 300u64, now), (21.0, 190, now), (21.0, 10, now - back), (21.0, 1000, std.num.max(now - 2.0 * back, 0.0))] {
                 p.screen.follow_system(.Over(at(40.0, y)))
                 let _ = hears_drops(mut p)
                 std.sys.Clock.Test.advance(std.time.millis(ms.to_i64()))

@@ -80,8 +80,21 @@ test "after the keychain refused once, nobody is asked for it again until the pe
     w.turn(true)
     assert (w.state.settings_window() ?? fail Trouble.Failed).error == locked
     host.Guard.lock(false, false)
+    w.held = ["Turn"]
     w.tell(.Settings(.Save))
+    assert w.state.settings_window() is .Some(window) && window.is_busy && window.error.is_empty()
+    w.let_go("Turn")
     assert w.state.settings_window() is .None && w.texts() == [SAMPLE]
+} }
+
+test "a check that isn't allowed is said in place of an older error" { provide { Around } {
+    let w = watching()
+    host.Guard.lock(false, true)
+    w.turn(false)
+    assert w.state.settings_window() is .Some(window) && window.error == Trouble.Storage.problem().text()
+    w.answers = [.Err(.Access)]
+    w.show("one", SAMPLE)
+    assert w.state.settings_window() is .Some(later) && later.error == Trouble.Access.problem().text()
 } }
 
 test "renewed tokens are saved before they are used, and no text is sent twice" { provide { Around } {
@@ -109,8 +122,10 @@ priv layer Distant: host.Net needs { host.Net, std.tasks.Tasks } {
         answer
     }
 }
-/// Waits until the server was asked for the tokens after those of the sign-in.
-priv fn wait_for_renewal() needs { Around } { while asked_of("token").len() < 2 { std.tasks.sleep(std.time.millis(5)) ?? () } }
+/// Waits until this address was asked so often.
+priv fn wait_until_asked(url: str, times: u64) needs { Around } {
+    while [r.url.clone() for r in host.Asked.requests() if r.url == url].len() < times { std.tasks.sleep(std.time.millis(5)) ?? () }
+}
 
 test "a window that is loaded again stops no renewal, and the next check waits for the new tokens" { provide { Around } {
     host.Stock.put(grant(1))
@@ -118,16 +133,35 @@ test "a window that is loaded again stops no renewal, and the next check waits f
     host.Stock.put(post_to("token", 200, GRANT_JSON.replace("test-token", "rotated")))
     provide { Distant } {
         let (_, next) = all {
-            race { { let _ = perform(.Unlock { run: 1, build: HERE }, { c => ending(c) }) }, wait_for_renewal() }
-            { wait_for_renewal(); perform(.Unlock { run: 2, build: HERE }, { c => ending(c) }) }
+            race { { let _ = perform(.Unlock { run: 1, build: HERE }, { c => ending(c) }) }, wait_until_asked("$OAUTH/token", 2) }
+            { wait_until_asked("$OAUTH/token", 2); perform(.Unlock { run: 2, build: HERE }, { c => ending(c) }) }
         }
         assert next is .Done(.Unlocked { pass: .Ok(pass), .. }) && pass.token == "rotated"
     }
     assert asked_of("token").len() == 2 && kept()?.contains("rotated")
 } }
 
+test "a window that closes during a sign-in leaves nothing behind, and the browser says so" { provide { Around } {
+    let w = World.start(HERE)
+    w.held = ["Exchange"]
+    w.sign_in()
+    let i = w.jobs.find_index({ j => j.1 is .Exchange { .. } }) ?? fail Trouble.Failed
+    let .Some((_name, .Exchange { visit, attempt, code })) = w.jobs.try_remove(i) else { fail Trouble.Failed }
+    provide { Distant } {
+        race {
+            { let _ = perform(.Exchange { visit, attempt: attempt.clone(), code: code.clone() }, { c => ending(c) }) }
+            wait_until_asked("$OAUTH/token", 1)
+        }
+        assert tabs() == ["Pangram didn’t connect"] && kept()?.is_empty() && World.start(HERE).label() == CONNECT
+        // Nobody would wait for a page that is opened now, even if the server knows GT Page from last time.
+        host.Settings.set("pangram-client", CLIENT_TEST)?
+        race { { let _ = perform(.Begin, { c => ending(c) }) }, wait_until_asked(DESCRIPTION, 2) }
+    }
+    assert host.Seen.opened().len() == 1
+} }
+
 test "a session that nobody wants is given back while other work has the account" { provide { Around } {
-    assert Memory.take_account()
+    assert host.Accounts.take(SECRET)
     let _ = perform(.Revoke(saved_test())) { c => ending(c) }
     assert asked_of("revoke").len() == 1
 } }

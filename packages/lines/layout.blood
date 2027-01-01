@@ -15,6 +15,8 @@ pub struct Layout {
     pub height: f64 = 0.0
     /// Whether text was cut off because of [[Rules.most_lines]] or [[Rules.has_ellipsis]].
     pub is_cut: bool = false
+    /// From which room on the lines are the same, or -1 when that isn't known.
+    priv stays_from: i64 = -1
     priv content: Content
 }
 
@@ -99,13 +101,15 @@ pub fn Layout.new(move p: Paragraph, width: f64) -> Layout needs { Measure } {
 /// Puts it into lines of another width.
 pub fn Layout.set_width(mut l: Layout, width: f64) needs { Measure } {
     l.width = width
+    let rules = l.content.rules
+    let room = units(width, rules.scale)
+    // Most texts of a window have more room than they need.
+    if l.stays_from >= 0 && room >= l.stays_from { return }
     l.lines.clear()
     l.pieces.clear()
     l.frames.clear()
     l.is_cut = false
     l.content.mend()
-    let rules = l.content.rules
-    let room = units(width, rules.scale)
     let choice = l.content.choose(room)
     let (n, next_stop) = (0u64, 0u64)
     let b = Breaker {}
@@ -116,6 +120,8 @@ pub fn Layout.set_width(mut l: Layout, width: f64) needs { Measure } {
     // How much room the last line has, and whether it isn't the last one of the text.
     let last_room = room
     let goes_on = false
+    // Whether the text itself ends every line, which then starts at the left edge.
+    let stays = !rules.is_right_to_left && rules.align is .Start | .Left
     loop {
         let indent = if l.lines.is_empty() { l.content.indent() } else { 0 }
         b.stop = .None
@@ -125,6 +131,7 @@ pub fn Layout.set_width(mut l: Layout, width: f64) needs { Measure } {
         }
         let kept = b.kept.len()
         b.next_line(mut l.content, choice.room ?? room, indent)
+        stays = stays && b.is_last && !b.is_too_wide
         n += 1
         let is_last = b.now.item >= l.content.items.len()
         // An empty paragraph still has a line, for the cursor.
@@ -137,15 +144,16 @@ pub fn Layout.set_width(mut l: Layout, width: f64) needs { Measure } {
         }
         if is_last { break }
     }
+    l.stays_from = if stays && !goes_on && b.most <= room { b.most } else { -1 }
     l.content.change_steps(b.kept)
     l.content.change_fonts(b.new_fonts)
     if goes_on || b.is_too_wide && rules.has_ellipsis && l.lines.len() == most { l.cut_line(last_room) }
     l.height = px(top, rules.scale)
 }
-/// Changes the size of a box.
-pub fn Layout.set_box(mut l: Layout, n: u32, box: Box) needs { Measure } {
+/// Changes the size of a box. The lines follow with the next [[Layout.set_width]], once for all boxes that have changed.
+pub fn Layout.set_box(mut l: Layout, n: u32, box: Box) {
     l.content.boxes[n.to_u64()] = box
-    l.set_width(l.width)
+    l.stays_from = -1
 }
 
 /// The text that a piece shows.
@@ -176,13 +184,19 @@ pub fn Layout.look_of(l: Layout, p: Piece) -> Look { l.content.look(p.span) }
 pub fn Layout.look_in(l: Layout, span: u32) -> Look { l.content.look(span) }
 /// The span around a span. The outermost one is 0.
 pub fn Layout.outer_of(l: Layout, span: u32) -> u32 { l.content.outer(span) }
-/// How far below the baseline of a line the text of a span stands, if the span has a box there.
+/// How far below the baseline of a line the text of a span stands, if it has any there. Spans without a box of their own
+/// have nothing in them that stands elsewhere.
 pub fn Layout.drop_of(l: Layout, line: u64, span: u32) -> Option<f64> {
     if span == 0 { return .Some(0.0) }
     for f in l.frames_of(line) {
         if f.span != span { continue }
         let over = l.content.spans[span.to_u64()].over + l.metrics_of(span).ascent / l.scale()
         return .Some(f.rect.top + over - l.lines[line].baseline)
+    }
+    for p in l.pieces_of(l.lines[line]) {
+        let (at, inner) = (p.span, 0u32)
+        while at != span && at != 0 { inner = at; at = l.outer_of(at) }
+        if at == span { return if inner == 0 { .Some(p.drop) } else { l.drop_of(line, inner) } }
     }
     .None
 }

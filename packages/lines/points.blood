@@ -3,15 +3,37 @@ namespace lines
 
 /// The place that is closest to a point. Above all lines it is the start of the first, and below them the end of the last.
 pub fn Layout.spot_at(l: Layout, x: f64, y: f64) -> Spot {
-    if l.text_at(x, y) is .Some((n, k)) { return l.spot_in_piece(l.pieces_of(l.lines[n]), k, x) }
-    if y < 0.0 { return Spot { at: l.lines[0].from } }
-    let (low, high) = (0u64, l.lines.len())
+    l.spot_among(0, l.lines.len(), x, y) ?? Spot { at: l.lines[0].from }
+}
+/// The same when only the lines from `first` to `end` count, or nothing when nobody can be in any of them. Between two lines
+/// it is the start of the lower one.
+pub fn Layout.spot_among(l: Layout, first: u64, end: u64, x: f64, y: f64) -> Option<Spot> {
+    if l.text_at(x, y) is .Some((n, k)) { return .Some(l.spot_in_piece(l.pieces_of(l.lines[n]), k, x)) }
+    if first >= end { return .None }
+    let (low, high) = (first, end)
     while low + 1 < high {
         let middle = (low + high) / 2
         if l.lines[middle].top <= y { low = middle } else { high = middle }
     }
-    if y >= l.lines[low].top + l.lines[low].height { return l.line_end(Spot { at: l.lines[low].from }) }
-    l.spot_in_line(low, x)
+    let (from, to) = l.open_part(low)
+    if y >= from && y < to && !l.is_passed(low) { return .Some(l.spot_in_line(low, x)) }
+    for n in (if y < from { low } else { low + 1 })..end { if !l.is_passed(n) { return .Some(Spot { at: l.lines[n].from }) } }
+    for i in first..low + 1 {
+        let n = first + low - i
+        if !l.is_passed(n) { return .Some(l.end_of_line(n, false)) }
+    }
+    .None
+}
+/// Whether Chrome passes a line, because there is only an empty span in it.
+priv fn Layout.is_passed(l: Layout, n: u64) -> bool { l.lines[n].piece_count == 0 && !l.frames_of(n).is_empty() }
+/// From where to where a point is in a line. What stands alone has no height, and the room around it isn't a part of a line.
+priv fn Layout.open_part(l: Layout, n: u64) -> (f64, f64) {
+    let line = l.lines[n]
+    let pieces = l.pieces_of(line)
+    let bottom = line.top + line.height
+    if pieces.is_empty() || !l.is_alone(pieces[0]) { return (line.top, bottom) }
+    let place = bottom - l.content.boxes[pieces[0].box.to_u64()].below
+    (place, place)
 }
 
 /// The place in a line that is closest to `x`.
@@ -20,7 +42,7 @@ pub fn Layout.spot_in_line(l: Layout, n: u64, x: f64) -> Spot {
     let .Some(k) = l.piece_near(pieces, whole(x, l.content.rules.scale)) else { return Spot { at: l.lines[n].from } }
     l.spot_in_piece(pieces, k, x)
 }
-priv fn Layout.spot_in_piece(l: Layout, pieces: [Piece], k: u64, x: f64) -> Spot {
+fn Layout.spot_in_piece(l: Layout, pieces: [Piece], k: u64, x: f64) -> Spot {
     let c = l.content
     let scale = c.rules.scale
     let p = pieces[k]
@@ -32,8 +54,11 @@ priv fn Layout.spot_in_piece(l: Layout, pieces: [Piece], k: u64, x: f64) -> Spot
     let (from, to) = (c.shown(p.from), c.shown(p.to))
     let found = if p.kind is .Break { from } else { l.place_in(p, left) }
     if found > from && found < to { return Spot { at: c.written(found, false) } }
-    let clicked = Beside { piece: k, is_left: (found == from) != p.is_right_to_left() }
-    let edge = edge_for_click(pieces, c.rules.level(), clicked)
+    l.spot_at_edge(pieces, Beside { piece: k, is_left: (found == from) != p.is_right_to_left() })
+}
+/// The place that a click at the edge of a piece is for.
+fn Layout.spot_at_edge(l: Layout, pieces: [Piece], clicked: Beside) -> Spot {
+    let edge = edge_for_click(pieces, l.content.rules.level(), clicked)
     let hit = pieces[edge.piece]
     if edge.is_left != hit.is_right_to_left() { Spot { at: hit.from } } else { Spot { at: hit.to, side: .Before } }
 }
@@ -41,22 +66,27 @@ priv fn Layout.spot_in_piece(l: Layout, pieces: [Piece], k: u64, x: f64) -> Spot
 /// The number of the piece that a click at `x` is for: the one that is there, or else the next one in the direction of the
 /// text, or else the last one.
 priv fn Layout.piece_near(l: Layout, pieces: [Piece], x: i64) -> Option<u64> {
-    let scale = l.content.rules.scale
     // The first one after the point, and the last one before it, with how far away they are.
     let after: Option<(u64, i64)> = .None
     let before: Option<(u64, i64)> = .None
     for n in 0..pieces.len() {
         let p = pieces[n]
         if p.kind is .Hyphen | .Dots { continue }
-        let left = whole(p.left, scale)
-        let right = left + whole(p.width, scale)
-        // From the right, Chrome takes the point for a pixel of the screen, and measures from its right edge.
-        let (start, end) = if l.content.rules.is_right_to_left { (x + 64 - right, x + 64 - left) } else { (left - x, right - x) }
+        let (start, end) = l.ends_from(p, x)
         if start <= 0 && end > 0 { return .Some(n) }
         if start > 0 && (match after { .Some((_, far)) => start < far, .None => true }) { after = .Some((n, start)) }
         if end <= 0 && (match before { .Some((_, far)) => end > far, .None => true }) { before = .Some((n, end)) }
     }
     match (after, before) { (.Some((n, _)), _) => .Some(n), (_, .Some((n, _))) => .Some(n), _ => .None }
+}
+
+/// How far a piece starts and ends after `x` in the direction of the paragraph. From the right, Chrome takes the point for a
+/// pixel of the screen, and measures from its right edge.
+fn Layout.ends_from(l: Layout, p: Piece, x: i64) -> (i64, i64) {
+    let scale = l.content.rules.scale
+    let left = whole(p.left, scale)
+    let right = left + whole(p.width, scale)
+    if l.content.rules.is_right_to_left { (x + 64 - right, x + 64 - left) } else { (left - x, right - x) }
 }
 
 /// The line and the piece whose letters are at a point. Letters can be higher than their lines. Chrome begins with what is

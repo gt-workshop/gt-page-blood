@@ -10,6 +10,18 @@ const require = createRequire(
 );
 const { chromium } = require('playwright-core');
 
+/** Runs in the page: whether nothing in it has the focus. */
+const hasNoFocus = () => document.activeElement === document.body;
+/** After the last stop Chrome goes on in its own toolbar. The window of an app begins again, as after another Tab. */
+function goRound(page) {
+  const press = page.keyboard.press.bind(page.keyboard);
+  page.keyboard.press = async (key, options) => {
+    await press(key, options);
+    const isTab = key === 'Tab' || key === 'Shift+Tab';
+    if (isTab && (await page.evaluate(hasNoFocus))) await press(key, options);
+  };
+}
+
 /**
  * A browser that draws two pixels for each point, as a Mac's own display has them. When it only pretends to, which is
  * what Playwright makes of a scale, letters have other edges.
@@ -20,6 +32,8 @@ export async function openBrowser() {
     args: [
       '--disable-partial-raster',
       '--force-device-scale-factor=2',
+      // Tabs as people have them in Chrome now. This browser is ahead of that, and its tabs go further.
+      '--disable-blink-features=TabStopThresholdCh',
       '--host-resolver-rules=MAP localhost localhost, MAP * ~NOTFOUND',
     ],
   });
@@ -46,11 +60,18 @@ export async function openBrowser() {
         await measure(size);
       };
       await measure(options.viewport);
-      page.takePicture = async () => {
-        const { data } = await devtools.send('Page.captureScreenshot', {
+      goRound(page);
+      const draw = (clip) =>
+        devtools.send('Page.captureScreenshot', {
           format: 'png',
           optimizeForSpeed: true,
+          ...(clip && { clip }),
         });
+      page.takePicture = async () => {
+        await page.evaluate(drawAnew, true);
+        await draw({ x: 0, y: 0, width: 1, height: 1, scale: 1 });
+        await page.evaluate(drawAnew, false);
+        const { data } = await draw();
         return Buffer.from(data, 'base64');
       };
       return page;
@@ -58,6 +79,27 @@ export async function openBrowser() {
     return context;
   };
   return { browser, clipboard };
+}
+
+/**
+ * Runs in the page, and makes Chrome draw everything again. While something becomes larger or smaller, as a menu that
+ * opens, it has its letters on whole pixels. Chrome leaves them there, up to half a pixel beside their place, until
+ * something about them changes. What changes here can't be seen on a screen.
+ */
+function drawAnew(isOn) {
+  const sheet = (window.__anew ??= new CSSStyleSheet());
+  sheet.replaceSync(isOn ? '* { print-color-adjust: exact !important }' : '');
+  if (!document.adoptedStyleSheets.includes(sheet))
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+}
+
+/**
+ * Runs in the page: what the message beside a field says that came up since somebody has asked this. ../page/still.mjs
+ * notes it and doesn't let Chrome draw it.
+ */
+function takeMessage() {
+  const noted = window.__still.hints.splice(0);
+  return noted.at(-1)?.match(/^hint at (?:".*"|undefined): (.*)$/s)?.[1];
 }
 
 /** A scene as it is for a window: with what it says about that in `native`. */
@@ -73,6 +115,7 @@ export async function playInChrome(scene, app, opened) {
         name,
         picture: await person.page.takePicture(),
         places: await person.page.evaluate(read),
+        message: await person.page.evaluate(takeMessage),
       });
     };
     if (scene.play) await scene.play({ ...person, capture });

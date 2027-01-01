@@ -28,6 +28,8 @@ export const named = (depth, tag, name, { given = [], ...more } = {}) =>
 
 const HELD = { shift: false, ctrl: false, alt: false, meta: false };
 export const show = (...lines) => ({ kind: 'show', lines: lines.flat() });
+/** The program shows something else and asks for something in the same moment. */
+export const swap = (lines, want) => ({ kind: 'swap', lines, want });
 export const ask = ($, _0) => ({
   kind: 'ask',
   want: typeof _0 === 'string' ? { $, _0 } : { $, ..._0 },

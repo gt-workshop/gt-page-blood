@@ -1,0 +1,182 @@
+name: Build the app and install it
+
+# Makes the app's installers on each system, installs them there, and uses the installed app unseen: see
+# apps/native/test/installers.ts. This is a part of the check. By hand for any branch, and every night for main, it also
+# makes what else a release has, which is one app for both kinds of Macs and the packages for ARM64. Then it installs all of
+# it on other kinds of computers, and on the oldest systems that GitHub has.
+on:
+  workflow_call:
+    inputs:
+      is-check:
+        description: Whether to leave out what only a release needs.
+        type: boolean
+        default: false
+  workflow_dispatch:
+  schedule:
+    - cron: '23 10 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/blood
+      - run: pnpm check app
+      - run: pnpm package:desktop ${{ !inputs.is-check && '--target=mac-universal' || '' }}
+      - name: Install it, use it unseen and let it get a new version
+        run: pnpm --filter gt-page-native smoke:installers
+      # The two other systems have no graphics card there, and draw with the processor. So only this one has limits.
+      - name: Measure how fast it is
+        run: node tools/bench/run.mjs --only app --runs 3 --check
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installers-mac
+          path: apps/native/dist/downloads
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - name: Compare its window with Chrome on a Mac
+        if: inputs.is-check && !cancelled()
+        run: pnpm check:blood js --mac
+
+  # What the app for Windows needs beside its program, which only our compiler to JavaScript can make.
+  resources:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/blood
+      - run: pnpm --filter gt-page-native build --resources="$PWD/resources"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: resources
+          path: resources
+          if-no-files-found: error
+          retention-days: 1
+
+  windows:
+    needs: resources
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/blood
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: resources
+          path: resources
+      - run: pnpm package:desktop --resources="$env:GITHUB_WORKSPACE\resources"
+      - name: Get a screen that the window fits on
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - name: Install it, use it unseen and remove it again
+        run: pnpm --filter gt-page-native smoke:installers
+      - name: Measure how fast it is
+        run: node tools/bench/run.mjs --only app --runs 3
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installers-windows
+          path: apps/native/dist/downloads
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/blood
+      - name: Install a linker, and a display that nobody sees
+        run: sudo apt-get install -qy --no-install-recommends lld xauth xvfb
+      - run: pnpm check app
+      - run: pnpm package:desktop
+      - name: Install both, use them unseen and remove them again
+        run: xvfb-run -a pnpm --filter gt-page-native smoke:installers
+      - name: Measure how fast it is
+        run: xvfb-run -a node tools/bench/run.mjs --only app --runs 3
+      - run: pnpm package:desktop --target=linux-arm64
+        if: ${{ !inputs.is-check }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installers-linux
+          path: apps/native/dist/downloads
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  elsewhere:
+    needs: [mac, windows, linux]
+    if: ${{ !inputs.is-check }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, installers: mac }
+          - { os: macos-15-intel, installers: mac }
+          - { os: windows-2022, installers: windows }
+          - { os: ubuntu-22.04, installers: linux }
+          - { os: ubuntu-24.04-arm, installers: linux }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installers-${{ matrix.installers }}
+          path: apps/native/dist/downloads
+      - name: Get a screen that the window fits on
+        if: runner.os == 'Windows'
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - name: Install, use and remove it
+        if: runner.os != 'Linux'
+        run: pnpm --filter gt-page-native smoke:installers
+      - name: Install, use and remove it on a display that nobody sees
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends xauth xvfb
+          xvfb-run -a pnpm --filter gt-page-native smoke:installers

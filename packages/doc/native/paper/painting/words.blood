@@ -2,54 +2,55 @@
 namespace doc.native.paper
 
 fn Brush.paint_words(
-    b: Brush, mut c: paint.Canvas, body: Body, w: Words, x: f64, y: f64, selected: Option<(u64, u64)>, mut outlines: Vec<Outline>
-) {
-    let chosen: Vec<lines.Rect> = if selected is .Some((from, to)) { w.lines.selection(from, to) } else { [] }
+    b: Brush, mut c: paint.Canvas, body: Body, w: Words, x: f64, y: f64, selected: Option<(u64, u64)>, wrong: Vec<spelling.Stretch>
+    mut outlines: Vec<Outline>
+) needs { lines.Measure } {
     let ground = b.ground_of_selected(w.spans[0].look)
     for n in 0..w.lines.lines.len() {
         let line = w.lines.lines[n]
         if y + line.top + line.height + REACH < b.on.seen.y { continue }
         if y + line.top - REACH > b.on.seen.bottom() { break }
         for f in w.lines.frames_of(n) { b.paint_span(mut c, w, f, x, y, mut outlines) }
-        for r in chosen { if r.top == line.top { c.fill(paint.rect(x + r.left, y + r.top, r.width, r.height).snapped(b.on.scale), ground) } }
-        for p in w.lines.pieces_of(line) {
+        let first = line.first_piece.to_u64()
+        for i in first..first + line.piece_count.to_u64() {
+            let p = w.lines.pieces[i]
             let look = w.spans[p.span.to_u64()].look
             let style: view styles.Style = b.looks.look_at(look).style
-            if style.ink.is_hidden || p.kind is .Tab | .Break { continue }
+            if style.ink.is_hidden { continue }
             if p.kind is .Box {
-                let inset = w.insets[p.box.to_u64()]
                 let r = w.lines.whole_rect(line, p)
-                if p.width > 0.0 { b.paint_inset(mut c, body, inset, paint.rect(x + r.left, y + r.top, r.width, r.height), mut outlines) }
+                if p.width > 0.0 { b.paint_inset(mut c, body, w, p.box, paint.rect(x + r.left, y + r.top, r.width, r.height), mut outlines) }
                 continue
             }
-            b.paint_piece(mut c, w, line, p, look, x, y, selected)
+            let chosen: Option<lines.drawing.Selected> = .None
+            if selected is .Some((from, to)) {
+                // What is selected can have letters of another color.
+                let s = lines.drawing.Selected { from, to, color: b.color_of_selected(look) ?? style.ink.color, ground: .Some(ground) }
+                let dots = [d for d in wrong if d.piece == i && d.is_below(w.lines, selected)]
+                if !dots.is_empty() && w.lines.selection_at(n, p, from, to) is .Some(r) {
+                    c.fill(paint.rect(x + r.left, y + r.top, r.width, r.height).snapped(b.on.scale), ground)
+                    spelling.underline(mut c, w.lines, dots, x, y)
+                    s.ground = .None
+                }
+                chosen = .Some(s)
+            }
+            lines.drawing.paint_piece(mut c, w.lines, n, p, x, y, style.letters, style.ink.color, b.strokes_of(w, p.span), chosen)
         }
     }
 }
 
-/// Paints the letters of a piece, and the lines that go with them.
-fn Brush.paint_piece(
-    b: Brush, mut c: paint.Canvas, w: Words, line: lines.Line, p: lines.Piece, look: u32, x: f64, y: f64, selected: Option<(u64, u64)>
-) {
-    let style: view styles.Style = b.looks.look_at(look).style
-    let font = c.fonts.number(paint.Font.of(style.letters))
-    let baseline = paint.snap(y + line.baseline + p.drop, b.on.scale)
-    let text = w.lines.text_of(p)
-    let left = x + p.left
-    let other = b.color_of_selected(look)
-    // What is selected can have letters of another color.
-    if selected is .Some((from, to)) && from < p.to && to > p.from && other is .Some(color) && color != style.ink.color {
-        let (first, last) = (std.num.max(from, p.from) - p.from, std.num.min(to, p.to) - p.from)
-        if last <= text.len() && !p.is_right_to_left() {
-            let (a, z) = (w.lines.x_of(lines.Spot { at: p.from + first }), w.lines.x_of(lines.Spot { at: p.from + last, side: .Before }))
-            if first > 0 { c.text(text[..first], left, baseline, a - p.left, font, style.letters.size, style.ink.color) }
-            c.text(text[first..last], x + a, baseline, z - a, font, style.letters.size, color)
-            if last < text.len() { c.text(text[last..], x + z, baseline, p.left + p.width - z, font, style.letters.size, style.ink.color) }
-            return b.paint_lines(mut c, w, p, paint.rect(left, baseline, p.width, 0.0))
-        }
+/// The lines under and through the text in a span that the elements around it ask for, those of the outermost first.
+priv fn Brush.strokes_of(b: Brush, w: Words, span: u32) -> Vec<lines.drawing.Stroke> {
+    let out: Vec<lines.drawing.Stroke> = []
+    let at = span
+    loop {
+        let one = w.spans[at.to_u64()]
+        if lines.drawing.Stroke.of(b.looks.look_at(one.look).style, at) is .Some(stroke) { out.push(stroke) }
+        if at == 0 { break }
+        at = one.up
     }
-    c.text(text, left, baseline, p.width, font, style.letters.size, style.ink.color)
-    b.paint_lines(mut c, w, p, paint.rect(left, baseline, p.width, 0.0))
+    out.reverse()
+    out
 }
 
 /// Paints the background and the border of an element in a line.
@@ -58,23 +59,8 @@ fn Brush.paint_span(b: Brush, mut c: paint.Canvas, w: Words, f: lines.Frame, x: 
     let style: view styles.Style = b.looks.look_at(look).style
     let at = paint.rect(x + f.rect.left, y + f.rect.top, f.rect.width, f.rect.height)
     if style.ink.is_hidden { return }
-    if f.has_left && f.has_right { c.dress(at, style, b.on.scale) } else { c.dress(at, part_of(style, f), b.on.scale) }
+    if f.has_left && f.has_right { c.dress(at, style, b.on.scale) } else { c.dress(at, layout.part_of(style, f), b.on.scale) }
     if style.paint.outline.width > 0.0 { outlines.push(Outline { at, look }) }
-}
-/// The style of a part of an element that goes on in another line.
-priv fn part_of(s: styles.Style, f: lines.Frame) -> styles.Style {
-    let out = s.clone()
-    if !f.has_left {
-        out.frame.border.left = 0.0
-        out.paint.radius.top_left = styles.NO_LENGTH
-        out.paint.radius.bottom_left = styles.NO_LENGTH
-    }
-    if !f.has_right {
-        out.frame.border.right = 0.0
-        out.paint.radius.top_right = styles.NO_LENGTH
-        out.paint.radius.bottom_right = styles.NO_LENGTH
-    }
-    out
 }
 
 // What is selected.
@@ -94,29 +80,4 @@ fn Brush.ground_of_selected(b: Brush, look: u32) -> styles.Color {
 fn Brush.color_of_selected(b: Brush, look: u32) -> Option<styles.Color> {
     let s = b.looks.look_at(look).part(.Selection)?
     .Some(styles.mix(s.ink.color, b.on.strength, b.ink, 1.0 - b.on.strength))
-}
-
-// Lines under letters and through them.
-
-/// Paints the lines that the elements around a piece ask for. `at` is the piece on its baseline.
-fn Brush.paint_lines(b: Brush, mut c: paint.Canvas, w: Words, p: lines.Piece, at: paint.Rect) {
-    let span = p.span
-    loop {
-        let one = w.spans[span.to_u64()]
-        let style: view styles.Style = b.looks.look_at(one.look).style
-        if style.paint.decoration.under || style.paint.decoration.through { decorate(mut c, style, w.lines.metrics_of(p.span), at, b.on.scale) }
-        if span == 0 { return }
-        span = one.up
-    }
-}
-/// The lines of one element, as Blink's `text_decoration_info.cc` has them. It counts in pixels of the screen.
-priv fn decorate(mut c: paint.Canvas, s: styles.Style, m: lines.Metrics, at: paint.Rect, scale: f64) {
-    let d = s.paint.decoration
-    let thick = std.num.max(s.letters.size * scale / 10.0, 1.0)
-    let under = if s.ink.underline is .Some(by) { std.f64.round(by * scale) } else { std.num.max(std.f64.ceil(thick / 2.0), 1.0) }
-    let through = m.ascent * 2.0 / 3.0 - thick / 2.0 - m.ascent
-    for (is_there, by) in [(d.under, under), (d.through, through)] {
-        if !is_there { continue }
-        c.fill(paint.rect(at.x, paint.snap(at.y + by / scale, scale), at.w, std.f64.round(thick) / scale), d.color)
-    }
 }

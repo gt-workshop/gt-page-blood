@@ -1,9 +1,9 @@
 // The connection to Pangram does the same in the app and on the website, whatever happens and in whatever order.
 import { test } from 'node:test';
 import { IN_ORDER, twins } from '../../../tools/bloodjs/test/twins.mjs';
+import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
 
-const seed = Number(process.env.SEED ?? Date.now() % 1e6);
-console.log(`SEED=${seed}`);
+const seed = seedOr(1);
 
 const play = twins(
   `namespace pangram
@@ -29,7 +29,7 @@ pub fn play(mut r: std.rand.Rng, steps: u64, _given: str) needs { twins.Out, Aro
 }`,
   [],
   {
-    layers: `${IN_ORDER}, std.sys.Clock.Test, Counted, host.Settings.Brief, host.Secrets.Guarded, host.Browser.Bare, Memory.Brief, Moody(seed, 5)`,
+    layers: `${IN_ORDER}, std.sys.Clock.Test, Counted, host.Settings.Brief, host.Secrets.Guarded, host.Accounts.Brief, host.Browser.Bare, Memory.Brief, Moody(seed, 5)`,
     tests: ['pangram'],
     shown: {},
   }

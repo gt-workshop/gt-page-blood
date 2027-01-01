@@ -4,11 +4,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { native } from '../../../tools/bloodjs/test/native.mjs';
 import { builds } from './ours.mjs';
-import { run } from './engine.mjs';
+import { valueOf } from './engine.mjs';
 import { Chance, seed } from './random.mjs';
 
 const chance = new Chance();
-const many = 400 * Number(process.env.MORE ?? 1);
+const many = 400 * Number(process.env.TIMES ?? 1);
 const bits = new DataView(new ArrayBuffer(8));
 
 /** A number of any size, and now and then one that is hard to round. */
@@ -68,7 +68,7 @@ test('numbers are written in other bases as the original does', () => {
     signed(),
     2 + chance.below(35),
   ]);
-  const told = run(
+  const told = valueOf(
     `(${JSON.stringify(list.map(([n, radix]) => [String(n), radix]))}).map(([n, radix]) => Number(n).toString(radix))`
   );
   list.forEach(([n, radix], i) => {
@@ -157,7 +157,7 @@ test('whole numbers in any base are read as the original reads them', () => {
   const list = [...texts, ...randomNumbers()];
   for (const radix of [0, 2, 3, 7, 8, 10, 11, 16, 32, 36]) {
     // Node only comes close to large ones in most bases, and how close depends on the processor.
-    const told = run(
+    const told = valueOf(
       `(${JSON.stringify(list)}).map((text) => parseInt(text, ${radix})).map((n) => Object.is(n, -0) ? '-0' : String(n))`
     );
     for (const { number: ours } of Object.values(builds))
@@ -304,7 +304,7 @@ priv fn size(text: str) -> script.big.Integer {
     const n = signed() || 0;
     const count = chance.below(chance.is(0.8) ? 22 : 101);
     const radix = 2 + chance.below(35);
-    const all = [String(n), run(`(${n}).toString(${radix})`)];
+    const all = [String(n), valueOf(`(${n}).toString(${radix})`)];
     if (Math.abs(n) < 1e21) all.push(n.toFixed(count));
     if (Number.isFinite(n))
       all.push(

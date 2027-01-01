@@ -210,6 +210,12 @@ export function person({
       await after(options);
     },
 
+    /** Moves the mouse to a point, such as with something that `drag` has left in its hand. */
+    async move(x, y, options) {
+      await mouse.move(x, y);
+      await after(options);
+    },
+
     /** Selects from one text to the end of another by dragging over them. */
     async select(from, to = from, options = {}) {
       const start = await word(from, { ...options, side: 'start' });

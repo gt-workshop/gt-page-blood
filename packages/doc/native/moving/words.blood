@@ -33,104 +33,36 @@ priv enum RunKind {
     Controls
 }
 
-/// The end of the word at a place or after it, or the start of the next block that has any.
-pub fn next_word(p: doc.Pool, d: doc.Node, from: Stop) -> Option<Stop> {
-    let last: Option<Stop> = .None
-    let is_first = true
+/// The end of the word at a place or after it, or the start of the next block that has any. After the last word it is the
+/// end of the text there. There is nothing where the cursor can't be.
+pub fn next_word(p: doc.Pool, d: doc.Node, hidden: Hidden, from: Stop) -> Option<Stop> {
+    let last: Option<Stop> = .Some(from)
+    let goes_on = false
     let pos = from.pos()
     loop {
-        let .Some(flow) = flow_on(p, d, pos, is_first) else { return last }
-        if find_end(flow.text, if is_first { flow.place_of(from) } else { 0 }, is_first) is .Some(i) {
+        let .Some(flow) = flow_on(p, d, hidden, pos, goes_on) else { return last }
+        if typing.word_end(flow.text, if goes_on { 0 } else { flow.place_of(from) }, goes_on) is .Some(i) {
             return flow.stop_on(p, d, i)
         }
         last = flow.stop_on(p, d, flow.text.len())
         pos = flow.to
-        is_first = false
+        goes_on = true
     }
 }
 /// The start of the word before a place, or the end of the block before.
-pub fn previous_word(p: doc.Pool, d: doc.Node, from: Stop) -> Option<Stop> {
-    let last: Option<Stop> = .None
-    let is_first = true
+pub fn previous_word(p: doc.Pool, d: doc.Node, hidden: Hidden, from: Stop) -> Option<Stop> {
+    let last: Option<Stop> = .Some(from)
+    let goes_on = false
     let pos = from.pos()
     loop {
-        let .Some(flow) = flow_back(p, d, pos, is_first) else { return last }
-        if find_start(flow.text, if is_first { flow.place_of(from) } else { flow.text.len() }, is_first) is .Some(i) {
+        let .Some(flow) = flow_back(p, d, hidden, pos, goes_on) else { return last }
+        if typing.word_start(flow.text, if goes_on { flow.text.len() } else { flow.place_of(from) }, goes_on) is .Some(i) {
             return flow.stop_back(p, d, i)
         }
         last = flow.stop_back(p, d, 0)
         pos = flow.from
-        is_first = false
+        goes_on = true
     }
-}
-
-priv fn find_end(text: str, from: u64, is_first: bool) -> Option<u64> {
-    let end = text.len()
-    if from >= end { return .None }
-    if !is_first && is_solid(chars.at(text, from)) { return .Some(from) }
-    let i = from
-    while word_at(text, i) is .Some(s) && s.to < end {
-        i = s.to
-        let (before, after) = (chars.before(text, i), chars.at(text, i))
-        if is_return(after) { return .Some(i) }
-        // Signs belong to the word after them, unless one comes right before.
-        if is_sign(after) { if is_alphanumeric(before) { return .Some(i) } } else if is_solid(before) { return .Some(i) }
-    }
-    if chars.before(text, end) == 10 { .None } else { .Some(end) }
-}
-priv fn find_start(text: str, from: u64, is_first: bool) -> Option<u64> {
-    if from == 0 { return .None }
-    if !is_first && is_solid(chars.before(text, from)) { return .Some(from) }
-    let i = from
-    let sign: Option<u64> = .None
-    while i > 0 {
-        let .Some(s) = word_at(text, i - chars.width(chars.before(text, i))) else { break }
-        i = s.from
-        if is_sign(chars.at(text, i)) {
-            if is_alphanumeric(chars.before(text, i)) { return .Some(i) }
-            sign = .Some(i)
-        } else if sign is .Some(_) { return sign } else if is_solid(chars.at(text, i)) { return .Some(i) }
-    }
-    .Some(0)
-}
-
-/// The word around a place in a text, or what is between two words. For Chrome a full stop between two letters ends a word,
-/// and the Unicode rules keep them together.
-pub fn word_at(text: str, i: u64) -> Option<segments.Segment> {
-    let s = segments.at(text, i, .Word)?
-    if !s.is_word { return .Some(s) }
-    let (from, to) = (s.from, s.to)
-    let at = s.from
-    while at < s.to {
-        let c = chars.at(text, at)
-        let next = at + chars.width(c)
-        if is_full_stop(c) && !(chars.is_digit(chars.before(text, at)) && chars.is_digit(chars.at(text, next))) {
-            if i >= next { from = next } else if i >= at { return .Some(segments.Segment { from: at, to: next, is_word: false }) } else {
-                to = at
-                break
-            }
-        }
-        at = next
-    }
-    .Some(segments.Segment { from, to, is_word: true })
-}
-priv fn is_full_stop(c: u32) -> bool { c == 46 || c == 0xFF0E }
-
-// Chrome looks at UTF-16 units, so a character of two is neither a letter nor a sign, but both halves of it end words.
-
-priv fn is_alphanumeric(c: u32) -> bool { c < 0x10000 && (chars.is_letter(c) || chars.is_digit(c)) }
-/// Punctuation or a symbol.
-priv fn is_sign(c: u32) -> bool {
-    c >= 0x10000 && c != chars.END || chars.class_of(c) is .Other && !chars.is_space(c) && !is_unseen(c)
-}
-/// What belongs to a word, or ends a line.
-priv fn is_solid(c: u32) -> bool { is_return(c) || c >= 0x21 && c != 0xA0 && c != chars.END && !is_unseen(c) }
-priv fn is_return(c: u32) -> bool { c == 10 || c == 13 }
-/// A control or format character, or one for private use.
-priv fn is_unseen(c: u32) -> bool {
-    c < 0x20 || c >= 0x7F && c < 0xA0 || c == 0xAD || c >= 0x600 && c < 0x606 || c == 0x61C || c == 0x6DD || c == 0x70F
-        || c == 0x180E || c >= 0x200B && c < 0x2010 || c >= 0x202A && c < 0x202F || c >= 0x2060 && c < 0x2070
-        || c >= 0xE000 && c < 0xF900 || c == 0xFEFF || c >= 0xFFF9 && c < 0xFFFC
 }
 
 // From places to texts and back.
@@ -154,7 +86,7 @@ fn Flow.stop_on(f: Flow, p: doc.Pool, d: doc.Node, i: u64) -> Option<Stop> {
             .Sign if i == run.at => .Some(front_of(p, d, run.from))
             .Hidden => .Some(.Inside(settled(p, d, run.from)))
             .Controls if f.is_fixed() => first_stop(p, d, run.to)
-            _ => .Some(.Inside(run.to))
+            _ => .Some(.Inside(settled(p, d, run.to)))
         }
     }
     f.stop
@@ -177,11 +109,12 @@ fn Flow.stop_back(f: Flow, p: doc.Pool, d: doc.Node, i: u64) -> Option<Stop> {
 /// Whether it is the text of a component's controls between blocks.
 priv fn Flow.is_fixed(f: Flow) -> bool { f.stop is .None }
 
-/// The text with a position in it, or the first one after it.
-priv fn flow_on(p: doc.Pool, d: doc.Node, from: u64, is_first: bool) -> Option<Flow> {
+/// The text with a position in it, or the first one after it. When the search `goes_on`, it is the one after it.
+priv fn flow_on(p: doc.Pool, d: doc.Node, hidden: Hidden, from: u64, goes_on: bool) -> Option<Flow> {
     let pos = from
-    if is_first && flow_around(p, d, from) is .Some(f) { return .Some(f) }
+    if !goes_on && flow_around(p, d, from) is .Some(f) { return .Some(f) }
     loop {
+        pos = hidden.past(pos, false)
         let at = p.resolve(d, pos)
         let .Some(n) = p.maybe_child(at.parent(), at.index(at.depth)) else {
             if at.depth == 0 { return .None }
@@ -193,10 +126,11 @@ priv fn flow_on(p: doc.Pool, d: doc.Node, from: u64, is_first: bool) -> Option<F
         pos += if p.type_of(n).is_leaf() { p.size(n) } else { 1 }
     }
 }
-priv fn flow_back(p: doc.Pool, d: doc.Node, from: u64, is_first: bool) -> Option<Flow> {
+priv fn flow_back(p: doc.Pool, d: doc.Node, hidden: Hidden, from: u64, goes_on: bool) -> Option<Flow> {
     let pos = from
-    if is_first && flow_around(p, d, from) is .Some(f) { return .Some(f) }
+    if !goes_on && flow_around(p, d, from) is .Some(f) { return .Some(f) }
     loop {
+        pos = hidden.past(pos, true)
         let at = p.resolve(d, pos)
         let .Some(n) = child_before(p, at) else {
             if at.depth == 0 { return .None }

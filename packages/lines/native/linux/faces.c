@@ -206,10 +206,11 @@ static void picture_heights(const Face *face, double *up, double *down, double *
 
 // All in pixels of the screen: how far the font goes up and down, the space between lines, the height of an x and of capital
 // letters, how far below the baseline an underline is and its thickness, the width of the sign for a character that isn't
-// there, twice 0 for what only a Mac has, and 1 if no letter changes another one.
+// there, twice 0 for what only a Mac has, 1 if no letter changes another one, 0 again, and the width of a space without
+// any feature.
 void lines_sizes(uint64_t handle, double *out, size_t count) {
   const Face *face = (const Face *)(uintptr_t)handle;
-  if (!face || count < 11) return;
+  if (!face || count < 13) return;
   double up = measure(face, HB_OT_METRICS_TAG_HORIZONTAL_ASCENDER), down = -measure(face, HB_OT_METRICS_TAG_HORIZONTAL_DESCENDER);
   double gap = measure(face, HB_OT_METRICS_TAG_HORIZONTAL_LINE_GAP);
   double x = measure(face, HB_OT_METRICS_TAG_X_HEIGHT), capital = measure(face, HB_OT_METRICS_TAG_CAP_HEIGHT);
@@ -218,8 +219,10 @@ void lines_sizes(uint64_t handle, double *out, size_t count) {
     if (x == 0.0) x = up;
     if (capital == 0.0) capital = up;
   }
-  // Where a pixel of CSS has several of the screen, Chrome takes care that rounding cuts nothing off below the line.
-  if (face->size > face->points && up >= 3.0 && up + down >= 2.0 && round(down) < down) {
+  // Where a pixel of CSS has several of the screen, Chrome takes care that rounding cuts nothing off below the line. Otherwise
+  // both sizes are the same, but one of them was rounded to 32 bits.
+  bool has_small_pixels = face->size > face->points * 1.001;
+  if (has_small_pixels && up >= 3.0 && up + down >= 2.0 && round(down) < down) {
     up = round(up) - 1.0;
     down = round(down) + 1.0;
   }
@@ -233,6 +236,7 @@ void lines_sizes(uint64_t handle, double *out, size_t count) {
   out[7] = width_of(face, 0) / 65536.0;
   out[8] = out[9] = 0.0;
   out[10] = face->is_plain;
+  out[12] = width_of(face, glyph_of(face, ' ')) / 65536.0;
 }
 
 // How `ui` opens the font: its file, and behind a `#` what it needs to know about it. Gives the length, and only writes it

@@ -1,0 +1,191 @@
+// Pictures of all sizes and formats, shown in Chrome and scaled by ours. Each pixel has to have the same color. Some say
+// that the camera was held on its side, or that their colors are those of another screen.
+import { createRequire } from 'node:module';
+import { test } from 'node:test';
+import { Chance } from '../../../../../tools/bloodjs/test/chance.mjs';
+import { native } from '../../../../../tools/bloodjs/test/native.mjs';
+import { seedsOr } from '../../../../../tools/bloodjs/test/seeds.mts';
+import { decode, encode } from '../../../../../tools/compare/picture.mjs';
+import { grayPng, held, profile, saying } from './files.mjs';
+
+/** How many pixels of the screen there are to a CSS pixel. */
+const SCALE = 2;
+/**
+ * How far a color may be away, of 256: at a single pixel, and on average. The graphics processor and we cut off what is
+ * left of a color at other places, and the files of photos only keep every other color.
+ */
+const SHARP = { most: 8, average: 0.6 };
+const NEAR = { png: SHARP, webp: SHARP, jpeg: { most: 24, average: 0.8 } };
+/** Dark colors at the edge of what a screen can show change a lot with the last bit of the others, when a profile is followed. */
+const WITH_PROFILE = { most: 40, average: 0.7 };
+
+const scaled = native(
+  `fn answer(question: str) -> str {
+    let parts = question.split(" ")
+    let file = paint.native.photos.file_in(parts[2]) ?? return "no file"
+    let head = paint.native.photos.head_of(file) ?? return "no head"
+    let (width, height) = (std.num.parse_u32(parts[0]) ?? 0, std.num.parse_u32(parts[1]) ?? 0)
+    let out = paint.native.photos.pixels_of(file, width, height) ?? return "broken"
+    "\${head.width} \${head.height} \${std.enc.base64_str(out.pixels, .Standard)}"
+}`,
+  ['paint.native.photos']
+);
+
+/**
+ * Blocks of random colors, which show every mistake in the scaling. In photos, colors only change slowly here: their
+ * files keep a quarter of them, and Chrome spreads these a little differently.
+ */
+function noise(c, [width, height], isPhoto) {
+  const block = c.pick([1, 1, 2, 5]);
+  const across = Math.ceil(width / block);
+  const tint = [c.below(60), c.below(60), c.below(60)];
+  const color = (_, i) => {
+    if (!isPhoto) return [c.below(256), c.below(256), c.below(256)];
+    const light = c.below(196);
+    return tint.map((by) => light + Math.round((by * (i % across)) / across));
+  };
+  const length = across * Math.ceil(height / block);
+  const colors = Array.from({ length }, color);
+  const shines = c.below(3) === 0;
+  const alphas = colors.map(() => (shines ? c.below(256) : 255));
+  const pixels = Buffer.alloc(width * height * 4);
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++) {
+      const i = Math.floor(y / block) * across + Math.floor(x / block);
+      pixels.set([...colors[i], alphas[i]], (y * width + x) * 4);
+    }
+  return { width, height, pixels };
+}
+
+/** Draws a picture in Chrome, and lets it write the file in another format. */
+const convert = (page, address, format) =>
+  page.evaluate(
+    async ([address, format]) => {
+      const image = new Image();
+      image.src = address;
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      [canvas.width, canvas.height] = [image.naturalWidth, image.naturalHeight];
+      const context = canvas.getContext('2d');
+      context.fillStyle = 'white';
+      if (format === 'jpeg')
+        context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(image, 0, 0);
+      return canvas.toDataURL(`image/${format}`, 0.9);
+    },
+    [address, format]
+  );
+
+const inAddress = (format, file) =>
+  `data:image/${format};base64,${file.toString('base64')}`;
+const fileIn = (address) => Buffer.from(address.split(',')[1], 'base64');
+
+/** A random picture for a seed, as wide as a document or in any other size. */
+async function pictureOf(page, seed) {
+  const c = new Chance(seed);
+  const size = [
+    1 + c.below(c.pick([60, 1500, 3000])),
+    1 + c.below(c.pick([60, 900])),
+  ];
+  const format = c.pick(['png', 'png', 'jpeg', 'webp']);
+  const isGray = format === 'png' && c.below(5) === 0;
+  const own = noise(c, size, format === 'jpeg');
+  const png = inAddress('png', isGray ? grayPng(own) : encode(own));
+  const plain = format === 'png' ? png : await convert(page, png, format);
+  const side = c.below(3) ? 0 : 1 + c.below(8);
+  const exif = side ? held(side, c.below(2) === 1) : undefined;
+  const icc = c.below(3) ? undefined : profile(c, isGray);
+  const file = saying(format, fileIn(plain), { exif, icc }, size);
+  const address = inAddress(format, file);
+  const width = c.pick([624, 1 + c.below(700)]);
+  // Chrome turns no WebP. Some are given another shape, as far as anybody would.
+  const isTurned = side > 4 && format !== 'webp';
+  const even = width * (isTurned ? size[0] / size[1] : size[1] / size[0]);
+  const height = Math.round(c.pick([even, (even * (50 + c.below(150))) / 100]));
+  const shown = [width, Math.max(1, Math.min(480, height))];
+  const says = [isGray && 'gray', side && `held ${side}`, icc && 'profile'];
+  return { seed, format, says, address, shown };
+}
+
+/** Shows a picture on a white page, and gives its pixels and how large it is by itself. */
+async function screenshot(page, { address, shown }) {
+  await page.setContent('<body style="margin: 0; background: white">');
+  const size = await page.evaluate(
+    async ([src, size]) => {
+      const image = new Image(...size);
+      image.style = 'position: absolute; left: 8px; top: 8px';
+      // Not with `decode()`, which keeps the picture in its full size, and Chrome then scales that one.
+      image.decoding = 'sync';
+      await new Promise((done) => {
+        image.onload = done;
+        image.src = src;
+      });
+      document.body.append(image);
+      const frame = () => new Promise(requestAnimationFrame);
+      await frame();
+      await frame();
+      return [image.naturalWidth, image.naturalHeight];
+    },
+    [address, shown]
+  );
+  const [width, height] = shown;
+  const clip = { x: 8, y: 8, width, height };
+  const shot = decode(await page.screenshot({ clip, scale: 'device' }));
+  return { size, theirs: shot.pixels };
+}
+
+/** What is different between a picture in Chrome and our answer, if that can be seen. */
+function difference({ seed, format, says, size, shown, theirs }, answer) {
+  const what = [format, ...says.filter(Boolean)].join(', ');
+  const named = `SEED=${seed} ${what}, ${size.join('x')} as ${shown.join('x')}`;
+  const [width, height, pixels] = answer.split(' ');
+  if (!pixels || Number(width) !== size[0] || Number(height) !== size[1])
+    return `${named}: ${answer.slice(0, 40)}`;
+  const ours = Buffer.from(pixels, 'base64');
+  let [most, sum] = [0, 0];
+  for (let i = 0; i < ours.length; i++) {
+    if (i % 4 === 3) continue;
+    // Ours lies on a white page too.
+    const color = 255 + ((ours[i] - 255) * ours[i | 3]) / 255;
+    const by = Math.abs(Math.round(color) - theirs[i]);
+    most = Math.max(most, by);
+    sum += by;
+  }
+  const average = sum / ((ours.length * 3) / 4);
+  const said = `${named}: by ${most} at most, ${average.toFixed(3)} on average`;
+  if (process.env.SHOW) console.log(said);
+  const near = says.includes('profile') ? WITH_PROFILE : NEAR[format];
+  return most > near.most || average > near.average ? said : undefined;
+}
+
+test('pictures look as in Chrome', { timeout: 300_000 }, async () => {
+  const require = createRequire(
+    new URL('../../../../../apps/web/package.json', import.meta.url)
+  );
+  const browser = await require('playwright-core').chromium.launch({
+    channel: 'chrome',
+    args: [`--force-device-scale-factor=${SCALE}`, '--window-size=1400,1000'],
+  });
+  const all = [];
+  try {
+    const page = await browser.newPage({ viewport: null });
+    for (const seed of seedsOr(1, 40)) {
+      const one = await pictureOf(page, seed);
+      all.push({ ...one, ...(await screenshot(page, one)) });
+    }
+  } finally {
+    await browser.close();
+  }
+  const answers = scaled(
+    all.map(({ shown: [width, height], address }) =>
+      [width * SCALE, height * SCALE, address].join(' ')
+    )
+  );
+  const wrong = all
+    .map((one, i) => difference(one, answers[i]))
+    .filter(Boolean);
+  if (wrong.length)
+    throw new Error(
+      `${wrong.length} of ${all.length} pictures:\n  ${wrong.join('\n  ')}`
+    );
+});

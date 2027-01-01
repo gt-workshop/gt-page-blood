@@ -352,7 +352,7 @@ async function live(ours, own, steps = 60) {
   }
 }
 
-const times = Number(process.env.RUNS ?? 1);
+const times = Number(process.env.TIMES ?? 1);
 for (const [name, build, count] of [
   ['the fast build', fast, 60],
   ['the checked build', checked, 15],

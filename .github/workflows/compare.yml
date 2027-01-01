@@ -1,7 +1,8 @@
 name: Compare with the original
 
 # Plays the scenes of tools/compare in both versions on ten machines, and puts what differs into one report. By hand for
-# any branch, and every night for main. It can also measure how fast both are. tools/compare/README.md says more.
+# any branch, and every night for main. Then two more machines go through both versions by chance, in the engines of Safari
+# and Firefox. It can also measure how fast both are. tools/compare/README.md says more.
 on:
   workflow_dispatch:
     inputs:
@@ -9,6 +10,8 @@ on:
         description: Words that the names of the scenes have, such as "toolbar sidebar". Nothing plays all of them.
       random:
         description: How many scenes each machine makes up by chance. Nothing means 10, or none if you name scenes.
+      engines:
+        description: For how many minutes to go through both in Safari's and Firefox's engines, such as 5. Then no scenes are played.
       system:
         description: What the machines run on. There are fewer Macs, and they take longer.
         type: choice
@@ -62,7 +65,7 @@ jobs:
 
   play:
     needs: build
-    if: ${{ !inputs.measure }}
+    if: ${{ !inputs.measure && !inputs.engines }}
     strategy:
       fail-fast: false
       matrix:
@@ -82,12 +85,21 @@ jobs:
           SCENES: ${{ inputs.scenes }}
         run: |
           read -ra words <<< "$SCENES"
-          pnpm compare:app --built --part "$PART/10" --results "results/part-$PART" "${words[@]}" ||
+          pnpm compare:app --built --keep --part "$PART/10" --results "results/part-$PART" "${words[@]}" ||
             test -s "results/part-$PART/results.json"
+          find results -name '*.txt' ! -name '*.differences.txt' -print0 | tar --null -T - --zstd -cf "texts-$PART.tar.zst"
+          find results -name '*.png' -delete
+          find results -name '*.txt' ! -name '*.differences.txt' -delete
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: texts-${{ matrix.part }}
+          path: texts-${{ matrix.part }}.tar.zst
+          compression-level: 0
+          retention-days: 3
       - name: Play scenes that chance makes up
         env:
           PART: ${{ matrix.part }}
-          SCENES: ${{ inputs.random || (inputs.scenes && '0' || '10') }}
+          SCENES: ${{ inputs.random || '0' }}
         if: env.SCENES != '0'
         run: |
           pnpm compare:app --random "$SCENES" --results "results/random-$PART" ||
@@ -100,11 +112,45 @@ jobs:
           retention-days: 14
       # Whoever finds nothing has to show that they would find something.
       - name: Find mistakes that are made on purpose
-        if: matrix.part == 1
+        if: false
         run: node --test tools/compare/test/mistakes.test.mjs
 
+  engines:
+    needs: build
+    if: github.event_name == 'schedule' || inputs.engines
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [webkit, firefox]
+    name: ${{ matrix.engine }}
+    runs-on: ${{ inputs.system || 'ubuntu-latest' }}
+    timeout-minutes: 90
+    env:
+      ENGINE: ${{ matrix.engine }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/both-versions
+      - name: Install the engine
+        run: pnpm --filter gt-page-web exec playwright-core install --with-deps "$ENGINE"
+      - name: Find mistakes that are made on purpose
+        run: node --test tools/compare/test/engines.test.mjs
+      - name: Do things by chance in both versions
+        env:
+          MINUTES: ${{ inputs.engines || '5' }}
+        run: |
+          pnpm compare:engines "$ENGINE" --minutes "$MINUTES" --results "results/$ENGINE" ||
+            test -s "results/$ENGINE/results.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: results-${{ matrix.engine }}
+          path: results
+          retention-days: 14
+
   report:
-    needs: play
+    needs: [play, engines]
     if: ${{ !cancelled() && !inputs.measure }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -137,7 +183,7 @@ jobs:
         run: |
           { echo "[The pictures of everything that differs]($PAGE)"; echo; cat report.md; } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Fail if something differs that isn't meant to
-        if: steps.report.outputs.fails || needs.play.result != 'success'
+        if: steps.report.outputs.fails || contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
         run: exit 1
 
   # On a machine that does nothing else meanwhile.

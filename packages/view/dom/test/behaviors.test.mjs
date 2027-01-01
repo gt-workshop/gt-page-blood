@@ -26,6 +26,7 @@ const PAGE = `<!doctype html><style>
   const program = trial.start(document.getElementById('root'));
   window.show = (lines) => trial.send(program, { $: 'Show', _0: lines });
   window.focusOn = (name) => trial.send(program, { $: 'Ask', _0: { $: 'Focus', _0: name } });
+  window.press = (name) => trial.send(program, { $: 'Ask', _0: { $: 'Press', _0: name } });
 </script>`;
 const server = createServer(async (request, response) => {
   if (request.url === '/')
@@ -75,10 +76,14 @@ async function open(own = browser) {
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto(`http://localhost:${server.address().port}/`);
   await page.waitForFunction(() => window.show);
-  const show = (lines) =>
+  /** Shows these lines, and gives one of them the focus in the same moment. */
+  const show = (lines, focus) =>
     page.evaluate(
-      (all) => window.show(all),
-      lines.map((own) => ({ ...own, kept: keeps && own.key !== '' }))
+      ([all, focus]) => {
+        window.show(all);
+        if (focus) window.focusOn(focus);
+      },
+      [lines.map((own) => ({ ...own, kept: keeps && own.key !== '' })), focus]
     );
   const focused = () => page.evaluate(() => document.activeElement?.id);
   const log = () => page.locator('#log').textContent();
@@ -200,6 +205,69 @@ test('something new gets the focus while a dialog goes, in Safari too', async ()
   );
   assert.equal(await focused(), 'new');
   await end();
+});
+
+// After a click, Safari shows no ring around what a program focuses, unless a dialog has given the focus back before.
+test('a dialog gives the focus back before the button that opened it goes', async () => {
+  const { page, show, focused, end } = await open(safari);
+  const list = (name) => line(0, 'div', id(name));
+  const own = line(1, 'button', { ...id('own'), name: 'own', text: 'own' });
+  const before = [list('first'), own, list('second'), LOG];
+  await show(before);
+  await page.focus('#own');
+  await show([...before, ...dialog({}, [field]).slice(2)]);
+  await page.click('#cancel');
+  await show([list('first'), list('second'), own, LOG], 'own');
+  assert.equal(await focused(), 'own');
+  assert.equal(await page.locator('#second :focus-visible').count(), 1);
+  await end();
+});
+
+// A browser doesn't scroll to what has the focus already, so nobody may give it back before the program does.
+test('the page scrolls to what goes elsewhere and gets the focus there', async () => {
+  const row = (name) =>
+    line(2, 'button', {
+      ...id(name),
+      name,
+      text: name,
+      style: [['display', 'block']],
+      kept: keeps,
+    });
+  const list = (name, rows) => [line(1, 'div', id(name)), ...rows.map(row)];
+  const area = (first, second) => [
+    line(0, 'div', id('area')),
+    ...list('first', first),
+    ...list('second', second),
+    LOG,
+  ];
+  const others = Array.from({ length: 40 }, (_, i) => `row ${i}`);
+  for (const own of [browser, safari]) {
+    const { page, show, focused, end } = await open(own);
+    await show(area(['own'], others));
+    await page.focus('#own');
+    await page.evaluate(
+      (lines) => {
+        // The program is busy with the click then, so it shows the page only once for both.
+        document.getElementById('own').onclick = () => {
+          window.show(lines);
+          window.focusOn('own');
+        };
+        window.press('own');
+      },
+      area([], [...others, 'own'])
+    );
+    assert.equal(await focused(), 'own');
+    const [below, edge] = await page.evaluate(() =>
+      ['own', 'area'].map(
+        (id) => document.getElementById(id).getBoundingClientRect().bottom
+      )
+    );
+    assert.ok(
+      below <= edge,
+      `the row ends at ${below}, and the area at ${edge}`
+    );
+    await end();
+  }
 });
 
 test('a dialog without a field starts on its command, or on the way out', async () => {

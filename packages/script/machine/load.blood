@@ -5,17 +5,21 @@ namespace script.machine
 @derive(Copy, Eq)
 pub enum Rigor { Loose, Strict }
 
-/// Compiles a program and adds it to the machine. Answers the number of its code. `outer` is what is around the code of
-/// an `eval`.
+/// Compiles a program and adds it to the machine. Answers the number of its code.
 pub fn Machine.load(
-    mut m: Machine, source: str, file: str, rigor: Rigor, outer: Option<script.code.EvalScope>
+    mut m: Machine, source: str, file: str, rigor: Rigor, outside: script.code.Outside
 ) -> u64 needs { World } fails { Thrown } {
     m.need_time_for(source.len())?
     let number = m.sources.len()
     m.sources.push(Source { text: source.clone(), name: file.clone() })
-    let inside: script.syntax.Inside = if outer is .Some(around) { around.inside } else { .Nothing }
-    let dialect = script.syntax.Dialect { is_strict: rigor == .Strict, patterns: .QuickJs, inside }
+    let inside: script.syntax.Inside = if outside is .Scope(around) { around.inside } else { .Nothing }
+    let dialect = script.syntax.Dialect { is_strict: rigor == .Strict, rules: .QuickJs, inside }
     let p = script.syntax.Parser.new(source, dialect)
+    if outside is .Scope(around) {
+        for v in around.variables {
+            if v.binding == .Private && v.key != script.code.NONE { p.know_private(m.names.private_name(v.key)) }
+        }
+    }
     let top = p.program() catch {
         script.syntax.Error { message, at, .. } => fail m.mistake(number, at, message)
     }
@@ -24,16 +28,20 @@ pub fn Machine.load(
         boxes: m.fixed.len(), sources: number
     }
     let names = std.mem.replace(mut m.names, Names.none())
-    let program = script.code.compile(p.tree, top, move names, offsets, outer)
+    let program = script.code.compile(p.tree, top, move names, offsets, outside, p.found_strict())
     m.add_program(move program)?
     offsets.codes
 }
-priv fn Machine.add_program(mut m: Machine, move program: script.code.Program) -> () fails { Thrown } {
+priv fn Machine.add_program(
+    mut m: Machine, move program: script.code.Program
+) -> () needs { World } fails { Thrown } {
     let script.code.Program { names, steps, codes, constants, literals, declared, problem } = move program
     m.names = move names
     if problem is .Some(script.code.Problem { message, at }) { fail m.mistake(m.sources.len() - 1, at, message) }
     for key in declared {
-        if m.declared.find(key.to_u64()) != NOWHERE { fail m.syntax_error("redeclaration of ${m.quoted(key)}") }
+        let flags = m.own_flags(m.handle(GLOBAL_OBJECT), key)?
+        let is_fixed = flags is .Some(f) && f & CONFIGURABLE == 0
+        if is_fixed || m.declared.find(key.to_u64()) != NOWHERE { fail m.redeclared(key) }
     }
     for step in steps { m.steps.push(step) }
     for code in move codes { m.codes.push(move code) }
@@ -47,6 +55,7 @@ priv fn Machine.add_program(mut m: Machine, move program: script.code.Program) -
         m.fixed.push(MISSING)
     }
 }
+fn Machine.redeclared(mut m: Machine, key: u32) -> Thrown { m.syntax_error("redeclaration of ${m.quoted(key)}") }
 priv fn Machine.constant_value(mut m: Machine, c: script.code.Constant) -> Value {
     match c {
         .Undefined => .Undefined
@@ -75,14 +84,20 @@ fn Machine.mistake(mut m: Machine, source: u64, at: u64, message: str) -> Thrown
 
 /// Runs a program in the global scope and answers what it is worth.
 fn Machine.evaluate(mut m: Machine, source: str, rigor: Rigor) -> Value needs { World } fails { Thrown } {
-    let code = m.load(source, "<input>", rigor, .None)?
+    let code = m.load(source, "<input>", rigor, .Nothing)?
+    m.run_program(code, .None)?
+}
+/// Runs the code of an `eval` that sees nothing around it.
+fn Machine.evaluate_apart(mut m: Machine, source: str) -> Value needs { World } fails { Thrown } {
+    let code = m.load(source, "<input>", .Loose, .Eval)?
     m.run_program(code, .None)?
 }
 /// Runs a program that was loaded. `held` are the boxes of the variables around it that it uses.
 pub fn Machine.run_program(
     mut m: Machine, code: u64, move held: Option<Vec<Value>>
 ) -> Value needs { World } fails { Thrown } {
-    let at = m.add_function(Function { code: code.to_u32(), held: held ?? [] })
+    let name = m.key_of_str("<eval>")
+    let at = m.add_function(Function { code: code.to_u32(), held: held ?? [], name })
     let f = m.new_shaped(.Function, LAZY_FUNCTION)
     m.objects[f.id.to_u64()].at = at
     m.call(.Object(f), m.known(GLOBAL_OBJECT), [])?
@@ -105,7 +120,7 @@ fn Machine.call_eval(
     }
     let .Scope(around) = m.literals[literal].clone() else { return }
     let rigor: Rigor = if m.codes[m.frames[m.depth].code].is_strict { .Strict } else { .Loose }
-    let code = m.load(m.str_of(t), "<input>", rigor, .Some(move around))?
+    let code = m.load(m.str_of(t), "<input>", rigor, .Scope(move around))?
     let held = [m.stack[base + register.to_u64()] for register in m.codes[code].captures]
     m.stack[to] = m.run_program(code, .Some(move held))?
 }

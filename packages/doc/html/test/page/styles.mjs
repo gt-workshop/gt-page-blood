@@ -55,6 +55,8 @@ const VALUES = {
     'calc(700)',
     '700px',
     'bold 1',
+    'b\\6f ld',
+    'bold\\ bolder',
   ],
   'font-size': [
     '12pt',
@@ -81,6 +83,11 @@ const VALUES = {
     '12 pt',
     '12p\\74',
     '12pt\\9',
+    '12\\70 x',
+    '12px\\ pt',
+    '120\\%',
+    'var(\\--)',
+    'calc\\ min(1px)',
     '1.pt',
     '99999pt',
     '12foo',
@@ -100,6 +107,8 @@ const VALUES = {
     '12px "a" b',
     '12px inherit',
     '12px a, unset',
+    '12px a, serif b',
+    '12px system-ui, a',
     '12px initial a',
     'oblique 5deg bold 12px a',
     'oblique bold 12px a',
@@ -155,6 +164,8 @@ const VALUES = {
     'rgb(1 2 3)',
     '#12345',
     'red red',
+    '#\\61 bc',
+    'red\\ blue',
   ],
   'text-decoration-thickness': [
     'auto',
@@ -184,6 +195,7 @@ const VALUES = {
     'preserve-spaces',
     'pre nowrap',
     'pre var(--x)',
+    'pre\\ pre-wrap',
     'var(--pre)',
     'wrap[ env(x)',
   ],
@@ -268,19 +280,27 @@ function declaration(c) {
     : '';
   return `${name}${c.pick(GAPS)}:${c.pick(GAPS)}${value}${c.pick(GAPS)}${important}`;
 }
+/** What is inside of a function such as `calc` isn't read. */
+const isRead = (css) => !/(calc|rgb|env)\(/.test(css);
 export function randomStyle(c) {
   let css = c
     .some(() => declaration(c), 1, 0.6)
     .join(c.pick([';', '; ', ';;', ' ;\n']));
-  // What is inside of a function such as `calc` isn't read.
-  while (c.is(0.15) && !/(calc|rgb|env)\(/.test(css)) {
+  while (c.is(0.15) && isRead(css)) {
     const at = c.below(css.length + 1);
     css = css.slice(0, at) + c.pick(ODD) + css.slice(at);
   }
   // By the standard a `{` has to be alone in a value. Chrome overlooks a variable that is right beside it.
   if (/\b(var|env)\(/.test(css)) css = css.replace(/[{}]/g, '');
   // Chrome itself is of two minds about the importance of what `all` sets.
-  return /\ball\b/.test(css) ? css.replace(/important/gi, 'color') : css;
+  if (/\ball\b/.test(css)) css = css.replace(/important/gi, 'color');
+  // Any character can also be written as its number.
+  while (c.is(0.1) && isRead(css)) {
+    const at = c.below(css.length);
+    const number = css.charCodeAt(at).toString(16);
+    css = `${css.slice(0, at)}\\${number} ${css.slice(at + 1)}`;
+  }
+  return css;
 }
 
 /** What the rules of the original can see of a style. */

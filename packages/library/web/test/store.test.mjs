@@ -20,12 +20,17 @@ fn answer(s: Step) -> Answer needs { library.Store } {
 }
 fn perform(s: Step) -> Answer needs { library.Store } fails { library.NotKept } {
     match s.name {
-        "list" => Answer { documents: [library.Document.to_json(e.document) for e in library.Store.list()?] }
+        "list" => {
+            let documents: Vec<json.Value> = []
+            for e in library.Store.list()? { if e.whole() is .Some(d) { documents.push(library.Document.to_json(d)) } }
+            Answer { documents }
+        }
         "read" => Answer { documents: if library.Store.read(s.id)? is .Some(d) { [library.Document.to_json(d)] } else { [] } }
         "save" => { library.Store.save(document(s)?)?; Answer {} }
         "remove" => Answer { said: spelled(library.Store.remove(s.id, s.is_confirmed, if s.document is .Some(_) { .Some(document(s)?) } else { .None })?) }
         "versions" => Answer { documents: [library.Document.to_json(d) for d in library.Store.versions(s.id)?] }
         "snapshot" => Answer { said: if library.Store.snapshot(document(s)?)? { "kept" } else { "the same" } }
+        "leave" => { library.web.leave(document(s)?); Answer {} }
         _ => Answer {}
     }
 }
@@ -164,6 +169,7 @@ const note = (id, text, more) => ({
   ...more,
 });
 const save = (document) => ({ name: 'save', who: 'ours', document });
+const leave = (document) => ({ name: 'leave', who: 'ours', document });
 const list = { name: 'list', who: 'ours' };
 const titles = ({ documents }) => documents.map(({ title }) => title);
 
@@ -353,6 +359,73 @@ suite('documents in Chrome', { concurrency: true }, () => {
       const answers = await take([save(note('c', 'C')), list]);
       assert.deepEqual(titles(answers[1]), ['c']);
     }
+  });
+
+  test('what a page has left is there again, unless something newer is', async () => {
+    const { page, take } = await prepared();
+    const left = () =>
+      page.evaluate(() =>
+        Object.keys(localStorage).filter((key) => key.startsWith('gt.page/'))
+      );
+    const at = (updatedAt, text, id = 'a') => note(id, text, { updatedAt });
+    const documents = async (...steps) =>
+      (await take([...steps, list])).at(-1).documents;
+
+    const never = at(5, 'Nobody has saved this', 'b');
+    assert.deepEqual(await documents(leave(never)), [never]);
+    const more = at(7, 'A letter more');
+    const both = [more, never];
+    assert.deepEqual(await documents(save(at(6, 'A')), leave(more)), both);
+    // Somebody can write twice in a moment.
+    const same = at(7, 'Two letters more');
+    assert.deepEqual(await documents(leave(same)), [same, never]);
+    assert.deepEqual(await documents(leave(at(6, 'Older'))), [same, never]);
+    assert.deepEqual(await left(), []);
+    // The page has stayed, and what it has left is saved by now.
+    await take([leave(at(8, 'B')), save(at(8, 'B'))]);
+    assert.deepEqual(await left(), []);
+    await take([leave(at(9, 'C')), save(at(8, 'B'))]);
+    assert.deepEqual(await left(), ['gt.page/left/a']);
+    const [read] = await take([{ name: 'read', who: 'ours', id: 'a' }]);
+    assert.deepEqual(read.documents, [at(9, 'C')]);
+  });
+
+  test('a document is gone with what a page has left of it', async () => {
+    const { take } = await prepared();
+    const remove = { name: 'remove', who: 'ours', id: 'a' };
+    const blank = note('a', '', { title: '', updatedAt: 1 });
+    const [, , answer] = await take([
+      save(blank),
+      leave(note('a', 'Words')),
+      { ...remove, isConfirmed: false },
+    ]);
+    assert.equal(answer.said, 'changed');
+    const answers = await take([
+      leave(note('a', 'More', { updatedAt: 3 })),
+      { ...remove, isConfirmed: true },
+      list,
+    ]);
+    assert.equal(answers[1].said, 'removed');
+    assert.deepEqual(answers[2].documents, []);
+  });
+
+  test('what a page can’t leave or read does no harm', async () => {
+    const { page, take } = await prepared();
+    const own = note('a', 'A');
+    await take([save(own), leave(note('b', 'x'.repeat(6_000_000)))]);
+    const others = { 'gt.page/left/c': '{', 'gt.page/left/new': newer };
+    await page.evaluate((all) => {
+      for (const [key, value] of Object.entries(all))
+        localStorage.setItem(
+          key,
+          typeof value === 'string' ? value : JSON.stringify(value)
+        );
+    }, others);
+    const [answer] = await take([list]);
+    assert.deepEqual(answer.documents, [own]);
+    // A newer GT Page can still read its own.
+    const stays = () => localStorage.getItem('gt.page/left/new') !== null;
+    assert.ok(await page.evaluate(stays));
   });
 
   test('an edit is safe at once, even if a busy tab crashes right after it', async () => {

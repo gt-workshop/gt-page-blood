@@ -326,7 +326,7 @@ export const scenes = [
       quote(p('A quote')),
       code('js', 'const code = true;'),
       rule,
-      p(image(picture(40, 20), 'A river')),
+      image(picture(40, 20), 'A river'),
       component('Callout', 'type="tip"', p('Mind the gap.')),
       source('import { Map } from "./map";'),
       p('The end.'),
@@ -556,10 +556,20 @@ export const scenes = [
     await wait(3000);
     await capture('the next one works');
   }),
-  scene('a broken character', ['Half \ud83d a character.'], async (person) => {
-    await settings(person);
-    await person.capture();
-  }),
+  scene(
+    'a broken character',
+    ['Half \ud83d a character.'],
+    async (person) => {
+      await settings(person);
+      await person.capture();
+    },
+    {
+      native: {
+        differs:
+          'Text in the app can’t hold half of a character. So there is a replacement sign instead, and Pangram can check it.',
+      },
+    }
+  ),
   scene(
     'a text that is too long',
     Array.from({ length: 50 }, (_, i) => `${walk(i)} `.repeat(15)),

@@ -2,14 +2,14 @@
 namespace doc.native
 
 /// What somebody drags.
-@derive(Copy)
+@derive(Copy, doc.Holder)
 pub struct Dragged {
     pub slice: doc.Slice
     /// The node, if it isn't what is selected.
     priv node: Option<DraggedNode>
 }
 /// A node and the position before it.
-@derive(Copy)
+@derive(Copy, doc.Holder)
 priv struct DraggedNode { pos: u64, node: doc.Node }
 
 /// Starts to drag what is selected, or the node below the mouse that isn't.
@@ -18,27 +18,26 @@ pub fn Hands.start_drag<S: Places>(mut h: Hands, mut s: S, mut p: doc.Pool, now:
     let last = if sel is .Node { to, .. } { to - 1 } else { sel.to() }
     let is_on_selected = !sel.is_empty() && s.hit(p, k.at.x, k.at.y) is .Some(hit) && sel.from() <= hit.pos && hit.pos <= last
     let node: Option<DraggedNode> = .None
-    if !is_on_selected && k.handle is .Some(pos) && p.node_at(now.doc, pos) is .Some(n) { node = .Some(.{ pos, node: n }) }
+    // Somebody can have deleted so much meanwhile that this position is gone.
+    if !is_on_selected && k.handle is .Some(pos) && pos < p.content(now.doc).size() && p.node_at(now.doc, pos) is .Some(n) {
+        node = .Some(.{ pos, node: n })
+    }
     let what: doc.Selection = if node is .Some(n) { .Node { from: n.pos, to: n.pos + p.size(n.node) } } else { sel }
     h.dragged = .Some(Dragged { slice: p.selected(now.doc, what), node })
 }
-/// Starts to drag what is selected, wherever the mouse is.
-pub fn Hands.carry(mut h: Hands, mut p: doc.Pool, now: Shown) {
-    if !now.selection.is_empty() { h.dragged = .Some(Dragged { slice: p.selected(now.doc, now.selection), node: .None }) }
+/// Starts to drag what is selected, if it has a position in it. A node can be dragged at once, and text only after a moment.
+pub fn Hands.carry(mut h: Hands, mut p: doc.Pool, now: Shown, pos: u64, waited: f64) {
+    if !is_in(now.selection, pos) || !(now.selection is .Node { .. }) && waited < MOMENT { return }
+    h.dragged = .Some(Dragged { slice: p.selected(now.doc, now.selection), node: .None })
 }
+fn is_in(s: doc.Selection, pos: u64) -> bool { s.from() <= pos && pos < s.to() }
 /// Finds the node that is dragged again after the document has changed.
 pub fn Hands.follow_dragged(mut h: Hands, p: doc.Pool, old: doc.Node, now: doc.Node) {
     let .Some(dragged) = h.dragged else { return }
     let .Some(n) = dragged.node else { return }
-    h.dragged = .Some(Dragged { slice: dragged.slice, node: find_again(p, n, old, now) })
-}
-/// Looks at the same position, and where that is when everything before it was changed.
-priv fn find_again(p: doc.Pool, n: DraggedNode, old: doc.Node, now: doc.Node) -> Option<DraggedNode> {
-    if p.node_at(now, n.pos) is .Some(there) && there == n.node { return .Some(n) }
-    let (before, after) = (p.content(old).size(), p.content(now).size())
-    if n.pos + after <= before { return .None }
-    let pos = n.pos + after - before
-    if p.node_at(now, pos) is .Some(there) && there == n.node { .Some(DraggedNode { pos, node: n.node }) } else { .None }
+    let node: Option<DraggedNode> = .None
+    if p.find_again(n.node, n.pos, old, now) is .Some(pos) { node = .Some(.{ pos, node: n.node }) }
+    h.dragged = .Some(Dragged { slice: dragged.slice, node })
 }
 
 /// Drops what is dragged. With Option held, or Control on other systems than a Mac, the document keeps it where it was as
@@ -62,10 +61,7 @@ priv fn put_in(
     mut tr: doc.Transaction, mut p: doc.Pool, d: doc.Node, slice: doc.Slice, near: u64, moved: Option<Dragged>
 ) -> bool fails { doc.ReplaceError } {
     let place = p.drop_point(d, near, slice) ?? near
-    if moved is .Some(dragged) {
-        if dragged.node is .Some(n) { tr.delete_range(mut p, n.pos, n.pos + p.size(n.node))? }
-            else { tr.delete_selection(mut p)? }
-    }
+    if moved is .Some(dragged) { take_out(mut tr, mut p, dragged)? }
     let pos = tr.mapping.map(place)
     let before = tr.doc
     let single = only_node(p, slice)
@@ -77,6 +73,9 @@ priv fn put_in(
     tr.set_selection(whole ?? p.selection_between(p.resolve(tr.doc, pos), p.resolve(tr.doc, end_of(tr, place))))
     true
 }
+priv fn take_out(mut tr: doc.Transaction, mut p: doc.Pool, dragged: Dragged) fails { doc.ReplaceError } {
+    if dragged.node is .Some(n) { tr.delete_range(mut p, n.pos, n.pos + p.size(n.node))? } else { tr.delete_selection(mut p)? }
+}
 priv fn only_node(p: doc.Pool, s: doc.Slice) -> Option<doc.Node> {
     if s.open_start == 0 && s.open_end == 0 && s.content.count() == 1 { .Some(p.at(s.content, 0)) } else { .None }
 }
@@ -85,4 +84,30 @@ priv fn end_of(tr: doc.Transaction, place: u64) -> u64 {
     let last = tr.mapping.maps[tr.mapping.maps.len() - 1]
     let count = last.changes.len()
     if count == 0 { tr.mapping.map(place) } else { last.changes[count - 1].new_to }
+}
+
+/// Takes out what somebody has dragged into a field beside the document. Browsers do that by themselves, and the editor of the
+/// website reads what is left.
+pub fn move_out(mut p: doc.Pool, now: Shown, dragged: Dragged) -> Outcome {
+    let tr = now.tr()
+    if dragged.node is .None && now.selection is .Text { .. } && typing.here() is .Mac {
+        let (from, to) = with_space(p, now.doc, now.selection.from(), now.selection.to())
+        tr.set_selection(.Text { anchor: from, head: to })
+    }
+    if (try take_out(mut tr, mut p, dragged)) is .Err(_) { return .Done }
+    tr.scroll_into_view = true
+    .Edit(move tr)
+}
+/// The space before some words goes with them, or else the one behind them, unless they have one at an end themselves. That is
+/// a habit of the Mac.
+priv fn with_space(p: doc.Pool, d: doc.Node, from: u64, to: u64) -> (u64, u64) {
+    let (a, b) = (p.resolve(d, from), p.resolve(d, to))
+    // Whatever isn't text is no space.
+    let gaps = doc.Gaps { leaves: "-" }
+    let words = p.text_between(d, from, to, gaps)
+    if chars.is_blank(chars.at(words, 0)) || chars.is_blank(chars.before(words, words.len())) { return (from, to) }
+    let before = p.text_between(d, a.start(a.depth), from, gaps)
+    if chars.is_blank(chars.before(before, before.len())) { return (from - 1, to) }
+    let after = p.text_between(d, to, b.end(b.depth), gaps)
+    if chars.is_blank(chars.at(after, 0)) { (from, to + 1) } else { (from, to) }
 }

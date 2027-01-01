@@ -12,7 +12,9 @@ pub struct Ends {
     x: Option<f64> = .None
     /// Whether the head is the end that moves next. If not, as after a click, both ends can move.
     is_directed: bool = false
-    /// Whether the system's menu has selected a word. Shift goes on word by word then.
+    /// Whether the program has put both ends there, and not Chrome. See [[Ends.is_before_marks]].
+    is_put: bool = false
+    /// Whether a word was selected for a menu. Shift goes on word by word then.
     by_words: bool = false
     /// Whether Chrome has no place for the selection, and its keys do nothing. That is so when nothing but the controls of
     /// a component is there.
@@ -23,26 +25,41 @@ pub fn Ends.is_back(e: Ends) -> bool { e.head.is_before(e.anchor) }
 pub fn Ends.start(e: Ends) -> Stop { if e.is_back() { e.head } else { e.anchor } }
 pub fn Ends.end(e: Ends) -> Stop { if e.is_back() { e.anchor } else { e.head } }
 
-/// The ends where a selection of the document has them.
-pub fn ends_of(p: doc.Pool, d: doc.Node, s: doc.Selection) -> Ends {
-    let (start, end) = (stop_at(p, d, s.from()), stop_at(p, d, s.to()))
+/// The ends where a selection of the document has them. What is hidden isn't known here, see [[Ends.seen]].
+pub fn ends_of(p: doc.Pool, d: doc.Node, s: doc.Selection) -> Ends { ends_between(p, d, Hidden {}, s.anchor(), s.head()) }
+priv fn ends_between(p: doc.Pool, d: doc.Node, hidden: Hidden, anchor: u64, head: u64) -> Ends {
+    let (first, last) = (std.num.min(anchor, head), std.num.max(anchor, head))
+    let (start, end) = (stop_at(p, d, hidden, first), stop_at(p, d, hidden, last))
+    // A component that is selected as a whole starts at the first place in it.
+    if first < last && !holds_text(p, d, first) && first_stop(p, d, first) is .Some(inside) { start = .Some(inside) }
     let .Some(from) = (if start is .Some(_) { start } else { end }) else {
-        let stop: Stop = .Inside(s.from())
+        let stop: Stop = .Inside(first)
         return Ends { anchor: stop, head: stop, is_nowhere: true }
     }
     let to = end ?? from
-    if from == to { return Ends { anchor: from, head: from } }
+    if from == to { return Ends { anchor: from, head: from, is_put: true } }
     let (from, to) = (from.as_start(p, d), to.as_end(p, d))
-    if s.head() < s.anchor() { Ends { anchor: to, head: from, is_directed: true } }
-        else { Ends { anchor: from, head: to, is_directed: true } }
+    let (start, end): (Stop, Stop) = if head < anchor { (to, from) } else { (from, to) }
+    Ends { anchor: start, head: end, is_directed: true, is_put: true }
 }
-priv fn stop_at(p: doc.Pool, d: doc.Node, pos: u64) -> Option<Stop> {
-    if holds_text(p, d, pos) { .Some(.Inside(settled(p, d, pos))) } else { stop_between(p, d, pos) }
+/// Where the cursor is at a position of the document: there, or else where somebody can see it.
+priv fn stop_at(p: doc.Pool, d: doc.Node, hidden: Hidden, pos: u64) -> Option<Stop> {
+    let here: Stop = .Inside(pos)
+    if holds_text(p, d, pos) && !hidden.holds(here) { .Some(.Inside(settled(p, d, pos))) } else { stop_between(p, d, hidden, pos) }
+}
+/// The ends that a move begins with. One that is in something hidden is first brought to where somebody can see it.
+priv fn Ends.seen(e: Ends, p: doc.Pool, d: doc.Node, hidden: Hidden) -> Option<Ends> {
+    if !hidden.holds(e.anchor) && !hidden.holds(e.head) { return .Some(e) }
+    let ends = ends_between(p, d, hidden, e.anchor.pos(), e.head.pos())
+    ends.x = e.x
+    if ends.is_nowhere { .None } else { .Some(ends) }
 }
 
 /// What is selected after one move, or nothing when there is nowhere to go.
-pub fn moved<S: Places>(mut s: S, p: doc.Pool, d: doc.Node, e: Ends, way: Way, by: Unit, extends: bool) -> Option<Ends> {
-    if e.is_nowhere { return .None }
+pub fn moved<S: Places>(mut s: S, p: doc.Pool, d: doc.Node, before: Ends, way: typing.Way, by: typing.Unit, extends: bool) -> Option<Ends> {
+    if before.is_nowhere { return .None }
+    let hidden = s.hidden()
+    let e = before.seen(p, d, hidden)?
     let now = e
     // Which end of a selection moves that the mouse has made depends on where it goes.
     if extends && e.is_range() && !e.is_directed && e.is_back() != way.is_back() {
@@ -51,14 +68,16 @@ pub fn moved<S: Places>(mut s: S, p: doc.Pool, d: doc.Node, e: Ends, way: Way, b
     }
     let m = Move { way, by, extends, x: 0.0 }
     if by is .Line | .Paragraph | .Page {
-        // Chrome forgets the place in the line before it moves by a page.
+        // Chrome forgets the place in the line before it moves by a page, and takes that of the end where it starts.
         let known: Option<f64> = if by is .Page { .None } else { e.x }
-        m.x = known ?? s.cursor(p, Place { stop: now.head, side: if now.is_range() { .After } else { now.side } }).left
+        let stop = if !(by is .Page) || extends { now.head } else if way.is_back() { now.start() } else { now.end() }
+        m.x = known ?? s.cursor(p, Place { stop: stop.as_cursor(p, d), side: if now.is_range() { .After } else { now.side } }).left
     }
-    let to = m.target(mut s, p, d, now)?
+    let to = m.target(mut s, p, d, hidden, now)?
     let x: Option<f64> = if by is .Line | .Paragraph { .Some(m.x) } else { .None }
     let ends = if extends { now.extended(way, by, to.stop).grown(p, d) } else {
-        Ends { anchor: to.stop, head: to.stop, side: to.side }
+        let stop = to.stop.as_cursor(p, d)
+        Ends { anchor: stop, head: stop, side: to.side }
     }
     // The place in the line is only forgotten when something has changed.
     let is_same = ends.anchor == e.anchor && ends.head == e.head && ends.side == e.side && ends.is_directed == e.is_directed
@@ -68,7 +87,7 @@ pub fn moved<S: Places>(mut s: S, p: doc.Pool, d: doc.Node, e: Ends, way: Way, b
 /// Both ends at the places that Chrome takes for them, of those that look the same.
 priv fn Ends.grown(e: Ends, p: doc.Pool, d: doc.Node) -> Ends {
     if !e.is_range() {
-        let stop = e.head.as_end(p, d)
+        let stop = e.head.as_cursor(p, d)
         return Ends { anchor: stop, head: stop, is_directed: true }
     }
     let (from, to) = (e.start().as_start(p, d), e.end().as_end(p, d))
@@ -79,7 +98,7 @@ priv fn Ends.grown(e: Ends, p: doc.Pool, d: doc.Node) -> Ends {
 }
 
 /// Both ends when the head, or what has to move instead, goes to a place.
-priv fn Ends.extended(e: Ends, way: Way, by: Unit, to: Stop) -> Ends {
+priv fn Ends.extended(e: Ends, way: typing.Way, by: typing.Unit, to: Stop) -> Ends {
     if !e.is_range() { return Ends { anchor: e.anchor, head: to } }
     match by {
         // The head stops at the anchor before it goes over to the other side.
@@ -94,58 +113,74 @@ priv fn Ends.extended(e: Ends, way: Way, by: Unit, to: Stop) -> Ends {
 }
 
 @derive(Copy)
-priv struct Move { way: Way, by: Unit, extends: bool, x: f64 }
+priv struct Move { way: typing.Way, by: typing.Unit, extends: bool, x: f64 }
 
 /// Where a move leads, if there is something.
-priv fn Move.target<S: Places>(m: Move, mut s: S, p: doc.Pool, d: doc.Node, e: Ends) -> Option<Place> {
+priv fn Move.target<S: Places>(m: Move, mut s: S, p: doc.Pool, d: doc.Node, hidden: Hidden, e: Ends) -> Option<Place> {
     let is_back = m.way.is_back()
-    let head = Place { stop: e.head, side: if !e.is_range() { e.side } else if e.is_back() { .Before } else { .After } }
-    let edge = if !e.is_range() { head } else if is_back { Place { stop: e.start() } } else {
-        Place { stop: e.end(), side: .Before }
-    }
+    let (start, end) = (e.start().as_cursor(p, d), e.end().as_cursor(p, d))
+    let head = if !e.is_range() { Place { stop: start, side: e.side } } else if e.is_back() {
+        Place { stop: start, side: .Before }
+    } else { Place { stop: end } }
+    let edge = if !e.is_range() { head } else if is_back { Place { stop: start } } else { Place { stop: end, side: .Before } }
     let from = if m.extends { head } else { edge }
     let stop: Option<Stop> = match m.by {
         .Character if e.is_range() && !m.extends => .Some(edge.stop)
-        .Character => if is_back { previous_stop(p, d, e.head) } else { next_stop(p, d, e.head) }
-        // At the last word of the document, a selection ends all the same.
-        .Word => .Some((if is_back { previous_word(p, d, e.head) } else { next_word(p, d, e.head) }) ?? e.head)
-        .Line => return line_beside(mut s, p, d, from, m.x, is_back)
-        .Paragraph => return m.out_of_paragraph(mut s, p, d, from)
-        .Page => return m.over_page(mut s, p, d, from)
+        .Character => {
+            let next = if is_back { previous_stop(p, d, e.head) } else { next_stop(p, d, e.head) }
+            hidden.seen_from(p, d, next?, is_back)
+        }
+        .Word => {
+            let next = if is_back { previous_word(p, d, hidden, e.head) } else { next_word(p, d, hidden, e.head) }
+            .Some(hidden.seen_from(p, d, next?, is_back) ?? e.head)
+        }
+        .Line => return line_beside(mut s, p, d, hidden, from, m.x, is_back)
+        .Paragraph => return m.out_of_paragraph(mut s, p, d, hidden, from)
+        // A page after what is selected starts in the next line when that ends at the end of a full one.
+        .Page => {
+            let first = if m.extends || !e.is_range() { from } else { Place { stop: edge.stop } }
+            return m.over_page(mut s, p, d, hidden, first)
+        }
         .LineEnd => {
             // Left and right, both ends are those of the first line.
-            let start = if m.way is .Right && !m.extends && e.is_range() { Place { stop: e.start() } } else { edge }
-            return line_end(mut s, p, d, start, is_back)
+            let first = if m.way is .Right && !m.extends && e.is_range() { Place { stop: start } } else { edge }
+            return line_end(mut s, p, d, hidden, first, is_back)
         }
-        .ParagraphEnd => .Some(paragraph_end(p, d, edge.stop, is_back, if m.extends { .Stop } else { .Skip }))
-        .DocumentEnd => end_stop(p, d, is_back)
+        .ParagraphEnd => {
+            let first = if is_back { e.start() } else { e.end() }
+            .Some(paragraph_end(p, d, first.as_end(p, d), is_back, if m.extends { .Stop } else { .Skip }))
+        }
+        .DocumentEnd => end_stop(p, d, hidden, is_back)
     }
     .Some(Place { stop: stop? })
 }
 /// Line by line until the paragraph is left.
-priv fn Move.out_of_paragraph<S: Places>(m: Move, mut s: S, p: doc.Pool, d: doc.Node, from: Place) -> Option<Place> {
+priv fn Move.out_of_paragraph<S: Places>(m: Move, mut s: S, p: doc.Pool, d: doc.Node, hidden: Hidden, from: Place) -> Option<Place> {
     let is_back = m.way.is_back()
+    // In front of a component, Chrome doesn't know the paragraph.
+    if is_ahead(p, d, from.stop) { return .Some(line_beside(mut s, p, d, hidden, from, m.x, is_back) ?? from) }
     let start = paragraph_end(p, d, from.stop, true, .Cross)
     let at = from
     loop {
-        let .Some(next) = line_beside(mut s, p, d, at, m.x, is_back) else { return .Some(at) }
+        let .Some(next) = line_beside(mut s, p, d, hidden, at, m.x, is_back) else { return .Some(at) }
         if next.stop == at.stop { return .Some(at) }
         at = next
         if paragraph_end(p, d, at.stop, true, .Cross) != start { return .Some(at) }
     }
 }
 /// Line by line for as long as the cursor stays on the page.
-priv fn Move.over_page<S: Places>(m: Move, mut s: S, p: doc.Pool, d: doc.Node, from: Place) -> Option<Place> {
+priv fn Move.over_page<S: Places>(m: Move, mut s: S, p: doc.Pool, d: doc.Node, hidden: Hidden, from: Place) -> Option<Place> {
     let is_back = m.way.is_back()
     let step = s.page_step()
-    let start = s.cursor(p, from).middle()
+    let start = middle_at(mut s, p, from)?
     let far = 0.0
     let at = from
     let found: Option<Place> = .None
     loop {
-        let .Some(next) = line_beside(mut s, p, d, at, m.x, is_back) else { break }
-        if next.stop == at.stop || is_beside_rule(p, d, next.stop) { break }
-        let y = s.cursor(p, next).middle()
+        let .Some(next) = line_beside(mut s, p, d, hidden, at, m.x, is_back) else { break }
+        // Chrome has no cursor behind a rule at the end.
+        if next.stop == at.stop || !is_back && is_beside_rule(p, d, next.stop) { break }
+        let .Some(y) = middle_at(mut s, p, next) else { break }
         let way = if is_back { start - y } else { y - start }
         if way > step { break }
         if way >= far {
@@ -156,8 +191,14 @@ priv fn Move.over_page<S: Places>(m: Move, mut s: S, p: doc.Pool, d: doc.Node, f
     }
     .Some(Place { stop: found?.stop, side: if is_back { .Before } else { .After } })
 }
-/// The middle of a rectangle in whole pixels, as Chrome counts pages.
-priv fn Rect.middle(r: Rect) -> f64 {
+/// How far down the middle of the cursor is at a place, in whole pixels, as Chrome counts pages. In front of a component it
+/// doesn't know that if a line break or a picture is before it.
+priv fn middle_at<S: Places>(mut s: S, p: doc.Pool, place: Place) -> Option<f64> {
+    if place.stop is .Ahead(_) { return .None }
+    let r = s.cursor(p, place)
     let top = r.top.floor()
-    top + ((r.bottom.ceil() - top) / 2.0).floor()
+    let bottom = if place.stop.in_text() is .Some(_) { r.bottom } else { r.top + LETTER }
+    .Some(top + ((bottom.ceil() - top) / 2.0).floor())
 }
+/// How high a cursor is that is beside a picture, a rule or a table, and not in a line. It is at the top of it.
+priv const LETTER: f64 = 20.0

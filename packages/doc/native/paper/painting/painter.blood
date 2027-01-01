@@ -15,18 +15,22 @@ pub struct Sight {
     pub strength: f64 = 1.0
     /// Whether the window is the one in which people work.
     pub is_active: bool = true
+    /// The small picture in front of the description of one that can't be shown, by its number on the canvas.
+    pub missing: Option<u32> = .None
     /// The words that are wrong, by their positions in the document.
     pub wrong: view spelling.Marks
 }
 
 /// What all parts of a document are painted with.
-@derive(Copy)
 struct Brush {
     looks: view styles.Page
     bodies: view Bodies
+    known: view Known
     on: view Sight
     /// The color of the document's letters, unless something in it has another one.
     ink: styles.Color
+    /// Where the last block starts that has a part in what is selected, if there is one.
+    last_selected: Option<u64>
 }
 
 /// A line around something, which is painted over everything else.
@@ -36,12 +40,16 @@ struct Outline { at: paint.Rect, look: u32 }
 /// Paints the document as it was laid out last.
 pub fn Paper.paint(s: Paper, mut c: paint.Canvas, looks: styles.Page, on: Sight) needs { lines.Measure } {
     let ink = if s.body is .Some(d) { looks.look_at(d.looks[d.elements.own.to_u64()]).style.ink.color } else { styles.BLACK }
-    let b = Brush { looks, bodies: s.bench.bodies, on, ink }
+    let last_selected: Option<u64> = if on.selected is .Some((_, to)) { s.root.last_before(0, to) } else { .None }
+    let b = Brush { looks, bodies: s.bench.bodies, known: s.bench.known, on, ink, last_selected }
     let at = s.root.at.moved(on.x, on.y)
     let outlines: Vec<Outline> = []
     if s.body is .Some(body) { b.paint_box(mut c, body, body.elements.own, at, mut outlines) }
     b.paint_inside(mut c, s.root, at, 0, mut outlines)
-    for o in outlines { c.outline(o.at, looks.look_at(o.look).style, on.scale) }
+    for o in outlines {
+        let style: view styles.Style = looks.look_at(o.look).style
+        c.change(paint.Change { seen: style.paint.opacity }) { mut c => c.outline(o.at, style, on.scale) }
+    }
 }
 
 /// How far something can be seen beyond its box, such as a shadow or an accent.
@@ -61,15 +69,22 @@ fn Brush.paint_block(
     b: Brush, mut c: paint.Canvas, one: Block, at: paint.Rect, start: u64, mut outlines: Vec<Outline>
 ) needs { lines.Measure } {
     let .Some(body) = b.bodies.get(one.id) else { return }
+    c.begin_change(paint.Change { seen: b.looks.look_at(body.looks[body.elements.own.to_u64()]).style.paint.opacity })
     if one.role is .Cell { .. } { b.paint_cell(mut c, body, at, mut outlines) } else { b.paint_box(mut c, body, body.elements.own, at, mut outlines) }
     match body.holds {
         .Words(w) => {
             let (x, y) = body.corner(at)
-            if body.hint is .Some(hint) { hint.paint(mut c, x, y, b.on.scale) }
-            b.paint_words(mut c, body, w, x, y, b.selected_in(body, one, start), mut outlines)
-            b.underline_wrong(mut c, body, w, x, y, start + 1, start + one.size - 1)
+            if body.hint is .Some(hint) { hint.paint(mut c, x, y) }
+            let selected = b.selected_in(body, w, one, start)
+            let wrong = b.wrong_in(body, w, y, spelling.Part { from: start + 1, to: start + one.size - 1 })
+            b.paint_words(mut c, body, w, x, y, selected, wrong, mut outlines)
+            spelling.underline(mut c, w.lines, [s for s in wrong if !s.is_below(w.lines, selected)], x, y)
         }
-        .Thing => if one.kind is .Image { b.paint_picture(mut c, body, body.elements.own, body.looks[body.elements.own.to_u64()], at) }
+        .Thing => if one.kind is .Image {
+            let own = body.elements.own
+            b.paint_picture(mut c, body.elements.tree, own, one.node, body.looks[own.to_u64()], at)
+        }
+        .Described(label) => b.paint_label(mut c, b.looks.look_at(body.looks[body.elements.own.to_u64()]).style, label, body.frame.inside(at))
         .Blocks => {
             if body.marker is .Some(marker) { b.paint_marker(mut c, marker, body, one, at) }
             if body.nest is .Some(n) { for w in n.walls() { b.paint_box(mut c, body, w.node, w.at.moved(at.x, at.y), mut outlines) } }
@@ -77,6 +92,7 @@ fn Brush.paint_block(
         }
         .Nothing => ()
     }
+    c.end_change()
 }
 
 /// Paints the background and the border of an element.
@@ -86,12 +102,4 @@ fn Brush.paint_box(b: Brush, mut c: paint.Canvas, body: Body, node: u32, at: pai
     if style.ink.is_hidden { return }
     c.dress(at, style, b.on.scale)
     if style.paint.outline.width > 0.0 { outlines.push(Outline { at, look }) }
-}
-
-/// The part of the text in the lines of a block that is selected.
-fn Brush.selected_in(b: Brush, body: Body, one: Block, start: u64) -> Option<(u64, u64)> {
-    let (from, to) = b.on.selected?
-    let (first, last) = (start + 1, start + one.size - 1)
-    if to <= first || from >= last { return .None }
-    .Some((body.to_text(std.num.max(from, first) - first), body.to_text(std.num.min(to, last) - first, .Before)))
 }

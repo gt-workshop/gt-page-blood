@@ -7,31 +7,32 @@ namespace lines.drawing.trial
 pub fn main() -> u8 {
     let args = provide { std.sys.SystemEnv } { std.os.args() }
     if args.len() < 8 { return 2 }
-    let folder = args[1].clone()
     let files: Vec<lines.native.File> = [
-        lines.native.File { family: 0, path: "$folder/${args[2]}" }
-        lines.native.File { family: 0, is_italic: true, path: "$folder/${args[3]}" }
-        lines.native.File { family: 1, path: "$folder/${args[4]}" }
+        lines.native.File { family: 0, path: "${args[1]}/${args[2]}" }
+        lines.native.File { family: 0, is_italic: true, path: "${args[1]}/${args[3]}" }
+        lines.native.File { family: 1, path: "${args[1]}/${args[4]}" }
     ]
+    provide { std.sys.SystemFs, lines.native.CoreText, lines.native.Fonts(files), ui.WindowHost } { run(args) }
+}
+
+priv fn run(args: [str]) -> u8 needs { lines.Measure, std.sys.Fs, ui.WindowHost } {
     let fonts: Vec<styles.Font> = [
         styles.Font { family: FAMILIES[0], file: "/${args[2]}", italic: false }
         styles.Font { family: FAMILIES[0], file: "/${args[3]}", italic: true }
         styles.Font { family: FAMILIES[1], file: "/${args[4]}", italic: false }
     ]
     let (width, height) = (lines.trial.number(args[5]), lines.trial.number(args[6]))
-    provide { std.sys.SystemStdio, std.sys.SystemFs, lines.native.CoreText, lines.native.Fonts(files), ui.WindowHost } {
-        let text = std.sys.Fs.read_text(args[0]) ?? return 2
-        let c = paint.Canvas.new()
-        c.fill(paint.rect(0.0, 0.0, width, height), styles.WHITE)
-        for asked in move lines.trial.read_all(text) { draw(mut c, move asked) }
-        let w = paint.native.open(paint.native.Opening {
-            title: "Trial", width, height, fonts, folder, is_hidden: true
-        }) ?? return 3
-        w.show(c)
-        let _ = w.ui.screenshot(args[7])
-        w.close()
-        0
-    }
+    let text = std.sys.Fs.read_text(args[0]) ?? return 2
+    let c = paint.Canvas.new()
+    c.fill(paint.rect(0.0, 0.0, width, height), styles.WHITE)
+    for asked in move lines.trial.read_all(text) { draw(mut c, move asked) }
+    let w = paint.native.open(paint.native.Opening {
+        title: "Trial", width, height, fonts, folder: args[1].clone(), is_hidden: true
+    }) ?? return 3
+    w.show(c)
+    let _ = w.ui.screenshot(args[7])
+    w.close()
+    0
 }
 /// The names of our fonts, in the order of their numbers.
 priv const FAMILIES: [str; 2] = ["Katagami Text", "Katagami Mono"]
@@ -44,11 +45,13 @@ priv struct Inks {
     colors: Vec<styles.Color> = []
     fills: Vec<Option<styles.Color>> = []
     strokes: Vec<Vec<lines.drawing.Stroke>> = []
+    selected: Option<lines.drawing.Selected> = .None
 }
 
 /// - `at x y`
 /// - `color span red green blue`, `fill span red green blue`
 /// - `stroke span is_through offset red green blue`, with `auto` for the offset if there is none
+/// - `select from to red green blue red green blue`, with the color behind the text and then that of its letters
 priv fn inks_of(words: Vec<Vec<str>>, spans: u64) -> Inks {
     let out = Inks {
         colors: Vec.filled(spans, color(0.0, 0.0, 0.0)), fills: Vec.filled(spans, .None), strokes: [[] for _ in 0..spans]
@@ -63,6 +66,9 @@ priv fn inks_of(words: Vec<Vec<str>>, spans: u64) -> Inks {
                 span: n[1].to_u32(), is_through: w[2] == "1", offset: if w[3] == "auto" { .None } else { .Some(n[3]) }
                 color: color(n[4], n[5], n[6])
             })
+            "select" => out.selected = .Some(lines.drawing.Selected {
+                from: n[1].to_u64(), to: n[2].to_u64(), ground: .Some(color(n[3], n[4], n[5])), color: color(n[6], n[7], n[8])
+            })
             _ => ()
         }
     }
@@ -76,12 +82,12 @@ priv fn draw(mut c: paint.Canvas, move asked: lines.trial.Asked) needs { lines.M
     for n in 0..l.lines.len() {
         for f in l.frames_of(n) {
             let .Some(fill) = inks.fills[f.span.to_u64()] else { continue }
-            c.fill(paint.rect(inks.x + f.rect.left, inks.y + f.rect.top, f.rect.width, f.rect.height).snapped(l.scale()), fill)
+            let r = f.rect
+            c.fill(paint.rect(inks.x + r.left, inks.y + r.top, r.width, r.height).snapped(l.scale()), fill)
         }
         for p in l.pieces_of(l.lines[n]) {
-            lines.drawing.paint_piece(
-                mut c, l, n, p, inks.x, inks.y, letters_of(l.look_of(p)), inks.colors[p.span.to_u64()], strokes_at(l, inks, p.span)
-            )
+            let (letters, color) = (letters_of(l.look_of(p)), inks.colors[p.span.to_u64()])
+            lines.drawing.paint_piece(mut c, l, n, p, inks.x, inks.y, letters, color, strokes_at(l, inks, p.span), inks.selected)
         }
     }
 }

@@ -1,0 +1,153 @@
+/// Drawings with patterns, which `svg` leaves out: a tile that goes on in all directions, seen through a shape.
+///
+/// Browsers paint the tile as large as it is in the end, with a whole number of pixels, and mix each pixel of the shape from
+/// the four of them that are nearest there.
+namespace paint.native
+
+/// A drawing in layers, each over the ones before it.
+struct Layered {
+    /// What is in front of the first shape.
+    head: str
+    size: Option<(f64, f64)>
+    priv patterns: Vec<Pattern> = []
+    priv layers: Vec<Layer> = []
+}
+priv struct Pattern { name: str, width: f64, height: f64, turn: f64, tile: str }
+priv enum Layer {
+    /// Shapes that `svg` paints by itself.
+    Plain(str)
+    /// A shape in white, and the number of the pattern that is seen through it.
+    Cut { shape: str, pattern: u64 }
+}
+
+/// Takes a drawing apart that has patterns. All of its shapes have to be beside each other, as in our landscape.
+fn layers_of(text: str) -> Option<Layered> {
+    let at = (text.find("</defs>") ?? return .None) + "</defs>".len()
+    let head = text[0..at].clone()
+    let l = Layered { size: own_size(head), head }
+    for part in l.head.split("<pattern ") {
+        let .Some(name) = between_of(part, "id=\"", "\"") else { continue }
+        let .Some(tile) = between_of(part, ">", "</pattern>") else { continue }
+        let (width, height) = (number_in(part, "width=\"", "\""), number_in(part, "height=\"", "\""))
+        l.patterns.push(Pattern { name, width, height, turn: number_in(part, "rotate(", ")"), tile })
+    }
+    if l.patterns.is_empty() { return .None }
+    let plain = ""
+    loop {
+        at = text.find_from("<", at) ?? break
+        let end = (text.find_from(">", at) ?? return .None) + 1
+        let shape = text[at..end].clone()
+        at = end
+        if shape == "</svg>" { break }
+        if !shape.ends_with("/>") { return .None }
+        let name = between_of(shape, "fill=\"url(#", ")\"") ?? ""
+        let .Some(pattern) = l.patterns.find_index({ p => p.name == name }) else {
+            plain.push(shape)
+            continue
+        }
+        l.layers.push(.Plain(std.mem.take(mut plain)))
+        l.layers.push(.Cut { shape: shape.replace("url(#$name)", "#fff"), pattern })
+    }
+    l.layers.push(.Plain(move plain))
+    .Some(move l)
+}
+priv fn number_in(text: str, start: str, end: str) -> f64 { std.num.parse_f64(between_of(text, start, end) ?? "") ?? 0.0 }
+
+/// Its pixels in a size.
+fn Layered.painted(l: Layered, width: u32, height: u32) -> Option<Vec<u8>> {
+    let (w, h) = (width.to_u64(), height.to_u64())
+    let head = filling(l.head, width, height)
+    let port = (try svg.probe_svg_viewport(std.bytes.of_str(head), w, h)).ok()?
+    let canvas = (try svg.canvas_try_new(w, h)).ok()?
+    let cut = (try svg.canvas_try_new(w, h)).ok()?
+    let context = svg.svg_context_new()
+    for layer in l.layers {
+        match layer {
+            .Plain(shapes) => svg.render_svg_into(std.bytes.of_str("$head$shapes</svg>"), port, 0, false, mut canvas, mut context)
+            .Cut { shape, pattern } => {
+                svg.render_svg_into(std.bytes.of_str("$head$shape</svg>"), port, 0, true, mut cut, mut context)
+                let tile = l.patterns[pattern].tile_in(port.root_tf, mut context)?
+                tile.fill(mut canvas, cut)
+            }
+        }
+    }
+    .Some(svg.canvas_into_surface(move canvas).pixels)
+}
+
+/// The pixels that a pattern repeats, and the way through them from one pixel of the drawing to the next. Its places are
+/// counted in 65,536ths of a pixel.
+priv struct Tile {
+    pixels: svg.Canvas
+    /// Where the drawing's first pixel is, and how far those beside it and below it are from there.
+    first: Spot
+    beside: Spot
+    below: Spot
+}
+@derive(Copy)
+priv struct Spot { x: u64, y: u64 }
+priv const ONE: f64 = 65536.0
+
+priv fn Pattern.tile_in(p: Pattern, t: svg.Transform, mut context: svg.Context) -> Option<Tile> {
+    let text = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 ${p.width} ${p.height}\" preserveAspectRatio=\"none\">${p.tile}</svg>"
+    let (width, height) = ((p.width * t.a).ceil(), (p.height * t.d).ceil())
+    if !(width >= 1.0 && height >= 1.0) { return .None }
+    let pixels = (try svg.canvas_try_new(width.to_u64(), height.to_u64())).ok()?
+    let port = (try svg.probe_svg_viewport(std.bytes.of_str(text), pixels.width, pixels.height)).ok()?
+    svg.render_svg_into(std.bytes.of_str(text), port, 0, true, mut pixels, mut context)
+    // A pixel has its color in its middle.
+    let half = Spot { x: placed(-0.5, width), y: placed(-0.5, height) }
+    let first = half.next(p.spot_at((0.5 - t.e) / t.a, (0.5 - t.f) / t.d, width, height), pixels)
+    let (beside, below) = (p.spot_at(1.0 / t.a, 0.0, width, height), p.spot_at(0.0, 1.0 / t.d, width, height))
+    .Some(Tile { first, beside, below, pixels })
+}
+/// Where a place of the drawing is in the tile of a pattern, which is turned, with this many pixels.
+priv fn Pattern.spot_at(p: Pattern, x: f64, y: f64, width: f64, height: f64) -> Spot {
+    let turn = p.turn * std.f64.PI / 180.0
+    let (cos, sin) = (std.f64.cos(turn), std.f64.sin(turn))
+    Spot { x: placed((x * cos + y * sin) * width / p.width, width), y: placed((y * cos - x * sin) * height / p.height, height) }
+}
+/// A place in a tile that goes on and on.
+priv fn placed(at: f64, size: f64) -> u64 { ((at - std.f64.floor(at / size) * size) * ONE).to_u64() }
+priv fn Spot.next(s: Spot, by: Spot, tile: svg.Canvas) -> Spot {
+    let (x, y) = (s.x + by.x, s.y + by.y)
+    let (width, height) = (tile.width << 16, tile.height << 16)
+    Spot { x: if x >= width { x - width } else { x }, y: if y >= height { y - height } else { y } }
+}
+
+/// Paints the tile over and over on what is there, as far as the cut goes.
+priv fn Tile.fill(t: Tile, mut canvas: svg.Canvas, cut: svg.Canvas) {
+    let row = t.first
+    let at: u64 = 0
+    for _ in 0..canvas.height {
+        let spot = row
+        for _ in 0..canvas.width {
+            let seen = cut.pixels[at + 3].to_u32()
+            if seen > 0 { t.lay(mut canvas.pixels, at, spot, seen) }
+            spot = spot.next(t.beside, t.pixels)
+            at += 4
+        }
+        row = row.next(t.below, t.pixels)
+    }
+}
+/// Lays what the tile has at a spot over a pixel, as far as the cut lets it be seen. Each color is multiplied with how much of
+/// it is seen already.
+priv fn Tile.lay(t: Tile, mut out: Vec<u8>, at: u64, s: Spot, seen: u32) {
+    let (x, y) = (s.x >> 16, s.y >> 16)
+    let (right, below) = (if x + 1 == t.pixels.width { 0 } else { x + 1 }, if y + 1 == t.pixels.height { 0 } else { y + 1 })
+    let (up, low) = (y * t.pixels.width, below * t.pixels.width)
+    let q = Four { a: (up + x) * 4, b: (up + right) * 4, c: (low + x) * 4, d: (low + right) * 4, across: ((s.x >> 8) & 255).to_u32(), down: ((s.y >> 8) & 255).to_u32() }
+    let left = (255 << 16) - q.mixed(t.pixels.pixels, 3) / 255 * seen
+    for c in 0..4u64 {
+        let all = q.mixed(t.pixels.pixels, c) / 255 * seen + out[at + c].to_u32() * (left / 255)
+        out[at + c] = std.num.min((all + 0x8000) >> 16, 255).to_u8()
+    }
+}
+/// Four pixels beside each other, and how far to go from the first ones to the others, in 256ths.
+@derive(Copy)
+priv struct Four { a: u64, b: u64, c: u64, d: u64, across: u32, down: u32 }
+/// One of their colors, in 65,536ths.
+priv fn Four.mixed(q: Four, pixels: Vec<u8>, color: u64) -> u32 {
+    let above = pixels[q.a + color].to_u32() * (256 - q.across) + pixels[q.b + color].to_u32() * q.across
+    let under = pixels[q.c + color].to_u32() * (256 - q.across) + pixels[q.d + color].to_u32() * q.across
+    above * (256 - q.down) + under * q.down
+}

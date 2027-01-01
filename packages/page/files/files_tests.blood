@@ -11,6 +11,12 @@ priv fn three() -> Vec<library.Document> {
     [a, b, c]
 }
 
+/// What the window is called.
+pub fn title(p: page.Person) -> str {
+    let t = p.tree()
+    t.attr((t.nodes.find_index { n => n.tag == .Document } ?? 0).to_u32(), .Title) ?? ""
+}
+
 test "there are documents to begin with" {
     provide { page.Desk, library.Store.Brief([]) } {
         let p = page.open_page(1280.0)
@@ -25,8 +31,9 @@ test "the list shows each document with what it is called" {
     provide { page.Desk, library.Store.Brief(three()) } {
         let p = page.open_page(1280.0)
         assert p.names() == "Ann Bo Untitled" && p.reads("ellipsis") == "Ann | Documents | Ann | Bo | Untitled"
+        assert title(p) == "Ann · GT Page"
         assert p.html().contains("aria-label=\"Ann · GT Page document\" aria-current=\"page\"")
-        assert p.press("Bo · GT Page document") && p.s.files.active == "b"
+        assert p.press("Bo · GT Page document") && p.s.files.active == "b" && title(p) == "Bo · GT Page"
         assert page.open_page(1280.0).s.files.active == "b"
     }
 }
@@ -59,12 +66,27 @@ test "another document opens when the open one is deleted" {
         p.tell(.Files(.Delete("a")))
         assert p.names() == "Ann Bo Untitled" && p.html().contains("Its saved versions will be deleted too.")
         assert p.submits() && p.names() == "Bo Untitled" && p.s.files.active == "b" && p.s.files.dialog is .None
+        assert page.open_page(1280.0).names() == "Bo Untitled"
+        // Nobody has put them in an order or into folders, so nothing is kept about that.
+        assert host.Settings.get("document-order") is .None && host.Settings.get("document-folders") is .None
         p.tell(.Files(.Delete("c")))
         assert p.names() == "Bo"
         // There is always one.
         p.tell(.Files(.Delete("b")))
         assert p.submits() && p.names() == "Untitled" && p.s.files.active == p.s.files.shelf.entries[0].document.id
         assert page.open_page(1280.0).s.files.active == p.s.files.active
+    }
+}
+
+test "the open document stays when another one is deleted" {
+    provide { page.Desk, library.Store.Brief(three()) } {
+        let p = page.open_page(1280.0)
+        p.tell(.Files(.Open("b")))
+        p.tell(.Files(.Delete("a")))
+        assert p.submits() && p.names() == "Bo Untitled" && p.s.files.active == "b" && p.s.files.dialog is .None && written(p) == "BoTwo"
+        // What was typed there is still saved, and nobody waits for the one that is gone.
+        page.editor.notes.write(mut p, 1, 1, "No ")
+        assert p.names() == "No Bo Untitled" && p.s.files.saving.open.is_empty()
     }
 }
 
@@ -123,19 +145,25 @@ test "what was changed last comes first next time" {
     }
 }
 
+/// What is in the editor.
+priv fn written(p: page.Person) -> str { if p.s.editor.open is .Some(o) { o.pool.text_content(o.now.doc) } else { "" } }
+
 test "a version comes back with its title, and the editor starts over" {
     provide { page.Desk, library.Store.Brief(three()) } {
         let p = page.open_page(1280.0)
         p.tell(.Files(.History("a")))
         assert p.reads("version") == "No snapshots yet." && p.submits() && p.reads("version").ends_with("Restore")
         // The same again isn't worth keeping.
+        assert !p.html().contains("No changes to save")
         assert p.submits() && !p.reads("version").contains(" | ") && p.html().contains("No changes to save")
         p.tell(.Files(.Dialog(.Close)))
+        page.editor.notes.write(mut p, 1, 1, "No. ")
+        assert written(p) == "No. One"
         p.tell(.Files(.Rename("a")))
         assert p.types("Document name", "Ed") && p.submits() && p.s.files.generation == 0
         let changes = p.s.files.shelf.entries[0].changes
         p.tell(.Files(.History("a")))
-        assert p.press("Restore") && p.names() == "Ann Bo Untitled" && p.s.files.dialog is .None
+        assert p.press("Restore") && p.names() == "Ann Bo Untitled" && p.s.files.dialog is .None && written(p) == "One"
         assert p.s.files.generation == 1 && p.s.files.shelf.entries[0].changes > changes
         // What it said before is a version now.
         assert library.Store.versions("a")?.len() == 2
@@ -150,7 +178,7 @@ test "a copy has the name, the place and the content" {
         lets_go(mut p, .Drop)
         p.tell(.Files(.Duplicate("b")))
         assert p.names() == "Bo (copy) Ann Bo Untitled" && p.s.files.folder_of(p.s.files.active) == "Work"
-        assert json.encode(p.s.files.shelf.entries[0].document.content) == json.encode(three()[1].content)
+        assert json.encode(page.content_of(p.s.files.shelf.entries[0])) == json.encode(three()[1].content)
     }
 }
 
@@ -242,9 +270,35 @@ test "folders are made, named, moved and deleted" {
         p.tell(.Files(.MoveFolder("Work")))
         p.tell(.Files(.Dialog(.Choose(page.ui.Choice { value: "Home", first: "" }))))
         assert p.submits() && saved_folders() == "[{path:Home,files:[]},{path:Home/Work,files:[]},{path:Home/Work/Old,files:[]}]"
+        // A folder can go anywhere but into itself. Where it is now is only said.
+        p.tell(.Files(.MoveFolder("Home/Work")))
+        assert p.html().contains("Move “Work” to") && p.reads("choices") == "DocumentsHomeCurrent" && p.html_of("dark-button").contains("disabled")
+        p.tell(.Files(.Dialog(.Close)))
         // An empty one can go.
         p.tell(.Files(.DeleteFolder("Home/Work/Old")))
         assert p.asks().ends_with("focus folder Home/Work") && page.open_page(1280.0).s.files.shelf.folders.len() == 2
+    }
+}
+
+/// The buttons of the folders' menus, from the top.
+priv fn folder_menus(p: page.Person) -> Vec<str> { [n.name.clone() for n in p.tree().nodes if n.name.starts_with("menu ${MENUS}folder-")] }
+
+test "the menu of a folder stays the same one when another folder comes before it" {
+    provide { page.Desk, library.Store.Brief(three()) } {
+        let p = page.open_page(1280.0)
+        for name in ["Winter in Rome", "Ärger & co."] {
+            p.tell(.Files(.NewFolder("")))
+            assert p.types("Folder name", name) && p.submits()
+        }
+        let was = folder_menus(p)
+        assert p.reads("ellipsis") == "Ann | Documents | Ärger & co. | Winter in Rome | Ann | Bo | Untitled" && was.len() == 2
+        // A name with a space would be two for a screen reader that looks for the menu.
+        assert !was.any { name => name["menu ".len()..].contains(" ") }
+        assert p.press(actions_for("Winter in Rome")) && p.reads("menu right").contains("New document")
+        p.tell(.Files(.NewFolder("Ärger & co.")))
+        assert p.types("Folder name", "Notes") && p.submits()
+        let now = folder_menus(p)
+        assert now.len() == 3 && now[0] == was[0] && now[2] == was[1]
     }
 }
 
@@ -256,6 +310,7 @@ test "a document goes into a folder and back" {
         p.tell(.Files(.MoveFile { id: "b", in_bar: false }))
         assert p.html().contains("Move “Bo” to") && p.html_of("dark-button").contains("disabled")
         p.tell(.Files(.Dialog(.Choose(page.ui.Choice { value: "Work", first: "" }))))
+        assert !p.html_of("dark-button").contains("disabled")
         assert p.submits() && p.asks().ends_with("focus file b") && saved_folders() == "[{path:Work,files:[b]}]"
         // The folder opens, so that the document is in sight.
         assert p.s.files.closed.is_empty() && p.reads("ellipsis") == "Ann | Documents | Work | Bo | Ann | Untitled"
@@ -279,8 +334,10 @@ test "the keyboard moves documents and the focus" {
         assert p.keys("file a", view.Key { key: "ArrowDown", held: alt }) && p.names() == "Bo Ann Untitled"
         assert p.reads("order-status") == "Moved “Ann” to position 2 of 3." && p.asks().ends_with("scroll file a")
         assert host.Settings.get("document-order") == .Some("[\"b\",\"a\",\"c\"]")
-        // There is nothing above the first one.
+        // There is nothing above the first one, and nothing below the last.
         assert p.keys("file b", view.Key { key: "ArrowUp", held: alt }) && p.names() == "Bo Ann Untitled"
+        assert p.keys("file c", view.Key { key: "ArrowDown", held: alt }) && p.names() == "Bo Ann Untitled"
+        assert p.reads("order-status") == "Moved “Ann” to position 2 of 3." && p.asks() == ""
         assert p.keys("file b", view.Key { key: "ArrowUp" }) && p.asks() == "focus folder "
         assert p.keys("folder ", view.Key { key: "End" }) && p.asks() == "focus file c"
         assert p.keys("file c", view.Key { key: "ArrowDown" }) && p.asks() == ""
@@ -312,5 +369,14 @@ test "the list begins anew whenever the library opens" {
         p.tell(.Ui(.OpenMenu { name: "file", from_end: false }))
         p.tell(.Frame(.Resized(900.0)))
         assert !p.sees("library") && p.s.ui.is_open
+        // So does a dialog that was opened there, but not one of the list.
+        for (msg, stays) in [(Msg.MoveFile { id: "a", in_bar: true }, true), (Msg.NewFolder(""), false)] {
+            p.tell(.Frame(.Toggle(.Library)))
+            p.tell(.Files(msg.clone()))
+            assert p.sees("library") && p.s.files.dialog is .Some(_)
+            p.tell(.Frame(.CloseLibrary))
+            assert p.s.files.dialog is .Some(_) == stays
+            p.tell(.Files(.Dialog(.Close)))
+        }
     }
 }

@@ -18,7 +18,7 @@ pnpm compare page /legal # the pages beside those of the original, see compare.t
 [page/site.ts](page/site.ts) says what gt.page is made of, [docs/site.ts](docs/site.ts) does so for the docs, and everything in [build](build) works for any site:
 
 1. [blood.ts](build/blood.ts) compiles the Blood packages into `dist/blood`. Code imports them as `#blood/site/site.js`, with their types.
-2. [scripts.ts](build/scripts.ts) bundles what runs in a browser. `new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })` gets a file of its own. Small scripts go into the page, and load one of the others when somebody is about to use it.
+2. [scripts.ts](build/scripts.ts) bundles what runs in a browser. `new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })` gets a file of its own. So does what a script only loads later, in one piece if the site names it in `later`. Small scripts go into the page, and load one of the others when somebody is about to use it.
 3. [fonts.ts](build/fonts.ts) lets a page load 40 to 65 kB of a font instead of 300: the `letters` that the site names, without `light` ones if its styles don't ask for them. Anything else brings the whole font.
 4. [styles.ts](build/styles.ts) puts the stylesheets of a page together, inside of its HTML, so that it can be drawn after one request. A page that says what `markup` it can ever show gets only the rules for that. The editor's page says what it shows `first`: the rules for that come before its body and all rules behind it, so a browser draws it when half of the HTML is there.
 5. [output.ts](build/output.ts) writes the site in [Vercel's format](https://vercel.com/docs/build-output-api). Files that change have a hash in their name and are cached forever.
@@ -30,6 +30,8 @@ A page can have several versions: `has` says who gets one. [visitors.ts](page/vi
 ## The editor
 
 [page/editor.ts](page/editor.ts) starts the editor in a browser, and [page/editor-page.ts](page/editor-page.ts) has the HTML that a visitor sees until then.
+
+A visitor waits for that HTML and for one script, which has what the first screen and the first keys need. Meanwhile [a small script in the HTML](page/early.js) asks for what else has to be there then: the fonts of the last visit, and the databases, which a browser on Windows needs 130 to 220 ms to make. `rest` and the worker that grades follow once the document is shown. [The guide to our packages](../../packages/AGENTS.md#how-the-app-fits-together) says how to decide what belongs where. So that the beginning stays small, [a test](test/first-load.test.ts) fails when it has grown by more than 3 kB with Brotli, and says which packages did that. [first-load.json](test/first-load.json) has the limit. If something new has to be there from the start, `node build.ts page && node test/first-load.test.ts --accept` raises it.
 
 [app/site.ts](app/site.ts) is the editor as the app on a computer, with the accounts that only the app has. Nobody gets that one: [tools/compare](../../tools/compare/README.md) shows it in a browser beside the original's app.
 

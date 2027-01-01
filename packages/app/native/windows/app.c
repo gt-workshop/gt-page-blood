@@ -46,6 +46,8 @@ static size_t chosen_count;
 static uint8_t allowed[256];
 
 void gt_app_wake(void) { blood_win_wake_ui(); }
+// The app says nothing about what is below the pointer yet.
+void gt_app_hint(uint64_t window, const uint8_t *text, size_t size) { (void)window, (void)text, (void)size; }
 int64_t gt_app_next(void) {
     if (!chosen_count) return -1;
     int64_t line = chosen[0];
@@ -243,6 +245,11 @@ bool gt_app_is_seen(uint64_t number) { return !IsIconic(blood_win_hwnd_for_host(
 bool gt_app_is_online(void) {
     DWORD kind;
     return InternetGetConnectedState(&kind, 0);
+}
+// Whether somebody has asked for less motion. The window hears when that changes.
+bool gt_app_keeps_still(void) {
+    BOOL is_moving = TRUE;
+    return SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &is_moving, 0) && !is_moving;
 }
 void gt_app_minimize(uint64_t number) { ShowWindow(blood_win_hwnd_for_host(number), SW_MINIMIZE); }
 void gt_app_maximize(uint64_t number) {

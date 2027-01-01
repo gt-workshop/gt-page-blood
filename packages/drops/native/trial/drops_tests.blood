@@ -1,0 +1,104 @@
+/// What the system hears of a window when something is dragged over it, and what the program hears.
+namespace drops.native.trial
+
+layer Here = {
+    drops.native.System, host.native.System, Probe, std.sys.Random.Live, ui.WindowHost
+}
+
+priv fn dragged(window: ui.Window, can: u64, is_own: bool = false) -> Dragged needs { std.sys.Random } fails { std.os.Errno } {
+    Dragged { host: window.core.host_handle(), board: "GT Page test ${std.enc.hex_str(std.sys.Random.bytes(8)?)}", can, is_own }
+}
+/// What has happened, a line for each thing.
+priv fn told(link: drops.native.Link, zoom: f64 = 1.0) -> str needs { drops.native.System, host.native.System } {
+    let lines = ""
+    for d in move link.news(zoom) {
+        lines.push(match move d {
+            .Over(at) => "over ${at.x} ${at.y}\n"
+            .Away => "away\n"
+            .Drop { at, clip: .Some(c) } => "drop ${at.x} ${at.y} ${c.text}|${c.html}|${c.addresses}\n"
+            .Drop { at, clip: .None } => "drop ${at.x} ${at.y}\n"
+            .End => "end\n"
+        })
+    }
+    lines
+}
+/// Drops things that another program puts there, and says what the program hears of them.
+priv fn dropped(d: Dragged, link: drops.native.Link, things: [(str, str)]) -> str needs { drops.native.System, host.native.System, Probe } {
+    d.carry(things)
+    let _ = d.fall(1.0, 1.0)
+    told(link)
+}
+
+@target(os: "macos")
+test "something from another program is dragged over a window and dropped" {
+    provide { Here } {
+        let .Some(window) = hidden_window() else { return std.test.skip("There are no windows here") }
+        let link = drops.native.link(window.core.host_handle())
+        assert link.is_on() && told(link) == ""
+        let d = dragged(window, COPY | LINK | MOVE)?
+        d.carry([("public.utf8-plain-text", "Snow"), ("public.html", "<b>Snow</b>")])
+        // Nobody has said yet where it can be dropped.
+        assert d.enter(10.0, 20.0) == NOTHING
+        assert told(link) == "over 10.0 20.0\n"
+        link.allow(.Some(paint.rect(0.0, 0.0, 100.0, 50.0)), 1.0)
+        assert d.move_to(10.0, 20.0) == MOVE && told(link) == ""
+        // Only the last of several places counts.
+        assert d.move_to(11.0, 20.0) == MOVE && d.move_to(12.0, 20.5) == MOVE && d.move_to(12.0, 60.0) == NOTHING
+        assert told(link) == "over 12.0 60.0\n"
+        d.leave()
+        assert d.enter(5.0, 6.0) == MOVE && d.fall(5.0, 7.0)
+        assert told(link) == "away\nover 5.0 6.0\ndrop 5.0 7.0 Snow|<b>Snow</b>|\n"
+        assert told(link) == ""
+        link.close()
+        assert !link.is_on() && d.enter(5.0, 6.0) == NOTHING
+        window.close()
+    }
+}
+
+@target(os: "macos")
+test "what browsers read of a thing that another program drags" {
+    provide { Here } {
+        let .Some(window) = hidden_window() else { return std.test.skip("There are no windows here") }
+        let link = drops.native.link(window.core.host_handle())
+        let d = dragged(window, EVERYTHING)?
+        link.allow(.Some(paint.rect(0.0, 0.0, 800.0, 600.0)), 1.0)
+        // What a program lets others do with it decides, and a program that allows everything gives a copy.
+        assert d.enter(1.0, 1.0) == COPY
+        for (can, does) in [(COPY, COPY), (COPY | LINK, COPY), (LINK, LINK), (COPY | MOVE, MOVE), (4u64, NOTHING)] {
+            let other = Dragged { can, ..d.clone() }
+            assert other.move_to(1.0, 1.0) == does
+        }
+        let _ = told(link)
+        // What another program puts there, and what a page finds of it.
+        assert dropped(d, link, [("public.utf8-plain-text", "Two\nlines")]) == "drop 1.0 1.0 Two\nlines||\n"
+        // The system gives the words of an RTF by themselves.
+        let rich = dropped(d, link, [("public.rtf", r"{\rtf1\ansi Some \b bold\b0  words}")])
+        assert rich.starts_with("drop 1.0 1.0 Some bold words|") && rich.contains("Some <b>bold</b> words")
+        let addresses = dropped(d, link, [("public.url", "https://example.com/a"), ("public.url", "https://example.com/b")])
+        assert addresses == "drop 1.0 1.0 ||https://example.com/a\nhttps://example.com/b\n"
+        // A page never hears where files are.
+        assert dropped(d, link, [("public.file-url", "file:///tmp/Snow.md")]) == "drop 1.0 1.0 ||\n"
+        link.close()
+        window.close()
+    }
+}
+
+@target(os: "macos")
+test "something from the window itself comes back without its text, and ends" {
+    provide { Here } {
+        let .Some(window) = hidden_window() else { return std.test.skip("There are no windows here") }
+        let link = drops.native.link(window.core.host_handle())
+        let d = dragged(window, COPY | MOVE, true)?
+        d.carry([("public.utf8-plain-text", "Snow")])
+        // Everything in the window is twice as large.
+        link.allow(.Some(paint.rect(10.0, 10.0, 100.0, 50.0)), 2.0)
+        assert d.enter(19.0, 30.0) == NOTHING && d.move_to(21.0, 30.0) == MOVE && Dragged { can: COPY, ..d.clone() }.move_to(21.0, 30.0) == COPY
+        assert d.fall(21.0, 31.0)
+        d.end()
+        assert told(link, 2.0) == "over 10.5 15.0\ndrop 10.5 15.5\nend\n"
+        // Nobody can drag something out of a window that isn't on a screen, whatever the mouse of this computer does now.
+        assert !link.start(host.Clip { text: "Snow" }, .None, 1.0)
+        link.close()
+        window.close()
+    }
+}

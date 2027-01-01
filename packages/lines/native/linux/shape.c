@@ -42,21 +42,44 @@ static bool shape_part(const Face *face, const uint8_t *text, size_t size, size_
   return look(own, glyphs, count);
 }
 
-// Divides the text where its script changes.
-bool shape(const Face *face, const uint8_t *text, size_t size, bool is_leftward, Look look, void *own) {
-  // Where a part begins, and its script once a character has said which one it is.
-  size_t from = 0;
-  hb_script_t script = HB_SCRIPT_COMMON;
+// A part of a text in one script. Signs that stand in many scripts are in that of the letters before them, or behind them at the
+// start. Without any letter it is HB_SCRIPT_COMMON.
+typedef struct { size_t from, to; hb_script_t script; } Part;
+// Finds the parts in their order. The next text takes their room again.
+static size_t parts_of(const uint8_t *text, size_t size, const Part **out) {
+  static Part *parts;
+  static size_t room;
+  size_t count = 0;
   for (size_t i = 0, next; i < size; i = next) {
-    hb_script_t here = script_of(character_at(text, size, i, &next));
-    if (is_shared(here) || here == script) continue;
-    if (!is_shared(script)) {
-      if (!shape_part(face, text, size, from, i, script, is_leftward, look, own)) return false;
-      from = i;
+    hb_script_t script = script_of(character_at(text, size, i, &next));
+    if (is_shared(script)) script = HB_SCRIPT_COMMON;
+    Part *last = count ? &parts[count - 1] : NULL;
+    if (last && (script == HB_SCRIPT_COMMON || last->script == HB_SCRIPT_COMMON || last->script == script)) {
+      last->to = next;
+      if (script != HB_SCRIPT_COMMON) last->script = script;
+      continue;
     }
-    script = here;
+    if (count == room) {
+      Part *more = realloc(parts, (room * 2 + 16) * sizeof(Part));
+      if (!more) return 0;
+      parts = more;
+      room = room * 2 + 16;
+    }
+    parts[count++] = (Part){ i, next, script };
   }
-  return from == size || shape_part(face, text, size, from, size, script, is_leftward, look, own);
+  *out = parts;
+  return count;
+}
+
+bool shape(const Face *face, const uint8_t *text, size_t size, bool is_leftward, Look look, void *own) {
+  const Part *parts;
+  size_t count = parts_of(text, size, &parts);
+  // From left to right, a text that is written from the right begins with its last part.
+  for (size_t k = 0; k < count; k++) {
+    const Part *p = &parts[is_leftward ? count - 1 - k : k];
+    if (!shape_part(face, text, size, p->from, p->to, p->script, is_leftward, look, own)) return false;
+  }
+  return !size || count;
 }
 
 int32_t halved_width_of(const Face *face, uint32_t c) {
@@ -73,7 +96,7 @@ int32_t halved_width_of(const Face *face, uint32_t c) {
 
 // A glyph in units of the font, and what makes them those of a band.
 typedef struct { Band *band; double scale; } Outline;
-static Point place_of(const Outline *o, const FT_Vector *p) { return (Point){ (double)p->x * o->scale, -(double)p->y * o->scale }; }
+static BandPoint place_of(const Outline *o, const FT_Vector *p) { return (BandPoint){ (double)p->x * o->scale, -(double)p->y * o->scale }; }
 
 static int move_to(const FT_Vector *to, void *own) {
   Outline *o = own;
@@ -82,17 +105,17 @@ static int move_to(const FT_Vector *to, void *own) {
 }
 static int line_to(const FT_Vector *to, void *own) {
   Outline *o = own;
-  Point p = place_of(o, to);
+  BandPoint p = place_of(o, to);
   return band_line(o->band, &p, 1), 0;
 }
 static int conic_to(const FT_Vector *by, const FT_Vector *to, void *own) {
   Outline *o = own;
-  Point p[] = { place_of(o, by), place_of(o, to) };
+  BandPoint p[] = { place_of(o, by), place_of(o, to) };
   return band_line(o->band, p, 2), 0;
 }
 static int cubic_to(const FT_Vector *a, const FT_Vector *b, const FT_Vector *to, void *own) {
   Outline *o = own;
-  Point p[] = { place_of(o, a), place_of(o, b), place_of(o, to) };
+  BandPoint p[] = { place_of(o, a), place_of(o, b), place_of(o, to) };
   return band_line(o->band, p, 3), 0;
 }
 static const FT_Outline_Funcs WAYS = { move_to, line_to, conic_to, cubic_to, 0, 0 };

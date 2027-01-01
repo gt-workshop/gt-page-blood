@@ -234,7 +234,12 @@ export const ALL = {
   rtl: true,
   bright: true,
   paint: false,
+  moves: false,
 };
+/** Nothing but plain text, for runs that only want some of it. */
+export const NONE = Object.fromEntries(
+  Object.keys(ALL).map((kind) => [kind, kind === 'languages' ? [] : false])
+);
 
 function textOf(r, kinds) {
   const words = r.of(LINES).split(/\s+/);
@@ -289,14 +294,20 @@ function lookOf(r, kinds, base) {
       kinds.ligatures && r.chance(0.1)
         ? r.of([['cv05'], ['cv11', 'ss01']])
         : [],
-    space: kinds.spaces
+    // The cursor only is where somebody writes.
+    space: kinds.moves
       ? r.mostly([
-          [5, 'collapse'],
-          [2, 'keep'],
           [3, 'break'],
-          [0.5, 'lines'],
+          [1, 'keep'],
         ])
-      : 'collapse',
+      : kinds.spaces
+        ? r.mostly([
+            [5, 'collapse'],
+            [2, 'keep'],
+            [3, 'break'],
+            [0.5, 'lines'],
+          ])
+        : 'collapse',
     wraps: kinds.spaces ? r.chance(0.92) : true,
     breaks: kinds.spaces
       ? r.mostly([
@@ -314,7 +325,7 @@ function lookOf(r, kinds, base) {
         ...Object.fromEntries(
           Object.entries(look).filter(([key]) =>
             ['space', 'wraps', 'breaks', 'tab'].includes(key)
-              ? r.chance(0.05)
+              ? !kinds.moves && r.chance(0.05)
               : r.chance(0.3)
           )
         ),
@@ -368,14 +379,17 @@ const endsOf = (text) =>
 /** The text in parts: some of it in elements with looks of their own, with boxes and line breaks between. */
 function partsOf(r, kinds, text, look, depth = 0) {
   const parts = [];
-  const ends = endsOf(text);
+  // Nobody makes half of an emoji bold, or an accent without its letter. Two Arabic letters that are drawn as one have no
+  // edge between them in Chrome when they are in two texts.
+  const ends = endsOf(text).filter(
+    (end) => !/^ل[اأإآ]/.test(text.slice(end - 1))
+  );
   let from = 0;
   while (from < text.length) {
     const wanted =
       depth < 3 && (kinds.spans || kinds.boxes || kinds.breaks)
         ? from + 1 + r.below(r.of([4, 30, 200]))
         : text.length;
-    // Nobody makes half of an emoji bold, or an accent without its letter.
     const to = ends.find((end) => end >= wanted) ?? text.length;
     const some = text.slice(from, to);
     from = to;
@@ -396,7 +410,7 @@ function partsOf(r, kinds, text, look, depth = 0) {
       };
       if (kinds.paint && r.chance(0.7)) {
         open.paint = paintOf(r);
-        open.marked = !!(open.paint.fill || open.paint.stroke);
+        open.marked = !!open.paint.fill;
       }
       parts.push({ open }, ...partsOf(r, kinds, some, own, depth + 1), {
         close: true,
@@ -419,6 +433,9 @@ function partsOf(r, kinds, text, look, depth = 0) {
 export function paragraphOf(r, kinds = ALL) {
   const look = lookOf(r, kinds);
   const parts = partsOf(r, kinds, textOf(r, kinds), look);
+  // Nothing but spaces has no line in Chrome, and one in ours, where somebody can write.
+  if (!parts.some((part) => part.box || part.br || /\S/.test(part.text ?? '')))
+    parts.push({ text: 'a' });
   const text = parts
     .map((part) => part.text ?? (part.box || part.br ? ' ' : ''))
     .join('');
@@ -457,6 +474,12 @@ export function paragraphOf(r, kinds = ALL) {
     const [a, b] = [place(), place()].sort((x, y) => x - y);
     if (a < b) questions.push({ range: [a, b] });
   }
+  const STEPS = ['left', 'right', 'up', 'down', 'start', 'end'];
+  const ends = kinds.moves ? [0, ...endsOf(text)] : [];
+  for (let n = 0; kinds.moves && n < 6; n++)
+    questions.push({
+      moves: [r.of(ends), ...Array.from({ length: 12 }, () => r.of(STEPS))],
+    });
   // Chrome has a box only for elements that take room or have a background.
   const spans = parts.filter((part) => part.open).map((part) => part.open);
   const boxes = spans.flatMap((s, i) =>

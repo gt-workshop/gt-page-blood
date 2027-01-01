@@ -6,6 +6,8 @@ namespace view.native
 enum Deed {
     /// The element gets the focus that somebody else had until now.
     Focus(Way)
+    /// A field has got the focus because the mouse was pressed in it.
+    Unselect(u32)
     /// The mouse was pressed in a field, which has the focus by now.
     Press(u32)
     /// Selects the word below the mouse, for the menu of a field.
@@ -20,16 +22,21 @@ enum Deed {
     Start(u32)
     /// A dialog says what is wrong with one of its fields, or that nothing is.
     Correct(u32)
-    /// The mouse was released on an element, at this point of the window.
-    Release { element: u32, x: f64, y: f64 }
+    /// The mouse was released on an element, and a click comes of that.
+    Click { released: u32 }
     /// The list of a `select` opens or closes, or something else was chosen there.
     OpenList(u32)
     CloseList(u32)
     TellChoice(u32)
+    /// Something else is to be seen in an element now, because somebody or the program has scrolled it.
+    Scrolled(u32)
+    /// A text was dropped in a field, which has the focus by now.
+    Drop { field: u32, text: str }
 }
 fn Screen.carry_on(mut s: Screen, move d: Deed) needs { lines.Measure } {
     match move d {
         .Focus(way) => s.take_focus(way)
+        .Unselect(element) => s.unselect_field(element)
         .Press(element) => s.press_in_field(element)
         .PickWord(element) => s.select_word_in_field(element)
         .SelectAll(element) => s.select_field(element)
@@ -38,10 +45,12 @@ fn Screen.carry_on(mut s: Screen, move d: Deed) needs { lines.Measure } {
         .Change { element, was } => s.change_behavior(element, was)
         .Start(element) => s.give_focus(element, .Program)
         .Correct(element) => s.correct_field(element)
-        .Release { element, x, y } => s.leave_front(element, x, y)
+        .Click { released } => s.click_after(released)
         .OpenList(select) => s.open_list(select)
         .CloseList(select) => s.hide_popover(select, true)
         .TellChoice(select) => s.tell_choice(select)
+        .Scrolled(area) => s.watch_scroll(area)
+        .Drop { field, text } => s.change_field(field) { mut f => f.drop(text) }
     }
 }
 
@@ -66,12 +75,17 @@ fn Screen.go_on(mut s: Screen, move h: Happened) needs { host.Clipboard, lines.M
         .Copy => if !h.is_prevented { s.copy_from_field() }
         .Paste => if !h.is_prevented { s.paste_in_field() }
         .ContextMenu => if !h.is_prevented { s.want_own_menu(h.at) }
+        .Input | .Change => s.stop_objecting(h.at)
+        .Blur => {
+            s.stop_objecting(h.at)
+            s.leave_message(h.at)
+        }
         _ => ()
     }
 }
 
 /// A key goes to the field or the button that has the focus. Without a use for it there, it can move the focus, close what is
-/// in front or scroll, and only then it writes something.
+/// in front or scroll, and only then it writes something. What is left may stand in the app's menus.
 priv fn Screen.use_key(mut s: Screen, h: Happened) needs { lines.Measure } {
     let .Key(k) = h.event else { return }
     let at = s.focus.at
@@ -84,7 +98,7 @@ priv fn Screen.use_key(mut s: Screen, h: Happened) needs { lines.Measure } {
         _ => ()
     }
     if s.focused_guest() == view.NOWHERE && s.scroll_with_key(k) { return }
-    if !h.types.is_empty() { s.write(h.types) }
+    if h.types.is_empty() { s.controls.has_key_left = true } else { s.write(h.types) }
 }
 
 /// What a key does to the button, the link or the switch with the focus. False when it has no use for it.
@@ -94,8 +108,9 @@ priv fn Screen.use_key_on(mut s: Screen, element: u32, k: view.Key, types: str) 
     if n.tag is .Option { return s.use_key_in_list(element, k, types) }
     let kind = s.attr(element, .Type) ?? ""
     match (k.key, n.tag) {
-        ("Enter", .Button | .Summary) => s.press(element, .Keys)
         ("Enter", .A) => if s.attr(element, .Href) is .Some(_) { s.press(element, .Keys) } else { return false }
+        ("Enter", _) if is_for_system(k.held) => return false
+        ("Enter", .Button | .Summary) => s.press(element, .Keys)
         ("Enter", .Input) => s.press_enter(element)
         // A button looks pressed for as long as the key is down, and is pressed when it comes up.
         (" ", .Button | .Summary) => s.hold_down(element)
@@ -139,7 +154,7 @@ priv fn Screen.click(mut s: Screen, h: Happened) needs { lines.Measure } {
         let kind = s.attr(at, .Type) ?? ""
         match n.tag {
             .Button => return if s.sends_form(at, kind) { s.send_form(s.form_of(at)) } else { s.press_popover_button(at) }
-            .Input => return
+            .Input => return if kind == "file" { s.wish_for_files(at) } else { s.click_cross(at) }
             .A => if s.attr(at, .Href) is .Some(address) { return s.addresses.push(address) }
             .Label => if s.click_label(at, h) { return }
             .Summary => return s.turn_details(s.around(at))

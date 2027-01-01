@@ -6,10 +6,9 @@ priv fn function_to(mut k: Maker, t: script.syntax.Tree, node: u64, target: u32)
     let .Function(f) = t.nodes[node] else { return }
     let name = if f.name is .Some(own) { key_of(mut k, t, own) } else { take_name(mut k) }
     let function = k.plan.function_of[node] - 1
-    let code = add_job(mut k, function, node, .Function)
     let kind: Kind = match f.shape { .Plain => .Plain, .Arrow => .Arrow, .Method => .Method }
-    describe(mut k, code, kind, name, t.start(node), t.end(node))
-    put(mut k, .MakeFunction, target, code, 0)
+    add_job(mut k, function, node, .Function)
+    put(mut k, .MakeFunction, target, describe(mut k, kind, name, t.start(node), t.end(node)), 0)
 }
 /// The name that the next function gets when it has none.
 priv fn take_name(mut k: Maker) -> u32 {
@@ -17,13 +16,19 @@ priv fn take_name(mut k: Maker) -> u32 {
     k.name = NONE
     if name == NONE { script.machine.NAMES } else { name }
 }
-/// Says what a function is that is written later, and which registers of the current one it takes along.
-priv fn describe(mut k: Maker, code: u32, kind: Kind, name: u32, from: u64, to: u64) -> () {
-    let place = code.to_u64() - k.offsets.codes
-    let function = k.plan.functions.len()
-    for job in k.jobs { if job.code == place { function = job.function.to_u64() } }
-    let captures = [register_of(k, v) for v in k.plan.functions[function].captures]
-    k.program.codes[place] = Code { name, kind, captures: move captures, source: k.offsets.sources.to_u32(), from, to }
+/// Says what the function is that was just planned, and which registers of the current one it takes along. Answers with
+/// its number.
+priv fn describe(mut k: Maker, kind: Kind, name: u32, from: u64, to: u64) -> u32 {
+    let job = k.jobs[k.jobs.len() - 1]
+    let captures = [register_of(k, v) for v in k.plan.functions[job.function.to_u64()].captures.list]
+    k.program.codes[job.code] = Code { name, kind, captures: move captures, source: k.offsets.sources.to_u32(), from, to }
+    (k.offsets.codes + job.code).to_u32()
+}
+
+/// Says where the function that was just planned is until its first step has a place, when that isn't where its text starts.
+priv fn start_at(mut k: Maker, at: u64) -> () {
+    let code = k.jobs[k.jobs.len() - 1].code
+    k.program.codes[code].marks.push(Mark { step: 0, at })
 }
 
 /// Writes a function from its first step to its last.
@@ -35,13 +40,17 @@ priv fn write_job(mut k: Maker, t: script.syntax.Tree, job: Job) -> () {
     k.labels = []
     k.around = []
     k.closers = []
+    k.loose = []
     k.names = []
     k.answer = NONE
     k.nothing = NOWHERE
     k.name = NONE
-    k.at = k.code.from
+    k.at = if k.code.marks.is_empty() { k.code.from } else { k.code.marks[0].at }
     match job.kind {
-        .Program => write_program(mut k, t, job.node)
+        .Program | .StrictProgram => {
+            k.code.is_strict = job.kind == .StrictProgram
+            write_program(mut k, t, job.node)
+        }
         .Function => if t.nodes[job.node] is .Function(f) { write_function(mut k, t, job.node, f) }
         .Fields | .Statics => write_fields(mut k, t, job.node, job.kind == .Statics)
         .Constructor => write_constructor(mut k)
@@ -56,26 +65,40 @@ priv fn write_program(mut k: Maker, t: script.syntax.Tree, top: u64) -> () {
     take_captures(mut k)
     // The code of an `eval` takes the variables around it along, like a function.
     k.code.captures = [
-        k.plan.variables[v.to_u64()].register for v in k.plan.functions[k.function.to_u64()].captures
+        k.plan.variables[v.to_u64()].register for v in k.plan.functions[k.function.to_u64()].captures.list
     ]
     k.code.source = k.offsets.sources.to_u32()
     k.code.to = t.end(top)
     k.answer = take(mut k)
     load(mut k, k.answer, nothing_constant(k))
-    for v in script.copied(k.plan.scopes[(k.plan.scope_of[top] - 1).to_u64()].variables) {
-        let id = v.to_u64()
-        if is_global(k.plan, v) && k.plan.variables[id].binding == .Var {
-            put(mut k, .DeclareGlobal, 0, NONE, k.plan.variables[id].key)
-        }
-    }
+    start_globals(mut k, top)
     start_specials(mut k)
     open_scope(mut k, t, top)
     statements(mut k, t, body)
     put(mut k, .Return, k.answer, 0, 0)
 }
+/// Declares the variables and functions at the top of a program in their order. The functions get their values later.
+priv fn start_globals(mut k: Maker, top: u64) -> () {
+    let scope = (k.plan.scope_of[top] - 1).to_u64()
+    let names = [v.to_u64() for v in k.plan.scopes[scope].variables if is_global(k.plan, v)]
+    if k.plan.shared == .Vars {
+        // The code of an `eval` can't declare some names, and then it declares none.
+        for v in names {
+            let is_function = k.plan.variables[v].binding == .Function
+            put(mut k, .CheckGlobal, 0, if is_function { 1 } else { 0 }, k.plan.variables[v].key)
+        }
+    }
+    let has_variables = false
+    for v in names { if k.plan.variables[v].binding == .Var { has_variables = true } }
+    if has_variables { for v in names { declare_global(mut k, NONE, k.plan.variables[v].key) } }
+}
+/// Makes a property of the global object, which can only be deleted when it comes from an `eval`.
+priv fn declare_global(mut k: Maker, value: u32, key: u32) -> () {
+    put(mut k, .DeclareGlobal, if k.plan.shared == .Vars { 1 } else { 0 }, value, key)
+}
 /// Leaves room for what the function takes along.
 priv fn take_captures(mut k: Maker) -> () {
-    let count = k.plan.functions[k.function.to_u64()].captures.len().to_u32()
+    let count = k.plan.functions[k.function.to_u64()].captures.list.len().to_u32()
     let _ = take_row(mut k, count)
 }
 
@@ -93,16 +116,20 @@ priv fn write_function(mut k: Maker, t: script.syntax.Tree, node: u64, f: script
     }
     let _ = take_row(mut k, k.code.params)
     take_captures(mut k)
+    // The list of all further arguments is there from the start, so nothing that runs before it's used may take its
+    // register.
+    if f.params.len() > 0 && t.nodes[f.params[f.params.len() - 1]] is .Rest { k.code.rest = take(mut k) }
     let scope = (k.plan.scope_of[node] - 1).to_u64()
     start_specials(mut k)
     start_own_name(mut k, k.plan.scopes[scope].parent.to_u64())
-    start_params(mut k, t, scope, f.params)
-    start_functions(mut k, t, scope)
     if k.code.kind == .Class { run_fields(mut k, SELF, THIS) }
+    let body = (k.plan.bodies.lookup(node) ?? scope.to_u32()).to_u64()
+    start_params(mut k, t, scope, f.params, body != scope)
+    if body != scope { start_body(mut k, t, scope, body, f.params) }
+    start_functions(mut k, t, body)
     if f.is_generator { put(mut k, .Start, 0, 0, 0) }
     if t.nodes[f.body] is .Block(body) {
         statements(mut k, t, body)
-        k.at = t.end(f.body) - 1
         finish_function(mut k)
     } else {
         let result = evaluate(mut k, t, f.body)
@@ -168,14 +195,15 @@ priv fn start_own_name(mut k: Maker, scope: u64) -> () {
     }
 }
 
-/// Gives the parameters their arguments.
-priv fn start_params(mut k: Maker, t: script.syntax.Tree, scope: u64, params: Vec<u64>) -> () {
-    // A parameter that is only a name stays where its argument comes in, unless a default before it could read it.
+/// Gives the parameters their arguments. `has_body` says whether what the function does gets variables of its own.
+priv fn start_params(mut k: Maker, t: script.syntax.Tree, scope: u64, params: Vec<u64>, has_body: bool) -> () {
+    // A parameter that is only a name stays where its argument comes in, unless a default before it could read it, or
+    // what the function does needs the argument there after a default has changed the parameter.
     for i in 0..params.len() {
-        let name = if t.nodes[params[i]] is .Default { target, .. } { target } else { params[i] }
-        let variable = if t.nodes[name] is .Name { variable_of(k, name) } else { NONE }
-        if variable == NONE || k.plan.variables[variable.to_u64()].is_checked { continue }
-        k.plan.variables[variable.to_u64()].register = FIRST + i.to_u32()
+        let .Some(name) = plain_name(t, params[i]) else { continue }
+        let id = variable_of(k, name).to_u64()
+        if k.plan.variables[id].is_checked || has_body && k.plan.variables[id].is_changed { continue }
+        k.plan.variables[id].register = FIRST + i.to_u32()
     }
     take_scope(mut k, scope)
     start_scope(mut k, scope)
@@ -183,17 +211,21 @@ priv fn start_params(mut k: Maker, t: script.syntax.Tree, scope: u64, params: Ve
         let given = FIRST + i.to_u32()
         match t.nodes[params[i]] {
             .Default { target, value } => {
+                let before = k.at
                 default_to(mut k, t, target, value, given)
+                let after = std.mem.replace(mut k.at, before)
                 start_param(mut k, t, target, given)
+                k.at = after
             }
-            .Rest(target) => {
-                let list = take(mut k)
-                k.code.rest = list
-                start_param(mut k, t, target, list)
-            }
+            .Rest(target) => start_param(mut k, t, target, k.code.rest)
             _ => start_param(mut k, t, params[i], given)
         }
     }
+}
+/// The name that a parameter is, with a default or without.
+priv fn plain_name(t: script.syntax.Tree, param: u64) -> Option<u64> {
+    let name = if t.nodes[param] is .Default { target, .. } { target } else { param }
+    if t.nodes[name] is .Name { .Some(name) } else { .None }
 }
 priv fn start_param(mut k: Maker, t: script.syntax.Tree, target: u64, given: u32) -> () {
     let .Name = t.nodes[target] else { return take_apart(mut k, t, target, given, true) }
@@ -201,4 +233,31 @@ priv fn start_param(mut k: Maker, t: script.syntax.Tree, target: u64, given: u32
     let id = variable.to_u64()
     if k.plan.variables[id].register != given { return start_variable(mut k, variable, given) }
     if k.plan.variables[id].has_box() { put(mut k, .Box, given, 0, 0) }
+}
+/// Gives what a function does its own variables for the parameters. They go on with the registers of those that only the
+/// defaults know, where nobody keeps these.
+priv fn start_body(mut k: Maker, t: script.syntax.Tree, scope: u64, body: u64, params: Vec<u64>) -> () {
+    // What is only a name has its argument, even when a later default has changed the parameter.
+    for i in 0..params.len() {
+        let .Some(name) = plain_name(t, params[i]) else { continue }
+        let place = k.plan.scopes[body].names.find(key_of(mut k, t, name)).to_u64()
+        k.plan.variables[k.plan.scopes[body].variables[place].to_u64()].register = FIRST + i.to_u32()
+    }
+    for i in 0..k.plan.scopes[body].variables.len() {
+        let id = k.plan.scopes[body].variables[i].to_u64()
+        if k.plan.variables[id].binding != .Given { break }
+        if k.plan.variables[id].register == NONE {
+            // What comes out of a pattern stands in both scopes at the same place.
+            let register = register_of(k, k.plan.scopes[scope].variables[i])
+            if k.plan.variables[k.plan.scopes[scope].variables[i].to_u64()].has_box() {
+                let own = take(mut k)
+                put(mut k, .GetBox, own, register, 0)
+                register = own
+            }
+            k.plan.variables[id].register = register
+        }
+        if k.plan.variables[id].has_box() { put(mut k, .Box, k.plan.variables[id].register, 0, 0) }
+    }
+    take_scope(mut k, body)
+    start_scope(mut k, body)
 }

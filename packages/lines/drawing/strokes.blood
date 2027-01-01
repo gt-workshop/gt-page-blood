@@ -5,14 +5,19 @@ namespace lines.drawing
 /// A line that an element draws at its text.
 @derive(Copy, Eq, Show)
 pub struct Stroke {
-    /// The element, by the number of its span, which has to be marked: see [[lines.Span.is_marked]]. For the elements around
-    /// the whole paragraph it is 0.
+    /// The element, by the number of its span, which has to know of it: see [[lines.Span.is_decorated]]. For the elements
+    /// around the whole paragraph it is 0.
     pub span: u32 = 0
     /// Whether the line goes through the letters rather than under them.
     pub is_through: bool = false
     /// How far it is below the baseline if `text-underline-offset` says so, in points.
     pub offset: Option<f64> = .None
     pub color: styles.Color
+}
+/// The line that an element with such a style draws, if it has one.
+pub fn Stroke.of(s: styles.Style, span: u32) -> Option<Stroke> {
+    let d = s.paint.decoration
+    if d.under || d.through { .Some(.{ span, is_through: d.through, offset: s.ink.underline, color: d.color }) } else { .None }
 }
 
 /// A stroke on the screen, in its pixels. Where its top is isn't rounded yet.
@@ -27,10 +32,26 @@ struct Gap { left: f64, right: f64, top: f64, bottom: f64 }
 /// How far gaps are from the letters at most.
 priv const WIDEST_ROOM: f64 = 13.0
 
+/// Paints the lines under a part of a piece, or those through it.
+fn paint_strokes(
+    mut c: paint.Canvas, l: lines.Layout, at: Place, strokes: [Stroke], share: Share, is_through: bool
+) needs { lines.Measure } {
+    let gaps: Vec<Gap> = []
+    for s in strokes {
+        if s.is_through != is_through { continue }
+        let b = bar_of(l, at, s)
+        if !is_through { add_gaps(l, at, b, share.wanted, mut gaps) }
+        if share.edges is .Some((left, right)) {
+            b.left = std.num.max(b.left, nearest_pixel(left))
+            b.right = std.num.min(b.right, nearest_pixel(right))
+        }
+        paint_bar(mut c, b, gaps, share.ink ?? s.color, l.scale())
+    }
+}
 /// Where a stroke goes at a piece.
-fn bar_of(l: lines.Layout, n: u64, p: lines.Piece, x: f64, y: f64, s: Stroke) -> Bar {
-    let scale = l.scale()
-    let left = units(x + p.left, scale).to_f64() / 64.0
+fn bar_of(l: lines.Layout, at: Place, s: Stroke) -> Bar {
+    let (p, scale) = (at.p, l.scale())
+    let left = units(at.x + p.left, scale).to_f64() / 64.0
     let bar = Bar {
         left, right: left + units(p.width, scale).to_f64() / 64.0, top: 0.0
         thickness: std.num.max(l.look_in(s.span).size * scale / 10.0, 1.0)
@@ -38,11 +59,11 @@ fn bar_of(l: lines.Layout, n: u64, p: lines.Piece, x: f64, y: f64, s: Stroke) ->
     let ascent = l.metrics_of(s.span).ascent
     if s.is_through {
         // It goes through the middle of small letters as they are in the element, wherever this text stands.
-        let top = standing(l, n, p, y).to_f64() / 64.0 - l.metrics_of(p.span).ascent
+        let top = standing(l, at).to_f64() / 64.0 - l.metrics_of(p.span).ascent
         return Bar { top: top + 2.0 * ascent / 3.0 - bar.thickness / 2.0, ..bar }
     }
     // It stays below the baseline of the element, even where letters are raised.
-    let base = units(y + l.lines[n].baseline + (l.drop_of(n, s.span) ?? p.drop), scale).to_f64() / 64.0
+    let base = units(at.y + l.lines[at.n].baseline + (l.drop_of(at.n, s.span) ?? p.drop), scale).to_f64() / 64.0
     let room = match s.offset {
         .Some(by) => std.f64.round(by * scale)
         .None => std.num.max(std.f64.ceil(bar.thickness / 2.0), 1.0)
@@ -50,18 +71,19 @@ fn bar_of(l: lines.Layout, n: u64, p: lines.Piece, x: f64, y: f64, s: Stroke) ->
     Bar { top: base + room, ..bar }
 }
 
-/// Adds the gaps in a bar to those of the bars before it. `baseline` is that of the text.
-fn add_gaps(l: lines.Layout, p: lines.Piece, b: Bar, baseline: f64, mut gaps: Vec<Gap>) needs { lines.Measure } {
-    let scale = l.scale()
+/// Adds the gaps that some letters need in a bar to those of the bars before it.
+priv fn add_gaps(l: lines.Layout, at: Place, b: Bar, wanted: lines.Wanted, mut gaps: Vec<Gap>) needs { lines.Measure } {
+    let (p, scale) = (at.p, l.scale())
+    let baseline = standing(l, at).to_f64() / 64.0
     let look = l.look_of(p)
     let own = lines.Measure.font_of(look, scale)
     let room = std.num.min(b.thickness, WIDEST_ROOM)
     // What touches less than half a pixel of it doesn't count.
     let (over, under) = (b.top + 0.5, b.top + b.thickness - 0.5)
     let found: Vec<f64> = []
-    for r in l.runs_of(p) {
+    for r in l.runs_of(p, wanted) {
         found.clear()
-        let spacing = if r.font is .None { look.spacing * scale } else { 0.0 }
+        let spacing = if r.font is .None { r.spacing * scale } else { 0.0 }
         ask(r, own, over - baseline, under - baseline, spacing, mut found)
         let left = b.left + (r.left - p.left) * scale
         for i in 0..found.len() / 2 {
@@ -79,7 +101,7 @@ priv fn ask(r: lines.Run, own: u32, over: f64, under: f64, spacing: f64, mut fou
 priv fn nearest_pixel(at: f64) -> f64 { std.f64.floor(at + 0.5) }
 
 /// Paints what the gaps leave of a bar.
-fn paint_bar(mut c: paint.Canvas, b: Bar, gaps: Vec<Gap>, color: styles.Color, scale: f64) {
+priv fn paint_bar(mut c: paint.Canvas, b: Bar, gaps: Vec<Gap>, color: styles.Color, scale: f64) {
     let top = nearest_pixel(b.top)
     let bottom = top + std.num.max(std.f64.floor(b.thickness), 1.0)
     while top < bottom {

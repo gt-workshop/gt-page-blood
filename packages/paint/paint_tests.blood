@@ -29,6 +29,16 @@ test "a box is on whole pixels" {
     assert rect(0.3, 0.6, 9.9, 0.5).snapped(1.0) == rect(0.0, 1.0, 10.0, 0.0)
 }
 
+test "something is found on every pixel that it has a part of" {
+    let c = Canvas.new()
+    c.spot(rect(10.3, 10.0, 20.0, 20.0), 7)
+    assert c.find(10.0, 15.0) is .None && c.find(10.0, 15.0, 0.5) == .Some(7) && c.find(9.5, 15.0, 0.5) is .None
+    assert c.find(30.0, 15.0, 0.5) == .Some(7) && c.find(30.5, 15.0, 0.5) is .None
+    // A clip ends in the same way, and a round corner leaves out the pixels beyond it.
+    c.clip(rect(0.0, 0.0, 20.2, 50.0), .{}) { mut c => c.spot(rect(10.0, 10.0, 20.0, 20.0), 8, .{ top_left: 10.0 }) }
+    assert c.find(20.0, 15.0, 0.5) == .Some(8) && c.find(20.5, 15.0, 0.5) == .Some(7) && c.find(10.5, 10.5, 0.5) == .Some(7)
+}
+
 test "a border is part of the background's mark when all sides are alike" {
     let c = Canvas.new()
     let style = styles.Style {}
@@ -116,6 +126,21 @@ test "the line around an element follows its corners" {
     assert all[0].corners.top_left == 9.0 && all[0].corners.top_right == 0.0
 }
 
+test "the line that a browser draws by itself is half inside, and has a light one around it" {
+    let c = Canvas.new()
+    let style = styles.Style {}
+    style.paint.outline = styles.Outline { width: 1.0, color: LINE, is_auto: true }
+    c.outline(rect(20.0, 20.0, 60.0, 40.0), style, 2.0)
+    style.frame.border = same(1.0)
+    style.paint.radius.top_left = styles.px(8.0)
+    c.outline(rect(20.0, 20.0, 60.0, 40.0), style, 2.0)
+    let all = fills(c)
+    // Each is where Chrome has it.
+    assert [f.at for f in all] == [rect(18.0, 18.0, 64.0, 44.0), rect(19.0, 19.0, 62.0, 42.0), rect(19.0, 19.0, 62.0, 42.0), rect(20.0, 20.0, 60.0, 40.0)]
+    assert [f.line for f in all] == [2.0, 2.0, 2.0, 2.0] && all[0].line_color == styles.WHITE && all[1].line_color == LINE
+    assert [f.corners.top_left for f in all] == [4.0, 4.0, 9.0, 8.0] && all[3].corners.top_right == 4.0
+}
+
 test "text is kept together, and clips end" {
     let c = Canvas.new()
     c.clip(rect(0.0, 0.0, 5.0, 5.0), round(0.0)) { mut c =>
@@ -158,6 +183,40 @@ test "changes are applied from the inside out" {
     assert all[1].color == styles.Color { r: 0.5, g: 0.5, b: 0.5 }
     assert all[2].color == styles.BLACK
     assert c.marks[1] is .Text(t) && t.x == 12.0 && t.baseline == 14.0 && t.scale == 2.0 && t.color.a == 0.1
+}
+
+test "the color that falls behind a picture fades with it" {
+    let c = Canvas.new()
+    let picture = Picture { at: rect(0.0, 0.0, 10.0, 10.0), picture: 0, seen: 0.5, behind: styles.Color { a: 0.5, ..styles.BLACK } }
+    c.change(Change { seen: 0.5 }) { mut c => c.add(.Picture(picture.clone())) }
+    assert c.marks[0] is .Picture(p) && p.seen == 0.25 && p.behind.a == 0.25
+}
+
+test "a box without a color doesn't count as the first that is half seen" {
+    let c = Canvas.new()
+    c.change(Change { seen: 0.5, behind: .Some(styles.WHITE) }) { mut c =>
+        c.fill(rect(0.0, 0.0, 9.0, 9.0), styles.CLEAR)
+        c.fill(rect(0.0, 0.0, 9.0, 9.0), styles.BLACK)
+        c.fill(rect(0.0, 0.0, 5.0, 5.0), styles.BLACK)
+    }
+    let all = fills(c)
+    assert all.len() == 2 && all[0].color == styles.Color { a: 0.5, ..styles.BLACK } && all[1].color.r == 0.5
+}
+
+test "a mark of another canvas brings its words, its font and its picture" {
+    let (from, to) = (Canvas.new(), Canvas.new())
+    let font = from.fonts.number(Font { family: "Code", weight: 400 })
+    from.text("one", 0.0, 10.0, 20.0, font, 13.0, styles.BLACK)
+    from.text("two", 20.0, 10.0, 20.0, font, 13.0, styles.BLACK)
+    from.add(.Picture(Picture { at: rect(0.0, 0.0, 5.0, 5.0), picture: from.pictures.file(File { name: "/b.png" }) }))
+    let other = to.fonts.number(Font { family: "Katagami Text", weight: 700 })
+    let _ = to.pictures.file(File { name: "/a.png" })
+    to.text("zero", 0.0, 10.0, 20.0, other, 13.0, styles.BLACK)
+    to.repeat(from, from.marks[1])
+    to.repeat(from, from.marks[2])
+    assert to.words == "zerotwo" && to.marks[1] is .Text(t) && to.words_of(t) == "two" && t.x == 20.0
+    assert to.marks[1] is .Text(t) && to.fonts.all[t.font.to_u64()].family == "Code"
+    assert to.marks[2] is .Picture(p) && to.pictures.all[p.picture.to_u64()] is .File(f) && f.name == "/b.png"
 }
 
 test "the same font has the same number" {

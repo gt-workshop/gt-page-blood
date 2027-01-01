@@ -13,10 +13,12 @@ pub struct Controls {
     /// Whether what is copied now is taken out.
     priv cuts: bool = false
     /// The field whose cursor should be in sight.
-    priv reveals: u32 = view.NOWHERE
+    priv reveals: Option<Revealed> = .None
     /// The field in which the button of the mouse was pressed, and when.
     priv pressed: u32 = view.NOWHERE
     priv pressed_at: f64 = 0.0
+    /// The field whose corner is held.
+    priv stretched: Option<Stretched> = .None
     /// When its text has scrolled last because the mouse was near its edge.
     priv scrolled_at: f64 = 0.0
     /// Since when the cursor stands where it is. It blinks from then on. And whether the window shows it right now.
@@ -26,11 +28,17 @@ pub struct Controls {
     is_away: bool = false
     /// The button that Space holds down.
     held_down: u32 = view.NOWHERE
+    /// Whether nobody had a use for the last key, so that it may stand in the app's menus.
+    has_key_left: bool = false
+    /// The slider whose handle is held.
     priv pulled: Option<Pulled> = .None
     /// What the window gives elements beside the program. See [[Screen.give]].
     given: Map<u32, Vec<view.Given>> = Map.new()
 }
 
+/// A field whose cursor somebody has to see, and how to scroll there.
+@derive(Copy)
+struct Revealed { element: u32, how: fields.Reveal }
 /// A field, with what it held before somebody changed it. The program hears of such a change once they go elsewhere.
 struct Written { element: u32, field: fields.Field, before: Option<str> = .None, proof: spelling.Proof = spelling.Proof.new() }
 
@@ -39,8 +47,9 @@ pub fn Screen.field(s: Screen, element: u32) -> Option<view fields.Field> { s.co
 /// Where the text of a field is seen now, without its border and its padding. [[fields.Field]] counts from there.
 pub fn Screen.field_place(s: Screen, element: u32) -> Option<paint.Rect> {
     let p = s.layout.plan()
-    let i = p.box_of(s.elements.node(element))
-    if i == view.NOWHERE { .None } else { .Some(p.room(s.looks, i)) }
+    let node = s.elements.node(element)
+    let i = p.box_of(node)
+    if i == view.NOWHERE { .None } else { .Some(text_room(s.tree, node, p.style(s.looks, i), p.room(s.looks, i), s.window.scale)) }
 }
 fn Controls.field_of(c: Controls, element: u32) -> Option<view fields.Field> { .Some(c.fields[c.index_of(element)?].field) }
 fn Controls.written(c: Controls, element: u32) -> Option<view Written> { .Some(c.fields[c.index_of(element)?]) }
@@ -83,7 +92,15 @@ fn Screen.follow_fields(mut s: Screen) needs { lines.Measure } {
             continue
         }
         s.controls.fields[i].field.allow(rules_for(s.tree, node))
-        if s.tree.attr(node, .Value) is .Some(value) && s.controls.fields[i].field.set(value) { s.controls.fields[i].proof.reset() }
+        if s.tree.attr(node, .Value) is .Some(value) && s.controls.fields[i].field.set(value) {
+            s.controls.fields[i].proof.reset()
+            s.repaint()
+            // Who has written there sees the cursor once the program has answered, wherever it is then.
+            if s.controls.reveals is .Some(r) && r.element == s.controls.fields[i].element {
+                s.controls.fields[i].field.reveal(r.how)
+                s.follow_cursor(i)
+            }
+        }
         i += 1
     }
 }
@@ -91,8 +108,9 @@ fn Screen.follow_fields(mut s: Screen) needs { lines.Measure } {
 /// Gets the fields ready to be painted, where they are now. This is right once everything has settled.
 fn Screen.show_fields(mut s: Screen) needs { lines.Measure } {
     s.fit_fields()
-    let element = std.mem.replace(mut s.controls.reveals, view.NOWHERE)
-    if s.cursor_place(element) is .Some(at) { s.show_rect(s.around(element), at, .To(.Nearest), 0.0) }
+    if std.mem.take(mut s.controls.reveals) is .Some(r) && s.cursor_place(r.element) is .Some(at) {
+        s.show_rect(s.around(r.element), at, match r.how { .Nearest => .To(.Nearest), .Center => .Needed, .Middle => .To(.Center) }, 0.0)
+    }
     s.controls.is_cursor_shown = s.shows_cursor()
     if !s.is_field(s.focus.at) { return }
     let (is_fixed, is_composing) = if s.field(s.focus.at) is .Some(f) { (f.rules.is_fixed, f.marked is .Some(_)) } else { (true, false) }
@@ -123,8 +141,8 @@ priv fn Screen.room_for_text(s: Screen, node: u32) -> Option<fields.Room> {
     let p = s.layout.plan()
     let i = p.box_of(node)
     if i == view.NOWHERE { return .None }
-    let (box, room) = (p.seen(i), p.room(s.looks, i))
     let style = p.style(s.looks, i)
+    let (box, room) = (p.seen(i), text_room(s.tree, node, style, p.room(s.looks, i), s.window.scale))
     .Some(fields.Room {
         look: if s.tree.nodes[node.to_u64()].tag is .Textarea { s.layout.families().look(style.letters) } else { s.layout.families().look_in_field(style) }
         rules: lines.Rules { balance: .Auto, most_lines: 0, has_ellipsis: false, ..layout.rules_of(style, s.window.scale) }

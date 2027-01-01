@@ -4,12 +4,11 @@ namespace doc.native
 priv const WIDTH: u64 = 12
 
 /// A page where a line ends after every 12 letters and after a break.
-@derive(Copy)
-priv struct Even { doc: doc.Node }
+priv struct Even { doc: doc.Node, hidden: Hidden = .{} }
 impl Places for Even {
     fn lines(mut e: Even, p: doc.Pool, start: u64) -> Vec<Line> { lines_from(p, e.doc, start) }
     fn nearest(mut e: Even, p: doc.Pool, piece: Piece, x: f64) -> u64 {
-        std.num.min(piece.from + ((x - piece.left) / 10.0 + 0.5).floor().to_u64(), piece.to)
+        edge_before(p, e.doc, std.num.min(piece.from + ((x - piece.left) / 10.0 + 0.5).floor().to_u64(), piece.to))
     }
     fn cursor(mut e: Even, p: doc.Pool, place: Place) -> Rect {
         let pos = place.stop.pos()
@@ -25,7 +24,7 @@ impl Places for Even {
         found
     }
     fn page_step(e: Even) -> f64 { 100.0 }
-    fn can_scroll(e: Even, scroll: Scroll) -> bool { false }
+    fn can_scroll(e: Even, scroll: typing.Scroll) -> bool { false }
     /// The blocks are below each other, each with a whole number of lines.
     fn hit(mut e: Even, p: doc.Pool, x: f64, y: f64) -> Option<Hit> {
         if x < 0.0 || x > 200.0 || y < 0.0 { return .None }
@@ -33,11 +32,13 @@ impl Places for Even {
         for i in 0..p.count(e.doc) {
             let n = p.child(e.doc, i)
             let after = pos + p.size(n)
-            let lines: Vec<Line> = if p.type_of(n).is_textblock() { lines_from(p, e.doc, pos + 1) } else { [line_of(pos, after)] }
+            let is_text = p.type_of(n).is_textblock()
+            let lines: Vec<Line> = if is_text { lines_from(p, e.doc, pos + 1) } else { [line_of(pos, after)] }
             if y < top + lines.len().to_f64() * 20.0 {
                 let line = lines[((y - top) / 20.0).floor().to_u64()]
-                let letter = std.num.min((x / 10.0 + 0.5).floor().to_u64(), line.to - line.from)
-                return .Some(Hit { pos: line.from + letter, inside: .Some(pos), side: if x > letter.to_f64() * 10.0 { 1 } else { -1 } })
+                let at = edge_before(p, e.doc, std.num.min(line.from + (x / 10.0 + 0.5).floor().to_u64(), line.to))
+                let side: i32 = if x > (at - line.from).to_f64() * 10.0 { 1 } else { -1 }
+                return .Some(Hit { pos: at, inside: .Some(pos), side })
             }
             top += lines.len().to_f64() * 20.0
             pos = after
@@ -48,6 +49,7 @@ impl Places for Even {
         let .Some(hit) = e.hit(p, x, y) else { return false }
         from <= hit.pos && hit.pos <= to
     }
+    fn hidden(e: Even) -> Hidden { e.hidden.clone() }
 }
 priv fn lines_from(p: doc.Pool, d: doc.Node, start: u64) -> Vec<Line> {
     let out: Vec<Line> = []
@@ -55,7 +57,7 @@ priv fn lines_from(p: doc.Pool, d: doc.Node, start: u64) -> Vec<Line> {
     let (from, pos) = (start, start)
     while pos < end {
         let is_break = p.node_at(d, pos) is .Some(n) && p.type_of(n) is .HardBreak
-        if is_break || pos == from + WIDTH {
+        if is_break || pos >= from + WIDTH && p.is_edge(d, pos) {
             out.push(line_of(from, pos))
             from = if is_break { pos + 1 } else { pos }
         }
@@ -64,15 +66,22 @@ priv fn lines_from(p: doc.Pool, d: doc.Node, start: u64) -> Vec<Line> {
     out.push(line_of(from, end))
     out
 }
+/// The edge of a letter that is at a position or in front of it.
+priv fn edge_before(p: doc.Pool, d: doc.Node, pos: u64) -> u64 {
+    let at = pos
+    while !p.is_edge(d, at) { at -= 1 }
+    at
+}
 priv fn line_of(from: u64, to: u64) -> Line {
     Line { from, to, pieces: [Piece { from, to, left: 0.0, right: (to - from).to_f64() * 10.0 }] }
 }
 
 /// Somebody who writes in a document.
-struct Writer { pool: doc.Pool, state: doc.State, hands: Hands, now: u64 = 0 }
+struct Writer { pool: doc.Pool, state: doc.State, hands: Hands, now: u64 = 0, can_drag: bool = true }
 
-/// What is selected after some keys such as `Shift+ArrowLeft End`. The document is written as
-/// `some text|{image}|a {object}|> quote|# code`, and what is selected before as `3`, `1-3` or `node 4`.
+/// What is selected after some keys such as `Shift+ArrowLeft End`. The document is written as `some text|{image}|a {object}|> quote|
+/// # code|= component|+ closed accordion|~ tab that isn't open`, and what is selected before as `3`, `1-3` or `node 4`. A picture
+/// can have an address, as in `{image a.png}`. In a text there can also be a `{picture}` and a `{break}`.
 priv fn pressed(text: str, selection: str, names: str) -> str {
     let w = writer(text, selection)
     w.press(names)
@@ -81,51 +90,85 @@ priv fn pressed(text: str, selection: str, names: str) -> str {
 priv fn writer(text: str, selection: str) -> Writer {
     let p = doc.Pool.new()
     let blocks: Vec<doc.Node> = []
-    for part in text.split("|") {
-        blocks.push(match part {
-            "{image}" => p.node(.Image { src: "a.png", alt: .None, title: .None }, [])
-            "{rule}" => p.node(.HorizontalRule, [])
-            _ if part.starts_with("> ") => {
-                let inside = paragraph(mut p, part[2..].clone())
-                p.node(.Blockquote, [inside])
-            }
-            _ if part.starts_with("# ") => {
-                let inside = words(mut p, part[2..].clone())
-                p.node(.CodeBlock(""), move inside)
-            }
-            _ => paragraph(mut p, part)
-        })
-    }
+    for part in text.split("|") { blocks.push(block(mut p, part)) }
     let d = p.node(.Doc(.Mdx), move blocks)
     let state = doc.State.new(p, d)
     let numbers: Vec<u64> = [part.parse_u64() ?? 0 for part in selection.replace("node ", "").split("-")]
-    state.selection = if selection.starts_with("node ") { .Node { from: numbers[0], to: numbers[0] + 1 } } else {
-        .Text { anchor: numbers[0], head: numbers[numbers.len() - 1] }
-    }
+    let node: Option<doc.Selection> = if selection.starts_with("node ") { p.select_node(d, numbers[0]) } else { .None }
+    state.selection = node ?? .Text { anchor: numbers[0], head: numbers[numbers.len() - 1] }
     let hands = Hands.new(p, Shown { doc: d, selection: state.selection })
+    hands.system = .Mac
     Writer { pool: move p, state: move state, hands: move hands }
+}
+priv fn block(mut p: doc.Pool, part: str) -> doc.Node {
+    match part {
+        "{image}" => p.node(.Image { src: "a.png", alt: .None, title: .None }, [])
+        _ if part.starts_with("{image ") => p.node(.Image { src: part[7..part.len() - 1].clone(), alt: .Some("Words"), title: .None }, [])
+        "{rule}" => p.node(.HorizontalRule, [])
+        _ if part.starts_with("= ") => component(mut p, "Note", part[2..].clone())
+        // An accordion that is closed, and a tab that isn't open.
+        _ if part.starts_with("+ ") => component(mut p, "Accordion", part[2..].clone())
+        _ if part.starts_with("~ ") => component(mut p, "Tab", part[2..].clone())
+        _ if part.starts_with("> ") => {
+            let inside = block(mut p, part[2..].clone())
+            p.node(.Blockquote, [inside])
+        }
+        _ if part.starts_with("# ") => {
+            let inside = words(mut p, part[2..].clone())
+            p.node(.CodeBlock(""), move inside)
+        }
+        _ => paragraph(mut p, part)
+    }
 }
 priv fn paragraph(mut p: doc.Pool, text: str) -> doc.Node {
     let inside = words(mut p, text)
     p.node(.Paragraph, move inside)
 }
+priv fn component(mut p: doc.Pool, name: str, text: str) -> doc.Node {
+    let inside = paragraph(mut p, text)
+    p.node(.MdxComponent(doc.Element { name: name.clone(), open: "<$name>", close: "</$name>" }), [inside])
+}
+/// What is hidden of a document that [[writer]] has written.
+priv fn hidden_in(p: doc.Pool, d: doc.Node) -> Hidden {
+    let h = Hidden {}
+    let pos: u64 = 0
+    for i in 0..p.count(d) {
+        let n = p.child(d, i)
+        let after = pos + p.size(n)
+        if p.kind(n) is .MdxComponent(e) {
+            if e.name == "Tab" { h.add(pos, after) }
+            if e.name == "Accordion" { h.add(pos + 1, after - 1) }
+        }
+        pos = after
+    }
+    h
+}
 priv fn words(mut p: doc.Pool, text: str) -> Vec<doc.Node> {
     let out: Vec<doc.Node> = []
-    for part in text.replace("{", "|{").replace("}", "|").replace("[", "|[").replace("]", "|").split("|") {
+    for part in text.replace("{", "|{").replace("}", "|").replace("[", "|[").replace("]", "|").replace("<", "|<").replace(">", "|").split("|") {
         match part {
             "" => {}
+            _ if part.starts_with("<") => {
+                let link = p.mark_set([.Link { href: "#a", title: .None }])
+                out.push(p.text_node(part[1..].clone(), link))
+            }
             _ if part.starts_with("[") => {
                 let inside = p.words(part[1..].clone())
                 out.push(p.node(.MdxSpan(doc.Element { name: "b", open: "<b>", close: "</b>" }), [inside]))
             }
             "{object" => out.push(p.node(.GoogleObject { id: "1", label: "Chart" }, []))
             "{break" => out.push(p.node(.HardBreak, []))
+            "{strong break" => {
+                let (line, marks) = (p.node(.HardBreak, []), p.mark_set([.Strong]))
+                out.push(p.with_marks(line, marks))
+            }
+            "{picture" => out.push(p.node(.GoogleImage { src: "a.png", alt: "", id: "1", width: .None, height: .None }, []))
             _ => out.push(p.words(part))
         }
     }
     out
 }
-priv fn Writer.press(mut w: Writer, names: str) {
+fn Writer.press(mut w: Writer, names: str) {
     for name in names.split(" ") {
         let k = doc.KeyPress { key: name.clone() }
         for part in name.split("+") {
@@ -138,17 +181,18 @@ priv fn Writer.press(mut w: Writer, names: str) {
             }
         }
         let before = w.shown()
-        let even = Even { doc: w.state.doc }
-        if move w.hands.press(mut even, mut w.pool, before, k) is .Edit(tr) { w.state.apply(mut w.pool, mut tr, 0) }
+        let page = w.page()
+        if move w.hands.press(mut page, mut w.pool, before, k) is .Edit(tr) { w.state.apply(mut w.pool, mut tr, 0) }
         w.hands.follow(w.pool, before, w.shown())
     }
 }
-priv fn Writer.write(mut w: Writer, text: str) {
+fn Writer.write(mut w: Writer, text: str) {
     let before = w.shown()
     if move write(mut w.pool, before, text) is .Edit(tr) { w.state.apply(mut w.pool, mut tr, 0) }
     w.hands.follow(w.pool, before, w.shown())
 }
-fn Writer.shown(w: Writer) -> Shown { Shown { doc: w.state.doc, selection: w.state.selection } }
+fn Writer.page(w: Writer) -> Even { Even { doc: w.state.doc, hidden: hidden_in(w.pool, w.state.doc) } }
+fn Writer.shown(w: Writer) -> Shown { Shown { doc: w.state.doc, selection: w.state.selection, can_drag: w.can_drag } }
 fn Writer.selected(w: Writer) -> str {
     match w.state.selection {
         .Text { anchor, head } => if anchor == head { "$head" } else { "$anchor-$head" }
@@ -167,6 +211,27 @@ test "words end before the next block, whatever is at the end of this one" {
     assert pressed("ab|{object}|cd ef", "6", "ArrowRight") == "8"
     assert pressed("ab|cd ef", "1", "Alt+ArrowRight Alt+ArrowRight Alt+ArrowRight") == "7"
     assert pressed("ab|cd ef", "10", "Alt+ArrowLeft Alt+ArrowLeft Alt+ArrowLeft") == "3"
+}
+test "on Windows and Linux, Control goes by words and leaves its letters to the program" {
+    let w = writer("one two|three", "1")
+    w.hands.system = .Linux
+    w.press("Control+ArrowRight")
+    assert w.selected() == "4"
+    w.press("Control+n Control+h Control+k")
+    assert w.selected() == "4" && w.text() == "one two|three"
+    w.press("End Control+Shift+ArrowLeft Control+Backspace")
+    assert w.selected() == "5" && w.text() == "one |three"
+    w.press("Control+End")
+    assert w.selected() == "12"
+}
+test "keys go past what nobody can see" {
+    for (from, key, to) in [
+        ("2", "ArrowRight", "14"), ("14", "ArrowLeft", "2"), ("1", "ArrowDown", "14"), ("15", "ArrowUp", "2")
+        ("2", "Alt+ArrowRight", "14"), ("14", "Alt+ArrowLeft", "2"), ("2", "Shift+ArrowRight", "2-14"), ("14", "Shift+ArrowUp", "14-1")
+    ] { std.test.assert_eq_str(key, pressed("a|+ b|~ c|d", from, key), to) }
+    // At the end is nothing but the controls of the accordion. A cursor in it is where the next text starts.
+    assert pressed("a|+ b", "1", "Meta+ArrowDown") == "1"
+    assert pressed("a|+ b|c", "5", "ArrowRight") == "10"
 }
 test "text right after a component goes into it" {
     let w = writer("ab [cd] e", "8")
@@ -196,6 +261,35 @@ test "up and down keep the place in the line, also over what is deleted" {
 test "from a break at the start of a text, ProseMirror starts at the text after it" {
     assert pressed("{break}ab|cd ef", "1", "ArrowDown") == "6"
     assert pressed("{break}ab|cd ef", "2", "ArrowUp") == "1"
+    assert pressed("{break}{break}ab|cd ef", "2", "ArrowDown") == "7"
+}
+test "ProseMirror doesn't find what it hides in marks that start behind the cursor" {
+    assert pressed("{strong break}ab|cd ef", "1", "ArrowDown") == "6"
+    assert pressed("|{strong break}ab|cd ef", "1-3", "Shift+ArrowDown") == "1-4"
+    assert pressed("{break}{strong break}ab|cd ef", "2", "ArrowDown") == "3"
+    assert pressed("{strong break}{break}ab|cd ef", "2", "ArrowDown") == "7"
+    // Chrome itself goes into the mark.
+    assert pressed("{break}{strong break}ab|cd ef", "3", "ArrowUp ArrowDown") == "7"
+}
+test "beside a component that comes right after a line break, the cursor is where Chrome has it" {
+    for (from, key, to) in [
+        // A selection ends in front of the component, but a cursor there is in front of its controls, where ProseMirror reads
+        // the start of the text behind them.
+        ("2", "Control+Shift+f", "2-3"), ("3-1", "Alt+Shift+ArrowDown", "4"), ("5-3", "Alt+ArrowUp", "4")
+        ("3-1", "Alt+ArrowDown", "7")
+        // Chrome doesn't know that it is in this line, and finds it as the next one.
+        ("3", "ArrowDown", "4")
+        // ProseMirror takes the cursor to the text before the line break first.
+        ("4", "ArrowLeft", "1"), ("4", "Meta+Shift+ArrowLeft", "2-1")
+    ] { std.test.assert_eq_str("$from $key", pressed("a{break}[one]{break}b c|d", from, key), to) }
+    // From the end of a mark, it goes on into the component.
+    assert pressed("a{strong break}[b]|c", "3", "Shift+ArrowDown") == "4-9"
+    assert pressed("a{strong break}[b]|c", "5-3", "Shift+ArrowDown") == "5"
+}
+test "between two components, the cursor is at the end of the first one" {
+    assert pressed("a[one]|[two][three]", "13-15", "ArrowLeft") == "12"
+    assert pressed("a[one]|[two][three]", "14", "Shift+ArrowRight") == "15"
+    assert pressed("a[one]|[two][three]", "20", "Control+Alt+f") == "20"
 }
 test "an empty block that is cut away leaves everything else as it is" {
     let w = writer("ab||> cd", "3")
@@ -207,6 +301,15 @@ test "an empty block that is cut away leaves everything else as it is" {
     // What was cut with several keys comes back as a whole.
     w.press("Meta+ArrowRight Control+y")
     assert w.text() == "abcd\n\n"
+}
+test "a rule that comes next is cut by itself, and a component stays without its text" {
+    let w = writer("ab|{rule}|cd", "3")
+    w.press("Control+k")
+    assert w.text() == "ab|cd" && w.selected() == "3"
+    let w = writer("ab|= |> > cd", "6")
+    w.press("Control+k")
+    assert w.pool.count(w.state.doc) == 3 && w.pool.count(w.pool.child(w.state.doc, 1)) == 0
+    assert w.text() == "ab|cd"
 }
 test "typing near the end of a line makes it a space" {
     let w = writer("one\ntwo\n\nthree|# a\nb", "3")

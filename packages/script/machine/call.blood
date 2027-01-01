@@ -68,7 +68,10 @@ priv fn Machine.run_call(
 ) -> () needs { World } fails { Thrown } {
     m.spend(10)?
     let depth = m.depth
+    // A function of the library can call another one, and so on.
+    m.go_deeper()?
     if target is .Undefined { m.begin(f, row, count, row, .Plain)? } else { m.begin_new(f, row, count, row, target)? }
+    m.inner -= 1
     if m.depth == depth { return }
     m.frames[m.depth].is_last = true
     m.run()?
@@ -94,6 +97,9 @@ fn Machine.run(mut m: Machine) -> () needs { World } fails { Thrown } {
         if way == .Thrown {
             m.top = top
             way = m.unwind()
+        } else if m.is_lost {
+            m.is_lost = false
+            way = .Thrown
         }
     }
     m.inner = inner
@@ -106,6 +112,14 @@ fn Machine.run(mut m: Machine) -> () needs { World } fails { Thrown } {
 fn Machine.go_deeper(mut m: Machine) -> () fails { Thrown } {
     if m.inner >= MOST_INNER { fail m.internal_error("stack overflow") }
     m.inner += 1
+}
+/// Throws a value that the program throws itself. Answers whether the calls end here that the library waits for, with an
+/// error if nobody caught it. Without a failure on the way, a program can do that as often as it likes.
+fn Machine.throw_here(mut m: Machine, v: Value) -> bool {
+    m.thrown = v
+    let way = m.unwind()
+    m.is_lost = way == .Thrown
+    way != .On
 }
 /// Leaves calls until somebody catches the error.
 priv fn Machine.unwind(mut m: Machine) -> Way {
@@ -126,6 +140,7 @@ priv fn Machine.unwind(mut m: Machine) -> Way {
 priv fn Machine.catch_error(mut m: Machine) -> bool {
     let code = m.frames[m.depth].code
     let at = m.pc - 1
+    m.pay(m.codes[code].handlers.len() / 8)
     for i in 0..m.codes[code].handlers.len() {
         let handler = m.codes[code].handlers[i]
         if at < handler.from || at >= handler.to { continue }
@@ -183,27 +198,26 @@ fn Machine.enter(
 ) -> () fails { Thrown } {
     let code = m.functions[at].code.to_u64()
     let size = m.codes[code].size.to_u64()
-    let used = m.frames[m.depth].used + CALL_COST + size
-    if used > MOST_VALUES { fail m.internal_error("stack overflow") }
-    if row + size + SPARE > m.stack.len() { m.make_room(row + size + SPARE) }
-    m.frames[m.depth].pc = m.pc
-    m.depth += 1
-    if m.depth == m.frames.len() { m.frames.push(Frame {}) }
-    let depth = m.depth
-    m.frames[depth].code = code
-    m.frames[depth].base = row
-    m.frames[depth].top = row + size
-    m.frames[depth].to = to
-    m.frames[depth].how = how
-    m.frames[depth].is_last = false
-    m.frames[depth].used = used
-    m.base = row
+    m.add_frame(code, row, size, to, how)?
     m.pc = m.codes[code].start
     let params = m.codes[code].params.to_u64()
     if m.codes[code].is_simple {
         for i in count..params { m.stack[row + 2 + i] = .Undefined }
     } else { m.fill_registers(code, row, count)? }
     for i in 0..m.functions[at].held.len() { m.stack[row + 2 + params + i] = m.functions[at].held[i] }
+}
+/// Goes one call deeper, to registers from `row` on.
+fn Machine.add_frame(
+    mut m: Machine, code: u64, row: u64, size: u64, to: u64, how: How
+) -> () fails { Thrown } {
+    let used = m.frames[m.depth].used + CALL_COST + size
+    if used > MOST_VALUES { fail m.internal_error("stack overflow") }
+    if row + size + SPARE > m.stack.len() { m.make_room(row + size + SPARE) }
+    m.frames[m.depth].pc = m.pc
+    m.depth += 1
+    if m.depth == m.frames.len() { m.frames.push(Frame {}) }
+    m.frames[m.depth].begin(code, row, row + size, to, how, used)
+    m.base = row
 }
 /// Gets the arguments of a function ready when that takes more than leaving them where they are.
 priv fn Machine.fill_registers(
@@ -212,8 +226,8 @@ priv fn Machine.fill_registers(
     let (rest, all) = (m.codes[code].rest, m.codes[code].arguments)
     let params = m.codes[code].params.to_u64()
     if m.codes[code].is_async && !m.codes[code].is_generator { m.frames[m.depth].how = .Async }
-    let given = if all == script.code.NONE { [] } else { m.stack.slice(row + 2, row + 2 + count) }
-    let more = if rest == script.code.NONE || count <= params { [] } else { m.stack.slice(row + 2 + params, row + 2 + count) }
+    let given = if all == script.code.NONE { [] } else { script.cut(m.stack, row + 2, row + 2 + count) }
+    let more = if rest == script.code.NONE || count <= params { [] } else { script.cut(m.stack, row + 2 + params, row + 2 + count) }
     for i in count..params { m.stack[row + 2 + i] = .Undefined }
     if rest != script.code.NONE { m.stack[row + rest.to_u64()] = .Object(m.new_list(move more)) }
     if all != script.code.NONE {
@@ -243,20 +257,29 @@ priv fn Machine.begin_other(
     let f = first
     let at = row
     let n = count
+    let used: u64 = 0
     loop {
         let .Object(o) = f else { fail m.type_error("not a function") }
         let kind = m.kind_of(o)
         if kind == .Proxy {
+            let top = m.top
+            m.top = std.num.max(top, at + 2 + n)
+            m.stack[at] = f
             let value = m.proxy_call(o, Args { row: at, count: n })?
+            m.top = top
             return m.answer(value, to, how)
         }
         if kind != .Function { fail m.type_error("not a function") }
         let place = m.objects[o.id.to_u64()].at.to_u64()
         let code = m.functions[place].code.to_u64()
         if code != NOWHERE.to_u64() {
-            if m.codes[code].kind is .Class | .Derived { fail m.type_error("class constructors must be invoked with 'new'") }
             m.stack[at] = f
-            return m.enter(place, at, n, to, how)?
+            m.enter(place, at, n, to, how)?
+            if !(m.codes[code].kind is .Class | .Derived) { return }
+            // The constructor says so itself, before its first step.
+            let error = m.type_error("class constructors must be invoked with 'new'")
+            m.leave_frame()
+            fail error
         }
         match m.functions[place].does {
             .Call => {
@@ -266,15 +289,17 @@ priv fn Machine.begin_other(
                 if n == 0 { m.stack[at + 1] = .Undefined } else { n -= 1 }
             }
             .Apply => {
-                f = m.stack[at + 1]
+                at += 1
+                f = m.stack[at]
                 if !m.is_callable(f) { fail m.type_error("not a function") }
-                let list: Value = if n > 1 { m.stack[at + 3] } else { .Undefined }
-                m.stack[at + 1] = if n > 0 { m.stack[at + 2] } else { .Undefined }
+                let list: Value = if n > 1 { m.stack[at + 2] } else { .Undefined }
+                if n == 0 { m.stack[at + 1] = .Undefined }
                 n = if is_nothing(list) { 0 } else { m.lay_out(list, at + 2)? }
             }
             .Bound => {
                 f = m.functions[place].held[0]
                 n = m.lay_bound(place, at, n)
+                used = m.more_used(used, n)?
             }
             .Generator(way) => return m.ask_generator(way, Args { row: at, count: n }, to, how)?
             .AsyncGenerator(way) => return m.ask_async_generator(way, Args { row: at, count: n }, to, how)?
@@ -311,6 +336,15 @@ priv fn Machine.lay_bound(mut m: Machine, place: u64, row: u64, count: u64) -> u
     m.stack[row + 1] = m.functions[place].held[1]
     count + more
 }
+/// What a bound function takes of the memory for calls, besides its arguments
+priv const BOUND_COST: u64 = 22
+/// Counts a bound function in a chain of them, where each one calls the next.
+fn Machine.more_used(mut m: Machine, used: u64, count: u64) -> u64 needs { World } fails { Thrown } {
+    m.spend(1 + count / 16)?
+    let more = used + BOUND_COST + count
+    if m.frames[m.depth].used + more > MOST_VALUES { fail m.internal_error("stack overflow") }
+    more
+}
 /// The most arguments that a call can have.
 priv const MOST_ARGUMENTS: u64 = 65_534
 /// Lays the elements of a list out from a place of the stack on. Answers how many there are.
@@ -341,11 +375,17 @@ fn Machine.begin_new(
     let f = first
     let target = wanted
     let n = count
+    let used: u64 = 0
     loop {
         let .Object(o) = f else { fail m.type_error("not a function") }
         if !m.is_constructor(f) { fail m.not_a_constructor(f)? }
+        // Asking for a prototype can call something, which has to leave the arguments where they are.
+        let top = m.top
+        m.top = std.num.max(top, row + 2 + n)
+        m.stack[row] = f
         if m.kind_of(o) == .Proxy {
             let value = m.proxy_construct(o, Args { row, count: n, target })?
+            m.top = top
             return m.answer(value, to, .Plain)
         }
         let place = m.objects[o.id.to_u64()].at.to_u64()
@@ -353,7 +393,7 @@ fn Machine.begin_new(
         if code != NOWHERE.to_u64() {
             let object: Value = if m.codes[code].kind == .Derived { MISSING }
                 else { .Object(m.new_from(target, .Plain, OBJECT_PROTOTYPE)?) }
-            m.stack[row] = f
+            m.top = top
             m.stack[row + 1] = object
             m.enter(place, row, n, to, .New)?
             m.frames[m.depth].object = object
@@ -365,11 +405,11 @@ fn Machine.begin_new(
             let inner = m.functions[place].held[0]
             if m.is_same(f, target) { target = inner }
             f = inner
+            m.top = top
             n = m.lay_bound(place, row, n)
+            used = m.more_used(used, n)?
             continue
         }
-        let top = m.top
-        m.top = std.num.max(top, row + 2 + n)
         m.stack[row + 1] = .Undefined
         let value = m.do_library(does, Args { row, count: n, target })?
         m.top = top
@@ -390,8 +430,31 @@ pub fn Machine.new_from(
     m.new_object(kind, proto)
 }
 fn Machine.proto_from(mut m: Machine, target: Value, usual: u32) -> Value needs { World } fails { Thrown } {
-    let wanted: Value = if target is .Object(t) { m.get(t, PROTOTYPE)? } else { .Undefined }
-    if wanted is .Object { wanted } else { m.known(usual) }
+    let .Object(t) = target else { return m.known(usual) }
+    let wanted = m.get(t, PROTOTYPE)?
+    if wanted is .Object { return wanted }
+    m.check_origin(t)?
+    m.known(usual)
+}
+/// Fails when a proxy in front of a function was revoked, since nobody can say then where the function is from.
+priv fn Machine.check_origin(mut m: Machine, f: Handle) -> () needs { World } fails { Thrown } {
+    let o = f
+    loop {
+        let at = m.objects[o.id.to_u64()].at.to_u64()
+        match m.kind_of(o) {
+            .Proxy => {
+                m.need_link(o)?
+                o = m.proxies[at].target
+            }
+            .Function => {
+                if !(m.functions[at].does is .Bound) { return }
+                let .Object(target) = m.functions[at].held[0] else { return }
+                o = target
+            }
+            _ => return
+        }
+        m.spend(1)?
+    }
 }
 
 /// Whether a value can be called.
@@ -411,7 +474,6 @@ fn Machine.is_constructor(m: Machine, v: Value) -> bool {
         .Function => {
             let code = m.functions[at].code.to_u64()
             if code != NOWHERE.to_u64() { return m.codes[code].can_construct() }
-            if m.functions[at].does is .Bound { return m.is_constructor(m.functions[at].held[0]) }
             m.functions[at].is_constructor
         }
         .Proxy => m.proxies[at].is_constructor

@@ -4,6 +4,7 @@ import timers from 'node:timers/promises';
 import { test } from 'node:test';
 import { createRequestLimit } from '../../../apps/desktop/src/requestLimit.ts';
 import { build } from '../../../tools/bloodjs/test/build.mjs';
+import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
 
 const { checked, fast } = await build(
   `
@@ -38,7 +39,7 @@ test('requests wait as long as in the original', async (t) => {
     now += ms;
     waited += ms;
   });
-  const seed = Date.now();
+  const seed = seedOr(1);
   let state = seed;
   const below = (n) => {
     state = (state * 48271) % 2147483647;

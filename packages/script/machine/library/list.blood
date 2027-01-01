@@ -138,7 +138,7 @@ fn Machine.do_list(mut m: Machine, does: ListFunction, args: Args) -> Value need
             let i = m.to_whole(first)?
             if i < 0.0 { i += length }
             if i < 0.0 || i >= length { return .Undefined }
-            let item = m.element_of(o, i)?
+            let item = m.seen_element(o, i)?
             if is_missing(item) { .Undefined } else { item }
         }
         .IndexOf => m.list_index_of(this, first, args)?
@@ -178,11 +178,7 @@ priv fn Machine.do_more_list(mut m: Machine, does: ListFunction, args: Args) -> 
         .ToSpliced => m.list_to_spliced(this, args)?
         .Fill => m.list_fill(this, args)?
         .Reverse => m.list_reverse(this)?
-        .ToReversed => {
-            let list = m.copy_whole(this)?
-            m.objects[list.id.to_u64()].items.reverse()
-            .Object(list)
-        }
+        .ToReversed => m.list_to_reversed(this)?
         .With => m.list_with(this, args)?
         .CopyWithin => m.list_copy_within(this, args)?
         .Flat => m.list_flat(this, args)?
@@ -209,6 +205,17 @@ fn Machine.is_list(mut m: Machine, v: Value) -> bool fails { Thrown } {
 }
 /// An element of an object, or [[MISSING]] when it has none there and inherits none.
 fn Machine.element_of(mut m: Machine, o: Handle, i: f64) -> Value needs { World } fails { Thrown } {
+    let item = m.seen_element(o, i)?
+    m.keep(item)
+}
+/// What an object has at a place, which is nothing but `undefined` when it has no element there.
+fn Machine.item_at(mut m: Machine, o: Handle, i: f64) -> Value needs { World } fails { Thrown } {
+    let id = o.id.to_u64()
+    if m.objects[id].kind == .List && i < m.objects[id].items.len().to_f64() { return m.objects[id].items[place(i)] }
+    m.get_element(o, i)?
+}
+/// The same as [[Machine.element_of]] where nothing runs before the element is in a safe place.
+fn Machine.seen_element(mut m: Machine, o: Handle, i: f64) -> Value needs { World } fails { Thrown } {
     let id = o.id.to_u64()
     if m.objects[id].kind == .List {
         if i < m.objects[id].items.len().to_f64() { return m.objects[id].items[place(i)] }
@@ -238,15 +245,17 @@ const LIST_LOCKS: u32 = 79
 fn Machine.construct_list(mut m: Machine, args: Args) -> Value needs { World } fails { Thrown } {
     let list = m.new_list([])
     if args.target is .Object(target) && target.id != LIST {
-        let proto = m.get(target, PROTOTYPE)?
-        if proto is .Object { m.replace_proto(list, proto) }
+        let proto = m.proto_from(args.target, LIST_PROTOTYPE)?
+        m.replace_proto(list, proto)
     }
     if args.count == 1 && m.argument(args, 0) is .Number(n) {
         m.size_list(list, n)?
         return .Object(list)
     }
     m.room_for(list, args.count)?
-    m.objects[list.id.to_u64()].items = m.all_arguments(args)
+    // They are assigned, so that a prototype may have a say.
+    if m.inherits_elements { for i in 0..args.count { m.put_element(list, i.to_f64(), m.argument(args, i))? } }
+        else { m.objects[list.id.to_u64()].items = m.all_arguments(args) }
     .Object(list)
 }
 /// Gives an empty list a length, which QuickJS takes only when it is one.
@@ -308,11 +317,14 @@ priv fn Machine.list_from(mut m: Machine, this: Value, args: Args) -> Value need
     if !m.is_callable(method) { fail m.type_error("value is not iterable") }
     let out: Value = if m.is_constructor(this) { m.construct(this, [], this)? } else { .Object(m.new_list([])) }
     let .Object(list) = out else { fail m.type_error("not an object") }
-    if f is .Undefined && m.is_free_list(list) {
-        m.append_all(list, from)?
+    let is_simple = f is .Undefined && m.is_free_list(list)
+    if is_simple && m.append_usual(list, from)? { return out }
+    let w = m.walk_by(from, method)?
+    if is_simple {
+        m.append_rest(list, w)?
+        m.end_walk(w)
         return out
     }
-    let w = m.walk(from)?
     let i: f64 = 0.0
     while m.next_of(w)? is .Some(item) {
         m.add_mapped(list, i, item, f, f_this) catch { Thrown { .. } => fail m.give_up_walk(w) }
@@ -373,20 +385,34 @@ priv fn Machine.list_of(mut m: Machine, this: Value, args: Args) -> Value needs 
 fn Machine.copy_whole(mut m: Machine, v: Value) -> Handle needs { World } fails { Thrown } {
     let o = m.to_object(v)?
     let length = m.length_of(o)?
-    if length > 2147483647.0 { fail m.range_error("invalid array length") }
-    m.need_memory(length.to_u64())?
-    let list = m.new_list([])
-    if m.kind_of(o) == .List && m.objects[o.id.to_u64()].at == 0 {
+    let list = m.list_for(length)?
+    if m.is_simple_list(.Object(o)) {
         m.spend(length.to_u64() / 16)?
         m.objects[list.id.to_u64()].items = script.copied(m.objects[o.id.to_u64()].items)
-        return list
+    } else { m.add_part(list, o, 0.0, length)? }
+    list
+}
+/// An empty list, when there is memory for so many elements.
+fn Machine.list_for(mut m: Machine, length: f64) -> Handle fails { Thrown } {
+    if length > 2147483647.0 { fail m.range_error("invalid array length") }
+    m.need_memory(length.to_u64())?
+    m.new_list([])
+}
+/// Adds what something like a list has between two places. Missing elements become `undefined`.
+fn Machine.add_part(
+    mut m: Machine, list: Handle, o: Handle, from: f64, to: f64
+) -> () needs { World } fails { Thrown } {
+    let id = o.id.to_u64()
+    if m.is_simple_list(.Object(o)) && to <= m.objects[id].items.len().to_f64() && from < to {
+        m.spend((to - from).to_u64() / 16)?
+        for i in place(from)..place(to) { m.push(list, m.objects[id].items[i]) }
+        return
     }
-    let i: f64 = 0.0
-    while i < length {
+    let i = from
+    while i < to {
         m.spend(1)?
-        let item = m.element_of(o, i)?
+        let item = m.seen_element(o, i)?
         m.push(list, if is_missing(item) { .Undefined } else { item })
         i += 1.0
     }
-    list
 }

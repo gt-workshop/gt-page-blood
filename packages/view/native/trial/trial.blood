@@ -13,6 +13,8 @@ priv enum Act {
     /// The program shows these lines from now on.
     Show { lines: Vec<Written> }
     Ask { want: json.Value }
+    /// Both in the same moment.
+    Swap { lines: Vec<Written>, want: json.Value }
     Key { key: str, shift: bool, ctrl: bool, alt: bool, meta: bool, phase: str }
     /// A point in the element with this `id`, or in the window.
     Mouse { what: str, at: str, x: f64, y: f64, button: u32, clicks: u32, shift: bool, ctrl: bool, alt: bool, meta: bool }
@@ -91,10 +93,11 @@ priv fn play(s: Session, folder: str) -> str needs { access.native.System, lines
 priv fn Play.step(mut p: Play) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
     for _ in 0..2 {
         p.post(ui.engine.EV_TICK, 0, 0, 0)
-        let _ = p.program.step(0.0) { move ask, _, _ =>
+        let _ = p.program.step(0.0) { move ask, _, mut screen =>
             match move ask {
                 .Height { .. } => .Height(60.0)
                 .Work(job) => .Back(move job)
+                .Find { place, from, to } => if find_text(screen, place, from, to) is .Some(at) { .Found(at) } else { .Done }
                 _ => .Done
             }
         }
@@ -106,39 +109,63 @@ priv fn Play.step(mut p: Play) needs { access.native.System, host.Clipboard, lin
         }
     }
 }
+/// Where the characters of an element are, as the website's trial finds them.
+priv fn find_text(s: view.native.Screen, place: view.native.Place, from: u64, to: u64) -> Option<paint.Rect> {
+    let p: view layout.Plan = s.layout.plan()
+    let node = s.tree.nodes.find_index({ n => n.name == place.name })?
+    let box = p.boxes.find_index({ b => b.node == node.to_u32() && b.holds is .Text(_) })?
+    let .Text(n) = p.boxes[box].holds else { return .None }
+    let found = p.texts[n.to_u64()].lines.rects(from, to)
+    if found.is_empty() { return .None }
+    let (first, last) = (found[0], found[found.len() - 1])
+    .Some(paint.rect(place.at.x + first.left, place.at.y + first.top, last.left + last.width - first.left, last.top + last.height - first.top))
+}
 priv fn Play.post(p: Play, kind: u32, a: i32, b: i32, mods: u32) needs { ui.WindowHost } {
     let _ = p.program.screen.window.ui.post_event(kind, mods, a, b)
 }
 
-/// What `ui` calls the keys that are held.
+/// What `ui` calls the keys that are held. The first number is for the one that the system's shortcuts have.
 priv fn mods_of(shift: bool, ctrl: bool, alt: bool, meta: bool) -> u32 {
-    (if meta { 1u32 } else { 0 }) | (if shift { 2u32 } else { 0 }) | (if alt { 4u32 } else { 0 }) | (if ctrl { 8u32 } else { 0 })
+    let (shortcut, other) = if std.os.target() is .MacOs { (meta, ctrl) } else { (ctrl, meta) }
+    (if shortcut { 1u32 } else { 0 }) | (if shift { 2u32 } else { 0 }) | (if alt { 4u32 } else { 0 }) | (if other { 8u32 } else { 0 })
 }
 priv const REPEATS: u32 = 16
 
 priv fn Play.play_act(mut p: Play, act: Act) needs { std.sys.Clock.TestControl, ui.WindowHost } fails { json.Bad } {
     match act {
-        .Show { lines } => {
-            let all: Vec<view.trial.Line> = []
-            for line in lines { all.push(p.names.line(line)?) }
-            p.program.send(.Show(move all))
-        }
+        .Show { lines } => p.show(lines)?
         .Ask { want } => p.program.send(.Ask(want_of(want)?))
+        .Swap { lines, want } => {
+            p.show(lines)?
+            p.program.send(.Ask(want_of(want)?))
+        }
         .Key { key, shift, ctrl, alt, meta, phase } => p.press(key, mods_of(shift, ctrl, alt, meta), phase)
         .Mouse { what, at, x, y, button, clicks, shift, ctrl, alt, meta } => {
             let corner = p.place_of(at) ?? paint.rect(0.0, 0.0, 0.0, 0.0)
             let mods = mods_of(shift, ctrl, alt, meta) | (match button { 2 => 1u32, 1 => 2, _ => 0 }) << 16
             let (left, top) = (((corner.x + x) * 16.0).to_i32(), ((corner.y + y) * 16.0).to_i32())
+            // Nobody can press beside the window.
+            if what != "move" {
+                let w: view paint.native.Window = p.program.screen.window
+                left = std.num.clamp(left, 0, ((w.width - 1.0) * 16.0).to_i32())
+                top = std.num.clamp(top, 0, ((w.height - 1.0) * 16.0).to_i32())
+            }
             // Presses belong together only if there is no time between them.
             if what == "down" && clicks == 1 { std.sys.Clock.TestControl.advance(std.time.millis(600)) }
             p.post(match what { "down" => ui.engine.EV_DOWN, "up" => ui.engine.EV_UP, _ => ui.engine.EV_MOVE }, left, top, mods)
         }
-        .Wheel { x, y } => p.post(ui.engine.EV_SCROLL, (-x * 16.0).to_i32(), (-y * 16.0).to_i32(), 0)
+        // In the browser that this is compared with, each turn of the wheel begins a movement of its own.
+        .Wheel { x, y } => p.post(ui.engine.EV_SCROLL, (-x * 16.0).to_i32(), (-y * 16.0).to_i32(), 2 << ui.engine.WHEEL_PHASE_SHIFT)
         .Resize { width, height } => p.post(ui.engine.EV_RESIZE, (width * 16.0).to_i32(), (height * 16.0).to_i32(), 0)
         .Wait { ms } => std.sys.Clock.TestControl.advance(std.time.millis(ms.to_i64()))
         .Away => p.post(ui.engine.EV_BLUR, 0, 0, 0)
         .Return => p.post(ui.engine.EV_FOCUS, 0, 0, 0)
     }
+}
+priv fn Play.show(mut p: Play, lines: Vec<Written>) fails { json.Bad } {
+    let all: Vec<view.trial.Line> = []
+    for line in lines { all.push(p.names.line(line)?) }
+    p.program.send(.Show(move all))
 }
 priv fn Play.place_of(p: Play, id: str) -> Option<paint.Rect> {
     if id.is_empty() { return .None }

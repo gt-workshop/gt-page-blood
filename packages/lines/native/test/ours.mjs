@@ -93,6 +93,7 @@ export function write(p, scale, more = []) {
     ],
     lookOf(p.look),
   ];
+  if (p.paint?.stroke) lines.push(['decorated']);
   for (const { text, open, close, box } of p.parts) {
     if (text !== undefined) lines.push(['text', text]);
     else if (open)
@@ -106,15 +107,25 @@ export function write(p, scale, more = []) {
         open.over,
         open.under,
         +open.marked,
+        +!!open.paint?.stroke,
       ]);
     else if (close) lines.push(['close']);
     else if (box)
       lines.push(['box', box.width, box.height, 0, ...alignOf(box.align)]);
     else lines.push(['break']);
   }
+  if (p.selected) {
+    // It goes on after the paragraph when it ends behind the text.
+    const { from, to, ground, ink } = p.selected;
+    const end = bytes[to] ?? bytes.at(-1) + 1;
+    lines.push(['select', bytes[from], end, ...ground, ...ink]);
+  }
   for (const q of p.questions ?? []) {
     if (q.point) lines.push(['point', ...q.point]);
     else if (q.range) lines.push(['range', ...q.range.map((i) => bytes[i])]);
+    else if (q.cursor !== undefined) lines.push(['cursor', bytes[q.cursor]]);
+    else if (q.moves)
+      lines.push(['moves', bytes[q.moves[0]], ...q.moves.slice(1)]);
     else lines.push(['span', q.span + 1]);
   }
   return (
@@ -190,8 +201,10 @@ function read(answer, p) {
     } else if (what === 'char')
       out.chars.push([units.get(+words[0]), rectsOf(words.slice(1))]);
     else if (what === 'point') out.answers.push(units.get(+words[0]));
-    else if (what === 'range' || what === 'span')
+    else if (what === 'range' || what === 'span' || what === 'cursor')
       out.answers.push(rectsOf(words));
+    else if (what === 'moves')
+      out.answers.push(words.map((word) => units.get(+word)));
     else if (what === 'selection') out.selections.push(rectsOf(words));
     else if (what === 'cut') out.cuts.push(rectsOf(words));
     else if (what === 'extent') out.extent = words.map(Number);
@@ -199,15 +212,12 @@ function read(answer, p) {
   return out;
 }
 
-/** Builds the program, and gives its path. */
-export function build(out) {
+/** Builds one of our programs, and gives its path. */
+export function build(name, out) {
   execFileSync(
     process.env.BLOOD ?? 'blood',
-    ['build', 'lines.native.trial.main', '-o', out],
-    {
-      cwd: root,
-      stdio: ['ignore', 'ignore', 'inherit'],
-    }
+    ['build', name, '--dev', '-o', out],
+    { cwd: root, stdio: ['ignore', 'ignore', 'inherit'] }
   );
   return out;
 }

@@ -198,6 +198,28 @@ export const scenes = [
     },
   },
   {
+    // Most of it was never on the screen.
+    name: 'all of a long document in larger letters',
+    stored: {
+      documents: library({
+        content: [
+          ...Array.from({ length: 60 }, (_, i) =>
+            p(`Line ${i} of a long text.`)
+          ),
+          p(marked('Slanted', { type: 'em' }), ' at the end.'),
+        ],
+      }),
+    },
+    async play({ clickText, press, click, capture }) {
+      await clickText('Line 0 of a long text.');
+      await press('Mod+a');
+      await capture('everything has one size');
+      await click('button', 'Increase font size');
+      await press('ArrowRight');
+      await capture('it grows down to the end');
+    },
+  },
+  {
     name: 'font size for the text that comes next',
     stored: { documents: text() },
     async play({ clickText, click, type, press, capture }) {

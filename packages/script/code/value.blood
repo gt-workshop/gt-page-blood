@@ -6,18 +6,26 @@ namespace script.code
 priv fn evaluate(mut k: Maker, t: script.syntax.Tree, node: u64) -> u32 {
     let inner = without_parens(t, node)
     let own = own_register(k, t, inner)
-    if own != NONE { return own }
+    if own != NONE {
+        if t.nodes[inner] is .Name { k.at = t.start(inner) }
+        return own
+    }
     let target = take(mut k)
     evaluate_to(mut k, t, inner, target)
     target
 }
 /// The same for a value that is used after the text up to `end` has run, which may assign to variables.
 priv fn evaluate_before(mut k: Maker, t: script.syntax.Tree, node: u64, end: u64) -> u32 {
+    evaluate_kept(mut k, t, node, t.end(node), end)
+}
+/// The same for a value that is still wanted when the text between two places has run.
+priv fn evaluate_kept(mut k: Maker, t: script.syntax.Tree, node: u64, from: u64, to: u64) -> u32 {
     let inner = without_parens(t, node)
     let own = own_register(k, t, inner)
     if own == NONE { return evaluate(mut k, t, inner) }
+    if t.nodes[inner] is .Name { k.at = t.start(inner) }
     let variable = if t.nodes[inner] is .Name { variable_of(k, inner) } else { NONE }
-    if variable == NONE || !is_written(k, variable, t.end(inner), end) { return own }
+    if variable == NONE || !is_written(k, variable, from, to) { return own }
     let target = take(mut k)
     put(mut k, .Move, target, own, 0)
     target
@@ -71,8 +79,6 @@ priv fn evaluate_to(mut k: Maker, t: script.syntax.Tree, start: u64, target: u32
     let known = constant_of(mut k, t, node)
     if known != NONE { return load(mut k, target, known) }
     let mark = k.next
-    let before = k.at
-    k.at = t.start(node)
     match t.nodes[node] {
         .Name => name_to(mut k, t, node, target, false)
         .PrivateName => read_variable(mut k, variable_of(k, node), target)
@@ -87,8 +93,8 @@ priv fn evaluate_to(mut k: Maker, t: script.syntax.Tree, start: u64, target: u32
         .Object(items) => object_to(mut k, t, items, target)
         .Function => function_to(mut k, t, node, target)
         .Class => class_to(mut k, t, node, target)
-        .Unary { op, value } => unary_to(mut k, t, op, value, target)
-        .Update { op, prefix, target: changed } => update_to(mut k, t, op, prefix, changed, target)
+        .Unary { op, value } => unary_to(mut k, t, node, op, value, target)
+        .Update { op, prefix, target: changed } => update_to(mut k, t, node, op, prefix, changed, target)
         .Binary => binary_to(mut k, t, node, target)
         .Logical => logical_to(mut k, t, node, target)
         .Assign { op, target: changed, value } => {
@@ -117,25 +123,22 @@ priv fn evaluate_to(mut k: Maker, t: script.syntax.Tree, start: u64, target: u32
             evaluate_to(mut k, t, value, target)
             put(mut k, .Await, target, 0, 0)
         }
-        .Import(value) => put(mut k, .Import, target, evaluate(mut k, t, value), 0)
-        _ => give_up(mut k, "this expression isn't supported")
+        .Import { source, options } => {
+            let from = evaluate_before(mut k, t, source, t.end(node))
+            if options is .Some(more) { effect(mut k, t, more) }
+            put(mut k, .Import, target, from, 0)
+        }
+        _ => give_up(mut k, t.start(node), "this expression isn't supported")
     }
     k.next = mark
-    k.at = before
 }
 /// Runs an expression whose value nobody wants.
 priv fn effect(mut k: Maker, t: script.syntax.Tree, start: u64) -> () {
     let node = without_parens(t, start)
     let mark = k.next
     match t.nodes[node] {
-        .Update { op, target, .. } => {
-            k.at = t.start(node)
-            update_to(mut k, t, op, true, target, NONE)
-        }
-        .Assign { op, target, value } => {
-            k.at = t.start(node)
-            let _ = assign(mut k, t, op, target, value)
-        }
+        .Update { op, prefix, target } => update_to(mut k, t, node, op, prefix, target, NONE)
+        .Assign { op, target, value } => { let _ = assign(mut k, t, op, target, value) }
         .Conditional { condition, yes, no } => {
             let other = new_label(mut k)
             let end = new_label(mut k)
@@ -160,6 +163,7 @@ priv fn effect(mut k: Maker, t: script.syntax.Tree, start: u64) -> () {
 
 /// Puts what a name means into a register. `typeof` can also ask for global names that don't exist.
 priv fn name_to(mut k: Maker, t: script.syntax.Tree, node: u64, target: u32, is_quiet: bool) -> () {
+    k.at = t.start(node)
     let variable = variable_of(k, node)
     if variable != NONE { return read_variable(mut k, variable, target) }
     put(mut k, .GetGlobal, target, if is_quiet { 1 } else { 0 }, key_of(mut k, t, node))
@@ -192,7 +196,9 @@ priv fn is_nameless(t: script.syntax.Tree, node: u64) -> bool {
 
 // Operators.
 
-priv fn unary_to(mut k: Maker, t: script.syntax.Tree, op: script.syntax.Op, value: u64, target: u32) -> () {
+priv fn unary_to(
+    mut k: Maker, t: script.syntax.Tree, node: u64, op: script.syntax.Op, value: u64, target: u32
+) -> () {
     let inner = without_parens(t, value)
     match op {
         .Void => {
@@ -208,6 +214,7 @@ priv fn unary_to(mut k: Maker, t: script.syntax.Tree, op: script.syntax.Op, valu
         _ => {
             let from = evaluate(mut k, t, value)
             let step: Op = match op { .Subtract => .Negate, .Add => .ToNumber, .Not => .Not, .BitNot => .BitNot, _ => .TypeOf }
+            k.at = t.start(node)
             put(mut k, step, target, from, 0)
         }
     }
@@ -251,14 +258,14 @@ priv fn binary_to(mut k: Maker, t: script.syntax.Tree, node: u64, target: u32) -
     let i = chain.len()
     while i > 0 {
         i -= 1
-        let .Binary { op, right, .. } = t.nodes[chain[i]] else { return }
+        let .Binary { op, left: before, right } = t.nodes[chain[i]] else { return }
         let is_private = left == NONE && t.nodes[first] is .PrivateName
         if left == NONE { left = evaluate_before(mut k, t, first, t.end(right)) }
         let other = if is_private { evaluate(mut k, t, right) } else { evaluate_or_constant(mut k, t, right) }
         // Both values are used up now, so the result can take the first free register.
         k.next = mark
         let to = if i == 0 { target } else { take(mut k) }
-        k.at = t.start(chain[i])
+        k.at = t.end(before)
         if is_private { put(mut k, .HasPrivate, to, other, left) } else { put(mut k, step_of(op), to, left, other) }
         left = to
     }
@@ -314,7 +321,7 @@ priv fn jump_on(mut k: Maker, t: script.syntax.Tree, start: u64, when: bool, lab
         .Binary { op, left, right } if has_jump(op) => {
             let a = evaluate_before(mut k, t, left, t.end(right))
             let b = evaluate_or_constant(mut k, t, right)
-            k.at = t.start(node)
+            k.at = t.end(left)
             jump(mut k, jump_of(op, when), label, a, b)
         }
         _ => {

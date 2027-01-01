@@ -17,7 +17,8 @@ const TARGETS = {
   'linux-x64': 'linux-x64',
   'linux-arm64': 'linux-arm64',
 };
-export type Computer = keyof typeof TARGETS;
+/** Macs of both kinds count as one more, which runs one program with a part for each. */
+export type Computer = keyof typeof TARGETS | 'darwin-universal';
 
 /** What this computer is. */
 export const HERE = `${process.platform}-${process.arch}` as Computer;
@@ -34,13 +35,17 @@ export function programIn(app: string) {
  * this one as it is now, and the last commit of all others.
  */
 export function compile(computer: Computer, out: string) {
+  if (computer === 'darwin-universal') return compileUniversal(out);
   const target = TARGETS[computer];
   if (!target) throw new Error(`GT Page doesn’t run on ${computer}.`);
   const settings: NodeJS.ProcessEnv = {
     MACOSX_DEPLOYMENT_TARGET: LOWEST_MACOS,
   };
-  if (computer === 'linux-x64' || computer === 'linux-arm64')
+  if (computer === 'linux-x64' || computer === 'linux-arm64') {
     settings.BLOOD_CC = linuxCompiler(computer);
+    // Blood would pack addresses in a way that only newer systems can read.
+    settings.BLOOD_NO_RELR = '1';
+  }
   const packages = [
     join(root, 'scripts/alone.mjs'),
     process.env.ALONE ?? 'all',
@@ -49,8 +54,7 @@ export function compile(computer: Computer, out: string) {
   runWith(settings, process.execPath, [...packages, ...build, '-o', out]);
 }
 
-/** One program for Macs of both kinds. */
-export function compileUniversal(out: string) {
+function compileUniversal(out: string) {
   const parts = (['darwin-arm64', 'darwin-x64'] as const).map((computer) => {
     const part = `${out}-${computer}`;
     compile(computer, part);

@@ -1,6 +1,6 @@
 /// Letters that our fonts don't have come from the fonts of the system. They are chosen as Chrome chooses them: first from
-/// Times, which is the standard font of every page. Then a font is found for the first letter that is left and has to give
-/// all others that it has, then one for the next, and so on.
+/// those that the CSS of our pages names after ours, and from Times, which is the standard font of every page. Then a font is
+/// found for the first letter that is left and has to give all others that it has, then one for the next, and so on.
 namespace lines.native
 
 /// A part of a text with the face that has its letters, or [[NOBODY]] when no font does.
@@ -14,6 +14,14 @@ priv const AN_IDEOGRAPH: u32 = 1
 priv const A_PLAIN_EMOJI: u32 = 2
 priv const A_COLORED_EMOJI: u32 = 3
 priv const TIMES: u32 = 4
+priv const ARIAL: u32 = 5
+priv const SANS_SERIF: u32 = 6
+priv const MONOSPACE: u32 = 7
+
+/// The fonts that stand behind Katagami Text and Katagami Mono in `apps/page/src/editor/page.css`. Chrome doesn't know the
+/// `ui-monospace` that it has too.
+priv const AFTER_TEXT: [u32; 3] = [ARIAL, SANS_SERIF, TIMES]
+priv const AFTER_MONO: [u32; 2] = [MONOSPACE, TIMES]
 
 /// How many characters a face remembers, which are those of the first two planes.
 priv const REMEMBERED: u32 = 0x20000
@@ -39,7 +47,7 @@ fn Desk.has_all(mut d: Desk, n: u64, text: str) -> bool needs { CoreText } {
     true
 }
 /// Whether a face has the character at a place.
-priv fn Desk.has(mut d: Desk, n: u64, text: str, at: u64) -> bool needs { CoreText } {
+fn Desk.has(mut d: Desk, n: u64, text: str, at: u64) -> bool needs { CoreText } {
     let c = chars.at(text, at)
     if c >= REMEMBERED { return CoreText.has(d.faces[n].handle, std.bytes.of_str(text[at..at + chars.width(c)])) }
     if d.faces[n].known.is_empty() { d.faces[n].known = Vec.zeroed_u8((REMEMBERED / 4).to_u64()) }
@@ -120,8 +128,9 @@ fn Desk.divide(mut d: Desk, text: str, own: u64) -> Vec<Part> needs { CoreText }
         let end = letter_end(text, i)
         let is_color = is_color(text[i..end])
         // A selector that asks for color asks for another font.
-        let has_all = !chars.any(text, i, end, { c => c == AS_EMOJI }) && d.has_letter(own, text, i, end)
-        let face = if has_all { own } else if is_color { d.other(own, chars.at(text, i), A_COLORED_EMOJI) } else { NOBODY }
+        let asks_for_color = is_emoji(chars.at(text, i)) && chars.any(text, i, end, { c => c == AS_EMOJI })
+        let has_all = !asks_for_color && d.has_letter(own, text, i, end)
+        let face = if has_all { own } else if is_color { d.face_of_emoji(text[i..end], own, asks_for_color) } else { NOBODY }
         if is_color { d.find_faces(text, own, first, mut letters) }
         letters.push(Part { from: i, to: end, face })
         if is_color { first = letters.len() }
@@ -130,6 +139,19 @@ fn Desk.divide(mut d: Desk, text: str, own: u64) -> Vec<Part> needs { CoreText }
     d.find_faces(text, own, first, mut letters)
     joined(text, letters)
 }
+/// The face for an emoji in color. As for every letter, a font that the page names comes first, even if its letters have no
+/// color: on Linux the font for code often has a `⚡`. Only a selector that asks for color rules those out.
+priv fn Desk.face_of_emoji(mut d: Desk, emoji: str, own: u64, asks_for_color: bool) -> u64 needs { CoreText } {
+    let named: [u32] = if d.is_code(own) { AFTER_MONO } else { AFTER_TEXT }
+    for kind in named {
+        if asks_for_color { break }
+        let face = d.other(own, ' ', kind)
+        if face != NOBODY && d.has_letter(face, emoji, 0, emoji.len()) { return face }
+    }
+    d.other(own, chars.at(emoji, 0), A_COLORED_EMOJI)
+}
+/// Whether a face is one of our font for code.
+priv fn Desk.is_code(d: Desk, own: u64) -> bool { d.faces[own].kind is .Some(k) && k.font.family == lines.MONO }
 /// The same with one part for letters of the same font that stand side by side. A skin color that stands alone has its own.
 priv fn joined(text: str, letters: Vec<Part>) -> Vec<Part> {
     let parts: Vec<Part> = []
@@ -142,9 +164,12 @@ priv fn joined(text: str, letters: Vec<Part>) -> Vec<Part> {
 }
 /// Gives a face to the letters from `first` on that have none.
 priv fn Desk.find_faces(mut d: Desk, text: str, own: u64, first: u64, mut letters: Vec<Part>) needs { CoreText } {
-    if !letters[first..].any({ l => l.face == NOBODY }) { return }
-    let times = d.other(own, ' ', TIMES)
-    if times != NOBODY { d.give(text, times, first, mut letters) }
+    let named: [u32] = if d.is_code(own) { AFTER_MONO } else { AFTER_TEXT }
+    for kind in named {
+        if !letters[first..].any({ l => l.face == NOBODY }) { return }
+        let face = d.other(own, ' ', kind)
+        if face != NOBODY { d.give(text, face, first, mut letters) }
+    }
     let asked: Vec<u32> = []
     loop {
         let .Some(c) = hint_in(text, letters, first) else { return }
@@ -212,7 +237,9 @@ fn Desk.measure_missing(mut d: Desk, text: str, n: u64, mut steps: Vec<i32>) nee
     }
 }
 
+/// Chinese characters, and those of a few old scripts of China.
 priv fn is_ideograph(c: u32) -> bool {
     c >= 0x4e00 && c <= 0x9fff || c >= 0x3400 && c <= 0x4dbf || c == 0x3006 || c == 0x3007 || c >= 0x3021 && c <= 0x3029
-        || c >= 0xf900 && c <= 0xfaff || c >= 0x20000 && c <= 0x323af
+        || c >= 0x3038 && c <= 0x303a || c >= 0xf900 && c <= 0xfad9 || c >= 0x16fe4 && c <= 0x18df2
+        || c >= 0x1b170 && c <= 0x1b2fb || c >= 0x20000 && c <= 0x33479
 }

@@ -1,4 +1,5 @@
-/// Measures a text word by word, and asks the system only for those that it hasn't seen yet.
+/// Measures a text by its pairs of letters if that is possible, and else word by word. The system is only asked for what it
+/// wasn't asked before.
 namespace lines.native
 
 /// The scripts that are written from the right, by the numbers that [[lines.Features.script]] has for them: `hebr`, `arab`,
@@ -12,7 +13,8 @@ priv const LEFTWARD: Vec<u32> = [
 priv struct Unknown { from: u64, to: u64, at: u64 }
 
 fn Desk.widths(
-    mut d: Desk, text: str, look: lines.Look, scale: f64, is_leftward: bool, mut steps: Vec<i32>, mut others: Vec<lines.Other>
+    mut d: Desk, text: str, look: lines.Look, scale: f64, is_leftward: bool, joins: lines.Joins, mut steps: Vec<i32>
+    mut others: Vec<lines.Other>
 ) needs { CoreText } {
     // CoreText has letters in a size of its own for those who ask for none.
     if look.size <= 0.0 {
@@ -21,6 +23,7 @@ fn Desk.widths(
     }
     let n = d.face(look, scale)
     let is_backward = is_backward(text, look.features.script, is_leftward)
+    if !is_leftward && !is_backward && d.add_pairs(n, text, mut steps) { return }
     if d.has_all(n, text) {
         if is_backward { d.measure_backward(text, n, is_leftward, mut steps) } else { d.measure(text, n, is_leftward, mut steps) }
         return
@@ -35,10 +38,32 @@ fn Desk.widths(
             d.measure("${text[part.from..part.to]} ", n, is_leftward, mut steps)
             steps.truncate(steps.len() - 1)
         } else {
-            d.measure(text[part.from..part.to], part.face, is_leftward, mut steps)
-            if part.face != n { others.push(lines.Other { from, to: steps.len(), font: part.face.to_u32() }) }
+            let own = lines.joins_of(text, part.from, part.to)
+            if part.from == 0 { own.before = joins.before }
+            if part.to == text.len() { own.after = joins.after }
+            d.measure_joined(text[part.from..part.to], part.face, is_leftward, own, mut steps)
+            if part.face != n {
+                others.push(lines.Other { from, to: steps.len(), font: part.face.to_u32(), looks_around: d.faces[part.face].looks_around })
+            }
         }
     }
+}
+
+/// The same as [[Desk.measure]] for a text that may be joined to letters beside it.
+fn Desk.measure_joined(
+    mut d: Desk, text: str, n: u64, is_leftward: bool, joins: lines.Joins, mut steps: Vec<i32>
+) needs { CoreText } {
+    if !(joins.before || joins.after) || !d.faces[n].looks_around {
+        d.measure(text, n, is_leftward, mut steps)
+        return
+    }
+    let all = if joins.before { lines.JOINER.clone() } else { "" }
+    let first = all.len()
+    all.push(text)
+    if joins.after { all.push(lines.JOINER) }
+    let found: Vec<i32> = []
+    d.measure(all, n, is_leftward, mut found)
+    for i in 0..text.len() { steps.push(found[first + i]) }
 }
 
 /// Adds the steps of a text to `steps`. The face has all its letters.
@@ -238,13 +263,14 @@ priv fn Desk.spread(d: Desk, n: u64, word: str, is_leftward: bool, found: Vec<i3
 /// Signs that our fonts change when certain others stand near them, even behind a space: `calt` in their tables. A text
 /// with any of them is measured as a whole.
 priv fn has_signs(text: str) -> bool {
-    for i in 0..text.len() {
-        let b = text.byte(i)
-        if b < 0x80 {
-            if is_ascii_sign(b.to_u32()) { return true }
-        } else if b >= 0xc2 && is_sign(chars.at(text, i)) { return true }
-    }
+    for i in 0..text.len() { if is_sign_at(text, i) { return true } }
     false
+}
+/// Whether one of them starts at a place.
+@inline
+fn is_sign_at(text: str, i: u64) -> bool {
+    let b = text.byte(i)
+    if b < 0x80 { is_ascii_sign(b.to_u32()) } else { b >= 0xc2 && is_sign(chars.at(text, i)) }
 }
 @inline
 priv fn is_ascii_sign(c: u32) -> bool {

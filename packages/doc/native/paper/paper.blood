@@ -13,8 +13,12 @@ pub struct Paper {
     anchor: Option<Anchor> = .None
     /// What was seen last.
     seen: Reach = Reach { from: 0.0, to: 0.0 }
+    /// Where the element around the document starts and ends, without the margins that go out of it.
+    own: Reach = Reach { from: 0.0, to: 0.0 }
     /// How high all blocks were together when they got their places.
     stacked: f64 = 0.0
+    /// The margin of the last one, which is outside of the paper.
+    below: f64 = 0.0
     /// What the program writes on components, by their numbers.
     dresses: Map<u32, Dress>
 }
@@ -30,12 +34,22 @@ pub struct What {
     pub has_focus: bool = false
 }
 
+/// The blocks have their nodes from the document that is shown. Blocks that nobody sees can have older ones, which are only
+/// compared.
+pub impl doc.Holder for Paper {
+    fn hold(s: Paper, mut held: doc.Held) {
+        doc.Holder.hold(s.what.doc, mut held)
+        doc.Holder.hold(s.bench.known, mut held)
+    }
+}
+
 /// A block that stays where it is while others change, and where it starts in the document.
 @derive(Copy)
 priv struct Anchor { id: u32, top: f64, pos: u64 }
 
-/// How far beyond what is seen everything is laid out too.
-const MARGIN: f64 = 300.0
+/// How far beyond what is seen everything is laid out too. Components have their controls there already, and Tab only stops
+/// at those that were laid out.
+const MARGIN: f64 = 400.0
 /// How many blocks are kept although nobody sees them.
 priv const KEPT: u64 = 300
 
@@ -59,6 +73,10 @@ pub fn Paper.show(mut s: Paper, p: doc.Pool, move what: What) {
     s.what = move what
 }
 
+/// Gives back the decorations until the next [[Paper.show]], which brings new ones.
+pub fn Paper.take_sets(mut s: Paper) -> Vec<doc.decorations.DecorationSet> { std.mem.take(mut s.what.sets) }
+/// Lets the node that starts here look selected as a whole, or none.
+pub fn Paper.choose(mut s: Paper, chosen: Option<u64>) { s.what.chosen = chosen }
 /// The keys go to the document now, or to something else. Some styles depend on that.
 pub fn Paper.set_focus(mut s: Paper, has_focus: bool) {
     if s.what.has_focus == has_focus { return }
@@ -66,12 +84,16 @@ pub fn Paper.set_focus(mut s: Paper, has_focus: bool) {
     s.body = .None
 }
 
-/// The innermost block at a height. `start` is where the blocks start in the document.
+/// The first block that is seen below a height from its top, or the innermost one that reaches over it. `start` is where the
+/// blocks start in the document.
 priv fn Block.anchor_at(b: Block, y: f64, start: u64) -> Option<Anchor> {
     let i = first_below(b.inside, y)
     if i >= b.inside.len() { return .None }
     let c: view Block = b.inside[i]
-    let inner = c.anchor_at(y - c.at.y, start + c.from + 1) ?? return .Some(Anchor { id: c.id, top: c.at.y, pos: start + c.from })
+    let own = Anchor { id: c.id, top: c.at.y, pos: start + c.from }
+    // What is in it can still go down, such as the text of a component that gets its controls.
+    if c.at.y >= y { return .Some(own) }
+    let inner = c.anchor_at(y - c.at.y, start + c.from + 1) ?? return .Some(own)
     .Some(Anchor { top: inner.top + c.at.y, ..inner })
 }
 /// Keeps the block with this number where it is the next time that something is laid out.
@@ -124,14 +146,16 @@ pub fn Paper.fit(
 /// More often than that nothing new comes into view while blocks above it get their height.
 priv const MOST_ROUNDS: u32 = 12
 
-/// Puts the blocks one below the other. The margins of the first and the last one are outside of the element around them,
-/// and count for the paper. Below a document that is shorter than that element has to be, Chrome leaves no margin. Says
-/// whether the blocks are higher or lower together than before.
+/// Puts the blocks one below the other. The margins of the first and the last one are outside of the element around them.
+/// Below a document that is shorter than that element has to be, Chrome leaves no margin. Says whether the blocks are higher
+/// or lower together than before.
 priv fn Paper.settle(mut s: Paper, f: Framing, least: f64) -> bool {
     let done = s.root.stack(f.left(), f.top(), Open { above: false, below: true })
     let over = if s.root.inside.find({ b => !b.is_gone }) is .Some(first) { first.over.size() } else { 0.0 }
     let height = done.height - over + f.top() + f.bottom()
-    s.root.at.h = if height >= least { over + height + done.under.size() } else { over + least }
+    s.own = Reach { from: over, to: over + std.num.max(height, least) }
+    s.root.at.h = s.own.to
+    s.below = if height >= least { done.under.size() } else { 0.0 }
     let is_other = std.mem.replace(mut s.stacked, done.height) != done.height
     if is_other { s.bench.shifts += 1 }
     is_other
@@ -158,18 +182,32 @@ priv fn Paper.forget_most(mut s: Paper) {
     s.bench.bodies.forget { d => d.round != now }
 }
 
-/// How high the paper is.
+/// How high the paper is, and the margin of its last block. That one is below it, where nothing belongs to the document.
 pub fn Paper.height(s: Paper) -> f64 { s.root.at.y + s.root.at.h }
+pub fn Paper.below(s: Paper) -> f64 { s.below }
 /// This grows whenever blocks get another height, so that the ones below them are somewhere else, and when it turns out where
 /// the lines in them are.
 pub fn Paper.shifts(s: Paper) -> u32 { s.bench.shifts }
-/// The addresses of pictures whose size was needed and isn't known yet. They are only told once.
-pub fn Paper.wanted_pictures(mut s: Paper) -> Vec<str> { std.mem.take(mut s.bench.known.wanted_pictures) }
-/// Takes in how large a picture is, or that it can't be shown. It has to be laid out again after that.
-pub fn Paper.learn_picture(mut s: Paper, address: str, size: Option<Size>) {
-    s.bench.known.learn_picture(address, size)
-    s.bench.forget { given => given.name is .Src && given.value == address }
+/// The pictures that were needed and aren't known yet, by their nodes. They are only told once.
+pub fn Paper.wanted_pictures(mut s: Paper) -> Vec<doc.Node> { std.mem.take(mut s.bench.known.wanted_pictures) }
+/// Takes in what a picture is, or that it can't be shown. It has to be laid out again after that.
+pub fn Paper.learn_picture(mut s: Paper, n: doc.Node, picture: Option<Picture>) {
+    s.bench.known.learn_picture(n, picture)
+    s.bench.bodies.forget { d => d.shows(n) }
 }
+/// Somebody brings this picture later, and says with [[Paper.learn_picture]] what it is.
+pub fn Paper.await_picture(mut s: Paper, n: doc.Node) { s.bench.known.await_picture(n) }
+/// Those that somebody still has to bring.
+pub fn Paper.awaited(s: Paper) -> Vec<doc.Node> { s.bench.known.awaited() }
+/// Forgets what a picture is, so that it is wanted again as soon as it is seen.
+pub fn Paper.forget_picture(mut s: Paper, n: doc.Node) {
+    s.bench.known.forget_picture(n)
+    s.bench.bodies.forget { d => d.shows(n) }
+}
+/// What a picture is, or nothing if it can't be shown or nobody has needed it yet.
+pub fn Paper.picture(s: Paper, n: doc.Node) -> Option<Picture> { s.bench.known.picture(n) }
+/// Whether a picture is near what somebody sees now.
+pub fn Paper.shows(s: Paper, n: doc.Node) -> bool { s.bench.bodies.find({ d => d.round == s.bench.round && d.shows(n) }) is .Some(_) }
 
 /// Goes through all blocks, with the place of each and the position in the document where it starts.
 pub fn Paper.each_block(s: Paper, visit: |Block, paint.Rect, u64| -> ()) { s.root.each(s.root.at, 0, visit) }

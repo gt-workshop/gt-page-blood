@@ -2,9 +2,9 @@
 // and hears the same as one that draws everything, as an app does.
 import { test } from 'node:test';
 import { twins } from '../../../../tools/bloodjs/test/twins.mjs';
+import { seedOr } from '../../../../tools/bloodjs/test/seeds.mts';
 
-const seed = Number(process.env.SEED ?? Date.now() % 1e6);
-console.log(`SEED=${seed}`);
+const seed = seedOr(1);
 
 const play = twins(
   `namespace page.files
@@ -55,9 +55,9 @@ fn something(s: page.State, t: view.Tree, mut r: std.rand.Rng) -> Option<(u32, v
 
 /// A page that remembers the elements that are kept, by the keys on the way to them. The page itself has no name.
 struct Memory { parts: Map<str, Part> = Map.new(), drawn: u32 = 0 }
-struct Part { kept: Option<view.Kept>, html: str, hears: Vec<Spot> }
+struct Part { kept: Option<view.Kept>, html: str, hears: Vec<Hearer> }
 /// A listener, or an element that is kept and has listeners of its own.
-enum Spot { Own(u32), Inside(str) }
+enum Hearer { Own(u32), Inside(str) }
 
 fn Memory.shows(mut m: Memory, s: page.State) -> str needs { twins.Out } {
     m.read("", .None, view.draw_split<page.Msg> { mut v => page.draw(s, mut v) })
@@ -65,7 +65,7 @@ fn Memory.shows(mut m: Memory, s: page.State) -> str needs { twins.Out } {
 }
 /// Takes a tree in which only those elements are new that aren't like they were.
 fn Memory.read(mut m: Memory, own: str, kept: Option<view.Kept>, move t: view.Tree) needs { twins.Out } {
-    let hears: Vec<Spot> = []
+    let hears: Vec<Hearer> = []
     for i in 0..t.nodes.len() {
         for listener in t.nodes[i].hears_from..t.nodes[i].hears_to { hears.push(.Own(listener)) }
         let inner = t.nodes[i].kept ?? continue
@@ -81,7 +81,7 @@ fn Memory.read(mut m: Memory, own: str, kept: Option<view.Kept>, move t: view.Tr
         hears.push(.Inside(move name))
     }
     let html = t.to_html()
-    for spot in hears { if spot is .Inside(name) { if m.parts.get_view(name) is .Some(part) { html = html.replace("\\u{1}$name\\u{1}", part.html) } } }
+    for one in hears { if one is .Inside(name) { if m.parts.get_view(name) is .Some(part) { html = html.replace("\\u{1}$name\\u{1}", part.html) } } }
     m.parts.insert(own.clone(), Part { kept, html, hears })
 }
 
@@ -105,7 +105,7 @@ fn Memory.hears(m: Memory, s: page.State, listener: u32, move event: view.Event)
 /// The listeners in something and in everything inside of it, each with the name of what has it.
 fn Memory.add_listeners(m: Memory, own: str, mut all: Vec<(str, u32)>) {
     let .Some(part) = m.parts.get_view(own) else { return }
-    for spot in part.hears { match spot { .Own(listener) => all.push((own.clone(), listener)), .Inside(name) => m.add_listeners(name.clone(), mut all) } }
+    for one in part.hears { match one { .Own(listener) => all.push((own.clone(), listener)), .Inside(name) => m.add_listeners(name.clone(), mut all) } }
 }`,
   [],
   {

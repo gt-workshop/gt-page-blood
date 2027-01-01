@@ -17,13 +17,20 @@ priv struct Asking { target: Handle, handler: Value, method: Value }
 
 fn Machine.ask(mut m: Machine, o: Handle, name: str) -> Asking needs { World } fails { Thrown } {
     let at = m.objects[o.id.to_u64()].at.to_u64()
-    let handler = m.proxies[at].handler
+    let (target, handler) = (m.proxies[at].target, m.proxies[at].handler)
     let .Object(h) = handler else { fail m.type_error("revoked proxy") }
     // One proxy can be the target of another, and so on.
     m.go_deeper()?
+    // The proxy may be gone before the answer is there, or revoked.
+    let _ = m.keep(.Object(target))
+    let _ = m.keep(handler)
     let key = m.key_of_str(name)
     let method = m.get(h, key)?
-    Asking { target: m.proxies[at].target, handler, method: if method is .Null { .Undefined } else { method } }
+    Asking { target, handler, method: if method is .Null { .Undefined } else { method } }
+}
+/// Fails when a proxy was revoked, which can also happen while it is asked.
+fn Machine.need_link(mut m: Machine, o: Handle) -> () fails { Thrown } {
+    if m.proxies[m.objects[o.id.to_u64()].at.to_u64()].handler is .Undefined { fail m.type_error("revoked proxy") }
 }
 /// Calls the method of a handler with the target in front of the other arguments.
 priv fn Machine.ask_method(
@@ -108,7 +115,9 @@ fn Machine.proxy_set(
     let a = m.ask(o, "set")?
     if a.method is .Undefined { return m.done(m.write(a.target, key, value, receiver)?) }
     let name = m.value_of_key(key)
-    if !m.is_true(m.ask_method(a, [name, value, receiver])?) { return m.done(false) }
+    if !m.is_true(m.ask_method(a, [name, value, receiver])?) {
+        return m.done(m.refuse("proxy: cannot set property"))
+    }
     if m.own(a.target, key)? is .Some(there) && there.flags & CONFIGURABLE == 0 {
         let is_wrong = if there.flags & ACCESSOR != 0 { there.set is .Undefined }
             else { there.flags & WRITABLE == 0 && !m.is_identical(there.value, value) }
@@ -151,7 +160,7 @@ fn Machine.proxy_define(
     if a.method is .Undefined { return m.done(m.define(a.target, key, p)?) }
     let name = m.value_of_key(key)
     let said = Value.Object(m.show_property(p))
-    if !m.is_true(m.ask_method(a, [name, said])?) { return m.done(false) }
+    if !m.is_true(m.ask_method(a, [name, said])?) { return m.done(m.refuse("proxy: defineProperty exception")) }
     let keeps = p.said & CONFIGURABLE != 0 && p.flags & CONFIGURABLE == 0
     let fits = match m.own(a.target, key)? {
         .None => m.objects[a.target.id.to_u64()].locks & CLOSED == 0 && !keeps
@@ -173,6 +182,7 @@ fn Machine.proxy_delete(mut m: Machine, o: Handle, key: u32) -> bool needs { Wor
     m.done(true)
 }
 fn Machine.proxy_keys(mut m: Machine, o: Handle) -> Vec<u32> needs { World } fails { Thrown } {
+    let _ = m.keep(.Object(o))
     let a = m.ask(o, "ownKeys")?
     if a.method is .Undefined { return m.done(m.keys_of(a.target)?) }
     let answer = m.ask_method(a, [])?
@@ -187,8 +197,10 @@ fn Machine.proxy_keys(mut m: Machine, o: Handle) -> Vec<u32> needs { World } fai
     let known: Set<u32> = Set.new()
     for key in keys { if !known.insert(key) { fail m.type_error("proxy: duplicate property") } }
     let is_open = m.is_open(a.target)?
+    m.need_link(o)?
     let there = m.keys_of(a.target)?
     for key in there {
+        m.need_link(o)?
         let .Some(p) = m.own(a.target, key)? else { continue }
         if (p.flags & CONFIGURABLE == 0 || !is_open) && !known.contains(key) {
             fail m.type_error("proxy: target property must be present in proxy ownKeys")
@@ -220,7 +232,7 @@ fn Machine.proxy_construct(mut m: Machine, o: Handle, args: Args) -> Value needs
 }
 /// All arguments of a call.
 fn Machine.all_arguments(m: Machine, args: Args) -> Vec<Value> {
-    m.stack.slice(args.row + 2, args.row + 2 + args.count)
+    script.cut(m.stack, args.row + 2, args.row + 2 + args.count)
 }
 
 /// A new proxy.

@@ -16,6 +16,7 @@ import {
   type Guide,
   type Product,
 } from '#blood/docs/docs.js';
+import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
 import { root } from '../build/folders.ts';
 import { color } from '../docs/colors.ts';
 import { readGuides } from '../docs/guides.ts';
@@ -120,7 +121,7 @@ test('the search gives what the original gives', async () => {
   const { searchGuides } = (await import(join(original, 'src/query.ts'))) as {
     searchGuides: (guides: object[], query: string) => Found[];
   };
-  const seed = Math.floor(Math.random() * 2 ** 31);
+  const seed = seedOr(1);
   let state = seed;
   const random = (below: number) => {
     state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff;

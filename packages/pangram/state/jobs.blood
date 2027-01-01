@@ -3,41 +3,47 @@ namespace pangram
 
 /// How long to wait between two questions about the same check.
 priv const PAUSE: std.time.Duration = std.time.millis(750)
-/// The same while other work has the account.
-priv const TURN: std.time.Duration = std.time.millis(50)
 
 /// Does a job, and gives what to tell [[State.on]] about it. `page` makes what the browser shows at the end of a sign-in,
 /// which is told whether that worked.
 pub fn perform(move job: Job, page: |bool| -> host.Page) -> Msg
-    needs { host.Net, host.Secrets, host.Settings, host.Browser, host.Visits, Memory, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    needs {
+        host.Net, host.Secrets, host.Settings, host.Accounts, host.Browser, host.Visits, Memory, std.sys.Clock, std.sys.Random, std.tasks.Tasks
+    } {
     .Done(match move job {
         .Begin => .Begun(try begin())
         .Visit => .Visited(host.Visits.next([CALLBACK_PATH]))
         .Refuse(visit) => show_tab(visit, host.Page.guarded(403, "application/json", r#"{"error":"expired"}"#))
         .Answer { visit, is_connected } => show_tab(visit, page(is_connected))
-        .Exchange { visit, attempt, code } => .Granted { visit, account: try attempt.finish(code) }
+        .Exchange { visit, attempt, code } => {
+            let account = try attempt.finish(code)
+            if std.tasks.scope_cancelled() {
+                // The window has closed, and nobody wants this account any more.
+                host.Visits.answer(visit, page(false))
+                if account is .Ok(own) { give_back(own) }
+            }
+            .Granted { visit, account }
+        }
         .Keep { visit, account } => {
-            let kept = wholly { =>
+            let trouble = host.with_account(SECRET, { =>
                 stop_automatic()
                 try save_account(account)
-            }
-            .Kept { visit, account, trouble: kept.err() }
+            }).err()
+            // The window has closed, but the next one finds the account.
+            if std.tasks.scope_cancelled() { host.Visits.answer(visit, page(trouble is .None)) }
+            .Kept { visit, account, trouble }
         }
         .Undo => {
-            let _ = wholly { =>
-                forget_account()
-                .Ok(())
-            }
+            host.with_account(SECRET) { => forget_account() }
             .Undone
         }
         .Revoke(account) => {
-            // Nothing stops this either, but nobody has to wait for it.
-            defer { account.revoke() ?? () }
+            give_back(account)
             .Nothing
         }
-        .Unlock { run, build } => .Unlocked { run, pass: wholly { => try unlock(build) } }
-        .Turn { on, build } => .Turned { on, trouble: wholly({ => try set_automatic(on, build) }).err() }
-        .SignOut => .SignedOut(wholly({ => try sign_out() }).err())
+        .Unlock { run, build } => .Unlocked { run, pass: host.with_account(SECRET) { => try unlock(build) } }
+        .Turn { on, build } => .Turned { on, trouble: host.with_account(SECRET, { => try set_automatic(on, build) }).err() }
+        .SignOut => .SignedOut(host.with_account(SECRET, { => try sign_out() }).err())
         .Check { run, pass, text, wait_ms } => .Checked { run, found: try ask_within(text, pass, std.time.millis(wait_ms.to_i64())) }
         .Remember(now) => {
             Memory.keep(move now)
@@ -46,26 +52,13 @@ pub fn perform(move job: Job, page: |bool| -> host.Page) -> Msg
     })
 }
 
-/// Works on the account once nobody else does, and to the end. A window that is loaded again stops what it has asked for,
-/// but new tokens can be the only ones that are still worth something, and using the old ones twice would end the session.
-priv fn wholly<T>(work: || -> Result<T, Trouble>) -> Result<T, Trouble> needs { Memory, std.tasks.Tasks } {
-    let done: Result<T, Trouble> = .Err(.Failed)
-    {
-        // Nothing stops this.
-        defer {
-            while !Memory.take_account() { std.tasks.sleep(TURN) ?? () }
-            done = work()
-            Memory.leave_account()
-        }
-    }
-    done
-}
-
 /// Opens the page of a new sign-in.
 priv fn begin() -> Attempt
     needs { host.Net, host.Settings, host.Browser, host.Visits, std.sys.Random, std.tasks.Tasks } fails { Trouble } {
     host.Visits.listen() catch { host.Occupied { .. } => fail .Listen }
     let name = register(last_name())?
+    // Without its window, nobody would wait for the browser.
+    if std.tasks.scope_cancelled() { fail .Login }
     keep_name(name)
     let attempt = Attempt.new(name)?
     host.Browser.open(attempt.page()) catch { host.NoBrowser { .. } => fail .Login }
@@ -76,6 +69,8 @@ priv fn show_tab(visit: u32, move page: host.Page) -> Done needs { host.Visits }
     host.Visits.answer(visit, move page)
     .Nothing
 }
+/// Ends a session that nobody wants. Nothing stops that, and nobody waits for it.
+priv fn give_back(a: Account) needs { host.Net } { defer { a.revoke() ?? () } }
 
 priv fn ask_within(text: str, pass: Pass, wait: std.time.Duration) -> Vec<Passage>
     needs { host.Net, std.tasks.Tasks } fails { Trouble } {

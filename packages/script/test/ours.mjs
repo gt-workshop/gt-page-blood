@@ -19,7 +19,7 @@ async function build(...flags) {
     { cwd: root }
   );
   const load = (name) => import(pathToFileURL(join(dir, name)).href);
-  const names = ['syntax', 'pattern', 'number', 'big', 'types', 'rule'];
+  const names = 'syntax pattern number big types machine rule'.split(' ');
   const [script, ...parts] = await Promise.all([
     load('script.js'),
     ...names.map((name) => load(`script/${name}.js`)),
@@ -32,8 +32,10 @@ async function build(...flags) {
 const [fast, checked] = await Promise.all([build('--fast'), build()]);
 export const builds = { fast, checked };
 
-/** `check` with a plain answer. */
+/** `check` with a plain answer, and whether the text is blank. Where MDX wants a spread, it asks for that before it checks. */
 export function check({ script }, source, goal, names = []) {
+  const isBlank = goal !== 'Module' && script.isBlank(source);
+  if (isBlank && goal === 'Spread') return { isBlank };
   let found;
   try {
     found = script.check(
@@ -44,7 +46,7 @@ export function check({ script }, source, goal, names = []) {
     if (error.type !== 'script.SyntaxError') throw error;
     return { ...error.value };
   }
-  if (found.isBlank) return { isBlank: true };
+  if (isBlank) return { isBlank };
   if (goal === 'Expression') return { value: found.value?._0 };
   return goal === 'Spread' ? {} : { imports: found.imports };
 }

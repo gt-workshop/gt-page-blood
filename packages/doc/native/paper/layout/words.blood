@@ -7,6 +7,8 @@ pub struct Words {
     pub spans: Vec<Inline> = []
     /// What stands in the lines as if it were a letter, by the numbers that `lines` gives it.
     pub insets: Vec<Inset> = []
+    /// The words of those pictures that can't be shown.
+    labels: Vec<Label> = []
     /// Where each of the runs in [[Elements]] is in the text of the lines.
     pub parts: Vec<Part> = []
     /// What stands between two lines.
@@ -23,7 +25,11 @@ priv struct Gap { at: u64, over: f64 }
 pub struct Inline { pub node: u32, pub up: u32, pub look: u32 }
 /// A picture, or the controls of the component with this number. That is 0 for a picture.
 @derive(Copy, Eq, Show)
-pub struct Inset { pub node: u32, pub look: u32, pub id: u32, pub size: lines.Box }
+pub struct Inset {
+    pub node: u32, pub look: u32, pub id: u32, pub size: lines.Box
+    /// Whether it is a picture that can't be shown.
+    pub is_missing: bool = false
+}
 @derive(Copy, Eq, Show)
 pub struct Part { pub from: u64, pub to: u64 }
 
@@ -32,6 +38,7 @@ priv struct Setter {
     paragraph: lines.Paragraph
     spans: Vec<Inline>
     insets: Vec<Inset> = []
+    labels: Vec<Label> = []
     parts: Vec<Part> = []
     gaps: Vec<Gap> = []
     over: f64 = 0.0
@@ -51,17 +58,20 @@ fn words_of(
 ) -> Words needs { lines.Measure } {
     let own = looks.look_at(numbers[e.own.to_u64()])
     let s = Setter {
-        paragraph: lines.Paragraph.new(a.families.look(own.style.letters), rules_of(own.style, a.window.scale))
+        paragraph: lines.Paragraph.new(a.families.look(own.style.letters), layout.rules_of(own.style, a.window.scale))
         spans: [Inline { node: e.own, up: 0, look: numbers[e.own.to_u64()] }], is_open, components
     }
+    s.paragraph.spans[0].is_decorated = is_decorated(own.style.paint)
     s.put_inside(e, e.own, numbers, looks, mut k, a, width)
     Words {
-        lines: lines.Layout.new(move s.paragraph, width), spans: move s.spans, insets: move s.insets, parts: move s.parts
-        gaps: move s.gaps, over: s.over
+        lines: lines.Layout.new(move s.paragraph, width), spans: move s.spans, insets: move s.insets, labels: move s.labels
+        parts: move s.parts, gaps: move s.gaps, over: s.over
     }
 }
 
-priv fn Setter.put_inside(mut s: Setter, e: Elements, node: u32, numbers: Vec<u32>, looks: styles.Page, mut k: Known, a: Around, width: f64) {
+priv fn Setter.put_inside(
+    mut s: Setter, e: Elements, node: u32, numbers: Vec<u32>, looks: styles.Page, mut k: Known, a: Around, width: f64
+) needs { lines.Measure } {
     let at = node + 1
     let end = e.tree.nodes[node.to_u64()].end
     while at < end {
@@ -69,7 +79,9 @@ priv fn Setter.put_inside(mut s: Setter, e: Elements, node: u32, numbers: Vec<u3
         at = e.tree.nodes[at.to_u64()].end
     }
 }
-priv fn Setter.put(mut s: Setter, e: Elements, at: u32, numbers: Vec<u32>, looks: styles.Page, mut k: Known, a: Around, width: f64) {
+priv fn Setter.put(
+    mut s: Setter, e: Elements, at: u32, numbers: Vec<u32>, looks: styles.Page, mut k: Known, a: Around, width: f64
+) needs { lines.Measure } {
     let n = e.tree.nodes[at.to_u64()]
     let from = s.paragraph.text.len()
     if n.tag is .Text {
@@ -87,9 +99,10 @@ priv fn Setter.put(mut s: Setter, e: Elements, at: u32, numbers: Vec<u32>, looks
     if n.class == SEPARATOR { return s.put_gap(at, number, framing(style.frame, width, a.window.scale)) }
     // What the program draws is as large as it says.
     if n.tag is .Img || is_start && n.end == at + 1 {
-        let size = if is_start { box_of_bar(style, k.bar(id, width)) } else { size_of_inset(e.tree, at, style, mut k, a.window.scale, width) }
+        let size = if is_start { box_of_bar(style, k.bar(id, width)) } else { s.size_of_picture_in_line(e, at, style, mut k, a, width) }
         let _ = s.paragraph.put(size)
-        s.insets.push(Inset { node: at, look: number, id, size })
+        let is_missing = s.picture_at(e, at) is .Some(of) && k.is_missing(of)
+        s.insets.push(Inset { node: at, look: number, id, size, is_missing })
         return s.note(e, at, from)
     }
     let up = s.open
@@ -108,7 +121,7 @@ priv fn Setter.put_gap(mut s: Setter, node: u32, look: u32, f: Framing) {
     let is_out = at == 0 && s.is_open && s.paragraph.spans.all { one => one.start == 0.0 && one.margin_start == 0.0 }
     if is_out { s.over = f.margin.top }
     let over = if is_out { 0.0 } else { f.margin.top }
-    let size = lines.Box { width: 0.0, height: over + f.margin.bottom, is_alone: true }
+    let size = lines.Box { width: 0.0, height: over + f.margin.bottom, below: f.margin.bottom, is_alone: true }
     let _ = s.paragraph.put(size)
     s.insets.push(Inset { node, look, id: 0, size })
     s.gaps.push(Gap { at, over })
@@ -130,7 +143,7 @@ priv fn Setter.start_component(mut s: Setter) -> u32 {
 /// The controls of a component as a box in a line.
 priv fn box_of_bar(s: styles.Style, size: BarSize) -> lines.Box {
     if s.frame.display is .None { return lines.Box { width: 0.0, height: 0.0 } }
-    lines.Box { width: size.width, height: size.height, below: size.below, align: align_of(s.frame.vertical_align) }
+    lines.Box { width: size.width, height: size.height, below: size.below, align: align_of(s.frame.vertical_align), is_beside: true }
 }
 /// Whether what comes next in the document is the end of this element.
 priv fn Setter.ends(s: Setter, e: Elements, at: u32) -> bool {
@@ -141,11 +154,32 @@ priv fn Setter.note(mut s: Setter, e: Elements, at: u32, from: u64) {
     if s.parts.len() < e.runs.len() && e.runs[s.parts.len()].node == at { s.parts.push(Part { from, to: s.paragraph.text.len() }) }
 }
 
-/// How large a picture in a line is.
-priv fn size_of_inset(t: view.Tree, at: u32, s: styles.Style, mut k: Known, scale: f64, room: f64) -> lines.Box {
-    let align = align_of(s.frame.vertical_align)
-    let f = framing(s.frame, room, scale)
-    let size = size_of_picture(t, at, s.frame, mut k, scale, room)
-    let width = size.width + f.margin.left + f.margin.right
-    lines.Box { width, height: size.height + f.margin.top + f.margin.bottom, align }
+/// What an element stands for in the document, if it is the next one of that.
+priv fn Setter.picture_at(s: Setter, e: Elements, at: u32) -> Option<doc.Node> {
+    if s.parts.len() < e.runs.len() && e.runs[s.parts.len()].node == at { .Some(e.runs[s.parts.len()].of) } else { .None }
+}
+/// How large a picture in a line is. One that can't be shown gets its words.
+priv fn Setter.size_of_picture_in_line(
+    mut s: Setter, e: Elements, at: u32, style: styles.Style, mut k: Known, a: Around, room: f64
+) -> lines.Box needs { lines.Measure } {
+    let f = framing(style.frame, room, a.window.scale)
+    let own: Option<Size> = .None
+    let label: Option<Label> = .None
+    if s.picture_at(e, at) is .Some(of) {
+        k.want_picture(of)
+        if k.picture(of) is .Some(p) { own = .Some(p.size) } else if k.is_missing(of) {
+            label = label_in(e.tree, at, style, f.around(), a, room, false)
+        }
+    }
+    let size = size_of_picture(style.frame, own, f.around(), a.window.scale, room)
+    if move label is .Some(one) {
+        size = one.size
+        one.inset = s.insets.len().to_u32()
+        s.labels.push(move one)
+    }
+    let m = f.margin
+    lines.Box {
+        width: size.width + f.around().width + m.left + m.right, height: size.height + f.around().height + m.top + m.bottom
+        align: align_of(style.frame.vertical_align)
+    }
 }

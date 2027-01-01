@@ -27,6 +27,7 @@ import { NotPlayed, person } from './person.mjs';
 import { comparePictures } from './pictures.mjs';
 import { below, called, comparePlaces, rectsOf } from './places.mjs';
 import {
+  FEW,
   groupTable,
   numbersOf,
   purposes,
@@ -87,6 +88,9 @@ function missing(scene) {
   // The website signs in with a window of Google's, and the app with the person's browser.
   if (scene.google && !scene.app && !scene.native) return 'Google’s own window';
   if (scene.clipboard === false) return 'clipboard';
+  // Nothing of a native window is still on its way.
+  if (scene.holds?.some((what) => /^(later )?scripts$/.test(what)))
+    return 'parts that load later';
   // The native app keeps files, and no browser counts how much room they have.
   const stored = typeof scene.stored === 'function' ? {} : scene.stored;
   for (const name of ['newer', 'full', 'space', 'session'])
@@ -162,26 +166,30 @@ async function playNatively(scene, folder) {
   const windows = [];
   const stored =
     typeof scene.stored === 'function' ? await scene.stored() : scene.stored;
-  const world = await new World(scene).open();
+  const world = await new World(scene, folder).open();
   const raw = { ...world.computer.settings, ...stored?.raw };
   makeHome(folder, { ...scene, stored: { ...stored, raw } });
   const steps = person({
     world,
-    open() {
+    open(address = scene.address) {
       const window = new NativeWindow({
         ...built,
         home: folder,
         size: scene.size ?? [1280, 800],
         world: world.url,
-        isSafe: scene.address === SAFE,
+        isSafe: address === SAFE,
       });
       windows.push(window);
       return window;
     },
     async keep(name = scene.name, window) {
       const path = join(folder, `${captures.length}.png`);
-      const { places } = await window.ask({ places: true, picture: path });
-      captures.push({ name, places, picture: readFileSync(path) });
+      const { places, message } = await window.ask({
+        places: true,
+        message: true,
+        picture: path,
+      });
+      captures.push({ name, places, message, picture: readFileSync(path) });
     },
   });
   let failure;
@@ -215,6 +223,11 @@ function compareOne(scene, number, a, b) {
   const { differs: why, without: own = '' } = scene;
   const classes = [...without, ...own.split(',').map(classIn)].filter(Boolean);
   const places = comparePlaces(a.places, b.places, classes);
+  const [theirs, ours] = [a, b].map(({ message }) => message ?? '');
+  if (theirs !== ours)
+    places.said.push(
+      `The message beside a field says “${ours}” and should say “${theirs}”`
+    );
   const pictures = comparePictures(a.picture, b.picture, {
     without: rectsOf(places.tree, classes),
   });
@@ -231,6 +244,10 @@ function compareOne(scene, number, a, b) {
     keep('original.png', a.picture);
     keep('native.png', b.picture);
     if (pictures.picture) keep('difference.png', pictures.picture());
+    // The report shows these, and has no time to cut them out of all the large ones.
+    if (pictures.areas.length)
+      for (const [kind, part] of pictures.parts())
+        keep(`${kind}.part.png`, part);
     keep('differences.txt', `${places.said.join('\n')}\n`);
     keep('original.txt', inWords(a.places));
     keep('native.txt', inWords(b.places));
@@ -351,6 +368,9 @@ const inColumns = ([group, ...numbers]) =>
 console.log(`\n${[head, ...rows].map(inColumns).join('\n')}`);
 console.log(
   `\n${total.same} of ${total.moments} moments look the same, in ${scenes.length} scenes and ${seconds} s.` +
+    (total.slight
+      ? `\n${total.slight} more hardly differ: nothing is elsewhere, and fewer than ${FEW} pixels are different.`
+      : '') +
     `\n${total.count} boxes and texts, of which ${total.moved} are elsewhere.` +
     `\nPixels that differ: ${total.middle.toFixed(3)}% in the middle, ${total.most.toFixed(3)}% at most.`
 );

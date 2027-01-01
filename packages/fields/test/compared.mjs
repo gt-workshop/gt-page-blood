@@ -7,6 +7,7 @@ const LINE_FEEDS = /\n/g;
 const lines = (text) => text.match(LINE_FEEDS)?.length ?? 0;
 /** Chinese, Japanese and Korean. */
 const FOREIGN = /[\u1100-\u11ff\u2e80-\ud7ff]/;
+const EMOJI = /\p{Emoji_Presentation}/u;
 /** Letters and pictures that our fonts don't have. */
 const BORROWED = /[\u1100-\u11ff\u2300-\u27bf\u2e80-\udfff]/;
 const WORD_KEYS =
@@ -24,6 +25,13 @@ function textBeforeUndo({ before, seen }) {
   });
   return undone.at(-1);
 }
+/** The place of the last step that one of these names fits. */
+const lastOf = (before, names) =>
+  before.findLastIndex((step) => names.test(nameOf(step)));
+/** Whether somebody put line feeds in with a step, by what the field held before every step. */
+const addsLines = (seen, at) =>
+  seen[at + 1].hasChanged && lines(seen[at + 1].text) > lines(seen[at].text);
+const UP_OR_DOWN = /^(Shift\+)?Arrow(Up|Down)$/;
 const characters = new Intl.Segmenter('en', { granularity: 'grapheme' });
 /** Whether a place is in the middle of a character, such as an emoji. */
 const isInside = (text, at) =>
@@ -63,9 +71,12 @@ const KNOWN = [
     name: 'Chrome finds no word before the start of a line',
     is: ({ name, was, theirs }) =>
       /^(Control\+)?Alt\+(Shift\+)?(ArrowLeft|b)$/.test(name) &&
-      was.text[was.from - 1] === '\n' &&
-      theirs.from === was.from &&
-      (theirs.to === was.to || theirs.to === was.from),
+      [was.from, was.to].some(
+        (at) =>
+          was.text[at - 1] === '\n' &&
+          theirs.from === at &&
+          (theirs.to === at || theirs.to === was.to)
+      ),
   },
   {
     name: 'Chrome moves an end that a program has put into the middle of a character',
@@ -90,6 +101,11 @@ const KNOWN = [
       (WORD_KEYS.test(name) || ['press', 'drag'].includes(step.kind)),
   },
   {
+    name: 'Chrome finds other words beside emoji, and has other widths for some of them',
+    is: ({ step, was }) =>
+      EMOJI.test(was.text) && ['press', 'drag'].includes(step.kind),
+  },
+  {
     name: 'Chrome selects something else after undoing a line feed, because it counts from another line',
     is: ({ name, differs, before, seen, ours }) => {
       if (name !== 'Meta+z' || differs.some((k) => !PLACES.includes(k)))
@@ -104,6 +120,38 @@ const KNOWN = [
     },
   },
   {
+    name: 'Chrome selects only a part of what it brings back in a line where pasted text meets older text',
+    is: ({ name, differs, before, seen }) =>
+      name === 'Meta+z' &&
+      differs.every((k) => PLACES.includes(k)) &&
+      before.some(({ key }, at) => key !== 'Enter' && addsLines(seen, at)),
+  },
+  {
+    name: 'Chrome remembers a place in the line although a line feed was put in there',
+    is: ({ name, differs, before, seen }) => {
+      if (!UP_OR_DOWN.test(name) || differs.some((k) => !PLACES.includes(k)))
+        return false;
+      const moves = [...before.entries()].filter(
+        ([at]) =>
+          seen[at + 1].from !== seen[at].from || seen[at + 1].to !== seen[at].to
+      );
+      const isVertical = (move) => move && UP_OR_DOWN.test(nameOf(move[1]));
+      const last = moves.findLastIndex((move) => !isVertical(move));
+      return (
+        last > 0 &&
+        addsLines(seen, moves[last][0]) &&
+        isVertical(moves[last - 1])
+      );
+    },
+  },
+  {
+    name: 'Chrome keeps a line in sight when a program sets a text, if it has set a shorter one before',
+    is: ({ step, differs, before }) =>
+      step.kind === 'set' &&
+      differs.join() === 'top' &&
+      before.some(({ kind }) => kind === 'set'),
+  },
+  {
     name: 'Chrome tells of a change by Backspace that has changed nothing',
     is: ({ name, differs, was, theirs }) =>
       name.endsWith('Backspace') &&
@@ -111,22 +159,50 @@ const KNOWN = [
       theirs.text === was.text,
   },
   {
-    name: 'Chrome goes on in its own way from a click on what was selected, or from several with Shift',
-    is: ({ step, before, seen }) => {
+    name: 'Chrome goes on in its own way from several clicks with Shift',
+    is: ({ step, before }) => {
       if (step.kind !== 'drag') return false;
-      const at = before.findLastIndex(({ kind }) => kind === 'press');
-      const { clicks, extends: isExtended } = before[at];
-      return isExtended ? clicks > 1 : seen[at].to > seen[at].from;
+      const press = before.findLast(({ kind }) => kind === 'press');
+      return press.extends && press.clicks > 1;
     },
   },
   {
-    name: 'Chrome moves up and down from the other side of a full line when the mouse has selected up to there',
-    is: ({ name, before }) =>
-      /^Shift\+Arrow(Up|Down)$/.test(name) &&
-      before
-        .slice(-2)
-        .map(({ kind }) => kind)
-        .join() === 'drag,release',
+    name: 'Chrome loses the first key for what the mouse has selected, if it was pressed where somebody had scrolled to',
+    is: ({ step, name, before, was, theirs }) =>
+      (step.isTyped || /Backspace|Delete$/.test(name)) &&
+      before.at(-1).kind === 'release' &&
+      was.to > was.from &&
+      theirs.text === was.text &&
+      theirs.from === was.from &&
+      theirs.to === was.from,
+  },
+  {
+    name: 'Chrome selects what an input method had written before, once somebody has emptied the field and goes back',
+    is: ({ session, name, differs, before, seen }) => {
+      const emptied = seen.findIndex(
+        ({ text, hasChanged }) => text === '' && hasChanged
+      );
+      return (
+        name === 'Meta+z' &&
+        session.isLong &&
+        differs.join() === 'to' &&
+        emptied > 0 &&
+        before.slice(emptied).some(({ kind }) => kind === 'mark')
+      );
+    },
+  },
+  {
+    name: 'Chrome begins to select anew after a press with Shift where a page up has put the cursor, which is before the text',
+    is: ({ step, before, seen }) => {
+      if (step.kind !== 'drag') return false;
+      const at = before.findLastIndex(({ kind }) => kind === 'press');
+      const pageUp = lastOf(before.slice(0, at), /PageUp$/);
+      return (
+        before[at].extends &&
+        pageUp >= 0 &&
+        seen.slice(pageUp + 1).every(({ from }) => from === 0)
+      );
+    },
   },
   {
     name: 'Chrome keeps another line where it was while the text changes',
@@ -200,18 +276,17 @@ export const nameOf = ({ kind, key, ctrl, alt, meta, shift }) =>
  */
 export async function compare(
   seeds,
-  { length = 40, atOnce = 2, seconds = 80, scripts } = {}
+  { length = 40, atOnce = 2, scripts } = {}
 ) {
   const sessions = seeds.map((seed) => randomSession(seed, length, scripts));
   const ours = player()(sessions);
-  const until = Date.now() + seconds * 1000;
   const found = { sessions: 0, steps: 0, differences: [] };
   const waiting = [...sessions.entries()];
   const work = async () => {
     const chrome = await openChrome();
     try {
       const page = await chrome.open();
-      while (waiting.length > 0 && Date.now() < until) {
+      while (waiting.length > 0) {
         const [n, session] = waiting.shift();
         const theirs = await page.play(
           session,

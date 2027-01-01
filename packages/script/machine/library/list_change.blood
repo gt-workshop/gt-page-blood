@@ -71,7 +71,7 @@ fn Machine.list_unshift(mut m: Machine, this: Value, args: Args) -> Value needs 
 /// js: !#0.objects[#1.id].items.splice(#2, #3, ...#4)
 priv fn Machine.insert_items(mut m: Machine, o: Handle, at: u64, count: u64, move items: Vec<Value>) -> () {
     let id = o.id.to_u64()
-    let rest = m.objects[id].items.slice(at + count, m.objects[id].items.len())
+    let rest = script.cut(m.objects[id].items, at + count, m.objects[id].items.len())
     m.objects[id].items.truncate(at)
     m.objects[id].items.append_copy(items)
     m.objects[id].items.append_copy(rest)
@@ -148,7 +148,7 @@ priv fn Machine.copy_part(mut m: Machine, o: Handle, from: f64, count: f64) -> H
         && from + count <= m.objects[o.id.to_u64()].items.len().to_f64() {
         m.need_memory(count.to_u64())?
         m.spend(count.to_u64() / 16)?
-        return m.new_list(m.objects[o.id.to_u64()].items.slice(place(from), place(from + count)))
+        return m.new_list(script.cut(m.objects[o.id.to_u64()].items, place(from), place(from + count)))
     }
     let out = m.new_like(o, count)?
     let i: f64 = 0.0
@@ -173,7 +173,7 @@ fn Machine.list_splice(mut m: Machine, this: Value, args: Args) -> Value needs {
     if m.is_free_list(o) && m.objects[o.id.to_u64()].items.len().to_f64() == length {
         m.room_for(o, added.to_u64())?
         m.spend((length - from).to_u64() / 64)?
-        let items = if args.count > 2 { m.stack.slice(args.row + 4, args.row + 2 + args.count) } else { [] }
+        let items = if args.count > 2 { script.cut(m.stack, args.row + 4, args.row + 2 + args.count) } else { [] }
         m.insert_items(o, place(from), place(gone), move items)
         return .Object(out)
     }
@@ -196,10 +196,12 @@ fn Machine.list_to_spliced(mut m: Machine, this: Value, args: Args) -> Value nee
     let from = m.to_place(m.argument(args, 0), length)?
     let gone = if args.count == 0 { 0.0 } else if args.count == 1 { length - from }
         else { m.to_whole(m.argument(args, 1))?.clamp(0.0, length - from) }
-    let list = m.copy_whole(.Object(o))?
-    let items = if args.count > 2 { m.stack.slice(args.row + 4, args.row + 2 + args.count) } else { [] }
-    m.room_for(list, items.len())?
-    m.insert_items(list, place(from), place(gone), move items)
+    let added = if args.count > 2 { args.count.to_f64() - 2.0 } else { 0.0 }
+    if length + added - gone > MAX_LENGTH { fail m.type_error("invalid array length") }
+    let list = m.list_for(length + added - gone)?
+    m.add_part(list, o, 0.0, from)?
+    for i in 2..args.count { m.push(list, m.argument(args, i)) }
+    m.add_part(list, o, from + gone, length)?
     .Object(list)
 }
 fn Machine.list_fill(mut m: Machine, this: Value, args: Args) -> Value needs { World } fails { Thrown } {
@@ -259,8 +261,25 @@ fn Machine.list_with(mut m: Machine, this: Value, args: Args) -> Value needs { W
     let i = m.to_whole(m.argument(args, 0))?
     if i < 0.0 { i += length }
     if i < 0.0 || i >= length { fail m.range_error("invalid array index: ${script.number.show(i)}") }
-    let list = m.copy_whole(.Object(o))?
-    m.objects[list.id.to_u64()].items[place(i)] = m.argument(args, 1)
+    let list = m.list_for(length)?
+    m.add_part(list, o, 0.0, i)?
+    m.push(list, m.argument(args, 1))
+    m.add_part(list, o, i + 1.0, length)?
+    .Object(list)
+}
+fn Machine.list_to_reversed(mut m: Machine, this: Value) -> Value needs { World } fails { Thrown } {
+    let o = m.to_object(this)?
+    if m.is_simple_list(.Object(o)) {
+        let list = m.copy_whole(.Object(o))?
+        m.objects[list.id.to_u64()].items.reverse()
+        return .Object(list)
+    }
+    let i = m.length_of(o)?
+    let list = m.list_for(i)?
+    while i > 0.0 {
+        i -= 1.0
+        m.add_part(list, o, i, i + 1.0)?
+    }
     .Object(list)
 }
 fn Machine.list_copy_within(mut m: Machine, this: Value, args: Args) -> Value needs { World } fails { Thrown } {

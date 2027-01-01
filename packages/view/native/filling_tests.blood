@@ -1,0 +1,105 @@
+/// A list of a thousand rows, of which a window only fills what is near.
+namespace view.native
+
+priv const LONG_LIST: str = "
+    body { margin: 0; font-size: 16px; line-height: 20px }
+    button { display: block; width: 100px; height: 20px; border: 0; padding: 0; margin: 0; font: inherit }
+    .list { height: 260px; overflow: auto }
+    .part:empty { height: 200px }
+"
+priv const PARTS: u64 = 100
+priv fn draw_long(_c: Count, mut v: view.View<Msg>) {
+    v.button("") { mut v => v.name("before") }
+    v.div("list") { mut v => for i in 0..PARTS { v.keep(.Div, "part", "part $i", i, draw_part) } }
+    v.button("") { mut v => v.name("after") }
+}
+priv fn draw_part(part: u64, mut v: view.View<Msg>) {
+    v.fill_later()
+    for i in part * 10..part * 10 + 10 {
+        v.button("") { mut v =>
+            v.name("row $i")
+            v.on_click(.Say("row $i"))
+        }
+    }
+}
+/// The numbers of the parts that are filled.
+priv fn Trial.filled(t: Trial) -> str {
+    let nodes: view Vec<view.Node> = t.program.screen.tree.nodes
+    let filled = [nodes[i].key["part ".len()..].clone() for i in 0..nodes.len() if nodes[i].fills_later && nodes[i].end.to_u64() > i + 1]
+    std.text.join(filled, " ")
+}
+priv fn Trial.focused(t: Trial) -> str { if t.program.screen.node(t.program.screen.focus.at) is .Some(n) { n.name.clone() } else { "" } }
+priv fn Trial.hear(mut t: Trial, move msg: Msg) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    t.program.send(move msg)
+    t.step()
+}
+/// Turns the wheel over the list.
+priv fn Trial.turn(mut t: Trial, by: i32) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    t.tell(ui.engine.EV_MOVE, 50 * 16, 150 * 16)
+    t.tell(ui.engine.EV_SCROLL, 0, by * 16)
+}
+
+test "a long list is filled near what somebody sees, and has all of its room" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        play_on(LONG_LIST, draw_long) { mut t =>
+            assert t.filled() == "0 1"
+            t.turn(-5000)
+            // The mouse was over the first one.
+            assert t.filled() == "0 24 25 26"
+            t.click(50, 150)
+            assert t.said() == "row 256"
+            t.turn(-3000)
+            t.click(50, 150)
+            assert t.said() == "row 406"
+            assert t.filled() == "39 40 41"
+            // For somebody who goes up and down, what isn't far away stays.
+            t.turn(-200)
+            assert t.filled() == "39 40 41 42"
+            // As far as it goes.
+            t.turn(-20000)
+            t.click(50, 270)
+            assert t.said() == "row 999"
+            assert t.program.screen.tree.nodes.len() < 200
+        }?
+    }
+}
+
+test "what the program names is filled, and Tab doesn't jump over what is empty" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        play_on(LONG_LIST, draw_long) { mut t =>
+            t.hear(.Go("row 500"))
+            assert t.focused() == "row 500"
+            assert t.program.screen.place(t.program.screen.named("row 500")) is .Some(at) && at.y == 140.0
+            t.hear(.Go("nobody has this name"))
+            // The one with the focus stays when somebody goes far away from it.
+            t.turn(-5000)
+            t.turn(20000)
+            t.hear(.Say("something"))
+            assert t.filled() == "0 1 50"
+            t.tell(ui.engine.EV_KEY, 9, 0, SHIFT)
+            assert t.focused() == "row 499"
+            t.hear(.Go("after"))
+            t.tell(ui.engine.EV_KEY, 9, 0, SHIFT)
+            assert t.focused() == "row 999"
+            t.press(9)
+            assert t.focused() == "after"
+            t.press(9)
+            t.press(9)
+            assert t.focused() == "row 0"
+        }?
+    }
+}
+
+test "a screen reader finds everything" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        play_on(LONG_LIST, draw_long) { mut t =>
+            t.program.screen.fill_all(true)
+            t.step()
+            assert t.program.screen.tree.nodes.count({ n => n.name.starts_with("row ") }) == 1000
+            // Afterwards what isn't far away stays.
+            t.program.screen.fill_all(false)
+            t.hear(.Say("something"))
+            assert t.filled() == "0 1 2"
+        }?
+    }
+}

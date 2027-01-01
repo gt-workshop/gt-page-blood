@@ -24,7 +24,8 @@ test('the program finds everything that it looks for', async () => {
     for (const [, address] of styles.matchAll(/url\('([^']+)'\)/g))
       assert.ok(existsSync(join(folder, address!)), address);
   }
-  for (const file of ['gt-logo.svg', 'landscape.svg', 'grammars/go.json'])
+  const pictures = ['gt-logo.svg', 'landscape.svg', 'celsus.png'];
+  for (const file of [...pictures, 'grammars/go.json'])
     assert.ok(existsSync(join(folder, file)), file);
   // Each page of a sign-in with the scripts and pictures that it loads.
   const page = read('signin/google.html');
@@ -47,9 +48,11 @@ test('the notes of everybody whose work is in the app come along', () => {
 });
 
 test('the app looks as it does in a browser', async () => {
-  const site = new URL('../../web/app/site.ts', import.meta.url);
-  const app = (await import(site.href)) as { STYLES: string[] };
-  assert.deepEqual(STYLES['styles.css'], app.STYLES);
+  const load = (path: string) =>
+    import(new URL(`../../web/${path}`, import.meta.url).href);
+  const app = (await load('app/site.ts')) as { STYLES: string[] };
+  const page = (await load('page/site.ts')) as { ROWS: string };
+  assert.deepEqual(STYLES['styles.css'], [...app.STYLES, page.ROWS]);
 });
 
 test('only a release stays the same app for the keychain', () => {

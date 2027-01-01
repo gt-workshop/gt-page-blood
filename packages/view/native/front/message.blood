@@ -1,0 +1,129 @@
+/// The message beside a control that says what is wrong with it, as Chrome shows it, but in the font of the page. It is in
+/// front of everything, and the mouse goes through it.
+namespace view.native
+
+struct Message {
+    mistake: Mistake
+    /// When it goes by itself.
+    until: f64
+}
+
+/// How long somebody can read it, in milliseconds.
+priv const LEAST_TIME: f64 = 5000.0
+priv const TIME_FOR_A_LETTER: f64 = 50.0
+
+fn Screen.show_message(mut s: Screen, move m: Mistake) {
+    let time = std.num.max(LEAST_TIME, chars.units(m.text).to_f64() * TIME_FOR_A_LETTER)
+    s.message = .Some(Message { mistake: move m, until: s.now + time })
+    s.repaint()
+}
+/// Takes the message away once its time is over or nothing is wrong any more. Otherwise it says what is wrong now.
+fn Screen.check_message(mut s: Screen) {
+    let .Some(before) = s.message.take() else { return }
+    let Message { mistake, until } = move before
+    let wrong: Option<str> = if until <= s.now { .None } else { s.mistake_in(mistake.element) }
+    if wrong == .Some(mistake.text.clone()) {
+        s.message = .Some(Message { mistake: move mistake, until })
+        return
+    }
+    if move wrong is .Some(text) { s.show_message(Mistake { element: mistake.element, text: move text }) }
+    s.repaint()
+}
+/// The message goes with the focus.
+fn Screen.leave_message(mut s: Screen, element: u32) {
+    if s.message is .Some(m) && m.mistake.element == element {
+        s.message = .None
+        s.repaint()
+    }
+}
+/// Takes the message away, whatever it is about, and gives what it says.
+pub fn Screen.take_message(mut s: Screen) -> Option<str> {
+    let was = s.message.take()?
+    s.repaint()
+    .Some(was.mistake.text.clone())
+}
+/// What a message beside an element says right now.
+pub fn Screen.message_beside(s: Screen, element: u32) -> Option<str> {
+    if s.message is .Some(m) && m.mistake.element == element { .Some(m.mistake.text.clone()) } else { .None }
+}
+
+// Its look. All sizes are in points.
+
+/// Between its edge and what is in it, with the line around it.
+priv const AROUND: f64 = 9.0
+priv const ROUND: f64 = 4.0
+/// The side of the orange sign, and where the text begins after it.
+priv const SIGN: f64 = 23.0
+priv const AFTER_SIGN: f64 = 31.0
+/// The room for a text of one line.
+priv const LINE_ROOM: f64 = 24.0
+priv const TEXT_SIZE: f64 = 14.0
+/// The arrow is that high and twice as wide. Its tip is this far to the right of where its control begins, and never closer to
+/// a corner of the message.
+priv const ARROW: f64 = 8.0
+priv const FROM_CORNER: f64 = 18.0
+
+/// Where a message goes, where the tip of its arrow is, and whether that is above.
+@derive(Copy, Eq, Show)
+struct MessagePlace { at: paint.Rect, tip: f64, is_below: bool }
+
+/// A message goes below its control, or above it if the window ends before, and never beside the window.
+fn place_message(control: paint.Rect, width: f64, height: f64, window: paint.Rect) -> MessagePlace {
+    let x = std.num.max(std.num.min(control.x + (control.w - width) / 2.0, window.w - width), 0.0)
+    let is_below = control.bottom() + ARROW + height <= window.h
+    let y = if is_below { control.bottom() + ARROW } else { std.num.max(control.y - ARROW - height, 0.0) }
+    let tip = std.num.max(std.num.min(control.x + ARROW, x + width - FROM_CORNER), x + FROM_CORNER)
+    MessagePlace { at: paint.rect(x, y, width, height), tip, is_below }
+}
+
+/// Paints the message, if the control beside it can be seen.
+fn Screen.paint_message(mut s: Screen) needs { lines.Measure } {
+    let .Some(m) = s.message else { return }
+    let .Some(control) = s.seen_part(m.mistake.element) else { return s.leave_message(m.mistake.element) }
+    let (window, scale) = (paint.rect(0.0, 0.0, s.window.width, s.window.height), s.window.scale)
+    let page = s.looks.body(s.scene).style.clone()
+    let letters = styles.Letters { size: TEXT_SIZE, weight: 400, italic: false, spacing: 0.0, line_height: .Normal, ..page.letters.clone() }
+    // Long words are broken, because no message is wider than half of the window.
+    let look = lines.Look { breaks: .Anywhere, ..s.layout.families().look(letters) }
+    let room = window.w / 2.0 - AFTER_SIGN - 2.0 * AROUND
+    let text = lines.Layout.new(lines.Paragraph.of(m.mistake.text, look, lines.Rules { scale }), room)
+    let above = std.num.max((LINE_ROOM - text.lines[0].height) / 2.0, 0.0)
+    let width = std.f64.ceil(std.num.min(text.widest(), room)) + AFTER_SIGN + 2.0 * AROUND
+    let place = place_message(control, width, std.f64.ceil(text.height + 2.0 * (above + AROUND)), window)
+    place.at = place.at.snapped(scale)
+    paint_bubble(mut s.canvas, place, page.ink.is_dark)
+    let (x, y) = (place.at.x + AROUND + AFTER_SIGN, place.at.y + AROUND + above)
+    for n in 0..text.lines.len() {
+        for p in text.pieces_of(text.lines[n]) { lines.drawing.paint_letters(mut s.canvas, text, n, p, x, y, letters, page.ink.color) }
+    }
+}
+/// The part of an element that can be seen in the window.
+priv fn Screen.seen_part(s: Screen, element: u32) -> Option<paint.Rect> {
+    let node = s.elements.node(element)
+    if node == view.NOWHERE { return .None }
+    let p = s.layout.plan()
+    let i = p.box_of(node)
+    if i == view.NOWHERE { return .None }
+    let seen = p.place(node)?.shared(p.window_of(s.looks, i, paint.rect(0.0, 0.0, s.window.width, s.window.height)))
+    if seen.is_empty() { .None } else { .Some(seen) }
+}
+
+/// Paints everything but the text of a message.
+priv fn paint_bubble(mut c: paint.Canvas, place: MessagePlace, is_dark: bool) {
+    let at = place.at
+    let color = styles.rgba(if is_dark { 0x3b3b3bff } else { 0xffffffff })
+    let line = styles.rgba(if is_dark { 0x858585ff } else { 0x808080ff })
+    c.add(.Shadow(paint.Shadow { at, corners: paint.round(ROUND), y: 4.0, blur: 4.0, color: styles.rgba(0x00000033) }))
+    c.add(.Fill(paint.Fill { at, color, corners: paint.round(ROUND), line: 1.0, line_color: line }))
+    // Between its two sides, the arrow hides the line of the message.
+    let (top, inside, sides) = if place.is_below { (at.y - ARROW, "M0 9V8L8 0l8 8v1z", "M0 8.5l8-8 8 8") } else { (at.bottom() - 1.0, "M0 0v1l8 8 8-8V0z", "M0 .5l8 8 8-8") }
+    let arrow = paint.rect(place.tip - ARROW, top, 2.0 * ARROW, ARROW + 1.0)
+    for (with, way, ink) in [(" fill=\"currentColor\"", inside, color), (" fill=\"none\" stroke=\"currentColor\"", sides, line)] {
+        let picture = c.pictures.drawing(paint.Drawing { grid: "0 0 16 9", with: with.clone(), shapes: "<path d=\"$way\"/>" })
+        c.add(.Picture(paint.Picture { at: arrow, picture, color: ink }))
+    }
+    let sign = paint.rect(at.x + AROUND, at.y + AROUND, SIGN, SIGN)
+    c.fill(sign, styles.rgba(0xed5d00ff), 1.5)
+    c.fill(paint.rect(sign.x + 9.5, sign.y + 4.5, 4.0, 8.0), styles.WHITE)
+    c.fill(paint.rect(sign.x + 9.5, sign.y + 14.0, 4.0, 4.0), styles.WHITE, 2.0)
+}

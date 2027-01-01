@@ -13,7 +13,7 @@ const { fast: blood, folder } = await build(
 /// GT Page as the app starts it.
 pub fn open() -> page.State needs { host.Settings } {
     let s = page.start(1440.0, false)
-    provide { pangram.Memory.Brief } { page.connections.add(mut s, "x") }
+    provide { chatgpt.Memory.Brief, pangram.Memory.Brief } { page.connections.add(mut s, "x") }
     s
 }
 pub fn on(mut s: page.State, now: u64, move msg: page.Msg) -> view.Commands<page.Msg, page.Job> {
@@ -59,16 +59,17 @@ pub struct Work { pub job: js.Ref<page.Job>, pub signal: js.Signal }
 pub fn shell() -> js.Fn<fn(Work) -> js.Promise<page.Msg>>
     needs { crypto.Crypto, host.Browser, host.Clipboard, host.Settings, library.Store, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     provide {
-        host.web.Fetch, host.Secrets.Brief, host.Files.Brief, host.Window.Brief, pangram.Memory.Brief, page.Shell.None, Nobody
-        github.Session.Brief, github.Trees.Brief, highlight.Painter.Blank, view.Files.Bare, library.files.Pictures.Given("<svg/>")
+        host.web.Fetch, host.Secrets.Brief, host.Accounts.Brief, host.Files.Brief, host.Window.Brief, chatgpt.Memory.Brief, pangram.Memory.Brief
+        page.Shell.None, Nobody, github.Session.Brief, github.Trees.Brief, highlight.Painter.Blank, view.Files.Bare
+        library.files.Pictures.Given("<svg/>")
     } {
         provide { library.Downloads.Relayed } { js.answer_later({ w => race { perform(w.job.take()), stopped(w.signal) } }) }
     }
 }
 fn perform(move job: page.Job) -> page.Msg
     needs {
-        crypto.Crypto, chatgpt.Signatures, github.Session, github.Trees, highlight.Painter
-        host.Net, host.Secrets, host.Settings, host.Files, host.Browser, host.Visits, host.Clipboard, host.Window
+        crypto.Crypto, chatgpt.Memory, chatgpt.Signatures, github.Session, github.Trees, highlight.Painter
+        host.Net, host.Secrets, host.Settings, host.Accounts, host.Files, host.Browser, host.Visits, host.Clipboard, host.Window
         library.Downloads, library.Store, library.files.Pictures, page.Shell, pangram.Memory, view.Files
         std.sys.Clock, std.sys.Random, std.tasks.Tasks
     } {
