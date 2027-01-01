@@ -1,0 +1,172 @@
+/// Selecting with the mouse, from the moment when its button goes down until it is let go.
+namespace doc.native
+
+/// A button of the mouse that is down in the document.
+priv struct Press {
+    /// Where it went down, which is where the selection starts, or a drag.
+    first: Hit
+    at: Pointer
+    clicks: Clicks
+    /// The document when it started.
+    doc: doc.Node
+    /// The mouse may drag something, so nothing is selected yet. The handle is the position before the node, if it isn't
+    /// what is selected.
+    may_drag: bool = false
+    handle: Option<u64> = .None
+    waits: Waiting = .{}
+    has_moved: bool = false
+    /// The position that was selected last.
+    last: Option<u64> = .None
+    /// What was selected first and stays selected while the mouse moves. It is in `anchor_doc`, at a place of the page.
+    anchor: Option<Extent> = .None
+    anchor_doc: doc.Node
+    anchor_x: f64
+    anchor_y: f64
+}
+/// A range of positions.
+@derive(Copy)
+priv struct Extent { from: u64, to: u64 }
+
+/// Whether the button is down that went down in the document.
+pub fn Hands.is_pressing(h: Hands) -> bool { h.press is .Some(_) }
+
+/// Starts with the left button that goes down.
+pub fn Hands.push<S: Places>(mut h: Hands, mut s: S, mut p: doc.Pool, now: Shown, at: Pointer) -> Outcome {
+    h.press = .None
+    let .Some(hit) = s.hit(p, at.x, at.y) else { return .Nothing }
+    let clicks = clicks_of(at.clicks)
+    let sel = now.selection
+    let stays = if sel is .Node { from, to } { Extent { from, to } } else { Extent { from: sel.anchor(), to: sel.anchor() } }
+    let handle: Option<u64> = if clicks is .Once { handle_at(p, now, hit) } else { .None }
+    let is_on_selected = clicks is .Once && !sel.is_empty() && s.is_on(p, sel.from(), sel.to(), at.x, at.y)
+    let k = Press {
+        first: hit, at, clicks, doc: now.doc, handle, may_drag: handle is .Some(_) || is_on_selected
+        anchor_doc: now.doc, anchor_x: at.x, anchor_y: at.y
+    }
+    if at.held.shift {
+        let r = s.cursor(p, Place { stop: .Inside(stays.from) })
+        k.anchor = .Some(stays)
+        k.anchor_x = r.left
+        k.anchor_y = (r.top + r.bottom) / 2.0
+    }
+    let outcome: Outcome = if k.may_drag { h.select_waiting(mut k, p, now) } else { h.select_to(mut s, mut k, mut p, now, hit) }
+    h.press = .Some(move k)
+    outcome
+}
+/// The node that can be dragged from a place: the selected one, or one that can always be dragged.
+priv fn handle_at(p: doc.Pool, now: Shown, hit: Hit) -> Option<u64> {
+    if now.selection is .Node { from, to } && from <= hit.pos && to >= hit.pos { return .Some(from) }
+    let pos = hit.inside ?? 0
+    if hit.inside is .None {
+        let at = p.resolve(now.doc, hit.pos)
+        if at.depth == 0 { return .None }
+        pos = at.before(at.depth)
+    }
+    if is_draggable(p.type_of(p.node_at(now.doc, pos)?)) { .Some(pos) } else { .None }
+}
+/// Whether a node of this type can be dragged without being selected first.
+priv fn is_draggable(t: doc.Type) -> bool { t is .Image }
+
+/// Goes on with a button that is down.
+pub fn Hands.pull<S: Places>(mut h: Hands, mut s: S, mut p: doc.Pool, now: Shown, at: Pointer) -> Outcome {
+    let .Some(k) = h.press.take() else { return .Nothing }
+    let far = std.f64.max((k.at.x - at.x).abs(), (k.at.y - at.y).abs())
+    if k.may_drag && k.waits.is_dragging(at.time - k.at.time, far) {
+        h.start_drag(mut s, mut p, now, k)
+        return .Done
+    }
+    if !k.has_moved && far > 8.0 {
+        k.has_moved = true
+        k.may_drag = false
+        k.handle = .None
+    }
+    let hit = s.hit(p, at.x, at.y)
+    let outcome: Outcome = .Done
+    if !k.may_drag && hit is .Some(there) { outcome = h.select_to(mut s, mut k, mut p, now, there) }
+    if k.waits.is_chromes { outcome = h.extend_waiting(mut k, p, now, move outcome, hit) }
+    h.press = .Some(move k)
+    outcome
+}
+/// Says that the page was scrolled under the mouse, which is somewhere else on it now although nobody has moved it.
+pub fn Hands.scrolled(mut h: Hands, by: f64) {
+    let .Some(k) = h.press.take() else { return }
+    k.at.y += by
+    h.press = .Some(move k)
+}
+
+/// Ends with the button that is let go. `is_over` says whether the mouse is still in the document.
+pub fn Hands.let_go<S: Places>(
+    mut h: Hands, mut s: S, mut p: doc.Pool, now: Shown, at: Pointer, is_over: bool
+) -> Outcome {
+    let .Some(k) = h.press.take() else { return .Nothing }
+    if !is_over { return .Done }
+    let hit: Option<Hit> = if now.doc == k.doc { .Some(k.first) } else { s.hit(p, at.x, at.y) }
+    let .Some(there) = hit else { return .Done }
+    if !k.has_moved && k.clicks is .Once {
+        let found = if k.at.held.meta { node_around(p, now, there) } else { leaf_at(p, now.doc, there) }
+        if found is .Some(sel) { return now.point(sel, false) }
+    }
+    if k.last is .None { h.select_to(mut s, mut k, mut p, now, there) } else { .Done }
+}
+/// Selects something for the mouse. A click that selects nothing new leaves everything as it is.
+priv fn Shown.point(s: Shown, selection: doc.Selection, scrolls: bool) -> Outcome {
+    if !scrolls && selection == s.selection { return .Done }
+    let tr = s.tr()
+    tr.set_selection(selection)
+    tr.pointer = true
+    tr.scroll_into_view = scrolls
+    .Edit(move tr)
+}
+
+/// Selects everything from where the mouse went down up to a place.
+priv fn Hands.select_to<S: Places>(
+    mut h: Hands, mut s: S, mut k: Press, mut p: doc.Pool, now: Shown, hit: Hit
+) -> Outcome {
+    if k.last is .Some(pos) && pos == hit.pos { return .Done }
+    let is_first = k.last is .None
+    if !is_first { k.has_moved = true }
+    k.last = .Some(hit.pos)
+    let d = now.doc
+    let .Some(found) = k.range_at(p, d, hit, is_first) else { return .Done }
+    let sel = found
+    if is_first && !k.at.held.shift { k.anchor = .Some(Extent { from: sel.from(), to: sel.to() }) } else {
+        k.find_anchor(mut s, p, d)
+        if k.anchor is .Some(anchor) { sel = with_anchor(p, d, sel, anchor) }
+    }
+    if !is_first && sel == now.selection { return .Done }
+    h.clicked = .Some(hit)
+    now.point(sel, true)
+}
+/// What one click or several at a place select.
+priv fn Press.range_at(k: Press, p: doc.Pool, d: doc.Node, hit: Hit, is_first: bool) -> Option<doc.Selection> {
+    match k.clicks {
+        .Once => .Some(range_of_click(p, d, hit))
+        .Twice => word_around(p, d, hit.pos)
+        .Thrice => range_of_block(p, d, hit, is_first)
+    }
+}
+/// A selection together with what was selected first.
+priv fn with_anchor(p: doc.Pool, d: doc.Node, s: doc.Selection, anchor: Extent) -> doc.Selection {
+    if anchor.from < s.from() { return p.selection_between(p.resolve(d, anchor.from), p.resolve(d, s.to())) }
+    if anchor.to > s.to() { p.selection_between(p.resolve(d, anchor.to), p.resolve(d, s.from())) } else { s }
+}
+/// Finds what was selected first again when somebody has changed the document since.
+priv fn Press.find_anchor<S: Places>(mut k: Press, mut s: S, p: doc.Pool, now: doc.Node) {
+    let .Some(anchor) = k.anchor else { return }
+    let old = k.anchor_doc
+    if p.eq(old, now) { return }
+    let (before, after) = (p.content(old), p.content(now))
+    let is_change_behind = p.find_diff_start(before, after) is .Some(start) && start >= anchor.to
+    if !is_change_behind {
+        k.anchor = if p.find_diff_end(before, after) is .Some(end) && end.a <= anchor.from {
+            let (more, less) = (after.size(), before.size())
+            .Some(Extent { from: anchor.from + more - less, to: anchor.to + more - less })
+        } else { k.look_up_anchor(mut s, p, now) }
+    }
+    k.anchor_doc = now
+}
+/// The same by where it was in the page.
+priv fn Press.look_up_anchor<S: Places>(k: Press, mut s: S, p: doc.Pool, d: doc.Node) -> Option<Extent> {
+    let found = k.range_at(p, d, s.hit(p, k.anchor_x, k.anchor_y)?, false)?
+    .Some(Extent { from: found.from(), to: found.to() })
+}

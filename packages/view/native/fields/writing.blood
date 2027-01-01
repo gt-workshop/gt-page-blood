@@ -1,0 +1,108 @@
+/// Writes in the field that has the focus, and tells the program of it.
+namespace view.native
+
+/// Whose keys they are.
+fn system() -> typing.System { if std.os.target() is .MacOs { .Mac } else { .Other } }
+
+/// What a key does in the field that has the focus, where `types` is what it writes. False when the field has no use for it.
+fn Screen.use_key_in_field(mut s: Screen, k: view.Key, types: str) -> bool needs { lines.Measure } {
+    let at = s.focus.at
+    let i = s.find_field(at) ?? return false
+    if typing.action_of(system(), k.key, k.held) is .Some(action) && action is .Cut | .Copy | .Paste {
+        s.say(at, match action { .Cut | .Copy => .Copy, _ => .Paste }, if action is .Paste { .Files([]) } else { .Plain })
+        s.controls.cuts = action is .Cut
+        return true
+    }
+    let before = s.controls.fields[i].field.text.clone()
+    let done = s.controls.fields[i].field.press_key(system(), k.key, k.held, mut s.controls.killed)
+    if !done.is_used {
+        if types.is_empty() { return false }
+        done.has_changed = s.controls.fields[i].field.write(types)
+    }
+    s.note(i, before, done)
+    if done.scroll is .Some(scroll) { let _ = s.scroll_for_key(s.around(at), scroll) }
+    true
+}
+/// Shows what came of something in a field, and lets the program hear of it.
+priv fn Screen.note(mut s: Screen, i: u64, before: str, done: fields.Done) {
+    let element = s.controls.fields[i].element
+    s.hold_cursor()
+    s.controls.reveals = element
+    if done.has_changed {
+        if s.controls.fields[i].before is .None { s.controls.fields[i].before = .Some(before.clone()) }
+        s.say(element, .Input, .Value(s.controls.fields[i].field.text.clone()))
+    }
+    if done.has_selected { s.say(element, .Select) }
+}
+
+/// Text goes into the field that has the focus, as from a list of symbols.
+fn Screen.write_in_field(mut s: Screen, text: str) needs { lines.Measure } {
+    s.change_field(s.focus.at) { mut f => f.write(text) }
+}
+/// Text that an input method is still putting together, and what it gives in the end.
+fn Screen.mark_in_field(mut s: Screen, m: Marked) needs { lines.Measure } {
+    s.change_field(s.focus.at) { mut f => f.mark(m.text, m.from, m.to) }
+}
+fn Screen.commit_in_field(mut s: Screen, text: str) needs { lines.Measure } {
+    s.change_field(s.focus.at) { mut f => f.commit(text) }
+}
+/// Gives a field another text as if somebody had typed it, such as for dictation.
+pub fn Screen.rewrite(mut s: Screen, element: u32, text: str) needs { lines.Measure } {
+    s.change_field(element) { mut f =>
+        let _ = f.select_all()
+        f.paste(text, false)
+    }
+}
+priv fn Screen.change_field(mut s: Screen, element: u32, change: |mut fields.Field| -> bool) needs { lines.Measure } {
+    let i = s.find_field(element) ?? return
+    let before = s.controls.fields[i].field.text.clone()
+    let has_changed = change(mut s.controls.fields[i].field)
+    s.note(i, before, fields.Done { is_used: true, has_changed })
+}
+/// Selects a part of what a field holds, or puts the cursor at a place in it. Both are offsets in the text.
+pub fn Screen.select(mut s: Screen, element: u32, from: u64, to: u64) needs { lines.Measure } {
+    let i = s.find_field(element) ?? return
+    let has_selected = s.controls.fields[i].field.select(from, to) && from != to
+    s.note(i, "", fields.Done { is_used: true, has_selected })
+}
+/// Selects all that a field holds.
+fn Screen.select_field(mut s: Screen, element: u32) needs { lines.Measure } {
+    let i = s.find_field(element) ?? return
+    s.select(element, 0, s.controls.fields[i].field.text.len())
+}
+
+/// Copies what is selected in the field that has the focus, and takes it out if it is cut.
+fn Screen.copy_from_field(mut s: Screen) needs { host.Clipboard, lines.Measure } {
+    let i = s.find_field(s.focus.at) ?? return
+    let f: view fields.Field = s.controls.fields[i].field
+    let text = f.selected()
+    if text.is_empty() || (try host.Clipboard.write(host.Clip { text: text.clone() })) is .Err(_) { return }
+    s.controls.words = if f.has_words() { text } else { "" }
+    if s.controls.cuts { s.change_field(s.focus.at) { mut f => f.cut() } }
+}
+fn Screen.paste_in_field(mut s: Screen) needs { host.Clipboard, lines.Measure } {
+    let text = host.Clipboard.read_text() ?? return
+    let are_words = !text.is_empty() && text == s.controls.words
+    s.change_field(s.focus.at) { mut f => f.paste(text, are_words) }
+}
+
+/// The focus is in a field now. Its cursor can be seen then, unless the mouse has just put it somewhere.
+fn Screen.enter_field(mut s: Screen, element: u32) needs { lines.Measure } {
+    if s.focus.at != element || s.controls.pressed == element { return }
+    let i = s.find_field(element) ?? return
+    s.controls.fields[i].field.enter()
+    s.hold_cursor()
+}
+/// Somebody goes elsewhere.
+fn Screen.leave_field(mut s: Screen, element: u32) {
+    let i = s.controls.index_of(element) ?? return
+    s.controls.fields[i].field.leave()
+    s.finish_field(element)
+}
+/// The program hears what somebody has changed in a field, once they go elsewhere or send its form.
+fn Screen.finish_field(mut s: Screen, element: u32) {
+    let i = s.controls.index_of(element) ?? return
+    let before = std.mem.take(mut s.controls.fields[i].before)
+    let f: view fields.Field = s.controls.fields[i].field
+    if before is .Some(text) && text != f.text { s.say(element, .Change, .Value(f.text.clone())) }
+}

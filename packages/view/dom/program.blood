@@ -64,9 +64,6 @@ priv struct Program<S, Msg, Job> {
     busy: bool = false
     /// Whether the state has changed since the page was drawn.
     is_behind: bool = false
-    /// Whether the page is changed right now, and what happened to it by that.
-    is_drawing: bool = false
-    happened: Vec<Happened> = []
     /// Stops each timer that is still running.
     timers: Map<str, js.Fn<fn() -> ()>>
     /// Stops the work that has a name.
@@ -92,22 +89,13 @@ priv fn sender_of<S, Msg: std.Storable, Job: std.Storable>(program: js.Ref<Progr
 priv fn draw<S, Msg: std.Storable, Job: std.Storable>(program: js.Ref<Program<S, Msg, Job>>) {
     let guest = program.use { mut p => p.app.guest }
     if guest is .Some(g) { g.drawing.send(Running { program }) }
-    refresh(program)
-    if guest is .Some(g) { g.drawn.send(Running { program }) }
-}
-/// A dialog that closes gives the focus back, for example. Whoever listens hears of that once the page is there, because
-/// nobody can say before which listener it is.
-priv fn refresh<S, Msg: std.Storable, Job: std.Storable>(program: js.Ref<Program<S, Msg, Job>>) {
     program.use { mut p => p.refresh() }
-    let happened = program.use { mut p => std.mem.take(mut p.happened) }
-    for h in happened { hear(program, h) }
+    if guest is .Some(g) { g.drawn.send(Running { program }) }
 }
 priv fn Program.refresh<S, Msg: std.Storable, Job: std.Storable>(mut p: Program<S, Msg, Job>) {
     p.is_behind = false
-    p.is_drawing = true
     let tree = view.draw_split<Msg> { mut v => (p.app.draw)(p.state, mut v) }
-    show(p.shown, move tree)
-    p.is_drawing = false
+    show(mut p.shown, move tree)
 }
 
 /// Runs the listener for something that happened.
@@ -117,12 +105,6 @@ priv fn Program.hear<S, Msg: std.Storable, Job: std.Storable>(p: Program<S, Msg,
     let event = event_of(p.shown, h)
     if kept is .Some(k) { return k.hear<Msg>(listener, move event) }
     view.hear_split<Msg>(listener, move event) { mut v => (p.app.draw)(p.state, mut v) }
-}
-
-/// Keeps what happened while the page is changed, and says whether it is.
-priv fn Program.keeps<S, Msg: std.Storable, Job: std.Storable>(mut p: Program<S, Msg, Job>, h: Happened) -> bool {
-    if p.is_drawing { p.happened.push(h.clone()) }
-    p.is_drawing
 }
 
 /// Puts a message behind those that wait, and says whether the program is at work already.
@@ -179,14 +161,16 @@ priv fn Program.replace<S, Msg: std.Storable, Job: std.Storable>(mut p: Program<
 
 /// Sends what the listener for something that happened answers.
 priv fn hear<S, Msg: std.Storable, Job: std.Storable>(program: js.Ref<Program<S, Msg, Job>>, h: Happened) {
-    if program.use({ mut p => p.keeps(h) }) { return }
+    let is_changing = program.use { mut p => p.shown.is_changing }
+    if is_changing { return }
     // Which listener it is depends on what the page shows, so nothing can be left for later.
     let is_late = program.use { mut p => !p.late.is_empty() && !p.busy }
     if is_late { finish(program) }
-    // The program may be at work, and move the focus before the page is drawn.
-    let is_behind = program.use { mut p => p.is_behind }
-    if is_behind { refresh(program) }
-    let heard = program.use { mut p => p.hear(h) }
+    let heard = program.use { mut p =>
+        // The program may be at work, and move the focus before the page is drawn.
+        if p.is_behind { p.refresh() }
+        p.hear(h)
+    }
     if heard.prevented && h.event is .Some(event) { event.prevent() }
     if move heard.sent is .Some(msg) { tell(program, js.Ref.of(move msg)) }
 }

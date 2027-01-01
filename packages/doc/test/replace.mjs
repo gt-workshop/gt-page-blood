@@ -98,7 +98,7 @@ runs('slices', 2000, (ours, c) => {
     assert.equal(s ? ours.writeSlice(s) : null, expected && text(expected));
   same(own, slice);
   const [, read] = ours.slice(slice);
-  assert.ok(doc.Pool_sameSlice(p, read, own));
+  same(read, slice);
   for (const isolating of [true, false])
     same(
       doc.Pool_maxOpen(p, own.content, isolating),

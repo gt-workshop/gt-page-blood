@@ -1,6 +1,6 @@
 // What somebody does with components, as messages to the program alone: it has to know where each component is after every
-// edit, and a native program has to draw and to ask for the same as JavaScript. `controls.test.mjs` compares the same
-// program with the original.
+// edit, never to keep controls that are out of date, and to draw and to ask for the same natively as in JavaScript.
+// `controls.test.mjs` compares the same program with the original.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { both } from '../../../../library/test/both.mjs';
@@ -20,14 +20,17 @@ const ACTS = [
   ...Array(8).fill('use'),
   ...['near', 'near', 'key', 'key', 'button', 'undo', 'undo', 'redo', 'delete'],
   ...['type', 'type', 'select', 'select', 'node', 'replace', 'insert', 'tag'],
+  ...['jump', 'renew'],
 ];
-/** Blocks with a component, or a paragraph with one in a line. */
+/** Blocks with a component, a paragraph with one in a line, or a heading that links can lead to. */
 function randomBlocks(c) {
-  const made = original.read(
-    c.is(0.8) ? randomComponent(c) : `a ${randomComponent(c, 'Note')} b`,
-    'mdx'
-  );
-  return made.content ?? [{ type: 'paragraph' }];
+  const source = c.pick([
+    ...Array(7).fill(() => randomComponent(c)),
+    () => `a ${randomComponent(c, 'Note')} b`,
+    () => '# a',
+    () => '<Card title="a" href="#a" />',
+  ])();
+  return original.read(source, 'mdx').content ?? [{ type: 'paragraph' }];
 }
 const randomAct = (c) => ({
   act: c.pick(ACTS),
@@ -48,14 +51,17 @@ test('sessions with components', () => {
     const own = (seed + i * 7919) >>> 0;
     const c = new Chance(own);
     const [content] = randomPage(c);
+    // The first time that components come near only loads the controls.
     const acts = [
-      { ...randomAct(c), act: 'near' },
+      ...['near', 'near'].map((act) => ({ ...randomAct(c), act })),
       ...Array.from({ length: 25 }, () => randomAct(c)),
     ];
     let first;
     const compare = (answer) => {
-      for (const [at, { wrong }] of answer.entries())
+      for (const [at, { wrong, stale }] of answer.entries()) {
         assert.deepEqual(wrong, [], `a component is elsewhere after ${at}`);
+        assert.ok(!stale, `controls are out of date after ${at}`);
+      }
       first ??= answer;
       assert.deepEqual(answer, first);
       return true;

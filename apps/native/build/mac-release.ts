@@ -30,6 +30,9 @@ export function signerFrom(env: NodeJS.ProcessEnv): Signer {
   return { identity, profile };
 }
 
+/** The ten signs by which Apple knows who signs. They stay when a certificate is made anew. */
+export const teamOf = ({ identity }: Signer) => identity.slice(-11, -1);
+
 /** Sends a file to Apple and waits for the verdict. Fails when it isn't good. */
 function notarize(file: string, { profile }: Signer, run: Run) {
   const login = ['--keychain-profile', profile];
