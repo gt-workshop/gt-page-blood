@@ -235,7 +235,8 @@ test('a page that changes before all of it is there is the same as a new one', a
     const at = roll(groups.length);
     const what = roll(12);
     if (what === 0) groups = fresh();
-    else if (what < 4) groups[at][1 + roll(ROWS)].text = `t${round}`;
+    else if (what < 4)
+      groups[at][1 + roll(groups[at].length - 1)].text = `t${round}`;
     else if (what < 6) groups.splice(roll(45), 0, groups.splice(at, 1)[0]);
     else if (what === 6) groups[at] = group(`g${made++}`);
     else if (what === 7) groups[at][0].style = [['height', `${round}em`]];
