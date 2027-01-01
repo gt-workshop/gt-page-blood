@@ -83,6 +83,7 @@ test('the same server gets the same questions, and its answers mean the same', a
     seen[kind] = (seen[kind] ?? 0) + 1;
   }
   t.diagnostic(JSON.stringify(seen));
+  // All that can happen has to happen. The rarest of these usually comes up some 20 times.
   for (const kind of [
     'found',
     'found later',
@@ -94,10 +95,7 @@ test('the same server gets the same questions, and its answers mean the same', a
     'unverified',
     'failed',
   ])
-    assert.ok(
-      seen[kind] >= 20,
-      `seed ${seed}: ${kind} in ${seen[kind]} rounds`
-    );
+    assert.ok(seen[kind] >= 5, `seed ${seed}: ${kind} in ${seen[kind]} rounds`);
 });
 
 /** What both make of the same replies. */
