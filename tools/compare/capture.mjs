@@ -78,7 +78,7 @@ export async function capture({
     frames,
     accessibility: tree(nodes, leftOut, last),
     focus: [seen.focus],
-    // What a finger has touched looks as if a mouse were over it, until the next touch.
+    // What a finger has touched looks as if a mouse were over it, until the next touch. That explains a picture.
     pointed: hasFinger ? [seen.pointed] : [],
     selection: seen.selection,
     title: [seen.title],

@@ -2,9 +2,14 @@ import assert from 'node:assert/strict';
 import { subscribe, unsubscribe } from 'node:diagnostics_channel';
 import { createServer } from 'node:http';
 import { after, test } from 'node:test';
-import { get } from '../get.mjs';
+import { get, isThere } from '../get.mjs';
 
-const server = createServer((_, response) => response.end('here'));
+const sent = [];
+const server = createServer((request, response) => {
+  if (request.url !== '/slowly') return response.end('here');
+  response.write('here');
+  setTimeout(() => response.end(() => sent.push(request.url)), 20);
+});
 await new Promise((resolve) => server.listen(0, 'localhost', resolve));
 const url = `http://localhost:${server.address().port}`;
 after(() => server.close());
@@ -25,4 +30,10 @@ test('a server answers, even if this program is busy when the connection begins'
   unsubscribe('net.client.socket', begins);
   assert.equal(answer, 'here');
   assert.equal(connections, 1);
+});
+
+test('whoever is there has said everything once that is known', async () => {
+  assert.equal(await isThere(`${url}/slowly`), true);
+  assert.deepEqual(sent, ['/slowly']);
+  assert.equal(await isThere('http://localhost:1'), false);
 });

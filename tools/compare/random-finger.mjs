@@ -31,7 +31,7 @@ const CORRECTED = [
 ];
 
 /** Everything in sight that can be scrolled: a point in it, and whether that goes sideways. Runs in the page. */
-function findScrollers() {
+export function findScrollers() {
   const found = [];
   for (const element of document.querySelectorAll('*')) {
     const { overflowX, overflowY } = getComputedStyle(element);
