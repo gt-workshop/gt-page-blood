@@ -9,6 +9,7 @@ import { sessions as behaviors } from './behaviors.mjs';
 import { compare, report } from './compared.mjs';
 import { sessions as controls } from './controls.mjs';
 import { randomCopy } from './copying.mjs';
+import { randomKeys, sessions as extending } from './extending.mjs';
 import { sessions as fields } from './fields.mjs';
 import { sessions as fingers } from './fingers.mjs';
 import { sessions as forms } from './forms.mjs';
@@ -48,6 +49,7 @@ play('fingers on a touch screen', fingers);
 play('sizes that change', sizes);
 play('bars that stay beside what is scrolled', bars);
 play('the text of a page', selecting);
+play('keys that go on with what is selected on a page', extending);
 /**
  * A press right behind a label or a button in a line takes away what is selected up to there. In Chrome that happens at once,
  * and here when the button is released, as it does behind every other text.
@@ -66,6 +68,15 @@ play(
   'what people select on pages by chance',
   () => pages().map(randomSession),
   { isKnown: isSooner }
+);
+
+/** Two clicks on an emoji that is the first thing in an element, as on top of `extending.mjs`. */
+const takesMore = (what, { clicks }) =>
+  clicks === 2 && what.endsWith('in Chrome, "😀" here');
+play(
+  'keys that go on with what is selected by chance',
+  () => seedsOr(1, 40).map(randomKeys),
+  { isKnown: (...step) => isSooner(...step) || takesMore(...step) }
 );
 
 play('what people copy from pages by chance, as HTML', () =>
