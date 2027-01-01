@@ -24,7 +24,7 @@ pub fn automatic(models: Vec<chatgpt.Model>, family: chatgpt.Family) -> str { ch
 pub fn checks() -> Vec<(str, str)> { [(id.clone(), text.clone()) for (id, text) in chatgpt.CHECKS] }
 pub fn prompts() -> Vec<str> { [chatgpt.DRAFTING.clone(), chatgpt.REVIEWING.clone()] }
 pub fn text_of(t: chatgpt.Trouble) -> str { t.problem().text() }`,
-  ['chars', 'json', 'texts', 'urls', 'host', 'chatgpt']
+  ['chatgpt']
 );
 
 const seed = Date.now();

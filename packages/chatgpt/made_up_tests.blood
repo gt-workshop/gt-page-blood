@@ -1,0 +1,82 @@
+/// An OpenAI that tests make up.
+namespace chatgpt
+
+priv const CLIENT: str = "oaiapp_example"
+priv const TOKENS: str = "https://auth.openai.com/api/accounts/oauth/token"
+priv const REVOKE: str = "https://auth.openai.com/api/accounts/oauth/revoke"
+priv const ALLOWED: str = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
+priv const HOUR: f64 = 3600.0
+
+/// Signs with a hash in place of RSA.
+priv layer Notary: Signatures {
+    fn is_signed(key: RsaKey, message: [u8], signature: [u8]) -> bool {
+        key.modulus == modulus() && part(signature) == part(std.crypto.sha256(message))
+    }
+}
+priv fn modulus() -> Vec<u8> { Vec.filled(256, 193u8) }
+
+/// Other bytes each time.
+priv layer Dice: std.sys.Random {
+    let rolled: std.sync.Mutex<u8> = std.sync.Mutex.new(0u8)
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        let x = std.sync.Mutex.with(rolled, |mut r: u8| -> u8 { r = r.wrapping_add(1); r })
+        Vec.filled(n, x)
+    }
+}
+
+priv fn part(bytes: [u8]) -> str { std.enc.base64_str(bytes, .UrlNoPad) }
+priv fn part_of(text: str) -> str { part(std.bytes.of_str(text).view_of()) }
+
+/// Changes to an object. A key without a value is taken away.
+priv fn changed(base: Vec<(str, json.Value)>, changes: Vec<(str, Option<json.Value>)>) -> str {
+    let o = json.object()
+    for (key, value) in base { if !changes.any({ c => c.0 == key }) { o.put(key, value.clone()) } }
+    for (key, value) in changes { if value is .Some(v) { o.put(key, v.clone()) } }
+    o.done().write()
+}
+
+/// An ID token that OpenAI signed just now.
+priv fn id_token(nonce: str, changes: Vec<(str, Option<json.Value>)>) -> str needs { std.sys.Clock } {
+    let now = (texts.now() / 1000.0).floor()
+    let claims: Vec<(str, json.Value)> = [
+        ("iss", json.text("https://auth.openai.com")), ("aud", json.text(CLIENT)), ("sub", json.text("abc")), ("email", json.text("a@example.com"))
+        ("nonce", json.text(nonce)), ("iat", json.number(now)), ("exp", json.number(now + HOUR))
+    ]
+    let message = "${part_of(r#"{"alg":"RS256"}"#)}.${part_of(changed(claims, changes))}"
+    "$message.${part(std.crypto.sha256(std.bytes.of_str(message).view_of()))}"
+}
+
+/// What OpenAI gives for a code.
+priv fn given(changes: Vec<(str, Option<json.Value>)>) -> str {
+    let base: Vec<(str, json.Value)> = [
+        ("token_type", json.text("Bearer")), ("access_token", json.text("access")), ("refresh_token", json.text("refresh"))
+        ("expires_in", json.number(HOUR)), ("scope", json.text(ALLOWED))
+    ]
+    changed(base, changes)
+}
+
+priv fn keys() -> host.Turn {
+    let n = part(modulus().view_of())
+    host.Turn.new(.Get, KEYS, 200, "{\"keys\":[{\"kty\":\"RSA\",\"e\":\"AQAB\",\"n\":\"$n\"}]}")
+}
+
+/// What the browser comes back with.
+priv fn came_back(a: Attempt, changes: Vec<(str, Option<str>)>) -> str {
+    let base: Vec<(str, str)> = [("code", "code"), ("state", a.state.clone()), ("client_id", CLIENT.clone()), ("scope", ALLOWED.clone())]
+    let fields: Vec<(str, str)> = [field.clone() for field in base if !changes.any({ c => c.0 == field.0 })]
+    for (name, value) in changes { if value is .Some(text) { fields.push((name.clone(), text.clone())) } }
+    "?${urls.query(fields)}"
+}
+
+/// What the page of a sign-in is asked.
+priv fn asked(a: Attempt, name: str) -> Option<str> { urls.param(a.url[(a.url.find("?") ?? 0)..a.url.len()], name) }
+
+priv fn newcomer() -> Before { Before { host: "urn:uuid:1", client: .None, subject: .None } }
+priv fn regular() -> Before { Before { client: .Some(CLIENT), subject: .Some("abc"), ..newcomer() } }
+
+/// What the last request sent, by name.
+priv fn sent(name: str) -> Option<str> needs { host.Asked } {
+    let asked = host.Asked.requests()
+    if asked.is_empty() { return .None }
+    urls.param(asked[asked.len() - 1].body, name)
+}
