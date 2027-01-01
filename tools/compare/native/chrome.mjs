@@ -91,6 +91,15 @@ function drawAnew(isOn) {
     document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
 }
 
+/**
+ * Runs in the page: what the message beside a field says that came up since somebody has asked this. ../page/still.mjs
+ * notes it and doesn't let Chrome draw it.
+ */
+function takeMessage() {
+  const noted = window.__still.hints.splice(0);
+  return noted.at(-1)?.match(/^hint at (?:".*"|undefined): (.*)$/s)?.[1];
+}
+
 /** A scene as it is for a window: with what it says about that in `native`. */
 export const inWindow = (scene) => ({ ...scene, ...scene.native });
 
@@ -104,6 +113,7 @@ export async function playInChrome(scene, app, opened) {
         name,
         picture: await person.page.takePicture(),
         places: await person.page.evaluate(read),
+        message: await person.page.evaluate(takeMessage),
       });
     };
     if (scene.play) await scene.play({ ...person, capture });
