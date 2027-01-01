@@ -8,7 +8,61 @@ pub struct Property {
     ranges: Vec<u32>
 }
 /// js: (() => { try { return new RegExp("^\\p{" + (#1 ? #0 + "=" + #1 : #0) + "}$", "u") } catch { return /(?!)/ } })()
-pub fn find_property(name: str, value: str) -> Property { Property { ranges: [] } }
+pub fn find_property(name: str, value: str) -> Property {
+    match name {
+        "Script" | "sc" => characters_of(WRITTEN, kinds_of(SCRIPTS, value, 0))
+        "Script_Extensions" | "scx" => characters_of(WRITTEN, kinds_of(SCRIPTS, value, 1))
+        _ => characters_of(CHARACTERS, kinds_of(PROPERTIES, if value.is_empty() { name } else { value }, 0))
+    }
+}
+/// Which kinds of characters a name in [[PROPERTIES]] or [[SCRIPTS]] stands for. `list` says which of its lists.
+priv fn kinds_of(table: str, name: str, list: u64) -> Vec<bool> {
+    let kinds = Vec.filled<bool>(26 * 26, false)
+    for line in table.lines() {
+        let parts = line.trim().split("=")
+        if !has_word(parts[0], name) { continue }
+        let ranges = parts[1].split(",")[list]
+        for i in 0..ranges.len() / 4 {
+            for kind in kind_at(ranges, i * 4)..=kind_at(ranges, i * 4 + 2) { kinds[kind] = true }
+        }
+        break
+    }
+    kinds
+}
+priv fn has_word(words: str, word: str) -> bool {
+    for w in words.split(" ") { if w == word { return true } }
+    false
+}
+/// The kind whose two letters stand at `i`.
+priv fn kind_at(text: str, i: u64) -> u64 { ((text.byte(i) - 'a').to_u32() * 26 + (text.byte(i + 1) - 'a').to_u32()).to_u64() }
+
+/// All characters of some kinds in [[CHARACTERS]] or [[WRITTEN]].
+priv fn characters_of(table: str, kinds: Vec<bool>) -> Property {
+    let ranges: Vec<u32> = []
+    let (c, i, is_in) = (0u32, 0u64, false)
+    while i < table.len() {
+        // Lines end anywhere between two kinds.
+        if !is_letter(table.byte(i)) {
+            i += 1
+            continue
+        }
+        if kinds[kind_at(table, i)] != is_in {
+            ranges.push(c)
+            is_in = !is_in
+        }
+        i += 2
+        let count: u32 = 0
+        while i < table.len() && is_digit(table.byte(i)) {
+            count = count * 10 + (table.byte(i) - '0').to_u32()
+            i += 1
+        }
+        c += if count == 0 { 1 } else { count }
+    }
+    if is_in { ranges.push(c) }
+    Property { ranges }
+}
+priv fn is_letter(b: u8) -> bool { b >= 'a' && b <= 'z' }
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
 
 /// Whether a character has the property.
 /// js: #0.test(String.fromCodePoint(#1))
@@ -20,14 +74,91 @@ pub fn Property.has(p: Property, c: u32) -> bool {
     }
     low % 2 == 1
 }
+/// All characters with the property.
+priv fn Property.list(p: Property) -> Vec<u32> {
+    let all: Vec<u32> = []
+    for i in 0..p.ranges.len() / 2 { for c in p.ranges[i * 2]..p.ranges[i * 2 + 1] { all.push(c) } }
+    all
+}
 
 /// The texts with one property, such as `\p{RGI_Emoji}`. Most are pictures of several characters.
 /// ts: RegExp
-pub struct PropertyOfTexts { texts: Vec<script.Text> }
+pub struct PropertyOfTexts { texts: std.Set<script.Text> }
 /// js: (() => { try { return new RegExp("^\\p{" + #0 + "}$", "v") } catch { return /(?!)/ } })()
-pub fn find_property_of_texts(name: str) -> PropertyOfTexts { PropertyOfTexts { texts: [] } }
+pub fn find_property_of_texts(name: str) -> PropertyOfTexts {
+    let e = Emoji { colorful: find_property("Emoji_Presentation", "") }
+    if name is "Basic_Emoji" | "RGI_Emoji" { e.add_basic() }
+    if name is "Emoji_Keycap_Sequence" | "RGI_Emoji" {
+        for c: u32 in "#*0123456789".chars() { e.add([c, SHOWN, 0x20e3]) }
+    }
+    if name is "RGI_Emoji_Modifier_Sequence" | "RGI_Emoji" {
+        for c in find_property("Emoji_Modifier_Base", "").list() {
+            if chars.at(UNTONED, 0) != c { for tone in TONES { e.add([c, tone]) } }
+        }
+    }
+    if name is "RGI_Emoji_Flag_Sequence" | "RGI_Emoji" {
+        let letters: Vec<u32> = [0x1f1e6 + c - 'A' for c: u32 in FLAGS.chars() if c >= 'A']
+        for i in 0..letters.len() / 2 { e.add([letters[i * 2], letters[i * 2 + 1]]) }
+    }
+    if name is "RGI_Emoji_Tag_Sequence" | "RGI_Emoji" {
+        for land in ["gbeng", "gbsct", "gbwls"] {
+            let flag: Vec<u32> = [0x1f3f4]
+            for c: u32 in land.chars() { flag.push(0xe0000 + c) }
+            flag.push(0xe007f)
+            e.add(flag)
+        }
+    }
+    if name is "RGI_Emoji_ZWJ_Sequence" | "RGI_Emoji" {
+        for group in JOINED.split_whitespace() { e.add_joined([c for c: u32 in group.chars()]) }
+    }
+    PropertyOfTexts { texts: e.texts }
+}
 /// js: #0.test(#1)
-pub fn PropertyOfTexts.has(p: PropertyOfTexts, text: script.Text) -> bool {
-    for t in p.texts { if t == text { return true } }
-    false
+pub fn PropertyOfTexts.has(p: PropertyOfTexts, text: script.Text) -> bool { p.texts.contains(text) }
+
+/// The signs that an emoji is a picture rather than a text, and that two of them are one.
+priv const SHOWN: u32 = 0xfe0f
+priv const JOINER: u32 = 0x200d
+priv const TONES: [u32; 5] = [0x1f3fb, 0x1f3fc, 0x1f3fd, 0x1f3fe, 0x1f3ff]
+
+/// Emoji while they are put together.
+priv struct Emoji {
+    texts: std.Set<script.Text> = std.Set.new()
+    /// Those that are a picture without a sign for it
+    colorful: Property
+}
+priv fn Emoji.add(mut e: Emoji, characters: Vec<u32>) -> () {
+    let text = script.Text.new()
+    for c in characters { text = text.plus_char(c) }
+    let _ = e.texts.insert(text)
+}
+/// Every emoji that is one character. Digits and the letters of flags are none by themselves.
+priv fn Emoji.add_basic(mut e: Emoji) -> () {
+    let letters = find_property("Regional_Indicator", "")
+    for c in find_property("Emoji", "").list() {
+        if c <= '9' || letters.has(c) { continue }
+        e.add(if e.colorful.has(c) { [c] } else { [c, SHOWN] })
+    }
+}
+/// What a group of [[JOINED]] stands for.
+priv fn Emoji.add_joined(mut e: Emoji, move group: Vec<u32>) -> () {
+    let last = group[group.len() - 1]
+    let mark: u32 = if last <= '9' { last - '0' } else { 0 }
+    if mark > 0 { let _ = group.try_pop() }
+    if mark != 2 { e.join(group, 0, 0) }
+    for first in TONES {
+        if mark == 1 { e.join(group, first, 0) }
+        if mark >= 2 { for other in TONES { if mark == 3 || other != first { e.join(group, first, other) } } }
+    }
+}
+/// Joins a group where the first and the last one have these tones, or none for 0.
+priv fn Emoji.join(mut e: Emoji, group: Vec<u32>, first: u32, last: u32) -> () {
+    let all: Vec<u32> = []
+    for i in 0..group.len() {
+        if i > 0 { all.push(JOINER) }
+        all.push(group[i])
+        let tone = if i == 0 { first } else if i + 1 == group.len() { last } else { 0 }
+        if tone != 0 { all.push(tone) } else if !e.colorful.has(group[i]) { all.push(SHOWN) }
+    }
+    e.add(all)
 }

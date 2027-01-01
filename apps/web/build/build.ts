@@ -58,7 +58,7 @@ export async function build(name: string, quick: boolean, folder = name) {
     },
   };
   const constants = (await site.constants?.(served)) ?? {};
-  const options = { constants, minify: !quick };
+  const options = { constants, minify: !quick, later: site.later };
   const { files: bundled, scripts } = await bundle(site.scripts, options);
   for (const [address, content] of bundled) output.file(address, content);
   const made: Made = {
