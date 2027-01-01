@@ -79,7 +79,7 @@ fn read(v: json.Value) -> library.Document { library.read_document(v) ?? library
 
 /// Does what \`next\` says, and tells it each time what came of it.
 pub fn play(next: fn(move str) -> str, reply: js.Fn<fn(str) -> str>, keep: js.Fn<fn(str, str) -> ()>) {
-    provide { Served(reply), Kept(keep), host.Secrets.Brief, host.Browser.Told({ move _page => host.Visit { id: 0, path: "", query: "" } }), github.Session.Brief, github.Trees.Brief, At, js.Random } {
+    provide { Served(reply), Kept(keep), host.Browser.Told({ move _page => host.Visit { id: 0, path: "", query: "" } }), github.Session.Brief, github.Trees.Brief, At, js.Random } {
         let last = ""
         while true {
             let step = next(last.clone())
@@ -116,13 +116,13 @@ priv layer Served(reply: js.Fn<fn(str) -> str>): host.Net {
         host.Response { status: got.status, headers: [(pair[0].clone(), pair[1].clone()) for pair in got.headers], body: got.body, has_mark: got.mark, is_utf8: got.exact }
     }
 }
-fn act(move s: Step) -> json.Value needs { host.Net, host.Browser, host.Secrets, host.Settings, github.Session, github.Trees, std.sys.Clock, std.sys.Random } fails { github.Failure } {
+fn act(move s: Step) -> json.Value needs { host.Net, host.Browser, host.Settings, github.Session, github.Trees, std.sys.Clock, std.sys.Random } fails { github.Failure } {
     let nothing = json.list([])
     let w = if s.space is .Some(own) { own.open() } else { github.Workspace { login: "", source: library.Repo { name: "", branch: "", private: false }, repo: "", branch: "" } }
     match s.action {
-        "start" => { let _ = github.start()?; nothing }
+        "start" => { let _ = github.start(github.APP)?; nothing }
         "poll" => if github.poll()? is .Some(login) { json.text(login) } else { nothing }
-        "disconnect" => { github.disconnect()?; nothing }
+        "disconnect" => { github.Session.end(); nothing }
         "choose" => shown(github.resolve(s.login, s.source ?? w.source, if s.kind == "pull" { .Pull(s.text) } else if s.kind == "new" { .New { branch: s.branch, interval: s.interval } } else { .Existing { branch: s.branch, interval: s.interval } })?)
         "look up" => match github.look_up(s.login, s.text)? {
             .Repo(r) => library.Repo.to_json(r)
