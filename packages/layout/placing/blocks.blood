@@ -1,43 +1,67 @@
 /// Boxes one below the other, whose margins share their room.
 namespace layout
 
+/// Margins that meet: of all together, the largest one counts, and the one that is furthest below nothing is taken from it.
+@derive(Copy)
+priv struct Met { most: f64 = 0.0, least: f64 = 0.0 }
+priv fn Met.of(margin: f64) -> Met { Met { most: std.num.max(margin, 0.0), least: std.num.min(margin, 0.0) } }
+priv fn Met.with(a: Met, b: Met) -> Met { Met { most: std.num.max(a.most, b.most), least: std.num.min(a.least, b.least) } }
+priv fn Met.size(m: Met) -> f64 { m.most + m.least }
+
 fn Draft.write_blocks(mut d: Draft, p: Plan, looks: styles.Page, i: u32, b: ui.Box) {
     let g = d.open(i, b)
     let free = Free { is_down: true }
     let inside = p.inside(i)
-    // What is in a button stands in the middle of its height.
-    let is_centered = p.boxes[i.to_u64()].hugs
+    // What is in a button stands in the middle of its height, if something else decides that.
+    let is_centered = p.boxes[i.to_u64()].hugs && !(b.h is .Hug && b.min_h == 0.0)
     if is_centered { d.leave_rest(mut free, 0) }
-    let under: f64 = 0.0
-    for n in 0..inside.len() {
-        let c = inside[n]
-        let over = d.margin_at(p, looks, c, true)
-        d.leave(mut free, if n > 0 { joined(under, over) } else if d.lets_out(p, looks, i, true) { 0.0 } else { over })
-        d.move_back(free, c)
+    let met = Met {}
+    // Whether they still go through the upper edge of this box.
+    let goes_out = d.lets_out(p, looks, i, true)
+    for c in inside {
+        met = met.with(d.margins_at(p, looks, c, true))
+        let over = if goes_out { 0.0 } else { met.size() }
         let about = p.boxes[c.to_u64()]
         let wide = d.sized(p, looks, c, if about.hugs || about.holds is .Thing(_) { .Hug } else { .Fill }, .Hug)
+        if d.is_hollow(p, looks, c) {
+            // The margins above and below it meet too, so it takes no room from those that come after it.
+            d.shift(c, over - free.owes, true)
+            d.put_across(p, looks, c, wide, .Start)
+            met = met.with(d.margins_at(p, looks, c, false))
+            continue
+        }
+        d.leave(mut free, over)
+        d.move_back(free, c)
         d.put_across(p, looks, c, wide, .Start)
-        under = d.margin_at(p, looks, c, false)
+        met = d.margins_at(p, looks, c, false)
+        goes_out = false
     }
-    if !inside.is_empty() && !d.lets_out(p, looks, i, false) { d.leave(mut free, under) }
+    if !goes_out && !d.lets_out(p, looks, i, false) { d.leave(mut free, met.size()) }
     if is_centered { d.leave_rest(mut free, inside.len()) }
     d.view.end(move g)
     d.settle_up(free, i, d.about(i).slot.to_u64(), inside)
 }
 
-/// The room that a box keeps above or below, with what is inside of it at that edge.
-priv fn Draft.margin_at(mut d: Draft, p: Plan, looks: styles.Page, i: u32, is_over: bool) -> f64 {
+/// The margins of a box that meet above or below it, with those inside of it at that edge.
+priv fn Draft.margins_at(mut d: Draft, p: Plan, looks: styles.Page, i: u32, is_over: bool) -> Met {
     let m = d.margins(p, looks, i)
-    let own = if is_over { m.top } else { m.bottom }
-    if !is_over && p.boxes[i.to_u64()].holds is .Guest(n) { return joined(own, p.things[n.to_u64()].below) }
-    if !d.lets_out(p, looks, i, is_over) { return own }
+    let out = Met.of(if is_over { m.top } else { m.bottom })
+    if !is_over && p.boxes[i.to_u64()].holds is .Guest(n) { return out.with(Met.of(p.things[n.to_u64()].below)) }
+    if !d.lets_out(p, looks, i, is_over) { return out }
     let inside = p.inside(i)
-    if inside.is_empty() { return own }
-    joined(own, d.margin_at(p, looks, inside[if is_over { 0 } else { inside.len() - 1 }], is_over))
+    for n in 0..inside.len() {
+        let c = inside[if is_over { n } else { inside.len() - 1 - n }]
+        out = out.with(d.margins_at(p, looks, c, is_over))
+        if !d.is_hollow(p, looks, c) { break }
+        out = out.with(d.margins_at(p, looks, c, !is_over))
+    }
+    out
 }
-/// Two margins that meet: the larger one counts, and one that is less than nothing is taken from it.
-priv fn joined(a: f64, b: f64) -> f64 {
-    std.num.max(std.num.max(a, b), 0.0) + std.num.min(std.num.min(a, b), 0.0)
+/// Whether a box has no height, so that the margins above it and below it meet.
+priv fn Draft.is_hollow(mut d: Draft, p: Plan, looks: styles.Page, i: u32) -> bool {
+    if !d.lets_out(p, looks, i, true) || !d.lets_out(p, looks, i, false) || p.frame(looks, i).display is .ListItem { return false }
+    for c in p.inside(i) { if !d.is_hollow(p, looks, c) { return false } }
+    true
 }
 
 /// Whether the margins of what is inside of a box go through its edge.
