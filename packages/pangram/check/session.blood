@@ -1,0 +1,119 @@
+/// The conversation with Pangram's server, as MCP has it: each message is a request of its own, and what comes back is one
+/// object or a stream of events.
+namespace pangram
+
+/// The version of MCP to ask for, and those that the server can answer with as well.
+priv const VERSION: str = "2025-11-25"
+priv const OLDER: Vec<str> = ["2025-06-18", "2025-03-26"]
+/// The longest answer that is read, in bytes.
+priv const MOST: u32 = 4194304
+
+struct Session {
+    /// What each request says.
+    headers: Vec<(str, str)>
+    /// How many messages were sent.
+    sent: u32 = 0
+}
+
+fn Session.open(pass: Pass) -> Session needs { host.Net } fails { Trouble } {
+    let s = Session { headers: [("Authorization", "Bearer ${pass.token}"), ("Accept", "application/json, text/event-stream"), ("Content-Type", "application/json")] }
+    let hello = object_of([("protocolVersion", VERSION.clone())])
+    hello.put("capabilities", json.object().done())
+    hello.put("clientInfo", object_of([("name", "GT Page"), ("version", "0.0.1")]).done())
+    let answer = s.send("initialize", hello.done(), true)?
+    if answer.header("mcp-session-id") is .Some(id) && !id.is_empty() { s.headers.push(("Mcp-Session-Id", id)) }
+    let version = text_in(result_in(answer, s.sent)?, "protocolVersion")
+    if version != VERSION && !OLDER.contains(version) { fail .Unverified }
+    s.headers.push(("MCP-Protocol-Version", version))
+    let _ = s.send("notifications/initialized", json.object().done(), false)?
+    s
+}
+
+/// Asks for something, and gives what the server answers.
+fn Session.ask(mut s: Session, method: str, move params: json.Value) -> json.Value needs { host.Net } fails { Trouble } {
+    let answer = s.send(method, move params, true)?
+    result_in(answer, s.sent)?
+}
+
+/// Sends a message. Only one that wants an answer has a number.
+fn Session.send(mut s: Session, method: str, move params: json.Value, wants_answer: bool) -> host.Response needs { host.Net } fails { Trouble } {
+    s.sent += 1
+    let id = s.sent
+    let message = object_of([("jsonrpc", "2.0")])
+    if wants_answer { message.put("id", json.number(id.to_f64())) }
+    message.put("method", json.text(method))
+    message.put("params", move params)
+    let request = host.Request { url: RESOURCE.clone(), method: .Post, headers: s.headers.clone(), body: message.done().write(), wait_ms: 0, most: MOST, redirects: .Refuse }
+    let answer = host.Net.send(move request) catch {
+        host.NoAnswer.Unreachable { .. } | host.NoAnswer.Late => fail .Failed
+        host.NoAnswer.TooLong => fail .Unverified
+    }
+    if answer.is_ok() { answer } else { fail refusal(answer.status, json.null()) }
+}
+
+/// What an answer says to message `id`.
+priv fn result_in(answer: host.Response, id: u32) -> json.Value fails { Trouble } {
+    let parts: Vec<str> = match (answer.header("content-type") ?? "").split(";")[0].trim() {
+        "application/json" => [answer.body.clone()]
+        "text/event-stream" => events_in(answer.body)
+        _ => []
+    }
+    for data in parts { if reply_in(data, id)? is .Some(result) { return result } }
+    fail .Unverified
+}
+
+/// What a message of the server says to message `id`, or nothing if it is about something else, such as its progress.
+priv fn reply_in(data: str, id: u32) -> Option<json.Value> fails { Trouble } {
+    let message = json.parse(data) ?? fail .Failed
+    if !message.is_object() { fail .Unverified }
+    let is_reply = says(message, "jsonrpc", "2.0") && (message.get("id") ?? json.null()).as_f64() == .Some(id.to_f64())
+    if !is_reply { return .None }
+    if is_set(message, "error") { fail refusal(0, message.get("error") ?? json.null()) }
+    let result = message.get("result") ?? json.null()
+    if result.is_object() { .Some(result) } else { fail .Unverified }
+}
+
+/// The data of each event in a stream.
+priv fn events_in(stream: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let data: Vec<str> = []
+    for raw in stream.split("\n") {
+        let line = raw.strip_suffix("\r") ?? raw
+        if line.starts_with("data:") { data.push(line[5..line.len()].trim_start().clone()) }
+        if line.is_empty() { out.push(std.text.join(std.mem.take(mut data), "\n")) }
+    }
+    out.push(std.text.join(data, "\n"))
+    [event.clone() for event in out if !event.is_empty()]
+}
+
+/// What a refusal means. A tool can refuse inside an answer that is otherwise fine, and then only its words say why. They
+/// can repeat what the person wrote, so they go no further than this.
+fn refusal(status: u32, said: json.Value) -> Trouble {
+    match status {
+        401 => .Expired
+        402 => .Credits
+        403 => .Access
+        413 | 422 => .Invalid
+        429 => .Limit
+        _ => meaning_of(said.write().ascii_lower_str())
+    }
+}
+/// What the words of a refusal mean. Only the first of them count.
+priv fn meaning_of(words: str) -> Trouble {
+    let start = words[0..chars.units_after(words, 0, 2048)].clone()
+    if lacks_credits(start) { return .Credits }
+    if (["rate limit", "too many requests"].any { w => start.contains(w) }) { return .Limit }
+    if (["too short", "too long", "minimum length", "minimum of", "maximum length", "maximum of"].any { w => start.contains(w) }) { return .Invalid }
+    .Failed
+}
+/// Such as "insufficient API credits".
+priv fn lacks_credits(said: str) -> bool {
+    if (["credit balance", "out of credits", "payment required"].any { w => said.contains(w) }) { return true }
+    let at: u64 = 0
+    loop {
+        let found = said.find_from("insufficient", at) ?? break
+        at = found + "insufficient".len()
+        if said[at..chars.units_after(said, at, 36)].contains("credit") { return true }
+    }
+    false
+}
