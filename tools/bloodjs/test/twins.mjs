@@ -110,7 +110,7 @@ export function twins(source, uses = [], { layers, tests = [], shown } = {}) {
     'Package { name: "twins", caps: [.Stdio], deps: [] }\n'
   );
   put('twins/twins.blood', said);
-  takeTests(dir, tests);
+  addTests(tests, put);
   put(`${folder(space)}/twins_play.blood`, `${source}\n${main(layers)}`);
   if (shown) showAll(dir, shown);
   put('run.mjs', inNode(space));
@@ -180,24 +180,21 @@ function packageOf(space) {
     if (existsSync(join(packages, folder(name), 'package.blood'))) return name;
 }
 
-/**
- * Keeps the tests that the program uses, as ordinary files whose names it can use too, and lets go of the others, which
- * need more than they have.
- */
-function takeTests(root, tests) {
-  for (const name of globSync('**/*_tests.blood', { cwd: root })) {
-    const path = join(root, name);
-    const isUsed = tests.some((own) => `${name}/`.startsWith(`${own}/`));
-    if (isUsed)
-      writeFileSync(
-        path.replace(/\.blood$/, '_too.blood'),
-        readFileSync(path, 'utf8')
-          .replaceAll(/^priv /gm, '')
-          // Threads do things in any order. These tasks do them one after another.
-          .replaceAll('std.tasks.PoolTasks', IN_ORDER)
-      );
-    rmSync(path);
-  }
+/** Adds the tests that the program uses, as ordinary files whose names it can use too. The others stay behind. */
+function addTests(tests, put) {
+  const inFolder = (own) =>
+    globSync(`${own}/**/*_tests.blood`, { cwd: packages });
+  const names = tests.flatMap((own) =>
+    own.endsWith('.blood') ? own : inFolder(own)
+  );
+  for (const name of names)
+    put(
+      name.replace(/\.blood$/, '_too.blood'),
+      readFileSync(join(packages, name), 'utf8')
+        .replaceAll(/^priv /gm, '')
+        // Threads do things in any order. These tasks do them one after another.
+        .replaceAll('std.tasks.PoolTasks', IN_ORDER)
+    );
 }
 
 /** Runs a program to its end, and gives what it said and why it stopped. */
