@@ -1,0 +1,80 @@
+/// Servers on this computer that do what a test tells them, for the tests of [[Net]].
+namespace host.native
+
+/// The system's client, and what it needs, with habits that don't depend on the person's settings.
+layer Near(habits: Habits): host.Net needs { System, std.sys.Threads } {
+    let line: Line = Line.new(habits)
+    let thread: std.sync.Mutex<Option<std.sys.Thread<()>>> = start_line(line)
+    defer hang_up(move thread, move line)
+    fn send(move request: host.Request) -> host.Response fails { host.NoAnswer } { line.send(request, false, { _ => false })? }
+    fn send_until(move request: host.Request, last: |str| -> bool) -> host.Response fails { host.NoAnswer } { line.send(request, true, last)? }
+}
+/// Settings without a proxy.
+const NO_PROXY: str = "<plist version='1.0'><dict/></plist>"
+fn near() -> Habits { Habits { proxies: NO_PROXY } }
+
+struct Stub { listener: std.os.Fd, port: u16 }
+
+fn Stub.open() -> Stub needs { std.sys.Net } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    errdefer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener)?
+    Stub { listener, port }
+}
+fn Stub.close(move s: Stub) needs { std.sys.Net } {
+    let Stub { listener, .. } = move s
+    std.sys.Net.close_quiet(move listener)
+}
+fn Stub.url(s: Stub, path: str) -> str { "http://127.0.0.1:${s.port}$path" }
+/// A request for a page of it, which doesn't wait for long when a test goes wrong.
+fn Stub.request(s: Stub, path: str) -> host.Request { host.Request { wait_ms: 5000, ..host.Request.get(s.url(path)) } }
+fn Stub.accept(s: Stub) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } { std.sys.Net.accept(s.listener)? }
+/// Answers the requests of one connection with these bytes, one after the other, and closes it. Gives the requests, and
+/// at the end what went wrong, if anything did.
+fn Stub.answer(s: Stub, answers: Vec<Vec<u8>>) -> Vec<str> needs { std.sys.Net } {
+    let asked: Vec<str> = []
+    try {
+        let fd = s.accept()?
+        defer std.sys.Net.close_quiet(move fd)
+        for bytes in answers {
+            asked.push(hear(fd)?)
+            std.sys.Net.send(fd, bytes)?
+        }
+    } catch { e => asked.push("$e") }
+    asked
+}
+
+/// A whole request, or what came of it before the other side hung up.
+fn hear(fd: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let came = std.bytes.Bytes.new()
+    loop {
+        let text = std.text.from_utf8_lossy(came.view_of())
+        if is_whole(text) || std.sys.Net.recv_upto(fd, mut came, 65536)? == 0 { return text }
+    }
+}
+fn is_whole(request: str) -> bool {
+    let parts = request.split_once("\r\n\r\n") ?? return false
+    let size = (parts.before.lower().split_once("content-length: ") ?? return true).after.split("\r\n")[0]
+    parts.after.len() >= (std.num.parse_u64(size) ?? 0)
+}
+fn say(fd: std.os.Fd, text: str) needs { std.sys.Net } fails { std.sys.IoError } { std.sys.Net.send(fd, std.bytes.of_str(text))? }
+
+fn raw(text: str) -> Vec<u8> { std.bytes.of_str(text) }
+/// A usual answer.
+fn page(body: str) -> Vec<u8> { answer("200 OK", std.bytes.of_str(body)) }
+/// An answer with these lines in its head, and this body.
+fn answer(lines: str, body: Vec<u8>) -> Vec<u8> {
+    let bytes = raw("HTTP/1.1 $lines\r\nContent-Length: ${body.len()}\r\n\r\n")
+    bytes.push_bytes(body)
+    bytes
+}
+/// An answer that points somewhere else.
+fn pointer(status: u32, place: str) -> Vec<u8> { raw("HTTP/1.1 $status Over there\r\nLocation: $place\r\nContent-Length: 0\r\n\r\n") }
+/// The lines of a request in order, without the ones that say where it goes and that its connection may be kept, which
+/// not every client says.
+fn lines_of(request: str) -> Vec<str> {
+    let left_out = ["host: ", "connection: keep-alive"]
+    let lines = [line.clone() for line in request.split("\r\n") if line != "" && !left_out.any({ start => line.lower().starts_with(start) })]
+    lines.sort()
+    lines
+}

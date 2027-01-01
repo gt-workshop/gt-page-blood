@@ -1,0 +1,128 @@
+namespace host.native
+
+// These give the Mac's settings by hand. Elsewhere they can't be told from here.
+
+/// Settings with this proxy for a kind of address, such as `HTTPS`.
+priv fn through(kind: str, port: u16) -> Habits {
+    let keys = "<key>${kind}Enable</key><integer>1</integer><key>${kind}Proxy</key><string>127.0.0.1</string><key>${kind}Port</key><integer>$port</integer>"
+    Habits { proxies: "<plist version='1.0'><dict>$keys<key>ExceptionsList</key><array><string>127.0.0.1</string></array></dict></plist>" }
+}
+
+@target(os: "macos")
+test "the person's proxy is asked instead of the server" {
+    provide { Machine, System } {
+        let proxy = Stub.open()?
+        defer proxy.close()
+        let server = Stub.open()?
+        defer server.close()
+        scope {
+            let passed = fork { proxy.answer([page("by proxy"), page("again")]) }
+            let asked = fork { server.answer([page("straight")]) }
+            errdefer { passed.cancel(); asked.cancel() }
+            provide { Near(through("HTTP", proxy.port)) } {
+                assert host.Net.send(host.Request { url: "http://example.invalid/a?b", ..proxy.request("") })?.body == "by proxy"
+                assert host.Net.send(host.Request { url: "http://example.invalid/c", ..proxy.request("") })?.body == "again"
+                // The settings may leave some servers out.
+                assert host.Net.send(server.request("/"))?.body == "straight"
+            }
+            let (requests, others) = (passed.join_ok(), asked.join_ok())
+            assert requests[0].starts_with("GET http://example.invalid/a?b HTTP/1.1\r\nHost: example.invalid\r\n") && others.len() == 1
+        }
+    }
+}
+
+@target(os: "macos")
+test "a proxy learns only the name of an encrypted server" {
+    provide { Machine, System } {
+        let proxy = Stub.open()?
+        defer proxy.close()
+        scope {
+            let passed = fork { proxy.answer([raw("HTTP/1.1 403 No\r\nContent-Length: 0\r\n\r\n")]) }
+            provide { Near(through("HTTPS", proxy.port)) } {
+                let got = try host.Net.send(host.Request { url: "https://example.invalid/secret", ..proxy.request("") }.header("Authorization", "Bearer x"))
+                assert got is .Err(.Unreachable { .. })
+            }
+            assert lines_of(passed.join_ok()[0]) == ["CONNECT example.invalid:443 HTTP/1.1", "Proxy-Connection: Keep-Alive"]
+        }
+    }
+}
+
+@target(os: "macos")
+test "a SOCKS proxy looks the name up itself" {
+    provide { Machine, System } {
+        let proxy = Stub.open()?
+        defer proxy.close()
+        scope {
+            let wanted = fork {
+                try {
+                    let fd = proxy.accept()?
+                    defer std.sys.Net.close_quiet(move fd)
+                    let came = std.bytes.Bytes.new()
+                    let _ = std.sys.Net.recv_upto(fd, mut came, 100)?
+                    std.sys.Net.send(fd, [5, 0])?
+                    came.clear()
+                    let _ = std.sys.Net.recv_upto(fd, mut came, 100)?
+                    let asked = std.text.from_utf8_lossy(came.view_of())
+                    std.sys.Net.send(fd, [5, 0, 0, 1, 0, 0, 0, 0, 0, 0])?
+                    let _ = hear(fd)?
+                    std.sys.Net.send(fd, page("by proxy"))?
+                    asked
+                } catch { std.sys.IoError { .. } => "broken" }
+            }
+            errdefer wanted.cancel()
+            provide { Near(through("SOCKS", proxy.port)) } {
+                assert host.Net.send(host.Request { url: "http://example.invalid/", ..proxy.request("") })?.body == "by proxy"
+            }
+            assert wanted.join_ok().contains("example.invalid")
+        }
+    }
+}
+
+/// Gives out a script for the choice of a proxy. Before the system asks for it, it tries whether the server is encrypted.
+priv fn Stub.give(s: Stub, script: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    let is_given = false
+    while !is_given {
+        let fd = s.accept()?
+        defer std.sys.Net.close_quiet(move fd)
+        let came = std.bytes.Bytes.new()
+        let _ = std.sys.Net.recv_upto(fd, mut came, 65536)?
+        is_given = std.bytes.starts_with(came.view_of(), b"GET /proxy.pac ")
+        if is_given { std.sys.Net.send(fd, page(script))? }
+    }
+}
+
+/// Settings that leave the choice to a script.
+priv fn scripted(url: str) -> Habits {
+    let keys = "<key>ProxyAutoConfigEnable</key><integer>1</integer><key>ProxyAutoConfigURLString</key><string>$url</string>"
+    Habits { proxies: "<plist version='1.0'><dict>$keys</dict></plist>" }
+}
+
+@target(os: "macos")
+test "a script can choose the proxy, and one that isn't there is left alone" {
+    provide { Machine, System } {
+        let proxy = Stub.open()?
+        defer proxy.close()
+        let script = "function FindProxyForURL(url, host) { return url === 'http://example.invalid/' ? 'PROXY 127.0.0.1:${proxy.port}' : 'DIRECT'; }"
+        scope {
+            let passed = fork {
+                let is_given = (try proxy.give(script)) is .Ok(_)
+                if is_given { proxy.answer([page("by proxy")]) } else { [] }
+            }
+            errdefer passed.cancel()
+            provide { Near(scripted(proxy.url("/proxy.pac"))) } {
+                // The script isn't told the path.
+                assert host.Net.send(host.Request { url: "http://example.invalid/a", ..proxy.request("") })?.body == "by proxy"
+            }
+            assert passed.join_ok()[0].starts_with("GET http://example.invalid/a ")
+        }
+        scope {
+            let asked = fork { proxy.answer([page("1"), page("2")]) }
+            errdefer asked.cancel()
+            // Nobody listens there.
+            provide { Near(scripted("http://127.0.0.1:1/proxy.pac")) } {
+                assert host.Net.send(proxy.request("/"))?.body == "1" && host.Net.send(proxy.request("/"))?.body == "2"
+            }
+            let _ = asked.join_ok()
+        }
+    }
+}

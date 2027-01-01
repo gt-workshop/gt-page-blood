@@ -1,0 +1,222 @@
+/// Selectors, such as `.document-row > button:hover`, as data.
+namespace styles
+
+struct Selector {
+    /// From the last part, which is about the element itself, to the first. Never empty.
+    parts: Vec<Compound>
+    /// Counts for more than any selector with a smaller number: the ids, classes and tags in it.
+    weight: u32 = 0
+    /// The part of the element that it is about, such as `::before`.
+    part: Part = .Whole
+}
+
+/// One part, such as `button.danger:hover`. All of it has to be true for an element.
+struct Compound {
+    tag: Tag = .Any
+    id: str = ""
+    /// The numbers of its classes in [[Names]].
+    classes: Vec<u32> = []
+    /// What has to be going on with the element, as bits of [[Now]].
+    states: u32 = 0
+    given: Vec<Asked> = []
+    choices: Vec<Choice> = []
+    /// Each `:has()`, one of whose selectors has to fit something else.
+    has: Vec<Vec<Selector>> = []
+    /// How the part before it in the text leads here.
+    link: Link = .Inside
+}
+
+@derive(Copy, Eq, Show)
+enum Tag {
+    Any
+    Is(view.Tag)
+    /// An element that no tree of ours can have.
+    Other
+}
+
+@derive(Copy, Eq, Show)
+enum Link {
+    Inside
+    /// `>`
+    Child
+    /// `+`
+    Next
+    /// `~`
+    Later
+}
+
+/// What an element has to be given.
+struct Asked { name: Option<view.Attr>, how: How, value: str }
+@derive(Copy, Eq, Show)
+enum How { Exists, Is, Contains, Starts, Ends, HasWord }
+
+/// `:is()`, `:where()` or `:not()`: one of them has to fit, or none.
+struct Choice { any: Vec<Selector>, is_not: bool }
+
+/// A part of an element that has a style of its own.
+@derive(Copy, Eq, Hash, Show)
+pub enum Part {
+    Whole
+    Before, After
+    /// What lies behind a dialog, over the rest of the window.
+    Backdrop
+    Selection
+    Placeholder
+    /// The list of a `select`, its arrow, and the mark at the option that is chosen.
+    Picker, PickerIcon, Checkmark
+    /// What moves in a slider.
+    Thumb
+    /// The line of a `progress`, and how much of it is done.
+    ProgressBar, ProgressValue
+    /// Something that only another browser has.
+    Nowhere
+}
+
+/// All names that stylesheets use, by number.
+struct Names {
+    classes: Map<str, u32>
+    tags: Map<str, view.Tag>
+    attributes: Map<str, view.Attr>
+}
+
+fn Names.new() -> Names {
+    let names = Names { classes: Map.new(), tags: Map.new(), attributes: Map.new() }
+    for tag in view.Tag.values() { let _ = names.tags.put(tag.html_name(), tag) }
+    for a in view.Attr.values() { let _ = names.attributes.put(a.html_name(), a) }
+    names
+}
+fn Names.class(mut n: Names, name: str) -> u32 {
+    let next = n.classes.len().to_u32()
+    let at = n.classes.ensure_str(name, next)
+    n.classes.values_view()[at]
+}
+
+/// Reads selectors with commas between them, up to `to`.
+priv fn read_selectors(text: str, mut at: u64, to: u64, mut names: Names) -> Vec<Selector> fails { Unknown } {
+    let out: Vec<Selector> = []
+    loop {
+        let end = find_end(text, at, ",){")?
+        out.push(read_selector(text, mut at, std.num.min(end, to), mut names)?)
+        if at >= to || !take(text, mut at, ",") { return out }
+    }
+}
+
+priv fn read_selector(text: str, mut at: u64, to: u64, mut names: Names) -> Selector fails { Unknown } {
+    let parts: Vec<Compound> = []
+    let out = Selector { parts: [] }
+    skip_space(text, mut at)
+    let link = read_link(text, mut at)
+    loop {
+        let compound = Compound { link }
+        let from = at
+        while at < to && !(text.byte(at) is '>' | '+' | '~') && !is_space(text.byte(at)) { read_condition(text, mut at, mut names, mut compound, mut out)? }
+        if at == from { fail Unknown { what: "a selector is missing", at } }
+        parts.push(move compound)
+        let had_space = at < to && is_space(text.byte(at))
+        skip_space(text, mut at)
+        if at >= to { break }
+        link = read_link(text, mut at)
+        if link == .Inside && !had_space { fail Unknown { what: "the selector goes on in a way that can't be read", at } }
+    }
+    parts.reverse()
+    out.parts = move parts
+    out
+}
+
+/// What leads to the next part, if it isn't just a space.
+priv fn read_link(text: str, mut at: u64) -> Link {
+    let link: Link = if take(text, mut at, ">") { .Child } else if take(text, mut at, "+") { .Next } else if take(text, mut at, "~") { .Later } else { .Inside }
+    skip_space(text, mut at)
+    link
+}
+
+// How much each kind of condition counts.
+priv const ID: u32 = 0x10000
+priv const CLASS: u32 = 0x100
+priv const TAG: u32 = 1
+
+priv fn read_condition(text: str, mut at: u64, mut names: Names, mut c: Compound, mut s: Selector) fails { Unknown } {
+    match text.byte(at) {
+        '*' => at += 1
+        '#' => {
+            at += 1
+            c.id = read_name(text, mut at)?
+            s.weight += ID
+        }
+        '.' => {
+            at += 1
+            c.classes.push(names.class(read_name(text, mut at)?))
+            s.weight += CLASS
+        }
+        '[' => {
+            c.given.push(read_asked(text, mut at, names)?)
+            s.weight += CLASS
+        }
+        ':' => read_pseudo(text, mut at, mut names, mut c, mut s)?
+        _ => {
+            let name = read_name(text, mut at)?
+            c.tag = if names.tags.lookup(name) is .Some(tag) { .Is(tag) } else { .Other }
+            s.weight += TAG
+        }
+    }
+}
+
+/// Reads `[aria-current]` or `[data-shift='leaving']`.
+priv fn read_asked(text: str, mut at: u64, names: Names) -> Asked fails { Unknown } {
+    at += 1
+    let name = read_name(text, mut at)?
+    let out = Asked { name: names.attributes.lookup(name), how: .Exists, value: "" }
+    if take(text, mut at, "]") { return out }
+    out.how = if take(text, mut at, "=") { .Is } else if take(text, mut at, "*=") { .Contains } else if take(text, mut at, "^=") { .Starts } else if take(text, mut at, "$$=") { .Ends } else if take(text, mut at, "~=") { .HasWord } else { fail Unknown { what: "the attribute `$name` is asked for in a way that can't be read", at } }
+    out.value = if at < text.len() && text.byte(at) is '\'' | '"' { read_quoted(text, mut at)? } else { read_name(text, mut at)? }
+    if !take(text, mut at, "]") { fail Unknown { what: "the attribute `$name` isn't closed", at } }
+    out
+}
+
+/// Reads what starts with a colon.
+priv fn read_pseudo(text: str, mut at: u64, mut names: Names, mut c: Compound, mut s: Selector) fails { Unknown } {
+    let from = at
+    let is_part = take(text, mut at, "::")
+    if !is_part { at += 1 }
+    let name = read_name(text, mut at)?
+    if is_part {
+        s.part = read_part(text, mut at, name) ?? fail Unknown { what: "`::$name` is unknown", at: from }
+        s.weight += TAG
+        return
+    }
+    if name is "is" | "where" | "not" | "has" { return read_choice(text, mut at, name, mut names, mut c, mut s)? }
+    c.states |= state_named(name) ?? fail Unknown { what: "`:$name` is unknown", at: from }
+    s.weight += CLASS
+}
+
+priv fn read_part(text: str, mut at: u64, name: str) -> Option<Part> {
+    match name {
+        "before" => .Some(.Before)
+        "after" => .Some(.After)
+        "backdrop" => .Some(.Backdrop)
+        "selection" => .Some(.Selection)
+        "placeholder" => .Some(.Placeholder)
+        "picker" => if take(text, mut at, "(select)") { .Some(.Picker) } else { .None }
+        "picker-icon" => .Some(.PickerIcon)
+        "checkmark" => .Some(.Checkmark)
+        "-webkit-slider-thumb" => .Some(.Thumb)
+        "-webkit-progress-bar" => .Some(.ProgressBar)
+        "-webkit-progress-value" => .Some(.ProgressValue)
+        "-moz-range-thumb" => .Some(.Nowhere)
+        _ => .None
+    }
+}
+
+priv fn read_choice(text: str, mut at: u64, name: str, mut names: Names, mut c: Compound, mut s: Selector) fails { Unknown } {
+    if !take(text, mut at, "(") { fail Unknown { what: "`:$name` needs brackets", at } }
+    let end = find_end(text, at, ")")?
+    let any = read_selectors(text, mut at, end, mut names)?
+    at = end + 1
+    // The heaviest of them counts.
+    if name != "where" {
+        let most: u32 = 0
+        for one in any { most = std.num.max(most, one.weight) }
+        s.weight += most
+    }
+    if name == "has" { c.has.push(move any) } else { c.choices.push(Choice { any: move any, is_not: name == "not" }) }
+}

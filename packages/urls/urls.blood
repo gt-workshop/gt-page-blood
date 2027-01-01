@@ -2,7 +2,7 @@
 ///
 /// ```blood
 /// let url = urls.parse(text) ?? return .None
-/// if url.protocol == "https:" && url.host == "github.com" { .. }
+/// if url.protocol == "https:" && url.hostname == "github.com" { .. }
 /// ```
 namespace urls
 
@@ -29,6 +29,10 @@ pub struct Url {
 }
 
 /// Reads a whole address, or gives nothing for text that isn't one.
+///
+/// Natively this also reads a few addresses that browsers refuse, because Blood's library doesn't check two rules for the
+/// name of a server: that none of its parts mixes writing directions, as in `https://aא`, and that invisible joiners
+/// (U+200C, U+200D) only stand where a script needs them.
 /// js: ((text) => { const u = URL.parse(text); return u ? { href: u.href, protocol: u.protocol, username: u.username, password: u.password, hostname: u.hostname, port: u.port, pathname: u.pathname, search: u.search, hash: u.hash, origin: u.origin } : undefined; })(#0)
 pub fn parse(text: str) -> Option<Url> { try { .Some(parts_of(std.url.parse(text)?)) } catch { std.Malformed { .. } => .None } }
 
@@ -55,18 +59,61 @@ priv fn marked(mark: str, rest: Option<str>) -> str { if rest is .Some(text) && 
 
 /// Writes text so that it can be one part of a path or a query: `a/b c` is `a%2Fb%20c`.
 /// js: encodeURIComponent(#0)
-pub fn encode(text: str) -> str {
-    let out = ""
-    std.url.encode_component(mut out, text)
-    // JavaScript leaves these as they are.
-    for (code, mark) in [("%21", "!"), ("%27", "'"), ("%28", "("), ("%29", ")"), ("%2A", "*")] { out = out.replace(code, mark) }
+pub fn encode(text: str) -> str { escaped(text, { c => is_plain(c) || (c is '!' | '~' | '\'' | '(' | ')') }) }
+/// Whether a character stands for itself in every part of an address.
+priv fn is_plain(c: u32) -> bool {
+    c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || (c is '-' | '_' | '.' | '*')
+}
+/// The text with `%` and two digits for each byte that doesn't stay. Blood has this too, but there it takes longer, and our
+/// compiler can only build it with `--fast`.
+priv fn escaped(text: str, stays: |u32| -> bool) -> str {
+    let out = std.text.with_capacity(text.len())
+    let from: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i).to_u32()
+        if stays(c) { continue }
+        if from < i { out.push(text[from..i]) }
+        from = i + 1
+        out.push("%")
+        out.push(DIGITS[(c / 16).to_u64()])
+        out.push(DIGITS[(c % 16).to_u64()])
+    }
+    out.push(text[from..text.len()])
     out
 }
+priv const DIGITS: [str; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "A", "B", "C", "D", "E", "F"]
+
 /// Reads such text, or gives nothing when a `%` is followed by something else than a character.
 /// js: ((text) => { try { return decodeURIComponent(text); } catch { return undefined; } })(#0)
 pub fn decode(text: str) -> Option<str> {
-    let out = ""
-    try { std.url.decode_segment(text, mut out)?; .Some(out) } catch { std.Malformed { .. } => .None }
+    let (bytes, is_whole) = bytes_of(text)
+    if !is_whole { return .None }
+    try { .Some(bytes.into_str()?) } catch { std.Malformed { .. } => .None }
+}
+/// The bytes that a text stands for, in which `%41` is one, and whether two digits follow each `%`.
+priv fn bytes_of(text: str) -> (std.bytes.Bytes, bool) {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let is_whole = true
+    let from: u64 = 0
+    while true {
+        let i = text.find_from("%", from) ?? break
+        out.push_str(text[from..i])
+        from = i + 1
+        if byte_at(text, from) is .Some(byte) {
+            out.push_byte(byte)
+            from += 2
+        } else {
+            out.push_str("%")
+            is_whole = false
+        }
+    }
+    out.push_str(text[from..text.len()])
+    (out, is_whole)
+}
+/// The byte that the two digits at `i` stand for.
+priv fn byte_at(text: str, i: u64) -> Option<u8> {
+    if i + 1 >= text.len() { return .None }
+    .Some(std.enc.hex_nibble(text.byte(i))? * 16 + std.enc.hex_nibble(text.byte(i + 1))?)
 }
 
 /// The names and values of a query, which may start with `?`.
@@ -84,13 +131,14 @@ pub fn params(query: str) -> Vec<(str, str)> {
 /// The name and the value in `name=value`.
 priv fn param_of(pair: str) -> (str, str) {
     let equals = pair.find("=") ?? pair.len()
-    (plain(pair[0..equals]), plain(pair[std.num.min(equals + 1, pair.len())..pair.len()]))
+    let value = pair[std.num.min(equals + 1, pair.len())..pair.len()].clone()
+    (plain(pair[0..equals].clone()), plain(value))
 }
 /// What a part of a query says. A `%` that isn't followed by two digits stays.
-priv fn plain(part: str) -> str {
-    let out = ""
-    std.enc.push_percent_decode_form_lossy(mut out, part)
-    out
+priv fn plain(move part: str) -> str {
+    if !part.contains("%") && !part.contains("+") { return part }
+    let (bytes, _) = bytes_of(part.replace("+", " "))
+    bytes.into_str_lossy()
 }
 /// The first value with this name.
 pub fn param(query: str, name: str) -> Option<str> {
@@ -103,9 +151,9 @@ pub fn query(params: Vec<(str, str)>) -> str {
     let out = ""
     for (name, value) in params {
         if !out.is_empty() { out.push("&") }
-        std.url.encode_form(mut out, name)
-        out.push("=")
-        std.url.encode_form(mut out, value)
+        out.push("${in_query(name)}=${in_query(value)}")
     }
     out
 }
+/// A name or a value, where a space is `+`.
+priv fn in_query(text: str) -> str { escaped(text, is_plain).replace("%20", "+") }

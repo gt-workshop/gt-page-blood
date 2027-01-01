@@ -25,6 +25,9 @@ const read = (path) => readFileSync(path, 'utf8');
 /** `ui` and the packages inside it: a workspace has to own all of a name or nothing of it. */
 const ENTRY =
   /^ {4}LockedDep \{\n {6}name: "(ui(?:\.\w+)?)"\n[^]*?hash: "blake3:(\w+)"[^]*?^ {4}\}\n/gm;
+/** What only tests use, such as `tls`. Blood refuses a package in the lock file that nobody asks for. */
+const FOR_TESTS =
+  /^ {4}LockedDep \{\n {6}name: "([\w.]+)"\n(?: {6}.*\n)*? {6}test_only: true\n(?: {6}.*\n)* {4}\}\n/gm;
 const IS_UI = /name: "ui(\.\w+)?"/;
 
 /** Puts our `ui` into a folder, one folder for each package, unless it is there already. */
@@ -98,11 +101,17 @@ export function useOurs(manifest) {
   );
 }
 
-/** The lock file of a workspace that has our `ui`. What only `ui` used before is now used by the workspace itself. */
-export function lockWithout(lock) {
+/**
+ * The lock file of a workspace that has our `ui`. What only `ui` used before is now used by the workspace itself. What
+ * is there for the tests of some package stays only if these manifests name it.
+ */
+export function lockWithout(lock, manifests = '') {
   const ref = lock.match(/name: "ui"\n[^]*?( {6}ref: .+\n)/)?.[1];
   return lock
     .replace(ENTRY, '')
+    .replace(FOR_TESTS, (entry, name) =>
+      manifests.includes(`"${name}"`) ? entry : ''
+    )
     .replace(/( {6}version: .+\n)(?! {6}ref: )/g, `$1${ref}`);
 }
 

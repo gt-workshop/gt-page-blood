@@ -8,7 +8,6 @@ import {
   isBlankDraft,
 } from '../../../apps/page/src/library/documents.ts';
 import { both } from './both.mjs';
-import { library } from './program.mjs';
 import { chance, draft, edited, pick, seed, some } from './random.mjs';
 
 const [ask, askNatively] = await both(
@@ -42,7 +41,7 @@ pub fn answer(q: Vec<str>) -> str {
     json.encode(out)
 }
 `,
-  library
+  ['library']
 );
 
 test('what follows from every change', () => {

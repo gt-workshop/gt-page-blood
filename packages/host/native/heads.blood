@@ -1,0 +1,47 @@
+/// The heads of requests and answers.
+namespace host.native
+
+/// What is asked: the method, the address and the headers, a line each. They are the ones that Node's `fetch` sends, with
+/// which the first version of the app asked. A request that is `public_only` has nothing but its own.
+fn write_asked(r: host.Request, url: urls.Url) -> str {
+    let lines: Vec<str> = ["${method_name(r.method)} ${url.href[0..url.href.len() - url.hash.len()]}"]
+    for (name, value) in r.headers { lines.push("$name: ${value.trim()}") }
+    if r.public_only {
+        lines.push("Connection: close")
+        return std.text.join(lines, "\n")
+    }
+    if !r.body.is_empty() { add_default(mut lines, r, "content-type", "text/plain;charset=UTF-8") }
+    for (name, value) in [("accept", "*/*"), ("accept-language", "*"), ("sec-fetch-mode", "cors"), ("user-agent", "node")] { add_default(mut lines, r, name, value) }
+    let has_body = r.method == .Post || r.method == .Put || r.method == .Patch
+    if has_body && r.body.is_empty() { lines.push("content-length: 0") }
+    std.text.join(lines, "\n")
+}
+priv fn add_default(mut lines: Vec<str>, r: host.Request, name: str, value: str) {
+    if !r.headers.any({ own => own.0.lower() == name }) { lines.push("$name: $value") }
+}
+/// Whether it can be sent as it is. A line break in a header would begin another one.
+fn is_sound(r: host.Request) -> bool {
+    let has_sound_headers = r.headers.all({ h => is_name(h.0) && std.bytes.of_str(h.1).all({ b => b >= ' ' && b < 127 || b == '\t' }) })
+    has_sound_headers && (r.body.is_empty() || r.method != .Get && r.method != .Head)
+}
+
+/// The status and the headers of an answer, the way `fetch` gives them: in order, with names in lower case, and the
+/// values of one name together.
+fn read_told(head: str) -> (u32, Vec<(str, str)>) {
+    let lines = head.split("\n")
+    let words = lines[0].trim().split(" ")
+    let status: u32 = if words.len() > 1 { std.num.parse_u32(words[1]) ?? 0 } else { 0 }
+    let found: Vec<(str, str)> = []
+    for i in 1..lines.len() {
+        let parts = lines[i].split_once(":") ?? continue
+        found.push((parts.before.trim().lower(), parts.after.trim().clone()))
+    }
+    found.sort_by({ a, b => a.0.cmp(b.0) })
+    let headers: Vec<(str, str)> = []
+    for (name, value) in found {
+        let count = headers.len()
+        let is_more = count > 0 && headers[count - 1].0 == name && name != "set-cookie"
+        if is_more { headers[count - 1].1.push(", $value") } else { headers.push((name.clone(), value.clone())) }
+    }
+    (status, headers)
+}

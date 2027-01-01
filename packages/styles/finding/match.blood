@@ -1,0 +1,99 @@
+/// Whether a selector fits an element.
+namespace styles
+
+/// Looks from the last part of a selector, which is about the element, to the first. `anchor` is the element that a
+/// selector in `:has()` starts from, or [[view.NOWHERE]].
+fn Scene.fits(s: Scene, t: view.Tree, kinds: [Kind], parts: [Compound], at: u32, anchor: u32) -> bool {
+    if !s.suits(t, kinds, parts[0], at) { return false }
+    let link = parts[0].link
+    if parts.len() == 1 { return anchor == view.NOWHERE || s.leads(link, anchor, at) }
+    let rest = parts[1..]
+    match link {
+        .Child => { let around = s.at(at).parent; around != view.NOWHERE && s.fits(t, kinds, rest, around, anchor) }
+        .Next => { let before = s.at(at).before; before != view.NOWHERE && s.fits(t, kinds, rest, before, anchor) }
+        .Inside => {
+            let around = s.at(at).parent
+            while around != view.NOWHERE {
+                if s.fits(t, kinds, rest, around, anchor) { return true }
+                around = s.at(around).parent
+            }
+            false
+        }
+        .Later => {
+            let before = s.at(at).before
+            while before != view.NOWHERE {
+                if s.fits(t, kinds, rest, before, anchor) { return true }
+                before = s.at(before).before
+            }
+            false
+        }
+    }
+}
+
+/// Whether `link` leads from one element to another.
+priv fn Scene.leads(s: Scene, link: Link, from: u32, to: u32) -> bool {
+    match link {
+        .Inside => from < to && to < s.at(from).end
+        .Child => s.at(to).parent == from
+        .Next => s.at(to).before == from
+        .Later => s.at(to).parent == s.at(from).parent && from < to
+    }
+}
+
+/// Whether one part of a selector fits an element.
+fn Scene.suits(s: Scene, t: view.Tree, kinds: [Kind], c: Compound, at: u32) -> bool {
+    let e = s.at(at)
+    if !could_suit(c, e.tag, kinds[e.kind.to_u64()].classes) { return false }
+    if c.states != 0 && s.states(t, at, c.states) != c.states { return false }
+    if !c.id.is_empty() && !(s.given(t, at, .Id) is .Some(id) && id == c.id) { return false }
+    for asked in c.given { if !s.has_given(t, at, asked) { return false } }
+    for choice in c.choices { if s.fits_any(t, kinds, choice.any, at) == choice.is_not { return false } }
+    for any in c.has { if !s.has_any(t, kinds, any, at) { return false } }
+    true
+}
+
+/// Whether nothing but what goes on can keep a part of a selector from fitting an element with this tag and these classes.
+fn could_suit(c: Compound, tag: view.Tag, classes: Vec<u32>) -> bool {
+    match c.tag {
+        .Any => ()
+        .Is(asked) => if asked != tag { return false }
+        .Other => return false
+    }
+    for class in c.classes { if !classes.contains(class) { return false } }
+    true
+}
+
+priv fn Scene.fits_any(s: Scene, t: view.Tree, kinds: [Kind], any: [Selector], at: u32) -> bool {
+    for one in any { if s.fits(t, kinds, one.parts, at, view.NOWHERE) { return true } }
+    false
+}
+
+priv fn Scene.has_given(s: Scene, t: view.Tree, at: u32, asked: Asked) -> bool {
+    let name = asked.name ?? return false
+    let value = s.given(t, at, name) ?? return false
+    match asked.how {
+        .Exists => true
+        .Is => value == asked.value
+        .Contains => value.contains(asked.value)
+        .Starts => value.starts_with(asked.value)
+        .Ends => value.ends_with(asked.value)
+        .HasWord => " $value ".contains(" ${asked.value} ")
+    }
+}
+
+/// Whether one of these selectors, which start from an element, fits something inside of it or after it.
+fn Scene.has_any(s: Scene, t: view.Tree, kinds: [Kind], any: [Selector], at: u32) -> bool {
+    for one in any {
+        let lead = one.parts[one.parts.len() - 1].link
+        let is_inside = lead is .Inside | .Child
+        let i = if is_inside { at + 1 } else { s.at(at).end }
+        let end = if is_inside { s.at(at).end } else if s.at(at).parent == view.NOWHERE { i } else { s.at(s.at(at).parent).end }
+        // Only what is right inside or right after it can fit, unless there is more to the selector.
+        let skips = one.parts.len() == 1 && lead != .Inside
+        while i < end {
+            if is_element(s.at(i).tag) && s.fits(t, kinds, one.parts, i, at) { return true }
+            i = if skips { s.at(i).end } else { i + 1 }
+        }
+    }
+    false
+}

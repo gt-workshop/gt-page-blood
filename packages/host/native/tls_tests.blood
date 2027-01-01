@@ -1,0 +1,153 @@
+namespace host.native
+
+/// An encrypted server on this computer.
+priv struct Vouched {
+    stub: Stub
+    name: str
+    alpn: Vec<str>
+    /// Its certificate and its key, and the authority that vouches for it, as PEM.
+    chain: Vec<u8>
+    key: Vec<u8>
+    authority: str
+}
+
+/// A server with a certificate for this name, which begins and ends so many days from now, from an authority that exists
+/// for one test only.
+priv fn vouched(name: str, alpn: Vec<str>, first: i64, last: i64) -> Vouched needs { std.sys.Clock, std.sys.Net } fails { std.sys.IoError, tls.CertWriteError } {
+    let now = std.sys.Clock.wall().ns
+    let day: i64 = 86400000000000
+    let validity = tls.CertValidity { not_before: std.time.Timestamp { ns: now + first * day }, not_after: std.time.Timestamp { ns: now + last * day } }
+    let root = tls.cert_ca_p256(tls.CertAuthority { common_name: "GT Page test", key: [1u8; 32], serial: [1u8; 16], validity })?
+    let chain = tls.cert_pem(tls.cert_leaf_p256(name, validity, root, [1u8; 32], [2u8; 32], [2u8; 16])?)
+    let key = tls.p256_pkcs8_pem([2u8; 32])?
+    Vouched { stub: Stub.open()?, name: name.clone(), alpn: alpn.clone(), chain, key, authority: std.text.from_utf8_lossy(tls.cert_pem(root)) }
+}
+priv fn Vouched.close(move v: Vouched) needs { std.sys.Net } {
+    let Vouched { stub, .. } = move v
+    stub.close()
+}
+priv fn Vouched.request(v: Vouched, path: str) -> host.Request { host.Request { url: "https://localhost:${v.stub.port}$path", ..v.stub.request(path) } }
+
+/// Lets one client in. One that doesn't like the certificate goes away, which is a failure here.
+priv fn Vouched.accept(v: Vouched) -> tls.io.Stream needs { std.sys.Net, tls.Tls } fails { std.sys.IoError, tls.Error, tls.ServerConfigError } {
+    let own = tls.Tls.open_server(tls.ServerConfig { identities: [tls.ServerIdentity.from_pem(v.chain, v.key, [v.name.clone()])?], alpn: v.alpn.clone() })?
+    defer tls.Tls.close_server(move own)
+    let hands = tls.io.Handshake.server_manual(own, v.stub.accept()?, [9u8; 32])?
+    match move hands.advance()? {
+        .Open { stream } => move stream
+        .Waiting { hs } => {
+            hs.close()
+            fail tls.Error.Disabled
+        }
+    }
+}
+/// The same as [[Stub.answer]].
+priv fn Vouched.answer(v: Vouched, answers: Vec<Vec<u8>>) -> Vec<str> needs { std.sys.Net, tls.Tls } {
+    let client: Option<tls.io.Stream> = try v.accept()
+    let s = move client ?? return ["Nobody stayed"]
+    let asked: Vec<str> = []
+    for bytes in answers {
+        let came = std.bytes.Bytes.new()
+        let is_open = true
+        while is_open && !is_whole(std.text.from_utf8_lossy(came.view_of())) {
+            let (next, flow) = s.read(mut came)
+            s = next
+            is_open = flow is .Moved(_)
+        }
+        asked.push(std.text.from_utf8_lossy(came.view_of()))
+        let (next, _) = s.write(bytes)
+        s = next
+    }
+    s.close()
+    asked
+}
+
+@target(os: "linux", os: "macos")
+test "an encrypted server with a certificate from somebody who is trusted" {
+    provide { Machine, System, tls.Unaudited } {
+        let server = vouched("localhost", ["http/1.1"], -1, 1)?
+        defer server.close()
+        provide { Near(Habits { trusted: server.authority.clone(), ..near() }) } {
+            scope {
+                let asked = fork { server.answer([page("one"), page("two")]) }
+                errdefer asked.cancel()
+                assert host.Net.send(server.request("/a"))?.body == "one"
+                assert host.Net.send(server.request("/b").header("Authorization", "Bearer x"))?.body == "two"
+                let requests = asked.join_ok()
+                assert lines_of(requests[0]) == ["Accept-Encoding: gzip, deflate", "GET /a HTTP/1.1", "accept-language: *", "accept: */*", "sec-fetch-mode: cors", "user-agent: node"]
+                assert requests[1].contains("Authorization: Bearer x")
+            }
+        }
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "no other certificate will do" {
+    provide { Machine, System, tls.Unaudited } {
+        // Somebody unknown, another name, one that is over, and one that hasn't begun.
+        let cases: Vec<(str, i64, i64, bool)> = [("localhost", -1, 1, false), ("example.test", -1, 1, true), ("localhost", -3, -1, true), ("localhost", 1, 3, true)]
+        for (name, first, last, is_known) in cases {
+            let server = vouched(name, [], first, last)?
+            defer server.close()
+            provide { Near(Habits { trusted: if is_known { server.authority.clone() } else { "" }, ..near() }) } {
+                scope {
+                    let asked = fork { server.answer([page("secret")]) }
+                    let got = try host.Net.send(server.request("/").header("Authorization", "Bearer x"))
+                    assert got is .Err(.Unreachable { .. })
+                    // The server learns nothing of the request.
+                    assert asked.join_ok() == ["Nobody stayed"]
+                }
+            }
+        }
+    }
+}
+
+/// The few frames of HTTP/2 that a server needs for requests without a body: its settings, and for each request a 200
+/// and the number of its stream. Goes on until the client hangs up, and gives how many requests there were.
+priv fn Vouched.answer_frames(v: Vouched) -> u32 needs { std.sys.Net, tls.Tls } {
+    let count: u32 = 0
+    let client: Option<tls.io.Stream> = try v.accept()
+    if move client is .Some(s) {
+        let came = std.bytes.Bytes.new()
+        // What the client begins with.
+        let at: u64 = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".len()
+        let out: Vec<u8> = [0, 0, 0, 4, 0, 0, 0, 0, 0]
+        loop {
+            let data = came.view_of()
+            while data.len() >= at + 9 && data.len() >= at + 9 + std.bytes.load_u24_be(data, at).to_u64() {
+                let kind = data[at + 3]
+                let stream = data[at + 8]
+                if kind == 4 && data[at + 4] == 0 { out.push_bytes([0, 0, 0, 4, 1, 0, 0, 0, 0]) }
+                if kind == 1 {
+                    count += 1
+                    out.push_bytes([0, 0, 1, 1, 4, 0, 0, 0, stream, 0x88, 0, 0, 1, 0, 1, 0, 0, 0, stream, '0' + stream])
+                }
+                at += 9 + std.bytes.load_u24_be(data, at).to_u64()
+            }
+            let reply = std.mem.take(mut out)
+            let (told, _) = s.write(reply)
+            let (next, flow) = told.read(mut came)
+            s = next
+            if !(flow is .Moved(_)) { break }
+        }
+        s.close()
+    }
+    count
+}
+
+@target(os: "linux", os: "macos")
+test "a server that speaks HTTP/2 is asked in it, over one connection" {
+    provide { Machine, System, tls.Unaudited } {
+        let server = vouched("localhost", ["h2"], -1, 1)?
+        defer server.close()
+        scope {
+            let count = fork { server.answer_frames() }
+            errdefer count.cancel()
+            provide { Near(Habits { trusted: server.authority.clone(), ..near() }) } {
+                assert host.Net.send(server.request("/a"))? == host.Response { status: 200, body: "1" }
+                assert host.Net.send(server.request("/b"))? == host.Response { status: 200, body: "3" }
+            }
+            assert count.join_ok() == 2
+        }
+    }
+}

@@ -1,8 +1,11 @@
 // Plays one scene in one version of the app and brings back what there was to see.
 import { readFileSync } from 'node:fs';
+import { GitHub } from './app/github.mjs';
+import { Host, isForHost } from './app/host.mjs';
 import { capture } from './capture.mjs';
 import { configure, Google } from './google.mjs';
 import { isFrom, Outside } from './outside.mjs';
+import { bridge } from './page/app.mjs';
 import { read } from './page/read.mjs';
 import { still } from './page/still.mjs';
 import { store } from './page/store.mjs';
@@ -41,7 +44,7 @@ const SYSTEMS = {
 };
 
 /**
- * `side` is `{ name, url }`, and `without` a selector for parts that are left out. Gives a list of captures, each with
+ * `side` is `{ name, url, program }`, and `without` a selector for parts that are left out. Gives a list of captures, each with
  * a name, a picture and its parts as lines of text, and the error that ended the scene early, if any.
  */
 export async function play(scene, side, { browser, clipboard, without }) {
@@ -74,16 +77,29 @@ export async function play(scene, side, { browser, clipboard, without }) {
     const traffic = new Traffic(page, devtools);
     await traffic.start();
     const google = scene.google && new Google(scene.google);
+    const github = scene.github && new GitHub(scene.github);
     const outside = new Outside({
       page,
-      sites: { ...google?.sites, ...scene.sites },
+      sites: { ...google?.sites, ...github?.sites, ...scene.sites },
       origin,
       traffic,
       configure: google && configure,
     });
+    const time = new Time(page, traffic);
+    const host =
+      scene.app &&
+      new Host({ program: side.program, time, outside, log, ...scene.app });
+    time.host = host;
     if (scene.slow) outside.hold('scripts');
-    await outside.open(context);
+    await outside.open(context, host);
     await context.addInitScript(still, { start: START, seed: 1, without });
+    if (host) {
+      await context.addInitScript(bridge, scene.app);
+      // A page that goes away takes its sessions along, as in apps/desktop/src/main.ts.
+      page.on('framenavigated', (frame) => {
+        if (frame === page.mainFrame()) host.app.disconnect();
+      });
+    }
     await devtools.send('Emulation.setUserAgentOverride', system);
     await devtools.send('Animation.enable');
     // ./page/still.mjs moves animations on when time passes.
@@ -99,7 +115,6 @@ export async function play(scene, side, { browser, clipboard, without }) {
         });
     }
     listen({ page, context, log, downloads });
-    const time = new Time(page, traffic);
     await prepare({ page, devtools, origin, scene });
     if (scene.media?.media)
       await page.emulateMedia({ media: scene.media.media });
@@ -137,7 +152,8 @@ export async function play(scene, side, { browser, clipboard, without }) {
     if (answer?.status() >= 500)
       throw new Error(`${origin} answered with status ${answer.status()}`);
     await time.pass(scene.opening ?? 1000);
-    if (scene.play) await scene.play({ ...actor, google, capture: shoot });
+    if (scene.play)
+      await scene.play({ ...actor, google, github, host, capture: shoot });
     else await shoot();
   } catch (error) {
     failure = error;
@@ -177,6 +193,8 @@ async function prepare({ page, devtools, origin, scene }) {
 
 function listen({ page, context, log, downloads }) {
   page.on('console', (message) => {
+    const from = URL.parse(message.location().url);
+    if (from && isForHost(from)) return;
     if (['error', 'warning', 'assert'].includes(message.type()))
       log.push(`console ${message.type()}: ${message.text()}`);
   });

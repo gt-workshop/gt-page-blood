@@ -1,0 +1,167 @@
+/// The pieces that the view has drawn: nodes of the document, marks around them, and a few things that only browsers need.
+/// They are a tree beside the one of the page, and say what each of its elements stands for.
+namespace doc.web
+
+/// One piece. Everybody who holds it sees its changes.
+@derive(Copy)
+pub struct Part { priv raw: u32 }
+
+/// js: numbers
+@derive(Copy, Eq)
+priv enum Sort {
+    /// A node of the document, except for text.
+    Node
+    Text
+    /// A mark around some nodes. Marks are always drawn in the same order, so one of them can have several parts.
+    Mark
+    /// Room for the cursor where the next text looks different from the text around it.
+    Caret
+    /// A `br` or an image that keeps browsers from making mistakes around it.
+    Filler
+    /// What somebody is writing with an input method. Nothing may touch its text until they are done.
+    Composed
+}
+
+/// What is known about a part.
+priv struct Known {
+    sort: Sort
+    parent: Option<Part>
+    children: Vec<Part>
+    /// Its outermost node in the page.
+    dom: js.Node
+    /// The element that the children are in, for those that can have any.
+    inside: Option<js.Node>
+    /// What someone else has changed in the page since it was drawn, as the `DAMAGED_` bits below.
+    damage: u32
+    node: Option<doc.Node>
+    /// The element or the text of the node itself. `dom` is another one when decorations are drawn around it.
+    own: js.Node
+    /// The decorations on the node, and the sets of decorations for what is in it.
+    outer: Vec<doc.decorations.Decoration>
+    sets: Vec<doc.decorations.DecorationSet>
+    /// What the program does for a node that it draws itself.
+    drawing: Option<Drawing>
+    /// The marks that this is one of, and which one.
+    marks: doc.Marks
+    mark: u64
+    /// The number of a caret, or the length of what is being written.
+    number: u64
+    /// The last round of drawing that found this part at the end of its node, and the index of its node there.
+    round: u32
+    found: u64
+}
+
+/// Something is wrong with a child, or with what is in one.
+priv const DAMAGED_CHILD: u32 = 1
+/// Nodes came or went among the children, or a mark is damaged.
+priv const DAMAGED_CHILDREN: u32 = 2
+/// The element itself is not as it was, or one that a decoration put around it.
+priv const DAMAGED_ELEMENT: u32 = 4
+/// The characters of a text changed.
+priv const DAMAGED_TEXT: u32 = 8
+
+// Making.
+
+/// A part of any sort, which the page's node then leads to.
+priv fn new_part(
+    sort: Sort, parent: Option<Part>, dom: js.Node, inside: Option<js.Node>, node: Option<doc.Node>, own: js.Node
+    drawing: Option<Drawing>, marks: doc.Marks, mark: u64, number: u64
+) -> Part {
+    let made = hold(Known {
+        sort, parent, children: [], dom, inside, damage: 0, node, own, outer: [], sets: [], drawing, marks, mark, number
+        round: 0, found: 0
+    })
+    lead_to(dom, .Some(made))
+    made
+}
+priv fn hold(move k: Known) -> Part { js.expr("#0", pure: true) }
+pub fn Part.use<R>(t: Part, f: |mut Known| -> R) -> R { js.expr("#1(#0)") }
+
+/// The part that a node of the page belongs to, if it is the outermost node of one.
+priv fn part_of(n: js.Node) -> Option<Part> { js.expr("#0.docPart") }
+priv fn lead_to(n: js.Node, t: Option<Part>) { js.expr("#0.docPart = #1") }
+
+// Reading.
+
+pub fn Part.is(t: Part, other: Part) -> bool { js.expr("(#0 === #1)", pure: true) }
+pub fn Part.sort(t: Part) -> Sort { t.use { mut k => k.sort } }
+pub fn Part.parent(t: Part) -> Option<Part> { t.use { mut k => k.parent } }
+pub fn Part.count(t: Part) -> u64 { t.use { mut k => k.children.len() } }
+pub fn Part.child(t: Part, i: u64) -> Part { t.use { mut k => k.children[i] } }
+pub fn Part.dom(t: Part) -> js.Node { t.use { mut k => k.dom } }
+pub fn Part.inside(t: Part) -> Option<js.Node> { t.use { mut k => k.inside } }
+pub fn Part.own(t: Part) -> js.Node { t.use { mut k => k.own } }
+pub fn Part.node(t: Part) -> Option<doc.Node> { t.use { mut k => k.node } }
+pub fn Part.drawing(t: Part) -> Option<Drawing> { t.use { mut k => k.drawing } }
+pub fn Part.damage(t: Part) -> u32 { t.use { mut k => k.damage } }
+
+/// How many positions of the document it stands for.
+pub fn Part.size(t: Part) -> u64 {
+    match t.sort() {
+        .Node | .Text => if t.node() is .Some(n) { pool().size(n) } else { 0 }
+        .Mark => {
+            let size: u64 = 0
+            for i in 0..t.count() { size += t.child(i).size() }
+            size
+        }
+        .Composed => t.use { mut k => k.number }
+        .Caret | .Filler => 0
+    }
+}
+/// How many positions its start takes, and its end.
+pub fn Part.border(t: Part) -> u64 {
+    if t.sort() is .Node && t.node() is .Some(n) && !pool().type_of(n).is_leaf() { 1 } else { 0 }
+}
+/// Whether it stands for a block of the document.
+pub fn Part.is_block(t: Part) -> bool { t.node() is .Some(n) && pool().type_of(n).is_block() }
+/// Whether the cursor can't be in it.
+pub fn Part.is_solid(t: Part) -> bool {
+    match t.sort() {
+        .Node => t.node() is .Some(n) && pool().type_of(n).is_atom()
+        .Caret | .Filler => true
+        .Text | .Mark | .Composed => false
+    }
+}
+
+// Changing.
+
+/// Says that somebody else has changed something in the page.
+pub fn Part.add_damage(t: Part, damage: u32) {
+    if damage == 0 { return }
+    t.use { mut k => k.damage |= damage }
+    // A mark can't be mended, so that its parent has to draw it again.
+    if t.sort() is .Mark {
+        if t.parent() is .Some(around) { around.add_damage(DAMAGED_CHILDREN) }
+        return
+    }
+    t.damage_parents()
+}
+/// Says in all parts around it that something inside is wrong.
+pub fn Part.damage_parents(t: Part) {
+    let at = t.parent()
+    while at is .Some(around) {
+        if around.damage() & DAMAGED_CHILD != 0 { break }
+        around.use { mut k => k.damage |= DAMAGED_CHILD }
+        at = around.parent()
+    }
+}
+
+/// Forgets a part and all in it. Its elements stay where they are.
+pub fn Part.forget(t: Part) {
+    if t.drawing() is .Some(drawing) && drawing.destroy is .Some(destroy) { destroy.call() }
+    t.use { mut k => k.parent = .None }
+    if part_of(t.dom()) is .Some(other) && other.is(t) { lead_to(t.dom(), .None) }
+    for i in 0..t.count() { t.child(i).forget() }
+}
+
+/// Puts a part among the children of another one.
+pub fn Part.insert(t: Part, i: u64, child: Part) { t.use { mut k => put_in(k.children, i, child) } }
+/// Takes some children away, from one index up to another.
+pub fn Part.cut(t: Part, from: u64, to: u64) { t.use { mut k => cut_out(k.children, from, to - from) } }
+priv fn put_in(xs: Vec<Part>, i: u64, x: Part) { js.expr("#0.splice(#1, 0, #2)") }
+priv fn cut_out(xs: Vec<Part>, i: u64, n: u64) { js.expr("#0.splice(#1, #2)") }
+
+/// Where the view keeps the nodes that it makes. In fast builds a node is an object of its own, which fits into every
+/// pool.
+priv fn pool() -> doc.Pool { shared().take() }
+priv fn shared() -> js.Ref<doc.Pool> { js.once { => js.Ref.of(doc.Pool.new()) } }

@@ -1,0 +1,115 @@
+/// Scrolling, so that people see the selection, and so that what they read stays in its place.
+namespace doc.web
+
+/// How many pixels are left between the selection and the edge of what can be seen.
+priv const MARGIN: f64 = 5.0
+
+/// Scrolls until the selection can be seen, unless it is somewhere else in the page.
+pub fn View.scroll_to_selection(v: View) {
+    if !v.use({ mut e => e.seen.is_active }) { return }
+    let .Some(from) = v.use({ mut e => e.seen.ends.focus }) else { return }
+    let s = v.selection()
+    if s is .Node { from: pos, .. } {
+        if v.tree() is .Some(tree) && tree.element_at(pos) is .Some(n) && n.is_element() { show_rect(n.rect(), from) }
+        return
+    }
+    show_rect(v.coords_at(s.head()), from)
+}
+
+/// Scrolls everything around a node until a rectangle can be seen.
+priv fn show_rect(at: js.Rect, from: js.Node) {
+    // What isn't shown at all has no place.
+    if !has_size(at) && at.left == 0.0 { return }
+    let r = at
+    let next: Option<js.Node> = .Some(from)
+    while next is .Some(around) {
+        if !around.is_element() {
+            next = around.parent()
+            continue
+        }
+        let is_page = around.same(js.body())
+        let seen = if is_page { seen_of_page() } else { seen_in(around) }
+        let is_too_high = r.top >= seen.top && r.bottom > seen.bottom && r.bottom - r.top > seen.bottom - seen.top
+        // The top of something is more important than its bottom.
+        let y = if is_too_high { r.top + MARGIN - seen.top } else { way_to(r.top, r.bottom, seen.top, seen.bottom) }
+        let x = way_to(r.left, r.right, seen.left, seen.right)
+        if x != 0.0 || y != 0.0 { if is_page { js.scroll_by(x, y) } else { r = scroll(around, x, y, r) } }
+        let position = if is_page { "fixed" } else { around.computed("position") }
+        if position == "fixed" || position == "sticky" { return }
+        next = if position == "absolute" { around.frame() } else { around.parent() }
+    }
+}
+/// How far to scroll in one direction to see what is from one place to another.
+priv fn way_to(from: f64, to: f64, seen_from: f64, seen_to: f64) -> f64 {
+    if from < seen_from { -(seen_from - from + MARGIN) } else if to > seen_to { to - seen_to + MARGIN } else { 0.0 }
+}
+/// Scrolls an element, and gives where a rectangle in it is after that.
+priv fn scroll(n: js.Node, x: f64, y: f64, r: js.Rect) -> js.Rect {
+    let left = n.scroll_left()
+    let top = n.scroll_top()
+    if y != 0.0 { n.set_scroll_top(top + y) }
+    if x != 0.0 { n.set_scroll_left(left + x) }
+    let dx = n.scroll_left() - left
+    let dy = n.scroll_top() - top
+    js.Rect { left: r.left - dx, top: r.top - dy, right: r.right - dx, bottom: r.bottom - dy, width: r.width, height: r.height }
+}
+
+/// What can be seen of the page. Phones show less of it while they have a keyboard on the screen.
+priv fn seen_of_page() -> js.Rect { rect_from(0.0, 0.0, seen_width(), seen_height()) }
+priv fn seen_width() -> f64 { js.expr("(globalThis.visualViewport?.width ?? document.documentElement.clientWidth)") }
+priv fn seen_height() -> f64 { js.expr("(globalThis.visualViewport?.height ?? document.documentElement.clientHeight)") }
+/// What can be seen of what is in an element, which its scroll bars make less.
+priv fn seen_in(n: js.Node) -> js.Rect {
+    let r = n.rect()
+    rect_from(r.left, r.top, n.inner_width() * scale(r.width, n.width()), n.inner_height() * scale(r.height, n.height()))
+}
+/// How much larger an element is drawn than it is.
+priv fn scale(drawn: f64, real: f64) -> f64 {
+    let times = drawn / real
+    if times > 0.0 { times } else { 1.0 }
+}
+priv fn rect_from(left: f64, top: f64, width: f64, height: f64) -> js.Rect {
+    js.Rect { left, top, right: left + width, bottom: top + height, width, height }
+}
+
+// Most browsers leave what people see in its place when something above it changes. This does it for the others.
+
+/// An element near the top of what can be seen, where it is, and how far everything around the view is scrolled.
+pub struct Kept { element: Option<js.Node> = .None, top: f64 = 0.0, scrolled: Vec<Scrolled> = [] }
+@derive(Copy)
+priv struct Scrolled { node: js.Node, left: f64, top: f64 }
+
+/// Remembers what people see now.
+pub fn View.keep_place(v: View) -> Kept {
+    let dom = v.dom()
+    let k = Kept {}
+    let at: Option<js.Node> = .Some(dom)
+    while at is .Some(n) {
+        if n.is_element() { k.scrolled.push(Scrolled { node: n, left: n.scroll_left(), top: n.scroll_top() }) }
+        at = n.parent()
+    }
+    let r = dom.rect()
+    let top = std.f64.max(0.0, r.top)
+    let end = std.f64.min(js.window_height(), r.bottom)
+    let y = top + 1.0
+    while y < end {
+        if js.node_at((r.left + r.right) / 2.0, y) is .Some(n) && !n.same(dom) && dom.contains(n) {
+            k.top = n.rect().top
+            if k.top >= top - 20.0 {
+                k.element = .Some(n)
+                return k
+            }
+        }
+        y += 5.0
+    }
+    k
+}
+/// Scrolls until it is there again.
+pub fn Kept.restore(k: Kept) {
+    let now = if k.element is .Some(n) { n.rect().top } else { 0.0 }
+    let moved = if now == 0.0 { 0.0 } else { now - k.top }
+    for s in k.scrolled {
+        if s.node.scroll_top() != s.top + moved { s.node.set_scroll_top(s.top + moved) }
+        if s.node.scroll_left() != s.left { s.node.set_scroll_left(s.left) }
+    }
+}

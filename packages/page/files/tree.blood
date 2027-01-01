@@ -14,7 +14,9 @@ priv fn folder_row(path: str) -> str { "folder $path" }
 
 pub fn tree(mut v: view.View<page.Msg>, s: page.State) {
     v.nav("documents") { mut v =>
+        v.name(AREA)
         v.label(DOCUMENTS)
+        if is_target(s.files, .End) { v.attr(.DataInsert, "after") }
         branch(mut v, s, "", 0)
     }
 }
@@ -26,6 +28,7 @@ priv fn branch(mut v: view.View<page.Msg>, s: page.State, path: str, depth: u32)
     let fold = Fold { is_open: !s.files.closed.contains(path), is_empty: folders.is_empty() && list.places.is_empty() }
     v.div("folder") { mut v =>
         v.key(path)
+        v.name(branch_name(path))
         folder_line(mut v, s, path, fold)
         if fold.is_open && (path.is_empty() || !fold.is_empty) {
             v.el(.Fieldset, "folder-contents") { mut v =>
@@ -63,6 +66,7 @@ priv fn folder_button(mut v: view.View<page.Msg>, s: page.State, path: str, is_o
         v.name(folder_row(path))
         v.flag(.DataEntry, true)
         v.attr(.DataFolder, path)
+        if is_target(s.files, .Folder(path.clone())) { v.flag(.DataDrop, true) }
         v.bool(.AriaExpanded, is_open)
         if !path.is_empty() { v.title(path) }
         v.on_click(.Files(.Toggle(path.clone())))
@@ -99,8 +103,9 @@ priv fn folder_menu(mut v: view.View<page.Msg>, s: page.State, path: str, is_emp
 
 priv fn rows(mut v: view.View<page.Msg>, s: page.State, list: List) {
     v.div("document-list") { mut v =>
+        v.name(list_name(list.path))
         v.attr(.DataList, list.path)
-        if list.places.len() > 1 || !s.files.folders.is_empty() { v.attr(.DataSortable, "true") }
+        if can_drag(s.files, list.places.len()) { v.attr(.DataSortable, "true") }
         for i in 0..list.places.len() { row(mut v, s, list, i, s.files.entries[list.places[i]]) }
     }
     v.say(.Output, "order-status", if s.files.moved.path == list.path { s.files.moved.said } else { "" })
@@ -113,6 +118,9 @@ priv fn row(mut v: view.View<page.Msg>, s: page.State, list: List, at: u64, e: l
     let can_move = list.places.len() > 1
     v.div("document-row") { mut v =>
         v.key(id)
+        if shift_of(s.files, list.path, at) is .Some(shift) { v.attr(.DataShift, shift) }
+        if gap_at(s.files, list.path, at, list.places.len()) is .Some(side) { v.attr(.DataInsert, side) }
+        if drag_of(s.files, list.path, at) is .Some(below) { v.style("--drag-y", "${json.number(below).write()}px") }
         v.button("") { mut v =>
             v.name(row_of(id))
             v.flag(.DataEntry, true)
@@ -122,7 +130,11 @@ priv fn row(mut v: view.View<page.Msg>, s: page.State, list: List, at: u64, e: l
             if can_move { v.attr(.AriaKeyshortcuts, "Alt+ArrowUp Alt+ArrowDown") }
             v.title(if can_move { "$label\n$REORDER" } else { label.clone() })
             v.on_click(.Files(.Open(id.clone())))
-            v.on_key { key => if can_move && key.held.alt { press_to_move(list, at, id, key) } else { press_row(s, row_of(id), list.path, .None, key) } }
+            v.on_key { key => if can_move && key.held.alt { press_to_move(s.files, list, at, id, key) } else { press_row(s, row_of(id), list.path, .None, key) } }
+            if can_drag(s.files, list.places.len()) {
+                v.behavior(.Draggable(view.Draggable { area: "documents", within: "nav-scroll" }))
+                v.on_drag { drag => .Files(.Drag { id: id.clone(), drag: drag.clone() }) }
+            }
             v.span("document-grip") { mut v =>
                 v.decorative()
                 if library.is_from_github(e.document) { icons.show(mut v, icons.GITHUB, 16) } else { page.ui.inline_icon(mut v, format_icon(e.format)) }
@@ -162,8 +174,9 @@ priv fn row_menu(mut v: view.View<page.Msg>, s: page.State, e: library.Entry) {
 
 // Keys.
 
-/// Moves a document up or down in its list.
-priv fn press_to_move(list: List, at: u64, id: str, key: view.Key) -> view.Reply<page.Msg> {
+/// Moves a document up or down in its list, unless the pointer has one.
+priv fn press_to_move(f: State, list: List, at: u64, id: str, key: view.Key) -> view.Reply<page.Msg> {
+    if f.held is .Some(_) { return .Pass }
     match key.key {
         "ArrowUp" => if at > 0 { .Take(.Files(.Move { id: id.clone(), to: at - 1 })) } else { .Prevent }
         "ArrowDown" => if at + 1 < list.places.len() { .Take(.Files(.Move { id: id.clone(), to: at + 1 })) } else { .Prevent }
