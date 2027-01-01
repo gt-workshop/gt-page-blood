@@ -127,12 +127,13 @@ pnpm compare:native sidebar    # those whose name, or whose group's name, has th
 pnpm compare:native --list     # which scenes there are, and why some can't be played
 ```
 
-GT Page in a native window has no browser in it: our own code finds the place of every element and draws it. This plays a scene in the original's app in Chrome and in such a window, which nobody sees, with the same steps and the same clock. For each moment that differs it says what is at another place or has another size, and where the pixels differ. Beside the three pictures, each such moment has the places of everything on both sides as text. At the end comes a table with the numbers of each group.
+GT Page in a native window has no browser in it: our own code finds the place of every element and draws it. This plays a scene in the original's app in Chrome and in such a window, which nobody sees, with the same steps and the same clock. For each moment that differs it says what is at another place or has another size, and where the pixels differ. Beside the three pictures, each such moment has the places of everything on both sides as text. `*.part.png` are the parts of those pictures in which something differs. At the end comes a table with the numbers of each group.
 
 - **Places.** Only what somebody can see counts: texts, controls, pictures, and boxes with a background, a border or a shadow. If everything in a box has moved by the same amount, it's one line that names the box.
 - **Pixels.** Letters and smoothed edges are never the same to the last bit, so only what somebody could see counts. [native/pictures.mjs](native/pictures.mjs) has the limits.
 - **On purpose.** `native: { differs: 'why' }` in a scene is for one that is meant to look different in the window, and `native: { without: '.class' }` leaves elements with that class out. What [noise.mjs](noise.mjs) has for a large library counts here too.
 - **Another way there.** `native` can also have anything else of a scene that has to be different in the app, such as `native: { system: undefined }` or a `play` of its own. With `byLink(scene)` of [google.mjs](google.mjs), a scene that begins with the address of a Google document begins with its pasted link there.
+- **Around the page.** Chrome has a toolbar of its own, to which Tab goes after the last thing of a page. An app has none, so here Tab goes on with the first thing in Chrome too.
 - **Only in a browser.** Scenes about a phone, a saved editor, an address, forced colors or Google's own windows are left out, and so are those that say why with `native: { needs: 'why' }`. `--list` has all the reasons.
 
 It only works on a Mac so far. The first run builds [the program](../../packages/page/native/trial) and plays everything in Chrome, which takes some minutes. What Chrome showed is kept, as above.
@@ -144,7 +145,7 @@ gh workflow run compare-native.yml --ref BRANCH                            # all
 gh workflow run compare-native.yml --ref BRANCH -f scenes="sidebar looks"  # those that have one of these words
 ```
 
-The page of the run has the table, what differs most often, and a link to the pictures. As long as much still differs, that alone doesn't make a run fail: it does when scenes weren't played, or when the program ended by itself.
+The page of the run has the table, what differs most often, and a link to the pictures. For each thing that differs, “Only this” says in how many moments there is nothing else, so these would look the same without it. As long as much still differs, that alone doesn't make a run fail: it does when scenes weren't played, or when the program ended by itself.
 
 The world outside is the same as in scenes of the app: the same servers with the same accounts, and the same made-up keychain, browser, menu and updates. [native/world.mjs](native/world.mjs) is a small server on this computer that stands for all of it. The window sends its real requests there, and asks it for what a computer does, so nothing ever leaves the machine. [world.blood](../../packages/page/native/trial/world.blood) has the questions, and [app.blood](../../packages/page/native/trial/app.blood) connects the accounts and the app around the page with it. An answer that a scene holds back keeps the window from being calm, so the server also says which questions it lets wait.
 
