@@ -3,10 +3,8 @@
 // - Areas that scroll keep what is seen in place when something appears above it (`overflow-anchor`).
 // - `details` that the program draws open stay closed once somebody has closed them, and what is in them has an order of its
 //   own for Tab when it has numbers above 0.
-// - Home and End in a field first scroll what is around it.
 // - A radio button is a circle that somebody can only press inside. In Chrome its corners belong to it.
 // - Where the program takes back what somebody writes, an element around the field hears that it is gone again.
-// - The program never selects what is in a field, which scrolls nothing in Chrome, and text areas show all of their text.
 import { randomFrom } from '../../../lines/native/test/paragraphs.mjs';
 import { ask, click, key, mouse, named, session, show } from './pages.mjs';
 
@@ -45,6 +43,8 @@ const MARKS = [
   [3, ['class', 'prevents']],
 ];
 const OFF = ['disabled', ''];
+/** More than a text area shows at once. */
+const LINES = 'one\ntwo\nthree\nfour\nfive\nsix\nseven';
 
 /** An element with its name, what is in it, and what it was given. */
 function element(r, page, depth) {
@@ -69,7 +69,7 @@ function element(r, page, depth) {
         }),
     ],
     [8, () => node('input', [['value', 'some words'], ...off()])],
-    [2, () => node('textarea', [['value', 'one\ntwo\nthree'], ...off()])],
+    [2, () => node('textarea', [['value', LINES], ...off()])],
     [3, () => node('input', [['type', 'checkbox'], ...off()], { hears: [] })],
     [
       3,
@@ -236,8 +236,13 @@ const KEYS = [
   [3, 'x'],
   [2, 'Backspace'],
   ...['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight'].map((k) => [2, k]),
-  ...['PageDown', 'PageUp', 'Meta+a'].map((k) => [1, k]),
+  ...['PageDown', 'PageUp', 'Home', 'End', 'Meta+a'].map((k) => [1, k]),
 ];
+
+const WANTS = ['Focus', 'Focus', 'FocusStill', 'Press'];
+/** Whether somebody can write there. */
+const isField = ({ tag, given }) =>
+  tag === 'textarea' || (tag === 'input' && given[0][0] === 'value');
 
 /** A page, and `length` things that happen to it. */
 export function walk(seed, length = 40) {
@@ -269,11 +274,12 @@ export function walk(seed, length = 40) {
       [60, () => key(r.mostly(KEYS))],
       [16, press],
       [3, () => mouse('move', r.of(names()), 5, 5)],
+      [8, () => ask(r.of(WANTS), r.of(names()))],
       [
-        8,
+        2,
         () => {
-          const want = r.of(['Focus', 'Focus', 'FocusStill', 'Press']);
-          return ask(want, r.of(names()));
+          const fields = shown().filter(isField);
+          return fields.length > 0 ? ask('Select', r.of(fields).name) : [];
         },
       ],
       [
