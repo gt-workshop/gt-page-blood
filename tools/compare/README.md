@@ -67,7 +67,7 @@ Each account has a server of its own that remembers what the page does. `play` g
 
 `visit(address, async (tab) => { … })` opens an address in a browser tab beside the app. `tab` has the same steps and `capture`, and closes at the end. `visit(chatgpt.back())` shows the page at the end of a sign-in, `back({ error: 'access_denied' })` the one after saying no, and `visit(host.opened.at(-1), …)` what the app opened last, such as Google's window with files.
 
-These scenes can only be played with `--same` so far. The new version needs a program for tests that reaches the same servers.
+Of these scenes, those with Google Docs can only be played with `--same` so far.
 
 ## Changing the tool
 

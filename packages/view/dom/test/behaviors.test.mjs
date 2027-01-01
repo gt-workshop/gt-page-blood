@@ -678,3 +678,32 @@ test('a drag at the edge scrolls until there is no more of the area', async () =
   assert.match(await log(), /move 2: row0 [^,]*,row0 drop$/);
   await end();
 });
+
+test('a list says how far it is scrolled and how high it is', async () => {
+  const { page, show, end } = await open();
+  const list = (height) => [
+    line(0, 'div', {
+      ...id('list'),
+      hears: ['Scroll'],
+      style: [
+        ['height', `${height}px`],
+        ['overflow', 'auto'],
+      ],
+    }),
+    line(1, 'div', { style: [['height', '900px']] }),
+    LOG,
+  ];
+  const said = (text) =>
+    page.waitForFunction(
+      (text) => document.getElementById('log').textContent === text,
+      text
+    );
+  // At once, so that the program knows which rows are in sight.
+  await show(list(100));
+  await said('list scroll 0 100');
+  await page.evaluate(() => (window.list.scrollTop = 250));
+  await said('list scroll 0 100,list scroll 250 100');
+  await show(list(140));
+  await said('list scroll 0 100,list scroll 250 100,list scroll 250 140');
+  await end();
+});
