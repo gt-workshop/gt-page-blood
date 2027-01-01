@@ -11,12 +11,14 @@ import { schema } from '../../test/original.mjs';
 import { builds, runs } from '../../test/ours.mjs';
 import {
   randomDocument,
+  randomNodePosition,
   randomPosition,
   randomRange,
 } from '../../test/random.mjs';
-import { ownEdit, randomEdit, randomNodePosition } from './edits.mjs';
+import { randomSelection, readSelection } from '../../test/selections.mjs';
+import { ownEdit, randomEdit } from './edits.mjs';
 import { original, randomLook } from './looks.mjs';
-import { DecorationSet } from './original.mjs';
+import { DecorationSet, selectedImages } from './original.mjs';
 
 const root = fileURLToPath(new URL('../../../..', import.meta.url));
 async function build(...flags) {
@@ -164,6 +166,31 @@ runs('sets that follow edits', 500, (ours, c) => {
   const m = new Marked(ours, c, randomDocument(c));
   m.create();
   for (let i = 0; i < 6; i++) if (m.edit()) m.compare();
+});
+
+runs('images in what is selected', 2000, (ours, c) => {
+  const doc = randomDocument(c);
+  const node = ours.read(doc);
+  const selection = randomSelection(c, doc);
+  const deco = ownBuild(ours);
+  const set = deco.selectedImages(
+    ours.p,
+    node,
+    readSelection(ours, node, selection)
+  );
+  assert.deepEqual(
+    deco
+      .DecorationSet_all(set)
+      .map(({ from, to, look }) => [
+        ours.units(node, from),
+        ours.units(node, to),
+        look,
+      ]),
+    selectedImages({ doc, selection })
+      .find()
+      .map(({ from, to }) => [from, to, 'SelectedImage']),
+    `${JSON.stringify(selection)} in ${JSON.stringify(doc)}`
+  );
 });
 
 /** Some changes leave children with nothing inside, which says nothing. */

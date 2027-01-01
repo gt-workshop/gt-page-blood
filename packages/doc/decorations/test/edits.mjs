@@ -4,24 +4,18 @@ import {
   randomDocument,
   randomMark,
   randomNode,
+  randomNodePosition,
   randomPosition,
   randomRange,
   randomSlice,
   randomText,
 } from '../../test/random.mjs';
 
+export { randomNodePosition };
+
 const { Transform } = transform;
 const TEXTBLOCKS = ['paragraph', 'heading', 'code_block'];
 const AROUND = ['blockquote', 'bullet_list', 'mdx_component'];
-
-/** The position before a random node in a document, one that `fits` if there is any. */
-export function randomNodePosition(c, doc, fits = () => true) {
-  const [all, fitting] = [[], []];
-  doc.descendants(
-    (node, pos) => void (all.push(pos), fits(node) && fitting.push(pos))
-  );
-  return c.pick(fitting.length ? fitting : all);
-}
 
 /** Changes as an editor makes them. Some of them can't be made, and throw. */
 const CHANGES = {

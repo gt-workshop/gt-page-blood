@@ -8,6 +8,6 @@ import { HERE } from './build/program.ts';
 
 open(
   process.platform === 'darwin'
-    ? makeLocalMacApp(HERE, 'development')
-    : makeFolder(HERE)
+    ? await makeLocalMacApp(HERE, 'development')
+    : await makeFolder(HERE)
 );

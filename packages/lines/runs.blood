@@ -13,30 +13,42 @@ pub struct Run {
     pub font: Option<u32> = .None
     /// Whether a window writes it from right to left by itself.
     pub is_right_to_left: bool = false
+    /// Whether these are signs of the look's font in a script like Hebrew. It has no digits of equal width for them.
+    pub is_foreign: bool = false
 }
 
-/// The letters of a piece, from the first to the last. Nothing has to be drawn for spaces alone.
-pub fn Layout.runs_of(l: Layout, p: Piece) -> Vec<Run> {
+/// The letters of a piece, from the first to the last. Nothing has to be drawn for spaces alone. With `by_word` each word
+/// has its own place, for windows that count a little differently and would be off by a pixel at the end of a long text.
+pub fn Layout.runs_of(l: Layout, p: Piece, by_word: bool = false) -> Vec<Run> {
     if p.kind is .Hyphen | .Dots { return [Run { text: l.text_of(p).clone(), left: p.left, width: p.width }] }
     if !(p.kind is .Text) { return [] }
     let c = l.content
     let (from, to) = (c.shown(p.from), c.shown(p.to))
+    let (before, after) = (l.beside(p, p.from), l.beside(p, p.to))
+    // Signs that two pieces have a part of are drawn with the first one.
+    let first = if before is .Some(_) { c.sign_end(from, to) } else { from }
+    let last = match after { .Some(q) => c.sign_end(to, c.shown(q.to)), .None => to }
+    let is_right_to_left = p.is_right_to_left()
     let all = c.width_of(from, to)
     let fine = 65536.0 * c.rules.scale
     let out: Vec<Run> = []
-    let (i, way) = (from, 0i64)
+    let (i, way) = (first, 0i64)
     while i < to {
         let (end, font) = c.font_end(i, to)
-        let is_whole = c.is_drawn_whole(i, end, font, p)
+        let writing = c.writing(c.writing_at(i), to)
+        end = std.num.min(end, writing.to)
         while i < end {
-            let next = if is_whole { end } else { c.cluster_end(i, end) }
+            let next = c.drawn_end(i, end, font, writing, is_right_to_left, by_word)
             let width = c.width_of(i, next)
-            let left = if p.is_right_to_left() { all - way - width } else { way }
-            let text = c.drawn(i, next, font is .None, p.is_right_to_left() && !is_whole)
+            let left = if is_right_to_left { all - way - width } else { way }
+            let is_leftward = c.is_leftward(i, next)
+            let text = c.drawn(i, if next == to { last } else { next }, font is .None, is_right_to_left && !is_leftward)
+            if i == first && before is .Some(_) && c.is_joined_at(first) { text = "$JOINER$text" }
+            if next == to && after is .Some(_) && c.is_joined_at(last) { text.push(JOINER) }
             if !shows_nothing(text) {
                 out.push(Run {
-                    text, left: p.left + left.to_f64() / fine, width: width.to_f64() / fine, font
-                    is_right_to_left: p.is_right_to_left() && is_whole
+                    text, left: p.left + left.to_f64() / fine, width: width.to_f64() / fine, font, is_right_to_left: is_leftward
+                    is_foreign: font is .None && !writing.is_like_latin()
                 })
             }
             way += width
@@ -46,6 +58,47 @@ pub fn Layout.runs_of(l: Layout, p: Piece) -> Vec<Run> {
     out
 }
 
+/// The piece that the text of `p` goes on in at one of its ends, if both were measured at once: they have one font, and
+/// nothing is between them.
+priv fn Layout.beside(l: Layout, p: Piece, at: u64) -> Option<Piece> {
+    let line = l.lines[l.line_of(Spot { at: p.from })]
+    if at == line.from || at == line.to { return .None }
+    for q in l.pieces_of(line) {
+        if !(q.kind is .Text) || q.level != p.level || q.drop != p.drop || q.from == p.from { continue }
+        if (if at == p.from { q.to } else { q.from }) != at { continue }
+        let (first, second) = if q.left < p.left { (q, p) } else { (p, q) }
+        let is_near = std.f64.abs(first.left + first.width - second.left) * l.scale() < 1.0 / 16.0
+        return if is_near && l.look_of(p).has_font_of(l.look_of(q)) { .Some(q) } else { .None }
+    }
+    .None
+}
+/// Where the sign ends that goes on at a place in the text. Everything behind its first letter has no width.
+priv fn Content.sign_end(c: Content, from: u64, to: u64) -> u64 {
+    let i = from
+    while i < to && c.steps[i] == 0 { i += chars.width(chars.at(c.text, i)) }
+    std.num.min(i, to)
+}
+
+/// How far a window puts letters of one font and one script where they are here when it gets them at once. It doesn't know
+/// which script signs are in, or which way they are written if the letters beside them don't say so, and it has ideas of
+/// its own about the space between the letters of other fonts. But letters that change beside others need their whole word.
+priv fn Content.drawn_end(
+    c: Content, from: u64, to: u64, font: Option<u32>, writing: Writing, is_right_to_left: bool, by_word: bool
+) -> u64 {
+    let end = if font is .None && writing.is_like_latin() && !by_word {
+        to
+    } else if writing.is_plain() && (font is .Some(_) || !writing.is_like_latin()) {
+        c.cluster_end(from, to)
+    } else {
+        c.spaces_end(from, to)
+    }
+    if c.is_leftward(from, end) == is_right_to_left { end } else { c.cluster_end(from, to) }
+}
+/// Whether a part has letters that are written from right to left.
+priv fn Content.is_leftward(c: Content, from: u64, to: u64) -> bool {
+    c.is_mixed && chars.any(c.text, from, to, { x => Way.of(x) is .R | .Al })
+}
+
 /// Where the letters end that have the same font as the one at `from`, and the number of that font.
 priv fn Content.font_end(c: Content, from: u64, to: u64) -> (u64, Option<u32>) {
     let n = c.other_at(from)
@@ -53,17 +106,15 @@ priv fn Content.font_end(c: Content, from: u64, to: u64) -> (u64, Option<u32>) {
     let other = c.others[n]
     if other.from > from { (std.num.min(to, other.from), .None) } else { (std.num.min(to, other.to), .Some(other.font)) }
 }
-/// Whether a window would put the letters of one font where they are here. It doesn't know which way they are written if
-/// that isn't the way of their script, and adds no space between the letters of other fonts.
-priv fn Content.is_drawn_whole(c: Content, from: u64, to: u64, font: Option<u32>, p: Piece) -> bool {
-    let is_leftward = c.is_mixed && chars.any(c.text, from, to, { x => Way.of(x) is .R | .Al })
-    if is_leftward != p.is_right_to_left() { return false }
-    font is .None || c.look(p.span).spacing == 0.0 || c.writing(c.writing_at(from), to).is_joined()
-}
 priv fn Content.cluster_end(c: Content, from: u64, to: u64) -> u64 {
     let end = from + chars.width(chars.at(c.text, from))
     while end < to && c.is_inside(end) { end += chars.width(chars.at(c.text, end)) }
     end
+}
+/// Where the next word starts.
+priv fn Content.spaces_end(c: Content, from: u64, to: u64) -> u64 {
+    let end = chars.skip(c.text, from, { x => x != chars.END && !chars.is_space(x) })
+    std.num.min(chars.skip(c.text, end, { x => chars.is_space(x) }), to)
 }
 
 /// What is drawn for a part of the text. Other fonts need their joiners, and ours have no letters that join.

@@ -1,6 +1,6 @@
 # Blood in short
 
-What to know about Blood 0.0.28 to write code here. The language's own guides are in `~/.blood/default/share/guide/*.md`. Look things up with `blood show --docs NAME` and `blood map --sig 'std.Vec.*'` instead of guessing.
+What to know about Blood 0.0.28 to write code here. The language's own guides are in `~/.blood/default/share/guide/*.md`. Look things up with `blood show --docs NAME` and `blood map --sig 'std.Vec.*'` instead of guessing. The program is in `~/.blood/bin`.
 
 ## The language
 

@@ -19,9 +19,11 @@ export function run(name, seed, often) {
         .slice(-2)
         .map((part) => JSON.stringify(part))
         .join('\n');
+      // Only Chrome begins it with what was wrong.
+      const stack = error.stack.replace(`${error}\n`, '');
       return {
         done: i,
-        wrong: `SEED=${own}\n${error.stack}\n${told}\n${root.innerHTML}`,
+        wrong: `SEED=${own}\n${error}\n${stack}\n${told}\n${root.innerHTML}`,
       };
     }
   }
