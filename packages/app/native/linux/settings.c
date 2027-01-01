@@ -148,3 +148,14 @@ uint32_t gt_app_selected(bool is_dark) { return (void)is_dark, 0; }
 uint32_t gt_app_selected_behind(bool is_dark) { return (void)is_dark, 0; }
 // There is only one setting for everything that moves.
 bool gt_app_glides(void) { return !gt_app_keeps_still(); }
+
+// What GTK has in its windows as long as nobody has chosen anything else. Chromium makes whole pixels of "10 points".
+uint64_t gt_app_font(uint8_t *name, size_t room) {
+  static const char usual[] = "Sans";
+  if (room < sizeof usual) return 0;
+  memcpy(name, usual, sizeof usual);
+  return sizeof usual - 1;
+}
+double gt_app_letters(void) { return 13; }
+// Nothing that looks like one of the desktop's windows depends on that.
+bool gt_app_is_dark(void) { return false; }

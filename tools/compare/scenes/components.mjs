@@ -378,6 +378,25 @@ export const scenes = [
     },
   },
   {
+    name: 'selected with the text around them',
+    stored: {
+      documents: guide(
+        p('Press ', span('Kbd', '', 'Esc'), ' or ', span('Kbd', 'wide', 'F5')),
+        p('One ', span('Icon', 'name="gear"'), ' without text')
+      ),
+    },
+    async play({ clickText, press, select, capture }) {
+      await clickText('Press', { side: 'start' });
+      for (let i = 1; i <= 7; i++) await press('Shift+ArrowRight');
+      await capture('as far as the first letter in one');
+      // The name of a component only counts when the selection begins in front of it.
+      await select('Esc', 'F5');
+      await capture('from the text in one to that in another');
+      await press('Mod+a');
+      await capture('everything');
+    },
+  },
+  {
     name: 'the cursor beside those in a line',
     stored: {
       documents: guide(
