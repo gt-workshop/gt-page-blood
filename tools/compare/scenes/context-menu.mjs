@@ -184,6 +184,7 @@ export const scenes = [
   },
   {
     name: 'with the keyboard on a selection',
+    native: { needs: 'a key for menus, which Blood’s `ui` doesn’t know' },
     stored: { documents: text() },
     async play({ select, press, capture }) {
       await select('river', 'past');

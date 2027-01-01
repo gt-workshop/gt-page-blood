@@ -7,7 +7,7 @@ import {
   matching,
   p,
 } from '../documents.mjs';
-import { connect, file, line, link } from '../google.mjs';
+import { byLink, connect, file, line, link } from '../google.mjs';
 
 export const covers = [
   'remix/useRules.ts',
@@ -152,7 +152,7 @@ export const scenes = [
       await capture();
     },
   },
-  {
+  byLink({
     name: 'rules in a Google document',
     stored: { documents: few(), rules: [rivers] },
     google: {
@@ -173,7 +173,7 @@ export const scenes = [
       await person.click(...show);
       await person.capture('their groups');
     },
-  },
+  }),
   {
     name: 'rules that are not valid',
     stored: { documents: text(), rules: [{ ...rivers, color: 'green' }] },

@@ -201,17 +201,22 @@ export const scenes = [
     await release(AT.revoke);
     await capture('disconnected');
   }),
-  scene('OpenAI doesn’t confirm the end', async (person) => {
-    const { answer, capture, click, wait } = person;
-    answer(AT.revoke, refusal(503));
-    await open(person);
-    await click('button', 'Disconnect ChatGPT', { time: 100 });
-    await capture('the first try');
-    await wait(3000);
-    await capture('no confirmation');
-    await click('button', 'Connect ChatGPT');
-    await capture('signing in again');
-  }),
+  scene(
+    'OpenAI doesn’t confirm the end',
+    async (person) => {
+      const { answer, capture, click, wait } = person;
+      answer(AT.revoke, refusal(503));
+      await open(person);
+      await click('button', 'Disconnect ChatGPT', { time: 100 });
+      await capture('the first try');
+      await wait(3000);
+      await capture('no confirmation');
+      await click('button', 'Connect ChatGPT');
+      await capture('signing in again');
+    },
+    // Between the three tries.
+    { native: { needs: 'a pause of its tasks, which takes real time' } }
+  ),
   scene('OpenAI refuses the end', async (person) => {
     person.answer(AT.revoke, refusal(400));
     await open(person);

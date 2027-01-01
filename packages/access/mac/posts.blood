@@ -1,0 +1,124 @@
+/// What a window tells a Mac by itself when something has happened, in the same way and order as Chrome does it for a page.
+namespace access.mac
+
+/// Something that the system should hear.
+pub struct Post {
+    /// What it is about, and the system's name for what has happened.
+    pub item: Item
+    pub name: str
+    /// What else there is to say, as JSON, or nothing.
+    pub more: str = ""
+    /// Whether it comes a moment after the others. VoiceOver misses it when it comes together with them.
+    pub is_late: bool = false
+}
+
+/// What the system has been told already.
+@derive(Copy)
+priv struct Told { focus: Option<Item> = .None, selection: access.live.Selection = .{}, has_begun: bool = false }
+
+/// All that has happened since the last time. What has the focus is only told while people work in this window.
+pub fn Window.posts(mut w: Window, is_in_front: bool) -> Vec<Post> {
+    let news = w.register.take_news()
+    let (focus, told) = (w.focus(), w.told)
+    let out: Vec<Post> = [Post { item: .Page, name: "AXMenuClosed" } for _ in 0..news.closed]
+    let selection = if w.register.selection == told.selection { "" } else {
+        w.selection_news(focus, told.focus != .Some(focus), !news.edits.is_empty())
+    }
+    if !(focus is .Page) { say_selection(focus, selection, mut out) }
+    // What the focus is in comes before it, or else a screen reader wouldn't know where it is.
+    for c in news.changes { if w.is_around(c.thing, focus) { w.say(c, news.edits, mut out) } }
+    if is_in_front && told.focus != .Some(focus) { out.push(Post { item: focus, name: "AXFocusedUIElementChanged" }) }
+    if focus is .Page { say_selection(focus, selection, mut out) }
+    for c in news.changes { if !w.is_around(c.thing, focus) { w.say(c, news.edits, mut out) } }
+    // VoiceOver begins to read when it hears this, so it's only said where people are.
+    if is_in_front && !told.has_begun { out.push(Post { item: .Page, name: "AXLoadComplete" }) }
+    w.told = Told { focus: if is_in_front { .Some(focus) } else { .None }, selection: w.register.selection, has_begun: true }
+    out
+}
+
+priv fn Window.is_around(w: Window, at: u32, focus: Item) -> bool {
+    let up = w.around(focus)
+    while up is .Some(one) {
+        if one == (Item.Thing(at)) { return true }
+        up = w.around(one)
+    }
+    false
+}
+
+priv fn Window.say(w: Window, c: access.live.Change, edits: [access.live.Edit], mut out: Vec<Post>) {
+    let role = w.thing(c.thing).role
+    let is_row = role is .Row | .TreeItem
+    let name = match c.what {
+        .Active => if role is .Tree { "AXSelectedRowsChanged" } else if role is .Combobox { "AXSelectedChildrenChanged" } else { return }
+        .Alert | .LiveBegins => "AXLiveRegionCreated"
+        .Live => "AXLiveRegionChanged"
+        .Busy => "AXElementBusyChanged"
+        .Collapsed => if is_row { "AXRowCollapsed" } else { "AXExpandedChanged" }
+        .Expanded => if is_row { "AXRowExpanded" } else { "AXExpandedChanged" }
+        .Invalid => "AXInvalidStatusChanged"
+        .Reached => "AXMenuItemSelected"
+        .Opened => "AXMenuOpened"
+        .Named => "AXTitleChanged"
+        .Checked | .Chosen | .Moved => "AXValueChanged"
+        .Rows => "AXRowCountChanged"
+        .Selected => if role is .Grid | .Table { "AXSelectedRowsChanged" } else { "AXSelectedChildrenChanged" }
+        .Written => return say_written(c.thing, edits, mut out)
+    }
+    let item = Item.Thing(c.thing)
+    out.push(Post { item, name, is_late: c.what is .Live })
+    // An alert is only read once something in it changes.
+    if c.what is .Alert { out.push(Post { item, name: "AXLiveRegionChanged", is_late: true }) }
+}
+
+/// What people write is told with the letters that came and went, for the field and for the page.
+priv fn say_written(field: u32, edits: [access.live.Edit], mut out: Vec<Post>) {
+    let more = if edits.find_index({ one => one.thing == field }) is .Some(i) { edit_news(edits[i]) } else { "" }
+    out.push(Post { item: .Thing(field), name: "AXValueChanged", more: more.clone() })
+    if !edits.is_empty() { out.push(Post { item: .Page, name: "AXValueChanged", more }) }
+}
+
+/// What the system calls the ways in which a text or a selection changes.
+priv const UNKNOWN: u32 = 0
+priv const EDITED: u32 = 1
+priv const MOVED: u32 = 2
+/// The same for what has happened to some letters.
+priv const DELETED: u32 = 1
+priv const INSERTED: u32 = 2
+priv const TYPED: u32 = 3
+
+priv fn edit_news(edit: access.live.Edit) -> str {
+    let start = ""
+    Value.Marker(access.texts.Spot { thing: edit.thing, at: edit.at }).write(mut start)
+    let parts: Vec<str> = []
+    if !edit.gone.is_empty() { parts.push(letters(edit.gone, DELETED, start)) }
+    if !edit.new.is_empty() { parts.push(letters(edit.new, if chars.units(edit.new) > 1 { INSERTED } else { TYPED }, start)) }
+    "{\"AXTextStateChangeType\":$EDITED,\"AXTextChangeElement\":${said(.Thing(edit.thing))},\"AXTextChangeValues\":[${std.text.join(parts, ",")}]}"
+}
+priv fn letters(text: str, kind: u32, start: str) -> str {
+    let size = "\"AXTextChangeValueLength\":${chars.units(text)}"
+    "{\"AXTextEditType\":$kind,\"AXTextChangeValue\":${json.text(text).write()},$size,\"AXTextChangeValueStartMarker\":$start}"
+}
+
+/// Whoever has the focus and the page both tell what is selected.
+priv fn say_selection(focus: Item, more: str, mut out: Vec<Post>) {
+    if more.is_empty() { return }
+    for item in [focus, .Page] { out.push(Post { item, name: "AXSelectedTextChanged", more: more.clone() }) }
+}
+/// Another selection, with what made it change, as far as one can tell. The page hears of its focus first, so nothing has
+/// moved any more when it hears of this.
+priv fn Window.selection_news(w: Window, focus: Item, has_moved: bool, is_written: bool) -> str {
+    let why = if (has_moved && !(focus is .Page)) == is_written { UNKNOWN } else if is_written { EDITED } else { MOVED }
+    let usual = "\"AXTextStateSync\":true,\"AXTextSelectionDirection\":0,\"AXTextSelectionGranularity\":0,\"AXTextSelectionChangedFocus\":true"
+    let out = "{$usual,\"AXTextStateChangeType\":$why,\"AXTextChangeElement\":${said(focus)}"
+    if w.selected() is .Some(r) {
+        out.push(",\"AXSelectedTextMarkerRange\":")
+        Value.Markers(r).write(mut out)
+    }
+    out.push("}")
+    out
+}
+priv fn said(item: Item) -> str {
+    let out = ""
+    Value.Item(item).write(mut out)
+    out
+}
