@@ -17,10 +17,10 @@ import { walk } from './walks.mjs';
 const only = process.env.WINDOW_ONLY ?? '';
 
 /** Plays what somebody does on both sides, and fails where the effects differ. */
-function play(what, those, options) {
+function play(what, those) {
   test(what, { timeout: 600_000 }, async (t) => {
     const sessions = those().filter(({ name }) => name.includes(only));
-    const found = await compare(sessions, options);
+    const found = await compare(sessions);
     t.diagnostic(`${found.steps} steps of ${found.sessions} sessions`);
     const different = found.differences.map(report);
     assert.equal(different.length, 0, `\n${different.join('\n\n')}`);
@@ -36,12 +36,4 @@ play('what scrolls in a field and around it', scrolls);
 play('sliders', sliders);
 
 const walks = () => seedsOr(1, 60).map((seed) => walk(seed));
-/**
- * What fields do in another way than Chrome, until their engineer has mended it: a press on a selection that was made before
- * the field had the focus, and how far a text area comes into sight when Tab leads there.
- */
-const isKnown = (what, { what: pressed }, { focus }) =>
-  what.startsWith('fields:')
-    ? pressed === 'down'
-    : /^(places|scrolled) /.test(what) && focus.startsWith('textarea');
-play('somebody who goes through a page at random', walks, { isKnown });
+play('somebody who goes through a page at random', walks);
