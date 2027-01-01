@@ -3,6 +3,7 @@
 //   pnpm compare:native                all scenes that a native window can play
 //   pnpm compare:native looks sidebar  those whose name, or whose group's name, has one of these words
 //   pnpm compare:native --list         only says which scenes there are, and which can't be played
+//   pnpm compare:native --random 20    so many scenes that chance makes up
 //
 // See ../README.md for the other options.
 import {
@@ -19,6 +20,7 @@ import { parseArgs } from 'node:util';
 import { buildApp } from '../app/build.mjs';
 import { serveApp } from '../app/server.mjs';
 import { openKept } from '../kept.mjs';
+import { explore, recipe } from '../random.mjs';
 import { loadScenes } from '../scenes.mjs';
 import { buildProgram, places as ready } from './build.mjs';
 import { inWindow, openBrowser, playInChrome } from './chrome.mjs';
@@ -26,9 +28,11 @@ import { makeHome } from './home.mjs';
 import { NotPlayed, person } from './person.mjs';
 import { comparePictures } from './pictures.mjs';
 import { below, called, comparePlaces, rectsOf } from './places.mjs';
+import { firstDifference, followed, madeUp, noted } from './random.mjs';
 import {
   FEW,
   groupTable,
+  isSlight,
   numbersOf,
   purposes,
   reasons,
@@ -54,6 +58,7 @@ const { values: options, positionals: words } = parseArgs({
     without: { type: 'string', multiple: true },
     program: { type: 'string' },
     resources: { type: 'string' },
+    random: { type: 'string' },
   },
 });
 /** Only makes what plays need, for other machines. */
@@ -107,11 +112,12 @@ const plain = (text) =>
     .replaceAll(/ +/g, ' ');
 const all = (await loadScenes())
   .map(inWindow)
-  .filter(
-    ({ name, group }) =>
-      !words.length ||
-      words.some((word) => plain(`${group} ${name}`).includes(plain(word)))
+  .filter(({ name, group }) =>
+    words.length
+      ? words.some((word) => plain(`${group} ${name}`).includes(plain(word)))
+      : !options.random
   );
+all.push(...madeUp(words, options.random));
 let scenes = all.filter((scene) => !missing(scene));
 if (options.list) {
   for (const scene of all)
@@ -291,6 +297,10 @@ const moments = [];
 const stopped = [];
 async function compareScene(scene, browser, number) {
   const folder = join(home, String(number));
+  if (scene.isRandom) {
+    const found = await explore(scene, (one) => playBoth(one, browser, folder));
+    return report(found.scene, ...found.both);
+  }
   let original = kept?.find(scene);
   if (!original) {
     original = await playInChrome(scene, app, await browser());
@@ -298,16 +308,35 @@ async function compareScene(scene, browser, number) {
   }
   const native = await playNatively(scene, folder);
   rmSync(folder, { recursive: true, force: true });
-  for (const [i, capture] of original.captures.entries()) {
-    if (!native.captures[i]) break;
-    const one = compareOne(scene, i + 1, capture, native.captures[i]);
-    moments.push(one);
-    tell(one);
-  }
+  report(scene, original, native);
+}
+/** Plays a scene that chance has made up. Gives both plays, and the first moment that differs. */
+async function playBoth(scene, browser, folder) {
+  const notes = [];
+  const shown = noted(scene, notes);
+  const original = await playInChrome(shown, app, await browser());
+  const native = await playNatively(followed(scene, notes), folder);
+  rmSync(folder, { recursive: true, force: true });
+  if (native.problems) native.failure ??= new Error(native.problems);
+  return { both: [original, native], at: firstDifference(original, native) };
+}
+/** Compares both plays of a scene, and says what differs. */
+function report(scene, original, native) {
+  const own = original.captures
+    .slice(0, native.captures.length)
+    .map((one, i) => compareOne(scene, i + 1, one, native.captures[i]));
+  moments.push(...own);
+  // Chance is no help to find what nobody would notice.
+  const odd = own.filter((one) => !(scene.isRandom && isSlight(one)));
+  odd.forEach(tell);
   const { failure, problems } = native;
   const where = { group: scene.group, scene: scene.name };
   if (problems)
     console.log(`\n${title(where)}\n  The program says: ${problems}`);
+  const isOdd = failure || original.failure || odd.some((one) => !one.isSame);
+  if (scene.isRandom && isOdd)
+    for (const line of recipe(scene, original.captures))
+      console.log(`  ${line}`);
   if (!failure && !original.failure) return;
   const isUnplayed = failure instanceof NotPlayed;
   const why = original.failure

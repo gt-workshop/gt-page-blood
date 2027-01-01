@@ -155,6 +155,8 @@ GT Page in a native window has no browser in it: our own code finds the place of
 - **Around the page.** Chrome has a toolbar of its own, to which Tab goes after the last thing of a page. An app has none, and Electron goes straight on with the first thing, so here Tab does that in Chrome too.
 - **Only in a browser.** Scenes about a phone, a saved editor, an address, parts of the program that load later, forced colors or Google's own windows are left out, and so are those that say why with `native: { needs: 'why' }`. `--list` has all the reasons.
 
+`--random 20` plays scenes that chance makes up here too, and `"random 4711"` plays that one again, as above. What somebody does in them depends on what is in the page, so the original plays first. Each click, key and drag is noted there, with its points and with how far everything was scrolled, and the window does the same again: see [native/random.mjs](native/random.mjs).
+
 It only works on a Mac so far. The first run builds [the program](../../packages/page/native/trial) and plays everything in Chrome, which takes some minutes. What Chrome showed is kept, as above.
 
 Four of GitHub's Macs play all of it at once, for a branch that you have pushed, and every night for `main`:
