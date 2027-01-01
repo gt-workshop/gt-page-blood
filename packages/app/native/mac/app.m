@@ -111,6 +111,10 @@ void gt_app_forget_driver(void) {}
 // Pages hear nothing of a Mac's settings for contrast, and there is always something to point with.
 uint32_t gt_app_contrast(uint32_t which) { return (void)which, 0; }
 uint32_t gt_app_pointers(void) { return 1; }
+// Nothing in our window looks like one of the system's own.
+uint64_t gt_app_font(uint8_t *name, size_t room) { return (void)name, (void)room, 0; }
+double gt_app_letters(void) { return 12; }
+bool gt_app_is_dark(void) { return false; }
 // A Mac lets every app come to the front.
 void gt_app_let_front(void) {}
 
@@ -210,6 +214,10 @@ NSWindow *gt_app_window(uint64_t number) {
     }
     return nil;
 }
+NSView *gt_app_page(uint64_t number) {
+    for (NSView *one in gt_app_window(number).contentView.subviews) if ([one respondsToSelector:@selector(shellHandle)]) return one;
+    return nil;
+}
 // Gives it the usual frame with its title, in the middle of the screen. The sizes are those of the whole window.
 static NSSize inside(double width, double height) {
     NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
@@ -226,6 +234,8 @@ void gt_app_frame(uint64_t number, double width, double height, double least_wid
     // The system decides between light and dark here.
     window.appearance = nil;
     window.minSize = NSMakeSize(least_width, least_height);
+    // It hears the menus and the system's services before the first click too.
+    [window makeFirstResponder:gt_app_page(number)];
     NSScreen *screen = window.screen ? window.screen : NSScreen.mainScreen;
     NSRect all = screen.frame, room = screen.visibleFrame;
     // On a small screen it only takes the room that there is. The system sees to that too, but goes back to the whole size after

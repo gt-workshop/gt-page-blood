@@ -126,7 +126,8 @@ export function affected(files, packages) {
     npm: compiler || has(/^npm\//) || code.some((name) => NPM.test(name)),
     js:
       compiler ||
-      has(/^tools\/bloodjs\/test\//) ||
+      // Many of them ask the original, see packages/ORIGINAL.md.
+      has(/^(?:tools\/bloodjs\/test|apps\/(?:page|desktop))\/.*(?<!\.md)$/) ||
       withUsers([...code, ...scripts], packages, 'tests'),
   };
 }

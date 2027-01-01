@@ -1,0 +1,76 @@
+/// What a long document does for keys: it lets the browser lay out what the cursor may go to, and it leaves everything as
+/// it is while somebody holds a letter.
+///
+/// macOS then offers other letters in place of that one, such as é for e. It finds the place by the number of letters
+/// before it, as of when it made the offer, and Chrome only counts letters that are laid out. If some of them were left
+/// out before somebody chooses, é would land further down in the document.
+namespace doc.web.far
+
+/// A letter that somebody presses.
+@derive(Copy)
+priv struct Letter {
+    /// The number of its key until they let go of that, or 0.
+    key: u32 = 0
+    /// What the document was when the key came again because somebody held it, and what was selected. As long as both
+    /// stay the same, somebody may be choosing.
+    offered: Option<Offer> = .None
+}
+@derive(Copy)
+priv struct Offer { doc: doc.Node, selection: doc.Selection }
+
+/// Somebody presses a key, and nobody has done anything for it yet.
+priv fn press(own: js.Ref<Following>, event: js.Event) {
+    let (key, is_command) = (event.key(), event.ctrl() || event.meta())
+    // An arrow can also be for the letters that are offered.
+    if is_command || !is_offered(own) { bring_for_key(own, key, is_command) }
+    let is_letter = !is_command && is_one_letter(key)
+    own.use { mut k =>
+        k.letter.key = if is_letter { event.key_code() } else { 0 }
+        if is_letter && event.is_repeat() {
+            k.letter.offered = .Some(Offer { doc: k.v.doc(), selection: k.v.selection() })
+        }
+    }
+}
+priv fn is_one_letter(key: str) -> bool { js.expr("/^.$/u.test(#0)", pure: true) }
+/// They have let go of a key.
+priv fn let_go(own: js.Ref<Following>, key: u32) {
+    own.use { mut k => if k.letter.key == key { k.letter.key = 0 } }
+    go_on(own)
+}
+/// Somebody has left the window, which ends all of that.
+priv fn forget_letter(own: js.Ref<Following>) {
+    own.use { mut k => k.letter = Letter {} }
+    go_on(own)
+}
+/// Whether somebody holds a letter, or may be choosing another one for it.
+priv fn is_holding(own: js.Ref<Following>) -> bool { own.use({ mut k => k.letter.key != 0 }) || is_offered(own) }
+priv fn is_offered(own: js.Ref<Following>) -> bool {
+    own.use { mut k =>
+        k.letter.offered is .Some(o) && k.v.has_focus() && o.doc == k.v.doc() && o.selection == k.v.selection()
+    }
+}
+/// Lets Chrome count again how many letters are before the cursor, which it only does when that moves. While somebody
+/// presses a letter, the text may scroll to it, and then blocks above come back.
+priv fn count_again(own: js.Ref<Following>) {
+    if own.use({ mut k => k.letter.key == 0 || !k.v.selection().is_empty() }) { return }
+    let .Some(s) = js.selection() else { return }
+    let .Some(n) = s.anchor() else { return }
+    let at = s.anchor_offset()
+    // Behind the letter, the cursor is in a text.
+    if at == 0 || !n.is_text() { return }
+    s.collapse(n, at - 1)
+    s.collapse(n, at)
+}
+
+/// Before the browser does what a key is for, lets it lay out what the cursor may go to. Most keys only write something
+/// where it is.
+priv fn bring_for_key(own: js.Ref<Following>, key: str, is_command: bool) {
+    if !is_command && !key.starts_with("Arrow") && !(key is "Home" | "End" | "PageUp" | "PageDown") { return }
+    let v = own.use { mut k => k.v }
+    let goes_far = is_command && key is "Home" | "End" | "ArrowUp" | "ArrowDown"
+    let out = blocks_out(v, around(index_at(v, v.selection().head()), REACH))
+    if goes_far { for some in both_ends(v) { for t in blocks_out(v, some) { out.push(t) } } }
+    if out.is_empty() { return }
+    let _ = bring(own, out)
+    wait_for_calm(own)
+}

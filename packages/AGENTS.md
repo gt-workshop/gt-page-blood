@@ -11,11 +11,11 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `texts`                                        | What people read: problems that say what to do next, numbers, dates, order of names        |
 | `urls`                                         | Web addresses, read as browsers read them                                                  |
 | `segments`                                     | Where characters, words and sentences begin and end, with dictionaries for Chinese or Thai |
-| `typing`                                       | What the keys of a computer do in a text: moving, deleting, words                          |
+| `typing`                                       | What keys do in a text, also those of a person’s own: moving, deleting, words              |
 | `fields`                                       | A text that somebody writes in a window, in one line or several, as Chrome has it          |
 | `fingers`                                      | What the fingers on a touch screen mean: taps, holds, scrolling, and what slides on after  |
 | `diff`                                         | What changed between two texts                                                             |
-| `spelling`, `spelling.native`                  | Which words of a text are wrong, as a Mac says, and the line of dots below them            |
+| `spelling`, `spelling.native`                  | What a Mac says to a text: its wrong words, and what it puts in place of typed ones        |
 | `videos`, `videos.native`                      | The controls of a video as Chrome draws them in a window, and the player of a Mac          |
 | `host`, `host.web`, `host.native`              | Services of the machine: requests, settings, secrets, files, clipboard, window, browser    |
 | `doc`                                          | The document: nodes, marks, the schema, changes, selections, history and commands          |
@@ -50,7 +50,7 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `drops.native`                                 | Lets the system move what people drag, from one program into another                       |
 | `icons`                                        | Icons                                                                                      |
 | `page`, `page.web`, `page.native`              | GT Page: its state, its messages and its screens, and how it starts in a page or a window  |
-| `app.native`                                   | GT Page as an app on a computer: one copy at a time, its window, its menus, its updates    |
+| `app.native`                                   | GT Page as an app on a computer: its window, menus, updates, and what other apps ask for   |
 | `site`, `site.web`, `site.node`, `site.google` | The other pages of gt.page, what its server answers, and the page that signs in to Google  |
 | `docs`, `docs.web`                             | The documentation: its guides, its search, and what its pages do in a browser              |
 | `js`, `npm`, `npm.*`                           | What only JavaScript needs: bindings, and gt-grader's npm packages                         |
@@ -75,6 +75,8 @@ for row in list.rows { v.keep(.Div, "row", row.id, row, draw_row) }
 `draw_row` is a function with a name, and Blood makes sure that it sees nothing but `row`. So `row` is a small struct with `Eq` that holds all that the element shows. Don't put a whole state in there, or anything that changes more often than what people see. A listener inside has only `row` too, so it sends a message and leaves the rest to `on`. An element can be kept inside of another one. Leave out `keep` for the few elements of a dialog or a toolbar, where comparing costs as much as drawing.
 
 **What nobody sees costs nothing.** A browser also lays out and paints thousands of rows that are out of sight. Don't leave them out of the tree, because searching in the page and screen readers need them. Put them into groups, as `page.files.List` does in a large library: a `calm` part says with `--calm` how many rows it has, and `apps/web/page/rows.css` lets the browser skip it until it comes near. That number has to be right, because Safari doesn't keep what is in sight in its place when something above it gets another height. If it also says `v.fill_later()`, a page that has thousands of elements to make at once makes those inside of it a moment later, and the first rows are there sooner. A window leaves such a part empty until it comes near or until somebody needs what is in it, such as a screen reader, so its key has to be one that nothing else has. Whatever reaches out of a part, such as an open menu or a row that is dragged, would be cut off, so a part isn't calm as long as it has something like that. Where a group begins depends on the rows themselves and not on their number. Then a row that comes or goes changes one group and not all of them.
+
+A document that is longer than about 15,000 words goes the same way, with `apps/web/page/far.css`. `doc.web.far` measures how much room each block takes, a few at a time, and lets the browser skip those that are more than two windows away. `page.web.notes` does that for the notes beside it, in groups, from 500 on. Two things follow for whatever works with such a document. To ask where something in a far block is, go through `doc.web.View`, which has that block laid out first. And what goes through a whole document, such as the marks of the checks, is there at once only for what people see: `doc.web` adds the rest in pieces, so that no key has to wait for it. Chrome also edits such a document in its own way. For an input method it finds the cursor again by the number of letters before it that are laid out, so no block above may come or go between `beforeinput` and `input`. And when it tidies up after a deletion, it takes out texts that aren't laid out, and `doc.web` puts them back.
 
 **Documents and folders change through `page.files.shelf.Shelf`.** It knows where each one is, so nobody has to go through all of them, and it counts the changes that someone can see in the list. The app lists thousands of files without reading them: an `Entry` always has the `Head` of its document, and a `body` only once somebody needs the text. So `Entry.whole` is the way to a document that can be saved or sent, and the compiler asks what happens while there is none.
 
@@ -122,7 +124,7 @@ For something new, begin with what Chrome does. `packages/view/native/test` has 
 
 **Time and chance** come from `std.sys.Clock` and `std.sys.Random`, never from JavaScript directly, so that tests can set them.
 
-**The original decides.** `apps/page`, `apps/desktop` and `apps/docs` hold the version in TypeScript. Behavior, texts, limits and timing have to be the same, down to the order of what happens. Port its tests along with the code. Where it uses a library, port what the app needs of that library and compare with the real one on many inputs, including random ones. Such a package gets a `LICENSE` file with the library's. [Before the original can go](ORIGINAL.md) says what still takes something from it.
+**The original decides.** `apps/page`, `apps/desktop` and `apps/docs` hold the version in TypeScript. Behavior, texts, limits and timing have to be the same, down to the order of what happens. Port its tests along with the code. Where it uses a library, port what the app needs of that library and compare with the real one on many inputs, including random ones. Such a package gets a `LICENSE` file with the library's. [The page about it](ORIGINAL.md) says how we follow its changes, and what still takes something from it.
 
 ## Working here
 

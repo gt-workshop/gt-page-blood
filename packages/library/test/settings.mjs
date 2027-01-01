@@ -11,5 +11,5 @@ registerHooks({
         })
       : next(name, context),
 });
-export const { defaultSettings, readSettings } =
+export const { defaultSettings, loadSettings, readSettings } =
   await import('../../../apps/page/src/library/settings.ts');

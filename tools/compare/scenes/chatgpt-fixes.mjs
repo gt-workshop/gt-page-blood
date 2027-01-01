@@ -34,7 +34,7 @@ const MEETING =
 const SHORT =
   'On Friday, the village council discussed a new bridge. It would span the river between two neighborhoods. The council will ask the county for more money before work starts.';
 /** Drafts that bring a suggestion of their own. */
-const HASTY = SHORT.replace('discussed', 'quickly discussed');
+const HASTY = SHORT.replace('discussed', 'really discussed');
 const PASSIVE = SHORT.replace(
   'the village council discussed a new bridge',
   'a new bridge was discussed by the village council'
@@ -176,7 +176,7 @@ export const scenes = [
       await hold(AT.fixes);
       await wait(2000);
       await release(AT.fixes, { again: true });
-      await capture('the first has an adverb');
+      await capture('the first has an intensifier');
       await release(AT.fixes, { again: true });
       await capture('the second is passive');
       await release(AT.fixes, { again: true });

@@ -467,6 +467,18 @@ export function person({
       await after(options);
     },
 
+    /** Prints the page, and notes which texts are on the paper. The next capture has them. */
+    async print(options) {
+      await page.evaluate(() => {
+        const note = () => (window.__still.paper = document.body.innerText);
+        addEventListener('afterprint', note, { once: true });
+      });
+      await page.pdf({ format: 'A4' });
+      const texts = await page.evaluate(() => window.__still.paper);
+      log.push(`on paper: ${texts.replaceAll(/\s*\n\s*/g, ' · ')}`);
+      await after(options);
+    },
+
     /** Only waits. */
     wait: (ms) => time.pass(ms),
 

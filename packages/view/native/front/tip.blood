@@ -1,6 +1,6 @@
 /// The small window with what the `title` of an element says, where programs have to paint that themselves: on Windows and
-/// Linux. It comes, goes and looks as in Chromium there, but in the font of the page, and it stays inside of our window. It is
-/// in front of everything, and the mouse goes through it.
+/// Linux. It comes, goes and looks as in Chromium there, with the letters of the system's own windows, but it stays inside of
+/// our window. It is in front of everything, and the mouse goes through it.
 namespace view.native
 
 struct Tip {
@@ -8,60 +8,80 @@ struct Tip {
     /// Where the mouse is, and once the tip is there, where it was when that came.
     x: f64
     y: f64
-    /// When it comes, or nothing once it is there.
-    comes_at: Option<f64>
+    /// When it comes. Once it is there, that is when it came.
+    at: f64
+    is_there: bool = false
 }
+/// How a window shows tips: how many times as large as usual, and in how many milliseconds one fades in.
+@derive(Copy)
+struct Tips { size: f64, fades_in: f64 = 0.0 }
 
 /// How long the mouse has to rest before, in milliseconds.
 priv const TIP_WAITS: f64 = 500.0
 
 /// Lets the window say by itself what a title says, in letters that are so many times as large as usual. Where the system has a
 /// small window for that, whoever runs the program asks for the text instead, see [[Screen.take_hint]].
-pub fn Screen.show_tips(mut s: Screen, size: f64 = 1.0) { s.tip_size = .Some(size) }
+pub fn Screen.show_tips(mut s: Screen, size: f64 = 1.0) {
+    s.tips = .Some(Tips { size, fades_in: if std.os.target() is .Linux { 150.0 } else { 0.0 } })
+}
 
 /// Lets a tip come and go with what is below the mouse. None comes while a button is down.
 fn Screen.check_tip(mut s: Screen) {
-    if s.tip_size is .None { return }
+    if s.tips is .None { return }
     let (x, y) = (s.mouse.x, s.mouse.y)
     if s.mouse.button is .None && s.take_hint() is .Some(text) {
         s.end_tip()
-        let said = chars.trimmed(text)
-        if !said.is_empty() { s.tip = .Some(Tip { text: move said, x, y, comes_at: .Some(s.now + TIP_WAITS) }) }
+        let said = shortened(text, if std.os.target() is .Windows { 1024 } else { 2048 })
+        if !said.is_empty() { s.tip = .Some(Tip { text: move said, x, y, at: s.now + TIP_WAITS }) }
     }
     let .Some(tip) = s.tip.take() else { return }
-    if tip.comes_at is .Some(at) {
+    if !tip.is_there {
         if tip.x != x || tip.y != y {
             tip.x = x
             tip.y = y
-            tip.comes_at = .Some(s.now + TIP_WAITS)
-        } else if at <= s.now {
-            tip.comes_at = .None
+            tip.at = s.now + TIP_WAITS
+        } else if tip.at <= s.now {
+            tip.at = s.now
+            tip.is_there = true
             s.repaint()
         }
     }
     s.tip = .Some(move tip)
 }
+/// When a tip comes, if one is about to.
+fn Screen.next_tip(s: Screen) -> Option<f64> { if s.tip is .Some(tip) && !tip.is_there { .Some(tip.at) } else { .None } }
+/// Whether the last picture showed only a part of it.
+fn Screen.fades_tip(s: Screen) -> bool {
+    let .Some(own) = s.tips else { return false }
+    own.fades_in > 0.0 && s.tip is .Some(tip) && tip.is_there && s.pictured < tip.at + own.fades_in
+}
 /// Takes the tip away, or lets it not come. The same text comes back only once there was another below the mouse.
 fn Screen.end_tip(mut s: Screen) {
-    if s.tip.take() is .Some(tip) && tip.comes_at is .None { s.repaint() }
+    if s.tip.take() is .Some(tip) && tip.is_there { s.repaint() }
 }
 /// The tip goes when somebody presses something, scrolls, or works in another window. What was pressed needs none any more.
 fn Screen.leave_tip(mut s: Screen, kind: u32) {
     match kind {
         ui.engine.EV_DOWN => {
             s.end_tip()
-            if s.tip_size is .Some(_) { let _ = s.take_hint() }
+            if s.tips is .Some(_) { let _ = s.take_hint() }
         }
         ui.engine.EV_KEY | ui.engine.EV_TEXT | ui.engine.EV_PREEDIT | ui.engine.EV_COMMIT | ui.engine.EV_BLUR => s.end_tip()
-        ui.engine.EV_SCROLL => if s.tip is .Some(tip) && tip.comes_at is .None { s.end_tip() }
+        ui.engine.EV_SCROLL => if s.tip is .Some(tip) && tip.is_there { s.end_tip() }
         _ => ()
     }
 }
 
+/// What a tip says of a title. A very long one, by its UTF-16 units, ends after a word, with three dots.
+fn shortened(title: str, most: u64) -> str {
+    if chars.units(title) <= most { return chars.trimmed(title) }
+    let end = chars.units_after(title, 0, most - 1)
+    if segments.at(title, end, .Word) is .Some(word) && word.from > 0 { end = word.from }
+    "${chars.trimmed(title[0..end])}…"
+}
+
 // Its look. All sizes are in points, whatever the zoom of the page is, and for letters of the usual size.
 
-/// How large its letters are. On Linux that is what GTK has when nobody has chosen anything else.
-priv fn tip_letters() -> f64 { if std.os.target() is .Linux { 40.0 / 3.0 } else { 12.0 } }
 /// Between its edge and the text, with the line around it.
 priv const TIP_SIDES: f64 = 8.0
 priv const OVER_TIP: f64 = 4.0
@@ -82,31 +102,35 @@ fn place_tip(x: f64, y: f64, width: f64, height: f64, window: paint.Rect, point:
 
 /// Paints the tip, if it is there.
 fn Screen.paint_tip(mut s: Screen) needs { lines.Measure } {
+    let .Some(own) = s.tips else { return }
     let .Some(tip) = s.tip else { return }
-    if tip.comes_at is .Some(_) { return }
+    if !tip.is_there { return }
     let (window, scale) = (paint.rect(0.0, 0.0, s.window.width, s.window.height), s.window.scale)
-    let point = (s.tip_size ?? 1.0) / s.window.zoom
-    let page = s.looks.body(s.scene).style.clone()
-    let letters = styles.Letters {
-        size: tip_letters() * point, weight: 400, italic: false, spacing: 0.0, line_height: .Normal, ..page.letters.clone()
-    }
+    let point = own.size / s.window.zoom
     // Long words are broken, and a title can have lines of its own.
-    let look = lines.Look { breaks: .Anywhere, space: .Keep, ..s.layout.families().look(letters) }
-    let room = std.num.min(WIDEST_TEXT * point, window.w - 2.0 * TIP_SIDES * point)
-    let text = lines.Layout.new(lines.Paragraph.of(tip.text, look, lines.Rules { scale }), room)
-    let width = std.f64.ceil(text.widest()) + 2.0 * TIP_SIDES * point
-    let height = std.f64.ceil(text.height) + (OVER_TIP + UNDER_TIP) * point
+    let (look, letters) = s.own_letters(s.system_look.letters * point)
+    let words = lines.Paragraph.of(tip.text.replace("\t", "        "), lines.Look { breaks: .Anywhere, space: .Keep, ..look }, lines.Rules { scale })
+    let text = lines.Layout.new(move words, std.num.min(WIDEST_TEXT * point, window.w - 2.0 * TIP_SIDES * point))
+    let widest: f64 = 0.0
+    for line in text.lines { widest = std.num.max(widest, line.width) }
+    let width = whole(widest, point) + 2.0 * TIP_SIDES * point
+    let height = whole(text.height, point) + (OVER_TIP + UNDER_TIP) * point
     let at = place_tip(tip.x, tip.y, width, height, window, point).snapped(scale)
-    let (behind, ink) = tip_colors(s.looks.contrast(), page.ink.is_dark)
+    let (behind, ink) = tip_colors(s.looks.contrast(), s.system_look.is_dark)
+    s.canvas.begin_change(paint.Change { seen: if own.fades_in > 0.0 { std.num.min((s.now - tip.at) / own.fades_in, 1.0) } else { 1.0 } })
     s.canvas.add(.Fill(paint.Fill { at, color: behind, corners: paint.round(0.0), line: point, line_color: ink }))
     let (x, y) = (at.x + TIP_SIDES * point, at.y + OVER_TIP * point)
     for n in 0..text.lines.len() {
         for p in text.pieces_of(text.lines[n]) { lines.drawing.paint_letters(mut s.canvas, text, n, p, x, y, letters, ink) }
     }
+    s.canvas.end_change()
 }
-/// The colors behind the text, and of the text and the line around it. Those of GTK are the same in the dark.
+/// The next whole number of points. So little more than one can only come from counting.
+priv fn whole(n: f64, point: f64) -> f64 { std.f64.ceil(n / point - 0.001) * point }
+/// The colors behind the text, and of the text and the line around it. On Linux they are those of GTK's usual theme, which has
+/// the same in the dark. It doesn't matter here whether the page is light or dark.
 priv fn tip_colors(contrast: styles.Contrast, is_dark: bool) -> (styles.Color, styles.Color) {
     if contrast.is_on { return (contrast.color(.Canvas), contrast.color(.CanvasText)) }
-    if std.os.target() is .Linux { return (styles.BLACK, styles.WHITE) }
+    if std.os.target() is .Linux { return (styles.rgba(0x000000cc), styles.WHITE) }
     if is_dark { (styles.rgba(0x1f1f1fff), styles.rgba(0xcacacaff)) } else { (styles.WHITE, styles.rgba(0x3c3c3cff)) }
 }

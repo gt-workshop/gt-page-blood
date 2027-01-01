@@ -1,0 +1,131 @@
+diff --git a/ui/mac/shell_mac.m b/ui/mac/shell_mac.m
+index 1c97f9e..1f4b500 100644
+--- a/ui/mac/shell_mac.m
++++ b/ui/mac/shell_mac.m
+@@ -221,6 +221,10 @@ static OSType mac_next_hotkey_signature(void) {
+     // of accented letters opens, and the one that they pick comes for this one.
+     unichar            ime_letter[2];
+     uint32_t           ime_letter_len;
++    // GT Page: while AppKit is asked about a key, the names of its commands for that, one after the other, and what the key
++    // types if `ui` has another use for that (main thread only). Only for people who have given keys commands of their own.
++    NSMutableString   *key_commands;
++    NSString          *key_types;
+ 
+     // Headless telemetry: frames by kind, and Metal submit samples (microseconds).
+     uint32_t           paint_n;
+@@ -1798,6 +1802,8 @@ - (void)insertText:(id)string replacementRange:(NSRange)replacementRange {
+     BORROW_SHELL(s, self.shellHandle);
+     if (!s) return;
+     NSString *str = plain_string_from_ime(string);
++    // GT Page: AppKit has no command for the key, or Chromium leaves out a single letter that comes behind a command.
++    if (s->key_commands && ([str isEqualToString:s->key_types] || (s->key_commands.length > 0u && str.length == 1u))) return;
+     uint8_t stack_utf8[IME_ENCODE_STACK_CAP];
+     const uint8_t *utf8 = stack_utf8;
+     size_t raw_len = 0u;
+@@ -1891,9 +1897,9 @@ - (void)insertText:(id)string replacementRange:(NSRange)replacementRange {
+ }
+ 
+ - (void)doCommandBySelector:(SEL)selector {
+-    (void)selector;
+     BORROW_SHELL(s, self.shellHandle);
+     if (!s) return;
++    [s->key_commands appendString:NSStringFromSelector(selector)]; // GT Page
+     pthread_mutex_lock(&s->mu);
+     s->ime_handled_key = false;
+     s->ime_key_repeat = false;
+@@ -3282,6 +3288,28 @@ static bool belongs_to_kept_press(MacShell *s, NSEventType t) {
+     return t != NSEventTypeMouseMoved && (s->kept_presses >> button & 1u) != 0u;
+ }
+ 
++// GT Page: whether somebody has given keys commands of their own. AppKit reads the same file, once too.
++static bool has_own_keys(void) {
++    static bool found;
++    static dispatch_once_t once;
++    dispatch_once(&once, ^{
++        NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/KeyBindings/DefaultKeyBinding.dict"];
++        found = [NSFileManager.defaultManager fileExistsAtPath:path];
++    });
++    return found;
++}
++
++// GT Page: says which commands AppKit has for the key that comes next. The program takes their names as it takes a text that an
++// input method gives it, and the event says how long they are.
++static void push_key_commands(MacShell *s, uint64_t ts) {
++    NSData *names = [s->key_commands dataUsingEncoding:NSUTF8StringEncoding];
++    pthread_mutex_lock(&s->mu);
++    uint32_t size = ui_ime_commit_queue_push(&s->ime_commits, names.bytes, names.length);
++    bool is_told = inbox_push_locked(s, (HostEvent){ .kind = 1002u, .a = (int32_t)size, .t_ns = ts });
++    if (size > 0u && !is_told) ui_ime_commit_queue_unpush(&s->ime_commits);
++    pthread_mutex_unlock(&s->mu);
++}
++
+ // Non-Cmd keys go to IME when a cursor is active and either a composition is in progress
+ // (including Ctrl chords and named keys) or the key is a non-Ctrl, non-named key.
+ static bool key_tries_ime(uint32_t mods, int32_t named, bool ime_active, bool ime_composing) {
+@@ -3839,6 +3867,7 @@ static uint64_t blood_ui_poll_impl(
+                             }
+                         }
+                         bool by_ime = false;
++                        bool has_commands = false; // GT Page
+                         // GT Page: while somebody writes, the pointer is out of the way until they move it.
+                         if (dst && dst->ime_cursor.active != 0u && (mods & UI_MOD_CMD) == 0u) [NSCursor setHiddenUntilMouseMoves:YES];
+                         if (dst && !by_menu && !is_edit && dst->metal_view) {
+@@ -3846,17 +3875,21 @@ static uint64_t blood_ui_poll_impl(
+                             bool ime_on = key_tries_ime(
+                                 mods, named, dst->ime_cursor.active != 0u,
+                                 dst->ime_preedit.len > 0u);
++                            // GT Page: AppKit is asked about the other keys too then, as Chromium does it for everybody.
++                            bool asks = dst->ime_cursor.active != 0u && has_own_keys();
++                            dst->key_commands = asks ? [NSMutableString new] : nil;
++                            dst->key_types = asks && !ime_on ? e.characters : nil;
+                             // Default to true so candidate-panel navigation keys consumed silently by
+                             // the IME without calling insertText:/setMarkedText:/doCommandBySelector:
+                             // never leak through to the app; doCommandBySelector: clears it to false.
+-                            if (ime_on) {
+-                                dst->ime_handled_key = true;
++                            if (ime_on || asks) { // GT Page
++                                dst->ime_handled_key = ime_on; // GT Page
+                                 dst->ime_in_key = true;
+                                 dst->ime_had_preedit = dst->ime_preedit.len > 0u;
+                                 dst->ime_key_repeat = (e.isARepeat == YES);
+                             }
+                             pthread_mutex_unlock(&dst->mu);
+-                            if (ime_on) {
++                            if (ime_on || asks) { // GT Page
+                                 NSView *mv = dst->metal_view;
+                                 end_shell_borrow(dst);
+                                 dst = NULL;
+@@ -3866,11 +3899,15 @@ static uint64_t blood_ui_poll_impl(
+                                 dst = borrow_shell(dst_handle);
+                                 if (dst) {
+                                     pthread_mutex_lock(&dst->mu);
+-                                    by_ime = dst->ime_handled_key;
++                                    has_commands = dst->key_commands.length > 0u; // GT Page: they come even behind a longer text
++                                    by_ime = dst->ime_handled_key && !has_commands;
+                                     dst->ime_in_key = false;
+                                     dst->ime_had_preedit = false;
+                                     dst->ime_key_repeat = false;
+                                     pthread_mutex_unlock(&dst->mu);
++                                    if (asks && !by_ime) push_key_commands(dst, ts); // GT Page
++                                    dst->key_commands = nil;
++                                    dst->key_types = nil;
+                                 }
+                             }
+                         }
+@@ -3883,7 +3920,7 @@ static uint64_t blood_ui_poll_impl(
+                             });
+                         } else if (named != 0) {
+                             inbox_push(dst, (HostEvent){ .kind = 7u, .mods = key_mods, .a = named, .b = hw_kc, .t_ns = ts });
+-                        } else if ((mods & (1u | 4u | 8u)) != 0) {
++                        } else if ((mods & (1u | 8u)) != 0 || ((mods & 4u) != 0 && !has_commands)) { // GT Page: see below
+                             // Cmd, Option, or Ctrl chords name the unshifted base key, lowercase, so
+                             // Cmd+Shift+] is ']' and Option+E is 'e' (active IME Option input ran above).
+                             NSString *base = [e charactersByApplyingModifiers:0];
+@@ -3891,6 +3928,7 @@ static uint64_t blood_ui_poll_impl(
+                             if (ch >= 'A' && ch <= 'Z') ch += 32u;
+                             if (ch >= 32u && ch < 0xF700u) inbox_push(dst, (HostEvent){ .kind = 7u, .mods = key_mods, .a = (int32_t)ch, .b = hw_kc, .t_ns = ts });
+                         } else {
++                            // GT Page: with Option too if the key has a command, which can be one that nobody knows.
+                             // Typed text: the character with Shift and Option applied; AppKit's private-use
+                             // function keys (F1, Home, ...) are not text.
+                             uint32_t ch = first_scalar(e.characters);
