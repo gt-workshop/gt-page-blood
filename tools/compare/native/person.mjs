@@ -132,9 +132,8 @@ export function person({ open, keep, world }) {
     return 'text' in target ? word(target.text, target) : target;
   };
 
-  /** Whether there is text at a place that somebody has marked. */
-  const isMarked = async ({ x, y }) =>
-    (await window.ask({ marked: [x, y] })).marked;
+  /** Whether the mouse is on something that somebody has marked. */
+  const isMarked = async () => (await window.ask({ marked: true })).marked;
 
   // The system counts in 16ths. The middle of something belongs to its lower half, whatever is lost there.
   const tellMouse = (kind, button = 0) =>
@@ -246,7 +245,7 @@ export function person({ open, keep, world }) {
     async drag(from, to, { over = [], drop = true, ...options } = {}) {
       let at = await place(from);
       await move(at);
-      const takesText = await isMarked(at);
+      const takesText = await isMarked();
       await holding(options.holding, async () => {
         await tellMouse(DOWN);
         // Marked text only comes along after 150 ms.
