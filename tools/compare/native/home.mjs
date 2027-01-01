@@ -32,9 +32,10 @@ export function makeHome(folder, { stored, theme }) {
     writeFileSync(join(documents, `${one.id}.json`), JSON.stringify(one));
   if (stored?.rules) {
     mkdirSync(join(folder, 'files'));
+    // The app keeps them by their ids, as the database of a browser does.
     writeFileSync(
       join(folder, 'files', 'rules.json'),
-      JSON.stringify(stored.rules)
+      JSON.stringify(stored.rules.toSorted((a, b) => (a.id < b.id ? -1 : 1)))
     );
   }
   const versions = Map.groupBy(stored?.versions ?? [], ({ id }) => id);

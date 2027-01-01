@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { build } from '../../../tools/bloodjs/test/build.mjs';
 import { native } from '../../../tools/bloodjs/test/native.mjs';
+import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
 
 // Stands between two parts of a question, and is in no text.
 const BETWEEN = '\u{10fffe}';
@@ -35,7 +36,7 @@ pub fn now() -> f64 { provide { js.Clock } { texts.now() } }
   ['chars', 'texts']
 );
 
-const seed = Number(process.env.SEED ?? Date.now() % 1e6);
+const seed = seedOr(1);
 let state = seed;
 function random(n) {
   state = (Math.imul(state, 1103515245) + 12345) >>> 0;
@@ -205,6 +206,27 @@ test('dates read as the browser writes them', () => {
     });
   }
   assert.ok(Math.abs(fast.now() - Date.now()) < 1000);
+});
+
+test('the browser says what stands before a time', () => {
+  // Safari has a word there if the month has a name.
+  const inSafari = (text) => text.replace(/^([A-Z].*), (?=\d+:)/, '$1 at ');
+  const moment = Date.UTC(2026, 11, 31, 15, 4, 5);
+  const expected = fast.times(moment).map(inSafari);
+  assert.match(expected[2], /^Dec 31, 2026 at \d+:04:05/);
+  const Own = Intl.DateTimeFormat;
+  Intl.DateTimeFormat = class extends Own {
+    // What is noted about the real one.
+    static between;
+    format(ms) {
+      return inSafari(super.format(ms));
+    }
+  };
+  try {
+    assert.deepEqual(fast.times(moment), expected);
+  } finally {
+    Intl.DateTimeFormat = Own;
+  }
 });
 
 test('numbers have commas', () => {

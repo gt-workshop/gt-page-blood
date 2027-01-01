@@ -67,14 +67,18 @@ export class Both {
       )
     );
   }
-  /** Runs a function of the page in both, and gives what it says in the original. */
-  async ask(name, ...given) {
+  /** Runs a function of the page in both, and gives what each of them says. */
+  says(name, ...given) {
     const ask = (page) =>
       page.evaluate(
         ([name, given]) => globalThis.tests[name](...given),
         [name, given]
       );
-    return (await Promise.all(this.pages.map(ask)))[0];
+    return Promise.all(this.pages.map(ask));
+  }
+  /** Runs a function of the page in both, and gives what it says in the original. */
+  async ask(name, ...given) {
+    return (await this.says(name, ...given))[0];
   }
   /** Shows a document in both. */
   async show(content, address) {
@@ -90,24 +94,28 @@ export class Both {
     this.story.push(name);
     const wasNaming = await this.ask('isNaming');
     await Promise.all(this.pages.map(act));
-    if (wasNaming && !(await this.ask('isNaming'))) await this.stepAlike();
-    await this.compare();
+    await this.compare(wasNaming && !(await this.ask('isNaming')));
   }
   /**
-   * When a name has been written, the original gives the button beside it the focus while the field is still there. That is
-   * a bit taller, so Chrome can scroll a step to where the button is no longer.
+   * Scrolls ours to where the original is, if that is only a step away for one of two reasons. When a name has been
+   * written, the original gives the button beside it the focus while the field is still there. That is a bit taller, so
+   * Chrome can scroll to where the button is no longer. And a page that gets shorter is scrolled to its end, which is a bit
+   * further down when a bar in it has got its controls. In the original they come a moment after the text.
    */
-  async stepAlike() {
-    const [theirs, ours] = this.pages;
-    const scrolled = (page) => page.evaluate(() => globalThis.tests.scrolled());
-    const to = await scrolled(theirs);
-    if (Math.abs(to - (await scrolled(ours))) > STEP) return;
-    await ours.evaluate((to) => globalThis.tests.scrollTo(to), to);
+  async stepAlike(hasWritten) {
+    const [theirs, ours] = await this.says('scrolled');
+    const isStep = Math.abs(theirs.top - ours.top) <= STEP;
+    if (isStep && (hasWritten || theirs.isAtEnd || ours.isAtEnd))
+      await this.pages[1].evaluate(
+        (top) => globalThis.tests.scrollTo(top),
+        theirs.top
+      );
   }
-  async compare() {
+  async compare(hasWritten = false) {
     let said;
     for (const wait of WAITS) {
       await new Promise((done) => setTimeout(done, wait));
+      await this.stepAlike(hasWritten);
       const [theirs, ours] = await Promise.all(
         this.pages.map((page) => page.evaluate(() => globalThis.tests.look()))
       );
@@ -116,9 +124,19 @@ export class Both {
       said = different(theirs, ours);
       if (!said.length) return;
     }
-    const [theirs] = this.pages;
-    this.isOver = await theirs.evaluate(() => globalThis.tests.hasLooseTab());
+    this.isOver = await this.isOriginalWrong();
     if (!this.isOver) throw new Error(this.tell(said));
+  }
+  /**
+   * Whether the original shows something that it doesn't mean to. Its controls of a group come after the edit that makes
+   * it one, so nothing opens the tab with the cursor then. And now and then Chrome puts the cursor to the start of the
+   * document when that gets the focus, without the original noticing.
+   */
+  async isOriginalWrong() {
+    const [isLoose] = await this.says('hasLooseTab');
+    const [isLost] = await this.says('isLost');
+    const [theirs, ours] = await this.says('isCursorHidden');
+    return isLoose || isLost || (theirs && !ours);
   }
   /** What is different, and what was done before it. */
   tell(said) {

@@ -45,7 +45,7 @@ fn state(q: json.Value) -> str fails { json.Bad } {
 fn settings_in(v: json.Value) -> grading.Settings fails { json.Bad } {
     grading.Settings {
         hard: json.field<u32>(v, "hard")?, very_hard: json.field<u32>(v, "veryHard")?, disabled: json.field<Vec<str>>(v, "disabled")?
-        rules: [grading.Rule { id: id.clone(), name: id.clone(), description: "", color: "red" } for id in json.field<Vec<str>>(v, "rules")?]
+        rules: [grading.AddedRule { id: id.clone(), name: id.clone(), description: "", color: "red" } for id in json.field<Vec<str>>(v, "rules")?]
     }
 }
 
@@ -162,7 +162,7 @@ fn World.wait(mut w: World, ms: u64) {
 
 fn World.serve(mut w: World, is_on: bool) {
     w.scan = Scan { is_on }
-    w.tell(.Ask(if is_on { .Some(grading.Rule { id: "review.passage", name: "", description: "", color: "#ba8453" }) } else { .None }))
+    w.tell(.Ask(if is_on { .Some(grading.AddedRule { id: "review.passage", name: "", description: "", color: "#ba8453" }) } else { .None }))
     if is_on { w.start_scan() }
 }
 fn World.start_scan(mut w: World) {

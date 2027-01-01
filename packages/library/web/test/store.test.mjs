@@ -20,7 +20,11 @@ fn answer(s: Step) -> Answer needs { library.Store } {
 }
 fn perform(s: Step) -> Answer needs { library.Store } fails { library.NotKept } {
     match s.name {
-        "list" => Answer { documents: [library.Document.to_json(e.document) for e in library.Store.list()?] }
+        "list" => {
+            let documents: Vec<json.Value> = []
+            for e in library.Store.list()? { if e.whole() is .Some(d) { documents.push(library.Document.to_json(d)) } }
+            Answer { documents }
+        }
         "read" => Answer { documents: if library.Store.read(s.id)? is .Some(d) { [library.Document.to_json(d)] } else { [] } }
         "save" => { library.Store.save(document(s)?)?; Answer {} }
         "remove" => Answer { said: spelled(library.Store.remove(s.id, s.is_confirmed, if s.document is .Some(_) { .Some(document(s)?) } else { .None })?) }

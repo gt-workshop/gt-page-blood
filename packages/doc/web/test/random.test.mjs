@@ -1,17 +1,14 @@
 // Compares our view with the original's on random documents, decorations, edits and selections: what they draw, and where
 // everything is in the window.
 import { describe, test } from 'node:test';
+import { seedsOr } from '../../../../tools/bloodjs/test/seeds.mts';
 import { open, start } from './browsers.mjs';
 import { bundle } from './build.mjs';
 
-/** A new seed for every run, unless SEED says which. TIMES runs everything more often. */
-const seed = Number(process.env.SEED ?? Math.floor(Math.random() * 2 ** 32));
-const times = Number(process.env.TIMES ?? 1);
 const names = (process.env.BROWSERS ?? 'chrome,webkit,firefox').split(',');
 const checks = (process.env.CHECKS ?? 'draw,coords,edges').split(',');
 /** How many documents each check has. Firefox takes much longer for each. */
 const OFTEN = { chrome: 200, webkit: 200, firefox: 30 };
-console.log(`SEED=${seed}`);
 
 const script = await bundle('checks.mjs');
 describe('random documents', { concurrency: true }, () => {
@@ -21,10 +18,9 @@ describe('random documents', { concurrency: true }, () => {
       for (const check of checks)
         await t.test(check, async () => {
           const page = await open(browser, script);
-          const often = process.env.SEED ? 1 : OFTEN[name] * times;
           const { wrong } = await page.evaluate(
-            ([check, seed, often]) => window.tests.run(check, seed, often),
-            [check, seed, often]
+            ([check, seeds]) => window.tests.run(check, seeds),
+            [check, seedsOr(1, OFTEN[name])]
           );
           if (wrong) throw new Error(wrong);
         });
