@@ -6,13 +6,12 @@
 import type { Site } from '../build/site.ts';
 import { headOf, SHEETS, style, site as website } from '../page/site.ts';
 
-/** The styles for GitHub are where the original has them among the others. */
-const [host, ...editor] = SHEETS;
 const github = (name: string) => style(`workspace/github${name}.css`);
+/** The styles for GitHub are where the original has them among the others. */
 const STYLES = [
-  host,
+  ...SHEETS.slice(0, 1),
   ...['Commit', 'Settings'].map(github),
-  ...editor,
+  ...SHEETS.slice(1),
   ...['Project', 'Tree'].map(github),
 ];
 

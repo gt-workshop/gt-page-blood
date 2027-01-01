@@ -28,7 +28,7 @@ pub fn play(mut r: std.rand.Rng, steps: u64, _given: str) needs { twins.Out, Aro
 }`,
   [],
   {
-    layers: `std.sys.Clock.Test, Picture, Dice(seed), Board, host.Secrets.Guarded, Tabs, Moody(seed), Session.Brief, library.Store.Brief([])`,
+    layers: `std.sys.Clock.Test, Dice(seed), Board, host.Secrets.Guarded, Tabs, Moody(seed), Session.Brief, library.Store.Brief([]), Picture`,
     tests: ['github'],
     shown: {},
   }

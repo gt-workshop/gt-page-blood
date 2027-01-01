@@ -1,0 +1,124 @@
+/// What can be seen of a field: how far its text is scrolled, and where its cursor is.
+namespace fields
+
+/// How to scroll to the cursor when it is out of sight.
+@derive(Copy, Eq)
+enum Reveal {
+    /// Just far enough.
+    Nearest
+    /// To the middle, unless a part of it is in sight. That is for the keys.
+    Center
+    /// To the middle, in any case.
+    Middle
+}
+
+/// How far the text starts below the top of its room. A single line is in the middle.
+pub fn Field.text_top(f: Field) -> f64 { if f.rules.is_long { 0.0 } else { (f.room.height - f.shown.height) / 2.0 } }
+
+/// Where the cursor is, counted from the top left corner of the room for the text.
+pub fn Field.cursor(f: Field) -> lines.Rect { f.seen(f.shown.cursor(f.ends.spot())) }
+/// Where the boxes behind the selected text are.
+pub fn Field.selection(f: Field) -> Vec<lines.Rect> { if f.ends.is_range() { f.rects(f.ends.from(), f.ends.to()) } else { [] } }
+/// The same for any part of the text.
+pub fn Field.rects(f: Field, from: u64, to: u64) -> Vec<lines.Rect> { [f.seen(r) for r in f.shown.selection(from, to)] }
+priv fn Field.seen(f: Field, r: lines.Rect) -> lines.Rect { lines.Rect { left: r.left - f.left, top: r.top - f.top + f.text_top(), ..r } }
+
+/// How far it can be scrolled.
+pub fn Field.most_left(f: Field) -> f64 {
+    let wide = 0.0
+    for line in f.shown.lines { wide = std.num.max(wide, line.left + line.width) }
+    std.num.max(f.snapped(wide) - f.room.width, 0.0)
+}
+pub fn Field.most_top(f: Field) -> f64 { if f.rules.is_long { std.num.max(f.snapped(f.shown.height) - f.room.height, 0.0) } else { 0.0 } }
+/// On whole pixels of the screen.
+priv fn Field.snapped(f: Field, n: f64) -> f64 { std.f64.round(n * f.room.rules.scale) / f.room.rules.scale }
+
+/// Scrolls to a place for somebody, as far as there is text.
+pub fn Field.scroll_to(mut f: Field, left: f64, top: f64) {
+    let before = f.top
+    f.place(left, top)
+    if f.top != before { f.wanted = 0.0 }
+}
+fn Field.place(mut f: Field, left: f64, top: f64) {
+    let (x, y) = f.held_inside(left, top)
+    f.left = x
+    f.top = y
+}
+/// The nearest place to which it can be scrolled.
+fn Field.held_inside(f: Field, left: f64, top: f64) -> (f64, f64) {
+    (f.snapped(std.num.max(std.num.min(left, f.most_left()), 0.0)), f.snapped(std.num.max(std.num.min(top, f.most_top()), 0.0)))
+}
+/// Scrolls back as far as the text is shorter now.
+fn Field.keep_inside(mut f: Field) {
+    f.place(f.left, f.top)
+    if f.most_top() == 0.0 { f.wanted = 0.0 }
+}
+/// Scrolls back as far as if there was no last line.
+fn Field.leave_last_line(mut f: Field) {
+    f.place(f.left, std.num.min(f.top, f.most_top() - f.shown.lines[f.shown.line_of(.{ at: f.text.len() })].height))
+}
+/// Scrolls to the cursor after an edit, or to where it was scrolled before, if the text was too short for that meanwhile.
+fn Field.settle(mut f: Field, shows_cursor: bool) {
+    let wanted = f.wanted
+    if shows_cursor { f.reveal(.Nearest) }
+    if f.wanted == wanted && f.top < wanted { f.place(f.left, wanted) }
+}
+
+/// How much of several lines is seen at once.
+fn Field.window_height(f: Field) -> f64 { f.room.height + f.room.over + f.room.under }
+/// How far a key for a page goes. Chrome counts in whole pixels of the screen.
+fn Field.page_step(f: Field) -> f64 {
+    let height = std.f64.floor(f.window_height() * f.room.rules.scale)
+    std.num.max(std.num.max(std.f64.floor(height * 0.875), height - 40.0), 1.0) / f.room.rules.scale
+}
+
+/// Scrolls for a key that moves no cursor. Gives whether there was anything more to see.
+pub fn Field.scroll(mut f: Field, s: typing.Scroll) -> bool {
+    let (left, top) = (f.left, f.top)
+    match s {
+        .PageUp => f.scroll_to(left, top - f.page_step())
+        .PageDown => f.scroll_to(left, top + f.page_step())
+        .ToStart => f.scroll_to(left, 0.0)
+        .ToEnd => f.scroll_to(left, f.most_top())
+        .ToCursor => f.show(f.selected_rect(), .Middle)
+    }
+    f.left != left || f.top != top
+}
+
+/// Scrolls until the cursor can be seen, or the end of what is selected that moves.
+fn Field.reveal(mut f: Field, how: Reveal) { f.show(f.cursor(), how) }
+
+/// What is around everything that is selected, or the cursor.
+priv fn Field.selected_rect(f: Field) -> lines.Rect {
+    let rects = f.selection()
+    if rects.is_empty() { return f.cursor() }
+    let (left, top) = (rects[0].left, rects[0].top)
+    let (right, bottom) = (left, top)
+    for r in rects {
+        left = std.num.min(left, r.left)
+        right = std.num.max(right, r.left + r.width)
+        bottom = std.num.max(bottom, r.top + r.height)
+    }
+    lines.Rect { left, top, width: right - left, height: bottom - top }
+}
+priv fn Field.show(mut f: Field, r: lines.Rect, how: Reveal) {
+    let scale = f.room.rules.scale
+    let over = r.top + f.room.over
+    let left = f.left + moved_by(r.left, r.left + r.width, f.room.width, scale, how)
+    let top = if f.rules.is_long { f.top + moved_by(over, over + r.height, f.window_height(), scale, how) } else { 0.0 }
+    if left == f.left && top == f.top { return }
+    f.place(left, top)
+    f.wanted = f.top
+}
+/// How far to scroll for something from `start` to `end` in a window of this size. Chrome takes the whole pixels of the
+/// screen around it.
+priv fn moved_by(start: f64, end: f64, size: f64, scale: f64, how: Reveal) -> f64 {
+    let (a, b) = (std.f64.floor(start * scale) / scale, std.f64.ceil(end * scale) / scale)
+    let middle = (a + b - size) / 2.0
+    if how is .Middle { return middle }
+    // What is higher than the window and fills it stays as it is.
+    if a >= 0.0 && b <= size || a <= 0.0 && b >= size { return 0.0 }
+    if how is .Center && (b <= 0.0 || a >= size) { return middle }
+    // What doesn't fit is seen from its nearer edge.
+    if (a < 0.0) != (b - a > size) { a } else { b - size }
+}

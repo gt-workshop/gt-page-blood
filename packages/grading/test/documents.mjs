@@ -334,8 +334,13 @@ const EDITS = {
     tr.doc.descendants(
       (node, pos) => void (node.type.name === 'code_block' && found.push(pos))
     );
-    if (found.length)
-      tr.setNodeMarkup(c.pick(found), undefined, attributes.code_block(c));
+    if (!found.length) return;
+    const pos = c.pick(found);
+    const attrs = attributes.code_block(c);
+    // Nobody can choose the language that it has. That would make a new block with the same data, which the original reads
+    // once more when the settings change, although it knows the text.
+    if (attrs.info !== tr.doc.nodeAt(pos).attrs.info)
+      tr.setNodeMarkup(pos, undefined, attrs);
   },
 };
 const KINDS = [
@@ -368,6 +373,7 @@ export function randomEdit(c, tr, kind = c.pick(KINDS)) {
   } catch {
     while (tr.steps.length > length)
       tr.doc = (tr.steps.pop(), tr.mapping.maps.pop(), tr.docs.pop());
+    tr.mapping.to = length;
   }
   return kind;
 }

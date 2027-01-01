@@ -1,0 +1,121 @@
+/// What Chrome selects by itself while the mouse is on something that it may drag. ProseMirror waits then until it has moved
+/// further, and takes over what Chrome has selected.
+namespace doc.native
+
+/// What Chrome knows about a press.
+@derive(Copy)
+struct Waiting {
+    /// ProseMirror has left the press to Chrome, which selects by itself until the button is let go.
+    is_chromes: bool = false
+    /// The mouse went down on what is dragged as soon as it moves.
+    is_on_handle: bool = false
+    /// It went down on something that is selected, which is dragged if it was held for a moment before it moves.
+    is_on_selected: bool = false
+    /// Whether the mouse drags something, which its first move decides.
+    drags: Option<bool> = .None
+    /// Shift was held, so that the press moves the end of a selection.
+    extends: bool = false
+    /// Whether Chrome goes on from the start of what is selected.
+    is_selecting: bool = false
+}
+
+/// Starts with a press. Shift moves the closer end of what is selected, and a press beside something puts the cursor there.
+/// On what the mouse would drag, nothing happens yet.
+pub fn Hands.select_waiting(mut h: Hands, mut k: Press, p: doc.Pool, now: Shown) -> Outcome {
+    let (d, hit) = (now.doc, k.first)
+    let is_on_picture = node_under(p, d, hit) is .Some(n) && p.type_of(n) is .Image | .GoogleImage
+    let is_on_handle = k.handle is .Some(pos) && hit.inside is .Some(inside) && p.node_at(d, pos) is .Some(n)
+        && pos <= inside && inside < pos + p.size(n)
+    k.waits.is_chromes = true
+    k.waits.is_on_handle = is_on_picture || is_on_handle
+    let .Some(place) = stop_at(p, d, hit.pos) else { return .Done }
+    k.waits.is_on_selected = h.ends.holds(place)
+    if k.at.held.shift && !k.waits.is_on_handle && !is_on_link(p, d, hit) {
+        k.waits.extends = true
+        let (start, end) = (h.ends.start(), h.ends.end())
+        let is_near_start = place.is_before(start) || !end.is_before(place) && is_closer(p, d, start, place, end)
+        let from = if is_near_start { end } else { start }
+        k.waits.is_selecting = from != place
+        return h.take(p, now, from, place, hit)
+    }
+    if k.waits.is_on_selected || is_on_picture { .Done } else { h.take(p, now, place, place, hit) }
+}
+/// Goes on with the mouse at another place, after what ProseMirror has selected there, if anything. Chrome starts over as
+/// long as only a cursor comes of it, and selects from there once the mouse has been where it went down.
+pub fn Hands.extend_waiting(
+    mut h: Hands, mut k: Press, p: doc.Pool, now: Shown, move done: Outcome, hit: Option<Hit>
+) -> Outcome {
+    if k.waits.drags == .Some(true) { return move done }
+    let .Some(first) = stop_at(p, now.doc, k.first.pos) else { return move done }
+    let there = hit ?? k.first
+    let before = now
+    let has_selected = false
+    let outcome: Outcome = match move done {
+        .Edit(tr) => {
+            before.selection = tr.selection(p)
+            has_selected = true
+            .Edit(move tr)
+        }
+        other => move other
+    }
+    if has_selected {
+        h.ends = ends_of(p, now.doc, before.selection)
+        k.waits.is_selecting = h.ends.is_range()
+    }
+    let ends = h.ends
+    if !k.waits.is_selecting { k.waits.select(mut ends, first) }
+    k.waits.select(mut ends, stop_at(p, now.doc, there.pos) ?? first)
+    match move h.take(p, before, ends.anchor, ends.head, there) {
+        .Edit(tr) => {
+            tr.scroll_into_view = has_selected
+            .Edit(move tr)
+        }
+        _ => move outcome
+    }
+}
+fn Waiting.select(mut w: Waiting, mut ends: Ends, to: Stop) {
+    let from = if w.is_selecting { ends.anchor } else { to }
+    w.is_selecting = from != to || ends.anchor == from && ends.head == to
+    ends = Ends { anchor: from, head: to }
+}
+/// Whether the mouse drags something after it has moved so `far`, some milliseconds after the press.
+fn Waiting.is_dragging(mut w: Waiting, since: f64, far: f64) -> bool {
+    let drags = w.drags ?? (!w.extends && (w.is_on_handle || w.is_on_selected && since >= 150.0))
+    w.drags = .Some(drags)
+    // ProseMirror has selected something else when the mouse jumps.
+    drags && far >= 3.0 && (far <= 8.0 || w.is_on_handle)
+}
+
+/// Takes over what Chrome has selected. The mouse is there already, so nothing has to be scrolled.
+pub fn Hands.take(mut h: Hands, p: doc.Pool, now: Shown, anchor: Stop, head: Stop, hit: Hit) -> Outcome {
+    h.ends = Ends { anchor, head, side: if hit.side < 0 { .Before } else { .After } }
+    match move h.select(p, now) {
+        .Edit(tr) => {
+            tr.scroll_into_view = false
+            .Edit(move tr)
+        }
+        other => move other
+    }
+}
+/// Whether a place is in what is selected, or at an end of it.
+pub fn Ends.holds(e: Ends, place: Stop) -> bool {
+    e.is_range() && !place.is_before(e.start()) && !e.end().is_before(place)
+}
+/// Whether there is less text from a place to the first of two others than to the second.
+priv fn is_closer(p: doc.Pool, d: doc.Node, a: Stop, place: Stop, b: Stop) -> bool {
+    length_between(p, d, a.pos(), place.pos()) <= length_between(p, d, place.pos(), b.pos())
+}
+priv fn length_between(p: doc.Pool, d: doc.Node, from: u64, to: u64) -> u64 {
+    chars.units(p.text_between(d, from, to, doc.Gaps { blocks: "\n", leaves: "" }))
+}
+
+/// The innermost node that a point is in.
+priv fn node_under(p: doc.Pool, d: doc.Node, hit: Hit) -> Option<doc.Node> { p.node_at(d, hit.inside?) }
+/// Whether a point is on the text of a link.
+priv fn is_on_link(p: doc.Pool, d: doc.Node, hit: Hit) -> bool {
+    let at = p.resolve(d, hit.pos)
+    let index = if hit.side < 0 && at.text_offset() == 0 { at.index_after(at.depth) } else { at.index(at.depth) + 1 }
+    if index == 0 { return false }
+    let .Some(n) = p.maybe_child(at.parent(), index - 1) else { return false }
+    p.find_mark(p.marks(n), .Link) is .Some(_)
+}

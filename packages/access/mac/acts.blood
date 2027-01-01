@@ -20,12 +20,58 @@ priv fn Window.is_part_of_menu(w: Window, at: u32) -> bool {
     w.thing(at).role is .Menu | .MenuBar | .MenuItem | .MenuItemCheckbox | .MenuItemRadio | .SelectOption
 }
 
+/// What the window should do when somebody does one of them.
+pub fn Window.act(mut w: Window, on: Item, name: str) -> Option<access.live.Wish> {
+    let at = match on {
+        .Page => return if name == "AXShowMenu" { .Some(.ShowMenu(view.NOWHERE)) } else { .None }
+        .Thing(at) => w.meant(at)
+        .Column { .. } | .Headings { .. } => return .None
+    }
+    let node = w.register.entry(at).node
+    match name {
+        "AXPress" if w.can_press(at) => {
+            w.expect_press(at)
+            .Some(.Press(node))
+        }
+        "AXShowMenu" => .Some(.ShowMenu(node))
+        "AXScrollToVisible" => .Some(.Reveal(node))
+        "AXIncrement" => .Some(.More(node))
+        "AXDecrement" => .Some(.Less(node))
+        _ => .None
+    }
+}
+
+/// What somebody means with an act on a list: the item in it that is the active one or has the focus.
+priv fn Window.meant(w: Window, at: u32) -> u32 {
+    if !holds_choices(w.thing(at).role) { return at }
+    let active = w.register.tied(at, .Active)
+    if !active.is_empty() { return active[0] }
+    let .Thing(focus) = w.focus() else { return at }
+    let up = focus
+    while up != view.NOWHERE && up != at { up = w.register.parent(up) }
+    if up == at { focus } else { at }
+}
+
+/// Screen readers ask at once what came of a press, before the program has heard of it.
+priv fn Window.expect_press(mut w: Window, at: u32) {
+    let t = w.thing(at)
+    if t.state.is_disabled || t.state.is_read_only { return }
+    w.register.entries[at.to_u64()].thing.state.checked = match t.role {
+        .Radio => .Yes
+        .Checkbox | .Switch | .ToggleButton => if t.state.checked is .No { .Yes } else { .No }
+        _ => t.state.checked
+    }
+}
+
 /// What can be changed by the answer to a question that is given back.
 pub fn Window.can_change(w: Window, of: Item, name: str) -> bool {
     match name {
         "AXSelectedTextMarkerRange" => true
         "AXFocused" => if of is .Thing(at) { w.can_focus(at) } else { true }
         "AXValue" => of is .Thing(at) && w.can_take_value(at)
+        // The newer way to give something a value. Chrome doesn't let it move sliders, because VoiceOver would undo its own
+        // step with that.
+        "setAccessibilityValue:" => of is .Thing(at) && w.can_take_value(at) && w.thing(at).role.is_text_field()
         "AXSelectedTextRange" => of is .Thing(at) && w.is_editable(at)
         _ => false
     }
@@ -37,3 +83,24 @@ priv fn Window.can_take_value(w: Window, at: u32) -> bool {
     if t.state.is_disabled || t.state.is_read_only { return false }
     t.role.is_text_field() || t.role is .Separator | .Slider | .SpinButton
 }
+
+/// What the window should do when somebody gives something another value. It came as numbers or as words.
+pub fn Window.give(w: Window, to: Item, name: str, numbers: [f64], words: str) -> Option<access.live.Wish> {
+    if name == "AXFocused" {
+        if numbers.is_empty() || numbers[0] == 0.0 || !w.can_change(to, name) { return .None }
+        return if to is .Thing(at) { .Some(.Focus(w.register.entry(at).node)) } else if to is .Page { .Some(.Focus(view.NOWHERE)) } else { .None }
+    }
+    let .Thing(at) = to else { return .None }
+    let t = w.thing(at)
+    if !t.role.is_text_field() || t.state.is_disabled { return .None }
+    let node = w.register.entry(at).node
+    match name {
+        "AXValue" if !t.state.is_read_only => .Some(.Write { node, text: words.clone() })
+        "AXSelectedTextRange" if numbers.len() == 2 => {
+            let from = chars.units_after(t.value, 0, count_of(numbers[0]))
+            .Some(.Select { node, from, to: chars.units_after(t.value, from, count_of(numbers[1])) })
+        }
+        _ => .None
+    }
+}
+priv fn count_of(n: f64) -> u64 { std.num.max(n, 0.0).to_u64() }

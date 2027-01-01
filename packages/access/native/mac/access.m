@@ -191,7 +191,20 @@ static void wake(void) {
     return @[content];
 }
 
-// Parts of the system ask in this way.
+// Newer parts of the system ask and change things in this way.
+- (BOOL)isAccessibilitySelectorAllowed:(SEL)selector {
+    if (selector == @selector(setAccessibilityFocused:)) return [self accessibilityIsAttributeSettable:NSAccessibilityFocusedAttribute];
+    if (selector == @selector(setAccessibilityValue:)) return [self accessibilityIsAttributeSettable:NSStringFromSelector(selector)];
+    if (selector == @selector(setAccessibilitySelectedTextRange:))
+        return [self accessibilityIsAttributeSettable:NSAccessibilitySelectedTextRangeAttribute];
+    return [super isAccessibilitySelectorAllowed:selector];
+}
+- (void)setAccessibilityFocused:(BOOL)focused { [self accessibilitySetValue:@(focused) forAttribute:NSAccessibilityFocusedAttribute]; }
+- (void)setAccessibilityValue:(id)value { [self accessibilitySetValue:value forAttribute:NSAccessibilityValueAttribute]; }
+- (void)setAccessibilitySelectedTextRange:(NSRange)range {
+    [self accessibilitySetValue:[NSValue valueWithRange:range] forAttribute:NSAccessibilitySelectedTextRangeAttribute];
+}
+- (NSRect)accessibilityFrame { return [[self ask:Get name:@"AXFrame" with:nil] rectValue]; }
 - (NSAccessibilityRole)accessibilityRole { return [self ask:Get name:NSAccessibilityRoleAttribute with:nil]; }
 - (NSAccessibilitySubrole)accessibilitySubrole { return [self ask:Get name:NSAccessibilitySubroleAttribute with:nil]; }
 - (NSArray *)accessibilityChildren { return [self ask:Get name:NSAccessibilityChildrenAttribute with:nil]; }
