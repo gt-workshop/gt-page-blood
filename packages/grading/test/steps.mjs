@@ -6,9 +6,6 @@ fn step_in(v: json.Value, mut p: doc.Pool, d: doc.Node) -> doc.Step fails { json
     let slice = p.slice_from_json(v.get("slice") ?? json.null()) ?? fail json.Bad { wanted: "a slice" }
     let structure = json.optional<bool>(v, "structure")? ?? false
     let kind = json.field<str>(v, "stepType")?
-    if kind == "addNodeMark" || kind == "removeNodeMark" {
-        return .NodeMark { pos: place(v, "pos", p, d)?, mark: mark_in(v)?, add: kind == "addNodeMark" }
-    }
     let from = place(v, "from", p, d)?
     let to = place(v, "to", p, d)?
     match kind {
