@@ -1,0 +1,63 @@
+namespace page.editor.clipboard
+
+/// An editor that can read Markdown already.
+priv fn reading(move e: Editing) -> Editing {
+    e.s.editor.clipboard.reader = .Some(reader())
+    e
+}
+
+test "Markdown keeps its blocks, and is undone together with the format of the document" {
+    let e = reading(written("A walk"))
+    e.selects_text(1, 1)
+    assert e.types("Before") && !e.is_mdx()
+    let before = (e.said(), e.selected())
+    assert e.pastes(host.Clip { text: "## Steps\n\n- First\n- Second", html: "<div style=\"white-space: pre\"><span>## Steps</span></div>" })
+    let list = "bullet_list(list_item(paragraph(\"First\")), list_item(paragraph(\"Second\")))"
+    assert e.said() == "doc(paragraph(\"Before\"), heading(\"Steps\"), $list, paragraph(\"A walk\"))"
+    assert e.is_mdx() && e.json().contains("\"level\":2")
+    let after = e.json()
+    assert e.undoes() && (e.said(), e.selected()) == before && !e.is_mdx()
+    assert e.redoes() && e.json() == after
+}
+
+test "a paragraph of Markdown replaces the text that is selected, also in a title" {
+    let e = reading(written("A walk"))
+    e.selects_text(3, 7)
+    assert e.pastes(text("**hike**")) && e.said() == "doc(paragraph(\"A \", strong(\"hike\")))"
+    let title = reading(titled("Old title"))
+    title.selects_all()
+    assert title.pastes(text("**hike**")) && title.said() == "doc(title(strong(\"hike\")))" && title.is_mdx()
+}
+
+test "what isn't Markdown goes the usual way" {
+    let e = reading(written("A walk"))
+    let before = e.json()
+    let notes = text("# Notes")
+    for clip in [
+        host.Clip {}
+        text("Some notes")
+        text(" \n ")
+        host.Clip { html: "<strong style=\"white-space:pre-wrap\"># Notes</strong>", ..notes.clone() }
+        host.Clip { html: "<pre DATA-PM-SLICE=\"0 0 []\"># Notes</pre>", ..notes.clone() }
+    ] { assert !e.pastes(clip) }
+    assert !e.puts(Pasted { clip: notes.clone(), is_plain: true })
+    e.s.editor.tools.is_linked = true
+    assert !e.pastes(notes) && e.json() == before && e.asks() == "" && e.work.is_empty()
+    let code = reading(editing({ mut p => [p.node(.CodeBlock(""), [])] }))
+    assert !code.pastes(notes)
+}
+
+test "a program that says what it has copied is right" {
+    for clip in [host.Clip { markdown: "Author" }, host.Clip { mdx: "Author", markdown: "Nobody" }] {
+        let e = reading(written(""))
+        assert e.pastes(host.Clip { text: "Other", html: "<b>Other</b>", ..clip.clone() })
+        assert e.said() == "doc(paragraph(\"Author\"))" && e.is_mdx()
+    }
+}
+
+test "MDX with a mistake is pasted as its source when there is nothing else" {
+    let e = reading(written("A walk"))
+    let before = e.json()
+    assert e.pastes(host.Clip { mdx: "<Broken>{" }) && e.asks() == "Text: <Broken>{" && e.json() == before
+    assert !e.pastes(host.Clip { mdx: "<Broken>{", text: "Broken" }) && !e.pastes(host.Clip { mdx: "<Broken>{", html: "<b>Broken</b>" })
+}
