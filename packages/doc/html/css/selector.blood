@@ -1,0 +1,249 @@
+/// Which elements a rule of a style sheet is about.
+namespace doc.html
+
+/// A selector such as `ul.list > li b`. Its first step is the element itself, and each other one is further left.
+struct Selector { steps: Vec<Step> }
+/// An element, and where the one of the next step has to be.
+struct Step { conditions: Vec<Condition>, next: Relation = .Around }
+@derive(Copy, Eq, Show)
+enum Relation {
+    /// Anywhere around it, or right around it.
+    Around, Parent
+    /// Anywhere before it in the same element, or right before it.
+    Earlier, Previous
+}
+/// Something that has to be true for an element.
+enum Condition {
+    Any
+    Name(str)
+    Class(str)
+    Id(str)
+    Attribute(Given)
+    Link
+    Root
+    Empty
+    Nth(Nth)
+    Not(Vec<Selector>)
+    Is(Vec<Selector>)
+    /// Only true on a screen, such as `:hover`.
+    Never
+    /// A part of an element, such as `::before`. It is no element itself, and the last thing in a selector.
+    Part
+}
+struct Given { name: str, way: str, value: str, any_case: bool }
+/// The number of an element among those in the same element: `offset`, and then every `step` more.
+@derive(Copy)
+struct Nth { step: i64, offset: i64, from_end: bool = false, same_name: bool = false }
+
+/// The selectors in a list such as `p, a:link`. `.None` when a browser doesn't understand one of them, unless those are
+/// only left out.
+priv fn selectors_of(css: str, drops_wrong: bool) -> Option<Vec<Selector>> {
+    let out: Vec<Selector> = []
+    let i: u64 = 0
+    loop {
+        let r = SelectorReader { css: css.clone(), at: i }
+        let one = r.selector()
+        if one is .Some(s) { out.push(s) } else if drops_wrong { r.at = comma_after(css, i) } else { return .None }
+        if r.at >= css.len() { return .Some(out) }
+        i = r.at + 1
+    }
+}
+/// Where the next comma is that isn't in brackets, or the end.
+priv fn comma_after(css: str, from: u64) -> u64 {
+    let i = from
+    loop {
+        let token = token_at(css, i)
+        if token.kind is .Comma | .End { break token.from }
+        i = if token.kind is .Open | .Function { block_at(css, token).end } else { token.to }
+    }
+}
+
+struct SelectorReader { css: str, at: u64 }
+
+fn SelectorReader.token(r: SelectorReader) -> Token { token_at(r.css, r.at) }
+fn SelectorReader.char(r: SelectorReader) -> u32 { chars.at(r.css, r.at) }
+fn SelectorReader.skip_space(mut r: SelectorReader) { r.at = skip_space(r.css, r.at) }
+
+/// Reads one selector, up to a comma or the end.
+fn SelectorReader.selector(mut r: SelectorReader) -> Option<Selector> {
+    let steps: Vec<Step> = []
+    r.skip_space()
+    loop {
+        let conditions = r.conditions()?
+        let is_part = conditions.any({ one => one is .Part })
+        steps.push(Step { conditions: move conditions })
+        let end = r.at
+        r.skip_space()
+        let c = r.char()
+        if c == chars.END || c == ',' { break }
+        if is_part { return .None }
+        let relation: Relation = match c {
+            '>' => .Parent
+            '+' => .Previous
+            '~' => .Earlier
+            _ => if r.at > end { .Around } else { return .None }
+        }
+        if relation != .Around { r.at += 1; r.skip_space() }
+        // Steps are read from the left, so it is the next one that says where this one is.
+        steps.push(Step { conditions: [], next: relation })
+    }
+    let out: Vec<Step> = []
+    while steps.try_pop() is .Some(step) {
+        let relation = steps.try_pop()
+        out.push(Step { conditions: step.conditions, next: if relation is .Some(between) { between.next } else { .Around } })
+    }
+    .Some(Selector { steps: out })
+}
+/// Reads what has to be true for one element.
+priv fn SelectorReader.conditions(mut r: SelectorReader) -> Option<Vec<Condition>> {
+    let out: Vec<Condition> = []
+    loop {
+        let token = r.token()
+        let c = r.char()
+        let one: Condition = match token.kind {
+            .Word => {
+                if !out.is_empty() { return .None }
+                r.at = token.to
+                .Name(word_text(r.css, token.from, token.to))
+            }
+            .Hash => {
+                if !starts_word(r.css, r.at + 1) { return .None }
+                r.at = token.to
+                .Id(exact_text(r.css, token.from + 1, token.to))
+            }
+            .Colon => r.pseudo()?
+            .Open => if c == '[' { r.attribute()? } else { return .None }
+            .Sign => {
+                r.at += 1
+                if c == '*' && out.is_empty() { .Any } else if c == '.' { .Class(r.word()?) } else {
+                    r.at -= 1
+                    break
+                }
+            }
+            _ => break
+        }
+        let is_part = one is .Part
+        out.push(move one)
+        if is_part { break }
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+/// Takes a word with its letters as they are.
+priv fn SelectorReader.word(mut r: SelectorReader) -> Option<str> {
+    let token = r.token()
+    if !(token.kind is .Word) { return .None }
+    r.at = token.to
+    .Some(exact_text(r.css, token.from, token.to))
+}
+/// Reads a condition such as `[type="a" i]`.
+priv fn SelectorReader.attribute(mut r: SelectorReader) -> Option<Condition> {
+    let end = block_at(r.css, r.token()).end
+    r.at += 1
+    r.skip_space()
+    let name = std.text.ascii_lower_str(r.word()?)
+    r.skip_space()
+    let way = ""
+    let value = ""
+    let any_case = false
+    if r.at + 1 < end {
+        if r.char() is '~' | '|' | '^' | '$' | '*' { way.push_scalar(r.char()); r.at += 1 }
+        if r.char() != '=' { return .None }
+        way.push("=")
+        r.at += 1
+        r.skip_space()
+        let token = r.token()
+        value = match token.kind {
+            .Word => exact_text(r.css, token.from, token.to)
+            .Quoted => exact_text(r.css, token.from + 1, if token.to > token.from + 1 && r.css.byte(token.to - 1) == r.css.byte(token.from) { token.to - 1 } else { token.to })
+            _ => return .None
+        }
+        r.at = token.to
+        r.skip_space()
+        if r.at + 1 < end {
+            // Chrome doesn't know the other flag, `s`.
+            if !std.text.eq_ignore_ascii_case(r.word()?, "i") { return .None }
+            any_case = true
+            r.skip_space()
+            if r.at + 1 < end { return .None }
+        }
+    }
+    r.at = end
+    .Some(.Attribute(Given { name, way, value, any_case }))
+}
+/// Reads a condition such as `:link`, `:not(.a)` or `::before`.
+priv fn SelectorReader.pseudo(mut r: SelectorReader) -> Option<Condition> {
+    r.at += 1
+    let is_part = r.char() == ':'
+    if is_part { r.at += 1 }
+    let token = r.token()
+    if token.kind is .Word {
+        let name = word_text(r.css, token.from, token.to)
+        r.at = token.to
+        if is_part { return if PARTS.contains(" $name ") || name.starts_with("-webkit-") { .Some(.Part) } else { .None } }
+        return simple_pseudo(name)
+    }
+    if !(token.kind is .Function) { return .None }
+    let block = block_at(r.css, token)
+    let name = function_name(r.css, token)
+    let inside = r.css[token.to..if r.css.byte(block.end - 1) == ')' { block.end - 1 } else { block.end }].clone()
+    r.at = block.end
+    if is_part { return if name is "part" | "slotted" | "highlight" | "cue" { .Some(.Part) } else { .None } }
+    match name {
+        "not" => {
+            let others = selectors_of(inside, false)?
+            if others.any({ s => s.steps[0].conditions.any({ one => one is .Part }) }) { .None } else { .Some(.Not(others)) }
+        }
+        "is" | "where" => .Some(.Is(selectors_of(inside, true)?))
+        "nth-child" => .Some(.Nth(nth_of(inside)?))
+        "nth-last-child" => .Some(.Nth(Nth { from_end: true, ..nth_of(inside)? }))
+        "nth-of-type" => .Some(.Nth(Nth { same_name: true, ..nth_of(inside)? }))
+        "nth-last-of-type" => .Some(.Nth(Nth { from_end: true, same_name: true, ..nth_of(inside)? }))
+        "lang" | "dir" | "has" | "state" | "host" | "host-context" => .Some(.Never)
+        _ => .None
+    }
+}
+priv fn simple_pseudo(name: str) -> Option<Condition> {
+    let first = Nth { step: 0, offset: 1 }
+    match name {
+        "link" | "any-link" | "-webkit-any-link" => .Some(.Link)
+        "root" => .Some(.Root)
+        "empty" => .Some(.Empty)
+        "first-child" => .Some(.Nth(first))
+        "last-child" => .Some(.Nth(Nth { from_end: true, ..first }))
+        "first-of-type" => .Some(.Nth(Nth { same_name: true, ..first }))
+        "last-of-type" => .Some(.Nth(Nth { from_end: true, same_name: true, ..first }))
+        "only-child" => .Some(only(first))
+        "only-of-type" => .Some(only(Nth { same_name: true, ..first }))
+        // Parts of an element, written in the old way.
+        "before" | "after" | "first-line" | "first-letter" => .Some(.Part)
+        _ => if STATES.contains(" $name ") { .Some(.Never) } else { .None }
+    }
+}
+/// The first element, when it is the last one too.
+priv fn only(first: Nth) -> Condition {
+    .Is([Selector { steps: [Step { conditions: [.Nth(first), .Nth(Nth { from_end: true, ..first })] }] }])
+}
+priv const PARTS: str = " before after first-line first-letter marker placeholder selection backdrop file-selector-button target-text spelling-error grammar-error details-content "
+/// What depends on the person who looks at it.
+priv const STATES: str = " visited hover active focus focus-visible focus-within target checked disabled enabled indeterminate default valid invalid in-range out-of-range required optional read-only read-write placeholder-shown autofill fullscreen modal open defined popover-open user-valid user-invalid playing paused muted picture-in-picture current past future scope "
+
+/// Reads which numbers are meant, such as `odd`, `3` or `2n + 1`.
+priv fn nth_of(said: str) -> Option<Nth> {
+    let text = std.text.ascii_lower_str(said.trim())
+    if text == "odd" { return .Some(Nth { step: 2, offset: 1 }) }
+    if text == "even" { return .Some(Nth { step: 2, offset: 0 }) }
+    let at = std.text.find(text, "n") ?? { return .Some(Nth { step: 0, offset: whole(text)? }) }
+    let times = text[0..at]
+    let step: i64 = if times.is_empty() || times == "+" { 1 } else if times == "-" { -1 } else { whole(times)? }
+    let rest = text[at + 1..].trim()
+    if rest.is_empty() { return .Some(Nth { step, offset: 0 }) }
+    if !rest.starts_with("+") && !rest.starts_with("-") { return .None }
+    let amount = whole(rest[1..].trim())?
+    if rest[1..].trim().starts_with("+") || amount < 0 { return .None }
+    .Some(Nth { step, offset: if rest.starts_with("-") { -amount } else { amount } })
+}
+priv fn whole(text: str) -> Option<i64> {
+    let from = if text.starts_with("+") || text.starts_with("-") { 1 } else { 0 }
+    if text.len() == from || text.len() > 9 || chars.skip(text, from, is_figure) < text.len() { return .None }
+    .Some(number_of(text).to_i64())
+}

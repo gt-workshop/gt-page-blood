@@ -1,0 +1,246 @@
+namespace host.native
+
+test "a server sees what it saw of the first version" {
+    provide { Machine, System, Near(near()) } {
+        let server = Stub.open()?
+        defer server.close()
+        let requests = scope {
+            let asked = fork { server.answer([page("one"), page("two"), page(""), page("")]) }
+            errdefer asked.cancel()
+            let answer = host.Net.send(server.request("/a%20b?c=d|e#place"))?
+            assert answer.status == 200 && answer.body == "one" && answer.headers == [("content-length", "3")]
+            assert host.Net.send(host.Request { method: .Post, body: "{\"é\": 1}", ..server.request("/post") }.header("Content-Type", "application/json").header("User-Agent", "GT-Page"))?.body == "two"
+            let _ = host.Net.send(host.Request { method: .Patch, body: "text", ..server.request("/") }.header("X-Empty", ""))?
+            let _ = host.Net.send(host.Request { method: .Delete, ..server.request("/") })?
+            asked.join_ok()
+        }
+        // Node writes these in a different order, and adds `connection: keep-alive`, which goes without saying.
+        assert lines_of(requests[0]) == ["Accept-Encoding: gzip, deflate", "GET /a%20b?c=d|e HTTP/1.1", "accept-language: *", "accept: */*", "sec-fetch-mode: cors", "user-agent: node"]
+        assert lines_of(requests[1]) == [
+            "Accept-Encoding: gzip, deflate", "Content-Length: 9", "Content-Type: application/json", "POST /post HTTP/1.1"
+            "User-Agent: GT-Page", "accept-language: *", "accept: */*", "sec-fetch-mode: cors", "{\"é\": 1}"
+        ]
+        assert requests[0].contains("\r\nHost: 127.0.0.1:${server.port}\r\n")
+        assert lines_of(requests[2]).any({ line => line == "content-type: text/plain;charset=UTF-8" }) && requests[2].contains("\r\nX-Empty:\r\n") && requests[2].ends_with("\r\n\r\ntext")
+        assert lines_of(requests[3]).any({ line => line == "DELETE / HTTP/1.1" }) && !requests[3].lower().contains("content-")
+    }
+}
+
+test "an answer comes whole, whichever way it is sent" {
+    provide { Machine, System, Near(near()) } {
+        let server = Stub.open()?
+        defer server.close()
+        let text = std.text.repeat("Grüße an alle. ", 5000)
+        let packed = std.compress.gzip.compress(std.bytes.of_str(text))
+        let answers: Vec<Vec<u8>> = [
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nGr\r\n1;x=y\r\n\xC3\r\n4\r\n\xBC\xC3\x9Fe\r\n0\r\nTrailer: late\r\n\r\n".to_vec()
+            answer("200 OK\r\nContent-Encoding: gzip", packed)
+            answer("200 OK\r\nContent-Encoding: deflate", std.compress.deflate.deflate_zlib([97, 97, 97]))
+            raw("HTTP/1.1 103 Early Hints\r\nLink: </a.css>\r\n\r\nHTTP/1.1 404 Not Found\r\nB: 2\r\nA: 1\r\nb:3\r\nSet-Cookie: x\r\nSet-Cookie: y\r\nContent-Length: 4\r\n\r\nnone")
+            raw("HTTP/1.1 204 No Content\r\n\r\n")
+            raw("HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n")
+            raw("HTTP/1.0 200 OK\r\n\r\nuntil the end")
+        ]
+        scope {
+            let asked = fork { server.answer(answers) }
+            errdefer asked.cancel()
+            let request = server.request("/")
+            assert host.Net.send(request.clone())?.body == "Grüße"
+            assert host.Net.send(request.clone())?.body == text
+            assert host.Net.send(request.clone())?.body == "aaa"
+            let missing = host.Net.send(request.clone())?
+            assert missing.status == 404 && !missing.is_ok() && missing.body == "none"
+            assert missing.headers == [("a", "1"), ("b", "2, 3"), ("content-length", "4"), ("set-cookie", "x"), ("set-cookie", "y")]
+            assert host.Net.send(request.clone())? == host.Response { status: 204 }
+            assert host.Net.send(host.Request { method: .Head, ..request.clone() })? == host.Response { status: 200, headers: [("content-length", "1000")] }
+            assert host.Net.send(request)?.body == "until the end"
+            assert asked.join_ok().len() == 7
+        }
+    }
+}
+
+test "what a server writes that isn't UTF-8 is told, and so is a mark" {
+    provide { Machine, System, Near(near()) } {
+        let server = Stub.open()?
+        defer server.close()
+        // Each is what a browser's `TextDecoder` makes of the same bytes.
+        let cases: Vec<(Vec<u8>, str, bool, bool)> = [
+            ([0xEF, 0xBB, 0xBF, 'a'], "a", true, true)
+            ([0xEF, 0xBB], "\u{FFFD}", false, false)
+            (['a', 0xE2, 0x82, 'b'], "a\u{FFFD}b", false, false)
+            ([0xC0, 0x80, 0xED, 0xA0, 0x80], "\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}", false, false)
+            ([0xF0, 0x9F, 0x98], "\u{FFFD}", false, false)
+            (['a', 0, 'b'], "a\0b", true, false)
+        ]
+        let answers = [answer("200 OK", bytes) for (bytes, _, _, _) in cases]
+        scope {
+            let asked = fork { server.answer(answers) }
+            errdefer asked.cancel()
+            for (_, text, is_utf8, has_mark) in cases {
+                let got = host.Net.send(server.request("/"))?
+                assert got.body == text && got.is_utf8 == is_utf8 && got.has_mark == has_mark
+            }
+            let _ = asked.join_ok()
+        }
+    }
+}
+
+test "a connection is kept for the next request, and a request isn't sent twice where that could matter" {
+    provide { Machine, System, Near(near()) } {
+        let server = Stub.open()?
+        defer server.close()
+        scope {
+            let asked = fork {
+                // The second answer of each connection is nothing, as from a server that stopped meanwhile.
+                let first = server.answer([page("1"), []])
+                let second = server.answer([page("2"), []])
+                first.append_move(move second)
+                first.append_move(server.answer([page("3")]))
+                first
+            }
+            errdefer asked.cancel()
+            assert host.Net.send(server.request("/a"))?.body == "1"
+            assert host.Net.send(server.request("/b"))?.body == "2"
+            assert (try host.Net.send(host.Request { method: .Post, body: "pay", ..server.request("/c") })) is .Err(.Unreachable { .. })
+            assert host.Net.send(server.request("/d"))?.body == "3"
+            assert [request.split(" HTTP/")[0].clone() for request in asked.join_ok()] == ["GET /a", "GET /b", "GET /b", "POST /c", "GET /d"]
+        }
+    }
+}
+
+test "what has no body isn't sent twice either, where that could matter" {
+    provide { Machine, System, Near(near()) } {
+        let server = Stub.open()?
+        defer server.close()
+        scope {
+            let asked = fork {
+                let requests: Vec<str> = []
+                try {
+                    let kept = server.accept()?
+                    defer std.sys.Net.close_quiet(move kept)
+                    requests.push(hear(kept)?)
+                    std.sys.Net.send(kept, page("1"))?
+                    requests.append_move(server.answer([[]]))
+                } catch { e => requests.push("$e") }
+                requests
+            }
+            errdefer asked.cancel()
+            assert host.Net.send(server.request("/a"))?.body == "1"
+            // A second try would wait for an answer, and come too late.
+            assert (try host.Net.send(host.Request { method: .Post, wait_ms: 2000, ..server.request("/b") })) is .Err(.Unreachable { .. })
+            let requests = asked.join_ok()
+            assert requests.len() == 2 && requests[1].starts_with("POST /b ") && requests[1].contains("\r\ncontent-length: 0\r\n")
+        }
+    }
+}
+
+test "connections end when nobody has asked for a while" {
+    provide { Machine, System, Near(Habits { idle_ms: 50, ..near() }) } {
+        let server = Stub.open()?
+        defer server.close()
+        for _ in 0..2 {
+            scope {
+                let end = fork {
+                    try {
+                        let fd = server.accept()?
+                        defer std.sys.Net.close_quiet(move fd)
+                        let _ = hear(fd)?
+                        std.sys.Net.send(fd, page("1"))?
+                        hear(fd)?
+                    } catch { e => "$e" }
+                }
+                errdefer end.cancel()
+                assert host.Net.send(server.request("/"))?.body == "1"
+                assert end.join_ok() == ""
+            }
+        }
+    }
+}
+
+test "an answer may be as long as it may be, and no longer" {
+    provide { Machine, System, Near(near()) } {
+        let server = Stub.open()?
+        defer server.close()
+        let packed = std.compress.gzip.compress(Vec.zeroed_u8(100000))
+        assert packed.len() < 1000
+        let long: Vec<Vec<u8>> = [
+            page(std.text.repeat("a", 1001))
+            raw("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3e9\r\n${std.text.repeat("a", 1001)}\r\n0\r\n\r\n")
+            answer("200 OK\r\nContent-Encoding: gzip", packed)
+        ]
+        scope {
+            let asked = fork {
+                let _ = server.answer([page(std.text.repeat("a", 1000))])
+                for bytes in long { let _ = server.answer([bytes.clone()]) }
+            }
+            errdefer asked.cancel()
+            let request = host.Request { most: 1000, ..server.request("/") }
+            assert host.Net.send(request.clone())?.body.len() == 1000
+            for _ in 0..3 { assert (try host.Net.send(request.clone())) is .Err(.TooLong) }
+            asked.join_ok()
+        }
+    }
+}
+
+test "an answer has to come in time, all of it" {
+    provide { Machine, System, Near(near()) } {
+        let server = Stub.open()?
+        defer server.close()
+        for start in ["", "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nhalf"] {
+            scope {
+                let end = fork {
+                    try {
+                        let fd = server.accept()?
+                        defer std.sys.Net.close_quiet(move fd)
+                        let _ = hear(fd)?
+                        say(fd, start)?
+                        // Nothing more comes from there than that the connection ends.
+                        hear(fd)?
+                    } catch { std.sys.IoError { .. } => "broken" }
+                }
+                errdefer end.cancel()
+                assert (try host.Net.send(host.Request { wait_ms: 100, ..server.request("/") })) is .Err(.Late)
+                assert end.join_ok() == ""
+            }
+        }
+    }
+}
+
+test "a broken answer is none" {
+    provide { Machine, System, Near(near()) } {
+        let server = Stub.open()?
+        defer server.close()
+        let broken: Vec<Vec<u8>> = [
+            []
+            raw("This is no answer\r\n\r\n")
+            raw("HTTP/1.1 200 OK\r\nContent-Le")
+            raw("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nhalf")
+            raw("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nwhole\r\n5\r\nha")
+            raw("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n")
+            raw("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 5\r\n\r\nplain")
+            raw("HTTP/1.1 200 OK\r\n${std.text.repeat("a: ${std.text.repeat("b", 1000)}\r\n", 300)}\r\n")
+        ]
+        scope {
+            let asked = fork {
+                for bytes in broken { let _ = server.answer([bytes.clone()]) }
+            }
+            errdefer asked.cancel()
+            for _ in 0..broken.len() {
+                let got = try host.Net.send(server.request("/"))
+                assert got is .Err(.Unreachable { detail }) && !detail.is_empty()
+            }
+            asked.join_ok()
+        }
+    }
+}
+
+test "without its thread every request fails at once" {
+    provide { Machine, System } {
+        let server = Stub.open()?
+        defer server.close()
+        let line = Line.new(near())
+        System.net_stop(line.net)
+        assert (try line.send(host.Request { wait_ms: 0, ..server.request("/") }, false, { _ => false })) is .Err(.Unreachable { .. })
+        hang_up(std.sync.Mutex.new<Option<std.sys.Thread<()>>>(.None), move line)
+    }
+}

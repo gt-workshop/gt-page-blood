@@ -1,0 +1,121 @@
+namespace page.editor.links
+
+/// An editor with one block, and the cursor at its end.
+priv struct Typist { p: doc.Pool, now: doc.State, time: u64 = 1000 }
+priv fn typist(build: |mut doc.Pool| -> doc.Node) -> Typist {
+    let p = doc.Pool.new()
+    let root = p.node(.Doc(.Page), [build(mut p)])
+    let now = doc.State.new(p, root)
+    now.selection = p.selection_at_end(root)
+    Typist { p, now }
+}
+/// Makes an edit as the editor does, with the link that comes by itself.
+priv fn Typist.edit(mut t: Typist, mut tr: doc.Transaction) {
+    let before = t.now.selection
+    t.time += 10
+    t.now.apply(mut t.p, mut tr, t.time)
+    if auto_link(t.now, mut t.p, before, tr) is .Some(link) { t.now.apply(mut t.p, mut link, t.time) }
+    assert((try t.p.check(t.now.doc)) is .Ok(_))
+}
+priv fn Typist.does(mut t: Typist, command: |doc.State, mut doc.Pool| -> Option<doc.Transaction>) -> bool {
+    let .Some(tr) = command(t.now, mut t.p) else { return false }
+    t.edit(mut tr)
+    true
+}
+priv fn Typist.types(mut t: Typist, text: str) -> bool { t.does({ now, mut p => now.edit { tr => try tr.insert_text(mut p, text) } }) }
+priv fn Typist.said(t: Typist) -> str { said(t.p, t.now.doc) }
+priv fn line_of(mut p: doc.Pool, move parts: Vec<doc.Node>) -> doc.Node { p.node(.Paragraph, move parts) }
+priv fn blank(mut p: doc.Pool) -> doc.Node { p.node(.Paragraph, []) }
+
+test "a space makes a link of a finished address, without the punctuation around it" {
+    let t = typist({ mut p => line_of(mut p, [words(mut p, "See 🌊 (", []), words(mut p, "https://exa", [.Strong])]) })
+    assert t.does({ now, mut p =>
+        now.edit { tr =>
+            tr.set_stored_marks(.Some(p.no_marks()))
+            try tr.insert_text(mut p, "mple.org/wiki/Name_(film).")
+        }
+    })
+    assert t.types(")") && t.said() == "See 🌊 (*https://exa*mple.org/wiki/Name_(film).)"
+    assert t.types(" ") && t.types("next")
+    let href = "https://example.org/wiki/Name_(film)"
+    assert t.said() == "See 🌊 ([*https://exa*]($href)[mple.org/wiki/Name_(film)]($href).) next"
+    assert t.now.selection == t.p.selection_at_end(t.now.doc)
+}
+
+test "the first undo takes back only the link, and redo brings it again" {
+    let t = typist(blank)
+    assert t.types("gt.page") && t.types(" ") && t.said() == "[gt.page](https://gt.page) "
+    assert t.does({ now, mut p => now.undo(mut p) }) && t.said() == "gt.page "
+    assert t.does({ now, mut p => now.redo(mut p) }) && t.said() == "[gt.page](https://gt.page) "
+}
+
+test "Enter makes a link of an email address in a paragraph or a list, and keeps the size of the text" {
+    for in_list in [false, true] {
+        let t = typist({ mut p =>
+            let line = line_of(mut p, [words(mut p, "contact@example.org", [.FontSize(20.0)])])
+            if in_list { p.node(.BulletList, [p.node(.ListItem, [line])]) } else { line }
+        })
+        assert t.does({ now, mut p =>
+            let tr = now.split_list_item(mut p) ?? now.enter(mut p) ?? return .None
+            now.keep_font_size(mut p, mut tr)
+            .Some(tr)
+        })
+        assert t.types("Next")
+        let lines = t.said().split("\n")
+        assert lines[0] == "[20.0<contact@example.org>](mailto:contact@example.org)"
+        assert lines[lines.len() - 1] == "20.0<Next>"
+    }
+}
+
+test "code and links stay what they are" {
+    for mark in [link_to("https://elsewhere.com"), .Code, .MdxInline { html: false }] {
+        let t = typist({ mut p => line_of(mut p, [words(mut p, "example", [mark.clone()]), words(mut p, ".org", [])]) })
+        let was = t.said()
+        assert t.types(" ") && t.said() == "$was "
+    }
+    let t = typist({ mut p => p.node(.CodeBlock { info: "" }, [p.words("example.org")]) })
+    assert t.types(" ") && t.said() == "example.org "
+}
+
+test "only what someone types becomes a link" {
+    for how in [0u32, 1, 2, 3, 4] {
+        let t = typist(blank)
+        assert t.does({ now, mut p =>
+            let tr = now.tr()
+            (try tr.insert_text(mut p, "example.org ")).ok()?
+            match how {
+                0 => tr.ui_event = .Some(.Paste)
+                1 => tr.composition = .Some(1)
+                2 => tr.add_to_history = false
+                3 => tr.pointer = true
+                _ => ()
+            }
+            .Some(tr)
+        })
+        assert t.said() == if how == 4 { "[example.org](https://example.org) " } else { "example.org " }
+    }
+}
+
+test "the text has to be new, and right at the cursor" {
+    let t = typist({ mut p => line_of(mut p, [p.words("example.org")]) })
+    // A space that someone types elsewhere.
+    t.now.selection = doc.Selection.cursor_at(1)
+    assert t.types(" ") && t.said() == " example.org"
+    // A space in the place of other text.
+    t.now.selection = .Text { anchor: 13, head: 12 }
+    assert t.types(" ") && t.said() == " example.or "
+    // A line break isn't text.
+    assert t.does({ now, mut p =>
+        let line_break = p.node(.HardBreak, [])
+        now.edit { tr => try tr.replace_selection_with(mut p, line_break) }
+    })
+    assert t.said() == " example.or {hard_break}"
+}
+
+test "an address after a component of MDX is found where it is" {
+    let t = typist({ mut p =>
+        let key = p.node(.MdxSpan(doc.Element { name: "Kbd", open: "<Kbd>", close: "</Kbd>" }), [p.words("K")])
+        line_of(mut p, [p.words("Press "), key, p.words(" gt.page")])
+    })
+    assert t.types(" ") && t.said() == "Press {mdx_span}K [gt.page](https://gt.page) "
+}

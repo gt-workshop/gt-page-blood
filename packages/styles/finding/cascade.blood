@@ -1,0 +1,132 @@
+/// Puts the style of an element together from the rules that fit it.
+namespace styles
+
+/// What `1ch` and `1lh` are for some letters: the width of a zero, and the height of a line when that is up to the font.
+@derive(Copy, Eq, Show)
+pub struct Sizes { pub digit: f64, pub line: f64 }
+
+/// What an element is given. Each list wins over the ones before it, and its last entry over the others.
+struct Given {
+    /// Places in [[Sheet.sets]] with the rules of the browser.
+    browser: Vec<u32> = []
+    /// What attributes such as `width` say.
+    hints: Vec<Declaration> = []
+    /// Places in [[Sheet.sets]] with our own rules.
+    ours: Vec<u32> = []
+    /// What the element says about its own style.
+    own: Vec<Declaration> = []
+}
+fn Given.len(g: Given) -> u64 { g.browser.len() + g.hints.len() + g.ours.len() + g.own.len() }
+fn Given.at(g: Given, sheet: Sheet, at: u64) -> view Declaration {
+    let i = at
+    if i < g.browser.len() { return sheet.sets[g.browser[i].to_u64()] }
+    i -= g.browser.len()
+    if i < g.hints.len() { return g.hints[i] }
+    i -= g.hints.len()
+    if i < g.ours.len() { sheet.sets[g.ours[i].to_u64()] } else { g.own[i - g.ours.len()] }
+}
+
+/// The element around the one that gets a style, as far as that depends on it.
+struct Outer {
+    style: Style
+    scope: u32
+    /// How wide the closest container is inside, and how large letters are in the whole document.
+    room: f64
+    rem: f64
+}
+
+/// The style of an element, and the number of its scope.
+fn put_together(sheet: Sheet, window: Window, outer: Outer, g: Given, mut scopes: Scopes, mut problems: Vec<Problem>, measure: |Letters| -> Sizes) -> (Style, u32) {
+    let scope = own_scope(sheet, g, outer.scope, mut scopes)
+    let s = Style { letters: outer.style.letters.clone(), ink: outer.style.ink }
+    let v = Value {
+        tokens: []
+        around: Around {
+            window
+            container: outer.room
+            rem: outer.rem
+            em: s.letters.size
+            weight: s.letters.weight
+            color: s.ink.color
+            is_dark: s.ink.is_dark
+        }
+    }
+    for turn in TURNS {
+        for i in 0..g.len() {
+            let d = g.at(sheet, i)
+            if turn_of(d.name) != turn { continue }
+            if d.needs_font { v.around.digit = measure(s.letters).digit }
+            try { give(sheet, outer, g, scopes, scope, d, mut s, mut v)? } catch { Odd {} => problems.push(Problem { file: sheet.files[d.file.to_u64()].clone(), line: d.line, what: "`${d.name}` has a value here that can't be read" }) }
+        }
+        match turn {
+            .Font => { v.around.em = s.letters.size; v.around.is_dark = s.ink.is_dark }
+            .Color => {
+                v.around.color = s.ink.color
+                v.around.line = match s.letters.line_height { .Times(n) => n * s.letters.size, .Px(n) => n, .Normal => measure(s.letters).line }
+            }
+            .Rest | .Variable => ()
+        }
+    }
+    settle(mut s, outer.style)
+    (s, scope)
+}
+
+/// What has to be known before the rest can be worked out.
+@derive(Copy, Eq)
+priv enum Turn { Variable, Font, Color, Rest }
+priv const TURNS: [Turn; 3] = [Turn.Font, Turn.Color, Turn.Rest]
+priv fn turn_of(name: str) -> Turn {
+    match name {
+        "font-size" | "font-weight" | "font-style" | "font-family" | "color-scheme" => .Font
+        "color" | "line-height" => .Color
+        _ => if name.starts_with("--") { .Variable } else { .Rest }
+    }
+}
+
+/// The scope of an element: one of its own when it sets variables, or else the one around it.
+priv fn own_scope(sheet: Sheet, g: Given, around: u32, mut scopes: Scopes) -> u32 {
+    let own: Map<str, Vec<Token>> = Map.new()
+    for i in 0..g.len() {
+        let d = g.at(sheet, i)
+        if d.name.starts_with("--") { let _ = own.put(d.name.clone(), d.value.clone()) }
+    }
+    if own.is_empty() { return around }
+    scopes.all.push(Scope { own, around })
+    (scopes.all.len() - 1).to_u32()
+}
+
+priv fn give(sheet: Sheet, outer: Outer, g: Given, scopes: Scopes, scope: u32, d: Declaration, mut s: Style, mut v: Value) fails { Odd } {
+    v.at = 0
+    v.tokens.clear()
+    if !d.has_variables { v.tokens.append_cloned(d.value) } else if !scopes.fill(d.value, scope, 0, mut v.tokens) { return }
+    if v.tokens.len() == 1 && v.tokens[0] is .Word(word) {
+        if word == "inherit" { return take_over(mut s, d.name, outer.style)? }
+        if word == "revert" { return take_back(sheet, g, d.name, mut s, mut v)? }
+    }
+    if !set(mut s, d.name, mut v)? { fail Odd {} }
+}
+
+/// Gives a property the value that the browser has for it.
+priv fn take_back(sheet: Sheet, g: Given, name: str, mut s: Style, mut v: Value) fails { Odd } {
+    take_over(mut s, name, Style {})?
+    for i in g.browser {
+        let d = sheet.sets[i.to_u64()]
+        if d.name != name { continue }
+        v.at = 0
+        v.tokens.clear()
+        v.tokens.append_cloned(d.value)
+        let _ = set(mut s, name, mut v)?
+    }
+}
+
+/// What follows from several properties together.
+priv fn settle(mut s: Style, outer: Style) {
+    // Something that is placed by itself or by a row isn't part of a line.
+    let is_item = s.frame.position is .Absolute | .Fixed || outer.frame.display is .Flex | .InlineFlex | .Grid | .InlineGrid
+    if is_item { s.frame.display = as_block(s.frame.display) }
+    if s.frame.overflow_x is .Visible && !(s.frame.overflow_y is .Visible | .Clip) { s.frame.overflow_x = .Auto }
+    if s.frame.overflow_y is .Visible && !(s.frame.overflow_x is .Visible | .Clip) { s.frame.overflow_y = .Auto }
+}
+priv fn as_block(d: Display) -> Display {
+    match d { .Inline | .InlineBlock => .Block, .InlineFlex => .Flex, .InlineGrid => .Grid, _ => d }
+}
