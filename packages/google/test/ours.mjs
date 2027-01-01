@@ -97,7 +97,7 @@ pub fn find_quotes(text: str, comments: str) -> str {
     let tabs = match try google.read_document(mut p, parsed(text)) { .Ok(d) => d.tabs, .Err(_) => return "" }
     let threads = [thread_of(v) for v in parsed(comments).items()]
     let quotes = [google.Quote { id: t.post.id.clone(), quote: t.quote.clone() } for t in threads]
-    let found = google.comment_tabs(p, tabs, threads)
+    let found = google.comment_tabs(p, [(t.id.clone(), t.content) for t in tabs], threads)
     let o = json.object()
     o.put("tabs", json.list([json.text("$id $tab") for (id, tab) in found.entries()]))
     o.put("places", json.list([json.list([json.text(told(p, t, at)) for at in google.quote_places(p, t.content, quotes)]) for t in tabs]))

@@ -99,10 +99,14 @@ describe('reading', () => {
   });
   after(() => browser.close());
 
-  async function seen(html, without) {
+  async function seen(html, parts) {
     await page.setContent(html.replaceAll(/>\s+</g, '><'));
-    await page.evaluate(() => document.querySelector('.focus')?.focus());
-    return page.evaluate(read, { noise, without });
+    await page.evaluate(() => {
+      document.querySelector('.focus')?.focus();
+      const caret = document.querySelector('.caret');
+      if (caret) getSelection().collapse(caret, 1);
+    });
+    return page.evaluate(read, { noise, ...parts });
   }
   const lines = async (html) => (await seen(html)).page;
   async function compared(html) {
@@ -124,11 +128,24 @@ describe('reading', () => {
     assert.match(all.page.join('\n'), /main\n\s+input/);
     assert.match(all.focus, /main > input\.focus$/);
     assert.deepEqual(all.selection, ['in the field: 0 to 0, ""']);
-    const some = await seen(html, 'nav, main');
+    const some = await seen(html, { without: 'nav, main' });
     assert.doesNotMatch(some.page.join('\n'), /main|input/);
     assert.match(some.page.join('\n'), /p "One"/);
     assert.equal(some.focus, '(left out)');
     assert.deepEqual(some.selection, ['(left out)']);
+  });
+  test('only some parts can be read', async () => {
+    const html = '<p>One</p><main><i>Two</i></main><main>Three</main>';
+    const { page } = await seen(html, { within: 'main' });
+    assert.deepEqual(page, ['main', '  i "Two"', 'main "Three"']);
+  });
+  test('the place of the caret does not count closed menus before it', async () => {
+    const written = (menu) =>
+      `<div contenteditable>One<div class="menu" inert>${menu}</div><b class="caret">Two</b></div>`;
+    for (const menu of ['', '<button>Delete</button>']) {
+      const [place] = (await seen(written(menu))).selection;
+      assert.equal(place, 'div: 6 to 6');
+    }
   });
   for (const [name, [change, expected]] of Object.entries(CHANGES))
     test(name, async () => {

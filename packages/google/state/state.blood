@@ -1,0 +1,180 @@
+/// Google Docs in GT Page: the account, the document that is open, its comments, and what the person wants to do with them.
+/// It is told what happens and answers with what to do, so that nothing here waits.
+///
+/// ```blood
+/// let asks: Vec<google.Ask> = []
+/// s.google.on(mut pool, .Open, now, mut asks)
+/// // Start the jobs and the timers that it asks for, and tell it what `google.perform` makes of each job.
+/// ```
+///
+/// `pool` holds the nodes of the document here and of the one that the editor shows, so that both share what is the same.
+namespace google
+
+pub struct State {
+    /// What goes on between the document that is open and Google.
+    pub session: Session = .{}
+    pub threads: Threads = .{}
+    /// Counts how often the person threw their edits away. Nothing of them can be undone after that.
+    pub discards: u32 = 0
+    /// Whether the editor highlights what others have just written.
+    pub highlights: bool = true
+    /// The comment that was chosen, which both the document and the panel scroll to.
+    pub chosen: Option<Chosen> = .None
+
+    /// Whether Google knows this build of GT Page, so that a person can sign in at all.
+    priv can_sign_in: bool
+    priv account: Account = .{}
+    /// What is under way. Everything else has to wait for it.
+    priv errand: Option<Errand> = .None
+    /// What comes once everything is saved.
+    priv plan: Option<Waiting> = .None
+    /// The dialog that is open, and how many there were.
+    priv dialog: Option<Dialog> = .None
+    priv dialogs: u32 = 0
+    /// What the settings say when they come back. They wait until no other dialog is in front.
+    priv comes_back: Option<Notice> = .None
+    /// Whether the person is asked if they want to throw their edits away.
+    priv asks_to_discard: bool = false
+    /// What went wrong with what the person wanted, until they do something else.
+    priv error: Option<Notice> = .None
+    priv shows_comments: bool = false
+    priv selected: Option<Selected> = .None
+    priv places: CommentPlaces = .{}
+    priv link: Option<LinkTask> = .None
+    priv look: Watch = .{}
+    priv talk: Watch = .{}
+    /// When the document is saved next, if a timer runs for that.
+    priv saves_at: Option<f64> = .None
+    /// Whether nobody sees GT Page now, and whether another dialog of it is in front.
+    priv is_hidden: bool = false
+    priv is_covered: bool = false
+    /// Counts who waits for something. Each of them gets a number of its own.
+    priv tags: u32 = 0
+    /// In milliseconds since 1970.
+    priv now: f64 = 0.0
+}
+
+/// A comment that was chosen. `turn` tells it apart when the same one is chosen again.
+@derive(Eq, Show)
+pub struct Chosen { pub thread: str, pub turn: u32 }
+
+/// What has to happen next, until [[State.on]] gives it away.
+struct Todo { asks: Vec<Ask> = [], session: Steps = .{}, threads: ThreadsSteps = .{} }
+
+/// The state at the start. `can_sign_in` says whether this build has names that Google knows, see [[Config.is_enough]].
+pub fn State.start(can_sign_in: bool) -> State { State { can_sign_in } }
+
+pub fn State.on(mut s: State, mut p: doc.Pool, move msg: Msg, now: f64, mut asks: Vec<Ask>) {
+    s.now = now
+    let todo = Todo {}
+    s.hear(mut p, move msg, mut todo)
+    s.go_on(mut p, mut todo)
+    asks.append_move(move todo.asks)
+    for job in move todo.session.jobs { asks.push(.Do(s.job(.Session(move job)))) }
+    for job in move todo.threads.jobs { asks.push(.Do(s.job(.Threads(move job)))) }
+}
+fn State.hear(mut s: State, mut p: doc.Pool, move msg: Msg, mut todo: Todo) {
+    match move msg {
+        .Open => s.open(mut p, mut todo)
+        .New => s.make(mut p, mut todo)
+        .Recent => s.list_recent(mut p, mut todo)
+        .Rename => s.ask_name(mut p, mut todo)
+        .Select(tab) => s.with_saved(mut p, .Select(tab), mut todo)
+        .Close => s.leave(mut p, .Nothing, mut todo)
+        .Leave(tag) => s.leave(mut p, .Tell(tag), mut todo)
+        .Copy => s.make_copy(mut p, mut todo)
+        .Refresh => s.session.refresh(true, 0, s.now, mut todo.session)
+        .Save => s.save(mut p, mut todo)
+        .AskDiscard => s.asks_to_discard = true
+        .KeepEdits => s.asks_to_discard = false
+        .Discard => s.discard(mut todo)
+        .Prepare => if s.can_sign_in { todo.asks.push(.Do(s.job(.Prepare))) }
+        .Reconnect => s.reconnect(s.origin(), mut todo)
+        .CancelSignIn => s.cancel_sign_in(mut todo)
+        .Settings => s.show(.Settings)
+        .Disconnect => s.leave(mut p, .Disconnect, mut todo)
+        .Dialog(own) => s.on_dialog(own, mut todo)
+        .Dismiss => if s.error is .Some(_) { s.error = .None } else { s.leave(mut p, .Nothing, mut todo) }
+        .Highlight => s.highlights = !s.highlights
+        .Comments(own) => s.on_comments(mut p, move own, mut todo)
+        .Edit(content) => {
+            s.error = .None
+            s.session.edit(p, content, s.now)
+        }
+        .Selected(place) => s.selected = place
+        .Link(own) => s.on_link(move own, mut todo)
+        .Visible(is_visible) => s.turn_visible(mut p, is_visible, mut todo)
+        .Online => if s.saves_itself() && s.session.offline is .Some(_) {
+            s.session.refresh(true, 0, s.now, mut todo.session)
+        }
+        .Covered(is_covered) => s.is_covered = is_covered
+        .Due(what) => s.come_due(what, mut p, mut todo)
+        .Done(done) => s.finish(mut p, move done, mut todo)
+    }
+}
+
+/// Hears all that is over now, and lets everything else follow, until there is nothing new.
+priv fn State.go_on(mut s: State, mut p: doc.Pool, mut todo: Todo) {
+    loop {
+        if todo.session.news.try_remove(0) is .Some(news) { s.hear_session(mut p, news, mut todo) }
+        else if todo.threads.news.try_remove(0) is .Some(news) { s.hear_threads(move news, mut todo) }
+        else {
+            s.follow(p, mut todo)
+            if todo.session.news.is_empty() && todo.threads.news.is_empty() { break }
+        }
+    }
+}
+/// What depends on all the rest. It comes after everything that happens.
+fn State.follow(mut s: State, p: doc.Pool, mut todo: Todo) {
+    s.notice_end()
+    let id = if s.session.file is .Some(f) { f.document.id.clone() } else { "" }
+    if s.threads.id != id { s.threads = Threads.of(s.threads, id) }
+    s.places.follow(p, s.session.file, s.threads)
+    s.keep_watch(mut todo)
+    s.plan_save(mut todo)
+    if s.comes_back.clone() is .Some(why) && !s.is_covered && !s.asks_to_discard { s.show_settings(.Some(why)) }
+}
+
+priv fn State.hear_session(mut s: State, mut p: doc.Pool, news: News, mut todo: Todo) {
+    match news {
+        .Opened { tag, result } => {
+            if s.errand is .Some(own) && own.tag == tag { s.opened_choice(result, mut todo) }
+            if s.dialog is .Some(d) && d.tag == tag { s.opened_for_dialog(result, mut todo) }
+            if s.link is .Some(l) && l.tag == tag { s.opened_link(result, mut todo) }
+        }
+        .Renamed(result) => s.renamed(result)
+        .Flushed { tag, is_saved } => if s.plan is .Some(w) && w.tag == tag { s.flushed(is_saved, mut todo) }
+        .Polled(tag) => {
+            if s.errand is .Some(own) && own.tag == tag { s.errand = .None }
+            s.looked(tag, mut todo)
+        }
+    }
+}
+
+/// A number for somebody who waits.
+fn State.next_tag(mut s: State) -> u32 {
+    s.tags += 1
+    s.tags
+}
+
+/// Whether something goes on that everything else has to wait for.
+pub fn State.is_busy(s: State) -> bool { s.errand is .Some(_) || s.plan is .Some(_) }
+
+// Errors.
+
+/// The number of the settings window in which something begins, or nothing when it begins elsewhere. What goes wrong with
+/// it is told in the same place, even if a window of Google's covered it in between.
+fn State.origin(s: State) -> Option<u32> {
+    if s.dialog is .Some(d) && d.kind is .Settings { .Some(d.number) } else { .None }
+}
+/// Says what went wrong with something that began there.
+fn State.report(mut s: State, from: Option<u32>, move why: Notice) {
+    let .Some(number) = from else {
+        s.error = .Some(why)
+        return
+    }
+    match s.dialog {
+        .Some(d) => if d.number == number { s.show_settings(.Some(why)) }
+        .None => if s.comes_back is .None { s.comes_back = .Some(why) }
+    }
+}

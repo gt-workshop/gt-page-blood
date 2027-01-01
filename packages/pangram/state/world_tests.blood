@@ -2,105 +2,7 @@
 /// browser, a keychain and a clock that are made up.
 namespace pangram
 
-priv layer Around = { std.tasks.PoolTasks, std.sys.Clock.Test, Counted, host.Settings.Brief, Keychain, Tabs, Servers }
-
-/// A browser that only opens pages. The tests make the visits themselves.
-priv layer Tabs: host.Browser, host.Visits, host.Seen {
-    let pages: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new(no_pages())
-    let given: std.sync.Mutex<Vec<host.Page>> = std.sync.Mutex.new(no_answers())
-    fn open(url: str) fails { host.NoBrowser } { std.sync.Mutex.with(pages, |mut p: Vec<str>| -> () { p.push(url.clone()) }) }
-    fn listen() fails { host.Occupied } {}
-    fn next(_paths: Vec<str>) -> host.Visit { host.Visit { id: 0, path: "" } }
-    fn answer(_visit: u32, move page: host.Page) { std.sync.Mutex.with(given, |mut g: Vec<host.Page>| -> () { g.push(page.clone()) }) }
-    fn opened() -> Vec<str> { std.sync.Mutex.with(pages, |mut p: Vec<str>| -> Vec<str> { p.clone() }) }
-    fn answers() -> Vec<host.Page> { std.sync.Mutex.with(given, |mut g: Vec<host.Page>| -> Vec<host.Page> { g.clone() }) }
-}
-priv fn no_pages() -> Vec<str> { [] }
-priv fn no_answers() -> Vec<host.Page> { [] }
-
-/// Pangram and the server that signs people in. `host.Stock.put` changes what one of their addresses answers.
-priv layer Servers: host.Net, host.Asked, host.Stock {
-    let desk: std.sync.Mutex<Desk> = std.sync.Mutex.new(Desk { turns: turns_when_well() })
-    fn send(move request: host.Request) -> host.Response fails { host.NoAnswer } {
-        std.sync.Mutex.with(desk, |mut d: Desk| -> Result<host.Response, host.NoAnswer> { d.answer(request) })?
-    }
-    fn requests() -> Vec<host.Request> { std.sync.Mutex.with(desk, |mut d: Desk| -> Vec<host.Request> { d.asked.clone() }) }
-    fn put(move turn: host.Turn) { std.sync.Mutex.with(desk, |mut d: Desk| -> () { d.put(turn) }) }
-}
-struct Desk { turns: Vec<host.Turn>, asked: Vec<host.Request> = [] }
-fn Desk.answer(mut d: Desk, r: host.Request) -> Result<host.Response, host.NoAnswer> {
-    d.asked.push(r.clone())
-    for t in d.turns { if t.method == r.method && t.url == r.url { return t.answer.clone() } }
-    if r.url == RESOURCE { .Ok(reply_of_pangram(r)) } else { .Err(.Unreachable { detail: "private-network" }) }
-}
-fn Desk.put(mut d: Desk, turn: host.Turn) {
-    d.turns.retain({ t => t.method != turn.method || t.url != turn.url })
-    d.turns.push(turn.clone())
-}
-priv fn turns_when_well() -> Vec<host.Turn> {
-    let turns = about(SERVICE_JSON, with(SERVER_JSON, [("client_id_metadata_document_supported", "true")]))
-    turns.append_move([at_description(200, "application/json", DESCRIBED), grant(300), post_to("revoke", 200, "")])
-    turns
-}
-/// What the server gives for a code or for the token of a session: tokens that end after this many seconds.
-priv fn grant(seconds: u32) -> host.Turn { post_to("token", 200, "{\"access_token\":\"private-access\",\"refresh_token\":\"private-refresh\",\"token_type\":\"Bearer\",\"expires_in\":$seconds}") }
-
-/// Pangram takes the first seven characters of each text for the work of an AI.
-priv fn reply_of_pangram(r: host.Request) -> host.Response {
-    let said = json.parse(r.body) ?? json.null()
-    let what = match text_in(said, "method") {
-        "initialize" => r#"{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}"#
-        "tools/list" => TOOLS.clone()
-        "tools/call" => {
-            let text = text_in((said.get("params") ?? json.null()).get("arguments") ?? json.null(), "text")
-            let window = object_of([("label", "AI-Generated"), ("text", text[0..chars.units_after(text, 0, 7)].clone())])
-            window.put("start_index", json.number(0.0))
-            window.put("end_index", json.number(7.0))
-            let data = object_of([("stage", "STAGE_SUCCESS"), ("text", text)])
-            data.put("windows", json.list([window.done()]))
-            structured(data.done().write())
-        }
-        _ => return host.Response { status: 202 }
-    }
-    let id = (said.get("id") ?? json.null()).write()
-    host.Response { status: 200, headers: [("content-type", "application/json")], body: "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$what}" }
-}
-
-/// A keychain that a test can lock.
-priv service Keys {
-    /// From now on the system refuses whoever reads, or whoever writes.
-    fn lock(reading: bool, writing: bool)
-    /// How often anybody read something.
-    fn reads() -> u32
-    /// What is there now.
-    fn all() -> Vec<str>
-}
-priv struct Kept { secrets: Map<str, str>, reads: u32 = 0, no_reading: bool = false, no_writing: bool = false }
-priv layer Keychain: host.Secrets, Keys {
-    let kept: std.sync.Mutex<Kept> = std.sync.Mutex.new(Kept { secrets: Map.new<str, str>() })
-    fn get(name: str) -> Option<str> fails { host.Locked } { read_in(kept, name)? }
-    fn get_quietly(name: str) -> Option<str> fails { host.Locked } { read_in(kept, name)? }
-    fn set(name: str, secret: str) fails { host.Locked } { write_in(kept, name, .Some(secret.clone()))? }
-    fn remove(name: str) fails { host.Locked } { write_in(kept, name, .None)? }
-    fn lock(reading: bool, writing: bool) { std.sync.Mutex.with(kept, |mut k: Kept| -> () { k.no_reading = reading; k.no_writing = writing }) }
-    fn reads() -> u32 { std.sync.Mutex.with(kept, |mut k: Kept| -> u32 { k.reads }) }
-    fn all() -> Vec<str> { std.sync.Mutex.with(kept, |mut k: Kept| -> Vec<str> { k.secrets.values() }) }
-}
-priv fn read_in(kept: std.sync.Mutex<Kept>, name: str) -> Result<Option<str>, host.Locked> {
-    std.sync.Mutex.with(kept, |mut k: Kept| -> Result<Option<str>, host.Locked> { k.read(name) })
-}
-priv fn write_in(kept: std.sync.Mutex<Kept>, name: str, secret: Option<str>) -> Result<(), host.Locked> {
-    std.sync.Mutex.with(kept, |mut k: Kept| -> Result<(), host.Locked> { k.write(name, secret.clone()) })
-}
-fn Kept.read(mut k: Kept, name: str) -> Result<Option<str>, host.Locked> {
-    k.reads += 1
-    if k.no_reading { .Err(host.Locked { detail: "private-keychain" }) } else { .Ok(k.secrets.get_cloned(name)) }
-}
-fn Kept.write(mut k: Kept, name: str, secret: Option<str>) -> Result<(), host.Locked> {
-    if k.no_writing { return .Err(host.Locked { detail: "private-keychain" }) }
-    if secret is .Some(text) { k.secrets.insert(name.clone(), text.clone()) } else { let _ = k.secrets.remove(name) }
-    .Ok(())
-}
+priv layer Around = { std.tasks.PoolTasks, std.sys.Clock.Test, Counted, host.Settings.Brief, host.Secrets.Guarded, host.Browser.Bare, Servers }
 
 struct World {
     state: State
@@ -119,7 +21,8 @@ struct World {
 priv struct Timer { name: str, at: u64, msg: Msg }
 
 priv const ENDINGS: Endings = Endings { connected: "Pangram connected\n{nonce}", stopped: "Pangram didn’t connect" }
-priv const FLAGGED: Vec<Passage> = [Passage { from: 0, to: 7, confidence: .None }]
+/// What Pangram says about a text that begins with [[SUSPECT]].
+priv const FLAGGED: Vec<Passage> = [Passage { from: 0, to: 15, confidence: .Some(.Share(0.9569)) }]
 priv const HERE: str = "this build"
 
 fn World.start(build: str) -> World needs { host.Settings } { World { state: State.start(build) } }
@@ -216,6 +119,9 @@ fn World.pass_until(_w: World, at: u64) needs { Around } {
     let now = std.sys.Clock.now()
     if at > now { std.sys.Clock.TestControl.advance(std.time.nanos(at - now)) }
 }
+
+/// What the keychain has for the connection, or nothing.
+priv fn kept() -> str needs { Around } fails { host.Locked } { host.Secrets.get("pangram")? ?? "" }
 
 // What a person does.
 

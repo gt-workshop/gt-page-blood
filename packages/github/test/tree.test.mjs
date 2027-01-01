@@ -36,8 +36,47 @@ const shown = ({ path, folder, isFolder = folder, level, position, size }) =>
 
 test('a repository has the rows of the original', () => {
   const r = random(seed);
-  const names = ['docs', 'Docs', 'ja', 'v2', 'v10', 'a b', 'é', 'ß', 'ss', 'ΟΔΟΣ', 'İ', '1', '01', '.x', 'start', 'Quick Start', '(app)', '😀'];
-  const queries = ['', ' ', 'start', 'QUICK  start', 'ja/', '/ja/', 'a/quick', 's/v', 'docs/ja/s', '.md', 'v1', 'é', 'οδος', 'ς.m', 'σ', 'i̇', 'x y', '/', '\u00a0b'];
+  const names = [
+    'docs',
+    'Docs',
+    'ja',
+    'v2',
+    'v10',
+    'a b',
+    'é',
+    'ß',
+    'ss',
+    'ΟΔΟΣ',
+    'İ',
+    '1',
+    '01',
+    '.x',
+    'start',
+    'Quick Start',
+    '(app)',
+    '😀',
+  ];
+  const queries = [
+    '',
+    ' ',
+    'start',
+    'QUICK  start',
+    'ja/',
+    '/ja/',
+    'a/quick',
+    's/v',
+    'docs/ja/s',
+    '.md',
+    'v1',
+    'é',
+    'οδος',
+    'ς.m',
+    'σ',
+    'i̇',
+    'x y',
+    '/',
+    '\u00a0b',
+  ];
   let rows = 0;
   for (let round = 0; round < 2000; round++) {
     const folders = Array.from({ length: 1 + r.below(8) }, () =>
@@ -74,7 +113,16 @@ test('the rows in sight are those of the original', () => {
   const r = random(seed);
   for (let i = 0; i < 20_000; i++) {
     const count = r.below(200);
-    const args = [r.below(900) + r.below(4) / 4, r.below(6000) - 100, r.pick([32, 44]), r.below(210)];
-    assert.deepEqual(fast.inSight(count, ...args), treeWindow(count, ...args), JSON.stringify([count, ...args]));
+    const args = [
+      r.below(900) + r.below(4) / 4,
+      r.below(6000) - 100,
+      r.pick([32, 44]),
+      r.below(210),
+    ];
+    assert.deepEqual(
+      fast.inSight(count, ...args),
+      treeWindow(count, ...args),
+      JSON.stringify([count, ...args])
+    );
   }
 });

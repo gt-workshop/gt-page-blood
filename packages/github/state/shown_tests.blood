@@ -1,0 +1,79 @@
+namespace github
+
+/// What the bar and the menu show for a draft of the workspace in this state.
+priv fn kept(s: State, d: library.Document) -> (str, bool, bool) { if s.saved(d) is .Some(own) { (own.status, own.is_pushing, own.has_failed) } else { ("", false, false) } }
+priv fn items(s: State, d: library.Document) -> Vec<str> { [item.label.clone() for item in s.menu(d, true)] }
+/// The workspace with one draft in it.
+priv fn holding(w: Workspace, is_dirty: bool) -> (State, library.Document) fails { Failure } {
+    let d = library.Document { github_dirty: .Some(is_dirty), github_source: .Some("# Guide\n"), ..w.attach(blank(), "docs/guide.md")? }
+    (State { login: .Some(w.login.clone()), workspace: .Some(w.clone()), drafts: w.drafts([library.Entry.of(d.clone())]) }, d)
+}
+
+test "the bar says how far a draft got" {
+    let (s, d) = holding(writing(), true)?
+    assert s.saved(d) == .Some(Saved { to: "example/manual · $DRAFTS · docs/guide.md", status: "Waiting to push" }) && s.saved(blank()) is .None
+    s.sync.error = "No connection"
+    assert kept(s, d) == ("Push failed · Saved locally", false, true)
+    s.sync.waits = .Some(1)
+    assert kept(s, d) == ("Pushing changes", true, false)
+    s.workspace = .Some(Workspace { interval: 0, ..writing() })
+    s.sync = Sync {}
+    assert kept(s, d) == ("Saved locally", false, false)
+    // Nothing of a new branch is on GitHub before its first push, and the drafts of another one stay as they are.
+    let (clean, same) = holding(writing(), false)?
+    assert kept(clean, same) == ("Saved locally", false, false)
+    clean.workspace = .Some(Workspace { base: .None, ..writing() })
+    assert kept(clean, same) == ("Saved to GitHub", false, false)
+    clean.workspace = .Some(reviewing())
+    assert kept(clean, same) == ("Saved locally", false, false)
+    clean.workspace = .None
+    assert kept(clean, same) == ("Saved locally", false, false)
+}
+
+test "the button in the library says how pushing goes" {
+    assert State.start().connection() == Connection { label: "Connect GitHub", opens: .Open }
+    let (s, _d) = holding(writing(), true)?
+    let own = Connection { label: "GitHub Settings", title: "@test-writer", status: "Changes waiting to push", opens: .Account }
+    assert s.connection() == own
+    s.sync.last = "3:04 PM"
+    assert s.connection() == own
+    s.sync.error = "No connection"
+    assert s.connection().status == "No connection"
+    s.sync.waits = .Some(1)
+    assert s.connection() == Connection { is_disabled: true, is_pushing: true, status: "Pushing changes", ..own }
+    s.sync = Sync { last: "3:04 PM" }
+    s.drafts = []
+    assert s.connection().status == "Pushed at 3:04 PM"
+    s.sync = Sync {}
+    assert s.connection().status.is_empty()
+    s.workspace = .None
+    s.sync.error = "No connection"
+    assert s.connection().status.is_empty()
+}
+
+test "the menu of a document offers what its origin allows" {
+    let (s, d) = holding(writing(), true)?
+    // Nothing is on GitHub yet.
+    assert items(s, d) == ["Review and push", "Refresh from GitHub"] && s.menu(d, true)[0].title == DRAFTS && s.menu(d, false).is_empty()
+    s.workspace = .Some(Workspace { base: .None, ..writing() })
+    assert items(s, d) == ["Review and push", "Refresh from GitHub", "View on GitHub"]
+    assert s.menu(d, true)[2].does == .Visit("https://github.com/example/manual/blob/$DRAFTS/docs/guide.md")
+    s.sync.waits = .Some(1)
+    assert [item.is_disabled for item in s.menu(d, true)] == [true, true, false]
+    s.sync = Sync {}
+    s.workspace = .Some(reviewing())
+    assert items(s, d) == ["Switch GitHub target", "View on GitHub"] && s.menu(d, true)[0].does == .Go(.Resume) && s.menu(d, true)[0].title == INACTIVE
+    // A file that isn't on GitHub yet has no page there.
+    let added = library.Document { github_source: .None, ..d.clone() }
+    assert items(s, added) == ["Switch GitHub target"]
+    s.login = .None
+    s.workspace = .None
+    assert items(s, d) == ["Connect GitHub", "View on GitHub"]
+
+    let public = library.Document { github_url: .Some("https://github.com/example/manual/blob/main/README.md"), ..blank() }
+    assert items(s, public) == ["Connect GitHub", "View on GitHub"] && s.menu(public, true)[0].does == .Go(.Commit) && s.menu(public, false).len() == 1
+    s.login = .Some("test-writer")
+    assert items(s, public) == ["Review and commit", "View on GitHub"] && items(s, blank()).is_empty()
+    s.workspace = .Some(writing())
+    assert items(s, public) == ["Save a copy to GitHub", "Review and commit", "View on GitHub"] && items(s, blank()) == ["Save a copy to GitHub"]
+}

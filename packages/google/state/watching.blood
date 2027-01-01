@@ -1,0 +1,103 @@
+/// Looking for news again and again, and saving by itself.
+namespace google
+
+/// Looks at something at Google as long as a document is open and nothing else goes on.
+struct Watch {
+    /// The document that it was started for. It starts anew with another one.
+    about: str = ""
+    /// How long it takes at least from the start of one look to the next, in milliseconds.
+    pace: f64 = 0.0
+    /// The number of the look that goes on, or 0. There is never a second one.
+    tag: u32 = 0
+    start: f64 = 0.0
+}
+
+priv const PACE: f64 = 350.0
+/// The same for comments, while the panel is open and while it isn't.
+priv const TALK_PACE: f64 = 650.0
+priv const QUIET_PACE: f64 = 1500.0
+
+priv const LOOK: str = "google look"
+priv const TALK: str = "google comments"
+priv const SAVE: str = "google save"
+
+/// Starts both looks anew when another document is open, when an account came or went, and when something else has begun
+/// or ended.
+fn State.keep_watch(mut s: State, mut todo: Todo) {
+    let can_look = s.errand is .None && s.is_connected()
+    let about = if can_look && s.session.file is .Some(f) { f.document.id.clone() } else { "" }
+    if s.look.about != about {
+        s.look = Watch { about: about.clone(), pace: PACE }
+        todo.asks.push(.Forget(LOOK))
+        s.look_for_news(mut todo)
+    }
+    let pace = if s.shows_comments { TALK_PACE } else { QUIET_PACE }
+    if s.talk.about != about || s.talk.pace != pace {
+        s.talk = Watch { about, pace }
+        todo.asks.push(.Forget(TALK))
+        s.look_for_comments(mut todo)
+    }
+}
+/// Notes that a look begins, unless nobody would see what comes of it or another one goes on.
+fn Watch.begin(mut w: Watch, tag: u32, is_hidden: bool, now: f64) -> bool {
+    if is_hidden || w.about.is_empty() || w.tag != 0 { return false }
+    w.tag = tag
+    w.start = now
+    true
+}
+fn State.look_for_news(mut s: State, mut todo: Todo) {
+    let tag = s.next_tag()
+    if s.look.begin(tag, s.is_hidden, s.now) { s.session.poll(tag, s.now, mut todo.session) }
+}
+fn State.look_for_comments(mut s: State, mut todo: Todo) {
+    let tag = s.next_tag()
+    if s.talk.begin(tag, s.is_hidden, s.now) { s.threads.refresh(false, tag, s.now, mut todo.threads) }
+}
+/// A look is over. The time until the next one counts from its start, so that a slow answer doesn't make it longer.
+fn State.looked(mut s: State, tag: u32, mut todo: Todo) {
+    if s.look.tag == tag {
+        s.look.tag = 0
+        let next = std.num.max(s.look.start + s.look.pace, s.session.next_poll())
+        if !s.is_hidden { todo.asks.push(s.timer(LOOK, next, .Look)) }
+    } else if s.talk.tag == tag {
+        s.talk.tag = 0
+        if !s.is_hidden { todo.asks.push(s.timer(TALK, s.talk.start + s.talk.pace, .Talk)) }
+    }
+}
+/// A timer for a moment, which can have passed already.
+priv fn State.timer(s: State, name: str, at: f64, due: Due) -> Ask {
+    .After { name: name.clone(), ms: std.num.max(0.0, at - s.now).ceil().to_u32(), msg: .Due(due) }
+}
+
+fn State.come_due(mut s: State, what: Due, mut p: doc.Pool, mut todo: Todo) {
+    match what {
+        .Look => s.look_for_news(mut todo)
+        .Talk => s.look_for_comments(mut todo)
+        .Save => if s.saves_itself() && s.saves_at is .Some(_) { let _ = s.session.save(mut p, s.now, mut todo.session) }
+    }
+}
+
+/// Nobody looks at GT Page any more, or somebody does again. What was typed is saved at once before that.
+fn State.turn_visible(mut s: State, mut p: doc.Pool, is_visible: bool, mut todo: Todo) {
+    s.is_hidden = !is_visible
+    if is_visible {
+        s.look_for_news(mut todo)
+        s.look_for_comments(mut todo)
+    } else {
+        todo.asks.push(.Forget(LOOK))
+        todo.asks.push(.Forget(TALK))
+        if s.saves_itself() { s.session.flush(mut p, 0, s.now, mut todo.session) }
+    }
+}
+
+/// Whether what is typed is saved without a word. While something else goes on, that saves it if it needs to.
+fn State.saves_itself(s: State) -> bool {
+    s.session.file is .Some(_) && s.is_connected() && !s.is_busy() && !s.asks_to_discard
+}
+/// Sets the timer for the next time that the document is saved.
+fn State.plan_save(mut s: State, mut todo: Todo) {
+    let at: Option<f64> = if s.saves_itself() { s.session.save_at() } else { .None }
+    if s.saves_at == at { return }
+    s.saves_at = at
+    todo.asks.push(if at is .Some(moment) { s.timer(SAVE, moment, .Save) } else { .Forget(SAVE) })
+}

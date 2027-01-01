@@ -1,0 +1,106 @@
+namespace github
+
+/// A public repository and one that only the account may see, each with a page that leads to the other one.
+priv fn two_repos() -> World needs { Hub } {
+    let pages: [(str, str)] = [("docs/intro.md", "# Intro\n\n[Setup](./setup.md)\n"), ("docs/setup.md", "# Setup\n")]
+    let site = Site { is_entered: true }
+    site.add("example/open", pages)
+    site.repos[0].info.private = false
+    site.add("example/manual", pages)
+    Hub.put(site)
+    World {}
+}
+priv fn file_in(repo: str, path: str) -> Link fails { Failure } { link("https://github.com/$repo/blob/main/$path") ?? fail .BadLink }
+/// Goes along a link and opens what is there, as the page does it.
+priv fn World.follow(mut w: World, href: str) needs { Around, Session, library.Store, Trees } fails { Failure } {
+    let trail = w.state.trail(w.page(), href, w.docs) ?? fail .NoPage
+    match trail.open()? {
+        .Known(id) => w.carry_out([.Open(id)])
+        .New(d) => w.carry_out([.Add(d)])
+        .Live | .Ask(_) => ()
+    }
+}
+
+test "a link says what opens, and where a link in a document starts" {
+    let .Some(own) = document_link("github.com/example/open/blob/main/docs/Caf%C3%A9.md?plain=1#top") else { fail Failure.BadLink }
+    assert own.provider == .Github && own.url == "https://github.com/example/open/blob/main/docs/Caf%C3%A9.md" && own.loading == "Opening Café.md from GitHub" && !own.is_guess && own.href.is_empty()
+    assert document_link("https://github.com/example/open") is .None
+    let d = library.Document { github_url: .Some(own.url.clone()), ..blank() }
+    let .Some(next) = follow_link(d, "./setup.md#go") else { fail Failure.BadLink }
+    assert next.url == own.url && next.loading == "Opening ./setup.md#go" && next.href == "./setup.md#go"
+    assert follow_link(blank(), "setup.md") is .None && follow_link(library.Document { github_url: .Some("https://example.com/a.md"), ..blank() }, "setup.md") is .None
+}
+
+test "a public file opens without the account, and a private one only with it" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = two_repos()
+    let (open, private) = (file_in("example/open", "docs/intro.md")?, file_in("example/manual", "docs/intro.md")?)
+    assert (try open_public(private)) is .Err(.NotPublic) && (try open_link(private, false)) is .Err(.NotPublic)
+    // GitHub has forgotten about someone who still seems to be signed in.
+    assert (try open_link(private, true)) is .Err(.Disconnected)
+    w.sign_in_to(.Account)
+    let count = host.Asked.requests().len()
+    for d in [open_public(open)?, open_link(open, true)?] {
+        assert d.github_access is .None && d.github_url == .Some(open.url.clone()) && d.github_source == .Some("# Intro\n\n[Setup](./setup.md)\n") && d.title == "intro"
+    }
+    let asked = host.Asked.requests()
+    assert asked.len() == count + 2 && asked[count].headers.is_empty() && asked[count + 1].headers.is_empty()
+    let d = open_link(private, true)?
+    assert d.github_access == .Some(.Private) && d.github_url == .Some(private.url.clone()) && d.github_target is .None
+    assert (try open_link(file_in("example/manual", "docs/gone.md")?, true)) is .Err(.Missing)
+} }
+
+test "only a draft whose edits go nowhere is the same as its link" {
+    let url = "https://github.com/example/manual/blob/$DRAFTS/docs/intro.md"
+    let d = library.Document { github_url: .Some(url.clone()), ..blank() }
+    assert opened_before([library.Entry.of(d.clone())], url) == .Some("a") && opened_before([library.Entry.of(blank())], url) is .None
+    assert opened_before([library.Entry.of(writing().attach(move d, "docs/intro.md")?)], url) is .None
+}
+
+test "links between public files open each of them once, without the account" { provide { Around, Session.Of(APP), library.Store.Brief([]), Trees.Brief } {
+    let w = two_repos()
+    w.carry_out([.Add(open_public(file_in("example/open", "docs/intro.md")?)?)])
+    w.follow("./setup.md")?
+    assert w.page().title == "setup" && w.docs.len() == 2 && w.page().github_access is .None
+    w.follow("./intro.md")?
+    assert w.page().title == "intro" && w.docs.len() == 2
+    // The files were listed once for both.
+    assert host.Asked.requests().filter({ r => r.url.starts_with(API) }).len() == 1 && !host.Asked.requests().any({ r => r.headers.any({ h => h.0 == "Authorization" }) })
+    assert (try w.follow("./gone.md")) is .Err(.NoPage) && w.state.trail(blank(), "./setup.md", w.docs) is .None
+} }
+
+test "links between private files need the account" { provide { Around, Session.Of(APP), library.Store.Brief([]), Trees.Brief } {
+    let w = two_repos()
+    w.sign_in_to(.Account)
+    w.carry_out([.Add(open_link(file_in("example/manual", "docs/intro.md")?, true)?)])
+    w.follow("setup.md")?
+    assert w.page().title == "setup" && w.page().github_access == .Some(.Private) && w.docs.len() == 2
+    w.follow("intro.md")?
+    assert w.page().title == "intro" && w.docs.len() == 2
+    w.tell(.Disconnect)
+    let count = host.Asked.requests().len()
+    assert (try w.follow("setup.md")) is .Err(.NotPublic) && host.Asked.requests().len() == count
+    let .Some(trail) = w.state.trail(w.page(), "setup.md", w.docs) else { fail Failure.NoPage }
+    assert (try trail.open_public()) is .Err(.NotPublic)
+} }
+
+test "links in an imported repository stay in it, and lead to new files too" { provide { Around, Session.Of(APP), library.Store.Brief([]), Trees.Brief } {
+    let w = two_repos()
+    w.sign_in_to(.Import)
+    w.pick("example/manual")
+    w.open("docs/intro.md")
+    let intro = w.active.clone()
+    w.follow("setup.md")?
+    assert w.page().title == "setup" && w.page().github_target is .Some(t) && t.project == .Some(true) && t.path == "docs/setup.md"
+    w.go(.New)
+    w.do(.Type("docs/plan.md"))
+    w.do(.Submit)
+    let count = host.Asked.requests().len()
+    w.follow("intro.md")?
+    assert w.active == intro
+    w.follow("plan.md")?
+    assert w.page().title == "plan" && host.Asked.requests().len() == count
+    // The files are listed for a link when the library hasn't shown them yet.
+    w.state.files = FileIndex {}
+    w.follow("setup.md")?
+    assert w.page().title == "setup" && host.Asked.requests().len() == count + 1
+} }

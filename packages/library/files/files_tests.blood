@@ -1,72 +1,147 @@
 namespace library.files
 
-priv fn file(name: str, text: str) -> library.Document needs { std.sys.Clock, std.sys.Random } {
-    let .Some(d) = read(name, text) else { assert false }
-    d
+/// The document in a file, or nothing when it can't be read.
+priv fn file(name: str, text: str) -> Option<library.Document> { provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } { read(name, text) } }
+/// A document that was saved as JSON and came back.
+priv fn restored(d: library.Document) -> Option<library.Document> { file("copy.json", d.to_json().write()) }
+priv fn has_copy(content: str, rest: str) -> bool { file("copy.json", "{$rest\"content\":$content}") is .Some(_) }
+
+/// A document with this title and these paragraphs.
+priv fn draft(title: str, lines: [str]) -> library.Document {
+    library.Document { id: "1", title: title.clone(), content: library.page_of([library.paragraph(line) for line in lines]), created_at: 1.0, updated_at: 1.0 }
 }
-priv fn words(d: library.Document) -> str { json.encode(d.content) }
-priv fn source(d: library.Document) -> Source {
-    let .Some(s) = Source.of(d) else { assert false }
-    s
-}
-priv fn paragraph(text: str) -> str { "{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":${json.encode(text)}}]}" }
+priv fn named(title: str, content: json.Value) -> str { library.Entry.of(library.Document { content: content.clone(), ..draft(title, []) }).name }
+priv fn words(d: library.Document) -> str { library.plain_text(d.content) }
+priv fn is_mdx(d: library.Document) -> bool { library.Facts.of(d).is_mdx }
+priv fn format_of(d: library.Document) -> Option<library.Format> { library.format_of(d, library.Facts.of(d)) }
 
 test "a file is read by the ending of its name" {
-    provide { std.sys.Clock.Fixed, std.sys.Random.Live } {
-        let notes = file("Field notes.md", "Lakes *and* rivers.")
-        assert notes.title == "Field notes" && notes.import_format == .Some(.Md)
-        assert words(notes).contains(r#"{"type":"text","marks":[{"type":"em"}],"text":"and"}"#)
-        let page = file("guide.v2.MDX", "<Card>Hi</Card>")
-        assert page.title == "guide.v2" && page.import_format == .Some(.Mdx)
-        let plain = file("list.txt", "*One*\r\n\nThree")
-        assert plain.title == "list" && plain.import_format == .Some(.Txt)
-        assert words(plain) == "{\"type\":\"doc\",\"content\":[${paragraph("*One*")},{\"type\":\"paragraph\",\"content\":[]},${paragraph("Three")}]}"
-        assert file("LICENSE", "").title == "LICENSE"
+    let .Some(notes) = file("Field notes.md", "Lakes *and* rivers.") else { assert false }
+    assert notes.title == "Field notes" && notes.import_format == .Some(.Md)
+    assert notes.content.write().contains(r#"{"type":"text","marks":[{"type":"em"}],"text":"and"}"#)
+    let .Some(page) = file("guide.v2.MDX", "<Card>Hi</Card>") else { assert false }
+    assert page.title == "guide.v2" && page.import_format == .Some(.Mdx)
+    let .Some(plain) = file("list.txt", "*One*\r\n\nThree") else { assert false }
+    assert plain.title == "list" && plain.import_format == .Some(.Txt) && words(plain) == "*One*\n\n\n\nThree"
+}
+
+test "the title of a file is its name without the last ending" {
+    for (name, title) in [("a.md", "a"), ("a.b.txt", "a.b"), ("LICENSE", "LICENSE"), (".md", ""), ("a.", "a."), ("Café # 1.MDX", "Café # 1")] {
+        std.test.assert_eq(name, (file(name, "A") ?? draft("?", [])).title, title)
     }
 }
 
-test "a broken file isn’t a document, and Markdown is never broken" {
+test "a mark at the beginning isn’t a part of the text" {
+    for (name, text) in [("a.txt", "A\r\n\rB\n"), ("a.md", "# A"), ("a.json", r#"{"content":{"type":"doc","content":[{"type":"paragraph"}]}}"#)] {
+        let (.Some(marked), .Some(plain)) = (file(name, "\u{FEFF}$text"), file(name, text)) else { assert false }
+        std.test.assert_eq(name, marked.content.write(), plain.content.write())
+    }
+    let .Some(lines) = file("a.txt", "\u{FEFF}A\r\n\rB\n") else { assert false }
+    assert words(lines) == "A\n\n\rB\n\n"
+}
+
+test "an empty Markdown file is a page, and text stays text" {
+    let .Some(empty) = file("Notes.md", "") else { assert false }
+    assert is_mdx(empty) && empty.content.write().contains("\"content\":[{\"type\":\"paragraph\"}]")
+    let .Some(plain) = file("notes.txt", "# Heading") else { assert false }
+    assert words(plain) == "# Heading" && !is_mdx(plain)
+    assert file("page.mdx", "<Card") is .None && file("page.md", "<Card") is .Some(_)
+}
+
+test "a Markdown file counts as MDX only while JSX is in it" {
+    for (text, format) in [
+        ("Hello", library.Format.Md), ("| a |\n|---|\n| b |", .Md), ("<details>\n\nMore\n\n</details>", .Md), ("Press <kbd>K</kbd>", .Md)
+        ("<Card title=\"A\" />", .Mdx), ("- <Card>\n  A\n  </Card>", .Mdx)
+    ] {
+        let .Some(d) = file("draft.md", text) else { assert false }
+        assert d.import_format == .Some(.Md) && format_of(d) == .Some(format)
+    }
+}
+
+// Documents that were saved as JSON.
+
+test "a copy of a document brings its words, and nothing of where it came from" {
+    let text = r#"{"formatVersion":4,"id":"old","title":"Lakes","importFormat":"md","githubUrl":"https://github.com/a/b","createdAt":1,"content":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Deep."}]}]}}"#
+    let .Some(copy) = file("copy.json", text) else { assert false }
+    assert copy.id != "old" && copy.github_url is .None && copy.created_at != 1.0
+    assert copy.title == "Lakes" && copy.import_format == .Some(.Md) && words(copy) == "Deep."
+    // The name of a format that we don't know is left out.
+    let .Some(other) = file("copy.JSON", text.replace("\"md\"", "\"pdf\"")) else { assert false }
+    assert other.import_format is .None
+}
+
+test "what a copy can't be" {
+    let page = r#"{"type":"doc","content":[{"type":"paragraph"}]}"#
+    assert has_copy(page, "") && has_copy(page, "\"title\":\"A\",\"formatVersion\":4,") && has_copy(page, "\"importFormat\":null,")
+    for rest in ["\"title\":42,", "\"title\":null,", "\"formatVersion\":99,", "\"formatVersion\":null,"] { std.test.assert_eq(rest, has_copy(page, rest), false) }
+    for content in [
+        r#"{"type":"paragraph"}"#, r#"{"type":"doc","content":[]}"#, r#"{"type":"doc","content":[{"type":"heading","attrs":{"level":42}}]}"#
+        r#"{"type":"doc","content":[{"type":"text","text":"outside a paragraph"}]}"#, r#"{"type":"doc","content":[{"type":"table"}]}"#, "null"
+    ] { std.test.assert_eq(content, has_copy(content, "\"title\":\"Bad\","), false) }
+    for text in ["", "null", "[]", "{\"title\":\"A\"}", "{"] { assert file("a.json", text) is .None }
+}
+
+test "a copy keeps text and formatting, and becomes another document" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Live } {
-        assert read("page.mdx", "<Card") is .None
-        assert read("page.md", "<Card") is .Some(_)
-        for text in ["", "{", "{}", r#"{"content":{"type":"doc"}}"#, r#"{"content":{"type":"doc","content":[{"type":"text","text":"a"}]}}"#] {
-            assert read("copy.json", text) is .None
+        for sample in library.starter_documents() {
+            let .Some(back) = read("copy.json", sample.to_json().write()) else { assert false }
+            assert back.id != sample.id && back.title == sample.title && words(back) == words(sample)
+            let p = doc.Pool.new()
+            let (one, other) = (p.from_json(back.content)?, p.from_json(sample.content)?)
+            p.check(one)?
+            assert p.to_json(one).write() == p.to_json(other).write()
         }
     }
 }
 
-test "a copy of a document brings its words, and nothing of where it came from" {
-    let text = "{\"formatVersion\":4,\"id\":\"old\",\"title\":\"Lakes\",\"importFormat\":\"md\",\"githubUrl\":\"https://github.com/a/b\",\"createdAt\":1,\"content\":{\"type\":\"doc\",\"content\":[${paragraph("Deep.")}]}}"
-    provide { std.sys.Clock.Fixed, std.sys.Random.Live } {
-        let copy = file("copy.json", text)
-        assert copy.id != "old" && copy.github_url is .None
-        assert copy.title == "Lakes" && copy.import_format == .Some(.Md)
-        assert words(copy).contains("Deep.")
-        // The name of a format that we don't know is left out.
-        assert file("copy.JSON", text.replace("\"md\"", "\"pdf\"")).import_format is .None
+test "a document keeps the kind of its file, also in a copy under another name" {
+    for (ending, format) in [("MD", library.Format.Md), ("markdown", .Md), ("mdx", .Mdx), ("txt", .Txt), ("csv", .Txt)] {
+        let .Some(d) = file("draft.$ending", "Hello") else { assert false }
+        assert d.title == "draft" && format_of(d) == .Some(format)
+        let .Some(back) = restored(library.Document { title: "Changed", ..d }) else { assert false }
+        assert format_of(back) == .Some(format)
     }
 }
 
-test "a document becomes a file that reads the same" {
-    provide { std.sys.Clock.Fixed, std.sys.Random.Live } {
-        let text = "## Lakes\n\nDeep *and* cold.\n"
-        let notes = source(file("Lakes.md", text))
-        assert notes.write(false, "") == text && notes.write(true, "") == text && !notes.has_sample_picture()
-    }
-    assert Source.of(library.Document { id: "", content: json.null(), created_at: 0.0, updated_at: 0.0 }) is .None
+test "names follow edits after a copy too" {
+    let .Some(back) = restored(draft("", ["A walk"])) else { assert false }
+    assert back.title == "" && named("", back.content) == "A walk"
+    assert named(back.title, draft("", ["  A   walk through the woods in winter"]).content) == "A walk through the woods in"
+    let .Some(blank) = restored(draft("", [""])) else { assert false }
+    assert named(blank.title, blank.content) == "Untitled"
 }
 
-test "the picture of the sample goes along with it" {
-    provide { std.sys.Clock.Fixed, std.sys.Random.Live } {
-        let sample = source(library.new_document("", library.sample()))
-        assert sample.has_sample_picture()
-        assert sample.write(false, "<svg/>").ends_with("\n\n[image-1]: data:image/svg+xml;base64,PHN2Zy8+\n")
-        // Nobody else can have it under that address, so an imported file doesn’t name it.
-        assert !source(file("Lakes.md", "![A lake](/landscape.svg)")).has_sample_picture()
+test "copies without a text start with a normal paragraph" {
+    for title in ["", "Draft"] {
+        let .Some(back) = restored(draft(title, [""])) else { assert false }
+        assert back.title == title && words(back) == ""
+        assert back.content.write().contains("\"content\":[{\"type\":\"paragraph\"}]")
+    }
+    for rest in ["", "\"title\":\"  \","] {
+        let .Some(back) = file("a.json", "{$rest\"content\":{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"content\":[]}]}}") else { assert false }
+        assert library.trim(back.title).is_empty() && library.Facts.of(back).is_empty
     }
 }
 
-test "a file is called like its document" {
-    assert file_name("Lakes", true) == "Lakes.mdx" && file_name("Lakes.markdown", false) == "Lakes.md"
-    assert file_name("v1.2", false) == "v1.2.md" && file_name(".mdx", true) == "Untitled.mdx"
+test "old copies keep the title that was outside of the text, once" {
+    let old = draft("", ["Opening."]).content
+    let .Some(back) = file("a.json", "{\"id\":\"draft\",\"title\":\"Café 🌲\",\"content\":${old.write()},\"createdAt\":1,\"updatedAt\":2}") else { assert false }
+    assert back.id != "draft" && back.updated_at != 2.0 && words(back) == "Café 🌲\n\nOpening."
+    let renamed = library.Document { title: "Revision", ..back }
+    let (.Some(again), .Some(without)) = (restored(renamed), restored(library.Document { content: old, ..renamed })) else { assert false }
+    assert words(again) == "Café 🌲\n\nOpening." && words(without) == "Opening."
+}
+
+test "copies from before MDX keep the name of the file apart, and another kind of document is none" {
+    let page = r#"{"type":"doc",ATTRS"content":[{"type":"paragraph"}]}"#
+    let .Some(back) = file("v2.json", "{\"title\":\"Guide\",\"formatVersion\":2,\"content\":${page.replace("ATTRS", "")}}") else { assert false }
+    assert back.title == "Guide" && back.content.write().contains("\"content\":[{\"type\":\"paragraph\"}]")
+    assert !has_copy(page.replace("ATTRS", "\"attrs\":{\"format\":\"other\"},"), "\"title\":\"Guide\",\"formatVersion\":2,")
+}
+
+test "copies of version 3 keep their MDX source and title" {
+    let content = r#"{"type":"doc","attrs":{"format":"mdx"},"content":[{"type":"mdx_block","content":[{"type":"text","text":"<Note>Read me</Note>"}]},{"type":"paragraph","content":[{"type":"text","marks":[{"type":"mdx_inline","attrs":{"html":false}}],"text":"<Icon />"}]}]}"#
+    let .Some(back) = file("a.json", "{\"title\":\"Guide\",\"formatVersion\":3,\"content\":$content}") else { assert false }
+    assert back.format_version == library.VERSION && back.title == "Guide" && is_mdx(back)
+    assert words(back) == "<Note>Read me</Note>\n\n<Icon />"
 }

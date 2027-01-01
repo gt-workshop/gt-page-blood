@@ -1,19 +1,17 @@
 /// Opening and following links to GitHub. What everybody can read never needs the account, even when someone is signed in.
 namespace github
 
-/// What people read while a link opens.
-pub fn opening(name: str) -> str { "Opening $name from GitHub" }
-pub fn following(href: str) -> str { "Opening $href" }
-
-/// What came of a link.
-pub enum Opened {
-    /// The document is in the library already.
-    Known(str)
-    New(library.Document)
+/// The link to a file in a text from `library.link_text`.
+pub fn document_link(text: str) -> Option<library.Link> {
+    let l = link(text)?
+    .Some(library.Link { provider: .Github, url: l.url, loading: "Opening ${l.name} from GitHub" })
 }
-
 /// The file on GitHub that a document came from.
 pub fn source_of(d: library.Document) -> Option<Link> { link(d.github_url.clone()?) }
+/// A link in the text of a document from GitHub. A [[Trail]] leads to the file behind it.
+pub fn follow_link(d: library.Document, href: str) -> Option<library.Link> {
+    .Some(library.Link { provider: .Github, url: source_of(d)?.url, loading: "Opening $href", href: href.clone() })
+}
 
 /// The document that was opened from this address before. One whose edits go somewhere doesn't count, so that a pasted link
 /// never leads to text that is pushed.
@@ -21,12 +19,14 @@ pub fn opened_before(entries: [library.Entry], url: str) -> Option<str> {
     for e in entries { if e.document.github_target is .None && e.document.github_url == .Some(url.clone()) { break .Some(e.document.id.clone()) } } else { .None }
 }
 
-/// Opens the file that a link leads to as a draft. `has_account` says whether the person signed in, even if GitHub has
-/// forgotten that by now: then they hear so.
+/// Opens the file that a link leads to as a draft, when everybody can read it. It fails with `.NotPublic` when only an
+/// account could help.
+pub fn open_public(l: Link) -> library.Document needs { host.Net, std.sys.Clock, std.sys.Random } fails { Failure } { draft_of(l, read_public(l)?)? }
+/// The same in the app. `has_account` says whether the person signed in, even if GitHub has forgotten that by now: then
+/// they hear so.
 pub fn open_link(l: Link, has_account: bool) -> library.Document needs { host.Net, host.Secrets, Session, std.sys.Clock, std.sys.Random } fails { Failure } {
-    let answer = try read_public(l)
-    if answer is .Err(.NotPublic) && has_account { return open_with_account(l)? }
-    draft_of(l, answer?)?
+    let answer = try open_public(l)
+    if answer is .Err(.NotPublic) && has_account { open_with_account(l)? } else { answer? }
 }
 
 /// A link in a draft from GitHub, with what leads to the file behind it.
@@ -60,15 +60,21 @@ pub fn Trail.of(d: library.Document, href: str, entries: [library.Entry], has_ac
     .Some(Trail { from: source_of(d)?, href: href.clone(), is_private: d.github_access is .Some, has_account, known })
 }
 
-/// Opens the file at the end of the way.
-pub fn Trail.open(t: Trail) -> Opened needs { host.Net, host.Secrets, Session, Trees, std.sys.Clock, std.sys.Random } fails { Failure } {
-    if t.is_private && !t.has_account { fail .NotPublic }
-    if t.is_private && t.project is .Some(m) { return m.open(t.href)? }
-    let to = if t.is_private { follow_with_account(t.from, t.href)? } else { follow_public(t.from, t.href)? }
-    for (url, id) in t.known { if url == to.url { return .Known(id.clone()) } }
-    .New(if t.is_private { open_with_account(to)? } else { draft_of(to, read_public(to)?)? })
+/// Opens the file at the end of the way, when everybody can read the one with the link.
+pub fn Trail.open_public(t: Trail) -> library.Opened needs { host.Net, Trees, std.sys.Clock, std.sys.Random } fails { Failure } {
+    if t.is_private { fail .NotPublic }
+    let to = follow_public(t.from, t.href)?
+    if t.draft_at(to.url) is .Some(id) { .Known(id) } else { .New(open_public(to)?) }
 }
-fn Imported.open(m: Imported, href: str) -> Opened needs { host.Net, host.Secrets, Session, std.sys.Clock, std.sys.Random } fails { Failure } {
+/// The same in the app, where the account may see more.
+pub fn Trail.open(t: Trail) -> library.Opened needs { host.Net, host.Secrets, Session, Trees, std.sys.Clock, std.sys.Random } fails { Failure } {
+    if !t.is_private || !t.has_account { return t.open_public()? }
+    if t.project is .Some(m) { return m.open(t.href)? }
+    let to = follow_with_account(t.from, t.href)?
+    if t.draft_at(to.url) is .Some(id) { .Known(id) } else { .New(open_with_account(to)?) }
+}
+priv fn Trail.draft_at(t: Trail, url: str) -> Option<str> { for (own, id) in t.known { if own == url { break .Some(id.clone()) } } else { .None } }
+fn Imported.open(m: Imported, href: str) -> library.Opened needs { host.Net, host.Secrets, Session, std.sys.Clock, std.sys.Random } fails { Failure } {
     let files = if m.files is .Some(own) { own.clone() } else { project_files(m.workspace)? }
     let path = find_project_page(files, m.drafts, m.path, href)?
     if draft_at(m.drafts, path) is .Some(id) { .Known(id) } else { .New(open_project_file(m.workspace, path)?) }
