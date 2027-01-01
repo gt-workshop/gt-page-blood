@@ -71,6 +71,8 @@ const LABELS = [
 const INSIDE = [
   ...['a', 'b *c*', '- d', '`e`', '', '```\nf\n```', '# g', '{h}', '<i>j</i>'],
   ...['a\n\nb', '| a |\n|-|\n| b |', '> c', '<!-- k -->'],
+  // Natively these have more bytes than letters, and a cursor can be behind some.
+  ...['é ï *ü* ö', 'à\n\n日本 *ß* ç'],
 ];
 
 export const randomLabel = (c) => c.pick(LABELS);
