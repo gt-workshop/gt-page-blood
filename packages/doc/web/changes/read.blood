@@ -1,0 +1,151 @@
+/// Taking over what somebody else has changed in the page: the browser when somebody types, or a program that corrects
+/// their text. What the page has now is compared with the document, and the program is asked to make the same change.
+namespace doc.web
+
+/// A part of the document as the page has it now: what is between two positions, and what is selected there.
+priv struct PageRead { node: doc.Node, selection: Option<(i64, i64)>, from: u64, to: u64 }
+
+/// Takes over a selection that somebody made in the page.
+pub fn View.take_selection(v: View) {
+    let composition = v.take_composition()
+    let source = v.recent_source()
+    let ends = v.use { mut e => e.seen.ends }
+    let .Some(s) = v.selection_for(ends, source) else { return }
+    if s == v.selection() || !v.use({ mut e => e.seen.is_active }) { return }
+    // Enter moves the cursor first on Android.
+    if browser().chrome && browser().android && v.has_just_pressed(ENTER) && v.ask_named_key("Enter") { return }
+    let tr = v.tr()
+    tr.set_selection(s)
+    tr.pointer = source == .Some(.Pointer)
+    tr.scroll_into_view = source == .Some(.Key)
+    tr.composition = composition
+    v.make(move tr)
+}
+/// The number of what is being written with an input method, for a change that belongs to it.
+priv fn View.take_composition(v: View) -> Option<u64> {
+    v.use { mut e =>
+        let late = e.input.late_composition
+        e.input.late_composition = 0
+        if late != 0 { .Some(late) } else if e.input.is_composing { .Some(e.input.composition) } else { .None }
+    }
+}
+priv fn View.has_just_pressed(v: View, key: u32) -> bool {
+    let now = v.now()
+    v.use { mut e => e.input.last_key == key && e.input.last_key_at > now - 100 }
+}
+
+/// Takes over a change. `added` are the nodes that somebody put into the page.
+pub fn View.take_change(v: View, touched: Touched, added: Vec<js.Node>) {
+    let composition = v.take_composition()
+    let p = pool()
+    let d = v.doc()
+    let start = p.resolve(d, touched.from)
+    let depth = start.shared_depth(touched.to) + 1
+    let .Some(read) = v.read_page(start.before(depth), p.resolve(d, touched.to).after(depth), added) else { return }
+    let s = v.selection()
+    // After Backspace, what is the same on both sides of the change belongs to the text before it.
+    let is_backspace = v.has_just_pressed(BACKSPACE)
+    v.use { mut e => e.input.last_key = 0 }
+    let old = p.slice(d, read.from, read.to, false).content
+    let found = find_change(old, p.content(read.node), read.from, if is_backspace { s.to() } else { s.from() }, is_backspace)
+    if found is .Some(_) { v.use { mut e => e.input.changes += 1 } }
+    if v.is_enter_on_phone(added) && !(found is .Some(c) && c.old_end < c.new_end) && v.ask_for_enter() { return }
+    let change = if found is .Some(c) { c } else if touched.is_same_text && v.is_typed_over(read) {
+        Change { start: s.from(), old_end: s.to(), new_end: s.to() }
+    } else {
+        v.take_read_selection(read, composition)
+        return
+    }
+    v.make_change(read, v.widened(change, read), added, composition)
+}
+/// Whether the selection was typed over with the same text.
+priv fn View.is_typed_over(v: View, read: PageRead) -> bool {
+    let .Text { anchor, head } = v.selection() else { return false }
+    let p = pool()
+    let has_range = read.selection is .Some((a, b)) && a != b
+    anchor != head && p.resolve(v.doc(), anchor).same_parent(p.resolve(v.doc(), head)) && !v.is_composing() && !has_range
+}
+/// Nothing but the selection has changed.
+priv fn View.take_read_selection(v: View, read: PageRead, composition: Option<u64>) {
+    let .Some(s) = selection_in(v.doc(), read) else { return }
+    if s == v.selection() { return }
+    let tr = v.tr()
+    tr.set_selection(s)
+    tr.composition = composition
+    v.make(move tr)
+}
+/// The selection that was read, in a document that has the change.
+priv fn selection_in(d: doc.Node, read: PageRead) -> Option<doc.Selection> {
+    let (anchor, head) = read.selection?
+    let p = pool()
+    let size = p.content(d).size().to_i64()
+    if anchor < 0 || head < 0 || anchor > size || head > size { return .None }
+    .Some(p.selection_between(p.resolve(d, anchor.to_u64()), p.resolve(d, head.to_u64())))
+}
+/// A change that is a bit smaller than what was typed over, because the new text starts or ends like the old one, gets
+/// the whole selection.
+priv fn View.widened(v: View, c: Change, read: PageRead) -> Change {
+    let s = v.selection()
+    if s.is_empty() || !(s is .Text { .. }) || c.start != c.new_end { return c }
+    if c.start > s.from() && c.start <= s.from() + 2 && s.from() >= read.from { return Change { start: s.from(), ..c } }
+    if c.old_end < s.to() && c.old_end + 2 >= s.to() && s.to() <= read.to {
+        return Change { new_end: c.new_end + s.to() - c.old_end, old_end: s.to(), ..c }
+    }
+    c
+}
+
+/// Reads what the page has between two positions, or a bit more.
+priv fn View.read_page(v: View, from: u64, to: u64, added: Vec<js.Node>) -> Option<PageRead> {
+    let p = pool()
+    let at = v.tree()?.stretch(from, to, 0)?
+    let last = if browser().chrome && v.use({ mut e => e.input.last_key == BACKSPACE }) { without_rest(at) } else { at.last }
+    let copy = copy_nodes(at.around, at.first, last)
+    let start = p.resolve(v.doc(), at.from)
+    let parent = start.parent()
+    let how = doc.html.Reading {
+        space: if p.type_of(parent).is_code() { .KeepLines } else { .Keep }
+        top: .Some(p.kind(parent).to_owned()), top_match: p.match_at(parent, start.index(start.depth)), top_open: true
+        find: v.ends_in(copy, at)
+    }
+    let PageCopy { tree, nodes } = move copy
+    let found = doc.html.read(mut p, move tree, doc.html.ROOT, move how) { t, i => rule_on_page(nodes, t, i, added) }
+    let base = at.from.to_i64()
+    let selection: Option<(i64, i64)> = .None
+    if found.positions.len() > 0 && found.positions[0] is .Some(anchor) {
+        let head = if found.positions.len() > 1 { found.positions[1] ?? anchor } else { anchor }
+        selection = .Some((anchor + base, head + base))
+    }
+    .Some(PageRead { node: found.node, selection, from: at.from, to: at.to })
+}
+/// Chrome can put a `br` in the place of what somebody deletes. Nothing that comes after it counts then.
+priv fn without_rest(at: Stretch) -> u64 {
+    let end = at.last
+    while end > at.first {
+        let .Some(n) = at.around.at(end - 1) else { break }
+        let part = part_of(n)
+        if part is .None { return if n.tag() == "br" { end } else { at.last } }
+        if part is .Some(t) && t.size() > 0 { break }
+        end -= 1
+    }
+    at.last
+}
+/// Where the selection of the page is in a copy: its start, and its end if there is something in between.
+priv fn View.ends_in(v: View, copy: PageCopy, at: Stretch) -> Vec<doc.html.Spot> {
+    let ends = v.use { mut e => e.seen.ends }
+    let .Some(anchor) = ends.anchor else { return [] }
+    if !holds(v.dom(), anchor) { return [] }
+    let out: Vec<doc.html.Spot> = [spot_in(copy, at, Spot { node: anchor, offset: ends.anchor_offset })]
+    if !ends.is_empty() && ends.focus is .Some(focus) {
+        out.push(spot_in(copy, at, Spot { node: focus, offset: ends.focus_offset }))
+    }
+    out
+}
+/// A place in the copy, or one that is never found when it isn't there.
+priv fn spot_in(copy: PageCopy, at: Stretch, spot: Spot) -> doc.html.Spot {
+    let node: u64 = doc.html.ROOT
+    if spot.node.same(at.around) && spot.offset >= at.first { return doc.html.Spot { node, offset: spot.offset - at.first } }
+    for i in 1..copy.nodes.len() {
+        if copy.nodes[i].same(spot.node) { return doc.html.Spot { node: i, offset: spot.offset } }
+    }
+    doc.html.Spot { node, offset: copy.nodes.len() + at.around.node_count() }
+}

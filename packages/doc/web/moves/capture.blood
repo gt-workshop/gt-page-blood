@@ -1,0 +1,95 @@
+/// Keys that the view sees to itself, because browsers do something wrong around nodes that can't be edited.
+namespace doc.web
+
+/// Does what a key is for that the program has nothing to do with, and says whether the browser has nothing more to do.
+pub fn View.capture_key(v: View, event: js.Event) -> bool {
+    match motion_of(event) {
+        .None => false
+        .Some(.Nothing) => true
+        .Some(.Erase(way)) => v.erase(way) || v.skip_ignored(way)
+        .Some(.Sideways(way)) => v.select_sideways(way, event) || v.skip_ignored(way)
+        .Some(.Arrow(is_right)) => {
+            let way: doc.Side = if v.is_right_to_left() == is_right { .Before } else { .After }
+            v.select_sideways(way, event) || v.skip_ignored(way)
+        }
+        .Some(.Vertical(way)) => {
+            if way is .After { v.help_safari_down() }
+            v.select_vertically(way, event) || v.skip_ignored(way)
+        }
+    }
+}
+
+/// What a key is for.
+priv enum Motion {
+    /// Something that the program does or that nobody should do.
+    Nothing
+    Erase(doc.Side)
+    /// To the previous or the next place in the text.
+    Sideways(doc.Side)
+    /// The same by where it is on the screen: to the right, or else to the left.
+    Arrow(bool)
+    Vertical(doc.Side)
+}
+priv fn motion_of(event: js.Event) -> Option<Motion> {
+    let code = event.key_code()
+    let mac = browser().mac
+    let only_ctrl = event.ctrl() && !event.meta() && !event.alt() && !event.shift()
+    // On a Mac, Control with a letter does what these keys do.
+    if mac && only_ctrl {
+        let found: Option<Motion> = match code {
+            72 => .Some(.Erase(.Before))
+            68 => .Some(.Erase(.After))
+            66 => .Some(.Sideways(.Before))
+            70 => .Some(.Sideways(.After))
+            80 => .Some(.Vertical(.Before))
+            78 => .Some(.Vertical(.After))
+            _ => .None
+        }
+        if found is .Some(_) { return found }
+    }
+    let only_command = if mac { event.meta() && !event.ctrl() } else { event.ctrl() && !event.meta() }
+    match code {
+        BACKSPACE => .Some(.Erase(.Before))
+        DELETE if !event.shift() => .Some(.Erase(.After))
+        ENTER | ESCAPE => .Some(.Nothing)
+        37 => .Some(.Arrow(false))
+        39 => .Some(.Arrow(true))
+        38 => .Some(.Vertical(.Before))
+        40 => .Some(.Vertical(.After))
+        // Command with B, I, Y and Z.
+        66 | 73 | 89 | 90 if only_command && !event.alt() && !event.shift() => .Some(.Nothing)
+        _ => .None
+    }
+}
+
+/// Whether the text around the cursor is read from right to left.
+priv fn View.is_right_to_left(v: View) -> bool {
+    let p = pool()
+    let pos = v.selection().from()
+    let at = p.resolve(v.doc(), pos)
+    if !(browser().chrome || browser().windows) && p.type_of(at.parent()).has_inline_content() {
+        let here = v.coords_at(pos)
+        if pos > at.start(at.depth) {
+            let before = v.coords_at(pos - 1)
+            if is_beside_on_line(here, before) { return before.left >= here.left }
+        }
+        if pos < at.end(at.depth) {
+            let after = v.coords_at(pos + 1)
+            if is_beside_on_line(here, after) { return after.left <= here.left }
+        }
+    }
+    let block = v.dom()
+    for up in 0..at.depth {
+        let depth = at.depth - up
+        if p.type_of(at.node(depth)).is_block() {
+            block = v.node_at(at.before(depth)) ?? block
+            break
+        }
+    }
+    block.computed("direction") == "rtl"
+}
+/// Whether two places of the cursor are on the same line, and not at the same point.
+priv fn is_beside_on_line(here: js.Rect, other: js.Rect) -> bool {
+    let middle = (other.top + other.bottom) / 2.0
+    middle > here.top && middle < here.bottom && (other.left - here.left).abs() > 1.0
+}
