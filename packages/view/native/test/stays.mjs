@@ -140,7 +140,7 @@ export function stay(seed, length = 40) {
   while (list.rows.length < least) list.rows.push(rowOf(r, list, 0));
   const turn = () => [
     mouse('move', 'list', r.of([40, 300]), r.of([10, 80, 150])),
-    wheel(0, r.between(-260, 200)),
+    wheel(0, r.below(461) - 260),
   ];
   const seek = () =>
     ask('Scroll', {

@@ -21,18 +21,18 @@ fn Window.spot(w: Window, numbers: [f64], i: u64 = 0) -> Option<access.texts.Spo
 fn Window.range(w: Window, numbers: [f64]) -> Option<access.texts.Range> {
     .Some(access.texts.Range { from: w.spot(numbers, 0)?, to: w.spot(numbers, 3)? })
 }
-/// All that can be read in something.
+/// All that can be read in something. What is in a column belongs to the rows of its table.
 fn Window.range_of(w: Window, item: Item) -> access.texts.Range {
-    let t = w.texts()
-    access.texts.Range { from: t.start_of(thing_of(item)), to: t.end_of(thing_of(item)) }
+    let (t, at) = (w.texts(), thing_of(item))
+    access.texts.Range { from: t.start_of(at), to: if item is .Column { .. } | .Headings { .. } { t.start_of(at) } else { t.end_of(at) } }
 }
 
 /// What is selected, from where it was begun to the end that moves.
 fn Window.selected(w: Window) -> Option<access.texts.Range> {
     let s = w.register.selection
-    if s.thing == view.NOWHERE { return .None }
-    let to = access.texts.Spot { thing: s.thing, at: s.head, is_before: s.is_before }
-    .Some(access.texts.Range { from: if s.anchor == s.head { to } else { access.texts.Spot { thing: s.thing, at: s.anchor } }, to })
+    if s.head.of == view.NOWHERE { return .None }
+    let to = access.texts.Spot { thing: s.head.of, at: s.head.at, is_before: s.is_before }
+    .Some(access.texts.Range { from: if s.anchor == s.head { to } else { access.texts.Spot { thing: s.anchor.of, at: s.anchor.at } }, to })
 }
 
 /// Where a range is: the letters of its texts, and all of whatever else is or begins between its ends. Chrome goes through them
@@ -52,6 +52,8 @@ fn Window.place_of(w: Window, r: access.texts.Range) -> paint.Rect {
 }
 priv fn Window.part_of_range(w: Window, at: u32, from: u64, to: u64, is_all: bool) -> paint.Rect {
     if at == view.NOWHERE { return w.register.window }
+    // Chrome doesn't know where the letters of a list marker are.
+    if w.is(at, .ListMarker) { return nowhere() }
     if w.is_text(at) { return w.register.rect_of(at, from, to) ?? w.register.whole(at) }
     if !is_all || !w.is_field(at) { return w.register.seen(at) }
     // There is nothing at the end of what somebody has written, and nothing in an empty field.
@@ -69,6 +71,8 @@ pub struct Looks {
     /// Whether somebody suggests to take it out, or to put it in.
     pub is_deleted: bool = false
     pub is_inserted: bool = false
+    /// Whether the system thinks that it's a wrong word.
+    pub is_wrong: bool = false
 }
 
 /// What can be read in a range with its looks. Behind the first thing without a text Chrome loses count and tells only the words,
@@ -81,18 +85,36 @@ fn Window.styled(w: Window, r: access.texts.Range) -> Vec<Styled> {
         let one = t.words_in(p)
         if one.is_empty() || !text[at..].starts_with(one) { continue }
         at += one.len()
-        let looks: Option<Looks> = if w.register.entry(p.thing).letters is .Some(letters) {
-            .Some(Looks {
-                letters
-                is_highlighted: w.is_in_a(p.thing, .Mark)
-                is_deleted: w.is_in_a(p.thing, .Deletion)
-                is_inserted: w.is_in_a(p.thing, .Insertion)
-            })
-        } else { .None }
-        out.push(Styled { text: move one, looks })
+        w.add_styled(p, one, w.looks_of(p.thing), mut out)
     }
     if at < text.len() { out.push(Styled { text: text[at..].clone() }) }
     out
+}
+/// A part of the text of a document with its looks. What has no text doesn't count in it.
+fn Window.styled_words(w: Window, document: u32, from: u64, to: u64) -> Vec<Styled> {
+    let t = w.texts()
+    let r = access.texts.Range { from: access.texts.Spot { thing: document, at: from }, to: access.texts.Spot { thing: document, at: to } }
+    let out: Vec<Styled> = []
+    for p in t.parts_of(r) { if p.from < p.to { w.add_styled(p, t.words_in(p), w.looks_of(p.thing), mut out) } }
+    out
+}
+/// Adds a part of a text. Wrong words in it are parts of their own.
+fn Window.add_styled(w: Window, p: access.texts.Part, text: str, looks: Option<Looks>, mut out: Vec<Styled>) {
+    let at = p.from
+    if looks is .Some(l) {
+        for word in w.register.entry(p.thing).wrong {
+            let (from, to) = (std.num.max(word.from, p.from), std.num.min(word.to, p.to))
+            if from >= to { continue }
+            if at < from { out.push(Styled { text: text[at - p.from..from - p.from].clone(), looks }) }
+            out.push(Styled { text: text[from - p.from..to - p.from].clone(), looks: .Some(Looks { is_wrong: true, ..l }) })
+            at = to
+        }
+    }
+    if at < p.to || p.from == p.to { out.push(Styled { text: text[at - p.from..text.len()].clone(), looks }) }
+}
+priv fn Window.looks_of(w: Window, at: u32) -> Option<Looks> {
+    let .Some(letters) = w.register.entry(at).letters else { return .None }
+    .Some(Looks { letters, is_highlighted: w.is_in_a(at, .Mark), is_deleted: w.is_in_a(at, .Deletion), is_inserted: w.is_in_a(at, .Insertion) })
 }
 priv fn Window.is_in_a(w: Window, at: u32, role: access.Role) -> bool {
     let up = at

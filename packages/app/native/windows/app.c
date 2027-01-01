@@ -17,6 +17,8 @@ void *blood_win_hwnd_for_host(uint64_t window);
 void blood_win_wake_ui(void);
 void blood_ui_wait(uint64_t ms);
 uint64_t blood_ui_set_visible(uint64_t window, uint64_t visible);
+// In settings.c: colors and devices may be different now.
+void gt_app_look_again(void);
 
 #define COUNT(array) (sizeof(array) / sizeof *(array))
 
@@ -169,6 +171,9 @@ static LRESULT CALLBACK hear(HWND window, UINT message, WPARAM one, LPARAM two) 
         ((MINMAXINFO *)two)->ptMinTrackSize = (POINT){(LONG)(least_width * scale), (LONG)(least_height * scale)};
         return result;
     }
+    case WM_SYSCOLORCHANGE:
+    case WM_SETTINGCHANGE:
+    case WM_DEVICECHANGE: gt_app_look_again(); break;
     }
     return CallWindowProcW(original, window, message, one, two);
 }
@@ -253,6 +258,8 @@ void gt_app_front(uint64_t number) {
 }
 // Nobody does while it is in the taskbar.
 bool gt_app_is_seen(uint64_t number) { return !IsIconic(blood_win_hwnd_for_host(number)); }
+// Only videos ask for that, and nobody plays them here yet.
+bool gt_app_fills_screen(uint64_t number) { return (void)number, false; }
 // Whether the computer has a connection.
 bool gt_app_is_online(void) {
     DWORD kind;
@@ -263,9 +270,20 @@ bool gt_app_keeps_still(void) {
     BOOL is_moving = TRUE;
     return SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &is_moving, 0) && !is_moving;
 }
+// There is only one setting for everything that moves.
+bool gt_app_glides(void) { return !gt_app_keeps_still(); }
 // Bars for what is scrolled always stay here. A press beside the piece of one goes by a page.
 bool gt_app_keeps_bars(void) { return true; }
 bool gt_app_bars_jump(void) { return false; }
+// How long the cursor in a text can be seen and then can't, in milliseconds, or 0 when it doesn't blink. Windows doesn't say
+// when that changes.
+double gt_app_blink(void) {
+    UINT time = GetCaretBlinkTime();
+    return time == INFINITE ? 0 : time ? time : 500;
+}
+// Chromium has its own colors for what is selected here.
+uint32_t gt_app_selected(bool is_dark) { return (void)is_dark, 0; }
+uint32_t gt_app_selected_behind(bool is_dark) { return (void)is_dark, 0; }
 void gt_app_minimize(uint64_t number) { ShowWindow(blood_win_hwnd_for_host(number), SW_MINIMIZE); }
 void gt_app_maximize(uint64_t number) {
     HWND window = blood_win_hwnd_for_host(number);

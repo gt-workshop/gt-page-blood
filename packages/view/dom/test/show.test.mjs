@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { Chance } from '../../../../tools/bloodjs/test/chance.mts';
 import { seedOr } from '../../../../tools/bloodjs/test/seeds.mts';
 import { build } from './build.mjs';
 import { event, Node, openPage, paint } from './page.mjs';
@@ -11,13 +12,9 @@ import { event, Node, openPage, paint } from './page.mjs';
 const dir = build('show');
 const trial = await import(pathToFileURL(join(dir, 'view/dom/trial.js')).href);
 
-/** Numbers that look random and are the same on every run. */
 function dice(seed) {
-  let state = seed;
-  return (sides) => {
-    state = (state * 1103515245 + 12345) % 2147483648;
-    return Math.floor((state / 2147483648) * sides);
-  };
+  const c = new Chance(seed);
+  return (sides) => c.below(sides);
 }
 
 const line = (depth, tag, more = {}) => ({

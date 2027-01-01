@@ -90,6 +90,11 @@ static CTFontRef named(const Face *face, uint32_t which) {
   return CTFontCreateWithName(names[which][(face->weight > 500 ? 1 : 0) + (face->is_italic ? 2 : 0)], face->size, NULL);
 }
 
+// A family without slanted letters of its own still asks others for theirs.
+static CTFontSymbolicTraits wanted_traits(const Face *face) {
+  return CTFontGetSymbolicTraits(face->font) | (face->is_italic ? kCTFontTraitItalic : 0);
+}
+
 // What the system shows a character with in the style of a face.
 static CTFontRef substitute_for(const Face *face, uint32_t c, bool is_emoji) {
   // Chrome asks for a whole number of pixels here.
@@ -105,9 +110,7 @@ static CTFontRef substitute_for(const Face *face, uint32_t c, bool is_emoji) {
   }
   CFRelease(text);
   if (!font) return NULL;
-  CTFontSymbolicTraits wanted = CTFontGetSymbolicTraits(face->font), found = CTFontGetSymbolicTraits(font);
-  // A family without slanted letters of its own still asks others for theirs.
-  if (face->is_italic) wanted |= kCTFontTraitItalic;
+  CTFontSymbolicTraits wanted = wanted_traits(face), found = CTFontGetSymbolicTraits(font);
   float weight = weight_of(face->weight), found_weight = own_weight(font);
   if ((wanted & TRAITS) != (found & TRAITS) || weight != found_weight) {
     CTFontRef better = sibling_of(font, wanted, weight, size);
@@ -136,13 +139,17 @@ static CTFontRef whole_font(CTFontRef font, double size) {
 }
 
 // The face with this font among those that were found before, or a new one.
-static Face *keep(Face *face, CTFontRef font) {
-  for (Face *other = face->others; other; other = other->next) if (CFEqual(other->given, font)) return other;
+static Face *keep(Face *face, CTFontRef font, bool is_thickened, bool is_leaned) {
+  for (Face *other = face->others; other; other = other->next) {
+    if (CFEqual(other->given, font) && other->is_thickened == is_thickened && other->is_leaned == is_leaned) return other;
+  }
   CTFontRef wanted = face->has_no_ligatures ? without_ligatures(font) : (CTFontRef)CFRetain(font);
   Face *other = face_of(wanted, face);
   CFRelease(wanted);
   if (!other) return NULL;
   other->given = CFRetain(font);
+  other->is_thickened = is_thickened;
+  other->is_leaned = is_leaned;
   other->next = face->others;
   face->others = other;
   return other;
@@ -160,7 +167,9 @@ uint64_t lines_other(uint64_t handle, uint32_t c, uint32_t kind) {
     : kind >= 4 ? named(face, kind - 4) : substitute_for(face, c, kind == 2);
   if (!found) return 0;
   CTFontRef sized = whole_font(found, face->size);
-  Face *other = keep(face, sized);
+  // Chrome makes letters as they are wanted if the font has none. Emoji are only slanted, and the fonts of the page have all.
+  CTFontSymbolicTraits made = kind >= 4 ? 0 : wanted_traits(face) & ~CTFontGetSymbolicTraits(found);
+  Face *other = keep(face, sized, made & kCTFontTraitBold && kind != 3, made & kCTFontTraitItalic);
   CFRelease(sized);
   CFRelease(found);
   if (kind == 1 && !face->ideographs) face->ideographs = other;

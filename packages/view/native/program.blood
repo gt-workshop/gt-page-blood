@@ -9,6 +9,10 @@
 /// ```
 namespace view.native
 
+/// What a window needs of the computer from one step to the next. Everything that leads from [[Program.step]] to its parts asks
+/// for this, so a service that one of them begins to need only has to be added here, and to `Unseen` for the tests.
+pub layer Host = { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost }
+
 @derive(Copy)
 pub struct App<S, Msg, Job> {
     /// Says what the window shows for a state.
@@ -96,28 +100,33 @@ pub fn Program.can_lose<S, Msg: std.Storable, Job: std.Storable>(p: Program<S, M
 /// in any case. It gives what [[Program.go_on]] gives.
 pub fn Program.step<S, Msg: std.Storable, Job: std.Storable>(
     mut p: Program<S, Msg, Job>, most: f64, ask: |move Ask<Job>, mut Desk<S, Msg, Job>, mut Screen| -> Answer<Job>
-) -> Vec<ui.engine.HostEvent> needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+) -> Vec<ui.engine.HostEvent> needs { Host } {
     let ms = p.get_ready(most, ask)
     let events = p.screen.wait(ms)
     p.go_on(events, ask)
 }
-/// The first part of a step: shows what has changed. It gives the milliseconds that the window can wait then.
+/// The first part of a step: shows what has changed. It gives the milliseconds that the window can wait then. While the display
+/// still has the last picture, this leaves the rest of the window for later, so that somebody sees a letter as soon as possible.
 pub fn Program.get_ready<S, Msg: std.Storable, Job: std.Storable>(
     mut p: Program<S, Msg, Job>, most: f64, ask: |move Ask<Job>, mut Desk<S, Msg, Job>, mut Screen| -> Answer<Job>
-) -> u64 needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+) -> u64 needs { Host } {
     p.wake(ask)
+    if p.desk.waiting.is_empty() && p.screen.is_behind() && p.screen.held_up_until() is .Some(_) { return p.pause(most) }
     p.catch_up(ask)
     // Somebody can have used the app's menus since the last step.
     p.work_off(ask)
     p.wind_up(ask)
     p.show(ask)
+    p.pause(most)
+}
+priv fn Program.pause<S, Msg: std.Storable, Job: std.Storable>(p: Program<S, Msg, Job>, most: f64) -> u64 {
     std.f64.ceil(p.time_left(most)).to_u64()
 }
 /// The last part of a step: goes on with what has happened, and shows what came of it. It gives the events that aren't about
 /// what the window shows, such as that somebody wants to close it, and the keys that nobody had a use for.
 pub fn Program.go_on<S, Msg: std.Storable, Job: std.Storable>(
     mut p: Program<S, Msg, Job>, events: Vec<ui.engine.HostEvent>, ask: |move Ask<Job>, mut Desk<S, Msg, Job>, mut Screen| -> Answer<Job>
-) -> Vec<ui.engine.HostEvent> needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+) -> Vec<ui.engine.HostEvent> needs { Host } {
     let others: Vec<ui.engine.HostEvent> = []
     p.wake(ask)
     if p.screen.do_wishes() { p.work_off(ask) }
@@ -146,14 +155,17 @@ pub fn Program.is_calm<S, Msg: std.Storable, Job: std.Storable>(p: Program<S, Ms
 /// How long the window can wait before something has to be done, in milliseconds.
 pub fn Program.time_left<S, Msg: std.Storable, Job: std.Storable>(p: Program<S, Msg, Job>, most: f64) -> f64 {
     // Somebody has to begin the work before anybody waits for what comes of it.
-    if p.desk.is_waited_for() || !p.errands.is_empty() || !(p.screen.stale is .Nothing) { return 0.0 }
+    if !p.errands.is_empty() || !p.desk.waiting.is_empty() { return 0.0 }
     let next = p.screen.now + most
+    if p.desk.is_waited_for() || p.screen.is_behind() { next = std.num.min(next, p.screen.held_up_until() ?? return 0.0) }
     for t in p.timers { next = std.num.min(next, t.at) }
     if p.screen.alarm is .Some(at) { next = std.num.min(next, at) }
     if p.screen.next_change() is .Some(at) { next = std.num.min(next, at) }
+    if p.screen.window.next_frame() is .Some(at) { next = std.num.min(next, at) }
     if p.screen.message is .Some(m) { next = std.num.min(next, m.until) }
     if p.screen.tip is .Some(t) && t.comes_at is .Some(at) { next = std.num.min(next, at) }
     if p.screen.next_picture() is .Some(at) { next = std.num.min(next, at) }
+    for v in p.screen.videos.all { if v.next(p.screen.now) is .Some(at) { next = std.num.min(next, at) } }
     std.num.max(next - p.screen.now, 0.0)
 }
 
@@ -177,9 +189,10 @@ fn Program.work_off<S, Msg: std.Storable, Job: std.Storable>(
                 p.screen.go_on(move h)
             }
             .Ask { guest, input } => {
-                let is_over = input is .DragOver(_)
+                let (is_over, is_beside) = (input is .DragOver(_), input is .MoveBeside { .. })
                 let is_taken = p.ask_guest(guest, move input, ask)
                 if is_over { p.screen.note_drop_area(guest, is_taken) }
+                if is_beside { p.screen.hand_over_press(guest, is_taken) }
             }
             .Do(deed) => p.screen.carry_on(move deed)
         }
@@ -223,6 +236,7 @@ priv fn Program.tell_element<S, Msg: std.Storable, Job: std.Storable>(
     // Which listener it is depends on what the window shows, so nothing can be left for later.
     if !p.is_busy { p.catch_up(ask) }
     let listener = p.screen.listener(element, h.kind)
+    if p.screen.tell_film(listener, element, mut h) { return }
     let near = std.mem.replace(mut p.screen.filling.near, .{})
     let heard = view.hear_near<Msg>(listener, h.event_for(element), mut near) { mut v => (p.draw)(p.desk.state, mut v) }
     p.screen.filling.near = move near
@@ -291,6 +305,7 @@ fn Program.draw_again<S, Msg: std.Storable, Job: std.Storable>(
     let tree = view.draw_near<Msg>(mut near) { mut v => (p.draw)(p.desk.state, mut v) }
     p.screen.filling.near = move near
     p.screen.take_in(move tree)
+    p.screen.show_full_videos()
 }
 
 // What the program asks for.
@@ -385,17 +400,28 @@ fn Program.settle<S, Msg: std.Storable, Job: std.Storable>(
     mut p: Program<S, Msg, Job>, ask: |move Ask<Job>, mut Desk<S, Msg, Job>, mut Screen| -> Answer<Job>
 ) needs { lines.Measure } {
     p.screen.settle()
+    for _ in 0..MOST_WIDTHS { if !p.ask_guests(ask) { break } }
+    p.screen.take_shift(true)
+    p.screen.grant_wish()
+    p.place_windows(ask)
+}
+/// Asks the guests that have another width now how high they are. Says whether there were any. A bar that stays can come with
+/// their height, which leaves them less room.
+priv fn Program.ask_guests<S, Msg: std.Storable, Job: std.Storable>(
+    mut p: Program<S, Msg, Job>, ask: |move Ask<Job>, mut Desk<S, Msg, Job>, mut Screen| -> Answer<Job>
+) -> bool needs { lines.Measure } {
+    let out = false
     for node in p.screen.guest_nodes() {
         let place = p.screen.guest_place(node) ?? continue
         let width = p.screen.width_to_ask(node, place) ?? continue
         p.screen.asked = p.screen.elements.of(node)
         let .Height(height) = ask(.Height { place, width }, mut p.desk, mut p.screen) else { continue }
         p.screen.fit_guest(node, width, height)
+        out = true
     }
-    p.screen.take_shift(true)
-    p.screen.grant_wish()
-    p.place_windows(ask)
+    out
 }
+priv const MOST_WIDTHS: u32 = 4
 /// Puts the windows that are open beside a part of a text where that is now. Near the right edge there can be too little room
 /// for one. It gets wider as it goes to the left then, and has to go further for that.
 priv fn Program.place_windows<S, Msg: std.Storable, Job: std.Storable>(
@@ -422,14 +448,16 @@ fn Program.find<S, Msg: std.Storable, Job: std.Storable>(
     let .Found(at) = ask(.Find { place, from, to }, mut p.desk, mut p.screen) else { return .None }
     .Some(at)
 }
-/// Shows what has changed.
+/// Shows what has changed, unless the display still has the last picture.
 priv fn Program.show<S, Msg: std.Storable, Job: std.Storable>(
     mut p: Program<S, Msg, Job>, ask: |move Ask<Job>, mut Desk<S, Msg, Job>, mut Screen| -> Answer<Job>
 ) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Fs, ui.WindowHost } {
+    if p.screen.held_up_until() is .Some(_) { return }
     for _ in 0..MOST_LOOKS {
         p.paint(ask)
         // Only now it is known how every element looks. What comes next can bring others.
         p.screen.check_focus()
+        if p.screen.follow_videos() { p.desk.draw_again() }
         // A guest can find out while it is laid out what the program has to draw in it.
         p.follow(ask)
         p.screen.begin_frame()
@@ -444,8 +472,32 @@ priv fn Program.show<S, Msg: std.Storable, Job: std.Storable>(
     }
     p.screen.check_tip()
     p.paint(ask)
-    p.screen.present()
-    // Nobody reads a menu before it is there.
-    if !p.screen.is_in_motion() { p.screen.tell_readers() }
+    if p.screen.present() { p.look_ahead(ask) }
+    p.screen.guide_zoom()
+    if p.screen.has_readers() { p.tell_readers(ask) }
+}
+/// Tells those who use a screen reader what the window shows, and what its guests do.
+priv fn Program.tell_readers<S, Msg: std.Storable, Job: std.Storable>(
+    mut p: Program<S, Msg, Job>, ask: |move Ask<Job>, mut Desk<S, Msg, Job>, mut Screen| -> Answer<Job>
+) needs { access.native.System } {
+    for node in p.screen.guest_nodes() {
+        let place = p.screen.guest_place(node) ?? continue
+        p.screen.asked = p.screen.elements.of(node)
+        let _ = ask(.Read { place, is_first: !p.screen.knows_guest(node) }, mut p.desk, mut p.screen)
+    }
+    p.screen.tell_readers()
 }
 priv const MOST_LOOKS: u32 = 3
+/// Lets the guest do what nobody has to wait for. Mostly everything that somebody sees is the same after that, and then the
+/// window has the right picture already.
+priv fn Program.look_ahead<S, Msg: std.Storable, Job: std.Storable>(
+    mut p: Program<S, Msg, Job>, ask: |move Ask<Job>, mut Desk<S, Msg, Job>, mut Screen| -> Answer<Job>
+) needs { host.Clipboard, lines.Measure, std.sys.Fs, ui.WindowHost } {
+    let _ = ask(.Shown, mut p.desk, mut p.screen)
+    p.follow(ask)
+    if p.screen.stale is .Nothing { return }
+    let (marks, words) = (std.mem.take(mut p.screen.canvas.marks), std.mem.take(mut p.screen.canvas.words))
+    p.paint(ask)
+    p.screen.is_shown = p.screen.canvas.marks == marks && p.screen.canvas.words == words
+    let _ = p.screen.present()
+}
