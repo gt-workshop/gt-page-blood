@@ -151,7 +151,7 @@ export class Computer {
         },
       },
       clock: {
-        now: () => (Date.now() - START) * 1e6,
+        now: () => Date.now() * 1e6,
         wall: () => ({ ns: Date.now() * 1e6 }),
         zoneOffset: () => 0,
         sleep() {},

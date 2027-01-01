@@ -38,7 +38,7 @@ export async function build(name: string, quick: boolean, folder = name) {
   );
   /** One stylesheet out of several, in this order. */
   const sheet = async (styles: string[]) =>
-    fonts.split(await join(styles, file));
+    fonts.split(await join(styles, file, site.browsers));
   for (const [address, styles] of Object.entries(site.sheets ?? {})) {
     const content = await sheet(styles);
     const made = hashed(address, content);
