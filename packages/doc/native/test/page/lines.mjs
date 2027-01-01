@@ -11,29 +11,36 @@ class Lines {
     this.lines = [];
     this.isOver = true;
   }
-  /** The line for something at a place. It is the next one when that is below the one before. */
-  lineFor(rect, pos) {
+  /**
+   * The line for something at a place. It is the next one when that is below the one before. Letters say how high a line
+   * with them is, and have about half of what is left of that above them.
+   */
+  lineFor(rect, pos, height) {
     const last = this.lines.at(-1);
     // What has no height stands on the line.
     const isInLast =
       !this.isOver &&
       rect.top < last.bottom + (rect.top === rect.bottom ? 1 : -2);
-    if (isInLast) return last;
-    const line = { from: pos, to: pos, bottom: rect.bottom, runs: [] };
-    this.lines.push(line);
+    const line = isInLast
+      ? last
+      : { from: pos, to: pos, top: rect.top, bottom: rect.bottom, runs: [] };
+    if (!isInLast) this.lines.push(line);
     this.isOver = false;
+    const top = height
+      ? rect.top - Math.floor((height - rect.bottom + rect.top) / 2)
+      : rect.top;
+    line.top = Math.min(line.top, top);
+    line.bottom = Math.max(line.bottom, height ? top + height : rect.bottom);
     return line;
   }
-  add(rect, run) {
-    const line = this.lineFor(rect, run.from);
-    line.bottom = Math.max(line.bottom, rect.bottom);
+  add(rect, run, height) {
+    const line = this.lineFor(rect, run.from, height);
     line.to = run.to;
     line.runs.push({ ...plain(rect), ...run });
   }
   /** One cluster of a text. */
-  addCluster(rect, from, to) {
-    const line = this.lineFor(rect, from);
-    line.bottom = Math.max(line.bottom, rect.bottom);
+  addCluster(rect, from, to, height) {
+    const line = this.lineFor(rect, from, height);
     line.to = to;
     const last = line.runs.at(-1);
     const stop = { pos: to, x: rect.right };
@@ -57,24 +64,46 @@ class Lines {
       });
   }
   /** What ends a line: the cursor can be before it. */
-  addBreak(rect, pos) {
+  addBreak(rect, pos, height, x = rect.left) {
     this.add(
       { ...plain(rect), right: rect.left },
-      { from: pos, to: pos, stops: [{ pos, x: rect.left }] }
+      { from: pos, to: pos, stops: [{ pos, x }] },
+      height
     );
     this.isOver = true;
   }
+  /** Whether the line has text before a position. */
+  hasTextBefore(pos) {
+    return (
+      !this.isOver &&
+      this.lines
+        .at(-1)
+        .runs.some((r) => r.from < pos && r.stops && r.right > r.left)
+    );
+  }
 }
 
+const lineHeight = (element) =>
+  Number.parseFloat(getComputedStyle(element).lineHeight);
 function addText(lines, node, pos) {
+  const height = lineHeight(node.parentElement);
+  let start = 0;
   for (const { segment, index } of clusters.segment(node.data)) {
     range.setStart(node, index);
     range.setEnd(node, index + segment.length);
     const rects = [...range.getClientRects()];
     const rect = rects.find((r) => r.width > 0) ?? rects.at(-1);
     if (!rect) continue;
-    if (segment === '\n') lines.addBreak(rects[0], pos + index);
-    else lines.addCluster(rect, pos + index, pos + index + segment.length);
+    const at = pos + index;
+    if (segment === '\n') {
+      // Where only spaces are before it in the line, Chrome has the cursor half a pixel further to the right.
+      const isAlone =
+        /^ *$/.test(node.data.slice(start, index)) &&
+        !lines.hasTextBefore(pos + start);
+      const { left } = rects[0];
+      lines.addBreak(rects[0], at, height, isAlone ? left + 0.5 : left);
+      start = index + 1;
+    } else lines.addCluster(rect, at, at + segment.length, height);
   }
 }
 /** Adds everything in an element that is in the lines of a textblock. */
@@ -96,15 +125,23 @@ function addAll(view, lines, element) {
             node.parentNode,
             [...node.parentNode.childNodes].indexOf(node)
           );
-      lines.addBreak(node.getBoundingClientRect(), pos);
+      const height = lineHeight(node.parentElement);
+      lines.addBreak(node.getBoundingClientRect(), pos, height);
     } else if (node.classList.contains('jsx-inline')) {
       const from = node.pmViewDesc.posBefore;
-      lines.add(node.firstChild.getBoundingClientRect(), {
-        from,
-        to: from + 1,
-        fixed: true,
-      });
+      const bar = node.firstChild;
       const body = node.lastChild;
+      lines.add(
+        bar.getBoundingClientRect(),
+        {
+          from,
+          to: from + 1,
+          fixed: true,
+          isBeside: body.firstChild?.nodeName === 'BR',
+          hasWords: true,
+        },
+        lineHeight(bar)
+      );
       if (body.hasChildNodes()) addAll(view, lines, body);
       else {
         // Nobody can click into it, but the cursor can be there.
@@ -117,10 +154,13 @@ function addAll(view, lines, element) {
       }
     } else if (node.contentEditable === 'false') {
       const { posBefore, posAfter } = node.pmViewDesc;
+      // The cursor behind it is in the text there, or else beside it.
+      const isBeside = !view.state.doc.resolve(posAfter).nodeAfter?.isText;
       lines.add(node.getBoundingClientRect(), {
         from: posBefore,
         to: posAfter,
         fixed: true,
+        isBeside,
       });
     } else addAll(view, lines, node);
   }

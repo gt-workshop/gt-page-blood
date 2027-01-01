@@ -94,8 +94,9 @@ export async function compare(
         const step = session.steps[i];
         // By now Chrome has gone on with this by itself.
         if (step.goesOn) return true;
-        // From the only stop of a page Tab comes back to it in Chrome, and never leaves it in the window of an app.
-        if (seen.isOut && seen.focus === focus) return false;
+        // From the only stop of a page Tab comes back to it in Chrome, and never leaves it in the window of an app. That's the
+        // same where nothing is a stop.
+        if (seen.isOut && ['', focus].includes(seen.focus)) return false;
         focus = seen.focus;
         const all = differences(seen, ours[n][i], step);
         different = all.filter((what) => !isKnown(what, step, seen));
