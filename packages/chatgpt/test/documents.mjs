@@ -39,16 +39,17 @@ const filler = () =>
     paragraph(Array(45).fill('We quickly left.').join(' ')),
   ]);
 
-const defaults = { target: { hard: 10, veryHard: 14 }, disabled: [] };
+/** With every check on, also the one for adverbs, which is off by itself. */
+const all = { target: { hard: 10, veryHard: 14 }, disabled: [] };
 const otherSettings = [
-  defaults,
-  { ...defaults, disabled: ['english.adverb'] },
+  all,
+  { ...all, disabled: ['english.adverb'] },
   { target: { hard: 1, veryHard: 2 }, disabled: [] },
 ];
 
 /** A document that somebody writes. */
 export class Writing {
-  settings = defaults;
+  settings = all;
   constructor(isLong) {
     this.blocks = Array.from({ length: 1 + below(4) }, () =>
       paragraph(someText(3))

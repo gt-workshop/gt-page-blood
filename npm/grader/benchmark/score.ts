@@ -1,19 +1,24 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { BuiltInType, ReadabilityResult } from '../src/types.ts';
+import type { ReadabilityResult, RuleType } from '../src/types.ts';
 import { expectedIssues, type Example } from './corpus.ts';
 
-type Analyze = (text: string) => ReadabilityResult;
+// Labels can also cover checks that are off by default.
+type CheckType = Finding['type'] | `english.${RuleType}`;
+type Report = Omit<ReadabilityResult, 'issues'> & {
+  issues: { type: CheckType; range: Finding['range'] }[];
+};
+type Analyze = (text: string) => Report;
 type Split = (text: string) => string[];
 type Failure = { check: string; expected: unknown; actual: unknown };
 
 type Finding = ReadabilityResult['issues'][number];
 type Order = 'correct' | 'tied' | 'reversed';
 
-function position({ type, range }: Finding) {
+function position({ type, range }: Report['issues'][number]) {
   return [type, range.start, range.end].join('/');
 }
 
-function matchCounts(expected: Finding[], actual: Finding[]) {
+function matchCounts(expected: Report['issues'], actual: Report['issues']) {
   // Consume each label once. A partial overlap still counts as a miss.
   const missing = new Map(expected.map((issue) => [position(issue), issue]));
   const extra = actual.filter((issue) => !missing.delete(position(issue)));
@@ -34,10 +39,7 @@ function matchCounts(expected: Finding[], actual: Finding[]) {
   };
 }
 
-function metrics({
-  counts: { letters, words, sentences },
-  score,
-}: ReadabilityResult) {
+function metrics({ counts: { letters, words, sentences }, score }: Report) {
   return { letters, words, sentences, score };
 }
 
@@ -55,7 +57,7 @@ export function evaluate(row: Example, analyze: Analyze, split: Split) {
     check('segments', row.segments, split(row.text));
   const labels = expectedIssues(row);
   const rules = row.check?.map((local) => {
-    const type: BuiltInType =
+    const type: CheckType =
       local === 'hard' || local === 'veryHard'
         ? `difficulty.${local}`
         : `english.${local}`;

@@ -16,7 +16,8 @@ export interface Dialect extends DialectWording {
 
 /** Build an English configuration from the shared words and a dialect's own. */
 export function defineEnglish({ locale, terms, ...wording }: Dialect) {
-  const { rules, ruleNamespace, compileRules } = createRules(wording);
+  const { rules, optionalRules, ruleNamespace, compileRules } =
+    createRules(wording);
   const sentence = createSentenceGrade(terms);
   return Object.freeze({
     locale,
@@ -26,11 +27,14 @@ export function defineEnglish({ locale, terms, ...wording }: Dialect) {
       sentence,
       compileRules,
       ...Object.values(rules),
+      ...Object.values(optionalRules),
     ]),
     normalizeWord,
     scoring: Object.freeze({ sentence }),
     difficulty,
     rules,
+    /** Checks that are off by default. Add them to `rules` to run them. */
+    optionalRules,
     compileRules,
   });
 }

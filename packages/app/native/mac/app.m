@@ -114,6 +114,10 @@ uint32_t gt_app_pointers(void) { return 1; }
 // Nobody touches a Mac's screen.
 void gt_app_keyboard(uint64_t window, bool comes) { (void)window, (void)comes; }
 double gt_app_covered(uint64_t window) { return (void)window, 0; }
+// Nothing in our window looks like one of the system's own.
+uint64_t gt_app_font(uint8_t *name, size_t room) { return (void)name, (void)room, 0; }
+double gt_app_letters(void) { return 12; }
+bool gt_app_is_dark(void) { return false; }
 // A Mac lets every app come to the front.
 void gt_app_let_front(void) {}
 

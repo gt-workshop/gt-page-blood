@@ -1,4 +1,4 @@
-// Compares grades and sessions with gt-grader 0.0.1, the last version in TypeScript, for random texts, settings and edits.
+// Compares grades and sessions with the original's gt-grader, which is in TypeScript, for random texts, settings and edits.
 // `pnpm compare:grader` does that at length for the npm packages, which are made of the same parts.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -9,10 +9,12 @@ import { after, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Grader } from 'gt-grader-typescript';
 import {
+  adverb,
   defaultPlugins,
   sentenceDifficulty,
 } from 'gt-grader-typescript/plugins';
 import { Chance } from '../../../tools/bloodjs/test/chance.mts';
+import { corpus, nearMisses } from './texts.mjs';
 
 const root = fileURLToPath(new URL('../../..', import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), 'grader-'));
@@ -57,7 +59,13 @@ const some = (count, from) =>
   Array.from({ length: below(count) }, () => pick(from)).join(
     from === PARTS ? '' : ' '
   );
-const sample = () => (below(3) ? some(12, SENTENCES) : some(40, PARTS));
+const nearMiss = nearMisses(corpus());
+const sample = () =>
+  pick([
+    () => some(12, SENTENCES),
+    () => some(40, PARTS),
+    () => Array.from({ length: below(6) }, () => nearMiss(below)).join(' '),
+  ])();
 /** A place in a text, not inside a character. */
 const place = (text, from = 0) => {
   const i = from + below(text.length - from + 1);
@@ -80,13 +88,13 @@ function grader() {
     return [
       {
         difficulty: { hard: 10, veryHard: 14, minWords: 12 },
-        rules: fast.allRules(),
+        rules: fast.usualRules(),
       },
       new Grader(),
     ];
   const hard = 1 + below(17);
   const veryHard = hard + 1 + below(18 - hard);
-  const own = defaultPlugins.filter(
+  const own = [...defaultPlugins, adverb()].filter(
     ({ name }) => name !== 'difficulty' && below(4)
   );
   const plugins = below(5)
@@ -116,7 +124,7 @@ const plain = ({ score, counts, issues }, text = '') => ({
   ),
 });
 
-test('grades are those of gt-grader 0.0.1', () => {
+test("grades are those of the original's grader", () => {
   for (let i = 0; i < 400; i++) {
     const [settings, original] = grader();
     const text = sample();
@@ -142,7 +150,7 @@ test('grades are those of gt-grader 0.0.1', () => {
   }
 });
 
-test('sessions keep up with edits as those of gt-grader 0.0.1 do', () => {
+test("sessions keep up with edits as those of the original's grader do", () => {
   for (let i = 0; i < 60; i++) {
     const [settings, original] = grader();
     const session = original.createSession();

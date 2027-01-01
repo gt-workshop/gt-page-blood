@@ -4,7 +4,7 @@ Choose which writing suggestions to show and reuse those settings across drafts.
 
 ## Select checks
 
-By default, gt-grader runs every check available for the input language. To choose which issues to flag, pass a list of plugins to the grader.
+By default, gt-grader runs every check for US English except `adverb`. To choose which issues to flag, pass a list of plugins to the grader.
 
 ```ts
 import { Grader } from 'gt-grader';
@@ -17,7 +17,7 @@ console.log(result.issues);
 // [{ type: 'english.passive', range: { start: 10, end: 31 } }]
 ```
 
-The grader flags “were quickly approved” and skips the separate adverb suggestion for “quickly”. Use `plugins: []` for scoring alone. You can also import `defaultPlugins` from `gt-grader/plugins` and filter the US English list by plugin name. Explicit plugins run for any locale.
+The default checks flag adverbs only when they add mere emphasis, such as “very”, or prop up a weak verb, as in “ran quickly”. To flag the rest, use `plugins: [...defaultPlugins, adverb()]`. Use `plugins: []` for scoring alone. You can also import `defaultPlugins` from `gt-grader/plugins` and filter the US English list by plugin name. Explicit plugins run for any locale.
 
 ## Configure sentence difficulty
 

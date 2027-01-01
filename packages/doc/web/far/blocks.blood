@@ -1,0 +1,108 @@
+/// Which blocks of a document are where.
+namespace doc.web.far
+
+/// Blocks from one index up to another.
+@derive(Copy, Eq)
+priv struct Blocks { from: u64, to: u64 }
+
+/// Whether the document can be seen at all, so that something in it has a size.
+priv fn is_shown(v: doc.web.View) -> bool { v.dom().rect().height > 0.0 }
+
+/// The blocks that are less than so many windows above or below the one that people see.
+priv fn blocks_within(v: doc.web.View, windows: f64) -> Blocks {
+    let .Some(tree) = v.tree() else { return Blocks { from: 0, to: 0 } }
+    let height = js.window_height()
+    blocks_between(tree, -windows * height, (windows + 1.0) * height)
+}
+/// The blocks that reach into the room between two heights, which count from the top of the window.
+priv fn blocks_between(tree: doc.web.Part, top: f64, bottom: f64) -> Blocks {
+    let from = first_block(tree, 0) { r => r.bottom > top }
+    Blocks { from, to: first_block(tree, from) { r => r.top >= bottom } }
+}
+/// The first block from an index on for which something is true that is true for all after it too.
+priv fn first_block(tree: doc.web.Part, from: u64, is_so: |js.Rect| -> bool) -> u64 {
+    let (low, high) = (from, tree.count())
+    while low < high {
+        let middle = (low + high) / 2
+        if is_so(tree.child(middle).dom().rect()) { high = middle } else { low = middle + 1 }
+    }
+    low
+}
+/// Those that are left out.
+priv fn blocks_out(v: doc.web.View, blocks: Blocks) -> Vec<doc.web.Part> { [t for t in all_of(v, blocks) if is_out(t)] }
+/// Those that are laid out.
+priv fn blocks_in(v: doc.web.View, blocks: Blocks) -> Vec<doc.web.Part> { [t for t in all_of(v, blocks) if !is_out(t)] }
+priv fn all_of(v: doc.web.View, blocks: Blocks) -> Vec<doc.web.Part> {
+    let .Some(tree) = v.tree() else { return [] }
+    [tree.child(i) for i in blocks.from..std.num.min(blocks.to, tree.count())]
+}
+priv fn is_out(t: doc.web.Part) -> bool { t.dom().has_class("far") }
+
+/// So many blocks are more than a key can go over, unless it goes to an end of the document.
+priv const REACH: u64 = 30
+/// So many blocks before one and after it.
+priv fn around(at: u64, many: u64) -> Blocks { Blocks { from: at - std.num.min(at, many), to: at + many + 1 } }
+priv fn both_ends(v: doc.web.View) -> [Blocks; 2] {
+    let count = if v.tree() is .Some(tree) { tree.count() } else { 0 }
+    [Blocks { from: 0, to: REACH }, Blocks { from: count - std.num.min(REACH, count), to: count }]
+}
+/// The index of the block that a position is in, or after.
+priv fn index_at(v: doc.web.View, pos: u64) -> u64 {
+    let .Some(tree) = v.tree() else { return 0 }
+    let end: u64 = 0
+    for i in 0..tree.count() {
+        end += tree.child(i).size()
+        if pos < end { break i }
+    } else { tree.count() }
+}
+/// Where a block starts in the document.
+priv fn start_of(tree: doc.web.Part, at: u64) -> u64 {
+    let start: u64 = 0
+    for i in 0..at { start += tree.child(i).size() }
+    start
+}
+/// The index of a block.
+priv fn index_of(tree: doc.web.Part, block: js.Node) -> Option<u64> {
+    for i in 0..tree.count() { if tree.child(i).dom().same(block) { break .Some(i) } } else { .None }
+}
+/// The block that a node of the page is in.
+priv fn block_around(v: doc.web.View, n: js.Node) -> Option<js.Node> {
+    let dom = v.dom()
+    let at = n
+    loop {
+        let parent = at.parent()?
+        if parent.same(dom) { return .Some(at) }
+        at = parent
+    }
+}
+
+/// Something that somebody sees, and where it is, so that it can stay there while blocks above the window get another
+/// height.
+///
+/// Most browsers see to that by themselves, but Safari doesn't always: once the text has moved to one side, as in a
+/// window that got another width, it soon gives up for three seconds.
+@derive(Copy)
+struct Held { block: Option<js.Node> = .None, top: f64 = 0.0 }
+priv fn hold(v: doc.web.View) -> Held {
+    let .Some(tree) = v.tree() else { return Held {} }
+    let at = first_block(tree, 0) { r => r.bottom > 0.0 }
+    if at == tree.count() { return Held {} }
+    let block = tree.child(at).dom()
+    Held { block: .Some(block), top: block.rect().top }
+}
+/// Scrolls by as much as it has moved, and by what the last step has left. Browsers scroll by whole pixels of the
+/// screen, so less than one is left again, which this gives.
+fn Held.put_back(h: Held, rest: f64) -> f64 {
+    let .Some(block) = h.block else { return 0.0 }
+    let moved = block.rect().top - h.top + rest
+    // With half a pixel it would go back and forth.
+    if std.f64.abs(moved) < 0.75 { return moved }
+    if scroller_around(block) is .Some(n) { n.set_scroll_top(n.scroll_top() + moved.round()) }
+    moved - moved.round()
+}
+/// What is scrolled of all that is around a part of the page.
+priv fn scroller_around(n: js.Node) -> Option<js.Node> {
+    let at = n.parent()?
+    while !(at.is_element() && at.scroll_top() > 0.0) { at = at.parent()? }
+    .Some(at)
+}

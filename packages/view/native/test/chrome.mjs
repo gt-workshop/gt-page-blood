@@ -99,8 +99,11 @@ async function openPage(context) {
       const mouse = { x: 0, y: 0, clicks: 1, pressed: 0, fingers };
       for (const step of session.steps) {
         const isPicture = step.kind === 'picture';
+        const wasDown = mouse.isDown;
         if (!isPicture) await act(page, devtools, step, mouse);
         seen.push(await page.evaluate(look));
+        seen.at(-1).isHeld =
+          (wasDown || mouse.isDown) && performance.now() - mouse.since > HOLDS;
         if (isPicture) seen.at(-1).picture = await takePicture(devtools);
         if (problems.length > 0)
           throw new Error(`The page failed: ${problems.join('; ')}`);
@@ -138,6 +141,8 @@ const point = (devtools, type, at, more) =>
     ...more,
   });
 const BUTTONS = ['left', 'middle', 'right'];
+/** After so many milliseconds under the same press, a bar goes on by itself. */
+const HOLDS = 250;
 /** The window of the system counts in sixteenths of a point. */
 const told = (n) => Math.trunc(n * 16) / 16;
 
@@ -194,22 +199,22 @@ async function act(page, devtools, step, mouse) {
           modifiers,
           ...(mouse.isDown ? { button: 'left', buttons: 1, timestamp } : {}),
         });
-      if (step.what === 'down') mouse.clicks = step.clicks;
+      const goesDown = step.what !== 'up';
+      if (goesDown)
+        Object.assign(mouse, { clicks: step.clicks, since: performance.now() });
       mouse.isDown = step.what === 'down';
-      if (mouse.isDown && !isThere)
+      if (goesDown && !isThere)
         await point(devtools, 'mouseMoved', mouse, { modifiers });
-      return point(
-        devtools,
-        mouse.isDown ? 'mousePressed' : 'mouseReleased',
-        mouse,
-        {
-          button,
-          buttons: mouse.isDown ? [1, 4, 2][step.button] : 0,
+      const turn = (type, buttons) =>
+        point(devtools, type, mouse, {
+          ...{ button, buttons, modifiers, timestamp },
           clickCount: mouse.clicks,
-          modifiers,
-          timestamp,
-        }
-      );
+        });
+      // With both, neither waits for the other.
+      return Promise.all([
+        goesDown && turn('mousePressed', [1, 4, 2][step.button]),
+        !mouse.isDown && turn('mouseReleased', 0),
+      ]);
     }
     case 'wheel':
       return point(devtools, 'mouseWheel', mouse, {

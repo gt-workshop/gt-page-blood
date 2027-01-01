@@ -12,7 +12,7 @@ export const root = fileURLToPath(new URL('../../../..', import.meta.url));
 const app = realpathSync(join(root, 'apps/page'));
 const here = (path) => fileURLToPath(new URL(path, import.meta.url));
 
-/** The libraries for driving browsers and for putting modules together are installed for the desktop app. */
+/** What puts modules together is installed for the desktop app. The tests of the native view use it too. */
 export const require = createRequire(join(root, 'apps/desktop/package.json'));
 
 /** The random documents and edits of other tests use the original's libraries, which the page finds in another way. */

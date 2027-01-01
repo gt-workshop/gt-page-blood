@@ -217,6 +217,15 @@ test('what can come later does once the browser has painted', async (t) => {
   assert.equal(heard(page), 'g59.99 click,late g59.99');
 });
 
+test('what nobody sees at first comes later, however little there is', async () => {
+  const hidden = group('b');
+  hidden[0].given.push(['hidden', '']);
+  const { page } = open([...group('a'), ...hidden]);
+  assert.deepEqual(page.children.map(isEmpty), [false, true]);
+  assert.ok(await paint());
+  assert.deepEqual(page.children.map(isEmpty), [false, false]);
+});
+
 test('a page that changes before all of it is there is the same as a new one', async (t) => {
   const roll = dice(seedOr(1));
   countTime(t);

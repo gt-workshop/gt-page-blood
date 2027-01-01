@@ -1,55 +1,56 @@
 /// How large the text of the document is where it has no size of its own.
 namespace doc.native
 
-/// The size of the letters between two positions, and in which document and how much room that is right.
+/// What somebody has found out about the size of letters, and in which document and how much room that is right.
 @derive(doc.Holder)
 struct Sizes {
     doc: doc.Node
     window: styles.Window
     width: f64
-    from: u64
-    to: u64
-    found: Map<u64, f64>
+    found: Map<u64, f64> = Map.new()
+    /// How much of the document was looked at for that.
+    seen: u64 = 0
     /// Whether the window had its looks then. Without them this can be wrong as soon as it is laid out again.
     is_sure: bool
     /// Whether nobody has asked [[View.has_new_sizes]] since.
     is_new: bool = true
 }
+/// How much of a document is looked at together at least, in text units.
+priv const PIECE: u64 = 1000
 
-/// Finds out how large all letters are that are selected, which has to come before [[View.usual_size]]. Somebody can select a
-/// long document as a whole, and most of it was never laid out then.
-pub fn View.measure_selected(mut v: View, p: doc.Pool, mut screen: view.native.Screen) needs { lines.Measure } {
-    let (from, to) = (v.shown.selection.from(), v.shown.selection.to())
-    let s = match move v.sizes.take() {
-        .Some(old) if old.is_right_for(v) && from <= old.to && to >= old.from => old
-        _ => Sizes {
-            doc: v.shown.doc, window: v.window, width: v.width, from: to, to: from, found: Map.new(), is_sure: screen.is_settled()
-        }
+/// How large the text at a position is without a size of its own, in whole points, if that is known. Somebody can select a
+/// long document as a whole, and most of it was never laid out then. So this goes on through what is selected only as far as
+/// somebody asks, each time through as much again.
+pub fn View.usual_size(mut v: View, p: doc.Pool, mut screen: view.native.Screen, pos: u64) -> Option<f64> needs { lines.Measure } {
+    let s = v.take_sizes(screen)
+    if !s.found.contains(pos) {
+        let around = doc.native.paper.Around { pool: p, families: screen.layout.families(), window: v.window }
+        let to = std.num.max(pos, std.num.min(pos + std.num.max(s.seen, PIECE), v.shown.selection.to()))
+        if !v.paper.find_sizes(mut screen.looks, around, pos, to, mut s.found) { return .None }
+        s.seen += to - pos
     }
-    // While somebody selects more and more, only what is new has to be looked at.
-    let parts: Vec<(u64, u64)> = if s.found.is_empty() { [(from, to)] } else { [(a, b) for (a, b) in [(from, s.from), (s.to, to)] if a < b] }
-    let around = doc.native.paper.Around { pool: p, families: screen.layout.families(), window: v.window }
-    for (a, b) in parts { if !v.paper.find_sizes(mut screen.looks, around, a, b, mut s.found) { return } }
-    s.from = std.num.min(from, s.from)
-    s.to = std.num.max(to, s.to)
-    if !parts.is_empty() { s.is_new = true }
+    let known = s.found.lookup(pos)
     v.sizes = .Some(move s)
+    let size = if known is .Some(px) { px } else {
+        screen.looks.look_at(v.paper.look_at(screen.looks, pos, .After)?).style.letters.size
+    }
+    .Some(doc.whole_points(size))
 }
-priv fn Sizes.is_right_for(s: Sizes, v: View) -> bool {
-    s.is_sure && s.doc == v.shown.doc && s.window == v.window && s.width == v.width
-}
-/// Whether [[View.measure_selected]] has found out anything since somebody asked this last. Only what shows the sizes asks it,
+/// Whether [[View.usual_size]] can say something else than when somebody asked this last. Only what shows the sizes asks it,
 /// so that nothing new gets lost on the way there.
-pub fn View.has_new_sizes(mut v: View) -> bool {
-    let .Some(s) = move v.sizes.take() else { return false }
+pub fn View.has_new_sizes(mut v: View, screen: view.native.Screen) -> bool {
+    let s = v.take_sizes(screen)
     let is_new = std.mem.replace(mut s.is_new, false)
     v.sizes = .Some(move s)
     is_new
 }
-/// How large the text at a position is without a size of its own, in whole points, if that is known.
-pub fn View.usual_size(v: View, screen: view.native.Screen, pos: u64) -> Option<f64> {
-    let size = if v.sizes is .Some(s) && s.found.lookup(pos) is .Some(px) { px } else {
-        screen.looks.look_at(v.paper.look_at(screen.looks, pos, .After)?).style.letters.size
+/// What is known of the sizes, which is nothing in another document, or once the text has more or less room.
+priv fn View.take_sizes(mut v: View, screen: view.native.Screen) -> Sizes {
+    match move v.sizes.take() {
+        .Some(old) if old.is_right_for(v, screen) => old
+        _ => Sizes { doc: v.shown.doc, window: v.window, width: v.width, is_sure: screen.is_settled() }
     }
-    .Some(doc.whole_points(size))
+}
+priv fn Sizes.is_right_for(s: Sizes, v: View, screen: view.native.Screen) -> bool {
+    (s.is_sure || !screen.is_settled()) && s.doc == v.shown.doc && s.window == v.window && s.width == v.width
 }

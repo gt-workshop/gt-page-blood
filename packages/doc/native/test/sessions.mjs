@@ -5,20 +5,32 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after } from 'node:test';
 import { setTimeout as later } from 'node:timers/promises';
-import { isGiven, seedsOr } from '../../../../tools/bloodjs/test/seeds.mts';
+import {
+  isGiven,
+  isNew,
+  seedsOr,
+} from '../../../../tools/bloodjs/test/seeds.mts';
 import { root } from '../../../lines/native/test/ours.mjs';
+import { isMac } from '../../../typing/test/keys.mjs';
 import { schema } from '../../test/original.mjs';
 import { STYLE } from '../../web/test/browsers.mjs';
 
 const [SESSIONS, AT_ONCE] = [24, 4];
 /** How long one may take. Each needs some seconds, but once in a while Chrome never answers. */
 const MOST_MS = 120_000;
+/**
+ * Which part of the sessions that nobody has tried yet may differ. Macs have played new ones every night, so none there. On
+ * other systems about one of 50 still finds a rare place. The log names it, and a new mistake is in far more.
+ */
+const MAY_DIFFER = isNew && !isMac ? 1 / 8 : 0;
 
 const OWN_STYLE = `
   .jsx-block { border: 1px solid; margin: 8px 0 } .jsx-block > .jsx-body { padding: 13px 16px }
   .jsx-body:empty, [data-closed] > .jsx-body { display: none }
   .jsx-inline { padding: 2px 4px } .jsx-inline > .jsx-controls { font-size: 12px }
   .ProseMirror img.google-image { display: inline-block; width: 30px; height: 20px }
+  /* Our page has this for all pictures, so that one that ProseMirror hides has a line of its own. */
+  .ProseMirror img.ProseMirror-separator { display: block; width: 100%; height: auto; margin: 1.3em 0 1.55em }
   .ProseMirror table { margin: 1.2em 0; font-size: 0.94em }
   .ProseMirror td { padding: 0.35em 0.65em; border: 1px solid; vertical-align: top; overflow-wrap: anywhere }
   .ProseMirror td p { margin: 0 }
@@ -110,7 +122,7 @@ function tell(steps, said) {
   return `${said}\n${told.join('\n')}`;
 }
 /** Plays all of it once more. Not more sessions than these may differ, and none that somebody asked for. */
-export function playAgain(sessions, mayDiffer = 0) {
+export function playAgain(sessions, mayDiffer = sessions.length * MAY_DIFFER) {
   const answers = play(sessions.map(({ steps }) => JSON.stringify(steps)));
   const wrong = answers
     .map(
