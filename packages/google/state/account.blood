@@ -1,0 +1,127 @@
+/// The person's account at Google: signing in and out, and noticing that it has ended.
+namespace google
+
+/// Lets GT Page into the person's documents, for as long as Google allows it.
+struct Account {
+    token: Option<Token> = .None
+    /// Tells it apart from those before. What Google says to another one comes too late.
+    number: u32 = 0
+    /// Whether its time was over when somebody last looked.
+    has_ended: bool = false
+}
+
+/// Something that takes a while, and that the person waits for.
+@derive(Copy)
+struct Errand { what: Step, from: Option<u32>, tag: u32 }
+@derive(Copy)
+priv enum Step {
+    SignIn
+    /// Looking for what has changed since the access ended.
+    CatchUp
+    /// Choosing a document in Google's window, and opening it.
+    Choose
+    Open
+    List
+    /// Saving a copy of what the editor showed then.
+    Copy(doc.Node)
+    Disconnect
+}
+
+/// The job that asks the person for something.
+priv const SIGN_IN: str = "google sign-in"
+
+/// Whether the person is signed in.
+pub fn State.is_connected(s: State) -> bool { s.account.token is .Some(t) && t.is_valid(s.now) }
+
+/// The token, as long as it can be used.
+fn State.live_token(s: State) -> Option<Token> { if s.is_connected() { s.account.token.clone() } else { Option.None } }
+priv fn State.set_token(mut s: State, move token: Option<Token>) {
+    s.account = Account { token, number: s.account.number + 1 }
+}
+
+/// Whether an answer comes too late, because there is another account now. Google can also say in it that the access has
+/// ended before its time.
+fn State.is_late(mut s: State, account: u32, trouble: Option<Trouble>) -> bool {
+    if account != s.account.number { return true }
+    if trouble is .Some(.Expired) && s.is_connected() { s.set_token(.None) }
+    false
+}
+/// Lets the session say why nothing goes on any more, at the moment when the time of the access is over.
+fn State.notice_end(mut s: State) {
+    if s.account.has_ended || s.account.token is .None || s.is_connected() { return }
+    s.account.has_ended = true
+    s.session.expire(s.now)
+}
+
+// What the person waits for.
+
+/// Starts something, which takes away what went wrong before. Gives the number for the answer.
+fn State.begin(mut s: State, move what: Step, from: Option<u32>) -> u32 {
+    let tag = s.next_tag()
+    s.errand = .Some(Errand { what, from, tag })
+    s.error = .None
+    tag
+}
+/// Goes on with the next part of it.
+priv fn State.go_on_to(mut s: State, move what: Step, from: Option<u32>) -> u32 {
+    let tag = s.next_tag()
+    s.errand = .Some(Errand { what, from, tag })
+    tag
+}
+/// Ends it because something went wrong.
+fn State.fail_errand(mut s: State, move why: Notice) {
+    if std.mem.replace(mut s.errand, .None) is .Some(own) { s.report(own.from, move why) }
+}
+
+/// Signs in again. The document stays as it is, and then follows what has changed.
+fn State.reconnect(mut s: State, from: Option<u32>, mut todo: Todo) {
+    if s.is_busy() { return }
+    let tag = s.begin(.SignIn, from)
+    s.ask_person(tag, Task {}, mut todo)
+}
+/// Asks the person for something in Google's window.
+fn State.ask_person(s: State, tag: u32, move task: Task, mut todo: Todo) {
+    todo.asks.push(.DoAs { name: SIGN_IN, job: s.job(.Ask { tag, task: move task }) })
+}
+/// Whether the person can end a sign-in that goes on.
+pub fn State.is_signing_in(s: State) -> bool { s.errand is .Some(own) && own.what is .SignIn }
+fn State.cancel_sign_in(mut s: State, mut todo: Todo) {
+    if !s.is_signing_in() { return }
+    todo.asks.push(.Stop(SIGN_IN))
+    s.errand = .None
+}
+
+/// The person has answered, for somebody who waits with this number.
+fn State.granted(mut s: State, tag: u32, move grant: Grant, mut todo: Todo) {
+    let is_errand = s.errand is .Some(own) && own.tag == tag
+    let is_link = s.link is .Some(l) && l.tag == tag
+    if !is_errand && !is_link { return }
+    if grant.token is .Some(token) { s.set_token(.Some(token.clone())) }
+    if is_link { return s.granted_link(grant, mut todo) }
+    if grant.trouble is .Some(why) { s.fail_errand(.Trouble(why)) } else { s.use_grant(grant, mut todo) }
+}
+priv fn State.use_grant(mut s: State, grant: Grant, mut todo: Todo) {
+    let .Some(own) = std.mem.replace(mut s.errand, .None) else { return }
+    if own.what is .SignIn && grant.token is .Some(_) {
+        let tag = s.go_on_to(.CatchUp, own.from)
+        s.session.refresh(true, tag, s.now, mut todo.session)
+    } else if grant.file is .Some(id) {
+        let tag = s.go_on_to(.Open, own.from)
+        s.session.open(id, .None, tag, mut todo.session)
+    }
+}
+
+/// Gives the access back. Without one there is nothing to wait for.
+fn State.disconnect(mut s: State, from: Option<u32>, mut todo: Todo) {
+    let tag = s.begin(.Disconnect, from)
+    let job = s.job(.Revoke(tag))
+    let had_token = s.account.token is .Some(_)
+    s.set_token(.None)
+    if had_token { todo.asks.push(.Do(move job)) } else { s.revoked(tag, .None) }
+}
+fn State.revoked(mut s: State, tag: u32, trouble: Option<Trouble>) {
+    if !(s.errand is .Some(own) && own.tag == tag) { return }
+    if trouble is .Some(why) { return s.fail_errand(.Trouble(why)) }
+    s.errand = .None
+    s.show_nothing()
+}

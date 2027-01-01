@@ -26,7 +26,7 @@ pub fn edit(mut a: App, content: str, now: f64) {
 pub fn discard(mut a: App) { a.session.discard() }
 pub fn forget_comments(mut a: App) { a.session.forget_comments() }
 pub fn poll(mut a: App, tag: u32, now: f64) { a.session.poll(tag, now, mut a.steps) }
-pub fn refresh(mut a: App, is_forced: bool, now: f64) { a.session.refresh(is_forced, now, mut a.steps) }
+pub fn refresh(mut a: App, is_forced: bool, now: f64) { a.session.refresh(is_forced, 0, now, mut a.steps) }
 pub fn save(mut a: App, now: f64) { let _ = a.session.save(mut a.pool, now, mut a.steps) }
 pub fn flush(mut a: App, tag: u32, now: f64) { a.session.flush(mut a.pool, tag, now, mut a.steps) }
 pub fn save_at(a: App) -> Option<f64> { a.session.save_at() }
