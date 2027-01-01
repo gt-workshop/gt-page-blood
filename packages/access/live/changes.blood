@@ -1,0 +1,168 @@
+/// What has happened to the things in a window, as far as a screen reader wants to hear of it at once. It's the same that
+/// Chrome notices about the things in a page.
+namespace access.live
+
+/// What can happen to a thing. What happens to one at the same time is told in this order.
+@derive(Copy, Eq, Ord, Show)
+pub enum What {
+    /// Another one of its items is the active one, while the focus stays on it.
+    Active
+    /// It has just come, and everybody should hear it at once.
+    Alert
+    Busy
+    Checked
+    Collapsed
+    Expanded
+    Invalid
+    /// It is told without being asked, and something in it is new or says something else.
+    Live
+    /// The same kind of thing has just come.
+    LiveBegins
+    /// It is the active item of a menu now.
+    Reached
+    /// It is a menu that has just opened.
+    Opened
+    /// It has another name, or it is a text that says something else.
+    Named
+    /// It stands for another number.
+    Moved
+    /// More or fewer of its rows are in sight.
+    Rows
+    /// Other items in it are selected.
+    Selected
+    /// It is a `select` in which something else is chosen.
+    Chosen
+    /// It is a field that holds another text, or a new one.
+    Written
+}
+
+@derive(Copy, Eq, Show)
+pub struct Change { pub thing: u32, pub what: What }
+
+/// How a field got its new text: at a place in that text, in bytes, `new` stands instead of `gone`.
+@derive(Eq, Show)
+pub struct Edit { pub thing: u32, pub at: u64 = 0, pub gone: str = "", pub new: str = "" }
+
+/// All that has happened since somebody asked last.
+pub struct News {
+    /// In the order of the things in the window.
+    pub changes: Vec<Change> = []
+    pub edits: Vec<Edit> = []
+    /// How many menus have closed.
+    pub closed: u32 = 0
+}
+pub fn Register.take_news(mut r: Register) -> News { std.mem.replace(mut r.news, News {}) }
+
+/// Notes what is different now. `before` has the things from before under their numbers, `numbers` those that are there now in
+/// their order, and `gone` the others.
+fn Register.note(mut r: Register, before: [Entry], numbers: [u32], gone: [u32]) {
+    let found: Vec<Change> = []
+    for at in numbers {
+        let was: view Entry = before[at.to_u64()]
+        if was.node == view.NOWHERE { r.note_new(at, mut found) } else { r.note_kept(at, was, mut found) }
+        if r.selects(at) != (was.thing.state.selected is .Yes) && r.around(at, holds_choices) is .Some(list) {
+            found.push(Change { thing: list, what: .Selected })
+        }
+        let thing: view access.Thing = r.thing(at)
+        if thing.role.is_text_field() && thing.value != was.thing.value { r.news.edits.push(edit_of(at, was.thing.value, thing.value)) }
+    }
+    let order: Vec<u32> = Vec.filled(r.entries.len(), 0)
+    for i in 0..numbers.len() { order[numbers[i].to_u64()] = i.to_u32() }
+    found.sort_by({ a, b => (order[a.thing.to_u64()], a.what).cmp((order[b.thing.to_u64()], b.what)) })
+    for i in 0..found.len() {
+        if i > 0 && found[i] == found[i - 1] { continue }
+        // What has just come is told as a whole.
+        if found[i].what is .Live && found.any({ one => one.thing == found[i].thing && one.what is .Alert | .LiveBegins }) { continue }
+        r.news.changes.push(found[i])
+    }
+    for at in gone { if before[at.to_u64()].thing.role is .Menu { r.news.closed += 1 } }
+}
+
+priv fn Register.note_new(r: Register, at: u32, mut found: Vec<Change>) {
+    let t = r.thing(at)
+    if is_alert(t) {
+        found.push(Change { thing: at, what: .Alert })
+    } else if t.state.live is .Silent { r.note_live(at, mut found) } else { found.push(Change { thing: at, what: .LiveBegins }) }
+    // The menus of a window that nobody knew before don't open now.
+    if t.role is .Menu && !r.bones.is_empty() { found.push(Change { thing: at, what: .Opened }) }
+    if t.role.is_text_field() { found.push(Change { thing: at, what: .Written }) }
+}
+
+priv fn Register.note_kept(r: Register, at: u32, before: Entry, mut found: Vec<Change>) {
+    let was: view access.Thing = before.thing
+    let now: view access.Thing = r.thing(at)
+    let (a, b) = (was.state, now.state)
+    let say = Vec<What>.new()
+    let active = r.tied(at, .Active)
+    if active != [tie.to for tie in before.ties if tie.why is .Active] {
+        say.push(.Active)
+        for item in active { if is_menu_item(r.thing(item).role) { found.push(Change { thing: item, what: .Reached }) } }
+    }
+    if is_alert(now) && !is_alert(was) { say.push(.Alert) }
+    if a.is_busy != b.is_busy { say.push(.Busy) }
+    if a.checked != b.checked { say.push(.Checked) }
+    if (a.expanded is .Yes) != (b.expanded is .Yes) && !(b.expanded is .Never) {
+        say.push(if b.expanded is .Yes { .Expanded } else { .Collapsed })
+        if now.role is .Row | .TreeItem && r.around(at, holds_rows) is .Some(rows) { found.push(Change { thing: rows, what: .Rows }) }
+    }
+    if a.is_invalid != b.is_invalid { say.push(.Invalid) }
+    if a.live is .Silent && !(b.live is .Silent) && !is_alert(now) { say.push(.LiveBegins) }
+    if was.name != now.name && !r.is_told_by_its_name(at) {
+        say.push(.Named)
+        r.note_live(at, mut found)
+    }
+    if was.role.is_text_field() && now.role.is_text_field() {
+        if was.value != now.value { say.push(.Written) }
+    } else if now.role is .Select {
+        if was.value != now.value { say.push(.Chosen) }
+    } else if now.range is .Some(_) && (number(was) != number(now) || was.value != now.value) { say.push(.Moved) }
+    for what in say { found.push(Change { thing: at, what }) }
+}
+
+/// Whether nobody reads this text itself, because it is the name of what it's in.
+priv fn Register.is_told_by_its_name(r: Register, at: u32) -> bool {
+    let up = r.parent(at)
+    r.thing(at).role is .Text && up != view.NOWHERE && r.is_only_named(up)
+}
+
+/// Something is new or says something else. People hear of that if it is in something that is told without being asked.
+priv fn Register.note_live(r: Register, at: u32, mut found: Vec<Change>) {
+    let up = at
+    while up != view.NOWHERE && r.thing(up).state.live is .Silent { up = r.parent(up) }
+    if up != view.NOWHERE && !r.thing(up).state.is_busy { found.push(Change { thing: up, what: .Live }) }
+}
+
+priv fn number(t: access.Thing) -> f64 { if t.range is .Some(r) { r.now } else { 0.0 } }
+priv fn Register.selects(r: Register, at: u32) -> bool { r.thing(at).state.selected is .Yes }
+
+/// The closest thing of a kind around another one, which can be that one itself.
+priv fn Register.around(r: Register, at: u32, is_wanted: |access.Role| -> bool) -> Option<u32> {
+    let up = at
+    while up != view.NOWHERE {
+        if is_wanted(r.thing(up).role) { return .Some(up) }
+        up = r.parent(up)
+    }
+    .None
+}
+priv fn holds_rows(r: access.Role) -> bool { r is .Grid | .Table | .Tree }
+priv fn holds_choices(r: access.Role) -> bool {
+    r is .ComboboxGroup | .ComboboxButton | .Grid | .ListBox | .Menu | .MenuBar | .RadioGroup | .TabList | .Toolbar | .Tree
+}
+priv fn is_alert(t: access.Thing) -> bool { t.role is .Alert | .AlertDialog }
+priv fn is_menu_item(r: access.Role) -> bool { r is .MenuItem | .MenuItemCheckbox | .MenuItemRadio | .SelectOption }
+
+/// Compares two texts, as if something was put in or taken out at one place only. All white space counts as the same.
+fn edit_of(thing: u32, was: str, now: str) -> Edit {
+    let (a, b) = (0u64, 0u64)
+    while a < was.len() && b < now.len() && is_same(chars.at(was, a), chars.at(now, b)) {
+        a += chars.width(chars.at(was, a))
+        b += chars.width(chars.at(now, b))
+    }
+    let (i, j) = (was.len(), now.len())
+    while i > a && j > b && is_same(chars.before(was, i), chars.before(now, j)) {
+        i -= chars.width(chars.before(was, i))
+        j -= chars.width(chars.before(now, j))
+    }
+    Edit { thing, at: b, gone: was[a..i].clone(), new: now[b..j].clone() }
+}
+priv fn is_same(a: u32, b: u32) -> bool { a == b || chars.is_space(a) && chars.is_space(b) }

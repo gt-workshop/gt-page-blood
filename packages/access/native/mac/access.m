@@ -121,7 +121,10 @@ static NSAttributedString *styled(NSArray *texts) {
     if ((n = d[@"marker"])) return [self marker:n from:0];
     if ((n = d[@"markers"])) return range_between([self marker:n from:0], [self marker:n from:3]);
     if ((n = d[@"styled"])) return styled(n);
-    return nil;
+    // Several things by their names.
+    NSMutableDictionary *all = [NSMutableDictionary dictionary];
+    for (NSString *key in d) all[key] = [self real:d[key]];
+    return all;
 }
 
 // What is looked for, as JSON with the numbers of things.
@@ -334,17 +337,25 @@ void gt_access_drop(uint64_t window, const uint64_t *items, size_t count) {
     }
 }
 
-// Something has happened to a thing. `with` is JSON that says more about it, or null.
-void gt_access_post(uint64_t number, uint64_t item, const uint8_t *name, size_t size, const uint8_t *with, size_t with_size) {
+static void post(GTElement *element, NSString *name, NSDictionary *more) {
+    if (!element.of) return;
+    if (more) NSAccessibilityPostNotificationWithUserInfo(element, name, more);
+    else NSAccessibilityPostNotification(element, name);
+}
+
+// How long something late waits. Chrome takes the same time.
+static const int64_t LATE = 20 * NSEC_PER_MSEC;
+
+// Something has happened to a thing. `with` is JSON that says more about it, or empty.
+void gt_access_post(uint64_t number, uint64_t item, const uint8_t *name, size_t size, const uint8_t *with, size_t with_size,
+                    bool is_late) {
     @autoreleasepool {
         GTWindow *window = window_of(number);
+        GTElement *element = [window element:@(item)];
+        NSString *what = text_of(name, size);
         NSData *data = [NSData dataWithBytesNoCopy:(void *)with length:with_size freeWhenDone:NO];
-        NSDictionary *more = [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingFragmentsAllowed error:nil];
-        NSMutableDictionary *info = nil;
-        if ([more isKindOfClass:NSDictionary.class]) {
-            info = [NSMutableDictionary dictionary];
-            for (NSString *key in more) info[key] = [window real:more[key]];
-        }
-        NSAccessibilityPostNotificationWithUserInfo([window element:@(item)], text_of(name, size), info);
+        NSDictionary *more = with_size ? [window real:[NSJSONSerialization JSONObjectWithData:data options:0 error:nil]] : nil;
+        if (is_late) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, LATE), dispatch_get_main_queue(), ^{ post(element, what, more); });
+        else post(element, what, more);
     }
 }

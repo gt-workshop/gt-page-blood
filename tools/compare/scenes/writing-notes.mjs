@@ -143,7 +143,7 @@ export const scenes = [
     name: 'with the keyboard',
     stored: { documents: crowded() },
     async play({ find, press, walk, capture }) {
-      await find('button', 'Dismiss comment').first().focus();
+      await find('button', 'Dismiss comment', { nth: 0 }).focus();
       await walk(3);
       await capture('the next notes');
       await press('Enter');
