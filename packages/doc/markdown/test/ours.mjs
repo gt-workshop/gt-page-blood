@@ -230,15 +230,6 @@ pub fn render_line(root: str, selection: str, pos: u64) -> str fails { json.Bad,
     edit_out(mut p, mut tr).write()
 }
 
-pub fn selected_images(root: str, selection: str) -> str fails { json.Bad, doc.Invalid } {
-    let p = doc.Pool.new()
-    let state = state_in(mut p, root, selection)?
-    json.list([json.number(p.to_units(state.doc, at).to_f64()) for at in doc.markdown.selected_images(p, state.doc, state.selection)]).write()
-}
-pub fn is_blank_page(root: str) -> bool fails { json.Bad, doc.Invalid } {
-    let p = doc.Pool.new()
-    doc.markdown.is_blank_page(p, node_in(mut p, root)?)
-}
 `;
 export const { fast, checked } = await build(program, [
   'chars',
