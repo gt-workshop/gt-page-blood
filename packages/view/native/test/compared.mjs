@@ -16,6 +16,7 @@ export function differences(theirs, ours) {
   };
   say('focus', theirs.focus, ours.focus);
   say('focus-visible', theirs.isShown, ours.isShown);
+  say('wrong', theirs.wrong, ours.wrong);
   say('open', theirs.open, ours.open);
   say('log', theirs.log, ours.log);
   say('fields', theirs.fields, ours.fields);
@@ -63,7 +64,7 @@ export function nameOf(step) {
  */
 export async function compare(
   sessions,
-  { atOnce = 2, seconds = 80, isKnown = () => false } = {}
+  { atOnce = 4, seconds = 160, isKnown = () => false } = {}
 ) {
   const ours = player()(sessions);
   const until = Date.now() + seconds * 1000;

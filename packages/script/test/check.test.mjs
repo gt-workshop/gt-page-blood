@@ -50,7 +50,7 @@ const DIALECTS = {
   module: { parser: original.parsers.plain, sourceType: 'module' },
   elements: { parser: original.parsers.jsx, sourceType: 'module' },
 };
-const PLAIN = { isStrict: false, patterns: 'Standard', inside: 'Nothing' };
+const PLAIN = { isStrict: false, rules: 'Standard', inside: 'Nothing' };
 /** What both parsers make of a program. */
 function parse({ syntax }, source, name) {
   const { parser, sourceType } = DIALECTS[name];
