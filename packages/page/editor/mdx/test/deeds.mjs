@@ -56,7 +56,7 @@ const TYPED = ['a', 'b c', ' ', '.', '1', '"', '<', '&', 'ä'];
 
 const passing = (c) => {
   const ms = c.pick([5, 30, 250, 700]);
-  return (page) => page.evaluate((ms) => tests.pass(ms), ms);
+  return (page) => page.evaluate((ms) => globalThis.tests.pass(ms), ms);
 };
 /** Does something a while after the deed before. */
 const after = (c, [name, act]) => {
@@ -69,7 +69,7 @@ const after = (c, [name, act]) => {
     },
   ];
 };
-const painted = (page) => page.evaluate(() => tests.painted());
+const painted = (page) => page.evaluate(() => globalThis.tests.painted());
 const key = (name) => [name, (page) => page.keyboard.press(name)];
 const type = (text, ...keys) => [
   `typing ${JSON.stringify(text)} ${keys.join(' ')}`.trim(),
@@ -100,7 +100,7 @@ function press(c, names, only) {
     `${times === 2 ? 'double click on' : 'pressing'} ${names[i]} (${only} ${i})`,
     async (page) => {
       const [x, y] = await page.evaluate(
-        ([only, i]) => tests.reach(only, i),
+        ([only, i]) => globalThis.tests.reach(only, i),
         [only, i]
       );
       await clickAt(page, x, y, times);
@@ -113,7 +113,7 @@ function click(c) {
   return [
     `${times} clicks in the text at ${x.toFixed(3)}, ${y.toFixed(3)}`,
     async (page) => {
-      const paper = await page.evaluate(() => tests.paper());
+      const paper = await page.evaluate(() => globalThis.tests.paper());
       const top = Math.max(paper.y, 60);
       const height = Math.min(paper.y + paper.height, 800) - top;
       await clickAt(page, paper.x + x * paper.width, top + y * height, times);
@@ -162,7 +162,8 @@ function change(c, content) {
   ]);
   return [
     `the edit ${JSON.stringify(given)}`,
-    (page) => page.evaluate((given) => void tests.edit(given), given),
+    (page) =>
+      page.evaluate((given) => void globalThis.tests.edit(given), given),
   ];
 }
 const other = (c, { type }) => {
@@ -187,7 +188,7 @@ export function randomDeed(c, seen, content) {
   // The original's code there makes Chrome do it letter by letter, which ours doesn't follow.
   const keys =
     field === 'textarea' || isInDialog
-      ? KEYS.filter((key) => !/z$/.test(key))
+      ? KEYS.filter((key) => !key.endsWith('z'))
       : KEYS;
   if (menu?.length && c.is(0.8)) return after(c, press(c, menu, 'menu'));
   if (isInSource && c.is(0.5)) return after(c, write(c));
@@ -217,7 +218,7 @@ export function randomDeed(c, seen, content) {
     return [
       'the toolbar’s button for components',
       async (page) => {
-        const [x, y] = await page.evaluate(() => tests.insert());
+        const [x, y] = await page.evaluate(() => globalThis.tests.insert());
         await page.mouse.click(x, y);
       },
     ];
@@ -225,7 +226,7 @@ export function randomDeed(c, seen, content) {
     const share = c.next();
     return [
       `scrolling to ${share.toFixed(3)}`,
-      (page) => page.evaluate((share) => tests.scroll(share), share),
+      (page) => page.evaluate((share) => globalThis.tests.scroll(share), share),
     ];
   }
   return after(c, key(c.pick(keys)));
