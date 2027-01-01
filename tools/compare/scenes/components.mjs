@@ -33,6 +33,21 @@ const note = () =>
 const menu = ['button', 'Component actions'];
 const lines = (count) =>
   Array.from({ length: count }, (_, i) => p(`Line ${i + 1}.`));
+/** Far more components than can be seen at once. */
+const many = () =>
+  guide(
+    ...Array.from({ length: 20 }, (_, i) => [
+      h(2, `Part ${i + 1}`),
+      component('Accordion', 'title="More"', ...lines(4)),
+      component('Callout', `title="Mind ${i + 1}"`, p('The gap.')),
+      component(
+        'Tabs',
+        '',
+        component('Tab', 'value="One"', p('Row.')),
+        component('Tab', 'value="Two"', ...lines(3))
+      ),
+    ]).flat()
+  );
 
 export const scenes = [
   {
@@ -456,29 +471,27 @@ export const scenes = [
   },
   {
     name: 'their controls come on the way down',
-    stored: {
-      documents: guide(
-        ...Array.from({ length: 20 }, (_, i) => [
-          h(2, `Part ${i + 1}`),
-          component('Accordion', 'title="More"', ...lines(4)),
-          component('Callout', `title="Mind ${i + 1}"`, p('The gap.')),
-          component(
-            'Tabs',
-            '',
-            component('Tab', 'value="One"', p('Row.')),
-            component('Tab', 'value="Two"', ...lines(3))
-          ),
-        ]).flat()
-      ),
-    },
+    stored: { documents: many() },
     async play({ scroll, capture }) {
       const middle = { x: 640, y: 400 };
       await scroll(middle, 900, { times: 3 });
       await capture('some way down');
       await scroll(middle, 30_000);
       await capture('at the end');
+    },
+  },
+  {
+    name: 'their controls come on the way up',
+    stored: { documents: many() },
+    native: {
+      differs:
+        'The original wants them 400 pixels early, but its `rootMargin` has no effect because the page scrolls inside of an element. So components fold once somebody sees them there, and before that in the window.',
+    },
+    async play({ scroll, capture }) {
+      const middle = { x: 640, y: 400 };
+      await scroll(middle, 30_000);
       await scroll(middle, -2000);
-      await capture('and back up');
+      await capture();
     },
   },
   {
