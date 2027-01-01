@@ -29,6 +29,8 @@ export const SHEETS = [
 export const ROWS = join(import.meta.dirname, 'rows.css');
 /** What makes a long document fast in a browser. */
 export const FAR = join(import.meta.dirname, 'far.css');
+/** What its HTML needs until the editor runs. */
+const OPENING = join(import.meta.dirname, 'opening.css');
 
 /** What the original makes in its folder of public files. */
 const MADE = ['vendor.js', 'celsus.png', 'oauth/logo.png'];
@@ -141,6 +143,7 @@ async function around(made: Made, head: Head): Promise<Page[]> {
 
 export const site: Site = {
   blood: [
+    'installers',
     'site',
     'site.node',
     'site.web',
@@ -201,7 +204,7 @@ export const site: Site = {
         path: '/',
         also: EDITOR,
         has,
-        styles: [...SHEETS, ROWS, FAR],
+        styles: [...SHEETS, ROWS, FAR, OPENING],
         more,
         first,
         html: (styles) => writePage({ ...head, early, styles, scripts }, body),

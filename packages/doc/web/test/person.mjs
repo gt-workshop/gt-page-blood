@@ -146,12 +146,32 @@ export class Both {
       ],
     ].join('\n');
   }
-  /** Closes both pages. WebKit sometimes never says that it did, so nobody waits for that longer than a few seconds. */
+  /** Waits for some work with both pages, but no longer than this. A page in which a script never ends says nothing any more. */
+  async inTime(work, ms) {
+    const { promise, reject } = Promise.withResolvers();
+    const timer = setTimeout(() => this.tellLate(ms).then(reject, reject), ms);
+    await Promise.race([work, promise]).finally(() => clearTimeout(timer));
+  }
+  /** Says which page hangs, and after what. */
+  async tellLate(ms) {
+    const [ours, theirs] = await Promise.all(
+      this.pages.map((page) =>
+        Promise.race([page.evaluate(() => 'answers'), soon(5000, 'hangs')])
+      )
+    );
+    const Kind = ours === 'answers' && theirs === 'hangs' ? Broken : Error;
+    return new Kind(
+      `After ${ms} ms our page ${ours}, and the original's ${theirs}:\n  ${this.story.slice(-15).join('\n  ')}`
+    );
+  }
+  /** Closes both. One that hangs is left behind. */
   close() {
-    const closing = Promise.all(this.pages.map((page) => page.close()));
-    return Promise.race([closing, pause(5000, undefined, { ref: false })]);
+    const closed = Promise.all(this.pages.map((page) => page.close()));
+    return Promise.race([closed, soon(5000)]);
   }
 }
+const soon = (ms, value) =>
+  new Promise((done) => setTimeout(done, ms, value).unref());
 
 const TYPED = ['a', 'b', 'x', ' ', '.', '1'];
 const KEYS = [
@@ -279,10 +299,22 @@ function randomClick(c, point) {
   const held = c.pick([[], [], [], ['Shift'], ['Meta']]);
   return [
     `${clickCount} clicks at ${rounded(point)} with ${held}`,
-    (page) =>
-      holding(page, held, () => page.mouse.click(...point, { clickCount })),
+    (page) => holding(page, held, () => click(page, point, clickCount)),
   ];
 }
+/** How long the button is down in a click, and how long it is up before the next one, in milliseconds of the page. */
+const CLICK = 60;
+/** Clicks like a person: the page hears of a new selection while the button is still down. */
+async function click(page, point, count = 1) {
+  await page.mouse.move(...point);
+  for (let clickCount = 1; clickCount <= count; clickCount++) {
+    if (clickCount > 1) await pass(page, CLICK);
+    await page.mouse.down({ clickCount });
+    await pass(page, CLICK);
+    await page.mouse.up({ clickCount });
+  }
+}
+const pass = (page, ms) => page.evaluate((ms) => window.tests.pass(ms), ms);
 /**
  * How long the button is down before the mouse moves, in milliseconds. Both pages have to hear of the press first: once the
  * view has corrected the cursor, Chrome moves it along instead of selecting. And on a Mac, Chrome drags selected text only
@@ -420,7 +452,7 @@ function earlyDrop(c, kind) {
       const line = await ask('firstLine');
       const person = {
         async click() {
-          await page.mouse.click(...line);
+          await click(page, line);
           // So soon after the last one, WebKit doesn't always send the event `click`.
           await ask('forget');
         },

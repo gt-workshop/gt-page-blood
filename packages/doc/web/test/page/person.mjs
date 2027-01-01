@@ -19,6 +19,7 @@ import { Ours } from './ours.mjs';
 import { selected } from './places.mjs';
 import { Theirs } from './theirs.mjs';
 
+export { pass };
 let view;
 /** Whether something comes late in this scene, as in all with a document of their own. It sets the cursor once more. */
 let isLate = false;
@@ -200,7 +201,6 @@ export function laidOutAbove() {
     .map(([at]) => at)
     .join(' ');
 }
-export { pass };
 /**
  * Waits until the window stands still. For some keys, Safari's engine scrolls it smoothly, and no test can stop the time for
  * that. A click before the end could hit something else in one of both views.

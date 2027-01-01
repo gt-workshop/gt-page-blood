@@ -88,7 +88,7 @@ const LISTS = {
 };
 
 /** Numbers every letter of a body as Google does, and calls `see` for each line with its place. */
-function walk(blocks, at, see) {
+export function walk(blocks, at, see) {
   blocks.forEach((block, i) => {
     if (block.rows) {
       at++;

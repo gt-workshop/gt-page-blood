@@ -211,3 +211,21 @@ test('fast: half a character at the end of a part of a text stays half', () => {
   }
   assert.equal(wrong, 0);
 });
+
+test('fast: between the halves of a character, the first half ends', () => {
+  const { before, END, skipBack } = builds.fast;
+  const isAny = (c) => c !== END;
+  const face = '\u{1f600}';
+  for (const text of [
+    `a${face}b`,
+    face + face,
+    '\ud83d',
+    `\ude00\ud83d${face}`,
+  ])
+    for (let i = 0; i <= text.length; i++) {
+      const last = [...text.slice(0, i)].at(-1);
+      assert.equal(before(text, i), last?.codePointAt(0) ?? END);
+      // Steps of a wrong width would go past the start and never end.
+      assert.equal(skipBack(text, i, isAny), 0);
+    }
+});

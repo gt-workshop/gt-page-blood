@@ -45,8 +45,8 @@ test('both show the same beside the same document', async (t) => {
     try {
       for (let n = 0; n < STEPS; n++) await life.step();
     } catch (problem) {
-      console.log(`SEED=${own}: ${life.path.join(', ')}`);
-      throw problem;
+      const path = life.path.join(', ');
+      throw new Error(`SEED=${own}: ${path}`, { cause: problem });
     }
     life.close();
   }

@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { build } from '../../../tools/bloodjs/test/build.mjs';
 import { native } from '../../../tools/bloodjs/test/native.mjs';
+import { Chance } from '../../../tools/bloodjs/test/chance.mts';
 import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
 
 // Stands between two parts of a question, and is in no text.
@@ -37,12 +38,9 @@ pub fn now() -> f64 { provide { js.Clock } { texts.now() } }
 );
 
 const seed = seedOr(1);
-let state = seed;
-function random(n) {
-  state = (Math.imul(state, 1103515245) + 12345) >>> 0;
-  return Math.floor((state / 2 ** 32) * n);
-}
-const pick = (list) => list[random(list.length)];
+const chance = new Chance(seed);
+const random = (n) => chance.below(n);
+const pick = (list) => chance.pick(list);
 
 const { compare } = new Intl.Collator('en-US', { numeric: true });
 const ORDER = ['Less', 'Equal', 'Greater'];
@@ -57,7 +55,7 @@ function expected(a, b) {
     return [compare(x, y), -compare(y, x), compare(`\u00ad${x}`, `\u200b${y}`)];
   });
   const all = new Set([compare(a, b), ...answers].map(Math.sign));
-  return all.size === 1 ? ORDER[[...all][0] + 1] : undefined;
+  return all.size === 1 ? [...all][0] : undefined;
 }
 /** Compares pairs of names natively, and the first of them in both JavaScript builds too. */
 function sameOrder(pairs, inJavaScript = pairs.length) {
@@ -66,8 +64,8 @@ function sameOrder(pairs, inJavaScript = pairs.length) {
   pairs.forEach(([a, b], i) => {
     const note = `${JSON.stringify([a, b])}, seed ${seed}`;
     const order = expected(a, b);
-    if (!order) return unclear++;
-    assert.equal(answers[i], `Ordering.${order}`, `native, ${note}`);
+    if (order === undefined) return unclear++;
+    assert.equal(answers[i], `Ordering.${ORDER[order + 1]}`, `native, ${note}`);
     if (i >= inJavaScript) return;
     assert.equal(checked.compare(a, b), order, `checked, ${note}`);
     assert.equal(fast.compare(a, b), order, `fast, ${note}`);

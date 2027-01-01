@@ -1,8 +1,7 @@
 // Lets a person type, press keys and use the mouse in our view and in the original's, at random, and compares them after
 // each step: the document, what is selected, and the page.
 import { after, describe, test } from 'node:test';
-import { setTimeout as pause } from 'node:timers/promises';
-import { seedsOr } from '../../../../tools/bloodjs/test/seeds.mts';
+import { isGiven, seedsOr } from '../../../../tools/bloodjs/test/seeds.mts';
 import { Chance } from '../../test/random.mjs';
 import { launch, open } from './browsers.mjs';
 import { bundle } from './build.mjs';
@@ -18,8 +17,8 @@ import {
 } from './person.mjs';
 
 const { BROWSERS, CI } = process.env;
-/** GitHub plays all of these in each check. That takes minutes, so elsewhere it's Chrome alone. */
-const usual = CI ? 'chrome,android,firefox,webkit,iphone' : 'chrome';
+/** GitHub plays all of these in each check. That takes minutes, so elsewhere it's Chrome alone, unless SEED says what to play. */
+const usual = CI || isGiven ? 'chrome,android,firefox,webkit,iphone' : 'chrome';
 const names = (BROWSERS ?? usual).split(',');
 /** What people do everywhere, and what they only do in some browsers. Chrome alone lets a test use an input method. */
 const DEEDS =
@@ -35,6 +34,8 @@ const deedsIn = (name) =>
   process.env.DEEDS?.split(',') ?? [...DEEDS, ...(OTHERS[name] ?? [])];
 /** How many documents there are, how many at a time, and how much is done to each. */
 const [DOCUMENTS, AT_ONCE, STEPS] = [80, 4, 20];
+/** How long one may take, in milliseconds. Most take less than two seconds, and long ones up to half a minute. */
+const LONGEST = 120_000;
 
 const script = await bundle('person.mjs');
 /** Edits one document at random. Some of them are longer than many windows, and ours leaves out what is far away. */
@@ -59,11 +60,15 @@ const PLAIN = node('doc', [
   node('blockquote', [text('paragraph', 'quote')]),
   text('code_block', 'some code'),
 ]);
+/** What the element of a block has left once the block is no longer selected, which changes nothing. */
+const withoutTraces = (text) => text.replaceAll(' class=""', '');
 /** Whether a text that isn't code has a line break, as when somebody has deleted from there into a code block. */
 const hasLines = ({ type, text, content = [] }) =>
   type !== 'code_block' && (text?.includes('\n') || content.some(hasLines));
 /** Goes on typing before the program has what reads a pasted text. Between line breaks, that is a scene of its own. */
 async function typeEarly(browser, both, own) {
+  // The text comes before the letters in the original and after them in ours, so other blocks can get the elements of before.
+  both.plain = withoutTraces;
   const c = new Chance(own);
   for (let i = 0; i < STEPS; i++) {
     if (!i || hasLines(JSON.parse(both.last.document)))
@@ -92,8 +97,8 @@ async function typeInLines(browser, both, own) {
 }
 /** Drops something before the program has what reads it, while somebody writes, goes on or leaves. */
 async function dropEarly(browser, both, own) {
-  // Only the original selects every node that was dropped, which leaves this behind.
-  both.plain = (text) => text.replaceAll(' class=""', '');
+  // Only the original selects every node that was dropped.
+  both.plain = withoutTraces;
   await both.show({ json: PLAIN });
   const deeds = ['drop, type', 'drop, leave'];
   if (OTHERS[browser.name]?.includes('compose'))
@@ -200,24 +205,13 @@ async function holdAfterScrolling(_, both) {
   const after = await look(both.pages[0]);
   if (before === after) throw new Error(`Nobody has left out any of ${after}`);
 }
-/** So long may one document take, in milliseconds. Now and then WebKit stops answering for good. */
-const LONGEST = 120_000;
-/** Waits for something that is done with both pages, and says what was done last if that takes too long. */
-async function inTime(both, done) {
-  const stop = new AbortController();
-  const late = pause(LONGEST, undefined, { signal: stop.signal }).then(() => {
-    const story = both.story.slice(-15).join('\n  ');
-    throw new Error(`No answer after ${LONGEST} ms:\n  ${story}`);
-  });
-  await Promise.race([done, late]).finally(() => stop.abort());
-}
 /** Edits documents until none is left, and notes those that didn't come out the same. */
 async function editAll(browser, seeds, found, edit) {
   let both = await Both.open(browser, open, script);
   /** Edits a document, and gives what was wrong with it. Pages in which something was wrong aren't used again. */
   const attempt = async (own) => {
     try {
-      await inTime(both, edit(browser, both, own));
+      await both.inTime(edit(browser, both, own), LONGEST);
     } catch (error) {
       await both.close();
       both = await Both.open(browser, open, script);

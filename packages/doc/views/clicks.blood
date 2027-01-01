@@ -1,0 +1,74 @@
+/// What clicks in a document select, in a browser and in a window.
+namespace doc
+
+/// What is at a point of a view.
+@derive(Copy, Eq, Show)
+pub struct Hit {
+    pub pos: u64
+    /// The position before the innermost node that the point is in, or nothing when it is only in the document.
+    pub inside: Option<u64> = .None
+    /// Whether the point is at what comes before the position, which is below 0, or after it. A position where a line
+    /// breaks is at the end of that line and at the start of the next one.
+    pub side: i32 = 0
+}
+
+/// How many clicks came one after the other, where a fourth one is like the third.
+@derive(Copy, Eq)
+pub enum Clicks { Once, Twice, Thrice }
+pub fn Clicks.of(n: u32) -> Clicks { if n >= 3 { .Thrice } else if n == 2 { .Twice } else { .Once } }
+
+/// What clicks at a place select, or nothing when that stays as it is. `is_first` says that the mouse hasn't selected anything
+/// since it went down, and `words` finds the words of a text for [[Pool.word_around]].
+pub fn Pool.clicked(
+    p: Pool, doc: Node, hit: Hit, clicks: Clicks, is_first: bool, words: str -> Vec<Extent>
+) -> Option<Selection> {
+    match clicks {
+        .Once => .Some(range_of_click(p, doc, hit))
+        .Twice => p.word_around(doc, hit.pos, words)
+        .Thrice => range_of_block(p, doc, hit, is_first)
+    }
+}
+/// A node that nothing can be in, or else the cursor.
+priv fn range_of_click(p: Pool, doc: Node, hit: Hit) -> Selection {
+    if p.leaf_at(doc, hit) is .Some(s) { return s }
+    let at = p.resolve(doc, hit.pos)
+    p.selection_between(at, at, if hit.side < 0 { .Before } else { .After })
+}
+/// The whole textblock, or a node that can be selected.
+priv fn range_of_block(p: Pool, doc: Node, hit: Hit, can_be_node: bool) -> Option<Selection> {
+    let at = p.resolve(doc, hit.inside?)
+    for up in 0..=at.depth {
+        let depth = at.depth + 1 - up
+        let n = if depth > at.depth { p.node_at(doc, hit.inside?)? } else { at.node(depth) }
+        let start = at.before(depth)
+        if p.type_of(n).has_inline_content() {
+            return .Some(.Text { anchor: start + 1, head: start + 1 + p.content(n).size() })
+        }
+        if can_be_node && p.type_of(n).is_selectable() { return p.select_node(doc, start) }
+    }
+    .None
+}
+
+/// The node at a point if nothing can be in it, such as a picture.
+pub fn Pool.leaf_at(p: Pool, doc: Node, hit: Hit) -> Option<Selection> {
+    let n = p.node_at(doc, hit.inside?)?
+    if p.type_of(n).is_atom() { p.select_node(doc, hit.inside?) } else { .None }
+}
+/// The innermost node at a point that can be selected, or the one around it when that is selected `now`.
+pub fn Pool.node_around(p: Pool, doc: Node, now: Selection, hit: Hit) -> Option<Selection> {
+    let at = p.resolve(doc, hit.inside?)
+    for up in 0..=at.depth {
+        let depth = at.depth + 1 - up
+        let n = if depth > at.depth { p.node_at(doc, hit.inside?)? } else { at.node(depth) }
+        if p.type_of(n).is_selectable() { return p.select_node(doc, start_of_next(p, doc, now, at, depth)) }
+    }
+    .None
+}
+/// Where the node at a depth around a place starts, or the one around it if the node is selected already.
+priv fn start_of_next(p: Pool, doc: Node, now: Selection, at: ResolvedPos, depth: u64) -> u64 {
+    if now is .Node { from, .. } {
+        let level = p.resolve(doc, from).depth
+        if level > 0 && depth >= level && at.before(level + 1) == from { return at.before(level) }
+    }
+    at.before(depth)
+}

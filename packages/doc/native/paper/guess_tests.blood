@@ -12,6 +12,14 @@ priv const HIGH: str = "
     ul, ol { padding-left: 1.4em }
     pre { font-size: 13px; line-height: 1.7; border: 1px solid; padding: 14px 16px } pre > code { font: inherit }
     hr { height: 1px; border: 0; margin: 2em 0 }
+    table { width: 100%; border-collapse: collapse; table-layout: fixed; margin: 1.2em 0; font-size: 0.94em }
+    td { padding: 0.35em 0.65em; border: 1px solid; vertical-align: top } td p { margin: 0 }
+    .block { margin: 1.1em 0; border: 1px solid }
+    .block-bar { min-height: 39px; padding: 0 5px; box-sizing: border-box }
+    .block > .body { border-top: 1px solid; padding: 13px 16px }
+    .body > :first-child { margin-top: 0 } .body > :last-child { margin-bottom: 0 }
+    .cards > .body { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)) }
+    .closed > .body, .gone { display: none }
 "
 priv fn part(mut p: doc.Pool, level: u8) -> doc.Node { p.node(.Heading { level }, [say(mut p, "Part")]) }
 priv fn list(mut p: doc.Pool, move items: Vec<Vec<doc.Node>>) -> doc.Node {
@@ -51,6 +59,102 @@ test "blocks that nobody has seen are guessed to be as high as they are" {
             assert !s.root.inside[20].is_exact
             let _ = e.fit(p, mut s, guess - 300.0)
             assert s.root.inside[20].is_exact
+            assert s.height() == guess
+        }
+    }
+}
+
+/// A table. `rows` are how many rows the first cell of each goes over, and it has another one beside it.
+priv fn table(mut p: doc.Pool, rows: Vec<f64>, text: doc.Node, other: doc.Node) -> doc.Node {
+    let all: Vec<doc.Node> = []
+    for rowspan in rows {
+        let cells: Vec<doc.Node> = []
+        if rowspan > 0.0 { cells.push(p.node(.GoogleCell { colspan: 1.0, rowspan }, [text, other])) }
+        cells.push(p.node(.GoogleCell { colspan: 1.0, rowspan: 1.0 }, [other]))
+        all.push(p.node(.GoogleRow, move cells))
+    }
+    p.node(.GoogleTable, move all)
+}
+priv fn folder(mut p: doc.Pool, move inside: Vec<doc.Node>) -> doc.Node { p.node(.MdxComponent(named("Folder")), move inside) }
+
+/// Blocks of every kind that hold texts with letters of this size, or of the usual one, and `more` text in code.
+priv fn kinds(mut p: doc.Pool, pt: Option<f64>, more: str) -> Vec<doc.Node> {
+    let text = if pt is .Some(size) { sized(mut p, "one", size) } else { say(mut p, "one") }
+    let (x, one, line) = (words(mut p, "x"), p.node(.Paragraph, [text]), p.node(.HardBreak, []))
+    let two = list(mut p, [[one], [x]])
+    let inner = table(mut p, [1.0], one, x)
+    [
+        p.node(.Paragraph, [text, line, say(mut p, "two")]), p.node(.Heading { level: 2 }, [text])
+        list(mut p, [[one, two], [x, one]]), p.node(.Blockquote, [one, x, p.node(.Blockquote, [one])])
+        p.node(.CodeBlock { info: "" }, [say(mut p, "one$more")]), folder(mut p, [x, one, folder(mut p, [one])])
+        table(mut p, [1.0, 1.0], one, x), table(mut p, [2.0, 0.0, 1.0], one, x), table(mut p, [1.0], inner, one)
+    ]
+}
+test "texts that change where nobody sees them become as high as they are" {
+    provide { lines.Measure.Even } {
+        let p = doc.Pool.new()
+        let changes: Vec<(Option<f64>, Option<f64>, str)> = [
+            (.None, .Some(30.0), "\ntwo\nthree"), (.Some(30.0), .Some(6.0), ""), (.Some(60.0), .None, "\ntwo")
+        ]
+        for (from, to, more) in changes {
+            let (old, new) = (kinds(mut p, from, "\none"), kinds(mut p, to, more))
+            for i in 0..old.len() {
+                // Most of a long document was never seen, and what was seen is laid out.
+                for was_seen in [false, true] {
+                    let e = empty(HIGH)?
+                    let (blocks, x): (Vec<doc.Node>, doc.Node) = ([], words(mut p, "x"))
+                    for _ in 0..20 { blocks.push(x) }
+                    let after = blocks.clone()
+                    for one in [old[i], x] { blocks.push(one) }
+                    for one in [new[i], x] { after.push(one) }
+                    let s = Paper.new(p, page(mut p, move blocks), frames())
+                    let _ = e.fit(p, mut s)
+                    if was_seen {
+                        let _ = e.fit(p, mut s, s.height() - 300.0)
+                        assert s.root.inside[20].is_exact
+                        let _ = e.fit(p, mut s)
+                    }
+                    s.show(p, page(mut p, move after))
+                    let _ = e.fit(p, mut s)
+                    let guess = s.height()
+                    assert !s.root.inside[20].is_exact
+                    let _ = e.fit(p, mut s, guess - 300.0)
+                    assert s.root.inside[20].is_exact
+                    std.test.assert_msg(s.height() == guess, "kind $i, seen $was_seen: $guess, and then ${s.height()}")
+                }
+            }
+        }
+    }
+}
+/// A page that is mostly out of sight, with a component near its end that holds three others with this text.
+priv fn folders(mut p: doc.Pool, text: doc.Node) -> What {
+    let one = p.node(.Paragraph, [text])
+    let three = [folder(mut p, [one]) for _ in 0..3]
+    let blocks: Vec<doc.Node> = [words(mut p, "x") for _ in 0..20]
+    blocks.push(folder(mut p, move three))
+    blocks.push(words(mut p, "x"))
+    page(mut p, move blocks)
+}
+test "cards beside each other move what is below them once, and what is hidden moves nothing" {
+    provide { lines.Measure.Even } {
+        let p = doc.Pool.new()
+        for (outer, inner, grows) in [("cards", "", true), ("closed", "", false), ("", "gone", false)] {
+            let e = empty(HIGH)?
+            let text = say(mut p, "one")
+            let s = Paper.new(p, folders(mut p, text), frames())
+            let ids = numbers(s)
+            let _ = s.dress(ids[0], Dress { class: outer.clone() })
+            for id in ids[1..] { let _ = s.dress(id, Dress { class: inner.clone() }) }
+            let _ = e.fit(p, mut s)
+            let _ = e.fit(p, mut s, s.height() - 300.0)
+            let _ = e.fit(p, mut s)
+            let before = s.height()
+            let larger = sized(mut p, "one", 30.0)
+            s.show(p, folders(mut p, larger))
+            let _ = e.fit(p, mut s)
+            let guess = s.height()
+            assert (guess > before) == grows
+            let _ = e.fit(p, mut s, guess - 300.0)
             assert s.height() == guess
         }
     }

@@ -129,10 +129,10 @@ export const noise = {
   generatedIds: ['^[_«:][rR]', '^id-?\\d'],
 
   /**
-   * What copied HTML says of a node around it that has no attributes. ProseMirror writes `{}` or `null`, as the node was
-   * made, and both mean the same to whoever pastes it.
+   * What copied HTML says of a node around it that only has the attributes of its kind. ProseMirror writes them or `null`,
+   * as the node was made, and both mean the same to whoever pastes it.
    */
-  noAttributes: '(?<=&quot;,)\\{\\}(?=[,\\]])',
+  noAttributes: '(?<=&quot;,)\\{(?:&quot;order&quot;:1)?\\}(?=[,\\]])',
 
   /** White space between elements that only comes from how the source of a page is written. */
   between: '^\\s*\\n\\s*$',

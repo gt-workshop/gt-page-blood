@@ -25,7 +25,7 @@ import { homedir } from 'node:os';
 import { basename, delimiter, dirname, join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { layOut, lockWithout, useOurs } from '../tools/ui/ui.mjs';
-import { takeTurn } from './turns.mjs';
+import { needsTurn, takeTurn } from './turns.mjs';
 
 const STEPS = ['check', 'lint', 'test', 'js'];
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -44,11 +44,9 @@ const [program, ...args] =
   !command.length || STEPS.includes(command[0])
     ? [process.execPath, 'scripts/check-blood.mjs', ...command, ...named]
     : command;
-/** Whether it needs much memory. What another one of these has started shares its turn, and GitHub's machines do one thing. */
-const needsTurn =
-  (program === 'blood' ||
-    args.includes('scripts/check-blood.mjs') ||
-    args.includes('--test')) &&
+/** Whether it waits for its turn. What another one of these has started shares that, and GitHub's machines do one thing. */
+const waits =
+  needsTurn([program, ...args]) &&
   !process.env.GT_PAGE_HAS_TURN &&
   !process.env.CI;
 
@@ -84,7 +82,7 @@ const packages = lines(
 // Whoever has mistyped a name hears that before the wait for a turn.
 for (const name of named)
   if (!packages.includes(folder(name))) missing(name, folder(name));
-if (needsTurn) await takeTurn(join(cache, 'turns'));
+if (waits) await takeTurn(join(cache, 'turns'));
 /** The packages to work on: the named ones and those inside them. */
 const own = packages
   .filter(
@@ -215,7 +213,7 @@ for (const dir of ['tools/bloodjs', 'tools/ui'])
 for (const [path, data] of working('tools/compare')) put(path, data);
 for (const path of [
   ...['blood-lint.json', '.oxlintrc.json', '.oxfmtrc.json'],
-  ...['scripts/check-blood.mjs', 'scripts/lint.mjs'],
+  ...['again', 'check-blood', 'lint'].map((name) => `scripts/${name}.mjs`),
   ...globSync('*.md', { cwd: root }),
 ])
   put(path, readFileSync(join(root, path)));
@@ -249,7 +247,7 @@ const PATH = [
 ].join(delimiter);
 const run = spawnSync(program, args, {
   cwd: stage,
-  env: { ...process.env, PATH, ...(needsTurn && { GT_PAGE_HAS_TURN: '1' }) },
+  env: { ...process.env, PATH, ...(waits && { GT_PAGE_HAS_TURN: '1' }) },
   stdio: 'inherit',
 });
 if (run.error) console.error(run.error.message);
