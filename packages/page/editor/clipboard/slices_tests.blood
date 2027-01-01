@@ -1,0 +1,129 @@
+namespace page.editor.clipboard
+
+/// What is copied when everything is selected.
+priv fn copy_all(now: doc.State, mut p: doc.Pool) -> doc.Slice {
+    let all = p.select_all(now.doc)
+    let slice = p.selected(now.doc, all)
+    copied(p, all, slice)
+}
+/// Some blocks, of which only the text is taken at both ends.
+priv fn opened(mut p: doc.Pool, move nodes: Vec<doc.Node>) -> doc.Slice { doc.Slice { content: p.fragment(move nodes), open_start: 1, open_end: 1 } }
+priv fn closed(mut p: doc.Pool, move nodes: Vec<doc.Node>) -> doc.Slice { doc.Slice.closed(p.fragment(move nodes)) }
+
+test "Select All copies a single paragraph like the text in it" {
+    let e = written("Hello, **world**")
+    assert e.pastes_slice({ now, mut p => copy_all(now, mut p) })
+    assert e.said() == "doc(paragraph(\"Hello, \", strong(\"world\"), \"Hello, \", strong(\"world\")))" && e.is_at_end()
+}
+
+test "Select All keeps empty paragraphs, several blocks and headings" {
+    for text in ["", "Hello\n\nWorld", "## Hello", "- Hello"] {
+        let p = doc.Pool.new()
+        let now = doc.State.new(p, doc.markdown.read(mut p, text))
+        let copy = copy_all(now, mut p)
+        assert p.show_fragment(copy.content) == p.show_fragment(p.content(now.doc)) && copy.open_start == 0 && copy.open_end == 0
+    }
+}
+
+test "a picture that is pasted again and again is there as often, and each is undone by itself" {
+    let e = editing({ mut p => [p.node(.Paragraph, [p.words("Hello")]), p.node(.Paragraph, [])] })
+    let seen: Vec<(str, Option<doc.Selection>)> = []
+    for _ in 0..3 {
+        seen.push((e.said(), e.selected()))
+        assert e.pastes_slice({ _, mut p => closed(mut p, [p.node(.Image { src: "/landscape.svg", alt: .None, title: .None }, [])]) })
+    }
+    assert e.said() == "doc(paragraph(\"Hello\"), image, image, image)"
+    assert e.selected() == .Some(.Node { from: 9, to: 10 })
+    for back in 1..=3 { assert e.undoes() && (e.said(), e.selected()) == seen[3 - back] }
+}
+
+test "a paragraph that is pasted into a title stays a part of it" {
+    let e = editing({ mut p =>
+        let body = p.node(.Paragraph, [p.words("Keep this.")])
+        [body, p.node(.Title, []), body]
+    })
+    e.selects_text(13, 13)
+    let before = (e.said(), e.selected())
+    assert e.pastes_slice({ _, mut p => closed(mut p, blocks(mut p, "**A walk 🌲**")) })
+    assert e.said() == "doc(paragraph(\"Keep this.\"), title(strong(\"A walk 🌲\")), paragraph(\"Keep this.\"))"
+    assert e.selected() == .Some(doc.Selection.cursor_at(13 + "A walk 🌲".len()))
+    assert e.undoes() && (e.said(), e.selected()) == before
+}
+
+test "lines that are pasted over a part of a title are divided by breaks" {
+    let e = titled("The old trail")
+    e.selects_text(8, 5)
+    assert e.pastes_slice({ _, mut p => opened(mut p, blocks(mut p, "high\n\nmountain")) })
+    assert e.said() == "doc(title(\"The high\", hard_break, \"mountain trail\"))"
+    assert e.selected() == .Some(doc.Selection.cursor_at(18))
+}
+
+test "a title stays one when a single line replaces it" {
+    let e = titled("Old title")
+    e.selects_all()
+    assert e.pastes_slice({ _, mut p =>
+        let line = p.node(.Paragraph, [p.words("New title")])
+        opened(mut p, [line, p.node(.Paragraph, [])])
+    })
+    assert e.said() == "doc(title(\"New title\"))" && e.is_at_end()
+    // Two lines are more than a title.
+    e.selects_all()
+    assert e.pastes_slice({ _, mut p => opened(mut p, blocks(mut p, "One\n\nTwo")) })
+    assert e.said() == "doc(paragraph(\"One\"), paragraph(\"Two\"))"
+}
+
+test "a paragraph that is pasted into an empty document stays one, and is undone in one step" {
+    let e = written("")
+    let before = (e.said(), e.selected())
+    assert e.pastes_slice({ _, mut p => closed(mut p, blocks(mut p, "**A walk 🌲**")) })
+    assert e.said() == "doc(paragraph(strong(\"A walk 🌲\")))" && e.is_at_end()
+    assert e.undoes() && (e.said(), e.selected()) == before
+}
+
+test "lines replace only the text that is selected" {
+    let e = written("The old trail\n\nKeep this.")
+    e.selects_text(8, 5)
+    assert e.pastes_slice({ _, mut p =>
+        let first = p.node(.Paragraph, [p.words("high"), p.node(.HardBreak, []), p.words("mountain")])
+        opened(mut p, [first, p.node(.Paragraph, [p.words("lake")])])
+    })
+    assert e.said() == "doc(paragraph(\"The high\", hard_break, \"mountain\"), paragraph(\"lake trail\"), paragraph(\"Keep this.\"))"
+    assert e.selected() == .Some(doc.Selection.cursor_at(19 + 1 + 4))
+}
+
+test "the blocks that are pasted in place of everything stay as they are" {
+    let line = "paragraph(em(\"New text\"))"
+    let list = "bullet_list(list_item($line))"
+    for has_title in [false, true] {
+        for (how, said) in [(0u32, "$line"), (1, "$line"), (2, "$line, paragraph"), (3, "$list"), (4, "title(\"Old title\"), $list")] {
+            let e = editing({ mut p =>
+                let old = p.node(.Paragraph, [p.words("Old text")])
+                if has_title { [p.node(.Title, [p.words("Old title")]), old] } else { [old] }
+            })
+            e.selects_all()
+            assert e.pastes_slice({ _, mut p =>
+                let new = blocks(mut p, "*New text*")[0]
+                let items = blocks(mut p, "- *New text*")[0]
+                match how {
+                    0 => doc.Slice.closed(p.content(new))
+                    1 => opened(mut p, [new])
+                    2 => opened(mut p, [new, p.node(.Paragraph, [])])
+                    3 => closed(mut p, [items])
+                    _ => closed(mut p, [p.node(.Title, [p.words("Old title")]), items])
+                }
+            })
+            assert e.said() == "doc($said)"
+        }
+    }
+}
+
+test "a single thing that is pasted without its format gets the marks of the text there" {
+    for is_plain in [false, true] {
+        let e = written("**Snow**")
+        assert e.does({ now, mut p =>
+            let slice = closed(mut p, [p.words(" fell")])
+            paste_slice(now, mut p, slice, is_plain)
+        })
+        assert e.said() == if is_plain { "doc(paragraph(strong(\"Snow fell\")))" } else { "doc(paragraph(strong(\"Snow\"), \" fell\"))" }
+    }
+}

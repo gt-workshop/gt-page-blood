@@ -14,6 +14,7 @@ pub fn answer(question: str) -> str {
             "copy" => copy(q)?
             "source" => source(q)
             "paste" => paste(q)?
+            "parse" => nodes(doc.html.parse_in(text(q, "html"), text(q, "around")))
             _ => "no question"
         }
     } catch { e => "invalid $e" }
@@ -51,6 +52,26 @@ fn tree(nodes: json.Value) -> doc.html.Tree {
         }
     }
     t
+}
+/// The nodes of a tree in the order of the source, as the function tree reads them.
+fn nodes(t: doc.html.Tree) -> str {
+    let numbers: Vec<u64> = [0 for _ in 0..t.count()]
+    let out: Vec<json.Value> = []
+    let at: Option<u64> = .Some(doc.html.ROOT)
+    while at is .Some(n) {
+        numbers[n] = out.len()
+        let parent = json.number(numbers[t.parent(n) ?? 0].to_f64())
+        out.push(match t.sort(n) {
+            .Element => {
+                let attributes = [json.list([json.text(a.name), json.text(a.value)]) for a in t.attributes(n)]
+                json.list([parent, json.text("element"), json.text(t.name(n).to_owned()), json.list(move attributes)])
+            }
+            .Text => json.list([parent, json.text("text"), json.text(t.text(n).to_owned())])
+            .Comment => json.list([parent, json.text("comment"), json.text(t.text(n).to_owned())])
+        })
+        at = t.following(n, doc.html.ROOT)
+    }
+    json.list(move out).write()
 }
 /// What the original reads in an element of a page.
 fn read(q: json.Value) -> str fails { doc.Invalid } {
@@ -108,8 +129,10 @@ fn paste(q: json.Value) -> str fails { doc.Invalid } {
     let n = p.from_json(field(q, "doc"))?
     let at = p.resolve(n, p.from_units(n, number(field(q, "at"))))
     let what = doc.html.Pasted { html: text(q, "html"), text: text(q, "text"), is_plain: yes(q, "plain") }
-    let t = if field(q, "nodes").is_null() { doc.html.Tree.new("body") } else { tree(field(q, "nodes")) }
-    let s = doc.html.paste(mut p, what, at) { _ => t.clone() } ?? { return "nothing" }
+    let nodes = field(q, "nodes")
+    let s = doc.html.paste(mut p, what, at) { html => if nodes.is_null() { doc.html.parse(html) } else { tree(nodes) } } ?? {
+        return "nothing"
+    }
     p.slice_to_json(s).write()
 }
 /// The rules for the elements with the same numbers.

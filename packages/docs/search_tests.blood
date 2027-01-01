@@ -1,0 +1,75 @@
+namespace docs
+
+/// Two guides, as the search knows them.
+fn shelf() -> Vec<Searched> fails { Flaw } {
+    let first = "# Editing documents\n\nWrite and keep drafts.\n\n## Recover a draft\n\nOpen the list of versions.\n\n## Tables\n\nAdd rows.\n\n```\nsecret\n```"
+    let second = "# Tables\n\nRows and columns.\n\n## Recover\n\nNothing is lost in a draft."
+    [read_guide(PLACES[1], first, { _, _ => .None })?.searched(), read_guide(PLACES[3], second, { _, _ => .None })?.searched()]
+}
+/// What was found, as `guide#section title`.
+fn found(query: str) -> Vec<str> fails { Flaw } { ["${one.guide}#${one.id} ${one.title}" for one in search(.Page, shelf()?, query)] }
+
+test "titles come first, then headings, then texts" {
+    assert found("tables")? == ["1# Tables", "0#tables Tables"]
+    // A section counts more than the whole guide, unless the description has the words.
+    assert found("DRAFT")? == ["0#recover-a-draft Recover a draft", "1#recover Recover"]
+    assert found("drafts")? == ["0# Editing documents"]
+    assert found("rows")? == ["1# Tables", "0#tables Tables"]
+    // Only the Markdown has the code.
+    assert found("secret")? == ["0# Editing documents"]
+    assert found("zzz")? == []
+}
+
+test "words that say nothing don't count, unless there are no others" {
+    assert found("How do I recover my draft?")? == ["0#recover-a-draft Recover a draft", "1#recover Recover"]
+    assert found("the")?.len() == 1
+    for query in ["", "   ", "?!"] { assert found(query)? == ["0# Editing documents", "1# Tables"] }
+}
+
+test "every word has to be there, in any order and as a part of another" {
+    assert found("version list")? == ["0#recover-a-draft Recover a draft"]
+    assert found("edit doc")? == ["0# Editing documents"]
+    assert found("gt page column")? == ["1# Tables"]
+    assert found("tables zzz")? == []
+}
+
+test "typing starts again at the first result" {
+    let (s, c) = (Search.new(.Page, shelf()?, "page/writing"), view.Commands<SearchMsg, SearchJob>.none())
+    assert s.found.len() == 2 && s.chosen == 0
+    on_search(mut s, .At(1), mut c)
+    on_search(mut s, .Typed("tables"), mut c)
+    assert s.query == "tables" && s.chosen == 0 && c.now.is_empty()
+    assert c.work.len() == 1 && c.work[0] is .Run(.Rewind)
+}
+
+test "the arrows go around" {
+    let (s, c) = (Search.new(.Page, shelf()?, ""), view.Commands<SearchMsg, SearchJob>.none())
+    let seen: Vec<u64> = []
+    for msg in [SearchMsg.Next, .Next, .Previous, .Previous] {
+        on_search(mut s, msg.clone(), mut c)
+        seen.push(s.chosen)
+    }
+    assert seen == [1, 0, 1, 0]
+    assert c.now[0] is .Scroll { name, to } && name == "result-1" && to == .Nearest
+}
+
+test "what keys do" {
+    let s = Search.new(.Page, shelf()?, "")
+    assert answer_key(s, .{ key: "Enter" }) is .Take(.Open) && answer_key(s, .{ key: "ArrowUp" }) is .Take(.Previous)
+    assert answer_key(s, .{ key: "a" }) is .Pass
+    // Enter also ends what an input method writes.
+    assert answer_key(s, .{ key: "Enter", composing: true }) is .Pass
+    on_search(mut s, .Typed("zzz"), mut view.Commands<SearchMsg, SearchJob>.none())
+    for key in ["Enter", "ArrowDown"] { assert answer_key(s, .{ key: key.clone() }) is .Pass }
+}
+
+test "the window of the search" {
+    let s = Search.new(.Page, shelf()?, "page/writing")
+    let html = view.draw<SearchMsg>({ mut v => draw_search(s, mut v) }).to_html()
+    assert html.contains("placeholder=\"Search GT Page docs…\"") && html.contains("aria-activedescendant=\"result-0\"")
+    assert std.text.count(html, "role=\"option\"") == 2 && std.text.count(html, "aria-selected=\"true\"") == 1
+    assert html.contains("class=\"active\" href=\"/page/writing\"") && !html.contains("No matches.")
+    on_search(mut s, .Typed("zzz"), mut view.Commands<SearchMsg, SearchJob>.none())
+    let none = view.draw<SearchMsg>({ mut v => draw_search(s, mut v) }).to_html()
+    assert none.contains("No matches.") && !none.contains("aria-activedescendant")
+}
