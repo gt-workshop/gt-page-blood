@@ -94,15 +94,14 @@ static BOOL is_text(NSString *name) { return [type_for(name) isEqual:UTTypeUTF8P
     if (event.stage == 2 && is_wanted) [self quickLookWithEvent:event];
 }
 // Control+Command+D while the pointer is hidden, as it is after typing. With the pointer there it is a tap with three fingers. All
-// questions of the dictionary come before this returns. `ui` answers them for a text that an input method hasn't finished.
+// questions of the dictionary come before this returns. While an input method is at work, nothing happens in Chrome either.
 - (void)quickLookPreviewItems:(id)sender {
     UiMetalView *page = (UiMetalView *)gt_app_page(self.number);
-    Class usual = object_getClass(page);
+    if (page.hasMarkedText) return;
     self.around = nil;
-    if (!page.hasMarkedText) {
-        blood_mac_ask(self.number, WANTS_AROUND);
-        object_setClass(page, GTAskedView.class);
-    }
+    blood_mac_ask(self.number, WANTS_AROUND);
+    Class usual = object_getClass(page);
+    object_setClass(page, GTAskedView.class);
     @try {
         [self.nextResponder tryToPerform:_cmd with:sender];
     } @finally {
