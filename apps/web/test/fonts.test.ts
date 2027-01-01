@@ -14,8 +14,7 @@ import {
   type Page,
 } from 'playwright-core';
 import { dist } from '../build/folders.ts';
-import { readCharacters } from '../build/font/characters.ts';
-import { readFont } from '../build/font/woff2.ts';
+import { charactersOf } from '../build/subset.ts';
 import { visit } from './visit.ts';
 
 const { origin } = await visit('page');
@@ -31,7 +30,7 @@ test('styles ask fonts only for what their first parts can do', () => {
         ([, value]) => value
       )
     );
-  // Two of these are in the list in `build/font/layout.ts`, and one turns something off.
+  // Two of these are in the list in `build/subset.ts`, and one turns something off.
   assert.deepEqual(Array.from(new Set(asked)).sort(), [
     '"cv05"',
     'none',
@@ -66,12 +65,9 @@ const [parts, wholes] = ['-latin-*', '-s.*'].map((end) =>
   globSync(`Katagami*${end}.woff2`, { cwd: folder }).sort()
 );
 /** What a part has, as single letters. */
-const lettersOf = (file: string) => {
-  const { tables } = readFont(readFileSync(join(folder, file)));
-  const own = tables.find(({ name }) => name === 'cmap')!;
-  return Array.from(readCharacters(own.data).keys(), (one) =>
-    String.fromCodePoint(one)
-  );
+const lettersOf = async (file: string) => {
+  const all = await charactersOf(readFileSync(join(folder, file)));
+  return all.map((one) => String.fromCodePoint(one));
 };
 
 /** Texts where letters depend on each other, or on what a style asks for. */
@@ -90,7 +86,7 @@ const STYLES = [
 
 for (const [i, part] of parts!.entries())
   test(`the letters of ${part.split('-')[0]} look as in the whole font`, async () => {
-    const all = lettersOf(part);
+    const all = await lettersOf(part);
     assert.ok(all.length > 400, `${all.length} letters`);
     await everywhere(async (open, engine) => {
       const page = await open();
