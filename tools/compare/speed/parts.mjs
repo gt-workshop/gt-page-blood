@@ -64,6 +64,7 @@ async function open({ browser, front }, documents, settings = {}) {
     await page.evaluate(store, {
       settings,
       raw: {},
+      session: {},
       documents,
       versions: [],
       rules: [],

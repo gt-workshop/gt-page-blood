@@ -1,16 +1,18 @@
 // What the page of the new version asks its computer for. ../page/computer.mjs brings the questions, and the names are
 // those in packages/page/web/app/computer.blood. The page has its clock with it and talks to the internet itself, so
 // nothing happens here unless it asks.
-import { createPublicKey, verify } from 'node:crypto';
+import { createDecipheriv, createPublicKey, verify } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { extname } from 'node:path';
+import { extname, join } from 'node:path';
+import { dist } from '../../../apps/web/build/folders.ts';
 import { TYPES } from '../../../apps/web/serve/server.ts';
-import { site as signIn } from '../../../apps/web/signin/site.ts';
 import { Computer } from './computer.mjs';
 import { movedIn } from './kept.mjs';
 
 /** Where the button at the end of a sign-in asks for the window of the app. */
 const RETURN = '/return';
+/** The pages for a sign-in, and their files. */
+const PAGES = join(dist, 'signin/static');
 const base64 = (bytes) => Buffer.from(bytes).toString('base64url');
 
 export class Ours extends Computer {
@@ -65,6 +67,15 @@ export class Ours extends Computer {
         this.#isOpen = true;
       },
       answer: (visit, page) => this.#visits.get(visit)(page),
+      opened(key, nonce, sealed) {
+        const [text, tag] = [sealed.slice(0, -16), sealed.slice(-16)];
+        const open = createDecipheriv(
+          'aes-256-gcm',
+          Buffer.from(key),
+          Buffer.from(nonce)
+        ).setAuthTag(Buffer.from(tag));
+        return [...open.update(Buffer.from(text)), ...open.final()];
+      },
       isSigned: ({ modulus, exponent }, message, signature) => {
         const key = { kty: 'RSA', n: base64(modulus), e: base64(exponent) };
         return verify(
@@ -138,9 +149,9 @@ export class Ours extends Computer {
       if (isOwn) this.show();
       return new Response(undefined, { status: isOwn ? 204 : 403 });
     }
-    const file = (await signIn.files()).get(path);
+    const file = await readFile(join(PAGES, path)).catch(() => undefined);
     if (!file) return new Response(undefined, { status: 404 });
     const headers = { 'content-type': TYPES[extname(path)] };
-    return new Response(await readFile(file), { headers });
+    return new Response(file, { headers });
   }
 }

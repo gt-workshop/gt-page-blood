@@ -1,0 +1,42 @@
+/// Runs the code of rules natively.
+namespace rules
+
+/// A world where half a millisecond goes by with every look at the clock, however busy the computer is.
+priv layer Ticking(): script.machine.World {
+    let looks: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    fn now() -> u64 { looks.fetch_add(1, .Relaxed) * 500_000 }
+    fn date() -> f64 { 0.0 }
+    fn zone(_date: f64) -> f64 { 0.0 }
+    fn chance() -> f64 { 0.5 }
+}
+
+test "a rule runs on the thread that asks" {
+    provide { Ticking(), Engine.Here } {
+        let source = "function* detect(text) { for (const m of text.matchAll(/é|now/g)) yield { start: m.index, end: m.index + m[0].length } }"
+        assert (try Engine.find(source.clone(), "😀 é, now")) == .Ok([Span { start: 3, end: 4 }, Span { start: 6, end: 9 }])
+        assert (try Engine.find(source, "nothing")) == .Ok([])
+        assert (try Engine.find("function other() {}", "now")) == .Err(.Syntax)
+        assert (try Engine.find("function detect() { return 1 }", "now")) == .Err(.Failed)
+        assert (try Engine.find("function detect() { return [{ start: 0, end: 1 }] }", "😀")) == .Err(.Range)
+        assert (try Engine.find("function detect() { for (;;); }", "now")) == .Err(.Limit)
+    }
+}
+
+test "a rule and a text can only be so long" {
+    provide { Ticking(), Engine.Here } {
+        let source = "function detect() { return [] } //"
+        let room = MOST_SOURCE - chars.units(source)
+        assert (try Engine.find("$source${"é".repeat(room)}", "é".repeat(MOST_TEXT))) == .Ok([])
+        assert (try Engine.find("$source${"é".repeat(room + 1)}", "")) == .Err(.Input)
+        assert (try Engine.find(source, "é".repeat(MOST_TEXT + 1))) == .Err(.Input)
+    }
+}
+
+test "rules run beside the window, and beside each other" {
+    provide { Ticking(), Engine.Here, std.tasks.PoolTasks } {
+        let source = "function detect(text) { return text.trim().split(' ').map((_, n) => ({ start: n * 4, end: n * 4 + 3 })) }"
+        let counts: Vec<u64> = [1, 2, 3, 4, 5, 6, 7, 8]
+        let found = std.tasks.par_map(counts, { count => try Engine.find(source.clone(), "now ".repeat(count)) })
+        for i in 0..counts.len() { assert found[i] == .Ok([Span { start: n * 4, end: n * 4 + 3 } for n in 0..counts[i]]) }
+    }
+}

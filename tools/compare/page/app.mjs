@@ -16,8 +16,12 @@ export function bridge({ updates, shortcut }) {
     listening[kind].add(callback);
     return () => void listening[kind].delete(callback);
   };
+  // The menu opens the settings and looks for an update. In the original it looks by itself, and in ours the page asks.
+  let isMenu = false;
   const tell = (kind, value) => {
+    isMenu = kind === 'settings';
     for (const callback of listening[kind]) callback(value);
+    isMenu = false;
   };
   /** Captures show what the page asks of the app. */
   const note = (text) =>
@@ -31,7 +35,7 @@ export function bridge({ updates, shortcut }) {
       return listen('update')(callback);
     },
     onOpen: listen('settings'),
-    check: () => note('to look for an update'),
+    check: () => isMenu || note('to look for an update'),
     download: () => note('to download the update'),
     install: () => note('to install the update'),
   };
