@@ -55,8 +55,18 @@ const { values: options, positionals: words } = parseArgs({
     without: { type: 'string', multiple: true },
     program: { type: 'string' },
     resources: { type: 'string' },
+    scale: { type: 'string', default: '2' },
   },
 });
+/**
+ * How many pixels both versions draw for each point. A Mac's own display has two and others have one. Windows can show
+ * everything larger, such as 1.25 times, and so can people who zoom, with 2.4 after two steps on a Mac.
+ */
+const scale = Number(options.scale);
+if (!(scale >= 0.5 && scale <= 4)) {
+  console.error('A point can have half a pixel up to four here.');
+  process.exit(1);
+}
 /** Only makes what plays need, for other machines. */
 if (options.build) {
   await buildProgram();
@@ -157,7 +167,7 @@ const source = (name) =>
   readFileSync(new URL(`${name}.mjs`, import.meta.url), 'utf8');
 const kept = await openKept(
   app.url,
-  { native: source('chrome') + source('read') },
+  { native: source('chrome') + source('read'), ...(scale !== 2 && { scale }) },
   options.fresh
 );
 
@@ -183,6 +193,7 @@ async function playNatively(scene, folder) {
         home: folder,
         size: scene.size ?? [1280, 800],
         world: world.url,
+        scale,
         isSafe: address === SAFE,
       });
       windows.push(window);
@@ -250,6 +261,7 @@ function compareOne(scene, number, a, b, copies) {
   places.said.push(...copies);
   const pictures = comparePictures(a.picture, b.picture, {
     without: rectsOf(places.tree, classes),
+    scale,
   });
   const path = [
     file(scene.group),
@@ -356,7 +368,7 @@ const tasks = [...scenes.entries()];
 async function lane() {
   // What the original shows is mostly known already, and then nobody needs a browser.
   let opened;
-  const browser = () => (opened ??= openBrowser());
+  const browser = () => (opened ??= openBrowser(scale));
   for (let task; (task = tasks.shift()); ) {
     const [number, scene] = task;
     try {
