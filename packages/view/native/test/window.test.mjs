@@ -4,11 +4,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { compare, report } from './compared.mjs';
+import { sessions as controls } from './controls.mjs';
 import { sessions as selects } from './selects.mjs';
 
 const only = process.env.WINDOW_ONLY ?? '';
 
-for (const [what, all] of Object.entries({ 'the list of a select': selects }))
+for (const [what, all] of Object.entries({
+  'the list of a select': selects,
+  'the cross of a search field and the corner of a long one': controls,
+}))
   test(what, async (t) => {
     const sessions = all().filter(({ name }) => name.includes(only));
     const found = await compare(sessions);
