@@ -1,0 +1,83 @@
+namespace host.web
+
+/// The clipboard, as a browser shares it with a page. That works right after a click or a key, and for what others have
+/// copied a browser asks the person first.
+pub layer Clipboard: host.Clipboard needs { std.tasks.Tasks } {
+    fn read() -> host.Clip fails { host.NoClipboard } {
+        let names: Vec<str> = []
+        let _ = host.Clip.of({ name => names.push(name.clone()); "" })
+        let texts = try { read_formats(names)? } catch { js.Error { message, .. } => fail host.NoClipboard { detail: message } }
+        host.Clip.of({ name => if names.find_index({ own => own == name }) is .Some(i) { texts[i].clone() } else { "" } })
+    }
+    fn read_text() -> str fails { host.NoClipboard } {
+        try { read_plain()? } catch { js.Error { message, .. } => fail host.NoClipboard { detail: message } }
+    }
+    fn write(clip: host.Clip) fails { host.NotCopied } {
+        try { if clip.html.is_empty() { write_plain(clip.text)? } else { begin_copy(true).finish(clip.text, clip.html)? } }
+            catch { js.Error { message, .. } => fail host.NotCopied { detail: message } }
+    }
+    fn begin(has_html: bool) -> u32 {
+        let copy = begin_copy(has_html)
+        copies().use { mut c =>
+            c.last += 1
+            c.waiting.insert(c.last, copy)
+            c.last
+        }
+    }
+    fn finish(id: u32, clip: host.Clip) fails { host.NotCopied } {
+        let .Some(copy) = take_copy(id) else { fail host.NotCopied { detail: "There is no copy with this number" } }
+        try { copy.finish(clip.text, clip.html)? } catch { js.Error { message, .. } => fail host.NotCopied { detail: message } }
+    }
+    fn give_up(id: u32) { if take_copy(id) is .Some(copy) { copy.give_up() } }
+}
+/// The texts of these formats, in the same order. Older browsers only give the text that every program understands.
+priv fn read_formats(names: Vec<str>) -> Vec<str> needs { std.tasks.Tasks } fails { js.Error } {
+    js.expr(r#"(async (names) => {
+    const { clipboard } = navigator;
+    if (typeof clipboard.read !== "function") {
+      const text = await clipboard.readText();
+      return names.map((name) => (name === "text/plain" ? text : ""));
+    }
+    const [item] = await clipboard.read();
+    const texts = [];
+    for (const name of names) texts.push(item?.types.includes(name) ? await (await item.getType(name)).text() : "");
+    return texts;
+  })(#0)"#, wait: true)
+}
+priv fn read_plain() -> str needs { std.tasks.Tasks } fails { js.Error } { js.expr("navigator.clipboard.readText()", wait: true) }
+priv fn write_plain(text: str) needs { std.tasks.Tasks } fails { js.Error } { js.expr("navigator.clipboard.writeText(#0)", wait: true) }
+
+/// The copies that have begun and wait for what they copy, by their numbers.
+priv struct Copies { last: u32 = 0, waiting: Map<u32, Copying> = Map.new() }
+priv fn copies() -> js.Ref<Copies> { js.once { => js.Ref.of(Copies {}) } }
+priv fn take_copy(id: u32) -> Option<Copying> { copies().use { mut c => c.waiting.remove(id) } }
+
+/// Something on its way to the clipboard. `give` says what it is, `drop` that there is nothing, and `done` ends with the
+/// copy.
+@derive(Copy)
+priv struct Copying { raw: u32 }
+/// The browser wants to know at once which formats there will be. Older ones can't wait for a text, so there the copy only
+/// starts with it.
+priv fn begin_copy(has_html: bool) -> Copying {
+    js.expr(r#"((hasHtml) => {
+    const copy = {};
+    const clip = new Promise((give, drop) => { copy.give = give; copy.drop = drop; });
+    const format = (type, name) => {
+      const blob = clip.then((given) => new Blob([given[name]], { type }));
+      // The browser can refuse before it asks for this.
+      blob.catch(() => {});
+      return blob;
+    };
+    const formats = { "text/plain": format("text/plain", "text") };
+    if (hasHtml) formats["text/html"] = format("text/html", "html");
+    const write = async () => {
+      if (typeof ClipboardItem === "undefined" || typeof navigator.clipboard.write !== "function") return navigator.clipboard.writeText((await clip).text);
+      return navigator.clipboard.write([new ClipboardItem(formats)]);
+    };
+    copy.done = write();
+    copy.done.catch(() => {});
+    return copy;
+  })(#0)"#)
+}
+priv fn Copying.finish(c: Copying, text: str, html: str) needs { std.tasks.Tasks } fails { js.Error } { js.expr("(#0.give({ text: #1, html: #2 }), #0.done)", wait: true) }
+priv fn Copying.give_up(c: Copying) { js.expr("#0.drop(new Error('There is nothing to copy'))") }

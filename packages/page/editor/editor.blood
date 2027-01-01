@@ -11,6 +11,14 @@ pub struct State {
     pub tools: Tools = .{}
     /// What the last command couldn't do.
     pub problem: str = ""
+    pub links: page.editor.links.State = .{}
+    pub clipboard: page.editor.clipboard.State = .{}
+    pub menu: page.editor.menu.State = .{}
+    /// Whether the keys go to the document. Each platform sets it before something happens.
+    pub has_focus: bool = false
+    /// What the person may do with the document. In Google Docs its owner decides that.
+    pub can_edit: bool = true
+    pub can_copy: bool = true
     /// The document that can't be read, so that nobody tries again and again.
     unreadable: str = ""
     /// The components of MDX.
@@ -49,12 +57,17 @@ pub enum Msg {
     Choose(Vec<view.File>)
     /// The picture was read, and all of it is in the address.
     AddPicture { name: str, address: str }
+    Link(page.editor.links.Msg)
+    Clipboard(page.editor.clipboard.Msg)
+    Menu(page.editor.menu.Msg)
     Code(page.editor.code.Msg)
     /// A command didn't work.
     Warn(str)
     DismissProblem
     /// Gives the document the focus.
     Focus
+    /// The same, with everything in it selected.
+    SelectEverything
     Mdx(page.editor.mdx.Msg)
 }
 
@@ -68,6 +81,9 @@ pub enum Ask {
     Resize(doc.SizeChange)
     /// Reads a picture. Answers with [[Msg.AddPicture]] or [[Msg.Warn]].
     ReadPicture(view.File)
+    /// Brings the block at this position to the top of what can be seen, out of everything that is folded around it.
+    Reveal(u64)
+    Clipboard(page.editor.clipboard.Ask)
     Mdx(page.editor.mdx.Ask)
 }
 
@@ -79,10 +95,14 @@ pub fn on(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, page.
         .Tool(tool) => use_tool(mut s, move tool, mut c)
         .Choose(files) => if files.get_cloned(0) is .Some(file) { choose(mut s, move file, mut c) }
         .AddPicture { name, address } => add_picture(mut s, name, address, mut c)
+        .Link(own) => page.editor.links.on(mut s, move own, mut c)
+        .Clipboard(own) => page.editor.clipboard.on(mut s, move own, mut c)
+        .Menu(own) => page.editor.menu.on(mut s, move own, mut c)
         .Code(own) => page.editor.code.on(mut s, move own, mut c)
         .Warn(problem) => s.editor.problem = problem
         .DismissProblem => s.editor.problem = ""
         .Focus => ask(mut c, .Focus)
+        .SelectEverything => select_everything(mut s, mut c)
         .Mdx(own) => page.editor.mdx.on(mut s, move own, mut c)
     }
 }
@@ -111,6 +131,7 @@ priv fn edit(mut s: page.State, move tr: doc.Transaction, mut c: view.Commands<p
     o.code.follow(o.pool, o.now.doc, tr, mut c)
     o.is_behind = true
     s.editor.open = .Some(move o)
+    page.editor.links.follow(mut s, selected, tr, mut c)
     c.later(.Editor(.Settle))
 }
 /// Makes an edit that a command gives, if it gives one. Says whether it does.
@@ -138,7 +159,8 @@ pub fn leave_unsaved(mut s: page.State) {
 pub fn settle(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
     let was = std.mem.take(mut s.editor.open)
     let .Some(o) = move was else { return }
-    if o.is_behind {
+    let was_behind = o.is_behind
+    if was_behind {
         o.is_behind = false
         s.editor.tools = tools_of(mut o.pool, o.now, s.platform)
         if o.known != o.now.doc && s.files.place_of(o.id) is .Some(at) {
@@ -149,15 +171,21 @@ pub fn settle(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
         }
     }
     s.editor.open = .Some(move o)
+    if was_behind { page.editor.menu.follow(mut s) }
 }
 
 // Opening.
 
 /// Opens the document that the library shows now, unless it is open already.
 pub fn follow(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
+    // Its commands are only for those who can edit.
+    if !s.editor.can_edit { s.editor.menu.open = .None }
     if s.editor.open is .Some(o) && o.id == s.files.active && o.generation == s.files.generation { return }
     if s.files.active.is_empty() || s.files.active == s.editor.unreadable { return }
     s.editor.open = .None
+    s.editor.menu = .{}
+    s.editor.links.panel = .None
+    page.editor.clipboard.start_over(mut s.editor.clipboard)
     let at = s.files.place_of(s.files.active) ?? return
     if !s.files.entries[at].is_whole { return }
     s.editor.problem = ""

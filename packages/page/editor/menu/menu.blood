@@ -1,0 +1,118 @@
+/// The context menu of the document: where it is, what it offers, and what its commands do. A browser and an app draw the
+/// same [[Menu]].
+namespace page.editor.menu
+
+pub struct State {
+    /// The menu, while there is one.
+    pub open: Option<Menu> = .None
+}
+pub struct Menu {
+    pub at: view.Floating
+    /// The commands, in groups with a line between them.
+    pub rows: Vec<Vec<Row>>
+    /// The number of the finding that marks the passage there.
+    note: Option<u32>
+}
+
+pub enum Msg {
+    /// Someone asks for the menu at a place in the window. `hit` is what they point at, and nothing when they used a key.
+    Ask { at: view.Floating, hit: Option<Hit>, note: Option<u32> }
+    /// The menu goes away. `returns` says whether the document gets the keys back.
+    Close { returns: bool }
+    Do(Command)
+}
+
+pub fn on(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, page.Job>) {
+    match move msg {
+        .Ask { at, hit, note } => if s.editor.can_edit { open(mut s, at, hit, note, mut c) }
+        .Close { returns } => {
+            s.editor.menu.open = .None
+            if returns { page.editor.ask(mut c, .Focus) }
+        }
+        .Do(command) => {
+            let was = std.mem.take(mut s.editor.menu.open)
+            let .Some(m) = move was else { return }
+            page.editor.ask(mut c, .Focus)
+            carry_out(mut s, command, m.note, mut c)
+        }
+    }
+}
+priv fn open(mut s: page.State, at: view.Floating, hit: Option<Hit>, note: Option<u32>, mut c: view.Commands<page.Msg, page.Job>) {
+    if hit is .Some(place) { point(mut s, place, mut c) }
+    s.editor.problem = ""
+    let rows = rows_for(mut s, note is .Some(_))
+    s.editor.menu.open = .Some(Menu { at, rows, note })
+}
+/// Selects what someone points at.
+priv fn point(mut s: page.State, hit: Hit, mut c: view.Commands<page.Msg, page.Job>) {
+    let _ = page.editor.carry_out(mut s, mut c) { now, mut p => select(now, selection_at(p, now, hit)) }
+}
+priv fn select(now: doc.State, next: doc.Selection) -> Option<doc.Transaction> {
+    if next == now.selection { return .None }
+    let tr = now.tr()
+    tr.set_selection(next)
+    .Some(tr)
+}
+
+/// Lets the menu follow an edit that somebody else makes while it is open.
+pub fn follow(mut s: page.State) {
+    let was = std.mem.take(mut s.editor.menu.open)
+    let .Some(m) = move was else { return }
+    m.rows = rows_for(mut s, m.note is .Some(_))
+    s.editor.menu.open = .Some(move m)
+}
+
+priv fn carry_out(mut s: page.State, command: Command, _: Option<u32>, mut c: view.Commands<page.Msg, page.Job>) {
+    match command {
+        .Cut => page.editor.clipboard.on(mut s, .Do(.Cut), mut c)
+        .Copy => page.editor.clipboard.on(mut s, .Do(.Copy), mut c)
+        .Paste => page.editor.clipboard.on(mut s, .Do(.Paste), mut c)
+        .PastePlain => page.editor.clipboard.on(mut s, .Do(.PastePlain), mut c)
+        .OpenLink => if selected_link(s) is .Some(href) { page.editor.links.go(mut s, href, mut c) }
+        .CopyLink => if selected_link(s) is .Some(href) { page.editor.clipboard.copy_address(s, href, mut c) }
+        // The document has the focus by then, so that it comes back here when the form closes.
+        .EditLink => c.next(.Editor(.Tool(.Link)))
+        // This comes with the notes.
+        .ShowSuggestion => ()
+        _ => { let _ = page.editor.carry_out(mut s, mut c) { now, mut p => edit_of(command, now, mut p) } }
+    }
+}
+/// The edit that a command makes, or nothing when it can't make one.
+priv fn edit_of(command: Command, now: doc.State, mut p: doc.Pool) -> Option<doc.Transaction> {
+    match command {
+        .Delete => now.delete_selection(mut p)
+        .SelectAll => .Some(now.select_all(p))
+        .RemoveLink => page.editor.links.remove_link(now, mut p, page.editor.links.link_target(p, now)?)
+        .ClearFormatting => clear_formatting(now, mut p)
+        .Undo => now.undo(mut p)
+        .Redo => now.redo(mut p)
+        _ => .None
+    }
+}
+
+/// Draws the menu, if there is one.
+pub fn draw(mut v: view.View<page.Msg>, s: page.State) {
+    let .Some(m) = s.editor.menu.open else { return }
+    page.ui.context_menu(mut v, m.at, EDITING_ACTIONS, { returns => .Editor(.Menu(.Close { returns })) }) { mut v =>
+        for i in 0..m.rows.len() {
+            if i > 0 { page.ui.line(mut v) }
+            for row in m.rows[i] { draw_row(mut v, row) }
+        }
+    }
+}
+priv fn draw_row(mut v: view.View<page.Msg>, row: Row) {
+    v.button("") { mut v =>
+        v.role("menuitem")
+        v.tab_index(-1)
+        v.disabled(row.is_off)
+        v.on_click(.Editor(.Menu(.Do(row.does))))
+        icons.show(mut v, row.icon, 16)
+        v.text(row.label)
+        if !row.keys.is_empty() {
+            v.el(.Kbd, "") { mut v =>
+                v.decorative()
+                v.text(row.keys)
+            }
+        }
+    }
+}
