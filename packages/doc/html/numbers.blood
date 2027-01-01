@@ -1,4 +1,4 @@
-/// Numbers as browsers write them.
+/// Numbers as browsers write and read them.
 namespace doc.html
 
 /// A number as JavaScript writes it.
@@ -6,11 +6,58 @@ namespace doc.html
 priv fn number_text(x: f64) -> str {
     if std.f64.is_nan(x) { return "NaN" }
     if std.f64.is_infinite(x) { return if x > 0.0 { "Infinity" } else { "-Infinity" } }
-    // A whole number has no `.0`.
-    if x.floor() == x && x.abs() < 9007199254740992.0 { return "${x.to_i64()}" }
     let out = ""
-    out.push_f64_shortest_compact(x)
-    out
+    // Zero has no sign there.
+    out.push_f64_shortest_compact(if x == 0.0 { 0.0 } else { x })
+    let end = std.text.find(out, "e") ?? { return out }
+    let power = try { std.text.parse_i64(out[end + 1..])? } catch { std.Malformed { .. } | std.Overflow => 0 }
+    if power >= 21 { return "${out[0..end]}e+$power" }
+    if power < -6 { return out }
+    // Anything between is written in full.
+    let first = out[0..end].clone()
+    let digits = first.replace(".", "").replace("-", "")
+    let sign = if x < 0.0 { "-" } else { "" }
+    if power < 0 { return "${sign}0.${"0".repeat((-power).to_u64() - 1)}$digits" }
+    "$sign$digits${"0".repeat(power.to_u64() + 1 - digits.len())}"
+}
+
+/// The number that a text says, as `Number` in JavaScript reads it: 0 when there is nothing, and not a number when
+/// anything else is there.
+/// js: Number(#0)
+priv fn number_of(text: str) -> f64 {
+    let (from, to) = (chars.skip(text, 0, chars.is_space), chars.skip_back(text, text.len(), chars.is_space))
+    if from >= to { return 0.0 }
+    let said = text[from..to]
+    let sign = if said.byte(0) is '+' | '-' { 1 } else { 0 }
+    if said[sign..] == "Infinity" { return if said.byte(0) == '-' { -std.f64.INFINITY } else { std.f64.INFINITY } }
+    let base: u32 = if said.len() < 3 || said.byte(0) != '0' { 10 } else {
+        match said.byte(1) | 32 {
+            'x' => 16
+            'o' => 8
+            'b' => 2
+            _ => 10
+        }
+    }
+    if base != 10 { return digits_of(said[2..], base) }
+    // Only figures, one point and a power of ten are a number here, and not words that other readers know.
+    if chars.any(said, 0, said.len(), { c => !(is_figure(c) || c is '+' | '-' | '.' | 'e' | 'E') }) { return std.f64.NAN }
+    try { std.num.parse_f64(said)? } catch { std.Malformed { .. } => std.f64.NAN }
+}
+priv fn digits_of(text: str, base: u32) -> f64 {
+    let n = 0.0
+    for i in 0..text.len() {
+        let .Some(digit) = hex_digit(text.byte(i).to_u32()) else { return std.f64.NAN }
+        if digit >= base { return std.f64.NAN }
+        n = n * base.to_f64() + digit.to_f64()
+    }
+    n
+}
+/// The number with two decimals at most.
+/// js: Number((#0).toFixed(2))
+priv fn two_decimals(x: f64) -> f64 {
+    let out = ""
+    out.push_f64(x, 2)
+    number_of(out)
 }
 
 /// A number with up to six digits, which is how a style has it in a browser. It has to be less than a million. One

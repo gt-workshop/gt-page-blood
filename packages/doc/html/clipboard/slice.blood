@@ -1,0 +1,134 @@
+/// Makes slices fit together where they are pasted.
+namespace doc.html
+
+/// The slice with its sides open no deeper than this. What is missing in the nodes that get closed is added.
+priv fn close_slice(mut p: doc.Pool, s: doc.Slice, open_start: u64, open_end: u64) -> doc.Slice {
+    let out = s
+    if open_start < out.open_start {
+        let content = close_start(mut p, out.content, open_start, out.open_start, 0, out.open_end)
+        out = doc.Slice { content, open_start, ..out }
+    }
+    if open_end < out.open_end {
+        let content = close_end(mut p, out.content, open_end, out.open_end, 0)
+        out = doc.Slice { content, open_end, ..out }
+    }
+    out
+}
+/// Closes the first nodes that are from `from` up to `to` deep. This fragment is `depth` deep.
+priv fn close_start(mut p: doc.Pool, f: doc.Fragment, from: u64, to: u64, depth: u64, open_end: u64) -> doc.Fragment {
+    let n = p.at(f, 0)
+    let end = if f.count() > 1 { 0 } else { open_end }
+    let inner = p.content(n)
+    if depth + 1 < to { inner = close_start(mut p, inner, from, to, depth + 1, end) }
+    if depth >= from {
+        let missing = p.fill_before(p.type_of(n).content_match(), inner, end <= depth, 0) ?? p.empty()
+        inner = p.append(missing, inner)
+    }
+    p.replace_child(f, 0, p.with_content(n, inner))
+}
+/// The same with the last nodes.
+priv fn close_end(mut p: doc.Pool, f: doc.Fragment, from: u64, to: u64, depth: u64) -> doc.Fragment {
+    let n = p.at(f, f.count() - 1)
+    let inner = p.content(n)
+    if depth + 1 < to { inner = close_end(mut p, inner, from, to, depth + 1) }
+    if depth >= from { inner = p.append(inner, missing_after(mut p, n)) }
+    p.replace_child(f, f.count() - 1, p.with_content(n, inner))
+}
+/// What has to come after the content of a node.
+priv fn missing_after(mut p: doc.Pool, n: doc.Node) -> doc.Fragment {
+    let .Some(end) = p.match_at(n, p.count(n)) else { return p.empty() }
+    p.fill_before(end, p.empty(), true, 0) ?? p.empty()
+}
+
+/// Nodes that were next to each other, each in what it needs around it to be in the nodes around the place together with
+/// the others. When that is the same for two of them, they share it. Nothing changes when no node around the place helps.
+priv fn fit_together(mut p: doc.Pool, f: doc.Fragment, at: doc.ResolvedPos) -> doc.Fragment {
+    if f.count() < 2 { return f }
+    for up in 0..=at.depth {
+        let depth = at.depth - up
+        let .Some(m) = p.match_at(at.node(depth), at.index(depth)) else { continue }
+        if wrap_all(mut p, f, m) is .Some(nodes) { return p.fragment(move nodes) }
+    }
+    f
+}
+priv fn wrap_all(mut p: doc.Pool, f: doc.Fragment, start: doc.ContentMatch) -> Option<Vec<doc.Node>> {
+    let out: Vec<doc.Node> = []
+    let m = start
+    let before: Vec<doc.Type> = []
+    for i in 0..f.count() {
+        let n = p.at(f, i)
+        let around = m.find_wrapping(p.type_of(n))?
+        if !out.is_empty() {
+            let last = out[out.len() - 1]
+            if add_to_sibling(mut p, around, before, n, last, 0) is .Some(joined) {
+                out[out.len() - 1] = joined
+                continue
+            }
+            out[out.len() - 1] = close_right(mut p, last, before.len())
+        }
+        let wrapped = wrap(mut p, n, around, 0)
+        m = m.match_type(p.type_of(wrapped))?
+        out.push(wrapped)
+        before = around
+    }
+    .Some(out)
+}
+/// The node in new nodes of these types, from an index on.
+priv fn wrap(mut p: doc.Pool, n: doc.Node, around: [doc.Type], from: u64) -> doc.Node {
+    let out = n
+    for i in from..around.len() {
+        let t = around[around.len() - 1 - (i - from)]
+        out = p.node(t.default_kind() ?? .Paragraph, [out])
+    }
+    out
+}
+/// The node before with another one added as deep in it as it can be, where both have the same nodes around them.
+priv fn add_to_sibling(
+    mut p: doc.Pool, around: [doc.Type], before: [doc.Type], n: doc.Node, sibling: doc.Node, depth: u64
+) -> Option<doc.Node> {
+    if depth >= around.len() || depth >= before.len() || around[depth] != before[depth] { return .None }
+    let content = p.content(sibling)
+    if p.last(content) is .Some(last) && add_to_sibling(mut p, around, before, n, last, depth + 1) is .Some(inner) {
+        return .Some(p.with_content(sibling, p.replace_child(content, content.count() - 1, inner)))
+    }
+    let next = if depth + 1 == around.len() { p.type_of(n) } else { around[depth + 1] }
+    let _ = p.match_at(sibling, content.count())?.match_type(next)?
+    let added = p.fragment([wrap(mut p, n, around, depth + 1)])
+    .Some(p.with_content(sibling, p.append(content, added)))
+}
+/// The node with what is missing at its end, and at the end of the last nodes in it down to a depth.
+priv fn close_right(mut p: doc.Pool, n: doc.Node, depth: u64) -> doc.Node {
+    if depth == 0 { return n }
+    let content = p.content(n)
+    if p.last(content) is .Some(last) {
+        let inner = close_right(mut p, last, depth - 1)
+        content = p.replace_child(content, content.count() - 1, inner)
+    }
+    p.with_content(n, p.append(content, missing_after(mut p, n)))
+}
+
+/// The slice in the nodes that were around it where it was copied. They are a list in JSON, of the name and the attributes
+/// of each from the outside in. It ends with the first one that can't be.
+priv fn add_around(mut p: doc.Pool, s: doc.Slice, around: str) -> doc.Slice {
+    if s.size() == 0 { return s }
+    let said = json.parse(around) ?? { return s }
+    let list = said.items()
+    let out = s
+    for i in 0..list.len() / 2 {
+        let at = list.len() - 2 - i * 2
+        out = doc.Slice {
+            content: in_node(mut p, list[at].as_str() ?? "", list[at + 1], out.content) ?? { break }
+            open_start: out.open_start + 1
+            open_end: out.open_end + 1
+        }
+    }
+    out
+}
+priv fn in_node(mut p: doc.Pool, name: str, attributes: json.Value, content: doc.Fragment) -> Option<doc.Fragment> {
+    let t = doc.Type.named(name)?
+    if t.needs_attributes() || t.is_text() || p.create_around(t.default_kind()?, content) is .None { return .None }
+    let kind = if attributes.is_null() { t.default_kind()? } else {
+        doc.Kind.from_json(name, attributes) ?? { return .None }
+    }
+    .Some(p.fragment([p.node_with(move kind, content)]))
+}

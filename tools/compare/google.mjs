@@ -54,13 +54,23 @@ export const comment = (id, author, text, more = {}) => ({
   text,
   ...more,
 });
-/** A document of Drive: its tabs, or the lines of its only one. `can` says what the person may not do. */
+/**
+ * A document of Drive: its tabs, or the lines of its only one. `can` says what the person may not do: `edit`, `copy`,
+ * `comment`, `rename`, or `write` in a document that is locked.
+ */
 export const file = (id, title, content, { comments = [], can = {} } = {}) => ({
   id,
   title,
   tabs: content[0]?.body ? content : [tab('t.1', 'Tab 1', content)],
   comments,
-  can: { edit: true, copy: true, comment: true, rename: true, ...can },
+  can: {
+    edit: true,
+    write: true,
+    copy: true,
+    comment: true,
+    rename: true,
+    ...can,
+  },
 });
 
 const levels = (glyph) => Array.from({ length: 9 }, () => glyph);
@@ -167,6 +177,9 @@ function write(body, tabId) {
   };
 }
 
+/** Lines in Google's own form, for what stands beside the body: headers, footers and footnotes. */
+export const section = (...lines) => ({ content: write(lines).content });
+
 class Refused extends Error {
   constructor(status, message) {
     super(message);
@@ -174,6 +187,8 @@ class Refused extends Error {
   }
 }
 const isInside = (index, { start, end }) => index >= start && index < end;
+const everyTab = (tabs) =>
+  tabs.flatMap((one) => [one, ...everyTab(one.children ?? [])]);
 
 /** Google's window for signing in, and the one with files. They are scripts of the page, and ask for all they need. */
 function scripts(mime) {
@@ -288,9 +303,47 @@ const script = (name) => ({
   type: 'text/javascript',
   text: `(${scripts})(${JSON.stringify(MIME)}).${name}();`,
 });
-const json = (value) => ({
+
+/** The address of the editor with a document, or with one of its tabs. */
+export const link = (id, tabId) =>
+  `/https://docs.google.com/document/d/${id}/edit${tabId ? `?tab=${tabId}` : ''}`;
+/** Signs in because a link needs it. */
+export const connect = ({ click }, options) =>
+  click('button', 'Connect Google Docs', { in: ['dialog'], ...options });
+
+/** Makes scenes that begin with the first of some documents open: `scene(name, play, { files, … })`. */
+export const begin =
+  (usual, stored) =>
+  (name, play, { files = usual, ...more } = {}) => ({
+    name,
+    stored,
+    google: { files },
+    address: link(files[0].id),
+    async play(person) {
+      await connect(person);
+      await play(person);
+    },
+    ...more,
+  });
+
+/** Where Google is, for scenes in which a part of it answers something else or nothing. */
+export const AT = {
+  signIn: 'https://accounts.google.com/gsi/client',
+  consent: 'https://accounts.google.com/o/oauth2/*',
+  revoke: 'https://oauth2.googleapis.com/revoke*',
+  picker: 'https://apis.google.com/js/api.js',
+  files: 'https://docs.google.com/picker*',
+  docs: 'https://docs.googleapis.com/*',
+  drive: 'https://www.googleapis.com/*',
+};
+/** An answer with data, and one that says no. */
+export const json = (value) => ({
   type: 'application/json',
   text: JSON.stringify(value),
+});
+export const refusal = (status, message = '') => ({
+  status,
+  ...json({ error: { code: status, message } }),
 });
 
 /**
@@ -315,15 +368,15 @@ export class Google {
     }));
     this.others = others;
     this.sites = {
-      'https://accounts.google.com/gsi/client': script('signIn'),
-      'https://apis.google.com/js/api.js': script('files'),
-      'https://accounts.google.com/o/oauth2/*': json({
+      [AT.signIn]: script('signIn'),
+      [AT.picker]: script('files'),
+      [AT.consent]: json({
         access_token: 'test-token',
         expires_in: 3600,
         scope: 'https://www.googleapis.com/auth/drive.file',
       }),
-      'https://oauth2.googleapis.com/revoke*': json({ successful: true }),
-      'https://docs.google.com/picker*': ({ url }) =>
+      [AT.revoke]: json({ successful: true }),
+      [AT.files]: ({ url }) =>
         json(
           [
             ...this.files.map(({ id, title }) => ({ id, name: title })),
@@ -333,8 +386,8 @@ export class Google {
             return !only || only === id;
           })
         ),
-      'https://docs.googleapis.com/*': (request) => this.#answer(request),
-      'https://www.googleapis.com/*': (request) => this.#answer(request),
+      [AT.docs]: (request) => this.#answer(request),
+      [AT.drive]: (request) => this.#answer(request),
     };
   }
 
@@ -374,8 +427,7 @@ export class Google {
       );
     } catch (error) {
       if (!(error instanceof Refused)) throw error;
-      const { status, message } = error;
-      return { status, ...json({ error: { code: status, message } }) };
+      return refusal(error.status, error.message);
     }
   }
 
@@ -409,7 +461,7 @@ export class Google {
       version: String(version),
       capabilities: {
         canEdit: can.edit,
-        canModifyContent: can.edit,
+        canModifyContent: can.edit && can.write,
         canCopy: can.copy,
         canDownload: can.copy,
         canComment: can.comment,
@@ -472,7 +524,7 @@ export class Google {
   }
 
   #save(found, { requests, writeControl = {} }) {
-    if (!found.can.edit)
+    if (!found.can.edit || !found.can.write)
       throw new Refused(403, 'The caller does not have permission');
     const now = found.changes.length + 1;
     const { requiredRevisionId, targetRevisionId } = writeControl;
@@ -501,6 +553,30 @@ export class Google {
     };
   }
 
+  /** Another person writes something before a text that is there, or takes it away. */
+  insert(id, text, before) {
+    const location = this.#place(id, before);
+    this.change(id, [{ insertText: { location, text } }]);
+  }
+
+  remove(id, text) {
+    const { index, tabId } = this.#place(id, text);
+    const range = { tabId, startIndex: index, endIndex: index + text.length };
+    this.change(id, [{ deleteContentRange: { range } }]);
+  }
+
+  #place(id, text) {
+    for (const { id: tabId, body } of everyTab(this.#file(id).tabs)) {
+      let index;
+      walk(body, 1, ({ line: { letters }, start }) => {
+        const at = letters.map((letter) => letter.text ?? '\0').join('');
+        if (at.includes(text)) index ??= start + at.indexOf(text);
+      });
+      if (index !== undefined) return { tabId, index };
+    }
+    throw new Error(`There is no “${text}” in the Google document`);
+  }
+
   /** Changes a document with Google's own requests: change('river', [{ insertText: { location: { index: 1 }, text } }]). */
   change(id, requests, moved = (index) => index) {
     const found = this.#file(id);
@@ -509,9 +585,7 @@ export class Google {
       const [[kind, data]] = Object.entries(request);
       const { tabId, index, startIndex, endIndex } =
         data.location ?? data.range ?? {};
-      const all = (tabs) =>
-        tabs.flatMap((one) => [one, ...all(one.children ?? [])]);
-      const { body } = all(found.tabs).find(
+      const { body } = everyTab(found.tabs).find(
         (one) => !tabId || one.id === tabId
       );
       const from = moved(index ?? startIndex);

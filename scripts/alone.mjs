@@ -141,9 +141,12 @@ for (const dir of ['tools/bloodjs', 'tools/ui'])
     put(path, data, path.endsWith('/bloodjs') ? 0o755 : undefined);
 for (const path of ['blood-lint.json', 'scripts/check-blood.mjs'])
   put(path, readFileSync(join(root, path)));
+// Blood's own `ui` may only be in there for a package that says it uses it.
 const lock = readFileSync(join(root, 'package.lock'), 'utf8');
-// Without `ui`, which comes from our own folder, or isn't used and then has no grant.
-put('package.lock', Buffer.from(lockWithout(lock)));
+const manifests = Array.from(wanted, ([name, content]) =>
+  content.get(`${folder(name)}/package.blood`)
+);
+put('package.lock', Buffer.from(lockWithout(lock, manifests.join('\n'))));
 if (hasUi) layOut(join(stage, 'ui'));
 // Tests compare with the original's libraries, which are installed here.
 for (const path of ['node_modules', 'apps'])

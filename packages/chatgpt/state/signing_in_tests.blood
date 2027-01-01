@@ -1,0 +1,170 @@
+namespace chatgpt
+
+test "signing in opens one page, and sends nothing of the document" { provide { Around } {
+    let w = World.start()
+    assert w.state.button() == Button { label: CONNECT }
+    w.hear(.Press)
+    assert w.state.button() == Button { label: CONNECT, is_busy: true, is_progress: true }
+    // There is nothing to press until the browser is open.
+    w.hear(.Press)
+    w.hear(.Cancel)
+    assert w.jobs.len() == 1
+    w.work()
+    assert w.state.button() == Button { label: FINISH_IN_BROWSER, is_busy: true, is_progress: true, is_signing_in: true, can_cancel: true }
+    assert host.Seen.opened().len() == 1 && host.Seen.opened()[0].starts_with("https://auth.openai.com/") && on_page("redirect_uri") == .Some(CALLBACK)
+    w.show("one", [quickly()])
+    w.visit(visit_from_page())
+    assert w.state.button() == Button { label: SETTINGS, title: EMAIL } && w.state.setup_window() == .Some(true)
+    assert w.timers.is_empty() && !w.state.is_fixing()
+    let page = host.Seen.answers()[0].clone()
+    let nonce = page.body.split("\n")[1].clone()
+    assert tabs() == ["ChatGPT connected"] && nonce.len() == 24
+    assert page.headers.any { h => h.0 == "content-security-policy" && h.1.contains("script-src 'nonce-$nonce'; style-src 'self'") }
+    // Leaving the window is the permission.
+    w.wait(10000)
+    assert asked_of(MODELS).is_empty() && w.asked().is_empty()
+    w.tell(.Setup(.Leave))
+    w.wait(900)
+    assert w.asked() == ["quickly"] && w.state.setup_window() is .None && w.label() == SETTINGS
+} }
+
+test "whoever turns the switch off or disconnects in the first window sends nothing" { provide { Around } {
+    let w = World.start()
+    w.show("one", [quickly()])
+    w.connect(false)
+    w.wait(10000)
+    assert asked_of(MODELS).is_empty() && !w.state.is_fixing() && w.label() == SETTINGS
+    w.sign_out()
+    w.sign_in()
+    w.tell(.Setup(.Disconnect))
+    assert w.label() == CONNECT && w.state.setup_window() is .None && !saved_text().contains("access") && asked_of(REVOKE).len() == 2
+} }
+
+test "only the page that was opened ends a sign-in, and only once" { provide { Around } {
+    let w = World.start()
+    w.tell(.Press)
+    let right = visit_from_page()
+    let wrong: Vec<host.Visit> = [
+        visit_with("?code=code&client_id=$CLIENT"), visit_with("?state=wrong&code=code&client_id=$CLIENT"), visit_with("${right.query}&state=wrong")
+        host.Visit { method: .Post, ..right.clone() }, host.Visit { headers: [("host", "example.org")], ..right.clone() }
+        host.Visit { headers: [("host", "127.0.0.1:9465"), ("x-forwarded-host", "example.org")], ..right.clone() }
+    ]
+    let count = wrong.len()
+    for v in move wrong { w.visit(v) }
+    assert tabs() == Vec.filled(count, "400") && w.label() == FINISH_IN_BROWSER && asked_of(TOKENS).is_empty()
+    assert host.Seen.answers()[0].body == r#"{"error":"This ChatGPT sign-in link has expired. Return to gt.page and start a new sign-in."}"#
+    // While OpenAI is asked, the same visit is worth nothing any more.
+    w.held = ["Exchange"]
+    w.visit(right.clone())
+    w.visit(right.clone())
+    assert tabs().len() == count + 1
+    w.let_go("Exchange")
+    assert tabs()[count + 1] == "ChatGPT connected" && asked_of(TOKENS).len() == 1 && w.label() == SETTINGS
+} }
+
+test "a sign-in that the person stops leaves nothing behind, whatever goes on" { provide { Around } {
+    let w = World.start()
+    w.tell(.Press)
+    let late = visit_from_page()
+    w.tell(.Cancel)
+    assert w.state.button() == Button { label: CONNECT } && w.timers.is_empty()
+    w.visit(move late)
+    assert tabs() == ["400"] && asked_of(TOKENS).is_empty()
+    // The tab hears at once that it's over, and the account goes as soon as it is there.
+    for kind in ["Exchange", "Enter"] {
+        w.held = [kind.clone()]
+        w.sign_in()
+        w.tell(.Cancel)
+        assert w.label() == CONNECT && tabs()[tabs().len() - 1] == "ChatGPT didn’t connect"
+        w.let_go(kind)
+        assert w.label() == CONNECT && w.state.setup_window() is .None && !saved_text().contains("access")
+    }
+    assert asked_of(TOKENS).len() == 2 && asked_of(REVOKE).len() == 2
+    w.sign_in()
+    assert w.label() == SETTINGS && w.state.setup_window() == .Some(true)
+} }
+
+test "a sign-in ends after ten minutes" { provide { Around } {
+    let w = World.start()
+    w.tell(.Press)
+    let late = visit_from_page()
+    w.wait(599000)
+    assert w.label() == FINISH_IN_BROWSER
+    w.wait(1000)
+    assert w.state.button() == Button { label: CONNECT, error: "This ChatGPT sign-in link has expired. Return to gt.page and start a new sign-in." }
+    w.visit(move late)
+    assert tabs() == ["400"] && w.timers.is_empty()
+    w.tell(.Press)
+    assert w.label() == FINISH_IN_BROWSER && w.error().is_empty()
+} }
+
+test "a refused plan keeps the name that OpenAI gave, and asks for permission again" { provide { Around } {
+    let w = World.start()
+    w.tell(.Press)
+    assert on_page("client_id") == .Some("dynamic_agent_client") && on_page("prompt") is .None
+    let host_id = on_page("ext_agent_host_id")
+    let v = visit_from_page()
+    host.Stock.put(host.Turn.new(.Post, TOKENS, 200, given([("scope", .Some(json.text("openid resource.invoke")))])))
+    w.visit(move v)
+    assert w.error() == Trouble.Plan.problem().text() && w.label() == CONNECT && tabs() == ["ChatGPT didn’t connect"]
+    assert !saved_text().contains("access")
+    w.restart()
+    w.tell(.Press)
+    assert on_page("client_id") == .Some(CLIENT) && on_page("prompt") == .Some("consent") && on_page("ext_agent_host_id") == host_id
+    w.visit(visit_from_page())
+    assert w.label() == SETTINGS
+} }
+
+test "what goes wrong stands below the button until the next try" { provide { Around } {
+    let w = World.start()
+    w.tell(.Press)
+    w.visit(visit_with("?state=${on_page("state") ?? ""}&error=access_denied"))
+    assert w.error() == Trouble.Declined.problem().text() && tabs() == ["ChatGPT didn’t connect"]
+    w.tell(.Press)
+    assert w.error().is_empty()
+    let v = visit_from_page()
+    host.Stock.put(host.Turn.new(.Post, TOKENS, 400, "private-access"))
+    w.visit(move v)
+    assert w.error() == Trouble.Exchange.problem().text()
+    // Whatever the computer can't keep isn't begun, or not finished.
+    host.Guard.lock(false, true)
+    let count = host.Seen.opened().len()
+    w.tell(.Press)
+    assert w.error() == Trouble.Storage.problem().text() && host.Seen.opened().len() == count
+    host.Guard.lock(false, false)
+    w.tell(.Press)
+    host.Guard.lock(false, true)
+    w.visit(visit_from_page())
+    assert w.error() == Trouble.Storage.problem().text() && w.label() == CONNECT && w.state.setup_window() is .None
+} }
+
+test "the same person comes back to the same client, and another one doesn't" { provide { Around } {
+    let w = World.start()
+    w.connect(true)
+    w.sign_out()
+    assert w.state.button() == Button { label: CONNECT, title: EMAIL, last_account: EMAIL }
+    w.restart()
+    // Nobody reads the keychain for a text below the button.
+    assert w.state.button() == Button { label: CONNECT }
+    w.tell(.Press)
+    assert on_page("client_id") == .Some(CLIENT) && w.state.button().last_account.is_empty()
+    w.tell(.Cancel)
+    w.tell(.PressOther)
+    assert on_page("client_id") == .Some("dynamic_agent_client")
+} }
+
+/// A computer without a browser, and one where another program uses the address.
+priv layer Empty: host.Browser { fn open(_url: str) fails { host.NoBrowser } { fail host.NoBrowser { detail: "private-path" } } }
+priv layer Taken: host.Visits {
+    fn listen() fails { host.Occupied } { fail host.Occupied { detail: "private-program" } }
+    fn next(_paths: Vec<str>) -> host.Visit { host.Visit { id: 0, path: "" } }
+    fn answer(_visit: u32, move _page: host.Page) {}
+}
+
+test "a sign-in needs a browser and its address" {
+    provide { Around } {
+        let p = Profile.new()?
+        provide { Empty } { assert perform(.Begin { profile: p.clone(), is_other: false }, ENDINGS) is .Done(.Begun(.Err(.SignInInterrupted))) }
+        provide { Taken } { assert perform(.Begin { profile: p.clone(), is_other: false }, ENDINGS) is .Done(.Begun(.Err(.Configuration))) }
+    }
+}

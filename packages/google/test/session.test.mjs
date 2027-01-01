@@ -11,6 +11,9 @@ import { randomEdits, TYPING } from './edits.mjs';
 import { checked, fast, sessionOf } from './session.mjs';
 import { Google, Time } from './world.mjs';
 
+/** Ends a life in which the original's merging cut a character in half, which our checked build can't hold. */
+class Halved extends Error {}
+
 /** A person with the editor, who uses one of the sessions. */
 class Person {
   log = [];
@@ -160,6 +163,8 @@ async function live(ours, own, steps = 60) {
   const states = () => people.map((person) => JSON.parse(person.state(true)));
   const check = () => {
     const [wanted, found] = people.map((person) => person.state());
+    // JSON writes half a character as a number.
+    if (ours === checked && /\\ud[89a-f]/.test(wanted)) throw new Halved();
     if (found !== wanted) throw new Error([...happened.slice(-12), ...differences(...states())].join('\n'));
   };
   const act = async (name) => {
@@ -184,6 +189,7 @@ async function live(ours, own, steps = 60) {
     }
     for (const [name, one] of Object.entries(people[0].session.snapshot().file ?? {})) if (one === true) counts[name] = (counts[name] ?? 0) + 1;
   } catch (error) {
+    if (error instanceof Halved) return void (counts.halved = (counts.halved ?? 0) + 1);
     // What both ask next often says more.
     await time.pass(1000);
     throw new Error([error.message, 'A second later:', ...differences(...states()).filter((line) => !/^ .*{/.test(line) || /\[/.test(line))].join('\n'), { cause: error });

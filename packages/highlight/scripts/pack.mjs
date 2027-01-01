@@ -161,6 +161,9 @@ export function pack(grammar, asked = [], first = '$self') {
   rule(top[first], top);
   rule(top.$self, top);
   const injections = Object.entries(raw.injections ?? {});
+  for (const [selector, desc] of injections)
+    if (!desc.patterns)
+      throw Error(`What ${raw.name} has for ${selector} isn't a list of rules`);
   const starts = [
     ...injections.map(([, desc]) => desc),
     ...entries.map((entry) => top[entry]),
