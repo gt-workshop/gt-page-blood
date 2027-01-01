@@ -7,6 +7,8 @@ typedef struct Face {
   CTFontRef font;
   // What the system gave for it, if it is one of the system's fonts.
   CTFontRef given;
+  // The same font in the size in which its outlines are looked at, once somebody has asked for them: see crossings.c.
+  CTFontRef outlines;
   // How text is given to CoreText: as it is, and with every letter from left to right or from right to left.
   CFDictionaryRef plain, rightward, leftward;
   // How large it is in pixels of the screen and in those of CSS.

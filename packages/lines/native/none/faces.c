@@ -21,3 +21,9 @@ bool lines_widths(uint64_t face, bool is_leftward, const uint8_t *text, size_t s
 }
 uint64_t lines_other(uint64_t face, uint32_t c, uint32_t kind) { (void)face; (void)c; (void)kind; return 0; }
 bool lines_has(uint64_t face, const uint8_t *text, size_t size) { (void)face; (void)text; (void)size; return false; }
+uint64_t lines_crossings(
+  uint64_t face, bool is_leftward, const uint8_t *text, size_t size, double over, double under, double spacing, double *out, size_t room
+) {
+  (void)face; (void)is_leftward; (void)text; (void)size; (void)over; (void)under; (void)spacing; (void)out; (void)room;
+  return 0;
+}
