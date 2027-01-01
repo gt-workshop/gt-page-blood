@@ -303,7 +303,7 @@ export const scenes = [
       await changeTheSame(person);
       await recent(person);
       await person.capture('the settings say why not');
-      await person.click('button', 'Close', { in: ['dialog'] });
+      await person.click('button', 'Done', { in: ['dialog'] });
       await person.capture('closed again');
     }
   ),
