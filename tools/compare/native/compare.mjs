@@ -30,7 +30,13 @@ import { makeHome } from './home.mjs';
 import { NotPlayed, person } from './person.mjs';
 import { comparePictures, readWhole } from './pictures.mjs';
 import { below, called, comparePlaces, rectsOf } from './places.mjs';
-import { firstDifference, followed, madeUp, noted } from './random.mjs';
+import {
+  firstDifference,
+  followed,
+  looksAlike,
+  madeUp,
+  noted,
+} from './random.mjs';
 import {
   callsOf,
   FEW,
@@ -409,15 +415,21 @@ async function compareScene(scene, browser, number) {
   rmSync(folder, { recursive: true, force: true });
   await report(scene, original, native, browser);
 }
+/** Whether nobody would notice a difference between two moments. */
+const isAlike = options.heard
+  ? (a, b) => !compareHeard(a, b.heard).said.length
+  : (a, b) => looksAlike(a, b, scale);
 /** Plays a scene that chance has made up. Gives both plays, and the first moment that differs. */
 async function playBoth(scene, browser, folder) {
   const notes = [];
-  const shown = noted(scene, notes);
-  const original = await playInChrome(shown, app, await browser());
+  const original = await playInChrome(
+    ...[noted(scene, notes), app, await browser()],
+    options.heard && listen
+  );
   const native = await playNatively(followed(scene, notes), folder);
   rmSync(folder, { recursive: true, force: true });
   if (native.problems) native.failure ??= new Error(native.problems);
-  const at = firstDifference(original, native, scale);
+  const at = firstDifference(original, native, isAlike);
   return { both: [original, native], at };
 }
 /** Compares both plays of a scene, and says what differs. */
