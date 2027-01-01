@@ -216,8 +216,7 @@ async function does(page, { act, text, at, held, isOn, selection: selected }) {
     case 'key':
       return rules.key(view, event);
     case 'button':
-      if (view.editable) rules.button();
-      return view.editable || undefined;
+      return (view.editable && rules.button()) || undefined;
     case 'dismiss':
       if (!page.window) return undefined;
       page.window.props.onToggle({ newState: 'closed' });

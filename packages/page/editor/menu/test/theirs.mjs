@@ -70,7 +70,7 @@ export class Pointed extends Page {
       onOpen: () => say(''),
       onLink: () => {
         say('');
-        this.rules.button();
+        this.rules.edit();
       },
       // Ours finds the note by its number, which its own tests are about.
       onIssue() {},

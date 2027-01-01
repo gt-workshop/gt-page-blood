@@ -34,7 +34,14 @@ export function pageOf(view, props) {
     key: ${part(/const linkKey = useEffectEvent\((\([\s\S]*?\n {2}\})\);/)},
     click: ${part(/\n {8}click: (\(view, e\) => \{[\s\S]*?\n {8}\}),/)},
     dispatch: function ${part(/\n {6}dispatchTransaction(\(this: EditorView, tr\) \{[\s\S]*?\n {6}\}),/)},
-    button: ${part(/onLink=\{(\(\) => \{[\s\S]*?\n {14}\})\}/)},
+    edit: ${part(/onLink=\{(\(\) => \{[\s\S]*?\n {14}\})\}/)},
+    // The one in the toolbar is off where no link can be, and gives the focus to the document first.
+    button() {
+      if (!linkTarget(view.state.selection)) return false;
+      view.focus();
+      this.edit();
+      return true;
+    },
     window: () => ${part(/\n {8}\{(link && view [^}]*?<LinkPopover[\s\S]*?\n {8}\))\}/)},
   };
 }`,

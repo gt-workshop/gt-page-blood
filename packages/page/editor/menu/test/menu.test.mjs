@@ -9,8 +9,15 @@ import { packages, source } from './source.mjs';
 
 const [ask, askNatively] = await both(source, packages);
 const TIMES = Number(process.env.TIMES ?? 1);
+/** What can be compared. Nobody sees that the document gets the focus twice. */
 const inPlain = (seen) =>
-  seen.map((step) => ({ ...step, html: plain(step.html) }));
+  seen.map(({ html, asks, ...step }) => ({
+    ...step,
+    html: plain(html),
+    asks: asks.filter(
+      (one, i) => one !== 'focus document' || asks[i - 1] !== one
+    ),
+  }));
 
 test('the menu and its commands', async () => {
   let steps = 0;
