@@ -1,0 +1,261 @@
+namespace page.editor.menu
+
+/// A document that was written as Markdown.
+priv fn written(text: str) -> library.Document {
+    let p = doc.Pool.new()
+    let content = p.to_json(doc.markdown.read(mut p, text))
+    library.Document { id: "a", content, created_at: 0.0, updated_at: 0.0 }
+}
+/// GT Page on the computer of somebody who writes in the document that is open.
+priv fn writes() -> page.Person needs { library.Store, page.Desk } {
+    let p = page.open_page(1440.0)
+    p.s.editor.has_focus = true
+    let _ = p.asks()
+    p
+}
+/// Selects something, and asks for the menu with a key.
+priv fn asks_at(mut p: page.Person, selected: doc.Selection) needs { library.Store, page.Desk } {
+    let .Some(o) = p.s.editor.open else { return }
+    let tr = o.now.tr()
+    tr.set_selection(selected)
+    p.tell(.Editor(.Edit(move tr)))
+    p.tell(.Editor(.Menu(.Ask { at: .{ x: 20.0, y: 40.0, keyboard: true }, hit: .None, note: .None })))
+}
+
+/// What the menu offers, with brackets around what can't be done and a line between the groups. Without a menu it is empty.
+priv fn offers(p: page.Person) -> str {
+    let t = p.tree()
+    let menu = t.nodes.find_index { n => n.name == "context-menu" } ?? return ""
+    let rows: Vec<str> = []
+    for i in menu..t.nodes[menu].end.to_u64() {
+        match t.nodes[i].tag {
+            .Hr => rows.push("|")
+            .Button => {
+                let parts = [n.text.clone() for n in t.nodes[i..t.nodes[i].end.to_u64()] if n.tag == .Text]
+                let row = std.text.join(parts, " ")
+                rows.push(if t.attr(i.to_u32(), .Disabled) is .Some(_) { "($row)" } else { row })
+            }
+            _ => ()
+        }
+    }
+    std.text.join(rows, ", ").replace(", |,", " |")
+}
+/// The document as JSON, which is the same only if all of it is.
+priv fn content(p: page.Person) -> str {
+    let .Some(o) = p.s.editor.open else { return "" }
+    o.pool.to_json(o.now.doc).write()
+}
+
+priv const USUAL: str = "Cut ⌘X, Copy ⌘C, Paste ⌘V, Paste without formatting ⇧⌘V, Delete, Select all ⌘A"
+/// The same while nothing is selected.
+priv const AT_CURSOR: str = "(Cut ⌘X), (Copy ⌘C), Paste ⌘V, Paste without formatting ⇧⌘V, (Delete), Select all ⌘A"
+priv const NOTHING_DONE: str = "(Undo ⌘Z), (Redo ⇧⌘Z)"
+/// Where the link of [[GUIDE]] starts.
+priv const LINK: u64 = 6
+priv const GUIDE: str = "Read [the guide](https://example.org/guide) **today**.\n\n```\ncode\n```\n"
+
+test "the menu offers what can be done with what is selected" {
+    provide { page.Desk, library.Store.Brief([written(GUIDE)]) } {
+        let p = writes()
+        asks_at(mut p, text(2, 2))
+        assert offers(p) == "$AT_CURSOR | Insert link ⌘K, (Clear formatting) | $NOTHING_DONE"
+        asks_at(mut p, text(1, 3))
+        assert offers(p) == "$USUAL | Insert link ⌘K, (Clear formatting) | $NOTHING_DONE"
+        let today = LINK + "the guide ".len()
+        asks_at(mut p, text(today, today + 3))
+        assert offers(p) == "$USUAL | Insert link ⌘K, Clear formatting | $NOTHING_DONE"
+        asks_at(mut p, text(LINK + 1, LINK + 1))
+        assert offers(p) == "$AT_CURSOR | Open link ⌥Enter, Copy link, Edit link ⌘K, Remove link, (Clear formatting) | $NOTHING_DONE"
+    }
+}
+
+test "a picture and a divider have a name of their own, and no looks" {
+    let own = sample()
+    let content = own.p.to_json(own.now.doc)
+    let size = own.p.content(own.now.doc).size()
+    provide { page.Desk, library.Store.Brief([library.Document { content, ..written("") }]) } {
+        let p = writes()
+        for (at, name) in [(size - 2, "Delete image"), (size - 1, "Delete divider")] {
+            asks_at(mut p, .Node { from: at, to: at + 1 })
+            assert offers(p) == "${USUAL.replace("Delete", name)} | $NOTHING_DONE"
+        }
+    }
+}
+
+test "code and several blocks have less to offer" {
+    provide { page.Desk, library.Store.Brief([written(GUIDE)]) } {
+        let p = writes()
+        let code = 1 + "Read the guide today.".len() + 1 + 1
+        asks_at(mut p, text(code, code))
+        assert offers(p) == "$AT_CURSOR | $NOTHING_DONE"
+        // Links can't go through code, but the looks of the text before it can go.
+        asks_at(mut p, text(2, code + 2))
+        assert offers(p) == "$USUAL | Clear formatting | $NOTHING_DONE"
+    }
+}
+
+test "other systems have other keys" {
+    provide { page.Desk, library.Store.Brief([written(GUIDE)]) } {
+        let p = writes()
+        p.s.platform = .Windows
+        asks_at(mut p, text(LINK, LINK))
+        assert offers(p).starts_with("(Cut Ctrl+X), (Copy Ctrl+C), Paste Ctrl+V, Paste without formatting Ctrl+Shift+V, (Delete), Select all Ctrl+A |")
+        assert offers(p).ends_with("| Open link Alt+Enter, Copy link, Edit link Ctrl+K, Remove link, (Clear formatting) | (Undo Ctrl+Z), (Redo Ctrl+Shift+Z)")
+    }
+}
+
+test "a command gives the document its keys back, and then does its work" {
+    provide { page.Desk, library.Store.Brief([written(GUIDE)]) } {
+        let p = writes()
+        let before = content(p)
+        for (name, asked) in [("Cut⌘X", "cut"), ("Copy⌘C", "copy"), ("Paste⌘V", "paste Snow"), ("Paste without formatting⇧⌘V", "paste Snow")] {
+            host.Board.put(.{ text: "Snow" })
+            asks_at(mut p, text(1, 5))
+            assert p.press(name) && offers(p) == ""
+            assert p.asks() == "focus document, $asked"
+        }
+        assert content(p) == before
+        asks_at(mut p, text(1, 6))
+        assert p.press("Delete") && p.asks() == "focus document"
+        assert content(p) != before && !content(p).contains("Read")
+        asks_at(mut p, text(1, 1))
+        assert offers(p).ends_with("| Undo ⌘Z, (Redo ⇧⌘Z)")
+        assert p.press("Undo⌘Z") && content(p) == before
+        asks_at(mut p, text(1, 1))
+        assert offers(p).ends_with("| (Undo ⌘Z), Redo ⇧⌘Z")
+        assert p.press("Redo⇧⌘Z") && !content(p).contains("Read")
+        asks_at(mut p, text(1, 1))
+        assert p.press("Select all⌘A") && p.s.editor.open is .Some(o) && o.now.selection is .All { .. }
+    }
+}
+
+test "the commands for links" {
+    provide { page.Desk, library.Store.Brief([written("[the guide](https://example.org/guide) [usage](#usage) [gone](#gone)\n\n## Usage\n")]) } {
+        let p = writes()
+        asks_at(mut p, text(2, 2))
+        assert p.press("Edit link⌘K") && p.sees("linkbar")
+        // The form gives the focus back to what had it.
+        assert p.asks() == "focus document, select link-address"
+        asks_at(mut p, text(2, 2))
+        assert p.press("Copy link") && p.asks() == "focus document"
+        assert (try host.Clipboard.read_text()) is .Ok(address) && address == "https://example.org/guide"
+        asks_at(mut p, text(2, 2))
+        assert p.press("Remove link") && !content(p).contains("example.org")
+        let usage = 1 + "the guide ".len()
+        asks_at(mut p, text(usage, usage))
+        let _ = p.asks()
+        assert p.press("Open link⌥Enter") && p.asks() == "focus document, reveal ${2 + "the guide usage gone".len()}"
+        // Nothing has this name.
+        asks_at(mut p, text(usage + "usage ".len(), usage + "usage ".len()))
+        assert offers(p) == "$AT_CURSOR | Copy link, Edit link ⌘K, Remove link, (Clear formatting) | Undo ⌘Z, (Redo ⇧⌘Z)"
+    }
+}
+
+test "an address that the system doesn't let us copy is there to copy by hand" {
+    provide { page.Desk, library.Store.Brief([written(GUIDE)]) } {
+        let p = writes()
+        host.Board.refuse(true)
+        asks_at(mut p, text(LINK, LINK))
+        assert p.press("Copy link") && p.sees("linkbar")
+        assert p.reads("inline-error") == "The link wasn’t copied. Select the address and press ⌘C. ×"
+        // Another menu takes that away.
+        asks_at(mut p, text(LINK, LINK))
+        assert p.reads("inline-error") == ""
+        // Somebody who has gone on to something else isn't interrupted.
+        p.is_slow = true
+        assert p.press("Copy link")
+        p.s.editor.has_focus = false
+        p.wait()
+        assert p.reads("inline-error") == ""
+        p.s.editor.has_focus = true
+        asks_at(mut p, text(LINK, LINK))
+        assert p.press("Copy link")
+        p.tell(.Editor(.SelectEverything))
+        p.wait()
+        assert p.reads("inline-error") == ""
+    }
+}
+
+test "a document that nobody may copy keeps the addresses of its links" {
+    provide { page.Desk, library.Store.Brief([written(GUIDE)]) } {
+        let p = writes()
+        p.s.editor.can_copy = false
+        asks_at(mut p, text(LINK, LINK))
+        assert offers(p).contains("| Open link ⌥Enter, Edit link ⌘K, Remove link,")
+    }
+}
+
+test "a click selects what the commands are about" {
+    provide { page.Desk, library.Store.Brief([written(GUIDE)]) } {
+        let p = writes()
+        p.tell(.Editor(.Menu(.Ask { at: .{ x: 90.0, y: 120.0 }, hit: .Some(.{ pos: 3, side: 1 }), note: .None })))
+        assert p.s.editor.open is .Some(o) && o.now.selection == text(1, 5)
+        assert offers(p) == "$USUAL | Insert link ⌘K, (Clear formatting) | $NOTHING_DONE"
+        assert p.press("Delete") && !content(p).contains("Read")
+    }
+}
+
+test "the menu goes when someone is done with it or goes elsewhere" {
+    provide { page.Desk, library.Store.Brief([written(GUIDE)]) } {
+        let p = writes()
+        for key in ["Escape", "Tab"] {
+            asks_at(mut p, text(1, 1))
+            assert p.keys("context-menu", .{ key: key.clone() }) && offers(p) == "" && p.asks() == "focus document"
+        }
+        for returns in [true, false] {
+            asks_at(mut p, text(1, 1))
+            let t = p.tree()
+            let menu = t.nodes.find_index({ n => n.name == "context-menu" }) ?? 0
+            assert p.does(t, menu.to_u32(), .Dismiss, .On(returns)) && offers(p) == ""
+            assert p.asks() == if returns { "focus document" } else { "" }
+        }
+    }
+}
+
+test "the menu follows the document" {
+    let second = library.Document { id: "b", ..written("Second") }
+    provide { page.Desk, library.Store.Brief([written(GUIDE), second]) } {
+        let p = writes()
+        let first = p.s.files.active.clone()
+        asks_at(mut p, text(1, 5))
+        assert offers(p).ends_with(NOTHING_DONE)
+        let c = view.Commands<page.Msg, page.Job>.none()
+        assert page.editor.carry_out(mut p.s, mut c) { now, mut p => now.edit { tr => try tr.insert_text(mut p, "x") } }
+        p.carry_out(move c)
+        assert offers(p) == "$AT_CURSOR | Insert link ⌘K, (Clear formatting) | Undo ⌘Z, (Redo ⇧⌘Z)"
+        p.tell(.Files(.Open(if first == "a" { "b" } else { "a" })))
+        assert p.s.files.active != first && offers(p) == ""
+    }
+}
+
+test "nobody gets a menu for a document that they can't edit" {
+    provide { page.Desk, library.Store.Brief([written(GUIDE)]) } {
+        let p = writes()
+        asks_at(mut p, text(1, 5))
+        assert offers(p) != ""
+        p.s.editor.can_edit = false
+        p.tell(.Nothing)
+        assert offers(p) == ""
+        p.s.editor.can_edit = true
+        p.tell(.Nothing)
+        assert offers(p) == ""
+        p.s.editor.can_edit = false
+        asks_at(mut p, text(1, 5))
+        assert offers(p) == ""
+    }
+}
+
+priv fn words_of(p: doc.Pool, root: doc.Node) -> str { p.text_between(root, 0, p.content(root).size(), .{}) }
+test "clearing formatting changes only what is selected, and is undone at once" {
+    let s = sample()
+    let (p, now) = (s.p, s.now)
+    let before = now.doc
+    now.selection = text(s.start + "🌲 ".len(), s.link - 1)
+    let .Some(tr) = clear_formatting(now, mut p) else { return assert(false) }
+    now.apply(mut p, mut tr, 1000)
+    assert(!p.eq(now.doc, before) && words_of(p, now.doc) == words_of(p, before) && clear_formatting(now, mut p) is .None)
+    assert(p.range_has_mark(now.doc, s.link, s.end, .Strong) && !p.range_has_mark(now.doc, s.start, s.link, .Strong))
+    let .Some(back) = now.undo(mut p) else { return assert(false) }
+    now.apply(mut p, mut back, 2000)
+    assert(p.eq(now.doc, before))
+}
