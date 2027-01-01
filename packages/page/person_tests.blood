@@ -10,30 +10,86 @@ pub struct Person {
     pub timers: Vec<(str, Msg)> = []
     /// Whether work waits until [[Person.wait]].
     pub is_slow: bool = false
-    pub work: Vec<Job> = []
+    /// What waits, with the name that stops it.
+    pub work: Vec<(str, Job)> = []
+    /// What the connections want to have done, by name. A test does that with the services that it is about.
+    pub errands: Vec<(str, page.connections.Job)> = []
+    /// Whether nothing can be loaded that GT Page doesn't have yet.
+    pub is_offline: bool = false
 }
 
 /// Opens GT Page in a window of this width.
-pub fn open_page(window: f64) -> Person needs { library.Store, host.Settings, host.Window, std.sys.Clock, std.sys.Random } {
+pub fn open_page(window: f64) -> Person needs { library.Store, Desk } { open_address("https://gt.page/", window) }
+/// The same at an address, which is this one of GT Page or another behind it.
+pub fn open_address(address: str, window: f64) -> Person needs { library.Store, Desk } {
     let p = Person { s: start(window, false) }
+    host.Window.show_address(address) ?? ()
+    if urls.parse(address) is .Some(url) {
+        p.s.origin = url.origin.clone()
+        page.links.start(mut p.s, url.pathname, url.search)
+    }
     p.tell(.Start)
     p
 }
 
 /// Tells GT Page that something has happened, and then everything that comes of it.
-pub fn Person.tell(mut p: Person, move msg: Msg) needs { library.Store, host.Settings, host.Window, std.sys.Clock, std.sys.Random } {
-    let next: Vec<Msg> = [move msg]
-    while !next.is_empty() {
-        let c = view.Commands<Msg, Job>.none()
-        on(mut p.s, next.try_remove(0) ?? .Nothing, mut c)
+pub fn Person.tell(mut p: Person, move msg: Msg) needs { library.Store, Desk } {
+    let c = p.hear(move msg)
+    p.carry_out(move c)
+}
+/// Does what GT Page asks for, and then everything that comes of it.
+pub fn Person.carry_out(mut p: Person, move asked: view.Commands<Msg, Job>) needs { library.Store, Desk } {
+    let c = move asked
+    let next: Vec<Msg> = []
+    loop {
         for command in move c.now { if p.obey(move command) is .Some(more) { next.push(more) } }
         for work in move c.work {
             match move work {
-                .Run(job) => if p.is_slow { p.work.push(move job) } else { next.push(perform(move job)) }
-                .RunAs { job, .. } => if p.is_slow { p.work.push(move job) } else { next.push(perform(move job)) }
-                .Stop(name) => p.asked.push("stop $name")
+                .Run(job) => if p.work_on("", move job) is .Some(msg) { next.push(msg) }
+                .RunAs { name, job } => if p.work_on(name, move job) is .Some(msg) { next.push(msg) }
+                .Stop(name) => {
+                    p.work.retain { work => work.0 != name }
+                    p.errands.retain { work => work.0 != name }
+                }
             }
         }
+        // What can wait until the window has painted.
+        for more in move c.late { next.push(move more) }
+        c = p.hear(next.try_remove(0) ?? break)
+    }
+}
+/// Lets GT Page know what has happened, and gives what it asks for.
+priv fn Person.hear(mut p: Person, move msg: Msg) -> view.Commands<Msg, Job> needs { std.sys.Clock } {
+    let c = view.Commands<Msg, Job>.none()
+    p.s.now = texts.now().to_u64()
+    on(mut p.s, move msg, mut c)
+    c
+}
+/// Does a piece of work, unless it has to wait. Nobody does two with the same name.
+priv fn Person.work_on(mut p: Person, name: str, move job: Job) -> Option<Msg> needs { library.Store, Desk } {
+    match move job {
+        .Account(errand) => {
+            p.errands.retain { work => work.0 != name || name.is_empty() }
+            p.errands.push((name.clone(), errand))
+            .None
+        }
+        other => {
+            if !p.is_slow { return .Some(p.finish(move other)) }
+            p.work.push((name.clone(), other))
+            .None
+        }
+    }
+}
+/// Does a piece of work. What the view of the document has to do is only told, in [[Person.asks]].
+priv fn Person.finish(mut p: Person, move job: Job) -> Msg needs { library.Store, Desk } {
+    match move job {
+        .Document(.Focus) => { p.asked.push("focus document"); .Nothing }
+        .Document(.Mdx(.Load)) => {
+            if p.is_offline { return .Editor(.Mdx(.Unloaded)) }
+            p.s.editor.mdx.add(page.editor.mdx.parts())
+            .Editor(.Mdx(.Loaded))
+        }
+        other => perform(move other)
     }
 }
 /// Does what GT Page asks the window for, as far as that can be told here.
@@ -45,20 +101,22 @@ pub fn Person.obey(mut p: Person, move command: view.Command<Msg>) -> Option<Msg
             p.timers.push((name, msg))
         }
         .Forget(name) => p.timers.retain { timer => timer.0 != name }
-        .Focus(name) => p.asked.push("focus $name")
+        .Focus(name) | .FocusStill(name) => p.asked.push("focus $name")
         .Press(name) => p.asked.push("press $name")
         .Scroll { name, .. } => p.asked.push("scroll $name")
+        .Select(name) => p.asked.push("select $name")
+        .Complain { name, text, .. } => p.asked.push("complain $name: $text")
         _ => ()
     }
     .None
 }
 /// Lets the computer finish the work that waits.
-pub fn Person.wait(mut p: Person) needs { library.Store, host.Settings, host.Window, std.sys.Clock, std.sys.Random } {
+pub fn Person.wait(mut p: Person) needs { library.Store, Desk } {
     let work = std.mem.replace(mut p.work, [])
-    for job in move work { p.tell(perform(move job)) }
+    for (_, job) in move work { let msg = p.finish(move job); p.tell(move msg) }
 }
 /// Lets the time of a timer come. Without one, nothing happens.
-pub fn Person.ring(mut p: Person, name: str) needs { library.Store, host.Settings, host.Window, std.sys.Clock, std.sys.Random } {
+pub fn Person.ring(mut p: Person, name: str) needs { library.Store, Desk } {
     let i = p.timers.find_index { timer => timer.0 == name } ?? return
     if p.timers.try_remove(i) is .Some((_, msg)) { p.tell(msg) }
 }
@@ -91,7 +149,7 @@ pub fn Person.sees(p: Person, class: str) -> bool { p.tree().nodes.any { n => n.
 
 /// Presses the element that a screen reader calls `label`, or the first one inside of another with this class. Says
 /// whether there was one that can be pressed.
-pub fn Person.press(mut p: Person, label: str) -> bool needs { library.Store, host.Settings, host.Window, std.sys.Clock, std.sys.Random } {
+pub fn Person.press(mut p: Person, label: str) -> bool needs { library.Store, Desk } {
     let t = p.tree()
     let at = for i in 0..t.nodes.len() {
         let at = i.to_u32()
@@ -101,19 +159,21 @@ pub fn Person.press(mut p: Person, label: str) -> bool needs { library.Store, ho
     p.does(t, at, .Click, .Plain)
 }
 /// Types into the field that a screen reader calls `label`.
-pub fn Person.types(mut p: Person, label: str, text: str) -> bool needs { library.Store, host.Settings, host.Window, std.sys.Clock, std.sys.Random } {
+pub fn Person.types(mut p: Person, label: str, text: str) -> bool needs { library.Store, Desk } {
     let t = p.tree()
-    let at = for i in 0..t.nodes.len() { if t.nodes[i].tag == .Input && t.attr(i.to_u32(), .AriaLabel) == .Some(label.clone()) { break i.to_u32() } } else { return false }
+    let at = for i in 0..t.nodes.len() {
+        if t.nodes[i].tag is .Input | .Textarea && t.attr(i.to_u32(), .AriaLabel) == .Some(label.clone()) { break i.to_u32() }
+    } else { return false }
     p.does(t, at, .Input, .Value(text.clone()))
 }
 /// Presses a key on the element that the program calls `name`.
-pub fn Person.keys(mut p: Person, name: str, key: view.Key) -> bool needs { library.Store, host.Settings, host.Window, std.sys.Clock, std.sys.Random } {
+pub fn Person.keys(mut p: Person, name: str, key: view.Key) -> bool needs { library.Store, Desk } {
     let t = p.tree()
     let i = t.nodes.find_index { n => n.name == name } ?? return false
     p.does(t, i.to_u32(), .KeyDown, .Key(key.clone()))
 }
 /// Gives the command of the dialog that is open.
-pub fn Person.submits(mut p: Person) -> bool needs { library.Store, host.Settings, host.Window, std.sys.Clock, std.sys.Random } {
+pub fn Person.submits(mut p: Person) -> bool needs { library.Store, Desk } {
     let t = p.tree()
     let i = t.nodes.find_index { n => n.tag == .Form } ?? return false
     p.does(t, i.to_u32(), .Submit, .Plain)
@@ -125,7 +185,7 @@ priv fn hears(t: view.Tree, at: u32, kind: view.Event.Kind) -> Option<u32> {
     .None
 }
 /// Runs the listener of an element, and says whether it has one.
-pub fn Person.does(mut p: Person, t: view.Tree, at: u32, kind: view.Event.Kind, move event: view.Event) -> bool needs { library.Store, host.Settings, host.Window, std.sys.Clock, std.sys.Random } {
+pub fn Person.does(mut p: Person, t: view.Tree, at: u32, kind: view.Event.Kind, move event: view.Event) -> bool needs { library.Store, Desk } {
     let listener = hears(t, at, kind) ?? return false
     let heard = view.hear<Msg>(listener, move event) { mut v => draw(p.s, mut v) }
     if move heard.sent is .Some(msg) { p.tell(move msg) }
@@ -153,8 +213,18 @@ pub fn block_of(t: str, text: str) -> json.Value {
 /// The names in the list, from the top.
 pub fn Person.names(p: Person) -> str { std.text.join([e.name.clone() for e in p.s.files.entries], " ") }
 
-/// A window that only starts over when somebody looks.
-pub layer Glass: host.Window { fn reload() { } }
+/// A window that keeps its address, and does nothing else.
+pub layer Glass: host.Window {
+    let bar: std.sync.Mutex<str> = std.sync.Mutex.new("")
+    fn address() -> str { std.sync.Mutex.with(bar, |mut now: str| -> str { now.clone() }) }
+    fn show_address(address: str) fails { host.NotShown } {
+        let .Some(url) = urls.resolve(address, "https://gt.page") else { fail host.NotShown { detail: address.clone() } }
+        std.sync.Mutex.with(bar, |mut now: str| -> () { now = url.href.clone() })
+    }
+    fn reload() { }
+    fn open_beside(_: str) { }
+    fn save(_: str, _: str, _: str) { }
+}
 /// Chance that isn't any.
 pub layer Counted: std.sys.Random {
     let calls: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
@@ -163,5 +233,5 @@ pub layer Counted: std.sys.Random {
         [((call * 37 + i * 11) % 256).to_u8() for i in 0..n]
     }
 }
-/// A computer on which nothing was saved yet, but for documents.
-pub layer Desk = { std.sys.Clock.Test, Counted, Glass, host.Settings.Brief }
+/// A computer on which nothing was saved yet, but for documents. No site is there, and a test can put some before it.
+pub layer Desk = { std.tasks.PoolTasks, std.sys.Clock.Test, Counted, Glass, host.Settings.Brief, host.Net.Bare, library.Downloads.Relayed }

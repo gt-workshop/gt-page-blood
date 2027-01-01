@@ -11,6 +11,7 @@ priv struct Paper {
     generation: u32 = 0
     /// Ends the wait for the first key on a blank page.
     stop_waiting: Option<js.Fn<fn() -> ()>> = .None
+    writing: Writing = .{}
 }
 priv fn view_of(paper: js.Ref<Paper>) -> Option<doc.web.View> { paper.use { mut p => p.view } }
 
@@ -19,8 +20,11 @@ priv fn show_documents(paper: js.Ref<Paper>) -> view.dom.Guest<page.State, page.
     view.dom.Guest<page.State, page.Msg, page.Job> {
         changed: js.on { program => if is_current(paper, program) { update(paper, program) } else { let _ = replace(paper, program) } }
         drawing: js.on { program => if view_of(paper) is .Some(v) { program.reach { mut s => page.editor.measure(mut s) { pos => usual_size(v, pos) } } } }
-        // The element for the first view wasn't there before. The toolbar still has to say how large its text is.
-        drawn: js.on { program => if !is_current(paper, program) && replace(paper, program) { program.send(.Nothing) } }
+        drawn: js.on { program =>
+            // The element for the first view wasn't there before. The toolbar still has to say how large its text is.
+            if !is_current(paper, program) && replace(paper, program) { program.send(.Nothing) }
+            follow_writing(paper, program)
+        }
     }
 }
 
@@ -33,7 +37,7 @@ priv fn is_current(paper: js.Ref<Paper>, program: view.dom.Running<page.State, p
 }
 priv fn update(paper: js.Ref<Paper>, program: view.dom.Running<page.State, page.Msg, page.Job>) {
     let .Some(v) = view_of(paper) else { return }
-    let shown: Option<doc.web.Shown> = program.look { s => if s.editor.open is .Some(o) { .Some(shown_of(o)) } else { .None } }
+    let shown: Option<doc.web.Shown> = program.look { s => if s.editor.open is .Some(o) { .Some(shown_of(s.editor, o)) } else { .None } }
     if move shown is .Some(shown) { v.show(move shown) }
 }
 /// Makes a view for the document that is open, if its element is there, and says whether it did.
@@ -51,7 +55,7 @@ priv fn replace(paper: js.Ref<Paper>, program: view.dom.Running<page.State, page
             p.id = o.id.clone()
             p.generation = o.generation
         }
-        .Some(shown_of(o))
+        .Some(shown_of(s.editor, o))
     }
     let .Some(shown) = move shown else { return false }
     let v = doc.web.View.new(around, asks(paper, program), move shown)
@@ -60,7 +64,7 @@ priv fn replace(paper: js.Ref<Paper>, program: view.dom.Running<page.State, page
     for name in [".scroll-page", ".paper"] { if around.closest(name) is .Some(n) { n.set_scroll_top(0.0) } }
     true
 }
-priv fn shown_of(o: page.editor.Open) -> doc.web.Shown {
+priv fn shown_of(s: page.editor.State, o: page.editor.Open) -> doc.web.Shown {
     let attributes: Vec<doc.html.Attribute> = [
         .{ name: "aria-label", value: page.editor.DOCUMENT_BODY }
         .{ name: "aria-readonly", value: "false" }
@@ -68,7 +72,7 @@ priv fn shown_of(o: page.editor.Open) -> doc.web.Shown {
         .{ name: "aria-multiline", value: "true" }
         .{ name: "spellcheck", value: "true" }
     ]
-    doc.web.Shown { doc: o.now.doc, selection: o.now.selection, stored_marks: o.now.stored_marks, sets: o.decorations(), attributes, scrolls: o.scrolls }
+    doc.web.Shown { doc: o.now.doc, selection: o.now.selection, stored_marks: o.now.stored_marks, sets: s.decorations(o), attributes, scrolls: o.scrolls }
 }
 
 /// How large the text at a position is without a size of its own, in whole points.
@@ -87,7 +91,10 @@ priv fn asks(paper: js.Ref<Paper>, move program: view.dom.Running<page.State, pa
         key: js.answer { k => press(paper, program, k) }
         paste: js.answer { _ => false }
         copied: js.answer { slice => slice }
-        event: js.answer { _ => false }
+        event: js.answer { event =>
+            if event.name() == "click" { click_on_mark(paper, program, event) }
+            false
+        }
         draw: js.answer2 { _, _ => doc.web.Drawing { dom: js.Node.new("div") } }
     }
 }
@@ -120,6 +127,9 @@ priv fn do_in_document(paper: js.Ref<Paper>, move ask: page.editor.Ask) needs { 
             let picture = view.dom.file(file)
             let _ = js.start { => program.send(.Editor(read_picture(picture))) }
         }
+        .Reveal { from, to } => reveal(v, from, to)
+        .Unselect => unselect(v)
+        .Mdx(own) => do_for_components(program, own)
     }
 }
 priv fn read_picture(picture: js.File) -> page.editor.Msg needs { std.tasks.Tasks } {

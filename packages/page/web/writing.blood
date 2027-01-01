@@ -1,0 +1,137 @@
+/// The writing checks in the page: the worker that grades, the places of the notes beside their lines, and the passage
+/// that somebody goes to from a note.
+namespace page.web
+
+/// What the page keeps for them.
+priv struct Writing {
+    /// Grades texts beside the page, from the first one on.
+    grader: Option<js.Worker<grading.Job, grading.Done>> = .None
+    /// The turn of the notes for which they have got their places, and what tells when the lines move by themselves.
+    turn: u32 = 0
+    column: Option<js.Node> = .None
+    sizes: Option<js.Fn<fn() -> ()>> = .None
+    /// The number of the passage that stands out, and what ends that.
+    emphasis: u32 = 0
+    fading: Option<js.Fn<fn() -> ()>> = .None
+}
+
+// Grading.
+
+/// Does a job beside the page. Where the browser doesn't allow that, the page itself does it from then on.
+priv fn grade(paper: js.Ref<Paper>, move job: grading.Job) -> grading.Done needs { std.tasks.Tasks } {
+    try {
+        let grader = paper.use({ mut p => p.writing.grader }) ?? js.Worker.start(grading.web.serve)?
+        paper.use { mut p => p.writing.grader = .Some(grader) }
+        grader.ask(job)?
+    } catch {
+        js.Error { .. } => {
+            paper.use { mut p => p.writing.grader = .Some(js.Worker.here(grading.web.serve)) }
+            .Failed
+        }
+    }
+}
+
+// The notes.
+
+/// Follows what the program shows beside the document, once it is there.
+priv fn follow_writing(paper: js.Ref<Paper>, program: view.dom.Running<page.State, page.Msg, page.Job>) {
+    watch_notes(paper, program)
+    let (turn, emphasis) = program.look { s => (s.editor.notes.turn, s.editor.notes.emphasis) }
+    if turn != paper.use({ mut p => p.writing.turn }) {
+        paper.use { mut p => p.writing.turn = turn }
+        place_notes(paper, program)
+    }
+    let id = if emphasis is .Some(e) { e.id } else { 0 }
+    if id != paper.use({ mut p => p.writing.emphasis }) { show_emphasis(paper, program, id) }
+}
+
+/// Places the notes again when the text gets another height or the window another width.
+priv fn watch_notes(paper: js.Ref<Paper>, program: view.dom.Running<page.State, page.Msg, page.Job>) {
+    let now = program.node(page.editor.notes.NOTES)
+    let was = paper.use { mut p => p.writing.column }
+    if now is .Some(a) && was is .Some(b) && a.same(b) || now is .None && was is .None { return }
+    let stop = paper.use { mut p =>
+        p.writing.column = now
+        p.writing.sizes.take()
+    }
+    if stop is .Some(stop) { stop.call() }
+    let .Some(column) = now else { return }
+    let .Some(text) = column.before() else { return }
+    let sizes = on_sizes([text, column]) { => place_notes(paper, program) }
+    paper.use { mut p => p.writing.sizes = .Some(sizes) }
+}
+/// Calls `f` when one of the elements has another size, and a first time soon. What it returns stops that.
+priv fn on_sizes(nodes: Vec<js.Node>, f: () -> ()) -> js.Fn<fn() -> ()> {
+    js.expr("((nodes, f) => { const sizes = new ResizeObserver(() => f()); for (const node of nodes) sizes.observe(node); return () => sizes.disconnect(); })(#0, #1)")
+}
+
+/// Puts each note beside its line.
+priv fn place_notes(paper: js.Ref<Paper>, program: view.dom.Running<page.State, page.Msg, page.Job>) {
+    let .Some(v) = view_of(paper) else { return }
+    let .Some(column) = program.node(page.editor.notes.NOTES) else { return }
+    // In a narrow window the notes are a list below the text, with a scrollbar of its own.
+    if v.is_gone() || column.width() == 0.0 || column.computed("overflow-y") == "auto" { return }
+    let (places, selected, end) = program.look { s => page.editor.notes.places(s) }
+    let origin = column.rect().top
+    let lines = [if at is .Some(pos) { (v.coords_at(std.num.min(pos, end)).top - origin).round() - 10.0 } else { 0.0 } for at in places]
+    let notes: Vec<js.Node> = column.find_all(".note")
+    let heights = [n.height() for n in notes]
+    let rooms = page.editor.notes.room_above(lines, heights, number_in(column.computed("row-gap")), selected)
+    for i in 0..notes.len() { notes[i].set_style("--note-space", "${rooms[i].to_i64()}px") }
+}
+priv fn number_in(css: str) -> f64 { js.expr("parseFloat(#0)", pure: true) }
+
+// A passage.
+
+/// Scrolls to a passage unless all of it is in sight.
+priv fn reveal(v: doc.web.View, from: u64, to: u64) {
+    let .Some(page) = scroller_of(v) else { return }
+    let bounds = page.rect()
+    let (top, bottom) = (v.coords_at(from).top, v.coords_at(to, -1).bottom)
+    if top >= bounds.top && bottom <= bounds.bottom { return }
+    let above = std.num.max(0.0, (bounds.height - (bottom - top)) / 2.0)
+    page.set_scroll_top(page.scroll_top() + top - bounds.top - above)
+}
+/// What scrolls the document. In a narrow window that is the paper itself.
+priv fn scroller_of(v: doc.web.View) -> Option<js.Node> {
+    let text = v.dom().closest(".paper")?
+    if text.computed("overflow-y") == "auto" { .Some(text) } else { v.dom().closest(".scroll-page") }
+}
+
+/// Takes away the selection that the browser still shows when something else has the focus.
+priv fn unselect(v: doc.web.View) {
+    let .Some(shown) = js.selection() else { return }
+    if shown.is_collapsed() { return }
+    if shown.anchor() is .Some(n) && v.dom().contains(n) { shown.clear() }
+}
+
+/// Lets the selection of the passage with this number stand out for a moment, or ends that for the one before.
+priv fn show_emphasis(paper: js.Ref<Paper>, program: view.dom.Running<page.State, page.Msg, page.Job>, id: u32) {
+    let stop = paper.use { mut p =>
+        p.writing.emphasis = id
+        p.writing.fading.take()
+    }
+    if stop is .Some(stop) { stop.call() }
+    let .Some(v) = view_of(paper) else { return }
+    if id == 0 { return }
+    let ms = if js.fits_media("(prefers-reduced-motion: reduce)") { 0 } else { 450 }
+    let fading = fade(v.dom(), ms) { => program.send(.Editor(.Notes(.Fade(id)))) }
+    paper.use { mut p => p.writing.fading = .Some(fading) }
+}
+/// Fades the color of a selection after a while, and calls `f` then. What it returns brings the color back.
+priv fn fade(n: js.Node, ms: u32, f: () -> ()) -> js.Fn<fn() -> ()> {
+    js.expr("((node, duration, done) => { const fade = node.animate([{ '--match-strength': '100%' }, { '--match-strength': '0%' }], { delay: 2500, duration, easing: 'ease-out', fill: 'forwards' }); fade.onfinish = () => done(); return () => { fade.onfinish = null; fade.cancel(); }; })(#0, #1, #2)")
+}
+
+/// Selects the note of the mark that somebody clicks on, or none for a click beside all marks.
+priv fn click_on_mark(paper: js.Ref<Paper>, program: view.dom.Running<page.State, page.Msg, page.Job>, event: js.Event) {
+    // Somebody can end a selection on a mark without meaning it.
+    if js.selection() is .Some(shown) && !shown.is_collapsed() { return }
+    let .Some(v) = view_of(paper) else { return }
+    let found: Option<u32> = if event.target().closest("[data-issue]") is .Some(mark) {
+        let pos = v.pos_at(mark, 0) ?? 0
+        let number = std.num.parse_u32(mark.attribute("data-issue") ?? "") ?? 0
+        .Some(program.look { s => s.editor.writing.checks.finding_at(pos, number) })
+    } else { .None }
+    program.send(.Editor(.Notes(.Press(found))))
+}
