@@ -14,10 +14,9 @@ const SCALE = 2;
 /** So much of 255 can a color be another one, as at the edge of a letter. */
 const FAINT = 24;
 /**
- * So many pixels can be different in one document, and so many in each of them on average. Most are in emoji that are small
- * or slanted, since CoreText puts those up to a pixel further to the right than Chrome does: up to 170 in each. A letter
- * that stands right between two of the places that letters can have brings 30 to 70, and the round corners of a callout 14.
- * In 520 documents the most were 174 in one, and 5 on average.
+ * So many pixels can be different in one document, and so many in each of them on average. A letter that stands right between
+ * two of the places that letters can have brings 20 to 80, one of Burmese beside the selected part of its syllable up to 140,
+ * and the round corners of a callout 14. In 520 documents the most were 174 in one, and 4 on average.
  */
 const MOST = 400;
 const USUAL = 30;
