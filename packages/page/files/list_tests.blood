@@ -1,0 +1,108 @@
+/// Somebody who plays with the library. Whatever they do, its list is never old.
+namespace page.files
+
+/// Whether the list shows what one shows that is made from the state as it is now.
+priv fn is_new(s: page.State) -> bool {
+    let next = List.new(s.files.shelf, facts_of(s))
+    !s.frame.library.is_open || s.files.list == next && s.files.list.top == next.top && s.files.list.is_end == next.is_end
+}
+
+/// Seven documents. Every third one is empty.
+priv fn seven() -> Vec<library.Document> {
+    [page.page_with("d$i", if i % 3 == 0 { "" } else { "Title $i" }, if i % 3 == 0 { [] } else { [("paragraph", "Text")] }) for i in 0..7]
+}
+
+/// Does something in the library, and never mind what. Google answers sooner or later.
+priv fn plays(mut p: page.Person, mut r: std.rand.Rng) needs { google.SignIn, library.Store, page.Desk } {
+    match if p.s.files.dialog is .Some(_) { r.below(6) } else if p.s.frame.library.is_open { r.below(24) } else { 24 } {
+        0 | 1 | 2 => fills_in(mut p, mut r)
+        3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 => clicks(mut p, mut r)
+        11 | 12 | 13 => presses(mut p, mut r)
+        14 | 15 | 16 | 17 => holds(mut p, mut r)
+        18 | 19 => names(mut p, mut r)
+        20 | 21 => uses_google(mut p, mut r)
+        22 => p.tell(if p.s.ui.is_open { .Ui(.CloseMenu { back: false }) } else { .Ui(.OpenMenu { name: "file", from_end: false }) })
+        23 => if r.below(3) == 0 { p.tell(.Frame(.Resized(800.0))) } else { let _ = p.press("Toggle library") }
+        _ => { p.tell(.Frame(.Resized(1280.0))); if !p.s.frame.library.is_open { let _ = p.press("Toggle library") } }
+    }
+    if r.below(3) > 0 { page.google.work(mut p) }
+}
+/// Clicks on something in the dialog that is open, or mostly in the menu, or else in the list. A menu closes after that.
+priv fn clicks(mut p: page.Person, mut r: std.rand.Rng) needs { library.Store, page.Desk } {
+    let t = p.tree()
+    let menu = "menu-${p.s.ui.menu}"
+    let inner: Option<u64> = if p.s.ui.is_open && r.below(4) > 0 { t.nodes.find_index { n => n.name == menu } } else { .None }
+    let from = t.nodes.find_index { n => n.tag == .Form } ?? inner ?? t.nodes.find_index { n => n.name == AREA } ?? return
+    let end = t.nodes[from].end.to_u64()
+    for i in from + r.below(end - from)..end { if p.does(t, i.to_u32(), .Click, .Pointer(view.Pointer {})) { break } }
+    if inner is .Some(_) { p.tell(.Ui(.CloseMenu { back: false })) }
+}
+/// Presses a key on a row, or on the button of its menu.
+priv fn presses(mut p: page.Person, mut r: std.rand.Rng) needs { library.Store, page.Desk } {
+    let rows = [n.name.clone() for n in p.tree().nodes if is_row(n) || n.name.starts_with("menu list-") || n.name.starts_with("google tab")]
+    if rows.is_empty() { return }
+    let keys = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "Escape"]
+    let _ = p.keys(rows[r.below(rows.len())], view.Key { key: keys[r.below(6)].clone(), held: view.Held { alt: r.below(2) == 0 } })
+}
+/// Drags a document around, and then drops it, loses it or holds on to it.
+priv fn holds(mut p: page.Person, mut r: std.rand.Rng) needs { library.Store, page.Desk } {
+    for _ in 0..r.below(4) + 1 {
+        let rows = [n.name.clone() for n in p.tree().nodes if is_row(n)]
+        let ids = [e.document.id.clone() for e in p.s.files.shelf.entries if rows.contains(row_of(e.document.id))]
+        let id = if p.s.files.held is .Some(h) { h.id.clone() } else if ids.is_empty() { return } else { ids[r.below(ids.len())].clone() }
+        if !rows.contains(row_of(id)) { return }
+        drags(mut p, id, r.below(60).to_f64(), r.below(rows.len() * 30 + 40).to_f64())
+    }
+    if r.below(3) > 0 && p.s.files.held is .Some(_) { lets_go(mut p, if r.below(4) == 0 { .Stop } else { .Drop }) }
+}
+/// Makes a folder, or gives a document another name: by itself, with its heading, or with another edition of it.
+priv fn names(mut p: page.Person, mut r: std.rand.Rng) needs { library.Store, page.Desk } {
+    let id = p.s.files.shelf.entries[r.below(p.s.files.shelf.entries.len())].document.id.clone()
+    let what = r.below(4)
+    if what < 2 {
+        p.tell(.Files(if what == 0 { .NewFolder("") } else { .Rename(id) }))
+        return fills_in(mut p, mut r)
+    }
+    let next = page.page_with(id, "", [("heading", "Name ${r.below(9)}")])
+    let c = view.Commands<page.Msg, page.Job>.none()
+    if what == 2 { change(mut p.s, id, mut c) { mut document => document.write(next.content.clone()) } }
+    if what == 3 { replace(mut p.s, Edition { document: next.clone(), is_edit: false, is_other: true }, mut c) }
+    p.carry_out(move c)
+    p.tell(.Nothing)
+}
+/// Types a name into the dialog that is open, and gives its command.
+priv fn fills_in(mut p: page.Person, mut r: std.rand.Rng) needs { library.Store, page.Desk } {
+    let name = if r.below(6) == 0 { "" } else { "Name ${r.below(9)}" }
+    let _ = p.types("Folder name", name) || p.types(NAME, name)
+    let _ = p.submits()
+}
+/// Signs in to Google, opens a document there, and folds its tabs or goes to another one.
+priv fn uses_google(mut p: page.Person, mut r: std.rand.Rng) needs { google.SignIn, library.Store, page.Desk } {
+    if p.s.google.is_open() { return p.tell(.Google(if r.below(3) == 0 { .Docs(.Select("t.${r.below(2)}")) } else { .Fold })) }
+    if page.google.presses(mut p, google.CONNECT) { return }
+    let _ = page.google.presses(mut p, google.SETTINGS) && p.submits()
+}
+
+test "the list is never old, whatever somebody does" (seed: u64) {
+    provide { page.Desk, library.Store.Brief(seven()) } { provide { page.google.Around } {
+        let p = page.open_page(1280.0)
+        let r = std.rand.seeded(seed)
+        for _ in 0..60 {
+            plays(mut p, mut r)
+            assert is_new(p.s)
+        }
+    } }
+}
+
+test "the list stays as it is while somebody types, until the document has another name" {
+    provide { page.Desk, library.Store.Brief([page.page_with("a", "", [("heading", "One")])]) } {
+        let p = page.open_page(1280.0)
+        let was = facts_of(p.s)
+        for (name, is_same) in [("One", true), ("Other", false)] {
+            let c = view.Commands<page.Msg, page.Job>.none()
+            change(mut p.s, "a", mut c) { mut document => document.write(library.page_of([page.block_of("heading", name), page.block_of("paragraph", "Two")])) }
+            p.tell(.Nothing)
+            assert (facts_of(p.s) == was) == is_same && p.html_of("document-list").contains(name)
+        }
+    }
+}
