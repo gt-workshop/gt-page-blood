@@ -33,7 +33,7 @@ Many tests in JavaScript try new random input each time. One that fails names it
 
 While you work on one package, `pnpm alone json` does all of that for this package by itself. `pnpm lint:fix packages/json` puts right what the linter and the formatter can.
 
-The same parts run [in GitHub's workflows](.github/workflows/check.yml). `pnpm compare:app` and `pnpm bench:app` are separate, because they need a built original.
+The same parts run [in GitHub's workflows](.github/workflows/check.yml), side by side in about ten minutes. For a branch that has been pushed, `gh workflow run check.yml --ref BRANCH` starts them. `pnpm compare:app` and `pnpm bench:app` are separate, because they need a built original.
 
 ## Blood
 
