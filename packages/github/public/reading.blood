@@ -1,0 +1,49 @@
+/// Reading what everybody can read, without an account. GitHub doesn't hear who asks or from where.
+namespace github
+
+/// How long an answer may take, in milliseconds.
+priv const OPEN_WAIT_MS: u32 = 20000
+/// The most bytes of a file that is opened without an account.
+priv const OPEN_BYTES: u32 = 2097152
+
+/// The exact text of a file. A mark at its start stays, because later edits are compared with this text.
+pub fn read_public(l: Link) -> str needs { host.Net } fails { Failure } {
+    // A link that was put together somewhere else could lead anywhere.
+    if link(l.raw) is .Some(own) && own == l {} else { fail .BadLink }
+    let answer = ask_openly(host.Request { url: l.raw.clone(), wait_ms: OPEN_WAIT_MS, most: OPEN_BYTES, redirects: .Refuse })?
+    check_open(answer)?
+    if is_page_or_data(answer) { fail .NotMarkdown }
+    if answer.header("content-length") is .Some(length) && (length.parse_u64() ?? 0) > OPEN_BYTES.to_u64() { fail .TooLong }
+    if !answer.is_utf8 || answer.body.contains("\0") { fail .NotMarkdown }
+    if answer.has_mark { "\u{FEFF}${answer.body}" } else { answer.body }
+}
+
+/// Whether the answer is a page for browsers or data, which GitHub never calls a Markdown file.
+priv fn is_page_or_data(answer: host.Response) -> bool {
+    let kind = chars.lower(answer.header("content-type") ?? "")
+    for other in ["text/html", "application/json", "application/xhtml+xml"] {
+        if kind.starts_with(other) && !is_word(chars.at(kind, other.len())) { break true }
+    } else { false }
+}
+
+/// Asks GitHub about something public, for example `/repos/facebook/react`.
+priv fn ask_public(path: str) -> host.Response needs { host.Net } fails { Failure } {
+    // A repository can have another name by now, and then GitHub says where it is.
+    let r = host.Request { url: "$API$path", wait_ms: OPEN_WAIT_MS }
+    ask_openly(r.header("Accept", "application/vnd.github+json").header("X-GitHub-Api-Version", VERSION))?
+}
+/// The answer, whatever it is.
+priv fn ask_openly(move r: host.Request) -> host.Response needs { host.Net } fails { Failure } {
+    try { host.Net.send(move r)? } catch {
+        host.NoAnswer.Late => fail .Late
+        host.NoAnswer.TooLong => fail .TooLong
+        host.NoAnswer.Unreachable { .. } => fail .NoDownload
+    }
+}
+/// Fails unless the answer is what was asked for.
+priv fn check_open(answer: host.Response) fails { Failure } {
+    if answer.status == 200 { return }
+    if answer.status == 429 || answer.status == 403 && is_limited(answer) { fail .Limit }
+    if answer.status == 401 || answer.status == 403 || answer.status == 404 { fail .NotPublic }
+    fail .NoDownload
+}

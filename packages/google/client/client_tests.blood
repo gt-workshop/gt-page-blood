@@ -1,0 +1,311 @@
+/// What GT Page asks Google, and what it makes of the answers.
+namespace google
+
+priv const DOC_ID: str = "example_doc-1"
+priv const DOC_URL: str = "https://docs.googleapis.com/v1/documents/example_doc-1"
+priv const FILE_URL: str = "https://www.googleapis.com/drive/v3/files/example_doc-1"
+
+priv fn token() -> Token { Token.new("temporary", 3600000.0) }
+/// JSON written with `'` in place of `"`.
+priv fn quoted(text: str) -> str { text.replace("'", "\"") }
+priv fn got(url: str, body: str) -> host.Turn { host.Turn.new(.Get, url, 200, quoted(body)) }
+priv fn sent(method: host.Method, url: str, body: str) -> host.Turn { host.Turn.new(method, url, 200, quoted(body)) }
+priv fn refused(method: host.Method, url: str, status: u32, body: str) -> host.Turn { host.Turn.new(method, url, status, quoted(body)) }
+/// What was sent with each request.
+priv fn bodies() -> Vec<str> needs { host.Asked } { [r.body.replace("\"", "'") for r in host.Asked.requests()] }
+priv fn asked() -> u64 needs { host.Asked } { host.Asked.requests().len() }
+
+test "every request has the token in its header and is never sent on" {
+    let turns: Vec<host.Turn> = [got("$DOC_URL?fields=revisionId", "{'revisionId':'r2'}"), sent(.Post, "$DOCS?fields=documentId", "{'documentId':'doc_1'}")]
+    provide { std.sys.Clock.Fixed, host.Net.Told(move turns) } {
+        assert revision(token(), DOC_ID)? == "r2"
+        assert create(token(), "  Opening lines  ")? == "doc_1"
+        let requests = host.Asked.requests()
+        assert requests[0].headers == [("Authorization", "Bearer temporary")] && requests[0].body == ""
+        assert requests[1].headers == [("Content-Type", "application/json"), ("Authorization", "Bearer temporary")]
+        assert bodies()[1] == "{'title':'Opening lines'}"
+        for r in requests { assert r.redirects is .Refuse && r.wait_ms == 30000 }
+    }
+}
+
+test "a token that has ended isn't sent" {
+    provide { std.sys.Clock.Fixed, host.Net.Told([]) } {
+        assert (try access(Token.new("temporary", 0.0), DOC_ID)) is .Err(.Expired)
+        assert (try fetch(Token.new("temporary", -1.0), DOC_ID)) is .Err(.Expired)
+        assert asked() == 0
+    }
+}
+
+test "what each refusal means" {
+    let cases: Vec<(u32, str, Trouble)> = [
+        (400, "", .Invalid)
+        (400, "{'error':{'message':'Bad range'}}", .Invalid)
+        (400, "{'error':{'message':'Invalid Revision ID'}}", .Conflict)
+        (400, "{'error':{'details':[1,{'fieldViolations':[{'field':'range'},{'field':'write_control.target_revision_id'}]}]}}", .Conflict)
+        (400, "{'error':{'details':[{'fieldViolations':[{'field':'writeControl.requiredRevisionId'}]}]}}", .Conflict)
+        (400, "{'error':{'details':[{'fieldViolations':[{'field':'other_revision_id'}]}]}}", .Invalid)
+        (401, "", .Expired)
+        (403, "{'error':{'message':'User Rate Limit Exceeded'}}", .Limit)
+        (403, "{'error':{'message':'Quota exceeded'}}", .Limit)
+        (403, "{'error':'quota'}", .Denied)
+        (404, "<html>", .Missing)
+        (409, "", .Conflict)
+        (412, "", .Conflict)
+        (429, "", .Limit)
+        (500, "", .Unavailable)
+        (200, "[]", .Unavailable)
+        (200, "{", .Unavailable)
+        (200, "null", .Unavailable)
+    ]
+    for (status, body, why) in cases {
+        provide { std.sys.Clock.Fixed, host.Net.Told([refused(.Get, "$DOC_URL?fields=revisionId", status, body)]) } {
+            assert (try revision(token(), DOC_ID)) == .Err(why)
+            assert asked() == 1
+        }
+    }
+    provide { std.sys.Clock.Fixed, host.Net.Told([]) } { assert (try revision(token(), DOC_ID)) is .Err(.Unavailable) }
+}
+
+// Files.
+
+priv const VERSION: str = "81000000000000000"
+/// What Google says about the file, with these capabilities.
+priv fn file_with(capabilities: str) -> host.Turn {
+    let url = "$FILE_URL?supportsAllDrives=true&fields=mimeType,trashed,version,capabilities($CAPABILITIES)"
+    got(url, "{'mimeType':'$MIME','version':'$VERSION','capabilities':{$capabilities}}")
+}
+
+test "editing, copying, commenting and renaming are each allowed by themselves" {
+    let all = "'canEdit':true,'canModifyContent':true,'canCopy':true,'canDownload':true,'canComment':'false','canRename':false"
+    let turns: Vec<host.Turn> = [file_with("'canEdit':true,'canCopy':true"), file_with("'canComment':true"), file_with(all), file_with("'canRename':true")]
+    provide { std.sys.Clock.Fixed, host.Net.Told(move turns) } {
+        assert access(token(), DOC_ID)? == Access { version: VERSION }
+        assert access(token(), DOC_ID)? == Access { version: VERSION, can_comment: true }
+        assert access(token(), DOC_ID)? == Access { version: VERSION, can_edit: true, can_copy: true }
+        assert access(token(), DOC_ID)? == Access { version: VERSION, can_rename: true }
+    }
+}
+
+test "files that are gone or aren't documents" {
+    let url = file_with("").url
+    provide { std.sys.Clock.Fixed, host.Net.Told([got(url, "{'mimeType':'$MIME','trashed':true}"), got(url, "{'mimeType':'text/plain'}")]) } {
+        assert (try access(token(), DOC_ID)) is .Err(.Missing)
+        assert (try access(token(), DOC_ID)) is .Err(.File)
+        assert (try access(token(), "../invalid")) is .Err(.File)
+        assert asked() == 2
+    }
+}
+
+test "making a document and renaming it" {
+    let (make, name) = ("$DOCS?fields=documentId", "$FILE_URL?supportsAllDrives=true&fields=id")
+    let turns: Vec<host.Turn> = [
+        sent(.Patch, name, "{'id':'$DOC_ID'}")
+        refused(.Patch, name, 403, "{}")
+        sent(.Patch, name, "{'id':'wrong'}")
+        sent(.Post, make, "{'documentId':'../invalid'}")
+    ]
+    provide { std.sys.Clock.Fixed, host.Net.Told(move turns) } {
+        rename(token(), DOC_ID, "  New opening  ")?
+        assert bodies() == ["{'name':'New opening'}"]
+        assert (try rename(token(), DOC_ID, "Title")) is .Err(.Denied)
+        assert (try rename(token(), DOC_ID, "Title")) is .Err(.Unavailable)
+        assert (try create(token(), "Title")) is .Err(.Unavailable)
+        assert (try rename(token(), "../wrong", " ")) is .Err(.File)
+        assert (try rename(token(), DOC_ID, "   ")) is .Err(.Invalid)
+        assert (try create(token(), "   ")) is .Err(.Invalid)
+        assert asked() == 4
+    }
+}
+
+priv const LIST_URL: str = "https://www.googleapis.com/drive/v3/files?q=mimeType+%3D+%27application%2Fvnd.google-apps.document%27+and+trashed+%3D+false&orderBy=modifiedTime+desc&spaces=drive&supportsAllDrives=true&includeItemsFromAllDrives=true&pageSize=20&fields=nextPageToken%2Cfiles%28id%2Cname%2CmodifiedTime%29"
+
+priv fn entry(i: u64) -> str { "{'id':'id_$i','name':'Title $i','modifiedTime':'2026-01-01T10:00:00Z'}" }
+
+test "the last documents, from pages that hold some or none of them" {
+    let many = ""
+    for i in 0..20 { many.push("${if i > 0 { "," } else { "" }}${entry(i)}") }
+    let turns: Vec<host.Turn> = [
+        got(LIST_URL, "{'files':[],'nextPageToken':'next/?&'}")
+        got("$LIST_URL&pageToken=next%2F%3F%26", "{'files':[{'id':'../a','name':'Malformed'},{'id':'missing'},{'id':'blank','name':' '},${entry(0)}],'nextPageToken':'last'}")
+        got("$LIST_URL&pageToken=last", "{'files':[$many],'nextPageToken':'unused'}")
+    ]
+    provide { std.sys.Clock.Fixed, host.Net.Told(move turns) } {
+        assert recent(token())? == [Recent { id: "id_$i", title: "Title $i", changed: .Some(1767261600000.0) } for i in 0..20]
+        assert asked() == 3
+    }
+}
+test "a list whose pages go round in circles" {
+    let turns: Vec<host.Turn> = [
+        got(LIST_URL, "{'nextPageToken':'a'}")
+        got("$LIST_URL&pageToken=a", "{'files':[{'id':'x','name':'X','modifiedTime':'yesterday'}],'nextPageToken':'b'}")
+        got("$LIST_URL&pageToken=b", "{'nextPageToken':'a'}")
+    ]
+    provide { std.sys.Clock.Fixed, host.Net.Told(move turns) } { assert (try recent(token())) is .Err(.Unavailable) }
+}
+
+// Documents.
+
+test "all tabs, with the suggestions and comments that a person may see" {
+    let whole = "$DOC_URL?includeTabsContent=true&suggestionsViewMode=SUGGESTIONS_INLINE&commentsViewMode=COMMENTS_VIEW_MODE_INCLUDED"
+    let inline = "$DOC_URL?includeTabsContent=true&suggestionsViewMode=SUGGESTIONS_INLINE"
+    let plain = "$DOC_URL?includeTabsContent=true"
+    let doc = "{'documentId':'$DOC_ID','revisionId':'current','tabs':[]}"
+    let turns: Vec<host.Turn> = [
+        got(whole, doc)
+        refused(.Get, whole, 400, "{}"), got(inline, doc)
+        refused(.Get, whole, 400, "{}"), refused(.Get, inline, 403, "{}"), got(plain, doc)
+        refused(.Get, whole, 403, "{}"), refused(.Get, inline, 404, "{}")
+        refused(.Get, whole, 429, "{}")
+    ]
+    provide { std.sys.Clock.Fixed, host.Net.Told(move turns) } {
+        for (is_preview, count) in [(false, 1u64), (false, 3u64), (true, 6u64)] {
+            let source = fetch(token(), DOC_ID)?
+            assert source.data.write() == quoted(doc) && source.is_preview == is_preview
+            assert asked() == count
+        }
+        assert (try fetch(token(), DOC_ID)) is .Err(.Missing)
+        assert (try fetch(token(), DOC_ID)) is .Err(.Limit)
+    }
+}
+
+priv fn insertion(text: str) -> Vec<Change> { [.InsertText(InsertText { location: Location { tab_id: .Some("first"), index: 1 }, text: text.clone() })] }
+priv const INSERTION: str = "{'insertText':{'location':{'tabId':'first','index':1},'text':'a'}}"
+
+test "changes name the revision that they were made in, and give the next one" {
+    let url = "$DOC_URL:batchUpdate"
+    let turns: Vec<host.Turn> = [
+        sent(.Post, url, "{'documentId':'$DOC_ID','writeControl':{'requiredRevisionId':'opaque/ID+with=symbols'},'replies':[{}]}")
+        sent(.Post, url, "{'writeControl':{'requiredRevisionId':'r3'}}")
+        sent(.Post, url, "{}")
+        sent(.Post, url, "{'documentId':'different','writeControl':{'requiredRevisionId':'r3'}}")
+        sent(.Post, url, "{'documentId':'$DOC_ID','writeControl':{'targetRevisionId':'r2'}}")
+        sent(.Post, url, "{'writeControl':{'requiredRevisionId':123}}")
+        sent(.Post, url, "{'writeControl':{'requiredRevisionId':' '}}")
+        sent(.Post, url, "{'writeControl':null}")
+        refused(.Post, url, 400, "{'error':{'message':'The target revision is too old.'}}")
+        refused(.Post, url, 400, "{'error':{'message':'Bad range'}}")
+    ]
+    provide { std.sys.Clock.Fixed, host.Net.Told(move turns) } {
+        assert save(token(), DOC_ID, "r1", insertion("a"), .Exact)? == .Some("opaque/ID+with=symbols")
+        assert save(token(), DOC_ID, "r1", insertion("a"), .Merging)? == .Some("r3")
+        assert bodies() == [
+            "{'requests':[$INSERTION],'writeControl':{'requiredRevisionId':'r1'}}"
+            "{'requests':[$INSERTION],'writeControl':{'targetRevisionId':'r1'}}"
+        ]
+        for _ in 0..6 { assert save(token(), DOC_ID, "r1", insertion("a"), .Exact)? is .None }
+        assert (try save(token(), DOC_ID, "r1", insertion("a"), .Merging)) is .Err(.Conflict)
+        assert (try save(token(), DOC_ID, "r1", insertion("a"), .Merging)) is .Err(.Invalid)
+        assert asked() == 10
+        assert (try save(token(), DOC_ID, "", insertion("a"), .Exact)) is .Err(.Conflict)
+        assert (try save(token(), DOC_ID, " ", insertion("a"), .Merging)) is .Err(.Conflict)
+        assert save(token(), DOC_ID, "r1", [], .Exact)? is .None
+        assert asked() == 10
+    }
+}
+
+test "a comment on a range needs the same revision, and Google has to have kept it" {
+    let url = "$DOC_URL:batchUpdate"
+    let kept = "'replies':[{'insertComment':{'commentThread':{'commentId':'thread-1'}}}]"
+    let turns: Vec<host.Turn> = [
+        sent(.Post, url, "{'commentUpdateState':'ALL_SAVED',$kept}")
+        sent(.Post, url, "{'commentUpdateState':'ALL_FAILED_UNKNOWN_REASON',$kept}")
+        sent(.Post, url, "{'commentUpdateState':'ALL_SAVED','replies':[]}")
+        refused(.Post, url, 400, "{'error':{'message':'Stale revision'}}")
+    ]
+    let range = Range { tab_id: .Some("t.0"), start_index: 3, end_index: 7 }
+    let text = "What do you think?"
+    provide { std.sys.Clock.Fixed, host.Net.Told(move turns) } {
+        assert (try insert_comment(token(), DOC_ID, "", range, text)) is .Err(.Conflict)
+        assert (try insert_comment(token(), DOC_ID, "r1", Range { tab_id: .Some("t.0"), start_index: 3, end_index: 3 }, text)) is .Err(.Invalid)
+        assert (try insert_comment(token(), DOC_ID, "r1", Range { tab_id: .None, start_index: 3, end_index: 7 }, text)) is .Err(.Invalid)
+        assert (try insert_comment(token(), DOC_ID, "r1", range, "é".repeat(1025))) is .Err(.Invalid)
+        assert (try insert_comment(token(), DOC_ID, "r1", range, " ")) is .Err(.Invalid)
+        assert asked() == 0
+        assert insert_comment(token(), DOC_ID, "r1", range, text)? == "thread-1"
+        assert bodies() == ["{'requests':[{'insertComment':{'content':'$text','range':{'tabId':'t.0','startIndex':3,'endIndex':7}}}],'writeControl':{'requiredRevisionId':'r1'}}"]
+        assert (try insert_comment(token(), DOC_ID, "r1", range, text)) is .Err(.Unavailable)
+        assert (try insert_comment(token(), DOC_ID, "r1", range, text)) is .Err(.Unavailable)
+        assert (try insert_comment(token(), DOC_ID, "r1", range, text)) is .Err(.Conflict)
+    }
+}
+
+// Comments.
+
+priv const COMMENT_FIELDS: str = "id,author(displayName,me),content,createdTime,deleted,quotedFileContent(value),resolved,replies(id,author(displayName,me),content,createdTime,deleted)"
+
+test "all comments with what they quote, without what was deleted and replies that say nothing" {
+    let url = "$FILE_URL/comments?${urls.query([("fields", "nextPageToken,comments($COMMENT_FIELDS)"), ("pageSize", "100")])}"
+    let replies = "{'id':'a','content':'Removed','deleted':true},{'id':'b','action':'resolve'},{'id':'c','action':'reopen','content':''},{'id':'d','author':{'me':true},'content':'Done'}"
+    let first = "{'id':'thread','author':{'displayName':'Ada'},'createdTime':'2026-10-10T15:00:00Z','content':'Fix?','quotedFileContent':{'value':'passage'},'replies':[$replies]}"
+    let turns: Vec<host.Turn> = [
+        got(url, "{'comments':[$first,{'id':'deleted','deleted':true},{'content':'No id'}],'nextPageToken':'a+b&='}")
+        got("$url&pageToken=a%2Bb%26%3D", "{'comments':[{'id':'resolved','resolved':true}]}")
+        got(url, "{'nextPageToken':'a'}"), got("$url&pageToken=a", "{'nextPageToken':'a'}")
+    ]
+    provide { std.sys.Clock.Fixed, host.Net.Told(move turns) } {
+        assert comments(token(), DOC_ID)? == [
+            Thread {
+                post: Post { id: "thread", author: "Ada", is_mine: false, text: "Fix?", created: "2026-10-10T15:00:00Z" }
+                quote: "passage"
+                is_resolved: false
+                replies: [Post { id: "d", author: "", is_mine: true, text: "Done", created: "" }]
+            }
+            Thread { post: Post { id: "resolved", author: "", is_mine: false, text: "", created: "" }, quote: "", is_resolved: true, replies: [] }
+        ]
+        assert (try comments(token(), DOC_ID)) is .Err(.Unavailable)
+    }
+}
+
+test "a comment on the whole document, which can quote a text" {
+    let url = "$FILE_URL/comments?fields=$COMMENT_FIELDS"
+    let made = "'id':'thread','author':{'displayName':'Ada','me':true},'content':'Worth revising?'"
+    let turns: Vec<host.Turn> = [sent(.Post, url, "{$made}"), sent(.Post, url, "{$made,'quotedFileContent':{'value':'A gentle breeze.'}}"), sent(.Post, url, "{}")]
+    provide { std.sys.Clock.Fixed, host.Net.Told(move turns) } {
+        let plain = comment(token(), DOC_ID, "Worth revising?", "")?
+        assert plain.post.is_mine && plain.post.id == "thread" && plain.post.text == "Worth revising?" && plain.quote == ""
+        assert comment(token(), DOC_ID, "Worth revising?", "A gentle breeze.")?.quote == "A gentle breeze."
+        assert bodies() == [
+            "{'content':'Worth revising?'}"
+            "{'content':'Worth revising?','quotedFileContent':{'mimeType':'text/plain','value':'A gentle breeze.'}}"
+        ]
+        assert (try comment(token(), DOC_ID, "Again", "")) is .Err(.Unavailable)
+        assert (try comment(token(), DOC_ID, "  ", "")) is .Err(.Invalid)
+    }
+}
+
+test "replies, actions, edits and deletions reach only the post they are for" {
+    let thread = "$FILE_URL/comments/doco.topic-1"
+    let post = "$thread/replies/doco.reply_2"
+    let turns: Vec<host.Turn> = [
+        sent(.Post, "$thread/replies?fields=id", "{'id':'saved'}")
+        sent(.Post, "$thread/replies?fields=id", "{'id':'saved'}")
+        sent(.Post, "$thread/replies?fields=id", "{'id':'saved'}")
+        sent(.Patch, "$thread?fields=id", "{'id':'saved'}")
+        sent(.Patch, "$post?fields=id", "{'id':'saved'}")
+        refused(.Delete, post, 204, "")
+        sent(.Delete, thread, "{}")
+        refused(.Delete, thread, 403, "{}")
+        refused(.Post, "$thread/replies?fields=id", 429, "{}")
+    ]
+    let topic = "doco.topic-1"
+    let own: Option<str> = .Some("doco.reply_2")
+    provide { std.sys.Clock.Fixed, host.Net.Told(move turns) } {
+        reply(token(), DOC_ID, topic, "Response")?
+        resolve(token(), DOC_ID, topic, true)?
+        resolve(token(), DOC_ID, topic, false)?
+        edit_comment(token(), DOC_ID, topic, .None, "Revised question")?
+        edit_comment(token(), DOC_ID, topic, own, "Revised reply")?
+        delete_comment(token(), DOC_ID, topic, own)?
+        delete_comment(token(), DOC_ID, topic, .None)?
+        assert bodies() == ["{'content':'Response'}", "{'action':'resolve'}", "{'action':'reopen'}", "{'content':'Revised question'}", "{'content':'Revised reply'}", "", ""]
+        assert (try delete_comment(token(), DOC_ID, topic, .None)) is .Err(.Denied)
+        assert (try reply(token(), DOC_ID, topic, "Reply")) is .Err(.Limit)
+        assert asked() == 9
+        // Nothing is sent for an id or a text that can't be right.
+        assert (try reply(token(), DOC_ID, "../bad", "Reply")) is .Err(.File)
+        assert (try edit_comment(token(), DOC_ID, "thread", .Some("a?b"), "Edit")) is .Err(.File)
+        assert (try delete_comment(token(), DOC_ID, "thread", .Some(""))) is .Err(.File)
+        assert (try reply(token(), DOC_ID, "thread", "\n")) is .Err(.Invalid)
+        assert asked() == 9
+    }
+}

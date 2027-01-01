@@ -1,0 +1,73 @@
+/// The text of a file, and a commit that changes only that file.
+namespace github
+
+/// Where a file is.
+@derive(Eq, Show)
+pub struct Place { pub repo: str, pub branch: str, pub path: str }
+
+/// What a file says, and the name of this version of it.
+@derive(Eq, Show)
+pub struct Text { pub text: str, pub sha: str }
+
+/// A commit, and the version of the file that it made.
+@derive(Eq, Show)
+pub struct Commit { pub sha: str, pub commit: str }
+
+/// Reads a Markdown file.
+pub fn read(at: Place) -> Text needs { host.Net, host.Secrets, Session } fails { Failure } {
+    let me = account()?
+    check_place(at)?
+    let address = address_of(at.repo, at.path, at.branch)
+    let file = text_in(me.get(address)?, at.path)?
+    Session.set_version(address, file.sha)
+    file
+}
+
+/// Replaces a file. `sha` is the version that the person saw, which has to be the one that was read last.
+pub fn commit(at: Place, sha: str, text: str, message: str) -> Commit needs { host.Net, host.Secrets, Session } fails { Failure } {
+    let me = account()?
+    check_place(at)?
+    if !is_hash(sha) || !is_text(text) || !is_message(message) { fail .Invalid }
+    if bytes_of(text) > FILE_BYTES { fail .Large }
+    let address = address_of(at.repo, at.path, at.branch)
+    // GitHub checks the version again when it writes.
+    if !is_known(address, sha) { fail .Conflict }
+    let body = json.object()
+    body.put("branch", json.text(at.branch))
+    body.put("content", json.text(std.enc.base64_str(text, .Standard)))
+    body.put("message", json.text(trimmed(message)))
+    body.put("sha", json.text(sha))
+    let done = me.send(.Put, "/repos/${at.repo}/contents/${encoded(at.path)}", body.done())?
+    let made = Commit { sha: sha_of(record_at(done, "content")?)?, commit: sha_of(record_at(done, "commit")?)? }
+    Session.set_version(address, made.sha)
+    made
+}
+
+priv fn check_place(at: Place) fails { Failure } {
+    if !is_repo(at.repo) || !is_branch(at.branch) || !is_path(at.path) || !library.is_markdown_file(at.path) { fail .Invalid }
+}
+
+/// Whether the file at `address` was read last as this version.
+priv fn is_known(address: str, sha: str) -> bool needs { Session } { Session.version(address) is .Some(known) && known == sha }
+
+/// Where GitHub gives out a file. It also names the file in [[Session.version]].
+priv fn address_of(repo: str, path: str, branch: str) -> str { "/repos/$repo/contents/${encoded(path)}?ref=${urls.encode(branch)}" }
+
+/// The text in an answer about the file at `path`.
+priv fn text_in(v: json.Value, path: str) -> Text fails { Failure } {
+    let file = record(v)?
+    let sha = text_at(file, "sha")
+    if text_at(file, "type") != "file" || text_at(file, "path") != path || !is_hash(sha) || !has_number(file, "size") { fail .Invalid }
+    let size = number_at(file, "size")
+    let encoding = text_at(file, "encoding")
+    if size > FILE_BYTES.to_f64() || encoding == "none" { fail .Large }
+    if encoding != "base64" || !has_text(file, "content") { fail .Invalid }
+    let text = decoded(text_at(file, "content").replace("\n", "").replace("\r", "")) ?? fail .Invalid
+    if bytes_of(text).to_f64() != size || text.contains("\0") { fail .Invalid }
+    Text { text, sha }
+}
+/// The text that is written in base64, or nothing when it isn't UTF-8. A mark at its start stays, because a later push
+/// compares with exactly this text.
+priv fn decoded(text: str) -> Option<str> {
+    try { .Some(std.enc.base64_decode_vec_with(text, .Standard, .Strict)?.into_str()?) } catch { std.Malformed { .. } => .None }
+}

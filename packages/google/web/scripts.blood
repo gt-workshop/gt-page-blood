@@ -1,0 +1,95 @@
+/// Google's own scripts: one signs people in, and the other shows them their documents.
+namespace google.web
+
+priv const SIGN_IN: str = "https://accounts.google.com/gsi/client"
+priv const LOADER: str = "https://apis.google.com/js/api.js"
+
+priv fn can_sign_in() -> bool { js.expr("!!globalThis.google?.accounts?.oauth2") }
+priv fn can_show_files() -> bool { js.expr("!!globalThis.google?.picker") }
+priv fn has_loader() -> bool { js.expr("!!globalThis.gapi") }
+
+/// Adds a script to the page, and says whether it came within 15 seconds. Asking twice waits for the same one.
+priv fn load_script(src: str) -> bool needs { std.tasks.Tasks } {
+    js.expr(r#"((src, stop) => new Promise((resolve, reject) => {
+    const old = [...document.head.querySelectorAll("script")].find((script) => script.src === src);
+    const script = old ?? Object.assign(document.createElement("script"), { src, async: true });
+    const end = (loaded) => { clearTimeout(late); script.remove(); resolve(loaded); };
+    const late = setTimeout(() => end(false), 15000);
+    script.addEventListener("load", () => end(true), { once: true });
+    script.addEventListener("error", () => end(false), { once: true });
+    stop?.addEventListener("abort", () => reject(stop.reason), { once: true });
+    if (!old) document.head.append(script);
+  }))(#0, #signal)"#, wait: true)
+}
+/// The same for the part of Google's loader that shows files.
+priv fn load_files() -> bool needs { std.tasks.Tasks } {
+    js.expr(r#"((stop) => new Promise((resolve, reject) => {
+    const late = setTimeout(() => resolve(false), 15000);
+    const end = (loaded) => { clearTimeout(late); resolve(loaded); };
+    stop?.addEventListener("abort", () => reject(stop.reason), { once: true });
+    try { globalThis.gapi.load("picker", { callback: () => end(true), onerror: () => end(false) }); } catch { end(false); }
+  }))(#signal)"#, wait: true)
+}
+
+/// What Google's window for signing in ends with: a token and how many seconds it lasts, or `closed`, `blocked` or `failed`.
+priv struct SignedIn { token: str, seconds: f64, problem: str }
+
+/// Opens that window. This has to happen while the page still handles a click, or the browser blocks it.
+priv fn open_sign_in(client: str, scope: str) -> SignedIn needs { std.tasks.Tasks } {
+    js.expr(r#"((client_id, scope, stop) => new Promise((resolve, reject) => {
+    const end = (answer) => { clearTimeout(late); resolve({ token: "", seconds: 0, problem: "", ...answer }); };
+    const fail = () => end({ problem: "failed" });
+    const late = setTimeout(fail, 180000);
+    stop?.addEventListener("abort", () => { clearTimeout(late); reject(stop.reason); }, { once: true });
+    try {
+      const { oauth2 } = globalThis.google.accounts;
+      oauth2.initTokenClient({
+        client_id, scope, prompt: "select_account", include_granted_scopes: false,
+        callback(given) {
+          const seconds = Number(given.expires_in);
+          if (given.error || !given.access_token || !Number.isFinite(seconds) || seconds <= 0 || !oauth2.hasGrantedAllScopes(given, scope)) return fail();
+          end({ token: given.access_token, seconds });
+        },
+        error_callback({ type }) {
+          end({ problem: type === "popup_closed" ? "closed" : type === "popup_failed_to_open" ? "blocked" : "failed" });
+        },
+      }).requestAccessToken();
+    } catch { fail(); }
+  }))(#0, #1, #signal)"#, wait: true)
+}
+
+/// Takes the access back, and says whether Google confirmed it within 15 seconds.
+priv fn revoke(token: str) -> bool needs { std.tasks.Tasks } {
+    js.expr(r#"((token) => new Promise((resolve) => {
+    const late = setTimeout(() => resolve(false), 15000);
+    const end = (done) => { clearTimeout(late); resolve(done); };
+    try { globalThis.google.accounts.oauth2.revoke(token, (answer) => end(!!answer.successful)); } catch { end(false); }
+  }))(#0)"#, wait: true)
+}
+
+/// What the window with a person's documents ends with: `picked` and a file, `closed` or `failed`.
+priv struct Picked { end: str, id: str, kind: str }
+
+/// Shows their documents, or only the one with this id.
+priv fn show_files(config: google.Config, token: str, mime: str, only: Option<str>) -> Picked needs { std.tasks.Tasks } {
+    js.expr(r#"((config, token, mime, only, stop) => new Promise((resolve, reject) => {
+    const end = (end, file) => resolve({ end, id: file?.id ?? "", kind: file?.mimeType ?? "" });
+    try {
+      const { Action, DocsView, PickerBuilder } = globalThis.google.picker;
+      const files = new DocsView().setMimeTypes(mime);
+      const cancel = () => { picker.dispose(); reject(stop.reason); };
+      const picker = new PickerBuilder()
+        .addView(only ? files.setFileIds(only) : files)
+        .setAppId(config.project).setDeveloperKey(config.key).setOAuthToken(token)
+        .setCallback(({ action, docs }) => {
+          if (![Action.PICKED, Action.CANCEL, Action.ERROR].includes(action)) return;
+          stop?.removeEventListener("abort", cancel);
+          end(action === Action.PICKED ? "picked" : action === Action.CANCEL ? "closed" : "failed", docs?.[0]);
+          picker.dispose();
+        })
+        .build();
+      stop?.addEventListener("abort", cancel, { once: true });
+      picker.setVisible(true);
+    } catch { end("failed"); }
+  }))(#0, #1, #2, #3, #signal)"#, wait: true)
+}

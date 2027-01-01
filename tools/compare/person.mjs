@@ -4,7 +4,7 @@
 const PACE = 1000;
 /** The time between two keys of someone who types. */
 const KEY = 50;
-const PATIENCE = 8000;
+const PATIENCE = 5000;
 
 /** Where a text is in the page. Runs there. */
 function locate({ text, nth, within }) {
@@ -49,7 +49,28 @@ function locate({ text, nth, within }) {
   return { first: plain(rects[0]), last: plain(rects.at(-1)) };
 }
 
-export function person({ page, time, clipboard, outside, log }) {
+/** What has the focus, in a few words. Runs in the page. */
+function focused() {
+  const element = document.activeElement;
+  if (!element || element === document.body) return 'the page';
+  const { x, y, width, height } = element.getBoundingClientRect();
+  const name =
+    element.getAttribute('aria-label') ||
+    element.textContent.trim().replaceAll(/\s+/g, ' ').slice(0, 40) ||
+    element.title;
+  const box = [x, y, width, height].map(Math.round).join(' ');
+  return `${element.localName} ${JSON.stringify(name)} at ${box}`;
+}
+
+export function person({
+  page,
+  devtools,
+  time,
+  clipboard,
+  outside,
+  log,
+  isApple,
+}) {
   const { mouse, keyboard } = page;
   let files;
 
@@ -99,7 +120,7 @@ export function person({ page, time, clipboard, outside, log }) {
     return 'text' in target ? word(target.text, target) : target;
   }
 
-  const keys = (text) => text.replaceAll('Mod', 'ControlOrMeta');
+  const keys = (text) => text.replaceAll('Mod', isApple ? 'Meta' : 'Control');
 
   async function holding(names, act) {
     for (const name of names ?? []) await keyboard.down(keys(name));
@@ -220,6 +241,34 @@ export function person({ page, time, clipboard, outside, log }) {
       await after(options);
     },
 
+    /**
+     * Presses Tab again and again, and notes where the focus goes each time. `back` holds Shift. The next capture has
+     * the list.
+     */
+    async walk(times, { back = false, ...options } = {}) {
+      for (let i = 0; i < times; i++) {
+        await keyboard.press(back ? 'Shift+Tab' : 'Tab');
+        await time.pass(KEY);
+        log.push(`Tab goes to ${await page.evaluate(focused)}`);
+      }
+      await after(options);
+    },
+
+    /** Writes with an input method, as for Japanese: each text replaces the one before, and the last one stays. */
+    async compose(...texts) {
+      const last = texts.pop();
+      for (const text of texts) {
+        await devtools.send('Input.imeSetComposition', {
+          text,
+          selectionStart: text.length,
+          selectionEnd: text.length,
+        });
+        await time.pass(KEY);
+      }
+      await devtools.send('Input.insertText', { text: last });
+      await after();
+    },
+
     /** Replaces what is in a field. */
     async write(role, name, text, options = {}) {
       await find(role, name, options).click({ timeout: PATIENCE });
@@ -300,13 +349,39 @@ export function person({ page, time, clipboard, outside, log }) {
       await after(options);
     },
 
+    /**
+     * Puts a finger on a place, holds it there for some time and lets go. With `to` the finger moves there first.
+     */
+    async touch(from, { to, hold = 0, ...options } = {}) {
+      const at = await place(from);
+      const send = (type, point) =>
+        devtools.send('Input.dispatchTouchEvent', {
+          type,
+          touchPoints: point ? [point] : [],
+        });
+      await send('touchStart', at);
+      await time.pass(hold);
+      if (to) {
+        const end = await place(to);
+        for (let part = 0.1; part <= 1.001; part += 0.1) {
+          await send('touchMove', {
+            x: at.x + (end.x - at.x) * part,
+            y: at.y + (end.y - at.y) * part,
+          });
+          await time.pass(16);
+        }
+      }
+      await send('touchEnd');
+      await after(options);
+    },
+
     /** Waits until something can be seen. A step that looks for it waits by itself. */
     async see(role, name, options = {}) {
       await find(role, name, options).waitFor({ timeout: PATIENCE });
       await time.calm();
     },
 
-    /** Keeps the answers of an address back, or lets them go. */
+    /** Keeps the answers of an address back, or lets them go. With `slow`, a scene begins with its scripts held. */
     hold: (address) => outside.hold(address),
     async release(address, options) {
       outside.release(address);

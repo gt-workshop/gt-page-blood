@@ -181,8 +181,10 @@ test('Escape asks the program, unless a command is at work', async () => {
   await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
+  // A browser can close it all the same, and says so a moment later. Then it opens again.
+  await page.evaluate(() => new Promise((done) => setTimeout(done, 50)));
+  await page.waitForFunction(() => document.querySelector('dialog').open);
   assert.equal(await log(), 'dialog dismiss');
-  assert.equal(await page.locator('dialog').evaluate((d) => d.open), true);
   await show(dialog({ dirty: true }));
   await page.keyboard.press('Escape');
   assert.equal(await log(), 'dialog dismiss,dialog dismiss');

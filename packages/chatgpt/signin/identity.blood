@@ -1,0 +1,105 @@
+/// Who signed in. An ID token says that, and these are the checks that the library `jose` makes for the original.
+namespace chatgpt
+
+priv const KEYS: str = "https://auth.openai.com/.well-known/jwks.json"
+/// How many seconds the clocks of two computers may be apart.
+priv const DRIFT: f64 = 5.0
+
+/// Checks signatures, which Blood's `crypto` package can't do for RSA before its version for Blood 0.0.29.
+pub service Signatures {
+    /// Whether the owner of a key signed a message, with RSA, the padding of PKCS #1 v1.5 and SHA-256. Nothing is signed
+    /// with a key that makes no sense.
+    fn is_signed(key: RsaKey, message: [u8], signature: [u8]) -> bool
+}
+
+/// A public key for RSA. Both numbers start with their highest byte.
+@derive(Eq, Show)
+pub struct RsaKey { pub modulus: Vec<u8>, pub exponent: Vec<u8> }
+
+priv struct Person { subject: str, email: Option<str> }
+
+/// Whom an ID token has to be for.
+priv struct Expected { client: str, nonce: Option<str>, subject: Option<str> }
+
+/// The person an ID token is about. The token never says where its key is: that comes from OpenAI's own address.
+priv fn person_in(token: str, wanted: Expected) -> Person needs { host.Net, Signatures, std.sys.Clock } fails { Trouble } {
+    let parts = token.split(".")
+    if parts.len() != 3 { fail .Identity }
+    let header = object_in(parts[0])?
+    if text_at(header, "alg") != .Some("RS256") || !is_plain(header) { fail .Identity }
+    let key = key_for(header)?
+    let message = "${parts[0]}.${parts[1]}"
+    if !Signatures.is_signed(key, std.bytes.of_str(message).view_of(), bytes_in(parts[2])?.view_of()) { fail .Identity }
+    let claims = object_in(parts[1])?
+    let subject = token_at(claims, "sub") ?? fail .Identity
+    let is_same = wanted.nonce is .None || text_at(claims, "nonce") == wanted.nonce
+    if !is_current(claims) || !is_for(claims, wanted.client) || !is_same || subject != (wanted.subject ?? subject) { fail .Identity }
+    Person { subject, email: text_at(claims, "email") }
+}
+
+/// Whether the token is valid at this time.
+priv fn is_current(claims: json.Value) -> bool needs { std.sys.Clock } {
+    let now = texts.now() / 1000.0
+    let made = number_at(claims, "iat") ?? return false
+    let until = number_at(claims, "exp") ?? return false
+    let has_begun = !claims.has("nbf") || number_at(claims, "nbf") is .Some(from) && from <= now.floor() + DRIFT
+    has_begun && made <= now + DRIFT && until > now.floor() - DRIFT
+}
+
+/// Whether OpenAI made the token for this client.
+priv fn is_for(claims: json.Value, client: str) -> bool {
+    let names: Vec<str> = if text_at(claims, "aud") is .Some(name) { [name] } else { texts_at(claims, "aud") }
+    let is_sure = !claims.has("azp") && names.len() == 1 || text_at(claims, "azp") == .Some(client.clone())
+    text_at(claims, "iss") == .Some(ISSUER.clone()) && names.contains(client) && is_sure
+}
+
+/// Whether a header asks for nothing special.
+priv fn is_plain(header: json.Value) -> bool {
+    let special = texts_at(header, "crit")
+    !header.has("crit") || !special.is_empty() && special.all({ name => name == "b64" }) && flag_at(header, "b64") == .Some(true)
+}
+
+/// The one key of OpenAI's that a header can mean.
+priv fn key_for(header: json.Value) -> RsaKey needs { host.Net } fails { Trouble } {
+    let request = host.Request { url: KEYS.clone(), wait_ms: 5000, redirects: .Refuse }
+    let answer = host.Net.send(request.header("Accept", "application/json, application/jwk-set+json")) catch {
+        host.NoAnswer.Unreachable { .. } | host.NoAnswer.Late | host.NoAnswer.TooLong => fail .Identity
+    }
+    if answer.status != 200 { fail .Identity }
+    let keys = items_at(json.parse(answer.body) ?? json.null(), "keys")
+    let fitting = [key.clone() for key in keys if fits(key, header)]
+    if fitting.len() != 1 || !is_public(fitting[0]) || !keys.all({ key => key.is_object() }) { fail .Identity }
+    let key = RsaKey { modulus: bytes_in(text_at(fitting[0], "n") ?? "")?, exponent: bytes_in(text_at(fitting[0], "e") ?? "")? }
+    if size_of(key.modulus) < 2048 { fail .Identity }
+    key
+}
+
+/// Whether a header can mean this key. Two that it can mean are one too many, even if only one of them is usable.
+priv fn fits(key: json.Value, header: json.Value) -> bool {
+    let is_named = !header.has("kid") || text_at(header, "kid") is .Some(id) && text_at(key, "kid") == .Some(id)
+    let is_kind = text_at(key, "kty") == .Some("RSA") && may_be(key, "alg", "RS256") && may_be(key, "use", "sig")
+    let does_this = !key.has("key_ops") || texts_at(key, "key_ops").contains("verify")
+    is_named && is_kind && does_this && (!key.has("ext") || flag_at(key, "ext") is .Some)
+}
+/// Whether a key that checks signatures is good for nothing else.
+priv fn is_public(key: json.Value) -> bool { !key.has("d") && !key.has("priv") && (!key.has("key_ops") || items_at(key, "key_ops").len() == 1) }
+priv fn may_be(key: json.Value, name: str, text: str) -> bool { !key.has(name) || text_at(key, name) == .Some(text.clone()) }
+
+/// How many bits a number has.
+priv fn size_of(bytes: Vec<u8>) -> u64 {
+    let zeros = 0u64
+    while zeros < bytes.len() && bytes[zeros] == 0 { zeros += 1 }
+    if zeros == bytes.len() { return 0 }
+    (bytes.len() - zeros) * 8 - bytes[zeros].leading_zeros().to_u64()
+}
+
+/// What a part of a token holds.
+priv fn bytes_in(part: str) -> Vec<u8> fails { Trouble } {
+    std.enc.base64_decode_vec_with(std.bytes.of_str(part).view_of(), .Url, .Lenient) catch { std.Malformed { .. } => fail .Identity }
+}
+priv fn object_in(part: str) -> json.Value fails { Trouble } {
+    let bytes = bytes_in(part)?
+    let text = std.bytes.to_str(bytes.view_of()) catch { std.Malformed { .. } => fail .Identity }
+    let found = json.parse(text) catch { json.Bad { .. } => fail .Identity }
+    if found.is_object() { found } else { fail .Identity }
+}

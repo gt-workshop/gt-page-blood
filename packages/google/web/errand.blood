@@ -1,0 +1,151 @@
+/// The page in a person's browser that signs them in for the app on their computer. The app serves it, and tells it once
+/// what to do. The page tells the app what came of it, sealed with the key that it got for that.
+namespace google.web
+
+/// What the page is at. The screen shows it, with the texts of [[google.Outcome]] at the end.
+@derive(Eq, Show, Copy)
+pub enum Stage {
+    /// It asks the app what to do.
+    Asking,
+    /// Google's windows are open.
+    Opening,
+    /// The browser kept them from opening, and wants a click first.
+    Blocked,
+    Done(google.Outcome),
+}
+
+pub struct Errand {
+    pub stage: Stage = .Asking
+    /// Whether the person can still cancel, and click again when the browser wants that.
+    pub is_open: bool = false
+    pub task: google.Task = google.Task {}
+    priv key: str = ""
+    /// Tells the app that nothing came of it. It's sealed in advance, because a page that closes has no time for that.
+    priv nothing: str = ""
+}
+
+pub enum ErrandMsg {
+    /// The app said what to do, or didn't.
+    Told(Option<Orders>),
+    /// Google's windows are closed again.
+    Granted(google.Grant),
+    /// The person clicks to sign in.
+    Retry,
+    /// They cancel, or the page closes.
+    Leave,
+    /// The app got what came of it, or can't be reached.
+    Reported(google.Outcome),
+}
+pub struct Orders { pub task: google.Task, pub key: str, pub nothing: str }
+
+pub enum ErrandJob {
+    Claim,
+    Ask(google.Task),
+    /// Hands over what came of it, or `sealed` when that is ready.
+    Report { grant: google.Grant, key: str, sealed: str, outcome: google.Outcome },
+}
+
+/// The page opens.
+pub fn start_errand() -> (Errand, ErrandJob) { (Errand {}, .Claim) }
+
+/// Changes the page for a message. Gives the work to do next, and whether Google's windows have to close.
+pub fn Errand.on(mut e: Errand, move msg: ErrandMsg) -> (Option<ErrandJob>, bool) {
+    match move msg {
+        .Told(.None) => {
+            e.stage = .Done(.Lost)
+            (.None, false)
+        }
+        .Told(.Some(orders)) => {
+            e.task = orders.task.clone()
+            e.key = orders.key
+            e.nothing = orders.nothing
+            e.is_open = true
+            e.stage = .Opening
+            (.Some(.Ask(orders.task)), false)
+        }
+        .Retry => {
+            if !e.is_open || e.stage != .Blocked { return (.None, false) }
+            e.stage = .Opening
+            (.Some(.Ask(e.task.clone())), false)
+        }
+        .Granted(grant) => {
+            if !e.is_open { return (.None, false) }
+            if grant.trouble == .Some(.Popup) {
+                e.stage = .Blocked
+                return (.None, false)
+            }
+            (.Some(e.report(reported(grant), "")), false)
+        }
+        .Leave => {
+            if !e.is_open { return (.None, false) }
+            (.Some(e.report(google.Grant {}, e.nothing.clone())), true)
+        }
+        .Reported(outcome) => {
+            e.stage = .Done(outcome)
+            (.None, false)
+        }
+    }
+}
+fn Errand.report(mut e: Errand, move grant: google.Grant, move sealed: str) -> ErrandJob {
+    e.is_open = false
+    .Report { outcome: google.outcome(e.task, grant), grant, key: e.key.clone(), sealed }
+}
+/// What the app hears about a grant. Access that came before something went wrong isn't worth anything to it.
+priv fn reported(move grant: google.Grant) -> google.Grant {
+    let .Some(why) = grant.trouble else { return grant }
+    google.Grant { trouble: .Some(if why is .Auth | .File | .Expired { why } else { .Load }) }
+}
+
+/// Does the work, and says what came of it.
+pub fn perform_errand(move job: ErrandJob) -> ErrandMsg needs { google.SignIn, std.sys.Clock, std.tasks.Tasks } {
+    match move job {
+        .Claim => .Told(claim())
+        .Ask(task) => .Granted(google.SignIn.ask(move task))
+        .Report { grant, key, sealed, outcome } => {
+            let message: Option<str> = if sealed.is_empty() { seal(key, grant.to_json().write()) } else { .Some(sealed) }
+            if message is .Some(body) && ask_app("finish", body) is .Some(_) { .Reported(outcome) } else { .Reported(.Lost) }
+        }
+    }
+}
+
+/// Asks the app what to do. What the page says for that is in its address, and is gone from there afterwards.
+priv fn claim() -> Option<Orders> needs { std.sys.Clock, std.tasks.Tasks } {
+    let secret = take_hash()
+    if !is_own_page(google.ORIGIN) || secret.len() != 64 || !is_hex(secret) { return .None }
+    let asked = json.object()
+    asked.put("claim", json.text(secret))
+    let told = json.parse(ask_app("claim", asked.done().write())?) catch { json.Bad { .. } => return .None }
+    let task = google.task_from_json(told.get("task")?, texts.now())?
+    let key = told.get("key")?.write()
+    .Some(Orders { task, nothing: seal(key, "{}")?, key })
+}
+priv fn is_hex(text: str) -> bool { chars.skip(text, 0, { c => c >= '0' && c <= '9' || c >= 'a' && c <= 'f' }) == text.len() }
+
+/// What follows the `#` in the page's address, which is removed from there and from the browser's history.
+priv fn take_hash() -> str {
+    js.expr(r#"(() => { const text = location.hash.slice(1); history.replaceState(null, "", location.pathname); return text; })()"#)
+}
+/// Whether this page is from the app itself and not inside another one.
+priv fn is_own_page(origin: str) -> bool { js.expr("(window.top === window.self && location.origin === #0)") }
+
+/// Tells the app something, even while the page closes. Gives its answer, or nothing when it doesn't take it.
+priv fn ask_app(what: str, body: str) -> Option<str> needs { std.tasks.Tasks } {
+    js.expr(r#"(async (what, body) => {
+    try {
+      const answer = await fetch("/google/" + what, { method: "POST", headers: { "content-type": "application/json" }, body, keepalive: true, redirect: "error", cache: "no-store", credentials: "omit" });
+      return answer.ok ? await answer.text() : undefined;
+    } catch { return undefined; }
+  })(#0, #1)"#, wait: true)
+}
+
+/// Seals a text with the key, as `{ iv, data }`, or gives nothing when the key can't be one.
+priv fn seal(key: str, text: str) -> Option<str> needs { std.tasks.Tasks } {
+    js.expr(r#"(async (key, text) => {
+    try {
+      const secret = await crypto.subtle.importKey("jwk", JSON.parse(key), "AES-GCM", false, ["encrypt"]);
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, secret, new TextEncoder().encode(text));
+      return JSON.stringify({ iv: Array.from(iv), data: Array.from(new Uint8Array(data)) });
+    } catch { return undefined; }
+  })(#0, #1)"#, wait: true)
+}
