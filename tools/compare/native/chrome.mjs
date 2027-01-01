@@ -3,6 +3,7 @@
 import { createRequire } from 'node:module';
 import { openClipboard } from '../clipboard.mjs';
 import { play } from '../play.mjs';
+import { sixteenthsOf } from './person.mjs';
 import { read } from './read.mjs';
 
 const require = createRequire(
@@ -19,6 +20,15 @@ function goRound(page) {
     await press(key, options);
     const isTab = key === 'Tab' || key === 'Shift+Tab';
     if (isTab && (await page.evaluate(hasNoFocus))) await press(key, options);
+  };
+}
+
+/** The mouse only goes where that of a window can be. A page hears of parts of a point while somebody drags something. */
+function countAsWindow({ mouse }) {
+  const move = mouse.move.bind(mouse);
+  mouse.move = (x, y, options) => {
+    const [across, down] = sixteenthsOf({ x, y });
+    return move(across / 16, down / 16, options);
   };
 }
 
@@ -62,6 +72,7 @@ export async function openBrowser(scale = 2) {
       };
       await measure(options.viewport);
       goRound(page);
+      countAsWindow(page);
       const draw = (clip) =>
         devtools.send('Page.captureScreenshot', {
           format: 'png',
