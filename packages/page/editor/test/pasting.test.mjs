@@ -78,15 +78,20 @@ function randomFormats(c) {
   return formats;
 }
 
-/** What the view makes of it: often a few whole blocks or a picture, sometimes nothing. */
-function randomPasted(c) {
+/** What the view makes of it, which is nothing without HTML or a text: often a few whole blocks or a picture. */
+function randomPasted(c, formats) {
+  if (!['html', 'plain', 'uri-list'].some((name) => formats[`text/${name}`]))
+    return undefined;
   const { title, paragraph, image, horizontal_rule } = schema.nodes;
   const line = () =>
-    c.pick([paragraph, paragraph, title]).create(null, c.is(0.2) ? null : schema.text(randomText(c)));
-  if (c.is(0.1)) return undefined;
+    c
+      .pick([paragraph, paragraph, title])
+      .create(null, c.is(0.2) ? null : schema.text(randomText(c)));
   if (c.is(0.1)) return Slice.empty;
-  if (c.is(0.2)) return new Slice(Fragment.from(image.create({ src: 'a.png' })), 0, 0);
-  if (c.is(0.1)) return new Slice(Fragment.from(horizontal_rule.create()), 0, 0);
+  if (c.is(0.2))
+    return new Slice(Fragment.from(image.create({ src: 'a.png' })), 0, 0);
+  if (c.is(0.1))
+    return new Slice(Fragment.from(horizontal_rule.create()), 0, 0);
   if (c.is(0.3)) {
     const lines = Fragment.from([line(), ...(c.is(0.5) ? [line()] : [])]);
     return c.is(0.5) ? Slice.maxOpen(lines) : new Slice(lines, 0, 0);
@@ -97,7 +102,11 @@ function randomPasted(c) {
 function randomPage(c) {
   if (c.is(0.8)) return randomDocument(c);
   const text = c.is(0.2) ? null : schema.text(randomText(c), randomMarks(c));
-  return schema.node('doc', null, schema.node(c.pick(['title', 'paragraph', 'heading']), null, text));
+  return schema.node(
+    'doc',
+    null,
+    schema.node(c.pick(['title', 'paragraph', 'heading']), null, text)
+  );
 }
 
 /** What prosemirror-view does with a slice that no plugin has handled. */
@@ -108,7 +117,9 @@ function pasteUsually(view, slice, isPlain) {
   const { tr } = view.state;
   if (isSingle) tr.replaceSelectionWith(content.firstChild, isPlain);
   else tr.replaceSelection(slice);
-  view.dispatch(tr.scrollIntoView().setMeta('paste', true).setMeta('uiEvent', 'paste'));
+  view.dispatch(
+    tr.scrollIntoView().setMeta('paste', true).setMeta('uiEvent', 'paste')
+  );
   return true;
 }
 
@@ -117,7 +128,7 @@ class Pasting extends Both {
   constructor(document, platform, { isLinked, clipboard }) {
     super(document, platform);
     Object.assign(this, { isLinked, clipboard, asks: [], hasFocus: true });
-    ours.set_focus(this.ours, true);
+    ours.setFocus(this.ours, true);
     const ask = (name) => (what) => !!this.asks.push(name + what);
     Object.assign(this.view, {
       isDestroyed: false,
@@ -129,18 +140,21 @@ class Pasting extends Both {
   }
   /** Looks for a document behind an address, if ours can. `fallback` pastes the address after all. */
   open = (text, fallback) => {
-    if (!ours.can_open(text)) return false;
+    if (!ours.canOpen(text)) return false;
     Object.assign(this, { fallback, isOpening: true });
     return true;
   };
   /** Lets ours do something, and compares what the views of both were asked for since the last time. */
   own(act) {
     // The toolbar doesn't know about Google Docs yet.
-    ours.set_linked(this.ours, this.isLinked);
+    ours.setLinked(this.ours, this.isLinked);
     const done = act();
-    ours.set_linked(this.ours, false);
-    assert.deepEqual(done.asks.filter((one) => one !== 'focus'), this.asks);
-    assert.equal(done.is_opening, this.isOpening);
+    ours.setLinked(this.ours, false);
+    assert.deepEqual(
+      done.asks.filter((one) => one !== 'focus'),
+      this.asks
+    );
+    assert.equal(done.isOpening, this.isOpening);
     Object.assign(this, { asks: [], isOpening: false });
     return done;
   }
@@ -148,12 +162,21 @@ class Pasting extends Both {
     const data = { getData: (name) => formats[name] ?? '' };
     this.isOpening = false;
     const isHandled =
-      this.clipboard.pasteMarkdown(this.view, data, isPlain, this.isLinked, this.open) ||
+      this.clipboard.pasteMarkdown(
+        this.view,
+        data,
+        isPlain,
+        this.isLinked,
+        this.open
+      ) ||
       this.clipboard.pasteSlice(this.view, slice ?? Slice.empty) ||
       pasteUsually(this.view, slice, isPlain);
-    const given = slice ? json(slice) : null;
-    const done = this.own(() => ours.paste(this.ours, data.getData, given, isPlain, usual));
-    assert.equal(done.is_handled, isHandled);
+    // An empty slice is null in JSON, which would be none here.
+    const given = slice && (json(slice) ?? {});
+    const done = this.own(() =>
+      ours.paste(this.ours, data.getData, given, isPlain, usual)
+    );
+    assert.equal(done.isHandled, isHandled);
     this.load ??= done.jobs[0];
   }
   /** Gives a command of the menu. What it gives back lets the browser answer. */
@@ -172,17 +195,28 @@ class Pasting extends Both {
       readText: () => answer(formats['text/plain'] ?? ''),
       ...(!isOld && { read: () => answer([item]) }),
     };
-    Object.defineProperty(globalThis, 'navigator', { value: { clipboard }, configurable: true });
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { clipboard },
+      configurable: true,
+    });
     this.isOpening = false;
-    const original = this.clipboard.clipboardAction(this.view, action, this.isLinked, this.open);
+    const original = this.clipboard.clipboardAction(
+      this.view,
+      action,
+      this.isLinked,
+      this.open
+    );
     const { jobs } = this.own(() => ours.command(this.ours, action, usual));
     return async () => {
       asked.resolve();
       this.isOpening = false;
       const isDone = await original;
       if (jobs.length) {
-        const read = (name) => (isOld && name !== 'text/plain' ? '' : (formats[name] ?? ''));
-        const done = this.own(() => ours.finish(this.ours, jobs[0], read, isRefused, usual));
+        const read = (name) =>
+          isOld && name !== 'text/plain' ? '' : (formats[name] ?? '');
+        const done = this.own(() =>
+          ours.finish(this.ours, jobs[0], read, isRefused, usual)
+        );
         this.load ??= done.jobs[0];
       }
       const keys = this.original.shortcut(
@@ -198,7 +232,7 @@ class Pasting extends Both {
     this.isOpening = false;
     this.fallback?.();
     this.fallback = undefined;
-    this.own(() => ours.find_nothing(this.ours, usual));
+    this.own(() => ours.findNothing(this.ours, usual));
   }
   /** Lets both load what reads Markdown, if they want to. */
   async read() {
@@ -211,32 +245,43 @@ class Pasting extends Both {
   }
 }
 
-/** What someone does, in both. Each gives what a failure calls it. */
+/** What someone does, in both. `say` tells a failure more about it. */
 const ACTIONS = {
   select(c, both) {
     const { doc } = both.state;
     both.select(c.is(0.2) ? new AllSelection(doc) : randomSelection(c, doc));
   },
-  type(c, both) {
+  type(c, both, say) {
     const text = randomText(c);
+    say(text);
     both.view.dispatch(both.state.tr.insertText(text));
     ours.typeText(both.ours, text, usual);
-    return text;
   },
   undo(c, both) {
     const isMac = both.platform === 'Mac';
-    const key = { key: 'z', code: 90, shift: false, alt: false, ctrl: !isMac, meta: isMac };
+    const key = {
+      key: 'z',
+      code: 90,
+      shift: false,
+      alt: false,
+      ctrl: !isMac,
+      meta: isMac,
+    };
     history.undo(both.state, both.view.dispatch);
     ours.key(both.ours, key, () => false, usual);
   },
   copy(c, both) {
-    const slice = both.clipboard.openCopiedParagraph(both.state.selection.content(), both.view);
-    assert.deepEqual(ours.copied(both.ours), slice.toJSON() ?? null);
+    const slice = both.clipboard.openCopiedParagraph(
+      both.state.selection.content(),
+      both.view
+    );
+    assert.deepEqual(ours.copied(both.ours), json(slice));
   },
-  paste(c, both) {
-    const [formats, slice, isPlain] = [randomFormats(c), randomPasted(c), c.is(0.1)];
-    both.paste(formats, slice, isPlain);
-    return JSON.stringify([formats, slice, isPlain]);
+  paste(c, both, say) {
+    const formats = randomFormats(c);
+    const given = [formats, randomPasted(c, formats), c.is(0.1)];
+    say(JSON.stringify(given));
+    both.paste(...given);
   },
   findNothing: (c, both) => both.findNothing(),
 };
@@ -258,7 +303,7 @@ async function compare(count, steps, prepare, go) {
       const name = c.pick(names);
       said.push(name);
       before = both.state;
-      said.push(ACTIONS[name](c, both) ?? '');
+      ACTIONS[name](c, both, (more) => said.push(more));
       both.compare();
       done++;
     };
@@ -275,7 +320,9 @@ async function compare(count, steps, prepare, go) {
         JSON.stringify(before.doc),
         error.message,
       ];
-      throw new Error(`Run it again with SEED=${own}\n${shown.join('\n')}`, { cause: error });
+      throw new Error(`Run it again with SEED=${own}\n${shown.join('\n')}`, {
+        cause: error,
+      });
     }
   }
   console.log(`${done} steps`);
@@ -289,22 +336,27 @@ test('pastes and the commands of the menu do the same', async () => {
     12,
     () => ({ clipboard: warm }),
     async (c, both, act, said) => {
-      if (!both.isReading) ours.read_markdown(both.ours, usual);
+      if (!both.isReading) ours.readMarkdown(both.ours, usual);
       both.isReading = true;
       if (c.is(0.7)) return act([...QUICK, 'paste', 'paste', 'paste', 'paste']);
       // The browser may ask first, and meanwhile the person goes on.
       const { empty } = both.state.selection;
-      const action = c.pick(['paste', 'paste', 'pastePlain', ...(empty ? [] : ['cut', 'copy'])]);
+      const action = c.pick([
+        'paste',
+        'paste',
+        'pastePlain',
+        ...(empty ? [] : ['cut', 'copy']),
+      ]);
       const how = { isRefused: c.is(0.1), isOld: c.is(0.1) };
       const formats = randomFormats(c);
       said.push(action, JSON.stringify([formats, how]));
       const answer = both.command(action, formats, how);
       while (c.is(0.2)) act(QUICK);
       both.hasFocus = c.is(0.95);
-      ours.set_focus(both.ours, both.hasFocus);
+      ours.setFocus(both.ours, both.hasFocus);
       await answer();
       both.hasFocus = true;
-      ours.set_focus(both.ours, true);
+      ours.setFocus(both.ours, true);
     }
   );
 });

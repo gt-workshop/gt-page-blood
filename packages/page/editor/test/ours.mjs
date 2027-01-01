@@ -53,7 +53,7 @@ fn said(ask: page.editor.Ask) -> str {
         .Copy => "copy"
         .PasteHtml(html) => "html $html"
         .PasteText(text) => "text $text"
-        .Resize(_) | .ReadPicture(_) => "other"
+        .Invite | .Resize(_) | .ReadPicture(_) => "other"
     }
 }
 /// The same. Says whether the document gets the focus.
@@ -124,9 +124,9 @@ pub fn now(mut s: page.State) -> Option<Now> {
 // The clipboard.
 
 /// Pastes what a browser has in each format, with the slice that its view makes of it, or nothing.
-pub fn paste(mut s: page.State, formats: |str| -> str, slice: json.Value, is_plain: bool, usual: |u64| -> Option<f64>) -> Done fails { doc.Invalid } {
+pub fn paste(mut s: page.State, formats: |str| -> str, slice: Option<json.Value>, is_plain: bool, usual: |u64| -> Option<f64>) -> Done fails { doc.Invalid } {
     let pasted = page.editor.clipboard.Pasted { clip: host.Clip.of(formats), is_plain }
-    if !slice.is_null() {
+    if slice is .Some(slice) {
         let was = std.mem.take(mut s.editor.open)
         let .Some(o) = move was else { return Done { is_handled: false } }
         let read = try o.pool.slice_from_json(slice)
