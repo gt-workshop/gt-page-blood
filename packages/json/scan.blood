@@ -1,0 +1,137 @@
+/// Reads JSON text into the form that values have natively. It takes what JavaScript takes, unless that is very deep.
+namespace json
+
+/// The value in a text, or nothing when it isn't JSON.
+fn scan(source: str) -> Option<Flat> {
+    let s = Scan { source: source.clone() }
+    if source.len() > std.u32.MAX.to_u64() || !s.all() { return .None }
+    .Some(Flat { text: s.text.clone(), inside: s.marks[1..].to_vec() })
+}
+/// What is after the last character. No JSON has it outside of a text.
+priv const END: u8 = 0
+/// The most lists and objects in each other. Most code goes through a value with a function that calls itself, and a native
+/// program ends when it has no room left on the stack. A document this deep takes about half of it.
+const MOST_LEVELS: u64 = 4000
+
+priv struct Scan {
+    source: str
+    at: u64 = 0
+    text: str = ""
+    marks: Vec<Mark> = []
+    /// The lists and the objects that this place is in.
+    open: Vec<Open> = []
+}
+/// Where a list or an object begins in the text that is made, and which mark is its own.
+@derive(Copy)
+priv struct Open { at: u64, mark: u64, is_object: bool }
+
+/// Reads everything, and says whether that is JSON.
+priv fn Scan.all(mut s: Scan) -> bool {
+    while s.value() {
+        while s.close() {}
+        if s.open.is_empty() { return s.next() == END && s.at == s.source.len() }
+        if !s.go_on() { return false }
+    }
+    false
+}
+
+priv fn Scan.byte(s: Scan) -> u8 { if s.at < s.source.len() { s.source.byte(s.at) } else { END } }
+/// The next character that isn't a space.
+priv fn Scan.next(mut s: Scan) -> u8 {
+    while s.byte() is ' ' | '\n' | '\r' | '\t' { s.at += 1 }
+    s.byte()
+}
+/// Goes on after this character, if it is the next one.
+priv fn Scan.take(mut s: Scan, c: u8) -> bool {
+    if s.next() != c { return false }
+    s.text.push(s.source[s.at..s.at + 1])
+    s.at += 1
+    true
+}
+/// Keeps something without parts.
+priv fn Scan.keep(mut s: Scan, text: str) {
+    s.text.push(text)
+    s.marks.push(Mark { size: text.len().to_u32(), count: 1 })
+}
+
+/// Reads a value. Of a list or an object, it only reads what is before the first value in it, or the end.
+priv fn Scan.value(mut s: Scan) -> bool {
+    loop {
+        match s.next() {
+            '{' => { if !s.begin(true) { return false }; if s.next() == '}' { return true }; if !s.key() { return false } }
+            '[' => { if !s.begin(false) { return false }; if s.next() == ']' { return true } }
+            '"' => { return s.string() }
+            't' => { return s.word("true") }
+            'f' => { return s.word("false") }
+            'n' => { return s.word("null") }
+            _ => { return s.number() }
+        }
+    }
+}
+priv fn Scan.begin(mut s: Scan, is_object: bool) -> bool {
+    if s.open.len() == MOST_LEVELS { return false }
+    s.open.push(Open { at: s.text.len(), mark: s.marks.len(), is_object })
+    s.marks.push(Mark { size: 0, count: 0 })
+    s.take(if is_object { '{' } else { '[' })
+}
+/// Completes the list or the object around this place, if it ends here.
+priv fn Scan.close(mut s: Scan) -> bool {
+    if s.open.is_empty() { return false }
+    let o = s.open[s.open.len() - 1]
+    if !s.take(if o.is_object { '}' } else { ']' }) { return false }
+    let _ = s.open.pop() ?? o
+    s.marks[o.mark] = Mark { size: (s.text.len() - o.at).to_u32(), count: (s.marks.len() - o.mark).to_u32() }
+    true
+}
+/// Goes on to the next value in a list or an object.
+priv fn Scan.go_on(mut s: Scan) -> bool { s.take(',') && (!s.open[s.open.len() - 1].is_object || s.key()) }
+priv fn Scan.key(mut s: Scan) -> bool { s.next() == '"' && s.string() && s.take(':') }
+
+priv fn Scan.word(mut s: Scan, word: str) -> bool {
+    if !s.source[s.at..].starts_with(word) { return false }
+    s.at += word.len()
+    s.keep(word)
+    true
+}
+
+/// Reads a text or a key. One with escapes is written anew, because JavaScript needs few of them.
+priv fn Scan.string(mut s: Scan) -> bool {
+    let from = s.at
+    let has_escape = false
+    s.at += 1
+    loop {
+        s.at = std.json.find_escape(s.source, s.at)
+        match s.byte() {
+            '"' => break
+            '\\' => { has_escape = true; s.at += 2 }
+            _ => { return false }
+        }
+    }
+    s.at += 1
+    let own = s.source[from..s.at].clone()
+    s.keep(if has_escape { quoted(std.json.key_str(own[1..own.len() - 1]) ?? return false) } else { own })
+    true
+}
+
+priv fn Scan.number(mut s: Scan) -> bool {
+    let from = s.at
+    if s.byte() == '-' { s.at += 1 }
+    let whole = s.at
+    if !s.digits() || s.source.byte(whole) == '0' && s.at > whole + 1 { return false }
+    let is_plain = s.at - whole < 16 && s.source.byte(whole) != '0' || s.at == from + 1
+    if s.byte() == '.' { is_plain = false; s.at += 1; if !s.digits() { return false } }
+    if s.byte() is 'e' | 'E' {
+        is_plain = false
+        s.at += 1
+        if s.byte() is '+' | '-' { s.at += 1 }
+        if !s.digits() { return false }
+    }
+    let own = s.source[from..s.at].clone()
+    s.keep(if is_plain { own } else { number_text(std.num.parse_f64(own) ?? 0.0) })
+    true
+}
+priv fn Scan.digits(mut s: Scan) -> bool {
+    let from = s.at
+    while s.byte() >= '0' && s.byte() <= '9' { s.at += 1 }
+    s.at > from
+}

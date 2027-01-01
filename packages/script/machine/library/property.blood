@@ -1,0 +1,63 @@
+/// Properties as objects, as `Object.defineProperty` takes them and `Object.getOwnPropertyDescriptor` gives them.
+namespace script.machine
+
+/// A property with everything said about it that there is.
+fn full(p: Property) -> Property {
+    let said = ENUMERABLE | CONFIGURABLE | if p.flags & ACCESSOR != 0 { SAYS_GET | SAYS_SET } else { WRITABLE | SAYS_VALUE }
+    Property { value: p.value, get: p.get, set: p.set, flags: p.flags, said }
+}
+/// What a program says about a property.
+fn Machine.read_property(mut m: Machine, v: Value) -> Property needs { World } fails { Thrown } {
+    let .Object(o) = v else { fail m.type_error("not an object") }
+    let p = Property {}
+    for (key, flag) in [(ENUMERABLE_NAME, ENUMERABLE), (CONFIGURABLE_NAME, CONFIGURABLE)] { m.read_flag(o, key, flag, mut p)? }
+    if m.has(o, VALUE)? {
+        p.said |= SAYS_VALUE
+        p.value = m.get(o, VALUE)?
+    }
+    m.read_flag(o, WRITABLE_NAME, WRITABLE, mut p)?
+    if m.has(o, GET)? {
+        p.said |= SAYS_GET
+        p.get = m.get(o, GET)?
+        if !(p.get is .Undefined) && !m.is_callable(p.get) { fail m.type_error("invalid getter") }
+    }
+    if m.has(o, SET)? {
+        p.said |= SAYS_SET
+        p.set = m.get(o, SET)?
+        if !(p.set is .Undefined) && !m.is_callable(p.set) { fail m.type_error("invalid setter") }
+    }
+    if p.said & (SAYS_GET | SAYS_SET) != 0 && p.said & (SAYS_VALUE | WRITABLE) != 0 {
+        fail m.type_error("cannot have setter/getter and value or writable")
+    }
+    p
+}
+priv fn Machine.read_flag(
+    mut m: Machine, o: Handle, key: u32, flag: u32, mut p: Property
+) -> () needs { World } fails { Thrown } {
+    if !m.has(o, key)? { return }
+    p.said |= flag
+    let value = m.get(o, key)?
+    if m.is_true(value) { p.flags |= flag }
+}
+/// An object that says what was said about a property.
+fn Machine.show_property(mut m: Machine, p: Property) -> Handle {
+    let o = m.new_plain()
+    if p.said & SAYS_GET != 0 { m.add(o, GET, p.get, OPEN) }
+    if p.said & SAYS_SET != 0 { m.add(o, SET, p.set, OPEN) }
+    if p.said & SAYS_VALUE != 0 { m.add(o, VALUE, p.value, OPEN) }
+    for (key, flag) in [(WRITABLE_NAME, WRITABLE), (ENUMERABLE_NAME, ENUMERABLE), (CONFIGURABLE_NAME, CONFIGURABLE)] {
+        if p.said & flag != 0 { m.add(o, key, .Bool(p.flags & flag != 0), OPEN) }
+    }
+    o
+}
+/// Gives an object all properties that a value describes.
+fn Machine.define_all(mut m: Machine, o: Handle, v: Value) -> () needs { World } fails { Thrown } {
+    let from = m.to_object(v)?
+    let keys: Vec<u32> = []
+    for key in m.keys_of(from)? { if m.is_visible(from, key)? { keys.push(key) } }
+    for key in keys {
+        let said = m.get(from, key)?
+        let p = m.read_property(said)?
+        m.must_define(o, key, p)?
+    }
+}

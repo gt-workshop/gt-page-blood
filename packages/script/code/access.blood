@@ -1,0 +1,320 @@
+/// Writes what takes a part of a value or calls it: `a.b`, `a[b]`, `a(b)`, and chains of them.
+namespace script.code
+
+/// What becomes of a value: it goes to a register, or it is called next. Then it goes to the first register of a call,
+/// and the object that it belongs to goes to the second.
+@derive(Copy)
+priv enum Want { Value(u32), Method(u32) }
+
+/// Writes a chain such as `a.b(c).d`, from its left end on.
+priv fn access_to(mut k: Maker, t: script.syntax.Tree, top: u64, want: Want) -> () {
+    let chain: Vec<u64> = []
+    let base = top
+    loop {
+        match t.nodes[base] {
+            .Member { object: inner, .. } | .Call { callee: inner, .. } | .Tagged { tag: inner, .. } => {
+                chain.push(base)
+                // In `(a.b)()`, the parentheses change nothing.
+                base = without_parens(t, inner)
+            }
+            _ => break
+        }
+    }
+    let mark = k.next
+    let held = NONE
+    // Whether the value is in the first register of a call already, and its object in the second
+    let is_method = false
+    let i = chain.len()
+    if t.nodes[base] is .Super {
+        i -= 1
+        let is_called = is_call_at(t, chain, i, want)
+        if t.nodes[chain[i]] is .Call { arguments, .. } { held = super_call(mut k, t, arguments, place_for(mut k, i, want)) }
+            else {
+                let place = if is_called { row_for(mut k, i, want) } else { place_for(mut k, i, want) }
+                held = super_member(mut k, t, chain[i], place, is_called)
+                is_method = is_called
+            }
+    } else if t.nodes[base] is .Chain(inner) && is_call_at(t, chain, i, want) {
+        held = take_row(mut k, 2)
+        chain_to(mut k, t, inner, .Method(held))
+        is_method = true
+    } else { held = evaluate_before(mut k, t, base, t.end(chain[i - 1])) }
+    while i > 0 {
+        i -= 1
+        let node = chain[i]
+        k.at = t.start(node)
+        match t.nodes[node] {
+            .Member { property, computed, optional, .. } => {
+                if optional { jump(mut k, .JumpIfNothing, k.nothing, held, 0) }
+                is_method = is_call_at(t, chain, i, want)
+                held = if is_method { method_of(mut k, t, held, property, computed, mark, i, want) }
+                    else { member_of(mut k, t, held, property, computed, mark, i, want) }
+            }
+            .Call { arguments, optional, .. } => {
+                if optional { jump(mut k, .JumpIfNothing, k.nothing, held, 0) }
+                held = call(mut k, t, node, held, is_method, arguments, mark, i, want)
+                is_method = false
+            }
+            .Tagged { template, .. } => {
+                held = tagged(mut k, t, held, is_method, template, mark, i, want)
+                is_method = false
+            }
+            _ => {}
+        }
+    }
+    k.next = mark
+}
+/// Whether the value of a part of a chain is called next.
+priv fn is_call_at(t: script.syntax.Tree, chain: Vec<u64>, i: u64, want: Want) -> bool {
+    if i == 0 { want is .Method } else { t.nodes[chain[i - 1]] is .Call | .Tagged }
+}
+/// The register for the value of a part: the one that somebody wants it in for the last part.
+priv fn place_for(mut k: Maker, i: u64, want: Want) -> u32 {
+    if i == 0 && want is .Value(target) { target } else { take(mut k) }
+}
+/// The first register of the call that comes next.
+priv fn row_for(mut k: Maker, i: u64, want: Want) -> u32 {
+    if i == 0 && want is .Method(row) { row } else { take_row(mut k, 2) }
+}
+
+/// `object.property` and `object[property]`
+priv fn member_of(
+    mut k: Maker, t: script.syntax.Tree, object: u32, property: u64, computed: bool, mark: u32, i: u64, want: Want
+) -> u32 {
+    if t.nodes[property] is .PrivateName {
+        let name = evaluate(mut k, t, property)
+        k.next = mark
+        let target = place_for(mut k, i, want)
+        put(mut k, .GetPrivate, target, object, name)
+        return target
+    }
+    let (step, key) = member_key(mut k, t, property, computed)
+    k.next = mark
+    let target = place_for(mut k, i, want)
+    put(mut k, if step == .GetName && key == script.machine.LENGTH { .GetLength } else { step }, target, object, key)
+    target
+}
+/// The same when it is called next.
+priv fn method_of(
+    mut k: Maker, t: script.syntax.Tree, object: u32, property: u64, computed: bool, mark: u32, i: u64, want: Want
+) -> u32 {
+    if t.nodes[property] is .PrivateName {
+        k.next = mark
+        let row = row_for(mut k, i, want)
+        // The object moves out of the way first, for it may be where the function goes.
+        put(mut k, .Move, row + 1, object, 0)
+        let name = evaluate(mut k, t, property)
+        put(mut k, .GetPrivate, row, row + 1, name)
+        return row
+    }
+    let (step, key) = member_key(mut k, t, property, computed)
+    k.next = mark
+    let row = row_for(mut k, i, want)
+    put(mut k, if step == .GetName { .GetMethod } else { .GetItemMethod }, row, object, key)
+    row
+}
+/// How to read a property, and its key: a name for [[Op.GetName]], and a register or constant for [[Op.GetItem]].
+priv fn member_key(mut k: Maker, t: script.syntax.Tree, property: u64, computed: bool) -> (Op, u32) {
+    if !computed && t.nodes[property] is .Name { return (.GetName, key_of(mut k, t, property)) }
+    if t.nodes[without_parens(t, property)] is .Text(text) {
+        let key = k.program.names.key(text)
+        if !script.machine.is_element(key) { return (.GetName, key) }
+    }
+    let known = if computed { constant_of(mut k, t, property) } else { static_key(mut k, t, property) }
+    (.GetItem, if known == NONE { evaluate(mut k, t, property) } else { known })
+}
+
+/// The registers of a call: the function and its `this`, and then its arguments.
+priv fn call(
+    mut k: Maker, t: script.syntax.Tree, node: u64, function: u32, is_method: bool, arguments: Vec<u64>, mark: u32
+    i: u64, want: Want
+) -> u32 {
+    k.next = mark
+    let row = if is_method { function } else { take_row(mut k, 2) }
+    if k.next < row + 2 { k.next = row + 2 }
+    if has_spread(t, arguments) {
+        let list = take(mut k)
+        list_to(mut k, t, [Option.Some(a) for a in arguments], list)
+        if !is_method { load(mut k, row + 1, nothing_constant(k)) }
+        k.at = t.start(node)
+        k.next = mark
+        let target = place_for(mut k, i, want)
+        put_all(mut k, .CallList, row, list, target, function)
+        return target
+    }
+    for a in arguments { evaluate_to(mut k, t, a, take(mut k)) }
+    let count = arguments.len().to_u32()
+    k.at = t.start(node)
+    k.next = mark
+    let target = place_for(mut k, i, want)
+    if k.plan.evals.contains(node) {
+        if row != function { put(mut k, .Move, row, function, 0) }
+        put_all(mut k, .CallEval, row, count, target, add_literal(mut k, .Scope(visible_from(k, node))))
+    } else { put_all(mut k, if is_method { .CallMethod } else { .Call }, row, count, target, function) }
+    target
+}
+priv fn has_spread(t: script.syntax.Tree, arguments: Vec<u64>) -> bool {
+    for a in arguments { if t.nodes[a] is .Spread { return true } }
+    false
+}
+/// The variables that the code of an `eval` sees, innermost first.
+priv fn visible_from(k: Maker, node: u64) -> Vec<Visible> {
+    let out: Vec<Visible> = []
+    let scope = (k.plan.evals.lookup(node) ?? 0).to_u64()
+    loop {
+        for v in k.plan.scopes[scope].variables {
+            let variable = k.plan.variables[v.to_u64()]
+            if is_global(k.plan, v) || is_fixed(k.plan, v) || variable.key == NONE { continue }
+            out.push(Visible { key: variable.key, binding: variable.binding, register: register_of(k, v) })
+        }
+        if scope == 0 { return out }
+        scope = k.plan.scopes[scope].parent.to_u64()
+    }
+}
+
+/// A template after a function, which gets the texts in a list and then the values.
+priv fn tagged(
+    mut k: Maker, t: script.syntax.Tree, function: u32, is_method: bool, template: u64, mark: u32, i: u64, want: Want
+) -> u32 {
+    let .Template { texts, values } = t.nodes[template] else { return function }
+    k.next = mark
+    let row = if is_method { function } else { take_row(mut k, 2) }
+    if k.next < row + 2 { k.next = row + 2 }
+    let cooked = [part.text.clone() for part in texts]
+    let raw = [script.Text.from_str(part.raw) for part in texts]
+    let literal = add_literal(mut k, .Template { texts: move cooked, raw: move raw })
+    put(mut k, .MakeTemplate, take(mut k), literal, 0)
+    for v in values { evaluate_to(mut k, t, v, take(mut k)) }
+    k.next = mark
+    let target = place_for(mut k, i, want)
+    let count = values.len().to_u32() + 1
+    put_all(mut k, if is_method { .CallMethod } else { .Call }, row, count, target, function)
+    target
+}
+
+/// `a?.b` and everything after it, which is `undefined` when something in it is missing.
+priv fn chain_to(mut k: Maker, t: script.syntax.Tree, inner: u64, want: Want) -> () {
+    let around = k.nothing
+    let missing = new_label(mut k)
+    let end = new_label(mut k)
+    k.nothing = missing
+    access_to(mut k, t, inner, want)
+    jump(mut k, .Jump, end, 0, 0)
+    set_label(mut k, missing)
+    match want {
+        .Value(target) => load(mut k, target, nothing_constant(k))
+        .Method(row) => {
+            load(mut k, row, nothing_constant(k))
+            load(mut k, row + 1, nothing_constant(k))
+        }
+    }
+    set_label(mut k, end)
+    k.nothing = around
+}
+
+priv fn new_to(mut k: Maker, t: script.syntax.Tree, callee: u64, arguments: Vec<u64>, target: u32) -> () {
+    let end = if arguments.len() > 0 { t.end(arguments[arguments.len() - 1]) } else { 0 }
+    let at = k.at
+    let function = evaluate_before(mut k, t, callee, end)
+    let row = take_row(mut k, 2)
+    if has_spread(t, arguments) {
+        let list = take(mut k)
+        list_to(mut k, t, [Option.Some(a) for a in arguments], list)
+        k.at = at
+        return put_all(mut k, .NewList, row, list, target, function)
+    }
+    for a in arguments { evaluate_to(mut k, t, a, take(mut k)) }
+    k.at = at
+    put_all(mut k, .New, row, arguments.len().to_u32(), target, function)
+}
+
+// `super`.
+
+/// The register of `this` or of another thing that every function has. It is read first when it has to be.
+priv fn special(mut k: Maker, binding: Binding) -> u32 {
+    let variable = special_variable(k, binding)
+    let own = if variable == NONE { THIS } else { plain_register(k, variable) }
+    if own != NONE { return own }
+    let target = take(mut k)
+    read_variable(mut k, variable, target)
+    target
+}
+/// `super.a` and `super[a]`
+priv fn super_member(mut k: Maker, t: script.syntax.Tree, node: u64, target: u32, is_method: bool) -> u32 {
+    let .Member { property, computed, .. } = t.nodes[node] else { return target }
+    let mark = k.next
+    let object = special(mut k, .This)
+    if is_method { put(mut k, .Move, target + 1, object, 0) }
+    let key = super_key(mut k, t, property, computed)
+    put_all(mut k, .GetSuper, target, object, key, special(mut k, .Active))
+    k.next = mark
+    target
+}
+priv fn super_key(mut k: Maker, t: script.syntax.Tree, property: u64, computed: bool) -> u32 {
+    if computed { evaluate_or_constant(mut k, t, property) } else { static_key(mut k, t, property) }
+}
+/// `super(..)`, which gives the constructor its `this`.
+priv fn super_call(mut k: Maker, t: script.syntax.Tree, arguments: Vec<u64>, target: u32) -> u32 {
+    let mark = k.next
+    let row = take_row(mut k, 2)
+    let wanted = special_variable(k, .Target)
+    if wanted != NONE { read_variable(mut k, wanted, row + 1) }
+    if has_spread(t, arguments) {
+        let list = take(mut k)
+        list_to(mut k, t, [Option.Some(a) for a in arguments], list)
+        put_all(mut k, .CallSuperList, row, list, target, special(mut k, .Active))
+    } else {
+        for a in arguments { evaluate_to(mut k, t, a, take(mut k)) }
+        put_all(mut k, .CallSuper, row, arguments.len().to_u32(), target, special(mut k, .Active))
+    }
+    k.next = mark
+    let variable = special_variable(k, .This)
+    if variable != NONE {
+        match place_of(k, variable) {
+            .Box(r) => put(mut k, .SetThisBox, r, target, 0)
+            _ => put(mut k, .SetThis, THIS, target, 0)
+        }
+    } else { put(mut k, .SetThis, THIS, target, 0) }
+    run_fields(mut k, special(mut k, .Active), target)
+    k.next = mark
+    target
+}
+/// Sets up the fields of a new object.
+priv fn run_fields(mut k: Maker, class: u32, object: u32) -> () {
+    let mark = k.next
+    put(mut k, .RunFields, class, object, take_row(mut k, 2))
+    k.next = mark
+}
+
+priv fn delete_to(mut k: Maker, t: script.syntax.Tree, node: u64, target: u32) -> () {
+    match t.nodes[node] {
+        .Member { object, property, computed, optional } => {
+            if t.nodes[object] is .Super {
+                let message = text_constant(mut k, script.Text.from_str("unsupported reference to 'super'"))
+                return put(mut k, .Fail, REFERENCE_ERROR, message, 0)
+            }
+            let held = evaluate_before(mut k, t, object, t.end(node))
+            if optional { jump(mut k, .JumpIfNothing, k.nothing, held, 0) }
+            let (step, key) = member_key(mut k, t, property, computed)
+            let is_strict: u32 = if k.code.is_strict { 1 } else { 0 }
+            put_all(mut k, if step == .GetName { .DeleteName } else { .DeleteItem }, target, held, key, is_strict)
+        }
+        .Chain(inner) => {
+            let around = k.nothing
+            let missing = new_label(mut k)
+            let end = new_label(mut k)
+            k.nothing = missing
+            delete_to(mut k, t, without_parens(t, inner), target)
+            jump(mut k, .Jump, end, 0, 0)
+            set_label(mut k, missing)
+            load(mut k, target, bool_constant(k, true))
+            set_label(mut k, end)
+            k.nothing = around
+        }
+        .Name => load(mut k, target, bool_constant(k, variable_of(k, node) == NONE))
+        _ => {
+            effect(mut k, t, node)
+            load(mut k, target, bool_constant(k, true))
+        }
+    }
+}

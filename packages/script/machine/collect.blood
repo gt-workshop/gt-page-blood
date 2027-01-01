@@ -1,0 +1,292 @@
+/// Finds the objects, texts and variables that nobody can reach any more, and uses their places again.
+///
+/// This runs between two steps, or in a function of the library that needs much memory. So whatever a function of the
+/// library holds has to be on the stack or in `fresh`.
+namespace script.machine
+
+/// What a collection reached so far.
+priv struct Found {
+    objects: Vec<bool>
+    cells: Vec<bool>
+    shapes: Vec<bool>
+    texts: FoundTexts
+    bigs: Vec<bool>
+    patterns: Vec<bool>
+    /// Objects whose contents are still to be looked at
+    rest: Vec<u32>
+    /// Weak maps, weak sets and weak references that were reached
+    weak: Vec<u32> = []
+    /// What weak maps hold for keys that weren't reached so far, by the key
+    waiting: Map<u32, Vec<Value>> = Map.new()
+    /// How many pieces of memory all of it takes, and how many bytes the buffers have
+    blocks: u64 = 0
+    bytes: u64 = 0
+}
+/// The texts that were reached. In a JavaScript build they are only counted: each time first, and when that seems to be
+/// too much, each text once.
+/// ts: { all: Set<string> | null, count: number }
+priv struct FoundTexts { places: Vec<bool>, count: u64 }
+/// js: { all: #1 ? new Set() : null, count: 0 }
+priv fn FoundTexts.new(count: u64, _is_exact: bool) -> FoundTexts {
+    FoundTexts { places: Vec.filled<bool>(count, false), count: 0 }
+}
+/// js: (#0.all ? #0.all.size : #0.count)
+priv fn FoundTexts.len(f: FoundTexts) -> u64 { f.count }
+
+/// Frees what nobody can reach. Fails when even the rest is more than there is memory for.
+pub fn Machine.collect(mut m: Machine) -> () fails { Thrown } {
+    let found = m.find_all(false)
+    if found.blocks * BLOCK > MEMORY { found = m.find_all(true) }
+    m.sweep(found)
+    m.blocks = found.blocks
+    let most = MEMORY / BLOCK
+    m.next_collection = std.num.min(std.num.max(m.blocks * 2, FIRST_COLLECTION), most)
+    if m.blocks >= most || m.long_units >= LONG_UNITS { fail m.out_of_memory() }
+}
+priv fn Machine.find_all(mut m: Machine, is_exact: bool) -> Found {
+    let f = Found {
+        objects: Vec.filled<bool>(m.objects.len(), false), cells: Vec.filled<bool>(m.cells.len(), false)
+        shapes: Vec.filled<bool>(m.shapes.len(), false), texts: FoundTexts.new(m.texts.len(), is_exact)
+        bigs: Vec.filled<bool>(m.bigs.len(), false), patterns: Vec.filled<bool>(m.patterns.len(), false), rest: []
+    }
+    for id in 1..FIRST_FREE {
+        f.objects[id.to_u64()] = true
+        f.rest.push(id)
+    }
+    for shape in [LAZY, LAZY_FUNCTION, m.plain_shape, m.list_shape, m.result_shape, m.match_shape, m.regex_shape] {
+        m.reach_shape(mut f, shape)
+    }
+    for v in m.fixed { m.reach(mut f, v) }
+    for v in m.constants { m.reach(mut f, v) }
+    for v in m.made { m.reach(mut f, v) }
+    for v in m.fresh { m.reach(mut f, v) }
+    m.reach(mut f, m.thrown)
+    let top = std.num.min(std.num.max(m.top, m.frames[m.depth].top + SPARE), m.stack.len())
+    for i in 0..top { m.reach(mut f, m.stack[i]) }
+    for i in 0..m.depth + 1 {
+        m.reach(mut f, m.frames[i].object)
+        m.reach(mut f, m.frames[i].target)
+    }
+    while f.rest.try_pop() is .Some(id) { m.reach_contents(mut f, id.to_u64()) }
+    f.blocks += f.texts.len()
+    f
+}
+priv fn Machine.reach(m: Machine, mut f: Found, v: Value) -> () {
+    match v {
+        .Object(o) => {
+            if f.objects[o.id.to_u64()] || m.objects[o.id.to_u64()].kind == .Free { return }
+            f.objects[o.id.to_u64()] = true
+            f.blocks += if m.objects[o.id.to_u64()].items.len() > 0 { 3 } else { 2 }
+            f.rest.push(o.id)
+        }
+        .Text(t) => m.reach_text(mut f.texts, t)
+        .Big(b) => m.reach_big(mut f, b)
+        .Cell(c) => {
+            if f.cells[c.cell.to_u64()] { return }
+            f.cells[c.cell.to_u64()] = true
+            f.blocks += 1
+            m.reach(mut f, m.cells[c.cell.to_u64()])
+        }
+        _ => {}
+    }
+}
+/// js: !(#1.all ? #1.all.add(#2) : #1.count++)
+priv fn Machine.reach_text(m: Machine, mut f: FoundTexts, t: Words) -> () {
+    let rest: Vec<Words> = [t]
+    while rest.try_pop() is .Some(part) {
+        if f.places[part.place.to_u64()] { continue }
+        f.places[part.place.to_u64()] = true
+        f.count += 1
+        if m.texts[part.place.to_u64()] is .Joined { left, right, .. } {
+            rest.push(left)
+            rest.push(right)
+        }
+    }
+}
+/// js: !#1.blocks++
+priv fn Machine.reach_big(m: Machine, mut f: Found, b: Big) -> () {
+    if f.bigs[b.place.to_u64()] { return }
+    f.bigs[b.place.to_u64()] = true
+    f.blocks += 1
+}
+/// Reaches a shape and those that lead to it, so that new objects get the same one again.
+priv fn Machine.reach_shape(m: Machine, mut f: Found, first: u32) -> () {
+    let shape = first
+    while !f.shapes[shape.to_u64()] {
+        f.shapes[shape.to_u64()] = true
+        m.reach(mut f, m.shapes[shape.to_u64()].proto)
+        shape = m.shapes[shape.to_u64()].parent
+    }
+}
+priv fn Machine.reach_contents(m: Machine, mut f: Found, id: u64) -> () {
+    m.reach_shape(mut f, m.objects[id].shape)
+    for v in m.objects[id].slots { m.reach(mut f, v) }
+    for v in m.objects[id].items { m.reach(mut f, v) }
+    if f.waiting.len() > 0 && f.waiting.remove(id.to_u32()) is .Some(values) { for v in values { m.reach(mut f, v) } }
+    if m.objects[id].kind != .WeakRef { m.reach(mut f, m.objects[id].value) }
+    let at = m.objects[id].at.to_u64()
+    match m.objects[id].kind {
+        .Function => {
+            for v in m.functions[at].held { m.reach(mut f, v) }
+            m.reach(mut f, m.functions[at].home)
+            m.reach(mut f, m.functions[at].fields)
+        }
+        .Generator | .AsyncGenerator => for v in m.generators[at].registers { m.reach(mut f, v) }
+        .Proxy => {
+            m.reach(mut f, .Object(m.proxies[at].target))
+            m.reach(mut f, m.proxies[at].handler)
+        }
+        .Regex => if !f.patterns[at] {
+            f.patterns[at] = true
+            f.blocks += 1
+        }
+        .Steps => {
+            m.reach(mut f, m.steppers[at].source)
+            m.reach(mut f, m.steppers[at].text)
+        }
+        .Helper => {
+            m.reach(mut f, m.helpers[at].source)
+            m.reach(mut f, m.helpers[at].next)
+            m.reach(mut f, m.helpers[at].function)
+            m.reach(mut f, m.helpers[at].inside)
+            for v in m.helpers[at].rest { m.reach(mut f, v) }
+        }
+        .Map | .Set => {
+            for v in m.tables[at].keys { m.reach(mut f, v) }
+            for v in m.tables[at].values { m.reach(mut f, v) }
+            f.blocks += 2 + m.tables[at].size
+        }
+        .Buffer | .SharedBuffer => {
+            f.blocks += 2
+            f.bytes += m.buffers[at].bytes.len()
+        }
+        .Typed | .View => {
+            f.blocks += 1
+            m.reach(mut f, .Object(m.windows[at].buffer))
+        }
+        .WeakMap | .WeakSet => m.reach_weak(mut f, id, at)
+        .WeakRef => f.weak.push(id.to_u32())
+        _ => {}
+    }
+}
+/// Reaches what a weak map holds for the keys that somebody else holds. The others wait.
+priv fn Machine.reach_weak(m: Machine, mut f: Found, id: u64, at: u64) -> () {
+    f.weak.push(id.to_u32())
+    f.blocks += 2 + m.tables[at].size
+    for i in 0..m.tables[at].values.len() {
+        let (key, value) = (m.tables[at].keys[i], m.tables[at].values[i])
+        if key is .Object(o) && !f.objects[o.id.to_u64()] {
+            f.waiting.push_entry(o.id, value)
+        } else { m.reach(mut f, value) }
+    }
+}
+
+/// Frees every place that wasn't reached.
+priv fn Machine.sweep(mut m: Machine, found: Found) -> () {
+    for id in found.weak { m.sweep_weak(found, id.to_u64()) }
+    m.free_objects = []
+    for id in 1..m.objects.len() {
+        if found.objects[id] { continue }
+        if m.objects[id].kind != .Free { m.free(id) }
+        m.free_objects.push(id.to_u32())
+    }
+    m.free_cells = []
+    for i in 0..m.cells.len() {
+        if found.cells[i] { continue }
+        m.cells[i] = .Undefined
+        m.free_cells.push(i.to_u32())
+    }
+    m.long_units = found.bytes / 2
+    m.sweep_texts(found.texts)
+    m.sweep_patterns(found.patterns)
+    m.sweep_bigs(found)
+    m.sweep_shapes(found.shapes)
+}
+/// Lets a weak map or a weak reference forget what nobody else holds.
+priv fn Machine.sweep_weak(mut m: Machine, found: Found, id: u64) -> () {
+    if m.objects[id].kind == .WeakRef {
+        if m.objects[id].value is .Object(o) && !found.objects[o.id.to_u64()] { m.objects[id].value = .Undefined }
+        return
+    }
+    let at = m.objects[id].at.to_u64()
+    let lost: Vec<Value> = []
+    for key in m.tables[at].keys { if key is .Object(o) && o.id != 0 && !found.objects[o.id.to_u64()] { lost.push(key) } }
+    for key in lost { let _ = m.delete_key(at, key) }
+}
+/// Frees an object and what belongs to its kind.
+fn Machine.free(mut m: Machine, id: u64) -> () {
+    let at = m.objects[id].at
+    match m.objects[id].kind {
+        .Function => {
+            m.functions[at.to_u64()] = Function {}
+            m.free_functions.push(at)
+        }
+        .Generator | .AsyncGenerator => {
+            m.generators[at.to_u64()].registers = []
+            m.free_generators.push(at)
+        }
+        .Proxy => {
+            m.proxies[at.to_u64()].handler = .Undefined
+            m.free_proxies.push(at)
+        }
+        .Steps => {
+            m.steppers[at.to_u64()].source = .Undefined
+            m.steppers[at.to_u64()].text = .Undefined
+            m.free_steppers.push(at)
+        }
+        .Helper => {
+            m.helpers[at.to_u64()] = Helper { sort: .Concat, source: .Undefined }
+            m.free_helpers.push(at)
+        }
+        .Map | .Set | .WeakMap | .WeakSet => {
+            m.clear_table(at.to_u64())
+            m.free_tables.push(at)
+        }
+        .Buffer | .SharedBuffer => m.free_buffer(at)
+        .Typed | .View => m.free_windows.push(at)
+        _ => {}
+    }
+    m.objects[id] = Object { me: m.objects[id].me, kind: .Free, shape: LAZY }
+}
+/// js: !0
+priv fn Machine.sweep_texts(mut m: Machine, found: FoundTexts) -> () {
+    m.free_texts = []
+    for i in SINGLES.to_u64() + 1..m.texts.len() {
+        if found.places[i] {
+            if m.texts[i] is .Whole(text) && text.len() > LONG { m.long_units += text.len() }
+        } else {
+            m.texts[i] = .Free
+            m.free_texts.push(i.to_u32())
+        }
+    }
+}
+/// js: !0
+priv fn Machine.sweep_bigs(mut m: Machine, found: Found) -> () {
+    m.free_bigs = []
+    for i in 0..m.bigs.len() {
+        if found.bigs[i] { continue }
+        m.bigs[i] = script.big.from_u64(0)
+        m.free_bigs.push(i.to_u32())
+    }
+}
+/// Frees shapes, and lets steps forget them.
+priv fn Machine.sweep_shapes(mut m: Machine, found: Vec<bool>) -> () {
+    let count = m.free_shapes.len()
+    for i in 0..m.shapes.len() {
+        if found[i] {
+            if m.shapes[i].next.is_none() { continue }
+            for (step, to) in m.shapes[i].next.all() { if !found[to.to_u64()] { m.shapes[i].next.remove(step) } }
+        } else if !m.shapes[i].is_free {
+            m.shapes[i] = Shape { proto: .Null, is_free: true }
+            m.free_shapes.push(i.to_u32())
+        }
+    }
+    if m.free_shapes.len() == count { return }
+    for (id, shape) in m.roots.all() { if !found[shape.to_u64()] { m.roots.remove(id) } }
+    for i in 0..m.steps.len() {
+        let shape = m.steps[i].shape
+        if shape < OF_TEXTS && !found[shape.to_u64()] { m.steps[i].shape = script.code.NONE }
+    }
+    // Steps that add a property remember the next shape, too, and that goes with the epoch.
+    m.epoch += 1
+}
