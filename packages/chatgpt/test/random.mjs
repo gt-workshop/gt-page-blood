@@ -3,9 +3,9 @@ import { Chance } from '../../../tools/bloodjs/test/chance.mts';
 import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
 
 export const seed = seedOr(2);
-const c = new Chance(seed);
-/** The seed for everything that comes from here on. */
-export const seedNow = () => c.state;
+let c = new Chance(seed);
+/** Starts over with a seed of its own. */
+export const startFrom = (own) => void (c = new Chance(own));
 
 /** A whole number below `n`. */
 export const below = (n) => c.below(n);

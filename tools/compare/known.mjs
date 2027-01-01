@@ -73,6 +73,14 @@ const KNOWN = [
       lines.some((line) => LINK.test(line)),
   },
   {
+    why: 'Chrome lays a text out once more when the font for code arrives, and then a comma behind a component in a line can stand a pixel farther away. The original gets that font at the start, and the new version when something needs it.',
+    fits: ({ scene, parts, count, did }) =>
+      JSON.stringify(scene.blocks ?? []).includes('"mdx_span"') &&
+      !did.length &&
+      parts.join() === 'picture' &&
+      count < CURSORS,
+  },
+  {
     why: 'The bar of a link may stand up to a pixel beside its place, so it stays where it first was on its way there. The original measures once more on that way.',
     fits({ lines }) {
       const bars = lines.map((line) => BAR.exec(line)?.groups);
