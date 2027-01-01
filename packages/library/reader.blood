@@ -1,0 +1,66 @@
+/// The document that is being edited. Its content as it is saved, its name and what else the list shows of it follow every
+/// change.
+namespace library
+
+/// Knows the blocks of the page from the last time, and only reads the others. So a change takes no longer in a long
+/// document. There is a new one for each document that is opened.
+pub struct Reader { parts: Vec<Part> = [] }
+/// A block, as the editor has it and as it is saved, and what it says about the document.
+struct Part { node: doc.Node, saved: json.Value, opening: Opening, has_jsx: bool }
+
+/// Puts the page into its document after a change.
+pub fn Reader.follow(mut r: Reader, p: doc.Pool, page: doc.Node, mut e: Entry) {
+    r.read(p, p.content(page))
+    let content = json.object()
+    content.put("type", json.text(p.type_of(page).name()))
+    if p.kind(page).attributes() is .Some(attributes) { content.put("attrs", attributes) }
+    content.put("content", json.list(saved_blocks(r.parts)))
+    e.document.write(content.done())
+    e.describe(Facts {
+        opening: r.opening()
+        is_empty: r.parts.len() == 1 && p.type_of(r.parts[0].node) is .Paragraph && p.content(r.parts[0].node).is_empty()
+        is_mdx: p.kind(page) is .Doc { format: .Mdx }
+        has_jsx: r.parts.any { part => part.has_jsx } && file_format(e.document) == .Some(.Md)
+    })
+}
+
+/// Reads the blocks that are new. Most changes are in one place, between blocks that stay.
+priv fn Reader.read(mut r: Reader, p: doc.Pool, blocks: doc.Fragment) {
+    let (was, now) = (r.parts.len(), blocks.count())
+    let most = std.num.min(was, now)
+    let before: u64 = 0
+    while before < most && r.parts[before].node == p.at(blocks, before) { before += 1 }
+    let after: u64 = 0
+    while after < most - before && r.parts[was - 1 - after].node == p.at(blocks, now - 1 - after) { after += 1 }
+    let old = std.mem.replace(mut r.parts, [])
+    let i: u64 = 0
+    for part in move old {
+        if i == before { r.add(p, blocks, before, now - after) }
+        if i < before || i >= was - after { r.parts.push(move part) }
+        i += 1
+    }
+    if before == was { r.add(p, blocks, before, now) }
+}
+priv fn Reader.add(mut r: Reader, p: doc.Pool, blocks: doc.Fragment, from: u64, to: u64) {
+    for i in from..to { r.parts.push(read_part(p, p.at(blocks, i))) }
+}
+priv fn read_part(p: doc.Pool, node: doc.Node) -> Part {
+    let saved = p.to_json(node)
+    let opening = Opening {}
+    opening.visit(saved)
+    Part { node, has_jsx: has_jsx(saved), opening, saved }
+}
+
+/// The blocks as they are saved. Nothing changes JSON once it is made, so JavaScript can use the same again.
+/// js: #0.map((part) => part.saved)
+priv fn saved_blocks(parts: Vec<Part>) -> Vec<json.Value> { [part.saved.clone() for part in parts] }
+
+/// What to call the document without a title.
+priv fn Reader.opening(r: Reader) -> str {
+    let first = Opening {}
+    for part in r.parts {
+        if !part.opening.title.is_empty() { return part.opening.name() }
+        if first.line.is_empty() { first.line = part.opening.line.clone() }
+    }
+    first.name()
+}
