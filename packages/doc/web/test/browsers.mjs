@@ -2,18 +2,21 @@
 import { after } from 'node:test';
 import { require } from './build.mjs';
 
-const playwright = require('playwright-core');
-/** How each of them is started. WebKit is the engine of Safari. */
-const START = {
-  chrome: () => playwright.chromium.launch({ channel: 'chrome' }),
-  webkit: () => playwright.webkit.launch(),
-  firefox: () => playwright.firefox.launch(),
+const { chromium, devices, firefox, webkit } = require('playwright-core');
+/** How each of them is started. WebKit is the engine of Safari. A phone is a browser that says it is on one. */
+const BROWSERS = {
+  chrome: { launch: () => chromium.launch({ channel: 'chrome' }) },
+  webkit: { launch: () => webkit.launch() },
+  firefox: { launch: () => firefox.launch() },
+  android: { launch: () => chromium.launch({ channel: 'chrome' }), device: devices['Pixel 7'] },
+  iphone: { launch: () => webkit.launch(), device: devices['iPhone 15'] },
 };
 /** Starts a browser, which is closed when the tests are done. */
 export async function start(name) {
-  const browser = await START[name]();
+  const { launch, device } = BROWSERS[name];
+  const browser = await launch();
   after(() => browser.close());
-  return browser;
+  return { name, newPage: () => browser.newPage(device), close: () => browser.close() };
 }
 /** What the original's stylesheet has for the document, as far as it says where things are. */
 export const STYLE = `

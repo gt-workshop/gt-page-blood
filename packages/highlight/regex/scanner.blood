@@ -21,7 +21,7 @@ pub fn Engine.scanner(mut e: Engine, patterns: [u32]) -> u32 {
     let width = (patterns.len() + BITS - 1) / BITS
     let size = KINDS.to_u64() * width
     let table = e.tables.len()
-    for _ in 0..3 * (size + width) { e.tables.push(0) }
+    e.tables.append_copy(Vec.filled(3 * (size + width), 0))
     for k in 0..patterns.len() {
         let word = k / BITS
         let bit: u32 = 1 << (k % BITS).to_u32()
@@ -62,41 +62,79 @@ priv fn mark(mut tables: Vec<u32>, at: u64, width: u64, bit: u32, set: u32, word
     }
 }
 
+/// How far a search has come: to a pattern by its place in the scanner, and where that is tried. `to` is where it matches
+/// up to, or 0 when its program has to be written first.
+@derive(Copy)
+priv struct Hit { k: u64, at: u64, to: u64 = 0 }
+
 /// Looks for the first place where one of the patterns matches, and where several do, for the first of them. It gives the
 /// place of that pattern in the scanner, or [[NONE]]. [[Engine.places]] then holds where the match is.
 pub fn Engine.find(mut e: Engine, scanner: u32, lines: Lines, search: Search) -> u32 {
-    e.regs[LINE] = search.line
-    e.regs[FIRST] = search.first
-    e.regs[SEARCHED_FROM] = search.searched_from
-    e.regs[GAVE_UP] = 0
-    e.regs[LEFT] = EAGER
-    e.regs[CAREFUL] = 0
-    let (width, table) = (e.scanners[scanner.to_u64()].width, e.scanners[scanner.to_u64()].table)
-    let size = KINDS.to_u64() * width
-    let (before, after, later) = (table + size, table + 2 * size, table + 3 * size + if search.long { width } else { 0 })
-    let ending = table + 3 * size + 2 * width
-    let from = search.from.to_u64()
-    let pos = from
-    if width == 0 { return NONE }
+    let s = scanner.to_u64()
+    if e.scanners[s].width == 0 { return NONE }
+    get_ready(mut e.regs, search)
+    let hit = Hit { k: 0, at: search.from.to_u64() }
     loop {
-        for word in 0..width {
-            let bits = e.tables[table + lines.kinds[pos].to_u64() * width + word]
-                & e.tables[before + lines.kinds[pos - 1].to_u64() * width + word]
-                & e.tables[after + lines.kinds[pos + 1].to_u64() * width + word]
-            if pos != from { bits = bits & e.tables[if lines.kinds[pos] == END_KIND { ending } else { later } + word] }
+        let .Some(next) = look(
+            e.scanners[s], e.tables, e.patterns, e.programs.code, e.programs.sets.words, lines, search, hit
+            mut e.stack, mut e.tried, mut e.regs
+        ) else { return NONE }
+        hit = next
+        let number = e.scanners[s].patterns[hit.k].to_u64()
+        if hit.to != 0 {
+            e.note(number, hit.at, hit.to)
+            return hit.k.to_u32()
+        }
+        e.compile(number)
+    }
+}
+priv fn get_ready(mut regs: Vec<u32>, search: Search) -> () {
+    regs[LINE] = search.line
+    regs[FIRST] = search.first
+    regs[SEARCHED_FROM] = search.searched_from
+    regs[GAVE_UP] = 0
+    regs[LEFT] = EAGER
+    regs[CAREFUL] = 0
+}
+
+/// Goes on from `hit` until something matches or there is a pattern without a program.
+priv fn look(
+    s: Scanner, tables: [u32], patterns: [Known], code: [u32], sets: [u32], lines: Lines, search: Search, hit: Hit,
+    mut stack: Vec<u32>, mut tried: Vec<u32>, mut regs: Vec<u32>,
+) -> Option<Hit> {
+    let (width, here) = (s.width, s.table)
+    let size = KINDS.to_u64() * width
+    let (before, after, later) = (here + size, here + 2 * size, here + 3 * size + if search.long { width } else { 0 })
+    let ending = here + 3 * size + 2 * width
+    let from = search.from.to_u64()
+    let pos = hit.at
+    // The patterns before this one were tried here already.
+    let first = hit.k / BITS
+    let done = (hit.k % BITS).to_u32()
+    loop {
+        for word in first..width {
+            let bits = tables[here + lines.kinds[pos].to_u64() * width + word]
+                & tables[before + lines.kinds[pos - 1].to_u64() * width + word]
+                & tables[after + lines.kinds[pos + 1].to_u64() * width + word]
+            if pos != from { bits = bits & tables[if lines.kinds[pos] == END_KIND { ending } else { later } + word] }
+            bits = bits >> done << done
+            done = 0
             while bits != 0 {
                 let k = word * BITS + bits.trailing_zeros().to_u64()
                 bits = bits & bits - 1
-                let number = e.scanners[scanner.to_u64()].patterns[k].to_u64()
-                let end = e.matches(number, lines, pos)
-                if end != 0 {
-                    e.note(number, pos, end)
-                    return k.to_u32()
-                }
-                if e.regs[GAVE_UP] == 1 { return NONE }
+                let number = s.patterns[k].to_u64()
+                let at = patterns[number].at.to_u64()
+                if at == 0 { return .Some(Hit { k, at: pos }) }
+                regs[USED] = patterns[number].registers
+                regs[FRAME] = 0
+                regs[CONTEXT] = 0
+                let to = run(code, sets, lines.codes, lines.kinds, mut stack, mut tried, mut regs, at, pos, 0)
+                if to != 0 { return .Some(Hit { k, at: pos, to }) }
+                if regs[GAVE_UP] == 1 { return .None }
             }
         }
-        if lines.kinds[pos] == END_KIND { return NONE }
+        if lines.kinds[pos] == END_KIND { return .None }
         pos += 1
+        first = 0
     }
 }

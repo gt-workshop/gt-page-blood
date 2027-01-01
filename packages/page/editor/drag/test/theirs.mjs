@@ -21,7 +21,9 @@ globalThis.HTMLElement = class {
   remove() {}
 };
 globalThis.HTMLImageElement = class extends HTMLElement {};
-globalThis.getComputedStyle = ({ scrolls }) => ({ overflowY: scrolls ? 'auto' : 'visible' });
+globalThis.getComputedStyle = ({ scrolls }) => ({
+  overflowY: scrolls ? 'auto' : 'visible',
+});
 // Nothing scrolls here by itself.
 globalThis.requestAnimationFrame = globalThis.cancelAnimationFrame = () => {};
 globalThis.window = { addEventListener() {} };
@@ -35,7 +37,8 @@ const pixels = (length) => Number(/^(.*)px$/.exec(length)[1]);
 export function drag(layout, doc, from, points) {
   const shown = [];
   globalThis.document = {
-    createElement: (tag) => (tag === 'img' ? new HTMLImageElement() : new HTMLElement()),
+    createElement: (tag) =>
+      tag === 'img' ? new HTMLImageElement() : new HTMLElement(),
     body: { append: (...nodes) => shown.push(...nodes) },
   };
   const image = new HTMLImageElement(layout.boxes.get(from) ?? layout.paper);
@@ -45,23 +48,45 @@ export function drag(layout, doc, from, points) {
     state: EditorState.create({ doc }),
     editable: true,
     dom: Object.assign(new HTMLElement(layout.paper), {
-      parentElement: Object.assign(new HTMLElement(layout.window), { scrolls: true }),
+      parentElement: Object.assign(new HTMLElement(layout.window), {
+        scrolls: true,
+      }),
     }),
     posAtDOM: () => from,
-    nodeDOM: (pos) => (pos === from ? image : layout.boxes.has(pos) ? new HTMLElement(layout.boxes.get(pos)) : null),
-    posAtCoords: (at) => (asked = { at: [at.left, at.top], hit: layout.hit(at) }).hit,
+    nodeDOM: (pos) =>
+      pos === from
+        ? image
+        : layout.boxes.has(pos)
+          ? new HTMLElement(layout.boxes.get(pos))
+          : null,
+    posAtCoords: (at) =>
+      (asked = { at: [at.left, at.top], hit: layout.hit(at) }).hit,
     focus() {},
     dispatch: (tr) => (edit = tr),
   };
-  const press = { target: image, button: 0, isPrimary: true, pointerId: 1, clientX: -1000, clientY: -1000 };
+  const press = {
+    target: image,
+    button: 0,
+    isPrimary: true,
+    pointerId: 1,
+    clientX: -1000,
+    clientY: -1000,
+  };
   imageDrag().props.handleDOMEvents.pointerdown(view, press);
   const steps = [];
   const go = (name, { x, y }) => {
     asked = undefined;
     image.heard[name]({ pointerId: 1, clientX: x, clientY: y });
     const line = shown[1];
-    const [left, top] = line.hidden ? [] : line.style.translate.split(' ').map(pixels);
-    steps.push({ x, y, asked, line: line.hidden ? null : [left, top, pixels(line.style.width)] });
+    const [left, top] = line.hidden
+      ? []
+      : line.style.translate.split(' ').map(pixels);
+    steps.push({
+      x,
+      y,
+      asked,
+      line: line.hidden ? null : [left, top, pixels(line.style.width)],
+    });
   };
   for (const point of points) go('pointermove', point);
   go('pointerup', points.at(-1));

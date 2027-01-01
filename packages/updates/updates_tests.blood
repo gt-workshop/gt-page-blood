@@ -1,0 +1,57 @@
+namespace updates
+
+priv fn next() -> Release { Release { version: "1.1.0", file: File { name: "GT-Page-macOS-universal.zip", size: 6, sha512: "" } } }
+/// Tells it several things, and gives what it wants to have done.
+priv fn told(mut s: State, move msgs: Vec<Msg>) -> Vec<Job> {
+    let jobs: Vec<Job> = []
+    for msg in move msgs { if s.on(move msg) is .Some(job) { jobs.push(job.clone()) } }
+    jobs
+}
+
+test "the download and the restart are separate choices, and the window may stay open" {
+    let s = State.new("1.0.0")
+    // Nothing is there yet.
+    assert told(mut s, [.Download, .Restart, .Stay, .Closed, .Grown(3), .Downloaded { is_whole: true }, .Refused]).is_empty() && s.phase == .Idle
+    assert told(mut s, [.Check { is_asked: false }, .Check { is_asked: true }]) == [.Check] && s.phase == .Checking
+    assert told(mut s, [.Checked(.Newer(next())), .Check { is_asked: true }]).is_empty() && s.phase == .Available(next())
+    assert told(mut s, [.Download, .Download, .Check { is_asked: true }]) == [.Download(next())] && s.phase == .Downloading { release: next(), percent: 0 }
+    assert told(mut s, [.Downloaded { is_whole: true }, .Check { is_asked: false }]).is_empty() && s.phase == .Ready(next())
+    assert told(mut s, [.Restart, .Stay, .Closed]).is_empty() && s.phase == .Ready(next())
+    assert told(mut s, [.Restart, .Restart, .Closed]) == [.Install(next())] && s.phase == .Installing(next())
+    assert told(mut s, [.Refused]).is_empty() && s.phase == .Failed(.Install)
+    // It looks again only when somebody asks.
+    assert told(mut s, [.Check { is_asked: false }]).is_empty() && told(mut s, [.Check { is_asked: true }]) == [.Check]
+}
+
+test "the progress only grows, and is gone after a failure" {
+    let s = State.new("1.0.0")
+    assert told(mut s, [.Check { is_asked: true }, .Checked(.Newer(next())), .Download]).len() == 2
+    let seen: Vec<u32> = []
+    for percent in [0u32, 50, 50, 47, 105, 3] {
+        assert s.on(.Grown(percent)) is .None
+        if s.phase is .Downloading { percent: now, .. } { seen.push(now) }
+    }
+    assert seen == [0, 50, 50, 50, 100, 100]
+    assert told(mut s, [.Downloaded { is_whole: false }, .Grown(100), .Restart]).is_empty() && s.phase == .Failed(.Download)
+    assert told(mut s, [.Check { is_asked: false }]).is_empty()
+    assert told(mut s, [.Check { is_asked: true }, .Checked(.Newer(next()))]) == [.Check] && s.phase == .Available(next())
+}
+
+test "a failure is only told to somebody who asked" {
+    let s = State.new("1.0.0")
+    assert told(mut s, [.Check { is_asked: false }, .Checked(.Trouble)]) == [.Check] && s.phase == .Idle
+    assert told(mut s, [.Check { is_asked: false }, .Check { is_asked: true }, .Checked(.Trouble)]) == [.Check] && s.phase == .Failed(.Check)
+    // After that one, it goes on by itself.
+    assert told(mut s, [.Check { is_asked: false }, .Checked(.Trouble)]) == [.Check] && s.phase == .Idle
+    assert told(mut s, [.Check { is_asked: true }, .Checked(.Nothing)]) == [.Check] && s.phase == .Current
+}
+
+test "what the button says" {
+    let phases: Vec<Phase> = [
+        .Idle, .Checking, .Current, .Available(next()), .Downloading { release: next(), percent: 34 }, .Ready(next()), .Installing(next()), .Failed(.Download)
+    ]
+    assert std.text.join([phase.label() for phase in phases], ", ") ==
+        "Check for updates, Checking for updates, Check for updates, Download update, Downloading 34%, Restart to update, Restarting, Retry update"
+    assert [phase.version() ?? "" for phase in phases] == ["", "", "", "1.1.0", "1.1.0", "1.1.0", "1.1.0", ""]
+    for phase in phases { assert phase is .Downloading { .. } || LABELS.any({ label => label == phase.label() }) }
+}

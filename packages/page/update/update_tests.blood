@@ -1,0 +1,114 @@
+namespace page.update
+
+priv fn release() -> updates.Release { updates.Release { version: "1.3.0", file: updates.File { name: "GT-Page-macOS-universal.zip", size: 1, sha512: "" } } }
+/// Lets the computer say how far an update is.
+priv fn show_phase(mut p: page.Person, phase: updates.Phase) needs { library.Store, page.Desk } {
+    let state = updates.State.new("1.2.3")
+    state.phase = phase.clone()
+    p.tell(.Update(.Now(state)))
+}
+
+// From the original's test `desktop updates keep the user in control of downloading and restarting`.
+test "somebody decides about the download and the restart" {
+    provide { page.Desk, library.Store.Brief([]) } {
+        let p = page.open_page(1280.0)
+        // An app that somebody has built for themselves has nothing to offer.
+        assert p.press("Settings") && !p.sees("dialog-actions") && !p.sees("desktop-update") && p.press("Close")
+
+        let steps: Vec<(updates.Phase, str, str, str)> = [
+            (.Idle, "Check for updates", "", "look for a new version")
+            (.Current, "Check for updates", "Up to date", "look for a new version")
+            (.Available(release()), "Download update", "GT Page 1.3.0", "get the new version")
+            (.Ready(release()), "Restart to update", "GT Page 1.3.0", "restart")
+        ]
+        for (phase, label, status, asked) in steps {
+            show_phase(mut p, phase)
+            let _ = p.asks()
+            assert p.press("Settings") && p.html_of("about").contains("<dt>GT Page version</dt><dd>1.2.3</dd>")
+            assert p.html_of("dialog-actions").contains("<output>$status</output>") && p.html_of("dark-button").contains(">$label</span>")
+            assert p.submits() && p.asks().contains(asked) && p.press("Close")
+            // Only a version to get or to start is worth a place in the bar.
+            assert p.sees("desktop-update") == (status == "GT Page 1.3.0")
+            if p.sees("desktop-update") {
+                assert p.html_of("desktop-update").contains("title=\"$label · $status\"")
+                assert p.press(label) && p.asks() == asked && !p.s.has_dialog()
+            }
+        }
+
+        // What goes on can only be watched.
+        let busy: Vec<(updates.Phase, str)> = [
+            (.Checking, "Checking for updates"), (.Downloading { release: release(), percent: 34 }, "Downloading 34%"), (.Installing(release()), "Restarting")
+        ]
+        for (phase, label) in busy {
+            show_phase(mut p, phase)
+            assert p.press("Settings") && p.html_of("dark-button").contains("disabled") && p.html_of("dialog-actions").contains("loading-shimmer\">$label<")
+            // The window is about to close, so the dialog stays.
+            assert p.press("Close") != (phase is .Installing(_))
+            p.s.frame.settings.is_open = false
+            if phase is .Downloading { .. } { assert p.html_of("desktop-update").contains("<progress aria-label=\"$label\" max=\"100\" value=\"34\">") }
+            if p.sees("desktop-update") { assert p.html_of("desktop-update").contains("aria-disabled=\"true\"") && !p.press(label) }
+        }
+        assert p.asks() == ""
+    }
+}
+
+test "after a problem the settings show how another try goes" {
+    provide { page.Desk, library.Store.Brief([]) } {
+        let p = page.open_page(1280.0)
+        for step in [updates.Step.Check, .Download, .Install] {
+            show_phase(mut p, .Failed(step))
+            assert p.press("Settings") && p.reads("dialog-error") == step.problem().text() && p.submits() && p.asks().contains("look for a new version")
+            assert p.press("Close") && p.sees("desktop-update") == (step != .Check)
+            if p.sees("desktop-update") {
+                assert p.html_of("desktop-update").contains("title=\"Retry update · ${step.problem().text()}\"")
+                assert p.press("Retry update") && p.s.frame.settings.is_open && p.asks() == "look for a new version" && p.press("Close")
+            }
+        }
+    }
+}
+
+test "a restart waits until everything is saved" {
+    provide { page.Desk, library.Store.Brief([]) } {
+        let p = page.open_page(1280.0)
+        show_phase(mut p, .Ready(release()))
+        p.s.files.saving.open.push(page.files.Attempt { id: "a", turn: 1, status: .Saving })
+        assert p.html_of("desktop-update").contains("title=\"Restart to update · Save your edits first\"") && !p.press("Restart to update")
+        assert p.press("Settings") && p.html_of("dialog-actions").contains("<output>Save your edits first</output>") && p.html_of("dark-button").contains("disabled")
+        // A download can go on meanwhile.
+        show_phase(mut p, .Available(release()))
+        assert p.html_of("dialog-actions").contains("<output>GT Page 1.3.0</output>") && p.submits() && p.asks().contains("get the new version")
+        show_phase(mut p, .Ready(release()))
+        p.s.files.saving.open = []
+        assert p.submits() && p.asks() == "restart"
+    }
+}
+
+test "the menu of the app shows in the settings what comes of a check" {
+    provide { page.Desk, library.Store.Brief([page.page_with("a", "Notes", [])]) } {
+        let p = page.open_page(1280.0)
+        show_phase(mut p, .Idle)
+        p.tell(.Update(.Look))
+        assert p.s.frame.settings.is_open && p.asks() == "look for a new version" && p.press("Close")
+        // Another dialog stays in front.
+        p.s.files.dialog = .Some(.Folder(page.files.FolderDialog.new("")))
+        assert p.s.has_dialog()
+        p.tell(.Update(.Look))
+        assert !p.s.frame.settings.is_open && p.asks() == "look for a new version"
+    }
+}
+
+test "a key that somebody still holds doesn't restart the app" {
+    provide { page.Desk, library.Store.Brief([]) } {
+        let p = page.open_page(1280.0)
+        show_phase(mut p, .Ready(release()))
+        let t = p.tree()
+        let at = (t.nodes.find_index { n => n.class == "desktop-update" } ?? 0).to_u32()
+        for (key, is_held) in [("Enter", true), ("Enter", false), (" ", true)] {
+            let i = t.nodes[at.to_u64()].hears_from
+            let heard = for i in t.nodes[at.to_u64()].hears_from..t.nodes[at.to_u64()].hears_to {
+                if t.hears[i.to_u64()] == .KeyDown { break view.hear<page.Msg>(i, .Key(view.Key { key: key.clone(), repeat: is_held })) { mut v => page.draw(p.s, mut v) } }
+            } else { view.hear<page.Msg>(i, .Plain) { mut v => page.draw(p.s, mut v) } }
+            assert heard.prevented == (key == "Enter" && is_held) && heard.sent is .None
+        }
+    }
+}

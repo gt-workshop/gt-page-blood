@@ -115,7 +115,8 @@ function kind(c) {
   if (value === 'SA') return /M[nc]/.test(category[c]) ? 'Mark' : 'Unspaced';
   if (value === 'QU')
     return { Pi: 'QuoteStart', Pf: 'QuoteEnd' }[category[c]] ?? 'Quote';
-  if (value === 'ID' && pictograph[c] && category[c] === 'Cn') return 'NewEmoji';
+  if (value === 'ID' && pictograph[c] && category[c] === 'Cn')
+    return 'NewEmoji';
   if (!KINDS[value]) throw new Error(`The class ${value} is new.`);
   return KINDS[value];
 }
@@ -204,13 +205,25 @@ namespace lines
 ${kinds.lists}
 
 /// What each number says about lines, and whether the character is as wide as a Chinese one.
-${list('KINDS', 'Kind', kinds.names.map((name) => `.${name.split(',')[0]}`))}
-${list('IS_WIDE', 'bool', kinds.names.map((name) => name.split(',')[1]))}
+${list(
+  'KINDS',
+  'Kind',
+  kinds.names.map((name) => `.${name.split(',')[0]}`)
+)}
+${list(
+  'IS_WIDE',
+  'bool',
+  kinds.names.map((name) => name.split(',')[1])
+)}
 
 ${ways.lists}
 
 /// The direction that each number stands for, by its name in annex 9.
-${list('WAYS', 'Way', ways.names.map((name) => `.${name[0]}${name.slice(1).toLowerCase()}`))}
+${list(
+  'WAYS',
+  'Way',
+  ways.names.map((name) => `.${name[0]}${name.slice(1).toLowerCase()}`)
+)}
 
 /// The brackets that come in pairs: an opening one, and the one that closes it.
 ${list('BRACKETS', 'u32', pairs)}

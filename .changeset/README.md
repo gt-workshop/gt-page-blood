@@ -4,17 +4,16 @@ We use [Changesets](https://github.com/changesets/changesets) and the [General T
 
 ## Check a candidate locally
 
-Use the pinned Node.js and pnpm versions. From the workspace root, run the following read-only release checks. The last two commands query the public npm registry.
+Use the pinned Node.js and pnpm versions and [Blood](../AGENTS.md#blood), in which the grader is written. From the workspace root, run the following read-only release checks. `pnpm check npm` covers only the grader and its packages. The last two commands query the public npm registry.
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm check
-pnpm check:package
 pnpm check:release-versions
 pnpm release:plan
 ```
 
-Review the package names, versions and access in the plan. To install candidates in a separate project, build the archives in sequence. The default grader build uses the core and US English builds.
+Review the package names, versions and access in the plan. To install candidates in a separate project, build the archives in sequence. All four are bundled from one build in `npm/build`.
 
 ```sh
 out=$(mktemp -d)
@@ -57,7 +56,7 @@ npm trust github @gt-grader/en-us --repo generaltranslation/gt.page --file relea
 
 Leave the staged version unapproved, because CI publishes the first real version. A trusted publisher expires if nothing is published with it within two days, so add it shortly before merging the release pull request. Until the package exists, `pnpm check:release-versions` stops the release before anything is published.
 
-`pnpm run release` is a **live** publishing command for CI. It checks npm versions, builds and tests the packages, then runs Changesets with lifecycle scripts disabled for the final publish. This preserves the checked files when Changesets publishes the four packages concurrently. Local packing still runs each package’s prepack script.
+`pnpm run release` is a **live** publishing command for CI. It checks npm versions, builds and tests the packages, then runs Changesets with lifecycle scripts disabled for the final publish. This preserves the checked files when Changesets publishes the four packages concurrently. Local packing still runs each package’s prepack script. Other workflows keep Blood and our compiler between runs, but the one that publishes downloads and builds them afresh.
 
 ## Performance checks
 

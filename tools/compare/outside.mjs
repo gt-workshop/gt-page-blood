@@ -80,12 +80,12 @@ function inWords({ method, url, headers, body }) {
 }
 
 /**
- * `sites` maps an address to its answer: a text, `{ status, type, text, headers, private, down, waits }`, or a
- * function of the request that gives one of them. An address that ends with * is the start of many. `private` sites
- * don't let other pages read them, and those that are `down` don't answer at all. One that `waits`, and any after
- * `hold(address)`, answers only after `release(address)`. `change(address, answer)` gives another answer from then on,
- * and without one the first again. A function that gives nothing leaves the answer to the one before it. In all of
- * these an address may be a regular expression.
+ * `sites` maps an address to its answer: a text, `{ status, type, text, headers, private, down }`, or a function of the
+ * request that gives one of them. An address that ends with * is the start of many. `private` sites don't let other
+ * pages read them, and those that are `down` don't answer at all. After `hold(address)`, it answers only after
+ * `release(address)`. `change(address, answer)` gives another answer from then on, and without one the first again. A
+ * function that gives nothing leaves the answer to the one before it. In all of these an address may be a regular
+ * expression.
  */
 export class Outside {
   /** What was asked for, in order, for the next capture: a list of lines for each request. */
@@ -102,8 +102,6 @@ export class Outside {
     this.sites = { ...sites };
     this.origin = origin;
     this.traffic = traffic;
-    for (const [address, { waits }] of Object.entries(sites))
-      if (waits) this.hold(address);
   }
 
   /** `host` is what the app does outside of its page, in scenes that play the app. */

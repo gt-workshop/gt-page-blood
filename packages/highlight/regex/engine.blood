@@ -11,8 +11,10 @@ pub struct Engine {
     /// What a search that takes long has tried in vain, as `tried.blood` tells.
     tried: Vec<u32>
     regs: Vec<u32>
-    /// Where the last match starts and ends, then the same for each of its groups. [[NONE]] for a group that isn't in it.
+    /// Where the last match starts and ends, then the same for each group up to the last one that someone asks for. A group
+    /// that isn't in the match has [[NONE]]. Only the first `count` numbers are about this match.
     pub places: Vec<u32>
+    pub count: u64
 }
 
 /// A pattern that was read.
@@ -31,13 +33,14 @@ struct Known {
     at: u32 = 0
     registers: u32 = 0
     calls: bool = false
-    groups: u32
+    /// How many numbers of [[Engine.places]] it needs.
+    count: u64
 }
 
 pub fn Engine.new() -> Engine {
     Engine {
         programs: Programs.new(), patterns: [], scanners: [], tables: [0], stack: Vec.filled(1024, 0), tried: []
-        regs: Vec.filled(64, 0), places: []
+        regs: Vec.filled(64, 0), places: [], count: 0
     }
 }
 
@@ -46,7 +49,8 @@ pub fn Engine.pattern(mut e: Engine, source: str, kept: [u32]) -> u32 {
     let tree = parse(source, mut e.programs.sets)
     let groups = tree.members.len().to_u32()
     let flags: Vec<bool> = Vec.filled(tree.members.len(), false)
-    for group in kept { if group < groups { flags[group.to_u64()] = true } }
+    let last: u32 = 0
+    for group in kept { if group < groups { flags[group.to_u64()] = true; last = std.num.max(last, group) } }
     for group in tree.groups { if group < groups { flags[group.to_u64()] = true } }
     let whole = tree.members[0]
     let p = Pattern.new(move tree, flags.clone())
@@ -54,7 +58,7 @@ pub fn Engine.pattern(mut e: Engine, source: str, kept: [u32]) -> u32 {
     let (first, second) = start.met(mut e.programs.sets)
     e.patterns.push(Known {
         source: source.clone(), kept: flags, before: start.before, first, second, anchored: start.anchored,
-        reach: p.reach(), groups,
+        reach: p.reach(), count: 2 * (last.to_u64() + 1)
     })
     (e.patterns.len() - 1).to_u32()
 }
@@ -87,26 +91,20 @@ pub struct Search {
     pub searched_from: u32 = 0
 }
 
-/// Tries a pattern at one place, and gives where the match ends or 0.
-fn Engine.matches(mut e: Engine, number: u64, lines: Lines, at: u64) -> u64 {
-    if e.patterns[number].at == 0 { e.compile(number) }
-    e.regs[USED] = e.patterns[number].registers
-    e.regs[FRAME] = 0
-    e.regs[CONTEXT] = 0
-    let start = e.patterns[number].at.to_u64()
-    run(e.programs.code, e.programs.sets.words, lines.codes, lines.kinds, mut e.stack, mut e.tried, mut e.regs, start, at, 0)
-}
-
 /// Remembers where the last match and its groups are.
 fn Engine.note(mut e: Engine, number: u64, from: u64, to: u64) -> () {
-    e.places.clear()
-    e.places.push(from.to_u32())
-    e.places.push(to.to_u32())
-    for _ in 1..e.patterns[number].groups { e.places.push(NONE); e.places.push(NONE) }
+    e.count = e.patterns[number].count
+    write_places(mut e.places, e.count, from.to_u32(), to.to_u32(), e.stack, e.regs[TOP].to_u64())
+}
+priv fn write_places(mut places: Vec<u32>, count: u64, from: u32, to: u32, stack: [u32], top: u64) -> () {
+    if places.len() < count { places.append_copy(Vec.filled(count - places.len(), NONE)) }
+    places[0] = from
+    places[1] = to
+    for i in 2..count { places[i] = NONE }
     let i: u64 = 0
-    while i < e.regs[TOP].to_u64() {
-        let tag = e.stack[i + 1]
-        if tag >= SAVES && tag < UNDOS { e.places[(tag - SAVES).to_u64()] = e.stack[i] }
+    while i < top {
+        let tag = stack[i + 1]
+        if tag >= SAVES && tag < SAVES + count.to_u32() { places[(tag - SAVES).to_u64()] = stack[i] }
         i += 2
     }
 }

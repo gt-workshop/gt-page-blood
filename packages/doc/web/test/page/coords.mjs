@@ -1,6 +1,10 @@
 // Where random documents are in the window, which positions are at its points, and what scrolls.
 import { randomPosition } from '../../../test/random.mjs';
-import { randomFeatures, randomLongDocument, randomTransaction } from './draw.mjs';
+import {
+  randomFeatures,
+  randomLongDocument,
+  randomTransaction,
+} from './draw.mjs';
 import { Ours } from './ours.mjs';
 import { same } from './same.mjs';
 import { Theirs } from './theirs.mjs';
@@ -55,7 +59,10 @@ export function coords(c, root, story) {
   const options = { editable: c.is(0.9), marks: randomFeatures(c, doc) };
   story.push({ doc: String(doc), ...options });
   const boxes = [box(root), box(root)];
-  const views = [new Ours(boxes[0], doc, options), new Theirs(boxes[1], doc, options)];
+  const views = [
+    new Ours(boxes[0], doc, options),
+    new Theirs(boxes[1], doc, options),
+  ];
   for (let i = 0; i < 4; i++) {
     compare(c, views);
     const top = c.below(400);
@@ -63,7 +70,15 @@ export function coords(c, root, story) {
     if (c.is(0.5)) tr.scrollIntoView();
     const marks = randomFeatures(c, tr.doc);
     const { steps, selection, scrolledIntoView } = tr;
-    story.push({ steps, selection, scrolledIntoView, top, marks, doc: String(tr.doc), before: boxes[1].innerHTML });
+    story.push({
+      steps,
+      selection,
+      scrolledIntoView,
+      top,
+      marks,
+      doc: String(tr.doc),
+      before: boxes[1].innerHTML,
+    });
     const places = ask(views, (view, i) => {
       boxes[i].scrollTop = top;
       document.getSelection().removeAllRanges();

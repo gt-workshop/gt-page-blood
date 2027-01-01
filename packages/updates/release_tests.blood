@@ -1,0 +1,65 @@
+namespace updates
+
+priv const DIGEST: str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/abcdefghijklmnopqrstuv=="
+priv fn mac() -> Here { Here { version: "1.0.0", installer: .Macos, kernel: "25.6.0" } }
+/// The list that our packager writes for a Mac.
+priv fn mac_list(version: str, files: str) -> str { "{\"version\":\"$version\",\"files\":[$files],\"releaseDate\":\"2026-12-31T00:00:00.000Z\"}" }
+priv fn listed(name: str) -> str { "{\"url\":\"$name\",\"size\":6,\"sha512\":\"$DIGEST\"}" }
+priv const ZIP: str = "GT-Page-macOS-universal.zip"
+
+test "a newer version, as the lists for each system name it" {
+    let file = File { name: ZIP, size: 6, sha512: DIGEST }
+    assert read_list(mac_list("1.1.0", listed(ZIP)), mac()) == .Newer(Release { version: "1.1.0", file })
+    // The same version, and an older one.
+    for version in ["1.0.0", "0.9.9", "0.99.100"] { std.test.assert_eq(version, read_list(mac_list(version, listed(ZIP)), mac()), .Nothing) }
+    for version in ["1.0.1", "1.10.0", "2.0.0", "10.0.0"] { assert read_list(mac_list(version, listed(ZIP)), mac()) is .Newer(_) }
+
+    // What electron-builder writes for Linux, where two kinds of installers share a list.
+    let list = "version: 1.1.0
+files:
+  - url: GT-Page-Linux-x64.AppImage
+    sha512: $DIGEST
+    size: 7
+  - url: GT-Page-Linux-x64.deb
+    sha512: $DIGEST
+    size: 8
+path: GT-Page-Linux-x64.AppImage
+sha512: $DIGEST
+releaseDate: '2026-12-31T00:00:00.000Z'
+"
+    for (installer, size) in [(site.Installer.LinuxX64, 7u64), (.LinuxX64Deb, 8)] {
+        let found = read_list(list, Here { version: "1.0.0", installer })
+        assert found == .Newer(Release { version: "1.1.0", file: File { name: installer.update(), size, sha512: DIGEST } })
+    }
+    for installer in [site.Installer.LinuxArm64, .Windows, .Macos] { assert read_list(list, Here { version: "1.0.0", installer }) == .Trouble }
+}
+
+test "a list that isn't ours has nothing" {
+    let other = listed("https://example.com/app.zip")
+    let lists: Vec<str> = [
+        "", "{", "[]", "version: 1.1.0", mac_list("1.1.0", ""), mac_list("1.1.0", listed("GT-Page-macOS.dmg"))
+        mac_list("1.1.0", "${listed(ZIP)},$other"), mac_list("1.1.0", "$other,${listed(ZIP)}")
+        mac_list("1.1.0", listed(ZIP).replace(DIGEST, "")), mac_list("1.1.0", listed(ZIP).replace("uv==", "é=="))
+        mac_list("1.1.0", listed(ZIP).replace(DIGEST, "${DIGEST}A")), mac_list("1.1.0", "7"), mac_list("1.1.0", "{}")
+        // Sizes that no app has.
+        mac_list("1.1.0", listed(ZIP).replace(":6,", ":0,")), mac_list("1.1.0", listed(ZIP).replace(":6,", ":1.5,"))
+    ]
+    for list in lists { std.test.assert_eq(list, read_list(list, mac()), .Trouble) }
+    for version in ["1.2.0-beta.1", "1.2", "1.2.0.0", "v1.2.0", "01.2.0", "1.2.x", " 1.2.0", "", "1..0", "99999999999999999999.0.0"] {
+        std.test.assert_eq(version, read_list(mac_list(version, listed(ZIP)), mac()), .Trouble)
+    }
+    // Something else beside the files, a name that is there twice, and a second document.
+    let good = mac_list("1.1.0", listed(ZIP))
+    assert read_list(good.replace("{\"version\"", "{\"packages\":{},\"version\""), mac()) == .Trouble
+    assert read_list(good.replace("{\"version\"", "{\"version\":\"1.0.0\",\"version\""), mac()) == .Trouble
+    assert read_list("$good\n---\n$good", mac()) == .Trouble
+}
+
+/// The same list with a version that the system has to have.
+priv fn needing(list: str, kernel: str) -> str { list.replace("{\"version\"", "{\"minimumSystemVersion\":\"$kernel\",\"version\"") }
+
+test "a version that the system is too old for doesn't count" {
+    let good = mac_list("1.1.0", listed(ZIP))
+    for kernel in ["25.6.0", "24.0.0", "anything"] { assert read_list(needing(good, kernel), mac()) is .Newer(_) }
+    for kernel in ["25.6.1", "26.0.0"] { assert read_list(needing(good, kernel), mac()) == .Nothing }
+}
