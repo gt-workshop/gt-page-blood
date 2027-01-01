@@ -35,7 +35,10 @@ export type Made = {
 };
 
 export type Page = {
-  /** Its address, such as `/legal/terms`, or `/404` for the page of last resort. */
+  /**
+   * Its address, such as `/legal/terms`. One that ends in `.html` is a file of
+   * that name, and `/404.html` the page of last resort.
+   */
   path: string;
   /** A pattern for other addresses that show it too. */
   also?: string;

@@ -33,10 +33,21 @@ const [name = 'page', only = '/'] = positionals;
 const { looks } = (await import(`./${name}/looks.ts`)) as { looks: Looks };
 const original = values.original ?? looks.original;
 
-const built = new Built(join(dist, name));
-const server = serve(() => built).listen(0, 'localhost');
-await new Promise((ready) => server.once('listening', ready));
-const ours = `http://localhost:${(server.address() as AddressInfo).port}`;
+/** Serves our version, unless the site answers browsers itself. */
+async function start() {
+  if (looks.stage) return;
+  const built = new Built(join(dist, name));
+  const server = serve(() => built).listen(0, 'localhost');
+  await new Promise((ready) => server.once('listening', ready));
+  return server;
+}
+const server = await start();
+const port = server && (server.address() as AddressInfo).port;
+const sites = {
+  ours: port ? `http://localhost:${port}` : original,
+  original,
+};
+type Version = keyof typeof sites;
 
 const folder = join(dist, 'compare', name);
 rmSync(folder, { recursive: true, force: true });
@@ -50,29 +61,36 @@ const browsers = {
   light: await chromium.launch({ channel: 'chrome' }),
   dark: await chromium.launch({ channel: 'chrome' }),
 };
-/** Each site keeps its files between pages. */
+/** Each version keeps its files between pages. */
 const contexts = new Map<string, Promise<BrowserContext>>();
-function context(site: string, theme: Theme) {
+function context(version: Version, theme: Theme) {
   const made =
-    contexts.get(site + theme) ??
+    contexts.get(version + theme) ??
     browsers[theme]
       .newContext({ colorScheme: theme, reducedMotion: 'reduce' })
       .then(async (one) => {
+        await looks.stage?.(one, version === 'ours');
         await one.addInitScript(
           ([key, value]) => localStorage.setItem(key!, value!),
           [looks.theme, theme]
         );
         return one;
       });
-  contexts.set(site + theme, made);
+  contexts.set(version + theme, made);
   return made;
 }
 
-async function open(site: string, path: string, theme: Theme) {
-  const page = await (await context(site, theme)).newPage();
-  await page.goto(site + path, { waitUntil: 'networkidle' });
+/**
+ * Loads a page afresh, and waits until it has everything that it asks for. A
+ * page that waits for an answer itself gets two seconds.
+ */
+async function load(page: Page, address: string) {
+  await page.goto('about:blank');
+  await page.goto(address);
+  await page
+    .waitForLoadState('networkidle', { timeout: 2000 })
+    .catch(() => undefined);
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
-  return page;
 }
 
 /** Writes down what is on a page once it has drawn what it has to draw. */
@@ -110,7 +128,7 @@ async function differences(mine: Seen, theirs: Seen) {
 }
 
 const asked = looks.answers.filter(({ path }) => path.startsWith(only));
-const wrong = await compareAnswers(asked, ours, original);
+const wrong = await compareAnswers(asked, sites.ours, original);
 for (const one of wrong) console.warn(one);
 
 let same = asked.length - wrong.length;
@@ -118,10 +136,17 @@ let different = wrong.length;
 
 /** Compares one page at all of its widths. */
 async function compare(look: Look, theme: Theme) {
-  const pages = await Promise.all([
-    open(ours, look.path, theme),
-    open(original, look.path, theme),
-  ]);
+  const addresses = [sites.ours, sites.original].map(
+    (site) => site + look.path
+  );
+  const pages = await Promise.all(
+    (['ours', 'original'] as const).map(async (version) =>
+      (await context(version, theme)).newPage()
+    )
+  );
+  const loadAll = () =>
+    Promise.all(pages.map((page, i) => load(page, addresses[i]!)));
+  await loadAll();
   for (const width of look.widths ?? WIDTHS) {
     for (let left = TRIES; left > 0; left--) {
       const [mine, theirs] = await Promise.all(
@@ -136,7 +161,10 @@ async function compare(look: Look, theme: Theme) {
         same++;
         break;
       }
-      if (left > 1) continue;
+      if (left > 1) {
+        await loadAll();
+        continue;
+      }
       different++;
       const after = look.after ? `, ${look.after}` : '';
       const title = `${look.path}${after}, ${width} ${theme}`;
@@ -168,7 +196,7 @@ await Promise.all(
   })
 );
 await Promise.all(Object.values(browsers).map((one) => one.close()));
-server.close();
+server?.close();
 console.warn(
   `${same} of ${same + different} are the same as on ${original}` +
     (different ? `. Pictures of the others are in ${folder}` : '')

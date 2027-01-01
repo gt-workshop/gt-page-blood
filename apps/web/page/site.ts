@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import type { Page as Written } from '#blood/site/site.js';
 import { root } from '../build/folders.ts';
 import type { Made, Page, Site } from '../build/site.ts';
+import { google } from '../signin/names.ts';
 import { addresses, EDITOR } from './addresses.ts';
 import { depot } from './depot.ts';
 import { editor } from './editor-page.ts';
@@ -108,6 +109,7 @@ export const site: Site = {
     INSTALLERS: await installersThere(),
     ART: file('/celsus.png'),
     BUILT: built,
+    GOOGLE: google(),
     IS_APP: false,
   }),
   files: async () =>
@@ -130,7 +132,7 @@ export const site: Site = {
     const lost = missing();
     const pages: Page[] = [
       {
-        path: '/404',
+        path: '/404.html',
         styles: SHEETS,
         markup: [lost, ...LATER],
         html: (styles) => writePage({ ...head, styles }, lost),
