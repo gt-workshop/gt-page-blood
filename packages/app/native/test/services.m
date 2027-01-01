@@ -1,6 +1,6 @@
 // What other programs, the trackpad and a voice do with a window that nobody sees, and what comes of it, one on each line.
-// `services.test.mjs` builds and runs it with our `ui`. It has a pasteboard of its own, and only says what would be read aloud
-// or looked up.
+// `services.test.mjs` builds and runs it with our `ui`. It has a pasteboard and a dictionary of its own, and only says what would
+// be read aloud or looked up.
 #import <Cocoa/Cocoa.h>
 #import <objc/runtime.h>
 #include <stdio.h>
@@ -11,6 +11,7 @@ void gt_app_frame(uint64_t window, double width, double height, double least_wid
 NSView *gt_app_page(uint64_t window);
 void gt_app_serve(uint64_t window, bool has_text, bool takes_text);
 void gt_app_give(uint64_t window, const uint8_t *text, size_t size);
+void gt_app_surround(uint64_t window, const uint8_t *text, size_t size, uint64_t from, uint64_t to);
 int64_t gt_app_returned(uint64_t window);
 void gt_app_take(uint64_t window, uint8_t *out, size_t room);
 bool gt_app_looked_up(uint64_t window, double *out, size_t room);
@@ -19,6 +20,7 @@ void gt_app_speak(const uint8_t *text, size_t size);
 
 #define TEXT(words) (const uint8_t *)words, strlen(words)
 static const char *const yes_or_no[] = { "no", "yes" };
+static void ask_for_text(const char *who);
 
 // Plays a scene while the system handles an event, as it does for somebody who presses the key of a service.
 @interface Trial : NSApplication
@@ -32,6 +34,8 @@ static const char *const yes_or_no[] = { "no", "yes" };
 }
 - (void)speakString:(NSString *)text { printf("reads aloud: \"%s\"\n", text.UTF8String); }
 - (void)stopSpeaking:(id)sender { (void)sender, printf("stops\n"); }
+// The real dictionary asks for the word at the cursor from here.
+- (void)quickLookPreviewItems:(id)sender { (void)sender, ask_for_text("  the dictionary"); }
 @end
 
 // A press on the trackpad, which nobody can make otherwise.
@@ -46,13 +50,16 @@ static const char *const yes_or_no[] = { "no", "yes" };
 static uint64_t host;
 static NSView *page;
 static int asked;
+static bool is_secret;
 
 // What the program does when the system wants to know something at once.
 static uint64_t answer(uint64_t window, const HostEvent *event, uint64_t around) {
     (void)around;
-    if (event->kind != 1001u) return 1u;
+    if (event->kind != 1001u && event->kind != 1003u) return 1u;
     asked++;
-    gt_app_give(window, TEXT("selected wörds"));
+    if (event->kind == 1001u) gt_app_give(window, TEXT("selected wörds"));
+    // "örl" is selected.
+    else if (!is_secret) gt_app_surround(window, TEXT("Thé wörld turns"), 6u, 10u);
     return 1u;
 }
 static void during_an_event(void (^scene)(void)) {
@@ -102,6 +109,25 @@ static void bring_back(const char *state, NSArray<NSString *> *texts) {
     char text[64] = { 0 };
     if (size >= 0) gt_app_take(host, (uint8_t *)text, sizeof text - 1);
     printf("%s: %s, \"%s\", %lld left\n", state, yes_or_no[is_taken], text, (long long)gt_app_returned(host));
+}
+// What the page says to somebody who asks for the text at the cursor: an input method, or the dictionary.
+static void ask_for_text(const char *who) {
+    id<NSTextInputClient> view = (id<NSTextInputClient>)page;
+    NSRange chosen = view.selectedRange, got;
+    NSString *all = [view attributedSubstringForProposedRange:NSMakeRange(0, 2000) actualRange:&got].string;
+    NSString *part = [view attributedSubstringForProposedRange:chosen actualRange:NULL].string;
+    printf("%s: \"%s\", \"%s\" at %ld of %ld\n", who, all ? all.UTF8String : "", part ? part.UTF8String : "",
+           chosen.location == NSNotFound ? -1L : (long)chosen.location, got.location == NSNotFound ? -1L : (long)got.length);
+}
+// Presses Control+Command+D while the pointer is hidden, which the system makes this of.
+static void look_up(const char *state) {
+    Class usual = object_getClass(page);
+    asked = 0;
+    ask_for_text(state);
+    during_an_event(^{ [page tryToPerform:@selector(quickLookPreviewItems:) with:page.window]; });
+    printf("  asked %d times\n", asked);
+    ask_for_text("  afterwards");
+    if (object_getClass(page) != usual) printf("The page isn't what it was\n");
 }
 // A point of the page, counted from its top left corner.
 static NSPoint in_window(double x, double y) { return [page convertPoint:NSMakePoint(x, page.isFlipped ? y : NSHeight(page.bounds) - y) toView:nil]; }
@@ -162,6 +188,19 @@ int main(void) {
                                    is_usual ? "as the system writes" : "in its own look");
                         }), "v@:@{CGPoint=dd}");
         gt_app_define(host, TEXT("wörd"), 17, 30, 20);
+
+        const UiImeCursor cursor = { .x = 20, .y = 20, .w = 1, .h = 16, .active = 1u };
+        const NSRange nowhere = NSMakeRange(NSNotFound, 0);
+        id<NSTextInputClient> written = (id<NSTextInputClient>)page;
+        blood_ui_set_ime_cursor(host, &cursor, 1u);
+        look_up("a cursor");
+        [written insertText:@"n" replacementRange:nowhere];
+        look_up("behind a letter");
+        is_secret = true;
+        look_up("in a password");
+        is_secret = false;
+        [written setMarkedText:@"かな" selectedRange:NSMakeRange(1, 1) replacementRange:nowhere];
+        look_up("in an unfinished text");
         gt_app_speak(TEXT("Aloud"));
         [page tryToPerform:@selector(stopSpeaking:) with:nil];
 
