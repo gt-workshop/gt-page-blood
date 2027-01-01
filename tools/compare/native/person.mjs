@@ -263,6 +263,10 @@ export function person({ open, keep, world }) {
       await move(await word(text, options));
       await after(options);
     },
+    async move(x, y, options) {
+      await move({ x, y });
+      await after(options);
+    },
     async select(from, to = from, options = {}) {
       const start = await word(from, { ...options, side: 'start' });
       const end = await word(to, { ...options, side: 'end' });
