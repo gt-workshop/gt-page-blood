@@ -268,6 +268,7 @@ export async function far(c, root, story) {
     const name = c.pick(OFTEN);
     const done = DEEDS[name](c, views);
     const { doc } = views[1].view.view.state;
+    const drawn = [...views[0].view.dom.children];
     story.push({ name, ...done, doc: String(doc) });
     if (name === 'scroll' || name === 'nudge') {
       // All rooms are known, so nobody may see anything move.
@@ -299,6 +300,9 @@ export async function far(c, root, story) {
     });
     const later = randomPlaces(c, doc);
     now(views, () => compareAnswers(`After ${name} and a while`, later, views));
+    // What comes later, such as decorations, belongs into the blocks that are there. The browser may hold on to one of them.
+    if (drawn.some((block, at) => block !== views[0].view.dom.children[at]))
+      throw new Error(`After ${name}: a block was drawn again later`);
   }
   for (const { view } of views) view.destroy();
 }
