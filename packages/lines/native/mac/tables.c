@@ -3,7 +3,7 @@
 #include <math.h>
 
 static CFDataRef table_of(CTFontRef font, CTFontTableTag tag) { return CTFontCopyTable(font, tag, kCTFontTableOptionNoOptions); }
-static bool has_table(CTFontRef font, CTFontTableTag tag) {
+bool has_table(CTFontRef font, CTFontTableTag tag) {
   CFDataRef data = table_of(font, tag);
   if (data) CFRelease(data);
   return data != NULL;

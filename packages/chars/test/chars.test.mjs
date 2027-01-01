@@ -63,6 +63,16 @@ for (const [kind, chars] of Object.entries(builds)) {
       assert.equal(chars[name](chars.END), false);
     });
 
+  test(`${kind}: digitValue`, () => {
+    // `parseInt` would skip spaces and signs, but it gives nothing for any of them alone.
+    const worth = (c) => parseInt(String.fromCodePoint(c), 36);
+    const wrong = characters.filter(
+      (c) => chars.digitValue(c) !== (Number.isNaN(worth(c)) ? 99 : worth(c))
+    );
+    assert.deepEqual(wrong, []);
+    assert.equal(chars.digitValue(chars.END), 99);
+  });
+
   // The checked build is slow, so it gets the characters that change and one in 50 of the others.
   const texts = characters
     .map((c) => String.fromCodePoint(c))

@@ -12,6 +12,7 @@ import { convert } from 'fontverter';
 import { Blob, Face } from 'harfbuzzjs';
 import subset from 'subset-font';
 import { app, cache } from './folders.ts';
+import { withoutLight } from './weights.ts';
 
 /**
  * What the letters of a part can do together: all that browsers use on their
@@ -46,22 +47,32 @@ export async function charactersOf(font: Buffer): Promise<number[]> {
 }
 
 /**
- * The part of a font that has these characters, in all of its weights. It takes
- * a second to pack, so it's kept for the next builds.
+ * The part of a font that has these characters, in all of its weights or only
+ * from the regular one up. It takes a second to pack, so it's kept for the next
+ * builds.
  */
-export async function cut(font: Buffer, characters: string): Promise<Buffer> {
+export async function cut(
+  font: Buffer,
+  characters: string,
+  light: boolean
+): Promise<Buffer> {
   const made = createHash('sha256')
-    .update(JSON.stringify([characters, FEATURES]))
+    .update(JSON.stringify([characters, FEATURES, light]))
     // This has the versions of the packages.
     .update(readFileSync(join(app, 'package.json')))
+    .update(readFileSync(join(app, 'build/weights.ts')))
     .update(font)
     .digest('hex');
   const folder = join(cache, 'fonts');
   const path = join(folder, made.slice(0, 32));
   if (existsSync(path)) return readFileSync(path);
-  const part = await inTurn(() =>
-    subset(font, characters, { targetFormat: 'woff2', keepFeatures: FEATURES })
-  );
+  const part = await inTurn(async () => {
+    const plain = await subset(font, characters, {
+      targetFormat: 'truetype',
+      keepFeatures: FEATURES,
+    });
+    return convert(light ? plain : withoutLight(plain), 'woff2');
+  });
   mkdirSync(folder, { recursive: true });
   // Another build can make the same one at this moment.
   writeFileSync(`${path}.${process.pid}`, part);
