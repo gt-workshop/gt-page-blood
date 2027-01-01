@@ -1,0 +1,147 @@
+/// Reading nodes: what is in them, the text they hold, and what is where.
+namespace doc
+
+@inline
+pub fn Fragment.is_empty(f: Fragment) -> bool { f.size() == 0 }
+pub fn Pool.first(p: Pool, f: Fragment) -> Option<Node> { if f.count() > 0 { .Some(p.at(f, 0)) } else { .None } }
+pub fn Pool.last(p: Pool, f: Fragment) -> Option<Node> { if f.count() > 0 { .Some(p.at(f, f.count() - 1)) } else { .None } }
+
+/// How many children a node has.
+@inline
+pub fn Pool.count(p: Pool, n: Node) -> u64 { p.content(n).count() }
+/// The child at an index, which has to be there.
+@inline
+pub fn Pool.child(p: Pool, n: Node, i: u64) -> Node { p.at(p.content(n), i) }
+/// The child at an index, if it is there.
+pub fn Pool.maybe_child(p: Pool, n: Node, i: u64) -> Option<Node> { if i < p.count(n) { .Some(p.child(n, i)) } else { .None } }
+pub fn Pool.first_child(p: Pool, n: Node) -> Option<Node> { p.first(p.content(n)) }
+pub fn Pool.last_child(p: Pool, n: Node) -> Option<Node> { p.last(p.content(n)) }
+
+/// Visits what is inside a node and overlaps the range between two positions, nodes before what is inside them. `visit`
+/// gets a node, its position, its parent and its index there, and says whether to go on inside it.
+pub fn Pool.nodes_between(p: Pool, n: Node, from: u64, to: u64, visit: |Node, u64, Node, u64| -> bool) {
+    walk(p, n, from, to, 0, visit)
+}
+/// Visits everything inside a node. See [[Pool.nodes_between]].
+pub fn Pool.descendants(p: Pool, n: Node, visit: |Node, u64, Node, u64| -> bool) {
+    walk(p, n, 0, p.content(n).size(), 0, visit)
+}
+priv fn walk(p: Pool, parent: Node, from: u64, to: u64, start: u64, visit: |Node, u64, Node, u64| -> bool) {
+    let nodes = p.content(parent)
+    let i: u64 = 0
+    let pos: u64 = 0
+    while pos < to {
+        let n = p.at(nodes, i)
+        let end = pos + p.size(n)
+        if end > from && visit(n, start + pos, parent, i) {
+            let inside = p.content(n).size()
+            if inside > 0 { walk(p, n, less(from, pos + 1), std.num.min(inside, less(to, pos + 1)), start + pos + 1, visit) }
+        }
+        pos = end
+        i += 1
+    }
+}
+
+/// How [[Pool.text_between]] writes what isn't text.
+pub struct Gaps {
+    /// Stands between two blocks.
+    pub blocks: str = ""
+    /// Stands for each leaf that isn't text, such as an image or a line break.
+    pub leaves: str = ""
+}
+
+/// All the text in a node.
+pub fn Pool.text_content(p: Pool, n: Node) -> str {
+    if p.type_of(n).is_text() { p.text(n).to_owned() } else { p.text_between(n, 0, p.content(n).size(), Gaps {}) }
+}
+/// The text between two positions inside a node.
+pub fn Pool.text_between(p: Pool, n: Node, from: u64, to: u64, gaps: Gaps) -> str {
+    p.text_with(n, from, to, gaps.blocks) { _ => gaps.leaves.clone() }
+}
+/// The same, where `leaf` says what stands for a leaf that isn't text.
+pub fn Pool.text_with(p: Pool, n: Node, from: u64, to: u64, blocks: str, leaf: |Node| -> str) -> str {
+    if p.type_of(n).is_text() { return p.text(n)[from..to].clone() }
+    let out = ""
+    let first = true
+    p.nodes_between(n, from, to) { inner, pos, _, _ =>
+        let t = p.type_of(inner)
+        if t.is_text() {
+            out.push(p.text(inner)[less(from, pos)..std.num.min(p.size(inner), to - pos)])
+        } else if !t.is_leaf() {
+            if t.is_textblock() && !blocks.is_empty() { if first { first = false } else { out.push(blocks) } }
+        } else {
+            let text = leaf(inner)
+            if t.is_block() && !text.is_empty() && !blocks.is_empty() { if first { first = false } else { out.push(blocks) } }
+            out.push(text)
+        }
+        true
+    }
+    out
+}
+
+/// A child of a node, with its index and where it starts. At the end there is no child, but still an index.
+@derive(Copy, Eq)
+pub struct Place { pub node: Option<Node>, pub index: u64, pub offset: u64 }
+
+/// The index of the node that contains a position in a fragment or starts there, and where that node starts.
+priv fn find_index(p: Pool, f: Fragment, pos: u64) -> (u64, u64) {
+    assert(pos <= f.size())
+    // Long documents are typed into at their end more often than elsewhere, so start from the nearer side.
+    if pos > f.size() / 2 {
+        let i = f.count()
+        let start = f.size()
+        while start > pos {
+            i -= 1
+            start -= p.size(p.at(f, i))
+        }
+        return (i, start)
+    }
+    let i: u64 = 0
+    let start: u64 = 0
+    while start < pos {
+        let end = start + p.size(p.at(f, i))
+        if end > pos { break }
+        start = end
+        i += 1
+    }
+    (i, start)
+}
+/// The node that starts at a position inside `n`, or the text that contains the position.
+pub fn Pool.node_at(p: Pool, n: Node, pos: u64) -> Option<Node> {
+    let node = n
+    let left = pos
+    loop {
+        let (i, start) = find_index(p, p.content(node), left)
+        let .Some(child) = p.maybe_child(node, i) else { return .None }
+        if start == left || p.type_of(child).is_text() { return .Some(child) }
+        node = child
+        left -= start + 1
+    }
+}
+/// The child after an offset in a node, or the one that contains it.
+pub fn Pool.child_after(p: Pool, n: Node, offset: u64) -> Place {
+    let (index, start) = find_index(p, p.content(n), offset)
+    Place { node: p.maybe_child(n, index), index, offset: start }
+}
+/// The child before an offset in a node, or the one that contains it.
+pub fn Pool.child_before(p: Pool, n: Node, offset: u64) -> Place {
+    if offset == 0 { return Place { node: .None, index: 0, offset: 0 } }
+    let (index, start) = find_index(p, p.content(n), offset)
+    if start < offset { return Place { node: .Some(p.child(n, index)), index, offset: start } }
+    let node = p.child(n, index - 1)
+    Place { node: .Some(node), index: index - 1, offset: start - p.size(node) }
+}
+
+/// A node as text for people, such as `doc(paragraph("one ", strong("two")))`.
+pub fn Pool.show(p: Pool, n: Node) -> str {
+    let out = if p.type_of(n).is_text() { json.text(p.text(n).to_owned()).write() } else { p.type_of(n).name() }
+    if p.count(n) > 0 { out.push("(${p.show_fragment(p.content(n))})") }
+    for back in 1..=p.marks(n).count() { out = "${p.mark_at(p.marks(n), p.marks(n).count() - back).r#type().name()}($out)" }
+    out
+}
+/// The nodes of a fragment as text for people.
+pub fn Pool.show_fragment(p: Pool, f: Fragment) -> str {
+    let out = ""
+    for i in 0..f.count() { out.push("${if i > 0 { ", " } else { "" }}${p.show(p.at(f, i))}") }
+    out
+}
