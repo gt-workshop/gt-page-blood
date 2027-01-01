@@ -6,7 +6,7 @@ import { start } from '../../web/test/browsers.mjs';
 import { bundle } from './build.mjs';
 import { press, pressIn } from './keys.mjs';
 import { Mouse, randomGesture } from './mouse.mjs';
-import { open, playAgain, sessionsOf } from './sessions.mjs';
+import { open, playAgain, sessionsOf, skip } from './sessions.mjs';
 
 const KEYS = [
   'Shift+ArrowRight',
@@ -88,7 +88,7 @@ async function record(browser, script, own) {
   return steps;
 }
 
-test('the mouse at random', { timeout: 600_000 }, async () => {
+test('the mouse at random', { timeout: 600_000, skip }, async () => {
   const [script, browser] = await Promise.all([
     bundle('person.mjs'),
     start('chrome'),

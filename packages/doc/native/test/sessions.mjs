@@ -9,6 +9,10 @@ const times = Number(process.env.TIMES ?? 1);
 const [SESSIONS, AT_ONCE] = [process.env.SEED ? 1 : 24 * times, 4];
 console.log(`SEED=${seed}`);
 
+/** Our rules are those of a Mac, and Chrome has them only there. */
+export const skip =
+  process.platform !== 'darwin' && 'Chrome does this only on a Mac';
+
 const OWN_STYLE = `
   .jsx-block { border: 1px solid; margin: 8px 0 } .jsx-block > .jsx-body { padding: 13px 16px } .jsx-body:empty { display: none }
   .jsx-inline { padding: 2px 4px } .jsx-inline > .jsx-controls { font-size: 12px }

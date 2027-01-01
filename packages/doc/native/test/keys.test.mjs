@@ -5,7 +5,7 @@ import { Chance } from '../../test/random.mjs';
 import { start } from '../../web/test/browsers.mjs';
 import { bundle } from './build.mjs';
 import { press, pressIn, randomKey } from './keys.mjs';
-import { open, playAgain, sessionsOf } from './sessions.mjs';
+import { open, playAgain, sessionsOf, skip } from './sessions.mjs';
 
 /** The only keys to press, if KEYS says so. */
 const only = process.env.KEYS?.split(',');
@@ -35,7 +35,7 @@ async function record(browser, script, own) {
   return steps;
 }
 
-test('keys at random', { timeout: 600_000 }, async () => {
+test('keys at random', { timeout: 600_000, skip }, async () => {
   const [script, browser] = await Promise.all([
     bundle('person.mjs'),
     start('chrome'),

@@ -7,8 +7,11 @@ import { compare, nameOf } from './compared.mjs';
 
 const seed = Number(process.env.FIELDS_SEED ?? Math.floor(Math.random() * 1e9));
 const COUNT = 16;
+const name = `${COUNT} sessions in random fields, from seed ${seed}`;
+/** The fields do what Chrome does on a Mac, and Chrome does it only there. */
+const skip = process.platform !== 'darwin' && 'Chrome does this only on a Mac';
 
-test(`${COUNT} sessions in random fields, from seed ${seed}`, async (t) => {
+test(name, { skip }, async (t) => {
   const { sessions, steps, differences } = await compare(
     Array.from({ length: COUNT }, (_, i) => seed + i)
   );
