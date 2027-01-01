@@ -1,6 +1,8 @@
-// What settings.c tells desktop.c of the desktop's font and theme. Only its own thread does that.
+// What these files have for each other.
 #pragma once
 #include <stdbool.h>
+
+// From here to end_waiting, settings.c tells desktop.c of the desktop's font and theme. Only its own thread does that.
 
 // Looks at what can be known without the portal.
 void look_at_desktop(void);
@@ -13,3 +15,5 @@ void end_waiting(void);
 
 // Begins to listen to the portal, for the main thread.
 void begin_to_listen(void);
+// Lets the app end by itself when the system wants it to. See session.c.
+void take_signals(void);
