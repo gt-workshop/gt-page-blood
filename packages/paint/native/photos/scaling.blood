@@ -5,33 +5,38 @@
 /// a pixel stands for more than one and a half of them.
 namespace paint.native.photos
 
+/// A picture with some numbers for each pixel: red, green, blue and alpha, or only the light of a photo, or its two tints.
+struct Layer { w: u32, h: u32, each: u64, bytes: Vec<u8> }
+fn Layer.of(move p: image.Image) -> Layer { Layer { w: p.w, h: p.h, each: 4, bytes: move p.pixels } }
+fn Layer.image(move l: Layer) -> image.Image { image.Image { w: l.w, h: l.h, pixels: move l.bytes } }
+priv fn Layer.is(l: Layer, size: Head) -> bool { l.w == size.width && l.h == size.height }
+
+/// How large a picture is when Chrome gives it to the processor for a place of this size: halved as often as it stays larger.
+/// A place that comes out a hair larger than it is counts as a whole pixel larger.
+fn Head.sent_for(h: Head, place: Head) -> Head {
+    let (width, height) = (reached(h.width, place.width).ceil().to_u32(), reached(h.height, place.height).ceil().to_u32())
+    let times: u32 = 0
+    while halved(h.width, times + 1) >= width && halved(h.height, times + 1) >= height
+        && (halved(h.width, times) > 1 || halved(h.height, times) > 1) { times += 1 }
+    Head { width: halved(h.width, times), height: halved(h.height, times) }
+}
 /// The length of an edge after so many halves.
 priv fn halved(n: u32, times: u32) -> u32 { std.num.max((n + (1 << times) - 1) >> times, 1) }
-/// How often a picture is halved before it goes into a place of this size.
-priv fn halves_for(w: u32, h: u32, width: u32, height: u32) -> u32 {
-    let times: u32 = 0
-    while halved(w, times + 1) >= width && halved(h, times + 1) >= height && (halved(w, times) > 1 || halved(h, times) > 1) { times += 1 }
-    times
-}
 
-/// The picture as Chrome gives it to the processor for a place of this size: halved as often as it stays larger.
-fn handed_over(move p: image.Image, width: u32, height: u32) -> image.Image {
-    let times = halves_for(p.w, p.h, width, height)
-    let (w, h) = (halved(p.w, times), halved(p.h, times))
-    if times == 0 { return p }
-    // How many of its halves there are between both, with the nearest one.
-    let (across, down) = (p.w.to_f64() / w.to_f64(), p.h.to_f64() / h.to_f64())
-    for _ in 0..std.num.max(std.f64.log2(std.f64.sqrt(across * down)) - 0.5, 0.0).round().to_u32() { p = half(p) }
-    if p.w != w || p.h != h { mixed(p, .None, w, h) } else { p }
+/// The picture in that size. It is mixed from the nearest one of its halves.
+fn Layer.sent(move l: Layer, size: Head) -> Layer {
+    if l.is(size) { return l }
+    let (across, down) = (l.w.to_f64() / size.width.to_f64(), l.h.to_f64() / size.height.to_f64())
+    for _ in 0..std.num.max(std.f64.log2(std.f64.sqrt(across * down)) - 0.5, 0.0).round().to_u32() { l = half(l) }
+    if l.is(size) { l } else { l.mixed(size) }
 }
-/// Whether Chrome takes all of what it gave to the processor. It works out how large that is from the size of the whole
-/// picture, with short numbers, and can end a hair before its edge. Skia mixes in no halves then, because these have colors
-/// from beyond the end.
-fn Head.is_sent_whole(h: Head, sent: image.Image) -> bool { is_reached(h.width, sent.w) && is_reached(h.height, sent.h) }
-priv fn is_reached(from: u32, to: u32) -> bool {
-    let by = (to.to_f64() / from.to_f64()).to_f32()
-    from.to_f32() * by >= to.to_f32()
-}
+/// Whether Chrome takes all of what it gave to the processor, or ends a hair before its edge. Skia mixes in no halves then,
+/// because these have colors from beyond the end.
+fn Head.is_sent_whole(h: Head, sent: Head) -> bool { is_reached(h.width, sent.width) && is_reached(h.height, sent.height) }
+priv fn is_reached(from: u32, to: u32) -> bool { reached(from, to) >= to.to_f32() }
+/// How long an edge of so many pixels gets when it should have another length. Chrome multiplies short numbers for that, and
+/// comes out a hair above or below it.
+priv fn reached(from: u32, to: u32) -> f32 { from.to_f32() * (to.to_f64() / from.to_f64()).to_f32() }
 
 /// Who makes the halves that the processor mixes in: the program before the processor gets the picture, or the processor after
 /// it has changed the colors.
@@ -41,64 +46,87 @@ enum Maker {
     Processor
     Nobody
 }
+/// The processor only looks at the two pixels that are nearest, also where three would become one.
+priv fn Maker.half(m: Maker, l: Layer) -> Layer {
+    if m == .Program { half(l) } else { l.mixed(Head { width: std.num.max(l.w / 2, 1), height: std.num.max(l.h / 2, 1) }) }
+}
+
 /// The picture as the processor puts it into that place.
-fn put_into(move p: image.Image, width: u32, height: u32, by: Maker) -> image.Image {
-    if by == .Nobody || p.w <= width || p.h <= height { return if p.w == width && p.h == height { p } else { mixed(p, .None, width, height) } }
-    // The processor goes by the direction in which there is more to leave out, and takes the sharper one of two halves
-    // when it is this much nearer.
-    let (across, down) = (p.w.to_f64() / width.to_f64(), p.h.to_f64() / height.to_f64())
-    let away = std.num.max(std.f64.log2(std.num.max(across, down)) - 0.475, 0.0)
-    while away > 1.0 {
-        p = by.half(p)
+fn Layer.put_into(move l: Layer, place: Head, by: Maker) -> Layer {
+    if l.is(place) { return l }
+    let each = l.each
+    let size = (l.w.to_f64(), l.h.to_f64())
+    let seen = l.seen(size, place, by)
+    let rows = seen.rows(place)
+    painted(place, each, { y, mut line => rows.next(y, mut line) })
+}
+/// The picture in another size, each pixel mixed from the four around that point.
+fn Layer.mixed(l: Layer, place: Head) -> Layer {
+    let m = Mixer.new(l, (l.w.to_f64(), l.h.to_f64()), place)
+    painted(place, l.each, { y, mut line => m.mix(y, mut line) })
+}
+priv fn painted(place: Head, each: u64, next: |u32, mut Vec<u32>| -> ()) -> Layer {
+    let line: Vec<u32> = Vec.filled(place.width.to_u64() * each, 0)
+    let out: Vec<u8> = Vec.with_capacity_u8(line.len() * place.height.to_u64())
+    for y in 0..place.height {
+        next(y, mut line)
+        for v in line { out.push(((v + 0x8000) >> 16).to_u8()) }
+    }
+    Layer { w: place.width, h: place.height, each, bytes: out }
+}
+
+/// What the processor looks at for a place: a picture, and maybe its half, which counts as much as `share` says, of 256.
+struct Seen {
+    layers: Vec<Layer>
+    share: u32
+    /// How many pixels of the first one are seen. The last of them can be seen in part.
+    across: f64
+    down: f64
+}
+/// The processor goes by the direction in which there is more to leave out, and takes the sharper one of two halves when it is
+/// this much nearer.
+fn Layer.seen(move l: Layer, size: (f64, f64), place: Head, by: Maker) -> Seen {
+    let (across, down) = size
+    let away = std.f64.log2(std.num.max(across / place.width.to_f64(), down / place.height.to_f64())) - 0.475
+    while by != .Nobody && away > 0.0 {
+        let next = by.half(l)
+        if away <= 1.0 { return Seen { layers: [move l, move next], share: (away * 256.0).round().to_u32(), across, down } }
+        across *= next.w.to_f64() / l.w.to_f64()
+        down *= next.h.to_f64() / l.h.to_f64()
+        l = move next
         away -= 1.0
     }
-    let share = (away * 256.0).round().to_u32()
-    if share == 0 { mixed(p, .None, width, height) } else { mixed(p, .Some(Other { p: by.half(p), share }), width, height) }
-}
-/// The processor only looks at the two pixels that are nearest, also where three would become one.
-priv fn Maker.half(m: Maker, p: image.Image) -> image.Image {
-    match m {
-        .Program => half(p)
-        .Processor | .Nobody => mixed(p, .None, std.num.max(p.w / 2, 1), std.num.max(p.h / 2, 1))
-    }
+    Seen { layers: [move l], share: 0, across, down }
 }
 
-/// A picture that is mixed into another one, and how much it counts, of 256.
-priv struct Other { p: image.Image, share: u32 }
-
-/// Mixes the pixels around each point.
-priv fn mixed(p: image.Image, other: Option<Other>, width: u32, height: u32) -> image.Image {
-    let first = Rows.new(p, width, height)
-    let count = width.to_u64() * 4
-    let out: Vec<u8> = Vec.with_capacity_u8(count * height.to_u64())
-    let line: Vec<u32> = Vec.filled(count, 0)
-    if other is .Some(o) {
-        let second = Rows.new(o.p, width, height)
-        let more: Vec<u32> = Vec.filled(count, 0)
-        for y in 0..height {
-            first.mix(y, mut line)
-            second.mix(y, mut more)
-            for i in 0..count { out.push(((line[i] * (256 - o.share) + more[i] * o.share + 0x80_0000) >> 24).to_u8()) }
-        }
-    } else {
-        for y in 0..height {
-            first.mix(y, mut line)
-            for v in line { out.push(((v + 0x8000) >> 16).to_u8()) }
-        }
-    }
-    image.Image { w: width, h: height, pixels: out }
+/// The rows of a place, one after the other.
+struct Rows { mixers: Vec<Mixer>, share: u32, more: Vec<u32> }
+fn Seen.rows(s: view Seen, place: Head) -> Rows {
+    let (across, down) = (s.across / s.layers[0].w.to_f64(), s.down / s.layers[0].h.to_f64())
+    let mixers = [Mixer.new(l, (across * l.w.to_f64(), down * l.h.to_f64()), place) for l in s.layers]
+    Rows { mixers, share: s.share, more: Vec.filled(place.width.to_u64() * s.layers[0].each, 0) }
+}
+/// Mixes a row, each number of it 65,536 times as large.
+@overflow(wrap)
+fn Rows.next(mut r: Rows, y: u32, mut out: Vec<u32>) {
+    r.mixers[0].mix(y, mut out)
+    if r.mixers.len() == 1 { return }
+    r.mixers[1].mix(y, mut r.more)
+    let more: [u32] = r.more[0..out.len()]
+    for i in 0..out.len() { out[i] = (out[i] * (256 - r.share) + more[i] * r.share) >> 8 }
 }
 
 /// The two pixels beside a point on an edge, and how much the second one counts, of 256.
 @derive(Copy)
 priv struct Step { first: u64, second: u64, share: u32 }
-priv fn steps(from: u32, to: u32) -> Vec<Step> {
+/// Where the pixels of a place look on an edge with so many pixels, of which that many are seen.
+priv fn steps(from: u32, seen: f64, to: u32) -> Vec<Step> {
     let last = from.to_i64() - 1
-    let by = from.to_f64() / to.to_f64()
+    let by = seen / to.to_f64()
     let out: Vec<Step> = []
     for i in 0..to {
-        // A pixel has its color in its middle.
-        let at = (i.to_f64() + 0.5) * by - 0.5
+        // A pixel has its color in its middle. Nothing is taken from behind the middle of the last one, or of its part.
+        let at = std.num.min((i.to_f64() + 0.5) * by, seen - 0.5) - 0.5
         let before = std.f64.floor(at)
         let first = before.to_i64()
         out.push(Step {
@@ -109,9 +137,9 @@ priv fn steps(from: u32, to: u32) -> Vec<Step> {
     out
 }
 
-/// The rows of a picture, as wide as they have to be. Two of them are kept, because the next one often needs them too.
-priv struct Rows {
-    p: view image.Image
+/// Mixes the pixels around each point. Two rows of the picture are kept, because the next one often needs them too.
+priv struct Mixer {
+    l: view Layer
     across: Vec<Step>
     down: Vec<Step>
     above: Vec<u32>
@@ -121,63 +149,87 @@ priv struct Rows {
     second: u64 = NO_ROW
 }
 priv const NO_ROW: u64 = 0xffff_ffff_ffff_ffff
-priv fn Rows.new(p: view image.Image, width: u32, height: u32) -> Rows {
-    let count = width.to_u64() * 4
-    Rows { p, across: steps(p.w, width), down: steps(p.h, height), above: Vec.filled(count, 0), below: Vec.filled(count, 0) }
+/// So many pixels of the picture are seen, across and down.
+priv fn Mixer.new(l: view Layer, seen: (f64, f64), place: Head) -> Mixer {
+    let count = place.width.to_u64() * l.each
+    let (across, down) = (steps(l.w, seen.0, place.width), steps(l.h, seen.1, place.height))
+    Mixer { l, across, down, above: Vec.filled(count, 0), below: Vec.filled(count, 0) }
 }
-/// Puts a row together, each color of it 65,536 times as large.
-priv fn Rows.mix(mut r: Rows, y: u32, mut out: Vec<u32>) {
-    let s = r.down[y.to_u64()]
-    if r.first != s.first {
-        if r.second == s.first { std.mem.swap(mut r.above, mut r.below) } else { stretch(r.p, s.first, r.across, mut r.above) }
-        r.first = s.first
-        r.second = NO_ROW
+@overflow(wrap)
+priv fn Mixer.mix(mut m: Mixer, y: u32, mut out: Vec<u32>) {
+    let s = m.down[y.to_u64()]
+    if m.first != s.first {
+        if m.second == s.first { std.mem.swap(mut m.above, mut m.below) } else { stretch(m.l, s.first, m.across, mut m.above) }
+        m.first = s.first
+        m.second = NO_ROW
     }
-    if r.second != s.second {
-        stretch(r.p, s.second, r.across, mut r.below)
-        r.second = s.second
+    if m.second != s.second {
+        stretch(m.l, s.second, m.across, mut m.below)
+        m.second = s.second
     }
-    for i in 0..out.len() { out[i] = r.above[i] * (256 - s.share) + r.below[i] * s.share }
+    let (above, below): ([u32], [u32]) = (m.above[0..out.len()], m.below[0..out.len()])
+    for i in 0..out.len() { out[i] = above[i] * (256 - s.share) + below[i] * s.share }
 }
-priv fn stretch(p: image.Image, y: u64, across: Vec<Step>, mut out: Vec<u32>) {
-    let width = p.w.to_u64() * 4
-    let row: [u8] = p.pixels[y * width..(y + 1) * width]
-    let i: u64 = 0
-    for s in across {
-        let (a, b, share) = (s.first * 4, s.second * 4, s.share)
-        for c in 0..4u64 { out[i + c] = row[a + c].to_u32() * (256 - share) + row[b + c].to_u32() * share }
-        i += 4
+priv fn stretch(l: Layer, y: u64, across: Vec<Step>, mut out: Vec<u32>) {
+    let width = l.w.to_u64() * l.each
+    let row: [u8] = l.bytes[y * width..(y + 1) * width]
+    match l.each {
+        1 => stretch_row(row, 1, across, mut out)
+        2 => stretch_row(row, 2, across, mut out)
+        _ => stretch_row(row, 4, across, mut out)
+    }
+}
+@inline(always)
+@overflow(wrap)
+priv fn stretch_row(row: [u8], each: u64, across: [Step], mut out: [u32]) {
+    for i in 0..across.len() {
+        let s = across[i]
+        for c in 0..each {
+            out[i * each + c] = row[s.first * each + c].to_u32() * (256 - s.share) + row[s.second * each + c].to_u32() * s.share
+        }
     }
 }
 
 /// A picture of half the size, as Skia makes it (`SkMipmap.cpp`): of an odd number of pixels, the one in the middle of three
-/// counts twice.
-priv fn half(p: image.Image) -> image.Image {
-    let (w, h) = (std.num.max(p.w / 2, 1), std.num.max(p.h / 2, 1))
-    let (across, down) = (taps(p.w), taps(p.h))
-    let all = total(across) * total(down)
-    let row = p.w.to_u64() * 4
-    let out: Vec<u8> = Vec.with_capacity_u8(w.to_u64() * h.to_u64() * 4)
+/// counts twice. What is left of a color is cut off.
+@overflow(wrap)
+priv fn half(l: Layer) -> Layer {
+    let (w, h, each) = (std.num.max(l.w / 2, 1), std.num.max(l.h / 2, 1), l.each)
+    let (across, down) = (taps(l.w), taps(l.h))
+    // The rows that become one, with two pixels more than there are. These count nothing.
+    let sums: Vec<u32> = Vec.filled((l.w.to_u64() + 2) * each, 0)
+    let out: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * each, 0)
+    let row = w.to_u64() * each
     for y in 0..h.to_u64() {
-        for x in 0..w.to_u64() {
-            let at = y * 2 * row + x * 8
-            for c in 0..4u64 {
-                let sum: u32 = 0
-                for j in 0..3u64 {
-                    if down[j] == 0 { break }
-                    let line: u32 = 0
-                    for i in 0..3u64 { if across[i] > 0 { line += p.pixels[at + j * row + i * 4 + c].to_u32() * across[i] } }
-                    sum += line * down[j]
-                }
-                out.push((sum / all).to_u8())
-            }
+        add_rows(l, y * 2, down, mut sums)
+        let line = out.slice_mut(y * row, (y + 1) * row)
+        // The same three times, because it is much faster when it knows how many numbers a pixel has.
+        match each {
+            1 => halve(sums, 1, across, mut line)
+            2 => halve(sums, 2, across, mut line)
+            _ => halve(sums, 4, across, mut line)
         }
     }
-    image.Image { w, h, pixels: out }
+    Layer { w, h, each, bytes: out }
 }
-/// How much each of the pixels counts that become one.
-priv fn taps(n: u32) -> [u32; 3] { if n == 1 { [1, 0, 0] } else if n % 2 == 0 { [1, 1, 0] } else { [1, 2, 1] } }
-priv fn total(t: [u32; 3]) -> u32 { t[0] + t[1] + t[2] }
+/// How much each of the pixels counts that become one, of four.
+priv fn taps(n: u32) -> [u32; 3] { if n == 1 { [4, 0, 0] } else if n % 2 == 0 { [2, 2, 0] } else { [1, 2, 1] } }
+@overflow(wrap)
+priv fn add_rows(l: Layer, y: u64, down: [u32; 3], mut sums: Vec<u32>) {
+    let count = l.w.to_u64() * l.each
+    let last = l.h.to_u64() - 1
+    let (one, two, three) = (y * count, std.num.min(y + 1, last) * count, std.num.min(y + 2, last) * count)
+    let (a, b, c): ([u8], [u8], [u8]) = (l.bytes[one..one + count], l.bytes[two..two + count], l.bytes[three..three + count])
+    for i in 0..count { sums[i] = a[i].to_u32() * down[0] + b[i].to_u32() * down[1] + c[i].to_u32() * down[2] }
+}
+@inline(always)
+@overflow(wrap)
+priv fn halve(sums: [u32], each: u64, across: [u32; 3], mut out: [u8]) {
+    for i in 0..out.len() {
+        let at = i + i / each * each
+        out[i] = ((sums[at] * across[0] + sums[at + each] * across[1] + sums[at + each * 2] * across[2]) >> 4).to_u8()
+    }
+}
 
 /// Lets the colors of a picture count only as much as is seen of them, because they can't be mixed otherwise. Says whether
 /// anything shines through.
