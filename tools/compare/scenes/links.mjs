@@ -10,6 +10,7 @@ import {
   mdx,
   p,
   quote,
+  title,
 } from '../documents.mjs';
 
 export const covers = [
@@ -537,10 +538,11 @@ export const scenes = [
     },
   },
   {
-    name: 'addresses in headings, lists, quotes and code',
+    name: 'addresses in a title, headings, lists, quotes and code',
     stored: {
       documents: library({
         content: [
+          title('Title'),
           h(2, 'Heading'),
           bullets('Item'),
           quote(p('Quote')),
@@ -550,7 +552,8 @@ export const scenes = [
       }),
     },
     async play({ clickText, type, capture }) {
-      for (const text of ['Heading', 'Item', 'Quote', 'word', 'block']) {
+      const texts = ['Title', 'Heading', 'Item', 'Quote', 'word', 'block'];
+      for (const text of texts) {
         await clickText(text, { side: 'end' });
         await type(' example.com ');
       }
