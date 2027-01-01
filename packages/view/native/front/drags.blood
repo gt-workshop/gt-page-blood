@@ -1,0 +1,130 @@
+/// Drags elements with the mouse, and tells the program what is below it meanwhile.
+namespace view.native
+
+/// What becomes of a press on something that can be dragged.
+priv struct Dragging {
+    /// The element, or [[view.NOWHERE]] while nothing is pressed.
+    element: u32 = view.NOWHERE
+    /// The area in which it can be dropped, and what scrolls around that.
+    area: u32 = view.NOWHERE
+    around: u32 = view.NOWHERE
+    /// Where the element and the mouse were when somebody pressed on it.
+    from: view.Bounds = view.Bounds { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 }
+    x: f64 = 0.0
+    y: f64 = 0.0
+    /// Whether the mouse has moved far enough since. Until then it can still be a click.
+    has_moved: bool = false
+    /// How far everything scrolls in each picture because the mouse is near an edge, and when it does so the next time.
+    speed: f64 = 0.0
+    next: f64 = 0.0
+    /// What was dragged last, whose next click is only the end of that.
+    dragged: u32 = view.NOWHERE
+}
+
+/// What an element that can be dragged does about the mouse.
+fn Screen.follow_drag(mut s: Screen, element: u32, d: view.Draggable, h: Happened) {
+    let .Pointer(p) = h.event else { return }
+    if h.kind is .PointerDown && p.button == 0 && s.front.drag.element == view.NOWHERE { return s.pick_up(element, d, p) }
+    if s.front.drag.element != element { return }
+    match h.kind {
+        .PointerMove => {
+            let way = (p.x - s.front.drag.x, p.y - s.front.drag.y)
+            s.front.drag.has_moved = s.front.drag.has_moved || view.is_drag(way.0, way.1)
+            s.look_below_drag()
+        }
+        .PointerUp => {
+            s.look_below_drag()
+            s.end_drag(s.front.drag.has_moved)
+        }
+        .LostCapture => s.end_drag(false)
+        _ => ()
+    }
+}
+priv fn Screen.pick_up(mut s: Screen, element: u32, d: view.Draggable, p: view.Pointer) {
+    s.front.drag.dragged = view.NOWHERE
+    let area = s.closest(element, d.area)
+    let around = s.closest(area, d.within)
+    if around == view.NOWHERE { return }
+    let from = bounds_of(s.place(element) ?? return)
+    s.front.drag = Dragging { element, area, around, from, x: p.x, y: p.y }
+    // It hears all that the mouse does from now on, wherever that goes.
+    s.catch_mouse(element)
+    s.tell_drag(s.front.drag.clone(), .Press)
+}
+priv fn Screen.tell_drag(mut s: Screen, d: Dragging, step: view.DragStep) {
+    s.say(d.element, .Drag, .Drag(view.Drag { step, x: d.x, y: d.y, from: d.from, grab: d.y - d.from.top }))
+}
+
+/// Tells where the mouse is, or that something else is below it now. It can only drop something in a part of the area that is
+/// in sight.
+priv fn Screen.look_below_drag(mut s: Screen) {
+    let d = s.front.drag.clone()
+    if !d.has_moved { return }
+    let (area, around) = (s.place(d.area) ?? return, s.place(d.around) ?? return)
+    let (x, y) = (s.mouse.x, s.mouse.y)
+    let step = view.drag_scroll(x, y, bounds_of(area), bounds_of(around))
+    s.front.drag.speed = step ?? 0.0
+    s.front.drag.next = s.now + FRAME
+    let places = if step is .Some(_) { s.spots_at(x, y, d.area) } else { [] }
+    s.say(d.element, .Drag, .Drag(view.Drag { step: .Move, x, y, from: d.from, grab: d.y - d.from.top, places }))
+}
+/// The elements with a name at a point, the innermost first, from the area inwards.
+priv fn Screen.spots_at(s: Screen, x: f64, y: f64, area: u32) -> Vec<view.Spot> {
+    let out: Vec<view.Spot> = []
+    let hit = s.below(x, y)
+    if !s.is_within(hit, area) { return out }
+    let at = hit
+    loop {
+        if s.spot_of(at, at == hit) is .Some(spot) { out.push(move spot) }
+        if at == area { return out }
+        at = s.around(at)
+    }
+}
+priv fn Screen.spot_of(s: Screen, element: u32, own: bool) -> Option<view.Spot> {
+    let name = s.node(element)?.name.clone()
+    if name.is_empty() { return .None }
+    let inside = s.children(element)
+    let first: Option<view.Bounds> = if inside.is_empty() { .None } else { .Some(bounds_of(s.place(inside[0])?)) }
+    .Some(view.Spot { name, bounds: bounds_of(s.place(element)?), first, own })
+}
+
+/// It is over, unless it was already.
+priv fn Screen.end_drag(mut s: Screen, is_dropped: bool) {
+    let d = s.front.drag.clone()
+    if d.element == view.NOWHERE { return }
+    s.front.drag = Dragging { dragged: if d.has_moved { d.element } else { view.NOWHERE } }
+    s.tell_drag(d, if is_dropped { .Drop } else { .Stop })
+}
+/// The element goes away, or can't be dragged any more.
+fn Screen.give_up_drag(mut s: Screen, element: u32) { if s.front.drag.element == element { s.end_drag(false) } }
+/// Whether a click is only the end of a drag.
+fn Screen.is_end_of_drag(s: Screen, at: u32) -> bool { s.is_within(at, s.front.drag.dragged) }
+
+/// What else a drag has to do with: Escape ends it, as does another window, and when something scrolls below the mouse, other
+/// places are there.
+fn Screen.watch_drag(mut s: Screen, mut h: Happened) {
+    if s.front.drag.element == view.NOWHERE { return }
+    match h.kind {
+        .Scroll => if h.at == s.front.drag.around { s.look_below_drag() }
+        .KeyDown if h.event is .Key(k) && k.key == "Escape" => {
+            h.is_prevented = true
+            // The click that is still to come does nothing either.
+            s.front.drag.has_moved = true
+            s.end_drag(false)
+        }
+        .Blur => s.end_drag(false)
+        _ => ()
+    }
+}
+
+/// When everything scrolls on below something that is dragged, if it does.
+fn Screen.next_drag(s: Screen) -> Option<f64> {
+    let d = s.front.drag.clone()
+    if d.element == view.NOWHERE || d.speed == 0.0 { .None } else { .Some(d.next) }
+}
+/// Scrolls on, and tells what is below the mouse once the window shows that.
+fn Screen.scroll_drag(mut s: Screen) {
+    let d = s.front.drag.clone()
+    s.front.drag.next = s.now + FRAME
+    if !s.scroll_by(d.around, 0.0, -d.speed) { s.front.drag.speed = 0.0 }
+}

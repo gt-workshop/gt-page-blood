@@ -4,7 +4,8 @@ import { document, Event, window } from './browser.mjs';
 import { load } from './original.mjs';
 
 export const originals = await load(true);
-const { schema, localDocuments, UserError, libraryErrors } = originals;
+const { driveErrors, schema, localDocuments, UserError, libraryErrors } =
+  originals;
 const CONFIG = {
   clientId: 'client',
   desktopClientId: 'desktop',
@@ -70,6 +71,15 @@ export class Original {
           });
       };
     }
+  }
+
+  /**
+   * Says no longer that a comment is still pending once it was posted. The original means to do that, but it only looks at what
+   * it said before the comment was sent. So that stays when somebody wanted to leave while it was on its way.
+   */
+  forgetPosted() {
+    const { error, unsent, setError } = this.google;
+    if (error === driveErrors.unsent && !unsent) setError('');
   }
 
   /**

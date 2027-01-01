@@ -1,0 +1,136 @@
+/// Goes through the texts of small pages. Chrome gave all the answers in here for the same pages.
+namespace access.texts
+
+priv fn window(t: view.Tree) -> access.live.Register {
+    let r = access.live.Register {}
+    let _ = r.show(t, access.read(t, [access.plain_look(n.tag) for n in t.nodes], .{}), view.NOWHERE)
+    r
+}
+/// The number of the text that says something.
+priv fn Texts.find(t: Texts, text: str) -> u32 {
+    for at in 0..t.live.entries.len().to_u32() { if t.live.has(at) && t.words(at) == text { return at } }
+    view.NOWHERE
+}
+/// A spot as the text that it is in, with a mark at its place.
+priv fn Texts.shown(t: Texts, s: Option<Spot>) -> str {
+    let .Some(spot) = s else { return "nowhere" }
+    let p = t.place_of(spot)
+    let text = t.words(p.piece.thing)
+    "${text[0..p.at]}|${text[p.at..]}"
+}
+
+/// A text with all of its words, or all sentences, in brackets.
+priv fn in_brackets(text: str, unit: Unit) -> str {
+    let w = window(view.draw<u32>({ mut v => v.say(.P, "", text) }))
+    let t = Texts { live: w }
+    let at = t.find(text)
+    let (out, start) = ("", Spot { thing: at })
+    while start.at < text.len() {
+        let end = t.next_end(start, unit) ?? break
+        let begun = t.previous_start(end, unit) ?? start
+        out.push("${text[start.at..begun.at]}[${text[begun.at..end.at]}]")
+        start = end
+    }
+    out
+}
+
+test "words" {
+    for (text, words) in [
+        ("Dr. Smith said: “No!” Yes... 3.5 is", "[Dr][.] [Smith] [said][:] [“][No][!”] [Yes][...] [3.5] [is]")
+        ("a+b = c € 5 #tag @you/me _x_ a_b ++ (“hi”)", "[a][+][b] [=] [c] [€] [5] [#][tag] [@][you][/][me] [_x_] [a_b] [++] [(“][hi][”)]")
+        ("foo.bar 3.14 1.a a.1 e-mail it's “quoted,”", "[foo][.][bar] [3.14] [1][.][a] [a][.][1] [e][-][mail] [it's] [“][quoted][,”]")
+        ("x² 50% ''x'' -5 1,000 1:30 a’b ’tis", "[x][²] [50][%] [''][x][''] [-][5] [1,000] [1][:][30] [a’b] [’][tis]")
+    ] { assert in_brackets(text, .Word) == words }
+}
+
+test "sentences" {
+    let text = "Dr. Smith went home. He said: “No!” Then? Yes... e.g. this one. 3.5 is a number. END"
+    let found = "[Dr. ][Smith went home. ][He said: “No!” ][Then? ][Yes... e.g. this one. ][3.5 is a number. ][END]"
+    assert in_brackets(text, .Sentence) == found
+}
+
+test "buttons between texts" {
+    let w = window(view.draw<u32>({ mut v =>
+        v.p("") { mut v =>
+            v.text("Press ")
+            v.button("") { mut v => v.text("this") }
+            v.text(" or ")
+            v.button("") { mut v => v.label("Close") }
+            v.text(" to go on.")
+        }
+        v.say(.P, "", "Done")
+    }))
+    let t = Texts { live: w }
+    let (press, this, or, on, done) = (t.find("Press "), t.find("this"), t.find(" or "), t.find(" to go on."), t.find("Done"))
+    let paragraph = t.live.parent(press)
+    // What has no text stands for a letter in what is read, and for none in a spot.
+    assert t.text(Range { from: t.start_of(paragraph), to: t.end_of(paragraph) }) == "Press this or ￼ to go on." && t.size(paragraph) == 24
+    assert t.text(Range { from: t.start_of(this), to: t.end_of(this) }) == "this"
+    // From one text to the next there is nothing in between, unless a paragraph ends there.
+    assert t.shown(t.next_letter(t.end_of(press))) == "t|his" && t.shown(t.previous_letter(t.start_of(or))) == "thi|s"
+    assert t.shown(t.next_letter(t.end_of(on))) == "|Done" && t.shown(t.previous_letter(t.start_of(done))) == " to go on.|"
+    assert t.shown(t.previous_letter(t.start_of(press))) == "nowhere" && t.shown(t.next_letter(t.end_of(done))) == "nowhere"
+    // The button without a text ends a paragraph.
+    assert t.shown(t.next_end(t.start_of(press), .Paragraph)) == " or |" && t.shown(t.next_end(t.end_of(or), .Paragraph)) == " to go on.|"
+    assert t.shown(t.previous_start(t.end_of(or), .Paragraph)) == "|Press "
+}
+
+test "ends of lines that somebody wrote" {
+    let w = window(view.draw<u32>({ mut v => v.p("") { mut v => v.text("And"); v.el(.Br, "") { _v => () }; v.text("so on") } }))
+    let t = Texts { live: w }
+    let (and, so) = (t.find("And"), t.find("so on"))
+    let all = Range { from: t.start_of(t.live.parent(and)), to: t.end_of(t.live.parent(and)) }
+    assert t.text(all) == "And\nso on"
+    // Each of them is a paragraph of its own.
+    assert t.shown(t.next_end(t.start_of(and), .Paragraph)) == "And|" && t.shown(t.next_end(t.end_of(and), .Paragraph)) == "\n|"
+    assert t.shown(t.next_letter(t.end_of(and))) == "\n|" && t.shown(t.previous_letter(t.start_of(so))) == "|\n"
+    assert t.around(t.start_of(so), .Paragraph) == Range { from: t.start_of(so), to: t.end_of(so) }
+}
+
+test "a button whose name is not its text" {
+    let w = window(view.draw<u32>({ mut v => for (label, text) in [("Comments", "5"), ("", "Mark edits")] {
+        v.button("") { mut v => v.bool(.AriaPressed, true); if !label.is_empty() { v.label(label) }; v.text(text) }
+    } }))
+    let t = Texts { live: w }
+    let (first, second) = (t.live.children(view.NOWHERE)[0], t.live.children(view.NOWHERE)[1])
+    assert t.size(first) == 0 && t.text(Range { from: t.start_of(second), to: t.end_of(second) }) == "Mark edits"
+    assert t.text(Range { from: t.start_of(view.NOWHERE), to: t.end_of(view.NOWHERE) }) == "￼Mark edits"
+}
+
+/// A paragraph with room for 31 letters in a line, and with a link in it.
+priv fn laid_out() -> access.live.Register needs { lines.Measure } {
+    let t = view.draw<u32>({ mut v => v.p("") { mut v =>
+        v.text("The quick brown fox jumps over ")
+        v.a("") { mut v => v.href("/dog"); v.text("the lazy dog, and then it sleeps") }
+        v.text(" in the sun.")
+    } })
+    let r = window(t)
+    let p = lines.Paragraph.new(.{}, lines.Rules { scale: 1.0 })
+    let parts: Vec<access.live.Part> = []
+    let at: u64 = 0
+    for n in t.nodes {
+        parts.push(if n.tag is .Text { access.live.Part { sheet: 0, from: at, to: at + n.text.len() } } else { .{} })
+        p.write(n.text)
+        at += n.text.len()
+    }
+    let letters: Vec<Option<access.live.Letters>> = Vec.filled(t.nodes.len(), .None)
+    r.write(access.live.Written { sheets: [access.live.Sheet { lines: lines.Layout.new(p, 31.0 * 8.0) }], parts, letters })
+    r
+}
+
+test "lines" {
+    provide { lines.Measure.Even } {
+        let w = laid_out()
+        let t = Texts { live: w }
+        let (the, lazy, sun) = (t.find("The quick brown fox jumps over "), t.find("the lazy dog, and then it sleeps"), t.find(" in the sun."))
+        // The link begins in the second line and goes on in the third.
+        assert t.line(Spot { thing: the, at: 5 }) == Range { from: t.start_of(the), to: t.start_of(lazy) }
+        let second = t.line(Spot { thing: lazy, at: 3 })
+        assert second.from == t.start_of(lazy) && t.text(second) == "the lazy dog, and then it "
+        let end = t.next_end(Spot { thing: lazy, at: 3 }, .Line)
+        // The end of a line is behind its last space, where the next one starts too.
+        assert t.shown(end) == "the lazy dog, and then it |sleeps" && end is .Some(s) && s.is_before
+        assert t.text(t.line(Spot { thing: lazy, at: 26 })) == "sleeps in the sun."
+        assert t.shown(t.previous_start(t.end_of(sun), .Line)) == "the lazy dog, and then it |sleeps"
+    }
+}

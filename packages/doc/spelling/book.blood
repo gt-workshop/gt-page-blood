@@ -1,0 +1,62 @@
+/// The wrong words of a document. They stay where they are found when something around them changes, and somebody looks for more
+/// as Chrome does: where people have just written or deleted something, but not in a word that they are still writing.
+///
+/// ```blood
+/// book.follow(pool, before, after)
+/// book.look(pool, after, cursor, mut questions)
+/// let has_changed = book.hear(answer)
+/// for w in book.marks.all { .. }
+/// ```
+namespace doc.spelling
+
+pub struct Book {
+    /// By their positions in the document.
+    pub marks: spelling.Marks = .{}
+    priv open: Vec<Open> = []
+}
+/// A question that has no answer yet, and where its letters are in the document.
+priv struct Open { number: u32, runs: Vec<Run> }
+
+/// How much is read on both sides of the cursor. Nobody asks about more than that.
+priv const AROUND: u64 = 4000
+
+pub fn Book.new() -> Book { Book {} }
+/// Somebody has written or deleted something, and the cursor is there.
+pub fn Book.look(mut b: Book, p: doc.Pool, d: doc.Node, cursor: u64, mut questions: spelling.Questions) {
+    let r = read(p, d, cursor - std.num.min(cursor, AROUND), std.num.min(cursor + AROUND, p.content(d).size()))
+    let at = r.offset(cursor) ?? return
+    // No word goes on from one block to the next.
+    let word = if r.blocks.any({ b => b.pos == cursor }) { Option<spelling.Part>.None } else { spelling.word_being_written(r.text, at) }
+    if word is .Some(part) {
+        for w in places(r.runs, part) { b.marks.clear(w) }
+        return
+    }
+    let part = spelling.part_around(r.text, at)
+    if spelling.has_words(r.text, part) {
+        b.open.push(Open { number: questions.ask(r.text[part.from..part.to].clone()), runs: cut(r.runs, part) })
+    }
+}
+/// Takes an answer. Says whether it was one for this document, and the text is still the same.
+pub fn Book.hear(mut b: Book, a: spelling.Answer) -> bool {
+    let i = b.open.find_index({ o => o.number == a.number }) ?? return false
+    let runs = b.open[i].runs.clone()
+    let _ = b.open.try_remove(i)
+    let found: Vec<spelling.Part> = []
+    for w in a.wrong { found.append_move(places(runs, w)) }
+    b.marks.put(spelling.Part { from: runs[0].pos, to: runs[runs.len() - 1].end() }, found)
+    true
+}
+
+/// The document is another one now.
+pub fn Book.follow(mut b: Book, p: doc.Pool, before: doc.Node, after: doc.Node) {
+    if before == after || b.marks.all.is_empty() && b.open.is_empty() { return }
+    let c = changed(p, before, after, 0)
+    let words = [w for w in b.marks.all if w.to > c.from && w.from < c.to]
+    let behind = [c.moved(w) for w in b.marks.all if w.from >= c.to]
+    b.marks.all.retain({ w => w.to <= c.from })
+    if !words.is_empty() { b.marks.all.append_move(followed(words, read(p, before, c.from, c.to), read(p, after, c.from, c.end))) }
+    b.marks.all.append_move(behind)
+    // An answer is only right for the text that was asked about.
+    b.open.retain({ o => o.runs[o.runs.len() - 1].end() <= c.from || o.runs[0].pos >= c.to })
+    for o in mut b.open { if o.runs[0].pos >= c.to { for n in mut o.runs { n.pos = n.pos - c.to + c.end } } }
+}

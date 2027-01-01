@@ -53,7 +53,7 @@ export const headOf = async (made: Made): Promise<Head> => ({
  */
 async function insertMdx(made: Made) {
   const face = `font-family:"GT Page MDX";font-weight:100 700;src:url(${await made.letters(MONO, 'MDX')})`;
-  return `<style>@font-face{${face}}.toolbar .mdx-insert{font-family:"GT Page MDX",monospace}</style>`;
+  return `@font-face{${face}}.toolbar .mdx-insert{font-family:"GT Page MDX",monospace}`;
 }
 
 /** An editor that somebody made is in a frame that counts as another website, and has these fonts too. */
@@ -188,15 +188,18 @@ export const site: Site = {
     const early =
       head.early + made.early(join(import.meta.dirname, 'early.js'));
     const scripts = made.script('editor');
-    const word = await insertMdx(made);
-    for (const { body, has } of await editor())
+    const more = await insertMdx(made);
+    const versions = await editor();
+    const first = versions.map(({ body }) => body).concat(LATER);
+    for (const { body, has } of versions)
       pages.push({
         path: '/',
         also: EDITOR,
         has,
         styles: [...SHEETS, ROWS],
-        html: (styles) =>
-          writePage({ ...head, early, styles: styles + word, scripts }, body),
+        more,
+        first,
+        html: (styles) => writePage({ ...head, early, styles, scripts }, body),
       });
     return [...pages, ...(await around(made, head))];
   },
