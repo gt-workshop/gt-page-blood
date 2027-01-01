@@ -1,7 +1,7 @@
 // Runs in a page before anything else. It stops the clock, makes chance repeat and knows whether the page still
 // has work to do. Time only passes when ../time.mjs says so, and then timers, frames and animations run in order.
 // `without` is a selector for parts that are left out of the pictures.
-export function still({ start, seed, without }) {
+export function still({ start, seed, without, endless = 700 }) {
   if (window.__still) return;
   const real = {
     Date,
@@ -388,18 +388,16 @@ export function still({ start, seed, without }) {
     return (end - (animation.currentTime ?? 0)) / animation.playbackRate;
   };
   /**
-   * How far an animation that never ends has come, in milliseconds. That only says since when its element has been
-   * there. The original makes such elements again with every grade, and the new version keeps them, so time doesn't
-   * move these animations.
+   * The animations that time moves. How far one has come that never ends only says since when its element has been
+   * there. The original makes such elements again with every grade, and the new version keeps them, so these stand still
+   * at `endless` milliseconds.
    */
-  const ENDLESS = 700;
-  /** The animations that time moves. */
   const animations = () =>
     real.getAnimations.call(document).filter((animation) => {
       if (animation.playState !== 'running' || animation.playbackRate <= 0)
         return false;
       const ends = left(animation) < Infinity;
-      if (!ends) animation.currentTime = ENDLESS;
+      if (!ends) animation.currentTime = endless;
       return ends;
     });
 

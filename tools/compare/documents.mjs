@@ -57,7 +57,7 @@ export const component = (name, props = '', ...blocks) => ({
   },
   content: blocks,
 });
-/** A component within a line. */
+/** A component within a line, which has something in it or nothing. */
 export const span = (name, props, text) => ({
   type: 'mdx_span',
   attrs: {
@@ -67,7 +67,7 @@ export const span = (name, props, text) => ({
     compact: false,
     indented: false,
   },
-  content: [inline(text)],
+  content: text === undefined ? [] : [inline(text)],
 });
 /** Source that has no other form, such as an import or an expression. */
 export const source = (text) => ({

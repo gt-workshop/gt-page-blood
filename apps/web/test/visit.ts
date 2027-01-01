@@ -6,6 +6,13 @@ import { after } from 'node:test';
 import { dist } from '../build/folders.ts';
 import { Built, serve } from '../serve/server.ts';
 
+/** The scripts and styles that a page asks for right away. */
+export const linked = (page: string) =>
+  Array.from(
+    page.matchAll(/(?:src|href)="(\/assets\/[^"]+\.(?:js|css))"/g),
+    (found) => found[1]!
+  );
+
 export async function visit(name: string) {
   const built = new Built(join(dist, name));
   const server = serve(() => built);

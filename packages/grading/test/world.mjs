@@ -58,6 +58,7 @@ fn World.live(mut w: World, event: json.Value) -> () fails { json.Bad } {
             w.jobs = []
             w.is_alone = true
             w.tell(.Done(.Failed))
+            w.wait(0)
         }
         "choose" => w.tell(.Choose(settings_in(json.field<json.Value>(event, "settings")?)?))
         "dismiss" => if w.finding(json.field<u64>(event, "index")?) is .Some(id) { w.tell(.Dismiss(id)) }

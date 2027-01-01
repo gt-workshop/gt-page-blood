@@ -174,6 +174,32 @@ void gt_app_menus(uint64_t number, const uint8_t *rows, size_t size, int64_t sho
     free(text);
 }
 
+// Opens a menu with such rows at a place of the window, and waits until somebody has chosen one of them or gone elsewhere. Gives
+// its number, or -1.
+int64_t gt_app_open_menu(uint64_t number, const uint8_t *rows, size_t size, double x, double y) {
+    HWND window = blood_win_hwnd_for_host(number);
+    char *text = calloc(size + 1, 1), *rest = text;
+    if (!window || !text) return free(text), -1;
+    memcpy(text, rows, size);
+    HMENU menu = CreatePopupMenu();
+    for (UINT_PTR line = 1; *rest; line++) {
+        char *row = take(&rest, '\n');
+        // What it says comes after four other things.
+        for (int i = 0; i < 4; i++) take(&row, '\t');
+        wchar_t *label = wide(row, strlen(row));
+        AppendMenuW(menu, *row ? MF_STRING : MF_SEPARATOR, line, label);
+        free(label);
+    }
+    free(text);
+    double scale = GetDpiForWindow(window) / 96.0;
+    POINT at = {(LONG)(x * scale), (LONG)(y * scale)};
+    ClientToScreen(window, &at);
+    // The window hears nothing of it, because it would take the lines for those of its menu bar.
+    int line = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, at.x, at.y, window, NULL);
+    DestroyMenu(menu);
+    return line - 1;
+}
+
 // The window.
 
 void gt_app_wait(uint32_t ms) { blood_ui_wait(ms); }

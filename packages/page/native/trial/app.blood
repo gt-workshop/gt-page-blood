@@ -1,0 +1,81 @@
+/// The app around the page, which is made up as well: its accounts, Google Docs, its menu and its new versions. At the start
+/// it asks the [[World]] what it is like: `google` gives the names that Google knows it by, `update` how far a new version
+/// is, and `shortcut` where the app is, if it offers to add itself to the computer's list of apps.
+///
+/// Later somebody says what it tells the page, in the words of `tools/compare/page/app.mjs`:
+///
+/// | Order | What happens |
+/// |---|---|
+/// | `{"tell": ["menu", {"type": "new"}]}` | Somebody makes a new document in its menu |
+/// | `{"tell": ["menu", {"type": "import", "name": "a.md", "text": "# A"}]}` | Somebody has chosen a file there |
+/// | `{"tell": ["settings"]}` | Somebody looks for a new version there |
+/// | `{"tell": ["update", {"phase": "ready", "version": "1.5.0"}]}` | It says how far a new version is |
+/// | `{"tell": ["online"]}` | The computer has a connection again |
+namespace page.native.trial
+
+layer App: page.Shell needs {
+    World, github.Session, github.Trees, host.Clipboard, host.Files, host.Net, host.Secrets, host.Settings
+    library.files.Pictures, library.Store, pangram.Memory, std.sys.Clock, std.sys.Random, std.tasks.Tasks
+} {
+    let names: google.Config = google_names()
+    fn equip(mut s: page.State) {
+        page.connections.add(mut s, "test")
+        s.google = page.google.State.start(names.is_enough())
+        s.google.add(page.google.parts())
+        s.updates = update_in(about("update"))
+    }
+    fn perform(move job: page.Job) -> page.Msg {
+        provide { Browser, Door, crypto.Unaudited } {
+            match move job {
+                .Account(own) => provide { Notary } { page.connections.perform(move own) }
+                .Google(.Docs(own)) => provide { google.native.InBrowser(names, page.google.endings()) } { page.google.perform(move own) }
+                .Shortcut(.Add) => .Shortcut(.Added { is_there: about("addShortcut").as_bool() ?? false })
+                _ => .Nothing
+            }
+        }
+    }
+}
+/// What the app is like, or what comes of something that it does.
+priv fn about(what: str) -> json.Value needs { World } { World.ask(what, []) ?? json.null() }
+priv fn google_names() -> google.Config needs { World } {
+    let v = about("google")
+    google.Config { client: word(v, "client"), desktop_client: word(v, "desktop"), project: word(v, "project"), key: word(v, "key") }
+}
+/// How far a new version is, or nothing for an app that can't get one.
+priv fn update_in(v: json.Value) -> Option<updates.State> {
+    if !v.is_object() { return .None }
+    let release = updates.Release { version: word(v, "version"), file: updates.File { name: "", size: 0, sha512: "" } }
+    let s = updates.State.new(word(v, "current"))
+    s.phase = match word(v, "phase") {
+        "checking" => .Checking
+        "current" => .Current
+        "available" => .Available(release)
+        "downloading" => .Downloading { release, percent: (if v.get("percent") is .Some(n) { n.as_f64() ?? 0.0 } else { 0.0 }).to_u32() }
+        "ready" => .Ready(release)
+        "installing" => .Installing(release)
+        "error" => .Failed(match word(v, "action") { "download" => .Download, "install" => .Install, _ => .Check })
+        _ => .Idle
+    }
+    .Some(s)
+}
+
+/// Lets the app offer what it does by itself when it starts.
+fn Player.offer(mut p: Player) needs { World } {
+    if about("shortcut").as_str() is .Some(path) { p.window.send(.Shortcut(.Offer(path))) }
+}
+fn Player.obey_about_app(mut p: Player, order: json.Value)
+    needs { World, page.native.Errands, page.native.OwnMenu, access.native.System, host.Clipboard, host.Window, lines.Measure, spelling.Checker, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    let .Some(v) = order.get("tell") else { return }
+    let parts = v.items()
+    let more = if parts.len() > 1 { parts[1].clone() } else { json.null() }
+    match parts[0].as_str() ?? "" {
+        "menu" => p.window.send(.Files(.Exchange(.Menu(
+            if word(more, "type") == "import" { .Import { name: word(more, "name"), text: word(more, "text") } } else { .New }
+        ))))
+        "settings" => p.window.send(.Update(.Look))
+        "update" => if update_in(more) is .Some(now) { p.window.send(.Update(.Now(now))) }
+        "online" => p.window.send(.Google(.Docs(.Online)))
+        _ => ()
+    }
+    p.settle()
+}

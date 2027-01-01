@@ -1,0 +1,19 @@
+// What somebody does with a page in Chrome has the same effects in our own window: what has the focus and what is open, where
+// everything is, what fields hold, and what the program hears in which order.
+// To play only some sessions: WINDOW_ONLY=<a part of their names> node --test packages/view/native/test/window.test.mjs
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { compare, report } from './compared.mjs';
+import { sessions as selects } from './selects.mjs';
+
+const only = process.env.WINDOW_ONLY ?? '';
+
+for (const [what, all] of Object.entries({ 'the list of a select': selects }))
+  test(what, async (t) => {
+    const sessions = all().filter(({ name }) => name.includes(only));
+    const found = await compare(sessions);
+    t.diagnostic(`${found.steps} steps of ${found.sessions} sessions`);
+    assert.equal(found.sessions, sessions.length, 'there was too little time');
+    const different = found.differences.map(report);
+    assert.equal(different.length, 0, `\n${different.join('\n\n')}`);
+  });

@@ -380,5 +380,6 @@ export function rule() {
   const source = pick(KINDS)().trim();
   const more = typed && once(3) ? some(3, () => pick(DECLARATIONS)) : [];
   const all = [...more, source].join('\n');
-  return once(5) ? damage(all) : all;
+  // With half of an emoji in it, a program would lose its end on the way to the engine of the original.
+  return (once(5) ? damage(all) : all).toWellFormed();
 }

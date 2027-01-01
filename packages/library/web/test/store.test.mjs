@@ -213,8 +213,14 @@ suite('documents in Chrome', { concurrency: true }, () => {
         `seed ${seed}, step ${i}: ${JSON.stringify(step)}`
       );
     assert.deepEqual(ours.raw, theirs.raw, `seed ${seed}`);
-    const { documents, versions } = ours.raw;
-    assert.ok(documents.keys.length > 1 && versions.keys.length > 9);
+    // There was something to compare on the way, whatever is left.
+    const most = (name) =>
+      Math.max(
+        ...same.map((step, i) =>
+          step.name === name ? ours.answers[i].documents.length : 0
+        )
+      );
+    assert.ok(most('list') > 1 && most('versions') > 1);
   });
 
   test('a large library comes as a whole and in the same order', async () => {
