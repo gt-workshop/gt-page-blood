@@ -1,0 +1,104 @@
+/// Makes elements of tags: what is between two of them goes inside.
+namespace markdown
+
+/// A tag in the tree. The places are those of the slash of a closing tag, and of what such a tag can't have: attributes, or
+/// a slash at its end.
+@derive(Copy)
+struct TagNode { node: u32, closes: bool, slash: u64, extra: u64 }
+
+/// Adds a tag to the tree, or an element if it is one by itself.
+fn Growing.add_tag(mut g: Growing, parent: u32, move t: Tag, is_flow: bool) {
+    let closes = t.closes_at != UNKNOWN
+    let extra = if t.attributes.is_empty() { t.ends_at } else { t.attributes[0].from }
+    let stands_alone = !closes && t.ends_at != UNKNOWN
+    let name: Option<str> = if t.name.is_empty() { .None } else { .Some(t.name) }
+    let kind: Kind = if is_flow { .FlowElement { name, attributes: t.attributes } } else { .TextElement { name, attributes: t.attributes } }
+    let node = g.add(parent, move kind, t.from, t.to)
+    if !stands_alone { g.tags.push(TagNode { node, closes, slash: t.closes_at, extra }) }
+}
+
+/// Something that is open while the tree is walked: a tag, or a node with others inside.
+priv struct Opened {
+    node: u32
+    is_tag: bool
+    /// The node that comes after it.
+    next: u32
+    /// The last one inside of it so far.
+    tail: u32 = NOWHERE
+}
+
+/// Puts what is between two tags into an element. Both have to be in the same node. A mistake is where the original finds it
+/// first.
+fn Growing.join_tags(mut g: Growing) -> () fails { SyntaxError } {
+    if g.tags.is_empty() { return }
+    let tags = [NOWHERE for _ in 0..g.nodes.len()]
+    for i in 0..g.tags.len() { tags[g.tags[i].node.to_u64()] = i.to_u32() }
+    let open: Vec<Opened> = [Opened { node: 0, is_tag: false, next: NOWHERE }]
+    let names: Vec<u32> = []
+    let id = g.nodes[0].child
+    g.nodes[0].child = NOWHERE
+    while !open.is_empty() {
+        if id == NOWHERE {
+            let top = open.try_pop() ?? { return }
+            if top.is_tag { fail g.unclosed(open, top.node) }
+            id = top.next
+            continue
+        }
+        let next = g.nodes[id.to_u64()].next
+        let tag = tags[id.to_u64()]
+        if tag != NOWHERE && g.tags[tag.to_u64()].closes {
+            g.check_end(open, names, g.tags[tag.to_u64()])?
+            let _ = names.try_pop()
+            let element = open.try_pop() ?? { return }
+            g.nodes[element.node.to_u64()].to = g.nodes[id.to_u64()].to
+            id = next
+            continue
+        }
+        g.nodes[id.to_u64()].next = NOWHERE
+        g.append(mut open, id)
+        if tag != NOWHERE {
+            names.push(id)
+            open.push(Opened { node: id, is_tag: true, next: NOWHERE })
+            id = next
+        } else if g.nodes[id.to_u64()].child != NOWHERE {
+            open.push(Opened { node: id, is_tag: false, next })
+            let first = g.nodes[id.to_u64()].child
+            g.nodes[id.to_u64()].child = NOWHERE
+            id = first
+        } else { id = next }
+    }
+}
+
+/// Puts a node after the others inside of the last one that is open.
+priv fn Growing.append(mut g: Growing, mut open: Vec<Opened>, id: u32) {
+    let last = open.len() - 1
+    let tail = open[last].tail
+    // What is in an image only counts as its text.
+    let parent = open[last].node.to_u64()
+    if tail != NOWHERE { g.nodes[tail.to_u64()].next = id } else if !g.nodes[parent].kind.is_image() { g.nodes[parent].child = id }
+    open[last].tail = id
+}
+
+priv fn Kind.is_image(k: Kind) -> bool { k is .Image { .. } | .ImageReference { .. } }
+
+/// The mistake that the element `node` isn't closed in the node that it is in.
+priv fn Growing.unclosed(g: Growing, open: Vec<Opened>, node: u32) -> SyntaxError {
+    let i = open.len() - 1
+    while i > 0 && open[i].is_tag { i -= 1 }
+    SyntaxError { at: if open[i].node == 0 { g.nodes[node.to_u64()].from } else { g.nodes[open[i].node.to_u64()].from } }
+}
+
+/// Checks that a closing tag ends the element that is open.
+priv fn Growing.check_end(g: Growing, open: Vec<Opened>, names: Vec<u32>, tag: TagNode) -> () fails { SyntaxError } {
+    if names.is_empty() { fail SyntaxError { at: tag.slash } }
+    if tag.extra != UNKNOWN { fail SyntaxError { at: tag.extra } }
+    let is_same = g.name_of(names[names.len() - 1]) == g.name_of(tag.node)
+    if !is_same || !open[open.len() - 1].is_tag { fail SyntaxError { at: g.nodes[tag.node.to_u64()].from } }
+}
+
+priv fn Growing.name_of(g: Growing, node: u32) -> str {
+    match g.nodes[node.to_u64()].kind {
+        .FlowElement { name, .. } | .TextElement { name, .. } => name.clone() ?? ""
+        _ => ""
+    }
+}

@@ -10,6 +10,7 @@ priv const ALL: u64 = 4294967295
 struct Blocks {
     text: str
     syntax: Syntax
+    mdx: bool
     /// Whether the text has a `\r` at all.
     returns: bool
     tree: Growing
@@ -40,6 +41,10 @@ struct Blocks {
     lazy: bool = false
     /// Nothing can start a container in this document.
     bare: bool = false
+    /// The lines that start before this were read for a tag that turned out to be text, so no container starts in them.
+    plain_to: u64 = 0
+    /// What the lines of `import` import.
+    imports: Vec<str> = []
     /// The line before was the last one of a table.
     after_table: bool = false
     /// Whether the next paragraph may start with a box.
@@ -87,14 +92,14 @@ priv enum BoxPlace {
 priv struct Place { at: u64, column: u64, left: u64 }
 
 /// Reads all blocks of a text.
-priv fn read_blocks(text: str, syntax: Syntax) -> Blocks {
-    let b = Blocks { text: text.clone(), syntax, returns: text.contains("\r"), tree: Growing {}, stretches: [Stretch { text: text.clone() }] }
+priv fn read_blocks(text: str, syntax: Syntax, mdx: bool) -> Blocks fails { SyntaxError } {
+    let b = Blocks { text: text.clone(), syntax, mdx, returns: text.contains("\r"), tree: Growing {}, stretches: [Stretch { text: text.clone() }] }
     b.tree.node(.Root, 0, text.len())
     b.load(0)
     if syntax.matter { b.matter() }
     while !b.over && b.line < text.len() {
         b.settle()
-        b.leaf()
+        b.leaf()?
     }
     b.leave(0, text.len(), b.passed > 0)
     b
@@ -145,7 +150,7 @@ fn Blocks.here(b: Blocks) -> u32 { unit(b.text, b.at, b.end) }
 
 /// How far a block may be indented. In MDX there is no indented code, so it may be as far as you like.
 @inline
-fn Blocks.most_indent(b: Blocks) -> u64 { if b.syntax.mdx { ALL } else { 3 } }
+fn Blocks.most_indent(b: Blocks) -> u64 { if b.mdx { ALL } else { 3 } }
 
 @inline
 fn Blocks.place(b: Blocks) -> Place { Place { at: b.at, column: b.column, left: b.left } }
@@ -186,7 +191,7 @@ fn Blocks.add(mut b: Blocks, move kind: Kind, from: u64, to: u64) -> u32 {
 }
 
 /// Reads the block that starts in the line, with all of its lines.
-fn Blocks.leaf(mut b: Blocks) {
+fn Blocks.leaf(mut b: Blocks) -> () fails { SyntaxError } {
     let after_table = b.after_table
     b.after_table = false
     let box = b.box
@@ -204,20 +209,24 @@ fn Blocks.leaf(mut b: Blocks) {
         '#' => b.heading()
         '*' | '-' | '_' => b.thematic_break()
         '`' | '~' => b.fenced_code(indent)
-        '<' => b.html(start)
+        '<' => if b.mdx { b.flow_parts()? } else { b.html(start) }
+        '{' => b.mdx && b.flow_parts()?
+        'e' | 'i' => b.mdx && b.module()?
         _ => false
     }
-    if !taken { b.content(Before { table: after_table, item: b.syntax.gfm && box != .No && indent == 0 }) }
+    if !taken { b.content(Before { table: after_table, item: b.syntax.gfm && box != .No && indent == 0 })? }
 }
 
 /// Whether a block other than a paragraph or a table starts at the cursor. `interrupts` says that it would end a
-/// paragraph, which a tag such as `<b>` can't.
-fn Blocks.starts_block(b: Blocks, interrupts: bool) -> bool {
+/// paragraph, which a tag of HTML such as `<b>` can't, and neither can lines of `import`.
+fn Blocks.starts_block(mut b: Blocks, interrupts: bool) -> bool fails { SyntaxError } {
     match b.here() {
         '#' => heading_depth(b.text, b.at, b.end) > 0
         '*' | '-' | '_' => is_break(b.text, b.at, b.end)
         '`' | '~' => fence_size(b.text, b.at, b.end) > 0
-        '<' => html_kind(b.text, b.at, b.end, !interrupts || b.lazy) != .None
+        '<' => if b.mdx { b.has_parts()? } else { html_kind(b.text, b.at, b.end, !interrupts || b.lazy) != .None }
+        '{' => b.mdx && b.has_parts()?
+        'e' | 'i' => b.mdx && !interrupts && b.starts_module()
         _ => false
     }
 }
