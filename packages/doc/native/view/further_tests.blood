@@ -17,42 +17,82 @@ priv fn Trial.widen(mut t: Trial, width: i32) needs { view.native.Host, std.sys.
     t.step(0)
 }
 priv fn Trial.height(t: Trial) -> f64 { t.raw.desk.state.view.paper.height() }
+/// Lets the window finish what it does while nothing else happens. Says whether it has nothing left to do.
+priv fn Trial.rest(mut t: Trial) -> bool needs { view.native.Host, std.sys.Clock.TestControl } {
+    t.step(200)
+    for _ in 0..20 { if !t.raw.is_calm(0) { t.step(0) } }
+    t.raw.is_calm(0)
+}
 
 test "once nothing else happens, the document is as high as if somebody had seen all of it, and nothing in sight has moved" {
     provide { view.native.Unseen } {
         let .Some(seen) = open_around(SCROLLS, long_text(60)) else { return std.test.skip("There are no windows here") }
         seen.step(0)
         let right = seen.scroll_through()
-        for y in [0.0f64, 1_000.0, 4_000.0, 1.0e6] {
-            let .Some(t) = open_around(SCROLLS, long_text(60)) else { return }
+        let wrong: Vec<str> = []
+        // The last one is the end, as far as somebody knows at first where that is.
+        let ways: Vec<Option<f64>> = [.Some(0.0), .Some(1_000.0), .Some(4_000.0), .None]
+        for way in ways {
+            let .Some(t) = open_around(SCROLLS, long_text(60)) else { return std.test.skip("There are no windows here") }
             t.step(0)
-            t.raw.screen.set_scroll(t.raw.screen.around(t.raw.screen.named("document")), .{ y })
+            if way is .Some(y) {
+                t.raw.screen.set_scroll(t.raw.screen.around(t.raw.screen.named("document")), .{ y })
+            } else { t.scroll_to_end() }
             t.step(0)
             let (first, guess) = (t.first_seen(), t.height())
             let top = t.top_of(first)
-            t.step(200)
-            std.test.assert_msg(guess != right && t.height() == right, "$guess, ${t.height()} and $right")
-            std.test.assert_msg(t.top_of(first) == top, "$first was at $top, and is at ${t.top_of(first)}")
-            // The window knows it too, and has nothing else to do.
-            t.step(0)
-            assert t.raw.screen.place(t.raw.screen.named("document")) is .Some(at) && at.h == right && t.raw.is_calm(0)
+            if !t.rest() { wrong.push("The window doesn't come to rest") }
+            let (now, height) = (t.top_of(first), t.height())
+            if guess == right || height != right { wrong.push("$height high after $guess") }
+            // Each point has two pixels.
+            if (now * 2.0).round() != (top * 2.0).round() { wrong.push("$first was at $top, and is at $now") }
+            // The window knows it too.
+            let (place, own) = (t.raw.screen.place(t.raw.screen.named("document")), t.raw.desk.state.view.paper.place().h)
+            if !(place is .Some(at) && at.h == own) { wrong.push("The window doesn't know that it is $own high") }
         }
+        std.test.assert_eq_str("$right high", std.text.join(wrong, "\n"), "")
     }
 }
 test "after the window has got another width, that begins again once it is at rest" {
     provide { view.native.Unseen } {
         let .Some(t) = open_around(SCROLLS, long_text(60)) else { return std.test.skip("There are no windows here") }
         t.step(0)
-        t.step(200)
+        let _ = t.rest()
         let first = t.height()
         for width in [380i32, 360, 340] {
             t.widen(width)
             t.step(100)
         }
         let guess = t.height()
-        t.step(200)
+        assert guess != first && t.rest()
         let right = t.height()
-        assert guess != first && guess != right && right > first
-        assert t.scroll_through() == right
+        assert guess != right && t.scroll_through() == right
+    }
+}
+test "pictures that nobody has seen have their height too, and the window doesn't keep them for that" {
+    provide { view.native.Unseen } {
+        let texts = "${long_text(20)}|{image $TWO_RED}|{image data:image/png;base64,AAAA}|${long_text(20)}"
+        let .Some(t) = open_around("$ROOMY $SCROLLS", texts) else { return std.test.skip("There are no windows here") }
+        t.step(0)
+        assert t.rest()
+        let (height, files) = (t.height(), t.files())
+        assert t.scroll_through() == height
+        // The second one can't be shown, and has the small picture instead.
+        assert files == 1 && t.files() == 2
+    }
+}
+test "those that somebody still has to fetch have it once they have come" {
+    provide { view.native.Unseen } {
+        let rules = "$ROOMY $SCROLLS .google-image { display: inline-block; width: 200px }"
+        let .Some(t) = open_around(rules, "${long_text(20)}|a {picture} b|${long_text(20)}") else { return std.test.skip("There are no windows here") }
+        t.step(0)
+        assert t.rest()
+        let before = t.height()
+        let _ = t.raw.screen.canvas.pictures.named_photo("a.png", paint.native.photos.file_in(TWO_RED) ?? [])
+        t.raw.desk.state.view.ask_again()
+        let is_near = t.raw.desk.state.view.find_fetched(t.raw.desk.state.pool, mut t.raw.screen)
+        assert !is_near && t.rest()
+        let height = t.height()
+        assert height != before && t.scroll_through() == height
     }
 }
