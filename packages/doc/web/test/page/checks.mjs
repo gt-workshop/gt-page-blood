@@ -6,11 +6,10 @@ import { edges } from './edges.mjs';
 
 const checks = { draw, coords, edges };
 
-/** Runs a check `often` times, each with a seed of its own, and says what went wrong. */
-export function run(name, seed, often) {
+/** Runs a check with each of these seeds, and says what went wrong. */
+export function run(name, seeds) {
   const root = document.body.appendChild(document.createElement('div'));
-  for (let i = 0; i < often; i++) {
-    const own = (seed + i * 7919) >>> 0;
+  for (const [i, own] of seeds.entries()) {
     const story = [];
     root.textContent = '';
     try {
@@ -28,5 +27,5 @@ export function run(name, seed, often) {
       };
     }
   }
-  return { done: often };
+  return { done: seeds.length };
 }

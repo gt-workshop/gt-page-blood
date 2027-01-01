@@ -1,5 +1,5 @@
 // Ours as the tests run it: GT Page with the connection, and a small app around it that does what it asks for. Each object
-// is one run of the app.
+// is one run of the app, whose window can be loaded again.
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { build } from '../../../../../tools/bloodjs/test/build.mjs';
@@ -8,24 +8,31 @@ import { PERSON } from '../../../test/ours.mjs';
 const { fast: blood, folder } = await build(
   `
 /// GT Page in the app, when its documents are there.
-pub fn start() -> page.State needs { host.Settings } {
+pub fn start(build: str) -> page.State needs { host.Settings, chatgpt.Memory } {
     let s = page.start(1440.0, false)
-    provide { pangram.Memory.Brief } { page.connections.add(mut s, "x") }
+    provide { pangram.Memory.Brief } { page.connections.add(mut s, build) }
     s.files.is_ready = true
     s
 }
+/// What an app knows that has just started.
+pub fn nothing() -> chatgpt.Earlier { .{} }
 pub fn on(mut s: page.State, move msg: chatgpt.Msg, mut asks: Vec<chatgpt.Ask>) needs { std.sys.Clock } {
     let was = s.chatgpt.take()
     let .Some(own) = move was else { return }
     own.on(move msg, mut asks)
     s.chatgpt = .Some(move own)
 }
-pub fn perform(move job: chatgpt.Job) -> chatgpt.Msg
+/// Does a job until somebody stops it.
+pub fn perform(job: js.Ref<chatgpt.Job>, signal: js.Signal) -> chatgpt.Msg
     needs {
-        host.Net, host.Secrets, host.Settings, host.Files, host.Browser, host.Visits, crypto.Crypto, chatgpt.Signatures
-        std.sys.Clock, std.sys.Random, std.tasks.Tasks
+        host.Net, host.Secrets, host.Settings, host.Accounts, host.Files, host.Browser, host.Visits, crypto.Crypto, chatgpt.Signatures
+        chatgpt.Memory, std.sys.Clock, std.sys.Random, std.tasks.Tasks
     } {
-    chatgpt.perform(move job) { is_connected => site.answer_signin(.Chatgpt, is_connected) }
+    race { chatgpt.perform(job.take(), { is_connected => site.answer_signin(.Chatgpt, is_connected) }), stopped(signal) }
+}
+fn stopped(signal: js.Signal) -> chatgpt.Msg needs { std.tasks.Tasks } {
+    signal.wait()
+    .Done(.Nothing)
 }
 pub fn card(s: page.State, mark: u32) -> Option<chatgpt.Card> { if s.chatgpt is .Some(own) { own.card(mark) } else { .None } }
 pub fn text_of(why: chatgpt.Trouble) -> str { why.problem().text() }
@@ -37,7 +44,7 @@ fn shown(mut v: view.View<page.Msg>, s: page.State) {
     page.connections.dialogs(mut v, s)
 }
 ${PERSON}`,
-  ['chatgpt', 'crypto', 'host', 'page', 'pangram', 'site', 'view'],
+  ['chatgpt', 'crypto', 'host', 'js', 'page', 'pangram', 'site', 'view'],
   { onlyFast: true }
 );
 export { blood };
@@ -70,42 +77,83 @@ async function quickly(work) {
   }
 }
 
+/** The jobs that work on the account. Only one of them is done at a time, and to its end, whatever becomes of the window. */
+const ON_ACCOUNT = ['Open', 'Begin', 'Save', 'Renew', 'SignOut'];
+
 export class Ours {
   jobs = [];
+  /** Those of a window that has gone, which still have to end. Nobody hears what comes of them. */
+  orphans = [];
   timers = new Map();
+  memory = blood.nothing();
   /**
    * `isLocked` says which jobs can't begin yet, `isHeld` which ones have to wait for an answer, and `patience` how long that
    * may take.
    */
-  constructor(services, screen, { isLocked, isHeld, patience }) {
-    Object.assign(this, { services, screen, isLocked, isHeld, patience });
-    this.state = call(blood.start, [], services);
+  constructor(services, screen, build, { isLocked, isHeld, patience }) {
+    Object.assign(this, { screen, build, isLocked, isHeld, patience });
+    const memory = {
+      earlier: () => structuredClone(this.memory),
+      change: (how) => how(this.memory),
+    };
+    this.services = { ...services, memory };
+    this.#open();
+  }
+  #open() {
+    this.state = call(blood.start, [this.build], this.services);
+  }
+  /** Loads the window again. */
+  reload() {
+    this.orphans.push(
+      ...this.jobs.filter(
+        ({ job, isStarted }) => isStarted && ON_ACCOUNT.includes(job.$)
+      )
+    );
+    this.jobs = [];
+    this.timers.clear();
+    this.#open();
+    return this.tell('Start');
   }
   /** Tells it something, and does all that comes of it but the visit, which the test makes, and what has to wait. */
   async tell(msg) {
     this.#hear(msg);
-    for (;;) {
-      const next = this.jobs.find(
-        (one) => one.job !== 'Visit' && !one.isStarted
-      );
-      if (!next) return;
+    await this.#work();
+  }
+  async #work() {
+    const canStart = ({ job, isStarted }) =>
+      job !== 'Visit' &&
+      !isStarted &&
+      !(this.orphans.length && ON_ACCOUNT.includes(job.$));
+    for (let next; (next = this.jobs.find(canStart)); ) {
       next.isStarted = true;
       await this.#perform(next);
     }
   }
   async #perform(one) {
-    if (this.isLocked(one)) return;
+    if (this.isLocked(one, this.memory)) return;
     const isHeld = this.isHeld(one);
-    const work = () => call(blood.perform, [one.job], this.services);
-    const msg = await quickly(work);
+    const isOrphan = this.orphans.includes(one);
+    // Here one job comes after another anyway. An orphan was stopped long before, and that takes a few steps to arrive.
+    let turns = isOrphan ? 50 : 0;
+    const accounts = { take: () => (turns -= 1) < 0, leave() {} };
+    const msg = await quickly(() => {
+      const stopper = new AbortController();
+      const given = [one.job, stopper.signal];
+      const work = call(blood.perform, given, { ...this.services, accounts });
+      if (isOrphan) stopper.abort();
+      return work;
+    });
     if (isHeld) return void (one.lateAt = Date.now() + this.patience());
-    this.jobs = this.jobs.filter((other) => other !== one);
-    await this.tell(msg);
+    const isOther = (other) => other !== one;
+    this.orphans = this.orphans.filter(isOther);
+    this.jobs = this.jobs.filter(isOther);
+    await (isOrphan ? this.#work() : this.tell(msg));
   }
   /** Does a job of one of these kinds, which had to wait. */
   letGo(...kinds) {
-    return this.#perform(this.jobs.find(({ job }) => kinds.includes(job.$)));
+    return this.#perform(this.#all().find(({ job }) => kinds.includes(job.$)));
   }
+  #all = () => [...this.orphans, ...this.jobs];
   #hear(msg) {
     const asks = [];
     call(blood.on, [this.state, msg, asks], this.services);
@@ -138,13 +186,13 @@ export class Ours {
   #take = (msg) => msg?.$ === 'Chatgpt' && this.tell(msg._0);
 
   /** The jobs that have waited for an answer for too long. */
-  late = () => this.jobs.filter(({ lateAt }) => lateAt <= Date.now());
+  late = () => this.#all().filter(({ lateAt }) => lateAt <= Date.now());
   /** When something happens by itself next. */
   due() {
     const timers = [...this.timers.values()].map(({ at }) => at);
     return Math.min(
       ...timers,
-      ...this.jobs.map((one) => one.lateAt ?? Infinity)
+      ...this.#all().map((one) => one.lateAt ?? Infinity)
     );
   }
   /** Lets the timers end whose time is over. */

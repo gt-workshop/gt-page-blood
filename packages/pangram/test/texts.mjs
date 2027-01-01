@@ -1,9 +1,9 @@
 // Random texts, and Blood that writes passages as the original does. Checked builds count bytes, as native code does, so
 // their offsets are turned into UTF-16 units first.
 
-/** A new seed for each run. Put one that failed in SEED to see it again. */
-export const seed = Number(process.env.SEED ?? Date.now() % 2147483647);
-console.log(`SEED=${seed}`);
+import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
+
+export const seed = seedOr(1);
 let state = seed;
 /** Starts over with a seed of its own. */
 export const startFrom = (own) => void (state = own);

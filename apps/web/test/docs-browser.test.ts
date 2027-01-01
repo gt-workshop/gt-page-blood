@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { chromium, type Browser, type Page } from 'playwright-core';
-import { visit } from './visit.ts';
+import { quiet, visit } from './visit.ts';
 
 const SEARCH = '[aria-label="Search docs"]';
 const DRAFTS = '.tree a:text("Managing drafts")';
@@ -27,7 +27,8 @@ async function open(path: string) {
     const { pathname } = new URL(request.url());
     asked.push(pathname.replace(/^\/assets\/([\w-]+?)-[\w-]{8}\./, '$1.'));
   });
-  await page.goto(origin + path, { waitUntil: 'networkidle' });
+  await page.goto(origin + path);
+  await quiet(page);
   await page.evaluate(() => Object.assign(window, { isSame: true }));
   return { page, asked };
 }
@@ -168,7 +169,7 @@ test('whoever changes their mind gets the guide that they chose last', async () 
   await page.click(GOOGLE);
   await heading(page, 'Editing Google Docs');
   for (const go of waiting) go();
-  await page.waitForLoadState('networkidle');
+  await quiet(page);
   await heading(page, 'Editing Google Docs');
   assert.equal(page.url(), `${origin}/page/google-docs`);
   await page.goBack();

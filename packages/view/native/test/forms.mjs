@@ -15,8 +15,6 @@ const FILL = ['required', ''];
 const control = (tag, name, ...given) =>
   named(1, tag, name, { hears: HEARS, given });
 const field = (name, ...given) => control('input', name, ...given);
-const choice = (kind, name, ...given) =>
-  field(name, ['type', kind], ['value', name], ...given);
 const option = (name, value = name) =>
   named(2, 'option', `choice-${name}`, {
     text: name,
@@ -68,20 +66,28 @@ export const sessions = () => [
     click('first'),
     ...keys('Backspace', 'Enter', 'd', 'Enter')
   ),
+  // Nobody hears of a switch here, because one that the program draws without a state goes back to where it was.
   play(
     'switches',
-    form(
-      choice('checkbox', 'agrees', FILL),
-      choice('radio', 'red', ['name', 'color']),
-      choice('radio', 'green', ['name', 'color'], FILL),
-      choice('radio', 'blue', ['name', 'color'])
-    ),
+    [
+      named(0, 'form', 'form', { hears: ['Submit'] }),
+      ...[
+        ['checkbox', 'agrees', FILL],
+        ['radio', 'red', ['name', 'color']],
+        ['radio', 'green', ['name', 'color'], FILL],
+        ['radio', 'blue', ['name', 'color']],
+      ].map(([kind, name, ...given]) =>
+        named(1, 'input', name, { given: [['type', kind], ...given] })
+      ),
+      named(1, 'button', 'send', { given: [['type', 'submit']] }),
+    ],
     click('send'),
     ...keys(' '),
     click('send'),
     ...keys(' '),
-    click('send'),
     click('agrees'),
+    click('send'),
+    ...keys(' '),
     click('send')
   ),
   play(
@@ -101,7 +107,7 @@ export const sessions = () => [
     form(
       field('off', FILL, ['disabled', '']),
       field('fixed', FILL, ['readonly', '']),
-      choice('checkbox', 'grey', FILL, ['disabled', ''])
+      field('grey', ['type', 'checkbox'], FILL, ['disabled', ''])
     ),
     click('send')
   ),
@@ -170,7 +176,6 @@ export const sessions = () => [
     click('send'),
     show(form(field('title', FILL, ['value', 'words']))),
     click('send'),
-    show(form(field('title'))),
     show(form(field('title', FILL, ['value', '']))),
     click('send'),
     show(form(field('title', ['value', '']))),

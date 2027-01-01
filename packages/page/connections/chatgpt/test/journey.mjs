@@ -1,5 +1,5 @@
-// Random journeys with an account in both versions: signing in, settings, fixes, signing out and starting again, while
-// OpenAI and the keychain do as they like. Somebody uses what the screens show, the same in both.
+// Random journeys with an account in both versions: signing in, settings, fixes, signing out, loading the window again and
+// starting again, while OpenAI and the keychain do as they like. Somebody uses what the screens show, the same in both.
 import assert from 'node:assert/strict';
 import {
   chatGPTAccount as t,
@@ -22,6 +22,7 @@ const WISHES = {
   [workspace.connectChatGPT]: 9,
   [workspace.done]: 9,
   [t.save]: 6,
+  [t.reload]: 9,
 };
 /** The controls that begin with what is secret, once the app has read it. */
 const SECRETS = [workspace.connectChatGPT, t.another, workspace.done, t.save];
@@ -59,12 +60,16 @@ export class Journey {
     this.computer = new Computer(directory);
     this.openai = this.computer.openai;
     this.screen = new Screen();
+    // Only a Mac tells builds apart.
+    this.builds = below(4) ? ['x', 'y'] : [''];
   }
   /** Starts the app in both versions. */
   async start() {
-    this.theirs = this.computer.theirs();
+    const build = pick(this.builds);
+    this.hasReloaded = false;
+    this.theirs = this.computer.theirs(build);
     await settle();
-    this.ours = this.computer.ours(this.screen);
+    this.ours = this.computer.ours(this.screen, build);
     await this.ours.tell('Start');
   }
 
@@ -79,25 +84,26 @@ export class Journey {
       .controls()
       .flatMap((press) => times(WISHES[press] ?? 1, { press }));
     // The original tries again by its own clock to end a session, and ours does that itself.
-    if (this.isSigningOut()) return ['answer'];
+    if (this.isSigningOut()) return ['answer', 'answer', 'reload'];
     // The document would have to wait for the system too. The original then asks for fixes that nobody wants any more, and
     // takes another press for a second sign-in.
     if (this.isLocked()) {
       const others = controls.filter(({ press }) => press !== t.another);
       return [
         ...times(4, 'permit'),
-        'lock',
-        'restart',
-        ...(isInDialog ? [...others, 'leave'] : others),
+        ...['lock', 'restart', 'reload'],
+        ...(isInDialog ? [...others, 'leave'] : this.isUnknown() ? [] : others),
       ];
     }
+    if (this.isUnknown()) return ['answer', 'answer', 'reload', 'restart'];
     if (this.kind === 'decides' && status?.connected) {
       if (isLoading) return [...times(3, 'answer'), 'giveUp'];
       const ways = isInDialog ? ['leave', 'lock'] : ['restart', 'lock'];
+      ways.push('reload');
       return [...controls, ...controls, ...ways];
     }
     const always = [
-      ...'edit wait want open restart dismiss'.split(' '),
+      ...'edit wait want open restart reload dismiss'.split(' '),
       ...times(openai.waiting.length ? 12 : 0, 'answer'),
       ...times(this.isTyping ? 8 : 0, 'check'),
       ...controls,
@@ -108,7 +114,7 @@ export class Journey {
       if (this.kind === 'tries')
         return openai.waiting.length
           ? ['answer']
-          : [...times(8, 'want'), 'wait'];
+          : [...times(12, 'want'), 'wait', 'reload'];
       if (this.kind === 'writes') return [...always, 'wait', 'wait', 'wait'];
     }
     if (status?.pending) return [...always, ...times(12, 'visit'), 'lateVisit'];
@@ -128,6 +134,11 @@ export class Journey {
   }
   /** Whether the system asks somebody about what is secret. */
   isLocked = () => this.computer.keychain.waiting.length > 0;
+  /**
+   * Whether the original doesn't know yet who is signed in, because the system asks, or a window that has gone still works
+   * on the account. Ours shows what it knew before.
+   */
+  isUnknown = () => !this.theirs.account.status;
   /** Whether somebody signs out who has to wait for OpenAI. */
   isSigningOut = () =>
     this.openai.waiting.some(({ request }) => isRevoke(request));
@@ -359,15 +370,32 @@ export class Journey {
     this.theirs.close();
     await settle();
     this.openai.waiting = [];
-    const { keychain, settings } = this.computer;
+    const { keychain } = this.computer;
     keychain.waiting = [];
+    await this.showAgain(async () => {
+      keychain.asks = below(3) === 0;
+      await this.start();
+      keychain.asks = false;
+      await this.compare();
+    });
+  }
+  /** Somebody loads the window again. What is done for the account goes on to its end. */
+  reload() {
+    this.hasGivenUp = false;
+    this.hasReloaded = true;
+    return this.showAgain(() =>
+      this.both(
+        (theirs) => theirs.reload(),
+        (ours) => ours.reload()
+      )
+    );
+  }
+  /** Opens a window, and the same document there. */
+  async showAgain(open) {
     const { canFix } = this.theirs;
     this.screen.close();
-    await this.start();
-    // After a no, the original doesn't ask again at the next start. Ours looks without asking, so it may look again.
-    if (keychain.noReading && settings.get('chatgpt') === 'active')
-      settings.set('chatgpt', 'off');
-    if (!this.writing) return this.compare();
+    await open();
+    if (!this.writing) return;
     await this.tellDocument(canFix);
     await this.check();
   }
@@ -382,21 +410,30 @@ export class Journey {
   }
   seen() {
     const { theirs, ours, openai, screen, computer } = this;
+    const isUnknown = this.isUnknown();
     const issues = screen.doc ? screen.issues : [];
     const kept = theirs.kept();
     const fixes = computer.fixes();
     const profile = computer.secrets.get('chatgpt');
     const sent = (path) =>
       openai.waiting.filter(({ request }) => request.url.endsWith(path));
-    const started = (name) => ours.jobs.filter(({ job }) => job.$ === name);
+    const started = (name) =>
+      [...ours.orphans, ...ours.jobs].filter(
+        (one) => one.job.$ === name && one.isStarted
+      );
+    // Ours reads them again, and then doesn't know which ones were used since they were written.
+    const inOrder = (all) =>
+      this.hasReloaded
+        ? all?.toSorted((a, b) => (a.key < b.key ? -1 : 1))
+        : all;
     // Ours finds saved fixes at once, and the original after the new tokens. Who signs out loses them at once in ours, and
     // in the original once OpenAI has answered.
     const isLater = sent('/token').length || sent('/revoke').length;
     const marks = isLater ? [] : [...issues.keys()];
     return {
       theirs: {
-        html: theirs.page.html(),
-        controls: theirs.page.controls(),
+        html: isUnknown ? '' : theirs.page.html(),
+        controls: isUnknown ? [] : theirs.page.controls(),
         cards: marks.map((id) => cardOf(theirs.cards.get(issues[id])?.fix)),
         waiting: Object.values(PATHS).map((path) => sent(path).length),
         isLocked: this.isLocked(),
@@ -404,24 +441,28 @@ export class Journey {
         pages: computer.pages.theirs.map(pageOf),
         profile: kept.profile,
         hint: kept.hint,
-        fixes: fixes.theirs,
+        fixes: inOrder(fixes.theirs),
       },
       ours: {
-        html: ours.html(),
-        controls: ours.controls(),
+        html: isUnknown ? '' : ours.html(),
+        controls: isUnknown ? [] : ours.controls(),
         cards: marks.map((id) => cardFor(blood.card(ours.state, id))),
         waiting: Object.keys(PATHS).map((name) => started(name).length),
         isLocked: LOCKED.some((name) => started(name).length > 0),
         opened: computer.opened.ours,
         pages: computer.pages.ours.map(pageOf),
-        profile: profile && { ...JSON.parse(profile), cacheKey: undefined },
-        hint: computer.settings.get('chatgpt'),
-        fixes: fixes.ours,
+        profile: profile && without(JSON.parse(profile), 'cacheKey', 'build'),
+        hint: ours.build ? computer.settings.get('chatgpt') : undefined,
+        fixes: inOrder(fixes.ours),
       },
     };
   }
 }
 
+const without = (object, ...names) =>
+  Object.fromEntries(
+    Object.entries(object).filter(([name]) => !names.includes(name))
+  );
 function cardFor(card) {
   if (card?.$ === 'Fix') return card.draft;
   return card?.$ === 'Failed' ? { error: blood.textOf(card._0) } : card;
