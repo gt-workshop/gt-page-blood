@@ -34,6 +34,8 @@ export async function openBrowser(hosts = ['localhost', '127.0.0.1']) {
     headless: true,
     args: [
       '--disable-partial-raster',
+      // Linux moves the edges of letters onto pixels, and how far depends on what else is in the file of a font.
+      '--font-render-hinting=none',
       // What a screen reader gets. Otherwise the tree lacks what the browser has left out because it is out of sight.
       '--force-renderer-accessibility',
       `--host-resolver-rules=${rules.join(', ')}`,
