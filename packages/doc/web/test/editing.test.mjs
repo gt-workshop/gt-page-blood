@@ -1,6 +1,7 @@
 // Lets a person type, press keys and use the mouse in our view and in the original's, at random, and compares them after
 // each step: the document, what is selected, and the page.
 import { describe, test } from 'node:test';
+import { setTimeout as pause } from 'node:timers/promises';
 import { seedsOr } from '../../../../tools/bloodjs/test/seeds.mts';
 import { Chance } from '../../test/random.mjs';
 import { open, start } from './browsers.mjs';
@@ -146,13 +147,24 @@ async function writeFarAway(browser, both) {
       for (const write of WAYS[way]) await both.do(way, write, 300);
     }
 }
+/** So long may one document take, in milliseconds. Now and then WebKit stops answering for good. */
+const LONGEST = 120_000;
+/** Waits for something that is done with both pages, and says what was done last if that takes too long. */
+async function inTime(both, done) {
+  const stop = new AbortController();
+  const late = pause(LONGEST, undefined, { signal: stop.signal }).then(() => {
+    const story = both.story.slice(-15).join('\n  ');
+    throw new Error(`No answer after ${LONGEST} ms:\n  ${story}`);
+  });
+  await Promise.race([done, late]).finally(() => stop.abort());
+}
 /** Edits documents until none is left, and notes those that didn't come out the same. */
 async function editAll(browser, seeds, found, edit) {
   let both = await Both.open(browser, open, script);
   /** Edits a document, and gives what was wrong with it. Pages in which something was wrong aren't used again. */
   const attempt = async (own) => {
     try {
-      await edit(browser, both, own);
+      await inTime(both, edit(browser, both, own));
     } catch (error) {
       await both.close();
       both = await Both.open(browser, open, script);
