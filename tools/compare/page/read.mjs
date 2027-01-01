@@ -221,10 +221,16 @@ export function read({ noise, without, within }) {
       ['localStorage', localStorage],
       ['sessionStorage', sessionStorage],
     ])
-      for (const key of Object.keys(storage).sort())
+      for (const key of Object.keys(storage).sort()) {
+        const label = `${name} ${key}`;
         // ./store.mjs fills the storage with this, to see what happens when it is full.
-        if (key !== 'filler' && !RegExp(noise.accounts).test(key))
-          list.push([`${name} ${key}`, text(storage.getItem(key))]);
+        if (
+          key !== 'filler' &&
+          !RegExp(noise.accounts).test(key) &&
+          !noise.notes.includes(label)
+        )
+          list.push([label, text(storage.getItem(key))]);
+      }
     if (document.cookie) list.push(['cookie', document.cookie]);
     for (const { name, version } of await indexedDB.databases()) {
       const db = await new Promise((resolve, reject) => {

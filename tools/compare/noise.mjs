@@ -86,6 +86,9 @@ export const noise = {
     '/assets/celsus.png': '/celsus.png',
   },
 
+  /** What the new version notes only for itself: the fonts that it loads first the next time. */
+  notes: ['localStorage gt-page-fonts'],
+
   /** Stores that don't count while they are empty, because the new version makes them when it needs them. */
   emptyStores: ['gt-page-rules rules'],
 
