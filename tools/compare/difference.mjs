@@ -4,7 +4,12 @@ import { named } from './names.mjs';
 import { differ, FAINT } from './picture.mjs';
 
 /** What makes two lists of lines comparable, for parts in which something may differ that nobody notices. */
-const PAIRED = { page: named, frames: named, accessibility: spaced };
+const PAIRED = {
+  page: named,
+  frames: named,
+  clipboard: named,
+  accessibility: spaced,
+};
 /** A focus or a selection in a part that is left out of the run. */
 const isLeftOut = ([line]) => line === '(left out)';
 

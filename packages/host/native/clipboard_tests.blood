@@ -71,11 +71,61 @@ test "a picture by itself" {
             // Beside a text, nobody wants it.
             let _ = with_board(board, "$dot; board.setDataForType(dot, 'public.png'); board.setStringForType('A dot', 'public.utf8-plain-text')")?
             assert host.Clipboard.read()? == host.Clip { text: "A dot" }
-            // A file isn't a picture, and neither is something that only says so.
-            let _ = with_board(board, "board.clearContents; board.setStringForType('file:///System/Library/CoreServices/DefaultDesktop.heic', 'public.file-url')")?
-            assert host.Clipboard.read()? == host.Clip {}
+            // Something that only says so isn't one.
             let _ = with_board(board, "board.clearContents; board.setStringForType('GIF89a', 'com.compuserve.gif')")?
             assert host.Clipboard.read()? == host.Clip {}
         }
     }
+}
+
+/// What is at the start of each picture that became a PNG.
+priv const PNG: str = "data:image/png;base64,iVBORw0KGgo"
+/// Copies a file as the Finder does, with its name, and more of it.
+priv fn copy_file(path: str, more: str) -> str {
+    "board.clearContents; const file = $$.NSURL.fileURLWithPath('$path'); board.setStringForType(file.absoluteString, 'public.file-url'); board.setStringForType(file.lastPathComponent, 'public.utf8-plain-text'); $more"
+}
+
+@target(os: "macos")
+test "files that somebody has copied" {
+    provide { System, std.sys.Env.Snapshot, std.sys.Random.Live, std.sys.SystemFs, std.sys.SystemProcess } {
+        let board = new_board()?
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let (notes, dot) = (dir.join("notes.md")?, dir.join("dot.png")?)
+        std.sys.Fs.write(notes, [])?
+        std.sys.Fs.write(dot, std.enc.base64_decode_vec(DOT, .Standard)?)?
+        provide { Clipboard(board) } {
+            let _ = with_board(board, copy_file(notes, ""))?
+            assert host.Clipboard.read()? == host.Clip { text: "notes.md", has_files: true }
+            // What is in a picture's file, as long as nothing else is there.
+            let _ = with_board(board, copy_file(dot, ""))?
+            let bare = host.Clipboard.read()?
+            assert bare.text == "dot.png" && bare.has_files && bare.picture.starts_with(PNG) && bare.picture.len() < 2000
+            // The Finder copies the icon of a file with it.
+            let icon = "$$.NSData.dataWithContentsOfFile('/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/GenericDocumentIcon.icns')"
+            let _ = with_board(board, copy_file(dot, "board.setDataForType($icon, 'com.apple.icns')"))?
+            let found = host.Clipboard.read()?
+            assert found.has_files && found.picture.starts_with(PNG) && found.picture.len() > 10_000
+        }
+    }
+}
+
+/// A bitmap as it is on the clipboard of Windows: what it is, and then its lines from the lowest one on.
+priv fn bitmap(width: u32, height: u32, bits: u32, lines: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for n in [40u32, width, height, 1 | bits << 16, 0, 0, 0, 0, 0, 0] {
+        for i in 0u32..4 { out.push((n >> (i * 8) & 255).to_u8()) }
+    }
+    out.append_copy(lines)
+    out
+}
+test "a bitmap becomes a PNG" {
+    let all: Vec<(Vec<u8>, Vec<u8>)> = [
+        // A red point above a blue one, in lines of four bytes.
+        (bitmap(1, 2, 24, [255, 0, 0, 0, 0, 0, 255, 0]), [255, 0, 0, 255, 0, 0, 255, 255])
+        // A red one that says it can't be seen at all, as many programs do.
+        (bitmap(1, 1, 32, [0, 0, 255, 0]), [255, 0, 0, 255])
+    ]
+    for (data, pixels) in all { assert image.decode(as_png(data.clone()) ?? [], .{})?.pixels == pixels }
+    assert as_png([]) is .None && as_png([1, 2, 3]) is .None && as_png([137, 80, 78, 71, 13]) == .Some([137, 80, 78, 71, 13])
 }

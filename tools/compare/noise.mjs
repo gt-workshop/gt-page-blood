@@ -124,9 +124,6 @@ export const noise = {
    */
   noAttributes: '(?<=&quot;,)\\{\\}(?=[,\\]])',
 
-  /** Ids of elements in copied HTML. React makes them up, and they mean nothing to whoever pastes it. */
-  copiedIds: ' id="[^"]*"',
-
   /** White space between elements that only comes from how the source of a page is written. */
   between: '^\\s*\\n\\s*$',
 

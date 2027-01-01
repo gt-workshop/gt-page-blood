@@ -219,7 +219,9 @@ export function read({ noise, without, within }) {
       said.push(rect ? `caret at ${place(rect)}` : 'caret in an empty line');
     } else {
       said.push(quote(selected.toString()));
-      said.push(`from ${place(rects[0] ?? range.getBoundingClientRect())}`);
+      const { x, y, height } = rects[0] ?? range.getBoundingClientRect();
+      // How wide it is there only says how many texts a line is made of.
+      said.push(`from ${[x, y, height].map(round).join(' ')}`);
     }
     return said;
   }

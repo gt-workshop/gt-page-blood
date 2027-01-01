@@ -1,11 +1,11 @@
 // Everything there is to see, hear and find out about a page at one moment, as lines of text and a picture.
 import { noise } from './noise.mjs';
+import { readCopied } from './page/copied.mjs';
 
 const uuid = new RegExp(noise.uuids, 'g');
 const hashes = new RegExp(noise.hashes, 'g');
 const secrets = new RegExp(noise.secrets, 'g');
 const noAttributes = new RegExp(noise.noAttributes, 'g');
-const copiedIds = new RegExp(noise.copiedIds, 'g');
 const silent = noise.messages.map((text) => new RegExp(text));
 const repeated = noise.repeated.map((text) => new RegExp(text));
 /** Without the lines that have been there before, if that says nothing. */
@@ -66,6 +66,11 @@ export async function capture({
   });
   const copies = copied ? await clipboard.read() : [];
   if (copied) await page.bringToFront();
+  /** The editor writes what it copies itself, and Chrome writes what somebody has selected beside that. */
+  const linesOf = (type, text) =>
+    type === 'text/html' && !text.includes('data-pm-slice')
+      ? page.evaluate(readCopied, { html: text, noise })
+      : text.replace(noAttributes, 'null');
   const files = await Promise.all(downloads.splice(0));
 
   const parts = {
@@ -83,9 +88,13 @@ export async function capture({
     messages: [...log.splice(0), ...hints]
       .filter((text) => !silent.some((p) => p.test(text)))
       .toSorted((a, b) => (kind(a) < kind(b) ? -1 : kind(a) > kind(b) ? 1 : 0)),
-    clipboard: copies.flatMap(([type, text]) =>
-      block(type, type === 'text/html' ? cleaned(text) : text)
-    ),
+    clipboard: (
+      await Promise.all(
+        copies.map(async ([type, text]) =>
+          block(type, await linesOf(type, text))
+        )
+      )
+    ).flat(),
     files: files.flatMap(([file, text]) => block(file, text)),
   };
   return {
@@ -130,10 +139,6 @@ function inOrder(asked) {
   }
   return ordered.flat();
 }
-
-/** Copied HTML, without what means nothing in it. */
-const cleaned = (html) =>
-  html.replace(noAttributes, 'null').replace(copiedIds, '');
 
 /** Messages come in on several ways, so only the order of those of one kind is certain. */
 const kind = (message) => message.split(':', 1)[0];

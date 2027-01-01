@@ -473,11 +473,8 @@ export const scenes = [
     name: 'their controls come on the way down',
     stored: { documents: many() },
     async play({ scroll, capture }) {
-      const middle = { x: 640, y: 400 };
-      await scroll(middle, 900, { times: 3 });
-      await capture('some way down');
-      await scroll(middle, 30_000);
-      await capture('at the end');
+      await scroll({ x: 640, y: 400 }, 900, { times: 3 });
+      await capture();
     },
   },
   {
@@ -490,8 +487,9 @@ export const scenes = [
     async play({ scroll, capture }) {
       const middle = { x: 640, y: 400 };
       await scroll(middle, 30_000);
+      await capture('at the end');
       await scroll(middle, -2000);
-      await capture();
+      await capture('on the way up');
     },
   },
   {

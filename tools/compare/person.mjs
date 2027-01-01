@@ -169,6 +169,29 @@ export function person({
     for (const name of names?.toReversed() ?? []) await keyboard.up(keys(name));
   }
 
+  /**
+   * Lets the window have the keys or not. Without a window on the screen, the browser only takes them away from one that
+   * is minimized, which still shows everything here.
+   */
+  async function turn(isOn) {
+    const { windowId } = await devtools.send('Browser.getWindowForTarget');
+    await devtools.send('Browser.setWindowBounds', {
+      windowId,
+      bounds: { windowState: isOn ? 'normal' : 'minimized' },
+    });
+    await devtools.send('Emulation.setFocusEmulationEnabled', {
+      enabled: isOn,
+    });
+    const started = performance.now();
+    while ((await page.evaluate(() => document.hasFocus())) !== isOn) {
+      if (performance.now() - started > PATIENCE)
+        throw new Error(
+          `The window ${isOn ? 'has no' : 'still has the'} focus`
+        );
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  }
+
   async function press(at, { times = 1, button = 'left', holding: held } = {}) {
     await holding(held, async () => {
       await mouse.move(at.x, at.y);
@@ -344,6 +367,12 @@ export function person({
     /** Writes with an input method, as for Japanese: each text replaces the one before, and the last one stays. */
     async compose(...texts) {
       const last = texts.pop();
+      await steps.beginToCompose(...texts);
+      await devtools.send('Input.insertText', { text: last });
+      await after();
+    },
+    /** The same without an end, so the last text can still become another one. */
+    async beginToCompose(...texts) {
       for (const text of texts) {
         await devtools.send('Input.imeSetComposition', {
           text,
@@ -352,8 +381,6 @@ export function person({
         });
         await time.pass(KEY);
       }
-      await devtools.send('Input.insertText', { text: last });
-      await after();
     },
 
     /** Replaces what is in a field. */
@@ -479,9 +506,20 @@ export function person({
       await after(options);
     },
 
-    /** Comes back to the window from another program, such as the browser in which something had to be done. */
+    /** Goes to another program. The window stays where it is and shows everything, but the keys go elsewhere now. */
+    async goAway(options) {
+      await turn(false);
+      await after(options);
+    },
+
+    /**
+     * Comes back to the window from another program, such as the browser in which something had to be done. Without
+     * `goAway` before it, the page only hears of it.
+     */
     async comeBack(options) {
-      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      if (await page.evaluate(() => document.hasFocus()))
+        await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      else await turn(true);
       await after(options);
     },
 

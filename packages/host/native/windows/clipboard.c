@@ -53,10 +53,18 @@ uint64_t gt_clip_take(const uint8_t *name, size_t name_size) {
   CloseClipboard();
   return (uint64_t)(uintptr_t)clip;
 }
-// The same for a picture as PNG, which is the only format then. Returns 0 when there is none.
+// Whether somebody has copied files. Programs say that in one of these ways.
+bool gt_clip_has_files(const uint8_t *name, size_t size) {
+  (void)name; (void)size;
+  return IsClipboardFormatAvailable(CF_HDROP) || IsClipboardFormatAvailable(RegisterClipboardFormatW(L"FileNameW")) ||
+         IsClipboardFormatAvailable(RegisterClipboardFormatW(L"FileName"));
+}
+// The same for a picture, which is the only format then: a PNG, or a bitmap when nobody has copied one. Returns 0 when there is
+// neither.
 uint64_t gt_clip_take_picture(const uint8_t *name, size_t name_size) {
   (void)name; (void)name_size;
-  UINT format = RegisterClipboardFormatW(L"PNG");
+  UINT png = RegisterClipboardFormatW(L"PNG");
+  UINT format = IsClipboardFormatAvailable(png) ? png : CF_DIB;
   if (!IsClipboardFormatAvailable(format) || !open_clipboard(NULL)) return 0;
   struct clip *clip = calloc(1, sizeof *clip);
   HGLOBAL found = clip ? GetClipboardData(format) : NULL;
