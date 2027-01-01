@@ -41,6 +41,8 @@ pub enum DialogMsg {
     Restored { id: str, version: library.Document }
     /// A document is gone. `other` is the one that takes its place when it was the last.
     Deleted { id: str, other: Option<library.Document> }
+    /// It is still there, and this is why.
+    Undeleted { id: str, problem: str }
     /// It isn't empty after all, so the person has to decide.
     Confirm(str)
 }
@@ -55,8 +57,10 @@ priv fn ask_name(mut s: page.State, id: str) {
 
 /// Asks before a document is deleted, unless there is nothing in it.
 priv fn ask_delete(mut s: page.State, id: str, mut c: view.Commands<page.Msg, page.Job>) {
-    if s.files.entry(id) is .Some(e) {
-        if e.is_blank { delete(s, id, false, mut c) } else { s.files.dialog = .Some(.Delete(Deletion { id: id.clone() })) }
+    let .Some(e) = s.files.entry(id) else { return }
+    if !e.is_blank { s.files.dialog = .Some(.Delete(Deletion { id: id.clone() })) } else if s.files.deleting.is_empty() {
+        s.files.deleting = id.clone()
+        delete(s, id, false, mut c)
     }
 }
 
@@ -82,13 +86,17 @@ priv fn on_dialog(mut s: page.State, move msg: DialogMsg, mut c: view.Commands<p
         .Restored { id, version } => {
             change(mut s, id, mut c) { mut document =>
                 document.title = version.title.clone()
-                document.content = version.content.clone()
+                document.write(version.content.clone())
             }
-            s.files.starts += 1
+            s.files.generation += 1
             s.files.dialog = .None
         }
         .Deleted { id, other } => remove(mut s, id, move other, mut c)
-        .Confirm(id) => s.files.dialog = .Some(.Delete(Deletion { id }))
+        .Undeleted { id, problem } => keep(mut s, id, problem)
+        .Confirm(id) => {
+            s.files.deleting = ""
+            s.files.dialog = .Some(.Delete(Deletion { id }))
+        }
     }
 }
 
@@ -124,10 +132,15 @@ priv fn submit(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
 
 /// Says in the dialog that something didn't work, or below everything else when no dialog is about it.
 priv fn fail_with(mut s: page.State, problem: str) {
-    match s.files.dialog {
-        .Some(.Delete(d)) => s.files.dialog = .Some(.Delete(Deletion { is_busy: false, problem: problem.clone(), ..d.clone() }))
-        .Some(.History(d)) => s.files.dialog = .Some(.History(Versions { problem: problem.clone(), ..d.clone() }))
-        _ => s.problem = problem.clone()
+    if s.files.dialog is .Some(.History(d)) { s.files.dialog = .Some(.History(Versions { problem: problem.clone(), ..d.clone() })) } else { s.problem = problem.clone() }
+}
+/// The same for a document that wasn't deleted. One that was empty has no dialog.
+priv fn keep(mut s: page.State, id: str, problem: str) {
+    if s.files.deleting == id {
+        s.files.deleting = ""
+        s.problem = problem.clone()
+    } else if s.files.dialog is .Some(.Delete(d)) && d.id == id {
+        s.files.dialog = .Some(.Delete(Deletion { is_busy: false, problem: problem.clone(), ..d.clone() }))
     }
 }
 
@@ -140,14 +153,13 @@ priv fn restore(s: page.State, at: u64, mut c: view.Commands<page.Msg, page.Job>
 /// Changes a document and saves it.
 pub fn change(mut s: page.State, id: str, mut c: view.Commands<page.Msg, page.Job>, edit: |mut library.Document| -> ()) {
     let at = s.files.place_of(id) ?? return
-    let document = s.files.entries[at].document.clone()
-    edit(mut document)
-    save(mut s, document, mut c)
-    s.files.entries[at] = library.Entry.of(move document)
+    s.files.entries[at].change(edit)
+    save(mut s, s.files.entries[at].document.clone(), mut c)
 }
 
 /// Takes a document off the list after it was deleted, and opens the next one if it was open.
 priv fn remove(mut s: page.State, id: str, move other: Option<library.Document>, mut c: view.Commands<page.Msg, page.Job>) {
+    if s.files.deleting == id { s.files.deleting = "" }
     s.files.saving.open.retain { attempt => attempt.id != id }
     if !s.files.folder_of(id).is_empty() {
         library.move_to_folder(mut s.files.folders, id, "")
@@ -156,7 +168,7 @@ priv fn remove(mut s: page.State, id: str, move other: Option<library.Document>,
     s.files.entries.retain { e => e.document.id != id }
     if move other is .Some(document) && s.files.entries.is_empty() { s.files.entries.push(library.Entry.of(move document)) }
     keep_order(s, mut c)
-    if s.files.active == id { open(mut s, s.files.entries[0].document.id.clone(), mut c) } else if s.files.dialog is .Some(.Delete(_)) { s.files.dialog = .None }
+    if s.files.active == id { open(mut s, s.files.entries[0].document.id.clone(), mut c) } else if s.files.dialog is .Some(.Delete(d)) && d.id == id { s.files.dialog = .None }
 }
 
 // What they show.

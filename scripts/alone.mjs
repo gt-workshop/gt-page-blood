@@ -141,7 +141,8 @@ for (const [path, data] of committed('tools/bloodjs'))
 for (const path of ['blood-lint.json', 'scripts/check-blood.mjs'])
   put(path, readFileSync(join(root, path)));
 const lock = readFileSync(join(root, 'package.lock'), 'utf8');
-put('package.lock', Buffer.from(hasUi ? lockWithout(lock) : lock));
+// Without `ui`, which comes from our own folder, or isn't used and then has no grant.
+put('package.lock', Buffer.from(lockWithout(lock)));
 if (hasUi) layOut(join(stage, 'ui'));
 // Tests compare with the original's libraries, which are installed here.
 for (const path of ['node_modules', 'apps'])
