@@ -1,0 +1,161 @@
+/// The line to servers: the system's own client for requests, and the thread that it works in.
+namespace host.native
+
+struct Line {
+    /// What the C code has for it.
+    priv net: u64
+    priv bell: Bell
+    priv habits: Habits
+}
+/// What a test does differently.
+struct Habits {
+    /// A property list in place of the person's proxy settings.
+    proxies: str = ""
+    /// One more authority for certificates, as PEM.
+    trusted: str = ""
+    /// An address that counts as one on the open web.
+    open: str = ""
+    /// How long connections are kept while nobody asks for anything. Most servers close them after a minute.
+    idle_ms: u32 = 50000
+}
+
+fn Line.new(habits: Habits) -> Line needs { System } {
+    Line { net: System.net_new(habits.proxies, habits.trusted, habits.idle_ms), bell: Bell.new(), habits: habits.clone() }
+}
+/// Starts its thread, which sleeps until the first request. Without one every request fails.
+fn start_line(line: Line) -> std.sync.Mutex<Option<std.sys.Thread<()>>> needs { System, std.sys.Threads } {
+    match std.sys.Thread.spawn(Crew { net: line.net, bell: line.bell.share() }, { move crew => crew.work() }) {
+        .Ok(thread) => std.sync.Mutex.new<Option<std.sys.Thread<()>>>(.Some(move thread))
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            let Crew { bell, .. } = move arg
+            bell.release()
+            System.net_stop(line.net)
+            std.sync.Mutex.new<Option<std.sys.Thread<()>>>(.None)
+        }
+    }
+}
+fn hang_up(move thread: std.sync.Mutex<Option<std.sys.Thread<()>>>, move line: Line) needs { System } {
+    System.net_stop(line.net)
+    if std.sync.Mutex.into_inner(move thread) is .Some(t) { std.sys.Thread.join(move t) }
+    let Line { net, bell, .. } = move line
+    bell.release()
+    System.net_free(net)
+}
+priv struct Crew { net: u64, bell: Bell }
+priv fn Crew.work(move c: Crew) needs { System } {
+    let Crew { net, bell } = move c
+    while System.net_turn(net) { bell.ring() }
+    bell.release()
+}
+
+// How far a request is, and the parts of its answer, in the numbers of the C code.
+priv const WAITING: i32 = 0
+priv const WHOLE: i32 = 1
+priv const TOO_LONG: i32 = 2
+priv const STRANGER: i32 = 3
+priv const BROKEN: i32 = 4
+priv const HEAD: i32 = 0
+priv const BODY: i32 = 1
+priv const PROBLEM: i32 = 2
+priv const IN_PIECES: u32 = 1
+priv const STRAIGHT: u32 = 2
+
+/// How a request is followed.
+@derive(Copy)
+struct Course {
+    /// When its time is over, on [[std.sync.wait_clock_ns]].
+    until: Option<u64>
+    /// Whether the answer is looked at as it comes.
+    in_pieces: bool
+}
+
+/// Asks one server. An answer that points to another address counts from its head on.
+fn Line.ask(line: Line, r: host.Request, url: urls.Url, course: Course, last: |str| -> bool) -> host.Response needs { System } fails { host.NoAnswer } {
+    let only = ""
+    loop {
+        try { return line.ask_once(r, url, course, last, only)? } catch {
+            // The client knows an address only once it connects. When this one is fine, it may go there.
+            Stranger { address } => {
+                if only != "" || !host.is_public(address) && address != line.habits.open { fail .Unreachable { detail: "This server isn't on the open web" } }
+                only = address
+            }
+            _ => ?
+        }
+    }
+}
+/// The server has this address, and the request wasn't sent.
+priv struct Stranger { address: str }
+
+priv fn Line.ask_once(line: Line, r: host.Request, url: urls.Url, course: Course, last: |str| -> bool, only: str) -> host.Response needs { System } fails { host.NoAnswer, Stranger } {
+    let flags = if course.in_pieces { IN_PIECES } else { 0 } + if r.public_only { STRAIGHT } else { 0 }
+    let id = System.net_ask(line.net, write_asked(r, url), r.body, only, r.most.to_u64(), flags)
+    defer System.net_end(id)
+    let tail = Tail.new()
+    let step = WAITING
+    while step == WAITING {
+        let size: u64 = 0
+        let is_news = line.bell.wait(course.until) {
+            step = System.net_look(id, mut size)
+            step != WAITING || course.in_pieces && size > tail.body.len()
+        }
+        if !is_news {
+            if course.until is .Some(time) && time_left(time) == 0 { fail host.NoAnswer.Late }
+            fail host.NoAnswer.Unreachable { detail: "It was stopped" }
+        }
+        tail.body.push_bytes(read_part(id, BODY, tail.body.len()))
+        if course.in_pieces && tail.has_last(last) { break }
+    }
+    if step == STRANGER { fail Stranger { address: read_text(id, PROBLEM) } }
+    let (status, headers) = read_told(read_text(id, HEAD))
+    if !points_on(status) {
+        if step == TOO_LONG { fail host.NoAnswer.TooLong }
+        if step == BROKEN { fail host.NoAnswer.Unreachable { detail: read_text(id, PROBLEM) } }
+    }
+    answer_of(status, headers, tail.body)
+}
+/// A part of the answer, from this place on.
+priv fn read_part(id: u64, part: i32, from: u64) -> Vec<u8> needs { System } {
+    let none: Vec<u8> = []
+    let size = System.net_read(id, part, 0, mut none)
+    let out = Vec.zeroed_u8(size - std.num.min(from, size))
+    let _ = System.net_read(id, part, from, mut out)
+    out
+}
+priv fn read_text(id: u64, part: i32) -> str needs { System } { std.text.from_utf8_lossy(read_part(id, part, 0)) }
+/// Whether an answer with this status points to another address.
+fn points_on(status: u32) -> bool { [301u32, 302, 303, 307, 308].any({ own => own == status }) }
+
+priv const MARK: [u8; 3] = [0xEF, 0xBB, 0xBF]
+priv fn answer_of(status: u32, move headers: Vec<(str, str)>, body: Vec<u8>) -> host.Response {
+    let has_mark = std.bytes.starts_with(body, MARK)
+    let bytes = body[if has_mark { 3 } else { 0 }..body.len()]
+    let text = (try std.text.from_utf8_slice(bytes)).ok()
+    host.Response { status, headers, is_utf8: text.is_some(), body: text ?? std.text.from_utf8_lossy(bytes), has_mark }
+}
+
+/// The end of a stream of events while it grows.
+priv struct Tail {
+    body: Vec<u8> = []
+    events: host.Events = host.Events.new()
+    /// Where the line begins that isn't whole yet, and how much of the body was searched for its end.
+    line: u64 = 0
+    searched: u64 = 0
+}
+priv fn Tail.new() -> Tail { Tail {} }
+/// Whether the event that `last` says yes to has come. Then the body ends there.
+priv fn Tail.has_last(mut t: Tail, last: |str| -> bool) -> bool {
+    if t.line == 0 && std.bytes.starts_with(t.body, MARK) { t.line = 3 }
+    loop {
+        let end = std.bytes.find_byte(t.body, std.num.max(t.line, t.searched), t.body.len(), '\n')
+        t.searched = end
+        if end == t.body.len() { return false }
+        let text = std.text.from_utf8_lossy(t.body[t.line..end + 1])
+        t.line = end + 1
+        t.searched = t.line
+        if t.events.take(text).any({ data => last(data) }) {
+            t.body.truncate(t.line)
+            return true
+        }
+    }
+}

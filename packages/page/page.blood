@@ -8,18 +8,20 @@ pub struct State {
     pub files: page.files.State = .{}
     pub editor: page.editor.State = .{}
     pub installer: page.installer.State = .{}
-    pub chatgpt: page.connections.chatgpt.State = .{}
+    /// The accounts that only the app has. [[page.connections.add]] makes them.
+    pub chatgpt: Option<chatgpt.State> = .None
+    pub pangram: Option<pangram.State> = .None
     pub ui: page.ui.State = .{}
     /// The time in milliseconds since 1970. Each platform sets it before something happens.
     pub now: u64 = 0
-    /// The same by a clock that nobody can set, in nanoseconds since any moment. See [[host.Moment]].
-    pub ticks: u64 = 0
     /// What the keys are like.
     pub platform: doc.Platform = .Mac
     /// What went wrong, for a message below everything else.
     pub problem: str = ""
     /// Whether it runs without the accounts and editors that someone added, because one of them may be broken.
     pub is_safe: bool = false
+    /// Whether it is inside of another page, where it can't open windows.
+    pub is_framed: bool = false
 }
 
 pub enum Msg {
@@ -33,6 +35,7 @@ pub enum Msg {
     Editor(page.editor.Msg)
     Installer(page.installer.Msg)
     Chatgpt(chatgpt.Msg)
+    Pangram(pangram.Msg)
     /// Says what went wrong.
     Warn(str)
     DismissWarning
@@ -45,7 +48,7 @@ pub enum Job {
     Files(page.files.Job)
     /// What only the view of the document can do, which isn't done here.
     Document(page.editor.Ask)
-    /// What only the app can do, by [[page.connections.perform]].
+    /// The work of an account that only the app has. Its shell does it with [[page.connections.perform]].
     Account(page.connections.Job)
     /// Starts over, as if someone had just opened GT Page.
     Reload
@@ -62,9 +65,7 @@ pub fn perform(move job: Job) -> Msg needs { library.Store, host.Settings, host.
 }
 
 /// The state at the start, in a window of this width. Nothing happens until it hears [[Msg.Start]].
-pub fn start(window: f64, is_safe: bool) -> State needs { host.Settings } {
-    State { frame: page.frame.State.read(window), chatgpt: page.connections.chatgpt.State.new(is_safe), is_safe }
-}
+pub fn start(window: f64, is_safe: bool) -> State needs { host.Settings } { State { frame: page.frame.State.read(window), is_safe } }
 
 pub fn on(mut s: State, move msg: Msg, mut c: view.Commands<Msg, Job>) {
     if !(msg is .Editor(.Edit(_))) { page.editor.settle(mut s, mut c) }
@@ -72,14 +73,15 @@ pub fn on(mut s: State, move msg: Msg, mut c: view.Commands<Msg, Job>) {
         .Nothing => ()
         .Start => {
             c.run(.Files(.Load))
-            page.connections.start(mut s, mut c)
+            if is_app() { page.connections.chatgpt.on(mut s, .Start, mut c) }
         }
         .Ui(own) => page.ui.on(mut s.ui, move own, mut c)
         .Frame(own) => page.frame.on(mut s, move own, mut c)
         .Files(own) => page.files.on(mut s, move own, mut c)
         .Editor(own) => page.editor.on(mut s, move own, mut c)
         .Installer(own) => page.installer.on(mut s.installer, own)
-        .Chatgpt(own) => page.connections.chatgpt.on(mut s, move own, mut c)
+        .Chatgpt(own) => if is_app() { page.connections.chatgpt.on(mut s, move own, mut c) }
+        .Pangram(own) => if is_app() { page.connections.pangram.on(mut s, move own, mut c) }
         .Warn(problem) => s.problem = problem
         .DismissWarning => s.problem = ""
     }
@@ -88,7 +90,9 @@ pub fn on(mut s: State, move msg: Msg, mut c: view.Commands<Msg, Job>) {
 }
 
 /// Whether a dialog is in front of everything else.
-pub fn State.has_dialog(s: State) -> bool { s.files.dialog is .Some(_) || s.frame.settings.is_open || s.installer.guide is .Some(_) }
+pub fn State.has_dialog(s: State) -> bool {
+    s.files.dialog is .Some(_) || s.frame.settings.is_open || s.installer.guide is .Some(_) || page.connections.has_dialog(s)
+}
 
 /// Whether this is the app. A website can't keep an account of ChatGPT, GitHub or Pangram safe, so it has less.
 /// js: IS_APP

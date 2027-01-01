@@ -2,11 +2,12 @@
 import * as checked from 'ours/checked';
 import * as fast from 'ours/fast';
 import { Chance } from './chance.mjs';
+import { copy, paste } from './clipboard.mjs';
 import { read } from './read.mjs';
 import { styles } from './styles.mjs';
 import { write } from './write.mjs';
 
-const all = { styles, read, write };
+const all = { styles, read, write, copy, paste };
 
 /**
  * Runs a check `often` times, each with a seed of its own. It gets chance, and a function that asks our code. Gives some
