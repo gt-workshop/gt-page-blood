@@ -67,9 +67,14 @@ pub fn Screen.size(s: Screen) -> styles.Window {
 }
 /// What goes on with the elements, as the stylesheet sees it.
 fn Screen.goes_on(s: Screen) -> styles.Now {
+    let by_finger = s.pressed_by_finger()
+    let by_pointer = if by_finger == view.NOWHERE { s.mouse.pressed } else { by_finger }
+    let pressed = if s.controls.held_down == view.NOWHERE { by_pointer } else { s.controls.held_down }
     styles.Now {
         hover: s.elements.node(s.mouse.hover)
-        press: s.elements.node(if s.controls.held_down == view.NOWHERE { s.mouse.pressed } else { s.controls.held_down })
+        press: s.elements.node(pressed)
+        hover_for: s.elements.node(s.control_labeled_around(s.mouse.hover))
+        press_for: s.elements.node(s.control_labeled_around(pressed))
         // Nothing looks like that while somebody works in another window.
         focus: if s.controls.is_away { view.NOWHERE } else { s.elements.node(s.focus.at) }
         shows_focus: s.focus.is_shown
@@ -99,7 +104,7 @@ pub fn Screen.settle(mut s: Screen) needs { lines.Measure } {
         }
     }
     s.stale = .Paint
-    s.note_scrolled_back()
+    s.note_self_scrolled()
 }
 
 /// The nodes that guests fill.
@@ -112,7 +117,12 @@ pub fn Screen.guest_place(s: Screen, node: u32) -> Option<Place> {
     if i == view.NOWHERE { return .None }
     let at = p.room(s.looks, i).moved(0.0, -s.shifted)
     let seen = at.shared(p.window_of(s.looks, i, paint.rect(0.0, 0.0, s.window.width, s.window.height)))
-    .Some(Place { name: s.tree.nodes[node.to_u64()].name.clone(), at, seen })
+    .Some(Place { name: s.tree.nodes[node.to_u64()].name.clone(), at, seen, above: margin_above(p, node) })
+}
+/// The margin of a guest that the layout has left above it.
+priv fn margin_above(p: layout.Plan, node: u32) -> f64 {
+    let i = p.box_of(node)
+    if i != view.NOWHERE && p.boxes[i.to_u64()].holds is .Guest(n) { p.things[n.to_u64()].above } else { 0.0 }
 }
 /// How wide a guest is now, if nobody has asked yet how high that makes it, or if something in it has another size now.
 fn Screen.width_to_ask(mut s: Screen, node: u32, place: Place) -> Option<f64> {
@@ -122,16 +132,17 @@ fn Screen.width_to_ask(mut s: Screen, node: u32, place: Place) -> Option<f64> {
 }
 /// Takes in how high a guest is. Everything gets its place again if that is new.
 fn Screen.fit_guest(mut s: Screen, node: u32, width: f64, height: f64) needs { lines.Measure } {
-    let now = Fitted { width, height, below: std.mem.replace(mut s.below, 0.0) }
+    let (above, below) = s.left_around.take() ?? (0.0, 0.0)
+    let now = Fitted { width, height, above, below }
     let known = s.guests.lookup(s.elements.of(node)) ?? Fitted {}
     let _ = s.guests.put(s.elements.of(node), now)
-    s.layout.set_guest(node, height, now.below)
-    if known.height == height && known.below == now.below { return }
+    s.layout.set_guest(node, height, above, below)
+    if known == (Fitted { width: known.width, ..now }) { return }
     // The layout takes back what is scrolled beyond the new end. What somebody sees has to follow its blocks before that, or a
     // page that was at its end goes up twice.
     s.take_shift(false)
     s.layout.run(mut s.looks, mut s.scene, s.tree, s.goes_on(), s.size(), true)
-    s.note_scrolled_back()
+    s.note_self_scrolled()
 }
 
 /// Paints everything but the guests, and says where those are.
@@ -145,7 +156,8 @@ fn Screen.paint(mut s: Screen) -> Vec<Gap> needs { lines.Measure } {
         p.paint(mut c) { mut c, hole =>
             let n = own.tree.nodes[hole.node.to_u64()]
             if !n.foreign { return own.paint(mut c, hole) }
-            gaps.push(Gap { place: Place { name: n.name.clone(), at: hole.at, seen: hole.at.shared(hole.seen) }, at: c.marks.len() })
+            let place = Place { name: n.name.clone(), at: hole.at, seen: hole.at.shared(hole.seen), above: margin_above(p.plan, hole.node) }
+            gaps.push(Gap { place, at: c.marks.len() })
         }
     }
     s.stale = .Nothing
@@ -156,7 +168,7 @@ fn Screen.paint(mut s: Screen) -> Vec<Gap> needs { lines.Measure } {
 fn Screen.paint_with(mut s: Screen, how: |layout.Painter, Own, mut paint.Canvas| -> ()) {
     let (open, fading, window, painted, bars) = (s.nodes_in_front(), s.fading_lists(), s.size(), s.painted(), s.bars_now())
     let selection: Option<layout.Selection> = if s.selected() is .Some(all) {
-        .Some(.{ all: s.layout.plan().trimmed(s.tree, all), is_active: painted.is_active })
+        .Some(.{ all: s.layout.plan().trimmed(s.tree, all), colors: painted.selected })
     } else { .None }
     let tree: view view.Tree = s.tree
     let looks: view styles.Page = s.looks
@@ -208,9 +220,11 @@ pub fn Screen.is_behind(s: Screen) -> bool { !s.is_shown || !(s.stale is .Nothin
 /// Shows the canvas, unless the window has it already. Says whether it has done that.
 fn Screen.present(mut s: Screen) -> bool needs { std.sys.Fs, ui.WindowHost } {
     s.show_cursor()
-    if s.is_shown { return false }
+    // A GIF can need its next frame while everything else stays as it is.
+    let is_due = s.window.next_frame() is .Some(at) && at <= s.now
+    if s.is_shown && !is_due { return false }
     s.is_shown = true
-    s.window.show(s.canvas, s.moves())
+    s.window.show(s.canvas, s.moves(), s.now)
     if s.window.tells_when_free { s.given_at = .Some(s.now) }
     if std.mem.replace(mut s.ends_composing, false) { let _ = s.window.ui.set_ime_cursor(ui.ImeCursor.inactive()) }
     let _ = s.window.ui.set_ime_cursor(s.ime_cursor())

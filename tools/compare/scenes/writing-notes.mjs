@@ -308,6 +308,18 @@ export const scenes = [
     },
   },
   {
+    // The margin of the paragraph in it is above the document then.
+    name: 'a quotation comes first',
+    stored: {
+      documents: library({
+        content: [
+          quote(p('The letter was written by the keeper.')),
+          p('The boats moved slowly.'),
+        ],
+      }),
+    },
+  },
+  {
     name: 'no suggestions',
     stored: { documents: few() },
   },

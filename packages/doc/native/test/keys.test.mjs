@@ -1,7 +1,7 @@
 // Presses keys at random in the original's view, in Chrome, and plays the same once more with our rules, which are told
 // where Chrome has the text. Everything has to be the same after every key: the document, the selection and the marks.
 import { test } from 'node:test';
-import { keyOf, press } from '../../../typing/test/keys.mjs';
+import { keyHere, keyOf, press } from '../../../typing/test/keys.mjs';
 import { Chance } from '../../test/random.mjs';
 import { start } from '../../web/test/browsers.mjs';
 import { bundle } from './build.mjs';
@@ -25,13 +25,14 @@ async function record(browser, script, own, hasTables) {
     const step = await page.evaluate(() => globalThis.tests.look());
     steps.push(step);
     const key = only ? c.pick(only) : randomKey(c);
-    if (c.is(0.15) || isOdd(key, step))
+    const here = only ? key : keyHere(key);
+    if (c.is(0.15) || isOdd(key, step) || isOdd(here, step))
       step.set = await page.evaluate(
         (own) => globalThis.tests.select(own),
         c.below(2 ** 32)
       );
     else {
-      step.key = keyOf(key);
+      step.key = keyOf(here);
       await press(page, devtools, step.key);
     }
   }

@@ -56,7 +56,7 @@ void gt_app_suggest(uint64_t window, const uint8_t *text, size_t size, double x,
 int32_t gt_app_said(uint64_t window) { return (void)window, 0; }
 bool gt_app_withdraw(uint64_t window) { return (void)window, true; }
 
-// Programs draw these themselves here.
+// Our window shows by itself what there is to say about what is below the pointer. See `Screen.show_tips`.
 void gt_app_hint(uint64_t window, const uint8_t *text, size_t size) { (void)window, (void)text, (void)size; }
 
 void gt_app_wake(void) { blood_linux_wake_ui(); }
@@ -74,6 +74,8 @@ void gt_app_frame(uint64_t window, double width, double height, double least_wid
 void gt_app_front(uint64_t window) { blood_ui_set_visible(window, 1); }
 // `ui` doesn't know when the desktop has put it away.
 bool gt_app_is_seen(uint64_t window) { return (void)window, true; }
+// Only videos ask for that, and nobody plays them here yet.
+bool gt_app_fills_screen(uint64_t window) { return (void)window, false; }
 // Whether the computer has a connection: an address on something else than itself.
 bool gt_app_is_online(void) {
   struct ifaddrs *all;

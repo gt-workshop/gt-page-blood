@@ -38,6 +38,8 @@ const TRIM_MS = 10 * 60 * 1000;
 const MOST_GB = 20;
 /** Stands for the folder that somebody asked for. */
 const OUT = '\0';
+/** What a build is called where it is kept. On Windows, Blood adds an ending to the name of a program that has none. */
+const MADE = process.platform === 'win32' ? 'out.exe' : 'out';
 
 /**
  * Builds in the workspace `cwd`, as `compiler` with `args` would. Gives what the compiler says, or fails as it does, with
@@ -61,7 +63,7 @@ export function build(compiler, args, { cwd = process.cwd() } = {}) {
   const now = new Date();
   utimesSync(kept, now, now);
   mkdirSync(dirname(out), { recursive: true });
-  cpSync(join(kept, 'out'), out, {
+  cpSync(join(kept, MADE), out, {
     recursive: true,
     mode: constants.COPYFILE_FICLONE,
   });
@@ -71,8 +73,9 @@ export function build(compiler, args, { cwd = process.cwd() } = {}) {
 function make(compiler, args, at, cwd, kept) {
   const own = mkdtempSync(join(cache, 'new-'));
   try {
-    const said = run(compiler, args.toSpliced(at, 1, join(own, 'out')), cwd);
-    writeFileSync(join(own, 'said'), said.replaceAll(join(own, 'out'), OUT));
+    const made = join(own, MADE);
+    const said = run(compiler, args.toSpliced(at, 1, made), cwd);
+    writeFileSync(join(own, 'said'), said.replaceAll(made, OUT));
     renameSync(own, kept);
   } catch (problem) {
     rmSync(own, { recursive: true, force: true });

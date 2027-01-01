@@ -41,6 +41,8 @@ test('the notes of everybody whose work is in the app come along', () => {
     ['Blood.txt', /Licen[cs]e/],
     ['Unicode.txt', /UNICODE/],
     ['lines.txt', /./],
+    // Chinese and Japanese words come from two lists, and those of Lao and Burmese from one each.
+    ['segments.dictionaries.txt', /cjdict[^]*ipadic[^]*laodict[^]*burmesedict/],
   ] as const)
     assert.match(read(`licenses/${name}`), says, name);
   for (const name of ['fonts/Katagami-OFL.txt', 'signin/fonts/Inter-OFL.txt'])

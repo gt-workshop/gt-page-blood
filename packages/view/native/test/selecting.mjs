@@ -48,6 +48,7 @@ const CSS = `
   .line { display: inline-block }
   .block { display: block }
   .some { user-select: text }
+  .message { position: fixed; left: 50%; bottom: 20px; padding: 10px 16px; transform: translateX(-50%) }
   img { width: 10px; height: 10px }
   select { appearance: base-select }
   select::picker-icon { display: none }
@@ -281,6 +282,12 @@ const DIALOG = [
   block(1, 'h3', 'title', 'The title of it'),
   block(1, 'div', 'words', 'Some words in it'),
   named(1, 'input', 'name', { given: [['value', 'In a field']] }),
+];
+
+/** A page with a message in the middle of its lower edge. */
+const MESSAGE = [
+  block(0, 'h3', 'first', 'The first words'),
+  block(0, 'div', 'message', 'Copied as MDX', { class: 'message' }),
 ];
 
 const LIST = [
@@ -567,6 +574,23 @@ export const sessions = () => [
     twice('labelled', 300, 26)
   ),
   play(
+    'a message that is moved into the middle',
+    MESSAGE,
+    drag([
+      ['message', 18, 20],
+      ['message', 90, 20],
+    ]),
+    twice('message', 70, 20),
+    click('message', 70, 20),
+    drag([
+      ['message', 60, 20],
+      ['first', 40, 10],
+      ['message', 2, 2],
+      ['', 300, 590],
+    ]),
+    edit('Copy')
+  ),
+  play(
     'in a dialog and beside it',
     DIALOG,
     drag([
@@ -669,6 +693,8 @@ const keeping = () =>
 const WORDS = [
   ...['a', 'in', 'word', 'longer', "don't", '3.5', 'example.com', 'x-ray'],
   ...['(both)', 'end.', 'two\u00a0words', 'é', '漢字', '😀', '“so”', '—'],
+  ...['我们在学校学习', 'コンピューターゲーム', 'ภาษาไทยเป็นภาษา'],
+  ...['ຂ້ອຍຮຽນພາສາລາວ', 'ខ្ញុំរៀនភាសាខ្មែរ', 'ကျွန်တော်သည်ကျောင်း'],
 ];
 const textOf = (r, most = 8) =>
   Array.from({ length: 1 + r.below(most) }, () => r.of(WORDS)).join(

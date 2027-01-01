@@ -1,11 +1,12 @@
 // Clicks, selects and drags at random in the original's view, in Chrome, and plays the same once more with our rules, which
 // are told what Chrome finds at each point. Everything has to be the same after every event.
 import { test } from 'node:test';
-import { keyOf, press } from '../../../typing/test/keys.mjs';
+import { keyHere, keyOf, press } from '../../../typing/test/keys.mjs';
 import { Chance } from '../../test/random.mjs';
 import { start } from '../../web/test/browsers.mjs';
 import { bundle } from './build.mjs';
 import { Mouse, randomGesture } from './mouse.mjs';
+import { isOdd } from './odd.mjs';
 import { open, playAgain, sessionsOf } from './sessions.mjs';
 
 const KEYS = [
@@ -25,10 +26,10 @@ async function record(browser, script, own, hasTables) {
   const { page, devtools } = await open(browser, script, own, c, hasTables);
   const mouse = await Mouse.in(page, devtools);
   const steps = [];
-  const look = async (points) =>
+  const look = async (...asked) =>
     steps[
       steps.push(
-        await page.evaluate((points) => globalThis.tests.look(points), points)
+        await page.evaluate((asked) => globalThis.tests.look(...asked), asked)
       ) - 1
     ];
   let time = 0;
@@ -36,7 +37,7 @@ async function record(browser, script, own, hasTables) {
     if (c.is(0.35)) {
       const key = c.pick(KEYS);
       const step = await look();
-      step.key = keyOf(key);
+      step.key = keyOf(keyHere(key));
       await press(page, devtools, step.key);
       continue;
     }
@@ -53,24 +54,23 @@ async function record(browser, script, own, hasTables) {
       points.push(
         await page.evaluate(
           (own) => globalThis.tests.somewhere(...own),
-          [c.below(2 ** 32), n === 0]
+          [c.below(2 ** 32), n === 0 && c.is(0.8)]
         )
       );
-    // While Chrome selects by itself, it goes on beside the document, and nobody says what it finds there.
-    let isOurs = true;
+    const isBeside = !(await page.evaluate(
+      (at) => globalThis.tests.isInside(...at),
+      points[0]
+    ));
     for (const event of randomGesture(c, points)) {
-      if (
-        !isOurs &&
-        !(await page.evaluate(
-          (at) => globalThis.tests.isInside(...at),
-          [event.x, event.y]
-        ))
-      ) {
-        [event.x, event.y] = points[0];
-      }
-      const step = await look([[event.x, event.y], points[0]]);
+      // Three clicks beside the document, or one with Shift, select other things in Chrome.
+      const isPress = event.type === 'down';
+      const hasShift = event.held.includes('shift');
+      if (isBeside && (event.clicks > 2 || hasShift)) break;
+      const step = await look([[event.x, event.y], points[0]], !isPress);
+      if (isPress && hasShift && isOdd('Shift+Mouse', step)) break;
       const now = {
         ...event,
+        ...(isBeside && { from: { x: points[0][0], y: points[0][1] } }),
         time: event.time + time,
         over: step.points[0].over,
       };
@@ -79,8 +79,6 @@ async function record(browser, script, own, hasTables) {
         ...Object.fromEntries(event.held.map((name) => [name, true])),
       };
       await mouse.play(now);
-      if (event.type === 'down')
-        isOurs = await page.evaluate(() => globalThis.tests.isOurs());
     }
     time += 5000;
   }

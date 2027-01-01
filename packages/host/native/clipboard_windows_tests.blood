@@ -1,0 +1,40 @@
+namespace host.native
+
+/// Lets another program do something with the clipboard: PowerShell, which reaches all that Windows offers.
+priv fn with_clipboard(script: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let start = "Add-Type -AssemblyName System.Windows.Forms, System.Drawing; [Console]::OutputEncoding = [Text.UTF8Encoding]::new($$false)"
+    let other = std.sys.command("pwsh")
+    other.args = ["-NoProfile", "-STA", "-Command", "$start; $$clipboard = [Windows.Forms.Clipboard]; $script"]
+    std.sys.Process.run(other)?.stdout
+}
+
+@target(os: "windows")
+test "other programs of Windows get what is copied here, and give what they have" {
+    provide { System, std.sys.Env.Snapshot, std.sys.SystemFs, std.sys.SystemProcess } {
+        // Windows has only one clipboard, and what the person at this computer has copied isn't for a test.
+        if !is_set("CI") { return std.test.skip("This needs a desktop that nobody works at") }
+        provide { Clipboard("") } {
+            host.Clipboard.write(host.Clip { html: "<p>Grüße ☃</p>", text: "Grüße ☃\n" })?
+            let kept = host.Clipboard.read()?
+            assert kept.text == "Grüße ☃\r\n" && kept.html.contains("<!--StartFragment--><p>Grüße ☃</p><!--EndFragment-->")
+            assert with_clipboard("[Console]::Out.Write($$clipboard::GetText('UnicodeText'))")? == "Grüße ☃\r\n"
+            let html = with_clipboard("[Console]::Out.Write($$clipboard::GetText('Html'))")?
+            assert html.starts_with("Version:0.9\r\n") && html.contains("<!--StartFragment--><p>Grüße ☃</p><!--EndFragment-->")
+
+            let _ = with_clipboard("$$clipboard::SetText('Snow')")?
+            assert host.Clipboard.read()? == host.Clip { text: "Snow" } && host.Clipboard.read_text()? == "Snow"
+            let red = "$$dot = [Drawing.Bitmap]::new(1, 1); $$dot.SetPixel(0, 0, [Drawing.Color]::Red)"
+            let _ = with_clipboard("$red; $$clipboard::SetImage($$dot)")?
+            let head = "data:image/png;base64,"
+            let picture = host.Clipboard.read()?.picture
+            assert picture.starts_with(head)
+            assert image.decode(std.enc.base64_decode_vec(picture[head.len()..], .Standard)?, .{})?.pixels == [255, 0, 0, 255]
+            let dir = std.test.TempDir.new()?
+            defer std.test.TempDir.close_quiet(move dir)
+            let notes = dir.join("notes.md")?
+            std.sys.Fs.write(notes, [])?
+            let _ = with_clipboard("$$files = [Collections.Specialized.StringCollection]::new(); [void]$$files.Add('$notes'); $$clipboard::SetFileDropList($$files)")?
+            assert host.Clipboard.read()?.has_files
+        }
+    }
+}

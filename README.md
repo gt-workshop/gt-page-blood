@@ -85,4 +85,4 @@ The first version of gt.page is written in TypeScript with React, ProseMirror an
 
 ## License
 
-All original gt.page code and documentation are available under the [MIT License](LICENSE.md). The bundled Katagami fonts retain their [SIL Open Font License](apps/page/public/fonts/Katagami-OFL.txt), also included in [the docs app](apps/docs/public/Katagami-OFL.txt).
+All original gt.page code and documentation are available under the [MIT License](LICENSE.md). The bundled Katagami fonts retain their [SIL Open Font License](apps/page/public/fonts/Katagami-OFL.txt), also included in [the docs app](apps/docs/public/Katagami-OFL.txt). The apps find words in Chinese, Japanese, Thai, Lao, Khmer and Burmese with the dictionaries of Unicode's ICU, which have [licenses of their own](packages/segments/dictionaries/LICENSE).

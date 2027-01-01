@@ -1,0 +1,112 @@
+diff --git a/ui/ui_host_abi.h b/ui/ui_host_abi.h
+index d94b2fa..9b3a9e1 100644
+--- a/ui/ui_host_abi.h
++++ b/ui/ui_host_abi.h
+@@ -81,6 +81,8 @@
+ #define UI_EV_ALERT       21u
+ #define UI_ALERT_CANCEL   0
+ #define UI_ALERT_CONFIRM  1
++// GT Page: what a finger on a touch screen does. ui_touch.h says what is in it.
++#define UI_EV_TOUCH       22u
+ // blood_ui_show_alert flags: bits 0..=1 select style (3 is rejected), bit 2 marks the primary
+ // button destructive, and bit 3 replaces an active host-owned alert sheet on the same window.
+ #define UI_ALERT_STYLE_MASK          3uLL
+diff --git a/ui/ui_inbox.h b/ui/ui_inbox.h
+index c1360ea..b2771db 100644
+--- a/ui/ui_inbox.h
++++ b/ui/ui_inbox.h
+@@ -13,6 +13,7 @@
+ #include <stdbool.h>
+ #include <stdint.h>
+ #include "ui_host_abi.h"
++#include "ui_touch.h" // GT Page
+ 
+ #define UI_INBOX_EV_TICK   1u
+ #define UI_INBOX_EV_RESIZE 2u
+@@ -37,6 +38,7 @@ static inline bool ui_inbox_is_never_drop(uint32_t kind) {
+         case UI_EV_HIDDEN:
+         case UI_EV_ALERT:
+         case UI_INBOX_EV_QUIT:
++        case UI_EV_TOUCH: // GT Page
+             return true;
+         default:
+             return false;
+@@ -58,6 +60,8 @@ static inline uint32_t ui_inbox_evict_rank(HostEvent ev) {
+             return 0u;
+         case UI_EV_PREEDIT:
+             return ev.mods == 0u ? 0u : 1u;
++        case UI_EV_TOUCH: // GT Page: only a move of a finger can get lost.
++            return ((ev.mods >> UI_TOUCH_DOES_SHIFT) & 3u) == UI_TOUCH_MOVE ? 1u : 0u;
+         case UI_INBOX_EV_TICK:
+         case UI_INBOX_EV_MOVE:
+         case UI_INBOX_EV_SCROLL:
+diff --git a/ui/ui_touch.h b/ui/ui_touch.h
+new file mode 100644
+index 0000000..07b758a
+--- /dev/null
++++ b/ui/ui_touch.h
+@@ -0,0 +1,64 @@
++// GT Page: the fingers on a touch screen, and pens that touch one, for the shells of Linux and Windows.
++//
++// A UI_EV_TOUCH says what one of them does. a and b are its place, in 1/16 pt. mods holds the modifier
++// keys in bits 0..3, what it does in bits 4..5, whether it is a pen in bit 6, how wide it is in bits
++// 8..15, in points (0 when the screen doesn't say), and the number that no other one has as long as
++// it is there in bits 16..31.
++#pragma once
++#include <math.h>
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++#include "ui_host_abi.h"
++
++#define UI_TOUCH_DOWN       0u
++#define UI_TOUCH_MOVE       1u
++#define UI_TOUCH_UP         2u
++// The system needs the fingers for something else, so nothing that they have begun counts any more.
++#define UI_TOUCH_GONE       3u
++#define UI_TOUCH_DOES_SHIFT 4u
++#define UI_TOUCH_PEN        64u
++#define UI_TOUCH_WIDE_SHIFT 8u
++#define UI_TOUCH_ID_SHIFT   16u
++#define UI_TOUCH_MOST       10u
++
++// The ones that have come down in a window, with the place where each was last.
++typedef struct UiTouch {
++    uint32_t id;
++    int32_t  a;
++    int32_t  b;
++    uint32_t looks; // UI_TOUCH_PEN and the width
++} UiTouch;
++typedef struct UiTouches {
++    UiTouch  all[UI_TOUCH_MOST];
++    uint32_t n;
++} UiTouches;
++
++static inline UiTouch *ui_touch_find(UiTouches *t, uint32_t id) {
++    for (uint32_t i = 0u; i < t->n; i++) if (t->all[i].id == (id & 0xFFFFu)) return &t->all[i];
++    return NULL;
++}
++static inline UiTouch ui_touch_at(uint32_t id, int32_t a, int32_t b, double wide, bool is_pen) {
++    uint32_t points = wide > 0.0 ? (uint32_t)fmin(fmax(round(wide), 1.0), 255.0) : 0u;
++    return (UiTouch){ id & 0xFFFFu, a, b, points << UI_TOUCH_WIDE_SHIFT | (is_pen ? UI_TOUCH_PEN : 0u) };
++}
++// Takes in what one of them does, and gives the event for it. Its kind is 0 for one that the window doesn't know.
++static inline HostEvent ui_touch_take(UiTouches *t, uint32_t does, UiTouch at, uint32_t mods, uint64_t t_ns) {
++    UiTouch *own = ui_touch_find(t, at.id);
++    if (does == UI_TOUCH_DOWN ? own != NULL || t->n == UI_TOUCH_MOST : own == NULL) return (HostEvent){ 0 };
++    if (does == UI_TOUCH_DOWN) t->all[t->n++] = at;
++    else if (does == UI_TOUCH_MOVE) *own = at;
++    else *own = t->all[--t->n];
++    return (HostEvent){
++        .kind = UI_EV_TOUCH,
++        .mods = (mods & 15u) | does << UI_TOUCH_DOES_SHIFT | at.looks | at.id << UI_TOUCH_ID_SHIFT,
++        .a = at.a,
++        .b = at.b,
++        .t_ns = t_ns,
++    };
++}
++// The time of an event that the system had so long ago, which is a while if the window was busy. More than a second, or less
++// than nothing, only says that it counts the time in another way.
++static inline uint64_t ui_touch_time(uint64_t ago_ns, uint64_t now_ns) {
++    return ago_ns < 1000000000uLL && ago_ns <= now_ns ? now_ns - ago_ns : now_ns;
++}

@@ -1,0 +1,174 @@
+/// Where the parts of a block are, and its texts in their lines. That is known of the blocks that somebody has seen, or nearly
+/// has. All of another one is where the paper guesses that it is.
+namespace access.doc
+
+/// Where a block was when somebody told it, and which lines it had, by their number, or 0 for none.
+@derive(Copy, Eq)
+struct Seat { at: paint.Rect, lines: u32 }
+
+/// A block and all those in it, in their order. Everything is counted from the corner of the outermost one.
+fn seats_of(d: Shown, outermost: doc.native.paper.Block) -> Vec<Seat> {
+    let out: Vec<Seat> = []
+    add_seats(d, outermost, paint.rect(0.0, 0.0, outermost.at.w, outermost.at.h), mut out)
+    out
+}
+priv fn add_seats(d: Shown, b: doc.native.paper.Block, at: paint.Rect, mut out: Vec<Seat>) {
+    out.push(Seat { at, lines: if d.paper.body_with(d.looks, b.id) is .Some(body) { body.number } else { 0 } })
+    for c in b.inside { add_seats(d, c, c.at.moved(at.x, at.y), mut out) }
+}
+
+/// The wrong words in a block, counted from its start.
+fn Shown.wrong_in(d: Shown, b: doc.native.paper.Block) -> Vec<spelling.Part> {
+    let all = d.wrong.between(spelling.Part { from: b.from, to: b.from + b.size })
+    [spelling.Part { from: w.from - std.num.min(b.from, w.from), to: w.to - b.from } for w in all]
+}
+/// The texts in which these words are, and where there. One can be in several.
+fn Section.words_at(s: Section, wrong: [spelling.Part]) -> Vec<(u32, access.live.Word)> {
+    let out: Vec<(u32, access.live.Word)> = []
+    for w in wrong {
+        for p in s.parts {
+            if p.start >= w.to { break }
+            if p.start + p.size <= w.from { continue }
+            for run in p.runs {
+                let start = p.start + 1 + run.from
+                let (from, to) = (std.num.max(w.from, start), std.num.min(w.to, p.start + 1 + run.to))
+                if run.sort is .Text && from < to { out.push((p.at(run.node), access.live.Word { from: from - start, to: to - start })) }
+            }
+        }
+    }
+    out
+}
+
+/// The lines and the places of everything in a section.
+fn Section.laid_out(s: Section, d: Shown, b: doc.native.paper.Block) -> access.live.LaidOut {
+    let written = access.live.Written { parts: Vec.filled(s.count, .{}), letters: Vec.filled(s.count, .None) }
+    let out = access.live.LaidOut { section: b.id, written, places: access.live.Places { nodes: Vec.filled(s.count, .{}) } }
+    let next: u64 = 0
+    s.add_block(d, b, paint.rect(0.0, 0.0, b.at.w, b.at.h), mut next, mut out)
+    out
+}
+priv fn Section.add_block(s: Section, d: Shown, b: doc.native.paper.Block, at: paint.Rect, mut next: u64, mut out: access.live.LaidOut) {
+    let part: view Part = s.parts[next]
+    next += 1
+    for node in part.own..part.end() { out.places.nodes[node.to_u64()] = access.live.Place { at } }
+    if d.paper.body_with(d.looks, b.id) is .Some(body) && part.is_from(body) {
+        part.add_body(d, b, body, at, mut out)
+        if s.hint_at != view.NOWHERE && body.hint is .Some(hint) { add_hint(hint, s.hint_at, body.corner(at), mut out) }
+    }
+    for c in b.inside { s.add_block(d, c, c.at.moved(at.x, at.y), mut next, mut out) }
+}
+
+/// Whether these are the lines of the block as it was told. One that nobody sees can still have older ones.
+priv fn Part.is_from(p: Part, body: doc.native.paper.Body) -> bool {
+    let first = body.elements.own
+    let runs: view Vec<doc.native.paper.Run> = body.elements.runs
+    if p.runs.len() != runs.len() || body.elements.tree.nodes[first.to_u64()].end < first + p.count { return false }
+    for i in 0..runs.len() {
+        let (a, b) = (p.runs[i], runs[i])
+        if a.sort != b.sort || a.node != b.node - first || a.from != b.from || a.to != b.to { return false }
+    }
+    true
+}
+
+priv fn Part.add_body(
+    p: Part, d: Shown, b: doc.native.paper.Block, body: doc.native.paper.Body, at: paint.Rect, mut out: access.live.LaidOut
+) {
+    let first = body.elements.own
+    let letters = access.seen.letters_by(body.elements.tree, d.looks) { node => body.looks[node.to_u64()] }
+    for k in 0..p.count { out.written.letters[p.at(k).to_u64()] = letters[(first + k).to_u64()] }
+    if d.paper.box_of_marker(b, at, d.scale) is .Some(box) {
+        out.places.nodes[p.own.to_u64() + 1] = access.live.Place { at: box }
+        out.written.letters[p.own.to_u64() + 1] = letters[first.to_u64()]
+    }
+    for wall in body.walls() { out.places.nodes[p.at(wall.node - first).to_u64()] = access.live.Place { at: wall.at.moved(at.x, at.y) } }
+    if body.holds is .Words(w) { p.add_lines(w, body.elements, body.corner(at), mut out) }
+}
+
+/// Takes in the lines of a block, and which part of them each of its elements has.
+priv fn Part.add_lines(
+    p: Part, w: doc.native.paper.Words, e: doc.native.paper.Elements, corner: (f64, f64), mut out: access.live.LaidOut
+) {
+    let (first, sheet) = (e.own, add_sheet(mut out, w.lines, corner))
+    for i in 0..w.parts.len() {
+        if e.runs[i].sort is .End { continue }
+        let (from, to, node) = (w.parts[i].from, w.parts[i].to, p.at(e.runs[i].node - first).to_u64())
+        out.written.parts[node] = access.live.Part { sheet, from, to }
+        if e.runs[i].sort is .Text { out.places.nodes[node] = around(w.lines.rects(from, to), corner) }
+        // What is in a document but no text can have a label that stands in the line.
+        if e.runs[i].sort is .Thing && has_label(e, e.runs[i].node) {
+            out.written.parts[node + 1] = out.written.parts[node]
+            out.places.nodes[node + 1] = around(w.lines.rects(from, to), corner)
+        }
+    }
+    for line in w.lines.lines {
+        for piece in w.lines.pieces_of(line) {
+            if !(piece.kind is .Box) { continue }
+            let node = p.at(w.insets[piece.box.to_u64()].node - first).to_u64()
+            out.written.parts[node] = access.live.Part { sheet, from: piece.from, to: piece.to }
+            out.places.nodes[node] = around([w.lines.whole_rect(line, piece)], corner)
+        }
+    }
+    if p.has_break {
+        let to = w.lines.lines[w.lines.lines.len() - 1].to
+        out.written.parts[p.end().to_u64() - 1] = access.live.Part { sheet, from: std.num.max(to, 1) - 1, to }
+    }
+    for i in 1..w.spans.len() { out.places.nodes[p.at(w.spans[i].node - first).to_u64()] = around(rects_of_span(w, i.to_u32()), corner) }
+    p.join_parts(e, mut out.written.parts)
+}
+/// Whether the element of something that isn't a text holds one.
+priv fn has_label(e: doc.native.paper.Elements, node: u32) -> bool {
+    let next = node.to_u64() + 1
+    next < e.tree.nodes.len() && e.tree.nodes[next].parent == node && e.tree.nodes[next].tag is .Text
+}
+/// Gives an element in the lines, such as a link, the part of the text that its contents have.
+priv fn Part.join_parts(p: Part, e: doc.native.paper.Elements, mut parts: Vec<access.live.Part>) {
+    for behind in 1..p.count {
+        let k = p.count - behind
+        let up = e.tree.nodes[(e.own + k).to_u64()].parent - e.own
+        let (one, around) = (parts[p.at(k).to_u64()], parts[p.at(up).to_u64()])
+        if one.sheet == view.NOWHERE || up == 0 { continue }
+        parts[p.at(up).to_u64()] = if around.sheet == view.NOWHERE { one } else {
+            access.live.Part { from: std.num.min(one.from, around.from), to: std.num.max(one.to, around.to), ..one }
+        }
+    }
+}
+
+/// Takes in the lines of the hint, which starts where the text does. Its box is as high as the lines, and its text only as high
+/// as the letters.
+priv fn add_hint(hint: doc.native.paper.Hint, node: u32, corner: (f64, f64), mut out: access.live.LaidOut) {
+    let to = hint.lines.lines[hint.lines.lines.len() - 1].to
+    let part = access.live.Part { sheet: add_sheet(mut out, hint.lines, corner), from: 0, to }
+    let letters = around(hint.lines.rects(0, to), corner)
+    let box = access.live.Place { at: paint.rect(letters.at.x, corner.1, letters.at.w, hint.lines.height) }
+    for (at, place) in [(node.to_u64(), box), (node.to_u64() + 1, letters)] {
+        out.written.parts[at] = part
+        out.written.letters[at] = .Some(access.seen.letters_in(hint.letters, hint.color))
+        out.places.nodes[at] = place
+    }
+}
+priv fn add_sheet(mut out: access.live.LaidOut, of: lines.Layout, corner: (f64, f64)) -> u32 {
+    out.written.sheets.push(access.live.Sheet { lines: of.clone() })
+    out.places.sheets.push(access.live.Corner { x: corner.0, y: corner.1 })
+    out.written.sheets.len().to_u32() - 1
+}
+
+/// Where an element is in the lines: its own boxes, or else what is in it.
+priv fn rects_of_span(w: doc.native.paper.Words, span: u32) -> Vec<lines.Rect> {
+    let out = [f.rect for f in w.lines.frames if f.span == span]
+    if !out.is_empty() { return out }
+    for line in w.lines.lines {
+        for piece in w.lines.pieces_of(line) { if is_in(w, piece.span, span) { out.push(w.lines.whole_rect(line, piece)) } }
+    }
+    out
+}
+priv fn is_in(w: doc.native.paper.Words, span: u32, outer: u32) -> bool {
+    let at = span
+    while at > outer { at = w.spans[at.to_u64()].up }
+    at == outer
+}
+/// The smallest place around all of them, counted from where the lines begin.
+priv fn around(rects: [lines.Rect], corner: (f64, f64)) -> access.live.Place {
+    let out = paint.rect(0.0, 0.0, 0.0, 0.0)
+    for r in rects { out = access.live.united(out, paint.rect(corner.0 + r.left, corner.1 + r.top, r.width, r.height)) }
+    access.live.Place { at: out }
+}

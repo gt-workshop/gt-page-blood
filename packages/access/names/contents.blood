@@ -45,32 +45,101 @@ fn Page.contents(p: Page, at: u32, asked: Asked, mut met: Vec<u32>) -> str {
 /// Adds what is right inside of an element. An element without a meaning is no part of its own, so what it holds is added
 /// in its stead.
 priv fn Page.join(p: Page, up: u32, asked: Asked, mut met: Vec<u32>, mut out: Joined) {
-    for at in p.children(up) {
-        if met.len() > MANY_PARTS { return }
-        if p.facts[at.to_u64()].is_gone && p.tag(at) is .Text && !p.fact(up).is_gone { continue }
-        if !(p.tag(at) is .Text) && p.is_unheard(at, asked) { continue }
-        if p.is_transparent(at) { p.join(at, asked, mut met, mut out); continue }
-        let as_part = Asked { as_part: true, ..asked }
-        let part: Name = if p.role(at) is .Nothing { Name { text: p.contents(at, as_part, mut met) } }
-            else if met.contains(at) { .{} } else { p.ask(at, as_part, mut met) }
-        p.add(at, part, mut out)
+    let first = if p.tag(up) is .Details { p.first_summary(up) } else { view.NOWHERE }
+    if first != view.NOWHERE { return p.join_details(up, first, asked, mut met, mut out) }
+    for at in p.children(up) { p.join_one(at, up, asked, mut met, mut out) }
+}
+/// Adds the summary of `details`, and then the others together, since they have a box of their own in a browser.
+priv fn Page.join_details(p: Page, up: u32, summary: u32, asked: Asked, mut met: Vec<u32>, mut out: Joined) {
+    p.join_one(summary, up, asked, mut met, mut out)
+    let others = Joined {}
+    for at in p.children(up) { if at != summary { p.join_one(at, up, asked, mut met, mut others) } }
+    if others.last == view.NOWHERE { return }
+    let part = Name { text: others.text, from: .Contents }
+    out.put(others.last, part, out.has_gap(part))
+}
+priv fn Page.join_one(p: Page, at: u32, up: u32, asked: Asked, mut met: Vec<u32>, mut out: Joined) {
+    // The dot or the number of a list item isn't a part of any name.
+    if met.len() > MANY_PARTS || p.is_lost_space(at, up) || p.role(at) is .ListMarker { return }
+    if p.is_passed_over(at, up) {
+        let is_shut = p.tag(at) is .Select && asked.names_other == view.NOWHERE
+        if p.role(at).is_text_field() { p.add(at, p.hint(at), mut out) }
+            else if !(p.tag(at) is .Text) && !is_shut { p.join(at, asked, mut met, mut out) }
+        return
     }
+    if !(p.tag(at) is .Text) && (p.is_unheard(at, asked) || p.is_lost_group(at)) {
+        let f = p.facts[at.to_u64()]
+        // The browser's own parts in a field stand between words even if the field is kept from screen readers.
+        if f.is_silent && !f.is_hidden {
+            if f.native.is_text_field() || f.native is .SpinButton { p.add(at, p.hint(at), mut out) }
+            if p.tag(at) is .Select { p.add(at, .{}, mut out) }
+        }
+        return p.join_drawn(at, asked, mut met, mut out)
+    }
+    if p.is_transparent(at) { return p.join(at, asked, mut met, mut out) }
+    let as_part = Asked { as_part: true, ..asked }
+    // What names something by its number is read as a whole, even if some of it was read before.
+    let was_read = met.contains(at) && asked.names_other == view.NOWHERE
+    let part: Name = if p.role(at) is .Nothing { Name { text: p.contents(at, as_part, mut met) } }
+        else if was_read { .{} } else { p.ask(at, as_part, mut met) }
+    p.add(at, part, mut out)
+}
+/// Adds what is drawn inside of something that isn't drawn itself.
+priv fn Page.join_drawn(p: Page, up: u32, asked: Asked, mut met: Vec<u32>, mut out: Joined) {
+    let f = p.facts[up.to_u64()]
+    if f.is_gone || f.is_silent || p.tag(up) is .Select { return }
+    for at in p.children(up) { if !(p.tag(at) is .Text) { p.join_one(at, up, asked, mut met, mut out) } }
 }
 
-/// Whether there is nothing to an element but what it holds.
+/// Whether it's a text of spaces that isn't drawn. A text of words is read even where its element is hidden.
+priv fn Page.is_lost_space(p: Page, at: u32, up: u32) -> bool {
+    if !(p.tag(at) is .Text) || !p.facts[at.to_u64()].is_gone { return false }
+    !p.fact(up).is_gone || has_only_spaces(p.tree.nodes[at.to_u64()].text)
+}
+
+/// Whether it's a group that nobody sees. Chrome forgets those even where everything else that is hidden is read, but not an
+/// `address`.
+priv fn Page.is_lost_group(p: Page, at: u32) -> bool {
+    let f = p.facts[at.to_u64()]
+    f.role is .Group && !(p.tag(at) is .Address) && (f.is_hidden || f.is_silent)
+}
+
+/// Whether nobody reads something because it's `inert`. Labels are read all the same, and what is right inside of them, as
+/// is what something hidden says about something else, unless it's only in something closed.
+priv fn Page.is_passed_over(p: Page, at: u32, up: u32) -> bool {
+    let f = p.facts[at.to_u64()]
+    if !f.is_inert || f.is_hidden && !p.is_put_away(at) || f.is_silent || p.tag(at) is .Label { return false }
+    // Nor does it count for a text right inside of `details`, which has a box of the browser's own around it, if that is open.
+    if p.tag(at) is .Text && !f.is_gone && up != view.NOWHERE && p.tag(up) is .Details { return false }
+    up == view.NOWHERE || !(p.tag(up) is .Label) || p.tag(at) is .Span
+}
+
+/// What stands in an empty field. Chrome draws it with elements of its own, which are read even if the field isn't.
+priv fn Page.hint(p: Page, at: u32) -> Name {
+    Name { text: if p.typed(at).is_empty() { p.says(at, .Placeholder).to_owned() } else { "" }, from: .Contents }
+}
+
+/// Whether there is nothing to an element but what it holds. Something hidden that is read all the same has a part of its own,
+/// and so has something without a box.
 priv fn Page.is_transparent(p: Page, at: u32) -> bool {
     let f = p.facts[at.to_u64()]
-    if f.is_thing || p.tag(at) is .Text | .Br | .Label || f.role is .Menu { return false }
+    if f.is_thing || f.is_hidden || f.is_silent || f.role is .Group | .Menu | .Nothing { return false }
+    if p.tag(at) is .Text | .Br | .Label | .Inside || f.flow is .Block | .Through { return false }
     let up = p.parent(at)
-    let is_in_label = up != view.NOWHERE && p.tag(up) is .Label && !(p.tag(at) is .Span)
-    !is_in_label && !(f.flow is .Block && !f.is_hidden && !(f.role is .Nothing)) && !(f.role is .Nothing)
+    !(up != view.NOWHERE && p.tag(up) is .Label && !(p.tag(at) is .Span))
 }
 
+/// Adds a part, after a space if it stands apart from what is there.
 priv fn Page.add(p: Page, at: u32, part: Name, mut out: Joined) {
-    let has_both = out.last != view.NOWHERE && !part.text.is_empty() && !out.text.is_empty()
-    if has_both && !ends_in_space(out.text) && !is_space(chars.at(part.text, 0)) {
-        if !(p.stand_together(out.last, at) && is_plain(out.from) && is_plain(part.from)) { out.text.push(" ") }
-    }
+    let is_apart = out.has_gap(part) && !(p.stand_together(out.last, at) && is_plain(out.from) && is_plain(part.from))
+    out.put(at, part, is_apart)
+}
+/// Whether there is no space yet between what is there and another part.
+priv fn Joined.has_gap(out: Joined, part: Name) -> bool {
+    !part.text.is_empty() && !out.text.is_empty() && !ends_in_space(out.text) && !is_space(chars.at(part.text, 0))
+}
+priv fn Joined.put(mut out: Joined, at: u32, part: Name, needs_space: bool) {
+    if needs_space { out.text.push(" ") }
     out.text.push(part.text)
     out.last = at
     if !part.text.is_empty() { out.from = part.from }

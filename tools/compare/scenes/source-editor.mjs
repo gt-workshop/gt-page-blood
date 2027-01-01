@@ -81,7 +81,8 @@ export const scenes = [
       await click('button', 'Document source', dialog);
       await capture('its source');
       await press('Mod+ArrowDown');
-      await type('\n\n## More\n\n<Note>New</Note>');
+      // No capital after a `>`: Chrome draws that sign higher then, until it lays the text out again.
+      await type('\n\n## More\n\n<Note>new</Note>');
       await capture('changed');
       await click('button', 'Apply changes', dialog);
       await capture('applied');

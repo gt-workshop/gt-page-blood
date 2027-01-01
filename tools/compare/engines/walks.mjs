@@ -221,6 +221,8 @@ export async function fill(page, which, isInstead) {
   return `write ${JSON.stringify(name)}`;
 }
 
+/** Outside of a text, these keys are the way to the page before or after this one in Playwright's engine of Safari. */
+const LEADS_AWAY = /Backspace$|^Mod\+Arrow(?:Left|Right)$/;
 /** Clicks into the document, and writes or presses a key there. `press` does that with a mouse or a finger. */
 export async function write({ page, press }, place, { text, keys, times }) {
   const point = await page.evaluate(locate, place);
@@ -241,8 +243,7 @@ export async function write({ page, press }, place, { text, keys, times }) {
     return `type ${JSON.stringify(text)} ${where}`;
   }
   for (let i = 0; i < times; i++) {
-    // Outside of a text, Playwright's engine of Safari takes this key for a way back to the page before.
-    if (keys.endsWith('Backspace') && !(await isInText(page)))
+    if (LEADS_AWAY.test(keys) && !(await isInText(page)))
       return `nobody can write ${where}`;
     await page.keyboard.press(keys.replace('Mod', 'ControlOrMeta'));
     await takeTime(page);

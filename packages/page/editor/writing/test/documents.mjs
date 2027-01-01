@@ -93,7 +93,7 @@ export function someEdit(doc) {
   const [start, end] = pick(lines);
   const from = start + below(end - start + 1);
   const to = Math.min(end, from + below(12));
-  return pick([
+  const edit = pick([
     { kind: 'type', from, to: from, text: pick(WORDS) },
     { kind: 'type', from, to: from, text: pick(WORDS) },
     { kind: 'type', from, to, text: pick(WORDS) },
@@ -107,4 +107,6 @@ export function someEdit(doc) {
     { kind: 'undo' },
     { kind: 'redo' },
   ]);
+  // Nobody can make nothing bold. The original would take it for an edit, and for none when somebody undoes and redoes it.
+  return edit.kind === 'mark' && from === to ? { kind: 'redo' } : edit;
 }
