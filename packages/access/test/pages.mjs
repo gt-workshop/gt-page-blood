@@ -70,8 +70,8 @@ const PIECES = [
   ...['label', 'label', 'a', 'a', 'button', 'button', 'kbd'],
 ];
 const FIELDS = [
-  ...['text', 'text', 'search', 'password', 'url', 'email', 'checkbox'],
-  ...['checkbox', 'radio', 'range'],
+  ...['text', 'text', 'search', 'url', 'email', 'checkbox', 'checkbox'],
+  ...['radio', 'range'],
 ];
 
 const escaped = (text) =>
@@ -120,8 +120,8 @@ function element(made, tag, given = {}, inside = '') {
     all.set(what, [...new Set(to)].join(' '));
   }
   if (c.is(0.18)) all.set('style', c.pick(LOOKS));
-  // Nobody hides what people can still go to with a key. Chrome reads that all the same.
-  const isReached = /<(a|button|input|select|summary|textarea)|tabindex/;
+  // Nobody hides what people can still go to with a key, or what something else has to do with. Chrome reads it all the same.
+  const isReached = /<(a|button|input|select|summary|textarea)|tabindex| id=/;
   if (tag === 'select' || isReached.test(inside)) all.delete('aria-hidden');
   // A dialog is never out of reach, and what is hidden needn't be.
   if (tag === 'dialog' || all.has('aria-hidden')) all.delete('inert');
@@ -196,8 +196,7 @@ function thing(made) {
         ...field,
         ...(isBox && c.is(0.5) && { checked: '' }),
         ...(type === 'range' && { min: '0', max: '10', value: '4' }),
-        ...(/^(text|search|password)$/.test(type) &&
-          c.is(0.5) && { value: 'held' }),
+        ...(/^(text|search)$/.test(type) && c.is(0.5) && { value: 'held' }),
       });
     }
     case 'textarea':

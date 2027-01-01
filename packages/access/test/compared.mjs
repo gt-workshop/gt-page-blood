@@ -13,7 +13,7 @@ const ROLES = {
   Choice: 'option 113',
   Code: 'code 16',
   Combobox: 'combobox 171',
-  ComboboxButton: 'combobox 18',
+  ComboboxButton: 'combobox 21',
   ComboboxGroup: 'combobox 20',
   Complementary: 'complementary 22',
   ContentInfo: 'contentinfo 85',
@@ -246,7 +246,11 @@ export function differences(chrome, ids, ours) {
       if (unheard.has(what)) continue;
       const to = ours.ties.filter((tie) => tie.from === at && tie.why === why);
       const mineTo = to.map((tie) => ids[tie.to]).join();
-      const theirsTo = (c.ties[what] ?? []).filter(Boolean).join();
+      // Something that Chrome itself ignores can't be active.
+      const isThere = (id) => what !== 'activedescendant' || chrome.has(id);
+      const theirsTo = (c.ties[what] ?? [])
+        .filter((id) => id && isThere(id))
+        .join();
       if (mineTo !== theirsTo) add(`${what} of ${t.role}`, mineTo, theirsTo);
     }
   });
