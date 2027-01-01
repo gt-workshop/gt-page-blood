@@ -214,8 +214,14 @@ void gt_app_frame(uint64_t number, double width, double height, double least_wid
     // The system decides between light and dark here.
     window.appearance = nil;
     window.minSize = NSMakeSize(least_width, least_height);
-    NSRect all = (window.screen ? window.screen : NSScreen.mainScreen).frame;
-    [window setFrame:NSMakeRect(NSMidX(all) - width / 2, NSMidY(all) - height / 2, width, height) display:NO];
+    NSScreen *screen = window.screen ? window.screen : NSScreen.mainScreen;
+    NSRect all = screen.frame, room = screen.visibleFrame;
+    // On a small screen it only takes the room that there is. The system sees to that too, but goes back to the whole size after
+    // full screen.
+    double w = MIN(width, NSWidth(room)), h = MIN(height, NSHeight(room));
+    double x = MAX(NSMinX(room), MIN(NSMidX(all) - w / 2, NSMaxX(room) - w));
+    double y = h < height ? NSMinY(room) : NSMidY(all) - h / 2;
+    [window setFrame:NSMakeRect(x, y, w, h) display:NO];
 }
 void gt_app_front(uint64_t number) {
     NSWindow *window = gt_app_window(number);
