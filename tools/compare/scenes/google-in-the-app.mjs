@@ -62,6 +62,10 @@ async function pasteLink({ clickText, paste }) {
 const files = { in: ['dialog', 'Google Drive'] };
 /** For scenes in which somebody does something in that page, which no native window shows. */
 const inBrowser = { native: { needs: 'the page in the browser' } };
+/** For scenes in which the program itself gives up after a while. */
+const pauses = {
+  native: { needs: 'a pause of its tasks, which takes real time' },
+};
 
 /** What Google may answer when GT Page asks for its token. */
 const NO_TOKEN = {
@@ -142,17 +146,21 @@ export const scenes = [
     await isBack;
     await capture('too late');
   }),
-  scene('the sign-in takes more than three minutes', async (person) => {
-    const { capture, google, wait } = person;
-    await start(person);
-    await wait(178_000);
-    await capture('just before');
-    await wait(2000);
-    await capture('too late');
-    await google.allow();
-    await wait(1000);
-    await capture('finished in the browser anyway');
-  }),
+  scene(
+    'the sign-in takes more than three minutes',
+    async (person) => {
+      const { capture, google, wait } = person;
+      await start(person);
+      await wait(178_000);
+      await capture('just before');
+      await wait(2000);
+      await capture('too late');
+      await google.allow();
+      await wait(1000);
+      await capture('finished in the browser anyway');
+    },
+    pauses
+  ),
   scene('the page is loaded again meanwhile', async (person) => {
     const { capture, google, reload, wait } = person;
     await start(person);
@@ -280,14 +288,18 @@ export const scenes = [
     },
     inBrowser
   ),
-  scene('choosing takes more than three minutes', async (person) => {
-    const { capture, click, wait } = person;
-    await settings(person);
-    await click('button', 'Open Google Doc');
-    await capture('the library waits');
-    await wait(180_000);
-    await capture('too late');
-  }),
+  scene(
+    'choosing takes more than three minutes',
+    async (person) => {
+      const { capture, click, wait } = person;
+      await settings(person);
+      await click('button', 'Open Google Doc');
+      await capture('the library waits');
+      await wait(180_000);
+      await capture('too late');
+    },
+    pauses
+  ),
   scene('a link that somebody pastes', async (person) => {
     const { capture, click, google, wait } = person;
     await pasteLink(person);
