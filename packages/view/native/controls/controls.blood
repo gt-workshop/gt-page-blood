@@ -12,6 +12,8 @@ enum Deed {
     Press(u32)
     /// Selects the word below the mouse, for the menu of a field.
     PickWord(u32)
+    /// The same for a finger that stays there.
+    HoldInField(u32)
     SelectAll(u32)
     /// Enter was pressed in a control of a form.
     Enter(u32)
@@ -22,6 +24,10 @@ enum Deed {
     Start(u32)
     /// A dialog says what is wrong with one of its fields, or that nothing is.
     Correct(u32)
+    /// A finger has tapped or stayed somewhere, and everybody has heard that the mouse is there. And then its button is released.
+    Tap
+    Hold
+    Release
     /// The mouse was released on an element, and a click comes of that.
     Click { released: u32 }
     /// The list of a `select` opens or closes, or something else was chosen there.
@@ -32,6 +38,8 @@ enum Deed {
     Scrolled(u32)
     /// A text was dropped in a field, which has the focus by now.
     Drop { field: u32, text: str }
+    /// Somebody has pressed a key of their own.
+    Own(typing.Own)
     /// The controls of a video want this.
     Serve { video: u32, ask: videos.Ask }
 }
@@ -41,24 +49,30 @@ fn Screen.carry_on(mut s: Screen, move d: Deed) needs { lines.Measure } {
         .Unselect(element) => s.unselect_field(element)
         .Press(element) => s.press_in_field(element)
         .PickWord(element) => s.press_in_field_for_menu(element)
+        .HoldInField(element) => s.hold_in_field(element)
         .SelectAll(element) => s.select_field(element)
         .Enter(element) => s.send_from(element)
         .Begin(element) => s.begin_behavior(element)
         .Change { element, was } => s.change_behavior(element, was)
         .Start(element) => s.give_focus(element, .Program)
         .Correct(element) => s.correct_field(element)
+        .Tap => s.press_for_tap()
+        .Hold => s.press_for_hold()
+        .Release => if s.mouse.button is .Some(button) { s.release_mouse(button) }
         .Click { released } => s.click_after(released)
         .OpenList(select) => s.open_list(select)
         .CloseList(select) => s.hide_popover(select, true)
         .TellChoice(select) => s.tell_choice(select)
         .Scrolled(area) => s.watch_scroll(area)
         .Drop { field, text } => s.change_field(field) { mut f => f.drop(text) }
+        .Own(own) => s.do_own(own)
         .Serve { video, ask } => s.do_for_video(video, ask)
     }
 }
 
 /// Goes on with something that the program and the guest have heard of.
 fn Screen.go_on(mut s: Screen, move h: Happened) needs { host.Clipboard, lines.Measure } {
+    if h.finger() is .Some(p) { return s.go_on_with_finger(h, p) }
     match h.kind {
         // Everybody hears of the same key twice: first from the outside to the inside, and then the other way round.
         .KeyDownFirst => s.tell(Happened { kind: .KeyDown, ..h })
@@ -93,8 +107,13 @@ fn Screen.go_on(mut s: Screen, move h: Happened) needs { host.Clipboard, lines.M
 /// in front or scroll, and only then it writes something. What is left may stand in the app's menus.
 priv fn Screen.use_key(mut s: Screen, h: Happened) needs { lines.Measure } {
     let .Key(k) = h.event else { return }
+    if h.own is .Some(all) {
+        // Each of them goes on with what those before it have left.
+        for own in all { s.coming.push(.Do(.Own(own))) }
+        return
+    }
     let at = s.focus.at
-    if k.key != "Tab" && s.use_key_in_field(k, h.types) || s.use_key_on(at, k, h.types) || s.edit_by_key(k) { return }
+    if k.key != "Tab" && s.use_key_in_field(k, h.types) || s.use_key_on(at, k, h.types) || s.edit_by_key(k) || s.extend_by_key(k) { return }
     // Somebody with a screen reader moves one that doesn't have the focus.
     if s.slide_by_key(h.at, k.key) { return }
     match k.key {

@@ -253,15 +253,13 @@ test('the page scrolls to what goes elsewhere and gets the focus there', async (
       area([], [...others, 'own'])
     );
     assert.equal(await focused(), 'own');
-    const [below, edge] = await page.evaluate(() =>
-      ['own', 'area'].map(
-        (id) => document.getElementById(id).getBoundingClientRect().bottom
-      )
-    );
-    assert.ok(
-      below <= edge,
-      `the row ends at ${below}, and the area at ${edge}`
-    );
+    // Safari scrolls a moment after something has got the focus.
+    await page.waitForFunction(() => {
+      const [row, area] = ['own', 'area'].map((id) =>
+        document.getElementById(id).getBoundingClientRect()
+      );
+      return row.bottom <= area.bottom;
+    });
     await end();
   }
 });
@@ -700,8 +698,16 @@ test('a window closes when someone goes elsewhere, and can open again at once', 
   assert.deepEqual(await placed(page), { open: false });
   assert.equal(await log(), 'window dismiss');
   // The browser closes it for a click on the text, before the program hears of that one.
+  await page.evaluate(() => {
+    const looks = document.head.appendChild(document.createElement('style'));
+    looks.textContent =
+      '@keyframes comes { from { opacity: 0 } } #window { animation: comes 20ms }';
+    window.entrances = 0;
+    document.addEventListener('animationstart', () => window.entrances++);
+  });
   await show(beside({ turn: 1 }));
   assert.ok((await placed(page)).open);
+  await page.waitForFunction(() => window.entrances === 1);
   await page.evaluate(
     (lines) => {
       document
@@ -712,6 +718,7 @@ test('a window closes when someone goes elsewhere, and can open again at once', 
   );
   await page.click('#text', { position: { x: 5, y: 5 } });
   assert.ok((await placed(page)).open);
+  await page.waitForFunction(() => window.entrances === 2);
   assert.equal(await log(), 'window dismiss');
   await page.click('#text', { position: { x: 5, y: 5 } });
   assert.deepEqual(await placed(page), { open: false });

@@ -1,5 +1,5 @@
 import { phraseDetector } from './phrases.js';
-import { ruleTerms } from './words.js';
+import { ruleAdjuncts, ruleTerms } from './words.js';
 
 const ruleIndirect = ruleTerms(`
   impossible improbable inaccessible inaccurate inadequate inappropriate incorrect
@@ -17,7 +17,17 @@ export const negativeOrIndirect = phraseDetector(
     if (forms[j] === 'be') j++;
     const next = forms[j];
     if (!next) return -1;
-    if (ruleIndirect.has(next)) return j;
+    if (ruleIndirect.has(next)) {
+      // A contrast can rule out a noun: "required keys, not unexpected keys".
+      const after = forms[j + 1];
+      return form === 'not' &&
+        i === 0 &&
+        after &&
+        !ruleAdjuncts.has(after) &&
+        after !== 'to'
+        ? -1
+        : j;
+    }
     return next === 'able' && forms[j + 1] === 'to' ? j + 1 : -1;
   }
 );

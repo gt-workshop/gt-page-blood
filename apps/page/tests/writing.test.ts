@@ -18,7 +18,8 @@ const props: PageProps = {
   doc: { id: 'draft', title: '', content: { type: 'doc' } },
   panel: false,
   writingWidth: 300,
-  settings: defaultSettings,
+  // Turn on every check, including the adverbs that are off by default.
+  settings: { ...defaultSettings, disabled: [] },
   onWritingWidth() {},
   onPanel() {},
   onChange() {},

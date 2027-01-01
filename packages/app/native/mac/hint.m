@@ -68,9 +68,7 @@ static const NSTrackingRectTag PLACE = 1;
 @end
 
 // It is in the view that `ui` draws in, because one beside that would take the mouse from it.
-static GTHint *hint_in(NSWindow *window) {
-    NSView *page = nil;
-    for (NSView *one in window.contentView.subviews) if (!page && [one respondsToSelector:@selector(shellHandle)]) page = one;
+static GTHint *hint_in(NSView *page) {
     for (NSView *one in page.subviews) if ([one isKindOfClass:GTHint.class]) return (GTHint *)one;
     GTHint *hint = [[GTHint alloc] initWithFrame:page.bounds];
     hint.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
@@ -78,5 +76,5 @@ static GTHint *hint_in(NSWindow *window) {
     return hint;
 }
 void gt_app_hint(uint64_t number, const uint8_t *text, size_t size) {
-    @autoreleasepool { [hint_in(gt_app_window(number)) say:size ? gt_app_text(text, size) : nil]; }
+    @autoreleasepool { [hint_in(gt_app_page(number)) say:size ? gt_app_text(text, size) : nil]; }
 }

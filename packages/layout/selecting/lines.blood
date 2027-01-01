@@ -1,0 +1,92 @@
+/// From line to line of what a screen says, in the order in which people read it.
+namespace layout
+
+/// Where the cursor would stand at a place, in the window.
+pub fn Reader.cursor(r: Reader, spot: Spot) -> Option<paint.Rect> {
+    if r.plan.lines_of(spot.node) is .Some((i, run)) {
+        let (at, c) = (r.plan.seen(i), (r.lines_in(i)?).cursor(lines.Spot { at: run.from + spot.at, side: spot.side }))
+        return .Some(paint.rect(at.x + c.left, at.y + c.top, c.width, c.height))
+    }
+    let i = r.plan.box_of(spot.node)
+    if i == view.NOWHERE { return .None }
+    let at = r.plan.seen(i)
+    .Some(paint.rect(if spot.at == 0 { at.x } else { at.right() }, at.y, 1.0, at.h))
+}
+
+/// The place in the line above or below that is closest to `x`. A label has lines of its own. They come before those around it
+/// for somebody who is in it, or who comes to the end of a paragraph where it is the last thing. Nothing when there is no other
+/// line on that side.
+pub fn Reader.line_beside(r: Reader, spot: Spot, x: f64, is_back: bool) -> Option<Spot> {
+    let (one, _) = r.around(spot)?
+    let p = one.phrases.find({ p => p.node == spot.node })?
+    let at = lines.Spot { at: p.run.from + spot.at, side: spot.side }
+    if r.next_line(one, p.box, at, x, is_back) is .Some(found) { return .Some(found) }
+    if p.box != one.box && r.next_line(one, one.box, .{ at: p.place }, x, is_back) is .Some(found) { return .Some(found) }
+    let next = r.beside(one, is_back)?
+    let edge = next.phrases[if is_back { next.phrases.len() - 1 } else { 0 }]
+    let l = r.lines_in(edge.box) ?? return .Some(Spot { node: edge.node })
+    r.in_line(next, edge.box, if is_back { l.lines.len() - 1 } else { 0 }, x)
+}
+/// The same only in the lines of one box, where somebody is at a place.
+priv fn Reader.next_line(r: Reader, one: Reading, box: u32, at: lines.Spot, x: f64, is_back: bool) -> Option<Spot> {
+    let l = r.lines_in(box)?
+    let n = line_at(l, at)
+    if (if is_back { n == 0 } else { n + 1 == l.lines.len() }) { return .None }
+    r.in_line(one, box, if is_back { n - 1 } else { n + 1 }, x)
+}
+priv fn Reader.in_line(r: Reader, one: Reading, box: u32, n: u64, x: f64) -> Option<Spot> {
+    let t = r.plan.text_in(box)?
+    let at = r.plan.seen(box)
+    if t.lines.nearest_box(n, x - at.x) is .Some(k) {
+        let label = t.boxes[k.to_u64()].box
+        let end = r.plan.boxes[label.to_u64()].end
+        if one.phrases.find({ p => p.box > label && p.box < end }) is .Some(p) {
+            return r.in_label(one, p.box, label, x, at.y + t.lines.lines[n].top)
+        }
+    }
+    .Some(r.spot_in_lines(one, box, t.lines.nearest_in_line(n, x - at.x)))
+}
+/// The place in a label that is the nearest thing at the top of a line. To the left of it or above what it says that is its
+/// start, and to the right or below its end.
+priv fn Reader.in_label(r: Reader, one: Reading, box: u32, label: u32, x: f64, y: f64) -> Option<Spot> {
+    let (all, text) = (r.plan.seen(label), r.plan.seen(box))
+    let down = if x < all.x { all.y - 1.0 } else if x < all.right() && y < all.bottom() { y } else { all.bottom() + 1.0 }
+    .Some(r.spot_in_lines(one, box, (r.lines_in(box)?).spot_at(x - text.x, down - text.y)))
+}
+
+/// The line that a place is in. Where one goes on in the next, a place can be in both, unless a space is gone between them.
+priv fn line_at(l: lines.Layout, spot: lines.Spot) -> u64 {
+    let n = l.line_of(.{ at: spot.at })
+    let can_be_above = spot.side is .Before && n > 0 && !l.ends_hard(n - 1)
+    if can_be_above && l.pieces_of(l.lines[n - 1]).any({ p => p.to == spot.at }) { n - 1 } else { n }
+}
+
+/// The start or the end of the line that a place is in, without the space that it ends with.
+pub fn Reader.line_end(r: Reader, spot: Spot, is_back: bool) -> Spot {
+    let (one, _) = r.around(spot) ?? return spot
+    let p = one.phrases.find({ p => p.node == spot.node }) ?? return spot
+    let l = r.lines_in(p.box) ?? return spot
+    let line = l.lines[line_at(l, .{ at: p.run.from + spot.at, side: spot.side })]
+    let (from, to): (Option<u64>, u64) = (.None, line.from)
+    for piece in l.pieces_of(line) {
+        if piece.kind is .Break | .Hyphen | .Dots { continue }
+        from = .Some(std.num.min(from ?? piece.from, piece.from))
+        to = std.num.max(to, piece.to)
+    }
+    r.spot_in_lines(one, p.box, if is_back { lines.Spot { at: from ?? line.from } } else { lines.Spot { at: to, side: .Before } })
+}
+
+/// The place for one in the lines of a paragraph, or of a label in it. Beside a label it is at the start or the end of that.
+priv fn Reader.spot_in_lines(r: Reader, one: Reading, box: u32, spot: lines.Spot) -> Spot {
+    let l = r.lines_in(box) ?? return Spot { node: one.phrases[0].node }
+    // What begins there can be the first thing in its line, and what ends there the last one in the line before.
+    if spot.side is .After && one.phrases.find({ p => p.box == box && p.run.from == spot.at }) is .Some(p) { return r.spot_in(p, p.from) }
+    let far: u64 = 0
+    for p in one.phrases {
+        if p.box != box && box != one.box { continue }
+        if spot.at <= (if p.box == box { p.run.from } else { p.place }) { far = p.from; break }
+        if p.box == box && spot.at <= p.run.to { far = p.from + l.shown_before(spot.at) - p.shown; break }
+        far = p.to
+    }
+    Spot { side: spot.side, ..r.spot(one, far) }
+}

@@ -2,7 +2,7 @@
 
 This makes the app that people install: a program written in Blood, without a browser inside, and the files beside it. The program is [app.native](../../packages/app/native), which shows the same screens as [the website](../web/README.md). Here is what turns it into an app for a Mac, a wizard for Windows, and an AppImage and a Debian package for Linux. All of them look and are called like those of [the original](../desktop/README.md), so that one app can take the place of the other.
 
-These commands work in the repository's root, after `pnpm install --frozen-lockfile` and with [Blood](https://blood-lang.org) installed:
+These commands work in the repository's root, once Blood and the packages are [installed](../../README.md#run-gtpage-locally):
 
 ```sh
 pnpm dev                  # builds the app as it is now and opens it. --safe and others go on to the app

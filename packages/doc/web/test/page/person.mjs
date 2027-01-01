@@ -14,6 +14,7 @@ import {
   transferOf,
 } from './clipboard.mjs';
 import { randomFeatures, randomLongDocument } from './draw.mjs';
+import { anchor, chooseAnchor, plain, randomVeryLongDocument } from './far.mjs';
 import { Ours } from './ours.mjs';
 import { selected } from './places.mjs';
 import { Theirs } from './theirs.mjs';
@@ -22,6 +23,13 @@ export { pass };
 let view;
 /** Whether something comes late in this scene, as in all with a document of their own. It sets the cursor once more. */
 let isLate = false;
+/** Whether the document is so long that ours leaves out what is far from the window. */
+let isLong = false;
+
+/** Whether an input method is open. */
+let isWriting = false;
+addEventListener('compositionstart', () => (isWriting = true), true);
+addEventListener('compositionend', () => (isWriting = false), true);
 
 /** What the view has asked the program since somebody looked, and what the program does itself in the next step. */
 let told = [];
@@ -61,15 +69,51 @@ addEventListener(
   (event) => event.target === document.body && event.preventDefault()
 );
 
+// Where the cursor is once a browser has written something into a long document. For an input method, Chrome counts the
+// letters before it that are laid out, so ours must not change which ones these are in the meantime.
+addEventListener(
+  'input',
+  () => isLong && told.push(`the cursor is at ${selected(view.dom)}`),
+  true
+);
+
+// Whether a browser has written over several blocks by itself since it last chose what it keeps in its place. That takes apart
+// what it had chosen. So it chooses again in the middle of it, and in ours once more when a block comes back that was left out.
+const BLOCKS = 'p, pre, h1, h2, h3, h4, h5, h6';
+let hasMerged = false;
+let isInput = false;
+const note = (n) => {
+  hasMerged ||= !(n.closest ? n : n.parentElement)?.closest(BLOCKS);
+};
+addEventListener(
+  'beforeinput',
+  () => {
+    isInput = true;
+    const s = document.getSelection();
+    if (s.rangeCount) note(s.getRangeAt(0).commonAncestorContainer);
+  },
+  true
+);
+// When somebody deletes all that is in a table, it does more than it says. This hears of it before the view does.
+new MutationObserver((changes) => {
+  if (isInput) for (const { target } of changes) note(target);
+  isInput = false;
+}).observe(document, { subtree: true, childList: true });
+
 const VIEWS = { ours: Ours, theirs: Theirs };
-/** Shows a document in the place of the last one: a random one for a seed, or that of `json`, which has no marks. */
-export async function start(kind, { seed = 1, json, editable = true }) {
-  const c = new Chance(seed);
-  const doc = json
-    ? schema.nodeFromJSON(json)
+const randomFor = (c) =>
+  isLong
+    ? randomVeryLongDocument(c)
     : c.is(0.5)
       ? randomDocument(c)
       : randomLongDocument(c);
+/** Shows a document in the place of the last one: a random one for a seed, or that of `json`, which has no marks. */
+export async function start(kind, { seed = 1, json, editable = true, long }) {
+  isLong = Boolean(long);
+  isWriting = false;
+  document.documentElement.style.overflowAnchor = anchor;
+  const c = new Chance(seed);
+  const doc = json ? schema.nodeFromJSON(json) : randomFor(c);
   const marks = json ? [] : randomFeatures(c, doc);
   isLate = Boolean(json);
   // The original breaks when its view is gone before the end of what it has put off.
@@ -80,11 +124,21 @@ export async function start(kind, { seed = 1, json, editable = true }) {
   document.getSelection().removeAllRanges();
   document.body.replaceChildren(document.createElement('div'));
   const root = document.body.firstChild;
-  view = new VIEWS[kind](root, doc, { editable, marks, program });
+  // The window would stay where it was in the last document.
+  scrollTo(0, 0);
+  // In some documents, ours does as little as it can at a time for blocks that nobody sees.
+  const far = { from: 0, calm: 1, piece: doc.childCount % 2 ? 0 : 8 };
+  const options = { editable, marks, program, far: isLong ? far : undefined };
+  view = new VIEWS[kind](root, doc, options);
   return String(doc);
 }
+/**
+ * While the mouse is down this close to an edge of the window, a browser scrolls on and on, and how far depends on how busy
+ * the computer is.
+ */
+const EDGE = 25;
 /** Points from which something can be dragged: on what is selected, and on pictures. */
-function grips() {
+function grips(edge) {
   const selection = document.getSelection();
   const selected = selection.isCollapsed
     ? []
@@ -97,7 +151,9 @@ function grips() {
       (left + right) / 2,
       (top + bottom) / 2,
     ])
-    .filter(([x, y]) => x > 0 && y > 0 && x < innerWidth && y < innerHeight);
+    .filter(
+      ([x, y]) => x > 0 && y > edge && x < innerWidth && y < innerHeight - edge
+    );
 }
 /**
  * The HTML of the view. Its element has classes for the focus and for the selection, and which of them comes first depends
@@ -105,7 +161,54 @@ function grips() {
  */
 function html() {
   const { className, classList, outerHTML } = view.dom;
-  return outerHTML.replace(className, [...classList].sort().join(' '));
+  const all = outerHTML.replace(className, [...classList].sort().join(' '));
+  return isLong ? plain(all) : all;
+}
+/** Where somebody can use the document with a mouse, what can be dragged there, and how far a long one can be scrolled. */
+function box() {
+  const { left, top, width, height } = view.dom.getBoundingClientRect();
+  if (!isLong)
+    return {
+      ...{ left, top, width, height: Math.min(height, 700) },
+      grips: grips(0),
+    };
+  const seen = Math.max(top, EDGE);
+  const bottom = Math.min(top + height, innerHeight - EDGE);
+  return {
+    ...{ left, top: seen, width, height: bottom - seen },
+    grips: grips(EDGE),
+    furthest: document.documentElement.scrollHeight - innerHeight,
+  };
+}
+/**
+ * Where the document is in the window, and how far that is scrolled if it is a long one. Each time a moment goes by, after
+ * which ours goes on finding out how high the blocks are that are far away.
+ */
+export async function place() {
+  if (isLong) await pass(1);
+  return {
+    ...{ box: box(), hasMerged },
+    scrolled: isLong ? Math.round(scrollY) : 0,
+  };
+}
+/** Lets the browser choose now what it keeps in its place in a long document. */
+export function choose() {
+  if (isLong) chooseAnchor(document.documentElement);
+  hasMerged = isInput = false;
+}
+/** Scrolls the window to there. */
+export function scroll(top) {
+  scrollTo(scrollX, top);
+}
+/** Which blocks are laid out, up to the one with the cursor. */
+export function laidOutAbove() {
+  const blocks = [...view.dom.children];
+  const { anchorNode } = document.getSelection();
+  const end = blocks.findIndex((block) => block.contains(anchorNode)) + 1;
+  return [...blocks.slice(0, end).entries()]
+    .filter(([, block]) => !block.classList.contains('far'))
+    .map(([at]) => at)
+    .join(' ');
 }
 /**
  * Waits until the window stands still. For some keys, Safari's engine scrolls it smoothly, and no test can stop the time for
@@ -117,16 +220,19 @@ async function rest() {
     frames = scrollY === last ? frames + 1 : 0;
   }
 }
-/** What there is to see and to know some time after something was done, and where the document is in the window. */
+/** What there is to see and to know some time after something was done. */
 export async function look(ms = 30) {
   await pass(ms);
   if (navigator.vendor.startsWith('Apple')) await rest();
+  // Ours draws what nobody sees in pieces, one after each frame.
+  for (let i = 0; i < 100 && view.isBehind?.(); i++) {
+    await new Promise(requestAnimationFrame);
+    await pass(0);
+  }
   const { selection, storedMarks } = view.state;
   const asked = told.join('\n');
   told = [];
-  const { left, top, width, height } = view.dom.getBoundingClientRect();
   return {
-    box: { left, top, width, height: Math.min(height, 700), grips: grips() },
     document: JSON.stringify(nodeNow()),
     selection: JSON.stringify(selection),
     'marks for the next text': JSON.stringify(storedMarks ?? null),
@@ -226,7 +332,10 @@ export function format(seed) {
   return `${how}: ${document.execCommand(how)}`;
 }
 
-/** Puts another word in the place of one, as a browser does when somebody chooses a correction. */
+/**
+ * Puts another word in the place of one, as a browser does when somebody chooses a correction. An input method would be
+ * closed by that first.
+ */
 export function correct(seed) {
   const c = new Chance(seed);
   const words = [];
@@ -237,7 +346,8 @@ export function correct(seed) {
     ))
       if (walker.currentNode.parentNode.isContentEditable)
         words.push([walker.currentNode, index, word.length]);
-  if (!words.length || document.activeElement !== view.dom) return 'nothing';
+  const canCorrect = document.activeElement === view.dom && !isWriting;
+  if (!words.length || !canCorrect) return 'nothing';
   const [node, start, length] = c.pick(words);
   document.getSelection().setBaseAndExtent(node, start, node, start + length);
   const dataTransfer = transferOf({

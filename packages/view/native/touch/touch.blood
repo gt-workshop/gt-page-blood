@@ -1,0 +1,146 @@
+/// Fingers on the window. [[fingers.Hand]] knows what they mean, and here the window does that, as Chromium does in a page:
+///
+/// - The page hears of each finger as of a pointer of its own, always from the element on which it came down. Once the fingers
+///   scroll, they are gone for it.
+/// - Only a tap has to do with the mouse, see `tapping.blood`. So a finger that moves selects nothing and drags nothing, unless
+///   the page listens to fingers itself and `touch-action` keeps them from scrolling there.
+///
+/// The system tells of fingers with an event that `touch.patch` in `tools/ui` adds to `ui`.
+namespace view.native
+
+pub struct Touch {
+    hand: fingers.Hand = fingers.Hand.new()
+    /// Those of which the page hears.
+    priv there: Vec<Touched> = []
+    /// The first one that came down as the page knows it, and whether the program wants nothing of the mouse to come of it.
+    first: view.Pointer = .{}
+    priv is_refused: bool = false
+    /// The innermost element that looks pressed because of a finger, or [[view.NOWHERE]].
+    priv pressed: u32 = view.NOWHERE
+    /// What they scroll, or [[view.NOWHERE]] when nothing more can be seen in that direction.
+    priv scrolled: u32 = view.NOWHERE
+    keyboard: Keyboard = .{}
+}
+/// A finger, and the element that hears what it does.
+@derive(Copy)
+priv struct Touched { id: u32, element: u32, is_first: bool }
+
+/// The kind of such an event, and how it says what it is about. `ui/ui_touch.h` explains it.
+pub const TOUCH: u32 = 22
+priv const DOES: u32 = 4
+priv const PEN: u32 = 64
+priv const IS_PASSING: u32 = 128
+priv const WIDE: u32 = 8
+priv const ID: u32 = 16
+/// Something that happened longer ago than this many milliseconds has a time that means something else.
+priv const LONG_AGO: f64 = 1000.0
+
+/// Browsers count pointers from 1, which is the mouse.
+priv const FIRST_FINGER: i32 = 2
+/// Whether this is a finger or a pen, and not the mouse. What the mouse does because of a tap isn't.
+fn is_finger(p: view.Pointer) -> bool { p.id >= FIRST_FINGER }
+
+priv fn change_in(e: ui.engine.HostEvent) -> fingers.Change {
+    match e.mods >> DOES & 3 {
+        0 => .Down
+        1 => .Move
+        2 => .Up
+        _ => .Gone
+    }
+}
+/// Whether a finger comes down or leaves, so that it matters what is below it.
+fn is_touching(e: ui.engine.HostEvent) -> bool { e.kind == TOUCH && !(change_in(e) is .Move) }
+/// Notes that the next event says where the same finger went on to. The page only hears of that, as browsers tell it once for
+/// each picture, but the way there matters for how fast something slides.
+fn note_passing(e: ui.engine.HostEvent, next: ui.engine.HostEvent) -> ui.engine.HostEvent {
+    let goes_on = e.kind == TOUCH && next.kind == TOUCH && change_in(e) is .Move && change_in(next) is .Move && e.mods >> ID == next.mods >> ID
+    if goes_on { ui.engine.HostEvent { mods: e.mods | IS_PASSING, ..e } } else { e }
+}
+
+/// Takes in what a finger does.
+fn Screen.take_finger(mut s: Screen, e: ui.engine.HostEvent, held: view.Held) {
+    let (change, at) = (change_in(e), e.t_ns.to_f64() / 1_000_000.0)
+    let f = fingers.Finger {
+        id: e.mods >> ID, x: points(e.a), y: points(e.b), at: if at <= s.now && at > s.now - LONG_AGO { at } else { s.now }
+        size: (e.mods >> WIDE & 0xff).to_f64(), is_pen: e.mods & PEN != 0
+    }
+    s.mouse.held = held
+    s.touch.hand.glass = fingers.Glass { width: s.window.width, height: s.window.height }
+    let ways = if change is .Down { s.ways_on(s.below(f.x, f.y)) } else { fingers.Ways {} }
+    for g in s.touch.hand.take(change, f, ways) {
+        if !(g is .Itself { change: .Move, .. } && e.mods & IS_PASSING != 0) { s.follow_finger(g) }
+    }
+    // While the display still has the last picture, what they scroll waits for the next one.
+    if s.given_at is .None { s.scroll_with_fingers() }
+}
+/// Goes on with what only takes time: a press, and a hold.
+fn Screen.wait_for_fingers(mut s: Screen) { for g in s.touch.hand.pass(s.now) { s.follow_finger(g) } }
+/// Scrolls as far as the fingers have moved since the last picture, or as far as something slides until this one.
+fn Screen.scroll_with_fingers(mut s: Screen) {
+    if s.touch.hand.is_moving() { for g in s.touch.hand.step(s.now) { s.follow_finger(g) } }
+}
+/// Whether the next picture shows something else because of them.
+fn Screen.fingers_scroll(s: Screen) -> bool { s.touch.hand.is_moving() }
+/// Somebody does something else, and what slides comes to rest.
+fn Screen.stop_sliding(mut s: Screen) { for g in s.touch.hand.stop() { s.follow_finger(g) } }
+
+priv fn Screen.follow_finger(mut s: Screen, g: fingers.Gesture) {
+    match g {
+        .Itself { change, finger } => s.tell_finger(change, finger)
+        .Press { x, y } => s.look_pressed(x, y)
+        .Tap { x, y, times } => s.tap(x, y, times)
+        .Release => s.look_released()
+        .Cancel { x, y } => s.give_up_press(x, y)
+        .Hold { x, y } | .TapTwo { x, y } => s.hold(x, y)
+        .Begin { x, y, right, down } => s.begin_scroll(x, y, right, down)
+        .Scroll { right, down, slides } => s.scroll_on(right, down, slides)
+        .Touch { .. } | .Lift { .. } | .Slide { .. } | .End => ()
+    }
+}
+
+/// The page hears of a finger itself. One that leaves lets go of its element too, as the mouse does of one that has caught it.
+priv fn Screen.tell_finger(mut s: Screen, change: fingers.Change, f: fingers.Finger) {
+    if change is .Down {
+        s.touch.there.push(Touched { id: f.id, element: s.below(f.x, f.y), is_first: s.touch.there.is_empty() })
+    }
+    let i = s.touch.there.find_index({ one => one.id == f.id }) ?? return
+    let t = s.touch.there[i]
+    let p = view.Pointer { x: f.x, y: f.y, held: s.mouse.held, id: FIRST_FINGER + f.id.to_i32(), touch: !f.is_pen, first: t.is_first }
+    // A page knows no place of a finger that is gone.
+    if change is .Gone { p = view.Pointer { x: 0.0, y: 0.0, ..p } }
+    let event: view.Event = .Pointer(p)
+    match change {
+        .Down => {
+            if p.first { s.touch.first = p }
+            for element in s.from_outside(t.element) { s.say(element, .PointerEnter, event.clone()) }
+            s.say(t.element, .PointerDown, move event)
+        }
+        .Move => s.say(t.element, .PointerMove, move event)
+        .Up | .Gone => {
+            let _ = s.touch.there.try_remove(i)
+            s.say(t.element, if change is .Up { .PointerUp } else { .PointerCancel }, event.clone())
+            s.say(t.element, .LostCapture, move event)
+        }
+    }
+}
+/// An element and all around it, the outermost first.
+priv fn Screen.from_outside(s: Screen, element: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let at = element
+    while at != view.NOWHERE {
+        out.push(at)
+        at = s.around(at)
+    }
+    out.reverse()
+    move out
+}
+/// Goes on after the page has heard of a finger. One that it has something against does nothing with the mouse, but it can still
+/// scroll and click.
+fn Screen.go_on_with_finger(mut s: Screen, h: Happened, p: view.Pointer) { if h.kind is .PointerDown && p.first { s.touch.is_refused = h.is_prevented } }
+
+/// Lets an element hear all that a pointer does until it is released, which can be the mouse or a finger.
+fn Screen.catch_pointer(mut s: Screen, element: u32, pointer: i32) {
+    if pointer < FIRST_FINGER { return s.catch_mouse(element) }
+    let id = (pointer - FIRST_FINGER).to_u32()
+    for i in 0..s.touch.there.len() { if s.touch.there[i].id == id && element != view.NOWHERE { s.touch.there[i].element = element } }
+}

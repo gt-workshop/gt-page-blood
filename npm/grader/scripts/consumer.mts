@@ -56,10 +56,7 @@ export function check(input: string) {
 assert.deepEqual(result, {
   score: 5,
   counts: { letters: 27, words: 5, sentences: 1 },
-  issues: [
-    { type: 'english.passive', range: { start: 11, end: 31 } },
-    { type: 'english.adverb', range: { start: 15, end: 22 } },
-  ],
+  issues: [{ type: 'english.passive', range: { start: 11, end: 31 } }],
 });
 for (const locale of ['en-US', 'en'])
   assert.deepEqual(new Grader({ locale }).grade(text), result);
@@ -81,7 +78,14 @@ const configured = new Grader({
   },
 });
 export const scored = configured.grade(text);
-assert.deepEqual(scored, { ...result, score: 3 });
+assert.deepEqual(scored, {
+  ...result,
+  score: 3,
+  issues: [
+    ...result.issues,
+    { type: 'english.adverb', range: { start: 15, end: 22 } },
+  ],
+});
 
 // Rewrapping an English factory keeps its prefix. Async adapters use their name.
 const wrapped = factories.definePlugin<{ passive: null }>()(

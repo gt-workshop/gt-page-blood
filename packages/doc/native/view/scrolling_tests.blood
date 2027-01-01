@@ -179,6 +179,22 @@ test "a passage comes into sight that has just gone out of it, before anybody ha
         assert std.f64.abs(t.letters_at(pos).y - middle) <= 0.5
     }
 }
+test "a passage comes to the middle when something that has just opened leaves the document less room" {
+    provide { view.native.Unseen } {
+        let .Some(t) = open_around(SCROLLS, long_text(60)) else { return std.test.skip("There are no windows here") }
+        t.step(0)
+        // It is in the fourth line of a paragraph, and in the fifth one then.
+        let pos = t.start_of(20) + 150
+        t.raw.screen.window.width = 300.0
+        // The window knows that already, but hasn't asked the document yet.
+        t.raw.screen.keep_still(true)
+        t.raw.screen.settle()
+        t.reveal(pos, pos + 8, .Middle)
+        t.step(0)
+        let at = t.letters_at(pos)
+        assert ((at.y + at.bottom()) / 2.0 - 100.0).abs() <= 0.5
+    }
+}
 test "somebody who comes to the document with a key sees where they are" {
     provide { view.native.Unseen } {
         let .Some(t) = open_around(SCROLLS, long_text(60)) else { return std.test.skip("There are no windows here") }
@@ -213,7 +229,12 @@ priv fn Trial.type_key(mut t: Trial, key: str, held: view.Held) needs { view.nat
 priv fn Trial.type_on(mut t: Trial, system: typing.System, key: str, held: view.Held) needs { view.native.Host, std.sys.Clock.TestControl } {
     t.raw.desk.state.view.hands.system = system
     let k = doc.KeyPress { key: key.clone(), shift: held.shift, ctrl: held.ctrl, alt: held.alt, meta: held.meta }
-    let .Edit(tr) = t.raw.desk.state.view.press(mut t.raw.desk.state.pool, mut t.raw.screen, k) else { return }
+    t.take(t.raw.desk.state.view.press(mut t.raw.desk.state.pool, mut t.raw.screen, k))
+}
+/// Takes over what comes of something, and shows it.
+priv fn Trial.take(mut t: Trial, move outcome: Outcome) needs { view.native.Host, std.sys.Clock.TestControl } {
+    let .Edit(tr) = move outcome else { return }
+    t.raw.desk.state.shown.doc = tr.doc
     t.raw.desk.state.shown.selection = tr.selection(t.raw.desk.state.pool)
     if tr.scroll_into_view { t.raw.desk.state.shown.scrolls += 1 }
     t.raw.desk.draw_again()
@@ -252,6 +273,31 @@ test "a cursor that a key has moved out of sight comes to the middle on a Mac, a
                 let at = t.letters_at(t.raw.desk.state.shown.selection.head())
                 let far = if system is .Mac { at.y + at.h / 2.0 - 150.0 } else { at.y }
                 assert far.abs() <= 1.0
+            }
+        }
+    }
+}
+test "a cursor in a title comes into sight with the room that the title asks for, and not in what is bold there" {
+    provide { view.native.Unseen } {
+        let rules = "$SCROLLS .ProseMirror p { scroll-margin-top: 34px }"
+        for way in ["write", "compose", "Backspace", "ArrowLeft"] {
+            for (at, free) in [(3u64, 34.0f64), (7, 3.0)] {
+                let .Some(t) = open_around(rules, "${long_text(30)}|one {strong bold} two|${long_text(30)}") else { return std.test.skip("There are no windows here") }
+                t.step(0)
+                let (room, start) = (t.raw.screen.around(t.raw.screen.named("document")), t.start_of(30))
+                t.choose(.Text { anchor: start + at, head: start + at })
+                t.reveal(start, start, .Middle)
+                t.step(0)
+                // The cursor is right below the upper edge.
+                t.raw.screen.set_scroll(room, .{ y: t.raw.screen.scrolled(room).y + t.letters_at(start + at).y - 3.0 })
+                t.step(0)
+                match way {
+                    "write" => t.take(t.raw.desk.state.view.write(mut t.raw.desk.state.pool, "x"))
+                    "compose" => t.take(t.raw.desk.state.view.compose(mut t.raw.desk.state.pool, "x", 1, 1))
+                    key => t.type_key(key, .{})
+                }
+                let y = t.letters_at(t.raw.desk.state.shown.selection.head()).y
+                std.test.assert_msg((y - free).abs() <= 0.5, "$way at $at: $y")
             }
         }
     }
@@ -505,10 +551,10 @@ test "the margin below the last block is seen too when somebody goes there from 
         assert (t.letters_at(t.start_of(60) - 1).bottom() + 30.0 - 200.0).abs() <= 0.5
     }
 }
-/// How far something goes up that is in a room from 100 to 300, for each goal.
-priv fn ways(y: f64, h: f64) -> Vec<f64> {
-    let room = paint.rect(0.0, 100.0, 50.0, 200.0)
-    [way_to(paint.rect(0.0, y, 9.0, h), room, goal) for goal in [Goal.Near(5.0), .Browser(.Center), .Passage, .Middle, .Top]]
+/// How far something goes up that is in a room from 100 to 300, for each goal. It can ask for some room above it.
+priv fn ways(y: f64, h: f64, above: f64 = 0.0) -> Vec<f64> {
+    let (one, room) = (Spotted { at: paint.rect(0.0, y, 9.0, h), id: 0, above }, paint.rect(0.0, 100.0, 50.0, 200.0))
+    [way_to(one, room, goal) for goal in [Goal.Near(5.0), .Browser(.Center), .Passage, .Middle, .Top]]
 }
 test "how far something goes up" {
     assert ways(150.0, 20.0) == [0.0, 0.0, 0.0, -40.0, 50.0]
@@ -519,4 +565,6 @@ test "how far something goes up" {
     // Something larger than the room can fill it, or only show its end there.
     assert ways(50.0, 300.0) == [-55.0, 0.0, -50.0, 0.0, -50.0]
     assert ways(-90.0, 300.0) == [-195.0, -90.0, -190.0, -140.0, -190.0]
+    // A browser brings the room for a title along. Whether the cursor in it is out of sight is up to the cursor alone.
+    assert [ways(y, 20.0, 34.0)[1] for y in [134.0f64, 110.0, 290.0, 300.0]] == [0.0, -24.0, 10.0, 93.0]
 }

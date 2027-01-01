@@ -7,7 +7,8 @@ export const defaultSettings: Settings = {
     hard: defaultDifficulty.hard,
     veryHard: defaultDifficulty.veryHard,
   },
-  disabled: [],
+  // Most adverbs are not a problem, so writers can choose this check.
+  disabled: ['english.adverb'],
 };
 
 function isIssueType(id: unknown): id is IssueType {
@@ -47,4 +48,17 @@ export function readSettings(value: unknown): Settings | undefined {
   )
     return;
   return { target: { hard, veryHard }, disabled };
+}
+
+/** Read saved preferences. Ones saved before the adverb check became optional
+ * list only the checks the writer turned off, so turn it off for them once. */
+export function loadSettings(current: unknown, earlier: unknown): Settings {
+  const settings = readSettings(current);
+  if (settings) return settings;
+  const old = readSettings(earlier);
+  if (!old) return defaultSettings;
+  return {
+    ...old,
+    disabled: [...new Set([...old.disabled, ...defaultSettings.disabled])],
+  };
 }

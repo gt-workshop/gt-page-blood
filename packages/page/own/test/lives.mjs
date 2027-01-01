@@ -65,7 +65,12 @@ const rules = (c) =>
     : ['a', 'b', 'c', 'd'].filter(() => c.is(0.6)).map((id) => rule(c, id));
 const settings = (c) => ({
   target: { hard: 8, veryHard: c.pick([12, 14]) },
-  disabled: ['custom.a', 'custom.c', 'english.passive'].filter(() => c.is(0.3)),
+  disabled: [
+    'custom.a',
+    'custom.c',
+    'english.adverb',
+    'english.passive',
+  ].filter(() => c.is(0.3)),
 });
 
 export const randomStart = (c) => ({
@@ -73,6 +78,7 @@ export const randomStart = (c) => ({
   documents: ['first', 'other', 'third'].map((id) => document(c, id)),
   active: 'first',
   kept: editors(c),
+  ...(c.is(0.5) && { checks: JSON.stringify(settings(c)) }),
   ...(c.is(0.5) && { settings: JSON.stringify(settings(c)) }),
   rules: rules(c),
 });

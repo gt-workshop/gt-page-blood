@@ -1,6 +1,6 @@
 # gt-grader
 
-`Grader` estimates reading difficulty and finds writing issues. The default grader uses US English and all 11 built-in checks. It runs synchronously and locally with no runtime dependencies or network calls.
+`Grader` estimates reading difficulty and finds writing issues. The default grader uses US English and 10 built-in checks. The adverb check is [off by default](#english-writing-plugins). It runs synchronously and locally with no runtime dependencies or network calls.
 
 ```sh
 npm install gt-grader
@@ -15,10 +15,7 @@ const result = grader.grade(text);
 // {
 //   score: 6,
 //   counts: { letters: 41, words: 8, sentences: 1 },
-//   issues: [
-//     { type: 'english.passive', range: { start: 11, end: 31 } },
-//     { type: 'english.adverb', range: { start: 15, end: 22 } }
-//   ]
+//   issues: [{ type: 'english.passive', range: { start: 11, end: 31 } }]
 // }
 
 for (const { type, range } of result.issues) {
@@ -456,7 +453,7 @@ import { issueLabels } from '@gt-grader/en-us';
 import { grade } from 'gt-grader';
 
 const { issues } = grade('It was quickly reviewed.');
-issues.map((issue) => issueLabels[issue.type]); // ['Passive voice', 'Adverb']
+issues.map((issue) => issueLabels[issue.type]); // ['Passive voice']
 ```
 
 ## Contract
@@ -493,6 +490,15 @@ A difficult sentence gets one finding covering its trimmed range, including term
 ### English writing plugins
 
 Import individual factories from `gt-grader/plugins`. For example, `passive()` produces `english.passive`. The available factories are `passive`, `adverb`, `intensifier`, `qualifier`, `filler`, `complex`, `weakVerbUse`, `hiddenAction` and `negativeOrIndirect`. They use local phrase and verb context. For example, “has written” and “has been written” differ, as do “a weekly report” and “it arrives weekly.” Editorial suggestions can be wrong, especially for participles that double as adjectives.
+
+The default checks flag two kinds of adverb. `intensifier` finds words that only add emphasis, such as “very” and “extremely”. `weakVerbUse` finds pairs that one stronger verb can replace, such as “ran quickly”. Other adverbs often carry meaning, as in “partially blocked”, so `adverb` is off by default. To flag them too, add it to the default list.
+
+```ts
+import { Grader } from 'gt-grader';
+import { adverb, defaultPlugins } from 'gt-grader/plugins';
+
+const grader = new Grader({ plugins: [...defaultPlugins, adverb()] });
+```
 
 For lower-level access, import `enUS` from `@gt-grader/en-us`. Call `enUS.rules.passive(text, sentence)` to get `{ type, start, end }` findings with the same qualified types as the grader. The English formula is available as `enUS.scoring.sentence(sentence, text)`.
 

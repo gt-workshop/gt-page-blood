@@ -14,9 +14,9 @@ const SCALE = 2;
 /** So much of 255 can a color be another one, as at the edge of a letter. */
 const FAINT = 24;
 /**
- * So many pixels can be different in one document, and so many in each of them on average. Nearly all are where a letter
- * stands right between two of the places that letters can have: mostly 30 to 60 of them, and up to 170 for an emoji. At the
- * round corners of a callout there are 14. In 320 documents the most were 201 in one, and 8 on average.
+ * So many pixels can be different in one document, and so many in each of them on average. A letter that stands right between
+ * two of the places that letters can have brings 20 to 80, one of Burmese beside the selected part of its syllable up to 140,
+ * and the round corners of a callout 14. In 520 documents the most were 174 in one, and 4 on average.
  */
 const MOST = 400;
 const USUAL = 30;
@@ -49,34 +49,33 @@ async function shownInChrome(chrome, folder) {
       seed,
       question: { ...question, bars, room: width, scale: SCALE, picture },
       theirs: await chrome.picture(),
-      leftOut: await page.evaluate(() => globalThis.tests.leftOut()),
+      exceptions: await page.evaluate(() => globalThis.tests.exceptions()),
     });
   }
   return all;
 }
 
-/**
- * Counts the pixels that are of another color, and those that show something. What is in the boxes to be left out doesn't
- * count. Gives a picture of it too.
- */
-function compare(ours, theirs, { dark }, leftOut) {
+/** Counts the pixels that are of another color than they can be, and those that show something. Gives a picture of it too. */
+function compare(ours, theirs, { dark }, exceptions) {
   const { width, height } = theirs;
   const ground = dark ? [0, 0, 0] : [255, 255, 255];
   const pixels = Buffer.alloc(width * height * 4, 255);
   let [different, drawn] = [0, 0];
-  const isLeftOut = (x, y) =>
-    leftOut.some(
-      ([left, top, right, bottom]) =>
-        x >= left && x < right && y >= top && y < bottom
-    );
-  const isFar = (a, i, b, j) =>
-    [0, 1, 2].some((c) => Math.abs(a[i + c] - b[j + c]) > FAINT);
+  const isFar = (a, i, b, j, off = FAINT) =>
+    [0, 1, 2].some((c) => Math.abs(a[i + c] - b[j + c]) > off);
+  const allowed = (x, y) =>
+    exceptions
+      .filter(
+        ([left, top, right, bottom]) =>
+          x >= left && x < right && y >= top && y < bottom
+      )
+      .reduce((most, [, , , , off]) => Math.max(most, off), FAINT);
   for (let at = 0; at < pixels.length; at += 4) {
     if (isFar(theirs.pixels, at, ground, 0)) drawn++;
     const [x, y] = [(at / 4) % width, Math.floor(at / 4 / width)];
     if (
       isFar(ours.pixels, at, theirs.pixels, at) &&
-      !isLeftOut(x / SCALE, y / SCALE)
+      isFar(ours.pixels, at, theirs.pixels, at, allowed(x / SCALE, y / SCALE))
     ) {
       different++;
       pixels.set([230, 0, 40], at);
@@ -98,10 +97,10 @@ test('documents look as in Chrome', { timeout: 600_000 }, async (t) => {
       program,
       shown.map(({ question }) => question)
     );
-    const all = shown.map(({ seed, question, theirs, leftOut }, i) => {
+    const all = shown.map(({ seed, question, theirs, exceptions }, i) => {
       assert.equal(answers[i].wrong, undefined, `SEED=${seed}`);
       const ours = decode(readFileSync(question.picture));
-      const found = compare(ours, decode(theirs), question, leftOut);
+      const found = compare(ours, decode(theirs), question, exceptions);
       if (process.env.PICTURES) {
         const differs = encode(found.picture);
         writeFileSync(join(folder, `${seed}-chrome.png`), theirs);

@@ -154,15 +154,8 @@ priv fn Paper.follow_sizes(
 /// Tells the program how large the selected text is, if it doesn't know that or if it can be different: there is more or less
 /// room for the text, or a component has got its classes. Says whether the toolbar has to show something else now.
 priv fn tell_sizes(mut s: page.State, mut v: doc.native.View, mut screen: view.native.Screen) -> bool needs { lines.Measure } {
-    let .Some(o) = s.editor.open else { return false }
-    v.measure_selected(o.pool, mut screen)
-    let is_known = !v.has_new_sizes() && s.editor.tools.is_measured
-    !is_known && page.editor.measure_again(mut s) { pos => v.usual_size(screen, pos) }
-}
-/// Lets the view find out how large everything is that is selected.
-priv fn Paper.measure_selected(mut p: Paper, s: page.State, mut screen: view.native.Screen) needs { lines.Measure } {
-    let .Some(o) = s.editor.open else { return }
-    lend(mut p.view) { mut v => v.measure_selected(o.pool, mut screen) }
+    let is_known = !v.has_new_sizes(screen) && s.editor.tools.is_measured
+    !is_known && page.editor.measure_again(mut s) { pool, pos => v.usual_size(pool, mut screen, pos) }
 }
 
 /// Lets the view go on with what moves by itself.
@@ -183,6 +176,7 @@ fn Paper.hear(
         .Key(k) if !k.within.is_empty() => false
         .Key(k) => p.press(mut desk, mut screen, k)
         .KeyBeside(k) => p.press_while_reading(mut desk, mut screen, k)
+        .Run(c) => p.use_view(mut desk, mut screen) { mut v, mut pool, mut screen => v.run(mut pool, mut screen, c) }
         .Typed(text) => p.write(mut desk, mut screen, text)
         .Swapped { text, units } => p.use_view(mut desk, mut screen) { mut v, mut pool, _ => v.swap_typed(mut pool, units, text) }
         .Edit(action) => {
@@ -200,6 +194,14 @@ fn Paper.hear(
                     else if at.button == 0 { v.push(mut pool, mut screen, there) } else { .Nothing }
             }
             is_done
+        }
+        .Hold(at) => {
+            let there = pointer_of(at, now)
+            if at.within.is_empty() {
+                let _ = p.use_view(mut desk, mut screen) { mut v, mut pool, mut screen => v.hold_finger(mut pool, mut screen, there) }
+                if desk.state.editor.can_edit { screen.own_menu = .Some((at.x, at.y)) }
+            }
+            false
         }
         .Move(at) => {
             let there = pointer_of(at, now)
@@ -310,12 +312,11 @@ priv fn Paper.press(
         return true
     }
     if p.type_for_menu(mut desk, mut screen, press) { return true }
-    p.measure_selected(desk.state, mut screen)
-    if move p.press_in_program(mut desk.state, screen, press, k.is_repeat) is .Some(msg) {
+    if move p.press_in_program(mut desk.state, mut screen, press, k.is_repeat) is .Some(msg) {
         desk.send(move msg)
         return true
     }
-    let is_for_view = p.use_view(mut desk, mut screen) { mut v, mut pool, mut screen => v.press(mut pool, mut screen, press) }
+    let is_for_view = p.use_view(mut desk, mut screen) { mut v, mut pool, mut screen => v.press(mut pool, mut screen, press, k.is_own) }
     is_for_view || p.start_comment(mut desk, press, k.is_repeat)
 }
 priv fn press_of(k: view.native.Key) -> doc.KeyPress {
@@ -333,14 +334,20 @@ priv fn Paper.press_while_reading(
 }
 /// What the program does for a key, which comes first.
 priv fn Paper.press_in_program(
-    p: Paper, mut s: page.State, screen: view.native.Screen, press: doc.KeyPress, is_repeat: bool
-) -> Option<page.Msg> {
-    let v = p.view?
-    let (at_start, at_end) = {
-        let o = s.editor.open?
-        (v.is_at_edge(o.pool, .Before), v.is_at_edge(o.pool, .After))
+    mut p: Paper, mut s: page.State, mut screen: view.native.Screen, press: doc.KeyPress, is_repeat: bool
+) -> Option<page.Msg> needs { lines.Measure } {
+    let msg: Option<page.Msg> = .None
+    lend(mut p.view) { mut v =>
+        let (at_start, at_end) = match s.editor.open {
+            .Some(o) => (v.is_at_edge(o.pool, .Before), v.is_at_edge(o.pool, .After))
+            .None => (false, false)
+        }
+        msg = page.editor.press(
+            mut s, press, { side => if side is .Before { at_start } else { at_end } }, { pool, pos => v.usual_size(pool, mut screen, pos) }
+            page.editor.KeyState { is_repeat }
+        )
     }
-    page.editor.press(mut s, press, { side => if side is .Before { at_start } else { at_end } }, { pos => v.usual_size(screen, pos) }, page.editor.KeyState { is_repeat })
+    msg
 }
 /// Puts in what somebody types.
 priv fn Paper.write(
@@ -393,12 +400,7 @@ priv fn Paper.work(
 ) needs { host.Clipboard, lines.Measure, std.sys.Fs } {
     match move ask {
         .Focus | .Invite => screen.focus_on(page.editor.DOCUMENT, false)
-        .Resize(change) => {
-            p.measure_selected(desk.state, mut screen)
-            let .Some(v) = p.view else { return }
-            let found = page.editor.resize(mut desk.state, change) { pos => v.usual_size(screen, pos) }
-            if move found is .Some(msg) { desk.send(move msg) }
-        }
+        .Resize(change) => if move p.resize(mut desk.state, mut screen, change) is .Some(msg) { desk.send(move msg) }
         .Clipboard(own) => use_clipboard(mut desk, move own)
         .Reveal(at) => p.reveal(desk.state, mut screen, at)
         .ShowPassage { from, to } => p.show_passage(desk.state, mut screen, from, to)
@@ -409,4 +411,12 @@ priv fn Paper.work(
         .ShowComment(id) => p.show_comment(desk.state, mut screen, id)
         .ReadPicture(_) => ()
     }
+}
+/// The edit that makes the selected text larger or smaller.
+priv fn Paper.resize(
+    mut p: Paper, mut s: page.State, mut screen: view.native.Screen, change: doc.SizeChange
+) -> Option<page.Msg> needs { lines.Measure } {
+    let msg: Option<page.Msg> = .None
+    lend(mut p.view) { mut v => msg = page.editor.resize(mut s, change) { pool, pos => v.usual_size(pool, mut screen, pos) } }
+    msg
 }
