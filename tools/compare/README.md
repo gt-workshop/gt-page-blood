@@ -19,6 +19,7 @@ The original has to answer at http://localhost:9464 (`pnpm build:web && pnpm pre
 | `--keep`                      | Keeps the picture and the text of every capture, even if nothing differs |
 | `--pages 4`                   | How many browsers play at once                                           |
 | `--results DIR`               | Where pictures and texts go, otherwise `~/.cache/gt-page/compare`        |
+| `--without ".real-page, nav"` | Leaves parts of the page out, such as those that aren't written yet      |
 
 For each moment that differs you get a few lines, the paths of both pictures and a picture of the difference, in which every pixel that isn't the same is red. The command fails if anything differs.
 

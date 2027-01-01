@@ -18,9 +18,10 @@ const ORIGINAL = `
   <div class="menu" id="_r_3_" inert><button id="_r_4_">Rename</button></div>
   <button aria-controls="_r_5_">Edit</button>
   <div class="menu" id="_r_5_"><button>Undo</button></div>
+  <img src="/gt-logo.svg"><svg data-slot="icon"></svg>
   <main id="main">Text</main>`;
 
-/** The same with names that people can read, and nothing in the closed menu. */
+/** The same with names that people can read, nothing in the closed menu, and a logo with a hash in its name. */
 const SAME = `
   <dialog open aria-labelledby="rename-title" aria-describedby="rename-body">
     <h2 id="rename-title">Rename</h2>
@@ -31,6 +32,7 @@ const SAME = `
   <div class="menu" id="menu-file" inert></div>
   <button aria-controls="menu-edit">Edit</button>
   <div class="menu" id="menu-edit"><button>Undo</button></div>
+  <img src="/assets/gt-logo-Ot7-sFdi.svg"><svg></svg>
   <main id="main">Text</main>`;
 
 /** What is changed in the second page, and what has to be said about it. */
@@ -97,10 +99,12 @@ describe('reading', () => {
   });
   after(() => browser.close());
 
-  async function lines(html) {
+  async function seen(html, without) {
     await page.setContent(html.replaceAll(/>\s+</g, '><'));
-    return (await page.evaluate(read, noise)).page;
+    await page.evaluate(() => document.querySelector('.focus')?.focus());
+    return page.evaluate(read, { noise, without });
   }
+  const lines = async (html) => (await seen(html)).page;
   async function compared(html) {
     const found = differences(
       ...named(await lines(ORIGINAL), await lines(html))
@@ -111,8 +115,20 @@ describe('reading', () => {
     ]);
   }
 
-  test('made-up ids and closed menus do not count', async () => {
+  test('made-up ids, closed menus and names of files do not count', async () => {
     assert.deepEqual(await compared(SAME), []);
+  });
+  test('a part that is left out says nothing, and neither does the focus in it', async () => {
+    const html = '<p>One</p><main><input class="focus" value="Two"></main>';
+    const all = await seen(html);
+    assert.match(all.page.join('\n'), /main\n\s+input/);
+    assert.match(all.focus, /main > input\.focus$/);
+    assert.deepEqual(all.selection, ['in the field: 0 to 0, ""']);
+    const some = await seen(html, 'nav, main');
+    assert.doesNotMatch(some.page.join('\n'), /main|input/);
+    assert.match(some.page.join('\n'), /p "One"/);
+    assert.equal(some.focus, '(left out)');
+    assert.deepEqual(some.selection, ['(left out)']);
   });
   for (const [name, [change, expected]] of Object.entries(CHANGES))
     test(name, async () => {

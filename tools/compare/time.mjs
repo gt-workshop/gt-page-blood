@@ -8,43 +8,127 @@ const PATIENCE = 20_000;
 /** The moment at which every scene begins: a Thursday morning in New York. */
 export const START = Date.parse('2026-01-15T14:30:00Z');
 
-/** The requests of a page that are on their way. */
+const isScript = /\b(?:java|ecma)script\b/i;
+const withoutHash = (url) => url.split('#', 1)[0];
+
+/**
+ * What a page is waiting for: its requests, and scripts that arrived but that the browser hasn't read yet. The browser
+ * tells of them on the channel on which it answers questions, so nothing that began before an answer can be missed.
+ * Only Playwright sees what workers ask for.
+ */
 export class Traffic {
+  /** By the number of a request, or by the request itself as long as only Playwright has told of it. */
   #open = new Map();
-  #held = new Set();
+  /** How many more requests to an address the page has told of than Playwright. */
+  #ahead = new Map();
+  /** The scripts that the browser has read in this page. */
+  #read = new Set();
   #waiting = [];
-  /** When the last request ended. What it brought still has to be read and run. */
+  /** When the last request ended that only Playwright sees. What it brought still has to be read and run. */
   ended = 0;
 
-  /** Windows that the page opens aren't played, so what they ask for doesn't count. */
-  constructor(page) {
+  constructor(page, devtools) {
+    this.#follow(devtools);
     page.on('request', (request) => {
-      // The development server talks to a page about new builds all the time.
-      if (request.resourceType() === 'eventsource') return;
-      // A new page doesn't get the answers that the one before it was waiting for.
-      if (request.isNavigationRequest() && !request.frame().parentFrame())
-        this.#open.clear();
-      this.#open.set(request, performance.now());
+      const url = withoutHash(request.url());
+      const isNew = this.#count(url, -1) < 0;
+      if (isNew && request.resourceType() !== 'eventsource')
+        this.#open.set(request, { url });
     });
     const end = (request) => {
-      this.#held.delete(request);
-      if (!this.#open.delete(request)) return;
+      if (!this.#open.has(request)) return;
       this.ended = performance.now();
-      this.#tell();
+      this.#close(request);
     };
     page.on('requestfinished', end);
     page.on('requestfailed', end);
+    this.start = async () => {
+      const { targetInfo } = await devtools.send('Target.getTargetInfo');
+      this.page = targetInfo.targetId;
+      await devtools.send('Network.enable');
+      await devtools.send('Debugger.enable');
+      await devtools.send('Debugger.setSkipAllPauses', { skip: true });
+    };
   }
 
-  /** An answer that a scene holds back doesn't keep the page from being calm. */
+  #count(url, by) {
+    const ahead = (this.#ahead.get(url) ?? 0) + by;
+    this.#ahead.set(url, ahead);
+    return ahead;
+  }
+
+  #follow(devtools) {
+    devtools.on('Network.requestWillBeSent', (event) => {
+      const { requestId, loaderId, frameId, type, request } = event;
+      // The script of a worker. The worker gets it, and not the page.
+      if (!loaderId) return;
+      const url = withoutHash(request.url);
+      // Playwright may have told of the same request first.
+      const known =
+        this.#count(url, 1) <= 0 &&
+        [...this.#open].find(
+          ([key, one]) => typeof key !== 'string' && one.url === url
+        );
+      if (known) this.#open.delete(known[0]);
+      // The development server talks to a page about new builds all the time.
+      if (type === 'EventSource') return;
+      // A new page doesn't get the answers that the one before it was waiting for.
+      if (requestId === loaderId && frameId === this.page) {
+        this.#open.clear();
+        this.#read.clear();
+      }
+      // A script that is loaded ahead is only read when something needs it.
+      const isNeeded = type === 'Script' && !request.isLinkPreload;
+      const asked = known ? known[1] : { url };
+      this.#open.set(requestId, Object.assign(asked, { isNeeded }));
+    });
+    devtools.on('Network.responseReceived', ({ requestId, response }) => {
+      const asked = this.#open.get(requestId);
+      if (asked && !(response.status < 300 && isScript.test(response.mimeType)))
+        asked.isNeeded = false;
+    });
+    devtools.on('Network.loadingFinished', ({ requestId }) => {
+      const asked = this.#open.get(requestId);
+      if (asked?.isNeeded && !this.#read.has(asked.url)) asked.isHere = true;
+      else this.#close(requestId);
+    });
+    devtools.on('Network.loadingFailed', ({ requestId }) =>
+      this.#close(requestId)
+    );
+    const read = ({ url }) => {
+      this.#read.add(url);
+      for (const [id, asked] of this.#open)
+        if (asked.isHere && asked.url === url) this.#close(id);
+    };
+    devtools.on('Debugger.scriptParsed', read);
+    devtools.on('Debugger.scriptFailedToParse', read);
+  }
+
+  #close(id) {
+    if (this.#open.delete(id)) this.#tell();
+  }
+
+  /** An answer that a scene holds back doesn't keep the page from being calm. Gives a way to end that. */
   hold(request) {
-    this.#held.add(request);
+    const url = withoutHash(request.url());
+    const asked =
+      this.#open.get(request) ??
+      [...this.#open.values()].find((one) => one.url === url && !one.isHeld);
+    if (!asked) return () => {};
+    asked.isHeld = true;
     this.#tell();
-    return () => this.#held.delete(request);
+    return () => {
+      asked.isHeld = false;
+    };
+  }
+
+  /** The addresses that the page is waiting for. */
+  get #awaited() {
+    return [...this.#open.values()].filter(({ isHeld }) => !isHeld);
   }
 
   get busy() {
-    return this.#open.size > this.#held.size;
+    return this.#awaited.length > 0;
   }
 
   #tell() {
@@ -57,9 +141,7 @@ export class Traffic {
     let timer;
     const late = new Promise((_, reject) => {
       timer = setTimeout(() => {
-        const urls = [...this.#open.keys()]
-          .filter((request) => !this.#held.has(request))
-          .map((request) => request.url());
+        const urls = this.#awaited.map(({ url }) => url);
         reject(new Error(`No answer from ${urls.join(', ')}`));
       }, PATIENCE);
     });
@@ -110,7 +192,7 @@ export class Time {
         )
       );
       if (traffic.busy) continue;
-      // Code that just came in runs a moment later, and nothing tells when.
+      // What a worker got runs a moment later, and nothing tells when.
       const since = performance.now() - traffic.ended;
       if (since < 25) {
         await new Promise((resolve) => setTimeout(resolve, 25 - since));

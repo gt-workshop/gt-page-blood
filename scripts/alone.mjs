@@ -22,6 +22,7 @@ import {
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { layOut, lockWithout, useOurs } from '../tools/ui/ui.mjs';
 
 const STEPS = ['check', 'lint', 'test', 'js'];
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -47,6 +48,8 @@ const lines = (buffer) => buffer.toString().split('\n').filter(Boolean);
 
 /** What the packages need, by name, and the files of each with what is in them. */
 const wanted = new Map();
+/** Whether one of them draws in a window. Blood's `ui` then gives way to ours. */
+let hasUi = false;
 const packages = lines(
   git('ls-files', '-co', '--exclude-standard', 'packages/**/package.blood')
 ).map(dirname);
@@ -76,16 +79,19 @@ function add(name) {
   } else {
     for (const [path, data] of committed(dir)) content.set(path, data);
   }
-  const manifest = content.get(`${dir}/package.blood`);
+  const path = `${dir}/package.blood`;
+  const manifest = content.get(path)?.toString();
   if (!manifest) {
     const where = named.includes(name) ? dir : `the last commit's ${dir}`;
     console.error(`There is no package ${name} in ${where}`);
     process.exit(1);
   }
-  for (const [dep, other] of manifest
-    .toString()
-    .matchAll(/Dep\s*\{[^}]*?name:\s*"([^"]+)"[^}]*/g))
+  for (const [dep, other] of manifest.matchAll(
+    /Dep\s*\{[^}]*?name:\s*"([^"]+)"[^}]*/g
+  ))
     if (!dep.includes('source:')) add(other);
+    else if (other === 'ui') hasUi = true;
+  content.set(path, Buffer.from(useOurs(manifest)));
 }
 
 /** The files of a folder in the last commit. */
@@ -132,12 +138,12 @@ for (const path of globSync('packages/**/*', { cwd: stage })) {
 }
 for (const [path, data] of committed('tools/bloodjs'))
   put(path, data, path.endsWith('/bloodjs') ? 0o755 : undefined);
-for (const path of [
-  'blood-lint.json',
-  'package.lock',
-  'scripts/check-blood.mjs',
-])
+for (const path of ['blood-lint.json', 'scripts/check-blood.mjs'])
   put(path, readFileSync(join(root, path)));
+const lock = readFileSync(join(root, 'package.lock'), 'utf8');
+// Without `ui`, which comes from our own folder, or isn't used and then has no grant.
+put('package.lock', Buffer.from(lockWithout(lock)));
+if (hasUi) layOut(join(stage, 'ui'));
 // Tests compare with the original's libraries, which are installed here.
 for (const path of ['node_modules', 'apps'])
   if (!existsSync(join(stage, path)))
@@ -146,6 +152,7 @@ const toolchain = readFileSync(join(root, 'workspace.blood'), 'utf8').match(
   /toolchain: "[^"]+"/
 )[0];
 const members = [...wanted.keys()].map((name) => `"${folder(name)}"`);
+if (hasUi) members.push('"ui/*"');
 put(
   'workspace.blood',
   Buffer.from(`Workspace { ${toolchain}, members: [${members.join(', ')}] }\n`)

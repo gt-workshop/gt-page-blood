@@ -1,0 +1,98 @@
+/// The windows in which a person decides about their account: the one after a sign-in, and the settings.
+namespace chatgpt
+
+/// How long the settings wait for the models, in milliseconds. Without them, a person can still turn fixes off or
+/// disconnect.
+priv const LIST_MS: u32 = 8000
+
+/// The job and the timer.
+const LIST: str = "chatgpt models"
+
+/// The settings, while they are open or about to be.
+struct Settings {
+    id: u32
+    /// What the person has chosen so far.
+    is_on: bool
+    model: str
+    /// The models, or why there are none. The window only opens with one of them.
+    list: Option<Result<Vec<Model>, Trouble>> = .None
+}
+
+fn State.set_up(mut s: State, m: SetupMsg, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    let .Some(is_on) = s.setup else { return }
+    match m {
+        .Choose(on) => s.setup = .Some(on)
+        .Leave => {
+            s.setup = .None
+            if is_on && s.profile is .Some(p) { s.decide(.Choose { is_on, model: p.model.clone() }, mut asks) }
+        }
+        .Disconnect => {
+            s.setup = .None
+            s.decide(.Leave, mut asks)
+        }
+    }
+}
+
+fn State.settle(mut s: State, m: SettingsMsg, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    let .Some(own) = s.settings.clone() else { return }
+    // What was begun has to say how it went before anything else happens here.
+    if s.is_busy { return }
+    match m {
+        .Choose(on) => s.settings = .Some(Settings { is_on: on, ..own })
+        .ChooseModel(id) => s.settings = .Some(Settings { model: id.clone(), ..own })
+        .Save => if s.is_changed(own) { s.decide(.Choose { is_on: own.is_on, model: own.model }, mut asks) }
+        .Reload => s.open_settings(mut asks)
+        .Disconnect => s.decide(.Leave, mut asks)
+        .Close => {
+            s.error = .None
+            s.close_settings(mut asks)
+        }
+    }
+}
+/// Whether there is anything to save.
+fn State.is_changed(s: State, own: Settings) -> bool { s.profile is .Some(p) && (own.is_on != p.enabled || own.model != p.model) }
+
+/// Does what the person wants with the account.
+fn State.decide(mut s: State, move turn: Turn, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    s.error = .None
+    s.is_busy = true
+    s.at_account(move turn, mut asks)
+}
+
+fn State.choose(mut s: State, p: Profile, is_on: bool, model: str, mut asks: Vec<Ask>) {
+    if p.active is .None { return s.fail(.Disconnected) }
+    let is_listed = s.settings is .Some(own) && own.list is .Some(.Ok(all)) && all.any({ m => m.id == model })
+    if !model.is_empty() && model != p.model && !is_listed { return s.fail(.Model) }
+    let forgets_fixes = !is_on || model != p.model
+    let profile = Profile { enabled: is_on, model: model.clone(), ..p.clone() }
+    s.work(.Choose { is_on, model: model.clone() }, .Save { profile, forgets_fixes }, mut asks)
+}
+fn State.chosen(mut s: State, move profile: Profile, trouble: Option<Trouble>, mut asks: Vec<Ask>) {
+    if trouble is .Some(why) { return s.fail(why) }
+    if !profile.enabled || s.profile is .Some(old) && old.model != profile.model { s.saved = Cache {} }
+    s.profile = .Some(profile)
+    s.is_busy = false
+    s.close_settings(mut asks)
+}
+
+/// Asks for the models, and opens the window with them.
+fn State.open_settings(mut s: State, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    let .Some(p) = s.profile else { return }
+    s.lists += 1
+    s.settings = .Some(Settings { id: s.lists, is_on: p.enabled, model: p.model.clone() })
+    asks.push(.After { name: LIST, ms: LIST_MS, msg: .Due(.Models) })
+    s.at_account(.Pass(.Settings(s.lists)), mut asks)
+}
+/// Opens the window, which has waited for the models.
+fn State.list_settings(mut s: State, move list: Result<Vec<Model>, Trouble>, mut asks: Vec<Ask>) {
+    let .Some(own) = s.settings.clone() else { return }
+    if own.list is .Some { return }
+    s.close_settings(mut asks)
+    s.settings = .Some(Settings { list: .Some(list), ..own })
+}
+fn State.close_settings(mut s: State, mut asks: Vec<Ask>) {
+    if s.settings is .None { return }
+    s.settings = .None
+    asks.push(.Stop(LIST))
+    asks.push(.Forget(LIST))
+}
