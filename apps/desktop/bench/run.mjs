@@ -7,8 +7,9 @@ import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright-core';
 import { desktopLauncher, verifyBackground } from '../tests/launch.mjs';
-import { compareTyping, comparisonSummary, failedChecks } from './compare.mjs';
+import { compareBuilds, comparisonSummary, failedChecks } from './compare.mjs';
 import { summarize, typingStages } from './metrics.mjs';
+import { settle } from './settle.mjs';
 
 const { values } = parseArgs({
   options: {
@@ -295,9 +296,10 @@ if (comparing) {
     resolve(values['base-workspace'], 'apps/page/package.json')
   );
   const base = build(load, values['base-executable'], 'baseElectron');
-  comparison = await compareTyping(
+  comparison = await compareBuilds(
     (side) => trial(side === 'base' ? base : head),
-    runs
+    runs,
+    settle
   );
 }
 const targets = values.target === 'both' ? ['desktop', 'web'] : [values.target];

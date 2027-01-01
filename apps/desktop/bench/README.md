@@ -41,14 +41,21 @@ The report includes median, nearest-rank p95, sample count and a budget for each
 
 CI runs the web benchmark in headless Chrome on Ubuntu. On macOS it builds and installs two DMGs on the same runner. The baseline is the pull request's base commit or, on main, the first parent of the commit under test. Each app uses its own locked dependencies and grader. Both use the same benchmark script.
 
-The Mac runner can vary between jobs. To distinguish a slowdown from a slow machine, CI alternates which app runs first in three pairs of trials. A pair counts as slower if the new build's typing p95 exceeds the baseline by **both 25% and 10 ms**. The percentage matches the grader comparison. The 10 ms minimum keeps small changes on fast machines from failing a build.
+The Mac runner can vary between jobs and stays busy for a while after packaging an app. To tell a slowdown from a slow machine, CI
 
-If at least two of three pairs are slower, CI runs five fresh pairs. A typing regression fails the job only if at least three of those five pairs are also slower. The job summary shows the CPU, individual pairs and pooled p95 against the 50 ms target for each round. The other four budgets still apply to the new build's first three trials. All web budgets are unchanged.
+- turns off Spotlight indexing before installing anything
+- opens each app once without counting it, because macOS checks a new app on its first launch
+- waits until the CPU is under 20% busy for five seconds in a row, for up to 90 seconds
+- times seven pairs of trials, alternating which app runs first
+
+A metric counts as slower if most pairs and the median trial both exceed the baseline by **25% and a minimum**. The minimum is 100 ms for `coldStart` and `reopen`, 50 ms for `initialGrade` and `regrade`, and 10 ms for the p95 of `typing`. It keeps small changes on fast machines from failing a build. Any metric except typing also counts as slower if it goes over its budget while the baseline stays within it.
+
+If any metric is slower, CI waits for a quiet machine again and runs nine fresh pairs. The job fails only if the same metric is slower in both rounds. A machine that puts both builds over budget doesn't fail the job. The job summary shows the CPU, the wait, every pair and, if the machine stayed busy, the processes responsible. All web budgets are unchanged.
 
 To repeat a comparison, run this from the new build's workspace after packaging both revisions. Set `BASE` to the baseline checkout and both binary variables to the installed executables.
 
 ```sh
-node apps/desktop/bench/run.mjs --target desktop --runs 3 --check \
+node apps/desktop/bench/run.mjs --target desktop --runs 7 --check \
   --executable "$HEAD_BINARY" --base-workspace "$BASE" --base-executable "$BASE_BINARY"
 ```
 
