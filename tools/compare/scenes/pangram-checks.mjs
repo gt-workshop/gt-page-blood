@@ -37,7 +37,7 @@ export const covers = [
 
 const FLAG = 'A line to flag.';
 /** One character more for JavaScript than for Pangram, and a word that GT Page marks itself. */
-const TEXT = `🍏 We quickly left. ${FLAG}`;
+const TEXT = `🍏 We felt very tired. ${FLAG}`;
 
 /** `blocks` are those of the document after its title. Somebody has signed in and lets Pangram check everything. */
 const scene = (
@@ -299,7 +299,7 @@ export const scenes = [
     }
   ),
   scene('around another suggestion', [TEXT], undefined, {
-    finds: { 'We quickly left.': 0.9 },
+    finds: { 'We felt very tired.': 0.9 },
   }),
   scene(
     'over links, marks and code',
@@ -732,6 +732,6 @@ export const scenes = [
   ),
 ].map((one) =>
   one.name === 'together with fixes of ChatGPT'
-    ? { ...one, chatgpt: { kept: {}, fixes: { quickly: '' } } }
+    ? { ...one, chatgpt: { kept: {}, fixes: { very: '' } } }
     : one
 );

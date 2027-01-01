@@ -293,7 +293,7 @@ async function prepare({ page, devtools, origin, scene, unchecked, host }) {
   await page.evaluate(store, {
     settings: {
       ...(scene.theme && { theme: scene.theme }),
-      ...(unchecked && { settings: UNCHECKED }),
+      ...(unchecked && { checks: UNCHECKED }),
       ...stored?.settings,
     },
     raw: { ...own, ...stored?.raw },

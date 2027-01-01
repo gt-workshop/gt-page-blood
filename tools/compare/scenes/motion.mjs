@@ -63,7 +63,7 @@ const MOVES = [
   ['a dialog opens', ({ click }, now) => click('button', 'New folder', now)],
   [
     'a rule is switched off',
-    ({ click }, now) => click('switch', 'Adverbs', now),
+    ({ click }, now) => click('switch', 'Passive voice', now),
     async ({ click }) => {
       await click('button', /^Readability/);
       await click('button', 'Manage rules');
