@@ -246,7 +246,12 @@ function textOf(r, kinds) {
   let text = r.mostly(choices)();
   while (r.chance(0.3))
     text += r.of([' ', ' ', '', '\n']) + r.mostly(choices)();
-  return text.slice(0, 900);
+  return text.length < 900
+    ? text
+    : text.slice(
+        0,
+        endsOf(text).findLast((end) => end <= 900)
+      );
 }
 
 function lookOf(r, kinds, base) {
@@ -353,18 +358,25 @@ const paintOf = (r) => ({
     : null,
 });
 
+const LETTERS = new Intl.Segmenter('en', { granularity: 'grapheme' });
+/** Where every letter of a text ends, as people see them. */
+const endsOf = (text) =>
+  [...LETTERS.segment(text)].map(
+    ({ index, segment }) => index + segment.length
+  );
+
 /** The text in parts: some of it in elements with looks of their own, with boxes and line breaks between. */
 function partsOf(r, kinds, text, look, depth = 0) {
   const parts = [];
+  const ends = endsOf(text);
   let from = 0;
   while (from < text.length) {
-    let to =
+    const wanted =
       depth < 3 && (kinds.spans || kinds.boxes || kinds.breaks)
         ? from + 1 + r.below(r.of([4, 30, 200]))
         : text.length;
-    if (to > text.length) to = text.length;
-    // Never between the halves of a character.
-    if (/[\udc00-\udfff]/.test(text[to] ?? '')) to++;
+    // Nobody makes half of an emoji bold, or an accent without its letter.
+    const to = ends.find((end) => end >= wanted) ?? text.length;
     const some = text.slice(from, to);
     from = to;
     if (kinds.spans && depth < 3 && r.chance(0.3)) {
@@ -407,10 +419,10 @@ function partsOf(r, kinds, text, look, depth = 0) {
 export function paragraphOf(r, kinds = ALL) {
   const look = lookOf(r, kinds);
   const parts = partsOf(r, kinds, textOf(r, kinds), look);
-  const length = parts.reduce(
-    (sum, part) => sum + (part.text?.length ?? (part.box || part.br ? 1 : 0)),
-    0
-  );
+  const text = parts
+    .map((part) => part.text ?? (part.box || part.br ? ' ' : ''))
+    .join('');
+  const length = text.length;
   const balance = !kinds.balance
     ? 'auto'
     : r.mostly([
@@ -436,10 +448,13 @@ export function paragraphOf(r, kinds = ALL) {
         Math.round(r.between(-5, 400)),
       ],
     });
+  /** A place in the text that isn't between the halves of a character. */
+  const place = () => {
+    const at = r.below(length + 1);
+    return /[\udc00-\udfff]/.test(text[at] ?? '') ? at + 1 : at;
+  };
   for (let n = 0; n < 4; n++) {
-    const [a, b] = [r.below(length + 1), r.below(length + 1)].sort(
-      (x, y) => x - y
-    );
+    const [a, b] = [place(), place()].sort((x, y) => x - y);
     if (a < b) questions.push({ range: [a, b] });
   }
   // Chrome has a box only for elements that take room or have a background.
