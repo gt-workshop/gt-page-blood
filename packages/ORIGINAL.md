@@ -36,6 +36,8 @@ What we ship is still made with some of their files, and our tests ask them what
 | The version of the website, `gt-grader` and Shiki's grammars, which are installed for `apps/page`                                                                       | `apps/web/page/site.ts` and `apps/web/page/grammars.ts`                                                                              | The manifest of `apps/web` |
 | What the installers look like, and their list of files: `apps/desktop/scripts`, `scripts/installerArt.ts` with its photo, and two files in `src/library` of `apps/page` | `apps/native/build` and `apps/web/page/pictures.ts`                                                                                  | `apps/native/build`        |
 
+One guide has to say more then: [page/index.md](../apps/docs/content/page/index.md) tells people how to run GT Page from source, and that takes Blood as well, as README.md says.
+
 **What others wrote** is only installed there. Tests find esbuild through the manifest of `apps/desktop`. The libraries that we ported, such as ProseMirror, micromark, Shiki, `yaml` and QuickJS, come through `apps/page`, and those of Electron's updater through `apps/desktop`. They go on saying what is right, so they get a manifest of their own that only tests use, such as `tools/originals/package.json`.
 
 **What the original says** is the reason to keep it, so this comes last. Three kinds of tests ask it:
