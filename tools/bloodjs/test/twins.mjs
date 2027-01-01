@@ -58,9 +58,11 @@ pub fn main() -> () needs { std.sys.Stdio } fails { std.sys.IoError, std.Malform
     ${['twins.Lines', layers].flat().reduceRight((inner, own) => `provide { ${own} } { ${inner} }`, 'play(mut r, steps, asked[2])')}
 }
 `;
+const words = new URL('words.mjs', import.meta.url);
 const inNode = (
   space
 ) => `Object.assign(globalThis, { IS_APP: process.argv[2] !== 'website' });
+await import('${words}');
 const { main } = await import('./fast/${folder(space)}.js');
 const { stdio } = await import('./fast/blood-runtime.js');
 await main(stdio);

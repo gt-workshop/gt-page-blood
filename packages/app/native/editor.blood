@@ -9,6 +9,9 @@ pub struct Editor {
     priv page: page.native.Window
     /// The system's number for it, as [[System]] wants it.
     pub number: u64
+    /// How large everything is: what somebody has chosen in the View menu, and what the system makes of that.
+    priv zoom: f64
+    priv text_size: f64
     /// When it is shown in any case. Before that it waits for the documents, so that nobody sees them come. Nothing once it
     /// is shown, and for a window that nobody should notice.
     priv appears_at: Option<u64>
@@ -28,6 +31,8 @@ pub struct Outside {
     pub is_seen: bool = true
     /// Whether the computer has a connection to others.
     pub is_online: bool = true
+    /// How many times as large as usual somebody wants all text, in all apps.
+    pub text_size: f64 = 1.0
     /// Whether somebody wants less motion, their contrast theme, and what they can point with.
     pub is_still: bool = false
     pub contrast: styles.Contrast = .{}
@@ -45,6 +50,7 @@ pub fn Outside.of(window: u64) -> Outside needs { System } {
     let pointers = System.pointers()
     Outside {
         is_seen: System.is_seen(window), is_online: System.is_online(), is_still: System.keeps_still(), glides: System.glides()
+        text_size: System.text_size(window)
         contrast: contrast_now(), pointers: .{ has_mouse: pointers & 1 != 0, has_touch: pointers & 2 != 0 }
         bars_jump: System.bars_jump()
         bars: if System.keeps_bars() { layout.BarKind.staying() } else { .Passing }
@@ -77,40 +83,42 @@ pub fn Editor.open(o: Opening) -> Editor
     needs { drops.native.System, host.Settings, page.native.Errands, page.Shell, std.sys.Clock, std.sys.Fs, System, ui.WindowHost } fails {
         page.native.NotOpened
     } {
-    let page = open_page(o) catch {
+    // An automatic run does the same on every computer.
+    let text_size = if o.is_hidden { 1.0 } else { System.text_size(0) }
+    let page = open_page(o, text_size) catch {
         why => {
             let folder = std.path.join(o.resources, "vulkan")
             if why != .NoWindow || !System.bring_driver(std.bytes.of_str(folder)) { fail why }
-            let again = try open_page(o)
+            let again = try open_page(o, text_size)
             System.forget_driver()
             again?
         }
     }
-    // Only a Mac has a small window for what titles say. Elsewhere ours paints one, but not in an automatic run.
-    let has_hints = !o.is_hidden && std.os.target() is .MacOs
-    if !o.is_hidden && !has_hints { page.show_tips() }
     let number = page.number()
-    System.frame(number, SIZE.0, SIZE.1, LEAST.0, LEAST.1)
+    System.frame(number, SIZE.0 * text_size, SIZE.1 * text_size, LEAST.0 * text_size, LEAST.1 * text_size)
     let e = Editor {
-        page: move page, number
+        page: move page, number, zoom: o.zoom, text_size
         appears_at: if o.is_hidden { .None } else { .Some(std.sys.Clock.now() + UNSEEN) }
         // Nobody drags anything over a window that nobody sees.
         drops: if o.is_hidden { drops.native.no_link() } else { drops.native.link(number) }
-        has_hints, is_hidden: o.is_hidden
+        has_hints: !o.is_hidden && std.os.target() is .MacOs
+        is_hidden: o.is_hidden
     }
-    // An automatic run does the same on every computer.
+    e.show_tips()
     if !o.is_hidden { e.follow(Outside.of(number)) }
     e
 }
-priv fn open_page(o: Opening) -> page.native.Window
+priv fn open_page(o: Opening, text_size: f64) -> page.native.Window
     needs { host.Settings, page.native.Errands, page.Shell, std.sys.Fs, System, ui.WindowHost } fails { page.native.NotOpened } {
     // On Linux only a window without a place on the screen gives pictures of itself.
     let has_no_place = o.is_hidden && std.os.target() is .Linux
     page.native.open(page.native.Opening {
-        resources: o.resources.clone(), width: System.width_inside(SIZE.0), height: System.height_inside(SIZE.1), zoom: o.zoom
-        is_hidden: has_no_place, is_shown_later: true, is_safe: o.is_safe, versions: o.versions.clone()
+        resources: o.resources.clone(), width: System.width_inside(SIZE.0) * text_size, height: System.height_inside(SIZE.1) * text_size
+        zoom: together(o.zoom, text_size), is_hidden: has_no_place, is_shown_later: true, is_safe: o.is_safe, versions: o.versions.clone()
     })?
 }
+/// Only a Mac has a small window for what titles say. Elsewhere ours paints one, but not in an automatic run.
+priv fn Editor.show_tips(mut e: Editor) { if !e.is_hidden && !e.has_hints { e.page.show_tips(e.text_size) } }
 /// Begins again in the same window.
 pub fn Editor.start_over(mut e: Editor, is_safe: bool) needs { host.Settings, page.native.Errands, page.Shell } { e.page.start_over(is_safe) }
 
@@ -148,7 +156,12 @@ priv fn Editor.answer_drags(mut e: Editor) needs { drops.native.System, lines.Me
     }
 }
 /// Lets the page look as the system's settings want it, and GIFs wait while nobody sees them.
-priv fn Editor.follow(mut e: Editor, now: Outside) {
+priv fn Editor.follow(mut e: Editor, now: Outside) needs { ui.WindowHost } {
+    if now.text_size != e.text_size {
+        e.text_size = now.text_size
+        e.set_zoom(e.zoom)
+        e.show_tips()
+    }
     e.page.set_seen(now.is_seen)
     e.page.keep_still(now.is_still)
     e.page.let_glide(now.glides)
@@ -159,7 +172,7 @@ priv fn Editor.follow(mut e: Editor, now: Outside) {
 }
 /// Tells the page when nobody sees its window any more and when somebody does again, when the computer has a connection again,
 /// and what it should look like. Google Docs looks for news only while somebody could see them.
-pub fn Editor.notice(mut e: Editor, move now: Outside) {
+pub fn Editor.notice(mut e: Editor, move now: Outside) needs { ui.WindowHost } {
     e.follow(now)
     if e.appears_at is .Some(_) { return }
     if now.is_seen != e.outside.is_seen { e.page.send(.Google(.Docs(.Visible(now.is_seen)))) }
@@ -223,8 +236,13 @@ priv const LONGEST: u64 = 1000000000
 pub fn Editor.is_behind(e: Editor) -> bool { e.page.is_behind() }
 /// Whether something would be lost if the window closed now.
 pub fn Editor.is_unsaved(e: Editor) -> bool { e.page.can_lose() }
-/// Makes everything larger or smaller.
-pub fn Editor.set_zoom(mut e: Editor, factor: f64) needs { ui.WindowHost } { e.page.set_zoom(factor) }
+/// Makes everything larger or smaller, as somebody has chosen it.
+pub fn Editor.set_zoom(mut e: Editor, factor: f64) needs { ui.WindowHost } {
+    e.zoom = factor
+    e.page.set_zoom(together(factor, e.text_size))
+}
+/// Both make each other larger, as far as a window can show it.
+priv fn together(zoom: f64, text_size: f64) -> f64 { std.num.clamp(zoom * text_size, 0.25, 5.0) }
 pub fn Editor.fill_screen(e: Editor) needs { ui.WindowHost } { let _ = ui.WindowHost.toggle_fullscreen(e.number) }
 /// Writes a picture of the window into a file.
 pub fn Editor.keep_picture(e: Editor, path: str) -> bool needs { ui.WindowHost } { e.page.keep_picture(path) }

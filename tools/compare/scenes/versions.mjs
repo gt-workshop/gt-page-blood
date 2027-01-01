@@ -49,6 +49,23 @@ export const scenes = [
     },
   },
   {
+    // The browser undoes what was typed last, even while the dialog is in front of it.
+    name: 'the text changes behind them',
+    stored: { documents: few() },
+    native: {
+      differs:
+        'Nobody gets to what is behind a dialog in the window. Chrome undoes what was typed there all the same.',
+    },
+    async play({ clickText, type, click, press, capture }) {
+      await clickText('stayed in.', { side: 'end' });
+      await type(' All day. Then the sun came out.');
+      await click(...history);
+      await click('button', 'Save snapshot', dialog);
+      await press('Mod+z');
+      await capture('what it has and the text has no more');
+    },
+  },
+  {
     name: 'an earlier version comes back',
     stored: { documents: few(), versions: letter() },
     async play({ click, press, capture }) {
