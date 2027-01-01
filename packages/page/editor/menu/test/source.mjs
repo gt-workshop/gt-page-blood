@@ -72,7 +72,7 @@ fn point(mut s: page.State, a: Step) -> Seen {
     let inside: Option<u64> = if a.inside < 0.0 { .None } else { .Some(o.pool.from_units(o.now.doc, a.inside.to_u64())) }
     let hit = doc.Hit { pos: o.pool.from_units(o.now.doc, a.at), inside, side: a.side.to_i32() }
     let line = view.Bounds { left: LEFT, top: 0.0, right: LEFT, bottom: HEIGHT }
-    let seen = ask(mut s, .{ x: a.x, y: 10.0 }, .Some(hit.within(line, a.x)), a.note)
+    let seen = ask(mut s, .{ x: a.x, y: 10.0 }, .Some(page.editor.menu.within_line(hit, line, a.x)), a.note)
     seen.is_done = is_done
     seen
 }
