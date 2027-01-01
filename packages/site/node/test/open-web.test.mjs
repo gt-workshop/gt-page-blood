@@ -11,7 +11,11 @@ const ORIGIN = 'https://gt.page';
 const FILE = 'https://docs.example.org/Guide%20one.mdx';
 
 const { fast: node } = await build(
-  `pub fn answer(request: site.Request, gone: js.Signal) -> site.Answer needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs } { site.node.answer(request, .None, gone) }`,
+  `
+pub fn answer(move request: site.Request, gone: js.Signal) -> site.Answer needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs } {
+    site.node.answer(site.Request { method: .Post, ..request }, .None, gone)
+}
+`,
   ['site', 'site.node'],
   { onlyFast: true }
 );
@@ -19,7 +23,6 @@ const { fast: node } = await build(
 const post = (url, { signal = new AbortController().signal } = {}) =>
   node.answer(
     {
-      method: 'POST',
       url: ORIGIN + '/markdown',
       headers: [
         ['content-type', 'application/json'],
