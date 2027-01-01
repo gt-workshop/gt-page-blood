@@ -97,14 +97,26 @@ const isOneOf = ({ tag, text }, classes) =>
   Boolean(tag) && classes.some((one) => text.split(' ').includes(one));
 
 /**
+ * The notes of the writing checks that nobody can see. Of thousands of them, a native window draws those near to what is
+ * seen.
+ */
+const isNoteOutOfSight = ({ text, rect }, height) =>
+  /(^| )note( |$)/.test(text) &&
+  Boolean(rect) &&
+  (rect[1] >= height || rect[1] + rect[3] <= 0);
+
+/**
  * Compares two lists of ./read.mjs. Gives how many things have a place, how many of those are at another one, and what
  * differs, in words. What only moved with the thing around it isn't named. Elements with the classes in `without` are
  * left out with all that is in them.
  */
 export function comparePlaces(original, native, without = []) {
   const found = { count: 0, moved: 0, said: [], tree: grow(original) };
+  const height = found.tree.children.find(({ rect }) => rect)?.rect[3] ?? 0;
   const counting = (node) =>
-    seen(node).filter((child) => !isOneOf(child, without));
+    seen(node).filter(
+      (child) => !isOneOf(child, without) && !isNoteOutOfSight(child, height)
+    );
   function visit(a, b) {
     for (const [one, two] of pairs(counting(a), counting(b))) {
       if (!one || !two) {
