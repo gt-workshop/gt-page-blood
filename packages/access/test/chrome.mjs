@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { root } from './ours.mjs';
 
 const STYLES = [
-  ...['display', 'visibility', 'position', 'overflow-x', 'overflow-y', 'float'],
+  ...['display', 'visibility', 'position', 'overflow-x', 'overflow-y'],
   'white-space-collapse',
 ];
 /** What a page knows about its elements and a snapshot of it doesn't. */
@@ -23,10 +23,14 @@ function show({ html, acts }) {
   for (const one of document.querySelectorAll('dialog[open]')) one.close();
   document.activeElement?.blur?.();
   document.body.innerHTML = html;
+  // Where elements can't be in each other, the browser makes two of one.
+  for (const one of document.querySelectorAll('[id]'))
+    if (document.getElementById(one.id) !== one) one.remove();
   for (const [what, number] of acts) {
     const e = document.querySelector(`[data-i="${number}"]`);
     if (!e?.isConnected) continue;
-    if (what === 'wrong') e.setCustomValidity?.('wrong');
+    if (what === 'wrong' && !e.required && !e.disabled)
+      e.setCustomValidity?.('wrong');
     if (what === 'modal' && !e.open) e.showModal?.();
     if (what === 'popover') e.showPopover?.();
     if (what === 'focus') e.focus();

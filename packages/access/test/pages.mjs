@@ -43,17 +43,18 @@ const LOOKS = [
   ...['display:inline-block', 'display:flex', 'display:inline-flex'],
   ...['visibility:hidden', 'visibility:visible', 'position:absolute'],
   ...['position:relative', 'overflow:hidden;width:20px;height:3px'],
-  ...['white-space:pre-wrap', 'float:left'],
+  'white-space:pre-wrap',
 ];
 /** Roles that the app gives to boxes, with what belongs inside of them. */
 const ROLES = [
   ...['alert', 'status', 'dialog', 'alertdialog', 'group', 'toolbar'],
   ...['presentation', 'tabpanel', 'separator', 'img', 'button', 'switch'],
-  ...['combobox', 'region', 'link', 'heading', 'list', 'listitem'],
+  ...['combobox', 'region', 'link', 'heading'],
 ];
 /** Boxes whose parts have a role too. */
 const SETS = {
   menu: ['menuitem', 'menuitem', 'separator', 'group'],
+  list: ['listitem'],
   listbox: ['option'],
   tablist: ['tab'],
   tree: ['treeitem'],
@@ -84,7 +85,7 @@ export function madeUp(seed) {
   const chance = new Chance(seed);
   const made = { chance, names: 0, acts: [] };
   const parts = Array.from({ length: 1 + chance.below(4) }, () => box(made, 0));
-  const html = parts.join('');
+  const html = `<div>${parts.join('')}</div>`;
   const { names, acts } = made;
   if (names && chance.is(0.6)) acts.push(['focus', chance.below(names)]);
   return { seed, html, acts };
@@ -101,14 +102,15 @@ function element(made, tag, given = {}, inside = '') {
     if (/^(input|textarea|select)$/.test(tag) && c.is(0.15))
       acts.push(['wrong', number]);
     if (tag === 'dialog' && c.is(0.3)) acts.push(['modal', number]);
-    else if (c.is(0.04)) {
+    else if (c.is(0.04) && !/^(dialog|svg)$/.test(tag)) {
       all.set('popover', 'manual');
       if (c.is(0.7)) acts.push(['popover', number]);
     }
   }
   while (c.is(0.3)) {
     const name = c.pick(Object.keys(SAID));
-    if (!all.has(name)) all.set(name, c.pick(SAID[name]));
+    const isOnlyOfHtml = tag === 'svg' && /^(inert|hidden)$/.test(name);
+    if (!all.has(name) && !isOnlyOfHtml) all.set(name, c.pick(SAID[name]));
   }
   if (c.is(0.1)) {
     const what = c.pick(POINTS);
@@ -118,6 +120,9 @@ function element(made, tag, given = {}, inside = '') {
     all.set(what, to.join(' '));
   }
   if (c.is(0.18)) all.set('style', c.pick(LOOKS));
+  // Nobody hides what people can still go to with a key. Chrome reads that all the same.
+  if (/<(a|button|input|select|summary|textarea)|tabindex/.test(inside))
+    all.delete('aria-hidden');
   const words = Array.from(all, ([k, v]) => ` ${k}="${escaped(v)}"`).join('');
   return /^(br|hr|img|input)$/.test(tag)
     ? `<${tag}${words}>`

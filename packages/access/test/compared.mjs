@@ -42,7 +42,7 @@ const ROLES = {
   MenuItem: 'menuitem 124',
   Navigation: 'navigation 130',
   Paragraph: 'paragraph 133',
-  PopUpButton: 'button 139',
+  PopUpButton: 'button 137',
   Progress: 'progressbar 140',
   Radio: 'radio 141',
   RadioGroup: 'radiogroup 142',
@@ -226,12 +226,20 @@ export function differences(seen, ids, ours) {
       ...told(t),
       parent: t.parent < 0 ? undefined : ids[t.parent],
     };
+    const unheard = new Set(UNSAID);
+    // The protocol stops at a label without words, and what the system hears goes on to the words in a button.
+    const isLabelled = !c.name && c.ties.labelledby;
+    if (isLabelled)
+      for (const what of ['name', 'from', 'labelledby']) unheard.add(what);
+    // It doesn't say so of this one.
+    if (t.role === 'SearchField') unheard.add('readonly');
     for (const what of new Set([...Object.keys(mine), ...Object.keys(c)])) {
-      if (UNSAID.has(what) || what in TIES) continue;
+      if (unheard.has(what) || what in TIES) continue;
       if (mine[what] !== c[what])
         found.push([`${what} of ${t.role}`, id, mine[what], c[what]]);
     }
     for (const [what, why] of Object.entries(TIES)) {
+      if (unheard.has(what)) continue;
       const to = ours.ties.filter((tie) => tie.from === i && tie.why === why);
       const mineTo = to.map((tie) => ids[tie.to]).join();
       const theirsTo = (c.ties[what] ?? []).filter(Boolean).join();

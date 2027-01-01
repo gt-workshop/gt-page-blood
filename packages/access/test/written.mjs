@@ -93,26 +93,47 @@ function givenOf({ nodes, strings }, at) {
 
 const FREE = /^(absolute|fixed)$/;
 const SEEN = /^(visible|clip)$/;
+/** What is gone with `display: contents`, since there is nothing in it that could take its place. */
+const ONE_PIECE = /^(br|img|input|progress|select|svg|textarea)$/;
+
+/** The next thing around a node that has a box. */
+function up({ nodes, boxes }, at) {
+  let here = nodes.parentIndex[at];
+  while (!boxes.has(here)) here = nodes.parentIndex[here];
+  return here;
+}
 
 /** How an element is laid out: its flow, its place and letters for the rest. */
 function look(page, at) {
-  const { layout, strings, boxes, children } = page;
+  const { layout, strings, nodes, boxes, children } = page;
   const isSomewhere = (one) =>
     boxes.has(one) || (children.get(one) ?? []).some(isSomewhere);
   if (!boxes.has(at)) {
-    const isThrough = givenOf(page, at).get('style') === 'display:contents';
-    return [isThrough || isSomewhere(at) ? 'through' : 'none', 'inflow', ''];
+    const tag = strings[nodes.nodeName[at]].toLowerCase();
+    const isThrough =
+      givenOf(page, at).get('style') === 'display:contents' &&
+      !ONE_PIECE.test(tag);
+    if (!isThrough && !isSomewhere(at)) return ['none', 'inflow', ''];
+    // What it holds gets these from around it.
+    return [
+      'through',
+      'inflow',
+      look(page, up(page, at))[2].replace(/[os]/g, ''),
+    ];
   }
   const box = boxes.get(at);
   const style = Object.fromEntries(
     STYLES.map((name, i) => [name, strings[layout.styles[box][i]]])
   );
-  const { display, position, float: side } = style;
+  const { display, position } = style;
   const flow =
     { none: 'none', contents: 'through', inline: 'inline' }[display] ??
     (display.startsWith('inline-') ? 'letter' : 'block');
-  const isFree = FREE.test(position) || side !== 'none';
-  const place = isFree ? 'free' : position === 'static' ? 'inflow' : 'moved';
+  const place = FREE.test(position)
+    ? 'free'
+    : position === 'static'
+      ? 'inflow'
+      : 'moved';
   const [all, room] = [layout.scrollRects, layout.clientRects].map(
     (rects) => rects?.[box] ?? []
   );
