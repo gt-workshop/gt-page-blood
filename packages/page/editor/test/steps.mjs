@@ -1,5 +1,6 @@
 // GT Page with one document, for programs that are asked with texts in JSON: what someone does, and what comes of it.
 import { state } from '../../../doc/test/original.mjs';
+import '../../test/app.mjs';
 
 export const STEPS = String.raw`
 /// What someone may do, and the computer that they have.

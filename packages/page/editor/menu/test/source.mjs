@@ -1,5 +1,4 @@
 // Ours, asked with texts in JSON.
-import '../../../test/app.mjs';
 import { STEPS } from '../../test/steps.mjs';
 
 export const packages = ['page'];
