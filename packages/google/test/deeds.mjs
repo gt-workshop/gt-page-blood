@@ -208,10 +208,12 @@ export const DEEDS = {
         };
       if (node.localName === 'input') {
         const name = c.pick(['New', ' Newer ', '', 'Title of one', 'Ünï😀']);
+        // React doesn't hear of a text that was there before.
+        if (node.value === name) return undefined;
         return {
           name,
           act: () => type(node, name),
-          tell: node.value === name ? undefined : tell({ $: 'Type', _0: name }),
+          tell: tell({ $: 'Type', _0: name }),
         };
       }
       return click(node, tell(node.type === 'submit' ? 'Submit' : 'Close'));

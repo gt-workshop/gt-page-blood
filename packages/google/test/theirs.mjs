@@ -16,8 +16,8 @@ const CONFIG = {
 export const whole = (content) =>
   content && schema.nodeFromJSON(content).toJSON();
 const text = (node) => node?.textContent ?? '';
-/** The requests that look at a document together, for everything that one of them does. */
-const look = new AsyncLocalStorage();
+/** A request for a document with those that go together with it, for everything that it does. */
+const asking = new AsyncLocalStorage();
 
 /** The original's GT Page, with the parts that it shows of Google Docs. */
 export class Original {
@@ -54,6 +54,9 @@ export class Original {
   /**
    * Two requests for a document that go together. Once one of them has failed, ours stops the other. The original lets it go
    * on for nobody, and could still hear from it that the access has ended. So here it finds nobody any more either.
+   *
+   * When the access ends while both are on their way, the original says so with the first answer, and ours with the second.
+   * So here the first one waits, unless it failed anyway.
    */
   #joinLooks() {
     let last;
@@ -61,14 +64,17 @@ export class Original {
       const ask = this.client[name].bind(this.client);
       this.client[name] = (id) => {
         if (last?.id !== id || last.at !== Date.now())
-          last = { id, at: Date.now(), hasFailed: false };
-        const own = last;
-        return look
-          .run(own, () => ask(id))
-          .catch((error) => {
-            own.hasFailed = true;
-            throw error;
-          });
+          last = { id, at: Date.now(), hasFailed: false, answers: [] };
+        const request = { look: last, isAnswered: false };
+        const { look } = request;
+        const answer = asking.run(request, () => ask(id));
+        look.answers.push(answer);
+        return answer.catch(async (error) => {
+          if (request.isAnswered && error.code === 'expired')
+            await Promise.allSettled(look.answers);
+          look.hasFailed = true;
+          throw error;
+        });
       };
     }
   }
@@ -112,9 +118,15 @@ export class Original {
           body: body ?? '',
         })
       );
-      if (!reply || look.getStore()?.hasFailed)
+      const request = asking.getStore();
+      if (!reply || request?.look.hasFailed)
         throw new TypeError('Failed to fetch');
-      return answer(Number(reply.slice(0, 3)), JSON.parse(reply.slice(3)));
+      const said = answer(
+        Number(reply.slice(0, 3)),
+        JSON.parse(reply.slice(3))
+      );
+      if (request) request.isAnswered = said.ok;
+      return said;
     }
     const data = JSON.parse(body);
     if (url.endsWith('cancel'))
