@@ -1,0 +1,222 @@
+/// The texts of a program.
+///
+/// In a JavaScript build they are JavaScript's own, and every function here is one of its operators. Natively the machine
+/// keeps them. Two texts that are put together stay apart until somebody reads them, as they do in JavaScript, so that
+/// a text can grow piece by piece.
+namespace script.machine
+
+/// A text, by its place in the machine.
+/// ts: string
+@derive(Copy)
+pub struct Words { priv place: u32 }
+
+pub enum Stored {
+    Free
+    Whole(script.Text)
+    Joined { left: Words, right: Words, length: u64 }
+}
+
+/// The longest text there can be. QuickJS can't read a longer one in the memory it gets.
+pub const MAX_TEXT: u64 = 16_000_000
+/// Texts from this length on count in `long_units`, which is how the machine notices that they take much memory.
+priv const LONG: u64 = 1000
+/// How many of the first places hold a text of one unit each. The empty text comes after them.
+priv const SINGLES: u32 = 256
+
+/// The texts that are always there.
+/// js: []
+pub fn first_texts() -> Vec<Stored> {
+    let out: Vec<Stored> = []
+    for unit in 0..SINGLES { out.push(.Whole(script.Text.new().plus_char(unit))) }
+    out.push(.Whole(script.Text.new()))
+    out
+}
+
+/// js: ""
+pub fn empty() -> Words { Words { place: SINGLES } }
+
+/// Keeps a text.
+/// js: #1
+pub fn Machine.text(mut m: Machine, move t: script.Text) -> Words {
+    if t.len() == 0 { return empty() }
+    if t.len() == 1 && t.unit(0) < SINGLES { return Words { place: t.unit(0) } }
+    if t.len() > LONG { m.long_units += t.len() }
+    m.store(.Whole(move t))
+}
+/// js: #1
+pub fn Machine.text_of(mut m: Machine, t: str) -> Words { m.text(script.Text.from_str(t)) }
+priv fn Machine.store(mut m: Machine, move t: Stored) -> Words {
+    let place = m.texts.len().to_u32()
+    if m.free_texts.try_pop() is .Some(free) {
+        place = free
+        m.texts[free.to_u64()] = move t
+    } else { m.texts.push(move t) }
+    m.fresh.push(.Text(Words { place }))
+    Words { place }
+}
+
+/// How many units a text has.
+/// js: #1.length
+pub fn Machine.length(m: Machine, t: Words) -> u64 {
+    match m.texts[t.place.to_u64()] {
+        .Free => 0
+        .Whole(text) => text.len()
+        .Joined { length, .. } => length
+    }
+}
+
+/// Puts the parts of a text together, so that [[Machine.whole]] can lend it.
+/// js: !0
+pub fn Machine.settle(mut m: Machine, t: Words) -> () {
+    let .Joined { left, right, length } = m.texts[t.place.to_u64()] else { return }
+    let out = script.Text.with_capacity(length)
+    // The parts that are still to come, the next one last.
+    let rest: Vec<Words> = [right, left]
+    while rest.try_pop() is .Some(part) {
+        match m.texts[part.place.to_u64()] {
+            .Free => {}
+            .Whole(text) => out = out.plus(text)
+            .Joined { left: first, right: second, .. } => {
+                rest.push(second)
+                rest.push(first)
+            }
+        }
+    }
+    m.texts[t.place.to_u64()] = .Whole(move out)
+}
+/// A text to read, after [[Machine.settle]].
+/// js: #1
+pub fn Machine.whole(m: Machine, t: Words) -> view script.Text from { m } {
+    match m.texts[t.place.to_u64()] {
+        .Whole(text) => text
+        _ => m.nothing
+    }
+}
+/// The text in UTF-8.
+/// js: #1
+pub fn Machine.str_of(mut m: Machine, t: Words) -> str {
+    m.settle(t)
+    m.whole(t).to_str()
+}
+/// A copy of the text that doesn't need the machine.
+/// js: #1
+pub fn Machine.copy_of(mut m: Machine, t: Words) -> script.Text {
+    m.settle(t)
+    m.whole(t).to_owned()
+}
+
+/// The unit at `i`.
+/// js: #1.charCodeAt(#2)
+pub fn Machine.unit(mut m: Machine, t: Words, i: u64) -> u32 {
+    if t.place < SINGLES { return t.place }
+    m.settle(t)
+    m.whole(t).unit(i)
+}
+/// The character that starts at `i`, or the half of a pair that stands there alone.
+/// js: #1.codePointAt(#2)
+pub fn Machine.char_at(mut m: Machine, t: Words, i: u64) -> u32 {
+    m.settle(t)
+    m.whole(t).char_at(i)
+}
+/// A text of one unit.
+/// js: String.fromCharCode(#1)
+pub fn Machine.single(mut m: Machine, unit: u32) -> Words {
+    if unit < SINGLES { Words { place: unit } } else { m.text(script.Text.new().plus_char(unit)) }
+}
+/// A text of one character.
+/// js: String.fromCodePoint(#1)
+pub fn Machine.character(mut m: Machine, c: u32) -> Words {
+    if c < SINGLES { Words { place: c } } else { m.text(script.Text.new().plus_char(c)) }
+}
+/// The text of the unit at `i`.
+/// js: #1[#2]
+pub fn Machine.single_at(mut m: Machine, t: Words, i: u64) -> Words {
+    let unit = m.unit(t, i)
+    m.single(unit)
+}
+
+/// The units from `from` up to `to`.
+/// js: #1.slice(#2, #3)
+pub fn Machine.part(mut m: Machine, t: Words, from: u64, to: u64) -> Words {
+    if from >= to { return empty() }
+    if from == 0 && to == m.length(t) { return t }
+    m.settle(t)
+    let part = m.whole(t).part(from, to)
+    m.text(move part)
+}
+/// `a` and after it `b`, which together are no longer than [[MAX_TEXT]].
+/// js: (#1 + #2)
+pub fn Machine.joined(mut m: Machine, a: Words, b: Words) -> Words {
+    let (first, second) = (m.length(a), m.length(b))
+    if first == 0 { return b }
+    if second == 0 { return a }
+    if first + second > 24 { return m.store(.Joined { left: a, right: b, length: first + second }) }
+    m.settle(a)
+    m.settle(b)
+    let text = m.whole(a).to_owned().plus(m.whole(b))
+    m.text(move text)
+}
+
+/// js: (#1 === #2)
+pub fn Machine.is_same_text(m: Machine, a: Words, b: Words) -> bool {
+    a.place == b.place || m.length(a) == m.length(b) && m.order_of(a, b) == 0
+}
+/// Less than 0 when `a` comes before `b`, and more when it comes after it.
+/// js: (#1 === #2 ? 0 : #1 < #2 ? -1 : 1)
+pub fn Machine.order_of(m: Machine, a: Words, b: Words) -> i32 {
+    let first = Pieces.of(m, a)
+    let second = Pieces.of(m, b)
+    loop {
+        let x = first.next(m)
+        let y = second.next(m)
+        if x != y { return if x < y { -1 } else { 1 } }
+        if x < 0 { return 0 }
+    }
+}
+/// Steps through the units of a text, even when its parts are apart.
+priv struct Pieces { rest: Vec<Words>, now: Words, i: u64 = 0 }
+priv fn Pieces.of(m: Machine, t: Words) -> Pieces {
+    let p = Pieces { rest: [], now: t }
+    p.open(m)
+    p
+}
+/// Goes down to the first part that is whole.
+priv fn Pieces.open(mut p: Pieces, m: Machine) -> () {
+    while m.texts[p.now.place.to_u64()] is .Joined { left, right, .. } {
+        p.rest.push(right)
+        p.now = left
+    }
+    p.i = 0
+}
+/// The next unit, or -1 at the end.
+priv fn Pieces.next(mut p: Pieces, m: Machine) -> i32 {
+    while p.i >= m.whole(p.now).len() {
+        let .Some(part) = p.rest.try_pop() else { return -1 }
+        p.now = part
+        p.open(m)
+    }
+    p.i += 1
+    m.whole(p.now).unit(p.i - 1).to_i32()
+}
+
+/// Where `part` first is in `t` from `from` on, or -1.
+/// js: #1.indexOf(#2, #3)
+pub fn Machine.find(mut m: Machine, t: Words, part: Words, from: u64) -> i64 {
+    m.settle(t)
+    m.settle(part)
+    m.whole(t).find(m.whole(part), from)
+}
+/// Where `part` last is in `t` at `from` or before it, or -1.
+/// js: #1.lastIndexOf(#2, #3)
+pub fn Machine.find_last(mut m: Machine, t: Words, part: Words, from: u64) -> i64 {
+    m.settle(t)
+    m.settle(part)
+    m.whole(t).find_last(m.whole(part), from)
+}
+/// Whether `part` is in `t` at `i`.
+/// js: #1.startsWith(#2, #3)
+pub fn Machine.has_at(mut m: Machine, t: Words, part: Words, i: u64) -> bool {
+    m.settle(t)
+    m.settle(part)
+    m.whole(t).has_at(m.whole(part), i)
+}

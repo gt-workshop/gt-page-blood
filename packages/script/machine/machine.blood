@@ -1,0 +1,229 @@
+/// Everything that the machine holds.
+namespace script.machine
+
+/// What the machine asks of the world outside.
+pub shareable service World {
+    /// Nanoseconds from some moment on, to measure how long a program runs
+    fn now() -> u64
+    /// Milliseconds since 1970, for the dates of programs
+    fn date() -> f64
+    /// How many minutes the local time is ahead of UTC at a date
+    fn zone(date: f64) -> f64
+    /// A number by chance, from 0 up to 1
+    fn chance() -> f64
+}
+pub layer RealWorld: World needs { std.sys.Clock, std.sys.Random } {
+    fn now() -> u64 { std.sys.Clock.now() }
+    fn date() -> f64 { (std.sys.Clock.wall().ns / 1_000_000).to_f64() }
+    fn zone(date: f64) -> f64 {
+        (std.sys.Clock.zone_offset(std.time.Timestamp { ns: (date * 1_000_000.0).to_i64() }) ?? 0).to_f64() / 60.0
+    }
+    fn chance() -> f64 {
+        let n: f64 = 0.0
+        for byte in std.sys.Random.bytes(6) ?? [] { n = (n + byte.to_f64()) / 256.0 }
+        n
+    }
+}
+
+pub struct Machine {
+    // Texts.
+    texts: Vec<Stored>
+    free_texts: Vec<u32> = []
+    nothing: script.Text
+    /// How many units long texts have that were made since the last collection
+    long_units: u64 = 0
+
+    // Names and shapes.
+    names: Names
+    /// The keys of the symbols that `Symbol.for` gave, by text
+    shared: TextPlaces = TextPlaces.new()
+    shapes: Vec<Shape> = []
+    free_shapes: Vec<u32> = []
+    /// The shape of an object without properties, by its prototype
+    roots: Places = Places.new()
+    plain_shape: u32 = 0
+    list_shape: u32 = 0
+    /// The shape of what an iterator answers: `value` and `done`
+    result_shape: u32 = 0
+    /// The shapes of what `exec` finds and of a regular expression
+    match_shape: u32 = 0
+    regex_shape: u32 = 0
+
+    // Objects. The first place is for none.
+    objects: Vec<Object> = []
+    free_objects: Vec<u32> = []
+    functions: Vec<Function> = []
+    free_functions: Vec<u32> = []
+    generators: Vec<Generator> = []
+    free_generators: Vec<u32> = []
+    proxies: Vec<ProxyState> = []
+    free_proxies: Vec<u32> = []
+    steppers: Vec<Stepper> = []
+    free_steppers: Vec<u32> = []
+    helpers: Vec<Helper> = []
+    free_helpers: Vec<u32> = []
+    tables: Vec<Table> = []
+    free_tables: Vec<u32> = []
+    bigs: Vec<script.big.Integer> = []
+    free_bigs: Vec<u32> = []
+    patterns: Vec<Prepared> = []
+    free_patterns: Vec<u32> = []
+    known_patterns: TextPlaces = TextPlaces.new()
+    search: script.search.Search = script.search.Search {}
+    buffers: Vec<Buffer> = []
+    free_buffers: Vec<u32> = []
+    windows: Vec<Window> = []
+    free_windows: Vec<u32> = []
+    /// What is in the boxes of variables that functions share
+    cells: Vec<Value> = []
+    free_cells: Vec<u32> = []
+
+    // Programs.
+    steps: Vec<script.code.Instruction> = []
+    codes: Vec<script.code.Code> = []
+    constants: Vec<Value> = []
+    literals: Vec<script.code.Literal> = []
+    /// What the machine made of a literal the first time
+    made: Vec<Value> = []
+    sources: Vec<Source> = []
+    /// The first code that belongs to a program. Those before it are the library's.
+    first_code: u32 = 0
+    /// What is in the fixed boxes, and where the variables that programs declared at their tops are in them
+    fixed: Vec<Value> = []
+    declared: Places = Places.new()
+
+    // What is running.
+    stack: Vec<Value>
+    frames: Vec<Frame>
+    depth: u64 = 0
+    /// The first register of the current call
+    base: u64 = 0
+    /// The step after the current one
+    pc: u64 = 0
+    /// The first place of the stack that the library doesn't use
+    top: u64 = 0
+    /// How many calls by the library are running inside one another
+    inner: u32 = 0
+    thrown: Value = .Undefined
+    /// Whether the time is over, which no program can catch
+    is_stopped: bool = false
+    /// Whether the generator that was asked last came to its end
+    is_over: bool = false
+    /// How many turns of loops and calls are left until the next look at the clock and the memory
+    fuel: i64 = 0
+    /// How much work the library can do until the next look at the clock
+    work: i64 = 0
+    deadline: u64 = 0
+    /// Counts the changes to prototypes. What a step remembers about them holds as long as this stays the same.
+    epoch: u32 = 1
+    /// The epoch in which lists and texts were last seen to be gone through as usual, and the same for others
+    usual_walk: u32 = 0
+    unusual_walk: u32 = 0
+    /// The epoch in which lists were last seen to make other lists as usual
+    usual_lists: u32 = 0
+    /// The epoch in which regular expressions were last seen to work as usual
+    usual_regexes: u32 = 0
+    /// Whether something that others inherit from may have elements
+    inherits_elements: bool = false
+
+    // Memory.
+    /// How many pieces of memory are in use, as QuickJS would count them
+    blocks: u64 = 0
+    /// When to look which of them nobody needs any more
+    next_collection: u64 = FIRST_COLLECTION
+    /// Values that the library holds while it works, and how many of them belong to calls that wait
+    fresh: Vec<Value> = []
+    fresh_mark: u64 = 0
+    /// Where `Math.random()` is, once somebody asked
+    chance: Vec<u32> = []
+}
+/// The text of a program.
+pub struct Source {
+    pub text: str
+    pub name: str
+    /// Where its lines start, once somebody asks for the line of an error
+    pub lines: Vec<u64> = []
+}
+
+/// A call that is going on.
+pub struct Frame {
+    /// The function's code
+    code: u64 = 0
+    /// Where it goes on after a call that it made
+    pc: u64 = 0
+    /// Its first register, and the first one that is no longer its own
+    base: u64 = 0
+    top: u64 = 0
+    /// Where its answer goes
+    to: u64 = 0
+    how: How = .Plain
+    /// Whether the library waits for the answer
+    is_last: bool = false
+    /// The new object of a constructor, or the generator that is running
+    object: Value = .Undefined
+    /// What `new` was called with
+    target: Value = .Undefined
+    /// How much of the memory for calls is in use
+    used: u64 = 0
+}
+/// What becomes of the answer of a call.
+/// js: numbers
+@derive(Copy, Eq, Show)
+pub enum How {
+    /// The register of the caller gets it.
+    Plain
+    /// The same, or the new object when the constructor returns none
+    New
+    /// Nobody gets it.
+    Ignored
+    /// It is the last answer of a generator, which comes in an object.
+    Generator
+    /// The same for a loop, which takes the value itself
+    Loop
+    /// It settles a promise, which the caller gets now.
+    Async
+}
+
+pub struct Function {
+    /// Its code, or [[NOWHERE]] for functions of the library and bound ones
+    code: u32 = NOWHERE
+    does: Builtin = .None
+    /// The variables that it took along. For a bound function, its target, `this` and its first arguments.
+    held: Vec<Value> = []
+    /// The key of its name, and what stands in front of it: nothing, `get` or `set`
+    name: u32 = NAMES
+    prefix: u32 = 0
+    length: f64 = 0.0
+    /// The object that `super` starts from
+    home: Value = .Undefined
+    /// What sets up the objects of a class
+    fields: Value = .Undefined
+    /// Whether `new` can call it, for functions of the library
+    is_constructor: bool = false
+}
+
+// What QuickJS has for a rule, in its own measure.
+/// Each piece of memory counts as 8 bytes, whatever its size.
+priv const MEMORY: u64 = 16_777_216
+priv const BLOCK: u64 = 8
+/// The memory for calls, in values. A call takes some for itself and one for each of its registers.
+priv const MOST_VALUES: u64 = 65_536
+priv const CALL_COST: u64 = 14
+/// How many calls by the library can run inside one another
+priv const MOST_INNER: u32 = 250
+/// How much work is done between two looks at the clock
+priv const FUEL: i64 = 10_000
+/// How many nanoseconds it takes at least to read a unit of a program or of a pattern
+priv const READING: u64 = 500
+priv const FIRST_COLLECTION: u64 = 200_000
+/// How many units all long texts together can have
+priv const LONG_UNITS: u64 = 64_000_000
+
+pub fn Machine.new() -> Machine {
+    let m = Machine {
+        texts: first_texts(), nothing: script.Text.new(), names: Names.new(), stack: Vec.filled<Value>(1024, .Undefined)
+        frames: [Frame {}]
+    }
+    m.make_library()
+    m
+}

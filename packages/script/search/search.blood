@@ -1,0 +1,349 @@
+/// Searches a text, step by step.
+namespace script.search
+
+/// A search that is going on. One can be used again and again.
+pub struct Search {
+    /// Where each group starts and ends, and then what loops and looks remember
+    pub registers: Vec<u32> = []
+    /// What is left to try, three numbers each: something to remember, a place in the text, and what to do there. That
+    /// is a step to go on with, or after [[RESUME]] a run to change, or after [[UNDO]] a register to set back.
+    stack: Vec<u32> = []
+    top: u64 = 0
+    /// The step it is at, and the place in the text
+    pc: u32 = 0
+    at: u64 = 0
+    /// Where the current try started, and whether that is the only one
+    from: u64 = 0
+    is_sticky: bool = false
+    /// How much work it may still do. It counts this down, and whoever asked can give it more.
+    pub left: i64 = 0
+}
+/// What came of a search so far.
+@derive(Copy, Eq, Show)
+pub enum State {
+    /// The registers say what it found.
+    Found
+    Missed
+    /// It did as much as it was allowed to. [[Search.go]] goes on once there is something in `left` again.
+    Paused
+    /// What is left to try takes more memory than there is.
+    Full
+}
+
+/// What a register holds that has no place
+pub const NOWHERE: u32 = 0x3fff_ffff
+const RESUME: u32 = 0x1000_0000
+const UNDO: u32 = 0x2000_0000
+/// How many numbers the list of what is left to try can have
+priv const MOST_LEFT: u64 = 4_000_000
+/// No place to start from
+const NO_START: u64 = 0xffff_ffff
+
+/// Gets ready to search from `from` on, or only there. Answers whether there can be a match at all.
+pub fn Search.begin(mut s: Search, p: Program, text: script.Text, from: u64, is_sticky: bool) -> bool {
+    let start = from
+    if p.reads_characters && is_inside(text, from) { start -= 1 }
+    if !is_sticky {
+        start = p.next_start(text, start)
+        s.left -= cost_of_skipping(from, start, text)
+    }
+    if start == NO_START { return false }
+    s.registers.truncate(p.registers)
+    for i in 0..s.registers.len() { s.registers[i] = NOWHERE }
+    if s.registers.len() < p.registers {
+        s.registers.reserve(p.registers - s.registers.len())
+        while s.registers.len() < p.registers { s.registers.push(NOWHERE) }
+    }
+    if s.stack.len() == 0 || s.stack.len() > 10_000 { s.stack = Vec.filled<u32>(96, 0) }
+    s.top = 0
+    s.pc = p.first
+    s.at = start
+    s.from = start
+    s.is_sticky = is_sticky
+    true
+}
+/// Whether `i` is between the two halves of a character.
+fn is_inside(text: script.Text, i: u64) -> bool {
+    i > 0 && i < text.len() && script.is_second_half(text.unit(i)) && script.is_first_half(text.unit(i - 1))
+}
+/// The first place from `from` on where a match can start.
+priv fn Program.next_start(p: Program, text: script.Text, from: u64) -> u64 {
+    if p.is_at_start && from > 0 || from > text.len() { return NO_START }
+    if p.prefix.len() > 0 {
+        let found = text.find(p.prefix, from)
+        return if found < 0 { NO_START } else { found.to_u64() }
+    }
+    if p.start == 0 { return from }
+    let start = skip_others(text, from, p.masks[p.start.to_u64()])
+    while p.reads_characters && is_inside(text, start) { start = skip_others(text, start + 1, p.masks[p.start.to_u64()]) }
+    if start > text.len() { NO_START } else { start }
+}
+/// What it costs to go from one place to the next one where a match can start, or to the end.
+priv fn cost_of_skipping(from: u64, to: u64, text: script.Text) -> i64 {
+    let end = std.num.min(to, text.len())
+    if end > from { ((end - from) / 32).to_i64() } else { 0 }
+}
+/// The first place whose character is in a mask. The end of the text counts as one. After that there is none.
+priv fn skip_others(text: script.Text, from: u64, mask: Vec<u32>) -> u64 {
+    let end = text.len()
+    let i = from
+    while i < end {
+        if has_bit(mask, bit_of(text.unit(i))) { return i }
+        i += 1
+    }
+    if has_bit(mask, END_BIT) { end } else { end + 1 }
+}
+
+/// Goes on with a search until it is over, or until nothing is in `left`. Going back once takes about 1 of it. The
+/// search always moves, even when a pattern is so long that a step takes more than there is.
+pub fn Search.go(mut s: Search, mut p: Program, text: script.Text) -> State {
+    let end = text.len()
+    let cost = p.cost
+    let left = s.left + cost
+    let pc = s.pc
+    let at = s.at
+    let top = s.top
+    loop {
+        let i = p.steps[pc.to_u64()]
+        match i.op {
+            .Unit => if at < end {
+                let c = text.unit(at)
+                if c == i.a || c == i.b {
+                    at += 1
+                    pc = i.next
+                    continue
+                }
+            }
+            .Set => if at < end {
+                let c = text.unit(at)
+                let width = if c >= 256 {
+                    p.width_beyond(i.a, text, at)
+                } else if p.sets[i.a.to_u64()].low[c.to_u64()] { 1 } else { 0 }
+                if width > 0 {
+                    at += width
+                    pc = i.next
+                    continue
+                }
+            }
+            .Try => {
+                left -= cost
+                if left < 0 {
+                    s.stop(pc, at, top)
+                    return s.end_with(.Paused, left - cost)
+                }
+                let bit = if at < end { bit_of(text.unit(at)) } else { END_BIT }
+                if i.near != 0 && !has_bit(p.masks[i.near.to_u64()], bit) {
+                    pc = i.a
+                    continue
+                }
+                if i.far == 0 || has_bit(p.masks[i.far.to_u64()], bit) {
+                    if top + 3 > s.stack.len() && !s.grow() { return s.end_with(.Full, left - cost) }
+                    s.stack[top + 1] = at.to_u32()
+                    s.stack[top + 2] = i.a
+                    top += 3
+                }
+                pc = i.next
+                continue
+            }
+            .Run => {
+                let least = p.skip(i.a, text, at, i.least)
+                if p.taken == i.least {
+                    let most = p.skip(i.a, text, least, i.most - i.least)
+                    if most > least && !i.is_final {
+                        if top + 3 > s.stack.len() && !s.grow() { return s.end_with(.Full, left - cost) }
+                        s.stack[top] = least.to_u32()
+                        s.stack[top + 1] = most.to_u32()
+                        s.stack[top + 2] = RESUME + pc
+                        top += 3
+                    }
+                    at = most
+                    pc = i.next
+                    continue
+                }
+            }
+            .LazyRun => {
+                let least = p.skip(i.a, text, at, i.least)
+                if p.taken == i.least {
+                    let next = p.next_end(i, text, least, i.least)
+                    if next != NO_START {
+                        at = next
+                        if p.taken < i.most {
+                            if top + 3 > s.stack.len() && !s.grow() { return s.end_with(.Full, left - cost) }
+                            s.stack[top] = p.taken
+                            s.stack[top + 1] = at.to_u32()
+                            s.stack[top + 2] = RESUME + pc
+                            top += 3
+                        }
+                        pc = i.next
+                        continue
+                    }
+                }
+            }
+            .Mark => {
+                if top + 3 > s.stack.len() && !s.grow() { return s.end_with(.Full, left - cost) }
+                s.stack[top] = s.registers[i.a.to_u64()]
+                s.stack[top + 2] = UNDO + i.a
+                top += 3
+                s.registers[i.a.to_u64()] = at.to_u32()
+                pc = i.next
+                continue
+            }
+            .Boundary => {
+                let is_word_before = at > 0 && is_word_for(text.unit(at - 1), i.folding)
+                let is_word_after = at < end && is_word_for(text.unit(at), i.folding)
+                if (is_word_before != is_word_after) != i.is_negated {
+                    pc = i.next
+                    continue
+                }
+            }
+            .Peek => {
+                let has = if i.is_back {
+                    at > 0 && p.width_before(i.a, text, at) > 0
+                } else { at < end && p.width_at(i.a, text, at) > 0 }
+                if has != i.is_negated {
+                    pc = i.next
+                    continue
+                }
+            }
+            .Start => if at == 0 {
+                pc = i.next
+                continue
+            }
+            .End => if at == end {
+                pc = i.next
+                continue
+            }
+            .LineStart => if at == 0 || ends_line(text.unit(at - 1)) {
+                pc = i.next
+                continue
+            }
+            .LineEnd => if at == end || ends_line(text.unit(at)) {
+                pc = i.next
+                continue
+            }
+            .Done => {
+                s.registers[0] = s.from.to_u32()
+                s.registers[1] = at.to_u32()
+                return s.end_with(.Found, left - cost)
+            }
+            _ => {
+                // What is rarer takes its step in a function of its own.
+                left -= cost
+                s.stop(pc, at, top)
+                if left < 0 { return s.end_with(.Paused, left - cost) }
+                let way = s.step_rarely(mut p, i, text)
+                if way == .Full { return s.end_with(.Full, left - cost) }
+                top = s.top
+                if way == .On {
+                    at = s.at
+                    pc = s.pc
+                    continue
+                }
+            }
+        }
+
+        // That came to nothing. Back to what is left to try.
+        left -= cost + (p.scanned / 32).to_i64()
+        p.scanned = 0
+        s.top = top
+        let way = s.go_back(mut p, text)
+        if way == .Full { return s.end_with(.Full, left - cost) }
+        if way == .Back {
+            if s.is_sticky { return s.end_with(.Missed, left - cost) }
+            let start = s.from + 1
+            if p.reads_characters && is_inside(text, start) { start += 1 }
+            start = p.next_start(text, start)
+            left -= cost_of_skipping(s.from, start, text)
+            if start == NO_START { return s.end_with(.Missed, left - cost) }
+            s.from = start
+            s.at = start
+            s.pc = p.first
+        }
+        top = s.top
+        at = s.at
+        pc = s.pc
+        if left < 0 { return s.end_with(.Paused, left - cost) }
+    }
+}
+/// Writes down how much work is left, and answers what came of the search.
+@inline
+priv fn Search.end_with(mut s: Search, state: State, left: i64) -> State {
+    s.left = left
+    state
+}
+/// Writes down where the search is.
+@inline
+priv fn Search.stop(mut s: Search, pc: u32, at: u64, top: u64) -> () {
+    s.pc = pc
+    s.at = at
+    s.top = top
+}
+/// Makes more room for what is left to try. Answers whether there is some.
+fn Search.grow(mut s: Search) -> bool {
+    let length = s.stack.len()
+    if length >= MOST_LEFT { return false }
+    for _ in 0..length / 2 { s.stack.push(0) }
+    for _ in 0..3 { s.stack.push(0) }
+    true
+}
+
+/// Goes back to the last thing that is left to try, if there is one.
+priv fn Search.go_back(mut s: Search, mut p: Program, text: script.Text) -> Way {
+    while s.top > 0 {
+        s.top -= 3
+        let what = s.stack[s.top + 2]
+        if what >= UNDO {
+            s.registers[(what - UNDO).to_u64()] = s.stack[s.top]
+            continue
+        }
+        s.at = s.stack[s.top + 1].to_u64()
+        if what < RESUME {
+            s.pc = what
+            return .On
+        }
+        s.pc = what - RESUME
+        let way = s.resume(mut p, text)
+        if way != .Back { return way }
+    }
+    .Back
+}
+/// Lets a step go on that has more than two ways.
+priv fn Search.resume(mut s: Search, mut p: Program, text: script.Text) -> Way {
+    let i = p.steps[s.pc.to_u64()]
+    match i.op {
+        .Run => {
+            let least = s.stack[s.top].to_u64()
+            let at = s.at
+            loop {
+                if at == least { return .Back }
+                at -= if p.reads_characters && is_inside(text, at - 1) { 2 } else { 1 }
+                if i.near == 0 || has_bit(p.masks[i.near.to_u64()], bit_of(text.unit(at))) { break }
+            }
+            if at > least {
+                s.stack[s.top + 1] = at.to_u32()
+                s.top += 3
+            }
+            s.at = at
+        }
+        .LazyRun => {
+            let taken = s.stack[s.top]
+            let next = p.skip(i.a, text, s.at, 1)
+            if p.taken == 0 { return .Back }
+            next = p.next_end(i, text, next, taken + 1)
+            if next == NO_START { return .Back }
+            s.at = next
+            if p.taken < i.most {
+                s.stack[s.top] = p.taken
+                s.stack[s.top + 1] = next.to_u32()
+                s.top += 3
+            }
+        }
+        .Texts => return s.next_text(mut p, i, text, s.stack[s.top].to_u64())
+        _ => return s.start_turn(i, s.stack[s.top])
+    }
+    s.pc = i.next
+    .On
+}
+
+priv fn is_word_for(c: u32, f: Folding) -> bool { is_word(c) || f == .Unicode && (c == 0x17f || c == 0x212a) }
+priv fn ends_line(c: u32) -> bool { c == 10 || c == 13 || c == 0x2028 || c == 0x2029 }

@@ -1,0 +1,103 @@
+/// What can be undone in a field, in Chrome's steps: what somebody types without moving the cursor is one, and what they
+/// delete character by character is another.
+namespace fields
+
+/// A part of the text that became another.
+struct Step {
+    at: u64
+    was: str
+    now: str
+    /// What was selected before, and what is selected after it.
+    before: Ends
+    after: Ends
+    /// Whether it began with Backspace.
+    began_back: bool = false
+}
+
+struct History {
+    done: Vec<Step> = []
+    undone: Vec<Step> = []
+    /// Whether the last step goes on with what is typed next.
+    typing: Typing = .Over
+}
+@derive(Copy, Eq)
+enum Typing {
+    Over
+    /// It goes on. What came last was no Backspace.
+    Text
+    Back
+}
+
+/// The most steps that are kept.
+priv const MOST: u64 = 1000
+
+/// Ends the step, because somebody has moved the cursor.
+fn History.close(mut h: History) { h.typing = .Over }
+
+/// Puts other text in place of a part of it, and notes that. Afterwards the cursor is behind it. With `joins` this is a part
+/// of the last step.
+fn Field.change(mut f: Field, from: u64, to: u64, with: str, joins: bool) needs { lines.Measure } {
+    let e = f.ends
+    let after = Ends { is_directed: e.is_directed, ..Ends.at(from + with.len()) }
+    // The cursor stays where it is, and so does the place in the line that it wants to be at.
+    if with.is_empty() && !e.is_range() && e.head == from { after.x = e.x }
+    // Where the last line wasn't empty before, Chrome has none for a moment when it gets empty.
+    let empties = from < to && to == f.text.len() && !f.text.ends_with("\n") && from > 0 && chars.before(f.text, from) == '\n'
+    let has_lines = f.text[from..to].contains("\n")
+    f.history.undone.clear()
+    let goes_on = joins && !(f.history.typing is .Over)
+    if goes_on && f.history.done.try_pop() is .Some(last) {
+        f.history.done.push(last.joined(f.text, from, to, with, after))
+    } else {
+        if f.history.done.len() >= MOST { let _ = f.history.done.try_remove(0) }
+        f.history.done.push(Step { at: from, was: f.text[from..to].clone(), now: with.clone(), before: e, after })
+    }
+    // What somebody types over goes first, and the text can scroll back because of that. What is pasted takes its place at once.
+    let is_at_once = from == to || !with.is_empty() && !joins
+    f.replace(from, to, if is_at_once { with } else { "" })
+    if empties && !is_at_once && !goes_on && (with.is_empty() || has_lines) { f.leave_last_line() }
+    if !is_at_once && !with.is_empty() { f.replace(from, from, with) }
+    f.ends = after
+}
+fn Field.replace(mut f: Field, from: u64, to: u64, with: str) needs { lines.Measure } {
+    f.text = "${f.text[0..from]}$with${f.text[to..f.text.len()]}"
+    f.lay_out()
+}
+
+/// This step and the next change as one. `text` is what there is between them.
+priv fn Step.joined(s: Step, text: str, from: u64, to: u64, with: str, after: Ends) -> Step {
+    let end = s.at + s.now.len()
+    let start = std.num.min(s.at, from)
+    let stop = std.num.max(end, to)
+    Step {
+        at: start
+        was: "${text[start..s.at]}${s.was}${text[end..stop]}"
+        now: "${text[start..from]}$with${text[to..stop]}"
+        after
+        ..s
+    }
+}
+
+/// Goes back by a step. The text that is there again is selected if it was deleted. Chrome doesn't scroll to it.
+pub fn Field.undo(mut f: Field) -> Done needs { lines.Measure } {
+    let .Some(s) = f.history.done.try_pop() else { return Done { is_used: true } }
+    f.replace(s.at, s.at + s.now.len(), s.was)
+    f.ends = Ends { by: .Character, ..s.before }
+    f.history.undone.push(s)
+    f.end_step()
+}
+pub fn Field.redo(mut f: Field) -> Done needs { lines.Measure } {
+    let .Some(s) = f.history.undone.try_pop() else { return Done { is_used: true } }
+    f.replace(s.at, s.at + s.was.len(), s.now)
+    f.ends = s.after
+    f.history.done.push(s)
+    f.end_step()
+}
+priv fn Field.end_step(mut f: Field) -> Done {
+    f.history.close()
+    f.marked = .None
+    f.settle(false)
+    Done { is_used: true, has_changed: true }
+}
+pub fn Field.can_undo(f: Field) -> bool { !f.history.done.is_empty() }
+pub fn Field.can_redo(f: Field) -> bool { !f.history.undone.is_empty() }

@@ -99,6 +99,8 @@ pub enum Ask {
     Reveal(u64)
     /// Scrolls to a passage unless all of it is in sight.
     ShowPassage { from: u64, to: u64 }
+    /// Scrolls to the words that this comment of Google Docs is about.
+    ShowComment(str)
     /// Shows no selection any more, even if something else has the focus.
     Unselect
     Mdx(page.editor.mdx.Ask)
@@ -155,24 +157,30 @@ priv fn edit(mut s: page.State, move tr: doc.Transaction, mut c: view.Commands<p
     o.is_behind = true
     s.editor.open = .Some(move o)
     page.editor.links.follow(mut s, selected, tr, mut c)
+    if tr.doc_changed() && !(tr.origin() is .Outside) { page.google.follow(mut s, .Edited, mut c) }
     c.later(.Editor(.Settle))
 }
 priv fn Open.apply(mut o: Open, mut s: State, mut tr: doc.Transaction, now: u64, mut c: view.Commands<page.Msg, page.Job>) {
     o.now.apply(mut o.pool, mut tr, now)
     if tr.doc_changed() { o.changed_at = now }
+    o.linked.edit(o.pool, tr)
     s.writing.edit(o.pool, tr, mut c)
     s.notes.edit(tr)
     s.fixes.edit(tr)
 }
 /// Makes an edit that a command gives, if it gives one. Says whether it does.
 pub fn carry_out(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>, command: |doc.State, mut doc.Pool| -> Option<doc.Transaction>) -> bool {
-    let was = std.mem.take(mut s.editor.open)
-    let .Some(o) = move was else { return false }
-    let found = command(o.now, mut o.pool)
-    s.editor.open = .Some(move o)
-    let .Some(tr) = move found else { return false }
+    let .Some(tr) = edit_by(mut s, command) else { return false }
     edit(mut s, move tr, mut c)
     true
+}
+/// The edit of the open document that a command gives, if it gives one.
+pub fn edit_by(mut s: page.State, command: |doc.State, mut doc.Pool| -> Option<doc.Transaction>) -> Option<doc.Transaction> {
+    let was = std.mem.take(mut s.editor.open)
+    let .Some(o) = move was else { return .None }
+    let found = command(o.now, mut o.pool)
+    s.editor.open = .Some(move o)
+    found
 }
 
 /// Lets an edit that nobody has made, such as one that reads an old document in a new way, wait for the next one to be
@@ -198,7 +206,7 @@ pub fn settle(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
     s.editor.open = .Some(move o)
     if !was_behind { return }
     page.editor.menu.follow(mut s)
-    page.google.edited(mut s, mut c)
+    page.google.follow(mut s, .Seen, mut c)
 }
 
 /// Puts what was edited into the document of the library.
@@ -217,8 +225,11 @@ priv fn Open.save(mut o: Open, mut s: page.State, mut c: view.Commands<page.Msg,
 
 /// Opens the document that the library shows now, unless it is open already.
 pub fn follow(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
-    // Its commands are only for those who can edit.
-    if !s.editor.can_edit { s.editor.menu.open = .None }
+    // The toolbar with its menu is only for those who can edit.
+    if !s.editor.can_edit {
+        s.editor.menu.open = .None
+        s.editor.problem = ""
+    }
     // A document in Google Docs comes and goes by itself, see [[page.editor.linked]].
     if s.google.is_open() { return }
     if s.editor.open is .Some(o) && o.id == s.files.active && o.generation == s.files.generation { return }
@@ -264,6 +275,7 @@ pub fn close(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) -> Opt
     if was is .Some(_) { page.editor.writing.start(mut s, mut c) }
     s.editor.menu = .{}
     s.editor.links.panel = .None
+    s.links.otherwise = .None
     page.editor.clipboard.start_over(mut s.editor.clipboard)
     page.editor.notes.start_over(mut s.editor.notes)
     s.editor.problem = ""

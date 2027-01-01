@@ -130,7 +130,7 @@ for (const name of ['fast', 'checked'])
       get ms() {
         return Date.now();
       },
-      now: () => (Date.now() - started) * 1e6,
+      now: () => Date.now() * 1e6,
       wall: () => ({ ns: Date.now() * 1e6 }),
       sleep() {},
     };

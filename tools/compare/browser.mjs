@@ -1,11 +1,14 @@
 // The browser that plays the scenes. It is the one of the website's tests, so nothing else is installed.
 import { createRequire } from 'node:module';
-import { COMPANION } from './app/host.mjs';
+import { COMPANION } from './app/computer.mjs';
 import { openClipboard } from './clipboard.mjs';
 
-const { chromium } = createRequire(
+const require = createRequire(
   new URL('../../apps/web/package.json', import.meta.url)
-)('playwright-core');
+);
+const { chromium } = require('playwright-core');
+/** Each version of Playwright has a browser of its own. */
+export const browserVersion = require('playwright-core/package.json').version;
 
 /**
  * A browser without a window, and its clipboard. It reaches nothing but `hosts`, even if a page asks in a way that

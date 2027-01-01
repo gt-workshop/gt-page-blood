@@ -13,6 +13,9 @@ export const noise = {
     'img.ProseMirror-separator',
   ],
 
+  /** Elements that are only there for a program to start in. What is in them counts as if it stood in their place. */
+  wrappers: ['#root'],
+
   /**
    * Elements that count themselves, but not with what is in them. The new version fills a menu only when it opens,
    * because that saves time with thousands of documents, and nobody can see or reach what is in a closed one. In the
@@ -35,6 +38,10 @@ export const noise = {
     'data-pm-slice',
     // Heroicons mark their drawings with it, for styles that GT Page doesn't have.
     'data-slot',
+    // Only a picture in a file of its own needs it.
+    'xmlns',
+    // It can be at a picture or at the shapes in it. A wrong one shows in the picture of the page.
+    'fill-rule',
     // Numbers what the writing checks have found. The original counts again for every grade, and the new version keeps
     // the number of a finding, so that one more doesn't change all the marks after it.
     'data-issue',
@@ -79,6 +86,9 @@ export const noise = {
     '/assets/celsus.png': '/celsus.png',
   },
 
+  /** What the new version notes only for itself: the fonts that it loads first the next time. */
+  notes: ['localStorage gt-page-fonts'],
+
   /** Stores that don't count while they are empty, because the new version makes them when it needs them. */
   emptyStores: ['gt-page-rules rules'],
 
@@ -102,8 +112,14 @@ export const noise = {
   ],
 
   /**
-   * Where the original's page asks the app around it. The new version calls its services without such requests, so
-   * they aren't listed, and what the browser says about their answers doesn't count.
+   * What the app knows of an account before it reads the keychain. The new version keeps that with its settings, and the
+   * original in files of its own.
    */
-  services: '^/(?:github|chatgpt|pangram|google/\\w+)$',
+  accounts: '^gt-page-(?:chatgpt|pangram-(?:account|automatic|client))$',
+
+  /**
+   * Where the page asks the app around it. The original has an address for each service, and the new version one for
+   * what it needs of the computer. So they aren't listed, and what the browser says about their answers doesn't count.
+   */
+  services: '^/(?:computer|github|chatgpt|pangram|google/\\w+)$',
 };

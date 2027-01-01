@@ -1,0 +1,297 @@
+/// Going through lists, texts and everything else with an iterator.
+///
+/// Three registers, or three places that the library takes, hold how far a loop is: what it goes through, how to ask
+/// it, and the way it's done. Lists and texts are read directly as long as nobody changed how they are gone through.
+namespace script.machine
+
+/// The iterator is asked with `next`, which comes second.
+priv const BY_NEXT: f64 = 0.0
+/// A list or a text, whose place comes second
+priv const IN_LIST: f64 = 1.0
+priv const IN_TEXT: f64 = 2.0
+/// A generator, or an iterator of the library, whose `next` is the usual one
+priv const IN_GENERATOR: f64 = 3.0
+priv const IN_LIBRARY: f64 = 4.0
+/// There is nothing more, or nobody may ask any more.
+priv const ENDED: f64 = 5.0
+
+/// Starts to go through a value.
+fn Machine.start_walk(mut m: Machine, v: Value, state: u64) -> () needs { World } fails { Thrown } {
+    if v is .Text || m.is_usual_list(v) {
+        if m.is_usual_walk() { return m.set_walk(state, v, .Number(0.0), if v is .Text { IN_TEXT } else { IN_LIST }) }
+    }
+    let method = m.get_of(v, SYMBOL_ITERATOR)?
+    if !m.is_callable(method) { fail m.type_error("value is not iterable") }
+    let iterator = m.call(method, v, [])?
+    m.use_iterator(iterator, state)?
+}
+fn Machine.set_walk(mut m: Machine, state: u64, v: Value, next: Value, way: f64) -> () {
+    m.stack[state] = v
+    m.stack[state + 1] = next
+    m.stack[state + 2] = .Number(way)
+}
+/// Goes through what an iterator gives.
+priv fn Machine.use_iterator(mut m: Machine, iterator: Value, state: u64) -> () needs { World } fails { Thrown } {
+    let .Object(o) = iterator else { fail m.type_error("not an object") }
+    let next = m.get(o, NEXT)?
+    let kind = m.kind_of(o)
+    let way = if kind == .Generator && m.is_same(next, m.known(GENERATOR_NEXT)) { IN_GENERATOR }
+        else if kind == .Steps && m.is_library_next(o, next) { IN_LIBRARY }
+        else { BY_NEXT }
+    m.set_walk(state, iterator, next, way)
+}
+
+/// Whether a value is a list that lists are gone through for, as far as the list itself says.
+pub fn Machine.is_usual_list(mut m: Machine, v: Value) -> bool {
+    let .Object(o) = v else { return false }
+    if m.kind_of(o) != .List { return false }
+    if m.objects[o.id.to_u64()].shape == m.list_shape { return true }
+    m.is_same(m.proto_plain(o), m.known(LIST_PROTOTYPE)) && m.slot_of(o, SYMBOL_ITERATOR) == NOWHERE
+}
+/// Whether nobody changed how lists and texts are gone through. That is looked up again when a prototype changed.
+pub fn Machine.is_usual_walk(mut m: Machine) -> bool {
+    if m.usual_walk == m.epoch { return true }
+    if m.unusual_walk == m.epoch { return false }
+    let is_usual = m.still_has(LIST_PROTOTYPE, SYMBOL_ITERATOR, LIST_VALUES)
+        && m.still_has(LIST_STEPS_PROTOTYPE, NEXT, LIST_STEPS_NEXT)
+        && m.still_has(TEXT_PROTOTYPE, SYMBOL_ITERATOR, TEXT_VALUES)
+        && m.still_has(TEXT_STEPS_PROTOTYPE, NEXT, TEXT_STEPS_NEXT)
+        && !m.has_plain(LIST_STEPS_PROTOTYPE, RETURN)
+        && !m.has_plain(TEXT_STEPS_PROTOTYPE, RETURN)
+    if is_usual { m.usual_walk = m.epoch } else { m.unusual_walk = m.epoch }
+    is_usual
+}
+/// Whether a property of a library object is still what it was. Nobody touched an object that isn't filled yet.
+fn Machine.still_has(mut m: Machine, object: u32, key: u32, function: u32) -> bool {
+    if m.objects[object.to_u64()].shape == LAZY { return true }
+    let o = m.handle(object)
+    let slot = m.slot_of(o, key)
+    slot != NOWHERE && m.is_same(m.objects[object.to_u64()].slots[slot.to_u64()], m.known(function))
+}
+priv fn Machine.has_plain(mut m: Machine, object: u32, key: u32) -> bool {
+    let at = m.handle(object)
+    loop {
+        if m.slot_of(at, key) != NOWHERE { return true }
+        let .Object(next) = m.proto_plain(at) else { return false }
+        if m.kind_of(next) == .Proxy { return true }
+        at = next
+    }
+}
+
+/// Puts the next value at place `to` of the stack. Answers whether there was one. When a generator has to run first,
+/// it is the current call afterwards.
+fn Machine.next_step(mut m: Machine, state: u64, to: u64) -> bool needs { World } fails { Thrown } {
+    let way = if m.stack[state + 2] is .Number(n) { n } else { ENDED }
+    if way == IN_GENERATOR && m.stack[state] is .Object(o) {
+        m.stack[state + 2] = .Number(ENDED)
+        if !m.go_on(o, .Next, .Undefined, to, .Loop)? {
+            m.stack[to] = .Undefined
+            return false
+        }
+        m.stack[state + 2] = .Number(way)
+        return true
+    }
+    let found = m.next_value(state)?
+    m.stack[to] = found ?? .Undefined
+    found is .Some
+}
+/// The next value from the three places at `state`, for a library function too.
+priv fn Machine.next_value(mut m: Machine, state: u64) -> Option<Value> needs { World } fails { Thrown } {
+    let way = if m.stack[state + 2] is .Number(n) { n } else { ENDED }
+    let v = m.stack[state]
+    let at = if m.stack[state + 1] is .Number(n) { n } else { 0.0 }
+    // An error on the way means that nobody may ask any more.
+    m.stack[state + 2] = .Number(ENDED)
+    let found: Option<Value> = .None
+    if way == IN_LIST && v is .Object(o) {
+        if at < m.length_of(o)? {
+            found = .Some(m.get_element(o, at)?)
+            m.stack[state + 1] = .Number(at + 1.0)
+        }
+    } else if way == IN_TEXT && v is .Text(t) {
+        if at < m.length(t).to_f64() {
+            let c = m.char_at(t, place(at))
+            found = .Some(.Text(m.character(c)))
+            m.stack[state + 1] = .Number(at + script.width(c).to_f64())
+        }
+    } else if way == IN_GENERATOR && v is .Object(o) {
+        found = m.ask_for_value(o)?
+    } else if way == IN_LIBRARY && v is .Object(o) {
+        found = m.next_of_steps(o)?
+    } else if way == BY_NEXT {
+        let answer = m.call(m.stack[state + 1], v, [])?
+        let .Object(result) = answer else { fail m.type_error("iterator must return an object") }
+        let done = m.get(result, DONE)?
+        if !m.is_true(done) { found = .Some(m.get(result, VALUE)?) }
+    }
+    if found is .Some { m.stack[state + 2] = .Number(way) }
+    found
+}
+/// Lets a generator run until it has the next value, for the library.
+fn Machine.ask_for_value(mut m: Machine, o: Handle) -> Option<Value> needs { World } fails { Thrown } {
+    let (pc, base, top) = (m.pc, m.base, m.top)
+    let row = m.new_row(1)
+    m.top = row + 1
+    let is_done = true
+    m.start_asking(o, row) catch { Thrown { .. } => is_done = false }
+    m.pc = pc
+    m.base = base
+    m.top = top
+    if !is_done { fail Thrown {} }
+    if m.is_over { .None } else { .Some(m.keep(m.stack[row])) }
+}
+priv fn Machine.start_asking(mut m: Machine, o: Handle, row: u64) -> () needs { World } fails { Thrown } {
+    if !m.go_on(o, .Next, .Undefined, row, .Loop)? {
+        m.is_over = true
+        return
+    }
+    m.frames[m.depth].is_last = true
+    m.run()?
+}
+
+/// Tells an iterator that nobody needs the rest.
+fn Machine.close_walk(mut m: Machine, state: u64) -> () needs { World } fails { Thrown } {
+    let way = if m.stack[state + 2] is .Number(n) { n } else { ENDED }
+    m.stack[state + 2] = .Number(ENDED)
+    if way == ENDED || way == IN_LIST || way == IN_TEXT { return }
+    m.close_iterator(m.stack[state])?
+}
+fn Machine.close_iterator(mut m: Machine, iterator: Value) -> () needs { World } fails { Thrown } {
+    let method = m.get_of(iterator, RETURN)?
+    if is_nothing(method) { return }
+    let answer = m.call(method, iterator, [])?
+    if !(answer is .Object) { fail m.type_error("not an object") }
+}
+/// The same after an error, which is the one that counts.
+fn Machine.close_quietly(mut m: Machine, state: u64) -> () needs { World } fails { Thrown } {
+    m.close_walk(state) catch { Thrown { .. } => if m.is_stopped { fail Thrown {} } }
+}
+
+// For the library.
+
+/// How far a function of the library is in going through something.
+@derive(Copy)
+pub struct Walk { state: u64, top: u64 }
+/// Starts to go through a value. [[Machine.end_walk]] has to follow when all is well.
+pub fn Machine.walk(mut m: Machine, v: Value) -> Walk needs { World } fails { Thrown } {
+    let state = m.new_row(1)
+    let w = Walk { state, top: m.top }
+    m.top = state + 3
+    m.start_walk(v, state)?
+    w
+}
+/// The next value.
+pub fn Machine.next_of(mut m: Machine, w: Walk) -> Option<Value> needs { World } fails { Thrown } {
+    m.next_value(w.state)?
+}
+pub fn Machine.end_walk(mut m: Machine, w: Walk) -> () { m.top = w.top }
+/// Ends a walk early because of an error, which stays the error.
+pub fn Machine.give_up_walk(mut m: Machine, w: Walk) -> Thrown needs { World } {
+    let error = m.thrown
+    if !m.is_stopped { m.close_walk(w.state) catch { Thrown { .. } => m.thrown = error } }
+    m.thrown = error
+    m.top = w.top
+    Thrown {}
+}
+/// Ends a walk early because nothing more is needed.
+pub fn Machine.leave_walk(mut m: Machine, w: Walk) -> () needs { World } fails { Thrown } {
+    m.close_walk(w.state)?
+    m.top = w.top
+}
+
+/// Adds everything that a value goes through to a list.
+pub fn Machine.append_all(mut m: Machine, list: Handle, v: Value) -> () needs { World } fails { Thrown } {
+    if m.is_usual_list(v) && m.is_simple_list(v) && m.is_usual_walk() && v is .Object(from) {
+        let count = m.objects[from.id.to_u64()].items.len()
+        m.room_for(list, count)?
+        m.spend(count / 16)?
+        for i in 0..count { m.add_last(list, m.objects[from.id.to_u64()].items[i])? }
+        return
+    }
+    let w = m.walk(v)?
+    while m.next_of(w)? is .Some(item) {
+        m.spend(1)?
+        m.room_for(list, 1)?
+        m.add_last(list, item)?
+    }
+    m.end_walk(w)
+}
+
+// `for (.. in ..)`
+
+/// Starts to go through the names of the properties of a value and of what it inherits from.
+fn Machine.start_keys(mut m: Machine, v: Value, state: u64) -> () needs { World } fails { Thrown } {
+    if is_nothing(v) { return m.set_walk(state, .Undefined, .Undefined, ENDED) }
+    let o = m.to_object(v)?
+    let keys = m.keys_to_visit(o, [])?
+    let list = m.new_object(.Keys, .Null)
+    m.objects[list.id.to_u64()].items = move keys
+    m.set_walk(state, .Object(o), .Object(list), 0.0)
+}
+/// The names of an object's own properties, each followed by whether a loop goes through it. Those in `seen` are left
+/// out.
+priv fn Machine.keys_to_visit(
+    mut m: Machine, o: Handle, seen: Vec<u32>
+) -> Vec<Value> needs { World } fails { Thrown } {
+    let out: Vec<Value> = []
+    for key in m.keys_of(o)? {
+        if m.is_symbol(key) || seen.contains(key) { continue }
+        let .Some(p) = m.own(o, key)? else { continue }
+        out.push(.Text(m.text_of_key(key)))
+        out.push(.Bool(p.flags & ENUMERABLE != 0))
+    }
+    out
+}
+/// Puts the next name at place `to` of the stack. Answers whether there was one.
+fn Machine.next_key(mut m: Machine, state: u64, to: u64) -> bool needs { World } fails { Thrown } {
+    m.stack[to] = .Undefined
+    loop {
+        let .Object(o) = m.stack[state] else { return false }
+        let .Object(list) = m.stack[state + 1] else { return false }
+        let at = if m.stack[state + 2] is .Number(n) { place(n) } else { 0 }
+        let count = m.objects[list.id.to_u64()].items.len()
+        if at >= count {
+            let .Object(next) = m.proto_of(o)? else { return false }
+            if !m.has_visible_keys(next) { return false }
+            // All names so far are hidden in what comes next, whether a loop went through them or not.
+            m.spend(1)?
+            m.hide_keys(list)?
+            let seen = m.hidden_keys(list)
+            m.objects[list.id.to_u64()].items = m.keys_to_visit(next, seen)?
+            m.stack[state] = .Object(next)
+            m.stack[state + 2] = .Number(0.0)
+            continue
+        }
+        let name = m.objects[list.id.to_u64()].items[at]
+        let is_visible = m.is_true(m.objects[list.id.to_u64()].items[at + 1])
+        m.stack[state + 2] = .Number(at.to_f64() + 2.0)
+        if !is_visible { continue }
+        let key = m.to_key(name)?
+        // Somebody may have deleted it by now.
+        if m.own(o, key)? is .None { continue }
+        m.stack[to] = name
+        return true
+    }
+}
+/// Whether a loop could find something in an object and in what it inherits from.
+priv fn Machine.has_visible_keys(mut m: Machine, first: Handle) -> bool {
+    let o = first
+    loop {
+        if m.kind_of(o) != .Plain { return true }
+        if m.objects[o.id.to_u64()].shape != LAZY {
+            let shape = m.objects[o.id.to_u64()].shape.to_u64()
+            for flags in m.shapes[shape].flags { if flags & ENUMERABLE != 0 { return true } }
+        }
+        let .Object(next) = m.proto_plain(o) else { return false }
+        o = next
+    }
+}
+/// Remembers the names of an object that a loop is through with, as properties of the list of names.
+priv fn Machine.hide_keys(mut m: Machine, list: Handle) -> () needs { World } fails { Thrown } {
+    let count = m.objects[list.id.to_u64()].items.len()
+    for i in 0..count / 2 {
+        let key = m.to_key(m.objects[list.id.to_u64()].items[i * 2])?
+        m.add(list, key, .Null, OPEN)
+    }
+}
+priv fn Machine.hidden_keys(mut m: Machine, list: Handle) -> Vec<u32> { m.keys_plain(list) }

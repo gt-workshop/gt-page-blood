@@ -12,12 +12,14 @@ const KNOWN = {
   ...{ 'json.Object': '', 'json.Plan': '' },
   ...{ 'doc.Node': '', 'doc.Fragment': '', 'doc.Marks': '', 'doc.Pool': '' },
   ...{ 'doc.Entry': '', 'doc.Child': '', 'doc.Children': '' },
+  // Only the compiler has these.
+  'doc.Way': '',
 };
 
 /**
  * Adds `Show` to all types of the packages in a folder. `more` holds those that can't have it, by their whole name, with
- * what to write instead of a value `x`, such as `x.write()`, or '' for their name alone. What holds a function only
- * says its name too.
+ * what to write instead of a value `x`, such as `x.write()`, or '' for their name alone. What holds a function, or
+ * something that only the compiler has, just says its name too.
  */
 export function showAll(dir, more) {
   const named = { ...KNOWN, ...more };
@@ -59,7 +61,7 @@ function withShow(text, named, done) {
       let at = out.length - 1;
       while (/^(\/\/\/|@(?!derive))/.test(out[at] ?? '')) at--;
       const derived = /^@derive\((.*)\)$/.exec(out[at] ?? '')?.[1];
-      if (named[whole] !== undefined || holdsFunction(lines, n)) {
+      if (named[whole] !== undefined || isClosed(lines, n)) {
         if (!generic) own.push(written(name, named[whole]));
       } else if (!derived) out.push('@derive(Show)');
       else if (!/\bShow\b/.test(derived)) out[at] = `@derive(${derived}, Show)`;
@@ -72,10 +74,10 @@ function withShow(text, named, done) {
 const written = (name, how) =>
   `impl Show for ${name} { fn show(x: ${name}, mut out: str) -> () { out.push(${how || `"${name}"`}) } }`;
 
-/** Whether the type on this line has a field that is a function, which can't be written. */
-function holdsFunction(lines, n) {
+/** Whether the type on this line has a field that can't be written: a function, or a part of what the compiler reads. */
+function isClosed(lines, n) {
   let end = n;
   while (end < lines.length - 1 && !/^\}|\}\s*$/.test(lines[end])) end++;
   const body = lines.slice(n, end + 1).join('\n');
-  return /\bfn\(/.test(body.replaceAll(/\/\/.*$/gm, ''));
+  return /\bfn\(|\bstd\.meta\./.test(body.replaceAll(/\/\/.*$/gm, ''));
 }

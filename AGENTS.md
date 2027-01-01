@@ -4,7 +4,7 @@ Use the Node.js and pnpm versions pinned in the root and run `pnpm install --fro
 
 ## The product and the original
 
-- **The product** is what people get: [the websites](apps/web/README.md) in `apps/web`, [gt-grader](npm/grader/README.md) and its packages in `npm`, and the native app. Its code is in `packages`, in Blood.
+- **The product** is what people get: [the websites](apps/web/README.md) in `apps/web`, [gt-grader](npm/grader/README.md) and its packages in `npm`, and [the app for computers](apps/native/README.md) in `apps/native`. Its code is in `packages`, in Blood.
 - **The original** in TypeScript is in `apps/page`, `apps/docs` and `apps/desktop`. Our tests and [tools/compare](tools/compare/README.md) read it to find out what is right, so don't change, move or delete anything there. A feature or a fix belongs in the product. The commands of the original start with `original:`, such as `pnpm original:preview`.
 - `apps/web` still takes the guides, stylesheets, fonts and pictures from the original.
 
@@ -24,6 +24,7 @@ Keep credentials, blind corpora, generated files and reports out of Git.
 | `unit`  | Tests in Blood, which run natively                                                                                                      | 12 min |
 | `npm`   | `gt-grader`: types, tests, size, the quality of its findings, its packages, and its answers beside those of its last TypeScript version | 4 min  |
 | `web`   | The websites: lint, types, production builds and tests                                                                                  | 1 min  |
+| `app`   | The app for computers: lint, types and tests of its packaging                                                                           | 30 s   |
 | `js`    | Tests of the packages in JavaScript, many of them beside the original                                                                   | 11 min |
 
 These are times of an M3 Max that was busy with other work at a load of 100 to 200. Most of `unit` and `js` is computing, 5 and 13 minutes of it in all, so a free machine needs a fraction. The first run also builds our compiler and all test programs.
