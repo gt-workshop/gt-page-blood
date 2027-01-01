@@ -281,7 +281,7 @@ bool gt_access_keeps_key(uint32_t symbol, uint32_t code, uint32_t held, uint32_t
   gt_access_pressed(w->box, symbol, code, held, time, is_up);
   for (int64_t end = milliseconds() + PATIENCE, now; w->bus && !(w->known & (LEFT_KEY | KEPT_KEY)) && (now = milliseconds()) < end;)
     carry(w, (int)(end - now));
-  // Whoever says nothing isn't asked about the next keys, until something is heard again.
+  // Whoever says nothing isn't asked about the next keys before they do.
   if (!(w->known & (LEFT_KEY | KEPT_KEY))) w->known &= ~(uint32_t)HEARS_KEYS;
   // What they want the window to do comes at its next turn.
   blood_linux_wake_ui();
