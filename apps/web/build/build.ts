@@ -77,12 +77,10 @@ export async function build(name: string, quick: boolean, folder = name) {
     const key = styles.join();
     const whole = sheets.get(key) ?? join(styles, file);
     sheets.set(key, whole);
-    if (markup) {
-      const own = trimmed.get(markup) ?? trim(await whole, markup);
-      trimmed.set(markup, own);
-      return `<style>${own}</style>`;
-    }
-    return `<link rel="stylesheet" href="${served.keep('styles.css', await whole)}">`;
+    if (!markup) return `<style>${await whole}</style>`;
+    const own = trimmed.get(markup) ?? trim(await whole, markup);
+    trimmed.set(markup, own);
+    return `<style>${own}</style>`;
   };
   for (const page of await site.pages(made)) {
     const html = page.html(await style(page));
