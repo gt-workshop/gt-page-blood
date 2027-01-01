@@ -17,13 +17,22 @@ fn tell(answer: Result<host.Response, host.NoAnswer>) -> str {
 fn ask(move r: host.Request) -> str needs { host.Net, std.tasks.Tasks } { tell(try host.Net.send(move r)) }
 pub fn get(url: str, wait_ms: u32, most: u32) -> str needs { std.tasks.Tasks } { provide { host.web.Fetch } { ask(host.Request { url: url.clone(), wait_ms, most }) } }
 pub fn strict(url: str) -> str needs { std.tasks.Tasks } { provide { host.web.Fetch } { ask(host.Request { url: url.clone(), redirects: .Refuse }) } }
+pub fn reach(url: str) -> str needs { std.tasks.Tasks } { provide { host.web.Fetch } { ask(host.Request { url: url.clone(), public_only: true }) } }
+/// Whether the text was garbled, whether it began with a mark, and the text.
+pub fn read(url: str) -> (bool, bool, str) needs { std.tasks.Tasks } {
+    provide { host.web.Fetch } {
+        let answer = host.Net.send_until(host.Request.get(url), { data => data == "stop" }) ?? return (false, false, "")
+        (answer.garbled, answer.bom, answer.body)
+    }
+}
 pub fn post(url: str, body: str) -> str needs { std.tasks.Tasks } { provide { host.web.Fetch } { ask(host.Request.post(url, body.clone()).header("X-Name", "Ada")) } }
-pub fn keep(name: str, text: str) -> str {
+/// Why the text can't be kept, what there is after setting it, and what there is after removing it.
+pub fn keep(name: str, text: str) -> Vec<str> {
     provide { host.web.Local("gt-page-") } {
-        host.Settings.set(name, text)
+        let problem = match try host.Settings.set(name, text) { .Ok(()) => "", .Err(e) => e.detail }
         let now = host.Settings.get(name) ?? "nothing"
         host.Settings.remove(name)
-        "$now, \${host.Settings.get(name) ?? "nothing"}"
+        [problem, now, host.Settings.get(name) ?? "nothing"]
     }
 }`,
   ['host', 'host.web']
@@ -35,6 +44,8 @@ const server = createServer(async (request, response) => {
   if (path === '/moved')
     return response.writeHead(302, { Location: '/plain' }).end();
   if (path === '/long') return response.end('é'.repeat(5000));
+  if (path === '/marked') return response.end('\ufeffé \ufffd');
+  if (path === '/garbled') return response.end(Buffer.from('caf\xe9', 'latin1'));
   if (path === '/echo') {
     let text = '';
     for await (const part of request) text += part;
@@ -61,13 +72,34 @@ test('a page hears why there is no answer', async () => {
   assert.equal(await fast.strict(`${at}/moved`), 'unreachable');
 });
 
-test('settings are in localStorage, when there is one', () => {
-  assert.equal(fast.keep('theme', 'dark'), 'nothing, nothing');
+test('a page knows whether the text is exact', async () => {
+  assert.deepEqual(await fast.read(`${at}/plain`), [false, false, 'at /plain']);
+  assert.deepEqual(await fast.read(`${at}/marked`), [false, true, 'é \ufffd']);
+  assert.deepEqual(await fast.read(`${at}/garbled`), [true, false, 'caf\ufffd']);
+});
+
+test('a page can’t promise that a server is public', async () => {
+  assert.equal(await fast.reach(`${at}/plain`), 'unreachable');
+});
+
+test('settings are in localStorage, or stay a while when it refuses', () => {
+  const [problem, ...rest] = fast.keep('theme', 'dark');
+  assert.notEqual(problem, '');
+  assert.deepEqual(rest, ['dark', 'nothing']);
   const kept = new Map();
   globalThis.localStorage = {
     getItem: (key) => kept.get(key) ?? null,
-    setItem: (key, text) => kept.set(key, text),
+    setItem: (key, text) => {
+      if (text.length > 9) throw new DOMException('full', 'QuotaExceededError');
+      kept.set(key, text);
+    },
     removeItem: (key) => kept.delete(key),
   };
-  assert.equal(fast.keep('theme', 'dark'), 'dark, nothing');
+  assert.deepEqual(fast.keep('theme', 'dark'), ['', 'dark', 'nothing']);
+  kept.set('gt-page-order', 'by name');
+  assert.deepEqual(fast.keep('order', 'by the date'), [
+    'QuotaExceededError: full',
+    'by the date',
+    'nothing',
+  ]);
 });

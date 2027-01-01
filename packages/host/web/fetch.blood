@@ -7,12 +7,13 @@ pub layer Fetch: host.Net needs { std.tasks.Tasks } {
 }
 
 /// An answer, or `late`, `long` or `gone` in place of it.
-struct Answer { status: u32, headers: Vec<(str, str)>, body: str, problem: str }
+struct Answer { status: u32, headers: Vec<(str, str)>, body: str, garbled: bool, bom: bool, problem: str }
 
 priv fn ask(r: host.Request) -> host.Response needs { std.tasks.Tasks } fails { host.NoAnswer } {
+    if r.public_only { fail .Unreachable { detail: "a browser doesn't say where an address leads" } }
     let got = fetch_text(r.url, method_name(r.method), r.headers, r.body, r.wait_ms, r.most, r.redirects == .Follow)
     match got.problem {
-        "" => host.Response { status: got.status, headers: got.headers, body: got.body }
+        "" => host.Response { status: got.status, headers: got.headers, body: got.body, garbled: got.garbled, bom: got.bom }
         "late" => fail .Late
         "long" => fail .TooLong
         _ => fail .Unreachable { detail: got.body }
@@ -28,22 +29,29 @@ priv fn fetch_text(url: str, method: str, headers: Vec<(str, str)>, body: str, w
     js.expr(r#"(async (url, method, headers, body, wait, most, follow, stop) => {
     const late = wait ? AbortSignal.timeout(wait) : undefined;
     const signals = [stop, late].filter(Boolean);
+    const none = (problem, body = "") => ({ status: 0, headers: [], body, garbled: false, bom: false, problem });
     try {
       const answer = await fetch(url, { method, headers, body: body || undefined, redirect: follow ? "follow" : "error", signal: signals.length ? AbortSignal.any(signals) : undefined });
-      const text = new TextDecoder(), parts = [];
+      const parts = [];
       let size = 0;
       if (answer.body) for (const reader = answer.body.getReader(); ; ) {
         const { done, value } = await reader.read();
         if (done) break;
         size += value.length;
-        if (size > most) { void reader.cancel().catch(() => {}); return { status: 0, headers: [], body: "", problem: "long" }; }
-        parts.push(text.decode(value, { stream: true }));
+        if (size > most) { void reader.cancel().catch(() => {}); return none("long"); }
+        parts.push(value);
       }
-      parts.push(text.decode());
-      return { status: answer.status, headers: [...answer.headers], body: parts.join(""), problem: "" };
+      const all = new Uint8Array(size);
+      size = 0;
+      for (const part of parts) { all.set(part, size); size += part.length; }
+      const bom = all[0] === 0xef && all[1] === 0xbb && all[2] === 0xbf;
+      let text, garbled = false;
+      try { text = new TextDecoder("utf-8", { fatal: true }).decode(all); }
+      catch { garbled = true; text = new TextDecoder().decode(all); }
+      return { status: answer.status, headers: [...answer.headers], body: text, garbled, bom, problem: "" };
     } catch (error) {
       stop?.throwIfAborted();
-      return { status: 0, headers: [], body: String(error?.message ?? error), problem: late?.aborted ? "late" : "gone" };
+      return none(late?.aborted ? "late" : "gone", String(error?.message ?? error));
     }
   })(#0, #1, #2, #3, #4, #5, #6, #signal)"#, wait: true)
 }
