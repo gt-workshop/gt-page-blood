@@ -52,8 +52,15 @@ let count = 0;
  * Both builds of the namespace `demo`, and the code and the types of the fast one. The code can use `js`, these packages
  * of ours, by name, and what they use. A few functions of Blood's own, such as those behind `urls.encode`, have no checked build:
  * then ask for the fast one alone.
+ *
+ * `more` holds other namespaces of the same package, `{ 'demo.parts': 'pub fn ..' }`, and `entry` is what to build: all
+ * of `demo`, or one of its functions. `folder` has the files of the fast build, and `said` is what the compiler said.
  */
-export async function build(source, uses = [], { onlyFast = false } = {}) {
+export async function build(
+  source,
+  uses = [],
+  { onlyFast = false, more = {}, entry = 'demo' } = {}
+) {
   const cwd = join(dir, `p${count++}`);
   mkdirSync(join(cwd, 'demo'), { recursive: true });
   const deps = [...withTheirs(['js', ...uses])];
@@ -75,12 +82,17 @@ export async function build(source, uses = [], { onlyFast = false } = {}) {
     join(cwd, 'demo/package.blood'),
     `Package { name: "demo", deps: [${wants}] }\n`
   );
-  writeFileSync(join(cwd, 'demo/demo.blood'), `namespace demo\n${source}`);
+  for (const [name, code] of Object.entries({ demo: source, ...more })) {
+    const file = join(cwd, folder(name), `${name.split('.').at(-1)}.blood`);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, `namespace ${name}\n${code}`);
+  }
+  let said;
   const run = async (out, ...flags) => {
-    execFileSync(
+    said = execFileSync(
       compiler,
-      ['build', 'demo', '--emit', 'js', ...flags, '-o', out],
-      { cwd, env, stdio: ['ignore', 'ignore', 'inherit'] }
+      ['build', entry, '--emit', 'js', ...flags, '-o', out],
+      { cwd, env, stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8' }
     );
     return import(pathToFileURL(join(cwd, out, 'demo.js')).href);
   };
@@ -91,5 +103,7 @@ export async function build(source, uses = [], { onlyFast = false } = {}) {
     fast,
     text: readFileSync(join(cwd, 'fast/demo.js'), 'utf8'),
     types: readFileSync(join(cwd, 'fast/demo.d.ts'), 'utf8'),
+    folder: join(cwd, 'fast'),
+    said,
   };
 }

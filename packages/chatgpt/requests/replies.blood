@@ -1,0 +1,78 @@
+/// What ChatGPT answers about passages.
+namespace chatgpt
+
+@derive(Eq, Show)
+pub enum Reply {
+    /// Another edit, which has to be tried and then reviewed.
+    Change { draft: Draft },
+    /// The reviewed draft is right as it is.
+    Approved { draft: Draft },
+    /// No fix. Only a clear decision is worth keeping for the next time.
+    Nothing { is_decided: bool },
+}
+
+/// Asks for a fix for each passage, or for a decision on each draft. The replies are in the order of the questions.
+pub fn Credentials.suggest(c: Credentials, model: str, questions: Vec<Question>) -> Vec<Reply> needs { host.Net } fails { Trouble } {
+    if !are_sound(questions) { fail .Request }
+    if !is_model(model) { fail .Model }
+    let text = written_in(post_openai(c, "responses", body_for(model, questions))?)?
+    replies_in(json.parse(text) catch { json.Bad { .. } => fail .Response }, questions)?
+}
+
+/// Gives each question its reply by the number, never by the order that ChatGPT answers in.
+priv fn replies_in(output: json.Value, questions: Vec<Question>) -> Vec<Reply> fails { Trouble } {
+    let fixes = items_at(output, "fixes")
+    if fixes.len() != questions.len() { fail .Response }
+    let out: Vec<Option<Reply>> = [.None for _ in questions]
+    for fix in fixes {
+        let id = number_at(fix, "id") ?? fail .Response
+        if id < 0.0 || id >= out.len().to_f64() || id.floor() != id { fail .Response }
+        let at = id.to_u64()
+        if out[at] is .Some { fail .Response }
+        out[at] = .Some(reply_in(fix, questions[at])?)
+    }
+    [reply ?? fail .Response for reply in move out]
+}
+
+priv fn reply_in(fix: json.Value, q: Question) -> Reply fails { Trouble } {
+    let original = text_or_null(fix, "original")?
+    let replacement = text_or_null(fix, "replacement")?
+    let is_fit = (original is .None || is_quote(original ?? "")) && is_replacement(replacement ?? "")
+    if !is_fit || !fix.has("replacement") { fail .Response }
+    if q.review is .Some(review) { return decision_in(fix, q.passage, review, original, replacement)? }
+    change(q.passage, original, replacement) ?? .Nothing { is_decided: true }
+}
+priv fn text_or_null(fix: json.Value, key: str) -> Option<str> fails { Trouble } {
+    let .Some(value) = fix.get(key) else { return .None }
+    .Some(value.as_str() ?? fail .Response)
+}
+
+/// A reviewer can only approve the exact draft that was tried. A decision that doesn't fit its draft ends the attempt, but
+/// isn't kept.
+priv fn decision_in(fix: json.Value, p: Passage, r: Review, original: Option<str>, replacement: Option<str>) -> Reply fails { Trouble } {
+    if !fix.has("original") { fail .Response }
+    let is_bare = original is .None && replacement is .None
+    match text_at(fix, "decision") ?? "" {
+        "approve" => if is_bare && is_clean(r, p) { .Approved { draft: r.draft.clone() } } else { .Nothing { is_decided: false } }
+        "decline" => .Nothing { is_decided: is_bare }
+        "revise" => revision(p, r, original, replacement) ?? .Nothing { is_decided: false }
+        _ => fail .Response
+    }
+}
+/// Whether nothing speaks against a draft but what the reviewer finds.
+priv fn is_clean(r: Review, p: Passage) -> bool { r.problems.is_empty() && p.edit(r.draft) is .Some(edit) && !edit.copies_context }
+
+/// Another edit in place of the draft, when it fits the passage and isn't the same again.
+priv fn revision(p: Passage, r: Review, original: Option<str>, replacement: Option<str>) -> Option<Reply> {
+    let draft = Draft { replacement: replacement.clone()?, original: original.clone() }
+    let is_same = draft.replacement == r.draft.replacement && (original ?? p.text) == (r.draft.original ?? p.text)
+    if is_same || original is .Some && p.edit(draft) is .None { return .None }
+    change(p, original, replacement)
+}
+
+/// The edit that a reply means, or nothing when it would leave the text as it is.
+priv fn change(p: Passage, original: Option<str>, replacement: Option<str>) -> Option<Reply> {
+    let text = replacement.clone()?
+    if text == (original ?? p.text) { return .None }
+    .Some(.Change { draft: Draft { replacement: text, original: if original == .Some(p.text.clone()) { .None } else { original.clone() } } })
+}

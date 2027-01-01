@@ -30,7 +30,7 @@ pub fn camel(name: str) -> str {
 }
 
 /// Words JavaScript keeps for itself, and globals the output uses.
-priv const RESERVED: str = " arguments await break case catch class const continue debugger default delete do else enum eval export extends false finally for function if implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof undefined var void while with yield Math String Number Object Array NaN Infinity console window document $$ "
+priv const RESERVED: str = " arguments await break case catch class const continue debugger default delete do else enum eval export extends false finally for function if implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof undefined var void while with yield Math String Number Object Array Promise NaN Infinity console window document $$ "
 pub fn is_reserved(name: str) -> bool { RESERVED.contains(" $name ") }
 
 priv fn is_name(s: str) -> bool {
@@ -70,6 +70,8 @@ pub struct Names {
     vars: Vec<str>
     defs: view Map<str, str>
     imports: view Map<str, str>
+    /// The path of the module and the export, for each name that an `import()` gives.
+    loads: view Map<str, (str, str)>
     /// Which of the module's source files the definition is from.
     source: u64 = 0
 }
@@ -159,6 +161,7 @@ pub fn expr(names: Names, n: Js, min: u8, depth: u64) -> str {
         .Elem => (element(names, n, depth), 18u8)
         .Await => ("await ${expr(names, n.kids[0], 14, depth)}", 14u8)
         .Yield => ("yield${n.text} ${expr(names, n.kids[0], 2, depth)}", 2u8)
+        .Load => { let (path, name) = names.loads.lookup(n.text) ?? (n.text.clone(), "*"); ("(await import(${quoted(path)}))${if name == "*" { "" } else { member(name) }}", 17u8) }
         .Set => ("${names.vars[n.id.to_u64()]} = ${expr(names, n.kids[0], 2, depth)}", 2u8)
         _ => ("undefined", 18u8)
     }
@@ -411,6 +414,7 @@ priv fn unplaced(names: Names, n: Js, depth: u64) -> str {
         .Set => "$p${assign_text(names, n, depth)};\n"
         .Let => if n.kids.len() == 0 { "${p}let ${names.vars[n.id.to_u64()]};\n" } else { "${p}let ${assign_text(names, n, depth)};\n" }
         .Const => "${p}const ${assign_text(names, n, depth)};\n"
+        .Unpack if n.kids[1].op is .Load => "${p}const ${loaded(names, n)};\n"
         .Unpack => "${p}const ${expr(names, n.kids[0], 2, depth)} = ${expr(names, n.kids[1], 2, depth)};\n"
         .Do => { let x = expr(names, n.kids[0], 2, depth); if begins(x, "{") || begins(x, "function") { "$p($x);\n" } else { "$p$x;\n" } }
         .Assign => {
@@ -459,6 +463,33 @@ priv fn unplaced(names: Names, n: Js, depth: u64) -> str {
         _ => ""
     }
 }
+
+/// `{ parse } = await import("./markdown.js")`, and for several modules all of them at once. Each says what is taken
+/// from it, in a form that bundlers know, so that they leave out the rest.
+priv fn loaded(names: Names, n: Js) -> str {
+    let wanted = n.kids[1].text.split("\t")
+    let paths: Vec<str> = []
+    // What each module gives: the export, and the variable for it. A whole module comes by itself.
+    let parts: Vec<Vec<(str, str)>> = []
+    for i in 0..wanted.len() {
+        let (path, name) = names.loads.lookup(wanted[i]) ?? (wanted[i].clone(), "*")
+        let at = for k in 0..paths.len() { if paths[k] == path && name != "*" && parts[k][0].0 != "*" { break k } } else { paths.push(path); parts.push([]); paths.len() - 1 }
+        parts[at].push((name, names.vars[n.kids[0].kids[i].id.to_u64()].clone()))
+    }
+    let heads = [if of[0].0 == "*" { of[0].1.clone() } else { "{ ${taken(of)} }" } for of in parts]
+    if paths.len() == 1 { return "${heads[0]} = await import(${quoted(paths[0])})" }
+    let calls: Vec<str> = []
+    for k in 0..paths.len() {
+        let call = "import(${quoted(paths[k])})"
+        let own = [(p.0.clone(), if is_reserved(p.0) { "${p.0}_" } else { p.0.clone() }) for p in parts[k]]
+        if own[0].0 != "*" { call.push(".then(({ ${taken(own)} }) => ${if own.len() == 1 { own[0].1.clone() } else { "({ ${taken(own)} })" }})") }
+        if own.len() == 1 { heads[k] = parts[k][0].1.clone() }
+        calls.push(call)
+    }
+    "[${std.text.join(heads, ", ")}] = await Promise.all([${std.text.join(calls, ", ")}])"
+}
+/// `parse, render: draw` for exports and the names they get.
+priv fn taken(parts: Vec<(str, str)>) -> str { std.text.join([if p.0 == p.1 { p.0.clone() } else { "${p.0}: ${p.1}" } for p in parts], ", ") }
 
 /// Marks each jump that leaves the innermost loop, which needs no label.
 pub fn mark_jumps(mut n: Js, inner: Option<u32>) {

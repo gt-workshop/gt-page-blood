@@ -1,0 +1,85 @@
+/// What is selected in a document: text, a single node, or everything.
+namespace doc
+
+@derive(Copy, Show)
+pub enum Selection {
+    /// Text from the anchor, which stays where it is, to the head, which moves. Both are in nodes that hold text. With
+    /// nothing between them it is the cursor.
+    Text { anchor: u64, head: u64 }
+    /// A node that is selected as a whole, such as a picture.
+    Node { from: u64, to: u64 }
+    All { to: u64 }
+}
+
+/// The cursor at a position.
+pub fn Selection.cursor_at(pos: u64) -> Selection { .Text { anchor: pos, head: pos } }
+/// The node after a position, or nothing when there is none that can be selected.
+pub fn Pool.select_node(p: Pool, doc: Node, pos: u64) -> Option<Selection> {
+    let n = p.node_at(doc, pos)?
+    if p.type_of(n).is_selectable() { .Some(.Node { from: pos, to: pos + p.size(n) }) } else { .None }
+}
+pub fn Pool.select_all(p: Pool, doc: Node) -> Selection { .All { to: p.content(doc).size() } }
+
+pub fn Selection.anchor(s: Selection) -> u64 {
+    match s { .Text { anchor, .. } => anchor, .Node { from, .. } => from, .All { .. } => 0 }
+}
+pub fn Selection.head(s: Selection) -> u64 {
+    match s { .Text { head, .. } => head, .Node { to, .. } => to, .All { to } => to }
+}
+pub fn Selection.from(s: Selection) -> u64 { std.num.min(s.anchor(), s.head()) }
+pub fn Selection.to(s: Selection) -> u64 { std.num.max(s.anchor(), s.head()) }
+pub fn Selection.is_empty(s: Selection) -> bool { s.anchor() == s.head() }
+/// Where the cursor is, when no text is selected.
+pub fn Selection.cursor(s: Selection) -> Option<u64> {
+    if s is .Text { anchor, head } && anchor == head { .Some(head) } else { .None }
+}
+/// Whether a page shows it the way it shows selected text. A node that is selected has a look of its own.
+pub fn Selection.is_visible(s: Selection) -> bool { !(s is .Node { .. }) }
+
+/// Two selections are the same in a document when they are of the same kind and start and end in the same places.
+pub impl Eq for Selection {
+    fn eq(a: Selection, b: Selection) -> bool {
+        match (a, b) {
+            (.Text { anchor, head }, .Text { anchor: anchor2, head: head2 }) => anchor == anchor2 && head == head2
+            (.Node { from, .. }, .Node { from: from2, .. }) => from == from2
+            (.All { .. }, .All { .. }) => true
+            _ => false
+        }
+    }
+}
+
+/// What is selected, with the nodes around it unless it is a single node.
+pub fn Pool.selected(mut p: Pool, doc: Node, s: Selection) -> Slice {
+    if s is .Node { from, .. } && p.node_at(doc, from) is .Some(n) { return Slice.closed(p.fragment([n])) }
+    p.slice(doc, s.from(), s.to(), true)
+}
+
+/// A selection that is kept while the document changes, and only looked up again when it is needed.
+@derive(Copy)
+priv enum Bookmark { Text { anchor: u64, head: u64 }, Node { at: u64 }, All }
+
+priv fn bookmark(s: Selection) -> Bookmark {
+    match s {
+        .Text { anchor, head } => .Text { anchor, head }
+        .Node { from, .. } => .Node { at: from }
+        .All { .. } => .All
+    }
+}
+priv fn map_bookmark(b: Bookmark, m: Mapping, first: u64) -> Bookmark {
+    match b {
+        .Text { anchor, head } => .Text { anchor: m.map(anchor, .After, first), head: m.map(head, .After, first) }
+        .Node { at } => {
+            let moved = m.map_result(at, .After, first)
+            if moved.deleted() { .Text { anchor: moved.pos, head: moved.pos } } else { .Node { at: moved.pos } }
+        }
+        .All => .All
+    }
+}
+/// The selection of a bookmark in a document, or one near it when that isn't possible there.
+priv fn look_up(p: Pool, doc: Node, b: Bookmark) -> Selection {
+    match b {
+        .Text { anchor, head } => p.selection_between(p.resolve(doc, anchor), p.resolve(doc, head))
+        .Node { at } => p.select_node(doc, at) ?? p.selection_near(p.resolve(doc, at))
+        .All => p.select_all(doc)
+    }
+}

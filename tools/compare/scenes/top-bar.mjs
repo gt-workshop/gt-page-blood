@@ -380,13 +380,14 @@ export const scenes = [
   {
     name: 'settings that cannot be saved',
     stored: { documents: few(), full: true },
-    async play({ click, capture }) {
+    async play({ click, type, press, capture }) {
       await click('button', 'Toggle theme');
       await capture('the theme');
       await click('button', 'Dismiss');
       await click('button', 'New folder');
-      await click('textbox', 'Folder name');
-      await capture('a folder can be made');
+      await type('Letters');
+      await press('Enter');
+      await capture('a folder');
     },
   },
   {

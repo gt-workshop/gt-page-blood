@@ -1,0 +1,98 @@
+/// Finds the parts that a single character decides, and how long parts are.
+namespace highlight.regex
+
+/// The set for which a part matches if, and only if, the next character is in it. [[NONE]] if there is no such set.
+pub fn Pattern.decided(p: Pattern, id: u32, mut sets: Sets) -> u32 {
+    let n = p.tree.at(id)
+    match n.kind {
+        .Empty => ALL
+        .Text => if n.to - n.from == 1 { sets.of(p.tree.letter(n.from), n.value == 1) } else { NONE }
+        .Set => n.value
+        .Group | .Atomic | .Ahead => p.decided(p.tree.only(n), mut sets)
+        .NotAhead => {
+            let set = p.decided(p.tree.only(n), mut sets)
+            if set == NONE { NONE } else { sets.others(set) }
+        }
+        .List => {
+            for i in n.from + 1..n.to { if p.decided(p.tree.part(i), mut sets) != ALL { return NONE } }
+            p.decided(p.tree.part(n.from), mut sets)
+        }
+        .Either => p.decided_by(n, mut sets, { part, mut sets => p.decided(part, mut sets) })
+        .Repeat | .Lazy => if n.low == 0 { ALL } else if n.low == 1 { p.decided(p.tree.only(n), mut sets) } else { NONE }
+        .LineEnd => LINE_END
+        .TextEnd => OUTSIDE
+        _ => NONE
+    }
+}
+
+/// The set for which a part matches up to here if, and only if, the character before is in it.
+pub fn Pattern.decided_before(p: Pattern, id: u32, mut sets: Sets) -> u32 {
+    let n = p.tree.at(id)
+    match n.kind {
+        .Text => if n.to - n.from == 1 { sets.of(p.tree.letter(n.from), n.value == 1) } else { NONE }
+        .Set => n.value
+        .LineStart => OUTSIDE
+        .Group | .Atomic | .Behind => p.decided_before(p.tree.only(n), mut sets)
+        .NotBehind => {
+            let set = p.decided_before(p.tree.only(n), mut sets)
+            if set == NONE { NONE } else { sets.others(set) }
+        }
+        .Either => p.decided_by(n, mut sets, { part, mut sets => p.decided_before(part, mut sets) })
+        _ => NONE
+    }
+}
+
+/// The sets of all parts together, if each one has one.
+priv fn Pattern.decided_by(p: Pattern, n: Node, mut sets: Sets, set_of: |u32, mut Sets| -> u32) -> u32 {
+    let all = NOTHING
+    for i in n.from..n.to {
+        let set = set_of(p.tree.part(i), mut sets)
+        if set == NONE { return NONE }
+        all = sets.join(all, set)
+    }
+    all
+}
+
+/// The fewest and the most characters that a part takes. [[NONE]] is no limit.
+pub fn Pattern.length(p: Pattern, id: u32, depth: u32) -> (u32, u32) {
+    let n = p.tree.at(id)
+    match n.kind {
+        .Text => (n.to - n.from, n.to - n.from)
+        .Set => (1, 1)
+        .List => {
+            let (low, high): (u32, u32) = (0, 0)
+            for i in n.from..n.to {
+                let one = p.length(p.tree.part(i), depth)
+                low += one.0
+                high = if high == NONE || one.1 == NONE { NONE } else { high + one.1 }
+            }
+            (low, high)
+        }
+        .Either => {
+            let (low, high): (u32, u32) = (NONE, 0)
+            for i in n.from..n.to {
+                let one = p.length(p.tree.part(i), depth)
+                low = std.num.min(low, one.0)
+                high = std.num.max(high, one.1)
+            }
+            (low, high)
+        }
+        .Repeat | .Lazy => {
+            let one = p.length(p.tree.only(n), depth)
+            let high = if n.high == 0 || one.1 == 0 { 0 } else if n.high == NONE || one.1 == NONE { NONE } else { n.high * one.1 }
+            (n.low * one.0, high)
+        }
+        .Group | .Atomic => p.length(p.tree.only(n), depth)
+        .Call => if depth == 0 { (0, NONE) } else { p.length(p.tree.members[n.value.to_u64()], depth - 1) }
+        .Back | .Absent => (0, NONE)
+        _ => (0, 0)
+    }
+}
+
+/// Whether a part holds a group whose place someone asks for, or one that is called.
+pub fn Pattern.keeps(p: Pattern, id: u32) -> bool {
+    let n = p.tree.at(id)
+    if n.kind == .Group && (p.kept[n.value.to_u64()] || p.tree.called[n.value.to_u64()]) || n.kind == .Call { return true }
+    for i in n.from..if n.kind == .Text { n.from } else { n.to } { if p.keeps(p.tree.part(i)) { return true } }
+    false
+}

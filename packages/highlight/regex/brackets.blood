@@ -1,0 +1,141 @@
+/// Reads classes of characters in brackets, such as `[a-z_]`, `[^\s]` and `[[:alpha:]&&[^x]]`.
+namespace highlight.regex
+
+/// What starts with `[`, which is read already.
+fn Reader.brackets(mut r: Reader, mut sets: Sets, options: u32) -> u32 {
+    let case = options & CASE != 0
+    let start = r.at
+    let not = r.skip("^")
+    let class = r.class(sets.runs, false)
+    let written = if case { "i${r.source[start..r.at]}" } else { r.source[start..r.at].clone() }
+    let set = sets.written.lookup(written) ?? NONE
+    if set == NONE {
+        if case { class.fold(sets.runs) }
+        if not { class.invert() }
+        set = sets.keep(class)
+        sets.written.insert(move written, set)
+    }
+    r.tree.simple(.Set, set)
+}
+
+/// A character in brackets, or what stands between them and the characters around it.
+@derive(Copy, Eq)
+priv enum Before {
+    /// Nothing that a range could start with.
+    Nothing
+    /// A character.
+    One
+    /// A character and a dash.
+    Dash
+}
+
+/// What is between the brackets, with the one at the end. In a class that is `turned` inside of another one, Oniguruma
+/// loses what a range that starts at zero holds beyond ASCII: `[a[^\x00-\x{9f}]]` holds `\x{80}`.
+priv fn Reader.class(mut r: Reader, runs: Runs, turned: bool) -> Class {
+    let class = Class.empty()
+    // What is before the last `&&`.
+    let all: Option<Class> = .None
+    let state = Before.Nothing
+    let last: u32 = 0
+    let first = r.at
+    loop {
+        let start = r.at
+        let c = r.take()
+        if c == chars.END { break }
+        // A bracket right at the start is a character if there is another one.
+        if c == ']' && (start != first || !r.has_end()) { break }
+        if c == '[' {
+            // What could have been the start of a range before it is gone.
+            if state == .One { class.add(last, runs) }
+            state = .Nothing
+            class.join(r.class_in_class(runs))
+            continue
+        }
+        if c == '&' && r.skip("&") {
+            class.finish(state, last, runs)
+            state = .Nothing
+            if all is .Some(before) { class.meet(before) }
+            all = .Some(class.clone())
+            class = Class.empty()
+            continue
+        }
+        let code = c
+        if c == '\\' {
+            let letter = r.take()
+            if r.class_of(letter, true) is .Some(part) {
+                class.finish(state, last, runs)
+                state = .Nothing
+                class.join(part)
+                continue
+            }
+            r.at -= chars.width(letter)
+            code = r.escaped_code()
+        } else if c == '-' && state == .One && r.peek() != ']' && !chars.has_at(r.source, r.at, "&&") {
+            state = .Dash
+            continue
+        }
+        if state == .Dash {
+            if last <= code { class.add_range(last, if turned && last == 0 { std.num.min(code, 127) } else { code }, runs) }
+            state = .Nothing
+            continue
+        }
+        if state == .One { class.add(last, runs) }
+        last = code
+        state = .One
+    }
+    class.finish(state, last, runs)
+    if all is .Some(before) { class.meet(before) }
+    class
+}
+
+/// Adds the character that could have been the start of a range, and the dash after it.
+priv fn Class.finish(mut c: Class, state: Before, last: u32, runs: Runs) -> () {
+    if state == .Nothing { return }
+    c.add(last, runs)
+    if state == .Dash { c.add_ascii('-') }
+}
+
+/// A class with a name or in brackets of its own, after the first bracket.
+priv fn Reader.class_in_class(mut r: Reader, runs: Runs) -> Class {
+    if r.posix() is .Some(named) { return named }
+    let not = r.skip("^")
+    let class = r.class(runs, not)
+    if not { class.invert() }
+    class
+}
+
+/// Whether another bracket ends this class. An escaped one doesn't.
+priv fn Reader.has_end(r: Reader) -> bool {
+    let i = r.at
+    while i < r.source.len() {
+        let c = chars.at(r.source, i)
+        if c == ']' { return true }
+        i += chars.width(c)
+        if c == '\\' { i += chars.width(chars.at(r.source, i)) }
+    }
+    false
+}
+
+/// A class like `[:alpha:]` or `[:^alpha:]`, after its first bracket.
+priv fn Reader.posix(mut r: Reader) -> Option<Class> {
+    if r.peek() != ':' { return .None }
+    let end = r.at + 1
+    while is_name(chars.at(r.source, end)) { end += 1 }
+    if !chars.has_at(r.source, end, ":]") { return .None }
+    let not = chars.at(r.source, r.at + 1) == '^'
+    let class = Class.named(r.source[if not { r.at + 2 } else { r.at + 1 }..end]) ?? Class.empty()
+    r.at = end + 2
+    if not { class.invert() }
+    .Some(class)
+}
+
+priv fn is_name(c: u32) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '^' }
+
+/// The character of an escape in brackets, where `\b` is a backspace.
+priv fn Reader.escaped_code(mut r: Reader) -> u32 {
+    let c = r.peek()
+    if c == 'b' { r.at += 1; return 8 }
+    if c >= '0' && c <= '7' { return r.octal() }
+    let literal = r.escaped_literal()
+    if literal == NONE { r.take() } else { literal }
+}

@@ -22,7 +22,8 @@ function spoil(c, value) {
   };
   visit(value);
   const [holder, key] = c.pick(places);
-  const others = [undefined, null, false, 0, '', 1, 1.5, 7, 'x', 'text', 'paragraph', 'mdx', true, [], {}, [{}], [null]];
+  const numbers = [0, 1, 1.5, 7];
+  const others = [undefined, null, false, true, ...numbers, '', 'x', 'text', 'paragraph', 'mdx', [], {}, [{}], [null]];
   // Two accidents of the original that nobody ever saved: '' for `attrs` gives every attribute the value '', and a list
   // with the name of a type counts as the name.
   const odd = (value) => (key === 'attrs' && value === '') || (key === 'type' && Array.isArray(value));
@@ -85,13 +86,17 @@ runs('walking, cutting and reading text', 1500, (ours, c) => {
   doc.Pool_nodesBetween(p, node, a, b, (n, pos, parent, index) => {
     const marks = ours.text(doc.Pool_marksToJson(p, doc.Pool_marks(p, n)));
     const name = doc.Type_name(doc.Pool_typeOf(p, n));
-    walked[1].push([name, ours.units(node, pos), doc.Pool_unitsOf(p, n), doc.Type_name(doc.Pool_typeOf(p, parent)), index, marks]);
+    const around = doc.Type_name(doc.Pool_typeOf(p, parent));
+    walked[1].push([name, ours.units(node, pos), doc.Pool_unitsOf(p, n), around, index, marks]);
     return name !== stop;
   });
   assert.deepEqual(walked[1], walked[0]);
   assert.equal(ours.write(doc.Pool_cutNode(p, node, a, b)), text(original.cut(from, to)));
   for (const [blocks, leaves] of [['', ''], ['\n', ''], ['|', '*'], ['', '*']])
-    assert.equal(doc.Pool_textBetween(p, node, a, b, { blocks, leaves }), original.textBetween(from, to, blocks, leaves));
+    assert.equal(
+      doc.Pool_textBetween(p, node, a, b, { blocks, leaves }),
+      original.textBetween(from, to, blocks, leaves),
+    );
   assert.equal(doc.Pool_textContent(p, node), original.textContent);
   const at = doc.Pool_nodeAt(p, node, a);
   assert.equal(at && ours.write(at), text(original.nodeAt(from) ?? undefined));
@@ -103,8 +108,10 @@ runs('fragments are put together', 1500, (ours, c) => {
   const node = ours.read(original);
   const cuts = [0, 1].map(() => randomRange(c, original));
   const [x, y] = cuts.map(([from, to]) => original.content.cut(from, to));
-  const [u, v] = cuts.map(([from, to]) => doc.Pool_cut(p, doc.Pool_content(p, node), ours.pos(node, from), ours.pos(node, to)));
-  const same = (fragment, expected) => assert.equal(ours.text(doc.Pool_fragmentToJson(p, fragment)), text(expected.content));
+  const all = doc.Pool_content(p, node);
+  const [u, v] = cuts.map(([from, to]) => doc.Pool_cut(p, all, ours.pos(node, from), ours.pos(node, to)));
+  const json = (fragment) => ours.text(doc.Pool_fragmentToJson(p, fragment));
+  const same = (fragment, expected) => assert.equal(json(fragment), text(expected.content));
   same(doc.Pool_append(p, u, v), x.append(y));
   const inline = [x, y].map((f) => f.content.flatMap((n) => (n.isTextblock ? n.content.content : [])));
   const own = inline.map((nodes) => doc.Pool_fragment(p, nodes.map((n) => ours.read(n))));
@@ -125,7 +132,10 @@ runs('where two documents differ', 3000, (ours, c) => {
   const start = doc.Pool_findDiffStart(p, doc.Pool_content(p, x), doc.Pool_content(p, y));
   assert.equal(start === undefined ? null : ours.units(x, start), a.content.findDiffStart(b.content));
   const end = doc.Pool_findDiffEnd(p, doc.Pool_content(p, x), doc.Pool_content(p, y));
-  assert.deepEqual(end === undefined ? null : { a: ours.units(x, end.a), b: ours.units(y, end.b) }, a.content.findDiffEnd(b.content));
+  assert.deepEqual(
+    end === undefined ? null : { a: ours.units(x, end.a), b: ours.units(y, end.b) },
+    a.content.findDiffEnd(b.content),
+  );
   assert.equal(doc.Pool_eq(p, x, y), a.eq(b));
   const pos = randomPosition(c, a);
   assert.equal(ours.units(x, ours.pos(x, pos)), pos);

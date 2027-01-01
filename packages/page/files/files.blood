@@ -28,6 +28,8 @@ priv struct Moved { path: str = "", said: str = "" }
 
 pub enum Msg {
     Loaded(Loaded)
+    /// A document whose content was left out is here as a whole. `again` is what has waited for that.
+    Read { document: library.Document, again: std.Box<page.Msg> }
     Open(str)
     /// Makes an empty document in a folder, or at the top.
     New(str)
@@ -54,12 +56,14 @@ pub enum Msg {
     Saving(SavingMsg)
 }
 
-/// What was saved on this machine.
+/// What was saved on this machine. There is at least one document, and the one that opens has its content.
 pub struct Loaded { pub entries: Vec<library.Entry>, pub folders: Vec<library.Folder>, pub is_ordered: bool, pub active: str }
 
 pub enum Job {
     /// Reads what was saved.
     Load
+    /// Reads a document as a whole, and answers with `again` too.
+    Read { id: str, again: std.Box<page.Msg> }
     /// Makes a document with this title and content, or an empty one, and puts it into a folder.
     Make { title: str, content: Option<json.Value>, format: Option<library.Format>, access: Option<library.Access>, path: str }
     /// Saves a document. The answer repeats `turn`.
@@ -76,6 +80,10 @@ pub enum Job {
 pub fn on(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, page.Job>) {
     match move msg {
         .Loaded(saved) => load(mut s, move saved)
+        .Read { document, again } => {
+            if s.files.place_of(document.id) is .Some(at) { s.files.entries[at] = library.Entry.of(move document) }
+            c.next(again.into_inner())
+        }
         .Open(id) => open(mut s, id, mut c)
         .New(path) => c.run(.Files(.Make { title: "", content: .None, format: .None, access: .None, path }))
         .Add { document, path } => add(mut s, move document, path, mut c)
@@ -92,21 +100,20 @@ pub fn on(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, page.
             s.files.dialog = .Some(.History(Versions { id: id.clone() }))
             c.run(.Files(.Versions(id)))
         }
-        .Duplicate(id) => duplicate(s, id, mut c)
+        .Duplicate(id) => if has_content(s, id, .Files(.Duplicate(id.clone())), mut c) { duplicate(s, id, mut c) }
         .NewFolder(path) => s.files.dialog = .Some(.Folder(FolderDialog.new(path)))
         .RenameFolder(path) => s.files.dialog = .Some(.Folder(FolderDialog.rename(path)))
         .MoveFolder(path) => s.files.dialog = .Some(.Folder(FolderDialog.move_folder(path)))
         .MoveFile { id, in_bar } => if s.files.entry(id) is .Some(e) { s.files.dialog = .Some(.Folder(FolderDialog.move_file(s.files.folder_of(id), id, e.name, in_bar))) }
         .Dialog(own) => on_dialog(mut s, move own, mut c)
-        .Saving(own) => on_saving(mut s, move own, mut c)
+        .Saving(own) => on_saving(mut s, move own)
     }
     reveal_active(mut s.files)
     follow_saving(mut s, mut c)
 }
 
 priv fn load(mut s: page.State, move saved: Loaded) {
-    let is_there = saved.entries.any { e => e.document.id == saved.active }
-    s.files.active = if is_there { saved.active } else { saved.entries[0].document.id.clone() }
+    s.files.active = move saved.active
     s.files.entries = move saved.entries
     s.files.folders = sorted(move saved.folders)
     s.files.is_ordered = saved.is_ordered
@@ -131,8 +138,16 @@ pub fn State.folders_in(f: State, path: str) -> Vec<u64> { [i for i in 0..f.fold
 
 // Changing them.
 
+/// Whether a document is here with its content. Otherwise it is read, and `again` comes after that.
+priv fn has_content(s: page.State, id: str, move again: page.Msg, mut c: view.Commands<page.Msg, page.Job>) -> bool {
+    let is_here = if s.files.entry(id) is .Some(e) { e.is_whole } else { true }
+    if !is_here { c.run(.Files(.Read { id: id.clone(), again: std.Box.new(move again) })) }
+    is_here
+}
+
 /// Opens a document, and closes what belonged to the one before.
 pub fn open(mut s: page.State, id: str, mut c: view.Commands<page.Msg, page.Job>) {
+    let _ = has_content(s, id, .Nothing, mut c)
     s.files.active = id.clone()
     page.remember(mut c, "active", json.text(id), "")
     s.files.dialog = .None
@@ -155,7 +170,7 @@ pub fn add(mut s: page.State, move document: library.Document, path: str, mut c:
 priv fn duplicate(s: page.State, id: str, mut c: view.Commands<page.Msg, page.Job>) {
     if s.files.entry(id) is .Some(e) {
         c.run(.Files(.Make {
-            title: copy_name(e.name), content: .Some(e.document.content.clone()), format: e.format, access: e.document.github_access
+            title: library.copy_title(e.name), content: .Some(e.document.content.clone()), format: e.format, access: e.document.github_access
             path: s.files.folder_of(id)
         }))
     }
@@ -166,7 +181,7 @@ priv fn move_in_list(mut s: page.State, id: str, to: u64, mut c: view.Commands<p
     let path = s.files.folder_of(id)
     let places = s.files.places_in(path)
     if to >= places.len() || s.files.entries[places[to]].document.id == id { return }
-    s.files.moved = Moved { path, said: moved_text(s.files.name_of(id), to + 1, places.len()) }
+    s.files.moved = Moved { path, said: library.moved(s.files.name_of(id), to + 1, places.len()) }
     reorder(mut s, id, places[to], mut c)
     c.scroll(row_of(id), .Nearest)
 }
@@ -189,10 +204,10 @@ priv fn reorder(mut s: page.State, id: str, to: u64, mut c: view.Commands<page.M
 
 priv fn State.ids(f: State) -> Vec<str> { [e.document.id.clone() for e in f.entries] }
 priv fn keep_order(s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
-    if s.files.is_ordered { page.remember(mut c, "document-order", json.list([json.text(id) for id in s.files.ids()]), ORDER_PROBLEM.text()) }
+    if s.files.is_ordered { page.remember(mut c, "document-order", json.list([json.text(id) for id in s.files.ids()]), library.ORDER_NOT_SAVED.text()) }
 }
 priv fn keep_folders(s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
-    page.remember(mut c, "document-folders", json.list([library.Folder.to_json(folder) for folder in s.files.folders]), FOLDERS_PROBLEM.text())
+    page.remember(mut c, "document-folders", json.list([library.Folder.to_json(folder) for folder in s.files.folders]), library.FOLDERS_NOT_SAVED.text())
 }
 
 // Folders.

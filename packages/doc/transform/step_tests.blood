@@ -1,0 +1,96 @@
+namespace doc
+
+/// A step that puts text in the place of a range.
+priv fn typing(mut p: Pool, from: u64, to: u64, text: str) -> Step {
+    let slice = if text.is_empty() { p.no_slice() } else { Slice.closed(p.fragment([p.words(text)])) }
+    .Replace { from, to, slice, structure: false }
+}
+priv fn strong(from: u64, to: u64) -> Step { .Mark(MarkRange { from, to, mark: .Strong, add: true }) }
+priv fn plain(from: u64, to: u64) -> Step { .Mark(MarkRange { from, to, mark: .Strong, add: false }) }
+
+/// Whether two steps after each other become one that does the same.
+priv fn merges(mut p: Pool, text: str, a: Step, b: Step) -> bool fails { ReplaceError } {
+    let doc = sample(mut p, text).doc
+    let middle = a.apply(mut p, doc)?
+    let both = b.apply(mut p, middle)?
+    let .Some(one) = a.merge(mut p, b) else { return false }
+    let out = one.apply(mut p, doc)?
+    assert(p.eq(out, both))
+    let back = one.invert(mut p, doc).apply(mut p, out)?
+    assert(p.eq(back, doc))
+    true
+}
+
+test "steps of typing and deleting become one" {
+    let p = Pool.new()
+    assert(merges(mut p, "p(foobar)", typing(mut p, 2, 2, "a"), typing(mut p, 3, 3, "b"))?)
+    assert(merges(mut p, "p(foobar)", typing(mut p, 2, 2, "a"), typing(mut p, 2, 2, "b"))?)
+    assert(!merges(mut p, "p(foobar)", typing(mut p, 2, 2, "a"), typing(mut p, 4, 4, "b"))?)
+    assert(merges(mut p, "p(foobar)", typing(mut p, 3, 4, ""), typing(mut p, 2, 3, ""))?)
+    assert(merges(mut p, "p(foobar)", typing(mut p, 2, 3, ""), typing(mut p, 2, 3, ""))?)
+    assert(!merges(mut p, "p(foobar)", typing(mut p, 1, 2, ""), typing(mut p, 2, 3, ""))?)
+    assert(merges(mut p, "p(foobar)", typing(mut p, 1, 2, "x"), typing(mut p, 2, 3, "y"))?)
+}
+test "marks on ranges that touch become one" {
+    let p = Pool.new()
+    assert(merges(mut p, "p(foobar)", strong(1, 2), strong(2, 4))?
+        && merges(mut p, "p(foobar)", strong(1, 3), strong(2, 4))?)
+    assert(!merges(mut p, "p(foobar)", strong(1, 2), strong(3, 4))?
+        && !merges(mut p, "p(foobar)", strong(1, 2), plain(1, 2))?)
+    assert(merges(mut p, "p(strong(foobar))", plain(1, 2), plain(2, 4))?)
+}
+
+test "a mark that takes the place of others is undone" {
+    let p = Pool.new()
+    let s = sample(mut p, "p(one <a>small(two) code(three)<b> four)")
+    let step = Step.Mark(MarkRange { from: s.at("a"), to: s.at("b"), mark: .FontSize(20.0), add: true })
+    let out = step.apply(mut p, s.doc)?
+    assert(!p.eq(out, s.doc) && step.step_map().changes.is_empty())
+    let back = step.invert(mut p, s.doc)
+    assert(back is .MarkSet(ranges) && ranges.len() == 3)
+    assert(p.eq(back.apply(mut p, out)?, s.doc))
+}
+
+test "a step moves along with other changes" {
+    let p = Pool.new()
+    let m = Mapping {}
+    m.add(typing(mut p, 1, 1, "zero ").step_map())
+    assert(typing(mut p, 5, 8, "x").map(m) is .Some(.Replace { from, to, .. }) && from == 10 && to == 13)
+    m.add(typing(mut p, 8, 14, "").step_map())
+    // What it was about is gone.
+    assert(typing(mut p, 5, 6, "x").map(m) is .None && strong(5, 6).map(m) is .None)
+    assert(typing(mut p, 5, 6, "x").map(m, 2) is .Some(.Replace { from, .. }) && from == 5)
+    assert(strong(1, 8).map(m) is .Some(.Mark(r)) && r.from == 6 && r.to == 8)
+}
+
+/// Why a step is refused, or nothing.
+priv fn refusal(mut p: Pool, text: str, step: Step) -> str {
+    let doc = sample(mut p, text).doc
+    try { let _ = step.apply(mut p, doc)?; "" } catch { e => "$e" }
+}
+test "steps that can't be made" {
+    let p = Pool.new()
+    assert(refusal(mut p, "p(one)", typing(mut p, 2, 20, "x")) == "ReplaceError.Position")
+    assert(refusal(mut p, "p(one)", typing(mut p, 3, 2, "x")) == "ReplaceError.Position")
+    // Joining two blocks is fine, but not when there is something between them.
+    let join = Step.Replace { from: 4, to: 6, slice: p.no_slice(), structure: true }
+    assert(refusal(mut p, "p(one) p(two)", join) == ""
+        && refusal(mut p, "p(onetwo)", join) == "ReplaceError.Overwrites")
+    assert(refusal(mut p, "p(one)", .Attributes { pos: 0, kind: .Heading(2) }) == "ReplaceError.NoNode")
+    assert(refusal(mut p, "h1(one)", .Attributes { pos: 0, kind: .Heading(2) }) == "")
+    assert(refusal(mut p, "p(one)", .NodeMark { pos: 1, mark: .Em, add: true }) == "ReplaceError.NoNode")
+    let slice = Slice.closed(p.fragment([p.node(.BulletList, [])]))
+    let around = Step.ReplaceAround { from: 0, to: 5, gap_from: 1, gap_to: 4, slice, insert: 1, structure: true }
+    assert(refusal(mut p, "p(one)", around) == "ReplaceError.Gap")
+}
+
+test "attributes change in place" {
+    let p = Pool.new()
+    let s = sample(mut p, "p(a) h1(one) p(b)")
+    let tr = Transaction.new(p, s.doc)
+    tr.set_attributes(mut p, 3, .Heading(3))?
+    tr.set_format(mut p, .Mdx)?
+    assert(tr.mapping.map(4) == 4 && p.format(tr.doc) is .Mdx && p.kind(p.child(tr.doc, 1)) == Kind.Heading(3))
+    let back = tr.steps[1].invert(mut p, tr.docs[1]).apply(mut p, tr.doc)?
+    assert(p.eq(tr.steps[0].invert(mut p, s.doc).apply(mut p, back)?, s.doc) && tr.before() == s.doc)
+}

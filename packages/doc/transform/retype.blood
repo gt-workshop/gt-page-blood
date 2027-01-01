@@ -1,0 +1,115 @@
+/// Making a node one of another type, or giving it other attributes.
+namespace doc
+
+/// Makes the textblocks in a range blocks of a kind, where that is allowed. Marks and nodes that they can't have are
+/// taken out.
+pub fn Transaction.set_block_type(
+    mut tr: Transaction, mut p: Pool, from: u64, to: u64, kind: Kind
+) -> () fails { ReplaceError } {
+    check_range(p, tr.doc, from, to)?
+    let t = kind.r#type()
+    if !t.is_textblock() { fail .Content(t) }
+    let blocks: Vec<(Node, u64)> = []
+    p.nodes_between(tr.doc, from, to) { n, pos, _, _ =>
+        let found = p.type_of(n).is_textblock()
+        if found { blocks.push((n, pos)) }
+        !found
+    }
+    let first = tr.steps.len()
+    for (n, pos) in blocks {
+        if p.kind(n) == kind && p.marks(n).count() == 0 { continue }
+        let at = p.resolve(tr.doc, tr.mapping.map(pos, .After, first))
+        let index = at.index(at.depth)
+        if !p.can_replace_with(at.parent(), index, index + 1, t) { continue }
+        tr.clear_incompatible(mut p, at.pos, t, t.content_match())?
+        let start = tr.mapping.map(pos, .After, first)
+        let end = tr.mapping.map(pos + p.size(n), .After, first)
+        tr.change_around(mut p, start, end, same_kind(kind), p.marks(n))?
+    }
+}
+/// Makes the node at a position one of a kind, which has to be able to hold what is in it.
+pub fn Transaction.set_node_markup(
+    mut tr: Transaction, mut p: Pool, pos: u64, move kind: Kind
+) -> () fails { ReplaceError } {
+    check_range(p, tr.doc, pos, pos)?
+    let n = p.node_at(tr.doc, pos) ?? fail .NoNode
+    let t = kind.r#type()
+    if t.is_text() { fail .Content(t) }
+    let end = pos + p.size(n)
+    if p.type_of(n).is_leaf() {
+        let other = p.with_marks(p.node_with(move kind, p.empty()), p.marks(n))
+        let nodes = p.fragment([other])
+        return tr.replace_with(mut p, pos, end, nodes)?
+    }
+    if !p.valid_content(t, p.content(n)) { fail .Content(t) }
+    tr.change_around(mut p, pos, end, move kind, p.marks(n))?
+}
+/// Puts another node around what is in the one between two positions.
+priv fn Transaction.change_around(
+    mut tr: Transaction, mut p: Pool, from: u64, to: u64, move kind: Kind, marks: Marks
+) -> () fails { ReplaceError } {
+    let n = p.with_marks(p.node_with(move kind, p.empty()), marks)
+    let slice = Slice.closed(p.fragment([n]))
+    tr.step(mut p, .ReplaceAround { from, to, gap_from: from + 1, gap_to: to - 1, slice, insert: 1, structure: true })?
+}
+/// Gives the node at a position other attributes. Unlike with [[Transaction.set_node_markup]], no positions change, so
+/// that a selection in it stays.
+pub fn Transaction.set_attributes(
+    mut tr: Transaction, mut p: Pool, pos: u64, move kind: Kind
+) -> () fails { ReplaceError } {
+    tr.step(mut p, .Attributes { pos, kind: move kind })?
+}
+/// Says which syntax the document is written in.
+pub fn Transaction.set_format(mut tr: Transaction, mut p: Pool, format: Format) -> () fails { ReplaceError } {
+    tr.step(mut p, .DocFormat(format))?
+}
+
+/// Takes everything out of the node at a position that can't be in one of a type after what `start` says, and the line
+/// breaks in its text, which count as white space.
+pub fn Transaction.clear_incompatible(
+    mut tr: Transaction, mut p: Pool, pos: u64, t: Type, start: ContentMatch
+) -> () fails { ReplaceError } {
+    let n = node_to_change(p, tr.doc, pos)?
+    let m = start
+    let at = pos + 1
+    // These are made from the end to the start, so that they don't move each other.
+    let replaced: Vec<Step> = []
+    for i in 0..p.count(n) {
+        let child = p.child(n, i)
+        let end = at + p.size(child)
+        if m.match_type(p.type_of(child)) is .Some(next) {
+            m = next
+            if !t.allows_marks() {
+                for mark in move p.list_marks(p.marks(child)) {
+                    tr.step(mut p, .Mark(MarkRange { from: at, to: end, mark: move mark, add: false }))?
+                }
+            }
+            if p.type_of(child).is_text() && !t.is_code() {
+                let marks = if t.allows_marks() { p.marks(child) } else { p.no_marks() }
+                for (from, to) in line_breaks(p.text(child)) {
+                    let slice = Slice.closed(p.fragment([p.text_node(" ", marks)]))
+                    replaced.push(.Replace { from: at + from, to: at + to, slice, structure: false })
+                }
+            }
+        } else {
+            replaced.push(.Replace { from: at, to: end, slice: p.no_slice(), structure: false })
+        }
+        at = end
+    }
+    if !m.valid_end() && p.fill_before(m, p.empty(), true, 0) is .Some(missing) {
+        tr.replace_with(mut p, at, at, missing)?
+    }
+    while replaced.try_pop() is .Some(step) { tr.step(mut p, move step)? }
+}
+/// Where the line breaks in a text are.
+priv fn line_breaks(text: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        let end = if c == 13 && i + 1 < text.len() && text.byte(i + 1) == 10 { i + 2 } else { i + 1 }
+        if c == 13 || c == 10 { out.push((i, end)) }
+        i = end
+    }
+    out
+}

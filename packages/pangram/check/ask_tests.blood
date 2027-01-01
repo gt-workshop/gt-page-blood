@@ -1,0 +1,144 @@
+namespace pangram
+
+priv const ASKED: str = "Our first paragraph. This passage was flagged."
+priv const FOUND: str = r#"{"text":"Our first paragraph. This passage was flagged.","stage":"STAGE_SUCCESS","windows":[{"text":"This passage was flagged.","label":"AI-Generated","start_index":21,"end_index":46}]}"#
+priv const TOOLS: str = r#"{"tools":[{"name":"other"},{"name":"check_for_ai","inputSchema":{"properties":{"text":{},"include_segments":{},"model":{},"task_id":{}}}}]}"#
+
+priv fn reply(status: u32, kind: str, body: str) -> host.Turn {
+    host.Turn { method: .Post, url: RESOURCE.clone(), answer: .Ok(host.Response { status, headers: [("content-type", kind.clone())], body: body.clone() }) }
+}
+/// An answer to message `id`.
+priv fn result(id: u32, what: str) -> host.Turn { reply(200, "application/json", "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$what}") }
+priv fn structured(what: str) -> str { "{\"structuredContent\":$what}" }
+/// How each conversation begins: the server takes an older version, gives the session an id and names its tools.
+priv fn hello(tools: str) -> Vec<host.Turn> {
+    let first = host.Response { status: 200, headers: [("content-type", "application/json"), ("mcp-session-id", "session")], body: r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}}"# }
+    [host.Turn { method: .Post, url: RESOURCE.clone(), answer: .Ok(first) }, reply(202, "", ""), result(3, tools)]
+}
+
+/// What comes of a check when the server answers with these after its tools.
+priv fn checked(move answers: Vec<host.Turn>) -> (Result<Vec<Passage>, Trouble>, Vec<host.Request>) needs { std.tasks.Tasks } { checked_with(TOOLS, move answers) }
+priv fn checked_with(tools: str, move answers: Vec<host.Turn>) -> (Result<Vec<Passage>, Trouble>, Vec<host.Request>) needs { std.tasks.Tasks } {
+    let turns = hello(tools)
+    turns.append_move(move answers)
+    talked(move turns)
+}
+priv fn talked(move turns: Vec<host.Turn>) -> (Result<Vec<Passage>, Trouble>, Vec<host.Request>) needs { std.tasks.Tasks } {
+    provide { host.Net.Told(move turns) } { (try ask_about(ASKED, Pass { token: "synthetic" }, std.time.millis(1)), host.Asked.requests()) }
+}
+priv fn trouble_with(move answer: host.Turn) -> str needs { std.tasks.Tasks } {
+    match checked([move answer]).0 { .Ok(passages) => "${passages.len()} passages", .Err(why) => "$why" }
+}
+priv fn methods(asked: Vec<host.Request>) -> Vec<str> { [text_in(json.parse(r.body) ?? json.null(), "method") for r in asked] }
+/// What a message asks the tool with.
+priv fn arguments(r: host.Request) -> str {
+    let params = (json.parse(r.body) ?? json.null()).get("params") ?? json.null()
+    (params.get("arguments") ?? json.null()).write()
+}
+
+test "a check keeps to its session and reads an answer that comes in pieces" { provide { std.tasks.PoolTasks } {
+    let stream = ": ping\r\n\r\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":4,\"result\":${structured(FOUND)}}\n\n"
+    let (found, asked) = checked([reply(200, "text/event-stream; charset=utf-8", stream)])
+    assert found? == [Passage { from: 21, to: 46, confidence: .None }]
+    assert methods(asked) == ["initialize", "notifications/initialized", "tools/list", "tools/call"]
+    for r in asked {
+        assert r.headers.contains(("Authorization", "Bearer synthetic")) && r.headers.contains(("Content-Type", "application/json"))
+        assert r.headers.contains(("Accept", "application/json, text/event-stream")) && r.redirects == .Refuse && r.most == 4194304
+    }
+    assert !(asked[0].headers.any { h => h.0.starts_with("M") })
+    for i in 1..4u64 { assert asked[i].headers.contains(("Mcp-Session-Id", "session")) && asked[i].headers.contains(("MCP-Protocol-Version", "2025-06-18")) }
+    assert ([r.body.clone() for r in asked]) == [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"GT Page","version":"0.0.1"}}}"#
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}"#
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}"#
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"check_for_ai","arguments":{"text":"Our first paragraph. This passage was flagged.","include_segments":true}}}"#
+    ]
+} }
+
+test "a tool can answer with JSON in a text, beside texts for people" { provide { std.tasks.PoolTasks } {
+    let content = json.list([object_of([("type", "text"), ("text", "Summary")]).done(), object_of([("type", "text"), ("text", FOUND)]).done()]).write()
+    assert checked([result(4, "{\"content\":$content}")]).0?.len() == 1
+    assert trouble_with(result(4, r#"{"content":[{"type":"text","text":"Summary"}]}"#)) == "Trouble.Unverified"
+    assert trouble_with(result(4, r#"{"content":[{"type":"text","text":"7"}]}"#)) == "Trouble.Unverified"
+    assert trouble_with(result(4, r#"{"structuredContent":[1]}"#)) == "Trouble.Unverified"
+    assert trouble_with(result(4, "{}")) == "Trouble.Unverified"
+} }
+
+test "each refusal is a trouble of its own, and the text is never sent again" { provide { std.tasks.PoolTasks } {
+    let refusals: Vec<(u32, str)> = [(401, "Expired"), (402, "Credits"), (403, "Access"), (413, "Invalid"), (422, "Invalid"), (429, "Limit"), (500, "Failed"), (503, "Failed")]
+    for (status, name) in move refusals {
+        let (found, asked) = checked([reply(status, "text/plain", "sensitive text")])
+        let .Err(why) = found else { fail Trouble.Failed }
+        std.test.assert_eq(name, "$why", "Trouble.$name")
+        assert methods(asked).len() == 4
+    }
+    assert trouble_with(result(4, structured(r#"{"fraction_ai":1}"#))) == "Trouble.Unverified"
+    assert trouble_with(nobody(.Post, RESOURCE)) == "Trouble.Failed"
+    assert trouble_with(host.Turn { method: .Post, url: RESOURCE.clone(), answer: .Err(.TooLong) }) == "Trouble.Unverified"
+} }
+
+test "the words of a tool can say what is wrong" { provide { std.tasks.PoolTasks } {
+    let said: Vec<(str, str)> = [
+        ("You have insufficient credits.", "Credits")
+        ("Insufficient API usage credit left", "Credits")
+        ("insufficient 123456789 123456789 12345678 credit", "Credits")
+        ("insufficient 123456789 123456789 123456789 credit", "Failed")
+        ("Your CREDIT BALANCE is 0", "Credits")
+        ("Payment Required", "Credits")
+        ("Rate limit reached", "Limit")
+        ("Too Many Requests", "Limit")
+        ("The text is too short", "Invalid")
+        ("Below the minimum length", "Invalid")
+        ("A maximum of 200000 characters", "Invalid")
+        ("Something else", "Failed")
+        ("${"x".repeat(2040)}rate limit", "Failed")
+        ("${"x".repeat(2030)}rate limit", "Limit")
+    ]
+    for (words, name) in move said {
+        let error = json.text(words).write()
+        std.test.assert_eq(words, trouble_with(result(4, "{\"isError\":true,\"content\":$error}")), "Trouble.$name")
+        std.test.assert_eq(words, trouble_with(reply(200, "application/json", "{\"jsonrpc\":\"2.0\",\"id\":4,\"error\":$error}")), "Trouble.$name")
+        std.test.assert_eq(words, trouble_with(result(4, structured("{\"stage\":\"STAGE_FAILED\",\"error\":$error}"))), "Trouble.$name")
+    }
+} }
+
+test "what isn't an answer to the message is no answer" { provide { std.tasks.PoolTasks } {
+    assert trouble_with(result(5, structured(FOUND))) == "Trouble.Unverified"
+    assert trouble_with(reply(200, "text/html", FOUND)) == "Trouble.Unverified"
+    assert trouble_with(reply(200, "application/json", "[]")) == "Trouble.Unverified"
+    assert trouble_with(reply(200, "application/json", "{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":7}")) == "Trouble.Unverified"
+    assert trouble_with(reply(200, "application/json", "sensitive text")) == "Trouble.Failed"
+    assert trouble_with(reply(200, "text/event-stream", "data: {broken\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":4,\"result\":${structured(FOUND)}}\n\n")) == "Trouble.Failed"
+    assert trouble_with(reply(200, "text/event-stream", "")) == "Trouble.Unverified"
+    // The last event of a stream that ends counts as well.
+    assert trouble_with(reply(200, "text/event-stream", "data: {\"jsonrpc\":\"2.0\",\"id\":4,\"result\":${structured(FOUND)}}")) == "1 passages"
+    let strange = host.Response { status: 200, headers: [("content-type", "application/json")], body: "{}", is_utf8: false }
+    assert trouble_with(host.Turn { method: .Post, url: RESOURCE.clone(), answer: .Ok(strange) }) == "Trouble.Failed"
+    let elsewhere = FOUND.replace("flagged.", "changed.")
+    assert trouble_with(result(4, structured(elsewhere))) == "Trouble.Unverified"
+} }
+
+test "an account without the checks never sends the text" { provide { std.tasks.PoolTasks } {
+    for (tools, name) in [(r#"{"tools":[{"name":"other_tool"}]}"#, "Access"), ("{}", "Access"), (r#"{"tools":[{"name":"check_for_ai"}]}"#, "Unverified"), (r#"{"tools":[{"name":"check_for_ai","inputSchema":{"properties":{"text":{}}}}]}"#, "Unverified")] {
+        let (found, asked) = talked(hello(tools))
+        let .Err(why) = found else { fail Trouble.Failed }
+        assert "$why" == "Trouble.$name" && !methods(asked).contains("tools/call")
+    }
+    let strange = hello(TOOLS)
+    strange[0] = result(1, r#"{"protocolVersion":"2024-11-05"}"#)
+    let (found, asked) = talked(move strange)
+    assert found is .Err(.Unverified) && methods(asked) == ["initialize"]
+} }
+
+test "a check that takes longer is asked for by its number" { provide { std.tasks.PoolTasks } {
+    let waiting = structured(r#"{"task_id":"task-1","stage":"STAGE_PREPROCESSING","windows":[]}"#)
+    let (found, asked) = checked([result(4, waiting), result(5, waiting), result(6, structured(FOUND))])
+    assert found?.len() == 1
+    assert asked.len() == 6 && arguments(asked[3]) == r#"{"text":"Our first paragraph. This passage was flagged.","include_segments":true}"#
+    for i in 4..6u64 { assert arguments(asked[i]) == r#"{"task_id":"task-1","include_segments":true}"# }
+    let other = structured(r#"{"task_id":"task-2","stage":"STAGE_PREPROCESSING"}"#)
+    assert checked([result(4, waiting), result(5, other)]).0 is .Err(.Unverified)
+    assert trouble_with(result(4, structured(r#"{"task_id":"task 1"}"#))) == "Trouble.Unverified"
+    assert trouble_with(result(4, structured(r#"{"task_id":7}"#))) == "Trouble.Unverified"
+    assert checked_with(TOOLS.replace(",\"task_id\":{}", ""), [result(4, waiting)]).0 is .Err(.Unverified)
+} }

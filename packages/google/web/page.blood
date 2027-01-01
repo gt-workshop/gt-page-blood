@@ -1,0 +1,56 @@
+/// Signing in where the editor itself is a page.
+namespace google.web
+
+/// Signs people in with Google's own windows, right in this page.
+///
+/// ```blood
+/// provide { google.web.InPage(names) } { .. }
+/// ```
+pub layer InPage(config: google.Config): google.SignIn needs { std.tasks.Tasks } {
+    fn prepare() fails { google.Trouble } {
+        if !config.is_whole() { fail .Setup }
+        if !can_sign_in() && !load_script(SIGN_IN) { fail .Load }
+    }
+    fn ask(move task: google.Task) -> google.Grant { provide { js.Clock } { ask_here(config, task) } }
+    fn revoke(token: google.Token) fails { google.Trouble } { if !can_sign_in() || !revoke(token.reveal()) { fail .Revoke } }
+}
+
+priv fn ask_here(config: google.Config, task: google.Task) -> google.Grant needs { std.sys.Clock, std.tasks.Tasks } {
+    let grant = google.Grant { token: task.token.clone() }
+    if (try sign_in(config, mut grant)) is .Err(why) { return google.Grant { trouble: .Some(why), ..grant } }
+    if !task.pick || grant.token is .None { return grant }
+    match try pick(config, grant, task.only) {
+        .Err(why) => google.Grant { trouble: .Some(why), ..grant }
+        .Ok(file) => google.Grant { file, ..grant }
+    }
+}
+
+/// Asks for access unless there is some. Once Google's script is loaded nothing may wait here before its window opens.
+priv fn sign_in(config: google.Config, mut grant: google.Grant) needs { std.sys.Clock, std.tasks.Tasks } fails { google.Trouble } {
+    if grant.token is .Some(token) && token.is_valid(texts.now()) { return }
+    grant.token = .None
+    if !config.is_whole() { fail .Setup }
+    if !can_sign_in() && !load_script(SIGN_IN) || !can_sign_in() { fail .Load }
+    let answer = open_sign_in(config.client, google.SCOPE)
+    match answer.problem {
+        "" => grant.token = .Some(google.Token.new(answer.token, texts.now() + answer.seconds * 1000.0))
+        "closed" => {}
+        "blocked" => fail .Popup
+        _ => fail .Auth
+    }
+}
+
+/// The document that the person chooses, or nothing when they close the window.
+priv fn pick(config: google.Config, grant: google.Grant, only: Option<str>) -> Option<str> needs { std.sys.Clock, std.tasks.Tasks } fails { google.Trouble } {
+    let .Some(token) = grant.token else { fail .Expired }
+    if !can_show_files() {
+        if !has_loader() && !load_script(LOADER) || !load_files() || !can_show_files() { fail .Load }
+    }
+    if !token.is_valid(texts.now()) { fail .Expired }
+    let chosen = show_files(config, token.reveal(), google.MIME, only)
+    if chosen.end == "closed" { return .None }
+    if chosen.end != "picked" { fail .Load }
+    if !token.is_valid(texts.now()) { fail .Expired }
+    if chosen.kind != google.MIME || !google.is_id(chosen.id) { fail .File }
+    .Some(chosen.id)
+}

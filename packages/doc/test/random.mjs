@@ -88,7 +88,9 @@ export function randomNode(c, name, depth = 0) {
   const block = () =>
     randomNode(c, c.is(0.4 + depth * 0.15) ? 'paragraph' : c.pick(BLOCKS), depth + 1);
   const inline = () =>
-    c.is(0.75) ? schema.text(randomText(c), randomMarks(c)) : randomNode(c, c.pick(INLINE), depth + 1).mark(randomMarks(c));
+    c.is(0.75)
+      ? schema.text(randomText(c), randomMarks(c))
+      : randomNode(c, c.pick(INLINE), depth + 1).mark(randomMarks(c));
   let content = [];
   if (type.spec.content === 'text*') content = c.is(0.8) ? [schema.text(randomText(c))] : [];
   else if (type.inlineContent) content = c.is(0.15) ? [] : some(c, 0, inline);
@@ -100,10 +102,11 @@ export function randomNode(c, name, depth = 0) {
   else if (!type.isLeaf) content = some(c, 1, block);
   return type.create(attributes(c, name), content);
 }
+export const randomBlocks = (c, least = 1) =>
+  some(c, least, () => randomNode(c, c.is(0.4) ? 'paragraph' : c.pick(BLOCKS), 1));
 /** A document with some blocks. */
 export function randomDocument(c) {
-  const blocks = some(c, 1 + c.below(5), () => randomNode(c, c.is(0.4) ? 'paragraph' : c.pick(BLOCKS), 1));
-  const doc = schema.nodes.doc.create(attributes(c, 'doc'), blocks);
+  const doc = schema.nodes.doc.create(attributes(c, 'doc'), randomBlocks(c, 1 + c.below(5)));
   doc.check();
   return doc;
 }
@@ -117,7 +120,8 @@ export function randomPosition(c, node, from = 0, to = node.content.size) {
   return child?.isText && inside > 0 && /^[\uDC00-\uDFFF]/.test(child.text.slice(inside)) ? pos - 1 : pos;
 }
 /** Two of them, the smaller one first. */
-export const randomRange = (c, node) => [randomPosition(c, node), randomPosition(c, node)].sort((a, b) => a - b);
+export const randomRange = (c, node, from, to) =>
+  [randomPosition(c, node, from, to), randomPosition(c, node, from, to)].sort((a, b) => a - b);
 /** What is between two positions of a random node in a document: whole nodes, or nodes that are cut. */
 export function randomFragment(c, doc) {
   const nodes = [doc];

@@ -1,0 +1,230 @@
+namespace doc
+
+/// The document after a change, which gets the positions `<a>` and `<b>`, or why it is refused. Undoing the steps has
+/// to give the document before.
+priv fn changed(text: str, change: |mut Transaction, mut Pool, u64, u64| -> Result<(), ReplaceError>) -> str {
+    let p = Pool.new()
+    let s = sample(mut p, text)
+    let tr = Transaction.new(p, s.doc)
+    if change(mut tr, mut p, s.at("a"), s.at("b")) is .Err(e) { return "$e" }
+    let back = tr.doc
+    for i in 1..=tr.steps.len() {
+        let k = tr.steps.len() - i
+        back = try { tr.steps[k].invert(mut p, tr.docs[k]).apply(mut p, back)? } catch { e => return "undoing: $e" }
+    }
+    assert(p.eq(back, s.doc))
+    p.show(tr.doc)
+}
+priv fn shown(text: str) -> str {
+    let p = Pool.new()
+    p.show(sample(mut p, text).doc)
+}
+
+test "putting marks on a range" {
+    let bold = changed("p(hello <a>there<b>!)") { tr, p, a, b => try tr.add_mark(mut p, a, b, .Strong) }
+    assert(bold == shown("p(hello strong(there)!)"))
+    let more = changed("p(one strong(<a>two) em(three<b>) four)") {
+        tr, p, a, b => try tr.add_mark(mut p, a, b, .Strong)
+    }
+    assert(more == shown("p(one strong(two em(three)) four)"))
+    // Over several blocks, and not in code.
+    let blocks = changed("p(hi <a>this) pre(is) bq(p(a<b>nother))") { tr, p, a, b => try tr.add_mark(mut p, a, b, .Em) }
+    assert(blocks == shown("p(hi em(this)) pre(is) bq(p(em(a)nother))"))
+    let size = changed("p(<a>small(one) two<b>)") { tr, p, a, b => try tr.add_mark(mut p, a, b, .FontSize(20.0)) }
+    assert(!size.contains("font_size(font_size") && size.starts_with("doc(paragraph(font_size("))
+}
+test "taking marks off a range" {
+    let one = changed("p(strong(<a>one em(two)<b> three))") { tr, p, a, b => try tr.remove_mark(mut p, a, b, .Strong) }
+    assert(one == shown("p(one em(two)strong( three))"))
+    let notes = changed("p(<a>a(one) c1(two)<b> c2(three))") {
+        tr, p, a, b => try tr.remove_mark_type(mut p, a, b, .GoogleComment)
+    }
+    assert(notes == shown("p(a(one) two c2(three))"))
+    let all = changed("p(<a>a(one) em(strong(two)){br}<b>code(x))") { tr, p, a, b => try tr.remove_marks(mut p, a, b) }
+    assert(all == shown("p(one two{br}code(x))"))
+}
+test "a mark on a single node" {
+    let on = changed("p(one <a>{br} two)") { tr, p, a, _ => try tr.add_node_mark(mut p, a, .Em) }
+    assert(on == shown("p(one em({br}) two)"))
+    let off = changed("p(one <a>em({br}) two)") { tr, p, a, _ => try tr.remove_node_mark(mut p, a, .Em) }
+    assert(off == shown("p(one {br} two)"))
+}
+
+/// Inserts all that is in another document at `<a>`.
+priv fn inserted(text: str, more: str) -> str {
+    changed(text) { tr, p, a, _ =>
+        let nodes = p.content(sample(mut p, more).doc)
+        try tr.insert(mut p, a, nodes)
+    }
+}
+test "inserting and deleting" {
+    assert(inserted("p(one) <a>p(two)", "{hr}") == shown("p(one) {hr} p(two)"))
+    assert(inserted("ul(li(p(one)) <a>li(p(two)))", "p(x)") == shown("ul(li(p(one))) p(x) ul(li(p(two)))"))
+    // A block in the middle of a paragraph makes two of it.
+    assert(inserted("p(one<a>two)", "{hr}") == shown("p(one) {hr} p(two)"))
+    assert(changed("p(<1>one) p(t<a>wo<b>) p(three)") { tr, p, a, b => try tr.delete(mut p, a, b) }
+        == shown("p(one) p(t) p(three)"))
+    assert(changed("p(one) <a>p(two)<b> p(three)") { tr, p, a, b => try tr.delete(mut p, a, b) }
+        == shown("p(one) p(three)"))
+    // An item of a list needs a paragraph.
+    assert(changed("ul(li(<a>p(one)<b>) li(p(two)))") { tr, p, a, b => try tr.delete(mut p, a, b) }
+        == shown("ul(li(p()) li(p(two)))"))
+    assert(changed("p(one)") { tr, p, _, _ => try tr.delete(mut p, 2, 50) } == "ReplaceError.Position")
+}
+
+test "joining" {
+    assert(changed("p(one) <a>p(two)") { tr, p, a, _ => try tr.join(mut p, a) } == shown("p(onetwo)"))
+    assert(changed("ul(li(p(one)) <a>li(p(two)))") { tr, p, a, _ => try tr.join(mut p, a) }
+        == shown("ul(li(p(one) p(two)))"))
+    assert(changed("ul(li(p(one)) <a>li(p(two)))") { tr, p, a, _ => try tr.join(mut p, a, 2) }
+        == shown("ul(li(p(onetwo)))"))
+    assert(changed("bq(p(a)) <a>bq(p(b))") { tr, p, a, _ => try tr.join(mut p, a) } == shown("bq(p(a) p(b))"))
+    // Code has no marks, no line breaks and no pictures.
+    assert(changed("pre(one) <a>p(em(two){br}three)") { tr, p, a, _ => try tr.join(mut p, a) }
+        == shown("pre(onetwothree)"))
+    let p = Pool.new()
+    let s = sample(mut p, "p(a<in>) <a>p(b) <b>bq(p(c)) {hr} <d>ul(li(p(d))) <e>ul(li(p(e)))")
+    assert(p.can_join(s.doc, s.at("a")) && p.can_join(s.doc, s.at("e")) && !p.can_join(s.doc, s.at("in")))
+    assert(!p.can_join(s.doc, s.at("b")) && !p.can_join(s.doc, s.at("d")) && !p.can_join(s.doc, 0))
+}
+test "splitting" {
+    assert(changed("p(foo<a>bar)") { tr, p, a, _ => try tr.split(mut p, a) } == shown("p(foo) p(bar)"))
+    assert(changed("bq(bq(p(foo<a>bar) p(x)))") { tr, p, a, _ => try tr.split(mut p, a, 3) }
+        == shown("bq(bq(p(foo))) bq(bq(p(bar) p(x)))"))
+    assert(changed("h1(foo<a>bar)") { tr, p, a, _ => try tr.split(mut p, a, 1, [.Some(.Paragraph)]) }
+        == shown("h1(foo) p(bar)"))
+    assert(changed("ul(li(p(one<a>)))") { tr, p, a, _ => try tr.split(mut p, a, 2) } == shown("ul(li(p(one)) li(p()))"))
+    assert(changed("p(one<a>)") { tr, p, a, _ => try tr.split(mut p, a, 2) } == "ReplaceError.Position")
+    let p = Pool.new()
+    let s = sample(mut p, "p(a<a>b) ul(li(p(c<b>d))) box(p(e<c>f)) table(tr(td(p(g<d>))))")
+    assert(p.can_split(s.doc, s.at("a")) && p.can_split(s.doc, s.at("b")) && p.can_split(s.doc, s.at("b"), 2)
+        && p.can_split(s.doc, s.at("b"), 3))
+    assert(!p.can_split(s.doc, s.at("a"), 2) && !p.can_split(s.doc, s.at("a") - 2))
+    // Not out of components and cells.
+    assert(p.can_split(s.doc, s.at("c")) && !p.can_split(s.doc, s.at("c"), 2) && !p.can_split(s.doc, s.at("d"), 2))
+    // An item starts with a paragraph, and not with a list.
+    assert(!p.can_split(s.doc, s.at("b"), 1, [.Some(.ListItem)])
+        && !p.can_split(s.doc, s.at("b"), 2, [.None, .Some(.BulletList)]))
+}
+
+/// The change that lifts the blocks between `<a>` and `<b>`, or puts a kind of node around them.
+priv fn lifted(text: str) -> str {
+    changed(text) { tr, p, a, b =>
+        let .Some(range) = p.resolve(tr.doc, a).block_range(p, p.resolve(tr.doc, b), { _ => true }) else {
+            return .Ok(())
+        }
+        if p.lift_target(tr.doc, range) is .Some(depth) { try tr.lift(mut p, range, depth) } else { .Ok(()) }
+    }
+}
+test "lifting" {
+    assert(lifted("bq(p(one) p(<a>two<b>) p(three))") == shown("bq(p(one)) p(two) bq(p(three))"))
+    assert(lifted("bq(p(<a>one) p(two<b>) p(three))") == shown("p(one) p(two) bq(p(three))"))
+    assert(lifted("ul(li(p(one<a><b>)))") == shown("p(one)"))
+    assert(lifted("ul(li(p(one)) li(p(<a>two) ul(li(p(x<b>)))) li(p(three)))")
+        == shown("ul(li(p(one))) p(two) ul(li(p(x))) ul(li(p(three)))"))
+    // Components keep what is in them.
+    assert(lifted("box(p(<a>one<b>))") == shown("box(p(one))") && lifted("p(<a><b>)") == shown("p()"))
+}
+priv fn wrapped(text: str, kind: Kind) -> str {
+    changed(text) { tr, p, a, b =>
+        let .Some(range) = p.resolve(tr.doc, a).block_range(p, p.resolve(tr.doc, b), { _ => true }) else {
+            return .Ok(())
+        }
+        if p.find_wrapping(range, kind.clone(), range) is .Some(around) {
+            try tr.wrap(mut p, range, move around)
+        } else {
+            .Ok(())
+        }
+    }
+}
+test "wrapping" {
+    assert(wrapped("p(one) p(<a>two<b>) p(three)", .Blockquote) == shown("p(one) bq(p(two)) p(three)"))
+    assert(wrapped("p(<a>one) p(two<b>)", .BulletList) == shown("ul(li(p(one) p(two)))"))
+    assert(wrapped("ul(li(p(one) p(<a>two<b>)))", .OrderedList(3.0)) == shown("ul(li(p(one) ol(li(p(two)))))"))
+    // An item has to start with a paragraph.
+    assert(wrapped("h1(<a>one<b>)", .BulletList) == shown("h1(one)")
+        && wrapped("ul(li(p(<a>one<b>)))", .BulletList) == shown("ul(li(p(one)))"))
+}
+
+test "making blocks another kind" {
+    let heading = changed("p(am i<a>) p(two<b>) pre(three)") {
+        tr, p, a, b => try tr.set_block_type(mut p, a, b, .Heading(2))
+    }
+    assert(heading == shown("h2(am i) h2(two) pre(three)"))
+    let code = changed("p(one <a>em(two){br}three)") {
+        tr, p, a, _ => try tr.set_block_type(mut p, a, a, .CodeBlock(""))
+    }
+    assert(code == shown("pre(one twothree)"))
+    // The first block of an item has to be a paragraph.
+    let item = changed("ul(li(p(<a>one) p(two<b>)))") { tr, p, a, b => try tr.set_block_type(mut p, a, b, .Heading(1)) }
+    assert(item == shown("ul(li(p(one) h1(two)))"))
+    let p = Pool.new()
+    let doc = p.node(.Doc(.Page), [p.node(.CodeBlock(""), [p.words("one\r\ntwo\nthree\r")])])
+    let tr = Transaction.new(p, doc)
+    tr.set_block_type(mut p, 1, 1, .Paragraph)?
+    assert(p.show(tr.doc) == "doc(paragraph(\"one two three \"))")
+    assert((try tr.set_block_type(mut p, 1, 1, .Blockquote)) is .Err(.Content(.Blockquote)))
+}
+test "making one node another kind" {
+    assert(changed("<a>p(foo)") { tr, p, a, _ => try tr.set_node_markup(mut p, a, .Heading(1)) } == shown("h1(foo)"))
+    assert(changed("<a>ul(li(p(foo)))") { tr, p, a, _ => try tr.set_node_markup(mut p, a, .OrderedList(1.0)) }
+        == shown("ol(li(p(foo)))"))
+    assert(changed("<a>ul(li(p(foo)))") { tr, p, a, _ => try tr.set_node_markup(mut p, a, .Blockquote) }
+        == "ReplaceError.Content { 0: Type.Blockquote }")
+    let object = Kind.GoogleObject { id: "", label: "" }
+    assert(changed("p(a<a>{br}b)") { tr, p, a, _ => try tr.set_node_markup(mut p, a, object.clone()) }
+        == shown("p(a{object}b)"))
+}
+
+/// What is between `<a>` and `<b>` of one document, put in the place of what is between them in the other.
+priv fn pasted(text: str, from: str, whole: bool) -> str {
+    changed(text) { tr, p, a, b =>
+        let other = sample(mut p, from)
+        let slice = p.slice(other.doc, other.at("a"), other.at("b"), whole)
+        try tr.replace_range(mut p, a, b, slice)
+    }
+}
+test "pasting over a range" {
+    assert(pasted("p(foo<a>b<b>ar)", "p(<a>xx<b>)", true) == shown("p(fooxxar)"))
+    assert(pasted("p(<a>) <b>", "h1(<a>text<b>)", true) == shown("h1(text)"))
+    // An item that is pasted over an empty paragraph brings its list.
+    assert(pasted("p(<a><b>)", "ul(li(p(<a>one)) li(p(two<b>)))", true) == shown("ul(li(p(one)) li(p(two)))"))
+    assert(pasted("p(ab<a><b>cd)", "ul(li(p(x<a>y)) li(p(z<b>w)))", true) == shown("p(aby) ul(li(p(zcd)))"))
+    assert(pasted("h1(<a>one<b>)", "p(<a>two<b>)", true) == shown("h1(two)"))
+    assert(pasted("p(one) <a>p(two)<b>", "table(tr(td(p(<a>x<b>))))", false) == shown("p(one) p(x)"))
+}
+test "fitting what doesn't match" {
+    assert(pasted("ul(li(p(one<a>)) li(p(<b>two)))", "p(a<a>b) p(c<b>d)", false) == shown("ul(li(p(oneb) p(ctwo)))"))
+    assert(pasted("pre(a<a><b>b)", "p(<a>x em(y)<b>)", false) == shown("pre(ax yb)"))
+    // Code can't have a line break as a node, so it ends there.
+    assert(pasted("pre(a<a><b>b)", "p(<a>x{br}<b>)", false) == shown("pre(ax) p({br}b)"))
+    assert(pasted("p(a<a>) p(<b>b)", "<a>{hr}<b>", false) == shown("p(a) {hr} p(b)"))
+}
+test "deleting a range with the nodes around it" {
+    expect_deleted("p(a) p(<a>foo<b>) p(b)", "p(a) p() p(b)")
+    expect_deleted("p(a) ul(li(p(<a>foo)) li(p(bar<b>))) p(b)", "p(a) p(b)")
+    expect_deleted("ul(li(p(a)) li(p(<a>b<b>)))", "ul(li(p(a)) li(p()))")
+    expect_deleted("p(one) p(<a>two) p(<b>three)", "p(one) p(three)")
+    expect_deleted("p(a<a>b) bq(p(c<b>d))", "p(ad)")
+    expect_deleted("h1(<a>foo) p(bar<b>)", "h1()")
+}
+priv fn expect_deleted(text: str, after: str) {
+    assert(changed(text) { tr, p, a, b => try tr.delete_range(mut p, a, b) } == shown(after))
+}
+
+test "places for a node and for a slice" {
+    let p = Pool.new()
+    let s = sample(mut p, "p(<a>foo<b>bar<c>) ul(<d>li(p(<e>x)))")
+    let end = p.size(p.child(s.doc, 0))
+    assert(p.insert_point(s.doc, s.at("a"), .HorizontalRule) is .Some(0)
+        && p.insert_point(s.doc, s.at("c"), .HorizontalRule) is .Some(at) && at == end)
+    assert(p.insert_point(s.doc, s.at("b"), .HorizontalRule) is .None
+        && p.insert_point(s.doc, s.at("b"), .HardBreak) is .Some(at) && at == s.at("b"))
+    assert(p.insert_point(s.doc, s.at("d"), .ListItem) is .Some(at) && at == s.at("d"))
+    let rule = Slice.closed(p.fragment([p.node(.HorizontalRule, [])]))
+    assert(p.drop_point(s.doc, s.at("a") + 1, rule) is .Some(0)
+        && p.drop_point(s.doc, s.at("c") - 1, rule) is .Some(at) && at == end)
+    // An item that is dropped beside a paragraph gets a list around it.
+    let item = Slice.closed(p.content(p.child(s.doc, 1)))
+    assert(p.drop_point(s.doc, s.at("a"), item) is .Some(0) && p.drop_point(s.doc, 3, p.no_slice()) is .Some(3))
+}

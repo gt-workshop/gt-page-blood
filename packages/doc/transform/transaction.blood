@@ -1,0 +1,100 @@
+/// An edit: the steps that lead from one version of a document to the next, and what is selected then.
+namespace doc
+
+/// An edit that is being made. When one of its functions refuses something, some of its steps may have been made
+/// already, so don't go on with the edit then.
+pub struct Transaction {
+    /// The document after the steps so far.
+    pub doc: Node
+    pub steps: Vec<Step> = []
+    /// The document before each of the steps.
+    pub docs: Vec<Node> = []
+    /// Where positions in the document before the edit are now.
+    pub mapping: Mapping = Mapping {}
+
+    /// What was selected after the first `selected_at` steps. [[Transaction.selection]] moves it along with the others.
+    priv selected: Selection
+    priv selected_at: u64 = 0
+    /// Whether the edit itself selects something. Use [[Transaction.set_selection]].
+    pub selection_set: bool = false
+    /// The marks for the text that is typed next, when they aren't those of the text around it. Use
+    /// [[Transaction.set_stored_marks]]. Every step and every other selection drops them.
+    pub stored_marks: Option<Marks> = .None
+    pub stored_marks_set: bool = false
+
+    /// The page should scroll to the selection.
+    pub scroll_into_view: bool = false
+    /// It comes from a click or a touch.
+    pub pointer: bool = false
+    pub ui_event: Option<UiEvent> = .None
+    /// The number of the composition that it is a part of, when an input method is at work.
+    pub composition: Option<u64> = .None
+    /// Whether it can be undone, which a change from outside can't.
+    pub add_to_history: bool = true
+    /// It isn't undone together with the edit before it, even if that was just made in the same place.
+    pub close_history: bool = false
+    /// What kind of edit this one was added to. Use [[Transaction.append_to]].
+    pub appended_to: Option<Origin> = .None
+    priv undone: Option<Undone> = .None
+}
+/// What a person did that isn't typing.
+@derive(Copy, Eq, Show)
+pub enum UiEvent { Paste, Cut, Drop }
+/// What an edit is for the history: a change that can be undone, one from outside, or one that undoes or redoes others.
+@derive(Copy, Eq, Show)
+pub enum Origin { Change, Outside, Undo, Redo }
+
+/// An edit of a document by itself. For the one in an editor, use [[State.tr]].
+pub fn Transaction.new(p: Pool, doc: Node) -> Transaction {
+    Transaction { doc, selected: p.selection_at_start(doc) }
+}
+/// The document before the edit.
+pub fn Transaction.before(tr: Transaction) -> Node { if tr.docs.is_empty() { tr.doc } else { tr.docs[0] } }
+pub fn Transaction.doc_changed(tr: Transaction) -> bool { !tr.steps.is_empty() }
+pub fn Transaction.origin(tr: Transaction) -> Origin {
+    if tr.undone is .Some(undone) { return if undone.redo { .Redo } else { .Undo } }
+    if tr.add_to_history { .Change } else { .Outside }
+}
+/// Notes that the editor makes this edit by itself, right after another one. The history keeps the two together.
+pub fn Transaction.append_to(mut tr: Transaction, other: Transaction) { tr.appended_to = .Some(other.origin()) }
+/// Whether nothing else is known about the edit than what it changes and selects, so that others can be added to it.
+pub fn Transaction.is_generic(tr: Transaction) -> bool {
+    tr.origin() is .Change && !tr.pointer && !tr.close_history
+        && tr.ui_event is .None && tr.composition is .None && tr.appended_to is .None
+}
+
+/// Makes one more change.
+pub fn Transaction.step(mut tr: Transaction, mut p: Pool, move step: Step) -> () fails { ReplaceError } {
+    let doc = step.apply(mut p, tr.doc)?
+    tr.mapping.add(step.step_map())
+    tr.steps.push(move step)
+    tr.docs.push(tr.doc)
+    tr.doc = doc
+    tr.stored_marks = .None
+    tr.stored_marks_set = false
+}
+
+/// Puts a slice in the place of a range as well as it fits. What can't be placed anywhere is left out.
+pub fn Transaction.replace(
+    mut tr: Transaction, mut p: Pool, from: u64, to: u64, slice: Slice
+) -> () fails { ReplaceError } {
+    check_range(p, tr.doc, from, to)?
+    if p.replace_step(tr.doc, from, to, slice) is .Some(step) { tr.step(mut p, move step)? }
+}
+pub fn Transaction.replace_with(
+    mut tr: Transaction, mut p: Pool, from: u64, to: u64, nodes: Fragment
+) -> () fails { ReplaceError } {
+    tr.replace(mut p, from, to, Slice.closed(nodes))?
+}
+pub fn Transaction.delete(mut tr: Transaction, mut p: Pool, from: u64, to: u64) -> () fails { ReplaceError } {
+    tr.replace(mut p, from, to, p.no_slice())?
+}
+pub fn Transaction.insert(mut tr: Transaction, mut p: Pool, pos: u64, nodes: Fragment) -> () fails { ReplaceError } {
+    tr.replace_with(mut p, pos, pos, nodes)?
+}
+
+/// Looks up a position in the document as it is now.
+priv fn resolve_in(tr: Transaction, p: Pool, pos: u64) -> ResolvedPos fails { ReplaceError } {
+    check_range(p, tr.doc, pos, pos)?
+    p.resolve(tr.doc, pos)
+}
