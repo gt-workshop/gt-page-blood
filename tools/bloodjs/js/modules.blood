@@ -773,12 +773,14 @@ priv fn write_module(ns: str, all: Homes) -> Module {
     let mine = [i for i in 0..all.items.len() if all.items[i].ns == ns]
     let wasm: Vec<str> = []
     let file = "${module_path(ns)}${all.ends.lookup(ns) ?? ".js"}"
+    let unfit = Map.new<str, Vec<str>>()
+    for i in mine { find_unfit(all.items[i].code, mut unfit) }
     let taken = Set.new<str>()
     let defs = Map.new<str, str>()
     let exports: Vec<(str, str)> = []
     for i in mine {
         let it = all.items[i]
-        let name = free_name(it.js, taken)
+        let name = free_name(it.js, taken, unfit.lookup(it.name) ?? [])
         let _ = taken.insert(name.clone())
         defs.insert(it.name.clone(), name)
     }
@@ -794,7 +796,7 @@ priv fn write_module(ns: str, all: Homes) -> Module {
         if u.op is .Def {
             if defs.contains(u.text) { continue }
             let (home, js) = all.homes.lookup(u.text) ?? continue
-            let name = free_name(js, taken)
+            let name = free_name(js, taken, unfit.lookup(u.text) ?? [])
             let _ = taken.insert(name.clone())
             defs.insert(u.text.clone(), name.clone())
             let path = import_path(file, "${module_path(home)}${all.ends.lookup(home) ?? ".js"}")
@@ -805,9 +807,9 @@ priv fn write_module(ns: str, all: Homes) -> Module {
             let from = parts[0].clone()
             let path = parts[1].split(".")
             let first = path[0].clone()
-            let base = "$from\n$first"
+            let base = import_base(u.text)
             let name = match bases.lookup(base) { .Some(known) => known, .None => {
-                let made = free_name(if first == "default" || first == "*" { module_word(from) } else { first }, taken)
+                let made = free_name(if first == "default" || first == "*" { module_word(from) } else { first }, taken, unfit.lookup(base) ?? [])
                 let _ = taken.insert(made.clone())
                 bases.insert(base, made.clone())
                 lines.push_entry(from.clone(), if first == "*" { "* as $made" } else if made == first { made.clone() } else { "$first as $made" })
@@ -893,12 +895,13 @@ priv fn module_word(from: str) -> str {
     }
     out
 }
-priv fn free_name(want: str, taken: Set<str>) -> str {
+/// This name, or one like it, that isn't `taken` and that is none of the `unfit` ones either.
+priv fn free_name(want: str, taken: Set<str>, unfit: Vec<str> = []) -> str {
     let base = if want.is_empty() { "x" } else if is_reserved(want) { "${want}_" } else { want.clone() }
-    if !taken.contains(base) { return base }
+    let name = base.clone()
     let k: u64 = 2
-    while taken.contains("$base$k") { k += 1 }
-    "$base$k"
+    while taken.contains(name) || unfit.contains(name) { name = "$base$k"; k += 1 }
+    name
 }
 priv fn mentions_into(n: Js, mut used: Vec<Js>, mut runtime: bool) {
     match n.op {
@@ -936,8 +939,10 @@ priv fn visit(all: Homes, i: u64, mut seen: Vec<bool>, mut out: Vec<u64>) {
 /// A name for each variable that no other name in its scope has.
 priv fn name_vars(root: Js, vars: Vec<Var>, taken: Set<str>) -> Vec<str> {
     let out: Vec<str> = ["" for _ in vars]
+    let unfit = Map.new<str, Vec<str>>()
+    find_unfit(root, mut unfit)
     let known = taken.clone()
-    name_scope(root, vars, mut known, mut out)
+    name_scope(root, vars, unfit, mut known, mut out)
     out
 }
 priv fn declared(n: Js, mut ids: Vec<u32>) {
@@ -948,8 +953,8 @@ priv fn declared(n: Js, mut ids: Vec<u32>) {
         _ => ()
     }
 }
-/// `known` holds the names around `n`, and holds them again when this is done.
-priv fn name_scope(n: Js, vars: Vec<Var>, mut known: Set<str>, mut out: Vec<str>) {
+/// The variables that are there for all of `n` and for nothing around it.
+priv fn declared_by(n: Js) -> Vec<u32> {
     let ids: Vec<u32> = []
     match n.op {
         .Seq => for k in n.kids { declared(k, mut ids) }
@@ -961,8 +966,14 @@ priv fn name_scope(n: Js, vars: Vec<Var>, mut known: Set<str>, mut out: Vec<str>
         .Catch => ids.push(n.id)
         _ => ()
     }
+    ids
+}
+/// `known` holds the names around `n`, and holds them again when this is done. `unfit` has more that a variable can't have,
+/// by its number.
+priv fn name_scope(n: Js, vars: Vec<Var>, unfit: Map<str, Vec<str>>, mut known: Set<str>, mut out: Vec<str>) {
+    let ids = declared_by(n)
     if ids.len() == 0 {
-        for k in n.kids { name_scope(k, vars, mut known, mut out) }
+        for k in n.kids { name_scope(k, vars, unfit, mut known, mut out) }
         return
     }
     let own: Vec<str> = []
@@ -975,11 +986,11 @@ priv fn name_scope(n: Js, vars: Vec<Var>, mut known: Set<str>, mut out: Vec<str>
             // The compiler numbers the names it makes up.
             while !want.is_empty() && want.byte(want.len() - 1) <= '9' { want = want[0..want.len() - 1].clone() }
         }
-        let name = free_name(if want.is_empty() { if n.op is .For { "i" } else if n.op is .ForOf { "item" } else { "value" } } else { want }, known)
+        let name = free_name(if want.is_empty() { if n.op is .For { "i" } else if n.op is .ForOf { "item" } else { "value" } } else { want }, known, unfit.lookup("$i") ?? [])
         let _ = known.insert(name.clone())
         own.push(name.clone())
         out[i] = name
     }
-    for k in n.kids { name_scope(k, vars, mut known, mut out) }
+    for k in n.kids { name_scope(k, vars, unfit, mut known, mut out) }
     for name in own { let _ = known.remove(name) }
 }
