@@ -65,13 +65,9 @@ export type Page = {
   has?: Has[];
   /** Its stylesheets, in order. */
   styles: string[];
-  /**
-   * The markup that it can ever show, to leave out the rules for anything else
-   * and to put the rest into the page itself. Without it, the page loads all
-   * of its styles from a file.
-   */
+  /** The markup that it can ever show, to leave out the rules for anything else. */
   markup?: string[];
-  /** The whole page, given the tags for its styles. */
+  /** The whole page, given the tag with its styles. */
   html: (styles: string) => string;
 };
 
