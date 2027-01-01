@@ -100,7 +100,7 @@ for row in list.rows { v.keep(.Div, "row", row.id, row, draw_row) }
 - Commit whenever a step works, because others only see what is committed. Put the shape of a public type first and change it as little as you can later.
 - Long experiments, dumps and benchmarks stay out of the repository.
 
-**Tests** beside the code are `*_tests.blood`. Those that run JavaScript or compare with the original are `test/*.test.mjs`. Random tests print their seed and use another one each time.
+**Tests** beside the code are `*_tests.blood`. Those that run JavaScript or compare with the original are `test/*.test.mjs`. Random tests print their seed and use another one each time. What is rare only shows up after many runs: for a branch that has been pushed, `gh workflow run random.yml --ref BRANCH` plays those of `twins` below on GitHub for 20 minutes, and [the workflow](../.github/workflows/random.yml) says how to name others.
 
 - `page.Person` is somebody who uses GT Page in a Blood test: `let p = page.open_page(1280.0)`, then `p.press("New document")`, `p.types(..)`, `p.keys(..)`, `p.reads("class")` and `p.sees("class")`. The layers `page.Desk` and `library.Store.Brief([..])` are their computer.
 - `build` in [tools/bloodjs/test/build.mjs](../tools/bloodjs/test/build.mjs) makes a small program in JavaScript around the packages that you name, and `native.mjs` beside it asks a native one. They find out themselves what these packages need.

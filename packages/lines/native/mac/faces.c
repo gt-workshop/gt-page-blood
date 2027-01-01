@@ -36,6 +36,19 @@ static bool has_optical_sizes(CTFontRef font) {
   return has;
 }
 
+// The same font with its letters as far apart as its outlines say. Skia asks for that, and CoreText adds a little by itself.
+static CTFontRef without_tracking(CTFontRef font) {
+  int none = 0;
+  const void *key = CFSTR("NSCTFontUnscaledTrackingAttribute"), *value = CFNumberCreate(NULL, kCFNumberIntType, &none);
+  CFDictionaryRef looks = CFDictionaryCreate(NULL, &key, &value, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+  CTFontDescriptorRef wanted = CTFontDescriptorCreateWithAttributes(looks);
+  CTFontRef bare = CTFontCreateCopyWithAttributes(font, CTFontGetSize(font), NULL, wanted);
+  CFRelease(wanted);
+  CFRelease(looks);
+  CFRelease(value);
+  return bare;
+}
+
 // A new one, which keeps the font, in the size and the weight of another. Faces stay until the program ends, as there are
 // only as many as texts look different.
 Face *face_of(CTFontRef font, const Face *like) {
@@ -48,6 +61,9 @@ Face *face_of(CTFontRef font, const Face *like) {
   if (like->points > 0 && has_optical_sizes(font)) {
     face->zoom = like->size / like->points;
     font = CTFontCreateCopyWithAttributes(font, like->points, NULL, NULL);
+  } else if (has_table(font, 'sbix')) {
+    // For others that want such a space, Chrome works it out itself: see `read_tracking`.
+    font = without_tracking(font);
   } else {
     CFRetain(font);
   }
