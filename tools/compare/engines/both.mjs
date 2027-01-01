@@ -44,8 +44,16 @@ async function open(browser, url, { size, stored }) {
   return version;
 }
 
+/**
+ * Something got another size twice in one frame, which does no harm. Only Safari's engine tells a tool about it, so the scenes
+ * in Chrome don't compare it either.
+ */
+const HARMLESS = /^ResizeObserver loop/;
+
 function listen({ page, context, messages, files }) {
-  page.on('pageerror', ({ message }) => messages.push(`uncaught: ${message}`));
+  page.on('pageerror', ({ message }) => {
+    if (!HARMLESS.test(message)) messages.push(`uncaught: ${message}`);
+  });
   page.on('console', (message) => {
     if (message.type() === 'error') messages.push(`error: ${message.text()}`);
   });
