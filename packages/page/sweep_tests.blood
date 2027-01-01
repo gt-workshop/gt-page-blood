@@ -1,0 +1,227 @@
+/// Somebody who does this and that with GT Page, in any order, on a computer that answers when it likes. All nodes that
+/// nothing holds are gone after each message, see [[page.editor.sweep]]. Whoever reads one stops the test, and everything has
+/// to look as it does when all of them stay.
+namespace page
+
+priv struct Play {
+    p: Person
+    random: std.rand.Rng
+    /// The number for the next component that comes into sight.
+    next: u32 = 0
+    /// What has happened, and what was there then.
+    log: Vec<str> = []
+}
+@derive(Copy, Eq, Show)
+priv enum Act { Write, Key, Select, Tool, Paste, Command, Menu, See, Control, Press, Fill, Submit, Answer, Ring, Open, Turn, Pass }
+/// What happens more often is in it more often.
+priv const ACTS: [Act; 52] = [
+    .Write, .Write, .Write, .Write, .Write, .Write, .Write, .Write, .Key, .Key, .Key, .Key, .Key, .Key, .Key, .Select, .Select, .Select
+    .Tool, .Tool, .Tool, .Paste, .Paste, .Paste, .Command, .Menu, .Menu, .See, .See, .Control, .Control, .Control, .Press, .Press
+    .Press, .Press, .Press, .Fill, .Fill, .Submit, .Submit, .Answer, .Answer, .Answer, .Answer, .Ring, .Ring, .Ring, .Open, .Open, .Turn, .Pass
+]
+
+/// Colors the start of each block.
+priv layer Colored: highlight.Painter {
+    fn colors(move blocks: Vec<highlight.Block>) -> Vec<Vec<highlight.Range>> {
+        [[highlight.Range { from: 0, to: std.num.min(b.text.len(), 3), color: 1 }] for b in blocks]
+    }
+}
+
+priv fn play(seed: u64, steps: u64, keeps_all: bool) -> Vec<str> needs { library.Store, Desk, std.sys.Clock.TestControl } fails { library.NotKept } {
+    let g = Play { p: open_page(1280.0), random: std.rand.seeded(seed) }
+    g.p.keeps_all = keeps_all
+    g.p.s.editor.has_focus = true
+    for _ in 0..steps {
+        let act = ACTS[g.random.below(ACTS.len())]
+        g.does(act)
+        g.looks(act)
+    }
+    g.p.is_slow = false
+    g.p.wait()
+    for e in library.Store.list()? { g.log.push("${e.document.id}: ${e.document.content.write()}") }
+    g.log
+}
+fn Play.picks<T: std.Clone>(mut g: Play, list: [T]) -> T { list[g.random.below(list.len())].clone() }
+fn Play.does(mut g: Play, act: Act) needs { library.Store, Desk, std.sys.Clock.TestControl } {
+    match act {
+        .Write => g.edits { now, mut p, mut r =>
+            let text = ["a", "snow", " ", ". ", "<Note>", "It is very, very cold. ", "**", "😀", "https://example.org/a "][r.below(9)]
+            now.edit { tr => try tr.insert_text(mut p, text) }
+        }
+        .Key => g.hits()
+        .Select => g.edits { now, mut p, mut r => .Some(selects(now, p, mut r)) }
+        .Tool => g.p.tell(.Editor(.Tool(g.picks([.Undo, .Redo, .Bold, .Italic, .Code, .Link, .Bullets, .Numbers, .Quote, .Mdx, .Divider, .Undo, .Undo]))))
+        .Paste => g.pastes()
+        .Command => {
+            host.Board.put(g.clip())
+            g.p.tell(.Editor(.Clipboard(.Do(g.picks([.Paste, .Paste, .PastePlain, .Cut])))))
+        }
+        .Menu => g.p.tell(.Editor(.Menu(.Ask { at: .{ x: 20.0, y: 40.0, keyboard: true }, hit: .None, note: .None })))
+        .See => g.sees()
+        .Control => g.controls()
+        .Press => g.hears(.Click) { _ => .Pointer(view.Pointer {}) }
+        .Fill => {
+            let text = g.picks(["", "Hill", "<Note>Hill</Note>", "<Broken>{", "https://example.org/b", "# Hill\n\n<Tabs>\n<Tab value=\"a\">One</Tab>\n</Tabs>"])
+            g.hears(.Input) { _ => .Value(text.clone()) }
+        }
+        .Submit => { let _ = g.p.submits() }
+        .Answer => g.answers()
+        .Ring => if !g.p.timers.is_empty() {
+            let name = g.p.timers[g.random.below(g.p.timers.len())].0.clone()
+            g.p.ring(name)
+        }
+        .Open => if !g.p.s.files.entries.is_empty() {
+            let id = g.p.s.files.entries[g.random.below(g.p.s.files.entries.len())].document.id.clone()
+            g.p.tell(.Files(.Open(id)))
+        }
+        .Turn => match g.random.below(4) {
+            0 => g.p.is_offline = !g.p.is_offline
+            1 => g.p.s.editor.has_focus = !g.p.s.editor.has_focus
+            _ => g.p.is_slow = !g.p.is_slow
+        }
+        .Pass => std.sys.Clock.Test.advance(std.time.millis(700))
+    }
+}
+
+/// Makes an edit as the view of the document does: first the edit, and then the message with it.
+fn Play.edits(mut g: Play, make: |doc.State, mut doc.Pool, mut std.rand.Rng| -> Option<doc.Transaction>) needs { library.Store, Desk } {
+    let was = std.mem.take(mut g.p.s.editor.open)
+    let .Some(o) = move was else { return }
+    let made = make(o.now, mut o.pool, mut g.random)
+    g.p.s.editor.open = .Some(move o)
+    if move made is .Some(tr) { g.p.tell(.Editor(.Edit(move tr))) }
+}
+/// Any place in a document, but never in the middle of a character.
+priv fn place_in(p: doc.Pool, document: doc.Node, mut r: std.rand.Rng) -> u64 { p.from_units(document, r.below(p.units_of(document) - 1)) }
+/// Selects something: mostly a place in the text or some of it, and sometimes a node or everything.
+priv fn selects(now: doc.State, p: doc.Pool, mut r: std.rand.Rng) -> doc.Transaction {
+    let (a, b) = (place_in(p, now.doc, mut r), place_in(p, now.doc, mut r))
+    let tr = now.tr()
+    tr.pointer = r.below(3) == 0
+    tr.set_selection(match r.below(8) {
+        0 => p.select_all(now.doc)
+        1 => p.select_node(now.doc, a) ?? p.selection_near(p.resolve(now.doc, a))
+        2 | 3 | 4 => p.selection_between(p.resolve(now.doc, a), p.resolve(now.doc, b))
+        _ => p.selection_near(p.resolve(now.doc, a))
+    })
+    tr
+}
+fn Play.hits(mut g: Play) needs { library.Store, Desk } {
+    let keys = [
+        ("Enter", 13u32, false, false), ("Enter", 13, false, false), ("Backspace", 8, false, false), ("Backspace", 8, false, false), ("Delete", 46, false, false)
+        ("Tab", 9, false, false), ("Tab", 9, false, true), ("Escape", 27, false, false), ("z", 90, true, false), ("z", 90, true, false)
+        ("z", 90, true, true), ("b", 66, true, false), ("k", 75, true, false), ("a", 65, true, false), ("ArrowUp", 38, false, false)
+    ]
+    let (key, code, meta, shift) = keys[g.random.below(keys.len())].clone()
+    let is_at_edge = g.random.below(2) == 0
+    let found = page.editor.press(mut g.p.s, doc.KeyPress { key, code, meta, shift }, { _ => is_at_edge }, { _ => .Some(12.0) })
+    if move found is .Some(msg) { g.p.tell(move msg) }
+}
+fn Play.clip(mut g: Play) -> host.Clip {
+    g.picks([
+        host.Clip { text: "Hill" }, host.Clip { text: "**Lake**\n\n- one\n- two" }, host.Clip { text: "https://example.org/notes.md" }
+        host.Clip { text: "Hill", html: "<b>Hill</b>" }, host.Clip { mdx: "<Note>\n\nLake\n\n</Note>", text: "Lake" }, host.Clip {}
+        host.Clip { text: "~~~js\nlet b = 2\n~~~" }, host.Clip { mdx: "<Broken>{" }
+    ])
+}
+/// Pastes something that the view has made of the clipboard: here it is a part of the document.
+fn Play.pastes(mut g: Play) needs { library.Store, Desk } {
+    let clip = g.clip()
+    let slice: Option<doc.Slice> = .None
+    let was = std.mem.take(mut g.p.s.editor.open)
+    if move was is .Some(o) {
+        let (a, b) = (place_in(o.pool, o.now.doc, mut g.random), place_in(o.pool, o.now.doc, mut g.random))
+        slice = .Some(o.pool.slice(o.now.doc, std.num.min(a, b), std.num.max(a, b), false))
+        g.p.s.editor.open = .Some(move o)
+    }
+    let pasted = page.editor.clipboard.Pasted { clip, slice, is_plain: g.random.below(4) == 0 }
+    if page.editor.clipboard.paste(mut g.p.s, pasted) is .Some(msg) { g.p.tell(msg) }
+}
+/// Brings the components after a place into sight.
+fn Play.sees(mut g: Play) needs { library.Store, Desk } {
+    let share = g.random.below(100)
+    let spots = components_after(g.p.s, share, mut g.next)
+    g.p.tell(.Editor(.Mdx(.Near(move spots))))
+}
+/// Those that had their controls already keep their numbers.
+priv fn components_after(s: State, share: u64, mut next: u32) -> Vec<page.editor.mdx.Spot> {
+    let spots: Vec<page.editor.mdx.Spot> = []
+    let .Some(o) = s.editor.open else { return spots }
+    let from = o.pool.content(o.now.doc).size() * share / 100
+    o.pool.descendants(o.now.doc) { n, pos, _, _ =>
+        if pos >= from && o.pool.type_of(n) is .MdxComponent | .MdxSpan {
+            let known = s.editor.mdx.components.find_index { c => c.pos == pos && !c.is_lost }
+            let id = if known is .Some(i) { s.editor.mdx.components[i].id } else { next += 1; next }
+            spots.push(.{ id, pos })
+        }
+        true
+    }
+    spots
+}
+/// Uses one of the components that have controls. Most of what it says doesn't fit most of them, which has to be fine too.
+fn Play.controls(mut g: Play) needs { library.Store, Desk } {
+    if g.p.s.editor.mdx.components.is_empty() { return }
+    let id = g.p.s.editor.mdx.components[g.random.below(g.p.s.editor.mdx.components.len())].id
+    let all: Vec<page.editor.mdx.Control> = [
+        .Source, .Source, .Source, .Select, .Delete, .OpenTab(0), .OpenTab(1), .AddTab, .CloseTab(0), .Edit(.Label), .Edit(.Description)
+        .Type("More"), .Finish, .Cancel, .Leave, .Toggle, .Play, .Stop
+    ]
+    let what = g.picks(all)
+    g.p.tell(.Editor(.Mdx(.Control { id, what })))
+}
+/// Does something with one of the elements that hear of it.
+fn Play.hears(mut g: Play, kind: view.Event.Kind, event: |view.Tree| -> view.Event) needs { library.Store, Desk } {
+    let t = g.p.tree()
+    let all = [i.to_u32() for i in 0..t.nodes.len() if t.attr(i.to_u32(), .Disabled) is .None && hears(t, i.to_u32(), kind) is .Some(_)]
+    if all.is_empty() { return }
+    let _ = g.p.does(t, all[g.random.below(all.len())], kind, event(t))
+}
+/// Lets the computer finish one of the pieces of work that wait, in any order.
+fn Play.answers(mut g: Play) needs { library.Store, Desk } {
+    if g.p.work.is_empty() { return }
+    if g.p.work.try_remove(g.random.below(g.p.work.len())) is .Some((_, job)) {
+        let msg = g.p.finish(move job)
+        g.p.tell(move msg)
+    }
+}
+
+/// Notes what is there now, and reads everything that is held.
+fn Play.looks(mut g: Play, act: Act) {
+    page.editor.with_held(mut g.p.s) { mut p, held =>
+        for n in held.nodes { let _ = p.to_json(n) }
+        for f in held.fragments { let _ = p.slice_to_json(doc.Slice.closed(f)) }
+    }
+    let shown = if g.p.s.editor.open is .Some(o) { o.pool.to_json(o.now.doc).write() } else { "" }
+    g.log.push("$act: ${g.p.asks()}\n$shown\n${g.p.html()}")
+}
+
+/// Documents with something of everything.
+priv fn papers() -> Vec<library.Document> {
+    let texts = [
+        "# One\n\nTwo **three** [four](https://example.org/guide) five. It is very, very, very cold in here, and nobody was being asked about it.\n\n<Tabs>\n<Tab value=\"a\">\n\nFirst `code` here\n\n</Tab>\n<Tab value=\"b\">Second</Tab>\n</Tabs>\n\n- one\n- two\n    - three\n\n~~~js\nconst a = 1\n~~~\n\n~~~json\n{ \"note\": \"It was being read very, very slowly.\" }\n~~~\n"
+        "<Note>Careful</Note>\n\n| a | b |\n| - | - |\n| c | d |\n\n> Quoted\n\n![Hills](data:image/png;base64,AA==)\n\n<Accordion title=\"More\">\n\nInside <Tip>there</Tip>\n\n</Accordion>\n\n~~~ts\nlet b = 2\n~~~\n"
+        "Only a line, and another sentence in it that is a little longer than it has to be.\n"
+    ]
+    [paper("${i}", texts[i]) for i in 0..texts.len()]
+}
+priv fn paper(id: str, source: str) -> library.Document {
+    let p = doc.Pool.new()
+    let root = doc.markdown.read_mdx(mut p, source) ?? doc.markdown.read(mut p, source)
+    library.Document { id: id.clone(), content: p.to_json(root), created_at: 0.0, updated_at: 0.0 }
+}
+
+/// The first seeds of `blood test` are the same each time, so they stand for new ones. `--seed` repeats one of those.
+priv fn fresh(seed: u64) -> u64 needs { std.sys.Random } fails { std.os.Errno } {
+    if seed >= 8 { return seed }
+    let drawn: u64 = 0
+    for byte in std.sys.Random.bytes(4)? { drawn = drawn * 256 + byte.to_u64() }
+    8 + drawn
+}
+
+test "nobody misses what was given back" (seed: u64) {
+    let own = provide { std.sys.Random.Live } { fresh(seed)? }
+    dbg("seed $own")
+    let swept = provide { Desk, library.Store.Brief(papers()) } { provide { Colored } { play(own, 60, false)? } }
+    let whole = provide { Desk, library.Store.Brief(papers()) } { provide { Colored } { play(own, 60, true)? } }
+    for i in 0..whole.len() { std.test.assert_eq("seed $own, step $i", swept[i], whole[i]) }
+}
