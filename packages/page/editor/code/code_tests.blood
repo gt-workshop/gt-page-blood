@@ -1,0 +1,136 @@
+namespace page.editor.code
+
+/// A document from Markdown.
+priv fn written(text: str) -> library.Document {
+    let p = doc.Pool.new()
+    let root = doc.markdown.read(mut p, text)
+    library.Document { id: "a", content: p.to_json(root), created_at: 0.0, updated_at: 0.0 }
+}
+/// Edits the document, and says after how many milliseconds its code gets other colors.
+priv fn edits(mut p: page.Person, change: |doc.State, mut doc.Pool| -> Option<doc.Transaction>) -> u32 needs { library.Store, page.Desk } {
+    let c = view.Commands<page.Msg, page.Job>.none()
+    assert page.editor.carry_out(mut p.s, mut c, change)
+    let ms = for command in c.now { if command is .After { name: "code", ms, .. } { break ms } } else { assert false }
+    p.carry_out(move c)
+    ms
+}
+/// Types at a position.
+priv fn types(mut p: page.Person, at: u64, text: str) -> u32 needs { library.Store, page.Desk } {
+    edits(mut p) { now, mut pool => now.edit { tr => try tr.insert_text_at(mut pool, text, at, at) } }
+}
+/// The position after the last character.
+priv fn end_of(p: page.Person) -> u64 { if p.s.editor.open is .Some(o) { o.pool.content(o.now.doc).size() - 1 } else { 0 } }
+/// The blocks that wait for their colors. They don't wait any more then.
+priv fn asked(mut p: page.Person) -> str {
+    let out: Vec<str> = []
+    for (_, job) in std.mem.take(mut p.work) {
+        if job is .Color(blocks) { for b in blocks { out.push("${b.lang}: ${b.text}") } }
+    }
+    std.text.join(out, " | ")
+}
+/// The words with a color.
+priv fn colored(p: page.Person) -> str {
+    let .Some(o) = p.s.editor.open else { return "" }
+    std.text.join([o.pool.text_between(o.now.doc, m.from, m.to, doc.Gaps {}) for m in o.code.marks.all()], " ")
+}
+/// Colors for the first characters of some blocks.
+priv fn starts(lengths: Vec<u64>) -> page.Msg {
+    .Editor(.Code(.Found([[highlight.Range { from: 0, to: n, color: 1 }] for n in lengths])))
+}
+
+test "text without colors asks for nothing" {
+    let long = std.text.repeat("x", 40_000)
+    let text = "Text with `inline` code.\n\n~~~\nuntagged\n~~~\n\n~~~text\nplain\n~~~\n\n~~~ts\n~~~\n\n~~~ts\n$long\n~~~"
+    provide { page.Desk, library.Store.Brief([written(text)]) } {
+        let p = page.open_page(1280.0)
+        p.is_slow = true
+        p.ring(NAME)
+        assert asked(mut p) == "" && types(mut p, 1, "More ") == PAUSE
+        p.ring(NAME)
+        assert asked(mut p) == ""
+    }
+}
+
+test "colors move with the text before them, and only code that has changed is asked for" {
+    let text = "Prose\n\n> ~~~TS title=\"a.ts\"\n> const a = 1\n> ~~~\n\n~~~js\nconst b = 2\n~~~"
+    provide { page.Desk, library.Store.Brief([written(text)]) } {
+        let p = page.open_page(1280.0)
+        p.is_slow = true
+        assert asked(mut p) == ""
+        p.ring(NAME)
+        assert asked(mut p) == "ts: const a = 1 | js: const b = 2"
+        p.tell(starts([5, 5]))
+        assert colored(p) == "const const" && !p.s.editor.tools.can_undo
+        let _ = types(mut p, 1, "Before ")
+        assert colored(p) == "const const"
+        p.ring(NAME)
+        assert asked(mut p) == ""
+        // Two letters that are typed quickly are one change.
+        let _ = types(mut p, end_of(p), "0")
+        let _ = types(mut p, end_of(p), "1")
+        assert asked(mut p) == ""
+        p.ring(NAME)
+        assert asked(mut p) == "js: const b = 201"
+        p.tell(starts([5]))
+        let end = end_of(p)
+        let _ = edits(mut p) { now, mut pool => now.edit { tr => try tr.set_block_type(mut pool, end, end, .Paragraph) } }
+        p.ring(NAME)
+        assert colored(p) == "const" && asked(mut p) == ""
+    }
+}
+
+test "late colors are for the text and the document that they were found for" {
+    let other = library.Document { id: "b", ..written("~~~js\nlet b = 1\n~~~") }
+    provide { page.Desk, library.Store.Brief([written("~~~js\nconst answer = 42\n~~~"), other]) } {
+        let p = page.open_page(1280.0)
+        p.is_slow = true
+        p.ring(NAME)
+        assert asked(mut p) == "js: const answer = 42"
+        let _ = edits(mut p) { now, mut pool => now.edit { tr => try tr.insert_text_at(mut pool, "let", 1, 6) } }
+        // Nobody asks again before the first colors are here.
+        p.ring(NAME)
+        assert asked(mut p) == ""
+        p.tell(starts([5]))
+        assert colored(p) == ""
+        p.ring(NAME)
+        assert asked(mut p) == "js: let answer = 42"
+        p.tell(.Files(.Open("b")))
+        p.tell(starts([3]))
+        assert colored(p) == ""
+        p.ring(NAME)
+        assert asked(mut p) == "js: let b = 1"
+    }
+}
+
+test "pasted code is looked at once, and stays as it is when nobody can find its colors" {
+    provide { page.Desk, library.Store.Brief([written("Title")]) } {
+        let p = page.open_page(1280.0)
+        p.ring(NAME)
+        let ms = edits(mut p) { now, mut pool =>
+            let end = pool.content(now.doc).size()
+            let words = pool.words("let x")
+            let block = pool.node(.CodeBlock { info: "ts" }, [words])
+            let pasted = pool.fragment([block])
+            let tr = now.edit { tr => try tr.insert(mut pool, end, pasted) }?
+            tr.ui_event = .Some(.Paste)
+            .Some(tr)
+        }
+        assert ms == 0
+        p.ring(NAME)
+        assert colored(p) == "" && types(mut p, end_of(p), " = 1") == PAUSE
+        p.ring(NAME)
+        let .Some(o) = p.s.editor.open else { assert false }
+        std.test.assert_eq("", o.pool.show(o.now.doc), "doc(paragraph(\"Title\"), code_block(\"let x = 1\"))")
+    }
+}
+
+test "blocks that are gone keep their colors while there is room" {
+    let p = doc.Pool.new()
+    let nodes = [p.node(.CodeBlock { info: "ts" }, [p.words("$i")]) for i in 0..6]
+    let many = [highlight.Range { from: 0, to: 1, color: 1 } for _ in 0..MOST_SPARE / 2 - 1]
+    let known = Known {}
+    for n in nodes { known.add(n, many.clone()) }
+    // The first is in the document. Of the others there is room for two, and those that were found last stay.
+    known.forget_old([Block { node: nodes[0], start: 1 }])
+    assert [i for i in 0..6 if known.place_of(nodes[i]) is .Some(_)] == [0, 4, 5]
+}
