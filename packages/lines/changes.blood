@@ -1,0 +1,110 @@
+/// Words that are broken. Two letters that would be closer to each other, or drawn as one, aren't when a line ends between
+/// them, so a part of the word is measured again. Chrome goes back to the last place that is safe, and no further.
+namespace lines
+
+/// Steps that count in a line instead of those of the whole word, from `at` on in [[Breaker.changed]].
+@derive(Copy, Eq, Show)
+struct Change { from: u64, to: u64, at: u64, width: i64 }
+
+/// Whether the letters before a place are where they would be without those after it.
+priv fn Content.is_safe(c: Content, item: Item, at: u64) -> bool needs { Measure } {
+    if at <= item.from || at >= item.to || is_line_space(chars.before(c.text, at)) { return true }
+    if c.is_inside(at) { return false }
+    let start = at
+    loop {
+        start -= chars.width(chars.before(c.text, start))
+        if start <= item.from || !c.is_inside(start) { break }
+    }
+    let own: Vec<i32> = []
+    c.measure_part(item.span, item.is_leftward(), start, at, mut own)
+    own[0] == c.steps[start]
+}
+/// The first safe place from `at` on, and the last one until `at`.
+fn Content.safe_after(c: Content, item: Item, at: u64) -> u64 needs { Measure } {
+    let i = at
+    while !c.is_safe(item, i) { i += chars.width(chars.at(c.text, i)) }
+    i
+}
+fn Content.safe_before(c: Content, item: Item, at: u64) -> u64 needs { Measure } {
+    let i = at
+    while !c.is_safe(item, i) { i -= chars.width(chars.before(c.text, i)) }
+    i
+}
+
+/// Whether Chrome works out exactly where the text of a span ends in a line.
+fn Content.is_exact(c: Content, span: u32) -> bool {
+    let is_from_right = c.rules.is_right_to_left
+    c.spans[span.to_u64()].is_marked || (match c.rules.align {
+        .Start => false, .Left => is_from_right, .Right => !is_from_right, .Center | .End => true
+    })
+}
+
+/// How wide a part of a word is on its own.
+fn Content.part_width(c: Content, item: Item, from: u64, to: u64) -> i64 needs { Measure } {
+    let own: Vec<i32> = []
+    c.measure_part(item.span, item.is_leftward(), from, to, mut own)
+    let width: i64 = 0
+    for step in own { width += step.to_i64() }
+    width
+}
+/// Measures a part of a word on its own. Gives the number of the change.
+fn Breaker.change(mut b: Breaker, c: Content, item: Item, from: u64, to: u64) -> u16 needs { Measure } {
+    let at = b.changed.len()
+    c.measure_part(item.span, item.is_leftward(), from, to, mut b.changed)
+    let width: i64 = 0
+    for i in at..b.changed.len() { width += b.changed[i].to_i64() }
+    b.changes.push(Change { from, to, at, width })
+    b.changes.len().to_u16()
+}
+fn Breaker.change_width(b: Breaker, n: u16) -> i64 { if n == 0 { 0 } else { b.changes[(n - 1).to_u64()].width } }
+
+/// How wide the text in the line is, with the changes where words are broken.
+fn Breaker.width_in(b: Breaker, c: Content, t: Taken) -> i64 {
+    let width = c.width_of(t.from, t.to)
+    for n in [t.first_change, t.last_change] {
+        if n == 0 { continue }
+        let change = b.changes[(n - 1).to_u64()]
+        let to = std.num.min(change.to, t.to)
+        for i in std.num.min(change.from, to)..to { width += (b.changed[change.at + i - change.from] - c.steps[i]).to_i64() }
+    }
+    width
+}
+/// Ends a text earlier, at `to`. If its end has to be exact, its last letters are measured without what follows.
+fn Breaker.shorten(mut b: Breaker, c: Content, t: Taken, to: u64) -> Taken needs { Measure } {
+    let item = c.items[t.item]
+    let out = Taken { to, ..t }
+    if c.is_exact(item.span) {
+        let safe = c.safe_before(item, to)
+        if safe < to && safe > t.from { out.last_change = b.change(c, item, safe, to) }
+    }
+    out.size = std.num.max(up(b.width_in(c, out)), 0)
+    out
+}
+
+/// Notes how far the letters of broken words are from each other in this line.
+fn Breaker.keep_changes(mut b: Breaker) {
+    if b.changes.is_empty() { return }
+    for t in b.taken {
+        for n in [t.first_change, t.last_change] {
+            if n == 0 { continue }
+            let change = b.changes[(n - 1).to_u64()]
+            for i in change.from..std.num.min(change.to, t.to) { b.kept.push((i, b.changed[change.at + i - change.from])) }
+        }
+    }
+}
+/// Puts all of that in its place when the lines are done. Until then, every line needs the steps of whole words.
+fn Content.change_steps(mut c: Content, kept: Vec<(u64, i32)>) {
+    for (i, step) in kept {
+        if c.steps[i] == step { continue }
+        c.altered.push((i, c.steps[i]))
+        c.steps[i] = step
+    }
+}
+/// Puts broken words together again.
+fn Content.mend(mut c: Content) {
+    for n in 0..c.altered.len() {
+        let (i, step) = c.altered[c.altered.len() - 1 - n]
+        c.steps[i] = step
+    }
+    c.altered.clear()
+}

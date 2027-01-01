@@ -1,0 +1,81 @@
+/// What the view remembers of somebody who writes, from one key or click to the next.
+namespace doc.native
+
+pub struct Hands {
+    pub ends: Ends
+    /// What was cut out last with Control-K and others that cut more than a character, for Control-Y.
+    priv killed: str = ""
+    /// Whether that was done by the last key, so that the next one adds to it.
+    priv is_killing: bool = false
+    /// The place in the line for when the program has deleted something: Chrome remembers it over that.
+    priv kept: Option<f64> = .None
+}
+pub fn Hands.new(p: doc.Pool, s: Shown) -> Hands { Hands { ends: ends_of(p, s.doc, s.selection) } }
+
+/// Takes over what the program shows now. Where the selection looks the same as before, the view still knows more about
+/// it than the document does: its side, its place in the line, and which end of it moves.
+pub fn Hands.follow(mut h: Hands, p: doc.Pool, before: Shown, now: Shown) {
+    let next = ends_of(p, now.doc, now.selection)
+    if before.doc != now.doc || !h.ends.looks_like(next, p, now.doc) {
+        h.ends = next
+        h.ends.x = h.kept
+    }
+    h.kept = .None
+}
+/// Whether the cursor is at the same places, as far as anybody can see. Otherwise ProseMirror puts it where it has it.
+priv fn Ends.looks_like(a: Ends, b: Ends, p: doc.Pool, d: doc.Node) -> bool {
+    a.anchor.looks_like(b.anchor, p, d) && a.head.looks_like(b.head, p, d)
+}
+priv fn Stop.looks_like(a: Stop, b: Stop, p: doc.Pool, d: doc.Node) -> bool {
+    a == b || a is .Inside(x) && b is .Inside(y) && settled(p, d, x) == settled(p, d, y)
+}
+
+/// Does what a key is for that the program has nothing to do with.
+pub fn Hands.press<S: Places>(mut h: Hands, mut s: S, mut p: doc.Pool, now: Shown, k: doc.KeyPress) -> Outcome {
+    let before = h.ends
+    let has_moved = false
+    if h.capture(mut s, mut p, now, k) is .Some(outcome) { return outcome }
+    let commands = commands_of(k)
+    let is_kill = false
+    for command in commands { if command is .Delete { by, .. } && !(by is .Character) { is_kill = true } }
+    let went_on = h.is_killing
+    h.is_killing = is_kill
+    for command in commands {
+        match command {
+            .Move { way, by, extends } => if moved(mut s, p, now.doc, h.ends, way, by, extends) is .Some(ends) {
+                h.ends = ends
+                has_moved = true
+            }
+            .Delete { way, by } => return h.erase(mut s, mut p, now, way, by, went_on)
+            .Transpose => return h.transpose(mut s, mut p, now)
+            .Yank => return h.yank(mut p, now)
+            .Scroll(scroll) => {
+                if !(scroll is .ToStart | .ToEnd) || s.can_scroll(scroll) { return .Scroll(scroll) }
+                // Where there is nothing more to see, Chrome takes the key for that of another computer.
+                let way: Way = if scroll is .ToStart { .Backward } else { .Forward }
+                if moved(mut s, p, now.doc, h.ends, way, .LineEnd, false) is .Some(ends) {
+                    h.ends = ends
+                    has_moved = true
+                }
+            }
+        }
+    }
+    if commands.is_empty() { return .Nothing }
+    // A block that is selected as a whole is between places of the page, which both of its sides are as well.
+    let is_same = match now.selection {
+        .Text { .. } => h.ends.anchor == before.anchor && h.ends.head == before.head
+        other => h.ends.anchor.is_beside(other.anchor()) && h.ends.head.is_beside(other.head())
+    }
+    if !has_moved || is_same { .Done } else { h.select(p, now) }
+}
+/// Whether a place is at a position between blocks, and not in the text of one.
+priv fn Stop.is_beside(s: Stop, pos: u64) -> bool { s is .Before(at) | .After(at) && at == pos }
+/// Selects what is between the ends, as ProseMirror reads it from a page.
+priv fn Hands.select(mut h: Hands, p: doc.Pool, now: Shown) -> Outcome {
+    let (anchor, head) = (h.ends.anchor.pos(), h.ends.head.pos())
+    let side: doc.Side = if head > now.selection.head() { .After } else { .Before }
+    let s = p.selection_between(p.resolve(now.doc, anchor), p.resolve(now.doc, head), side)
+    let next = ends_of(p, now.doc, s)
+    if !h.ends.looks_like(next, p, now.doc) { h.ends = next }
+    now.select(s)
+}

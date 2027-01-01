@@ -1,12 +1,23 @@
 // Our view, with the trial program around it. It is asked like the original's in `theirs.mjs`.
 import * as trial from 'ours';
-import { ourMarks, ourNode, ourSelection, ourSlice, selectionJson, theirSlice } from './nodes.mjs';
+import {
+  ourMarks,
+  ourNode,
+  ourSelection,
+  ourSlice,
+  selectionJson,
+  theirSlice,
+} from './nodes.mjs';
 
 /** What the view asks the program. `program` has what a test does, with the nodes of the original. */
 const hooks = (program) => ({
   event: (event) => program?.event(event) ?? false,
   paste: ({ slice, formats, isPlain }) =>
-    program?.paste(theirSlice(slice), isPlain, formats.map(({ name, text }) => [name, text])) ?? false,
+    program?.paste(
+      theirSlice(slice),
+      isPlain,
+      formats.map(({ name, text }) => [name, text])
+    ) ?? false,
   copied(slice) {
     const theirs = theirSlice(slice);
     const now = program ? program.copied(theirs) : theirs;
@@ -21,7 +32,13 @@ const hooks = (program) => ({
 
 export class Ours {
   constructor(root, doc, { editable = true, marks = [], program } = {}) {
-    this.trial = trial.start(root, ourNode(doc), editable, marks, hooks(program));
+    this.trial = trial.start(
+      root,
+      ourNode(doc),
+      editable,
+      marks,
+      hooks(program)
+    );
     this.dom = root.lastChild;
   }
   get state() {
@@ -36,7 +53,13 @@ export class Ours {
   make({ doc, selection, storedMarks, scrolledIntoView }, marks) {
     const own = storedMarks ? ourMarks(storedMarks) : undefined;
     if (scrolledIntoView) trial.Trial_scroll(this.trial);
-    trial.Trial_set(this.trial, ourNode(doc), ourSelection(selection), own, marks);
+    trial.Trial_set(
+      this.trial,
+      ourNode(doc),
+      ourSelection(selection),
+      own,
+      marks
+    );
   }
   mark(marks) {
     trial.Trial_setMarks(this.trial, marks);
@@ -45,6 +68,10 @@ export class Ours {
   setEditable(on) {
     trial.Trial_setEditable(this.trial, on);
     trial.Trial_show(this.trial);
+  }
+  /** Whether what comes from elsewhere can be read, or has to wait for that. */
+  setReads(on) {
+    trial.Trial_setReads(this.trial, on);
   }
   spotAt(pos, side) {
     const { node, offset } = trial.Trial_spotAt(this.trial, pos, side);
@@ -57,12 +84,18 @@ export class Ours {
     return trial.Trial_nodeAt(this.trial, pos);
   }
   coordsAt(pos, side) {
-    const { left, top, right, bottom } = trial.Trial_coordsAt(this.trial, pos, side);
+    const { left, top, right, bottom } = trial.Trial_coordsAt(
+      this.trial,
+      pos,
+      side
+    );
     return { left, top, right, bottom };
   }
   hitAt(x, y) {
     const hit = trial.Trial_posAtPoint(this.trial, x, y);
-    return hit ? { pos: hit.pos, inside: hit.inside ?? -1, affinity: hit.side } : null;
+    return hit
+      ? { pos: hit.pos, inside: hit.inside ?? -1, affinity: hit.side }
+      : null;
   }
   /** Whether the cursor would leave its textblock. The way is `Up`, `Down`, `Backward` or `Forward`. */
   isAtEdge(way) {

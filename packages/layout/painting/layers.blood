@@ -1,0 +1,85 @@
+/// What is in front of what, after appendix E of CSS 2.
+namespace layout
+
+/// A box that is painted after everything that stands beside it. Of two, the one with the larger number is in front, and
+/// otherwise the later one.
+@derive(Copy)
+priv struct Layer { front: i32, box: u32 }
+
+/// The layer that a box starts, if it isn't painted in order.
+fn Painter.layer_of(p: Painter, i: u32) -> Option<Layer> {
+    let s = p.style(i)
+    let is_placed = !(s.frame.position is .Static)
+    if is_placed || s.paint.layer is .Some && p.is_in_row(i) { return .Some(Layer { front: s.paint.layer ?? 0, box: i }) }
+    if is_group(s.paint) { .Some(Layer { front: 0, box: i }) } else { .None }
+}
+priv fn Painter.is_in_row(p: Painter, i: u32) -> bool {
+    let up = p.plan.boxes[i.to_u64()].up
+    up != view.NOWHERE && p.plan.boxes[up.to_u64()].holds is .Row | .Column | .Grid
+}
+/// Whether all layers inside of a layer are painted with it. Otherwise they are beside it.
+priv fn Painter.is_context(p: Painter, i: u32) -> bool {
+    let s = p.style(i)
+    s.paint.layer is .Some || s.frame.position is .Fixed || is_group(s.paint)
+}
+
+/// Paints a box with everything that is inside of it, one layer after the other. What cuts it off outside of the box
+/// `within` is done already.
+fn Painter.paint_context(p: Painter, mut c: paint.Canvas, i: u32, within: u32, fill: |mut paint.Canvas, Hole| -> ()) {
+    let .Some(change) = p.change_of(i) else { return p.paint_layers(mut c, i, within, fill) }
+    if change.seen <= 0.0 { return }
+    let cuts = p.begin_cuts(mut c, i, within)
+    c.begin_change(move change)
+    let is_cut = p.begin_cut_of(mut c, i)
+    p.paint_layers(mut c, i, i, fill)
+    if is_cut { c.end_clip() }
+    c.end_change()
+    for _ in 0..cuts { c.end_clip() }
+}
+
+priv fn Painter.paint_layers(p: Painter, mut c: paint.Canvas, i: u32, within: u32, fill: |mut paint.Canvas, Hole| -> ()) {
+    let waiting: Vec<Layer> = [Layer { front: i32.MIN, box: i }]
+    while first_of(waiting) is .Some(n) {
+        let layer = waiting[n]
+        let _ = waiting.try_remove(n)
+        if layer.box != i && p.is_context(layer.box) {
+            p.paint_context(mut c, layer.box, within, fill)
+            continue
+        }
+        let cuts = p.begin_cuts(mut c, layer.box, within)
+        p.paint_layer(mut c, layer.box, mut waiting, fill)
+        for _ in 0..cuts { c.end_clip() }
+    }
+}
+/// The place of the layer that is behind all others.
+priv fn first_of(all: Vec<Layer>) -> Option<u64> {
+    let out: Option<u64> = .None
+    for i in 0..all.len() {
+        let .Some(n) = out else { out = .Some(i); continue }
+        if all[i].front < all[n].front || all[i].front == all[n].front && all[i].box < all[n].box { out = .Some(i) }
+    }
+    out
+}
+
+/// Cuts everything off that isn't seen because of the boxes around another one, from the outermost. Gives how many there are.
+priv fn Painter.begin_cuts(p: Painter, mut c: paint.Canvas, i: u32, within: u32) -> u32 {
+    let last = if within == view.NOWHERE { within } else { p.plan.boxes[within.to_u64()].carrier }
+    let around: Vec<u32> = []
+    let at = p.plan.boxes[i.to_u64()].carrier
+    while at != last && at != view.NOWHERE {
+        around.push(at)
+        at = p.plan.boxes[at.to_u64()].carrier
+    }
+    let count = around.len().to_u32()
+    while around.try_pop() is .Some(k) { p.begin_cut(mut c, k, p.plan.seen(k)) }
+    count
+}
+/// Cuts off what is outside of a box. Gives the rest.
+fn Painter.begin_cut(p: Painter, mut c: paint.Canvas, i: u32, at: paint.Rect) -> paint.Rect {
+    let s = p.style(i)
+    let box = at.snapped(p.window.scale)
+    let edges = paint.lines_of(s.frame.border, p.window.scale)
+    let inside = box.within(edges)
+    c.begin_clip(inside, paint.corners_within(paint.corners_of(s.paint.radius, box), edges.top))
+    inside
+}

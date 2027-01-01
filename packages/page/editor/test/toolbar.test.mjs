@@ -8,8 +8,9 @@ import {
   randomText,
   seed,
 } from '../../../doc/test/random.mjs';
-import { Both, PLATFORMS, randomSelection, usual } from './both.mjs';
+import { Both, PLATFORMS, usual } from './both.mjs';
 import { ours } from './ours.mjs';
+import { randomSelection } from './selections.mjs';
 
 /** The keys of a keyboard with what they type on a Mac when Option is held. */
 const KEYS = [

@@ -145,7 +145,7 @@ export const site: Site = {
     const head: Head = {
       title: 'GT Page',
       logo: made.file(LOGO),
-      font: made.font(FONT),
+      font: await made.font(FONT),
       early: made.early(style('workspace/appearance.js')),
       scripts: '',
     };

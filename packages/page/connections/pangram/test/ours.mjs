@@ -23,7 +23,7 @@ pub fn open(build: str, move before: Option<pangram.State>) -> page.State needs 
 }
 /// Puts a document into the library.
 pub fn add(mut s: page.State, move id: str, content: str) -> () fails { json.Bad } {
-    s.files.entries.push(library.Entry.of(.{ id, content: json.parse(content)?, created_at: 0.0, updated_at: 0.0 }))
+    s.files.shelf.add(library.Entry.of(.{ id, content: json.parse(content)?, created_at: 0.0, updated_at: 0.0 }), "")
 }
 pub fn set_can_copy(mut s: page.State, can_copy: bool) { s.editor.can_copy = can_copy }
 /// The edit of the document that these steps make.
@@ -54,10 +54,7 @@ pub fn perform(job: js.Ref<page.connections.Job>, signal: js.Signal) -> page.Msg
 }
 fn work(move job: page.connections.Job) -> page.Msg
     needs { ${NEEDS} } {
-    // GitHub's jobs don't come here, but they are done by the same function.
-    provide { host.web.Fetch, host.Clipboard.Brief, github.Session.Of(github.APP), github.Trees.Brief, library.Store.Brief([]) } {
-        page.connections.perform(move job)
-    }
+    provide { host.web.Fetch, host.Clipboard.Brief, github.Session.Brief, github.Trees.Brief, library.Store.Brief([]) } { page.connections.perform(move job) }
 }
 fn stopped(signal: js.Signal) -> page.Msg needs { std.tasks.Tasks } {
     signal.wait()
