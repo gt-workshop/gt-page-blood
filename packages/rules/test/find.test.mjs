@@ -11,8 +11,8 @@ const [ask, askNatively] = await both(
   `
 /// A clock that only goes on while a rule computes, however busy the computer is.
 layer Steady: script.machine.World {
-    let looks: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
-    fn now() -> u64 { looks.with { mut n => { n += 1; computed(n) } } }
+    let looks: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    fn now() -> u64 { computed(looks.fetch_add(1, .Relaxed)) }
     fn date() -> f64 { 0.0 }
     fn zone(_date: f64) -> f64 { 0.0 }
     fn chance() -> f64 { 0.5 }
