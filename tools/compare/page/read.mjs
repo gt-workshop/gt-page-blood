@@ -1,6 +1,6 @@
 // Reads what is in a page, in a form that is the same for two programs that show the same. Runs in the page.
-// `without` is a selector for parts that are left out of this run.
-export function read({ noise, without }) {
+// `without` is a selector for parts that are left out of this run, and `within` one for the only parts to read.
+export function read({ noise, without, within }) {
   const TEXT = 3;
   const ELEMENT = 1;
   const skipped = [...noise.elements, ...(without ? [without] : [])].join(',');
@@ -120,7 +120,10 @@ export function read({ noise, without }) {
       else write(child, depth + 1);
     }
   }
-  write(document.documentElement, 0);
+  const parts = within
+    ? document.querySelectorAll(within)
+    : [document.documentElement];
+  for (const part of parts) write(part, 0);
   for (const [i, line] of lines.entries())
     if (line.includes('(line of '))
       lines[i] = line.replaceAll(/\(line of ([^)\s]+)\)/g, (_, id) =>
@@ -159,7 +162,12 @@ export function read({ noise, without }) {
       const range = document.createRange();
       range.setStart(host, 0);
       range.setEnd(node, at);
-      return range.toString().length;
+      let length = range.toString().length;
+      // What `noise` says about these goes for their texts too.
+      for (const part of host.querySelectorAll(closed))
+        if (range.intersectsNode(part) && !part.parentElement.closest(closed))
+          length -= part.textContent.length;
+      return length;
     };
     const range = selected.getRangeAt(0);
     const rects = [...range.getClientRects()];

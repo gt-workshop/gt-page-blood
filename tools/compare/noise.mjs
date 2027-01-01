@@ -86,8 +86,14 @@ export const noise = {
   secrets:
     '\\b(state|nonce|code_challenge|code_verifier|ext_agent_host_id)=[^&\\s"]+',
 
-  /** Questions that the editor asks again and again. What it asks counts, and not how often between two captures. */
-  repeated: '^GET · https://(?:docs|www)\\.googleapis\\.com/',
+  /**
+   * Requests and messages that count once between two captures: questions that the editor asks again and again, and what
+   * a browser without a connection says about every file, because how many there are depends on how a version was built.
+   */
+  repeated: [
+    '^GET · https://(?:docs|www)\\.googleapis\\.com/',
+    'Failed to load resource: net::ERR_INTERNET_DISCONNECTED',
+  ],
 
   /** Messages in the console that say nothing about the page. */
   messages: ['Download the React DevTools'],
