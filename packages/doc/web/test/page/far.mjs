@@ -131,6 +131,7 @@ function checkOut([ours, theirs]) {
 /**
  * Lays out both documents from scratch. When Firefox lays out only a part of a text again, letters that its font doesn't have
  * can come from another one than before, which are wider or higher. So where something is depends on all that was there.
+ * Ours remembers how high what it leaves out is, and hears of it as it does of a font that arrives.
  */
 function layOutAgain(views) {
   for (const { box } of views) {
@@ -140,6 +141,7 @@ function layOutAgain(views) {
     box.style.display = '';
     box.scrollTop = top;
   }
+  document.fonts.dispatchEvent(new Event('loadingdone'));
 }
 const isFirefox = navigator.userAgent.includes('Firefox');
 /** Looks again in every frame until nothing is wrong any more. What is wrong for too long is an error. */
