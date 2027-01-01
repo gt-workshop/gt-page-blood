@@ -21,13 +21,21 @@
 /// [[Player.obey_about_spelling]] and [[Player.obey_about_app]] have more.
 namespace page.native.trial
 
-struct Player { window: page.native.Window }
+struct Player {
+    window: page.native.Window
+    /// Whether everything is in the window's tree, also what is far out of sight.
+    is_filled: bool = false
+}
 
 /// How long the player waits for work that goes on beside the window, in milliseconds of the real time.
 priv const PATIENCE: u32 = 3_000
+/// What can be about something far out of sight, which isn't in the window's tree unless somebody asks for everything. The
+/// numbers of nodes are those of the whole tree, so they stay the same from one of these orders to the next.
+priv const ABOUT_ALL: [str; 5] = ["things", "places", "word", "show", "focus"]
 
 fn Player.obey(mut p: Player, order: json.Value) -> json.Value
     needs { Hand, World, host.Board, page.native.Errands, page.native.Live, page.native.OwnMenu, page.native.Plan, access.native.System, host.Clipboard, host.Window, lines.Measure, spelling.Checker, spelling.Teacher, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    p.fill_all(ABOUT_ALL.any({ one => order.has(one) }))
     if order.get("post") is .Some(v) {
         let n = [x.to_i64() for x in numbers(.Some(v))]
         let _ = ui.WindowHost.post_event(p.window.number(), n[0].to_u64(), n[1].to_u64(), n[2], n[3])
@@ -44,7 +52,7 @@ fn Player.obey(mut p: Player, order: json.Value) -> json.Value
         let n = numbers(.Some(v))
         p.resize(n[0], n[1])
     }
-    if order.get("show") is .Some(node) && p.picture(node.as_f64() ?? 0.0) is .Some(at) {
+    if order.get("show") is .Some(node) && p.place_in_document(node.as_f64() ?? 0.0) is .Some(at) {
         if at.y < 0.0 || at.bottom() > p.window.screen().size().height { p.window.center(at) }
         p.settle()
     } else if order.get("show") is .Some(node) {
@@ -86,10 +94,20 @@ fn Player.obey(mut p: Player, order: json.Value) -> json.Value
     if p.obey_about_spelling(order) is .Some(found) { out.put("spelling", found) }
     if p.obey_about_drops(order) is .Some(found) { out.put("dragged", found) }
     if order.has("menu") { out.put("menu", p.menu()) }
-    if order.get("picture") is .Some(path) { out.put("picture", json.boolean(p.window.keep_picture(path.as_str() ?? ""))) }
+    if order.get("picture") is .Some(path) {
+        p.fill_all(false)
+        out.put("picture", json.boolean(p.window.keep_picture(path.as_str() ?? "")))
+    }
     out.done()
 }
 
+priv fn Player.fill_all(mut p: Player, is_all: bool)
+    needs { World, page.native.Errands, page.native.Live, page.native.OwnMenu, access.native.System, host.Clipboard, host.Window, lines.Measure, spelling.Checker, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    if p.is_filled == is_all { return }
+    p.is_filled = is_all
+    p.window.fill_all(is_all)
+    p.settle()
+}
 priv fn Player.element(p: Player, node: json.Value) -> u32 { p.window.screen().elements.of((node.as_f64() ?? 0.0).to_u32()) }
 
 /// Lets GT Page do all that it does before any time passes.
@@ -103,17 +121,22 @@ fn Player.settle(mut p: Player)
 }
 /// Whether nothing happens any more until time passes or somebody does something, here or in the [[World]].
 priv fn Player.is_calm(p: Player) -> bool needs { World } { p.window.is_calm(0) || p.window.is_calm(World.count_waiting()) }
+priv const NANOSECOND: f64 = 0.000_001
 fn Player.pass(mut p: Player, ms: f64)
     needs { Hand, World, page.native.Errands, page.native.Live, page.native.OwnMenu, access.native.System, host.Clipboard, host.Window, lines.Measure, spelling.Checker, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
     p.settle()
     let left = ms
-    while left > 0.0 {
+    // Less than the clock counts can be left in the end, and that would never pass.
+    while left >= NANOSECOND {
         let by = std.num.min(p.window.time_left(left), World.time_left(left))
         Hand.advance(by)
         left -= by
         World.end_late()
         p.settle()
     }
+    // The last picture can be older than this, and nobody would see that when the clock doesn't stop.
+    p.window.show_now()
+    p.settle()
 }
 
 priv fn Player.resize(mut p: Player, width: f64, height: f64)

@@ -13,7 +13,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { downloadAddress, findInstaller } from '#blood/site/site.js';
+import { find } from '#blood/site/installers.js';
+import { downloadAddress } from '#blood/site/site.js';
 import { bundleServer } from '../build/scripts.ts';
 
 const FILES = {
@@ -81,8 +82,7 @@ const placeOf = async (path: string, sent?: Sent) => {
 
 test('only finished files that were built here go to browsers on this machine', async () => {
   const mac =
-    downloadAddress(findInstaller('macos')) +
-    '&file=other&url=https://example.org';
+    downloadAddress(find('macos')) + '&file=other&url=https://example.org';
   const file = join(folder, FILES.macos);
   assert.equal(await placeOf(mac), '/downloads');
   writeFileSync(file + '.partial', 'other');
@@ -97,7 +97,7 @@ test('only finished files that were built here go to browsers on this machine', 
 
   for (const [name, file] of Object.entries(FILES)) {
     writeFileSync(join(folder, file), 'data of ' + file);
-    const address = downloadAddress(findInstaller(name));
+    const address = downloadAddress(find(name));
     const head = await ask(address, { method: 'HEAD' });
     assert.equal(head.text, '');
     const answer = await ask(name === 'macos' ? mac : address);

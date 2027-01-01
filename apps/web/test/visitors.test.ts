@@ -1,7 +1,7 @@
 /** The rules that Vercel reads say the same as the function in Blood that they repeat. */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { detectInstaller } from '#blood/site/site.js';
+import { detect } from '#blood/site/installers.js';
 import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
 import { find } from '../serve/routes.ts';
 import { visitors } from '../page/visitors.ts';
@@ -20,7 +20,7 @@ const byRules = (agent: string) =>
     () => false
   ).headers.installer;
 const byBlood = (agent: string) =>
-  detectInstaller({
+  detect({
     agent,
     platform: '',
     touches: 0,

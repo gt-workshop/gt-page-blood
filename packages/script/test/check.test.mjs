@@ -1,5 +1,5 @@
 // Compares the parser with acorn, and `check` with what the original makes of acorn's answers: on every JSX file that is
-// installed, and on random programs and random changes to both. SEED=.. repeats a run, and MORE=10 makes it ten times longer.
+// installed, and on random programs and random changes to both. SEED=.. repeats a run, and TIMES=10 makes it ten times longer.
 import assert from 'node:assert/strict';
 import { globSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -11,7 +11,7 @@ import { change, Programs } from './programs.mjs';
 import { Chance, seed } from './random.mjs';
 import * as trees from './trees.mjs';
 
-const more = Number(process.env.MORE ?? 1);
+const more = Number(process.env.TIMES ?? 1);
 const root = fileURLToPath(new URL('../../..', import.meta.url));
 const paths = globSync(
   ['apps/**/*.{jsx,tsx}', 'node_modules/.pnpm/**/*.{jsx,tsx}'],
@@ -201,17 +201,19 @@ pub fn answer(question: str) -> str {
         "Spread" => .Spread
         _ => .Module { names: if q[1].is_empty() { [] } else { q[1].split(",") } }
     }
+    let is_blank = q[0] != "Module" && script.is_blank(q[2])
     let o = json.object()
     match try script.check(q[2], goal) {
-        .Err(e) => {
+        .Err(e) if !is_blank || q[0] != "Spread" => {
             o.put("message", json.text(e.message))
             o.put("at", json.number(e.at.to_f64()))
             o.put("kind", json.text("\${e.kind}".split(".")[1]))
         }
-        .Ok(found) => if found.is_blank { o.put("isBlank", json.boolean(true)) } else {
+        .Ok(found) if !is_blank => {
             if found.value is .Some(value) { o.put("value", told(value)) }
             if q[0] == "Module" { o.put("imports", json.list([json.text(name) for name in found.imports])) }
         }
+        _ => o.put("isBlank", json.boolean(true))
     }
     o.done().write()
 }

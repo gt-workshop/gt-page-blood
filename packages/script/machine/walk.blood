@@ -121,11 +121,16 @@ priv fn Machine.next_value(mut m: Machine, state: u64) -> Option<Value> needs { 
     } else if way == BY_NEXT {
         let answer = m.call(m.stack[state + 1], v, [])?
         let .Object(result) = answer else { fail m.type_error("iterator must return an object") }
-        let done = m.get(result, DONE)?
-        if !m.is_true(done) { found = .Some(m.get(result, VALUE)?) }
+        found = m.value_in(result)?
     }
     if found is .Some { m.stack[state + 2] = .Number(way) }
     found
+}
+/// The value in what an iterator answered, or nothing when that was the end.
+fn Machine.value_in(mut m: Machine, answer: Handle) -> Option<Value> needs { World } fails { Thrown } {
+    let done = m.get(answer, DONE)?
+    if m.is_true(done) { return .None }
+    .Some(m.get(answer, VALUE)?)
 }
 /// Lets a generator run until it has the next value, for the library.
 fn Machine.ask_for_value(mut m: Machine, o: Handle) -> Option<Value> needs { World } fails { Thrown } {
@@ -142,7 +147,8 @@ fn Machine.ask_for_value(mut m: Machine, o: Handle) -> Option<Value> needs { Wor
     let value = m.keep(m.stack[row])
     if !m.is_wrapped { return .Some(value) }
     m.is_wrapped = false
-    .Some(m.get_of(value, VALUE)?)
+    let .Object(result) = value else { return .None }
+    m.value_in(result)?
 }
 priv fn Machine.start_asking(mut m: Machine, o: Handle, row: u64) -> () needs { World } fails { Thrown } {
     if !m.go_on(o, .Next, .Undefined, row, .Loop)? {
@@ -184,6 +190,16 @@ pub fn Machine.walk(mut m: Machine, v: Value) -> Walk needs { World } fails { Th
     m.start_walk(v, state)?
     w
 }
+/// The same when somebody has looked up already how the value is gone through.
+fn Machine.walk_by(mut m: Machine, v: Value, method: Value) -> Walk needs { World } fails { Thrown } {
+    if (v is .Text || m.is_usual_list(v)) && m.is_usual_walk() { return m.walk(v)? }
+    let state = m.new_row(1)
+    let w = Walk { state, top: m.top }
+    m.top = state + 3
+    let iterator = m.call(method, v, [])?
+    m.use_iterator(iterator, state)?
+    w
+}
 /// The next value.
 pub fn Machine.next_of(mut m: Machine, w: Walk) -> Option<Value> needs { World } fails { Thrown } {
     m.next_value(w.state)?
@@ -191,7 +207,7 @@ pub fn Machine.next_of(mut m: Machine, w: Walk) -> Option<Value> needs { World }
 pub fn Machine.end_walk(mut m: Machine, w: Walk) -> () { m.top = w.top }
 /// Ends a walk early because of an error, which stays the error.
 pub fn Machine.give_up_walk(mut m: Machine, w: Walk) -> Thrown needs { World } {
-    let error = m.thrown
+    let error = m.keep(m.thrown)
     if !m.is_stopped { m.close_walk(w.state) catch { Thrown { .. } => m.thrown = error } }
     m.thrown = error
     m.top = w.top
@@ -230,7 +246,7 @@ fn Machine.append_closing(mut m: Machine, list: Handle, v: Value) -> () needs { 
     m.end_walk(w)
 }
 /// Adds the elements of a list that nobody has to be asked for. Answers whether it is one.
-priv fn Machine.append_usual(mut m: Machine, list: Handle, v: Value) -> bool needs { World } fails { Thrown } {
+fn Machine.append_usual(mut m: Machine, list: Handle, v: Value) -> bool needs { World } fails { Thrown } {
     let .Object(from) = v else { return false }
     if !m.is_usual_list(v) || !m.is_simple_list(v) || !m.is_usual_walk() { return false }
     let count = m.objects[from.id.to_u64()].items.len()
@@ -239,7 +255,7 @@ priv fn Machine.append_usual(mut m: Machine, list: Handle, v: Value) -> bool nee
     for i in 0..count { m.add_last(list, m.objects[from.id.to_u64()].items[i])? }
     true
 }
-priv fn Machine.append_rest(mut m: Machine, list: Handle, w: Walk) -> () needs { World } fails { Thrown } {
+fn Machine.append_rest(mut m: Machine, list: Handle, w: Walk) -> () needs { World } fails { Thrown } {
     while m.next_of(w)? is .Some(item) {
         m.spend(1)?
         m.room_for(list, 1)?

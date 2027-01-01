@@ -2,7 +2,8 @@
 /// documents while someone types.
 namespace page.files
 
-/// All that the list depends on beside the documents, whose shelf counts its changes.
+/// All that the list depends on beside the documents, whose shelf counts its changes. [[spots_of]] says where each of these can
+/// be seen, because nothing else is made again when they change.
 @derive(Eq)
 priv struct Facts {
     version: u32 = 0
@@ -27,6 +28,12 @@ priv fn facts_of(s: page.State) -> Facts {
     }
 }
 priv fn own_menu(name: str) -> str { if name.starts_with(MENUS) { name[MENUS.len()..].clone() } else { "" } }
+/// What the menu of a row is called there. Only the folder itself decides that, and not how many come before it: its button has
+/// to be the same one when a dialog that made another folder gives the focus back to it.
+priv fn folder_menu_name(path: str) -> str { "$OF_FOLDER${urls.encode(path)}" }
+priv fn file_menu_name(id: str) -> str { "$OF_FILE$id" }
+priv const OF_FOLDER: str = "folder-"
+priv const OF_FILE: str = "file-"
 
 /// The list, and the facts that it was made from. The same facts make the same list, so nobody has to compare its rows.
 pub struct List {
@@ -51,8 +58,6 @@ pub struct Branch {
     pub path: str = ""
     /// How many folders it is in.
     pub depth: u32 = 0
-    /// Its number among all folders, in the order in which they are saved.
-    pub number: u64 = 0
     pub is_open: bool = true
     pub is_empty: bool = false
     /// Whether nobody knows yet what is in it.
@@ -68,8 +73,7 @@ pub struct Branch {
     /// What is in it, unless it is closed. Only the one at the top has a document in Google Docs.
     pub tabs: Option<page.google.Tabs> = .None
     pub folders: Vec<Branch> = []
-    /// Its documents. Those of a long list are in groups, apart from the first ones.
-    pub rows: Vec<Row> = []
+    /// Its documents. Only those of a long list are in more than one group.
     pub groups: Vec<Group> = []
     /// Whether that list is long and none of its rows makes room, because nobody drags one of them.
     pub is_still: bool = false
@@ -78,9 +82,9 @@ pub struct Branch {
     /// Whether the library is large and nothing reaches out of it, such as a menu.
     pub is_calm: bool = false
 }
-/// Some documents of a long list, one after the other. All others stay as they are when something changes among them.
+/// Some documents of a list, one after the other. All others stay as they are when something changes among them.
 @derive(Eq)
-pub struct Group { pub rows: Vec<Row> = [], pub is_calm: bool = true }
+pub struct Group { pub rows: Vec<Row>, pub is_calm: bool }
 
 /// A document in the list.
 @derive(Eq)
@@ -104,86 +108,5 @@ pub struct Row {
 priv fn follow_facts(mut s: page.State) {
     if !is_listed(s) { return }
     let facts = facts_of(s)
-    if s.files.list.facts != facts { s.files.list = List.new(s.files.shelf, move facts) }
-}
-
-fn List.new(shelf: page.files.shelf.Shelf, move facts: Facts) -> List {
-    if facts.awaits_others { return List { facts, top: Branch { is_awaited: true } } }
-    let closed: Set<str> = Set.new()
-    for path in facts.closed { closed.insert(path.clone()) }
-    let is_large = shelf.entries.len() + shelf.folders.len() >= LARGE
-    let top = Source { shelf, facts, closed, is_large }.branch("", 0, 0)
-    // Some of it is always in sight.
-    top.is_calm = false
-    let is_end = is_target(facts.held, .End)
-    List { facts, top, is_end }
-}
-
-/// What a list is made from. Nothing else can get into it.
-priv struct Source { shelf: view page.files.shelf.Shelf, facts: view Facts, closed: Set<str>, is_large: bool }
-
-priv fn Source.branch(s: Source, path: str, number: u64, depth: u32) -> Branch {
-    let (folders, places) = (s.shelf.folders_in(path), s.shelf.places_in(path))
-    let b = Branch {
-        path: path.clone(), depth, number, is_open: !s.closed.contains(path), is_empty: folders.is_empty() && places.is_empty()
-        can_move: s.shelf.folders.len() > 1, can_drag: can_drag(s.shelf, places.len()), is_target: is_target(s.facts.held, .Folder(path.clone()))
-        menu: s.menu_of("folder-", "$number")
-    }
-    b.is_calm = s.is_large && b.menu == .Closed && !b.is_target
-    if !b.is_open { return b }
-    if path.is_empty() { b.tabs = s.facts.tabs.clone() }
-    for own in s.facts.moved { if own.path == path { b.said = own.said.clone() } }
-    for i in folders {
-        let inner = s.branch(s.shelf.folders[i].path, i, depth + 1)
-        b.height += inner.height
-        b.is_calm = b.is_calm && inner.is_calm
-        b.folders.push(move inner)
-    }
-    s.add_rows(mut b, places)
-    b
-}
-/// Adds the documents at `places` to their folder.
-priv fn Source.add_rows(s: Source, mut b: Branch, places: [u64]) {
-    let has_groups = s.is_large && places.len() > LONG
-    let group = Group {}
-    for at in 0..places.len() {
-        let row = s.row(b.path, at, places)
-        if has_groups && at > 0 && begins_group(row.id) { b.add(std.mem.replace(mut group, Group {})) }
-        group.is_calm = group.is_calm && row.menu == .Closed && row.gap is .None && !is_passed(s.facts.held, b.path, at)
-        group.rows.push(move row)
-    }
-    b.add(move group)
-    // Whoever only presses a row to open it has taken it already, but has no place for it.
-    b.is_still = has_groups && !(s.facts.held is .Some(Held { path, target: .Some(_), .. }) && path == b.path)
-}
-priv fn Branch.add(mut b: Branch, move group: Group) {
-    b.height += group.rows.len()
-    b.is_calm = b.is_calm && group.is_calm
-    if b.rows.is_empty() { b.rows = move group.rows } else { b.groups.push(move group) }
-}
-/// Whether a group begins with this document. Only its identifier decides that, so that one that comes, goes or moves
-/// leaves almost all groups as they are.
-priv fn begins_group(id: str) -> bool {
-    let sum: u32 = 0
-    for i in id.len() - std.num.min(id.len(), 8)..id.len() { sum = (sum * 257 + id.byte(i).to_u32()) % 65_521 }
-    sum * 40_503 % 65_536 < 65_536 / GROUP
-}
-/// The document at `at` in a folder with those at `places`.
-priv fn Source.row(s: Source, path: str, at: u64, places: [u64]) -> Row {
-    let e = s.shelf.entries[places[at]]
-    let id = e.document.id
-    let held = s.facts.held
-    let count = places.len()
-    Row {
-        id: id.clone(), look: page.files.shelf.Look.of(e), is_active: id == s.facts.active
-        can_move: count > 1, has_folders: !s.shelf.folders.is_empty(), can_drag: can_drag(s.shelf, count)
-        is_held: held is .Some(h) && h.id == id, shift: shift_of(held, path, at), gap: gap_at(held, path, at, count), below: drag_of(held, path, at)
-        menu: s.menu_of("file-", id)
-    }
-}
-priv fn Source.menu_of(s: Source, kind: str, own: str) -> page.ui.Stage {
-    let f = s.facts
-    if f.menu.is_empty() && f.before.is_empty() { return .Closed }
-    let name = "$kind$own"
-    if name == f.menu { f.stage } else if name == f.before { .Fading } else { .Closed }
+    if s.files.list.facts != facts { s.files.list.follow(s.files.shelf, move facts) }
 }

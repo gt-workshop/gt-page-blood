@@ -6,13 +6,17 @@ import { Chance } from '../../test/random.mjs';
 import { start } from '../../web/test/browsers.mjs';
 import { bundle } from './build.mjs';
 import { randomKey } from './keys.mjs';
+import { isOdd } from './odd.mjs';
 import { open, playAgain, sessionsOf } from './sessions.mjs';
 
 /** The only keys to press, if KEYS says so. */
 const only = process.env.KEYS?.split(',');
 const STEPS = 30;
 
-/** What somebody did to a document, and what Chrome had before each step. */
+/**
+ * What somebody did to a document, and what Chrome had before each step. Where a key would do something odd, a program
+ * selects something else instead.
+ */
 async function record(browser, script, own) {
   const c = new Chance(own);
   const { page, devtools } = await open(browser, script, own, c);
@@ -20,13 +24,13 @@ async function record(browser, script, own) {
   for (let i = 0; i < STEPS; i++) {
     const step = await page.evaluate(() => globalThis.tests.look());
     steps.push(step);
-    if (c.is(0.15))
+    const key = only ? c.pick(only) : randomKey(c);
+    if (c.is(0.15) || isOdd(key, step))
       step.set = await page.evaluate(
         (own) => globalThis.tests.select(own),
         c.below(2 ** 32)
       );
     else {
-      const key = only ? c.pick(only) : randomKey(c);
       step.key = keyOf(key);
       await press(page, devtools, step.key);
     }

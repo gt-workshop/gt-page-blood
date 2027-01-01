@@ -1,0 +1,66 @@
+/// Photos of somebody who held the camera on its side. Their files say how the picture in them has to be turned.
+namespace paint.native.photos
+
+/// Where the pixels are in the file. Most files say nothing, and have them as somebody sees them.
+@derive(Copy, Eq, Show)
+struct Turn {
+    /// The columns in the file are the rows that somebody sees.
+    swaps: bool = false
+    /// What somebody sees at the left is at the end of its row in the file, or of its column.
+    from_right: bool = false
+    from_below: bool = false
+}
+/// How a picture has to be turned, by the numbers that the Exif standard has for that. Chrome doesn't turn WebP pictures.
+fn turn_of(file: [u8]) -> Turn {
+    for p in parts_of(file) {
+        let part: [u8] = file[p.from..p.to]
+        let is_photo = p.kind == 0xe1 && part.len() > 6 && std.bytes.eq(part[0..5], std.bytes.of_str("Exif\0"))
+        let found = if is_photo { orientation_in(part[6..part.len()]) } else if p.kind == letters("eXIf") { orientation_in(part) } else { continue }
+        return match found ?? 1 {
+            2 => .{ from_right: true }
+            3 => .{ from_right: true, from_below: true }
+            4 => .{ from_below: true }
+            5 => .{ swaps: true }
+            6 => .{ swaps: true, from_right: true }
+            7 => .{ swaps: true, from_right: true, from_below: true }
+            8 => .{ swaps: true, from_below: true }
+            _ => .{}
+        }
+    }
+    .{}
+}
+/// The number in there that says how the camera was held. Both ends of a number can come first, which the start says.
+priv fn orientation_in(exif: [u8]) -> Option<u16> {
+    let r = std.bytes.Reader.new(exif)
+    let is_little = r.u16_be()? == 0x4949
+    r.skip(2)?
+    let start = (if is_little { r.u32_le() } else { r.u32_be() })?
+    r.seek(start.to_u64())?
+    for _ in 0..short(mut r, is_little)? {
+        let what = short(mut r, is_little)?
+        let kind = short(mut r, is_little)?
+        r.skip(4)?
+        let value = short(mut r, is_little)?
+        r.skip(2)?
+        if what == 0x0112 && kind == 3 { return .Some(value) }
+    }
+    .None
+}
+priv fn short(mut r: std.bytes.Reader, is_little: bool) -> Option<u16> { if is_little { r.u16_le() } else { r.u16_be() } }
+
+/// The picture as somebody sees it.
+fn Turn.turned(t: Turn, move p: image.Image) -> image.Image {
+    if t == (Turn {}) { return p }
+    let (w, h) = if t.swaps { (p.h, p.w) } else { (p.w, p.h) }
+    let row = p.w.to_u64()
+    let (across, down) = if t.swaps { (row, 1u64) } else { (1u64, row) }
+    let out: Vec<u8> = Vec.with_capacity_u8(p.pixels.len())
+    for y in 0..h.to_u64() {
+        let start = (if t.from_below { h.to_u64() - 1 - y } else { y }) * down
+        for x in 0..w.to_u64() {
+            let at = (start + (if t.from_right { w.to_u64() - 1 - x } else { x }) * across) * 4
+            for c in 0..4u64 { out.push(p.pixels[at + c]) }
+        }
+    }
+    image.Image { w, h, pixels: out }
+}

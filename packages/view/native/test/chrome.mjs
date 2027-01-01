@@ -21,15 +21,18 @@ const PAGE = `<!doctype html><meta charset=utf-8><style>
   window.log = () => trial.log(program);
 </script>`;
 
+let built;
+/** The folder with the program for a page, which is built once. */
 function buildPage() {
-  const dir = mkdtempSync(join(tmpdir(), 'view-page-'));
-  process.on('exit', () => rmSync(dir, { recursive: true, force: true }));
+  if (built) return built;
+  built = mkdtempSync(join(tmpdir(), 'view-page-'));
+  process.on('exit', () => rmSync(built, { recursive: true, force: true }));
   execFileSync(
     join(root, 'tools/bloodjs/bloodjs'),
-    ['build', 'view.dom.trial', '--emit', 'js', '--fast', '-o', dir],
+    ['build', 'view.dom.trial', '--emit', 'js', '--fast', '-o', built],
     { cwd: root, stdio: ['ignore', 'ignore', 'inherit'] }
   );
-  return dir;
+  return built;
 }
 
 /** Opens Chrome as it is on a screen with two pixels to a CSS pixel, where scrolling isn't animated. */
@@ -125,12 +128,18 @@ async function act(page, devtools, step, mouse) {
       return page.evaluate((lines) => window.tell('Show', lines), step.lines);
     case 'ask':
       return page.evaluate((want) => window.tell('Ask', want), step.want);
+    case 'swap':
+      return page.evaluate(({ lines, want }) => {
+        window.tell('Show', lines);
+        window.tell('Ask', want);
+      }, step);
     case 'key': {
       if (step.phase === 'press') {
         await press(page, devtools, step);
         // After the last stop Chrome goes on in its own toolbar. The window of an app begins again, as after another Tab.
-        const isOut = step.key === 'Tab' && (await page.evaluate(hasLeft));
-        return isOut ? press(page, devtools, step) : undefined;
+        if (step.key === 'Tab' && (await page.evaluate(hasLeft)))
+          await press(page, devtools, step);
+        return;
       }
       const held = ['shift', 'ctrl', 'alt', 'meta'].filter((k) => step[k]);
       if (held.length > 0) throw new Error('Only a key alone can be held');
@@ -140,17 +149,15 @@ async function act(page, devtools, step, mouse) {
         : page.keyboard.down(step.key);
     }
     case 'mouse': {
-      const corner = step.at
-        ? await page.evaluate((id) => {
-            const { left, top } = document
-              .getElementById(id)
-              .getBoundingClientRect();
-            return [left, top];
-          }, step.at)
-        : [0, 0];
-      // The window of the system counts in sixteenths of a point.
-      const x = Math.trunc((corner[0] + step.x) * 16) / 16;
-      const y = Math.trunc((corner[1] + step.y) * 16) / 16;
+      const { left, top, width, height } = await page.evaluate(
+        placeOf,
+        step.at
+      );
+      // The window of the system counts in sixteenths of a point. Nobody can press beside it.
+      const within = (n, size) =>
+        step.what === 'move' ? n : Math.min(Math.max(n, 0), size - 1);
+      const x = within(Math.trunc((left + step.x) * 16) / 16, width);
+      const y = within(Math.trunc((top + step.y) * 16) / 16, height);
       const isThere = mouse.isHere && mouse.x === x && mouse.y === y;
       Object.assign(mouse, { x, y, isHere: true });
       const button = BUTTONS[step.button];
@@ -190,9 +197,20 @@ async function act(page, devtools, step, mouse) {
   }
 }
 
-/** Runs in the page: whether a Tab that nobody has prevented has left nothing with the focus. */
-const hasLeft = () =>
-  document.activeElement === document.body && !window.isPrevented;
+/** Runs in the page: where the corner of an element is, or of the window, and how large that is. */
+function placeOf(id) {
+  const { left, top } = id
+    ? document.getElementById(id).getBoundingClientRect()
+    : { left: 0, top: 0 };
+  return { left, top, width: innerWidth, height: innerHeight };
+}
+
+/** Runs in the page: whether a Tab has left it. Some pages get the focus back at once. */
+async function hasLeft() {
+  if (!window.isOut) return false;
+  for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame);
+  return document.activeElement === document.body;
+}
 
 /** Runs in the page: gives it a stylesheet, once its fonts are there. */
 async function begin(css) {
@@ -205,8 +223,8 @@ async function begin(css) {
     ].map((font) => document.fonts.load(font))
   );
   window.known = 0;
-  window.addEventListener('keydown', (event) => {
-    window.isPrevented = event.defaultPrevented;
+  window.addEventListener('blur', ({ target }) => {
+    if (target === window) window.isOut = true;
   });
 }
 
@@ -258,7 +276,11 @@ async function look() {
   }
   const news = log.slice(window.known);
   window.known = log.length;
+  const { isOut } = window;
+  window.isOut = false;
   return {
+    // Whether somebody was elsewhere for a moment, such as in Chrome's own toolbar.
+    isOut,
     focus: nameOf(focused),
     // What people see of it. Nothing else has an outline in these pages.
     isShown:

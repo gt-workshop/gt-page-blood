@@ -1,4 +1,4 @@
-import { few, mixed } from '../documents.mjs';
+import { few, library, mixed, p } from '../documents.mjs';
 
 export const covers = [
   'workspace/WorkspaceShell.tsx',
@@ -15,6 +15,12 @@ const stored = () => ({
   documents: mixed(),
   settings: { 'document-folders': [{ path: 'Letters', files: [] }] },
 });
+const lines = () =>
+  library({
+    content: Array.from({ length: 60 }, (_, i) =>
+      p(`Line ${i} of a long text.`)
+    ),
+  });
 const inLibrary = { in: ['complementary'] };
 
 export const scenes = [
@@ -36,6 +42,65 @@ export const scenes = [
         await walk(12, { back: true });
         await capture(`after ${part * 12} times`);
       }
+    },
+  },
+  {
+    name: 'Tab out of the text and back',
+    stored: { documents: lines() },
+    async play({ clickText, press, type, capture }) {
+      await clickText('Line 0 of a long text.');
+      await press('ArrowDown', { times: 30 });
+      await capture('in the middle');
+      await press('Tab');
+      await press('Shift+Tab');
+      await capture('nothing has moved');
+      await type('x');
+      await capture('goes on there');
+    },
+  },
+  {
+    name: 'Tab back to a caret that was scrolled away',
+    stored: { documents: lines() },
+    async play({ clickText, press, scroll, capture }) {
+      await clickText('Line 0 of a long text.');
+      await press('ArrowDown', { times: 30 });
+      await scroll({ x: 640, y: 400 }, -700);
+      await press('Tab');
+      await capture('somewhere else');
+      await press('Shift+Tab');
+      await capture('it comes to the middle');
+      await scroll({ x: 640, y: 400 }, 900);
+      await press('Shift+Tab');
+      await press('Tab');
+      await capture('from below too');
+    },
+  },
+  {
+    // Chrome only does that with a caret.
+    name: 'Tab back to selected text that was scrolled away',
+    stored: { documents: lines() },
+    async play({ clickText, press, scroll, capture }) {
+      await clickText('Line 0 of a long text.');
+      await press('ArrowDown', { times: 30 });
+      await press('Shift+ArrowDown', { times: 3 });
+      await scroll({ x: 640, y: 400 }, -700);
+      await press('Shift+Tab');
+      await press('Tab');
+      await capture('nothing has moved');
+    },
+  },
+  {
+    // The browser puts its caret at the start of the text, and ProseMirror takes it back.
+    name: 'Tab into the text from a field',
+    stored: { documents: lines() },
+    async play({ clickText, press, click, walk, type, capture }) {
+      await clickText('Line 0 of a long text.');
+      await press('ArrowDown', { times: 30 });
+      await click('combobox', 'Font size');
+      await walk(14);
+      await capture('the caret is at the lower edge');
+      await type('x');
+      await capture('goes on there');
     },
   },
   {

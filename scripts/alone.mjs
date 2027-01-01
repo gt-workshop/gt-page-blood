@@ -22,7 +22,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, delimiter, dirname, join } from 'node:path';
+import { basename, delimiter, dirname, join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { layOut, lockWithout, useOurs } from '../tools/ui/ui.mjs';
 import { takeTurn } from './turns.mjs';
@@ -155,8 +155,47 @@ function put(path, data, mode) {
   writeFileSync(to, data, mode ? { mode } : undefined);
 }
 
+/**
+ * Tests borrow from those of other packages, such as a browser that is ready for them, and name packages for a small
+ * program of their own, as in `native(code, ['json', 'script'])`. These have to be there too, as they were last committed.
+ */
+function addBorrowed() {
+  const TEST = /\.test\.m?[jt]s$/;
+  const IMPORT = /\b(?:from |import |import\()'(\.[^']+)'/g;
+  const NAMES = /\[(?:\s*'[\w.]+',?)+\s*\]/g;
+  const paths = own.flatMap((name) => [...wanted.get(name).keys()]);
+  const line = paths.filter((path) => TEST.test(path));
+  const seen = new Set(line);
+  // What they import is at the end of the line then, and what that imports after it.
+  for (const path of line) {
+    const code = contentOf(path).toString();
+    for (const [, from] of code.matchAll(IMPORT)) {
+      const to = posix.join(posix.dirname(path), from);
+      const owner = ownerOf(to);
+      if (!owner || seen.has(to)) continue;
+      seen.add(to);
+      add(owner);
+      if (contentOf(to)) line.push(to);
+    }
+    for (const [list] of code.matchAll(NAMES)) {
+      const names = list.match(/[\w.]+/g);
+      if (names.every((name) => packages.includes(folder(name))))
+        for (const name of names) add(name);
+    }
+  }
+}
+/** The name of the package that a file is in, which is the innermost one. */
+function ownerOf(path) {
+  const dirs = packages.filter((dir) => path.startsWith(`${dir}/`));
+  const dir = dirs.toSorted((a, b) => b.length - a.length)[0];
+  return dir?.slice('packages/'.length).replaceAll('/', '.');
+}
+const contentOf = (path) => wanted.get(ownerOf(path)).get(path);
+
 // `js` is there for the tests that build a small program.
 for (const name of [...named, ...own, 'js']) add(name);
+// Blood looks at all packages that are there, and no test in Blood borrows anything.
+if (!['check', 'lint', 'test'].includes(command[0])) addBorrowed();
 const expected = new Set();
 for (const content of wanted.values())
   for (const [path, data] of content) {

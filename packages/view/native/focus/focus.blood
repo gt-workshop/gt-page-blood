@@ -14,6 +14,16 @@ pub struct Focus {
     start: Start = .Top
     /// The text in which something is selected, see [[Screen.shows_selection]].
     selects: u32 = view.NOWHERE
+    /// How somebody has just come to the guest with a key, see [[Screen.take_entry]].
+    entry: Option<Entry> = .None
+}
+/// How somebody comes to the guest with a key.
+@derive(Copy, Eq, Show)
+pub enum Entry {
+    /// Something was selected elsewhere, so the cursor of a browser is at the start of the guest now.
+    Anew
+    /// What was selected in the guest still is.
+    Again
 }
 
 /// Who gives an element the focus. The program leaves it to what somebody did before whether a ring shows that.
@@ -28,7 +38,7 @@ struct Way {
     from: u32
     giver: Giver
     cursor: Landing = .Back
-    /// Whether everything scrolls until the element can be seen.
+    /// Whether everything scrolls until the element can be seen, and a field until its cursor can.
     scrolls: bool = true
 }
 /// What becomes of the cursor in a field that gets the focus.
@@ -74,6 +84,30 @@ fn Screen.forget_focus(mut s: Screen) {
     s.show_ring()
 }
 
+/// Takes the focus from an element that is gone. That can be there again as another one, such as a row of a long list that is
+/// in another of its parts now, which is given here. `was` has the elements of the tree before.
+fn Screen.lose_gone_focus(mut s: Screen, old: view.Tree, was: [u32]) -> u32 {
+    let before = s.focus.at
+    if before == view.NOWHERE || s.elements.node(before) != view.NOWHERE { return view.NOWHERE }
+    s.forget_focus()
+    // Nobody scrolls to what has the focus already.
+    if s.gives_focus { return view.NOWHERE }
+    let node = (was.find_index({ element => element == before }) ?? return view.NOWHERE).to_u32()
+    let next = s.node_of(old.nodes[node.to_u64()].name)
+    let key = key_around(old, node)
+    if key.is_empty() || key != key_around(s.tree, next) { view.NOWHERE } else { s.elements.of(next) }
+}
+/// Gives it to that element. Nobody hears of this, and nothing is scrolled.
+fn Screen.keep_focus(mut s: Screen, element: u32) needs { lines.Measure } {
+    if element != view.NOWHERE { s.put_focus(Way { element, from: view.NOWHERE, giver: .Program, scrolls: false }) }
+}
+/// The key of a node, or the nearest one around it. Another document has the same name as the one before, but not its key.
+priv fn key_around(t: view.Tree, node: u32) -> str {
+    let at = node
+    while at != view.NOWHERE && t.nodes[at.to_u64()].key.is_empty() { at = t.nodes[at.to_u64()].parent }
+    if at == view.NOWHERE { "" } else { t.nodes[at.to_u64()].key.clone() }
+}
+
 /// The second half of it: the element has the focus now, unless somebody else got it meanwhile.
 fn Screen.take_focus(mut s: Screen, w: Way) needs { lines.Measure } {
     if s.focus.at != view.NOWHERE { return }
@@ -91,18 +125,29 @@ fn Screen.put_focus(mut s: Screen, w: Way) needs { lines.Measure } {
     s.focus.at = w.element
     s.focus.start = .At(w.element)
     if !(w.giver is .Program) { s.focus.by_mouse = w.giver is .Mouse }
+    let entry: Entry = if s.focus.selects == w.element { .Again } else { .Anew }
+    s.focus.entry = .None
     if s.is_written_in(w.element) { s.focus.selects = w.element }
     s.enter_words(w.element, w.giver)
     s.show_ring()
     match w.cursor {
         .Free => return
-        .Back => s.enter_field(w.element)
+        .Back => s.enter_field(w.element, w.scrolls)
         .All => s.select_field(w.element)
     }
     if !w.scrolls { return }
+    // Only the guest knows where its cursor is, which is what somebody has to see of it.
+    if s.guest_at(w.element) != view.NOWHERE {
+        s.focus.entry = .Some(entry)
+        return
+    }
+    // Of several lines only the one with the cursor has to be seen.
+    if s.node(w.element) is .Some(n) && n.tag is .Textarea { return }
     s.settle()
     s.reveal(w.element)
 }
+/// How somebody has come to the guest with a key, so that it can show them where they are. This is said once.
+pub fn Screen.take_entry(mut s: Screen) -> Option<Entry> { s.focus.entry.take() }
 
 /// The element itself when it is a guest.
 priv fn Screen.guest_at(s: Screen, element: u32) -> u32 {
@@ -127,17 +172,23 @@ priv fn Screen.is_written_in(s: Screen, element: u32) -> bool {
     n.foreign || s.is_field(element)
 }
 
-/// The focus goes to the innermost element around a press that can have it, or nothing has it then.
-fn Screen.focus_from(mut s: Screen, element: u32) needs { lines.Measure } {
+/// The focus goes to the innermost element around a press that can have it, or nothing has it then. An editor takes it by
+/// itself while the main button is pressed, as ProseMirror does. So for a browser that wasn't the mouse, and a dialog that
+/// opens next shows its ring.
+fn Screen.focus_from(mut s: Screen, element: u32, button: u8 = 0) needs { lines.Measure } {
     let at = element
     while at != view.NOWHERE && !s.can_press_into(at) { at = s.around(at) }
-    s.give_focus(at, .Mouse)
+    let giver: Giver = if button == 0 && s.guest_at(at) != view.NOWHERE { .Program } else { .Mouse }
+    s.send_focus(Way { element: at, from: s.focus.at, giver, cursor: .Free })
     if at == view.NOWHERE { s.focus.start = .At(element) }
 }
 
-/// Gives the focus to what the program calls by a name, and scrolls there if `scrolls` says so.
+/// Gives the focus to what the program calls by a name, and scrolls there if `scrolls` says so. A label gives it to the field
+/// that it is for.
 pub fn Screen.focus_on(mut s: Screen, name: str, scrolls: bool) needs { lines.Measure } {
-    let element = s.named(name)
+    let named = s.named(name)
+    let is_label = s.node(named) is .Some(n) && n.tag is .Label && !s.can_focus(named)
+    let element = if is_label { s.control_of(named) } else { named }
     if element == view.NOWHERE { return }
     s.send_focus(Way { element, from: s.focus.at, giver: .Program, scrolls })
 }

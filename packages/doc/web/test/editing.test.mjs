@@ -78,6 +78,23 @@ async function dropEarly(browser, both, own) {
     deeds.push('drop, write', 'write, drop');
   await use(both, new Chance(own), deeds, STEPS);
 }
+const ISSUE = { $: 'Issue', name: 'review.passage', color: '#f00' };
+const COMMENT = { $: 'Comment', id: '1' };
+/**
+ * Types into a text that gets its marks right before that, and another one right after it. Chrome writes the attribute
+ * `style` behind those that an element has when somebody asks for it, so reading the page must not ask.
+ */
+async function typeAmongMarks(_, both) {
+  await both.show({ json: PLAIN });
+  await both.do('typing while marks come', async (page) => {
+    const mark = (...looks) =>
+      page.evaluate((looks) => window.tests.markSecond(looks), looks);
+    await page.click('.ProseMirror > p');
+    await mark(ISSUE);
+    await page.keyboard.type('x');
+    await mark(ISSUE, COMMENT);
+  });
+}
 /** Edits documents until none is left, and notes those that didn't come out the same. */
 async function editAll(browser, seeds, found, edit) {
   let both = await Both.open(browser, open, script);
@@ -140,5 +157,7 @@ describe('a person at random', () => {
       compare(name, Math.ceil(DOCUMENTS / 8), typeInLines));
     test(`${name}, going on before a drop is there`, () =>
       compare(name, Math.ceil(DOCUMENTS / 4), dropEarly));
+    test(`${name}, typing while marks come`, () =>
+      compare(name, 1, typeAmongMarks));
   }
 });
