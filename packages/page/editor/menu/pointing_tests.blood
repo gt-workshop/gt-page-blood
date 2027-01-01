@@ -1,0 +1,93 @@
+namespace page.editor.menu
+
+/// An editor with a title, a line with a word in two looks, a break and a link in two looks, then a picture and a divider.
+struct Sample {
+    p: doc.Pool
+    now: doc.State
+    /// Where the text of the line starts, where the link does, and where that ends.
+    start: u64, link: u64, end: u64
+}
+priv fn sample() -> Sample {
+    let p = doc.Pool.new()
+    let link = doc.Mark.Link { href: "https://example.com", title: .None }
+    let (linked, strong, both) = (p.mark_set([link.clone()]), p.mark_set([.Strong]), p.mark_set([.Strong, link]))
+    let line: Vec<doc.Node> = [
+        p.words("🌲 al"), p.text_node("pine", strong), p.node(.HardBreak, []), p.text_node("blue ", linked)
+        p.text_node("lake", both), p.words(" trail")
+    ]
+    let blocks: Vec<doc.Node> = [
+        p.node(.Title, [p.words("Notes")]), p.node(.Paragraph, move line)
+        p.node(.Image { src: "/landscape.svg", alt: .None, title: .None }, []), p.node(.HorizontalRule, [])
+    ]
+    let now = doc.State.new(p, p.node(.Doc(.Page), move blocks))
+    let start = "Notes".len() + 3
+    let link_start = start + "🌲 alpine".len() + 1
+    Sample { p, now, start, link: link_start, end: link_start + "blue lake".len() }
+}
+/// What is selected when someone points at the text after a position, or before it.
+fn Sample.at(s: Sample, pos: u64, side: i32 = 1) -> doc.Selection { selection_at(s.p, s.now, Hit { pos, side }) }
+priv fn text(anchor: u64, head: u64) -> doc.Selection { .Text { anchor, head } }
+
+test "a selection keeps its direction when someone points at it, and only then" {
+    let s = sample()
+    s.now.selection = text(s.link, 2)
+    assert(s.at(s.start + "🌲 a".len()) == text(s.link, 2) && s.at(s.link, -1) == text(s.link, 2))
+    assert(s.at(s.link) == text(s.link, s.end))
+}
+
+test "a word goes on where its looks change, and stops at spaces and breaks" {
+    let s = sample()
+    let word = text(s.start + "🌲 ".len(), s.link - 1)
+    assert(s.at(word.from()) == word && s.at(word.from() + 3) == word && s.at(word.to(), -1) == word)
+    assert(s.at(s.start + "🌲".len()).is_empty() && s.at(s.end + " trail".len(), 0).is_empty())
+    assert(s.at(2) == text(1, 1 + "Notes".len()))
+}
+
+test "a link is one, whatever its looks" {
+    let s = sample()
+    assert(s.at(s.end, -1) == text(s.link, s.end) && s.at(s.end - 2) == text(s.link, s.end))
+    assert(s.at(s.end).is_empty())
+}
+
+test "a picture and a divider are selected even at their far edge" {
+    let s = sample()
+    let size = s.p.content(s.now.doc).size()
+    for inside in [size - 2, size - 1] {
+        assert(selection_at(s.p, s.now, Hit { pos: inside + 1, inside: .Some(inside), side: 1 }) == .Node { from: inside, to: inside + 1 })
+    }
+}
+
+test "what isn't text doesn't move the words after it" {
+    let p = doc.Pool.new()
+    let span = p.node(.MdxSpan(doc.Element { name: "Badge", open: "<Badge>", close: "</Badge>" }), [p.words("new")])
+    let now = doc.State.new(p, p.node(.Doc(.Mdx), [p.node(.Paragraph, [p.words("A "), span, p.words(" trail map")])]))
+    // `A `, the component with its two edges, and a space.
+    let trail = 1 + 2 + 5 + 1
+    assert(selection_at(p, now, Hit { pos: trail + 2, side: 1 }) == text(trail, trail + "trail".len()))
+    assert(selection_at(p, now, Hit { pos: 5, side: 1 }) == text(4, 7))
+}
+
+test "nobody points at a word from the margin" {
+    let line = view.Bounds { left: 300.0, top: 100.0, right: 300.0, bottom: 124.0 }
+    let hit = Hit { pos: 9, side: -1 }
+    assert(hit.within(line, 324.0) == hit && hit.within(line, 276.0) == hit)
+    assert(hit.within(line, 324.5) == .{ pos: 9 } && hit.within(line, 275.5) == .{ pos: 9 })
+}
+
+test "every system has its keys for the menu" {
+    let shift = doc.KeyPress { key: "F10", shift: true }
+    for platform in [doc.Platform.Mac, .Windows, .Other] {
+        assert(opens(shift, "F10", platform) && opens(.{ key: "ContextMenu" }, "ContextMenu", platform))
+        assert(!opens(.{ key: "F10" }, "F10", platform) && !opens(.{ key: "X", shift: true }, "KeyX", platform))
+    }
+    let (on_mac, elsewhere) = (doc.KeyPress { key: "|", meta: true, shift: true }, doc.KeyPress { key: "X", ctrl: true, shift: true })
+    assert(opens(on_mac, "Backslash", .Mac) && !opens(on_mac, "Backslash", .Windows))
+    assert(opens(elsewhere, "KeyX", .Windows) && !opens(elsewhere, "KeyX", .Mac))
+    // The place of the key counts, and not what it types there.
+    assert(!opens(.{ key: "x", ctrl: true }, "KeyX", .Windows) && opens(.{ key: "Ч", ctrl: true, shift: true }, "KeyX", .Other))
+}
+
+test "the right button asks for the menu, and on a Mac Control does too" {
+    assert(asks(2, false, false, .Windows) && asks(0, false, true, .Mac))
+    assert(!asks(0, false, false, .Mac) && !asks(0, false, true, .Windows) && !asks(2, true, false, .Mac))
+}

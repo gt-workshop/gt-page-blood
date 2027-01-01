@@ -1,0 +1,86 @@
+/// The commands of the menu, in the order in which it offers them.
+namespace page.editor.menu
+
+@derive(Copy, Eq, Show)
+pub enum Command {
+    ShowSuggestion
+    Cut, Copy, Paste, PastePlain, Delete, SelectAll
+    OpenLink, CopyLink, EditLink, RemoveLink, ClearFormatting
+    Undo, Redo
+}
+
+/// A command as the menu shows it.
+pub struct Row {
+    pub does: Command
+    pub label: str
+    pub icon: icons.Icon
+    /// The keys that do the same. Some commands have none.
+    pub keys: str
+    /// Whether it would do nothing now.
+    pub is_off: bool
+}
+
+/// What someone can do with what is selected, in groups with a line between them. `has_note` says that they pointed at a
+/// passage with a writing suggestion.
+pub fn rows_for(mut s: page.State, has_note: bool) -> Vec<Vec<Row>> {
+    let was = std.mem.take(mut s.editor.open)
+    let .Some(o) = move was else { return [] }
+    let out: Vec<Vec<Row>> = []
+    if has_note { out.push([row(.ShowSuggestion, SHOW_SUGGESTION, icons.SPELL_CHECK)]) }
+    out.push(edit_rows(o.pool, o.now, s.platform))
+    let about_text = text_rows(s, mut o.pool, o.now)
+    if !about_text.is_empty() { out.push(move about_text) }
+    out.push([
+        Row { keys: page.editor.shortcut(s.platform, "Z"), is_off: !o.now.history.can_undo(), ..row(.Undo, UNDO, icons.UNDO_2) }
+        Row { keys: page.editor.shortcut(s.platform, "Z", true), is_off: !o.now.history.can_redo(), ..row(.Redo, REDO, icons.REDO_2) }
+    ])
+    s.editor.open = .Some(move o)
+    out
+}
+priv fn row(does: Command, label: str, icon: icons.Icon) -> Row {
+    Row { does, label: label.clone(), icon: icon.clone(), keys: "", is_off: false }
+}
+
+/// What can be done to any selection.
+priv fn edit_rows(p: doc.Pool, now: doc.State, platform: doc.Platform) -> Vec<Row> {
+    let is_nothing = now.selection.is_empty()
+    [
+        Row { keys: page.editor.shortcut(platform, "X"), is_off: is_nothing, ..row(.Cut, CUT, icons.SCISSORS) }
+        Row { keys: page.editor.shortcut(platform, "C"), is_off: is_nothing, ..row(.Copy, COPY, icons.COPY) }
+        Row { keys: page.editor.shortcut(platform, "V"), ..row(.Paste, PASTE, icons.CLIPBOARD_PASTE) }
+        Row { keys: page.editor.shortcut(platform, "V", true), ..row(.PastePlain, PASTE_PLAIN, icons.CLIPBOARD_TYPE) }
+        Row { is_off: is_nothing, ..row(.Delete, delete_label(p, now), icons.TRASH_2) }
+        Row { keys: page.editor.shortcut(platform, "A"), ..row(.SelectAll, SELECT_ALL, icons.SQUARE_DASHED) }
+    ]
+}
+priv fn delete_label(p: doc.Pool, now: doc.State) -> str {
+    let .Node { from, .. } = now.selection else { return DELETE }
+    let .Some(n) = p.node_at(now.doc, from) else { return DELETE }
+    match p.type_of(n) { .Image => DELETE_IMAGE, .HorizontalRule => DELETE_DIVIDER, _ => DELETE }
+}
+
+/// What can be done to text: to a link, to what can become one, or to several blocks.
+priv fn text_rows(s: page.State, mut p: doc.Pool, now: doc.State) -> Vec<Row> {
+    let found = page.editor.links.link_target(p, now)
+    let is_one_block = p.resolve(now.doc, now.selection.from()).same_parent(p.resolve(now.doc, now.selection.to()))
+    if found is .None && is_one_block { return [] }
+    let out: Vec<Row> = []
+    if found is .Some(target) { add_link(mut out, s, target) }
+    out.push(Row { is_off: clear_formatting(now, mut p) is .None, ..row(.ClearFormatting, CLEAR_FORMATTING, icons.REMOVE_FORMATTING) })
+    out
+}
+priv fn add_link(mut out: Vec<Row>, s: page.State, target: page.editor.links.Target) {
+    let edit_keys = page.editor.shortcut(s.platform, "K")
+    if target.href.is_empty() { return out.push(Row { keys: edit_keys, ..row(.EditLink, INSERT_LINK, icons.LINK_2) }) }
+    if s.editor.can_copy { out.push(row(.CopyLink, COPY_LINK, icons.LINK_2)) }
+    out.push(Row { keys: edit_keys, ..row(.EditLink, EDIT_LINK, icons.PENCIL) })
+    out.push(row(.RemoveLink, REMOVE_LINK, icons.UNLINK))
+}
+
+/// Takes the looks of the selected text away, and nothing when it has none.
+pub fn clear_formatting(now: doc.State, mut p: doc.Pool) -> Option<doc.Transaction> {
+    let (from, to) = (now.selection.from(), now.selection.to())
+    if from == to { return .None }
+    let tr = now.edit({ tr => try tr.remove_marks(mut p, from, to) })?
+    if tr.doc_changed() { .Some(tr) } else { .None }
+}
