@@ -47,7 +47,7 @@ const GROUPS = [
       some(c, 1, () => component('Tab', content(c)))
     ),
   (c) => component('Callout', content(c)),
-  (c) => component('Video'),
+  () => component('Video'),
 ];
 
 /** The same document with some groups among its blocks. */
