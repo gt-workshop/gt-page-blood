@@ -217,6 +217,20 @@ suite('documents in Chrome', { concurrency: true }, () => {
     assert.ok(documents.keys.length > 1 && versions.keys.length > 9);
   });
 
+  test('a large library comes as a whole and in the same order', async () => {
+    const { take, raw } = await prepared();
+    await take([list]);
+    // Ours reads 500 at once.
+    for (const count of [1000, 1201]) {
+      const moments = (_, i) => ({ updatedAt: (i * 7919) % 400 });
+      const more = Array.from({ length: count }, moments);
+      await raw(more.map((own, i) => note(`id-${i}`, 'A', own)));
+      const [ours, theirs] = await take([list, { ...list, who: 'theirs' }]);
+      assert.equal(ours.documents.length, count);
+      assert.deepEqual(titles(ours), titles(theirs));
+    }
+  });
+
   test('each one opens what the other one saved', async () => {
     const { take } = await prepared();
     const answers = await take(mixed);

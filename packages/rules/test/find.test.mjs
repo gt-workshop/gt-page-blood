@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { both } from '../../library/test/both.mjs';
+import { computed, original } from '../../script/test/rules.mjs';
 import { seed } from './chance.mjs';
-import { computed, original } from './original.mjs';
 import { rule, text } from './programs.mjs';
 
 const [ask, askNatively] = await both(
