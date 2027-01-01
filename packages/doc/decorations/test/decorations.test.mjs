@@ -216,3 +216,28 @@ runs('what a view draws from several sets', 700, (ours, c) => {
   const [{ ownDoc }] = all;
   compareNode(all, Group.from(all.map((m) => m.set)), all.map((m) => m.own), doc, ownDoc, 0);
 });
+
+runs('how far two versions are the same', 700, (ours, c) => {
+  const m = new Marked(ours, c, randomDocument(c));
+  const { deco, p } = m;
+  const another = () => (c.is(0.2) ? [deco.DecorationSet_new(p, m.ownDoc, m.random()[1])] : []);
+  m.create();
+  // Natively a set that is moved along is used up.
+  const old = [structuredClone(m.own), ...another()];
+  const oldSize = m.pos(m.doc.content.size);
+  if (c.is(0.8)) m.edit();
+  const now = [m.own, ...another()];
+  const size = m.pos(m.doc.content.size);
+  const [start, end] = [deco.sameStart(old, now), deco.sameEnd(old, oldSize, now, size)];
+  const children = ours.doc.Pool_nodes(p, ours.doc.Pool_content(p, m.ownDoc));
+  let offset = 0;
+  for (const child of children) {
+    const after = offset + Number(ours.doc.Pool_size(p, child));
+    const inside = deco.insideChild(now, p, child, offset);
+    if (after <= start) m.same(deco.insideChild(old, p, child, offset), inside, `what is before ${start}`);
+    const before = offset - size + oldSize;
+    if (size - offset <= end && before >= 0)
+      m.same(deco.insideChild(old, p, child, before), inside, `what is in the last ${end}`);
+    offset = after;
+  }
+});
