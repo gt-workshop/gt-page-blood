@@ -32,10 +32,7 @@ pub fn perform(job: js.Ref<page.connections.Job>, signal: js.Signal) -> page.Msg
 }
 fn work(move job: page.connections.Job) -> page.Msg
     needs { ${NEEDS} } {
-    // GitHub's jobs don't come here, but they are done by the same function.
-    provide { host.web.Fetch, host.Clipboard.Brief, github.Session.Of(github.APP), github.Trees.Brief, library.Store.Brief([]) } {
-        page.connections.perform(move job)
-    }
+    provide { host.web.Fetch, host.Clipboard.Brief, github.Session.Brief, github.Trees.Brief, library.Store.Brief([]) } { page.connections.perform(move job) }
 }
 fn stopped(signal: js.Signal) -> page.Msg needs { std.tasks.Tasks } {
     signal.wait()
@@ -51,10 +48,7 @@ fn shown(mut v: view.View<page.Msg>, s: page.State) {
     page.connections.dialogs(mut v, s)
 }
 ${PERSON}`,
-  [
-    ...['chatgpt', 'crypto', 'github', 'host', 'host.web', 'js', 'library'],
-    ...['page', 'pangram', 'view'],
-  ],
+  ['chatgpt', 'crypto', 'github', 'host', 'host.web', 'js', 'library', 'page', 'pangram', 'view'],
   { onlyFast: true }
 );
 
