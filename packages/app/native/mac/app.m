@@ -166,6 +166,9 @@ void gt_app_menus(uint64_t window, const uint8_t *rows, size_t size, int64_t sho
             }
             line++;
         }
+        // The system gives the line for full screen the key that Macs have for it now, unless another line has that already.
+        // So the bar that was there goes first.
+        NSApp.mainMenu = [NSMenu new];
         NSApp.mainMenu = bar;
     }
 }
