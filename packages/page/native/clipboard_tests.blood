@@ -1,0 +1,104 @@
+/// Cut, copy and paste in a document, without the window around it.
+namespace page.native
+
+/// GT Page with a document that was written as Markdown, in which this is selected.
+priv fn written(text: str, anchor: u64, head: u64) -> page.State {
+    let p = doc.Pool.new()
+    let content = p.to_json(p.node(.Doc(.Page), p.nodes(p.content(doc.markdown.read(mut p, text)))))
+    provide { host.Settings.Brief } {
+        let s = page.start(1440.0, false)
+        let d = library.Document { id: "a", content, created_at: 0.0, updated_at: 0.0 }
+        tell(mut s, .Files(.Loaded(page.files.Loaded { entries: [library.Entry.of(d)], folders: [], is_ordered: false, active: "a" })))
+        select(mut s, anchor, head)
+        s
+    }
+}
+priv fn tell(mut s: page.State, move msg: page.Msg) {
+    let c = view.Commands<page.Msg, page.Job>.none()
+    page.on(mut s, move msg, mut c)
+}
+/// Does what a function says, if that is anything.
+priv fn done(mut s: page.State, move msg: Option<page.Msg>) -> bool {
+    let .Some(m) = move msg else { return false }
+    tell(mut s, move m)
+    true
+}
+priv fn select(mut s: page.State, anchor: u64, head: u64) {
+    let msg = page.editor.edit_message(mut s) { now, _ =>
+        let tr = now.tr()
+        tr.set_selection(.Text { anchor, head })
+        .Some(tr)
+    }
+    let _ = done(mut s, move msg)
+}
+/// What the document says, such as `doc(paragraph("one ", strong("two")))`.
+priv fn said(s: page.State) -> str { if s.editor.open is .Some(o) { o.pool.show(o.now.doc) } else { "" } }
+priv fn on_board() -> host.Clip needs { host.Clipboard } { host.Clipboard.read() ?? host.Clip {} }
+
+test "what is selected goes to other programs with its looks" {
+    provide { host.Clipboard.Brief } {
+        let s = written("The **old** mill", 5, 13)
+        assert !done(mut s, copy(mut s, .None))
+        let clip = on_board()
+        assert clip.text == "old mill" && clip.html.contains("<strong>old</strong> mill")
+        assert done(mut s, cut(mut s, .None)) && said(s) == "doc(paragraph(\"The \"))"
+        assert on_board() == clip
+        // With only a cursor, nothing is copied.
+        host.Board.put(.{ text: "Snow" })
+        assert !done(mut s, cut(mut s, .None)) && !done(mut s, copy(mut s, .None)) && on_board().text == "Snow"
+    }
+}
+
+test "nothing leaves a document that forbids it, or changes one that can only be read" {
+    provide { host.Clipboard.Brief } {
+        let s = written("The old mill", 5, 8)
+        s.editor.can_copy = false
+        let _ = done(mut s, copy(mut s, .None))
+        assert !done(mut s, cut(mut s, .None)) && on_board() == host.Clip {} && said(s) == "doc(paragraph(\"The old mill\"))"
+        s.editor.can_copy = true
+        s.editor.can_edit = false
+        assert !done(mut s, cut(mut s, .None)) && on_board() == host.Clip {}
+        assert !done(mut s, copy(mut s, .None)) && on_board().text == "old"
+        assert !done(mut s, paste(mut s, false)) && said(s) == "doc(paragraph(\"The old mill\"))"
+    }
+}
+
+test "somebody hears when the computer doesn't take what they cut or copy" {
+    provide { host.Clipboard.Brief } {
+        let s = written("The old mill", 5, 8)
+        host.Board.refuse(true)
+        assert copy(mut s, .Some(.Editor(.Clipboard(.Refused(.Copy))))) is .Some(.Editor(.Clipboard(.Refused(.Copy))))
+        assert cut(mut s, .Some(.Editor(.Clipboard(.Refused(.Cut))))) is .Some(.Editor(.Clipboard(.Refused(.Cut))))
+        assert !done(mut s, paste(mut s, false)) && said(s) == "doc(paragraph(\"The old mill\"))"
+    }
+}
+
+test "what other programs have copied" {
+    provide { host.Clipboard.Brief } {
+        for (clip, is_plain, now) in [
+            (host.Clip { html: "<b>new</b>", text: "new" }, false, "doc(paragraph(\"The \", strong(\"new\"), \" mill\"))")
+            (host.Clip { html: "<b>new</b>", text: "new" }, true, "doc(paragraph(\"The new mill\"))")
+            (host.Clip { html: "<b>new</b>" }, true, "doc(paragraph(\"The old mill\"))")
+            // Addresses without a text are in lines of their own.
+            (host.Clip { addresses: "https://a.com/\r\nhttps://b.com/" }, false, "doc(paragraph(\"The https://a.com/ https://b.com/ mill\"))")
+            (host.Clip { addresses: "https://a.com/" }, true, "doc(paragraph(\"The old mill\"))")
+            (host.Clip {}, false, "doc(paragraph(\"The old mill\"))")
+        ] {
+            let s = written("The old mill", 5, 8)
+            host.Board.put(clip.clone())
+            let _ = done(mut s, paste(mut s, is_plain))
+            assert said(s) == now
+        }
+    }
+}
+
+test "a picture goes between two blocks, but not into code" {
+    provide { host.Clipboard.Brief } {
+        host.Board.put(.{ picture: "data:image/png;base64,iVBORw0KGgo=" })
+        let s = written("The old mill", 5, 8)
+        assert !done(mut s, paste(mut s, true)) && done(mut s, paste(mut s, false))
+        assert said(s) == "doc(paragraph(\"The \"), image, paragraph(\" mill\"))"
+        let code = written("```\nlet a\n```", 2, 2)
+        assert !done(mut code, paste(mut code, false)) && said(code) == "doc(code_block(\"let a\"))"
+    }
+}

@@ -22,39 +22,54 @@ inputs() { cd "$here" && { echo "$commit"; cat upstream.patch $(sources); } }
 key=$(inputs | shasum -a 256 | cut -c1-16)
 built=$cache/$key
 
-# What this run lays out is its own.
-source=$cache/source-$$
+# Compilers are built in one checkout, which stays: Blood then compiles only what changed since the last one. Tests get
+# one of their own.
+source=$cache/checkout
+# What this run makes is in a folder of its own until it is whole.
+made=$cache/made-$$
 # Who changes the cache holds this link, which names the process. One that is gone holds nothing.
 lock=$cache/lock
 take_lock() {
   mkdir -p "$cache"
   until ln -s $$ "$lock" 2>/dev/null; do
     owner=$(readlink "$lock" || true)
-    if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null || [ -n "$(find "$lock" -mmin +20 2>/dev/null)" ]; then rm -f "$lock"; else sleep 1; fi
+    if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null || [ -n "$(find "$lock" -mmin +60 2>/dev/null)" ]; then rm -f "$lock"; else sleep 1; fi
   done
-  trap 'rm -rf "$source" "$source.git" "$lock"' EXIT
+  trap 'rm -rf "$made" "$lock"' EXIT
 }
-drop_lock() { rm -f "$lock"; trap 'rm -rf "$source"' EXIT; }
+drop_lock() { rm -f "$lock"; trap - EXIT; }
 
-# The pinned Blood checkout with our backend laid over it. Blood itself is fetched once.
+digest() { shasum -a 256 | cut -c1-16; }
+# The pinned Blood with our backend laid over it. Blood itself is fetched once.
 lay_out() {
   command -v blood >/dev/null || { echo "bloodjs: install Blood first: https://blood-lang.org" >&2; exit 1; }
   if [ ! -d "$cache/blood-$commit" ]; then
-    git init -q --bare "$source.git"
-    git -C "$source.git" fetch -q --depth 1 "$upstream" "$commit:refs/heads/main"
-    mv "$source.git" "$cache/blood-$commit"
+    git init -q --bare "$made"
+    git -C "$made" fetch -q --depth 1 "$upstream" "$commit:refs/heads/main"
+    mv "$made" "$cache/blood-$commit"
   fi
-  git clone -q --no-local -b main "$cache/blood-$commit" "$source"
-  git -C "$source" apply "$here/upstream.patch"
+  # All that decides on what a check finds, and so what the compiler is called where it keeps that.
+  checker=$({ echo "$commit"; blood --version; cat "$here/upstream.patch"; } | digest)
+  if [ "$(cat "$source/.git/checker" 2>/dev/null)" != "$checker" ]; then
+    rm -rf "$source"
+    git clone -q --no-local -b main "$cache/blood-$commit" "$source"
+    git -C "$source" apply "$here/upstream.patch"
+    echo "$checker" >"$source/.git/checker"
+  fi
+  rm -rf "$source/compiler/js" "$source/compiler/drive/js"
   mkdir -p "$source/compiler/js" "$source/compiler/drive/js"
   cp "$here"/js/*.blood "$source/compiler/js/"
   cp "$here"/driver/*.blood "$source/compiler/drive/js/"
+  sed "s/^\(priv const JS_CHECKER: str = \)\"\"$/\1\"$checker\"/" "$here/driver/checker.blood" >"$source/compiler/drive/js/checker.blood"
+  grep -q "\"$checker\"" "$source/compiler/drive/js/checker.blood" || { echo "bloodjs: driver/checker.blood has no JS_CHECKER to fill in" >&2; exit 1; }
 }
 
 if [ "${1:-}" = --test ]; then
   take_lock
+  source=$cache/source-$$
   lay_out
   drop_lock
+  trap 'rm -rf "$source"' EXIT
   cd "$source"
   blood test 'blood.js.*'
   exit
@@ -66,18 +81,14 @@ if [ ! -x "$built/bloodjs" ]; then
   if [ ! -x "$built/bloodjs" ]; then
     echo "bloodjs: building the compiler, which takes about a minute" >&2
     lay_out
-    # In a folder of its own until it is whole.
-    made=$source/made
     mkdir "$made"
     (cd "$source" && blood build blood.drive.main -o "$made/bloodjs" >&2 && "$made/bloodjs" build --std-store "$made/std" >&2)
     rm -rf "$built"
     mv "$made" "$built"
     hex=$(printf '%.0s[0-9a-f]' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16)
-    find "$cache" -maxdepth 1 -type d -mtime +0 \( -name "$hex" -o -name 'source-*' \) -exec rm -rf {} +
+    find "$cache" -maxdepth 1 -type d -mtime +0 \( -name "$hex" -o -name 'source-*' -o -name 'made-*' \) -exec rm -rf {} +
   fi
-  rm -rf "$source"
   drop_lock
-  trap - EXIT
 fi
 # Says that this build is in use.
 touch "$built"

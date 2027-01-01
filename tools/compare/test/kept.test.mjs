@@ -1,14 +1,17 @@
 // What the original showed in an earlier run only counts as long as nothing has changed that it depends on.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 const cache = mkdtempSync(join(tmpdir(), 'gt-page-kept-'));
 process.env.GT_PAGE_CACHE = cache;
 const { openKept } = await import('../kept.mjs');
+const { sources } = await import('../app/build.mjs');
 
 let page = '';
 const server = createServer((_, response) => response.end(page));
@@ -70,4 +73,17 @@ test('a play that ended early is not kept', async () => {
 test('a server for development may change at any time', async () => {
   page = '<script type="module" src="/src/main.ts"></script>';
   assert.equal(await openKept(url, {}), undefined);
+});
+
+test('it depends on nothing that a build makes', () => {
+  const root = fileURLToPath(new URL('../../..', import.meta.url));
+  const known = new Set(
+    String(execFileSync('git', ['ls-files'], { cwd: root })).split('\n')
+  );
+  const names = sources().filter((_, i) => i % 2 === 0);
+  assert.ok(names.includes('apps/page/src/library/storage.ts'));
+  assert.deepEqual(
+    names.filter((name) => !known.has(name)),
+    []
+  );
 });
