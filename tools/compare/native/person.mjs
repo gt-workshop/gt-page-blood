@@ -126,10 +126,8 @@ export function person({ open, keep }) {
   };
 
   /** Whether there is text at a place that somebody has marked. */
-  const isMarked = async (at) =>
-    (await window.ask({ marked: true })).marked.some(
-      ([x, y, w, h]) => at.x >= x && at.x <= x + w && at.y >= y && at.y <= y + h
-    );
+  const isMarked = async ({ x, y }) =>
+    (await window.ask({ marked: [x, y] })).marked;
 
   const tellMouse = (kind, button = 0) =>
     window.post(kind, held | (button << 16), mouse.x * 16, mouse.y * 16);
