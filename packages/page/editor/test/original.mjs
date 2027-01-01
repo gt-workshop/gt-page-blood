@@ -76,8 +76,9 @@ export async function loadEditor(platform) {
 ${keys}
 import { ToolbarControls } from './Toolbar';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { shortcut } from './context';
 const plugins = [keys, keymap(baseKeymap)];
-export { plugins, renderToStaticMarkup, ToolbarControls };`,
+export { plugins, renderToStaticMarkup, shortcut, ToolbarControls };`,
     platform
   );
 }
