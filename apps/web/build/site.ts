@@ -9,6 +9,11 @@ export type Site = {
   scripts: Record<string, string>;
   /** Files that are served as they are: their address, and where they come from. */
   files: () => Promise<Map<string, string>>;
+  /**
+   * The characters that pages load at first of each font, as a `unicode-range`
+   * in a stylesheet has them. Without it, they load whole fonts.
+   */
+  letters?: string;
   /** What the code can use by name, because only the build knows it. */
   constants?: (made: Files) => Promise<Record<string, unknown>>;
   /** The pages, once the scripts and files have their names. */
@@ -26,6 +31,8 @@ export type Site = {
 export type Files = {
   /** The address of a file that can be cached forever, for `/gt-logo.svg`. */
   file: (address: string) => string;
+  /** The same for what a page loads first of a font, for `/fonts/KatagamiText-s.woff2`. */
+  font: (address: string) => string;
   /** Serves a text at an address of its own. */
   text: (address: string, content: string) => void;
   /** Serves a text that can be cached forever, and gives its address. */

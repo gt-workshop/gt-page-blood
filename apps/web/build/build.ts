@@ -1,6 +1,7 @@
 /** Builds a website: compiles its Blood, names its files and writes its pages. */
 import { readFileSync } from 'node:fs';
 import { compile } from './blood.ts';
+import { Fonts } from './fonts.ts';
 import { hashed } from './names.ts';
 import { Output } from './output.ts';
 import { bundle, bundleServer, embed, shorten } from './scripts.ts';
@@ -32,9 +33,13 @@ export async function build(name: string, quick: boolean, folder = name) {
     return made;
   };
   for (const [address, path] of files) output.file(address, readFileSync(path));
+  const fonts = new Fonts(files, site.letters, (address, content) =>
+    output.file(address, content)
+  );
 
   const served: Files = {
     file,
+    font: (address) => fonts.first(address),
     text: (address, content) => output.file(address, content),
     keep(name, content) {
       const address = hashed(name, content);
@@ -69,7 +74,8 @@ export async function build(name: string, quick: boolean, folder = name) {
   const trimmed = new Map<string[], string>();
   const style = async ({ styles, markup }: Page) => {
     const key = styles.join();
-    const whole = sheets.get(key) ?? join(styles, file);
+    const whole =
+      sheets.get(key) ?? join(styles, file).then((css) => fonts.split(css));
     sheets.set(key, whole);
     if (markup) {
       const own = trimmed.get(markup) ?? trim(await whole, markup);
