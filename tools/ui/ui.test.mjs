@@ -32,6 +32,8 @@ test('the patches fit the ui of this version of Blood', (t) => {
     );
   const windows = (file) => readFileSync(join(dir, 'ui/ui/win', file), 'utf8');
   assert.match(windows('d3d12_win.c'), /static void css\(/);
+  assert.match(windows('d3d12_win.c'), /ui_text_is_full\(/);
+  assert.match(windows('text_win.c'), /gt_raster\(/);
   const linux = (file) => readFileSync(join(dir, 'ui/ui/linux', file), 'utf8');
   assert.match(linux('shaders.wgsl.inc'), /fn css\(/);
   assert.match(linux('text_linux.c'), /gt_shape\(/);

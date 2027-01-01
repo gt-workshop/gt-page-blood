@@ -131,7 +131,10 @@ static Found *styled(Family *family, uint32_t weight, uint32_t style) {
 static Face *keep(Face *face, Font *font, bool is_thickened, bool is_leaned) {
   if (!font) return NULL;
   for (Face *f = face->others; f; f = f->next) if (f->font == font && f->is_thickened == is_thickened && f->is_leaned == is_leaned) return f;
-  Face *other = face_of(font, face);
+  // What the face lacks for Hebrew, this one may have.
+  Face like = *face;
+  like.has_no_kerning &= !(features_of(font->letters, TAG('h', 'e', 'b', 'r')) & 8);
+  Face *other = face_of(font, &like);
   if (!other) return NULL;
   other->is_thickened = is_thickened;
   other->is_leaned = is_leaned;
