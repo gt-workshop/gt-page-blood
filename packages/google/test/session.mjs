@@ -1,29 +1,15 @@
 // Our session behind the interface of the original's class, so that both can do the same things side by side, and the
 // original's own tests can run with ours.
 import assert from 'node:assert/strict';
-import { googleErrors, libraryErrors } from '../../../apps/page/src/library/errors.ts';
+import { libraryErrors } from '../../../apps/page/src/library/errors.ts';
 import { GoogleError } from '../../../apps/page/src/library/googleClient.ts';
 import { localTabContent as localCopy } from '../../../apps/page/src/library/googleSession.ts';
 import { build } from '../../../tools/bloodjs/test/build.mjs';
 import { schema } from '../../doc/test/original.mjs';
+import { code, connect, LINE, message as troubleMessage } from './line.mjs';
 
 const source = String.raw`
-/// What the test server answers: the status and the body of it. Nothing at all is a server that can't be reached.
-priv fn reply(asked: str) -> str needs { std.tasks.Tasks } { js.expr("globalThis.googleReply(#0)", wait: true) }
-priv layer Line: host.Net needs { std.tasks.Tasks } {
-    fn send(move r: host.Request) -> host.Response fails { host.NoAnswer } {
-        let o = json.object()
-        let method = r.method
-        o.put("method", json.text("$method".replace("Method.", "").upper()))
-        o.put("url", json.text(r.url))
-        for (name, value) in r.headers { if name == "Authorization" { o.put("token", json.text(value)) } }
-        o.put("body", json.text(r.body))
-        let answer = reply(o.done().write())
-        if answer.is_empty() { fail .Unreachable { detail: "" } }
-        host.Response { status: (std.num.parse_u64(answer[0..3]) ?? 0).to_u32(), body: answer[3..].clone() }
-    }
-}
-
+${LINE}
 pub struct App { pool: doc.Pool, session: google.Session, steps: google.Steps }
 pub fn start() -> App { App { pool: doc.Pool.new(), session: google.Session.new(), steps: google.Steps {} } }
 
@@ -102,64 +88,14 @@ fn node_of(mut p: doc.Pool, text: str) -> doc.Node { p.from_json(json.parse(text
 `;
 export const { fast, checked, folder } = await build(source, ['host', 'json', 'doc', 'google'], { onlyFast: process.env.ONLY === 'fast' });
 
-const MIME = 'application/vnd.google-apps.document';
-const STATUS = { expired: 401, limit: 429, denied: 403, missing: 404, conflict: 409, invalid: 400 };
-const lines = new Map();
-/** Gives a request to the client that the session with this token has, as Google would answer it. */
-globalThis.googleReply = async (asked) => {
-  const { token, ...request } = JSON.parse(asked);
-  return lines.get(token.replace('Bearer ', ''))(request);
-};
-
-/** Calls the functions of an original client for the requests that ours makes. */
-function serve(client) {
-  let refused;
-  const call = {
-    GET: async (url, id) => {
-      if (url.pathname.startsWith('/drive/')) {
-        const { version, canEdit, canCopy, canComment, canRename } = await client.metadata(id);
-        const capabilities = { canEdit, canModifyContent: canEdit, canCopy, canDownload: canCopy, canComment, canRename };
-        return { mimeType: MIME, version, capabilities };
-      }
-      if (url.searchParams.has('fields')) return { revisionId: await client.revision(id) };
-      // Ours asks for less when Google refuses. The original does that in its client.
-      if (!url.searchParams.has('commentsViewMode')) throw refused;
-      return await client.get(id).catch((error) => {
-        refused = error;
-        throw error;
-      });
-    },
-    PATCH: async (_url, id, { name }) => {
-      await client.rename(id, name);
-      return { id };
-    },
-    POST: async (_url, id, { requests, writeControl: { targetRevisionId, requiredRevisionId } }) => {
-      const revision = await client.save(id, targetRevisionId ?? requiredRevisionId, requests, !!targetRevisionId);
-      return { documentId: id, writeControl: { requiredRevisionId: revision } };
-    },
-  };
-  return async ({ method, url, body }) => {
-    const address = new URL(url);
-    const id = address.pathname.split('/').at(-1).replace(':batchUpdate', '');
-    try {
-      return '200' + JSON.stringify(await call[method](address, id, body && JSON.parse(body)));
-    } catch (error) {
-      // What isn't an error of Google's is a connection that broke.
-      return error instanceof GoogleError ? `${STATUS[error.code] ?? 500}{}` : '';
-    }
-  };
-}
-
 const nodeIn = (text) => schema.nodeFromJSON(JSON.parse(text)).toJSON();
-const lower = (name) => name.replace(/^(Trouble|Refusal)\./, '').replace(/^./, (c) => c.toLowerCase());
-const message = (name) => (/Unsupported/.test(name) ? libraryErrors.googleUnsupportedEdit : googleErrors[lower(name)]);
-let count = 0;
+const message = (name) => (/Unsupported/.test(name) ? libraryErrors.googleUnsupportedEdit : troubleMessage(name));
 
 /** The original's class, with the session of one of the two builds inside. */
 export const sessionOf = (ours) =>
   class GoogleSession {
     #app = ours.start();
-    #token = 's' + count++;
+    #token;
     #tags = 0;
     #waiting = new Map();
     #listeners = new Set();
@@ -169,7 +105,7 @@ export const sessionOf = (ours) =>
     // Nodes and tabs that were there before, by their JSON, because tests ask whether they are still the same.
     #known = new Map();
     constructor(client) {
-      lines.set(this.#token, serve(client));
+      this.#token = connect(client);
     }
     snapshot = () => this.#state;
     /** Grows whenever the editor has to take over what the session has. */
@@ -225,7 +161,7 @@ export const sessionOf = (ours) =>
         const { resolve, reject } = this.#waiting.get(Number(tag)) ?? {};
         this.#waiting.delete(Number(tag));
         if (/^(true|false)$/.test(result)) resolve?.(result === 'true');
-        else reject?.(new GoogleError(lower(result)));
+        else reject?.(new GoogleError(code(result)));
       }
       return Promise.all(
         jobs.map(async (job) => {
@@ -261,7 +197,7 @@ export const sessionOf = (ours) =>
     }
     async rename(id, title) {
       const refused = ours.rename(this.#app, id, title);
-      if (refused) throw new GoogleError(lower(refused));
+      if (refused) throw new GoogleError(code(refused));
       await this.#wait(() => {}, 0);
     }
     select(tab) {

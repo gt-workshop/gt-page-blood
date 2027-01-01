@@ -1,0 +1,35 @@
+/// How threads rouse the tasks that wait for them.
+namespace host.native
+
+/// Rouses all who wait, and each of them looks whether the news is for it. Every share is the same bell.
+struct Bell { priv flag: std.sync.Shared<std.sync.Mutex<std.sync.Shared<std.sync.WaitFlag>>> }
+
+fn Bell.new() -> Bell { Bell { flag: std.sync.Shared.new_mutex(new_flag()) } }
+fn Bell.share(b: Bell) -> Bell { Bell { flag: b.flag.share() } }
+fn Bell.release(move b: Bell) {
+    let Bell { flag } = move b
+    std.sync.Shared.release_mutex_with(move flag, { move f => release_flag(move f) })
+}
+priv fn new_flag() -> std.sync.Shared<std.sync.WaitFlag> { std.sync.Shared.new(std.sync.WaitFlag.new()) }
+priv fn release_flag(move flag: std.sync.Shared<std.sync.WaitFlag>) { std.sync.Shared.release_with(move flag, { move f => f.close() }) }
+
+/// Rings it once. A flag stays up for good, so that a new one takes its place.
+fn Bell.ring(b: Bell) {
+    let flag = new_flag()
+    b.flag.with_mutex { mut own => std.mem.swap(mut own, mut flag) }
+    std.sync.Shared.with(flag, { f => f.notify_all() })
+    release_flag(move flag)
+}
+/// Waits until `is_done`, which is asked first and again at each ring. False when the task is stopped before, or when it
+/// is `until` on [[std.sync.wait_clock_ns]].
+fn Bell.wait(b: Bell, until: Option<u64>, is_done: || -> bool) -> bool {
+    loop {
+        // The flag comes first, so that a ring isn't missed while `is_done` looks.
+        let flag = b.flag.with_mutex { mut own => own.share() }
+        let done = is_done()
+        let is_over = done || !std.sync.Shared.with(flag, { f => f.wait_cancel(until.map({ move time => time_left(time) })) })
+        release_flag(move flag)
+        if is_over { return done }
+    }
+}
+fn time_left(until: u64) -> u64 { until - std.num.min(std.sync.wait_clock_ns(), until) }

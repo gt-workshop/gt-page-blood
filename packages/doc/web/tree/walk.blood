@@ -1,0 +1,140 @@
+/// Going through what is in a node, with the decorations on it. A text is cut where a decoration starts or ends inside.
+namespace doc.web
+
+/// Gives an updater everything that is in a node, one after the other.
+priv fn place_all(mut u: Updater, n: doc.Node, sets: Vec<doc.decorations.DecorationSet>, start: u64) {
+    let p = pool()
+    let nodes = p.content(n)
+    let marks = doc.decorations.decorations_of(sets, p, n)
+    if !marks.is_empty() {
+        place_marked(mut u, nodes, marks, sets, start)
+        return
+    }
+    let offset: u64 = 0
+    for i in 0..nodes.count() {
+        let child = p.at(nodes, i)
+        u.place(Coming { node: child, index: .Some(i), offset, pos: start + offset }, [], sets)
+        offset += p.size(child)
+    }
+}
+
+/// The same with the node's own decorations, which are in the order of their places.
+priv fn place_marked(
+    mut u: Updater, nodes: doc.Fragment, marks: Vec<doc.decorations.Decoration>
+    sets: Vec<doc.decorations.DecorationSet>, start: u64
+) {
+    let p = pool()
+    let i: u64 = 0
+    let offset: u64 = 0
+    // The next decoration, those that the next node is in, and what is left of a text that was cut.
+    let k: u64 = 0
+    let open: Vec<u64> = []
+    let rest: Option<doc.Node> = .None
+    loop {
+        while k < marks.len() && marks[k].to == offset {
+            if marks[k].is_widget() { u.place_caret(marks[k].number, i) }
+            k += 1
+        }
+        let is_rest = rest is .Some(_)
+        let child = if rest is .Some(text) { text } else if i < nodes.count() { p.at(nodes, i) } else { break }
+        rest = .None
+        if !is_rest { i += 1 }
+        open = [m for m in open if marks[m].to > offset]
+        while k < marks.len() && marks[k].from <= offset && marks[k].to > offset {
+            open.push(k)
+            k += 1
+        }
+        let end = offset + p.size(child)
+        let cut = end
+        if p.type_of(child).is_text() {
+            if k < marks.len() && marks[k].from < cut { cut = marks[k].from }
+            for m in open { if marks[m].to < cut { cut = marks[m].to } }
+            if cut < end {
+                rest = .Some(p.cut_node(child, cut - offset, end - offset))
+                child = p.cut_node(child, 0, cut - offset)
+            }
+        } else { while k < marks.len() && marks[k].to < end { k += 1 } }
+        // What is in a component of a line has the decorations, and not the component.
+        let holds_text = p.type_of(child).is_inline() && !p.type_of(child).is_leaf()
+        let outer = [share(marks[m]) for m in open if !holds_text || !marks[m].is_inline()]
+        let index: Option<u64> = if is_rest || cut < end { .None } else { .Some(i - 1) }
+        u.place(Coming { node: child, index, offset, pos: start + offset }, outer, sets)
+        offset = cut
+    }
+}
+
+/// Puts the part for a node next.
+pub fn Updater.place(
+    mut u: Updater, c: Coming, outer: Vec<doc.decorations.Decoration>, sets: Vec<doc.decorations.DecorationSet>
+) {
+    let p = pool()
+    let t = p.type_of(c.node)
+    u.enter_marks(p.marks(c.node), c.index)
+    let is_object = t.is_atom() && !t.is_text()
+    if is_object && u.needs_filler { u.add_filler("img", u.top) }
+    if u.has_lines { u.needs_filler = is_object }
+    if u.find(c, outer, sets) { return }
+    let inner = doc.decorations.inside_child(sets, p, c.node, c.offset)
+    if u.written_below is .Some(text) && u.v.writes_between(c.pos, c.pos + p.size(c.node))
+        && u.change_around(text, c, outer, inner) { return }
+    if !u.change_next(c, outer, inner) { u.add_node(c, outer, inner) }
+}
+
+/// Puts room for the cursor next, inside of the marks that the next text will have.
+pub fn Updater.place_caret(mut u: Updater, number: u32, i: u64) {
+    let .Some(caret) = u.v.caret() else { return }
+    u.enter_marks(caret.marks, .Some(i))
+    if u.next < u.top.count() {
+        let t = u.top.child(u.next)
+        if t.sort() is .Caret && t.damage() == 0 && t.use({ mut k => k.number }) == number.to_u64() {
+            u.next += 1
+            return
+        }
+    }
+    let p = pool()
+    u.add(new_part(
+        .Caret, .Some(u.top), caret.dom, .None, .None, caret.dom, .None, p.no_marks(), 0, number.to_u64()
+    ))
+}
+
+/// Makes sure that the last line of a block can be seen and holds a cursor.
+pub fn Updater.end_block(mut u: Updater) {
+    let around = u.top
+    let last: Option<Part> = if u.next > 0 { .Some(u.top.child(u.next - 1)) } else { .None }
+    while last is .Some(t) && t.sort() is .Mark {
+        around = t
+        last = if t.count() > 0 { .Some(t.child(t.count() - 1)) } else { .None }
+    }
+    if last is .Some(t) {
+        if t.sort() is .Text && t.node() is .Some(n) {
+            let text = pool().text(n)
+            if !text.ends_with("\n") && !(u.v.needs_space_filler() && ends_with_space(text)) { return }
+        }
+        // Safari draws the cursor wrong beside what can't be edited, and Chrome selects wrong there.
+        if (browser().safari || browser().chrome) && t.dom().is_fixed() { u.add_filler("img", around) }
+    }
+    u.add_filler("br", u.top)
+}
+priv fn ends_with_space(text: str) -> bool { js.expr("/\\s$/.test(#0)", pure: true) }
+
+/// Puts an element next that only browsers need, in the part itself or at the end of a mark in it.
+priv fn Updater.add_filler(mut u: Updater, tag: str, around: Part) {
+    let is_here = around.is(u.top)
+    if is_here && u.next < u.top.count() {
+        let t = u.top.child(u.next)
+        if t.sort() is .Filler && t.damage() == 0 && t.dom().tag() == tag {
+            u.next += 1
+            return
+        }
+    }
+    let dom = js.Node.new(tag)
+    if tag == "img" {
+        dom.set_class("ProseMirror-separator")
+        dom.set_attribute("alt", "")
+    } else { dom.set_class("ProseMirror-trailingBreak") }
+    let made = new_part(.Filler, .Some(u.top), dom, .None, .None, dom, .None, pool().no_marks(), 0, 0)
+    if is_here { u.add(made) } else {
+        around.insert(around.count(), made)
+        u.has_changed = true
+    }
+}

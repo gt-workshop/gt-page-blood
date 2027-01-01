@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { both } from '../../test/both.mjs';
-import { library, root } from '../../test/program.mjs';
+import { root } from '../../test/program.mjs';
 import { chance, pick, seed } from '../../test/random.mjs';
 import { chrome } from './chrome.mjs';
 
@@ -153,7 +153,7 @@ fn World.after(mut w: World, name: str, what: str) -> Seen {
     }
 }
 `,
-  library
+  ['library']
 );
 
 const texts = [
