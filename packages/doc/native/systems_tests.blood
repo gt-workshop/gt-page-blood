@@ -1,0 +1,50 @@
+/// Tests of what Chrome does on one system and not on another. `typing.scenes` has what was seen there.
+namespace doc.native
+
+/// What there is after a scene, in a document with a paragraph for each line.
+priv fn played(s: typing.scenes.Scene, system: typing.System) -> str {
+    let start = typing.scenes.Shown.read(s.text)
+    let w = writer(start.text.replace("\n", "|"), "${pos_in(start.text, start.anchor)}-${pos_in(start.text, start.head)}")
+    w.hands.system = system
+    w.hands.ends.is_directed = start.is_directed
+    for step in s.list_steps(system) {
+        match step {
+            .Key { key, held } => w.press(name_of(key, held))
+            // Letters are 10 wide on this page, and lines 20 high. ProseMirror selects the same on every system once the button is
+            // released, so it stays down.
+            .Press(at) => w.act("down", Pointer { x: at.letter * 10.0, y: at.line * 20.0, held: view.Held { shift: at.has_shift } })
+            // The program has its own way for these in a document.
+            .Drag { .. } | .Menu(_) => return ""
+        }
+    }
+    let text = w.text().replace("|", "\n")
+    let e = w.hands.ends
+    let (anchor, head) = (offset_in(text, e.anchor.pos()), offset_in(text, e.head.pos()))
+    typing.scenes.Shown { text: move text, anchor, head, is_directed: e.selected().has_direction(system) }.write()
+}
+/// Where the letter at an offset of the text is in the document. Between two paragraphs there is one position more.
+priv fn pos_in(text: str, offset: u64) -> u64 { 1 + offset + std.text.count(text[0..offset], "\n") }
+priv fn offset_in(text: str, pos: u64) -> u64 {
+    let at: u64 = 0
+    while pos_in(text, at) < pos { at += chars.width(chars.at(text, at)) }
+    at
+}
+priv fn name_of(key: str, held: view.Held) -> str {
+    let out = ""
+    for (name, is_on) in [("Shift", held.shift), ("Control", held.ctrl), ("Alt", held.alt), ("Meta", held.meta)] {
+        if is_on { out.push("$name+") }
+    }
+    out.push(key)
+    out
+}
+priv fn check(scenes: Vec<typing.scenes.Scene>) needs { std.test.Asserts } { typing.scenes.check(scenes) { s, system => played(s, system) } }
+
+test "only on a Mac, selecting stops where it began before it goes on to the other side" { check(typing.scenes.crossings()) }
+test "only on a Mac, what is selected grows at both ends up to the end of a line" { check(typing.scenes.growing()) }
+test "a key lets go of what is selected on its own side on a Mac, and where the head is elsewhere" { check(typing.scenes.starts()) }
+test "on Windows, a word goes up to the next one" {
+    // What is deleted there is up to the same rule.
+    check([s.clone() for s in typing.scenes.words() if !s.steps.starts_with("Delete")])
+    check(typing.scenes.words_in_documents())
+}
+test "only on a Mac, a press with Shift on what is selected moves the closer end" { check(typing.scenes.presses_inside()) }
