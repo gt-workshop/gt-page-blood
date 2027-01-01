@@ -27,6 +27,16 @@ pub struct Outside {
     pub is_online: bool = true
     /// Whether somebody wants less motion.
     pub is_still: bool = false
+    /// Which bars the system has for what is scrolled, and whether a press beside the piece of one goes straight there.
+    pub bars: layout.BarKind = .Passing
+    pub bars_jump: bool = false
+}
+/// What the system says of that now.
+pub fn Outside.of(window: u64) -> Outside needs { System } {
+    Outside {
+        is_seen: System.is_seen(window), is_online: System.is_online(), is_still: System.keeps_still(), bars_jump: System.bars_jump()
+        bars: if !System.keeps_bars() { .Passing } else if std.os.target() is .MacOs { .Mac } else { .Fluent }
+    }
 }
 /// How long it waits, in nanoseconds.
 priv const UNSEEN: u64 = 250000000
@@ -42,27 +52,40 @@ pub struct Opening {
     pub is_hidden: bool = false
 }
 
-pub fn Editor.open(move o: Opening) -> Editor
+pub fn Editor.open(o: Opening) -> Editor
     needs { drops.native.System, host.Settings, page.native.Errands, page.Shell, std.sys.Clock, std.sys.Fs, System, ui.WindowHost } fails {
         page.native.NotOpened
     } {
-    // On Linux only a window without a place on the screen gives pictures of itself.
-    let has_no_place = o.is_hidden && std.os.target() is .Linux
-    let page = page.native.open(page.native.Opening {
-        resources: o.resources, width: System.width_inside(SIZE.0), height: System.height_inside(SIZE.1), zoom: o.zoom
-        is_hidden: has_no_place, is_shown_later: true, is_safe: o.is_safe, versions: o.versions
-    })?
+    let page = open_page(o) catch {
+        why => {
+            let folder = std.path.join(o.resources, "vulkan")
+            if why != .NoWindow || !System.bring_driver(std.bytes.of_str(folder)) { fail why }
+            let again = try open_page(o)
+            System.forget_driver()
+            again?
+        }
+    }
     let number = page.number()
     System.frame(number, SIZE.0, SIZE.1, LEAST.0, LEAST.1)
-    // An automatic run does the same on every computer.
-    page.keep_still(!o.is_hidden && System.keeps_still())
-    Editor {
+    let e = Editor {
         page: move page, number
         appears_at: if o.is_hidden { .None } else { .Some(std.sys.Clock.now() + UNSEEN) }
         // Nobody drags anything over a window that nobody sees.
         drops: if o.is_hidden { drops.native.no_link() } else { drops.native.link(number) }
         has_hints: !o.is_hidden
     }
+    // An automatic run does the same on every computer.
+    if !o.is_hidden { e.follow(Outside.of(number)) }
+    e
+}
+priv fn open_page(o: Opening) -> page.native.Window
+    needs { host.Settings, page.native.Errands, page.Shell, std.sys.Fs, System, ui.WindowHost } fails { page.native.NotOpened } {
+    // On Linux only a window without a place on the screen gives pictures of itself.
+    let has_no_place = o.is_hidden && std.os.target() is .Linux
+    page.native.open(page.native.Opening {
+        resources: o.resources.clone(), width: System.width_inside(SIZE.0), height: System.height_inside(SIZE.1), zoom: o.zoom
+        is_hidden: has_no_place, is_shown_later: true, is_safe: o.is_safe, versions: o.versions.clone()
+    })?
 }
 /// Begins again in the same window.
 pub fn Editor.start_over(mut e: Editor, is_safe: bool) needs { host.Settings, page.native.Errands, page.Shell } { e.page.start_over(is_safe) }
@@ -98,10 +121,15 @@ priv fn Editor.answer_drags(mut e: Editor) needs { drops.native.System, lines.Me
         if !e.drops.start(l.clip, move picture, zoom) { e.page.follow_system(.End) }
     }
 }
-/// Tells the page when nobody sees its window any more and when somebody does again, when the computer has a connection again,
-/// and whether anything may move. Google Docs looks for news only while somebody could see them.
-pub fn Editor.notice(mut e: Editor, now: Outside) {
+/// Lets the page look as the system's settings want it.
+priv fn Editor.follow(mut e: Editor, now: Outside) {
     e.page.keep_still(now.is_still)
+    e.page.set_bars(now.bars, now.bars_jump)
+}
+/// Tells the page when nobody sees its window any more and when somebody does again, when the computer has a connection again,
+/// and what it should look like. Google Docs looks for news only while somebody could see them.
+pub fn Editor.notice(mut e: Editor, now: Outside) {
+    e.follow(now)
     if e.appears_at is .Some(_) { return }
     let before = std.mem.replace(mut e.outside, now)
     if now.is_seen != before.is_seen { e.page.send(.Google(.Docs(.Visible(now.is_seen)))) }

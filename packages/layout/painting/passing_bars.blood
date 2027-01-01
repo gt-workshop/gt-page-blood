@@ -1,0 +1,75 @@
+/// The bars that lie on what is scrolled, as Chrome has them on a Mac with a trackpad.
+namespace layout
+
+/// The piece is painted with some room at its ends and beside it.
+priv const GAP: f64 = 2.0
+/// How thick it is, without the mouse and with it.
+priv const THIN: f64 = 7.0
+priv const THICK: f64 = 11.0
+
+/// The piece as it is painted.
+fn Bar.passing_piece(b: Bar) -> paint.Rect {
+    let (gap, s) = (b.style.long(GAP), b.strip)
+    let (from, long) = (b.from + gap, b.length - 2.0 * gap)
+    let thick = (THIN + (THICK - THIN) * b.grown) / b.style.zoom
+    if b.is_across { paint.rect(s.x + from, s.bottom() - gap - thick, long, thick) } else { paint.rect(s.right() - gap - thick, s.y + from, thick, long) }
+}
+
+/// What a bar is made of. The strip with a line on each side can only be seen while the mouse is there. Chrome's is brighter at
+/// its beginning, by three of 255 steps, which nobody sees.
+@derive(Copy)
+priv struct Colors { piece: u32, strip: u32, inner: u32, outer: u32 }
+priv const ON_LIGHT: Colors = Colors { piece: 0x00000080, strip: 0xF8F8F8C2, inner: 0xDFDFDFF9, outer: 0xE8E8E8C6 }
+priv const ON_DARK: Colors = Colors { piece: 0xFFFFFF80, strip: 0xCCCCCC26, inner: 0xE5E5E533, outer: 0xD8D8D828 }
+
+/// A box with a dark background has a light bar, and one without any has the bar of its theme.
+priv fn colors_on(s: styles.Style) -> Colors {
+    let c = s.paint.background
+    let light = (std.num.max(c.r, std.num.max(c.g, c.b)) + std.num.min(c.r, std.num.min(c.g, c.b))) / 2.0
+    let is_dark = if c.a > 0.0 { light <= 0.5 } else { s.ink.is_dark }
+    if is_dark { ON_DARK } else { ON_LIGHT }
+}
+priv fn faded(color: u32, seen: f64) -> styles.Color {
+    let c = styles.rgba(color)
+    styles.Color { a: c.a * seen, ..c }
+}
+
+priv fn Painter.paint_passing(p: Painter, mut c: paint.Canvas, b: Bar, within: u32) {
+    let cuts = p.begin_cuts(mut c, b.box, within)
+    c.spot(b.strip, p.plan.boxes[b.box.to_u64()].node)
+    let colors = colors_on(p.style(b.box))
+    let seen = b.seen * b.grown
+    c.fill(b.strip, faded(colors.strip, seen))
+    let (inner, outer) = b.lines()
+    c.fill(inner, faded(colors.inner, seen))
+    c.fill(outer, faded(colors.outer, seen))
+    let piece = b.passing_piece()
+    c.fill(piece, faded(colors.piece, b.seen), std.num.min(piece.w, piece.h) / 2.0)
+    for _ in 0..cuts { c.end_clip() }
+}
+
+/// A bar is in front of everything that is scrolled there, and behind what is in front of its box. So it is painted when no layer
+/// inside of its box is `left` to be painted.
+@derive(Copy)
+struct Held { bar: u64, left: u64 }
+
+/// Adds the bars whose boxes are painted together with the box of a layer, and not in layers of their own.
+fn Painter.hold_bars(p: Painter, layer: u32, waiting: Waiting, mut held: Vec<Held>) {
+    for n in 0..p.bars.len() {
+        if p.bars[n].style.kind.stays() { continue }
+        let box = p.bars[n].box
+        let at = box
+        while at != layer && at != view.NOWHERE && p.layer_of(at) is .None && !p.is_front_box(at) { at = p.plan.boxes[at.to_u64()].up }
+        if at == layer { held.push(Held { bar: n, left: waiting.count_inside(box, p.plan.boxes[box.to_u64()].end) }) }
+    }
+}
+/// Paints the bars that don't have to wait any longer, now that the layer of `done` is painted, in which there were so many
+/// others.
+fn Painter.paint_bars(p: Painter, mut c: paint.Canvas, mut held: Vec<Held>, done: u32, more: u64, within: u32) {
+    for one in move std.mem.take(mut held) {
+        let b = p.bars[one.bar]
+        let is_inside = done > b.box && done < p.plan.boxes[b.box.to_u64()].end
+        let left = if is_inside { one.left + more - 1 } else { one.left }
+        if left == 0 { p.paint_passing(mut c, b, within) } else { held.push(Held { left, ..one }) }
+    }
+}

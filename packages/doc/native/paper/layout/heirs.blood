@@ -1,0 +1,71 @@
+/// Which blocks live on when others come in their place. ProseMirror decides that for the elements of a page, and a browser
+/// holds on to one of them when something above what is seen becomes higher or lower.
+namespace doc.native.paper
+
+/// How many of the next old blocks ProseMirror compares with a new one.
+priv const AHEAD: u64 = 5
+
+/// Takes in what a block holds now. Blocks that live on keep their numbers and their places.
+fn Block.change_to(mut b: Block, mut ids: Ids, p: doc.Pool, content: doc.Fragment) {
+    let (was, now) = (b.inside.len(), content.count())
+    let least = std.num.min(was, now)
+    // What is the same at the end lives on first of all.
+    let (first, same) = (0u64, 0u64)
+    while same < least && b.inside[was - 1 - same].node == p.at(content, now - 1 - same) { same += 1 }
+    while first < least - same && b.inside[first].node == p.at(content, first) { first += 1 }
+    let (end, last) = (was - same, now - same)
+    let heirs = b.heirs(p, content, first, end, last)
+    let stays = was == now
+    for i in first..end { if heirs[i - first] != .Some(i) { stays = false } }
+    if stays {
+        for i in first..end { b.inside[i].follow(mut ids, p, p.at(content, i)) }
+        return
+    }
+    let (i, next) = (0u64, first)
+    for one in move std.mem.take(mut b.inside) {
+        let at = i
+        i += 1
+        if at >= first && at < end {
+            let .Some(k) = heirs[at - first] else {
+                ids.forget(one)
+                continue
+            }
+            for j in next..k { b.inside.push(ids.blocks(p, p.at(content, j))) }
+            one.follow(mut ids, p, p.at(content, k))
+            next = k + 1
+        } else if at == end {
+            for j in next..last { b.inside.push(ids.blocks(p, p.at(content, j))) }
+            next = last
+        }
+        b.inside.push(move one)
+    }
+    for j in next..last { b.inside.push(ids.blocks(p, p.at(content, j))) }
+}
+
+/// What becomes of the blocks from `first` to `end`: the number of the new one among those from `first` to `last` that each of
+/// them goes on as, if any. That is an equal one, or else the next one if only what is in it is another.
+priv fn Block.heirs(b: Block, p: doc.Pool, content: doc.Fragment, first: u64, end: u64, last: u64) -> Vec<Option<u64>> {
+    let heirs: Vec<Option<u64>> = [.None for _ in first..end]
+    let i = first
+    for k in first..last {
+        let n = p.at(content, k)
+        let same = i
+        while same < std.num.min(i + AHEAD, end) && !p.eq(b.inside[same].node, n) { same += 1 }
+        if same < std.num.min(i + AHEAD, end) { i = same } else {
+            if i == end { continue }
+            let old = b.inside[i].node
+            if !goes_on(p, old, n) {
+                // A block of another kind with the same in it comes in the place of the old one.
+                if !p.type_of(n).is_leaf() && p.same_content(p.content(old), p.content(n)) { i += 1 }
+                continue
+            }
+        }
+        heirs[i - first] = .Some(k)
+        i += 1
+    }
+    heirs
+}
+/// Whether the element of a block stays when it gets something else in it. That of a component also has other attributes then.
+priv fn goes_on(p: doc.Pool, old: doc.Node, n: doc.Node) -> bool {
+    if p.type_of(old) is .MdxComponent { p.type_of(n) is .MdxComponent && is_same_component(p, old, n) } else { p.same_markup(old, n) }
+}

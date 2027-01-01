@@ -143,13 +143,6 @@ export function called(node) {
 }
 const near = (a, b) => Math.abs(a - b) <= NEAR;
 const isSame = (a, b) => a.every((value, i) => near(value, b[i]));
-/** In Chrome a text that is cut off is still as wide as all of it, and here as wide as what can be seen. */
-const isCutOff = (one, two, around) =>
-  !one.tag &&
-  around &&
-  one.rect[0] + one.rect[2] > around[0] + around[2] + NEAR &&
-  two.rect[0] + two.rect[2] <= around[0] + around[2] + NEAR &&
-  [0, 1, 3].every((i) => near(one.rect[i], two.rect[i]));
 /** With as many digits as it takes to tell two 128ths apart. */
 const plain = (rect) => rect.map((value) => Number(value.toFixed(3))).join(' ');
 
@@ -230,7 +223,7 @@ export function comparePlaces(original, native, without = []) {
     });
 
   /** `by` is the step of what is around these two, which was said already. */
-  function visit(a, b, by, around) {
+  function visit(a, b, by) {
     for (const [one, two] of both(a, b)) {
       if (!one || !two) {
         const only = one ?? two;
@@ -256,7 +249,7 @@ export function comparePlaces(original, native, without = []) {
           all.length > 1 &&
           !isSame(all[0], by) &&
           all.every((step) => isSame(step, all[0]));
-        visit(one, two, isTogether ? all[0] : by, one.rect);
+        visit(one, two, isTogether ? all[0] : by);
         if (isTogether)
           say(
             `All that is in ${called(one)} is ${inWords(stepsApart(all[0], by))} than it should be`
@@ -265,8 +258,8 @@ export function comparePlaces(original, native, without = []) {
       }
       found.count++;
       const step = stepOf(one, two);
-      visit(one, two, step, one.rect);
-      if (isSame(one.rect, two.rect) || isCutOff(one, two, around)) continue;
+      visit(one, two, step);
+      if (isSame(one.rect, two.rect)) continue;
       found.moved++;
       const isLarge = [2, 3].every((i) => near(one.rect[i], two.rect[i]));
       if (!isLarge || !isSame(step, by))

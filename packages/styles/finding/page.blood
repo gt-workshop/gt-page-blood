@@ -90,16 +90,21 @@ pub fn Scene.look(s: Scene, node: u32) -> u32 { s.at(node - s.first + s.top).num
 pub fn Scene.key(s: Scene, node: u32) -> Identity { s.at(node - s.first + s.top).identity() }
 /// How what is around all elements looks.
 pub fn Page.body(p: Page, s: Scene) -> view Look { p.looks[s.at(BODY).look.to_u64()] }
-/// The color behind everything. Without one of its own, a page is white.
+/// The color behind everything. Without one of its own, a page is white, or what a contrast theme has for that.
 pub fn Page.ground(p: Page, s: Scene) -> Color {
     let root = p.looks[s.at(ROOT_ELEMENT).look.to_u64()].style.paint.background
-    (if root.a > 0.0 { root } else { p.body(s).style.paint.background }).over(WHITE)
+    (if root.a > 0.0 { root } else { p.body(s).style.paint.background }).over(p.window.contrast.color(.Canvas))
 }
+
+/// The contrast theme that all of them are for.
+pub fn Page.contrast(p: Page) -> Contrast { p.window.contrast }
 
 /// Takes in another tree, or another window. How its elements look is only found out when somebody asks for it.
 pub fn Page.show(mut p: Page, mut s: Scene, t: view.Tree, move now: Now, window: Window) {
     if window != p.window || p.looks.len() > MOST || p.sources.len() > MOST_SOURCES { p.turn_to(window) }
     s.begin(p)
+    s.outside.clear()
+    s.were.clear()
     s.top = 2
     s.first = 0
     s.count = t.nodes.len().to_u32()
@@ -122,7 +127,6 @@ fn Scene.begin(mut s: Scene, p: Page) {
     s.needs_window = false
     s.document = view.NOWHERE
     s.elements.clear()
-    s.outside.clear()
     s.changed.clear()
     s.anchors.clear()
     s.placed.clear()
@@ -226,8 +230,10 @@ priv fn Scene.add_neighbors(s: Scene, mut marks: Vec<u32>) {
 /// all looks stay that don't depend on it.
 priv fn Page.turn_to(mut p: Page, window: Window) {
     let holding = [c.holds_in(window) for c in p.sheet.conditions]
-    let is_like = window.scale == p.window.scale && window.is_still == p.window.is_still && holding == p.holding
+    let is_like = window.scale == p.window.scale && window.is_still == p.window.is_still && window.contrast == p.window.contrast
+        && holding == p.holding
     let has_room = p.looks.len() <= MOST && p.sources.len() <= MOST_SOURCES
+    if window.contrast.is_on != p.window.contrast.is_on { p.sort_rules(window.contrast.is_on) }
     p.window = window
     p.holding = move holding
     if p.age == 0 || !is_like || !has_room { p.forget() }
@@ -236,6 +242,12 @@ priv fn Page.turn_to(mut p: Page, window: Window) {
     let known = p.sizes.find_index({ one => one == size }) ?? p.sizes.len()
     if known == p.sizes.len() { p.sizes.push(size) }
     p.size = known.to_u32() + 1
+}
+/// Finds the rules again that could be about the elements of each kind, now that those for a contrast theme count or don't.
+priv fn Page.sort_rules(mut p: Page, has_contrast: bool) {
+    for i in 0..p.kinds.len() {
+        p.kinds[i] = Kind { next: p.kinds[i].next, ..p.sheet.kind(p.kinds[i].tag, p.kinds[i].class, has_contrast) }
+    }
 }
 /// Forgets all looks.
 priv fn Page.forget(mut p: Page) {
@@ -284,7 +296,7 @@ priv fn Page.kind_of(mut p: Page, tag: view.Tag, class: str, before: u32) -> u32
     while p.kind_numbers.len() <= i { p.kind_numbers.push(Map.new()) }
     let number = p.kind_numbers[i].lookup_str(class) ?? {
         let made = p.kinds.len().to_u32()
-        p.kinds.push(p.sheet.kind(tag, class))
+        p.kinds.push(p.sheet.kind(tag, class, p.window.contrast.is_on))
         let _ = p.kind_numbers[i].put(class.clone(), made)
         made
     }
@@ -292,13 +304,13 @@ priv fn Page.kind_of(mut p: Page, tag: view.Tag, class: str, before: u32) -> u32
     number
 }
 
-priv fn Sheet.kind(s: Sheet, tag: view.Tag, class: str) -> Kind {
+priv fn Sheet.kind(s: Sheet, tag: view.Tag, class: str, has_contrast: bool) -> Kind {
     let classes: Vec<u32> = []
     for name in class.split(" ") { if s.names.classes.lookup(name) is .Some(number) { classes.push(number) } }
     let out = Kind { tag, class: class.clone() }
     for i in 0..s.rules.len() {
         let rule = s.rules[i]
-        if !has_part(tag, rule.selector.part) || !could_suit(rule.selector.parts[0], tag, classes) { continue }
+        if rule.for_contrast && !has_contrast || !has_part(tag, rule.selector.part) || !could_suit(rule.selector.parts[0], tag, classes) { continue }
         out.rules.push(i.to_u32())
         out.asks_room = out.asks_room || rule.asks_room
         out.needs_room = out.needs_room || rule.needs_room
@@ -306,7 +318,7 @@ priv fn Sheet.kind(s: Sheet, tag: view.Tag, class: str) -> Kind {
         out.needs_anchors = out.needs_anchors || rule.needs_anchors
     }
     for c in s.concerns.all {
-        if !could_suit(c.who, tag, classes) { continue }
+        if c.for_contrast && !has_contrast || !could_suit(c.who, tag, classes) { continue }
         out.states |= c.states
         if c.tie is .Some(tie) { out.ties.push(tie) }
     }
