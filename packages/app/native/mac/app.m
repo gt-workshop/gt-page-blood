@@ -52,6 +52,9 @@ static GTApp *app;
 - (void)toggleAutomaticDashSubstitution:(NSMenuItem *)item { choose(item.tag); }
 - (void)toggleAutomaticTextReplacement:(NSMenuItem *)item { choose(item.tag); }
 - (void)startSpeaking:(NSMenuItem *)item { choose(item.tag); }
+// The system adds a line of its own for full screen unless it finds one whose action is called like this. The window hears of
+// it as a choice too, because the program has to know.
+- (void)toggleFullScreenMode:(NSMenuItem *)item { choose(item.tag); }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     if (item.tag < 0 || (NSUInteger)item.tag >= allowed.length) return NO;
     // A panel or a question comes first.
