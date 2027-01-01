@@ -26,6 +26,8 @@ delete globalThis.Temporal;
 
 /** Hides some components in one of two documents. */
 let hides;
+/** Whether somebody can drag something out of the document, which one of four doesn't allow. */
+let canDrag;
 /** A component as the app draws it, without what its controls do. */
 const component = (node) => {
   const tag = node.isInline ? 'span' : 'div';
@@ -50,6 +52,7 @@ export async function start(seed, hasRare) {
   const doc = longer(c, randomDocument(c), hasRare);
   const width = 120 + c.below(500);
   if (c.is(0.5)) hides = c;
+  canDrag = !new Chance(seed + 1).is(0.25);
   const said = open(doc, width);
   await Promise.allSettled([...document.images].map((image) => image.decode()));
   return said;
@@ -63,6 +66,12 @@ function open(doc, width) {
       mdx_component: component,
       mdx_span: component,
       google_image: googleImageView,
+    },
+    handleDOMEvents: {
+      dragstart: (_, event) => {
+        if (!canDrag) event.preventDefault();
+        return !canDrag;
+      },
     },
     dispatchTransaction: make,
   });
@@ -261,6 +270,7 @@ export async function look(points = []) {
     atBottom: scrollY + innerHeight > document.documentElement.scrollHeight - 1,
     points: points.map(pointAt),
     hidden: hidden(view.view),
+    canDrag,
     ...texts(view.view),
   };
 }
