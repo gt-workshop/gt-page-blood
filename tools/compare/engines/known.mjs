@@ -1,17 +1,23 @@
 // What is known to differ in one of these engines, and stays. A walk ends there, because the two go on from different places,
 // and doesn't count as one that differs.
-const isOnly = (difference, ...parts) =>
-  difference.parts.every((part) => parts.includes(part));
-
 const KNOWN = [
   {
     engine: 'webkit',
     about:
       'A new folder has the focus. Safari doesn’t focus a button that is clicked, so nothing has it in the original.',
-    is: (difference, original, other) =>
-      isOnly(difference, 'page', 'focus', 'picture') &&
+    parts: ['page', 'focus', 'picture'],
+    is: (original, other) =>
+      original.focus[0] === 'body' && /> button\.folder\b/.test(other.focus[0]),
+  },
+  {
+    engine: 'webkit',
+    about:
+      'The cursor is in a blank version that has come back, as in every blank document. In Safari the original misses it.',
+    parts: ['page', 'focus', 'selection'],
+    is: (original, other, step) =>
+      /"Restore"|Enter|Space/.test(step) &&
       original.focus[0] === 'body' &&
-      /> button\.folder\b/.test(other.focus[0]),
+      other.selection.at(-1) === 'caret in an empty line',
   },
 ];
 
@@ -19,5 +25,7 @@ const KNOWN = [
 export const known = (engine, difference, [original, other]) =>
   KNOWN.find(
     (one) =>
-      one.engine === engine && one.is(difference, original.parts, other.parts)
+      one.engine === engine &&
+      difference.parts.every((part) => one.parts.includes(part)) &&
+      one.is(original.parts, other.parts, original.name)
   )?.about;
