@@ -84,6 +84,8 @@ What is known to differ in one of these engines has its reason in [engines/known
 
 Every night, two of GitHub's machines walk for five minutes each, always somewhere else, and the report has what they found. `gh workflow run compare.yml --ref BRANCH -f engines=5` does only that for a branch.
 
+Those machines run Linux, which moves the edges of letters onto pixels. How far depends on what else a font has, and the new version first loads only parts of its fonts. So [engines/launch.mjs](engines/launch.mjs) turns that off.
+
 ## What is compared
 
 Every pixel, the elements with their classes and attributes, the accessibility tree, the focus, the selection with the place of the caret, what is stored, the title, the address, requests to other machines, messages in the console, what was copied, downloaded files and opened windows. [noise.mjs](noise.mjs) is the one list of what is left out, and why.

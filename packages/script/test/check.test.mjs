@@ -1,5 +1,5 @@
 // Compares the parser with acorn, and `check` with what the original makes of acorn's answers: on every JSX file that is
-// installed, and on random programs and random changes to both. SEED=.. repeats a run, and MORE=10 makes it ten times longer.
+// installed, and on random programs and random changes to both. SEED=.. repeats a run, and TIMES=10 makes it ten times longer.
 import assert from 'node:assert/strict';
 import { globSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -11,7 +11,7 @@ import { change, Programs } from './programs.mjs';
 import { Chance, seed } from './random.mjs';
 import * as trees from './trees.mjs';
 
-const more = Number(process.env.MORE ?? 1);
+const more = Number(process.env.TIMES ?? 1);
 const root = fileURLToPath(new URL('../../..', import.meta.url));
 const paths = globSync(
   ['apps/**/*.{jsx,tsx}', 'node_modules/.pnpm/**/*.{jsx,tsx}'],
