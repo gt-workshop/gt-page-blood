@@ -9,11 +9,18 @@ const ALL = [
   'linux-arm64-deb',
 ];
 
-/** The original has the list in its page, and the new version in its program. */
+/**
+ * The original has the list in its page, and the new version in its program,
+ * right before the address of the picture in the guide. What the fields are
+ * called there is up to the compiler.
+ */
 const withAll = (text) =>
   text
     .replace(/(?<=\bavailable:(?:\$R\[\d+\]=)?)\[\]/, JSON.stringify(ALL))
-    .replaceAll(/(?<=\bthere:\s*)\[\](?=,\s*picture:)/g, JSON.stringify(ALL));
+    .replaceAll(
+      /\[\](?=,\s*\w+:\s*[`'"][^`'"]*\/celsus\b[^`'"]*\.png)/g,
+      JSON.stringify(ALL)
+    );
 
 export async function addInstallers(context, origin) {
   const isIt = ({ origin: from, pathname }) =>
