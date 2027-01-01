@@ -10,7 +10,7 @@ import {
   seed,
   some,
 } from '../../test/random.mjs';
-import { buildFast, library, workspace } from '../../test/program.mjs';
+import { buildFast, workspace } from '../../test/program.mjs';
 import { chrome } from './chrome.mjs';
 
 const demo = workspace(
@@ -48,7 +48,7 @@ fn broken() -> str needs { std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     provide { library.web.Indexed } { library.try_store() ?? "it can't keep documents" }
 }
 `,
-  [...library, 'js', 'library.web']
+  ['library.web']
 );
 const { open, tab, address } = await chrome(
   `export { localDocuments } from './library/storage.ts';

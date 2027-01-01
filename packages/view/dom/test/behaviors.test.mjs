@@ -439,7 +439,7 @@ test('a window opens beside its text and follows it', async () => {
   let at = await placed(page);
   assert.deepEqual(
     [at.left, at.below, at.origin],
-    [0, 8, 'left top 0px'],
+    [0, 8, 'left top'],
     JSON.stringify(at)
   );
   // Scrolling moves it, and so does a text that moves because something above it has changed.
