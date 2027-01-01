@@ -1,0 +1,130 @@
+/// Where a copy of a part of a screen begins and ends. As in Chrome, that isn't always where somebody has selected from and to:
+/// the end of a text is the start of the next one in its line, and the other way round.
+namespace layout
+
+/// Where a copy ends: the first node that isn't in it, the element or the text in which it ends, and whether a paragraph starts
+/// there.
+@derive(Copy)
+struct End { before: u32, within: u32, starts_paragraph: bool }
+
+/// A place in front of an element with other things in it, as the start of the first thing that people see after that.
+fn Copy.settled(c: Copy, spot: Spot) -> Spot {
+    if !c.is_outside(spot) { return spot }
+    for node in spot.node..c.tree.nodes.len().to_u32() { if c.seen_in(node) is .Some(_) { return Spot { node } } }
+    spot
+}
+/// Whether no letter is between two places of the same paragraph. A space at the end of a line doesn't count there.
+fn Copy.is_same_place(c: Copy, a: Spot, b: Spot) -> bool {
+    if a.is_at(b) { return true }
+    let (i, first) = c.runs.lookup(a.node) ?? return false
+    let (same, last) = c.runs.lookup(b.node) ?? return false
+    let text = c.plan.text_in(i) ?? return false
+    let (from, to) = (first.from + a.at, last.from + b.at)
+    i == same && text.lines.text_between(std.num.min(from, to), std.num.max(from, to)).is_empty()
+}
+priv fn Copy.paragraph(c: Copy, spot: Spot) -> Option<Paragraph> { c.plan.paragraph_at(c.looks, c.scene, c.tree, spot) }
+/// The first node that is copied, and whether that is in the next paragraph, because the copy starts at the end of one.
+fn Copy.first_copied(c: Copy) -> Option<(u32, bool)> {
+    let from = c.all.from
+    if c.paragraph(from) is .Some(one) && c.is_same_place(one.whole.to, from) {
+        let next = one.next?
+        return .Some(if c.break_between(from, next) is .Some(node) { (node, false) } else { (next.node, true) })
+    }
+    if c.runs.lookup(from.node) is .Some((_, r)) {
+        if from.at < r.to - r.from { return .Some((from.node, false)) }
+        return .Some((c.next_in_lines(from.node) ?? c.tree.next(from.node), false))
+    }
+    .Some((if from.at == 0 { from.node } else { c.tree.next(from.node) }, false))
+}
+/// The closest node after one that people see in the same lines. What stands in a line like a letter, such as a label, has
+/// lines of its own, and these belong to that line.
+priv fn Copy.next_in_lines(c: Copy, node: u32) -> Option<u32> {
+    let (at, i) = (node + 1, c.lines_of(node)?)
+    loop {
+        while at < c.end_of(c.plan.boxes[i.to_u64()].node) {
+            if c.is_seen_in(at, i) { return .Some(at) }
+            at += 1
+        }
+        i = c.lines_around(i)?
+    }
+}
+/// The closest one before it.
+priv fn Copy.last_in_lines(c: Copy, node: u32) -> Option<u32> {
+    let (at, i) = (node, c.lines_of(node)?)
+    loop {
+        while at > 0 && at - 1 != c.plan.boxes[i.to_u64()].node {
+            at -= 1
+            if c.is_seen_in(at, i) { return .Some(at) }
+        }
+        i = c.lines_around(i)?
+    }
+}
+/// The box with the lines that a text is in, or something that stands there like a letter.
+priv fn Copy.lines_of(c: Copy, node: u32) -> Option<u32> {
+    if c.runs.lookup(node) is .Some((i, _)) { return .Some(i) }
+    c.with_lines(c.plan.box_of(node))
+}
+/// The box with the lines in which something stands that has lines itself.
+priv fn Copy.lines_around(c: Copy, i: u32) -> Option<u32> { c.with_lines(c.plan.boxes[i.to_u64()].up) }
+priv fn Copy.with_lines(c: Copy, own: u32) -> Option<u32> {
+    let up = if own == view.NOWHERE { own } else { c.plan.boxes[own.to_u64()].up }
+    if up != view.NOWHERE && c.plan.text_in(up) is .Some(_) { .Some(up) } else { .None }
+}
+/// The box in which people see a text, the end of a line or something that counts as a letter.
+priv fn Copy.seen_in(c: Copy, node: u32) -> Option<u32> {
+    let (own, is_there) = if c.runs.lookup(node) is .Some((own, r)) { (own, r.to > r.from) } else {
+        let own = c.plan.box_of(node)
+        (own, own != view.NOWHERE && c.plan.is_letter(c.tree, own))
+    }
+    if is_there && !c.style(node).ink.is_hidden { .Some(own) } else { .None }
+}
+priv fn Copy.is_seen_in(c: Copy, node: u32, i: u32) -> bool { c.seen_in(node) is .Some(own) && own >= i && own < c.plan.boxes[i.to_u64()].end }
+/// The `br` that ends a line between two places of the same block. It is copied itself, and nothing stands for it.
+priv fn Copy.break_between(c: Copy, a: Spot, b: Spot) -> Option<u32> {
+    let ((i, from), (same, to)) = (c.runs.lookup(a.node)?, c.runs.lookup(b.node)?)
+    if i != same { return .None }
+    for one in (c.plan.text_in(i)?).runs {
+        if c.tag(one.node) is .Br && one.from >= from.from + a.at && one.to <= to.from + b.at { return .Some(one.node) }
+    }
+    .None
+}
+/// How long a text is in the lines of a screen.
+fn Copy.length_of(c: Copy, text: u32) -> u64 { if c.runs.lookup(text) is .Some((_, r)) { r.to - r.from } else { 0 } }
+/// The end of a copy is behind the last letter before that place in the same lines. Where there is none, it is at the start of
+/// the outermost element that begins there, which comes along with nothing in it unless it is a block.
+fn Copy.end_copied(c: Copy) -> End {
+    let to = c.all.to
+    let starts_paragraph = if c.paragraph(to) is .Some(one) { c.is_same_place(one.whole.from, to) } else { to.at == 0 }
+    let is_text = c.runs.contains(to.node)
+    let (after, around) = (c.tree.next(to.node), if is_text { to.node } else { c.up(to.node) })
+    if to.at > 0 { return End { before: after, within: around, starts_paragraph } }
+    if c.last_in_lines(to.node) is .Some(node) {
+        return End { before: c.tree.next(node), within: if c.runs.contains(node) { node } else { c.up(node) }, starts_paragraph }
+    }
+    let begun = c.begun_by(to.node)
+    if begun != view.NOWHERE { return End { before: begun + 1, within: begun, starts_paragraph } }
+    // Right behind a block, a text comes along without any of its letters.
+    End { before: if is_text { after } else { to.node }, within: around, starts_paragraph }
+}
+/// Whether the last thing that people see between two nodes is a field that no line is around. It is a paragraph of its own,
+/// so the end of that comes along.
+fn Copy.ends_with_field(c: Copy, first: u32, end: u32) -> bool {
+    for i in 0..end - first {
+        let node = end - 1 - i
+        if c.seen_in(node) is .Some(_) { return c.tag(node) is .Input | .Textarea | .Select && c.stands_alone(node) }
+    }
+    false
+}
+/// The outermost element that begins with a node in the same block, or this block itself. [[view.NOWHERE]] when another block is
+/// right before the node.
+priv fn Copy.begun_by(c: Copy, node: u32) -> u32 {
+    let (at, found) = (node, view.NOWHERE)
+    while c.up(at) != view.NOWHERE {
+        let up = c.up(at)
+        for before in up + 1..at { if c.stands_alone(before) { return found } }
+        if c.has_box(up) && !c.style(up).ink.is_hidden { found = up }
+        if c.stands_alone(up) { return found }
+        at = up
+    }
+    found
+}

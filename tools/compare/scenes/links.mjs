@@ -72,6 +72,18 @@ export const scenes = [
     },
   },
   {
+    name: 'a link in a quotation that comes first',
+    stored: {
+      documents: library({
+        content: [quote(p('See the ', link('field notes', NOTES), '.'))],
+      }),
+    },
+    async play({ clickText, capture }) {
+      await clickText('field notes');
+      await capture('shown below it');
+    },
+  },
+  {
     name: 'the caret moves into a link and out again',
     stored: { documents: text() },
     async play({ clickText, press, capture }) {

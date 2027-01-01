@@ -1,6 +1,5 @@
 // Random pages with everything that can have the focus, and somebody who goes through them with the keys and the mouse while
 // the program changes what it shows. What we know to be different stays out:
-// - Areas that scroll keep what is seen in place when something appears above it (`overflow-anchor`).
 // - `details` that the program draws open stay closed once somebody has closed them.
 // - No element asks Tab to come earlier (`tabindex` above 0). None of our pages does, and after a press beside everything or
 //   in `details` Chrome has an order of its own for them.
@@ -21,7 +20,6 @@ import {
 
 const CSS = `
   #page { height: 500px; overflow: auto }
-  * { overflow-anchor: none }
   a { display: block }
   div, a, summary, label { min-height: 12px }
   fieldset { margin: 0; padding: 0; border: 0; min-width: 0 }

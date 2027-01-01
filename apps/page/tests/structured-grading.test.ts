@@ -10,7 +10,11 @@ import { valueRanges } from '../src/grading/values.ts';
 import { readYaml } from '../src/grading/yaml.ts';
 import { makeDocument } from '../src/library/documents.ts';
 import { markdown } from '../src/library/markdown.ts';
-import { defaultSettings as settings } from '../src/library/settings.ts';
+import { defaultSettings } from '../src/library/settings.ts';
+import type { Settings } from '../src/grading/document.ts';
+
+// Turn on every check, including the adverbs that are off by default.
+const settings: Settings = { ...defaultSettings, disabled: [] };
 
 function check(source: string) {
   const doc = parseMarkdown(source, 'mdx')!;

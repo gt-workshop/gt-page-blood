@@ -25,30 +25,39 @@ priv const OPTION: f64 = 10.0
 pub fn Register.put(mut r: Register, move now: Places, window: paint.Rect, scale: f64) {
     r.window = window
     r.scale = scale
-    let Places { nodes: places, sheets } = now
-    for at in 0..r.entries.len() {
-        if r.entries[at].node == view.NOWHERE { continue }
-        let place = places[r.entries[at].node.to_u64()]
-        // One that a screen reader doesn't meet cuts nothing off for it.
-        let holder = place.holder
-        while holder != view.NOWHERE && r.number_of(holder) == view.NOWHERE { holder = places[holder.to_u64()].holder }
-        r.entries[at].place_in_window = Place { at: place.at, holder: r.number_of(holder) }
-    }
-    r.corners = sheets
+    r.put_in(0, move now)
 }
-/// The thing that an element is, or [[view.NOWHERE]].
-fn Register.number_of(r: Register, node: u32) -> u32 {
-    if node == view.NOWHERE { node } else { r.bones[node.to_u64()].number }
+/// The same for a section, whose places are counted from where it begins.
+fn Register.put_in(mut r: Register, slot: u32, move now: Places) {
+    let Places { nodes: places, sheets } = now
+    let bones: view Vec<Bone> = r.sections[slot.to_u64()].bones
+    let found: Vec<(u32, Place)> = []
+    for i in 0..bones.len() {
+        if bones[i].number == view.NOWHERE { continue }
+        // One that a screen reader doesn't meet cuts nothing off for it.
+        let holder = places[i].holder
+        while holder != view.NOWHERE && bones[holder.to_u64()].number == view.NOWHERE { holder = places[holder.to_u64()].holder }
+        found.push((bones[i].number, Place { at: places[i].at, holder: if holder == view.NOWHERE { holder } else { bones[holder.to_u64()].number } }))
+    }
+    for (at, place) in found { r.entries[at.to_u64()].place_in_section = place }
+    r.sections[slot.to_u64()].corners = sheets
 }
 
-/// The thing at an element of the tree that the window showed last, or else the closest one around it.
-pub fn Register.thing_at(r: Register, node: u32) -> u32 {
-    if node == view.NOWHERE { return node }
-    for back in 0..=node {
-        let bone = r.bones[(node - back).to_u64()]
-        if bone.end > node && bone.number != view.NOWHERE { return bone.number }
-    }
-    view.NOWHERE
+/// Where a thing is in the window. What a guest shows moves with it, and is cut off where the guest is.
+fn Register.place(r: Register, at: u32) -> Place {
+    if at == r.notice && r.focus != view.NOWHERE { return r.place(r.focus) }
+    let e: view Entry = r.entries[at.to_u64()]
+    let own = if at == r.guest.whole { Place { at: r.guest.at, ..e.place_in_section } } else { e.place_in_section }
+    if e.section == 0 { return own }
+    let (x, y) = r.corner_of(e.section)
+    let around = if r.guest.whole == view.NOWHERE { view.NOWHERE } else { r.entries[r.guest.whole.to_u64()].place_in_section.holder }
+    Place { at: if own.at == (Place {}).at { own.at } else { own.at.moved(x, y) }, holder: if own.holder == view.NOWHERE { around } else { own.holder } }
+}
+/// Where a section begins in the window.
+fn Register.corner_of(r: Register, slot: u32) -> (f64, f64) {
+    if slot == 0 { return (0.0, 0.0) }
+    let s: view Section = r.sections[slot.to_u64()]
+    (r.guest.at.x + s.x, r.guest.at.y + s.y)
 }
 
 /// The part of a thing that somebody can see. What is scrolled away is a point wide or high, at the edge behind which it is,
@@ -59,11 +68,11 @@ pub fn Register.whole(r: Register, at: u32) -> paint.Rect { r.find(at, false, tr
 
 /// Whether nothing of a thing is scrolled away completely or outside of the window.
 pub fn Register.is_in_sight(r: Register, at: u32) -> bool {
-    let place = r.entries[at.to_u64()].place_in_window
+    let place = r.place(at)
     if place.at.is_empty() || !place.at.shared(r.window).is_empty() {
         let holder = place.holder
         while holder != view.NOWHERE {
-            let around = r.entries[holder.to_u64()].place_in_window
+            let around = r.place(holder)
             if !place.at.is_empty() && place.at.shared(around.at).is_empty() { return false }
             holder = around.holder
         }
@@ -74,7 +83,7 @@ pub fn Register.is_in_sight(r: Register, at: u32) -> bool {
 
 /// What has no place of its own is where the things in it are, or else where the thing around it is, if it can look there.
 priv fn Register.find(r: Register, at: u32, is_cut: bool, looks_around: bool) -> paint.Rect {
-    let place = r.entries[at.to_u64()].place_in_window
+    let place = r.place(at)
     let out = place.at
     if out.is_empty() && looks_around {
         if r.find_inside(at, is_cut) is .Some(inside) { return inside }
@@ -83,7 +92,7 @@ priv fn Register.find(r: Register, at: u32, is_cut: bool, looks_around: bool) ->
     if is_cut {
         let holder = place.holder
         while holder != view.NOWHERE {
-            let around = r.entries[holder.to_u64()].place_in_window
+            let around = r.place(holder)
             out = cut_off(out, around.at)
             holder = around.holder
         }
@@ -109,7 +118,7 @@ priv fn Register.find_inside(r: Register, at: u32, is_cut: bool) -> Option<paint
 }
 priv fn Register.find_around(r: Register, at: u32, is_cut: bool) -> paint.Rect {
     let up = r.parent(at)
-    while up != view.NOWHERE && !has_size(r.entries[up.to_u64()].place_in_window.at) { up = r.parent(up) }
+    while up != view.NOWHERE && !has_size(r.place(up).at) { up = r.parent(up) }
     if up == view.NOWHERE { r.window } else { r.find(up, is_cut, false) }
 }
 
@@ -125,4 +134,20 @@ priv fn cut_off(r: paint.Rect, edges: paint.Rect) -> paint.Rect {
 priv fn beside(from: f64, size: f64, start: f64, room: f64) -> (f64, f64) {
     if from >= start + room { return (start + room - 1.0, 1.0) }
     if from + size <= start { (start, 1.0) } else { (from, size) }
+}
+
+/// The innermost thing at a place in the window, where `at` is the one that the window itself has there. It doesn't know where its
+/// texts are, and nothing about what its guest shows.
+pub fn Register.innermost_at(r: Register, at: u32, x: f64, y: f64) -> u32 {
+    let (found, next) = (at, at)
+    while next != view.NOWHERE {
+        found = next
+        next = view.NOWHERE
+        for one in r.children(found) { if r.is_at(one, x, y) { next = one } }
+    }
+    found
+}
+priv fn Register.is_at(r: Register, at: u32, x: f64, y: f64) -> bool {
+    let e: view Entry = r.entries[at.to_u64()]
+    if e.thing.role is .Text { r.has_letters_at(at, x, y) } else { e.section != 0 && r.seen(at).holds(x, y) }
 }

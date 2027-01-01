@@ -2,18 +2,13 @@
 // and every rule that our stylesheets use.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { Chance } from '../../../../tools/bloodjs/test/chance.mts';
 import { root } from './ours.mjs';
 
 /** Random numbers that are the same for the same seed. */
 export function randomFrom(seed) {
-  let state = seed >>> 0;
-  const next = () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let t = state;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
+  const chance = new Chance(seed);
+  const next = () => chance.next();
   const r = {
     next,
     /** A whole number below `n`. */
@@ -76,7 +71,20 @@ export const LANGUAGES = {
   korean: [
     '모든 인간은 태어날 때부터 자유로우며 그 존엄과 권리에 있어 동등하다.',
   ],
-  thai: ['มนุษย์ทั้งหลายเกิดมามีอิสระและเสมอภาคกันในเกียรติศักดิ์และสิทธิ'],
+  thai: [
+    'มนุษย์ทั้งหลายเกิดมามีอิสระและเสมอภาคกันในเกียรติศักดิ์และสิทธิ ต่างมีเหตุผลและมโนธรรม และควรปฏิบัติต่อกันด้วยเจตนารมณ์แห่งภราดรภาพ',
+    'เด็กๆ ชอบเล่นฟุตบอลในสนามทุกวัน กรุงเทพฯ มี 50 เขต และ iPhone ราคา 1,234.50 บาท (โดยประมาณ)',
+  ],
+  lao: [
+    'ມະນຸດເກີດມາມີສິດເສລີພາບ ແລະ ສະເໝີໜ້າກັນໃນທາງກຽດຕິສັກ ແລະ ທາງສິດດ້ວຍມະນຸດມີສະຕິສຳປັດຊັນຍະ(ຮູ້ດີຮູ້ຊົ່ວ)ແລະມີມະໂນທຳຈື່ງຕ້ອງປະພຶດຕົນຕໍ່ກັນໃນທາງພີ່ນ້ອງ.',
+  ],
+  khmer: [
+    'មនុស្សទាំងអស់ កើតមកមានសេរីភាព និងសមភាព ក្នុងផ្នែកសេចក្ដីថ្លៃថ្នូរនិងសិទ្ធិ។ មនុស្ស មានវិចារណញ្ញាណនិងសតិសម្បជញ្ញៈជាប់ពីកំណើត ហើយគប្បីប្រព្រឹត្ដចំពោះគ្នាទៅវិញទៅមកក្នុងស្មារតីភាតរភាពជាបងប្អូន។',
+  ],
+  burmese: [
+    'လူတိုင်းသည် တူညီ လွတ်လပ်သော ဂုဏ်သိက္ခာဖြင့် လည်းကောင်း၊ တူညီလွတ်လပ်သော အခွင့်အရေးများဖြင့် လည်းကောင်း၊ မွေးဖွားလာသူများ ဖြစ်သည်။',
+    'ကျွန်တော်သည်ကျောင်းတွင်မြန်မာစာကိုသင်ယူနေပါသည်။',
+  ],
   indic: [
     'सभी मनुष्यों को गौरव और अधिकारों के मामले में जन्मजात स्वतन्त्रता और समानता प्राप्त है।',
     'সমস্ত মানুষ স্বাধীনভাবে সমান মর্যাদা এবং অধিকার নিয়ে জন্মগ্রহণ করে।',
@@ -219,6 +227,8 @@ function soup(r, words) {
 /** What may be in the paragraphs, for runs that look for one kind of difference. */
 export const ALL = {
   languages: Object.keys(LANGUAGES),
+  /** Without the lines of our documentation between them. */
+  alone: false,
   odd: true,
   spans: true,
   boxes: true,
@@ -243,7 +253,7 @@ export const NONE = Object.fromEntries(
 
 function textOf(r, kinds) {
   const words = r.of(LINES).split(/\s+/);
-  const choices = [[6, () => r.of(LINES).trim()]];
+  const choices = kinds.alone ? [] : [[6, () => r.of(LINES).trim()]];
   if (kinds.odd)
     choices.push([2, () => soup(r, words)], [0.5, () => r.of(LONG)]);
   if (kinds.languages.length)
@@ -371,7 +381,7 @@ const paintOf = (r) => ({
 
 const LETTERS = new Intl.Segmenter('en', { granularity: 'grapheme' });
 /** Where every letter of a text ends, as people see them. */
-const endsOf = (text) =>
+export const endsOf = (text) =>
   [...LETTERS.segment(text)].map(
     ({ index, segment }) => index + segment.length
   );
@@ -379,10 +389,11 @@ const endsOf = (text) =>
 /** The text in parts: some of it in elements with looks of their own, with boxes and line breaks between. */
 function partsOf(r, kinds, text, look, depth = 0) {
   const parts = [];
-  // Nobody makes half of an emoji bold, or an accent without its letter. Two Arabic letters that are drawn as one have no
-  // edge between them in Chrome when they are in two texts.
+  // Nobody makes half of an emoji bold, or an accent or the vowel of a syllable without its letter. Two Arabic letters that
+  // are drawn as one have no edge between them in Chrome when they are in two texts.
   const ends = endsOf(text).filter(
-    (end) => !/^ل[اأإآ]/.test(text.slice(end - 1))
+    (end) =>
+      !/^ل[اأإآ]/.test(text.slice(end - 1)) && !/^\p{M}/u.test(text.slice(end))
   );
   let from = 0;
   while (from < text.length) {
@@ -437,6 +448,22 @@ const widestSpace = (look, parts) =>
       widthOfSpace
     )
   );
+
+/**
+ * Where Chrome has to know the end of a line exactly, it measures the last letters again without the space behind them. If
+ * an element ends there, it takes the letter spacing of the text around it by mistake, and ours doesn't. So all letters of
+ * such a paragraph are equally far apart.
+ */
+function withOneSpacing(p) {
+  const spans = p.parts.flatMap(({ open }) => open ?? []);
+  const looks = [p.look, ...spans.map(({ look }) => look)];
+  const isExact =
+    !['start', 'left'].includes(p.rules.align) ||
+    [p, ...spans].some(({ marked, paint }) => marked || paint?.stroke);
+  if (isExact && looks.some(({ spacing }) => spacing !== p.look.spacing))
+    for (const look of looks) look.spacing = 0;
+  return p;
+}
 
 /** A paragraph: its width, the rules for all of it, its look, its parts, and what is asked about it. */
 export function paragraphOf(r, kinds = ALL) {
@@ -510,7 +537,7 @@ export function paragraphOf(r, kinds = ALL) {
   for (let n = 0; n < Math.min(boxes.length, 3); n++)
     questions.push({ span: r.of(boxes) });
   const paint = kinds.paint ? { ...paintOf(r), fill: null } : undefined;
-  return {
+  return withOneSpacing({
     width: Math.round(width * 100) / 100,
     paint,
     rules: {
@@ -532,5 +559,5 @@ export function paragraphOf(r, kinds = ALL) {
     look,
     parts,
     questions,
-  };
+  });
 }

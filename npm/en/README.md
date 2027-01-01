@@ -35,7 +35,7 @@ import { Grader } from '@gt-grader/core';
 
 const grader = new Grader({ languages: [en] });
 const { issues } = grader.grade('It was quickly reviewed.');
-issues.map(({ type }) => type); // ['english.passive', 'english.adverb']
+issues.map(({ type }) => type); // ['english.passive']
 ```
 
 ## Define a dialect
@@ -76,13 +76,14 @@ for (const sentence of en.segmenter(text)) {
 
 Pass the original document and one sentence. Each matcher returns `{ type, start, end }` findings. The type matches the qualified code returned by the grader, such as `english.passive`. The grader groups the offsets under `range`.
 
-The nine methods on `en.rules` are `passive`, `adverb`, `complex`, `filler`, `hiddenAction`, `intensifier`, `negativeOrIndirect`, `qualifier` and `weakVerbUse`. To use a subset with the core, pass the selected methods as the language's rules.
+The default checks on `en.rules` are `passive`, `complex`, `filler`, `hiddenAction`, `intensifier`, `negativeOrIndirect`, `qualifier` and `weakVerbUse`. `en.optionalRules` holds `adverb`, which is off by default. To use a subset with the core, pass the selected methods as the language's rules.
 
 ```ts
 import { Grader } from '@gt-grader/core';
 import { en } from '@gt-grader/en';
 
-const { passive, adverb } = en.rules;
+const { passive } = en.rules;
+const { adverb } = en.optionalRules;
 const grader = new Grader({
   languages: [{ ...en, rules: { passive, adverb } }],
 });

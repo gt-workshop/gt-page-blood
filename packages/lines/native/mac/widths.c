@@ -21,6 +21,16 @@ static int32_t change_of(const Face *face, double own, double whole) {
   return (int32_t)lround((whole - own) * face->zoom * 65536.0);
 }
 
+// The same for our fonts. CoreText adds up all that a font says about two letters before it rounds, and HarfBuzz rounds every
+// number of it. That is less than a thousandth of a pixel, but there are many pairs in a line.
+static int32_t exact_change(const Face *face, int32_t change, const CGGlyph *glyphs, const CGSize *own, CFIndex i, CFIndex n) {
+  CFIndex next = i + 1;
+  while (next < n && own[next].width == 0) next++;
+  if (next == n) return change;
+  int32_t exact = kern_of(face->pairs, face->place, face->size, glyphs[i], glyphs[next]);
+  return abs(exact - change) < 64 ? exact : change;
+}
+
 // CoreText draws what nobody sees, such as a joiner, as a space that takes no room.
 static void leave_out_unseen(const Face *face, const CGGlyph *glyphs, CGSize *own, const CGSize *whole, CFIndex n) {
   for (CFIndex k = 0; k < n; k++) {
@@ -81,6 +91,7 @@ static void add_run(const Face *face, CTRunRef run, const Units *units, int32_t 
     CFIndex i = is_leftward ? k : n - 1 - k;
     if (at[i] < first) first = at[i];
     int32_t change = change_of(face, own[i].width, whole[i].width);
+    if (change && face->pairs) change = exact_change(face, change, glyphs, own, i, n);
     // HarfBuzz doesn't move a letter and the sign below it closer to each other.
     if (is_low_vowel(units->units[at[i]]) || (i + 1 < n && is_low_vowel(units->units[at[i + 1]]))) change = 0;
     if (face->has_halves && !is_leftward && k) {

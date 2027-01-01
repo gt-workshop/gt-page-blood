@@ -26,9 +26,10 @@ export function differences(theirs, ours, step) {
   say('focus-visible', theirs.isShown, ours.isShown);
   say('wrong', theirs.wrong, ours.wrong);
   say('open', theirs.open, ours.open);
-  say('log', once(theirs.log), once(ours.log));
+  say('log', heard(theirs.log, step), heard(ours.log, step));
   say('fields', theirs.fields, ours.fields);
   if (theirs.selected !== null) say('selected', theirs.selected, ours.selected);
+  if (step.isMoving) return out;
   for (const kind of ['places', 'scrolled']) {
     const all = new Map(ours[kind].map((one) => [one.id, one]));
     for (const one of theirs[kind]) {
@@ -56,19 +57,26 @@ export function differences(theirs, ours, step) {
   }
   return out;
 }
-/** Chrome can say twice in a row how far something is scrolled, and ours once. */
-const once = (log) =>
-  log.filter((line, i) => !/ Scroll /.test(line) || line !== log[i - 1]);
+/**
+ * What somebody hears after a step. Chrome can say twice in a row how far something is scrolled, and ours once. While a finger
+ * scrolls, both say it as often as they paint. For a movement, and for a menu that a finger asks for, Chrome has a number that
+ * stands for no button.
+ */
+const heard = (log, step) =>
+  log
+    .filter((line, i) => !/ Scroll /.test(line) || line !== log[i - 1])
+    .filter((line) => step.kind !== 'touch' || !/ Scroll /.test(line))
+    .map((line) => line.replace(/^(\S+ \w+) -1 /, '$1 0 '));
 const placeOf = (one) =>
   one ? `${one.x} ${one.y} ${one.w} x ${one.h}` : 'nothing';
 
 /**
  * Where whoever pastes what was copied as HTML gets something else. Chrome copies whole addresses, and a window has none of its
- * own.
+ * own. A page says to a dialog with an attribute where it begins, which means nothing elsewhere.
  */
 const compareMarkup = (theirs, ours, open) =>
   compareCopied(
-    { 'text/html': theirs.markup },
+    { 'text/html': theirs.markup?.replaceAll(' autofocus=""', '') },
     {
       'text/html': ours.markup?.replaceAll(
         ' href="#',
@@ -86,6 +94,8 @@ export function nameOf(step) {
       return `${[...held, step.key].join('+')}${step.phase === 'press' ? '' : ` ${step.phase}`}`;
     case 'mouse':
       return `${[...held, step.what].join('+')} ${step.at} ${step.x} ${step.y}${step.button ? ` button ${step.button}` : ''}${step.clicks > 1 ? ` click ${step.clicks}` : ''}`;
+    case 'touch':
+      return `finger ${step.what} ${step.at} ${step.x} ${step.y} after ${step.ms} ms`;
     case 'show':
       return `show ${step.lines.length}`;
     case 'edit':
@@ -110,7 +120,10 @@ export async function compare(
 ) {
   const found = { sessions: 0, steps: 0, differences: [] };
   const waiting = [...sessions.entries()];
-  const chrome = await openChrome({ bars: sessions.some((one) => one.bars) });
+  const chrome = await openChrome({
+    bars: sessions.some((one) => one.bars),
+    fingers: sessions.some((one) => one.fingers),
+  });
   const work = async () => {
     const page = await chrome.open();
     while (waiting.length > 0) {

@@ -1,6 +1,9 @@
 // A mouse that somebody moves in Chrome, where every event has a time of its own.
+import { isMac } from '../../../typing/test/keys.mjs';
 
 const HELD = { alt: 1, ctrl: 2, meta: 4, shift: 8 };
+/** What somebody holds to select a node, and to drop a copy. */
+const [FOR_NODE, FOR_COPY] = isMac ? ['meta', 'alt'] : ['ctrl', 'ctrl'];
 const modifiersOf = (held) => held.reduce((all, name) => all + HELD[name], 0);
 
 export class Mouse {
@@ -82,7 +85,7 @@ export class Mouse {
  * isn't among it, because GT Page has a menu of its own and keeps it from Chrome.
  */
 export function randomGesture(c, points) {
-  const held = c.pick([[], [], [], [], ['shift'], ['meta']]);
+  const held = c.pick([[], [], [], [], ['shift'], [FOR_NODE]]);
   const [from, to, between] = points;
   const at = ([x, y]) => ({ x, y });
   const events = [];
@@ -107,7 +110,7 @@ export function randomGesture(c, points) {
     from[0] + c.pick([-5, 5, 2, 0, 7]),
     from[1] + c.pick([0, 4, -4, 6, 8]),
   ];
-  const after = c.is(0.2) ? ['alt'] : held;
+  const after = c.is(0.2) ? [FOR_COPY] : held;
   for (const point of [near, ...(c.is(0.5) ? [between] : []), to]) {
     events.push({
       type: 'move',

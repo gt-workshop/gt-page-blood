@@ -46,5 +46,7 @@ struct Face {
 Font *font_at(const char *path, int index);
 // The same one in another weight, if it has several.
 Font *font_in(Font *font, uint32_t weight);
+// The one that the system has for a name, which may be one of another family, or NULL.
+Font *font_called(const char *name);
 // A new one in the size and the style of another.
 Face *face_of(Font *font, const Face *like);

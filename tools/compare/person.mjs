@@ -84,6 +84,14 @@ function focused() {
   return `${element.localName} ${JSON.stringify(name)} at ${box}`;
 }
 
+/** Whether all films have come to a place where they stay. They begin by themselves. Runs in the page. */
+function stands() {
+  return [...document.querySelectorAll('video')].every(
+    ({ error, paused, seeking, currentTime }) =>
+      error || (paused && !seeking && currentTime > 0)
+  );
+}
+
 export function person({
   page,
   devtools,
@@ -459,8 +467,40 @@ export function person({
       await after(options);
     },
 
+    /** Prints the page, and notes which texts are on the paper. The next capture has them. */
+    async print(options) {
+      await page.evaluate(() => {
+        const note = () => (window.__still.paper = document.body.innerText);
+        addEventListener('afterprint', note, { once: true });
+      });
+      await page.pdf({ format: 'A4' });
+      const texts = await page.evaluate(() => window.__still.paper);
+      log.push(`on paper: ${texts.replaceAll(/\s*\n\s*/g, ' · ')}`);
+      await after(options);
+    },
+
     /** Only waits. */
     wait: (ms) => time.pass(ms),
+
+    /**
+     * Waits until no film runs any more and the controls in it stand still. Both go by the browser's own clock, and not by
+     * that of the page.
+     */
+    async watch(options) {
+      const hurry = (playbackRate) =>
+        devtools.send('Animation.setPlaybackRate', { playbackRate });
+      const rest = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      await hurry(1);
+      const started = performance.now();
+      while (!(await page.evaluate(stands))) {
+        if (performance.now() - started > PATIENCE)
+          throw new Error('The film never ends');
+        await rest(50);
+      }
+      await rest(700);
+      await hurry(0);
+      await after(options);
+    },
 
     /** Comes before a picture: nothing looks touched any more, and the page is calm. */
     async calm() {

@@ -42,7 +42,7 @@ fn take(mut s: page.State, a: Act, mut last: u32) -> Vec<str> {
         }
         "use" => use_control(mut s, a)
         "key" => {
-            let found = page.editor.press(mut s, doc.KeyPress { key: a.key.clone() }, { _ => false }, { _ => .None })
+            let found = page.editor.press(mut s, doc.KeyPress { key: a.key.clone() }, { _ => false }, { _, _ => .None })
             if move found is .Some(msg) { tell(mut s, move msg) } else { ["nothing"] }
         }
         "button" => tell(mut s, .Editor(.Tool(.Mdx)))

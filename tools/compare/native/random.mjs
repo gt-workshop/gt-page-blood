@@ -93,16 +93,17 @@ export const followed = (scene, notes) => ({
   },
 });
 
-const isAlike = (a, b, scale) =>
+/** Whether nobody would see a difference between two moments. */
+export const looksAlike = (a, b, scale) =>
   !comparePlaces(a.places, b.places).said.length &&
   (a.message ?? '') === (b.message ?? '') &&
   areFew(comparePictures(a.picture, b.picture, { scale }).areas);
 
 /** The first moment that somebody would notice, or the one after the last if one of both stopped there. */
-export function firstDifference(original, native, scale) {
+export function firstDifference(original, native, isAlike) {
   const { captures } = original;
   const at = captures.findIndex(
-    (one, i) => !native.captures[i] || !isAlike(one, native.captures[i], scale)
+    (one, i) => !native.captures[i] || !isAlike(one, native.captures[i])
   );
   if (at >= 0) return at;
   return original.failure || native.failure ? captures.length : undefined;

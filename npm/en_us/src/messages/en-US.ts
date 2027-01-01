@@ -1,7 +1,7 @@
 import type { en } from '@gt-grader/en';
 
 type IssueCode =
-  | `english.${keyof typeof en.rules}`
+  | `english.${keyof typeof en.rules | keyof typeof en.optionalRules}`
   | 'difficulty.hard'
   | 'difficulty.veryHard';
 

@@ -38,6 +38,9 @@ static void load(void) {
   is_loaded = true;
 }
 
+// What `ui` says, where there is a window of it: its number in X11. Wayland has none that others could use.
+__attribute__((weak)) uint64_t blood_linux_x11_window(void);
+
 static const char PORTAL[] = "org.freedesktop.portal.Desktop", PLACE[] = "/org/freedesktop/portal/desktop";
 
 // What `how` adds up, as `system.blood` says.
@@ -115,7 +118,10 @@ uint64_t gt_panel_open(uint32_t how, const uint8_t *title, size_t title_size, co
   FILE *out = own_name && last ? open_memstream(&p->question, &size) : NULL;
   if (out) {
     const char *usual = how & SAVE ? "Save File" : how & MANY ? "Open Files" : "Open File";
-    fputs("('', ", out);
+    // The panel stays in front of the window that it belongs to.
+    uint64_t window = blood_linux_x11_window ? blood_linux_x11_window() : 0;
+    if (window) fprintf(out, "('x11:%llx', ", (unsigned long long)window);
+    else fputs("('', ", out);
     if (title_size) quote(out, title, title_size);
     else quote(out, (const uint8_t *)usual, strlen(usual));
     fprintf(out, ", {'handle_token': <'%s'>, 'modal': <true>", p->token);

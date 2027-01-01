@@ -2,7 +2,7 @@
 import { below, pick } from '../../../../chatgpt/test/random.mjs';
 
 const SENTENCES = [
-  'We quickly left.',
+  'We really left.',
   'They quickly left the house.',
   'It is a very small bridge.',
   'The bridge was built by the town.',
@@ -26,7 +26,7 @@ const WORDS = [
   'We',
 ];
 const DATA = {
-  json: '{\n  "title": "We quickly left.",\n  "id": "a-b",\n  "count": 12\n}',
+  json: '{\n  "title": "We really left.",\n  "id": "a-b",\n  "count": 12\n}',
   yaml: 'title: It was very cold.\nitems:\n  - The bridge was built by the town.\n  - a-b',
   js: 'const quickly = very;',
 };
@@ -57,7 +57,7 @@ const BLOCKS = [
     paragraph(
       text('See '),
       text('quickly', 'code'),
-      text(' and we quickly left.')
+      text(' and we really left.')
     ),
   () => paragraph(),
   () => ({ type: 'heading', attrs: { level: 2 }, content: [text(prose(1))] }),
@@ -79,7 +79,7 @@ export const someDocument = (isLong) => ({
   content: [
     ...some(5, () => pick(BLOCKS)()),
     ...(isLong
-      ? [paragraph(text(Array(45).fill('We quickly left.').join(' ')))]
+      ? [paragraph(text(Array(45).fill('We really left.').join(' ')))]
       : []),
   ],
 });

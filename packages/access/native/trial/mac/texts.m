@@ -107,12 +107,15 @@ static uint64_t mixed(uint64_t a, uint64_t b) {
     NSMutableDictionary *out = [[self told:range] mutableCopy];
     out[@"role"] = [element accessibilityAttributeValue:@"AXRole"] ?: NSNull.null;
     out[@"ends"] = [self ends:range];
-    if ([[element accessibilityAttributeValue:@"AXChildren"] count] == 0) {
-        id value = [element accessibilityAttributeValue:@"AXValue"];
-        if ([value isKindOfClass:NSString.class]) out[@"inside"] = [self inside:element length:[value length]];
+    id value = [element accessibilityAttributeValue:@"AXValue"];
+    BOOL is_leaf = [[element accessibilityAttributeValue:@"AXChildren"] count] == 0;
+    if ([value isKindOfClass:NSString.class] && (is_leaf || [out[@"role"] isEqual:@"AXTextArea"]))
+        out[@"inside"] = [self inside:element length:[value length]];
+    if (is_leaf) {
         NSMutableDictionary *places = [NSMutableDictionary dictionary];
         id marker = start_of(range), last = nil;
-        for (NSUInteger i = 0; marker && i <= length.unsignedIntegerValue; i++) {
+        // What each answer leaves behind is given back at once. A long page would fill the memory with it otherwise.
+        for (NSUInteger i = 0; marker && i <= length.unsignedIntegerValue; i++) @autoreleasepool {
             if (mixed(number, i) % self.every == 0) {
                 NSMutableDictionary *about = [[self about:marker of:element] mutableCopy];
                 about[@"where"] = [self where:marker];
@@ -147,7 +150,7 @@ static uint64_t mixed(uint64_t a, uint64_t b) {
     out[@"in sight"] = [self search:self.page with:@{ @"AXSearchKey": @"AXAnyTypeSearchKey", @"AXVisibleOnly": @YES }];
     out[@"text"] = [self search:self.page with:@{ @"AXSearchKey": @"AXAnyTypeSearchKey", @"AXSearchText": @"E" }];
     NSUInteger count = self.elements.count;
-    for (NSUInteger i = 1; i < count; i++) {
+    for (NSUInteger i = 1; i < count; i++) @autoreleasepool {
         if (mixed(i, 7) % (count / 12 + 1)) continue;
         id start = self.elements[i], up = [start accessibilityAttributeValue:@"AXParent"];
         for (NSString *way in @[ @"Next", @"Previous" ]) {
@@ -185,7 +188,7 @@ NSDictionary *gt_probe_texts(id page, uint64_t every) {
                                           valueOptions:NSPointerFunctionsStrongMemory];
     texts.out = [NSMutableDictionary dictionary];
     [texts find:page];
-    for (NSUInteger i = 0; i < texts.elements.count; i++) [texts askAbout:i];
+    for (NSUInteger i = 0; i < texts.elements.count; i++) @autoreleasepool { [texts askAbout:i]; }
     NSMutableDictionary *own = [NSMutableDictionary dictionary];
     for (NSString *name in @[ @"AXStartTextMarker", @"AXEndTextMarker" ]) own[name] = [texts where:[page accessibilityAttributeValue:name]];
     own[@"AXSelectedTextMarkerRange"] = [texts ends:[page accessibilityAttributeValue:@"AXSelectedTextMarkerRange"]];

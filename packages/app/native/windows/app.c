@@ -17,7 +17,7 @@ void *blood_win_hwnd_for_host(uint64_t window);
 void blood_win_wake_ui(void);
 void blood_ui_wait(uint64_t ms);
 uint64_t blood_ui_set_visible(uint64_t window, uint64_t visible);
-// In settings.c: colors and devices may be different now.
+// In settings.c: colors, devices and the size of text may be different now.
 void gt_app_look_again(void);
 
 #define COUNT(array) (sizeof(array) / sizeof *(array))
@@ -53,7 +53,7 @@ static size_t chosen_count;
 static uint8_t allowed[256];
 
 void gt_app_wake(void) { blood_win_wake_ui(); }
-// The app says nothing about what is below the pointer yet.
+// Our window shows by itself what there is to say about what is below the pointer. See `Screen.show_tips`.
 void gt_app_hint(uint64_t window, const uint8_t *text, size_t size) { (void)window, (void)text, (void)size; }
 
 // Only a Mac puts something in the place of a word, and has a bubble for that.
@@ -62,6 +62,17 @@ void gt_app_suggest(uint64_t window, const uint8_t *text, size_t size, double x,
 }
 int32_t gt_app_said(uint64_t window) { return (void)window, 0; }
 bool gt_app_withdraw(uint64_t window) { return (void)window, true; }
+
+// Only a Mac hands what is selected to other programs, and has a dictionary and a voice for every app.
+void gt_app_serve(uint64_t window, bool has_text, bool takes_text) { (void)window, (void)has_text, (void)takes_text; }
+void gt_app_give(uint64_t window, const uint8_t *text, size_t size) { (void)window, (void)text, (void)size; }
+int64_t gt_app_returned(uint64_t window) { return (void)window, -1; }
+void gt_app_take(uint64_t window, uint8_t *out, size_t room) { (void)window, (void)out, (void)room; }
+bool gt_app_looked_up(uint64_t window, double *out, size_t room) { return (void)window, (void)out, (void)room, false; }
+void gt_app_define(uint64_t window, const uint8_t *text, size_t size, double points, double x, double y) {
+    (void)window, (void)text, (void)size, (void)points, (void)x, (void)y;
+}
+void gt_app_speak(const uint8_t *text, size_t size) { (void)text, (void)size; }
 int64_t gt_app_next(void) {
     if (!chosen_count) return -1;
     int64_t line = chosen[0];
@@ -171,6 +182,8 @@ static LRESULT CALLBACK hear(HWND window, UINT message, WPARAM one, LPARAM two) 
         ((MINMAXINFO *)two)->ptMinTrackSize = (POINT){(LONG)(least_width * scale), (LONG)(least_height * scale)};
         return result;
     }
+    // Windows doesn't tell everybody about a new size of text, but whoever chooses one comes back to this window.
+    case WM_ACTIVATE:
     case WM_SYSCOLORCHANGE:
     case WM_SETTINGCHANGE:
     case WM_DEVICECHANGE: gt_app_look_again(); break;
@@ -258,6 +271,8 @@ void gt_app_front(uint64_t number) {
 }
 // Nobody does while it is in the taskbar.
 bool gt_app_is_seen(uint64_t number) { return !IsIconic(blood_win_hwnd_for_host(number)); }
+// Only videos ask for that, and nobody plays them here yet.
+bool gt_app_fills_screen(uint64_t number) { return (void)number, false; }
 // Whether the computer has a connection.
 bool gt_app_is_online(void) {
     DWORD kind;
@@ -273,6 +288,15 @@ bool gt_app_glides(void) { return !gt_app_keeps_still(); }
 // Bars for what is scrolled always stay here. A press beside the piece of one goes by a page.
 bool gt_app_keeps_bars(void) { return true; }
 bool gt_app_bars_jump(void) { return false; }
+// How long the cursor in a text can be seen and then can't, in milliseconds, or 0 when it doesn't blink. Windows doesn't say
+// when that changes.
+double gt_app_blink(void) {
+    UINT time = GetCaretBlinkTime();
+    return time == INFINITE ? 0 : time ? time : 500;
+}
+// Chromium has its own colors for what is selected here.
+uint32_t gt_app_selected(bool is_dark) { return (void)is_dark, 0; }
+uint32_t gt_app_selected_behind(bool is_dark) { return (void)is_dark, 0; }
 void gt_app_minimize(uint64_t number) { ShowWindow(blood_win_hwnd_for_host(number), SW_MINIMIZE); }
 void gt_app_maximize(uint64_t number) {
     HWND window = blood_win_hwnd_for_host(number);

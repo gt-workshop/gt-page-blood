@@ -29,7 +29,6 @@ for (const { type, range } of issues) {
   console.log(type, text.slice(range.start, range.end));
 }
 // english.passive was quickly reviewed
-// english.adverb quickly
 ```
 
 ## gt.page: Open-source, AI-native word processor
@@ -44,10 +43,10 @@ gt.page and `gt-grader` are written in [Blood](https://blood-lang.org), a langua
 
 ### Run gt.page locally
 
-You need a Mac with Apple silicon, macOS 15 or later and the Xcode Command Line Tools, or Linux with Clang 19 or later and the development files of Fontconfig, FreeType and HarfBuzz. Install Node.js 26.15.1, pnpm 12.29.0 and Blood, then run these commands from the repository root.
+You need a Mac with Apple silicon, macOS 15 or later and the Xcode Command Line Tools, or Linux with Clang 19 or later and the development files of Fontconfig, FreeType and HarfBuzz. Install Node.js 26.15.1 and pnpm 12.29.0, then run these commands from the repository root. The first one installs the version of Blood that we use.
 
 ```sh
-curl -fsSL https://blood-lang.org/install.sh | sh
+curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.28
 pnpm install --frozen-lockfile
 pnpm dev:web
 ```
@@ -86,4 +85,4 @@ The first version of gt.page is written in TypeScript with React, ProseMirror an
 
 ## License
 
-All original gt.page code and documentation are available under the [MIT License](LICENSE.md). The bundled Katagami fonts retain their [SIL Open Font License](apps/page/public/fonts/Katagami-OFL.txt), also included in [the docs app](apps/docs/public/Katagami-OFL.txt).
+All original gt.page code and documentation are available under the [MIT License](LICENSE.md). The bundled Katagami fonts retain their [SIL Open Font License](apps/page/public/fonts/Katagami-OFL.txt), also included in [the docs app](apps/docs/public/Katagami-OFL.txt). The apps find words in Chinese, Japanese, Thai, Lao, Khmer and Burmese with the dictionaries of Unicode's ICU, which have [licenses of their own](packages/segments/dictionaries/LICENSE).

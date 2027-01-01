@@ -16,10 +16,13 @@ const LENGTH = 60;
 /** How many styles of an element a sentence names. */
 const MOST = 4;
 
-/** Attributes that say nothing by themselves. This one does, to the program that reads it. */
-const SILENT = [...noise.attributes, ...noise.references, 'style'].filter(
-  (name) => name !== 'data-pm-slice'
-);
+/** Attributes that say nothing by themselves. Which button of a dialog has the focus first is no part of what it says. */
+const SILENT = [
+  ...noise.attributes,
+  ...noise.references,
+  ...['style', 'autofocus'],
+  // This one does say something, to the program that reads it.
+].filter((name) => name !== 'data-pm-slice');
 
 /** Runs in an empty page: in which ways one HTML isn't there what the other is, as sentences. */
 function compareThere({ theirs, ours, silent, generated, follows, most }) {
@@ -47,8 +50,11 @@ function compareThere({ theirs, ours, silent, generated, follows, most }) {
     const [x, y, outerX, outerY] = [a, b, a.parentNode, b.parentNode].map(
       (node) => getComputedStyle(node)
     );
+    // Nothing of a length is nothing, in whatever that is measured.
     const values = (name) =>
-      [x, y, outerX, outerY].map((style) => style.getPropertyValue(name));
+      [x, y, outerX, outerY].map((style) =>
+        style.getPropertyValue(name).replaceAll(/\b0%/g, '0px')
+      );
     const wrong = [...x].filter((name) => {
       if (follows.includes(name)) return false;
       const [should, is, outerShould, outerIs] = values(name);

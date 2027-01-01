@@ -6,6 +6,8 @@ pub struct Mouse {
     pub x: f64 = 0.0
     pub y: f64 = 0.0
     pub is_here: bool = false
+    /// Whether a finger has put it there, which taps or holds.
+    is_finger: bool = false
     pub held: view.Held = .{}
     /// The innermost element below it, or the one that has caught it.
     pub over: u32 = view.NOWHERE
@@ -20,20 +22,24 @@ pub struct Mouse {
     can_click: Option<u32> = .None
     /// The element that hears all that the mouse does until the button is released. See [[view.Command.Capture]].
     catcher: u32 = view.NOWHERE
-    /// How many times somebody has clicked in the same place, and where and when that was.
+    /// How many times somebody has clicked in the same place, and where, when and how that was.
     pub clicks: u32 = 0
     clicked_at: f64 = 0.0
     clicked_x: f64 = 0.0
     clicked_y: f64 = 0.0
+    clicked_button: u8 = 0
+    clicked_held: view.Held = .{}
     /// How long the button was down before the mouse moved.
     waited: Option<f64> = .None
     /// Whether the element below the button can't be dragged any more until the button goes down again.
     is_drag_refused: bool = false
 }
 
-/// Two clicks belong together when there is less time between them, in milliseconds, and less room, in points.
+/// Two clicks belong together when there is not more time between them, in milliseconds, and not more room, in points of the
+/// system. More than three in a row count as three.
 priv const CLICK_TIME: f64 = 500.0
-priv const CLICK_ROOM: f64 = 4.0
+priv const CLICK_ROOM: f64 = 2.0
+priv const MOST_CLICKS: u32 = 3
 
 /// The number that browsers have for the mouse, in contrast to fingers.
 priv const MOUSE: i32 = 1
@@ -42,6 +48,7 @@ fn Screen.move_mouse(mut s: Screen, x: f64, y: f64, held: view.Held) {
     s.mouse.x = x
     s.mouse.y = y
     s.mouse.is_here = true
+    s.mouse.is_finger = false
     s.mouse.held = held
     if s.holds_bar() { return s.pull_bar() }
     let _ = s.look_below()
@@ -54,23 +61,39 @@ fn Screen.take_mouse_away(mut s: Screen) {
     let _ = s.look_below()
 }
 
-fn Screen.press_mouse(mut s: Screen, button: u8) {
-    let m = s.mouse.clone()
-    let is_near = std.f64.abs(m.x - m.clicked_x) < CLICK_ROOM && std.f64.abs(m.y - m.clicked_y) < CLICK_ROOM
-    let goes_on = is_near && s.now - m.clicked_at < CLICK_TIME
-    s.mouse.clicks = if goes_on { m.clicks + 1 } else { 1 }
-    s.mouse.clicked_at = s.now
-    s.mouse.clicked_x = m.x
-    s.mouse.clicked_y = m.y
-    s.mouse.button = .Some(button)
-    s.mouse.pressed = m.over
-    s.mouse.can_click = .Some(m.over)
-    s.mouse.waited = .None
-    s.mouse.is_drag_refused = false
-    s.spoil(.Looks)
+/// `counted` is how many clicks came one after the other with this one, for a system that says so.
+fn Screen.press_mouse(mut s: Screen, button: u8, counted: Option<u32>) {
+    let clicks = counted ?? if s.is_next_click(button) { std.num.min(s.mouse.clicks + 1, MOST_CLICKS) } else { 1 }
+    s.stop_sliding()
+    s.mouse.is_finger = false
+    s.hold_button(button, clicks)
     s.tell_mouse(.PointerDown, button)
     s.press_bar(button)
 }
+/// A button goes down where the mouse is, as the last one of so many clicks.
+fn Screen.hold_button(mut s: Screen, button: u8, clicks: u32) {
+    s.mouse.clicks = clicks
+    s.mouse.clicked_at = s.now
+    s.mouse.clicked_x = s.mouse.x
+    s.mouse.clicked_y = s.mouse.y
+    s.mouse.clicked_button = button
+    s.mouse.clicked_held = s.mouse.held
+    s.mouse.button = .Some(button)
+    s.mouse.pressed = s.mouse.over
+    s.mouse.can_click = .Some(s.mouse.over)
+    s.mouse.waited = .None
+    s.mouse.is_drag_refused = false
+    s.spoil(.Looks)
+}
+/// Whether a press goes on with the clicks before it. Chromium says so on Windows and Linux, in its `ui/events/event.cc`.
+priv fn Screen.is_next_click(s: Screen, button: u8) -> bool {
+    let m = s.mouse
+    let zoom = s.window.zoom
+    let is_near = apart(m.x * zoom, m.clicked_x * zoom) <= CLICK_ROOM && apart(m.y * zoom, m.clicked_y * zoom) <= CLICK_ROOM
+    !m.is_finger && is_near && s.now - m.clicked_at <= CLICK_TIME && m.clicked_button == button && m.clicked_held == m.held
+}
+/// How many whole points are between two places.
+priv fn apart(a: f64, b: f64) -> f64 { std.f64.abs(a.floor() - b.floor()) }
 
 fn Screen.release_mouse(mut s: Screen, button: u8) {
     if s.mouse.button != .Some(button) { return }
@@ -103,7 +126,7 @@ fn Screen.click_after(mut s: Screen, released: u32) needs { lines.Measure } {
     if s.is_off(target) { return }
     let click = s.told(0, s.part_around(target))
     s.tell(Happened { at: target, kind: .Click, event: .Pointer(s.pointer(.Click, 0)), guest: s.guest_around(target), input: .Some(.Click(click)) })
-    if s.mouse.clicks % 2 == 0 { s.tell(Happened { at: target, kind: .DoubleClick, event: .Pointer(s.pointer(.DoubleClick, 0)) }) }
+    if s.mouse.clicks == 2 { s.tell(Happened { at: target, kind: .DoubleClick, event: .Pointer(s.pointer(.DoubleClick, 0)) }) }
 }
 
 /// Lets an element hear all that the mouse does until its button is released.
@@ -137,6 +160,8 @@ priv fn Screen.take_below(mut s: Screen) -> bool {
         entered.push(at)
         at = s.around(at)
     }
+    // Of a finger, the page hears that by itself.
+    if s.mouse.is_finger { entered.clear() }
     while entered.try_pop() is .Some(one) { s.tell(Happened { at: one, kind: .PointerEnter, event: .Pointer(s.pointer(.PointerEnter, 0)) }) }
     let guest = s.guest_around(before)
     if guest != view.NOWHERE && s.mouse.button is .None && s.guest_around(found) != guest { s.ask(guest, .Leave) }
@@ -180,19 +205,23 @@ fn Screen.tell_mouse(mut s: Screen, kind: view.Event.Kind, button: u8) {
         _ => .None
     }
     let hears = if input is .Some(_) { guest } else { view.NOWHERE }
-    s.tell(Happened { at, kind, event: move event, guest: hears, input: move input })
+    // The page has heard of the finger itself that it has left.
+    let is_stopped = s.mouse.is_finger && kind is .PointerUp
+    if is_stopped && hears != view.NOWHERE && input is .Some(up) { s.ask(hears, up.clone()) }
+    s.tell(Happened { at, kind, event: move event, guest: hears, input: move input, is_stopped })
 }
 /// The mouse as a guest hears of it.
-priv fn Screen.told(s: Screen, button: u8, move within: str) -> Pointer {
+fn Screen.told(s: Screen, button: u8, move within: str) -> Pointer {
     let m = s.mouse
-    Pointer { x: m.x, y: m.y, button, held: m.held, clicks: m.clicks, is_pressed: m.button is .Some(_), within: move within }
+    Pointer { x: m.x, y: m.y, button, held: m.held, clicks: s.clicks_on(m.over), is_pressed: m.button is .Some(_), within: move within }
 }
 /// The mouse as an event tells of it. Only the newer ones of browsers know parts of points.
-priv fn Screen.pointer(s: Screen, kind: view.Event.Kind, button: u8) -> view.Pointer {
+fn Screen.pointer(s: Screen, kind: view.Event.Kind, button: u8) -> view.Pointer {
     let m = s.mouse
     let is_whole = kind is .Click | .DoubleClick | .ContextMenu | .MouseDown | .MouseMove
     let (x, y) = if is_whole { (m.x.floor(), m.y.floor()) } else { (m.x, m.y) }
-    view.Pointer { x, y, button, held: m.held, id: MOUSE }
+    let by = if m.is_finger && kind is .Click | .ContextMenu { s.touch.first } else { view.Pointer { id: MOUSE } }
+    view.Pointer { x, y, button, held: m.held, id: by.id, touch: by.touch }
 }
 
 /// The guest that an element is in, or that it is.

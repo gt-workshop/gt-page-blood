@@ -30,7 +30,7 @@ export class NativeWindow {
   /**
    * `home` is the folder with what belongs to the person, see ./home.mjs, and `world` the address of a ./world.mjs. `scale`
    * is how many pixels the window has to a point, `hasBars` says whether its scroll bars stay, and `media` what the system
-   * prefers.
+   * prefers. If it `isHeard`, the person uses a screen reader.
    */
   constructor({
     program,
@@ -42,6 +42,7 @@ export class NativeWindow {
     hasBars,
     isSafe,
     media = {},
+    isHeard,
   }) {
     const { contrast, still } = preferred(media);
     this.child = spawn(
@@ -53,6 +54,7 @@ export class NativeWindow {
         `--contrast=${contrast}`,
         ...(still ? ['--still'] : []),
         ...(isSafe ? ['--safe'] : []),
+        ...(isHeard ? ['--heard'] : []),
       ],
       { env: { ...process.env, TZ: 'America/New_York' } }
     );

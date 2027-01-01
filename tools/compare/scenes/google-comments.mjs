@@ -66,6 +66,10 @@ const quiet = file('river', 'Rivers', [
   line('The river was high in March.'),
   line('The boats stayed in.'),
 ]);
+/** More lines than fit into the window. Some of them only just fit into one line of the page. */
+const miles = Array.from({ length: 40 }, (_, i) =>
+  line(`Mile ${i + 1} is ${'very '.repeat(i % 20)}long.`)
+);
 const scene = begin([rivers], { documents: few() });
 const calm = { files: [quiet] };
 
@@ -240,6 +244,34 @@ export const scenes = [
         file('river', 'Rivers', lines, {
           comments: [comment('boats', 'Ada Park', 'All of them?')],
         }),
+      ],
+    }
+  ),
+  scene(
+    'from the text far down to a comment',
+    async (person) => {
+      // This opens the panel, which leaves the text less room. Lines end somewhere else then.
+      await person.clickText('the bridge', inText);
+      await person.capture('it stays in sight');
+    },
+    {
+      files: [
+        file(
+          'river',
+          'Rivers',
+          [
+            ...miles,
+            line(['After these comes ', about('the bridge', 'bridge'), '.']),
+            ...miles,
+          ],
+          {
+            comments: [
+              comment('bridge', 'Ada Park', 'Is it old?', {
+                quote: 'the bridge',
+              }),
+            ],
+          }
+        ),
       ],
     }
   ),

@@ -9,11 +9,14 @@ priv fn Trial.was_laid_out(t: Trial, number: u64) -> bool {
     v.paper.block_at(t.start_of(number)) is .Some(f) && v.paper.body(f.id) is .Some(_)
 }
 
-/// Lets the view measure what is selected, and says whether anything about that is new.
-priv fn Trial.has_new_sizes(mut t: Trial) -> bool needs { lines.Measure } {
-    t.raw.desk.state.view.measure_selected(t.raw.desk.state.pool, mut t.raw.screen)
-    t.raw.desk.state.view.has_new_sizes()
+/// Whether the view can say something else about sizes than when somebody asked this last.
+priv fn Trial.has_new_sizes(mut t: Trial) -> bool { t.raw.desk.state.view.has_new_sizes(t.raw.screen) }
+/// How large the text at a position is, in points, or 0 if that isn't known.
+priv fn Trial.size_at(mut t: Trial, pos: u64) -> f64 needs { lines.Measure } {
+    t.raw.desk.state.view.usual_size(t.raw.desk.state.pool, mut t.raw.screen, pos) ?? 0.0
 }
+/// For how many blocks and texts the view knows that.
+priv fn Trial.known(t: Trial) -> u64 { if t.raw.desk.state.view.sizes is .Some(s) { s.found.len() } else { 0 } }
 
 test "letters that are far away or hidden are as large as the stylesheet says" {
     provide { view.native.Unseen } {
@@ -25,7 +28,7 @@ test "letters that are far away or hidden are as large as the stylesheet says" {
         assert t.has_new_sizes() && !t.has_new_sizes()
         // The text in the quote starts one further, and an empty paragraph has only its own place.
         let places = [t.start_of(0) + 1, t.start_of(1) + 2, t.start_of(50) + 1, t.start_of(62) + 1, t.start_of(63), t.start_of(64) + 1]
-        let sizes = ["${t.raw.desk.state.view.usual_size(t.raw.screen, at) ?? 0.0}" for at in places]
+        let sizes = ["${t.size_at(at)}" for at in places]
         assert std.text.join(sizes, " ") == "15.0 24.0 15.0 9.0 15.0 15.0"
         assert !t.was_laid_out(50)
     }
@@ -38,7 +41,7 @@ test "letters get another size with the class of a component, whenever somebody 
             let pos = t.start_of(0) + 2
             t.raw.desk.state.view.shown.selection = .Text { anchor: pos, head: pos }
             assert t.has_new_sizes()
-            let usual = t.raw.desk.state.view.usual_size(t.raw.screen, pos)
+            let before = t.size_at(pos)
             let note = t.raw.desk.state.view.components(t.raw.desk.state.pool)[0].id
             // Until the window has laid everything out again, letters are as large as before.
             let element = t.raw.screen.named("document")
@@ -46,11 +49,58 @@ test "letters get another size with the class of a component, whenever somebody 
             assert t.raw.screen.is_settled() == is_settled
             assert t.raw.desk.state.view.dress(note, doc.native.paper.Dress { class: "small" })
             t.raw.desk.state.view.fit_again(t.raw.desk.state.pool, mut t.raw.screen)
-            let _ = t.has_new_sizes()
+            let _ = (t.has_new_sizes(), t.size_at(pos))
             t.step(0)
             let is_new = t.has_new_sizes()
-            assert usual == .Some(15.0) && t.raw.desk.state.view.usual_size(t.raw.screen, pos) == .Some(9.0)
+            assert before == 15.0 && t.size_at(pos) == 9.0
             assert is_new == !is_settled
+        }
+    }
+}
+test "nobody asks for looks that the styles have forgotten, before the document is laid out again" {
+    provide { view.native.Unseen } {
+        let .Some(t) = open_around(SIZES, "one|last") else { return std.test.skip("There are no windows here") }
+        t.step(0)
+        let pos = t.start_of(1) + 1
+        t.choose(.Text { anchor: pos, head: pos })
+        let _ = t.raw.screen.window.ui.post_event(ui.engine.EV_MOVE, 0, 16 * 16, 50 * 16)
+        t.step(0)
+        t.raw.screen.keep_still(true)
+        t.raw.screen.settle()
+        assert !t.raw.desk.state.view.elements_at(t.raw.screen, 16.0, 50.0).is_empty()
+        t.raw.desk.state.view.follow_mouse(t.raw.desk.state.pool, mut t.raw.screen)
+        // Whoever asks now learns nothing, and hears of it again once there is something.
+        assert t.has_new_sizes() && t.size_at(pos) == 0.0
+        assert t.raw.desk.state.view.cursor_now(t.raw.screen) is .None
+        t.step(0)
+        assert t.has_new_sizes() && t.size_at(pos) == 15.0
+        assert t.raw.desk.state.view.cursor_now(t.raw.screen) is .Some(_)
+    }
+}
+test "only as much of what is selected is looked at as somebody asks for, and nothing twice" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        // A paragraph with eight letters takes ten text units.
+        let text = std.text.join(["line ${100 + i}" for i in 0..900], "|")
+        let .Some(t) = open_around(SIZES, "$text|# code") else { return std.test.skip("There are no windows here") }
+        t.step(0)
+        let places = [t.start_of(i) + 1 for i in 0..=900]
+        t.raw.desk.state.view.shown.selection = .Text { anchor: 1, head: places[900] + 4 }
+        let sizes: Vec<f64> = []
+        let known: Vec<u64> = [0]
+        for at in places {
+            sizes.push(t.size_at(at))
+            if t.known() != known[known.len() - 1] { known.push(t.known()) }
+        }
+        // Each time as much again, and the last time what is left.
+        assert known == [0, 202, 404, 806, 1608, 1802]
+        assert sizes[0] == 15.0 && sizes[899] == 15.0 && sizes[900] == 9.0
+        // When somebody selects more, what is known already stays so.
+        t.raw.desk.state.view.sizes = .None
+        for first in [890u64, 700, 0] {
+            t.raw.desk.state.view.shown.selection = .Text { anchor: places[first], head: places[900] + 4 }
+            assert t.has_new_sizes() == (first == 890)
+            for i in first..=900 { assert t.size_at(places[i]) == sizes[i] }
+            assert t.known() == 2 * (901 - first)
         }
     }
 }

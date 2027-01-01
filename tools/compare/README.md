@@ -32,7 +32,7 @@ For each moment that differs you get a few lines, the paths of both pictures and
 | `--random 50`                 | Plays that many [scenes that chance makes up](scenes/README.md#scenes-that-chance-makes-up)        |
 | `--on phone`                  | Plays [with a finger](scenes/README.md#with-a-finger-on-phones-and-tablets) on a phone or a tablet |
 
-The original doesn't change, so what it shows is kept in `~/.cache/gt-page/compare-original` and the next run only plays the new version. It's played again after a change of this tool, of the scene's file or of the original, and always before a difference is reported.
+The original hardly ever changes, so what it shows is kept in `~/.cache/gt-page/compare-original` and the next run only plays the new version. It's played again after a change of this tool, of the scene's file or of the original, and always before a difference is reported.
 
 `node apps/web/build.ts page && node apps/web/serve.ts page --port 9471` and `--new http://localhost:9471` compare a build of your own, which doesn't change while you look at it.
 
@@ -52,7 +52,7 @@ One scene stands in quotes, with the name that a report gives it: `-f scenes='"s
 
 Ten machines play a tenth of the scenes each. That takes about six minutes instead of an hour, and nothing of your computer. So play here what you work on, and everything there. It also runs every night for `main`, with a finger and in the other browsers too. Everybody's runs share GitHub's machines, so one may have to wait for its turn, above all on a Mac.
 
-The page of the run has a table of all that differs, and a link to the same with its pictures, which your browser shows right away. The run fails if anything differs that isn't meant to. `gh run watch RUN` waits for it, `gh run view RUN --log-failed` shows the table in a terminal, and `gh run download RUN --pattern 'results-*'` gets the pictures as files.
+The page of the run has a table of all that differs, and a link to the same with its pictures, which your browser shows right away. The run fails if anything differs that isn't meant to. `gh run watch RUN --interval 60` waits for it, without using up the requests to GitHub that all of us share. `gh run view RUN --log-failed` shows the table in a terminal, and `gh run download RUN --pattern 'results-*'` gets the pictures as files.
 
 The machines run Linux, with fonts for all scripts and with settings that let a browser behave as on a Mac ([browser.mjs](browser.mjs)). Apart from fractions of a pixel, the original shows the same on both systems, but for `keyboard › keys of a Mac on Windows do nothing` and `toolbar › text styles with the keyboard`, where the browser itself does something else on a Mac. `-f system=macos-latest` plays on Macs, of which GitHub has only five for us.
 

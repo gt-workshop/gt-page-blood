@@ -1,0 +1,202 @@
+/// Tests of the small window with what a title says, where our window paints it.
+namespace view.native
+
+priv const TITLES: str = "
+    body { margin: 0; font-size: 16px; line-height: 20px }
+    button { display: block; width: 100px; height: 20px; border: 0; padding: 0; margin: 0; font: inherit }
+"
+priv fn draw_titles(c: Count, mut v: view.View<Msg>) {
+    v.button("") { mut v =>
+        v.title(if c.is_open { "Close" } else { "Open" })
+        v.on_click(.Open)
+    }
+    v.button("") { mut v => v.title("Rivers\nAlt+Shift+Up") }
+    v.button("") { mut v => v.text("plain") }
+}
+priv fn Trial.move_to(mut t: Trial, x: i32, y: i32) needs { Host } {
+    t.tell(ui.engine.EV_MOVE, x * 16, y * 16)
+}
+/// What the tip says, or nothing while there is none. The window shows just that.
+priv fn Trial.tip(t: Trial) -> str {
+    let .Some(tip) = t.program.screen.tip else { return "" }
+    if !tip.is_there { return "" }
+    let said = tip.text.clone()
+    let words = t.program.screen.canvas.words
+    for line in said.split("\n") { if !words.contains(line) { return "not painted: $line" } }
+    said
+}
+/// The boxes of the tip that the window shows, which is the only one with a line around it.
+priv fn Trial.tips(t: Trial) -> Vec<paint.Fill> {
+    let out: Vec<paint.Fill> = []
+    for mark in t.program.screen.canvas.marks { if mark is .Fill(f) && f.line > 0.0 { out.push(f.clone()) } }
+    out
+}
+
+test "a tip comes half a second after the mouse has come to rest, and stays until something happens" {
+    provide { Unseen } {
+        play_on(TITLES, draw_titles) { mut t =>
+            t.program.screen.tips = .Some(Tips { size: 1.0 })
+            t.move_to(10, 10)
+            t.pass(400)
+            // The time begins again with each move.
+            t.move_to(12, 10)
+            t.pass(400)
+            assert t.tip() == "" && t.program.time_left(1000.0) == 100.0
+            t.pass(100)
+            assert t.tip() == "Open" && t.program.time_left(1000.0) == 1000.0
+            // It doesn't go along.
+            t.move_to(40, 12)
+            t.pass(60000)
+            assert t.tip() == "Open" && t.program.screen.tip is .Some(tip) && tip.x == 12.0
+            // Another title has to wait as long as the first one.
+            t.move_to(40, 30)
+            assert t.tip() == ""
+            t.pass(500)
+            assert t.tip() == "Rivers\nAlt+Shift+Up"
+            t.move_to(40, 50)
+            assert t.tip() == ""
+            t.pass(1000)
+            assert t.tip() == ""
+        }?
+    }
+}
+test "where tips fade in, each picture shows more of one until all of it is there" {
+    provide { Unseen } {
+        play_on(TITLES, draw_titles) { mut t =>
+            t.program.screen.tips = .Some(Tips { size: 1.0, fades_in: 150.0 })
+            t.move_to(10, 10)
+            t.pass(500)
+            assert t.tips().is_empty() && t.program.time_left(1000.0) < 20.0
+            let steps: [(i64, f64); 3] = [(30, 0.2), (45, 0.5), (75, 1.0)]
+            for (ms, seen) in steps {
+                t.pass(ms)
+                assert t.tips().len() == 1 && t.tips()[0].color.a == seen * tip_colors(.{}, false).0.a
+            }
+            assert t.program.time_left(1000.0) == 1000.0
+            // It goes at once.
+            t.move_to(10, 50)
+            assert t.tips().is_empty()
+        }?
+    }
+}
+test "a tip goes with a press, a key, the wheel and another window, and doesn't come back for the same title" {
+    provide { Unseen } {
+        play_on(TITLES, draw_titles) { mut t =>
+            t.program.screen.tips = .Some(Tips { size: 1.0 })
+            for (kind, a, b) in [(ui.engine.EV_DOWN, 160i32, 480i32), (ui.engine.EV_KEY, 65, 0), (ui.engine.EV_TEXT, 0, 65), (ui.engine.EV_SCROLL, 0, 16), (ui.engine.EV_BLUR, 0, 0)] {
+                t.move_to(10, 30)
+                t.pass(500)
+                assert t.tip() != ""
+                t.tell(kind, a, b)
+                assert t.tip() == ""
+                if kind == ui.engine.EV_DOWN { t.tell(ui.engine.EV_UP, a, b) }
+                t.move_to(12, 30)
+                t.pass(1000)
+                assert t.tip() == ""
+                t.move_to(10, 50)
+            }
+            // It doesn't come after a press that was sooner, unless the program has given the element another title by then.
+            t.move_to(10, 30)
+            t.click(10, 30)
+            t.pass(1000)
+            assert t.tip() == ""
+            t.click(10, 10)
+            t.pass(500)
+            assert t.tip() == "Close"
+            t.tell(ui.engine.EV_MOVE, -16, -16)
+            assert t.tip() == ""
+        }?
+    }
+}
+test "without a wish for it, nothing says what a title says" {
+    provide { Unseen } {
+        play_on(TITLES, draw_titles) { mut t =>
+            t.move_to(10, 10)
+            t.pass(1000)
+            assert t.tip() == "" && t.program.screen.take_hint() == .Some("Open")
+        }?
+    }
+}
+test "a tip stands below the mouse, or above it, and stays in the window" {
+    let window = paint.rect(0.0, 0.0, 400.0, 300.0)
+    let rows: [(f64, f64, f64, paint.Rect); 6] = [
+        (10.0, 10.0, 1.0, paint.rect(20.0, 25.0, 80.0, 24.0))
+        // Near the right edge it goes to the left, and at the lower one above the mouse.
+        (350.0, 10.0, 1.0, paint.rect(320.0, 25.0, 80.0, 24.0))
+        (10.0, 262.0, 1.0, paint.rect(20.0, 238.0, 80.0, 24.0))
+        (10.0, 261.0, 1.0, paint.rect(20.0, 276.0, 80.0, 24.0))
+        (399.0, 299.0, 1.0, paint.rect(320.0, 275.0, 80.0, 24.0))
+        // The pointer stays as large as it is when the page is larger.
+        (10.0, 10.0, 0.5, paint.rect(15.0, 17.5, 80.0, 24.0))
+    ]
+    for (x, y, point, at) in rows { assert place_tip(x, y, 80.0, 24.0, window, point) == at }
+    assert place_tip(10.0, 10.0, 500.0, 400.0, window, 1.0) == paint.rect(0.0, 0.0, 500.0, 400.0)
+}
+test "a tip has the lines of its title, in the letters of the system's own windows" {
+    provide { Unseen } {
+        play_on(TITLES, draw_titles) { mut t =>
+            // Letters are half as wide as they are high here. Somebody wants all text twice as large, or the page.
+            let wishes: [(f64, f64, f64); 4] = [(12.0, 1.0, 1.0), (14.0, 1.0, 1.0), (12.0, 2.0, 1.0), (12.0, 1.0, 2.0)]
+            for (letters, size, zoom) in wishes {
+                t.program.screen.tips = .Some(Tips { size })
+                t.program.screen.follow_look(SystemLook { letters })
+                t.program.screen.set_zoom(zoom)
+                let at: Vec<paint.Rect> = []
+                for y in [10i32, 30] {
+                    t.move_to(10, y)
+                    t.pass(500)
+                    for tip in t.tips() { at.push(tip.at) }
+                }
+                assert at.len() == 2
+                // Twelve letters beside each other, and not "Rivers" too.
+                let point = size / zoom
+                assert at[0].w == (4.0 * letters / 2.0 + 16.0) * point && at[1].w == (12.0 * letters / 2.0 + 16.0) * point
+                assert at[1].h - 9.0 * point == 2.0 * (at[0].h - 9.0 * point)
+            }
+        }?
+    }
+}
+priv fn draw_long_title(_c: Count, mut v: view.View<Msg>) {
+    v.button("") { mut v => v.title("a house by the river in which nothing ever happens twice and nobody knows why") }
+}
+test "a tip without room for its title has more lines, and is as wide as the longest" {
+    provide { Unseen } {
+        play_on(TITLES, draw_long_title) { mut t =>
+            t.program.screen.tips = .Some(Tips { size: 1.0 })
+            t.move_to(10, 10)
+            t.pass(500)
+            // There is room for 64 letters in the window.
+            let first = "a house by the river in which nothing ever happens twice and"
+            assert t.tips().len() == 1 && t.tips()[0].at.w == first.len().to_f64() * 6.0 + 16.0
+            assert t.program.screen.canvas.words.contains(first)
+        }?
+    }
+}
+test "the colors of a tip are those of the system and not of the page" {
+    provide { Unseen } {
+        play_on(TITLES, draw_titles) { mut t =>
+            let theme = styles.Contrast { is_on: true, canvas: 0x202020ff, text: 0xfff000ff }
+            let looks: [(bool, styles.Contrast); 3] = [(false, .{}), (true, .{}), (true, theme)]
+            for (is_dark, contrast) in looks {
+                t.program.screen.tips = .Some(Tips { size: 1.0 })
+                t.program.screen.follow_look(SystemLook { is_dark })
+                t.program.screen.set_contrast(contrast)
+                t.move_to(10, 10)
+                t.pass(500)
+                let tip = t.tips()[0].clone()
+                if contrast.is_on {
+                    assert tip.color == styles.rgba(0x202020ff) && tip.line_color == styles.rgba(0xfff000ff)
+                } else if !(std.os.target() is .Linux) {
+                    assert tip.color == if is_dark { styles.rgba(0x1f1f1fff) } else { styles.WHITE }
+                }
+                t.move_to(10, 50)
+            }
+        }?
+    }
+}
+test "a tip with a very long title ends after a word" {
+    assert shortened("  one two three ", 16) == "one two three"
+    assert shortened("one two three", 12) == "one two…" && shortened("one two three", 8) == "one two…" && shortened("one two three", 7) == "one…"
+    // Nobody finds the end of a word in these.
+    assert shortened("underneath", 6) == "under…" && shortened("😀😀😀", 4) == "😀…"
+}

@@ -17,6 +17,7 @@ import { scenes as notes } from './writing-notes.mjs';
 import { scenes as pangram } from './pangram-checks.mjs';
 import { scenes as project } from './github-project.mjs';
 import { scenes as pullRequests } from './github-pull-requests.mjs';
+import { scenes as pushing } from './github-pushing.mjs';
 import { scenes as repositories } from './github-repositories.mjs';
 import { scenes as selecting } from './selecting.mjs';
 import { scenes as sidebar } from './sidebar.mjs';
@@ -55,10 +56,13 @@ export const scenes = [
   {
     name: 'a theme comes and goes',
     stored: { documents: mixed() },
-    async play({ select, click, prefer, capture }) {
+    async play({ select, press, click, prefer, capture }) {
       await select('repaired', 'the plan');
       await prefer({ forcedColors: 'active' });
       await capture('it comes');
+      // Behind a dialog Chrome goes on showing what is selected until it draws that again, as it does for another theme.
+      // From then on nothing looks selected, even after the dialog has closed. Our window doesn't copy that.
+      await press('ArrowRight');
       await click('button', 'Settings');
       await prefer({ forcedColors: 'none' });
       await capture('it goes while a dialog is open');
@@ -80,7 +84,12 @@ export const scenes = [
   ...again('code', code, { light: ['colors of several languages'] }),
   ...again('components', components, {
     light: ['callouts of every kind', 'cards'],
-    dark: ['accordions open and close', 'within a line'],
+    dark: [
+      'accordions open and close',
+      'within a line',
+      'selected with the text around them',
+      'in each other',
+    ],
   }),
   ...again('custom rules', customRules, {
     light: ['several rules over the same words'],
@@ -92,6 +101,7 @@ export const scenes = [
     dark: ['the tree with the keyboard', 'the settings of the repository'],
   }),
   ...again('github pull requests', pullRequests, { light: ['making one'] }),
+  ...again('github pushing', pushing, { dark: ['with the keyboard'] }),
   ...again('github repositories', repositories, {
     light: ['choosing from the branches'],
   }),
@@ -113,7 +123,10 @@ export const scenes = [
   }),
   ...again('links', links, {
     light: ['a click shows where a link goes'],
-    dark: ['a text is selected over links'],
+    dark: [
+      'a text is selected over links',
+      'a link over several lines of a paragraph',
+    ],
   }),
   ...again('pangram checks', pangram, {
     dark: ['the pointer over the flagged passage'],

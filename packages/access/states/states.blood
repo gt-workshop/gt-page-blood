@@ -3,7 +3,7 @@ namespace access
 
 fn Page.state(p: Page, at: u32) -> State {
     let f = p.facts[at.to_u64()]
-    if p.tag(at) is .Text { return .{} }
+    if p.tag(at) is .Text { return .{ is_editable: f.is_written_in } }
     let role = f.role
     let live = p.live(at)
     State {
@@ -11,12 +11,13 @@ fn Page.state(p: Page, at: u32) -> State {
         can_focus: f.can_focus
         can_press: f.can_press || (f.is_in_pressable && p.is_pressed_by_people(at))
         is_disabled: f.is_off
-        is_read_only: p.is_true(at, .AriaReadonly) || p.tag(at) is .Input | .Textarea && p.has(at, .Readonly)
+        is_read_only: !f.is_off && (p.is_true(at, .AriaReadonly) || p.tag(at) is .Input | .Textarea && role.is_text_field() && p.has(at, .Readonly))
         is_required: p.tag(at) is .Input | .Select | .Textarea && p.has(at, .Required)
         is_invalid: p.is_invalid(at)
         is_busy: p.is_true(at, .AriaBusy)
         is_modal: role is .Dialog | .AlertDialog && (at == p.front || p.is_true(at, .AriaModal))
         has_lines: p.tag(at) is .Textarea || role.is_text_field() && p.is_true(at, .AriaMultiline)
+        is_editable: f.is_written_in || p.tag(at) is .Input | .Textarea && (role.is_text_field() || role is .SpinButton)
         is_password: p.tag(at) is .Input && p.says(at, .Type) == "password"
         allows_several: p.tag(at) is .Select && p.has(at, .Multiple)
         checked: p.checked(at)
@@ -66,7 +67,8 @@ fn Page.is_checked(p: Page, at: u32) -> bool { p.has(at, .Checked) && p.says(at,
 priv fn Page.expanded(p: Page, at: u32) -> Answer {
     let role = p.role(at)
     match role {
-        .Select => return .No
+        // One that is a popover itself can be open without its list.
+        .Select => return yes(p.now.open.contains(at) && !p.has(at, .Popover))
         .Summary => return yes(p.has(p.parent(at), .Open))
         .Button | .PopUpButton | .ToggleButton | .Checkbox | .ColumnHeader | .Combobox | .ComboboxButton => ()
         .ComboboxGroup | .GridCell | .Link | .ListItem | .MenuItem | .MenuItemCheckbox | .MenuItemRadio => ()
@@ -87,12 +89,11 @@ priv fn Page.answer(p: Page, at: u32, name: view.Attr) -> Option<bool> {
 
 priv fn yes(is_so: bool) -> Answer { if is_so { .Yes } else { .No } }
 
-priv fn Page.selected(p: Page, at: u32) -> Answer {
+fn Page.selected(p: Page, at: u32) -> Answer {
     let role = p.role(at)
     if role is .SelectOption {
-        if p.is_disabled_field(at) { return .Never }
         let up = p.select_around(at)
-        return if up == view.NOWHERE { .Never } else { yes(p.chosen(up) == at) }
+        return if up == view.NOWHERE || p.facts[at.to_u64()].is_off { .Never } else { yes(p.chosen(up) == at) }
     }
     if !(role is .GridCell | .Choice | .Tab | .TreeItem) { return .Never }
     if p.answer(at, .AriaSelected) is .Some(is_chosen) { return yes(is_chosen) }
@@ -111,7 +112,13 @@ priv fn Page.list_around(p: Page, at: u32) -> u32 {
 
 priv fn Page.says_what_is_chosen(p: Page, list: u32) -> bool {
     if list == view.NOWHERE { return false }
-    for i in list + 1..p.end(list) { if p.has(i, .AriaSelected) || p.has(i, .AriaChecked) { return true } }
+    for i in list + 1..p.end(list) {
+        match p.role(i) {
+            .Tab => if p.has(i, .AriaSelected) || p.has(i, .AriaExpanded) { return true }
+            .Choice | .TreeItem | .GridCell => if p.has(i, .AriaSelected) || p.has(i, .AriaChecked) { return true }
+            _ => ()
+        }
+    }
     false
 }
 
@@ -137,7 +144,7 @@ priv fn Page.current(p: Page, at: u32) -> Current {
 /// What opens when it is pressed.
 fn Page.popup(p: Page, at: u32) -> Popup {
     match p.says(at, .AriaHaspopup) {
-        "" => ()
+        "" | "false" => ()
         "true" | "menu" => return .Menu
         "listbox" => return .ListBox
         "tree" => return .Tree
@@ -153,9 +160,10 @@ priv fn Page.lies(p: Page, at: u32) -> Lies {
     let usual: Lies = match p.role(at) {
         .ListBox | .Menu | .Tree => .Upright
         .MenuBar | .Separator | .Slider | .TabList | .Toolbar => .Across
-        .RadioGroup => .Unsaid
+        .RadioGroup | .Select | .Combobox | .ComboboxButton | .ComboboxGroup => .Unsaid
         _ => return .Unsaid
     }
+    if p.tag(at) is .Input && usual is .Across { return usual }
     match p.says(at, .AriaOrientation) { "vertical" => .Upright, "horizontal" => .Across, _ => usual }
 }
 

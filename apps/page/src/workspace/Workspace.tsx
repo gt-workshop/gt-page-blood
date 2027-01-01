@@ -48,7 +48,7 @@ import {
 import Page, { type PageProps } from '../editor/Page';
 import { Dropdown, Loading, useSidebarEntrance } from '../editor/Surfaces';
 import type { Settings } from '../grading/document';
-import { defaultSettings, readSettings } from '../library/settings';
+import { loadSettings } from '../library/settings';
 import { useRevisions } from '../remix/useRevisions';
 import { useRules } from '../remix/useRules';
 import { editor } from '../editor/messages.en-US';
@@ -277,7 +277,8 @@ export function Workspace({
     () => window.innerWidth >= 900 && preference('writing', true)
   );
   const [settings, setSettings] = useState<Settings>(
-    () => readSettings(preference('settings', null)) ?? defaultSettings
+    // Keep the earlier key so an older version of the app can still read it.
+    () => loadSettings(preference('checks', null), preference('settings', null))
   );
   const [theme, setTheme] = useState(
     () => document.documentElement.dataset.theme || 'light'
@@ -636,7 +637,7 @@ export function Workspace({
   function changeSettings({ target, disabled }: Settings) {
     const next = { target, disabled };
     setSettings(next);
-    if (!remember('settings', next)) setError(problems.rules);
+    if (!remember('checks', next)) setError(problems.rules);
   }
   const visibleBody = left ? visibleDoc?.content : undefined;
   const headings = useMemo(

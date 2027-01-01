@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import {
   code,
   component,
@@ -48,6 +49,67 @@ const many = () =>
       ),
     ]).flat()
   );
+
+/** A film of a second in four colors, with a bar that goes through it. */
+const river = readFileSync(
+  new URL('../../../packages/videos/native/test/short.mp4', import.meta.url)
+);
+/** A browser asks for parts of a film and only goes to others when it gets a part. This one is the whole. */
+const film = {
+  status: 206,
+  type: 'video/mp4',
+  text: river,
+  headers: { 'content-range': `bytes 0-${river.length - 1}/${river.length}` },
+};
+/** What the browser draws into a video. Nobody else knows what is in there, so it's found by its place. */
+const played = (name, media) => ({
+  name,
+  media,
+  sites: { 'https://example.com/river.mp4': film },
+  stored: {
+    documents: guide(
+      component('Video', 'src="https://example.com/river.mp4"'),
+      p('The end.')
+    ),
+  },
+  async play({ find, click, clickAt, move, press, watch, capture }) {
+    const play = ['button', 'Play video from example.com'];
+    const { x, y, width } = await find(...play).boundingBox();
+    const [right, bottom] = [x + width, y + (width * 9) / 16];
+    const row = bottom - 48;
+    await click(...play);
+    await watch();
+    await capture('has come to its end');
+    await move(right - 120, row);
+    await watch();
+    await capture('the mouse is on the sound');
+    await clickAt(right - 24, row);
+    await watch();
+    await capture('its menu');
+    await clickAt(right - 104, bottom - 97);
+    await watch();
+    await capture('its speeds');
+    await press('Escape');
+    await watch();
+    await capture('closed with Escape');
+    await clickAt(x + width / 2, bottom - 12);
+    await watch();
+    await capture('in the middle');
+    await clickAt(right - 24, row);
+    await watch();
+    await clickAt(right - 104, bottom - 51);
+    await watch();
+    await capture('floats in a window of its own');
+    await clickAt(right - 24, row);
+    await watch();
+    await capture('its menu while it floats');
+    await clickAt(right - 104, bottom - 51);
+    await watch();
+    await clickAt(right - 72, row);
+    await watch();
+    await capture('fills the window');
+  },
+});
 
 export const scenes = [
   {
@@ -296,6 +358,8 @@ export const scenes = [
       await capture('does not play');
     },
   },
+  played('a film'),
+  played('a film in the dark', { colorScheme: 'dark' }),
   {
     name: 'within a line',
     stored: {
@@ -311,6 +375,25 @@ export const scenes = [
       await capture('written in');
       await press('Escape');
       await capture('selected with Escape');
+    },
+  },
+  {
+    name: 'selected with the text around them',
+    stored: {
+      documents: guide(
+        p('Press ', span('Kbd', '', 'Esc'), ' or ', span('Kbd', 'wide', 'F5')),
+        p('One ', span('Icon', 'name="gear"'), ' without text')
+      ),
+    },
+    async play({ clickText, press, select, capture }) {
+      await clickText('Press', { side: 'start' });
+      for (let i = 1; i <= 7; i++) await press('Shift+ArrowRight');
+      await capture('as far as the first letter in one');
+      // The name of a component only counts when the selection begins in front of it.
+      await select('Esc', 'F5');
+      await capture('from the text in one to that in another');
+      await press('Mod+a');
+      await capture('everything');
     },
   },
   {

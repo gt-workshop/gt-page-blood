@@ -1,0 +1,271 @@
+namespace fingers
+
+/// A hand for tests, and what came of its fingers in words, which the next question takes away.
+priv struct Try { hand: Hand = .{}, did: Vec<str> = [], heard: Vec<str> = [], at: f64 = 1000.0, ways: Ways = .{} }
+
+priv fn Try.note(mut t: Try, all: Vec<Gesture>) {
+    for g in all {
+        if g is .Itself { change, finger } { t.heard.push("${word_of(change)} ${finger.id}") } else { t.did.push(word(g)) }
+    }
+}
+/// A finger does something so many milliseconds later. What it scrolls follows at once.
+priv fn Try.touch(mut t: Try, change: Change, id: u32, x: f64, y: f64, later: f64 = 10.0) {
+    t.at += later
+    t.note(t.hand.take(change, Finger { id, x, y, at: t.at, size: 20.0 }, t.ways))
+    t.note(t.hand.step(t.at + EARLIER))
+}
+/// A finger comes down for a moment.
+priv fn Try.tap(mut t: Try, x: f64, y: f64, later: f64 = 100.0, stays: f64 = 40.0) {
+    t.touch(.Down, 0, x, y, later)
+    t.touch(.Up, 0, x, y, stays)
+}
+/// Moves a finger up by so much, so often, every 16 ms, and lets go. Nothing has slid yet then.
+priv fn Try.flick(mut t: Try, by: f64, times: u32) {
+    t.touch(.Down, 0, 50.0, 500.0, 50.0)
+    for n in 0..times { t.touch(.Move, 0, 50.0, 500.0 - by * (n + 1).to_f64(), 16.0) }
+    t.at += 4.0
+    t.note(t.hand.take(.Up, Finger { id: 0, x: 50.0, y: 500.0 - by * times.to_f64(), at: t.at }))
+}
+/// What the fingers did, and what the page heard of them.
+priv fn Try.does(mut t: Try) -> str { std.text.join(std.mem.take(mut t.did), ", ") }
+priv fn Try.hears(mut t: Try) -> str { std.text.join(std.mem.take(mut t.heard), ", ") }
+
+priv fn word_of(change: Change) -> str { match change { .Down => "down", .Move => "move", .Up => "up", .Gone => "gone" } }
+priv fn word(g: Gesture) -> str {
+    match g {
+        .Itself { .. } => ""
+        .Touch { .. } => "touch"
+        .Press { .. } => "press"
+        .Tap { times, .. } => "tap $times"
+        .Release => "release"
+        .Cancel { .. } => "cancel"
+        .Hold { .. } => "hold"
+        .Lift { .. } => "lift"
+        .TapTwo { .. } => "tap with two"
+        .Begin { x, y, right, down } => "begin at ${short(x)} ${short(y)} by ${short(right)} ${short(down)}"
+        .Scroll { right, down, slides } => "${if slides { "glide" } else { "scroll" }} ${short(right)} ${short(down)}"
+        .Slide { right, down } => "slide ${short(right)} ${short(down)}"
+        .End => "end"
+    }
+}
+/// A number without what nobody can see of it.
+priv fn short(n: f64) -> str {
+    let tenths = (n * 10.0).round().to_i64()
+    if tenths % 10 == 0 { "${tenths / 10}" } else { "${tenths.to_f64() / 10.0}" }
+}
+
+test "a short tap looks pressed at its end, and a longer one while the finger is there" {
+    let t = Try {}
+    t.tap(50.0, 60.0)
+    assert t.does() == "touch, press, tap 1"
+    assert t.hears() == "down 0, up 0"
+    assert t.hand.next() == .Some(t.at + 150.0)
+    t.note(t.hand.pass(t.at + 149.0))
+    assert t.does() == ""
+    t.note(t.hand.pass(t.at + 150.0))
+    assert t.does() == "release"
+    assert t.hand.next() == .None
+
+    t.touch(.Down, 0, 50.0, 60.0, 1000.0)
+    assert t.hand.next() == .Some(t.at + 150.0)
+    t.note(t.hand.pass(t.at + 151.0))
+    assert t.does() == "touch, press"
+    t.touch(.Up, 0, 50.0, 60.0, 310.0)
+    assert t.does() == "tap 1, release"
+
+    // It left 50 ms after it began to look pressed.
+    t.tap(50.0, 60.0, 1000.0, 200.0)
+    assert t.does() == "touch, press, tap 1"
+    assert t.hand.next() == .Some(t.at + 100.0)
+}
+
+test "taps belong together when they are close in time and in place" {
+    let t = Try {}
+    for _ in 0..4 { t.tap(50.0, 50.0) }
+    assert t.does() == "touch, press, tap 1, touch, press, tap 2, touch, press, tap 3, touch, press, tap 1"
+    // 400 ms and 20 points at most, from where the last one came down.
+    t.tap(50.0, 70.0, 400.0)
+    assert t.does().ends_with("tap 2")
+    t.tap(50.0, 70.0, 401.0)
+    assert t.does().ends_with("tap 1")
+    t.tap(50.0, 90.1)
+    assert t.does().ends_with("tap 1")
+    // Not with one before the finger scrolled, nor with one before there were two.
+    t.touch(.Down, 0, 50.0, 90.0)
+    t.touch(.Move, 0, 50.0, 50.0)
+    t.touch(.Up, 0, 50.0, 50.0, 100.0)
+    t.tap(50.0, 90.0)
+    assert t.does().ends_with("tap 1")
+    t.touch(.Down, 0, 50.0, 90.0, 300.0)
+    t.touch(.Down, 1, 80.0, 90.0)
+    t.touch(.Up, 1, 80.0, 90.0)
+    t.touch(.Up, 0, 50.0, 90.0)
+    assert t.does() == "release, touch, cancel, tap with two"
+    t.tap(50.0, 90.0)
+    assert t.does() == "touch, press, tap 1"
+}
+
+test "a finger that stays is a hold, and no tap comes any more" {
+    let t = Try {}
+    t.touch(.Down, 0, 50.0, 50.0)
+    t.note(t.hand.pass(t.at + 150.0))
+    assert t.hand.next() == .Some(t.at + 650.0)
+    t.note(t.hand.pass(t.at + 649.0))
+    assert t.does() == "touch, press"
+    t.note(t.hand.pass(t.at + 650.0))
+    assert t.does() == "hold"
+    t.touch(.Move, 0, 50.0, 64.0, 700.0)
+    t.touch(.Up, 0, 50.0, 64.0)
+    assert t.does() == "cancel, lift"
+    // The next tap goes on with the count all the same.
+    t.tap(50.0, 50.0)
+    assert t.does() == "touch, press, tap 2"
+
+    // It can still scroll, and nothing else comes of it then. What was due before the finger moved comes first.
+    t.touch(.Down, 0, 50.0, 50.0, 500.0)
+    t.touch(.Move, 0, 50.0, 90.0, 700.0)
+    assert t.does() == "release, touch, press, hold, cancel, begin at 50 50 by 0 25, scroll 0 25"
+    t.touch(.Up, 0, 50.0, 90.0, 100.0)
+    assert t.does() == "end"
+}
+
+test "scrolling begins 15 points from where the finger came down, and without these" {
+    let cases: Vec<(f64, f64, f64, str)> = [
+        (0.0, 15.04, 20.0, ""), (0.0, 15.1, 20.0, "0 0.1"), (0.0, -40.0, 20.0, "0 -25"), (30.0, 40.0, 20.0, "21 28")
+        // On a screen that doesn't say how large a finger is, it has twice as much room.
+        (0.0, 30.0, 0.0, ""), (0.0, 30.2, 0.0, "0 15.2")
+    ]
+    for (x, y, size, by) in cases {
+        let t = Try {}
+        t.note(t.hand.take(.Down, Finger { id: 3, x: 100.0, y: 100.0, at: 0.0, size }))
+        t.note(t.hand.take(.Move, Finger { id: 3, x: 100.0 + x, y: 100.0 + y, at: 16.0, size }))
+        assert t.does() == if by == "" { "touch" } else { "touch, cancel, begin at 100 100 by $by" }
+        assert t.hears() == if by == "" { "down 3, move 3" } else { "down 3, move 3, gone 3" }
+    }
+    let pen = Try {}
+    pen.note(pen.hand.take(.Down, Finger { id: 0, x: 0.0, y: 0.0, at: 0.0, size: 1.0, is_pen: true }))
+    pen.note(pen.hand.take(.Move, Finger { id: 0, x: 20.0, y: 0.0, at: 9.0, size: 1.0, is_pen: true }))
+    assert pen.does() == "touch"
+}
+
+test "what scrolls follows the finger until it leaves" {
+    let t = Try {}
+    t.touch(.Down, 0, 50.0, 50.0)
+    t.touch(.Move, 0, 50.0, 70.0)
+    t.touch(.Move, 0, 52.0, 60.0)
+    t.touch(.Move, 0, 52.0, 60.05)
+    assert t.does() == "touch, cancel, begin at 50 50 by 0 5, scroll 0 5, scroll 0 -10"
+    // It was at rest before it left.
+    t.touch(.Up, 0, 52.0, 60.05, 90.0)
+    assert t.does() == "end"
+    assert !t.hand.is_moving() && !t.hand.is_there()
+    assert t.hears() == "down 0, move 0, gone 0"
+}
+
+test "two fingers scroll by what they move on average" {
+    let t = Try {}
+    t.touch(.Down, 0, 50.0, 50.0)
+    t.touch(.Down, 1, 150.0, 50.0)
+    t.touch(.Move, 1, 150.0, 70.0)
+    t.touch(.Move, 0, 50.0, 70.0)
+    assert t.does() == "touch, cancel, begin at 50 50 by 0 2.5, scroll 0 2.5, scroll 0 10"
+    t.touch(.Up, 0, 50.0, 70.0)
+    t.touch(.Move, 1, 150.0, 75.0)
+    t.touch(.Down, 0, 50.0, 50.0)
+    t.touch(.Up, 0, 50.0, 50.0)
+    t.touch(.Up, 1, 150.0, 75.0, 100.0)
+    assert t.does() == "scroll 0 5, end"
+    // The page hears of fingers again once all of them have left.
+    assert t.hears() == "down 0, down 1, move 1, gone 0, gone 1"
+    t.tap(50.0, 50.0)
+    assert t.hears() == "down 0, up 0"
+
+    // Fingers that go apart move nothing on average, and begin all the same.
+    let u = Try {}
+    u.touch(.Down, 0, 100.0, 50.0)
+    u.touch(.Down, 1, 300.0, 50.0)
+    u.touch(.Move, 0, 86.0, 50.0)
+    u.touch(.Move, 1, 318.0, 50.0)
+    assert u.does() == "touch, cancel, begin at 100 50 by 1.5 0, scroll 1.5 0"
+}
+
+test "what is below the fingers can keep them from scrolling" {
+    let cases: Vec<(Ways, f64, f64, str)> = [
+        (Ways { across: false, down: false, with_two: false }, 0.0, 30.0, "touch, cancel")
+        (Ways { across: false, with_two: false }, 30.0, 20.0, "touch, cancel")
+        (Ways { across: false, with_two: false }, 30.0, 31.0, "touch, cancel, begin at 50 50 by 19.6 20.2, scroll 0 20.2")
+        (Ways { down: false, with_two: false }, 31.0, 30.0, "touch, cancel, begin at 50 50 by 20.2 19.6, scroll 20.2 0")
+    ]
+    for (ways, x, y, says) in cases {
+        let t = Try { ways }
+        t.touch(.Down, 0, 50.0, 50.0)
+        t.touch(.Move, 0, 50.0 + x, 50.0 + y)
+        assert t.does() == says
+        t.touch(.Up, 0, 50.0 + x, 50.0 + y, 100.0)
+        let hides = says != "touch, cancel"
+        assert t.does() == if hides { "end" } else { "" }
+        assert t.hears() == if hides { "down 0, move 0, gone 0" } else { "down 0, move 0, up 0" }
+    }
+    // Two of them need to be allowed to zoom, and both of them have to be.
+    let two = Try { ways: Ways { with_two: false } }
+    two.touch(.Down, 0, 50.0, 50.0)
+    two.ways = .{}
+    two.touch(.Down, 1, 90.0, 50.0)
+    two.touch(.Move, 1, 90.0, 90.0)
+    assert two.does() == "touch, cancel"
+}
+
+test "nothing that fingers have begun counts once the system takes them away" {
+    let t = Try {}
+    t.touch(.Down, 0, 50.0, 50.0)
+    t.touch(.Gone, 0, 50.0, 50.0)
+    assert t.does() == "touch, cancel"
+    assert t.hears() == "down 0, gone 0"
+    assert t.hand.next() == .None
+    t.touch(.Up, 0, 50.0, 50.0)
+    t.touch(.Down, 0, 50.0, 50.0)
+    t.touch(.Move, 0, 50.0, 100.0)
+    t.touch(.Gone, 0, 50.0, 50.0)
+    assert t.does() == "touch, cancel, begin at 50 50 by 0 35, scroll 0 35, end"
+    assert t.hears() == "down 0, move 0, gone 0"
+}
+
+test "what was fast when the finger left slides on, and a finger stops it without a tap" {
+    let t = Try {}
+    t.flick(40.0, 6)
+    assert t.does().ends_with("slide 0 -2500")
+    let start = t.at - 4.0
+    t.note(t.hand.step(start + 100.0))
+    t.note(t.hand.step(start + 200.0))
+    assert t.does() == "glide 0 -41.1, glide 0 -224.1"
+    t.at = start + 1000.0
+    t.tap(50.0, 50.0)
+    assert t.does() == "end"
+    t.tap(50.0, 50.0, 500.0)
+    assert t.does() == "touch, press, tap 1"
+
+    // One that slides until it rests.
+    t.flick(40.0, 6)
+    let from = t.at - 4.0
+    let way: f64 = 0.0
+    for n in 0..200 {
+        for g in t.hand.step(from + 16.0 * (n + 1).to_f64()) { if g is .Scroll { down, .. } { way += down } }
+    }
+    assert !t.hand.is_moving()
+    assert (way + 1181.0).abs() < 20.0
+}
+
+test "a second flick goes on with the speed of the first" {
+    let t = Try {}
+    t.flick(40.0, 6)
+    t.flick(40.0, 6)
+    assert t.does().ends_with("slide 0 -5000")
+    // The other way, and after the first one has come to an end somewhere.
+    t.flick(-40.0, 6)
+    assert t.does().ends_with("slide 0 2500")
+    t.note(t.hand.stop())
+    t.note(t.hand.stop())
+    assert t.does() == "end"
+    t.flick(-40.0, 6)
+    assert t.does().ends_with("slide 0 2500")
+}
