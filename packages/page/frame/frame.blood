@@ -1,0 +1,151 @@
+/// What stays while documents come and go: the bar at the top, the two sidebars, and light or dark.
+namespace page.frame
+
+@derive(Copy, Eq)
+pub enum Side { Library, Writing }
+
+/// js: lower
+@derive(Copy, Eq)
+pub enum Theme { Light, Dark }
+
+pub struct State {
+    /// How wide the window is.
+    pub window: f64
+    pub theme: Theme = .Light
+    pub library: Sidebar
+    pub writing: Sidebar
+    /// The handle that someone is dragging.
+    pub drag: Option<Drag> = .None
+}
+
+@derive(Copy)
+pub struct Sidebar {
+    pub is_open: bool
+    /// Whether it is wanted where there is room for it.
+    pub is_wanted: bool
+    /// The width that someone gave it, or nothing for the usual one.
+    pub width: Option<f64> = .None
+    /// Whether it slides in. One that was there from the start doesn't.
+    pub slides: bool
+}
+
+@derive(Copy)
+pub struct Drag {
+    pub side: Side
+    pub pointer: i32
+    /// Where the pointer and the edge were at first.
+    pub x: f64
+    pub from: f64
+    /// How wide the sidebar is now.
+    pub width: f64
+}
+
+@derive(Copy)
+pub enum Msg {
+    Reload
+    /// The window has another width.
+    Resized(f64)
+    Toggle(Side)
+    CloseLibrary
+    ToggleTheme
+    /// The pointer takes the handle of a sidebar, moves it, and lets it go.
+    Grab { side: Side, pointer: view.Pointer }
+    Pull(f64)
+    Drop(f64)
+    /// The pointer was lost, so the sidebar keeps its old width.
+    Lose
+    /// Gives a sidebar a width, or the usual one.
+    Size { side: Side, width: Option<f64> }
+}
+
+/// From this width of the window on, the library is beside the document and not in front of it.
+priv const WIDE: f64 = 1080.0
+/// The same for the writing notes.
+priv const ROOMY: f64 = 900.0
+
+pub fn State.read(window: f64) -> State needs { host.Settings } {
+    State {
+        window
+        theme: if host.Settings.get("theme") is .Some(text) && text == "dark" { .Dark } else { .Light }
+        library: Sidebar.read("library", window >= WIDE)
+        writing: Sidebar.read("writing", window >= ROOMY)
+    }
+}
+priv fn Sidebar.read(name: str, has_room: bool) -> Sidebar needs { host.Settings } {
+    let is_wanted = if page.recall(name) is .Some(kept) && kept.as_bool() is .Some(yes) { yes } else { true }
+    let width: Option<f64> = if page.recall("$name-width") is .Some(kept) && kept.as_f64() is .Some(n) && n > 0.0 { .Some(n) } else { .None }
+    Sidebar { is_open: has_room && is_wanted, is_wanted, width, slides: !(has_room && is_wanted) }
+}
+
+/// Whether the library covers the document, so that it has to go once someone has chosen something in it.
+pub fn State.is_narrow(f: State) -> bool { f.window < WIDE }
+
+pub fn State.sidebar(f: State, side: Side) -> Sidebar { match side { .Library => f.library, .Writing => f.writing } }
+
+/// Opens or closes a sidebar.
+pub fn Sidebar.show(mut b: Sidebar, yes: bool) {
+    b.is_open = yes
+    if !yes { b.slides = true }
+}
+
+pub fn on(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, page.Job>) {
+    match move msg {
+        .Reload => c.run(.Reload)
+        .Resized(window) => resize(mut s, window)
+        .Toggle(side) => toggle(mut s, side, mut c)
+        .CloseLibrary => s.frame.library.show(false)
+        .ToggleTheme => {
+            s.frame.theme = if s.frame.theme == .Light { .Dark } else { .Light }
+            c.run(.Keep { name: "theme", text: theme_name(s.frame.theme), problem: THEME_PROBLEM.text() })
+        }
+        .Grab { side, pointer } => {
+            let from = s.frame.width(side)
+            s.frame.drag = .Some(Drag { side, pointer: pointer.id, x: pointer.x, from, width: from })
+            c.capture(handle_name(side), pointer.id)
+        }
+        .Pull(x) => pull(mut s.frame, x)
+        .Drop(x) => {
+            pull(mut s.frame, x)
+            if s.frame.drag is .Some(drag) {
+                s.frame.drag = .None
+                if drag.width != drag.from { set_width(mut s.frame, drag.side, .Some(drag.width), mut c) }
+            }
+        }
+        .Lose => s.frame.drag = .None
+        .Size { side, width } => set_width(mut s.frame, side, width, mut c)
+    }
+}
+
+/// Another width of the window can make room for a sidebar or take it.
+priv fn resize(mut s: page.State, window: f64) {
+    let old = s.frame.window
+    s.frame.window = window
+    // Closing the library would also close a dialog that was opened from it.
+    if (old >= WIDE) != (window >= WIDE) && !s.has_dialog() { s.frame.library.show(window >= WIDE && s.frame.library.is_wanted) }
+    if (old >= ROOMY) != (window >= ROOMY) { s.frame.writing.show(window >= ROOMY && s.frame.writing.is_wanted) }
+}
+
+priv fn toggle(mut s: page.State, side: Side, mut c: view.Commands<page.Msg, page.Job>) {
+    let is_open = !s.frame.sidebar(side).is_open
+    let is_kept = !s.frame.is_narrow()
+    match side {
+        .Library => show_side(mut s.frame.library, is_open, is_kept)
+        .Writing => show_side(mut s.frame.writing, is_open, is_kept)
+    }
+    // Where a sidebar covers the document, opening it is only for now.
+    if is_kept { page.remember(mut c, side_name(side), json.boolean(is_open), "") }
+}
+priv fn show_side(mut b: Sidebar, is_open: bool, is_kept: bool) {
+    b.show(is_open)
+    if is_kept { b.is_wanted = is_open }
+}
+
+priv fn pull(mut f: State, x: f64) {
+    if f.drag is .Some(drag) { f.drag = .Some(Drag { width: resized(drag.side, drag.from, x - drag.x, f.window), ..drag }) }
+}
+
+priv fn set_width(mut f: State, side: Side, width: Option<f64>, mut c: view.Commands<page.Msg, page.Job>) {
+    let next: Option<f64> = if width is .Some(w) { .Some(usual_or(side, f.window, .Some(w))) } else { .None }
+    match side { .Library => f.library.width = next, .Writing => f.writing.width = next }
+    page.remember(mut c, "${side_name(side)}-width", if next is .Some(w) { json.number(w) } else { json.null() }, "")
+}

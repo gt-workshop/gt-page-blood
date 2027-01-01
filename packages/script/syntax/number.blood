@@ -1,0 +1,116 @@
+/// Numbers.
+namespace script.syntax
+
+priv fn read_number(mut p: Parser) -> () fails { Error } {
+    if peek(p, 0) == '0' {
+        let radix: u32 = match peek(p, 1) { 'x' | 'X' => 16, 'o' | 'O' => 8, 'b' | 'B' => 2, _ => 0 }
+        if radix != 0 { return read_radix_number(mut p, radix)? }
+    }
+    let start = p.at
+    let starts_with_zero = peek(p, 0) == '0'
+    if !read_digits(mut p, 10, starts_with_zero)? { fail wrong(p, start, "Invalid number") }
+    // `010` is 8 in old scripts, where `09` is 9.
+    let is_old = starts_with_zero && p.at - start >= 2
+    if is_old && p.is_strict { fail wrong(p, start, "Invalid number") }
+    let c = peek(p, 0)
+    if !is_old && c == 'n' {
+        let digits = p.source[start..p.at].clone()
+        p.word = without_separators(digits)
+        p.at += 1
+        check_number_end(p)?
+        return set_token(mut p, .BigInt)
+    }
+    let is_octal = is_old && !chars.any(p.source, start, p.at, { c => c >= '8' })
+    if !is_octal {
+        if c == '.' {
+            p.at += 1
+            let _ = read_digits(mut p, 10, false)?
+        }
+        read_exponent(mut p, start)?
+    }
+    check_number_end(p)?
+    p.number = if is_octal { whole(p.source[start..p.at], 8) } else { decimal(p.source[start..p.at]) }
+    set_token(mut p, .Number)
+}
+/// Reads a number that starts with its point.
+priv fn read_fraction(mut p: Parser) -> () fails { Error } {
+    let start = p.at
+    p.at += 1
+    let _ = read_digits(mut p, 10, false)?
+    read_exponent(mut p, start)?
+    check_number_end(p)?
+    p.number = decimal(p.source[start..p.at])
+    set_token(mut p, .Number)
+}
+priv fn read_exponent(mut p: Parser, start: u64) -> () fails { Error } {
+    if !(peek(p, 0) is 'e' | 'E') { return }
+    p.at += 1
+    if peek(p, 0) is '+' | '-' { p.at += 1 }
+    if !read_digits(mut p, 10, false)? { fail wrong(p, start, "Invalid number") }
+}
+priv fn read_radix_number(mut p: Parser, radix: u32) -> () fails { Error } {
+    let start = p.at
+    p.at += 2
+    if !read_digits(mut p, radix, false)? { fail wrong(p, p.start + 2, "Expected number in radix $radix") }
+    if peek(p, 0) == 'n' {
+        let digits = p.source[start..p.at].clone()
+        p.word = without_separators(digits)
+        p.at += 1
+        return set_token(mut p, .BigInt)
+    }
+    check_number_end(p)?
+    p.number = whole(p.source[start + 2..p.at], radix)
+    set_token(mut p, .Number)
+}
+priv fn check_number_end(p: Parser) -> () fails { Error } {
+    if starts_name(peek(p, 0)) { fail wrong(p, p.at, "Identifier directly after number") }
+}
+
+/// Steps over digits with single underscores between them, and answers whether there were any.
+priv fn read_digits(mut p: Parser, radix: u32, is_old: bool) -> bool fails { Error } {
+    let start = p.at
+    let after_separator = false
+    loop {
+        let c = peek(p, 0)
+        if c == '_' {
+            if is_old { fail wrong(p, p.at, "Numeric separator is not allowed in legacy octal numeric literals") }
+            if after_separator { fail wrong(p, p.at, "Numeric separator must be exactly one underscore") }
+            if p.at == start { fail wrong(p, p.at, "Numeric separator is not allowed at the first of digits") }
+        } else if digit(c) >= radix {
+            break
+        }
+        after_separator = c == '_'
+        p.at += 1
+    }
+    if after_separator { fail wrong(p, p.at - 1, "Numeric separator is not allowed at the last of digits") }
+    p.at > start
+}
+
+/// What a letter or digit counts as, or a large number for other characters.
+pub fn digit(c: u32) -> u32 {
+    if c >= '0' && c <= '9' { return c - '0' }
+    let small = c | 0x20
+    if small >= 'a' && small <= 'z' && c < 128 { small - 'a' + 10 } else { 99 }
+}
+
+/// The value of whole digits.
+priv fn whole(digits: str, radix: u32) -> f64 {
+    let value: f64 = 0.0
+    for i in 0..digits.len() {
+        let d = digit(digits.byte(i).to_u32())
+        if d < radix { value = value * radix.to_f64() + d.to_f64() }
+    }
+    value
+}
+/// js: Number(#0.replaceAll("_", ""))
+priv fn decimal(digits: str) -> f64 {
+    // A point needs digits on both sides here.
+    let text = without_separators(digits)
+    if text.starts_with(".") { text = "0$text" }
+    let point = text.find(".") ?? text.len()
+    if point < text.len() && !(text.len() > point + 1 && digit(text.byte(point + 1).to_u32()) < 10) {
+        text = "${text[..point]}.0${text[point + 1..]}"
+    }
+    std.num.parse_f64(text) ?? 0.0
+}
+priv fn without_separators(digits: str) -> str { if digits.contains("_") { digits.replace("_", "") } else { digits.clone() } }

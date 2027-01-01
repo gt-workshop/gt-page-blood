@@ -3,22 +3,12 @@ export function read(noise) {
   const TEXT = 3;
   const ELEMENT = 1;
   const skipped = noise.elements.join(',');
+  const closed = noise.contents.join(',');
   const dropped = new Set(noise.attributes);
   const references = new Set(noise.references);
   const generated = noise.generatedIds.map((pattern) => new RegExp(pattern));
   const hashes = new RegExp(noise.hashes, 'g');
 
-  // ---- Names that were made up
-  const referenced = new Set();
-  for (const name of references)
-    for (const element of document.querySelectorAll(`[${name}]`))
-      for (const id of element.getAttribute(name).split(/\s+/))
-        if (id) referenced.add(id);
-  /** The number of each element that something refers to, in the order of the page. */
-  const numbers = new Map();
-  for (const element of document.querySelectorAll('[id]'))
-    if (referenced.has(element.id) && !numbers.has(element.id))
-      numbers.set(element.id, numbers.size + 1);
   const groups = new Map();
   const isGenerated = (id) => generated.some((pattern) => pattern.test(id));
 
@@ -43,15 +33,11 @@ export function read(noise) {
       list.push(value === '' ? name : `${name}=${quote(value)}`);
     for (const { name, value } of element.attributes) {
       if (dropped.has(name) || name === 'class' || name === 'style') continue;
-      if (name === 'id') {
-        if (numbers.has(value)) say('id', `#${numbers.get(value)}`);
-        else if (!isGenerated(value)) say('id', value);
-      } else if (references.has(name)) {
+      // ../names.mjs compares these with the other version.
+      if (name === 'id') say('id', isGenerated(value) ? '(made up)' : value);
+      else if (references.has(name)) {
         const ids = value.split(/\s+/).filter(Boolean);
-        say(
-          name,
-          ids.map((id) => `#${numbers.get(id) ?? 'nothing'}`).join(' ')
-        );
+        say(name, ids.map((id) => `(line of ${id})`).join(' '));
       } else if (name === 'name' && element.type === 'radio') {
         if (!groups.has(value)) groups.set(value, groups.size + 1);
         say('name', `group ${groups.get(value)}`);
@@ -86,9 +72,16 @@ export function read(noise) {
   }
 
   const lines = [];
+  /** The number of the line that an element with an id is in. */
+  const places = new Map();
   function write(node, depth) {
     const pad = '  '.repeat(depth);
     const line = [title(node), ...attributes(node)].join(' ');
+    if (node.id && !places.has(node.id)) places.set(node.id, lines.length);
+    if (node.matches(closed)) {
+      lines.push(pad + line);
+      return;
+    }
     const children = [];
     for (const child of node.childNodes) {
       if (child.nodeType === TEXT) {
@@ -111,6 +104,11 @@ export function read(noise) {
     }
   }
   write(document.documentElement, 0);
+  for (const [i, line] of lines.entries())
+    if (line.includes('(line of '))
+      lines[i] = line.replaceAll(/\(line of ([^)\s]+)\)/g, (_, id) =>
+        places.has(id) ? `(line ${places.get(id)})` : '(nothing)'
+      );
 
   // ---- The selection
   const round = (value) => Math.round(value * 100) / 100;
@@ -172,6 +170,8 @@ export function read(noise) {
   // ---- What is stored
   async function stored() {
     const list = [];
+    // A frame without an origin may not store anything.
+    if (window !== window.top) return list;
     const text = (value) => {
       try {
         return sorted(JSON.parse(value));
@@ -184,7 +184,9 @@ export function read(noise) {
       ['sessionStorage', sessionStorage],
     ])
       for (const key of Object.keys(storage).sort())
-        list.push([`${name} ${key}`, text(storage.getItem(key))]);
+        // ./store.mjs fills the storage with this, to see what happens when it is full.
+        if (key !== 'filler')
+          list.push([`${name} ${key}`, text(storage.getItem(key))]);
     if (document.cookie) list.push(['cookie', document.cookie]);
     for (const { name, version } of await indexedDB.databases()) {
       const db = await new Promise((resolve, reject) => {

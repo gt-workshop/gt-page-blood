@@ -1,0 +1,177 @@
+/// Pickers: a list that the window opens, and a field for a number with a list of usual ones below it.
+namespace page.ui
+
+/// Shows a list of which one is chosen. Each choice is a value and what it is called. `send` also hears whether the list is
+/// still open, and `back` of the focus that it gives back when it closes.
+pub fn picker(mut v: view.View<page.Msg>, class: str, label: str, value: str, options: [(str, str)], send: |str, bool| -> page.Msg, back: page.Msg) {
+    v.span("gt-picker $class") { mut v =>
+        v.el(.Select, "") { mut v =>
+            v.label(label)
+            v.value(value)
+            v.on_choice(send)
+            v.on_return(back.clone())
+            for (own, text) in options {
+                v.el(.Option, "") { mut v =>
+                    v.key(own)
+                    v.attr(.Value, own)
+                    v.text(text)
+                }
+            }
+        }
+        icons.show(mut v, icons.CHEVRON_DOWN, 14)
+    }
+}
+
+/// A number that someone is typing.
+pub struct Typed {
+    /// The field that has the focus.
+    pub picker: str
+    pub text: str
+    /// The number in the list that the arrows have reached.
+    pub active: Option<u32> = .None
+}
+
+pub enum TypeMsg {
+    /// The field gets the focus, with all of its text selected.
+    Start { picker: str, text: str }
+    Change(str)
+    Reach(u32)
+    /// The number can't be that. The field says why.
+    Refuse { picker: str, hint: str }
+    Stop
+}
+
+priv fn on_typing(mut s: State, move msg: TypeMsg, mut c: view.Commands<page.Msg, page.Job>) {
+    match move msg {
+        .Start { picker, text } => {
+            c.select(picker)
+            s.typed = .Some(Typed { picker, text })
+        }
+        .Change(text) => if s.typed is .Some(was) { s.typed = .Some(Typed { picker: was.picker.clone(), text }) }
+        .Reach(i) => if s.typed is .Some(was) { s.typed = .Some(Typed { active: .Some(i), ..was.clone() }) }
+        .Refuse { picker, hint } => c.complain(picker, hint)
+        .Stop => s.typed = .None
+    }
+}
+
+/// A field for a number with the usual ones in a list. The focus stays in the field while someone goes through the list.
+pub struct NumberPicker {
+    pub name: str
+    pub class: str = ""
+    pub label: str
+    /// What it shows, or nothing when several numbers are chosen.
+    pub value: Option<f64>
+    /// The numbers in the list, the smallest first.
+    pub usual: Vec<f64>
+    /// What it says about a number that it can't have.
+    pub hint: str
+    pub disabled: bool = false
+}
+
+/// What someone did with a number picker: the number they gave, and whether they are done with it. Then the focus goes back to
+/// where it belongs.
+@derive(Copy)
+pub struct Picked { pub number: Option<f64>, pub is_done: bool }
+
+/// Shows a field for a number. `is_valid` says whether it can be that.
+pub fn number_picker(mut v: view.View<page.Msg>, s: State, p: NumberPicker, is_valid: fn(f64) -> bool, send: |Picked| -> page.Msg) {
+    let value = if p.value is .Some(n) { number_text(n) } else { "" }
+    let typed: Option<Typed> = if s.typed is .Some(own) && own.picker == p.name { .Some(own.clone()) } else { .None }
+    let list = "${p.name}-list"
+    let active: Option<u32> = if typed is .Some(own) { own.active } else { .None }
+    v.span("gt-picker ${p.class}") { mut v =>
+        v.input("") { mut v =>
+            v.name(p.name)
+            v.role("combobox")
+            v.attr(.Inputmode, "decimal")
+            v.attr(.Autocomplete, "off")
+            v.title(p.hint)
+            v.label(p.label)
+            v.attr(.AriaAutocomplete, "list")
+            v.bool(.AriaExpanded, typed is .Some)
+            if typed is .Some { v.attr(.AriaControls, list) }
+            if active is .Some(i) { v.attr(.AriaActivedescendant, "$list-$i") }
+            v.disabled(p.disabled)
+            v.value(if typed is .Some(own) { own.text.clone() } else { value.clone() })
+            v.on(.Focus, .Ui(.Typing(.Start { picker: p.name.clone(), text: value.clone() })))
+            v.on(.Blur, .Ui(.Typing(.Stop)))
+            // A browser can put the caret somewhere after the focus has selected the text.
+            v.on_pointer(.MouseDown) { pointer => if typed is .None && pointer.button == 0 { .Take(.Ui(.Focus(p.name.clone()))) } else { .Pass } }
+            v.on_input { text => .Ui(.Typing(.Change(text.clone()))) }
+            v.on_key { key => if typed is .Some(own) { press_number(p, own, value, key, is_valid, send) } else { .Pass } }
+        }
+        if typed is .Some { number_list(mut v, p, list, active, send) }
+    }
+}
+
+priv fn number_list(mut v: view.View<page.Msg>, p: NumberPicker, list: str, active: Option<u32>, send: |Picked| -> page.Msg) {
+    let chosen: Option<u32> = if p.value is .Some(n) && p.usual.find_index({ own => own == n }) is .Some(i) { .Some(i.to_u32()) } else { .None }
+    let in_sight: Option<u32> = if active is .Some(i) { .Some(i) } else { chosen }
+    v.div("picker-list") { mut v =>
+        v.id(list)
+        v.role("listbox")
+        v.tab_index(-1)
+        v.label(p.label)
+        v.attr(.Popover, "manual")
+        v.behavior(.Below { item: in_sight })
+        v.prevent(.MouseDown)
+        for i in 0..p.usual.len() {
+            let at: Option<u32> = .Some(i.to_u32())
+            let number = p.usual[i]
+            v.button("") { mut v =>
+                v.tab_index(-1)
+                v.id("$list-$i")
+                v.role("option")
+                v.bool(.AriaSelected, at == chosen)
+                if at == active { v.attr(.DataActive, "true") }
+                v.on_click(send(Picked { number: .Some(number), is_done: true }))
+                v.text(number_text(number))
+            }
+        }
+    }
+}
+
+/// What a key does in the field. The arrows go to the next larger or smaller number of the list, also from one that isn't in it.
+priv fn press_number(p: NumberPicker, typed: Typed, value: str, key: view.Key, is_valid: fn(f64) -> bool, send: |Picked| -> page.Msg) -> view.Reply<page.Msg> {
+    if key.composing { return .Pass }
+    let text = library.trim(typed.text)
+    let own: Option<f64> = if typed.active is .Some(i) { .Some(p.usual[i.to_u64()]) } else { read_number(text) }
+    match key.key {
+        "ArrowDown" => .Take(.Ui(.Typing(.Reach(next_larger(p.usual, own)))))
+        "ArrowUp" => .Take(.Ui(.Typing(.Reach(next_smaller(p.usual, own)))))
+        "Escape" => .Take(send(Picked { number: .None, is_done: true }))
+        "Enter" | "Tab" => {
+            let is_enter = key.key == "Enter"
+            if typed.active is .None && text == value { return if is_enter { .Take(send(Picked { number: .None, is_done: true })) } else { .Pass } }
+            if own is .Some(number) && is_valid(number) {
+                let msg = send(Picked { number: own, is_done: is_enter })
+                return if is_enter { .Take(move msg) } else { .Send(move msg) }
+            }
+            if is_enter { .Take(.Ui(.Typing(.Refuse { picker: p.name.clone(), hint: p.hint.clone() }))) } else { .Pass }
+        }
+        _ => .Pass
+    }
+}
+
+/// A number as people write it, such as `12.5`.
+priv fn number_text(n: f64) -> str { json.number(n).write() }
+/// Reads digits with at most one point after the first of them.
+priv fn read_number(text: str) -> Option<f64> {
+    let whole = chars.skip(text, 0, { c => is_plain_digit(c) })
+    if whole == 0 { return .None }
+    let end = if chars.at(text, whole) == '.' { chars.skip(text, whole + 1, { c => is_plain_digit(c) }) } else { whole }
+    if end != text.len() { return .None }
+    let digits = if text.ends_with(".") { text[0..whole].clone() } else { text.clone() }
+    try { .Some(std.num.parse_f64(digits)?) } catch { std.Malformed { .. } => .None }
+}
+priv fn is_plain_digit(c: u32) -> bool { c >= '0' && c <= '9' }
+
+priv fn next_larger(usual: [f64], from: Option<f64>) -> u32 {
+    let found: Option<u64> = if from is .Some(n) { usual.find_index { own => own > n } } else { .None }
+    (found ?? 0).to_u32()
+}
+priv fn next_smaller(usual: [f64], from: Option<f64>) -> u32 {
+    let at = usual.len() - 1
+    if from is .Some(n) { for i in 0..usual.len() { if usual[i] < n { at = i } } }
+    at.to_u32()
+}

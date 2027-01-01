@@ -1,0 +1,93 @@
+/// Following a link from one public file to another.
+namespace github
+
+/// The Markdown files of a public repository on a branch or at a tag or a commit.
+pub struct Tree {
+    /// What the addresses of its files begin with.
+    priv root: str
+    priv paths: Vec<str>
+    /// When to ask again, in milliseconds since 1970.
+    priv expires: f64
+}
+/// Where a link leads, as far as a list of files says it.
+@derive(Eq, Show)
+pub enum Target {
+    /// Nobody listed the files of this repository lately.
+    Unlisted
+    Nowhere
+    To { link: Link }
+}
+
+/// The files of the public repositories that were listed lately. Once a repository is listed, following links in it needs
+/// no request.
+pub service Trees {
+    fn find(from: Link, href: str, now: f64) -> Target
+    fn keep(move tree: Tree)
+}
+/// Trees that stay as long as the app runs, but each only for some minutes.
+pub layer Trees.Brief: Trees {
+    let trees: std.sync.Mutex<Vec<Tree>> = no_trees()
+    fn find(from: Link, href: str, now: f64) -> Target { std.sync.Mutex.with(trees, |mut all: Vec<Tree>| -> Target { find_in(mut all, from, href, now) }) }
+    fn keep(move tree: Tree) { std.sync.Mutex.with(trees, |mut all: Vec<Tree>| -> () { all.push(Tree { root: tree.root.clone(), paths: tree.paths.clone(), expires: tree.expires }) }) }
+}
+priv fn no_trees() -> std.sync.Mutex<Vec<Tree>> { std.sync.Mutex.new([]) }
+
+/// How long a list is good for, in milliseconds.
+priv const TREE_MS: f64 = 300000.0
+
+/// The public file that `href` in another one leads to.
+pub fn follow_public(from: Link, href: str) -> Link needs { host.Net, std.sys.Clock, Trees } fails { Failure } {
+    let known = Trees.find(from, href, texts.now())
+    let target = if known != .Unlisted { known } else {
+        Trees.keep(list_public(from)?)
+        Trees.find(from, href, texts.now())
+    }
+    match target {
+        .To { link } => link
+        .Nowhere | .Unlisted => fail .NoPage
+    }
+}
+
+priv fn find_in(mut trees: Vec<Tree>, from: Link, href: str, now: f64) -> Target {
+    trees.retain({ t => t.expires > now })
+    for t in trees { if from.raw.starts_with(t.root) { return t.find(from, href) } }
+    .Unlisted
+}
+fn Tree.find(t: Tree, from: Link, href: str) -> Target {
+    let source = urls.decode(from.raw[t.root.len()..from.raw.len()]) ?? return .Nowhere
+    let path = find_page(t.paths, source, href) ?? return .Nowhere
+    if link("${t.root}${encoded(path)}") is .Some(link) { .To { link } } else { .Nowhere }
+}
+
+/// Lists the files around `from`. Its address doesn't say where the name of the branch ends. Git has no branch `a` when
+/// there is a branch `a/b`, so the first that exists is the right one.
+priv fn list_public(from: Link) -> Tree needs { host.Net, std.sys.Clock } fails { Failure } {
+    let parts = from.raw.split("/")
+    // `https:`, nothing, the server, the owner and the name come first.
+    let (names, place) = (5u64, parts[5..])
+    let is_named = place.len() > 2 && place[0] == "refs" && (place[1] == "heads" || place[1] == "tags")
+    let length: u64 = if is_named { 3 } else { 1 }
+    while length < place.len() {
+        let answer = ask_public("/repos/${parts[3]}/${parts[4]}/git/trees/${std.text.join(place[0..length].to_vec(), "%2F")}$WHOLE_TREE")?
+        if answer.status == 404 && length + 1 < place.len() {
+            length += 1
+            continue
+        }
+        check_open(answer)?
+        return Tree { root: "${std.text.join(parts[0..names + length].to_vec(), "/")}/", paths: pages_in(answer.body)?, expires: texts.now() + TREE_MS }
+    }
+    fail .NotPublic
+}
+priv const WHOLE_TREE: str = "?recursive=1"
+
+priv fn pages_in(body: str) -> Vec<str> fails { Failure } {
+    let answer = try { json.parse(body)? } catch { json.Bad { .. } => fail .NoDownload }
+    let tree = answer.get("tree") ?? fail .NoDownload
+    if !tree.is_list() { fail .NoDownload }
+    let out: Vec<str> = []
+    for entry in tree.items() {
+        let path = text_at(entry, "path")
+        if text_at(entry, "type") == "blob" && library.is_markdown_file(path) { out.push(path) }
+    }
+    out
+}

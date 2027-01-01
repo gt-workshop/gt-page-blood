@@ -141,7 +141,7 @@ priv fn read_parts(mut n: Js, mut vars: Vec<Var>) {
     let steps: Vec<Js> = []
     let old = std.mem.take(mut n.kids)
     for k in move old {
-        if !(k.op is .Unpack) { steps.push(k); continue }
+        if !(k.op is .Unpack) || k.kids[1].op is .Load { steps.push(k); continue }
         let list = k.kids[1].clone()
         if !(list.op is .Var) {
             let own = hidden_var(mut vars)
@@ -213,14 +213,28 @@ priv fn value_in_place(mut n: Js, u: Uses) {
     n = out
 }
 
+/// Whether it waits for a function written in place, which can just as well run where it is.
+priv fn awaits_written(n: Js) -> bool { n.op is .Await && n.kids[0].op is .Call && n.kids[0].kids[0].op is .Arrow && n.kids[0].kids[0].text != GENERATOR && n.kids[0].kids[0].kids[1].waits() && n.kids[0].kids[0].kids[0].kids.len() < n.kids[0].kids.len() }
+/// The first variable that the steps set, which nothing else has.
+priv fn first_set(n: Js) -> Option<u32> {
+    if n.op is .Arrow { return .None }
+    if n.op is .Set { return .Some(n.id) }
+    if n.op is .Unpack { for k in n.kids[0].kids { if k.op is .Var { return .Some(k.id) } } }
+    for k in n.kids { if first_set(k) is .Some(v) { break .Some(v) } } else { .None }
+}
+
 /// `x = ((a) => { ..; return y })(b)` is `a = b; ..; x = y`, and likewise for a call whose value is
-/// returned, or that has none.
+/// returned, or that has none, and for one that is waited for.
 priv fn run_in_place(mut s: Vec<Js>, i: u64, u: Uses) -> bool {
-    if !(s[i].op is .Do | .Set | .Return) || s[i].kids.len() != 1 || !calls_written(s[i].kids[0]) { return false }
+    if !(s[i].op is .Do | .Set | .Return) || s[i].kids.len() != 1 { return false }
+    let waits = awaits_written(s[i].kids[0])
+    if !waits && !calls_written(s[i].kids[0]) { return false }
     let to = s[i].clone()
     let call = std.mem.take(mut to.kids[0])
+    if waits { let inner = std.mem.take(mut call.kids[0]); call = inner }
     let names = [p.id for p in call.kids[0].kids[0].kids]
-    if names.len() == 0 { return false }
+    // A label for the block, which is one that no other block has.
+    let own = if names.len() > 0 { names[0] } else if waits && first_set(call.kids[0].kids[1]) is .Some(v) { v } else { return false }
     let steps: Vec<Js> = []
     for k in 1..call.kids.len() { steps.push(if k <= names.len() { js_set(names[k - 1], call.kids[k].clone()) } else { js_node(.Do, [call.kids[k].clone()]) }) }
     let body = as_seq(call.kids[0].kids[1].clone())
@@ -228,7 +242,7 @@ priv fn run_in_place(mut s: Vec<Js>, i: u64, u: Uses) -> bool {
         if !body.jumps() { body.kids.push(js_node(.Return, [])) }
         steps.push(body)
     } else {
-        let label = IN_PLACE + names[0]
+        let label = IN_PLACE + own
         leave_with(mut body, to, label)
         steps.push(Js { op: .Block, id: label, kids: [body] })
     }

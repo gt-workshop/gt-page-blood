@@ -5,6 +5,7 @@ Plays the same scenes in the original and in the new version of GT Page, in a re
 ```sh
 pnpm compare:app               # all scenes
 pnpm compare:app toolbar       # those whose name, or whose group's name, has that word
+pnpm compare:app sidebar links # those that have one of these words
 pnpm compare:app --list        # which scenes there are
 ```
 
@@ -48,3 +49,7 @@ Scenes are in [scenes](scenes), in one file for each part of the app. A file say
 - **Time.** The clock of the page stands still. After a step one second passes, in order and without waiting for it: timers, frames and animations that are due run one after the other, and each waits until the page is calm. `{ time: 0 }` shows what is there right after a step, and `wait(5000)` lets more time pass. There is no reason to sleep.
 - **Chance.** Random numbers are the same each time, and random ids are numbered.
 - **The world outside.** `sites` says what other addresses answer. Every address that isn't there is refused, and the capture says so. `hold(address)` keeps an answer back until `release(address)`.
+
+## Changing the tool
+
+`node --test tools/compare/test/*.test.mjs` breaks the original in small ways, one at a time, and expects each mistake to be found in the right places and nowhere else. Then play all scenes with `--same` a few times.

@@ -1,0 +1,166 @@
+/// Tells whether a slash divides or starts a regular expression. It depends on what came before, and this follows
+/// acorn's guess so that both read a wrong text up to the same place.
+namespace script.syntax
+
+/// What surrounds a token.
+@derive(Copy, Eq)
+priv enum Context {
+    /// The braces of a block
+    Statements
+    /// The braces of an object
+    Object
+    /// `${` and `}`, and the braces in a text of JSX
+    Hole
+    /// The parentheses after `if`, `for`, `while` and `with`
+    Head
+    Parens
+    Template
+    /// From `function` or `class` to the end of its body
+    FunctionStatement
+    GeneratorStatement
+    FunctionValue
+    GeneratorValue
+    /// Inside `<a ..>`
+    OpeningTag
+    /// Inside `</a>`
+    ClosingTag
+    /// From an opening to its closing tag
+    Element
+}
+
+/// Whether what is inside is a value, so that a slash after it divides.
+priv fn is_value(c: Context) -> bool {
+    c is .Object | .Parens | .Template | .FunctionValue | .GeneratorValue | .Element
+}
+priv fn is_function(c: Context) -> bool {
+    c is .FunctionStatement | .GeneratorStatement | .FunctionValue | .GeneratorValue
+}
+
+@inline
+priv fn context(p: Parser) -> Context {
+    let n = p.contexts.len()
+    if n == 0 { .Statements } else { p.contexts[n - 1] }
+}
+/// Corrects a guess once the parser knows better.
+priv fn set_context(mut p: Parser, c: Context) -> () {
+    let _ = p.contexts.try_pop()
+    p.contexts.push(c)
+}
+
+/// Follows the current token, where `last` is the kind of the one before it.
+priv fn update_context(mut p: Parser, last: Token) -> () {
+    if p.is_keyword && last is .Dot | .QuestionDot {
+        p.wants_expression = false
+        return
+    }
+    match p.token {
+        .Name => p.wants_expression = !(last is .Dot | .QuestionDot) && is_followed_by_value(p)
+        .ParenR | .BraceR => leave(mut p)
+        .ParenL => enter(mut p, if last is .If | .For | .With | .While { .Head } else { .Parens })
+        .BraceL => enter_braces(mut p, last)
+        .DollarBrace => enter(mut p, .Hole)
+        .Update => {}
+        .Function | .Class => {
+            p.contexts.push(if is_function_value(p, last) { .FunctionValue } else { .FunctionStatement })
+            p.wants_expression = false
+        }
+        .Colon => {
+            if is_function(context(p)) { let _ = p.contexts.try_pop() }
+            p.wants_expression = true
+        }
+        .Backquote => {
+            if context(p) == .Template { let _ = p.contexts.try_pop() } else { p.contexts.push(.Template) }
+            p.wants_expression = false
+        }
+        .Star => {
+            if last == .Function {
+                let is_value = context(p) == .FunctionValue
+                set_context(mut p, if is_value { .GeneratorValue } else { .GeneratorStatement })
+            }
+            p.wants_expression = true
+        }
+        .TagStart => {
+            p.contexts.push(.Element)
+            p.contexts.push(.OpeningTag)
+            p.wants_expression = false
+        }
+        .TagEnd => leave_tag(mut p, last)
+        .Slash if last == .TagStart => {
+            // `</` starts no element but ends one.
+            let _ = p.contexts.try_pop()
+            set_context(mut p, .ClosingTag)
+            p.wants_expression = false
+        }
+        _ => p.wants_expression = awaits_expression(p.token)
+    }
+}
+
+priv fn enter(mut p: Parser, c: Context) -> () {
+    p.contexts.push(c)
+    p.wants_expression = true
+}
+priv fn leave(mut p: Parser) -> () {
+    if p.contexts.len() == 1 {
+        p.wants_expression = true
+        return
+    }
+    let left = context(p)
+    let _ = p.contexts.try_pop()
+    if left == .Statements && is_function(context(p)) {
+        left = context(p)
+        let _ = p.contexts.try_pop()
+    }
+    p.wants_expression = !is_value(left)
+}
+priv fn leave_tag(mut p: Parser, last: Token) -> () {
+    let left = context(p)
+    let _ = p.contexts.try_pop()
+    if left == .OpeningTag && last == .Slash || left == .ClosingTag {
+        let _ = p.contexts.try_pop()
+        p.wants_expression = context(p) == .Element
+    } else {
+        p.wants_expression = true
+    }
+}
+
+priv fn enter_braces(mut p: Parser, last: Token) -> () {
+    let inside: Context = match context(p) {
+        .OpeningTag => .Object
+        .Element => .Hole
+        _ => if is_block(p, last) { .Statements } else { .Object }
+    }
+    enter(mut p, inside)
+}
+/// Whether the `{` that was read after `last` starts a block.
+priv fn is_block(p: Parser, last: Token) -> bool {
+    let around = context(p)
+    if around is .FunctionValue | .FunctionStatement { return true }
+    if last == .Colon && around is .Statements | .Object { return around == .Statements }
+    // A name before which an expression could start is `yield` or `of`.
+    if last == .Return || last == .Name && p.wants_expression { return p.after_line }
+    match last {
+        .Else | .Semicolon | .End | .ParenR | .Arrow => true
+        .BraceL => around == .Statements
+        .Var | .Const | .Name => false
+        _ => !p.wants_expression
+    }
+}
+/// Whether the `function` or `class` after `last` is a value.
+priv fn is_function_value(p: Parser, last: Token) -> bool {
+    awaits_expression(last) && last != .Else && !(last == .Semicolon && context(p) != .Head)
+        && !(last == .Return && p.after_line)
+        && !(last is .Colon | .BraceL && context(p) == .Statements)
+}
+/// Whether the current name has a value after it, as `yield` and the `of` of a loop do.
+priv fn is_followed_by_value(p: Parser) -> bool {
+    p.word == "of" && !p.wants_expression || p.word == "yield" && is_in_generator(p)
+}
+priv fn is_in_generator(p: Parser) -> bool {
+    let i = p.contexts.len()
+    while i > 1 {
+        i -= 1
+        let c = p.contexts[i]
+        if is_function(c) { return c is .GeneratorStatement | .GeneratorValue }
+    }
+    false
+}

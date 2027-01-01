@@ -1,0 +1,109 @@
+namespace github
+
+test "an open pull request lists the Markdown files on all its pages, where they are" {
+    let info = "{'title': 'A draft', 'state': 'open', 'head': {'ref': 'work/edits', 'repo': {'full_name': 'writer/manual'}}, 'changed_files': 102}"
+    let scripts = ["{'status': 'added', 'filename': '$i.ts'}" for i in 0..97u32]
+    let first = "[{'status': 'modified', 'filename': 'draft.md'}, {'status': 'removed', 'filename': 'notes.md'}, {'status': 'modified', 'filename': '../outside.md'}, ${std.text.join(scripts, ", ")}]"
+    let second = "[{'status': 'renamed', 'filename': 'docs/Guide.mdx'}, {'status': 'added', 'filename': 'appendix.markdown'}]"
+    let at = "$MANUAL/pulls/57"
+    provide { host.Net.Stocked([told(at, info), told("$at/files?per_page=100&page=1", first), told("$at/files?per_page=100&page=2", second)]), host.Secrets.Brief, Session.Of("id") } {
+        sign_in()?
+        assert open_pull("example/manual", 57)? == OpenPull { repo: "writer/manual", branch: "work/edits", title: "A draft", files: ["draft.md", "docs/Guide.mdx", "appendix.markdown"] }
+        assert asked() == ["Get $at", "Get $at/files?per_page=100&page=1", "Get $at/files?per_page=100&page=2"]
+        host.Stock.put(told(at, info.replace("102", "3001")))
+        assert (try open_pull("example/manual", 57)) is .Err(.Large)
+        for (part, other) in [("'open'", "'closed'"), ("{'full_name': 'writer/manual'}", "null")] {
+            host.Stock.put(told(at, info.replace(part, other)))
+            assert (try open_pull("example/manual", 57)) is .Err(.Missing)
+        }
+        assert (try open_pull("example/manual", 0)) is .Err(.Invalid)
+    }
+}
+
+test "a page that ends the count is the last one" {
+    let names = ["{'status': 'added', 'filename': '$i.md'}" for i in 0..100u32]
+    let info = "{'title': 'A draft', 'state': 'open', 'head': {'ref': 'a', 'repo': {'full_name': 'b/c'}}, 'changed_files': 100}"
+    provide { host.Net.Stocked([told("$MANUAL/pulls/1", info), told("$MANUAL/pulls/1/files?per_page=100&page=1", "[${std.text.join(names, ", ")}]")]), host.Secrets.Brief, Session.Of("id") } {
+        sign_in()?
+        assert open_pull("example/manual", 1)?.files.len() == 100
+        assert host.Asked.requests().len() == 2
+    }
+}
+
+priv const OWN: str = "test-writer/gt-page/af052c246e16"
+priv const LIST: str = "$MANUAL/pulls?state=open&head=example%3Atest-writer%2Fgt-page%2Faf052c246e16&base=release%2Fnext%26docs"
+priv const MADE: str = "{'number': 42, 'title': 'Edit the guide', 'state': 'open', 'head': {'repo': {'full_name': 'example/manual'}, 'ref': 'test-writer/gt-page/af052c246e16'}, 'base': {'repo': {'full_name': 'example/manual'}, 'ref': 'release/next&docs'}, 'html_url': 'https://invalid.example/index.html'}"
+priv const USUAL: str = "{'full_name': 'example/manual', 'default_branch': 'release/next&docs'}"
+
+priv fn guide() -> NewPull {
+    NewPull { login: WRITER, repo: "example/manual", branch: OWN, base: "release/next&docs", title: " Edit the guide ", body: "Notes\n\n- More examples in English.", draft: true }
+}
+priv fn opened() -> Pull { Pull { number: 42, title: "Edit the guide", url: "https://github.com/example/manual/pull/42" } }
+
+test "a pull request goes from the writing branch to the usual one, and there is only one" {
+    provide { host.Net.Stocked([told(MANUAL, USUAL), told(LIST, "[]"), told(LIST, "[$MADE]"), replied(.Post, "$MANUAL/pulls", MADE)]), host.Secrets.Brief, Session.Of("id") } {
+        sign_in()?
+        assert create_pull(guide())? == opened()
+        assert create_pull(NewPull { title: "Another title", draft: false, ..guide() })? == opened()
+        assert sent() == ["{'head':'$OWN','base':'release/next&docs','title':'Edit the guide','body':'Notes\\n\\n- More examples in English.','draft':true}"]
+        assert asked() == ["Get $MANUAL", "Get $LIST", "Post $MANUAL/pulls", "Get $MANUAL", "Get $LIST"]
+    }
+}
+
+test "a pull request that can't be asks nothing" {
+    provide { host.Net.Stocked([]), host.Secrets.Brief, Session.Of("id") } {
+        sign_in()?
+        let bad: Vec<NewPull> = [
+            NewPull { login: "someone", ..guide() }, NewPull { branch: "someone/gt-page/my-branch", ..guide() }, NewPull { branch: "my-feature", ..guide() }
+            NewPull { branch: "fork:$OWN", ..guide() }, NewPull { repo: "example/manual/pulls", ..guide() }, NewPull { base: OWN, ..guide() }
+            NewPull { base: "x:main", ..guide() }, NewPull { title: "  ", ..guide() }, NewPull { title: "x\ny", ..guide() }
+            NewPull { title: "x\u{2028}y", ..guide() }, NewPull { title: std.text.repeat("x", 257), ..guide() }
+            NewPull { body: std.text.repeat("y", 65537), ..guide() }, NewPull { body: "\0", ..guide() }
+        ]
+        for p in bad { assert (try create_pull(p)) is .Err(.Invalid) }
+        disconnect()?
+        assert (try create_pull(guide())) is .Err(.Disconnected)
+        assert host.Asked.requests().is_empty()
+    }
+}
+
+test "a repository that moved or has another usual branch gets nothing" {
+    for (part, other) in [("release/next&docs", "main"), ("example/manual", "new-owner/manual")] {
+        provide { host.Net.Stocked([told(MANUAL, USUAL.replace(part, other))]), host.Secrets.Brief, Session.Of("id") } {
+            sign_in()?
+            assert (try create_pull(guide())) is .Err(.Conflict)
+            assert sent().is_empty()
+        }
+    }
+}
+
+test "a pull request whose answer got lost is looked for and not asked for again" {
+    for failure in [lost(.Post, "$MANUAL/pulls"), refused(.Post, "$MANUAL/pulls", 422), refused(.Post, "$MANUAL/pulls", 409)] {
+        provide { host.Net.Stocked([told(MANUAL, USUAL), told(LIST, "[]"), told(LIST, "[$MADE]"), failure.clone()]), host.Secrets.Brief, Session.Of("id") } {
+            sign_in()?
+            assert create_pull(guide())? == opened()
+            assert sent().len() == 1
+        }
+    }
+    provide { host.Net.Stocked([told(MANUAL, USUAL), told(LIST, "[]"), refused(.Post, "$MANUAL/pulls", 403)]), host.Secrets.Brief, Session.Of("id") } {
+        sign_in()?
+        assert (try create_pull(guide())) is .Err(.Denied)
+        assert host.Asked.requests().len() == 3
+        host.Stock.put(refused(.Post, "$MANUAL/pulls", 422))
+        assert (try create_pull(guide())) is .Err(.Invalid)
+        assert host.Asked.requests().len() == 7
+    }
+}
+
+test "another pull request in the answer isn't taken for this one" {
+    provide { host.Net.Stocked([told(MANUAL, USUAL), replied(.Post, "$MANUAL/pulls", MADE.replace("42", "'42?redirect=1'"))]), host.Secrets.Brief, Session.Of("id") } {
+        sign_in()?
+        for (part, other) in [("'open'", "'closed'"), ("42", "-1"), ("'ref': 'test-writer", "'ref': 'other"), ("'ref': 'release", "'ref': 'other"), ("'full_name': 'example", "'full_name': 'fork")] {
+            host.Stock.put(told(LIST, "[${MADE.replace(part, other)}]"))
+            assert (try create_pull(guide())) is .Err(.Unavailable)
+        }
+        assert sent().is_empty()
+        host.Stock.put(told(LIST, "[]"))
+        assert (try create_pull(guide())) is .Err(.Unavailable)
+    }
+}

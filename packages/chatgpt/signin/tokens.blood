@@ -1,0 +1,109 @@
+/// Getting tokens from OpenAI, renewing them and giving them back.
+namespace chatgpt
+
+priv const OAUTH: str = "https://auth.openai.com/api/accounts/oauth/"
+
+/// Why a session wasn't renewed.
+@derive(Copy, Eq, Show)
+pub struct NotRenewed {
+    pub why: Trouble
+    /// Whether the session is over, so that its tokens are worth nothing any more. Otherwise they can be tried again.
+    pub is_over: bool = false
+}
+
+/// Trades the code for tokens.
+pub fn Attempt.finish(a: Attempt, p: Permit) -> Credentials needs { host.Net, Signatures, std.sys.Clock } fails { Trouble } {
+    let grant: Vec<(str, str)> = [
+        ("grant_type", "authorization_code"), ("code", p.code.clone()), ("code_verifier", a.verifier.clone()), ("redirect_uri", CALLBACK.clone())
+    ]
+    let answer = ask_tokens(p.client, move grant) catch { host.NoAnswer.Unreachable { .. } | host.NoAnswer.Late | host.NoAnswer.TooLong => fail .Verification }
+    if answer.status != 200 { fail .Exchange }
+    let given = json.parse(answer.body) ?? json.null()
+    let tokens = read_tokens(given)?
+    let scopes = scopes_in(given, [])
+    if !allows_plan(scopes) { fail .Plan }
+    let id_token = token_at(given, "id_token") ?? fail .Identity
+    let person = person_in(id_token, Expected { client: p.client.clone(), nonce: .Some(a.nonce.clone()), subject: a.subject.clone() })?
+    Credentials {
+        client_id: p.client.clone(), subject: person.subject, email: person.email, id_token, access_token: tokens.access
+        refresh_token: tokens.refresh, expires_at: tokens.until, scopes
+    }
+}
+
+/// Gets a new access token.
+pub fn Credentials.renew(c: Credentials) -> Credentials needs { host.Net, Signatures, std.sys.Clock } fails { NotRenewed } {
+    let refresh = c.refresh_token.clone() ?? fail NotRenewed { why: .Renew, is_over: true }
+    let answer = ask_tokens(c.client_id, [("grant_type", "refresh_token"), ("refresh_token", refresh.clone())]) catch {
+        host.NoAnswer.Late => fail NotRenewed { why: .Stopped }
+        host.NoAnswer.Unreachable { .. } | host.NoAnswer.TooLong => fail NotRenewed { why: .Failed }
+    }
+    let given = json.parse(answer.body) ?? json.null()
+    if answer.status != 200 {
+        if answer.status < 500 && is_refusal(given) { fail NotRenewed { why: .Renew, is_over: true } }
+        fail NotRenewed { why: .Exchange }
+    }
+    let tokens = read_tokens(given) catch { why => fail NotRenewed { why } }
+    let scopes = scopes_in(given, c.scopes)
+    if !allows_plan(scopes) { fail NotRenewed { why: .Plan, is_over: text_at(given, "scope") is .Some } }
+    let next = Credentials { access_token: tokens.access, refresh_token: .Some(tokens.refresh ?? refresh), expires_at: tokens.until, scopes, ..c.clone() }
+    if !given.has("id_token") { return next }
+    let id_token = token_at(given, "id_token") ?? fail NotRenewed { why: .Identity }
+    let person = person_in(id_token, Expected { client: c.client_id.clone(), nonce: .None, subject: .Some(c.subject.clone()) }) catch { why => fail NotRenewed { why } }
+    Credentials { id_token, email: if person.email is .Some { person.email } else { c.email }, ..next }
+}
+
+/// Ends the session at OpenAI, and says whether that is sure.
+pub fn Credentials.revoke(c: Credentials) -> bool needs { host.Net, std.sys.Clock } {
+    let refresh = c.refresh_token.clone() ?? return true
+    let fields: Vec<(str, str)> = [("token", refresh), ("token_type_hint", "refresh_token"), ("client_id", c.client_id.clone())]
+    for pause in [0i64, 300, 900] {
+        if pause > 0 { std.time.sleep(std.time.millis(pause)) }
+        let answer = host.Net.send(form("revoke", fields, 4000)) catch { host.NoAnswer.Unreachable { .. } | host.NoAnswer.Late | host.NoAnswer.TooLong => continue }
+        if answer.status < 500 { return answer.status == 200 }
+    }
+    false
+}
+
+priv fn ask_tokens(client: str, move grant: Vec<(str, str)>) -> host.Response needs { host.Net } fails { host.NoAnswer } {
+    let fields: Vec<(str, str)> = [("client_id", client.clone()), ("resource", RESOURCE.clone())]
+    fields.append_move(move grant)
+    host.Net.send(form("token", fields, 15000).header("Accept", "application/json"))?
+}
+priv fn form(name: str, fields: Vec<(str, str)>, wait_ms: u32) -> host.Request {
+    let r = host.Request { url: "$OAUTH$name", method: .Post, body: urls.query(fields), wait_ms, redirects: .Refuse }
+    r.header("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8")
+}
+
+priv struct Tokens { access: str, refresh: Option<str>, until: f64 }
+
+priv fn read_tokens(given: json.Value) -> Tokens needs { std.sys.Clock } fails { Trouble } {
+    let access = token_at(given, "access_token") ?? fail .Token
+    let seconds = number_at(given, "expires_in") ?? 0.0
+    let refresh = token_at(given, "refresh_token")
+    let is_bearer = chars.lower(text_at(given, "token_type") ?? "") == "bearer"
+    if !is_bearer || seconds <= 0.0 || !is_whole(seconds) || given.has("refresh_token") && refresh is .None { fail .Token }
+    Tokens { access, refresh, until: texts.now() + seconds * 1000.0 }
+}
+
+/// What the tokens allow. OpenAI can leave it out if that is still the same.
+priv fn scopes_in(given: json.Value, known: Vec<str>) -> Vec<str> {
+    if !given.has("scope") { return known.clone() }
+    let text = text_at(given, "scope") ?? ""
+    let out: Vec<str> = []
+    let i = chars.skip(text, 0, chars.is_space)
+    while i < text.len() {
+        let end = chars.skip(text, i, is_solid)
+        out.push(text[i..end].clone())
+        i = chars.skip(text, end, chars.is_space)
+    }
+    out
+}
+
+priv fn is_solid(c: u32) -> bool { c != chars.END && !chars.is_space(c) }
+
+/// Whether OpenAI says that the session can't be renewed any more, rather than that something else is wrong.
+priv fn is_refusal(given: json.Value) -> bool {
+    let .Some(error) = given.get("error") else { return false }
+    let code = text_at(error, "code") ?? error.as_str() ?? ""
+    code is "invalid_grant" | "invalid_refresh_token" | "token_expired" | "refresh_token_expired" | "refresh_token_invalidated" | "refresh_token_reused"
+}

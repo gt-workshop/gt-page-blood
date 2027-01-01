@@ -1,0 +1,96 @@
+/// Requests to GitHub in the name of the account.
+namespace github
+
+priv const API: str = "https://api.github.com"
+/// The name of the token among the system's secrets.
+priv const TOKEN: str = "github"
+/// The version of GitHub's answers that this was written for.
+priv const VERSION: str = "2026-03-10"
+/// How long an answer may take, in milliseconds.
+priv const WAIT_MS: u32 = 25000
+/// How many entries GitHub puts on a page of a list at most.
+priv const PAGE: u64 = 100
+priv const MIB: u32 = 1048576
+
+/// Reads from an address such as `/user`.
+fn Account.get(a: Account, path: str) -> json.Value needs { host.Net, host.Secrets, Session } fails { Failure } { a.ask(.Get, path, "")? }
+/// Changes something there.
+fn Account.send(a: Account, method: host.Method, path: str, body: json.Value) -> json.Value needs { host.Net, host.Secrets, Session } fails { Failure } {
+    a.ask(method, path, body.write())?
+}
+
+fn Account.ask(a: Account, method: host.Method, path: str, move body: str) -> json.Value needs { host.Net, host.Secrets, Session } fails { Failure } {
+    still(a.round)?
+    let answer = try ask_as(method, path, move body)
+    // An answer to someone who has left doesn't matter, and neither does a failure.
+    still(a.round)?
+    if answer is .Err(.Login | .Disconnected) {
+        // The token isn't good any more or is gone, so nothing else that is asked with it will work.
+        Session.end()
+        let _ = forget_token()
+    }
+    answer?
+}
+priv fn ask_as(method: host.Method, path: str, move body: str) -> json.Value needs { host.Net, host.Secrets } fails { Failure } {
+    ask(authorized(token()?, method, path, move body)?)?
+}
+
+priv fn token() -> Secret needs { host.Secrets } fails { Failure } {
+    let kept = try { host.Secrets.get(TOKEN)? } catch { host.Locked { .. } => fail .Locked }
+    Secret { text: kept ?? fail .Disconnected }
+}
+
+/// Whether the system let go of the token.
+priv fn forget_token() -> bool needs { host.Secrets } {
+    try {
+        host.Secrets.remove(TOKEN)?
+        true
+    } catch { host.Locked { .. } => false }
+}
+
+/// A request that says whose it is. `path` was put together from names that were checked.
+priv fn authorized(token: Secret, method: host.Method, path: str, move body: str) -> host.Request fails { Failure } {
+    if !path.starts_with("/") || path.starts_with("//") || path.contains("\\") { fail .Invalid }
+    let r = host.Request { url: "$API$path", method, body, wait_ms: WAIT_MS, most: most_of(path), redirects: .Refuse }
+        .header("Accept", "application/vnd.github+json").header("User-Agent", "GT-Page")
+        .header("X-GitHub-Api-Version", VERSION).header("Authorization", "Bearer ${token.text}")
+    if method == .Get { r } else { r.header("Content-Type", "application/json") }
+}
+
+/// How long the answer to a path may be. A list of files is longer than others, because a pull request has changes of
+/// files that aren't Markdown, too.
+priv fn most_of(path: str) -> u32 {
+    let own = path[0..path.find("?") ?? path.len()].clone()
+    let parts = own.split("/")
+    let is_tree = parts.len() > 5 && parts[4] == "git" && parts[5] == "trees"
+    let is_pull = parts.len() > 6 && parts[4] == "pulls" && parts[6] == "files"
+    if (is_tree || is_pull) && parts[1] == "repos" { 8 * MIB } else { 2 * MIB }
+}
+
+/// What a server says in answer, or why it doesn't.
+priv fn ask(move r: host.Request) -> json.Value needs { host.Net } fails { Failure } {
+    let answer = try { host.Net.send(move r)? } catch {
+        host.NoAnswer.TooLong => fail .Large
+        host.NoAnswer.Late | host.NoAnswer.Unreachable { .. } => fail .Unavailable
+    }
+    if !answer.is_ok() { fail refusal(answer) }
+    try { json.parse(answer.body)? } catch { json.Bad { .. } => fail .Unavailable }
+}
+
+/// What the status of an answer means.
+priv fn refusal(answer: host.Response) -> Failure {
+    if answer.status == 429 || is_limited(answer) { return .Limit }
+    match answer.status {
+        401 => .Login
+        403 | 451 => .Denied
+        404 => .Missing
+        409 => .Conflict
+        413 => .Large
+        422 => .Invalid
+        _ => .Unavailable
+    }
+}
+/// Whether the answer says that there were too many requests. GitHub doesn't always give it a status of its own.
+priv fn is_limited(answer: host.Response) -> bool {
+    answer.header("retry-after") is .Some || answer.header("x-ratelimit-remaining") == .Some("0")
+}

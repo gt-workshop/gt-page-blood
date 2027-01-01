@@ -1,0 +1,426 @@
+/// Statements.
+namespace script.syntax
+
+/// Where a statement stands. Only some places have room for declarations.
+@derive(Copy, Eq)
+priv enum Place {
+    /// At the top of a program
+    Top
+    /// In a block
+    Block
+    /// After `if (..)` or `else`
+    If
+    /// After a label
+    Label
+    /// After a label that stands after `if (..)` or in another single place
+    InnerLabel
+    /// The body of a loop or a `with`
+    Body
+}
+
+priv fn statement(mut p: Parser, place: Place) -> u64 fails { Error } {
+    descend(mut p)?
+    let start = p.start
+    p.statement_at = start
+    let is_single = !(place is .Top | .Block)
+    let node = if is_let(p, is_single) {
+        if is_single { fail unexpected(p) }
+        variables_statement(mut p, .Let)?
+    } else {
+        match p.token {
+            .Break => jump(mut p, true)?
+            .Continue => jump(mut p, false)?
+            .Debugger => {
+                next(mut p)?
+                semicolon(mut p)?
+                finish(mut p, start, .Debugger)
+            }
+            .Do => do_statement(mut p)?
+            .For => for_statement(mut p)?
+            .Function => {
+                // In old scripts a function can be the only thing after `if (..)` or a label.
+                if is_single && (p.is_strict || !(place is .If | .Label)) { fail unexpected(p) }
+                next(mut p)?
+                function(mut p, start, FunctionWords { is_declaration: true, is_single }, .Anywhere)?
+            }
+            .Class => {
+                if is_single { fail unexpected(p) }
+                class(mut p, .Named)?
+            }
+            .If => if_statement(mut p)?
+            .Return => return_statement(mut p)?
+            .Switch => switch_statement(mut p)?
+            .Throw => throw_statement(mut p)?
+            .Try => try_statement(mut p)?
+            .Const => {
+                if is_single { fail unexpected(p) }
+                variables_statement(mut p, .Const)?
+            }
+            .Var => variables_statement(mut p, .Var)?
+            .While => while_statement(mut p)?
+            .With => with_statement(mut p)?
+            .BraceL => block(mut p, true)?
+            .Semicolon => {
+                next(mut p)?
+                finish(mut p, start, .Empty)
+            }
+            .Export | .Import if !is_import_expression(p) => module_item(mut p, place == .Top)?
+            _ => other_statement(mut p, place)?
+        }
+    }
+    p.depth -= 1
+    node
+}
+
+/// A statement that no keyword starts.
+priv fn other_statement(mut p: Parser, place: Place) -> u64 fails { Error } {
+    let start = p.start
+    if is_async_function(p) {
+        if !(place is .Top | .Block) { fail unexpected(p) }
+        next(mut p)?
+        next(mut p)?
+        return function(mut p, start, FunctionWords { is_declaration: true, is_async: true }, .Anywhere)?
+    }
+    let is_name = p.token == .Name
+    let value = expression(mut p, .Anywhere)?
+    if is_name && p.token == .Colon {
+        if p.tree.nodes[value] is .Name(name) { return labeled(mut p, start, name.clone(), place)? }
+    }
+    semicolon(mut p)?
+    finish(mut p, start, .Expression(value))
+}
+
+/// Whether `import` starts an expression, such as `import(..)` or `import.meta`.
+priv fn is_import_expression(p: Parser) -> bool {
+    p.token == .Import && chars.at(p.source, skip_ahead(p, p.at).at) is '(' | '.'
+}
+/// Whether the name `let` starts a declaration.
+priv fn is_let(p: Parser, is_single: bool) -> bool {
+    if !is_word(p, "let") { return false }
+    let at = skip_ahead(p, p.at).at
+    let c = chars.at(p.source, at)
+    if c == '[' || c == '\\' { return true }
+    if is_single { return false }
+    if c == '{' { return true }
+    if !starts_name(c) { return false }
+    let end = chars.skip(p.source, at, continues_name)
+    chars.at(p.source, end) == '\\' || !(p.source[at..end] is "in" | "instanceof")
+}
+/// Whether the name `async` has `function` after it in the same line.
+priv fn is_async_function(p: Parser) -> bool {
+    if !is_word(p, "async") { return false }
+    let ahead = skip_ahead(p, p.at)
+    if ahead.after_line || !chars.has_at(p.source, ahead.at, "function") { return false }
+    let c = chars.at(p.source, ahead.at + 8)
+    !continues_name(c) && c != '\\'
+}
+
+/// `break` and `continue`.
+priv fn jump(mut p: Parser, is_break: bool) -> u64 fails { Error } {
+    let start = p.start
+    next(mut p)?
+    let label: Option<str> = .None
+    if !eat(mut p, .Semicolon)? && !can_end(p) {
+        if p.token != .Name { fail unexpected(p) }
+        label = .Some(word(mut p)?)
+        semicolon(mut p)?
+    }
+    if !has_target(p, label, is_break) {
+        fail wrong(p, start, if is_break { "Unsyntactic break" } else { "Unsyntactic continue" })
+    }
+    finish(mut p, start, if is_break { .Break(move label) } else { .Continue(move label) })
+}
+/// Whether there is something around it to leave or to go on with.
+priv fn has_target(p: Parser, label: Option<str>, is_break: bool) -> bool {
+    for l in p.labels {
+        if label is .Some(name) {
+            if l.name == name && (is_break || l.kind == .Loop) { return true }
+        } else if l.kind == .Loop || is_break && l.kind == .Switch {
+            return true
+        }
+    }
+    false
+}
+
+priv fn labeled(mut p: Parser, start: u64, move name: str, place: Place) -> u64 fails { Error } {
+    next(mut p)?
+    for l in p.labels { if l.name == name { fail wrong(p, start, "Label '$name' is already declared") } }
+    let kind: LabelKind = if p.token is .Do | .For | .While { .Loop } else if p.token == .Switch { .Switch } else { .Other }
+    // Several labels in a row belong to one statement.
+    let i = p.labels.len()
+    while i > 0 && p.labels[i - 1].statement == start {
+        i -= 1
+        p.labels[i].statement = p.start
+        p.labels[i].kind = kind
+    }
+    p.labels.push(Label { name: name.clone(), kind, statement: p.start })
+    let body = statement(mut p, if place is .Top | .Block | .Label { .Label } else { .InnerLabel })?
+    let _ = p.labels.try_pop()
+    finish(mut p, start, .Labeled { label: move name, body })
+}
+
+priv fn push_label(mut p: Parser, kind: LabelKind) -> () { p.labels.push(Label { name: "", kind, statement: NOWHERE }) }
+
+/// The body of a loop.
+priv fn loop_body(mut p: Parser) -> u64 fails { Error } {
+    push_label(mut p, .Loop)
+    let body = statement(mut p, .Body)?
+    let _ = p.labels.try_pop()
+    body
+}
+priv fn parenthesized(mut p: Parser) -> u64 fails { Error } {
+    expect(mut p, .ParenL)?
+    let value = expression(mut p, .Anywhere)?
+    expect(mut p, .ParenR)?
+    value
+}
+
+priv fn if_statement(mut p: Parser) -> u64 fails { Error } {
+    let start = p.start
+    next(mut p)?
+    let condition = parenthesized(mut p)?
+    let yes = statement(mut p, .If)?
+    let no: Option<u64> = if eat(mut p, .Else)? { .Some(statement(mut p, .If)?) } else { .None }
+    finish(mut p, start, .If { condition, yes, no })
+}
+priv fn while_statement(mut p: Parser) -> u64 fails { Error } {
+    let start = p.start
+    next(mut p)?
+    let condition = parenthesized(mut p)?
+    let body = loop_body(mut p)?
+    finish(mut p, start, .While { condition, body })
+}
+priv fn do_statement(mut p: Parser) -> u64 fails { Error } {
+    let start = p.start
+    next(mut p)?
+    let body = loop_body(mut p)?
+    expect(mut p, .While)?
+    let condition = parenthesized(mut p)?
+    let _ = eat(mut p, .Semicolon)?
+    finish(mut p, start, .DoWhile { body, condition })
+}
+priv fn with_statement(mut p: Parser) -> u64 fails { Error } {
+    if p.is_strict { fail wrong(p, p.start, "'with' in strict mode") }
+    let start = p.start
+    next(mut p)?
+    let object = parenthesized(mut p)?
+    let body = statement(mut p, .Body)?
+    finish(mut p, start, .With { object, body })
+}
+priv fn return_statement(mut p: Parser) -> u64 fails { Error } {
+    if around(p) & FUNCTION == 0 { fail wrong(p, p.start, "'return' outside of function") }
+    let start = p.start
+    next(mut p)?
+    let value: Option<u64> = .None
+    if !eat(mut p, .Semicolon)? && !can_end(p) {
+        value = .Some(expression(mut p, .Anywhere)?)
+        semicolon(mut p)?
+    }
+    finish(mut p, start, .Return(value))
+}
+priv fn throw_statement(mut p: Parser) -> u64 fails { Error } {
+    let start = p.start
+    next(mut p)?
+    if p.after_line { fail wrong(p, p.last_end, "Illegal newline after throw") }
+    let value = expression(mut p, .Anywhere)?
+    semicolon(mut p)?
+    finish(mut p, start, .Throw(value))
+}
+
+priv fn switch_statement(mut p: Parser) -> u64 fails { Error } {
+    let start = p.start
+    next(mut p)?
+    let value = parenthesized(mut p)?
+    expect(mut p, .BraceL)?
+    push_label(mut p, .Switch)
+    enter_scope(mut p, 0)
+    let cases: Vec<Case> = []
+    let has_default = false
+    while p.token != .BraceR {
+        let is_case = p.token == .Case
+        if !is_case && p.token != .Default { fail unexpected(p) }
+        next(mut p)?
+        let condition: Option<u64> = .None
+        if is_case {
+            condition = .Some(expression(mut p, .Anywhere)?)
+        } else {
+            if has_default { fail wrong(p, p.last_start, "Multiple default clauses") }
+            has_default = true
+        }
+        expect(mut p, .Colon)?
+        let body: Vec<u64> = []
+        while !(p.token is .Case | .Default | .BraceR) { body.push(statement(mut p, .Block)?) }
+        cases.push(Case { condition, body })
+    }
+    leave_scope(mut p)
+    next(mut p)?
+    let _ = p.labels.try_pop()
+    finish(mut p, start, .Switch { value, cases })
+}
+
+priv fn try_statement(mut p: Parser) -> u64 fails { Error } {
+    let start = p.start
+    next(mut p)?
+    let inner = block(mut p, true)?
+    let error: Option<u64> = .None
+    let handler: Option<u64> = .None
+    if eat(mut p, .Catch)? {
+        if eat(mut p, .ParenL)? { error = .Some(caught_error(mut p)?) } else { enter_scope(mut p, 0) }
+        handler = .Some(block(mut p, false)?)
+        leave_scope(mut p)
+    }
+    let finalizer: Option<u64> = if eat(mut p, .Finally)? { .Some(block(mut p, true)?) } else { .None }
+    if handler is .None && finalizer is .None { fail wrong(p, start, "Missing catch or finally clause") }
+    finish(mut p, start, .Try { block: inner, error, handler, finalizer })
+}
+priv fn caught_error(mut p: Parser) -> u64 fails { Error } {
+    let error = binding(mut p)?
+    enter_scope(mut p, 0)
+    check_target(mut p, error, if p.tree.nodes[error] is .Name { .Caught } else { .Lexical })?
+    expect(mut p, .ParenR)?
+    error
+}
+
+/// Statements in braces.
+priv fn block(mut p: Parser, has_scope: bool) -> u64 fails { Error } {
+    let start = p.start
+    expect(mut p, .BraceL)?
+    if has_scope { enter_scope(mut p, 0) }
+    let body = statements(mut p)?
+    next(mut p)?
+    if has_scope { leave_scope(mut p) }
+    finish(mut p, start, .Block(move body))
+}
+/// The statements up to a closing brace, which stays the current token.
+priv fn statements(mut p: Parser) -> Vec<u64> fails { Error } {
+    let body: Vec<u64> = []
+    while p.token != .BraceR { body.push(statement(mut p, .Block)?) }
+    body
+}
+
+// Variables.
+
+priv fn variables_statement(mut p: Parser, kind: VariableKind) -> u64 fails { Error } {
+    let start = p.start
+    next(mut p)?
+    let items = variables(mut p, kind, .Anywhere)?
+    semicolon(mut p)?
+    finish(mut p, start, .Variables { kind, items })
+}
+/// The variables after `var`, `let` or `const`. In the head of a loop they may lack a value.
+priv fn variables(mut p: Parser, kind: VariableKind, place: ValuePlace) -> Vec<u64> fails { Error } {
+    let items: Vec<u64> = []
+    loop {
+        let start = p.start
+        let target = binding(mut p)?
+        check_target(mut p, target, if kind == .Var { .Var } else { .Lexical })?
+        let value: Option<u64> = .None
+        if eat(mut p, .Equals)? {
+            value = .Some(assignment(mut p, place)?)
+        } else if !(place != .Anywhere && is_in_or_of(p)) {
+            let is_name = p.tree.nodes[target] is .Name
+            if !is_name { fail wrong(p, p.last_end, "Complex binding patterns require an initialization value") }
+            if kind == .Const { fail wrong(p, p.last_end, "Missing initializer in const declaration") }
+        }
+        items.push(finish(mut p, start, .Variable { target, value }))
+        if !eat(mut p, .Comma)? { return items }
+    }
+}
+priv fn is_in_or_of(p: Parser) -> bool { p.token == .In || is_word(p, "of") }
+
+// `for`.
+
+/// Every loop that starts with `for`. Whether it goes through a list shows only after its first part.
+priv fn for_statement(mut p: Parser) -> u64 fails { Error } {
+    let start = p.start
+    next(mut p)?
+    let await_at = if can_await(p) && eat_word(mut p, "await")? { p.last_start } else { NOWHERE }
+    push_label(mut p, .Loop)
+    enter_scope(mut p, 0)
+    expect(mut p, .ParenL)?
+    let node = if p.token == .Semicolon {
+        if await_at != NOWHERE { fail wrong(p, await_at, "Unexpected token") }
+        for_steps(mut p, start, .None)?
+    } else if p.token is .Var | .Const || is_let(p, false) {
+        for_variables(mut p, start, await_at)?
+    } else {
+        for_target(mut p, start, await_at)?
+    }
+    leave_scope(mut p)
+    node
+}
+priv fn for_variables(mut p: Parser, start: u64, await_at: u64) -> u64 fails { Error } {
+    let from = p.start
+    let kind: VariableKind = match p.token { .Var => .Var, .Const => .Const, _ => .Let }
+    next(mut p)?
+    let items = variables(mut p, kind, .ForHead)?
+    let first = items[0]
+    let is_only = items.len() == 1
+    let target = finish(mut p, from, .Variables { kind, items })
+    if !is_only || !is_in_or_of(p) {
+        if await_at != NOWHERE { fail wrong(p, await_at, "Unexpected token") }
+        return for_steps(mut p, start, .Some(target))?
+    }
+    let is_in = p.token == .In
+    if is_in && await_at != NOWHERE { fail wrong(p, await_at, "Unexpected token") }
+    next(mut p)?
+    if p.tree.nodes[first] is .Variable { value: .Some(_), target: name } {
+        // Old scripts can write `for (var a = 1 in b)`.
+        if !is_in || p.is_strict || kind != .Var || !(p.tree.nodes[name] is .Name) {
+            let word = if is_in { "for-in" } else { "for-of" }
+            fail wrong(p, from, "$word loop variable declaration may not have an initializer")
+        }
+    }
+    for_each(mut p, start, target, is_in, await_at != NOWHERE)?
+}
+/// A loop that starts with an expression. It is a target when `in` or `of` follows.
+priv fn for_target(mut p: Parser, start: u64, await_at: u64) -> u64 fails { Error } {
+    let starts_with_let = is_word(p, "let")
+    let is_plain_async = is_word(p, "async")
+    let from = p.start
+    let doubts = Doubts {}
+    let first = if await_at != NOWHERE {
+        access(mut p, .ForAwait, mut doubts)?
+    } else {
+        expression_or_pattern(mut p, .ForHead, mut doubts)?
+    }
+    if !is_in_or_of(p) {
+        check_expression(p, doubts)?
+        if await_at != NOWHERE { fail wrong(p, await_at, "Unexpected token") }
+        return for_steps(mut p, start, .Some(first))?
+    }
+    let is_in = p.token == .In
+    if await_at != NOWHERE {
+        if is_in { fail wrong(p, await_at, "Unexpected token") }
+    } else if !is_in && is_plain_async && p.tree.start(first) == from {
+        // `for (async of ..)` would read like an arrow function.
+        if p.tree.nodes[first] is .Name(name) && name == "async" { fail unexpected(p) }
+    }
+    if starts_with_let && !is_in {
+        fail wrong(p, p.tree.start(first), "The left-hand side of a for-of loop may not start with 'let'.")
+    }
+    to_target(mut p, first, false, doubts)?
+    check_target(mut p, first, .Assigned)?
+    next(mut p)?
+    for_each(mut p, start, first, is_in, await_at != NOWHERE)?
+}
+/// The rest of `for (a; b; c) ..`, from the first semicolon on.
+priv fn for_steps(mut p: Parser, from: u64, start: Option<u64>) -> u64 fails { Error } {
+    expect(mut p, .Semicolon)?
+    let condition: Option<u64> = if p.token == .Semicolon { .None } else { .Some(expression(mut p, .Anywhere)?) }
+    expect(mut p, .Semicolon)?
+    let step: Option<u64> = if p.token == .ParenR { .None } else { .Some(expression(mut p, .Anywhere)?) }
+    expect(mut p, .ParenR)?
+    let body = statement(mut p, .Body)?
+    let _ = p.labels.try_pop()
+    finish(mut p, from, .For { start, condition, step, body })
+}
+/// The rest of `for (a in b) ..` and `for (a of b) ..`, from `b` on.
+priv fn for_each(mut p: Parser, start: u64, target: u64, is_in: bool, is_await: bool) -> u64 fails { Error } {
+    let value = if is_in { expression(mut p, .Anywhere)? } else { assignment(mut p, .Anywhere)? }
+    expect(mut p, .ParenR)?
+    let body = statement(mut p, .Body)?
+    let _ = p.labels.try_pop()
+    let node: Node = if is_in { .ForIn { target, object: value, body } } else { .ForOf { target, list: value, body, is_await } }
+    finish(mut p, start, move node)
+}

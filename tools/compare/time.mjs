@@ -16,8 +16,9 @@ export class Traffic {
   /** When the last request ended. What it brought still has to be read and run. */
   ended = 0;
 
-  constructor(context) {
-    context.on('request', (request) => {
+  /** Windows that the page opens aren't played, so what they ask for doesn't count. */
+  constructor(page) {
+    page.on('request', (request) => {
       // A new page doesn't get the answers that the one before it was waiting for.
       if (request.isNavigationRequest() && !request.frame().parentFrame())
         this.#open.clear();
@@ -29,8 +30,8 @@ export class Traffic {
       this.ended = performance.now();
       this.#tell();
     };
-    context.on('requestfinished', end);
-    context.on('requestfailed', end);
+    page.on('requestfinished', end);
+    page.on('requestfailed', end);
   }
 
   /** An answer that a scene holds back doesn't keep the page from being calm. */
@@ -101,7 +102,10 @@ export class Time {
         throw new Error('The page never comes to rest');
       await traffic.quiet();
       const happened = String(
-        await this.#everywhere(() => window.__still.calm())
+        await this.#everywhere(
+          (again) => window.__still.calm(again),
+          before !== undefined
+        )
       );
       if (traffic.busy) continue;
       // Code that just came in runs a moment later, and nothing tells when.
