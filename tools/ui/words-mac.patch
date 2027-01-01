@@ -1,0 +1,61 @@
+diff --git a/ui/mac/shell_mac.m b/ui/mac/shell_mac.m
+index 423c9a2..60c4942 100644
+--- a/ui/mac/shell_mac.m
++++ b/ui/mac/shell_mac.m
+@@ -532,6 +532,7 @@ static void inbox_drop_stale_preedit_locked(MacShell *s) {
+     // events are self-contained clears marking cancellation boundaries and must stay intact.
+     uint32_t dst = s->inbox_head;
+     for (uint32_t src = s->inbox_head; src != s->inbox_tail; src = (src + 1u) % INBOX_CAP) {
++        if (s->inbox[src].kind == UI_EV_PART) continue; // GT Page: it belongs to that text
+         if (s->inbox[src].kind != UI_EV_PREEDIT || s->inbox[src].mods == 0u) {
+             if (dst != src) s->inbox[dst] = s->inbox[src];
+             dst = (dst + 1u) % INBOX_CAP;
+@@ -1918,6 +1919,30 @@ - (void)doCommandBySelector:(SEL)selector {
+     pthread_mutex_unlock(&s->mu);
+ }
+ 
++// GT Page: tells which line an input method wants below each part of its text, before the text itself goes to the window. Above the
++// first eight bits is its color, which is black when it has none, as in Chromium (ExtractUnderlines in its
++// render_widget_host_view_cocoa.mm).
++enum { PART_THIN = 16u, PART_THICK = 17u };
++static void push_parts_locked(MacShell *s, id string, const uint8_t *utf8, uint32_t len, uint64_t ts) {
++    if (![string isKindOfClass:NSAttributedString.class]) return;
++    NSAttributedString *text = string;
++    for (NSRange part = NSMakeRange(0u, 0u); NSMaxRange(part) < text.length;) {
++        const NSUInteger from = NSMaxRange(part);
++        NSDictionary *looks = [text attributesAtIndex:from longestEffectiveRange:&part inRange:NSMakeRange(from, text.length - from)];
++        const NSInteger line = [looks[NSUnderlineStyleAttributeName] integerValue];
++        if (line == 0) continue;
++        NSColor *color = [looks[NSUnderlineColorAttributeName] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
++        CGFloat own[4] = { 0.0 };
++        [color getRed:&own[0] green:&own[1] blue:&own[2] alpha:&own[3]];
++        uint32_t rgb = 0u;
++        for (int i = 0; i < 3; i++) rgb = rgb << 8 | (uint32_t)lround(fmin(fmax(own[i], 0.0), 1.0) * 255.0);
++        (void)inbox_push_locked(s, (HostEvent){
++            .kind = UI_EV_PART, .mods = (line > 1 ? PART_THICK : PART_THIN) | rgb << 8,
++            .a = (int32_t)utf16_offset_to_utf8(utf8, len, part.location), .b = (int32_t)utf16_offset_to_utf8(utf8, len, NSMaxRange(part)), .t_ns = ts,
++        });
++    }
++}
++
+ - (void)setMarkedText:(id)string selectedRange:(NSRange)selectedRange replacementRange:(NSRange)replacementRange {
+     BORROW_SHELL(s, self.shellHandle);
+     if (!s) return;
+@@ -1965,6 +1990,7 @@ - (void)setMarkedText:(id)string selectedRange:(NSRange)selectedRange replacemen
+     if (inbox_tail_is_preedit_clear_locked(s)) {
+         s->inbox_tail = (s->inbox_tail + INBOX_CAP - 1u) % INBOX_CAP;
+     }
++    push_parts_locked(s, string, (const uint8_t *)ui_ime_buf_data(&s->ime_preedit), copy_len, ts); // GT Page
+     bool pushed = inbox_push_locked(s, (HostEvent){
+         .kind = UI_EV_PREEDIT,
+         .mods = copy_len | goes << 24,
+@@ -2097,7 +2123,8 @@ - (nullable NSAttributedString *)attributedSubstringForProposedRange:(NSRange)ra
+ }
+ 
+ - (NSArray<NSAttributedStringKey> *)validAttributesForMarkedText {
+-    return @[];
++    // GT Page: what push_parts_locked reads, and where a word ends, as in Chromium.
++    return @[ NSUnderlineStyleAttributeName, NSUnderlineColorAttributeName, NSMarkedClauseSegmentAttributeName ];
+ }
+ 
+ - (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(nullable NSRangePointer)actualRange {
