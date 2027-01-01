@@ -3,6 +3,7 @@ import { noise } from './noise.mjs';
 
 const uuid = new RegExp(noise.uuids, 'g');
 const hashes = new RegExp(noise.hashes, 'g');
+const secrets = new RegExp(noise.secrets, 'g');
 const silent = noise.messages.map((text) => new RegExp(text));
 const repeated = new RegExp(noise.repeated);
 
@@ -84,6 +85,7 @@ export async function capture({
       lines[i] = line
         .replaceAll(origin, 'http://page')
         .replace(hashes, '$1$2')
+        .replace(secrets, '$1=(made up)')
         .replace(uuid, (id) => {
           if (!ids.has(id)) ids.set(id, `id-${ids.size + 1}`);
           return ids.get(id);

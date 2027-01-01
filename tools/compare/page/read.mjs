@@ -9,6 +9,7 @@ export function read({ noise, without }) {
   const references = new Set(noise.references);
   const generated = noise.generatedIds.map((pattern) => new RegExp(pattern));
   const hashes = new RegExp(noise.hashes, 'g');
+  const between = new RegExp(noise.between);
 
   const groups = new Map();
   const isGenerated = (id) => generated.some((pattern) => pattern.test(id));
@@ -82,6 +83,11 @@ export function read({ noise, without }) {
     return [name, ...classes].join('.');
   }
 
+  const isBetween = (child, parent) =>
+    typeof child === 'string' &&
+    between.test(child) &&
+    !/^(?:pre|break)/.test(getComputedStyle(parent).whiteSpace);
+
   const lines = [];
   /** The number of the line that an element with an id is in. */
   const places = new Map();
@@ -93,17 +99,17 @@ export function read({ noise, without }) {
       lines.push(pad + line);
       return;
     }
-    const children = [];
+    const all = [];
     for (const child of node.childNodes) {
       if (child.nodeType === TEXT) {
         // A text may be in several pieces.
         if (!child.data) continue;
-        if (typeof children.at(-1) === 'string')
-          children[children.length - 1] += child.data;
-        else children.push(child.data);
+        if (typeof all.at(-1) === 'string') all[all.length - 1] += child.data;
+        else all.push(child.data);
       } else if (child.nodeType === ELEMENT && !child.matches(skipped))
-        children.push(child);
+        all.push(child);
     }
+    const children = all.filter((child) => !isBetween(child, node));
     if (children.length === 1 && typeof children[0] === 'string') {
       lines.push(`${pad}${line} ${quote(children[0])}`);
       return;
