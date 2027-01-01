@@ -12,15 +12,17 @@ pub fn Pool.is_full(p: Pool) -> bool { bytes(p) > 2 * p.kept + SPARE }
 /// So many bytes can be added before that.
 priv const SPARE: u64 = 8_000_000
 priv fn bytes(p: Pool) -> u64 { p.nodes.len() * ENTRY + p.children.len() * CHILD + p.letters }
+/// Whether anything was ever put into it.
+/// js: false
+pub fn Pool.has_nodes(p: Pool) -> bool { !p.places.is_empty() }
 /// What an [[Entry]] and a [[Child]] take.
 priv const ENTRY: u64 = 40
 priv const CHILD: u64 = 8
 
-/// Drops all nodes but those of a state, with what can be undone and redone in it, and those of `others`: documents
-/// that someone still wants to read, such as the one to compare with later. Call it between two edits, such as after
-/// drawing one, when [[Pool.is_full]]. Tests can call it at any time.
+/// Drops all nodes but those that somebody holds, see [[Holder]]. Call it between two edits, such as after drawing one,
+/// when [[Pool.is_full]]. Tests can call it at any time.
 /// js: undefined
-pub fn Pool.keep_only(mut p: Pool, s: State, others: Vec<Node>) {
+pub fn Pool.keep_only(mut p: Pool, held: Held) {
     let old = Old {
         nodes: std.mem.take(mut p.nodes)
         children: std.mem.take(mut p.children)
@@ -31,10 +33,8 @@ pub fn Pool.keep_only(mut p: Pool, s: State, others: Vec<Node>) {
     old.new_kinds[0] = 0
     old.new_texts = Vec.filled(old.texts.len(), GONE)
     p.letters = 0
-    keep_node(mut p, mut old, s.doc)
-    keep_branch(mut p, mut old, s.history.done)
-    keep_branch(mut p, mut old, s.history.undone)
-    for n in others { keep_node(mut p, mut old, n) }
+    for n in held.nodes { keep_node(mut p, mut old, n) }
+    for f in held.fragments { keep_fragment(mut p, mut old, f) }
     p.kept = bytes(p)
 
     std.slice.fill(mut p.places, GONE)
@@ -70,16 +70,10 @@ priv struct Old {
     /// The numbers of the fragments, and where they start now.
     kept_fragments: Vec<(u32, u32)> = []
 }
-priv fn keep_branch(mut p: Pool, mut old: Old, b: Branch) {
-    for item in b.items {
-        let .Some(step) = item.step else { continue }
-        if step is .Replace { slice, .. } | .ReplaceAround { slice, .. } {
-            keep_fragment(mut p, mut old, slice.content)
-        }
-    }
-}
 priv fn keep_node(mut p: Pool, mut old: Old, n: Node) {
     let at = p.places[n.id.to_u64()].to_u64()
+    // Who only compares a node can hold one that is gone already.
+    if at == GONE.to_u64() { return }
     let entry = old.nodes[at]
     if entry.size == 0 { return }
     old.nodes[at].size = 0
@@ -94,8 +88,8 @@ priv fn keep_node(mut p: Pool, mut old: Old, n: Node) {
 priv fn keep_fragment(mut p: Pool, mut old: Old, f: Fragment) {
     if f.is_empty() { return }
     let from = start_of(p, f)
+    if from == GONE.to_u64() || old.children[from].end == 0 { return }
     let to = from + f.count()
-    if old.children[from].end == 0 { return }
     old.kept_fragments.push((f.id, p.children.len().to_u32()))
     for i in from..to { p.children.push(old.children[i]) }
     old.children[from].end = 0
