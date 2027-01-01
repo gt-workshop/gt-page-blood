@@ -75,6 +75,7 @@ fn Life.step(mut l: Life) needs { Around, Session, library.Store } {
         39 => l.open_a_link()
         40 | 41 => l.send_late()
         42 | 43 | 44 => if !l.late.is_empty() { l.hear_late(l.random.below(l.late.len())) }
+        45 => if l.is_rare(3) { l.start_again() }
         _ => if !l.world.jobs.is_empty() { l.finish(l.random.below(l.world.jobs.len())) }
     }
     l.look()
@@ -86,7 +87,7 @@ fn Life.step(mut l: Life) needs { Around, Session, library.Store } {
 fn Life.want_something(mut l: Life) needs { Around, Session, library.Store } {
     let all: Vec<Action> = [.Account, .Open, .Open, .Repos, .Import, .ImportLookup, .Lookup, .Settings, .New, .Publish, .Resume, .Commit, .Link]
     let offered: Vec<Action> = [.Settings]
-    for item in l.world.state.menu(l.world.page()) { if item.does is .Go(action) && !item.is_disabled { offered.push(action.clone()) } }
+    for item in l.world.state.menu(l.world.entry()) { if item.does is .Go(action) && !item.is_disabled { offered.push(action.clone()) } }
     if l.world.state.shows_project { offered.push(.Publish) }
     l.world.hear(.Go(l.picks(if l.is_rare(3) { all } else { offered })))
 }
@@ -140,8 +141,25 @@ fn Life.look_elsewhere(mut l: Life) needs { Around, Session, library.Store } {
         1 => l.world.is_asking = !l.world.is_asking
         2 => l.world.has_dialog = !l.world.has_dialog
         3 => l.world.hear(.Focus)
-        _ => if !l.world.docs.is_empty() { l.world.active = l.picks([e.document.id.clone() for e in l.world.docs]) }
+        _ => if !l.world.docs.is_empty() {
+            let at = l.random.below(l.world.docs.len())
+            l.read(at)
+            l.world.active = l.world.docs[at].document.id.clone()
+        }
     }
+}
+/// Somebody closes GT Page, whatever is on its way, and starts it again. Then only the open document is read as a whole.
+fn Life.start_again(mut l: Life) needs { Around, Session, library.Store } {
+    l.late.clear()
+    l.world = World { active: l.world.active.clone(), held: l.world.held.clone() }
+    l.world.docs = library.Store.list() ?? []
+    for i in 0..l.world.docs.len() { if l.world.docs[i].document.id != l.world.active { l.world.docs[i].body = .None } }
+    l.world.hear(.Start)
+}
+/// Reads a document as a whole, as when somebody opens it.
+fn Life.read(mut l: Life, at: u64) needs { library.Store } {
+    if l.world.docs[at].body is .Some { return }
+    if (library.Store.read(l.world.docs[at].document.id) ?? .None) is .Some(d) { l.world.docs[at] = library.Entry.of(d) }
 }
 fn Life.open_a_link(mut l: Life) needs { Around, Session, library.Store } {
     let files: Vec<str> = ["docs/manual.md", "README.md", "docs/deep/notes.md"]
@@ -155,13 +173,15 @@ fn Life.open_a_link(mut l: Life) needs { Around, Session, library.Store } {
 fn Life.write(mut l: Life) needs { library.Store } {
     if l.world.docs.is_empty() { return }
     let at = l.random.below(l.world.docs.len())
-    let old = l.world.docs[at].document.content.write()
+    l.read(at)
+    let .Some(d) = l.world.docs[at].whole() else { return }
+    let old = d.content.write()
     let new = with_word(old, "mine-${l.words}- ")
     if new == old { return }
     l.words += 1
     let content = json.parse(new) ?? json.null()
     l.world.docs[at].change { mut d => d.write(content.clone()) }
-    keep(l.world.docs[at].document)
+    if l.world.docs[at].whole() is .Some(edited) { keep(edited) }
 }
 /// Puts a word before the first text, or into the first paragraph when there is no text yet.
 priv fn with_word(content: str, word: str) -> str {
@@ -257,7 +277,7 @@ fn State.look_at_account(s: State, docs: [library.Entry]) {
 fn World.read_all(w: World) {
     let all: Vec<str> = [w.state.waiting(), w.state.connection().status, w.status(), w.title(), w.error(), w.code().error]
     if w.state.panel() is .Some(own) { all.push("${own.feedback} ${own.count}") }
-    for item in w.state.menu(w.page()) { all.push(item.label.clone()) }
+    for item in w.state.menu(w.entry()) { all.push(item.label.clone()) }
     assert !all.any { text => text.contains("private-") }
     let rows = w.state.tree_rows()
     assert rows.is_empty() || [1u64 for row in rows if row.has_cursor].len() == 1
@@ -278,12 +298,25 @@ fn Life.settle(mut l: Life) needs { Around, Session, library.Store, Weather } {
     l.look()
     let s = l.world.state
     assert s.awaited().is_empty() && l.world.jobs.is_empty() && s.sign_in is .None && s.work.line.is_empty() && !s.is_at_work()
+    for at in 0..l.world.docs.len() { l.read(at) }
+    l.look_at_drafts()
     l.look_for_words()
     l.look_at_github()
 }
+/// Every draft that can be pushed without a question has been. They wait as soon as one of them began with a version that
+/// isn't the one on GitHub.
+fn Life.look_at_drafts(l: Life) needs { Hub } {
+    let .Some(w) = l.world.state.workspace else { return }
+    if w.interval == 0 || w.pull is .Some || !l.world.state.is_pending() { return }
+    let there = Hub.site().repos[0].files(w.reading_branch())
+    assert l.world.docs.any { e =>
+        e.document.github_dirty == .Some(true) && e.document.github_target is .Some(t) && w.covers(e.document) && e.body is .Some(own)
+            && own.github_source != there.get_cloned(t.path)
+    }
+}
 /// All that the person wrote is somewhere: in a document or on GitHub.
 fn Life.look_for_words(l: Life) needs { Hub } {
-    let all: Vec<str> = [e.document.content.write() for e in l.world.docs]
+    let all: Vec<str> = [body_text(e) for e in l.world.docs]
     for r in Hub.site().repos { for (branch, _message) in r.branches() { for (_path, text) in r.files(branch).entries() { all.push(text.clone()) } } }
     for i in 0..l.words { assert all.any { text => text.contains("mine-$i-") } }
 }
@@ -294,7 +327,7 @@ fn Life.look_at_github(l: Life) needs { Hub } {
     for e in l.world.docs {
         if l.world.state.saved(e.document) is .Some(own) && own.status == SAVED_TO_GITHUB && e.document.github_target is .Some(t) {
             let text = site.repos[0].files(t.branch).get_cloned(t.path) ?? ""
-            assert text == (e.document.github_source ?? "") || l.touched.any({ place => place.0 == t.branch && place.1 == t.path })
+            assert e.body is .Some(own) && text == (own.github_source ?? "") || l.touched.any({ place => place.0 == t.branch && place.1 == t.path })
         }
     }
 }
