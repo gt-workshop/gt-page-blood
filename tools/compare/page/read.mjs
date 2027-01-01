@@ -33,6 +33,8 @@ export function read({ noise, without, within }) {
   }
 
   // ---- Elements
+  /** The ids that attributes name. Until all lines are there, an attribute only has the number of its id. */
+  const asked = [];
   function styles(element) {
     const { style } = element;
     const given = [];
@@ -57,7 +59,7 @@ export function read({ noise, without, within }) {
       if (name === 'id') say('id', isGenerated(value) ? '(made up)' : value);
       else if (references.has(name)) {
         const ids = value.split(/\s+/).filter(Boolean);
-        say(name, ids.map((id) => `(line of ${id})`).join(' '));
+        say(name, ids.map((id) => `(line of ${asked.push(id) - 1})`).join(' '));
       } else if (name === 'name' && element.type === 'radio') {
         if (!groups.has(value)) groups.set(value, groups.size + 1);
         say('name', `group ${groups.get(value)}`);
@@ -149,9 +151,10 @@ export function read({ noise, without, within }) {
   for (const part of parts) write(part, 0);
   for (const [i, line] of lines.entries())
     if (line.includes('(line of '))
-      lines[i] = line.replaceAll(/\(line of ([^)\s]+)\)/g, (_, id) =>
-        places.has(id) ? `(line ${places.get(id)})` : '(nothing)'
-      );
+      lines[i] = line.replaceAll(/\(line of (\d+)\)/g, (_, number) => {
+        const at = places.get(asked[number]);
+        return at === undefined ? '(nothing)' : `(line ${at})`;
+      });
 
   // ---- The selection
   const round = (value) => Math.round(value * 100) / 100;

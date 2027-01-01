@@ -10,3 +10,10 @@ setDefaultAutoSelectFamilyAttemptTimeout(10_000);
  */
 export const get = (...request) =>
   fetch(...request).catch(() => fetch(...request));
+
+/** Whether somebody serves a page there. Takes the whole answer, since Node waits for the rest of it for five minutes. */
+export const isThere = (url) =>
+  get(url).then(
+    (response) => response.text().then(() => response.ok),
+    () => false
+  );

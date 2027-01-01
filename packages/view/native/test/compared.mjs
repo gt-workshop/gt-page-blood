@@ -1,10 +1,13 @@
 // Plays sessions in Chrome and in our window, each until both differ.
 import { compareCopied } from '../../../../tools/compare/native/copied.mjs';
+import { differ } from '../../../../tools/compare/picture.mjs';
 import { openChrome } from './chrome.mjs';
 import { player } from './ours.mjs';
 
 /** Places can be a part of a pixel apart, because both round something else. */
 const NEAR = 0.51;
+/** Round edges are smoothed in another way in Chrome, by so much of 255 at most. */
+const SMOOTHED = 24;
 
 /** What is different between two looks at the same step, as a list of sentences. */
 export function differences(theirs, ours, step) {
@@ -23,12 +26,7 @@ export function differences(theirs, ours, step) {
   say('focus-visible', theirs.isShown, ours.isShown);
   say('wrong', theirs.wrong, ours.wrong);
   say('open', theirs.open, ours.open);
-  // What gets the focus back from Chrome's own toolbar had it from nobody in the page.
-  const heard = (log) =>
-    once(log).map((line) =>
-      theirs.isOut ? line.replace(/ Focus true$/, ' Focus false') : line
-    );
-  say('log', heard(theirs.log), heard(ours.log));
+  say('log', once(theirs.log), once(ours.log));
   say('fields', theirs.fields, ours.fields);
   if (theirs.selected !== null) say('selected', theirs.selected, ours.selected);
   for (const kind of ['places', 'scrolled']) {
@@ -48,6 +46,13 @@ export function differences(theirs, ours, step) {
     }
     for (const one of all.values())
       out.push(`${kind} of ${one.id}: nothing in Chrome, ${placeOf(one)} here`);
+  }
+  const seen = theirs.picture && differ(theirs.picture, ours.picture);
+  if (seen && (seen.sizes || seen.most > SMOOTHED)) {
+    const { left, top, right, bottom } = seen.box;
+    out.push(
+      `picture: ${seen.clear} pixels from ${left} ${top} to ${right} ${bottom}, by ${seen.most} of 255 at most`
+    );
   }
   return out;
 }
@@ -105,25 +110,19 @@ export async function compare(
 ) {
   const found = { sessions: 0, steps: 0, differences: [] };
   const waiting = [...sessions.entries()];
-  const chrome = await openChrome();
+  const chrome = await openChrome({ bars: sessions.some((one) => one.bars) });
   const work = async () => {
     const page = await chrome.open();
     while (waiting.length > 0) {
       const [n, session] = waiting.shift();
       let different = [];
-      let focus = '';
       let before;
       const theirs = await page.play(session, async (seen, i) => {
         const step = session.steps[i];
         // By now Chrome has gone on with this by itself.
         if (step.goesOn) return true;
-        // After the last stop Tab goes on in Chrome's own toolbar, and never leaves the window of an app. A page with something
-        // open hears of that and shows itself again. And from its only stop Tab comes back to the same one, as it does where
-        // nothing is a stop.
-        const hearsIt = seen.log.some((line) => / Dismiss\b/.test(line));
-        if (seen.isOut && (hearsIt || ['', focus].includes(seen.focus)))
-          return false;
-        focus = seen.focus;
+        // Where nothing is a stop, Tab stays in Chrome's own toolbar, and an app has none.
+        if (seen.isOut && seen.focus === '') return false;
         const all = differences(seen, ours[n][i], step);
         if (step.action === 'Copy' && seen.copied)
           all.push(...(await compareMarkup(seen, ours[n][i], chrome.blank)));

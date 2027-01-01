@@ -55,7 +55,7 @@ export class Dice {
   }
 }
 
-const SENTENCES = [
+export const SENTENCES = [
   'The river was very cold.',
   'Two boats were repaired by Sam.',
   'We really hope so.',
@@ -65,7 +65,14 @@ const SENTENCES = [
   '家 is a house, and 👩‍👩‍👧 live there.',
   'Although it rained for most of the morning, the people who had come from the other side of the river to see the old boats stayed until the evening and talked about the years when the harbor was full.',
 ];
-const WORDS = ['boats', 'really good', 'a', 'was written', 'Ada’s', 'über'];
+export const WORDS = [
+  'boats',
+  'really good',
+  'a',
+  'was written',
+  'Ada’s',
+  'über',
+];
 /** In the order in which the original keeps them. */
 const MARKS = ['em', 'strong', 'underline', 'strike', 'code'];
 
@@ -175,7 +182,15 @@ export function locate([part, along]) {
   const now = point();
   if (isSeen(now)) return now;
   block.scrollIntoView({ block: 'center' });
-  return point();
+  return { ...point(), hasScrolled: true };
+}
+
+/** Where that is for somebody. A component gets its controls once it can be seen, and what is behind them moves. */
+export async function placeOf({ page, wait }, spot) {
+  const place = await page.evaluate(locate, spot);
+  if (!place?.hasScrolled) return place;
+  await wait(0);
+  return page.evaluate(locate, spot);
 }
 
 /** What somebody can press, as `[how likely, keys, how often at most]`. */
@@ -294,8 +309,14 @@ const percent = (part) => `${Math.round(part * 100)} %`;
 export const where = ([part, along]) =>
   `${percent(part)} of the blocks, ${percent(along)} of its text`;
 
-/** Pages in which somebody has clicked into the text. */
-const clicked = new WeakSet();
+/**
+ * Notes that somebody has clicked into the text, and tells whether anybody has. Each document has a title of its own, and a
+ * page that was loaded again knows nothing of it. Both run in the page.
+ */
+const noteClick = () => {
+  window.__still.clicked = document.title;
+};
+const wasClicked = () => window.__still.clicked === document.title;
 
 /**
  * Whether somebody is in the text without ever having clicked there, such as after a button of the toolbar. In the original,
@@ -303,8 +324,17 @@ const clicked = new WeakSet();
  * above it. The new version puts the cursor where it belongs.
  */
 const isLeftBehind = async ({ page }) =>
-  !clicked.has(page) &&
+  !(await page.evaluate(wasClicked)) &&
   page.evaluate(() => Boolean(document.activeElement?.isContentEditable));
+
+/** Whether a button is at this point. Runs in the page. */
+const isOnButton = ({ x, y }) =>
+  Boolean(document.elementFromPoint(x, y)?.closest('button'));
+
+/** Whether a space or Enter would press the button for a divider then, see `clickOne`. */
+const isOnDivider = async ({ page }) =>
+  !(await page.evaluate(wasClicked)) &&
+  page.evaluate(() => document.activeElement?.ariaLabel === 'Divider');
 
 /**
  * Whether a button of a note has the focus. What is pasted then still goes into the text. While that is checked, nobody can
@@ -335,7 +365,7 @@ async function clickOne({ clickAt, page }, found, part, options) {
       element.localName
   );
   // The original writes what comes next in front of the line then, and not where the caret is.
-  if (name === 'Divider' && !clicked.has(page))
+  if (name === 'Divider' && !(await page.evaluate(wasClicked)))
     return 'a divider where nobody is';
   await clickAt(box.x + box.width / 2, box.y + box.height / 2, options);
   return shown(name.replaceAll(/\s+/g, ' ').trim());
@@ -356,6 +386,8 @@ function inMarked() {
 
 // What somebody does, with a mouse or with a finger. After each of these, `time` passes.
 export const typing = (text, time) => async (person) => {
+  if (/\s/.test(text) && (await isOnDivider(person)))
+    return 'not at the button for a divider';
   const lines = text.split('\n');
   for (const [i, line] of lines.entries()) {
     if (i && (await isLeftBehind(person)))
@@ -367,8 +399,10 @@ export const typing = (text, time) => async (person) => {
 export const pressing = (keys, times, time) => async (person) => {
   for (let left = times; left > 0; left--) {
     // Enter in a field, such as the font size, can lead into the text, so this is asked each time.
-    if (keys.endsWith('Enter') && (await isLeftBehind(person)))
-      return 'not before a click into the text';
+    if (keys.endsWith('Enter')) {
+      if (await isLeftBehind(person)) return 'not before a click into the text';
+      if (await isOnDivider(person)) return 'not at the button for a divider';
+    }
     await person.press(keys, { time: left > 1 ? KEY : time });
   }
 };
@@ -377,12 +411,19 @@ export const pasting = (content, options) => async (person) => {
   if (await isOnNote(person)) return 'not from a note';
   await person.paste(content, options);
 };
-/** Clicks at a place in the text, if there is any. */
+/**
+ * Clicks at a place in the text, if there is any. The name of a component opens a dialog there. What a second click would
+ * meet depends on how long the original needs to load it.
+ */
 export const clicking = (spot, options) => async (person) => {
-  const point = await person.page.evaluate(locate, spot);
+  const point = await placeOf(person, spot);
   if (!point) return;
-  await person.clickAt(point.x, point.y, options);
-  clicked.add(person.page);
+  const isOnce =
+    options.times > 1 && (await person.page.evaluate(isOnButton, point));
+  const how = isOnce ? { ...options, times: 1 } : options;
+  await person.clickAt(point.x, point.y, how);
+  await person.page.evaluate(noteClick);
+  return isOnce ? 'only once at a button' : undefined;
 };
 /** Clicks one of the elements that `among` gives. */
 export const clickingOne = (among, part, time) => async (person) =>
@@ -397,15 +438,29 @@ export const controls =
   };
 export async function loading({ page, reload }) {
   await reload();
-  clicked.delete(page);
+  await settle(page);
 }
 
+/**
+ * Loads all fonts, and lets the browser set the text anew. Otherwise Chrome keeps how wide and how high something was before
+ * its font or its style had come, and they come at another time in each version.
+ */
+const settle = (page) =>
+  page.evaluate(async () => {
+    const all = [...document.fonts];
+    await Promise.all(all.map((font) => font.load().catch(() => {})));
+    const root = document.documentElement;
+    root.style.fontKerning = 'none';
+    root.getBoundingClientRect();
+    root.style.removeProperty('font-kerning');
+    if (!root.getAttribute('style')) root.removeAttribute('style');
+  });
+
 /** What somebody does, as `{ name, act }`. What `act` gives is added to the name. */
-function step(dice) {
+export function step(dice) {
   const time = dice.one([0, 50, 300, 1000, 1000, 1000]);
   const spot = [dice.roll(), dice.roll()];
   const part = dice.roll();
-  const at = async ({ page }, place) => page.evaluate(locate, place);
   return dice.weighted([
     [
       8,
@@ -448,8 +503,8 @@ function step(dice) {
         return {
           name: `drag from ${where(spot)} to ${where(to)}`,
           async act(person) {
-            const from = await at(person, spot);
-            const end = await at(person, to);
+            const from = await placeOf(person, spot);
+            const end = await placeOf(person, to);
             if (from && end) await person.drag(from, end, { time });
           },
         };
@@ -471,7 +526,7 @@ function step(dice) {
       () => ({
         name: `the menu at ${where(spot)}`,
         async act(person) {
-          const point = await at(person, spot);
+          const point = await placeOf(person, spot);
           if (!point) return 'there is none';
           // The original marks the wrong letters there.
           if (point.isAfterComponent) return 'not behind a component';
@@ -518,7 +573,7 @@ function step(dice) {
       () => ({
         name: `drag what is marked to ${where(spot)}`,
         async act(person) {
-          const to = await at(person, spot);
+          const to = await placeOf(person, spot);
           const from = await person.page.evaluate(inMarked);
           if (!from || !to) return 'nothing is marked';
           await person.drag(from, to, { time });
@@ -563,29 +618,11 @@ function step(dice) {
   ])();
 }
 
-/**
- * A scene that can lose single blocks and steps. The new version shows a letter first, and what is around the document
- * one frame later, so there is a `pause` after each step.
- */
-const build = (number, look, blocks, steps, pause = 100) => ({
-  group: look.device ? `random on a ${look.device}` : 'random',
-  name: String(number),
-  isRandom: true,
-  blocks,
-  steps,
-  look: [
-    look.isMdx ? 'an MDX document' : 'a document',
-    look.device
-      ? `a ${look.device}`
-      : `a window of ${look.scene.size.join(' × ')}`,
-    look.scene.theme,
-  ]
-    .filter(Boolean)
-    .join(', '),
-  ...look.scene,
+/** The documents of a scene, the first of which has these blocks. */
+const keeping = (blocks, { isMdx }) => ({
   stored: {
     documents: library(
-      look.isMdx
+      isMdx
         ? {
             title: 'notes.mdx',
             importFormat: 'mdx',
@@ -596,7 +633,33 @@ const build = (number, look, blocks, steps, pause = 100) => ({
     ),
     settings: { 'document-folders': [{ path: 'Letters', files: [] }] },
   },
+});
+
+/**
+ * A scene that can lose single blocks and steps. The new version shows a letter first, and what is around the document
+ * one frame later, so there is a `pause` after each step. A `look` of another sort has its own `group`, says `what` the
+ * document is, makes the scene that can `hold` the blocks, and tells how somebody gets to `open` it.
+ */
+export const build = (number, look, blocks, steps, pause = 100) => ({
+  group: look.group ?? (look.device ? `random on a ${look.device}` : 'random'),
+  name: String(number),
+  isRandom: true,
+  blocks,
+  steps,
+  look: [
+    look.what ?? (look.isMdx ? 'an MDX document' : 'a document'),
+    look.device
+      ? `a ${look.device}`
+      : `a window of ${look.scene.size.join(' × ')}`,
+    look.scene.theme,
+  ]
+    .filter(Boolean)
+    .join(', '),
+  ...look.scene,
+  ...(look.hold ?? keeping)(blocks, look),
   async play(person) {
+    await look.open?.(person);
+    await settle(person.page);
     await person.capture('at first');
     for (const { name, act } of steps) {
       const what = await act(person);

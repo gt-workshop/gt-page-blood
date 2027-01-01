@@ -141,6 +141,7 @@ export const cast = (x, type) => (x >= type.low && x <= type.high ? x : fromBig(
 export const saturate = (x, type) => {
   if (Number.isNaN(x)) return 0;
   if (type.bits < 64) return Math.trunc(Math.min(Math.max(x, type.low), type.high)) + 0;
+  if (x >= type.least && x <= EXACT) return Math.trunc(x) + 0;
   return x <= type.low ? fit(BigInt(type.low)) : x >= type.high ? type.high : fit(BigInt(Math.trunc(x)));
 };
 export const leadingZeros = (x, type) => (x === 0 ? type.bits : type.bits - raw(x, type).toString(2).length);
@@ -269,21 +270,40 @@ export const window = (xs, from, to) => {
   });
 };
 export const sort = (xs, compare) => {
-  const items = Array.from(xs, (x) => x).sort((a, b) => ({ Less: -1, Equal: 0, Greater: 1 })[compare(a, b)]);
-  items.forEach((x, i) => { xs[i] = x; });
+  // JavaScript puts a bare `undefined` last without asking.
+  const items = Array.from(xs, (x) => [x]).sort(([a], [b]) => compare(a, b));
+  items.forEach(([x], i) => { xs[i] = x; });
 };
 export const reverse = (xs) => { xs.reverse(); };
 export const contains = (xs, x, eq) => xs.some((y) => eq.eq(y, x));
 export const find = (xs, wanted, copy) => { for (const x of xs) if (wanted(x)) return some(copy(x)); return undefined; };
 export const get = (xs, i, copy) => (i < xs.length ? some(copy(xs[i])) : undefined);
-export const entries = (map, copyKey, copyValue) => map.keyList.map((key, i) => [copyKey(key), copyValue(map.valueList[i])]);
 export const filter = (xs, keep, copy) => { const out = xs.filter((x) => keep(x)); return copy === same ? out : out.map((x) => copy(x)); };
 
 // Places and copies.
-/** A `mut` borrow of a value JavaScript copies. */
-export const ref = (get, set) => ({ get v() { return get(); }, set v(x) { set(x); } });
+// A `mut` borrow of a value that JavaScript copies is an object with a `v`. A variable that is lent lives in one of its own.
+// The classes are for the other places: accessors written in an object literal take ten times as long to make.
+class Ref {
+  constructor(get, set) { this.get = get; this.set = set; }
+  get v() { return this.get(); }
+  set v(x) { this.set(x); }
+}
+export const ref = (get, set) => new Ref(get, set);
+class Slot {
+  constructor(from, key) { this.from = from; this.key = key; }
+  get v() { return this.from[this.key]; }
+  set v(x) { this.from[this.key] = x; }
+}
+/** The same for a field or an element. */
+export const slot = (from, key) => new Slot(from, key);
+class Lent {
+  constructor(x) { this.x = x; }
+  get v() { return this.x; }
+  set v(x) { assign(this.x, x); }
+  out() { return detach(this.x); }
+}
 /** A `mut` borrow of an object someone else owns: changes show there, and a new value is written over it. */
-export const lent = (x) => ({ get v() { return x; }, set v(y) { assign(x, y); }, out: () => detach(x) });
+export const lent = (x) => new Lent(x);
 /** The value of a place that is about to get a new one. */
 export const takeOut = (place) => (place.out ? place.out() : place.v);
 export const replace = (place, x) => { const old = takeOut(place); place.v = x; return old; };
@@ -299,7 +319,9 @@ export const clone = (x) => {
   if (typeof x !== "object" || x === null) return x;
   if (Array.isArray(x)) { const out = x.slice(); out.forEach(share); return out; }
   if (x instanceof Some) return new Some(share(x.value));
-  if (x instanceof BloodMap) return x.copy();
+  if (x instanceof BloodMap) return copyTable(x);
+  if (x instanceof Map) return new Map(Array.from(x, ([key, value]) => [key, share(value)]));
+  if (x instanceof Set) return new Set(x);
   if (x instanceof Bytes) return x.slice();
   if (!isPlain(x)) return x;
   for (const key in x) share(x[key]);
@@ -317,14 +339,17 @@ export const assign = (to, given) => {
   if (to === given) return;
   const from = mine(given);
   if (Array.isArray(to)) { const items = from.slice(); to.length = 0; for (const x of items) to.push(x); return; }
-  if (to instanceof BloodMap) { to.become(from); return; }
+  if (to instanceof BloodMap) { Object.assign(to, copyTable(from)); return; }
+  if (to instanceof Map) { to.clear(); for (const [key, value] of from) to.set(key, value); return; }
+  if (to instanceof Set) { to.clear(); for (const item of from) to.add(item); return; }
   for (const key in to) delete to[key];
   Object.assign(to, from);
 };
 /** The content of an object that is about to get a new one. */
 export const detach = (x) => {
   if (Array.isArray(x)) return x.slice();
-  if (x instanceof BloodMap) return new x.constructor().become(x);
+  if (x instanceof BloodMap) return Object.assign(new x.constructor(), x);
+  if (x instanceof Map || x instanceof Set) return new x.constructor(x);
   return Object.assign(Object.create(Object.getPrototypeOf(x)), x);
 };
 
@@ -377,11 +402,11 @@ export const findText = (s, what, from) => {
 export const lower = (s) => s.replace(/[A-Z]+/g, (x) => x.toLowerCase());
 export const upper = (s) => s.replace(/[a-z]+/g, (x) => x.toUpperCase());
 export const compareText = (a, b) => {
-  if (a === b) return "Equal";
+  if (a === b) return 0;
   const x = bytesOf(a);
   const y = bytesOf(b);
-  for (let i = 0; i < x.length && i < y.length; i++) if (x[i] !== y[i]) return x[i] < y[i] ? "Less" : "Greater";
-  return x.length < y.length ? "Less" : "Greater";
+  for (let i = 0; i < x.length && i < y.length; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
+  return x.length < y.length ? -1 : 1;
 };
 const malformed = (s, i) => fail("std.Malformed", { at: byteLength(s.slice(0, i)) });
 export const parseWhole = (s, type) => {
@@ -461,6 +486,10 @@ export const findByte = (xs, from, to, ...wanted) => { let i = from; while (i < 
 export const countByte = (xs, x) => { let n = 0; for (const y of xs) if (y === x) n++; return n; };
 export const findBytes = (xs, from, to, ys) => { for (let i = from; i + ys.length <= to; i++) if (matchBytes(xs, i, ys)) return i; return to; };
 export const findOption = (i) => (i < 0 ? undefined : i);
+/** What a search gives, for one that fails when that is nothing. */
+export const found = (x) => { if (x === undefined) throw fail("std.NotFound", {}); return x; };
+/** Puts an item at a place of a list, and gives nothing when that is past its end. */
+export const putIn = (xs, i, x) => (i > xs.length ? undefined : xs.splice(i, 0, x));
 export const copyBytes = (to, from, n) => { if (n <= to.length && n <= from.length) for (let i = 0; i < n; i++) to[i] = from[i]; };
 const isSpace = (c) => c === 32 || c === 10 || c === 13 || c === 9;
 export const skipSpace = (xs, at_) => { let i = at_; while (i < xs.length && isSpace(xs[i])) i++; return i; };
@@ -513,6 +542,19 @@ export const sha256Blocks = (state, blocks) => {
     [a, b, c, d, e, f, g, h].forEach((x, i) => { state[i] = (state[i] + x) >>> 0; });
   }
 };
+export const sha256 = (data) => {
+  const all_ = new Uint8Array((data.length + 72) & -64);
+  all_.set(data);
+  all_[data.length] = 128;
+  new DataView(all_.buffer).setBigUint64(all_.length - 8, BigInt(data.length) * 8n);
+  // The first 32 bits of the fraction of each prime's square root.
+  const state = primes(8).map((p) => ((Math.sqrt(p) % 1) * 2 ** 32) >>> 0);
+  sha256Blocks(state, all_);
+  return state.flatMap((x) => [x >>> 24, (x >>> 16) & 255, (x >>> 8) & 255, x & 255]);
+};
+export const hex = (bytes) => Array.from(bytes, (x) => x.toString(16).padStart(2, "0")).join("");
+export const uuidText = (u) => hexOf(u.hi).concat(hexOf(u.lo)).replace(/^(.{8})(.{4})(.{4})(.{4})/, "$$1-$$2-$$3-$$4-");
+const hexOf = (x) => x.toString(16).padStart(16, "0");
 export const crc32 = (crc, bytes) => {
   let x = ~crc;
   for (const b of bytes) { x ^= b; for (let k = 0; k < 8; k++) x = x & 1 ? (x >>> 1) ^ 0xedb88320 : x >>> 1; }
@@ -537,24 +579,27 @@ export const eqScalar = { eq: (a, b) => a === b };
 export const showScalar = { show: String };
 export const showFloat = { show: floatText };
 export const showFloat32 = { show: float32Text };
-export const ordScalar = {
-  cmp: (a, b) => {
-    if (a < b) return "Less";
-    if (a > b) return "Greater";
-    // A NaN comes after every number.
-    return a === b || (a !== a && b !== b) ? "Equal" : a !== a ? "Greater" : "Less";
-  },
-  unordered: (x) => x !== x,
-};
-export const ordText = { cmp: compareText, unordered: () => false };
+/** An ordering is -1, 0 or 1. */
+export const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+/** A NaN comes after every number. */
+export const compareFloats = (a, b) => (a < b ? -1 : a > b ? 1 : (a !== a) - (b !== b));
+const ordered = () => false;
+export const ordScalar = { cmp: compare, unordered: ordered };
+export const ordText = { cmp: compareText, unordered: ordered };
+export const ordFloat = { cmp: compareFloats, unordered: (x) => x !== x };
+/** The smaller and the larger of two. Of equal ones it is the first, and a NaN is only chosen over another. */
+export const smaller = (a, b) => (b < a || a !== a ? b : a);
+export const larger = (a, b) => (b > a || a !== a ? b : a);
 
+/** Options whose value is never `undefined` itself. */
+export const eqOption = (a, b, item) => (a == null || b == null ? a == b : item.eq(a, b));
 export const eqItems = (a, b, item) => a.length === b.length && a.every((x, i) => item.eq(x, b[i]));
 export const cmpItems = (a, b, item) => {
   for (let i = 0; i < a.length && i < b.length; i++) {
     const order = item.cmp(a[i], b[i]);
-    if (order !== "Equal") return order;
+    if (order !== 0) return order;
   }
-  return ordScalar.cmp(a.length, b.length);
+  return compare(a.length, b.length);
 };
 
 /** Where a map says a key is not. */
@@ -577,53 +622,57 @@ const keyName = (key) => {
   if (key === key && (typeof key !== "object" || key === null)) return key;
   try { return partText(key); } catch { return Symbol("NaN"); }
 };
-/** Lets a map tell its keys apart by the `Eq` and `Hash` someone wrote for them. */
-export const by = (map, eq, hash) => {
-  if (!hash.plain && !map.hash) { map.eq = eq; map.hash = hash; map.alike = new Map(); }
-  return map;
+// The names of keys with an `Eq` and a `Hash` someone wrote: those with the same hash share a list.
+const hashedName = function (key, adds) {
+  const hash = this.hash.hash(key);
+  const names = (this.alike.get(hash) ?? []).filter((name) => this.index.has(name));
+  const known = names.find((name) => this.eq.eq(this.keyList[this.index.get(name)], key));
+  if (known || !adds) return known;
+  const name = { hash };
+  this.alike.set(hash, [...names, name]);
+  return name;
 };
+/** Lets a map tell its keys apart by the `Eq` and `Hash` someone wrote for them. */
+export const by = (map, eq, hash) => (hash.plain || map.hash ? map : Object.assign(map, { eq, hash, alike: new Map(), name: hashedName }));
 /**
- * `std.Map`: by value, and in Blood's order. JavaScript can use it as it does a `Map`. Text is its own
- * name, which `find` and `put` check first, since most keys are text.
+ * `std.Map` where JavaScript's own can't stand for it: it goes by what is in a key, knows the place of each entry, and
+ * `delete` puts the last entry in the gap, as in Blood. Otherwise it does what a `Map` does.
  */
 export class BloodMap {
   keyList = [];
   valueList = [];
-  /** The name of each key, and where the key with that name is. */
-  names = [];
+  /** Where the key with each name is. */
   index = new Map();
   constructor(entries = []) { for (const [key, value] of entries) this.set(key, value); }
-  name(key) {
-    if (!this.hash) return keyName(key);
-    // Keys with the same hash share a list of names.
-    const hash = this.hash.hash(key);
-    return this.alike.get(hash)?.find((name) => this.eq.eq(this.keyList[this.index.get(name)], key)) ?? { hash };
-  }
-  find(key) { return this.index.get(typeof key === "string" && !this.hash ? key : this.name(key)); }
+  name(key) { return keyName(key); }
+  find(key) { return this.index.get(this.name(key)); }
   has(key) { return this.find(key) !== undefined; }
-  get(key) { const i = this.find(key); return i === undefined ? undefined : some(this.valueList[i]); }
-  need(key) { return this.valueList[this.place(key)]; }
+  get(key) { const i = this.find(key); return i === undefined ? undefined : this.valueList[i]; }
   /** Puts the value in the key's place, or at the end, and gives the place. */
   put(key, value) {
-    const name = typeof key === "string" && !this.hash ? key : this.name(key);
-    const i = this.index.get(name);
-    if (i !== undefined) { this.valueList[i] = value; return i; }
-    if (this.hash) this.alike.set(name.hash, [...(this.alike.get(name.hash) ?? []), name]);
-    this.index.set(name, this.keyList.length);
-    this.names.push(name);
-    this.keyList.push(key);
-    this.valueList.push(value);
-    return this.keyList.length - 1;
+    const name = this.name(key, true);
+    let i = this.index.get(name);
+    if (i === undefined) { i = this.keyList.push(key) - 1; this.index.set(name, i); }
+    this.valueList[i] = value;
+    return i;
   }
   set(key, value) { this.put(key, value); return this; }
   get size() { return this.keyList.length; }
   get [Symbol.toStringTag]() { return this.constructor.name; }
-  delete(key) { const had = this.has(key); this.remove(key); return had; }
+  delete(key) {
+    const i = this.find(key);
+    if (i === undefined) return false;
+    this.index.delete(this.name(key));
+    const [lastKey, lastValue] = [this.keyList.pop(), this.valueList.pop()];
+    if (i < this.keyList.length) { this.index.set(this.name(lastKey), i); this.keyList[i] = lastKey; this.valueList[i] = lastValue; }
+    return true;
+  }
+  clear() { this.keyList = []; this.valueList = []; this.index = new Map(); }
   keys() { return this.keyList.values(); }
   values() { return this.valueList.values(); }
   entries() { return this.keyList.map((key, i) => [key, this.valueList[i]]).values(); }
   [Symbol.iterator]() { return this.entries(); }
-  forEach(f) { this.each((key, value) => f(value, key, this)); }
+  forEach(f) { this.keyList.forEach((key, i) => f(this.valueList[i], key, this)); }
   toJSON() { return this.keyList.every((key) => typeof key !== "object") ? Object.fromEntries(this) : [...this]; }
   /** A `Set` is its map, and so is an `OrderedMap`. A map is its own table. */
   get map() { return this; }
@@ -633,73 +682,78 @@ export class BloodMap {
   seek(key) { return this.find(key) ?? NO_ENTRY; }
   place(key) { const i = this.find(key); if (i === undefined) throw fail("std.NotFound", {}); return i; }
   ensure(key, make) { return this.find(key) ?? this.put(key, make()); }
-  orInsert(key, make, copy) { return copy(this.valueList[this.ensure(key, make)]); }
-  update(key, make, change) {
-    const i = this.find(key);
-    if (i === undefined) return this.put(key, make());
-    change(this.lend(i));
-    return i;
-  }
-  /** The value at a place, to change. */
-  lend(i) { return ref(() => own(this.valueList, i), (x) => { this.valueList[i] = x; }); }
-  replace(key, value) { const old = this.get(key); this.put(key, value); return old; }
-  /** Keeps the entries at these places, in this order. */
-  hold(places) {
-    const [names, keys, values] = [this.names, this.keyList, this.valueList];
+  update(key, make, change) { updateIn(this, key, make, change); return this.find(key); }
+  retain(keep) {
+    const [keys, values] = [this.keyList, this.valueList];
+    const kept = keys.map((key, i) => keep(key, values[i]));
     this.clear();
-    for (const i of places) {
-      if (this.hash) this.alike.set(names[i].hash, [...(this.alike.get(names[i].hash) ?? []), names[i]]);
-      this.index.set(names[i], this.keyList.length);
-      this.names.push(names[i]);
-      this.keyList.push(keys[i]);
-      this.valueList.push(values[i]);
-    }
+    keys.forEach((key, i) => { if (kept[i]) this.put(key, values[i]); });
   }
-  retain(keep) { this.hold([...this.keyList.keys()].filter((i) => keep(this.keyList[i], this.valueList[i]))); }
+  /** Takes an entry out, and leaves the others in their order. */
   shiftRemove(key) {
     const i = this.find(key);
     if (i === undefined) return undefined;
-    const old = this.valueList[i];
-    this.hold([...this.keyList.keys()].filter((k) => k !== i));
+    const [own, old] = [this.keyList[i], this.valueList[i]];
+    this.retain((other) => other !== own);
     return some(old);
-  }
-  remove(key) {
-    const i = this.find(key);
-    if (i === undefined) return undefined;
-    const [name, old] = [this.names[i], this.valueList[i]];
-    const [lastName, lastKey, lastValue] = [this.names.pop(), this.keyList.pop(), this.valueList.pop()];
-    this.index.delete(name);
-    if (this.hash) this.alike.set(name.hash, this.alike.get(name.hash).filter((x) => x !== name));
-    // The last entry fills the gap, as in Blood.
-    if (i < this.keyList.length) { this.names[i] = lastName; this.keyList[i] = lastKey; this.valueList[i] = lastValue; this.index.set(lastName, i); }
-    return some(old);
-  }
-  clear() { this.keyList = []; this.valueList = []; this.names = []; this.index = new Map(); if (this.hash) this.alike = new Map(); }
-  each(f) { this.keyList.forEach((key, i) => f(key, this.valueList[i])); }
-  /** Takes over what another map holds. */
-  become(from) { for (const part of ["keyList", "valueList", "names", "index", "eq", "hash", "alike"]) this[part] = from[part]; return this; }
-  copy() {
-    const out = new this.constructor().become(this);
-    out.keyList = clone(this.keyList);
-    out.valueList = clone(this.valueList);
-    out.names = this.names.slice();
-    out.index = new Map(this.index);
-    // `put` and `remove` make a new list for a hash, so the lists can be shared.
-    if (this.hash) out.alike = new Map(this.alike);
-    return out;
   }
 }
-/** `std.Set`, a map of nothing. JavaScript can use it as it does a `Set`. */
+/** `std.Set` where JavaScript's own can't stand for it. */
 export class BloodSet extends BloodMap {
-  constructor(items = []) { super(); for (const item of items) this.add(item); }
-  insert(key) { const size = this.size; if (!this.has(key)) this.put(key, undefined); return this.size > size; }
-  add(key) { this.insert(key); return this; }
+  constructor(items = []) { super(); for (const item of items) this.put(item); }
+  add(key) { this.put(key); return this; }
   values() { return this.keys(); }
   entries() { return this.keyList.map((key) => [key, key]).values(); }
   [Symbol.iterator]() { return this.keys(); }
-  forEach(f) { this.each((key) => f(key, key, this)); }
+  forEach(f) { this.keyList.forEach((key) => f(key, key, this)); }
   toJSON() { return this.keyList; }
 }
+/** A copy with the same lists. The names it has are those of the map it is from. */
+const copyTable = (from) => {
+  const out = Object.assign(new from.constructor(), from, { keyList: from.keyList.slice(), valueList: clone(from.valueList), index: new Map(from.index) });
+  // A list of names is never changed, so both can have it.
+  if (from.alike) out.alike = new Map(from.alike);
+  return out;
+};
+
+// What JavaScript's own maps and sets have no method for. All of this is right for the ones above too.
+/** What a map has for a key, when that may be `undefined` itself. */
+export const valueIn = (map, key) => (map.has(key) ? some(map.get(key)) : undefined);
+export const need = (map, key) => { if (!map.has(key)) throw fail("std.NotFound", {}); return map.get(key); };
+export const removeFrom = (map, key) => { const old = map.get(key); map.delete(key); return old; };
+export const removeSome = (map, key) => { const old = valueIn(map, key); map.delete(key); return old; };
+export const replaceIn = (map, key, value) => { const old = map.get(key); map.set(key, value); return old; };
+export const replaceSome = (map, key, value) => { const old = valueIn(map, key); map.set(key, value); return old; };
+/** Whether it was not there yet. */
+export const addTo = (set, item) => { const size = set.size; set.add(item); return set.size > size; };
+export const orInsert = (map, key, make) => { if (!map.has(key)) map.set(key, make()); return map.get(key); };
+/** The value of a key, to change. */
+const ownIn = (map, key) => {
+  const x = map.get(key);
+  if (!shared.has(x)) return x;
+  const copy = clone(x);
+  map.set(key, copy);
+  return copy;
+};
+class Entry {
+  constructor(map, key) { this.map = map; this.key = key; }
+  get v() { return ownIn(this.map, this.key); }
+  set v(x) { this.map.set(this.key, x); }
+}
+const lendIn = (map, key) => new Entry(map, key);
+export const modify = (map, key, change) => { const has = map.has(key); if (has) change(lendIn(map, key)); return has; };
+export const updateIn = (map, key, make, change) => { if (map.has(key)) change(lendIn(map, key)); else map.set(key, make()); };
+export const pushIn = (map, key, item) => { if (map.has(key)) ownIn(map, key).push(item); else map.set(key, [item]); };
+export const each = (map, f) => { for (const [key, value] of map) f(key, value); };
+export const eachIn = (map, change) => { for (const key of [...map.keys()]) change(key, lendIn(map, key)); };
+/** What `keep` refuses goes once it was asked about everything. */
+export const retainIn = (map, keep) => {
+  const gone = [];
+  map.forEach((value, key) => { if (!keep(key, value)) gone.push(key); });
+  for (const key of gone) map.delete(key);
+};
+export const copied = (items, copy) => Array.from(items, (x) => copy(x));
+export const entries = (map, copyKey, copyValue) => Array.from(map, ([key, value]) => [copyKey(key), copyValue(value)]);
 
 // Maps and sets put together. Each takes over the ones it is given, so what it keeps may have another holder.
 /** An empty map that tells its keys apart as this one does. */
@@ -725,7 +779,7 @@ export const intersectionWith = (a, b, combine) => {
   const [first, second] = [clone(a), clone(b)];
   const out = like(a);
   const fewer = a.size <= b.size ? first : second;
-  fewer.each((key) => { const [i, j] = [first.find(key), second.find(key)]; if (i !== undefined && j !== undefined) out.set(key, combine(first.valueList[i], second.valueList[j])); });
+  for (const key of fewer.keyList) { const [i, j] = [first.find(key), second.find(key)]; if (i !== undefined && j !== undefined) out.set(key, combine(first.valueList[i], second.valueList[j])); }
   return out;
 };
 
@@ -974,17 +1028,15 @@ export const sortByKeyWith = function* (call, xs, key, compare) {
   for (const x of xs) keys.push(yield* call(key, x));
   putByKey(xs, keys, compare);
 };
-export const orInsertWith = function* (call, map, key, make, copy) { return copy(map.valueList[map.find(key) ?? map.put(key, yield* call(make))]); };
+export const orInsertWith = function* (call, map, key, make, copy) { if (!map.has(key)) map.set(key, yield* call(make)); return copy(map.get(key)); };
 export const updateWith = function* (call, map, key, make, change) {
-  const i = map.find(key);
-  if (i === undefined) return map.put(key, yield* call(make));
-  yield* call(change, map.lend(i));
-  return i;
+  if (map.has(key)) yield* call(change, lendIn(map, key)); else map.set(key, yield* call(make));
+  return map.find?.(key);
 };
 export const retainWith = function* (call, map, keep) {
-  const kept = [];
-  for (let i = 0; i < map.size; i++) if (yield* call(keep, map.keyList[i], map.valueList[i])) kept.push(i);
-  map.hold(kept);
+  const kept = new Set();
+  for (const [key, value] of map.entries()) if (yield* call(keep, key, value)) kept.add(key);
+  if (map.retain) map.retain((key) => kept.has(key)); else retainIn(map, (key) => kept.has(key));
 };
 export const filterMapWith = function* (call, from, keep) { const out = mine(from); yield* retainWith(call, out, keep); return out; };
 export const mapValuesWith = function* (call, from, f) {
@@ -1211,7 +1263,7 @@ const listDir = (dir) => io(dir, (fs) => {
   for (const name of fs.readdirSync(dir, { encoding: "buffer" })) {
     if (badUtf8(name) >= 0) invalid.push(Array.from(name)); else entries.push({ name: decoded(name), kind: kinds.get(decoded(name)) ?? "Other", hidden: false });
   }
-  entries.sort((a, b) => (compareText(a.name, b.name) === "Less" ? -1 : 1));
+  entries.sort((a, b) => compareText(a.name, b.name));
   return { entries, invalid };
 });
 /** The path without links, `.` and `..`. What does not exist yet stays as it is written. */

@@ -38,12 +38,12 @@ class Lines {
     line.to = run.to;
     line.runs.push({ ...plain(rect), ...run });
   }
-  /** One cluster of a text. */
-  addCluster(rect, from, to, height) {
+  /** One cluster of a text, which ends at `x`. */
+  addCluster(rect, from, to, height, x) {
     const line = this.lineFor(rect, from, height);
     line.to = to;
     const last = line.runs.at(-1);
-    const stop = { pos: to, x: rect.right };
+    const stop = { pos: to, x };
     if (
       last &&
       !last.fixed &&
@@ -88,6 +88,13 @@ class Lines {
 
 const lineHeight = (element) =>
   Number.parseFloat(getComputedStyle(element).lineHeight);
+/** Where a letter ends. Chrome says its right side in 64ths of a pixel, rounded up, and the place behind it rounded down. */
+function endOf(node, offset, { right, top }) {
+  range.setStart(node, offset);
+  range.collapse(true);
+  const behind = [...range.getClientRects()].find((r) => r.top === top);
+  return behind ? (behind.left + right) / 2 : right;
+}
 function addText(lines, node, pos) {
   const height = lineHeight(node.parentElement);
   let start = 0;
@@ -106,7 +113,10 @@ function addText(lines, node, pos) {
       const { left } = rects[0];
       lines.addBreak(rects[0], at, height, isAlone ? left + 0.5 : left);
       start = index + 1;
-    } else lines.addCluster(rect, at, at + segment.length, height);
+    } else {
+      const x = endOf(node, index + segment.length, rect);
+      lines.addCluster(rect, at, at + segment.length, height, x);
+    }
   }
 }
 /** Adds everything in an element that is in the lines of a textblock. */

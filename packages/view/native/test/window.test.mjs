@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { seedsOr } from '../../../../tools/bloodjs/test/seeds.mts';
+import { sessions as bars } from './bars.mjs';
 import { sessions as behaviors } from './behaviors.mjs';
 import { compare, report } from './compared.mjs';
 import { sessions as controls } from './controls.mjs';
@@ -39,6 +40,7 @@ play('forms that are not right yet', forms);
 play('what scrolls in a field and around it', scrolls);
 play('sliders', sliders);
 play('sizes that change', sizes);
+play('bars that stay beside what is scrolled', bars);
 play('the text of a page', selecting);
 /**
  * A press right behind a label or a button in a line takes away what is selected up to there. In Chrome that happens at once,
@@ -56,7 +58,8 @@ play('what people copy from pages by chance, as HTML', () =>
   seedsOr(1, 60).map(randomCopy)
 );
 
-const walks = () => seedsOr(1, 60).map((seed) => walk(seed));
+const walks = (count, options) => () =>
+  seedsOr(1, count).map((seed) => walk(seed, options));
 /**
  * What is selected in fields differs in two moments:
  * - While the button is down, a field in Chrome still tells what was selected in it before it had the focus, and only tells
@@ -68,4 +71,5 @@ const isKnown = (what, { what: pressed }, { open }, before) =>
   what.startsWith('fields:') &&
   (pressed === 'down' ||
     (before?.open.includes('dialog') && !open.includes('dialog')));
-play('somebody who goes through a page at random', walks, { isKnown });
+play('somebody who goes through a page at random', walks(60), { isKnown });
+play('the same with bars that stay', walks(20, { bars: true }), { isKnown });

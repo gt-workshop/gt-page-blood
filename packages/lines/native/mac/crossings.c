@@ -14,6 +14,18 @@ static void add_element(void *band, const CGPathElement *e) {
   band_line(b, points, n);
 }
 
+// Adds the outline of a letter to a band. Those that are made slanted lean by a quarter of their height, and those that are made
+// bold get a line along their edge.
+static void add_outline(const Face *face, CGGlyph glyph, Band *band) {
+  const CGAffineTransform leaned = { 1, 0, 0.25, 1, 0, 0 };
+  CGPathRef path = CTFontCreatePathForGlyph(face->outlines, glyph, face->is_leaned ? &leaned : NULL);
+  CGPathRef edge = path && face->is_thickened ? CGPathCreateCopyByStrokingPath(path, NULL, BAND_SIZE / 32, kCGLineCapButt, kCGLineJoinMiter, 4) : NULL;
+  if (path) CGPathApply(path, band, add_element);
+  if (edge) CGPathApply(edge, band, add_element);
+  CGPathRelease(edge);
+  CGPathRelease(path);
+}
+
 // Adds the crossings of a run: for each the first byte of the letter, and how far its edges are from the start of the text.
 static uint64_t add_crossings(
   Face *face, CTRunRef run, const Units *units, double over, double under, double spacing, double *out, uint64_t room
@@ -31,10 +43,7 @@ static uint64_t add_crossings(
     double x = place.x * face->zoom + spacing * (double)letters, y = -place.y * face->zoom;
     if (width_of(face->outlines, glyph) != 0) letters++;
     Band b = band_of((over - y) / scale, (under - y) / scale);
-    CGPathRef path = CTFontCreatePathForGlyph(face->outlines, glyph, NULL);
-    if (!path) continue;
-    CGPathApply(path, &b, add_element);
-    CGPathRelease(path);
+    add_outline(face, glyph, &b);
     if (b.left >= b.right) continue;
     out[count++] = units->bytes[at];
     out[count++] = x + b.left * scale;

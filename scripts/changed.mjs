@@ -110,11 +110,13 @@ export function affected(files, packages) {
   const scripts = changed((path) => SCRIPT.test(path) && !TEXT.test(path));
 
   const all = has(EVERYTHING);
-  const compiler = all || has(/^tools\/bloodjs\/.*(?<!\.md)$/);
+  const compiler =
+    all || has(/^tools\/bloodjs\/(?!test\/).*(?<!_tests\.blood|\.md)$/);
   return {
     lint: files.length > 0,
     types: all || ui.length > 0 || has(/^packages\/.*\.blood$/),
     tools: all || has(/^(?:scripts|tools)\//),
+    compiler: compiler || has(/^tools\/bloodjs\/.*_tests\.blood$/),
     unit: all || [...new Set([...code, ...units])].sort(),
     web: compiler || has(/^apps\//) || code.some((name) => WEB.test(name)),
     app:
@@ -122,6 +124,9 @@ export function affected(files, packages) {
       has(/^apps\/(?!docs\/)/) ||
       code.some((name) => APP.test(name)),
     npm: compiler || has(/^npm\//) || code.some((name) => NPM.test(name)),
-    js: compiler || withUsers([...code, ...scripts], packages, 'tests'),
+    js:
+      compiler ||
+      has(/^tools\/bloodjs\/test\//) ||
+      withUsers([...code, ...scripts], packages, 'tests'),
   };
 }

@@ -1,5 +1,6 @@
 // The panels for files that a desktop shows for its apps: xdg-desktop-portal, which GNOME, KDE and the others have, asked
 // through GIO. Like libsecret it is loaded when it is first needed.
+#include <ctype.h>
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -8,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 // What is used of gio.h and glib.h, as they have been since GLib 2.34.
 typedef void (*signal_call)(void *, const char *, const char *, const char *, const char *, void *, void *);
@@ -22,7 +24,8 @@ typedef void (*signal_call)(void *, const char *, const char *, const char *, co
   f(g_variant_parse, void *, (const char *, const char *, const char *, const char **, void **)) \
   f(g_variant_new_string, void *, (const char *)) f(g_variant_print, char *, (void *, int)) f(g_variant_unref, void, (void *)) \
   f(g_variant_get_child_value, void *, (void *, size_t)) f(g_variant_get_uint32, uint32_t, (void *)) \
-  f(g_variant_lookup, int, (void *, const char *, const char *, ...)) f(g_filename_from_uri, char *, (const char *, char **, void **))
+  f(g_variant_lookup, int, (void *, const char *, const char *, ...)) f(g_filename_from_uri, char *, (const char *, char **, void **)) \
+  f(g_get_user_special_dir, const char *, (int))
 #define DECLARE(name, result, arguments) static result (*name) arguments;
 EACH_FUNCTION(DECLARE)
 
@@ -37,8 +40,11 @@ static void load(void) {
 
 static const char PORTAL[] = "org.freedesktop.portal.Desktop", PLACE[] = "/org/freedesktop/portal/desktop";
 
+// What `how` adds up, as `system.blood` says.
+enum { SAVE = 1, MANY = 2, FOR_FIELD = 4 };
+
 struct panel {
-  bool is_save;
+  uint32_t how;
   // What the portal is asked, as GLib writes values.
   char *question;
   char token[32];
@@ -60,47 +66,81 @@ static void quote(FILE *out, const uint8_t *text, size_t size) {
   if (value) g_variant_unref(value);
   free(copy);
 }
-static void write_filters(FILE *out, const uint8_t *name, size_t name_size, const uint8_t *endings, size_t size) {
-  fputs(", 'filters': <[(", out);
-  quote(out, name, name_size);
-  fputs(", [", out);
-  for (size_t from = 0, to; from < size; from = to + 1) {
-    for (to = from; to < size && endings[to] != '\n'; to++) {}
-    char pattern[64];
-    int length = snprintf(pattern, sizeof pattern, "*.%.*s", (int)(to - from), (const char *)endings + from);
-    fputs(from ? ", (uint32 0, " : "(uint32 0, ", out);
-    quote(out, (const uint8_t *)pattern, (size_t)length);
-    fputc(')', out);
+// A kind of files with its endings, in capitals too. Without endings it is every name with a dot, as in Chrome.
+static void write_filter(FILE *out, const char *name, const uint8_t *endings, size_t size) {
+  fputc('(', out);
+  quote(out, (const uint8_t *)name, strlen(name));
+  fputs(", [(uint32 0, '*.", out);
+  for (size_t i = 0; i < size; i++) {
+    int c = endings[i];
+    if (c == '\n') fputs("'), (uint32 0, '*.", out);
+    else if (isalpha(c)) fprintf(out, "[%c%c]", tolower(c), toupper(c));
+    else if (isdigit(c)) fputc(c, out);
   }
-  fputs("])]>", out);
+  fputs(size ? "')])" : "*')])", out);
+}
+// A path as the portal wants it: bytes with a zero at the end.
+static void write_folder(FILE *out, const char *path) {
+  fputs(", 'current_folder': <b'", out);
+  for (; *path; path++) fprintf(out, "\\%03o", (unsigned char)*path);
+  fputs("'>", out);
+}
+static bool is_folder(const char *path) {
+  struct stat about;
+  return path && !stat(path, &about) && S_ISDIR(about.st_mode);
+}
+// The folder for downloads. Somebody may have removed it.
+static void write_downloads(FILE *out, bool may_make) {
+  const char *own = g_get_user_special_dir(2), *home = getenv("HOME");
+  char usual[4096];
+  snprintf(usual, sizeof usual, "%s/Downloads", home ? home : "");
+  if (!own) own = usual;
+  if (may_make && !is_folder(own)) mkdir(own, 0755);
+  if (is_folder(own)) write_folder(out, own);
+  else if (home) write_folder(out, home);
 }
 
-uint64_t gt_panel_open(bool is_save, const uint8_t *title, size_t title_size, const uint8_t *name, size_t name_size,
-                       const uint8_t *endings, size_t endings_size, bool is_many) {
+uint64_t gt_panel_open(uint32_t how, const uint8_t *title, size_t title_size, const uint8_t *name, size_t name_size,
+                       const uint8_t *endings, size_t endings_size, const uint8_t *folder, size_t folder_size) {
   static pthread_once_t once = PTHREAD_ONCE_INIT;
   static atomic_uint count;
   pthread_once(&once, load);
   struct panel *p = is_loaded ? calloc(1, sizeof *p) : NULL;
   if (!p) return 0;
-  p->is_save = is_save;
+  p->how = how;
   p->context = g_main_context_new();
   snprintf(p->token, sizeof p->token, "gtpage%u", atomic_fetch_add(&count, 1));
   size_t size = 0;
-  FILE *out = open_memstream(&p->question, &size);
-  if (!out) return (uint64_t)(uintptr_t)p;
-  fputs("('', ", out);
-  quote(out, title, title_size);
-  fprintf(out, ", {'handle_token': <'%s'>, 'modal': <true>", p->token);
-  if (is_save) {
-    fputs(", 'current_name': <", out);
-    quote(out, name, name_size);
-    fputc('>', out);
-  } else {
-    fprintf(out, ", 'multiple': <%s>", is_many ? "true" : "false");
-    if (endings_size) write_filters(out, name, name_size, endings, endings_size);
+  char *own_name = strndup((const char *)name, name_size), *last = strndup((const char *)folder, folder_size);
+  FILE *out = own_name && last ? open_memstream(&p->question, &size) : NULL;
+  if (out) {
+    const char *usual = how & SAVE ? "Save File" : how & MANY ? "Open Files" : "Open File";
+    fputs("('', ", out);
+    if (title_size) quote(out, title, title_size);
+    else quote(out, (const uint8_t *)usual, strlen(usual));
+    fprintf(out, ", {'handle_token': <'%s'>, 'modal': <true>", p->token);
+    if (how & SAVE) {
+      fputs(", 'current_name': <", out);
+      quote(out, name, name_size);
+      fputc('>', out);
+    } else fprintf(out, ", 'multiple': <%s>", how & MANY ? "true" : "false");
+    if (is_folder(last)) write_folder(out, last);
+    else if (!(how & FOR_FIELD)) write_downloads(out, how & SAVE);
+    if (endings_size) {
+      fputs(", 'filters': <[", out);
+      write_filter(out, own_name, endings, endings_size);
+      if (how & FOR_FIELD) {
+        fputs(", ", out);
+        write_filter(out, "All Files", NULL, 0);
+        fputs("]>, 'current_filter': <", out);
+        write_filter(out, own_name, endings, endings_size);
+        fputc('>', out);
+      } else fputs("]>", out);
+    }
+    fputs("})", out);
+    fclose(out);
   }
-  fputs("})", out);
-  fclose(out);
+  free(own_name), free(last);
   return (uint64_t)(uintptr_t)p;
 }
 
@@ -140,7 +180,7 @@ static void ask(struct panel *p, void *bus) {
   path_of(p, bus, path, sizeof path);
   unsigned number = g_dbus_connection_signal_subscribe(bus, PORTAL, "org.freedesktop.portal.Request", "Response", path, NULL, 0, hear, p, NULL);
   void *question = p->question ? g_variant_parse("(ssa{sv})", p->question, NULL, NULL, NULL) : NULL;
-  void *began = question ? g_dbus_connection_call_sync(bus, PORTAL, PLACE, "org.freedesktop.portal.FileChooser", p->is_save ? "SaveFile" : "OpenFile", question, NULL, 0, -1, NULL, NULL) : NULL;
+  void *began = question ? g_dbus_connection_call_sync(bus, PORTAL, PLACE, "org.freedesktop.portal.FileChooser", p->how & SAVE ? "SaveFile" : "OpenFile", question, NULL, 0, -1, NULL, NULL) : NULL;
   while (began && !atomic_load(&p->is_done)) g_main_context_iteration(p->context, 1);
   // Somebody may have stopped waiting. A request that is answered is gone, and this does nothing.
   void *ended = began ? g_dbus_connection_call_sync(bus, PORTAL, path, "org.freedesktop.portal.Request", "Close", NULL, NULL, 0, 1000, NULL, NULL) : NULL;

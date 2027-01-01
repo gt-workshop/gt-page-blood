@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { build } from '../../../tools/bloodjs/test/build.mjs';
 import { native } from '../../../tools/bloodjs/test/native.mjs';
+import { Chance } from '../../../tools/bloodjs/test/chance.mts';
 import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
 
 const ask = native(
@@ -105,12 +106,9 @@ test('every character joins its neighbors as in the browser', () => {
 });
 
 const seed = seedOr(1);
-let state = seed;
-function random(n) {
-  state = (Math.imul(state, 1103515245) + 12345) >>> 0;
-  return Math.floor((state / 2 ** 32) * n);
-}
-const pick = (list) => list[random(list.length)];
+const chance = new Chance(seed);
+const random = (n) => chance.below(n);
+const pick = (list) => chance.pick(list);
 
 const those = (pattern) => assigned.filter((c) => pattern.test(c));
 const pools = [
