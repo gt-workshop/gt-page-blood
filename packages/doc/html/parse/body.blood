@@ -1,0 +1,181 @@
+/// The rules for where any text can be, which is nearly everywhere.
+namespace doc.html
+
+fn Builder.in_body(mut b: Builder, part: Part) {
+    match part {
+        .Text(text) => { b.restore_marks(); b.add_text(text) }
+        .Comment(text) => b.add_comment(text)
+        .Start(tag) => b.start(tag)
+        .End(name) => b.end(name)
+    }
+}
+
+/// Takes a start tag.
+fn Builder.start(mut b: Builder, tag: Tag) {
+    if is_mark(tag.name) { return b.start_mark(tag) }
+    // These only count at the start of a page or in a table.
+    if is_table_part(tag.name) { return }
+    if is_container(tag.name) || is_heading(tag.name) || tag.name == "p" {
+        b.close_paragraph()
+        if is_heading(tag.name) && is_heading(b.top().name) && b.top().language is .Html { b.close() }
+        return b.add(tag)
+    }
+    match tag.name {
+        "html" | "head" | "body" | "frameset" | "frame" => ()
+        "base" | "basefont" | "bgsound" | "link" | "meta" | "param" | "source" | "track" => b.add_empty(tag)
+        "title" | "textarea" | "style" | "script" | "noframes" | "noembed" | "iframe" => b.add_with_text(tag)
+        "template" => b.start_template(tag)
+        "pre" | "listing" => { b.close_paragraph(); b.add(tag); b.drops_line = true }
+        "form" => b.start_form(tag)
+        "li" => b.start_item(tag) { name => name == "li" }
+        "dd" | "dt" => b.start_item(tag) { name => name == "dd" || name == "dt" }
+        "table" => { b.close_paragraph(); b.add(tag); b.mode = .Table }
+        "hr" => {
+            b.close_paragraph()
+            if b.is_in_select() { b.close_loose("") }
+            b.add_empty(tag)
+        }
+        "xmp" => { b.close_paragraph(); b.restore_marks(); b.add_with_text(tag) }
+        "plaintext" => {
+            b.close_paragraph()
+            b.add(tag)
+            let rest = b.html.rest()
+            if !rest.is_empty() { b.take(.Text(rest)) }
+        }
+        "button" => { let _ = b.close_if(.Any, "button"); b.restore_marks(); b.add(tag) }
+        "area" | "br" | "embed" | "img" | "keygen" | "wbr" => { b.restore_marks(); b.add_empty(tag) }
+        "image" => b.start(Tag { name: "img", ..tag.clone() })
+        "input" => { let _ = b.close_if(.Any, "select"); b.restore_marks(); b.add_empty(tag) }
+        "applet" | "marquee" | "object" => { b.restore_marks(); b.add(tag); b.add_border() }
+        "select" => if !b.close_if(.Any, "select") { b.restore_marks(); b.add(tag) }
+        "option" | "optgroup" => b.start_option(tag)
+        "rb" | "rtc" | "rp" | "rt" => {
+            let around = if tag.name == "rp" || tag.name == "rt" { "rtc" } else { "" }
+            if b.find(.Any, "ruby") is .Some(_) { b.close_loose(around) }
+            b.add(tag)
+        }
+        "svg" | "math" => {
+            b.restore_marks()
+            if tag.is_closed { return b.add_empty(tag) }
+            let _ = b.add_in(if tag.name == "svg" { .Svg } else { .Math }, tag)
+        }
+        _ => { b.restore_marks(); b.add(tag) }
+    }
+}
+/// Opens an item of a list. It ends the one before it, unless something special is open in that one.
+fn Builder.start_item(mut b: Builder, tag: Tag, is_item: |str| -> bool) {
+    let i = b.open.len()
+    while i > 1 {
+        i -= 1
+        let name = b.open[i].name.clone()
+        if b.open[i].language is .Html && is_item(name) { b.close_at(i); break }
+        if b.open[i].is_special() && !(name == "address" || name == "div" || name == "p") { break }
+    }
+    b.close_paragraph()
+    b.add(tag)
+}
+/// Opens a choice of a `select`, or a group of them.
+fn Builder.start_option(mut b: Builder, tag: Tag) {
+    if b.is_in_select() {
+        b.close_loose(if tag.name == "option" { "optgroup" } else { "" })
+    } else if b.is_at("option") {
+        b.close()
+    }
+    b.restore_marks()
+    b.add(tag)
+}
+fn Builder.start_form(mut b: Builder, tag: Tag) {
+    let in_template = b.last_open("template") is .Some(_)
+    if b.form is .Some(_) && !in_template { return }
+    b.close_paragraph()
+    let node = b.add_in(.Html, tag)
+    if !in_template { b.form = .Some(node) }
+}
+
+/// Takes an end tag.
+fn Builder.end(mut b: Builder, name: str) {
+    if is_mark(name) { return b.end_mark(name) }
+    if is_container(name) { let _ = b.close_if(.Any, name); return }
+    if is_heading(name) {
+        if b.find_any(.Any, is_heading) is .Some(i) { b.close_at(i) }
+        return
+    }
+    match name {
+        "html" | "body" => ()
+        "template" => b.end_template()
+        "p" => {
+            if b.find(.Button, "p") is .None { b.add_named("p") }
+            b.close_paragraph()
+        }
+        "br" => b.start(Tag { name: "br" })
+        "li" => { let _ = b.close_if(.List, "li") }
+        "button" | "dd" | "dt" | "listing" | "pre" | "select" => { let _ = b.close_if(.Any, name) }
+        "applet" | "marquee" | "object" => if b.close_if(.Any, name) { b.forget_marks() }
+        "form" => b.end_form()
+        _ => b.end_other(name)
+    }
+}
+fn Builder.end_form(mut b: Builder) {
+    if b.last_open("template") is .Some(_) { let _ = b.close_if(.Any, "form"); return }
+    let form = b.form
+    b.form = .None
+    let node = form ?? { return }
+    if !b.is_in_scope(node) { return }
+    b.close_loose("")
+    // What else is open in it stays open.
+    if b.index_of(node) is .Some(i) { let _ = b.open.try_remove(i) }
+}
+/// Whether an element is open and no border is open in it.
+fn Builder.is_in_scope(b: Builder, node: u64) -> bool {
+    let i = b.open.len()
+    while i > 0 {
+        i -= 1
+        if b.open[i].node == node { return true }
+        if b.open[i].is_border(.Any) { return false }
+    }
+    false
+}
+/// Closes an element without rules of its own, unless something special is open in it.
+fn Builder.end_other(mut b: Builder, name: str) {
+    let i = b.open.len()
+    while i > 1 {
+        i -= 1
+        if b.open[i].language is .Html && b.open[i].name == name { return b.close_at(i) }
+        if b.open[i].is_special() { return }
+    }
+}
+
+/// Opens a `template`. What is in it has modes of its own and isn't a part of the tree.
+fn Builder.start_template(mut b: Builder, tag: Tag) {
+    b.add(tag)
+    b.add_border()
+    b.mode = .Template
+    b.templates.push(.Template)
+}
+fn Builder.end_template(mut b: Builder) {
+    let i = b.last_open("template") ?? { return }
+    b.close_at(i)
+    b.forget_marks()
+    let _ = b.templates.try_pop()
+    b.choose_mode()
+}
+fn Builder.in_template(mut b: Builder, part: Part) {
+    let mode: Mode = match part {
+        .Start(tag) => match tag.name {
+            "base" | "basefont" | "bgsound" | "link" | "meta" | "noframes" | "script" | "style" | "template"
+            | "title" => return b.start(tag)
+            "caption" | "colgroup" | "tbody" | "tfoot" | "thead" => .Table
+            "col" => .Columns
+            "tr" => .Rows
+            "td" | "th" => .Row
+            _ => .Body
+        }
+        .End(name) => return if name == "template" { b.end_template() }
+        _ => return b.in_body(part)
+    }
+    // The first thing in a template says what it is for.
+    let _ = b.templates.try_pop()
+    b.templates.push(mode)
+    b.mode = mode
+    b.take(part)
+}

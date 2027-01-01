@@ -1,0 +1,192 @@
+/// The rules for tables. What can't be in one goes before it.
+namespace doc.html
+
+/// Right in a table.
+fn Builder.in_table(mut b: Builder, part: Part) {
+    match part {
+        .Text(text) => {
+            let is_between = b.top().language is .Html && (holds_rows(b.top().name) || b.top().name == "template")
+            if is_between && is_all_white(text) { b.add_text(text) } else { b.move_out(part) }
+        }
+        .Comment(text) => b.add_comment(text)
+        .Start(tag) => match tag.name {
+            "caption" => { b.clear_to({ _ => false }); b.add_border(); b.add(tag); b.mode = .Caption }
+            "colgroup" => { b.clear_to({ _ => false }); b.add(tag); b.mode = .Columns }
+            "col" => { b.clear_to({ _ => false }); b.add_named("colgroup"); b.mode = .Columns; b.take(part) }
+            "tbody" | "tfoot" | "thead" => { b.clear_to({ _ => false }); b.add(tag); b.mode = .Rows }
+            "td" | "th" | "tr" => { b.clear_to({ _ => false }); b.add_named("tbody"); b.mode = .Rows; b.take(part) }
+            "table" => if b.close_if(.Table, "table") { b.choose_mode(); b.take(part) }
+            "style" | "script" | "template" => b.start(tag)
+            "input" => if is_hidden_input(tag) { b.add_empty(tag) } else { b.move_out(part) }
+            "form" => if b.form is .None && b.last_open("template") is .None {
+                b.form = .Some(b.add_in(.Html, tag))
+                b.close()
+            }
+            _ => b.move_out(part)
+        }
+        .End(name) => match name {
+            "table" => if b.close_if(.Table, "table") { b.choose_mode() }
+            "template" => b.end_template()
+            "body" | "html" => ()
+            _ => if !is_table_part(name) { b.move_out(part) }
+        }
+    }
+}
+priv fn is_hidden_input(tag: Tag) -> bool {
+    tag.attributes.any({ a => a.name == "type" && std.text.eq_ignore_ascii_case(a.value, "hidden") })
+}
+/// Takes a part as if it weren't in a table, and puts it before the table.
+fn Builder.move_out(mut b: Builder, part: Part) {
+    b.is_moving = true
+    b.in_body(part)
+    b.is_moving = false
+}
+/// Closes what is open up to the table, or up to an element in it with such a name.
+fn Builder.clear_to(mut b: Builder, is_wanted: |str| -> bool) {
+    while b.open.len() > 1 {
+        if b.top().language is .Html {
+            let name = b.top().name.clone()
+            if name == "table" || name == "template" || is_wanted(name) { return }
+        }
+        b.close()
+    }
+}
+
+fn Builder.in_caption(mut b: Builder, part: Part) {
+    let ends = match part {
+        .Start(tag) => is_table_part(tag.name)
+        .End(name) => name == "table" || name == "caption"
+        _ => false
+    }
+    if ends {
+        if !b.close_if(.Table, "caption") { return }
+        b.forget_marks()
+        b.mode = .Table
+        if !(part is .End(name) && name == "caption") { b.take(part) }
+    } else if !(part is .End(name) && (is_table_part(name) || name == "body" || name == "html")) {
+        b.in_body(part)
+    }
+}
+
+/// In a `colgroup`.
+fn Builder.in_columns(mut b: Builder, part: Part) {
+    match part {
+        .Text(text) => {
+            let is_open = b.is_at("colgroup")
+            let at: u64 = 0
+            while at < text.len() {
+                let end = chars.skip(text, at, is_white)
+                if end > at { b.add_text(text[at..end]) }
+                if is_open && end < text.len() {
+                    b.close()
+                    b.mode = .Table
+                    return b.take(.Text(text[end..].clone()))
+                }
+                // Right in a template nothing but white space counts here.
+                at = chars.skip(text, end, { c => c != chars.END && !is_white(c) })
+            }
+            return
+        }
+        .Comment(text) => return b.add_comment(text)
+        .Start(tag) => match tag.name {
+            "html" => return
+            "col" => return b.add_empty(tag)
+            "template" => return b.start_template(tag)
+            _ => ()
+        }
+        .End(name) => match name {
+            "col" => return
+            "template" => return b.end_template()
+            _ => ()
+        }
+    }
+    if !b.is_at("colgroup") { return }
+    b.close()
+    b.mode = .Table
+    if !(part is .End(name) && name == "colgroup") { b.take(part) }
+}
+
+/// In a `tbody`, a `thead` or a `tfoot`.
+fn Builder.in_rows(mut b: Builder, part: Part) {
+    let (name, is_start) = match part {
+        .Start(tag) => (tag.name.clone(), true)
+        .End(name) => (name.clone(), false)
+        _ => return b.in_table(part)
+    }
+    if is_start && name == "tr" {
+        b.clear_to(is_rows)
+        if part is .Start(tag) { b.add(tag) }
+        b.mode = .Row
+    } else if is_start && is_cell(name) {
+        b.clear_to(is_rows)
+        b.add_named("tr")
+        b.mode = .Row
+        b.take(part)
+    } else if !is_start && is_rows(name) {
+        if b.find(.Table, name) is .None { return }
+        b.clear_to(is_rows)
+        b.close()
+        b.mode = .Table
+    } else if if is_start { is_table_part(name) } else { name == "table" } {
+        if b.find_any(.Table, is_rows) is .None { return }
+        b.clear_to(is_rows)
+        b.close()
+        b.mode = .Table
+        b.take(part)
+    } else if is_start || !(is_table_part(name) || name == "body" || name == "html") {
+        b.in_table(part)
+    }
+}
+
+fn Builder.in_row(mut b: Builder, part: Part) {
+    let (name, is_start) = match part {
+        .Start(tag) => (tag.name.clone(), true)
+        .End(name) => (name.clone(), false)
+        _ => return b.in_table(part)
+    }
+    if is_start && is_cell(name) {
+        b.clear_to({ other => other == "tr" })
+        if part is .Start(tag) { b.add(tag) }
+        b.mode = .Cell
+        b.add_border()
+    } else if if is_start { is_table_part(name) } else { name == "tr" || name == "table" || is_rows(name) } {
+        // The end of other rows than these doesn't count.
+        if !is_start && is_rows(name) && b.find(.Table, name) is .None { return }
+        if b.find(.Table, "tr") is .None { return }
+        b.clear_to({ other => other == "tr" })
+        b.close()
+        b.mode = .Rows
+        if is_start || name != "tr" { b.take(part) }
+    } else if is_start || !(is_table_part(name) || name == "body" || name == "html") {
+        b.in_table(part)
+    }
+}
+
+fn Builder.in_cell(mut b: Builder, part: Part) {
+    match part {
+        .Start(tag) => if is_table_part(tag.name) {
+            if b.find_any(.Table, is_cell) is .Some(_) { b.close_cell(""); b.take(part) }
+            return
+        }
+        .End(name) => {
+            if is_cell(name) {
+                if b.find(.Table, name) is .Some(_) { b.close_cell(name) }
+                return
+            }
+            if name == "table" || name == "tr" || is_rows(name) {
+                if b.find(.Table, name) is .Some(_) { b.close_cell(""); b.take(part) }
+                return
+            }
+            if is_table_part(name) || name == "body" || name == "html" { return }
+        }
+        _ => ()
+    }
+    b.in_body(part)
+}
+/// Closes the cell with this name, or any one.
+fn Builder.close_cell(mut b: Builder, name: str) {
+    let i = if name.is_empty() { b.find_any(.Table, is_cell) } else { b.find(.Table, name) }
+    if i is .Some(cell) { b.close_at(cell) }
+    b.forget_marks()
+    b.mode = .Row
+}
