@@ -99,8 +99,11 @@ async function openPage(context) {
       const mouse = { x: 0, y: 0, clicks: 1, pressed: 0, fingers };
       for (const step of session.steps) {
         const isPicture = step.kind === 'picture';
+        const wasDown = mouse.isDown;
         if (!isPicture) await act(page, devtools, step, mouse);
         seen.push(await page.evaluate(look));
+        seen.at(-1).isHeld =
+          (wasDown || mouse.isDown) && performance.now() - mouse.since > HOLDS;
         if (isPicture) seen.at(-1).picture = await takePicture(devtools);
         if (problems.length > 0)
           throw new Error(`The page failed: ${problems.join('; ')}`);
@@ -138,6 +141,8 @@ const point = (devtools, type, at, more) =>
     ...more,
   });
 const BUTTONS = ['left', 'middle', 'right'];
+/** After so many milliseconds under the same press, a bar goes on by itself. */
+const HOLDS = 250;
 /** The window of the system counts in sixteenths of a point. */
 const told = (n) => Math.trunc(n * 16) / 16;
 
@@ -194,7 +199,8 @@ async function act(page, devtools, step, mouse) {
           modifiers,
           ...(mouse.isDown ? { button: 'left', buttons: 1, timestamp } : {}),
         });
-      if (step.what === 'down') mouse.clicks = step.clicks;
+      if (step.what === 'down')
+        Object.assign(mouse, { clicks: step.clicks, since: performance.now() });
       mouse.isDown = step.what === 'down';
       if (mouse.isDown && !isThere)
         await point(devtools, 'mouseMoved', mouse, { modifiers });
