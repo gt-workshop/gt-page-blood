@@ -187,6 +187,7 @@ static void ask(struct panel *p, void *bus) {
   unsigned number = g_dbus_connection_signal_subscribe(bus, PORTAL, "org.freedesktop.portal.Request", "Response", path, NULL, 0, hear, p, NULL);
   void *question = p->question ? g_variant_parse("(ssa{sv})", p->question, NULL, NULL, NULL) : NULL;
   void *began = question ? g_dbus_connection_call_sync(bus, PORTAL, PLACE, "org.freedesktop.portal.FileChooser", p->how & SAVE ? "SaveFile" : "OpenFile", question, NULL, 0, -1, NULL, NULL) : NULL;
+  if (question) g_variant_unref(question);
   while (began && !atomic_load(&p->is_done)) g_main_context_iteration(p->context, 1);
   // Somebody may have stopped waiting. A request that is answered is gone, and this does nothing.
   void *ended = began ? g_dbus_connection_call_sync(bus, PORTAL, path, "org.freedesktop.portal.Request", "Close", NULL, NULL, 0, 1000, NULL, NULL) : NULL;
