@@ -123,14 +123,69 @@ priv fn uses_google(mut p: page.Person, mut r: std.rand.Rng) needs { google.Sign
 }
 
 test "the list is never old, whatever somebody does" (seed: u64) {
-    provide { page.Desk, library.Store.Brief(made_up(7)) } { provide { page.google.Around } {
-        let r = std.rand.seeded(seed)
-        let p = if r.below(2) == 0 { early("d1") } else { page.open_page(1280.0) }
+    let r = std.rand.seeded(seed)
+    let is_large = seed % 4 == 0
+    provide { page.Desk, library.Store.Brief(made_up(if is_large { LOTS } else { 7 })) } { provide { page.google.Around } {
+        let p = if !is_large && r.below(2) == 0 { early("d1") } else { page.open_page(1280.0) }
+        if is_large {
+            sort_in(mut p.s)
+            p.tell(.Nothing)
+            assert is_new(p.s)
+        }
         for _ in 0..60 {
             plays(mut p, mut r)
             assert is_new(p.s)
         }
     } }
+}
+
+/// Changes something that the list depends on, and never mind whether somebody can do that in the page.
+priv fn change_facts(mut f: Facts, shelf: page.files.shelf.Shelf, mut r: std.rand.Rng) {
+    let id = shelf.entries[r.below(shelf.entries.len())].document.id.clone()
+    let path = ["", "One", "One/Two", "Three"][r.below(4)].clone()
+    match r.below(9) {
+        0 => f.active = if r.below(4) == 0 { "" } else { move id }
+        1 | 2 => {
+            let menu = [file_menu_name(id), folder_menu_name(path), "", "$OF_FOLDER%"][r.below(4)].clone()
+            f.stage = if menu.is_empty() { .Closed } else if r.below(2) == 0 { .Fading } else { .Open { from_end: r.below(2) == 0 } }
+            f.before = std.mem.replace(mut f.menu, move menu)
+        }
+        3 => if f.closed.contains(path) { f.closed.retain { own => own != path } } else { f.closed.push(move path) }
+        4 => if f.moved.len() > 1 { f.moved = [] } else { f.moved.push(Moved { path, said: "${r.below(9)}" }) }
+        5 | 6 | 7 => f.held = some_drag(shelf, id, path, mut r)
+        _ => if r.below(2) == 0 { f.version += 1 } else { f.awaits_others = !f.awaits_others }
+    }
+}
+/// Somebody drags a document in its list, or into the folder `into`, or doesn't.
+priv fn some_drag(shelf: page.files.shelf.Shelf, id: str, into: str, mut r: std.rand.Rng) -> Option<Held> {
+    let path = shelf.folder_of(id)
+    let siblings = [shelf.entries[i].document.id.clone() for i in shelf.places_in(path)]
+    let (from, to) = (siblings.find_index { own => own == id }?, r.below(siblings.len()))
+    let target: Option<Target> = match r.below(6) {
+        0 => return .None
+        1 => .None
+        2 => .Some(.Gap { path: into.clone(), at: r.below(shelf.places_in(into).len() + 1) })
+        3 => .Some(.Folder(into.clone()))
+        4 => .Some(.End)
+        _ => .Some(.Place { to, below: 8.0 })
+    }
+    .Some(Held { id: id.clone(), path, siblings, from, first: std.num.min(from, to), last: std.num.max(from, to), target })
+}
+
+test "a list that follows other facts is the one that they make" (seed: u64) {
+    provide { page.Desk, library.Store.Brief(made_up(LOTS)) } {
+        let p = page.open_page(1280.0)
+        sort_in(mut p.s)
+        let shelf = p.s.files.shelf
+        let r = std.rand.seeded(seed)
+        let (facts, list) = (facts_of(p.s), List.new(shelf, facts_of(p.s)))
+        for _ in 0..50 {
+            for _ in 0..r.below(3) + 1 { change_facts(mut facts, shelf, mut r) }
+            list.follow(shelf, facts.clone())
+            let next = List.new(shelf, facts.clone())
+            assert list == next && list.top == next.top && list.is_end == next.is_end
+        }
+    }
 }
 
 test "the list stays as it is while somebody types, until the document has another name" {

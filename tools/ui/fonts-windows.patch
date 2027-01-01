@@ -1,0 +1,406 @@
+diff --git a/ui/win/d3d12_win.c b/ui/win/d3d12_win.c
+index c2230db..e5f4a61 100644
+--- a/ui/win/d3d12_win.c
++++ b/ui/win/d3d12_win.c
+@@ -4024,7 +4024,9 @@ uint64_t ui_gpu_render(
+         ct_frame = true;
+     }
+     ui_text_begin_frame(g->text);
++    bool is_second = false; // GT Page
+ 
++shape_again:;
+     uint32_t cn = fb_cn;
+     lf->base_g_band_n = 0u;
+     lf->ov_g_band_n = 0u;
+@@ -4052,6 +4054,12 @@ uint64_t ui_gpu_render(
+         );
+     }
+     uint32_t gn = base_g + ov_g + base_ig + ov_ig;
++    if (!is_second && ui_text_is_full(g->text)) {
++        // GT Page: some letters found no room, and would be missing until the next frame.
++        is_second = true;
++        ui_text_begin_frame(g->text);
++        goto shape_again;
++    }
+     uint32_t upload_cn = cn;
+     if (cn < g->prev_clip_count) {
+         memset(g->clips + cn, 0, (size_t)(g->prev_clip_count - cn) * sizeof(ClipRect));
+diff --git a/ui/win/shell_win.c b/ui/win/shell_win.c
+index 26e6051..816f5f2 100644
+--- a/ui/win/shell_win.c
++++ b/ui/win/shell_win.c
+@@ -6138,10 +6138,10 @@ uint64_t blood_ui_unwatch_fd(uint64_t watch) {
+     return 0uLL;
+ }
+ 
+-// 47. blood_ui_font_features (unsupported on Windows; returns 0 cleanly)
++// 47. blood_ui_font_features
+ uint64_t blood_ui_font_features(uint64_t host, uint64_t face, const uint8_t *features, uint64_t features_len) {
+-    (void)host; (void)face; (void)features; (void)features_len;
+-    return 0uLL;
++    BORROW_SHELL(s, host); // GT Page
++    return s && s->gpu && face < UI_FACE_SLOTS && ui_text_face_features(ui_gpu_text(s->gpu), (uint32_t)face, features, features_len) ? 1uLL : 0uLL;
+ }
+ 
+ // blood_ui_show_alert (unsupported on Windows; returns 0 cleanly)
+diff --git a/ui/win/text_win.c b/ui/win/text_win.c
+index acf17d8..2ad74d6 100644
+--- a/ui/win/text_win.c
++++ b/ui/win/text_win.c
+@@ -62,6 +62,28 @@ _Static_assert(FACE_ID_CAP >= UI_FACE_SLOTS && FACE_ID_CAP <= 0x3FFFu, "face_cac
+ 
+ #define DW_RELEASE(p) do { if (p) { (p)->lpVtbl->Release(p); (p) = NULL; } } while (0)
+ 
++// GT Page: fonts whose names have a "#" are those of packages/lines/native/windows/drawn.c, which finds and draws their letters
++// as Chrome does. In a program without that package, `ui_without_lines` stands for its functions, and ui draws everything.
++typedef struct { uint32_t glyph, at; int32_t step, right, up; } GtGlyph; // the last three in 65,536ths of a pixel
++typedef struct { int32_t left, top; uint32_t width, height; const uint8_t *grey, *stripes; } GtPixels;
++extern void    *lines_drawn_open(const char *name, size_t size);
++extern void     lines_drawn_close(void *font);
++extern void    *lines_drawn_letters(void *font);
++extern void     lines_drawn_features(void *font, const char *names, size_t size);
++extern size_t   lines_drawn_shape(void *font, float size, const uint8_t *text, size_t length, const GtGlyph **out);
++extern void     lines_drawn_look_again(void);
++extern uint32_t lines_drawn_shade(uint32_t color);
++extern bool     lines_drawn_pixels(void *font, float size, uint32_t glyph, uint32_t quarter, uint32_t shade, GtPixels *out);
++void *ui_without_lines(void) { return NULL; }
++#pragma comment(linker, "/alternatename:lines_drawn_open=ui_without_lines")
++#pragma comment(linker, "/alternatename:lines_drawn_close=ui_without_lines")
++#pragma comment(linker, "/alternatename:lines_drawn_letters=ui_without_lines")
++#pragma comment(linker, "/alternatename:lines_drawn_features=ui_without_lines")
++#pragma comment(linker, "/alternatename:lines_drawn_shape=ui_without_lines")
++#pragma comment(linker, "/alternatename:lines_drawn_look_again=ui_without_lines")
++#pragma comment(linker, "/alternatename:lines_drawn_shade=ui_without_lines")
++#pragma comment(linker, "/alternatename:lines_drawn_pixels=ui_without_lines")
++
+ // Optical-size buckets for default Segoe UI Variable sans slots (0..3, 5).
+ typedef enum UiOpszBucket {
+     UI_OPSZ_SMALL   = 0u, // < 12.0 pt    -> opsz = 8.0
+@@ -83,6 +105,7 @@ typedef struct FaceSlot {
+     bool                   has_opsz;    // True on default Segoe UI Variable sans slots
+     bool                   axis_weight; // True when face uses a variable wght axis override
+     bool                   set;
++    void                  *gt; // GT Page: the font for lines_drawn_*, or NULL
+ } FaceSlot;
+ 
+ typedef struct FaceCacheEntry {
+@@ -474,6 +497,7 @@ static uint16_t intern_face(UiText *t, IDWriteFontFace *face, DWRITE_FONT_METRIC
+ }
+ 
+ static void forget_glyphs(UiText *t) {
++    lines_drawn_look_again(); // GT Page
+     clear_shape_cache(t);
+     memset(t->glyphs, 0, sizeof(t->glyphs));
+     memset(t->atlas, 0, (size_t)UI_ATLAS_DIM * UI_ATLAS_DIM);
+@@ -500,6 +524,7 @@ static void forget_glyphs(UiText *t) {
+ }
+ 
+ static void drop_slot(FaceSlot *fs) {
++    if (fs->gt) lines_drawn_close(fs->gt); // GT Page
+     for (uint32_t b = 0u; b < UI_OPSZ_COUNT; b++) {
+         DW_RELEASE(fs->opsz_face[b]);
+     }
+@@ -1111,9 +1136,34 @@ uint32_t ui_text_face_style(const UiText *t, uint32_t face) {
+     return (uint32_t)t->slots[face].style;
+ }
+ 
++// GT Page: fills a slot with a font of lines_drawn_*, if that knows the name.
++static bool gt_fill_slot(UiText *t, const uint8_t *name, uint64_t len, FaceSlot *out) {
++    void *gt = lines_drawn_open((const char *)name, (size_t)len);
++    if (!gt) return false;
++    IDWriteFontFace *face = lines_drawn_letters(gt);
++    *out = (FaceSlot){ .weight = DWRITE_FONT_WEIGHT_REGULAR, .face = face, .gt = gt, .set = true };
++    face->lpVtbl->GetMetrics(face, &out->metrics);
++    out->face_id = intern_face(t, face, NULL);
++    return true;
++}
++// GT Page: how long a name is without what stands behind its last "#". A folder can have that sign in its name too.
++static uint64_t gt_path_len(const uint8_t *spec, uint64_t len) {
++    for (uint64_t i = len; i > 0u && spec[i - 1u] != '/' && spec[i - 1u] != '\\'; i--) if (spec[i - 1u] == '#') return i - 1u;
++    return len;
++}
++// GT Page: features such as "tnum,-liga" for a face that somebody has registered.
++bool ui_text_face_features(UiText *t, uint32_t face, const uint8_t *names, uint64_t len) {
++    if (!t || face >= UI_FACE_SLOTS || !t->slots[face].gt || (!names && len > 0u)) return false;
++    lines_drawn_features(t->slots[face].gt, (const char *)names, (size_t)len);
++    clear_shape_cache(t);
++    return true;
++}
++
+ bool ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight) {
+     if (!t || face < UI_FACE_USER || face >= UI_FACE_SLOTS || !spec || spec_len == 0u || spec_len >= PATH_CAP) return false;
+     if (memchr(spec, 0, (size_t)spec_len) != NULL) return false;
++    uint64_t name_len = spec_len; // GT Page
++    spec_len = gt_path_len(spec, spec_len);
+     WCHAR wspec[PATH_CAP];
+     uint32_t wlen = 0u;
+     if (!utf8_to_utf16_buf(spec, spec_len, wspec, PATH_CAP, &wlen) || wlen == 0u) return false;
+@@ -1123,8 +1173,9 @@ bool ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64
+         : map_weight(weight > 3u ? 3u : weight);
+     FaceSlot found;
+     memset(&found, 0, sizeof(found));
+-    bool ok = false;
+-    if (spec_is_file_path(spec, spec_len)) {
++    bool ok = gt_fill_slot(t, spec, name_len, &found); // GT Page
++    if (ok) {
++    } else if (spec_is_file_path(spec, spec_len)) {
+         ok = resolve_font_file(t, wspec, dw_w, &found);
+     } else {
+         ok = resolve_family_in_collection(t, t->sys_col, wspec, dw_w, true, &found);
+@@ -1407,6 +1458,11 @@ static uint32_t quantize_em_q4(float em_px) {
+     if (q4 > 65535.0f) q4 = 65535.0f;
+     return (uint32_t)q4;
+ }
++// GT Page: sizes of its own fonts are counted in 64ths of a pixel, and may be as small as somebody asks for.
++static uint32_t gt_size_key(const FaceSlot *slot, float em_px) {
++    return slot->gt ? (uint32_t)fminf(fmaxf(roundf(em_px * 64.0f), 1.0f), 65535.0f) : quantize_em_q4(em_px);
++}
++static float gt_size(const FaceSlot *slot, float pt) { return pt < 6.0f && !slot->gt ? 6.0f : pt; }
+ 
+ static uint32_t pick_shape_chunk_len(const WCHAR *wstr, uint32_t start, uint32_t rem) {
+     if (rem <= SHAPE_CHUNK_U16) return rem;
+@@ -1642,6 +1698,33 @@ static uint32_t shape_utf16(
+     return out_n;
+ }
+ 
++// GT Page: finds the glyphs of a text in one of its own fonts.
++static uint32_t gt_shape(
++    UiText *t, const FaceSlot *slot, const uint8_t *text, uint32_t size, float em_px,
++    float *out_width_px, bool *out_complete
++) {
++    const GtGlyph *glyphs = NULL;
++    size_t count = lines_drawn_shape(slot->gt, em_px, text, size, &glyphs);
++    *out_complete = count <= SHAPE_MAX && ensure_shaped_cap(t, (uint32_t)count);
++    if (!*out_complete) return 0u;
++    double width = 0.0;
++    for (size_t i = 0u; i < count; i++) {
++        t->shaped[i] = (ShapedGlyph){
++            .face = slot->face,
++            .face_id = slot->face_id,
++            .gid = (uint16_t)glyphs[i].glyph,
++            .em_q4 = gt_size_key(slot, em_px),
++            .u16_cluster = glyphs[i].at | (text[glyphs[i].at] == ' ' ? UI_CLUSTER_SPACE : 0u),
++            .adv = (float)glyphs[i].step / 65536.0f,
++            .dx = (float)glyphs[i].right / 65536.0f,
++            .dy = (float)glyphs[i].up / 65536.0f,
++        };
++        width += (double)glyphs[i].step / 65536.0;
++    }
++    *out_width_px = (float)width;
++    return (uint32_t)count;
++}
++
+ static uint32_t shape_cache_home(
+     uint32_t face_slot, uint32_t slot_rev, uint32_t em_q4, uint32_t opsz_bucket, uint64_t utf8_hash
+ ) {
+@@ -1664,7 +1747,7 @@ static uint32_t shape_cached_opsz(
+     }
+     uint8_t bucket = (uint8_t)(opsz_bucket < UI_OPSZ_COUNT ? opsz_bucket : UI_OPSZ_TEXT);
+     uint32_t rev = t->slot_rev[face_slot];
+-    uint32_t em_q4 = quantize_em_q4(em_px);
++    uint32_t em_q4 = gt_size_key(&t->slots[face_slot], em_px);
+     uint64_t h = hash_utf8_bytes(utf8, utf8_len);
+     uint32_t home = shape_cache_home(face_slot, rev, em_q4, bucket, h);
+ 
+@@ -1697,7 +1780,11 @@ static uint32_t shape_cached_opsz(
+     float tw = 0.0f;
+     bool all_interned = false;
+     bool complete = false;
+-    uint32_t n = shape_utf16(
++    uint32_t n;
++    if (t->slots[face_slot].gt) { // GT Page
++        n = gt_shape(t, &t->slots[face_slot], utf8, utf8_len, em_px, &tw, &complete);
++        all_interned = true;
++    } else n = shape_utf16(
+         t, &t->slots[face_slot], primary_face, t->u16_buf, wlen, em_px, true,
+         &tw, &all_interned, &complete
+     );
+@@ -1760,25 +1847,86 @@ typedef struct EmitCtx {
+     uint32_t    cap;
+     float       shift_x, shift_y, loose, zoom, zoom_y;
+     bool        is_icon;
++    const FaceSlot *gt; // GT Page: one of its own fonts, its number, and what the color of the text changes of its letters
++    uint32_t    gt_slot, gt_shade;
+ } EmitCtx;
+ 
++// GT Page: puts a letter of one of its own fonts into the atlas, in the shade that it has in this color.
++static const GlyphEntry *gt_raster(UiText *t, const EmitCtx *em, uint32_t size, uint16_t gid, uint32_t quarter) {
++    uint64_t key = 1uLL << 63 | (uint64_t)(t->slot_rev[em->gt_slot] & 0xFFu) << 54 | (uint64_t)(em->gt_shade & 0xFFFu) << 42
++                 | (uint64_t)em->gt_slot << 34 | (uint64_t)(size & 0xFFFFu) << 18 | (uint64_t)gid << 2 | quarter;
++    uint32_t home = (uint32_t)((key * 0x9E3779B97F4A7C15uLL) >> (64u - GLYPH_BITS));
++    GlyphEntry *e = NULL;
++    for (uint32_t probe = 0u; probe < 64u && !e; probe++) {
++        GlyphEntry *one = &t->glyphs[(home + probe) & (GLYPH_CAP - 1u)];
++        if (one->used && one->key == key) return one;
++        if (!one->used) e = one;
++    }
++    if (!e) {
++        t->atlas_full = true;
++        return NULL;
++    }
++    GtPixels p = { 0 };
++    bool is_there = lines_drawn_pixels(em->gt->gt, (float)size / 64.0f, gid, quarter, em->gt_shade, &p);
++    if (!is_there || p.width + 2u >= UI_ATLAS_DIM || p.height + 2u >= UI_ATLAS_DIM) {
++        *e = (GlyphEntry){ .key = key, .used = true };
++        return e;
++    }
++    if (t->shelf_x + p.width + 1u >= UI_ATLAS_DIM) {
++        t->shelf_x = 1u;
++        t->shelf_y += t->shelf_h + 1u;
++        t->shelf_h = 0u;
++    }
++    if (t->shelf_y + p.height + 1u >= UI_ATLAS_DIM) {
++        t->atlas_full = true;
++        return NULL;
++    }
++    uint32_t x = t->shelf_x, y = t->shelf_y;
++    bool has_stripes = t->cleartype && p.stripes && ensure_ct_atlas(t);
++    for (uint32_t row = 0u; row < p.height; row++) {
++        const uint8_t *grey = p.grey + (size_t)row * p.width, *stripes = has_stripes ? p.stripes + (size_t)row * p.width * 3u : NULL;
++        size_t at = (size_t)(y + row) * UI_ATLAS_DIM + x;
++        memcpy(t->atlas + at, grey, p.width);
++        for (uint32_t i = 0u; t->atlas_rgba && i < p.width; i++) {
++            uint8_t *to = t->atlas_rgba + (at + i) * 4u;
++            for (uint32_t k = 0u; k < 3u; k++) to[k] = has_stripes ? stripes[i * 3u + k] : grey[i];
++            to[3] = 255u;
++        }
++    }
++    t->shelf_x += p.width + 1u;
++    if (p.height > t->shelf_h) t->shelf_h = p.height;
++    if (y < t->dirty_y0) t->dirty_y0 = y;
++    if (y + p.height > t->dirty_y1) t->dirty_y1 = y + p.height;
++    if (t->atlas_rgba && y < t->ct_dirty_y0) t->ct_dirty_y0 = y;
++    if (t->atlas_rgba && y + p.height > t->ct_dirty_y1) t->ct_dirty_y1 = y + p.height;
++    *e = (GlyphEntry){
++        .key = key, .x = (uint16_t)x, .y = (uint16_t)y, .w = (uint16_t)p.width, .h = (uint16_t)p.height,
++        .bx = (int16_t)p.left, .by = (int16_t)-p.top, .used = true, .has_ct = has_stripes,
++    };
++    return e;
++}
++
+ static void emit_glyph(
+     UiText *t, EmitCtx *em, IDWriteFontFace *face, uint16_t face_id,
+     uint32_t em_q4, uint16_t gid, float gx, float base_px, float dy, bool is_icon
+ ) {
+     if (em->n >= em->cap || !isfinite(gx) || !isfinite(base_px) || !isfinite(dy)) return;
++    // GT Page: the nearest quarter of a pixel, and a baseline on a whole one before a mark is raised above it.
++    float nearest = em->gt ? 0.125f : 0.0f;
++    gx += nearest;
+     float fl = floorf(gx);
+     uint32_t subbin = (uint32_t)floorf((gx - fl) * 4.0f) & 3u;
+-    const GlyphEntry *e = raster_glyph(t, face, face_id, em_q4, gid, subbin, is_icon);
++    const GlyphEntry *e = em->gt ? gt_raster(t, em, em_q4, gid, subbin) // GT Page
++                                 : raster_glyph(t, face, face_id, em_q4, gid, subbin, is_icon);
+     if (!e || e->w == 0u || e->h == 0u) return;
+     float inv = 1.0f / (float)UI_ATLAS_DIM;
+     uint32_t out_ix = em->n++;
+     GlyphInst *g = &em->out[out_ix];
+-    float snap_y = roundf(base_px - dy);
++    float snap_y = em->gt ? roundf(roundf(base_px) - dy) : roundf(base_px - dy);
+     g->pos = (blood_f32x2){ fl + (float)e->bx, snap_y - (float)e->by };
+     if (em->shift_x != 0.0f || em->shift_y != 0.0f || em->loose != 0.0f) {
+         g->pos = (blood_f32x2){
+-            g->pos[0] + em->shift_x + em->loose * (gx - fl - 0.25f * (float)subbin),
++            g->pos[0] + em->shift_x + em->loose * (gx - nearest - fl - 0.25f * (float)subbin),
+             g->pos[1] + em->shift_y + em->loose * (base_px - dy - snap_y),
+         };
+     }
+@@ -1863,7 +2011,7 @@ static void emit_line(UiText *t, EmitCtx *em, uint32_t fslot, const uint8_t *utf
+         float pen = ox;
+         for (uint32_t i = 0u; i < keep; i++) pen += glyphs[i].adv;
+         uint16_t ell_fid = (ell_face == slot->face) ? slot->face_id : intern_face(t, ell_face, NULL);
+-        emit_glyph(t, em, ell_face, ell_fid, quantize_em_q4(em_px), ell_gid, pen, base, 0.0f, em->is_icon);
++        emit_glyph(t, em, ell_face, ell_fid, gt_size_key(slot, em_px), ell_gid, pen, base, 0.0f, em->is_icon);
+     }
+ }
+ 
+@@ -2030,7 +2178,9 @@ static uint32_t text_shape_impl(
+         // UI_RUN_TRIM_CAP), so defer vertical culling until font metrics are read.
+         bool defer_vclip = untrimmed && pitch_pt > 0.0f;
+         float box_y = tr->rect[1] + shift_y, box_h = tr->rect[3];
+-        float cx = tr->rect[0] + shift_x, cy = box_y, cw = tr->rect[2], ch = box_h;
++        // GT Page: letters reach out of their box at both sides, as the tail of a slanted j does.
++        float over_x = banded ? (float)tr->size_milli / 64.0f * 0.35f : 0.0f;
++        float cx = tr->rect[0] + shift_x - over_x, cy = box_y, cw = tr->rect[2] + 2.0f * over_x, ch = box_h;
+         if (clip_indexed) {
+             uint32_t ref_ix = 0u;
+             memcpy(&ref_ix, &tr->clip, sizeof(ref_ix));
+@@ -2069,6 +2219,9 @@ static uint32_t text_shape_impl(
+         if (fslot >= UI_FACE_SLOTS || !t->slots[fslot].set) fslot = 0u;
+         if (!t->slots[fslot].set || !t->slots[fslot].face) continue;
+         em.is_icon = (tr->face == UI_FACE_ICON);
++        em.gt = t->slots[fslot].gt ? &t->slots[fslot] : NULL; // GT Page
++        em.gt_slot = fslot;
++        em.gt_shade = em.gt ? lines_drawn_shade((uint32_t)tr->rgba[0] << 16 | (uint32_t)tr->rgba[1] << 8 | tr->rgba[2]) : 0u;
+ 
+         em.zoom = ui_run_scale(tr);
+         em.zoom_y = ui_run_scale_y(tr, em.zoom);
+@@ -2082,7 +2235,7 @@ static uint32_t text_shape_impl(
+         }
+         float size_pt = (float)tr->size_milli / 64.0f;
+         if (!(size_pt > 0.0f) || !isfinite(size_pt)) continue;
+-        if (size_pt < 6.0f) size_pt = 6.0f;
++        size_pt = gt_size(&t->slots[fslot], size_pt); // GT Page
+         // 1:1 logical pixel sizing (pixelsPerDip = 1.0f, never * 96/72).
+         float em_px = size_pt * t->scale;
+ 
+@@ -2140,6 +2293,9 @@ static uint32_t text_shape_impl(
+     return em.n - start;
+ }
+ 
++// GT Page: whether letters are missing because there was no room for them.
++bool ui_text_is_full(const UiText *t) { return t && t->atlas_full; }
++
+ bool ui_text_take_dirty(UiText *t, uint32_t *y0, uint32_t *y1) {
+     if (!t || t->dirty_y1 <= t->dirty_y0) return false;
+     *y0 = t->dirty_y0;
+@@ -2312,13 +2468,12 @@ float ui_text_measure(
+ ) {
+     if (!t || !text || text_len == 0u || text_len > 0x100000u || !isfinite(size_pt) || size_pt <= 0.0f) return 0.0f;
+     float sc = (isfinite(scale) && scale >= 0.5f) ? scale : t->scale;
+-    float pt = size_pt < 6.0f ? 6.0f : size_pt;
+-    float em_px = pt * sc;
+-
+     FaceSlot temp_slot;
+     memset(&temp_slot, 0, sizeof(temp_slot));
+     weight = ui_win_sanitize_caller_face(weight);
+     const FaceSlot *use_slot = (weight < UI_FACE_SLOTS && t->slots[weight].set) ? &t->slots[weight] : &t->slots[0];
++    float pt = gt_size(use_slot, size_pt); // GT Page
++    float em_px = pt * sc;
+     uint32_t fslot = (weight < UI_FACE_SLOTS && t->slots[weight].set) ? weight : 0u;
+     bool release_temp = false;
+ 
+@@ -2440,7 +2595,7 @@ uint64_t ui_text_field_offsets(
+     float em_px = pt * sc;
+     face = ui_win_sanitize_caller_face(face);
+     uint32_t fslot = (face < UI_FACE_SLOTS && t->slots[face].set) ? face : 0u;
+-    if (!t->slots[fslot].set || !t->slots[fslot].face) return 0uLL;
++    if (!t->slots[fslot].set || !t->slots[fslot].face || t->slots[fslot].gt /* GT Page: it asks for no cursors */) return 0uLL;
+ 
+     uint32_t bucket = slot_opsz_bucket(&t->slots[fslot], pt);
+     const ShapedGlyph *glyphs = NULL;
+@@ -2537,10 +2692,9 @@ bool ui_text_font_metrics(UiText *t, float size_pt, uint32_t face, float out[4])
+         long long rounded = llround((double)size_pt * 64.0);
+         sm = (uint16_t)(rounded < 1 ? 1 : rounded);
+     }
+-    float pt = (float)sm / 64.0f;
+-    if (pt < 6.0f) pt = 6.0f;
+     face = ui_win_sanitize_caller_face(face);
+     uint32_t fslot = (face < UI_FACE_SLOTS && t->slots[face].set) ? face : 0u;
++    float pt = gt_size(&t->slots[fslot], (float)sm / 64.0f); // GT Page
+     if (!t->slots[fslot].set || !t->slots[fslot].face) return false;
+     const DWRITE_FONT_METRICS *fm = &t->slots[fslot].metrics;
+     float asc = 0.0f, desc = 0.0f, line = 0.0f;
+diff --git a/ui/win/ui_win.h b/ui/win/ui_win.h
+index 679517a..f68a67c 100644
+--- a/ui/win/ui_win.h
++++ b/ui/win/ui_win.h
+@@ -118,6 +118,8 @@ void           ui_text_destroy(UiText *t);
+ void           ui_text_set_scale(UiText *t, float scale);
+ void           ui_text_begin_frame(UiText *t);
+ bool           ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight);
++bool           ui_text_face_features(UiText *t, uint32_t face, const uint8_t *names, uint64_t len); // GT Page
++bool           ui_text_is_full(const UiText *t); // GT Page
+ bool           ui_text_has_icon_face(const UiText *t);
+ bool           ui_text_has_icon_glyph(const UiText *t, uint32_t codepoint);
+ // Returns DWRITE_FONT_STYLE (0 normal, 1 oblique, 2 italic) for a registered slot, or UINT32_MAX if unset.

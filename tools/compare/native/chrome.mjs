@@ -32,6 +32,8 @@ export async function openBrowser() {
     args: [
       '--disable-partial-raster',
       '--force-device-scale-factor=2',
+      // Tabs as people have them in Chrome now. This browser is ahead of that, and its tabs go further.
+      '--disable-blink-features=TabStopThresholdCh',
       '--host-resolver-rules=MAP localhost localhost, MAP * ~NOTFOUND',
     ],
   });

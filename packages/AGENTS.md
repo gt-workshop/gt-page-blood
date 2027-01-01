@@ -98,7 +98,7 @@ Code that calls a function of the rest would bring it along with the first scree
 
 **The view of the document is a guest on the screen.** It draws itself into the element that `page.editor.DOCUMENT` names. `packages/page/web/document.blood` is where the program and that view meet in a browser: what the view shows, what it asks (`doc.web.Asks`), and what only it can do (`page.editor.Ask`). Each part of the editor adds a line there that calls its own file beside it. Highlights are sets in `Open.decorations`, in the original's order.
 
-**Services** are in `host`, or in the feature that is alone in needing one. An app provides the real ones and a test provides made-up ones, such as `host.Net.Told([..])`. A service that is shared between jobs is `shareable`.
+**Services** are in `host`, or in the feature that is alone in needing one. An app provides the real ones and a test provides made-up ones, such as `host.Net.Told([..])`. A service that is shared between jobs is `shareable`. One that the native app needs around its window goes into the group `Host` in [app/native/run.blood](app/native/run.blood), which everything on the way there asks for, and is provided in `main.blood` beside it: in `Computer` if every run has the same one, or in both `run` and `run_unseen` if an automatic run needs another.
 
 **Another account** is a package like `pangram`, the smallest of them: its state, its texts, and its `Msg`, `Ask` and `Job`. `page` keeps the state in `page.State` and hands on the messages, and the job, the row and the dialogs go into `page.connections`. The page that ends its sign-in is an `Account` of `site`. The compiler asks for all of this except for the row, the dialogs and the `.Start`, so follow `pangram` through `page` for those.
 

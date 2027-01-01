@@ -219,8 +219,10 @@ void lines_sizes(uint64_t handle, double *out, size_t count) {
     if (x == 0.0) x = up;
     if (capital == 0.0) capital = up;
   }
-  // Where a pixel of CSS has several of the screen, Chrome takes care that rounding cuts nothing off below the line.
-  if (face->size > face->points && up >= 3.0 && up + down >= 2.0 && round(down) < down) {
+  // Where a pixel of CSS has several of the screen, Chrome takes care that rounding cuts nothing off below the line. Otherwise
+  // both sizes are the same, but one of them was rounded to 32 bits.
+  bool has_small_pixels = face->size > face->points * 1.001;
+  if (has_small_pixels && up >= 3.0 && up + down >= 2.0 && round(down) < down) {
     up = round(up) - 1.0;
     down = round(down) + 1.0;
   }

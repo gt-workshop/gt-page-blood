@@ -177,6 +177,14 @@ const nodeNow = () =>
 /** Puts other decorations over the document, as a program does after its checks. */
 export const mark = (seed) =>
   view.mark(randomFeatures(new Chance(seed), nodeNow()));
+/** Puts these over the second block instead. */
+export function markSecond(looks) {
+  const { content, firstChild } = nodeNow();
+  const [from, to] = [0, 1].map(
+    (i) => firstChild.nodeSize + 1 + i * content.child(1).content.size
+  );
+  view.mark([looks.map((look) => ({ look, from, to, number: 1 })), [], []]);
+}
 /** Lets people edit the document, or only read it. */
 export async function allow(on) {
   view.setEditable(on);
