@@ -10,14 +10,15 @@ import { PERSON } from '../../../test/ours.mjs';
 
 /** What the work of the accounts needs from a computer, apart from requests. */
 const NEEDS = `host.Secrets, host.Settings, host.Files, host.Browser, host.Visits, crypto.Crypto, chatgpt.Signatures,
-        std.sys.Clock, std.sys.Random, std.tasks.Tasks`;
+        pangram.Memory, std.sys.Clock, std.sys.Random, std.tasks.Tasks`;
 
 const { fast, folder } = await build(
   `
-/// GT Page once its documents are there. A window that is loaded again still has its connection from before.
-pub fn open(build: str, move before: Option<pangram.State>) -> page.State needs { host.Settings } {
+/// GT Page once its documents are there.
+pub fn open(build: str) -> page.State needs { host.Settings, pangram.Memory } {
     let s = page.start(1440.0, false)
-    page.connections.add(mut s, build, move before)
+    page.connections.add(mut s, build)
+    s.own.add(page.own.parts())
     s.files.is_ready = true
     s
 }
@@ -26,6 +27,11 @@ pub fn add(mut s: page.State, move id: str, content: str) -> () fails { json.Bad
     s.files.shelf.add(library.Entry.of(.{ id, content: json.parse(content)?, created_at: 0.0, updated_at: 0.0 }), "")
 }
 pub fn set_can_copy(mut s: page.State, can_copy: bool) { s.editor.can_copy = can_copy }
+/// From now on documents are shown by an editor of somebody's own, or by ours again.
+pub fn change_editor(is_custom: bool) -> page.Msg {
+    let own = library.OwnEditor { id: "own", js: "", css: "", is_current: true }
+    .Own(.Editor { saved: if is_custom { .Some(own) } else { .None }, can_undo: false })
+}
 /// The edit of the document that these steps make.
 pub fn edit(mut s: page.State, steps: str) -> page.Msg fails { json.Bad } {
     let was = std.mem.take(mut s.editor.open)
@@ -87,8 +93,9 @@ export class OurComputer extends Ours {
   #running = new Map();
   #visits = 0;
   #analyzer = fast.analyzer();
-  /** The documents that are in the library. */
+  /** The documents that are in the library, and whether an editor of somebody's own shows them. */
   #library = new Set();
+  #isCustom = false;
   static async make(clock, line, keychain, bytes) {
     const ours = await super.make(fast, folder, keychain, {
       clock: clock.service,
@@ -99,17 +106,15 @@ export class OurComputer extends Ours {
     return ours;
   }
   start(build) {
-    this.#load(build);
+    super.start(`active:${build}`);
   }
   reload() {
     for (const stopper of this.#running.values()) stopper.abort();
     for (const timer of this.timers.values()) clearTimeout(timer);
-    this.#load('', this.state.pangram);
-  }
-  #load(build, before) {
-    this.state = call(fast.open, [`active:${build}`, before], this.services);
+    this.state = call(fast.open, [this.build], this.services);
     this.#running.clear();
     this.#library.clear();
+    this.#isCustom = false;
     this.timers = new Map();
     this.tell({ $: 'Pangram', _0: 'Start' });
   }
@@ -176,10 +181,12 @@ export class OurComputer extends Ours {
     if (msg) this.tell(msg);
     return !!msg;
   }
-  open({ key, doc, canCopy }) {
+  open({ key, doc, canCopy }, isCustom) {
     if (!this.#library.has(key)) fast.add(this.state, key, JSON.stringify(doc));
     this.#library.add(key);
     fast.setCanCopy(this.state, canCopy);
+    if (isCustom !== this.#isCustom) this.tell(fast.changeEditor(isCustom));
+    this.#isCustom = isCustom;
     this.tell({ $: 'Files', _0: { $: 'Open', _0: key } });
   }
   edit = ({ steps }) => this.tell(fast.edit(this.state, JSON.stringify(steps)));
