@@ -1,0 +1,207 @@
+/// `forEach`, `map`, `filter` and the others that call a function for every element.
+///
+/// These functions have steps of their own, as if they were written in JavaScript, so that the functions they call run
+/// in the same loop as everything else:
+///
+///     start: index = undefined
+///     next:  Each, which goes on at `end` after the last element
+///            function.call(this, element, index, list)
+///            goto next
+///     end:   return result
+namespace script.machine
+
+// Their registers, after the function itself.
+priv const EACH_LIST: u64 = 1
+priv const EACH_FUNCTION: u32 = 2
+/// What the called function gets as `this`. For `reduce`, a list of what comes after the function.
+priv const EACH_THIS: u64 = 3
+/// The number of the next element
+priv const EACH_INDEX: u64 = 4
+priv const EACH_LENGTH: u64 = 5
+priv const EACH_RESULT: u64 = 6
+/// The element that the function was called with
+priv const EACH_ITEM: u64 = 7
+/// How many elements the result has
+priv const EACH_COUNT: u64 = 8
+/// The list that the called function gets
+priv const EACH_GIVEN: u64 = 9
+/// Where the call starts
+priv const EACH_ROW: u32 = 10
+
+/// The code of these functions, and that of `reduce` and `reduceRight`.
+pub const EACH_CODE: u32 = 0
+pub const REDUCE_CODE: u32 = 1
+
+fn Machine.make_each(mut m: Machine) -> () {
+    let size = EACH_ROW + 7
+    let at = m.steps.len()
+    m.codes.push(script.code.Code { name: NAMES, kind: .Method, start: at, size, params: 2 })
+    m.add_each(3, EACH_ROW)
+    let start = m.steps.len()
+    m.codes.push(script.code.Code {
+        name: NAMES, kind: .Method, start, size, params: 1, rest: EACH_THIS.to_u32(), is_simple: false
+    })
+    m.add_each(4, EACH_RESULT.to_u32())
+    m.first_code = m.codes.len().to_u32()
+}
+priv fn Machine.add_each(mut m: Machine, count: u32, answer: u32) -> () {
+    let at = m.steps.len().to_u32()
+    for step in [
+        script.code.Instruction { op: .Clear, a: EACH_INDEX.to_u32(), b: 1 }
+        script.code.Instruction { op: .Each, a: at + 4 }
+        script.code.Instruction { op: .CallMethod, a: EACH_ROW, b: count, c: answer, d: EACH_FUNCTION }
+        script.code.Instruction { op: .Jump, a: at + 1 }
+        script.code.Instruction { op: .Return, a: EACH_RESULT.to_u32() }
+    ] { m.steps.push(step) }
+}
+/// What a function does that has these steps, for lists or for lists of numbers, or nothing for others.
+fn each_of(does: Builtin) -> Option<ListFunction> {
+    let f: ListFunction = match does { .List(f) => f, .Typed(.Like(f)) => f, _ => return .None }
+    let is_each = f is .ForEach | .Map | .Filter | .Some | .Every | .Find | .FindIndex | .FindLast | .FindLastIndex
+        | .FlatMap | .Reduce | .ReduceRight
+    if is_each { .Some(f) } else { .None }
+}
+
+/// Gets the next call ready.
+fn Machine.take_each(mut m: Machine, base: u64, end: u32) -> () needs { World } fails { Thrown } {
+    let builtin = m.functions[m.function_at(m.stack[base])].does
+    let .Some(does) = each_of(builtin) else { return }
+    let is_typed = builtin is .Typed
+    let goes_back = does is .FindLast | .FindLastIndex | .ReduceRight
+    let by: f64 = if goes_back { -1.0 } else { 1.0 }
+    if m.stack[base + EACH_INDEX] is .Number(i) {
+        if m.take_answer(does, base, i - by)? {
+            m.pc = end.to_u64()
+            return
+        }
+    } else { m.start_each(builtin, does, base)? }
+    let .Object(o) = m.stack[base + EACH_LIST] else { return }
+    let i = if m.stack[base + EACH_INDEX] is .Number(n) { n } else { 0.0 }
+    let length = if m.stack[base + EACH_LENGTH] is .Number(n) { n } else { 0.0 }
+    let item = MISSING
+    loop {
+        if i >= length || i < 0.0 {
+            if is_typed && does == .Filter { m.end_typed_filter(o, base)? }
+            m.pc = end.to_u64()
+            return
+        }
+        item = m.element_of(o, i)?
+        if !is_missing(item) { break }
+        if is_typed || does is .Find | .FindIndex | .FindLast | .FindLastIndex {
+            item = .Undefined
+            break
+        }
+        m.spend(1)?
+        i += by
+    }
+    m.stack[base + EACH_INDEX] = .Number(i + by)
+    m.stack[base + EACH_ITEM] = item
+    let row = base + EACH_ROW.to_u64() + 1
+    let given = m.stack[base + EACH_GIVEN]
+    if does is .Reduce | .ReduceRight {
+        m.stack[row] = .Undefined
+        m.stack[row + 1] = m.stack[base + EACH_RESULT]
+        m.stack[row + 2] = item
+        m.stack[row + 3] = .Number(i)
+        m.stack[row + 4] = given
+    } else {
+        m.stack[row] = m.stack[base + EACH_THIS]
+        m.stack[row + 1] = item
+        m.stack[row + 2] = .Number(i)
+        m.stack[row + 3] = given
+    }
+}
+priv fn Machine.start_each(
+    mut m: Machine, builtin: Builtin, does: ListFunction, base: u64
+) -> () needs { World } fails { Thrown } {
+    let is_typed = builtin is .Typed
+    let goes_back = does is .FindLast | .FindLastIndex | .ReduceRight
+    let this = m.stack[base + EACH_LIST]
+    let o = if is_typed { m.need_numbers(this)? } else { m.to_object(this)? }
+    m.stack[base + EACH_LIST] = .Object(o)
+    let length = if is_typed { m.typed_length(o).to_f64() } else { m.length_of(o)? }
+    if !m.is_callable(m.stack[base + EACH_FUNCTION.to_u64()]) { fail m.type_error("not a function") }
+    m.stack[base + EACH_LENGTH] = .Number(length)
+    m.stack[base + EACH_INDEX] = .Number(if goes_back { length - 1.0 } else { 0.0 })
+    m.stack[base + EACH_COUNT] = .Number(0.0)
+    m.stack[base + EACH_GIVEN] = if does is .Find | .FindIndex | .FindLast | .FindLastIndex { this } else { .Object(o) }
+    m.stack[base + EACH_RESULT] = match does {
+        .Map => .Object(if is_typed { m.typed_as(o, [.Number(length)])? } else { m.new_like(o, length)? })
+        .Filter if is_typed => .Object(m.new_list([]))
+        .Filter | .FlatMap => .Object(m.new_like(o, 0.0)?)
+        .Some => .Bool(false)
+        .Every => .Bool(true)
+        .FindIndex | .FindLastIndex => .Number(-1.0)
+        _ => .Undefined
+    }
+    if does is .Reduce | .ReduceRight { m.start_reduce(o, base, goes_back)? }
+}
+/// The first value of `reduce`: what the program gave, or the first element that isn't missing.
+priv fn Machine.start_reduce(
+    mut m: Machine, o: Handle, base: u64, goes_back: bool
+) -> () needs { World } fails { Thrown } {
+    if m.stack[base + EACH_THIS] is .Object(given) && m.objects[given.id.to_u64()].items.len() > 0 {
+        m.stack[base + EACH_RESULT] = m.objects[given.id.to_u64()].items[0]
+        return
+    }
+    let length = if m.stack[base + EACH_LENGTH] is .Number(n) { n } else { 0.0 }
+    let i = if goes_back { length - 1.0 } else { 0.0 }
+    while i >= 0.0 && i < length {
+        m.spend(1)?
+        let item = m.element_of(o, i)?
+        i += if goes_back { -1.0 } else { 1.0 }
+        if !is_missing(item) {
+            m.stack[base + EACH_RESULT] = item
+            m.stack[base + EACH_INDEX] = .Number(i)
+            return
+        }
+    }
+    fail m.type_error("empty array")
+}
+/// Takes the answer for element `i`. Answers whether the result is known now.
+priv fn Machine.take_answer(
+    mut m: Machine, does: ListFunction, base: u64, i: f64
+) -> bool needs { World } fails { Thrown } {
+    let answer = m.stack[base + EACH_ROW.to_u64()]
+    match does {
+        .Map => if m.stack[base + EACH_RESULT] is .Object(out) {
+            if m.kind_of(out) == .Typed { m.put_element(out, i, answer)? } else { m.create_element(out, i, answer)? }
+        }
+        .Filter => if m.is_true(answer) { m.add_result(base, m.stack[base + EACH_ITEM])? }
+        .Some | .Every => if m.is_true(answer) == (does == .Some) {
+            m.stack[base + EACH_RESULT] = .Bool(does == .Some)
+            return true
+        }
+        .Find | .FindLast => if m.is_true(answer) {
+            m.stack[base + EACH_RESULT] = m.stack[base + EACH_ITEM]
+            return true
+        }
+        .FindIndex | .FindLastIndex => if m.is_true(answer) {
+            m.stack[base + EACH_RESULT] = .Number(i)
+            return true
+        }
+        .FlatMap => if answer is .Object(list) && m.is_list(answer)? {
+            let .Object(out) = m.stack[base + EACH_RESULT] else { return true }
+            let length = m.length_of(list)?
+            let at = if m.stack[base + EACH_COUNT] is .Number(n) { n } else { 0.0 }
+            m.stack[base + EACH_COUNT] = .Number(m.flatten(out, at, list, length, 0.0)?)
+        } else { m.add_result(base, answer)? }
+        _ => {}
+    }
+    false
+}
+/// Makes a list of numbers of those that `filter` found.
+priv fn Machine.end_typed_filter(mut m: Machine, o: Handle, base: u64) -> () needs { World } fails { Thrown } {
+    let found = m.stack[base + EACH_RESULT]
+    let out = m.typed_as(o, [m.stack[base + EACH_COUNT]])?
+    let set = m.get(out, SET)?
+    let _ = m.call(set, .Object(out), [found])?
+    m.stack[base + EACH_RESULT] = .Object(out)
+}
+/// Adds an element to the result.
+priv fn Machine.add_result(mut m: Machine, base: u64, item: Value) -> () needs { World } fails { Thrown } {
+    let .Object(out) = m.stack[base + EACH_RESULT] else { return }
+    let count = if m.stack[base + EACH_COUNT] is .Number(n) { n } else { 0.0 }
+    m.create_element(out, count, item)?
+    m.stack[base + EACH_COUNT] = .Number(count + 1.0)
+}

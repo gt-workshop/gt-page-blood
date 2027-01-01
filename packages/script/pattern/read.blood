@@ -9,7 +9,9 @@ priv struct Reader {
     has_sets: bool
     /// Whether `\k` has to name a group
     has_names: bool
-    extras: Extras
+    /// Whether it is between the brackets of `\q{..}`
+    in_texts: bool = false
+    rules: Rules
     nodes: Vec<Node> = []
     /// How many groups were opened so far, and how many there are
     groups: u32 = 0
@@ -18,30 +20,28 @@ priv struct Reader {
     /// The names and the highest number that the pattern refers to
     used_names: Vec<str> = []
     most_used: f64 = 0.0
-    /// The alternatives around the current part
-    branches: Vec<Branch> = []
-    choices: u32 = 0
+    /// How many `|` there were so far
+    options: u32 = 0
     depth: u32 = 0
 }
-priv struct KnownName { name: str, group: u32, branches: Vec<Branch> }
-/// One alternative of a choice.
-@derive(Copy, Eq)
-priv struct Branch { choice: u32, option: u32 }
+priv struct KnownName { name: str, group: u32, options: u32 }
 
 /// How many groups can stand inside one another.
 priv const MAX_DEPTH: u32 = 1000
+/// How many groups QuickJS lets a pattern capture
+priv const MOST_CAPTURES: u32 = 254
 
 /// Reads the pattern between the slashes.
-pub fn read(source: script.Text, flags: Flags, extras: Extras) -> Pattern fails { Error } {
+pub fn read(source: script.Text, flags: Flags, rules: Rules) -> Pattern fails { Error } {
     let is_unicode = flags.is_unicode || flags.has_sets
-    let found = read_as(source, flags, extras, is_unicode)?
+    let found = read_as(source, flags, rules, is_unicode)?
     // In old patterns, `\k` is a plain letter unless some group has a name.
     if found.names.len() == 0 || is_unicode { return found }
-    read_as(source, flags, extras, true)?
+    read_as(source, flags, rules, true)?
 }
-priv fn read_as(source: script.Text, flags: Flags, extras: Extras, has_names: bool) -> Pattern fails { Error } {
+priv fn read_as(source: script.Text, flags: Flags, rules: Rules, has_names: bool) -> Pattern fails { Error } {
     let r = Reader {
-        source: source.clone(), is_unicode: flags.is_unicode || flags.has_sets, has_sets: flags.has_sets, has_names, extras
+        source: source.clone(), is_unicode: flags.is_unicode || flags.has_sets, has_sets: flags.has_sets, has_names, rules
         all_groups: count_groups(source, flags.has_sets)
     }
     let top = choice(mut r)?
@@ -109,17 +109,11 @@ priv fn add(mut r: Reader, move node: Node) -> u64 {
 priv fn choice(mut r: Reader) -> u64 fails { Error } {
     if r.depth >= MAX_DEPTH { fail Error { message: "Regular expression too large" } }
     r.depth += 1
-    r.choices += 1
-    let branch = Branch { choice: r.choices, option: 0 }
-    r.branches.push(branch)
     let options: Vec<u64> = [sequence(mut r)?]
     while eat(mut r, '|') {
-        branch.option += 1
-        let _ = r.branches.try_pop()
-        r.branches.push(branch)
+        r.options += 1
         options.push(sequence(mut r)?)
     }
-    let _ = r.branches.try_pop()
     r.depth -= 1
     if current(r) is '*' | '+' | '?' || read_count(mut r, true)? is .Some { fail Error { message: "Nothing to repeat" } }
     if current(r) == '{' { fail Error { message: "Lone quantifier brackets" } }
@@ -195,10 +189,14 @@ priv fn atom(mut r: Reader) -> Option<u64> fails { Error } {
         '\\' => {
             if r.at + 1 == r.source.len() { fail Error { message: "\\ at end of pattern" } }
             r.at += 1
-            if escape(mut r)? is .Some(node) { return .Some(add(mut r, node.clone())) }
-            r.at = start
+            match escape(mut r)? {
+                .Some(node) => return .Some(add(mut r, move node))
+                .None => r.at = start
+            }
         }
-        _ => {}
+        _ => if r.rules == .QuickJs && r.has_sets && (is_set_syntax(c) || is_double_punctuator(c) && ahead(r, 1) == c) {
+            fail Error { message: "Invalid character" }
+        }
     }
     r.at += if r.is_unicode { script.width(c) } else { 1 }
     .Some(add(mut r, .Char(c)))
@@ -207,7 +205,7 @@ priv fn atom(mut r: Reader) -> Option<u64> fails { Error } {
 priv fn group(mut r: Reader) -> u64 fails { Error } {
     r.at += 1
     if !eat(mut r, '?') { return capture(mut r)? }
-    if r.extras.modifiers {
+    if r.rules == .QuickJs {
         let start = r.at
         let on = modes(mut r)?
         let off = if eat(mut r, '-') { modes(mut r)? } else { Modes {} }
@@ -225,14 +223,16 @@ priv fn group(mut r: Reader) -> u64 fails { Error } {
     if eat(mut r, ':') { return rest_of_group(mut r)? }
     let .Some(name) = group_name(mut r)? else { fail Error { message: "Invalid group" } }
     for known in r.names {
-        if known.name == name && !(r.extras.repeated_names && are_separate(known.branches, r.branches)) {
+        // QuickJS only sees whether there was a `|` in between.
+        if known.name == name && !(r.rules == .QuickJs && known.options != r.options) {
             fail Error { message: "Duplicate capture group name" }
         }
     }
-    r.names.push(KnownName { name, group: r.groups + 1, branches: r.branches.clone() })
+    r.names.push(KnownName { name, group: r.groups + 1, options: r.options })
     capture(mut r)?
 }
 priv fn capture(mut r: Reader) -> u64 fails { Error } {
+    if r.rules == .QuickJs && r.groups == MOST_CAPTURES { fail Error { message: "too many captures" } }
     r.groups += 1
     let group = r.groups
     let body = rest_of_group(mut r)?
@@ -251,13 +251,6 @@ priv fn modes(mut r: Reader) -> Modes fails { Error } {
         if is_known { fail Error { message: "Duplicate regular expression modifiers" } }
         r.at += 1
     }
-}
-/// Whether two parts stand in different alternatives of one choice, so that only one of them can match.
-priv fn are_separate(a: Vec<Branch>, b: Vec<Branch>) -> bool {
-    for i in 0..std.num.min(a.len(), b.len()) {
-        if a[i] != b[i] { return a[i].choice == b[i].choice }
-    }
-    false
 }
 
 /// The name in `(?<name>` and `\k<name>`, from its `<` on.

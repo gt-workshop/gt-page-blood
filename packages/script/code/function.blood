@@ -1,0 +1,199 @@
+/// Writes functions: what they do with their arguments, and what is in them.
+namespace script.code
+
+/// Writes steps that make the function of a node.
+priv fn function_to(mut k: Maker, t: script.syntax.Tree, node: u64, target: u32) -> () {
+    let .Function(f) = t.nodes[node] else { return }
+    let name = if f.name is .Some(own) { key_of(mut k, t, own) } else { take_name(mut k) }
+    let function = k.plan.function_of[node] - 1
+    let code = add_job(mut k, function, node, .Function)
+    let kind: Kind = match f.shape { .Plain => .Plain, .Arrow => .Arrow, .Method => .Method }
+    describe(mut k, code, kind, name, t.start(node), t.end(node))
+    put(mut k, .MakeFunction, target, code, 0)
+}
+/// The name that the next function gets when it has none.
+priv fn take_name(mut k: Maker) -> u32 {
+    let name = k.name
+    k.name = NONE
+    if name == NONE { script.machine.NAMES } else { name }
+}
+/// Says what a function is that is written later, and which registers of the current one it takes along.
+priv fn describe(mut k: Maker, code: u32, kind: Kind, name: u32, from: u64, to: u64) -> () {
+    let place = code.to_u64() - k.offsets.codes
+    let function = k.plan.functions.len()
+    for job in k.jobs { if job.code == place { function = job.function.to_u64() } }
+    let captures = [register_of(k, v) for v in k.plan.functions[function].captures]
+    k.program.codes[place] = Code { name, kind, captures: move captures, source: k.offsets.sources.to_u32(), from, to }
+}
+
+/// Writes a function from its first step to its last.
+priv fn write_job(mut k: Maker, t: script.syntax.Tree, job: Job) -> () {
+    k.code = std.mem.replace(mut k.program.codes[job.code], Code {})
+    k.code.start = here(k)
+    k.function = job.function
+    k.next = FIRST
+    k.labels = []
+    k.around = []
+    k.closers = []
+    k.names = []
+    k.answer = NONE
+    k.nothing = NOWHERE
+    k.name = NONE
+    k.at = k.code.from
+    match job.kind {
+        .Program => write_program(mut k, t, job.node)
+        .Function => if t.nodes[job.node] is .Function(f) { write_function(mut k, t, job.node, f) }
+        .Fields | .Statics => write_fields(mut k, t, job.node, job.kind == .Statics)
+        .Constructor => write_constructor(mut k)
+    }
+    write_closers(mut k)
+    k.code.is_simple = k.code.rest == NONE && k.code.arguments == NONE && (k.code.is_strict || k.code.kind == .Arrow)
+        && (!k.code.is_async || k.code.is_generator)
+    k.program.codes[job.code] = std.mem.replace(mut k.code, Code {})
+}
+priv fn write_program(mut k: Maker, t: script.syntax.Tree, top: u64) -> () {
+    let .Program(body) = t.nodes[top] else { return }
+    take_captures(mut k)
+    k.code.source = k.offsets.sources.to_u32()
+    k.code.to = t.end(top)
+    k.answer = take(mut k)
+    load(mut k, k.answer, nothing_constant(k))
+    for v in script.copied(k.plan.scopes[(k.plan.scope_of[top] - 1).to_u64()].variables) {
+        let id = v.to_u64()
+        if is_global(k.plan, v) && k.plan.variables[id].binding == .Var {
+            put(mut k, .DeclareGlobal, 0, NONE, k.plan.variables[id].key)
+        }
+    }
+    open_scope(mut k, t, top)
+    statements(mut k, t, body)
+    put(mut k, .Return, k.answer, 0, 0)
+}
+/// Leaves room for what the function takes along.
+priv fn take_captures(mut k: Maker) -> () {
+    let count = k.plan.functions[k.function.to_u64()].captures.len().to_u32()
+    let _ = take_row(mut k, count)
+}
+
+priv fn write_function(mut k: Maker, t: script.syntax.Tree, node: u64, f: script.syntax.Function) -> () {
+    k.code.is_strict = f.is_strict
+    k.code.is_async = f.is_async
+    k.code.is_generator = f.is_generator
+    for param in f.params {
+        if t.nodes[param] is .Rest { break }
+        k.code.params += 1
+    }
+    for param in f.params {
+        if t.nodes[param] is .Rest | .Default { break }
+        k.code.length += 1
+    }
+    let _ = take_row(mut k, k.code.params)
+    take_captures(mut k)
+    let scope = (k.plan.scope_of[node] - 1).to_u64()
+    start_specials(mut k)
+    start_own_name(mut k, k.plan.scopes[scope].parent.to_u64())
+    start_params(mut k, t, scope, f.params)
+    start_functions(mut k, t, scope)
+    if k.code.kind == .Class { run_fields(mut k, SELF, THIS) }
+    if f.is_generator { put(mut k, .Start, 0, 0, 0) }
+    if t.nodes[f.body] is .Block(body) {
+        statements(mut k, t, body)
+        k.at = t.end(f.body) - 1
+        finish_function(mut k)
+    } else {
+        let result = evaluate(mut k, t, f.body)
+        return_value(mut k, result)
+    }
+}
+/// Ends a function that says nothing about what it returns.
+priv fn finish_function(mut k: Maker) -> () {
+    let result = take(mut k)
+    load(mut k, result, nothing_constant(k))
+    return_value(mut k, result)
+}
+/// Returns a value from the current function, with nothing around it that has to hear of it.
+priv fn return_value(mut k: Maker, value: u32) -> () {
+    if k.code.is_async { put(mut k, .Settle, value, 0, 0) }
+    if k.code.kind != .Derived { return put(mut k, .Return, value, 0, 0) }
+    // The constructor of a derived class returns its object, when it has one.
+    let object = take(mut k)
+    let variable = k.plan.functions[k.function.to_u64()].special[0]
+    if variable == NONE { put(mut k, .Move, object, THIS, 0) } else {
+        match place_of(k, variable) {
+            .Box(r) => put(mut k, .GetBox, object, r, 0)
+            _ => put(mut k, .Move, object, THIS, 0)
+        }
+    }
+    put(mut k, .ReturnObject, object, value, 0)
+}
+
+/// Gives `this`, `new.target`, `super` and `arguments` their places, as far as somebody uses them.
+priv fn start_specials(mut k: Maker) -> () {
+    if k.plan.functions[k.function.to_u64()].is_arrow { return }
+    for binding in [Binding.This, Binding.Target, Binding.Active, Binding.Arguments] {
+        let variable = k.plan.functions[k.function.to_u64()].special[special_place(binding) ?? 0]
+        if variable == NONE { continue }
+        let id = variable.to_u64()
+        // Before `super(..)`, the constructor of a derived class has no `this`.
+        let is_late = binding == .This && k.code.kind == .Derived
+        if is_late { k.plan.variables[id].is_checked = true }
+        let has_box = k.plan.variables[id].has_box()
+        let given = match binding { .This => THIS, .Active => SELF, _ => NONE }
+        let register = if has_box || given == NONE { take(mut k) } else { given }
+        k.plan.variables[id].register = register
+        match binding {
+            .Target => put(mut k, .GetTarget, register, 0, 0)
+            .Arguments => k.code.arguments = register
+            _ => if has_box && !is_late { put(mut k, .Move, register, given, 0) }
+        }
+        if has_box { if is_late { put(mut k, .NewBox, register, 1, 0) } else { put(mut k, .Box, register, 0, 0) } }
+    }
+}
+/// The name that a function has for itself.
+priv fn start_own_name(mut k: Maker, scope: u64) -> () {
+    for v in script.copied(k.plan.scopes[scope].variables) {
+        let id = v.to_u64()
+        if k.plan.variables[id].binding != .Own { continue }
+        k.plan.variables[id].register = SELF
+        if k.plan.variables[id].has_box() {
+            let box = take(mut k)
+            k.plan.variables[id].register = box
+            put(mut k, .Move, box, SELF, 0)
+            put(mut k, .Box, box, 0, 0)
+        }
+    }
+}
+
+/// Gives the parameters their arguments.
+priv fn start_params(mut k: Maker, t: script.syntax.Tree, scope: u64, params: Vec<u64>) -> () {
+    // A parameter that is only a name stays where its argument comes in, unless a default before it could read it.
+    for i in 0..params.len() {
+        let name = if t.nodes[params[i]] is .Default { target, .. } { target } else { params[i] }
+        let variable = if t.nodes[name] is .Name { variable_of(k, name) } else { NONE }
+        if variable == NONE || k.plan.variables[variable.to_u64()].is_checked { continue }
+        k.plan.variables[variable.to_u64()].register = FIRST + i.to_u32()
+    }
+    take_scope(mut k, scope)
+    start_scope(mut k, scope)
+    for i in 0..params.len() {
+        let given = FIRST + i.to_u32()
+        match t.nodes[params[i]] {
+            .Default { target, value } => {
+                default_to(mut k, t, target, value, given)
+                start_param(mut k, t, target, given)
+            }
+            .Rest(target) => {
+                let list = take(mut k)
+                k.code.rest = list
+                start_param(mut k, t, target, list)
+            }
+            _ => start_param(mut k, t, params[i], given)
+        }
+    }
+}
+priv fn start_param(mut k: Maker, t: script.syntax.Tree, target: u64, given: u32) -> () {
+    let .Name = t.nodes[target] else { return take_apart(mut k, t, target, given, true) }
+    let variable = variable_of(k, target)
+    let id = variable.to_u64()
+    if k.plan.variables[id].register != given { return start_variable(mut k, variable, given) }
+    if k.plan.variables[id].has_box() { put(mut k, .Box, given, 0, 0) }
+}

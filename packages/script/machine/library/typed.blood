@@ -1,0 +1,288 @@
+/// `Uint8Array` and the other lists of numbers: how they are made, and what other lists don't have.
+namespace script.machine
+
+/// What the functions do that all lists of numbers inherit.
+@derive(Copy)
+pub enum TypedFunction {
+    Length
+    Buffer
+    ByteLength
+    ByteOffset
+    /// The name of its class
+    Tag
+    Set
+    Subarray
+    /// The same as the function of `Array`, but for numbers
+    Like(ListFunction)
+}
+priv const TYPED_METHODS: [(str, u32, TypedFunction); 35] = [
+    ("get length", 0, .Length)
+    ("at", 1, .Like(.At))
+    ("with", 2, .Like(.With))
+    ("get buffer", 0, .Buffer)
+    ("get byteLength", 0, .ByteLength)
+    ("get byteOffset", 0, .ByteOffset)
+    ("set", 1, .Set)
+    ("values", 0, .Like(.Values))
+    ("keys", 0, .Like(.Keys))
+    ("entries", 0, .Like(.Entries))
+    ("get Symbol.toStringTag", 0, .Tag)
+    ("copyWithin", 2, .Like(.CopyWithin))
+    ("every", 1, .Like(.Every))
+    ("some", 1, .Like(.Some))
+    ("forEach", 1, .Like(.ForEach))
+    ("map", 1, .Like(.Map))
+    ("filter", 1, .Like(.Filter))
+    ("reduce", 1, .Like(.Reduce))
+    ("reduceRight", 1, .Like(.ReduceRight))
+    ("fill", 1, .Like(.Fill))
+    ("find", 1, .Like(.Find))
+    ("findIndex", 1, .Like(.FindIndex))
+    ("findLast", 1, .Like(.FindLast))
+    ("findLastIndex", 1, .Like(.FindLastIndex))
+    ("reverse", 0, .Like(.Reverse))
+    ("toReversed", 0, .Like(.ToReversed))
+    ("slice", 2, .Like(.Slice))
+    ("subarray", 2, .Subarray)
+    ("sort", 1, .Like(.Sort))
+    ("toSorted", 1, .Like(.ToSorted))
+    ("join", 1, .Like(.Join))
+    ("toLocaleString", 0, .Like(.ToLocaleText))
+    ("indexOf", 1, .Like(.IndexOf))
+    ("lastIndexOf", 1, .Like(.LastIndexOf))
+    ("includes", 1, .Like(.Includes))
+]
+fn Machine.fill_typed(mut m: Machine, o: Handle) -> () {
+    m.give(o, "from", 1, .Typed(.Like(.From)))
+    m.give(o, "of", 0, .Typed(.Like(.Of)))
+    m.give(o, "get Symbol.species", 0, .Typed(.Like(.Species)))
+}
+fn Machine.fill_typed_prototype(mut m: Machine, o: Handle) -> () {
+    for (name, length, does) in TYPED_METHODS {
+        m.give(o, name, length, .Typed(does))
+        if name == "values" { m.give_again(o, "Symbol.iterator", "values") }
+    }
+    m.add(o, CONSTRUCTOR, m.known(TYPED), HIDDEN)
+    m.give_known(o, LIST_TO_TEXT)
+}
+/// Gives a class of them, or its prototype, the size of its numbers.
+fn Machine.fill_number_class(mut m: Machine, o: Handle) -> () {
+    let key = m.key_of_str("BYTES_PER_ELEMENT")
+    m.add(o, key, .Number(script.bytes.size_of(kind_of_class(o.id)).to_f64()), 0)
+}
+/// The kind of numbers that a class, or its prototype, is for.
+priv fn kind_of_class(id: u32) -> script.bytes.NumberKind {
+    for (at, _, _, class) in CLASSES { if at == id - id % 2 && class is .Numbers(kind) { return kind } }
+    .Unsigned8
+}
+/// The class of lists of numbers of a kind.
+priv fn class_of_kind(kind: script.bytes.NumberKind) -> u32 {
+    for (at, _, _, class) in CLASSES { if class is .Numbers(k) && k == kind { return at } }
+    TYPED
+}
+
+/// `new Uint8Array(..)`
+fn Machine.construct_typed(
+    mut m: Machine, kind: script.bytes.NumberKind, args: Args
+) -> Value needs { World } fails { Thrown } {
+    if args.target is .Undefined { fail m.type_error("must be called with new") }
+    .Object(m.new_typed(kind, args.target, m.argument(args, 0), m.argument(args, 1), m.argument(args, 2))?)
+}
+/// Makes a list of numbers of what a constructor got: a length, a buffer with a place and a length in it, or others.
+priv fn Machine.new_typed(
+    mut m: Machine, kind: script.bytes.NumberKind, target: Value, first: Value, second: Value, third: Value
+) -> Handle needs { World } fails { Thrown } {
+    if first is .Object(from) {
+        return match m.kind_of(from) {
+            .Buffer | .SharedBuffer => m.typed_in_buffer(kind, target, from, second, third)?
+            .Typed => m.typed_like(kind, target, from, m.typed_length(from))?
+            _ => m.typed_from_object(kind, target, from)?
+        }
+    }
+    let count = m.to_place_number(first)?
+    let size = script.bytes.size_of(kind)
+    let buffer = m.new_buffer(.Buffer, .Undefined, count * size.to_f64(), -1.0)?
+    m.new_window(
+        .Typed, m.proto_from(target, class_of_kind(kind) + 1)?
+        Window { buffer, kind, start: 0, length: count.to_u64() * size, is_open: false }
+    )
+}
+priv fn Machine.typed_in_buffer(
+    mut m: Machine, kind: script.bytes.NumberKind, target: Value, buffer: Handle, offset: Value, count: Value
+) -> Handle needs { World } fails { Thrown } {
+    let (at, size) = (m.buffer_in(buffer), script.bytes.size_of(kind).to_f64())
+    let start = m.to_place_number(offset)?
+    if m.buffers[at].is_detached { fail m.type_error("ArrayBuffer is detached") }
+    let all = m.buffers[at].bytes.len().to_f64()
+    if start % size != 0.0 || start > all { fail m.range_error("invalid offset") }
+    let is_open = count is .Undefined && m.buffers[at].most >= 0.0
+    let length = ((all - start) / size).floor()
+    if !(count is .Undefined) {
+        length = m.to_place_number(count)?
+        if m.buffers[at].is_detached { fail m.type_error("ArrayBuffer is detached") }
+        if start + length * size > m.buffers[at].bytes.len().to_f64() { fail m.range_error("invalid length") }
+    } else if !is_open && all % size != 0.0 { fail m.range_error("invalid length") }
+    m.new_window(
+        .Typed, m.proto_from(target, class_of_kind(kind) + 1)?
+        Window { buffer, kind, start: start.to_u64(), length: (length * size).to_u64(), is_open }
+    )
+}
+/// Makes a list with the first `count` numbers of another one.
+fn Machine.typed_like(
+    mut m: Machine, kind: script.bytes.NumberKind, target: Value, from: Handle, count: u64
+) -> Handle needs { World } fails { Thrown } {
+    let proto = m.proto_from(target, class_of_kind(kind) + 1)?
+    m.need_numbers(.Object(from))?
+    let length = count * script.bytes.size_of(kind)
+    let buffer = m.new_buffer(.Buffer, .Undefined, length.to_f64(), -1.0)?
+    let out = m.new_window(.Typed, proto, Window { buffer, kind, start: 0, length, is_open: false })
+    if m.number_kind(from) == kind {
+        m.move_numbers(from, 0, out, 0, count)
+        return out
+    }
+    for i in 0..count {
+        m.spend(1)?
+        m.set_typed_element(out, i.to_u32(), m.typed_element(from, i))?
+    }
+    out
+}
+/// Copies numbers from one list to another one of the same kind, which can be itself.
+fn Machine.move_numbers(mut m: Machine, from: Handle, start: u64, to: Handle, end: u64, count: u64) -> () {
+    let size = script.bytes.size_of(m.number_kind(from))
+    let (source, target) = (m.buffer_in(m.window_of(from).buffer), m.buffer_in(m.window_of(to).buffer))
+    let part = m.buffers[source].bytes.part(m.window_of(from).start + start * size, count * size)
+    let at = m.window_of(to).start + end * size
+    m.buffers[target].bytes.put(at, part)
+}
+/// Makes a list of what an object goes through, or of its elements.
+priv fn Machine.typed_from_object(
+    mut m: Machine, kind: script.bytes.NumberKind, target: Value, from: Handle
+) -> Handle needs { World } fails { Thrown } {
+    let proto = m.proto_from(target, class_of_kind(kind) + 1)?
+    let source = m.values_of(from)?
+    let count = m.length_of(source)?
+    let size = script.bytes.size_of(kind).to_f64()
+    let buffer = m.new_buffer(.Buffer, .Undefined, count * size, -1.0)?
+    let length = (count * size).to_u64()
+    let out = m.new_window(.Typed, proto, Window { buffer, kind, start: 0, length, is_open: false })
+    for i in 0..count.to_u64() {
+        m.spend(1)?
+        let item = m.get_element(source, i.to_f64())?
+        m.set_typed_element(out, i.to_u32(), item)?
+    }
+    out
+}
+/// A list with everything that an object goes through, or the object itself when it goes through nothing.
+priv fn Machine.values_of(mut m: Machine, o: Handle) -> Handle needs { World } fails { Thrown } {
+    let method = m.get(o, SYMBOL_ITERATOR)?
+    if is_nothing(method) { return o }
+    let list = m.new_list([])
+    if m.is_usual_list(.Object(o)) && m.is_usual_walk() {
+        m.append_all(list, .Object(o))?
+        return list
+    }
+    if !m.is_callable(method) { fail m.type_error("not a function") }
+    let iterator = m.start_iterator(.Object(o), method)?
+    let next = m.get_of(iterator, NEXT)?
+    while m.ask_iterator(iterator, next)? is .Some(item) {
+        m.spend(1)?
+        m.add_last(list, item)?
+    }
+    list
+}
+
+/// The list of numbers that a value is.
+fn Machine.need_typed(mut m: Machine, v: Value) -> Handle fails { Thrown } {
+    if v is .Object(o) && m.kind_of(o) == .Typed { return o }
+    fail m.type_error("not a TypedArray")
+}
+/// The same when its buffer still has the numbers.
+fn Machine.need_numbers(mut m: Machine, v: Value) -> Handle fails { Thrown } {
+    let o = m.need_typed(v)?
+    if m.is_outside(o) { fail m.type_error("ArrayBuffer is detached or resized") }
+    o
+}
+/// The list of numbers that a constructor makes of some arguments. When that is only a length, it has to have as many.
+fn Machine.new_typed_by(
+    mut m: Machine, maker: Value, given: Vec<Value>
+) -> Handle needs { World } fails { Thrown } {
+    if !m.is_constructor(maker) { fail m.not_a_constructor(maker)? }
+    let made = m.construct(maker, given, maker)?
+    let out = m.need_numbers(made)?
+    if given.len() == 1 && given[0] is .Number(n) && m.typed_length(out).to_f64() < n {
+        fail m.type_error("TypedArray length is too small")
+    }
+    out
+}
+/// The same with the constructor that a list wants for others like it.
+fn Machine.typed_as(mut m: Machine, o: Handle, given: Vec<Value>) -> Handle needs { World } fails { Thrown } {
+    let kind = m.number_kind(o)
+    let usual = class_of_kind(kind)
+    let maker = m.species_of(o, usual)?
+    if !m.is_same(maker, m.known(usual)) { return m.new_typed_by(maker, given)? }
+    let second: Value = if given.len() > 1 { given[1] } else { .Undefined }
+    let third: Value = if given.len() > 2 { given[2] } else { .Undefined }
+    m.new_typed(kind, .Undefined, given[0], second, third)?
+}
+
+fn Machine.do_typed(mut m: Machine, does: TypedFunction, args: Args) -> Value needs { World } fails { Thrown } {
+    let this = m.this_of(args)
+    if does is .Like(f) { return m.do_typed_list(f, args)? }
+    if does is .Tag {
+        if !m.has_kind(this, .Typed) { return .Undefined }
+        let o = m.need_typed(this)?
+        let class = class_of_kind(m.number_kind(o))
+        return .Text(m.name_of_function(m.objects[class.to_u64()].at))
+    }
+    let o = m.need_typed(this)?
+    match does {
+        .Length => .Number(m.typed_length(o).to_f64())
+        .Buffer => .Object(m.window_of(o).buffer)
+        .ByteOffset => .Number(if m.is_outside(o) { 0.0 } else { m.window_of(o).start.to_f64() })
+        .ByteLength => {
+            if m.is_outside(o) { return .Number(0.0) }
+            let size = script.bytes.size_of(m.number_kind(o))
+            .Number((if m.window_of(o).is_open { m.typed_length(o) * size } else { m.window_of(o).length }).to_f64())
+        }
+        .Set => {
+            m.set_numbers(o, m.argument(args, 0), m.argument(args, 1))?
+            .Undefined
+        }
+        _ => m.typed_subarray(o, m.argument(args, 0), m.argument(args, 1))?
+    }
+}
+/// Puts other numbers in the place of those from `offset` on.
+priv fn Machine.set_numbers(
+    mut m: Machine, o: Handle, from: Value, offset: Value
+) -> () needs { World } fails { Thrown } {
+    let at = m.to_whole(offset)?
+    if at < 0.0 { fail m.range_error("invalid array length") }
+    m.need_numbers(.Object(o))?
+    let length = m.typed_length(o).to_f64()
+    let source = m.to_object(from)?
+    let is_typed = m.kind_of(source) == .Typed
+    if is_typed { m.need_numbers(.Object(source))? }
+    let count = if is_typed { m.typed_length(source).to_f64() } else { m.length_of(source)? }
+    if at > length - count { fail m.range_error("invalid array length") }
+    if is_typed && m.number_kind(source) == m.number_kind(o) {
+        m.spend(count.to_u64() / 100)?
+        return m.move_numbers(source, 0, o, at.to_u64(), count.to_u64())
+    }
+    for i in 0..count.to_u64() {
+        m.spend(1)?
+        let item = m.get_element(source, i.to_f64())?
+        m.set_typed_element(o, (at.to_u64() + i).to_u32(), item)?
+    }
+}
+/// A list for a part of the same buffer.
+priv fn Machine.typed_subarray(
+    mut m: Machine, o: Handle, first: Value, last: Value
+) -> Value needs { World } fails { Thrown } {
+    let length = m.typed_length(o).to_f64()
+    let from = m.to_place(first, length)?
+    let (buffer, start, is_open) = (m.window_of(o).buffer, m.window_of(o).start, m.window_of(o).is_open)
+    let offset = start.to_f64() + from * script.bytes.size_of(m.number_kind(o)).to_f64()
+    if last is .Undefined && is_open { return .Object(m.typed_as(o, [.Object(buffer), .Number(offset)])?) }
+    let to = if last is .Undefined { length } else { m.to_place(last, length)? }
+    .Object(m.typed_as(o, [.Object(buffer), .Number(offset), .Number(std.num.max(to - from, 0.0))])?)
+}

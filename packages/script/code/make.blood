@@ -1,0 +1,162 @@
+/// Writes the steps of a program.
+///
+/// One function is written after the other. Inside one, every variable and every value on the way has a register. Those
+/// for values on the way are taken from [[take]] and given back together, by setting `next` to what it was.
+namespace script.code
+
+pub struct Maker {
+    plan: Plan
+    program: Program
+    offsets: Offsets
+    /// Where each constant is, by its text
+    texts: script.machine.TextPlaces = script.machine.TextPlaces.new()
+    numbers: script.machine.TextPlaces = script.machine.TextPlaces.new()
+    /// The functions that are still to be written
+    jobs: Vec<Job> = []
+
+    // The function that is being written.
+    function: u32 = 1
+    code: Code = Code {}
+    /// The first register that is free
+    next: u32 = FIRST
+    labels: Vec<Label> = []
+    /// What surrounds the current statement, innermost last
+    around: Vec<Around> = []
+    /// Iterators to close after an error, which is written at the end of the function
+    closers: Vec<Closer> = []
+    /// The labels in front of the current statement
+    names: Vec<str> = []
+    /// The register for what the program is worth, when somebody asks for it
+    answer: u32 = NONE
+    /// Where a missing value in `a?.b` leads
+    nothing: u64 = NOWHERE
+    /// The name for the next function without one
+    name: u32 = NONE
+    /// Where in the text the current step comes from
+    at: u64 = 0
+}
+
+/// A function that is still to be written.
+@derive(Copy)
+priv struct Job { code: u64, function: u32, node: u64, kind: JobKind }
+@derive(Copy, Eq)
+priv enum JobKind {
+    /// What the program itself does
+    Program
+    Function
+    /// What sets up the objects of a class
+    Fields
+    /// What sets up a class itself
+    Statics
+    /// The constructor of a class that has none
+    Constructor
+}
+
+/// No label.
+priv const NOWHERE: u64 = 0xffff_ffff_ffff
+
+/// Compiles a program. `outer` are the variables around the code of an `eval`.
+pub fn compile(
+    t: script.syntax.Tree, top: u64, move names: script.machine.Names, offsets: Offsets, outer: Option<Vec<Visible>>
+) -> Program {
+    let all_names = move names
+    let p = plan(t, top, mut all_names, outer)
+    let k = Maker { plan: move p, program: Program { names: move all_names }, offsets }
+    for value in [Constant.Undefined, Constant.Null, Constant.Bool(true), Constant.Bool(false)] {
+        k.program.constants.push(value.clone())
+    }
+    add_job(mut k, 1, top, .Program)
+    while k.jobs.try_pop() is .Some(job) { write_job(mut k, t, job) }
+    k.program
+}
+/// Plans to write a function, and answers with its number.
+priv fn add_job(mut k: Maker, function: u32, node: u64, kind: JobKind) -> u32 {
+    let code = k.program.codes.len()
+    k.program.codes.push(Code {})
+    k.jobs.push(Job { code, function, node, kind })
+    (k.offsets.codes + code).to_u32()
+}
+
+// Steps.
+
+/// Writes a step.
+priv fn put(mut k: Maker, op: Op, a: u32, b: u32, c: u32) -> () { put_all(mut k, op, a, b, c, 0) }
+priv fn put_all(mut k: Maker, op: Op, a: u32, b: u32, c: u32, d: u32) -> () {
+    let marks = k.code.marks.len()
+    if marks == 0 || k.code.marks[marks - 1].at != k.at { k.code.marks.push(Mark { step: here(k), at: k.at }) }
+    k.program.steps.push(Instruction { op, a, b, c, d })
+}
+/// The number of the next step.
+priv fn here(k: Maker) -> u64 { k.offsets.steps + k.program.steps.len() }
+
+/// A place that steps jump to.
+priv struct Label {
+    /// Where it is, once that is known
+    at: u64 = NOWHERE
+    /// The steps that wait for it
+    jumps: Vec<u64> = []
+}
+priv fn new_label(mut k: Maker) -> u64 {
+    k.labels.push(Label {})
+    k.labels.len() - 1
+}
+/// Puts a label in front of the next step.
+priv fn set_label(mut k: Maker, label: u64) -> () {
+    let at = here(k)
+    k.labels[label].at = at
+    for step in std.mem.take(mut k.labels[label].jumps) { k.program.steps[step].a = at.to_u32() }
+}
+/// Writes a step that can jump to a label.
+priv fn jump(mut k: Maker, op: Op, label: u64, b: u32, c: u32) -> () {
+    let at = k.labels[label].at
+    if at == NOWHERE { k.labels[label].jumps.push(k.program.steps.len()) }
+    put(mut k, op, if at == NOWHERE { 0 } else { at.to_u32() }, b, c)
+}
+
+// Registers.
+
+/// Takes the next free register.
+priv fn take(mut k: Maker) -> u32 { take_row(mut k, 1) }
+/// Takes several registers in a row, and answers with the first.
+priv fn take_row(mut k: Maker, count: u32) -> u32 {
+    let first = k.next
+    k.next += count
+    if k.next > k.code.size { k.code.size = k.next }
+    if k.next >= CONSTANT { give_up(mut k, "too many variables") }
+    first
+}
+/// Remembers a mistake that only the compiler finds.
+priv fn give_up(mut k: Maker, message: str) -> () {
+    if k.program.problem is .None { k.program.problem = .Some(Problem { message: message.clone(), at: k.at }) }
+}
+
+// Constants, as registers from [[CONSTANT]] on.
+
+priv fn constant(k: Maker, place: u64) -> u32 { CONSTANT + (k.offsets.constants + place).to_u32() }
+priv fn nothing_constant(k: Maker) -> u32 { constant(k, 0) }
+priv fn null_constant(k: Maker) -> u32 { constant(k, 1) }
+priv fn bool_constant(k: Maker, value: bool) -> u32 { constant(k, if value { 2 } else { 3 }) }
+priv fn number_constant(mut k: Maker, n: f64) -> u32 {
+    let text = script.Text.from_str(if n == 0.0 && n.to_bits() != 0 { "-0" } else { script.number.show(n) })
+    let known = k.numbers.find(text)
+    if known != NONE { return constant(k, known.to_u64()) }
+    k.program.constants.push(.Number(n))
+    let place = k.program.constants.len() - 1
+    k.numbers.put(move text, place.to_u32())
+    constant(k, place)
+}
+priv fn text_constant(mut k: Maker, text: script.Text) -> u32 {
+    let known = k.texts.find(text)
+    if known != NONE { return constant(k, known.to_u64()) }
+    k.program.constants.push(.Text(text.clone()))
+    let place = k.program.constants.len() - 1
+    k.texts.put(text.clone(), place.to_u32())
+    constant(k, place)
+}
+/// Puts a constant into a register.
+priv fn load(mut k: Maker, target: u32, value: u32) -> () { put(mut k, .Load, target, value - CONSTANT, 0) }
+
+priv fn add_literal(mut k: Maker, move literal: Literal) -> u32 {
+    k.program.literals.push(move literal)
+    (k.offsets.literals + k.program.literals.len() - 1).to_u32()
+}

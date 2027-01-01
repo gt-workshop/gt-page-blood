@@ -1,0 +1,197 @@
+/// Writing properties, and adding them.
+namespace script.machine
+
+
+/// `o[key] = value`, which has to work.
+pub fn Machine.put(mut m: Machine, o: Handle, key: u32, value: Value) -> () needs { World } fails { Thrown } {
+    if !m.write(o, key, value, .Object(o))? { fail m.cannot_write(o, key, .Object(o)) }
+}
+pub fn Machine.put_element(mut m: Machine, o: Handle, i: f64, value: Value) -> () needs { World } fails { Thrown } {
+    let key = if i < NAMES.to_f64() { i.to_u32() } else { m.key_of_index(i) }
+    m.put(o, key, value)?
+}
+/// Why an assignment didn't work, where the search for the property started at `o`.
+pub fn Machine.cannot_write(mut m: Machine, o: Handle, key: u32, receiver: Value) -> Thrown {
+    let at: Value = .Object(o)
+    while at is .Object(h) {
+        if m.kind_of(h) == .Proxy { return m.type_error("proxy: cannot set property") }
+        if m.own_plain(h, key) is .Some(found) {
+            if found.flags & ACCESSOR != 0 { return m.type_error("no setter for property") }
+            if found.flags & WRITABLE == 0 { return m.type_error("${m.quoted(key)} is read-only") }
+            break
+        }
+        at = m.proto_plain(h)
+    }
+    m.type_error(if receiver is .Object { "object is not extensible" } else { "not an object" })
+}
+
+/// `o[key] = value`, where `receiver` is the object that gets the property. Answers whether that is allowed.
+pub fn Machine.write(
+    mut m: Machine, o: Handle, key: u32, value: Value, receiver: Value
+) -> bool needs { World } fails { Thrown } {
+    let at = o
+    loop {
+        let id = at.id.to_u64()
+        let is_receiver = receiver is .Object(r) && r.id == at.id
+        match m.objects[id].kind {
+            .Plain => {}
+            .Proxy => return m.proxy_set(at, key, value, receiver)?
+            .Typed => if is_element(key) || m.is_odd_number(key) {
+                if !is_receiver && !is_missing(m.special(at, key)) { break }
+                if is_receiver { m.set_typed_element(at, key, value)? }
+                return true
+            }
+            .List if key == LENGTH => {
+                if !is_receiver { break }
+                return m.write_length(at, value)?
+            }
+            .List | .Arguments if is_element(key) && key.to_u64() < m.objects[id].items.len() => {
+                if m.objects[id].locks & FROZEN_ITEMS != 0 { return false }
+                if !is_receiver { break }
+                m.objects[id].items[key.to_u64()] = value
+                return true
+            }
+            .Text => if !is_missing(m.special(at, key)) { return false }
+            _ => {}
+        }
+        let slot = m.slot_of(at, key)
+        if slot != NOWHERE {
+            let flags = m.slot_flags(at, slot)
+            if flags & ACCESSOR != 0 {
+                let set = m.pair_of(m.objects[id].slots[slot.to_u64()]).1
+                if set is .Undefined { return false }
+                let _ = m.call(set, receiver, [value])?
+                return true
+            }
+            if flags & WRITABLE == 0 { return false }
+            if !is_receiver { break }
+            if m.objects[id].locks & WATCHED != 0 { m.epoch += 1 }
+            m.objects[id].slots[slot.to_u64()] = value
+            return true
+        }
+        let .Object(next) = m.proto_plain(at) else { break }
+        m.fuel -= 1
+        at = next
+    }
+    let .Object(r) = receiver else { return false }
+    if r.id == at.id || m.kind_of(r) != .Proxy && m.own_plain(r, key) is .None { return m.append(r, key, value) }
+    let .Some(there) = m.own(r, key)? else { return m.define(r, key, data_property(value, OPEN))? }
+    if there.flags & ACCESSOR != 0 || there.flags & WRITABLE == 0 { return false }
+    m.define(r, key, Property { value, said: SAYS_VALUE })?
+}
+/// Adds a property that an object doesn't have yet, unless the object is closed.
+priv fn Machine.append(mut m: Machine, o: Handle, key: u32, value: Value) -> bool {
+    let locks = m.objects[o.id.to_u64()].locks
+    if locks & CLOSED != 0 || m.ends_search(o, key) { return false }
+    if locks & FIXED_LENGTH != 0 && m.kind_of(o) == .List && m.index_of_key(key) >= m.list_length(o).to_f64() {
+        return false
+    }
+    m.add(o, key, value, OPEN)
+    true
+}
+
+/// Gives an object a property, whatever it had there and whatever it allows.
+pub fn Machine.add(mut m: Machine, o: Handle, key: u32, value: Value, flags: u32) -> () {
+    let id = o.id.to_u64()
+    if m.objects[id].kind is .List | .Arguments && m.add_element(o, key, value, flags) { return }
+    let slot = m.slot_of(o, key)
+    if slot != NOWHERE {
+        if m.slot_flags(o, slot) != flags { m.set_flags(o, slot, flags) }
+        if m.objects[id].locks & WATCHED != 0 { m.epoch += 1 }
+        m.objects[id].slots[slot.to_u64()] = value
+        return
+    }
+    m.changed(o)
+    if m.objects[id].locks & PROTO != 0 && is_element(key) { m.inherits_elements = true }
+    let shape = m.grown_shape(m.objects[id].shape, key, flags)
+    m.objects[id].shape = shape
+    m.objects[id].slots.push(value)
+}
+/// Changes what a property allows.
+priv fn Machine.set_flags(mut m: Machine, o: Handle, slot: u32, flags: u32) -> () {
+    m.changed(o)
+    let shape = m.own_shape(o)
+    m.shapes[shape.to_u64()].flags[slot.to_u64()] = flags
+}
+/// The same for an element of a list, which may end up in a slot after all. Answers whether it is done.
+priv fn Machine.add_element(mut m: Machine, o: Handle, key: u32, value: Value, flags: u32) -> bool {
+    let id = o.id.to_u64()
+    let n = m.index_of_key(key)
+    if n < 0.0 { return false }
+    let count = m.objects[id].items.len()
+    if is_element(key) && flags == OPEN && m.objects[id].locks & (SEALED_ITEMS | FROZEN_ITEMS) == 0 {
+        let i = key.to_u64()
+        if i < count {
+            m.objects[id].items[i] = value
+            return true
+        }
+        if i == count && (m.objects[id].at == 0 || m.slot_of(o, key) == NOWHERE) {
+            if m.objects[id].locks & PROTO != 0 { m.inherits_elements = true }
+            m.objects[id].items.push(value)
+            if m.objects[id].at > 0 { m.objects[id].at -= 1 }
+            return true
+        }
+    } else if n < count.to_f64() {
+        m.scatter(o, 0)
+    }
+    if m.objects[id].kind == .List && n >= m.list_length(o).to_f64() {
+        m.objects[id].at = (n + 1.0).to_u32() - m.objects[id].items.len().to_u32()
+    }
+    false
+}
+/// Moves the elements of a list from `from` on to slots, where each can have its own flags and some can be missing.
+pub fn Machine.scatter(mut m: Machine, o: Handle, from: u64) -> () {
+    let id = o.id.to_u64()
+    let items = m.objects[id].items.slice(from, m.objects[id].items.len())
+    let locks = m.objects[id].locks
+    let flags = if locks & FROZEN_ITEMS != 0 { ENUMERABLE } else if locks & SEALED_ITEMS != 0 { ENUMERABLE | WRITABLE }
+        else { OPEN }
+    m.objects[id].items.truncate(from)
+    m.objects[id].at += items.len().to_u32()
+    m.blocks += items.len()
+    let shape = m.own_shape(o)
+    for i in 0..items.len() {
+        let _ = m.grown_shape(shape, (from + i).to_u32(), flags)
+        m.objects[id].slots.push(items[i])
+    }
+}
+
+/// `list.length = value`. Answers whether that is allowed.
+priv fn Machine.write_length(mut m: Machine, o: Handle, value: Value) -> bool needs { World } fails { Thrown } {
+    let n = m.length_from(value)?
+    if m.objects[o.id.to_u64()].locks & FIXED_LENGTH != 0 { return false }
+    m.set_length(o, n)
+}
+/// A number that a list can have as its length.
+pub fn Machine.length_from(mut m: Machine, value: Value) -> f64 needs { World } fails { Thrown } {
+    let whole = m.to_u32(value)?.to_f64()
+    let n = m.to_number(value)?
+    if whole != n { fail m.range_error("invalid array length") }
+    whole
+}
+/// Cuts a list or makes it longer. Answers whether everything that had to go could be deleted.
+pub fn Machine.set_length(mut m: Machine, o: Handle, length: f64) -> bool {
+    let id = o.id.to_u64()
+    let count = m.objects[id].items.len().to_f64()
+    if length < count {
+        if m.objects[id].locks & SEALED_ITEMS != 0 { return length == m.list_length(o).to_f64() }
+        m.objects[id].items.truncate(length.to_u64())
+    }
+    let old = count + m.objects[id].at.to_f64()
+    let end = length
+    if length < old && m.objects[id].at > 0 {
+        // Some elements may be in slots, and the last ones go first.
+        let far: Vec<u32> = []
+        let shape = m.objects[id].shape.to_u64()
+        for key in m.shapes[shape].keys { if key != NOWHERE && m.index_of_key(key) >= length { far.push(key) } }
+        far.sort_by { (a: u32, b: u32) -> Ordering => std.Ord.cmp(m.index_of_key(b), m.index_of_key(a)) }
+        for key in far {
+            if !m.remove_plain(o, key) {
+                end = m.index_of_key(key) + 1.0
+                break
+            }
+        }
+    }
+    m.objects[id].at = (end - m.objects[id].items.len().to_f64()).to_u32()
+    end == length
+}

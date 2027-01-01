@@ -1,0 +1,300 @@
+/// The steps that programs take less often.
+namespace script.machine
+
+/// What a step takes from a register or from the constants.
+@inline
+fn Machine.operand(m: Machine, base: u64, from: u32) -> Value {
+    if from >= CONSTANT { m.constants[(from - CONSTANT).to_u64()] } else { m.stack[base + from.to_u64()] }
+}
+
+/// Takes a step. Answers whether a call ended that the library waits for.
+fn Machine.take_rare_step(
+    mut m: Machine, i: script.code.Instruction, base: u64
+) -> bool needs { World } fails { Thrown } {
+    let a = base + i.a.to_u64()
+    let b = base + i.b.to_u64()
+    match i.op {
+        // Variables.
+        .Clear => for k in 0..i.b.to_u64() { m.stack[a + k] = .Undefined }
+        .Unset => m.stack[a] = MISSING
+        .Check => if is_missing(m.stack[a]) { fail m.too_early(i.c) }
+        .Box => m.stack[a] = m.new_cell(m.stack[a])
+        .NewBox => m.stack[a] = m.new_cell(if i.b == 1 { MISSING } else { .Undefined })
+        .Renew => if m.stack[a] is .Cell(box) { m.stack[a] = m.new_cell(m.cells[box.cell.to_u64()]) }
+        .SetGlobal => m.set_global(i.c, m.stack[b], i.a == 1)?
+        .DeclareGlobal => m.declare_global(i.c, if i.b == script.code.NONE { .None } else { .Some(m.stack[b]) })
+        .ReadOnly => fail m.read_only(i.c)
+
+        // Operators.
+        .Equal => m.stack[a] = .Bool(m.is_equal(m.stack[b], m.operand(base, i.c))?)
+        .NotEqual => m.stack[a] = .Bool(!m.is_equal(m.stack[b], m.operand(base, i.c))?)
+        .In => m.stack[a] = .Bool(m.is_in(m.stack[b], m.operand(base, i.c))?)
+        .InstanceOf => m.stack[a] = .Bool(m.is_instance(m.stack[b], m.operand(base, i.c))?)
+        .ToNumber => {
+            let n = m.to_numeric(m.stack[b])?
+            if n is .Big { fail m.type_error("bigint argument with unary +") }
+            m.stack[a] = n
+        }
+        .ToNumeric => m.stack[a] = m.to_numeric(m.stack[b])?
+        .ToKey => m.stack[a] = m.to_plain_key(m.stack[b])?
+        .BitNot => m.stack[a] = m.flipped(m.stack[b])?
+        .TypeOf => m.stack[a] = .Text(m.type_text(m.stack[b]))
+        .JumpIfEqual => if m.is_equal(m.stack[b], m.operand(base, i.c))? { m.jump_to(i.a)? }
+        .JumpUnlessEqual => if !m.is_equal(m.stack[b], m.operand(base, i.c))? { m.jump_to(i.a)? }
+
+        // Properties.
+        .GetItemMethod => {
+            let v = m.stack[b]
+            let key = m.operand(base, i.c)
+            m.stack[a + 1] = v
+            m.stack[a] = m.get_item(v, key)?
+        }
+        .DeleteName => m.stack[a] = .Bool(m.delete_from(m.stack[b], i.c, i.d == 1)?)
+        .DeleteItem => {
+            let v = m.stack[b]
+            if is_nothing(v) { fail m.type_error("cannot convert to object") }
+            let key = m.to_key(m.operand(base, i.c))?
+            m.stack[a] = .Bool(m.delete_from(v, key, i.d == 1)?)
+        }
+        .GetSuper => {
+            let key = m.to_key(m.operand(base, i.c))?
+            let proto = m.super_of(m.stack[base + i.d.to_u64()])?
+            m.stack[a] = if proto is .Object(o) { m.read(o, key, m.stack[b])? } else { m.read_any(proto, key)? }
+        }
+        .SetSuper => {
+            let key = m.to_key(m.operand(base, i.c))?
+            m.set_super(m.stack[a], key, m.stack[b], m.stack[base + i.d.to_u64()])?
+        }
+        .GetPrivate => m.stack[a] = m.get_private(m.stack[b], m.stack[base + i.c.to_u64()])?
+        .SetPrivate => m.set_private(m.stack[a], m.stack[base + i.c.to_u64()], m.stack[b])?
+        .AddPrivate => m.add_private(m.stack[a], m.stack[base + i.c.to_u64()], m.stack[b], i.d)?
+        .HasPrivate => {
+            let .Object(o) = m.stack[b] else { fail m.type_error("invalid 'in' operand") }
+            let .Symbol(name) = m.stack[base + i.c.to_u64()] else { fail m.type_error("not a symbol") }
+            m.stack[a] = .Bool(m.slot_of(o, name.symbol) != NOWHERE)
+        }
+
+        // What is made.
+        .MakeObject => m.stack[a] = .Object(m.allocate(.Plain, m.plain_shape, [], []))
+        .Append => if m.stack[a] is .Object(list) {
+            m.room_for(list, i.c.to_u64())?
+            for k in 0..i.c.to_u64() { m.add_last(list, m.stack[b + k])? }
+        }
+        .Skip => if m.stack[a] is .Object(list) { m.objects[list.id.to_u64()].at += 1 }
+        .AppendAll => if m.stack[a] is .Object(list) { m.append_all(list, m.stack[b])? }
+        .Define => if m.stack[a] is .Object(o) {
+            let key = m.to_key(m.operand(base, i.c))?
+            m.create(o, key, m.stack[b])?
+        }
+        .DefineMethod => m.define_method(m.stack[a], m.stack[b], m.operand(base, i.c), i.d)?
+        .DefineAll => if m.stack[a] is .Object(o) { m.copy_all(o, m.stack[b], [])? }
+        .SetProto => if m.stack[a] is .Object(o) && m.stack[b] is .Object | .Null { let _ = m.set_proto(o, m.stack[b])? }
+        .CopyRest => m.stack[a] = .Object(m.copy_rest(m.stack[b], base + i.c.to_u64(), i.d.to_u64())?)
+        .MakeClass => {
+            let parent: Option<Value> = if i.c == script.code.NONE { .None } else { .Some(m.stack[base + i.c.to_u64()]) }
+            m.make_class(a, i.b, parent, base)?
+        }
+        .SetFields => m.set_fields(m.stack[a], m.stack[b], i.c == 1)
+        .NameFunction => m.name_function(m.stack[a], m.operand(base, i.b))?
+        .MakePrivate => m.stack[a] = .Symbol(m.new_symbol(m.name(i.c).text.clone(), .Private))
+        .MakeRegex => m.stack[a] = .Object(m.regex_literal(i.b.to_u64())?)
+        .MakeTemplate => m.stack[a] = m.template_literal(i.b.to_u64())
+        .Join => m.stack[a] = .Text(m.join_row(b, i.c.to_u64())?)
+        .NeedObject => if is_nothing(m.stack[a]) { fail m.type_error("cannot convert to object") }
+        .GetTarget => m.stack[a] = m.frames[m.depth].target
+
+        // Calls.
+        .CallList => {
+            m.turn()?
+            let count = m.lay_out(m.stack[b], a + 2)?
+            m.begin(m.stack[base + i.d.to_u64()], a, count, base + i.c.to_u64(), .Plain)?
+        }
+        .New | .NewList => {
+            m.turn()?
+            let f = m.stack[base + i.d.to_u64()]
+            let count = if i.op == .New { i.b.to_u64() } else { m.lay_out(m.stack[b], a + 2)? }
+            m.begin_new(f, a, count, base + i.c.to_u64(), f)?
+        }
+        .CallSuper | .CallSuperList => {
+            m.turn()?
+            let .Object(active) = m.stack[base + i.d.to_u64()] else { return false }
+            let parent = m.proto_of(active)?
+            let target = m.stack[a + 1]
+            let count = if i.op == .CallSuper { i.b.to_u64() } else { m.lay_out(m.stack[b], a + 2)? }
+            m.begin_new(parent, a, count, base + i.c.to_u64(), target)?
+        }
+        .CallEval => m.call_eval(a, i.b.to_u64(), base + i.c.to_u64(), i.d.to_u64(), base)?
+        .SetThis => {
+            if !is_missing(m.stack[a]) { fail m.reference_error("'this' can be initialized only once") }
+            m.stack[a] = m.stack[b]
+        }
+        .SetThisBox => if m.stack[a] is .Cell(box) {
+            if !is_missing(m.cells[box.cell.to_u64()]) { fail m.reference_error("'this' can be initialized only once") }
+            m.cells[box.cell.to_u64()] = m.stack[b]
+        }
+        .RunFields => m.run_fields(m.stack[a], m.stack[b], base + i.c.to_u64())?
+        .ReturnObject => return m.return_object(m.stack[a], m.stack[b])?
+        .Throw => fail m.throwing(m.stack[a])
+        .Fail => {
+            let text = if m.operand(base, i.b) is .Text(t) { m.str_of(t) } else { "" }
+            fail if i.a == script.code.REFERENCE_ERROR { m.reference_error(text) } else { m.type_error(text) }
+        }
+
+        // Going through things.
+        .Iterate => if i.c == 1 { m.start_delegating(m.stack[b], a)? } else { m.start_walk(m.stack[b], a)? }
+        .IterateLater => return m.wait_for_first(m.stack[b], i.c == 1)?
+        .Close => m.close_walk(a)?
+        .CloseQuietly => m.close_quietly(a)?
+        .IterateKeys => m.start_keys(m.stack[b], a)?
+        .StepKeys => if !m.next_key(b, base + i.c.to_u64())? { m.jump_to(i.a)? }
+
+        // Functions that stop on their way.
+        .Start => return m.start_generator(base)?
+        .Yield => return m.yield_value(base, base + i.c.to_u64())?
+        .Delegate => return m.ask_inner(base, b, base + i.c.to_u64(), i.a)?
+        .Await => return m.wait_forever(m.stack[a])?
+        .Settle => m.ask_for_then(m.stack[a])?
+        .Import => m.stack[a] = m.import(m.stack[b])?
+        .Each => m.take_each(base, i.a)?
+        _ => {}
+    }
+    false
+}
+priv fn Machine.jump_to(mut m: Machine, to: u32) -> () needs { World } fails { Thrown } {
+    if to.to_u64() < m.pc { m.turn()? }
+    m.pc = to.to_u64()
+}
+/// A key as a value that gives the same key again, without asking an object twice.
+priv fn Machine.to_plain_key(mut m: Machine, v: Value) -> Value needs { World } fails { Thrown } {
+    if v is .Number | .Text | .Symbol { return v }
+    let plain = m.to_plain(v, .Text)?
+    if plain is .Symbol { plain } else { .Text(m.to_text(plain)?) }
+}
+/// The error for a change of something that can't change.
+fn Machine.read_only(mut m: Machine, key: u32) -> Thrown { m.type_error("${m.quoted(key)} is read-only") }
+
+/// Several values as one text.
+priv fn Machine.join_row(mut m: Machine, first: u64, count: u64) -> Words needs { World } fails { Thrown } {
+    let out = empty()
+    for k in 0..count {
+        let v = m.stack[first + k]
+        let part = if v is .Text(t) { t } else { m.to_text(v)? }
+        out = m.together(out, part)?
+    }
+    out
+}
+
+// Global variables.
+
+fn Machine.get_global(
+    mut m: Machine, key: u32, is_quiet: bool, step: u64
+) -> Value needs { World } fails { Thrown } {
+    let box = m.declared.find(key.to_u64())
+    if box != NOWHERE {
+        let held = m.fixed[box.to_u64()]
+        if is_missing(held) { fail m.too_early(key) }
+        return held
+    }
+    let global = m.handle(GLOBAL_OBJECT)
+    let slot = m.slot_of(global, key)
+    if slot != NOWHERE && m.slot_flags(global, slot) & ACCESSOR == 0 {
+        m.steps[step].shape = m.objects[GLOBAL_OBJECT.to_u64()].shape
+        m.steps[step].slot = slot
+        return m.objects[GLOBAL_OBJECT.to_u64()].slots[slot.to_u64()]
+    }
+    if m.has(global, key)? { return m.read(global, key, .Object(global))? }
+    if is_quiet { return .Undefined }
+    fail m.reference_error("${m.quoted(key)} is not defined")
+}
+priv fn Machine.set_global(
+    mut m: Machine, key: u32, value: Value, is_strict: bool
+) -> () needs { World } fails { Thrown } {
+    let box = m.declared.find(key.to_u64())
+    if box != NOWHERE {
+        if is_missing(m.fixed[box.to_u64()]) { fail m.too_early(key) }
+        m.fixed[box.to_u64()] = value
+        return
+    }
+    let global = m.handle(GLOBAL_OBJECT)
+    if is_strict && !m.has(global, key)? { fail m.reference_error("${m.quoted(key)} is not defined") }
+    if !m.write(global, key, value, .Object(global))? && is_strict { fail m.cannot_write(global, key, .Object(global)) }
+}
+priv fn Machine.declare_global(mut m: Machine, key: u32, value: Option<Value>) -> () {
+    let global = m.handle(GLOBAL_OBJECT)
+    let slot = m.slot_of(global, key)
+    if value is .Some(v) { return m.add(global, key, v, WRITABLE | ENUMERABLE) }
+    if slot == NOWHERE { m.add(global, key, .Undefined, WRITABLE | ENUMERABLE) }
+}
+
+// What steps make.
+
+/// Puts a value into a new box.
+priv fn Machine.new_cell(mut m: Machine, v: Value) -> Value {
+    m.blocks += 1
+    m.fuel -= 1
+    if m.free_cells.try_pop() is .Some(cell) {
+        m.cells[cell.to_u64()] = v
+        return .Cell(Cell { cell })
+    }
+    m.cells.push(v)
+    .Cell(Cell { cell: (m.cells.len() - 1).to_u32() })
+}
+/// An object with the keys of a literal. `known` is its shape when this step made one before.
+fn Machine.new_literal(mut m: Machine, literal: u32, first: u64, count: u32, known: u32, step: u64) -> Handle {
+    let shape = known
+    if shape == script.code.NONE {
+        shape = m.plain_shape
+        if m.literals[literal.to_u64()] is .Keys(keys) {
+            for key in script.copied(keys) { shape = m.grown_shape(shape, key, OPEN) }
+        }
+        m.steps[step].shape = shape
+    }
+    let slots = m.stack.slice(first, first + count.to_u64())
+    m.allocate(.Plain, shape, move slots, [])
+}
+fn Machine.allocate_list(mut m: Machine, move items: Vec<Value>) -> Handle {
+    m.blocks += 1
+    m.allocate(.List, m.list_shape, [], move items)
+}
+/// A function with code `code`, which takes along what it needs from the registers.
+fn Machine.new_function(mut m: Machine, code: u32, base: u64) -> Handle {
+    let held = m.take_along(code.to_u64(), base)
+    let (name, length) = (m.codes[code.to_u64()].name, m.codes[code.to_u64()].length.to_f64())
+    let at = m.add_function(Function { code, held, name, length })
+    let f = m.allocate(.Function, LAZY_FUNCTION, [], [])
+    m.objects[f.id.to_u64()].at = at
+    f
+}
+fn Machine.take_along(m: Machine, code: u64, base: u64) -> Vec<Value> {
+    [m.stack[base + r.to_u64()] for r in m.codes[code].captures]
+}
+pub fn Machine.add_function(mut m: Machine, move f: Function) -> u32 {
+    if m.free_functions.try_pop() is .Some(at) {
+        m.functions[at.to_u64()] = move f
+        return at
+    }
+    m.functions.push(move f)
+    (m.functions.len() - 1).to_u32()
+}
+/// The texts of a template after a function, which are the same list every time.
+priv fn Machine.template_literal(mut m: Machine, literal: u64) -> Value {
+    if m.made[literal] is .Object(known) { return .Object(known) }
+    let (cooked, raw): (Vec<Value>, Vec<Value>) = ([], [])
+    if m.literals[literal] is .Template { texts, raw: sources } {
+        let all = [text.clone() for text in texts]
+        let all_raw = [text.clone() for text in sources]
+        for text in all { cooked.push(if text is .Some(t) { .Text(m.text(t.clone())) } else { .Undefined }) }
+        for text in all_raw { raw.push(.Text(m.text(text.clone()))) }
+    }
+    let list = m.new_list(move cooked)
+    let sources = m.new_list(move raw)
+    m.freeze(sources)
+    m.add(list, RAW, .Object(sources), 0)
+    m.freeze(list)
+    m.made[literal] = .Object(list)
+    .Object(list)
+}
+/// The object that says what a step of an iterator gave.
+pub fn Machine.new_result(mut m: Machine, value: Value, is_done: bool) -> Handle {
+    m.allocate(.Plain, m.result_shape, [value, .Bool(is_done)], [])
+}

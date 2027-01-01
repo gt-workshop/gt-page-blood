@@ -1,0 +1,118 @@
+/// Replacing what a regular expression matches.
+namespace script.machine
+
+fn Machine.regex_replace(mut m: Machine, o: Handle, given: Value, by: Value) -> Value needs { World } fails { Thrown } {
+    let t = m.to_text(given)?
+    let calls = m.is_callable(by)
+    let plain = if calls { empty() } else { m.to_text(by)? }
+    if m.is_usual_regex(o) { return .Text(m.replace_usually(o, t, by, plain)?) }
+    let flags = m.ask_flags(o)?
+    let is_global = flags.contains("g")
+    if is_global { m.put(o, LAST_INDEX, .Number(0.0))? }
+    // All matches come first, and then what replaces them.
+    let matches = m.new_list([])
+    let mark = m.fresh.len()
+    while m.ask_regex(.Object(o), .Text(t))? is .Object(found) {
+        m.room_for(matches, 1)?
+        m.push(matches, .Object(found))
+        if !is_global { break }
+        let part = m.to_text(m.get_element(found, 0.0)?)?
+        if m.length(part) == 0 { m.step_over(o, t, reads_characters(flags))? }
+        m.fresh.truncate(mark)
+    }
+    let b = Builder.new()
+    let done: u64 = 0
+    for i in 0..m.objects[matches.id.to_u64()].items.len() {
+        let .Object(found) = m.objects[matches.id.to_u64()].items[i] else { continue }
+        m.fresh.truncate(mark)
+        let count = m.length_of(found)?
+        let part = m.to_text(m.get_element(found, 0.0)?)?
+        let at = m.to_clamped(m.get(found, INDEX)?, m.length(t).to_f64())?
+        let captures: Vec<Value> = [.Text(part)]
+        let group: f64 = 1.0
+        while group < count {
+            let value = m.get_element(found, group)?
+            captures.push(if value is .Undefined { value } else { .Text(m.to_text(value)?) })
+            group += 1.0
+            if captures.len() > 65_000 { fail m.out_of_memory() }
+        }
+        let groups = m.get(found, GROUPS)?
+        let piece = Builder.new()
+        if calls {
+            captures.push(.Number(at))
+            captures.push(.Text(t))
+            if !(groups is .Undefined) { captures.push(groups) }
+            m.write_text(mut piece, m.to_text(m.call(by, .Undefined, captures)?)?)?
+        } else {
+            if !(groups is .Undefined) { groups = .Object(m.to_object(groups)?) }
+            m.write_replacement(mut piece, t, place(at), captures, groups, plain)?
+        }
+        // Something that only works like a regular expression can go back, which counts for nothing.
+        if place(at) < done { continue }
+        m.write_text(mut b, m.part(t, done, place(at)))?
+        m.write_text(mut b, m.finish_text(mut piece))?
+        done = place(at) + m.length(part)
+    }
+    if done < m.length(t) { m.write_text(mut b, m.part(t, done, m.length(t)))? }
+    .Text(m.finish_text(mut b))
+}
+
+/// The same for a usual regular expression. `plain` is the replacement unless `by` is a function.
+priv fn Machine.replace_usually(
+    mut m: Machine, o: Handle, t: Words, by: Value, plain: Words
+) -> Words needs { World } fails { Thrown } {
+    let calls = m.is_callable(by)
+    let at = m.objects[o.id.to_u64()].at
+    let pattern = at.to_u64()
+    let flags = m.patterns[pattern].program.flags
+    let from: u64 = 0
+    if flags.is_global { m.set_last_index(o, 0.0)? } else if flags.is_sticky {
+        let last = m.to_length(m.objects[o.id.to_u64()].slots[0])?
+        from = if last > m.length(t).to_f64() { m.length(t) + 1 } else { place(last) }
+    }
+    // A function can give the regular expression another pattern, but this one is needed until the end.
+    if calls { let _ = m.keep(.Object(m.plain_regex(at))) }
+    let is_simple = !calls && m.find(plain, m.single('$'), 0) < 0
+    let b = Builder.new()
+    let mark = m.fresh.len()
+    let done: u64 = 0
+    let has_found = false
+    while from <= m.length(t) && m.search_for(pattern, t, from, flags.is_sticky)? {
+        has_found = true
+        let (start, end) = (m.search.registers[0].to_u64(), m.search.registers[1].to_u64())
+        if !flags.is_global && flags.is_sticky { m.set_last_index(o, end.to_f64())? }
+        from = m.go_on_after(pattern, t)
+        m.write_text(mut b, m.part(t, done, start))?
+        if is_simple { m.write_text(mut b, plain)? } else if calls {
+            m.write_text(mut b, m.ask_for_replacement(pattern, t, by)?)?
+        } else {
+            let captures: Vec<Value> = [m.captured(t, group) for group in 0..m.patterns[pattern].program.groups.to_u64() + 1]
+            m.write_replacement(mut b, t, start, captures, m.named_captures(pattern, captures), plain)?
+        }
+        done = end
+        m.fresh.truncate(mark)
+        if !flags.is_global { break }
+    }
+    if !has_found {
+        if flags.is_sticky && !flags.is_global { m.set_last_index(o, 0.0)? }
+        return t
+    }
+    m.write_text(mut b, m.part(t, done, m.length(t)))?
+    m.finish_text(mut b)
+}
+/// Calls a function with the last match, and answers the text that replaces it.
+priv fn Machine.ask_for_replacement(
+    mut m: Machine, pattern: u64, t: Words, f: Value
+) -> Words needs { World } fails { Thrown } {
+    let count = m.patterns[pattern].program.groups.to_u64() + 1
+    let captures: Vec<Value> = [m.captured(t, group) for group in 0..count]
+    let start = m.search.registers[0]
+    let groups = m.named_captures(pattern, captures)
+    let row = m.new_row(count + 3)
+    for i in 0..count { m.stack[row + 2 + i] = captures[i] }
+    m.stack[row + 2 + count] = .Number(start.to_f64())
+    m.stack[row + 3 + count] = .Text(t)
+    m.stack[row + 4 + count] = groups
+    m.blocks += count
+    m.to_text(m.call_row(f, .Undefined, row, if groups is .Undefined { count + 2 } else { count + 3 })?)?
+}
