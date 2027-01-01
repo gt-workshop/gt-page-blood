@@ -2,9 +2,10 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { build } from '../../../tools/bloodjs/kept.mjs';
 import {
   copyPackages,
   workspaceOf,
@@ -45,14 +46,8 @@ export function buildFast(dir) {
     ['--path'],
     { encoding: 'utf8' }
   ).trim();
-  execFileSync(
-    compiler,
-    ['build', 'demo', '--emit', 'js', '--fast', '-o', 'fast'],
-    {
-      cwd: dir,
-      env: { ...process.env, BLOOD_STD_STORE: join(dirname(compiler), 'std') },
-      stdio: ['ignore', 'ignore', 'inherit'],
-    }
-  );
+  build(compiler, ['build', 'demo', '--emit', 'js', '--fast', '-o', 'fast'], {
+    cwd: dir,
+  });
   return join(dir, 'fast');
 }

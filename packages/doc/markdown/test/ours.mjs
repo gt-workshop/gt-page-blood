@@ -20,6 +20,16 @@ fn place(line: u64, column: u64) -> str {
     o.done().write()
 }
 
+/// Where the blocks of a file are, or nothing when it has a mistake.
+pub fn places(text: str, way: str) -> str {
+    let p = doc.Pool.new()
+    let found = doc.markdown.read_placed(mut p, text, if way == "md" { .Markdown } else { .Mdx }) catch {
+        markdown.Mistake { .. } => return "null"
+    }
+    json.list([json.list([units(text, one.from), units(text, one.to)]) for one in found.places]).write()
+}
+fn units(text: str, at: u64) -> json.Value { json.number(chars.units(text[0..at]).to_f64()) }
+
 /// A node that is given as JSON, written as Markdown.
 pub fn write(node: str, form: str, landscape: str) -> str fails { json.Bad, doc.Invalid } {
     let p = doc.Pool.new()
@@ -61,8 +71,8 @@ pub fn props(node: str, names: str) -> str fails { json.Bad, doc.Invalid } {
         let .Some(prop) = one else { all.push(json.null()); continue }
         let o = json.object()
         o.put("name", json.text(prop.name))
-        o.put("from", json.number(chars.units(element.open[0..prop.from]).to_f64()))
-        o.put("to", json.number(chars.units(element.open[0..prop.to]).to_f64()))
+        o.put("from", units(element.open, prop.from))
+        o.put("to", units(element.open, prop.to))
         o.put("value", value_out(prop.value))
         all.push(o.done())
     }

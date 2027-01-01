@@ -1,0 +1,157 @@
+/// Dragging a document to another place in its folder, or into another folder.
+namespace page.files
+
+/// The document that someone has pressed on, and drags unless that becomes a click.
+priv struct Held {
+    id: str
+    /// Its folder, the documents in there, and its number among them.
+    path: str
+    siblings: Vec<str>
+    from: u64
+    /// Where it goes when they let go of it now.
+    target: Option<Target> = .None
+}
+
+@derive(Eq, Show)
+priv enum Target {
+    /// Among the others of its folder. `below` says how far below its old place it is shown, in pixels.
+    Place { to: u64, below: f64 }
+    /// Before this document of another folder, or behind the last one.
+    Gap { path: str, at: u64 }
+    /// Into the folder whose row is below the pointer.
+    Folder(str)
+    /// To the end of the list, which has no documents outside of folders yet.
+    End
+}
+
+// What the program calls the parts of the list that something can be dropped on.
+priv const AREA: str = "documents"
+priv fn branch_name(path: str) -> str { "branch $path" }
+priv fn list_name(path: str) -> str { "list $path" }
+/// The path in a name that one of the functions above gave.
+priv fn path_in(name: str, kind: str) -> Option<str> { if name.starts_with(kind) { .Some(name[kind.len()..].clone()) } else { .None } }
+
+/// Whether the documents of a folder can go somewhere else.
+priv fn can_drag(f: State, in_folder: u64) -> bool { in_folder > 1 || !f.folders.is_empty() }
+
+// What happens.
+
+priv fn drag(mut s: page.State, id: str, d: view.Drag, mut c: view.Commands<page.Msg, page.Job>) {
+    let was = std.mem.take(mut s.files.held)
+    match d.step {
+        .Press => s.files.held = held(s.files, id)
+        .Move => if move was is .Some(h) { s.files.held = .Some(Held { target: target_of(s.files, h, d), ..h }) }
+        .Drop => if move was is .Some(Held { target: .Some(target), .. }) { drop(mut s, id, move target, mut c) }
+        .Stop => ()
+    }
+}
+priv fn held(f: State, id: str) -> Option<Held> {
+    let path = f.folder_of(id)
+    let siblings = ids_in(f, path)
+    let from = siblings.find_index { own => own == id }?
+    .Some(Held { id: id.clone(), path, siblings, from })
+}
+priv fn ids_in(f: State, path: str) -> Vec<str> { [f.entries[i].document.id.clone() for i in f.places_in(path)] }
+
+priv fn drop(mut s: page.State, id: str, move target: Target, mut c: view.Commands<page.Msg, page.Job>) {
+    match target {
+        .Place { to, .. } => move_in_list(mut s, id, to, mut c)
+        .Gap { path, at } => drop_in(mut s, id, path, .Some(at), mut c)
+        .Folder(path) => drop_in(mut s, id, path, .None, mut c)
+        .End => drop_in(mut s, id, "", .None, mut c)
+    }
+}
+
+/// Lets go of a document when its list is another one now.
+priv fn follow_list(mut f: State) { if f.held is .Some(h) && ids_in(f, h.path) != h.siblings { f.held = .None } }
+
+// Where it goes.
+
+/// Where the document goes from the place where the pointer is now, if that is somewhere else.
+priv fn target_of(f: State, h: Held, d: view.Drag) -> Option<Target> {
+    let inner = d.places.get_view(0)?
+    if inner.name == AREA && inner.own {
+        if d.y < inner.first?.bottom { return .None }
+        // Even a list with only folders ends with a place that is in none of them.
+        if f.places_in("").is_empty() || f.closed.contains("") { return .Some(.End) }
+        return .Some(if h.path.is_empty() { last_place(h, d) } else { .Gap { path: "", at: f.places_in("").len() } })
+    }
+    let path = match list_below(d) {
+        .List(at) => {
+            let list = d.places[at]
+            let path = path_in(list.name, "list ")?
+            let grab: Option<f64> = if path == h.path { .Some(d.grab) } else { .None }
+            let spot = list_position(d.y - list.bounds.top, list.bounds.height(), list.count, grab)
+            if path != h.path { return .Some(.Gap { path, at: spot.index }) }
+            return .Some(.Place { to: spot.index, below: spot.top - h.from.to_f64() * (list.bounds.height() / list.count.to_f64()) })
+        }
+        .Folder(path) => path
+        .Nothing => return .None
+    }
+    if path == h.path { .None } else { .Some(.Folder(path)) }
+}
+/// Behind the last of its list, which is somewhere above the pointer. All rows are as high as the one that is dragged.
+priv fn last_place(h: Held, d: view.Drag) -> Target {
+    let to = h.siblings.len() - 1
+    .Place { to, below: (to - h.from).to_f64() * d.from.height() }
+}
+
+/// What the pointer is on.
+priv enum Below { List(u64), Folder(str), Nothing }
+
+/// Finds the list or the folder that the pointer means. Left of a list within a folder, it means one of those around it.
+priv fn list_below(d: view.Drag) -> Below {
+    let at = d.places.find_index { spot => spot.name.starts_with("list ") } ?? {
+        for spot in d.places { if path_in(spot.name, "folder ") is .Some(path) { return .Folder(path) } }
+        return .Nothing
+    }
+    let edge = d.places[at].first
+    let found = Below.List(at)
+    let is_own = true
+    for i in at + 1..d.places.len() {
+        let path = path_in(d.places[i].name, "branch ") ?? continue
+        if !is_own { found = .Folder(path) }
+        // A branch begins with the row of its folder.
+        if edge is .Some(first) && d.x < first.left { edge = d.places[i].first } else { break }
+        is_own = false
+    }
+    found
+}
+
+/// Where a row is in a list while the pointer moves, as how far its top is below that of the list, and as a number.
+@derive(Copy, Eq, Show)
+priv struct Position { top: f64, index: u64 }
+
+/// Finds the place for a row in a list of `count` rows that are equally high. `offset` is how far the pointer is below the
+/// top of the list, and `grab` how far below the top of its own row it holds that. A row of this list has as many places as
+/// there are rows. One from elsewhere, which has no `grab`, can go into one more gap.
+priv fn list_position(offset: f64, height: f64, count: u32, grab: Option<f64>) -> Position {
+    if count == 0 || height <= 0.0 { return Position { top: 0.0, index: 0 } }
+    let row = height / count.to_f64()
+    let end = if grab is .Some(_) { height - row } else { height }
+    let top = std.num.max(0.0, std.num.min(end, offset - (grab ?? 0.0)))
+    Position { top, index: (top / row + 0.5).to_u64() }
+}
+
+// How the list looks meanwhile.
+
+/// What a row does, by its number in a folder: it follows the pointer, goes elsewhere, or makes room.
+priv fn shift_of(f: State, path: str, at: u64) -> Option<str> {
+    let h = f.held?
+    let target = h.target?
+    if path != h.path { return .None }
+    let .Place { to, .. } = target else { return if at == h.from { .Some("leaving") } else { .None } }
+    if at == h.from { .Some("dragging") } else if h.from < at && at <= to { .Some("up") } else if to <= at && at < h.from { .Some("down") } else { .None }
+}
+/// How far a row is below its place, when the pointer has it.
+priv fn drag_of(f: State, path: str, at: u64) -> Option<f64> {
+    let h = f.held?
+    if h.target? is .Place { below, .. } && path == h.path && at == h.from { .Some(below) } else { .None }
+}
+/// The side of a row on which a document from another folder goes. There are `count` rows.
+priv fn gap_at(f: State, path: str, at: u64, count: u64) -> Option<str> {
+    let .Gap { path: into, at: gap } = f.held?.target? else { return .None }
+    if path != into { .None } else if gap == at { .Some("before") } else if gap == count && at + 1 == count { .Some("after") } else { .None }
+}
+/// Whether a document goes into this folder.
+priv fn is_target(f: State, move target: Target) -> bool { if f.held is .Some(h) { h.target == .Some(target) } else { false } }
