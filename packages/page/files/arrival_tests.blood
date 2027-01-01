@@ -1,0 +1,125 @@
+/// The documents arrive: first the one that was open last, and then all.
+namespace page.files
+
+/// Somebody who had this document open last, and can read it while the others are still on their way.
+priv fn early(id: str) -> page.Person needs { library.Store, page.Desk } {
+    let p = starts(id)
+    arrives(mut p) { job => job is .Files(.LoadActive) }
+    arrives(mut p) { job => job is .LoadRest }
+    p.is_slow = false
+    p
+}
+/// The same before anything is here. [[page.Person.wait]] lets the rest arrive.
+priv fn starts(id: str) -> page.Person needs { library.Store, page.Desk } {
+    host.Settings.set("active", "\"$id\"") ?? ()
+    let p = page.Person { s: page.start_early(1280.0, false), is_slow: true }
+    p.tell(.Start)
+    p
+}
+/// Lets the first piece of work of this kind end.
+priv fn arrives(mut p: page.Person, is_meant: |page.Job| -> bool) needs { library.Store, page.Desk } {
+    let at = p.work.find_index { work => is_meant(work.1) } ?? return
+    if p.work.try_remove(at) is .Some((_, job)) { let msg = p.finish(move job); p.tell(move msg) }
+}
+priv fn is_in_editor(p: page.Person, id: str) -> bool { p.s.editor.open is .Some(o) && o.id == id }
+/// Types a text at the beginning of the document that is open.
+priv fn writes(mut p: page.Person, text: str) needs { library.Store, page.Desk } {
+    let c = view.Commands<page.Msg, page.Job>.none()
+    assert page.editor.carry_out(mut p.s, mut c) { now, mut pool => now.edit { tr => try tr.insert_text(mut pool, text) } }
+    p.carry_out(move c)
+}
+
+test "the document that was open last can be read and edited before the others are here" {
+    provide { page.Desk, library.Store.Brief(three()) } {
+        let p = starts("b")
+        assert p.s.is_opening() && p.reads("documents") == "Documents"
+        p = early("b")
+        assert p.sees("workspace") && p.names() == "Bo" && is_in_editor(p, "b")
+        // The list still shows what it did before, and nothing comes that would move away again.
+        assert p.reads("documents") == "Documents" && !p.sees("folder-contents") && !p.sees("outline")
+        // The others were read before the edit, and come after it.
+        let others = p.finish(.Files(.Load))
+        writes(mut p, "New ")
+        p.tell(move others)
+        assert p.names() == "Ann New Bo Untitled" && is_in_editor(p, "b") && p.html_of("outline").contains("New Bo")
+        assert page.open_page(1280.0).names().contains("New Bo")
+    }
+}
+
+test "what could be about the others waits for them" {
+    provide { page.Desk, library.Store.Brief(three()) } {
+        host.Settings.set("document-order", "[\"c\",\"b\",\"a\"]") ?? ()
+        host.Settings.set("document-folders", "[{\"path\":\"Work\",\"files\":[\"a\",\"c\"]}]") ?? ()
+        let p = early("b")
+        assert p.press("New folder") && p.s.files.dialog is .None
+        p.tell(.Files(.New("")))
+        p.tell(.Files(.Open("a")))
+        assert p.names() == "Bo" && p.s.files.active == "b" && p.s.files.awaits_others
+        p.wait()
+        assert p.names() == "Untitled Untitled Bo Ann" && p.s.files.dialog is .None
+        assert p.s.files.folder_of("a") == "Work" && p.s.files.folder_of("c") == "Work" && saved_folders() == "[{path:Work,files:[a,c]}]"
+        assert (host.Settings.get("document-order") ?? "").ends_with(",\"c\",\"b\",\"a\"]")
+    }
+}
+
+test "no document gets lost, whatever somebody clicks before all of them are here" (seed: u64) {
+    provide { page.Desk, library.Store.Brief(three()) } {
+        host.Settings.set("document-folders", "[{\"path\":\"Work\",\"files\":[\"a\",\"c\"]}]") ?? ()
+        let p = early("b")
+        let r = std.rand.seeded(seed)
+        for _ in 0..12 {
+            let t = p.tree()
+            for i in r.below(t.nodes.len())..t.nodes.len() { if p.does(t, i.to_u32(), .Click, .Pointer(view.Pointer {})) { break } }
+            assert saved_folders() == "[{path:Work,files:[a,c]}]" && host.Settings.get("document-order") is .None
+        }
+        p.wait()
+        assert ["a", "b", "c"].all { id => p.s.files.entry(id) is .Some(_) }
+        assert ["a", "c"].all { id => p.s.files.folder_of(id) == "Work" }
+    }
+}
+
+test "the open document can be seen before a long list is drawn" {
+    provide { page.Desk, library.Store.Brief(made_up(LOTS)) } {
+        let p = starts("d7")
+        arrives(mut p) { job => job is .Files(.LoadActive) }
+        let c = p.hear(p.finish(.Files(.Load)))
+        assert p.s.files.awaits_others && p.names() == "Title 7" && c.late.len() == 1
+        p.carry_out(move c)
+        assert !p.s.files.awaits_others && p.s.files.shelf.entries.len() == LOTS && p.s.files.active == "d7"
+    }
+}
+
+test "a link in the address decides what opens, once all documents are here" {
+    provide { page.Desk, library.Store.Brief(three()) } {
+        host.Settings.set("active", "\"b\"") ?? ()
+        let p = page.Person { s: page.start_early(1280.0, false), is_slow: true }
+        page.links.start(mut p.s, "/https://example.com/notes.md", "")
+        p.tell(.Start)
+        arrives(mut p) { job => job is .Files(.LoadActive) }
+        assert p.s.is_opening() && p.names() == ""
+    }
+}
+
+/// Only the document that was open last can be read.
+priv layer Torn: library.Store {
+    fn list() -> Vec<library.Entry> fails { library.NotKept } { fail .Unreadable }
+    fn read(_: str) -> Option<library.Document> fails { library.NotKept } { .Some(three()[1].clone()) }
+    fn save(_: library.Document) fails { library.NotKept } { }
+    fn remove(_: str, _: bool, _: Option<library.Document>) -> library.Removal fails { library.NotKept } { .Changed }
+    fn versions(_: str) -> Vec<library.Document> fails { library.NotKept } { [] }
+    fn snapshot(_: library.Document) -> bool fails { library.NotKept } { false }
+}
+test "when not all documents can be read, the window only says that" {
+    provide { page.Desk, Torn } {
+        let why = library.INVALID_DOCUMENT.text()
+        let p = early("b")
+        assert is_in_editor(p, "b")
+        p.wait()
+        assert p.reads("startup-error") == why && !p.sees("workspace") && p.s.editor.open is .None
+        // The same when that is known first.
+        p = starts("b")
+        p.work.reverse()
+        p.wait()
+        assert p.reads("startup-error") == why && !p.sees("workspace")
+    }
+}

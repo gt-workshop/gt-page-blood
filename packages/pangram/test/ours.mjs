@@ -66,6 +66,7 @@ export class Ours {
   /** Starts this build of the app, which knows nothing of the time before. */
   start(build) {
     this.#earlier = undefined;
+    this.#isAtWork = false;
     this.build = build;
     this.reload();
   }

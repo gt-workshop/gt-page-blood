@@ -15,7 +15,7 @@ pub fn play(mut r: std.rand.Rng, steps: u64, given: str) needs { twins.Out, page
     provide { library.Store.Brief(made_up(count)) } { provide { page.google.Around } { play_with(count, mut r, steps) } }
 }
 fn play_with(count: u64, mut r: std.rand.Rng, steps: u64) needs { twins.Out, google.SignIn, library.Store, page.Desk } {
-    let p = page.open_page(1280.0)
+    let p = if count < LARGE { early("d1") } else { page.open_page(1280.0) }
     if count >= LARGE { sort_in(mut p.s) }
     p.tell(.Nothing)
     let m = Memory {}
@@ -105,6 +105,7 @@ fn Memory.add_listeners(m: Memory, own: str, mut all: Vec<(str, u32)>) {
       'page/google/google_tests.blood',
       'page/files/drag_tests.blood',
       'page/files/files_tests.blood',
+      'page/files/arrival_tests.blood',
       'page/files/list_tests.blood',
     ],
     shown: {},

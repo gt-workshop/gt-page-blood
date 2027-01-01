@@ -39,7 +39,10 @@ pub fn play(mut r: std.rand.Rng, steps: u64, given: str) needs { twins.Out } {
             twins.Out.say("look", "$known \${s.page.looks[known]}")
             known += 1
         }
-        if s.find_wrong() is .Some(at) { twins.Out.say("problem", "The element $at doesn't look as it should.") }
+        // A random tree can have an anchor after what is put beside it, where GT Page has it before.
+        if s.find_wrong() is .Some(at) && !s.page.kinds[s.scene.at(at).kind.to_u64()].needs_anchors {
+            twins.Out.say("problem", "The element $at doesn't look as it should.")
+        }
     }
 }
 /// Elements with one or two of these classes each.
