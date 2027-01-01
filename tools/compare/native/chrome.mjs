@@ -23,15 +23,15 @@ function goRound(page) {
 }
 
 /**
- * A browser that draws two pixels for each point, as a Mac's own display has them. When it only pretends to, which is
- * what Playwright makes of a scale, letters have other edges.
+ * A browser that draws so many pixels for each point, such as two, as a Mac's own display has them. When it only pretends
+ * to, which is what Playwright makes of a scale, letters have other edges.
  */
-export async function openBrowser() {
+export async function openBrowser(scale = 2) {
   const browser = await chromium.launch({
     headless: true,
     args: [
       '--disable-partial-raster',
-      '--force-device-scale-factor=2',
+      `--force-device-scale-factor=${scale}`,
       // Tabs as people have them in Chrome now. This browser is ahead of that, and its tabs go further.
       '--disable-blink-features=TabStopThresholdCh',
       '--host-resolver-rules=MAP localhost localhost, MAP * ~NOTFOUND',
@@ -102,6 +102,20 @@ function takeMessage() {
   return noted.at(-1)?.match(/^hint at (?:".*"|undefined): (.*)$/s)?.[1];
 }
 
+/** Runs in the page: whether something was copied since somebody has asked this, which ../page/still.mjs notes. */
+function takeCopied() {
+  const { copied } = window.__still;
+  window.__still.copied = false;
+  return copied;
+}
+/** What was copied since the last capture, as texts by their type. */
+async function readCopied(page, clipboard) {
+  if (!(await page.evaluate(takeCopied))) return undefined;
+  const content = Object.fromEntries(await clipboard.read());
+  await page.bringToFront();
+  return content;
+}
+
 /** A scene as it is for a window: with what it says about that in `native`. */
 export const inWindow = (scene) => ({ ...scene, ...scene.native });
 
@@ -112,13 +126,20 @@ const see = async (page) => ({
   message: await page.evaluate(takeMessage),
 });
 
-/** Plays a scene. Gives its captures, each with a name and what `take` finds in the page, and why it ended early. */
+/**
+ * Plays a scene. Gives its captures, each with a name, what `take` finds in the page and what was copied, and why it ended
+ * early.
+ */
 export async function playInChrome(scene, app, opened, take = see) {
   const captures = [];
   const act = async (person) => {
     const capture = async (name = scene.name) => {
       await person.wait(0);
-      captures.push({ name, ...(await take(person.page)) });
+      captures.push({
+        name,
+        ...(await take(person.page)),
+        copied: await readCopied(person.page, opened.clipboard),
+      });
     };
     if (scene.play) await scene.play({ ...person, capture });
     else await capture();

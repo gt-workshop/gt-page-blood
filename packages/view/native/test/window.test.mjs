@@ -3,7 +3,7 @@
 // To play only some sessions: WINDOW_ONLY=<a part of their names> node --test packages/view/native/test/window.test.mjs
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { isGiven, seedsOr } from '../../../../tools/bloodjs/test/seeds.mts';
+import { seedsOr } from '../../../../tools/bloodjs/test/seeds.mts';
 import { sessions as behaviors } from './behaviors.mjs';
 import { compare, report } from './compared.mjs';
 import { sessions as controls } from './controls.mjs';
@@ -11,6 +11,7 @@ import { sessions as fields } from './fields.mjs';
 import { sessions as forms } from './forms.mjs';
 import { sessions as scrolls } from './scrolls.mjs';
 import { sessions as selects } from './selects.mjs';
+import { sessions as sizes } from './sizes.mjs';
 import { sessions as sliders } from './sliders.mjs';
 import { walk } from './walks.mjs';
 
@@ -34,23 +35,18 @@ play('what is undone in a field', fields);
 play('forms that are not right yet', forms);
 play('what scrolls in a field and around it', scrolls);
 play('sliders', sliders);
+play('sizes that change', sizes);
 
-/** Sessions that wait until we have mended what differs in them. With SEED they are played all the same. */
-const waiting = new Map([
-  [
-    150462,
-    'a field that gets the focus back from a dialog has no cursor in Chrome',
-  ],
-  [411789, 'a dialog starts at a field in closed details, which selects it'],
-]);
-const walks = () =>
-  seedsOr(1, 60)
-    .filter((seed) => isGiven || !waiting.has(seed))
-    .map((seed) => walk(seed));
+const walks = () => seedsOr(1, 60).map((seed) => walk(seed));
 /**
- * While the button is down, a field in Chrome still tells what was selected in it before it had the focus, and only tells
- * the new place once the button is released. Nobody sees that.
+ * What is selected in fields differs in two moments:
+ * - While the button is down, a field in Chrome still tells what was selected in it before it had the focus, and only tells
+ *   the new place once the button is released. Nobody sees that.
+ * - A field that gets the focus back from a dialog with fields has no cursor in Chrome, and loses what somebody types. Ours
+ *   has it where it was.
  */
-const isKnown = (what, { what: pressed }) =>
-  what.startsWith('fields:') && pressed === 'down';
+const isKnown = (what, { what: pressed }, { open }, before) =>
+  what.startsWith('fields:') &&
+  (pressed === 'down' ||
+    (before?.open.includes('dialog') && !open.includes('dialog')));
 play('somebody who goes through a page at random', walks, { isKnown });

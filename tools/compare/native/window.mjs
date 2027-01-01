@@ -20,14 +20,24 @@ export class NativeWindow {
   #waiting = [];
 
   /**
-   * `home` is the folder with what belongs to the person, see ./home.mjs, and `world` the address of a ./world.mjs. If it
-   * `isHeard`, the person uses a screen reader.
+   * `home` is the folder with what belongs to the person, see ./home.mjs, and `world` the address of a ./world.mjs. `scale`
+   * is how many pixels the window has to a point. If it `isHeard`, the person uses a screen reader.
    */
-  constructor({ program, resources, home, size, world = '', isSafe, isHeard }) {
+  constructor({
+    program,
+    resources,
+    home,
+    size,
+    world = '',
+    scale = 2,
+    isSafe,
+    isHeard,
+  }) {
     this.child = spawn(
       program,
       [
         ...[resources, home, ...size.map(String), ...VERSIONS, world],
+        `--scale=${scale}`,
         ...(isSafe ? ['--safe'] : []),
         ...(isHeard ? ['--heard'] : []),
       ],

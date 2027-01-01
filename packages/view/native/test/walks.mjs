@@ -5,7 +5,7 @@
 // - No element asks Tab to come earlier (`tabindex` above 0). None of our pages does, and after a press beside everything or
 //   in `details` Chrome has an order of its own for them.
 // - Home and End in a field first scroll what is around it.
-// - A radio button is a circle that somebody can only press inside. In Chrome its corners belong to it.
+// - `details` have no `tabindex`. With -1 Chrome goes past all that is in them.
 // - A dialog that the program leaves there after Escape closes with the next Escape in Chrome, and stays in the window.
 // - Where the program takes back what somebody writes, an element around the field hears that it is gone again.
 // - The program never selects what is in a field, which scrolls nothing in Chrome, and text areas show all of their text.
@@ -22,6 +22,8 @@ const CSS = `
   summary::before { display: none }
   details:not([open]) > :not(summary) { display: none }
   input, textarea { box-sizing: border-box }
+  /* As in ours, where nobody can press its corners. */
+  input[type='radio'] { border-radius: 50% }
   textarea { height: 90px }
   dialog { position: fixed; inset: 0; width: 320px; height: fit-content; max-width: none; max-height: 400px; box-sizing: border-box;
     margin: auto; margin-top: var(--dialog-top, auto); padding: 0; border: 1px solid #888; background: #fff; overflow: auto }
@@ -204,7 +206,9 @@ function change(r, page) {
       () => {
         const one = r.of(everything(shown.flat()));
         if (one.tag === 'label' || one.given[0]?.[1] === 'radio') return;
-        one.marks = one.marks.length > 0 ? [] : [r.mostly(MARKS)];
+        const fits = ([, [name]]) =>
+          one.tag !== 'details' || name !== 'tabindex';
+        one.marks = one.marks.length > 0 ? [] : [r.mostly(MARKS.filter(fits))];
       },
     ],
     [2, () => (page.isAsking = !page.isAsking && !page.menuAt)],
