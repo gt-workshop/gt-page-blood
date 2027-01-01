@@ -59,6 +59,92 @@ test('an untagged enum can have variants that are undefined, null and several st
   assert.match(types, /export type Value = undefined \| null \| boolean/);
 });
 
+test('an untagged enum can hold one that is numbers', async () => {
+  const { checked, fast } = await build(`
+/// js: numbers
+@derive(Copy)
+pub enum Way { Up, Down }
+/// js: untagged
+pub enum Place { Named(str), Moved(Way) }
+pub fn told(p: Place) -> str { match p { .Named(name) => name.clone(), .Moved(.Up) => "up", .Moved(.Down) => "down" } }
+pub fn all() -> Vec<Place> { [.Moved(.Up), .Named("a"), .Moved(.Down)] }`);
+  for (const program of [checked, fast]) {
+    assert.deepEqual(program.all(), [0, 'a', 1]);
+    assert.deepEqual(program.all().map(program.told), ['up', 'a', 'down']);
+  }
+});
+
+test('a value that is compared with a variant written out is only asked for its parts', async () => {
+  const { checked, fast, text } = await build(`
+@derive(Copy, Eq)
+pub struct Place { x: u32, y: u32 }
+@derive(Eq)
+pub enum Progress { Waiting, Running { job: u64, hot: bool = false }, At(Place), Named(str), Weighs(f64), Done }
+/// Somebody wrote what is equal here.
+pub enum Loud { Quiet, Level(u32) }
+impl std.Eq for Loud { fn eq(a: Self, b: Self) -> bool { (a is .Quiet | .Level(0)) == (b is .Quiet | .Level(0)) } }
+pub fn all() -> Vec<Progress> { [.Waiting, .Running { job: 3 }, .Running { job: 3, hot: true }, .At(Place { x: 2, y: 1 }), .Named("a"), .Weighs(0.5), .Done] }
+pub fn waits(p: Progress) -> bool { p == .Waiting }
+pub fn goes_on(p: Progress) -> bool { Progress.Waiting != p }
+pub fn runs(p: Progress, job: u64) -> bool { p == .Running { job } }
+pub fn is_at(p: Progress, x: u32) -> bool { p == .At(Place { x, y: 1 }) }
+pub fn is_named(p: Progress, name: str) -> bool { Progress.Named(name.clone()) == p }
+pub fn weighs(p: Progress, much: f64) -> bool { p == .Weighs(much) }
+pub fn first_waits(all: Vec<Progress>) -> bool { all[0] == .Waiting }
+pub fn is_gone(p: Option<Progress>) -> bool { p == .None }
+pub fn is_three(x: Option<u32>) -> bool { x == .Some(3) }
+pub fn levels() -> Vec<Loud> { [.Quiet, .Level(0), .Level(4)] }
+pub fn is_quiet(l: Loud) -> bool { l == .Quiet }
+pub fn is_heard(l: Loud) -> bool { l == .Level(2) }`);
+  for (const [kind, program] of Object.entries({ checked, fast })) {
+    const all = program.all();
+    const which = (is) => all.flatMap((p, i) => (is(p) ? [i] : []));
+    assert.deepEqual(which(program.waits), [0], kind);
+    assert.deepEqual(which(program.goesOn), [1, 2, 3, 4, 5, 6], kind);
+    assert.deepEqual(
+      which((p) => program.runs(p, 3)),
+      [1],
+      kind
+    );
+    assert.deepEqual(
+      which((p) => program.runs(p, 4)),
+      [],
+      kind
+    );
+    assert.deepEqual(
+      [1, 2].map((x) => which((p) => program.isAt(p, x))),
+      [[], [3]],
+      kind
+    );
+    assert.deepEqual(
+      ['a', 'Done'].map((name) => which((p) => program.isNamed(p, name))),
+      [[4], []],
+      kind
+    );
+    assert.deepEqual(
+      [0.5, 0, NaN].map((much) => which((p) => program.weighs(p, much))),
+      [[5], [], []],
+      kind
+    );
+    assert.equal(program.firstWaits(all), true, kind);
+    assert.deepEqual([undefined, all[0]].map(program.isGone), [true, false]);
+    assert.deepEqual([undefined, 3, 4].map(program.isThree), [
+      false,
+      true,
+      false,
+    ]);
+    const levels = program.levels();
+    assert.deepEqual(levels.map(program.isQuiet), [true, true, false], kind);
+    assert.deepEqual(levels.map(program.isHeard), [false, false, true], kind);
+  }
+  assert.match(text, /function waits\(p\) \{\s*return p === "Waiting";/);
+  assert.match(
+    text,
+    /p\.\$ === "Running" && p\.job === job && p\.hot === false/
+  );
+  assert.match(text, /p\.\$ === "Weighs" && p\._0 === much/);
+});
+
 test('an enum can be numbers, and a match on many of them is a switch', async () => {
   const { checked, fast, text, types } = await build(`
 /// js: numbers

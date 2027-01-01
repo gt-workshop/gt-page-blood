@@ -4,6 +4,7 @@ import { globSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { chromium, type Browser, type Page } from 'playwright-core';
+import { CHROME } from '../../../tools/bloodjs/test/chrome.mts';
 import { dist } from '../build/folders.ts';
 import { styles } from '../compare/styles.ts';
 import { answered, DOCUMENT, visit } from './visit.ts';
@@ -17,7 +18,7 @@ const graders = globSync('*.js', { cwd: assets }).filter((file) =>
 const { origin } = await visit('page');
 let browser: Browser;
 before(async () => {
-  browser = await chromium.launch({ channel: 'chrome' });
+  browser = await chromium.launch({ executablePath: CHROME });
 });
 after(() => browser.close());
 

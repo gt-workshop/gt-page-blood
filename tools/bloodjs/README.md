@@ -5,6 +5,7 @@ Our Blood to JavaScript compiler. Official Blood has no JavaScript output, so gt
 ```sh
 tools/bloodjs/bloodjs build npm --emit js --fast -o npm/build   # the first run builds the compiler
 tools/bloodjs/bloodjs --test                                    # the backend's own tests
+tools/bloodjs/bloodjs --test later docs                         # those in later_tests.blood and docs_tests.blood
 node --test 'tools/bloodjs/test/*.test.mjs'                     # programs built both ways and run
 ```
 
@@ -15,16 +16,41 @@ It is the official compiler at a pinned commit with one more backend laid over i
 - `js/` is the backend, the namespace `blood.js`. It lowers checked Blood to JavaScript syntax trees, tidies them (`tidy.blood`, `shorten.blood`) and prints one ES module per namespace with its declarations (`types.blood`). `runtime.blood` and `fast.blood` hold the small runtime it writes beside them. A new function there needs a line in `acts.blood`, which says whether a call may go when nobody uses its value.
 - `driver/` is the `blood build --emit js` command.
 - `upstream.patch` changes the few official files that need to know about the command.
-- `bloodjs` fetches the commit, adds all of this and caches the build by the hash of its sources. Edit a file and run it again to rebuild: it builds in one checkout that stays, so only what changed is compiled. Several can start at once: one builds and the others wait for it.
+- `bloodjs` fetches the commit, adds all of this and caches the build by the hash of its sources. Edit a file and run it again to rebuild: it builds in one checkout that stays and with a store of its own, so only what changed is compiled. The first build takes about ten minutes of processor time and 14 GB, one after a change 15 seconds to 4 minutes and 5 to 13 GB, depending on how many files use what changed. Several can start at once: one builds and the others wait for it.
 - `kept.mjs` runs each build of a program, or copies what an equal one has made before. At most four run at a time on a computer, fewer with less than 16 GB of memory.
 
-A workspace keeps what was checked for all compilers with the same commit and the same `upstream.patch`. After a change to these two, the next build of each workspace checks everything again, which takes about a minute and 3 GB. A change to `js/` costs nothing like that.
+What was checked of a workspace is kept in `~/.cache/gt-page/checked`, for all compilers with the same commit and the same `upstream.patch`. After a change to these two, the next build of each workspace checks everything again, which takes about a minute and 3 GB. A change to `js/` costs nothing like that. Blood's own store holds 10 GB for the whole computer, which large native builds fill within minutes, so neither this nor the compiler is in it.
 
 ## Checked and fast builds
 
 A plain `--emit js` build behaves like native Blood: arithmetic that overflows and indexes out of range stop the program, and text offsets count UTF-8 bytes. Use it for tests.
 
 `--fast` is for code that ships. It prints JavaScript's own operators and unchecked indexes, and text offsets count UTF-16 units, as JavaScript's own do. Code for both builds steps through text with the `chars` package instead of assuming the width of a character.
+
+A `u64` has to stay below 2^53 there, as lengths and counts do. An `i64` is exact in both builds, which times in nanoseconds need, but each operation on one is a call. In a loop that runs often, use `i32`.
+
+A failure has no stack in a fast build. Programs expect it, and V8 would take a microsecond to write the stack down. A checked build shows where it began.
+
+## Values in JavaScript
+
+| Blood                 | JavaScript                                                                                                                                       |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| a struct              | An object, with names in camel case.                                                                                                             |
+| a variant of an enum  | Its name as text. One that holds something is `{ $: "Local", .. }`.                                                                              |
+| `Option`              | The value or `undefined`.                                                                                                                        |
+| `Result`              | `{ $: "Ok", value }` or `{ $: "Err", error }`.                                                                                                   |
+| a failure             | An exception, unless what calls it says right there what to do when nothing was found.                                                           |
+| `std.Ordering`        | -1, 0 or 1, as JavaScript's `sort` wants it.                                                                                                     |
+| `Vec`, arrays, tuples | An array.                                                                                                                                        |
+| `Map`, `Set`          | JavaScript's own. See below.                                                                                                                     |
+| `i64`, `u64`          | A number. One past 2^53 is a BigInt.                                                                                                             |
+| a `mut` borrow        | The struct, list or map itself. What JavaScript copies, such as a number, a text or a `Copy` struct, is lent in an object with the value in `v`. |
+
+Looking something up costs no exception: `m.get(key) ?? 0` prints just that, and so do `text.find(word) ?? 0`, `list.pop() ?? { return }` and a `catch` of `std.NotFound` around one such call. Your own functions that can fail do throw, so let one that often finds nothing give an `Option`.
+
+Code that ships has shorter names where nobody can tell. A struct or an enum that no other JavaScript looks into gets a letter for each field and a number for each variant. Others look into what the entry takes and gives and into what a binding hands on, and into all that is in these. To keep that little, build the function that a page starts with, `page.main`, and not the whole namespace `page`, whose exports are for everyone. The compiler doesn't see code that imports the module of another package from the same folder. To make or read a struct of that package, build it by itself too and import that. A binding as plain as `#0`, `#1(#0)` or `#0.name = #1` only passes on what it gets, and the compiler sees that. Any other that does the same says so, and then its types stay short: `js.expr("#0.add(#1)", opaque: true)`.
+
+`Map.remove` moves the last entry into the gap, which JavaScript's `Map` can't do. So when a program walks over maps of one type and calls `.remove` on one, all maps of that type get a table of Blood's, which is larger and slower. `.shift_remove` keeps the order of the others, and the map stays JavaScript's own.
 
 ## Code that loads later
 
@@ -68,18 +94,18 @@ Each module comes with a `.d.ts` file that says all the Blood code knows: names 
 
 A few lines in a `///` comment speak to this compiler. The declarations leave them out.
 
-| Line                                            | On                           | Says                                                                                                                                               |
-| ----------------------------------------------- | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `js: Math.hypot(#0, #1)`                        | a function                   | The JavaScript that stands for a call in a fast build. `#0` is the first argument. Start the code with `!` when it does more than compute a value. |
-| `js: options`                                   | a struct                     | A caller builds it one field at a time, so its fields aren't `readonly` but the lists in them are.                                                 |
-| `js: readonly`                                  | a struct or an enum          | Callers only read it.                                                                                                                              |
-| `js: camel`, `kebab`, `snake`, `lower`, `upper` | an enum                      | How its variants are spelled.                                                                                                                      |
-| `js: untagged`                                  | an enum                      | A value is what its variant holds, with no tag.                                                                                                    |
-| `js: undefined`, `js: null`                     | a variant                    | What this variant of an untagged enum is.                                                                                                          |
-| `js: numbers`                                   | an enum                      | Its variants are 0, 1, 2 and so on. One that holds something is an object with its number in `$`.                                                  |
-| `ts: Set<#0>`                                   | a type                       | The TypeScript type it stands for. `#0` is its first type argument.                                                                                |
-| `ts: 10`                                        | a field                      | The type of this field.                                                                                                                            |
-| `args: text, listener(event)`                   | a field, a variant or a type | Names for the parameters of the function it holds.                                                                                                 |
+| Line                                            | On                           | Says                                                                                                                                                                                           |
+| ----------------------------------------------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `js: Math.hypot(#0, #1)`                        | a function                   | The JavaScript that stands for a call in a fast build. `#0` is the first argument. Start the code with `!` when it does more than compute a value, and put a negation in parentheses: `(!#0)`. |
+| `js: options`                                   | a struct                     | A caller builds it one field at a time, so its fields aren't `readonly` but the lists in them are.                                                                                             |
+| `js: readonly`                                  | a struct or an enum          | Callers only read it.                                                                                                                                                                          |
+| `js: camel`, `kebab`, `snake`, `lower`, `upper` | an enum                      | How its variants are spelled.                                                                                                                                                                  |
+| `js: untagged`                                  | an enum                      | A value is what its variant holds, with no tag.                                                                                                                                                |
+| `js: undefined`, `js: null`                     | a variant                    | What this variant of an untagged enum is.                                                                                                                                                      |
+| `js: numbers`                                   | an enum                      | Its variants are 0, 1, 2 and so on. One that holds something is an object with its number in `$`.                                                                                              |
+| `ts: Set<#0>`                                   | a type                       | The TypeScript type it stands for. `#0` is its first type argument.                                                                                                                            |
+| `ts: 10`                                        | a field                      | The type of this field.                                                                                                                                                                        |
+| `args: text, listener(event)`                   | a field, a variant or a type | Names for the parameters of the function it holds.                                                                                                                                             |
 
 ```blood
 /// Where `part` comes next in `text`, or `NONE`.
