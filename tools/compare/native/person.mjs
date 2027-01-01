@@ -401,6 +401,10 @@ export function person({ open, keep, world, size }) {
       await window.ask({ size: [width, height] });
       await after(options);
     },
+    /** Scrolls elements so far, see ./random.mjs. */
+    async scrollTo(elements) {
+      await window.ask({ scroll: elements });
+    },
     wait: (ms) => pass(ms),
     async sleep(ms, options) {
       world.time.now += ms;

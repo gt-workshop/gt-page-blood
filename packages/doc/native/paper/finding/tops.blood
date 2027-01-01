@@ -1,33 +1,67 @@
-/// How far down many positions are, for what stands beside the text. One walk over the blocks finds all of them.
+/// How far down many positions are, for what stands beside the text.
 namespace doc.native.paper
 
-/// The top of the letter after each of these positions, counted from the top of the paper. Between two blocks that is the top
-/// of the second one. The positions have to be in order. In a text that nobody has laid out yet, this is a guess.
-pub fn Paper.tops(s: Paper, positions: Vec<u64>) -> Vec<f64> {
-    let out: Vec<f64> = []
-    tops_in(s.bench, s.root, s.root.at, 0, positions, mut out)
-    while out.len() < positions.len() { out.push(s.height()) }
-    out
+/// The top of the letter after each of some positions, counted from the top of the paper. Between two blocks that is the top
+/// of the second one. In a text that nobody has laid out yet, it is a guess.
+pub struct Tops {
+    /// They are in order.
+    pub positions: Vec<u64>
+    pub all: Vec<f64> = []
+    /// Where the outermost blocks were when this was found out, and how often something in the paper had changed its height.
+    priv blocks: Vec<Stand> = []
+    priv shifts: u32 = 0
 }
-/// Goes on with the positions that are in this block, whose content starts at `start`. Those before them are in `out`.
-priv fn tops_in(t: Bench, b: Block, at: paint.Rect, start: u64, positions: Vec<u64>, mut out: Vec<f64>) {
-    for c in b.inside {
-        if out.len() == positions.len() { return }
-        let (place, first) = (c.at.moved(at.x, at.y), start + c.from)
-        while out.len() < positions.len() && positions[out.len()] <= first { out.push(place.y) }
-        if out.len() == positions.len() || positions[out.len()] >= first + c.size { continue }
-        if c.is_whole() { tops_in_text(t, c, place, first + 1, positions, mut out) } else { tops_in(t, c, place, first + 1, positions, mut out) }
+@derive(Copy)
+priv struct Stand { top: f64, height: f64 }
+
+/// One walk over the blocks finds all of them.
+pub fn Paper.tops(s: Paper, move positions: Vec<u64>) -> Tops {
+    let t = Tops { positions }
+    s.follow_tops(mut t)
+    t
+}
+/// Finds them again after blocks have got another height, in the same document. Most blocks only go up or down for that, and
+/// take their positions along, so this costs hardly anything in a long document.
+pub fn Paper.follow_tops(s: Paper, mut t: Tops) {
+    let (x, y) = (s.root.at.x, s.root.at.y)
+    let is_new = t.blocks.len() != s.root.inside.len()
+    let (all, blocks): (Vec<f64>, Vec<Stand>) = ([], [])
+    let (next, end, bottom) = (0u64, 0u64, y)
+    for k in 0..s.root.inside.len() {
+        let b: view Block = s.root.inside[k]
+        let (from, now) = (next, Stand { top: y + b.at.y, height: b.at.h })
+        end = b.from + b.size
+        bottom = now.top + now.height
+        while next < t.positions.len() && t.positions[next] < end { next += 1 }
+        blocks.push(now)
+        if from == next { continue }
+        if is_new || b.shift > t.shifts || t.blocks[k].height != now.height {
+            tops_in(s.bench, b, b.at.moved(x, y), b.from, t.positions[0..next], mut all)
+        } else { for i in from..next { all.push(t.all[i] + now.top - t.blocks[k].top) } }
     }
     // Behind the last block there is only the lower edge of that.
-    let (bottom, end) = if b.inside.is_empty() { (at.y, start) } else {
-        let last: view Block = b.inside[b.inside.len() - 1]
-        (at.y + last.at.bottom(), start + last.from + last.size)
-    }
-    while out.len() < positions.len() && positions[out.len()] <= end { out.push(bottom) }
+    while all.len() < t.positions.len() { all.push(if t.positions[all.len()] <= end { bottom } else { s.height() }) }
+    t.all = move all
+    t.blocks = move blocks
+    t.shifts = s.bench.shifts
 }
-priv fn tops_in_text(t: Bench, b: Block, at: paint.Rect, start: u64, positions: Vec<u64>, mut out: Vec<f64>) {
+
+/// Goes on with the positions from the start of a block to its end. Those before them are in `out`.
+priv fn tops_in(t: Bench, b: Block, at: paint.Rect, start: u64, positions: [u64], mut out: Vec<f64>) {
+    while out.len() < positions.len && positions[out.len()] <= start { out.push(at.y) }
+    if out.len() == positions.len || positions[out.len()] >= start + b.size { return }
+    if b.is_whole() { return tops_in_text(t, b, at, start + 1, positions, mut out) }
+    let (bottom, end) = (at.y, start + 1)
+    for c in b.inside {
+        tops_in(t, c, c.at.moved(at.x, at.y), start + 1 + c.from, positions, mut out)
+        bottom = at.y + c.at.bottom()
+        end = start + 1 + c.from + c.size
+    }
+    while out.len() < positions.len && positions[out.len()] <= end { out.push(bottom) }
+}
+priv fn tops_in_text(t: Bench, b: Block, at: paint.Rect, start: u64, positions: [u64], mut out: Vec<f64>) {
     let body = t.bodies.get(b.id)
-    while out.len() < positions.len() && positions[out.len()] <= start + b.size - 2 {
+    while out.len() < positions.len && positions[out.len()] <= start + b.size - 2 {
         let offset = positions[out.len()] - start
         let cursor: Option<paint.Rect> = if body is .Some(d) { d.cursor(at, offset, .After) } else { .None }
         out.push(if cursor is .Some(r) { r.y } else { at.y + at.h * offset.to_f64() / b.size.to_f64() })
