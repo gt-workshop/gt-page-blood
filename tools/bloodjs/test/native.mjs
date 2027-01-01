@@ -36,11 +36,11 @@ pub fn main() -> () needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoErr
 export function native(source, uses = [], flags = []) {
   const cwd = mkdtempSync(join(tmpdir(), 'native-'));
   after(() => rmSync(cwd, { recursive: true }));
-  const { members, deps } = copyPackages(uses, cwd);
+  const { members, deps } = copyPackages(uses, cwd, '[.Scheduler]');
   mkdirSync(join(cwd, 'demo'));
   for (const [name, text] of Object.entries({
     'workspace.blood': workspaceOf(['demo', ...members]),
-    'demo/package.blood': `Package { name: "demo", caps: [.Fs, .Stdio, .Env, .Clock], deps: [${deps}] }\n`,
+    'demo/package.blood': `Package { name: "demo", caps: [.Fs, .Stdio, .Env, .Clock, .Scheduler], deps: [${deps}] }\n`,
     'demo/demo.blood': `namespace demo\n${source}`,
     'demo/main.blood': main,
   }))
