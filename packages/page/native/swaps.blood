@@ -1,0 +1,121 @@
+/// What a Mac puts in the place of something that somebody has just typed, in the document and in fields: the text for which they
+/// have a shortcut, and printed quotes and dashes, see [[spelling.Swap]]. A text is only offered, in a bubble below the word.
+/// Whatever somebody does next takes that away, which is a yes if they have gone on behind the word.
+///
+/// Chromium does this in `render_widget_host_view_cocoa.mm`, and Electron has changed what counts as a yes.
+namespace page.native
+
+/// What the system would put somewhere.
+struct Offered {
+    /// Where somebody was when it was offered. Anything else ends the offer.
+    then: Writing
+    /// What would go, as a part of that place, and its text.
+    at: spelling.Part
+    word: str
+    with: str
+    /// Where somebody saw the cursor, in points of the window.
+    place: paint.Rect
+    /// Whether the bubble is there.
+    is_shown: bool = false
+}
+/// Where somebody writes, and what is around the cursor.
+@derive(Eq)
+priv struct Writing {
+    /// The field, or [[view.NOWHERE]] in the document. That is another one with other content.
+    field: u32
+    id: str
+    generation: u32
+    /// What is selected.
+    at: spelling.Part
+    near: spelling.Near
+}
+
+/// Ends an offer once somebody has gone on, and puts in what it was about if that is a yes. Then it looks at what somebody has
+/// just typed. Says whether the text is another one now.
+fn Paper.swap_typed(
+    mut p: Paper, mut desk: view.native.Desk<page.State, page.Msg, page.Job>, mut screen: view.native.Screen
+) -> bool needs { lines.Measure, OwnMenu, spelling.Checker } {
+    let has_typed = std.mem.replace(mut screen.has_typed, false)
+    if p.offered is .None && !has_typed { return false }
+    let now = p.writing(desk.state, screen)
+    if move p.offered.take() is .Some(o) {
+        let own = screen.window.ui.host_handle()
+        let said: Option<bool> = if o.is_shown { OwnMenu.said(own) } else { .None }
+        if said is .None && now is .Some(w) && w == o.then {
+            p.offered = .Some(move o)
+            return false
+        }
+        let is_wanted = said ?? (!o.is_shown || OwnMenu.withdraw(own))
+        if is_wanted && now is .Some(w) && p.still_fits(desk.state, screen, o, w) {
+            p.put_in(mut desk, mut screen, w, o.at, o.with)
+            // The system looks at what was typed when that is there.
+            screen.has_typed = has_typed
+            return true
+        }
+    }
+    let .Some(w) = now else { return false }
+    has_typed && w.at.from == w.at.to && p.look_at_typed(mut desk, mut screen, w)
+}
+priv fn Paper.look_at_typed(
+    mut p: Paper, mut desk: view.native.Desk<page.State, page.Msg, page.Job>, mut screen: view.native.Screen, w: Writing
+) -> bool needs { lines.Measure, spelling.Checker } {
+    // Nobody can offer anything before the window has shown where the cursor is.
+    let .Some(place) = screen.writes_at else { return false }
+    for s in w.near.swaps(w.field == view.NOWHERE || screen.takes_signs()) {
+        let word = w.near.text[s.at.from..s.at.to].clone()
+        let from = w.at.to + s.at.from - w.near.at.to
+        let at = spelling.Part { from, to: from + word.len() }
+        // In the document something else can stand in it, which the system sees as if it weren't there.
+        if p.near(desk.state, screen, w, at) is .Some(n) && n.part() == word {
+            if s.is_sign {
+                p.put_in(mut desk, mut screen, w, at, s.with)
+                screen.has_typed = true
+                return true
+            }
+            p.offered = .Some(Offered { then: w.clone(), at, word, with: s.with.clone(), place })
+        }
+    }
+    false
+}
+/// Whether an offer goes in with what there is now. Who has gone on has to be behind the word, and that has to be there still.
+priv fn Paper.still_fits(
+    p: Paper, s: page.State, screen: view.native.Screen, o: Offered, now: Writing
+) -> bool needs { spelling.Checker } {
+    if !now.is_beside(o.then) || now != o.then && (now.at.from != now.at.to || now.at.to <= o.at.to) { return false }
+    let .Some(n) = p.near(s, screen, now, o.at) else { return false }
+    n.part() == o.word && !n.goes_on()
+}
+priv fn Writing.is_beside(w: Writing, other: Writing) -> bool { w.field == other.field && w.id == other.id && w.generation == other.generation }
+
+priv fn Paper.writing(p: Paper, s: page.State, screen: view.native.Screen) -> Option<Writing> {
+    if screen.written() is .Some(at) { return .Some(Writing { field: screen.focus.at, id: "", generation: 0, at, near: screen.near(at)? }) }
+    if !s.editor.has_focus { return .None }
+    let v = p.view?
+    let at = v.written()?
+    let near = v.near(s.editor.open?.pool, at)?
+    .Some(Writing { field: view.NOWHERE, id: p.id.clone(), generation: p.generation, at, near })
+}
+/// Another part of the same place with what is around it.
+priv fn Paper.near(p: Paper, s: page.State, screen: view.native.Screen, w: Writing, at: spelling.Part) -> Option<spelling.Near> {
+    if w.field != view.NOWHERE { return screen.near(at) }
+    p.view?.near(s.editor.open?.pool, at)
+}
+priv fn Paper.put_in(
+    mut p: Paper, mut desk: view.native.Desk<page.State, page.Msg, page.Job>, mut screen: view.native.Screen, w: Writing
+    at: spelling.Part, with: str
+) needs { lines.Measure } {
+    if w.field != view.NOWHERE { return screen.swap(at, with) }
+    let _ = p.use_view(mut desk, mut screen) { mut v, mut pool, _ => v.swap(mut pool, at, with) }
+}
+
+/// Lets somebody see what was offered since the last picture, where the cursor was then.
+fn Paper.show_offer(mut p: Paper, screen: view.native.Screen) needs { OwnMenu } {
+    let .Some(o) = p.offered.take() else { return }
+    if !o.is_shown {
+        let (z, at) = (screen.window.zoom, o.place)
+        let (x, y) = (std.f64.floor(at.x * z), std.f64.floor(at.y * z))
+        OwnMenu.suggest(screen.window.ui.host_handle(), Suggestion { with: o.with.clone(), at: paint.between(x, y, x + 1.0, std.f64.ceil(at.bottom() * z)) })
+        o.is_shown = true
+    }
+    p.offered = .Some(move o)
+}

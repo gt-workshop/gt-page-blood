@@ -7,7 +7,10 @@ import { open, start } from './browsers.mjs';
 import { bundle } from './build.mjs';
 import { Both, Broken, use } from './person.mjs';
 
-const names = (process.env.BROWSERS ?? 'chrome').split(',');
+const { BROWSERS, CI } = process.env;
+/** GitHub plays all of these in each check. That takes minutes, so elsewhere it's Chrome alone. */
+const usual = CI ? 'chrome,android,firefox,webkit,iphone' : 'chrome';
+const names = (BROWSERS ?? usual).split(',');
 /** What people do everywhere, and what they only do in some browsers. Chrome alone lets a test use an input method. */
 const DEEDS =
   'type,type,type,key,key,key,key,click,click,copy,paste,drag,move,drop,insert,correct,format,mark,allow'.split(

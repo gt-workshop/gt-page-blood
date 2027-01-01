@@ -21,7 +21,8 @@ pub fn play(mut r: std.rand.Rng, steps: u64, given: str) needs { twins.Out } {
             twins.Out.step("another tree")
             let css = if given.is_empty() { random_sheet(mut r) } else { parts[1].clone() }
             let sheet = read([File { name: "a.css", text: css }]) catch { e => return twins.Out.say("problem", "$e") }
-            let window = Window { width: [390.0f64, 820.0, 1440.0][r.below(3)], height: 800.0 }
+            let contrast = if step % 24 == 0 { Contrast {} } else { NIGHT }
+            let window = Window { width: [390.0f64, 820.0, 1440.0][r.below(3)], height: 800.0, contrast }
             let tree = view.draw<u32>({ mut v => if given.is_empty() { random_tree(mut r, mut v, 3) } else { classed_tree(mut r, mut v, classes, 4) } })
             s = Shown { page: Page.new(move sheet), window, tree: move tree }
             s.look(Now {})

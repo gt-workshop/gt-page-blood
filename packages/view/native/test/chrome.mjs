@@ -1,7 +1,7 @@
 // Plays sessions in Chrome with the same program in a page, and says what it shows after every step. See sessions.mjs for
 // what a session is.
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -35,18 +35,42 @@ function buildPage() {
   return built;
 }
 
-/** Opens Chrome as it is on a screen with two pixels to a CSS pixel, where scrolling isn't animated. */
-export async function openChrome() {
+const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+/**
+ * What starts a Chrome whose bars stay, as on every system but a Mac with a trackpad. That takes a setting as an argument,
+ * which counts for nobody else. Playwright refuses it, so a script adds it. Chrome also takes its value for an address, which
+ * it can't find then.
+ */
+function withBars() {
+  if (process.platform !== 'darwin') return { channel: 'chrome' };
+  const executablePath = join(buildPage(), 'chrome.sh');
+  writeFileSync(
+    executablePath,
+    `#!/bin/sh
+exec '${CHROME}' -AppleShowScrollBars Always '--host-resolver-rules=MAP * ~NOTFOUND' "$@"
+`,
+    { mode: 0o755 }
+  );
+  return { executablePath };
+}
+
+/**
+ * Opens Chrome as it is on a screen with two pixels to a CSS pixel, where scrolling isn't animated. It has no bars unless
+ * they should stay.
+ */
+export async function openChrome({ bars = false } = {}) {
   const dir = buildPage();
   const { chromium } = createRequire(join(root, 'apps/desktop/package.json'))(
     'playwright-core'
   );
   const browser = await chromium.launch({
-    channel: 'chrome',
+    // Playwright hides the bars by itself, and would take out the same argument of ours too.
+    ...(bars
+      ? { ...withBars(), ignoreDefaultArgs: ['--hide-scrollbars'] }
+      : { channel: 'chrome' }),
     args: [
       '--force-device-scale-factor=2',
       '--window-size=1200,1000',
-      '--hide-scrollbars',
       '--disable-smooth-scrolling',
     ],
   });
@@ -91,8 +115,10 @@ async function openPage(context) {
       const seen = [];
       const mouse = { x: 0, y: 0, clicks: 1, pressed: 0 };
       for (const step of session.steps) {
-        await act(page, devtools, step, mouse);
+        const isPicture = step.kind === 'picture';
+        if (!isPicture) await act(page, devtools, step, mouse);
         seen.push(await page.evaluate(look));
+        if (isPicture) seen.at(-1).picture = await takePicture(devtools);
         if (problems.length > 0)
           throw new Error(`The page failed: ${problems.join('; ')}`);
         if (!(await goesOn(seen.at(-1), seen.length - 1))) break;
@@ -111,6 +137,14 @@ const resize = (devtools, { width, height }) =>
     deviceScaleFactor: 0,
     mobile: false,
   });
+
+async function takePicture(devtools) {
+  const { data } = await devtools.send('Page.captureScreenshot', {
+    format: 'png',
+    optimizeForSpeed: true,
+  });
+  return Buffer.from(data, 'base64');
+}
 
 const point = (devtools, type, at, more) =>
   devtools.send('Input.dispatchMouseEvent', {
@@ -318,6 +352,10 @@ async function look() {
       !/^(checkbox|radio|range|file|hidden|button|submit|reset|color)$/.test(
         e.type
       ));
+  const isInField = () => {
+    const { isCollapsed, anchorNode, anchorOffset } = getSelection();
+    return isCollapsed && isField(anchorNode?.childNodes[anchorOffset]);
+  };
   const saysAll = () =>
     ![...document.querySelectorAll('input, select, textarea, [alt]')].some(
       (e) => getSelection().containsNode(e, true)
@@ -370,13 +408,9 @@ async function look() {
       .sort(),
     places,
     fields,
-    // What is selected on the page. A field says that by itself, and for the page that is a place without a length. Only a
+    // What is selected on the page. A field says that by itself, and for the page that is the place before the field. Only a
     // copy has what the controls say in between.
-    selected: getSelection().isCollapsed
-      ? ''
-      : saysAll()
-        ? String(getSelection())
-        : null,
+    selected: isInField() ? '' : saysAll() ? String(getSelection()) : null,
     copied: window.copied ?? null,
     markup: window.markup ?? '',
     scrolled,

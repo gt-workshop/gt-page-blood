@@ -344,6 +344,25 @@ test('a rule that calls itself without an end fails', () => {
     assert.deepEqual(answer(source, text), { trouble: 'Failed' }, source);
 });
 
+// The original only stops these by the time, and takes up to two gigabytes until then.
+test('a rule can only hold so much, even when no time goes by', () => {
+  const names = `Array.from({ length: 30000 }, (_, i) => 'v' + i).join()`;
+  for (const body of [
+    'while (true) a.push(b.slice())',
+    'while (true) a.push((() => [...b])())',
+    'while (true) a.push(((...all) => all)(...b))',
+    `Function('const a = []; let ' + ${names} + '; while (true) a.push(() => eval())')()`,
+    `Function('let ' + ${names} + ';' + '() => eval(); '.repeat(4000))()`,
+  ]) {
+    const source = `function detect() { const a = [], b = Array(50000).fill(1.5); ${body} }`;
+    assert.throws(
+      () => builds.fast.rule.detect(source, '', { ...world, now: () => 0 }),
+      { type: 'script.rule.Trouble', value: 'Limit' },
+      body
+    );
+  }
+});
+
 test('the native program answers the same', () => {
   const code = `
 /// A world where time goes on with every look at the clock, however busy the computer is.

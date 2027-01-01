@@ -30,6 +30,8 @@ test('the patches fit the ui of this version of Blood', (t) => {
       shell + readFileSync(join(dir, 'ui/ui', file), 'utf8'),
       /scale_milli > 5000uLL[^]*scale_milli > 5000uLL/
     );
+  const shared = readFileSync(join(dir, 'ui/ui/ui_clips.h'), 'utf8');
+  assert.match(shared, /TextRun ui_scaled_run\(/);
   const windows = (file) => readFileSync(join(dir, 'ui/ui/win', file), 'utf8');
   assert.match(windows('d3d12_win.c'), /static void css\(/);
   assert.match(windows('d3d12_win.c'), /ui_text_is_full\(/);
