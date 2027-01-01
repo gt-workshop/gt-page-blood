@@ -1,7 +1,7 @@
 // Editors and checks of somebody's own in Chrome, which the original made and ours uses.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildFast, library, workspace } from '../../test/program.mjs';
+import { buildFast, workspace } from '../../test/program.mjs';
 import { chrome } from './chrome.mjs';
 
 const demo = workspace(
@@ -35,7 +35,7 @@ pub fn rules() -> Answer needs { std.tasks.Tasks } {
     }
 }
 `,
-  [...library, 'js', 'library.web']
+  ['library.web']
 );
 const { open } = await chrome(
   `export { changeBuild } from './remix/revisions.ts';

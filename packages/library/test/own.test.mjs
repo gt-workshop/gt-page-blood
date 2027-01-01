@@ -8,7 +8,6 @@ import {
 import { parseRule, ruleLimits } from '../../../apps/page/src/remix/rules.ts';
 import { ruleStorageErrors } from '../../../apps/page/src/remix/errors.ts';
 import { both } from './both.mjs';
-import { library } from './program.mjs';
 import { chance, pick, random, seed, some } from './random.mjs';
 
 const [ask, askNatively] = await both(
@@ -54,7 +53,7 @@ fn change(what: str, now: library.OwnEditor) -> Option<library.OwnEditor> needs 
     }
 }
 `,
-  library
+  ['library']
 );
 
 const ids = ['one', 'two', ''];
