@@ -26,7 +26,11 @@ const EXCUSED = {
 
 // The JavaScript tests in these compare a window of ours with Chrome on a Mac. Other systems have other fonts, keys and rules
 // for the mouse.
-const ON_A_MAC = ['packages/doc/native/', 'packages/fields/'];
+const ON_A_MAC = [
+  'packages/doc/native/',
+  'packages/fields/',
+  'packages/view/native/',
+];
 const needsMac = (path) => ON_A_MAC.some((folder) => path.startsWith(folder));
 const isMac = process.platform === 'darwin';
 

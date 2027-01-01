@@ -1,0 +1,181 @@
+/// Somebody who reads the comments beside a Google Doc and writes some.
+namespace page.google.comments
+
+/// A Google that has these comments, and lets the person write some or not. It agrees to all that they want and changes nothing.
+/// The first tab of its documents is about the ocean.
+priv layer Talk(all: str, can_comment: bool): host.Net {
+    fn send(move request: host.Request) -> host.Response fails { host.NoAnswer } {
+        if request.method is .Get && request.url.contains("/comments?") { return host.Response { status: 200, body: all.replace("'", "\"") } }
+        let text = provide { page.google.Drive } { host.Net.send(move request)?.body }
+        let parts = text.replace("\"canComment\":true", "\"canComment\":$can_comment").splitn("River", 2)
+        host.Response { status: 200, body: std.text.join(parts, "Ocean") }
+    }
+}
+/// What Ada asked and somebody answered, the other way round, and something that is done.
+priv fn talk() -> str {
+    let first = written("a", "Ada", "Why?", ",'quotedFileContent':{'value':'Ocean'},'replies':[${written("r", "Ben", "Because.", "")}]")
+    let second = written("b", "Ben", "When?", ",'quotedFileContent':{'value':'River'},'replies':[${written("s", "Ada", "Soon.", "")}]")
+    let third = written("c", "", "Good.", ",'resolved':true,'createdTime':'2026-12-01T10:00:00.000Z'")
+    "{'comments':[$first,$second,$third]}"
+}
+priv fn written(id: str, author: str, text: str, more: str) -> str {
+    "{'id':'$id','content':'$text','author':{'displayName':'$author','me':${author == "Ada"}}$more}"
+}
+priv const OPEN: str = "OceanAdaWhy?EditDeleteBenBecause.ReplyResolve | RiverBenWhen?AdaSoon.EditDeleteReplyResolve"
+
+/// Opens a document and the panel beside it.
+priv fn opens_panel() -> page.Person needs { google.SignIn, page.Desk, library.Store } {
+    let p = page.open_page(1280.0)
+    page.google.opens(mut p)
+    p.tell(tell(.Toggle))
+    page.google.work(mut p)
+    let _ = p.asks()
+    p
+}
+/// What is on its way to Google.
+priv fn posting(p: page.Person) -> Option<google.Deed> { p.s.google.docs.threads.posting.clone() }
+/// Lets Google have other comments.
+priv fn now_has(mut p: page.Person, all: Vec<google.Thread>) needs { page.Desk, library.Store } {
+    p.s.google.docs.threads.all = .Some(all.clone())
+    p.tell(.Nothing)
+}
+priv fn enter(held: view.Held) -> view.Key { view.Key { key: "Enter", held } }
+
+test "the open comments come first, and the resolved ones once somebody asks for them" {
+    provide { page.Desk, library.Store.Brief([]) } { provide { page.google.Ada, Talk(talk(), true) } {
+        let p = opens_panel()
+        assert p.reads("thread") == OPEN && !p.html().contains("<time") && p.press(" ${google.SHOW_RESOLVED} (1)")
+        assert p.reads("thread").starts_with("$OPEN | ResolvedAnonymous") && p.reads("thread").ends_with("Good.Reopen")
+        assert p.html().contains("<time datetime=\"2026-12-01T10:00:00.000Z\">") && p.press(" ${google.HIDE_RESOLVED} (1)")
+        assert p.reads("thread") == OPEN && p.press(google.CLOSE_COMMENTS) && !p.sees("google-comments")
+    } }
+}
+
+test "a reply goes out with ⌘ and Enter, and nothing else can be done with the comments until then" {
+    provide { page.Desk, library.Store.Brief([]) } { provide { page.google.Ada, Talk(talk(), true) } {
+        let p = opens_panel()
+        assert p.press(google.REPLY) && p.asks() == "focus $FIELD" && p.reads("comment-form") == "CancelReply"
+        for class in ["add-comment", "comment-actions", "comment-edit"] { assert !p.sees(class) }
+        // There is nothing to post yet.
+        assert p.keys(FIELD, enter(.{ meta: true })) && posting(p) is .None && p.types(google.WRITE_REPLY, " Thanks ")
+        assert p.keys(FIELD, enter(.{})) && posting(p) is .None && p.keys(FIELD, enter(.{ ctrl: true }))
+        assert posting(p) == .Some(.Write(google.Draft { text: "Thanks", aim: .Reply("a") }))
+        // It can't be given up any more.
+        assert p.reads("comment-form") == "CancelPosting" && !p.press(page.ui.CANCEL)
+        assert p.keys(FIELD, view.Key { key: "Escape" }) && p.sees("comment-form") && p.asks() == ""
+        page.google.work(mut p)
+        assert !p.sees("comment-form") && p.reads("thread") == OPEN
+        assert p.press(google.REPLY) && p.keys(FIELD, view.Key { key: "Escape" }) && !p.sees("comment-form")
+    } }
+}
+
+test "people change or delete what they wrote, and are asked before something is gone" {
+    provide { page.Desk, library.Store.Brief([]) } { provide { page.google.Ada, Talk(talk(), true) } {
+        let p = opens_panel()
+        assert p.press(google.EDIT_POST) && p.reads("comment-form") == "CancelSave" && !p.reads("thread").contains("Why?")
+        assert p.submits() && posting(p) == .Some(.Write(google.Draft { text: "Why?", aim: .Edit(google.PostId { thread: "a" }) }))
+        page.google.work(mut p)
+        p.tell(send(.Ask(google.PostId { thread: "b", reply: .Some("s") })))
+        assert p.reads("comment-confirm") == "${google.DELETE_REPLY}CancelDelete" && p.press(page.ui.CANCEL) && !p.sees("comment-confirm")
+        assert p.press(google.REMOVE) && p.reads("comment-confirm") == "${google.DELETE_THREAD}CancelDelete" && posting(p) is .None
+        assert p.press(google.REMOVE) && posting(p) == .Some(.Delete(google.PostId { thread: "a" })) && !p.sees("comment-confirm")
+        // Nothing else can be done until Google has answered.
+        assert !p.press(google.REMOVE) && !p.press(google.EDIT_POST) && !p.press(google.REPLY) && !p.press(google.RESOLVE) && !p.press(google.ADD_COMMENT)
+        page.google.work(mut p)
+        assert p.press(google.RESOLVE) && posting(p) == .Some(.Resolve { thread: "a", is_resolved: true })
+    } }
+}
+
+test "a question goes away with its comment, and doesn't come back with it" {
+    provide { page.Desk, library.Store.Brief([]) } { provide { page.google.Ada, Talk(talk(), true) } {
+        let p = opens_panel()
+        let all = p.s.google.docs.threads.all.clone() ?? []
+        let (resolved, shorter) = (all.clone(), all.clone())
+        resolved[1].is_resolved = true
+        shorter[1].replies = []
+        for now in [resolved, shorter, []] {
+            p.tell(send(.Ask(google.PostId { thread: "b", reply: .Some("s") })))
+            assert p.sees("comment-confirm")
+            now_has(mut p, now)
+            now_has(mut p, all)
+            assert !p.sees("comment-confirm") && p.reads("thread") == OPEN
+        }
+    } }
+}
+
+test "a comment that somebody chooses comes into sight, each time and also when it is resolved" {
+    provide { page.Desk, library.Store.Brief([]) } { provide { page.google.Ada, Talk(talk(), true) } {
+        let p = opens_panel()
+        for thread in ["b", "b", "c"] {
+            p.tell(tell(.Show(thread.clone())))
+            assert p.asks().contains("scroll ${row_of(thread)}") && p.html().split("data-selected=\"true\"").len() == 2
+            p.tell(.Nothing)
+            assert p.asks() == ""
+        }
+        // Whoever hides the resolved ones lets go of it.
+        assert p.press(" ${google.HIDE_RESOLVED} (1)") && p.reads("thread") == OPEN && p.s.google.docs.chosen is .None
+    } }
+}
+
+test "the text that a comment is about leads there, also in another tab" {
+    provide { page.Desk, library.Store.Brief([]) } { provide { page.google.Ada, Talk(talk(), true) } {
+        // The panel covers the document where there is no room for both.
+        for (window, stays) in [(1280.0f64, true), (700.0, false)] {
+            let p = opens_panel()
+            p.tell(.Frame(.Resized(window)))
+            assert p.press("River") && p.sees("google-comments") == stays
+            assert p.s.google.docs.session.file is .Some(f) && f.tab().id == "t.1" && p.s.google.docs.chosen is .Some(own) && own.thread == "b"
+        }
+    } }
+}
+
+test "a new comment quotes what is selected, and has no place once the document is another one" {
+    provide { page.Desk, library.Store.Brief([]) } { provide { page.google.Ada, Talk(talk(), true) } {
+        let p = opens_panel()
+        let .Some(o) = p.s.editor.open else { assert false; return }
+        let tr = o.now.tr()
+        tr.set_selection(.Text { anchor: 1, head: 6 })
+        p.tell(.Editor(.Edit(move tr)))
+        assert p.press(google.ADD_COMMENT) && p.types(google.NEW_COMMENT, "Look") && p.reads("comment-form") == "OceanCancelComment"
+        let .Some(file) = p.s.google.docs.session.file.take() else { assert false; return }
+        file.document.revision = .Some("r2")
+        p.s.google.docs.session.file = .Some(move file)
+        assert p.reads("comment-form") == "Ocean${google.SELECTION_CHANGED.text()} ${google.USE_QUOTE}CancelComment"
+        assert p.submits() && posting(p) is .None && p.press(google.USE_QUOTE)
+        assert p.reads("comment-form") == "Ocean${google.QUOTE_ONLY}CancelComment" && p.submits()
+        assert posting(p) == .Some(.Write(google.Draft { text: "Look", aim: .Comment { quote: "Ocean", place: .None } }))
+    } }
+}
+
+test "a comment that can't be posted says why and keeps its text" {
+    provide { page.Desk, library.Store.Brief([]) } { provide { page.google.Ada, Talk(talk(), true) } {
+        let p = opens_panel()
+        assert p.press(google.REPLY) && p.types(google.WRITE_REPLY, "x".repeat(2049))
+        assert p.reads("comment-form") == "${google.COMMENT_TOO_LONG.text()}CancelReply" && p.submits() && posting(p) is .None
+        assert p.types(google.WRITE_REPLY, "Thanks")
+        p.s.google.docs.threads.unsent = .Some(.Limit)
+        assert p.reads("comment-form") == "${google.Trouble.Limit.text()} ${google.RETRY_COMMENT}CancelReply"
+        p.s.google.docs.threads.unsent = .None
+        // Whoever answers a comment that is gone goes on at the top.
+        let _ = p.asks()
+        now_has(mut p, [])
+        assert p.reads("thread") == "${google.MISSING_THREAD.text()}CancelReply" && p.asks() == "focus $FIELD"
+        assert p.submits() && posting(p) is .None && p.s.google.docs.threads.draft is .Some(d) && d.text == "Thanks"
+    } }
+}
+
+test "the panel says why there are no comments, and that somebody can only read them" {
+    for (all, can_comment, says) in [
+        (talk(), false, google.VIEW_ONLY), ("{'comments':[]}", true, google.NO_COMMENTS), ("?", true, google.RETRY)
+    ] {
+        provide { page.Desk, library.Store.Brief([]) } { provide { page.google.Ada, Talk(all, can_comment) } {
+            let p = opens_panel()
+            assert p.reads("thread-list").contains(says) && p.sees("add-comment") == can_comment
+            if !can_comment { assert p.reads("thread") == "OceanAdaWhy?BenBecause. | RiverBenWhen?AdaSoon." }
+            assert p.press(google.RETRY) == (says == google.RETRY)
+            p.s.google.docs.threads.all = .None
+            p.s.google.docs.threads.unread = .None
+            assert p.reads("thread-list").contains(google.LOADING_COMMENTS)
+        } }
+    }
+}

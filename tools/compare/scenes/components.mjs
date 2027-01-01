@@ -4,6 +4,7 @@ import {
   few,
   h,
   library,
+  marked,
   mdx,
   p,
   source,
@@ -295,6 +296,28 @@ export const scenes = [
       await capture('written in');
       await press('Escape');
       await capture('selected with Escape');
+    },
+  },
+  {
+    name: 'the cursor beside those in a line',
+    stored: {
+      documents: guide(
+        p(
+          'a ',
+          span('Kbd', '', 'up'),
+          ' b ',
+          span('Icon', 'name="gear"'),
+          ' c'
+        ),
+        p('a ', marked('down', 'code'), ' b')
+      ),
+    },
+    async play({ clickText, press, capture }) {
+      await clickText('a', { side: 'start' });
+      for (let i = 1; i <= 21; i++) {
+        await press('ArrowRight');
+        await capture(`${i} to the right`);
+      }
     },
   },
   {
