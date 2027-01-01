@@ -93,7 +93,11 @@ const nodeNow = () => schema.nodeFromJSON(view.state.doc.toJSON?.() ?? view.stat
 /** Puts other decorations over the document, as a program does after its checks. */
 export const mark = (seed) => view.mark(randomFeatures(new Chance(seed), nodeNow()));
 /** Lets people edit the document, or only read it. */
-export const allow = (on) => view.setEditable(on);
+export async function allow(on) {
+  view.setEditable(on);
+  // What nobody can edit loses the focus once the browser paints.
+  for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame);
+}
 
 /** Puts another word in the place of one, as a browser does when somebody chooses a correction. */
 export function correct(seed) {

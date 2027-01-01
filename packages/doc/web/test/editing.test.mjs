@@ -4,7 +4,7 @@ import { describe, test } from 'node:test';
 import { Chance } from '../../test/random.mjs';
 import { open, start } from './browsers.mjs';
 import { bundle } from './build.mjs';
-import { Both, use } from './person.mjs';
+import { Both, Broken, use } from './person.mjs';
 
 /** A new seed for every run, unless SEED says which. TIMES runs everything more often. */
 const seed = Number(process.env.SEED ?? Math.floor(Math.random() * 2 ** 32));
@@ -25,7 +25,7 @@ async function edit(both, own) {
   await use(both, new Chance(own), DEEDS, STEPS);
 }
 /** Edits documents until none is left, and gives what went wrong. */
-async function editAll(browser, seeds) {
+async function editAll(browser, seeds, broken) {
   const wrong = [];
   let both = await Both.open(browser, open, script);
   while (seeds.length) {
@@ -33,7 +33,7 @@ async function editAll(browser, seeds) {
     try {
       await edit(both, own);
     } catch (error) {
-      wrong.push(`SEED=${own}\n${error.message}`);
+      (error instanceof Broken ? broken : wrong).push(`SEED=${own}\n${error.message}`);
       await both.close();
       both = await Both.open(browser, open, script);
     }
@@ -46,8 +46,10 @@ describe('a person at random', () => {
     test(name, async () => {
       const browser = await start(name);
       const seeds = Array.from({ length: DOCUMENTS }, (_, i) => (seed + i * 7919) >>> 0);
-      const all = await Promise.all(Array.from({ length: Math.min(AT_ONCE, DOCUMENTS) }, () => editAll(browser, seeds)));
-      const wrong = all.flat();
+      const broken = [];
+      const groups = Array.from({ length: Math.min(AT_ONCE, DOCUMENTS) }, () => editAll(browser, seeds, broken));
+      const wrong = (await Promise.all(groups)).flat();
+      if (broken.length) console.log(`The original broke in ${broken.length} documents:\n${broken.join('\n\n')}`);
       if (wrong.length) throw new Error(`${wrong.length} of ${DOCUMENTS} documents:\n${wrong.join('\n\n')}`);
     });
 });

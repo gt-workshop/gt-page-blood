@@ -9,15 +9,16 @@ function onlyOther(a, b) {
   return [a, b].map((text) => `..${text.slice(Math.max(0, start - 80), text.length - end + 40)}..`);
 }
 
+/** The original broke, so there is nothing more to compare with. */
+export class Broken extends Error {}
+
 /** Both views, each in a page of its own. */
 export class Both {
   constructor(pages) {
     this.pages = pages;
     this.story = [];
-    this.errors = [];
-    pages.forEach((page, i) =>
-      page.on('pageerror', (error) => this.errors.push(`${i ? 'the original' : 'ours'}: ${error.stack}`))
-    );
+    this.errors = [[], []];
+    pages.forEach((page, i) => page.on('pageerror', (error) => this.errors[i].push(error)));
   }
   static async open(browser, open, script) {
     return new Both(await Promise.all([0, 1].map(() => open(browser, script))));
@@ -36,14 +37,22 @@ export class Both {
   /** Does something in both, and compares what came out of it after a while. */
   async do(name, act, ms = 30) {
     this.story.push(`${name}, and ${ms} ms`);
-    const answers = await Promise.all(this.pages.map(act));
+    const answers = await this.inBoth(name, act);
     await this.compare(name, answers, ms);
   }
+  /** The answers of both pages. An error of ours counts more than one of the original. */
+  async inBoth(after, act) {
+    const answers = await Promise.allSettled(this.pages.map(act));
+    answers.forEach(({ reason }, i) => reason && this.errors[i].push(reason));
+    const tell = ([error]) => `After ${after}, an error: ${error.stack}\n  ${this.story.slice(-15).join('\n  ')}`;
+    if (this.errors[0].length) throw new Error(tell(this.errors[0]));
+    if (this.errors[1].length) throw new Broken(tell(this.errors[1]));
+    return answers.map(({ value }) => value);
+  }
   async compare(after, answers = [], ms = 30) {
-    const seen = await Promise.all(this.pages.map((page) => page.evaluate((ms) => tests.look(ms), ms)));
+    const seen = await this.inBoth(after, (page) => page.evaluate((ms) => tests.look(ms), ms));
     const [ours, theirs] = seen.map(({ box, ...one }, i) => ({ ...one, answer: JSON.stringify(answers[i] ?? null) }));
     this.box = seen[1].box;
-    if (this.errors.length) throw new Error(`After ${after}, an error in ${this.errors[0]}`);
     for (const what in theirs) if (ours[what] !== theirs[what]) throw new Error(this.tell(after, what, ours, theirs));
     this.last = theirs;
   }
