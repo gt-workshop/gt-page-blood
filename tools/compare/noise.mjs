@@ -77,4 +77,10 @@ export const noise = {
 
   /** Messages in the console that say nothing about the page. */
   messages: ['Download the React DevTools'],
+
+  /**
+   * Where the original's page asks the app around it. The new version calls its services without such requests, so
+   * they aren't listed, and what the browser says about their answers doesn't count.
+   */
+  services: '^/(?:github|chatgpt|pangram|google/\\w+)$',
 };
