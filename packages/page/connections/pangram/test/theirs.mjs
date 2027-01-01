@@ -21,9 +21,9 @@ export { createGradingPlugin, externalFindings, pendingPassages, project, rule }
 
 /** What the workspace and the page of a document do about Pangram. */
 export function Workspace({ paper }) {
-  const { key, barrier, view } = useSyncExternalStore(paper.listen, paper.read);
-  const { controls, check, progress } = usePangram(false, key, barrier ? texts[barrier] : '');
-  const own = barrier === 'restricted' ? undefined : check;
+  const { key, canCopy, view } = useSyncExternalStore(paper.listen, paper.read);
+  const { controls, check, progress } = usePangram(false, key, canCopy ? '' : texts.restricted);
+  const own = canCopy ? check : undefined;
   useEffect(() => { if (view) updateExternalCheck(view, own); }, [view, own]);
   paper.progress = own && progress;
   paper.isOn = controls.enabled;
@@ -68,28 +68,24 @@ class View {
 /** The document on the screen. */
 class Paper {
   #listeners = new Set();
-  #now = { key: 'undefined:0' };
+  #now = { key: 'undefined:0', canCopy: true };
   read = () => this.#now;
   listen = (notify) => {
     this.#listeners.add(notify);
     return () => this.#listeners.delete(notify);
   };
-  open({ key, doc, barrier }) {
+  open({ key, doc, canCopy }) {
     let { view } = this.#now;
-    if (isOtherView({ key, barrier }, this.#now)) {
+    if (key !== this.#now.key) {
       view?.destroy();
-      view = barrier === 'custom' ? undefined : new View(doc);
+      view = new View(doc);
     }
-    this.#now = { key, barrier, view };
+    this.#now = { key, canCopy, view };
     for (const notify of this.#listeners) notify();
   }
 }
 /** Where a card about a passage belongs. */
 export const place = ({ from, to }) => ({ from, to });
-/** Whether the document isn't shown where the last one was. An editor of somebody's own takes the place of the page. */
-export const isOtherView = (now, last) =>
-  now.key !== last.key ||
-  (now.barrier === 'custom') !== (last.barrier === 'custom');
 
 export class TheirComputer extends TheirMain {
   /** Whether the browser is back from a sign-in and GT Page is at it. */

@@ -4,7 +4,7 @@ import { Ours } from '../../../../pangram/test/ours.mjs';
 import { call } from '../../../../pangram/test/servers.mjs';
 import { plain } from '../../../test/html.mjs';
 import { PERSON } from '../../../test/ours.mjs';
-import { isOtherView, page, place } from './theirs.mjs';
+import { page, place } from './theirs.mjs';
 
 /** What the work of the accounts needs from a computer, apart from requests. */
 const NEEDS = `host.Secrets, host.Settings, host.Files, host.Browser, host.Visits, crypto.Crypto, chatgpt.Signatures,
@@ -52,8 +52,6 @@ ${PERSON}`,
   { onlyFast: true }
 );
 
-/** What the original calls the reasons why a document can't be checked. */
-const BARRIERS = { custom: 'CustomEditor', restricted: 'NoCopy' };
 const pangram = (own) => ({ $: 'Pangram', _0: own });
 
 export class OurComputer extends Ours {
@@ -136,15 +134,12 @@ export class OurComputer extends Ours {
     if (msg) this.tell(msg);
     return !!msg;
   }
-  open({ key, doc, barrier }) {
-    const last = this.shown;
-    this.shown = { key, barrier };
-    this.tell(
-      pangram({ $: 'Open', document: key, barrier: BARRIERS[barrier] })
-    );
-    if (!last || isOtherView(this.shown, last)) {
-      this.#read(barrier === 'custom' ? undefined : doc, 0);
-    } else if (this.isRead) this.#say();
+  open({ key, doc, canCopy }) {
+    const isOther = key !== this.shown;
+    this.shown = key;
+    this.tell(pangram({ $: 'Open', document: key, canCopy }));
+    if (isOther) this.#read(doc, 0);
+    else if (this.isRead) this.#say();
   }
   edit({ doc, before }) {
     this.tell(pangram('Edit'));
@@ -156,7 +151,6 @@ export class OurComputer extends Ours {
     clearTimeout(this.reading);
     this.isRead = false;
     this.doc = doc;
-    if (!doc) return;
     this.reading = setTimeout(() => {
       this.isRead = true;
       this.snapshot = page.project(doc);
