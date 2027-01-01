@@ -48,11 +48,15 @@ export function read() {
         next.right <= rect.right;
       return !isWhole;
     });
-  /** What comes after the last line that a passage may have has a place too. */
-  const endOf = (node) =>
-    getComputedStyle(node).webkitLineClamp === 'none'
+  /** What comes after the last line that a passage may have has a place too. Its first line can reach into the padding. */
+  const endOf = (node) => {
+    const style = getComputedStyle(node);
+    return style.webkitLineClamp === 'none'
       ? undefined
-      : node.getBoundingClientRect().bottom;
+      : node.getBoundingClientRect().bottom -
+          parseFloat(style.borderBottomWidth) -
+          parseFloat(style.paddingBottom);
+  };
   function visit(node, depth, isHidden = false, end = Infinity) {
     if (node.nodeType === Node.TEXT_NODE) {
       if (!node.data) return;
