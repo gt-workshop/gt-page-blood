@@ -2,7 +2,7 @@
  * Starts the packaged app unseen and says at its door what it has to do. See
  * `packages/app/native/automation.blood` for what it understands.
  */
-import { spawn } from 'node:child_process';
+import { spawn, type StdioOptions } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { connect } from 'node:net';
@@ -19,7 +19,7 @@ export const APP =
   process.env.APP ??
   join(dist, process.platform === 'darwin' ? `${NAME}.app` : `${NAME}-${HERE}`);
 /** What starts it. An AppImage starts the program in it, and goes by `PROGRAM=PATH`. */
-const PROGRAM = process.env.PROGRAM || programIn(APP);
+export const PROGRAM = process.env.PROGRAM || programIn(APP);
 
 export const resourcesIn = (app: string) =>
   join(app, process.platform === 'darwin' ? 'Contents/Resources' : 'resources');
@@ -87,18 +87,19 @@ export async function say(folder: string, line: string) {
 
 /**
  * Starts an app that nobody sees, with these settings in its environment. What is in `first` stands in front of its own arguments,
- * because a Mac takes settings there. `ended` has its code.
+ * because a Mac takes settings there. What the app says goes where `stdio` leads. `ended` has its code.
  */
 export function start(
   t: TestContext,
   folder: string,
   path = PROGRAM,
   settings: NodeJS.ProcessEnv = {},
-  first: string[] = []
+  first: string[] = [],
+  stdio: StdioOptions = 'inherit'
 ) {
   const program = spawn(path, [...first, `--user-data-dir=${folder}`], {
     env: { ...process.env, ...settings, GT_PAGE_AUTOMATION: '1' },
-    stdio: 'inherit',
+    stdio,
   });
   t.after(() => program.kill('SIGKILL'));
   const ended = once(program, 'exit').then(([code]) => code as number | null);

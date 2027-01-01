@@ -1,5 +1,5 @@
-// What fingers do on a touch screen, as sessions with a name. They touch nothing less than ten points beside something else
-// that could be meant, because Chrome takes a tap there for one on that.
+// What fingers do on a touch screen, as sessions with a name. None comes down less than ten points beside something else that
+// could be meant, because Chrome takes that for a tap on it. `aims.mjs` has such taps.
 import {
   flick,
   hold,
