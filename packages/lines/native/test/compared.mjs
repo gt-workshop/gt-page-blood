@@ -16,7 +16,7 @@ function rulerFor(scale) {
 
 /** Lays paragraphs out in both, and gives the differences of each. */
 export async function compare(program, chrome, paragraphs, scale = 2) {
-  const ours = layOut(program, paragraphs, scale);
+  const ours = layOut(program, paragraphs, { scale });
   const theirs = await chrome.layOut(paragraphs);
   return paragraphs.map((p, i) => differenceOf(p, ours[i], theirs[i], scale));
 }

@@ -12,6 +12,7 @@ typedef struct {
   int count;
 } Pairs;
 
+uint32_t units_of(CTFontRef font);
 Pairs read_pairs(CTFontRef font);
 // A weight as the tables count it: 0 is the font's normal one, -16,384 the least and 16,384 the greatest.
 int weight_in(const Pairs *pairs, uint32_t weight);

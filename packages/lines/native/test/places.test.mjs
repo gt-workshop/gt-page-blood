@@ -100,7 +100,7 @@ test('words without spaces between them, in every width', (t) => {
   return expectSame(t, list);
 });
 
-test('names of documents in Arabic, Persian, Urdu, Hebrew and Malayalam, as the screens of the app show them', (t) => {
+test('names of documents in Arabic, Persian, Urdu, Hebrew, Armenian and Malayalam, as the screens show them', (t) => {
   const names = [
     'رسالة إلى آدا',
     'گزارش سالانه',
@@ -109,6 +109,7 @@ test('names of documents in Arabic, Persian, Urdu, Hebrew and Malayalam, as the 
     'ٹوپی اور کتاب',
     'מכתב לעדה',
     'טיוטה ראשונה',
+    'Նամակ ուսուցիչներին',
     'നിങ്ങൾക്കും ഒരു കുക്ക്',
     'സ്വന്തം കുറിപ്പുകളും മാറ്റം വരുത്തലും',
   ];

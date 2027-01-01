@@ -114,8 +114,9 @@ test(`30 selected texts look as in Chrome, from seed ${seed}`, (t) => {
   return expectSame(t, list, r);
 });
 
-test('words in six scripts of India look as in Chrome', (t) => {
+test('words in Armenian and in six scripts of India look as in Chrome', (t) => {
   const texts = [
+    'Ուսումնասիրություն և ուղղություն',
     'नमस्ते दुनिया, त्योहार की शुभकामनाएँ',
     'বিশ্বের প্রত্যেক ব্যক্তি স্বাধীন',
     'ਪੰਜਾਬੀ ਵਿੱਚ ਪ੍ਰਬੰਧ',
@@ -127,16 +128,18 @@ test('words in six scripts of India look as in Chrome', (t) => {
   const plain = paragraphOf(r, NONE);
   const list = texts.flatMap((text) =>
     [
-      [16, 400],
-      [32, 400],
-      [32, 700],
-    ].map(([size, weight]) => ({
+      [16, 400, 0],
+      [32, 400, 0],
+      [32, 700, 0],
+      // The text of a document has a little less space between its letters, and no ligatures.
+      [17, 400, -0.085],
+    ].map(([size, weight, spacing]) => ({
       ...plain,
       width: 1000,
       look: {
         ...plain.look,
-        ...{ family: 0, size, weight, spacing: 0, italic: false, height: 1.5 },
-        ...{ tabular: false, ligatures: true, forms: [] },
+        ...{ family: 0, size, weight, spacing, italic: false, height: 1.5 },
+        ...{ tabular: false, ligatures: spacing === 0, forms: [] },
       },
       parts: [{ text }],
       questions: [],
