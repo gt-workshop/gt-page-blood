@@ -35,7 +35,10 @@ const scaled = native(
     let file = paint.native.photos.file_in(parts[2]) ?? return "no file"
     let head = paint.native.photos.head_of(file) ?? return "no head"
     let (width, height) = (std.num.parse_u32(parts[0]) ?? 0, std.num.parse_u32(parts[1]) ?? 0)
-    let out = paint.native.photos.pixels_of(file, width, height) ?? return "broken"
+    // The place of one that can't be read stays empty.
+    let out = paint.native.photos.pixels_of(file, width, height) ?? image.Image {
+        w: width, h: height, pixels: Vec.filled(width.to_u64() * height.to_u64() * 4, 0)
+    }
     "\${head.width} \${head.height} \${std.enc.base64_str(out.pixels, .Standard)}"
 }`,
   ['paint.native.photos']
@@ -45,8 +48,7 @@ const scaled = native(
  * Blocks of random colors, which show every mistake in the scaling. In photos, tints only change slowly here. Beside other
  * tints, light can be brighter than a screen shows, and we don't find it again in such colors as they were read.
  */
-function noise(c, [width, height], isPhoto) {
-  const block = c.pick([1, 1, 2, 5]);
+function noise(c, [width, height], isPhoto, block = c.pick([1, 1, 2, 5])) {
   const across = Math.ceil(width / block);
   const tint = [c.below(60), c.below(60), c.below(60)];
   const color = (_, i) => {
@@ -140,6 +142,27 @@ async function iconOf(_, seed) {
   return { seed, format: 'png', says: ['icon'], address, shown };
 }
 
+/**
+ * A random PNG without its end, as far as it has some of its pixels. No row is like the one before. Otherwise the last bits
+ * can be a whole row, and now and then Chrome leaves that out.
+ */
+async function cutOf(page, seed) {
+  const c = new Chance(seed);
+  const own = noise(c, [1 + c.below(300), 1 + c.below(300)], false, 1);
+  const plain = inAddress('png', c.below(4) ? encode(own) : grayPng(own));
+  // Chrome writes what differs from the pixels beside and above them, in several parts.
+  const whole = c.below(2) ? plain : await convert(page, plain, 'png');
+  const file = fileIn(whole);
+  const start = file.indexOf('IDAT') + 4;
+  const end = start + c.below(file.length - start);
+  const address = inAddress('png', file.subarray(0, end));
+  const shown = [own.width, own.height].map((edge) =>
+    Math.ceil((edge * (20 + c.below(100))) / 100)
+  );
+  const says = [`${end} of ${file.length} bytes`];
+  return { seed, format: 'png', says, address, shown };
+}
+
 /** Shows a picture on a white page, and gives its pixels and how large it is by itself. */
 async function screenshot(page, { address, shown }) {
   await page.setContent('<body style="margin: 0; background: white">');
@@ -228,12 +251,16 @@ test('pictures look as in Chrome', { timeout: 300_000 }, () =>
 test('icons look as in Chrome', { timeout: 300_000 }, () =>
   compare(seedsOr(1, 40), iconOf)
 );
-test('broken icons do no harm', () => {
+test('PNGs without their end look as in Chrome', { timeout: 300_000 }, () =>
+  compare(seedsOr(1, 40), cutOf)
+);
+test('broken icons and PNGs do no harm', () => {
   const questions = seedsOr(1, 4000).map((seed) => {
     const c = new Chance(seed);
     const own = noise(c, [1 + c.below(20), 1 + c.below(20)], false);
-    const file = Buffer.from(icon(c, [{ ...own, png: encode(own) }]));
-    // Its list and the start of its picture are in the first 62 bytes.
+    const png = encode(own);
+    const file = Buffer.from(c.below(2) ? png : icon(c, [{ ...own, png }]));
+    // What they say about themselves is in the first 62 bytes.
     for (let i = 0; i <= c.below(3); i++)
       file[c.below(62)] = c.pick([0, 1, 255, c.below(256)]);
     const end = c.below(3) ? file.length : c.below(file.length);
