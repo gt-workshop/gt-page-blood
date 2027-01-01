@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { compare, report } from './compared.mjs';
 import { sessions as controls } from './controls.mjs';
 import { sessions as forms } from './forms.mjs';
+import { sessions as scrolls } from './scrolls.mjs';
 import { sessions as selects } from './selects.mjs';
 import { sessions as sliders } from './sliders.mjs';
 
@@ -15,6 +16,7 @@ const all = {
   'the list of a select': selects,
   'the cross of a search field and the corner of a long one': controls,
   'forms that are not right yet': forms,
+  'what scrolls in a field and around it': scrolls,
   sliders,
 };
 for (const [what, those] of Object.entries(all))

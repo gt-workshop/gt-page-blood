@@ -6,9 +6,11 @@ namespace fields
 enum Hold {
     Nothing
     Selects
-    /// It selects, and something was selected before and after the mouse moved. From then on the text scrolls while the mouse
-    /// is near an edge.
+    /// It selects, and the mouse was over the field when it had selected something for the first time. From then on the text
+    /// scrolls while the mouse is near an edge.
     Scrolls
+    /// The same, but the mouse was elsewhere then. The text doesn't scroll for it until the button is pressed again.
+    Stays
     /// It was pressed on what is selected, which stays so unless it is released in the same place.
     Waits
 }
@@ -27,43 +29,59 @@ pub fn Field.press(mut f: Field, x: f64, y: f64, clicks: u32, extends: bool) {
     if clicks > 2 || clicks == 2 && !e.is_range() {
         let by: typing.Unit = if clicks == 2 { .Word } else { .Paragraph }
         let at = lines.Spot { at: spot.at }
-        let (from, to) = (f.unit_start(at, by), f.unit_end(at, by))
-        // Where the second click has selected all of it, it goes on by words.
-        if from != e.from() || to != e.to() || !e.is_range() { f.ends = Ends { anchor: from, head: to, by } }
+        f.ends = Ends { anchor: f.unit_start(at, by), head: f.unit_end(at, by), by }
     } else if clicks == 2 {
         // The second of two clicks leaves what the first one has selected.
-    } else if extends { f.extend(spot) } else if e.is_range() && spot.at >= e.from() && spot.at <= e.to() { f.mouse_does = .Waits } else {
+    } else if extends {
+        f.extend(spot)
+    } else if e.is_range() && spot.at >= e.from() && spot.at <= e.to() { f.mouse_does = .Waits } else {
         f.ends = Ends { side: spot.side, ..Ends.at(spot.at) }
     }
-    if f.ends != e { f.history.close() }
+    f.begins = !f.ends.is_range()
+    f.has_slid = false
+    f.end_typing(e)
+}
+/// Somebody types something new when the mouse has selected something else meanwhile. Otherwise even the unit stays, so that
+/// the third of three clicks on a paragraph of one word goes on by words.
+priv fn Field.end_typing(mut f: Field, before: Ends) {
+    if f.ends.anchor != before.anchor || f.ends.spot() != before.spot() { f.history.close() } else { f.ends.by = before.by }
 }
 /// So many milliseconds after the press, moving the mouse drags what is selected instead of selecting anew from where it is.
 priv const DRAG_DELAY: u64 = 150
 
-/// The mouse moves while its button is pressed, which it has been for so many milliseconds.
-pub fn Field.drag(mut f: Field, x: f64, y: f64, ms: u64) {
+/// The mouse moves while its button is pressed, which it has been for so many milliseconds. `is_over` says whether it is over
+/// the field.
+pub fn Field.drag(mut f: Field, x: f64, y: f64, ms: u64, is_over: bool) {
     if f.mouse_does is .Nothing { return }
     f.mouse = Point { x, y }
     if f.mouse_does is .Waits {
         // Nothing comes of dragging selected text.
         if ms >= DRAG_DELAY { return }
-        f.ends = Ends.at(f.spot_at(f.pressed.x, f.pressed.y).at)
         f.mouse_does = .Selects
-        return f.place_cursor()
+        f.begins = true
     }
-    let was_range = f.ends.is_range()
-    // As soon as nothing is selected, Chrome begins anew where the button was pressed, and only goes on from there if the
-    // cursor is there already.
-    if was_range || f.shown.cursor(f.ends.spot()) == f.shown.cursor(f.spot_at(f.pressed.x, f.pressed.y)) { f.follow() } else { f.place_cursor() }
-    if was_range && f.ends.is_range() { f.mouse_does = .Scrolls }
+    let before = f.ends
+    if f.begins { f.place_cursor(f.pressed) }
+    f.go_on()
+    f.end_typing(before)
+    if f.mouse_does is .Selects && f.ends.is_range() { f.mouse_does = if is_over { .Scrolls } else { .Stays } }
 }
-priv fn Field.place_cursor(mut f: Field) {
-    let spot = f.spot_at(f.mouse.x, f.mouse.y)
-    f.ends = Ends { side: spot.side, ..Ends.at(spot.at) }
+/// Selects on, or puts the cursor where the mouse is as long as selecting has to begin. That is so again when nothing is
+/// selected any more.
+priv fn Field.go_on(mut f: Field) {
+    if f.begins { return f.place_cursor(f.mouse) }
+    let e = f.ends
+    f.follow(f.spot_at(f.mouse.x, f.mouse.y))
+    f.begins = !f.ends.is_range() && (e.is_range() || e.spot() != f.ends.spot())
 }
-/// Selects up to where the mouse is.
-priv fn Field.follow(mut f: Field) {
-    let spot = f.spot_at(f.mouse.x, f.mouse.y)
+/// Puts the cursor at a point. Selecting begins from there if it is there already, by the same unit as before.
+priv fn Field.place_cursor(mut f: Field, at: Point) {
+    let spot = f.spot_at(at.x, at.y)
+    f.begins = f.ends.is_range() || f.shown.cursor(f.ends.spot()) != f.shown.cursor(spot)
+    f.ends = Ends { side: spot.side, by: f.ends.by, ..Ends.at(spot.at) }
+}
+/// Selects up to a place, by the unit that the mouse has begun with.
+priv fn Field.follow(mut f: Field, spot: lines.Spot) {
     let e = f.ends
     let (by, anchor) = (e.by, e.anchor)
     f.ends = if by is .Character { Ends { anchor, head: spot.at, side: spot.side } } else if spot.at < anchor {
@@ -79,19 +97,24 @@ priv fn Field.before(f: Field, at: u64) -> u64 { if at == 0 { 0 } else { at - ch
 /// So near to an edge the mouse scrolls, in pixels of the screen.
 priv const BELT: f64 = 20.0
 
-/// Scrolls on while the mouse is near an edge or outside with its button pressed, once in each frame. Gives whether there
-/// was anything more to see.
+/// Scrolls on while the mouse is near an edge or outside with its button pressed, once in each frame. What is selected
+/// follows in the next one. Gives whether there was anything to do.
 pub fn Field.drag_on(mut f: Field) -> bool {
     if !f.is_pulled() { return false }
+    let before = f.ends
+    if f.has_slid { f.go_on() }
+    f.end_typing(before)
     let (left, top) = f.pulled()
-    f.left = left
-    f.top = top
-    f.held = .None
-    f.follow()
+    f.has_slid = (left, top) != (f.left, f.top)
+    if f.has_slid {
+        f.left = left
+        f.top = top
+        f.held = .None
+    }
     true
 }
-/// Whether there is anything more to see where the mouse pulls the text.
-pub fn Field.is_pulled(f: Field) -> bool { f.mouse_does is .Scrolls && f.pulled() != (f.left, f.top) }
+/// Whether there is anything more to see where the mouse pulls the text, or to select where it has pulled it to.
+pub fn Field.is_pulled(f: Field) -> bool { f.mouse_does is .Scrolls && (f.has_slid || f.pulled() != (f.left, f.top)) }
 /// How far the text is scrolled once the mouse has pulled it for another frame.
 priv fn Field.pulled(f: Field) -> (f64, f64) {
     let Point { x, y } = f.mouse
@@ -115,6 +138,7 @@ pub fn Field.release(mut f: Field, x: f64, y: f64) -> Done {
         let spot = f.spot_at(x, y)
         // A text that can't be written in has no cursor.
         f.ends = if f.rules.is_fixed { Ends.at(0) } else { Ends { side: spot.side, ..Ends.at(spot.at) } }
+        f.history.close()
     }
     f.mouse_does = .Nothing
     Done { is_used: true, has_selected: f.ends.is_range() }
@@ -140,10 +164,11 @@ pub fn Field.spot_at(f: Field, x: f64, y: f64) -> lines.Spot {
     spot
 }
 
-/// Extends what is selected to a place. The end that is nearer to it moves, by the unit that the mouse has selected with.
+/// Extends what is selected to a place, unless that is where the cursor is. The end that is nearer to it moves, by the unit
+/// that the mouse has selected with.
 priv fn Field.extend(mut f: Field, spot: lines.Spot) {
-    let (from, to) = (f.ends.from(), f.ends.to())
-    let by = f.ends.by
+    let (from, to, by) = (f.ends.from(), f.ends.to(), f.ends.by)
+    if from == to && spot.at == from { return }
     let is_back = spot.at < from || spot.at <= to && chars.units(f.text[from..spot.at]) <= chars.units(f.text[spot.at..to])
     let at = lines.Spot { at: spot.at }
     let head = if by is .Character { spot.at } else if is_back { f.unit_start(at, by) } else { f.unit_end(at, by) }
@@ -165,7 +190,7 @@ priv fn Field.unit_start(f: Field, spot: lines.Spot, by: typing.Unit) -> u64 {
 priv fn Field.unit_end(f: Field, spot: lines.Spot, by: typing.Unit) -> u64 {
     let end = f.paragraph_end(spot.at)
     if by is .Word {
-        if f.ends_line(spot) { return spot.at }
+        if f.ends_line(spot) { return if spot.at == 0 { 0 } else { f.word_around(f.before(spot.at)).to } }
         if end != spot.at { return f.word_around(spot.at).to }
     }
     if end < f.text.len() { end + 1 } else { end }
