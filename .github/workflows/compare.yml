@@ -1,0 +1,163 @@
+name: Compare with the original
+
+# Plays the scenes of tools/compare in both versions on ten machines, and puts what differs into one report. By hand for
+# any branch, and every night for main. tools/compare/README.md says more.
+on:
+  workflow_dispatch:
+    inputs:
+      scenes:
+        description: Words that the names of the scenes have, such as "toolbar sidebar". Nothing plays all of them.
+      random:
+        description: How many scenes each machine makes up by chance
+        default: '10'
+  schedule:
+    - cron: '23 9 * * *'
+  # While this is being written.
+  push:
+    branches: [t3/blood-compare-both-versions-in-a-browser]
+    paths: [.github/workflows/compare.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/blood
+      - name: Build the original's website
+        run: pnpm original:build:web
+      - name: Build the new website
+        env:
+          # A Google project that only the scenes know.
+          VITE_GOOGLE_CLIENT_ID: test-client
+          VITE_GOOGLE_API_KEY: test-key
+          VITE_GOOGLE_APP_ID: '1234'
+        run: pnpm build:web
+      - name: Build both apps for a browser
+        run: pnpm compare:app --build
+      - name: Put all of it into one file
+        run: >-
+          tar --zstd -cf built.tar.zst
+          apps/page/dist apps/web/dist/page apps/web/dist/app apps/web/dist/signin
+          -C "$HOME" .cache/gt-page/compare-app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: built
+          path: built.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  play:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    name: play (${{ matrix.part }} of 10)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter gt-page-web exec playwright-core install chromium-headless-shell
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: built
+      - name: Serve both websites
+        run: |
+          tar -xf built.tar.zst apps
+          tar -xf built.tar.zst -C "$HOME" .cache
+          nohup pnpm original:preview > original.log 2>&1 &
+          nohup pnpm preview > new.log 2>&1 &
+          for port in 9464 9463; do
+            curl --silent --show-error --fail --output /dev/null \
+              --retry 60 --retry-delay 1 --retry-all-errors "http://localhost:$port/" || { cat original.log new.log; exit 1; }
+          done
+      # What differs is for the report. Only a run that didn't get to its end has failed.
+      - name: Play a tenth of the scenes
+        env:
+          PART: ${{ matrix.part }}
+          SCENES: ${{ inputs.scenes }}
+        run: |
+          read -ra words <<< "$SCENES"
+          pnpm compare:app --built --part "$PART/10" --results "results/part-$PART" "${words[@]}" ||
+            test -s "results/part-$PART/results.json"
+      - name: Play scenes that chance makes up
+        env:
+          PART: ${{ matrix.part }}
+          SCENES: ${{ inputs.random || 10 }}
+        if: env.SCENES != '0'
+        run: |
+          pnpm compare:app --random "$SCENES" --results "results/random-$PART" ||
+            test -s "results/random-$PART/results.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: results-${{ matrix.part }}
+          path: results
+          retention-days: 14
+      # While this is being written: what the original shows on Linux.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: kept-${{ matrix.part }}
+          path: ~/.cache/gt-page/compare-original
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 2
+
+  report:
+    needs: play
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: results-*
+          path: results
+          merge-multiple: true
+      - name: Put the results together
+        id: report
+        run: node tools/compare/together.mjs results report.html > report.md || echo "fails=true" >> "$GITHUB_OUTPUT"
+      # A browser shows it right away, because it isn't packed.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: page
+        with:
+          path: report.html
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+      - name: Show them
+        env:
+          PAGE: ${{ steps.page.outputs.artifact-url }}
+        run: |
+          { echo "[The pictures of everything that differs]($PAGE)"; echo; cat report.md; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Fail if something differs that isn't meant to
+        if: steps.report.outputs.fails || needs.play.result != 'success'
+        run: exit 1

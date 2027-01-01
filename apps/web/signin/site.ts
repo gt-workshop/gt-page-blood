@@ -46,7 +46,7 @@ export const site: Site = {
         styles: ['public/connection.css', 'src/editor/page.css'].map((file) =>
           join(original, file)
         ),
-        markup: [body, signinHtml('google', true, '', 0), ...LATER],
+        markup: [body, signinHtml('google', true, 0), ...LATER],
         html: (styles) =>
           writeSignin(
             'GT Page · Google Docs',
