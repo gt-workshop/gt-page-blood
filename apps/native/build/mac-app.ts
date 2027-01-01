@@ -1,6 +1,6 @@
 /** The folder that a Mac shows as an app. */
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { idOf, NAME, type About } from './about.ts';
 import { writeIcon } from './icon.ts';
@@ -64,11 +64,33 @@ export function makeMacApp(path: string, made: MacApp) {
   writeResources(resources, about);
   if (feed) writeFileSync(join(resources, 'app-update.yml'), feed);
   writeIcon(join(resources, 'GT.icns'));
+  followElectron(contents);
   const info = JSON.stringify({ ...infoOf(about.version, id), ...made.info });
   const plist = join(contents, 'Info.plist');
   execFileSync('plutil', ['-convert', 'xml1', '-o', plist, '-'], {
     input: info,
   });
+}
+
+/** Opens the app that this lies in. */
+const OPEN = `#!/bin/sh
+cd -P "$(dirname "$0")/../../../.." && exec /usr/bin/open "$PWD"
+`;
+
+/**
+ * Squirrel, which updates the Electron app, puts this one in its place. Then
+ * it runs a program of its own, out of the new app, to open that. A script
+ * does that here. It can't lie in a framework, because that has to be signed.
+ */
+function followElectron(contents: string) {
+  const folder = join(contents, 'Resources/squirrel/Resources');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, 'ShipIt'), OPEN, { mode: 0o755 });
+  mkdirSync(join(contents, 'Frameworks'));
+  symlinkSync(
+    '../Resources/squirrel',
+    join(contents, 'Frameworks/Squirrel.framework')
+  );
 }
 
 /** Signs an app for this computer. Other Macs refuse to open it. */
