@@ -36,6 +36,7 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `lines`, `lines.native`                        | Puts text into lines where Chrome breaks them, and measures it with the fonts of a window  |
 | `layout`                                       | Where every element and every line of text goes in the window, as Chrome puts it           |
 | `paint`, `paint.native`                        | What a window shows, as plain data, and the window that shows it                           |
+| `access`                                       | What a screen reader finds in a window: what things are, their names and their states      |
 | `icons`                                        | Icons                                                                                      |
 | `page`, `page.web`                             | GT Page: its state, its messages and its screens, and how it starts in a browser           |
 | `app.native`                                   | GT Page as an app on a computer: one copy at a time, its window, its menus, its updates    |
