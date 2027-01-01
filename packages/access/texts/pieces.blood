@@ -44,10 +44,25 @@ fn Texts.place_of(t: Texts, s: Spot) -> Place {
 fn Texts.spot_in(t: Texts, outer: u32, p: Place) -> Spot {
     let at = p.piece.thing
     if outer == at || !(t.kind(outer) is .Holder) || !t.is_in(at, outer) { return Spot { thing: at, at: p.at } }
-    let before: u64 = 0
-    let first = t.edge(outer, false)
-    if first != at { t.each(first, at) { one => if one != at { before += t.words(one).len() } } }
-    Spot { thing: outer, at: before + p.at }
+    Spot { thing: outer, at: t.before(at, outer).bytes + p.at }
+}
+/// How much there is to read in something before a thing in it.
+priv fn Texts.before(t: Texts, at: u32, outer: u32) -> access.live.Size {
+    let (out, up) = (access.live.Size {}, at)
+    while up != outer {
+        let around = t.live.parent(up)
+        for other in t.live.children(around)[0..t.live.entry(up).place.to_u64()] { out = out.and(t.live.size(other)) }
+        up = around
+    }
+    out
+}
+
+/// The same spot, counted in the text of something around its thing.
+pub fn Texts.seen_from(t: Texts, outer: u32, s: Spot) -> Spot { t.spot_in(outer, t.place_of(s)) }
+/// The same spot, counted in the text that it is in itself.
+pub fn Texts.innermost(t: Texts, s: Spot) -> Spot {
+    let p = t.place_of(s)
+    Spot { thing: p.piece.thing, at: p.at, ..s }
 }
 
 /// The same spot, as far as it is still there when the text has become another one since.
@@ -58,19 +73,20 @@ pub fn Texts.settled(t: Texts, s: Spot) -> Spot {
 /// How many units of UTF-16 are before a spot in the text of its thing, and the spot behind so many of them.
 pub fn Texts.units_before(t: Texts, s: Spot) -> u64 {
     let p = t.place_of(s)
-    let out = chars.units(t.words(p.piece.thing)[0..p.at])
-    let first = t.edge(s.thing, false)
-    if first != p.piece.thing { t.each(first, p.piece.thing) { one => if one != p.piece.thing { out += chars.units(t.words(one)) } } }
-    out
+    t.before(p.piece.thing, s.thing).units + chars.units(t.words(p.piece.thing)[0..p.at])
 }
 pub fn Texts.spot_after(t: Texts, thing: u32, units: u64) -> Spot {
-    let (left, before) = (units, 0u64)
-    let at = t.edge(thing, false)
-    let last = t.edge(thing, true)
-    while at != last && chars.units(t.words(at)) < left {
-        left -= chars.units(t.words(at))
-        before += t.words(at).len()
-        at = t.after(at) ?? break
+    let (left, before, at) = (units, 0u64, thing)
+    while t.kind(at) is .Holder {
+        let inside = t.live.children(at)
+        at = inside[0]
+        for next in inside[1..] {
+            let size = t.live.size(at)
+            if size.units >= left { break }
+            left -= size.units
+            before += size.bytes
+            at = next
+        }
     }
     Spot { thing, at: before + chars.units_after(t.words(at), 0, left) }
 }
@@ -79,12 +95,7 @@ pub fn Texts.spot_after(t: Texts, thing: u32, units: u64) -> Spot {
 pub fn Texts.start_of(t: Texts, thing: u32) -> Spot { Spot { thing } }
 pub fn Texts.end_of(t: Texts, thing: u32) -> Spot { Spot { thing, at: t.size(thing) } }
 /// How long the text of something is, in bytes.
-pub fn Texts.size(t: Texts, thing: u32) -> u64 {
-    if !(t.kind(thing) is .Holder) { return t.words(thing).len() }
-    let out: u64 = 0
-    t.each(t.edge(thing, false), t.edge(thing, true)) { one => out += t.words(one).len() }
-    out
-}
+pub fn Texts.size(t: Texts, thing: u32) -> u64 { t.live.size(thing).bytes }
 
 /// The next piece, in the same text or after it, and whether a block begins or ends between the two.
 fn Texts.next(t: Texts, p: Piece) -> Option<(Piece, bool)> {
@@ -110,10 +121,10 @@ fn Texts.other_with_text(t: Texts, p: Piece, is_back: bool) -> Option<Piece> {
 fn Texts.is_break(t: Texts, p: Piece) -> bool { t.words_of(p) == "\n" }
 /// Whether it is the end of a line in a field. Each of those is a paragraph.
 priv fn Texts.is_break_in_field(t: Texts, p: Piece) -> bool { t.is_field(p.thing) && t.is_break(p) }
-priv fn Texts.is_field(t: Texts, at: u32) -> bool { t.kind(at) is .Words && !(t.live.thing(at).role is .Text | .Select | .SelectOption) }
+priv fn Texts.is_field(t: Texts, at: u32) -> bool { t.kind(at) is .Words && !(t.live.thing(at).role is .Text | .ListMarker | .Select | .SelectOption) }
 /// Whether nothing around it is in the same paragraph, so that nobody misses it: something without a text, a `<br>`, a field,
 /// and a text with several lines of its own.
-priv fn Texts.stands_alone(t: Texts, at: u32) -> bool {
+fn Texts.stands_alone(t: Texts, at: u32) -> bool {
     match t.kind(at) {
         .Object | .Nothing | .Break => true
         .Words => !(t.live.thing(at).role is .Text) || t.words(at).contains("\n")

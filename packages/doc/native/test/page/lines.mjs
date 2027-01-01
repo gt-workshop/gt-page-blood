@@ -2,7 +2,12 @@
 
 const clusters = new Intl.Segmenter('en', { granularity: 'grapheme' });
 const range = document.createRange();
-const plain = ({ left, top, right, bottom }) => ({ left, top, right, bottom });
+export const plain = ({ left, top, right, bottom }) => ({
+  left,
+  top,
+  right,
+  bottom,
+});
 
 /** The lines of one textblock. */
 class Lines {

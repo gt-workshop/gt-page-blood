@@ -1,0 +1,108 @@
+/// Finds the places of a document in what was told about it, and the other way round.
+namespace access.doc
+
+/// The block in the document that holds a position or starts there, by its place.
+priv fn block_at(d: Shown, pos: u64) -> u64 {
+    let all: view Vec<doc.native.paper.Block> = d.paper.blocks()
+    let (low, high) = (0u64, all.len())
+    while low + 1 < high {
+        let middle = (low + high) / 2
+        if all[middle].from <= pos { low = middle } else { high = middle }
+    }
+    low
+}
+
+/// What is selected, as places in the sections.
+fn Reader.selected(r: Reader, d: Shown, s: doc.Selection) -> access.live.Selection {
+    if d.paper.blocks().is_empty() { return .{} }
+    match s {
+        .Text { anchor, head } => access.live.Selection { anchor: r.point_at(d, anchor), head: r.point_at(d, head) }
+        .Node { from, to } => access.live.Selection { anchor: r.point_before(d, from), head: r.point_before(d, to) }
+        .All { to } => access.live.Selection { anchor: r.point_before(d, 0), head: r.point_before(d, to) }
+    }
+}
+
+/// A position in the text of a block. Where a text ends it is in that and not in the next one, because ProseMirror puts the
+/// cursor of a browser there. Otherwise it is before what follows, and the last place in a block is its last `br`.
+priv fn Reader.point_at(r: Reader, d: Shown, pos: u64) -> access.live.Point {
+    let b: view doc.native.paper.Block = d.paper.blocks()[block_at(d, pos)]
+    let .Some(s) = r.sections.get_view(b.id) else { return .{} }
+    let offset = pos - std.num.min(b.from, pos)
+    // The innermost block that starts before it comes last.
+    let i = s.parts.len() - 1
+    while i > 0 && s.parts[i].start >= offset { i -= 1 }
+    let p: view Part = s.parts[i]
+    let inside = offset - std.num.min(p.start + 1, offset)
+    for run in p.runs {
+        if run.sort is .Text && run.from < inside && inside <= run.to {
+            return access.live.Point { section: b.id, of: p.at(run.node), at: inside - run.from }
+        }
+        if run.from >= inside { return access.live.Point { section: b.id, of: p.at(run.node) } }
+    }
+    access.live.Point { section: b.id, of: if p.has_break { p.end() - 1 } else { p.own } }
+}
+/// The start of the first thing from a position on, or the end of everything.
+priv fn Reader.point_before(r: Reader, d: Shown, pos: u64) -> access.live.Point {
+    let all: view Vec<doc.native.paper.Block> = d.paper.blocks()
+    for i in block_at(d, pos)..all.len() {
+        let s = r.sections.get_view(all[i].id) ?? continue
+        let offset = pos - std.num.min(all[i].from, pos)
+        for p in s.parts {
+            if p.start >= offset { return access.live.Point { section: all[i].id, of: p.own } }
+            for run in p.runs {
+                if p.start + 1 + run.from >= offset && !(run.sort is .End) { return access.live.Point { section: all[i].id, of: p.at(run.node) } }
+            }
+        }
+    }
+    access.live.Point { section: all[all.len() - 1].id, of: 1, at: access.live.END }
+}
+
+// What somebody means who reads this.
+
+/// Where a section starts in the document, and which of its parts an element belongs to.
+priv fn Reader.find(r: Reader, d: Shown, section: u32, node: u32) -> Option<(u64, u64)> {
+    let all: view Vec<doc.native.paper.Block> = d.paper.blocks()
+    let at = all.find_index({ b => b.id == section })?
+    let parts: view Vec<Part> = r.sections.get_view(section)?.parts
+    let i = parts.len() - 1
+    while i > 0 && parts[i].own > node { i -= 1 }
+    .Some((all[at].from, i))
+}
+/// The position in the document of a place in a section, if that is still there.
+pub fn Reader.position(r: Reader, d: Shown, point: access.live.Point) -> Option<u64> {
+    let (from, i) = r.find(d, point.section, point.of)?
+    let p: view Part = r.sections.get_view(point.section)?.parts[i]
+    let start = from + p.start
+    // A picture or a line is a block without any place inside.
+    if p.size == 1 { return .Some(if point.at > 0 { start + 1 } else { start }) }
+    for run in p.runs {
+        if p.at(run.node) != point.of || run.sort is .End { continue }
+        let size = run.to - run.from
+        return .Some(start + 1 + run.from + (if run.sort is .Text || point.at == 0 { std.num.min(point.at, size) } else { size }))
+    }
+    .Some(if p.has_break && point.of == p.end() - 1 { start + p.size - 1 } else { start + 1 })
+}
+/// From where to where an element of a section goes in the document.
+pub fn Reader.range(r: Reader, d: Shown, target: access.live.Target) -> Option<(u64, u64)> {
+    let (from, i) = r.find(d, target.section, target.node)?
+    let p: view Part = r.sections.get_view(target.section)?.parts[i]
+    let (start, k) = (from + p.start, p.element(target.node))
+    let runs = [run for run in p.runs if k > 0 && run.node >= k && run.node < p.ends[k.to_u64()]]
+    if runs.is_empty() { return .Some((start, start + p.size)) }
+    .Some((start + 1 + runs[0].from, start + 1 + runs[runs.len() - 1].to))
+}
+/// The element of the paper that it is. There is none for a block that nobody has laid out.
+pub fn Reader.element(r: Reader, d: Shown, target: access.live.Target) -> Option<doc.native.paper.Element> {
+    let (from, i) = r.find(d, target.section, target.node)?
+    let p: view Part = r.sections.get_view(target.section)?.parts[i]
+    let first = d.paper.body(p.id)?.elements.own
+    .Some(doc.native.paper.Element { block: p.id, pos: from + p.start, node: first + p.element(target.node) })
+}
+/// Where it is in the window.
+pub fn Reader.place(r: Reader, d: Shown, target: access.live.Target) -> Option<paint.Rect> {
+    let all: view Vec<doc.native.paper.Block> = d.paper.blocks()
+    let b: view doc.native.paper.Block = all[all.find_index({ b => b.id == target.section })?]
+    let found = r.sections.get_view(target.section)?.laid_out(d, b)
+    let box = d.paper.box()
+    .Some(found.places.nodes[target.node.to_u64()].at.moved(d.x + box.x + b.at.x, d.y + box.y + b.at.y))
+}

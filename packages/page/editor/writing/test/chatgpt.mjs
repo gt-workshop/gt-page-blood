@@ -1,8 +1,11 @@
 // ChatGPT for both versions: they have to ask it the same, and it answers both the same.
 import { someDraft } from '../../../../chatgpt/test/documents.mjs';
 import { below } from '../../../../chatgpt/test/random.mjs';
-import { OFFLINE } from './ours.mjs';
+import { OFFLINE, STOPPED } from './ours.mjs';
 import { UserError, fixSession } from './theirs.mjs';
+
+/** How long the original's app waits for an answer, outside of the page (`apps/desktop/src/chatgpt.ts`). */
+const PATIENCE_MS = 120_000;
 
 const keyOf = (config, { type, text, before, after, sentenceKey }) =>
   JSON.stringify([config, type, text, before, after, sentenceKey]);
@@ -15,7 +18,9 @@ export class ChatGPT {
   session = fixSession(
     (issues, signal, config) =>
       new Promise((resolve, reject) => {
-        this.#request = { issues, signal, config, resolve, reject };
+        const request = { issues, signal, config, resolve, reject };
+        this.#request = request;
+        setTimeout(() => this.#giveUp(request), PATIENCE_MS);
       }),
     async (issues, _, config) => {
       // The app's other process answers later than the local checks. In the other order the original leaves these fixes for
@@ -28,6 +33,11 @@ export class ChatGPT {
     }
   );
 
+  #giveUp(request) {
+    if (this.#request !== request) return;
+    this.#request = undefined;
+    request.reject(new UserError(STOPPED));
+  }
   /** What the original asks now, in the words of ours. */
   asked() {
     if (this.#request?.signal.aborted) this.#request = undefined;
