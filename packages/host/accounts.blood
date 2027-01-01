@@ -1,0 +1,50 @@
+/// Working on an account that the app is signed in to, such as renewing its session.
+namespace host
+
+/// Who works on which account. The app's shell provides it once, and not for each window, because such work goes on when its
+/// window closes.
+pub shareable service Accounts {
+    /// Gives the account to one piece of work, or says that another still has it. A shell in which no work goes on when its
+    /// window is loaded again can leave these two out.
+    fn take(name: str) -> bool { true }
+    fn leave(name: str) { }
+}
+/// The accounts of an app that lasts as long as the `provide`.
+pub layer Accounts.Brief: Accounts {
+    let taken: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new(Vec.new<str>())
+    fn take(name: str) -> bool {
+        taken.with { mut names =>
+            let is_free = !names.contains(name)
+            if is_free { names.push(name.clone()) }
+            is_free
+        }
+    }
+    fn leave(name: str) { taken.with { mut names => names.retain({ own => own != name }) } }
+}
+
+/// How long to wait until the next look whether an account is free.
+priv const TURN: std.time.Duration = std.time.millis(50)
+
+/// Works on an account once nobody else does, and to the end. A window that closes or is loaded again stops what it has asked
+/// for, but new tokens can be the only ones that are still worth something, and using the old ones twice would end the
+/// session.
+///
+/// ```blood
+/// let pass = host.with_account("pangram") { => try unlock(build) }
+/// ```
+// `work` stays in the task that calls this, so it can use services that only one task can have.
+@inline
+pub fn with_account<T>(name: str, work: || -> T) -> T needs { Accounts, std.tasks.Tasks } {
+    loop {
+        let done: Option<T> = .None
+        {
+            // Nothing stops this, so it is done after the first time.
+            defer {
+                while !Accounts.take(name) { std.tasks.sleep(TURN) ?? () }
+                done = .Some(work())
+                Accounts.leave(name)
+            }
+        }
+        if move done is .Some(own) { return own }
+    }
+}

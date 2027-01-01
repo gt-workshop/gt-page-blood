@@ -19,7 +19,9 @@ import { USES, maybe, mood, odd, pick, seed } from './texts.mjs';
 const { fast, folder } = await build(
   `
 pub fn perform(move job: pangram.Job) -> pangram.Msg
-    needs { host.Net, host.Secrets, host.Settings, host.Browser, host.Visits, pangram.Memory, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    needs {
+        host.Net, host.Secrets, host.Settings, host.Accounts, host.Browser, host.Visits, pangram.Memory, std.sys.Clock, std.sys.Random, std.tasks.Tasks
+    } {
     pangram.perform(move job) { _ => host.Page.guarded(200, "text/html", "") }
 }`,
   USES,
@@ -64,7 +66,7 @@ async function computer(settings = {}, account) {
     },
     browser: { open: (url) => void opened.push(url) },
     visits: { listen() {} },
-    memory: { takeAccount: () => true, leaveAccount() {} },
+    accounts: { take: () => true, leave() {} },
   };
   const perform = async (job) => (await call(fast.perform, [job], services))._0;
   const saved = () =>

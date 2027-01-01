@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { EDIT, PROSE } from './draft.mjs';
 
 const from = (path) =>
   createRequire(fileURLToPath(new URL(`../../${path}`, import.meta.url)));
@@ -13,14 +14,6 @@ const { chromium } = from('apps/web/package.json')('playwright-core');
 const { grade } = from('apps/page/package.json')('gt-grader');
 
 const EDITOR = '.ProseMirror[contenteditable=true]';
-/** A thousand words, in which some sentences have something to improve. */
-const PROSE = Array.from({ length: 100 }, (_, i) =>
-  i % 10 === 0
-    ? 'The report was quickly reviewed by the committee. We wrote.'
-    : `The team recorded sample ${100000 + i} before the next morning meeting.`
-).join(' ');
-/** Its last letter completes another adverb, so that an answer about the text before it doesn't count. */
-const EDIT = ' We revised this paragraph carefully';
 
 /** What the page has to say about a text once it is graded. */
 function expected(text) {
