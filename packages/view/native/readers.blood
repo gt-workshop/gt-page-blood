@@ -1,0 +1,96 @@
+/// What screen readers are told about the window, and what people do there with them. Nothing of this costs anything until
+/// one of them asks. What everything means is in `packages/access`.
+namespace view.native
+
+@derive(Copy)
+priv struct Readers {
+    /// The tie to the system. There is none before the window was shown for the first time.
+    link: Option<access.native.Link> = .None
+    /// What is different since they were told last.
+    news: Stale = .Places
+}
+
+/// Notes what will be different once everything has settled.
+fn Screen.note_news(mut s: Screen) { s.readers.news = std.num.max(s.readers.news, s.stale) }
+
+/// Tells them what the window shows now.
+fn Screen.tell_readers(mut s: Screen) needs { access.native.System } {
+    if s.readers.link is .None { s.readers.link = .Some(access.native.link(s.window.ui)) }
+    let .Some(link) = s.readers.link else { return }
+    if s.readers.news is .Nothing || !link.is_asked() { return }
+    if s.readers.news is .Looks | .Places {
+        link.show(s.tree, access.seen.looks(s.tree, s.looks, s.scene, s.layout.plan()), s.for_readers(), s.title)
+    }
+    let room = paint.rect(0.0, 0.0, s.window.width, s.window.height)
+    link.place(access.seen.places(s.tree, s.layout.plan()), room, s.window.scale, s.canvas)
+    s.readers.news = .Nothing
+}
+/// What they have to know besides the tree.
+priv fn Screen.for_readers(s: Screen) -> access.Now {
+    access.Now { focus: s.elements.node(s.focus.at), open: s.nodes_in_front() }
+}
+fn Screen.leave_readers(mut s: Screen) needs { access.native.System } {
+    if s.readers.link is .Some(known) {
+        let link = known
+        link.close()
+    }
+    s.readers = .{}
+}
+
+/// Does what people want to be done with a screen reader. Says whether the program has to hear of something.
+fn Screen.do_wishes(mut s: Screen) -> bool needs { access.native.System, lines.Measure } {
+    let .Some(link) = s.readers.link else { return false }
+    if !link.is_asked() { return false }
+    for wish in link.wishes() { s.grant(wish) }
+    !s.coming.is_empty()
+}
+priv fn Screen.grant(mut s: Screen, wish: access.live.Wish) needs { lines.Measure } {
+    match wish {
+        .Press(node) => s.press_as_mouse(s.elements.of(node))
+        .Focus(node) => s.focus_for_reader(s.elements.of(node))
+        .ShowMenu(node) => {
+            let element = s.elements.of(node)
+            s.tell(Happened { at: element, kind: .ContextMenu, event: .Pointer(s.middle_of(element, 2)) })
+        }
+        .Reveal(node) => s.scroll_to(s.elements.of(node), .Nearest)
+        .More(node) => s.step_slider(s.elements.of(node), "ArrowRight")
+        .Less(node) => s.step_slider(s.elements.of(node), "ArrowLeft")
+        .Write { node, text } => s.say(s.elements.of(node), .Input, .Value(text.clone()))
+        .Select { node, .. } => s.focus_for_reader(s.elements.of(node))
+    }
+}
+
+/// The mouse in the middle of an element.
+priv fn Screen.middle_of(s: Screen, element: u32, button: u8) -> view.Pointer {
+    let at = s.place(element) ?? paint.rect(0.0, 0.0, 0.0, 0.0)
+    view.Pointer { x: at.x + at.w / 2.0, y: at.y + at.h / 2.0, button, id: MOUSE }
+}
+
+/// Presses an element as the mouse does, but without looking at what is below the real one.
+priv fn Screen.press_as_mouse(mut s: Screen, element: u32) {
+    if s.is_off(element) { return }
+    if s.can_focus(element) { s.focus_from(element) }
+    if s.node(element) is .Some(n) && n.tag is .Textarea { return }
+    // The keys that somebody holds down are those of the screen reader.
+    s.mouse.held = .{}
+    let p = s.middle_of(element, 0)
+    for kind in [view.Event.Kind.PointerDown, .MouseDown, .PointerUp] {
+        s.tell(Happened { at: element, kind, event: .Pointer(p), is_prevented: true })
+    }
+    s.tell(Happened { at: element, kind: .Click, event: .Pointer(p) })
+}
+
+/// The focus is shown, unless the mouse has given it to something before.
+priv fn Screen.focus_for_reader(mut s: Screen, element: u32) needs { lines.Measure } {
+    if element == view.NOWHERE { return s.set_focus(element, false) }
+    let is_shown = s.focus.at == view.NOWHERE || s.focus.is_shown
+    s.focus_from(element)
+    if is_shown { s.focus.is_shown = true }
+    s.settle()
+    s.scroll_to(element, .Nearest)
+}
+
+/// A slider hears the keys that move it, without having the focus.
+priv fn Screen.step_slider(mut s: Screen, element: u32, key: str) {
+    s.tell(Happened { at: element, kind: .KeyDownFirst, event: .Key(view.Key { key: key.clone() }) })
+}

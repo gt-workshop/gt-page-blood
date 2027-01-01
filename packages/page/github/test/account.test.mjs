@@ -17,7 +17,7 @@ export { GitHubAccountSettings } from './GitHubSettings';`,
 const { fast: ours } = await build(
   `
 pub fn start() -> page.State {
-    provide { host.Settings.Brief } {
+    provide { host.Settings.Brief, pangram.Memory.Brief } {
         let s = page.start(1440.0, false)
         page.connections.add(mut s, "active:x")
         s
@@ -31,7 +31,7 @@ fn shown(mut v: view.View<page.Msg>, s: page.State) {
     page.github.dialogs(mut v, s)
 }
 ${PERSON}`,
-  ['github', 'host', 'page', 'view'],
+  ['github', 'host', 'page', 'pangram', 'view'],
   { onlyFast: true }
 );
 

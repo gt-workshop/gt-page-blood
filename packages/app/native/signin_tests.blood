@@ -1,0 +1,33 @@
+namespace app.native
+
+priv fn visit(path: str) -> host.Visit { host.Visit { id: 1, path: path.clone() } }
+priv fn header(page: host.Page, name: str) -> str {
+    for (own, value) in page.headers { if own == name { return value.clone() } }
+    ""
+}
+
+test "a browser gets the files of a sign-in and nothing else" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let folder = std.test.TempDir.new()?
+        defer folder.close_quiet()
+        for name in ["pages", "pages/assets", "pages/fonts"] { std.sys.Fs.create_dir(std.path.join(folder.path(), name))? }
+        let pages = std.path.join(folder.path(), "pages")
+        for name in ["pages/google.html", "pages/assets/google-A_1.js", "pages/fonts/Inter.woff2", "pages/other.html", "pages/fonts/Inter-OFL.txt", "secret.js"] {
+            std.sys.Fs.write(std.path.join(folder.path(), name), std.bytes.of_str("it is $name"))?
+        }
+        let page = file_for(pages, visit("/google.html"))
+        assert page.status == 200 && std.text.from_utf8_lossy(page.data) == "it is pages/google.html"
+        std.test.assert_eq("its kind", header(page, "content-type"), "text/html; charset=utf-8")
+        assert header(page, "content-security-policy").starts_with("default-src 'none'; frame-ancestors 'none'")
+        assert header(page, "cache-control") == "no-store" && header(page, "referrer-policy") == "strict-origin-when-cross-origin"
+
+        let script = file_for(pages, visit("/assets/google-A_1.js"))
+        assert script.status == 200 && header(script, "content-type") == "text/javascript" && header(script, "content-security-policy").is_empty()
+        assert header(file_for(pages, visit("/fonts/Inter.woff2")), "access-control-allow-origin") == "*"
+
+        for path in ["/other.html", "/fonts/Inter-OFL.txt", "/assets/../../secret.js", "/assets/..%2F..%2Fsecret.js", "/assets/.js", "/assets/", "/assets/gone.js", "/rosetta.jpg", "/", ""] {
+            assert file_for(pages, visit(path)).status == 404
+        }
+        assert file_for(pages, host.Visit { method: .Post, ..visit("/google.html") }).status == 404
+    }
+}

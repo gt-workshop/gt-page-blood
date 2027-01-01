@@ -42,7 +42,7 @@ random › 4711 › press Enter
   …
 ```
 
-`pnpm compare:app "random 4711"` plays that scene again. What it finds deserves a scene of its own in [scenes](scenes) or a test of the package. The documents and steps are made in [random.mjs](random.mjs).
+`pnpm compare:app "random 4711"` plays that scene again, as long as nobody changes what scenes are made of. What it finds deserves a scene of its own in [scenes](scenes) or a test of the package. The documents and steps are made in [random.mjs](random.mjs).
 
 ## What is compared
 
@@ -71,7 +71,7 @@ Scenes are in [scenes](scenes), in one file for each part of the app. A file say
 - **Time.** The clock of the page stands still. After a step one second passes, in order and without waiting for it: timers, frames and animations that are due run one after the other, and each waits until the page is calm. `{ time: 0 }` shows what is there right after a step, and `wait(5000)` lets more time pass. `sleep(600_000)` closes the computer for ten minutes: when it wakes up, everything that was due happens at once. A page that is loaded again goes on at the time at which the one before it stopped. Only the list of a native select opens without its fade, because the browser keeps that animation to itself. Animations that never end don't move, because how far they are only says how old their element is.
 - **Chance.** Random numbers are the same each time, and random ids are numbered.
 - **The world outside.** `sites` says what other addresses answer. Every address that isn't there is refused, and the capture says so. Nothing ever leaves the machine, because the browser can only reach the two versions. `hold(address)` keeps an answer back until `release(address)`, and with `{ again: true }` only what waits already is answered. `holds: [address]` does it from the beginning, and `holds: ['scripts']` shows the page before its program is there. `answer(address, { status: 503 })` gives another answer from then on, and `answer(address)` the first one again. An address may end with `*`.
-- **Google.** `google: { files: [file('plan', 'Plan', …)] }` makes up an account with documents, which [google.mjs](google.mjs) keeps and changes as Google does. The original's build has no Google settings, so they are added to its program on the way. The new version needs them when it's built: `VITE_GOOGLE_CLIENT_ID=test-client VITE_GOOGLE_API_KEY=test-key VITE_GOOGLE_APP_ID=1234`. `google: false` takes them out again.
+- **Google.** `google: { files: [file('plan', 'Plan', …)] }` makes up an account with documents, which [google.mjs](google.mjs) keeps and changes as Google does. The original's build has no Google settings, so they are added to its program on the way. The new version needs them when it's built: `VITE_GOOGLE_CLIENT_ID=test-client VITE_GOOGLE_API_KEY=test-key VITE_GOOGLE_APP_ID=1234`. In scenes that say nothing about Google they are taken out again, so that Google knows neither version. Scenes of the app do that with `google: false`.
 
 ## Scenes of the app
 
@@ -87,7 +87,7 @@ Each account has a server of its own that remembers what the page does. `play` g
 
 The menu above the window, updates and the offer to add a shortcut come from the app as well. `app: { updates: { current: '1.4.0', phase: 'ready', version: '1.5.0' } }` says how far an update is at the start, and `shortcut: '/home/ada/GT-Page.AppImage'` where the app is, if it offers to add itself to the computer's list of apps. With `tell` of [page/app.mjs](page/app.mjs) the app says more later: `await tell(person, 'menu', { type: 'new' })`. What the page asks the app for is in the messages of a capture.
 
-The new version's app has a window of its own, which isn't a browser. So each run builds [apps/web/app](../../apps/web/app/site.ts) from your checkout: the same screens and accounts in a page that asks this tool for whatever a computer does, such as its keychain, its files and its browser. [app/ours.mjs](app/ours.mjs) answers, and [app/kept.mjs](app/kept.mjs) turns what the original's app kept into what the new version keeps. [app/computer.mjs](app/computer.mjs) is what both versions have in common. An account gets there with its services in `packages/page/web/app/app.blood`. Google Docs isn't there yet, so those scenes need `--same`.
+The new version's app has a window of its own, which isn't a browser. So each run builds [apps/web/app](../../apps/web/app/site.ts) from your checkout: the same screens and accounts in a page that asks this tool for whatever a computer does, such as its keychain, its files and its browser. [app/ours.mjs](app/ours.mjs) answers, and [app/kept.mjs](app/kept.mjs) turns what the original's app kept into what the new version keeps. [app/computer.mjs](app/computer.mjs) is what both versions have in common. An account gets there with its services in `packages/page/web/app/app.blood`.
 
 ## Measuring
 
