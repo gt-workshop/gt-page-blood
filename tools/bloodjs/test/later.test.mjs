@@ -1,6 +1,12 @@
 // Code that a page loads when it uses it: `js.later`.
 import assert from 'node:assert/strict';
-import { appendFileSync, existsSync, readFileSync, rmSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
@@ -171,6 +177,28 @@ test('what a page needs at once is apart from what it loads, also within a names
   assert.doesNotMatch(said, /note:/);
   for (const m of [checked, fast])
     assert.equal(await m.main('a\nb'), 'a 2 HEAVY a\nb');
+});
+
+test('each block loads only what it needs of a namespace', async () => {
+  const { checked, fast, folder } = await build(
+    `
+pub fn main(text: str) -> str ${WAITS} { "\${demo.colors.of(titled(text))} \${counted(text)} \${drawn(text)}" }
+fn titled(text: str) -> str ${WAITS} { js.later { => demo.markdown.title(text) } }
+fn counted(text: str) -> u64 ${WAITS} { js.later { => demo.markdown.count(text) ?? 0 } }
+fn drawn(text: str) -> str ${WAITS} { js.later { => demo.markdown.render(demo.markdown.parse(text)) } }`,
+    [],
+    { more, entry: 'demo.main' }
+  );
+  const modules = readdirSync(join(folder, 'demo'))
+    .filter((name) => /^markdown.*\.js$/.test(name))
+    .map((name) => readFileSync(join(folder, 'demo', name), 'utf8'));
+  const functions = modules.map((text) =>
+    Array.from(text.matchAll(/function (\w+)/g), (one) => one[1]).join(' ')
+  );
+  // Counting parses too, so `parse` is apart from what only one of them uses.
+  assert.deepEqual(functions.toSorted(), ['count', 'parse', 'render', 'title']);
+  for (const m of [checked, fast])
+    assert.equal(await m.main('a\nb'), '[a] 2 a|b');
 });
 
 test('bundlers give what a page loads later files of their own', async () => {

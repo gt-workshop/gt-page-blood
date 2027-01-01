@@ -27,6 +27,8 @@ void gt_app_wake(void) { blood_linux_wake_ui(); }
 void gt_app_wait(uint32_t ms) { blood_ui_wait(ms); }
 
 // The desktop decides where a window goes, and `ui` has opened it in its size. A frame isn't part of that here.
+double gt_app_width_inside(double width) { return width; }
+double gt_app_height_inside(double height) { return height; }
 void gt_app_frame(uint64_t window, double width, double height, double least_width, double least_height) {
   (void)width, (void)height;
   blood_ui_set_min_size(window, (float)least_width, (float)least_height);

@@ -1,0 +1,166 @@
+/// The rest of GT Page: what neither its first screen nor the first keys need, such as dialogs, menus, links, the clipboard
+/// and the writing checks. A browser loads it as soon as GT Page runs, and until it is here, what someone asks of it waits.
+///
+/// Only [[parts]] may lead to it. Anything else that called its functions would load them with the first screen, so that sends
+/// a message and lets [[leave]] pass it on, or draws with [[draw_rest]].
+namespace page
+
+@derive(doc.Holder)
+pub struct Rest {
+    parts: Option<Parts>
+    is_loading: bool = false
+    /// What waits for it, from the first on.
+    waiting: Vec<Msg> = []
+}
+/// What a browser loads later.
+@derive(Copy)
+pub struct Parts {
+    /// Does what a message is for.
+    on: fn(mut State, move Msg, mut view.Commands<Msg, Job>) -> ()
+    /// Follows everything that happens.
+    follow: fn(mut State, Moment, mut view.Commands<Msg, Job>) -> ()
+    /// Follows an edit of the document that is open, before which something else was selected.
+    edit: fn(mut State, doc.Selection, doc.Transaction, mut view.Commands<Msg, Job>) -> ()
+    draw: fn(mut view.View<Msg>, State, Place) -> ()
+}
+pub fn parts() -> Parts { Parts { on: on_rest, follow: follow_all, edit: page.editor.edit_rest, draw: draw_parts } }
+@derive(Copy)
+pub enum Moment {
+    /// Something has happened, and because of it another document may open next.
+    Before
+    /// Another document is open now, or none.
+    Open
+    /// The document that is open is the right one.
+    After
+}
+/// Where it shows something.
+@derive(Copy)
+pub enum Place {
+    /// Dialogs in the workspace, and those beside it.
+    Workspace, Window
+    /// Below everything else, or in a dialog about a link.
+    Notice
+    /// Above all that, and only in the app.
+    App
+    /// The popup of the grade, the menu at the toolbar, the notes beside the text, and what stands on the page.
+    Grade, Toolbar, Notes, Paper
+}
+
+@derive(Copy)
+pub enum RestMsg {
+    Load
+    /// It is here, see [[State.add_rest]].
+    Loaded
+    Unloaded
+}
+
+pub fn State.add_rest(mut s: State, parts: Parts) { s.rest.parts = .Some(parts) }
+
+/// Leaves a message to the rest.
+pub fn leave(mut s: State, move msg: Msg, mut c: view.Commands<Msg, Job>) {
+    if s.rest.parts is .Some(own) { return (own.on)(mut s, move msg, mut c) }
+    s.rest.waiting.push(move msg)
+    load_rest(mut s.rest, mut c)
+}
+priv fn load_rest(mut r: Rest, mut c: view.Commands<Msg, Job>) {
+    if r.parts is .Some(_) || r.is_loading { return }
+    r.is_loading = true
+    c.forget(TIMER)
+    c.run(.LoadRest)
+}
+priv const TIMER: str = "rest"
+/// After how many milliseconds it is loaded again when that didn't work.
+priv const PAUSE: u32 = 10000
+
+priv fn on_loading(mut s: State, msg: RestMsg, mut c: view.Commands<Msg, Job>) {
+    match msg {
+        .Load => load_rest(mut s.rest, mut c)
+        .Loaded => {
+            s.rest.is_loading = false
+            follow_rest(mut s, .Open, mut c)
+            for asked in move std.mem.take(mut s.rest.waiting) { on(mut s, move asked, mut c) }
+        }
+        .Unloaded => {
+            s.rest.is_loading = false
+            let waiting = std.mem.take(mut s.rest.waiting)
+            // Nothing can open the link in the address, so the documents are shown instead.
+            let is_starting = s.links.now.is_starting()
+            if is_starting { s.links = .{} }
+            if is_starting || waiting.any({ asked => !(asked is .Editor(.Mdx(.Near(_)))) }) { s.problem = NOT_LOADED.text() }
+            c.after(TIMER, PAUSE, .Rest(.Load))
+        }
+    }
+}
+pub const NOT_LOADED: texts.Problem = texts.Problem {
+    happened: "Part of GT Page didn’t load.", fix: "Check your connection and try again.", otherwise: "If that doesn’t work, reload GT Page."
+}
+
+/// Lets the rest follow what happens.
+pub fn follow_rest(mut s: State, at: Moment, mut c: view.Commands<Msg, Job>) { if s.rest.parts is .Some(own) { (own.follow)(mut s, at, mut c) } }
+/// Lets the rest follow an edit, before which `was` was selected.
+pub fn follow_edit(mut s: State, was: doc.Selection, tr: doc.Transaction, mut c: view.Commands<Msg, Job>) {
+    if s.rest.parts is .Some(own) { (own.edit)(mut s, was, tr, mut c) }
+}
+/// Draws what the rest shows in a place.
+pub fn draw_rest(mut v: view.View<Msg>, s: State, at: Place) { if s.rest.parts is .Some(own) { (own.draw)(mut v, s, at) } }
+
+// What a browser loads later.
+
+priv fn on_rest(mut s: State, move msg: Msg, mut c: view.Commands<Msg, Job>) {
+    match move msg {
+        .Files(own) => page.files.on_rest(mut s, move own, mut c)
+        .Editor(own) => page.editor.on_rest(mut s, move own, mut c)
+        .Link(own) => page.links.on(mut s, move own, mut c)
+        .Frame(own) => if own is .Settings(yes) { s.frame.settings.is_open = yes }
+        .Installer(own) => page.installer.on(mut s.installer, own)
+        .Github(own) => if is_app() { page.github.on(mut s, move own, mut c) }
+        .Chatgpt(own) => if is_app() { page.connections.chatgpt.on(mut s, move own, mut c) }
+        .Pangram(own) => if is_app() { page.connections.pangram.on(mut s, move own, mut c) }
+        .Update(own) => if is_app() { page.update.on(mut s, move own, mut c) }
+        .Shortcut(own) => if is_app() { page.shortcut.on(mut s, move own, mut c) }
+        _ => ()
+    }
+}
+priv fn follow_all(mut s: State, at: Moment, mut c: view.Commands<Msg, Job>) {
+    match at {
+        .Before => {
+            page.google.follow(mut s, .Always, mut c)
+            page.links.follow(mut s, mut c)
+            if is_app() { page.github.follow(mut s, mut c) }
+        }
+        .Open => page.editor.open_rest(mut s, mut c)
+        .After => {
+            page.editor.writing.follow(mut s, mut c)
+            page.editor.fixes.follow(mut s, mut c)
+            page.editor.notes.follow(mut s, mut c)
+            page.editor.menu.follow(mut s)
+        }
+    }
+}
+
+priv fn draw_parts(mut v: view.View<Msg>, s: State, at: Place) {
+    match at {
+        .Workspace => {
+            page.frame.settings(mut v, s)
+            page.files.dialog(mut v, s)
+            page.google.draw(mut v, s, .Dialogs)
+            page.connections.setups(mut v, s)
+            if is_app() { page.github.dialogs(mut v, s) }
+            page.google.draw(mut v, s, .Discard)
+        }
+        .Window => {
+            page.installer.guide(mut v, s.installer)
+            if s.files.dialog is .Some(.Folder(d)) && !d.in_bar { page.files.folder_dialog(mut v, s, d) }
+            page.connections.dialogs(mut v, s)
+        }
+        .Notice => page.links.feedback(mut v, s)
+        .App => if is_app() { page.shortcut.draw(mut v, s) }
+        .Grade => page.editor.writing.popup(mut v, s)
+        .Toolbar => page.editor.menu.draw(mut v, s)
+        .Notes => page.editor.notes.draw(mut v, s)
+        .Paper => {
+            page.editor.mdx.draw(mut v, s)
+            if !page.editor.linked.is_busy(s) { page.editor.links.window(mut v, s) }
+        }
+    }
+}

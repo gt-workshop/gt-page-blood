@@ -14,7 +14,7 @@ const AT_ONCE = 4;
 async function play(both, own) {
   const c = new Chance(own);
   await both.show(...randomPage(c));
-  for (let i = 0; i < DEEDS; i++) {
+  for (let i = 0; i < DEEDS && !both.isOver; i++) {
     const [seen, { document }] = [
       await both.ask('situation'),
       await both.ask('now'),
@@ -24,7 +24,9 @@ async function play(both, own) {
 }
 
 test('components in random documents', async () => {
-  const [given, browser] = await Promise.all([files(), openBrowser()]);
+  // No browser stays open when something can't be built.
+  const given = await files();
+  const browser = await openBrowser();
   let next = 0;
   await Promise.all(
     Array.from({ length: Math.min(AT_ONCE, DOCUMENTS) }, async () => {
