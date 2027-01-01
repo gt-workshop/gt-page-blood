@@ -60,6 +60,9 @@ export async function openBrowser() {
   return { browser, clipboard };
 }
 
+/** A scene as it is for a window: with what it says about that in `native`. */
+export const inWindow = (scene) => ({ ...scene, ...scene.native });
+
 /** Plays a scene. Gives its captures, each with a name, a picture and the places of everything, and why it ended early. */
 export async function playInChrome(scene, app, opened) {
   const captures = [];
