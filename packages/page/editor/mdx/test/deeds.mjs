@@ -83,11 +83,11 @@ const type = (text, ...keys) => [
     for (const one of keys) await page.keyboard.press(one);
   },
 ];
-/** Clicks once or more. The first click can close a dialog, and the page has to come to rest before the second one. */
+/** Clicks once or more. The page comes to rest before each click, because the first one can close a dialog. */
 async function clickAt(page, x, y, times) {
-  await page.mouse.move(x, y);
   for (let clickCount = 1; clickCount <= times; clickCount++) {
-    if (clickCount > 1) await page.evaluate(() => globalThis.tests.rested());
+    await page.evaluate(() => globalThis.tests.rested());
+    if (clickCount === 1) await page.mouse.move(x, y);
     await page.mouse.down({ clickCount });
     await page.mouse.up({ clickCount });
   }
@@ -172,8 +172,7 @@ function change(c, content) {
   ]);
   return [
     `the edit ${JSON.stringify(given)}`,
-    (page) =>
-      page.evaluate((given) => void globalThis.tests.edit(given), given),
+    (page) => page.evaluate((given) => globalThis.tests.edit(given), given),
   ];
 }
 const other = (c, { type }) => {
