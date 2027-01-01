@@ -1,0 +1,156 @@
+/// Writes the program again from its tokens, without those that are types.
+namespace script.types
+
+priv struct Writer {
+    source: str
+    tokens: Vec<Token>
+    names: Names
+    /// The number of the current token
+    at: u64 = 0
+    out: str = ""
+}
+
+/// Writes the whole program to `w.out`.
+priv fn write(mut w: Writer) -> () fails { Error } {
+    balanced(mut w)?
+    if w.at < w.tokens.len() { fail .Wrong }
+    w.out.push(w.source[last_end(w)..])
+    // A first line that is meant for the system has to end.
+    if w.out.starts_with("#!") && !w.out.contains("\n") { w.out.push("\n") }
+}
+
+// Looking at tokens. After the last one, which is the end of the text, there is nothing that fits anywhere.
+
+priv fn token_at(w: Writer, i: u64) -> Token fails { Error } {
+    if i < w.tokens.len() { w.tokens[i] } else { fail .Wrong }
+}
+priv fn kind_at(w: Writer, i: u64) -> Kind { if i < w.tokens.len() { w.tokens[i].kind } else { .End } }
+/// What the name `i` means, if it is a name.
+priv fn word_at(w: Writer, i: u64) -> Word { if kind_at(w, i) == .Name { w.tokens[i].word } else { .Nothing } }
+priv fn is_type_at(w: Writer, i: u64) -> bool { i < w.tokens.len() && w.tokens[i].is_type }
+priv fn current(w: Writer) -> Kind { kind_at(w, w.at) }
+/// Whether the token `i` is the bracket or brace that belongs to `group`.
+priv fn is_mark(w: Writer, i: u64, kind: Kind, group: u32) -> bool fails { Error } {
+    let t = token_at(w, i)?
+    t.kind == kind && t.group == group
+}
+priv fn text_at(w: Writer, i: u64) -> str {
+    let t = w.tokens[i]
+    w.source[t.start..t.end].clone()
+}
+
+// Writing tokens, one at a time.
+
+/// Where the last token ended.
+priv fn last_end(w: Writer) -> u64 { if w.at == 0 { 0 } else { w.tokens[w.at - 1].end } }
+/// Writes `text` instead of the current token.
+priv fn replace(mut w: Writer, text: str) -> () fails { Error } {
+    let start = token_at(w, w.at)?.start
+    w.out.push(w.source[last_end(w)..start])
+    w.out.push(text)
+    w.at += 1
+}
+/// The same right behind what was written last. Of the space between them, only the ends of lines stay.
+priv fn replace_close(mut w: Writer, text: str) -> () fails { Error } {
+    let start = token_at(w, w.at)?.start
+    let i = last_end(w)
+    while i < start {
+        let c = chars.at(w.source, i)
+        if c == '\n' { w.out.push("\n") } else if c == '\r' { w.out.push("\r") }
+        i += chars.width(c)
+    }
+    w.out.push(text)
+    w.at += 1
+}
+priv fn copy(mut w: Writer) -> () fails { Error } {
+    let _ = token_at(w, w.at)?
+    replace(mut w, text_at(w, w.at))?
+}
+/// Copies a token that has to be a `kind`.
+priv fn copy_mark(mut w: Writer, kind: Kind) -> () fails { Error } {
+    if current(w) != kind { fail .Wrong }
+    copy(mut w)?
+}
+/// Leaves out the current token, but not the space before it.
+priv fn leave_out(mut w: Writer) -> () fails { Error } { replace(mut w, "")? }
+/// Leaves it out together with the space.
+priv fn remove(mut w: Writer) -> () fails { Error } { replace_close(mut w, "")? }
+priv fn remove_up_to(mut w: Writer, end: u64) -> () fails { Error } { while w.at < end { remove(mut w)? } }
+
+// Writing what several tokens make up.
+
+/// Writes everything up to a brace or a parenthesis that closes more than was opened here.
+priv fn balanced(mut w: Writer) -> () fails { Error } {
+    let (braces, parentheses): (u64, u64) = (0, 0)
+    while w.at < w.tokens.len() {
+        match current(w) {
+            .BraceL | .DollarBrace => braces += 1
+            .ParenL => parentheses += 1
+            .BraceR => {
+                if braces == 0 { return }
+                braces -= 1
+            }
+            .ParenR => {
+                if parentheses == 0 { return }
+                parentheses -= 1
+            }
+            _ => {}
+        }
+        write_next(mut w)?
+    }
+}
+
+/// Writes the current token, or all tokens of what starts with it.
+priv fn write_next(mut w: Writer) -> () fails { Error } {
+    if current(w) == .Class { return write_class(mut w)? }
+    if write_module(mut w)? || write_arrow(mut w)? || write_async_arrow(mut w)? || leave_out_types(mut w)? { return }
+    let then = kind_at(w, w.at + 1)
+    match current(w) {
+        .Modifier | .Abstract | .NotNull => leave_out(mut w)?
+        .Enum => write_enum(mut w, "")?
+        .Const => if then == .Enum { write_enum(mut w, "")? } else { copy(mut w)? }
+        .Export => if then == .Enum || then == .Const && kind_at(w, w.at + 2) == .Enum {
+            write_enum(mut w, "export ")?
+        } else {
+            copy(mut w)?
+        }
+        _ => copy(mut w)?
+    }
+}
+
+priv fn leave_out_types(mut w: Writer) -> bool fails { Error } {
+    if !is_type_at(w, w.at) { return false }
+    leave_out(mut w)?
+    while token_at(w, w.at)?.is_type { remove(mut w)? }
+    true
+}
+/// The number of the first token after `i` that isn't a type.
+priv fn after_types_at(w: Writer, i: u64) -> u64 {
+    let end = i + 1
+    while is_type_at(w, end) { end += 1 }
+    end
+}
+
+/// `(a): T => b` has its arrow in the line of the parenthesis, wherever the type ended.
+priv fn write_arrow(mut w: Writer) -> bool fails { Error } {
+    if current(w) != .ParenR || kind_at(w, w.at + 1) != .Colon || !is_type_at(w, w.at + 1) { return false }
+    let end = after_types_at(w, w.at)
+    if kind_at(w, end) != .Arrow { return false }
+    leave_out(mut w)?
+    remove_up_to(mut w, end)?
+    replace_close(mut w, ") =>")?
+    true
+}
+/// `async <T>(a) => b` has its parenthesis in the line of `async`, wherever the types ended.
+priv fn write_async_arrow(mut w: Writer) -> bool fails { Error } {
+    if word_at(w, w.at) != .Async && current(w) != .Async { return false }
+    if kind_at(w, w.at + 1) != .Less || !is_type_at(w, w.at + 1) { return false }
+    let end = after_types_at(w, w.at)
+    if kind_at(w, end) != .ParenL { return false }
+    replace(mut w, "async (")?
+    leave_out(mut w)?
+    remove_up_to(mut w, end + 1)?
+    balanced(mut w)?
+    write_next(mut w)?
+    true
+}
