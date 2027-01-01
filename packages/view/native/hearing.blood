@@ -13,6 +13,7 @@ pub fn heard(ask: |mut [ui.engine.HostEvent]| -> u64) -> Vec<ui.engine.HostEvent
     let nothing = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
     let events = Vec.filled(MOST_EVENTS, nothing)
     events.truncate(ask(mut events))
+    for i in 1..events.len() { events[i - 1] = note_passing(events[i - 1], events[i]) }
     [events[i] for i in 0..events.len() if i + 1 == events.len() || !is_over_with(events[i], events[i + 1])]
 }
 /// Whether the next event says all that somebody has to know of this one. Nobody has to see where the mouse was on the way, or
@@ -32,6 +33,7 @@ fn Screen.asks_for_place(s: Screen, e: ui.engine.HostEvent) -> bool {
         ui.engine.EV_DOWN | ui.engine.EV_UP => true
         ui.engine.EV_MOVE => !s.is_old_move(e)
         ui.engine.EV_SCROLL => s.begins_gesture(e.mods)
+        TOUCH => is_touching(e)
         _ => false
     }
 }
@@ -56,9 +58,11 @@ fn Screen.take(mut s: Screen, e: ui.engine.HostEvent) -> bool needs { lines.Meas
         ui.engine.EV_DOWN | ui.engine.EV_UP => {
             s.move_if_elsewhere(points(e.a), points(e.b), held)
             let button = button_of(e.mods)
-            if e.kind == ui.engine.EV_DOWN { s.press_mouse(button) } else { s.release_mouse(button) }
+            if e.kind == ui.engine.EV_DOWN { s.press_mouse(button, clicks_of(e.mods)) } else { s.release_mouse(button) }
         }
         ui.engine.EV_SCROLL => s.turn_wheel(points(e.a), points(e.b), e.mods)
+        KEY_COMMANDS => s.take_commands(s.given(e.a))
+        TOUCH => s.take_finger(e, held)
         ui.engine.EV_KEY => s.press_key(key_of(e.a, held, e.mods & REPEATS != 0), typed_by(e.a, held))
         ui.engine.EV_KEY_UP => s.release_key(name_of(e.a))
         ui.engine.EV_TEXT => s.press_letter(written(e.b), held, e.mods & REPEATS != 0)
@@ -69,8 +73,11 @@ fn Screen.take(mut s: Screen, e: ui.engine.HostEvent) -> bool needs { lines.Meas
         ui.engine.EV_MODS => s.hold_keys(held)
         _ => return false
     }
+    s.leave_tip(e.kind)
     true
 }
+/// What only our `ui` tells of, see [[Screen.take_commands]].
+priv const KEY_COMMANDS: u32 = 1002
 /// The place that the system gives for a mouse that has left the window, and how it counts points.
 priv const GONE: i32 = -16
 priv fn points(n: i32) -> f64 { n.to_f64() / 16.0 }
@@ -143,6 +150,9 @@ priv fn button_of(mods: u32) -> u8 {
         _ => 1
     }
 }
+/// How many clicks came one after the other. A Mac says so, see `mouse.patch` in `tools/ui`: it has a speed for that in its settings.
+priv fn clicks_of(mods: u32) -> Option<u32> { if mods >> CLICKS == 0 { .None } else { .Some(mods >> CLICKS) } }
+priv const CLICKS: u32 = 24
 
 // Text. A letter has a key of its own too, which everybody hears of first.
 
@@ -159,15 +169,19 @@ priv fn Screen.press_letter(mut s: Screen, text: str, held: view.Held, is_repeat
 /// What an input method has shown until now stays there when somebody goes to another window. Some of them write it as soon as
 /// they hear of that, which would be a second time.
 priv fn Screen.take_words(mut s: Screen, e: ui.engine.HostEvent) needs { lines.Measure, ui.WindowHost } {
-    let bytes: Vec<u8> = Vec.filled(std.num.max(e.a, 0).to_u64(), 0)
-    let _ = s.window.ui.ime_commit(mut bytes)
+    let text = s.given(e.a)
     if s.controls.is_away && is_composed(e) { return }
-    let text = move bytes.into_str_lossy()
     let gone = (e.mods >> GOES & 0xff).to_u64()
     if gone > 0 { s.swap_typed(text, gone) } else if is_composed(e) { s.commit(text) } else if chars.count(text) == 1 {
         // The event has no place for what is held down.
         s.press_letter(text, s.mouse.held, e.mods & REPEATS != 0)
     } else { s.write(text) }
+}
+/// The text of so many bytes that the system has for an event.
+priv fn Screen.given(s: Screen, size: i32) -> str needs { ui.WindowHost } {
+    let bytes: Vec<u8> = Vec.filled(std.num.max(size, 0).to_u64(), 0)
+    if size > 0 { let _ = s.window.ui.ime_commit(mut bytes) }
+    move bytes.into_str_lossy()
 }
 /// From which bit on a commit and unfinished text say how many UTF-16 units before the cursor go for them. See
 /// `held-keys.patch` in `tools/ui`.

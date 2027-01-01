@@ -23,6 +23,8 @@ priv enum Act {
     /// A point in the element with this `id`, or in the window.
     Mouse { what: str, at: str, x: f64, y: f64, button: u32, clicks: u32, shift: bool, ctrl: bool, alt: bool, meta: bool }
     Wheel { x: f64, y: f64 }
+    /// So many milliseconds later, a finger comes down at such a point, moves there or leaves. Or it stays there for so long.
+    Touch { what: str, at: str, x: f64, y: f64, finger: u32, ms: u64 }
     Resize { width: f64, height: f64 }
     Wait { ms: u64 }
     /// Something from the Edit menu.
@@ -157,29 +159,32 @@ priv fn Play.play_act(
         }
         .Key { key, shift, ctrl, alt, meta, phase } => p.press(key, mods_of(shift, ctrl, alt, meta), phase)
         .Mouse { what, at, x, y, button, clicks, shift, ctrl, alt, meta } => {
-            let corner = p.place_of(at) ?? paint.rect(0.0, 0.0, 0.0, 0.0)
-            let mods = mods_of(shift, ctrl, alt, meta) | (match button { 2 => 1u32, 1 => 2, _ => 0 }) << 16
-            let (left, top) = (((corner.x + x) * 16.0).to_i32(), ((corner.y + y) * 16.0).to_i32())
+            // The system counts the clicks, as whoever plays them in Chrome does.
+            let counted = if what == "down" { clicks << 24 } else { 0 }
+            let mods = mods_of(shift, ctrl, alt, meta) | (match button { 2 => 1u32, 1 => 2, _ => 0 }) << 16 | counted
+            let (left, top) = p.point_in(at, x, y)
             // Nobody can press beside the window.
             if what != "move" {
                 let w: view paint.native.Window = p.program.screen.window
                 left = std.num.clamp(left, 0, ((w.width - 1.0) * 16.0).to_i32())
                 top = std.num.clamp(top, 0, ((w.height - 1.0) * 16.0).to_i32())
             }
-            // Presses belong together only if there is no time between them.
-            if what == "down" && clicks == 1 { std.sys.Clock.TestControl.advance(std.time.millis(600)) }
             p.post(match what { "down" => ui.engine.EV_DOWN, "up" => ui.engine.EV_UP, _ => ui.engine.EV_MOVE }, left, top, mods)
         }
         // In the browser that this is compared with, each turn of the wheel begins a movement of its own.
         .Wheel { x, y } => p.post(ui.engine.EV_SCROLL, (-x * 16.0).to_i32(), (-y * 16.0).to_i32(), 2 << ui.engine.WHEEL_PHASE_SHIFT)
+        .Touch { what, at, x, y, finger, ms } => {
+            let (left, top) = p.point_in(at, x, y)
+            let (down, up) = (finger << 16, 2 << 4 | finger << 16)
+            if what == "hold" { p.post(view.native.TOUCH, left, top, down) }
+            p.wait(ms)
+            p.post(view.native.TOUCH, left, top, match what { "down" => down, "move" => 1 << 4 | down, _ => up })
+        }
         .Resize { width, height } => {
             p.program.screen.window.ui.set_logical_size(width.to_u32(), height.to_u32())
             p.post(ui.engine.EV_RESIZE, (width * 16.0).to_i32(), (height * 16.0).to_i32(), 0)
         }
-        .Wait { ms } => for passed in 0..ms.to_i64() {
-            std.sys.Clock.TestControl.advance(std.time.millis(1))
-            if passed % FRAME == 0 { p.step() }
-        }
+        .Wait { ms } => p.wait(ms)
         .Edit { action } => {
             // Only what this copies is there afterwards.
             host.Clipboard.write(host.Clip { text: "" }) catch { host.NotCopied { .. } => return }
@@ -195,6 +200,17 @@ priv fn Play.show(mut p: Play, lines: Vec<Written>) fails { json.Bad } {
     let all: Vec<view.trial.Line> = []
     for line in lines { all.push(p.names.line(line)?) }
     p.program.send(.Show(move all))
+}
+priv fn Play.wait(mut p: Play, ms: u64) needs { view.native.Host, std.sys.Clock.TestControl } {
+    for passed in 0..ms.to_i64() {
+        std.sys.Clock.TestControl.advance(std.time.millis(1))
+        if passed % FRAME == 0 { p.step() }
+    }
+}
+/// A point in an element, or in the window, as the system says it.
+priv fn Play.point_in(p: Play, id: str, x: f64, y: f64) -> (i32, i32) {
+    let corner = p.place_of(id) ?? paint.rect(0.0, 0.0, 0.0, 0.0)
+    (((corner.x + x) * 16.0).to_i32(), ((corner.y + y) * 16.0).to_i32())
 }
 priv fn Play.place_of(p: Play, id: str) -> Option<paint.Rect> {
     if id.is_empty() { return .None }
