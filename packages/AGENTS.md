@@ -55,6 +55,14 @@ pub fn draw(s: State, mut v: view.View<Msg>) -> () { .. }
 pub fn on(mut s: State, move msg: Msg, mut c: view.Commands<Msg, Job>) -> () { .. }
 ```
 
+**What nobody changed stays.** `draw` runs again for every message, and a page compares all that it drew with what it shows. That is cheap for a screen and expensive for a list that grows with what people have. Such a list and its rows are drawn with `keep`, and until `row` changes nobody draws, compares or asks that element again:
+
+```blood
+for row in list.rows { v.keep(.Div, "row", row.id, row, draw_row) }
+```
+
+`draw_row` is a function with a name, and Blood makes sure that it sees nothing but `row`. So `row` is a small struct with `Eq` that holds all that the element shows. Don't put a whole state in there, or anything that changes more often than what people see. A listener inside has only `row` too, so it sends a message and leaves the rest to `on`. An element can be kept inside of another one. Leave out `keep` for the few elements of a dialog or a toolbar, where comparing costs as much as drawing.
+
 **Nothing waits in `on`.** Work that takes time is a `Job`, a plain value. `perform(move job) -> Msg needs { host.Net, .. }` does it and answers with a message. `c.run(job)` starts one. `c.run_as(name, job)` also stops the last one with that name, and `c.stop(name)` only does that. Timers, focus, scrolling and menus are commands of `c` too. So the state changes in one place, and every feature can be tested without a page or a network. `on` doesn't know the time either: `page.State.now` is set before each message, and `provide { host.Moment(s.now) } { .. }` hands it to code that asks the clock.
 
 **Features don't know the app.** `google`, `github`, `library` and the others hold types, plain functions that say which services they need, and state machines for what goes on for a while. Only `page` turns them into messages and jobs. Errors are typed (`fails { .. }`). What a person reads about them is a `texts.Problem`, in the feature's `texts.blood` with its other texts.
