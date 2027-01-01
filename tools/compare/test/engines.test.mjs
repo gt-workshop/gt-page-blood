@@ -1,10 +1,10 @@
 // Breaks the original, and expects a walk through it and the real one to find that in the engines of Safari and Firefox, or
 // in the one that ENGINE names. Needs the original at http://localhost:9464.
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
 import { after, before, describe, test } from 'node:test';
 import { few } from '../documents.mjs';
 import { walkBoth } from '../engines/both.mjs';
+import { launch } from '../engines/launch.mjs';
 import { breakIt } from './broken.mjs';
 
 const original = process.env.GT_PAGE_ORIGINAL ?? 'http://localhost:9464';
@@ -12,10 +12,6 @@ const answers = await fetch(original).then(
   (response) => response.ok,
   () => false
 );
-const playwright = createRequire(
-  new URL('../../../apps/web/package.json', import.meta.url)
-)('playwright-core');
-
 /** Asks for a folder and gives it a name. */
 const walk = {
   size: [1280, 800],
@@ -57,8 +53,7 @@ for (const engine of ENGINE ? [ENGINE] : ['webkit', 'firefox'])
   describe(engine, { skip: !answers && `${original} doesn't answer` }, () => {
     let browsers;
     before(async () => {
-      const launch = () => playwright[engine].launch();
-      browsers = await Promise.all([launch(), launch()]);
+      browsers = await Promise.all([launch(engine), launch(engine)]);
     });
     after(() => Promise.all(browsers.map((browser) => browser.close())));
 

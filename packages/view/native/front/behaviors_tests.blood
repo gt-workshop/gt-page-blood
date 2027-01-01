@@ -1,0 +1,172 @@
+/// What dialogs, menus and windows beside something do by themselves, in a window that nobody sees. That they do what Chrome
+/// does is in `test/behaviors.mjs`.
+namespace view.native
+
+priv const ROOM: str = "
+    body { margin: 0; font-size: 16px; line-height: 20px }
+    button, input { display: block; width: 100px; height: 20px; margin: 0; border: 0; padding: 0; font: inherit }
+    .list { height: 60px; overflow: auto }
+    .long { height: 200px }
+    dialog, [popover] { position: fixed; top: 150px; left: 100px; width: 200px; height: 100px; margin: 0; border: 0; padding: 0 }
+    dialog:not(:open), [popover]:not(:popover-open) { display: none }
+"
+priv struct Room {
+    /// What is in front of the rest, if something is, and whether the program leaves it there when it wants to go.
+    front: view.Behavior = .None
+    is_left: bool = false
+    said: Vec<str> = []
+}
+priv fn draw_room(r: Room, mut v: view.View<str>) {
+    v.button("") { mut v =>
+        v.name("first")
+        v.on_click("first")
+    }
+    v.el(.Input, "") { mut v =>
+        v.name("switch")
+        v.kind("checkbox")
+        v.on(.Change, "switched")
+    }
+    v.div("list") { mut v => v.div("long") { mut v => v.name("words") } }
+    if r.front is .None { return }
+    v.el(if r.front is .Dialog(_) { .Dialog } else { .Section }, "") { mut v =>
+        v.name("front")
+        match r.front {
+            .Dialog(d) => v.attr(.Closedby, if d.is_guarded() { "none" } else { "any" })
+            .Floating(_) => v.attr(.Popover, "manual")
+            .Beside(_) => v.attr(.Popover, "auto")
+            _ => ()
+        }
+        v.behavior(r.front.clone())
+        v.on_switch(.Dismiss) { is_back => if is_back { "goes back" } else { "goes" } }
+        v.button("") { mut v =>
+            v.name("inside")
+            v.on_click("inside")
+        }
+    }
+}
+priv fn hear_room(mut r: Room, move msg: str, mut _out: view.Commands<str, str>) {
+    if msg.starts_with("goes") && !r.is_left { r.front = .None }
+    r.said.push(move msg)
+}
+
+priv struct Stay { program: Program<Room, str, str> }
+/// Plays with it in a new window.
+priv fn stay(scene: |mut Stay| -> ()) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, std.test.Asserts, ui.WindowHost } fails { styles.Refused } {
+    let sheet = styles.read([styles.File { name: "a.css", text: ROOM }])?
+    let window = paint.native.open(paint.native.Opening { title: "Room", width: 400.0, height: 300.0, fonts: [], folder: "", is_hidden: true })
+    let .Some(w) = move window else { return std.test.skip("There are no windows here") }
+    let s = Stay { program: Program.new<Room, str, str>(App { draw: draw_room, on: hear_room }, Room {}, move w, move sheet, ["Even"]) }
+    s.step()
+    scene(mut s)
+}
+/// Lets everything happen that is due. The text that a window stands beside is in the list, as somebody has scrolled that.
+priv fn Stay.step(mut s: Stay) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    for _ in 0..2 {
+        let _ = s.program.screen.window.ui.post_event(ui.engine.EV_TICK, 0, 0, 0)
+        let _ = s.program.step(0.0) { move ask, _, _ => if ask is .Find { place, .. } { .Found(paint.rect(place.at.x, place.at.y, 40.0, 20.0)) } else { .Done } }
+    }
+}
+/// The program shows something in front of the rest, or nothing anymore.
+priv fn Stay.show(mut s: Stay, move front: view.Behavior) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    s.program.desk.state.front = move front
+    s.program.desk.draw_again()
+    s.step()
+}
+priv fn Stay.key(mut s: Stay, key: i32, mods: u32 = 0) -> str needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    let _ = s.program.screen.window.ui.post_event(ui.engine.EV_KEY, mods, key, 0)
+    let _ = s.program.screen.window.ui.post_event(ui.engine.EV_KEY_UP, mods, key, 0)
+    s.step()
+    s.said()
+}
+priv fn Stay.click(mut s: Stay, x: i32, y: i32) -> str needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    for kind in [ui.engine.EV_DOWN, ui.engine.EV_UP] {
+        let _ = s.program.screen.window.ui.post_event(kind, 0, x * 16, y * 16)
+        s.step()
+    }
+    s.said()
+}
+/// What the program has heard so far, and forgets that.
+priv fn Stay.said(mut s: Stay) -> str { std.text.join(std.mem.take(mut s.program.desk.state.said), ", ") }
+/// The name of what has the focus.
+priv fn Stay.focus(s: Stay) -> str { if s.program.screen.node(s.program.screen.focus.at) is .Some(n) { n.name.clone() } else { "nothing" } }
+
+priv const ENTER: i32 = 13
+priv const ESCAPE: i32 = 27
+
+test "a dialog has the focus until it goes, and asks the program for that" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        stay { mut s =>
+            assert s.click(10, 10) == "first" && s.focus() == "first"
+            s.show(.Dialog(.{}))
+            assert s.focus() == "inside" && s.key(ENTER) == "inside"
+            // What is behind it hears nothing of a press there, which closes it.
+            assert s.click(10, 10) == "goes back" && s.focus() == "first"
+            s.show(.Dialog(.{}))
+            assert s.key(ESCAPE) == "goes back" && s.focus() == "first"
+            // Nobody leaves it while a command is at work.
+            s.show(.Dialog(.{ busy: true }))
+            assert s.key(ESCAPE) == "" && s.click(10, 10) == ""
+            s.show(.None)
+            assert s.focus() == "first" && s.key(ENTER) == "first"
+        }?
+    }
+}
+test "a menu at the pointer goes when somebody presses or scrolls elsewhere" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        stay { mut s =>
+            s.show(.Floating(.{ x: 350.0, y: 20.0 }))
+            // It is where it has room, and its own button doesn't close it.
+            let at = s.program.screen.place(s.program.screen.named("front")) ?? paint.rect(0.0, 0.0, 0.0, 0.0)
+            assert at.right() <= 400.0 && at.y == 20.0
+            assert s.click(at.x.to_i32() + 10, 30) == "inside"
+            assert s.click(10, 10) == "goes, first"
+            // The list is above this one.
+            s.show(.Floating(.{ x: 150.0, y: 120.0 }))
+            let _ = s.program.screen.window.ui.post_event(ui.engine.EV_MOVE, 0, 10 * 16, 60 * 16)
+            let _ = s.program.screen.window.ui.post_event(ui.engine.EV_SCROLL, 0, 0, -30 * 16)
+            s.step()
+            assert s.said() == "goes back"
+        }?
+    }
+}
+test "a window beside a text tells the program once that it has closed, also when the program leaves it there" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        stay { mut s =>
+            s.program.desk.state.is_left = true
+            let beside = view.Beside { of: "words", from: 0, to: 5 }
+            s.show(.Beside(beside.clone()))
+            let own = s.program.screen.named("front")
+            let top = if s.program.screen.place(own) is .Some(at) { at.y } else { 0.0 }
+            assert s.program.screen.is_open(own) && top > 60.0
+            assert s.click(10, 10) == "goes, first" && !s.program.screen.is_open(own)
+            s.step()
+            assert s.said() == ""
+            // It can open again, and Escape closes it as well.
+            s.show(.Beside(view.Beside { turn: 1, ..beside }))
+            assert s.program.screen.is_open(own)
+            assert s.key(ESCAPE) == "goes" && !s.program.screen.is_open(own)
+        }?
+    }
+}
+test "Enter with Command is a key of the system on a Mac and presses nothing" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        stay { mut s =>
+            let _ = s.click(10, 10)
+            // Command and Control on a Mac, Alt and Control elsewhere, as the system tells of them.
+            let (of_system, control) = if typing.here() is .Mac { (1u32, 8u32) } else { (4u32, 1u32) }
+            assert s.key(ENTER, of_system) == "" && s.key(ENTER, control) == "first"
+        }?
+    }
+}
+test "a checkbox stays as somebody left it when the program never says whether it is on" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        stay { mut s =>
+            let own = s.program.screen.named("switch")
+            for is_on in [true, false, true] {
+                assert s.click(10, 30) == "switched" && s.program.screen.is_on(own) == is_on
+                s.show(.None)
+                assert s.program.screen.is_on(own) == is_on
+            }
+        }?
+    }
+}

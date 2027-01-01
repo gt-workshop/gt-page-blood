@@ -26,12 +26,12 @@ const stored = (notes) => ({
   },
 });
 
-/** Where the mouse goes next: a little further, to any row, or beside the list. */
+/** Where the mouse goes next: a little further, to any row, or beside the list. A window only knows 16ths of a pixel. */
 function next(dice, y, height) {
   const column = dice.one([45, 60, 100, 180]);
   return dice.weighted([
-    [5, () => ({ x: column, y: y + 90 * (dice.roll() - 0.5) })],
-    [4, () => ({ x: column, y: 235 + height * dice.roll() })],
+    [5, () => ({ x: column, y: y - 46 + dice.upTo(91) })],
+    [4, () => ({ x: column, y: 235 + dice.upTo(height) })],
     [1, () => ({ x: dice.one([15, 230, 700]), y })],
   ])();
 }
@@ -47,14 +47,14 @@ export const scenes = Array.from({ length: HOW_MANY }, (_, number) => {
       const dice = new Dice(number);
       const note = `Note ${dice.upTo(9)} · GT Page document`;
       const box = await find('button', note).boundingBox();
-      let at = { x: box.x + 40, y: box.y + 4 + 24 * dice.roll() };
+      let at = { x: box.x + 40, y: Math.round(box.y) + 3 + dice.upTo(25) };
       const start = { x: at.x, y: at.y + dice.one([-6, 6]) };
       await drag(at, start, { drop: false, time: 0 });
       await capture(note);
       for (let i = 3 + dice.upTo(5); i > 0; i--) {
         at = next(dice, at.y, isLong ? 555 : 330);
         await move(at.x, at.y, { time: 0 });
-        await capture(`to ${Math.round(at.x)}, ${Math.round(at.y)}`);
+        await capture(`to ${at.x}, ${at.y}`);
         await wait(dice.one([0, 10, 30, 60, 90, 130]));
         await capture('a moment later');
       }
