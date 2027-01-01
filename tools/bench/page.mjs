@@ -14,6 +14,8 @@ const { chromium } = from('apps/web/package.json')('playwright-core');
 const { grade } = from('apps/page/package.json')('gt-grader');
 
 const EDITOR = '.ProseMirror[contenteditable=true]';
+/** The same once GT Page runs. In a new profile, our HTML can be edited before that. */
+const RUNNING = `.workspace:not(.opening) ${EDITOR}`;
 
 /** What the page has to say about a text once it is graded. */
 function expected(text) {
@@ -86,7 +88,7 @@ const textOf = (page) => page.locator(EDITOR).textContent();
 
 /** Inserts the text, waits for its grade, types the edit and waits again. */
 async function write(page) {
-  await page.locator(EDITOR).focus();
+  await page.locator(RUNNING).focus();
   await page.locator(EDITOR).evaluate(watchKeys);
   await page.keyboard.insertText(PROSE);
   const initialGrade = await untilGraded(page, BEFORE);

@@ -5,6 +5,7 @@
 
 uint64_t gt_clip_take(const uint8_t *name, size_t size) { (void)name; (void)size; return 0; }
 uint64_t gt_clip_take_picture(const uint8_t *name, size_t size) { (void)name; (void)size; return 0; }
+bool gt_clip_has_files(const uint8_t *name, size_t size) { (void)name; (void)size; return false; }
 uint64_t gt_clip_size(uint64_t clip, int32_t format) { (void)clip; (void)format; return 0; }
 void gt_clip_copy(uint64_t clip, int32_t format, uint8_t *out, size_t room) { (void)clip; (void)format; (void)out; (void)room; }
 void gt_clip_free(uint64_t clip) { (void)clip; }

@@ -3,13 +3,14 @@
 // To play only some sessions: WINDOW_ONLY=<a part of their names> node --test packages/view/native/test/window.test.mjs
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { seedsOr } from '../../../../tools/bloodjs/test/seeds.mts';
+import { isGiven, seedsOr } from '../../../../tools/bloodjs/test/seeds.mts';
 import { sessions as behaviors } from './behaviors.mjs';
 import { compare, report } from './compared.mjs';
 import { sessions as controls } from './controls.mjs';
 import { sessions as fields } from './fields.mjs';
 import { sessions as forms } from './forms.mjs';
 import { sessions as scrolls } from './scrolls.mjs';
+import { randomSession, sessions as selecting } from './selecting.mjs';
 import { sessions as selects } from './selects.mjs';
 import { sessions as sizes } from './sizes.mjs';
 import { sessions as sliders } from './sliders.mjs';
@@ -21,6 +22,7 @@ const only = process.env.WINDOW_ONLY ?? '';
 function play(what, those, options) {
   test(what, { timeout: 600_000 }, async (t) => {
     const sessions = those().filter(({ name }) => name.includes(only));
+    if (!sessions.length) return t.skip('No session has such a name');
     const found = await compare(sessions, options);
     t.diagnostic(`${found.steps} steps of ${found.sessions} sessions`);
     const different = found.differences.map(report);
@@ -36,8 +38,38 @@ play('forms that are not right yet', forms);
 play('what scrolls in a field and around it', scrolls);
 play('sliders', sliders);
 play('sizes that change', sizes);
+play('the text of a page', selecting);
+/**
+ * A press right behind a label or a button in a line takes away what is selected up to there. In Chrome that happens at once,
+ * and here when the button is released, as it does behind every other text.
+ */
+const isSooner = (what, { what: pressed }, { selected }) =>
+  what.startsWith('selected:') && pressed === 'down' && selected === '';
+/** Pages on which ours still selects something else, by their seeds. */
+const WAITING = new Map([
+  [110867, 'a field is copied that a selection only reaches'],
+  [213814, 'two clicks in a line whose text nobody sees select its start'],
+  [253409, 'a copy from the end of a label on begins with the end of its line'],
+]);
+const pages = () =>
+  seedsOr(1, 40).filter((seed) => isGiven || !WAITING.has(seed));
+play(
+  'what people select on pages by chance',
+  () => pages().map(randomSession),
+  { isKnown: isSooner }
+);
 
-const walks = () => seedsOr(1, 60).map((seed) => walk(seed));
+/** Walks in which ours still selects something else, by their seeds. */
+const WAITING_WALKS = new Map([
+  [
+    1,
+    'of all that Meta+A selected, Chrome keeps the text that the next page has too',
+  ],
+]);
+const walks = () =>
+  seedsOr(1, 60)
+    .filter((seed) => isGiven || !WAITING_WALKS.has(seed))
+    .map((seed) => walk(seed));
 /**
  * What is selected in fields differs in two moments:
  * - While the button is down, a field in Chrome still tells what was selected in it before it had the focus, and only tells

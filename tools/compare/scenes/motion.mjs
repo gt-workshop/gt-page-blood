@@ -189,7 +189,8 @@ export const scenes = [
     name: 'the marked words of a note fade',
     stored: { documents: mixed() },
     async play({ click, wait, capture }) {
-      await click('article', undefined, { nth: 0, time: 0 });
+      // On a phone, this also moves the caret, and the toolbar follows a frame later.
+      await click('article', undefined, { nth: 0, time: 20 });
       await capture('marked');
       await wait(2600);
       await capture('a little less');

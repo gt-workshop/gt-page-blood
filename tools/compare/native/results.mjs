@@ -21,8 +21,9 @@ const sum = (list, of) => list.reduce((all, one) => all + of(one), 0);
 
 /** Whether somebody would hardly notice what differs: nothing is elsewhere, and fewer pixels differ than a letter has. */
 export const FEW = 100;
-const isSlight = ({ isSame, why, said, areas }) =>
-  !isSame && !why && !said.length && sum(areas, ({ count }) => count) < FEW;
+export const areFew = (areas) => sum(areas, ({ count }) => count) < FEW;
+export const isSlight = ({ isSame, why, said, areas }) =>
+  !isSame && !why && !said.length && areFew(areas);
 
 /** The numbers of a run. */
 export function numbersOf(moments, stopped) {
