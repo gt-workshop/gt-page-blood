@@ -114,8 +114,8 @@ export const scenes = [
     stored: { documents: few() },
     async play({ clickText, beginToCompose, goAway, comeBack, type, capture }) {
       await clickText('Dear Ada,', { side: 'end' });
+      // Without a picture of it: DevTools says nothing about a line below the letters, and then Chrome paints them yellow.
       await beginToCompose('か', 'かわ');
-      await capture('underlined');
       await goAway();
       await capture('they stay as they are');
       await comeBack();
