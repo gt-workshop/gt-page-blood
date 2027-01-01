@@ -32,6 +32,10 @@ class Node extends EventTarget {
   get firstChild() {
     return this.children[0] ?? null;
   }
+  get nextSibling() {
+    const all = this.parent?.children ?? [];
+    return all[all.indexOf(this) + 1] ?? null;
+  }
   get type() {
     return this.attributes.get('type');
   }
@@ -49,7 +53,11 @@ class Node extends EventTarget {
     this.parent = null;
     // A browser says that a field loses the focus in the middle of this.
     this.dispatchEvent(new Event('blur'));
-    if (document.activeElement === this) document.activeElement = null;
+    if (this.contains(document.activeElement)) document.activeElement = null;
+  }
+  contains(node) {
+    while (node && node !== this) node = node.parent;
+    return Boolean(node);
   }
   get isConnected() {
     let node = this;
@@ -65,6 +73,14 @@ class Node extends EventTarget {
   set innerHTML(markup) {
     for (const child of this.children.slice()) child.remove();
     if (markup) this.insertBefore(new Node(undefined, { markup }));
+  }
+  /** The same with everything inside once more. */
+  cloneNode() {
+    const made = new Node(this.tag, this.data);
+    made.attributes = new Map(this.attributes);
+    made.style = new Style(this.style);
+    for (const child of this.children) made.insertBefore(child.cloneNode());
+    return made;
   }
   focus() {
     globalThis.document.activeElement = this;
