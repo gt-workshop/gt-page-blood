@@ -36,7 +36,7 @@ import {
   title,
   wordsFor,
 } from './results.mjs';
-import { NativeWindow } from './window.mjs';
+import { NativeWindow, PREFERENCES } from './window.mjs';
 import { World } from './world.mjs';
 
 const root = fileURLToPath(new URL('../../..', import.meta.url));
@@ -56,6 +56,7 @@ const { values: options, positionals: words } = parseArgs({
     program: { type: 'string' },
     resources: { type: 'string' },
     scale: { type: 'string', default: '2' },
+    contrast: { type: 'string' },
   },
 });
 /**
@@ -65,6 +66,12 @@ const { values: options, positionals: words } = parseArgs({
 const scale = Number(options.scale);
 if (!(scale >= 0.5 && scale <= 4)) {
   console.error('A point can have half a pixel up to four here.');
+  process.exit(1);
+}
+/** The contrast theme that the system has in every scene, whatever the scene says: the one for light pages or for dark ones. */
+const { contrast } = options;
+if (contrast && !['light', 'dark'].includes(contrast)) {
+  console.error('The contrast themes here are light and dark.');
   process.exit(1);
 }
 /** Only makes what plays need, for other machines. */
@@ -82,7 +89,7 @@ const without = (options.without ?? [])
 
 /** What a scene needs that a native window doesn't have yet, or never will. */
 const WORLDS = [
-  ...['needs', 'phone', 'system', 'media'],
+  ...['needs', 'phone', 'system'],
   ...['address', 'installers', 'scale'],
 ];
 /** What a scene says about the app that counts for a native window too. */
@@ -96,6 +103,8 @@ function missing(scene) {
   const needs = WORLDS.find((name) => scene[name]);
   if (needs === 'needs') return scene.needs;
   if (needs && scene[needs] !== SAFE) return needs;
+  const isHeard = (name) => PREFERENCES.includes(name);
+  if (!Object.keys(scene.media ?? {}).every(isHeard)) return 'media';
   // The website signs in with a window of Google's, and the app with the person's browser.
   if (scene.google && !scene.app && !scene.native) return 'Google’s own window';
   if (scene.clipboard === false) return 'clipboard';
@@ -116,8 +125,13 @@ const plain = (text) =>
     .toLowerCase()
     .replaceAll(/-| ›/g, ' ')
     .replaceAll(/ +/g, ' ');
+const withContrast = (scene) => ({
+  ...scene,
+  media: { ...scene.media, forcedColors: 'active', colorScheme: contrast },
+});
 const all = (await loadScenes())
   .map(inWindow)
+  .map((scene) => (contrast ? withContrast(scene) : scene))
   .filter(
     ({ name, group }) =>
       !words.length ||
@@ -167,7 +181,11 @@ const source = (name) =>
   readFileSync(new URL(`${name}.mjs`, import.meta.url), 'utf8');
 const kept = await openKept(
   app.url,
-  { native: source('chrome') + source('read'), ...(scale !== 2 && { scale }) },
+  {
+    native: source('chrome') + source('read'),
+    ...(scale !== 2 && { scale }),
+    ...(contrast && { contrast }),
+  },
   options.fresh
 );
 
@@ -185,8 +203,10 @@ async function playNatively(scene, folder) {
   const world = await new World(scene, folder).open();
   const raw = { ...world.computer.settings, ...stored?.raw };
   makeHome(folder, { ...scene, stored: { ...stored, raw } });
+  const media = { ...scene.media };
   const steps = person({
     world,
+    media,
     open(address = scene.address) {
       const window = new NativeWindow({
         ...built,
@@ -195,6 +215,7 @@ async function playNatively(scene, folder) {
         world: world.url,
         scale,
         isSafe: address === SAFE,
+        media,
       });
       windows.push(window);
       return window;

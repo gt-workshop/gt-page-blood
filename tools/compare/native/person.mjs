@@ -1,4 +1,6 @@
 // What a person does in a scene, in a native window. These are the steps of ../person.mjs as far as they make sense there.
+import { preferred } from './window.mjs';
+
 const PACE = 1000;
 const KEY = 50;
 /** How long somebody outside waits for the window, in real time. */
@@ -80,9 +82,9 @@ export class NotPlayed extends Error {}
 
 /**
  * `open` opens the window again, with what is stored by then, and at an address if it gets one. `keep` gets what a capture
- * shows. `world` is around it.
+ * shows. `world` is around it, and `media` is what its system prefers.
  */
-export function person({ open, keep, world }) {
+export function person({ open, keep, world, media }) {
   let window = open();
   let mouse = { x: -1, y: -1 };
   let held = 0;
@@ -389,6 +391,11 @@ export function person({ open, keep, world }) {
     },
     async resize(width, height, options) {
       await window.ask({ size: [width, height] });
+      await after(options);
+    },
+    /** Changes what the system prefers, such as `{ forcedColors: 'active' }`. */
+    async prefer(settings, options) {
+      await window.ask(preferred(Object.assign(media, settings)));
       await after(options);
     },
     wait: (ms) => pass(ms),
