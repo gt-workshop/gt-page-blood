@@ -84,8 +84,10 @@ export function encode({ width, height, pixels }) {
 }
 
 /** A part of a PNG file, as a PNG: where it begins and how large it is, in pixels. */
-export function crop(file, { x, y, width, height }) {
-  const all = decode(file);
+export const crop = (file, rect) => cut(decode(file), rect);
+
+/** The same for a picture whose pixels are known. */
+export function cut(all, { x, y, width, height }) {
   const [left, top] = [Math.max(0, x), Math.max(0, y)];
   const wide = Math.min(all.width, x + width) - left;
   const high = Math.min(all.height, y + height) - top;

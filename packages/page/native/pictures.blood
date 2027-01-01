@@ -1,0 +1,119 @@
+/// Dragging a picture to another place in the document, in the window. A copy in full size follows the mouse, and a line marks
+/// the gap where the picture lands.
+namespace page.native
+
+/// A picture that somebody has pressed on, or drags.
+struct Held {
+    picture: doc.native.Picture
+    /// The document that it belongs to.
+    doc: doc.Node
+    /// Where the mouse was then, and where it is now, once the picture is dragged.
+    press: (f64, f64)
+    at: Option<(f64, f64)> = .None
+    /// The gap where it lands if somebody lets go of it now, and the line for that, if it is in sight.
+    gap: Option<u64> = .None
+    line: Option<page.editor.drag.Line> = .None
+}
+
+/// Picks up the picture that somebody presses on, and selects it. Says whether there is one that can be moved.
+fn Paper.pick_up(
+    mut p: Paper, mut desk: view.native.Desk<page.State, page.Msg, page.Job>, mut screen: view.native.Screen, at: view.native.Pointer
+) -> bool needs { lines.Measure } {
+    if at.button != 0 || at.held.ctrl || at.held.shift || !at.within.is_empty() || !desk.state.editor.can_edit { return false }
+    let .Some(o) = desk.state.editor.open else { return false }
+    let .Some(v) = p.view else { return false }
+    let picture = v.picture_at(screen, at.x, at.y) ?? return false
+    let from = picture.pos
+    p.held = .Some(Held { picture: move picture, doc: o.now.doc, press: (at.x, at.y) })
+    screen.track()
+    screen.focus_on(page.editor.DOCUMENT, false)
+    if move page.editor.drag.press(desk.state, from) is .Some(msg) { desk.send(move msg) }
+    true
+}
+/// Ends that when there is another document than the one in which somebody picked it up.
+fn Paper.check_hold(p: Paper, s: page.State, mut screen: view.native.Screen) {
+    let .Some(h) = p.held else { return }
+    let is_same = s.editor.open is .Some(o) && o.id == p.id && o.generation == p.generation && o.now.doc == h.doc
+    if !is_same { screen.stop_tracking() }
+}
+
+/// Takes the picture along with the mouse, and puts it where somebody lets go of it.
+fn Paper.move_picture(
+    mut p: Paper, mut desk: view.native.Desk<page.State, page.Msg, page.Job>, mut screen: view.native.Screen, what: view.Tracked
+) needs { lines.Measure, std.sys.Fs } {
+    let .Some(h) = p.held.take() else { return }
+    if what is .Over { x, y, inside } {
+        if h.at is .None { p.lift(desk.state, mut screen, h.picture.id, true) }
+        h.at = .Some((x, y))
+        h.gap = if inside { p.gap_below(desk.state, screen, h.picture.pos, x, y) } else { .None }
+        h.line = if h.gap is .Some(gap) { p.line_for(desk.state, screen, gap) } else { .None }
+        p.held = .Some(move h)
+        return screen.repaint()
+    }
+    if h.at is .Some(_) { p.lift(desk.state, mut screen, h.picture.id, false) }
+    if !(what is .Drop) || !desk.state.editor.can_edit { return }
+    let to = h.gap ?? return
+    let .Some(msg) = move page.editor.drag.drop(mut desk.state, h.picture.pos, to) else { return }
+    screen.focus_on(page.editor.DOCUMENT, false)
+    desk.send(move msg)
+}
+/// The picture in the document looks as if it wasn't quite there while somebody drags it.
+priv fn Paper.lift(
+    mut p: Paper, s: page.State, mut screen: view.native.Screen, id: u32, is_up: bool
+) needs { lines.Measure, std.sys.Fs } {
+    let .Some(o) = s.editor.open else { return }
+    let .Some(v) = p.view.take() else { return }
+    v.lift(id, is_up)
+    v.fit_again(o.pool, mut screen)
+    p.view = .Some(move v)
+}
+/// The gap below the mouse that takes the picture, unless it is there already.
+priv fn Paper.gap_below(p: Paper, s: page.State, screen: view.native.Screen, from: u64, x: f64, y: f64) -> Option<u64> {
+    let .Some(o) = s.editor.open else { return .None }
+    let .Some(v) = p.view else { return .None }
+    let near = page.editor.drag.nearest_point(v.bounds(), x, y)
+    let hit = v.hit(o.pool, screen, near.0, near.1)?
+    let gap = page.editor.drag.gap_at(o.pool, o.now.doc, hit.pos, hit.inside, y) { pos => v.bounds_at(pos) }
+    if gap is .Some(to) && page.editor.drag.can_move(o.pool, o.now.doc, from, to) { gap } else { .None }
+}
+priv fn Paper.line_for(p: Paper, s: page.State, screen: view.native.Screen, gap: u64) -> Option<page.editor.drag.Line> {
+    let .Some(o) = s.editor.open else { return .None }
+    let .Some(v) = p.view else { return .None }
+    page.editor.drag.line_at(o.pool, o.now.doc, gap, v.window(screen)?) { pos => v.bounds_at(pos) }
+}
+
+/// Paints the copy and the line in front of everything else, as the stylesheet has them. This comes after all the rest.
+fn Paper.paint_held(p: Paper, mut screen: view.native.Screen) needs { lines.Measure } {
+    let .Some(h) = p.held else { return }
+    let .Some((x, y)) = h.at else { return }
+    screen.cursor = .Grabbing
+    let scene = looks_of_held(mut screen)
+    let copy: view styles.Style = screen.looks.look(scene, COPY).style
+    let line: view styles.Style = screen.looks.look(scene, LINE).style
+    let (from, scale) = (h.picture.at, screen.window.scale)
+    let at = paint.rect(x - h.press.0 + from.left, y - h.press.1 + from.top, from.right - from.left, from.height())
+    let file = paint.File { name: h.picture.address.clone(), is_dark: copy.ink.is_dark, inverts: copy.paint.inverts }
+    let picture = screen.canvas.pictures.file(move file)
+    screen.canvas.change(paint.Change { seen: copy.paint.opacity }) { mut c =>
+        c.dress(at, copy, scale)
+        c.add(.Picture(paint.Picture { at, picture, corners: paint.corners_of(copy.paint.radius, at) }))
+    }
+    let .Some(l) = h.line else { return }
+    let height = if line.frame.height is .Is(high) { high.within(0.0) } else { 0.0 }
+    screen.canvas.dress(paint.rect(l.left, l.top, l.width, height), line, scale)
+}
+/// The copy is the first element of their tree, and the line the second one.
+priv const COPY: u32 = 0
+priv const LINE: u32 = 1
+priv fn looks_of_held(mut screen: view.native.Screen) -> styles.Scene needs { lines.Measure } {
+    let tree = view.draw<page.Msg> { mut v =>
+        v.el(.Img, "image-ghost") { _ => () }
+        v.div("image-drop") { _ => () }
+    }
+    let scene = styles.Scene.new()
+    let nowhere = paint.rect(0.0, 0.0, 0.0, 0.0)
+    screen.show_inside(mut scene, tree, .{}, view.native.Place { name: page.editor.DOCUMENT, at: nowhere, seen: nowhere })
+    let (families, scale) = (screen.layout.families(), screen.window.scale)
+    screen.looks.reach_all(mut scene, tree, { _ => .None }, { l => families.sizes(l, scale) })
+    move scene
+}
