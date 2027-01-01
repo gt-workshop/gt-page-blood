@@ -30,11 +30,22 @@ pub fn named(text: str, name: str) -> str {
     let v = json.parse(text) ?? return ""
     json.list(v.items_by("type", { one => one == name })).write()
 }
-pub fn with_others(text: str, from: u64, to: u64, others: str) -> str {
+pub fn with_others(text: str, path: Vec<u64>, from: u64, to: u64, others: str) -> str {
     let v = json.parse(text) ?? return ""
     let items = (json.parse(others) ?? return "").items()
-    let made = v.with_items("content", from, to, items).write()
+    let made = v.clone().with_items("content", path, from, to, items).write()
     if v.write() == text { made } else { "It has changed what it was given." }
+}
+/// Some objects in each other, each with its number.
+pub fn nested(count: u64) -> str {
+    let o = json.object()
+    fill(mut o, count)
+    o.done().write()
+}
+fn fill(mut o: json.Object, count: u64) {
+    o.put("type", json.number(count.to_f64()))
+    o.put_objects("content", count, { mut one, i => fill(mut one, i) })
+    o.put("last", json.null())
 }`,
   ['json']
 );
@@ -61,15 +72,31 @@ test('types are read from JSON and written back', () => {
     assert.equal(fast.again(text), answer, text);
 });
 
+const page = (content) => ({ type: 'doc', content, last: null });
 test('a list in an object gets other items', () => {
-  const page = (items) => JSON.stringify({ type: 'doc', content: items });
-  const { withOthers } = fast;
-  assert.equal(
-    withOthers(page([1, 2, 3]), 1, 2, '[4,[5]]'),
+  const others = (items, ...change) =>
+    JSON.parse(fast.withOthers(JSON.stringify(page(items)), ...change));
+  assert.deepEqual(
+    others([1, 2, 3], [], 1, 2, '[4,[5]]'),
     page([1, 4, [5], 3])
   );
-  assert.equal(withOthers(page([1, 2]), 0, 2, '[]'), page([]));
-  assert.equal(withOthers(page([]), 0, 0, '[null]'), page([null]));
+  assert.deepEqual(others([1, 2], [], 0, 2, '[]'), page([]));
+  assert.deepEqual(others([], [], 0, 0, '[null]'), page([null]));
+  // The same in an object that is inside of others.
+  const within = (inside) => [0, page([page([1]), page(inside)]), 2];
+  assert.deepEqual(
+    others(within([1, 2, 3]), [1, 1], 1, 3, '["a"]'),
+    page(within([1, 'a']))
+  );
+});
+
+test('lists and objects are filled one in another', () => {
+  const nested = (count) => ({
+    type: count,
+    content: Array.from({ length: count }, (_, i) => nested(i)),
+    last: null,
+  });
+  assert.equal(fast.nested(4), JSON.stringify(nested(4)));
 });
 
 test('a list gives the items that somebody wants', () => {

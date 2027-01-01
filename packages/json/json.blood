@@ -131,24 +131,23 @@ pub fn text(s: str) -> Value { scalar(quoted(s)) }
 pub fn number(x: f64) -> Value { scalar(number_text(x)) }
 /// js: #0
 pub fn boolean(on: bool) -> Value { scalar(if on { "true" } else { "false" }) }
-priv fn scalar(text: str) -> Value { Value { flat: Flat { text: text.clone() } } }
+priv fn scalar(move text: str) -> Value { Value { flat: Flat { text } } }
 /// js: #0
 pub fn list(move items: Vec<Value>) -> Value {
     let all = Flat { text: "[" }
-    for item in items {
-        if !all.inside.is_empty() { all.text.push(",") }
-        all.add(item.flat.text, item.flat.inside)
-    }
+    for item in items { all.add_item(item.flat) }
     all.text.push("]")
     Value { flat: all }
 }
 
-/// An object with other items in the list that it has for a key: `items` take the place of those from `from` to `to`. Natively
-/// that is a single step for all others, as copying the object is.
-/// js: ({ ...#0, [#1]: [...#0[#1].slice(0, #2), ...#4, ...#0[#1].slice(#3)] })
-pub fn Value.with_items(v: Value, key: str, from: u64, to: u64, items: Vec<Value>) -> Value {
-    let list = v.flat.find(key) ?? return v.clone()
-    Value { flat: v.flat.with_items(list, from, to, items) }
+/// An object with other items in one of the lists in it: `items` take the place of those from `from` to `to`. That is the list
+/// that it has for a key, or with a `path` the one that an item in there has for the same key, and so on. It has to be there.
+/// Natively that is a single step for all others, as copying the object is.
+/// js: ((v, key, path, from, to, items) => { const put = (one, i) => ({ ...one, [key]: i < path.length ? one[key].map((item, k) => k === path[i] ? put(item, i + 1) : item) : [...one[key].slice(0, from), ...items, ...one[key].slice(to)] }); return put(v, 0); })(#0, #1, #2, #3, #4, #5)
+pub fn Value.with_items(move v: Value, key: str, path: Vec<u64>, from: u64, to: u64, items: Vec<Value>) -> Value {
+    let way = v.flat.way_to(key, path) ?? return v
+    let flat = move v.flat
+    Value { flat: flat.with_items(way, from, to, items) }
 }
 
 /// An object that is being made.
@@ -159,14 +158,31 @@ pub fn object() -> Object { Object { flat: Flat { text: "{" } } }
 /// Adds a key that the object doesn't have yet.
 /// js: !#0[#1] = #2
 pub fn Object.put(mut o: Object, key: str, move value: Value) {
-    if !o.flat.inside.is_empty() { o.flat.text.push(",") }
-    o.flat.add(quoted(key), [])
-    o.flat.text.push(":")
-    o.flat.add(value.flat.text, value.flat.inside)
+    o.flat.add_key(key)
+    o.flat.add(value.flat)
 }
 /// js: #0
 pub fn Object.done(move o: Object) -> Value {
     let flat = move o.flat
     flat.text.push("}")
     Value { flat }
+}
+
+/// Adds a key with a list of so many objects, to each of which `fill` adds what is in it. Natively it does that at their place at
+/// once. [[Object.put]] copies a list that is complete, which takes long for one with many levels.
+/// js: !((o, key, count, fill) => { const all = o[key] = []; for (let i = 0; i < count; i++) fill(all[i] = {}, i); })(#0, #1, #2, #3)
+pub fn Object.put_objects(mut o: Object, key: str, count: u64, fill: |mut Object, u64| -> ()) {
+    o.flat.add_key(key)
+    let list = o.flat.begin()
+    o.flat.text.push("[")
+    for i in 0..count {
+        o.flat.separate()
+        let one = o.flat.begin()
+        o.flat.text.push("{")
+        fill(mut o, i)
+        o.flat.text.push("}")
+        o.flat.end(one)
+    }
+    o.flat.text.push("]")
+    o.flat.end(list)
 }

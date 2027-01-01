@@ -68,6 +68,10 @@ export class Ours {
   writeSlice(slice) {
     return this.text(this.doc.Pool_sliceToJson(this.p, slice));
   }
+  /** What is in a fragment, as a slice that has all of it. */
+  writeAll(content) {
+    return this.writeSlice({ content, openStart: 0, openEnd: 0 });
+  }
   /** The position in our slice for one in the original's, and the other way around. */
   posInSlice(slice, units) {
     return (
