@@ -1,0 +1,63 @@
+/// Large files, such as a new version of the app. Somebody wants to see how far they are, and they don't have to be text.
+namespace host.native
+
+/// Asks for a file, and gives its pieces to `take` in the order in which they come. That says whether it wants the next one.
+/// Here [[host.Request.wait_ms]] is how long the server may say nothing. An encrypted connection never leads to one that
+/// isn't.
+pub fn fetch(request: host.Request, take: |[u8]| -> bool) needs { System, std.sys.Threads } fails { host.NoAnswer } {
+    // Nobody needs these connections again.
+    let line = Line.new(Habits {})
+    let thread = start_line(line)
+    defer hang_up(move thread, move line)
+    line.fetch(request, take)?
+}
+
+fn Line.fetch(line: Line, r: host.Request, take: |[u8]| -> bool) needs { System } fails { host.NoAnswer } {
+    if !is_sound(r) { fail .Unreachable { detail: "A request can't be like this" } }
+    let url = server_of(urls.parse(r.url))?
+    for _ in 0..MOST_TURNS + 1 {
+        let next = line.fetch_from(r, url, take)? ?? return
+        if url.protocol == "https:" && next.protocol != "https:" { fail .Unreachable { detail: "The server points to an address without encryption" } }
+        url = next
+    }
+    fail .Unreachable { detail: "The server points from address to address" }
+}
+
+/// Asks this address. If it points to another one, that is the answer, and nothing was taken.
+priv fn Line.fetch_from(line: Line, r: host.Request, url: urls.Url, take: |[u8]| -> bool) -> Option<urls.Url> needs { System } fails { host.NoAnswer } {
+    let id = System.net_ask(line.net, write_asked(r, url), "", "", r.most.to_u64(), IN_PIECES)
+    defer System.net_end(id)
+    let is_fine = false
+    let taken: u64 = 0
+    loop {
+        let (step, size) = line.news_of(id, taken, r.wait_ms)?
+        if step == TOO_LONG { fail .TooLong }
+        if step == BROKEN { fail .Unreachable { detail: read_text(id, PROBLEM) } }
+        if !is_fine {
+            let (status, headers) = read_told(read_text(id, HEAD))
+            if points_on(status) {
+                for (name, place) in headers { if name == "location" { return .Some(server_of(urls.resolve(place, url.href))?) } }
+            }
+            if status != 200 { fail .Unreachable { detail: "The server answered with the status $status" } }
+            is_fine = true
+        }
+        while taken < size {
+            let piece = read_part(id, BODY, taken)
+            taken += piece.len()
+            if !take(piece) { fail .Unreachable { detail: "Nobody wants the rest" } }
+        }
+        if step == WHOLE { return .None }
+    }
+}
+/// Waits until a request ends, or until more of its answer is here than was taken. Gives both.
+priv fn Line.news_of(line: Line, id: u64, taken: u64, wait_ms: u32) -> (i32, u64) needs { System } fails { host.NoAnswer } {
+    let until = std.sync.wait_clock_ns() + wait_ms.to_u64() * 1000000
+    let (step, size) = (WAITING, taken)
+    let is_news = line.bell.wait(.Some(until)) {
+        step = System.net_look(id, mut size)
+        step != WAITING || size > taken
+    }
+    if is_news { return (step, size) }
+    if time_left(until) == 0 { fail .Late }
+    fail .Unreachable { detail: "It was stopped" }
+}

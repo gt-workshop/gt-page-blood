@@ -1,0 +1,116 @@
+/// What fixes read in a document and change there, with the samples of the original.
+namespace page.editor.fixes
+
+/// When everything happens. Edits that somebody makes that fast are undone together.
+priv const MOMENT: u64 = 1000
+
+/// A document, and what somebody does in it.
+priv struct Sample { pool: doc.Pool, now: doc.State }
+priv fn sample(markdown: str) -> Sample {
+    let pool = doc.Pool.new()
+    let page = doc.markdown.read(mut pool, markdown)
+    Sample { now: doc.State.new(pool, page), pool }
+}
+priv fn Sample.text(s: Sample) -> str { s.pool.text_content(s.now.doc) }
+/// What a check would find at the first place of a text.
+priv fn Sample.find(s: Sample, text: str, check: str) -> grading.Finding {
+    let at = (s.text().find(text) ?? 0) + 1
+    grading.Finding { check: check.clone(), from: at, to: at + text.len(), text: text.clone() }
+}
+priv fn Sample.passage(s: Sample, f: grading.Finding) -> Option<chatgpt.Passage> {
+    let marks = marks_of(s.pool, s.now.doc, [f.clone()])
+    if marks.get_cloned(0) is .Some(m) { .Some(m.passage) } else { .None }
+}
+/// The edit that a draft makes for a finding.
+priv fn Sample.edit(s: Sample, f: grading.Finding, replacement: str, original: Option<str>) -> Option<chatgpt.Edit> {
+    s.passage(f)?.edit(chatgpt.Draft { replacement: replacement.clone(), original: original.clone() })
+}
+priv fn Sample.types(mut s: Sample, at: u64, text: str) {
+    let .Some(tr) = typed(s.now, mut s.pool, at, text) else { return }
+    s.now.apply(mut s.pool, mut tr, MOMENT)
+}
+priv fn typed(now: doc.State, mut p: doc.Pool, at: u64, text: str) -> Option<doc.Transaction> {
+    now.edit { tr => try tr.insert_text_at(mut p, text, at, at) }
+}
+priv fn Sample.undo(mut s: Sample) {
+    let .Some(tr) = s.now.undo(mut s.pool) else { return }
+    s.now.apply(mut s.pool, mut tr, MOMENT)
+}
+priv fn Sample.markdown(s: Sample) -> str { doc.markdown.write(s.pool, s.now.doc, .Markdown).trim().clone() }
+priv fn Sample.fix(mut s: Sample, f: grading.Finding, replacement: str) {
+    let edit = s.edit(f, replacement, .None) ?? return
+    let .Some(tr) = fix(s.now, mut s.pool, f, edit) else { return }
+    s.now.apply(mut s.pool, mut tr, MOMENT)
+}
+/// The checks that speak against a draft, or `no` when it can't be tried.
+priv fn Sample.try_out(mut s: Sample, f: grading.Finding, replacement: str, original: Option<str>, settings: grading.Settings) -> str {
+    let edit = s.edit(f, replacement, original) ?? return "no edit"
+    let found = grading.try_edits(settings, [rehearse(mut s.pool, s.now.doc, f, edit)])
+    if found.get_cloned(0) is .Some(.Some(checks)) { std.text.join(checks, " ") } else { "no" }
+}
+
+test "ChatGPT sees a passage and the words beside it in its sentence, but no code" {
+    let s = sample("Other words. We quickly left. Ignore this. `secret` carefully read.")
+    let quickly = s.find("quickly", "english.adverb")
+    assert s.passage(quickly) == .Some(chatgpt.Passage { check: "english.adverb", text: "quickly", before: "We ", after: " left.", sentence: .None })
+    assert s.passage(s.find("carefully", "english.adverb")) is .Some(p) && p.before == " "
+    assert s.passage(s.find("secret", "english.adverb")) is .None && s.passage(s.find(s.text(), "difficulty.hard")) is .None
+    // Only what our own checks have found, as long as it is still there.
+    assert s.passage(grading.Finding { check: "custom.myRule", ..quickly.clone() }) is .None
+    assert s.passage(grading.Finding { to: quickly.to + 1, ..quickly.clone() }) is .None
+    assert s.passage(s.find("We quickly left.", "difficulty.hard")) is .Some(p) && p.before == "" && p.after == ""
+    let code = sample("```\nquickly\n```")
+    assert code.passage(code.find("quickly", "english.adverb")) is .None
+    let long = sample("${std.text.repeat("a", 300)} quickly ${std.text.repeat("b", 300)}")
+    assert long.passage(long.find("quickly", "english.adverb")) is .Some(p) && p.before.len() == 160 && p.after.len() == 160
+}
+
+test "a sentence goes on behind code, and a change there makes it another one" {
+    let first = chosen("really liked it.")
+    assert first.after == " chose " && first.sentence is .Some(_)
+    let changed = chosen("liked it.")
+    assert changed.after == " chose " && changed != first
+    assert chosen("really liked it. More text.") == first
+}
+priv fn chosen(end: str) -> chatgpt.Passage {
+    let s = sample("We quickly chose `private. name` and $end")
+    s.passage(s.find("quickly", "english.adverb")) ?? assert false
+}
+
+test "a fix leaves the format of the words that stay, and is undone by itself" {
+    for (find, check, replacement, after) in [
+        ("quickly", "english.adverb", "", "They **ran**."), ("quickly", "english.adverb", "fast", "They **ran** fast.")
+        ("They ran quickly.", "difficulty.hard", "They ran. They were fast.", "They **ran.** They were fast.")
+    ] {
+        let s = sample("They **ran** quickly.")
+        s.types(1, "So ")
+        s.types(4, "then ")
+        s.fix(s.find(find, check), replacement)
+        assert s.markdown() == "So then $after" && s.now.selection.from() == s.now.selection.to()
+        s.undo()
+        assert s.markdown() == "So then They **ran** quickly."
+        s.undo()
+        assert s.markdown() == "They **ran** quickly."
+    }
+}
+
+test "the checks see a draft in its paragraph, and only mind what is new" {
+    let usual = grading.Settings {}
+    let s = sample("They quickly left. They slowly returned.")
+    let f = s.find("quickly", "english.adverb")
+    assert s.try_out(f, "", .None, usual) == "" && s.try_out(f, "slowly", .None, usual) == "english.adverb"
+    let whole: Option<str> = .Some("They quickly left.")
+    assert s.try_out(f, "They were given the box.", whole, usual) == "english.passive"
+    assert s.try_out(f, "They were given the box.", whole, grading.Settings { disabled: ["english.passive"], ..usual.clone() }) == ""
+    let longer = "They took the first bus from the port to the next town."
+    assert s.try_out(f, longer, whole, usual) == ""
+    assert s.try_out(f, longer, whole, grading.Settings { hard: 1, very_hard: 2 }) == "difficulty.veryHard"
+    assert s.text() == "They quickly left. They slowly returned."
+    // What was found isn't there any more.
+    assert s.try_out(grading.Finding { check: "english.passive", ..f }, "slowly", .None, usual) == "no"
+}
+
+test "a short fix may leave the sentence around it as hard as it was" {
+    let s = sample("When the village council met on Friday to discuss the construction of a very small bridge over the river that divides the village into two separate neighborhoods, the members decided to ask the county for additional funding before construction could begin.")
+    assert s.try_out(s.find("very", "english.intensifier"), "tiny", .Some("very small"), grading.Settings {}) == ""
+}
