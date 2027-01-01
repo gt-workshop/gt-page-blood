@@ -25,16 +25,30 @@ after(() => rmSync(dir, { recursive: true }));
 
 const packages = fileURLToPath(new URL('../../../packages', import.meta.url));
 
+const folder = (name) => name.replaceAll('.', '/');
+
+/** These packages and all packages of ours that they use. */
+function withTheirs(names, all = new Set()) {
+  for (const name of names) {
+    if (all.has(name)) continue;
+    all.add(name);
+    const manifest = readFileSync(join(packages, folder(name), 'package.blood'), 'utf8');
+    const deps = [...manifest.matchAll(/Dep\s*\{[^}]*?name:\s*"([^"]+)"[^}]*/g)];
+    withTheirs(deps.filter(([dep]) => !dep.includes('source:')).map(([, dep]) => dep), all);
+  }
+  return all;
+}
+
 let count = 0;
 /**
- * Both builds of the namespace `demo`, and the code and the types of the fast one. The code can use `js` and these
- * packages of ours, by name.
+ * Both builds of the namespace `demo`, and the code and the types of the fast one. The code can use `js`, these packages
+ * of ours, by name, and what they use. A few functions of Blood's own, such as those behind `urls.encode`, have no checked build:
+ * then ask for the fast one alone.
  */
-export async function build(source, uses = []) {
+export async function build(source, uses = [], { onlyFast = false } = {}) {
   const cwd = join(dir, `p${count++}`);
   mkdirSync(join(cwd, 'demo'), { recursive: true });
-  const deps = ['js', ...uses];
-  const folder = (name) => name.replaceAll('.', '/');
+  const deps = [...withTheirs(['js', ...uses])];
   for (const dep of deps)
     cpSync(join(packages, folder(dep)), join(cwd, folder(dep)), {
       recursive: true,
@@ -60,7 +74,8 @@ export async function build(source, uses = []) {
     );
     return import(pathToFileURL(join(cwd, out, 'demo.js')).href);
   };
-  const [checked, fast] = [await run('checked'), await run('fast', '--fast')];
+  const checked = onlyFast ? undefined : await run('checked');
+  const fast = await run('fast', '--fast');
   return {
     checked,
     fast,

@@ -1,18 +1,18 @@
 namespace host.web
 
 /// Asks with `fetch`. The browser adds cookies for the page's own site only, and lets a page read another site's answer
-/// only when that site allows it.
+/// only when that site allows it. It keeps no answer and doesn't say which page asks.
 pub layer Fetch: host.Net needs { std.tasks.Tasks } {
     fn send(move request: host.Request) -> host.Response fails { host.NoAnswer } { ask(request)? }
 }
 
 /// An answer, or `late`, `long` or `gone` in place of it.
-struct Answer { status: u32, headers: Vec<(str, str)>, body: str, problem: str }
+struct Answer { status: u32, headers: Vec<(str, str)>, body: str, exact: bool, mark: bool, problem: str }
 
 priv fn ask(r: host.Request) -> host.Response needs { std.tasks.Tasks } fails { host.NoAnswer } {
     let got = fetch_text(r.url, method_name(r.method), r.headers, r.body, r.wait_ms, r.most, r.redirects == .Follow)
     match got.problem {
-        "" => host.Response { status: got.status, headers: got.headers, body: got.body }
+        "" => host.Response { status: got.status, headers: got.headers, body: got.body, is_utf8: got.exact, has_mark: got.mark }
         "late" => fail .Late
         "long" => fail .TooLong
         _ => fail .Unreachable { detail: got.body }
@@ -28,22 +28,28 @@ priv fn fetch_text(url: str, method: str, headers: Vec<(str, str)>, body: str, w
     js.expr(r#"(async (url, method, headers, body, wait, most, follow, stop) => {
     const late = wait ? AbortSignal.timeout(wait) : undefined;
     const signals = [stop, late].filter(Boolean);
+    const none = (problem, body = "") => ({ status: 0, headers: [], body, exact: true, mark: false, problem });
     try {
-      const answer = await fetch(url, { method, headers, body: body || undefined, redirect: follow ? "follow" : "error", signal: signals.length ? AbortSignal.any(signals) : undefined });
-      const text = new TextDecoder(), parts = [];
+      const answer = await fetch(url, { method, headers, body: body || undefined, redirect: follow ? "follow" : "error", cache: "no-store", referrerPolicy: "no-referrer", signal: signals.length ? AbortSignal.any(signals) : undefined });
+      const parts = [];
       let size = 0;
       if (answer.body) for (const reader = answer.body.getReader(); ; ) {
         const { done, value } = await reader.read();
         if (done) break;
         size += value.length;
-        if (size > most) { void reader.cancel().catch(() => {}); return { status: 0, headers: [], body: "", problem: "long" }; }
-        parts.push(text.decode(value, { stream: true }));
+        if (size > most) { void reader.cancel().catch(() => {}); return none("long"); }
+        parts.push(value);
       }
-      parts.push(text.decode());
-      return { status: answer.status, headers: [...answer.headers], body: parts.join(""), problem: "" };
+      const bytes = new Uint8Array(size);
+      let at = 0;
+      for (const part of parts) { bytes.set(part, at); at += part.length; }
+      const mark = bytes[0] === 239 && bytes[1] === 187 && bytes[2] === 191;
+      const given = { status: answer.status, headers: [...answer.headers], mark, problem: "" };
+      try { return { ...given, body: new TextDecoder("utf-8", { fatal: true }).decode(bytes), exact: true }; }
+      catch { return { ...given, body: new TextDecoder().decode(bytes), exact: false }; }
     } catch (error) {
       stop?.throwIfAborted();
-      return { status: 0, headers: [], body: String(error?.message ?? error), problem: late?.aborted ? "late" : "gone" };
+      return none(late?.aborted ? "late" : "gone", String(error?.message ?? error));
     }
   })(#0, #1, #2, #3, #4, #5, #6, #signal)"#, wait: true)
 }

@@ -1,0 +1,112 @@
+/// Every Markdown file of a branch.
+namespace github
+
+/// GitHub answers with a whole tree at once, or with a part of it when it is very long. Then the tree is read again one
+/// folder after another, each by its version, so that a push meanwhile can't mix two states.
+pub fn files(repo: str, branch: str) -> Vec<str> needs { host.Net, host.Secrets, Session } fails { Failure } {
+    let me = account()?
+    if !is_repo(repo) || !is_branch(branch) { fail .Invalid }
+    let w = Walk { me, root: "/repos/$repo/git/trees/", branch: urls.encode(branch) }
+    w.visit("", "")?
+    w.files
+}
+
+/// The most trees that are kept, which also limits the requests.
+priv const TREES: u64 = 512
+priv const LISTED_FILES: u64 = 250000
+priv const LISTED_BYTES: u64 = 33554432
+
+struct Walk {
+    me: Account
+    root: str
+    branch: str
+    files: Vec<str> = []
+    /// The trees that were read, by version. Two folders with the same content are the same tree.
+    trees: Map<str, Listing> = Map.new()
+    /// The trees around the one that is read now.
+    above: Vec<str> = []
+    /// How many bytes of paths there are so far.
+    bytes: u64 = 0
+}
+/// What is in a tree, by paths that start there.
+struct Listing {
+    files: Vec<str> = []
+    /// The folders that weren't read with it, and their versions.
+    folders: Vec<(str, str)> = []
+}
+
+/// Adds the files of a tree, which is the branch itself when `sha` is empty. `prefix` is the path of its folder.
+fn Walk.visit(mut w: Walk, prefix: str, sha: str) needs { host.Net, host.Secrets, Session } fails { Failure } {
+    if !sha.is_empty() && w.above.contains(sha) { fail .Unavailable }
+    if !w.trees.contains(sha) {
+        if w.trees.len() > TREES { fail .Large }
+        let listing = w.list(sha)?
+        w.trees.insert(sha.clone(), move listing)
+    }
+    let listing = w.trees.get_cloned(sha) ?? Listing {}
+    for path in listing.files {
+        let full = "$prefix$path"
+        if !prefix.is_empty() && !is_path(full) { continue }
+        w.count(full)?
+        if w.files.len() >= LISTED_FILES { fail .Large }
+        w.files.push(full)
+    }
+    if listing.folders.is_empty() { return }
+    w.above.push(sha.clone())
+    for (path, inner) in listing.folders {
+        let folder = "$prefix$path"
+        if !is_path(folder) { continue }
+        w.count(folder)?
+        w.visit("$folder/", inner)?
+    }
+    let _ = w.above.try_pop()
+}
+fn Walk.count(mut w: Walk, path: str) fails { Failure } {
+    w.bytes += bytes_of(path)
+    if w.bytes > LISTED_BYTES { fail .Large }
+}
+
+/// Reads a tree with everything in it, or only what is directly in it when that is too much.
+fn Walk.list(w: Walk, sha: str) -> Listing needs { host.Net, host.Secrets, Session } fails { Failure } {
+    let place = "${w.root}${if sha.is_empty() { w.branch } else { sha }}"
+    let whole = try w.me.get("$place?recursive=1")
+    if whole is .Err(.Large) { return w.list_level(sha)? }
+    let tree = record(whole?)?
+    if !sha.is_empty() && text_at(tree, "sha") != sha { fail .Unavailable }
+    if is_true(tree, "truncated") {
+        let own = text_at(tree, "sha")
+        if !is_hash(own) { fail .Large }
+        return w.list_level(own)?
+    }
+    listing_in(tree, false)?
+}
+fn Walk.list_level(w: Walk, sha: str) -> Listing needs { host.Net, host.Secrets, Session } fails { Failure } {
+    let tree = record(w.me.get("${w.root}${if sha.is_empty() { w.branch } else { sha }}")?)?
+    if is_set(tree, "truncated") { fail .Large }
+    let own = text_at(tree, "sha")
+    if !is_hash(own) || !sha.is_empty() && own != sha { fail .Unavailable }
+    listing_in(tree, true)?
+}
+
+/// The files in an answer. With `is_level` there is nothing from inside the folders, which are listed too.
+priv fn listing_in(tree: json.Value, is_level: bool) -> Listing fails { Failure } {
+    if tree.has("truncated") && !is_false(tree, "truncated") { fail .Unavailable }
+    let out = Listing {}
+    for entry in records(tree.get("tree") ?? fail .Unavailable)? {
+        let path = text_at(entry, "path")
+        if !is_path(path) { continue }
+        if is_level && path.contains("/") { fail .Unavailable }
+        let mode = text_at(entry, "mode")
+        match text_at(entry, "type") {
+            "tree" => if is_level {
+                let sha = text_at(entry, "sha")
+                if mode != "040000" || !is_hash(sha) { fail .Unavailable }
+                out.folders.push((path, sha))
+            }
+            // A link to another file has a mode of its own.
+            "blob" => if (mode == "100644" || mode == "100755") && library.is_markdown_file(path) { out.files.push(path) }
+            _ => {}
+        }
+    }
+    out
+}
