@@ -44,6 +44,10 @@ const PARTS = {
     says: 'the websites: lint, types, production builds and tests',
     run: () => [pnpm('--filter', 'gt-page-web', 'check')],
   },
+  app: {
+    says: 'the app for computers: lint, types and tests of its packaging',
+    run: () => [pnpm('--filter', 'gt-page-native', 'check')],
+  },
   js: {
     says: 'tests in JavaScript, many of them beside the original',
     run: (names) => [blood('js', ...names)],

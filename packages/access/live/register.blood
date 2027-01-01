@@ -1,0 +1,111 @@
+/// Keeps what a screen reader can ask about while the window changes.
+namespace access.live
+
+/// Every thing in a window under a number, which stays the same for as long as the thing does, because systems and their
+/// screen readers remember things by it.
+pub struct Register {
+    /// The thing with each number. Some are empty, until something new takes their number.
+    pub entries: Vec<Entry> = []
+    /// The things that aren't inside of another one, in order.
+    pub top: Vec<u32> = []
+    /// Where the focus is, [[view.NOWHERE]] when nothing has it.
+    pub focus: u32 = view.NOWHERE
+    empty: Vec<u32> = []
+    /// What the window showed last.
+    bones: Vec<Bone> = []
+}
+
+pub struct Entry {
+    pub thing: access.Thing = .{}
+    /// The thing around it, [[view.NOWHERE]] at the top.
+    pub parent: u32 = view.NOWHERE
+    /// What is right inside of it, in order.
+    pub children: Vec<u32> = []
+    /// Which one it is among those with the same parent, from 0.
+    pub place: u32 = 0
+    /// Its element in the tree that the window showed last.
+    pub node: u32 = view.NOWHERE
+    pub ties: Vec<Tie> = []
+}
+
+/// Says that a thing has to do with another one.
+@derive(Copy, Eq, Show)
+pub struct Tie { pub to: u32, pub why: access.Why }
+
+pub fn Register.entry(r: Register, at: u32) -> view Entry { r.entries[at.to_u64()] }
+pub fn Register.thing(r: Register, at: u32) -> view access.Thing { r.entries[at.to_u64()].thing }
+pub fn Register.parent(r: Register, at: u32) -> u32 { r.entries[at.to_u64()].parent }
+
+/// Whether there is a thing with a number.
+pub fn Register.has(r: Register, at: u32) -> bool { at.to_u64() < r.entries.len() && r.entries[at.to_u64()].node != view.NOWHERE }
+
+/// What is right inside of a thing, or at the top for [[view.NOWHERE]].
+pub fn Register.children(r: Register, at: u32) -> [u32] {
+    if at == view.NOWHERE { r.top } else { r.entries[at.to_u64()].children }
+}
+
+/// The things that one of them has to do with, in the order in which it names them.
+pub fn Register.tied(r: Register, at: u32, why: access.Why) -> Vec<u32> {
+    [tie.to for tie in r.entries[at.to_u64()].ties if tie.why == why]
+}
+
+/// Takes over what the window shows now. Gives the numbers of the things that are gone.
+pub fn Register.show(mut r: Register, t: view.Tree, found: access.Things, focus: u32) -> Vec<u32> {
+    let numbers = r.find_numbers(t, found)
+    let was = [bone.number for bone in r.bones if bone.number != view.NOWHERE]
+    r.top.clear()
+    for i in 0..found.all.len() {
+        let at = numbers[i].to_u64()
+        let spot = found.spots[i]
+        let parent = if spot.parent == view.NOWHERE { view.NOWHERE } else { numbers[spot.parent.to_u64()] }
+        r.entries[at] = Entry { thing: found.all[i].clone(), parent, node: spot.node }
+        r.add_child(parent, numbers[i])
+    }
+    for tie in found.ties { r.tie(found, numbers, tie) }
+    r.focus = if found.find(focus) is .Some(at) { numbers[at.to_u64()] } else { view.NOWHERE }
+    r.bones = bones_of(t, found, numbers)
+    r.drop_others(was, numbers)
+}
+
+priv fn Register.add_child(mut r: Register, parent: u32, child: u32) {
+    let place = r.children(parent).len().to_u32()
+    r.entries[child.to_u64()].place = place
+    if parent == view.NOWHERE { r.top.push(child) } else { r.entries[parent.to_u64()].children.push(child) }
+}
+
+/// Notes what a thing has to do with another one, unless a screen reader doesn't meet that one.
+priv fn Register.tie(mut r: Register, found: access.Things, numbers: [u32], tie: access.Tie) {
+    if found.find(tie.from) is .Some(from) && found.find(tie.to) is .Some(to) {
+        r.entries[numbers[from.to_u64()].to_u64()].ties.push(Tie { to: numbers[to.to_u64()], why: tie.why })
+    }
+}
+
+/// The number of each thing: the one that it had, or a new one.
+priv fn Register.find_numbers(mut r: Register, t: view.Tree, found: access.Things) -> Vec<u32> {
+    let before = same_as(r.bones, t)
+    let out: Vec<u32> = []
+    for spot in found.spots {
+        let was = before[spot.node.to_u64()]
+        let number = if was == view.NOWHERE { view.NOWHERE } else { r.bones[was.to_u64()].number }
+        out.push(if number == view.NOWHERE { r.new_number() } else { number })
+    }
+    out
+}
+
+priv fn Register.new_number(mut r: Register) -> u32 {
+    if r.empty.try_pop() is .Some(number) { return number }
+    r.entries.push(.{})
+    r.entries.len().to_u32() - 1
+}
+
+/// Forgets the things that aren't there any more, so that others can have their numbers from the next change on.
+priv fn Register.drop_others(mut r: Register, was: [u32], now: [u32]) -> Vec<u32> {
+    let stays: Vec<bool> = [false for _ in 0..r.entries.len()]
+    for at in now { stays[at.to_u64()] = true }
+    let gone = [at for at in was if !stays[at.to_u64()]]
+    for at in gone {
+        r.entries[at.to_u64()] = .{}
+        r.empty.push(at)
+    }
+    gone
+}

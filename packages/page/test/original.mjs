@@ -57,12 +57,12 @@ const instead = (files) => ({
 });
 
 /**
- * Runs code that could be in this folder of the original. `define` says what some names stand for, and `files` has other code
- * for some of its files.
+ * Runs code that could be in this folder of the original. `define` says what some names stand for, `files` has other code
+ * for some of its files, and `plugins` of esbuild can let something else stand for a library.
  */
 export async function original(
   contents,
-  { folder = '.', define = {}, files = {} } = {}
+  { folder = '.', define = {}, files = {}, plugins = [] } = {}
 ) {
   const outfile = join(dir, `${count++}.mjs`);
   const resolveDir = join(SOURCE, folder);
@@ -79,7 +79,7 @@ export async function original(
     logLevel: 'error',
     loader: { '.css': 'empty' },
     define,
-    plugins: [once, instead(files)],
+    plugins: [...plugins, once, instead(files)],
     // What a file imports and doesn't use is left out.
     tsconfigRaw: { compilerOptions: { verbatimModuleSyntax: false } },
   });

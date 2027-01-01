@@ -14,7 +14,7 @@ import {
   randomText,
 } from './random.mjs';
 
-const { Fragment, Slice } = model;
+const { Fragment, Mark, Slice } = model;
 const { Mapping, Transform } = transform;
 const text = (value) => JSON.stringify(value);
 const TEXTBLOCKS = ['paragraph', 'heading', 'title', 'code_block', 'mdx_block'];
@@ -217,8 +217,7 @@ const CHANGES = {
         doc.Transaction_deleteRange(tr, p, both.pos(from), both.pos(to)),
     ];
   },
-  addMark(c, both, { from, to }) {
-    const mark = randomMark(c);
+  addMark(c, both, { from, to, mark = randomMark(c) }) {
     return [
       (tr) => tr.addMark(from, to, mark),
       (tr, p, doc) =>
@@ -231,7 +230,7 @@ const CHANGES = {
         ),
     ];
   },
-  removeMark(c, both, { from, to }) {
+  removeMark(c, both, { from, to, mark: other }) {
     const { doc, p, own } = both;
     const marks = [];
     both.tr.doc.nodesBetween(
@@ -239,7 +238,8 @@ const CHANGES = {
       to,
       (node) => void marks.push(...node.marks)
     );
-    const mark = marks.length && c.is(0.8) ? c.pick(marks) : randomMark(c);
+    const mark =
+      marks.length && c.is(0.8) ? c.pick(marks) : (other ?? randomMark(c));
     const [a, b] = [both.pos(from), both.pos(to)];
     assert.equal(
       doc.Pool_rangeHasMark(p, own.doc, a, b, both.mark(mark)),
@@ -646,7 +646,10 @@ runs('steps that are undone, moved and made one', 2000, (ours, c) => {
       merged ? readStep(merged) : undefined
     );
   }
-  // Undoing them gives the first version again.
+  compareUndoing(both);
+});
+/** Undoes each step of a transaction by itself with both, which have to agree on the step and on what it gives. */
+function compareUndoing({ ours, doc, p, tr, own }) {
   for (let i = tr.steps.length - 1; i >= 0; i--) {
     const back = tr.steps[i].invert(tr.docs[i]);
     const ownBack = doc.Step_invert(own.steps[i], p, own.docs[i]);
@@ -663,6 +666,38 @@ runs('steps that are undone, moved and made one', 2000, (ours, c) => {
       shown
     );
   }
+}
+
+// Two comments of Google Docs can be on the same text, and JSON can even have the same mark twice.
+runs('marks that are on a text more than once', 1500, (ours, c) => {
+  const { doc, p } = ours;
+  const few = Array.from({ length: 3 }, () => randomMark(c));
+  const words = Array.from({ length: 1 + c.below(4) }, () => {
+    const marks = Array.from({ length: c.below(4) }, () => c.pick(few));
+    return schema.text(randomText(c), Mark.setFrom(marks));
+  });
+  const original = schema.node(
+    'doc',
+    null,
+    schema.node('paragraph', null, words)
+  );
+  // Saved, read again and checked.
+  const node = ours.read(original);
+  assert.equal(ours.write(node), text(original));
+  assert.equal(
+    outcome(() => void doc.Pool_check(p, node)),
+    outcome(() => void original.check()),
+    text(original)
+  );
+  const both = new Both(ours, original);
+  for (let i = 0; i < 6; i++) {
+    const name = c.pick(['addMark', 'removeMark']);
+    const [from, to] = randomRange(c, both.tr.doc);
+    const range = { from, to, mark: c.pick(few) };
+    const [change, own] = CHANGES[name](c, both, range);
+    both.change(`${name} ${from}-${to}`, change, (tr) => own(tr, p, doc));
+  }
+  compareUndoing(both);
 });
 
 runs('places for a node or a slice', 2000, (ours, c) => {

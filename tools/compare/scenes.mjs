@@ -12,7 +12,7 @@ export async function loadScenes() {
     files.map(async (name) => {
       const { scenes, covers } = await import(new URL(name, folder).href);
       const group = basename(name, '.mjs').replaceAll('-', ' ');
-      return scenes.map((scene) => ({ ...scene, group, covers }));
+      return scenes.map((scene) => ({ ...scene, group, covers, file: name }));
     })
   );
   const all = groups.flat();

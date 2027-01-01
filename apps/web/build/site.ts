@@ -35,7 +35,11 @@ export type Site = {
 export type Files = {
   /** The address of a file that can be cached forever, for `/gt-logo.svg`. */
   file: (address: string) => string;
-  /** The same for what a page loads first of a font, for `/fonts/KatagamiText-s.woff2`. */
+  /**
+   * The same for what a page loads first of a font, for `/fonts/KatagamiText-s.woff2`.
+   * Pages preload only the font that most of their text is in. With the others, it
+   * comes a quarter of a second later on a slow connection, and they come no sooner.
+   */
   font: (address: string) => Promise<string>;
   /** Serves a text at an address of its own. */
   text: (address: string, content: string) => void;

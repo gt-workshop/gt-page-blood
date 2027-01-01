@@ -301,7 +301,7 @@ export class Screen {
 }
 
 /** These elements and all that are inside, in order, without those that don't count and what they have inside. */
-const within = (nodes, counts = () => true) =>
+export const within = (nodes, counts = () => true) =>
   nodes.flatMap((node) =>
     typeof node === 'string' || !counts(node)
       ? []
@@ -313,15 +313,15 @@ const canWrite = ({ tag, props: { disabled, type = 'text' } }) =>
   (tag === 'textarea' ||
     (tag === 'input' && ['text', 'search', 'url'].includes(type)));
 /** Nothing comes of a press on a choice that is already made. */
-const canPress = ({ tag, props }) =>
+export const canPress = ({ tag, props }) =>
   !props.disabled &&
   (isSwitch(props) ||
     (props.type === 'radio' && !props.checked) ||
     (tag === 'button' && !!(props.onClick || props.type === 'submit')));
 /** What is written in an element. */
-const textOf = (node) =>
+export const textOf = (node) =>
   typeof node === 'string' ? node : node.children.map(textOf).join('');
-const eventOn = (target) => ({
+export const eventOn = (target) => ({
   target,
   currentTarget: target,
   preventDefault() {},
