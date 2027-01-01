@@ -1,0 +1,79 @@
+/// Parts of the window that the program draws in a guest, such as the controls of a component in a document. The program has
+/// each of them in a node with a name, somewhere else in its tree, and the guest says where it is:
+///
+/// ```blood
+/// let size = screen.lay_out_inside(name, outer, width)   // when the guest wants to know how large it is
+/// screen.paint_inside(name, outer, at, around)           // when the guest paints itself
+/// ```
+///
+/// From then on everything in there is an element of the window like all others. What happens to it goes on to the guest and
+/// to all that is around the guest. Tab gets there after the guest.
+namespace view.native
+
+/// The element in a tree of the guest's own that the program draws into, with the scene that shows this tree. See
+/// [[Screen.show_inside]].
+@derive(Copy)
+pub struct Outer { pub scene: view styles.Scene, pub tree: view view.Tree, pub node: u32 }
+
+/// Says how large the element is that the program draws into, with what it draws there. `width` is how wide that is with its
+/// border and padding. In a line of text it is the most that it can be.
+///
+/// The guest is asked for its height again when this is another size because the program has drawn something else.
+pub fn Screen.lay_out_inside(mut s: Screen, name: str, outer: Outer, width: f64) -> layout.Inside needs { lines.Measure } {
+    s.settle()
+    let (node, guest) = (s.node_of(name), s.elements.node(s.asked))
+    if node == view.NOWHERE || guest == view.NOWHERE { return .{} }
+    let before = s.layout.plan().box_of(node)
+    s.follow_around(node, guest, outer)
+    let out = s.layout.run_inside(mut s.looks, mut s.scene, s.tree, s.goes_on(), s.size(), node, guest, width)
+    // What is in front of everything else and the text of fields may be painted already.
+    if s.layout.plan().box_of(node) != before { s.repaint() }
+    out
+}
+/// Takes in what is around such a part now, such as another element of the guest under the mouse.
+priv fn Screen.follow_around(mut s: Screen, node: u32, guest: u32, o: Outer) needs { lines.Measure } {
+    if !s.looks.graft(mut s.scene, node, guest, o.scene, o.tree, o.node) { return }
+    s.layout.follow(mut s.looks, mut s.scene, s.tree, s.goes_on(), s.size())
+}
+
+/// Paints what the program draws into an element of the guest. `at` is where that is in the window, and `around` where the
+/// one around it is, which menus and buttons beside it can count their places from. The guest paints both elements itself.
+///
+/// All of these parts are painted together once the guest is done. So a menu in one of them is in front of the next one and
+/// of what the guest shows.
+pub fn Screen.paint_inside(mut s: Screen, name: str, outer: Outer, at: paint.Rect, around: paint.Rect) needs { lines.Measure } {
+    let (node, guest) = (s.node_of(name), s.elements.node(s.asked))
+    if node == view.NOWHERE || guest == view.NOWHERE { return }
+    if s.layout.plan().box_of(node) == view.NOWHERE {
+        let size = s.lay_out_inside(name, outer, at.w)
+        // The guest can have a size from before the program drew it.
+        if std.f64.abs(size.height - at.h) > 0.01 && s.layout.plan().box_of(node) != view.NOWHERE { s.lay_out_again() }
+    } else { s.follow_around(node, guest, outer) }
+    let corner = s.layout.plan().room(s.looks, s.layout.plan().box_of(guest))
+    let has_moved = s.layout.place_inside(s.looks, s.size(), node, at.moved(-corner.x, -corner.y), around.moved(-corner.x, -corner.y))
+    if has_moved && !s.nodes_in_front().is_empty() { s.repaint() }
+    s.insides.push(node)
+}
+/// Paints them, after the guest.
+fn Screen.paint_insides(mut s: Screen) needs { lines.Measure } {
+    let nodes = std.mem.take(mut s.insides)
+    if nodes.is_empty() { return }
+    s.paint_with { p, own, mut c => p.paint_insides(mut c, nodes) { mut c, hole => own.paint(mut c, hole) } }
+}
+
+/// The name of the part under the mouse, or nothing. The elements of the guest around it look as if the mouse was over them.
+pub fn Screen.part_below(s: Screen) -> str { s.part_around(s.mouse.hover) }
+/// The same for the one that has the focus in it.
+pub fn Screen.part_in_focus(s: Screen) -> str { if s.controls.is_away { "" } else { s.part_around(s.focus.at) } }
+/// The name of the part that an element is in, or nothing.
+fn Screen.part_around(s: Screen, element: u32) -> str {
+    let node = s.elements.node(element)
+    if node == view.NOWHERE { return "" }
+    for part in s.layout.insides() {
+        let n = s.tree.nodes[part.to_u64()]
+        if node >= part && node < n.end { return n.name.clone() }
+    }
+    ""
+}
+/// The names of all that the program draws for guests, so that they can be asked again when there are others.
+fn names_of_parts(t: view.Tree) -> Vec<str> { [n.name.clone() for n in t.nodes if n.tag is .Inside && !n.name.is_empty()] }

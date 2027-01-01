@@ -26,9 +26,7 @@ export const { parseMarkdown } = await load('editor/markdown.ts');
 export const { analyze, createAnalyzer } = await load('grading/analyze.ts');
 export const { project } = await load('grading/document.ts');
 export const { blockFormat } = await load('grading/fences.ts');
-export const { externalFindings, mapReport, prepare, projectEdit } = await load(
-  'grading/projection.ts'
-);
+export const { prepare, projectEdit } = await load('grading/projection.ts');
 export const { valueRanges } = await load('grading/values.ts');
 export const { readYaml } = await load('grading/yaml.ts');
 export const grading = await load('grading/index.ts');

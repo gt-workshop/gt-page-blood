@@ -148,38 +148,49 @@ fn Program.work_off<S, Msg: std.Storable, Job: std.Storable>(
         match move next {
             .Tell(h) => {
                 p.screen.turn_switch(mut h)
-                let is_prevented = p.tell(h, ask)
-                p.screen.go_on(Happened { is_prevented, ..h })
+                p.screen.watch_first(mut h)
+                p.work_off(ask)
+                if !h.is_stopped { p.tell(mut h, ask) }
+                p.screen.watch_last(mut h)
+                p.work_off(ask)
+                p.screen.go_on(move h)
             }
             .Ask { guest, input } => { let _ = p.ask_guest(guest, move input, ask) }
-            .Do(deed) => p.screen.carry_on(deed)
+            .Do(deed) => p.screen.carry_on(move deed)
         }
         // What came of this happens before anything else.
         p.work_off(ask)
     }
 }
 
-/// Tells of something all who listen, and says whether one of them keeps the window from doing its part.
+/// Tells of something all who listen, and notes whether one of them keeps the window from doing its part.
 priv fn Program.tell<S, Msg: std.Storable, Job: std.Storable>(
-    mut p: Program<S, Msg, Job>, h: Happened, ask: |move Ask<Job>, mut Desk<S, Msg, Job>, mut Screen| -> Answer<Job>
-) -> bool needs { host.Clipboard, lines.Measure, ui.WindowHost } {
-    let is_prevented = h.is_prevented
+    mut p: Program<S, Msg, Job>, mut h: Happened, ask: |move Ask<Job>, mut Desk<S, Msg, Job>, mut Screen| -> Answer<Job>
+) needs { host.Clipboard, lines.Measure, ui.WindowHost } {
     for element in p.screen.listeners(h) {
-        if element == h.guest && !(h.kind is .KeyDownFirst) && h.input is .Some(input) {
-            if p.ask_guest(element, input.clone(), ask) { is_prevented = true }
+        if element == h.guest && !(h.kind is .KeyDownFirst) && h.input is .Some(input) && !(h.is_prevented && input.is_from_part()) {
+            if p.ask_guest(element, input.clone(), ask) { h.is_prevented = true }
         }
-        if !p.screen.listens(element, h.kind) { continue }
-        // Which listener it is depends on what the window shows, so nothing can be left for later.
-        if !p.is_busy { p.catch_up(ask) }
-        let listener = p.screen.listener(element, h.kind)
-        let heard = view.hear<Msg>(listener, h.event_for(element)) { mut v => (p.draw)(p.desk.state, mut v) }
-        if heard.prevented { is_prevented = true }
-        if move heard.sent is .Some(msg) {
-            p.send(move msg)
-            p.follow(ask)
-        }
+        p.tell_element(element, mut h, ask)
+        p.screen.watch_at(element, mut h)
+        p.work_off(ask)
     }
-    is_prevented
+}
+/// The same for one of them.
+priv fn Program.tell_element<S, Msg: std.Storable, Job: std.Storable>(
+    mut p: Program<S, Msg, Job>, element: u32, mut h: Happened,
+    ask: |move Ask<Job>, mut Desk<S, Msg, Job>, mut Screen| -> Answer<Job>
+) needs { host.Clipboard, lines.Measure, ui.WindowHost } {
+    if !p.screen.listens(element, h.kind) { return }
+    // Which listener it is depends on what the window shows, so nothing can be left for later.
+    if !p.is_busy { p.catch_up(ask) }
+    let listener = p.screen.listener(element, h.kind)
+    let heard = view.hear<Msg>(listener, h.event_for(element)) { mut v => (p.draw)(p.desk.state, mut v) }
+    if heard.prevented { h.is_prevented = true }
+    if move heard.sent is .Some(msg) {
+        p.send(move msg)
+        p.follow(ask)
+    }
 }
 
 /// Asks a guest about something that has happened there. Says whether it has used that.
@@ -190,6 +201,7 @@ priv fn Program.ask_guest<S, Msg: std.Storable, Job: std.Storable>(
     let node = p.screen.elements.node(guest)
     if node == view.NOWHERE { return false }
     let place = p.screen.guest_place(node) ?? return false
+    p.screen.asked = guest
     let is_taken = ask(.Hear { place, input: move input }, mut p.desk, mut p.screen) is .Taken
     p.follow(ask)
     is_taken
@@ -257,10 +269,11 @@ priv fn Program.carry_out<S, Msg: std.Storable, Job: std.Storable>(
             p.screen.settle()
             p.screen.scroll_to(p.screen.named(name), to)
         }
-        .Step { .. } | .Complain { .. } => ()
+        .Step { name, to } => p.screen.step_in(p.screen.named(name), to)
+        .Complain { .. } => ()
         .Capture { name, .. } => p.screen.catch_mouse(p.screen.named(name))
-        .ShowPopover(name) => p.screen.bring_in_front(p.screen.named(name))
-        .HidePopover(name) => p.screen.send_back(p.screen.named(name))
+        .ShowPopover(name) => p.screen.show_popover(p.screen.named(name))
+        .HidePopover(name) => p.screen.hide_popover(p.screen.named(name), true)
     }
 }
 
@@ -308,6 +321,7 @@ priv fn Program.paint<S, Msg: std.Storable, Job: std.Storable>(
     for node in p.screen.guest_nodes() {
         let place = p.screen.guest_place(node) ?? continue
         let width = p.screen.width_to_ask(node, place) ?? continue
+        p.screen.asked = p.screen.elements.of(node)
         let .Height(height) = ask(.Height { place, width }, mut p.desk, mut p.screen) else { continue }
         p.screen.fit_guest(node, width, height)
     }
@@ -320,7 +334,9 @@ priv fn Program.paint<S, Msg: std.Storable, Job: std.Storable>(
         while p.screen.canvas.marks.len() > gap.at {
             if move p.screen.canvas.marks.try_pop() is .Some(mark) { after.push(move mark) }
         }
+        p.screen.asked = p.screen.named(gap.place.name)
         let _ = ask(.Paint(gap.place), mut p.desk, mut p.screen)
+        p.screen.paint_insides()
         while move after.try_pop() is .Some(mark) { p.screen.canvas.marks.push(move mark) }
     }
 }
@@ -338,6 +354,8 @@ priv fn Program.show<S, Msg: std.Storable, Job: std.Storable>(
 ) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Fs, ui.WindowHost } {
     for _ in 0..MOST_LOOKS {
         p.paint(ask)
+        // A guest can find out while it is laid out what the program has to draw in it.
+        p.follow(ask)
         p.screen.check_focus()
         p.screen.begin_frame()
         // Something else can be below the mouse now, which looks different for that. And a guest can find out while it

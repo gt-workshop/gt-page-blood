@@ -82,6 +82,27 @@ export function trim(css: string, markup: string[]) {
   }).code.toString();
 }
 
+/** The styles of a page, as tags for its head and for the end of its body. */
+export type Styles = { head: string; end: string };
+
+/**
+ * The styles of a page whose script can show more than its HTML. The rules for
+ * that HTML come first, and all rules at the end. So a browser can draw the page
+ * when half of it is here, and the script finds everything in place, because it
+ * runs after the end. The fonts stay where they are, or they would load again.
+ */
+export function inTwoSteps(css: string, first: string[]): Styles {
+  const font = /@font-face\{[^}]*\}/g;
+  const fonts = (css.match(font) ?? []).join('');
+  const rules = css.replace(font, '');
+  return {
+    head: `<style>${fonts}</style><style data-first>${trim(rules, first)}</style>`,
+    end: `<script type="text/css">${rules}</script><script>${SWAP}</script>`,
+  };
+}
+const SWAP =
+  "document.querySelector('style[data-first]').textContent=document.currentScript.previousSibling.textContent";
+
 /** What there is in the markup that a page can show, wherever it is. */
 class Markup {
   private tags = new Set(['html', 'head', 'body']);
