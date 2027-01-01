@@ -43,7 +43,7 @@ function isMeant(pattern, address) {
  * and without one the first again. In all of these an address may be a regular expression.
  */
 export class Outside {
-  /** What was asked for, in order, for the next capture. */
+  /** What was asked for, in order, for the next capture: a list of lines for each request. */
   asked = [];
   #holds = [];
   #changes = [];
@@ -140,9 +140,12 @@ export class Outside {
     const address = isReader
       ? JSON.parse(request.postData() ?? '{}').url
       : url.href;
+    // Its place is certain now. Reading the headers takes longer for some than for others.
+    const lines = [];
+    this.asked.push(lines);
     const headers = await request.allHeaders();
     const body = request.postData();
-    this.asked.push(
+    lines.push(
       [
         request.method(),
         isReader ? '/markdown' : url.href,
@@ -168,7 +171,7 @@ export class Outside {
     });
     try {
       if (!answer || answer.down) {
-        if (!answer) this.asked.push(`refused ${address}`);
+        if (!answer) lines.push(`refused ${address}`);
         await route.abort(isReader ? 'failed' : 'connectionrefused');
       } else if (isReader) await route.fulfill(readFor(answer));
       else
