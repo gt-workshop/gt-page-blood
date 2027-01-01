@@ -15,7 +15,7 @@ pub enum News {
     Unread
     /// The page wants to start over.
     Reload
-    /// A line for an automatic run.
+    /// What an automatic run is told. The main thread has to [[Inbox.reply]].
     Told(str)
 }
 /// What takes too long for the main thread. One is done after the other.
@@ -34,6 +34,9 @@ pub shareable service Inbox {
     fn send(move errand: Errand)
     /// The next errand, or nothing when the task is stopped.
     fn next() -> Option<Errand>
+    /// Hands a line to the main thread and waits for its answer. Nothing comes when the task is stopped.
+    fn ask(line: str) -> Option<str>
+    fn reply(answer: str)
     /// Whether this copy is about to end, so that another one waits for that instead of calling it.
     fn expect_end(will_end: bool)
     fn is_ending() -> bool
@@ -42,8 +45,9 @@ pub shareable service Inbox {
 pub layer Mail: Inbox needs { System } {
     let news: std.sync.Mutex<Vec<News>> = no_news()
     let errands: std.sync.Channel<Errand> = no_errands()
+    let answers: std.sync.Channel<str> = no_answers()
     let ending: std.sync.Mutex<bool> = no_end()
-    defer forget(move errands)
+    defer forget(move errands, move answers)
     fn tell(move n: News) {
         news.with { mut all => all.push(move n) }
         System.wake()
@@ -51,10 +55,20 @@ pub layer Mail: Inbox needs { System } {
     fn take() -> Vec<News> { news.with { mut all => std.mem.take(mut all) } }
     fn send(move e: Errand) { let _ = errands.try_send(move e) }
     fn next() -> Option<Errand> { (try errands.recv()).ok() }
+    fn ask(line: str) -> Option<str> {
+        news.with { mut all => all.push(.Told(line.clone())) }
+        System.wake()
+        (try answers.recv()).ok()
+    }
+    fn reply(answer: str) { let _ = answers.try_send(answer.clone()) }
     fn expect_end(will_end: bool) { ending.with { mut e => e = will_end } }
     fn is_ending() -> bool { ending.with { mut e => e } }
 }
 priv fn no_news() -> std.sync.Mutex<Vec<News>> { std.sync.Mutex.new([]) }
 priv fn no_errands() -> std.sync.Channel<Errand> { std.sync.Channel.new(0) }
+priv fn no_answers() -> std.sync.Channel<str> { std.sync.Channel.new(0) }
 priv fn no_end() -> std.sync.Mutex<bool> { std.sync.Mutex.new(false) }
-priv fn forget(move errands: std.sync.Channel<Errand>) { std.sync.Channel.release(move errands) }
+priv fn forget(move errands: std.sync.Channel<Errand>, move answers: std.sync.Channel<str>) {
+    std.sync.Channel.release(move errands)
+    std.sync.Channel.release(move answers)
+}
