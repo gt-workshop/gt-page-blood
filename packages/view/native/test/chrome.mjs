@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { press } from '../../../fields/test/chrome.mjs';
+import { press } from '../../../typing/test/keys.mjs';
 import { FONTS } from '../../../lines/native/test/chrome.mjs';
 import { root } from './ours.mjs';
 

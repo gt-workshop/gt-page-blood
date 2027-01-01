@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
-import { Chance, seed } from '../../doc/test/random.mjs';
+import { Chance, randomPosition, seed } from '../../doc/test/random.mjs';
 import { builds } from './demo.mjs';
 import { gradedDocument, hasGuesses, randomEdit } from './documents.mjs';
 import { World } from './plugin.mjs';
@@ -41,7 +41,12 @@ const EVENTS = {
         ? c.below(world.findings.length)
         : undefined;
     const finding = world.findings?.[index];
-    if (finding) tr.delete(finding.from, finding.to - c.below(2));
+    // Its last character can stay, but nobody can leave half of an emoji, and only JavaScript can hold that.
+    if (finding)
+      tr.delete(
+        finding.from,
+        randomPosition(c, tr.doc, finding.to - 1, finding.to)
+      );
     for (let n = c.is(0.8) ? 1 : 1 + c.below(3); n; n--) randomEdit(c, tr);
     if (!tr.docChanged) return undefined;
     world.edit(tr, finding);
