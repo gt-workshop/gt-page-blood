@@ -16,6 +16,7 @@ const PAGE = `<!doctype html><html lang=en><meta charset=utf-8><style>
   html, body { margin: 0; -webkit-font-smoothing: antialiased }
   #it { position: absolute; left: 0; top: 0 }
   .box { display: inline-block }
+  ::selection { background: var(--ground); color: var(--ink) }
 </style><div id=it></div>`;
 
 /**
@@ -60,10 +61,10 @@ export async function openChrome(scale = 2) {
     page,
     close: () => browser.close(),
     layOut: (paragraphs) => page.evaluate(measure, paragraphs),
-    /** A picture of these, each of which has its place in `at`. */
-    draw: async (paragraphs, width, height) => {
+    /** A picture of these, each of which has its place in `at`, or of the part of it that starts at `x` and `y`. */
+    draw: async (paragraphs, width, height, x = 0, y = 0) => {
       await page.evaluate(draw, paragraphs);
-      return page.screenshot({ clip: { x: 0, y: 0, width, height } });
+      return page.screenshot({ clip: { x, y, width, height } });
     },
   };
 }
@@ -190,17 +191,40 @@ function build(p, root) {
   return { nodes, spans };
 }
 
-/** Runs in the page, and draws paragraphs, each at its own place. */
+/** Runs in the page, and draws paragraphs, each at its own place. Those with a selected part have one selection. */
 function draw(paragraphs) {
   for (const old of document.querySelectorAll('.drawn')) old.remove();
   document.getElementById('it').replaceChildren();
+  const ends = [];
   for (const p of paragraphs) {
     const around = document.createElement('div');
     around.className = 'drawn';
     around.style.cssText = `position: absolute; left: ${p.at[0]}px; top: ${p.at[1]}px`;
     document.body.append(around);
-    build(p, around.appendChild(document.createElement('div')));
+    const root = around.appendChild(document.createElement('div'));
+    const { nodes } = build(p, root);
+    if (!p.selected) continue;
+    const { from, to, isBefore } = p.selected;
+    for (const what of ['ground', 'ink']) {
+      const color = `rgb(${p.selected[what].join()})`;
+      document.body.style.setProperty(`--${what}`, color);
+    }
+    const last = nodes.at(-1);
+    /** Where a place in the text is in the page. There are two where one text ends and another starts. */
+    const placeOf = (at) => {
+      const found = nodes.flatMap(({ it, at: start, length }) => {
+        if (at < start || at > start + length) return [];
+        if (it.nodeType === Node.TEXT_NODE) return [[it, at - start]];
+        const index = [...it.parentNode.childNodes].indexOf(it);
+        return [[it.parentNode, index + at - start]];
+      });
+      return found.at(isBefore ? 0 : -1) ?? [root, 0];
+    };
+    ends.push(placeOf(from));
+    ends.push(placeOf(Math.min(to, last ? last.at + last.length : 0)));
   }
+  getSelection().removeAllRanges();
+  if (ends.length) getSelection().setBaseAndExtent(...ends[0], ...ends.at(-1));
 }
 
 /** Runs in the page. */

@@ -219,10 +219,11 @@ int32_t width_of(const Face *face, uint32_t glyph) {
 
 // All in pixels of the screen: how far the font goes up and down, the space between lines, the height of an x and of capital
 // letters, how far below the baseline an underline is and its thickness, the width of the sign for a character that isn't
-// there, twice 0 for what only a Mac has, and 1 if no letter changes another one.
+// there, twice 0 for what only a Mac has, 1 if no letter changes another one, 0 again, and the width of a space without
+// any feature.
 void lines_sizes(uint64_t handle, double *out, size_t count) {
   const Face *face = (const Face *)(uintptr_t)handle;
-  if (!face || count < 11) return;
+  if (!face || count < 13) return;
   Letters *letters = face->font->letters;
   Metrics all;
   letters->table->GetMetrics(letters, &all);
@@ -239,6 +240,7 @@ void lines_sizes(uint64_t handle, double *out, size_t count) {
   out[7] = width_of(face, 0) / 65536.0;
   out[8] = out[9] = 0.0;
   out[10] = face->is_plain;
+  out[12] = width_of(face, glyph_of(face, ' ')) / 65536.0;
 }
 
 // How `ui` opens the font: see `name` in faces.h. Gives the length, and only writes it when there is room.
