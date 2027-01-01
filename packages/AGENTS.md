@@ -19,6 +19,7 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `doc`                                          | The document: nodes, marks, the schema, changes, selections, history and commands          |
 | `doc.markdown`, `doc.html`                     | Documents as Markdown, MDX and HTML: files, copying and pasting                            |
 | `doc.decorations`                              | Highlights and other marks over a document, which follow its changes                       |
+| `doc.spelling`                                 | The wrong words of a document, and when to look for more of them                           |
 | `doc.web`                                      | The view in which people edit a document in a browser                                      |
 | `doc.native`, `doc.native.paper`               | The same view in a window, and what the document looks like there                          |
 | `markdown`                                     | Markdown, GFM, front matter and MDX as a tree with positions                               |
