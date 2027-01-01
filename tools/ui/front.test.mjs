@@ -27,6 +27,7 @@ test('a window on Wayland asks to come to the front', (t) => {
     'with a token, after a click: activate(given, the window) get_activation_token() set_serial(7, the keyboard) commit()',
     'which has brought it to the front: destroy()',
     'in front:',
-    'a desktop that has none:',
+    'for another program: get_activation_token() set_serial(7, the keyboard) set_surface(the window) commit() destroy() for the browser',
+    'a desktop that has none: nothing',
   ]);
 });
