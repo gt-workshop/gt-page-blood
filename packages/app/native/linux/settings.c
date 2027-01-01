@@ -12,6 +12,8 @@
 void gt_app_wake(void);
 // What `ui` says: 0 unless the window is one of X11.
 uint64_t blood_linux_x11_window(void);
+// What `ui` takes the pointers from under Wayland, where the desktop leaves them to the program. Under X11 it asks that.
+void blood_linux_pointer_theme(const char *name, uint32_t size);
 
 #define PORTAL "org.freedesktop.portal.Desktop"
 #define SETTINGS "org.freedesktop.portal.Settings"
@@ -23,9 +25,10 @@ static struct { const char *group, *name; int type; uint32_t number; double valu
   {"org.gnome.desktop.interface", "cursor-blink", BOOLEAN, 0, true}, {"org.gnome.desktop.interface", "cursor-blink-time", INTEGER, 0, 1200},
   {"org.gnome.desktop.interface", "text-scaling-factor", EXACT, 0, 0},
   {"org.freedesktop.appearance", "color-scheme", NUMBER, 0, 0}, {"org.gnome.desktop.interface", "font-name", TEXT, 0, 0},
-  {"org.gnome.desktop.interface", "gtk-theme", TEXT, 0, 0},
+  {"org.gnome.desktop.interface", "gtk-theme", TEXT, 0, 0}, {"org.gnome.desktop.interface", "cursor-theme", TEXT, 0, 0},
+  {"org.gnome.desktop.interface", "cursor-size", INTEGER, 0, 0},
 };
-enum { REDUCED, ANIMATED, BLINKS, BLINK_TIME, TEXT_SIZE, COLORS, FONT, THEME, COUNT };
+enum { REDUCED, ANIMATED, BLINKS, BLINK_TIME, TEXT_SIZE, COLORS, FONT, THEME, POINTERS, POINTER_SIZE, COUNT };
 static atomic_bool is_still;
 static atomic_uint blink = 600;
 // How large text is now and was at the start, or 0 as long as nobody has said that.
@@ -52,7 +55,8 @@ static void learn(int i, Place at) {
   if (i >= COLORS) {
     if (i == COLORS) note_dark(value.whole == 1);
     else if (i == FONT) note_font(value.text);
-    else note_theme(value.text);
+    else if (i == THEME) note_theme(value.text);
+    else blood_linux_pointer_theme(i == POINTERS ? value.text : NULL, i == POINTER_SIZE ? value.whole : 0);
     return gt_app_wake();
   }
   settings[i].value = settings[i].type == EXACT ? value.exact : value.whole;
