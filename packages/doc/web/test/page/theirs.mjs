@@ -2,7 +2,11 @@
 import { baseKeymap, chainCommands, toggleMark } from 'prosemirror-commands';
 import { history, redo, undo } from 'prosemirror-history';
 import { keymap } from 'prosemirror-keymap';
-import { liftListItem, sinkListItem, splitListItem } from 'prosemirror-schema-list';
+import {
+  liftListItem,
+  sinkListItem,
+  splitListItem,
+} from 'prosemirror-schema-list';
 import { EditorState, Plugin, PluginKey } from 'prosemirror-state';
 import { DecorationSet, EditorView } from 'prosemirror-view';
 import { schema } from 'app/editor/schema.ts';
@@ -42,14 +46,22 @@ function feature(index, marks) {
 const props = (program) => ({
   transformCopied: (slice) => program.copied(slice),
   handlePaste(_, { clipboardData }, slice, isPlain) {
-    const formats = [...(clipboardData?.types ?? [])].map((name) => [name, clipboardData.getData(name)]);
+    const formats = [...(clipboardData?.types ?? [])].map((name) => [
+      name,
+      clipboardData.getData(name),
+    ]);
     return program.paste(slice, isPlain, formats);
   },
   handleDOMEvents: Object.fromEntries(
-    ['copy', 'cut', 'dragstart', 'beforeinput', 'mousedown', 'click', 'pointerdown'].map((name) => [
-      name,
-      (_, event) => program.event(event),
-    ])
+    [
+      'copy',
+      'cut',
+      'dragstart',
+      'beforeinput',
+      'mousedown',
+      'click',
+      'pointerdown',
+    ].map((name) => [name, (_, event) => program.event(event)])
   ),
 });
 export const BROKEN = 'broken';
@@ -59,9 +71,14 @@ export const FEATURES = 3;
 export class Theirs {
   constructor(root, doc, { editable = true, marks = [], program } = {}) {
     this.editable = editable;
-    const features = Array.from({ length: FEATURES }, (_, i) => feature(i, marks));
+    const features = Array.from({ length: FEATURES }, (_, i) =>
+      feature(i, marks)
+    );
     this.view = new EditorView(root, {
-      state: EditorState.create({ doc, plugins: [keys, keymap(baseKeymap), history(), ...features] }),
+      state: EditorState.create({
+        doc,
+        plugins: [keys, keymap(baseKeymap), history(), ...features],
+      }),
       editable: () => this.editable,
       attributes: { 'aria-label': 'Document', spellcheck: 'true' },
       ...(program && props(program)),

@@ -1,0 +1,50 @@
+/// What goes on beside the main thread, each in a task that [[App.run]] stops at the end.
+namespace app.native
+
+/// Tells the main thread what the updater does.
+fn follow_updates() needs { Inbox, updates.Updater } {
+    let seen: u32 = 0
+    loop {
+        let news = updates.Updater.look(seen) ?? return
+        seen = news.count
+        Inbox.tell(.Updates(news.state.clone()))
+    }
+}
+
+/// Shows the window again when somebody asks for it on the last page of a sign-in.
+fn answer_returns() needs { host.Visits, Inbox } {
+    loop {
+        let visit = host.Visits.next([host.native.RETURN_PATH])
+        // Nobody came, so the app ends.
+        if visit.id == 0 { return }
+        host.native.answer_return(visit) { Inbox.tell(.Called) }
+    }
+}
+
+/// Does what takes too long for the main thread.
+fn run_errands() needs { host.Panels, Inbox, std.sys.Fs, updates.Updater } {
+    loop {
+        let errand = Inbox.next() ?? return
+        match errand {
+            .Import => import_document()
+            .Replace => replace()
+        }
+    }
+}
+/// A new version starts before this one has ended, and has to wait for that instead of calling it.
+priv fn replace() needs { Inbox, updates.Updater } {
+    Inbox.expect_end(true)
+    let is_done = updates.Updater.replace()
+    Inbox.expect_end(is_done)
+    Inbox.tell(.Replaced { is_done })
+}
+priv fn import_document() needs { host.Panels, Inbox, std.sys.Fs } {
+    let ask = host.OpenPanel { title: IMPORT, group: DOCUMENTS, endings: ["md", "markdown", "mdx", "txt", "json"] }
+    for path in host.Panels.open(ask) {
+        let bytes = match try std.sys.Fs.read(path) { .Ok(all) => move all, .Err(_) => return Inbox.tell(.Unread) }
+        // A browser leaves out the mark in front of a text, too.
+        let text = std.text.from_utf8_lossy(bytes)
+        // Nobody sees the mark that some programs put in front of a text.
+        Inbox.tell(.Imported { name: std.path.file_name(path) ?? "", text: text.strip_prefix("\u{FEFF}") ?? text })
+    }
+}
