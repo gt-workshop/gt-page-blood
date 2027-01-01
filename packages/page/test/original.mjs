@@ -65,7 +65,7 @@ export async function original(contents, { folder = '.', define = {} } = {}) {
 
 /** What says that the original runs as the app. */
 export const AS_APP = {
-  'import.meta.env.GT_PAGE_DESKTOP': '"true"',
+  'import.meta.env': JSON.stringify({ GT_PAGE_DESKTOP: 'true' }),
   location: JSON.stringify({ origin: 'gtpage://app' }),
   // Dialogs go to the end of the page.
   document: JSON.stringify({ body: { nodeType: 1 } }),
