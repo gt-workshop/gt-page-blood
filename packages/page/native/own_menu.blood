@@ -1,0 +1,91 @@
+/// The system's own menu for a text that somebody can edit. It has corrections for a wrong word, and Cut, Copy, Paste and Select
+/// All. Every field has it. The document has a menu of the program's own, and this one for a press with Shift.
+namespace page.native
+
+/// What such a menu is about.
+@derive(Eq, Show)
+pub struct Offer {
+    /// What somebody may have meant with the wrong word that is selected, the best guess first.
+    pub corrections: Vec<str> = []
+    /// Where it opens, in points of the system from the top left corner of the window.
+    pub x: f64
+    pub y: f64
+}
+/// What somebody chooses there.
+@derive(Eq, Show)
+pub enum Chosen {
+    Correction(str)
+    Action(typing.Action)
+}
+/// Whoever shows the menu.
+pub service OwnMenu {
+    /// Opens it in the window with this number, and waits until somebody chooses something or goes elsewhere.
+    fn open(window: u64, offer: Offer) -> Option<Chosen>
+}
+
+/// Selects what the menu is about, and says whether a press in the document is for it. There is none where nobody can edit.
+fn Paper.press_for_own_menu(
+    mut p: Paper, mut desk: view.native.Desk<page.State, page.Msg, page.Job>, mut screen: view.native.Screen, at: view.native.Pointer
+) -> bool needs { lines.Measure, std.sys.Fs } {
+    let is_for_menu = page.editor.menu.asks(at.button, view.Held { shift: false, ..at.held }, desk.state.platform)
+    if !at.held.shift || !is_for_menu || !desk.state.editor.can_edit { return false }
+    let now = screen.now
+    let _ = p.use_view(mut desk, mut screen) { mut v, mut pool, mut screen => v.push_own_menu(mut pool, mut screen, pointer_of(at, now)) }
+    screen.own_menu = .Some((at.x, at.y))
+    true
+}
+
+/// Opens the menu if somebody has pressed for it, and does what they choose there.
+fn Window.open_own_menu(mut w: Window) needs { lines.Measure, OwnMenu, spelling.Checker } {
+    let (x, y) = w.program.screen.own_menu.take() ?? return
+    let corrections = if w.wrong_word() is .Some(word) { spelling.Checker.corrections(word) } else { [] }
+    let zoom = w.program.screen.window.zoom
+    let chosen = OwnMenu.open(w.number(), Offer { corrections, x: x * zoom, y: y * zoom })
+    w.program.screen.let_go()
+    match chosen {
+        .Some(.Correction(word)) => w.correct(word)
+        .Some(.Action(action)) => w.program.edit(action)
+        .None => ()
+    }
+}
+/// The wrong word that is selected, in a field or in the document.
+priv fn Window.wrong_word(w: Window) -> Option<str> {
+    if w.program.screen.wrong_word() is .Some(word) { return .Some(word) }
+    if !w.program.desk.state.editor.has_focus { return .None }
+    let v = w.paper.view?
+    let o = w.program.desk.state.editor.open?
+    v.wrong_word(o.pool)
+}
+/// Puts a correction in the place of that word. It can be undone as anything else that somebody writes.
+priv fn Window.correct(mut w: Window, with: str) needs { lines.Measure } {
+    if w.program.screen.correct(with) { return }
+    let _ = w.paper.use_view(mut w.program.desk, mut w.program.screen) { mut v, mut pool, _ => v.correct(mut pool, with) }
+}
+
+/// A menu that nobody sees, for tests. It closes at once, with what somebody has planned before.
+///
+/// ```blood
+/// provide { page.native.OwnMenu.Unseen } {
+///     page.native.Plan.choose(.Action(.Copy))
+///     window.step(0.0)
+///     let offers = page.native.Plan.seen()
+/// }
+/// ```
+pub layer OwnMenu.Unseen: OwnMenu, Plan {
+    let held: std.sync.Mutex<Planned> = std.sync.Mutex.new(Planned {})
+    fn open(_window: u64, offer: Offer) -> Option<Chosen> { std.sync.Mutex.with(held, |mut p: Planned| -> Option<Chosen> { p.open(offer) }) }
+    fn choose(chosen: Chosen) { std.sync.Mutex.with(held, |mut p: Planned| -> () { p.next = .Some(chosen.clone()) }) }
+    fn seen() -> Vec<Offer> { std.sync.Mutex.with(held, |mut p: Planned| -> Vec<Offer> { std.mem.take(mut p.seen) }) }
+}
+/// Whoever says what happens in [[OwnMenu.Unseen]].
+pub service Plan {
+    /// What somebody chooses when the menu opens the next time.
+    fn choose(chosen: Chosen)
+    /// What the menu was about, each time since the last call.
+    fn seen() -> Vec<Offer>
+}
+struct Planned { next: Option<Chosen> = .None, seen: Vec<Offer> = [] }
+fn Planned.open(mut p: Planned, offer: Offer) -> Option<Chosen> {
+    p.seen.push(offer.clone())
+    p.next.take()
+}
