@@ -66,6 +66,8 @@ export async function play(scene, side, { browser, clipboard }) {
   const downloads = [];
   let failure;
   try {
+    // The scene before this one may have left something.
+    await clipboard.write({ text: '(nothing was copied)' });
     const page = await context.newPage();
     const traffic = new Traffic(page);
     const outside = new Outside({

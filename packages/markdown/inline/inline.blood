@@ -1,0 +1,189 @@
+/// Reads what is in the lines of a block: emphasis, links, code, and characters that stand for others.
+///
+/// The text is read once from its start to its end, and everything in it that isn't plain becomes a token. What belongs
+/// together, such as the two sides of some emphasis, is found at the end of each link and at the end of the text.
+namespace markdown
+
+struct Inline {
+    syntax: Syntax
+    /// The identifiers of the definitions and of the footnotes.
+    links: Set<str>
+    notes: Set<str>
+    from: u64 = 0
+    to: u64 = 0
+    /// Spaces come after that.
+    has_tail: bool = false
+    tokens: Vec<Token> = []
+    /// Nothing but plain text is between here and where we are.
+    fresh: u64 = 0
+    /// The runs of `*`, `_` and `~~`, what is between them, and those that have no partner yet.
+    runs: Vec<Run> = []
+    spans: Vec<Span> = []
+    waiting: Vec<u32> = []
+    /// What the first run is made of.
+    first_marker: u32 = 0
+    has_strikes: bool = false
+    /// Each `[` that has no `]` yet. The first `inactive` ones have a link inside, so they can't start another.
+    starts: Vec<Bracket> = []
+    inactive: u64 = 0
+    targets: Vec<Target> = []
+    /// What was looked for and is not in the rest of the text.
+    missing: Missing
+    /// How far something was read that turned out to be something else, and the lines that start in there.
+    read_to: u64 = 0
+    reread: Set<u64> = Set.new()
+    addresses: Lookout
+}
+
+/// Something in a text that isn't plain.
+priv struct Token { what: What, from: u64, to: u64 }
+
+priv enum What {
+    /// Not part of the text, as the spaces around a line ending.
+    Gap
+    /// A backslash that takes the meaning from the character after it.
+    Escape
+    /// A character by its name or its number, and the character.
+    Entity(str)
+    /// The end of a line that stays one.
+    Break
+    Code
+    Html
+    /// `<https://a.b>`, or `www.a.b` without brackets.
+    Address(Scheme)
+    /// Its place in the runs.
+    Run(u32)
+    /// `[` or `![`, and the place of its target, or [[NOWHERE]] if it doesn't start a link.
+    Start(u32)
+    /// The end of a link, from its `]` on.
+    End
+    /// The use of a footnote.
+    Note
+    /// `[x]` at the start of an item.
+    Box(bool)
+}
+
+/// Starts to read the text from `from` to `to`, without the spaces after it.
+priv fn Inline.begin(mut t: Inline, text: str, from: u64, to: u64) {
+    t.from = from
+    t.to = before_spaces(text, from, to)
+    t.has_tail = t.to < to
+    t.fresh = from
+    t.tokens.clear()
+    t.runs.clear()
+    t.spans.clear()
+    t.waiting.clear()
+    t.first_marker = 0
+    t.has_strikes = false
+    t.starts.clear()
+    t.inactive = 0
+    t.targets.clear()
+    t.missing.forget()
+    t.read_to = from
+    if !t.reread.is_empty() { t.reread = Set.new() }
+    t.addresses = Lookout {}
+}
+
+/// Reads a text into tokens. `boxed` says that it may start with a box.
+fn Inline.read(mut t: Inline, text: str, from: u64, to: u64, boxed: bool) {
+    t.begin(text, from, to)
+    let i = if boxed { t.box(text, from) } else { from }
+    while i < t.to {
+        let c = text.byte(i).to_u32()
+        i = if is_plain(c) { i + 1 } else { t.mark(text, i, c) }
+    }
+    t.pair(0, t.first_marker == '~')
+}
+
+/// A character that never means anything.
+@inline
+priv fn is_plain(c: u32) -> bool {
+    c >= 'a' && c <= 'z' || c == ' ' || c >= 'A' && c <= 'Z' || c > 127 || c >= '0' && c <= '9' || c == ','
+}
+
+/// Reads what the character `c` at `i` starts, and tells where to go on.
+priv fn Inline.mark(mut t: Inline, text: str, i: u64, c: u32) -> u64 {
+    match c {
+        '\n' | '\r' => t.line_ending(text, i)
+        '\\' => t.backslash(text, i)
+        '&' => t.entity(text, i)
+        '`' => t.code(text, i)
+        '*' => t.run(text, i, c)
+        '_' => t.underscore(text, i)
+        '~' => t.tildes(text, i)
+        '[' => t.bracket(text, i)
+        '!' => if unit(text, i + 1, t.to) == '[' { t.start(i, i + 2, true) } else { i + 1 }
+        ']' => t.close(text, i)
+        '<' => t.angle(text, i)
+        '.' => t.dot(text, i)
+        ':' => t.colon(text, i)
+        '@' => t.at_sign(text, i)
+        _ => i + 1
+    }
+}
+
+/// Adds a token, and tells where to go on.
+fn Inline.add(mut t: Inline, move what: What, from: u64, to: u64) -> u64 {
+    t.tokens.push(Token { what, from, to })
+    t.fresh = to
+    to
+}
+
+/// A box, `[ ]` or `[x]`, at the start of an item. Something has to follow it.
+priv fn Inline.box(mut t: Inline, text: str, i: u64) -> u64 {
+    if text.byte(i) != '[' { return i }
+    let mark = unit(text, i + 1, t.to)
+    let checked = mark == 'x' || mark == 'X'
+    if !checked && !is_blank(mark) { return i }
+    let end = if is_ending(mark) { after_ending(text, i + 1) } else { i + 2 }
+    if unit(text, end, t.to) == ']' && is_blank(unit(text, end + 1, t.to)) { return t.add(.Box(checked), i, end + 1) }
+    t.give_up(end)
+    i
+}
+
+/// Notes that something was read up to `at` that turned out to be something else. It gives 0, which stands for no end.
+fn Inline.give_up(mut t: Inline, at: u64) -> u64 {
+    if at > t.read_to { t.read_to = at }
+    0
+}
+
+/// Where in the source something ends that ends at `at`. After a line ending that is before whatever the next line starts
+/// with, such as a `>`. Only when the original read the line ending a second time it is after that.
+fn Inline.end_in(t: Inline, s: Stretch, at: u64) -> u64 {
+    if s.jumps.is_empty() { at } else if t.reread.contains(at) { s.source(at) } else { s.source(at - 1) + 1 }
+}
+
+/// The end of a line. Spaces around it don't count, except that two before it make it a line break.
+priv fn Inline.line_ending(mut t: Inline, text: str, i: u64) -> u64 {
+    let next = after_ending(text, i)
+    if i < t.read_to { t.reread.insert(next) }
+    let before = before_spaces(text, t.fresh, i)
+    if before < i {
+        let is_break = i - before > 1 && !text[before..i].contains("\t")
+        t.add(if is_break { .Break } else { .Gap }, before, if is_break { next } else { i })
+    }
+    let after = after_spaces(text, next, t.to)
+    if after > next { t.add(.Gap, next, after) } else { after }
+}
+
+priv fn Inline.backslash(mut t: Inline, text: str, i: u64) -> u64 {
+    let c = unit(text, i + 1, t.to)
+    if is_ending(c) {
+        let next = after_ending(text, i + 1)
+        if i + 1 < t.read_to { t.reread.insert(next) }
+        t.add(.Break, i, next)
+        let after = after_spaces(text, next, t.to)
+        return if after > next { t.add(.Gap, next, after) } else { after }
+    }
+    if c == END || !is_punctuation(c) { return i + 1 }
+    t.add(.Escape, i, i + 1)
+    if c == '.' || c == ':' || c == '/' || c == '@' { t.addresses.seen = true }
+    t.fresh = i + 2
+    i + 2
+}
+
+priv fn Inline.entity(mut t: Inline, text: str, i: u64) -> u64 {
+    let Entity { text: meant, to } = entity_at(text, i, t.to) ?? { return i + 1 }
+    t.addresses.seen = true
+    t.add(.Entity(meant), i, to)
+}

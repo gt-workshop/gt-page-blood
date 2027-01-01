@@ -12,8 +12,12 @@ const FILE = 'https://docs.example.org/Guide%20one.mdx';
 
 const { fast: node } = await build(
   `
-pub fn answer(move request: site.Request, gone: js.Signal) -> site.Answer needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs } {
-    site.node.answer(site.Request { method: .Post, ..request }, .None, gone)
+layer Nothing: site.Depot {
+    fn setting(_name: str) -> Option<str> { .None }
+    fn size(_file: str) -> u64 { 0 }
+}
+pub fn answer(move request: site.Request, gone: js.Signal) -> site.Answer needs { std.tasks.Tasks } {
+    provide { Nothing } { site.node.answer(site.Request { method: .Post, ..request }, gone) }
 }
 `,
   ['site', 'site.node'],

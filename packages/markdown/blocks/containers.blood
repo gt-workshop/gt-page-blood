@@ -1,0 +1,257 @@
+/// The blocks that hold others: block quotes, lists and footnotes. They go on for as long as each line starts as it should.
+namespace markdown
+
+@derive(Copy, Eq)
+priv enum Holder { Quote, Bullets, Numbers, Note }
+
+/// A container that is open.
+priv struct Container {
+    kind: Holder
+    /// Its node, and the one that gets what follows, which for a list is its last item.
+    node: u32
+    inside: u32
+    /// Where its trace starts.
+    trace: u64
+    /// What is the same for all items of a list: `-`, or the `.` after a number.
+    marker: u32 = 0
+    /// The number of the first item.
+    first: u64 = 0
+    /// How far the lines of an item are indented.
+    size: u64 = 0
+    /// Nothing follows the marker of the item in its line, and nothing is in the line after it either.
+    starts_blank: bool = false
+    stays_blank: bool = false
+    /// A paragraph is in the item.
+    has_paragraph: bool = false
+}
+
+/// The start of an item: where its marker is and where what follows it starts.
+@derive(Copy)
+priv struct ItemStart { marker: u32, from: u64, to: u64, size: u64, blank: bool }
+
+/// What can start a container.
+@derive(Copy)
+priv enum Start {
+    Quote { from: u64 }
+    Item { numbers: bool, start: ItemStart }
+    /// The label of a footnote is between `label` and `label_to`.
+    Note { from: u64, label: u64, label_to: u64 }
+}
+
+/// Steps over what the line starts with for the containers that are open, as far as they go on.
+fn Blocks.follow(mut b: Blocks) {
+    b.matched = 0
+    b.passed = 0
+    b.note_column = 0
+    while b.matched < b.open.len() {
+        if b.at == b.end && b.left == 0 { b.follow_nothing(); return }
+        let i = b.matched
+        let goes_on = match b.open[i].kind {
+            .Quote => b.quote_goes_on()
+            .Note => b.note_goes_on()
+            _ => b.list_goes_on(i)
+        }
+        if !goes_on { return }
+        b.matched += 1
+        if b.item.is_some() { return }
+    }
+}
+
+/// Where a line has nothing left, all containers go on up to the next block quote.
+priv fn Blocks.follow_nothing(mut b: Blocks) {
+    let n = b.open.len()
+    b.matched = if b.passed < b.quotes.len() { b.quotes[b.passed] } else { n }
+    // Only the last container can be an item that has nothing in it yet.
+    if b.matched == n && b.open[n - 1].starts_blank { b.open[n - 1].stays_blank = true }
+}
+
+priv fn Blocks.quote_goes_on(mut b: Blocks) -> bool {
+    let was = b.place()
+    b.skip_spaces(b.most_indent())
+    if b.at_space() || b.here() != '>' { b.back_to(was); return false }
+    b.step(1)
+    b.skip_spaces(1)
+    b.passed += 1
+    true
+}
+
+/// A footnote that is the first thing in another one goes on with the same spaces.
+priv fn Blocks.note_goes_on(mut b: Blocks) -> bool {
+    if b.is_blank() || !b.at_space() && b.note_column > 0 && b.note_column == b.column { return true }
+    if !b.skip_indent(4) { return false }
+    b.note_column = b.column
+    true
+}
+
+/// Steps over exactly `size` columns, or nothing.
+priv fn Blocks.skip_indent(mut b: Blocks, size: u64) -> bool {
+    let was = b.place()
+    if b.skip_spaces(size) == size { return true }
+    b.back_to(was)
+    false
+}
+
+priv fn Blocks.list_goes_on(mut b: Blocks, i: u64) -> bool {
+    let size = b.open[i].size
+    if b.is_blank() {
+        if b.open[i].starts_blank { b.open[i].stays_blank = true }
+        b.skip_spaces(size)
+        return true
+    }
+    let is_over = b.open[i].stays_blank
+    b.open[i].starts_blank = false
+    b.open[i].stays_blank = false
+    if !is_over && b.skip_indent(size) { return true }
+    let was = b.place()
+    let indent = b.skip_spaces(b.most_indent())
+    if !b.at_space() { b.item = b.item_start(b.open[i].kind == .Numbers, b.open[i].marker, indent) }
+    if b.item.is_none() { b.back_to(was) }
+    b.item.is_some()
+}
+
+/// The start of an item at the cursor, and steps over it. With a `marker` it has to be that one.
+priv fn Blocks.item_start(mut b: Blocks, numbers: bool, marker: u32, indent: u64) -> Option<ItemStart> {
+    let from = b.at
+    let to = from
+    if numbers {
+        while to < b.end && to < from + 9 && is_digit(b.text.byte(to).to_u32()) { to += 1 }
+        if to == from || b.interrupt && (to > from + 1 || b.here() != '1') { return .None }
+    }
+    let c = unit(b.text, to, b.end)
+    let fits = if marker != 0 { c == marker } else if numbers { c == '.' || c == ')' } else { c == '*' || c == '+' || c == '-' }
+    if !fits || !numbers && c != '+' && is_break(b.text, from, b.end) { return .None }
+    let wide = to + 1 - from
+    b.step(wide)
+    if b.is_blank() {
+        if b.interrupt { return .None }
+        return .Some(ItemStart { marker: c, from, to: b.at, size: indent + wide + 1, blank: true })
+    }
+    let after = b.place()
+    let spaces = b.skip_spaces(if b.syntax.mdx { ALL } else { 4 })
+    if spaces == 0 { return .None }
+    // Further in it is indented code, which starts after the first space.
+    if b.at_space() {
+        b.back_to(after)
+        spaces = b.skip_spaces(1)
+    }
+    .Some(ItemStart { marker: c, from, to: b.at, size: indent + wide + spaces, blank: false })
+}
+
+/// The container that starts at the cursor, and steps over its start.
+priv fn Blocks.container_start(mut b: Blocks) -> Option<Start> {
+    let c = unit(b.text, b.solid, b.end)
+    if b.bare || !(c == '>' || c == '-' || c == '*' || c == '+' || c == '[' || is_digit(c)) { return .None }
+    let was = b.place()
+    let start = b.read_start(c)
+    if start.is_none() { b.back_to(was) }
+    start
+}
+
+priv fn Blocks.read_start(mut b: Blocks, c: u32) -> Option<Start> {
+    let indent = b.skip_spaces(b.most_indent())
+    if b.at_space() { return .None }
+    let from = b.at
+    if c == '>' {
+        b.step(1)
+        b.skip_spaces(1)
+        return .Some(.Quote { from })
+    }
+    if c == '[' { return b.note_start() }
+    let numbers = is_digit(c)
+    if b.item_start(numbers, 0, indent) is .Some(start) { .Some(.Item { numbers, start }) } else { .None }
+}
+
+/// The start of a footnote: `[^a]:`.
+priv fn Blocks.note_start(mut b: Blocks) -> Option<Start> {
+    if !b.syntax.gfm || unit(b.text, b.at + 1, b.end) != '^' { return .None }
+    let from = b.at
+    let label = from + 2
+    let label_to = note_label_end(b.text, label, b.end) ?? { return .None }
+    if unit(b.text, label_to + 1, b.end) != ':' { return .None }
+    b.notes.insert(normal(b.text, label, label_to))
+    b.step(label_to + 2 - from)
+    // A tab stops at a column, and those count UTF-16 units.
+    b.column = b.column - (label_to - label) + chars.units(b.text[label..label_to])
+    b.skip_spaces(ALL)
+    .Some(.Note { from, label, label_to })
+}
+
+/// Whether a container starts at the cursor.
+fn Blocks.starts_container(mut b: Blocks) -> bool {
+    let was = b.place()
+    if b.container_start().is_none() { return false }
+    b.back_to(was)
+    true
+}
+
+/// Ends the containers that don't go on in the line, and opens those that start in it.
+fn Blocks.settle(mut b: Blocks) {
+    if b.item is .Some(start) {
+        b.leave(b.matched, b.line, false)
+        if b.note_column > 0 { b.trace_solid() }
+        b.add_item(b.matched - 1, start)
+    } else if b.is_past() {
+        // The end of the text leaves all of them, after what the last line starts with.
+        if b.note_column > 0 { b.trace_solid() }
+        return
+    } else if b.matched < b.open.len() {
+        let here = b.at
+        if b.container_start() is .Some(start) {
+            if b.note_column > 0 { b.trace_solid() }
+            b.leave(b.matched, here, b.passed > 0)
+            b.open_container(start)
+        } else {
+            b.leave(b.matched, b.line, false)
+            b.lazy = true
+            return
+        }
+    }
+    loop { b.open_container(b.container_start() ?? { return }) }
+}
+
+priv fn Blocks.open_container(mut b: Blocks, start: Start) {
+    b.box = .No
+    match start {
+        .Quote { from } => {
+            let node = b.add(.Blockquote, from, from)
+            b.quotes.push(b.open.len())
+            b.passed += 1
+            b.open.push(Container { kind: .Quote, node, inside: node, trace: b.trace_start() })
+        }
+        .Note { from, label, label_to } => {
+            let note: Kind = .FootnoteDefinition { identifier: identifier(b.text, label, label_to), label: decode(b.text, label, label_to) }
+            let node = b.add(move note, from, from)
+            b.open.push(Container { kind: .Note, node, inside: node, trace: b.trace_start() })
+        }
+        .Item { numbers, start: item } => {
+            let first = if numbers { number_at(b.text, item.from) } else { 0 }
+            let node = b.add(.List { ordered: numbers, start: first, spread: false }, item.from, item.from)
+            let kind: Holder = if numbers { .Numbers } else { .Bullets }
+            b.open.push(Container { kind, node, inside: node, trace: b.trace.len(), marker: item.marker, first })
+            b.add_item(b.open.len() - 1, item)
+        }
+    }
+}
+
+/// The number of an item, which has at most nine digits.
+priv fn number_at(text: str, from: u64) -> u64 {
+    let n: u64 = 0
+    let i = from
+    while is_digit(unit(text, i, text.len())) {
+        n = n * 10 + (text.byte(i) - '0').to_u64()
+        i += 1
+    }
+    n
+}
+
+/// Adds an item to the list that is open at `i`.
+priv fn Blocks.add_item(mut b: Blocks, i: u64, start: ItemStart) {
+    let item = b.tree.add(b.open[i].node, .ListItem { spread: false, checked: .None }, start.from, start.from)
+    b.open[i].inside = item
+    b.open[i].size = start.size
+    b.open[i].starts_blank = start.blank
+    b.open[i].stays_blank = false
+    b.open[i].has_paragraph = false
+    b.box = .Start
+    b.trace.push(Trace { kind: .Item, at: start.from, to: start.to, node: item })
+}
