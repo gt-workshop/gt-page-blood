@@ -1,0 +1,42 @@
+/// What the system's panel lets somebody choose, and what GT Page reads of that.
+namespace page.native
+
+test "the system's panel shows the files that a field takes" {
+    assert endings_for(".txt,.json,.md") == ["txt", "json", "md"]
+    assert endings_for("image/png, image/jpeg") == ["png", "jpg", "jpeg", "jfif", "pjpeg", "pjp"]
+    // A kind that nobody here knows could end in anything.
+    assert endings_for("image/png,audio/mpeg").is_empty() && endings_for("").is_empty()
+}
+
+test "a file says what it is by the end of its name" {
+    let rows: [(str, str, str); 5] = [
+        ("/home/Cat.JPG", "Cat.JPG", "image/jpeg"), ("/home/a.b.gif", "a.b.gif", "image/gif"), ("/home/png", "png", ""), ("/a.png/cat", "cat", "")
+        ("/home/Ünsere Kätze.webp", "Ünsere Kätze.webp", "image/webp")
+    ]
+    for (path, name, kind) in rows {
+        assert told(Found { path: path.clone(), size: 3 }, 7) == view.File { name: name.clone(), kind: kind.clone(), size: 3, slot: 7 }
+    }
+}
+
+test "somebody chooses files for one field after the other, and GT Page reads them" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, std.sys.MemFs, host.Panels.Told(["/notes.md", "/cat.png", "/gone.png"], .None), Silent } {
+        provide { Desk } {
+            std.sys.Fs.write("/notes.md", std.bytes.of_str("\u{FEFF}# Notes"))?
+            std.sys.Fs.write("/cat.png", [137, 80, 78, 71])?
+            Errands.wish(view.native.FileWish { field: 3, is_many: true })
+            Errands.wish(view.native.FileWish { field: 5, takes: ".md" })
+            let _ = try { with_timeout(std.time.millis(50)) { show_panels() } }
+
+            let chosen = Errands.chosen()
+            assert chosen.len() == 2 && chosen[0].field == 3 && chosen[1].field == 5 && Errands.chosen().is_empty()
+            assert [f.name.clone() for f in chosen[0].files] == ["notes.md", "cat.png", "gone.png"] && chosen[1].files.len() == 1
+            assert chosen[0].files[1].size == 4
+            provide { OnDisk } {
+                // The mark that some programs put in front of a text isn't a part of it.
+                assert view.Files.text(chosen[0].files[0])? == "# Notes" && view.Files.text(chosen[1].files[0])? == "# Notes"
+                assert read_picture(chosen[0].files[1]) is .Editor(.AddPicture { name, address }) && name == "cat.png" && address == "data:image/png;base64,iVBORw=="
+                assert read_picture(chosen[0].files[2]) is .Editor(.Warn(_))
+            }
+        }
+    }
+}
