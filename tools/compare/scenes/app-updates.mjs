@@ -3,7 +3,6 @@
 import { AT as GITHUB, connect, remembered, repo } from '../app/github.mjs';
 import { few } from '../documents.mjs';
 import { file, line, openInApp } from '../google.mjs';
-import { tell } from '../page/app.mjs';
 
 export const covers = [
   'workspace/UpdateButton.tsx',
@@ -57,9 +56,9 @@ const scene = (name, updates, play, { app, ...more } = {}) => ({
   play,
   ...more,
 });
-const become = (person, next) => tell(person, 'update', next);
+const become = ({ tell }, next) => tell('update', next);
 /** What the menu above the window does. */
-const askMenu = (person) => tell(person, 'settings');
+const askMenu = ({ tell }) => tell('settings');
 const settings = ({ click }) => click('button', 'Settings');
 const inDialog = { in: ['dialog', 'Settings'] };
 
@@ -169,15 +168,15 @@ export const scenes = [
     await capture('with the menu');
   }),
   scene('with the keyboard', THERE, async (person) => {
-    const { capture, find, page, wait } = person;
+    const { capture, find, keyDown, keyUp, wait } = person;
     await find('button', 'Download update').focus();
-    await page.keyboard.down('Enter');
+    await keyDown('Enter');
     await wait(500);
     await become(person, READY);
-    await page.keyboard.down('Enter');
+    await keyDown('Enter');
     await wait(500);
     await capture('Enter is still down');
-    await page.keyboard.up('Enter');
+    await keyUp('Enter');
     await person.press('Enter');
     await capture('once more');
   }),

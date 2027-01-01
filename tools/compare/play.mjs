@@ -112,7 +112,8 @@ export async function play(
     const traffic = new Traffic(page, devtools);
     await traffic.start();
     const outside = new Outside({ page, traffic, ...world });
-    await context.addInitScript(still, { start, seed: 1, without });
+    const { endless } = scene;
+    await context.addInitScript(still, { start, seed: 1, without, endless });
     await devtools.send('Emulation.setUserAgentOverride', system);
     await devtools.send('Animation.enable');
     // ./page/still.mjs moves animations on when time passes.

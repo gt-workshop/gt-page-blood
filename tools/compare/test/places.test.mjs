@@ -69,7 +69,7 @@ test('one that takes what is in it along is named once', () => {
 test('a thing that somebody can see is named with its place', () => {
   const { said, moved } = compare(
     [box([0, 0, 100, 60], card([0, 0, 100, 20], hill(0)), lake(30))],
-    [box([0, 0, 100, 60], card([0, 0, 100, 24], hill(2)), lake(30.05))]
+    [box([0, 0, 100, 60], card([0, 0, 100, 24], hill(2)), lake(30.003))]
   );
   assert.deepEqual(said, [
     '“Hill” is at 0 2 30 20 and should be at 0 0 30 20',
@@ -98,19 +98,48 @@ test('what only one of them shows', () => {
 
 test('the parts of a large library are no elements of their own', () => {
   const row = ['button', 'row', [0, 0, 99, 20], [hill(0)]];
-  const list = (...children) => [
+  const list = (name, ...children) => ['div', name, [0, 0, 99, 99], children];
+  for (const name of ['document-list', 'long-list'])
+    assert.deepEqual(
+      compare(
+        [list('document-list', row, row)],
+        [list(name, ['div', 'rows calm', [0, 0, 99, 40], [row, row]])]
+      ),
+      { said: [], count: 4, moved: 0 }
+    );
+});
+
+test('the controls of components, which a window has behind its document', () => {
+  const page = (...children) => [
     'div',
-    'document-list',
+    'scroll-page',
     [0, 0, 99, 99],
     children,
   ];
-  assert.deepEqual(
-    compare(
-      [list(row, row)],
-      [list(['div', 'rows calm', [0, 0, 99, 40], [row, row]])]
-    ),
-    { said: [], count: 4, moved: 0 }
-  );
+  const surface = (...children) => [
+    'div',
+    'writing-surface',
+    [0, 0, 99, 300],
+    children,
+  ];
+  const bar = (tag, name, y) => [
+    tag,
+    name,
+    [0, y, 99, 20],
+    [['button', 'grip', [0, y, 9, 20], []]],
+  ];
+  const shown = [
+    surface(...[40, 200].map((y) => bar('div', 'jsx-controls', y))),
+  ];
+  const at = (y) => [surface(), bar('inside', '', 200), bar('inside', '', y)];
+  assert.deepEqual(compare([page(...shown)], [page(...at(40))]), {
+    said: [],
+    count: 1,
+    moved: 0,
+  });
+  assert.deepEqual(compare([page(...shown)], [page(...at(43))]).said, [
+    'button.grip is at 0 43 9 20 and should be at 0 40 9 20',
+  ]);
 });
 
 test('what a run leaves out', () => {

@@ -19,6 +19,7 @@ async function choose({ click }, name) {
 /** `play` begins without a connection. What loads by itself after the first screen is there. */
 const scene = (name, play) => ({
   name,
+  native: { needs: 'parts that load later' },
   stored: { documents: few() },
   async play(person) {
     await person.connect(false);

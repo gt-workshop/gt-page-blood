@@ -4,6 +4,7 @@ import {
   few,
   h,
   library,
+  marked,
   mdx,
   p,
   source,
@@ -298,6 +299,28 @@ export const scenes = [
     },
   },
   {
+    name: 'the cursor beside those in a line',
+    stored: {
+      documents: guide(
+        p(
+          'a ',
+          span('Kbd', '', 'up'),
+          ' b ',
+          span('Icon', 'name="gear"'),
+          ' c'
+        ),
+        p('a ', marked('down', 'code'), ' b')
+      ),
+    },
+    async play({ clickText, press, capture }) {
+      await clickText('a', { side: 'start' });
+      for (let i = 1; i <= 21; i++) {
+        await press('ArrowRight');
+        await capture(`${i} to the right`);
+      }
+    },
+  },
+  {
     name: 'in each other',
     stored: {
       documents: guide(
@@ -528,6 +551,7 @@ export const scenes = [
   },
   {
     name: 'their editor does not load',
+    native: { needs: 'parts that load later' },
     stored: {
       documents: guide(...lines(40), component('Note', '', p('Mind the gap.'))),
     },

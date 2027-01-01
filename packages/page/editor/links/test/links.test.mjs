@@ -46,15 +46,8 @@ runs('links in an editor', 400, (c, where) => {
   );
 });
 
-/** What can be compared. Nobody sees that the document has the focus when a field takes it at once. */
 const inPlain = (seen) =>
-  seen.map(({ html, asks, ...step }) => ({
-    ...step,
-    html: plain(html),
-    asks: asks.filter(
-      (one, i) => one !== 'focus document' || !asks.includes('focus field', i)
-    ),
-  }));
+  seen.map((step) => ({ ...step, html: plain(step.html) }));
 
 runs('the window beside a link', 300, async (c, where) => {
   const { visit, seen } = await randomVisit(c);
