@@ -1,0 +1,84 @@
+/// How fast a finger is when it leaves the screen.
+///
+/// Chromium (`ui/events/velocity_tracker/velocity_tracker.cc`) takes the last 20 places of a finger, but none that is older than
+/// 100 ms, lays the closest parabola through each of their two coordinates, and takes its slope at the last place. It forgets
+/// the places when nothing came for 40 ms, or for 80 ms before the finger left, because it was at rest then. A speed against the
+/// way that the finger went counts as none. Chrome on a Mac has it in that case too, so there a finger that slows down a lot can
+/// send a page back.
+namespace fingers
+
+/// How long a finger can stay without a move and still be moving, in milliseconds, and the same before it leaves.
+priv const RESTS: f64 = 40.0
+priv const RESTS_AT_END: f64 = 80.0
+/// How old a place can be, and how many of them count.
+priv const OLD: f64 = 100.0
+priv const MOST_PLACES: u64 = 20
+/// No finger is faster than this, in points in a second.
+priv const FASTEST: f64 = 17000.0
+
+/// Where the fingers on the screen have been lately.
+struct Trails { all: Vec<Trail> = [], last: f64 = 0.0 }
+priv struct Trail { id: u32, places: Vec<Place> = [] }
+@derive(Copy)
+struct Place { x: f64, y: f64, at: f64 }
+
+/// Takes in where all fingers are after one of them has moved or come.
+fn Trails.add(mut t: Trails, all: Vec<Finger>, at: f64) {
+    if at - t.last >= RESTS { t.forget() }
+    t.last = at
+    for f in all {
+        let i = t.all.find_index({ one => one.id == f.id }) ?? t.begin(f.id)
+        if t.all[i].places.len() == MOST_PLACES { t.all[i].places.drop_front(1) }
+        t.all[i].places.push(Place { x: f.x, y: f.y, at })
+    }
+}
+priv fn Trails.begin(mut t: Trails, id: u32) -> u64 {
+    t.all.push(Trail { id })
+    t.all.len() - 1
+}
+/// A finger leaves.
+fn Trails.note_end(mut t: Trails, at: f64) { if at - t.last >= RESTS_AT_END { t.forget() } }
+fn Trails.drop(mut t: Trails, id: u32) { t.all.retain({ one => one.id != id }) }
+fn Trails.forget(mut t: Trails) { t.all.clear() }
+
+/// How fast a finger is, in points in a second.
+fn Trails.speed(t: Trails, id: u32) -> Way {
+    let i = t.all.find_index({ one => one.id == id }) ?? return .{}
+    let places = t.all[i].places
+    let last = places[places.len() - 1]
+    let new = [p for p in places if last.at - p.at <= OLD]
+    let speed = Way { x: slope([p.x for p in new], new), y: slope([p.y for p in new], new) }
+    // The oldest place that Chromium looks at is the first one that is too old, if there is one.
+    let first = places[places.len() - std.num.min(new.len() + 1, places.len())]
+    if speed.along(Way { x: last.x - first.x, y: last.y - first.y }) < 0.0 { return .{} }
+    Way { x: std.num.clamp(speed.x, -FASTEST, FASTEST), y: std.num.clamp(speed.y, -FASTEST, FASTEST) }
+}
+
+/// The slope at the last place of the parabola that is closest to all values, or of the line for two of them. It is 0 when the
+/// times are so close together that nobody can tell.
+priv fn slope(values: Vec<f64>, places: Vec<Place>) -> f64 {
+    let count = places.len()
+    let n = count.to_f64()
+    let end = places[count - 1].at
+    let times = [(p.at - end) / 1000.0 for p in places]
+    let squares = [t * t for t in times]
+    // A line and a parabola that have nothing in common with a level line, nor with each other.
+    let middle = sum(times) / n
+    let line = [t - middle for t in times]
+    let room = product(line, line)
+    if std.f64.sqrt(room) < LEAST_ROOM { return 0.0 }
+    let steep = product(line, values) / room
+    if count == 2 { return steep }
+    let (level, share) = (sum(squares) / n, product(line, squares) / room)
+    let bend = [squares[i] - level - share * line[i] for i in 0..count]
+    let bend_room = product(bend, bend)
+    if std.f64.sqrt(bend_room) < LEAST_ROOM { return 0.0 }
+    steep - product(bend, values) / bend_room * share
+}
+priv const LEAST_ROOM: f64 = 0.000001
+priv fn sum(values: Vec<f64>) -> f64 { values.fold(0.0) { all, v => all + v } }
+priv fn product(a: Vec<f64>, b: Vec<f64>) -> f64 {
+    let all = 0.0
+    for i in 0..a.len() { all += a[i] * b[i] }
+    all
+}

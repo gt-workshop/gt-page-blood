@@ -5,13 +5,9 @@ import { randomSession } from './sessions.mjs';
 
 const LINE_FEEDS = /\n/g;
 const lines = (text) => text.match(LINE_FEEDS)?.length ?? 0;
-/** Chinese, Japanese and Korean. */
-const FOREIGN = /[\u1100-\u11ff\u2e80-\ud7ff]/;
 const EMOJI = /\p{Emoji_Presentation}/u;
 /** Letters and pictures that our fonts don't have. */
 const BORROWED = /[\u1100-\u11ff\u2300-\u27bf\u2e80-\udfff]/;
-const WORD_KEYS =
-  /^(Control\+)?Alt\+(Shift\+)?(ArrowLeft|ArrowRight|Backspace|Delete|b|f)$/;
 
 /** The text that Chrome itself had before its last undo that wasn't done again. */
 function textBeforeUndo({ before, seen }) {
@@ -93,12 +89,6 @@ const KNOWN = [
       session.most !== null &&
       was.text.length + 1 >= session.most &&
       (step.kind === 'commit' || (step.kind === 'write' && !step.isTyped)),
-  },
-  {
-    name: 'Chrome finds the words of Chinese and Japanese in a dictionary',
-    is: ({ name, step, was }) =>
-      FOREIGN.test(was.text) &&
-      (WORD_KEYS.test(name) || ['press', 'drag'].includes(step.kind)),
   },
   {
     name: 'Chrome finds other words beside emoji, and has other widths for some of them',
