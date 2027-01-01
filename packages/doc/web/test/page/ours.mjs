@@ -91,6 +91,10 @@ export class Ours {
     );
     return { left, top, right, bottom };
   }
+  /** How high all of these positions are, which takes only one walk through the document. */
+  topsAt(positions) {
+    return trial.Trial_topsAt(this.trial, positions);
+  }
   hitAt(x, y) {
     const hit = trial.Trial_posAtPoint(this.trial, x, y);
     return hit

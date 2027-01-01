@@ -43,6 +43,12 @@ function compare(c, views) {
     const y = near ? places[1].top + c.below(40) - 10 : c.below(540);
     same(`What is at ${x}, ${y}`, ...ask(views, (view) => view.hitAt(x, y)));
   }
+  const many = Array.from({ length: 12 }, () => randomPosition(c, doc));
+  if (c.is(0.7)) many.sort((a, b) => a - b);
+  same(
+    `How high ${many} are`,
+    ...ask(views, (view) => view.topsAt(many).map((top) => top.toFixed(3)))
+  );
   const ways = ['Up', 'Down', 'Backward', 'Forward'];
   const isIn = c.is(0.5);
   const edges = ask(views, (view) => {
