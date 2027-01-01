@@ -10,7 +10,6 @@ fn Places.take_over(p: Places, app: electron.App) needs { std.sys.Fs } fails { l
     defer old.close()
     let t = Takeover { places: Places { folder: p.folder.clone() }, versions: versions_in(old)? }
     for row in rows_in(old, "documents")? { t.take(old, row)? }
-    if !t.lines.is_empty() { let _ = add_line(p.list(), std.text.join(t.lines, "\n"))? }
     replace(p.taken(), std.text.join(t.lost, ""))?
 }
 priv fn refused(why: electron.NotRead) -> library.NotKept {
@@ -25,7 +24,7 @@ priv fn text_in(old: electron.Database, row: electron.Row) -> Option<str> needs 
 
 /// A version, and when it is from.
 priv struct Version { moment: f64, row: electron.Row }
-/// The versions of each document, by its identifier.
+/// The versions of each document, by its identifier, the oldest first.
 priv fn versions_in(old: electron.Database) -> Map<str, Vec<Version>> needs { std.sys.Fs } fails { library.NotKept } {
     let out: Map<str, Vec<Version>> = Map.new()
     for row in move rows_in(old, "versions")? {
@@ -47,8 +46,6 @@ priv fn version_key(key: electron.Key) -> Option<(str, f64)> {
 priv struct Takeover {
     places: Places
     versions: Map<str, Vec<Version>>
-    /// What the list has to say about the documents.
-    lines: Vec<str> = []
     /// A line for each thing that nobody can read.
     lost: Vec<str> = []
 }
@@ -59,15 +56,18 @@ fn Takeover.take(mut t: Takeover, old: electron.Database, row: electron.Row) nee
     let (name, d) = (file_name(id) ?? "", try read_saved(text))
     let .Ok(own) = d else { t.lost.push("$id\n"); return }
     if name.is_empty() { t.lost.push("$id\n"); return }
-    if (t.places.read(name) ?? .None) is .Some(there) && there.updated_at >= own.updated_at { return }
+    if t.places.moment_of(name)? is .Some(there) && there >= own.updated_at { return }
     if !exists(t.places.versions(name))? { t.take_versions(old, id, name)? }
-    // All that was saved goes into the file, also what only a newer GT Page understands.
+    // All that was saved goes into the file, also what only a newer GT Page understands. The list finds it there.
     replace(t.places.document(name), text)?
-    t.lines.push("$name\t${own.listed(library.Facts.of(own))}")
+}
+/// When the document in the folder was saved, even if only a newer GT Page can read it. One that is damaged says nothing.
+priv fn Places.moment_of(p: Places, name: str) -> Option<f64> needs { std.sys.Fs } fails { library.NotKept } {
+    let text = read_text(p.document(name))? ?? return .None
+    (json.parse(text) ?? return .None).get("updatedAt")?.as_f64()
 }
 fn Takeover.take_versions(mut t: Takeover, old: electron.Database, id: str, name: str) needs { std.sys.Fs } fails { library.NotKept } {
     let all = t.versions.take_or_default(id)
-    all.sort_by { a, b => if a.moment < b.moment { .Less } else if a.moment > b.moment { .Greater } else { .Equal } }
     let lines = ""
     for v in all {
         if text_in(old, v.row)? is .Some(text) { lines.push("$text\n") } else { t.lost.push("$id ${v.moment}\n") }
@@ -75,7 +75,7 @@ fn Takeover.take_versions(mut t: Takeover, old: electron.Database, id: str, name
     if !lines.is_empty() { replace(t.places.versions(name), lines)? }
 }
 
-// Settings.
+// What isn't in the library.
 
 /// Puts the settings of the Electron app where this one looks for them, which are the order of the documents, their folders
 /// and the theme among others. What can't be read now is tried again the next time, and what was set here already stays.
@@ -90,3 +90,18 @@ pub fn take_settings(app: electron.App) needs { std.sys.Fs, host.Settings } {
 }
 /// Is there when that was done.
 priv const TAKEN: str = "taken"
+
+/// Does the same with the writing checks of somebody's own, unless there are some here. `SavedRules` reads them.
+pub fn take_rules(app: electron.App) needs { std.sys.Fs, host.Files } {
+    if (host.Files.read(RULES) ?? return) is .Some(_) { return }
+    let found = old_rules(app) ?? return
+    if found is .Some(all) { host.Files.write(RULES, std.bytes.of_str("[${std.text.join(all, ",")}]")) ?? () }
+}
+/// The checks in the order of their identifiers, or nothing when the app never had any.
+priv fn old_rules(app: electron.App) -> Option<Vec<str>> needs { std.sys.Fs } fails { electron.NotRead } {
+    let old = electron.Database.open(app, "gt-page-rules")? ?? return .None
+    defer old.close()
+    let all: Vec<str> = []
+    for row in old.rows("rules")? { all.push(old.value(row)? ?? continue) }
+    .Some(all)
+}

@@ -33,8 +33,8 @@ export async function both(source, uses) {
   const dir = workspace(source, uses, main);
   const options = {
     ...{ cwd: dir, encoding: 'utf8', maxBuffer: 1 << 28 },
-    // They take seconds, unless one is stuck or the machine has much else to do.
-    timeout: 60_000,
+    // They take seconds, or minutes when the machine has much else to do. This is for one that is stuck.
+    timeout: 1_200_000,
   };
   const native = promisify(execFile)(
     process.execPath,

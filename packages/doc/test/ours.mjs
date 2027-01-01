@@ -15,11 +15,18 @@ const root = fileURLToPath(new URL('../../..', import.meta.url));
 async function build(name, ...flags) {
   const dir = mkdtempSync(join(tmpdir(), `${name}-`));
   after(() => rmSync(dir, { recursive: true }));
-  await run(join(root, 'tools/bloodjs/bloodjs'), ['build', name, '--emit', 'js', ...flags, '-o', dir], { cwd: root });
+  await run(
+    join(root, 'tools/bloodjs/bloodjs'),
+    ['build', name, '--emit', 'js', ...flags, '-o', dir],
+    { cwd: root }
+  );
   return import(pathToFileURL(join(dir, `${name}.js`)).href);
 }
 async function both(...flags) {
-  const [doc, json] = await Promise.all([build('doc', ...flags), build('json', ...flags)]);
+  const [doc, json] = await Promise.all([
+    build('doc', ...flags),
+    build('json', ...flags),
+  ]);
   return { doc, json };
 }
 const [fast, checked] = await Promise.all([both('--fast'), both()]);
@@ -46,24 +53,38 @@ export class Ours {
   }
   /** A fragment of the original, and ours. */
   both(fragment) {
-    return [fragment, this.doc.Pool_fragmentFromJson(this.p, this.value(fragment.content))];
+    return [
+      fragment,
+      this.doc.Pool_fragmentFromJson(this.p, this.value(fragment.content)),
+    ];
   }
   /** A slice of the original, and ours. */
   slice(slice) {
-    return [slice, this.doc.Pool_sliceFromJson(this.p, this.value(slice.toJSON()))];
+    return [
+      slice,
+      this.doc.Pool_sliceFromJson(this.p, this.value(slice.toJSON())),
+    ];
   }
   writeSlice(slice) {
     return this.text(this.doc.Pool_sliceToJson(this.p, slice));
   }
   /** The position in our slice for one in the original's, and the other way around. */
   posInSlice(slice, units) {
-    return this.pos(this.#around(slice), units + slice.openStart) - slice.openStart;
+    return (
+      this.pos(this.#around(slice), units + slice.openStart) - slice.openStart
+    );
   }
   unitsInSlice(slice, pos) {
-    return this.units(this.#around(slice), pos + slice.openStart) - slice.openStart;
+    return (
+      this.units(this.#around(slice), pos + slice.openStart) - slice.openStart
+    );
   }
   #around({ content }) {
-    return this.doc.Pool_nodeWith(this.p, { $: 'doc', format: 'page' }, content);
+    return this.doc.Pool_nodeWith(
+      this.p,
+      { $: 'doc', format: 'page' },
+      content
+    );
   }
   /** The position in our node for one in the original's. */
   pos(node, units) {
@@ -88,7 +109,9 @@ export function runs(name, often, compare) {
         // The checked build is much slower.
         if (i < count / 10) compare(new Ours(checked), new Chance(own));
       } catch (error) {
-        throw new Error(`Run it again with SEED=${own}\n${error.message}`, { cause: error });
+        throw new Error(`Run it again with SEED=${own}\n${error.message}`, {
+          cause: error,
+        });
       }
     }
   });

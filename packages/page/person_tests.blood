@@ -18,6 +18,9 @@ pub struct Person {
     pub is_offline: bool = false
     /// What grades their documents.
     pub grader: grading.Analyzer = grading.Analyzer.new()
+    /// Whether documents that nothing holds stay in memory. Otherwise they are gone after each message, so that every test
+    /// finds out who reads one.
+    pub keeps_all: bool = false
 }
 
 /// Opens GT Page in a window of this width.
@@ -65,6 +68,7 @@ priv fn Person.hear(mut p: Person, move msg: Msg) -> view.Commands<Msg, Job> nee
     let c = view.Commands<Msg, Job>.none()
     p.s.now = texts.now().to_u64()
     on(mut p.s, move msg, mut c)
+    if !p.keeps_all { page.editor.sweep(mut p.s) }
     c
 }
 /// Does a piece of work, unless it has to wait. Nobody does two with the same name.
@@ -83,7 +87,7 @@ priv fn Person.work_on(mut p: Person, name: str, move job: Job) -> Option<Msg> n
     }
 }
 /// Does a piece of work. What the view of the document has to do is only told, in [[Person.asks]].
-priv fn Person.finish(mut p: Person, move job: Job) -> Msg needs { library.Store, Desk } {
+fn Person.finish(mut p: Person, move job: Job) -> Msg needs { library.Store, Desk } {
     if job is .Grade(_) { return p.grade(move job) }
     match move job {
         .Document(.Focus) => { p.asked.push("focus document"); .Nothing }
@@ -92,10 +96,19 @@ priv fn Person.finish(mut p: Person, move job: Job) -> Msg needs { library.Store
             p.asked.push(match own { .Cut => "cut", .Copy => "copy", .Html(html) => "paste HTML $html", .Text(text) => "paste $text" })
             .Nothing
         }
+        .LoadDialogs => {
+            if p.is_offline { return .Dialogs(.Unloaded) }
+            p.s.add_dialogs(dialog_parts())
+            .Dialogs(.Loaded)
+        }
         .Document(.Mdx(.Load)) => {
             if p.is_offline { return .Editor(.Mdx(.Unloaded)) }
             p.s.editor.mdx.add(page.editor.mdx.parts())
             .Editor(.Mdx(.Loaded))
+        }
+        .Update(own) => {
+            p.asked.push(match own { .Check { .. } => "look for a new version", .Download => "get the new version", .Restart => "restart", _ => "something else of the updater" })
+            .Nothing
         }
         other => perform(move other)
     }
@@ -241,9 +254,10 @@ pub fn block_of(t: str, text: str) -> json.Value {
 /// The names in the list, from the top.
 pub fn Person.names(p: Person) -> str { std.text.join([e.name.clone() for e in p.s.files.entries], " ") }
 
-/// A window that keeps its address, and does nothing else.
-pub layer Glass: host.Window {
+/// A window that keeps its address and the files that someone took from it.
+pub layer Glass: host.Window, host.Saved {
     let bar: std.sync.Mutex<str> = std.sync.Mutex.new("")
+    let kept: std.sync.Mutex<Vec<host.TextFile>> = std.sync.Mutex.new([])
     fn address() -> str { std.sync.Mutex.with(bar, |mut now: str| -> str { now.clone() }) }
     fn show_address(address: str) fails { host.NotShown } {
         let .Some(url) = urls.resolve(address, "https://gt.page") else { fail host.NotShown { detail: address.clone() } }
@@ -251,7 +265,8 @@ pub layer Glass: host.Window {
     }
     fn reload() { }
     fn open_beside(_: str) { }
-    fn save(_: str, _: str, _: str) { }
+    fn save(name: str, kind: str, text: str) { kept.with { mut files => files.push(host.TextFile { name: name.clone(), kind: kind.clone(), text: text.clone() }) } }
+    fn files() -> Vec<host.TextFile> { kept.with { mut files => files.clone() } }
 }
 /// Chance that isn't any.
 pub layer Counted: std.sys.Random {
@@ -262,4 +277,7 @@ pub layer Counted: std.sys.Random {
     }
 }
 /// A computer on which nothing was saved yet, but for documents. No site is there, and a test can put some before it.
-pub layer Desk = { highlight.Painter.Blank, std.tasks.PoolTasks, std.sys.Clock.Test, Counted, Glass, host.Clipboard.Brief, host.Settings.Brief, host.Net.Bare, library.Downloads.Relayed }
+pub layer Desk = {
+    highlight.Painter.Blank, std.tasks.PoolTasks, std.sys.Clock.Test, Counted, Glass, host.Clipboard.Brief, host.Settings.Brief, host.Net.Bare
+    library.Downloads.Relayed, library.files.Pictures.Fetched, github.Trees.Brief, view.Files.Bare
+}
