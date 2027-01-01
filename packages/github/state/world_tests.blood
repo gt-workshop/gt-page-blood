@@ -2,10 +2,13 @@
 /// as the page would do it.
 namespace github
 
-priv layer Around = { std.sys.Clock.Test, std.sys.Random.Live, Board, host.Secrets.Guarded, Hub.Small, Tabs, Picture }
+priv layer Around = { std.sys.Clock.Test, std.sys.Random.Live, Board, Hub.Small, Tabs, Picture }
 
-/// Settings on a disk that a test can fill.
-priv service Disk { fn fill() }
+/// Settings on a disk that a test can fill, and what is on it.
+priv service Disk {
+    fn fill()
+    fn texts() -> Vec<str>
+}
 priv layer Board: host.Settings, Disk {
     let kept: std.sync.Mutex<Plate> = std.sync.Mutex.new(Plate {})
     fn get(name: str) -> Option<str> { std.sync.Mutex.with(kept, |mut p: Plate| -> Option<str> { p.texts.get_cloned(name) }) }
@@ -15,6 +18,7 @@ priv layer Board: host.Settings, Disk {
     }
     fn remove(name: str) { std.sync.Mutex.with(kept, |mut p: Plate| -> () { let _ = p.texts.remove(name) }) }
     fn fill() { std.sync.Mutex.with(kept, |mut p: Plate| -> () { p.is_full = true }) }
+    fn texts() -> Vec<str> { std.sync.Mutex.with(kept, |mut p: Plate| -> Vec<str> { [text.clone() for (_name, text) in p.texts.entries()] }) }
 }
 priv struct Plate { texts: Map<str, str> = Map.new(), is_full: bool = false }
 
@@ -47,7 +51,7 @@ priv struct Timer { name: str, at: u64, msg: Msg }
 
 priv fn kind_of(job: Job) -> str {
     match job {
-        .Forget => "Forget", .Disconnect => "Disconnect", .Invite => "Invite", .Poll => "Poll"
+        .Disconnect => "Disconnect", .Invite(_) => "Invite", .Poll => "Poll"
         .ListRepos(_) => "ListRepos", .ListBranches { .. } => "ListBranches", .ListFiles(_) => "ListFiles", .ListProject(_) => "ListProject"
         .OpenFile { .. } => "OpenFile", .MakeFile { .. } => "MakeFile", .LookUp { .. } => "LookUp", .Decide { .. } => "Decide", .Resume { .. } => "Resume"
         .Select(_) => "Select", .Import { .. } => "Import", .Save(_) => "Save", .Prepare { .. } => "Prepare", .Push { .. } => "Push", .CreatePull(_) => "CreatePull"
@@ -239,6 +243,20 @@ fn World.page(w: World) -> library.Document { w.entry().whole() ?? blank() }
 fn World.says(w: World) -> str { body_text(w.entry()) }
 fn World.status(w: World) -> str { if w.state.saved(w.entry().document) is .Some(own) { own.status } else { "" } }
 fn body_text(e: library.Entry) -> str { if e.body is .Some(own) { library.plain_text(own.content) } else { "" } }
+
+/// What lets the app into the account is in its requests to GitHub and nowhere else: not in the settings, a document or a page
+/// that opened, and not in what the person hears or copies.
+fn World.look_for_token(w: World) needs { Around, library.Store } {
+    let all = Disk.texts()
+    all.append_move(host.Seen.opened())
+    for said in w.asked { all.push(said.clone()) }
+    for e in library.Store.list() ?? [] { if e.whole() is .Some(d) { all.push(json.encode(d)) } }
+    assert !all.any { text => text.contains("private-") }
+    for r in host.Asked.requests() {
+        assert !r.url.contains(GIVEN) && !r.body.contains(GIVEN)
+        for (name, value) in r.headers { assert !value.contains(GIVEN) || name == "Authorization" && r.url.starts_with("$API/") }
+    }
+}
 
 /// What a file says on GitHub, and the last commit of each branch.
 priv fn on_github(branch: str, path: str) -> str needs { Hub } { Hub.site().repos[0].files(branch).get_cloned(path) ?? "" }
