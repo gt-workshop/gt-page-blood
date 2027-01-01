@@ -120,6 +120,9 @@ function element(made, tag, given = {}, inside = '') {
     all.set(what, [...new Set(to)].join(' '));
   }
   if (c.is(0.18)) all.set('style', c.pick(LOOKS));
+  // Chrome doesn't say how something without a box of its own treats spaces.
+  if (tag === 'pre' && all.get('style') === 'display:contents')
+    all.delete('style');
   // Nobody hides what people can still go to with a key, or what something else has to do with. Chrome reads it all the same.
   const isReached = /<(a|button|input|select|summary|textarea)|tabindex| id=/;
   if (tag === 'select' || isReached.test(inside)) all.delete('aria-hidden');
