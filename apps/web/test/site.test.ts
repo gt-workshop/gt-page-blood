@@ -1,24 +1,12 @@
 /** The built website as a visitor gets it. */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
-import { after, test } from 'node:test';
-import { dist, root } from '../build/folders.ts';
-import { Built, serve } from '../serve/server.ts';
+import { test } from 'node:test';
+import { root } from '../build/folders.ts';
+import { visit } from './visit.ts';
 
-const built = new Built(join(dist, 'page'));
-const server = serve(() => built);
-await new Promise<void>((ready) => server.listen(0, 'localhost', ready));
-after(() => server.close());
-const { port } = server.address() as AddressInfo;
-const get = (path: string, headers?: Record<string, string>) =>
-  fetch(`http://localhost:${port}${path}`, { headers, redirect: 'manual' });
-const html = async (path: string) => {
-  const answer = await get(path);
-  assert.equal(answer.status, 200, path);
-  return answer.text();
-};
+const { get, read: html } = await visit('page');
 const client = JSON.parse(
   readFileSync(join(root, 'apps/page/public/oauth/client.json'), 'utf8')
 ) as Record<
