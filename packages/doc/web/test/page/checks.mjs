@@ -2,8 +2,9 @@
 import { Chance } from '../../../test/random.mjs';
 import { coords } from './coords.mjs';
 import { draw } from './draw.mjs';
+import { edges } from './edges.mjs';
 
-const checks = { draw, coords };
+const checks = { draw, coords, edges };
 
 /** Runs a check `often` times, each with a seed of its own, and says what went wrong. */
 export function run(name, seed, often) {
