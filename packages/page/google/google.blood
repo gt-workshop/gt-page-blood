@@ -1,0 +1,215 @@
+/// Google Docs in GT Page: its row in the library, the document that is open with its tabs, what the bar and the line above
+/// the text say about it, its comments, and every dialog. What goes on between all that and Google is in the package
+/// `google`.
+///
+/// Most of this part is only loaded once someone wants Google Docs, see [[Parts]]. What they ask for before that waits here.
+namespace page.google
+
+pub struct State {
+    /// The account, the document that is open, and its comments.
+    pub docs: google.State = google.State.start(false)
+    /// Holds the nodes of the document, unless the editor shows it and has them. See [[page.editor.linked]].
+    pub pool: doc.Pool = doc.Pool.new()
+    /// What the screens have to remember.
+    looks: Looks = .{}
+    /// The rest of this part, once it is here.
+    parts: Option<Parts> = .None
+    is_loading: bool = false
+    /// Whether it couldn't be loaded for something that someone wanted.
+    is_missing: bool = false
+    /// What waits for it.
+    waiting: Vec<google.Msg> = []
+    /// What comes once the document is closed, by the number of the attempt to close it.
+    after: Vec<(u32, page.Msg)> = []
+    attempts: u32 = 0
+    /// The last attempt that worked.
+    closed: u32 = 0
+    /// Whether nobody sees GT Page, for when the rest of this part comes.
+    pub is_hidden: bool = false
+}
+/// The state at the start. `can_sign_in` says whether Google knows this build of GT Page.
+pub fn State.start(can_sign_in: bool) -> State { State { docs: google.State.start(can_sign_in) } }
+
+pub enum Msg {
+    /// For the account, the document and its comments.
+    Docs(google.Msg)
+    /// The rest of this part is here, see [[State.add]].
+    Loaded
+    /// It couldn't be loaded.
+    Unloaded
+    /// Takes away the line that says so.
+    Dismiss
+    /// Opens the document in Google Docs itself.
+    Visit
+    /// Shows the tabs of the document in the library, or hides them.
+    Fold
+    /// Chooses one of the recent documents, or looks for one.
+    Choose(page.ui.Choice)
+    Comments(page.google.comments.Msg)
+}
+
+pub enum Job {
+    /// Loads what [[parts]] gives and puts it into the state with [[State.add]]. Answers with [[Msg.Loaded]] or
+    /// [[Msg.Unloaded]].
+    Load
+    /// For [[perform]].
+    Docs(google.Job)
+}
+
+/// What this part does once it is loaded. Nobody needs it before they want Google Docs.
+@derive(Copy)
+pub struct Parts {
+    on: fn(mut page.State, move Msg, mut view.Commands<page.Msg, page.Job>) -> ()
+    follow: fn(mut page.State, mut view.Commands<page.Msg, page.Job>) -> ()
+    edited: fn(mut page.State, mut view.Commands<page.Msg, page.Job>) -> ()
+    draw: fn(mut view.View<page.Msg>, page.State, Place) -> ()
+}
+pub fn State.add(mut g: State, parts: Parts) { g.parts = .Some(parts) }
+/// Where this part shows something.
+@derive(Copy)
+pub enum Place {
+    /// The tabs of the document, in the library.
+    Tabs
+    /// The bar: the menu of the document and how it stands with it, and the buttons at the other end.
+    Bar
+    Actions
+    /// The line below the bar that says what is wrong.
+    Notice
+    /// The panel beside the document.
+    Comments
+    Dialogs
+    /// The question before edits are thrown away.
+    Discard
+}
+
+/// Does a piece of work. Each platform calls this with its own way to sign in.
+pub fn perform(move job: google.Job) -> page.Msg needs { google.SignIn, host.Net, library.Store, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    .Google(.Docs(google.perform(move job)))
+}
+
+// What happens.
+
+pub fn on(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, page.Job>) {
+    match move msg {
+        .Loaded => {
+            s.google.is_loading = false
+            if s.google.is_hidden { on(mut s, .Docs(.Visible(false)), mut c) }
+            for waiting in move std.mem.take(mut s.google.waiting) { on(mut s, .Docs(move waiting), mut c) }
+        }
+        .Unloaded => unloaded(mut s, mut c)
+        .Dismiss => s.google.is_missing = false
+        other => if s.google.parts is .Some(parts) { (parts.on)(mut s, move other, mut c) } else { wait(mut s.google, move other, mut c) }
+    }
+}
+/// Comes after everything that happens, whether it was about Google Docs or not.
+pub fn follow(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
+    if s.google.parts is .Some(parts) { (parts.follow)(mut s, mut c) }
+}
+
+/// Comes after someone has edited a document or selected something in it.
+pub fn edited(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
+    if s.google.parts is .Some(parts) { (parts.edited)(mut s, mut c) }
+}
+
+/// Keeps what someone wants until the rest of this part is here. Anything else means nothing before that.
+priv fn wait(mut g: State, move msg: Msg, mut c: view.Commands<page.Msg, page.Job>) {
+    let .Docs(own) = move msg else { return }
+    match own {
+        .Open | .Prepare | .Link(.Open { .. }) => g.waiting.push(move own)
+        .Visible(yes) => return g.is_hidden = !yes
+        .CancelSignIn => return g.waiting.retain { msg => !(msg is .Open) }
+        .Link(.Stop) => return g.waiting.retain { msg => !(msg is .Link(_)) }
+        _ => return
+    }
+    g.is_missing = false
+    if g.is_loading { return }
+    g.is_loading = true
+    c.run(.Google(.Load))
+}
+/// Says what couldn't be loaded where someone waits for it. The next one tries again.
+priv fn unloaded(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
+    s.google.is_loading = false
+    for msg in move std.mem.take(mut s.google.waiting) {
+        match msg {
+            .Open => s.google.is_missing = true
+            .Link(.Open { turn, .. }) => page.links.on(mut s, .Failed { turn, problem: google.NOT_LOADED.text(), needs_account: false }, mut c)
+            _ => ()
+        }
+    }
+}
+/// Whether someone wants to sign in, which begins once the rest of this part is here.
+priv fn State.is_wanted(g: State) -> bool { g.waiting.any { msg => msg is .Open } }
+
+/// Whether a document in Google Docs is open, in place of the one in the library.
+pub fn State.is_open(g: State) -> bool { g.docs.session.file is .Some(_) }
+/// Whether something goes on that everything else has to wait for.
+pub fn State.is_busy(g: State) -> bool { g.docs.is_busy() || g.is_wanted() }
+
+/// Closes the panel with the comments, if it is open.
+pub fn close_comments(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
+    if s.google.docs.has_panel() { on(mut s, .Docs(.Comments(.Close)), mut c) }
+}
+
+/// Closes the document, because one of the library is about to open. Says whether that is done. Otherwise [[later]] says
+/// what comes once everything is saved, and that never happens when the person has to do something first.
+pub fn leave(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) -> bool {
+    let .Some(parts) = s.google.parts else { return !s.google.is_wanted() }
+    if !s.google.docs.is_busy() { s.google.after.clear() }
+    s.google.attempts += 1
+    let turn = s.google.attempts
+    (parts.on)(mut s, .Docs(.Leave(turn)), mut c)
+    s.google.closed == turn
+}
+pub fn later(mut s: page.State, move then: page.Msg) { if s.google.parts is .Some(_) { s.google.after.push((s.google.attempts, move then)) } }
+
+/// The browser has a command of its own for the key that saves, which means nothing for a document in Google Docs.
+pub fn press(key: view.Key) -> view.Reply<page.Msg> {
+    if !key.held.command() || key.held.shift || key.held.alt || chars.lower(key.key) != "s" { return .Pass }
+    if key.repeat { .Prevent } else { .Take(.Google(.Docs(.Save))) }
+}
+
+// What is there from the start.
+
+pub fn draw(mut v: view.View<page.Msg>, s: page.State, at: Place) {
+    if s.google.parts is .Some(parts) { return (parts.draw)(mut v, s, at) }
+    if at is .Notice && s.google.is_missing { missing_line(mut v) }
+}
+/// Says that this part couldn't be loaded.
+priv fn missing_line(mut v: view.View<page.Msg>) {
+    v.div("google-feedback") { mut v =>
+        v.key(LINE)
+        v.role("alert")
+        v.say(.Span, "", google.NOT_LOADED.text())
+        dismiss_button(mut v, .Google(.Dismiss))
+    }
+}
+priv fn dismiss_button(mut v: view.View<page.Msg>, msg: page.Msg) {
+    v.el(.Button, "") { mut v =>
+        v.label(page.ui.DISMISS)
+        v.on_click(msg.clone())
+        icons.show(mut v, icons.X, 14)
+    }
+}
+
+/// The row in the library: a button that signs in, and then one for the settings.
+pub fn row(mut v: view.View<page.Msg>, s: page.State) {
+    let docs = s.google.docs
+    if s.is_opening() { return page.connections.row(mut v, page.connections.Row { id: "google", mark: icons.GOOGLE_DOCS, label: google.CONNECT, is_disabled: true, open: .Nothing }) }
+    if docs.is_connected() {
+        return page.connections.row(mut v, page.connections.Row {
+            id: "google", mark: icons.GOOGLE_DOCS, label: google.SETTINGS, is_busy: docs.is_busy(), open: .Google(.Docs(.Settings))
+        })
+    }
+    let is_signing_in = docs.is_signing_in() || s.google.is_wanted()
+    page.connections.row(mut v, page.connections.Row {
+        id: "google", mark: icons.GOOGLE_DOCS, label: google.CONNECT
+        is_busy: docs.is_busy() && !is_signing_in, busy_label: google.OPENING
+        sign_in: if is_signing_in { .Some(sign_in()) } else { .None }
+        prepare: .Google(.Docs(.Prepare)), open: .Google(.Docs(.Open))
+    })
+}
+/// In the app, the person goes on in their browser.
+priv fn sign_in() -> page.connections.SignIn {
+    let stop: page.Msg = .Google(.Docs(.CancelSignIn))
+    if page.is_app() { .{ cancel: google.CANCEL_SIGN_IN, stop } } else { .{ label: google.CONNECTING, cancel: google.CANCEL_SIGN_IN, stop } }
+}

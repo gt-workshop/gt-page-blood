@@ -144,6 +144,7 @@ export const scenes = [
   {
     name: 'is not set up',
     stored,
+    google: false,
     async play(person) {
       await connect(person);
       await person.capture('says so');

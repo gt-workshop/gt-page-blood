@@ -11,6 +11,8 @@ pub struct Fold { pub is_open: bool = true, pub is_empty: bool = false }
 // What commands call the rows.
 priv fn row_of(id: str) -> str { "file $id" }
 priv fn folder_row(path: str) -> str { "folder $path" }
+/// The one above all others.
+pub const TOP: str = "folder "
 /// How the names of their menus begin.
 priv const MENUS: str = "list-"
 
@@ -36,6 +38,7 @@ priv fn branch(mut v: view.View<page.Msg>, s: page.State, path: str, depth: u32)
             v.el(.Fieldset, "folder-contents") { mut v =>
                 v.label(name_of(path))
                 v.style("--level", "${depth + 1}")
+                if path.is_empty() { page.google.draw(mut v, s, .Tabs) }
                 for i in folders { branch(mut v, s, s.files.folders[i].path, depth + 1) }
                 if !list.places.is_empty() { rows(mut v, s, list) }
             }
@@ -129,7 +132,7 @@ priv fn row(mut v: view.View<page.Msg>, s: page.State, list: List, at: u64, e: l
             v.flag(.DataEntry, true)
             v.attr(.DataFile, id)
             v.label(label)
-            if id == s.files.active { v.attr(.AriaCurrent, "page") }
+            if id == s.files.active && !s.google.is_open() { v.attr(.AriaCurrent, "page") }
             if can_move { v.attr(.AriaKeyshortcuts, "Alt+ArrowUp Alt+ArrowDown") }
             v.title(if can_move { "$label\n$REORDER" } else { label.clone() })
             v.on_click(.Files(.Open(id.clone())))
@@ -190,38 +193,43 @@ priv fn press_to_move(f: State, list: List, at: u64, id: str, key: view.Key) -> 
 /// Moves the focus from a row to another, or opens and closes a folder. `own` is the name of the row, and `path` the folder
 /// that it is or that it is in. Only a folder is open or not.
 priv fn press_row(s: page.State, own: str, path: str, is_open: Option<bool>, key: view.Key) -> view.Reply<page.Msg> {
+    let is_toggle = is_open == .Some(true) && key.key == "ArrowLeft" || is_open == .Some(false) && key.key == "ArrowRight"
+    if is_toggle && key.held.none() { return .Take(.Files(.Toggle(path.clone()))) }
+    let around = if is_open is .None { path.clone() } else { library.parent_folder(path) }
+    // The first row in an open folder comes right after its own.
+    let right = if is_open is .Some(_) { rows_in(s, path).get_cloned(1) ?? "" } else { "" }
+    press_beside(s, own, .{ left: folder_row(around), right }, key)
+}
+/// The names of the rows that the arrows to the sides lead to, where there is one.
+pub struct Beside { pub left: str = "", pub right: str = "" }
+/// Moves the focus from a row, which has the name `own`, to another.
+pub fn press_beside(s: page.State, own: str, beside: Beside, key: view.Key) -> view.Reply<page.Msg> {
     if !key.held.none() { return .Pass }
-    let rows = s.files.rows()
+    let rows = rows_in(s, "")
     let at = rows.find_index { name => name == own } ?? return .Pass
     let next: Option<u64> = match key.key {
         "Home" => .Some(0)
         "End" => .Some(rows.len() - 1)
         "ArrowDown" => .Some(at + 1)
         "ArrowUp" => if at > 0 { .Some(at - 1) } else { .None }
-        "ArrowRight" => {
-            if is_open == .Some(false) { return .Take(.Files(.Toggle(path.clone()))) }
-            // The first row in an open folder comes right after its own. An empty one has none.
-            if is_open == .Some(true) && !(s.files.folders_in(path).is_empty() && s.files.places_in(path).is_empty()) { .Some(at + 1) } else { .None }
-        }
-        "ArrowLeft" => {
-            if is_open == .Some(true) { return .Take(.Files(.Toggle(path.clone()))) }
-            let around = if is_open is .None { path.clone() } else { library.parent_folder(path) }
-            rows.find_index { name => name == folder_row(around) }
-        }
+        "ArrowRight" => rows.find_index { name => name == beside.right }
+        "ArrowLeft" => rows.find_index { name => name == beside.left }
         _ => return .Pass
     }
     if next is .Some(i) && i < rows.len() && i != at { .Take(.Ui(.Focus(rows[i].clone()))) } else { .Prevent }
 }
 
-/// The names of all rows that are in sight, from the top.
-priv fn State.rows(f: State) -> Vec<str> {
+/// The names of a folder's row and of all those in it that are in sight, from the top.
+priv fn rows_in(s: page.State, path: str) -> Vec<str> {
     let rows: Vec<str> = []
-    add_rows(f, "", mut rows)
+    add_rows(s, path, mut rows)
     rows
 }
-priv fn add_rows(f: State, path: str, mut rows: Vec<str>) {
+priv fn add_rows(s: page.State, path: str, mut rows: Vec<str>) {
+    let f = s.files
     rows.push(folder_row(path))
     if f.closed.contains(path) { return }
-    for i in f.folders_in(path) { add_rows(f, f.folders[i].path, mut rows) }
+    if path.is_empty() { for name in s.google.rows() { rows.push(name.clone()) } }
+    for i in f.folders_in(path) { add_rows(s, f.folders[i].path, mut rows) }
     for i in f.places_in(path) { rows.push(row_of(f.entries[i].document.id)) }
 }

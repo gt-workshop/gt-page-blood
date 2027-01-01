@@ -18,11 +18,19 @@ pub enum Job {
 // The ways to open a link, in the order in which they are asked.
 
 /// The link in a text, if it can be one to a document. `own` is the origin of this page.
-priv fn read_link(text: str, own: str) -> Option<library.Link> { library.markdown_link(library.link_text(text, own)?) }
+priv fn read_link(text: str, own: str) -> Option<library.Link> {
+    let address = library.link_text(text, own)?
+    if google.library_link(address) is .Some(link) { return .Some(link) }
+    library.markdown_link(address)
+}
 /// Where a link in a document leads to.
 priv fn follow_link(d: library.Document, href: str) -> Option<library.Link> { library.follow_markdown(d, href) }
 /// The address that a document came from, or nothing.
 pub fn source_of(d: library.Document) -> str { library.markdown_source(d) ?? "" }
+/// The address of what is open. A document in Google Docs is in front of the one in the library.
+priv fn open_source(s: page.State, d: library.Document) -> str {
+    if s.google.docs.session.file is .Some(f) { google.url(f.document.id, .Some(f.tab().id.clone())) } else { source_of(d) }
+}
 
 // What people do with links.
 
@@ -67,15 +75,21 @@ pub fn follow(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
 priv fn now_open(s: page.State) -> library.Open {
     if !s.files.is_ready { return .{ id: "" } }
     let .Some(e) = s.files.entry(s.files.active) else { return .{ id: "" } }
-    library.Open { id: e.document.id.clone(), changes: e.changes, source: source_of(e.document), is_busy: s.files.is_asking() }
+    library.Open {
+        id: e.document.id.clone(), changes: e.changes, source: open_source(s, e.document), is_busy: s.google.is_busy() || s.files.is_asking()
+    }
 }
 
 priv fn carry_out(mut s: page.State, move act: library.LinkAct, mut c: view.Commands<page.Msg, page.Job>) {
     match move act {
-        .Open { link, turn } => open(s, link, turn, mut c)
-        // Only Google Docs asks something first.
-        .Proceed { .. } | .ShowLive => ()
-        .Stop => c.stop(WORK)
+        .Open { link, turn } => open(mut s, link, turn, mut c)
+        // Only Google Docs asks something first, and has documents that aren't in the library.
+        .Proceed { turn, .. } => tell_google(mut s, .Proceed(turn), mut c)
+        .ShowLive => tell_google(mut s, .Show, mut c)
+        .Stop => {
+            c.stop(WORK)
+            tell_google(mut s, .Stop, mut c)
+        }
         .Show { id, hash } => {
             page.files.open(mut s, id, mut c)
             show_heading(s, hash, mut c)
@@ -91,8 +105,13 @@ priv fn carry_out(mut s: page.State, move act: library.LinkAct, mut c: view.Comm
 /// What the work on a link is called, so that another link stops it.
 priv const WORK: str = "link"
 
+priv fn tell_google(mut s: page.State, move msg: google.LinkMsg, mut c: view.Commands<page.Msg, page.Job>) {
+    page.google.on(mut s, .Docs(.Link(move msg)), mut c)
+}
+
 /// Opens a link. A document that came from there before is still in the library.
-priv fn open(s: page.State, link: library.Link, turn: u32, mut c: view.Commands<page.Msg, page.Job>) {
+priv fn open(mut s: page.State, link: library.Link, turn: u32, mut c: view.Commands<page.Msg, page.Job>) {
+    if link.provider == .GoogleDocs && google.read_link(link.url) is .Some(own) { return tell_google(mut s, .Open { link: own, turn }, mut c) }
     let found = library.web_page(link.url)
     let .Some(page) = found else { return c.next(.Link(.Failed { turn, problem: library.LINK_UNSUPPORTED.text(), needs_account: false })) }
     if library.opened_before(s.files.entries, page) is .Some(id) {

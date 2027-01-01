@@ -357,6 +357,11 @@ export function configure(text) {
   const configured = text.replaceAll(/(?<={)(?=BASE_URL:`)/g, () => settings);
   return configured === text ? undefined : configured;
 }
+/** Takes the settings out of the new version, which was built with them, for a scene in which Google doesn't know it. */
+export function unset(text) {
+  const changed = text.replaceAll(/(["'`])test-client\1/g, '``');
+  return changed === text ? undefined : changed;
+}
 
 export class Google {
   constructor({ files = [], others = [] }) {

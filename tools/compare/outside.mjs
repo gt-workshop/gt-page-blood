@@ -28,7 +28,7 @@ function readFor({ status = 200, type = 'text/plain', text = '' }) {
     : { status: 502 };
 }
 
-/** Scripts that were changed on their way, by their address. They are the same in every scene. */
+/** Scripts that were changed on their way, by what has changed them and their address. */
 const configured = new Map();
 function isMeant(pattern, address) {
   if (pattern instanceof RegExp) return pattern.test(address);
@@ -136,14 +136,15 @@ export class Outside {
       released();
     }
     const url = request.url();
-    if (this.configure && !configured.has(url))
+    const name = `${this.configure?.name} ${url}`;
+    if (this.configure && !configured.has(name))
       configured.set(
-        url,
+        name,
         fetch(url)
           .then((response) => response.text())
           .then(this.configure)
       );
-    const body = this.configure && (await configured.get(url));
+    const body = this.configure && (await configured.get(name));
     await (
       body
         ? route.fulfill({ contentType: 'text/javascript', body })
