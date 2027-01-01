@@ -1,5 +1,5 @@
-/// What somebody drags to drop it elsewhere: a piece of what a guest shows, or something from another program. Browsers call
-/// this drag and drop.
+/// What somebody drags to drop it elsewhere: a piece of what a guest shows, selected text of the window, or something from
+/// another program. Browsers call this drag and drop.
 ///
 /// The system moves it wherever it can, because only then it gets into other windows. Whoever runs the program sees to that:
 ///
@@ -11,7 +11,7 @@
 /// In a window that nobody sees, and where the system can't do it, the mouse of the window moves it.
 namespace view.native
 
-/// What a guest gives somebody to drag.
+/// What somebody gets to drag.
 pub struct Load {
     /// What other programs get of it.
     pub clip: host.Clip
@@ -31,18 +31,28 @@ pub enum Drag {
     End
 }
 
+/// Where something comes from that is dragged.
+@derive(Copy, Eq)
+enum Source {
+    /// Another program.
+    Elsewhere
+    /// The text of the window, see [[Screen.carry_text]].
+    Text
+    Guest(u32)
+}
+
 /// What is dragged right now.
 pub struct Carried {
     priv is_on: bool = false
-    /// The guest that it comes from, or [[view.NOWHERE]] for something from another program.
-    priv from: u32 = view.NOWHERE
+    priv from: Source = .Elsewhere
     /// What the system could still take over, and whether it has done that.
     priv load: Option<Load> = .None
     priv is_systems: bool = false
     priv at: Pointer = Pointer { x: 0.0, y: 0.0 }
     priv is_here: bool = true
-    /// What a field gets of it, if it comes from a guest, and the field that would take it now.
-    priv words: str = ""
+    /// What a field gets of it, if it comes from this window, or a guest from the text beside it. And the field that would
+    /// take it now.
+    priv clip: host.Clip = host.Clip {}
     priv target: Option<Target> = .None
     /// Where in the window it can be dropped now.
     priv area: Option<paint.Rect> = .None
@@ -58,28 +68,33 @@ pub struct Carried {
 
 /// Lets somebody drag something out of the guest, who has pressed on it and moves on. The guest hears no more of the button.
 /// What comes instead is [[Input.DragOver]], [[Input.Drop]], [[Input.DragMoved]] and, in any case, [[Input.DragEnd]].
-pub fn Screen.drag(mut s: Screen, move load: Load) {
+pub fn Screen.drag(mut s: Screen, move load: Load) { s.carry(.Guest(s.guest_around(s.mouse.pressed)), move load) }
+fn Screen.carry(mut s: Screen, from: Source, move load: Load) {
     let at = Pointer { x: s.mouse.x, y: s.mouse.y, held: s.mouse.held }
-    let words = load.clip.text.clone()
-    s.carried = Carried { is_on: true, from: s.guest_around(s.mouse.pressed), load: .Some(move load), words, at }
+    // The guest itself knows better what comes from it.
+    let clip = if from is .Text { load.clip.clone() } else { host.Clip { text: load.clip.text.clone() } }
+    s.carried = Carried { is_on: true, from, load: .Some(move load), clip, at }
 }
+/// Whether the mouse has moved so far since it was pressed that it drags something, as in Chrome.
+fn Screen.has_moved_far(s: Screen) -> bool {
+    std.f64.abs(s.mouse.x - s.mouse.clicked_x) >= DRAGS || std.f64.abs(s.mouse.y - s.mouse.clicked_y) >= DRAGS
+}
+/// In points.
+priv const DRAGS: f64 = 3.0
 /// The mouse has moved. What it was pressed on in a part that the program draws inside of a guest comes along once that was far
 /// enough, if the guest says what that is.
 fn Screen.drag_element(mut s: Screen) {
     if s.carried.is_on || s.mouse.button != .Some(0) || s.mouse.is_drag_refused { return }
     let waited = s.mouse.waited ?? s.now - s.mouse.clicked_at
     s.mouse.waited = .Some(waited)
-    let (x, y) = (std.f64.abs(s.mouse.x - s.mouse.clicked_x), std.f64.abs(s.mouse.y - s.mouse.clicked_y))
     let guest = s.guest_around(s.mouse.pressed)
-    if guest == view.NOWHERE || x < DRAGS && y < DRAGS { return }
+    if guest == view.NOWHERE || !s.has_moved_far() { return }
     // Chrome asks only once.
     s.mouse.is_drag_refused = true
     let within = s.part_around(s.mouse.pressed)
     if within.is_empty() { return }
     s.ask(guest, .DragStart { at: Pointer { x: s.mouse.x, y: s.mouse.y, held: s.mouse.held, within }, waited })
 }
-/// How many points the mouse moves before it drags something, as in Chrome.
-priv const DRAGS: f64 = 3.0
 
 // What the system does.
 
@@ -90,7 +105,7 @@ pub fn Screen.take_load(mut s: Screen) -> Option<Load> {
     if load is .Some(_) {
         s.carried.is_systems = true
         // The system wants to know at once where it can be dropped, and the guest that it comes from has to hear of it first.
-        s.note_drop_area(s.carried.from, true)
+        if s.carried.from is .Guest(guest) { s.note_drop_area(guest, true) }
     }
     move load
 }
@@ -104,7 +119,7 @@ pub fn Screen.follow_system(mut s: Screen, move d: Drag) needs { lines.Measure }
         .Away => s.carry_away()
         .Drop { at, clip } => {
             s.let_fall(move at, move clip)
-            if s.carried.from == view.NOWHERE { s.carried = .{} }
+            if s.carried.from is .Elsewhere { s.carried = .{} }
         }
         .End => s.stop_carrying()
     }
@@ -114,7 +129,7 @@ pub fn Screen.drop_area(s: Screen) -> Option<paint.Rect> { s.carried.area }
 
 /// Takes in an event while something from the window is dragged. False for one that has nothing to do with that.
 fn Screen.take_while_carrying(mut s: Screen, e: ui.engine.HostEvent, held: view.Held) -> bool needs { lines.Measure } {
-    if s.carried.from == view.NOWHERE { return false }
+    if s.carried.from is .Elsewhere { return false }
     let at = Pointer { x: points(e.a), y: points(e.b), held }
     match e.kind {
         // The system knows better where it is.
@@ -155,7 +170,7 @@ fn Screen.note_drop_area(mut s: Screen, guest: u32, can_drop: bool) {
 }
 priv fn Screen.carry_away(mut s: Screen) {
     if s.carried.target is .Some(_) { s.repaint() }
-    if s.carried.from == view.NOWHERE { return s.carried = .{} }
+    if s.carried.from is .Elsewhere { return s.carried = .{} }
     s.carried.target = .None
     s.carried.is_here = false
     s.carried.area = .None
@@ -166,14 +181,16 @@ priv fn Screen.let_fall(mut s: Screen, move at: Pointer, move clip: Option<host.
     s.carried.at = at.clone()
     let below = s.below(at.x, at.y)
     s.look_for_field(below)
-    if s.drop_in_field(clip) { return }
+    // For a guest, the text beside it is as good as another program.
+    let given: Option<host.Clip> = if s.carried.from is .Text { .Some(s.carried.clip.clone()) } else { move clip }
+    if s.drop_in_field(given) { return }
     let (guest, within) = (s.guest_around(below), s.part_around(below))
-    if guest != view.NOWHERE { s.ask(guest, .Drop { at: Pointer { within, ..at }, clip: move clip }) }
+    if guest != view.NOWHERE { s.ask(guest, .Drop { at: Pointer { within, ..at }, clip: move given }) }
 }
 /// It isn't dragged any more. Everything looks pressed until then, as in Chrome.
 priv fn Screen.stop_carrying(mut s: Screen) {
     let c = std.mem.replace(mut s.carried, .{})
-    if c.from == view.NOWHERE { return }
+    if c.from is .Elsewhere { return }
     s.mouse.x = c.at.x
     s.mouse.y = c.at.y
     s.mouse.is_here = c.is_here
@@ -181,7 +198,7 @@ priv fn Screen.stop_carrying(mut s: Screen) {
     s.mouse.pressed = view.NOWHERE
     s.mouse.catcher = view.NOWHERE
     s.spoil(.Looks)
-    s.ask(c.from, .DragEnd)
+    if c.from is .Guest(guest) { s.ask(guest, .DragEnd) }
 }
 
 // Scrolling, as Chrome does it: what scrolls around the pointer has a belt inside of its edge. Whoever holds something there

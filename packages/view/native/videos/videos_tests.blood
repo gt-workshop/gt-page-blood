@@ -1,0 +1,173 @@
+/// Videos in a window, whose films nobody plays. That their controls do what Chrome's do is in the tests of [[videos]].
+namespace view.native
+
+/// A video of 300 by 168.75 points once its film is known, in a page whose rules reach no button in it.
+priv fn draw_video(c: Count, mut v: view.View<Msg>) {
+    v.button("a") { mut v => v.on_click(.Say("a")) }
+    if c.said.contains("broken") { return v.say(.P, "", "It didn’t play.") }
+    v.el(.Video, "") { mut v =>
+        v.name("film")
+        v.attr(.Src, "https://example.com/river.mp4")
+        v.flag(.Controls, true)
+        v.flag(.Autoplay, true)
+        v.on(.Error, .Say("broken"))
+    }
+}
+/// What the player has to do since the last time that somebody asked.
+priv fn Trial.wishes(mut t: Trial) -> Vec<videos.Wish> { std.mem.take(mut t.program.screen.videos.all[0].wishes) }
+/// The player has opened a film of 20 seconds, which runs then.
+priv fn Trial.ready(mut t: Trial) needs { Host } {
+    t.program.screen.hear_film(0, .Ready(FACTS))
+    t.step()
+}
+priv const FACTS: videos.Facts = videos.Facts { duration: 20.0, width: 320.0, height: 180.0 }
+priv fn Trial.has_focus(t: Trial, name: str) -> bool { t.program.screen.focus.at == t.program.screen.named(name) }
+fn Trial.place_of(t: Trial, name: str) -> paint.Rect { t.program.screen.place(t.program.screen.named(name)) ?? paint.rect(0.0, 0.0, 0.0, 0.0) }
+/// Whether the controls of the video have gone away.
+priv fn Trial.is_bare(t: Trial) -> bool { t.program.screen.tree.nodes.any { n => n.class == "video-panel gone" } }
+
+test "the program hears that a video can't be played, and can show something else instead" {
+    provide { Unseen } {
+        play_on(SCREEN, draw_video) { mut t =>
+            t.program.screen.hear_film(0, .Failed)
+            t.step()
+            assert t.program.desk.state.said == ["broken"]
+            assert !t.program.screen.tree.nodes.any { n => n.tag is .Video } && !t.program.screen.plays()
+        }?
+    }
+}
+
+test "a film runs as soon as it can, and gives its video the shape that it has" {
+    provide { Unseen } {
+        play_on(SCREEN, draw_video) { mut t =>
+            assert t.place_of("film") == paint.rect(0.0, 20.0, 300.0, 150.0)
+            t.ready()
+            assert t.wishes() == [videos.Wish.Play]
+            assert t.place_of("film") == paint.rect(0.0, 20.0, 300.0, 168.75)
+            assert t.place_of("film-play") == paint.rect(0.0, 116.75, 48.0, 48.0) && t.place_of("film-more").right() == 300.0
+            // The program hears nothing of its buttons.
+            t.click(20, 140)
+            t.click(20, 10)
+            assert t.wishes() == [videos.Wish.Pause] && t.said() == "a"
+        }?
+    }
+}
+
+test "the controls of a film that runs are there for the mouse and for the focus" {
+    provide { Unseen } {
+        play_on(SCREEN, draw_video) { mut t =>
+            assert !t.is_bare()
+            t.ready()
+            assert t.is_bare()
+            t.tell(ui.engine.EV_MOVE, 150 * 16, 50 * 16)
+            assert !t.is_bare()
+            t.pass(2400)
+            assert !t.is_bare() && t.program.screen.shape == 0
+            t.pass(200)
+            assert t.is_bare() && t.program.screen.shape == 7
+            // A click stops it, and now the picture has the focus.
+            t.click(150, 50)
+            assert t.has_focus("film") && !t.is_bare()
+            t.press(' ')
+            t.tell(ui.engine.EV_MOVE, -16, -16)
+            t.pass(5000)
+            assert !t.is_bare() && t.wishes() == [videos.Wish.Play, .Pause, .Play]
+        }?
+    }
+}
+
+test "keys on the picture go through the film, and Tab goes to its controls" {
+    provide { Unseen } {
+        play_on(SCREEN, draw_video) { mut t =>
+            t.ready()
+            t.program.screen.focus_on("film", false)
+            t.step()
+            let _ = t.wishes()
+            t.press(0xf703)
+            assert t.wishes() == [videos.Wish.Seek(0.2)]
+            for name in ["film-play", "film-volume", "film-mute", "film-fill", "film-more", "film-line"] {
+                t.press(9)
+                assert t.has_focus(name)
+            }
+            // The line moves by a hundredth, and with it the film.
+            t.press(0xf703)
+            assert t.wishes() == [videos.Wish.Seek(0.4)]
+        }?
+    }
+}
+
+test "somebody who pulls the line goes through the film, which runs on afterwards" {
+    provide { Unseen } {
+        play_on(SCREEN, draw_video) { mut t =>
+            t.ready()
+            let _ = t.wishes()
+            // Its handle goes from 22 to 278.
+            t.tell(ui.engine.EV_DOWN, 150 * 16, 180 * 16)
+            assert t.wishes() == [videos.Wish.Pause, .Seek(10.0)]
+            t.tell(ui.engine.EV_MOVE, 214 * 16, 20 * 16)
+            assert t.wishes() == [videos.Wish.Seek(15.0)]
+            t.tell(ui.engine.EV_UP, 214 * 16, 20 * 16)
+            assert t.wishes() == [videos.Wish.Play]
+        }?
+    }
+}
+
+test "the menu of a video opens inside of its button, and leads to the speeds and back" {
+    provide { Unseen } {
+        play_on(SCREEN, draw_video) { mut t =>
+            t.ready()
+            let _ = t.wishes()
+            t.click(280, 140)
+            t.pass(1000)
+            let menu = t.place_of("film-menu")
+            assert menu.right() == 296.0 && menu.bottom() == 160.75 && menu.w == 200.0 && t.has_focus("film-menu-0")
+            t.press(0xf701)
+            assert t.has_focus("film-menu-1")
+            t.press(13)
+            t.step()
+            assert !t.program.screen.is_open(t.program.screen.named("film-menu")) && t.has_focus("film-speeds-4")
+            for _ in 0..4 { t.press(0xf701) }
+            t.press(13)
+            t.step()
+            assert t.wishes() == [videos.Wish.Speed(2.0)] && t.has_focus("film-more")
+            // Escape closes what is open, and so does a press beside it, which the picture hears of too.
+            t.press(13)
+            t.step()
+            assert t.has_focus("film-menu-0")
+            t.press(27)
+            t.step()
+            assert t.has_focus("film-more") && t.wishes() == []
+            t.click(280, 140)
+            t.click(150, 50)
+            assert !t.program.screen.is_open(t.program.screen.named("film-menu")) && t.wishes() == [videos.Wish.Pause]
+            // Whoever has the window fetches the file.
+            t.click(280, 140)
+            t.press(13)
+            assert t.program.screen.take_films() == ["https://example.com/river.mp4"] && t.program.screen.take_films().is_empty()
+        }?
+    }
+}
+
+test "a video fills the window in front of everything until somebody presses Escape" {
+    provide { Unseen } {
+        play_on(SCREEN, draw_video) { mut t =>
+            t.ready()
+            t.click(232, 140)
+            t.step()
+            assert t.program.screen.is_filled() && t.has_focus("film-fill")
+            assert t.place_of("film") == paint.rect(0.0, 0.0, 400.0, 300.0) && t.place_of("film-play") == paint.rect(0.0, 228.0, 48.0, 48.0)
+            // The button below it is out of reach, and a list opens in front of it.
+            t.click(20, 10)
+            assert t.said() == ""
+            t.click(380, 250)
+            t.step()
+            assert t.place_of("film-menu").bottom() == 272.0 && t.has_focus("film-menu-0")
+            t.press(27)
+            t.step()
+            assert !t.program.screen.is_filled() && t.place_of("film") == paint.rect(0.0, 20.0, 300.0, 168.75)
+            assert !t.program.screen.is_open(t.program.screen.named("film-menu")) && t.program.screen.focus.at == view.NOWHERE
+            t.click(20, 10)
+            assert t.said() == "a"
+        }?
+    }
+}

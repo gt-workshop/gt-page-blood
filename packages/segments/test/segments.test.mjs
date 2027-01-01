@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { after, test } from 'node:test';
 import { build } from '../../../tools/bloodjs/test/build.mjs';
-import { Chance } from '../../../tools/bloodjs/test/chance.mjs';
 import { CHROME, playwright } from '../../../tools/bloodjs/test/chrome.mts';
 import { native } from '../../../tools/bloodjs/test/native.mjs';
+import { Chance } from '../../../tools/bloodjs/test/chance.mts';
 import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
 import { wordsOf } from './dictionary.mjs';
 

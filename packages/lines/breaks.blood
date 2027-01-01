@@ -8,6 +8,9 @@ const INSIDE: u8 = 2
 /// Marks a place where the rules of ICU would end a line.
 priv const BY_RULES: u8 = 4
 
+/// The space in Chinese and Japanese texts, which is as wide as their letters.
+const WIDE_SPACE: u32 = 0x3000
+
 /// Marks the places in the text of a page where a line may end.
 fn Content.mark(mut c: Content) {
     let marks: Vec<u8> = Vec.filled(c.text.len() + 1, 0)
@@ -43,11 +46,13 @@ fn Content.mark(mut c: Content) {
 fn Content.start_at(mut c: Content, at: u64) {
     c.forget_start()
     if at == 0 || at >= c.text.len() { return }
-    if c.marks[at] % 2 == 1 {
+    let first = chars.at(c.text, at)
+    // A hyphen that starts a line stays with the word behind it, but in ASCII Chrome has no such rule.
+    let is_hyphen = first == '-' && chars.at(c.text, at + 1) >= 0x80
+    if c.marks[at] % 2 == 1 && !is_hyphen {
         if segments.short_rest(c.text, at) is .Some(to) { c.keep_whole(at, to) }
         return
     }
-    let first = chars.at(c.text, at)
     // What comes before a letter or a digit changes nothing after it.
     if first < 0x80 && (chars.is_letter(first) || chars.is_digit(first)) { return }
     let to = chars.skip(c.text, at, { c => c != chars.END && !is_break_space(c) })
@@ -60,7 +65,7 @@ fn Content.start_at(mut c: Content, at: u64) {
         c.old_marks.push(c.marks[i])
         if i > at && !chars.is_edge(c.text, i) { continue }
         let now = chars.at(c.text, i)
-        if i > at && now != 0x3000 && last != 0x3000 {
+        if i > at && now != WIDE_SPACE && last != WIDE_SPACE {
             let ends = may_end(before, last, now, false, rules[i - at] != 0)
             c.marks[i] = (c.marks[i] & INSIDE) + (if ends { MAY_END } else { 0 })
         }
@@ -80,11 +85,14 @@ fn Content.forget_start(mut c: Content) {
     for i in 0..c.old_marks.len() { c.marks[c.marked_from + i] = c.old_marks[i] }
     c.old_marks.clear()
 }
+/// Whether the rules of ICU have to decide about a place: beyond Latin, and between a hyphen and an accented letter.
 priv fn has_others(text: str) -> bool {
+    let last: u32 = 0
     let i: u64 = 0
     while i < text.len() {
         let c = chars.at(text, i)
-        if c > 0xff { return true }
+        if c > 0xff || c >= 0x80 && last == '-' { return true }
+        last = c
         i += chars.width(c)
     }
     false
@@ -94,7 +102,8 @@ priv fn has_others(text: str) -> bool {
 @inline
 priv fn may_end(before: u32, last: u32, c: u32, every: bool, by_rules: bool) -> bool {
     if is_break_space(last) { return every || !is_break_space(c) }
-    if last > ' ' && last < 0x7f && c > ' ' && c < 0x7f { return ends_in_ascii(before, last, c) }
+    if every && last == WIDE_SPACE { return true }
+    if last > ' ' && last < 0x7f && c > ' ' && c <= 0x7f { return ends_in_ascii(before, last, c) }
     !is_break_space(c) && ends_elsewhere(last, c, every, by_rules)
 }
 @inline
@@ -110,9 +119,9 @@ priv fn ends_in_ascii(before: u32, last: u32, c: u32) -> bool {
     last is '!' | '"' | '#' | '%' | '&' | ')' | '*' | '+' | ',' | '.' | ':' | ';' | '=' | '>' | '\\' | ']' | '|' | '}' | '~'
 }
 priv fn ends_elsewhere(last: u32, c: u32, every: bool, by_rules: bool) -> bool {
-    if every && (last == 0x3000 || c == 0x3000) { return last == 0x3000 }
+    if every && c == WIDE_SPACE { return false }
     if last < '!' || c < '!' { return false }
-    if last <= 0xff && c <= 0xff { return ends_in_pair(last, c) }
+    if last <= 0xff && c <= 0xff && last != '-' { return ends_in_pair(last, c) }
     if last == 0x2019 && c <= 0xff || c == 0x2019 && last <= 0xff && last != 0x85 { return false }
     by_rules
 }

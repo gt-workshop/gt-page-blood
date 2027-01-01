@@ -4,6 +4,8 @@ namespace doc.native.paper
 pub struct Block {
     /// A number of its own, which stays the same when what is in it changes.
     pub id: u32
+    /// The largest number of anything in it. Nothing in it has a smaller one than the block.
+    last: u32
     pub node: doc.Node
     pub kind: doc.Type
     /// How large it is in the document, and where it starts in the block around it.
@@ -23,8 +25,13 @@ pub struct Block {
     is_exact: bool = false
     /// Whether nobody knows yet where the lines in it are.
     is_guess: bool = false
+    /// How high its text was guessed to be, and whether that or anything in it has changed since it got its height.
+    guessed: f64 = 0.0
+    has_changed: bool = false
     /// The number of its last other height, or of when it turned out where its lines are, as [[Bench.shifts]] counts them.
     shift: u32 = 0
+    /// Whether it has got its size from its own body since it, or anything in it, was changed or guessed.
+    is_sized: bool = false
     /// Whether it is new, or something in it is, and has no height yet.
     has_new: bool = true
     /// Whether nothing of it is shown, as of the tabs that aren't open. It takes no room then.
@@ -35,6 +42,8 @@ pub struct Block {
     pub inside: Vec<Block> = []
     /// The components in its text.
     spans: Vec<Span> = []
+    /// Whether it is a component or has any in it.
+    has_components: bool = false
 }
 
 /// Gives each block and each component in a text a number, and notes what becomes of the components.
@@ -45,13 +54,14 @@ fn Ids.next(mut i: Ids) -> u32 {
 }
 /// The blocks for a node and for all that is in it. Nobody has seen them yet.
 fn Ids.blocks(mut i: Ids, p: doc.Pool, n: doc.Node) -> Block {
-    let kind = p.type_of(n)
-    let b = Block { id: i.next(), node: n, kind, size: p.size(n) }
+    let (kind, id) = (p.type_of(n), i.next())
+    let b = Block { id, last: id, node: n, kind, size: p.size(n) }
     if kind is .MdxComponent { i.news.has_moved = true }
     if kind.is_textblock() { b.spans = i.number(p, [], spans_in(p, n)) }
-    if b.is_whole() { return b }
-    let content = p.content(n)
-    b.inside = [i.blocks(p, p.at(content, k)) for k in 0..content.count()]
+    if !b.is_whole() {
+        let content = p.content(n)
+        b.inside = [i.blocks(p, p.at(content, k)) for k in 0..content.count()]
+    }
     b.count()
     b.seat(p)
     b
@@ -60,40 +70,50 @@ fn Ids.blocks(mut i: Ids, p: doc.Pool, n: doc.Node) -> Block {
 /// Whether there are no other blocks in it.
 pub fn Block.is_whole(b: Block) -> bool { b.kind.is_textblock() || b.kind.is_leaf() }
 
-/// Finds out where each of the blocks in a block starts.
+/// Finds out where each of the blocks in a block starts, and what is in them.
 priv fn Block.count(mut b: Block) {
+    b.last = b.id
+    b.has_components = b.kind is .MdxComponent || !b.spans.is_empty()
+    for one in b.spans { b.last = std.num.max(b.last, one.id) }
     let from: u64 = 0
     for i in 0..b.inside.len() {
         b.inside[i].from = from
         from += b.inside[i].size
+        b.last = std.num.max(b.last, b.inside[i].last)
+        if b.inside[i].has_components { b.has_components = true }
     }
 }
 
 /// Takes in another version of a block. What lives on keeps its number and its place.
 fn Block.follow(mut b: Block, mut ids: Ids, p: doc.Pool, n: doc.Node) {
     if b.node == n { return }
+    b.has_changed = true
     b.node = n
     b.size = p.size(n)
     b.is_exact = false
+    b.is_sized = false
     if b.kind is .MdxComponent { ids.news.changed.push(b.id) }
     if b.kind.is_textblock() { b.spans = ids.number(p, b.spans, spans_in(p, n)) }
-    if b.is_whole() { return }
+    if b.is_whole() { return b.count() }
     b.change_to(mut ids, p, p.content(n))
     if b.inside.any({ c => c.has_new }) { b.has_new = true }
     b.count()
     b.seat(p)
 }
 
+/// Whether the block or component with a number can be in a block, which saves looking into most of a long document.
+fn Block.may_have(b: Block, id: u32) -> bool { b.id <= id && id <= b.last }
 /// Where a block is, counted like the place of the one in which it is looked for.
 pub fn Block.find(b: Block, id: u32) -> Option<paint.Rect> {
     if b.id == id { return .Some(b.at) }
+    if !b.may_have(id) { return .None }
     for c in b.inside { if c.find(id) is .Some(found) { return .Some(found.moved(b.at.x, b.at.y)) } }
     .None
 }
 /// The same for one that somebody can see. What is hidden has no place.
 fn Block.find_shown(b: Block, id: u32) -> Option<paint.Rect> {
     if b.id == id { return .Some(b.at) }
-    if b.is_closed { return .None }
+    if b.is_closed || !b.may_have(id) { return .None }
     for c in b.inside { if !c.is_gone && c.find_shown(id) is .Some(found) { return .Some(found.moved(b.at.x, b.at.y)) } }
     .None
 }

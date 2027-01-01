@@ -52,6 +52,20 @@ export const scenes = [
     },
   },
   {
+    // These are 24.4992 points. The original rounds them to two decimals first, and so to 25 in the end.
+    name: 'a size in a narrow window that is nearly half a point',
+    size: [640, 800],
+    stored: {
+      documents: library({ content: [title(marked('Rivers', 'code'), ' 1')] }),
+    },
+    async play({ clickText, click, capture }) {
+      await clickText('Rivers');
+      await capture('in code');
+      await click('button', 'Increase font size');
+      await capture('a point larger');
+    },
+  },
+  {
     name: 'bold turns on and off for a selection',
     stored: { documents: text() },
     async play({ select, click, capture }) {

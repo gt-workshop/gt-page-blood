@@ -15,10 +15,10 @@ import {
 } from './pages.mjs';
 
 const CSS = `
-  .low { height: 30px }
-  .long { height: 900px }
   .wide { width: 900px; height: 20px }
   .exact { width: 300px; height: 90px }
+  .low { height: 30px }
+  .long { height: 900px }
   .across { overflow-x: auto; overflow-y: hidden }
   .both { width: 300px }
   .hugs { width: fit-content; max-height: 80px; overflow: auto; border: 1px solid; padding: 6px 10px }
@@ -32,7 +32,7 @@ const CSS = `
   .corner { position: absolute; right: 0; bottom: 0; width: 30px; height: 20px }
   .half { width: 50%; height: 10px }
   .bare { scrollbar-width: none }
-  .free { width: auto; height: auto }
+  .free { width: auto; height: auto; font-family: 'Katagami Mono' }
 `;
 const box = (name, classes, ...inside) => [
   named(0, 'div', name, { class: classes }),
@@ -89,11 +89,11 @@ const pull = (from, ...to) => [
   ...to.map((at) => mouse('move', 'list', ...at)),
   mouse('up', 'list', ...to.at(-1)),
 ];
-const field = (rows, given = []) => [
+const field = (rows, classes) => [
   named(0, 'textarea', 'notes', {
+    class: classes,
     given: [
       ['value', Array.from({ length: rows }, (_, i) => `Line ${i}`).join('\n')],
-      ...given,
     ],
   }),
   named(0, 'button', 'after', { text: 'After' }),
@@ -163,8 +163,8 @@ const rooms = () => [
     ...['Meta+a', 'x', 'Enter', 'Enter', 'Enter', 'y', 'Backspace'].map(
       (name) => key(name)
     ),
-    show(field(9, [['class', 'free']])),
-    show(field(1, [['class', 'free']]))
+    show(field(9, 'free')),
+    show(field(1, 'free'))
   ),
 ];
 
@@ -222,7 +222,7 @@ const LOOKS = `
   body { background: #fff }
   .list { flex: none; width: 100px; height: 100px; overflow: auto; border: 1px solid #888; margin: 10px }
   .dark { color-scheme: dark; background: #222 }
-  .in { height: 300px; background: linear-gradient(#cde, #fed) }
+  .in { height: 300px; background: #cde }
   .dark .in { background: #333 }
   .broad { width: 400px }
   .round { border-radius: 12px }
@@ -263,6 +263,14 @@ const looks = () =>
       picture,
       mouse('up', 'down', 60, 60),
       picture,
+      // From the piece over its bar into the list, and only over the bar.
+      ...[
+        [94, 60],
+        [94, 90],
+        [50, 90],
+        [94, 4],
+        [50, 4],
+      ].flatMap(([x, y]) => [mouse('move', 'down', x, y), picture]),
       mouse('move', 'two', 50, 94),
       wheel(33, 0),
       picture,

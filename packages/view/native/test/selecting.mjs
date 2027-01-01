@@ -2,8 +2,10 @@
 //
 // Nobody will notice these differences from Chrome, so no page here shows them:
 // - Chrome ends a paragraph at a part of its text that nobody can select. GT Page has only whole blocks of that kind.
-// - Two clicks below a field that is the last thing on a page take it along with the word before it, and dragging from there goes
-//   on from the end of that word in Chrome, and from behind the field in ours.
+// - Two clicks in a line whose text nobody sees select the end of that line in Chrome, and the word before it in ours.
+// - Two clicks beside a picture or a field that is the first thing in its block also take the end of the line before it in
+//   Chrome. Below a field that is the last thing on a page they take it along with the word before it, and dragging from there
+//   goes on from the end of that word in Chrome, and from behind the field in ours.
 // - Three clicks in an empty line at the end of a text take the line before it in Chrome.
 // - What can only be taken as a whole is in Chrome only so after each second move of a mouse that goes back over it.
 // - Behind a picture right inside of something with `display: contents` is no place for Chrome, and nothing is in a button
@@ -581,7 +583,8 @@ export const sessions = () => [
       ['name', 20, 10],
       ['title', 20, 10],
     ]),
-    edit('SelectAll')
+    edit('SelectAll'),
+    edit('Copy')
   ),
   play(
     'controls that are disabled',
@@ -632,7 +635,36 @@ export const sessions = () => [
       edit('Copy')
     )
   ),
+  ...keeping(),
 ];
+
+/** Lines with these names, and what is in one of them. */
+const linesOf = (names) =>
+  [...names].flatMap((name) => [
+    block(0, 'div', name, `Line ${name}`),
+    part(1, 'b', ` is ${name}.`),
+  ]);
+/** What the program shows after somebody has selected something in the lines from a to e. */
+const NEXT = [
+  ...['abcde', 'abcd', 'abce', 'acde', 'ace', 'ae', 'a', 'xabcde', 'xabce'],
+  ...['axcde', 'abcxe', 'dabce', 'bcdea', 'edcba', 'acbde', 'xyz', 'xbydz'],
+];
+const keeping = () =>
+  NEXT.map((names) =>
+    play(
+      `what stays selected when ${names} take the place of abcde, and back`,
+      linesOf('abcde'),
+      drag([
+        ['b', 20, 10],
+        ['d', 60, 10],
+      ]),
+      show(linesOf(names)),
+      show(linesOf('abcde')),
+      edit('Copy'),
+      edit('SelectAll'),
+      show(linesOf(names))
+    )
+  );
 
 const WORDS = [
   ...['a', 'in', 'word', 'longer', "don't", '3.5', 'example.com', 'x-ray'],
@@ -667,7 +699,8 @@ function parts(r, depth) {
     if (r.chance(0.1)) out.push(part(depth, 'br', ''));
     const tag = r.of(INLINE);
     const given = tag === 'a' && r.chance(0.7) ? [['href', '#x']] : [];
-    const look = r.of(['', '', '', '', 'letter', 'letter', 'hidden', 'gone']);
+    let look = r.of(['', '', '', '', 'letter', 'letter', 'hidden', 'gone']);
+    if (look === 'hidden' && out.at(-1)?.tag === 'br') look = '';
     const text = `${r.of(['', ' '])}${textOf(r, 3)}${r.of(['', ' '])}`;
     out.push(part(depth, tag, text, { class: look, given }));
     if (r.chance(0.15)) out.push(part(depth + 1, 'b', textOf(r, 2)));
@@ -691,7 +724,10 @@ function blocks(r, depth, names) {
     } else if (r.chance(0.1)) {
       out.push(block(depth, 'button', name, textOf(r, 2)));
     } else if (r.chance(0.1)) {
-      out.push(...[thing(r, depth, '')].flat());
+      out.push(
+        block(depth, 'div', name, 'Beside: '),
+        ...[thing(r, depth + 1, 'line')].flat()
+      );
     } else {
       const text =
         tag === 'pre'

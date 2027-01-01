@@ -444,6 +444,15 @@ function partsOf(r, kinds, text, look, depth = 0) {
   return parts;
 }
 
+const widthOfSpace = ({ family, size, spacing }) =>
+  size * (family ? 0.625 : 0.25) + Math.max(spacing, 0);
+const widestSpace = (look, parts) =>
+  Math.max(
+    ...[look, ...parts.flatMap(({ open }) => open?.look ?? [])].map(
+      widthOfSpace
+    )
+  );
+
 /** A paragraph: its width, the rules for all of it, its look, its parts, and what is asked about it. */
 export function paragraphOf(r, kinds = ALL) {
   const look = lookOf(r, kinds);
@@ -463,7 +472,7 @@ export function paragraphOf(r, kinds = ALL) {
         [1, 'pretty'],
       ]);
   // Only texts of a few lines are balanced.
-  const width =
+  const wanted =
     balance !== 'auto' && r.chance(0.8)
       ? (length * look.size * 0.5) / r.between(1.2, 7)
       : r.mostly([
@@ -472,6 +481,11 @@ export function paragraphOf(r, kinds = ALL) {
           [5, r.between(200, 800)],
           [1, r.of([680, 720, 240])],
         ]);
+  // Where somebody writes, Chrome leaves a line empty behind a space at the
+  // start of a paragraph that is narrower than this space. None of ours is.
+  const width = kinds.moves
+    ? Math.max(wanted, widestSpace(look, parts))
+    : wanted;
   const questions = [];
   for (let n = 0; n < 6; n++)
     questions.push({

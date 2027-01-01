@@ -32,18 +32,25 @@ fn Writer.act(mut w: Writer, kind: str, at: Pointer) {
     let page = w.page()
     let outcome = match kind {
         "down" => w.hands.push(mut page, mut w.pool, before, at)
-        "move" => w.hands.pull(mut page, mut w.pool, before, at)
+        "beside" => {
+            w.beside = .Some(at)
+            Outcome.Nothing
+        }
+        "move" => if w.beside is .Some(from) && !w.hands.is_pressing() {
+            w.hands.pull_from_beside(mut page, w.pool, before, at, from)
+        } else { w.hands.pull(mut page, mut w.pool, before, at) }
         "up" => w.hands.let_go(mut page, mut w.pool, before, at, true)
         "menu" => w.hands.push_menu(mut page, w.pool, before, at)
-        "out" => if w.hands.dragged is .Some(dragged) { move_out(mut w.pool, before, dragged) } else { Outcome.Nothing }
+        "out" => w.hands.move_out(mut w.pool, before)
         _ => w.hands.drop(mut page, mut w.pool, before, at)
     }
     let .Edit(tr) = move outcome else { return }
     w.state.apply(mut w.pool, mut tr, 0)
     w.hands.follow(w.pool, before, w.shown())
 }
-priv fn pointed(text: str, selection: str, steps: str) -> str {
+priv fn pointed(text: str, selection: str, steps: str, system: typing.System = .Mac) -> str {
     let w = writer(text, selection)
+    w.hands.system = system
     w.point(steps)
     w.selected()
 }
@@ -75,19 +82,32 @@ test "what is selected can be dragged after a moment, and copied with Option or 
     w.point("down:12,5 move:16,5~200 drop:52,25")
     assert w.text() == "two|threeone "
     assert w.selected() == "11-15"
-    let other = writer("one two|three", "1-5")
-    let key = if std.os.target() is .MacOs { "Alt" } else { "Control" }
-    other.point("down:12,5 move:16,5~200 drop:52,25+$key")
-    assert other.text() == "one two|threeone "
+    for (system, key) in [(typing.System.Mac, "Alt"), (.Windows, "Control"), (.Linux, "Control")] {
+        let other = writer("one two|three", "1-5")
+        other.hands.system = system
+        other.point("down:12,5 move:16,5~200 drop:52,25+$key")
+        assert other.text() == "one two|threeone "
+    }
+}
+test "what is selected can be dragged at once, except on a Mac" {
+    for (system, ms, now) in [(typing.System.Mac, 100u32, "one two|three"), (.Windows, 0, "two|threeone "), (.Linux, 0, "two|threeone ")] {
+        let w = writer("one two|three", "1-5")
+        w.hands.system = system
+        w.point("down:12,5 move:16,5~$ms drop:52,25")
+        assert w.text() == now
+    }
 }
 test "what was dragged into a field beside the document goes, on a Mac with a space beside it" {
     for (selection, x, now, on_mac) in [
         ("5-10", "52", "one  runs", "one runs"), ("1-4", "12", " river runs", "river runs"), ("5-11", "52", "one runs", "one runs")
         ("2-4", "22", "o river runs", "oriver runs")
     ] {
-        let w = writer("one river runs", selection)
-        w.point("down:$x,5 move:$x,9~200 out:0,0")
-        assert w.text() == if std.os.target() is .MacOs { on_mac } else { now }
+        for system in [typing.System.Mac, .Windows, .Linux] {
+            let w = writer("one river runs", selection)
+            w.hands.system = system
+            w.point("down:$x,5 move:$x,9~200 out:0,0")
+            assert w.text() == if system is .Mac { on_mac } else { now }
+        }
     }
 }
 test "a picture that somebody drags is found again after others have deleted most of the text before it" {
@@ -96,6 +116,19 @@ test "a picture that somebody drags is found again after others have deleted mos
     w.compose("cut@1-9")
     w.point("drop:0,5")
     assert w.text() == "*|three"
+}
+test "a picture goes along that somebody has pressed when others take out text before it, and nothing else when it is gone" {
+    let w = writer("one|{image}|é two", "1")
+    w.point("down:12,25")
+    // The place where the picture was is in the middle of a letter now.
+    w.compose("cut@1-4")
+    w.point("move:17,25 drop:150,95")
+    assert w.text() == "|é two|*"
+    let other = writer("one|{image}|é two", "1")
+    other.point("down:12,25")
+    other.compose("cut@4-6")
+    other.point("move:17,25 drop:150,95")
+    assert other.text() == "one|é two"
 }
 test "the mouse goes on after others have deleted the place where it went down" {
     let w = writer("one two three|four five", "16-20")
@@ -138,6 +171,37 @@ test "where nothing can be dragged, a press on what is selected starts a new sel
         assert w.selected() == now
     }
 }
+test "a press right of the middle beside the document selects in it, once the mouse has been at the place closest to it" {
+    let text = "one two|three four|five"
+    for (steps, now) in [
+        ("move:150,5", "8"), ("move:150,5 move:32,5 up:32,5", "8-4"), ("move:190,5 move:150,5 move:32,25", "8-13")
+        // The cursor only goes along until then.
+        ("move:150,25", "20"), ("move:150,25 move:32,25 up:32,25", "13"), ("move:32,45 move:150,5 move:32,45", "8-25")
+    ] { std.test.assert_eq_str(steps, pointed(text, "3", "beside:230,5 $steps"), now) }
+    assert pointed(text, "3", "beside:-20,5 move:32,5 move:5,5 move:32,5 up:32,5") == "3"
+}
+test "Chrome goes on beside the document with what is closest to the mouse, but above it with its start, except on Windows" {
+    for (steps, usual, on_windows) in [
+        ("move:-20,5", "20-1", "20-1"), ("move:230,45", "20-26", "20-26"), ("move:42,-30", "20-1", "20-5"), ("move:42,1100", "20-26", "20-26")
+    ] {
+        for system in [typing.System.Mac, .Linux, .Windows] {
+            let w = writer("one two|three four|five", "3")
+            w.hands.system = system
+            w.point("beside:230,25 move:150,25 $steps")
+            std.test.assert_eq_str("$steps on $system", w.selected(), if system is .Windows { on_windows } else { usual })
+        }
+    }
+}
+test "where nobody can write, the mouse selects from the place closest to a press beside the document, on both sides" {
+    for (steps, now) in [
+        ("beside:-20,5 move:32,25 up:32,25", "1-13"), ("beside:-20,5 move:-20,45", "1-22"), ("beside:230,5 move:32,25 move:32,5", "8-4")
+    ] {
+        let w = writer("one two|three four|five", "3")
+        w.can_write = false
+        w.point(steps)
+        std.test.assert_eq_str(steps, w.selected(), now)
+    }
+}
 test "Option selects the text of a link, which can't be dragged then" {
     let steps = "down:12,5+Alt move:16,5+Alt~200 move:42,5+Alt move:72,5+Alt up:72,5+Alt"
     assert pointed("<one two> three", "1-9", steps) == "5-8"
@@ -177,12 +241,25 @@ test "a mouse that jumps away from a picture selects up to there first, and drag
         assert w.text() == "one|two|*"
     }
 }
-test "Command selects the node around the text" {
-    assert pointed("one|two", "1", "down:12,25+Meta up:12,25+Meta") == "node 5"
+test "Command selects the node around the text on a Mac, and Control elsewhere" {
+    for (system, key) in [(typing.System.Mac, "Meta"), (.Windows, "Control"), (.Linux, "Control")] {
+        for held in ["Meta", "Control"] {
+            let w = writer("one|two", "1")
+            w.hands.system = system
+            w.point("down:12,25+$held up:12,25+$held")
+            assert w.selected() == (if held == key { "node 5" } else { "7" })
+        }
+    }
 }
 test "the context menu takes the word, unless it is on what is selected" {
     assert pointed("one two three", "1", "menu:52,5") == "5-8"
     assert pointed("one two three", "4-7", "menu:52,5") == "4-7"
+}
+test "on Windows and Linux, the context menu only puts the cursor there" {
+    for system in [typing.System.Windows, .Linux] {
+        assert pointed("one two three", "1", "menu:52,5", system) == "6"
+        assert pointed("one two three", "4-7", "menu:52,5", system) == "4-7"
+    }
 }
 test "at the end of a block, the context menu takes what is up to the next text that can be seen" {
     assert pointed("a|b", "4", "menu:52,5") == "2-4"

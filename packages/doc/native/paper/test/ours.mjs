@@ -1,6 +1,6 @@
-// Asks the trial program where the parts of documents go.
+// Asks the trial program where the parts of documents go, and for pictures of them.
 import { execFile, execFileSync } from 'node:child_process';
-import { copyFileSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -10,10 +10,7 @@ import { app, SHEETS } from './chrome.mjs';
 /** Builds the program, and puts the fonts and styles of the app beside it. */
 export function build() {
   const dir = mkdtempSync(join(tmpdir(), 'paper-'));
-  const fonts = join(app, 'public/fonts');
-  for (const name of readdirSync(fonts))
-    if (name.endsWith('.woff2'))
-      copyFileSync(join(fonts, name), join(dir, name));
+  cpSync(join(app, 'public/fonts'), join(dir, 'fonts'), { recursive: true });
   for (const [name, css] of SHEETS) writeFileSync(join(dir, name), css);
   const program = join(dir, 'trial');
   const args = ['build', 'doc.native.paper.trial.main', '-o', program];

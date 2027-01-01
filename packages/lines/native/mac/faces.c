@@ -132,6 +132,7 @@ uint64_t lines_face(
   };
   Face *face = font ? face_of(font, &like) : NULL;
   if (face) face->makes_wide_space = is_tabular && !glyph_of(font, 0x3000);
+  if (face) face->is_leaned = is_italic && !(CTFontGetSymbolicTraits(font) & kCTFontTraitItalic);
   if (font) CFRelease(font);
   if (whole) CFRelease(whole);
   if (heavy) CFRelease(heavy);
@@ -184,13 +185,17 @@ void lines_sizes(uint64_t handle, double *out, size_t count) {
   out[12] = width_of(font, glyph_of(font, ' ')) * zoom;
 }
 
-// The name by which the system knows the font. Gives its length, and only writes it when there is room.
+// The name by which the system knows the font, and what its letters are made into: `Ayuthaya#bold,slant`. Gives its length, and
+// only writes it when there is room.
 uint64_t lines_name(uint64_t handle, uint8_t *out, size_t room) {
   Face *face = (Face *)(uintptr_t)handle;
   CFStringRef name = face ? CTFontCopyPostScriptName(face->font) : NULL;
   if (!name) return 0;
+  const char *made = face->is_thickened ? face->is_leaned ? "#bold,slant" : "#bold" : face->is_leaned ? "#slant" : "";
+  CFStringRef whole = CFStringCreateWithFormat(NULL, NULL, CFSTR("%@%s"), name, made);
   CFIndex used = 0;
-  CFStringGetBytes(name, CFRangeMake(0, CFStringGetLength(name)), kCFStringEncodingUTF8, 0, false, out, (CFIndex)room, &used);
+  CFStringGetBytes(whole, CFRangeMake(0, CFStringGetLength(whole)), kCFStringEncodingUTF8, 0, false, out, (CFIndex)room, &used);
+  CFRelease(whole);
   CFRelease(name);
   return (uint64_t)used;
 }

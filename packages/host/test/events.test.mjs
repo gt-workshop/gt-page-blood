@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { build } from '../../../tools/bloodjs/test/build.mjs';
+import { Chance } from '../../../tools/bloodjs/test/chance.mts';
 import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
 
 const { checked, fast } = await build(
@@ -31,11 +32,7 @@ function original(stream) {
 
 test('events are read as in the original', () => {
   const seed = seedOr(1);
-  let state = seed;
-  const below = (n) => {
-    state = (state * 48271) % 2147483647;
-    return state % n;
-  };
+  const c = new Chance(seed);
   const pieces = [
     'data:',
     'data: ',
@@ -53,14 +50,13 @@ test('events are read as in the original', () => {
     '😀',
   ];
   for (let round = 0; round < 3000; round += 1) {
-    const stream = Array.from(
-      { length: below(30) },
-      () => pieces[below(pieces.length)]
+    const stream = Array.from({ length: c.below(30) }, () =>
+      c.pick(pieces)
     ).join('');
     const characters = [...stream];
     const parts = [];
     while (characters.length)
-      parts.push(characters.splice(0, 1 + below(6)).join(''));
+      parts.push(characters.splice(0, 1 + c.below(6)).join(''));
     for (const { read } of [checked, fast])
       assert.deepEqual(
         read(parts),
