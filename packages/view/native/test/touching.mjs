@@ -32,6 +32,8 @@ export class Fingers {
     if (what === 'up') this.#down.delete(finger);
     await this.#send(TYPES[what], [{ id: finger, x, y }]);
   }
+  /** How far their time is ahead of Chrome's, which decides how far something has slid. A finger doesn't wait for its own. */
+  ahead = () => Math.max(0, this.#now - Date.now());
   /** Takes away those that are still there. */
   async leave() {
     if (this.#down.size > 0) await this.#send('touchCancel', []);

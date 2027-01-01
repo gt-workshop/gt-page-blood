@@ -1,0 +1,100 @@
+/// What Windows reads in a range: the texts with the end of a line between two paragraphs.
+namespace access.texts
+
+/// A text that was read, with the place from which each part of it comes.
+priv struct Read { text: str = "", parts: Vec<Source> = [] }
+@derive(Copy)
+priv struct Source { at: u64, place: Place }
+
+/// What somebody reads in a range, or the first `most` units of UTF-16 of it. No end of a line stands where one has ended already,
+/// and none between the dot of a list item and its text.
+pub fn Texts.read(t: Texts, r: Range, most: Option<u64> = .None) -> str { t.read_parts(r, most).text }
+
+priv fn Texts.read_parts(t: Texts, r: Range, most: Option<u64>) -> Read {
+    let (out, left) = (Read {}, most ?? 0xFFFF_FFFF_FFFF)
+    let (at, to) = (t.place_of(r.from), t.place_of(r.to))
+    // Whether there was more than space, whether another paragraph has begun since then, and whether the line has ended already.
+    let (has_words, is_due, has_ended, is_first) = (false, false, false, true)
+    while left > 0 {
+        let p = at.piece
+        if !(t.kind(p.thing) is .Nothing) {
+            let is_white = t.is_white(p)
+            if !is_white {
+                if !has_words && !is_first { is_due = t.begins_another(p) }
+                if is_due && !has_ended { out.text.push("\n"); left -= 1 }
+                has_words = true
+                is_due = false
+            }
+            let end = if p == to.piece { to.at } else { p.in_line.to }
+            if end > at.at {
+                let text = t.words(p.thing)[at.at..end]
+                let count = std.num.min(chars.units(text), left)
+                out.parts.push(Source { at: out.text.len(), place: at })
+                out.text.push(text[0..chars.units_after(text, 0, count)])
+                left -= count
+                has_ended = t.is_break(p) || has_ended && is_white
+            }
+            is_first = false
+        }
+        if p == to.piece { break }
+        let next = if t.next(p) is .Some(it) { it.0 } else { t.piece(t.after(p.thing) ?? break, 0, false) }
+        is_due = is_due || has_words && !(t.live.thing(p.thing).role is .ListMarker) && t.begins_another(next)
+        at = next.start()
+    }
+    // There can be nothing between two places but the end of a paragraph.
+    if is_due && has_words && out.text.is_empty() && left > 0 { out.text.push("\n") }
+    out
+}
+/// Whether another paragraph begins with a piece. The lines of a simple field are parts of one.
+priv fn Texts.begins_another(t: Texts, p: Piece) -> bool { (p.in_line.from == 0 || !t.is_field(p.thing)) && t.starts_paragraph(p) }
+
+/// What somebody looks for in a text.
+pub struct Wanted {
+    pub words: str
+    /// Whether the last place counts and not the first one, and whether large letters are the same as small ones.
+    pub is_back: bool = false
+    pub at_any_case: bool = false
+}
+
+/// The place in a range where something is written. What a range reads for a button with an icon doesn't count.
+pub fn Texts.search(t: Texts, r: Range, wanted: Wanted) -> Option<Range> {
+    let all = t.read_parts(r, .None)
+    let (text, part) = (all.text.clone(), wanted.words.clone())
+    // Where small letters have another length than large ones, only the same ones are found.
+    if wanted.at_any_case && text.lower().len() == text.len() { text = text.lower(); part = part.lower() }
+    let (found, at): (Option<u64>, u64) = (.None, 0)
+    while chars.find(text, part, at) is .Some(i) {
+        found = .Some(i)
+        if !wanted.is_back { break }
+        at = i + chars.width(chars.at(text, i))
+    }
+    let from = found?
+    .Some(t.range_of((t.source_of(all, from, false)?, t.source_of(all, from + part.len(), true)?)))
+}
+/// Where the letter at a place of what was read comes from, or the one before it.
+priv fn Texts.source_of(t: Texts, all: Read, at: u64, is_end: bool) -> Option<Place> {
+    let out: Option<Source> = .None
+    for one in all.parts { if one.at < at || !is_end && one.at == at { out = .Some(one) } }
+    let it = out?
+    .Some(Place { at: std.num.min(it.place.at + at - it.at, it.place.piece.in_line.to), ..it.place })
+}
+
+/// What each line of each text has of a range, in order. Something without a text has a part too.
+pub fn Texts.pieces_of(t: Texts, r: Range) -> Vec<Part> {
+    let out: Vec<Part> = []
+    let (at, to) = (t.place_of(r.from), t.place_of(r.to))
+    loop {
+        let p = at.piece
+        let end = if p == to.piece { to.at } else { p.in_line.to }
+        if !(t.kind(p.thing) is .Nothing) { out.push(Part { thing: p.thing, from: at.at, to: std.num.max(at.at, end) }) }
+        if p == to.piece { return out }
+        at = (if t.next(p) is .Some(it) { it.0 } else { t.piece(t.after(p.thing) ?? return out, 0, false) }).start()
+    }
+}
+
+/// The innermost thing that holds two others, or is one of them. [[view.NOWHERE]] for the window.
+pub fn Texts.around_both(t: Texts, a: u32, b: u32) -> u32 {
+    let up = a
+    while up != view.NOWHERE && !t.is_in(b, up) { up = t.live.parent(up) }
+    up
+}

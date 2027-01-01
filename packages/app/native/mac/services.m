@@ -1,5 +1,5 @@
 // What the system does with the text of the window for other programs, which get what is selected and may give something back, and
-// for the dictionary, which wants to know where somebody has looked something up. As in Chromium's render_widget_host_view_cocoa.mm.
+// for the dictionary, which wants to know what somebody has looked up. As in Chromium's render_widget_host_view_cocoa.mm.
 // All of it belongs to the main thread.
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <objc/runtime.h>
@@ -7,8 +7,12 @@
 
 // In `ui`: has the program answer an event of this kind before it returns, and says whether that was possible.
 bool blood_mac_ask(uint64_t window, uint32_t kind);
-// What packages/page/native/resizing.blood calls it too.
-enum { WANTS_SELECTED = 1001 };
+// What packages/page/native/resizing.blood calls them too.
+enum { WANTS_SELECTED = 1001, WANTS_AROUND = 1003 };
+
+// The view that `ui` draws in, which hears what somebody types.
+@interface UiMetalView : NSView <NSTextInputClient>
+@end
 
 // It is behind the view that `ui` draws in, and hears what that has no use for.
 @interface GTServices : NSResponder <NSServicesMenuRequestor>
@@ -17,6 +21,9 @@ enum { WANTS_SELECTED = 1001 };
 @property (nonatomic) BOOL hasText, takesText;
 // The answer to WANTS_SELECTED.
 @property (nonatomic, copy) NSString *selected;
+// The answer to WANTS_AROUND: a text, and the part of it that is selected.
+@property (nonatomic, copy) NSString *around;
+@property (nonatomic) NSRange chosen;
 // What another program has given back, and where somebody has looked something up, until the program takes it.
 @property (nonatomic, copy) NSData *returned;
 @property (nonatomic, copy) NSValue *place;
@@ -31,6 +38,21 @@ static UTType *type_for(NSString *name) {
     return type ? type : [UTType typeWithTag:name tagClass:@"com.apple.nspboard-type" conformingToType:nil];
 }
 static BOOL is_text(NSString *name) { return [type_for(name) isEqual:UTTypeUTF8PlainText]; }
+
+// The view while the dictionary looks for the word at the cursor. It asks what input methods ask too. `ui` has nothing for them but
+// what they haven't finished, which is all that they need, and Chromium has the text around the cursor for both.
+@interface GTAskedView : UiMetalView
+@end
+@implementation GTAskedView
+- (GTServices *)services { return (GTServices *)self.nextResponder; }
+- (NSRange)selectedRange { return self.services.around ? self.services.chosen : NSMakeRange(NSNotFound, 0); }
+- (NSAttributedString *)attributedSubstringForProposedRange:(NSRange)range actualRange:(NSRangePointer)actual {
+    NSString *all = self.services.around;
+    NSRange part = NSIntersectionRange(range, NSMakeRange(0, all.length));
+    if (actual) *actual = part.length ? part : NSMakeRange(NSNotFound, 0);
+    return part.length ? [[NSAttributedString alloc] initWithString:[all substringWithRange:part]] : nil;
+}
+@end
 
 @implementation GTServices
 // Each of them wants something, gives something, or both. Nothing stands for what it doesn't do.
@@ -71,6 +93,22 @@ static BOOL is_text(NSString *name) { return [type_for(name) isEqual:UTTypeUTF8P
     BOOL is_wanted = [NSUserDefaults.standardUserDefaults integerForKey:@"com.apple.trackpad.forceClick"] == 1;
     if (event.stage == 2 && is_wanted) [self quickLookWithEvent:event];
 }
+// Control+Command+D while the pointer is hidden, as it is after typing. With the pointer there it is a tap with three fingers. All
+// questions of the dictionary come before this returns. While an input method is at work, nothing happens in Chrome either.
+- (void)quickLookPreviewItems:(id)sender {
+    UiMetalView *page = (UiMetalView *)gt_app_page(self.number);
+    if (page.hasMarkedText) return;
+    self.around = nil;
+    blood_mac_ask(self.number, WANTS_AROUND);
+    Class usual = object_getClass(page);
+    object_setClass(page, GTAskedView.class);
+    @try {
+        [self.nextResponder tryToPerform:_cmd with:sender];
+    } @finally {
+        object_setClass(page, usual);
+        self.around = nil;
+    }
+}
 - (void)stopSpeaking:(id)sender { gt_app_stop_speaking(sender); }
 @end
 
@@ -92,6 +130,11 @@ void gt_app_serve(uint64_t number, bool has_text, bool takes_text) {
     own.takesText = takes_text;
 }
 void gt_app_give(uint64_t number, const uint8_t *text, size_t size) { services_of(number).selected = gt_app_text(text, size); }
+void gt_app_surround(uint64_t number, const uint8_t *text, size_t size, uint64_t from, uint64_t to) {
+    GTServices *own = services_of(number);
+    own.around = gt_app_text(text, size);
+    own.chosen = NSMakeRange(gt_app_text(text, from).length, gt_app_text(text + from, to - from).length);
+}
 
 int64_t gt_app_returned(uint64_t number) {
     NSData *text = services_of(number).returned;

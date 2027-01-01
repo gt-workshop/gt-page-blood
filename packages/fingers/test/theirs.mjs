@@ -39,7 +39,8 @@ export class Theirs {
     this.devtools.send('Input.dispatchTouchEvent', {
       type: { down: 'touchStart', move: 'touchMove', up: 'touchEnd' }[change],
       touchPoints: [{ id, x, y }],
-      timestamp: at / 1000,
+      // Chrome leaves out what is less than a microsecond, and a number of seconds can be a bit less than it should be.
+      timestamp: (at + 0.0005) / 1000,
     });
   /** How far the page is scrolled, once it knows what the last finger did, or once nothing slides any more. */
   scrolled = (until) =>
