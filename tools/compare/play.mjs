@@ -260,10 +260,13 @@ export async function play(
   return { captures, failure };
 }
 
-/** What changes the scripts on their way. Scenes of the app have their settings from the build. */
+/**
+ * What changes the scripts on their way, so that Google knows both versions or neither. Scenes of the app have their
+ * settings from the build.
+ */
 function changeFor({ app, google }) {
-  if (google === false) return unset;
-  return google && !app && configure;
+  if (app) return google === false && unset;
+  return google ? configure : unset;
 }
 
 /** Puts documents and settings into the browser before the app opens. */

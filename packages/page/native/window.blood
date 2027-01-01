@@ -1,0 +1,92 @@
+/// GT Page in a window. Whoever opens one lets [[work]] run beside it and provides the computer's services to both:
+///
+/// ```blood
+/// let window = page.native.open(page.native.Opening { resources: folder })?
+/// while window.is_open() { for event in window.step(1000.0) { .. } }
+/// ```
+namespace page.native
+
+pub struct Window {
+    priv program: view.native.Program<page.State, page.Msg, page.Job>
+    priv opening: Opening
+}
+
+/// How a window opens.
+pub struct Opening {
+    /// The folder with the stylesheets, the fonts and the pictures, as `apps/native/build/resources.ts` writes it.
+    pub resources: str
+    /// In points, without the frame around it.
+    pub width: f64 = 1380.0
+    pub height: f64 = 872.0
+    /// A window that nobody sees.
+    pub is_hidden: bool = false
+    /// Without the accounts and the editors that someone added.
+    pub is_safe: bool = false
+    pub versions: page.frame.Versions = .{}
+}
+@derive(Eq, Show)
+pub enum NotOpened {
+    /// The system has no window for the app.
+    NoWindow
+    /// The stylesheets aren't there, or one of them says something that nobody here knows.
+    NoStyles { problem: str }
+}
+
+/// What the window is called until there is a document.
+priv const NAME: str = "GT Page"
+
+/// Opens the window, which is empty until the first step.
+pub fn open(move o: Opening) -> Window needs { host.Settings, Shell, std.sys.Fs, ui.WindowHost } fails { NotOpened } {
+    let sheet = read_styles(o.resources)?
+    let window = paint.native.open(paint.native.Opening {
+        title: NAME, width: o.width, height: o.height, fonts: sheet.fonts.clone(), folder: o.resources.clone(), is_hidden: o.is_hidden
+    }) ?? fail .NoWindow
+    let app = view.native.App<page.State, page.Msg, page.Job> { draw: page.draw, on: page.on }
+    let program = view.native.Program.new(app, first_state(o, o.width), move window, move sheet, [name.clone() for name in FAMILIES])
+    program.send(.Start)
+    Window { program: move program, opening: move o }
+}
+/// What GT Page knows when somebody opens it.
+priv fn first_state(o: Opening, width: f64) -> page.State needs { host.Settings, Shell } {
+    let s = page.start(width, o.is_safe)
+    s.platform = match std.os.target() { .MacOs => .Mac, .Windows => .Windows, _ => .Other }
+    s.frame.settings.versions = o.versions.clone()
+    Shell.equip(mut s)
+    s
+}
+
+pub fn Window.is_open(w: Window) -> bool { w.program.is_open() }
+pub fn Window.close(mut w: Window) needs { access.native.System, ui.WindowHost } { w.program.close() }
+/// Tells GT Page that something has happened, which it hears at the next step.
+pub fn Window.send(mut w: Window, move msg: page.Msg) { w.program.send(move msg) }
+/// Whether something would be lost if the window closed now.
+pub fn Window.can_lose(w: Window) -> bool { w.program.can_lose() }
+/// Begins again in the same window, as if someone had just opened it.
+pub fn Window.start_over(mut w: Window, is_safe: bool) needs { Errands, host.Settings, Shell } {
+    w.opening.is_safe = is_safe
+    let width = w.program.screen.size().width
+    w.program.start_over(first_state(w.opening, width))
+    w.program.send(.Start)
+    w.hand_over()
+}
+
+/// Shows what has changed, and waits until something happens, but not longer than `most` milliseconds. It gives the events
+/// that the app around the window has to decide about, such as that somebody wants to close it.
+pub fn Window.step(mut w: Window, most: f64) -> Vec<ui.engine.HostEvent>
+    needs { Errands, access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    for done in move Errands.take() { w.program.done(done.number, move done.msg) }
+    let others = w.program.step(most) { move ask, mut desk, mut screen => answer(move ask, mut desk, mut screen) }
+    w.hand_over()
+    others
+}
+/// Writes a picture of the window into a file, as a PNG. Says whether that worked.
+pub fn Window.keep_picture(w: Window, path: str) -> bool needs { ui.WindowHost } { w.program.screen.window.ui.screenshot(path) }
+/// Lets the tasks do what GT Page has asked for.
+priv fn Window.hand_over(mut w: Window) needs { Errands } {
+    for errand in move w.program.errands() {
+        match move errand {
+            .Begin { number, job } => Errands.begin(number, move job)
+            .Stop(number) => Errands.stop(number)
+        }
+    }
+}
