@@ -6,6 +6,7 @@
 // - Home and End in a field first scroll what is around it.
 // - A radio button is a circle that somebody can only press inside. In Chrome its corners belong to it.
 // - Where the program takes back what somebody writes, an element around the field hears that it is gone again.
+// - The program never selects what is in a field, which scrolls nothing in Chrome, and text areas show all of their text.
 import { randomFrom } from '../../../lines/native/test/paragraphs.mjs';
 import { ask, click, key, mouse, named, session, show } from './pages.mjs';
 

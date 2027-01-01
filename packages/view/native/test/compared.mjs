@@ -67,8 +67,8 @@ export function nameOf(step) {
 }
 
 /**
- * Plays every session, and gives how many steps were the same and the first difference of each. `isKnown` says whether a
- * difference is one that we have decided to keep.
+ * Plays every session, and gives how many steps were the same and the first difference of each. `isKnown` says whether we
+ * know a difference already. The session ends there as well, because all that follows can come from it.
  */
 export async function compare(
   sessions,
@@ -87,10 +87,11 @@ export async function compare(
         // From the only stop of a page Tab comes back to it in Chrome, and never leaves it in the window of an app.
         if (seen.isOut && seen.focus === focus) return false;
         focus = seen.focus;
-        different = differences(seen, ours[n][i]).filter(
-          (what) => !isKnown(what, session.steps[i], seen, ours[n][i])
+        const all = differences(seen, ours[n][i]);
+        different = all.filter(
+          (what) => !isKnown(what, session.steps[i], seen)
         );
-        return different.length === 0;
+        return all.length === 0;
       });
       found.sessions++;
       found.steps += theirs.length;
