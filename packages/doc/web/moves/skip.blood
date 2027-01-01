@@ -1,0 +1,114 @@
+/// Moving the cursor out of the way of elements that stand for nothing in the document. Beside them, browsers move it wrong.
+namespace doc.web
+
+/// Sees to it that the cursor isn't right before or after such elements when it moves that way. Says that the browser
+/// still has to move it.
+pub fn View.skip_ignored(v: View, way: doc.Side) -> bool {
+    let ends = v.read_ends()
+    let .Some(n) = ends.focus else { return false }
+    let from = Spot { node: n, offset: ends.focus_offset }
+    let found = if way is .Before { v.skip_back(from) } else { v.skip_on(from) }
+    if found is .Some(spot) { v.move_focus(spot) }
+    false
+}
+
+/// Whether a node of the page stands for nothing. The last `br` in a block doesn't count when the cursor moves on.
+priv fn is_ignorable(n: js.Node, way: doc.Side) -> bool {
+    let .Some(t) = part_of(n) else { return n.is_element() && n.is_fixed() }
+    t.size() == 0 && (way is .Before || n.next() is .Some(_) || n.tag() != "br")
+}
+/// Whether the innermost node of the document around a node of the page is a block.
+priv fn is_in_block(n: js.Node) -> bool {
+    let at = n
+    loop {
+        if part_of(at) is .Some(t) { return t.is_block() }
+        let .Some(around) = at.parent() else { return false }
+        at = around
+    }
+}
+
+priv fn View.skip_back(v: View, from: Spot) -> Option<Spot> {
+    let at = from
+    let found: Option<Spot> = .None
+    // Firefox does odd things when something that can't be edited is right behind the cursor.
+    let is_before_fixed = browser().firefox && at.node.is_element() && at.node.at(at.offset) is .Some(n)
+        && is_ignorable(n, .Before)
+    loop {
+        if at.offset > 0 {
+            if !at.node.is_element() { break }
+            let .Some(before) = at.node.at(at.offset - 1) else { break }
+            if is_ignorable(before, .Before) {
+                at = Spot { node: at.node, offset: at.offset - 1 }
+                found = .Some(at)
+            } else if before.is_text() {
+                at = Spot { node: before, offset: length(before) }
+            } else { break }
+            continue
+        }
+        if is_in_block(at.node) { break }
+        let before = at.node.before()
+        while before is .Some(n) && is_ignorable(n, .Before) {
+            found = place_of(n, 0)
+            before = n.before()
+        }
+        if before is .Some(n) { at = Spot { node: n, offset: length(n) } } else {
+            let .Some(around) = at.node.parent() else { break }
+            at = Spot { node: around, offset: 0 }
+            if around.same(v.dom()) { break }
+        }
+    }
+    if is_before_fixed { .Some(at) } else { found }
+}
+priv fn View.skip_on(v: View, from: Spot) -> Option<Spot> {
+    let at = from
+    let size = length(at.node)
+    let found: Option<Spot> = .None
+    loop {
+        if at.offset < size {
+            if !at.node.is_element() { break }
+            let .Some(after) = at.node.at(at.offset) else { break }
+            if !is_ignorable(after, .After) { break }
+            at = Spot { node: at.node, offset: at.offset + 1 }
+            found = .Some(at)
+            continue
+        }
+        if is_in_block(at.node) { break }
+        let after = at.node.next()
+        while after is .Some(n) && is_ignorable(n, .After) {
+            found = place_of(n, 1)
+            after = n.next()
+        }
+        if after is .Some(n) {
+            at = Spot { node: n, offset: 0 }
+            size = length(n)
+        } else {
+            let .Some(around) = at.node.parent() else { break }
+            if around.same(v.dom()) { break }
+            at = Spot { node: around, offset: 0 }
+            size = 0
+        }
+    }
+    found
+}
+/// The place before a node, or after it with 1.
+priv fn place_of(n: js.Node, after: u64) -> Option<Spot> { .Some(Spot { node: n.parent()?, offset: n.index() + after }) }
+
+/// Moves the end of the selection that the keys move to another place that looks the same.
+priv fn View.move_focus(v: View, to: Spot) {
+    let spot = to
+    if !spot.node.is_text() {
+        if text_after(spot) is .Some(text) { spot = Spot { node: text, offset: 0 } }
+            else if text_before(spot) is .Some(text) { spot = Spot { node: text, offset: length(text) } }
+    }
+    let .Some(page) = js.selection() else { return }
+    let ends = v.read_ends()
+    if ends.is_empty() { page.collapse(spot.node, spot.offset) } else if ends.anchor is .Some(anchor) {
+        page.collapse(anchor, ends.anchor_offset)
+        page.extend(spot.node, spot.offset)
+    }
+    v.accept_selection(v.read_ends())
+    // When nothing comes of the key, the selection goes back to where it belongs.
+    let doc = v.doc()
+    let selection = v.selection()
+    let _ = js.after(50) { => if !v.is_gone() && v.doc() == doc && v.selection() == selection { v.write_selection(false) } }
+}

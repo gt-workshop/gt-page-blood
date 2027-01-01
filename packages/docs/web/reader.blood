@@ -1,0 +1,154 @@
+/// Starts all that a page does, and answers clicks and keys.
+namespace docs.web
+
+/// What the build knows, and what loads once someone is about to need it.
+pub struct Setup {
+    /// The address of the website as the pages were built for it.
+    pub origin: str
+    /// The markup of the button that closes a window.
+    pub close: str
+    /// Gets the search of a product ready, and then gives what opens it on top of the guide with this path.
+    pub load_search: js.Fn<fn(docs.Product) -> js.Promise<js.Fn<fn(str) -> ()>>>
+    /// Gets gt-grader ready, and then gives what grades an example.
+    pub load_grader: js.Fn<fn() -> js.Promise<js.Fn<fn(js.Node) -> ()>>>
+}
+
+priv struct Reader { setup: Setup, mover: Mover, asked: js.Ref<Asked> }
+/// What someone has asked for, and can still be on its way.
+priv struct Asked {
+    /// The Markdown of guides, by address.
+    texts: Map<str, js.Promise<str>>
+    search: bool = false
+}
+
+pub fn start(move s: Setup) needs { std.tasks.Tasks } {
+    let origin = s.origin.clone()
+    let arrived = js.on_done { => name_site(origin); update_contents() }
+    let r = Reader { setup: s, mover: start_moving(arrived), asked: js.Ref.of(Asked { texts: Map.new() }) }
+    let (page, window) = (js.document(), js.window())
+    start_lists()
+    arrived.call()
+    window.hear("scroll", false) { _ => update_contents() }
+    window.hear("resize", false) { _ => update_contents() }
+    for name in ["pointerover", "pointerdown", "focusin"] { page.hear(name, false) { event => r.prepare(event.target()) } }
+    page.hear("click", false) { event => let _ = js.start { => r.click(event) } }
+    page.hear("input", false) { event => if example_of(event.target()) is .Some(example) { let _ = js.start { => r.grade(example) } } }
+    page.hear("keydown", false) { event => let _ = js.start { => r.press(event) } }
+    page.hear("cancel", true) { event => event.prevent(); close_window() }
+    page.hear("pointerdown", false) { event => if event.target().tag() == "dialog" { close_window() } }
+    // A browser can bring back what someone wrote before the page was loaded again.
+    for example in page.find_all(".example") { if is_edited(example) { r.grade(example) } }
+}
+
+/// Loads what a click or a key may need next.
+priv fn Reader.prepare(r: Reader, at: js.Node) needs { std.tasks.Tasks } {
+    if at.closest(WAY) is .Some(link) {
+        let guide = path_of(link.attribute("href") ?? "")
+        let _ = r.mover.ready(guide)
+    } else if at.closest(SEARCH) is .Some(_) {
+        let _ = r.setup.load_search.call1(product())
+    } else if at.closest(".split") is .Some(_) {
+        let _ = r.text()
+    } else if example_of(at) is .Some(_) {
+        let _ = load_grader(r)
+    }
+}
+
+/// A link to a guide that opens in this tab.
+priv const WAY: str = "a[href^=\"/\"]:not([target])"
+priv const SEARCH: str = ".tools button:first-child"
+
+priv fn Reader.click(r: Reader, event: js.Event) needs { std.tasks.Tasks } {
+    let at = event.target()
+    if at.closest("button") is .Some(button) { return r.use_button(button) }
+    if at.closest(".mobile-toc nav a") is .Some(link) && link.closest("details") is .Some(list) { list.remove_attribute("open") }
+    if at.closest(WAY) is .Some(link) && event.button() == 0 && !(event.meta() || event.ctrl() || event.shift() || event.alt()) {
+        event.prevent()
+        if link.closest("dialog") is .Some(_) { close_window() }
+        r.mover.go(link.attribute("href") ?? "")
+    }
+}
+
+priv fn Reader.use_button(r: Reader, button: js.Node) needs { std.tasks.Tasks } {
+    if button.closest(".theme") is .Some(_) { return switch_theme() }
+    if button.closest(".mobile") is .Some(_) { return open_drawer(r.setup.close) }
+    if button.closest(".close") is .Some(_) { return close_window() }
+    if button.closest(SEARCH) is .Some(_) { return r.search() }
+    if button.closest(".code") is .Some(_) { return copy_code(button) }
+    if button.closest(".copy, .actions .panel") is .Some(_) { return copy_page(r.text()) }
+    if example_of(button) is .Some(example) {
+        reset(example)
+        r.grade(example)
+    }
+}
+
+priv fn Reader.press(r: Reader, event: js.Event) needs { std.tasks.Tasks } {
+    let key = event.key().lower()
+    if key == "meta" || key == "control" { let _ = r.setup.load_search.call1(product()) }
+    if key != "k" || !(event.meta() || event.ctrl()) { return }
+    event.prevent()
+    if r.asked.use({ mut a => std.mem.replace(mut a.search, false) }) || window_of("search-dialog") is .Some(_) {
+        close_window()
+    } else {
+        r.search()
+    }
+}
+
+/// Opens the search as soon as it is there, unless someone has changed their mind by then.
+priv fn Reader.search(r: Reader) needs { std.tasks.Tasks } {
+    r.asked.use { mut a => a.search = true }
+    let open = try { r.setup.load_search.call1(product()).try_wait()? } catch { js.Error { .. } => return load_again() }
+    if !r.asked.use({ mut a => std.mem.replace(mut a.search, false) }) { return }
+    close_window()
+    let here = path()
+    open.send(here[1..here.len()].clone())
+}
+
+/// What the address of this page is as Markdown.
+priv fn Reader.text(r: Reader) -> js.Promise<str> needs { std.tasks.Tasks } {
+    let address = if js.document().find("link[rel=\"alternate\"]") is .Some(link) { link.attribute("href") ?? "" } else { "" }
+    if r.asked.use({ mut a => a.texts.lookup(address) }) is .Some(text) { return text }
+    let wanted = address.clone()
+    let text = js.try_getter_later({ => try load_text(wanted) }).get()
+    r.asked.use { mut a => a.texts.insert(address.clone(), text) }
+    text
+}
+priv fn load_text(address: str) -> str needs { std.tasks.Tasks } fails { js.Error } {
+    let answer = js.fetch(address)?
+    if !answer.ok() { fail js.Error { name: "Error", message: "No Markdown at $address" } }
+    answer.text()?
+}
+
+priv fn example_of(at: js.Node) -> Option<js.Node> { at.closest(".example") }
+priv fn is_edited(example: js.Node) -> bool { example.find("textarea") is .Some(field) && field.value() != first_text(field) }
+priv fn Reader.grade(r: Reader, example: js.Node) needs { std.tasks.Tasks } {
+    update_reset(example)
+    if load_grader(r) is .Some(grade) { grade.send(example) }
+}
+priv fn load_grader(r: Reader) -> Option<js.Fn<fn(js.Node) -> ()>> needs { std.tasks.Tasks } {
+    try { .Some(ask(r.setup.load_grader).try_wait()?) } catch { js.Error { .. } => .None }
+}
+priv fn ask<T>(f: js.Fn<fn() -> T>) -> T { js.expr("#0()") }
+
+/// The documentation that this page is about.
+priv fn product() -> docs.Product { if path().starts_with("/${docs.Product.Grader.path()}") { .Grader } else { .Page } }
+
+/// Changes between light and dark, and remembers that.
+priv fn switch_theme() {
+    let page = js.page()
+    let theme = if page.attribute("data-theme") == .Some("dark") { "light" } else { "dark" }
+    page.set_attribute("data-theme", theme)
+    keep_theme(theme)
+}
+priv fn keep_theme(theme: str) { js.expr("(() => { try { localStorage.setItem('gt-docs-theme', #0) } catch {} })()") }
+
+/// The links to assistants name this page by its address, which the build can only guess.
+priv fn name_site(built: str) {
+    let (was, now) = (urls.encode(built), urls.encode(origin()))
+    if was == now { return }
+    for link in js.document().find_all(".actions a[href*=\"$was\"]") { link.set_attribute("href", (link.attribute("href") ?? "").replace(was, now)) }
+}
+priv fn origin() -> str { js.expr("location.origin") }
+
+/// A part of the website is missing once there is a newer one.
+priv fn load_again() { js.expr("(navigator.onLine && location.reload())") }

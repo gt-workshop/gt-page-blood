@@ -1,0 +1,105 @@
+/// What the controls of components need of the page around them. This comes with the controls.
+namespace page.web
+
+@derive(Copy)
+priv struct Keeper {
+    follow: fn(js.Ref<Paper>, view.dom.Running<page.State, page.Msg, page.Job>) -> ()
+    show_tabs: fn(js.Ref<Paper>, view.dom.Running<page.State, page.Msg, page.Job>) -> ()
+}
+priv fn keeper() -> Keeper { Keeper { follow: follow, show_tabs: show_tabs } }
+
+/// Tells the program where its components are now, and lets their elements say what they are.
+priv fn follow(paper: js.Ref<Paper>, program: view.dom.Running<page.State, page.Msg, page.Job>) {
+    let (has_moved, changed) = paper.use { mut p => (std.mem.replace(mut p.components.has_moved, false), std.mem.take(mut p.components.changed)) }
+    program.reach { mut s =>
+        if has_moved || s.editor.mdx.has_lost() { return page.editor.mdx.place_all(mut s) { id => place_of(paper, id) } }
+        for id in changed { if place_of(paper, id) is .Some(pos) { page.editor.mdx.place(mut s, id, pos) } }
+    }
+    let looks = program.look { s => changed_looks(paper, s) }
+    for look in move looks { dress(look.frame, look.worn) }
+}
+priv fn place_of(paper: js.Ref<Paper>, id: u32) -> Option<u64> { frame_of(paper, id)?.use({ mut f => f.at }).pos() }
+
+/// The components whose elements don't show yet what they are now.
+priv fn changed_looks(paper: js.Ref<Paper>, s: page.State) -> Vec<Look> {
+    let changed: Vec<Look> = []
+    let .Some(o) = s.editor.open else { return changed }
+    for c in s.editor.mdx.components { if changed_look(paper, c, o.pool) is .Some(look) { changed.push(move look) } }
+    changed
+}
+priv struct Look { frame: js.Ref<Frame>, worn: page.editor.mdx.Worn }
+priv fn changed_look(paper: js.Ref<Paper>, c: page.editor.mdx.Component, p: doc.Pool) -> Option<Look> {
+    let frame = frame_of(paper, c.id)?
+    let version = c.version()
+    let old = frame.use { mut f => std.mem.replace(mut f.version, .Some(version)) }
+    if old == .Some(version) { .None } else { .Some(Look { frame, worn: c.worn(p) }) }
+}
+
+/// Lets the elements of a component say what it is, and hides what isn't open.
+priv fn dress(frame: js.Ref<Frame>, worn: page.editor.mdx.Worn) {
+    let (dom, bar) = frame.use { mut f => (f.dom, f.bar) }
+    say(dom, "data-docs", worn.kind)
+    say(dom, "data-tone", worn.tone)
+    if worn.is_closed { dom.set_attribute("data-jsx-collapsed", "") } else { dom.remove_attribute("data-jsx-collapsed") }
+    dress_panels(frame, worn.open_tab)
+    let (is_group, was_group) = (worn.open_tab is .Some(_), dom.has_class("jsx-tabs"))
+    if is_group == was_group { return }
+    if is_group { dom.add_class("jsx-tabs") } else { dom.remove_class("jsx-tabs") }
+    frame.use { mut f =>
+        if f.stop_watching is .Some(stop) { stop.call() }
+        // Panels beside the editor make it narrower.
+        f.stop_watching = if is_group { .Some(js.watch_sizes([bar], js.on_done { => scroll_to_open_tab(bar) })) } else { .None }
+    }
+}
+/// Gives an element an attribute, or takes it away when there is nothing to say.
+priv fn say(n: js.Node, name: str, value: str) {
+    if value.is_empty() { return n.remove_attribute(name) }
+    if !(n.attribute(name) is .Some(old) && old == value) { n.set_attribute(name, value) }
+}
+
+/// Lets the elements in a group of tabs say that they are its panels, and shows only the open one.
+priv fn dress_panels(frame: js.Ref<Frame>, open_tab: Option<u64>) {
+    let (id, inside) = frame.use { mut f => (f.id, f.inside) }
+    let panels: Vec<js.Node> = if open_tab is .Some(_) { children_of(inside) } else { [] }
+    let old = frame.use { mut f => std.mem.replace(mut f.panels, panels.clone()) }
+    for panel in old {
+        if panels.any({ other => other.same(panel) }) { continue }
+        for name in ["hidden", "role", "id", "aria-labelledby"] { panel.remove_attribute(name) }
+    }
+    let .Some(open) = open_tab else { return }
+    for i in 0..panels.len() {
+        let panel = panels[i]
+        if i == open { panel.remove_attribute("hidden") } else if !panel.has_attribute("hidden") { panel.set_attribute("hidden", "") }
+        say(panel, "role", "tabpanel")
+        say(panel, "id", page.editor.mdx.panel_id(id, i))
+        say(panel, "aria-labelledby", page.editor.mdx.tab_id(id, i))
+    }
+}
+priv fn children_of(n: js.Node) -> Vec<js.Node> { js.expr("Array.from(#0.children)") }
+
+/// Shows the open tab in rows that have changed. Another tab there that had the focus gives it to that one.
+priv fn show_tabs(paper: js.Ref<Paper>, program: view.dom.Running<page.State, page.Msg, page.Job>) {
+    let ids = program.reach { mut s => s.editor.mdx.take_strips() }
+    if ids.is_empty() { return }
+    // What the program wants to have the focus comes first.
+    js.soon { =>
+        for id in ids {
+            let .Some(frame) = frame_of(paper, id) else { continue }
+            let bar = frame.use { mut f => f.bar }
+            if bar.find("[role=tab]:focus") is .Some(_) && bar.find("[role=tab][aria-selected=true]") is .Some(tab) { tab.focus() }
+            scroll_to_open_tab(bar)
+        }
+    }
+}
+/// Scrolls a row of tabs until the open one can be seen, or the field for its name.
+priv fn scroll_to_open_tab(bar: js.Node) {
+    let .Some(row) = bar.find("[role=tablist]") else { return }
+    if row.full_width() <= row.inner_width() { return }
+    let .Some(tab) = row.find("[aria-selected=true], input") else { return }
+    let by = doc.markdown.tab_scroll(extent(row), extent(tab))
+    if by != 0.0 { row.set_scroll_left(row.scroll_left() + by) }
+}
+priv fn extent(n: js.Node) -> doc.markdown.Extent {
+    let at = n.rect()
+    doc.markdown.Extent { left: at.left, right: at.right }
+}

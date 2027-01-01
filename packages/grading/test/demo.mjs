@@ -2,6 +2,7 @@
 // JSON, with positions and offsets in units of UTF-16.
 import { build } from '../../../tools/bloodjs/test/build.mjs';
 import { native } from '../../../tools/bloodjs/test/native.mjs';
+import { world } from './world.mjs';
 
 const source = `
 pub fn answer(question: str) -> str {
@@ -11,6 +12,7 @@ fn ask(q: json.Value) -> str fails { json.Bad } {
     match json.field<str>(q, "about")? {
         "prose" => prose(q)?
         "text" => follow(q)?
+        "state" => state(q)?
         about => "no questions about $about"
     }
 }
@@ -101,8 +103,8 @@ fn mark_in(v: json.Value) -> doc.Mark fails { json.Bad } {
     doc.Mark.from_json(json.field<json.Value>(v, "mark")?) ?? fail json.Bad { wanted: "a mark" }
 }
 fn place(v: json.Value, key: str, p: doc.Pool, d: doc.Node) -> u64 fails { json.Bad } { p.from_units(d, json.field<u64>(v, key)?) }
-`;
-const uses = ['chars', 'doc', 'grader.core', 'grading', 'json'];
+${world}`;
+const uses = ['chars', 'doc', 'doc.decorations', 'grader.core', 'grading', 'json'];
 const theirs = ['grader', 'grader.en', 'grader.en_us', 'segments', 'urls', 'yaml'];
 // `urls.decode`, which reads the tags of YAML, has no checked build.
 const { fast } = await build(source, uses, { onlyFast: true });

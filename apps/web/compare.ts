@@ -1,10 +1,12 @@
 /**
  * Compares a built site with the original in Chrome: everything that is on a
- * page, and every pixel, at several widths, light and dark. What the servers
- * answer to other requests has to be the same too.
+ * page, its styles and every pixel, at several widths, light and dark. What
+ * people do with the pages and what the servers answer to other requests has to
+ * lead to the same too.
  *
- *   node compare.ts page           all of gt.page
- *   node compare.ts page /legal    only addresses that start so
+ *   node compare.ts page                 all of gt.page
+ *   node compare.ts page /legal          only addresses that start so
+ *   node compare.ts docs --widths 1280   only this width
  *
  * The original has to run already: `pnpm build:web && pnpm preview` serves
  * gt.page, `pnpm build:docs && pnpm preview:docs` the docs. What differs ends
@@ -19,16 +21,23 @@ import { dist } from './build/folders.ts';
 import { compareAnswers } from './compare/answers.ts';
 import type { Look, Looks } from './compare/looks.ts';
 import { difference } from './compare/pixels.ts';
+import { styles } from './compare/styles.ts';
+import { joinTexts } from './compare/texts.ts';
 import { tree } from './compare/tree.ts';
+import { compareWalk } from './compare/walks.ts';
 import { Built, serve } from './serve/server.ts';
 
 const WIDTHS = [360, 480, 700, 900, 1280, 1920];
-/** How often to look before something counts as different. A busy computer can take a picture too early. */
+/**
+ * How often to look before something counts as different. A busy computer can
+ * take a picture too early, but never the same wrong one twice.
+ */
 const TRIES = 4;
 const { positionals, values } = parseArgs({
   allowPositionals: true,
-  options: { original: { type: 'string' } },
+  options: { original: { type: 'string' }, widths: { type: 'string' } },
 });
+const chosen = values.widths?.split(',').map(Number);
 const [name = 'page', only = '/'] = positionals;
 const { looks } = (await import(`./${name}/looks.ts`)) as { looks: Looks };
 const original = values.original ?? looks.original;
@@ -56,26 +65,26 @@ mkdirSync(folder, { recursive: true });
 type Theme = 'light' | 'dark';
 type Seen = { lines: string[]; picture: Buffer };
 
-/** A browser takes one picture at a time, so each theme has its own. */
-const browsers = {
-  light: await chromium.launch({ channel: 'chrome' }),
-  dark: await chromium.launch({ channel: 'chrome' }),
-};
-/** Each version keeps its files between pages. */
+/**
+ * A browser takes one picture at a time, so each version has its own for each
+ * theme. They keep their files between pages.
+ */
 const contexts = new Map<string, Promise<BrowserContext>>();
+async function open(version: Version, theme: Theme) {
+  const browser = await chromium.launch({ channel: 'chrome' });
+  const context = await browser.newContext({
+    colorScheme: theme,
+    reducedMotion: 'reduce',
+  });
+  await looks.stage?.(context, version === 'ours');
+  await context.addInitScript(
+    ([key, value]) => localStorage.setItem(key!, value!),
+    [looks.theme, theme]
+  );
+  return context;
+}
 function context(version: Version, theme: Theme) {
-  const made =
-    contexts.get(version + theme) ??
-    browsers[theme]
-      .newContext({ colorScheme: theme, reducedMotion: 'reduce' })
-      .then(async (one) => {
-        await looks.stage?.(one, version === 'ours');
-        await one.addInitScript(
-          ([key, value]) => localStorage.setItem(key!, value!),
-          [looks.theme, theme]
-        );
-        return one;
-      });
+  const made = contexts.get(version + theme) ?? open(version, theme);
   contexts.set(version + theme, made);
   return made;
 }
@@ -93,22 +102,41 @@ async function load(page: Page, address: string) {
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
 }
 
-/** Writes down what is on a page once it has drawn what it has to draw. */
-async function see(page: Page, { isWindow }: Look): Promise<Seen> {
+/**
+ * Writes down what is on a page once it has drawn what it has to draw, with all
+ * styles if `isExact`.
+ */
+async function see(
+  page: Page,
+  { isWindow }: Look,
+  isExact: boolean
+): Promise<Seen> {
   await page.evaluate(
     () =>
       new Promise<void>((done) =>
         requestAnimationFrame(() => requestAnimationFrame(() => done()))
       )
   );
+  const split = await page.evaluateHandle(joinTexts);
+  const lines = await page.evaluate(tree);
+  if (isExact) lines.push(...(await page.evaluate(styles)));
   const picture = await page.screenshot({
     fullPage: !isWindow,
     animations: 'disabled',
   });
-  return { lines: await page.evaluate(tree), picture };
+  await split.evaluate((undo) => undo());
+  return { lines, picture };
 }
 
-const helper = await browsers.light.newPage();
+/** The part of a long line around the place where it differs from another. */
+function around(line = '(nothing)', other = '') {
+  const at = Array.from(line).findIndex((one, i) => one !== other[i]);
+  if (line.length < 300 || at < 0) return line.slice(0, 300);
+  return `${line.slice(0, 60)} .. ${line.slice(Math.max(60, at - 60), at + 100)}`;
+}
+
+const helper = await chromium.launch({ channel: 'chrome' });
+const reader = await helper.newPage();
 
 /** What differs between two pages, in words. */
 async function differences(mine: Seen, theirs: Seen) {
@@ -118,8 +146,11 @@ async function differences(mine: Seen, theirs: Seen) {
     (i) => mine.lines[i] !== theirs.lines[i]
   );
   if (at !== undefined)
-    found.push(`  ours:   ${mine.lines[at]}\n  theirs: ${theirs.lines[at]}`);
-  const pixels = await difference(helper, mine.picture, theirs.picture);
+    found.push(
+      `  ours:   ${around(mine.lines[at], theirs.lines[at])}\n` +
+        `  theirs: ${around(theirs.lines[at], mine.lines[at])}`
+    );
+  const pixels = await difference(reader, mine.picture, theirs.picture);
   if (pixels)
     found.push(
       `  ${pixels.pixels} pixels differ, in ${pixels.box.join(' ')} of ${pixels.sizes}`
@@ -147,29 +178,40 @@ async function compare(look: Look, theme: Theme) {
   const loadAll = () =>
     Promise.all(pages.map((page, i) => load(page, addresses[i]!)));
   await loadAll();
-  for (const width of look.widths ?? WIDTHS) {
+  const widths = (look.widths ?? WIDTHS).filter(
+    (one) => !chosen || chosen.includes(one)
+  );
+  for (const width of widths) {
+    let last = '';
     for (let left = TRIES; left > 0; left--) {
       const [mine, theirs] = await Promise.all(
         pages.map(async (page) => {
           await page.setViewportSize({ width, height: 800 });
-          await look.act?.(page);
-          return await see(page, look);
+          const failed = await look.act?.(page).then(
+            () => undefined,
+            (error: Error) => error.message
+          );
+          const seen = await see(page, look, width === widths.at(-1));
+          if (failed) seen.lines.unshift(failed);
+          return seen;
         })
       );
-      const found = await differences(mine!, theirs!);
-      if (!found.length) {
+      const found = (await differences(mine!, theirs!)).join('\n');
+      if (!found) {
         same++;
         break;
       }
-      if (left > 1) {
+      if (left > 1 && found !== last) {
+        last = found;
         await loadAll();
         continue;
       }
       different++;
       const after = look.after ? `, ${look.after}` : '';
       const title = `${look.path}${after}, ${width} ${theme}`;
-      console.warn(`${title}\n${found.join('\n')}`);
+      console.warn(`${title}\n${found}`);
       keep(title, mine!, theirs!);
+      break;
     }
   }
   await Promise.all(pages.map((page) => page.close()));
@@ -183,6 +225,33 @@ function keep(title: string, mine: Seen, theirs: Seen) {
   writeFileSync(file + '.theirs.txt', theirs.lines.join('\n'));
 }
 
+/** Each version has its own browser for the walks, and with it a clipboard. */
+async function walk() {
+  const walks = (looks.walks ?? []).filter(({ path }) => path.startsWith(only));
+  if (!walks.length) return;
+  const versions = await Promise.all(
+    (['ours', 'original'] as const).map(async (version) => ({
+      browser: await chromium.launch({ channel: 'chrome' }),
+      site: sites[version],
+    }))
+  );
+  await Promise.all(
+    walks.map(async (one) => {
+      const { found, seen } = await compareWalk(one, versions);
+      same += one.steps.length - found.length;
+      different += found.length;
+      if (!found.length) return;
+      console.warn(`${one.name}\n${found.join('\n')}`);
+      for (const [i, version] of ['ours', 'theirs'].entries())
+        writeFileSync(
+          join(folder, `${one.name.replaceAll(' ', '_')}.${version}.txt`),
+          seen[i]!
+        );
+    })
+  );
+  await Promise.all(versions.map(({ browser }) => browser.close()));
+}
+
 const queue = looks.pages
   .filter(({ path }) => path.startsWith(only))
   .flatMap((look) => [
@@ -190,12 +259,14 @@ const queue = looks.pages
     () => compare(look, 'dark'),
   ])
   .values();
-await Promise.all(
-  Array.from({ length: 8 }, async () => {
+await Promise.all([
+  walk(),
+  ...Array.from({ length: 8 }, async () => {
     for (const next of queue) await next();
-  })
-);
-await Promise.all(Object.values(browsers).map((one) => one.close()));
+  }),
+]);
+for (const one of contexts.values()) await (await one).browser()?.close();
+await helper.close();
 server?.close();
 console.warn(
   `${same} of ${same + different} are the same as on ${original}` +

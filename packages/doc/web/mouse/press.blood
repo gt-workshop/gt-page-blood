@@ -1,0 +1,228 @@
+/// Selecting with the mouse, from the moment when its button goes down until it is let go.
+namespace doc.web
+
+/// A button of the mouse that is down in the document. Everybody who holds it sees its changes.
+@derive(Copy)
+pub struct Press { priv raw: u32 }
+
+/// What is known about it. The place where it went down is where the selection starts, or a drag.
+priv struct Pressed {
+    v: View
+    first: Hit
+    x: f64
+    y: f64
+    clicks: Clicks
+    /// The document when it started.
+    doc: doc.Node
+    /// The key was held with which a click selects the node around a place.
+    takes_node: bool
+    /// Shift was held, so that the selection goes on from where it started before.
+    extends: bool
+    /// The mouse may drag something, so nothing is selected yet. The handle is the node, if it isn't what is selected.
+    may_drag: bool = false
+    handle: Option<Handle> = .None
+    has_moved: bool = false
+    /// The position that was selected last.
+    last: Option<u64> = .None
+    /// What was selected first and stays selected while the mouse moves. It is in `anchor_doc`, and the point says where
+    /// it is in the element of the document.
+    anchor: Option<Extent> = .None
+    anchor_doc: doc.Node
+    anchor_at: Point
+    stops: Vec<js.Fn<fn() -> ()>> = []
+}
+/// A range of positions.
+@derive(Copy)
+priv struct Extent { from: u64, to: u64 }
+/// A node that the mouse may drag. Its element is there if it can only be dragged for now.
+@derive(Copy)
+priv struct Handle { pos: u64, opened: Option<js.Node> }
+
+priv fn hold_press(move k: Pressed) -> Press { js.expr("#0", pure: true) }
+pub fn Press.use<R>(press: Press, f: |mut Pressed| -> R) -> R { js.expr("#1(#0)") }
+
+/// The button that is down.
+pub fn View.press(v: View) -> Option<Press> { v.use { mut e => e.input.press } }
+/// The place that the mouse selects right now.
+pub fn View.hit(v: View) -> Option<Hit> { v.use { mut e => e.input.hit } }
+pub fn View.is_selecting(v: View) -> bool { v.hit() is .Some(_) }
+
+/// Starts with a button that went down, and says whether the browser may start a drag.
+pub fn View.start_press(v: View, hit: Hit, event: js.Event) -> bool {
+    let d = v.doc()
+    let clicks = clicks_of(event)
+    let extends = event.shift()
+    let origin = v.origin()
+    let start = if extends { v.start_of_selection() } else { Point { x: event.x(), y: event.y() } }
+    let s = v.selection()
+    let stays = if s is .Node { from, to } { Extent { from, to } } else { Extent { from: s.anchor(), to: s.anchor() } }
+    let handle: Option<Handle> = if clicks is .Once { v.handle_at(hit) } else { .None }
+    let may_drag = handle is .Some(_) || clicks is .Once && v.is_in_selected(event)
+    let press = hold_press(Pressed {
+        v, first: hit, x: event.x(), y: event.y(), clicks, doc: d, extends, may_drag, handle, anchor_doc: d
+        takes_node: if browser().mac { event.meta() } else { event.ctrl() }
+        anchor: if extends { .Some(stays) } else { .None }
+        anchor_at: Point { x: start.x - origin.x, y: start.y - origin.y }
+    })
+    let up = js.document().listen("mouseup", false) { event => press.end(event) }
+    let moves = js.document().listen("mousemove", false) { event => press.move_to(event) }
+    press.use { mut k => k.stops = [up, moves] }
+    v.use { mut e => e.input.press = .Some(press) }
+    if !may_drag { press.select(hit) }
+    may_drag
+}
+/// The point in the window that the selection starts from.
+priv fn View.start_of_selection(v: View) -> Point {
+    let s = v.selection()
+    let r = if s is .Node { from, .. } && v.node_at(from) is .Some(n) { n.rect() } else { v.coords_at(s.anchor()) }
+    Point { x: (r.left + r.right) / 2.0, y: (r.top + r.bottom) / 2.0 }
+}
+/// Where what is in the element of the document starts, however far it is scrolled.
+priv fn View.origin(v: View) -> Point {
+    let dom = v.dom()
+    let r = dom.rect()
+    Point { x: r.left - dom.scroll_left(), y: r.top - dom.scroll_top() }
+}
+
+/// The node that can be dragged from a place: the selected one, or one that can always be dragged.
+priv fn View.handle_at(v: View, hit: Hit) -> Option<Handle> {
+    let p = pool()
+    let pos = hit.inside ?? 0
+    if v.selection() is .Node { from, to } && from <= hit.pos && to >= hit.pos { pos = from } else {
+        if hit.inside is .None {
+            let at = p.resolve(v.doc(), hit.pos)
+            if at.depth == 0 { return .None }
+            pos = at.before(at.depth)
+        }
+        if !is_draggable(p.type_of(p.node_at(v.doc(), pos)?)) { return .None }
+    }
+    let .Some(n) = v.node_at(pos) else { return .Some(Handle { pos, opened: .None }) }
+    if n.is_draggable() { return .Some(Handle { pos, opened: .None }) }
+    v.unwatched { => n.set_draggable(true) }
+    .Some(Handle { pos, opened: .Some(n) })
+}
+/// Whether a node of this type can be dragged without being selected first.
+priv fn is_draggable(t: doc.Type) -> bool { t is .Image }
+
+/// Whether the mouse is on something that is selected, so that it can drag that.
+priv fn View.is_in_selected(v: View, event: js.Event) -> bool {
+    if v.selection().is_empty() { return false }
+    let .Some(page) = js.selection() else { return true }
+    if page.count() == 0 { return true }
+    let (x, y) = (event.x(), event.y())
+    for r in page.range(0).rects() {
+        if r.left <= x && r.right >= x && r.top <= y && r.bottom >= y { break true }
+    } else { false }
+}
+
+/// Ends it, and selects nothing more.
+pub fn Press.let_go(press: Press) {
+    let v = press.use { mut k => k.v }
+    for stop in press.use({ mut k => std.mem.take(mut k.stops) }) { stop.call() }
+    v.use { mut e => if e.input.press is .Some(other) && other.is(press) { e.input.press = .None } }
+    if press.use({ mut k => k.handle }) is .Some(handle) && handle.opened is .Some(n) {
+        v.unwatched { => n.remove_attribute("draggable") }
+    }
+}
+pub fn Press.is(press: Press, other: Press) -> bool { js.expr("(#0 === #1)", pure: true) }
+
+priv fn Press.end(press: Press, event: js.Event) {
+    press.let_go()
+    let v = press.use { mut k => k.v }
+    if !v.dom().contains(event.target()) { return }
+    let hit: Option<Hit> = .Some(press.use { mut k => k.first })
+    if v.doc() != press.use({ mut k => k.doc }) { hit = v.pos_at_point(event.x(), event.y()) }
+    let .Some(at) = hit else { return }
+    let is_click = press.use { mut k => !k.has_moved && k.clicks is .Once }
+    let takes_node = press.use { mut k => k.takes_node }
+    let is_done = is_click && if takes_node { v.select_around(at) } else { v.select_leaf(at) }
+    if !is_done && press.use({ mut k => k.last is .None }) { press.select(at) }
+    event.prevent()
+}
+priv fn Press.move_to(press: Press, event: js.Event) {
+    if event.buttons() == 0 {
+        press.let_go()
+        return
+    }
+    let (x, y) = (event.x(), event.y())
+    let may_drag = press.use { mut k =>
+        if !k.has_moved && ((k.x - x).abs() > 8.0 || (k.y - y).abs() > 8.0) {
+            k.has_moved = true
+            k.may_drag = false
+            k.handle = .None
+        }
+        k.may_drag
+    }
+    if !may_drag && press.use({ mut k => k.v }).pos_at_point(x, y) is .Some(hit) { press.select(hit) }
+    event.prevent()
+}
+
+/// Selects everything from where the mouse went down up to a place.
+pub fn Press.select(press: Press, hit: Hit) {
+    let last = press.use { mut k => k.last }
+    if last is .Some(pos) && pos == hit.pos { return }
+    let is_first = last is .None
+    press.use { mut k =>
+        if !is_first { k.has_moved = true }
+        k.last = .Some(hit.pos)
+    }
+    let v = press.use { mut k => k.v }
+    let d = v.doc()
+    let .Some(s) = press.range_at(d, hit, is_first) else { return }
+    if is_first && !press.use({ mut k => k.extends }) {
+        press.use { mut k => k.anchor = .Some(Extent { from: s.from(), to: s.to() }) }
+    } else {
+        press.find_anchor()
+        if press.use({ mut k => k.anchor }) is .Some(anchor) { s = with_anchor(d, s, anchor) }
+    }
+    if !is_first && s == v.selection() { return }
+    v.use { mut e => e.input.hit = .Some(hit) }
+    v.make_selection(s, scrolls: true, by_pointer: true)
+    v.use { mut e => e.input.hit = .None }
+}
+/// What one click or several at a place select.
+priv fn Press.range_at(press: Press, d: doc.Node, hit: Hit, is_first: bool) -> Option<doc.Selection> {
+    match press.use({ mut k => k.clicks }) {
+        .Once => .Some(range_of_click(d, hit))
+        .Twice => word_at(d, hit.pos)
+        .Thrice => range_of_block(d, hit, is_first)
+    }
+}
+/// A selection together with what was selected first.
+priv fn with_anchor(d: doc.Node, s: doc.Selection, anchor: Extent) -> doc.Selection {
+    let p = pool()
+    if anchor.from < s.from() { return p.selection_between(p.resolve(d, anchor.from), p.resolve(d, s.to())) }
+    if anchor.to > s.to() { p.selection_between(p.resolve(d, anchor.to), p.resolve(d, s.from())) } else { s }
+}
+/// Finds what was selected first again when somebody has changed the document since.
+priv fn Press.find_anchor(press: Press) {
+    let .Some(anchor) = press.use({ mut k => k.anchor }) else { return }
+    let p = pool()
+    let old = press.use { mut k => k.anchor_doc }
+    let v = press.use { mut k => k.v }
+    let now = v.doc()
+    if p.eq(old, now) { return }
+    let (before, after) = (p.content(old), p.content(now))
+    let found: Option<Extent> = .Some(anchor)
+    let is_change_behind = p.find_diff_start(before, after) is .Some(start) && start >= anchor.to
+    if !is_change_behind {
+        if p.find_diff_end(before, after) is .Some(end) && end.a <= anchor.from {
+            let moved = after.size()
+            found = .Some(Extent {
+                from: anchor.from + moved - before.size(), to: anchor.to + moved - before.size()
+            })
+        } else { found = press.look_up_anchor(now) }
+    }
+    press.use { mut k =>
+        k.anchor = found
+        k.anchor_doc = now
+    }
+}
+/// The same by where it was in the page.
+priv fn Press.look_up_anchor(press: Press, d: doc.Node) -> Option<Extent> {
+    let v = press.use { mut k => k.v }
+    let origin = v.origin()
+    let at = press.use { mut k => k.anchor_at }
+    let s = press.range_at(d, v.pos_at_point(at.x + origin.x, at.y + origin.y)?, false)?
+    .Some(Extent { from: s.from(), to: s.to() })
+}

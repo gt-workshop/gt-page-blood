@@ -9,8 +9,10 @@ export type Site = {
   scripts: Record<string, string>;
   /** Files that are served as they are: their address, and where they come from. */
   files: () => Promise<Map<string, string>>;
+  /** Stylesheets that a script adds to a page later: an address for `file`, and what each is made of. */
+  sheets?: Record<string, string[]>;
   /** What the code can use by name, because only the build knows it. */
-  constants?: (file: Made['file']) => Promise<Record<string, unknown>>;
+  constants?: (made: Files) => Promise<Record<string, unknown>>;
   /** The pages, once the scripts and files have their names. */
   pages: (made: Made) => Promise<Page[]>;
   /** A file that exports a function. It answers what a route sends to `/server`. */
@@ -22,16 +24,26 @@ export type Site = {
   routes: { first: Route[]; last: Route[] };
 };
 
-/** What the pages of a site can refer to. */
-export type Made = {
+/** What a site serves besides its pages and scripts. */
+export type Files = {
   /** The address of a file that can be cached forever, for `/gt-logo.svg`. */
   file: (address: string) => string;
+  /** Serves a text at an address of its own. */
+  text: (address: string, content: string) => void;
+  /** Serves a text that can be cached forever, and gives its address. */
+  keep: (name: string, content: string) => string;
+};
+
+/** What the pages of a site can refer to. */
+export type Made = Files & {
   /** The tags that load a script without holding up the page. */
   script: (name: string) => string;
   /** The same for a small script, which goes into the page. It can only import one of the scripts later. */
   embed: (path: string) => Promise<string>;
   /** A classic script without comments and spaces, to run before the page shows. */
   early: (path: string) => string;
+  /** Whether this is for development. */
+  isQuick: boolean;
 };
 
 export type Page = {

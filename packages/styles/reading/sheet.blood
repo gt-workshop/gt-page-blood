@@ -17,8 +17,9 @@ pub struct Sheet {
     priv rules: Vec<Rule> = []
     priv sets: Vec<Declaration> = []
     priv conditions: Vec<Condition> = []
-    /// How many of the rules are the browser's own.
+    /// How many of the rules are the browser's own, and where those begin that no other can change.
     priv browser_rules: u32 = 0
+    priv fixed_from: u32 = 0
     pub fonts: Vec<Font> = []
     pub moves: Vec<Keyframes> = []
     /// What variables are where nobody says anything else.
@@ -34,9 +35,34 @@ pub fn read(files: [File]) -> Sheet fails { Refused } {
     read_file(mut r, File { name: "browser", text: BROWSER.clone() })
     r.sheet.browser_rules = r.sheet.rules.len().to_u32()
     for f in files { read_file(mut r, f) }
+    r.sheet.fixed_from = r.sheet.rules.len().to_u32()
+    read_file(mut r, File { name: "browser", text: FIXED.clone() })
     if !r.problems.is_empty() { fail Refused { problems: move r.problems } }
     for rule in r.sheet.rules { r.sheet.concerns.note(rule.selector.parts, Compound {}) }
+    note_needs(mut r.sheet)
     move r.sheet
+}
+
+/// Finds the rules that depend on how wide a container is, themselves or through variables, or on where an anchor is.
+priv fn note_needs(mut s: Sheet) {
+    let wide: Set<str> = Set.new()
+    loop {
+        let before = wide.len()
+        for d in s.sets { if d.name.starts_with("--") && needs_room(d.value, wide) { let _ = wide.insert(d.name.clone()) } }
+        if wide.len() == before { break }
+    }
+    for i in 0..s.rules.len() {
+        let rule = s.rules[i]
+        let own = s.sets[rule.from.to_u64()..rule.to.to_u64()]
+        let asks = rule.conditions.any { c => s.conditions[c.to_u64()] is .Container(_) }
+        let is_wide = asks || own.any({ d => !d.name.starts_with("--") && needs_room(d.value, wide) })
+        let is_beside = own.any { d => d.value.any({ t => t is .Call(called) && called == "anchor" }) }
+        s.rules[i].needs_room = is_wide
+        s.rules[i].needs_anchors = is_beside
+    }
+}
+priv fn needs_room(value: [Token], wide: Set<str>) -> bool {
+    value.any { t => match t { .Amount { unit, .. } => unit == .ContainerWidth, .Word(name) => wide.contains_str(name), _ => false } }
 }
 
 /// What the elements of a selector are given under some conditions.
@@ -48,6 +74,9 @@ priv struct Rule {
     to: u32
     /// Whether it only counts at the moment in which the element appears.
     at_start: bool = false
+    /// Whether it depends on how wide the container is, or on where an anchor is.
+    needs_room: bool = false
+    needs_anchors: bool = false
 }
 
 /// The value of a property, and where it is written.

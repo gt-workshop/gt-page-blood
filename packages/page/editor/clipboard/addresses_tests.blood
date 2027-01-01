@@ -1,0 +1,157 @@
+namespace page.editor.clipboard
+
+priv const PAGE: str = "https://example.org/docs/My%20guide.md"
+/// A part of it.
+priv const FILE: str = "https://example.org/docs/My%20guide.md#usage"
+/// Says that there is no document behind the address that was pasted last.
+priv fn finds_nothing(mut e: Editing) { e.tell(.Editor(.Clipboard(.NoDocument))) }
+
+test "the document behind a single address can open, and the open one stays as it is" {
+    let e = written("A walk")
+    e.selects_all()
+    let before = e.json()
+    for (clip, url) in [
+        (host.Clip { text: "  $FILE\n", html: "<a href=\"$FILE\">Link</a>" }, PAGE)
+        (text("example.com/docs/file.mdx"), "https://example.com/docs/file.mdx")
+        (host.Clip { addresses: "# Link\r\n$FILE\r\n" }, PAGE)
+    ] { assert e.pastes(clip) && e.asks() == "open $url" && e.json() == before }
+}
+
+test "other addresses don't open anything" {
+    let e = written("A walk")
+    assert !e.puts(Pasted { clip: text(FILE), is_plain: true })
+    for clip in [text("Read $FILE"), host.Clip { addresses: "$FILE\r\n$FILE" }, host.Clip { text: FILE.clone(), html: "<p data-pm-slice=\"1 1 []\">Link</p>" }] {
+        assert !e.pastes(clip)
+    }
+    // Google Docs has a place for the link, but not for the document.
+    e.s.editor.tools.is_linked = true
+    assert e.pastes(text(FILE)) && e.asks() == "" && e.said() == "doc(paragraph(\"A walk\", link(\"$FILE\")))"
+    e.s.editor.tools.is_linked = false
+    let code = editing({ mut p => [p.node(.CodeBlock(""), [])] })
+    assert !code.pastes(text(FILE))
+    assert e.does({ now, mut p =>
+        let tr = now.tr()
+        tr.add_stored_mark(mut p, .Code)
+        .Some(tr)
+    })
+    assert !e.pastes(text(FILE)) && e.asks() == ""
+}
+
+test "an address with nothing behind it is pasted after all" {
+    let html = "<a href=\"https://example.org/guide\">Guide</a>"
+    for (clip, asked) in [
+        (host.Clip { text: "https://example.org/guide", html: html.clone() }, "HTML: $html")
+        // This one isn't an address for a link.
+        (text("  https:/example.org/guide\n"), "Text:   https:/example.org/guide\n")
+    ] {
+        let e = written("A walk")
+        assert e.pastes(clip) && e.asks().starts_with("open https://example.org/guide")
+        finds_nothing(mut e)
+        assert e.asks() == asked && e.said() == "doc(paragraph(\"A walk\"))"
+        // Only once.
+        finds_nothing(mut e)
+        assert e.asks() == ""
+    }
+}
+
+test "the link comes where the cursor was, and can be undone" {
+    let url = "https://example.org:8443/docs?lang=en#usage"
+    let e = written("Read")
+    let before = e.json()
+    assert e.pastes(text(url)) && e.does({ now, _ => .Some(now.tr()) })
+    finds_nothing(mut e)
+    assert e.said() == "doc(paragraph(\"Read\", link(\"$url\")))" && e.json().contains("\"href\":\"$url\"")
+    assert e.undoes() && e.json() == before
+}
+
+test "the link doesn't come where the person went on" {
+    for how in 0u32..3 {
+        let e = written("Read")
+        e.selects_text(1, 1)
+        assert e.pastes(text("https://example.org"))
+        match how {
+            0 => assert e.types("!")
+            1 => e.selects_text(3, 3)
+            _ => {
+                e.s.files.generation += 1
+                e.tell(.Nothing)
+            }
+        }
+        let before = (e.json(), e.selected())
+        let _ = e.asks()
+        finds_nothing(mut e)
+        assert (e.json(), e.selected()) == before && e.asks() == ""
+    }
+}
+
+test "an address becomes a link with the marks of the text there, and the next text isn't in it" {
+    let address = "example.org/docs?q=abc#usage"
+    let e = editing({ mut p => [p.node(.Title, [])] })
+    // Nobody is asked for a document here.
+    e.s.files.is_ready = false
+    assert e.does({ now, mut p =>
+        let tr = now.tr()
+        tr.add_stored_mark(mut p, .Strong)
+        (try tr.insert_text(mut p, "Read ")).ok()?
+        .Some(tr)
+    })
+    let before = e.json()
+    assert e.pastes(text(address)) && !e.is_mdx() && e.is_at_end()
+    assert e.said() == "doc(title(strong(\"Read \"), link(strong(\"$address\"))))" && e.json().contains("\"href\":\"https://$address\"")
+    let after = e.json()
+    assert e.undoes() && e.json() == before && e.redoes() && e.json() == after
+    assert e.types(".") && e.said() == "doc(title(strong(\"Read \"), link(strong(\"$address\")), strong(\".\")))"
+}
+
+test "an address that is pasted over text becomes the link of the text" {
+    let href = "https://github.com/owner/repo/blob/main/README.md"
+    let e = written("See [our ](https://example.org/old)**guide**.")
+    e.selects_text(14, 5)
+    let before = (e.json(), e.selected())
+    assert e.pastes(host.Clip { text: href, html: "<a href=\"$href\">README</a>" }) && e.asks() == ""
+    assert e.said() == "doc(paragraph(\"See \", link(\"our \"), link(strong(\"guide\")), \".\"))"
+    assert !e.json().contains("example.org") && e.selected() == .Some(doc.Selection.cursor_at(14))
+    assert e.undoes() && (e.json(), e.selected()) == before
+}
+
+test "the text of a whole document can become a link" {
+    let e = written("Write to us")
+    e.selects_all()
+    assert e.pastes(host.Clip { addresses: "# Contact\r\nmailto:hello@example.org" })
+    assert e.said() == "doc(paragraph(link(\"Write to us\")))" && e.json().contains("\"href\":\"mailto:hello@example.org\"")
+}
+
+test "addresses in code and dangerous ones are only text" {
+    for mark in [doc.Mark.Code, .MdxInline { html: false }] {
+        let e = editing({ mut p =>
+            let code = p.mark_set([mark.clone()])
+            [p.node(.Paragraph, [p.words("See "), p.text_node("name", code)])]
+        })
+        let before = e.json()
+        e.selects_text(1, 9)
+        assert !e.pastes(text("https://example.org"))
+        e.selects_text(1, 4)
+        assert !e.puts(Pasted { clip: text("https://example.org"), is_plain: true })
+        assert !e.pastes(text("javascript:alert(1)")) && e.json() == before
+    }
+}
+
+test "the menu opens documents too, but not without formatting" {
+    let e = written("A walk")
+    provide { host.Clipboard.Brief, std.tasks.PoolTasks } {
+        host.Board.put(host.Clip { addresses: FILE.clone() })
+        e.tell(.Editor(.Clipboard(.Do(.Paste))))
+        e.works()
+        assert e.asks() == "open $PAGE" && e.s.editor.problem == ""
+        host.Board.put(text(FILE))
+        e.tell(.Editor(.Clipboard(.Do(.PastePlain))))
+        e.works()
+        assert e.asks() == "Text: $FILE"
+        // No document can open now.
+        e.s.files.is_ready = false
+        host.Board.put(host.Clip { text: "https://example.com/page", html: "<a href=\"https://example.com/page\">Page</a>" })
+        e.tell(.Editor(.Clipboard(.Do(.Paste))))
+        e.works()
+        assert e.asks() == "HTML: <a href=\"https://example.com/page\">Page</a>" && e.s.editor.problem == ""
+    }
+}
