@@ -1,0 +1,122 @@
+/// Components that documentation sites have, and that the editor shows the way those do.
+namespace doc.markdown
+
+@derive(Eq, Show)
+pub enum DocsBlock {
+    /// Groups that have nothing in them but their own kind, of which there is at least one.
+    Files
+    Accordions
+    Cards
+    Card { title: str, description: Option<str>, link: Option<str> }
+    Accordion { title: str, is_open: bool }
+    Folder { name: str, is_open: bool }
+    File { name: str }
+    Callout { tone: Tone, title: Option<str> }
+    /// A video on another site, which is only fetched when someone plays it.
+    Video { src: str }
+}
+@derive(Copy, Eq, Show)
+pub enum Tone { Info, Tip, Success, Warning, Error }
+
+/// What a component is on a documentation site, or nothing for others. `source` is the address of the document, which
+/// its relative addresses start from. A document without one has none that lead anywhere.
+pub fn docs_block(p: doc.Pool, n: doc.Node, source: Option<str>) -> Option<DocsBlock> {
+    let .MdxComponent(element) = p.kind(n) else { return .None }
+    match element.name {
+        // The name of a group doesn't tell what to do with other things in it.
+        "Files" => if holds_only(p, n, ["File", "Folder"]) { .Some(.Files) } else { .None }
+        "Accordions" => if holds_only(p, n, ["Accordion"]) { .Some(.Accordions) } else { .None }
+        "Cards" => if holds_only(p, n, ["Card"]) { .Some(.Cards) } else { .None }
+        "Card" => {
+            let props = Props.of(element)
+            .Some(.Card { title: props.text("title")?, description: props.text("description"), link: card_link(props) })
+        }
+        "Accordion" => {
+            let props = Props.of(element)
+            .Some(.Accordion { title: props.text("title")?, is_open: props.is_on("defaultOpen") })
+        }
+        "Folder" => {
+            let props = Props.of(element)
+            .Some(.Folder { name: props.text("name")?, is_open: props.is_on("defaultOpen") })
+        }
+        "File" => .Some(.File { name: Props.of(element).text("name")? })
+        "Callout" => {
+            let props = Props.of(element)
+            let title = props.text("title")
+            if title is .None && p.count(n) == 0 { return .None }
+            .Some(.Callout { tone: tone_of(props), title })
+        }
+        "Video" => .Some(.Video { src: page_address(Props.of(element).text("src")?, source)? })
+        _ => .None
+    }
+}
+/// Whether a component has others in it, and each has one of these names.
+priv fn holds_only(p: doc.Pool, n: doc.Node, names: Vec<str>) -> bool {
+    for i in 0..p.count(n) {
+        let .MdxComponent(element) = p.kind(p.child(n, i)) else { return false }
+        if !names.contains(element.name) { return false }
+    }
+    p.count(n) > 0
+}
+
+priv fn tone_of(props: Props) -> Tone {
+    let .Some(.Text(name)) = props.get("type") else { return .Info }
+    match name {
+        "warn" | "warning" => .Warning
+        "error" => .Error
+        "success" => .Success
+        "tip" => .Tip
+        _ => .Info
+    }
+}
+
+/// Where a card leads. The editor opens relative links itself, so they stay as they are written.
+priv fn card_link(props: Props) -> Option<str> {
+    let href = trimmed(props.text("href")?)
+    if is_link(href) && !is_safe_link(href) { .Some(href) } else { page_address(href, .None) }
+}
+/// A whole address on the web for one that may be relative to the address of the document. The editor's own address is
+/// never used for that.
+priv fn page_address(text: str, source: Option<str>) -> Option<str> {
+    let address = trimmed(text)
+    if is_slash(address, 0) && is_slash(address, 1) { return .None }
+    let url = (if source is .Some(base) { urls.resolve(address, base) } else { urls.parse(address) })?
+    if url.protocol == "https:" && url.username.is_empty() && url.password.is_empty() { .Some(url.href) } else { .None }
+}
+
+/// What someone changes in such a component by typing where it is shown.
+@derive(Copy, Eq)
+pub enum ItemPart { Label, Description }
+
+/// The component with another label or description, or nothing when that isn't possible. Only the value changes that is
+/// shown, and the rest of the tag stays as it is.
+pub fn edit_item(p: doc.Pool, n: doc.Node, part: ItemPart, text: str) -> Option<doc.Element> {
+    let .MdxComponent(element) = p.kind(n) else { return .None }
+    let (field, shown) = shown_part(docs_block(p, n, .None)?, part)?
+    if !is_name(text) { return .None }
+    let props = props_in(element)?
+    for given in props {
+        let .Some(one) = given else { continue }
+        if one.name != field { continue }
+        if !(one.value is .Some(.Text(value)) && value == shown) { return .None }
+        return .Some(with_open(element, "${element.open[0..one.from]}${attribute(field, text)}${element.open[one.to..]}"))
+    }
+    .None
+}
+/// The name of the attribute that is shown as a part, and its value.
+priv fn shown_part(block: DocsBlock, part: ItemPart) -> Option<(str, str)> {
+    if part is .Description {
+        let .Card { description, .. } = block else { return .None }
+        return .Some(("description", (description?).clone()))
+    }
+    match block {
+        .Card { title, .. } => .Some(("title", title.clone()))
+        .Accordion { title, .. } => .Some(("title", title.clone()))
+        .Folder { name, .. } => .Some(("name", name.clone()))
+        .File { name } => .Some(("name", name.clone()))
+        .Callout { title, .. } => .Some(("title", (title?).clone()))
+        .Files | .Accordions | .Cards | .Video { .. } => .None
+    }
+}
+/// The same component with another opening tag.
+priv fn with_open(element: doc.Element, open: str) -> doc.Element { doc.Element { open: open.clone(), ..element.clone() } }
