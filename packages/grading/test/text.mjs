@@ -5,8 +5,6 @@ import { Chance, seed } from '../../doc/test/random.mjs';
 import { builds } from './demo.mjs';
 import {
   gradedDocument,
-  hasGuesses,
-  isUnspaced,
   json,
   randomEdit,
   someYaml,
@@ -25,7 +23,7 @@ function compare(name, often, make) {
           const own = (seed + i * 7919) >>> 0;
           return { own, ...make(new Chance(own)) };
         }
-      ).filter(({ isGuess }) => kind === 'fast' || !isGuess);
+      );
       const answers = ask(made.map(({ question }) => question));
       made.forEach(({ own, question, wanted }, i) =>
         assert.deepEqual(
@@ -41,11 +39,7 @@ compare('prose in blocks of data', 3000, (c) => {
   const format = c.pick(['json', 'yaml']);
   const source = format === 'json' ? json(c) : someYaml(c);
   const wanted = valueRanges({ format, source }, readYaml);
-  return {
-    question: { about: 'prose', format, source },
-    wanted,
-    isGuess: isUnspaced(source),
-  };
+  return { question: { about: 'prose', format, source }, wanted };
 });
 
 compare('the text of documents and of their edits', 1000, (c) => {
@@ -53,7 +47,6 @@ compare('the text of documents and of their edits', 1000, (c) => {
   let snapshot = project(doc);
   const question = { about: 'text', doc: doc.toJSON(), edits: [] };
   const wanted = [snapshot];
-  let isGuess = hasGuesses(doc);
   for (let i = 0; i < 12; i++) {
     const tr = transaction(doc);
     for (let n = c.is(0.8) ? 1 : 1 + c.below(3); n; n--) randomEdit(c, tr);
@@ -62,7 +55,6 @@ compare('the text of documents and of their edits', 1000, (c) => {
     doc = tr.doc;
     snapshot = partial?.snapshot ?? project(doc);
     wanted.push({ ...snapshot, ...(partial && { edit: partial.edit }) });
-    isGuess ||= hasGuesses(doc);
   }
-  return { question, wanted, isGuess };
+  return { question, wanted };
 });

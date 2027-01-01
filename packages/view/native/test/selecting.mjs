@@ -669,6 +669,8 @@ const keeping = () =>
 const WORDS = [
   ...['a', 'in', 'word', 'longer', "don't", '3.5', 'example.com', 'x-ray'],
   ...['(both)', 'end.', 'two\u00a0words', 'é', '漢字', '😀', '“so”', '—'],
+  ...['我们在学校学习', 'コンピューターゲーム', 'ภาษาไทยเป็นภาษา'],
+  ...['ຂ້ອຍຮຽນພາສາລາວ', 'ខ្ញុំរៀនភាសាខ្មែរ', 'ကျွန်တော်သည်ကျောင်း'],
 ];
 const textOf = (r, most = 8) =>
   Array.from({ length: 1 + r.below(most) }, () => r.of(WORDS)).join(
