@@ -6,7 +6,6 @@ import {
   sourceText,
 } from '../../../apps/page/src/library/documents.ts';
 import { both } from './both.mjs';
-import { library } from './program.mjs';
 import { chance, draft, line, pick, seed, some } from './random.mjs';
 
 const [ask, askNatively] = await both(
@@ -23,7 +22,7 @@ pub fn answer(q: Vec<str>) -> str {
 @derive(json.Json)
 struct Read { title: str, format: Option<library.Format>, content: json.Value }
 `,
-  [...library, 'library.files', 'doc.markdown', 'markdown', 'script']
+  ['library.files']
 );
 
 const picture = '<svg viewBox="0 0 2 1"></svg>';
