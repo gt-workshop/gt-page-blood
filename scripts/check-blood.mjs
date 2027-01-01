@@ -32,10 +32,11 @@ const EXCUSED = {
 // The JavaScript tests in these compare a window of ours with Chrome on a Mac. Other systems have other fonts, keys and rules
 // for the mouse, and without a graphics processor Chrome scales pictures in another way. Or they try what only a Mac does.
 const ON_A_MAC = [
-  'packages/app/native/',
+  'packages/app/native/test/services.test.mjs',
   'packages/doc/native/paper/',
   'packages/fields/',
   'packages/lines/',
+  'packages/page/native/',
   'packages/paint/native/photos/',
   'packages/spelling/',
   'packages/view/native/',

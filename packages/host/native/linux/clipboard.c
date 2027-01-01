@@ -53,8 +53,10 @@ uint64_t gt_now(void) {
   return (uint64_t)now.tv_sec * 1000 + (uint64_t)now.tv_nsec / 1000000;
 }
 
+// What is selected in whatever program has this name on X11.
+static bool is_primary(const char *board) { return strcmp(board, "PRIMARY") == 0; }
 // A clipboard of its own, which only a test has, is always one of X11.
-static const struct way *way(const char *board) { return !*board && gt_is_on_wayland() ? &GT_WAYLAND : &GT_X11; }
+static const struct way *way(const char *board) { return (!*board || is_primary(board)) && gt_is_on_wayland() ? &GT_WAYLAND : &GT_X11; }
 static char *board_of(const uint8_t *name, size_t size) { return size ? strndup((const char *)name, size) : strdup(""); }
 
 // What somebody has copied or dropped, in the order in which it was asked for.

@@ -1,0 +1,204 @@
+/// Messages as D-Bus writes them. The system's own library carries them from one program to another, and what is in them is read
+/// and written here, so that it can be tried on every computer.
+namespace access.linux
+
+@derive(Copy, Eq, Show)
+pub enum Sort { Call, Answer, Failure, News }
+
+/// A message that has come in. Its values are taken out one after the other.
+pub struct Message {
+    pub sort: Sort = .Call
+    pub serial: u32 = 0
+    /// The number of the question that it answers.
+    pub answers: u32 = 0
+    pub path: str = ""
+    pub face: str = ""
+    pub member: str = ""
+    pub sender: str = ""
+    /// What kinds of values are in it.
+    pub shape: str = ""
+    /// Whether nobody waits for an answer.
+    pub is_told: bool = false
+    bytes: Vec<u8> = []
+    at: u64 = 0
+}
+
+/// Takes a message apart. None for one that isn't whole, or that was written the other way round, as nobody does here.
+pub fn message(move bytes: Vec<u8>) -> Option<Message> {
+    if bytes.len() < 16 || bytes[0] != 'l' { return .None }
+    let sort = match bytes[1] { 1 => Sort.Call, 2 => Sort.Answer, 3 => Sort.Failure, 4 => Sort.News, _ => return .None }
+    let m = Message { sort, is_told: bytes[2] & 1 == 1, bytes: move bytes, at: 8 }
+    m.serial = m.count()
+    let end = m.count().to_u64() + m.at
+    while m.at < end && m.at < m.bytes.len() {
+        m.skip_to(8)
+        let what = m.byte()
+        let kind = m.kind()
+        match what {
+            1 => m.path = m.words()
+            2 => m.face = m.words()
+            3 => m.member = m.words()
+            5 => m.answers = m.count()
+            7 => m.sender = m.words()
+            8 => m.shape = m.kind()
+            _ => m.pass(kind)
+        }
+    }
+    m.skip_to(8)
+    .Some(move m)
+}
+
+/// Each value begins at a place that its own size divides.
+fn Message.skip_to(mut m: Message, size: u64) { m.at = (m.at + size - 1) / size * size }
+/// Whether so many bytes are left. Nothing more is there once something was missing.
+priv fn Message.has(mut m: Message, size: u64) -> bool {
+    if size <= m.bytes.len() && m.at <= m.bytes.len() - size { return true }
+    m.at = m.bytes.len()
+    false
+}
+pub fn Message.byte(mut m: Message) -> u8 {
+    if !m.has(1) { return 0 }
+    m.at += 1
+    m.bytes[m.at - 1]
+}
+pub fn Message.count(mut m: Message) -> u32 {
+    m.skip_to(4)
+    if !m.has(4) { return 0 }
+    m.at += 4
+    std.bytes.load_u32_le(m.bytes, m.at - 4)
+}
+pub fn Message.whole(mut m: Message) -> i32 { m.count().to_i32() }
+pub fn Message.flag(mut m: Message) -> bool { m.count() != 0 }
+pub fn Message.number(mut m: Message) -> f64 {
+    m.skip_to(8)
+    if !m.has(8) { return 0.0 }
+    m.at += 8
+    std.f64.from_bits(std.bytes.load_u64_le(m.bytes, m.at - 8))
+}
+/// A text, a path or the name of somebody.
+pub fn Message.words(mut m: Message) -> str {
+    let size = m.count().to_u64()
+    m.text(size)
+}
+/// The letters for a kind of value.
+pub fn Message.kind(mut m: Message) -> str {
+    let size = m.byte().to_u64()
+    m.text(size)
+}
+priv fn Message.text(mut m: Message, size: u64) -> str {
+    // There is a zero behind it.
+    if !m.has(size + 1) { return "" }
+    m.at += size + 1
+    std.text.from_utf8_lossy(m.bytes[m.at - size - 1..m.at - 1])
+}
+/// Begins a list whose values begin at places that `size` divides, and gives the place where it ends.
+pub fn Message.list(mut m: Message, size: u64) -> u64 {
+    let length = m.count().to_u64()
+    m.skip_to(size)
+    std.num.min(m.at + length, m.bytes.len())
+}
+/// Whether another value of a list comes, when that ends at `end`.
+pub fn Message.has_more(m: Message, end: u64) -> bool { m.at < end }
+/// Who a reference leads to, and to what of theirs.
+pub fn Message.reference(mut m: Message) -> (str, str) {
+    m.skip_to(8)
+    let who = m.words()
+    (move who, m.words())
+}
+/// Goes past a value that nobody needs.
+pub fn Message.pass(mut m: Message, kind: str) {
+    match kind {
+        "s" | "o" => { let _ = m.words() }
+        "g" => { let _ = m.kind() }
+        "y" => { let _ = m.byte() }
+        "x" | "t" | "d" => { let _ = m.number() }
+        "v" => { let inner = m.kind(); m.pass(inner) }
+        _ => { let _ = m.count() }
+    }
+}
+
+/// The values of a message that goes out.
+pub struct Values { pub bytes: Vec<u8> = [] }
+
+fn Values.skip_to(mut v: Values, size: u64) { while v.bytes.len() % size != 0 { v.bytes.push(0) } }
+pub fn Values.byte(mut v: Values, n: u8) { v.bytes.push(n) }
+pub fn Values.count(mut v: Values, n: u32) { v.skip_to(4); v.bytes.push_u32_le(n) }
+pub fn Values.whole(mut v: Values, n: i32) { v.count(n.to_u32()) }
+pub fn Values.small(mut v: Values, n: i16) { v.skip_to(2); v.bytes.push_u16_le(n.to_u16()) }
+pub fn Values.flag(mut v: Values, is_so: bool) { v.count(if is_so { 1 } else { 0 }) }
+pub fn Values.number(mut v: Values, n: f64) { v.skip_to(8); v.bytes.push_u64_le(n.to_bits()) }
+pub fn Values.words(mut v: Values, text: str) {
+    // A zero would end it for those who read it.
+    if text.contains("\0") { return v.words(std.text.replace(text, "\0", "\u{FFFD}")) }
+    v.count(text.len().to_u32())
+    v.bytes.push_bytes(std.bytes.of_str(text))
+    v.bytes.push(0)
+}
+pub fn Values.kind(mut v: Values, kind: str) {
+    v.bytes.push(kind.len().to_u8())
+    v.bytes.push_bytes(std.bytes.of_str(kind))
+    v.bytes.push(0)
+}
+/// A list whose values begin at places that `size` divides.
+pub fn Values.list(mut v: Values, size: u64, add: |mut Values|) {
+    v.count(0)
+    let at = v.bytes.len() - 4
+    v.skip_to(size)
+    let from = v.bytes.len()
+    add(mut v)
+    v.bytes.put_u32_le(at, (v.bytes.len() - from).to_u32())
+}
+/// Values that belong together.
+pub fn Values.group(mut v: Values) { v.skip_to(8) }
+
+/// Where a message goes, and what it is about.
+pub struct Head {
+    pub sort: Sort
+    pub answers: u32 = 0
+    pub to: str = ""
+    pub path: str = ""
+    pub face: str = ""
+    pub member: str = ""
+    /// What went wrong, for a [[Sort.Failure]].
+    pub failure: str = ""
+    /// The kinds of its values.
+    pub shape: str = ""
+}
+
+/// Writes something that is known about a message before its values, by the number that it has.
+priv fn Values.field(mut v: Values, number: u8, kind: str, text: str) {
+    if text.is_empty() { return }
+    v.group()
+    v.byte(number)
+    v.kind(kind)
+    v.words(text)
+}
+/// All of a message. Its answer comes with this number.
+pub fn Head.with(h: Head, serial: u32, values: Values) -> Vec<u8> {
+    let (sort, flags) = match h.sort { .Call => (1u8, 0u8), .Answer => (2u8, 1u8), .Failure => (3u8, 1u8), .News => (4u8, 1u8) }
+    let out = Values { bytes: ['l', sort, flags, 1] }
+    out.count(values.bytes.len().to_u32())
+    out.count(serial)
+    out.list(8) { mut out =>
+        out.field(1, "o", h.path)
+        out.field(2, "s", h.face)
+        out.field(3, "s", h.member)
+        out.field(4, "s", h.failure)
+        out.field(6, "s", h.to)
+        if h.answers != 0 {
+            out.group()
+            out.byte(5)
+            out.kind("u")
+            out.count(h.answers)
+        }
+        if !h.shape.is_empty() {
+            out.group()
+            out.byte(8)
+            out.kind("g")
+            out.kind(h.shape)
+        }
+    }
+    out.skip_to(8)
+    out.bytes.push_bytes(values.bytes)
+    out.bytes
+}

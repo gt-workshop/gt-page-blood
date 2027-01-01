@@ -1,0 +1,59 @@
+/// What screen readers on Linux say to a window. They talk over a bus, and its messages come and go as they are.
+namespace access.native
+
+/// The program is on the bus by this name, or not any more if that is empty.
+@c_fn("gt_access_joined")
+pub fn joined(box: u64, name: [u8], program: [u8]) needs { System } {
+    // No other system calls this.
+    if !(std.os.target() is .Linux) { return }
+    let out = std.hot.try_with_box_mut<Told, Vec<Vec<u8>>>(box, { mut told =>
+        told.window.register.counts_things = true
+        told.talk.begin(std.text.from_utf8_lossy(name), std.text.from_utf8_lossy(program))
+        told.talk.take()
+    }) ?? []
+    for one in out { System.say(one) }
+}
+
+/// Somebody says something. The window begins at this pixel of the screen. Says whether anybody wants to know what is in it.
+@c_fn("gt_access_heard")
+pub fn heard(box: u64, message: [u8], left: i32, top: i32) -> bool needs { System } {
+    if !(std.os.target() is .Linux) { return false }
+    let out: Vec<Vec<u8>> = []
+    let is_asked = std.hot.try_with_box_mut<Told, bool>(box, { mut told =>
+        let w = told.window
+        // A point of the system is a pixel, apart from what the desktop makes larger.
+        let pixels = if w.zoom > 0.0 { w.scale / w.zoom } else { 1.0 }
+        let talk = std.mem.replace(mut told.talk, .{})
+        talk.outside.left = left.to_f64() / pixels
+        talk.outside.top = top.to_f64() / pixels
+        let shown = told.on_linux(talk.outside.clone())
+        let wishes = talk.hear(shown, message.to_vec())
+        told.wishes.append_move(wishes)
+        out = talk.take()
+        let has_readers = talk.has_readers()
+        told.talk = talk
+        has_readers
+    }) ?? false
+    for one in out { System.say(one) }
+    is_asked
+}
+
+/// The window in the way in which Linux is told about it.
+priv fn Told.on_linux(t: Told, move outside: access.linux.Outside) -> access.linux.Window {
+    let w: view access.mac.Window = t.window
+    access.linux.Window {
+        live: w.register, title: w.title, language: w.language, is_loaded: w.is_loaded, zoom: w.zoom, above: t.above, spots: w.spots,
+        outside: move outside
+    }
+}
+
+/// Says all that has happened since the last time.
+fn Told.say_news_on_linux(mut t: Told, is_in_front: bool) needs { System } {
+    let (news, talk) = (t.window.register.take_news(), std.mem.replace(mut t.talk, .{}))
+    talk.outside.is_in_front = is_in_front
+    let shown = t.on_linux(talk.outside.clone())
+    let wishes = talk.tell_news(shown, news)
+    t.wishes.append_move(wishes)
+    for one in talk.take() { System.say(one) }
+    t.talk = talk
+}
