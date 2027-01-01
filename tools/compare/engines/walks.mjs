@@ -88,10 +88,10 @@ const WINDOWS = [
   ],
 ];
 /**
- * How long somebody takes from the mouse to the keys at least, in milliseconds. The original opens a dialog a moment after
- * the click, and what somebody types before that gets lost or into the document.
+ * How long somebody takes at least until the next key after something that can open a dialog, in milliseconds. The original
+ * opens it a moment later, and what somebody types before that gets lost or into the document.
  */
-const FROM_MOUSE_TO_KEYS = 200;
+const MOMENT = 200;
 const LATER_WINDOWS = [
   ...[
     [1280, 800],
@@ -217,17 +217,29 @@ async function write(page, place, { text, keys, times }) {
   const above = await page.evaluate((at) => window.__hands.above(at), point);
   if (above?.isAway) return 'something else covers the text';
   await page.mouse.click(point.x, point.y);
-  await page.waitForTimeout(FROM_MOUSE_TO_KEYS);
+  await page.waitForTimeout(MOMENT);
   const where = above
     ? `after a click on ${JSON.stringify(above.name)}`
     : `at ${place.map((part) => `${Math.round(part * 100)} %`).join(', ')}`;
   if (text !== undefined) {
-    await page.keyboard.type(text);
+    // Something in front of the document takes a space or a new line for a click.
+    for (const part of text.split(/(?<=[ \n])/)) {
+      await page.keyboard.type(part);
+      await takeTime(page);
+    }
     return `type ${JSON.stringify(text)} ${where}`;
   }
-  for (let i = 0; i < times; i++)
+  for (let i = 0; i < times; i++) {
     await page.keyboard.press(keys.replace('Mod', 'ControlOrMeta'));
+    await takeTime(page);
+  }
   return `press ${keys} ${times} times ${where}`;
+}
+
+/** Waits for what a key has opened, unless it has written something. */
+async function takeTime(page) {
+  if (!(await page.evaluate(() => window.__hands.isInText())))
+    await page.waitForTimeout(MOMENT);
 }
 
 const reach = (page, { index }) =>
