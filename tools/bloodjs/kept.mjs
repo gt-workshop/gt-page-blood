@@ -33,6 +33,9 @@ const UNUSED_MS = 3 * 60 * 60 * 1000;
 const AT_ONCE = Math.max(1, Math.min(4, Math.floor(totalmem() / 2 ** 32)));
 /** Longer than any build takes. */
 const STUCK_MS = 20 * 60 * 1000;
+/** How often what ours has checked is trimmed, and how many GB of it may stay. */
+const TRIM_MS = 10 * 60 * 1000;
+const MOST_GB = 20;
 /** Stands for the folder that somebody asked for. */
 const OUT = '\0';
 
@@ -53,6 +56,7 @@ export function build(compiler, args, { cwd = process.cwd() } = {}) {
       alone(TURNS, isMade, () => make(compiler, args, at, cwd, kept))
     );
     forget();
+    trim(compiler);
   }
   const now = new Date();
   utimesSync(kept, now, now);
@@ -177,6 +181,22 @@ function forget() {
       // Somebody else was faster.
     }
   }
+}
+
+/**
+ * Lets go of what was checked in folders that are gone, such as those of tests, and of the oldest beyond the limit. By itself,
+ * Blood only does that once a native build has written something, which ours never do.
+ */
+function trim(compiler) {
+  if (!isOurs(compiler) || process.env.BLOOD_CACHE_DIR) return;
+  const last = join(cache, 'trimmed');
+  if (existsSync(last) && Date.now() - statSync(last).mtimeMs < TRIM_MS) return;
+  writeFileSync(last, '');
+  // Nobody has to hear of it when that fails: the next one tries again.
+  spawnSync(compiler, ['cache', 'prune', '--max-gb', String(MOST_GB)], {
+    env: { ...process.env, ...places(compiler) },
+    stdio: 'ignore',
+  });
 }
 
 /** Stands for everything that a build is made from. */
