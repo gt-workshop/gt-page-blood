@@ -10,8 +10,8 @@ static void look(void) {
     keeps_bars = NSScroller.preferredScrollerStyle == NSScrollerStyleLegacy;
     bars_jump = [NSUserDefaults.standardUserDefaults boolForKey:@"AppleScrollerPagingBehavior"];
 }
-// The first time, it begins to listen for a change.
-static void listen(void) {
+// The first time, it begins to hear of changes.
+static void hear_of_changes(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         look();
@@ -27,10 +27,10 @@ static void listen(void) {
     });
 }
 bool gt_app_keeps_bars(void) {
-    listen();
+    hear_of_changes();
     return keeps_bars;
 }
 bool gt_app_bars_jump(void) {
-    listen();
+    hear_of_changes();
     return bars_jump;
 }
