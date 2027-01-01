@@ -1,0 +1,46 @@
+/// Services that do what a test tells them to.
+namespace host
+
+/// A request that a server expects, by its method and address, and its answer.
+pub struct Turn { pub method: Method = .Get, pub url: str, pub answer: Result<Response, NoAnswer> }
+/// An answer with this status and text.
+pub fn Turn.new(method: Method, url: str, status: u32, body: str) -> Turn { Turn { method, url: url.clone(), answer: .Ok(Response { status, body: body.clone() }) } }
+
+/// What a server of [[Net.Told]] was asked.
+pub service Asked {
+    /// The requests it got so far.
+    fn requests() -> Vec<Request>
+}
+
+/// A server that expects these requests in this order. Any other finds nobody there.
+///
+/// ```blood
+/// provide { host.Net.Told([host.Turn.new(.Get, "https://example.com", 200, "Hello")]) } {
+///     assert greet()? == "Hello"
+///     assert host.Asked.requests().len() == 1
+/// }
+/// ```
+pub layer Net.Told(move turns: Vec<Turn>): Net, Asked {
+    let talk: std.sync.Mutex<Talk> = new_talk(move turns)
+    fn send(move request: Request) -> Response fails { NoAnswer } { std.sync.Mutex.with(talk, |mut t: Talk| -> Result<Response, NoAnswer> { t.next(request.clone()) })? }
+    fn requests() -> Vec<Request> { std.sync.Mutex.with(talk, |mut t: Talk| -> Vec<Request> { t.asked.clone() }) }
+}
+struct Talk { turns: Vec<Turn>, asked: Vec<Request> = [] }
+priv fn new_talk(move turns: Vec<Turn>) -> std.sync.Mutex<Talk> { std.sync.Mutex.new(Talk { turns }) }
+
+fn Talk.next(mut t: Talk, move request: Request) -> Result<Response, NoAnswer> {
+    if t.turns.is_empty() || t.turns[0].method != request.method || t.turns[0].url != request.url {
+        return .Err(.Unreachable { detail: "${request.method} ${request.url} isn't expected" })
+    }
+    t.asked.push(move request)
+    let .Some(turn) = t.turns.try_remove(0) else { return .Err(.Late) }
+    turn.answer
+}
+
+/// Settings that last as long as the `provide`.
+pub layer Settings.Brief: Settings {
+    let kept: std.sync.Mutex<Map<str, str>> = std.sync.Mutex.new(Map.new<str, str>())
+    fn get(name: str) -> Option<str> { std.sync.Mutex.with(kept, |mut m: Map<str, str>| -> Option<str> { m.get_cloned(name) }) }
+    fn set(name: str, text: str) { std.sync.Mutex.with(kept, |mut m: Map<str, str>| -> () { m.insert(name.clone(), text.clone()) }) }
+    fn remove(name: str) { std.sync.Mutex.with(kept, |mut m: Map<str, str>| -> () { let _ = m.remove(name) }) }
+}
