@@ -1,30 +1,21 @@
 // The machine beside the engine that the original runs rules in.
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { CASES } from './cases.mjs';
 import { ours, theirs } from './machines.mjs';
 import { Chance, seed } from './random.mjs';
 import { Stories } from './stories.mjs';
 import { FAILURES, USES, walk } from './walks.mjs';
 
-const cases = new URL('cases/', import.meta.url);
-/** The programs of a file, one in each line. A line that starts with two spaces goes on with the one before. */
-const programsIn = (name) =>
-  readFileSync(new URL(name, cases), 'utf8')
-    .trimEnd()
-    .split(/\n(?! {2})/)
-    .map((program) => program.replaceAll('\n  ', '\n'));
-
 /** What is wrong with a program only has another message here, which nobody sees. */
 const plain = (told) =>
   told.startsWith('throws SyntaxError') ? 'throws SyntaxError' : told;
 
-for (const file of readdirSync(cases))
-  test(`programs about ${file.replace('.txt', '')}`, () => {
+for (const { subject, strict, programs } of CASES)
+  test(`programs about ${subject}`, () => {
     const different = [];
-    for (const program of programsIn(file)) {
-      // Those in `old.txt` aren't strict, as in the code for `Function`.
-      const options = { strict: file !== 'old.txt' };
+    for (const program of programs) {
+      const options = { strict, ms: 20_000 };
       const wanted = plain(theirs(program, options));
       const given = plain(ours(program, options));
       if (given !== wanted) different.push({ program, wanted, given });

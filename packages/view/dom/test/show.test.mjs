@@ -422,15 +422,15 @@ test('an element that moves keeps the focus', () => {
   assert.equal(document.activeElement, page.find('a'));
 });
 
-test('only what has to move does', () => {
+test('a row that goes down moves, and one that goes up lets the others move', () => {
   const rows = Array.from({ length: 100 }, (_, i) => button(`r${i}`));
   const { show } = open(rows);
   Node.moves = 0;
   show([...rows.slice(1), rows[0]]);
   assert.equal(Node.moves, 1);
-  show([rows[99], ...rows.slice(0, 99)]);
-  // The first row goes back in front, and the last one before it.
-  assert.equal(Node.moves, 3);
+  // It stays below the pointer that has dragged it, as in the original, and hears the click.
+  show(rows);
+  assert.equal(Node.moves, 1 + 99);
 });
 
 test('of two that change places, the one in front moves behind the other', () => {

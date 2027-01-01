@@ -38,6 +38,7 @@ const KEYS = {
   End: 0xf72b,
   PageUp: 0xf72c,
   PageDown: 0xf72d,
+  ContextMenu: 0xf735,
 };
 for (let i = 1; i <= 12; i++) KEYS[`F${i}`] = 0xf703 + i;
 
