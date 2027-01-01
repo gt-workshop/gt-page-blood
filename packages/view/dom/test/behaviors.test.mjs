@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
-import { after, test } from 'node:test';
+import { after, test as once } from 'node:test';
 import { build, root } from './build.mjs';
 
 const { chromium } = createRequire(join(root, 'apps/desktop/package.json'))(
@@ -55,6 +55,16 @@ const line = (depth, tag, more = {}) => ({
   ...more,
 });
 const id = (name) => ({ key: name, given: [['id', name]] });
+
+let keeps = false;
+/** Plays twice: with ordinary elements, and with all that have a key as ones that are kept. */
+function test(name, play) {
+  for (const kept of [false, true])
+    once(kept ? `${name}, in elements that are kept` : name, () => {
+      keeps = kept;
+      return play();
+    });
+}
 const LOG = line(0, 'p', id('log'));
 
 async function open() {
@@ -65,7 +75,11 @@ async function open() {
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto(`http://localhost:${server.address().port}/`);
   await page.waitForFunction(() => window.show);
-  const show = (lines) => page.evaluate((all) => window.show(all), lines);
+  const show = (lines) =>
+    page.evaluate(
+      (all) => window.show(all),
+      lines.map((own) => ({ ...own, kept: keeps && own.key !== '' }))
+    );
   const focused = () => page.evaluate(() => document.activeElement?.id);
   const log = () => page.locator('#log').textContent();
   const end = async () => {
@@ -99,15 +113,17 @@ const dialog = (state = {}, inside = []) => [
   line(1, 'form', {}),
   line(2, 'div', { class: 'dialog-body' }),
   ...inside,
-  line(2, 'button', {
-    key: 'cancel',
-    given: [
-      ['id', 'cancel'],
-      ['type', 'button'],
-      ['data-dismiss', ''],
-    ],
-    text: 'Cancel',
-  }),
+  ...[state.asking ? 'keep' : 'cancel'].map((name) =>
+    line(2, 'button', {
+      key: name,
+      given: [
+        ['id', name],
+        ['type', 'button'],
+        ['data-dismiss', ''],
+      ],
+      text: name,
+    })
+  ),
   line(2, 'button', {
     key: 'command',
     given: [
@@ -224,7 +240,7 @@ test('a dialog that asks keeps its size', async () => {
   const { page, show, focused, end } = await open();
   await show(dialog({ dirty: true, reports: true }, [field]));
   await show(dialog({ dirty: true, reports: true, asking: true }, [field]));
-  assert.equal(await focused(), 'cancel');
+  assert.equal(await focused(), 'keep');
   const held = await page.locator('dialog').evaluate((d) => ({
     held: d.hasAttribute('data-held'),
     body: d.querySelector('.dialog-body').style.maxHeight,
@@ -237,6 +253,15 @@ test('a dialog that asks keeps its size', async () => {
   );
   await show(dialog({ dirty: true, reports: true }, [field]));
   assert.equal(await focused(), 'field');
+  await end();
+});
+
+test('a dialog that has asked leaves the focus where someone went', async () => {
+  const { page, show, focused, end } = await open();
+  await show(dialog({ dirty: true, asking: true }, [field]));
+  await page.focus('#command');
+  await show(dialog({ dirty: true }, [field]));
+  assert.equal(await focused(), 'command');
   await end();
 });
 

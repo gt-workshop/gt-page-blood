@@ -1,0 +1,275 @@
+/// The view of the document in the random lives of GT Page. It draws nothing, but it tells GT Page what a real one would:
+/// what somebody writes and selects there, the keys they press, what they paste and where the components are.
+namespace page
+
+/// What a view knows.
+priv struct Paper {
+    /// The document that it shows. One that gets other content gets a new view.
+    id: str = ""
+    generation: u32 = 0
+    frames: Vec<Frame> = []
+    /// The number of the newest frame. None is used twice.
+    last: u32 = 0
+}
+/// The elements of a component. They go on with the next one of this name.
+priv struct Frame { id: u32, name: str, node: doc.Node, pos: u64, is_near: bool = false }
+
+/// How large text is without a size of its own.
+priv fn usual_size(_pos: u64) -> Option<f64> { .Some(11.0) }
+
+// What GT Page asks of it.
+
+/// Does what only the view can. Some of it ends with a message, at once or later.
+fn Life.do_in_document(mut l: Life, move ask: page.editor.Ask) -> Option<Msg> needs { host.Board } {
+    match move ask {
+        .Focus | .Invite => l.p.s.editor.has_focus = true
+        .Resize(change) => return page.editor.resize(mut l.p.s, change, usual_size)
+        .ReadPicture(file) => {
+            let read: page.editor.Msg = .AddPicture { name: file.name, address: "data:image/png;base64,iVBORw0KGgo=" }
+            l.answers.push(("", .Say(.Editor(if l.is_rare(4) { page.editor.unreadable_picture() } else { move read }))))
+        }
+        .Mdx(.Load) => l.answers.push(("", .Controls))
+        .Clipboard(.Cut) => return if l.p.s.editor.has_focus { l.take(true) } else { .Some(.Editor(.Clipboard(.Refused(.Cut)))) }
+        .Clipboard(.Copy) => return if l.p.s.editor.has_focus { l.take(false) } else { .Some(.Editor(.Clipboard(.Refused(.Copy)))) }
+        .Clipboard(.Html(html)) => return l.put("", html, false, .{})
+        .Clipboard(.Text(text)) => return l.put(text, "", true, .{})
+        .Reveal(_) | .ShowPassage { .. } | .Unselect => ()
+    }
+    .None
+}
+
+/// Shows what there is now, and tells GT Page where its components are.
+fn Life.show_document(mut l: Life) {
+    let has_moved = l.follow_document()
+    let frames = l.paper.frames.clone()
+    if has_moved || l.p.s.editor.mdx.has_lost() {
+        page.editor.mdx.place_all(mut l.p.s) { id => if frames.find_index({ f => f.id == id }) is .Some(i) { .Some(spot_of(frames[i])) } else { .None } }
+    } else {
+        for i in 0..frames.len() { page.editor.mdx.place(mut l.p.s, spot_of(frames[i])) }
+    }
+    page.editor.measure(mut l.p.s, usual_size)
+    let _ = l.p.s.editor.mdx.take_strips()
+}
+priv fn spot_of(f: Frame) -> page.editor.mdx.Spot { .{ id: f.id, pos: f.pos } }
+/// Finds a frame for each component, and says whether any came or went.
+fn Life.follow_document(mut l: Life) -> bool {
+    let .Some(o) = l.p.s.editor.open else { return !std.mem.take(mut l.paper.frames).is_empty() }
+    let was = std.mem.take(mut l.paper.frames)
+    if l.paper.id != o.id || l.paper.generation != o.generation { was = [] }
+    l.paper.id = o.id.clone()
+    l.paper.generation = o.generation
+    let next: u64 = 0
+    let has_moved = false
+    for (pos, node) in components_of(o) {
+        let name = page.editor.mdx.name_of(o.pool, node).to_owned()
+        let at = for i in next..was.len() { if was[i].name == name { break i } } else { was.len() }
+        if at == was.len() {
+            l.paper.last += 1
+            l.paper.frames.push(Frame { id: l.paper.last, name, node, pos })
+            has_moved = true
+        } else {
+            l.paper.frames.push(Frame { node, pos, ..was[at].clone() })
+            next = at + 1
+        }
+    }
+    has_moved || l.paper.frames.len() != was.len()
+}
+priv fn components_of(o: page.editor.Open) -> Vec<(u64, doc.Node)> { nodes_of(o) { p, n => p.type_of(n) is .MdxComponent | .MdxSpan } }
+/// The nodes of a kind, with where they start.
+priv fn nodes_of(o: page.editor.Open, is_one: |doc.Pool, doc.Node| -> bool) -> Vec<(u64, doc.Node)> {
+    let out: Vec<(u64, doc.Node)> = []
+    o.pool.descendants(o.now.doc) { n, pos, _, _ =>
+        if is_one(o.pool, n) { out.push((pos, n)) }
+        true
+    }
+    out
+}
+
+/// Some of the components come close to what can be seen, so that they get their controls. `again` is for all that have
+/// been there when nobody could draw controls yet.
+fn Life.see_components(mut l: Life, again: bool) needs { Desk } {
+    let spots: Vec<page.editor.mdx.Spot> = []
+    for i in 0..l.paper.frames.len() {
+        let f = l.paper.frames[i].clone()
+        if f.is_near != again || !again && l.is_rare(3) { continue }
+        l.paper.frames[i].is_near = true
+        spots.push(.{ id: f.id, pos: f.pos, has_cursor: l.is_rare(8) })
+    }
+    if !spots.is_empty() { l.tell(.Editor(.Mdx(.Near(spots)))) }
+}
+
+// What somebody does there.
+
+/// The message about an edit, or nothing when it can't be made.
+fn Life.edited(mut l: Life, change: |doc.State, mut doc.Pool| -> Option<doc.Transaction>) -> Option<Msg> {
+    let was = std.mem.take(mut l.p.s.editor.open)
+    let .Some(o) = move was else { return .None }
+    let found = change(o.now, mut o.pool)
+    l.p.s.editor.open = .Some(move o)
+    let .Some(tr) = move found else { return .None }
+    .Some(.Editor(.Edit(move tr)))
+}
+fn Life.edit(mut l: Life, change: |doc.State, mut doc.Pool| -> Option<doc.Transaction>) needs { Desk } {
+    if l.edited(change) is .Some(msg) { l.tell(msg.clone()) }
+}
+/// Types a text in the place of what is selected.
+fn Life.write(mut l: Life, text: str) needs { Desk } {
+    if page.editor.type_over(mut l.p.s, text) is .Some(msg) { return l.tell(msg.clone()) }
+    l.edit { now, mut p => now.edit { tr => try tr.insert_text(mut p, text) } }
+}
+
+/// A place in the document, which is the same one whatever its texts are measured in.
+fn Life.place(mut l: Life) -> u64 {
+    let units = if l.p.s.editor.open is .Some(o) { o.pool.to_units(o.now.doc, o.pool.content(o.now.doc).size()) } else { return 0 }
+    let unit = l.r.below(units + 1)
+    let .Some(o) = l.p.s.editor.open else { return 0 }
+    let at = o.pool.from_units(o.now.doc, unit)
+    // Half of a character has a place of its own in JavaScript.
+    if o.pool.is_edge(o.now.doc, at) { at } else { at - 1 }
+}
+/// The text that a position is in or before.
+priv fn text_at(p: doc.Pool, at: doc.ResolvedPos) -> str {
+    let n = p.maybe_child(at.parent(), at.index(at.depth)) ?? return ""
+    if p.type_of(n).is_text() { p.text(n).to_owned() } else { "" }
+}
+
+/// Selects something: a cursor, a passage, a node or everything.
+fn Life.select(mut l: Life) needs { Desk } {
+    let (one, other) = (l.place(), l.place())
+    let how = l.r.below(10)
+    let is_pointer = l.is_rare(2)
+    l.p.s.editor.has_focus = true
+    l.edit { now, mut p =>
+        let spot = p.resolve(now.doc, one)
+        let tr = now.tr()
+        tr.set_selection(match how {
+            0 => p.select_all(now.doc)
+            1 => p.select_node(now.doc, one) ?? p.selection_near(spot)
+            2 | 3 | 4 | 5 => p.selection_near(spot)
+            _ => p.selection_between(spot, p.resolve(now.doc, other))
+        })
+        tr.pointer = is_pointer
+        .Some(tr)
+    }
+}
+
+/// Presses a key with what is held, such as `Mod-Shift-z`.
+fn Life.press(mut l: Life, name: str) needs { Desk } {
+    let parts = name.split("-")
+    let (has_command, is_mod) = (l.p.s.platform.has_command(), name.contains("Mod-"))
+    let k = doc.KeyPress {
+        key: parts[parts.len() - 1].clone(), shift: name.contains("Shift-"), alt: name.contains("Alt-"), meta: is_mod && has_command, ctrl: is_mod && !has_command
+    }
+    let (is_first, is_last) = if l.p.s.editor.open is .Some(o) { (o.now.is_at_start(o.pool), o.now.is_at_end(o.pool)) } else { return }
+    let now = page.editor.KeyState { is_repeat: l.is_rare(10) }
+    l.p.s.editor.has_focus = true
+    let found = page.editor.press(mut l.p.s, k, { side => if side is .Before { is_first } else { is_last } }, usual_size, now)
+    if move found is .Some(msg) { l.tell(move msg) } else { l.do_usual(k) }
+}
+/// What a window does by itself with a key that GT Page leaves to it.
+fn Life.do_usual(mut l: Life, k: doc.KeyPress) needs { Desk } {
+    l.edit { now, mut p =>
+        let at = p.resolve(now.doc, now.selection.head())
+        let (text, offset) = (text_at(p, at), at.text_offset())
+        let before = at.pos - if offset > 0 { chars.width(chars.before(text, offset)) } else if at.parent_offset > 0 { width_before(p, at) } else { 0 }
+        let after = std.num.min(at.end(at.depth), at.pos + if offset < text.len() { chars.width(chars.at(text, offset)) } else { 1 })
+        let moved: u64 = match k.key {
+            "Backspace" => return if before < at.pos { now.edit { tr => try tr.delete(mut p, before, at.pos) } } else { .None }
+            "Delete" => return if after > at.pos { now.edit { tr => try tr.delete(mut p, at.pos, after) } } else { .None }
+            "ArrowLeft" => if before < at.pos { before } else { std.num.max(at.pos, 1) - 1 }
+            "ArrowRight" => if after > at.pos { after } else { std.num.min(p.content(now.doc).size(), at.pos + 1) }
+            "Home" => at.start(at.depth)
+            "End" => at.end(at.depth)
+            _ => return .None
+        }
+        let tr = now.tr()
+        let to = p.selection_near(p.resolve(now.doc, moved), if moved < at.pos { .Before } else { .After })
+        tr.set_selection(if k.shift { .Text { anchor: now.selection.anchor(), head: to.head() } } else { to })
+        .Some(tr)
+    }
+}
+/// How long the last character of the node before a position is.
+priv fn width_before(p: doc.Pool, at: doc.ResolvedPos) -> u64 {
+    let n = p.child(at.parent(), at.index(at.depth) - 1)
+    if p.type_of(n).is_text() { chars.width(chars.before(p.text(n), p.text(n).len())) } else { p.size(n) }
+}
+
+/// Copies what is selected, and gives the edit that cuts it out.
+fn Life.take(mut l: Life, is_cut: bool) -> Option<Msg> needs { host.Board } {
+    let was = std.mem.take(mut l.p.s.editor.open)
+    let .Some(o) = move was else { return .None }
+    let selected = o.now.selection
+    if !selected.is_empty() {
+        let slice = page.editor.clipboard.copied(o.pool, selected, o.pool.selected(o.now.doc, selected))
+        let copied = doc.html.copy(mut o.pool, slice)
+        host.Board.put(host.Clip { html: copied.html, text: copied.text })
+    }
+    l.p.s.editor.open = .Some(move o)
+    if !is_cut || selected.is_empty() { return .None }
+    l.edited { now, mut p =>
+        let tr = now.edit({ tr => try tr.delete_selection(mut p) })?
+        tr.ui_event = .Some(.Cut)
+        .Some(tr)
+    }
+}
+/// Pastes a text or HTML. GT Page hears first what is on the clipboard, and otherwise it takes the place of the selection.
+fn Life.put(mut l: Life, text: str, html: str, is_plain: bool, move clip: host.Clip) -> Option<Msg> {
+    let was = std.mem.take(mut l.p.s.editor.open)
+    let .Some(o) = move was else { return .None }
+    let what = doc.html.Pasted { html: html.clone(), text: text.clone(), is_plain }
+    let at = o.pool.resolve(o.now.doc, o.now.selection.from())
+    let made = doc.html.paste(mut o.pool, what, at, doc.html.parse)
+    l.p.s.editor.open = .Some(move o)
+    let slice: Option<doc.Slice> = if made is .Some(s) && s.size() > 0 { .Some(s) } else { .None }
+    if page.editor.clipboard.paste(mut l.p.s, .{ clip, slice, is_plain }) is .Some(msg) { return .Some(msg.clone()) }
+    let .Some(own) = made else { return .None }
+    l.edited { now, mut p =>
+        let is_node = own.open_start == 0 && own.open_end == 0 && own.content.count() == 1
+        let tr = now.edit({ tr => if is_node { let n = p.at(own.content, 0); try tr.replace_selection_with(mut p, n, is_plain) } else { try tr.replace_selection(mut p, own) } })?
+        tr.ui_event = .Some(.Paste)
+        .Some(tr)
+    }
+}
+
+/// Clicks on a link, on a mark of the checks, or on neither of them.
+fn Life.click(mut l: Life) needs { Desk } {
+    let links = if l.p.s.editor.open is .Some(o) { nodes_of(o) { p, n => p.find_mark(p.marks(n), .Link) is .Some(_) } } else { return }
+    if !links.is_empty() && !l.is_rare(3) {
+        let (at, _) = l.picks(links)
+        if page.editor.links.click(l.p.s, at, l.is_rare(2)) is .Some(msg) { l.tell(msg.clone()) }
+    }
+    let found = l.finding()
+    l.tell(.Editor(.Notes(.Press(found))))
+}
+/// The number of something that the checks have found, or nothing.
+fn Life.finding(mut l: Life) -> Option<u32> {
+    let all: Vec<u32> = if l.p.s.editor.writing.checks.report is .Some(report) { [f.id for f in report.findings] } else { [] }
+    if all.is_empty() || l.is_rare(4) { .None } else { .Some(l.picks(all)) }
+}
+
+/// Asks for the menu, with the pointer at some place or with a key.
+fn Life.ask_for_menu(mut l: Life) needs { Desk } {
+    let pos = l.place()
+    let inside: Option<u64> = if l.p.s.editor.open is .Some(o) {
+        let at = o.pool.resolve(o.now.doc, pos)
+        let is_single = o.pool.node_at(o.now.doc, pos) is .Some(n) && o.pool.type_of(n).is_atom()
+        if is_single { .Some(pos) } else if at.depth > 0 { .Some(at.before(at.depth)) } else { .None }
+    } else { return }
+    let side = l.r.range_i32(-1, 2)
+    let hit: Option<page.editor.menu.Hit> = if l.is_rare(4) { .None } else { .Some(.{ pos, inside, side }) }
+    let note = l.finding()
+    l.tell(.Editor(.Menu(.Ask { at: .{ x: 300.0, y: 200.0, keyboard: hit is .None }, hit, note })))
+}
+
+/// Takes a picture to another place.
+fn Life.move_picture(mut l: Life) needs { Desk } {
+    let pictures = if l.p.s.editor.open is .Some(o) { nodes_of(o) { p, n => p.type_of(n) is .Image } } else { return }
+    if pictures.is_empty() { return }
+    let (from, _) = l.picks(pictures)
+    if page.editor.drag.press(l.p.s, from) is .Some(msg) { l.tell(msg.clone()) }
+    let (at, y) = (l.place(), l.r.below(100).to_f64())
+    let gap = if l.p.s.editor.open is .Some(o) {
+        page.editor.drag.gap_at(o.pool, o.now.doc, at, .None, y) { _ => .Some(view.Bounds { left: 0.0, top: 0.0, right: 600.0, bottom: 100.0 }) } ?? return
+    } else { return }
+    if page.editor.drag.drop(mut l.p.s, from, gap) is .Some(msg) { l.tell(msg.clone()) }
+}

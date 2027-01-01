@@ -2,21 +2,21 @@
 import assert from 'node:assert/strict';
 import { issuer } from '../../../../../apps/desktop/src/pangramAuth.ts';
 import { below, maybe, pick } from '../../../../pangram/test/texts.mjs';
+import { assertSame } from '../../../test/html.mjs';
 import { someDocument, someEdit } from './writing.mjs';
 
 const SHORT = [0, 0, 1, 59, 60, 300, 800];
 const LONG = [1999, 2000, 3000, 7000];
 const often = (times, name) => Array(times).fill(name);
+const DISMISS = 'Dismiss comment';
 
 export class Life {
   /** What they have done. */
   path = [];
-  /** Their documents, as they were at first and as they are now. */
+  /** Their documents, as they were at first and as they are now, and whether anybody may copy what is in them. */
   library = [];
-  /** Whether anybody may copy what is in the documents. */
-  canCopy = true;
   #compared = 0;
-  /** `saw` hears what was on the screen and in the document whenever both have shown the same. */
+  /** `saw` hears what was on the screen whenever both have shown the same. */
   constructor(clock, keychain, theirs, ours, saw) {
     Object.assign(this, { clock, keychain, theirs, ours, saw });
     this.#acts.open();
@@ -39,13 +39,17 @@ export class Life {
     const { theirs, clock } = this;
     // The original only hears of the end of a sign-in when it asks again.
     if (theirs.isBehind) return { names: ['wait'], waits: [60, 800] };
-    const controls = theirs.screen.controls();
+    const reachable = new Set(theirs.screen.controls());
+    // Notes have tests of their own. Here they only go away now and then.
+    const canDismiss = reachable.delete(DISMISS);
+    const controls = [...reachable].filter((name) => !name.includes('“'));
     if (theirs.screen.hasDialog)
       return {
         names: [...controls, 'Escape', 'wait', 'wait'],
         waits: [...SHORT, ...LONG, 61_000],
       };
     const more = ['wait', 'type', 'open'];
+    if (canDismiss) more.push(DISMISS);
     if (controls.includes('Cancel Pangram sign-in')) {
       // Whoever cancels now stops the original's last request. Ours waits for the answer, and gives the session back.
       if (theirs.isSigningIn) return { names: more, waits: SHORT };
@@ -64,7 +68,8 @@ export class Life {
         names: [...controls, ...controls, ...controls, ...more],
         waits: [...SHORT, ...LONG],
       };
-    more.push('open', 'back', 'undo', ...often(this.canCopy ? 1 : 5, 'share'));
+    const { canCopy } = this.document;
+    more.push('open', 'back', 'undo', ...often(canCopy ? 1 : 5, 'share'));
     more.push(...often(10, 'type'), ...often(5, 'wait'));
     const settings = often(theirs.paper.isOn ? 1 : 8, controls).flat();
     return {
@@ -83,14 +88,15 @@ export class Life {
   #acts = {
     open: () => {
       const doc = someDocument();
-      this.library.push({ key: `${this.library.length}:0`, first: doc, doc });
+      const key = `${this.library.length}`;
+      this.library.push({ key, first: doc, doc, canCopy: !maybe(8) });
       this.#show(this.library.at(-1));
     },
     /** Opens one that was open before. */
     back: () => this.#show(pick(this.library)),
-    /** From now on nobody may copy what is in the documents, or everybody may again. */
+    /** From now on nobody may copy what is in the document, or everybody may again. */
     share: () => {
-      this.canCopy = !this.canCopy;
+      this.document.canCopy = !this.document.canCopy;
       this.#show(this.document);
     },
     type: () => this.#change(someEdit),
@@ -117,15 +123,13 @@ export class Life {
     },
   };
   #show(document) {
-    const { key, doc } = (this.document = document);
-    this.#both((computer) =>
-      computer.open({ key, doc, canCopy: this.canCopy })
-    );
+    this.document = document;
+    this.#both((computer) => computer.open(document));
   }
   #change(edit) {
-    const { view } = this.theirs.paper.read();
-    const tr = edit(view.state);
-    if (tr.doc === view.state.doc) return;
+    const { state } = this.theirs.paper.read().view;
+    const tr = edit(state);
+    if (tr.doc === state.doc) return;
     this.document.doc = tr.doc;
     this.#both((computer) => computer.edit(tr));
   }
@@ -143,11 +147,10 @@ export class Life {
     );
     if (theirs.isBehind) return;
     const html = theirs.html();
-    assert.equal(ours.html(), html, 'on the screen');
+    assertSame(ours.html(), html, 'on the screen');
+    assert.deepEqual(ours.marks(), theirs.marks(), 'in the document');
     assert.deepEqual(plain(ours.kept()), plain(theirs.kept()), 'kept');
-    const marks = theirs.marks();
-    assert.deepEqual(ours.marks(), marks, 'in the document');
-    this.saw(html, marks);
+    this.saw(html);
   }
 }
 

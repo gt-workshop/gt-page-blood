@@ -1,0 +1,109 @@
+/// Where the places in a piece are, in the numbers of Chrome. A place inside of a letter isn't shown, and letters that are
+/// drawn as one, such as the `->` that becomes an arrow, each get the same part of its width.
+namespace lines
+
+/// A letter with its accents, or several letters that are drawn as one.
+@derive(Copy)
+priv struct Cluster {
+    from: u64
+    to: u64
+    /// How far it is from the start of the text, and how wide.
+    before: i64
+    width: i64
+    letters: i64
+}
+
+/// The cluster with `at` of the text from `from` to `to`, where `before` is how far a cluster is that starts at `near`.
+priv fn Content.cluster(c: Content, from: u64, to: u64, at: u64) -> Cluster {
+    let start = at
+    while start > from && c.is_inside(start) { start -= chars.width(chars.before(c.text, start)) }
+    let end = at + chars.width(chars.at(c.text, at))
+    while end < to && c.is_inside(end) { end += chars.width(chars.at(c.text, end)) }
+    let is_one = end - start == chars.width(chars.at(c.text, start))
+    let letters = if is_one { 1i64 } else { c.letters_in(start, end) }
+    Cluster { from: start, to: end, before: c.width_of(from, start), width: c.width_of(start, end), letters }
+}
+/// Whether a character belongs to the one before it.
+@inline
+fn Content.is_inside(c: Content, at: u64) -> bool { c.marks[at] >= INSIDE }
+/// How many letters there are between two places.
+priv fn Content.letters_in(c: Content, from: u64, to: u64) -> i64 {
+    let n: i64 = 0
+    let i = from
+    while i < to {
+        i = std.num.max(letter_end(c.text, i), i + 1)
+        n += 1
+    }
+    n
+}
+/// Where the letter with the character at `at` ends.
+fn letter_end(text: str, at: u64) -> u64 {
+    let .Some(s) = segments.at(text, at, .Character) else { return text.len() }
+    s.to
+}
+
+/// How far a place is from `from` in the text until `to`, in 65,536ths of a pixel. A place inside of a letter counts as the
+/// start of that letter, or as its end with `is_end`.
+priv fn Content.way_to(c: Content, from: u64, to: u64, at: u64, is_end: bool) -> i64 {
+    if at <= from { return 0 }
+    if at >= to { return c.width_of(from, to) }
+    let k = c.cluster(from, to, at)
+    if at == k.from { return k.before }
+    let done: i64 = 0
+    let i = k.from
+    while letter_end(c.text, i) <= at {
+        i = letter_end(c.text, i)
+        done += 1
+    }
+    let one = k.width / k.letters
+    k.before + one * (if i < at && is_end { done + 1 } else { done })
+}
+
+/// How far a place is from the left edge of its piece, in 64ths of a pixel, and with what is left of them.
+fn Layout.x_in(l: Layout, p: Piece, at: u64, is_end: bool) -> f64 { l.x_at(p, l.content.shown(at), is_end) }
+/// The same for a place in the text that is shown.
+fn Layout.x_at(l: Layout, p: Piece, at: u64, is_end: bool) -> f64 {
+    let c = l.content
+    let (from, to) = (c.shown(p.from), c.shown(p.to))
+    let way = c.way_to(from, to, at, is_end)
+    (if p.is_right_to_left() { c.width_of(from, to) - way } else { way }).to_f32().to_f64() / 1024.0
+}
+
+/// The place in a piece that is `x` from its left edge, which are 64ths of a pixel, as a click finds it.
+fn Layout.place_in(l: Layout, p: Piece, x: i64) -> u64 {
+    let c = l.content
+    let (from, to) = (c.shown(p.from), c.shown(p.to))
+    let wanted = x << 10
+    let total = c.width_of(from, to)
+    if wanted <= 0 || wanted >= total { return if (wanted <= 0) == p.is_right_to_left() { to } else { from } }
+    // Counted from where the piece starts. From the right, a click at an edge is in the letter on its right.
+    let way = if p.is_right_to_left() { total - wanted } else { wanted }
+    let at = from
+    let sum: i64 = 0
+    while at < to {
+        let end = at + chars.width(chars.at(c.text, at))
+        let next = sum + c.steps[at].to_i64()
+        while end < to && c.is_inside(end) { end += chars.width(chars.at(c.text, end)) }
+        if way < next || way == next && p.is_right_to_left() { return c.half_of(at, end, way - sum, p.is_right_to_left()) }
+        at = end
+        sum = next
+    }
+    to
+}
+/// The side of a letter that is closer to `way`, which is how far it is from the start of the cluster with that letter.
+priv fn Content.half_of(c: Content, from: u64, to: u64, way: i64, is_leftward: bool) -> u64 {
+    let k = c.cluster(from, to, from)
+    let (at, end, rest, one) = (from, to, way, k.width)
+    if k.letters > 1 {
+        one = k.width / k.letters
+        end = letter_end(c.text, at)
+        while (rest > one || rest == one && !is_leftward) && end < to {
+            rest -= one
+            at = end
+            end = letter_end(c.text, at)
+        }
+    }
+    // In the middle it is the side on the left.
+    let is_start = if is_leftward { rest * 2 < one } else { rest * 2 <= one }
+    if is_start { at } else { end }
+}
