@@ -1,5 +1,7 @@
 # GT Page for desktop
 
+> **This is the original version of the app, with Electron.** It stays as the reference for [the product, which is written in Blood](../../README.md), and doesn't change any more. Put `original:` before the commands on this page that run in the workspace root: `pnpm original:dev`.
+
 Use Node.js 26.15.1 and pnpm 12.29.0 in the [repository root](../..).
 
 ```sh

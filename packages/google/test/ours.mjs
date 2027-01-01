@@ -133,7 +133,9 @@ export function runs(name, count, compare) {
         compare(fast, new Chance(own));
         if (i < (count * times) / 8) compare(checked, new Chance(own));
       } catch (error) {
-        throw new Error(`Run it again with SEED=${own}\n${error.message}`, { cause: error });
+        throw new Error(`Run it again with SEED=${own}\n${error.message}`, {
+          cause: error,
+        });
       }
     }
   });

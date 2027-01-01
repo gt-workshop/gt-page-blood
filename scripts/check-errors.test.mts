@@ -68,8 +68,7 @@ priv fn other() -> str { match x { .Bad => "Oops" } }`
 });
 
 test('grader exceptions must use catalog messages and can preserve a cause', () => {
-  const lint = (code: string) =>
-    checkErrors('npm/core/src/locale.ts', code);
+  const lint = (code: string) => checkErrors('npm/core/src/locale.ts', code);
   assert.deepEqual(
     lint("throw new RangeError(errorMessage('invalidLocale'), { cause });"),
     []
