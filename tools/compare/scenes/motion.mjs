@@ -185,8 +185,15 @@ export const scenes = [
       await watch(person, 'given up');
     },
   },
-  {
-    name: 'the marked words of a note fade',
+  ...[
+    ['the marked words of a note fade', {}],
+    [
+      'the marked words of a note fade, without motion',
+      { media: { reducedMotion: 'reduce' } },
+    ],
+  ].map(([name, more]) => ({
+    name,
+    ...more,
     stored: { documents: mixed() },
     async play({ click, wait, capture }) {
       const notes = { in: ['region', 'Suggestions'] };
@@ -199,7 +206,7 @@ export const scenes = [
       await wait(300);
       await capture('no more');
     },
-  },
+  })),
   {
     name: 'waiting for a website',
     address: `/${file}`,
