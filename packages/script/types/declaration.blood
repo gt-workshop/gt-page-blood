@@ -1,0 +1,163 @@
+/// Declarations that only TypeScript has: types, interfaces, enums, namespaces and what is declared elsewhere.
+namespace script.types
+
+/// Reads a declaration after its first word, which was read as a name. Says whether it was one.
+priv fn declaration_after(mut p: Parser, word: Word) -> bool {
+    match word {
+        .Declare => {
+            let declare = last(p)
+            if !declared_elsewhere(mut p) { return false }
+            p.tokens[declare].kind = .Declare
+            true
+        }
+        .Global => {
+            if p.kind != .BraceL { return false }
+            module_block(mut p)
+            true
+        }
+        _ => declaration(mut p, word, false)
+    }
+}
+
+/// Reads a declaration that starts with `word`. With `is_ahead`, that is still the current token, and the token
+/// before it, such as `export`, goes together with a type.
+priv fn declaration(mut p: Parser, word: Word, is_ahead: bool) -> bool {
+    if !(word is .Abstract | .Enum | .Interface | .Module | .Namespace | .Type) { return false }
+    if is_ahead { next(mut p) } else if ends(mut p) { return false }
+    let count: u64 = if is_ahead { 2 } else { 1 }
+    match word {
+        .Abstract => {
+            if p.kind != .Class { return false }
+            set_kind(mut p, .Abstract)
+            class(mut p, .Declared)
+            return true
+        }
+        .Enum => {
+            if p.kind != .Name { return false }
+            set_kind(mut p, .Enum)
+            enumeration(mut p)
+            return true
+        }
+        .Module => if !(p.kind is .Name | .Text) { return false }
+        _ => if p.kind != .Name { return false }
+    }
+    let was_type = start_type(mut p, count)
+    match word {
+        .Interface => interface(mut p)
+        .Type => type_alias(mut p)
+        _ => if p.kind == .Text { ambient_module(mut p) } else { namespace_(mut p) }
+    }
+    p.is_type = was_type
+    true
+}
+
+/// Whether a declaration of TypeScript can start with the current token.
+priv fn starts_declaration(p: Parser) -> bool {
+    p.word is .Abstract | .Declare | .Enum | .Interface | .Module | .Namespace | .Type
+}
+
+priv fn interface(mut p: Parser) -> () {
+    declare_name(mut p, false)
+    type_parameters_if_any(mut p)
+    if eat(mut p, .Extends) { heritage(mut p) }
+    members(mut p)
+}
+/// Reads the types that a class or an interface is based on, up to its braces.
+priv fn heritage(mut p: Parser) -> () {
+    while p.kind != .BraceL && !p.is_wrong {
+        entity(mut p)
+        if p.kind == .Less { type_arguments(mut p) }
+        let _ = eat(mut p, .Comma)
+    }
+}
+priv fn type_alias(mut p: Parser) -> () {
+    declare_name(mut p, false)
+    type_parameters_if_any(mut p)
+    expect(mut p, .Equals)
+    any_type(mut p)
+    semicolon(mut p)
+}
+
+priv fn enumeration(mut p: Parser) -> () {
+    declare_name(mut p, false)
+    expect(mut p, .BraceL)
+    while !eat(mut p, .BraceR) && !p.is_wrong {
+        if p.kind == .Text { next(mut p) } else { any_name(mut p) }
+        default_if_any(mut p)
+        let _ = eat(mut p, .Comma)
+    }
+}
+/// Reads a `const enum`, if there is one.
+priv fn is_const_enum(mut p: Parser) -> bool {
+    if p.kind != .Const || ahead(mut p).word != .Enum { return false }
+    next(mut p)
+    next(mut p)
+    set_kind(mut p, .Enum)
+    enumeration(mut p)
+    true
+}
+
+priv fn namespace_(mut p: Parser) -> () {
+    declare_name(mut p, false)
+    while eat(mut p, .Dot) { declare_name(mut p, false) }
+    module_block(mut p)
+}
+priv fn module_block(mut p: Parser) -> () {
+    expect(mut p, .BraceL)
+    statements_up_to(mut p, .BraceR)
+}
+/// `module "a" { .. }` or `global { .. }`
+priv fn ambient_module(mut p: Parser) -> () {
+    if p.word == .Global {
+        any_name(mut p)
+    } else if p.kind == .Text {
+        next(mut p)
+    } else {
+        wrong(mut p)
+    }
+    if p.kind == .BraceL { module_block(mut p) } else { semicolon(mut p) }
+}
+
+/// Reads what follows `declare`, if that is a declaration. All of it is there for its types.
+priv fn declared_elsewhere(mut p: Parser) -> bool {
+    if ends(mut p) { return false }
+    if !(p.kind is .Function | .Class | .Const | .Var | .Let | .Name) { return false }
+    let was_type = start_type(mut p, 1)
+    let found = true
+    match p.kind {
+        .Function => {
+            next(mut p)
+            let start = p.start
+            function(mut p, start, .Declared)
+        }
+        .Class => class(mut p, .Declared)
+        .Name => if p.word == .Global {
+            ambient_module(mut p)
+        } else {
+            let word = p.word
+            found = declaration(mut p, word, true)
+        }
+        _ => if !is_const_enum(mut p) {
+            let in_block = p.kind != .Var
+            variables(mut p, in_block)
+        }
+    }
+    p.is_type = was_type
+    found
+}
+
+/// Reads the declaration after an `export`.
+priv fn export_declaration(mut p: Parser) -> () {
+    let is_declared = eat_word(mut p, .Declare)
+    if is_declared { set_kind(mut p, .Declare) }
+    let was_type = p.is_type
+    // Everything that is only declared is a type, and the two words before it too.
+    if is_declared && p.kind == .Name { let _ = start_type(mut p, 2) }
+    let word = p.word
+    let found = p.kind == .Name && declaration(mut p, word, true)
+    p.is_type = was_type
+    if found { return }
+    if is_declared { let _ = start_type(mut p, 2) }
+    statement(mut p, .InList)
+    p.is_type = was_type
+}

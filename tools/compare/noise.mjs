@@ -19,11 +19,14 @@ export const noise = {
   /**
    * Elements that count themselves, but not with what is in them. The new version fills a menu only when it opens,
    * because that saves time with thousands of documents, and nobody can see or reach what is in a closed one. In the
-   * same way it leaves the bar of a tab's panel empty, which is never shown because the group has controls for it.
+   * same way it leaves the bar of a tab's panel empty, which is never shown because the group has controls for it. The
+   * text inside of a field with several lines only says what was in it at first, or what React wrote there last. What
+   * people see is its value, which is read.
    */
   contents: [
     '.menu[inert]',
     '.jsx-tabs > .jsx-body > .jsx-block > .jsx-controls',
+    'textarea',
   ],
 
   /**
@@ -31,6 +34,12 @@ export const noise = {
    * they come before or after the others by what was there first. CSS says where they are seen.
    */
   last: ['.stats-slot > .desktop-update'],
+
+  /**
+   * Frames that don't count with where their page comes from. The original's app has a file for an editor that somebody
+   * made, and its website the page itself. What is in a frame is compared by itself.
+   */
+  frames: ['iframe.custom-frame'],
 
   /** Attributes without a meaning of their own. `value`, `checked` and `selected` are read from the live field. */
   attributes: [

@@ -12,6 +12,7 @@ import {
   repositoryPages,
 } from '../../../apps/page/src/library/pageLinks.ts';
 import { build } from '../../../tools/bloodjs/test/build.mjs';
+import { AT } from './clock.mjs';
 import { random, seed } from './random.mjs';
 
 const { fast } = await build(
@@ -25,13 +26,7 @@ struct Step { url: str = "", raw: str = "", name: str = "", href: Option<str> = 
 struct Asked { method: str, url: str, headers: Vec<Vec<str>>, redirect: str }
 @derive(json.Json)
 struct Answer { status: u32, headers: Vec<Vec<str>>, body: str, exact: bool, mark: bool }
-priv fn time() -> f64 { js.expr("Date.now()") }
-priv layer At: std.sys.Clock {
-    fn now() -> u64 { time().to_u64() * 1000000 }
-    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: time().to_i64() * 1000000 } }
-    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
-    fn sleep(_d: std.time.Duration) {}
-}
+${AT}
 priv layer Served(reply: js.Fn<fn(str) -> str>): host.Net {
     fn send(move r: host.Request) -> host.Response fails { host.NoAnswer } {
         let asked = Asked { method: "\${r.method}".replace("Method.", "").upper(), url: r.url, headers: [[a.clone(), b.clone()] for (a, b) in r.headers], redirect: if r.redirects == .Refuse { "error" } else { "follow" } }

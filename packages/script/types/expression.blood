@@ -1,0 +1,306 @@
+/// Expressions, and the operators in them.
+namespace script.types
+
+/// Where an expression stands.
+@derive(Copy, Eq)
+priv enum Spot {
+    Anywhere
+    /// In the head of a `for`, where `in` isn't an operator
+    Head
+    /// In parentheses, where a parameter can stand as well, with its type
+    Parentheses
+}
+/// Where an expression stands that is the last part of another.
+priv fn after(spot: Spot) -> Spot { if spot == .Head { .Head } else { .Anywhere } }
+
+/// Reads an expression, or several with commas between them.
+priv fn expressions(mut p: Parser, spot: Spot) -> () {
+    expression(mut p, spot)
+    while eat(mut p, .Comma) { expression(mut p, spot) }
+}
+priv fn expression(mut p: Parser, spot: Spot) -> () { let _ = expression_or_arrow(mut p, spot) }
+
+/// Reads one expression, and says whether it was an arrow function.
+priv fn expression_or_arrow(mut p: Parser, spot: Spot) -> bool {
+    descend(mut p)
+    let was_arrow = if p.kind == .Less { after_types(mut p, spot) } else { assignment(mut p, spot) }
+    p.nested -= 1
+    was_arrow
+}
+
+/// `<T>` starts an arrow function, `<T>(a: T) => a`, or says the type of what follows, `<T>a`.
+priv fn after_types(mut p: Parser, spot: Spot) -> bool {
+    let here = place(p)
+    type_parameters(mut p)
+    let was_arrow = assignment(mut p, spot)
+    if !was_arrow { wrong(mut p) }
+    if !p.is_wrong { return was_arrow }
+    go_back(mut p, here)
+    assignment(mut p, spot)
+}
+
+priv fn assignment(mut p: Parser, spot: Spot) -> bool {
+    if p.kind == .Yield {
+        yielding(mut p)
+        return false
+    }
+    if p.kind is .ParenL | .Name { p.arrow_at = p.start }
+    let was_arrow = choice(mut p, spot)
+    if spot == .Parentheses { parameter_type(mut p) }
+    if !(p.kind is .Equals | .Assign) { return was_arrow }
+    next(mut p)
+    expression(mut p, after(spot))
+    false
+}
+
+priv fn yielding(mut p: Parser) -> () {
+    next(mut p)
+    if p.kind == .Semicolon || can_end(p) { return }
+    let _ = eat(mut p, .Star)
+    expression(mut p, .Anywhere)
+}
+
+/// `a ? b : c`. What can't be one is the mark of a parameter that may be missing, such as `a?: T`.
+priv fn choice(mut p: Parser, spot: Spot) -> bool {
+    if operators(mut p, spot) { return true }
+    if p.kind != .Question || (kind_ahead(mut p) is .Colon | .Comma | .ParenR) { return false }
+    next(mut p)
+    expression(mut p, .Anywhere)
+    expect(mut p, .Colon)
+    expression(mut p, after(spot))
+    false
+}
+
+priv fn operators(mut p: Parser, spot: Spot) -> bool {
+    if unary(mut p) { return true }
+    operators_above(mut p, 0, spot)
+    false
+}
+
+/// Reads the operators that bind more tightly than `least`, with the values behind them.
+priv fn operators_above(mut p: Parser, least: u32, spot: Spot) -> () {
+    descend(mut p)
+    loop {
+        if least < precedence(.In) && !after_line(p) && (eat_word(mut p, .As) || eat_word(mut p, .Satisfies)) {
+            let was_type = start_type(mut p, 1)
+            any_type(mut p)
+            p.is_type = was_type
+            read_greater_again(mut p)
+            continue
+        }
+        let op = p.kind
+        let strength = precedence(op)
+        if strength <= least || spot == .Head && op == .In { break }
+        next(mut p)
+        let _ = unary(mut p)
+        operators_above(mut p, if op == .Power { strength - 1 } else { strength }, spot)
+    }
+    p.nested -= 1
+}
+
+/// Reads a value with the operators in front of it and behind it, and says whether it was an arrow function.
+priv fn unary(mut p: Parser) -> bool {
+    descend(mut p)
+    let was_arrow = prefixed(mut p)
+    p.nested -= 1
+    was_arrow
+}
+priv fn prefixed(mut p: Parser) -> bool {
+    if eat(mut p, .Less) {
+        cast(mut p)
+        return false
+    }
+    if p.word == .Module && char_ahead(p) == '{' && !before_line(p) {
+        next(mut p)
+        expect(mut p, .BraceL)
+        statements_up_to(mut p, .BraceR)
+        return false
+    }
+    if is_prefix(p.kind) {
+        next(mut p)
+        let _ = unary(mut p)
+        return false
+    }
+    if value(mut p) { return true }
+    while p.kind == .Update && !can_end(p) { next(mut p) }
+    false
+}
+
+/// The rest of `<T>a`.
+priv fn cast(mut p: Parser) -> () {
+    let was_type = start_type(mut p, 1)
+    any_type(mut p)
+    expect(mut p, .Greater)
+    p.is_type = was_type
+    let _ = unary(mut p)
+}
+
+// A value, and what can follow it directly.
+
+/// Reads a value with its properties and calls, and says whether it was an arrow function.
+priv fn value(mut p: Parser) -> bool {
+    if atom(mut p) { return true }
+    links(mut p, .Called)
+    false
+}
+/// The same where parentheses belong to something else, such as the `new` in front.
+priv fn value_to_call(mut p: Parser) -> () {
+    descend(mut p)
+    let _ = atom(mut p)
+    links(mut p, .NotCalled)
+    p.nested -= 1
+}
+
+/// Whether parentheses behind a value call it.
+@derive(Copy, Eq)
+priv enum Calls { Called, NotCalled }
+
+/// Reads the links of a chain such as `a.b[c](d)`.
+priv fn links(mut p: Parser, calls: Calls) -> () {
+    while link(mut p, calls) && !p.is_wrong {}
+}
+
+/// Reads one link, and says whether there can be another.
+priv fn link(mut p: Parser, calls: Calls) -> bool {
+    if p.kind == .Bang && !after_line(p) {
+        next(mut p)
+        set_kind(mut p, .NotNull)
+        return true
+    }
+    if p.kind is .Less | .ShiftLeft {
+        let here = place(p)
+        if calls == .Called && after_async(p) && generic_async_arrow(mut p) { return true }
+        if typed_link(mut p, calls) { return true }
+        go_back(mut p, here)
+    } else if calls == .Called && p.kind == .QuestionDot && kind_ahead(mut p) == .Less {
+        next(mut p)
+        type_arguments(mut p)
+        expect(mut p, .ParenL)
+        call_arguments(mut p)
+    }
+    plain_link(mut p, calls)
+}
+
+/// Reads types in angle brackets, as in `f<T>(a)`, or says that `<` compares.
+priv fn typed_link(mut p: Parser, calls: Calls) -> bool {
+    split_shift(mut p)
+    type_arguments(mut p)
+    if calls == .Called && eat(mut p, .ParenL) {
+        call_arguments(mut p)
+    } else if p.kind == .Backquote {
+        template(mut p)
+    } else if p.kind == .Greater || p.kind != .ParenL && starts_expression(p.kind) && !after_line(p) {
+        // `a<b>c` is `(a<b)>c`.
+        wrong(mut p)
+    }
+    !p.is_wrong
+}
+
+priv fn plain_link(mut p: Parser, calls: Calls) -> bool {
+    match p.kind {
+        .DoubleColon => {
+            if calls == .Called {
+                next(mut p)
+                value_to_call(mut p)
+                links(mut p, calls)
+            }
+            return false
+        }
+        .QuestionDot => {
+            if calls == .NotCalled && kind_ahead(mut p) == .ParenL { return false }
+            next(mut p)
+            match p.kind {
+                .BracketL => computed(mut p)
+                .ParenL => {
+                    next(mut p)
+                    call_arguments(mut p)
+                }
+                _ => member_name(mut p)
+            }
+        }
+        .Dot => {
+            next(mut p)
+            member_name(mut p)
+        }
+        .BracketL => computed(mut p)
+        .ParenL => return calls == .Called && call(mut p)
+        .Backquote => template(mut p)
+        _ => return false
+    }
+    true
+}
+
+/// The name of a property in brackets.
+priv fn computed(mut p: Parser) -> () {
+    expect(mut p, .BracketL)
+    expressions(mut p, .Anywhere)
+    expect(mut p, .BracketR)
+}
+/// The name of a property after a dot, which can be private.
+priv fn member_name(mut p: Parser) -> () {
+    let _ = eat(mut p, .Hash)
+    any_name(mut p)
+}
+/// Takes the current token as a name, whatever it is.
+priv fn any_name(mut p: Parser) -> () {
+    next(mut p)
+    set_kind(mut p, .Name)
+}
+
+/// Whether the last token is an `async` in the same line.
+priv fn after_async(p: Parser) -> bool { p.tokens.len() > 0 && p.tokens[last(p)].word == .Async && !can_end(p) }
+
+/// Reads a call, and says whether there can be another link. `async (a)` is read as one too, and again as a
+/// function when an arrow follows.
+priv fn call(mut p: Parser) -> bool {
+    let is_async = after_async(p)
+    let here = place(p)
+    let group = new_group(mut p)
+    next(mut p)
+    set_group(mut p, group)
+    call_arguments(mut p)
+    set_group(mut p, group)
+    if !is_async || !(p.kind is .Colon | .Arrow) { return true }
+    go_back(mut p, here)
+    p.depth += 1
+    parameters(mut p, 0, .Plain)
+    type_if_any(mut p)
+    expect(mut p, .Arrow)
+    arrow_body(mut p, here.tokens)
+    false
+}
+
+priv fn call_arguments(mut p: Parser) -> () { items_up_to(mut p, .ParenR, .Full) }
+/// Whether places in a list can stay empty, as in `[a, , b]`.
+@derive(Copy, Eq)
+priv enum Holes { Full, Empty }
+
+/// Reads the items of a list or a call, and what ends them.
+priv fn items_up_to(mut p: Parser, close: Kind, holes: Holes) -> () {
+    let is_first = true
+    while !eat(mut p, close) && !p.is_wrong {
+        if is_first {
+            is_first = false
+        } else {
+            expect(mut p, .Comma)
+            if eat(mut p, close) { return }
+        }
+        if holes == .Empty && p.kind == .Comma { continue }
+        item(mut p)
+    }
+}
+priv fn item(mut p: Parser) -> () {
+    match p.kind {
+        .Dots => {
+            spread(mut p)
+            parameter_type(mut p)
+        }
+        // A `?` alone stands for an argument that comes later, as somebody once proposed.
+        .Question => next(mut p)
+        _ => expression(mut p, .Parentheses)
+    }
+}
+priv fn spread(mut p: Parser) -> () {
+    next(mut p)
+    expression(mut p, .Anywhere)
+}
