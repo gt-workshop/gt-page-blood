@@ -313,6 +313,15 @@ export const link = (id, tabId) =>
 export const connect = ({ click }, options) =>
   click('button', 'Connect Google Docs', { in: ['dialog'], ...options });
 
+/** Opens a document in the app by its link, which somebody pastes into the first of `few()`, and signs in for it. */
+export async function openInApp({ google, paste, wait, ...person }, id) {
+  await person.clickText('Dear Ada,');
+  await paste(`https://docs.google.com/document/d/${id}/edit`);
+  await connect(person);
+  await google.allow();
+  await wait(1000);
+}
+
 /** Makes scenes that begin with the first of some documents open: `scene(name, play, { files, … })`. */
 export const begin =
   (usual, stored) =>

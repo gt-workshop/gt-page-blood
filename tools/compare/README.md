@@ -67,6 +67,8 @@ Each account has a server of its own that remembers what the page does. `play` g
 
 `visit(address, async (tab) => { … })` opens an address in a browser tab beside the app. `tab` has the same steps and `capture`, and closes at the end. `visit(chatgpt.back())` shows the page at the end of a sign-in, `back({ error: 'access_denied' })` the one after saying no, and `visit(host.opened.at(-1), …)` what the app opened last, such as Google's window with files.
 
+The menu above the window, updates and the offer to add a shortcut come from the app as well. `app: { updates: { current: '1.4.0', phase: 'ready', version: '1.5.0' } }` says how far an update is at the start, and `shortcut: '/home/ada/GT-Page.AppImage'` where the app is, if it offers to add itself to the computer's list of apps. With `tell` of [page/app.mjs](page/app.mjs) the app says more later: `await tell(person, 'menu', { type: 'new' })`. What the page asks the app for is in the messages of a capture.
+
 These scenes can only be played with `--same` so far. The new version needs a program for tests that reaches the same servers.
 
 ## Changing the tool
