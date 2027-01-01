@@ -162,9 +162,11 @@ function locate([part, along]) {
     range.setStart(text.node, isEnd ? offset - 1 : offset);
     range.setEnd(text.node, isEnd ? offset : offset + 1);
     const [rect = box] = range.getClientRects();
+    range.setStart(block, 0);
     return {
       x: isEnd ? rect.right - 0.3 : rect.left + 0.3,
       y: (rect.top + rect.bottom) / 2,
+      isAfterComponent: !!range.cloneContents().querySelector('.jsx-inline'),
     };
   };
   const isSeen = ({ x, y }) =>
@@ -242,6 +244,17 @@ const TYPED = [
   '<Note>',
   '家👍 ',
 ];
+/** What an input method shows one after the other, and what it writes at the end. */
+const COMPOSED = [
+  ['か', 'かわ', '川'],
+  ['n', 'ni', '你'],
+  ['´', 'é'],
+];
+const SIZES = [
+  [1280, 800],
+  [1000, 600],
+  [640, 800],
+];
 const PASTED = [
   'plain words',
   'two\nlines\n\nand a third',
@@ -281,11 +294,13 @@ const where = ([part, along]) =>
   `${percent(part)} of the blocks, ${percent(along)} of its text`;
 
 /** Clicks the element at this part of a list, also if it's disabled. Says what it was called. */
-async function clickOne({ clickAt }, found, part, options) {
+async function clickOne({ clickAt, page }, found, part, options) {
   const all = await found.all();
   const one = all[Math.floor(part * all.length)];
   if (!one) return 'there is none';
-  await one.scrollIntoViewIfNeeded({ timeout: 1000 }).catch(() => {});
+  await one.evaluate((element) =>
+    element.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  );
   const box = await one.boundingBox();
   if (!box) return 'it can’t be seen';
   const name = await one.evaluate(
@@ -297,8 +312,24 @@ async function clickOne({ clickAt }, found, part, options) {
       element.title ||
       element.localName
   );
+  // The original writes what comes next in front of the line then, and not where the caret is.
+  if (name === 'Divider' && !(await page.$('.ProseMirror-focused')))
+    return 'a divider where nobody is';
   await clickAt(box.x + box.width / 2, box.y + box.height / 2, options);
   return shown(name.replaceAll(/\s+/g, ' ').trim());
+}
+
+/** A point in the text that is marked, if there is any. Runs in the page. */
+function inMarked() {
+  const { isCollapsed, rangeCount } = getSelection();
+  if (isCollapsed || !rangeCount) return undefined;
+  const [{ x, y, width, height } = {}] = getSelection()
+    .getRangeAt(0)
+    .getClientRects();
+  const point = { x: x + width / 2, y: y + height / 2 };
+  return width > 4 && document.elementFromPoint(point.x, point.y)
+    ? point
+    : undefined;
 }
 
 /** What somebody does, as `{ name, act }`. What `act` gives is added to the name. */
@@ -380,6 +411,8 @@ function step(dice) {
         async act(person) {
           const point = await at(person, spot);
           if (!point) return 'there is none';
+          // The original marks the wrong letters there.
+          if (point.isAfterComponent) return 'not behind a component';
           await person.clickAt(point.x, point.y, { button: 'right' });
           return clickOne(person, person.find('menuitem'), part, { time });
         },
@@ -425,6 +458,39 @@ function step(dice) {
         };
       },
     ],
+    [
+      2,
+      () => ({
+        name: `drag what is marked to ${where(spot)}`,
+        async act(person) {
+          const to = await at(person, spot);
+          const from = await person.page.evaluate(inMarked);
+          if (!from || !to) return 'nothing is marked';
+          await person.drag(from, to, { time });
+        },
+      }),
+    ],
+    [
+      1,
+      () => {
+        const texts = dice.one(COMPOSED);
+        return {
+          name: `write ${shown(texts.join(' → '))} with an input method`,
+          act: ({ compose }) => compose(...texts),
+        };
+      },
+    ],
+    [
+      1,
+      () => {
+        const size = dice.one(SIZES);
+        return {
+          name: `a window of ${size.join(' × ')}`,
+          act: ({ resize }) => resize(...size, { time }),
+        };
+      },
+    ],
+    [1, () => ({ name: 'load the page again', act: (p) => p.reload() })],
     [
       1,
       () => ({
@@ -482,11 +548,7 @@ export function randomScene(number) {
   const dice = new Dice(number);
   const isMdx = dice.isLucky(0.3);
   const scene = {
-    size: dice.weighted([
-      [8, [1280, 800]],
-      [1, [1000, 600]],
-      [1, [640, 800]],
-    ]),
+    size: dice.isLucky(0.8) ? SIZES[0] : dice.one(SIZES),
     theme: dice.isLucky(0.1) ? 'dark' : undefined,
     google: false,
   };
@@ -535,9 +597,9 @@ export async function explore(scene, playBoth) {
   return found;
 }
 
-/** What a scene begins with and what happens in it, in lines. */
-export const recipe = ({ look, blocks, steps }) => [
+/** What a scene begins with and what happens in it, in lines. `captures` are those of a play, which say it exactly. */
+export const recipe = ({ look, blocks, steps }, captures) => [
   look,
   ...blocks.map((one) => `a block     ${JSON.stringify(one)}`),
-  ...steps.map(({ name }) => `a step      ${name}`),
+  ...steps.map(({ name }, i) => `a step      ${captures[i + 1]?.name ?? name}`),
 ];

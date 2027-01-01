@@ -2,6 +2,8 @@
 // from GTK, which is there wherever a desktop is. It is loaded when it is first needed. All of this belongs to the main
 // thread, apart from gt_app_wake.
 #include <dlfcn.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -13,6 +15,7 @@ void blood_linux_wake_ui(void);
 void blood_ui_wait(uint64_t ms);
 uint64_t blood_ui_set_visible(uint64_t window, uint64_t visible);
 uint64_t blood_ui_set_min_size(uint64_t window, float width, float height);
+float blood_ui_ui_scale(uint64_t window);
 
 void gt_app_begin(const uint8_t *id, size_t size, bool is_hidden) { (void)id, (void)size, (void)is_hidden; }
 void gt_app_let_front(void) {}
@@ -27,11 +30,30 @@ void gt_app_wake(void) { blood_linux_wake_ui(); }
 void gt_app_wait(uint32_t ms) { blood_ui_wait(ms); }
 
 // The desktop decides where a window goes, and `ui` has opened it in its size. A frame isn't part of that here.
+double gt_app_width_inside(double width) { return width; }
+double gt_app_height_inside(double height) { return height; }
 void gt_app_frame(uint64_t window, double width, double height, double least_width, double least_height) {
   (void)width, (void)height;
-  blood_ui_set_min_size(window, (float)least_width, (float)least_height);
+  // It counts in points of what the window shows, which can be zoomed.
+  float zoom = blood_ui_ui_scale(window);
+  blood_ui_set_min_size(window, (float)least_width / zoom, (float)least_height / zoom);
 }
 void gt_app_front(uint64_t window) { blood_ui_set_visible(window, 1); }
+// `ui` doesn't know when the desktop has put it away.
+bool gt_app_is_seen(uint64_t window) { return (void)window, true; }
+// Whether the computer has a connection: an address on something else than itself.
+bool gt_app_is_online(void) {
+  struct ifaddrs *all;
+  if (getifaddrs(&all)) return true;
+  bool is_online = false;
+  for (struct ifaddrs *one = all; one; one = one->ifa_next) {
+    int family = one->ifa_addr ? one->ifa_addr->sa_family : AF_UNSPEC;
+    bool is_up = (one->ifa_flags & (IFF_UP | IFF_RUNNING | IFF_LOOPBACK)) == (IFF_UP | IFF_RUNNING);
+    if (is_up && (family == AF_INET || family == AF_INET6)) is_online = true;
+  }
+  freeifaddrs(all);
+  return is_online;
+}
 // Only the buttons and the keys of the desktop do these.
 void gt_app_minimize(uint64_t window) { (void)window; }
 void gt_app_maximize(uint64_t window) { (void)window; }

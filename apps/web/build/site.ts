@@ -41,6 +41,8 @@ export type Files = {
    * comes a quarter of a second later on a slow connection, and they come no sooner.
    */
   font: (address: string) => Promise<string>;
+  /** An address that has a font with only the letters of this text inside, for a word that needs a font of its own. */
+  letters: (font: string, text: string) => Promise<string>;
   /** Serves a text at an address of its own. */
   text: (address: string, content: string) => void;
   /** Serves a text that can be cached forever, and gives its address. */

@@ -7,6 +7,7 @@ export function read({ noise, without, within }) {
   const closed = noise.contents.join(',');
   const wrappers = noise.wrappers.join(',');
   const last = noise.last.join(',');
+  const frames = noise.frames.join(',');
   const dropped = new Set(noise.attributes);
   const references = new Set(noise.references);
   const generated = noise.generatedIds.map((pattern) => new RegExp(pattern));
@@ -35,6 +36,7 @@ export function read({ noise, without, within }) {
     const { style } = element;
     const given = [];
     for (const name of style) {
+      if (noise.properties.includes(name)) continue;
       const important = style.getPropertyPriority(name) ? ' !important' : '';
       given.push(`${name}: ${style.getPropertyValue(name)}${important}`);
     }
@@ -47,6 +49,7 @@ export function read({ noise, without, within }) {
       list.push(value === '' ? name : `${name}=${quote(value)}`);
     for (const { name, value } of element.attributes) {
       if (dropped.has(name) || name === 'class' || name === 'style') continue;
+      if (/^src(?:doc)?$/.test(name) && element.matches(frames)) continue;
       // ../names.mjs compares these with the other version.
       if (name === 'id') say('id', isGenerated(value) ? '(made up)' : value);
       else if (references.has(name)) {
@@ -81,7 +84,9 @@ export function read({ noise, without, within }) {
 
   function title(element) {
     const name = element.localName;
-    const classes = [...element.classList].sort();
+    const classes = [...element.classList]
+      .filter((one) => !noise.classes.includes(one))
+      .sort();
     return [name, ...classes].join('.');
   }
 
@@ -145,6 +150,21 @@ export function read({ noise, without, within }) {
   function place(rect) {
     return [rect.x, rect.y, rect.width, rect.height].map(round).join(' ');
   }
+  /** A browser can hold a caret in an element or in the text beside it. Only the text tells where that is. */
+  function inText(node, at) {
+    const sides = [
+      [node.childNodes[at], 'firstChild'],
+      [node.childNodes[at - 1], 'lastChild'],
+    ];
+    for (const [beside, next] of sides) {
+      let near = beside;
+      while (near?.nodeType === ELEMENT) near = near[next];
+      if (near?.nodeType !== TEXT) continue;
+      const range = document.createRange();
+      range.setStart(near, next === 'firstChild' ? 0 : near.length);
+      return range.getClientRects()[0];
+    }
+  }
   function selection() {
     const field = document.activeElement;
     if (isLeftOut(field)) return [LEFT_OUT];
@@ -187,7 +207,7 @@ export function read({ noise, without, within }) {
       `${host ? title(host) : 'page'}: ${offset(from, selected.anchorOffset)} to ${offset(selected.focusNode, selected.focusOffset)}`,
     ];
     if (selected.isCollapsed) {
-      const rect = rects[0];
+      const rect = rects[0] ?? inText(from, selected.anchorOffset);
       said.push(rect ? `caret at ${place(rect)}` : 'caret in an empty line');
     } else {
       said.push(quote(selected.toString()));

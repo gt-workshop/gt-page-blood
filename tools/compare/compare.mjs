@@ -170,7 +170,8 @@ function report(scene, [original, other]) {
     different++;
     mkdirSync(folder, { recursive: true });
     said.push('', `${scene.group} › ${scene.name} › ${name}`);
-    if (scene.isRandom) said.push(...recipe(scene).map((one) => `  ${one}`));
+    if (scene.isRandom)
+      said.push(...recipe(scene, original.captures).map((one) => `  ${one}`));
     if (difference) {
       said.push(...difference.said.map((line) => `  ${line}`));
       writeFileSync(`${path}.differences.txt`, difference.full.join('\n'));
@@ -217,6 +218,8 @@ function report(scene, [original, other]) {
     different,
     captures: count,
     failed: original.failure || other.failure,
+    // With --same, the original plays twice, and may never differ.
+    isMeant: Boolean(scene.differs && !options.same && !original.failure),
   };
 }
 
@@ -233,11 +236,25 @@ const isSame = ([a, b]) =>
   a.captures.length === b.captures.length &&
   a.captures.every((capture, i) => !compare(capture, b.captures[i]));
 
-function count({ said, different, captures, failed }) {
+/** Scenes that differ on purpose, by their group and the reason. */
+const meant = new Map();
+
+function count(scene, { said, different, captures, failed, isMeant }) {
   totals.captures += captures;
-  if (failed) totals.failed++;
-  else if (different) totals.different++;
-  else totals.scenes++;
+  const isSame = !different && !failed;
+  if (isMeant && isSame)
+    said.push(
+      '',
+      `${scene.group} › ${scene.name}`,
+      '  It’s the same now, so it needs no `differs` any more.'
+    );
+  if (isSame) totals.scenes++;
+  else if (isMeant) {
+    const about = `${scene.group}: ${scene.differs}`;
+    meant.set(about, (meant.get(about) ?? 0) + 1);
+    if (!options.full) return;
+  } else if (failed) totals.failed++;
+  else totals.different++;
   if (said.length) console.log(said.join('\n'));
 }
 
@@ -268,7 +285,7 @@ async function lane() {
   for (let task; (task = tasks.shift()); ) {
     if (task.scene.isRandom) {
       const found = await explore(task.scene, playBoth);
-      count(report(found.scene, found.both));
+      count(found.scene, report(found.scene, found.both));
       continue;
     }
     const { scene, index } = task;
@@ -281,7 +298,7 @@ async function lane() {
     // Only what the original shows now can say that something differs.
     if (both[0].isKept && !isSame(both)) both[0] = await playOriginal(scene);
     if (both[0].isKept) totals.kept++;
-    count(report(scene, both));
+    count(scene, report(scene, both));
   }
   await own.browser.close();
 }
@@ -293,10 +310,12 @@ for (const one of new Set([app, ours])) if (one) one.close();
 kept?.tidy();
 
 const seconds = ((performance.now() - started) / 1000).toFixed(1);
+const onPurpose = [...meant.values()].reduce((sum, one) => sum + one, 0);
 const parts = [
   `${totals.scenes} of ${scenes.length} scenes are the same`,
   totals.different && `${totals.different} differ`,
   totals.failed && `${totals.failed} stopped early`,
+  onPurpose && `${onPurpose} differ on purpose`,
 ].filter(Boolean);
 console.log(
   `\n${parts.join(', ')}. ${totals.captures} captures of each version in ${seconds} s.`
@@ -305,6 +324,10 @@ if (totals.kept)
   console.log(
     `What the original shows in ${totals.kept} of them is from an earlier run.`
   );
+if (onPurpose) {
+  console.log('On purpose, and --full shows how:');
+  for (const [about, number] of meant) console.log(`  ${number} in ${about}`);
+}
 if (without) console.log(`Left out of this run: ${without}`);
 if (unchecked) console.log('All writing checks were off in this run.');
 process.exitCode = totals.different || totals.failed ? 1 : 0;

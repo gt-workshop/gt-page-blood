@@ -49,10 +49,9 @@ export async function capture({
         ...inside.selection.map((line) => `selection: ${line}`)
       );
   }
-  const [{ nodes }, leftOut] = await Promise.all([
-    devtools.send('Accessibility.getFullAXTree'),
-    numbers(devtools, without),
-  ]);
+  const { nodes } = await devtools.send('Accessibility.getFullAXTree');
+  const leftOut = await numbers(devtools, without);
+  const last = await numbers(devtools, noise.last.join(', '));
   const { copied, hints } = await page.evaluate(() => {
     const noted = {
       copied: window.__still.copied,
@@ -69,7 +68,7 @@ export async function capture({
   const parts = {
     page: seen.page,
     frames,
-    accessibility: tree(nodes, leftOut),
+    accessibility: tree(nodes, leftOut, last),
     focus: [seen.focus],
     selection: seen.selection,
     title: [seen.title],
@@ -165,8 +164,11 @@ const COMMON = new Set([
 ]);
 const PLAIN = new Set(['none', 'generic', 'InlineTextBox', 'LineBreak']);
 
-/** The accessibility tree, as lines. Elements with the numbers in `leftOut` are skipped with all that's in them. */
-function tree(nodes, leftOut) {
+/**
+ * The accessibility tree, as lines. Elements with the numbers in `leftOut` are skipped with all that's in them, and those
+ * with the numbers in `last` come after the others around them.
+ */
+function tree(nodes, leftOut, last) {
   const byId = new Map(nodes.map((node) => [node.nodeId, node]));
   const lines = [];
   const isText = (node) => node.role?.value === 'StaticText' && !node.ignored;
@@ -188,16 +190,20 @@ function tree(nodes, leftOut) {
         name && JSON.stringify(name),
         node.value?.value !== undefined &&
           `value=${JSON.stringify(node.value.value)}`,
+        // The browser leaves out one that repeats the name, but only once it has laid out the element.
         node.description?.value &&
+          node.description.value !== name &&
           `description=${JSON.stringify(node.description.value)}`,
         ...states,
       ].filter(Boolean);
       lines.push('  '.repeat(depth) + said.join(' '));
       next++;
     }
+    const isLast = (child) => last.has(child.backendDOMNodeId);
     const children = (node.childIds ?? [])
       .map((id) => byId.get(id))
-      .filter(Boolean);
+      .filter(Boolean)
+      .sort((a, b) => isLast(a) - isLast(b));
     for (let i = 0; i < children.length; i++) {
       if (!isText(children[i])) {
         visit(children[i], next);

@@ -7,7 +7,7 @@ import { named } from '../names.mjs';
 import { noise } from '../noise.mjs';
 import { read } from '../page/read.mjs';
 
-/** A dialog, a field and two menus, as the original writes them. */
+/** A dialog, a field, two menus and the frame of a saved editor, as the original writes them. */
 const ORIGINAL = `
   <dialog open aria-labelledby="_r_1_-title" aria-describedby="_r_1_-body">
     <h2 id="_r_1_-title">Rename</h2>
@@ -19,9 +19,13 @@ const ORIGINAL = `
   <button aria-controls="_r_5_">Edit</button>
   <div class="menu" id="_r_5_"><button>Undo</button></div>
   <img src="/gt-logo.svg"><svg data-slot="icon"></svg>
+  <iframe class="custom-frame" src="/preview.html"></iframe>
   <main id="main">Text</main>`;
 
-/** The same with names that people can read, nothing in the closed menu, and a logo with a hash in its name. */
+/**
+ * The same with names that people can read, nothing in the closed menu, a logo with a hash in its name, and the page of
+ * the frame as a text.
+ */
 const SAME = `
   <dialog open aria-labelledby="rename-title" aria-describedby="rename-body">
     <h2 id="rename-title">Rename</h2>
@@ -33,6 +37,7 @@ const SAME = `
   <button aria-controls="menu-edit">Edit</button>
   <div class="menu" id="menu-edit"><button>Undo</button></div>
   <img src="/assets/gt-logo-Ot7-sFdi.svg"><svg></svg>
+  <iframe class="custom-frame" srcdoc="&lt;p>"></iframe>
   <main id="main">Text</main>`;
 
 /** What is changed in the second page, and what has to be said about it. */
@@ -156,6 +161,33 @@ describe('reading', () => {
       const [place] = (await seen(written(menu))).selection;
       assert.equal(place, 'div: 6 to 6');
     }
+  });
+  test('a caret has one place, in a text as well as around it', async () => {
+    const holders = {
+      'its end': ['b', 1],
+      'the end of its text': ['text', 3],
+      'an empty line': ['p:last-child', 0],
+    };
+    await page.setContent(
+      '<div contenteditable><p>One <b>Two</b></p><p><br></p></div>'
+    );
+    const places = [];
+    for (const [query, at] of Object.values(holders)) {
+      await page.evaluate(
+        ([query, at]) => {
+          const { firstChild } = document.querySelector('b');
+          const isText = query === 'text';
+          const holder = isText ? firstChild : document.querySelector(query);
+          getSelection().collapse(holder, at);
+        },
+        [query, at]
+      );
+      const { selection } = await page.evaluate(read, { noise });
+      places.push(selection[1]);
+    }
+    assert.match(places[0], /^caret at \d/);
+    assert.equal(places[1], places[0]);
+    assert.equal(places[2], 'caret in an empty line');
   });
   for (const [name, [change, expected]] of Object.entries(CHANGES))
     test(name, async () => {

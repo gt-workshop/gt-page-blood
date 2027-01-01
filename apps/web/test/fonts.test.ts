@@ -3,18 +3,13 @@
  * the whole font, in all browsers that are here.
  */
 import assert from 'node:assert/strict';
-import { existsSync, globSync, readFileSync } from 'node:fs';
+import { globSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { after, before, test } from 'node:test';
-import {
-  chromium,
-  firefox,
-  webkit,
-  type Browser,
-  type Page,
-} from 'playwright-core';
+import { test } from 'node:test';
+import type { Page } from 'playwright-core';
 import { dist } from '../build/folders.ts';
 import { charactersOf } from '../build/subset.ts';
+import { everywhere } from './everywhere.ts';
 import { visit } from './visit.ts';
 
 const { origin } = await visit('page');
@@ -57,7 +52,9 @@ for (const site of ['page', 'docs'])
     const styles = globSync('{_,assets}/**/*.{css,html}', { cwd })
       .map((file) => readFileSync(join(cwd, file), 'utf8'))
       .flatMap((css) => css.match(/@font-face\{[^}]*\}/g) ?? []);
-    const rules = new Set(styles.filter((one) => !one.includes('-latin-')));
+    // A word can bring letters of its own, and those aren't in a file.
+    const files = styles.filter((one) => one.includes('url(/fonts/'));
+    const rules = new Set(files.filter((one) => !one.includes('-latin-')));
     assert.equal(rules.size, 3);
     for (const rule of rules) {
       const [, file] = /url\(\/fonts\/([^)]+)\)/.exec(rule)!;
@@ -65,28 +62,6 @@ for (const site of ['page', 'docs'])
       assert.deepEqual(rangeOf(rule), await charactersOf(font), file);
     }
   });
-
-const engines = [
-  () => chromium.launch({ channel: 'chrome' }),
-  // Playwright has its own builds of these two, which not every computer has.
-  ...[firefox, webkit]
-    .filter((one) => existsSync(one.executablePath()))
-    .map((one) => () => one.launch()),
-];
-const browsers: Browser[] = [];
-before(async () => {
-  browsers.push(...(await Promise.all(engines.map((launch) => launch()))));
-});
-after(() => Promise.all(browsers.map((one) => one.close())));
-
-/** Does the same in all browsers at once. Each page that `open` gives knows nothing of the others. */
-async function everywhere(
-  act: (open: () => Promise<Page>, name: string) => Promise<void>
-) {
-  await Promise.all(
-    browsers.map((one) => act(() => one.newPage(), one.browserType().name()))
-  );
-}
 
 const folder = join(dist, 'page/static/fonts');
 const [parts, wholes] = ['-latin-*', '-s.*'].map((end) =>
@@ -219,6 +194,9 @@ test('pages load only the first parts of fonts, and each once', () =>
         parts.filter((one) => asked.includes(one)).toSorted(),
         `${engine} ${address}`
       );
+      // The word MDX has its own letters, see `page/site.ts`.
+      if (address === `${origin}/`)
+        assert.deepEqual(asked, ['KatagamiText-latin'], engine);
     }
   }));
 

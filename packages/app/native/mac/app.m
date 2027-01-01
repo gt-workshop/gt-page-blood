@@ -178,6 +178,12 @@ static NSWindow *window_of(uint64_t number) {
     return nil;
 }
 // Gives it the usual frame with its title, in the middle of the screen. The sizes are those of the whole window.
+static NSSize inside(double width, double height) {
+    NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+    return [NSWindow contentRectForFrameRect:NSMakeRect(0, 0, width, height) styleMask:style].size;
+}
+double gt_app_width_inside(double width) { return inside(width, 200).width; }
+double gt_app_height_inside(double height) { return inside(200, height).height; }
 void gt_app_frame(uint64_t number, double width, double height, double least_width, double least_height) {
     NSWindow *window = window_of(number);
     if (!window) return;
@@ -197,6 +203,8 @@ void gt_app_front(uint64_t number) {
     [window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
 }
+// Nobody does while it is in the Dock, hidden, on another desktop or behind other windows.
+bool gt_app_is_seen(uint64_t number) { return (window_of(number).occlusionState & NSWindowOcclusionStateVisible) != 0; }
 // Only a Mac's own menus do these.
 void gt_app_minimize(uint64_t number) { [window_of(number) miniaturize:nil]; }
 void gt_app_maximize(uint64_t number) { [window_of(number) zoom:nil]; }
