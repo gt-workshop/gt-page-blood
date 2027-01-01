@@ -10,7 +10,10 @@ import { nextPlace, round } from './touching.mjs';
 
 const SCENES = seedsOr(1, 12);
 const ROUNDS = 12;
-/** What slides at least so fast, in points in a second, goes on until the next finger comes, on a busy computer too. */
+/**
+ * What one finger lets slide at least so fast, in points in a second, goes on until the next finger comes, on a busy
+ * computer too. After several fingers, chance decides in Chrome whether anything slides at all: see `differences`.
+ */
 const FAST = 2300;
 
 /** The time of the system, in milliseconds, which never goes back. */
@@ -33,10 +36,12 @@ async function play(seed) {
       const chrome = await theirs.play(events, now, own.stops);
       rounds.push([events, own, chrome]);
       now += events.at(-1)[4];
-      if (Math.hypot(...(own.speed ?? [0])) > FAST)
+      const isAlone = events.every(([, id]) => id === 0);
+      if (isAlone && Math.hypot(...(own.speed ?? [0])) > FAST)
         now += chance.pick([4, 20, 45, 200]);
-      else if (own.did.includes('GestureScrollBegin')) await stop(ours, place);
-      else now += chance.pick([100, 300, 500]);
+      else if (own.did.includes('GestureTap'))
+        now += chance.pick([100, 300, 500]);
+      else await stop(ours, place);
     }
     await stop(ours, place);
     return rounds.map(([, , chrome]) => chrome);
@@ -61,7 +66,7 @@ test('Chrome makes the same of fingers', async (t) => {
       for (const n of rounds.keys()) {
         // What came before can be the reason.
         const events = rounds.slice(Math.max(0, n - 1), n + 1).map(([e]) => e);
-        const found = differences(...rounds[n]);
+        const found = differences(events, ...rounds[n].slice(1));
         assert.deepEqual(found, [], JSON.stringify(events));
       }
     });
@@ -100,8 +105,9 @@ const COMPARED = /^Gesture(TapDown|Tap|TapCancel|ScrollBegin|FlingStart)$/;
  */
 const isMac = process.platform === 'darwin';
 
-/** What is different in a round. */
-function differences(events, ours, theirs) {
+/** What is different in the last of some rounds. */
+function differences(rounds, ours, theirs) {
+  const events = rounds.at(-1);
   const found = [];
   const compare = (what, a, b, isSame) => {
     if (!isSame) found.push(`${what}: ${a}, in Chrome ${b}`);
@@ -109,12 +115,15 @@ function differences(events, ours, theirs) {
   const same = (what, a, b) =>
     compare(what, a.join(', '), b.join(', '), a.join() === b.join());
   const isStill = !ours.did.includes('GestureTapDown');
-  // So it can also let one of several fingers go against another one, and forget how fast they were.
-  const isVague = isMac && (!ours.speed || events.some(([, id]) => id));
-  const isOfMac = (line) =>
+  // In Chrome, a finger at rest is a tiny bit faster than that, because of how it rounds numbers, and sometimes the other way.
+  // So chance decides whether one of several fingers goes against another one, which makes Chrome forget how fast they were,
+  // and whether the next slide gets the speed of this one too.
+  const isVague = (isMac && !ours.speed) || rounds.flat().some(([, id]) => id);
+  const rests = !ours.speed && Math.hypot(...(theirs.speed ?? [])) < 1;
+  const isLeftOut = (line) =>
     (isMac && isStill && /^(click|GestureTap)/.test(line)) ||
-    (isVague && line === 'GestureFlingStart');
-  const heard = theirs.heard.filter((line) => !isOfMac(line));
+    ((isVague || rests) && line === 'GestureFlingStart');
+  const heard = theirs.heard.filter((line) => !isLeftOut(line));
   const told = (line) =>
     isMac ? line.replace(/^click \S+ \S+/, 'click') : line;
   for (const name of ['0', '1', '2', 'click']) {
@@ -129,7 +138,7 @@ function differences(events, ours, theirs) {
   const scrolls = heard.some((line) => line.startsWith('gone'));
   const counts = (name) =>
     COMPARED.test(name) &&
-    !isOfMac(name) &&
+    !isLeftOut(name) &&
     (scrolls || !/Begin|Fling/.test(name));
   same('Gestures', ours.did.filter(counts), theirs.did.filter(counts));
   // Two fingers that go apart also make the page larger in Chrome. That it may not be larger here changes how far it scrolls.
