@@ -30,7 +30,7 @@ priv fn knock() -> bool needs { host.Files, std.sys.Net, System } {
 /// What the door answers to these words.
 fn say(port: u16, words: str) -> str needs { std.sys.Net } {
     let first = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None) ?? return ""
-    let answer = try { std.sys.Net.send(first, std.bytes.of_str("$words\n"))?; read_line(first)? }
+    let answer = try { std.sys.Net.send(first, std.bytes.of_str("$words\n"))?; read_line(first, 1024)? }
     std.sys.Net.close_quiet(move first)
     answer.ok() ?? ""
 }
@@ -42,10 +42,12 @@ pub fn hear_copies(is_automatic: bool) needs { host.Files, Inbox, std.sys.Net, s
     defer std.sys.Net.close_quiet(move listener)
     host.Files.write(DOOR, std.bytes.of_str("${std.sys.Net.local_port(listener)?} $secret"))?
     defer forget_door()
+    // A test can have a whole text to paste.
+    let most = if is_automatic { 64 * 1024 } else { 1024 }
     loop {
         let other = std.sys.Net.accept(listener)?
         // Any program can connect, and say anything or nothing.
-        let said = (try { with_timeout(std.time.seconds(1)) { read_line(other) ?? "" } }).ok() ?? ""
+        let said = (try { with_timeout(std.time.seconds(1)) { read_line(other, most) ?? "" } }).ok() ?? ""
         if answer_to(said, secret, is_automatic) is .Some(own) { std.sys.Net.send(other, std.bytes.of_str("$own\n")) ?? () }
         std.sys.Net.close_quiet(move other)
     }
@@ -63,10 +65,10 @@ priv fn answer_to(said: str, secret: str, is_automatic: bool) -> Option<str> nee
 /// Whoever starts from now on waits until this copy has ended.
 priv fn forget_door() needs { host.Files } { host.Files.remove(DOOR) ?? () }
 
-/// What comes before the first line break, if that is short.
-priv fn read_line(fd: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+/// What comes before the first line break, if that is no longer than about so many bytes.
+priv fn read_line(fd: std.os.Fd, most: u64) -> str needs { std.sys.Net } fails { std.sys.IoError } {
     let came = std.bytes.Bytes.new()
-    while came.len() < 1024 {
+    while came.len() < most {
         if std.sys.Net.recv_upto(fd, mut came, 1024)? == 0 { return "" }
         let text = std.text.from_utf8_lossy(came.view_of())
         if (try text.find("\n")) is .Ok(at) { return text[0..at].clone() }

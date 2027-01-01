@@ -127,6 +127,20 @@ describe('reading', () => {
   test('made-up ids, closed menus and names of files do not count', async () => {
     assert.deepEqual(await compared(SAME), []);
   });
+  test('controls in a closed tab do not count, with all that they write around them', async () => {
+    const group = (panel, file, bar) =>
+      `<div class="jsx-block jsx-tabs"><div class="jsx-body"><div class="jsx-block" ${panel}><div class="jsx-body">
+        <div class="jsx-block ${file}"><div class="jsx-controls">${bar}</div><div class="jsx-body">Text</div></div>
+      </div></div></div></div>`;
+    const isSame = async (panel) => {
+      const dressed = 'jsx-tabs" data-docs="File" id="_r_1_';
+      const one = await lines(group(panel, dressed, 'File'));
+      const other = await lines(group(panel, '', ''));
+      return !differences(one, other).length;
+    };
+    assert.ok(await isSame('role="tabpanel" hidden'));
+    assert.ok(!(await isSame('role="tabpanel"')));
+  });
   test('a part that is left out says nothing, and neither does the focus in it', async () => {
     const html = '<p>One</p><main><input class="focus" value="Two"></main>';
     const all = await seen(html);
