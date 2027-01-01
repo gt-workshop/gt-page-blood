@@ -11,7 +11,7 @@ const seed = Number(process.env.SEED ?? Math.floor(Math.random() * 2 ** 32));
 const times = Number(process.env.TIMES ?? 1);
 const names = (process.env.BROWSERS ?? 'chrome').split(',');
 /** What people do everywhere, and what they only do in some browsers. Chrome alone lets a test use an input method. */
-const DEEDS = 'type,type,type,key,key,key,key,click,click,copy,paste,drag,move,drop,insert,correct,mark,allow'.split(',');
+const DEEDS = 'type,type,type,key,key,key,key,click,click,copy,paste,drag,move,drop,insert,correct,format,mark,allow'.split(',');
 const OTHERS = { chrome: ['compose', 'compose'], android: ['compose', 'compose', 'compose', 'tap', 'tap'], iphone: ['tap', 'tap'] };
 const deedsIn = (name) => process.env.DEEDS?.split(',') ?? [...DEEDS, ...(OTHERS[name] ?? [])];
 /** How many documents there are, how many at a time, and how much is done to each. */

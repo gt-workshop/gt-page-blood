@@ -110,6 +110,7 @@ function randomDeed(c, box, kind) {
   if (kind === 'paste') return randomPaste(c);
   if (kind === 'compose') return randomWriting(c);
   if (kind === 'correct') return seeded(c, 'correcting a word', 'correct');
+  if (kind === 'format') return seeded(c, 'other looks by the browser', 'format');
   if (kind === 'mark') return seeded(c, 'other marks', 'mark');
   if (kind === 'allow') return seeded(c, 'allowing to edit', 'allow', c.is(0.7));
   const points = [0, 1].map(() => [box.left + c.next() * box.width, box.top + c.next() * box.height]);

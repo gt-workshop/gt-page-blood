@@ -82,13 +82,20 @@ export async function look(ms = 30) {
 }
 /** Copies or cuts what is selected. */
 export const copySelected = (type) => copy(view.dom, type);
-/** Pastes something random. */
-export function pasteRandom(seed) {
+/** Brings something random from elsewhere. Now and then, ours can only read it once it is there. */
+function bring(seed, deed) {
   const c = new Chance(seed);
-  return paste(view.dom, randomClipboard(c), randomForeign(c));
+  const clipboard = randomClipboard(c);
+  const isLate = Object.values(clipboard).some(Boolean) && c.is(0.3);
+  if (isLate) view.setReads?.(false);
+  const done = deed(clipboard, c);
+  if (isLate) view.setReads?.(true);
+  return done;
 }
+/** Pastes something random. */
+export const pasteRandom = (seed) => bring(seed, (clipboard, c) => paste(view.dom, clipboard, randomForeign(c)));
 /** Drops something random from another window at a point. */
-export const dropRandom = (seed, point) => dropFrom(randomClipboard(new Chance(seed)), point);
+export const dropRandom = (seed, point) => bring(seed, (clipboard) => dropFrom(clipboard, point));
 const nodeNow = () => schema.nodeFromJSON(view.state.doc.toJSON?.() ?? view.state.doc);
 /** Puts other decorations over the document, as a program does after its checks. */
 export const mark = (seed) => view.mark(randomFeatures(new Chance(seed), nodeNow()));
@@ -97,6 +104,15 @@ export async function allow(on) {
   view.setEditable(on);
   // What nobody can edit loses the focus once the browser paints.
   for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame);
+}
+
+/** Changes the looks of what is selected, as a browser does for its own menu: with elements, or with styles. */
+export function format(seed) {
+  const c = new Chance(seed);
+  if (document.activeElement !== view.dom) return 'nothing';
+  document.execCommand('styleWithCSS', false, c.is(0.7));
+  const how = c.pick(['bold', 'italic', 'underline', 'strikeThrough', 'removeFormat']);
+  return `${how}: ${document.execCommand(how)}`;
 }
 
 /** Puts another word in the place of one, as a browser does when somebody chooses a correction. */
