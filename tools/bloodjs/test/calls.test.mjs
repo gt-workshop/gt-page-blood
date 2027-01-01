@@ -1,5 +1,6 @@
 // Calls stay. What one does, it does also when nobody uses its answer, and in the order of the source.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { build } from './build.mjs';
@@ -14,6 +15,9 @@ priv fn pause(ms: u32) -> js.Promise<u32> { js.expr("new Promise((done) => setTi
 priv fn step(what: str, ms: u32) -> u32 ${WAITS} { let took = pause(ms).wait(); tell(what); took }
 pub struct Empty {}
 priv fn refuse(what: str) -> u32 ${WAITS} fails { Empty } { let took = step(what, 1); if took > 0 { fail Empty {} }; took }
+/// The same for promises of JavaScript: one that comes, and one that fails.
+priv fn come(what: str, ms: u32) -> js.Value { js.expr("new Promise((done) => setTimeout(() => { globalThis.told.push(#0); done(#1); }, #1))") }
+priv fn break_off(what: str, ms: u32) -> js.Value { js.expr("new Promise((_, no) => setTimeout(() => { globalThis.told.push(#0); no(new Error(#0)); }, #1))") }
 /// The code of a worker, which skips two messages.
 priv fn serve(page: js.Port<u32, u32>) ${WAITS} {
     let _ = page.next()
@@ -69,6 +73,18 @@ const WAYS = {
   promise: ['pause(30).wait()', ''],
   step: ['step("a", 1)', 'a'],
   later: ['js.later { => demo.parts.run("l") }', 'l'],
+  attempt: [
+    'match js.attempt({ => js.throw_error<u32>("no") }) { .Ok(_) => tell("k"), .Err(_) => tell("e") }',
+    'e',
+  ],
+  attempt_later: [
+    'match js.attempt_later({ => come("a", 1) }) { .Ok(_) => tell("k"), .Err(_) => tell("e") }',
+    'a k',
+  ],
+  attempt_lost: [
+    'match js.attempt_later({ => break_off("a", 1) }) { .Ok(_) => tell("k"), .Err(_) => tell("e") }',
+    'a e',
+  ],
   worker: ['try { ask_worker()? } catch { js.Error { .. } => 0 }', 'a4 w3'],
 };
 
@@ -120,6 +136,15 @@ pub fn takes_${check}(s: str) -> bool {
 }`
     ),
     `
+/// Time is up while it waits for what it attempts.
+pub fn stopped() ${WAITS} {
+    try {
+        with_timeout(std.time.millis(20)) {
+            match js.attempt_later({ => come("late", 200) }) { .Ok(_) => tell("k"), .Err(_) => tell("e") }
+            tell("on")
+        }
+    } catch { std.tasks.Timeout { .. } => tell("stopped") }
+}
 pub fn checked_first(s: str) -> str fails { std.Malformed, std.Overflow } { let _ = std.num.parse_u32(s)?; "fine" }
 pub struct Pair { a: u32, b: u32 }
 /// The fields are written in another order than declared.
@@ -230,6 +255,32 @@ for (const [way, [, tells]] of Object.entries(WAYS))
         if (how === 'in' && tells === '') assert.ok(got.took > 25, kind);
       }
   });
+
+test('what stops a task is nothing that its code can catch', async () => {
+  for (const [kind, m] of builds)
+    assert.equal((await hear(m.stopped, 2)).told, 'stopped late', kind);
+});
+
+// That each function of the runtime has a line there is a test of the compiler's own, in `js/acts_tests.blood`.
+test('the table of what the runtime does names nothing else', () => {
+  const read = (name) =>
+    readFileSync(new URL(`../js/${name}.blood`, import.meta.url), 'utf8');
+  const made = new Set(
+    Array.from(
+      (read('runtime') + read('fast')).matchAll(/^export const (\w+)/gm),
+      ([, name]) => name
+    )
+  );
+  const table = read('acts')
+    .split('fn deed_of(')[1]
+    .split('_ => return .None')[0];
+  const named = Array.from(table.matchAll(/"(\w+)"/g), ([, name]) => name);
+  assert.ok(named.length > 200);
+  assert.deepEqual(
+    named.filter((name) => !made.has(name)),
+    []
+  );
+});
 
 test('a call that may fail does so when nobody uses what it gives', () => {
   for (const [kind, m] of builds) {

@@ -97,9 +97,10 @@ runs('what fits into random nodes', 1500, (ours, c) => {
       toEnd,
       start
     );
+    const wanted = n.contentMatchAt(from).fillBefore(more, toEnd, start);
     assert.equal(
-      filled && ours.text(doc.Pool_fragmentToJson(p, filled)),
-      text(n.contentMatchAt(from).fillBefore(more, toEnd, start)?.content)
+      filled && ours.writeAll(filled),
+      wanted ? text(new model.Slice(wanted, 0, 0)) : undefined
     );
     const fills = !schema.nodes[type].hasRequiredAttrs() && type !== 'text';
     const made = fills ? schema.nodes[type].createAndFill(null, more) : null;
