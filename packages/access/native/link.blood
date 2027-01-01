@@ -7,7 +7,8 @@
 ///     link.show(tree, looks, now, title)
 ///     link.write(written)
 ///     link.place(places, room, scale, zoom, canvas)
-///     link.select(field, selection)
+///     link.visit(visit)
+///     link.select(selection)
 ///     link.tell(is_in_front)
 /// }
 /// // When something has happened:
@@ -34,15 +35,22 @@ pub fn link(window: ui.Window) -> Link needs { System } {
     Link { box, window: number }
 }
 
+/// Somebody asks all the time, but not through the system, for a test of a whole app: see [[Link.ask]], [[Link.posted]] and
+/// [[Link.look]].
+pub fn rehearsal() -> Link {
+    let told = Told { window: access.mac.Window { is_loaded: false } }
+    Link { box: std.hot.box_new<Told>(move told) }
+}
+
 /// Whether somebody wants to know what is in the window.
-pub fn Link.is_asked(l: Link) -> bool needs { System } { l.window != 0 && System.is_asked(l.window) }
+pub fn Link.is_asked(l: Link) -> bool needs { System } { l.box != 0 && (l.window == 0 || System.is_asked(l.window)) }
 
 /// Says what the window shows now.
 pub fn Link.show(l: Link, t: view.Tree, looks: [access.Look], now: access.Now, title: str) needs { System } {
     let gone = std.hot.try_with_box_mut<Told, Vec<u64>>(l.box, { mut told =>
         told.window.is_loaded = true
         told.window.title = title.clone()
-        let dropped = told.window.register.show(t, access.read(t, looks, now), now.focus)
+        let dropped = told.window.register.show(t, access.read(t, looks, now), now.focus, now.notice)
         [access.mac.Item.Thing(at).number() for at in dropped]
     }) ?? []
     System.drop(l.window, gone)
@@ -71,10 +79,20 @@ pub fn Link.place(l: Link, move places: access.live.Places, room: paint.Rect, sc
     })
 }
 
-/// Says what is selected in the field that has the focus, or that nothing is for [[view.NOWHERE]].
-pub fn Link.select(l: Link, field: u32, selection: access.live.Selection) {
+/// Says what a guest shows in an element of the window, such as the editing view its document.
+pub fn Link.visit(l: Link, move visit: access.live.Visit) needs { System } {
+    let now: Option<access.live.Visit> = .Some(move visit)
+    let gone = std.hot.try_with_box_mut<Told, Vec<u64>>(l.box, { mut told =>
+        let dropped = if now.take() is .Some(all) { told.window.register.visit(move all) } else { [] }
+        [access.mac.Item.Thing(at).number() for at in dropped]
+    }) ?? []
+    System.drop(l.window, gone)
+}
+
+/// Says what is selected, in nodes of the tree that was shown last. What is selected in a guest counts where nothing else is.
+pub fn Link.select(l: Link, selection: access.live.Selection) {
     let _ = std.hot.try_with_box_mut<Told, bool>(l.box, { mut told =>
-        told.window.register.select(field, selection)
+        told.window.register.select(selection)
         true
     })
 }
@@ -82,14 +100,33 @@ pub fn Link.select(l: Link, field: u32, selection: access.live.Selection) {
 /// Tells the system what has happened since the last time. `is_in_front` says whether people work in this window.
 pub fn Link.tell(l: Link, is_in_front: bool) needs { System } {
     // The system may ask something as soon as it hears of this, so the box has to be closed by then.
-    let posts = std.hot.try_with_box_mut<Told, Vec<access.mac.Post>>(l.box, { mut told => told.window.posts(is_in_front) }) ?? []
+    let posts = std.hot.try_with_box_mut<Told, Vec<access.mac.Post>>(l.box, { mut told =>
+        let posts = told.window.posts(is_in_front)
+        if l.window == 0 { told.posts.append_move(move posts); [] } else { posts }
+    }) ?? []
     for p in posts { System.post(l.window, p.item.number(), std.bytes.of_str(p.name), std.bytes.of_str(p.more), p.is_late) }
+}
+/// Has the system's Zoom show a place in the window, where somebody writes (`is_cursor`) or what has got the focus. That is for
+/// people who see, so nobody has to have asked for anything. Each point is `zoom` points of the system.
+pub fn Link.guide_zoom(l: Link, at: paint.Rect, zoom: f64, is_cursor: bool) needs { System } {
+    if l.window != 0 { System.guide_zoom(l.window, at.x * zoom, at.y * zoom, at.w * zoom, at.h * zoom, is_cursor) }
+}
+
+/// What the system would have heard since the last time, in a rehearsal.
+pub fn Link.posted(l: Link) -> Vec<access.mac.Post> {
+    std.hot.try_with_box_mut<Told, Vec<access.mac.Post>>(l.box, { mut told => std.mem.take(mut told.posts) }) ?? []
 }
 
 /// What people want to be done since the last time.
 pub fn Link.wishes(l: Link) -> Vec<access.live.Wish> {
-    if l.window == 0 { return [] }
+    if l.box == 0 { return [] }
     std.hot.try_with_box_mut<Told, Vec<access.live.Wish>>(l.box, { mut told => std.mem.take(mut told.wishes) }) ?? []
+}
+
+/// Looks at what somebody could ask about now. None for a link that nobody can use.
+pub fn Link.look<R: std.Storable>(l: Link, at: |access.mac.Window| -> R) -> Option<R> {
+    if l.box == 0 { return .None }
+    std.hot.try_with_box_mut<Told, R>(l.box, { mut told => at(told.window) })
 }
 
 /// The window closes.

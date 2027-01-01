@@ -65,17 +65,17 @@ priv fn Window.is_inside(w: Window, item: Item, outer: Item) -> bool {
 }
 
 priv fn Window.search_children(w: Window, scope: Item, s: Search, mut out: Vec<Item>) {
-    let all = w.children(scope)
     // The child that the search starts at or in. Without one it starts before the first or behind the last one.
     let start = s.start
     while w.around(start) is .Some(up) && up != scope { start = up }
-    let from = all.find_index({ one => one == start })
-    let count = all.len()
+    let from = w.place_inside(scope, start)
+    let count = w.count_inside(scope)
     for i in 0..count {
         let at = if s.is_back { count - 1 - i } else { i }
         if from is .Some(begun) && (if s.is_back { at >= begun } else { at <= begun }) { continue }
         if out.len() == (s.most ?? count) { return }
-        if w.is_wanted(all[at], s) { out.push(all[at]) }
+        let one = w.inside(scope, at)
+        if w.is_wanted(one, s) { out.push(one) }
     }
 }
 
@@ -91,31 +91,61 @@ priv fn Window.search_all(w: Window, scope: Item, s: Search, mut out: Vec<Item>)
 }
 /// The next item, which can be inside of this one.
 priv fn Window.item_after(w: Window, item: Item) -> Option<Item> {
-    let inside = w.children(item)
-    if inside.is_empty() { w.item_behind(item) } else { .Some(inside[0]) }
+    if w.count_inside(item) == 0 { w.item_behind(item) } else { .Some(w.inside(item, 0)) }
 }
 /// The next item that isn't inside of this one.
 priv fn Window.item_behind(w: Window, item: Item) -> Option<Item> {
     let at = item
     loop {
         let up = w.around(at)?
-        let beside = w.children(up)
-        let place = beside.find_index({ one => one == at }) ?? return .None
-        if place + 1 < beside.len() { return .Some(beside[place + 1]) }
+        let place = w.place_inside(up, at) ?? return .None
+        if place + 1 < w.count_inside(up) { return .Some(w.inside(up, place + 1)) }
         at = up
     }
 }
 /// The item before this one: the last one in what is beside it, or the one around it.
 priv fn Window.item_before(w: Window, item: Item) -> Option<Item> {
     let up = w.around(item)?
-    let beside = w.children(up)
-    let place = beside.find_index({ one => one == item }) ?? 0
+    let place = w.place_inside(up, item) ?? 0
     if place == 0 { return .Some(up) }
-    let at = beside[place - 1]
+    let at = w.inside(up, place - 1)
     loop {
-        let inside = w.children(at)
-        if inside.is_empty() { return .Some(at) }
-        at = inside[inside.len() - 1]
+        let count = w.count_inside(at)
+        if count == 0 { return .Some(at) }
+        at = w.inside(at, count - 1)
+    }
+}
+
+/// How many items a search finds right inside of another one. It also finds the ends of lines and the pictures that the system
+/// isn't shown, but not the cells of a column, because they are in their rows already.
+priv fn Window.count_inside(w: Window, of: Item) -> u64 {
+    match of {
+        .Page => w.register.top.len()
+        .Thing(at) => {
+            if w.hides_children(at) || w.is(at, .Select) { return w.children(of).len() }
+            w.register.children(at).len() + (if w.is_table(at) { w.grid(at).columns.to_u64() + 1 } else { 0 })
+        }
+        .Column { .. } | .Headings { .. } => 0
+    }
+}
+priv fn Window.inside(w: Window, of: Item, place: u64) -> Item {
+    let .Thing(at) = of else { return .Thing(w.register.top[place]) }
+    if w.is(at, .Select) { return w.children(of)[place] }
+    let count = w.register.children(at).len()
+    if place < count { return .Thing(w.register.children(at)[place]) }
+    let column = (place - count).to_u32()
+    if column < w.grid(at).columns { .Column { table: at, at: column } } else { .Headings { table: at } }
+}
+/// Where an item is among those that a search finds in something. None if it isn't right inside of that.
+priv fn Window.place_inside(w: Window, of: Item, item: Item) -> Option<u64> {
+    if w.around(item) is .Some(up) && up != of || item is .Page { return .None }
+    match item {
+        .Page => .None
+        .Thing(at) => if of is .Thing(up) && w.is(up, .Select) { w.children(of).find_index({ one => one == item }) } else {
+            .Some(w.register.entry(at).place.to_u64())
+        }
+        .Column { table, at } => .Some(w.register.children(table).len() + at.to_u64())
+        .Headings { table } => .Some(w.register.children(table).len() + w.grid(table).columns.to_u64())
     }
 }
 
@@ -152,7 +182,7 @@ priv fn Window.is_kind(w: Window, item: Item, kind: str, start: Item) -> bool {
         "AXListSearchKey" => t.role is .List | .Descriptions | .ListBox
         "AXLiveRegionSearchKey" => !(t.state.live is .Silent)
         "AXRadioGroupSearchKey" => t.role is .RadioGroup
-        "AXStaticTextSearchKey" => t.role is .Text
+        "AXStaticTextSearchKey" => t.role is .Text | .ListMarker | .LineBreak
         "AXTableSearchKey" | "AXTableSameLevelSearchKey" => t.role is .Table | .Grid
         // Chrome has trees under this name, but finds fields.
         "AXTextFieldSearchKey" | "AXOutlineSearchKey" => t.role.is_text_field()
