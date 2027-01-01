@@ -10,6 +10,7 @@ import {
   randomRange,
 } from '../../../../test/random.mjs';
 import { longer } from '../../../test/page/longer.mjs';
+import { barOf, dresses, wear, withGroups } from './groups.mjs';
 
 const FONTS = [
   '16px "Katagami Text"',
@@ -23,7 +24,8 @@ export const ready = () =>
 /** A document for a seed, with decorations, and how a window shows it. */
 export function random(seed) {
   const c = new Chance(seed);
-  const doc = longer(c, randomDocument(c), c.is(0.3));
+  const plain = longer(c, randomDocument(c), c.is(0.3));
+  const doc = c.is(0.4) ? withGroups(c, plain) : plain;
   const sets = [];
   while (c.is(0.4)) {
     const set = [];
@@ -38,6 +40,7 @@ export function random(seed) {
   return {
     doc: doc.toJSON(),
     sets,
+    dresses: dresses(c, doc),
     ...(isChosen && { chosen: at }),
     width: c.pick([1200, 900 + c.below(400), 320 + c.below(700)]),
     height: 800,
@@ -69,7 +72,7 @@ function around(classes) {
   return inside;
 }
 
-/** A component as the app draws it, without controls. */
+/** A component as the app draws it, before it has its controls. */
 const component = (node) => {
   const tag = node.isInline ? 'span' : 'div';
   const dom = document.createElement(tag);
@@ -84,7 +87,7 @@ const component = (node) => {
 };
 
 /** Shows what a question asks for. Its positions are those of the original. */
-export async function show({ doc, sets = [], chosen, dark }) {
+export async function show({ doc, sets = [], dresses = [], chosen, dark }) {
   view?.destroy();
   document.body.textContent = '';
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
@@ -109,6 +112,9 @@ export async function show({ doc, sets = [], chosen, dark }) {
       google_image: googleImageView,
     },
   });
+  // The view would take what is written on its elements for somebody's edits.
+  view.domObserver.stop();
+  for (const dress of dresses) wear(view.nodeDOM(dress.at), dress);
   await Promise.allSettled([...document.images].map((image) => image.decode()));
   return places();
 }
@@ -121,6 +127,9 @@ const plain = ({ x, y, width, height }) => [
   width,
   height,
 ];
+/** Whether anything around a node hides it, such as a tab that isn't open. */
+const isSeen = (node) =>
+  (node.nodeType === Node.TEXT_NODE ? node.parentNode : node).checkVisibility();
 /** What is in the lines of a document: texts, pictures and ends of lines, each with its rectangles. */
 function* inLines() {
   const walk = document.createTreeWalker(
@@ -130,6 +139,7 @@ function* inLines() {
   const range = document.createRange();
   while (walk.nextNode()) {
     const it = walk.currentNode;
+    if (!isSeen(it)) continue;
     if (it.nodeType === Node.TEXT_NODE) {
       range.selectNodeContents(it);
       yield [it.data, [...range.getClientRects()].map(plain)];
@@ -144,18 +154,24 @@ function* inLines() {
 export function places() {
   const area = view.dom.parentNode.getBoundingClientRect();
   corner = area;
-  const blocks = [];
+  const [blocks, bars] = [[], []];
   view.state.doc.descendants((node, pos) => {
-    if (!node.isBlock) return false;
-    const rect = view.nodeDOM(pos).getBoundingClientRect();
-    blocks.push([pos, ...plain(rect), node.type.name]);
-    return !node.isTextblock;
+    const dom = view.nodeDOM(pos);
+    if (node.isText || !isSeen(dom)) return false;
+    if (/^mdx_(component|span)$/.test(node.type.name) && isSeen(barOf(dom))) {
+      const rect = plain(barOf(dom).getBoundingClientRect());
+      // An empty bar in a line has a place that nobody sees.
+      if (rect[2]) bars.push([pos, ...rect]);
+    }
+    if (node.isBlock)
+      blocks.push([pos, ...plain(dom.getBoundingClientRect()), node.type.name]);
   });
   return {
     left: area.x,
     top: area.y,
     height: area.height,
     blocks,
+    bars,
     texts: [...inLines()],
   };
 }
