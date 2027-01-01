@@ -1,5 +1,6 @@
 /** Builds a website: compiles its Blood, names its files and writes its pages. */
 import { readFileSync } from 'node:fs';
+import { brotliCompressSync } from 'node:zlib';
 import { compile } from './blood.ts';
 import { Fonts } from './fonts.ts';
 import { hashed } from './names.ts';
@@ -11,7 +12,10 @@ import { join, trim } from './styles.ts';
 /** What a page does in development: it loads again once there is a new build. */
 const RELOAD = `<script>new EventSource('/_/changes').onmessage = () => location.reload()</script>`;
 
-/** `quick` leaves the scripts readable, for development. */
+/**
+ * `quick` leaves the scripts readable, for development. Otherwise it also tells
+ * how much code each script begins with.
+ */
 export async function build(name: string, quick: boolean, folder = name) {
   const { site } = (await import(`../${name}/site.ts`)) as { site: Site };
   await compile(site.blood);
@@ -97,5 +101,22 @@ export async function build(name: string, quick: boolean, folder = name) {
   }
   if (site.server) output.server(await bundleServer(site.server, options));
   output.finish(site.routes);
-  return output;
+  return {
+    folder: output.folder,
+    sizes: quick
+      ? []
+      : Array.from(scripts, ([name, { address, loads }]) => ({
+          name,
+          ...sizeOf([address, ...loads].map((one) => bundled.get(one)!)),
+        })),
+  };
+}
+
+/** How many bytes some files have, and how many of them go through the network. */
+function sizeOf(files: (string | Uint8Array)[]) {
+  const sum = (sizes: number[]) => sizes.reduce((all, one) => all + one, 0);
+  return {
+    whole: sum(files.map((file) => Buffer.byteLength(file))),
+    sent: sum(files.map((file) => brotliCompressSync(file).length)),
+  };
 }
