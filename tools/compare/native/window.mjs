@@ -21,7 +21,7 @@ export class NativeWindow {
 
   /**
    * `home` is the folder with what belongs to the person, see ./home.mjs, and `world` the address of a ./world.mjs. `scale`
-   * is how many pixels the window has to a point.
+   * is how many pixels the window has to a point, and `hasBars` says whether its scroll bars stay.
    */
   constructor({
     program,
@@ -30,6 +30,7 @@ export class NativeWindow {
     size,
     world = '',
     scale = 2,
+    hasBars,
     isSafe,
   }) {
     this.child = spawn(
@@ -37,6 +38,7 @@ export class NativeWindow {
       [
         ...[resources, home, ...size.map(String), ...VERSIONS, world],
         `--scale=${scale}`,
+        ...(hasBars ? ['--bars'] : []),
         ...(isSafe ? ['--safe'] : []),
       ],
       { env: { ...process.env, TZ: 'America/New_York' } }

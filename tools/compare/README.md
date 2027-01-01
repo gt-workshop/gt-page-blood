@@ -167,6 +167,7 @@ gh workflow run compare-native.yml --ref BRANCH                            # all
 gh workflow run compare-native.yml --ref BRANCH -f scenes="sidebar looks"  # those that have one of these words
 gh workflow run compare-native.yml --ref BRANCH -f scale=1                 # as on an ordinary screen
 gh workflow run compare-native.yml --ref BRANCH -f scale=1.25              # as with 125% on Windows
+gh workflow run compare-native.yml --ref BRANCH -f bars=true               # with scroll bars that stay
 ```
 
 The page of the run has the table, what differs most often, and a link to the pictures. For each thing that differs, “Only this” says in how many moments there is nothing else, so these would look the same without it. “Hardly differ” counts the moments in which everything is at its place and fewer than 100 pixels are different, which nobody would notice. They still count as different. As long as much still differs, that alone doesn't make a run fail: it does when scenes weren't played, or when the program ended by itself.
@@ -182,6 +183,7 @@ The world outside is the same as in scenes of the app: the same servers with the
 | `--build`, `--built`                     | Only builds what a run needs, or takes what is there already            |
 | `--part 2/4`                             | Plays only the second quarter of the scenes                             |
 | `--scale 1`                              | Draws so many pixels for each point instead of two, see below           |
+| `--bars`                                 | Has scroll bars that stay and take room, as for somebody with a mouse   |
 
 A Mac's own display has two pixels to a point, and most others have one. Windows can show everything larger, which makes 1.25 or 1.5 of it. Zooming in twice in the app's View menu makes 1.2 times as many, so 2.4 on a Mac. Most things are the same at each scale, but lines and letters are on other pixels, and what is rounded to whole pixels can have another size.
 
