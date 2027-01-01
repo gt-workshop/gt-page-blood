@@ -1,0 +1,167 @@
+/// Somebody who uses Google Docs in GT Page, with a Google that answers what a test says.
+namespace google
+
+pub struct Guest {
+    p: doc.Pool
+    s: State
+    now: f64 = 500000.0
+    /// What has to be done, with the names of those that can be stopped, and the timers.
+    jobs: Vec<(str, Job)> = []
+    timers: Vec<(str, f64, Due)> = []
+    /// What the rest of GT Page was told, in short.
+    log: Vec<str> = []
+}
+
+priv fn guest() -> Guest { Guest { p: doc.Pool.new(), s: State.start(true) } }
+/// Somebody who has signed in and opened a document with these lines.
+priv fn guest_with(lines: Vec<str>) -> Guest {
+    let g = guest()
+    g.signs_in()
+    g.tell(.Open)
+    g.grants(.Some("one"), .None)
+    g.reads(lines)
+    assert g.told() == "show"
+    g
+}
+
+/// Tells GT Page something, and keeps what it asks for.
+pub fn Guest.tell(mut g: Guest, move msg: Msg) {
+    let asks: Vec<Ask> = []
+    g.s.on(mut g.p, move msg, g.now, mut asks)
+    for ask in move asks {
+        match move ask {
+            .Do(job) => g.jobs.push(("", move job))
+            .DoAs { name, job } => {
+                g.stop(name)
+                g.jobs.push((name, move job))
+            }
+            .Stop(name) => {
+                g.stop(name)
+                g.log.push("stop $name")
+            }
+            .After { name, ms, msg: .Due(due) } => {
+                g.timers.retain { t => t.0 != name }
+                g.timers.push((name, g.now + ms.to_f64(), due))
+            }
+            .After { .. } => {}
+            .Forget(name) => g.timers.retain { t => t.0 != name }
+            .Show => g.log.push("show")
+            .Left(tag) => g.log.push("left $tag")
+            .ShowCopy(copy) => g.log.push("copy ${copy.title}")
+            .Link(news) => g.log.push(told_link(news))
+        }
+    }
+}
+pub fn Guest.stop(mut g: Guest, name: str) { g.jobs.retain { j => j.0 != name } }
+/// What the rest of GT Page was told since the last time.
+pub fn Guest.told(mut g: Guest) -> str { std.text.join(std.mem.replace(mut g.log, []), ", ") }
+priv fn told_link(msg: library.LinkMsg) -> str {
+    match msg {
+        .Opened { turn, what: .Live } => "link $turn is open"
+        .Opened { turn, what: .Ask(p) } => "link $turn asks ${std.text.join([p.label.clone(), p.problem.clone()], "/")}"
+        .Failed { turn, problem, .. } => "link $turn: $problem"
+        _ => "link"
+    }
+}
+
+/// What is to be done next, in short, such as "read one".
+pub fn Guest.next(g: Guest) -> str { if g.jobs.is_empty() { "" } else { told_job(g.jobs[0].1) } }
+priv fn told_job(job: Job) -> str {
+    match job.work {
+        .Session(own) => told_work(own.work)
+        .Threads(own) => if own.work is .Read { "read comments" } else { "comment" }
+        .Ask { task, .. } => {
+            let what = if task.pick { "pick" } else { "sign in" }
+            if task.only is .Some(id) { "$what $id" } else { what }
+        }
+        .Prepare => "prepare"
+        .Revoke(_) => "revoke"
+        .Recent(_) => "list"
+        .Create { title, .. } => "create $title"
+        .Copy { title, .. } => "copy $title"
+    }
+}
+/// Everything that is asked now.
+pub fn Guest.asked(g: Guest) -> str { std.text.join([told_job(j.1) for j in g.jobs], ", ") }
+
+/// Google answers the next job that isn't about comments.
+pub fn Guest.answer(mut g: Guest, say: |Job| -> Upshot) {
+    let at = g.jobs.find_index({ j => !(j.1.work is .Threads(_)) }) ?? return
+    let .Some((_, job)) = g.jobs.try_remove(at) else { return }
+    let what = say(job)
+    g.tell(.Done(Done { account: job.account, what: move what }))
+}
+/// The person answers in Google's window.
+pub fn Guest.grants(mut g: Guest, file: Option<str>, trouble: Option<Trouble>) {
+    let token: Option<Token> = if trouble is .None { .Some(Token.new("secret", g.now + 3600000.0)) } else { .None }
+    g.answer { job =>
+        let tag = match job.work { .Ask { tag, .. } => tag, _ => 0 }
+        .Granted { tag, grant: Grant { token: token.clone(), file: file.clone(), trouble } }
+    }
+}
+pub fn Guest.signs_in(mut g: Guest) {
+    g.tell(.Open)
+    g.grants(.None, .None)
+    // Without a document there is nothing to catch up on.
+    assert g.s.is_connected() && !g.s.is_busy()
+}
+/// Google gives the document that is being opened or read again, with this revision.
+pub fn Guest.reads(mut g: Guest, lines: Vec<str>) { g.gives("r1", lines) }
+pub fn Guest.gives(mut g: Guest, revision: str, lines: Vec<str>) {
+    let access = Access { version: "1", can_edit: true, can_copy: true, can_comment: true, can_rename: true }
+    for _ in 0..2 {
+        g.session_says { work => match work {
+            .Look(_) => .Looked(.Ok(Seen { access: access.clone(), revision: .Some(revision.clone()) }))
+            .Read(id) => .Read(try read_source(id, lines_source(id, revision, lines)))
+            .Write { .. } => .Written(.Ok(.Some(revision.clone())))
+            .Rename { title, .. } => .Renamed(.Ok(title.clone()))
+        } }
+    }
+}
+priv fn lines_source(id: str, revision: str, lines: Vec<str>) -> Source {
+    let tabs = tab_source("t.0", blocks_of(lines), "")
+    let text = "{'documentId':'$id','title':'Notes','revisionId':'$revision','tabs':[$tabs]}"
+    Source { data: json.parse(quoted(text)) ?? json.null() }
+}
+/// Google can't do what the session asks next.
+pub fn Guest.fails(mut g: Guest, why: Trouble) {
+    g.session_says { work => match work {
+        .Look(_) => .Looked(.Err(why))
+        .Read(_) => .Read(.Err(why))
+        .Write { .. } => .Written(.Err(why))
+        .Rename { .. } => .Renamed(.Err(why))
+    } }
+}
+/// Google answers what the session asks next, if it does.
+pub fn Guest.session_says(mut g: Guest, say: |Work| -> SessionResult) {
+    if !(g.jobs.any { j => j.1.work is .Session(_) }) { return }
+    g.answer { job => match job.work {
+        .Session(own) => .Session(SessionAnswer { ticket: own.ticket, result: say(own.work) })
+        _ => .Nothing
+    } }
+}
+
+/// Lets time pass, and everything happen that is due.
+pub fn Guest.wait(mut g: Guest, ms: f64) {
+    let end = g.now + ms
+    loop {
+        let first = end
+        for t in g.timers { first = std.num.min(first, t.1) }
+        let at = g.timers.find_index({ t => t.1 <= first }) ?? break
+        let .Some((_, moment, due)) = g.timers.try_remove(at) else { break }
+        g.now = moment
+        g.tell(.Due(due))
+    }
+    g.now = end
+}
+/// What the dialog says went wrong, after its kind.
+pub fn Guest.window(g: Guest) -> str {
+    let .Some(d) = g.s.dialog() else { return "" }
+    let kind = match d.kind {
+        .Settings => "settings"
+        .New { .. } => "new"
+        .Rename { .. } => "rename"
+        .Recent { .. } => "recent"
+    }
+    if d.problem is .Some(why) { "$kind: ${why.text()}" } else { kind }
+}

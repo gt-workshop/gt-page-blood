@@ -22,3 +22,142 @@ test "the settings offer an update" {
         assert p.html_of("dark-button").contains("disabled") && p.reads("loading-shimmer") == "Download update"
     }
 }
+
+// The sidebars.
+
+test "the sidebars are as wide as in the original" {
+    let usual: Vec<(f64, f64)> = [(1024.0, 260.0), (1280.0, 260.0), (1440.0, 288.0), (1600.0, 320.0), (1920.0, 320.0)]
+    for (window, width) in usual {
+        assert usual_or(.Writing, window, .None) == width && usual_or(.Writing, window, .Some(352.0)) == 352.0
+    }
+    assert usual_or(.Library, 1440.0, .None) == 252.0 && usual_or(.Library, 900.0, .None) == 260.0 && usual_or(.Library, 250.0, .None) == 230.0
+    // A small window leaves no room for the width that someone chose in a large one, which comes back with the room.
+    for side in [Side.Library, .Writing] {
+        assert usual_or(side, 320.0, .Some(400.0)) == 294.0 && usual_or(side, 1440.0, .Some(400.0)) == 400.0
+        assert usual_or(side, 1440.0, .Some(1.0e9)) == range(side, 1440.0).1
+    }
+}
+
+test "the edge of a sidebar goes with the pointer on both sides" {
+    assert resized(.Library, 264.0, 40.0, 1440.0) == 304.0 && resized(.Library, 240.0, 800.0, 1440.0) == 420.0
+    assert resized(.Writing, 288.0, 40.0, 1440.0) == 248.0 && resized(.Writing, 288.0, -40.0, 1440.0) == 328.0
+    assert resized(.Writing, 288.0, 800.0, 1440.0) == 240.0
+}
+
+/// Does something to the edge of the library with a pointer, and says whether anything listens.
+priv fn points(mut p: page.Person, kind: view.Event.Kind, pointer: view.Pointer) needs { library.Store, page.Desk } {
+    let t = p.tree()
+    let at = t.nodes.find_index { n => n.name == "library-handle" } ?? t.nodes.len()
+    assert p.does(t, at.to_u32(), kind, .Pointer(pointer))
+}
+/// How wide the library is now, and how wide the edge says it is.
+priv fn widths(p: page.Person) -> str {
+    let t = p.tree()
+    let edge = t.nodes.find_index { n => n.name == "library-handle" } ?? 0
+    let room = t.nodes.find_index { n => n.class == "workspace" } ?? 0
+    "${t.attr(room.to_u32(), .Style) ?? ""} ${t.attr(edge.to_u32(), .AriaValuenow) ?? ""}"
+}
+
+test "someone drags the edge of the library" {
+    provide { page.Desk, library.Store.Brief([]) } {
+        let p = page.open_page(1440.0)
+        assert widths(p) == "252px 252"
+        // Only the main button of one pointer takes it.
+        points(mut p, .PointerDown, .{ x: 252.0, button: 2 })
+        points(mut p, .PointerDown, .{ x: 252.0, first: false })
+        points(mut p, .PointerMove, .{ x: 300.0 })
+        assert widths(p) == "252px 252"
+        points(mut p, .PointerDown, .{ x: 250.0, id: 7 })
+        points(mut p, .PointerMove, .{ x: 300.0, id: 7 })
+        points(mut p, .PointerMove, .{ x: 400.0, id: 8 })
+        // A screen reader hears of it once it is over.
+        assert widths(p) == "302px 252" && host.Settings.get("library-width") is .None
+        points(mut p, .PointerUp, .{ x: 310.0, id: 7 })
+        assert widths(p) == "312px 312" && host.Settings.get("library-width") == .Some("312")
+        assert widths(page.open_page(1440.0)) == "312px 312"
+        // A pointer that is lost leaves it where it was.
+        points(mut p, .PointerDown, .{ x: 310.0 })
+        points(mut p, .PointerMove, .{ x: 200.0 })
+        points(mut p, .LostCapture, .{})
+        points(mut p, .PointerMove, .{ x: 220.0 })
+        assert widths(p) == "312px 312"
+        points(mut p, .DoubleClick, .{})
+        assert widths(p) == "252px 252" && host.Settings.get("library-width") == .Some("null")
+    }
+}
+
+test "the keys move the edge of a sidebar" {
+    provide { page.Desk, library.Store.Brief([]) } {
+        let p = page.open_page(1440.0)
+        let steps: Vec<(str, bool, u32)> = [("ArrowRight", false, 260), ("ArrowLeft", true, 228), ("ArrowLeft", true, 200), ("End", false, 420), ("Home", false, 200), ("Enter", false, 252)]
+        for (key, shift, width) in steps {
+            assert p.keys("library-handle", view.Key { key: key.clone(), held: view.Held { shift } })
+            assert widths(p) == "${width}px $width"
+        }
+        assert p.html_of("sidebar-handle").contains("aria-valuemin=\"200\" aria-valuemax=\"420\" aria-valuenow=\"252\" aria-valuetext=\"252 pixels\"")
+    }
+}
+
+test "a sidebar that was hidden slides in, and one from the start doesn't" {
+    provide { page.Desk, library.Store.Brief([]) } {
+        let p = page.open_page(1280.0)
+        assert p.sees("library") && !p.html_of("library").contains("data-enter") && p.press("Toggle library") && !p.sees("library")
+        // That holds the next time too.
+        assert host.Settings.get("library") == .Some("false") && !page.open_page(1280.0).sees("library")
+        assert p.press("Toggle library") && p.html_of("library").contains("data-enter=\"\"") && host.Settings.get("library") == .Some("true")
+        assert p.press("Toggle writing suggestions") && host.Settings.get("writing") == .Some("false")
+        assert p.html_of("writing-toggle").contains("aria-pressed=\"false\"")
+    }
+}
+
+test "a narrow window has less room, and what opens there is only for now" {
+    provide { page.Desk, library.Store.Brief([]) } {
+        let p = page.open_page(1000.0)
+        assert !p.sees("library") && p.s.frame.writing.is_open && p.press("Toggle library") && p.sees("library")
+        assert p.press("Close library") && !p.sees("library") && host.Settings.get("library") is .None
+        p.tell(.Frame(.Resized(800.0)))
+        assert !p.s.frame.writing.is_open
+        p.tell(.Frame(.Resized(1280.0)))
+        assert p.sees("library") && p.s.frame.writing.is_open
+        // One that isn't wanted stays away.
+        assert p.press("Toggle library")
+        p.tell(.Frame(.Resized(1000.0)))
+        p.tell(.Frame(.Resized(1280.0)))
+        assert !p.sees("library") && p.press("Toggle library")
+        // A dialog can be from the library, which then stays as well.
+        assert p.press("New folder")
+        p.tell(.Frame(.Resized(1000.0)))
+        assert p.sees("library") && p.press("Cancel") && p.sees("library")
+    }
+}
+
+// Light and dark.
+
+priv fn theme_of(p: page.Person) -> str {
+    let t = p.tree()
+    t.attr((t.nodes.find_index { n => n.tag == .Document } ?? 0).to_u32(), .DataTheme) ?? ""
+}
+
+test "the page is light or dark" {
+    provide { page.Desk, library.Store.Brief([]) } {
+        let p = page.open_page(1280.0)
+        assert theme_of(p) == "light" && p.html_of("theme-toggle").contains("title=\"Dark mode\"")
+        assert p.press("Toggle theme") && theme_of(p) == "dark" && p.html_of("theme-toggle").contains("title=\"Light mode\"")
+        assert host.Settings.get("theme") == .Some("dark") && theme_of(page.open_page(1280.0)) == "dark"
+        provide { host.Settings.Full } {
+            let full = page.open_page(1280.0)
+            assert full.press("Toggle theme") && theme_of(full) == "dark"
+            assert full.reads("warning") == "${THEME_PROBLEM.text()} Dismiss" && full.press("Dismiss") && !full.sees("warning")
+            // Widths and sidebars aren't worth a message.
+            assert full.press("Toggle library") && full.keys("library-handle", view.Key { key: "End" }) == false && !full.sees("warning")
+        }
+    }
+}
+
+test "the library leads to the legal pages, and the name of GT Page starts it again" {
+    provide { page.Desk, library.Store.Brief([]) } {
+        let p = page.open_page(1280.0)
+        assert p.html_of("legal-links").contains("<a href=\"https://gt.page/legal/terms\"") && p.html_of("legal-links").contains("aria-label=\"Privacy Policy\"")
+        assert p.press("Refresh GT Page")
+    }
+}

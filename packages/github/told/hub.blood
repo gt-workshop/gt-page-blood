@@ -1,0 +1,107 @@
+/// A small GitHub in memory, for the tests of whatever works with it. Nothing real is ever asked.
+///
+/// ```blood
+/// provide { github.Hub.Small, host.Secrets.Brief, github.Session.Of(github.APP) } {
+///     let site = github.Site { is_entered: true }
+///     site.add("example/manual", [("README.md", "# Manual\n")])
+///     github.Hub.put(site)
+///     assert github.files("example/manual", "main")? == ["README.md"]
+/// }
+/// ```
+namespace github
+
+pub service Hub {
+    /// What is there now.
+    fn site() -> Site
+    /// Puts something else there.
+    fn put(move site: Site)
+}
+pub layer Hub.Small: host.Net, host.Asked, Hub {
+    let hub: std.sync.Mutex<Visited> = std.sync.Mutex.new(Visited {})
+    fn send(move request: host.Request) -> host.Response fails { host.NoAnswer } { std.sync.Mutex.with(hub, |mut h: Visited| -> Result<host.Response, host.NoAnswer> { h.answer(request) })? }
+    fn requests() -> Vec<host.Request> { std.sync.Mutex.with(hub, |mut h: Visited| -> Vec<host.Request> { h.asked.clone() }) }
+    fn site() -> Site { std.sync.Mutex.with(hub, |mut h: Visited| -> Site { h.site.clone() }) }
+    fn put(move site: Site) { std.sync.Mutex.with(hub, |mut h: Visited| -> () { h.site = site.clone() }) }
+}
+struct Visited { site: Site = .{}, asked: Vec<host.Request> = [] }
+fn Visited.answer(mut h: Visited, request: host.Request) -> Result<host.Response, host.NoAnswer> {
+    h.asked.push(request.clone())
+    if h.site.turns.find_index({ t => t.method == request.method && t.url == request.url }) is .Some(at) && h.site.turns.try_remove(at) is .Some(turn) { return turn.answer }
+    h.site.answer(request)
+}
+
+pub struct Site {
+    /// Who signs in, and whether they have entered the code.
+    pub login: str = "test-writer"
+    pub is_entered: bool = false
+    /// The repositories that everybody can ask for, and whether the account has them in its list.
+    pub repos: Vec<Hosted> = []
+    pub is_installed: bool = true
+    /// Requests that get another answer the next time.
+    pub turns: Vec<host.Turn> = []
+}
+/// A repository there.
+pub struct Hosted {
+    pub info: library.Repo
+    /// The commit that each branch is at.
+    priv heads: Map<str, str> = Map.new()
+    /// The tree and the message of each commit, and what the trees have.
+    priv commits: Map<str, (str, str)> = Map.new()
+    priv trees: Map<str, Map<str, str>> = Map.new()
+    pub pulls: Vec<HostedPull> = []
+}
+/// A pull request, with the files that it changes.
+pub struct HostedPull { pub number: u32, pub title: str, pub repo: str, pub branch: str, pub base: str = "main", pub files: Vec<str> = [] }
+
+/// Adds a private repository with these files on its branch `main`.
+pub fn Site.add(mut s: Site, name: str, files: [(str, str)]) {
+    let own = Hosted { info: library.Repo { name: name.clone(), branch: "main", private: true } }
+    own.add_branch("main", files)
+    s.repos.push(own)
+}
+/// Changes a repository that is there.
+pub fn Site.in_repo(mut s: Site, name: str, change: |mut Hosted| -> ()) {
+    for i in 0..s.repos.len() { if std.text.eq_ignore_ascii_case(s.repos[i].info.name, name) { change(mut s.repos[i]) } }
+}
+
+/// Begins a branch with these files and no others.
+pub fn Hosted.add_branch(mut r: Hosted, branch: str, files: [(str, str)]) {
+    let tree: Map<str, str> = Map.new()
+    for (path, text) in files { tree.insert(path.clone(), text.clone()) }
+    r.put(branch, move tree, "Begin")
+}
+/// Makes a commit with these files and lets a branch point to it.
+priv fn Hosted.put(mut r: Hosted, branch: str, move files: Map<str, str>, message: str) {
+    let tree = r.keep(move files)
+    let commit = r.commit(tree, message)
+    r.heads.insert(branch.clone(), commit)
+}
+/// Changes one file, as somebody else does.
+pub fn Hosted.write(mut r: Hosted, branch: str, path: str, text: str) {
+    let files = r.files(branch)
+    files.insert(path.clone(), text.clone())
+    r.put(branch, move files, "Update $path")
+}
+/// What the files on a branch say.
+pub fn Hosted.files(r: Hosted, branch: str) -> Map<str, str> {
+    let commit = r.heads.get_cloned(branch) ?? { return Map.new() }
+    let (tree, _message) = r.commits.get_cloned(commit) ?? ("", "")
+    r.trees.get_cloned(tree) ?? Map.new()
+}
+/// The branches, and the message of the last commit on each.
+pub fn Hosted.branches(r: Hosted) -> Vec<(str, str)> {
+    [(name.clone(), (r.commits.get_cloned(commit) ?? ("", "")).1) for (name, commit) in r.heads.entries()]
+}
+
+fn Hosted.keep(mut r: Hosted, move files: Map<str, str>) -> str {
+    let sha = hash_of(std.text.join(["$path ${hash_of(text)}" for (path, text) in files.entries()], "\n"))
+    r.trees.insert(sha.clone(), files)
+    sha
+}
+fn Hosted.commit(mut r: Hosted, tree: str, message: str) -> str {
+    let sha = hash_of("$tree $message ${r.commits.len()}")
+    r.commits.insert(sha.clone(), (tree.clone(), message.clone()))
+    sha
+}
+/// A name of 40 digits that depends on the content.
+priv fn hash_of(content: str) -> str { std.enc.hex_32(std.crypto.sha256(content))[0..40].clone() }

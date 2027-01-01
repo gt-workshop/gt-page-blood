@@ -325,8 +325,25 @@ test('a floating menu stays in the window', async () => {
   await show(menu({ x: 580, y: 2, keyboard: true }));
   assert.deepEqual(await at(), [380, 8]);
   assert.equal(await focused(), 'item');
-  await page.mouse.click(10, 400);
+  const { width, height } = page.viewportSize();
+  // The event comes with the next frame, after the menu has heard of it.
+  const resize = async (size) => {
+    await page.evaluate(() => {
+      window.resized = new Promise((done) =>
+        addEventListener('resize', () => setTimeout(done), { once: true })
+      );
+    });
+    await page.setViewportSize(size);
+    await page.evaluate(() => window.resized);
+  };
+  await resize({ width: width - 20, height });
+  assert.doesNotMatch(await log(), /floating dismiss/);
+  await resize({ width: width - 20, height: height - 20 });
   assert.match(await log(), /floating dismiss/);
+  await show([LOG]);
+  await show(menu({ x: 50, y: 60 }));
+  await page.mouse.click(10, 400);
+  assert.equal((await log()).match(/floating dismiss/g).length, 2);
   await end();
 });
 
@@ -360,6 +377,180 @@ test('a list opens below its field and shows its item', async () => {
   assert.ok(place.left === 4 && place.bottom <= 492);
   await show(list(50));
   assert.ok((await page.locator('#list').evaluate((n) => n.scrollTop)) > 400);
+  await end();
+});
+
+/** An area that scrolls, with a text in it, and a window beside the word `guide`. */
+const beside = (state, { above = 0, inside = [], ...size } = {}) => [
+  line(0, 'button', { ...id('outside'), text: 'Outside' }),
+  line(0, 'div', { ...id('area') }),
+  line(1, 'div', { key: 'above', style: [['height', `${above}px`]] }),
+  line(1, 'div', {
+    key: 'text',
+    name: 'text',
+    given: [
+      ['id', 'text'],
+      ['tabindex', '0'],
+    ],
+    text: 'Read the guide today.',
+  }),
+  line(1, 'div', { key: 'below', style: [['height', '900px']] }),
+  ...(state
+    ? [
+        line(0, 'section', {
+          key: 'window',
+          given: [
+            ['id', 'window'],
+            ['popover', 'auto'],
+          ],
+          style: Object.entries({ width: '200px', height: '60px', ...size }),
+          hears: ['Dismiss'],
+          behavior: {
+            $: 'Beside',
+            _0: {
+              of: 'text',
+              from: 9,
+              to: 14,
+              stays: false,
+              room: 0,
+              turn: 0,
+              ...state,
+            },
+          },
+        }),
+        ...inside,
+      ]
+    : []),
+  LOG,
+];
+/** Where the window is, or nothing when it is closed, and where the word is. */
+const placed = (page) =>
+  page.evaluate(() =>
+    // What changes its place comes before the browser paints the second time.
+    new Promise((done) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => done()))
+    ).then(() => {
+      const box = document.getElementById('window');
+      const range = document.createRange();
+      const text = document.getElementById('text').firstChild;
+      range.setStart(text, 9);
+      range.setEnd(text, 14);
+      const word = range.getBoundingClientRect();
+      if (!box?.matches(':popover-open')) return { open: false };
+      const { left, top } = box.getBoundingClientRect();
+      return {
+        open: true,
+        left: left - word.left,
+        below: top - word.bottom,
+        above: word.top - top - box.offsetHeight,
+        top,
+        origin: box.style.transformOrigin,
+      };
+    })
+  );
+
+test('a window opens beside its text and follows it', async () => {
+  const { page, show, log, end } = await open();
+  await show(beside({}));
+  let at = await placed(page);
+  assert.deepEqual(
+    [at.left, at.below, at.origin],
+    [0, 8, 'left top'],
+    JSON.stringify(at)
+  );
+  // Scrolling moves it, and so does a text that moves because something above it has changed.
+  await show(beside({}, { above: 250 }));
+  await page.evaluate(() => (document.getElementById('area').scrollTop = 100));
+  at = await placed(page);
+  assert.ok(at.below === 8 && at.top > 150);
+  // It is above the text where only that has room, and grows upwards there.
+  await show(beside({}, { above: 250, height: '150px' }));
+  await page.evaluate(() => (document.getElementById('area').scrollTop = 0));
+  await page.setViewportSize({ width: 600, height: 400 });
+  at = await placed(page);
+  assert.ok(at.above === 8 && at.origin.startsWith('left bottom'));
+  await show(beside({}, { above: 250, height: '170px' }));
+  at = await placed(page);
+  assert.equal(at.above, 8);
+  await page.setViewportSize({ width: 600, height: 700 });
+  at = await placed(page);
+  assert.equal(at.below, 8);
+  // It never leaves the window of the browser.
+  await show(beside({}, { above: 250, width: '580px' }));
+  at = await placed(page);
+  assert.equal(await page.locator('#window').evaluate((n) => n.offsetLeft), 12);
+  await show(beside());
+  assert.equal(await log(), '');
+  await end();
+});
+
+test('a window keeps room for a message', async () => {
+  const { page, show, end } = await open();
+  await page.setViewportSize({ width: 600, height: 400 });
+  const message = line(1, 'p', {
+    key: 'message',
+    given: [['role', 'alert']],
+    style: [
+      ['height', '41px'],
+      ['margin', '12px 0 0'],
+    ],
+  });
+  const field = line(1, 'div', { key: 'field', style: [['height', '60px']] });
+  const shown = (room, inside) =>
+    beside({ room }, { above: 270, height: 'auto', inside });
+  await show(shown(0, [field]));
+  assert.equal((await placed(page)).below, 8);
+  await show(shown(53, [field]));
+  const before = await placed(page);
+  assert.equal(before.above, 8 + 53);
+  await show(shown(53, [field, message]));
+  const after = await placed(page);
+  assert.ok(after.top === before.top && after.above === 8);
+  await end();
+});
+
+test('a window closes when its text is out of sight, unless it stays', async () => {
+  const { page, show, log, end } = await open();
+  await show(beside({ stays: true }));
+  await page.evaluate(() => (document.getElementById('area').scrollTop = 200));
+  assert.equal((await placed(page)).top, 8);
+  await show(beside({ stays: false }));
+  assert.deepEqual(await placed(page), { open: false });
+  assert.equal(await log(), 'window dismiss');
+  await end();
+});
+
+test('a window closes when someone goes elsewhere, and can open again at once', async () => {
+  const { page, show, log, end } = await open();
+  const item = line(1, 'button', { ...id('item'), text: 'Item' });
+  await show(beside({}, { inside: [item] }));
+  await page.focus('#item');
+  await page.focus('#text');
+  assert.ok((await placed(page)).open);
+  await page.focus('#outside');
+  assert.deepEqual(await placed(page), { open: false });
+  assert.equal(await log(), 'window dismiss');
+  // The browser closes it for a click on the text, before the program hears of that one.
+  await show(beside({ turn: 1 }));
+  assert.ok((await placed(page)).open);
+  await page.evaluate(
+    (lines) => {
+      document
+        .getElementById('text')
+        .addEventListener('click', () => window.show(lines), { once: true });
+    },
+    beside({ turn: 2 })
+  );
+  await page.click('#text', { position: { x: 5, y: 5 } });
+  assert.ok((await placed(page)).open);
+  assert.equal(await log(), 'window dismiss');
+  await page.click('#text', { position: { x: 5, y: 5 } });
+  assert.deepEqual(await placed(page), { open: false });
+  assert.equal(await log(), 'window dismiss,window dismiss');
+  // One that is gone says nothing any more.
+  await show(beside({ turn: 3 }));
+  await show(beside());
+  assert.equal(await log(), 'window dismiss,window dismiss');
   await end();
 });
 

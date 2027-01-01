@@ -1,0 +1,93 @@
+/// Looking at what has changed in the page since the last time: its nodes, and its selection.
+namespace doc.web
+
+/// The positions in the document that changes are about.
+@derive(Copy)
+pub struct Touched {
+    from: u64
+    to: u64
+    /// A text was written again with the same characters, so that somebody may have typed over it.
+    is_same_text: bool = false
+}
+pub fn Touched.with(a: Touched, b: Touched) -> Touched {
+    Touched {
+        from: std.num.min(a.from, b.from), to: std.num.max(a.to, b.to), is_same_text: a.is_same_text || b.is_same_text
+    }
+}
+
+/// Takes over what has changed. Without `reads_selection` the view knows the selection of the page already.
+pub fn View.look(v: View, reads_selection: bool) {
+    if v.is_gone() || v.is_waiting() { return }
+    let changes = v.take_changes()
+    if reads_selection { let _ = v.read_selection() }
+    let has_new = v.has_new_selection()
+    let added: Vec<js.Node> = []
+    let touched: Option<Touched> = if v.is_editable() { v.note_changes(changes, mut added) } else { .None }
+    v.remove_breaks(changes, added)
+    if touched is .None && has_new && v.has_lost_place() {
+        v.use { mut e => e.input.focused_at = 0 }
+        v.write_selection(false)
+        v.scroll_to_selection()
+        return
+    }
+    if touched is .None && !has_new { return }
+    if touched is .Some(_) { v.check_css() }
+    if v.use({ mut e => std.mem.replace(mut e.input.has_lost_cell, false) }) { v.fill_cell(added) }
+    if touched is .Some(t) { v.take_change(t, added) } else { v.take_selection() }
+    let .Some(tree) = v.tree() else { return }
+    if tree.damage() != 0 { v.show_again() } else if has_new { v.write_selection(false) }
+}
+
+/// Looks in a moment, when the browser is done with more than one step.
+pub fn View.look_soon(v: View) {
+    if v.is_waiting() { return }
+    let stop = js.after(20) { =>
+        v.use { mut e => e.watch.stop_waiting = .None }
+        v.look(true)
+    }
+    v.use { mut e => e.watch.stop_waiting = .Some(stop) }
+}
+/// Looks now when that was to happen in a moment, and with `always` in any case.
+pub fn View.look_now(v: View, always: bool) {
+    let waiting = v.use { mut e => std.mem.replace(mut e.watch.stop_waiting, .None) }
+    if waiting is .Some(stop) { stop.call() }
+    if always || waiting is .Some(_) { v.look(true) }
+}
+priv fn View.is_waiting(v: View) -> bool { v.use { mut e => e.watch.stop_waiting is .Some(_) } }
+
+/// Whether somebody has selected something else in the page that the document has to take over.
+priv fn View.has_new_selection(v: View) -> bool {
+    if v.use({ mut e => e.seen.is_held || e.seen.is_written }) || v.own_ends() is .None { return false }
+    let ends = v.use { mut e => e.seen.ends }
+    let .Some(focus) = ends.focus else { return false }
+    if !v.keeps_selection(focus, ends.anchor ?? focus) { return true }
+    v.accept_selection(ends)
+    false
+}
+/// Whether both ends are in a node in which the program deals with selections itself.
+priv fn View.keeps_selection(v: View, focus: js.Node, anchor: js.Node) -> bool {
+    let around = anchor
+    while !around.contains(focus) { around = around.parent() ?? return false }
+    let .Some(tree) = v.tree() else { return false }
+    let .Some(t) = tree.nearest(around) else { return false }
+    t.keeps(.Selected(if around.is_text() { around.parent() ?? around } else { around }))
+}
+/// Whether it looks as if the browser has put the cursor at the start of the document, because the view got the focus.
+priv fn View.has_lost_place(v: View) -> bool {
+    let now = v.now()
+    let is_recent = v.use { mut e =>
+        e.seen.is_active && e.input.focused_at > now - 200 && e.input.touched_at < now - 300
+    }
+    let ends = v.use { mut e => e.seen.ends }
+    if !is_recent || !ends.is_empty() { return false }
+    let p = pool()
+    v.selection_for(ends, .None) is .Some(s) && s == p.selection_near(p.resolve(v.doc(), 0))
+}
+/// Firefox needs help with a space at the end of a block when the page doesn't keep all spaces.
+priv fn View.check_css(v: View) {
+    if v.use({ mut e => std.mem.replace(mut e.has_checked_css, true) }) { return }
+    if v.dom().computed("white-space") is "normal" | "nowrap" | "pre-line" {
+        v.use { mut e => e.needs_space_filler = browser().firefox }
+    }
+}
+pub fn View.needs_space_filler(v: View) -> bool { v.use { mut e => e.needs_space_filler } }

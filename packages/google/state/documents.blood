@@ -1,0 +1,176 @@
+/// What the person wants to do with their documents. Everything that takes the one on the screen away waits until Google
+/// has all of it.
+namespace google
+
+/// Someone who waits until everything is saved.
+struct Waiting { plan: Plan, from: Option<u32>, tag: u32 }
+/// What comes then.
+priv enum Plan {
+    Choose
+    New
+    List
+    Rename { id: str, title: str }
+    Select(str)
+    Leave(After)
+}
+/// What comes once the document is closed.
+@derive(Copy)
+enum After { Nothing, Tell(u32), Disconnect }
+
+/// Goes on with a plan now, or as soon as everything is saved. Nothing happens while something else goes on.
+fn State.with_saved(mut s: State, mut p: doc.Pool, move plan: Plan, mut todo: Todo) {
+    if s.is_busy() || s.asks_to_discard { return }
+    let from = s.origin()
+    if !s.has_draft() && !s.session.is_saving { return s.go_on_with(plan, from, mut todo) }
+    let tag = s.next_tag()
+    s.plan = .Some(Waiting { plan, from, tag })
+    s.session.flush(mut p, tag, s.now, mut todo.session)
+}
+fn State.has_draft(s: State) -> bool { s.session.file is .Some(f) && f.draft is .Some(_) }
+/// Whether the document with this id is on the screen.
+fn State.shows_document(s: State, id: str) -> bool { s.session.file is .Some(f) && f.document.id == id }
+
+fn State.flushed(mut s: State, is_saved: bool, mut todo: Todo) {
+    let .Some(own) = std.mem.replace(mut s.plan, .None) else { return }
+    if is_saved { return s.go_on_with(own.plan, own.from, mut todo) }
+    // The line above the document says it already, but a window in front of it has to say it too.
+    let why = s.trouble_with_saving()
+    let has_conflict = s.session.file is .Some(f) && f.has_conflict
+    if own.from is .Some(_) || why is .None && !has_conflict { s.report(own.from, why ?? .Unsaved) }
+}
+/// Why the session can't save now.
+fn State.trouble_with_saving(s: State) -> Option<Notice> {
+    match s.session.refused {
+        .Some(.Unsupported) => .Some(.Unsupported)
+        .Some(.Trouble(why)) => .Some(.Trouble(why))
+        .None => if s.session.offline is .Some(why) { .Some(.Trouble(why)) } else { .None }
+    }
+}
+
+priv fn State.go_on_with(mut s: State, plan: Plan, from: Option<u32>, mut todo: Todo) {
+    match plan {
+        .Choose => {
+            let tag = s.begin(.Choose, from)
+            // Google's own window would be below a dialog.
+            s.show_nothing()
+            s.ask_person(tag, Task { pick: true, token: s.live_token() }, mut todo)
+        }
+        .New => s.show(.New { name: "", created: .None })
+        .List => {
+            let tag = s.begin(.List, from)
+            todo.asks.push(.Do(s.job(.Recent(tag))))
+        }
+        .Rename { id, title } => s.show(.Rename { id: id.clone(), title: title.clone(), name: title.clone() })
+        .Select(tab) => if s.session.select(tab) {
+            s.chosen = .None
+            todo.asks.push(.Show)
+        }
+        .Leave(after) => s.close(after, from, mut todo)
+    }
+}
+
+/// Opens a document from Google Drive. Without an account it only signs in.
+fn State.open(mut s: State, mut p: doc.Pool, mut todo: Todo) {
+    let from = s.origin()
+    if !s.is_connected() {
+        s.show_nothing()
+        return s.reconnect(from, mut todo)
+    }
+    if !s.keeps_comment() { s.with_saved(mut p, .Choose, mut todo) }
+}
+fn State.make(mut s: State, mut p: doc.Pool, mut todo: Todo) {
+    if !s.keeps_comment() { s.with_saved(mut p, .New, mut todo) }
+}
+fn State.list_recent(mut s: State, mut p: doc.Pool, mut todo: Todo) {
+    if !s.keeps_comment() { s.with_saved(mut p, .List, mut todo) }
+}
+fn State.ask_name(mut s: State, mut p: doc.Pool, mut todo: Todo) {
+    let .Some(f) = s.session.file else { return }
+    if !f.access.can_rename { return }
+    let plan: Plan = .Rename { id: f.document.id.clone(), title: f.document.title.clone() }
+    s.with_saved(mut p, move plan, mut todo)
+}
+
+/// What the person chose in Google's window is open, or isn't.
+fn State.opened_choice(mut s: State, result: Result<bool, Trouble>, mut todo: Todo) {
+    match result {
+        .Err(why) => s.fail_errand(.Trouble(why))
+        .Ok(is_open) => {
+            s.errand = .None
+            if is_open { s.opened(mut todo) }
+        }
+    }
+}
+/// Another document is on the screen.
+fn State.opened(mut s: State, mut todo: Todo) {
+    s.show_comments(false, .None)
+    s.error = .None
+    todo.asks.push(.Show)
+}
+fn State.listed(mut s: State, tag: u32, files: Result<Vec<Recent>, Trouble>) {
+    if !(s.errand is .Some(own) && own.tag == tag) { return }
+    match files {
+        .Err(why) => s.fail_errand(.Trouble(why))
+        .Ok(all) => {
+            s.errand = .None
+            let chosen = if s.session.file is .Some(f) { f.document.id.clone() } else { "" }
+            s.show(.Recent { files: all.clone(), chosen })
+        }
+    }
+}
+
+/// Closes the document, if nothing that the person wrote would be lost.
+fn State.leave(mut s: State, mut p: doc.Pool, after: After, mut todo: Todo) {
+    if !s.keeps_comment() { s.with_saved(mut p, .Leave(after), mut todo) }
+}
+fn State.close(mut s: State, after: After, from: Option<u32>, mut todo: Todo) {
+    if !s.session.close(false) { return s.report(from, .Unsaved) }
+    s.error = .None
+    s.show_comments(false, .None)
+    match after {
+        .Nothing => ()
+        .Tell(tag) => todo.asks.push(.Left(tag))
+        .Disconnect => s.disconnect(from, mut todo)
+    }
+}
+
+fn State.save(mut s: State, mut p: doc.Pool, mut todo: Todo) {
+    if !s.saves_itself() { return }
+    s.error = .None
+    s.session.flush(mut p, 0, s.now, mut todo.session)
+}
+fn State.discard(mut s: State, mut todo: Todo) {
+    s.asks_to_discard = false
+    s.error = .None
+    s.session.discard()
+    s.discards += 1
+    s.session.refresh(true, 0, s.now, mut todo.session)
+}
+
+// A copy on this machine.
+
+fn State.make_copy(mut s: State, mut p: doc.Pool, mut todo: Todo) {
+    let .Some(f) = s.session.file else { return }
+    if !f.access.can_copy { return }
+    let title = copy_title(f.document.title)
+    let content = f.content()
+    if s.is_busy() || s.keeps_comment() { return }
+    let own = local_content(mut p, content)
+    let tag = s.begin(.Copy(content), s.origin())
+    todo.asks.push(.Do(s.job(.Copy { tag, title, content: p.to_json(own) })))
+}
+/// The copy is saved. Only then it takes the place of the document, which can have edits that Google doesn't have.
+fn State.copied(mut s: State, tag: u32, move document: Result<library.Document, library.NotKept>, mut todo: Todo) {
+    let .Some(Errand { what: .Copy(content), tag: own, .. }) = s.errand else { return }
+    if own != tag { return }
+    let is_same = s.session.file is .Some(f) && f.content() == content
+    match move document {
+        .Err(why) => s.fail_errand(.NotKept(why))
+        .Ok(copy) => {
+            s.errand = .None
+            if !is_same || !s.session.close(true) { return }
+            s.show_comments(false, .None)
+            todo.asks.push(.ShowCopy(copy))
+        }
+    }
+}

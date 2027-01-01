@@ -1,0 +1,88 @@
+/// What people take out of GT Page: a document as a file, or as MDX on the clipboard.
+namespace library.files
+
+/// The kinds of files that a document becomes.
+/// js: lower
+@derive(Copy, Eq, Show)
+pub enum FileType { Html, Md, Mdx, Json, Txt }
+
+/// Why someone didn't get what they asked for.
+@derive(Copy, Eq, Show)
+pub enum NotGiven {
+    /// The picture of the sample document isn't where GT Page keeps it.
+    NoPicture
+    Refused
+}
+/// `otherwise` is for what failed: [[library.COPY_FAILED]] or [[library.DOWNLOAD_FAILED]].
+pub fn NotGiven.problem(n: NotGiven, otherwise: texts.Problem) -> texts.Problem {
+    match n {
+        .NoPicture => library.NO_ILLUSTRATION
+        .Refused => otherwise.clone()
+    }
+}
+
+/// Gives the person a document as a file.
+pub fn download(e: library.Entry, t: FileType) needs { Pictures, host.Window } fails { NotGiven } {
+    let file = file_of(e, t)?
+    host.Window.save(file.name, file.kind, file.text) ?? fail .Refused
+}
+/// Puts a document on the clipboard, as MDX. `copy` is the number from [[host.Clipboard.begin]]. That has to come before
+/// anything that waits, and so before this code is loaded too.
+pub fn copy_mdx(d: library.Document, copy: u32) needs { Pictures, host.Clipboard } fails { NotGiven } {
+    let text = try { source_text(d, true)? } catch { why => {
+        host.Clipboard.give_up(copy)
+        fail why
+    } }
+    host.Clipboard.finish(copy, .{ text }) ?? fail .Refused
+}
+
+/// A document as a file, which is called what the list calls the document.
+pub fn file_of(e: library.Entry, t: FileType) -> host.TextFile needs { Pictures } fails { NotGiven } {
+    let d = e.document
+    let (name, kind, text) = match t {
+        .Html => ("${e.name}.html", "text/html", page_text(d, e.name)?)
+        .Md => (file_name(e.name, false), "text/markdown;charset=utf-8", source_text(d, false)?)
+        .Mdx => (file_name(e.name, true), "text/mdx;charset=utf-8", source_text(d, true)?)
+        .Json => ("${e.name}.json", "application/json", pretty(d.to_json()))
+        .Txt => ("${e.name}.txt", "text/plain", words_of(d)?)
+    }
+    host.TextFile { name, kind, text }
+}
+/// A document as the text of a file with MDX or with Markdown.
+pub fn source_text(d: library.Document, is_mdx: bool) -> str needs { Pictures } fails { NotGiven } {
+    let source = Source.of(d) ?? fail .Refused
+    source.write(is_mdx, if source.has_sample_picture() { Pictures.landscape()? } else { "" })
+}
+/// The text of a document. One with something in it that GT Page doesn't know is no file, of whatever kind.
+priv fn words_of(d: library.Document) -> str fails { NotGiven } {
+    if Source.of(d) is .None { fail .Refused }
+    library.plain_text(d.content)
+}
+/// A document as a web page that needs nothing else.
+priv fn page_text(d: library.Document, title: str) -> str needs { Pictures } fails { NotGiven } {
+    let Source { pool, page } = Source.of(d) ?? fail .Refused
+    let body = doc.html.write(pool, pool.content(page))
+    let own = "src=\"${library.LANDSCAPE}\""
+    if body.contains(own) { body = body.replace(own, "src=\"${as_address(Pictures.landscape()?)}\"") }
+    let words = pool.text_node(title, pool.no_marks())
+    let name = doc.html.write(pool, pool.fragment([words]))
+    "<!doctype html><html lang=\"en-US\"><meta charset=\"utf-8\"><title>$name</title><style>$STYLE</style>$body"
+}
+priv const STYLE: str = "body{font:17px/1.7 system-ui;max-width:680px;margin:60px auto;padding:0 20px}img{max-width:100%;height:auto}h1,h2{line-height:1.2;letter-spacing:-.03em}"
+
+/// The picture that only GT Page has at its own address. In a file, a document needs the picture itself.
+pub service Pictures {
+    /// The picture of the sample document, as SVG.
+    fn landscape() -> str fails { NotGiven }
+}
+/// Gets it from the page's own site.
+pub layer Pictures.Fetched: Pictures needs { host.Net } {
+    fn landscape() -> str fails { NotGiven } {
+        let answer = host.Net.send(host.Request.get(library.LANDSCAPE)) ?? fail .Refused
+        if answer.is_ok() { answer.body } else { fail .NoPicture }
+    }
+}
+/// For an app that has it, and for tests.
+pub layer Pictures.Given(svg: str): Pictures {
+    fn landscape() -> str fails { NotGiven } { svg.clone() }
+}

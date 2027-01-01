@@ -4,7 +4,7 @@ import { compile } from './blood.ts';
 import { hashed } from './names.ts';
 import { Output } from './output.ts';
 import { bundle, bundleServer, embed, shorten } from './scripts.ts';
-import type { Made, Page, Site } from './site.ts';
+import type { Files, Made, Page, Site } from './site.ts';
 import { join, trim } from './styles.ts';
 
 /** What a page does in development: it loads again once there is a new build. */
@@ -32,13 +32,28 @@ export async function build(name: string, quick: boolean, folder = name) {
     return made;
   };
   for (const [address, path] of files) output.file(address, readFileSync(path));
+  for (const [address, styles] of Object.entries(site.sheets ?? {})) {
+    const content = await join(styles, file);
+    const made = hashed(address, content);
+    output.file(made, content);
+    names.set(address, made);
+  }
 
-  const constants = (await site.constants?.(file)) ?? {};
+  const served: Files = {
+    file,
+    text: (address, content) => output.file(address, content),
+    keep(name, content) {
+      const address = hashed(name, content);
+      output.file(address, content);
+      return address;
+    },
+  };
+  const constants = (await site.constants?.(served)) ?? {};
   const options = { constants, minify: !quick };
   const { files: bundled, scripts } = await bundle(site.scripts, options);
   for (const [address, content] of bundled) output.file(address, content);
   const made: Made = {
-    file,
+    ...served,
     script(name) {
       const script = scripts.get(name);
       if (!script) throw new Error(`There is no script ${name}`);
@@ -52,6 +67,7 @@ export async function build(name: string, quick: boolean, folder = name) {
       return `<script type="module">${code}</script>`;
     },
     early: shorten,
+    isQuick: quick,
   };
 
   const sheets = new Map<string, Promise<string>>();
@@ -66,9 +82,7 @@ export async function build(name: string, quick: boolean, folder = name) {
       trimmed.set(markup, own);
       return `<style>${own}</style>`;
     }
-    const address = hashed('styles.css', await whole);
-    output.file(address, await whole);
-    return `<link rel="stylesheet" href="${address}">`;
+    return `<link rel="stylesheet" href="${served.keep('styles.css', await whole)}">`;
   };
   for (const page of await site.pages(made)) {
     const html = page.html(await style(page));

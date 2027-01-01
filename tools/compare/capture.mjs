@@ -3,8 +3,15 @@ import { noise } from './noise.mjs';
 
 const uuid = new RegExp(noise.uuids, 'g');
 const hashes = new RegExp(noise.hashes, 'g');
+const secrets = new RegExp(noise.secrets, 'g');
 const silent = noise.messages.map((text) => new RegExp(text));
-const repeated = new RegExp(noise.repeated);
+const repeated = noise.repeated.map((text) => new RegExp(text));
+/** Without the lines that have been there before, if that says nothing. */
+const once = (lines) =>
+  lines.filter(
+    (line, i) =>
+      lines.indexOf(line) === i || !repeated.some((p) => p.test(line))
+  );
 
 export async function capture({
   name,
@@ -68,13 +75,8 @@ export async function capture({
     title: [seen.title],
     address: [seen.address],
     stored: seen.stored.flatMap(([key, value]) => entry(key, value)),
-    requests: outside.asked
-      .splice(0)
-      .flat()
-      .filter(
-        (line, i, all) => !repeated.test(line) || all.indexOf(line) === i
-      ),
-    messages: [...log.splice(0), ...hints]
+    requests: once(inOrder(outside.asked.splice(0))),
+    messages: once([...log.splice(0), ...hints])
       .filter((text) => !silent.some((p) => p.test(text)))
       .toSorted((a, b) => (kind(a) < kind(b) ? -1 : kind(a) > kind(b) ? 1 : 0)),
     clipboard: copies.flatMap(([type, text]) => block(type, text)),
@@ -87,11 +89,30 @@ export async function capture({
       lines[i] = line
         .replaceAll(origin, 'http://page')
         .replace(hashes, '$1$2')
+        .replace(secrets, '$1=(made up)')
         .replace(uuid, (id) => {
           if (!ids.has(id)) ids.set(id, `id-${ids.size + 1}`);
           return ids.get(id);
         });
   return { name, picture: Buffer.from(data, 'base64'), parts };
+}
+
+/** What was asked for, as lines. Things that are only read between two changes may be read in any order. */
+function inOrder(asked) {
+  const isReading = ([line]) => line?.startsWith('GET ');
+  const ordered = [];
+  for (let i = 0; i < asked.length; ) {
+    let end = i + 1;
+    if (isReading(asked[i]))
+      while (end < asked.length && isReading(asked[end])) end++;
+    ordered.push(
+      ...asked
+        .slice(i, end)
+        .toSorted(([a], [b]) => (a < b ? -1 : Number(a > b)))
+    );
+    i = end;
+  }
+  return ordered.flat();
 }
 
 /** Messages come in on several ways, so only the order of those of one kind is certain. */

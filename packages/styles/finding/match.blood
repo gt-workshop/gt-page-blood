@@ -8,6 +8,7 @@ fn Scene.fits(s: Scene, t: view.Tree, kinds: [Kind], parts: [Compound], at: u32,
     let link = parts[0].link
     if parts.len() == 1 { return anchor == view.NOWHERE || s.leads(link, anchor, at) }
     let rest = parts[1..]
+    if link is .Next | .Later && s.known(at) is .Some(out) { return anchor == view.NOWHERE && out.follows(link, rest) }
     match link {
         .Child => { let around = s.at(at).parent; around != view.NOWHERE && s.fits(t, kinds, rest, around, anchor) }
         .Next => { let before = s.at(at).before; before != view.NOWHERE && s.fits(t, kinds, rest, before, anchor) }
@@ -46,7 +47,7 @@ fn Scene.suits(s: Scene, t: view.Tree, kinds: [Kind], c: Compound, at: u32) -> b
     if !could_suit(c, e.tag, kinds[e.kind.to_u64()].classes) { return false }
     if c.states != 0 && s.states(t, at, c.states) != c.states { return false }
     if !c.id.is_empty() && !(s.given(t, at, .Id) is .Some(id) && id == c.id) { return false }
-    for asked in c.given { if !s.has_given(t, at, asked) { return false } }
+    if !s.is_given(t, at, c.given) { return false }
     for choice in c.choices { if s.fits_any(t, kinds, choice.any, at) == choice.is_not { return false } }
     for any in c.has { if !s.has_any(t, kinds, any, at) { return false } }
     true
@@ -55,7 +56,7 @@ fn Scene.suits(s: Scene, t: view.Tree, kinds: [Kind], c: Compound, at: u32) -> b
 /// Whether nothing but what goes on can keep a part of a selector from fitting an element with this tag and these classes.
 fn could_suit(c: Compound, tag: view.Tag, classes: Vec<u32>) -> bool {
     match c.tag {
-        .Any => ()
+        .Any => if c.states & CHECKED != 0 && !(tag is .Input | .Option) { return false }
         .Is(asked) => if asked != tag { return false }
         .Other => return false
     }
@@ -68,6 +69,11 @@ priv fn Scene.fits_any(s: Scene, t: view.Tree, kinds: [Kind], any: [Selector], a
     false
 }
 
+/// Whether an element is given all of these.
+fn Scene.is_given(s: Scene, t: view.Tree, at: u32, all: [Asked]) -> bool {
+    for asked in all { if !s.has_given(t, at, asked) { return false } }
+    true
+}
 priv fn Scene.has_given(s: Scene, t: view.Tree, at: u32, asked: Asked) -> bool {
     let name = asked.name ?? return false
     let value = s.given(t, at, name) ?? return false
@@ -82,18 +88,40 @@ priv fn Scene.has_given(s: Scene, t: view.Tree, at: u32, asked: Asked) -> bool {
 }
 
 /// Whether one of these selectors, which start from an element, fits something inside of it or after it.
-fn Scene.has_any(s: Scene, t: view.Tree, kinds: [Kind], any: [Selector], at: u32) -> bool {
+fn Scene.has_any(s: Scene, t: view.Tree, kinds: [Kind], any: Vec<Selector>, at: u32) -> bool {
+    if s.known(at) is .Some(out) { return out.has(any) }
     for one in any {
-        let lead = one.parts[one.parts.len() - 1].link
-        let is_inside = lead is .Inside | .Child
-        let i = if is_inside { at + 1 } else { s.at(at).end }
-        let end = if is_inside { s.at(at).end } else if s.at(at).parent == view.NOWHERE { i } else { s.at(s.at(at).parent).end }
-        // Only what is right inside or right after it can fit, unless there is more to the selector.
-        let skips = one.parts.len() == 1 && lead != .Inside
-        while i < end {
-            if is_element(s.at(i).tag) && s.fits(t, kinds, one.parts, i, at) { return true }
-            i = if skips { s.at(i).end } else { i + 1 }
+        let (from, end) = s.reach(one, at)
+        for i in from..end { if is_element(s.at(i).tag) && s.fits(t, kinds, one.parts, i, at) { return true } }
+    }
+    false
+}
+/// The same when only these elements can fit, which are in the order of the tree.
+fn Scene.has_one_of(s: Scene, t: view.Tree, kinds: [Kind], any: [Selector], among: [u32], at: u32) -> bool {
+    if among.is_empty() { return false }
+    for one in any {
+        let (from, end) = s.reach(one, at)
+        let i = first_from(among, from)
+        while i < among.len() && among[i] < end {
+            if s.fits(t, kinds, one.parts, among[i], at) { return true }
+            i += 1
         }
     }
     false
+}
+/// Where the elements are that a selector in the `:has()` of an element looks at: inside of it, or after it.
+priv fn Scene.reach(s: Scene, one: Selector, at: u32) -> (u32, u32) {
+    let e = s.at(at)
+    if one.parts[one.parts.len() - 1].link is .Inside | .Child { return (at + 1, e.end) }
+    (e.end, if e.parent == view.NOWHERE { e.end } else { s.at(e.parent).end })
+}
+/// The place of the first number that isn't smaller than `n`.
+priv fn first_from(list: [u32], n: u32) -> u64 {
+    let from: u64 = 0
+    let to = list.len()
+    while from < to {
+        let middle = (from + to) / 2
+        if list[middle] < n { from = middle + 1 } else { to = middle }
+    }
+    from
 }

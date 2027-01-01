@@ -9,6 +9,7 @@ import { google } from '../signin/names.ts';
 import { addresses, EDITOR } from './addresses.ts';
 import { depot } from './depot.ts';
 import { editor } from './editor-page.ts';
+import { grammars } from './grammars.ts';
 import { pictures } from './pictures.ts';
 import { visitors } from './visitors.ts';
 
@@ -116,11 +117,14 @@ export const site: Site = {
     link: 'page/link.ts',
   },
   server: 'page/server.ts',
-  constants: async (file) => ({
+  sheets: { '/mdx.css': ['editor/mdx.css', 'editor/mdxDocs.css'].map(style) },
+  constants: async ({ file }) => ({
     INSTALLERS: await installersThere(),
     ART: file('/celsus.png'),
+    MDX_STYLES: file('/mdx.css'),
     BUILT: built,
     GOOGLE: google(),
+    GRAMMARS: grammars().address,
     IS_APP: false,
     VERSIONS: versions(),
   }),
@@ -131,6 +135,7 @@ export const site: Site = {
         exclude: MADE,
       }).map((path): [string, string] => [`/${path}`, join(files, path)]),
       ...(await pictures()),
+      ...grammars().files,
     ]),
   async pages(made) {
     const { writePage, missing } = await import('#blood/site/site.js');

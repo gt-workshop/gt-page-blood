@@ -166,7 +166,7 @@ fn Desk.seen(mut d: Desk) -> json.Value {
 fn marks_of(o: page.editor.Open) -> json.Value {
     let (at, units) = (0u64, 0u64)
     let out: Vec<json.Value> = []
-    for m in o.decorations()[1].all() {
+    for m in o.code.marks.all() {
         if m.from < at {
             at = 0
             units = 0

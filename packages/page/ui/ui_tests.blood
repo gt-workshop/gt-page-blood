@@ -1,0 +1,203 @@
+namespace page.ui
+
+// Menus.
+
+test "a menu opens and closes with the pointer and the keys" {
+    provide { page.Desk, library.Store.Brief([page.page_with("a", "Ann", [])]) } {
+        let p = page.open_page(1280.0)
+        let menu = "dropdown file-menu"
+        assert p.html_of(menu).contains("aria-expanded=\"false\" aria-controls=\"menu-file\"") && !p.press("Duplicate")
+        assert p.press("Ann") && p.html_of(menu).contains("aria-expanded=\"true\"") && p.html_of("menu left").contains("Duplicate")
+        // The view puts the focus on an item. The keys move it, and Escape gives it back to the button.
+        for (key, step) in [("ArrowDown", "next"), ("ArrowUp", "previous"), ("Home", "first"), ("End", "last")] {
+            assert p.keys("menu-file", view.Key { key: key.clone() }) && p.asks() == "step menu-file $step"
+        }
+        assert p.keys("menu-file", view.Key { key: "ArrowDown", held: view.Held { shift: true } }) && p.asks() == ""
+        assert p.keys("menu-file", view.Key { key: "Escape" }) && p.asks() == "focus menu file" && !p.s.ui.is_open
+        // What it showed fades out with it.
+        assert p.html_of("menu left").contains("Duplicate")
+        assert p.keys("menu file", view.Key { key: "ArrowUp" }) && p.s.ui.is_open && p.s.ui.from_end
+        assert p.press("Ann") && !p.s.ui.is_open && p.asks() == ""
+        assert p.keys("menu file", view.Key { key: "Enter" }) && !p.s.ui.is_open
+        assert p.keys("menu file", view.Key { key: "ArrowDown" }) && p.s.ui.is_open && !p.s.ui.from_end
+        // Another menu takes its place.
+        assert p.press("More actions for “Ann”") && p.html_of(menu).contains("aria-expanded=\"false\"") && p.s.ui.is_open
+    }
+}
+
+test "holding Enter on what opened a list doesn't choose from it" {
+    assert press_in_list("list", view.Key { key: "Enter", repeat: true }) is .Prevent
+    assert press_in_list("list", view.Key { key: "Enter" }) is .Pass
+    assert press_in_list("list", view.Key { key: "ArrowDown", composing: true }) is .Pass
+    // Home and End move in the text of a field, and the arrows leave it.
+    assert press_in_list("list", view.Key { key: "Home", field: true }) is .Pass
+    assert press_in_list("list", view.Key { key: "ArrowDown", field: true }) is .Take(.Ui(.Step { .. }))
+}
+
+// Dialogs.
+
+priv fn html(d: Dialog) -> str { view.draw<page.Msg>({ mut v => dialog(mut v, d, { mut v => v.text("Body") }) }).to_html() }
+/// What a dialog says when someone wants to leave it with Escape, or with a click beside it.
+priv fn escape(d: Dialog) -> str {
+    let heard = view.hear<page.Msg>(0, .Plain) { mut v => bare_dialog(mut v, d) }
+    if move heard.sent is .Some(.Warn(text)) { text } else { "" }
+}
+priv fn edit() -> Dialog { Dialog { id: "edit", title: "Edit", command: "Apply", close: .Warn("closed"), submit: .Warn("done") } }
+
+test "a dialog guards what was typed and work that isn't done" {
+    let plain = html(edit())
+    assert plain.contains("closedby=\"any\"") && plain.contains("data-size=\"small\"") && !plain.contains("disabled")
+    assert plain.contains(">Cancel</button><button class=\"dark-button\" type=\"submit\">Apply</button>")
+    assert html(Dialog { dirty: true, ..edit() }).contains("closedby=\"none\"")
+    let busy = html(Dialog { busy: true, ..edit() })
+    assert busy.contains("closedby=\"none\"") && busy.split("disabled=\"\"").len() == 3
+    // A message follows what it is about, so that only the buttons move for it.
+    assert html(Dialog { error: "Failed", ..edit() }).contains(">Body</div><p class=\"dialog-error\" id=\"edit-error\" role=\"alert\">Failed</p><div class=\"dialog-actions\">")
+}
+
+test "a dialog asks before it throws something away" {
+    let asking = html(Dialog { dirty: true, asking: true, ..edit() })
+    assert asking.contains("Discard your changes?") && asking.contains(">Keep editing</button>") && asking.contains(">Discard</button>")
+    assert !asking.contains("Apply")
+    let d = Dialog { dirty: true, ask: .Warn("ask"), keep: .Warn("keep"), ..edit() }
+    assert escape(edit()) == "closed" && escape(d) == "ask"
+    assert escape(Dialog { asking: true, ..d.clone() }) == "keep" && escape(Dialog { busy: true, ..d.clone() }) == ""
+}
+
+test "a dialog has a cross where it has no buttons" {
+    let bare = html(Dialog { command: "", dismiss: .None, ..edit() })
+    assert bare.contains("class=\"dialog-close\" type=\"button\" data-dismiss=\"\" aria-label=\"Close\"") && !bare.contains("dialog-actions")
+    // What ends a connection has a row of its own.
+    let ends = html(Dialog { command: "", dismiss: .None, danger: .Some(disconnect("Disconnect GitHub", .Nothing)), ..edit() })
+    assert ends.contains("<div class=\"dialog-actions\"><button class=\"danger\" type=\"button\" aria-label=\"Disconnect GitHub\">Disconnect</button></div>")
+    let alert = html(Dialog { destructive: true, status: .Some(""), labels: ["Apply", "Applying"], working: "Applying", ..edit() })
+    assert alert.contains("role=\"alertdialog\"") && alert.contains("<output></output>") && alert.contains("class=\"destroy\"")
+    assert alert.contains("<span class=\"stable-label\"><span><span class=\"loading-shimmer\">Applying</span></span><span aria-hidden=\"true\">Apply</span><span aria-hidden=\"true\">Applying</span></span>")
+}
+
+// Choices.
+
+priv fn places() -> Vec<Row> {
+    [
+        Row { value: "a", label: "Old Work" }
+        Row { value: "b", label: "Work" }
+        Row { value: "c", label: "Été", context: "Work" }
+        Row { value: "d", label: "Winter", context: "Travel / Routes" }
+    ]
+}
+priv fn found(query: str) -> str { std.text.join([places()[i].value.clone() for i in search(places(), query)], "") }
+
+test "choices are searched by their words and by where they are" {
+    assert found(" ") == "abcd" && found("work") == "ba" && found("ete") == "c" && found("travel win") == "d"
+    // Where something is isn't enough by itself.
+    assert found("travel") == "" && found("WORK old") == "a" && found("x") == ""
+}
+
+/// A list with these choices, and what is chosen and typed in it.
+priv struct List { rows: Vec<Row>, now: Choice, asked: str = "" }
+priv fn List.draw(l: List, mut v: view.View<page.Msg>) { choices(mut v, "Folder", l.now, l.rows, { own => .Files(.Dialog(.Choose(own.clone()))) }) }
+priv fn List.tree(l: List) -> view.Tree { view.draw<page.Msg>({ mut v => l.draw(mut v) }) }
+/// Lets the element with this name or value hear something.
+priv fn List.hears(mut l: List, element: str, kind: view.Event.Kind, move event: view.Event) {
+    let t = l.tree()
+    let at = t.nodes.find_index { n => n.name == element || n.hears_to > n.hears_from && t.given[n.given_from..n.given_to].any({ g => g.name == .Value && g.value == element }) } ?? t.nodes.len()
+    let n = t.nodes[at]
+    for i in n.hears_from..n.hears_to {
+        if t.hears[i.to_u64()] != kind { continue }
+        let heard = view.hear<page.Msg>(i, move event) { mut v => l.draw(mut v) }
+        match move heard.sent {
+            .Some(.Files(.Dialog(.Choose(own)))) => l.now = move own
+            .Some(.Ui(.Focus(name))) => l.asked = name
+            _ => l.asked = ""
+        }
+        return
+    }
+    assert false
+}
+
+test "a long list has a field that looks for the best match" {
+    let some = List { rows: [Row { value: "$i", label: "Folder $i" } for i in 0..10u64], now: Choice.of("0") }
+    assert !some.tree().to_html().contains("searchbox")
+    let many = List { rows: [Row { value: "$i", label: "Folder $i", level: 1 } for i in 0..11u64], now: Choice.of("3") }
+    assert many.tree().to_html().contains("role=\"searchbox\"") && many.tree().to_html().contains("style=\"--level:1;\"")
+    many.hears("choice-search", .Input, .Value("folder 1"))
+    assert many.now.value == "1" && many.tree().to_html().contains("<output>Folder 1</output>") && many.tree().to_html().contains("style=\"--level:0;\"")
+    // Enter must not choose a row that isn't there any more.
+    many.hears("choice-search", .Input, .Value("folder 99"))
+    assert many.now.value == "3" && many.tree().to_html().contains("<output data-empty=\"true\">No matches</output>")
+    many.hears("choice-search", .KeyDown, .Key(view.Key { key: "ArrowDown" }))
+    assert many.asked == ""
+    many.hears("choice-search", .Input, .Value(""))
+    many.hears("choice-search", .KeyDown, .Key(view.Key { key: "ArrowDown" }))
+    assert many.now.value == "3" && many.asked == "choice"
+    many.hears("7", .Change, .On(true))
+    assert many.now.value == "7" && many.now.first == "3"
+    // What is typed on a row goes on in the field, but not a space or a command.
+    for (key, held, to) in [("f", view.Held {}, "choice-search"), (" ", view.Held {}, ""), ("f", view.Held { meta: true }, ""), ("ArrowUp", view.Held {}, "")] {
+        many.hears("7", .KeyDown, .Key(view.Key { key: key.clone(), held }))
+        assert many.asked == to
+    }
+}
+
+// Numbers.
+
+priv fn is_size(n: f64) -> bool { n >= 1.0 && n <= 400.0 }
+/// A field for a number with what someone typed, and what came of it last.
+priv struct Field { value: Option<f64>, s: State = .{}, said: str = "" }
+priv fn Field.draw(f: Field, mut v: view.View<page.Msg>) {
+    let p = NumberPicker { name: "size", label: "Size", value: f.value, usual: [8.0, 12.0, 96.0], hint: "From 1 to 400" }
+    number_picker(mut v, f.s, p, is_size, { own => .Editor(.Tool(.Size { points: own.number, is_done: own.is_done })) })
+}
+priv fn Field.html(f: Field) -> str { view.draw<page.Msg>({ mut v => f.draw(mut v) }).to_html() }
+priv fn Field.hears(mut f: Field, kind: view.Event.Kind, move event: view.Event) {
+    let t = view.draw<page.Msg>({ mut v => f.draw(mut v) })
+    let n = t.nodes[1]
+    let listener = for i in n.hears_from..n.hears_to { if t.hears[i.to_u64()] == kind { break i } } else { view.NOWHERE }
+    f.said = ""
+    let heard = view.hear<page.Msg>(listener, move event) { mut v => f.draw(mut v) }
+    let .Some(msg) = move heard.sent else { return }
+    if msg is .Editor(.Tool(.Size { points, is_done })) {
+        f.said = "${if points is .Some(n) { number_text(n) } else { "nothing" }}${if is_done { ", done" } else { "" }}"
+    } else if move msg is .Ui(own) {
+        let c = view.Commands<page.Msg, page.Job>.none()
+        on(mut f.s, move own, mut c)
+        for command in c.now { f.said = match command { .Select(name) => "select $name", .Complain { text, .. } => text.clone(), _ => "" } }
+    }
+}
+priv fn Field.press(mut f: Field, key: str) -> str {
+    f.hears(.KeyDown, .Key(view.Key { key: key.clone() }))
+    f.said.clone()
+}
+
+test "a number is typed or taken from the list" {
+    let f = Field { value: .Some(12.5) }
+    assert f.html().contains("value=\"12.5\"") && f.html().contains("aria-expanded=\"false\"") && !f.html().contains("listbox")
+    f.hears(.Focus, .On(false))
+    assert f.said == "select size" && f.html().contains("role=\"listbox\"") && f.html().contains("aria-controls=\"size-list\"")
+    // The same number again changes nothing.
+    assert f.press("Tab") == "" && f.press("Enter") == "nothing, done" && f.press("Escape") == "nothing, done"
+    f.hears(.Input, .Value(" 20. "))
+    assert f.press("Tab") == "20" && f.press("Enter") == "20, done"
+    for text in ["0.5", "401", "1e2", "-3", ".5", "a", ""] {
+        f.hears(.Input, .Value(text.clone()))
+        assert f.press("Tab") == "" && f.press("Enter") == "From 1 to 400"
+    }
+    f.hears(.Blur, .Plain)
+    assert !f.html().contains("listbox") && f.html().contains("value=\"12.5\"")
+}
+
+test "the arrows go through the list from the number in the field" {
+    let f = Field { value: .Some(12.0) }
+    f.hears(.Focus, .On(false))
+    assert f.html().contains("aria-selected=\"true\"") && f.press("ArrowDown") == "" && f.html().contains("aria-activedescendant=\"size-list-2\"")
+    assert f.press("Enter") == "96, done"
+    // After the largest comes the smallest, and the other way around.
+    assert f.press("ArrowDown") == "" && f.press("Enter") == "8, done" && f.press("ArrowUp") == "" && f.press("Tab") == "96"
+    f.hears(.Input, .Value("11"))
+    assert f.press("ArrowUp") == "" && f.press("Enter") == "8, done"
+    f.hears(.Input, .Value("nine"))
+    assert f.press("ArrowUp") == "" && f.press("Enter") == "96, done"
+    let several = Field { value: .None }
+    several.hears(.Focus, .On(false))
+    assert several.press("Enter") == "nothing, done" && !several.html().contains("aria-selected=\"true\"")
+}

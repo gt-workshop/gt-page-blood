@@ -26,14 +26,15 @@ const whole = (answer) =>
 
 /**
  * Blood with a function `answer(question: Vec<str>) -> str`, and the packages that it uses. Gives a function that asks it
- * a question and compares the answer, which is JSON, and one that asks the native program all of them again.
+ * a question and compares the answer, which is JSON, and one that asks the native program all of them again. With `read`,
+ * it compares what that makes of an answer.
  */
 export async function both(source, uses) {
   const dir = workspace(source, uses, main);
   const options = {
     ...{ cwd: dir, encoding: 'utf8', maxBuffer: 1 << 28 },
-    // Neither takes a second, unless it is stuck.
-    timeout: 40_000,
+    // They take seconds, unless one is stuck or the machine has much else to do.
+    timeout: 60_000,
   };
   const native = promisify(execFile)(
     process.execPath,
@@ -45,10 +46,11 @@ export async function both(source, uses) {
   );
 
   const asked = [];
-  function ask(question, answer, where, natively = true) {
+  function ask(question, answer, where, natively = true, read = (a) => a) {
     const expected = JSON.parse(JSON.stringify(answer ?? null));
-    if (natively) asked.push({ question, expected: whole(expected), where });
-    assert.deepEqual(JSON.parse(fast.answer(question)), expected, where);
+    if (natively)
+      asked.push({ question, expected: whole(expected), where, read });
+    assert.deepEqual(read(JSON.parse(fast.answer(question))), expected, where);
   }
   async function askNatively() {
     await native;
@@ -58,8 +60,12 @@ export async function both(source, uses) {
       execFileSync('./program', ['questions.json'], options)
     );
     assert.equal(answers.length, asked.length);
-    for (const [i, { expected, where }] of asked.entries())
-      assert.deepEqual(JSON.parse(answers[i]), expected, `native, ${where}`);
+    for (const [i, { expected, where, read }] of asked.entries())
+      assert.deepEqual(
+        read(JSON.parse(answers[i])),
+        expected,
+        `native, ${where}`
+      );
   }
   return [ask, askNatively];
 }

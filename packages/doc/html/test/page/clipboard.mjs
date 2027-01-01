@@ -3,6 +3,7 @@ import { __parseFromClipboard as parseFromClipboard, EditorView } from 'prosemir
 import { schema } from 'original/schema';
 import { randomDocument } from './documents.mjs';
 import { equal } from './equal.mjs';
+import { fromProgram } from './programs.mjs';
 import { randomSheet } from './sheets.mjs';
 import { nodesIn, randomElement, WORDS, written } from './tree.mjs';
 
@@ -34,6 +35,7 @@ const CONTEXTS = ['[]', '["blockquote",null]', '["ordered_list",{"order":3},"lis
 function randomHtml(c) {
   const way = c.next();
   let html;
+  if (c.is(0.2)) return fromProgram(c);
   if (way < 0.35) {
     html = serializeForClipboard(randomSlice(c, randomDocument(c))).dom.innerHTML;
     if (c.is(0.2)) html = html.replace(/ data-pm-slice="[^"]*"/, '');
@@ -46,8 +48,8 @@ function randomHtml(c) {
     // A browser also takes sizes without a unit in there.
     for (const one of element.querySelectorAll('svg *, svg')) one.removeAttribute('style');
     html = element.innerHTML.replace(/\u00a0|&nbsp;/g, () => c.pick(['&nbsp;', '<span>&nbsp;</span>', '<span class="Apple-converted-space">&nbsp;</span>']));
-    // A quote that is left open would also take in what the sheet adds.
-    if (c.is(0.3)) html = randomSheet(c) + html.replaceAll('&quot;red', 'red');
+    // A quote or a bracket that is left open would also take in what the sheet adds.
+    if (c.is(0.3)) html = randomSheet(c) + html.replaceAll('&quot;red', 'red').replaceAll('wrap[', 'wrap');
   }
   return c.pick(ENDS)(html);
 }
@@ -64,7 +66,8 @@ export function paste(c, ask) {
   const text = c.is(0.5) ? c.some(() => c.pick(WORDS), 1, 0.7).join('') : '';
   const plain = c.is(0.2);
   const question = { ask: 'paste', doc, at, html, text, plain };
-  if (html) question.nodes = readByBrowser(ask({ ask: 'source', html }));
+  // The HTML is read by the browser or by our code.
+  if (html && c.is(0.5)) question.nodes = readByBrowser(ask({ ask: 'source', html }));
   const ours = ask(question);
   let slice;
   try {
