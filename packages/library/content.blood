@@ -1,0 +1,71 @@
+/// Looks into the content of a document as it was saved, for what a list of many documents shows. That way none of them
+/// has to be read into the nodes that the editor works with.
+namespace library
+
+/// What a document's content says about it.
+@derive(Eq, Show)
+pub struct Facts {
+    /// A name that follows from the text: its first title, or the beginning of its first line. It can be empty.
+    pub opening: str = ""
+    /// Whether the content is one empty paragraph.
+    pub is_empty: bool = false
+    /// Whether the content itself says that it is MDX, as drafts from before files had a format do.
+    pub is_mdx: bool = false
+    /// Whether a component or an expression in a tag is in it, which plain Markdown doesn't have.
+    pub has_jsx: bool = false
+}
+
+pub fn Facts.of(content: json.Value) -> Facts {
+    Facts { opening: opening_of(content), is_empty: is_empty(content), is_mdx: attribute(content, "format") == .Some("mdx"), has_jsx: has_jsx(content) }
+}
+
+// Nodes.
+
+/// The type of a node, such as `paragraph`.
+priv fn type_of(node: json.Value) -> str { text_at(node, "type") ?? "" }
+/// The nodes inside another one.
+priv fn nodes_in(node: json.Value) -> Vec<json.Value> { if node.get("content") is .Some(list) { list.items() } else { [] } }
+priv fn text_at(v: json.Value, key: str) -> Option<str> { (v.get(key)?).as_str() }
+priv fn attribute(node: json.Value, name: str) -> Option<str> { text_at(node.get("attrs")?, name) }
+
+priv fn is_empty(content: json.Value) -> bool {
+    let nodes = nodes_in(content)
+    nodes.len() == 1 && type_of(nodes[0]) == "paragraph" && nodes_in(nodes[0]).is_empty()
+}
+
+priv fn has_jsx(node: json.Value) -> bool { is_jsx(node) || nodes_in(node).any { child => has_jsx(child) } }
+/// Whether this is a component, or a tag with an expression. Plain Markdown allows ordinary HTML.
+priv fn is_jsx(node: json.Value) -> bool {
+    let t = type_of(node)
+    if t != "mdx_component" && t != "mdx_span" { return false }
+    !is_html_name(attribute(node, "name") ?? "undefined") || (attribute(node, "open") ?? "").contains("{")
+}
+/// Whether HTML could have such an element: `/^[a-z][a-z\d-]*$/`.
+priv fn is_html_name(name: str) -> bool {
+    if name.is_empty() || !is_small(name.byte(0)) { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !is_small(c) && !(c >= '0' && c <= '9') && c != '-' { break false }
+    } else { true }
+}
+priv fn is_small(c: u8) -> bool { c >= 'a' && c <= 'z' }
+
+// Text.
+
+/// The text of a document, with an empty line between two blocks.
+pub fn plain_text(content: json.Value) -> str {
+    let text = PlainText {}
+    text.add(content)
+    text.out
+}
+priv struct PlainText { out: str = "", has_block: bool = false }
+priv fn PlainText.add(mut p: PlainText, node: json.Value) {
+    let t = type_of(node)
+    if t == "text" { p.out.push(text_at(node, "text") ?? ""); return }
+    if t == "hard_break" { p.out.push("\n"); return }
+    if t is "paragraph" | "heading" | "title" | "code_block" | "mdx_block" {
+        if p.has_block { p.out.push("\n\n") }
+        p.has_block = true
+    }
+    for child in nodes_in(node) { p.add(child) }
+}

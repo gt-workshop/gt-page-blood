@@ -1,0 +1,99 @@
+/// Folders for the documents in the sidebar. They are only names in the list, not folders on a disk.
+namespace library
+
+/// A folder and the documents right in it, by their identifiers. A document that no folder has is at the top.
+@derive(json.Json, Eq, Show)
+pub struct Folder {
+    /// The names that lead to it, such as `Notes/Ideas`.
+    pub path: str
+    pub files: Vec<str> = []
+}
+
+/// The folder that `path` is in, or nothing for one at the top.
+pub fn parent_folder(path: str) -> str { path[0..path.rfind("/") ?? 0].clone() }
+/// The last name of a path.
+pub fn folder_name(path: str) -> str {
+    let slash = path.rfind("/") ?? return path.clone()
+    path[slash + 1..path.len()].clone()
+}
+
+/// What is wrong with a name for a folder.
+@derive(Copy, Eq, Show)
+pub enum NameIssue { Empty, Reserved, Slash, Invalid }
+
+pub fn name_issue(name: str) -> Option<NameIssue> {
+    let trimmed = trim(name)
+    if trimmed.is_empty() { return .Some(.Empty) }
+    if name == "." || name == ".." { return .Some(.Reserved) }
+    if name.contains("/") { return .Some(.Slash) }
+    if trimmed != name || chars.any(name, 0, name.len(), is_control) { return .Some(.Invalid) }
+    .None
+}
+/// Whether every name of a path is allowed.
+priv fn is_path(path: str) -> bool {
+    for name in path.split("/") { if name_issue(name) is .Some { break false } } else { true }
+}
+/// A character that isn't shown, such as a tab: `\p{Cc}`.
+priv fn is_control(c: u32) -> bool { c < 0x20 || c >= 0x7f && c < 0xa0 }
+
+/// The folders that were saved. A document that is gone, or that another folder already has, isn't in the result, and a
+/// folder without all of those around it is left out. So every document stays in sight.
+pub fn read_folders(saved: json.Value, documents: [str]) -> Vec<Folder> {
+    let found: Vec<Folder> = []
+    let paths: Set<str> = Set.new()
+    for item in saved.items() {
+        let .Some(folder) = read_folder(item) else { continue }
+        if paths.insert(folder.path.clone()) { found.push(move folder) }
+    }
+    let left: Set<str> = Set.new()
+    for id in documents { left.insert(id.clone()) }
+    let out: Vec<Folder> = []
+    for folder in move found {
+        if !is_rooted(paths, folder.path) { continue }
+        out.push(Folder { files: [id.clone() for id in folder.files if left.remove(id)], path: folder.path.clone() })
+    }
+    out
+}
+priv fn read_folder(v: json.Value) -> Option<Folder> {
+    let path = (v.get("path")?).as_str()?
+    let files = v.get("files")?
+    if !is_path(path) || !files.is_list() { return .None }
+    let ids: Vec<str> = []
+    for id in files.items() { if id.as_str() is .Some(text) { ids.push(text.clone()) } }
+    .Some(Folder { path, files: ids })
+}
+/// Whether the folders around this one are there. They can come after it in the list.
+priv fn is_rooted(paths: Set<str>, path: str) -> bool {
+    let parent = parent_folder(path)
+    while !parent.is_empty() && paths.contains(parent) { parent = parent_folder(parent) }
+    parent.is_empty()
+}
+
+/// Puts a document into the folder `path`, or at the top when `path` is empty. A folder that isn't there changes nothing.
+pub fn move_to_folder(mut folders: Vec<Folder>, id: str, path: str) {
+    if id.is_empty() || !path.is_empty() && !has_folder(folders, path) { return }
+    for i in 0..folders.len() {
+        let is_target = folders[i].path == path
+        if folders[i].files.contains(id) == is_target { continue }
+        if is_target { folders[i].files.push(id.clone()) } else { folders[i].files.retain { file => file != id } }
+    }
+}
+pub fn has_folder(folders: [Folder], path: str) -> bool { folders.any { folder => folder.path == path } }
+/// The path of the folder that a document is in, or nothing at the top.
+pub fn folder_of(folders: [Folder], id: str) -> str {
+    for folder in folders { if folder.files.contains(id) { return folder.path.clone() } }
+    ""
+}
+
+/// Gives a folder another name or another place, with all that is in it. A path that is taken, or that leads into the
+/// folder itself or a missing one, changes nothing.
+pub fn rename_folder(mut folders: Vec<Folder>, path: str, next: str) {
+    let parent = parent_folder(next)
+    let inside = "$path/"
+    if !has_folder(folders, path) || has_folder(folders, next) || !is_path(next) || next.starts_with(inside) { return }
+    if !parent.is_empty() && !has_folder(folders, parent) { return }
+    for i in 0..folders.len() {
+        let own = folders[i].path.clone()
+        if own == path || own.starts_with(inside) { folders[i].path = "$next${own[path.len()..own.len()]}" }
+    }
+}
