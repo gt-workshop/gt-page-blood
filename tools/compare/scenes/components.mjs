@@ -347,6 +347,61 @@ export const scenes = [
     },
   },
   {
+    name: 'Tab goes to controls that are out of sight',
+    stored: {
+      documents: guide(
+        ...[1, 2, 3].flatMap((i) => [
+          ...lines(8),
+          component('Note', `n="${i}"`, p(`Note ${i}.`)),
+        ]),
+        ...lines(20)
+      ),
+    },
+    async play({ clickText, press, scroll, capture }) {
+      // In Chrome, they only get their controls when they come into sight, and keep them.
+      await scroll({ x: 640, y: 400 }, 1000);
+      await scroll({ x: 640, y: 400 }, -1000);
+      await clickText('Line 1.');
+      for (let i = 1; i <= 3; i++) {
+        await press('Tab');
+        await capture(`the first control of number ${i}`);
+        await press('Tab', { times: 3 });
+      }
+      await press('Shift+Tab', { times: 4 });
+      await capture('back at the last control of number 2');
+    },
+  },
+  {
+    name: 'Tab passes over what is closed',
+    stored: {
+      documents: guide(
+        component(
+          'Accordions',
+          '',
+          ...['One', 'Two'].map((title) =>
+            component(
+              'Accordion',
+              `title="${title}"`,
+              component('Note', '', p(`In ${title}.`))
+            )
+          )
+        ),
+        p('The end.')
+      ),
+    },
+    async play({ click, press, capture }) {
+      // What was open once keeps its controls.
+      await click('button', 'One');
+      await click('button', 'One');
+      for (const where of ['the menu of One', 'Two', 'the menu of Two']) {
+        await press('Tab');
+        await capture(`at ${where}`);
+      }
+      await press('Shift+Tab', { times: 3 });
+      await capture('back at One');
+    },
+  },
+  {
     name: 'a menu near the lower edge',
     stored: {
       documents: guide(
