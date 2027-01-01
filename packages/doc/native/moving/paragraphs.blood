@@ -1,0 +1,110 @@
+/// Both ends of a paragraph, which for Chrome is a line that somebody typed: it ends at a line break too.
+namespace doc.native
+
+/// What the search for an end does where what can be edited turns into what can't, or back.
+@derive(Copy, Eq, Show)
+pub enum Border { Stop, Skip, Cross }
+
+/// The start or the end of the paragraph around a place.
+pub fn paragraph_end(p: doc.Pool, d: doc.Node, from: Stop, is_back: bool, at_border: Border) -> Stop {
+    if from.in_text() is .Some(pos) {
+        let is_fixed = from is .Ahead(_)
+        let w = Walk { pos: if is_fixed { pos - 1 } else { pos }, is_behind: from is .Behind(_), found: from, is_fixed, at_border }
+        return if is_back { w.start(p, d) } else { w.end(p, d) }
+    }
+    match from {
+        .Before(pos) if !is_back => if p.node_at(d, pos) is .Some(n) { .After(pos + p.size(n)) } else { from }
+        .After(pos) if is_back => if child_before(p, p.resolve(d, pos)) is .Some(n) { .Before(pos - p.size(n)) } else { from }
+        _ => from
+    }
+}
+
+/// A search through the text of one block, from thing to thing.
+@derive(Copy)
+priv struct Walk {
+    pos: u64
+    /// Whether it is behind the picture that ProseMirror hides at the position, if there is one.
+    is_behind: bool
+    /// The end so far.
+    found: Stop
+    /// Whether it began at something that can't be edited. Then it is the text that it stops at, or skips.
+    is_fixed: bool
+    at_border: Border
+}
+
+/// Goes back to the start of the first text that no line break comes after.
+priv fn Walk.start(mut w: Walk, p: doc.Pool, d: doc.Node) -> Stop {
+    loop {
+        let at = p.resolve(d, w.pos)
+        if w.is_behind && has_hidden(p, at) {
+            w.is_behind = false
+            if !w.passes(true, .Inside(w.pos)) { return w.found }
+            continue
+        }
+        let .Some(n) = child_before(p, at) else {
+            if !p.type_of(at.parent()).is_inline() { return w.found }
+            // Before the text of a component come its controls.
+            w.pos = at.before(at.depth)
+            if !w.passes(false, .Ahead(w.pos + 1)) { return w.found }
+            continue
+        }
+        let kind = p.type_of(n)
+        if kind is .HardBreak { return w.found }
+        if kind is .MdxSpan {
+            w.pos -= if p.count(n) == 0 { 2 } else { 1 }
+            if p.count(n) == 0 && !w.passes(false, .Ahead(w.pos + 1)) { return w.found }
+            continue
+        }
+        if is_object(kind) {
+            w.pos -= 1
+            w.is_behind = true
+            if !w.passes(false, .Inside(w.pos)) { return w.found }
+            continue
+        }
+        let inside = at.text_offset()
+        let end = if inside > 0 { inside } else { p.size(n) }
+        let start = if w.reads(true) { chars.skip_back(p.text(n), end, isnt_newline) } else { 0 }
+        w.pos = w.pos - end + start
+        if !w.passes(true, .Inside(settled(p, d, w.pos))) || start > 0 { return w.found }
+    }
+}
+/// Goes on to the end of the last text that no line break comes before.
+priv fn Walk.end(mut w: Walk, p: doc.Pool, d: doc.Node) -> Stop {
+    loop {
+        let at = p.resolve(d, w.pos)
+        if !w.is_behind && has_hidden(p, at) {
+            w.is_behind = true
+            if !w.passes(true, .Behind(w.pos)) { return w.found }
+            continue
+        }
+        w.is_behind = false
+        let .Some(n) = p.maybe_child(at.parent(), at.index(at.depth)) else {
+            if !p.type_of(at.parent()).is_inline() { return w.found }
+            w.pos = at.after(at.depth)
+            continue
+        }
+        let kind = p.type_of(n)
+        if kind is .HardBreak { return w.found }
+        if kind is .MdxSpan {
+            if !w.passes(false, .Ahead(w.pos + 1)) { return w.found }
+            w.pos += 1
+        } else if is_object(kind) {
+            w.pos += 1
+            if !w.passes(false, .Inside(w.pos)) { return w.found }
+        } else {
+            let text = p.text(n)
+            let inside = at.text_offset()
+            let end = if w.reads(true) { chars.skip(text, inside, isnt_newline) } else { text.len() }
+            w.pos += end - inside
+            if !w.passes(true, .Inside(settled(p, d, w.pos))) || end < text.len() { return w.found }
+        }
+    }
+}
+/// Goes over something that can be edited or not, and says whether the search goes on.
+priv fn Walk.passes(mut w: Walk, can_edit: bool, place: Stop) -> bool {
+    if w.reads(can_edit) { w.found = place } else if w.at_border is .Stop { return false }
+    true
+}
+/// Whether the search is about things that can be edited, or can't.
+priv fn Walk.reads(w: Walk, can_edit: bool) -> bool { w.at_border is .Cross || w.is_fixed != can_edit }
+priv fn isnt_newline(c: u32) -> bool { c != 10 && c != chars.END }

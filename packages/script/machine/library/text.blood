@@ -1,0 +1,436 @@
+/// `String`: its functions, and those of texts.
+namespace script.machine
+
+/// js: numbers
+@derive(Copy, Eq)
+pub enum TextFunction {
+    FromCharCode
+    FromCodePoint
+    Raw
+    // What texts inherit.
+    At
+    CharCodeAt
+    CharAt
+    Concat
+    CodePointAt
+    IsWellFormed
+    ToWellFormed
+    IndexOf
+    LastIndexOf
+    Includes
+    EndsWith
+    StartsWith
+    Match
+    MatchAll
+    Search
+    Split
+    Substring
+    Substr
+    Slice
+    Repeat
+    Replace
+    ReplaceAll
+    PadEnd
+    PadStart
+    Trim
+    TrimEnd
+    TrimStart
+    ToText
+    ToLower
+    ToUpper
+    Values
+    Anchor
+    Big
+    Blink
+    Bold
+    Fixed
+    FontColor
+    FontSize
+    Italics
+    Link
+    Small
+    Strike
+    Sub
+    Sup
+    Normalize
+    LocaleCompare
+}
+priv const TEXT_METHODS: [(str, u32, TextFunction); 25] = [
+    ("at", 1, .At)
+    ("charCodeAt", 1, .CharCodeAt)
+    ("charAt", 1, .CharAt)
+    ("concat", 1, .Concat)
+    ("codePointAt", 1, .CodePointAt)
+    ("isWellFormed", 0, .IsWellFormed)
+    ("toWellFormed", 0, .ToWellFormed)
+    ("indexOf", 1, .IndexOf)
+    ("lastIndexOf", 1, .LastIndexOf)
+    ("includes", 1, .Includes)
+    ("endsWith", 1, .EndsWith)
+    ("startsWith", 1, .StartsWith)
+    ("match", 1, .Match)
+    ("matchAll", 1, .MatchAll)
+    ("search", 1, .Search)
+    ("split", 2, .Split)
+    ("substring", 2, .Substring)
+    ("substr", 2, .Substr)
+    ("slice", 2, .Slice)
+    ("repeat", 1, .Repeat)
+    ("replace", 2, .Replace)
+    ("replaceAll", 2, .ReplaceAll)
+    ("padEnd", 1, .PadEnd)
+    ("padStart", 1, .PadStart)
+    ("trim", 0, .Trim)
+]
+priv const MORE_TEXT_METHODS: [(str, u32, TextFunction); 6] = [
+    ("toString", 0, .ToText)
+    ("valueOf", 0, .ToText)
+    ("toLowerCase", 0, .ToLower)
+    ("toUpperCase", 0, .ToUpper)
+    ("toLocaleLowerCase", 0, .ToLower)
+    ("toLocaleUpperCase", 0, .ToUpper)
+]
+/// The functions that put a text between tags: their names, the tags, and the attribute that the argument is for.
+priv const TAG_METHODS: [(str, TextFunction, str, str); 13] = [
+    ("anchor", .Anchor, "a", "name")
+    ("big", .Big, "big", "")
+    ("blink", .Blink, "blink", "")
+    ("bold", .Bold, "b", "")
+    ("fixed", .Fixed, "tt", "")
+    ("fontcolor", .FontColor, "font", "color")
+    ("fontsize", .FontSize, "font", "size")
+    ("italics", .Italics, "i", "")
+    ("link", .Link, "a", "href")
+    ("small", .Small, "small", "")
+    ("strike", .Strike, "strike", "")
+    ("sub", .Sub, "sub", "")
+    ("sup", .Sup, "sup", "")
+]
+
+fn Machine.fill_text(mut m: Machine, o: Handle) -> () {
+    m.give(o, "fromCharCode", 1, .Text(.FromCharCode))
+    m.give(o, "fromCodePoint", 1, .Text(.FromCodePoint))
+    m.give(o, "raw", 1, .Text(.Raw))
+}
+fn Machine.fill_text_prototype(mut m: Machine, o: Handle) -> () {
+    for (name, length, does) in TEXT_METHODS { m.give(o, name, length, .Text(does)) }
+    m.give(o, "trimEnd", 0, .Text(.TrimEnd))
+    m.give_again(o, "trimRight", "trimEnd")
+    m.give(o, "trimStart", 0, .Text(.TrimStart))
+    m.give_again(o, "trimLeft", "trimStart")
+    for (name, length, does) in MORE_TEXT_METHODS { m.give(o, name, length, .Text(does)) }
+    for (name, does, _, attribute) in TAG_METHODS { m.give(o, name, if attribute == "" { 0 } else { 1 }, .Text(does)) }
+    m.add(o, CONSTRUCTOR, m.known(TEXT), HIDDEN)
+    m.give(o, "normalize", 0, .Text(.Normalize))
+    m.give(o, "localeCompare", 1, .Text(.LocaleCompare))
+    m.add(o, SYMBOL_ITERATOR, m.known(TEXT_VALUES), HIDDEN)
+}
+
+/// `String(v)` and `new String(v)`
+fn Machine.construct_text(mut m: Machine, args: Args) -> Value needs { World } fails { Thrown } {
+    let first = m.argument(args, 0)
+    let t = if args.count == 0 { empty() }
+        else if args.target is .Undefined && first is .Symbol(s) { m.text_of(m.show_symbol(s)) }
+        else { m.to_text(first)? }
+    if args.target is .Undefined { return .Text(t) }
+    let o = m.new_from(args.target, .Text, TEXT_PROTOTYPE)?
+    m.objects[o.id.to_u64()].value = .Text(t)
+    .Object(o)
+}
+
+/// The text that a function of texts is called for.
+priv fn Machine.text_for(mut m: Machine, this: Value) -> Words needs { World } fails { Thrown } {
+    if this is .Text(t) { return t }
+    if is_nothing(this) { fail m.type_error("null or undefined are forbidden") }
+    m.to_text(this)?
+}
+/// A place in a text, which is between 0 and `length`.
+fn Machine.to_clamped(mut m: Machine, v: Value, length: f64) -> f64 needs { World } fails { Thrown } {
+    m.to_whole(v)?.clamp(0.0, length)
+}
+
+fn Machine.do_text(mut m: Machine, does: TextFunction, args: Args) -> Value needs { World } fails { Thrown } {
+    let first = m.argument(args, 0)
+    match does {
+        .FromCharCode | .FromCodePoint | .Raw | .Match | .MatchAll | .Search | .Split | .Replace | .ReplaceAll | .ToText => {
+            return m.do_other_text(does, args)?
+        }
+        _ => {}
+    }
+    let t = m.text_for(m.this_of(args))?
+    match does {
+        .CharCodeAt => {
+            let i = m.to_whole(first)?
+            .Number(if i >= 0.0 && i < m.length(t).to_f64() { m.unit(t, place(i)).to_f64() } else { std.f64.NAN })
+        }
+        .CharAt => {
+            let i = m.to_whole(first)?
+            .Text(if i >= 0.0 && i < m.length(t).to_f64() { m.single_at(t, place(i)) } else { empty() })
+        }
+        .At => {
+            let (i, length) = (m.to_whole(first)?, m.length(t).to_f64())
+            if i < 0.0 { i += length }
+            if i >= 0.0 && i < length { .Text(m.single_at(t, place(i))) } else { .Undefined }
+        }
+        .CodePointAt => {
+            let i = m.to_whole(first)?
+            if i >= 0.0 && i < m.length(t).to_f64() { .Number(m.char_at(t, place(i)).to_f64()) } else { .Undefined }
+        }
+        .Slice | .Substring | .Substr => .Text(m.text_part(t, does, args)?)
+        .IndexOf | .LastIndexOf => .Number(m.text_index_of(t, does, args)?)
+        .Includes | .StartsWith | .EndsWith => .Bool(m.text_has(t, does, args)?)
+        .ToLower | .ToUpper => {
+            m.spend(m.length(t) / 16)?
+            .Text(if does == .ToLower { m.lowered(t) } else { m.raised(t) })
+        }
+        .Trim => .Text(m.trimmed(t, .Both))
+        .TrimStart => .Text(m.trimmed(t, .Start))
+        .TrimEnd => .Text(m.trimmed(t, .End))
+        .Concat => {
+            let out = t
+            for i in 0..args.count { out = m.together(out, m.to_text(m.argument(args, i))?)? }
+            .Text(out)
+        }
+        .Repeat => m.text_repeat(t, first)?
+        .PadEnd | .PadStart => m.text_pad(t, does, args)?
+        .Values => .Object(m.new_steps(.Text, .Text(t), .Values))
+        .IsWellFormed => .Bool(!m.copy_of(t).has_lone_half())
+        .ToWellFormed => .Text(m.well_formed(t))
+        .Normalize => .Text(m.text_normalize(t, first)?)
+        .LocaleCompare => .Number(m.text_compare(t, m.to_text(first)?)?)
+        _ => m.text_in_tag(t, does, first)?
+    }
+}
+priv fn Machine.do_other_text(
+    mut m: Machine, does: TextFunction, args: Args
+) -> Value needs { World } fails { Thrown } {
+    let (this, first) = (m.this_of(args), m.argument(args, 0))
+    match does {
+        .FromCharCode => {
+            if args.count == 1 { return .Text(m.single(m.to_u32(first)? & 0xffff)) }
+            let b = Builder.new()
+            for i in 0..args.count { m.write_text(mut b, m.single(m.to_u32(m.argument(args, i))? & 0xffff))? }
+            .Text(m.finish_text(mut b))
+        }
+        .FromCodePoint => {
+            let b = Builder.new()
+            for i in 0..args.count {
+                let n = m.to_number(m.argument(args, i))?
+                if !(n >= 0.0 && n <= 1114111.0 && n.trunc() == n) { fail m.range_error("invalid code point") }
+                m.write_text(mut b, m.character(n.to_u32()))?
+            }
+            .Text(m.finish_text(mut b))
+        }
+        .Raw => m.text_raw(args)?
+        .Match => m.text_match(this, first, SYMBOL_MATCH)?
+        .MatchAll => m.text_match(this, first, SYMBOL_MATCH_ALL)?
+        .Search => m.text_match(this, first, SYMBOL_SEARCH)?
+        .Split => m.text_split(this, first, m.argument(args, 1))?
+        .Replace => m.text_replace(this, first, m.argument(args, 1), false)?
+        .ReplaceAll => m.text_replace(this, first, m.argument(args, 1), true)?
+        _ => {
+            if this is .Text { return this }
+            if this is .Object(o) && m.kind_of(o) == .Text { return m.objects[o.id.to_u64()].value }
+            fail m.type_error("not a string")
+        }
+    }
+}
+
+/// `slice`, `substring` and `substr`
+priv fn Machine.text_part(
+    mut m: Machine, t: Words, does: TextFunction, args: Args
+) -> Words needs { World } fails { Thrown } {
+    let length = m.length(t).to_f64()
+    let (first, second) = (m.argument(args, 0), m.argument(args, 1))
+    let from = if does == .Substring { m.to_clamped(first, length)? } else { m.to_place(first, length)? }
+    let to = length
+    if !(second is .Undefined) {
+        to = match does {
+            .Slice => m.to_place(second, length)?
+            .Substring => m.to_clamped(second, length)?
+            _ => from + m.to_clamped(second, length - from)?
+        }
+    }
+    if from > to {
+        if does != .Substring { return empty() }
+        return m.part(t, place(to), place(from))
+    }
+    m.part(t, place(from), place(to))
+}
+priv fn Machine.text_index_of(
+    mut m: Machine, t: Words, does: TextFunction, args: Args
+) -> f64 needs { World } fails { Thrown } {
+    let part = m.to_text(m.argument(args, 0))?
+    let length = m.length(t).to_f64()
+    if does == .IndexOf {
+        let from = if args.count > 1 { m.to_clamped(m.argument(args, 1), length)? } else { 0.0 }
+        m.spend(place(length - from) / 256)?
+        return m.find(t, part, place(from)).to_f64()
+    }
+    let from = length
+    if args.count > 1 {
+        let n = m.to_number(m.argument(args, 1))?
+        if !n.is_nan() { from = n.trunc().clamp(0.0, length) }
+    }
+    m.spend(place(from) / 256)?
+    m.find_last(t, part, place(from)).to_f64()
+}
+priv fn Machine.text_has(
+    mut m: Machine, t: Words, does: TextFunction, args: Args
+) -> bool needs { World } fails { Thrown } {
+    let (wanted, at) = (m.argument(args, 0), m.argument(args, 1))
+    if m.is_regex(wanted)? { fail m.type_error("regexp not supported") }
+    let part = m.to_text(wanted)?
+    let length = m.length(t).to_f64()
+    let from = if !(at is .Undefined) { m.to_clamped(at, length)? } else if does == .EndsWith { length } else { 0.0 }
+    match does {
+        .Includes => {
+            m.spend(place(length - from) / 256)?
+            m.find(t, part, place(from)) >= 0
+        }
+        .StartsWith => m.has_at(t, part, place(from))
+        _ => {
+            let start = from - m.length(part).to_f64()
+            start >= 0.0 && m.has_at(t, part, place(start))
+        }
+    }
+}
+/// Whether a value says that it is a regular expression.
+fn Machine.is_regex(mut m: Machine, v: Value) -> bool needs { World } fails { Thrown } {
+    let .Object(o) = v else { return false }
+    let says = m.get(o, SYMBOL_MATCH)?
+    if says is .Undefined { m.kind_of(o) == .Regex } else { m.is_true(says) }
+}
+
+/// The longest text that there can be in the language, whatever the memory.
+priv const LONGEST: f64 = 1073741823.0
+/// Fails when a text of `length` units is more than there can be.
+fn Machine.need_text(mut m: Machine, length: f64) -> () needs { World } fails { Thrown } {
+    if length > LONGEST { fail m.range_error("invalid string length") }
+    if length > MAX_TEXT.to_f64() { fail m.out_of_memory() }
+    m.spend(place(length) / 64)?
+}
+priv fn Machine.text_repeat(mut m: Machine, t: Words, times: Value) -> Value needs { World } fails { Thrown } {
+    let n = m.to_whole(times)?
+    if n < 0.0 || n > 2147483647.0 { fail m.range_error("invalid repeat count") }
+    let length = m.length(t).to_f64()
+    if length == 0.0 || n == 1.0 { return .Text(t) }
+    m.need_text(n * length)?
+    .Text(m.repeated(t, place(n)))
+}
+priv fn Machine.text_pad(
+    mut m: Machine, t: Words, does: TextFunction, args: Args
+) -> Value needs { World } fails { Thrown } {
+    let length = m.length(t).to_f64()
+    let wanted = m.to_whole(m.argument(args, 0))?
+    if length >= wanted { return .Text(t) }
+    let filler = m.argument(args, 1)
+    let part = if filler is .Undefined { m.text_of(" ") } else { m.to_text(filler)? }
+    if m.length(part) == 0 { return .Text(t) }
+    m.need_text(wanted)?
+    let missing = place(wanted - length)
+    let whole_times = missing / m.length(part)
+    let filled = m.repeated(part, whole_times)
+    let rest = m.part(part, 0, missing - whole_times * m.length(part))
+    let more = m.joined(filled, rest)
+    .Text(if does == .PadEnd { m.joined(t, more) } else { m.joined(more, t) })
+}
+priv fn Machine.text_raw(mut m: Machine, args: Args) -> Value needs { World } fails { Thrown } {
+    let cooked = m.to_object(m.argument(args, 0))?
+    let raw = m.to_object(m.get(cooked, RAW)?)?
+    let length = m.length_of(raw)?
+    let b = Builder.new()
+    let i: f64 = 0.0
+    while i < length {
+        m.spend(1)?
+        let part = m.get_element(raw, i)?
+        m.write_text(mut b, m.to_text(part)?)?
+        i += 1.0
+        if i < length && i < args.count.to_f64() { m.write_text(mut b, m.to_text(m.argument(args, place(i)))?)? }
+    }
+    .Text(m.finish_text(mut b))
+}
+priv fn Machine.text_in_tag(
+    mut m: Machine, t: Words, does: TextFunction, value: Value
+) -> Value needs { World } fails { Thrown } {
+    let b = Builder.new()
+    for (_, tag_does, tag, attribute) in TAG_METHODS {
+        if tag_does != does { continue }
+        m.append_str(mut b, "<$tag")
+        if attribute != "" {
+            let quoted = m.copy_of(m.text_for(value)?).to_str().replace("\"", "&quot;")
+            m.append_str(mut b, " $attribute=\"")
+            m.write_text(mut b, m.text_of(quoted))?
+            m.append_str(mut b, "\"")
+        }
+        m.append_str(mut b, ">")
+        m.write_text(mut b, t)?
+        m.append_str(mut b, "</$tag>")
+    }
+    .Text(m.finish_text(mut b))
+}
+
+priv fn Machine.text_normalize(mut m: Machine, t: Words, form: Value) -> Words needs { World } fails { Thrown } {
+    let name = if form is .Undefined { "NFC" } else { m.str_of(m.to_text(form)?) }
+    let wanted: script.Form = match name {
+        "NFC" => .NFC
+        "NFD" => .NFD
+        "NFKC" => .NFKC
+        "NFKD" => .NFKD
+        _ => fail m.range_error("bad normalization form")
+    }
+    m.spend(m.length(t) / 4)?
+    m.normalized(t, wanted)
+}
+/// How two texts are sorted, which is by the characters of their composed forms.
+priv fn Machine.text_compare(mut m: Machine, a: Words, b: Words) -> f64 needs { World } fails { Thrown } {
+    m.spend((m.length(a) + m.length(b)) / 16)?
+    let first = m.copy_of(m.normalized(a, .NFC))
+    let second = m.copy_of(m.normalized(b, .NFC))
+    let i: u64 = 0
+    while i < first.len() && i < second.len() {
+        let (x, y) = (first.char_at(i), second.char_at(i))
+        if x != y { return x.to_f64() - y.to_f64() }
+        i += script.width(x)
+    }
+    if i < first.len() { 1.0 } else if i < second.len() { -1.0 } else { 0.0 }
+}
+
+// What a JavaScript build leaves to JavaScript.
+
+/// js: #1.toLowerCase()
+priv fn Machine.lowered(mut m: Machine, t: Words) -> Words { m.text(m.copy_of(t).lower()) }
+/// js: #1.toUpperCase()
+priv fn Machine.raised(mut m: Machine, t: Words) -> Words { m.text(m.copy_of(t).upper()) }
+/// js: #1.normalize(#2)
+fn Machine.normalized(mut m: Machine, t: Words, form: script.Form) -> Words { m.text(m.copy_of(t).normalized(form)) }
+/// Without the spaces and line ends at the start, or at the end.
+/// js: (#2 === "Both" ? #1.trim() : #2 === "Start" ? #1.trimStart() : #1.trimEnd())
+fn Machine.trimmed(mut m: Machine, t: Words, ends: Ends) -> Words {
+    m.settle(t)
+    let (from, to) = script.number.trimmed(m.whole(t))
+    m.part(t, if ends == .End { 0 } else { from }, if ends == .Start { m.length(t) } else { std.num.max(to, from) })
+}
+/// Which ends of a text something is about.
+@derive(Copy, Eq)
+enum Ends { Both, Start, End }
+/// js: #1.repeat(#2)
+fn Machine.repeated(mut m: Machine, t: Words, times: u64) -> Words {
+    let one = m.copy_of(t)
+    let out = script.Text.with_capacity(one.len() * times)
+    for _ in 0..times { out = out.plus(one) }
+    m.text(move out)
+}
+/// With `U+FFFD` for every half of a pair that stands alone.
+priv fn Machine.well_formed(mut m: Machine, t: Words) -> Words {
+    let text = m.copy_of(t)
+    if !text.has_lone_half() { return t }
+    let out = script.Text.new()
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.char_at(i)
+        out = out.plus_char(if script.is_half(c) { 0xfffd } else { c })
+        i += script.width(c)
+    }
+    m.text(move out)
+}

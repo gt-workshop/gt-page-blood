@@ -1,0 +1,227 @@
+/// `ArrayBuffer`, `SharedArrayBuffer` and `DataView`.
+namespace script.machine
+
+/// js: numbers
+@derive(Copy, Eq)
+pub enum BufferFunction {
+    IsView
+    Species
+    ByteLength
+    MaxByteLength
+    CanResize
+    IsDetached
+    Resize
+    Slice
+    Transfer
+    TransferToFixedLength
+}
+priv const BUFFER_METHODS: [(str, u32, BufferFunction); 8] = [
+    ("get byteLength", 0, .ByteLength)
+    ("get maxByteLength", 0, .MaxByteLength)
+    ("get resizable", 0, .CanResize)
+    ("get detached", 0, .IsDetached)
+    ("resize", 1, .Resize)
+    ("slice", 2, .Slice)
+    ("transfer", 0, .Transfer)
+    ("transferToFixedLength", 0, .TransferToFixedLength)
+]
+priv const SHARED_BUFFER_METHODS: [(str, u32, BufferFunction); 5] = [
+    ("get byteLength", 0, .ByteLength)
+    ("get maxByteLength", 0, .MaxByteLength)
+    ("get growable", 0, .CanResize)
+    ("grow", 1, .Resize)
+    ("slice", 2, .Slice)
+]
+fn Machine.fill_buffer(mut m: Machine, o: Handle) -> () {
+    if o.id == BUFFER { m.give(o, "isView", 1, .Buffer(.Buffer, .IsView)) }
+    m.give(o, "get Symbol.species", 0, .Buffer(.Buffer, .Species))
+}
+fn Machine.fill_buffer_prototype(mut m: Machine, o: Handle) -> () {
+    if o.id == BUFFER_PROTOTYPE {
+        for (name, length, does) in BUFFER_METHODS { m.give(o, name, length, .Buffer(.Buffer, does)) }
+        return m.give_tag(o, "ArrayBuffer")
+    }
+    for (name, length, does) in SHARED_BUFFER_METHODS { m.give(o, name, length, .Buffer(.SharedBuffer, does)) }
+    m.give_tag(o, "SharedArrayBuffer")
+}
+
+fn Machine.construct_buffer(mut m: Machine, kind: Kind, args: Args) -> Value needs { World } fails { Thrown } {
+    if args.target is .Undefined { fail m.type_error("must be called with new") }
+    let count = m.to_place_number(m.argument(args, 0))?
+    let most: f64 = -1.0
+    if m.argument(args, 1) is .Object(options) {
+        let said = m.get(options, m.key_of_str("maxByteLength"))?
+        if !(said is .Undefined) {
+            most = m.to_whole(said)?
+            if count > most || most > MAX_LENGTH { fail m.range_error("invalid array buffer max length") }
+        }
+    }
+    .Object(m.new_buffer(kind, args.target, count, most)?)
+}
+
+fn Machine.do_buffer(
+    mut m: Machine, kind: Kind, does: BufferFunction, args: Args
+) -> Value needs { World } fails { Thrown } {
+    let (this, first) = (m.this_of(args), m.argument(args, 0))
+    if does == .Species { return this }
+    if does == .IsView { return .Bool(m.has_kind(first, .Typed) || m.has_kind(first, .View)) }
+    let o = m.need_buffer(this, kind)?
+    let at = m.buffer_in(o)
+    let (length, most) = (m.buffers[at].bytes.len().to_f64(), m.buffers[at].most)
+    match does {
+        .ByteLength => .Number(length)
+        .MaxByteLength => .Number(if most >= 0.0 { most } else { length })
+        .CanResize => .Bool(most >= 0.0)
+        .IsDetached => .Bool(m.buffers[at].is_detached)
+        .Resize => {
+            let wanted = m.to_whole(first)?
+            m.resize_buffer(o, wanted)?
+            .Undefined
+        }
+        .Slice => m.slice_buffer(o, first, m.argument(args, 1))?
+        _ => {
+            let wanted = if first is .Undefined { m.buffers[at].bytes.len().to_f64() } else { m.to_place_number(first)? }
+            m.transfer_buffer(o, wanted, does == .Transfer)?
+        }
+    }
+}
+priv fn Machine.need_buffer(mut m: Machine, v: Value, kind: Kind) -> Handle fails { Thrown } {
+    if v is .Object(o) && m.kind_of(o) == kind { return o }
+    fail m.type_error(if kind == .Buffer { "ArrayBuffer object expected" } else { "SharedArrayBuffer object expected" })
+}
+priv fn Machine.resize_buffer(mut m: Machine, o: Handle, length: f64) -> () needs { World } fails { Thrown } {
+    let at = m.buffer_in(o)
+    if m.buffers[at].is_detached { fail m.type_error("ArrayBuffer is detached") }
+    let most = m.buffers[at].most
+    if most < 0.0 { fail m.type_error("array buffer is not resizable") }
+    let is_shorter = length < m.buffers[at].bytes.len().to_f64()
+    if length < 0.0 || length > most || is_shorter && m.kind_of(o) == .SharedBuffer {
+        fail m.range_error("invalid array buffer length")
+    }
+    m.need_bytes(length)?
+    m.buffers[at].bytes = m.buffers[at].bytes.resized(length.to_u64())
+}
+priv fn Machine.slice_buffer(
+    mut m: Machine, o: Handle, first: Value, last: Value
+) -> Value needs { World } fails { Thrown } {
+    let (at, kind) = (m.buffer_in(o), m.kind_of(o))
+    if m.buffers[at].is_detached { fail m.type_error("ArrayBuffer is detached") }
+    let length = m.buffers[at].bytes.len().to_f64()
+    let from = m.to_place(first, length)?
+    let to = if last is .Undefined { length } else { m.to_place(last, length)? }
+    let count = std.num.max(to - from, 0.0)
+    let usual = if kind == .Buffer { BUFFER } else { SHARED_BUFFER }
+    let maker = m.species_of(o, usual)?
+    let made: Value = if m.is_same(maker, m.known(usual)) { .Object(m.new_buffer(kind, .Undefined, count, -1.0)?) }
+        else { m.construct(maker, [.Number(count)], maker)? }
+    let out = m.need_buffer(made, kind)?
+    if out.id == o.id { fail m.type_error("cannot use identical ArrayBuffer") }
+    let to_at = m.buffer_in(out)
+    if m.buffers[to_at].is_detached { fail m.type_error("ArrayBuffer is detached") }
+    if m.buffers[to_at].bytes.len().to_f64() < count { fail m.type_error("new ArrayBuffer is too small") }
+    // What made the other one may have changed this one.
+    if m.buffers[at].is_detached || m.buffers[at].bytes.len().to_f64() < from + count {
+        fail m.type_error("ArrayBuffer is detached")
+    }
+    let part = m.buffers[at].bytes.part(from.to_u64(), count.to_u64())
+    m.buffers[to_at].bytes.put(0, part)
+    made
+}
+/// Gives the bytes of a buffer to a new one, which can change its length only if `keeps_most` and the old one could.
+priv fn Machine.transfer_buffer(
+    mut m: Machine, o: Handle, length: f64, keeps_most: bool
+) -> Value needs { World } fails { Thrown } {
+    let at = m.buffer_in(o)
+    if m.buffers[at].is_detached { fail m.type_error("ArrayBuffer is detached") }
+    let most = if keeps_most { m.buffers[at].most } else { -1.0 }
+    if most >= 0.0 && length > most { fail m.type_error("invalid array buffer length") }
+    if length > MOST_BYTES { fail m.range_error("invalid array buffer length") }
+    m.need_bytes(length)?
+    let bytes = m.buffers[at].bytes.resized(length.to_u64())
+    m.buffers[at].bytes = script.bytes.Bytes.new(0)
+    m.buffers[at].is_detached = true
+    let out = m.new_object(.Buffer, m.known(BUFFER_PROTOTYPE))
+    m.set_buffer(out, move bytes, most)
+    .Object(out)
+}
+
+// `DataView`.
+
+@derive(Copy)
+pub enum ViewFunction { Buffer, ByteLength, ByteOffset, Get(script.bytes.NumberKind), Set(script.bytes.NumberKind) }
+/// The numbers that it reads and writes, by the names of its functions.
+priv const VIEW_KINDS: [(str, script.bytes.NumberKind); 11] = [
+    ("Int8", .Signed8)
+    ("Uint8", .Unsigned8)
+    ("Int16", .Signed16)
+    ("Uint16", .Unsigned16)
+    ("Int32", .Signed32)
+    ("Uint32", .Unsigned32)
+    ("BigInt64", .Signed64)
+    ("BigUint64", .Unsigned64)
+    ("Float16", .Float16)
+    ("Float32", .Float32)
+    ("Float64", .Float64)
+]
+fn Machine.fill_view_prototype(mut m: Machine, o: Handle) -> () {
+    m.give(o, "get buffer", 0, .View(.Buffer))
+    m.give(o, "get byteLength", 0, .View(.ByteLength))
+    m.give(o, "get byteOffset", 0, .View(.ByteOffset))
+    for (name, kind) in VIEW_KINDS { m.give(o, "get$name", 1, .View(.Get(kind))) }
+    for (name, kind) in VIEW_KINDS { m.give(o, "set$name", 2, .View(.Set(kind))) }
+    m.give_tag(o, "DataView")
+}
+fn Machine.construct_view(mut m: Machine, args: Args) -> Value needs { World } fails { Thrown } {
+    if args.target is .Undefined { fail m.type_error("must be called with new") }
+    let first = m.argument(args, 0)
+    let buffer = m.need_buffer(first, if m.has_kind(first, .SharedBuffer) { .SharedBuffer } else { .Buffer })?
+    let at = m.buffer_in(buffer)
+    let start = m.to_place_number(m.argument(args, 1))?
+    if m.buffers[at].is_detached { fail m.type_error("ArrayBuffer is detached") }
+    let all = m.buffers[at].bytes.len().to_f64()
+    if start > all { fail m.range_error("invalid byteOffset") }
+    let (length, said) = (all - start, m.argument(args, 2))
+    let has_length = !(said is .Undefined)
+    if has_length {
+        let wanted = m.to_place_number(said)?
+        if wanted > length { fail m.range_error("invalid byteLength") }
+        length = wanted
+    }
+    let proto = m.proto_from(args.target, VIEW_PROTOTYPE)?
+    // Asking for the prototype may have changed the buffer.
+    if m.buffers[at].is_detached { fail m.type_error("ArrayBuffer is detached") }
+    let end = m.buffers[at].bytes.len().to_f64()
+    if start > end || has_length && start + length > end { fail m.range_error("invalid byteOffset or byteLength") }
+    if !has_length { length = end - start }
+    let is_open = !has_length && m.buffers[at].most >= 0.0
+    let window = Window { buffer, kind: .Unsigned8, start: start.to_u64(), length: length.to_u64(), is_open }
+    .Object(m.new_window(.View, proto, move window))
+}
+fn Machine.do_view(mut m: Machine, does: ViewFunction, args: Args) -> Value needs { World } fails { Thrown } {
+    let this = m.this_of(args)
+    let is_reading = does is .Get | .Set
+    if !m.has_kind(this, .View) { fail m.type_error(if is_reading { "DataView object expected" } else { "not a DataView" }) }
+    let .Object(o) = this else { return .Undefined }
+    if does is .Get(kind) { return m.view_number(o, kind, args, false)? }
+    if does is .Set(kind) { return m.view_number(o, kind, args, true)? }
+    if does is .Buffer { return .Object(m.window_of(o).buffer) }
+    if m.is_outside(o) { fail m.type_error("ArrayBuffer is detached or resized") }
+    .Number((if does is .ByteOffset { m.window_of(o).start } else { m.typed_length(o) }).to_f64())
+}
+/// Reads a number, or writes the second argument.
+priv fn Machine.view_number(
+    mut m: Machine, o: Handle, kind: script.bytes.NumberKind, args: Args, is_writing: bool
+) -> Value needs { World } fails { Thrown } {
+    let at = m.to_place_number(m.argument(args, 0))?
+    let value: Value = if is_writing { m.to_kind(m.argument(args, 1), kind)? } else { .Undefined }
+    let is_little = m.is_true(m.argument(args, if is_writing { 2 } else { 1 }))
+    let (buffer, start) = (m.buffer_in(m.window_of(o).buffer), m.window_of(o).start)
+    if m.buffers[buffer].is_detached { fail m.type_error("ArrayBuffer is detached") }
+    let end = m.bytes_around(o)
+    let length = if m.window_of(o).is_open { if end > start { end - start } else { 0 } } else { m.window_of(o).length }
+    if at + script.bytes.size_of(kind).to_f64() > length.to_f64() { fail m.range_error("out of bound") }
+    if start + length > end { fail m.type_error("out of bound") }
+    if !is_writing { return m.read_number(buffer, kind, start + at.to_u64(), is_little) }
+    m.write_number(buffer, kind, start + at.to_u64(), value, is_little)
+    .Undefined
+}

@@ -1,0 +1,155 @@
+/// Classes: making them, their methods and fields, `super` and private names.
+namespace script.machine
+
+/// Puts a class with code `code` at `a` of the stack, and the prototype of its objects after it.
+fn Machine.make_class(
+    mut m: Machine, a: u64, code: u32, parent: Option<Value>, base: u64
+) -> () needs { World } fails { Thrown } {
+    let inherits = m.known(OBJECT_PROTOTYPE)
+    let parent_class = m.known(FUNCTION_PROTOTYPE)
+    if parent is .Some(p) {
+        if p is .Null { inherits = .Null } else {
+            if !m.is_constructor(p) { fail m.type_error("parent class must be constructor") }
+            inherits = m.get_of(p, PROTOTYPE)?
+            if !(inherits is .Object | .Null) { fail m.type_error("parent prototype must be an object or null") }
+            parent_class = p
+        }
+    }
+    let proto = m.new_object(.Plain, inherits)
+    let class = m.new_object(.Function, parent_class)
+    let held = m.take_along(code.to_u64(), base)
+    let (name, length) = (m.codes[code.to_u64()].name, m.codes[code.to_u64()].length.to_f64())
+    let at = m.add_function(Function { code, held, name, length, home: .Object(proto) })
+    m.objects[class.id.to_u64()].at = at
+    m.add(class, LENGTH, .Number(length), CONFIGURABLE)
+    m.add(class, NAME, .Text(m.name_of_function(at)), CONFIGURABLE)
+    m.add(proto, CONSTRUCTOR, .Object(class), HIDDEN)
+    m.add(class, PROTOTYPE, .Object(proto), 0)
+    m.stack[a] = .Object(class)
+    m.stack[a + 1] = .Object(proto)
+}
+/// The place of a function among the functions.
+fn Machine.function_at(m: Machine, v: Value) -> u64 {
+    if v is .Object(o) { m.objects[o.id.to_u64()].at.to_u64() } else { 0 }
+}
+/// The text of a function's name.
+pub fn Machine.name_of_function(mut m: Machine, at: u32) -> Words {
+    let (name, prefix) = (m.functions[at.to_u64()].name, m.functions[at.to_u64()].prefix)
+    let text = if m.is_symbol(name) && !m.is_private(name) {
+        let inner = m.name(name).text.to_str()
+        if m.name(name).has_text { "[$inner]" } else { "" }
+    } else { m.show_key(name) }
+    m.text_of(if prefix == 0 { text } else { "${m.show_key(prefix)} $text" })
+}
+
+/// Gives an object or a class a method, or only tells the method where it belongs.
+fn Machine.define_method(
+    mut m: Machine, target: Value, method: Value, name: Value, what: u32
+) -> () needs { World } fails { Thrown } {
+    let .Object(o) = target else { return }
+    let key = m.to_key(name)?
+    let at = m.function_at(method)
+    let kind = what & 3
+    m.functions[at].home = target
+    m.functions[at].name = key
+    m.functions[at].prefix = if kind == script.code.GETTER { GET } else if kind == script.code.SETTER { SET } else { 0 }
+    if what & script.code.ONLY_HOME != 0 { return }
+    let seen = if what & script.code.IN_OBJECT != 0 { ENUMERABLE } else { 0 }
+    let said = ENUMERABLE | CONFIGURABLE
+    let p = if kind == script.code.GETTER { Property { get: method, flags: seen | CONFIGURABLE, said: said | SAYS_GET } }
+        else if kind == script.code.SETTER { Property { set: method, flags: seen | CONFIGURABLE, said: said | SAYS_SET } }
+        else { data_property(method, seen | HIDDEN) }
+    m.must_define(o, key, p)?
+}
+/// Names a function after the property that holds it. A class can have a `name` of its own.
+fn Machine.name_function(mut m: Machine, f: Value, name: Value) -> () needs { World } fails { Thrown } {
+    let .Object(o) = f else { return }
+    let key = m.to_key(name)?
+    let at = m.function_at(f)
+    m.functions[at].name = key
+    if m.objects[o.id.to_u64()].shape == LAZY_FUNCTION { return }
+    let slot = m.slot_of(o, NAME)
+    let is_empty = slot != NOWHERE && m.objects[o.id.to_u64()].slots[slot.to_u64()] is .Text(t) && m.length(t) == 0
+    if slot == NOWHERE || is_empty { m.add(o, NAME, .Text(m.name_of_function(at.to_u32())), CONFIGURABLE) }
+}
+fn Machine.set_fields(mut m: Machine, class: Value, fields: Value, is_static: bool) -> () {
+    let at = m.function_at(class)
+    m.functions[m.function_at(fields)].home = if is_static { class } else { m.functions[at].home }
+    if !is_static { m.functions[at].fields = fields }
+}
+/// Sets up the fields of a new object.
+fn Machine.run_fields(
+    mut m: Machine, class: Value, object: Value, row: u64
+) -> () needs { World } fails { Thrown } {
+    let fields = m.functions[m.function_at(class)].fields
+    if fields is .Undefined { return }
+    m.stack[row + 1] = object
+    m.begin(fields, row, 0, row, .Ignored)?
+}
+/// Ends the constructor of a derived class.
+fn Machine.return_object(mut m: Machine, this: Value, value: Value) -> bool fails { Thrown } {
+    if value is .Object { return m.leave(value) }
+    if !(value is .Undefined) { fail m.type_error("derived class constructor must return an object or undefined") }
+    if is_missing(this) { fail m.reference_error("this is not initialized") }
+    m.leave(this)
+}
+
+// `super`
+
+/// The object where `super.name` starts in a method.
+fn Machine.super_of(mut m: Machine, method: Value) -> Value needs { World } fails { Thrown } {
+    if m.functions[m.function_at(method)].home is .Object(home) { m.proto_of(home)? } else { .Undefined }
+}
+fn Machine.set_super(
+    mut m: Machine, this: Value, key: u32, value: Value, method: Value
+) -> () needs { World } fails { Thrown } {
+    let .Object(proto) = m.super_of(method)? else { fail m.type_error("not an object") }
+    if !m.write(proto, key, value, this)? {
+        fail m.cannot_write(proto, key, this)
+    }
+}
+
+// Private names.
+
+priv fn Machine.private_slot(mut m: Machine, v: Value, name: Value) -> (Handle, u32, u32) fails { Thrown } {
+    let .Object(o) = v else { fail m.type_error("not an object") }
+    let .Symbol(sign) = name else { fail m.type_error("not a symbol") }
+    let slot = m.slot_of(o, sign.symbol)
+    if slot == NOWHERE { fail m.type_error("private class field ${m.quoted(sign.symbol)} does not exist") }
+    (o, slot, sign.symbol)
+}
+fn Machine.get_private(mut m: Machine, v: Value, name: Value) -> Value needs { World } fails { Thrown } {
+    let (o, slot, key) = m.private_slot(v, name)?
+    let held = m.objects[o.id.to_u64()].slots[slot.to_u64()]
+    if m.slot_flags(o, slot) & ACCESSOR == 0 { return held }
+    let get = m.pair_of(held).0
+    if get is .Undefined { fail m.read_only(key) }
+    m.call(get, v, [])?
+}
+fn Machine.set_private(
+    mut m: Machine, v: Value, name: Value, value: Value
+) -> () needs { World } fails { Thrown } {
+    let (o, slot, key) = m.private_slot(v, name)?
+    let flags = m.slot_flags(o, slot)
+    if flags & ACCESSOR != 0 {
+        let set = m.pair_of(m.objects[o.id.to_u64()].slots[slot.to_u64()]).1
+        if set is .Undefined { fail m.read_only(key) }
+        let _ = m.call(set, v, [value])?
+        return
+    }
+    if flags & WRITABLE == 0 { fail m.read_only(key) }
+    m.objects[o.id.to_u64()].slots[slot.to_u64()] = value
+}
+fn Machine.add_private(mut m: Machine, v: Value, name: Value, value: Value, what: u32) -> () fails { Thrown } {
+    let .Object(o) = v else { fail m.type_error("not an object") }
+    let .Symbol(sign) = name else { fail m.type_error("not a symbol") }
+    let key = sign.symbol
+    let slot = m.slot_of(o, key)
+    let is_pair = what is script.code.GETTER | script.code.SETTER
+    if slot != NOWHERE && !is_pair { fail m.type_error("private class field ${m.quoted(key)} already exists") }
+    if !is_pair { return m.add(o, key, value, if what == script.code.METHOD { 0 } else { WRITABLE }) }
+    let (get, set): (Value, Value) =
+        if slot != NOWHERE { m.pair_of(m.objects[o.id.to_u64()].slots[slot.to_u64()]) } else { (.Undefined, .Undefined) }
+    let pair = if what == script.code.GETTER { m.new_pair(value, set) } else { m.new_pair(get, value) }
+    m.add(o, key, pair, ACCESSOR)
+}

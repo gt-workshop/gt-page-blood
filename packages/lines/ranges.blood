@@ -1,19 +1,90 @@
 /// The rectangles of a part of the text.
 namespace lines
 
-/// The rectangles of the letters from one place to another, one for each piece, as `Range.getClientRects` gives them.
+/// A rectangle with the number of the part that it is in, and whether it is only the edge of a piece beside the range.
+@derive(Copy)
+priv struct Found { part: u32, rect: Rect, is_edge: bool }
+
+/// The rectangles of what is from one place to another, one for each piece, as `Range.getClientRects` gives them. They are
+/// as high as the letters. Those of a text of which nothing is shown between the two places have no width.
 pub fn Layout.rects(l: Layout, from: u64, to: u64) -> Vec<Rect> {
-    let out: Vec<Rect> = []
-    for n in l.line_of(Spot { at: from })..l.lines.len() {
+    let c = l.content
+    let (start, end) = (c.shown(from), c.shown(to))
+    let found: Vec<Found> = []
+    for n in l.line_of(Spot { at: from, side: .Before })..l.lines.len() {
         let line = l.lines[n]
-        if line.from >= to { break }
+        if c.shown(line.from) > end { break }
         for p in l.pieces_of(line) {
-            if p.to <= from || p.from >= to || p.kind is .Hyphen | .Dots { continue }
-            let left = l.x_in(p, from)
-            out.push(l.letters_at(line, p.span, p.drop, left, l.x_in(p, to) - left))
+            let (first, last) = (c.shown(p.from), c.shown(p.to))
+            if p.kind is .Dots || start > last || end < first || !c.has_some(p.part, from, to) { continue }
+            let is_edge = !(p.kind is .Hyphen || start < last && end > first)
+            if is_edge && p.kind is .Box { continue }
+            found.push(Found { part: p.part, rect: l.part_rect(line, p, start, end), is_edge })
         }
     }
+    // Text by text, as they were written.
+    if c.is_mixed { found.sort_by({ a, b => a.part.cmp(b.part) }) }
+    without_edges(found)
+}
+/// Where a span is seen, as `Element.getClientRects` gives it: its boxes, or the rectangles of its text when it has none.
+pub fn Layout.span_rects(l: Layout, span: u32) -> Vec<SpanRect> {
+    let rects = l.rects_around(span)
+    let last = rects.len() - std.num.min(rects.len(), 1)
+    [SpanRect { rect: rects[i], is_first: i == 0, is_last: i == last } for i in 0..rects.len()]
+}
+/// A part of a span, and whether it has the start and the end of it.
+@derive(Copy, Eq, Show)
+pub struct SpanRect { pub rect: Rect, pub is_first: bool, pub is_last: bool }
+
+priv fn Layout.rects_around(l: Layout, span: u32) -> Vec<Rect> {
+    let c = l.content
+    if c.own_boxes[span.to_u64()] { return [f.rect for f in l.frames if f.span == span] }
+    let places = [c.parts[i.part.to_u64() - 1].to for i in c.items if i.span == span && i.kind is .Open | .Close]
+    if places.is_empty() { l.rects(0, c.written(c.text.len(), true)) } else { l.rects(places[0], places[places.len() - 1]) }
+}
+/// Edges only count in a text that has nothing else.
+priv fn without_edges(found: Vec<Found>) -> Vec<Rect> {
+    let out: Vec<Rect> = []
+    let i: u64 = 0
+    while i < found.len() {
+        let next = i
+        let has_more = false
+        while next < found.len() && found[next].part == found[i].part {
+            if !found[next].is_edge { has_more = true }
+            next += 1
+        }
+        for k in i..next { if !has_more || !found[k].is_edge { out.push(found[k].rect) } }
+        i = next
+    }
     out
+}
+/// Whether some of a part is between two places in the text that was written.
+priv fn Content.has_some(c: Content, part: u32, from: u64, to: u64) -> bool {
+    let n = part.to_u64()
+    let start = if n < 2 { 0 } else { c.parts[n - 2].to }
+    let end = c.parts[n - 1].to
+    if from == to { start <= from && from <= end } else { start < to && end > from }
+}
+
+/// The rectangle of a piece between two places in the text that is shown.
+priv fn Layout.part_rect(l: Layout, line: Line, p: Piece, start: u64, end: u64) -> Rect {
+    let c = l.content
+    let (first, last) = (c.shown(p.from), c.shown(p.to))
+    let r = l.whole_rect(line, p)
+    if p.kind is .Box || start <= first && end >= last { return r }
+    let (a, b) = (l.x_at(p, std.num.max(start, first), false), l.x_at(p, std.num.min(end, last), true))
+    let scale = c.rules.scale
+    let left = std.f64.floor(std.num.min(a, b))
+    let right = if a == b { left } else { std.f64.ceil(std.num.max(a, b)) }
+    Rect { left: p.left + left / 64.0 / scale, width: (right - left) / 64.0 / scale, ..r }
+}
+/// The rectangle of a piece.
+pub fn Layout.whole_rect(l: Layout, line: Line, p: Piece) -> Rect {
+    if !(p.kind is .Box) { return Rect { left: p.left, width: p.width, ..l.letters_at(line, p.span, p.drop) } }
+    let box = l.content.boxes[p.box.to_u64()]
+    let under = units(box.below, l.content.rules.scale)
+    let over = units(box.height, l.content.rules.scale) - under
+    Rect { left: p.left, top: line.baseline + p.drop - px(over, l.content.rules.scale), width: p.width, height: px(over + under, l.content.rules.scale) }
 }
 
 /// The rectangles that show that a part of the text is selected. They are as high as the lines.
@@ -24,37 +95,9 @@ pub fn Layout.selection(l: Layout, from: u64, to: u64) -> Vec<Rect> {
         if line.from >= to { break }
         for p in l.pieces_of(line) {
             if p.to <= from || p.from >= to || p.kind is .Hyphen | .Dots { continue }
-            let left = l.x_in(p, from)
-            out.push(Rect { left, top: line.top, width: l.x_in(p, to) - left, height: line.height })
+            let c = l.content
+            out.push(Rect { top: line.top, height: line.height, ..l.part_rect(line, p, c.shown(from), c.shown(to)) })
         }
     }
     out
 }
-
-/// The boxes of a span, one in each line that it is in, with its border and its padding: where a background goes.
-pub fn Layout.span_rects(l: Layout, span: u32) -> Vec<SpanRect> {
-    let c = l.content
-    let out: Vec<SpanRect> = []
-    let .Some(first) = c.items.find_index({ i => i.kind is .Open && i.span == span }) else { return out }
-    let .Some(last) = c.items.find_index({ i => i.kind is .Close && i.span == span }) else { return out }
-    let from = c.written(c.items[first].from, false)
-    let to = c.written(c.items[last].to, true)
-    let s = c.spans[span.to_u64()]
-    for n in l.line_of(Spot { at: from })..l.lines.len() {
-        let line = l.lines[n]
-        if line.from >= to { break }
-        let inside = [p for p in l.pieces_of(line) if p.from >= from && p.to <= to && p.to > from]
-        if inside.is_empty() { continue }
-        let is_first = line.from <= from
-        let is_last = line.to >= to
-        let left = inside[0].left - (if is_first { s.start } else { 0.0 })
-        let end = inside[inside.len() - 1]
-        let right = end.left + end.width + (if is_last { s.end } else { 0.0 })
-        let r = l.letters_at(line, span, end.drop, left, right - left)
-        out.push(SpanRect { rect: Rect { top: r.top - s.over, height: r.height + s.over + s.under, ..r }, is_first, is_last })
-    }
-    out
-}
-/// A part of the box around a span, and whether it has the start and the end of it.
-@derive(Copy, Eq, Show)
-pub struct SpanRect { pub rect: Rect, pub is_first: bool, pub is_last: bool }

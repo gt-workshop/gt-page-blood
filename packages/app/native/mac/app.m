@@ -1,0 +1,245 @@
+// The app around its window on a Mac: the menu bar, the Dock, the frame of the window, and questions. All of it belongs to
+// the main thread, apart from gt_app_wake.
+#import <AppKit/AppKit.h>
+
+static NSString *text_of(const uint8_t *bytes, size_t size) {
+    NSString *text = [[NSString alloc] initWithBytes:bytes length:size encoding:NSUTF8StringEncoding];
+    return text ? text : @"";
+}
+
+// What somebody has chosen, by its line in the menus, until the program asks for it.
+
+static int64_t chosen[32];
+static size_t chosen_count;
+// A byte for each line: whether it can be chosen now.
+static NSData *allowed;
+// What the Dock and the system stand for.
+static int64_t show_line, quit_line;
+
+// Lets whoever waits for events look around, from any thread.
+void gt_app_wake(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSEvent *nothing = [NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0
+                                             timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0];
+        [NSApp postEvent:nothing atStart:NO];
+    });
+}
+static void choose(int64_t line) {
+    if (chosen_count < sizeof chosen / sizeof *chosen) chosen[chosen_count++] = line;
+    gt_app_wake();
+}
+int64_t gt_app_next(void) {
+    if (!chosen_count) return -1;
+    int64_t line = chosen[0];
+    memmove(chosen, chosen + 1, --chosen_count * sizeof *chosen);
+    return line;
+}
+void gt_app_allow(const uint8_t *lines, size_t count) { allowed = [NSData dataWithBytes:lines length:count]; }
+
+// Hears what nobody else in the app wants, before the one that `ui` has for its windows.
+@interface GTApp : NSObject <NSApplicationDelegate, NSMenuItemValidation>
+@property (strong) id<NSApplicationDelegate> next;
+@end
+static GTApp *app;
+
+@implementation GTApp
+- (void)choose:(NSMenuItem *)item { choose(item.tag); }
+// A field in one of the system's panels does these by itself. The window gets them as a choice.
+- (void)pasteAsPlainText:(NSMenuItem *)item { choose(item.tag); }
+- (void)delete:(NSMenuItem *)item { choose(item.tag); }
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.tag < 0 || (NSUInteger)item.tag >= allowed.length) return NO;
+    // A panel or a question comes first.
+    bool is_busy = NSApp.mainWindow.attachedSheet != nil && item.tag != show_line && item.tag != quit_line;
+    return !is_busy && ((const uint8_t *)allowed.bytes)[item.tag] != 0;
+}
+
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)any {
+    (void)sender, (void)any;
+    choose(show_line);
+    return NO;
+}
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+    (void)sender;
+    choose(quit_line);
+    return NSTerminateCancel;
+}
+- (void)quit:(NSAppleEventDescriptor *)event answer:(NSAppleEventDescriptor *)answer {
+    (void)event, (void)answer;
+    choose(quit_line);
+}
+- (BOOL)applicationSupportsSecureRestorableState:(NSApplication *)sender {
+    (void)sender;
+    return YES;
+}
+- (BOOL)respondsToSelector:(SEL)name { return [super respondsToSelector:name] || [self.next respondsToSelector:name]; }
+- (id)forwardingTargetForSelector:(SEL)name {
+    (void)name;
+    return self.next;
+}
+@end
+
+// Comes before the first window. An app that nobody should notice isn't in the Dock and never gets the focus.
+void gt_app_begin(const uint8_t *id, size_t size, bool is_hidden) {
+    // A Mac reads the name of the app from the app.
+    (void)id, (void)size;
+    [NSApplication sharedApplication];
+    [NSApp setActivationPolicy:is_hidden ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular];
+}
+// A Mac lets every app come to the front.
+void gt_app_let_front(void) {}
+
+// The menu bar. Each row has its depth, its keys, the Mac's own action and its label.
+
+static NSEventModifierFlags mods_of(NSString *marks) {
+    static const NSEventModifierFlags all[] = {
+        NSEventModifierFlagCommand, NSEventModifierFlagShift, NSEventModifierFlagOption, NSEventModifierFlagControl
+    };
+    NSEventModifierFlags mods = 0;
+    for (NSUInteger i = 0; i < 4 && i < marks.length; i++) if ([marks characterAtIndex:i] == '1') mods |= all[i];
+    return mods;
+}
+static NSMenu *add_menu(NSMenu *to, NSString *label, NSString *own) {
+    NSMenuItem *item = [to addItemWithTitle:label action:nil keyEquivalent:@""];
+    item.submenu = [[NSMenu alloc] initWithTitle:label];
+    if ([own isEqual:@"services"]) NSApp.servicesMenu = item.submenu;
+    if ([own isEqual:@"window"]) NSApp.windowsMenu = item.submenu;
+    return item.submenu;
+}
+static void add_line(NSMenu *to, NSArray<NSString *> *row, NSInteger line) {
+    NSString *own = row[3], *label = row[4];
+    if (!label.length) return [to addItem:NSMenuItem.separatorItem];
+    if (own.length && ![own hasSuffix:@":"]) return (void)add_menu(to, label, own);
+    unichar key = (unichar)row[2].integerValue;
+    SEL action = own.length ? NSSelectorFromString(own) : @selector(choose:);
+    NSMenuItem *item = [to addItemWithTitle:label action:action keyEquivalent:key ? [NSString stringWithCharacters:&key length:1] : @""];
+    item.keyEquivalentModifierMask = mods_of(row[1]);
+    item.target = own.length ? nil : app;
+    item.tag = line;
+    if (key != '+') return;
+    // The key for + only gives it with Shift on most keyboards, and does the same without.
+    NSMenuItem *twin = [item copy];
+    twin.keyEquivalent = @"=";
+    twin.hidden = YES;
+    twin.allowsKeyEquivalentWhenHidden = YES;
+    [to addItem:twin];
+}
+// Comes after the first window, because `ui` makes menus of its own for that.
+void gt_app_menus(uint64_t window, const uint8_t *rows, size_t size, int64_t show, int64_t quit) {
+    // There is one bar for all windows.
+    (void)window;
+    @autoreleasepool {
+        show_line = show;
+        quit_line = quit;
+        if (!app) {
+            app = [GTApp new];
+            app.next = NSApp.delegate;
+            NSApp.delegate = app;
+            [NSAppleEventManager.sharedAppleEventManager setEventHandler:app andSelector:@selector(quit:answer:)
+                                                           forEventClass:kCoreEventClass andEventID:kAEQuitApplication];
+        }
+        NSMenu *bar = [[NSMenu alloc] initWithTitle:@""], *last = bar;
+        NSInteger line = 0;
+        for (NSString *text in [text_of(rows, size) componentsSeparatedByString:@"\n"]) {
+            NSArray<NSString *> *row = [text componentsSeparatedByString:@"\t"];
+            if (row.count == 5) {
+                if ([row[0] isEqual:@"0"]) last = add_menu(bar, row[4], row[3]);
+                else add_line(last, row, line);
+            }
+            line++;
+        }
+        NSApp.mainMenu = bar;
+    }
+}
+
+// Waits for somebody to do something while there is no window.
+void gt_app_wait(uint32_t ms) {
+    @autoreleasepool {
+        NSDate *until = [NSDate dateWithTimeIntervalSinceNow:ms / 1000.0];
+        NSEvent *event;
+        while ((event = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until inMode:NSDefaultRunLoopMode dequeue:YES])) {
+            if (event.type != NSEventTypeApplicationDefined) [NSApp sendEvent:event];
+            until = NSDate.distantPast;
+        }
+        [NSApp updateWindows];
+    }
+}
+
+// The window. `ui` knows it by a number.
+
+@protocol GTNumbered
+@property (readonly) uint64_t shellHandle;
+@end
+static NSWindow *window_of(uint64_t number) {
+    for (NSWindow *window in NSApp.windows) {
+        id owner = window.delegate;
+        if ([owner respondsToSelector:@selector(shellHandle)] && ((id<GTNumbered>)owner).shellHandle == number) return window;
+    }
+    return nil;
+}
+// Gives it the usual frame with its title, in the middle of the screen. The sizes are those of the whole window.
+void gt_app_frame(uint64_t number, double width, double height, double least_width, double least_height) {
+    NSWindow *window = window_of(number);
+    if (!window) return;
+    window.styleMask &= ~NSWindowStyleMaskFullSizeContentView;
+    window.titlebarAppearsTransparent = NO;
+    window.titleVisibility = NSWindowTitleVisible;
+    // The system decides between light and dark here.
+    window.appearance = nil;
+    window.minSize = NSMakeSize(least_width, least_height);
+    NSRect all = (window.screen ? window.screen : NSScreen.mainScreen).frame;
+    [window setFrame:NSMakeRect(NSMidX(all) - width / 2, NSMidY(all) - height / 2, width, height) display:NO];
+}
+void gt_app_front(uint64_t number) {
+    NSWindow *window = window_of(number);
+    if (NSApp.hidden) [NSApp unhide:nil];
+    if (window.miniaturized) [window deminiaturize:nil];
+    [window makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+}
+// Only a Mac's own menus do these.
+void gt_app_minimize(uint64_t number) { [window_of(number) miniaturize:nil]; }
+void gt_app_maximize(uint64_t number) { [window_of(number) zoom:nil]; }
+// Takes away a panel or a question that is still on the window, before that closes.
+void gt_app_clear(uint64_t number) {
+    NSWindow *window = window_of(number);
+    if (window.attachedSheet) [window endSheet:window.attachedSheet returnCode:NSModalResponseCancel];
+}
+
+static NSAlert *alert(NSString *message, NSString *detail) {
+    NSAlert *alert = [NSAlert new];
+    alert.alertStyle = NSAlertStyleCritical;
+    alert.messageText = message;
+    alert.informativeText = detail;
+    return alert;
+}
+// Asks on the window and waits for the answer: whether somebody chose `go` and not `stay`.
+bool gt_app_ask(uint64_t number, const uint8_t *message, size_t message_size, const uint8_t *detail, size_t detail_size,
+                const uint8_t *stay, size_t stay_size, const uint8_t *go, size_t go_size) {
+    @autoreleasepool {
+        NSWindow *window = window_of(number);
+        if (!window) return true;
+        NSAlert *question = alert(text_of(message, message_size), text_of(detail, detail_size));
+        NSButton *safe = [question addButtonWithTitle:text_of(stay, stay_size)];
+        [question addButtonWithTitle:text_of(go, go_size)];
+        // Both Return and Escape stay.
+        safe.keyEquivalent = @"\e";
+        question.window.defaultButtonCell = safe.cell;
+        gt_app_front(number);
+        __block NSModalResponse answer = NSAlertFirstButtonReturn;
+        [question beginSheetModalForWindow:window completionHandler:^(NSModalResponse given) {
+            answer = given;
+            [NSApp stopModal];
+        }];
+        [NSApp runModalForWindow:window];
+        return answer == NSAlertSecondButtonReturn;
+    }
+}
+// Says what went wrong, and waits until somebody has read it.
+void gt_app_tell(const uint8_t *message, size_t message_size, const uint8_t *detail, size_t detail_size) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        [NSApp activateIgnoringOtherApps:YES];
+        [alert(text_of(message, message_size), text_of(detail, detail_size)) runModal];
+    }
+}

@@ -11,6 +11,7 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `texts`                                        | What people read: problems that say what to do next, numbers, dates, order of names        |
 | `urls`                                         | Web addresses, read as browsers read them                                                  |
 | `segments`                                     | Where the characters, words and sentences of a text begin and end                          |
+| `typing`                                       | What the keys of a computer do in a text: moving, deleting, words                          |
 | `diff`                                         | What changed between two texts                                                             |
 | `host`, `host.web`, `host.native`              | Services of the machine: requests, settings, secrets, files, clipboard, window, browser    |
 | `doc`                                          | The document: nodes, marks, the schema, changes, selections, history and commands          |
@@ -33,9 +34,12 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `view.dom`, `view.native`                      | Run a program with such screens in a page, and in a window                                 |
 | `styles`                                       | Reads our stylesheets and works out how an element looks, for the window                   |
 | `lines`, `lines.native`                        | Puts text into lines where Chrome breaks them, and measures it with the fonts of a window  |
+| `layout`                                       | Where every element and every line of text goes in the window, as Chrome puts it           |
 | `paint`, `paint.native`                        | What a window shows, as plain data, and the window that shows it                           |
+| `access`                                       | What a screen reader finds in a window: what things are, their names and their states      |
 | `icons`                                        | Icons                                                                                      |
 | `page`, `page.web`                             | GT Page: its state, its messages and its screens, and how it starts in a browser           |
+| `app.native`                                   | GT Page as an app on a computer: one copy at a time, its window, its menus, its updates    |
 | `site`, `site.web`, `site.node`, `site.google` | The other pages of gt.page, what its server answers, and the page that signs in to Google  |
 | `docs`, `docs.web`                             | The documentation: its guides, its search, and what its pages do in a browser              |
 | `js`, `npm.*`                                  | What only JavaScript needs: bindings, and gt-grader's npm packages                         |
@@ -50,6 +54,14 @@ A package that only works in a browser is named after the one it serves, with `.
 pub fn draw(s: State, mut v: view.View<Msg>) -> () { .. }
 pub fn on(mut s: State, move msg: Msg, mut c: view.Commands<Msg, Job>) -> () { .. }
 ```
+
+**What nobody changed stays.** `draw` runs again for every message, and a page compares all that it drew with what it shows. That is cheap for a screen and expensive for a list that grows with what people have. Such a list and its rows are drawn with `keep`, and until `row` changes nobody draws, compares or asks that element again:
+
+```blood
+for row in list.rows { v.keep(.Div, "row", row.id, row, draw_row) }
+```
+
+`draw_row` is a function with a name, and Blood makes sure that it sees nothing but `row`. So `row` is a small struct with `Eq` that holds all that the element shows. Don't put a whole state in there, or anything that changes more often than what people see. A listener inside has only `row` too, so it sends a message and leaves the rest to `on`. An element can be kept inside of another one. Leave out `keep` for the few elements of a dialog or a toolbar, where comparing costs as much as drawing.
 
 **Nothing waits in `on`.** Work that takes time is a `Job`, a plain value. `perform(move job) -> Msg needs { host.Net, .. }` does it and answers with a message. `c.run(job)` starts one. `c.run_as(name, job)` also stops the last one with that name, and `c.stop(name)` only does that. Timers, focus, scrolling and menus are commands of `c` too. So the state changes in one place, and every feature can be tested without a page or a network. `on` doesn't know the time either: `page.State.now` is set before each message, and `provide { host.Moment(s.now) } { .. }` hands it to code that asks the clock.
 
@@ -84,6 +96,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: view.Commands<Msg, Job>) -> () { .
 
 - `page.Person` is somebody who uses GT Page in a Blood test: `let p = page.open_page(1280.0)`, then `p.press("New document")`, `p.types(..)`, `p.keys(..)`, `p.reads("class")` and `p.sees("class")`. The layers `page.Desk` and `library.Store.Brief([..])` are their computer.
 - `build` in [tools/bloodjs/test/build.mjs](../tools/bloodjs/test/build.mjs) makes a small program in JavaScript around the packages that you name, and `native.mjs` beside it asks a native one. They find out themselves what these packages need.
+- `twins` in [tools/bloodjs/test/twins.mjs](../tools/bloodjs/test/twins.mjs) proves that the app and the website do the same. You write one program that plays with a seed, step by step, and says after each step what is so. It runs natively and as JavaScript, and where the two say something else, the test shows the step, both lines and the seed. The random lives in `*_tests.blood` are good programs for it, see [packages/github/test/twins.test.mjs](github/test/twins.test.mjs). Say places in a text in the units of JavaScript, `chars.units(text[0..at])`, because natively they are bytes.
 - [packages/page/test](page/test) runs the original's React components in Node and compares what they show, and what their buttons do, with ours. `packages/page/editor/test` does that for the toolbar and the keys, with the original's plugins.
 - `packages/view/dom/test` plays in a real browser. The original's libraries are installed for `apps/page`, so `createRequire` from there finds them, and Playwright from `apps/desktop`.
 - `pnpm compare:app sidebar` plays whole scenes in both versions and compares pictures, elements, focus, storage and more. See [tools/compare](../tools/compare/README.md).

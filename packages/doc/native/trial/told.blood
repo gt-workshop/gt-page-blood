@@ -1,0 +1,120 @@
+/// Where Chrome has the text of a document, as a test has read it from a page.
+namespace doc.native.trial
+
+priv struct Told {
+    texts: Vec<Text> = []
+    boxes: Vec<Box> = []
+    step: f64 = 0.0
+    is_at_top: bool = false
+    is_at_bottom: bool = false
+}
+/// A textblock, with both sides of its box.
+priv struct Text { start: u64, left: f64, right: f64, lines: Vec<Row> }
+priv struct Row { from: u64, to: u64, runs: Vec<Run> }
+/// A piece of a line, with every place for the cursor in it.
+priv struct Run { piece: doc.native.Piece, top: f64, bottom: f64, stops: Vec<Mark> }
+@derive(Copy)
+priv struct Mark { pos: u64, x: f64 }
+@derive(Copy)
+priv struct Box { from: u64, to: u64, rect: doc.native.Rect }
+
+/// Reads it. Positions there are in units of UTF-16.
+priv fn told_of(p: doc.Pool, d: doc.Node, v: json.Value) -> Told {
+    let t = Told { step: number(v, "step"), is_at_top: is_on(v, "atTop"), is_at_bottom: is_on(v, "atBottom") }
+    for text in list(v, "texts") {
+        let rows: Vec<Row> = []
+        for line in list(text, "lines") {
+            let runs: Vec<Run> = [run_of(p, d, run) for run in list(line, "runs")]
+            rows.push(Row { from: pos_of(p, d, line, "from"), to: pos_of(p, d, line, "to"), runs })
+        }
+        let (left, right) = (number(text, "left"), number(text, "right"))
+        t.texts.push(Text { start: pos_of(p, d, text, "start"), left, right, lines: rows })
+    }
+    for b in list(v, "boxes") {
+        t.boxes.push(Box { from: pos_of(p, d, b, "from"), to: pos_of(p, d, b, "to"), rect: rect_of(b) })
+    }
+    t
+}
+priv fn rect_of(v: json.Value) -> doc.native.Rect {
+    doc.native.Rect {
+        left: number(v, "left"), top: number(v, "top"), right: number(v, "right"), bottom: number(v, "bottom")
+    }
+}
+priv fn run_of(p: doc.Pool, d: doc.Node, v: json.Value) -> Run {
+    let r = rect_of(v)
+    let piece = doc.native.Piece {
+        from: pos_of(p, d, v, "from"), to: pos_of(p, d, v, "to"), left: r.left, right: r.right
+        is_fixed: is_on(v, "fixed")
+    }
+    let stops: Vec<Mark> = [Mark { pos: pos_of(p, d, s, "pos"), x: number(s, "x") } for s in list(v, "stops")]
+    Run { piece, top: r.top, bottom: r.bottom, stops }
+}
+pub fn list(v: json.Value, name: str) -> Vec<json.Value> { if v.get(name) is .Some(x) { x.items() } else { [] } }
+pub fn number(v: json.Value, name: str) -> f64 { if v.get(name) is .Some(x) { x.as_f64() ?? 0.0 } else { 0.0 } }
+pub fn pos_of(p: doc.Pool, d: doc.Node, v: json.Value, name: str) -> u64 { p.from_units(d, number(v, name).to_u64()) }
+
+impl doc.native.Places for Told {
+    fn lines(mut t: Told, p: doc.Pool, start: u64) -> Vec<doc.native.Line> {
+        for text in t.texts { if text.start == start { return [line_of(row) for row in text.lines] } }
+        []
+    }
+    fn nearest(mut t: Told, p: doc.Pool, piece: doc.native.Piece, x: f64) -> u64 {
+        let best = piece.from
+        for run in t.runs() {
+            if run.piece.from != piece.from || run.piece.to != piece.to || run.piece.left != piece.left { continue }
+            for i in 0..run.stops.len() {
+                if i > 0 && x < (run.stops[i - 1].x + run.stops[i].x) / 2.0 { return best }
+                best = run.stops[i].pos
+            }
+        }
+        best
+    }
+    fn cursor(mut t: Told, p: doc.Pool, place: doc.native.Place) -> doc.native.Rect {
+        let pos = place.stop.pos()
+        if t.cursor_in_text(pos, place.side) is .Some(r) { return r }
+        for b in t.boxes {
+            if place.stop is .After(_) && b.to == pos {
+                return doc.native.Rect { left: b.rect.right, top: b.rect.top, right: b.rect.right, bottom: b.rect.bottom }
+            }
+            if place.stop is .Inside(_) && b.from + 1 == pos || place.stop is .Before(_) && b.from == pos { return b.rect }
+        }
+        doc.native.Rect {}
+    }
+    fn page_step(t: Told) -> f64 { t.step }
+    fn can_scroll(t: Told, scroll: doc.native.Scroll) -> bool {
+        match scroll { .ToStart | .PageUp => !t.is_at_top, .ToEnd | .PageDown => !t.is_at_bottom, .ToCursor => true }
+    }
+}
+priv fn line_of(row: Row) -> doc.native.Line {
+    doc.native.Line { from: row.from, to: row.to, pieces: [run.piece for run in row.runs] }
+}
+priv fn Told.runs(t: Told) -> Vec<Run> {
+    let out: Vec<Run> = []
+    for text in t.texts { for row in text.lines { for run in row.runs { out.push(run.clone()) } } }
+    out
+}
+/// The cursor at a position in text: in the last piece that has it, or for the side before in the first one.
+priv fn Told.cursor_in_text(t: Told, pos: u64, side: doc.Side) -> Option<doc.native.Rect> {
+    let found: Option<doc.native.Rect> = .None
+    for text in t.texts {
+        for row in text.lines {
+            for run in row.runs {
+                for s in run.stops {
+                    if s.pos != pos { continue }
+                    let left = text.pixel_of(s.x, row.runs[0].piece.left)
+                    found = .Some(doc.native.Rect { left, top: run.top, right: left + 1.0, bottom: run.bottom })
+                    if side is .Before { return found }
+                }
+            }
+        }
+    }
+    found
+}
+/// Where Chrome draws the cursor: on whole pixels from the left side of the block, half a pixel before its place and then
+/// rounded.
+priv fn Text.pixel_of(t: Text, x: f64, start: f64) -> f64 {
+    let least = (start - t.left).ceil()
+    let most = (t.right - t.left - 1.0).floor()
+    let at = (x - t.left).floor()
+    t.left + if least >= most || at > most { most } else if at < least { least } else { at }
+}
