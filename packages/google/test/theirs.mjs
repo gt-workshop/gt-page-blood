@@ -114,13 +114,13 @@ export class Original {
    */
   async #keepCopy() {
     const { session } = this.google;
-    const shown = ({ file }) => file.draft ?? file.tab.content;
-    const before = shown(session.snapshot());
+    const shown = (file) => file?.draft ?? file?.tab.content;
+    const before = shown(session.snapshot().file);
     const isKept = await this.drive.keep();
-    const now = session.snapshot();
-    if (isDeepStrictEqual(shown(now), before)) {
-      if (now.file.draft) now.file.draft = before;
-      else now.file.tab.content = before;
+    const { file } = session.snapshot();
+    if (file && isDeepStrictEqual(shown(file), before)) {
+      if (file.draft) file.draft = before;
+      else file.tab.content = before;
     }
     if (!isKept) throw new UserError(libraryErrors.quota);
   }

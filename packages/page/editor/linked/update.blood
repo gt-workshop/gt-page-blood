@@ -15,9 +15,12 @@ pub struct Update {
     /// Where the cursor goes, if it would end up behind what others have written.
     priv cursor: Option<u64> = .None
 }
-/// What the person here has typed last: text within a block.
+/// What the person here has typed last: text within a block, whose content starts there.
 @derive(Copy)
-priv struct Typed { block: doc.Node, from: u64, to: u64 }
+priv struct Typed { block: u64, from: u64, to: u64 }
+/// A node as the editor has it, and where its content starts there. Two that say the same only differ in that.
+@derive(Copy)
+priv struct Old { node: doc.Node, at: u64 }
 
 /// The edit that leads from what the editor has to `next`, or nothing when both are the same.
 pub fn external_update(now: doc.State, mut p: doc.Pool, next: doc.Node, has_marks: bool) -> Option<Update> {
@@ -32,7 +35,7 @@ pub fn external_update(now: doc.State, mut p: doc.Pool, next: doc.Node, has_mark
     .Some(u)
 }
 priv fn Update.make(mut u: Update, now: doc.State, mut p: doc.Pool, next: doc.Node, start: u64) fails { doc.ReplaceError } {
-    if p.count(now.doc) == p.count(next) { return u.blocks(now, mut p, now.doc, next, 0)? }
+    if p.count(now.doc) == p.count(next) { return u.blocks(now, mut p, Old { node: now.doc, at: 0 }, next, 0)? }
     let (from, was_to, to) = difference(p, now.doc, next, start)
     let changed = p.slice(next, from, to, false)
     u.put(mut p, from, was_to, changed)?
@@ -64,38 +67,40 @@ priv fn Update.keep_typing(mut u: Update, now: doc.State) {
 /// Leads from the blocks in `was` to those in `next`, which are as many. They start at `at` in the document after the edit, and
 /// all that comes before them is as it should be.
 priv fn Update.blocks(
-    mut u: Update, now: doc.State, mut p: doc.Pool, was: doc.Node, next: doc.Node, at: u64
+    mut u: Update, now: doc.State, mut p: doc.Pool, was: Old, next: doc.Node, at: u64
 ) fails { doc.ReplaceError } {
-    let pos = at
+    let (old, pos) = (was.at, at)
     for i in 0..p.count(next) {
-        let child = p.child(next, i)
-        u.block(now, mut p, p.child(was, i), child, pos)?
+        let (before, child) = (p.child(was.node, i), p.child(next, i))
+        u.block(now, mut p, Old { node: before, at: old + 1 }, child, pos)?
+        old += p.size(before)
         pos += p.size(child)
     }
 }
 priv fn Update.block(
-    mut u: Update, now: doc.State, mut p: doc.Pool, was: doc.Node, next: doc.Node, pos: u64
+    mut u: Update, now: doc.State, mut p: doc.Pool, was: Old, next: doc.Node, pos: u64
 ) fails { doc.ReplaceError } {
-    if p.eq(was, next) { return }
+    let before = was.node
+    if p.eq(before, next) { return }
     let has_text = p.type_of(next).is_textblock()
-    if !p.same_markup(was, next) || !has_text && p.count(was) != p.count(next) {
+    if !p.same_markup(before, next) || !has_text && p.count(before) != p.count(next) {
         let whole = doc.Slice.closed(p.fragment([next]))
-        u.put(mut p, pos, pos + p.size(was), whole)?
-        if p.text_content(was) != p.text_content(next) { u.mark(pos + 1, pos + 1 + p.content(next).size()) }
+        u.put(mut p, pos, pos + p.size(before), whole)?
+        if p.text_content(before) != p.text_content(next) { u.mark(pos + 1, pos + 1 + p.content(next).size()) }
     } else if has_text { u.text(now, mut p, was, next, pos + 1)? } else { u.blocks(now, mut p, was, next, pos + 1)? }
 }
 
 // In a block with text, which starts at `at`.
 
 priv fn Update.text(
-    mut u: Update, now: doc.State, mut p: doc.Pool, was: doc.Node, next: doc.Node, at: u64
+    mut u: Update, now: doc.State, mut p: doc.Pool, was: Old, next: doc.Node, at: u64
 ) fails { doc.ReplaceError } {
-    let block = was
-    if line_of(p, was) is .Some(old) && line_of(p, next) is .Some(new) && old != new {
+    let block = was.node
+    if line_of(p, block) is .Some(old) && line_of(p, next) is .Some(new) && old != new {
         let edits = diff.edits(old, new)
         if edits.any({ e => could_be_earlier(e, old, new) }) && u.typed_in(now, mut p, was) is .Some(own) { keep_apart(mut edits, old, new, own) }
         u.words(now, mut p, was, next, at, edits)?
-        block = p.node_at(u.tr.doc, at - 1) ?? was
+        block = p.node_at(u.tr.doc, at - 1) ?? block
     }
     let Some(start) = p.find_diff_start(p.content(block), p.content(next)) else { return }
     let (from, was_to, to) = difference(p, block, next, start)
@@ -114,10 +119,10 @@ priv fn Update.text(
 }
 /// Changes the text, from its end on, so that the places before that stay where they are.
 priv fn Update.words(
-    mut u: Update, now: doc.State, mut p: doc.Pool, was: doc.Node, next: doc.Node, at: u64, edits: Vec<diff.Edit>
+    mut u: Update, now: doc.State, mut p: doc.Pool, was: Old, next: doc.Node, at: u64, edits: Vec<diff.Edit>
 ) fails { doc.ReplaceError } {
     let head = p.resolve(now.doc, now.selection.head())
-    let has_cursor = now.selection.is_empty() && head.parent() == was
+    let has_cursor = now.selection.is_empty() && head.start(head.depth) == was.at
     for back in 1..=edits.len() {
         let e = edits[edits.len() - back]
         // Others can write right behind what the person has just typed.

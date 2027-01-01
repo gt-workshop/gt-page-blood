@@ -9,7 +9,8 @@ export const source = String.raw`
 pub fn answer(q: Vec<str>) -> str {
     let d = Desk.new(json.try_decode<Vec<json.Value>>(q[0]) ?? [])
     let out: Vec<json.Value> = [d.seen()]
-    for act in json.try_decode<Vec<Act>>(q[1]) ?? [] {
+    let acts = json.try_decode<Vec<Act>>(q[1]) ?? { assert false }
+    for act in acts {
         d.does(act)
         out.push(d.seen())
     }
@@ -32,11 +33,11 @@ struct Act {
 }
 @derive(json.Json)
 struct Token { from: u64, to: u64, color: u32 }
-/// A step as the original writes it.
+/// A step as the original writes it. One for several marks has a step for each.
 @derive(json.Json)
 struct Change {
-    step_type: str, from: u64, to: u64, gap_from: u64 = 0, gap_to: u64 = 0, insert: u64 = 0, structure: bool = false
-    slice: Option<json.Value> = .None, mark: Option<json.Value> = .None
+    step_type: str, from: u64 = 0, to: u64 = 0, gap_from: u64 = 0, gap_to: u64 = 0, insert: u64 = 0, structure: bool = false
+    slice: Option<json.Value> = .None, mark: Option<json.Value> = .None, steps: Vec<Change> = []
 }
 
 /// Somebody's screen, with the one timer and the one piece of work that are about code.
@@ -108,11 +109,9 @@ fn edit_of(now: doc.State, mut p: doc.Pool, a: Act) -> Option<doc.Transaction> {
     .Some(tr)
 }
 fn step_of(mut p: doc.Pool, root: doc.Node, c: Change) -> doc.Step {
+    if c.step_type == "markSet" { return .MarkSet([range_of(p, root, one) for one in c.steps]) }
+    if c.mark is .Some(_) { return .Mark(range_of(p, root, c)) }
     let at = [p.from_units(root, n) for n in [c.from, c.to, c.gap_from, c.gap_to]]
-    if c.mark is .Some(v) {
-        let mark = doc.Mark.from_json(v) ?? { assert false }
-        return .Mark(doc.MarkRange { from: at[0], to: at[1], mark, add: c.step_type == "addMark" })
-    }
     let slice = p.no_slice()
     if c.slice is .Some(v) {
         let content = p.fragment_from_json(v.get("content") ?? json.null()) ?? { assert false }
@@ -122,6 +121,10 @@ fn step_of(mut p: doc.Pool, root: doc.Node, c: Change) -> doc.Step {
     let inside = p.node_with(.Doc(.Page), slice.content)
     let insert = p.from_units(inside, c.insert + slice.open_start) - slice.open_start
     .ReplaceAround { from: at[0], to: at[1], gap_from: at[2], gap_to: at[3], slice, insert, structure: c.structure }
+}
+fn range_of(p: doc.Pool, root: doc.Node, c: Change) -> doc.MarkRange {
+    let mark = doc.Mark.from_json(c.mark ?? json.null()) ?? { assert false }
+    .{ from: p.from_units(root, c.from), to: p.from_units(root, c.to), mark, add: c.step_type == "addMark" }
 }
 fn depth_in(v: json.Value, key: str) -> u64 { if v.get(key) is .Some(n) { (n.as_f64() ?? 0.0).to_u64() } else { 0 } }
 

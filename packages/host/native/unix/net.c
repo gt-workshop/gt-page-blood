@@ -58,6 +58,7 @@ struct net {
   struct request *requests;
   struct text proxies, trusted;
   uint64_t idle_ms, idle_since;  // how long connections are kept when nobody asks, and when the last request ended
+  uint64_t fresh_ms;  // how long one may have been idle for a request that is sent only once
   bool has_news, is_over;
 };
 struct request {
@@ -190,7 +191,9 @@ static void begin(struct net *net, struct request *r) {
   curl_easy_setopt(easy, CURLOPT_SSLVERSION, (long)CURL_SSLVERSION_TLSv1_2);
   curl_easy_setopt(easy, CURLOPT_BUFFERSIZE, 65536L);
   curl_easy_setopt(easy, CURLOPT_TCP_KEEPALIVE, 1L);
-  curl_easy_setopt(easy, CURLOPT_MAXAGE_CONN, (long)(net->idle_ms / 1000));
+  // libcurl counts whole seconds, and takes a connection that was idle for as many.
+  uint64_t idle_ms = is_once(method) ? net->fresh_ms : net->idle_ms;
+  curl_easy_setopt(easy, CURLOPT_MAXAGE_CONN, (long)((idle_ms - 1) / 1000));
   curl_easy_setopt(easy, CURLOPT_SUPPRESS_CONNECT_HEADERS, 1L);
   // A lookup of a name can't be stopped. It is left to end by itself, so that nobody else waits for it.
   curl_easy_setopt(easy, CURLOPT_QUICK_EXIT, 1L);
@@ -264,9 +267,9 @@ static void work(struct net *net, bool is_idle) {
 
 // What Blood calls. Numbers stand for what was made here, and nobody else has them.
 
-uint64_t gt_net_new(const uint8_t *proxies, size_t proxies_size, const uint8_t *trusted, size_t trusted_size, uint32_t idle_ms) {
+uint64_t gt_net_new(const uint8_t *proxies, size_t proxies_size, const uint8_t *trusted, size_t trusted_size, uint32_t idle_ms, uint32_t fresh_ms) {
   struct net *net = kept(calloc(1, sizeof *net));
-  net->idle_ms = idle_ms;
+  net->idle_ms = idle_ms, net->fresh_ms = fresh_ms;
   pthread_mutex_init(&net->lock, NULL);
   pthread_cond_init(&net->rouse, NULL);
   add(&net->proxies, proxies, proxies_size);
