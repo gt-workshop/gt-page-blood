@@ -79,11 +79,11 @@ const formatsOf = (content) =>
 export class NotPlayed extends Error {}
 
 /**
- * `open` opens the window again, with what is stored by then, and at an address if it gets one. `keep` gets what a capture
- * shows. `world` is around it.
+ * `open` opens the window again in a size, with what is stored by then, and at an address if it gets one. `keep` gets what a
+ * capture shows. `world` is around it, and `size` is how wide and high the window is at first.
  */
-export function person({ open, keep, world }) {
-  let window = open();
+export function person({ open, keep, world, size }) {
+  let window = open(size);
   let mouse = { x: -1, y: -1 };
   let held = 0;
   /** Other keys that are held down. */
@@ -139,6 +139,15 @@ export function person({ open, keep, world }) {
 
   const center = ([x, y, w, h], at) =>
     at ? { x: x + at.x, y: y + at.y } : { x: x + w / 2, y: y + h / 2 };
+  /** The part of something that is in the window. Somebody who clicks on it in a browser clicks in the middle of that. */
+  const inWindow = ([x, y, w, h]) => {
+    const [left, top] = [Math.max(x, 0), Math.max(y, 0)];
+    const [right, bottom] = [
+      Math.min(x + w, size[0]),
+      Math.min(y + h, size[1]),
+    ];
+    return [left, top, right - left, bottom - top];
+  };
   const place = async (target) => {
     if (Array.isArray(target))
       return center(await reach(...target), target[2]?.at);
@@ -248,10 +257,8 @@ export function person({ open, keep, world }) {
 
   const steps = {
     async click(role, name, options = {}) {
-      await press(
-        center(await reach(role, name, options), options.at),
-        options
-      );
+      const at = await reach(role, name, options);
+      await press(center(options.at ? at : inWindow(at), options.at), options);
       await after(options);
     },
     async clickText(text, options = {}) {
@@ -388,7 +395,8 @@ export function person({ open, keep, world }) {
       await after(options);
     },
     async resize(width, height, options) {
-      await window.ask({ size: [width, height] });
+      size = [width, height];
+      await window.ask({ size });
       await after(options);
     },
     /** Scrolls elements so far, see ./random.mjs. */
@@ -438,13 +446,13 @@ export function person({ open, keep, world }) {
     async restart(options) {
       await window.close();
       world.computer.start();
-      window = open();
+      window = open(size);
       await after(options);
     },
     /** The app only has one other address, which is its safe mode. */
     async go(address, options) {
       await window.close();
-      window = open(address);
+      window = open(size, address);
       await after(options);
     },
     bring: (...files) => world.bring(files),

@@ -189,7 +189,8 @@ export const scenes = [
     name: 'the marked words of a note fade',
     stored: { documents: mixed() },
     async play({ click, wait, capture }) {
-      await click('article', undefined, { nth: 0, time: 0 });
+      const notes = { in: ['region', 'Suggestions'] };
+      await click('article', undefined, { ...notes, nth: 0, time: 0 });
       await capture('marked');
       await wait(2600);
       await capture('a little less');
