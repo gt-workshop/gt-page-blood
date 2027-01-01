@@ -34,8 +34,8 @@ const SAME = `
   </dialog>
   <button aria-controls="menu-file">File</button>
   <div class="menu" id="menu-file" inert></div>
-  <button aria-controls="menu-edit">Edit</button>
-  <div class="menu" id="menu-edit"><button>Undo</button></div>
+  <button aria-controls="menu-(edit)">Edit</button>
+  <div class="menu" id="menu-(edit)"><button>Undo</button></div>
   <img src="/assets/gt-logo-Ot7-sFdi.svg"><svg></svg>
   <iframe class="custom-frame" srcdoc="&lt;p>"></iframe>
   <main id="main">Text</main>`;
@@ -62,7 +62,7 @@ const CHANGES = {
   ],
   'a button opens the other menu': [
     (html) =>
-      html.replace('aria-controls="menu-edit"', 'aria-controls="menu-file"'),
+      html.replace('aria-controls="menu-(edit)"', 'aria-controls="menu-file"'),
     [
       '- button … aria-controls="div.menu"',
       '+ button … aria-controls="div.menu inert"',

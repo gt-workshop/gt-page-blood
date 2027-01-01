@@ -320,6 +320,10 @@ const isLeftBehind = async ({ page }) =>
   !(await page.evaluate(wasClicked)) &&
   page.evaluate(() => Boolean(document.activeElement?.isContentEditable));
 
+/** Whether a button is at this point. Runs in the page. */
+const isOnButton = ({ x, y }) =>
+  Boolean(document.elementFromPoint(x, y)?.closest('button'));
+
 /** Whether a space or Enter would press the button for a divider then, see `clickOne`. */
 const isOnDivider = async ({ page }) =>
   !(await page.evaluate(wasClicked)) &&
@@ -400,12 +404,19 @@ export const pasting = (content, options) => async (person) => {
   if (await isOnNote(person)) return 'not from a note';
   await person.paste(content, options);
 };
-/** Clicks at a place in the text, if there is any. */
+/**
+ * Clicks at a place in the text, if there is any. The name of a component opens a dialog there. What a second click would
+ * meet depends on how long the original needs to load it.
+ */
 export const clicking = (spot, options) => async (person) => {
   const point = await placeOf(person, spot);
   if (!point) return;
-  await person.clickAt(point.x, point.y, options);
+  const isOnce =
+    options.times > 1 && (await person.page.evaluate(isOnButton, point));
+  const how = isOnce ? { ...options, times: 1 } : options;
+  await person.clickAt(point.x, point.y, how);
   await person.page.evaluate(noteClick);
+  return isOnce ? 'only once at a button' : undefined;
 };
 /** Clicks one of the elements that `among` gives. */
 export const clickingOne = (among, part, time) => async (person) =>

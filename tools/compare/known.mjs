@@ -10,6 +10,7 @@ const signed = (said) => [
 const BAR =
   /^\s+[-+] section\.linkbar … style="left: (?<left>[\d.]+)px; top: (?<top>[\d.]+)px/;
 const NOTE = /^\s+- .*\barticle\.(?:[\w-]+\.)*note\b/;
+const LINK = /^\s+- (?:a href="https?:|link ")/;
 const SIZE = [
   /^\s+[-+] (?:button|input|combobox) .*"(?:(?:Increase|Decrease) f|F)ont size"/,
   /^\s+[-+] (?:button … (?:disabled|\(nothing\))|StaticText "[\d.]+"|… 1 more lines)$/,
@@ -21,6 +22,8 @@ const SCROLLED =
 const isOnlyScrolled = (lines) =>
   lines.some((line) => line.includes('(scrolled)=')) &&
   lines.every((line) => SCROLLED.test(line));
+const isOnNote = (one) => /^a note|^anything: "[^"“]+[a-z]“/.test(one);
+const isInText = (one) => /^(?:click|drag from|the menu at) /.test(one);
 /** As many pixels as two cursors have at most, one where it was and one where it is. */
 const CURSORS = 300;
 const PICTURE = /^\s*picture +(?<count>\d+)/m;
@@ -31,10 +34,13 @@ const PICTURE = /^\s*picture +(?<count>\d+)/m;
  */
 const KNOWN = [
   {
+    // A second click at the same point meets something else then.
     why: 'When no note is chosen any more, all go back to their places. In the original, Chrome scrolls after the lower edge of the text then, which moves down with them, and the text jumps.',
     fits: ({ lines, did }) =>
-      did.some((one) => /^a note|^anything: "[^"“]+[a-z]“/.test(one)) &&
-      isOnlyScrolled(lines),
+      did.some(isOnNote) &&
+      (did.at(-1).startsWith('click twice ')
+        ? lines.some((line) => line.includes('(scrolled)='))
+        : isOnlyScrolled(lines)),
   },
   {
     why: 'The browser scrolls by itself while somebody drags something to an edge, on the real clock.',
@@ -47,14 +53,21 @@ const KNOWN = [
       parts.join() === 'picture' &&
       count < CURSORS &&
       /Undo|Redo|Mod\+(?:Shift\+)?z/.test(did.at(-1)) &&
-      !did.some((one) => /^(?:click|drag from|the menu at) /.test(one)),
+      !did.some(isInText),
+  },
+  {
+    why: 'Nobody has clicked into the text, so Chrome’s cursor is in front of the first line in the original. An arrow key moves it into the line, which the browser then shows with the room that a title asks for.',
+    fits: ({ lines, did }) =>
+      did.at(-1)?.startsWith('press Arrow') &&
+      !did.some(isInText) &&
+      isOnlyScrolled(lines),
   },
   {
     why: 'Behind a component in a line, the original makes a link of the wrong letters when somebody types an address, because it doesn’t count the edges of the component.',
     fits: ({ scene, lines, did }) =>
       JSON.stringify(scene.blocks ?? []).includes('"mdx_span"') &&
-      did.slice(-2).some((one) => /^type .*https:/.test(one)) &&
-      lines.some((line) => /^\s+- a href="https:/.test(line)),
+      did.slice(-2).some((one) => /^type ".*\s/.test(one)) &&
+      lines.some((line) => LINK.test(line)),
   },
   {
     why: 'The bar of a link may stand up to a pixel beside its place, so it stays where it first was on its way there. The original measures once more on that way.',
