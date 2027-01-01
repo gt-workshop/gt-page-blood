@@ -8,7 +8,7 @@ pub fn Layout.spot_at(l: Layout, x: f64, y: f64) -> Spot {
 /// The same when only the lines from `first` to `end` count, or nothing when nobody can be in any of them. Between two lines
 /// it is the start of the lower one.
 pub fn Layout.spot_among(l: Layout, first: u64, end: u64, x: f64, y: f64) -> Option<Spot> {
-    if l.text_at(x, y) is .Some((n, k)) { return .Some(l.spot_in_piece(l.pieces_of(l.lines[n]), k, x)) }
+    if l.piece_at_point(x, y) is .Some((n, k)) { return .Some(l.spot_in_hit(l.lines[n], k, x, y)) }
     if first >= end { return .None }
     let (low, high) = (first, end)
     while low + 1 < high {
@@ -23,6 +23,15 @@ pub fn Layout.spot_among(l: Layout, first: u64, end: u64, x: f64, y: f64) -> Opt
         if !l.is_passed(n) { return .Some(l.end_of_line(n, false)) }
     }
     .None
+}
+/// The place in a piece at a point. A box can also be at a point that is beside its line by a part of a pixel, and that is
+/// before it or behind it.
+priv fn Layout.spot_in_hit(l: Layout, line: Line, k: u64, x: f64, y: f64) -> Spot {
+    let pieces = l.pieces_of(line)
+    let p = pieces[k]
+    if p.kind is .Box && y < line.top { return Spot { at: p.from } }
+    if p.kind is .Box && y >= line.top + line.height { return Spot { at: p.to, side: .Before } }
+    l.spot_in_piece(pieces, k, x)
 }
 /// Whether Chrome passes a line, because there is only an empty span in it.
 priv fn Layout.is_passed(l: Layout, n: u64) -> bool { l.lines[n].piece_count == 0 && !l.frames_of(n).is_empty() }
@@ -89,18 +98,24 @@ fn Layout.ends_from(l: Layout, p: Piece, x: i64) -> (i64, i64) {
     if l.content.rules.is_right_to_left { (x + 64 - right, x + 64 - left) } else { (left - x, right - x) }
 }
 
-/// The line and the piece whose letters are at a point. Letters can be higher than their lines. Chrome begins with what is
-/// painted last, and looks no further once it finds a line that is there. It takes the text that it finds first, and then
-/// the first piece of the same text that is at the point too.
-priv fn Layout.text_at(l: Layout, x: f64, y: f64) -> Option<(u64, u64)> {
+/// The line and the piece that are at a point: letters, which can be higher than their lines, or a box that has a part of
+/// the pixel there. Chrome begins with what is painted last, and looks no further once it finds a line that is there. It
+/// takes the text that it finds first, and then the first piece of the same text that is at the point too.
+priv fn Layout.piece_at_point(l: Layout, x: f64, y: f64) -> Option<(u64, u64)> {
     let scale = l.content.rules.scale
     let (at_x, at_y) = (x * scale, y * scale)
     for i in 0..l.lines.len() {
         let n = l.lines.len() - 1 - i
         let line = l.lines[n]
-        for k in 0..line.piece_count.to_u64() {
-            let p = l.pieces[(line.first_piece + line.piece_count).to_u64() - 1 - k]
-            if p.kind is .Box | .Dots { continue }
+        for j in 0..line.piece_count.to_u64() {
+            let k = line.piece_count.to_u64() - 1 - j
+            let p = l.pieces[line.first_piece.to_u64() + k]
+            if p.kind is .Dots || l.is_alone(p) { continue }
+            if p.kind is .Box {
+                let is_here = l.whole_rect(line, p).has_pixel(std.f64.floor(at_x) / scale, std.f64.floor(at_y) / scale, 1.0 / scale)
+                if is_here { return .Some((n, k)) }
+                continue
+            }
             let r = l.letters_at(line, p.span, p.drop)
             let (top, bottom) = (std.f64.round(r.top * scale), std.f64.round((r.top + r.height) * scale))
             let (left, right) = (std.f64.round(p.left * scale), std.f64.round((p.left + p.width) * scale))
