@@ -24,10 +24,15 @@ const run = (...args) =>
     stdio: ['ignore', 'ignore', 'inherit'],
   });
 
-/** Gives the paths of both. Blood builds again only what has changed. */
+/** Where both are. */
+export const places = {
+  program: join(folder, 'trial'),
+  resources: join(folder, 'resources'),
+};
+
+/** Makes both, and gives their places. Blood builds again only what has changed. */
 export async function buildProgram() {
-  const program = join(folder, 'trial');
-  const resources = join(folder, 'resources');
+  const { program, resources } = places;
   rmSync(resources, { recursive: true, force: true });
   mkdirSync(resources, { recursive: true });
   for (const file of globSync('{gt-logo,landscape}.svg', { cwd: publicFiles }))
@@ -42,5 +47,5 @@ export async function buildProgram() {
     ...['blood', 'build', 'page.native.trial.main'],
     ...['--release', '-o', program]
   );
-  return { program, resources };
+  return places;
 }

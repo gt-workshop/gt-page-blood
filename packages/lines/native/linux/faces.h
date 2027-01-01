@@ -12,6 +12,8 @@ typedef struct Font {
   // 0 if it is as the file has it.
   uint32_t weight;
   FT_Face letters;
+  // Whether its letters are pictures, as those of most fonts for emoji are. They are as wide as in the size that they are drawn in.
+  bool is_pictures;
   hb_face_t *tables;
   // Tells how wide letters are, in units of the font.
   hb_font_t *units;

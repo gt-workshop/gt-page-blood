@@ -9,11 +9,17 @@ export function path(around, node, offset) {
     steps.unshift([...at.parentNode.childNodes].indexOf(at));
   return steps.join('/');
 }
-/** The selection of the page as two ways. */
-export function selected(around) {
+/** The selection of the page as two ways. With `isLoose`, a place right behind a text is the end of that text. */
+export function selected(around, isLoose) {
   const { anchorNode, anchorOffset, focusNode, focusOffset } =
     document.getSelection();
-  return `${path(around, anchorNode, anchorOffset)} to ${path(around, focusNode, focusOffset)}`;
+  const way = (node, offset) => {
+    const before = isLoose ? node?.childNodes[offset - 1] : null;
+    return before?.nodeType === Node.TEXT_NODE
+      ? path(around, before, before.length)
+      : path(around, node, offset);
+  };
+  return `${way(anchorNode, anchorOffset)} to ${way(focusNode, focusOffset)}`;
 }
 /** The node in an element with a number, when they are counted from the start. */
 export function nodeIn(around, index) {
