@@ -1,8 +1,9 @@
 /// Finds the patterns that start with `.*` or `.+`.
 ///
 /// Where such a run can't match at the start of a search, it can't match later in the line either, so Oniguruma doesn't try.
-/// It doesn't ask what is in front of the dot, though: it never finds `(?<=:).*` inside of a line. Only in a long line,
-/// which it searches in another way, it sees a test of what is behind.
+/// It doesn't ask what is in front of the dot, though: it never finds `(?<=:).*` inside of a line. In a long line, which it
+/// searches in another way, it looks for most of these everywhere. Ours does so for a test of what is behind, because no
+/// grammar has another one there that could be right later in the line.
 namespace highlight.regex
 
 /// Where a pattern is looked for after the start of a search.
@@ -17,33 +18,35 @@ enum Reach {
 
 fn Pattern.reach(p: Pattern) -> Reach {
     let whole = p.tree.members[0]
-    if !p.starts_with_dots(whole, true) { return .Everywhere }
+    if !p.starts_with_dots(whole, true, 3) { return .Everywhere }
     if p.starts_behind(whole) { .EndOfShort } else { .End }
 }
 
-/// Whether a part starts with such a run. `first` says that nothing before it takes a character.
-priv fn Pattern.starts_with_dots(p: Pattern, id: u32, first: bool) -> bool {
+/// Whether a part starts with such a run. `first` says that nothing before it takes a character, and `depth` how many calls
+/// it may go into.
+priv fn Pattern.starts_with_dots(p: Pattern, id: u32, first: bool, depth: u32) -> bool {
     let n = p.tree.at(id)
     match n.kind {
         .List => {
             let still = first
             for i in n.from..n.to {
-                if p.starts_with_dots(p.tree.part(i), still) { return true }
+                if p.starts_with_dots(p.tree.part(i), still, depth) { return true }
                 still = still && p.length(p.tree.part(i), 3).1 == 0
                 if !still { return false }
             }
             false
         }
         .Either => {
-            for i in n.from..n.to { if !p.starts_with_dots(p.tree.part(i), first) { return false } }
+            for i in n.from..n.to { if !p.starts_with_dots(p.tree.part(i), first, depth) { return false } }
             true
         }
-        .Group => !p.tree.groups.contains(n.value) && p.starts_with_dots(p.tree.only(n), first)
-        .Atomic => p.starts_with_dots(p.tree.only(n), first)
+        .Group => !p.tree.groups.contains(n.value) && p.starts_with_dots(p.tree.only(n), first, depth)
+        .Atomic => p.starts_with_dots(p.tree.only(n), first, depth)
+        .Call => depth > 0 && p.starts_with_dots(p.tree.members[n.value.to_u64()], first, depth - 1)
         .Repeat | .Lazy => {
             let part = p.tree.at(p.tree.only(n))
             let run = n.kind == .Repeat && n.high == NONE && part.kind == .Set && part.value == ANY && part.low == 1
-            first && run || n.low > 0 && p.starts_with_dots(p.tree.only(n), first)
+            first && run || n.low > 0 && p.starts_with_dots(p.tree.only(n), first, depth)
         }
         _ => false
     }

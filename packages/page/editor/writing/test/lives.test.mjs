@@ -9,10 +9,12 @@ import { Life } from './life.mjs';
 
 /** With TIMES there are more of them. */
 const LIVES = 12 * Number(process.env.TIMES ?? 1);
+/** So many at most, while something hasn't come up often enough. Much of it is in few lives, but then often. */
+const MOST = 5 * LIVES;
 const STEPS = 40;
 /** How often both get a turn after something happened. */
 const TURNS = 4;
-/** What has to come up, and how often at least. It's about ten times as often. */
+/** What has to come up, and how often at least. It's usually about ten times as often. */
 const LEAST = {
   note: 70,
   'match-link': 10,
@@ -32,11 +34,14 @@ test('both show the same beside the same document', async (t) => {
     for (const what in seen)
       if (html.includes(`class="${what}`)) seen[what] += 1;
   };
-  for (let i = 0; i < LIVES; i++) {
+  const missing = () =>
+    Object.entries(LEAST).filter(([what, least]) => seen[what] < least);
+  let lives = 0;
+  for (; lives < LIVES || (lives < MOST && missing().length); lives++) {
     time.clear();
     const own = seedNow();
     // In a document with many findings, each fix needs a click.
-    const life = new Life(time, count, i % 4 === 3);
+    const life = new Life(time, count, lives % 4 === 3);
     try {
       for (let n = 0; n < STEPS; n++) await life.step();
     } catch (problem) {
@@ -45,9 +50,8 @@ test('both show the same beside the same document', async (t) => {
     }
     life.close();
   }
-  for (const [what, least] of Object.entries(LEAST))
-    assert.ok(seen[what] >= least, `${what}: ${seen[what]}`);
+  assert.deepEqual(missing(), [], JSON.stringify(seen));
   t.diagnostic(
-    `seed ${seed}: ${LIVES} lives with ${LIVES * STEPS} steps, ${JSON.stringify(seen)}`
+    `seed ${seed}: ${lives} lives with ${lives * STEPS} steps, ${JSON.stringify(seen)}`
   );
 });
