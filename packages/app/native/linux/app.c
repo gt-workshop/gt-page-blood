@@ -56,7 +56,7 @@ void gt_app_suggest(uint64_t window, const uint8_t *text, size_t size, double x,
 int32_t gt_app_said(uint64_t window) { return (void)window, 0; }
 bool gt_app_withdraw(uint64_t window) { return (void)window, true; }
 
-// Programs draw these themselves here.
+// Our window shows by itself what there is to say about what is below the pointer. See `Screen.show_tips`.
 void gt_app_hint(uint64_t window, const uint8_t *text, size_t size) { (void)window, (void)text, (void)size; }
 
 void gt_app_wake(void) { blood_linux_wake_ui(); }
