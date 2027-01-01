@@ -2,6 +2,7 @@
 //
 //   pnpm bench:app                             builds both, and measures each five times
 //   pnpm bench:app --runs 9 --check            fails if ours is over a limit
+//   pnpm bench:desktop                         builds our app for this computer, and measures that
 //   node tools/bench/run.mjs --only ours       what is built already, and only ours
 //   node tools/bench/run.mjs --json            all numbers
 //
@@ -23,7 +24,7 @@ const { values } = parseArgs({
 });
 const runs = Number(values.runs);
 assert.ok(Number.isSafeInteger(runs) && runs > 0, 'Say how often: --runs 5');
-const names = values.only ?? Object.keys(VERSIONS);
+const names = values.only ?? ['ours', 'original'];
 for (const name of names)
   assert.ok(VERSIONS[name], `Use --only ${Object.keys(VERSIONS).join(' or ')}`);
 
