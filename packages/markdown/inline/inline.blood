@@ -6,6 +6,7 @@ namespace markdown
 
 struct Inline {
     syntax: Syntax
+    mdx: bool
     /// The identifiers of the definitions and of the footnotes.
     links: Set<str>
     notes: Set<str>
@@ -61,6 +62,9 @@ priv enum What {
     Note
     /// `[x]` at the start of an item.
     Box(bool)
+    /// A tag of MDX, and JavaScript in braces.
+    Tag(Tag)
+    Script(str)
 }
 
 /// Starts to read the text from `from` to `to`, without the spaces after it.
@@ -84,15 +88,29 @@ priv fn Inline.begin(mut t: Inline, text: str, from: u64, to: u64) {
     t.addresses = Lookout {}
 }
 
-/// Reads a text into tokens. `boxed` says that it may start with a box.
-fn Inline.read(mut t: Inline, text: str, from: u64, to: u64, boxed: bool) {
-    t.begin(text, from, to)
-    let i = if boxed { t.box(text, from) } else { from }
+/// Reads the text of a passage into tokens.
+fn Inline.read(mut t: Inline, s: Stretch, source: str, p: Passage) -> () fails { SyntaxError } {
+    t.begin(s.text, p.from, p.to)
+    let i = if p.boxed { t.box(s.text, p.from) } else { p.from }
     while i < t.to {
-        let c = text.byte(i).to_u32()
-        i = if is_plain(c) { i + 1 } else { t.mark(text, i, c) }
+        let c = s.text.byte(i).to_u32()
+        i = if is_plain(c) { i + 1 } else if t.mdx && (c == '<' || c == '{') {
+            t.part(s, source, i, p.to) catch {
+                Stop { at, .. } => fail SyntaxError { at: if at == UNKNOWN { s.source(p.to) } else { at } }
+            }
+        } else { t.mark(s.text, i, c) }
     }
     t.pair(0, t.first_marker == '~')
+}
+
+/// Reads a tag or JavaScript in braces.
+priv fn Inline.part(mut t: Inline, s: Stretch, source: str, i: u64, to: u64) -> u64 fails { Stop } {
+    if s.text.byte(i) == '{' {
+        let code = read_code(s, source, i, to, .Any)?
+        return t.add(.Script(code.text), i, code.to)
+    }
+    let (tag, end) = read_tag(s, source, i, to)? ?? { return i + 1 }
+    t.add(.Tag(tag), i, end)
 }
 
 /// A character that never means anything.

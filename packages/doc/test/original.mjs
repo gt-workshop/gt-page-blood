@@ -17,6 +17,8 @@ export const lists = await library('prosemirror-schema-list');
 const beside = dirname(realpathSync(join(page, 'node_modules/prosemirror-state')));
 export const transform = await load(join(beside, 'prosemirror-transform/dist/index.js'));
 export const { schema } = await load(join(page, 'src/editor/schema.ts'));
+/** The app's own commands for the size of text. */
+export const fontSize = await load(join(page, 'src/editor/fontSize.ts'));
 
 /** The library for keys and its table of names, for what a browser says about itself. They read that when they load. */
 export async function loadKeymap(navigator) {
