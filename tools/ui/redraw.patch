@@ -1,0 +1,1059 @@
+diff --git a/ui/gt_page_changes.h b/ui/gt_page_changes.h
+new file mode 100644
+index 0000000..10f1f4d
+--- /dev/null
++++ b/ui/gt_page_changes.h
+@@ -0,0 +1,272 @@
++// GT Page: finds the parts of a picture that aren't as they were in the last one. A computer without a graphics card
++// draws every pixel with its processor, and a letter that somebody types must not cost the whole window there.
++//
++// The picture is divided into squares. Each has a number made of everything that touches it, in the order in which that
++// is drawn. A square looks as it did before when its number is the same.
++#ifndef GT_PAGE_CHANGES_H
++#define GT_PAGE_CHANGES_H
++
++#include <math.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++#include "ui_clips.h"
++
++enum {
++    GT_SQUARE = 32, // Pixels at each side.
++    GT_MOST_PARTS = 8, // Each one sends everything to be drawn again, so a few larger ones are faster than many.
++};
++
++// A part of the picture in pixels, without the column x1 and the row y1.
++typedef struct { uint32_t x0, y0, x1, y1; } GtPart;
++
++typedef struct {
++    uint64_t *now, *before; // A number for each square, row by row.
++    uint32_t columns, rows, width, height; // The last two in pixels.
++    float scale_x, scale_y; // Pixels to a point.
++    bool has_before; // Whether the picture shows what `before` says.
++} GtChanges;
++
++// What the shapes of a frame have in common.
++typedef struct {
++    GtChanges *changes;
++    const ClipRect *clips;
++    uint32_t clip_count;
++} GtFrame;
++
++static inline uint64_t gt_mixed(uint64_t a, uint64_t b) {
++    unsigned __int128 product = (unsigned __int128)(a ^ 0x9E3779B97F4A7C15u) * (b ^ 0xE7037ED1A0B428DBu);
++    return (uint64_t)product ^ (uint64_t)(product >> 64);
++}
++
++// The number of a thing whose size is a multiple of eight. `more` says what else its look depends on.
++static inline uint64_t gt_number(const void *thing, size_t size, uint64_t more) {
++    for (size_t i = 0; i < size; i += sizeof(uint64_t)) {
++        uint64_t part;
++        memcpy(&part, (const uint8_t *)thing + i, sizeof(part));
++        more = gt_mixed(more, part);
++    }
++    return more;
++}
++
++static inline float gt_from_half(const void *from) {
++    uint16_t bits;
++    memcpy(&bits, from, sizeof(bits));
++    int exponent = bits >> 10 & 31, fraction = bits & 1023;
++    float size = exponent ? ldexpf((float)(1024 + fraction), exponent - 25) : ldexpf((float)fraction, -24);
++    return bits >> 15 ? -size : size;
++}
++
++// Forgets the last picture, so that the next one is drawn as a whole.
++static inline void gt_changes_forget(GtChanges *c) { c->has_before = false; }
++
++static inline void gt_changes_free(GtChanges *c) {
++    free(c->now);
++    free(c->before);
++    *c = (GtChanges){ 0 };
++}
++
++// Starts a picture of this size in pixels and points. Everything in it depends on `look`. False when there is no memory.
++static inline bool gt_changes_begin(
++    GtChanges *c, uint32_t width, uint32_t height, float width_pt, float height_pt, uint64_t look
++) {
++    if (width != c->width || height != c->height || !c->now) {
++        gt_changes_free(c);
++        uint32_t columns = (width + GT_SQUARE - 1) / GT_SQUARE, rows = (height + GT_SQUARE - 1) / GT_SQUARE;
++        c->now = calloc((size_t)columns * rows, sizeof(uint64_t));
++        c->before = calloc((size_t)columns * rows, sizeof(uint64_t));
++        if (!c->now || !c->before) { gt_changes_free(c); return false; }
++        c->columns = columns; c->rows = rows; c->width = width; c->height = height;
++    }
++    c->scale_x = (float)width / width_pt;
++    c->scale_y = (float)height / height_pt;
++    for (size_t i = 0; i < (size_t)c->columns * c->rows; i++) c->now[i] = look;
++    return true;
++}
++
++// The square that a place in points is in, from 0 to `count`. What isn't a number is outside.
++static inline uint32_t gt_square_at(float at, float scale, float edge, uint32_t count) {
++    float square = floorf((at * scale + edge) / GT_SQUARE);
++    return !(square > 0.0f) ? 0u : square < (float)count ? (uint32_t)square : count;
++}
++
++static inline bool gt_is_clip(const ClipRect *clip) {
++    return clip->rect[0] != 0.0f || clip->rect[1] != 0.0f || clip->rect[2] != 0.0f || clip->rect[3] != 0.0f;
++}
++
++// Something with this number is drawn between these places in points, as far as `clip` lets it be seen.
++static inline void gt_add(const GtFrame *f, uint64_t number, float x0, float y0, float x1, float y1, const ClipRect *clip) {
++    GtChanges *c = f->changes;
++    if (clip && gt_is_clip(clip)) {
++        number = gt_number(clip, sizeof(*clip), number);
++        x0 = fmaxf(x0, clip->rect[0]);
++        y0 = fmaxf(y0, clip->rect[1]);
++        x1 = fminf(x1, clip->rect[0] + clip->rect[2]);
++        y1 = fminf(y1, clip->rect[1] + clip->rect[3]);
++    }
++    if (!(x1 > x0 && y1 > y0)) return;
++    // Two more pixels at each side, since places are rounded on the way to the picture.
++    uint32_t left = gt_square_at(x0, c->scale_x, -2.0f, c->columns), top = gt_square_at(y0, c->scale_y, -2.0f, c->rows);
++    uint32_t right = gt_square_at(x1, c->scale_x, 2.0f, c->columns - 1), bottom = gt_square_at(y1, c->scale_y, 2.0f, c->rows - 1);
++    for (uint32_t y = top; y <= bottom; y++) {
++        uint64_t *row = c->now + (size_t)y * c->columns;
++        for (uint32_t x = left; x <= right; x++) row[x] = gt_mixed(row[x], number);
++    }
++}
++
++// The clip of a slot, or none.
++static inline const ClipRect *gt_clip_at(const GtFrame *f, uint32_t slot) { return slot < f->clip_count ? &f->clips[slot] : NULL; }
++
++// How a rectangle that somebody draws is clipped: by a slot, which is taken out of its flags because another slot with
++// the same clip looks the same, or by a rectangle of its own.
++static inline ClipRect gt_take_clip(const GtFrame *f, uint32_t *flags, blood_f32x4 own) {
++    ClipRect clip = { 0 };
++    if (*flags & UI_FLAG_CLIP_INDEX) {
++        const ClipRect *found = gt_clip_at(f, *flags >> 16);
++        if (found) clip = *found;
++        *flags &= 0xFFFFu;
++    } else clip.rect = own;
++    return clip;
++}
++
++static inline void gt_add_quads(const GtFrame *f, const QuadInst *quads, uint32_t count) {
++    for (uint32_t i = 0; i < count; i++) {
++        QuadInst q = quads[i];
++        ClipRect clip = gt_take_clip(f, &q.flags, q.clip);
++        // As much as the shaders draw around it, for its shadow or its soft edge.
++        float blur = gt_from_half(&q.shadow), down = gt_from_half((const uint8_t *)&q.shadow + 2);
++        float more = q.kind == 0 && blur > 0.01f ? blur * 2.4f + fabsf(down) + 2.0f : 1.5f;
++        gt_add(
++            f, gt_number(&q, sizeof(q), 1), q.rect[0] - more, q.rect[1] - more,
++            q.rect[0] + q.rect[2] + more, q.rect[1] + q.rect[3] + more, &clip
++        );
++    }
++}
++
++static inline void gt_add_tris(const GtFrame *f, const TriInst *tris, uint32_t count) {
++    for (uint32_t i = 0; i < count; i++) {
++        TriInst t = tris[i];
++        const ClipRect *clip = t.meta[0] == UI_NO_CLIP ? NULL : gt_clip_at(f, t.meta[0] & 0xFFFFu);
++        t.meta[0] = 0;
++        float x0 = fminf(t.a[0], fminf(t.b[0], t.c[0])), y0 = fminf(t.a[1], fminf(t.b[1], t.c[1]));
++        float x1 = fmaxf(t.a[0], fmaxf(t.b[0], t.c[0])), y1 = fmaxf(t.a[1], fmaxf(t.b[1], t.c[1]));
++        const float more = 1.5f; // As much as the shaders draw around it, for its soft edge.
++        gt_add(f, gt_number(&t, sizeof(t), 2), x0 - more, y0 - more, x1 + more, y1 + more, clip);
++    }
++}
++
++// `age` is another number each time that somebody puts something else into the picture that is drawn here.
++static inline void gt_add_image(const GtFrame *f, ImageInst m, uint64_t age) {
++    ClipRect clip = gt_take_clip(f, &m.flags, m.clip);
++    gt_add(
++        f, gt_number(&m, sizeof(m), gt_mixed(3, age)), m.rect[0], m.rect[1],
++        m.rect[0] + m.rect[2], m.rect[1] + m.rect[3], &clip
++    );
++}
++
++static inline void gt_add_strokes(const GtFrame *f, const StrokeInst *strokes, uint32_t count) {
++    for (uint32_t i = 0; i < count; i++) {
++        StrokeInst s = strokes[i];
++        const ClipRect *clip = gt_clip_at(f, s.meta[0]);
++        s.meta[0] = 0;
++        float x0 = s.ctrl[0], y0 = s.ctrl[1], x1 = x0, y1 = y0, more = s.end_w[2] + 2.0f;
++        if (s.meta[3] == 2) more += s.end_w[0]; // A part of a circle, with its radius.
++        else {
++            x0 = fminf(x0, fminf(s.ctrl[2], s.end_w[0])); y0 = fminf(y0, fminf(s.ctrl[3], s.end_w[1]));
++            x1 = fmaxf(x1, fmaxf(s.ctrl[2], s.end_w[0])); y1 = fmaxf(y1, fmaxf(s.ctrl[3], s.end_w[1]));
++        }
++        gt_add(f, gt_number(&s, sizeof(s), 4), x0 - more, y0 - more, x1 + more, y1 + more, clip);
++    }
++}
++
++// Letters of one layer and one band. `place` says which ones, since the letters don't know it, and how often the letters'
++// own pictures have begun anew. A bit in each of `marks` says more about how a letter is drawn.
++static inline void gt_add_glyphs(
++    const GtFrame *f, const GlyphInst *glyphs, uint32_t first, uint32_t count, float scale, uint64_t place,
++    const uint32_t *marks, const uint32_t *more_marks
++) {
++    for (uint32_t i = first; i < first + count; i++) {
++        GlyphInst g = glyphs[i];
++        const ClipRect *clip = gt_clip_at(f, g.clip_ix & 0xFFFFu);
++        g.clip_ix &= 0xFFFF0000u;
++        uint64_t bits = (marks ? marks[i >> 5] >> (i & 31) & 1u : 0u) | (more_marks ? (more_marks[i >> 5] >> (i & 31) & 1u) << 1 : 0u);
++        float width = gt_from_half(&g.size), height = gt_from_half((const uint8_t *)&g.size + 2);
++        gt_add(
++            f, gt_number(&g, sizeof(g), gt_mixed(place, 5 + bits)), g.pos[0] / scale, g.pos[1] / scale,
++            (g.pos[0] + width + 1.0f) / scale, (g.pos[1] + height + 1.0f) / scale, clip
++        );
++    }
++}
++
++static inline uint64_t gt_area(GtPart p) { return (uint64_t)(p.x1 - p.x0) * (p.y1 - p.y0); }
++
++static inline GtPart gt_both(GtPart a, GtPart b) {
++    return (GtPart){
++        a.x0 < b.x0 ? a.x0 : b.x0, a.y0 < b.y0 ? a.y0 : b.y0, a.x1 > b.x1 ? a.x1 : b.x1, a.y1 > b.y1 ? a.y1 : b.y1,
++    };
++}
++
++// Makes one of the two parts that lie best together.
++static inline void gt_join_two(GtPart *parts, uint32_t *count) {
++    uint32_t one = 0, other = 1;
++    int64_t least = INT64_MAX;
++    for (uint32_t i = 0; i < *count; i++) {
++        for (uint32_t j = i + 1; j < *count; j++) {
++            int64_t cost = (int64_t)gt_area(gt_both(parts[i], parts[j])) - (int64_t)gt_area(parts[i]) - (int64_t)gt_area(parts[j]);
++            if (cost < least) { least = cost; one = i; other = j; }
++        }
++    }
++    parts[one] = gt_both(parts[one], parts[other]);
++    parts[other] = parts[--*count];
++}
++
++// The parts that have to be drawn again, as squares.
++static inline uint32_t gt_changed_squares(const GtChanges *c, GtPart parts[GT_MOST_PARTS + 1]) {
++    uint32_t count = 0;
++    for (uint32_t y = 0; y < c->rows; y++) {
++        const uint64_t *now = c->now + (size_t)y * c->columns, *before = c->before + (size_t)y * c->columns;
++        for (uint32_t x = 0; x < c->columns; x++) {
++            if (now[x] == before[x]) continue;
++            uint32_t start = x;
++            while (x < c->columns && now[x] != before[x]) x++;
++            GtPart part = { start, y, x, y + 1 };
++            uint32_t above = 0;
++            while (above < count && !(parts[above].y1 == y && parts[above].x0 == start && parts[above].x1 == x)) above++;
++            if (above < count) { parts[above].y1++; continue; }
++            parts[count++] = part;
++            if (count > GT_MOST_PARTS) gt_join_two(parts, &count);
++        }
++    }
++    return count;
++}
++
++// The parts in pixels, and how many there are. One that is as large as the picture means that all of it has to be drawn.
++static inline uint32_t gt_changes_end(const GtChanges *c, GtPart parts[GT_MOST_PARTS + 1]) {
++    uint64_t area = 0;
++    uint32_t count = c->has_before ? gt_changed_squares(c, parts) : 0;
++    for (uint32_t i = 0; i < count; i++) area += gt_area(parts[i]);
++    if (!c->has_before || area * 2 > (uint64_t)c->columns * c->rows) {
++        parts[0] = (GtPart){ 0, 0, c->width, c->height };
++        return 1;
++    }
++    for (uint32_t i = 0; i < count; i++) {
++        GtPart *p = &parts[i];
++        p->x0 *= GT_SQUARE; p->y0 *= GT_SQUARE; p->x1 *= GT_SQUARE; p->y1 *= GT_SQUARE;
++        if (p->x1 > c->width) p->x1 = c->width;
++        if (p->y1 > c->height) p->y1 = c->height;
++    }
++    return count;
++}
++
++static inline bool gt_is_whole(const GtChanges *c, GtPart p) { return p.x0 == 0 && p.y0 == 0 && p.x1 == c->width && p.y1 == c->height; }
++
++// The picture shows now what was added.
++static inline void gt_changes_drawn(GtChanges *c) {
++    uint64_t *now = c->now;
++    c->now = c->before;
++    c->before = now;
++    c->has_before = true;
++}
++
++#endif
+diff --git a/ui/linux/shaders.wgsl.inc b/ui/linux/shaders.wgsl.inc
+index 58c3ce6..104a2d1 100644
+--- a/ui/linux/shaders.wgsl.inc
++++ b/ui/linux/shaders.wgsl.inc
+@@ -242,6 +242,8 @@ struct QuadVOut {
+     @builtin(position) pos: vec4<f32>,
+     @location(0) pt: vec2<f32>,
+     @location(1) @interpolate(flat) iid: u32,
++    @location(2) @interpolate(flat) fill: vec4<f32>, // GT Page: worked out once, and not for each pixel.
++    @location(3) @interpolate(flat) ink: vec4<f32>,
+ }
+ 
+ @vertex
+@@ -260,13 +262,15 @@ fn quad_vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
+     out.pt = corners[vid];
+     out.pos = to_ndc(out.pt);
+     out.iid = iid;
++    out.fill = css(f16x4(q.fill)); // GT Page
++    out.ink = css(f16x4(q.second_ink));
+     return out;
+ }
+ 
+ @fragment
+ fn quad_fs(in: QuadVOut) -> @location(0) vec4<f32> {
+     let q = quads[in.iid];
+-    let fill = css(f16x4(q.fill)); // GT Page
++    let fill = in.fill; // GT Page
+     let aa = 0.5 / max(u.scale, 1.0);
+     let pt = frag_pt(in.pos.xy);
+     var clip_cov = 1.0;
+@@ -314,7 +318,7 @@ fn quad_fs(in: QuadVOut) -> @location(0) vec4<f32> {
+         if (fill_cov <= 0.0005) { discard; }
+         let rim = f16x4(q.border);
+         let lit = f16x4(q.shadow);
+-        let rim_ink = css(f16x4(q.second_ink)); // GT Page
++        let rim_ink = in.ink; // GT Page
+         let pill = q.kind == 3u;
+         // A C-infinity smooth two-sided outward normal inside the rounded rect (max_rad prevents midline steps on asymmetric radii).
+         let k = min(vec2<f32>(max(max_rad * 1.25, 12.0)), max(half_sz * 0.85, vec2<f32>(2.0)));
+@@ -370,7 +374,7 @@ fn quad_fs(in: QuadVOut) -> @location(0) vec4<f32> {
+         let tx = clamp((pt.x - q.rect.x) / max(q.rect.z, 1.0), 0.0, 1.0);
+         let ty = clamp((pt.y - q.rect.y) / max(q.rect.w, 1.0), 0.0, 1.0);
+         let t = select(tx, ty, gsh.x > 0.5);
+-        let grad = mix(fill, css(f16x4(q.second_ink)), t); // GT Page
++        let grad = mix(fill, in.ink, t); // GT Page
+         var ra = 0.0;
+         if (gb.x > 0.01 && gsh.y > 0.001) {
+             let ring = clamp(fill_cov - clamp(0.5 - (d + gb.x) / (2.0 * aa), 0.0, 1.0), 0.0, 1.0);
+@@ -392,7 +396,7 @@ fn quad_fs(in: QuadVOut) -> @location(0) vec4<f32> {
+     //    shadow so outer AA is never double-counted and translucent fills stay unshadowed.
+     var bc = vec4<f32>(0.0);
+     let bw = f16x4(q.border).x;
+-    let ink = css(f16x4(q.second_ink)); // GT Page
++    let ink = in.ink; // GT Page
+     if (bw > 0.01 && ink.w > 0.001) {
+         let inner_cov = clamp(0.5 - (d + bw) / (2.0 * aa), 0.0, 1.0);
+         bc = ink * clamp(fill_cov - inner_cov, 0.0, 1.0);
+@@ -439,6 +443,38 @@ fn vibrancy_fs(in: QuadVOut) -> @location(0) vec4<f32> {
+     return vec4<f32>(0.0, 0.0, 0.0, fill_cov);
+ }
+ 
++// GT Page: most of a page is rectangles of one color, without a round corner, a border or a shadow. They get a shader that
++// asks for nothing else, which counts where a processor draws them.
++struct PlainVOut {
++    @builtin(position) pos: vec4<f32>,
++    @location(0) @interpolate(flat) seen: vec4<f32>,
++    @location(1) @interpolate(flat) fill: vec4<f32>,
++}
++
++@vertex
++fn plain_vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> PlainVOut {
++    let q = quads[iid];
++    var clip = q.clip;
++    if ((q.flags & 32u) != 0u) { clip = clips[q.flags >> 16u].rect; }
++    var lo = q.rect.xy;
++    var hi = q.rect.xy + q.rect.zw;
++    if (any(clip != vec4<f32>(0.0))) {
++        lo = max(lo, clip.xy);
++        hi = min(hi, clip.xy + clip.zw);
++    }
++    var out: PlainVOut;
++    out.pos = to_ndc(mix(lo - vec2<f32>(1.5), max(lo, hi) + vec2<f32>(1.5), unit_quad(vid)));
++    out.seen = vec4<f32>(lo, hi);
++    out.fill = css(f16x4(q.fill));
++    return out;
++}
++
++@fragment
++fn plain_fs(in: PlainVOut) -> @location(0) vec4<f32> {
++    let pt = frag_pt(in.pos.xy);
++    return select(vec4<f32>(0.0), in.fill, all(pt >= in.seen.xy) && all(pt < in.seen.zw));
++}
++
+ struct GlyphVOut {
+     @builtin(position) pos: vec4<f32>,
+     @location(0) uv: vec2<f32>,
+diff --git a/ui/linux/text_linux.c b/ui/linux/text_linux.c
+index fd0dfe6..c5a34ae 100644
+--- a/ui/linux/text_linux.c
++++ b/ui/linux/text_linux.c
+@@ -127,6 +127,7 @@ struct UiText {
+     uint32_t     dirty_y0, dirty_y1;
+     // Set when a glyph did not fit: ui_text_begin_frame starts the atlas over.
+     bool         atlas_full;
++    uint64_t     age; // GT Page: how often it has started over.
+     hb_buffer_t *buf;
+     Shaped      *shaped;
+     uint32_t     shaped_cap;
+@@ -159,7 +160,9 @@ static void forget_glyphs(UiText *t) {
+     t->dirty_y0 = 0; t->dirty_y1 = UI_ATLAS_DIM;
+     gt_forget_pictures(&t->pictures, UI_PICTURES_DIM); // GT Page
+     t->atlas_full = false;
++    t->age++; // GT Page
+ }
++uint64_t ui_text_age(const UiText *t) { return t->age; } // GT Page
+ 
+ static void forget_shapes(UiText *t) {
+     for (uint32_t i = 0; i < SHAPE_CACHE_CAP; i++) {
+diff --git a/ui/linux/ui_linux.h b/ui/linux/ui_linux.h
+index 5abef31..0c139d3 100644
+--- a/ui/linux/ui_linux.h
++++ b/ui/linux/ui_linux.h
+@@ -186,6 +186,8 @@ bool           ui_text_register_face(UiText *t, uint32_t face, const uint8_t *sp
+ // GT Page
+ bool           ui_text_face_features(UiText *t, uint32_t face, const uint8_t *names, uint64_t len);
+ void           ui_text_set_screen(UiText *t, float scale);
++// How often the atlas has started over. A place in it stands for another glyph after that.
++uint64_t       ui_text_age(const UiText *t);
+ // Shapes the runs of one layer into glyphs from out[start], each glyph clipped by a rect this
+ // appends to clips; answers how many glyphs it wrote.
+ uint32_t       ui_text_shape(
+diff --git a/ui/linux/wgpu_linux.c b/ui/linux/wgpu_linux.c
+index 15f0630..2622d7c 100644
+--- a/ui/linux/wgpu_linux.c
++++ b/ui/linux/wgpu_linux.c
+@@ -41,6 +41,7 @@ UI_LINUX_DEP_LIB("wgpu_native");
+ // C23 embeds shaders.wgsl.inc as the NUL-terminated ui_shaders_wgsl array.
+ #include "shaders_wgsl.h"
+ #include "../ui_clips.h"
++#include "../gt_page_changes.h"
+ 
+ // GT Page: targets and pictures hold sRGB numbers, which the graphics processor mixes as they are.
+ #define WGPUTextureFormat_BGRA8UnormSrgb WGPUTextureFormat_BGRA8Unorm
+@@ -63,6 +64,7 @@ typedef struct {
+     WGPUTexture     tex;
+     WGPUTextureView view;
+     WGPUBindGroup   group;
++    uint64_t        age; // GT Page: another number for each picture that somebody puts in here.
+ } Image;
+ 
+ // Refcounted device-lost latch shared by UiGpu and async wait states (DeviceWait, MapWait) whose
+@@ -128,6 +130,7 @@ struct UiGpu {
+     WGPUBindGroup       frame_bg;
+     Image               images[MAX_IMAGES + UI_MAX_EXTERNAL];
+     // Headless: the offscreen target every frame draws into and save_png reads.
++    // GT Page: a window that the processor draws has one too. Its picture stays, and only what has changed is drawn.
+     WGPUTexture         target_tex;
+     WGPUTextureView     target_view;
+     WGPUBuffer          readback_buf;
+@@ -162,6 +165,11 @@ struct UiGpu {
+     StrokeInst         *strokes;
+     ImageInst          *imgs;
+     uint32_t            icon_run_prefix;
++    // GT Page
++    WGPURenderPipeline  plain_pso;
++    bool                by_processor, is_incomplete;
++    GtChanges           changes;
++    uint64_t            last_age;
+ };
+ 
+ static WGPUStringView sv(const char *s) {
+@@ -330,6 +338,7 @@ static WGPUTextureFormat srgb_of(WGPUTextureFormat f) {
+ static void choose_surface_format(UiGpu *g, UiSurfaceKind kind) {
+     WGPUSurfaceCapabilities caps = WGPU_SURFACE_CAPABILITIES_INIT;
+     if (wgpuSurfaceGetCapabilities(g->surface, g->adapter, &caps) != WGPUStatus_Success) return;
++    if (!(caps.usages & WGPUTextureUsage_CopyDst)) g->by_processor = false; // GT Page
+     WGPUTextureFormat pick = WGPUTextureFormat_Undefined;
+     for (size_t i = 0; i < caps.formatCount && pick == WGPUTextureFormat_Undefined; i++) {
+         if (caps.formats[i] == WGPUTextureFormat_BGRA8UnormSrgb || caps.formats[i] == WGPUTextureFormat_RGBA8UnormSrgb) pick = caps.formats[i];
+@@ -452,8 +461,8 @@ static bool configure_targets(UiGpu *g) {
+     float fw = roundf((float)g->width_pt * g->scale), fh = roundf((float)g->height_pt * g->scale);
+     uint32_t pw = !(fw >= 1.0f) ? 1u : (fw > (float)g->max_dim ? g->max_dim : (uint32_t)fw);
+     uint32_t ph = !(fh >= 1.0f) ? 1u : (fh > (float)g->max_dim ? g->max_dim : (uint32_t)fh);
+-    if (g->headless) {
+-        if (g->target_tex && g->px_w == pw && g->px_h == ph) return true;
++    if ((g->headless || g->by_processor) && !(g->target_tex && g->px_w == pw && g->px_h == ph)) { // GT Page
++        gt_changes_forget(&g->changes);
+         if (g->target_view) wgpuTextureViewRelease(g->target_view);
+         if (g->target_tex) wgpuTextureRelease(g->target_tex);
+         WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
+@@ -465,20 +474,23 @@ static bool configure_targets(UiGpu *g) {
+         g->target_tex = wgpuDeviceCreateTexture(g->device, &td);
+         g->target_view = g->target_tex ? wgpuTextureCreateView(g->target_tex, NULL) : NULL;
+         pop_scopes(g, &failed);
+-        g->px_w = pw; g->px_h = ph;
+-        if (!failed && g->target_view) return true;
+-        if (g->target_view) wgpuTextureViewRelease(g->target_view);
+-        if (g->target_tex) wgpuTextureRelease(g->target_tex);
+-        g->target_view = NULL;
+-        g->target_tex = NULL;
+-        return false;
++        if (failed || !g->target_view) {
++            if (g->target_view) wgpuTextureViewRelease(g->target_view);
++            if (g->target_tex) wgpuTextureRelease(g->target_tex);
++            g->target_view = NULL;
++            g->target_tex = NULL;
++            return false;
++        }
++        g->surface_ok = false;
+     }
++    if (g->headless) { g->px_w = pw; g->px_h = ph; return true; }
+     if (g->surface_ok && g->px_w == pw && g->px_h == ph) return true;
+     if (probe_device_lost(g)) return false;
+     WGPUSurfaceConfiguration cfg = WGPU_SURFACE_CONFIGURATION_INIT;
+     cfg.device = g->device;
+     cfg.format = g->surface_fmt;
+     cfg.usage = WGPUTextureUsage_RenderAttachment;
++    if (g->by_processor) cfg.usage |= WGPUTextureUsage_CopyDst; // GT Page
+     cfg.width = pw;
+     cfg.height = ph;
+     cfg.viewFormatCount = g->view_fmt != g->surface_fmt ? 1 : 0;
+@@ -547,7 +559,8 @@ static bool make_pipelines(UiGpu *g) {
+     g->tri_pso = make_pso(g, g->frame_pl, "tri_vs", "tri_fs");
+     g->stroke_pso = make_pso(g, g->frame_pl, "stroke_vs", "stroke_fs");
+     g->image_pso = make_pso(g, g->image_pl, "image_vs", "image_fs");
+-    return g->tri_pso && g->quad_pso && g->vibrancy_pso && g->glyph_pso && g->stroke_pso && g->image_pso;
++    g->plain_pso = make_pso(g, g->frame_pl, "plain_vs", "plain_fs"); // GT Page
++    return g->tri_pso && g->quad_pso && g->vibrancy_pso && g->glyph_pso && g->stroke_pso && g->image_pso && g->plain_pso;
+ }
+ 
+ static WGPUBindGroup make_frame_group(UiGpu *g) {
+@@ -692,6 +705,7 @@ static bool upload_instances(UiGpu *g, WGPUCommandEncoder enc, WGPUBuffer dst, c
+     uint8_t *mapped;
+     WGPUBuffer staging = make_staging(g, size, &mapped);
+     if (!staging) {
++        g->is_incomplete = true; // GT Page
+         if (!is_device_lost(g) && !g->upload_reported) {
+             g->upload_reported = true;
+             fprintf(stderr, "ui wgpu: no memory to upload a frame's %s: drawing it without them\n", what);
+@@ -868,6 +882,13 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
+     adapter_wait_release(aw);
+     if (!g->adapter) { ui_gpu_destroy(g); return NULL; }
+ 
++    // GT Page
++    WGPUAdapterInfo about = WGPU_ADAPTER_INFO_INIT;
++    if (wgpuAdapterGetInfo(g->adapter, &about) == WGPUStatus_Success) {
++        g->by_processor = about.adapterType == WGPUAdapterType_CPU;
++        wgpuAdapterInfoFreeMembers(about);
++    }
++
+     // A device allows textures up to 8192 pixels a side unless asked for more.
+     WGPULimits lim = WGPU_LIMITS_INIT;
+     if (wgpuAdapterGetLimits(g->adapter, &lim) != WGPUStatus_Success) {
+@@ -1067,6 +1088,7 @@ uint32_t ui_gpu_upload_image(UiGpu *g, uint32_t image, const uint8_t *rgba, uint
+     pop_scopes(g, &failed);
+     if (failed || !im.group || !fill_texture(g, im.tex, rgba, w, h)) { drop_image(&im); return 0; }
+     drop_image(&g->images[slot]);
++    im.age = ++g->last_age; // GT Page
+     g->images[slot] = im;
+     return image ? image : slot + 1;
+ }
+@@ -1102,16 +1124,29 @@ static void draw(WGPURenderPassEncoder rp, WGPURenderPipeline pso, uint32_t firs
+     wgpuRenderPassEncoderDraw(rp, 6, count, 0, first);
+ }
+ 
++// GT Page: whether it is only a rectangle of one color with straight edges, and so is what it is clipped to.
++static bool is_plain(const UiGpu *g, const QuadInst *q) {
++    static const blood_f16x4 none = { 0 };
++    if (q->kind || memcmp(&q->radii, &none, sizeof(none)) || memcmp(&q->border, &none, sizeof(none)) || memcmp(&q->shadow, &none, sizeof(none))) return false;
++    if (!(q->flags & UI_FLAG_CLIP_INDEX)) return true;
++    static const blood_f32x4 straight = { 0 };
++    const ClipRect *clip = &g->clips[q->flags >> 16u];
++    return !memcmp(&clip->radii, &straight, sizeof(straight)) && clip->rect[2] < 1e9f && clip->rect[3] < 1e9f;
++}
++static WGPURenderPipeline pipeline_of(const UiGpu *g, const QuadInst *q) {
++    return q->kind == 1u ? g->vibrancy_pso : is_plain(g, q) ? g->plain_pso : g->quad_pso;
++}
++
+ // Coalesces contiguous runs of regular quads vs QUAD_VIBRANCY (kind == 1) hole punches while
+ // preserving exact painter's order.
+ static void draw_quads(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint32_t count) {
+     if (count == 0) return;
+     uint32_t i = first, end = first + count;
+     while (i < end) {
+-        bool is_vib = g->quads[i].kind == 1u;
++        WGPURenderPipeline pipeline = pipeline_of(g, &g->quads[i]); // GT Page
+         uint32_t j = i + 1;
+-        while (j < end && (g->quads[j].kind == 1u) == is_vib) j++;
+-        wgpuRenderPassEncoderSetPipeline(rp, is_vib ? g->vibrancy_pso : g->quad_pso);
++        while (j < end && pipeline_of(g, &g->quads[j]) == pipeline) j++;
++        wgpuRenderPassEncoderSetPipeline(rp, pipeline);
+         wgpuRenderPassEncoderDraw(rp, 6, j - i, 0, i);
+         i = j;
+     }
+@@ -1311,6 +1346,19 @@ static uint64_t present_elapsed_us(bool presented, uint64_t t0, uint64_t t1) {
+     return us > 0uLL ? us : 1uLL;
+ }
+ 
++// GT Page: the letters of one layer, band after band as draw_layer draws them.
++static void add_layer_glyphs(
++    UiGpu *g, const GtFrame *f, uint64_t layer, uint32_t start, uint32_t count,
++    uint32_t max_band, const uint32_t mask[UI_BAND_MASK_WORDS], const uint32_t *first, const uint32_t *counts
++) {
++    layer = gt_mixed(layer, ui_text_age(g->text));
++    if (max_band == 0u) { gt_add_glyphs(f, g->glyphs, start, count, g->scale, layer, NULL, NULL); return; }
++    if (count == 0u) return;
++    for (uint32_t b = ui_band_mask_next(mask, 0u); b <= UI_MAX_DRAW_BAND; b = ui_band_mask_next(mask, b + 1u)) {
++        gt_add_glyphs(f, g->glyphs, first[b], counts[b], g->scale, gt_mixed(layer, b), NULL, NULL);
++    }
++}
++
+ uint64_t ui_gpu_render_scene(
+     UiGpu *g,
+     const TriInst *tris, uint32_t tri_count,
+@@ -1330,7 +1378,7 @@ uint64_t ui_gpu_render_scene(
+     bool sidebar = isfinite(sidebar_w_pt) && sidebar_w_pt > 0.0f;
+     uint32_t img_need = images ? image_count : 0u;
+     reserve_frame(
+-        g, (quads ? (uint64_t)quad_count : 0u) + sidebar,
++        g, (quads ? (uint64_t)quad_count : 0u) + sidebar + 1u, // GT Page: one for the paper.
+         tris ? tri_count : 0u, strokes ? stroke_count : 0u, img_need
+     );
+     if (is_device_lost(g)) return 0;
+@@ -1488,6 +1536,42 @@ uint64_t ui_gpu_render_scene(
+         upload_cn = g->prev_clip_count;
+     }
+ 
++    // GT Page: which parts have to be drawn, and the paper under them.
++    bool transparent = g->alpha_mode == WGPUCompositeAlphaMode_Premultiplied ||
++                       g->alpha_mode == WGPUCompositeAlphaMode_Inherit;
++    GtPart parts[GT_MOST_PARTS + 1];
++    uint32_t part_count = 0u;
++    bool is_known = g->by_processor && !g->post_next && qn < g->quad_cap && gt_changes_begin(
++        &g->changes, g->px_w, g->px_h, (float)g->width_pt, (float)g->height_pt, (uint64_t)transparent << 1 | g->theme_light
++    );
++    bool is_whole = true;
++    g->is_incomplete = false;
++    if (is_known) {
++        GtFrame f = { &g->changes, g->clips, cn };
++        gt_add_quads(&f, g->quads, qn);
++        gt_add_tris(&f, g->tris, tn);
++        for (uint32_t i = 0u; i < in_n; i++) {
++            uint32_t slot = image_index(g->imgs[i].image);
++            gt_add_image(&f, g->imgs[i], slot == UINT32_MAX ? 0u : g->images[slot].age);
++        }
++        gt_add_strokes(&f, strokes_sorted ? strokes : g->strokes, sn);
++        add_layer_glyphs(g, &f, 0u, 0u, base_g, base_max_band, base_g_mask, base_g_first, base_g_count);
++        add_layer_glyphs(g, &f, 1u, base_g, ov_g, ov_max_band, ov_g_mask, ov_g_first, ov_g_count);
++        add_layer_glyphs(g, &f, 2u, base_g + ov_g, base_ig, base_max_band, base_ig_mask, base_ig_first, base_ig_count);
++        add_layer_glyphs(g, &f, 3u, base_g + ov_g + base_ig, ov_ig, ov_max_band, ov_ig_mask, ov_ig_first, ov_ig_count);
++        part_count = gt_changes_end(&g->changes, parts);
++        is_whole = part_count == 1u && gt_is_whole(&g->changes, parts[0]);
++        // Only the whole picture can be cleared. In a part, something without a hole is drawn first, or a hole.
++        QuadInst paper = { .rect = { 0.0f, 0.0f, (float)g->width_pt, (float)g->height_pt }, .kind = transparent };
++        uint8_t light = 236, dark = 22, dark_blue = 24;
++        paper.fill = transparent ? (blood_f16x4){ 0, 0, 0, 1 } : g->theme_light
++            ? (blood_f16x4){ (_Float16)srgb_to_lin(light), (_Float16)srgb_to_lin(light), (_Float16)srgb_to_lin(light), 1 }
++            : (blood_f16x4){ (_Float16)srgb_to_lin(dark), (_Float16)srgb_to_lin(dark), (_Float16)srgb_to_lin(dark_blue), 1 };
++        g->quads[qn] = paper;
++    }
++    // Until this frame is drawn, nobody knows what the picture shows.
++    gt_changes_forget(&g->changes);
++
+     if (is_device_lost(g) || (!g->headless && probe_device_lost(g))) return 0;
+     uint64_t t0 = now_ns();
+ 
+@@ -1502,9 +1586,10 @@ uint64_t ui_gpu_render_scene(
+     // never accumulate pending_writes staging buffers; OOM or loss here latches device_lost.
+     bool failed = false;
+     push_scopes(g);
++    bool is_direct = frame_tex && !g->by_processor; // GT Page
+     float target_px[2] = {
+-        (float)(frame_tex ? wgpuTextureGetWidth(frame_tex) : g->px_w),
+-        (float)(frame_tex ? wgpuTextureGetHeight(frame_tex) : g->px_h),
++        (float)(is_direct ? wgpuTextureGetWidth(frame_tex) : g->px_w),
++        (float)(is_direct ? wgpuTextureGetHeight(frame_tex) : g->px_h),
+     };
+     wgpuQueueWriteBuffer(g->queue, g->target_px_buf, 0, target_px, sizeof(target_px));
+     uint32_t dy0 = 0, dy1 = 0;
+@@ -1540,7 +1625,8 @@ uint64_t ui_gpu_render_scene(
+     push_scopes(g);
+     // After the small fixed-size writes above, which cannot fail safely, so these never starve them.
+     const StrokeInst *s_src = strokes_sorted ? strokes : g->strokes;
+-    if (qn && !upload_instances(g, enc, g->quad_buf, g->quads, (size_t)qn * sizeof(QuadInst), "quads")) base_q = ov_q = 0u;
++    uint32_t paper = !is_whole; // GT Page
++    if (qn + paper && !upload_instances(g, enc, g->quad_buf, g->quads, (size_t)(qn + paper) * sizeof(QuadInst), "quads")) base_q = ov_q = 0u;
+     if (tn && !upload_instances(g, enc, g->tri_buf, g->tris, (size_t)tn * sizeof(TriInst), "triangles")) base_t = ov_t = 0u;
+     if (sn && !upload_instances(g, enc, g->stroke_buf, s_src, (size_t)sn * sizeof(StrokeInst), "strokes")) base_s = ov_s = 0u;
+     if (in_n && !upload_instances(
+@@ -1553,11 +1639,9 @@ uint64_t ui_gpu_render_scene(
+         return 0;
+     }
+ 
+-    bool transparent = g->alpha_mode == WGPUCompositeAlphaMode_Premultiplied ||
+-                       g->alpha_mode == WGPUCompositeAlphaMode_Inherit;
+     WGPURenderPassColorAttachment ca = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+-    ca.view = view;
+-    ca.loadOp = WGPULoadOp_Clear;
++    ca.view = g->by_processor ? g->target_view : view; // GT Page
++    ca.loadOp = is_whole ? WGPULoadOp_Clear : WGPULoadOp_Load;
+     ca.storeOp = WGPUStoreOp_Store;
+     ca.clearValue = (transparent || g->post_next) ? (WGPUColor){0}
+         : g->theme_light
+@@ -1574,18 +1658,25 @@ uint64_t ui_gpu_render_scene(
+         return 0;
+     }
+     wgpuRenderPassEncoderSetBindGroup(rp, 0, g->frame_bg, 0, NULL);
+-    draw_layer(g, rp, 0u, base_q, 0u, base_t, 0u, base_i, s_src, 0u, base_s,
+-        base_g + ov_g, base_ig, 0u, base_g,
+-        base_max_band, base_mask, base_ig_mask,
+-        (ic_prefix && base_max_band) ? base_ig_first : NULL, (ic_prefix && base_max_band) ? base_ig_count : NULL,
+-        base_g_mask,
+-        base_max_band ? base_g_first : NULL, base_max_band ? base_g_count : NULL);
+-    draw_layer(g, rp, base_q, ov_q, base_t, ov_t, base_i, ov_i, s_src, base_s, ov_s,
+-        base_g + ov_g + base_ig, ov_ig, base_g, ov_g,
+-        ov_max_band, ov_mask, ov_ig_mask,
+-        (ic_prefix && ov_max_band) ? ov_ig_first : NULL, (ic_prefix && ov_max_band) ? ov_ig_count : NULL,
+-        ov_g_mask,
+-        ov_max_band ? ov_g_first : NULL, ov_max_band ? ov_g_count : NULL);
++    // GT Page: the whole picture at once, or each part that has changed.
++    for (uint32_t i = 0u; i < (is_whole ? 1u : part_count); i++) {
++        if (!is_whole) {
++            wgpuRenderPassEncoderSetScissorRect(rp, parts[i].x0, parts[i].y0, parts[i].x1 - parts[i].x0, parts[i].y1 - parts[i].y0);
++            draw_quads(g, rp, qn, 1u);
++        }
++        draw_layer(g, rp, 0u, base_q, 0u, base_t, 0u, base_i, s_src, 0u, base_s,
++            base_g + ov_g, base_ig, 0u, base_g,
++            base_max_band, base_mask, base_ig_mask,
++            (ic_prefix && base_max_band) ? base_ig_first : NULL, (ic_prefix && base_max_band) ? base_ig_count : NULL,
++            base_g_mask,
++            base_max_band ? base_g_first : NULL, base_max_band ? base_g_count : NULL);
++        draw_layer(g, rp, base_q, ov_q, base_t, ov_t, base_i, ov_i, s_src, base_s, ov_s,
++            base_g + ov_g + base_ig, ov_ig, base_g, ov_g,
++            ov_max_band, ov_mask, ov_ig_mask,
++            (ic_prefix && ov_max_band) ? ov_ig_first : NULL, (ic_prefix && ov_max_band) ? ov_ig_count : NULL,
++            ov_g_mask,
++            ov_max_band ? ov_g_first : NULL, ov_max_band ? ov_g_count : NULL);
++    }
+     wgpuRenderPassEncoderEnd(rp);
+     wgpuRenderPassEncoderRelease(rp);
+     if (g->post_next && !is_device_lost(g)) {
+@@ -1595,6 +1686,17 @@ uint64_t ui_gpu_render_scene(
+         g->post_ctx = NULL;
+         fn(ctx, g->device, enc, g->target_tex, g->px_w, g->px_h);
+     }
++    // GT Page: the window shows the picture that stays.
++    if (frame_tex && g->by_processor && !is_device_lost(g)) {
++        WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT, to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
++        from.texture = g->target_tex;
++        to.texture = frame_tex;
++        WGPUExtent3D all = {
++            wgpuTextureGetWidth(frame_tex) < g->px_w ? wgpuTextureGetWidth(frame_tex) : g->px_w,
++            wgpuTextureGetHeight(frame_tex) < g->px_h ? wgpuTextureGetHeight(frame_tex) : g->px_h, 1,
++        };
++        wgpuCommandEncoderCopyTextureToTexture(enc, &from, &to, &all);
++    }
+     WGPUCommandBuffer cb = is_device_lost(g) ? NULL : wgpuCommandEncoderFinish(enc, NULL);
+     wgpuCommandEncoderRelease(enc);
+     pop_scopes(g, &failed);
+@@ -1605,6 +1707,7 @@ uint64_t ui_gpu_render_scene(
+     }
+     wgpuQueueSubmit(g->queue, 1, &cb);
+     wgpuCommandBufferRelease(cb);
++    if (is_known && !g->is_incomplete) gt_changes_drawn(&g->changes); // GT Page
+     bool presented = true;
+     if (!g->headless) {
+         if (is_device_lost(g)) {
+@@ -2039,6 +2142,7 @@ void ui_gpu_destroy(UiGpu *g) {
+     ui_measure_forget_text(g->text);
+ #endif
+     ui_text_destroy(g->text);
++    gt_changes_free(&g->changes); // GT Page
+     free(g->tris);
+     if (g->tri_buf) wgpuBufferRelease(g->tri_buf);
+     if (g->target_px_buf) wgpuBufferRelease(g->target_px_buf);
+@@ -2056,8 +2160,8 @@ void ui_gpu_destroy(UiGpu *g) {
+     if (g->atlas_tex) wgpuTextureRelease(g->atlas_tex);
+     WGPUBuffer bufs[6] = { g->uni_buf, g->quad_buf, g->glyph_buf, g->clip_buf, g->stroke_buf, g->image_buf };
+     for (int i = 0; i < 6; i++) if (bufs[i]) wgpuBufferRelease(bufs[i]);
+-    WGPURenderPipeline psos[5] = { g->quad_pso, g->vibrancy_pso, g->glyph_pso, g->stroke_pso, g->image_pso };
+-    for (int i = 0; i < 5; i++) if (psos[i]) wgpuRenderPipelineRelease(psos[i]);
++    WGPURenderPipeline psos[6] = { g->quad_pso, g->vibrancy_pso, g->glyph_pso, g->stroke_pso, g->image_pso, g->plain_pso }; // GT Page
++    for (int i = 0; i < 6; i++) if (psos[i]) wgpuRenderPipelineRelease(psos[i]);
+     if (g->image_pl) wgpuPipelineLayoutRelease(g->image_pl);
+     if (g->frame_pl) wgpuPipelineLayoutRelease(g->frame_pl);
+     if (g->image_bgl) wgpuBindGroupLayoutRelease(g->image_bgl);
+diff --git a/ui/win/d3d12_win.c b/ui/win/d3d12_win.c
+index 0c17130..eda945d 100644
+--- a/ui/win/d3d12_win.c
++++ b/ui/win/d3d12_win.c
+@@ -29,6 +29,7 @@
+ #endif
+ #include "ui_win.h"
+ #include "../ui_clips.h"
++#include "../gt_page_changes.h"
+ #include "shaders_dxil.inc"
+ 
+ #include <windows.h>
+@@ -725,6 +726,7 @@ typedef struct TexSlot {
+     uint64_t        upload_fence;
+     uint64_t        draw_fence;
+     bool            premul;
++    uint64_t        age; // GT Page: another number for each picture that somebody puts in here.
+ } TexSlot;
+ 
+ typedef enum UploadState {
+@@ -917,6 +919,9 @@ struct UiGpu {
+     HMONITOR                    ct_monitor;
+     UiClearTypeParams           ct_params_cached;
+     UiLastFrame                 last_frame;
++    // GT Page: what the scene target shows, where the processor draws it.
++    GtChanges                   changes;
++    uint64_t                    last_age;
+ 
+     // Per-window async HLSL shader reload state (guarded by pso_mu; worker spawned lazily).
+     SRWLOCK                     pso_mu;
+@@ -1841,6 +1846,7 @@ static bool upload_and_bind_slot(
+         .tex = tex, .shadow = old.shadow, .shadow_bytes = old.shadow_bytes,
+         .w = w, .h = h, .srv_slot = new_srv,
+         .upload_batch_id = batch_id, .upload_fence = upload_fence,
++        .age = ++g->last_age, // GT Page
+     };
+     write_tex_srv(g->shared->device, tex, fmt, srv_cpu(g, new_srv));
+     // Capacity for 1 extra entry was reserved by upload_rgba_to_tex above.
+@@ -2307,6 +2313,7 @@ void ui_gpu_destroy(UiGpu *g) {
+         ui_text_destroy(g->text);
+         g->text = NULL;
+     }
++    gt_changes_free(&g->changes); // GT Page
+     free(g->ct_quads);
+     free(g->strokes);
+     free(g->imgs);
+@@ -3311,20 +3318,49 @@ static void draw_layer(
+     }
+ }
+ 
++// Base layer, then modal overlay layer: quads -> tris -> images -> strokes -> glyphs per band.
++static void draw_layers(
++    UiGpu *g, ID3D12GraphicsCommandList *cmd, const UiPsoSet *psos, const UiLastFrame *f, bool use_ct
++) {
++    draw_layer(
++        g, cmd, psos, f->base_max_band, f->base_mask,
++        0u, f->base_q, 0u, f->base_t, 0u, f->base_i,
++        0u, f->base_s, f->base_s_bands, f->base_s_band_n,
++        f->base_g + f->ov_g, f->base_ig, f->base_ig_bands, f->base_ig_band_n,
++        0u, f->base_g, f->base_g_bands, f->base_g_band_n, f->clip_cnt,
++        use_ct, f->ct_params, f->bg_opaque, f->gray_params
++    );
++    draw_layer(
++        g, cmd, psos, f->ov_max_band, f->ov_mask,
++        f->base_q, f->ov_q, f->base_t, f->ov_t, f->base_i, f->ov_i,
++        f->base_s, f->ov_s, f->ov_s_bands, f->ov_s_band_n,
++        f->base_g + f->ov_g + f->base_ig, f->ov_ig, f->ov_ig_bands, f->ov_ig_band_n,
++        f->base_g, f->ov_g, f->ov_g_bands, f->ov_g_band_n, f->clip_cnt,
++        use_ct, f->ct_params, f->bg_opaque, f->gray_params
++    );
++}
++
++// GT Page: draws these parts of the picture again, which can be all of it or none.
+ static void encode_scene_pass(
+     UiGpu *g, ID3D12GraphicsCommandList *cmd,
+     D3D12_CPU_DESCRIPTOR_HANDLE rtv,
+-    const UiLastFrame *f, const UiPsoSet *psos
++    const UiLastFrame *f, const UiPsoSet *psos,
++    const GtPart *parts, uint32_t part_count
+ ) {
++    memset(g->drawn_img_mask, 0, sizeof(g->drawn_img_mask));
++    memset(g->drawn_ext_mask, 0, sizeof(g->drawn_ext_mask));
++    D3D12_RECT scissors[GT_MOST_PARTS + 1u];
++    for (uint32_t i = 0u; i < part_count; i++) {
++        scissors[i] = (D3D12_RECT){ (LONG)parts[i].x0, (LONG)parts[i].y0, (LONG)parts[i].x1, (LONG)parts[i].y1 };
++    }
+     float clear_rgba[4];
+     fill_target_clear_rgba(g, f->theme_light, clear_rgba);
+     ID3D12GraphicsCommandList_OMSetRenderTargets(cmd, 1u, &rtv, FALSE, NULL);
+-    ID3D12GraphicsCommandList_ClearRenderTargetView(cmd, rtv, clear_rgba, 0u, NULL);
++    // GT Page: no rectangles at all would mean everything.
++    if (part_count > 0u) ID3D12GraphicsCommandList_ClearRenderTargetView(cmd, rtv, clear_rgba, part_count, scissors);
+ 
+     D3D12_VIEWPORT vp = { 0.0f, 0.0f, (float)g->px_w, (float)g->px_h, 0.0f, 1.0f };
+-    D3D12_RECT scissor = { 0, 0, (LONG)g->px_w, (LONG)g->px_h };
+     ID3D12GraphicsCommandList_RSSetViewports(cmd, 1u, &vp);
+-    ID3D12GraphicsCommandList_RSSetScissorRects(cmd, 1u, &scissor);
+     ID3D12GraphicsCommandList_IASetPrimitiveTopology(cmd, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+ 
+     D3D12_GPU_VIRTUAL_ADDRESS slot_gpu = g->ring_gpu + (uint64_t)f->ri * g->ring_slot_bytes;
+@@ -3343,25 +3379,25 @@ static void encode_scene_pass(
+     bool use_ct = f->ct_ready && g->atlas_ct_tex != NULL
+                && (!psos->owned[UI_PSO_GLYPH] || psos->owned[UI_PSO_GLYPH_CT]);
+ 
+-    // Base layer, then modal overlay layer: quads -> tris -> images -> strokes -> glyphs per band.
+-    memset(g->drawn_img_mask, 0, sizeof(g->drawn_img_mask));
+-    memset(g->drawn_ext_mask, 0, sizeof(g->drawn_ext_mask));
+-    draw_layer(
+-        g, cmd, psos, f->base_max_band, f->base_mask,
+-        0u, f->base_q, 0u, f->base_t, 0u, f->base_i,
+-        0u, f->base_s, f->base_s_bands, f->base_s_band_n,
+-        f->base_g + f->ov_g, f->base_ig, f->base_ig_bands, f->base_ig_band_n,
+-        0u, f->base_g, f->base_g_bands, f->base_g_band_n, f->clip_cnt,
+-        use_ct, f->ct_params, f->bg_opaque, f->gray_params
+-    );
+-    draw_layer(
+-        g, cmd, psos, f->ov_max_band, f->ov_mask,
+-        f->base_q, f->ov_q, f->base_t, f->ov_t, f->base_i, f->ov_i,
+-        f->base_s, f->ov_s, f->ov_s_bands, f->ov_s_band_n,
+-        f->base_g + f->ov_g + f->base_ig, f->ov_ig, f->ov_ig_bands, f->ov_ig_band_n,
+-        f->base_g, f->ov_g, f->ov_g_bands, f->ov_g_band_n, f->clip_cnt,
+-        use_ct, f->ct_params, f->bg_opaque, f->gray_params
+-    );
++    // GT Page
++    for (uint32_t i = 0u; i < part_count; i++) {
++        ID3D12GraphicsCommandList_RSSetScissorRects(cmd, 1u, &scissors[i]);
++        draw_layers(g, cmd, psos, f, use_ct);
++    }
++    D3D12_RECT all = { 0, 0, (LONG)g->px_w, (LONG)g->px_h };
++    ID3D12GraphicsCommandList_RSSetScissorRects(cmd, 1u, &all);
++}
++
++// GT Page: the letters of one layer, band after band as draw_layer draws them.
++static void add_layer_glyphs(
++    const UiGpu *g, const GtFrame *f, uint64_t layer, uint32_t max_band, uint32_t first, uint32_t count,
++    const UiGlyphBand *bands, uint32_t band_count, const uint32_t *ct, const uint32_t *opaque
++) {
++    layer = gt_mixed(layer, ui_text_age(g->text));
++    if (max_band == 0u) { gt_add_glyphs(f, g->glyphs, first, count, g->scale, layer, ct, opaque); return; }
++    for (uint32_t i = 0u; i < band_count; i++) {
++        gt_add_glyphs(f, g->glyphs, bands[i].first, bands[i].count, g->scale, gt_mixed(layer, bands[i].band), ct, opaque);
++    }
+ }
+ 
+ // -----------------------------------------------------------------------------
+@@ -3856,6 +3892,33 @@ static void snap_1to1_images(const UiGpu *g, ImageInst *imgs, uint32_t count, fl
+     }
+ }
+ 
++// GT Page: notes what this frame shows, if it is the processor that draws it. Everything in it depends on `look`.
++static bool note_frame(
++    UiGpu *g, const UiLastFrame *f, const StrokeInst *strokes, uint32_t clip_count, bool has_ct, bool is_opaque, uint64_t look
++) {
++    if (!g->shared->is_warp || !gt_changes_begin(
++        &g->changes, g->px_w, g->px_h, (float)g->width_pt, (float)g->height_pt, look
++    )) return false;
++    GtFrame frame = { &g->changes, g->clips, clip_count };
++    gt_add_quads(&frame, g->quads, f->base_q + f->ov_q);
++    gt_add_tris(&frame, g->tris, f->base_t + f->ov_t);
++    for (uint32_t i = 0u; i < f->base_i + f->ov_i; i++) {
++        const TexSlot *slot = lookup_image_slot(g, g->imgs[i].image);
++        gt_add_image(&frame, g->imgs[i], slot ? slot->age : 0u);
++    }
++    gt_add_strokes(&frame, strokes, f->base_s + f->ov_s);
++    const uint32_t *ct = has_ct ? g->glyph_ct_bits : NULL, *opaque = is_opaque ? NULL : g->glyph_op_bits;
++    uint32_t at = 0u;
++    add_layer_glyphs(g, &frame, 0u, f->base_max_band, at, f->base_g, f->base_g_bands, f->base_g_band_n, ct, opaque);
++    at += f->base_g;
++    add_layer_glyphs(g, &frame, 1u, f->ov_max_band, at, f->ov_g, f->ov_g_bands, f->ov_g_band_n, ct, opaque);
++    at += f->ov_g;
++    add_layer_glyphs(g, &frame, 2u, f->base_max_band, at, f->base_ig, f->base_ig_bands, f->base_ig_band_n, NULL, opaque);
++    at += f->base_ig;
++    add_layer_glyphs(g, &frame, 3u, f->ov_max_band, at, f->ov_ig, f->ov_ig_bands, f->ov_ig_band_n, NULL, opaque);
++    return true;
++}
++
+ void ui_gpu_set_icon_run_prefix(UiGpu *g, uint32_t count) {
+     if (g) g->icon_run_prefix = count;
+ }
+@@ -4222,8 +4285,6 @@ shape_again:;
+                 (const size_t[]){ offsetof(ImageInst, tint) }, 1u);
+         }
+     }
+-    if (has_pictures) list_pictures(g->glyphs, gn, g->scale, cn, g->img_ptr[ri], in_n); // GT Page
+-
+     lf->ri = ri;
+     lf->clip_cnt = cn;
+     lf->base_max_band = base_max_band;
+@@ -4236,6 +4297,12 @@ shape_again:;
+     lf->base_s = base_s; lf->ov_s = ov_s;
+     lf->base_g = base_g; lf->ov_g = ov_g;
+     lf->base_ig = base_ig; lf->ov_ig = ov_ig;
++    // GT Page
++    uint64_t look = (uint64_t)pack_ct_params(&ct_p) << 32 | pack_gray_params(&ct_p);
++    uint64_t kinds = (uint64_t)theme_light | (uint64_t)bg_opaque << 1 | (uint64_t)ct_frame << 2;
++    look = gt_mixed(look, kinds | (uint64_t)any_ct_glyph << 3 | (uint64_t)has_pictures << 4);
++    bool is_known = note_frame(g, lf, s_src, cn, ct_frame, bg_opaque, look);
++    if (has_pictures) list_pictures(g->glyphs, gn, g->scale, cn, g->img_ptr[ri], in_n);
+ 
+     // 8. Record D3D12 command list.
+     ID3D12CommandAllocator *alloc = g->allocs[ri];
+@@ -4245,7 +4312,7 @@ shape_again:;
+ 
+     // Choose & validate render targets BEFORE consuming dirty atlas rows.
+     bool is_dcomp = (g->surf.kind == UI_WIN_SURFACE_DCOMP);
+-    bool render_to_target = use_offscreen || is_dcomp;
++    bool render_to_target = use_offscreen || is_dcomp || is_known; // GT Page: the picture stays there.
+     if (render_to_target && !ensure_offscreen_target(g, g->px_w, g->px_h, theme_light)) {
+         (void)ID3D12GraphicsCommandList_Close(g->cmd);
+         return 0uLL;
+@@ -4369,9 +4436,25 @@ shape_again:;
+     UiPsoSet psos = { 0 };
+     uint64_t pso_gen = 0uLL;
+     acquire_frame_psos(g, &psos, &pso_gen);
+-    encode_scene_pass(g, g->cmd, scene_rtv, lf, &psos);
++    // GT Page: all of it, or what has changed since the picture that is there was drawn. Until this frame is drawn too,
++    // nobody knows what it shows.
++    GtPart parts[GT_MOST_PARTS + 1u] = { { 0u, 0u, g->px_w, g->px_h } };
++    uint32_t part_count = 1u;
++    if (is_known) {
++        if (!g->target_fresh || g->target_pso_gen != pso_gen) gt_changes_forget(&g->changes);
++        part_count = gt_changes_end(&g->changes, parts);
++    }
++    gt_changes_forget(&g->changes);
++    encode_scene_pass(g, g->cmd, scene_rtv, lf, &psos, parts, part_count);
+ 
+     if (!use_offscreen) {
++        if (render_to_target && !is_dcomp) { // GT Page
++            barrier_transition(g->cmd, g->target_tex, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
++            g->target_state = D3D12_RESOURCE_STATE_COPY_SOURCE;
++            barrier_transition(g->cmd, sc_res, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
++            ID3D12GraphicsCommandList_CopyResource(g->cmd, sc_res, g->target_tex);
++            barrier_transition(g->cmd, sc_res, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_RENDER_TARGET);
++        }
+         if (is_dcomp) {
+             // Convert linear-premultiplied sRGB scene target into gamma-premultiplied UNORM
+             // so DirectComposition (DXGI_ALPHA_MODE_PREMULTIPLIED) never sees RGB > A halos.
+@@ -4487,6 +4570,7 @@ shape_again:;
+     if (need_r8 || need_ct) g->atlas_fence = sig;
+     mark_drawn_tex_fence(g, sig);
+     lf->valid = true;
++    if (is_known && ct_ready == any_ct_glyph && lf->has_pictures == has_pictures) gt_changes_drawn(&g->changes); // GT Page
+     if (render_to_target) {
+         g->target_fresh = true;
+         g->target_pso_gen = pso_gen;
+@@ -4659,7 +4743,8 @@ static bool ensure_offscreen_rendered(UiGpu *g, bool *out_gpu_idle) {
+     UiPsoSet psos = { 0 };
+     uint64_t pso_gen = 0uLL;
+     acquire_frame_psos(g, &psos, &pso_gen);
+-    encode_scene_pass(g, g->cmd, rtv_cpu(g, RTV_SLOT_HEADLESS), &g->last_frame, &psos);
++    GtPart all = { 0u, 0u, g->px_w, g->px_h }; // GT Page
++    encode_scene_pass(g, g->cmd, rtv_cpu(g, RTV_SLOT_HEADLESS), &g->last_frame, &psos, &all, 1u);
+ 
+     if (FAILED(ID3D12GraphicsCommandList_Close(g->cmd))) {
+         g->target_state = prev_state;
+diff --git a/ui/win/text_win.c b/ui/win/text_win.c
+index 8842432..1b9d3e8 100644
+--- a/ui/win/text_win.c
++++ b/ui/win/text_win.c
+@@ -184,6 +184,7 @@ struct UiText {
+     uint32_t               ct_mask_cap;
+     bool                   cleartype;
+     bool                   atlas_full;
++    uint64_t               age; // GT Page: how often it has started over.
+     bool                   last_shape_complete;
+     ShapedGlyph           *shaped;
+     uint32_t               shaped_cap;
+@@ -516,6 +517,7 @@ static void forget_glyphs(UiText *t) {
+     t->dirty_y0 = 0u;
+     t->dirty_y1 = UI_ATLAS_DIM;
+     t->atlas_full = false;
++    t->age++; // GT Page
+     clear_face_cache(t);
+     for (uint32_t i = 0u; i < UI_FACE_SLOTS; i++) {
+         if (t->slots[i].set && t->slots[i].face) {
+@@ -2303,6 +2305,7 @@ static uint32_t text_shape_impl(
+ 
+ // GT Page: whether letters are missing because there was no room for them.
+ bool ui_text_is_full(const UiText *t) { return t && t->atlas_full; }
++uint64_t ui_text_age(const UiText *t) { return t->age; }
+ 
+ bool ui_text_take_dirty(UiText *t, uint32_t *y0, uint32_t *y1) {
+     if (!t || t->dirty_y1 <= t->dirty_y0) return false;
+diff --git a/ui/win/ui_win.h b/ui/win/ui_win.h
+index 6ec2d49..dc1047b 100644
+--- a/ui/win/ui_win.h
++++ b/ui/win/ui_win.h
+@@ -119,6 +119,7 @@ UiText        *ui_text_create(float scale);
+ void           ui_text_destroy(UiText *t);
+ void           ui_text_set_scale(UiText *t, float scale);
+ void           ui_text_begin_frame(UiText *t);
++uint64_t       ui_text_age(const UiText *t); // GT Page: how often the atlas has started over.
+ bool           ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight);
+ bool           ui_text_face_features(UiText *t, uint32_t face, const uint8_t *names, uint64_t len); // GT Page
+ bool           ui_text_is_full(const UiText *t); // GT Page
