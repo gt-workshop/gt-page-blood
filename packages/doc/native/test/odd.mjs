@@ -63,6 +63,13 @@ const hasBreakAtEdge = (block) => {
   });
   return found;
 };
+const hasCells = (table) => {
+  let found = false;
+  table.descendants((node) => {
+    if (node.type.name === 'google_cell') found = true;
+  });
+  return found;
+};
 const deletes = (key) => /(Backspace|Delete)$|^Control\+[dhk]$/.test(key);
 const isPage = (key) => /PageUp|PageDown|^Control\+(Shift\+)?v$/.test(key);
 /** Whether a key goes line by line, which those for a paragraph or a page do as well. */
@@ -130,6 +137,23 @@ const ODD = [
     goesByLines(key) &&
     node?.type.name === 'google_object' &&
     !node.attrs.label,
+  // With a whole cell or row selected, or everything in a document that starts with a table, Chrome doesn't know the line
+  // either. Its keys for both ends of a line on Windows and Linux lead to an end of the document.
+  (key, { node, jsonID }, doc) =>
+    /^(Shift\+)?(Home|End)$/.test(key) &&
+    (/^google_(cell|row)$/.test(node?.type.name) ||
+      (jsonID === 'all' && doc.firstChild.type.name === 'google_table')),
+  // A table without any cell is only in documents made at random. With Shift, Chrome starts from the text before it on systems
+  // that know where a selection began.
+  (key, { node }) => node?.type.name === 'google_table' && !hasCells(node),
+  // ProseMirror hides a picture in front of a break that is all of a block. Where the break has a mark, Chrome has a place on
+  // each side of where that starts, and a key for the next word can lead from one to the other.
+  (key, { $head }) =>
+    /^(Alt|Control)\+ArrowRight$/.test(key) &&
+    !$head.parentOffset &&
+    $head.parent.childCount === 1 &&
+    isBreak($head.nodeAfter) &&
+    $head.nodeAfter.marks.length > 0,
   // Option with Up only goes to the other side of a picture, and not to the start of the paragraph.
   (key, { $from }) => key === 'Alt+ArrowUp' && isPicture($from.nodeBefore),
   // Option with Page Up does nothing when a picture is selected that comes right after another one.
@@ -226,12 +250,18 @@ const ODD = [
       /^(strike|underline)$/.test(type.name)
     ),
   // What somebody types behind an end of a line is in the text that comes next, also if that is a link, or in none of the
-  // marks around if nothing comes. The end of the line becomes a space then.
-  (key, { $from: { nodeBefore, nodeAfter, textOffset } }) =>
-    key.length === 1 &&
-    !textOffset &&
-    Boolean(nodeBefore?.text?.endsWith('\n')) &&
-    [nodeBefore, nodeAfter].some((node) => node?.marks.length > 0),
+  // marks around if nothing comes. Behind a component that ends with one it goes in there, and a space into a component of its
+  // own. The end of the line becomes a space then.
+  (key, { $from: { nodeBefore, nodeAfter, textOffset } }) => {
+    const isBehind = isComponent(nodeBefore);
+    const before = isBehind ? nodeBefore.lastChild : nodeBefore;
+    return (
+      key.length === 1 &&
+      !textOffset &&
+      Boolean(before?.text?.endsWith('\n')) &&
+      (isBehind || [before, nodeAfter].some((node) => node?.marks.length > 0))
+    );
+  },
   // A space typed over everything in a code block is gone again right away.
   (key, { $from, $to, empty }) =>
     key === ' ' &&

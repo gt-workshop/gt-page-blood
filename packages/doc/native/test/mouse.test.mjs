@@ -1,7 +1,7 @@
 // Clicks, selects and drags at random in the original's view, in Chrome, and plays the same once more with our rules, which
 // are told what Chrome finds at each point. Everything has to be the same after every event.
 import { test } from 'node:test';
-import { keyOf, press } from '../../../typing/test/keys.mjs';
+import { keyHere, keyOf, press } from '../../../typing/test/keys.mjs';
 import { Chance } from '../../test/random.mjs';
 import { start } from '../../web/test/browsers.mjs';
 import { bundle } from './build.mjs';
@@ -36,7 +36,7 @@ async function record(browser, script, own, hasTables) {
     if (c.is(0.35)) {
       const key = c.pick(KEYS);
       const step = await look();
-      step.key = keyOf(key);
+      step.key = keyOf(keyHere(key));
       await press(page, devtools, step.key);
       continue;
     }
