@@ -15,8 +15,9 @@ pub struct Hit {
 @derive(Copy)
 struct Place { pos: u64, side: i32, is_held: bool = false }
 
-/// A pixel of the window, the elements that it is on, from the outermost block on, and where the whole document is.
-struct Aim { at: lines.Pixel, path: Vec<Element>, corner: paint.Rect }
+/// A pixel of the window, the elements that it is on, from the outermost block on, and where the whole document is. ProseMirror
+/// looks in the last of the first `reach` elements.
+struct Aim { at: lines.Pixel, path: Vec<Element>, reach: u64, corner: paint.Rect }
 
 /// So near the document, ProseMirror takes a point for one in it. A browser only tells the whole number of points, so somebody
 /// who clicks at the start of a line can seem to be before it.
@@ -26,11 +27,12 @@ priv const NEAR: f64 = 1.0
 /// A block that wasn't laid out yet is added to `wanted`.
 pub fn Paper.hit(s: Paper, left: f64, top: f64, at: lines.Pixel, mut wanted: Vec<u32>) -> Option<Hit> {
     let r = s.root.at.moved(left, top)
-    let pixel = at.within(r.x, r.y + s.own.from, r.w, s.own.to - s.own.from, NEAR) ?? return .None
-    let aim = Aim { at: pixel, path: s.elements_at(left, top, pixel), corner: r }
+    let path = s.elements_at(left, top, at)
+    if path.is_empty() { path = s.elements_at(left, top, at.within(r.x, r.y + s.own.from, r.w, s.own.to - s.own.from, NEAR) ?? return .None) }
+    let aim = Aim { at, reach: path.len(), path: move path, corner: r }
+    if s.is_left_of_item(aim) { aim.reach -= 1 }
     let place = s.place_in(s.root, r, 0, 0, aim, mut wanted)
-    if s.is_left_of_item(aim) { let _ = aim.path.try_pop() }
-    .Some(Hit { pos: place.pos, inside: s.node_around(aim.path), side: place.side })
+    .Some(Hit { pos: place.pos, inside: s.node_around(aim), side: place.side })
 }
 /// Whether a pixel is a part of a block in an item of a list, but starts left of it. ProseMirror takes the item then.
 priv fn Paper.is_left_of_item(s: Paper, aim: Aim) -> bool {
@@ -42,10 +44,10 @@ priv fn Paper.is_left_of_item(s: Paper, aim: Aim) -> bool {
     let is_block = s.bench.bodies.get(e.block) is .Some(d) && d.elements.own == e.node
     is_in_item && is_block && aim.at.x() < aim.corner.x - s.root.at.x + found.at.x
 }
-/// The position before the innermost node that some elements belong to.
-priv fn Paper.node_around(s: Paper, path: Vec<Element>) -> Option<u64> {
-    if path.is_empty() { return .None }
-    let e = path[path.len() - 1]
+/// The position before the innermost node that ProseMirror looks in.
+priv fn Paper.node_around(s: Paper, aim: Aim) -> Option<u64> {
+    if aim.reach == 0 { return .None }
+    let e = aim.path[aim.reach - 1]
     let body = s.bench.bodies.get(e.block) ?? return .Some(e.pos)
     .Some(if body.thing_around(e.node) is .Some(i) { e.pos + 1 + body.elements.runs[i].from } else { e.pos })
 }
@@ -74,7 +76,8 @@ priv fn Paper.place_in(
     let .Some(i) = next else { return Place { pos: start, side: 1 } }
     let c: view Block = b.inside[i]
     let (pos, r) = (start + c.from, c.at.moved(at.x, at.y))
-    if c.goes_beside(r, aim.at, !is_on && !s.takes_closest(b)) is .Some(is_after) {
+    let is_in_it = depth + 1 < aim.path.len()
+    if !is_in_it && s.goes_beside(c, r, aim.at, !is_on && !s.takes_closest(b)) is .Some(is_after) {
         return place_between(b, at, start, if is_after { i + 1 } else { i }, depth, aim.at)
     }
     let place = if c.kind.is_textblock() { s.place_in_text(c, r, pos + 1, aim, mut wanted) } else {
@@ -92,11 +95,14 @@ priv fn Place.out_of(p: Place, b: Block, at: paint.Rect, pos: u64, y: f64) -> Pl
 
 /// Whether Chrome puts the cursor beside a block and not into it, and then whether after it. Nobody can be in a picture or a
 /// rule, and it doesn't go into a table from outside. `is_passed` says that the point isn't on the block itself, but as high up.
-priv fn Block.goes_beside(c: Block, r: paint.Rect, p: lines.Pixel, is_passed: bool) -> Option<bool> {
+priv fn Paper.goes_beside(s: Paper, c: Block, r: paint.Rect, p: lines.Pixel, is_passed: bool) -> Option<bool> {
     let (x, y, middle) = (p.x(), p.y(), r.x + r.w / 2.0)
     if c.role is .Table { .. } { return if touches(r, x, y) { .None } else { .Some(x > middle) } }
     if !c.kind.is_leaf() { return .None }
-    .Some(if is_passed { x >= middle } else { c.kind is .Image && y >= r.y && (y >= r.bottom() || x > middle) })
+    if is_passed && c.is_seen() { return .Some(x >= middle) }
+    // A picture that can't be shown is a box with words for Chrome, and it goes before the box for every point in there.
+    let is_shown = c.kind is .Image && c.is_seen() && !s.bench.known.is_missing(c.node)
+    .Some(is_shown && y >= r.y && (y >= r.bottom() || x > middle))
 }
 /// The start of the first block in an item of a list, or the place before it when nobody can be there.
 priv fn place_at_start(b: Block, at: paint.Rect, start: u64, y: f64) -> Place {

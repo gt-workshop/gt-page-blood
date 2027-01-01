@@ -134,15 +134,16 @@ export const scenes = [
     },
     calm
   ),
-  scene('comments are loading', async (person) => {
-    await person.hold(COMMENTS);
-    await person.reload();
-    await person.click('button', 'Connect Google Docs', { in: ['dialog'] });
-    await open(person);
-    await person.capture('loading');
-    await person.release(COMMENTS);
-    await person.capture('here');
-  }),
+  scene(
+    'comments are loading',
+    async (person) => {
+      await open(person);
+      await person.capture('loading');
+      await person.release(COMMENTS);
+      await person.capture('here');
+    },
+    { holds: [COMMENTS] }
+  ),
   scene('comments cannot be read', async (person) => {
     person.answer(COMMENTS, refusal(500));
     await open(person);
@@ -212,6 +213,22 @@ export const scenes = [
     await press(person, 'Show resolved comments (1)');
     await person.capture('a resolved one has no place');
   }),
+  scene(
+    'from a comment without a quotation to its place',
+    async (person) => {
+      await open(person);
+      await person.capture('its button has a name');
+      await press(person, 'Go to highlighted text');
+      await person.capture('there');
+    },
+    {
+      files: [
+        file('river', 'Rivers', lines, {
+          comments: [comment('boats', 'Ada Park', 'All of them?')],
+        }),
+      ],
+    }
+  ),
   scene(
     'from a comment to a place far away',
     async (person) => {

@@ -26,7 +26,8 @@ pub fn Layout.rects(l: Layout, from: u64, to: u64) -> Vec<Rect> {
     if c.is_mixed { found.sort_by({ a, b => a.part.cmp(b.part) }) }
     without_edges(found)
 }
-/// Where a span is seen, as `Element.getClientRects` gives it: its boxes, or the rectangles of its text when it has none.
+/// Where a span is seen, as `Element.getClientRects` gives it: its boxes. One without any has those of the spans in it, and the
+/// rectangles of the text that is in none of these.
 pub fn Layout.span_rects(l: Layout, span: u32) -> Vec<SpanRect> {
     let rects = l.rects_around(span)
     let last = rects.len() - std.num.min(rects.len(), 1)
@@ -38,9 +39,50 @@ pub struct SpanRect { pub rect: Rect, pub is_first: bool, pub is_last: bool }
 
 priv fn Layout.rects_around(l: Layout, span: u32) -> Vec<Rect> {
     let c = l.content
-    if c.own_boxes[span.to_u64()] { return [f.rect for f in l.frames if f.span == span] }
-    let places = [c.parts[i.part.to_u64() - 1].to for i in c.items if i.span == span && i.kind is .Open | .Close]
-    if places.is_empty() { l.rects(0, c.written(c.text.len(), true)) } else { l.rects(places[0], places[places.len() - 1]) }
+    if c.own_boxes[span.to_u64()] { return l.boxes_of(span) }
+    let out: Vec<Rect> = []
+    // Where its own text goes on, and how many spans with boxes are open around that.
+    let (from, inner, is_in_it) = (0u64, 0u64, span == 0)
+    let end = c.written(c.text.len(), true)
+    for p in c.parts {
+        if !(p.kind is .Open | .Close) { continue }
+        if p.of == span {
+            if p.kind is .Close {
+                end = p.to
+                break
+            }
+            is_in_it = true
+            from = p.to
+        } else if is_in_it && c.own_boxes[p.of.to_u64()] {
+            if p.kind is .Close {
+                inner -= 1
+                from = p.to
+                continue
+            }
+            if inner == 0 {
+                if p.to > from { for r in l.rects(from, p.to) { out.push(r) } }
+                for r in l.boxes_of(p.of) { out.push(r) }
+            }
+            inner += 1
+        }
+    }
+    if inner == 0 && (end > from || out.is_empty()) { for r in l.rects(from, end) { out.push(r) } }
+    out
+}
+/// The boxes of a span. Around something that stands alone, it is as wide as the paragraph and has no height.
+priv fn Layout.boxes_of(l: Layout, span: u32) -> Vec<Rect> {
+    let out: Vec<Rect> = []
+    for n in 0..l.lines.len() {
+        let line = l.lines[n]
+        let pieces = l.pieces_of(line)
+        if pieces.is_empty() || !l.is_alone(pieces[0]) {
+            for f in l.frames_of(n) { if f.span == span { out.push(f.rect) } }
+        } else if l.is_around(span, pieces[0].span) {
+            let below = l.content.boxes[pieces[0].box.to_u64()].below
+            out.push(Rect { left: 0.0, top: line.top + line.height - below, width: l.width, height: 0.0 })
+        }
+    }
+    out
 }
 /// Edges only count in a text that has nothing else.
 priv fn without_edges(found: Vec<Found>) -> Vec<Rect> {

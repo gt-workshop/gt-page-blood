@@ -11,7 +11,7 @@ import {
 } from '../../../../test/random.mjs';
 import { longer } from '../../../test/page/longer.mjs';
 import { barOf, dresses, wear, withGroups } from './groups.mjs';
-import { withoutLater } from './later.mjs';
+import { withPhotos } from './photos.mjs';
 import { withPictures } from './pictures.mjs';
 
 export { tables } from './tables.mjs';
@@ -25,16 +25,15 @@ const FONTS = [
 export const ready = () =>
   Promise.all(FONTS.map((font) => document.fonts.load(font)));
 
-function documentOf(c, hasAll) {
+function documentOf(c) {
   const plain = withPictures(c, longer(c, randomDocument(c), c.is(0.3)));
-  const doc = c.is(0.4) ? withGroups(c, plain) : plain;
-  return hasAll ? doc : withoutLater(doc);
+  return withPhotos(c, c.is(0.4) ? withGroups(c, plain) : plain);
 }
 
 /** A document for a seed, with decorations, and how a window shows it. */
-export function random(seed, hasAll = false) {
+export function random(seed) {
   const c = new Chance(seed);
-  const doc = documentOf(c, hasAll);
+  const doc = documentOf(c);
   const sets = [];
   while (c.is(0.4)) {
     const set = [];
@@ -124,7 +123,8 @@ export async function show({ doc, sets = [], dresses = [], chosen, dark }) {
   // The view would take what is written on its elements for somebody's edits.
   view.domObserver.stop();
   for (const dress of dresses) wear(view.nodeDOM(dress.at), dress);
-  await Promise.allSettled([...document.images].map((image) => image.decode()));
+  const coming = [...document.images].filter((it) => !it.src.endsWith('/late'));
+  await Promise.allSettled(coming.map((image) => image.decode()));
   return places();
 }
 
@@ -142,7 +142,7 @@ const isSeen = (node) =>
 /** Whether a picture is a block of its own, and not in the line of a text. */
 const isBlock = (it) =>
   it.matches('img') &&
-  !view.state.doc.resolve(view.posAtDOM(it, 0)).parent.isTextblock;
+  !view.state.doc.resolve(view.posAtDOM(it, 0)).parent.inlineContent;
 /** What is in the lines of a document: texts, pictures and ends of lines, each with its rectangles. */
 function* inLines() {
   const walk = document.createTreeWalker(
@@ -228,6 +228,8 @@ function randomPoints(c, count) {
 function hitAt(left, top) {
   // Close to the document, ProseMirror looks by itself.
   if (!view.dom.contains(document.elementFromPoint(left, top))) return false;
+  if (startsInEmoji(document.caretPositionFromPoint(left, top)?.offsetNode))
+    return false;
   try {
     const found = view.posAtCoords({ left, top });
     return found && [found.pos, found.inside, found.affinity];
@@ -235,6 +237,22 @@ function hitAt(left, top) {
     // ProseMirror can't say anything about some elements, such as those of closed components.
     return false;
   }
+}
+const characters = new Intl.Segmenter();
+/**
+ * Whether a mark or a part of the document begins in the middle of an emoji, and with it a text. Chrome draws the emoji in
+ * the text before, and then counts all letters of this one wrong.
+ */
+function startsInEmoji(text) {
+  if (text?.nodeType !== Node.TEXT_NODE) return false;
+  let block = text.parentNode;
+  while (!block.pmViewDesc?.node?.isBlock) block = block.parentNode;
+  const range = new Range();
+  range.setStart(block, 0);
+  range.setEnd(text, 0);
+  const before = range.toString().length;
+  const all = characters.segment(block.textContent);
+  return (all.containing(before)?.index ?? before) !== before;
 }
 /**
  * What Chrome says about the element at a point, and about the mark around it. What the program draws into the controls of
