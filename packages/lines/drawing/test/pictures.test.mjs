@@ -11,6 +11,7 @@ import { decode } from '../../../../tools/compare/picture.mjs';
 import { openChrome } from '../../native/test/chrome.mjs';
 import { build, textOf } from '../../native/test/ours.mjs';
 import {
+  endsOf,
   NONE,
   paragraphOf,
   randomFrom,
@@ -38,7 +39,7 @@ after(async () => {
 
 const KINDS = {
   ...NONE,
-  languages: ['latin', 'greek', 'cyrillic'],
+  languages: ['latin', 'greek', 'cyrillic', 'chinese', 'japanese', 'korean'],
   odd: true,
   spans: true,
   breaks: true,
@@ -48,15 +49,11 @@ const KINDS = {
   aligns: true,
   paint: true,
 };
-/** A paragraph as our windows can draw it: they have no other forms of letters, and sizes in steps of a 64th of a point. */
+/** A paragraph as our windows can draw it: they have no other forms of letters. */
 function drawable(r) {
   const p = paragraphOf(r, KINDS);
   const looks = [p.look, ...p.parts.flatMap(({ open }) => open?.look ?? [])];
-  for (const look of looks) {
-    look.size = Math.round(look.size * 4) / 4;
-    look.forms = [];
-    if (look.family) look.italic = false;
-  }
+  for (const look of looks) look.forms = [];
   return p;
 }
 
@@ -105,8 +102,9 @@ test(`30 selected texts look as in Chrome, from seed ${seed}`, (t) => {
   const r = randomFrom(seed + 1);
   const list = Array.from({ length: 30 }, () => {
     const p = drawable(r);
-    const ends = [0, 1].map(() => r.below(textOf(p).length + 1));
-    const [from, to] = ends.sort((a, b) => a - b);
+    // Nobody selects half of an emoji.
+    const ends = [0, ...endsOf(textOf(p))];
+    const [from, to] = [r.of(ends), r.of(ends)].sort((a, b) => a - b);
     const colors = r.of([
       { ground: [180, 215, 255], ink: [200, 30, 30] },
       { ground: [20, 60, 160], ink: [255, 255, 255] },
