@@ -66,24 +66,24 @@ export async function randomVisit(c) {
   const acts = [];
   const seen = [];
   for (let i = 6 + c.below(16); i > 0; i--) {
-    const choices = page.copies.length ? [() => ({ act: 'copied', isOn: c.is(0.6) })] : page.tree && c.is(0.7) ? IN_WINDOW : IN_DOCUMENT;
+    const choices = page.copies.length ? [() => ({ act: 'copied', isOn: c.is(0.6) })] : page.window && c.is(0.7) ? IN_WINDOW : IN_DOCUMENT;
     const act = { text: '', at: 0, held: [], isOn: false, selection: {}, ...c.pick(choices)(c, page) };
     page.asks = [];
     const isDone = await does(page, act);
     if (isDone === undefined) continue;
-    page.draw();
+    page.screen.change();
     acts.push(act);
-    seen.push({ is_done: isDone, html: page.html(), asks: page.asks, ...shown(page.view.state) });
+    seen.push({ is_done: isDone, html: page.screen.html(), asks: page.asks, ...shown(page.view.state) });
   }
   return { visit: [doc.toJSON(), selected, may, acts], seen };
 }
 
 /** Does something, and says whether it was for anything, or nothing if nobody can do it now. */
 async function does(page, { act, text, at, held, isOn, selection: selected }) {
-  const { rules, view } = page;
+  const { rules, screen, view } = page;
   const { tr, doc, selection: now } = view.state;
   const event = { ...keyEvent(text, held), isStopped: false, preventDefault: () => void (event.isStopped = true) };
-  const field = (is) => page.find((node) => node.type === 'input' && !node.props.readOnly && is(node.props));
+  const field = (is) => screen.find(({ tag, props }) => tag === 'input' && !props.readOnly && is(props));
   const write = (input) => input && (input.props.onChange({ target: { value: text } }), true);
   switch (act) {
     case 'select':
@@ -114,8 +114,8 @@ async function does(page, { act, text, at, held, isOn, selection: selected }) {
       if (view.editable) rules.button();
       return view.editable || undefined;
     case 'dismiss':
-      if (!page.tree) return undefined;
-      page.tree.props.onDismiss();
+      if (!page.window) return undefined;
+      page.window.props.onToggle({ newState: 'closed' });
       return true;
     case 'text':
       return write(field((props) => !props['aria-label']));
@@ -123,18 +123,18 @@ async function does(page, { act, text, at, held, isOn, selection: selected }) {
       return write(field((props) => props['aria-label']));
     case 'form key':
     case 'submit': {
-      const form = page.find((node) => node.type === 'form');
+      const form = screen.find(({ tag }) => tag === 'form');
       if (!form) return undefined;
       if (act === 'submit') form.props.onSubmit(event);
       else form.props.onKeyDownCapture({ ...event, nativeEvent: event });
       return event.isStopped;
     }
     case 'press': {
-      const button = page.find((node) => node.type === 'button' && (node.props['aria-label'] ?? node.props.children) === text);
+      const button = screen.find(({ tag, props }) => tag === 'button' && (props['aria-label'] ?? props.children) === text);
       if (!button || button.props.disabled) return undefined;
-      const { shown } = page;
-      // The element is gone once the window is, or its form is there.
-      const isThere = () => page.shown?.key === shown.key && !page.shown.props.panel.editing;
+      const { key } = rules.window();
+      // The button is gone once the window is, or once it shows the form.
+      const isThere = () => rules.window()?.key === key && !rules.window().props.panel.editing;
       button.props.onClick({ ...event, currentTarget: { closest: isThere } });
       return true;
     }

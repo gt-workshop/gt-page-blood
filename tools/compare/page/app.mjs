@@ -1,5 +1,7 @@
 // What Electron gives the app's page in apps/desktop/src/preload.ts: the menu above the window, updates, and the offer
 // to add the app to the computer's own list of them. It runs in the page, before anything else.
+// `updates` is the state of an update when the page asks for it first, and nothing if this build has no updates.
+// `shortcut` is `{ offer, works }`.
 export function bridge({ updates, shortcut }) {
   const listening = { menu: new Set(), update: new Set(), open: new Set() };
   const listen = (kind) => (callback) => {
@@ -15,23 +17,16 @@ export function bridge({ updates, shortcut }) {
   window.gtPageMenu = { listen: listen('menu') };
   window.__app = { tell };
   if (window !== top) return;
-  if (updates) {
-    let state = updates;
-    window.__app.tell = (kind, value) => {
-      if (kind === 'update') state = value;
-      tell(kind, value);
-    };
-    window.gtPageUpdates = {
-      listen(callback) {
-        queueMicrotask(() => callback(state));
-        return listen('update')(callback);
-      },
-      onOpen: listen('open'),
-      check: () => note('to look for an update'),
-      download: () => note('to download the update'),
-      install: () => note('to install the update'),
-    };
-  }
+  window.gtPageUpdates = {
+    listen(callback) {
+      if (updates) queueMicrotask(() => callback(updates));
+      return listen('update')(callback);
+    },
+    onOpen: listen('open'),
+    check: () => note('to look for an update'),
+    download: () => note('to download the update'),
+    install: () => note('to install the update'),
+  };
   if (shortcut)
     window.gtPageAppImage = {
       offer: async () => shortcut.offer,

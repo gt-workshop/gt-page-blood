@@ -1,7 +1,7 @@
 // A document in the original's editor and in ours, and what has to be the same about them.
 import assert from 'node:assert/strict';
 import { randomPosition } from '../../../doc/test/random.mjs';
-import { plain } from './markup.mjs';
+import { plain } from '../../test/html.mjs';
 import { history, loadEditor, schema, state } from './original.mjs';
 import { ours } from './ours.mjs';
 

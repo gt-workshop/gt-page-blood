@@ -6,7 +6,7 @@ import { autoLinkHref } from '../../../../../apps/page/src/editor/autolink.ts';
 import { linkAddress } from '../../../../../apps/page/src/editor/links.ts';
 import { Chance, seed } from '../../../../doc/test/random.mjs';
 import { both } from '../../../../library/test/both.mjs';
-import { plain } from '../../test/markup.mjs';
+import { plain } from '../../../test/html.mjs';
 import { address } from './addresses.mjs';
 import { randomSession, replay } from './sessions.mjs';
 import { packages, source } from './source.mjs';
@@ -41,17 +41,11 @@ runs('links in an editor', 400, (c, where) => {
   ask(['session', ...session.map((part) => JSON.stringify(part))], replay(...session), `${where} ${JSON.stringify(session)}`);
 });
 
-/** The same markup, whoever wrote it. */
-const tidy = (html) =>
-  plain(html)
-    .replace(/ (id|for)="[^"]*"/g, ' $1')
-    .replace(/&#x27;|&#39;/g, "'")
-    .replace(/<!-- -->/g, '');
-const tidied = (seen) => seen.map((step) => ({ ...step, html: tidy(step.html) }));
+const inPlain = (seen) => seen.map((step) => ({ ...step, html: plain(step.html) }));
 
 runs('the window beside a link', 300, async (c, where) => {
   const { visit, seen } = await randomVisit(c);
-  ask(['visit', ...visit.map((part) => JSON.stringify(part))], tidied(seen), `${where} ${JSON.stringify(visit)}`, true, tidied);
+  ask(['visit', ...visit.map((part) => JSON.stringify(part))], inPlain(seen), `${where} ${JSON.stringify(visit)}`, true, inPlain);
 });
 
 test('a native program gives the same answers', askNatively);
