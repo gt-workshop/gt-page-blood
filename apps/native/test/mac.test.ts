@@ -2,6 +2,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
+  accessSync,
+  constants,
   existsSync,
   mkdtempSync,
   readdirSync,
@@ -65,6 +67,9 @@ test(
     }))
       assert.equal(info[key], value, key);
     assert.ok(existsSync(join(contents, 'MacOS', info.CFBundleExecutable)));
+    // The updater of the Electron app starts this one with a program at this place.
+    const opener = 'Frameworks/Squirrel.framework/Resources/ShipIt';
+    accessSync(join(contents, opener), constants.X_OK);
     const icon = readFileSync(join(contents, 'Resources/GT.icns'));
     assert.equal(icon.toString('ascii', 0, 4), 'icns');
     assert.deepEqual(

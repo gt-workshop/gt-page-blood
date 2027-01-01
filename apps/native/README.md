@@ -66,6 +66,17 @@ An installed app looks for a new version 15 seconds after its start and every fo
 
 Nothing here publishes anything by itself.
 
+## From the Electron app to this one
+
+People who have the Electron app get this one as an update, and nothing changes in how they do that. It reads the same lists, looks for the same file names, and finds an app with the same name and identifier:
+
+- **On a Mac** it downloads the ZIP and hands it to Squirrel. That only accepts an app with the same identifier, signed by the same team, puts it in the place of the old one, and starts a program of its own out of the new app to open it. Ours has a script at that place, see `followElectron` in [build/mac-app.ts](build/mac-app.ts). The list asks for macOS 14.4, so an older Mac keeps the Electron app and hears of nothing.
+- **On Windows** it checks the publisher if it was packaged with one, and runs our wizard without showing it. That removes the old app, installs ours in the same folder, with the same shortcuts, and starts it.
+- **An AppImage** is replaced by ours under its old name and started. The entry in the menu of applications still leads to it.
+- **A Debian package** is installed over the old one, after the system has asked for the password, because both have the same name.
+
+The documents and settings of the Electron app are taken over at the first start and stay where they are. Connected accounts are encrypted with a key of Electron's, which ours can't ask for without a question that would frighten people, so they connect again.
+
 ## Files
 
 - [build.ts](build.ts), [dev.ts](dev.ts) and [package.ts](package.ts) are the commands, and [build](build) has a file for each thing that they make.
