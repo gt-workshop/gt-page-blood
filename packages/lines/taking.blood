@@ -1,0 +1,283 @@
+/// How each kind of item goes into a line.
+namespace lines
+
+/// Takes as much of a text as fits.
+fn Breaker.take_text(mut b: Breaker, mut c: Content, item: Item) needs { Measure } {
+    if b.state is .Ending {
+        b.take_last_spaces(c, item)
+        return
+    }
+    let look = c.look(item.span)
+    if b.tail is .Start && look.space.collapses() && chars.at(c.text, b.now.at) == ' ' {
+        b.now = Place { at: b.now.at + 1, sum: b.now.sum + c.steps[b.now.at].to_i64(), ..b.now }
+        if b.now.at == item.to {
+            b.take_empty(c, item)
+            return
+        }
+    }
+    if b.state is .Taking && !b.fits() {
+        if b.wraps(c) && is_tab_or_space(chars.at(c.text, b.now.at)) {
+            b.take_last_spaces(c, item)
+            if !(b.state is .Done) {
+                b.state = .Taking
+                return
+            }
+        }
+        b.give_back(mut c)
+        return
+    }
+    b.hide_hyphen()
+    b.take(c, item.to)
+    if !b.wraps(c) {
+        let t = b.last()
+        b.set_last(Taken { size: up(item.width - t.sum), ..t })
+        b.tail = .Unknown
+        b.x += b.last().size
+        b.go_past(c)
+        return
+    }
+    let room = b.room + 1 - b.x
+    let fits = b.break_text(c, b.taken.len() - 1, room, room)
+    let t = b.last()
+    b.x += t.size
+    b.go_past(c)
+    if fits {
+        if t.to < item.to { b.take_last_spaces(c, item) }
+        return
+    }
+    if !t.is_cut {
+        b.give_back(mut c)
+        return
+    }
+    if t.hangs {
+        b.state = .Ending
+        if look.space.keeps_spaces() && is_tab_or_space(chars.before(c.text, t.to)) { b.rewind(c, b.taken.len() - 1) }
+        return
+    }
+    if b.state is .Full {
+        if t.may_end_after { b.state = .Ending }
+        return
+    }
+    if !is_blank(c.text, t.from, t.to) { b.give_back(mut c) }
+}
+
+/// Cuts the text with the number `n` in the line so that it fits into `room`. `whole_room` also has room for a hyphen.
+fn Breaker.break_text(mut b: Breaker, c: Content, n: u64, room: i64, whole_room: i64) -> bool needs { Measure } {
+    let t = b.taken[n]
+    let item = c.items[t.item]
+    let from = Place { item: t.item, at: t.from, sum: t.sum }
+    let is_strict = !(c.look(b.span).breaks is .Never) && !b.is_desperate
+    let left = room
+    loop {
+        let .Some(found) = b.fit(c, item, from, std.num.max(left, 0), is_strict) else {
+            b.taken[n] = Taken { to: item.to, size: whole_room + 1, is_cut: false, ..t }
+            return false
+        }
+        let size = std.num.max(up(found.width), 0)
+        let has_hyphen = chars.before(c.text, found.to) == 0xad
+        if has_hyphen {
+            let hyphen = b.measure_hyphen(c, item)
+            if !found.is_too_wide && size <= left && whole_room >= size && hyphen > whole_room - size {
+                left -= hyphen
+                continue
+            }
+            b.hyphen = n.to_i64()
+            size += hyphen
+        }
+        let is_inside = found.to < item.to
+        b.tail = if is_inside && !b.breaks_anywhere(c) { .None } else { .Unknown }
+        b.taken[n] = Taken {
+            to: found.to, size, is_cut: true, hangs: found.is_blank, is_blank: found.is_blank, had_hyphen: has_hyphen
+            may_end_after: is_inside || c.may_end_after(t.item), may_break_inside: !found.is_too_wide
+            first_change: found.first_change, last_change: found.last_change, ..t
+        }
+        return size <= whole_room
+    }
+}
+
+/// Takes the spaces that the line ends with. They take no room, or hang over its end.
+fn Breaker.take_last_spaces(mut b: Breaker, c: Content, item: Item) {
+    let look = c.look(item.span)
+    if !b.wraps(c) {
+        b.state = .Done
+        return
+    }
+    let now = chars.at(c.text, b.now.at)
+    if look.space.collapses() && now != 0x3000 {
+        if now != ' ' {
+            if is_tab_or_space(chars.before(c.text, b.now.at)) { b.tail = .Collapsible }
+            b.state = .Done
+            return
+        }
+        b.now = Place { at: b.now.at + 1, sum: b.now.sum + c.steps[b.now.at].to_i64(), ..b.now }
+        if !(b.tail is .Kept) { b.tail = .Collapsed }
+        b.set_last(Taken { may_end_after: true, ..b.last() })
+    } else if !(look.space is .Break) {
+        let to = b.now.at
+        while to < item.to && is_line_space(chars.at(c.text, to)) { to += chars.width(chars.at(c.text, to)) }
+        if to == b.now.at {
+            if is_line_space(chars.before(c.text, to)) { b.tail = .Kept }
+            b.state = .Done
+            return
+        }
+        b.take(c, to)
+        let t = b.last()
+        let size = if b.is_narrowest { 0 } else { up(c.width_of(t.from, to)) }
+        let may_end_after = to < c.text.len() && !is_line_space(chars.at(c.text, to))
+        b.set_last(Taken { size, may_end_after, hangs: true, is_blank: true, ..t })
+        b.x += size
+        b.now = Place { at: to, sum: b.now.sum + c.width_of(t.from, to), ..b.now }
+        b.tail = .Kept
+    }
+    if b.now.at < item.to {
+        b.state = .Done
+        return
+    }
+    if b.taken.len() == 0 || b.last().item != b.now.item { b.add_empty(c) }
+    b.now = Place { item: b.now.item + 1, at: b.now.at }
+    b.state = .Ending
+}
+
+/// Takes an item that has nothing to show.
+fn Breaker.take_empty(mut b: Breaker, c: Content, item: Item) {
+    b.add_empty(c)
+    b.now = Place { item: b.now.item + 1, at: item.to }
+}
+/// The line may end after it if it could before.
+priv fn Breaker.add_empty(mut b: Breaker, c: Content) {
+    b.take(c, b.now.at)
+    let _ = b.take_over_end()
+}
+/// Lets the line end after the last item instead of before it.
+priv fn Breaker.take_over_end(mut b: Breaker) -> bool {
+    let n = b.taken.len()
+    if n < 2 || !b.taken[n - 2].may_end_after { return false }
+    b.taken[n - 2] = Taken { may_end_after: false, ..b.taken[n - 2] }
+    b.taken[n - 1] = Taken { may_end_after: true, ..b.taken[n - 1] }
+    true
+}
+
+fn Breaker.take_gap(mut b: Breaker, c: Content, item: Item) {
+    b.take(c, item.to)
+    b.set_last(Taken { may_end_after: true, ..b.last() })
+    b.go_past(c)
+}
+
+/// Ends the line where the text asks for it. The ends of spans that follow are still in it.
+fn Breaker.take_break(mut b: Breaker, mut c: Content, item: Item) needs { Measure } {
+    if b.gives_back(mut c) { return }
+    b.take(c, item.to)
+    b.set_last(Taken { may_end_after: true, hangs: true, is_blank: true, ..b.last() })
+    b.go_past(c)
+    while b.now.item < c.items.len() {
+        let next = c.items[b.now.item]
+        if next.kind is .Close { b.close(c, next) } else if next.kind is .Text && next.from == next.to { b.take_empty(c, next) } else { break }
+    }
+    b.hide_hyphen()
+    b.is_forced = true
+    b.is_last = true
+    b.state = .Done
+}
+
+/// Tabs go to the next of the places that are as far apart as some spaces.
+fn Breaker.set_tabs(b: Breaker, mut c: Content, item: Item) needs { Measure } {
+    let spaces: Vec<i32> = []
+    c.measure_part_of(" ", 0, mut spaces)
+    let space = spaces[0].to_f64() / 65536.0
+    let every = c.look(item.span).tab.to_f64() * space
+    let first = every
+    if every > 0.0 {
+        let x = b.x.to_f64() / 64.0
+        first = every - (x - every * std.f64.floor(x / every))
+        if first < space / 2.0 { first += every }
+    }
+    for i in b.now.at..item.to { c.steps[i] = std.f64.round((if i == item.from { first } else { every }) * 65536.0).to_i32() }
+    c.items[b.now.item] = Item { width: c.width_of(item.from, item.to), ..item }
+}
+
+fn Breaker.take_box(mut b: Breaker, mut c: Content, item: Item) needs { Measure } {
+    if b.state is .Taking && !b.fits() {
+        b.give_back(mut c)
+        return
+    }
+    b.take(c, item.to)
+    b.hide_hyphen()
+    let size = units(c.boxes[item.box.to_u64()].width, c.rules.scale)
+    b.set_last(Taken { size, may_end_after: b.wraps(c), ..b.last() })
+    b.x += size
+    b.tail = .None
+    b.go_past(c)
+}
+
+fn Breaker.open(mut b: Breaker, c: Content, item: Item) {
+    b.take(c, item.to)
+    let size = units(c.start_of(item.span), c.rules.scale)
+    if size < 0 && b.state is .Ending && b.x > b.room + 1 && b.x + size <= b.room + 1 { b.state = .Taking }
+    b.set_last(Taken { size, ..b.last() })
+    b.x += size
+    let wrapped = b.wraps(c)
+    b.span = item.span
+    b.now = Place { item: b.now.item + 1, at: item.to }
+    let n = b.taken.len()
+    if !wrapped && b.wraps(c) && n > 1 && c.items[b.taken[n - 2].item].kind is .Text {
+        b.taken[n - 2] = Taken { may_end_after: c.may_end_at(item.to), ..b.taken[n - 2] }
+    }
+}
+
+fn Breaker.close(mut b: Breaker, c: Content, item: Item) {
+    b.take(c, item.to)
+    let size = units(c.end_of(item.span), c.rules.scale)
+    b.set_last(Taken { size, ..b.last() })
+    b.x += size
+    let wrapped = b.wraps(c)
+    b.span = c.outer(item.span)
+    b.now = Place { item: b.now.item + 1, at: item.to }
+    if b.taken.len() < 2 || b.take_over_end() { return }
+    let is_after_space = is_tab_or_space(chars.before(c.text, item.to))
+    let may_end = false
+    if wrapped {
+        may_end = is_tab_or_space(chars.at(c.text, item.to)) && (c.look(b.span).space is .Break || is_after_space)
+            && !c.opens(b.now.item)
+    } else if b.wraps(c) && !is_after_space { may_end = c.may_end_at(item.to) }
+    b.set_last(Taken { may_end_after: may_end, ..b.last() })
+}
+
+/// Whether a line may end inside of what is next.
+fn Breaker.wraps(b: Breaker, c: Content) -> bool { c.look(b.span).wraps }
+
+priv fn Breaker.measure_hyphen(mut b: Breaker, c: Content, item: Item) -> i64 needs { Measure } {
+    let steps: Vec<i32> = []
+    c.measure_part_of(HYPHEN, item.span, mut steps)
+    let width: i64 = 0
+    for s in steps { width += s.to_i64() }
+    b.hyphen_size = up(width)
+    b.hyphen_size
+}
+/// Takes the hyphen away again, since more follows.
+fn Breaker.hide_hyphen(mut b: Breaker) {
+    if b.hyphen < 0 { return }
+    let n = b.hyphen.to_u64()
+    b.taken[n] = Taken { size: b.taken[n].size - b.hyphen_size, ..b.taken[n] }
+    b.x -= b.hyphen_size
+    b.hyphen = -1
+}
+/// What a word ends with that is broken at a soft hyphen.
+const HYPHEN: str = "\u{2010}"
+
+@inline
+fn is_tab_or_space(c: u32) -> bool { c == ' ' || c == '\t' }
+fn is_blank(text: str, from: u64, to: u64) -> bool { !chars.any(text, from, to, { c => !is_tab_or_space(c) }) }
+
+/// Whether a line may end at a place, if the text on both sides of it wraps.
+fn Content.may_end_at(c: Content, at: u64) -> bool { c.marks[at] % 2 == 1 }
+/// Whether a line may end after an item. That is so before every box.
+priv fn Content.may_end_after(c: Content, n: u64) -> bool {
+    for i in n + 1..c.items.len() {
+        let next = c.items[i]
+        if next.kind is .Box { return true }
+        if next.to > next.from { break }
+    }
+    c.may_end_at(c.items[n].to)
+}
+/// Whether an item opens a span.
+priv fn Content.opens(c: Content, n: u64) -> bool { n < c.items.len() && c.items[n].kind is .Open }

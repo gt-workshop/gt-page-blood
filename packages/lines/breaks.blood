@@ -1,0 +1,88 @@
+/// Where Chrome lets a line end. It has a table of its own for ASCII, and asks ICU's rules only about other characters.
+namespace lines
+
+/// Marks a place where a line may end.
+const MAY_END: u8 = 1
+/// Marks a character that belongs to the one before it, such as an accent or the second letter of a ligature.
+const INSIDE: u8 = 2
+/// Marks a place where the rules of ICU would end a line.
+priv const BY_RULES: u8 = 4
+
+/// Marks the places in the text of a page where a line may end.
+fn Content.mark(mut c: Content) {
+    let marks: Vec<u8> = Vec.filled(c.text.len() + 1, 0)
+    if has_others(c.text) { ends_in(c.text, { i => marks[i] = BY_RULES }) }
+    let before: u32 = 0
+    let last: u32 = 0
+    // Whether a line may end after each of several spaces.
+    let every = false
+    for item in c.items {
+        let i = item.from
+        while i < item.to {
+            let now = chars.at(c.text, i)
+            if may_end(before, last, now, every, marks[i] != 0) { marks[i] = MAY_END } else { marks[i] = 0 }
+            if i == item.from { every = c.look(item.span).space is .Break }
+            if c.steps[i] == 0 && !is_unseen(now) { marks[i] += INSIDE }
+            before = last
+            last = now
+            i += chars.width(now)
+        }
+    }
+    marks[c.text.len()] = MAY_END
+    c.marks = move marks
+}
+priv fn has_others(text: str) -> bool {
+    let i: u64 = 0
+    while i < text.len() {
+        let c = chars.at(text, i)
+        if c > 0xff { return true }
+        i += chars.width(c)
+    }
+    false
+}
+
+/// Whether a line may end between `last` and `c`. `before` comes before them, and `by_rules` is what ICU says.
+@inline
+priv fn may_end(before: u32, last: u32, c: u32, every: bool, by_rules: bool) -> bool {
+    if is_break_space(last) { return every || !is_break_space(c) }
+    if last > ' ' && last < 0x7f && c > ' ' && c < 0x7f { return ends_in_ascii(before, last, c) }
+    !is_break_space(c) && ends_elsewhere(last, c, every, by_rules)
+}
+@inline
+priv fn is_break_space(c: u32) -> bool { c == ' ' || c == '\t' || c == '\n' }
+
+priv fn ends_in_ascii(before: u32, last: u32, c: u32) -> bool {
+    if last == '-' {
+        if chars.is_digit(c) { return before < 0x80 && (chars.is_digit(before) || chars.is_letter(before)) }
+        return !(c is '$' | '!' | ')' | ',' | '.' | '/' | ':' | ';' | '?' | ']' | '}')
+    }
+    if last == '?' { return !(c is '!' | '"' | '\'' | ')' | ',' | '.' | '/' | ':' | ';' | '?' | ']' | '}') }
+    if !(c is '(' | '<' | '[' | '{') { return false }
+    last is '!' | '"' | '#' | '%' | '&' | ')' | '*' | '+' | ',' | '.' | ':' | ';' | '=' | '>' | '\\' | ']' | '|' | '}' | '~'
+}
+priv fn ends_elsewhere(last: u32, c: u32, every: bool, by_rules: bool) -> bool {
+    if every && (last == 0x3000 || c == 0x3000) { return last == 0x3000 }
+    if last < '!' || c < '!' { return false }
+    if last <= 0xff && c <= 0xff { return ends_in_pair(last, c) }
+    if last == 0x2019 && c <= 0xff || c == 0x2019 && last <= 0xff && last != 0x85 { return false }
+    by_rules
+}
+
+/// Whether a character has no glyph, but is none of the accents and joiners that change their neighbors.
+fn is_unseen(c: u32) -> bool {
+    c < ' ' || c >= 0x7f && c < 0xa0 || c == 0xad || c >= 0x200b && c <= 0x200f || c >= 0x202a && c <= 0x202e
+        || c == 0x2028 || c == 0x2029 || c >= 0x2060 && c <= 0x206f || c == 0xfeff || c == 0xfffc
+}
+
+/// The last place from `first` to `at` where a line may end, or `first`.
+fn Content.end_before(c: Content, at: u64, first: u64) -> u64 {
+    let i = at
+    while i > first && c.marks[i] % 2 == 0 { i -= 1 }
+    i
+}
+/// The first place from `at` to `last` where a line may end, or `last`.
+fn Content.end_after(c: Content, at: u64, last: u64) -> u64 {
+    let i = at
+    while i < last && c.marks[i] % 2 == 0 { i += 1 }
+    i
+}

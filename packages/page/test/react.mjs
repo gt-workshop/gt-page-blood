@@ -87,6 +87,7 @@ export class Screen {
     const { props } = found;
     if (props.role === 'switch')
       props.onChange({ target: { checked: !props.checked } });
+    else if (props.type === 'radio') props.onChange(eventOn(found));
     else if (props.type === 'submit') {
       let form = found;
       while (form.tag !== 'form') form = form.parent;
@@ -107,6 +108,14 @@ export class Screen {
     this.#show();
     return true;
   }
+  /** Presses a key, such as `Escape`, while this has the focus. */
+  pressKey(name, key) {
+    const found = this.#inFront().findLast(
+      (node) => node.props.onKeyDown && this.#nameOf(node) === name
+    );
+    found?.props.onKeyDown({ ...eventOn(found), key });
+    this.#show();
+  }
   #all() {
     return within(this.#show());
   }
@@ -120,7 +129,7 @@ export class Screen {
     const { id, 'aria-label': label } = node.props;
     if (label) return label;
     const own = id && this.#all().find(({ props }) => props.htmlFor === id);
-    return textOf(own || node);
+    return textOf(own || (node.tag === 'input' && node.parent) || node);
   };
 
   /** Draws it until nothing changes any more. What has a place outside comes last. */
@@ -271,9 +280,11 @@ const within = (nodes) =>
   nodes.flatMap((node) =>
     typeof node === 'string' ? [] : [node, ...within(node.children)]
   );
+/** Nothing comes of a press on a choice that is already made. */
 const canPress = ({ tag, props }) =>
   !props.disabled &&
   (props.role === 'switch' ||
+    (props.type === 'radio' && !props.checked) ||
     (tag === 'button' && !!(props.onClick || props.type === 'submit')));
 /** What is written in an element. */
 const textOf = (node) =>
