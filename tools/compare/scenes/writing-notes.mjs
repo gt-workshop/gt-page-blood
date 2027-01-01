@@ -44,8 +44,8 @@ const every = [
   p('She made a decision about the boats.'),
   p('It is not uncommon for the river to rise.'),
 ];
-const crowded = () => ({
-  documents: library({
+const crowded = () =>
+  library({
     title: 'Crowded',
     content: [
       p('The river is calm.'),
@@ -55,9 +55,7 @@ const crowded = () => ({
       p('Really cold. The boats moved slowly.'),
       p('The end.'),
     ],
-  }),
-  settings: all,
-});
+  });
 const notes = { in: ['region', 'Suggestions'] };
 const passive = [
   'button',
@@ -85,7 +83,7 @@ export const scenes = [
   },
   {
     name: 'several in one line',
-    stored: crowded(),
+    stored: { documents: crowded(), settings: all },
     async play({ click, clickText, capture }) {
       await capture('at rest');
       await clickText('quickly');
@@ -98,7 +96,7 @@ export const scenes = [
   },
   {
     name: 'a passage fades after a while',
-    stored: crowded(),
+    stored: { documents: crowded(), settings: all },
     async play({ click, wait, capture }) {
       await click(...passive.slice(0, 2), { ...notes, time: 0 });
       await wait(2400);
@@ -111,7 +109,7 @@ export const scenes = [
   },
   {
     name: 'typing goes on after a note was chosen',
-    stored: crowded(),
+    stored: { documents: crowded(), settings: all },
     async play({ click, type, capture }) {
       await click(...passive);
       await type('x');
@@ -120,7 +118,7 @@ export const scenes = [
   },
   {
     name: 'a note is dismissed',
-    stored: crowded(),
+    stored: { documents: crowded(), settings: all },
     async play({ click, clickText, type, press, reload, capture }) {
       await click('button', 'Dismiss comment', { nth: 0 });
       await capture('gone');
@@ -138,7 +136,7 @@ export const scenes = [
   },
   {
     name: 'notes follow what is written',
-    stored: crowded(),
+    stored: { documents: crowded(), settings: all },
     async play({ clickText, type, press, capture }) {
       await clickText('The river is calm.', { side: 'end' });
       await type(' It is really calm.', { time: 0 });
@@ -154,7 +152,7 @@ export const scenes = [
   },
   {
     name: 'the panel is hidden',
-    stored: crowded(),
+    stored: { documents: crowded(), settings: all },
     async play({ click, clickText, capture }) {
       await click('button', 'Toggle writing suggestions');
       await capture('only the passages are marked');
@@ -177,7 +175,7 @@ export const scenes = [
   },
   {
     name: 'with the keyboard',
-    stored: crowded(),
+    stored: { documents: crowded(), settings: all },
     async play({ find, press, walk, capture }) {
       await find('button', 'Dismiss comment', { nth: 0 }).focus();
       await walk(3);
@@ -188,7 +186,7 @@ export const scenes = [
   },
   {
     name: 'the mouse is over a note',
-    stored: crowded(),
+    stored: { documents: crowded(), settings: all },
     async play({ hover, hoverText, capture }) {
       await hover(...passive);
       await capture('over a note');
@@ -226,7 +224,7 @@ export const scenes = [
   {
     name: 'below the text in a narrow window',
     size: [860, 800],
-    stored: crowded(),
+    stored: { documents: crowded(), settings: all },
     async play({ click, clickText, capture }) {
       await capture('at rest');
       await clickText('slowly');
@@ -240,7 +238,7 @@ export const scenes = [
   {
     name: 'on a phone',
     phone: true,
-    stored: crowded(),
+    stored: { documents: crowded(), settings: all },
     async play({ tap, capture }) {
       await capture('at rest');
       await tap('button', 'Toggle writing suggestions');
