@@ -54,8 +54,6 @@ priv struct VerbGroup {
     being: bool
     /// Whether it uses "get" for "be".
     gets: bool
-    /// Whether that is "getting".
-    getting: bool
     /// Whether it starts with an "'s" that may stand for "has".
     contracted: bool
 }
@@ -71,8 +69,9 @@ priv fn passive_end(run: Run, i: u64, question: bool) -> Option<u64> {
     if form.is_empty() || !is_participle(run, main, base) || is_used_to(run, main) || form == "structured" && is_mass_noun(next) { return .None }
     // "She's written the report" has an object, which a passive doesn't.
     if group.contracted && run.tag(main + 1) & (DETERMINER | OBJECT) != 0 { return .None }
-    if describes_noun(run, i, group, base) || is_start(run, i, group) || is_found_status(run, i, main) { return .None }
-    if group.being || next == "by" { return .Some(main) }
+    if describes_noun(run, i, group, base) || is_start(run, group) || is_found_status(run, i, main) || says_what_was_done(run, i, main) { return .None }
+    if group.being || names_agent(run, main + 1) { return .Some(main) }
+    if is_relation(form, next) || is_description_of(run, i, form) { return .None }
     if run.form(main - 1) == "very" || form == "determined" && next == "to" { return .None }
     if is_state(run, main) && !is_action(run, i, group) { .None } else { .Some(main) }
 }
@@ -92,7 +91,6 @@ priv fn verb_group(run: Run, i: u64, question: bool) -> Option<VerbGroup> {
     }
     let short = head.ends_with("'s")
     let kind = run.tag(at) & (BE | GET)
-    let getting = run.form(at) == "getting"
     if at >= run.end || kind == 0 && !short { return .None }
     at = skip_modifiers(run, at + 1)
     let contracted = short && run.form(at) != "been" && run.form(at) != "being"
@@ -105,7 +103,7 @@ priv fn verb_group(run: Run, i: u64, question: bool) -> Option<VerbGroup> {
     if question && (head == "is" || head == "are" || head == "was" || head == "were") { at = after_subject(run, i) ?? { return .None } }
     if is_split_verb(run.form(at), run.form(at + 1)) { at += 1 }
     if kind & BE != 0 && at + 2 < run.end && shared_verb(run, at) is .Some(shared) { at = skip_modifiers(run, shared) }
-    .Some(.{ main: at, being, gets, getting, contracted })
+    .Some(.{ main: at, being, gets, contracted })
 }
 
 /// The first word from `from` on that doesn't just modify the verb.
@@ -209,10 +207,9 @@ priv fn has_three_letters(text: str) -> bool {
 
 /// Whether word `i` is the "used" of "used to it" or "used to seeing".
 priv fn is_used_to(run: Run, i: u64) -> bool {
-    if run.form(i) != "used" || run.form(i + 1) != "to" { return false }
-    let object = run.form(i + 2)
-    run.tag(i + 2) & (DETERMINER | OBJECT) != 0 || object.ends_with("ing") && chars.count(object) >= 5
+    run.form(i) == "used" && run.form(i + 1) == "to" && (run.tag(i + 2) & (DETERMINER | OBJECT) != 0 || ends_like_action(run.form(i + 2)))
 }
+priv fn ends_like_action(form: str) -> bool { form.ends_with("ing") && chars.count(form) >= 5 }
 
 priv fn is_mass_noun(form: str) -> bool {
     match form {
@@ -252,10 +249,9 @@ priv fn is_usual_adjective(form: str) -> bool {
     }
 }
 
-/// Whether "get started" means "begin". It does unless it says who starts it.
-priv fn is_start(run: Run, i: u64, group: VerbGroup) -> bool {
-    if !group.gets || run.form(group.main) != "started" || run.form(group.main + 1) == "by" { return false }
-    group.getting || run.tag_before(i, 1) & PRONOUN != 0 || run.form(i) == "get" && i == run.first
+/// Whether "get started" means "begin". It does unless it says who starts it. "By installing it" only says how.
+priv fn is_start(run: Run, group: VerbGroup) -> bool {
+    group.gets && run.form(group.main) == "started" && (run.form(group.main + 1) != "by" || ends_like_action(run.form(group.main + 2)))
 }
 
 /// Whether "found" is a status rather than what was done, as in "if the status is found".
@@ -265,6 +261,37 @@ priv fn is_found_status(run: Run, i: u64, main: u64) -> bool {
     let earlier = run.form_before(i, 2)
     if run.form_before(i, 1) == "status" && earlier != "no" && (next.is_empty() || next == "for" || next == "or") { return true }
     run.form(run.first) == "only" && next.is_empty() && (earlier == "completed" || earlier == "pending" || earlier == "failed")
+}
+
+/// Whether a verb says what somebody did, as in "all we did was run the tests".
+priv fn says_what_was_done(run: Run, i: u64, main: u64) -> bool {
+    if run.tag(i) & BE == 0 || run.form(main + 1) == "by" { return false }
+    match run.form_before(i, 1) {
+        "do" | "does" | "did" => match run.form(main) {
+            "cut" | "hit" | "put" | "read" | "run" | "set" | "shut" | "split" | "spread" => true
+            _ => false
+        }
+        _ => false
+    }
+}
+
+/// Whether the word at `i` is a "by" that says who or what does something. "By design" and "by default" name nobody.
+priv fn names_agent(run: Run, i: u64) -> bool { run.form(i) == "by" && run.form(i + 1) != "default" && run.form(i + 1) != "design" }
+
+/// Whether two words give a purpose, a basis or an expectation, as in "is meant to last".
+priv fn is_relation(form: str, next: str) -> bool {
+    match form {
+        "based" => next == "on" || next == "in"
+        "designed" | "intended" | "meant" => next == "to" || next == "for"
+        "expected" | "supposed" => next == "to"
+        _ => false
+    }
+}
+
+/// Whether the participle `form` of the passive at word `i` says where something is, or that something was to be expected.
+/// "Could not be located" is about a search.
+priv fn is_description_of(run: Run, i: u64, form: str) -> bool {
+    form == "located" && run.tag(i) & MODAL == 0 || form == "expected" && (run.form_before(i, 1) == "this" || run.form_before(i, 1) == "that")
 }
 
 /// Whether a participle usually says how something is: a feeling, a look, or that something wasn't done.
