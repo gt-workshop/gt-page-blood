@@ -161,6 +161,24 @@ const everything = file('everything', 'Everything', [
   ),
 ]);
 
+/** Chips and notes for which Google has no text. */
+const wordless = file('wordless', 'Wordless', [
+  line([
+    chip('person', { personProperties: { email: 'a@b.c' } }),
+    ', ',
+    chip('person', { personProperties: {} }),
+    ', ',
+    chip('richLink', { richLinkProperties: {} }),
+    ', ',
+    chip('dateElement', { dateElementProperties: {} }),
+    ', ',
+    chip('dropdown', { dropdownProperties: {} }),
+    ' and ',
+    chip('footnoteReference', { footnoteId: 'f1' }),
+    '.',
+  ]),
+]);
+
 const nested = file('parts', 'Parts', [
   tab('t.1', 'Beginning', [line('The first tab.')], {
     children: [
@@ -356,6 +374,16 @@ const byAddress = [
     google: { files: [everything] },
     address: link('everything'),
     sites: { [PHOTO]: photo },
+    async play(person) {
+      await connect(person);
+      await person.capture();
+    },
+  },
+  {
+    name: 'chips without a text',
+    stored,
+    google: { files: [wordless] },
+    address: link('wordless'),
     async play(person) {
       await connect(person);
       await person.capture();

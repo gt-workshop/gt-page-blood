@@ -213,6 +213,22 @@ export const scenes = [
     await person.capture('a resolved one has no place');
   }),
   scene(
+    'from a comment without a quotation to its place',
+    async (person) => {
+      await open(person);
+      await person.capture('its button has a name');
+      await press(person, 'Go to highlighted text');
+      await person.capture('there');
+    },
+    {
+      files: [
+        file('river', 'Rivers', lines, {
+          comments: [comment('boats', 'Ada Park', 'All of them?')],
+        }),
+      ],
+    }
+  ),
+  scene(
     'from a comment to a place far away',
     async (person) => {
       await open(person);

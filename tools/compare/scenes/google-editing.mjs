@@ -52,6 +52,11 @@ async function changeTheSame(person) {
   await person.wait(2500);
 }
 const menu = ({ click }) => click('button', 'Rivers', { in: ['banner'] });
+/** Asks for another document in the settings. */
+async function recent({ click }) {
+  await click('button', 'Google Docs Settings');
+  await click('button', 'Recent Google Docs', { in: ['dialog'] });
+}
 
 export const scenes = [
   scene('what is written is saved', async (person) => {
@@ -289,6 +294,47 @@ export const scenes = [
     },
     { files: [{ ...rivers, can: { ...rivers.can, copy: false } }] }
   ),
+  scene(
+    'another document is opened while two people have changed the same words',
+    async (person) => {
+      person.answer(/batchUpdate/, outdated);
+      await changeTheSame(person);
+      await recent(person);
+      await person.capture('the settings say why not');
+      await person.click('button', 'Close', { in: ['dialog'] });
+      await person.capture('closed again');
+    }
+  ),
+  scene(
+    'two people change the same words while nothing arrives',
+    async (person) => {
+      person.answer(/batchUpdate/, { down: true });
+      await changeTheSame(person);
+      await person.capture('the message');
+      await recent(person);
+      await person.capture('the settings say why not');
+    }
+  ),
+  scene('Google refuses what was written', async (person) => {
+    person.answer(/batchUpdate/, refusal(400));
+    await write(person);
+    await person.wait(2000);
+    await person.capture('the message');
+    person.answer(/batchUpdate/);
+    await person.type('!');
+    await person.wait(2000);
+    await person.capture('after the next letter');
+  }),
+  scene('what Google refuses is taken back meanwhile', async (person) => {
+    await person.hold(/batchUpdate/);
+    await write(person);
+    await person.wait(500);
+    await person.press('Mod+z');
+    person.answer(/batchUpdate/, refusal(400));
+    await person.release(/batchUpdate/);
+    await person.wait(2000);
+    await person.capture();
+  }),
   scene('an answer is lost', async (person) => {
     const { google } = person;
     person.answer(/batchUpdate/, (request) => {
