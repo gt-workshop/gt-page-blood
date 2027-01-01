@@ -1,14 +1,14 @@
 import { code, few, h, library, marked, p } from '../documents.mjs';
 
 export const covers = [
-  'src/editor/WritingNotes.tsx',
-  'src/editor/noteLayout.ts',
-  'src/editor/checks.ts',
-  'src/editor/Page.tsx',
-  'src/grading/index.ts',
-  'src/grading/analyze.ts',
-  'src/grading/projection.ts',
-  'src/grading/worker.ts',
+  'editor/WritingNotes.tsx',
+  'editor/noteLayout.ts',
+  'editor/checks.ts',
+  'editor/Page.tsx',
+  'grading/index.ts',
+  'grading/analyze.ts',
+  'grading/projection.ts',
+  'grading/worker.ts',
 ];
 
 const HARD =

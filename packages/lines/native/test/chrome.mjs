@@ -211,7 +211,12 @@ function measure(paragraphs) {
         );
     });
     const { height } = root.getBoundingClientRect();
-    if (!r.ellipsis && !r.lines) return { height, chars, answers };
+    const extent = ['min-content', 'max-content'].map((width) => {
+      s.width = width;
+      return root.getBoundingClientRect().width;
+    });
+    s.width = `${p.width}px`;
+    if (!r.ellipsis && !r.lines) return { height, extent, chars, answers };
     // A text that ends with three dots has two rectangles there: one for all of it, and one for the part that is left.
     const wholes = nodes.map((n) => rectsIn(n, 0, n.length));
     const isPart = (a, b) =>
@@ -227,6 +232,14 @@ function measure(paragraphs) {
     const isCut =
       root.scrollWidth > root.clientWidth ||
       root.scrollHeight > root.clientHeight;
-    return { height, chars, answers, cuts, wholes: wholes.flat(), isCut };
+    return {
+      height,
+      extent,
+      chars,
+      answers,
+      cuts,
+      wholes: wholes.flat(),
+      isCut,
+    };
   });
 }

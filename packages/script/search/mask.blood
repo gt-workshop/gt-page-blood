@@ -1,0 +1,76 @@
+/// Masks, which tell quickly what something can't start with.
+///
+/// A mask has a bit for each character of ASCII, one for all other units that end in the same four bits, and one for the
+/// end of the text. An empty mask knows nothing.
+namespace script.search
+
+/// The bit of a unit, and that of the end of the text
+@inline
+fn bit_of(c: u32) -> u32 { if c < 128 { c } else { 128 | c & 15 } }
+const END_BIT: u32 = 144
+/// Whether a mask has a bit. Each of its numbers holds sixteen, which JavaScript handles faster than thirty-two.
+@inline
+fn has_bit(mask: Vec<u32>, bit: u32) -> bool { (mask[(bit >> 4).to_u64()] >> (bit & 15)) & 1 == 1 }
+
+fn empty_mask() -> Vec<u32> { [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }
+fn set_bit(mut mask: Vec<u32>, bit: u32) -> () { mask[(bit >> 4).to_u64()] |= 1u32 << (bit & 15) }
+/// What is in one of two masks.
+fn joined_masks(a: Vec<u32>, b: Vec<u32>) -> Vec<u32> {
+    if a.len() == 0 || b.len() == 0 { return [] }
+    [a[i] | b[i] for i in 0..a.len()]
+}
+/// What is in both.
+fn common_mask(a: Vec<u32>, b: Vec<u32>) -> Vec<u32> {
+    if a.len() == 0 { return script.copied(b) }
+    if b.len() == 0 { return script.copied(a) }
+    [a[i] & b[i] for i in 0..a.len()]
+}
+/// Whether no character is in both masks.
+fn are_apart(a: Vec<u32>, b: Vec<u32>) -> bool {
+    if a.len() == 0 || b.len() == 0 { return false }
+    for i in 0..a.len() - 1 { if a[i] & b[i] != 0 { return false } }
+    true
+}
+
+/// The mask of a set.
+fn Set.mask(s: Set) -> Vec<u32> {
+    let mask = empty_mask()
+    for c: u32 in 0..128 { if s.low[c.to_u64()] { set_bit(mut mask, c) } }
+    mask[8] = s.members.endings(s.folding)
+    mask
+}
+/// For the units beyond ASCII that characters of a class start with, a bit for each end that one of them can have.
+priv fn Members.endings(m: Members, f: Folding) -> u32 {
+    if m.is_negated { return 0xffff }
+    let found: u32 = 0
+    for item in m.items {
+        found |= match item {
+            .Range { from, to } => endings_between(from, to, f)
+            .Kind { kind, is_negated } => if is_negated { 0xffff } else { endings_of(kind, f) }
+            .Nested(inner) => inner.endings(f)
+            _ => 0xffff
+        }
+        // What the other parts of these take away doesn't matter.
+        if m.operation != .Union { break }
+    }
+    found
+}
+/// The long s and the sign for Kelvin, which patterns with `u` take for `s` and `k`.
+const SPECIAL_ENDINGS: u32 = 0x8400
+priv fn endings_of(kind: script.pattern.Kind, f: Folding) -> u32 {
+    match kind { .Digit => 0, .Space => 0x87ff, .Word => if f == .Unicode { SPECIAL_ENDINGS } else { 0 } }
+}
+priv fn endings_between(from: u32, to: u32, f: Folding) -> u32 {
+    let (first, last) = (first_unit(std.num.max(from, 128)), first_unit(std.num.max(to, 128)))
+    if to >= 128 && (from <= 0xffff && to > 0xffff || last - first >= 15) { return 0xffff }
+    let found: u32 = if f == .Unicode { SPECIAL_ENDINGS } else { 0 }
+    if to < 128 { return found }
+    for unit in first..last + 1 { found |= 1u32 << (unit & 15) }
+    if f == .None || to - from > 64 { return if f == .None { found } else { 0xffff } }
+    for c in std.num.max(from, 128)..to + 1 {
+        for other in cases_of(folded(c, f), f) { found |= 1u32 << (first_unit(other) & 15) }
+    }
+    found
+}
+/// The first of the units of a character.
+priv fn first_unit(c: u32) -> u32 { if c > 0xffff { 0xd800 + ((c - 0x10000) >> 10) } else { c } }

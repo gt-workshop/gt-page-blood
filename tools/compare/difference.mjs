@@ -3,8 +3,8 @@ import { changes } from './changes.mjs';
 import { named } from './names.mjs';
 import { differ, FAINT } from './picture.mjs';
 
-/** Parts whose lines are elements. */
-const ELEMENTS = new Set(['page', 'frames']);
+/** What makes two lists of lines comparable, for parts in which something may differ that nobody notices. */
+const PAIRED = { page: named, frames: named, accessibility: spaced };
 /** A focus or a selection in a part that is left out of the run. */
 const isLeftOut = ([line]) => line === '(left out)';
 
@@ -38,6 +38,21 @@ function narrowed(before, after) {
     `${one[0]} … ${gone.join(' ') || '(nothing)'}`,
     `${two[0]} … ${came.join(' ') || '(nothing)'}`,
   ];
+}
+
+/**
+ * A browser puts a space between two pieces of an accessible name, or none, depending on whether somebody listens to
+ * the element around one of them. So lines that differ in nothing else are made the same. What the text and the labels
+ * of the elements say is compared in `page`, with its spaces.
+ */
+function spaced(...lists) {
+  const known = new Map();
+  return lists.map((lines) =>
+    lines.map((line) => {
+      const words = `${indent(line)} ${line.replaceAll(/\s+/g, '')}`;
+      return known.getOrInsert(words, line);
+    })
+  );
 }
 
 /** The differences between two lists of lines, each as a few lines of text. */
@@ -111,9 +126,7 @@ export function compare(original, other) {
     const one = original.parts[name];
     const two = other.parts[name];
     if (isLeftOut(one) || isLeftOut(two)) continue;
-    const found = ELEMENTS.has(name)
-      ? describe(...named(one, two))
-      : describe(one, two);
+    const found = describe(...(PAIRED[name]?.(one, two) ?? [one, two]));
     if (!found.length) continue;
     parts.push(name);
     said.push(...summary(name, found));

@@ -1,0 +1,103 @@
+/// Which elements stand in the same run of text. It decides what is read without a break, and which spaces there are.
+namespace access
+
+/// A run of text and what stands in it, from one place where a block begins or ends to the next.
+@derive(Copy, Show)
+priv struct Line {
+    /// Whether it ends in a space so far, or has nothing yet, so that another space can't be seen.
+    is_at_space: bool = true
+    /// The text that ends in this space.
+    ends_in: u32 = view.NOWHERE
+}
+
+/// Finds the place of an element, and prepares for what is inside of it.
+fn Page.stand(mut p: Page, at: u32) {
+    let f = p.facts[at.to_u64()]
+    let look = p.looks[at.to_u64()]
+    if f.is_gone { return }
+    match f.flow {
+        .Block => if !(look.place is .Free) { p.end_line(f.holder) }
+        .Inline => { p.facts[at.to_u64()].line = p.line_in(f.holder) }
+        .Letter => {
+            let line = p.line_in(f.holder)
+            p.facts[at.to_u64()].line = line
+            p.goes_on(line, false)
+        }
+        .Through | .None => ()
+    }
+    if f.flow is .Block | .Letter { p.facts[at.to_u64()].holder = at }
+    if p.tag(at) is .Br { p.break_line(at) }
+}
+
+/// The run of text in a box where something goes now.
+priv fn Page.line_in(mut p: Page, holder: u32) -> u32 {
+    if holder == view.NOWHERE { p.lines.push(.{}); return p.lines.len().to_u32() - 1 }
+    if p.facts[holder.to_u64()].open_line == view.NOWHERE {
+        p.facts[holder.to_u64()].open_line = p.lines.len().to_u32()
+        p.facts[holder.to_u64()].holds_lines = true
+        p.lines.push(.{})
+    }
+    p.facts[holder.to_u64()].open_line
+}
+
+/// A block begins in this box, so text after it is in another run.
+priv fn Page.end_line(mut p: Page, holder: u32) {
+    if holder == view.NOWHERE { return }
+    p.facts[holder.to_u64()].open_line = view.NOWHERE
+    p.facts[holder.to_u64()].holds_blocks = true
+}
+
+/// Notes that something stands in a run of text, after the space that was last there.
+priv fn Page.goes_on(mut p: Page, line: u32, at_space: bool) {
+    let last = p.lines[line.to_u64()].ends_in
+    if last != view.NOWHERE { p.facts[last.to_u64()].drops_end = false }
+    p.lines[line.to_u64()] = Line { is_at_space: at_space }
+}
+
+priv fn Page.break_line(mut p: Page, at: u32) {
+    let line = p.facts[at.to_u64()].line
+    if line != view.NOWHERE { p.lines[line.to_u64()] = .{} }
+}
+
+/// Finds the place of a text and which of its spaces can be seen.
+fn Page.stand_text(mut p: Page, at: u32) {
+    let f = p.facts[at.to_u64()]
+    if f.is_gone { return }
+    let keeps = p.keeps_spaces(at)
+    let is_blank = !keeps && has_only_spaces(p.tree.nodes[at.to_u64()].text)
+    let ends_so = !keeps && ends_in_space(p.tree.nodes[at.to_u64()].text)
+    if is_blank && p.is_at_space(f.holder) { p.facts[at.to_u64()].is_gone = true; return }
+    let line = p.line_in(f.holder)
+    f.line = line
+    f.drops_start = !keeps && p.lines[line.to_u64()].is_at_space
+    f.drops_end = ends_so
+    p.facts[at.to_u64()] = f
+    if is_blank { p.lines[line.to_u64()] = Line { is_at_space: true, ends_in: at }; return }
+    p.goes_on(line, ends_so)
+    if ends_so { p.lines[line.to_u64()].ends_in = at }
+}
+
+/// Whether a text is drawn with all its spaces, as in code.
+fn Page.keeps_spaces(p: Page, at: u32) -> bool {
+    p.parent(at) != view.NOWHERE && p.looks[p.parent(at).to_u64()].keeps_spaces
+}
+
+/// Whether another space in a box couldn't be seen, because a line starts there or ends in one.
+priv fn Page.is_at_space(p: Page, holder: u32) -> bool {
+    let line = p.fact(holder).open_line
+    line == view.NOWHERE || p.lines[line.to_u64()].is_at_space
+}
+
+/// The spaces that are drawn as one when several of them follow each other.
+priv fn is_space(c: u32) -> bool { c == ' ' || c == '\n' || c == '\t' || c == '\r' || c == 12 }
+
+priv fn has_only_spaces(text: str) -> bool {
+    chars.skip(text, 0, is_space) == text.len()
+}
+
+/// Whether two parts of a name belong together without a space between them.
+fn Page.stand_together(p: Page, a: u32, b: u32) -> bool {
+    let (one, other) = (p.facts[a.to_u64()], p.facts[b.to_u64()])
+    if one.line == view.NOWHERE || one.line != other.line { return false }
+    !(one.flow is .Letter || other.flow is .Letter || p.is_control(a) || p.is_control(b))
+}

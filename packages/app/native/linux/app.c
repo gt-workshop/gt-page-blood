@@ -1,0 +1,96 @@
+// The app around its window on Linux. Desktops have no menus for it, so the window hears the keys, and its questions come
+// from GTK, which is there wherever a desktop is. It is loaded when it is first needed. All of this belongs to the main
+// thread, apart from gt_app_wake.
+#include <dlfcn.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+// What `ui` has for a window of its own, which it knows by a number.
+void blood_linux_wake_ui(void);
+void blood_ui_wait(uint64_t ms);
+uint64_t blood_ui_set_visible(uint64_t window, uint64_t visible);
+uint64_t blood_ui_set_min_size(uint64_t window, float width, float height);
+
+void gt_app_begin(const uint8_t *id, size_t size, bool is_hidden) { (void)id, (void)size, (void)is_hidden; }
+void gt_app_let_front(void) {}
+
+void gt_app_menus(uint64_t window, const uint8_t *rows, size_t size, int64_t show, int64_t quit) {
+  (void)window, (void)rows, (void)size, (void)show, (void)quit;
+}
+void gt_app_allow(const uint8_t *lines, size_t count) { (void)lines, (void)count; }
+int64_t gt_app_next(void) { return -1; }
+
+void gt_app_wake(void) { blood_linux_wake_ui(); }
+void gt_app_wait(uint32_t ms) { blood_ui_wait(ms); }
+
+// The desktop decides where a window goes, and `ui` has opened it in its size. A frame isn't part of that here.
+void gt_app_frame(uint64_t window, double width, double height, double least_width, double least_height) {
+  (void)width, (void)height;
+  blood_ui_set_min_size(window, (float)least_width, (float)least_height);
+}
+void gt_app_front(uint64_t window) { blood_ui_set_visible(window, 1); }
+// Only the buttons and the keys of the desktop do these.
+void gt_app_minimize(uint64_t window) { (void)window; }
+void gt_app_maximize(uint64_t window) { (void)window; }
+// Questions wait for their answer, so none is left.
+void gt_app_clear(uint64_t window) { (void)window; }
+
+// What is used of GTK 3, as gtk.h has it.
+enum { MODAL = 1, WARNING = 1, ERROR = 3, NO_BUTTONS = 0, CLOSE_BUTTON = 2 };
+#define EACH_FUNCTION(f) \
+  f(gtk_init_check, int, (int *, char ***)) f(gtk_message_dialog_new, void *, (void *, int, int, int, const char *, ...)) \
+  f(gtk_message_dialog_format_secondary_text, void, (void *, const char *, ...)) f(gtk_window_set_title, void, (void *, const char *)) \
+  f(gtk_dialog_add_button, void *, (void *, const char *, int)) f(gtk_dialog_set_default_response, void, (void *, int)) \
+  f(gtk_dialog_run, int, (void *)) f(gtk_widget_destroy, void, (void *)) f(gtk_events_pending, int, (void)) f(gtk_main_iteration, int, (void))
+#define DECLARE(name, result, arguments) static result (*name) arguments;
+EACH_FUNCTION(DECLARE)
+
+static bool is_loaded(void) {
+  static bool was_tried, is_there;
+  if (was_tried) return is_there;
+  was_tried = true;
+  void *library = dlopen("libgtk-3.so.0", RTLD_NOW);
+  if (!library) return false;
+#define LOAD(name, result, arguments) if (!(*(void **)&name = dlsym(library, #name))) return false;
+  EACH_FUNCTION(LOAD)
+  return is_there = gtk_init_check(NULL, NULL);
+}
+// Shows a dialog with a message and waits for the answer. It has the button `stay` and then `go`, or one to close it.
+static int show_dialog(int kind, const char *message, const char *detail, const char *stay, const char *go) {
+  void *dialog = gtk_message_dialog_new(NULL, MODAL, kind, go ? NO_BUTTONS : CLOSE_BUTTON, "%s", message);
+  gtk_message_dialog_format_secondary_text(dialog, "%s", detail);
+  gtk_window_set_title(dialog, "GT Page");
+  if (go) {
+    gtk_dialog_add_button(dialog, stay, 0);
+    gtk_dialog_add_button(dialog, go, 1);
+    gtk_dialog_set_default_response(dialog, 0);
+  }
+  int answer = gtk_dialog_run(dialog);
+  gtk_widget_destroy(dialog);
+  while (gtk_events_pending()) gtk_main_iteration();
+  return answer;
+}
+static char *copy(const uint8_t *bytes, size_t size) {
+  char *text = strndup((const char *)bytes, size);
+  return text ? text : calloc(1, 1);
+}
+// Without GTK nobody can be asked, and the document stays.
+bool gt_app_ask(uint64_t window, const uint8_t *message, size_t message_size, const uint8_t *detail, size_t detail_size,
+                const uint8_t *stay, size_t stay_size, const uint8_t *go, size_t go_size) {
+  if (!is_loaded()) return false;
+  gt_app_front(window);
+  char *texts[] = {copy(message, message_size), copy(detail, detail_size), copy(stay, stay_size), copy(go, go_size)};
+  int answer = show_dialog(WARNING, texts[0], texts[1], texts[2], texts[3]);
+  for (size_t i = 0; i < 4; i++) free(texts[i]);
+  return answer == 1;
+}
+void gt_app_tell(const uint8_t *message, size_t message_size, const uint8_t *detail, size_t detail_size) {
+  char *title = copy(message, message_size), *text = copy(detail, detail_size);
+  if (is_loaded()) show_dialog(ERROR, title, text, NULL, NULL);
+  else fprintf(stderr, "%s: %s\n", title, text);
+  free(title);
+  free(text);
+}

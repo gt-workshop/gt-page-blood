@@ -3,6 +3,7 @@
  * looks after each at the address, the focus, what is open and what it says.
  */
 import type { Browser, Page } from 'playwright-core';
+import { ownClipboard } from './browsers.ts';
 
 export type Walk = {
   name: string;
@@ -55,10 +56,10 @@ export async function compareWalk(
         colorScheme: 'light',
         reducedMotion: 'reduce',
         viewport: { width, height: 800 },
-        permissions: ['clipboard-read', 'clipboard-write'],
       })
     )
   );
+  await Promise.all(contexts.map(ownClipboard));
   const pages = await Promise.all(
     contexts.map(async (context) => {
       const page = await context.newPage();

@@ -277,14 +277,16 @@ export const scenes = [
     { chatgpt: {} }
   ),
   scene('the page in the browser', async (person) => {
+    const { capture, pangram, visit } = person;
     await start(person);
-    await person.go(person.pangram.back());
-    await person.capture();
+    await visit(pangram.back());
+    await capture('back in the app');
   }),
   scene('the page in the browser after declining', async (person) => {
+    const { capture, pangram, visit } = person;
     await start(person);
-    await person.go(person.pangram.back({ error: 'access_denied' }));
-    await person.capture();
+    await visit(pangram.back({ error: 'access_denied' }));
+    await capture('back in the app');
   }),
   ...[
     ['in the dark', { theme: 'dark' }],

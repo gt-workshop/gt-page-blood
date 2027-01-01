@@ -1,12 +1,13 @@
 /**
- * Compares a built site with the original in Chrome: everything that is on a
+ * Compares a built site with the original in a browser: everything that is on a
  * page, its styles and every pixel, at several widths, light and dark. What
  * people do with the pages and what the servers answer to other requests has to
  * lead to the same too.
  *
- *   node compare.ts page                 all of gt.page
- *   node compare.ts page /legal          only addresses that start so
- *   node compare.ts docs --widths 1280   only this width
+ *   node compare.ts page                     all of gt.page, in Chrome
+ *   node compare.ts page /legal              only addresses that start so
+ *   node compare.ts docs --widths 1280       only this width
+ *   node compare.ts docs --browser firefox   in Firefox, or in WebKit as `webkit`
  *
  * The original has to run already. In the root of the repository,
  * `pnpm original:build:web && pnpm original:preview` serves its gt.page, and
@@ -17,9 +18,10 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { chromium, type BrowserContext, type Page } from 'playwright-core';
+import type { BrowserContext, Page } from 'playwright-core';
 import { dist } from './build/folders.ts';
 import { compareAnswers } from './compare/answers.ts';
+import { browsers, isBrowser, ownClipboard } from './compare/browsers.ts';
 import type { Look, Looks } from './compare/looks.ts';
 import { difference } from './compare/pixels.ts';
 import { styles } from './compare/styles.ts';
@@ -36,9 +38,18 @@ const WIDTHS = [360, 480, 700, 900, 1280, 1920];
 const TRIES = 4;
 const { positionals, values } = parseArgs({
   allowPositionals: true,
-  options: { original: { type: 'string' }, widths: { type: 'string' } },
+  options: {
+    browser: { type: 'string', default: 'chrome' },
+    original: { type: 'string' },
+    widths: { type: 'string' },
+  },
 });
 const chosen = values.widths?.split(',').map(Number);
+if (!isBrowser(values.browser))
+  throw new Error(
+    `${values.browser} isn’t ${Object.keys(browsers).join(', ')}`
+  );
+const launch = browsers[values.browser];
 const [name = 'page', only = '/'] = positionals;
 const { looks } = (await import(`./${name}/looks.ts`)) as { looks: Looks };
 const original = values.original ?? looks.original;
@@ -72,11 +83,12 @@ type Seen = { lines: string[]; picture: Buffer };
  */
 const contexts = new Map<string, Promise<BrowserContext>>();
 async function open(version: Version, theme: Theme) {
-  const browser = await chromium.launch({ channel: 'chrome' });
+  const browser = await launch();
   const context = await browser.newContext({
     colorScheme: theme,
     reducedMotion: 'reduce',
   });
+  await ownClipboard(context);
   await looks.stage?.(context, version === 'ours');
   await context.addInitScript(
     ([key, value]) => localStorage.setItem(key!, value!),
@@ -136,7 +148,7 @@ function around(line = '(nothing)', other = '') {
   return `${line.slice(0, 60)} .. ${line.slice(Math.max(60, at - 60), at + 100)}`;
 }
 
-const helper = await chromium.launch({ channel: 'chrome' });
+const helper = await launch();
 const reader = await helper.newPage();
 
 /** What differs between two pages, in words. */
@@ -232,7 +244,7 @@ async function walk() {
   if (!walks.length) return;
   const versions = await Promise.all(
     (['ours', 'original'] as const).map(async (version) => ({
-      browser: await chromium.launch({ channel: 'chrome' }),
+      browser: await launch(),
       site: sites[version],
     }))
   );

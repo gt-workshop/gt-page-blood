@@ -74,7 +74,10 @@ export const noise = {
   hashes: '(/assets/[\\w.-]+?)-[\\w-]{8}(\\.\\w+)',
 
   /** Files that lie at another address in the new version, which gives all its files a hash. */
-  moved: { '/assets/gt-logo.svg': '/gt-logo.svg' },
+  moved: {
+    '/assets/gt-logo.svg': '/gt-logo.svg',
+    '/assets/celsus.png': '/celsus.png',
+  },
 
   /** Stores that don't count while they are empty, because the new version makes them when it needs them. */
   emptyStores: ['gt-page-rules rules'],
@@ -82,21 +85,21 @@ export const noise = {
   /** Random ids of documents. The first one that is met is 1, the next one 2, and so on. */
   uuids: '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',
 
-  /** Random values that a sign-in sends along, and that only have to come back. */
+  /** Random values that a sign-in sends along, and that only have to come back. Some are behind the # of our own page. */
   secrets:
-    '\\b(state|nonce|code_challenge|code_verifier|ext_agent_host_id)=[^&\\s"]+',
+    '(?<=\\b(?:state|nonce|code_challenge|code_verifier|ext_agent_host_id)=)[^&\\s"]+|(?<=//127\\.0\\.0\\.1:9465/[\\w.]+#)\\w+',
+
+  /** Requests that count once between two captures, because the editor asks the same again and again. */
+  repeated: ['^GET · https://(?:docs|www)\\.googleapis\\.com/'],
 
   /**
-   * Requests and messages that count once between two captures: questions that the editor asks again and again, and what
-   * a browser without a connection says about every file, because how many there are depends on how a version was built.
+   * Messages in the console that say nothing about the page. A browser without a connection says the second one about
+   * every file, and how many files there are depends on how a version was built.
    */
-  repeated: [
-    '^GET · https://(?:docs|www)\\.googleapis\\.com/',
+  messages: [
+    'Download the React DevTools',
     'Failed to load resource: net::ERR_INTERNET_DISCONNECTED',
   ],
-
-  /** Messages in the console that say nothing about the page. */
-  messages: ['Download the React DevTools'],
 
   /**
    * Where the original's page asks the app around it. The new version calls its services without such requests, so

@@ -1,0 +1,251 @@
+/// Functions that stop on their way.
+///
+/// While a generator waits, its registers are with it. Somebody who asks it for the next value puts them back on the
+/// stack, and the same loop goes on with its steps.
+///
+/// What waits for a promise waits forever: the original runs nothing after a program. So an async function ends for
+/// good at its first `await`, and an async generator at its first `yield`.
+namespace script.machine
+
+pub struct Generator {
+    state: GeneratorState = .New
+    code: u64
+    /// The step at which it waits
+    at: u64
+    registers: Vec<Value>
+    /// Whether the step at which it waits throws what it was sent
+    is_thrown_at: bool = false
+}
+/// js: numbers
+@derive(Copy, Eq, Show)
+pub enum GeneratorState { New, Waiting, Running, Done }
+/// How somebody asks a generator to go on.
+/// js: numbers
+@derive(Copy, Eq, Show)
+pub enum Asked { Next, Return, Throw }
+
+/// Ends a call of a generator function with a generator, which goes on after this step when somebody asks.
+fn Machine.start_generator(mut m: Machine, base: u64) -> bool needs { World } fails { Thrown } {
+    let code = m.frames[m.depth].code
+    let is_async = m.codes[code].is_async
+    let function = m.stack[base]
+    let o = if is_async {
+        m.new_from(function, .AsyncGenerator, ASYNC_GENERATOR_PROTOTYPE)?
+    } else { m.new_from(function, .Generator, GENERATOR_PROTOTYPE)? }
+    let registers = m.stack.slice(base, base + m.codes[code].size.to_u64())
+    let generator = Generator { code, at: m.pc - 1, registers }
+    m.objects[o.id.to_u64()].at = m.add_generator(move generator)
+    m.leave(.Object(o))
+}
+priv fn Machine.add_generator(mut m: Machine, move g: Generator) -> u32 {
+    if m.free_generators.try_pop() is .Some(at) {
+        m.generators[at.to_u64()] = move g
+        return at
+    }
+    m.generators.push(move g)
+    (m.generators.len() - 1).to_u32()
+}
+
+/// `next`, `return` and `throw` of a generator.
+fn Machine.ask_generator(
+    mut m: Machine, asked: Asked, args: Args, to: u64, how: How
+) -> () fails { Thrown } {
+    let this = m.this_of(args)
+    if !m.has_kind(this, .Generator) { fail m.type_error("not a generator") }
+    let .Object(o) = this else { return }
+    let value = m.argument(args, 0)
+    if m.go_on(o, asked, value, to, if how == .Ignored { .Ignored } else { .Generator })? { return }
+    m.stack[to] = .Object(m.new_result(if asked == .Return { value } else { .Undefined }, true))
+}
+/// The same for an async generator. The first `next` runs it until it waits, and nothing else ever happens.
+fn Machine.ask_async_generator(
+    mut m: Machine, asked: Asked, args: Args, to: u64, how: How
+) -> () fails { Thrown } {
+    let this = m.this_of(args)
+    if this is .Object(o) && m.kind_of(o) == .AsyncGenerator && m.generators[m.function_at(this)].state == .New {
+        if asked == .Next {
+            let _ = m.go_on(o, .Next, .Undefined, to, .Async)?
+            return
+        }
+        m.generators[m.function_at(this)].state = .Done
+    }
+    m.answer(.Object(m.new_promise()), to, how)
+}
+/// Lets a generator go on. Answers whether it is running now, which it isn't any more after its end.
+fn Machine.go_on(
+    mut m: Machine, o: Handle, asked: Asked, value: Value, to: u64, how: How
+) -> bool fails { Thrown } {
+    let g = m.objects[o.id.to_u64()].at.to_u64()
+    let state = m.generators[g].state
+    if state == .Running { fail m.type_error("cannot invoke a running generator") }
+    if state == .New && asked != .Next { m.generators[g].state = .Done }
+    if m.generators[g].state == .Done {
+        if asked == .Throw { fail m.throwing(value) }
+        return false
+    }
+    let code = m.generators[g].code
+    let size = m.generators[g].registers.len()
+    let used = m.frames[m.depth].used + CALL_COST + size
+    if used > MOST_VALUES { fail m.internal_error("stack overflow") }
+    let row = m.new_row(size + SPARE)
+    for i in 0..size { m.stack[row + i] = m.generators[g].registers[i] }
+    m.generators[g].registers = []
+    m.generators[g].state = .Running
+    m.frames[m.depth].pc = m.pc
+    m.depth += 1
+    if m.depth == m.frames.len() { m.frames.push(Frame {}) }
+    m.frames[m.depth] = Frame { code, base: row, top: row + size, to, how, object: .Object(o), used }
+    m.base = row
+    let at = m.generators[g].at
+    m.pc = at + 1
+    if state == .New { return true }
+    let step = m.steps[at]
+    m.stack[row + step.c.to_u64()] = value
+    if step.op == .Delegate {
+        // The step asks the iterator inside in the same way.
+        m.stack[row + step.b.to_u64() + 2] = .Number(match asked { .Next => 0.0, .Return => 1.0, .Throw => 2.0 })
+        m.pc = at
+    } else if asked == .Next { m.pc = step.a.to_u64() } else if asked == .Throw {
+        m.generators[g].is_thrown_at = true
+        m.pc = at
+    }
+    true
+}
+/// The place of the generator that is running.
+fn Machine.running(m: Machine) -> u64 { m.function_at(m.frames[m.depth].object) }
+/// The current generator is at its end.
+fn Machine.end_generator(mut m: Machine) -> () { m.generators[m.running()].state = .Done }
+
+/// Gives the value at place `at` of the stack to whoever asked the current generator.
+fn Machine.yield_value(mut m: Machine, base: u64, at: u64) -> bool fails { Thrown } {
+    let value = m.stack[at]
+    let g = m.running()
+    if m.generators[g].is_thrown_at {
+        m.generators[g].is_thrown_at = false
+        fail m.throwing(value)
+    }
+    let is_plain = m.frames[m.depth].how == .Loop
+    m.hand_out(base, if is_plain { value } else { .Object(m.new_result(value, false)) })
+}
+/// Lets the current generator wait at this step, and gives what it has to whoever asked.
+priv fn Machine.hand_out(mut m: Machine, base: u64, value: Value) -> bool {
+    let g = m.running()
+    m.generators[g].registers = m.stack.slice(base, m.frames[m.depth].top)
+    m.generators[g].at = m.pc - 1
+    m.generators[g].state = .Waiting
+    let (how, is_last, to) = (m.frames[m.depth].how, m.frames[m.depth].is_last, m.frames[m.depth].to)
+    m.leave_frame()
+    m.is_over = false
+    if how != .Ignored { m.stack[to] = value }
+    is_last
+}
+/// The step of a loop that asked a generator finds that there is nothing more.
+fn Machine.end_step(mut m: Machine, to: u64, is_last: bool) -> () {
+    m.stack[to] = .Undefined
+    m.is_over = true
+    if is_last { return }
+    m.mark_ended()
+    m.pc = m.steps[m.pc - 1].a.to_u64()
+}
+/// The step that asked a generator asks no more.
+fn Machine.mark_ended(mut m: Machine) -> () {
+    let state = m.base + m.steps[m.pc - 1].b.to_u64()
+    m.stack[state + 2] = .Number(ENDED)
+}
+
+/// Starts to go through what comes after `yield*`. The third register is then what somebody asked of the generator.
+fn Machine.start_delegating(mut m: Machine, v: Value, state: u64) -> () needs { World } fails { Thrown } {
+    let method = m.get_of(v, SYMBOL_ITERATOR)?
+    if !m.is_callable(method) { fail m.type_error("value is not iterable") }
+    let iterator = m.start_iterator(v, method)?
+    let next = m.get_of(iterator, NEXT)?
+    m.set_walk(state, iterator, next, 0.0)
+}
+/// `yield*`: asks the iterator whose registers are at `state` for what comes next. The value that was sent, and that
+/// comes back at the end, is at place `at` of the stack.
+fn Machine.ask_inner(
+    mut m: Machine, base: u64, state: u64, at: u64, end: u32
+) -> bool needs { World } fails { Thrown } {
+    let (iterator, next, sent) = (m.stack[state], m.stack[state + 1], m.stack[at])
+    let asked = if m.stack[state + 2] is .Number(n) { n } else { 0.0 }
+    m.stack[state + 2] = .Number(0.0)
+    let answer: Value = .Undefined
+    if asked == 0.0 && m.frames[m.depth].how == .Loop && iterator is .Object(o) && m.kind_of(o) == .Steps
+        && m.is_library_next(o, next) {
+        // A loop needs no object around the value.
+        if m.next_of_steps(o)? is .Some(value) { return m.hand_out(base, value) }
+        m.stack[at] = .Undefined
+        m.pc = end.to_u64()
+        return false
+    }
+    if asked == 0.0 { answer = m.call(next, iterator, [sent])? } else {
+        let method = m.get_of(iterator, if asked == 1.0 { RETURN } else { THROW })?
+        if is_nothing(method) {
+            // Without `return`, this generator returns. Without `throw`, it's a mistake, and the iterator may end.
+            if asked == 1.0 { return false }
+            m.close_iterator(iterator)?
+            fail m.type_error("iterator does not have a throw method")
+        }
+        answer = m.call(method, iterator, [sent])?
+    }
+    let .Object(result) = answer else { fail m.type_error("iterator must return an object") }
+    let done = m.get(result, DONE)?
+    if !m.is_true(done) {
+        // Whoever asked gets the object as it is.
+        if m.frames[m.depth].how == .Loop { answer = m.get(result, VALUE)? }
+        return m.hand_out(base, answer)
+    }
+    m.stack[at] = m.get(result, VALUE)?
+    if asked != 1.0 { m.pc = end.to_u64() }
+    false
+}
+
+/// Ends the current call, which waits for a value.
+fn Machine.wait_forever(mut m: Machine, value: Value) -> bool needs { World } fails { Thrown } {
+    m.ask_awaited(value) catch { Thrown { .. } => {
+        // A generator gets the error. A function ends with it.
+        if m.codes[m.frames[m.depth].code].is_generator { fail Thrown {} }
+        let _ = m.caught()?
+    } }
+    m.leave(.Undefined)
+}
+/// Ends the current call at a `for await` or an async `yield*`, which asks for the first value and waits for it.
+fn Machine.wait_for_first(mut m: Machine, v: Value, is_delegating: bool) -> bool needs { World } fails { Thrown } {
+    let method = m.get_of(v, SYMBOL_ASYNC_ITERATOR)?
+    let sent: Vec<Value> = if is_delegating { [.Undefined] } else { [] }
+    if is_nothing(method) {
+        method = m.get_of(v, SYMBOL_ITERATOR)?
+        let iterator = m.start_iterator(v, method)?
+        let next = m.get_of(iterator, NEXT)?
+        // From here on, an error is one of a promise.
+        m.ask_first(iterator, next, sent) catch { Thrown { .. } => { let _ = m.caught()? } }
+        return m.leave(.Undefined)
+    }
+    if !m.is_callable(method) { fail m.type_error("value is not iterable") }
+    let iterator = m.start_iterator(v, method)?
+    let next = m.get_of(iterator, NEXT)?
+    let answer = m.call(next, iterator, sent)?
+    m.wait_forever(answer)?
+}
+/// Asks an iterator that isn't async for its first value, and waits for that.
+priv fn Machine.ask_first(
+    mut m: Machine, iterator: Value, next: Value, sent: Vec<Value>
+) -> () needs { World } fails { Thrown } {
+    let .Object(result) = m.call(next, iterator, sent)? else {
+        fail m.type_error("iterator must return an object")
+    }
+    let done = m.get(result, DONE)?
+    let value = m.get(result, VALUE)?
+    m.ask_awaited(value) catch { Thrown { .. } => {
+        if !m.is_true(done) { fail m.give_up_iterator(iterator) }
+        fail Thrown {}
+    } }
+}
+/// `import(..)`. There is no module to load.
+fn Machine.import(mut m: Machine, name: Value) -> Value needs { World } fails { Thrown } {
+    let _ = m.to_text(name) catch { Thrown { .. } => {
+        let _ = m.caught()?
+        empty()
+    } }
+    .Object(m.new_promise())
+}

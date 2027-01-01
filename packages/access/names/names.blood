@@ -1,0 +1,129 @@
+/// What things are called.
+namespace access
+
+/// A name, or a part of one.
+priv struct Name { text: str = "", from: Source = .Nothing }
+
+/// Why something is asked for its name.
+@derive(Copy, Show)
+priv struct Asked {
+    /// Whether it's only a part of the name of something else.
+    as_part: bool = false
+    /// The element that names something by its number, when this is inside of that one. It's read with all that it holds,
+    /// even if it's hidden.
+    names_other: u32 = view.NOWHERE
+}
+
+/// The name that a screen reader says for a thing.
+fn Page.name(p: Page, at: u32) -> Name {
+    let met: Vec<u32> = []
+    let name = p.ask(at, .{}, mut met)
+    if p.tag(at) is .Text | .Br { return name }
+    let text = one_space(name.text)
+    if text.is_empty() { return Name { from: if name.from is .Empty { .Empty } else { .Nothing } } }
+    Name { text, from: name.from }
+}
+
+/// Whether people read what it holds and not a name. What can have the focus needs one all the same.
+priv fn Page.is_nameless(p: Page, at: u32) -> bool { !p.facts[at.to_u64()].can_focus && p.role(at).is_nameless() }
+
+/// The name of something, or what it adds to the name of something else. `met` has what was asked already.
+fn Page.ask(p: Page, at: u32, asked: Asked, mut met: Vec<u32>) -> Name {
+    match p.tag(at) {
+        .Text => { met.push(at); return Name { text: p.shown(at), from: .Contents } }
+        .Br => { met.push(at); return Name { text: "\n", from: .Contents } }
+        _ => ()
+    }
+    let was_met = met.contains(at)
+    if asked.as_part && !was_met && p.held(at, mut met) is .Some(text) { return Name { text: move text, from: .Value } }
+    met.push(at)
+    if p.is_unheard(at, asked) { return .{} }
+    if !was_met && asked.names_other == view.NOWHERE && p.has(at, .AriaLabelledby) {
+        let text = p.say_all(p.pointed_at(at, .AriaLabelledby), true, mut met)
+        if !is_blank(text) { return Name { text: move text, from: .Related } }
+    }
+    if !is_blank(p.says(at, .AriaLabel)) { return Name { text: p.says(at, .AriaLabel).to_owned(), from: .Given } }
+    let own = p.own_name(at, mut met)
+    if !own.text.is_empty() { return own }
+    if p.is_named_by_contents(at, asked) {
+        let text = p.contents(at, asked, mut met)
+        if !text.is_empty() { return Name { text: move text, from: .Contents } }
+    }
+    let may_have_title = (asked.names_other != view.NOWHERE || !p.is_nameless(at)) && !(own.from is .Empty)
+    if may_have_title && p.title(at) is .Some(text) { return Name { text: move text, from: .Title } }
+    Name { from: own.from }
+}
+
+/// What some elements say together.
+fn Page.say_all(p: Page, elements: [u32], even_hidden: bool, mut met: Vec<u32>) -> str {
+    let out = ""
+    for at in elements {
+        let asked = Asked { as_part: true, names_other: if even_hidden { at } else { view.NOWHERE } }
+        if met.contains(at) && !even_hidden { continue }
+        let name = p.ask(at, asked, mut met)
+        if name.text.is_empty() { continue }
+        if !out.is_empty() { out.push(" ") }
+        out.push(name.text)
+    }
+    out
+}
+
+/// The elements whose `id`s an element was given.
+fn Page.pointed_at(p: Page, at: u32, name: view.Attr) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let ids = p.says(at, name).to_owned()
+    for id in ids.split(" ") {
+        let found = p.by_id(id)
+        if !id.is_empty() && found != view.NOWHERE { out.push(found) }
+    }
+    out
+}
+
+/// Whether nothing of an element is heard in a name.
+fn Page.is_unheard(p: Page, at: u32, asked: Asked) -> bool {
+    if p.tag(at) is .Option && !p.facts[at.to_u64()].is_silent { return false }
+    if asked.names_other != view.NOWHERE && p.is_out_of_sight(asked.names_other) { return false }
+    p.is_true(at, .AriaHidden) || p.facts[at.to_u64()].is_hidden
+}
+
+priv fn Page.is_out_of_sight(p: Page, at: u32) -> bool {
+    let f = p.facts[at.to_u64()]
+    f.is_hidden || f.is_silent || f.is_inert
+}
+
+/// The name that its own kind of element can be given.
+priv fn Page.own_name(p: Page, at: u32, mut met: Vec<u32>) -> Name {
+    if p.tag(at) is .Option { return Name { text: one_space_inside(p.all_text(at)), from: .Contents } }
+    if p.can_be_labelled(at) {
+        let labels = [one.label for one in p.labels if one.field == at]
+        if !labels.is_empty() {
+            let text = p.say_all(labels, false, mut met)
+            if !is_blank(text) { return Name { text: trimmed(text).to_owned(), from: .Related } }
+        }
+    }
+    match p.tag(at) {
+        .Input | .Textarea => p.field_name(at)
+        .Img => {
+            let .Some(alt) = p.given(at, .Alt) else { return .{} }
+            Name { text: alt.to_owned(), from: if alt.is_empty() { .Empty } else { .Given } }
+        }
+        _ => .{}
+    }
+}
+
+priv fn Page.field_name(p: Page, at: u32) -> Name {
+    match p.says(at, .Type) {
+        "button" | "submit" | "reset" => return Name { text: p.says(at, .Value).to_owned(), from: .Value }
+        "file" => return Name { text: "Choose File", from: .Contents }
+        "checkbox" | "radio" | "range" | "image" | "hidden" => return .{}
+        _ => ()
+    }
+    if p.title(at) is .Some(text) { return Name { text: move text, from: .Title } }
+    Name { text: p.says(at, .Placeholder).to_owned(), from: .Placeholder }
+}
+
+/// Its `title`, unless that says the same as what is in it.
+fn Page.title(p: Page, at: u32) -> Option<str> {
+    let title = p.says(at, .Title)
+    if title.is_empty() || trimmed(title) == trimmed(p.inner_text(at)) { .None } else { .Some(title.to_owned()) }
+}

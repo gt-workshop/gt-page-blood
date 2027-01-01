@@ -143,7 +143,7 @@ priv fn tidy_node(mut n: Js, vars: Vec<Var>, mut u: Uses) {
         .Return => if n.kids.len() == 1 && n.kids[0].op is .Call && n.kids[0].kids[0].op is .Rt && n.kids[0].kids[0].text == "live" && n.kids[0].kids.len() == 3 && n.kids[0].kids[2].op is .Await { n = js_node(.Return, [n.kids[0].kids[2].clone()]) }
         // Nothing there and `undefined` are one to JavaScript, unless it overrides a spread.
         .Obj => {
-            if overlaps(n.kids) { spread_out(mut n) }
+            if overlaps(n.kids) { spread_out(mut n, u) }
             if (n.kids.any { f => f.op is .Field && f.kids[0].is_lit("undefined") }) && !(n.kids.any { f => f.op is .Spread }) { n.kids = [f.clone() for f in n.kids if !(f.op is .Field && f.kids[0].is_lit("undefined"))] }
         }
         // What is absent takes the other side of `??` whichever way it is absent.
@@ -194,12 +194,12 @@ priv fn overlaps(fields: Vec<Js>) -> bool {
     fields.any { f => f.op is .Field && !seen.insert(f.text.clone()) }
 }
 /// `{ ...{ a: 1 }, b }` is `{ a: 1, b }`.
-priv fn spread_out(mut n: Js) {
+priv fn spread_out(mut n: Js, u: Uses) {
     let out: Vec<Js> = []
     for k in n.kids {
         let parts: Vec<Js> = if k.op is .Spread && k.kids[0].op is .Obj { k.kids[0].kids.clone() } else { [k.clone()] }
         for p in parts {
-            if p.op is .Field { for old in mut out { if old.op is .Field && old.text == p.text && !mutates(old) { old = js_node(.Nothing, []) } } }
+            if p.op is .Field { for old in mut out { if old.op is .Field && old.text == p.text && js_effects(old, u).is_idle() { old = js_node(.Nothing, []) } } }
             out.push(p.clone())
         }
     }
@@ -995,7 +995,9 @@ priv fn comprehends(mut s: Vec<Js>, at: u64, vars: Vec<Var>, u: Uses) -> bool {
     if u.writes[l] != 1 || u.shared[l] || k.mentions(list) != 1 { return false }
     let from = for j in 0..at { if s[j].op is .Set && s[j].id == list && s[j].kids[0].op is .Arr && s[j].kids[0].kids.len() == 0 { break j } } else { return false }
     for j in from + 1..at { if s[j].names(list) { return false } }
-    if body.waits() || value.waits() || body.yields() || value.yields() || leaves(body) || (only is .Some(t) && (body.kids.len() > 0 || mutates(t) || mutates(value))) { return false }
+    if body.waits() || value.waits() || body.yields() || value.yields() || leaves(body) { return false }
+    // `filter` asks about every item before `map` makes the first new one.
+    if only is .Some(t) && (body.kids.len() > 0 || mutates(t) || mutates(value) || !js_effects(value, u).commutes(js_effects(t, u))) { return false }
     if (for v in js_writes(k) { if u.writes[v.to_u64()] > 1 { break true } } else { false }) { return false }
     let out = turns(k)
     let item = k.kids[0].clone()

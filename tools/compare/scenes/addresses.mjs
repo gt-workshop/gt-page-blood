@@ -1,19 +1,19 @@
 import { few, id, library, p } from '../documents.mjs';
 
 export const covers = [
-  'src/library/markdownIntegration.ts',
-  'src/library/markdownAddress.ts',
-  'src/library/markdownSource.ts',
-  'src/library/markdownDownload.server.ts',
-  'src/library/sourceUrl.ts',
-  'src/library/github.ts',
-  'src/library/githubIntegration.ts',
-  'src/library/integrations.ts',
-  'src/workspace/useDocumentLinks.ts',
-  'src/workspace/DownloadPage.tsx',
-  'src/workspace/Workspace.tsx',
-  'src/routes/_editor.https.$.tsx',
-  'src/routes/markdown.ts',
+  'library/markdownIntegration.ts',
+  'library/markdownAddress.ts',
+  'library/markdownSource.ts',
+  'library/markdownDownload.server.ts',
+  'library/sourceUrl.ts',
+  'library/github.ts',
+  'library/githubIntegration.ts',
+  'library/integrations.ts',
+  'workspace/useDocumentLinks.ts',
+  'workspace/DownloadPage.tsx',
+  'workspace/Workspace.tsx',
+  'routes/_editor.https.$.tsx',
+  'routes/markdown.ts',
 ];
 
 const text = '# Rivers\n\nThe river was **high** this morning.\n';
