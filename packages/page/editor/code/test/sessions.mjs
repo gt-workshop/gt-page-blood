@@ -1,5 +1,5 @@
 // What someone does in documents with code, and when its colors come.
-import { model, schema, transform } from '../../../../doc/test/original.mjs';
+import { schema, transform } from '../../../../doc/test/original.mjs';
 import { randomEdit } from '../../../../doc/decorations/test/edits.mjs';
 import {
   randomBlocks,

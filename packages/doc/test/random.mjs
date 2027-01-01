@@ -2,7 +2,9 @@
 import { schema } from './original.mjs';
 
 /** A new seed for every run, unless SEED says which. */
-export const seed = Number(process.env.SEED ?? Math.floor(Math.random() * 2 ** 32));
+export const seed = Number(
+  process.env.SEED ?? Math.floor(Math.random() * 2 ** 32)
+);
 console.log(`SEED=${seed}`);
 
 /** Chance that can be repeated. `pick` takes one of a list, and `below` a whole number. */
@@ -28,7 +30,22 @@ export class Chance {
   }
 }
 
-const WORDS = ['a', 'b', 'aa', 'ab', 'ba', ' ', 'one two', 'é', '漢字', '😀', '😃x', 'e\u0301', '\n', '*'];
+const WORDS = [
+  'a',
+  'b',
+  'aa',
+  'ab',
+  'ba',
+  ' ',
+  'one two',
+  'é',
+  '漢字',
+  '😀',
+  '😃x',
+  'e\u0301',
+  '\n',
+  '*',
+];
 const element = (c) => ({
   name: c.pick(['Box', 'b']),
   open: '<Box>',
@@ -39,7 +56,10 @@ const ATTRIBUTES = {
   doc: (c) => ({ format: c.pick(['page', 'mdx']) }),
   heading: (c) => ({ level: 1 + c.below(6) }),
   code_block: (c) => ({ info: c.pick(['', 'js']) }),
-  image: (c) => ({ src: c.pick(['a.png', 'b.png']), alt: c.pick([null, '', 'x']) }),
+  image: (c) => ({
+    src: c.pick(['a.png', 'b.png']),
+    alt: c.pick([null, '', 'x']),
+  }),
   ordered_list: (c) => ({ order: c.pick([1, 1, 3]) }),
   mdx_component: element,
   mdx_span: element,
@@ -47,7 +67,10 @@ const ATTRIBUTES = {
   google_cell: (c) => ({ colspan: c.pick([1, 2]) }),
   google_image: (c) => ({ src: 'g', width: c.pick([null, 12]) }),
   google_object: (c) => ({ label: c.pick(['', 'chip']) }),
-  link: (c) => ({ href: c.pick(['https://a.b', '#c']), title: c.pick([null, 't']) }),
+  link: (c) => ({
+    href: c.pick(['https://a.b', '#c']),
+    title: c.pick([null, 't']),
+  }),
   mdx_inline: (c) => ({ html: c.is(0.5) }),
   font_size: (c) => ({ pt: c.pick([8, 10.5]) }),
   google_insert: (c) => ({ id: c.pick(['1', '2']) }),
@@ -72,7 +95,9 @@ export const randomText = (c) => {
   return text;
 };
 
-const BLOCKS = Object.keys(schema.nodes).filter((name) => schema.nodes[name].isInGroup('block'));
+const BLOCKS = Object.keys(schema.nodes).filter((name) =>
+  schema.nodes[name].isInGroup('block')
+);
 const INLINE = ['hard_break', 'mdx_span', 'google_image', 'google_object'];
 const some = (c, least, make) => {
   const items = [];
@@ -86,15 +111,24 @@ export function randomNode(c, name, depth = 0) {
   const inner = (names) => () => randomNode(c, c.pick(names), depth + 1);
   // Plain paragraphs are most of a document, and deep nesting is rare.
   const block = () =>
-    randomNode(c, c.is(0.4 + depth * 0.15) ? 'paragraph' : c.pick(BLOCKS), depth + 1);
+    randomNode(
+      c,
+      c.is(0.4 + depth * 0.15) ? 'paragraph' : c.pick(BLOCKS),
+      depth + 1
+    );
   const inline = () =>
     c.is(0.75)
       ? schema.text(randomText(c), randomMarks(c))
       : randomNode(c, c.pick(INLINE), depth + 1).mark(randomMarks(c));
   let content = [];
-  if (type.spec.content === 'text*') content = c.is(0.8) ? [schema.text(randomText(c))] : [];
+  if (type.spec.content === 'text*')
+    content = c.is(0.8) ? [schema.text(randomText(c))] : [];
   else if (type.inlineContent) content = c.is(0.15) ? [] : some(c, 0, inline);
-  else if (name === 'list_item') content = [randomNode(c, 'paragraph', depth + 1), ...some(c, 0, block).slice(0, 2)];
+  else if (name === 'list_item')
+    content = [
+      randomNode(c, 'paragraph', depth + 1),
+      ...some(c, 0, block).slice(0, 2),
+    ];
   else if (name.endsWith('_list')) content = some(c, 1, inner(['list_item']));
   else if (name === 'google_table') content = some(c, 1, inner(['google_row']));
   else if (name === 'google_row') content = some(c, 0, inner(['google_cell']));
@@ -103,10 +137,15 @@ export function randomNode(c, name, depth = 0) {
   return type.create(attributes(c, name), content);
 }
 export const randomBlocks = (c, least = 1) =>
-  some(c, least, () => randomNode(c, c.is(0.4) ? 'paragraph' : c.pick(BLOCKS), 1));
+  some(c, least, () =>
+    randomNode(c, c.is(0.4) ? 'paragraph' : c.pick(BLOCKS), 1)
+  );
 /** A document with some blocks. */
 export function randomDocument(c) {
-  const doc = schema.nodes.doc.create(attributes(c, 'doc'), randomBlocks(c, 1 + c.below(5)));
+  const doc = schema.nodes.doc.create(
+    attributes(c, 'doc'),
+    randomBlocks(c, 1 + c.below(5))
+  );
   doc.check();
   return doc;
 }
@@ -117,11 +156,17 @@ export function randomPosition(c, node, from = 0, to = node.content.size) {
   const { parent, parentOffset } = node.resolve(pos);
   const { node: child, offset } = parent.childAfter(parentOffset);
   const inside = parentOffset - offset;
-  return child?.isText && inside > 0 && /^[\uDC00-\uDFFF]/.test(child.text.slice(inside)) ? pos - 1 : pos;
+  return child?.isText &&
+    inside > 0 &&
+    /^[\uDC00-\uDFFF]/.test(child.text.slice(inside))
+    ? pos - 1
+    : pos;
 }
 /** Two of them, the smaller one first. */
 export const randomRange = (c, node, from, to) =>
-  [randomPosition(c, node, from, to), randomPosition(c, node, from, to)].sort((a, b) => a - b);
+  [randomPosition(c, node, from, to), randomPosition(c, node, from, to)].sort(
+    (a, b) => a - b
+  );
 /** What is between two positions of a random node in a document: whole nodes, or nodes that are cut. */
 export function randomFragment(c, doc) {
   const nodes = [doc];
@@ -131,4 +176,5 @@ export function randomFragment(c, doc) {
   return node.content.cut(from, to);
 }
 /** A slice between two random positions of a document. */
-export const randomSlice = (c, doc) => doc.slice(...randomRange(c, doc), c.is(0.2));
+export const randomSlice = (c, doc) =>
+  doc.slice(...randomRange(c, doc), c.is(0.2));

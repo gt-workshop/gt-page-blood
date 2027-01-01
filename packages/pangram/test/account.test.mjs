@@ -336,7 +336,7 @@ class Journey {
         await o.tell({
           $: 'Open',
           document: this.document.key,
-          barrier: undefined,
+          canCopy: true,
         });
         await o.tell({ $: 'Read', text: this.document.text, gaps: [] });
       }
@@ -362,7 +362,7 @@ class Journey {
         await o.tell({
           $: 'Open',
           document: this.document.key,
-          barrier: undefined,
+          canCopy: true,
         });
         await o.tell({ $: 'Read', text: this.document.text, gaps: [] });
       }
