@@ -114,6 +114,17 @@ uint32_t lines_features(uint64_t file, uint32_t script) {
   return out;
 }
 
+bool has_place_feature(CTFontRef font, uint32_t name) {
+  CFDataRef data = table_of(font, 'GPOS');
+  if (!data) return false;
+  Table t = { CFDataGetBytePtr(data), (size_t)CFDataGetLength(data) };
+  size_t all = u16(t, 6);
+  bool has = false;
+  for (uint32_t i = 0; all && i < u16(t, all); i++) if (u32(t, all + 2 + 6 * i) == name) has = true;
+  CFRelease(data);
+  return has;
+}
+
 // Whether the first list of an old table of pairs, if it has one, has just pairs, and doesn't look at what is around them.
 static bool has_plain_list(CTFontRef font, CTFontTableTag tag) {
   CFDataRef data = table_of(font, tag);
