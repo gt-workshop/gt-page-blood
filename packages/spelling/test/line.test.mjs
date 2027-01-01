@@ -10,7 +10,7 @@ const { fast } = await build(
 /// What the line is made of: the sides of each dot or square and how round it is, and from where on they are seen.
 pub fn line(left: f64, right: f64, baseline: f64, scale: f64) -> Vec<Vec<f64>> {
     let c = paint.Canvas.new()
-    spelling.underline(mut c, left, right, baseline, scale)
+    spelling.underline_at(mut c, left * scale, right * scale, baseline * scale, scale)
     let out: Vec<Vec<f64>> = []
     let from = 0.0
     for m in c.marks {
