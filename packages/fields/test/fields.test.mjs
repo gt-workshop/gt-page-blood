@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { seedsOr } from '../../../tools/bloodjs/test/seeds.mts';
 import { compare } from './compared.mjs';
 
-test('sessions in random fields', async (t) => {
+test('sessions in random fields', { timeout: 600_000 }, async (t) => {
   const { sessions, steps, differences } = await compare(seedsOr(1, 16));
   t.diagnostic(`${steps} steps of ${sessions} sessions are the same`);
   const unknown = [];
