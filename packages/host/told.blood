@@ -6,7 +6,7 @@ pub struct Turn { pub method: Method = .Get, pub url: str, pub answer: Result<Re
 /// An answer with this status and text.
 pub fn Turn.new(method: Method, url: str, status: u32, body: str) -> Turn { Turn { method, url: url.clone(), answer: .Ok(Response { status, body: body.clone() }) } }
 
-/// What a server of [[Net.Told]] was asked.
+/// What a server of [[Net.Told]] or [[Net.Stocked]] was asked.
 pub service Asked {
     /// The requests it got so far.
     fn requests() -> Vec<Request>
@@ -35,6 +35,43 @@ fn Talk.next(mut t: Talk, move request: Request) -> Result<Response, NoAnswer> {
     t.asked.push(move request)
     let .Some(turn) = t.turns.try_remove(0) else { return .Err(.Late) }
     turn.answer
+}
+
+/// A server with an answer for each of these requests, however often and in whatever order they come. Several answers for
+/// the same request are given one after another, and the last one stays. Any other request finds nobody there.
+///
+/// ```blood
+/// provide { host.Net.Stocked([host.Turn.new(.Get, "https://example.com/a", 200, "Hello")]) } {
+///     assert greet()? == "Hello"
+///     host.Stock.put(host.Turn.new(.Get, "https://example.com/a", 404, ""))
+///     assert greet()? == "Nobody"
+/// }
+/// ```
+pub layer Net.Stocked(move turns: Vec<Turn>): Net, Asked, Stock {
+    let shelf: std.sync.Mutex<Talk> = new_talk(move turns)
+    fn send(move request: Request) -> Response fails { NoAnswer } { std.sync.Mutex.with(shelf, |mut t: Talk| -> Result<Response, NoAnswer> { t.find(request.clone()) })? }
+    fn requests() -> Vec<Request> { std.sync.Mutex.with(shelf, |mut t: Talk| -> Vec<Request> { t.asked.clone() }) }
+    fn put(move turn: Turn) { std.sync.Mutex.with(shelf, |mut t: Talk| -> () { t.put(turn.clone()) }) }
+}
+/// What a server of [[Net.Stocked]] answers.
+pub service Stock {
+    /// Gives a request this answer from now on, in place of all it had.
+    fn put(move turn: Turn)
+}
+
+fn Turn.is_for(t: Turn, method: Method, url: str) -> bool { t.method == method && t.url == url }
+
+fn Talk.find(mut t: Talk, move request: Request) -> Result<Response, NoAnswer> {
+    let fitting = [i for i in 0..t.turns.len() if t.turns[i].is_for(request.method, request.url)]
+    t.asked.push(move request)
+    if fitting.is_empty() { return .Err(.Unreachable { detail: "Nobody is there" }) }
+    if fitting.len() == 1 { return t.turns[fitting[0]].answer.clone() }
+    let .Some(turn) = t.turns.try_remove(fitting[0]) else { return .Err(.Late) }
+    turn.answer
+}
+fn Talk.put(mut t: Talk, move turn: Turn) {
+    t.turns.retain({ old => !old.is_for(turn.method, turn.url) })
+    t.turns.push(move turn)
 }
 
 /// Settings that last as long as the `provide`.

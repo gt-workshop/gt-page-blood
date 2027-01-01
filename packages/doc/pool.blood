@@ -1,0 +1,166 @@
+/// Where nodes are kept. A node, a list of nodes and a set of marks are small handles, and everything that reads or makes
+/// one goes through the functions in this file.
+///
+/// Natively a pool is a few lists that only grow, and a handle says where something is in them. Fast JavaScript builds use
+/// the `js:` lines instead: there a node is an object, and its handle is the object itself, so that the garbage collector
+/// takes care of it. The pool is passed along all the same.
+namespace doc
+
+/// Keeps nodes. They never change, so versions of a document share what is the same in them.
+pub struct Pool {
+    priv nodes: Vec<Entry> = []
+    priv children: Vec<Node> = []
+    /// What nodes are, first of all text. Copies of a node share one.
+    priv kinds: Vec<Kind>
+    priv texts: Vec<str> = []
+    priv marks: Vec<Mark> = []
+}
+
+/// A node of a document. `a == b` says whether they are one and the same, and [[Pool.eq]] whether they look the same.
+@derive(Copy)
+pub struct Node { priv id: u32 }
+
+/// The nodes inside another one, in their order. Nodes of text that have the same marks never stand next to each other.
+@derive(Copy)
+pub struct Fragment { priv from: u32, priv nodes: u32, priv size: u32 }
+
+/// The marks on a node, in the order of [[MarkType]].
+@derive(Copy)
+pub struct Marks { priv from: u32, priv count: u32 }
+
+@derive(Copy)
+priv struct Entry { r#type: Type, kind: u32, text: u32, content: Fragment, marks: Marks, size: u32 }
+
+/// js: ({ empty: { nodes: [], size: 0 }, bare: [] })
+pub fn Pool.new() -> Pool { Pool { kinds: [.Text] } }
+
+// Reading.
+
+/// js: #1.type
+@inline
+pub fn Pool.type_of(p: Pool, n: Node) -> Type { p.nodes[n.id.to_u64()].r#type }
+/// What a node is, with its attributes.
+/// js: #1.kind
+@inline
+pub fn Pool.kind(p: Pool, n: Node) -> view Kind { p.kinds[p.nodes[n.id.to_u64()].kind.to_u64()] }
+/// The text of a node of text, and nothing for others.
+/// js: #1.text
+@inline
+pub fn Pool.text(p: Pool, n: Node) -> view str {
+    let entry = p.nodes[n.id.to_u64()]
+    if entry.r#type is .Text { p.texts[entry.text.to_u64()] } else { "" }
+}
+/// js: #1.content
+@inline
+pub fn Pool.content(p: Pool, n: Node) -> Fragment { p.nodes[n.id.to_u64()].content }
+/// js: #1.marks
+@inline
+pub fn Pool.marks(p: Pool, n: Node) -> Marks { p.nodes[n.id.to_u64()].marks }
+/// How many positions a node takes: the length of its text, 1 when it is another leaf, or else what is inside and 2 for
+/// its start and its end.
+/// js: #1.size
+@inline
+pub fn Pool.size(p: Pool, n: Node) -> u64 { p.nodes[n.id.to_u64()].size.to_u64() }
+
+/// How many positions the nodes take together.
+/// js: #0.size
+@inline
+pub fn Fragment.size(f: Fragment) -> u64 { f.size.to_u64() }
+/// How many nodes there are.
+/// js: #0.nodes.length
+@inline
+pub fn Fragment.count(f: Fragment) -> u64 { f.nodes.to_u64() }
+/// The node at an index, which has to be there.
+/// js: #1.nodes[#2]
+@inline
+pub fn Pool.at(p: Pool, f: Fragment, i: u64) -> Node { p.children[f.from.to_u64() + i] }
+/// The nodes of a fragment as a list that can change.
+/// js: #1.nodes.slice()
+pub fn Pool.nodes(p: Pool, f: Fragment) -> Vec<Node> { [p.at(f, i) for i in 0..f.count()] }
+
+/// How many marks there are.
+/// js: #0.length
+@inline
+pub fn Marks.count(m: Marks) -> u64 { m.count.to_u64() }
+/// js: #1[#2]
+@inline
+pub fn Pool.mark_at(p: Pool, m: Marks, i: u64) -> view Mark { p.marks[m.from.to_u64() + i] }
+/// A mark for another set. One that never changes can be in many.
+/// js: #0
+priv fn same_mark(m: Mark) -> Mark { m.clone() }
+/// What a node is, for another one.
+/// js: #0
+priv fn same_kind(k: Kind) -> Kind { k.clone() }
+
+// Telling handles apart.
+
+pub impl Eq for Node {
+    fn eq(a: Node, b: Node) -> bool { is_node(a, b) }
+}
+/// js: #0 === #1
+@inline
+priv fn is_node(a: Node, b: Node) -> bool { a.id == b.id }
+/// js: #0 === #1
+@inline
+priv fn is_fragment(a: Fragment, b: Fragment) -> bool { a.from == b.from && a.nodes == b.nodes }
+/// js: #0 === #1
+@inline
+priv fn is_marks(a: Marks, b: Marks) -> bool { a.from == b.from && a.count == b.count }
+/// Whether two nodes have one and the same kind, which is quicker than comparing what is in it.
+/// js: #1.kind === #2.kind
+@inline
+priv fn is_kind(p: Pool, a: Node, b: Node) -> bool { p.nodes[a.id.to_u64()].kind == p.nodes[b.id.to_u64()].kind }
+
+// Making.
+
+/// No nodes.
+/// js: #0.empty
+@inline
+pub fn Pool.empty(_: Pool) -> Fragment { Fragment { from: 0, nodes: 0, size: 0 } }
+/// No marks.
+/// js: #0.bare
+@inline
+pub fn Pool.no_marks(_: Pool) -> Marks { Marks { from: 0, count: 0 } }
+
+/// A fragment of nodes that take `size` positions, where no two nodes of text have to be joined.
+/// js: { nodes: #1, size: #2 }
+priv fn hold(mut p: Pool, move nodes: Vec<Node>, size: u64) -> Fragment {
+    let from = p.children.len().to_u32()
+    for n in nodes { p.children.push(n) }
+    Fragment { from, nodes: nodes.len().to_u32(), size: size.to_u32() }
+}
+/// A set of marks that are in their order.
+/// js: #1
+priv fn hold_marks(mut p: Pool, move marks: Vec<Mark>) -> Marks {
+    let from = p.marks.len().to_u32()
+    let count = marks.len().to_u32()
+    for m in move marks { p.marks.push(move m) }
+    Marks { from, count }
+}
+/// js: { type: #1, kind: #2, text: "", content: #3, marks: #4, size: #5 }
+priv fn add_node(mut p: Pool, t: Type, move kind: Kind, content: Fragment, marks: Marks, size: u64) -> Node {
+    p.kinds.push(move kind)
+    add_entry(mut p, Entry { r#type: t, kind: p.kinds.len().to_u32() - 1, text: 0, content, marks, size: size.to_u32() })
+}
+/// js: { type: "text", kind: "text", text: #1, content: #0.empty, marks: #2, size: #1.length }
+priv fn add_text(mut p: Pool, text: str, marks: Marks) -> Node {
+    p.texts.push(text.clone())
+    let at = p.texts.len().to_u32() - 1
+    add_entry(mut p, Entry { r#type: .Text, kind: 0, text: at, content: p.empty(), marks, size: text.len().to_u32() })
+}
+/// The same node with other content, which has to differ.
+/// js: { type: #1.type, kind: #1.kind, text: "", content: #2, marks: #1.marks, size: #2.size + 2 }
+priv fn add_copy(mut p: Pool, n: Node, content: Fragment) -> Node {
+    let old = p.nodes[n.id.to_u64()]
+    add_entry(mut p, Entry { content, size: content.size + 2, ..old })
+}
+/// The same node with other marks.
+/// js: { type: #1.type, kind: #1.kind, text: #1.text, content: #1.content, marks: #2, size: #1.size }
+priv fn add_marked(mut p: Pool, n: Node, marks: Marks) -> Node {
+    let old = p.nodes[n.id.to_u64()]
+    add_entry(mut p, Entry { marks, ..old })
+}
+priv fn add_entry(mut p: Pool, entry: Entry) -> Node {
+    p.nodes.push(entry)
+    Node { id: p.nodes.len().to_u32() - 1 }
+}

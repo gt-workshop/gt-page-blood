@@ -1,0 +1,196 @@
+// Plays the same scenes in the original and in the new version, and says where they differ.
+//
+//   pnpm compare:app                  all scenes
+//   pnpm compare:app toolbar          those whose name has that word
+//   pnpm compare:app --list           only says which scenes there are
+//
+// See README.md for the other options and how to write a scene.
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { availableParallelism, homedir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { openBrowser } from './browser.mjs';
+import { compare } from './difference.mjs';
+import { play } from './play.mjs';
+import { loadScenes } from './scenes.mjs';
+
+const root = fileURLToPath(new URL('../..', import.meta.url));
+
+const { values: options, positionals: words } = parseArgs({
+  allowPositionals: true,
+  options: {
+    original: { type: 'string', default: 'http://localhost:9464' },
+    new: { type: 'string', default: 'http://localhost:9463' },
+    same: { type: 'boolean' },
+    pages: { type: 'string' },
+    results: { type: 'string' },
+    list: { type: 'boolean' },
+    full: { type: 'boolean' },
+    keep: { type: 'boolean' },
+  },
+});
+
+const scenes = (await loadScenes()).filter(({ name, group }) =>
+  words.every((word) =>
+    `${group} ${name}`.toLowerCase().includes(word.toLowerCase())
+  )
+);
+if (!scenes.length) {
+  console.error(`No scene is called “${words.join(' ')}”. --list shows all.`);
+  process.exit(1);
+}
+if (options.list) {
+  let last;
+  for (const { group, name } of scenes) {
+    if (group !== last) console.log(`\n${group}`);
+    last = group;
+    console.log(`  ${name}`);
+  }
+  console.log(`\n${scenes.length} scenes`);
+  process.exit();
+}
+
+const results =
+  options.results ??
+  join(
+    process.env.GT_PAGE_CACHE ?? join(homedir(), '.cache/gt-page'),
+    'compare',
+    basename(dirname(root))
+  );
+const sides = [
+  { name: 'original', url: options.original },
+  { name: 'new', url: options.same ? options.original : options.new },
+];
+for (const { name, url } of sides) {
+  const isThere = await fetch(url).then(
+    (response) => response.ok,
+    () => false
+  );
+  if (!isThere) {
+    console.error(
+      `Nothing answers at ${url}, where the ${name} version should be.`
+    );
+    process.exit(1);
+  }
+}
+
+const pages = Number(
+  options.pages ?? Math.max(2, Math.min(10, availableParallelism() - 4))
+);
+const file = (text) =>
+  text
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9]+/g, '-')
+    .replaceAll(/^-|-$/g, '');
+
+/** A capture as one text. */
+const inWords = ({ parts }) =>
+  Object.entries(parts)
+    .filter(([, lines]) => lines.length)
+    .map(([name, lines]) => `# ${name}\n${lines.join('\n')}\n`)
+    .join('\n');
+
+/** Both plays of a scene, compared, in words. */
+function report(scene, [original, other]) {
+  const folder = join(results, file(scene.group), file(scene.name));
+  rmSync(folder, { recursive: true, force: true });
+  const said = [];
+  let different = 0;
+  const count = Math.max(original.captures.length, other.captures.length);
+  for (let i = 0; i < count; i++) {
+    const a = original.captures[i];
+    const b = other.captures[i];
+    const difference = a && b && compare(a, b);
+    const name = (a ?? b).name;
+    const path = join(folder, `${i + 1}-${file(name)}`);
+    if (options.keep) {
+      mkdirSync(folder, { recursive: true });
+      for (const [side, capture] of [
+        ['original', a],
+        ['new', b],
+      ])
+        if (capture) writeFileSync(`${path}.${side}.txt`, inWords(capture));
+      if (a) writeFileSync(`${path}.original.png`, a.picture);
+    }
+    if (a && b && !difference) continue;
+    different++;
+    mkdirSync(folder, { recursive: true });
+    said.push('', `${scene.group} › ${scene.name} › ${name}`);
+    if (difference) {
+      said.push(...difference.said.map((line) => `  ${line}`));
+      writeFileSync(`${path}.differences.txt`, difference.full.join('\n'));
+      if (options.full)
+        said.push(...difference.full.map((line) => `    ${line}`));
+    } else said.push(`  The ${a ? 'new' : 'original'} version never got here.`);
+    for (const [side, capture] of [
+      ['original', a],
+      ['new', b],
+    ]) {
+      if (!capture) continue;
+      writeFileSync(`${path}.${side}.png`, capture.picture);
+      said.push(`  ${side.padEnd(14)}${path}.${side}.png`);
+    }
+    if (difference?.picture) {
+      writeFileSync(`${path}.difference.png`, difference.picture.shown);
+      said.push(`  ${'difference'.padEnd(14)}${path}.difference.png`);
+    }
+  }
+  for (const [side, { failure }] of [
+    ['original', original],
+    ['new', other],
+  ])
+    if (failure)
+      said.push(
+        '',
+        `${scene.group} › ${scene.name}`,
+        `  The ${side} version stopped: ${failure.message.split('\n')[0]}`
+      );
+  return {
+    said,
+    different,
+    captures: count,
+    failed: original.failure || other.failure,
+  };
+}
+
+const started = performance.now();
+const tasks = scenes.flatMap((scene) =>
+  sides.map((side, index) => ({ scene, side, index }))
+);
+const plays = new Map(scenes.map((scene) => [scene, []]));
+const totals = { scenes: 0, captures: 0, different: 0, failed: 0 };
+
+async function lane() {
+  const { browser, clipboard } = await openBrowser();
+  for (let task; (task = tasks.shift()); ) {
+    const both = plays.get(task.scene);
+    both[task.index] = await play(task.scene, task.side, {
+      browser,
+      clipboard,
+    });
+    if (!both[0] || !both[1]) continue;
+    plays.delete(task.scene);
+    const { said, different, captures, failed } = report(task.scene, both);
+    totals.captures += captures;
+    if (failed) totals.failed++;
+    else if (different) totals.different++;
+    else totals.scenes++;
+    if (said.length) console.log(said.join('\n'));
+  }
+  await browser.close();
+}
+await Promise.all(
+  Array.from({ length: Math.min(pages, tasks.length) }, () => lane())
+);
+
+const seconds = ((performance.now() - started) / 1000).toFixed(1);
+const parts = [
+  `${totals.scenes} of ${scenes.length} scenes are the same`,
+  totals.different && `${totals.different} differ`,
+  totals.failed && `${totals.failed} stopped early`,
+].filter(Boolean);
+console.log(
+  `\n${parts.join(', ')}. ${totals.captures} captures of each version in ${seconds} s.`
+);
+process.exitCode = totals.different || totals.failed ? 1 : 0;
