@@ -25,6 +25,8 @@ export async function openBrowser(hosts = ['localhost', '127.0.0.1']) {
     headless: true,
     args: [
       '--disable-partial-raster',
+      // What a screen reader gets. Otherwise the tree lacks what the browser has left out because it is out of sight.
+      '--force-renderer-accessibility',
       `--host-resolver-rules=${rules.join(', ')}`,
     ],
   });

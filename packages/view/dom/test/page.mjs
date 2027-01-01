@@ -53,7 +53,11 @@ class Node extends EventTarget {
     this.parent = null;
     // A browser says that a field loses the focus in the middle of this.
     this.dispatchEvent(new Event('blur'));
-    if (document.activeElement === this) document.activeElement = null;
+    if (this.contains(document.activeElement)) document.activeElement = null;
+  }
+  contains(node) {
+    while (node && node !== this) node = node.parent;
+    return Boolean(node);
   }
   get isConnected() {
     let node = this;
