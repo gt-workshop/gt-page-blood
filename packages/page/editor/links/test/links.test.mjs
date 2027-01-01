@@ -1,6 +1,5 @@
 // Addresses, and links in random documents, beside the original: what becomes a link while someone types, what the
 // commands for links do, and the window beside a link. A native program answers all of it once more.
-import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { autoLinkHref } from '../../../../../apps/page/src/editor/autolink.ts';
 import { linkAddress } from '../../../../../apps/page/src/editor/links.ts';
@@ -28,12 +27,10 @@ function runs(name, often, compare) {
 runs('what counts as an address', 4000, (c, where) => {
   const text = address(c);
   const shown = `${where} ${JSON.stringify(text)}`;
-  // Browsers refuse some names of servers in other scripts, and our own reader of addresses lets them through.
-  const native = !/[^\0-\x7f]/.test(text);
-  ask(['href', text], autoLinkHref(text), shown, native);
+  ask(['href', text], autoLinkHref(text), shown);
   const markdown = c.is(0.5);
   const prior = c.is(0.2) ? text.trim() : '';
-  ask(['address', text, `${markdown}`, prior], linkAddress(text, markdown, prior), shown, native);
+  ask(['address', text, `${markdown}`, prior], linkAddress(text, markdown, prior), shown);
 });
 
 runs('links in an editor', 400, (c, where) => {

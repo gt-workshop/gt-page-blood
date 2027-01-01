@@ -1,7 +1,31 @@
 // Random documents as Google writes them, with everything that it can put into one, and damaged ones.
 
-const WORDS = ['a', 'b', 'word ', ' ', 'two words', 'é', '漢字', '🦊', '👩‍🚀', 'e\u0301', '\v', '\uE907', '\t', '', 'x\ny'];
-const LINKS = ['https://a.b', 'HTTP://A.B/é', 'mailto:me@a.b', 'javascript:x', '#h', 'https', ''];
+const WORDS = [
+  'a',
+  'b',
+  'word ',
+  ' ',
+  'two words',
+  'é',
+  '漢字',
+  '🦊',
+  '👩‍🚀',
+  'e\u0301',
+  '\v',
+  '\uE907',
+  '\t',
+  '',
+  'x\ny',
+];
+const LINKS = [
+  'https://a.b',
+  'HTTP://A.B/é',
+  'mailto:me@a.b',
+  'javascript:x',
+  '#h',
+  'https',
+  '',
+];
 const IMAGES = [
   'https://lh3.googleusercontent.com/a',
   'https://googleusercontent.com/b?c=d',
@@ -15,11 +39,24 @@ const IMAGES = [
   '',
 ];
 const IDS = ['one', 'two', 'three'];
-const GLYPHS = ['DECIMAL', 'ZERO_DECIMAL', 'UPPER_ALPHA', 'ALPHA', 'UPPER_ROMAN', 'ROMAN', 'NONE', undefined];
+const GLYPHS = [
+  'DECIMAL',
+  'ZERO_DECIMAL',
+  'UPPER_ALPHA',
+  'ALPHA',
+  'UPPER_ROMAN',
+  'ROMAN',
+  'NONE',
+  undefined,
+];
 
 const some = (c, share, make) => (c.is(share) ? make() : undefined);
-const ids = (c) => Array.from({ length: c.below(3) }, () => c.pick([...IDS, '']));
-const size = (c) => ({ magnitude: c.pick([1, 8, 11, 13.5, 72, 0.2, 0, -3, 900, 1e9, '12']), unit: c.pick(['PT', 'PT', 'PX']) });
+const ids = (c) =>
+  Array.from({ length: c.below(3) }, () => c.pick([...IDS, '']));
+const size = (c) => ({
+  magnitude: c.pick([1, 8, 11, 13.5, 72, 0.2, 0, -3, 900, 1e9, '12']),
+  unit: c.pick(['PT', 'PT', 'PX']),
+});
 
 const style = (c) => ({
   bold: some(c, 0.3, () => c.is(0.9)),
@@ -37,11 +74,26 @@ const suggestions = (c) => ({
 });
 const OBJECTS = {
   inlineObjectElement: (c) => ({ inlineObjectId: c.pick(IDS) }),
-  person: (c) => ({ personId: 'p', personProperties: c.pick([{ name: 'Ada' }, { email: 'ada@a.b' }, {}]) }),
-  richLink: (c) => ({ richLinkId: 'r', richLinkProperties: c.pick([{ title: 'Plan' }, {}]) }),
-  dateElement: (c) => ({ dateId: 'd', dateElementProperties: c.pick([{ displayText: 'May 1' }, {}]) }),
-  dropdown: (c) => ({ dropdownId: 'o', dropdownProperties: c.pick([{ displayValue: 'Done' }, {}]) }),
-  footnoteReference: (c) => ({ footnoteId: c.pick(IDS), footnoteNumber: c.pick(['1', '2', '']) }),
+  person: (c) => ({
+    personId: 'p',
+    personProperties: c.pick([{ name: 'Ada' }, { email: 'ada@a.b' }, {}]),
+  }),
+  richLink: (c) => ({
+    richLinkId: 'r',
+    richLinkProperties: c.pick([{ title: 'Plan' }, {}]),
+  }),
+  dateElement: (c) => ({
+    dateId: 'd',
+    dateElementProperties: c.pick([{ displayText: 'May 1' }, {}]),
+  }),
+  dropdown: (c) => ({
+    dropdownId: 'o',
+    dropdownProperties: c.pick([{ displayValue: 'Done' }, {}]),
+  }),
+  footnoteReference: (c) => ({
+    footnoteId: c.pick(IDS),
+    footnoteNumber: c.pick(['1', '2', '']),
+  }),
   pageBreak: () => ({}),
   columnBreak: () => ({}),
   equation: () => ({}),
@@ -55,7 +107,9 @@ class Blocks {
     Object.assign(this, { c, at, harm });
   }
   index(value) {
-    return this.c.is(this.harm) ? this.c.pick([value + 1, 0, undefined, '7', value - 1]) : value;
+    return this.c.is(this.harm)
+      ? this.c.pick([value + 1, 0, undefined, '7', value - 1])
+      : value;
   }
   element(last) {
     const { c } = this;
@@ -63,7 +117,9 @@ class Blocks {
     const name = !last && c.is(0.12) ? c.pick(Object.keys(OBJECTS)) : 'textRun';
     const data = { ...suggestions(c), textStyle: some(c, 0.5, () => style(c)) };
     if (name === 'textRun') {
-      data.content = Array.from({ length: c.below(4) }, () => c.pick(WORDS)).join('') + (last ? '\n' : '');
+      data.content =
+        Array.from({ length: c.below(4) }, () => c.pick(WORDS)).join('') +
+        (last ? '\n' : '');
       this.at += data.content.length;
     } else {
       Object.assign(data, OBJECTS[name](c));
@@ -78,39 +134,79 @@ class Blocks {
     const { c } = this;
     const startIndex = this.at;
     const count = 1 + c.below(4);
-    const elements = Array.from({ length: count }, (_, i) => this.element(i === count - 1 && !c.is(this.harm)));
+    const elements = Array.from({ length: count }, (_, i) =>
+      this.element(i === count - 1 && !c.is(this.harm))
+    );
     const paragraph = {
       elements,
       paragraphStyle: some(c, 0.7, () => ({
-        namedStyleType: c.pick(['NORMAL_TEXT', 'TITLE', 'SUBTITLE', 'HEADING_1', 'HEADING_6', 'HEADING_7']),
+        namedStyleType: c.pick([
+          'NORMAL_TEXT',
+          'TITLE',
+          'SUBTITLE',
+          'HEADING_1',
+          'HEADING_6',
+          'HEADING_7',
+        ]),
       })),
-      bullet: some(c, 0.35, () => ({ listId: c.pick(IDS), nestingLevel: c.pick([undefined, 0, 0, 1, 2]) })),
+      bullet: some(c, 0.35, () => ({
+        listId: c.pick(IDS),
+        nestingLevel: c.pick([undefined, 0, 0, 1, 2]),
+      })),
       positionedObjectIds: some(c, 0.04, () => ids(c)),
       suggestedParagraphStyleChanges: some(c, 0.04, () => ({ s: {} })),
     };
-    return { startIndex: this.index(startIndex), endIndex: this.index(this.at), paragraph };
+    return {
+      startIndex: this.index(startIndex),
+      endIndex: this.index(this.at),
+      paragraph,
+    };
   }
   table(depth) {
     const { c } = this;
     const startIndex = this.at++;
-    const tableRows = Array.from({ length: c.is(this.harm) ? 0 : 1 + c.below(3) }, () => {
-      this.at += 1;
-      const tableCells = Array.from({ length: c.below(4) }, () => {
+    const tableRows = Array.from(
+      { length: c.is(this.harm) ? 0 : 1 + c.below(3) },
+      () => {
         this.at += 1;
-        const tableCellStyle = some(c, 0.5, () => ({ columnSpan: c.pick([1, 2, undefined]), rowSpan: c.pick([1, 3]) }));
-        return { content: some(c, 0.95, () => this.blocks(1 + c.below(2), depth + 1)), tableCellStyle, suggestedInsertionIds: some(c, 0.05, () => ids(c)) };
-      });
-      return { tableCells, suggestedDeletionIds: some(c, 0.05, () => ids(c)) };
-    });
+        const tableCells = Array.from({ length: c.below(4) }, () => {
+          this.at += 1;
+          const tableCellStyle = some(c, 0.5, () => ({
+            columnSpan: c.pick([1, 2, undefined]),
+            rowSpan: c.pick([1, 3]),
+          }));
+          return {
+            content: some(c, 0.95, () =>
+              this.blocks(1 + c.below(2), depth + 1)
+            ),
+            tableCellStyle,
+            suggestedInsertionIds: some(c, 0.05, () => ids(c)),
+          };
+        });
+        return {
+          tableCells,
+          suggestedDeletionIds: some(c, 0.05, () => ids(c)),
+        };
+      }
+    );
     this.at += 1;
-    return { startIndex, endIndex: this.at, table: { tableRows, suggestedInsertionIds: some(c, 0.05, () => ids(c)) } };
+    return {
+      startIndex,
+      endIndex: this.at,
+      table: { tableRows, suggestedInsertionIds: some(c, 0.05, () => ids(c)) },
+    };
   }
   blocks(count, depth = 0) {
     const { c } = this;
     return Array.from({ length: count }, () => {
       if (depth < 3 && c.is(0.1)) return this.table(depth);
       if (c.is(0.03)) return { sectionBreak: {} };
-      if (depth < 3 && c.is(0.03)) return { tableOfContents: { content: some(c, 0.9, () => this.blocks(c.below(3), depth + 1)) } };
+      if (depth < 3 && c.is(0.03))
+        return {
+          tableOfContents: {
+            content: some(c, 0.9, () => this.blocks(c.below(3), depth + 1)),
+          },
+        };
       return this.paragraph();
     });
   }
@@ -121,15 +217,24 @@ const picture = (c) => ({
     title: c.pick([undefined, 'Title']),
     description: c.pick([undefined, '', 'A map']),
     imageProperties: some(c, 0.8, () => ({ contentUri: c.pick(IMAGES) })),
-    size: some(c, 0.8, () => ({ width: some(c, 0.9, () => size(c)), height: size(c) })),
+    size: some(c, 0.8, () => ({
+      width: some(c, 0.9, () => size(c)),
+      height: size(c),
+    })),
   })),
 });
-const keyed = (c, make) => Object.fromEntries(IDS.filter(() => c.is(0.7)).map((id) => [id, make()]));
-const section = (c, harm) => ({ content: some(c, 0.9, () => new Blocks(c, 0, harm).blocks(c.below(3))) });
+const keyed = (c, make) =>
+  Object.fromEntries(IDS.filter(() => c.is(0.7)).map((id) => [id, make()]));
+const section = (c, harm) => ({
+  content: some(c, 0.9, () => new Blocks(c, 0, harm).blocks(c.below(3))),
+});
 
 function documentTab(c, harm, tabId) {
   const blocks = new Blocks(c, 1, harm);
-  const content = [{ endIndex: 1, sectionBreak: {} }, ...blocks.blocks(1 + c.below(6))];
+  const content = [
+    { endIndex: 1, sectionBreak: {} },
+    ...blocks.blocks(1 + c.below(6)),
+  ];
   const range = () => {
     const startIndex = c.below(blocks.at);
     return {
@@ -143,13 +248,21 @@ function documentTab(c, harm, tabId) {
     body: { content },
     lists: keyed(c, () => ({
       listProperties: {
-        nestingLevels: Array.from({ length: c.below(4) }, () => ({ glyphType: c.pick(GLYPHS), startNumber: c.pick([undefined, 0, 1, 4, 2.5]) })),
+        nestingLevels: Array.from({ length: c.below(4) }, () => ({
+          glyphType: c.pick(GLYPHS),
+          startNumber: c.pick([undefined, 0, 1, 4, 2.5]),
+        })),
       },
     })),
     inlineObjects: keyed(c, () => ({ inlineObjectProperties: picture(c) })),
-    positionedObjects: keyed(c, () => ({ positionedObjectProperties: picture(c) })),
+    positionedObjects: keyed(c, () => ({
+      positionedObjectProperties: picture(c),
+    })),
     commentAnchors: some(c, 0.5, () =>
-      keyed(c, () => ({ anchorId: some(c, 0.3, () => c.pick(IDS)), ranges: Array.from({ length: c.below(3) }, range) }))
+      keyed(c, () => ({
+        anchorId: some(c, 0.3, () => c.pick(IDS)),
+        ranges: Array.from({ length: c.below(3) }, range),
+      }))
     ),
     headers: some(c, 0.3, () => keyed(c, () => section(c, harm))),
     footers: some(c, 0.3, () => keyed(c, () => section(c, harm))),
@@ -192,11 +305,22 @@ export function randomSource(c) {
     documentId: 'book',
     title: c.pick(['Notebook', '', undefined]),
     revisionId: c.pick(['r1', 'r1', '', undefined]),
-    suggestionsViewMode: c.pick([undefined, 'SUGGESTIONS_INLINE', 'SUGGESTIONS_INLINE', 'PREVIEW_WITHOUT_SUGGESTIONS']),
+    suggestionsViewMode: c.pick([
+      undefined,
+      'SUGGESTIONS_INLINE',
+      'SUGGESTIONS_INLINE',
+      'PREVIEW_WITHOUT_SUGGESTIONS',
+    ]),
     comments: some(c, 0.6, () =>
-      Array.from({ length: c.below(5) }, (_, i) => ({ anchorId: c.pick([...IDS, '']), commentId: 'c' + i, status: c.pick([undefined, 'OPEN', 'RESOLVED']) }))
+      Array.from({ length: c.below(5) }, (_, i) => ({
+        anchorId: c.pick([...IDS, '']),
+        commentId: 'c' + i,
+        status: c.pick([undefined, 'OPEN', 'RESOLVED']),
+      }))
     ),
-    ...(c.is(0.1) ? documentTab(c, harm, '') : { tabs: Array.from({ length: 1 + c.below(2) }, () => tab(c, harm)) }),
+    ...(c.is(0.1)
+      ? documentTab(c, harm, '')
+      : { tabs: Array.from({ length: 1 + c.below(2) }, () => tab(c, harm)) }),
   };
   const plain = JSON.parse(JSON.stringify(source));
   if (c.is(0.2)) damage(c, plain);

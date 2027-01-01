@@ -45,7 +45,9 @@ async function until(asked: string[], name: string) {
 test('a guide loads its fonts and the logo, and the rest when someone is about to use it', async () => {
   const { page, asked } = await open('/page/writing');
   // The date is in italics, and keys are as wide as each other. The logo is the icon of the tab too.
-  const names = asked.map((one) => one.replace(/^\/fonts\/(\w+).*/, '$1'));
+  const names = asked.map((one) =>
+    one.replace(/^\/fonts\/(\w+)-latin.*/, '$1')
+  );
   assert.deepEqual(Array.from(new Set(names)).sort(), [
     '/page/writing',
     'KatagamiMono',
@@ -64,14 +66,15 @@ test('a guide loads its fonts and the logo, and the rest when someone is about t
   await page.focus('.paper textarea');
   await until(asked, 'grading.js');
 
-  // Nothing is loaded twice.
+  // Nothing is loaded twice, apart from the icon of the tab, which Chrome asks for when it likes.
   await page.click(SEARCH);
   await page.keyboard.type('draft');
   await page.keyboard.press('Escape');
   await page.click(DRAFTS);
   await heading(page, 'Managing drafts');
   assert.ok(await isSame(page));
-  assert.equal(asked.length, new Set(asked).size, asked.join(', '));
+  const files = asked.filter((name) => name !== 'gt-logo.svg');
+  assert.equal(files.length, new Set(files).size, files.join(', '));
 });
 
 test('after a change to the website, a link loads the whole page', async () => {

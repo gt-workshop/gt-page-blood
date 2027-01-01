@@ -34,7 +34,7 @@ function plain(source, answer) {
   // A fragment has no name.
   message = message.replace('<undefined>', '<>');
   // acorn-jsx stops in the middle of a character above U+FFFF. We point to its start.
-  if (/^Unexpected character/.test(message)) {
+  if (message.startsWith('Unexpected character')) {
     if (source.codePointAt(at - 1) > 0xffff) at--;
     if (source.codePointAt(at) > 0xffff) message = 'Unexpected character';
   }
@@ -61,7 +61,7 @@ function parse({ syntax }, source, name) {
   } catch (error) {
     if (error.pos === undefined) throw error;
     // Every open comment could be closed, so we say that the whole text was read.
-    const read = /^Unterminated comment/.test(error.message)
+    const read = error.message.startsWith('Unterminated comment')
       ? source.length
       : Math.min(error.raisedAt, source.length);
     theirs = {
