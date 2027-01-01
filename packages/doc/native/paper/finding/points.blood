@@ -1,4 +1,5 @@
-/// Finds what is at a point of the paper, as ProseMirror does it with what Chrome says.
+/// Finds what is at a point, as ProseMirror does it with what Chrome says. Chrome looks for the place where the cursor would be,
+/// and always finds one. Then ProseMirror leaves the blocks around that place that aren't as high up as the point.
 namespace doc.native.paper
 
 /// What is at a point.
@@ -10,100 +11,143 @@ pub struct Hit {
     /// Whether the point is at what comes before the position, which is below 0, or after it.
     pub side: i32 = 0
 }
+/// The same while the blocks around it are left. `is_held` says that none of them is left any more.
+@derive(Copy)
+struct Place { pos: u64, side: i32, is_held: bool = false }
 
-/// So near the document, ProseMirror takes a point for one at its edge. A browser cuts off parts of points, so somebody who
-/// clicks at the start of a line can seem to be before it.
+/// A pixel of the window, the elements that it is on, from the outermost block on, and where the whole document is.
+struct Aim { at: lines.Pixel, path: Vec<Element>, corner: paint.Rect }
+
+/// So near the document, ProseMirror takes a point for one in it. A browser only tells the whole number of points, so somebody
+/// who clicks at the start of a line can seem to be before it.
 priv const NEAR: f64 = 1.0
-/// The smallest part of a point that Chrome knows.
-priv const LEAST: f64 = 1.0 / 64.0
 
-/// What is at a point, counted from the corner of the paper, or nothing when that is beside the document. A point is as large
-/// as a `pixel`, of which the document only has to have a part. A block that wasn't laid out yet is added to `wanted`.
-pub fn Paper.hit(s: Paper, x: f64, y: f64, mut wanted: Vec<u32>, pixel: f64 = 0.0) -> Option<Hit> {
-    let r = s.root.at
-    if is_before(x, pixel, r.x) || is_before(y, pixel, r.y) || x > r.right() + NEAR || y > r.bottom() + NEAR { return .None }
-    s.hit_within(std.num.clamp(x, r.x, r.right() - LEAST), std.num.clamp(y, r.y, r.bottom() - LEAST), mut wanted)
+/// What is at a pixel of the window, or nothing when that is beside the document. `left` and `top` are the corner of the paper.
+/// A block that wasn't laid out yet is added to `wanted`.
+pub fn Paper.hit(s: Paper, left: f64, top: f64, at: lines.Pixel, mut wanted: Vec<u32>) -> Option<Hit> {
+    let r = s.root.at.moved(left, top)
+    let at = at.within(r.x, r.y + s.own.from, r.w, s.own.to - s.own.from, NEAR) ?? return .None
+    let aim = Aim { at, path: s.elements_at(left, top, at), corner: r }
+    let place = s.place_in(s.root, r, 0, 0, aim, mut wanted)
+    if s.is_left_of_item(aim) { let _ = aim.path.try_pop() }
+    .Some(Hit { pos: place.pos, inside: s.node_around(aim.path), side: place.side })
 }
-/// Whether a pixel is before the start of the document, and not near it.
-priv fn is_before(at: f64, pixel: f64, start: f64) -> bool { at < start - NEAR && at + pixel <= start }
-priv fn Paper.hit_within(s: Paper, x: f64, y: f64, mut wanted: Vec<u32>) -> Option<Hit> {
-    let r = s.root.at
-    let inside = inside_at(s.root, r, 0, x, y)
-    let all: view Vec<Block> = s.root.inside
-    if all.is_empty() { return .Some(Hit { pos: 0, inside, side: 1 }) }
-    let last: view Block = all[all.len() - 1]
-    if y > r.y + last.at.bottom() { return .Some(Hit { pos: last.from + last.size, inside, side: -1 }) }
-    let hit = s.hit_in(s.root, r, 0, x, y, mut wanted)?
-    .Some(Hit { inside: if hit.inside is .Some(_) { hit.inside } else { inside }, ..hit })
+/// Whether a pixel is a part of a block in an item of a list, but starts left of it. ProseMirror takes the item then.
+priv fn Paper.is_left_of_item(s: Paper, aim: Aim) -> bool {
+    let n = aim.path.len()
+    if n < 2 { return false }
+    let (e, item) = (aim.path[n - 1], aim.path[n - 2])
+    let found = s.block_at(e.pos) ?? return false
+    let is_in_item = s.block_at(item.pos) is .Some(f) && f.kind is .ListItem
+    let is_block = s.bench.bodies.get(e.block) is .Some(d) && d.elements.own == e.node
+    is_in_item && is_block && aim.at.x() < aim.corner.x - s.root.at.x + found.at.x
 }
-/// What is at a point that is as high as a block with others in it, or nothing when none of them is shown.
-priv fn Paper.hit_in(s: Paper, b: Block, around: paint.Rect, start: u64, x: f64, y: f64, mut wanted: Vec<u32>) -> Option<Hit> {
-    if s.hides_inside(b) { return .None }
-    let c: view Block = b.inside[block_near(b.inside, x - around.x, y - around.y)?]
-    let (pos, at) = (start + c.from, c.at.moved(around.x, around.y))
-    // A point above or below a block is beside all of it.
-    if y < at.y { return .Some(Hit { pos, side: 1 }) }
-    if y > at.bottom() { return .Some(Hit { pos: pos + c.size, side: -1 }) }
-    if c.kind.is_textblock() { return .Some(s.hit_in_text(c, at, pos + 1, x, y, mut wanted)) }
-    if s.hit_in(c, at, pos + 1, x, y, mut wanted) is .Some(found) { return .Some(found) }
-    let is_before = if c.kind.is_leaf() { x <= at.x + at.w / 2.0 } else { y < at.y + at.h / 2.0 }
-    .Some(if is_before { Hit { pos, side: 1 } } else { Hit { pos: pos + c.size, side: -1 } })
+/// The position before the innermost node that some elements belong to.
+priv fn Paper.node_around(s: Paper, path: Vec<Element>) -> Option<u64> {
+    if path.is_empty() { return .None }
+    let e = path[path.len() - 1]
+    let body = s.bench.bodies.get(e.block) ?? return .Some(e.pos)
+    .Some(if body.thing_around(e.node) is .Some(i) { e.pos + 1 + body.elements.runs[i].from } else { e.pos })
 }
-/// Whether a block doesn't show the blocks in it, such as an accordion that is closed.
-fn Paper.hides_inside(s: Paper, b: Block) -> bool { s.bench.bodies.get(b.id) is .Some(body) && body.room_inside() is .None }
-/// The innermost block whose box a point is in, by its position.
-priv fn inside_at(b: Block, around: paint.Rect, start: u64, x: f64, y: f64) -> Option<u64> {
-    let c: view Block = b.inside[block_near(b.inside, x - around.x, y - around.y)?]
-    let at = c.at.moved(around.x, around.y)
-    if !at.holds(x, y) { return .None }
-    .Some(inside_at(c, at, start + c.from + 1, x, y) ?? start + c.from)
-}
-
-/// What is at a point in the lines of a block whose text starts at a position.
-priv fn Paper.hit_in_text(s: Paper, b: Block, at: paint.Rect, start: u64, x: f64, y: f64, mut wanted: Vec<u32>) -> Hit {
-    let .Some(body) = s.bench.bodies.get(b.id) else {
-        wanted.push(b.id)
-        return Hit { pos: start }
-    }
-    let .Words(w) = body.holds else { return Hit { pos: start } }
-    let (left, top) = body.corner(at)
-    let (px, py) = (x - left, y - top)
-    let (spot, inside) = (w.lines.spot_at(px, py), inside_line(body, w, start, px, py))
-    if spot.side is .After && body.run_at(spot.at) is .Some(i) && body.elements.runs[i].sort is .Start {
-        // What the program draws at the start of a component is in it for ProseMirror, and the room in front of that too.
-        return Hit { pos: start + body.elements.runs[i].to, inside, side: 1 }
-    }
-    let pos = start + body.from_text(spot)
-    let side: i32 = if b.size <= 2 || spot.at == 0 { 1 } else if spot.at >= w.end() { -1 } else { w.side_of(spot, px) }
-    Hit { pos, inside, side }
-}
-/// Whether a point is at what comes before a spot, which is below 0, or after it.
-priv fn Words.side_of(w: Words, spot: lines.Spot, x: f64) -> i32 {
-    let (before, after) = (w.lines.line_of(lines.Spot { at: spot.at, side: .Before }), w.lines.line_of(lines.Spot { at: spot.at }))
-    if before != after { return if spot.side is .Before { -1 } else { 1 } }
-    if x < w.lines.x_of(spot) { -1 } else { 1 }
-}
-/// Where the text of the lines ends.
-fn Words.end(w: Words) -> u64 { if w.parts.is_empty() { 0 } else { w.parts[w.parts.len() - 1].to } }
-
-/// The component or the picture in a line that a point is in, by its position.
-priv fn inside_line(body: Body, w: Words, start: u64, x: f64, y: f64) -> Option<u64> {
+/// The number of the run with the innermost thing or component in the lines that an element belongs to.
+fn Body.thing_around(d: Body, node: u32) -> Option<u64> {
     let found: Option<u64> = .None
-    let open: Vec<u64> = []
-    let runs: view Vec<Run> = body.elements.runs
-    for i in 0..runs.len() {
-        let r = runs[i]
-        match r.sort {
-            .Start => open.push(i)
-            .End => if open.try_pop() is .Some(first) && is_in_rects(w, w.parts[first].from, w.parts[i].to, x, y) {
-                if found is .None { found = .Some(start + runs[first].from) }
-            }
-            .Thing => if is_in_rects(w, w.parts[i].from, w.parts[i].to, x, y) { return .Some(start + r.from) }
-            .Text => ()
-        }
+    let tree: view view.Tree = d.elements.tree
+    for i in 0..d.elements.runs.len() {
+        let r = d.elements.runs[i]
+        let own = match r.sort { .Start => tree.nodes[r.node.to_u64()].parent, .Thing => r.node, _ => continue }
+        if own <= node && node < tree.nodes[own.to_u64()].end { found = .Some(i) }
     }
     found
 }
-priv fn is_in_rects(w: Words, from: u64, to: u64, x: f64, y: f64) -> bool {
-    w.lines.rects(from, to).any { r => x >= r.left && x < r.left + r.width && y >= r.top && y < r.top + r.height }
+
+/// The place in a block with others in it, whose content starts at `start`. `depth` is how many blocks are around that.
+priv fn Paper.place_in(
+    s: Paper, b: Block, at: paint.Rect, start: u64, depth: u64, aim: Aim, mut wanted: Vec<u32>
+) -> Place {
+    let is_on = depth < aim.path.len()
+    if !is_on && s.place_at_controls(b, at, start, depth, aim) is .Some(place) { return place }
+    if !is_on && s.is_at_marker(b, at, aim.at.y()) { return place_at_start(b, at, start, aim.at.y()) }
+    let next = if is_on { child_at(b, aim.path[depth].pos - start) } else { s.next_in(b, at, aim.at) }
+    let .Some(i) = next else { return Place { pos: start, side: 1 } }
+    let c: view Block = b.inside[i]
+    let (pos, r) = (start + c.from, c.at.moved(at.x, at.y))
+    if c.goes_beside(r, aim.at, !is_on && !s.takes_closest(b)) is .Some(is_after) {
+        return place_between(b, at, start, if is_after { i + 1 } else { i }, depth, aim.at)
+    }
+    let place = if c.kind.is_textblock() { s.place_in_text(c, r, pos + 1, aim, mut wanted) } else {
+        s.place_in(c, r, pos + 1, depth + 1, aim, mut wanted)
+    }
+    place.out_of(c, r, pos, aim.at.y())
+}
+/// Leaves a block that isn't as high up as the point. A row is never left.
+priv fn Place.out_of(p: Place, b: Block, at: paint.Rect, pos: u64, y: f64) -> Place {
+    if p.is_held { return p }
+    if y >= at.y && y <= at.bottom() { return Place { is_held: true, ..p } }
+    if b.role is .Row { .. } { return p }
+    if y < at.y { Place { pos, side: 1 } } else { Place { pos: pos + b.size, side: -1 } }
+}
+
+/// Whether Chrome puts the cursor beside a block and not into it, and then whether after it. Nobody can be in a picture or a
+/// rule, and it doesn't go into a table from outside. `is_passed` says that the point isn't on the block itself, but as high up.
+priv fn Block.goes_beside(c: Block, r: paint.Rect, p: lines.Pixel, is_passed: bool) -> Option<bool> {
+    let (x, y, middle) = (p.x(), p.y(), r.x + r.w / 2.0)
+    if c.role is .Table { .. } { return if touches(r, x, y) { .None } else { .Some(x > middle) } }
+    if !c.kind.is_leaf() { return .None }
+    .Some(if is_passed { x >= middle } else { c.kind is .Image && y >= r.y && (y >= r.bottom() || x > middle) })
+}
+/// The start of the first block in an item of a list, or the place before it when nobody can be there.
+priv fn place_at_start(b: Block, at: paint.Rect, start: u64, y: f64) -> Place {
+    let first: view Block = b.inside[0]
+    if first.kind.is_leaf() || first.role is .Table { .. } { return Place { pos: start, side: 1 } }
+    Place { pos: start + 1, side: 1 }.out_of(first, first.at.moved(at.x, at.y), start, y)
+}
+/// The place before the block with this number in another one, or after all of them, if Chrome says so.
+priv fn place_between(b: Block, at: paint.Rect, start: u64, i: u64, depth: u64, p: lines.Pixel) -> Place {
+    let (y, count) = (p.y() - at.y, b.inside.len())
+    // Above something that nobody can be in, Chrome sometimes goes after it. ProseMirror knows that, and also that Chrome never
+    // goes to the end of the document.
+    let n = if i > 0 && b.inside[i - 1].kind.is_leaf() && b.inside[i - 1].at.y >= y { i - 1 } else { i }
+    let last: view Block = b.inside[count - 1]
+    if depth == 0 && n + 1 == count && y > last.at.bottom() { return Place { pos: start + last.from + last.size, side: 0 } }
+    place_beside(b, at, start, n, p)
+}
+/// The same, whoever says so.
+fn place_beside(b: Block, at: paint.Rect, start: u64, n: u64, p: lines.Pixel) -> Place {
+    let before: Option<paint.Rect> = if n == 0 { .None } else { .Some(b.inside[n - 1].seen_at(at)) }
+    let after: Option<paint.Rect> = if n == b.inside.len() { .None } else { .Some(b.inside[n].seen_at(at)) }
+    let pos = if n == 0 { start } else { start + b.inside[n - 1].from + b.inside[n - 1].size }
+    Place { pos, side: closer(before, after, p.x(), p.y()) }
+}
+/// Where a block is in the window. One that isn't shown has no size and is in its corner.
+priv fn Block.seen_at(b: Block, around: paint.Rect) -> paint.Rect {
+    if b.is_gone { paint.rect(0.0, 0.0, 0.0, 0.0) } else { b.at.moved(around.x, around.y) }
+}
+/// Whether a point is closer to what is before a place, which is below 0, or to what is after it.
+fn closer(before: Option<paint.Rect>, after: Option<paint.Rect>, x: f64, y: f64) -> i32 {
+    let .Some(a) = before else { return 1 }
+    let .Some(z) = after else { return -1 }
+    if a.bottom() <= z.y { return if y > (a.bottom() + z.y) / 2.0 { 1 } else { -1 } }
+    if beside(x, a) < beside(x, z) { -1 } else { 1 }
+}
+/// Whether a point is in a rectangle or on its edge.
+fn touches(r: paint.Rect, x: f64, y: f64) -> bool { x >= r.x && x <= r.right() && y >= r.y && y <= r.bottom() }
+/// How far a point is beside a rectangle.
+fn beside(x: f64, r: paint.Rect) -> f64 { if x < r.x { r.x - x } else if x > r.right() { x - r.right() } else { 0.0 } }
+
+/// The place at the controls of a component, which is the start of what is in it. Nobody can be in the controls.
+priv fn Paper.place_at_controls(s: Paper, b: Block, at: paint.Rect, start: u64, depth: u64, aim: Aim) -> Option<Place> {
+    let body = s.bench.bodies.get(b.id)?
+    let .Some(n) = body.nest else { return .None }
+    if depth > 0 && depth == aim.path.len() {
+        let node = aim.path[depth - 1].node
+        if node >= n.bar.node && node < body.elements.tree.nodes[n.bar.node.to_u64()].end { return .Some(Place { pos: start, side: 1 }) }
+        if node >= body.elements.inside { return .None }
+    }
+    let (bar, own) = (n.bar_at.moved(at.x, at.y), n.body_at.moved(at.x, at.y))
+    let has_body = n.body.is_there && own.h > 0.0
+    if !n.bar.is_there || bar.h <= 0.0 || has_body && aim.at.y() >= bar.bottom() { return .None }
+    let (x, y) = (aim.at.x(), aim.at.y())
+    let is_after = y > bar.y && x >= bar.x + bar.w / 2.0
+    .Some(Place { pos: start, side: if is_after { closer(.Some(bar), .Some(own), x, y) } else { 1 } })
 }

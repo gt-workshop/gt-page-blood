@@ -34,6 +34,22 @@ test('somebody makes a document, imports another and finds both again', async (t
   assert.equal(await next.quit(), 0);
 });
 
+test('somebody quits right after the last letter and finds it again', async (t) => {
+  const folder = homeFor(t);
+  const app = start(t, folder);
+  const page = pageOf(folder);
+  await page.find('Button', WELCOME);
+  await app.tell('choose New Document');
+  await page.find('Button', 'Untitled · GT Page document');
+  // The app hears both at once, before the window has shown a letter.
+  const [, code] = await Promise.all([page.type('Bread'), app.quit()]);
+  assert.equal(code, 0);
+
+  const next = start(t, folder);
+  await page.find('Button', 'Bread · GT Page document');
+  assert.equal(await next.quit(), 0);
+});
+
 test('the settings open with the mouse and close with a key', async (t) => {
   const folder = homeFor(t);
   const app = start(t, folder);

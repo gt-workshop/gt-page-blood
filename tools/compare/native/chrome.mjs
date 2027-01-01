@@ -59,11 +59,17 @@ export async function openBrowser() {
       };
       await measure(options.viewport);
       goRound(page);
-      page.takePicture = async () => {
-        const { data } = await devtools.send('Page.captureScreenshot', {
+      const draw = (clip) =>
+        devtools.send('Page.captureScreenshot', {
           format: 'png',
           optimizeForSpeed: true,
+          ...(clip && { clip }),
         });
+      page.takePicture = async () => {
+        await page.evaluate(drawAnew, true);
+        await draw({ x: 0, y: 0, width: 1, height: 1, scale: 1 });
+        await page.evaluate(drawAnew, false);
+        const { data } = await draw();
         return Buffer.from(data, 'base64');
       };
       return page;
@@ -71,6 +77,18 @@ export async function openBrowser() {
     return context;
   };
   return { browser, clipboard };
+}
+
+/**
+ * Runs in the page, and makes Chrome draw everything again. While something becomes larger or smaller, as a menu that
+ * opens, it has its letters on whole pixels. Chrome leaves them there, up to half a pixel beside their place, until
+ * something about them changes. What changes here can't be seen on a screen.
+ */
+function drawAnew(isOn) {
+  const sheet = (window.__anew ??= new CSSStyleSheet());
+  sheet.replaceSync(isOn ? '* { print-color-adjust: exact !important }' : '');
+  if (!document.adoptedStyleSheets.includes(sheet))
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
 }
 
 /** A scene as it is for a window: with what it says about that in `native`. */
