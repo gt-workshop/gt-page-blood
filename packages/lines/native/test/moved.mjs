@@ -32,13 +32,15 @@ export function linesWithMovedSpace(p, ours, chrome, near) {
           ? width > 0
           : near(own.get(at), width, 2);
     };
-    // Nobody knows where the second part starts, so each place is tried.
-    return numbers(from, end - (to - end) + 1).some((start) =>
-      [
-        ...numbers(from, start),
-        ...numbers(start + to - end, to),
-        ...numbers(start, start + to - end),
-      ].every((at, i) => isSeen(at, from + i))
+    // Nobody knows where the two parts start, so all places are tried.
+    return numbers(from, end).some((start) =>
+      numbers(start + 1, end + 1).some((second) =>
+        [
+          ...numbers(from, start),
+          ...numbers(second, to),
+          ...numbers(start, second),
+        ].every((at, i) => isSeen(at, from + i))
+      )
     );
   });
 }
