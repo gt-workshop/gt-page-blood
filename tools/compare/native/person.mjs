@@ -101,17 +101,19 @@ export function person({ open, keep, world }) {
         if (at === outer) return true;
       return false;
     };
-    const look = ([itsRole, itsName, more = {}], all) => {
-      const scope = more.in ? look(more.in, all) : undefined;
-      const found = all.filter(
+    /** All that fit, in their order. What is around them can be any of several things too, unless `nth` says which. */
+    const look = ([itsRole, itsName, { in: scope, nth: which } = {}]) => {
+      const scopes = scope && look(scope);
+      const all = things.filter(
         ([node, , kind, called]) =>
           roleOf(kind) === itsRole &&
           fits(called, itsName) &&
-          (!scope || (node !== scope[0] && isIn(node, scope[0])))
+          (!scopes ||
+            scopes.some(([outer]) => node !== outer && isIn(node, outer)))
       );
-      return found[more.nth ?? 0];
+      return which === undefined ? all : all.slice(which, which + 1);
     };
-    const found = look([role, name, { in: place, nth }], things);
+    const [found] = look([role, name, { in: place, nth }]);
     if (!found) throw new Error(`There is no ${role} “${name}” in the window`);
     return { node: found[0], at: found[4] };
   }
