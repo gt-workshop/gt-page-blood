@@ -97,6 +97,9 @@ fn Machine.run(mut m: Machine) -> () needs { World } fails { Thrown } {
         if way == .Thrown {
             m.top = top
             way = m.unwind()
+        } else if m.is_lost {
+            m.is_lost = false
+            way = .Thrown
         }
     }
     m.inner = inner
@@ -109,6 +112,14 @@ fn Machine.run(mut m: Machine) -> () needs { World } fails { Thrown } {
 fn Machine.go_deeper(mut m: Machine) -> () fails { Thrown } {
     if m.inner >= MOST_INNER { fail m.internal_error("stack overflow") }
     m.inner += 1
+}
+/// Throws a value that the program throws itself. Answers whether the calls end here that the library waits for, with an
+/// error if nobody caught it. Without a failure on the way, a program can do that as often as it likes.
+fn Machine.throw_here(mut m: Machine, v: Value) -> bool {
+    m.thrown = v
+    let way = m.unwind()
+    m.is_lost = way == .Thrown
+    way != .On
 }
 /// Leaves calls until somebody catches the error.
 priv fn Machine.unwind(mut m: Machine) -> Way {
@@ -262,9 +273,13 @@ priv fn Machine.begin_other(
         let place = m.objects[o.id.to_u64()].at.to_u64()
         let code = m.functions[place].code.to_u64()
         if code != NOWHERE.to_u64() {
-            if m.codes[code].kind is .Class | .Derived { fail m.type_error("class constructors must be invoked with 'new'") }
             m.stack[at] = f
-            return m.enter(place, at, n, to, how)?
+            m.enter(place, at, n, to, how)?
+            if !(m.codes[code].kind is .Class | .Derived) { return }
+            // The constructor says so itself, before its first step.
+            let error = m.type_error("class constructors must be invoked with 'new'")
+            m.leave_frame()
+            fail error
         }
         match m.functions[place].does {
             .Call => {
@@ -274,11 +289,11 @@ priv fn Machine.begin_other(
                 if n == 0 { m.stack[at + 1] = .Undefined } else { n -= 1 }
             }
             .Apply => {
-                f = m.stack[at + 1]
+                at += 1
+                f = m.stack[at]
                 if !m.is_callable(f) { fail m.type_error("not a function") }
-                let list: Value = if n > 1 { m.stack[at + 3] } else { .Undefined }
-                m.stack[at] = f
-                m.stack[at + 1] = if n > 0 { m.stack[at + 2] } else { .Undefined }
+                let list: Value = if n > 1 { m.stack[at + 2] } else { .Undefined }
+                if n == 0 { m.stack[at + 1] = .Undefined }
                 n = if is_nothing(list) { 0 } else { m.lay_out(list, at + 2)? }
             }
             .Bound => {

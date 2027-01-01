@@ -2,14 +2,20 @@
 namespace layout
 
 /// Gives a box that stands in a line of text its size. `room` is how wide the line is, or less than 0 when that isn't
-/// known yet.
-fn Plan.letter(mut p: Plan, mut d: Draft, looks: styles.Page, i: u32, room: f64) -> lines.Box needs { lines.Measure } {
+/// known yet, and `least` how narrow the box can get with its margins.
+fn Plan.letter(mut p: Plan, mut d: Draft, looks: styles.Page, i: u32, room: f64, least: f64) -> lines.Box needs { lines.Measure } {
     d.start(p, i, room, -1.0)
-    let size = d.settle(mut p, looks, if room < 0.0 { ENDLESS } else { room }, ENDLESS, { mut d, p => d.sized(p, looks, i, .Hug, .Hug) })
-    let f = p.frame(looks, i)
-    let e = margins_of(f, std.num.max(room, 0.0), p.scale)
+    let e = margins_of(p.frame(looks, i), std.num.max(room, 0.0), p.scale)
+    let most = if room < 0.0 { ENDLESS } else { std.num.max(room, least) - across(e) }
+    let size = d.settle(mut p, looks, most, ENDLESS, { mut d, p => d.sized(p, looks, i, .Hug, .Hug) })
     let below = if p.below_text(looks, i, size) is .Some(own) { own + e.bottom } else { 0.0 }
-    lines.Box { width: size.width + across(e), height: size.height + down(e), below, align: align_in_line(f.vertical_align) }
+    lines.Box { width: size.width + across(e), height: size.height + down(e), below, align: align_in_line(p.frame(looks, i).vertical_align) }
+}
+/// The same for one that has just been made, before anybody knows how wide the line is.
+fn Plan.inset_of(mut p: Plan, mut d: Draft, looks: styles.Page, i: u32) -> Inset needs { lines.Measure } {
+    let size = p.letter(mut d, looks, i, -1.0, 0.0)
+    let least = d.about(i).least + across(margins_of(p.frame(looks, i), 0.0, p.scale))
+    Inset { box: i, size, longest: size.width.to_f32(), least: least.to_f32(), gives_way: gives_way(p.frame(looks, i)) }
 }
 /// How far its lower edge is below the text on which it stands in a line. One without text stands on that edge.
 priv fn Plan.below_text(p: Plan, looks: styles.Page, i: u32, size: Size) -> Option<f64> {
@@ -21,8 +27,27 @@ priv fn Plan.below_text(p: Plan, looks: styles.Page, i: u32, size: Size) -> Opti
         // The line of a field is in the middle of its room.
         return .Some(e.bottom + styles.cut((size.height - down(e) - field.height) / 2.0, p.scale) + field.height - base)
     }
-    if cuts_off(f) { .None } else { .Some(size.height - size.baseline) }
+    let is_button = p.boxes[i.to_u64()].hugs
+    // A button with nothing in it stands on the lower edge of the room for that.
+    if is_button && p.boxes[i.to_u64()].end == i + 1 { return .Some(edges_of(f, size.width, p.scale).bottom) }
+    if cuts_off(f) && !is_button { return .None }
+    .Some(size.height - (if f.display is .InlineBlock || is_button { p.last_line(i) ?? size.baseline } else { size.baseline }))
 }
+/// How far the letters of the last line in a box are below its top, when there are only blocks around that.
+priv fn Plan.last_line(p: Plan, i: u32) -> Option<f64> {
+    let inside = p.inside(i)
+    for n in 0..inside.len() {
+        let c = inside[inside.len() - 1 - n]
+        let own: Option<f64> = match p.boxes[c.to_u64()].holds {
+            .Text(k) => .Some(p.texts[k.to_u64()].last_baseline())
+            .Blocks => p.last_line(c)
+            _ => return .None
+        }
+        if own is .Some(y) { return .Some(p.boxes[c.to_u64()].at.y - p.boxes[i.to_u64()].at.y + y) }
+    }
+    .None
+}
+priv fn Text.last_baseline(t: Text) -> f64 { t.lines.lines[t.lines.lines.len() - 1].baseline }
 
 /// Whether something about the size of a box is a part of the room around it.
 fn gives_way(f: styles.Frame) -> bool {
@@ -31,14 +56,14 @@ fn gives_way(f: styles.Frame) -> bool {
     sizes.any({ s => if s is .Is(l) { !l.is_fixed() } else { false } }) || pads.any({ l => !l.is_fixed() })
 }
 
-/// Moves what stands in lines of text to its place there.
+/// Moves what stands in lines of text to its place there. What is in none of the lines that are shown stands below them.
 fn Plan.place_letters(mut p: Plan, looks: styles.Page, from: u32, to: u32) {
     for i in from..to {
         let .Text(n) = p.boxes[i.to_u64()].holds else { continue }
         if p.texts[n.to_u64()].boxes.is_empty() { continue }
         let at = p.boxes[i.to_u64()].at
-        let moves: Vec<(u32, f64, f64)> = []
         let text = p.texts[n.to_u64()]
+        let moves: Vec<(u32, f64, f64)> = [(one.box, at.x, at.bottom()) for one in text.boxes]
         for line in text.lines.lines {
             for piece in text.lines.pieces_of(line) {
                 if !(piece.kind is .Box) { continue }
@@ -95,15 +120,23 @@ priv fn Maker.place_one(mut m: Maker, looks: styles.Page, i: u32, ground: paint.
     let fills_h = top is .Some && bottom is .Some && !(b.holds is .Thing(_))
     // The longest line of a menu may need more room than there is.
     let room = if f.width is .Longest { ENDLESS } else { wide }
-    m.draft.start(m.plan, i, ground.w, ground.h)
-    let size = m.draft.settle(mut m.plan, looks, room, ENDLESS, { mut d, p =>
-        d.sized(p, looks, i, if fills_w { fixed(wide) } else { .Hug }, if fills_h { fixed(high) } else { .Hug })
-    })
+    let fits = f.width is .Auto && !fills_w
+    let w: ui.Sizing = if fills_w { fixed(wide) } else { .Hug }
+    let h: ui.Sizing = if fills_h { fixed(high) } else { .Hug }
+    let size = m.size_free(looks, i, ground, room, w, h)
+    // It isn't narrower than what can't be broken in it, and reaches over the edge then.
+    let least = m.draft.about(i).least
+    if fits && least > room + CLOSE { size = m.size_free(looks, i, ground, least, w, h) }
     m.plan.place_letters(looks, i, m.plan.boxes[i.to_u64()].end)
     let still = m.plan.still_place(looks, i, size)
     let x = along(ground.x, ground.w, (left, right), (e.left, e.right), frees_x, size.width, scale) ?? still.0 + e.left
     let y = along(ground.y, ground.h, (top, bottom), (e.top, e.bottom), frees_y, size.height, scale) ?? still.1 + e.top
     m.plan.move_to(i, x, y)
+}
+
+priv fn Maker.size_free(mut m: Maker, looks: styles.Page, i: u32, ground: paint.Rect, room: f64, w: ui.Sizing, h: ui.Sizing) -> Size needs { lines.Measure } {
+    m.draft.start(m.plan, i, ground.w, ground.h)
+    m.draft.settle(mut m.plan, looks, room, ENDLESS, { mut d, p => d.sized(p, looks, i, w, h) })
 }
 
 /// The list of a `select` stands below it, or above it when there is more room, and is at least as wide.

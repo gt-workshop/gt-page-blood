@@ -68,6 +68,8 @@ random › 4711 › press Enter
 
 `pnpm compare:app "random 4711"` plays that scene again, as long as nobody changes what scenes are made of. What it finds deserves a scene of its own in [scenes](scenes) or a test of the package. A difference has to be there with a little more time between the steps as well: when a color has faded one frame later than in the original, nobody sees it. The documents and steps are made in [random.mjs](random.mjs).
 
+Chance finds some things again and again that nobody has to mend, such as a text that jumps in the original. They stand in `KNOWN` in the same file, with the reason, and count as “on purpose”.
+
 ## In the engines of Safari and Firefox
 
 All scenes play in Chrome, because only there a tool can stop the clock. In the other two engines, somebody does things by chance in both versions side by side, while time goes by as it does for people:
@@ -163,6 +165,8 @@ Four of GitHub's Macs play all of it at once, for a branch that you have pushed,
 ```sh
 gh workflow run compare-native.yml --ref BRANCH                            # all that a window can play
 gh workflow run compare-native.yml --ref BRANCH -f scenes="sidebar looks"  # those that have one of these words
+gh workflow run compare-native.yml --ref BRANCH -f scale=1                 # as on an ordinary screen
+gh workflow run compare-native.yml --ref BRANCH -f scale=1.25              # as with 125% on Windows
 ```
 
 The page of the run has the table, what differs most often, and a link to the pictures. For each thing that differs, “Only this” says in how many moments there is nothing else, so these would look the same without it. “Hardly differ” counts the moments in which everything is at its place and fewer than 100 pixels are different, which nobody would notice. They still count as different. As long as much still differs, that alone doesn't make a run fail: it does when scenes weren't played, or when the program ended by itself.
@@ -177,6 +181,9 @@ The world outside is the same as in scenes of the app: the same servers with the
 | `--program PATH --resources DIR`         | Plays with a program that is there already, and the files that it reads |
 | `--build`, `--built`                     | Only builds what a run needs, or takes what is there already            |
 | `--part 2/4`                             | Plays only the second quarter of the scenes                             |
+| `--scale 1`                              | Draws so many pixels for each point instead of two, see below           |
+
+A Mac's own display has two pixels to a point, and most others have one. Windows can show everything larger, which makes 1.25 or 1.5 of it. Zooming in twice in the app's View menu makes 1.2 times as many, so 2.4 on a Mac. Most things are the same at each scale, but lines and letters are on other pixels, and what is rounded to whole pixels can have another size.
 
 Each run keeps what it found in `results.json`, and [native/together.mjs](native/together.mjs) makes one report of several. [native/window.mjs](native/window.mjs) talks to the window. Anybody else can do that too: each order is a line of JSON, and [player.blood](../../packages/page/native/trial/player.blood) lists them.
 

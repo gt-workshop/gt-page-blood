@@ -35,6 +35,8 @@ void gt_app_begin(const uint8_t *id, size_t size, bool is_hidden) {
     if (name) SetCurrentProcessExplicitAppUserModelID(name);
     free(name);
 }
+// The installer waits until the Electron app has ended, and starts this one.
+void gt_app_follow(void) {}
 // Only the program that somebody has just started may say who comes to the front.
 void gt_app_let_front(void) { AllowSetForegroundWindow(ASFW_ANY); }
 
@@ -46,6 +48,8 @@ static size_t chosen_count;
 static uint8_t allowed[256];
 
 void gt_app_wake(void) { blood_win_wake_ui(); }
+// The app says nothing about what is below the pointer yet.
+void gt_app_hint(uint64_t window, const uint8_t *text, size_t size) { (void)window, (void)text, (void)size; }
 int64_t gt_app_next(void) {
     if (!chosen_count) return -1;
     int64_t line = chosen[0];

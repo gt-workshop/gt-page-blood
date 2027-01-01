@@ -196,7 +196,7 @@ export function read({ noise, without, within }) {
       from.nodeType === ELEMENT ? from : from.parentElement
     )?.closest('[contenteditable], .ProseMirror');
     // Nobody sees a caret where nothing can be typed.
-    if (!host && selected.isCollapsed) return [];
+    if (!host?.isContentEditable && selected.isCollapsed) return [];
     const offset = (node, at) => {
       if (!host?.contains(node)) return 'outside';
       const range = document.createRange();

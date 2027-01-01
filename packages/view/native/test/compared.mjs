@@ -6,7 +6,7 @@ import { player } from './ours.mjs';
 const NEAR = 0.51;
 
 /** What is different between two looks at the same step, as a list of sentences. */
-export function differences(theirs, ours) {
+export function differences(theirs, ours, step) {
   const out = [];
   const say = (what, a, b) => {
     if (JSON.stringify(a) !== JSON.stringify(b))
@@ -14,20 +14,29 @@ export function differences(theirs, ours) {
         `${what}: ${JSON.stringify(a)} in Chrome, ${JSON.stringify(b)} here`
       );
   };
+  if (step.action === 'Copy') {
+    if (theirs.copied !== null) say('copied', theirs.copied, ours.copied);
+    return out;
+  }
   say('focus', theirs.focus, ours.focus);
   say('focus-visible', theirs.isShown, ours.isShown);
   say('wrong', theirs.wrong, ours.wrong);
   say('open', theirs.open, ours.open);
-  // The window of a page hears that it is left when Tab goes on in Chrome's own toolbar.
+  // What gets the focus back from Chrome's own toolbar had it from nobody in the page.
   const heard = (log) =>
-    once(log).filter((line) => !theirs.isOut || !/ Dismiss\b/.test(line));
+    once(log).map((line) =>
+      theirs.isOut ? line.replace(/ Focus true$/, ' Focus false') : line
+    );
   say('log', heard(theirs.log), heard(ours.log));
   say('fields', theirs.fields, ours.fields);
+  if (theirs.selected !== null) say('selected', theirs.selected, ours.selected);
   for (const kind of ['places', 'scrolled']) {
     const all = new Map(ours[kind].map((one) => [one.id, one]));
     for (const one of theirs[kind]) {
       const other = all.get(one.id);
       all.delete(one.id);
+      // Nobody sees where something without a height is.
+      if (other && one.h === 0 && other.h === 0) continue;
       if (
         !other ||
         ['x', 'y', 'w', 'h'].some((n) => Math.abs(one[n] - other[n]) > NEAR)
@@ -57,6 +66,8 @@ export function nameOf(step) {
       return `${[...held, step.what].join('+')} ${step.at} ${step.x} ${step.y}${step.button ? ` button ${step.button}` : ''}${step.clicks > 1 ? ` click ${step.clicks}` : ''}`;
     case 'show':
       return `show ${step.lines.length}`;
+    case 'edit':
+      return step.action;
     case 'ask':
       return `ask ${JSON.stringify(step.want)}`;
     case 'swap':
@@ -68,7 +79,8 @@ export function nameOf(step) {
 
 /**
  * Plays every session, and gives how many steps were the same and the first difference of each. `isKnown` says whether we
- * know a difference already. The session ends there as well, because all that follows can come from it.
+ * know a difference already, from its sentence, the step, and what Chrome shows after that step and before it. The session
+ * ends there as well, because all that follows can come from it.
  */
 export async function compare(
   sessions,
@@ -83,14 +95,21 @@ export async function compare(
       const [n, session] = waiting.shift();
       let different = [];
       let focus = '';
+      let before;
       const theirs = await page.play(session, (seen, i) => {
-        // From the only stop of a page Tab comes back to it in Chrome, and never leaves it in the window of an app.
-        if (seen.isOut && seen.focus === focus) return false;
+        const step = session.steps[i];
+        // By now Chrome has gone on with this by itself.
+        if (step.goesOn) return true;
+        // After the last stop Tab goes on in Chrome's own toolbar, and never leaves the window of an app. A page with something
+        // open hears of that and shows itself again. And from its only stop Tab comes back to the same one, as it does where
+        // nothing is a stop.
+        const hearsIt = seen.log.some((line) => / Dismiss\b/.test(line));
+        if (seen.isOut && (hearsIt || ['', focus].includes(seen.focus)))
+          return false;
         focus = seen.focus;
-        const all = differences(seen, ours[n][i]);
-        different = all.filter(
-          (what) => !isKnown(what, session.steps[i], seen)
-        );
+        const all = differences(seen, ours[n][i], step);
+        different = all.filter((what) => !isKnown(what, step, seen, before));
+        before = seen;
         return all.length === 0;
       });
       found.sessions++;
