@@ -139,8 +139,8 @@ export const noise = {
   /** What the new version notes only for itself: the fonts that it loads first the next time. */
   notes: ['localStorage gt-page-fonts'],
 
-  /** Stores that don't count while they are empty, because the new version makes them when it needs them. */
-  emptyStores: ['gt-page-rules rules'],
+  /** Stores that don't count while they are empty, because the new version makes them before its program is there. */
+  emptyStores: ['gt.page documents', 'gt.page versions', 'gt-page-rules rules'],
 
   /** Random ids of documents. The first one that is met is 1, the next one 2, and so on. */
   uuids: '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',
