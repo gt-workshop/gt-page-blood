@@ -1,0 +1,93 @@
+/// What happens in a window, in the order in which the program hears of it.
+namespace view.native
+
+/// Something that happened to an element.
+pub struct Happened {
+    /// The innermost element that it happened to, or [[view.NOWHERE]] for the window itself.
+    pub at: u32
+    pub kind: view.Event.Kind
+    pub event: view.Event = .Plain
+    /// The guest that hears of it too, when it happened there or the guest has the focus, and what it hears.
+    pub guest: u32 = view.NOWHERE
+    pub input: Option<Input> = .None
+    /// What the key writes when nobody has another use for it.
+    pub types: str = ""
+    /// Whether somebody keeps the window from doing what it usually does then.
+    pub is_prevented: bool = false
+}
+
+priv enum Coming {
+    Tell(Happened)
+    /// Something that only a guest hears of.
+    Ask { guest: u32, input: Input }
+}
+
+/// Lets the program hear of something, after all that has happened before.
+pub fn Screen.tell(mut s: Screen, move h: Happened) { s.coming.push(.Tell(move h)) }
+/// The same for something that only the element itself says, such as a menu that wants to close.
+pub fn Screen.say(mut s: Screen, element: u32, kind: view.Event.Kind, move event: view.Event = .Plain) {
+    s.tell(Happened { at: element, kind, event: move event })
+}
+fn Screen.ask(mut s: Screen, guest: u32, move input: Input) { s.coming.push(.Ask { guest, input: move input }) }
+
+/// Whether the elements around one hear of this too.
+priv fn goes_up(k: view.Event.Kind) -> bool {
+    match k {
+        .Blur | .Cancel | .Close | .Dismiss | .Drag | .Error | .Focus => false
+        .Leave | .Load | .PointerEnter | .Resize | .Scroll | .Toggle => false
+        _ => true
+    }
+}
+
+/// Those who hear of something, in their order: the element, all around it, then the page and the window. For
+/// `KeyDownFirst` it is the other way round.
+fn Screen.listeners(s: Screen, h: Happened) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let at = h.at
+    while at != view.NOWHERE {
+        if at == h.guest || s.listens(at, h.kind) { out.push(at) }
+        at = if goes_up(h.kind) { s.around(at) } else { view.NOWHERE }
+    }
+    if h.at == view.NOWHERE || goes_up(h.kind) {
+        for tag in [view.Tag.Document, view.Tag.Window] {
+            for node in s.elements.outer {
+                let element = s.elements.of(node)
+                if s.tree.nodes[node.to_u64()].tag == tag && s.listens(element, h.kind) { out.push(element) }
+            }
+        }
+    }
+    if h.guest != view.NOWHERE && !out.contains(h.guest) { out.push(h.guest) }
+    if h.kind is .KeyDownFirst { out.reverse() }
+    out
+}
+
+/// The element around another one.
+pub fn Screen.around(s: Screen, element: u32) -> u32 {
+    let node = s.elements.node(element)
+    if node == view.NOWHERE { node } else { s.elements.of(s.tree.nodes[node.to_u64()].parent) }
+}
+/// Whether an element is another one or inside of it.
+pub fn Screen.is_within(s: Screen, element: u32, outer: u32) -> bool {
+    let (at, around) = (s.elements.node(element), s.elements.node(outer))
+    at != view.NOWHERE && around != view.NOWHERE && at >= around && at < s.tree.nodes[around.to_u64()].end
+}
+
+fn Screen.listens(s: Screen, element: u32, kind: view.Event.Kind) -> bool { s.listener(element, kind) != view.NOWHERE }
+/// The number of the listener that an element has for something, or [[view.NOWHERE]].
+fn Screen.listener(s: Screen, element: u32, kind: view.Event.Kind) -> u32 {
+    let node = s.elements.node(element)
+    if node == view.NOWHERE { return node }
+    let n = s.tree.nodes[node.to_u64()]
+    for i in n.hears_from..n.hears_to { if s.tree.hears[i.to_u64()] == kind { return i } }
+    view.NOWHERE
+}
+
+/// What an element hears. Some events say whether they happened to it or to something inside.
+fn Happened.event_for(h: Happened, element: u32) -> view.Event {
+    let own = element == h.at
+    match h.event {
+        .Pointer(p) => .Pointer(view.Pointer { own, ..p })
+        .Key(k) => .Key(view.Key { own, key: k.key.clone(), ..k })
+        other => other.clone()
+    }
+}
