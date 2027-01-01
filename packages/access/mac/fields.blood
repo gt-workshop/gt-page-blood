@@ -1,0 +1,107 @@
+/// What a Mac is told about what people write in a field, and what they have selected there.
+namespace access.mac
+
+/// What something says, as the questions count it that only know numbers.
+priv fn Window.own_words(w: Window, of: Item) -> str {
+    if of is .Thing(at) && w.is(at, .Text) { return w.thing(at).name.clone() }
+    w.texts().text(w.range_of(of))
+}
+priv fn Window.holds_text(w: Window, at: u32) -> bool { w.is(at, .Text) || w.is_field(at) }
+/// Whether it is a field with a text of its own, and not the place for a document.
+fn Window.is_field(w: Window, at: u32) -> bool { w.thing(at).role.is_text_field() && w.hides_children(at) }
+
+/// How much somebody has written.
+fn Window.length_answer(w: Window, at: u32, name: str) -> Value {
+    let t = w.thing(at)
+    if !t.role.is_text_field() { return .Nothing }
+    let count = chars.units(w.own_words(.Thing(at)))
+    if name == "AXNumberOfCharacters" { return .Number(count.to_f64()) }
+    if t.state.is_password { .Nothing } else { .Range { from: 0, count } }
+}
+
+/// What is selected in the field that has the focus. No other one says anything.
+fn Window.selection_answer(w: Window, at: u32, name: str) -> Value {
+    let r = w.selected() ?? return .Nothing
+    if w.register.focus != at || r.from.thing != at { return .Nothing }
+    let t = w.texts()
+    let forward = if t.order(r.from, r.to) is .Greater { access.texts.Range { from: r.to, to: r.from } } else { r }
+    match name {
+        "AXSelectedText" => .Words(t.text(forward))
+        "AXSelectedTextRange" => .Range { from: t.units_before(forward.from), count: chars.units(t.text(forward)) }
+        _ => if r.from.at == r.to.at { .Number(line_of(w.line_starts(.Thing(at)), t.units_before(r.to)).to_f64()) } else { .NotFound }
+    }
+}
+
+/// Where the lines of something begin, in units of UTF-16. In a field only those that somebody has begun with Enter count.
+fn Window.line_starts(w: Window, of: Item) -> Vec<u64> {
+    let .Thing(at) = of else { return [0] }
+    if !w.holds_text(at) { return [0] }
+    let text = w.own_words(of)
+    if !w.is_field(at) { return [chars.units(text[0..i]) for i in w.register.line_starts(at)] }
+    let out: Vec<u64> = [0]
+    for i in 0..text.len() { if text.byte(i) == '\n' { out.push(chars.units(text[0..i + 1])) } }
+    out
+}
+/// The number of the line that a place is in, from 0.
+priv fn line_of(starts: [u64], at: u64) -> u64 { count_before(starts, at + 1) - 1 }
+/// How many lines begin before a place.
+fn count_before(starts: [u64], at: u64) -> u64 { starts.find_index({ start => start >= at }) ?? starts.len() }
+
+/// A line of a text, by its number.
+fn Window.line_in(w: Window, of: Item, number: f64) -> Value {
+    let (from, to) = w.line_ends(of, number) ?? return .Nothing
+    let t = w.texts()
+    .Markers(access.texts.Range { from: t.spot_after(thing_of(of), from), to: t.spot_after(thing_of(of), to) })
+}
+priv fn Window.line_ends(w: Window, of: Item, number: f64) -> Option<(u64, u64)> {
+    let starts = w.line_starts(of)
+    if number < 0.0 || number.to_u64() >= starts.len() { return .None }
+    let i = number.to_u64()
+    .Some((starts[i], if i + 1 < starts.len() { starts[i + 1] } else { chars.units(w.own_words(of)) }))
+}
+
+/// Questions about places in a field or in a text that are only numbers.
+fn Window.field_answer(w: Window, of: Item, name: str, numbers: [f64]) -> Value {
+    if numbers.is_empty() { return .Nothing }
+    let text = w.own_words(of)
+    let size = chars.units(text)
+    if name.ends_with("ForRange") {
+        if numbers.len() != 2 { return .Nothing }
+        let (from, count) = (numbers[0].to_u64(), numbers[1].to_u64())
+        return if from + count > size { .Nothing } else { w.range_in(of, name, text, from, count) }
+    }
+    let i = numbers[0]
+    match name {
+        "AXLineForIndex" => {
+            if i < 0.0 || i >= size.to_f64() { return .NotFound }
+            .Number(line_of(w.line_starts(of), i.to_u64()).to_f64())
+        }
+        "AXRangeForLine" => {
+            let (from, to) = w.line_ends(of, i) ?? (0, 0)
+            .Range { from, count: to - from }
+        }
+        "AXStyleRangeForIndex" => .Range { from: 0, count: size }
+        // Chrome doesn't know this.
+        "AXRangeForIndex" => .Range { from: 0, count: 0 }
+        _ => .Nothing
+    }
+}
+
+priv fn Window.range_in(w: Window, of: Item, name: str, text: str, from: u64, count: u64) -> Value {
+    let start = chars.units_after(text, 0, from)
+    let end = chars.units_after(text, start, count)
+    match name {
+        "AXStringForRange" => .Words(text[start..end].clone())
+        "AXAttributedStringForRange" => {
+            let .Thing(at) = of else { return .Nothing }
+            .Styled([Styled { text: text[start..end].clone(), letters: w.register.entry(at).letters, ..plain() }])
+        }
+        "AXBoundsForRange" => {
+            let .Thing(at) = of else { return .Nothing }
+            if !w.holds_text(at) { return .Nothing }
+            if w.register.rect_of(at, start, end) is .Some(r) { .Place(w.in_points(r)) } else { .Nothing }
+        }
+        _ => .Nothing
+    }
+}
+priv fn plain() -> Styled { Styled { text: "", letters: .None, is_highlighted: false, is_deleted: false, is_inserted: false } }

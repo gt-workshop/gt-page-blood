@@ -1,0 +1,135 @@
+/// Goes through all that there is to read in a window, as Chrome does for a page, so that a screen reader reads both in the
+/// same way.
+///
+/// The text of a window is that of its texts and fields, one after the other. Something without a text, such as a button
+/// with an icon, is one letter in what is read of a larger part, [[OBJECT]], but it doesn't count in a [[Spot]].
+namespace access.texts
+
+pub struct Texts { pub live: view access.live.Register }
+
+/// A place in what somebody can read in a thing, or in the whole window for [[view.NOWHERE]].
+@derive(Copy, Eq, Show)
+pub struct Spot {
+    pub thing: u32
+    /// How many bytes of its text are before it.
+    pub at: u64 = 0
+    /// Where one line ends and the next one begins, whether it's the end of the first.
+    pub is_before: bool = false
+}
+
+/// What stands for something without a text in the text around it.
+pub const OBJECT: str = "\u{FFFC}"
+
+/// What something is for those who read.
+@derive(Copy, Eq, Show)
+enum Kind {
+    /// It has a text.
+    Words
+    /// The end of a line.
+    Break
+    /// It has none, but people stop there.
+    Object
+    /// Nobody stops there.
+    Nothing
+    /// What is in it counts.
+    Holder
+}
+
+fn Texts.kind(t: Texts, at: u32) -> Kind {
+    if at == view.NOWHERE { return if t.live.children(at).is_empty() { .Nothing } else { .Holder } }
+    let it = t.live.thing(at)
+    match it.role {
+        .Text => return if it.name.is_empty() { .Nothing } else { .Words }
+        .LineBreak => return .Break
+        .TextField | .SearchField | .Combobox | .SpinButton if it.tag is .Input | .Textarea => {
+            return if it.value.is_empty() { .Object } else { .Words }
+        }
+        .Select | .Slider | .Progress => return .Object
+        .Separator => return .Nothing
+        .Image if it.named_by is .Empty => return .Nothing
+        _ => ()
+    }
+    if !t.live.children(at).is_empty() { .Holder } else if it.role is .Generic { .Nothing } else { .Object }
+}
+
+/// What can be read in something that holds nothing else.
+fn Texts.words(t: Texts, at: u32) -> view str {
+    match t.kind(at) {
+        .Words => if t.live.thing(at).role is .Text { t.live.thing(at).name } else { t.live.thing(at).value }
+        .Break => "\n"
+        _ => ""
+    }
+}
+
+/// Whether nobody reads on into it from outside, or out of it.
+priv fn Texts.is_closed(t: Texts, at: u32) -> bool { t.live.thing(at).role is .Dialog | .AlertDialog }
+
+/// The next thing that holds nothing else, or the one before. Nothing at the end, and where a dialog begins or ends.
+/// It also says whether a block begins or ends between the two.
+fn Texts.step(t: Texts, from: u32, is_back: bool) -> Option<(u32, bool)> {
+    if from == view.NOWHERE { return .None }
+    let at = from
+    let is_apart = is_back && t.live.thing(at).is_apart
+    loop {
+        let up = t.live.parent(at)
+        let others = t.live.children(up)
+        let place = t.live.entry(at).place.to_u64()
+        if if is_back { place > 0 } else { place + 1 < others.len() } {
+            let next = others[if is_back { place - 1 } else { place + 1 }]
+            if t.is_closed(at) && t.is_closed(next) { return .None }
+            at = next
+            break
+        }
+        if up == view.NOWHERE || t.is_closed(at) { return .None }
+        at = up
+        if is_back { is_apart = is_apart || t.live.thing(at).is_apart }
+    }
+    if !is_back { is_apart = is_apart || t.live.thing(at).is_apart }
+    while t.kind(at) is .Holder {
+        let inside = t.live.children(at)
+        at = inside[if is_back { inside.len() - 1 } else { 0 }]
+        if t.is_closed(at) { return .None }
+        if !is_back { is_apart = is_apart || t.live.thing(at).is_apart }
+    }
+    .Some((at, is_apart))
+}
+
+/// The first or the last thing in something that holds nothing else, which can be the thing itself.
+fn Texts.edge(t: Texts, of: u32, is_last: bool) -> u32 {
+    let at = of
+    while t.kind(at) is .Holder {
+        let inside = t.live.children(at)
+        if inside.is_empty() { return at }
+        at = inside[if is_last { inside.len() - 1 } else { 0 }]
+    }
+    at
+}
+
+/// Whether a thing is another one or inside of it.
+fn Texts.is_in(t: Texts, at: u32, outer: u32) -> bool {
+    let up = at
+    while up != outer && up != view.NOWHERE { up = t.live.parent(up) }
+    up == outer
+}
+
+/// Everything that holds nothing else from one thing to another, in order. Nothing keeps these two in one dialog.
+fn Texts.each(t: Texts, from: u32, to: u32, see: |u32|) {
+    let at = from
+    loop {
+        see(at)
+        if at == to { return }
+        at = t.after(at) ?? return
+    }
+}
+/// The next thing that holds nothing else, also in another dialog.
+fn Texts.after(t: Texts, from: u32) -> Option<u32> {
+    let at = from
+    while at != view.NOWHERE {
+        let up = t.live.parent(at)
+        let others = t.live.children(up)
+        let place = t.live.entry(at).place.to_u64()
+        if place + 1 < others.len() { return .Some(t.edge(others[place + 1], false)) }
+        at = up
+    }
+    .None
+}
