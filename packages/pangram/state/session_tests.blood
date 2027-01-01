@@ -101,6 +101,31 @@ test "renewed tokens are saved before they are used, and no text is sent twice" 
     assert w.state.button() == Button { label: CONNECT } && kept()?.is_empty() && asked_of("revoke").len() == 1
 } }
 
+/// The same servers, but far away. Who is stopped before their answer comes never hears it.
+priv layer Distant: host.Net needs { host.Net, std.tasks.Tasks } {
+    fn send(move request: host.Request) -> host.Response fails { host.NoAnswer } {
+        let answer = host.Net.send(move request)?
+        std.tasks.sleep(std.time.millis(200)) catch { std.tasks.Cancelled => fail .Unreachable { detail: "It was stopped" } }
+        answer
+    }
+}
+/// Waits until the server was asked for the tokens after those of the sign-in.
+priv fn wait_for_renewal() needs { Around } { while asked_of("token").len() < 2 { std.tasks.sleep(std.time.millis(5)) ?? () } }
+
+test "a window that is loaded again stops no renewal, and the next check waits for the new tokens" { provide { Around } {
+    host.Stock.put(grant(1))
+    let _ = watching()
+    host.Stock.put(post_to("token", 200, GRANT_JSON.replace("test-token", "rotated")))
+    provide { Distant } {
+        let (_, next) = all {
+            race { { let _ = perform(.Unlock { run: 1, build: HERE }, ENDINGS) }, wait_for_renewal() }
+            { wait_for_renewal(); perform(.Unlock { run: 2, build: HERE }, ENDINGS) }
+        }
+        assert next is .Done(.Unlocked { pass: .Ok(pass), .. }) && pass.token == "rotated"
+    }
+    assert asked_of("token").len() == 2 && kept()?.contains("rotated")
+} }
+
 test "a session that ends during a check is over before anybody hears of it" { provide { Around } {
     let w = watching()
     w.answers = [.Err(.Expired)]

@@ -49,15 +49,15 @@ You need a Mac with Apple silicon, macOS 15 or later and the Xcode Command Line 
 ```sh
 curl -fsSL https://blood-lang.org/install.sh | sh
 pnpm install --frozen-lockfile
-pnpm dev
+pnpm dev:web
 ```
 
-Open [localhost:9463](http://localhost:9463/) in your browser. The first start also builds our compiler, which takes about a minute. After that, the page loads itself again when you change something.
+Open [localhost:9463](http://localhost:9463/) in your browser. The first start also builds our compiler, which takes about a minute. After that, the page loads itself again when you change something. To launch [the desktop app](apps/native/README.md) instead, run `pnpm dev`.
 
 | Command                          | What it does                                                                                                 |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `pnpm dev`, `pnpm dev:docs`      | Start gt.page at localhost:9463 and the docs at [localhost:3012](http://localhost:3012/).                    |
-| `pnpm dev:desktop`               | Opens [the app for computers](apps/native/README.md). Its window is still empty.                             |
+| `pnpm dev`, `pnpm start`         | Builds the desktop app and opens it, or opens the one that was built last.                                   |
+| `pnpm dev:web`, `pnpm dev:docs`  | Start gt.page at localhost:9463 and the docs at [localhost:3012](http://localhost:3012/).                    |
 | `pnpm build`                     | Builds both websites for production and `gt-grader`.                                                         |
 | `pnpm preview`, `preview:docs`   | Serve what was built at the same addresses.                                                                  |
 | `pnpm browsers`                  | Installs the browsers for the tests, which also need Google Chrome.                                          |

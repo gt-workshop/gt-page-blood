@@ -9,7 +9,7 @@ pnpm compare:app sidebar links # those that have one of these words
 pnpm compare:app --list        # which scenes there are
 ```
 
-The original has to answer at http://localhost:9464 (`pnpm original:build:web && pnpm original:preview`) and the new version at http://localhost:9463 (`pnpm dev`, or `pnpm build:web && pnpm preview`). Once per machine, install the browsers with `pnpm browsers`.
+The original has to answer at http://localhost:9464 (`pnpm original:build:web && pnpm original:preview`) and the new version at http://localhost:9463 (`pnpm dev:web`, or `pnpm build:web && pnpm preview`). Once per machine, install the browsers with `pnpm browsers`.
 
 | Option                        | What it does                                                             |
 | ----------------------------- | ------------------------------------------------------------------------ |
@@ -24,7 +24,7 @@ The original has to answer at http://localhost:9464 (`pnpm original:build:web &&
 | `--fresh`                     | Plays everything in the original again, also what was kept               |
 | `--random 50`                 | Plays that many scenes that chance makes up, see below                   |
 
-For each moment that differs you get a few lines, the paths of both pictures and a picture of the difference, in which every pixel that isn't the same is red. If a scene can't go on, because a button isn't there for example, you get a picture of that moment. The command fails if anything differs.
+For each moment that differs you get a few lines, the paths of both pictures and a picture of the difference, in which every pixel that isn't the same is red. If a scene can't go on, because a button isn't there for example, you get a picture of that moment. The command fails if anything differs that isn't meant to.
 
 The original doesn't change, so what it shows is kept in `~/.cache/gt-page/compare-original` and the next run only plays the new version. It's played again after a change of this tool, of the scene's file or of the original, and always before a difference is reported.
 
@@ -36,6 +36,7 @@ The original doesn't change, so what it shows is kept in `~/.cache/gt-page/compa
 
 ```
 random › 4711 › press Enter
+  an MDX document, a window of 1280 × 800
   a block     {"type":"paragraph","content":[…]}
   a step      click at 12 % of the blocks, 99 % of its text
   a step      press Enter
@@ -70,7 +71,8 @@ Scenes are in [scenes](scenes), in one file for each part of the app. A file say
 - **Steps** find things by role and name, as a person does. All of them are in [person.mjs](person.mjs), also those for fingers, the wheel, dragging, files, input methods and a lost connection. `{ in: ['dialog', 'Rename document'] }` says where to look if two things have the same name, and `{ in: ['frame', 'Custom editor'] }` looks into the frame of a saved editor. [programs.mjs](programs.mjs) has what other programs copy, for `paste`.
 - **Time.** The clock of the page stands still. After a step one second passes, in order and without waiting for it: timers, frames and animations that are due run one after the other, and each waits until the page is calm. `{ time: 0 }` shows what is there right after a step, and `wait(5000)` lets more time pass. `sleep(600_000)` closes the computer for ten minutes: when it wakes up, everything that was due happens at once. A page that is loaded again goes on at the time at which the one before it stopped. Only the list of a native select opens without its fade, because the browser keeps that animation to itself. Animations that never end don't move, because how far they are only says how old their element is.
 - **Chance.** Random numbers are the same each time, and random ids are numbered.
-- **The world outside.** `sites` says what other addresses answer. Every address that isn't there is refused, and the capture says so. Nothing ever leaves the machine, because the browser can only reach the two versions. `hold(address)` keeps an answer back until `release(address)`, and with `{ again: true }` only what waits already is answered. `holds: [address]` does it from the beginning, and `holds: ['scripts']` shows the page before its program is there. `answer(address, { status: 503 })` gives another answer from then on, and `answer(address)` the first one again. An address may end with `*`.
+- **On purpose.** `differs: 'why'` is for a scene in which the new version is meant to be another one, for example because the original breaks there. It doesn't count as a difference, and each run ends with the reasons. `--full` shows how it differs, and a run says so when it doesn't any more.
+- **The world outside.** `sites` says what other addresses answer. Every address that isn't there is refused, and the capture says so. Nothing ever leaves the machine, because the browser can only reach the two versions. `hold(address)` keeps an answer back until `release(address)`, and with `{ again: true }` only what waits already is answered. `holds: [address]` does it from the beginning, and `holds: ['scripts']` shows the page before its program is there. `isCutOff: true` loses the connection right after the scripts that the page itself names, so what the program loads later is missing until `connect(true)`. `answer(address, { status: 503 })` gives another answer from then on, and `answer(address)` the first one again. An address may end with `*`.
 - **Google.** `google: { files: [file('plan', 'Plan', …)] }` makes up an account with documents, which [google.mjs](google.mjs) keeps and changes as Google does. The original's build has no Google settings, so they are added to its program on the way. The new version needs them when it's built: `VITE_GOOGLE_CLIENT_ID=test-client VITE_GOOGLE_API_KEY=test-key VITE_GOOGLE_APP_ID=1234`. In scenes that say nothing about Google they are taken out again, so that Google knows neither version. Scenes of the app do that with `google: false`.
 
 ## Scenes of the app

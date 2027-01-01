@@ -83,12 +83,12 @@ priv fn children_of(t: view.Tree, at: u32) -> Vec<u32> {
 
 /// Makes the page show `next`.
 priv fn show(mut s: Shown, move next: view.Tree) {
-    let work = Work {}
-    let had_focus = js.focused()
+    let work = Work { focused: js.focused() }
     s.is_changing = true
     redraw(s, mut work, s.all, s.root, move next)
-    // A browser takes the focus from an element that moves.
-    if had_focus is .Some(node) && node.is_connected() && !node.is_focused() { node.focus_still() }
+    // A browser takes the focus from an element that moves. What is kept is made anew when it goes to another part.
+    let focused = if work.lost.is_empty() { work.focused } else { named(s, work.lost) }
+    if focused is .Some(node) && node.is_connected() && !node.is_focused() { node.focus_still() }
     s.is_changing = false
     behave(s, work)
     if work.wants_focus is .Some(node) { node.focus() }
@@ -96,6 +96,9 @@ priv fn show(mut s: Shown, move next: view.Tree) {
 
 /// What is left to do once the page shows everything else.
 priv struct Work {
+    /// What had the focus before, and its name if it was in something that is kept and is gone now.
+    focused: Option<js.Node> = .None
+    lost: str = ""
     wants_focus: Option<js.Node> = .None
     /// The nodes whose behavior starts, the inner ones first.
     starts: Vec<js.Ref<Slot>> = []
@@ -174,7 +177,7 @@ priv fn children(s: Shown, mut w: Work, mut t: Turn, parent: js.Node, was: u32, 
     }
     if j >= end {
         while i < was_end {
-            leave(s, t, i)
+            leave(s, mut w, t, i)
             i = t.old.next(i)
         }
         return
@@ -232,7 +235,7 @@ priv fn rearrange(s: Shown, mut w: Work, mut t: Turn, parent: js.Node, was: u32,
     // A dialog goes before the lines above it, as in the original. What a browser still takes for selected depends on that.
     for back in 1..=before.len() {
         let k = before.len() - back
-        if !used[k] { leave(s, t, before[k]) }
+        if !used[k] { leave(s, mut w, t, before[k]) }
     }
     let stays = longest_rise(came)
     let next: Option<js.Node> = .None
@@ -279,14 +282,15 @@ priv fn longest_rise(numbers: [u32]) -> Vec<bool> {
 
 /// Takes a node off the page with everything inside. Their listeners are told nothing, even if the page then says that
 /// one of them lost the focus.
-priv fn leave(s: Shown, t: Turn, at: u32) {
-    forget(s, t.old, t.old_slots, at, t.old.nodes[at.to_u64()].end)
+priv fn leave(s: Shown, mut w: Work, t: Turn, at: u32) {
+    forget(s, mut w, t.old, t.old_slots, at, t.old.nodes[at.to_u64()].end)
     if is_placed(t.old.nodes[at.to_u64()].tag) { node_of(t.old_slots[at.to_u64()]).remove() }
 }
 /// Ends what goes on in the nodes from `at` up to `end`.
-priv fn forget(s: Shown, tree: view.Tree, slots: [js.Ref<Slot>], at: u32, end: u32) {
+priv fn forget(s: Shown, mut w: Work, tree: view.Tree, slots: [js.Ref<Slot>], at: u32, end: u32) {
     for i in at..end {
-        take_name(s, tree.nodes[i.to_u64()].name, slots[i.to_u64()])
+        let name = tree.nodes[i.to_u64()].name
+        take_name(s, name, slots[i.to_u64()])
         let (stops, inside) = slots[i.to_u64()].use { mut slot =>
             slot.at = view.NOWHERE
             (std.mem.take(mut slot.stops), slot.inside)
@@ -296,7 +300,8 @@ priv fn forget(s: Shown, tree: view.Tree, slots: [js.Ref<Slot>], at: u32, end: u
         if tree.nodes[i.to_u64()].tag == .Inside { for child in children_of(tree, i) { node_of(slots[child.to_u64()]).remove() } }
         if inside is .Some(part) {
             let (own, own_slots) = part.use { mut p => (std.mem.take(mut p.tree), std.mem.take(mut p.slots)) }
-            forget(s, own, own_slots, 0, own.nodes.len().to_u32())
+            if w.focused is .Some(node) { for i in 0..own.nodes.len() { if node_of(own_slots[i]).same(node) { w.lost = own.nodes[i].name.clone() } } }
+            forget(s, mut w, own, own_slots, 0, own.nodes.len().to_u32())
         }
     }
 }
@@ -320,7 +325,7 @@ priv fn create(s: Shown, mut w: Work, mut t: Turn, at: u32) -> js.Node {
     if !n.class.is_empty() { node.set_attribute("class", n.class) }
     for i in n.given_from..n.given_to { give(node, n.tag, t.tree.given[i.to_u64()]) }
     listen(s, t.tree, slot, n)
-    if n.raw { node.set_html(n.text) } else { children(s, mut w, mut t, node, 0, 0, at + 1, n.end) }
+    if n.raw { write_markup(node, n) } else { children(s, mut w, mut t, node, 0, 0, at + 1, n.end) }
     // The text is in the page before it is in the field, so that the caret starts in front of it.
     if n.tag == .Textarea { write_inside(t.tree, node, n) }
     settle(t.tree, node, at)
@@ -357,7 +362,7 @@ priv fn change(s: Shown, mut w: Work, mut t: Turn, was: u32, at: u32) {
     change_given(t.tree, t.old, node, old, n)
     listen(s, t.tree, slot, n)
     if n.raw {
-        if !old.raw || n.text != old.text { node.set_html(n.text) }
+        if !old.raw || n.text != old.text { write_markup(node, n) }
     } else if !n.foreign {
         if old.raw { node.set_html("") }
         children(s, mut w, mut t, node, was + 1, old.end, at + 1, n.end)
