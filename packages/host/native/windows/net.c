@@ -8,14 +8,19 @@
 #include <winhttp.h>
 #include "../net.h"
 
+// Connections that are kept together, and the servers that they go to. The last one who uses them closes them, because
+// WinHTTP ends the requests of a session that is closed.
+struct session { HINTERNET handle; size_t users; struct server *servers; };
+struct server { struct server *next; uint64_t idle_since; INTERNET_PORT port; wchar_t host[256]; };
 // Everything that one `Net` layer has open.
 struct net {
   SRWLOCK lock;
   CONDITION_VARIABLE rouse;
-  HINTERNET session;  // has the connections
+  struct session *session;
   struct request *requests;
   bool is_direct;  // without the person's proxies
   uint64_t idle_ms, idle_since;  // how long connections are kept when nobody asks, and when the last request ended
+  uint64_t fresh_ms;  // how long one may have been idle for a request that is sent only once
   bool has_news, is_over;
 };
 // What WinHTTP says of a request.
@@ -30,7 +35,9 @@ struct request {
   bool is_busy, is_closing;  // whether WinHTTP still knows it, and whether it was told to forget it
   bool has_body_left;
   wchar_t host[256];
-  HINTERNET session, connection, handle;
+  struct session *session;
+  struct server *server;  // unless its connection isn't kept
+  HINTERNET connection, handle;
   enum event event;
   DWORD number;  // how many bytes there are, or what went wrong
   enum step step;
@@ -135,7 +142,7 @@ static void CALLBACK look_up(PTP_CALLBACK_INSTANCE instance, void *request) {
 
 // What the thread does.
 
-static HINTERNET open_session(bool is_straight) {
+static struct session *open_session(bool is_straight) {
   HINTERNET session = WinHttpOpen(NULL, is_straight ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC);
   if (!session) return NULL;
   DWORD tls = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2, newer = tls | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
@@ -146,7 +153,41 @@ static HINTERNET open_session(bool is_straight) {
   DWORD weeks = 0x7FFFFFFF;
   WinHttpSetOption(session, WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT, &weeks, sizeof weeks);
   WinHttpSetStatusCallback(session, take_news, WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS | WINHTTP_CALLBACK_FLAG_HANDLES | WINHTTP_CALLBACK_FLAG_CONNECT_TO_SERVER, 0);
-  return session;
+  struct session *s = kept(calloc(1, sizeof *s));
+  s->handle = session, s->users = 1;
+  return s;
+}
+static void leave(struct session *s) {
+  if (!s || --s->users) return;
+  WinHttpCloseHandle(s->handle);
+  for (struct server *at = s->servers, *next; at; at = next) next = at->next, free(at);
+  free(s);
+}
+static struct server *server_in(struct session *s, const wchar_t *host, INTERNET_PORT port) {
+  struct server *at = s->servers;
+  while (at && (at->port != port || wcscmp(at->host, host))) at = at->next;
+  if (at) return at;
+  at = kept(calloc(1, sizeof *at));
+  at->next = s->servers, at->port = port;
+  wcscpy(at->host, host);
+  return s->servers = at;
+}
+// Finds the connections for a request. WinHTTP asks again when a kept one turns out to be closed. What mustn't be asked
+// twice gives its body only once, after the head, or is on a new one. It doesn't take one that was idle for long either,
+// because the server may be closing it just then. What is straight is on its own too.
+static void find_session(struct net *net, struct request *r, const char *method, INTERNET_PORT port) {
+  bool is_straight = r->flags & STRAIGHT;
+  if (is_straight || (is_once(method) && !r->sent.size)) {
+    r->session = open_session(is_straight || net->is_direct);
+    return;
+  }
+  uint64_t idle_since = net->session ? server_in(net->session, r->host, port)->idle_since : 0;
+  if (idle_since && is_once(method) && GetTickCount64() - idle_since >= net->fresh_ms) leave(net->session), net->session = NULL;
+  if (!net->session) net->session = open_session(net->is_direct);
+  if (!net->session) return;
+  r->session = net->session;
+  r->session->users++;
+  r->server = server_in(r->session, r->host, port);
 }
 
 static void begin(struct net *net, struct request *r) {
@@ -159,12 +200,8 @@ static void begin(struct net *net, struct request *r) {
     if (TrySubmitThreadpoolCallback(look_up, r, NULL)) goto done;
     r->is_busy = is_fine = false;
   }
-  // WinHTTP asks again when a kept connection turns out to be closed. What mustn't be asked twice is either on a new one
-  // or gives its body only once, after the head. One that is straight is on its own too.
-  bool is_alone = is_straight || (is_once(method) && !r->sent.size);
-  HINTERNET *session = is_alone ? &r->session : &net->session;
-  if (is_fine && !*session) is_fine = *session = open_session(is_straight || net->is_direct);
-  if (is_fine) is_fine = r->connection = WinHttpConnect(*session, r->host, parts.nPort, 0);
+  if (is_fine) find_session(net, r, method, parts.nPort);
+  if (is_fine) is_fine = r->session && (r->connection = WinHttpConnect(r->session->handle, r->host, parts.nPort, 0));
   DWORD flags = WINHTTP_FLAG_ESCAPE_DISABLE | WINHTTP_FLAG_ESCAPE_DISABLE_QUERY | (parts.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0);
   if (is_fine) is_fine = r->handle = WinHttpOpenRequest(r->connection, verb, parts.lpszUrlPath, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
   if (!is_fine) goto done;
@@ -262,7 +299,8 @@ static void go_on(struct request *r, enum event event) {
 static void put_away(struct request *r) {
   if (r->handle && !r->is_closing) WinHttpCloseHandle(r->handle);
   if (r->connection) WinHttpCloseHandle(r->connection);
-  if (r->session) WinHttpCloseHandle(r->session);
+  if (r->server) r->server->idle_since = GetTickCount64();
+  leave(r->session);
   free(r->asked.bytes);
   free(r->sent.bytes);
   free(r->only.bytes);
@@ -279,7 +317,7 @@ static void work(struct net *net, DWORD wait) {
   struct request **at = &net->requests;
   while (*at && !is_due(*at)) at = &(*at)->next;
   struct request *r = *at;
-  HINTERNET idle = NULL;
+  struct session *idle = NULL;
   if (!r) {
     if (!net->requests && net->session) {
       uint64_t idle_ms = GetTickCount64() - net->idle_since;
@@ -295,7 +333,7 @@ static void work(struct net *net, DWORD wait) {
   else if (closes) r->is_closing = true;
   else if (r) r->is_begun = true, r->event = NOTHING;
   ReleaseSRWLockExclusive(&net->lock);
-  if (idle) WinHttpCloseHandle(idle);
+  if (idle) leave(idle);
   else if (is_gone) put_away(r);
   else if (closes) WinHttpCloseHandle(r->handle);
   else if (begins) begin(net, r);
@@ -305,14 +343,14 @@ static void work(struct net *net, DWORD wait) {
 
 // What Blood calls. Numbers stand for what was made here, and nobody else has them.
 
-uint64_t gt_net_new(const uint8_t *proxies, size_t proxies_size, const uint8_t *trusted, size_t trusted_size, uint32_t idle_ms) {
+uint64_t gt_net_new(const uint8_t *proxies, size_t proxies_size, const uint8_t *trusted, size_t trusted_size, uint32_t idle_ms, uint32_t fresh_ms) {
   // Both are for tests on other systems.
   (void)proxies, (void)trusted, (void)trusted_size;
   struct net *net = kept(calloc(1, sizeof *net));
   InitializeSRWLock(&net->lock);
   InitializeConditionVariable(&net->rouse);
   net->is_direct = proxies_size;
-  net->idle_ms = idle_ms;
+  net->idle_ms = idle_ms, net->fresh_ms = fresh_ms;
   return (uintptr_t)net;
 }
 // Works until there is news of some request, or returns false when `gt_net_stop` was called.
@@ -343,7 +381,7 @@ void gt_net_free(uint64_t handle) {
   bool is_done = !net->requests;
   ReleaseSRWLockExclusive(&net->lock);
   if (!is_done) return;
-  if (net->session) WinHttpCloseHandle(net->session);
+  leave(net->session);
   free(net);
 }
 
