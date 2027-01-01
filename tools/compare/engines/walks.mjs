@@ -87,6 +87,11 @@ const WINDOWS = [
     [500, 800],
   ],
 ];
+/**
+ * How long somebody takes from the mouse to the keys at least, in milliseconds. The original opens a dialog a moment after
+ * the click, and what somebody types before that gets lost or into the document.
+ */
+const FROM_MOUSE_TO_KEYS = 200;
 const LATER_WINDOWS = [
   ...[
     [1280, 800],
@@ -209,15 +214,19 @@ function step(dice) {
 async function write(page, place, { text, keys, times }) {
   const point = await page.evaluate(locate, place);
   if (!point) return 'there is no text';
+  const above = await page.evaluate((at) => window.__hands.above(at), point);
   await page.mouse.click(point.x, point.y);
-  const where = place.map((part) => `${Math.round(part * 100)} %`).join(', ');
+  await page.waitForTimeout(FROM_MOUSE_TO_KEYS);
+  const where = above
+    ? `after a click on ${JSON.stringify(above)}`
+    : `at ${place.map((part) => `${Math.round(part * 100)} %`).join(', ')}`;
   if (text !== undefined) {
     await page.keyboard.type(text);
-    return `type ${JSON.stringify(text)} at ${where}`;
+    return `type ${JSON.stringify(text)} ${where}`;
   }
   for (let i = 0; i < times; i++)
     await page.keyboard.press(keys.replace('Mod', 'ControlOrMeta'));
-  return `press ${keys} ${times} times at ${where}`;
+  return `press ${keys} ${times} times ${where}`;
 }
 
 const reach = (page, { index }) =>

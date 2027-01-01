@@ -56,6 +56,13 @@ export function hands() {
     };
   }
 
+  /** What a click at a place in the document would hit instead, such as an open menu. */
+  function above({ x, y }) {
+    const element = document.elementFromPoint(x, y);
+    if (element?.closest('.real-page')) return undefined;
+    return called(element?.closest(CONTROLS) ?? element ?? document.body);
+  }
+
   const middle = (index) => {
     const box = elements[index].getBoundingClientRect();
     return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
@@ -76,5 +83,5 @@ export function hands() {
           effect?.getComputedTiming().endTime !== Infinity
       );
 
-  window.__hands = { look, reach, middle, isMoving };
+  window.__hands = { look, above, reach, middle, isMoving };
 }
