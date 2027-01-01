@@ -29,6 +29,13 @@ int64_t gt_app_open_menu(uint64_t window, const uint8_t *rows, size_t size, doub
   return (void)window, (void)rows, (void)size, (void)x, (void)y, -1;
 }
 
+// Only a Mac puts something in the place of a word, and has a bubble for that.
+void gt_app_suggest(uint64_t window, const uint8_t *text, size_t size, double x, double y, double width, double height) {
+  (void)window, (void)text, (void)size, (void)x, (void)y, (void)width, (void)height;
+}
+int32_t gt_app_said(uint64_t window) { return (void)window, 0; }
+bool gt_app_withdraw(uint64_t window) { return (void)window, true; }
+
 // Programs draw these themselves here.
 void gt_app_hint(uint64_t window, const uint8_t *text, size_t size) { (void)window, (void)text, (void)size; }
 

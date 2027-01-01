@@ -10,28 +10,52 @@ priv fn write(mut p: doc.Pool, now: Shown, text: str) -> Outcome {
         from = end_inside(p, now.doc, from)
         to = from
     }
-    let is_plain = now.selection is .Text { .. } && p.resolve(now.doc, from).same_parent(p.resolve(now.doc, to))
-    if is_plain {
-        if (try change(mut tr, mut p, from, to, text)) is .Err(_) { return .Done }
-        if from < now.selection.from() { tr.set_selection(doc.Selection.cursor_at(from + text.len())) }
-    } else if (try tr.insert_text(mut p, text)) is .Err(_) { return .Done }
+    let (start, end) = (p.resolve(now.doc, from), p.resolve(now.doc, to))
+    let lines = lines_for(p, now.doc, from, text)
+    let look: Option<doc.Marks> = if lines[0].is_empty() { start.marks_across(mut p, end) } else { .None }
+    if now.selection is .Text { .. } && start.same_parent(end) {
+        if (try change(mut tr, mut p, from, to, lines[0])) is .Err(_) { return .Done }
+        if from < now.selection.from() { tr.set_selection(doc.Selection.cursor_at(from + lines[0].len())) }
+    } else if (try tr.insert_text(mut p, lines[0])) is .Err(_) { return .Done }
+    if lines.len() > 1 {
+        let .Ok(behind) = try add_lines(mut tr, mut p, tr.selection(p).head(), lines, look) else { return .Done }
+        tr.set_selection(doc.Selection.cursor_at(behind))
+    }
     tr.scroll_into_view = true
     .Edit(move tr)
 }
 
-/// Puts a text in the place of so many UTF-16 units before the cursor: somebody has picked an accented letter for the one that
-/// they have just typed.
-fn swap(mut p: doc.Pool, now: Shown, text: str, units: u64) -> Outcome {
+/// Puts a text in the place of a part of a text: what the system has for a shortcut, or an accented letter for the one that
+/// somebody has just typed. What is selected stays, and moves with the text around it.
+fn swap(mut p: doc.Pool, now: Shown, at: spelling.Part, text: str) -> Outcome {
     let .Text { anchor, head } = now.selection else { return .Done }
-    if anchor != head || !now.editable { return .Done }
-    let before = p.resolve(now.doc, head).node_before(mut p) ?? return .Done
-    if !(p.type_of(before) is .Text) { return .Done }
-    let own = p.text(before)
-    let gone = own.len() - chars.units_before(own, own.len(), units)
-    let tr = now.tr()
-    if (try change(mut tr, mut p, head - gone, head, text)) is .Err(_) { return .Done }
+    if !now.editable { return .Done }
+    let (tr, lines) = (now.tr(), lines_for(p, now.doc, at.from, text))
+    let look = p.resolve(now.doc, at.from).marks_across(mut p, p.resolve(now.doc, at.to))
+    let c = if lines.len() > 1 { Shorter { at, text: lines[0].clone() } } else { shortened(p, now.doc, at, text) }
+    if (try change(mut tr, mut p, c.at.from, c.at.to, c.text)) is .Err(_) { return .Done }
+    let behind = tr.mapping.map(at.to)
+    if lines.len() > 1 {
+        let .Ok(end) = try add_lines(mut tr, mut p, behind, lines, if lines[0].is_empty() { look } else { .None }) else { return .Done }
+        behind = end
+    }
+    let moved = [if pos >= at.to { behind + pos - at.to } else { std.num.min(pos, behind) } for pos in [anchor, head]]
+    tr.set_selection(.Text { anchor: moved[0], head: moved[1] })
     tr.scroll_into_view = true
     .Edit(move tr)
+}
+/// What is left of such a change without the letters that stay, as ProseMirror finds it.
+struct Shorter { at: spelling.Part, text: str }
+fn shortened(p: doc.Pool, d: doc.Node, at: spelling.Part, text: str) -> Shorter {
+    let was = p.text_between(d, at.from, at.to, doc.Gaps { blocks: "\n", leaves: "\n" })
+    let most = std.num.min(was.len(), text.len())
+    let from: u64 = 0
+    while from < most && chars.at(was, from) == chars.at(text, from) { from += chars.width(chars.at(was, from)) }
+    let same: u64 = 0
+    while from + same < most && chars.before(was, was.len() - same) == chars.before(text, text.len() - same) {
+        same += chars.width(chars.before(was, was.len() - same))
+    }
+    Shorter { at: spelling.Part { from: at.from + from, to: at.to - same }, text: text[from..text.len() - same].clone() }
 }
 
 /// The end of the text in a component that a place in a line is right after. Chrome takes both for the same place, and

@@ -1,13 +1,12 @@
 // Asks a Mac which words of a text are wrong, as Chromium does. Places are in bytes of UTF-8 here. Only the main thread asks, and
 // the system answers on a thread of its own.
-#import <AppKit/AppKit.h>
+#import "spelling.h"
 
 // The answers that nobody has taken yet, by window. Each is a list of numbers, as gt_spelling_take gives them.
 static NSMutableDictionary<NSNumber *, NSMutableArray<NSData *> *> *answers;
 #define ALONE @synchronized(NSSpellChecker.class)
 
-// The system's checker fails where something is wrong with the services of other programs.
-static NSSpellChecker *checker(void) {
+NSSpellChecker *gt_spelling_checker(void) {
   @try {
     return NSSpellChecker.sharedSpellChecker;
   } @catch (NSException *problem) {
@@ -21,13 +20,7 @@ static NSInteger document(void) {
   return tag;
 }
 
-typedef struct {
-  const uint8_t *text;
-  size_t size, byte;
-  NSUInteger unit;
-} Walk;
-// Where a place in UTF-16 is in UTF-8. The words come in their order, so each walk goes on where the last one has ended.
-static uint64_t byte_at(Walk *walk, NSUInteger unit) {
+uint64_t gt_spelling_byte(Walk *walk, NSUInteger unit) {
   while (walk->unit < unit && walk->byte < walk->size) {
     uint8_t first = walk->text[walk->byte];
     walk->byte += first < 0x80 ? 1 : first < 0xE0 ? 2 : first < 0xF0 ? 3 : 4;
@@ -41,8 +34,8 @@ static NSData *answer_of(uint64_t number, NSArray<NSTextCheckingResult *> *resul
   for (NSTextCheckingResult *result in results) {
     // There is a result about the language of the whole text, too.
     if (result.resultType != NSTextCheckingTypeSpelling) continue;
-    uint64_t from = byte_at(&walk, result.range.location);
-    uint64_t word[2] = { from, byte_at(&walk, NSMaxRange(result.range)) };
+    uint64_t from = gt_spelling_byte(&walk, result.range.location);
+    uint64_t word[2] = { from, gt_spelling_byte(&walk, NSMaxRange(result.range)) };
     [answer appendBytes:word length:sizeof word];
   }
   return answer;
@@ -66,7 +59,7 @@ void gt_spelling_ask(uint64_t window, uint32_t number, const uint8_t *bytes, siz
     @try {
       NSData *text = [NSData dataWithBytes:bytes length:size];
       NSString *words = [[NSString alloc] initWithData:text encoding:NSUTF8StringEncoding];
-      [checker() requestCheckingOfString:words range:NSMakeRange(0, words.length) types:NSTextCheckingTypeSpelling options:nil
+      [gt_spelling_checker() requestCheckingOfString:words range:NSMakeRange(0, words.length) types:NSTextCheckingTypeSpelling options:nil
                   inSpellDocumentWithTag:document()
                        completionHandler:^(__unused NSInteger sequence, NSArray<NSTextCheckingResult *> *results,
                                            __unused NSOrthography *orthography, __unused NSInteger count) {
@@ -93,7 +86,7 @@ uint64_t gt_spelling_correct(const uint8_t *bytes, size_t size, uint8_t *out, si
   @autoreleasepool {
     @try {
       NSString *word = [[NSString alloc] initWithBytes:bytes length:size encoding:NSUTF8StringEncoding];
-      NSSpellChecker *all = checker();
+      NSSpellChecker *all = gt_spelling_checker();
       NSRange wrong = [all checkSpellingOfString:word startingAt:0 language:nil wrap:NO inSpellDocumentWithTag:document() wordCount:NULL];
       if (!wrong.length) return 0;
       for (NSString *guess in [all guessesForWordRange:NSMakeRange(0, word.length) inString:word language:all.language
