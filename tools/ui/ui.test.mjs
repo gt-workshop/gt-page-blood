@@ -15,6 +15,7 @@ test('the patches fit the ui of this version of Blood', (t) => {
   assert.match(host, /with_axis_weight/);
   const shell = readFileSync(join(dir, 'ui/ui/mac/shell_mac.m'), 'utf8');
   assert.match(shell, /id accessSource/);
+  assert.match(shell, /id<NSDraggingDestination> dropTarget/);
   for (const file of [
     'mac/shell_mac.m',
     'win/shell_win.c',
@@ -29,6 +30,8 @@ test('the patches fit the ui of this version of Blood', (t) => {
       shell + readFileSync(join(dir, 'ui/ui', file), 'utf8'),
       /scale_milli > 5000uLL[^]*scale_milli > 5000uLL/
     );
+  const windows = (file) => readFileSync(join(dir, 'ui/ui/win', file), 'utf8');
+  assert.match(windows('d3d12_win.c'), /static void css\(/);
   const linux = (file) => readFileSync(join(dir, 'ui/ui/linux', file), 'utf8');
   assert.match(linux('shaders.wgsl.inc'), /fn css\(/);
   assert.match(linux('text_linux.c'), /gt_shape\(/);

@@ -2,9 +2,9 @@
 // and hears the same as one that draws everything, as an app does.
 import { test } from 'node:test';
 import { twins } from '../../../../tools/bloodjs/test/twins.mjs';
+import { seedOr } from '../../../../tools/bloodjs/test/seeds.mts';
 
-const seed = Number(process.env.SEED ?? Date.now() % 1e6);
-console.log(`SEED=${seed}`);
+const seed = seedOr(1);
 
 const play = twins(
   `namespace page.files

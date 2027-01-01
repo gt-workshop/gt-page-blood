@@ -1,69 +1,21 @@
 /// Paints the letters of a text.
 namespace lines.drawing
 
-/// A part of the paragraph that is selected, and the color that its letters have there.
-@derive(Copy, Eq, Show)
-pub struct Selected { pub from: u64, pub to: u64, pub color: styles.Color }
-
-/// Paints a piece of the line with the number `n`: what elements draw under its text, its letters, and then what they
-/// draw through it. The top left corner of the paragraph is at `x` and `y` on the canvas, in points. `letters` and `color`
-/// are those of the piece, and the strokes of outer elements come first. `selected` is only needed if letters have another
-/// color there.
-pub fn paint_piece(
-    mut c: paint.Canvas, l: lines.Layout, n: u64, p: lines.Piece, x: f64, y: f64, letters: styles.Letters, color: styles.Color
-    strokes: [Stroke], selected: Option<Selected> = .None
-) needs { lines.Measure } {
-    if !(p.kind is .Text | .Hyphen | .Dots) { return }
-    // The three dots have no lines.
-    let has_lines = !(p.kind is .Dots)
-    let gaps: Vec<Gap> = []
-    for s in strokes {
-        if s.is_through || !has_lines { continue }
-        let b = bar_of(l, n, p, x, y, s)
-        add_gaps(l, p, b, baseline_of(l, n, p, y), mut gaps)
-        paint_bar(mut c, b, gaps, s.color, l.scale())
-    }
-    match selected {
-        .Some(s) => paint_in_two_colors(mut c, l, n, p, x, y, letters, color, s)
-        .None => paint_letters(mut c, l, n, p, x, y, letters, color)
-    }
-    for s in strokes { if s.is_through && has_lines { paint_bar(mut c, bar_of(l, n, p, x, y, s), [], s.color, l.scale()) } }
-}
-
-/// Paints the letters in the color of what is selected where they are, and else in their own. At the edges the same letters
-/// are painted in both, each time only where the other color isn't, so that none moves and a letter can have a part of each.
-priv fn paint_in_two_colors(
-    mut c: paint.Canvas, l: lines.Layout, n: u64, p: lines.Piece, x: f64, y: f64, letters: styles.Letters, color: styles.Color, s: Selected
-) needs { lines.Measure } {
-    if s.to <= p.from || s.from >= p.to {
-        paint_letters(mut c, l, n, p, x, y, letters, color)
-        return
-    }
-    if s.from <= p.from && s.to >= p.to || p.kind is .Hyphen {
-        paint_letters(mut c, l, n, p, x, y, letters, s.color)
-        return
-    }
-    let (left, width) = l.part_of(p, s.from, s.to)
-    let line = l.lines[n]
-    // Some letters reach out of their line, but none as far as it is to the next one.
-    let (top, bottom) = (y + line.top - letters.size, y + line.top + line.height + letters.size)
-    let (start, end) = (p.left - letters.size, p.left + p.width + letters.size)
-    for (from, to, ink) in [(start, left, color), (left, left + width, s.color), (left + width, end, color)] {
-        c.begin_clip(paint.between(x + from, top, x + to, bottom).snapped(l.scale()), .{})
-        paint_letters(mut c, l, n, p, x, y, letters, ink)
-        c.end_clip()
-    }
-}
-
-/// Paints only the letters.
+/// Paints only the letters of a piece, in the place where [[paint_piece]] would.
 pub fn paint_letters(
     mut c: paint.Canvas, l: lines.Layout, n: u64, p: lines.Piece, x: f64, y: f64, letters: styles.Letters, color: styles.Color
+) needs { lines.Measure } {
+    paint_some(mut c, l, Place { n, p, x, y }, letters, color, .All)
+}
+/// Paints those of its letters that are wanted.
+fn paint_some(
+    mut c: paint.Canvas, l: lines.Layout, at: Place, letters: styles.Letters, color: styles.Color, wanted: lines.Wanted
 ) needs { lines.Measure } {
     // With space between them, letters never become one sign.
     let font = paint.Font.of(letters)
     font.ligatures = font.ligatures && letters.spacing == 0.0
-    let baseline = nearest(standing(l, n, p, y)).to_f64() / l.scale()
-    for r in l.runs_of(p, widest(l, p, letters)) {
+    let baseline = nearest(standing(l, at)).to_f64() / l.scale()
+    for r in l.runs_of(at.p, wanted, widest(l, at.p, letters)) {
         let number = match r.font {
             .Some(other) => number_of(mut c, lines.Measure.name_of(other), font)
             .None => c.fonts.number(paint.Font {
@@ -72,7 +24,7 @@ pub fn paint_letters(
         }
         // `ui` cuts off a text that it finds wider than its room, and small emoji are wider there than in Chrome.
         let room = if r.font is .Some(_) { letters.size } else { 0.0 }
-        c.text(r.text, x + r.left, baseline, r.width + room, number, letters.size, color)
+        c.text(r.text, at.x + r.left, baseline, r.width + room, number, letters.size, color)
     }
 }
 /// How wide a part of a piece can be before a window puts its last letters in other places. It only knows sizes in 64ths of
@@ -110,13 +62,13 @@ fn nearest(at: i64) -> i64 { at + 32 >> 6 }
 
 /// Where the letters of a piece stand on a canvas on which the paragraph starts at the height `y`, in pixels of the screen.
 /// They are painted at the nearest whole one.
-pub fn baseline_of(l: lines.Layout, n: u64, p: lines.Piece, y: f64) -> f64 { standing(l, n, p, y).to_f64() / 64.0 }
+pub fn baseline_of(l: lines.Layout, n: u64, p: lines.Piece, y: f64) -> f64 { standing(l, Place { n, p, x: 0.0, y }).to_f64() / 64.0 }
 /// How far the baseline of a piece is below the top of the canvas. Chrome moves the top of every line and of every box in
 /// it to a whole pixel, and then letters that stand a part of a pixel above or below the others.
-fn standing(l: lines.Layout, n: u64, p: lines.Piece, y: f64) -> i64 {
-    let line = l.lines[n]
-    let top = top_around(l, n, p.span) ?? line.top
-    nearest(units(y + top, l.scale())) * 64 + units(line.baseline + p.drop - top, l.scale())
+fn standing(l: lines.Layout, at: Place) -> i64 {
+    let line = l.lines[at.n]
+    let top = top_around(l, at.n, at.p.span) ?? line.top
+    nearest(units(at.y + top, l.scale())) * 64 + units(line.baseline + at.p.drop - top, l.scale())
 }
 /// The top of the innermost box of an element that text in a span is in.
 priv fn top_around(l: lines.Layout, n: u64, span: u32) -> Option<f64> {

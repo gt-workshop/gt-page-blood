@@ -1,8 +1,8 @@
-// Natively a value is a text that knows its parts. It has to say what JavaScript makes of the same text. `SEED=7` makes
-// the same texts again.
+// Natively a value is a text that knows its parts. It has to say what JavaScript makes of the same text.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { native } from '../../../tools/bloodjs/test/native.mjs';
+import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
 
 const answers = native(
   `
@@ -24,9 +24,7 @@ fn again(v: json.Value) -> json.Value {
   ['json']
 );
 
-const seed = Number(process.env.SEED ?? Date.now() % 1e6);
-console.log(`seed ${seed}`);
-let state = seed;
+let state = seedOr(1);
 const random = (n) => {
   state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
   return Math.floor((state / 2 ** 32) * n);

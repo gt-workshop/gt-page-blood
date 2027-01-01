@@ -257,6 +257,28 @@ export const scenes = [
     },
   },
   {
+    name: 'a document is dropped into a folder that ends out of sight',
+    stored: {
+      documents: library(
+        ...Array.from({ length: 40 }, (_, i) => ({
+          title: `Note ${i + 1}`,
+          content: `This is note ${i + 1}.`,
+        }))
+      ),
+      settings: { 'document-folders': [{ path: 'Letters', files: [id(1)] }] },
+    },
+    async play({ drag, drop, press, capture }) {
+      await drag(named('Note 1'), ['button', 'Documents', { nth: 0 }], {
+        drop: false,
+      });
+      await capture('over the folder');
+      await drop();
+      await capture('the list has followed it');
+      await press('ArrowUp');
+      await capture('the focus goes on from there');
+    },
+  },
+  {
     name: 'a drag at the edge scrolls a long list',
     size: [1280, 500],
     stored: {

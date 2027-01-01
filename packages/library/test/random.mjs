@@ -1,5 +1,7 @@
-// Random documents as they are saved. `SEED=7` makes the same ones again.
-export const seed = Number(process.env.SEED ?? Date.now() % 1e6);
+// Random documents as they are saved.
+import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
+
+export const seed = seedOr(1);
 let state = seed;
 /** A whole number below `n`. */
 export function random(n) {

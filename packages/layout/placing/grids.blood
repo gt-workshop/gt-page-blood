@@ -107,29 +107,45 @@ priv fn track_of(t: styles.Track, scale: f64) -> ui.GridTrack {
     if t.width is .Is(l) { .Fixed { pt: l.used(0.0, scale).to_f32() } } else { .Auto }
 }
 
-/// Cuts columns that share the room where Chrome does, which is along the sum of their widths, so that what stands in their
-/// middle has the same place. Says whether there are any.
+/// Cuts columns that share the room where Chrome does, so that what stands in them has the same place. Says whether there are any.
 fn Draft.cut_columns(mut d: Draft, scale: f64) -> bool {
     let did = false
     for i in 0..d.view.decl.len() {
         let .Grid { at, cols } = d.view.decl.kind[i] else { continue }
-        let tracks = at.to_u64()..(at + cols).to_u64()
-        if [c for c in tracks if d.view.decl.tracks[c] is .Fr { .. }].len() < 2 { continue }
-        let wide: f64 = 0.0
-        for c in tracks { wide += d.laid.track_w[c].to_f64() }
-        // Columns that are as wide as what is in them want to have all of that.
-        if wide > d.laid.target[i].w.to_f64() + CLOSE { continue }
-        let (exact, taken): (f64, f64) = (0.0, 0.0)
-        for c in tracks {
-            if !(d.view.decl.tracks[c] is .Fr { .. }) { continue }
-            exact += d.laid.track_w[c].to_f64()
-            let now = landed(exact, scale)
-            d.view.decl.tracks[c] = .Fixed { pt: (now - taken).to_f32() }
-            taken = now
-        }
-        did = true
+        if d.cut_tracks(at.to_u64(), (at + cols).to_u64(), d.laid.target[i].w.to_f64(), scale) { did = true }
     }
     did
+}
+/// Gives each column of a grid its part and what those before it left over, down to a 64th of a pixel. Chrome counts that
+/// with 32 bits, so now and then nobody gets the last 64th.
+priv fn Draft.cut_tracks(mut d: Draft, from: u64, to: u64, room: f64, scale: f64) -> bool {
+    let (wide, part, shared): (f64, f64, u32) = (0.0, ENDLESS, 0)
+    for c in from..to {
+        wide += d.laid.track_w[c].to_f64()
+        if d.view.decl.tracks[c] is .Fr { n } {
+            part = std.num.min(part, d.laid.track_w[c].to_f64() / n.to_f64())
+            shared += 1
+        }
+    }
+    // Columns that are as wide as what is in them want to have all of that.
+    if shared < 2 || wide > room + CLOSE { return false }
+    let whole = 64.0 * scale
+    let (left, parts): (f64, f32) = (std.f64.round(room * whole), 0.0)
+    for c in from..to {
+        let own = d.laid.track_w[c].to_f64()
+        // One that is wider than its part has to be, because of what is in it.
+        if d.view.decl.tracks[c] is .Fr { n } && own <= part * n.to_f64() + CLOSE { parts += n; continue }
+        d.view.decl.tracks[c] = .Fixed { pt: landed(own, scale).to_f32() }
+        left -= landed(own, scale) * whole
+    }
+    let (each, over): (f32, f32) = (left.to_f32() / std.num.max(parts, 1.0), 0.0)
+    for c in from..to {
+        let .Fr { n } = d.view.decl.tracks[c] else { continue }
+        let exact = each * n + over
+        over = exact - exact.floor()
+        d.view.decl.tracks[c] = .Fixed { pt: (exact.floor().to_f64() / whole).to_f32() }
+    }
+    true
 }
 
 /// Writes a box into a cell, which it fills, or in which it stands on one side.

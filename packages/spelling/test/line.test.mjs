@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { build } from '../../../tools/bloodjs/test/build.mjs';
+import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
 import { openChrome } from '../../lines/native/test/chrome.mjs';
 
 const { fast } = await build(
@@ -23,10 +24,7 @@ pub fn line(left: f64, right: f64, baseline: f64, scale: f64) -> Vec<Vec<f64>> {
   { onlyFast: true }
 );
 
-const seed =
-  Number(process.env.SEED ?? Math.floor(Math.random() * 2 ** 32)) >>> 0;
-console.log(`SEED=${seed}`);
-let state = seed;
+let state = seedOr(1);
 const random = () => {
   state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
   return state / 2 ** 32;

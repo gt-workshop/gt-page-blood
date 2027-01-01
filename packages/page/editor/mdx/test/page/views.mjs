@@ -16,8 +16,9 @@ export class EditorView extends Original {
   updateState(state) {
     super.updateState(state);
     const look = (one) => {
+      // They know whether it is the one that they have.
       const now = one.spec?.update && state.doc.nodeAt(one.posBefore);
-      if (now && now !== one.node) one.spec.update(now);
+      if (now) one.spec.update(now);
       one.children.forEach(look);
     };
     look(this.docView);
