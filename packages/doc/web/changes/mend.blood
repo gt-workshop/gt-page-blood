@@ -1,0 +1,76 @@
+/// Mending what browsers do to the page that nobody has asked them for.
+namespace doc.web
+
+/// Takes away the `br`s that browsers leave behind when somebody deletes something.
+pub fn View.remove_breaks(v: View, changes: Vec<js.Change>, added: Vec<js.Node>) {
+    let breaks = [n for n in added if n.tag() == "br"]
+    if breaks.is_empty() { return }
+    if v.may_leave_breaks(changes) {
+        for n in breaks { if is_before_solid(n) { n.remove() } }
+        return
+    }
+    if !browser().firefox { return }
+    if breaks.len() == 2 {
+        let (a, b) = (breaks[0], breaks[1])
+        let is_deeper = a.parent() is .Some(around) && b.parent() is .Some(outer) && is_child_of(around, outer)
+        if is_deeper { b.remove() } else { a.remove() }
+        return
+    }
+    let focus = v.use { mut e => e.seen.ends.focus }
+    for n in breaks {
+        let .Some(item) = n.parent() else { continue }
+        let has_focus = focus is .Some(at) && v.block_with(at) is .Some(block) && block.same(item)
+        if item.tag() == "li" && !has_focus { n.remove() }
+    }
+}
+/// Whether the last character before something that can't be edited may have been deleted.
+priv fn View.may_leave_breaks(v: View, changes: Vec<js.Change>) -> bool {
+    let key = v.use { mut e => e.input.last_key }
+    if key == BACKSPACE || key == DELETE { return true }
+    if !browser().chrome || !v.is_composing() && !v.has_just_written(50) { return false }
+    for c in changes { if c.is_list() && !c.removed().is_empty() { break true } } else { false }
+}
+priv fn is_before_solid(n: js.Node) -> bool {
+    if n.parent() is .None { return false }
+    let after = n.next()
+    while after is .Some(at) && at.is_element() {
+        if at.is_fixed() { return true }
+        after = at.first()
+    }
+    false
+}
+/// The innermost element around a node that is in a block of the document.
+priv fn View.block_with(v: View, n: js.Node) -> Option<js.Node> {
+    let tree = v.tree()?
+    let at = n.parent()?
+    while !at.same(v.dom()) {
+        if tree.nearest_node(at) is .Some(t) && t.is_block() { return .Some(at) }
+        at = at.parent()?
+    }
+    .None
+}
+
+/// Safari can put what somebody has written in an empty cell into the row around it. This puts it back.
+pub fn View.fill_cell(v: View, added: Vec<js.Node>) {
+    let ends = v.use { mut e => e.seen.ends }
+    for n in added {
+        if !(n.parent() is .Some(row) && row.tag() == "tr") { continue }
+        let cell = n.next()
+        while cell is .Some(at) && !(at.tag() is "td" | "th") { cell = at.next() }
+        let .Some(found) = cell else {
+            n.remove()
+            continue
+        }
+        let inner = innermost_first(found)
+        inner.insert(n, inner.first())
+        if ends.focus is .Some(focus) && focus.same(n) && js.selection() is .Some(page) {
+            page.collapse(n, ends.focus_offset)
+        }
+    }
+}
+/// The innermost element at the start of another one that can be edited and have a text.
+priv fn innermost_first(n: js.Node) -> js.Node {
+    let at = n
+    while at.first() is .Some(first) && first.is_element() && !first.is_fixed() && !(first.tag() is "br" | "img") { at = first }
+    at
+}

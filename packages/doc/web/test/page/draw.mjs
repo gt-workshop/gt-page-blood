@@ -103,7 +103,7 @@ export function draw(c, root, story) {
     story.push({ steps, selection, storedMarks, marks: lists, isIn, before: theirs.dom.innerHTML, doc: String(tr.doc) });
     const shown = [ours, theirs].map((view) => selectedBy(view, isIn, () => view.make(tr, lists)));
     compare(c, ours, theirs);
-    // same('What is selected', ...shown);
+    same('What is selected', ...shown);
     if (c.is(0.1)) {
       const on = c.is(0.5);
       for (const view of [ours, theirs]) view.setEditable(on);
