@@ -32,8 +32,28 @@ async function edit(browser, both, own) {
   await both.show({ seed: own });
   await use(both, new Chance(own), deedsIn(browser.name), STEPS);
 }
+const node = (type, content, attrs) => ({ type, content, attrs });
+const text = (type, text, attrs) => node(type, [{ type: 'text', text }], attrs);
+/** A document without marks: what somebody types looks like the text before it, which isn't there yet in ours. */
+const PLAIN = node('doc', [
+  text('heading', 'Title', { level: 1 }),
+  text('paragraph', 'one two three'),
+  node('paragraph'),
+  node('bullet_list', [
+    node('list_item', [text('paragraph', 'first')]),
+    node('list_item', [node('paragraph')]),
+  ]),
+  node('blockquote', [text('paragraph', 'quote')]),
+  text('code_block', 'some code'),
+]);
+/** Goes on typing before the program has what reads a pasted text. */
+async function typeEarly(browser, both, own) {
+  await both.show({ json: PLAIN, isMarked: false });
+  const deeds = ['type', 'click', 'early', 'early'];
+  await use(both, new Chance(own), deeds, STEPS);
+}
 /** Edits documents until none is left, and notes those that didn't come out the same. */
-async function editAll(browser, seeds, found) {
+async function editAll(browser, seeds, found, edit) {
   let both = await Both.open(browser, open, script);
   /** Edits a document, and gives what was wrong with it. Pages in which something was wrong aren't used again. */
   const attempt = async (own) => {
@@ -60,32 +80,37 @@ async function editAll(browser, seeds, found) {
   }
   await both.close();
 }
+/** Edits this many random documents in both, and tells what came out differently. */
+async function compare(name, documents, edit) {
+  const browser = await start(name);
+  const seeds = Array.from(
+    { length: documents },
+    (_, i) => (seed + i * 7919) >>> 0
+  );
+  const found = { broken: [], once: [], wrong: [] };
+  await Promise.all(
+    Array.from({ length: Math.min(AT_ONCE, documents) }, () =>
+      editAll(browser, seeds, found, edit)
+    )
+  );
+  const { broken, once, wrong } = found;
+  if (broken.length)
+    console.log(
+      `The original broke in ${broken.length} documents:\n${broken.join('\n\n')}`
+    );
+  if (once.length)
+    console.log(
+      `${once.length} documents differed only once:\n${once.join('\n\n')}`
+    );
+  if (wrong.length)
+    throw new Error(
+      `${wrong.length} of ${documents} documents:\n${wrong.join('\n\n')}`
+    );
+}
 describe('a person at random', () => {
-  for (const name of names)
-    test(name, async () => {
-      const browser = await start(name);
-      const seeds = Array.from(
-        { length: DOCUMENTS },
-        (_, i) => (seed + i * 7919) >>> 0
-      );
-      const found = { broken: [], once: [], wrong: [] };
-      await Promise.all(
-        Array.from({ length: Math.min(AT_ONCE, DOCUMENTS) }, () =>
-          editAll(browser, seeds, found)
-        )
-      );
-      const { broken, once, wrong } = found;
-      if (broken.length)
-        console.log(
-          `The original broke in ${broken.length} documents:\n${broken.join('\n\n')}`
-        );
-      if (once.length)
-        console.log(
-          `${once.length} documents differed only once:\n${once.join('\n\n')}`
-        );
-      if (wrong.length)
-        throw new Error(
-          `${wrong.length} of ${DOCUMENTS} documents:\n${wrong.join('\n\n')}`
-        );
-    });
+  for (const name of names) {
+    test(name, () => compare(name, DOCUMENTS, edit));
+    test(`${name}, typing before a paste is there`, () =>
+      compare(name, Math.ceil(DOCUMENTS / 4), typeEarly));
+  }
 });

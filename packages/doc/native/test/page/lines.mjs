@@ -15,7 +15,9 @@ class Lines {
   lineFor(rect, pos) {
     const last = this.lines.at(-1);
     // What has no height stands on the line.
-    const isInLast = !this.isOver && rect.top < last.bottom + (rect.top === rect.bottom ? 1 : -2);
+    const isInLast =
+      !this.isOver &&
+      rect.top < last.bottom + (rect.top === rect.bottom ? 1 : -2);
     if (isInLast) return last;
     const line = { from: pos, to: pos, bottom: rect.bottom, runs: [] };
     this.lines.push(line);
@@ -35,15 +37,31 @@ class Lines {
     line.to = to;
     const last = line.runs.at(-1);
     const stop = { pos: to, x: rect.right };
-    if (last && !last.fixed && last.stops && last.to === from && last.top === rect.top && Math.abs(last.right - rect.left) < 0.1) {
+    if (
+      last &&
+      !last.fixed &&
+      last.stops &&
+      last.to === from &&
+      last.top === rect.top &&
+      Math.abs(last.right - rect.left) < 0.1
+    ) {
       last.to = to;
       last.right = rect.right;
       last.stops.push(stop);
-    } else line.runs.push({ ...plain(rect), from, to, stops: [{ pos: from, x: rect.left }, stop] });
+    } else
+      line.runs.push({
+        ...plain(rect),
+        from,
+        to,
+        stops: [{ pos: from, x: rect.left }, stop],
+      });
   }
   /** What ends a line: the cursor can be before it. */
   addBreak(rect, pos) {
-    this.add({ ...plain(rect), right: rect.left }, { from: pos, to: pos, stops: [{ pos, x: rect.left }] });
+    this.add(
+      { ...plain(rect), right: rect.left },
+      { from: pos, to: pos, stops: [{ pos, x: rect.left }] }
+    );
     this.isOver = true;
   }
 }
@@ -65,26 +83,45 @@ function addAll(view, lines, element) {
     if (node.nodeType === 3) addText(lines, node, view.posAtDOM(node, 0));
     else if (node.classList.contains('ProseMirror-separator')) {
       const rect = node.getBoundingClientRect();
-      const pos = view.posAtDOM(node.parentNode, [...node.parentNode.childNodes].indexOf(node));
+      const pos = view.posAtDOM(
+        node.parentNode,
+        [...node.parentNode.childNodes].indexOf(node)
+      );
       lines.add(rect, { from: pos, to: pos, stops: [{ pos, x: rect.left }] });
     } else if (node.nodeName === 'BR') {
       const isHack = node.classList.contains('ProseMirror-trailingBreak');
-      const pos = isHack ? lines.end : view.posAtDOM(node.parentNode, [...node.parentNode.childNodes].indexOf(node));
+      const pos = isHack
+        ? lines.end
+        : view.posAtDOM(
+            node.parentNode,
+            [...node.parentNode.childNodes].indexOf(node)
+          );
       lines.addBreak(node.getBoundingClientRect(), pos);
     } else if (node.classList.contains('jsx-inline')) {
       const from = node.pmViewDesc.posBefore;
-      lines.add(node.firstChild.getBoundingClientRect(), { from, to: from + 1, fixed: true });
+      lines.add(node.firstChild.getBoundingClientRect(), {
+        from,
+        to: from + 1,
+        fixed: true,
+      });
       const body = node.lastChild;
       if (body.hasChildNodes()) addAll(view, lines, body);
       else {
         // Nobody can click into it, but the cursor can be there.
         const { left, top, bottom } = body.getBoundingClientRect();
         const pos = from + 1;
-        lines.add({ left, top, right: left, bottom }, { from: pos, to: pos, fixed: true, stops: [{ pos, x: left }] });
+        lines.add(
+          { left, top, right: left, bottom },
+          { from: pos, to: pos, fixed: true, stops: [{ pos, x: left }] }
+        );
       }
     } else if (node.contentEditable === 'false') {
       const { posBefore, posAfter } = node.pmViewDesc;
-      lines.add(node.getBoundingClientRect(), { from: posBefore, to: posAfter, fixed: true });
+      lines.add(node.getBoundingClientRect(), {
+        from: posBefore,
+        to: posAfter,
+        fixed: true,
+      });
     } else addAll(view, lines, node);
   }
 }
@@ -95,7 +132,11 @@ export function texts(view) {
   view.state.doc.descendants((node, pos) => {
     if (!node.isBlock) return false;
     const dom = view.nodeDOM(pos);
-    found.boxes.push({ ...plain(dom.getBoundingClientRect()), from: pos, to: pos + node.nodeSize });
+    found.boxes.push({
+      ...plain(dom.getBoundingClientRect()),
+      from: pos,
+      to: pos + node.nodeSize,
+    });
     if (!node.isTextblock) return true;
     const lines = new Lines(pos + 1);
     lines.end = pos + 1 + node.content.size;

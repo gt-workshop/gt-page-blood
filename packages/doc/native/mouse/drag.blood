@@ -1,0 +1,81 @@
+/// Dragging something to another place in the document.
+namespace doc.native
+
+/// What somebody drags.
+@derive(Copy)
+pub struct Dragged {
+    pub slice: doc.Slice
+    /// The node, if it isn't what is selected.
+    priv node: Option<DraggedNode>
+}
+/// A node and the position before it.
+@derive(Copy)
+priv struct DraggedNode { pos: u64, node: doc.Node }
+
+/// Starts to drag what is selected, or the node below the mouse that isn't.
+pub fn Hands.start_drag<S: Places>(mut h: Hands, mut s: S, mut p: doc.Pool, now: Shown, k: Press) {
+    let sel = now.selection
+    let last = if sel is .Node { to, .. } { to - 1 } else { sel.to() }
+    let is_on_selected = !sel.is_empty() && s.hit(p, k.at.x, k.at.y) is .Some(hit) && sel.from() <= hit.pos && hit.pos <= last
+    let node: Option<DraggedNode> = .None
+    if !is_on_selected && k.handle is .Some(pos) && p.node_at(now.doc, pos) is .Some(n) { node = .Some(.{ pos, node: n }) }
+    let what: doc.Selection = if node is .Some(n) { .Node { from: n.pos, to: n.pos + p.size(n.node) } } else { sel }
+    h.dragged = .Some(Dragged { slice: p.selected(now.doc, what), node })
+}
+/// Finds the node that is dragged again after the document has changed.
+pub fn Hands.follow_dragged(mut h: Hands, p: doc.Pool, old: doc.Node, now: doc.Node) {
+    let .Some(dragged) = h.dragged else { return }
+    let .Some(n) = dragged.node else { return }
+    h.dragged = .Some(Dragged { slice: dragged.slice, node: find_again(p, n, old, now) })
+}
+/// Looks at the same position, and where that is when everything before it was changed.
+priv fn find_again(p: doc.Pool, n: DraggedNode, old: doc.Node, now: doc.Node) -> Option<DraggedNode> {
+    if p.node_at(now, n.pos) is .Some(there) && there == n.node { return .Some(n) }
+    let (before, after) = (p.content(old).size(), p.content(now).size())
+    if n.pos + after <= before { return .None }
+    let pos = n.pos + after - before
+    if p.node_at(now, pos) is .Some(there) && there == n.node { .Some(DraggedNode { pos, node: n.node }) } else { .None }
+}
+
+/// Drops what is dragged. With Option held, the document keeps it where it was as well.
+pub fn Hands.drop<S: Places>(mut h: Hands, mut s: S, mut p: doc.Pool, now: Shown, at: Pointer) -> Outcome {
+    let .Some(dragged) = h.dragged.take() else { return .Nothing }
+    let .Some(hit) = s.hit(p, at.x, at.y) else { return .Done }
+    drop_in(mut p, now, dragged.slice, hit.pos, if at.held.alt { .None } else { .Some(dragged) })
+}
+/// Puts a slice near a position and selects it, after what is `moved` was taken from its old place.
+pub fn drop_in(
+    mut p: doc.Pool, now: Shown, slice: doc.Slice, near: u64, moved: Option<Dragged> = .None
+) -> Outcome {
+    let tr = now.tr()
+    if !((try put_in(mut tr, mut p, now.doc, slice, near, moved)) is .Ok(true)) { return .Done }
+    tr.ui_event = .Some(.Drop)
+    .Edit(move tr)
+}
+priv fn put_in(
+    mut tr: doc.Transaction, mut p: doc.Pool, d: doc.Node, slice: doc.Slice, near: u64, moved: Option<Dragged>
+) -> bool fails { doc.ReplaceError } {
+    let place = p.drop_point(d, near, slice) ?? near
+    if moved is .Some(dragged) {
+        if dragged.node is .Some(n) { tr.delete_range(mut p, n.pos, n.pos + p.size(n.node))? }
+            else { tr.delete_selection(mut p)? }
+    }
+    let pos = tr.mapping.map(place)
+    let before = tr.doc
+    let single = only_node(p, slice)
+    if single is .Some(n) { tr.replace_range_with(mut p, pos, pos, n)? } else { tr.replace_range(mut p, pos, pos, slice)? }
+    if p.eq(tr.doc, before) { return false }
+    let is_whole = single is .Some(n) && p.resolve(tr.doc, pos).node_after(mut p) is .Some(there) && p.same_markup(there, n)
+    let whole: Option<doc.Selection> = if is_whole { p.select_node(tr.doc, pos) } else { .None }
+    tr.set_selection(whole ?? p.selection_between(p.resolve(tr.doc, pos), p.resolve(tr.doc, end_of(tr, place))))
+    true
+}
+priv fn only_node(p: doc.Pool, s: doc.Slice) -> Option<doc.Node> {
+    if s.open_start == 0 && s.open_end == 0 && s.content.count() == 1 { .Some(p.at(s.content, 0)) } else { .None }
+}
+/// Where what the last step put in ends.
+priv fn end_of(tr: doc.Transaction, place: u64) -> u64 {
+    let last = tr.mapping.maps[tr.mapping.maps.len() - 1]
+    let count = last.changes.len()
+    if count == 0 { tr.mapping.map(place) } else { last.changes[count - 1].new_to }
+}

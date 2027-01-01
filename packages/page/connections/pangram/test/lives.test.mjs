@@ -53,11 +53,13 @@ test('the same happens in both', async (t) => {
       throw problem;
     }
   }
-  for (const [what, least] of Object.entries(LEAST))
-    assert.ok(seen.get(what) >= least, `${what}: ${seen.get(what)}`);
   const problems = [...seen.keys()].filter((what) => what.startsWith('“'));
-  assert.ok(problems.length >= LEAST_PROBLEMS, problems.join());
+  const often = Object.keys(LEAST).map((what) => `${what}: ${seen.get(what)}`);
   t.diagnostic(`${LIVES} lives with ${LIVES * STEPS} steps`);
+  t.diagnostic([...often, `problems: ${problems.length}`].join(', '));
+  for (const [what, least] of Object.entries(LEAST))
+    assert.ok(seen.get(what) >= least, what);
+  assert.ok(problems.length >= LEAST_PROBLEMS, problems.join());
 });
 
 /** Fails as soon as something goes wrong in a timer, or in a promise that nobody waits for. */

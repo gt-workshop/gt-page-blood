@@ -19,11 +19,10 @@ import { Theirs } from './theirs.mjs';
 
 const { fast, folder } = await build(
   `
-pub fn start(build: str) -> pangram.State needs { host.Settings } { pangram.State.start(build) }
-pub fn again(move old: pangram.State) -> pangram.State needs { host.Settings } { old.again() }
+pub fn start(build: str) -> pangram.State needs { host.Settings, pangram.Memory } { pangram.State.start(build) }
 pub fn on(mut s: pangram.State, move msg: pangram.Msg, mut asks: Vec<pangram.Ask>) needs { std.sys.Clock } { s.on(move msg, mut asks) }
 pub fn perform(move job: pangram.Job, endings: pangram.Endings) -> pangram.Msg
-    needs { host.Net, host.Secrets, host.Settings, host.Browser, host.Visits, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    needs { host.Net, host.Secrets, host.Settings, host.Browser, host.Visits, pangram.Memory, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     pangram.perform(move job, endings)
 }
 pub fn settings_of(s: pangram.State) -> Option<pangram.SettingsWindow> { s.settings_window() }
@@ -346,7 +345,7 @@ class Journey {
   async #show(ours) {
     if (!this.document) return;
     const { key: document, text } = this.document;
-    await ours.tell({ $: 'Open', document, canCopy: true });
+    await ours.tell({ $: 'Open', document });
     await ours.tell({ $: 'Read', text, gaps: [] });
   }
   openAgain = () => this.open();
