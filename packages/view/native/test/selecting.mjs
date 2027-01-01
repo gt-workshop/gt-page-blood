@@ -4,6 +4,10 @@
 // - Chrome ends a paragraph at a part of its text that nobody can select. GT Page has only whole blocks of that kind.
 // - Two clicks below a field that is the last thing on a page take it along with the word before it, and dragging from there goes
 //   on from the end of that word in Chrome, and from behind the field in ours.
+// - Three clicks in an empty line at the end of a text take the line before it in Chrome.
+// - What can only be taken as a whole is in Chrome only so after each second move of a mouse that goes back over it.
+// - Behind a picture right inside of something with `display: contents` is no place for Chrome, and nothing is in a button
+//   without any text or icon.
 // - Shift with the arrow keys doesn't change what is selected in ours.
 import { randomFrom } from '../../../lines/native/test/paragraphs.mjs';
 import {
@@ -44,6 +48,12 @@ const CSS = `
   .some { user-select: text }
   img { width: 10px; height: 10px }
   select { appearance: base-select }
+  select::picker-icon { display: none }
+  dialog { position: fixed; inset: 0; width: 320px; height: fit-content; max-width: none; max-height: 400px; box-sizing: border-box;
+    margin: auto; margin-top: var(--dialog-top, auto); padding: 0; border: 1px solid #888; background: #fff; overflow: hidden }
+  dialog:not(:open) { display: none }
+  fieldset { margin: 0; padding: 0; border: 0; min-width: 0 }
+  fieldset > div { margin: 0 }
 `;
 /** Something with a name, by which the mouse finds it. */
 const block = (depth, tag, name, text, more = {}) =>
@@ -167,6 +177,12 @@ const BETWEEN = [
   ...around((depth) => line(depth, 'hr')),
   ...around((depth) => line(depth, 'br')),
   ...around((depth) => part(depth, 'p', 'three')),
+  ...around((depth) => part(depth, 'output', 'three')),
+  ...around((depth) => part(depth, 'output', 'three', { class: 'block' })),
+  ...around((depth) => [
+    line(depth, 'fieldset'),
+    part(depth + 1, 'div', 'three'),
+  ]),
   ...around((depth) => part(depth, 'div', 'free', { class: 'free' })),
   ...around((depth) => part(depth, 'div', 'nobody', { class: 'none' })),
   ...around((depth) => part(depth, 'span', 'nobody', { class: 'none' })),
@@ -208,6 +224,61 @@ const EDGES = [
   part(1, 'span', 'small label', { class: 'letter' }),
   block(0, 'div', 'pictured', 'A house '),
   picture(1, 'line'),
+];
+
+/** What can be the last thing on a page, with the mouse below it. */
+const LAST = [
+  [block(0, 'div', 'last', 'one two')],
+  [block(0, 'div', 'last', 'one two ')],
+  [block(0, 'div', 'last', 'one two '), line(1, 'br')],
+  [
+    block(0, 'div', 'last', 'one two '),
+    part(1, 'span', ' small label ', { class: 'letter' }),
+  ],
+  [
+    block(0, 'div', 'last', 'one two '),
+    part(1, 'span', ' small label ', { class: 'letter' }),
+    line(1, 'br'),
+  ],
+  [block(0, 'div', 'last', ''), part(1, 'button', 'Press me')],
+  [block(0, 'div', 'last', 'one two '), picture(1, 'line')],
+  [
+    block(0, 'div', 'last', 'one two'),
+    block(0, 'div', 'nobody', 'nobody selects this', { class: 'none' }),
+  ],
+  [
+    block(0, 'div', 'last', 'one two'),
+    block(0, 'div', 'unseen', 'nobody sees this', { class: 'hidden' }),
+  ],
+];
+/** Controls that can't be used now. */
+const OFF = [
+  block(0, 'h3', 'first', 'The first words '),
+  ...[
+    ['tick', ['type', 'checkbox']],
+    ['field', ['value', 'In a field']],
+  ].map(([name, more]) =>
+    named(0, 'input', name, { given: [['disabled', ''], more] })
+  ),
+  block(0, 'button', 'press', 'Press', { given: [['disabled', '']] }),
+  named(0, 'textarea', 'long', { given: [['disabled', '']] }),
+];
+
+const DIALOG = [
+  block(0, 'div', 'behind', 'What is behind it'),
+  named(0, 'dialog', 'dialog', {
+    given: [['closedby', 'none']],
+    behavior: {
+      $: 'Dialog',
+      _0: {
+        ...{ loading: false, asking: false, dirty: true, busy: false },
+        ...{ disabled: false, destructive: false, invalid: '', reports: false },
+      },
+    },
+  }),
+  block(1, 'h3', 'title', 'The title of it'),
+  block(1, 'div', 'words', 'Some words in it'),
+  named(1, 'input', 'name', { given: [['value', 'In a field']] }),
 ];
 
 const LIST = [
@@ -351,6 +422,30 @@ export const sessions = () => [
     click('lines', 40, 10)
   ),
   known(
+    'a press on what is selected, and a quick move from there',
+    drag([
+      ['first', 30, 10],
+      ['second', 90, 10],
+    ]),
+    drag([
+      ['second', 40, 10],
+      ['second', 80, 10],
+      ['first', 60, 10],
+    ]),
+    twice('whole', 40, 10),
+    click('first', 30, 10, { shift: true }),
+    click('whole', 40, 10)
+  ),
+  known(
+    'words with Shift, and a turn from there',
+    twice('second', 60, 10),
+    mouse('down', 'lines', 40, 30, { shift: true }),
+    mouse('move', 'lines', 40, 10),
+    mouse('move', 'first', 60, 10),
+    mouse('move', 'lines', 40, 10),
+    mouse('up', 'lines', 40, 10, { shift: true })
+  ),
+  known(
     'the focus in a field takes it away',
     drag([
       ['first', 30, 10],
@@ -461,6 +556,70 @@ export const sessions = () => [
     click('next', 10, 10, { shift: true }),
     edit('Copy')
   ),
+  play(
+    'beside a button and a label, as high as their edges',
+    EDGES,
+    twice('press', 300, 2),
+    twice('press', 300, 24),
+    twice('labelled', 300, 2),
+    twice('labelled', 300, 26)
+  ),
+  play(
+    'in a dialog and beside it',
+    DIALOG,
+    drag([
+      ['title', 20, 10],
+      ['words', 40, 10],
+      ['', 20, 480],
+      ['', 10, 200],
+    ]),
+    click('words', 40, 10, { shift: true }),
+    three('', 20, 480),
+    drag([
+      ['', 590, 5],
+      ['words', 40, 10],
+      ['name', 20, 10],
+      ['title', 20, 10],
+    ]),
+    edit('SelectAll')
+  ),
+  play(
+    'controls that are disabled',
+    OFF,
+    ...['tick', 'press', 'field', 'long'].flatMap((name) => [
+      twice('first', 40, 10),
+      click(name, 5, 5),
+    ])
+  ),
+  play(
+    'all but what nobody can select or see',
+    [
+      part(0, 'div', 'nobody sees this', { class: 'hidden' }),
+      part(0, 'div', 'nobody selects this', { class: 'none' }),
+      block(0, 'div', 'first', 'First'),
+      block(0, 'div', 'last', 'Last'),
+      part(0, 'div', 'nobody selects this', { class: 'none' }),
+      field(0, 'hidden', IN_A_FIELD),
+    ],
+    edit('SelectAll'),
+    edit('Copy')
+  ),
+  ...LAST.map((lines, i) =>
+    play(
+      `below the last thing, ${i}`,
+      [block(0, 'div', 'first', 'First'), ...lines],
+      three('', 300, 400),
+      click('first', 300, 10),
+      drag([
+        ['', 300, 400],
+        ['last', 2, 2],
+      ]),
+      drag([
+        ['first', 2, 2],
+        ['', 300, 400],
+      ])
+    )
+  ),
   ...BETWEEN.map((lines, i) =>
     play(
       `a copy with ${i} in between`,
@@ -486,7 +645,7 @@ const textOf = (r, most = 8) =>
 const INLINE = ['b', 'span', 'code', 'a', 'em'];
 const BLOCKS = ['div', 'div', 'h3', 'h4', 'pre', 'section'];
 const LOOKS = [
-  ...['', '', '', '', 'narrow', 'roomy', 'centered', 'none', 'all', 'inner'],
+  ...['', '', '', '', 'narrow', 'roomy', 'centered', 'none', 'inner'],
 ];
 
 /** A control or a picture. */
@@ -496,7 +655,7 @@ const thing = (r, depth, look) =>
     () => field(depth, look, IN_A_FIELD),
     () => picture(depth, look, r.of(['', 'A house'])),
     () => choice(depth),
-    () => part(depth, 'button', r.of(['', 'Press']), { class: look }),
+    () => part(depth, 'button', r.of(['Press', 'Press me']), { class: look }),
   ])();
 
 /** What is in a line of text, after some text. */
@@ -523,8 +682,10 @@ function blocks(r, depth, names) {
     const tag = r.of(BLOCKS);
     if (depth < 3 && r.chance(0.35)) {
       const look = r.of(['', '', 'row', 'column', 'roomy', 'contents', 'none']);
-      out.push(block(depth, 'div', name, '', { class: look }));
-      out.push(...blocks(r, depth + 1, names));
+      const inside = blocks(r, depth + 1, names);
+      if (look === 'contents' && inside.some(({ tag }) => tag === 'img'))
+        inside.push(part(depth + 1, 'span', 'Not last.'));
+      out.push(block(depth, 'div', name, '', { class: look }), ...inside);
     } else if (r.chance(0.1)) {
       out.push(block(depth, 'button', name, textOf(r, 2)));
     } else if (r.chance(0.1)) {
@@ -566,6 +727,7 @@ function deed(r) {
 export function randomSession(seed) {
   const r = randomFrom(seed);
   const page = blocks(r, 0, []);
+  if (page.at(-1).tag === 'input') page.push(part(0, 'div', 'The end.'));
   return play(
     `seed ${seed}`,
     page,
