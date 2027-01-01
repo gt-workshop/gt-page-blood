@@ -1,0 +1,98 @@
+/// What a finger pulls instead of scrolling the page, as in Chromium (`pointer_event_manager.cc` in
+/// `third_party/blink/renderer/core/input`, and `slider_thumb_element.cc` in `core/html/forms`):
+///
+/// - The piece of a bar follows the finger wherever that is on a bar, and stays when it holds still for too long. The page hears
+///   nothing of that finger, and a tap on the piece does nothing. Beside the piece a finger can only tap.
+/// - The corner of a long field follows it too, and the page doesn't hear of that either. For a finger the corner is twice as wide and
+///   twice as high, to the left and to the top. A tap there is one in the field.
+/// - The handle of a slider comes to the finger as soon as that is there. It goes on with it if the finger leaves the room of a tap
+///   to the side, and otherwise the page scrolls. The page hears of this finger, but never of a click, so the focus stays too.
+namespace view.native
+
+/// A finger that holds something, and where it came down.
+@derive(Copy)
+struct Pull { finger: u32, x: f64, y: f64, holds: Held }
+@derive(Copy)
+priv enum Held {
+    Piece
+    Corner
+    /// It isn't known before the finger has moved whether the handle goes along.
+    Slider { goes_along: Option<bool> }
+}
+
+/// Notes what a finger that comes down holds from now on.
+fn Screen.take_hold(mut s: Screen, f: fingers.Finger) {
+    if s.touch.pull is .Some(_) { return }
+    let (below, pixel) = (s.below(f.x, f.y), 1.0 / s.window.scale)
+    let (x, y) = ((f.x / pixel).floor() * pixel, (f.y / pixel).floor() * pixel)
+    let holds: Held = if s.take_piece(below, x, y) {
+        .Piece
+    } else if s.is_near_corner(below, x, y) && s.hold_corner(below, y) {
+        // What comes of a tap there is a finger's too.
+        s.touch.first = s.pointer_of(f, true)
+        s.touch.is_refused = false
+        .Corner
+    } else if s.take_slider_for(f) { .Slider { goes_along: .None } } else { return }
+    s.touch.pull = .Some(Pull { finger: f.id, x: f.x, y: f.y, holds })
+}
+priv fn Screen.take_slider_for(mut s: Screen, f: fingers.Finger) -> bool {
+    let element = s.meant(f)
+    !s.is_off(element) && s.take_slider(element)
+}
+priv fn Screen.is_near_corner(s: Screen, element: u32, x: f64, y: f64) -> bool {
+    let c = s.corner_of(element) ?? return false
+    paint.rect(c.x - c.w, c.y - c.h, c.w * 2.0, c.h * 2.0).holds(x, y)
+}
+/// Whether a finger that comes down at a place scrolls nothing, because that is for a bar or a corner.
+fn Screen.scrolls_nothing(s: Screen, x: f64, y: f64) -> bool {
+    s.touch.pull is .Some(p) && !(p.holds is .Slider { .. }) || s.bar_at(s.below(x, y), x, y) is .Some(_)
+}
+
+/// Whether nothing else comes of a gesture, because it belongs to what a finger holds.
+fn Screen.belongs_to_pull(mut s: Screen, g: fingers.Gesture) -> bool {
+    let .Some(p) = s.touch.pull else { return false }
+    if g is .Itself { finger, .. } { return finger.id == p.finger && !(p.holds is .Slider { .. }) }
+    match p.holds {
+        .Piece => if g is .Hold { .. } { s.drop_hold(false) }
+        .Corner => return false
+        .Slider { .. } => if g is .Tap { x, y, .. } { s.give_up_press(x, y) } else { return false }
+    }
+    true
+}
+
+/// Goes on after the page has heard of a finger, if that holds something.
+fn Screen.pull_on(mut s: Screen, change: fingers.Change, f: fingers.Finger) {
+    let .Some(p) = s.touch.pull else { return }
+    if f.id != p.finger { return }
+    match change {
+        .Down | .Move => s.pull_to(p, f)
+        .Up => s.drop_hold(true)
+        .Gone => s.drop_hold(false)
+    }
+}
+priv fn Screen.pull_to(mut s: Screen, p: Pull, f: fingers.Finger) {
+    let scale = s.window.scale
+    match p.holds {
+        .Piece => {
+            let (x, y) = ((f.x * scale).floor() / scale, (f.y * scale).floor() / scale)
+            if s.bar_at(s.below(x, y), x, y) is .Some(_) { s.pull_bar(x, y) }
+        }
+        .Corner => s.pull_corner(paint.snap(f.y, scale))
+        .Slider { goes_along } => {
+            let is_there = f.x == p.x && f.y == p.y
+            if !is_there && !s.touch.hand.has_left() { return }
+            let along = goes_along ?? (f.x - p.x).abs() >= (f.y - p.y).abs()
+            if !is_there { s.touch.pull = .Some(Pull { holds: .Slider { goes_along: .Some(along) }, ..p }) }
+            if along { s.pull_slider(f.x) }
+        }
+    }
+}
+/// The finger leaves, or only what it holds. A slider says what it has come to unless the system took the finger away.
+priv fn Screen.drop_hold(mut s: Screen, has_left: bool) {
+    let .Some(p) = s.touch.pull.take() else { return }
+    match p.holds {
+        .Piece => { let _ = s.release_bar() }
+        .Corner => s.controls.stretched = .None
+        .Slider { .. } => if has_left { s.release_slider() } else { s.controls.pulled = .None }
+    }
+}
