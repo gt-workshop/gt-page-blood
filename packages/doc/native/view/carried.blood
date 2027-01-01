@@ -5,12 +5,12 @@ namespace doc.native
 /// A picture of what somebody drags, painted where it is in the window, and the part of the window that has it. Only what
 /// can be seen now is there.
 pub fn View.picture_of_dragged(
-    v: View, p: doc.Pool, screen: view.native.Screen
+    v: View, p: doc.Pool, mut screen: view.native.Screen
 ) -> Option<(paint.Canvas, paint.Rect)> needs { lines.Measure } {
     let node = v.hands.dragged?.node
     let chosen = v.shown.selection
     let (from, to) = if node is .Some(n) { (n.pos, n.pos + p.size(n.node)) } else { (chosen.from(), chosen.to()) }
-    if node is .None && !(chosen is .Node { .. }) { return v.picture_of_text(screen, from, to) }
+    if node is .None && !(chosen is .Node { .. }) { return v.picture_of_text(mut screen, from, to) }
     let box = if v.paper.block_at(from) is .Some(f) { f.at.moved(v.x, v.y) } else { around_all(v.rects(from, to))? }
     let at = box.shared(v.seen)
     if at.is_empty() { .None } else { .Some((all_in(screen.canvas, box, at), at)) }
@@ -21,14 +21,24 @@ priv fn around_all(rects: Vec<paint.Rect>) -> Option<paint.Rect> {
     all
 }
 
-/// The letters between two positions, and the pictures among them.
+/// The letters between two positions, and the pictures among them. The document is painted again for that, on the window's own
+/// canvas, because its photos have their numbers there.
 priv fn View.picture_of_text(
-    v: View, screen: view.native.Screen, from: u64, to: u64
+    v: View, mut screen: view.native.Screen, from: u64, to: u64
 ) -> Option<(paint.Canvas, paint.Rect)> needs { lines.Measure } {
-    let paper = paint.Canvas.new()
-    v.paper.paint(mut paper, screen.looks, doc.native.paper.Sight {
+    let (marks, words) = (std.mem.take(mut screen.canvas.marks), std.mem.take(mut screen.canvas.words))
+    v.paper.paint(mut screen.canvas, screen.looks, doc.native.paper.Sight {
         x: v.x, y: v.y, seen: v.seen, scale: screen.window.scale, selected: .Some((from, to)), wrong: v.proof.marks()
     })
+    let found = v.chosen_on(screen, screen.canvas, from, to)
+    screen.canvas.marks = move marks
+    screen.canvas.words = move words
+    found
+}
+/// The same, out of the whole document as it is on a canvas.
+priv fn View.chosen_on(
+    v: View, screen: view.native.Screen, paper: paint.Canvas, from: u64, to: u64
+) -> Option<(paint.Canvas, paint.Rect)> {
     let parts = [r.shared(v.seen) for r in v.rects(from, to) if r.meets(v.seen)]
     let pictures: Vec<paint.Rect> = []
     let out = paint.Canvas.new()
@@ -36,7 +46,7 @@ priv fn View.picture_of_text(
     for mark in paper.marks {
         match mark {
             .Text(t) => for r in parts { out.repeat_part(paper, t, r) }
-            .Picture(one) => if v.has_between(screen, one.at, from, to) {
+            .Picture(one) => if one.at.meets(v.seen) && v.has_between(screen, one.at, from, to) {
                 out.repeat(paper, mark)
                 pictures.push(one.at)
             }
@@ -64,7 +74,8 @@ priv fn all_in(painted: paint.Canvas, box: paint.Rect, seen: paint.Rect) -> pain
         let is_in = match mark {
             .Fill(f) => room.shared(f.at) == f.at
             .Shadow(s) => room.shared(s.at) == s.at
-            .Picture(p) => room.shared(p.at) == p.at
+            // Some are there before anybody sees them, see `Brush.put_ahead`.
+            .Picture(p) => room.shared(p.at) == p.at && p.at.meets(seen)
             .Text(t) => room.holds(t.x, t.baseline)
             .Clip(_) | .End => true
             .Spot(_) => false

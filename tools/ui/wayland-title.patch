@@ -1,9 +1,9 @@
 diff --git a/ui/linux/gt_page_title.h b/ui/linux/gt_page_title.h
 new file mode 100644
-index 0000000..75e5a42
+index 0000000..da000f2
 --- /dev/null
 +++ b/ui/linux/gt_page_title.h
-@@ -0,0 +1,181 @@
+@@ -0,0 +1,183 @@
 +// GT Page: a title with its buttons, and edges to pull, where the desktop leaves them to the program, as GNOME does under
 +// Wayland. libdecor draws them the way GNOME's own programs have them. It is there on most computers with that desktop, and is
 +// only loaded when it is needed: GNOME does all of this for a window of X11, so that is what the window is there, unless a
@@ -108,7 +108,8 @@ index 0000000..75e5a42
 +
 +// Whether the window gets its title from here. GTK, which draws it, only works on the program's first thread.
 +static bool gt_title_begin(LinuxShell *s) {
-+    if (s->is_panel || syscall(SYS_gettid) != getpid()) return false;
++    static bool has_refused; // GTK can't be loaded a second time then, and would end in a window that never comes.
++    if (has_refused || s->is_panel || syscall(SYS_gettid) != getpid()) return false;
 +    bool has_x11 = s->needs_desk || (s->xcb && !xcb_connection_has_error(s->xcb));
 +    if ((has_x11 && !gt_scale_is_between(s)) || !gt_decor_load()) return false;
 +    s->decor = gt_decor_new(s->wl_dpy, &gt_decor_hears);
@@ -116,6 +117,7 @@ index 0000000..75e5a42
 +        gt_decor_unref(s->decor);
 +        s->decor = NULL;
 +    }
++    has_refused = !s->decor;
 +    return s->decor != NULL;
 +}
 +static void gt_title_end(LinuxShell *s) {
@@ -123,9 +125,9 @@ index 0000000..75e5a42
 +    s->decor = NULL;
 +    s->screens_name = 0u;
 +}
-+// Lets it do what it has to between the turns of the window.
++// Lets it do what it has to between the turns of the window. It would wait for ever on a connection that has ended.
 +static void gt_title_turn(LinuxShell *s) {
-+    if (s->decor) (void)gt_decor_dispatch(s->decor, 0);
++    if (s->decor && wl_display_get_error(s->wl_dpy) == 0) (void)gt_decor_dispatch(s->decor, 0);
 +}
 +
 +// Says how large the window is, without the title, and that it has heard `to`, if the desktop has asked for something.
@@ -210,10 +212,10 @@ index 889a310..47de766 100644
  UI_LINUX_INTERNAL void     set_size(LinuxShell *s, uint32_t w, uint32_t h);
  UI_LINUX_INTERNAL void     shell_die(LinuxShell *s);
 diff --git a/ui/linux/wayland_linux.c b/ui/linux/wayland_linux.c
-index f6c0825..266e7a7 100644
+index 9d158ca..d5a758a 100644
 --- a/ui/linux/wayland_linux.c
 +++ b/ui/linux/wayland_linux.c
-@@ -704,7 +704,8 @@ static void toplevel_min_size(LinuxShell *s) {
+@@ -710,7 +710,8 @@ static void toplevel_min_size(LinuxShell *s) {
      float ui_sc = ui_scale_of(s);
      int32_t mw = s->min_w_pt > 0.0f ? (int32_t)lroundf(s->min_w_pt * ui_sc) : 0;
      int32_t mh = s->min_h_pt > 0.0f ? (int32_t)lroundf(s->min_h_pt * ui_sc) : 0;
@@ -223,7 +225,7 @@ index f6c0825..266e7a7 100644
  }
  
  UI_LINUX_INTERNAL void sync_wayland_min_size(LinuxShell *s) {
-@@ -879,6 +880,7 @@ static void ptr_leave(void *d, struct wl_pointer *p, uint32_t ser, struct wl_sur
+@@ -885,6 +886,7 @@ static void ptr_leave(void *d, struct wl_pointer *p, uint32_t ser, struct wl_sur
  static void ptr_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fixed_t y) {
      (void)p; (void)t;
      LinuxShell *s = d;
@@ -231,15 +233,15 @@ index f6c0825..266e7a7 100644
      double us = (double)ui_scale_of(s);
      s->ptr_x = wl_fixed_to_double(x) / us;
      s->ptr_y = wl_fixed_to_double(y) / us;
-@@ -901,6 +903,7 @@ static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t,
+@@ -907,6 +909,7 @@ static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t,
      if (wayland_button_code(button, &btn)) {
          bool pressed = state == WL_POINTER_BUTTON_STATE_PRESSED;
          uint8_t bit = (uint8_t)(1u << btn);
 +        if (!s->ptr_inside && !(s->ptr_buttons & bit)) return; // GT Page: on the title
          if (pressed) s->ptr_buttons |= bit; else s->ptr_buttons &= (uint8_t)~bit;
+         if (gt_clip_press && btn == UI_BUTTON_LEFT) gt_clip_press(s->wl_dpy, s->wl_surf, pressed ? ser : 0u); // GT Page
          push_point(s, pressed ? EV_DOWN : EV_UP, xkb_mods(s->xkb_st) | (btn << UI_BUTTON_SHIFT), s->ptr_x, s->ptr_y);
-     }
-@@ -922,7 +925,7 @@ static void ptr_frame(void *d, struct wl_pointer *p) {
+@@ -929,7 +932,7 @@ static void ptr_frame(void *d, struct wl_pointer *p) {
      s->axis_x = s->axis_y = 0.0;
      s->axis_discrete_x = s->axis_discrete_y = 0;
      s->axis_fine = s->axis_fingers = s->axis_stops = false;
@@ -248,7 +250,7 @@ index f6c0825..266e7a7 100644
      ui_linux_push(s, (HostEvent){
          .kind = EV_SCROLL, .mods = xkb_mods(s->xkb_st) | flags, .a = clamp_fp16(dx), .b = clamp_fp16(dy), .t_ns = mono_ns(),
      });
-@@ -1154,9 +1157,8 @@ static uint32_t wayland_points(const LinuxShell *s, uint32_t size) {
+@@ -1161,9 +1164,8 @@ static uint32_t wayland_points(const LinuxShell *s, uint32_t size) {
  }
  #include "gt_page_scale.h" // GT Page
  
@@ -260,7 +262,7 @@ index f6c0825..266e7a7 100644
      // Only a change is news: a configure sent before a fullscreen request repeats the old state.
      if (s->acked_full != s->pending_full) s->fullscreen = s->acked_full = s->pending_full;
      s->configured = true;
-@@ -1169,6 +1171,11 @@ static void surf_configure(void *d, struct xdg_surface *xs, uint32_t ser) {
+@@ -1176,6 +1178,11 @@ static void surf_configure(void *d, struct xdg_surface *xs, uint32_t ser) {
          }
      }
  }
@@ -272,7 +274,7 @@ index f6c0825..266e7a7 100644
  static const struct xdg_surface_listener surf_l = { .configure = surf_configure };
  
  #if UI_LINUX_HAS_TEXT_INPUT
-@@ -1401,6 +1408,7 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
+@@ -1408,6 +1415,7 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
      WaylandRegistry *state = d;
      LinuxShell *s = state->shell;
      if (gt_scale_bind(s, reg, name, iface)) return; // GT Page
@@ -280,7 +282,7 @@ index f6c0825..266e7a7 100644
      // Freeze role before s->wl_surf exists; Wayland forbids changing a surface's role.
      if (s->is_panel && !s->wl_surf && !state->manager && strcmp(iface, zwlr_layer_shell_v1_interface.name) == 0) {
          state->manager = wl_registry_bind(reg, name, &zwlr_layer_shell_v1_interface, ver < 4u ? ver : 4u);
-@@ -1492,6 +1500,7 @@ static void app_id_of(const char *title, char *out, size_t cap) {
+@@ -1499,6 +1507,7 @@ static void app_id_of(const char *title, char *out, size_t cap) {
  }
  
  static void destroy_toplevel(LinuxShell *s) {
@@ -288,7 +290,7 @@ index f6c0825..266e7a7 100644
      if (s->deco) { zxdg_toplevel_decoration_v1_destroy(s->deco); s->deco = NULL; }
      if (s->xdg_top) { xdg_toplevel_destroy(s->xdg_top); s->xdg_top = NULL; }
      if (s->xdg_surf) { xdg_surface_destroy(s->xdg_surf); s->xdg_surf = NULL; }
-@@ -1503,6 +1512,7 @@ static void destroy_toplevel(LinuxShell *s) {
+@@ -1510,6 +1519,7 @@ static void destroy_toplevel(LinuxShell *s) {
  
  // Gives the surface its xdg-shell window; the caller commits. On false, destroy_toplevel cleans up.
  static bool create_toplevel(LinuxShell *s, const char *app_id) {
@@ -296,7 +298,7 @@ index f6c0825..266e7a7 100644
      s->xdg_surf = xdg_wm_base_get_xdg_surface(s->xdg_base, s->wl_surf);
      if (!s->xdg_surf) return false;
      xdg_surface_add_listener(s->xdg_surf, &surf_l, s);
-@@ -1543,7 +1553,8 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
+@@ -1550,7 +1560,8 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
      }
      destroy_toplevel(s);
      wayland_drop_frame(s);
@@ -306,7 +308,7 @@ index f6c0825..266e7a7 100644
      if (s->wl_surf) { wl_surface_destroy(s->wl_surf); s->wl_surf = NULL; }
      release_wl_keyboard(s);
      release_wl_pointer(s);
-@@ -1590,7 +1601,10 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
+@@ -1597,7 +1608,10 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
      if (wl_registry_add_listener(s->wl_reg, &reg_l, reg) < 0) { free(reg); goto fail; }
      if (wl_display_roundtrip(s->wl_dpy) < 0 || wl_display_roundtrip(s->wl_dpy) < 0) goto fail;
      if (!s->wl_comp || (!reg->manager && !s->xdg_base)) goto fail;
@@ -318,7 +320,7 @@ index f6c0825..266e7a7 100644
      int32_t sc = 1;
      if (s->wl_comp_ver >= 3u) {
          for (uint32_t i = 0; i < s->out_n; i++) if (s->out_scale[i] > sc) sc = s->out_scale[i];
-@@ -1701,6 +1715,7 @@ UI_LINUX_INTERNAL bool wayland_wait(LinuxShell *s, uint64_t host, int timeout) {
+@@ -1708,6 +1722,7 @@ UI_LINUX_INTERNAL bool wayland_wait(LinuxShell *s, uint64_t host, int timeout) {
  }
  
  UI_LINUX_INTERNAL void wayland_dispatch_pending(LinuxShell *s) {
@@ -326,7 +328,7 @@ index f6c0825..266e7a7 100644
      if (wl_display_dispatch_pending(s->wl_dpy) < 0 ||
          !wl_clip_dispatch_src_pending(s) ||
          wl_display_get_error(s->wl_dpy) != 0) shell_die(s);
-@@ -1829,7 +1844,8 @@ fail:
+@@ -1836,7 +1851,8 @@ fail:
  
  UI_LINUX_INTERNAL void wayland_set_title(LinuxShell *s) {
      if (!s || !s->xdg_top) return;
