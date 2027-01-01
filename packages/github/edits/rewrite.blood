@@ -1,0 +1,127 @@
+/// Writing the edits of a draft into its file. Only the blocks that changed are written anew. All others stay as they were,
+/// down to the spaces and the ends of their lines.
+namespace github
+
+/// A file with the blocks that it has.
+priv struct Original {
+    path: str
+    /// The text without the byte order mark, which is `mark`.
+    mark: str
+    text: str
+    /// What its lines end with, or at least the first one.
+    newline: str
+    page: doc.Node
+    places: Vec<doc.markdown.Place>
+}
+priv fn Original.raw(o: Original, from: u64, to: u64) -> str { o.text[o.places[from].from..o.places[to - 1].to].clone() }
+
+/// The text of `original` with what `page` says now.
+priv fn rewrite(mut p: doc.Pool, page: doc.Node, path: str, original: str) -> str needs { std.sys.Clock } fails { Failure } {
+    let mark = if original.starts_with("\u{FEFF}") { "\u{FEFF}" } else { "" }
+    let text = original[mark.len()..].clone()
+    let file = read_page(mut p, path, text)?
+    let o = Original { path: path.clone(), newline: first_ending(text), mark, text, page: file.page, places: file.blocks }
+    if p.same_content(p.content(o.page), p.content(page)) { return original.clone() }
+    // The data of pictures is at the end, under numbers that go through the whole file.
+    if o.places.is_empty() || has_picture(p, page) { return o.with_edges(o.render(p, page)) }
+    let steps = steps_between(p.count(o.page), p.count(page)) { i, j => p.eq(p.child(o.page, i), p.child(page, j)) }
+    if steps is .Some(own) { o.with_edges(o.join(mut p, page, own)) } else { o.with_edges(o.render(p, page)) }
+}
+
+/// Puts the blocks that stay and the new ones together.
+priv fn Original.join(o: Original, mut p: doc.Pool, page: doc.Node, steps: [Step]) -> str {
+    let out = ""
+    // How many blocks of the file and of the draft are behind, and where the file goes on if the last block was its own.
+    let (old, new) = (0u64, 0u64)
+    let next: Option<u64> = .None
+    let at: u64 = 0
+    while at < steps.len() {
+        let step = steps[at]
+        at += 1
+        let first = old
+        if step.kind != .Added { old += step.count }
+        let blocks = step.count
+        if step.kind == .Removed {
+            if at == steps.len() || steps[at].kind != .Added { continue }
+            blocks = steps[at].count
+            at += 1
+        }
+        let from = new
+        new += blocks
+        let is_own = step.kind != .Added
+        if from > 0 {
+            let goes_on = is_own && next == .Some(first) && p.type_of(p.child(o.page, first)) == p.type_of(p.child(page, from))
+            if goes_on { out.push(o.text[o.places[first - 1].to..o.places[first].from]) } else { out.push(o.newline.repeat(2)) }
+        }
+        next = if is_own && p.type_of(p.child(o.page, old - 1)) == p.type_of(p.child(page, new - 1)) { .Some(old) } else { .None }
+        out.push(if step.kind == .Same { o.raw(first, old) } else { o.changed(mut p, page, first, old, from, new) })
+    }
+    out
+}
+/// The text of the draft's blocks from `from` to `to`, in the place of some of the file's.
+priv fn Original.changed(o: Original, mut p: doc.Pool, page: doc.Node, first: u64, last: u64, from: u64, to: u64) -> str {
+    if last == first + 1 && to == from + 1 && o.with_words(mut p, first, p.child(page, from)) is .Some(text) { return text }
+    let blocks: Vec<doc.Node> = [p.child(page, i) for i in from..to]
+    let part = p.node(.Doc(.Page), move blocks)
+    o.render(p, part)
+}
+
+/// Changes only the words of a block in which nothing else changed, so that a list keeps its bullets, for example. That
+/// counts only if it reads as what the draft says.
+priv fn Original.with_words(o: Original, mut p: doc.Pool, at: u64, block: doc.Node) -> Option<str> {
+    let old = p.child(o.page, at)
+    let pos = p.find_diff_start(p.content(old), p.content(block))?
+    if !p.same_markup(old, block) { return .None }
+    let (from, to) = (words_at(mut p, old, pos), words_at(mut p, block, pos))
+    let raw = o.raw(at, at + 1)
+    if from.is_empty() || to.is_empty() || from == to || to.contains("\n") { return .None }
+    let start = raw.find(from) ?? { return .None }
+    let text = "${raw[0..start]}$to${raw[start + from.len()..]}"
+    // A word with a brace in it, for example, needs a backslash in MDX.
+    let .Ok(now) = try read_page(mut p, o.path, text) else { return .None }
+    if p.count(now.page) == 1 && p.eq(p.child(now.page, 0), block) { .Some(text) } else { .None }
+}
+/// The whole text that a position in a block is in or beside.
+priv fn words_at(mut p: doc.Pool, block: doc.Node, pos: u64) -> str {
+    let n = p.node_at(block, pos) ?? p.resolve(block, pos).node_before(mut p) ?? { return "" }
+    p.text(n).clone()
+}
+
+priv fn Original.render(o: Original, p: doc.Pool, page: doc.Node) -> str {
+    let text = written(p, page, o.path)
+    if o.newline == "\n" { text } else { text.replace("\n", o.newline) }
+}
+/// Puts what comes before the first block of the file and after the last one around a text. Empty paragraphs at the ends of
+/// a draft aren't blocks in Markdown, so that the file would get longer each time otherwise.
+priv fn Original.with_edges(o: Original, text: str) -> str {
+    let (first, last) = if o.places.is_empty() { (0u64, 0u64) } else { (o.places[0].from, o.places[o.places.len() - 1].to) }
+    let end = std.num.min(last, text_end(o.text))
+    let start: u64 = 0
+    let stop = text_end(text)
+    while start < stop && is_ending(text.byte(start)) { start += 1 }
+    "${o.mark}${o.text[0..first]}${text[start..stop]}${o.text[end..]}"
+}
+
+/// Where a text ends without the ends of lines there.
+priv fn text_end(text: str) -> u64 {
+    let end = text.len()
+    while end > 0 && is_ending(text.byte(end - 1)) { end -= 1 }
+    end
+}
+priv fn is_ending(c: u8) -> bool { c == '\n' || c == '\r' }
+/// What the first line ends with.
+priv fn first_ending(text: str) -> str {
+    for i in 0..text.len() {
+        if text.byte(i) == '\n' { return "\n" }
+        if text.byte(i) == '\r' { return if chars.has_at(text, i, "\r\n") { "\r\n" } else { "\r" } }
+    }
+    "\n"
+}
+priv fn has_picture(p: doc.Pool, page: doc.Node) -> bool {
+    let found = false
+    p.descendants(page) { n, _, _, _ =>
+        if p.type_of(n) is .Image { found = true }
+        !found
+    }
+    found
+}

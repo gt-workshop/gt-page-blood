@@ -233,11 +233,11 @@ test('only a sound setting is read, and only for its account', () => {
   assert.ok(sound > 5000 && sound < 25000, `${sound} of 30000 were sound`);
 });
 
-/** Documents without what differs each time. Their content has tests of its own. */
+/** Documents without what differs each time. */
 const settled = (result) => {
   if (!result?.content) return result;
-  const { id, createdAt, updatedAt, content, ...rest } = result;
-  return { ...rest, is: 'document' };
+  const { id, createdAt, updatedAt, ...rest } = result;
+  return rest;
 };
 
 /** A person who does things in an order that a seed decides, and remembers what came of it. */
