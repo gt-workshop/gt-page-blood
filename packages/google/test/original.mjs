@@ -7,7 +7,9 @@ import { after } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { install } from './browser.mjs';
 
-const workspace = realpathSync(fileURLToPath(new URL('../../../apps/page/src/workspace', import.meta.url)));
+const workspace = realpathSync(
+  fileURLToPath(new URL('../../../apps/page/src/workspace', import.meta.url))
+);
 const { build } = createRequire(join(workspace, 'Workspace.tsx'))('esbuild');
 const dir = mkdtempSync(join(tmpdir(), 'google-screens-'));
 after(() => rmSync(dir, { recursive: true }));
@@ -70,16 +72,28 @@ export async function load(isApp) {
   const outfile = join(dir, `${isApp ? 'app' : 'website'}.mjs`);
   await build({
     outfile,
-    stdin: { contents: SCREENS, resolveDir: workspace, sourcefile: join(workspace, 'test.tsx'), loader: 'tsx' },
+    stdin: {
+      contents: SCREENS,
+      resolveDir: workspace,
+      sourcefile: join(workspace, 'test.tsx'),
+      loader: 'tsx',
+    },
     bundle: true,
     format: 'esm',
     platform: 'browser',
     jsx: 'automatic',
     logLevel: 'error',
-    loader: { '.css': 'empty', '.svg': 'dataurl', '.png': 'dataurl', '.webp': 'dataurl' },
+    loader: {
+      '.css': 'empty',
+      '.svg': 'dataurl',
+      '.png': 'dataurl',
+      '.webp': 'dataurl',
+    },
     define: {
       'process.env.NODE_ENV': '"production"',
-      'import.meta.env': JSON.stringify(isApp ? { GT_PAGE_DESKTOP: 'true' } : {}),
+      'import.meta.env': JSON.stringify(
+        isApp ? { GT_PAGE_DESKTOP: 'true' } : {}
+      ),
     },
   });
   location.origin = isApp ? 'gtpage://app' : 'http://localhost';

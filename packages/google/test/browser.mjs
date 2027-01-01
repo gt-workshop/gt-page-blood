@@ -28,17 +28,38 @@ class Target {
   #listeners = [];
   addEventListener(type, listener, options) {
     const { capture = options === true, once = false, signal } = options ?? {};
-    if (!listener || signal?.aborted || this.#listeners.some((own) => own.type === type && own.listener === listener && own.capture === capture)) return;
+    if (
+      !listener ||
+      signal?.aborted ||
+      this.#listeners.some(
+        (own) =>
+          own.type === type &&
+          own.listener === listener &&
+          own.capture === capture
+      )
+    )
+      return;
     this.#listeners.push({ type, listener, capture, once });
-    signal?.addEventListener('abort', () => this.removeEventListener(type, listener, { capture }), { once: true });
+    signal?.addEventListener(
+      'abort',
+      () => this.removeEventListener(type, listener, { capture }),
+      { once: true }
+    );
   }
   removeEventListener(type, listener, options) {
     const { capture = options === true } = options ?? {};
-    this.#listeners = this.#listeners.filter((own) => own.type !== type || own.listener !== listener || own.capture !== capture);
+    this.#listeners = this.#listeners.filter(
+      (own) =>
+        own.type !== type ||
+        own.listener !== listener ||
+        own.capture !== capture
+    );
   }
   #hear(event, capture) {
     event.currentTarget = this;
-    for (const own of this.#listeners.filter((one) => one.type === event.type && one.capture === capture)) {
+    for (const own of this.#listeners.filter(
+      (one) => one.type === event.type && one.capture === capture
+    )) {
       if (own.once) this.removeEventListener(own.type, own.listener, own);
       own.listener.call(this, event);
     }
@@ -50,9 +71,13 @@ class Target {
     event.target = this;
     const before = window.event;
     window.event = event;
-    for (const node of outside.toReversed()) if (!event.cancelBubble) node.#hear(event, true);
-    for (const capture of [true, false]) if (!event.cancelBubble) this.#hear(event, capture);
-    if (event.bubbles) for (const node of outside) if (!event.cancelBubble) node.#hear(event, false);
+    for (const node of outside.toReversed())
+      if (!event.cancelBubble) node.#hear(event, true);
+    for (const capture of [true, false])
+      if (!event.cancelBubble) this.#hear(event, capture);
+    if (event.bubbles)
+      for (const node of outside)
+        if (!event.cancelBubble) node.#hear(event, false);
     window.event = before;
     event.currentTarget = null;
     return !event.defaultPrevented;
@@ -91,12 +116,15 @@ class Node extends Target {
     return document.contains(this);
   }
   contains(other) {
-    for (let node = other; node; node = node.parentNode) if (node === this) return true;
+    for (let node = other; node; node = node.parentNode)
+      if (node === this) return true;
     return false;
   }
   insertBefore(child, before) {
     child.remove();
-    const at = before ? this.childNodes.indexOf(before) : this.childNodes.length;
+    const at = before
+      ? this.childNodes.indexOf(before)
+      : this.childNodes.length;
     if (at < 0) throw new Error('The next node is somewhere else');
     this.childNodes.splice(at, 0, child);
     child.parentNode = this;
@@ -106,13 +134,16 @@ class Node extends Target {
     return this.insertBefore(child, null);
   }
   removeChild(child) {
-    if (child.parentNode !== this) throw new Error('This node is somewhere else');
+    if (child.parentNode !== this)
+      throw new Error('This node is somewhere else');
     child.remove();
     return child;
   }
   remove() {
     if (!this.parentNode) return;
-    this.parentNode.childNodes = this.parentNode.childNodes.filter((node) => node !== this);
+    this.parentNode.childNodes = this.parentNode.childNodes.filter(
+      (node) => node !== this
+    );
     this.parentNode = null;
   }
   get textContent() {
@@ -162,8 +193,14 @@ class Style {
     delete this[name];
   }
   get text() {
-    const name = (key) => (key.startsWith('--') ? key : key.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase()));
-    return Object.entries(this).filter(([, value]) => value !== '').map(([key, value]) => `${name(key)}:${value}`).join(';');
+    const name = (key) =>
+      key.startsWith('--')
+        ? key
+        : key.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase());
+    return Object.entries(this)
+      .filter(([, value]) => value !== '')
+      .map(([key, value]) => `${name(key)}:${value}`)
+      .join(';');
   }
 }
 
@@ -173,7 +210,11 @@ class Element extends Node {
   #attributes = new Map();
   constructor(tag, namespaceURI = 'http://www.w3.org/1999/xhtml') {
     super();
-    Object.assign(this, { localName: tag, namespaceURI, nodeName: namespaceURI === SVG ? tag : tag.toUpperCase() });
+    Object.assign(this, {
+      localName: tag,
+      namespaceURI,
+      nodeName: namespaceURI === SVG ? tag : tag.toUpperCase(),
+    });
   }
   get tagName() {
     return this.nodeName;
@@ -199,17 +240,33 @@ class Element extends Node {
     return { contains: (name) => names.includes(name) };
   }
   get dataset() {
-    return new Proxy({}, { get: (_, name) => this.getAttribute('data-' + String(name).replace(/[A-Z]/g, (c) => '-' + c.toLowerCase())) ?? undefined });
+    return new Proxy(
+      {},
+      {
+        get: (_, name) =>
+          this.getAttribute(
+            'data-' +
+              String(name).replace(/[A-Z]/g, (c) => '-' + c.toLowerCase())
+          ) ?? undefined,
+      }
+    );
   }
   matches(selector) {
     return matches(this, selector);
   }
   closest(selector) {
-    for (let node = this; node?.nodeType === 1; node = node.parentNode) if (node.matches(selector)) return node;
+    for (let node = this; node?.nodeType === 1; node = node.parentNode)
+      if (node.matches(selector)) return node;
     return null;
   }
   get canFocus() {
-    return this.isConnected && !this.closest('[inert]') && (this.matches(':enabled') || this.hasAttribute('tabindex') || this.matches('a[href], summary, dialog'));
+    return (
+      this.isConnected &&
+      !this.closest('[inert]') &&
+      (this.matches(':enabled') ||
+        this.hasAttribute('tabindex') ||
+        this.matches('a[href], summary, dialog'))
+    );
   }
   focus() {
     const before = document.activeElement;
@@ -225,7 +282,14 @@ class Element extends Node {
   }
   click() {
     if (this.matches(':disabled')) return;
-    this.dispatchEvent(new Event('click', { bubbles: true, cancelable: true, detail: 1, button: 0 }));
+    this.dispatchEvent(
+      new Event('click', {
+        bubbles: true,
+        cancelable: true,
+        detail: 1,
+        button: 0,
+      })
+    );
   }
   /** How often it was scrolled into view. */
   scrolled = 0;
@@ -239,9 +303,15 @@ class Element extends Node {
   scrollTop = 0;
   get html() {
     const style = this.style.text;
-    const given = [...this.#attributes, ...(style ? [['style', style]] : []), ...this.more()];
+    const given = [
+      ...this.#attributes,
+      ...(style ? [['style', style]] : []),
+      ...this.more(),
+    ];
     const start = `<${this.localName}${given.map(([name, value]) => ` ${name}="${escape(String(value))}"`).join('')}>`;
-    return VOID.has(this.localName) ? start : `${start}${this.childNodes.map((node) => node.html).join('')}</${this.localName}>`;
+    return VOID.has(this.localName)
+      ? start
+      : `${start}${this.childNodes.map((node) => node.html).join('')}</${this.localName}>`;
   }
   /** What the markup says besides the attributes. */
   more() {
@@ -267,7 +337,13 @@ const attribute = (name, usual = '') => ({
     this.setAttribute(name, value);
   },
 });
-Object.defineProperties(Element.prototype, { autofocus: flag('autofocus'), disabled: flag('disabled'), hidden: flag('hidden'), id: attribute('id'), className: attribute('class') });
+Object.defineProperties(Element.prototype, {
+  autofocus: flag('autofocus'),
+  disabled: flag('disabled'),
+  hidden: flag('hidden'),
+  id: attribute('id'),
+  className: attribute('class'),
+});
 
 /** A field: what is in it isn't an attribute. */
 class Field extends Element {
@@ -282,7 +358,10 @@ class Field extends Element {
   }
   select() {}
 }
-Object.defineProperties(Field.prototype, { defaultValue: attribute('value'), name: attribute('name') });
+Object.defineProperties(Field.prototype, {
+  defaultValue: attribute('value'),
+  name: attribute('name'),
+});
 class Input extends Field {
   #checked;
   get checked() {
@@ -294,18 +373,26 @@ class Input extends Field {
   /** What a click does too. React doesn't see it, because it only watches the property. */
   #check(on) {
     this.#checked = on;
-    if (on && this.type === 'radio') for (const other of this.group) if (other !== this) other.#checked = false;
+    if (on && this.type === 'radio')
+      for (const other of this.group)
+        if (other !== this) other.#checked = false;
   }
   get group() {
-    return [...(this.closest('form') ?? document).elements()].filter((node) => node.type === 'radio' && node.name === this.name);
+    return [...(this.closest('form') ?? document).elements()].filter(
+      (node) => node.type === 'radio' && node.name === this.name
+    );
   }
   click() {
     if (this.matches(':disabled')) return;
-    if (this.type === 'radio' || this.type === 'checkbox') this.#check(this.type === 'radio' || !this.checked);
+    if (this.type === 'radio' || this.type === 'checkbox')
+      this.#check(this.type === 'radio' || !this.checked);
     super.click();
   }
 }
-Object.defineProperties(Input.prototype, { defaultChecked: flag('checked'), type: attribute('type', 'text') });
+Object.defineProperties(Input.prototype, {
+  defaultChecked: flag('checked'),
+  type: attribute('type', 'text'),
+});
 class TextArea extends Field {
   get defaultValue() {
     return this.textContent;
@@ -315,23 +402,39 @@ class TextArea extends Field {
   }
 }
 // React looks for these at the class of the element itself.
-for (const [Class, names] of [[Input, ['value', 'checked']], [TextArea, ['value']]])
+for (const [Class, names] of [
+  [Input, ['value', 'checked']],
+  [TextArea, ['value']],
+])
   for (const name of names) {
-    const own = Object.getOwnPropertyDescriptor(Class.prototype, name) ?? Object.getOwnPropertyDescriptor(Field.prototype, name);
-    Object.defineProperty(Class.prototype, name, { ...own, configurable: true });
+    const own =
+      Object.getOwnPropertyDescriptor(Class.prototype, name) ??
+      Object.getOwnPropertyDescriptor(Field.prototype, name);
+    Object.defineProperty(Class.prototype, name, {
+      ...own,
+      configurable: true,
+    });
   }
 
 class Button extends Element {
   click() {
     if (this.matches(':disabled')) return;
-    const event = new Event('click', { bubbles: true, cancelable: true, detail: 1, button: 0 });
-    if (this.dispatchEvent(event) && this.type === 'submit') this.closest('form')?.requestSubmit();
+    const event = new Event('click', {
+      bubbles: true,
+      cancelable: true,
+      detail: 1,
+      button: 0,
+    });
+    if (this.dispatchEvent(event) && this.type === 'submit')
+      this.closest('form')?.requestSubmit();
   }
 }
 Object.defineProperty(Button.prototype, 'type', attribute('type', 'submit'));
 class Form extends Element {
   requestSubmit() {
-    this.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    this.dispatchEvent(
+      new Event('submit', { bubbles: true, cancelable: true })
+    );
   }
 }
 /** A dialog. It gives back the focus when it closes, and says so a moment later. */
@@ -346,7 +449,11 @@ class Dialog extends Element {
     this.setAttribute('open', '');
     this.isModal = true;
     this.#before = document.activeElement;
-    (this.querySelector('[autofocus]') ?? [...this.elements()].find((node) => node.canFocus) ?? this).focus();
+    (
+      this.querySelector('[autofocus]') ??
+      [...this.elements()].find((node) => node.canFocus) ??
+      this
+    ).focus();
   }
   close() {
     if (!this.open) return;
@@ -358,7 +465,14 @@ class Dialog extends Element {
 }
 class Frame extends Element {}
 
-const CLASSES = { input: Input, textarea: TextArea, button: Button, form: Form, dialog: Dialog, iframe: Frame };
+const CLASSES = {
+  input: Input,
+  textarea: TextArea,
+  button: Button,
+  form: Form,
+  dialog: Dialog,
+  iframe: Frame,
+};
 class Document extends Node {
   nodeType = 9;
   nodeName = '#document';
@@ -379,9 +493,12 @@ class Document extends Node {
     return window;
   }
   get activeElement() {
-    return this.focused?.isConnected && !this.focused.matches(':disabled') ? this.focused : this.body;
+    return this.focused?.isConnected && !this.focused.matches(':disabled')
+      ? this.focused
+      : this.body;
   }
-  getElementById = (id) => this.elements().find((node) => node.id === id) ?? null;
+  getElementById = (id) =>
+    this.elements().find((node) => node.id === id) ?? null;
   createElement = (tag) => new (CLASSES[tag] ?? Element)(tag);
   createElementNS = (space, tag) => new Element(tag, space);
   createTextNode = (text) => new Text(text);
@@ -389,7 +506,12 @@ class Document extends Node {
 class Window extends Target {
   innerWidth = 1440;
   innerHeight = 900;
-  location = { origin: 'http://localhost', pathname: '/', search: '', hash: '' };
+  location = {
+    origin: 'http://localhost',
+    pathname: '/',
+    search: '',
+    hash: '',
+  };
   Node = Node;
   Element = Element;
   HTMLElement = Element;
@@ -398,7 +520,11 @@ class Window extends Target {
   HTMLButtonElement = Button;
   HTMLDialogElement = Dialog;
   HTMLIFrameElement = Frame;
-  matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  matchMedia = () => ({
+    matches: false,
+    addEventListener() {},
+    removeEventListener() {},
+  });
   getComputedStyle = () => ({ maxHeight: 'none' });
 }
 
@@ -407,19 +533,58 @@ export const document = new Document();
 window.document = document;
 /** Makes it the browser of everything that runs in this test. */
 export function install() {
-  const { Node, Element, HTMLElement, HTMLInputElement, HTMLTextAreaElement, HTMLButtonElement, HTMLDialogElement, HTMLIFrameElement } = window;
+  const {
+    Node,
+    Element,
+    HTMLElement,
+    HTMLInputElement,
+    HTMLTextAreaElement,
+    HTMLButtonElement,
+    HTMLDialogElement,
+    HTMLIFrameElement,
+  } = window;
   const { location, matchMedia, getComputedStyle } = window;
-  Object.assign(globalThis, { window, document, location, matchMedia, getComputedStyle });
-  Object.assign(globalThis, { Node, Element, HTMLElement, HTMLInputElement, HTMLTextAreaElement, HTMLButtonElement, HTMLDialogElement, HTMLIFrameElement });
+  Object.assign(globalThis, {
+    window,
+    document,
+    location,
+    matchMedia,
+    getComputedStyle,
+  });
+  Object.assign(globalThis, {
+    Node,
+    Element,
+    HTMLElement,
+    HTMLInputElement,
+    HTMLTextAreaElement,
+    HTMLButtonElement,
+    HTMLDialogElement,
+    HTMLIFrameElement,
+  });
 }
 /** Writes into a field, as a person does. */
 export function type(field, text) {
   // React keeps an eye on the property of the element, so the one of its class has to be set.
-  Object.getOwnPropertyDescriptor(field.constructor.prototype, 'value').set.call(field, text);
+  Object.getOwnPropertyDescriptor(
+    field.constructor.prototype,
+    'value'
+  ).set.call(field, text);
   field.dispatchEvent(new Event('input', { bubbles: true }));
 }
 /** Presses a key where the focus is. */
 export function press(key, more = {}) {
-  const event = new Event('keydown', { bubbles: true, cancelable: true, key, code: '', repeat: false, isComposing: false, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, ...more });
+  const event = new Event('keydown', {
+    bubbles: true,
+    cancelable: true,
+    key,
+    code: '',
+    repeat: false,
+    isComposing: false,
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey: false,
+    altKey: false,
+    ...more,
+  });
   return document.activeElement.dispatchEvent(event);
 }

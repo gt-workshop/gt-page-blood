@@ -37,8 +37,7 @@ if (process.argv[2] === '--measure') {
   // Keep the measurement workers free of the benchmark harness and corpus.
   process.chdir(fileURLToPath(new URL('../npm/grader/', import.meta.url)));
   const { loadDev } = await import('../npm/grader/benchmark/corpus.ts');
-  const { benchmark } =
-    await import('../npm/grader/benchmark/performance.ts');
+  const { benchmark } = await import('../npm/grader/benchmark/performance.ts');
   const { rows, hash } = loadDev();
   const metrics = benchmark(rows);
   const results = [10_000, 100_000, 500_000].map((words) =>

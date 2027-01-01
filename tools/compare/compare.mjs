@@ -82,22 +82,28 @@ const isForApp = scenes.some((scene) => scene.app);
 const app = isForApp && (await serveApp());
 const ours = options.same ? app : isForApp && (await serveOurs());
 const sides = [
-  { name: 'original', url: options.original, app },
+  {
+    name: 'original',
+    url: options.original,
+    start: 'pnpm original:build:web && pnpm original:preview',
+    app,
+  },
   {
     name: 'new',
     url: options.same ? options.original : options.new,
+    start: 'pnpm dev',
     app: ours,
   },
 ];
 const isForWeb = scenes.some((scene) => !scene.app);
-for (const { name, url } of isForWeb ? sides : []) {
+for (const { name, url, start } of isForWeb ? sides : []) {
   const isThere = await fetch(url).then(
     (response) => response.ok,
     () => false
   );
   if (!isThere) {
     console.error(
-      `Nothing answers at ${url}, where the ${name} version should be.`
+      `Nothing answers at ${url}, where the ${name} version should be. \`${start}\` starts it.`
     );
     process.exit(1);
   }
