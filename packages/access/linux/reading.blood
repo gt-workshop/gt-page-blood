@@ -1,0 +1,101 @@
+/// Answers questions about the text in something: letters, words and lines, the cursor, and what is selected.
+namespace access.linux
+
+fn Window.about_text(w: Window, of: Item, member: str, mut m: Message) -> Option<Reply> {
+    let t = w.writing(of)
+    .Some(match member {
+        "GetText" => {
+            let (from, to) = (m.whole(), m.whole())
+            says([.Words(t.between(from, to))])
+        }
+        "GetStringAtOffset" => {
+            let (at, unit) = (m.whole(), unit_by_size(m.count()))
+            w.says_unit(t, at, unit)
+        }
+        "GetTextAtOffset" => {
+            let (at, unit) = (m.whole(), unit_by_edge(m.count()))
+            w.says_unit(t, at, unit)
+        }
+        "GetTextBeforeOffset" | "GetTextAfterOffset" => {
+            let (at, unit) = (m.whole(), unit_by_edge(m.count()))
+            // Chrome only knows the letters on both sides.
+            if !(unit is .Some(.Character)) || at < 0 || at > t.size() { return .Some(says_nothing()) }
+            w.says_unit(t, if member == "GetTextBeforeOffset" { at - 1 } else { at + 1 }, unit)
+        }
+        "GetCharacterAtOffset" => {
+            let at = t.byte(std.num.max(m.whole(), 0))
+            says([.Whole(if at < t.text.len() { chars.at(t.text, at).to_i32() } else { 0 })])
+        }
+        "GetCharacterExtents" => {
+            let at = std.num.clamp(m.whole(), -1, t.size())
+            w.says_place(t, at, at + 1, from_number(m.count()))
+        }
+        "GetRangeExtents" => {
+            let (from, to) = (m.whole(), m.whole())
+            w.says_place(t, from, if to < 0 { t.size() } else { to }, from_number(m.count()))
+        }
+        "GetOffsetAtPoint" => {
+            let (x, y) = (m.whole().to_f64(), m.whole().to_f64())
+            let start = w.counted(paint.rect(0.0, 0.0, 0.0, 0.0), of, from_number(m.count()))
+            says([.Whole(w.character_at(t, x - start.x, y - start.y))])
+        }
+        "GetBoundedRanges" => says([.NoRanges])
+        "GetAttributes" | "GetAttributeRun" => w.says_looks(t, m.whole())
+        "GetAttributeValue" => {
+            let (at, name) = (m.whole(), m.words())
+            says([.Words(if at < 0 || at > t.size() { "" } else { w.look(t, t.byte(at)).facts.find(name) })])
+        }
+        "GetDefaultAttributes" | "GetDefaultAttributeSet" => says([.Facts(w.letters_of(of))])
+        _ => return w.about_selection(t, member, mut m)
+    })
+}
+
+/// What a text says to somebody who asks for a part that isn't there.
+priv fn says_nothing() -> Reply { says([.Words(""), .Whole(-1), .Whole(-1)]) }
+priv fn Window.says_unit(w: Window, t: Writing, at: i32, unit: Option<Unit>) -> Reply {
+    let .Some(size) = unit else { return says_nothing() }
+    if at < 0 || at >= t.size() { return says_nothing() }
+    let (from, to) = w.around_byte(t, t.byte(at), size)
+    says([.Words(t.text[from..to].clone()), .Whole(t.before(from)), .Whole(t.before(to))])
+}
+priv fn Window.says_looks(w: Window, t: Writing, at: i32) -> Reply {
+    if at < 0 || at > t.size() { return says([.Facts(.{}), .Whole(-1), .Whole(-1)]) }
+    let look = w.look(t, t.byte(at))
+    says([.Facts(look.facts), .Whole(t.before(look.from)), .Whole(t.before(look.to))])
+}
+priv fn Window.says_place(w: Window, t: Writing, from: i32, to: i32, start: From) -> Reply {
+    let place = w.place_of(t, from, to)
+    // What isn't anywhere is there from wherever somebody counts.
+    let r = if place.w == 0.0 && place.h == 0.0 { place } else { w.counted(place, t.of, start) }
+    says([.Whole(r.x.to_i32()), .Whole(r.y.to_i32()), .Whole(r.w.to_i32()), .Whole(r.h.to_i32())])
+}
+
+/// The cursor and the selection. There is never more than one of them.
+priv fn Window.about_selection(w: Window, t: Writing, member: str, mut m: Message) -> Option<Reply> {
+    let now = w.selected_characters(t)
+    .Some(match member {
+        "GetNSelections" => says([.Whole(if now is .Some(_) { 1 } else { 0 })])
+        "GetSelection" => {
+            let (from, to) = if m.whole() == 0 { now ?? (0i32, 0i32) } else { (0i32, 0i32) }
+            says([.Whole(from), .Whole(to)])
+        }
+        "SetCaretOffset" => {
+            let at = m.whole()
+            let to = if at < 0 || at > t.size() { t.size() } else { at }
+            Reply { values: [.Flag(true)], wishes: w.selecting(t, to, to) }
+        }
+        "AddSelection" => w.selects(t, 0, m.whole(), m.whole())
+        "SetSelection" => w.selects(t, m.whole(), m.whole(), m.whole())
+        "RemoveSelection" => {
+            if m.whole() != 0 { return .Some(says([.Flag(false)])) }
+            let at = w.cursor(t)
+            Reply { values: [.Flag(true)], wishes: if at < 0 { [] } else { w.selecting(t, at, at) } }
+        }
+        "ScrollSubstringTo" | "ScrollSubstringToPoint" => w.reveals(t.of)
+        _ => return .None
+    })
+}
+priv fn Window.selects(w: Window, t: Writing, number: i32, from: i32, to: i32) -> Reply {
+    if number != 0 || from < 0 || to < 0 || from > t.size() || to > t.size() { return says([.Flag(false)]) }
+    Reply { values: [.Flag(true)], wishes: w.selecting(t, from, to) }
+}

@@ -70,7 +70,7 @@ The folder has a Git commit for Blood's own version and for each patch that went
 
 ## Screen readers on Windows and Linux
 
-Only the Mac has somebody who answers them, `packages/access/native/mac`. On the other two a screen reader finds a window with nothing in it. This is what they would need. None of it is a patch of `ui`.
+The Mac has somebody who answers them, `packages/access/native/mac`, and so has Linux, `packages/access/native/linux`. On Windows a screen reader finds a window with nothing in it. This is what it would need. None of it is a patch of `ui`.
 
 What a window has for a screen reader is known on every system: `access`, `access.live`, `access.texts`, `access.seen` and `access.doc` know what each thing is, what it is called and holds, where its lines, words and letters are, what is selected, and what has changed since the last time. `access.mac` says that in the words of the Mac, and `access.native` passes it on. So each system needs a package like `access.mac`, and the functions of `access/native/other/access.c`. They ask `gt_access_asked` for one thing at a time, and get JSON. What somebody wants to be done comes out of `Link.wishes`, and the loop of the window already does it.
 
@@ -83,16 +83,8 @@ What a window has for a screen reader is known on every system: `access`, `acces
 - The events are those for the focus, for properties, for the structure, `Text_TextChanged`, `Text_TextSelectionChanged`, `LiveRegionChanged`, and `UiaRaiseNotificationEvent` for what is announced.
 - What Chrome gives for each element there is in its `ui/accessibility/platform/ax_platform_node_win.cc`, and in `ax_platform_node_textrangeprovider_win.cc` for texts.
 
-**Linux** asks through AT-SPI, on D-Bus.
+**Linux** asks through AT-SPI, on a D-Bus of its own. `packages/access/linux` answers in the words in which Chrome does there, and reads and writes the messages itself. `packages/access/native/linux` joins that bus once the desktop says that somebody needs it, and carries them. What `ui` has for this (`linux/a11y_linux.c`) stays switched off with `UI_LINUX_A11Y_ENABLED`: it sends a few signals in a form that nobody reads, and has no objects that somebody could ask.
 
-- What `ui` has (`linux/a11y_linux.c`) is switched off with `UI_LINUX_A11Y_ENABLED`. It sends a few signals on the session's bus, in a form that nobody reads, and has no objects that somebody could ask.
-- `org.a11y.Bus.GetAddress` on the session's bus tells where the bus for this is. `IsEnabled` and `ScreenReaderEnabled` of `org.a11y.Status` say whether anybody wants to know something, so nothing has to happen before.
-- Then the app registers with `org.a11y.atspi.Socket.Embed`, and has an object for each thing with the interfaces `Accessible` and `Component`. Some have `Action`, `Value`, `Text`, `EditableText`, `Selection`, `Table`, `TableCell`, `Hypertext`, `Hyperlink` or `Document` too. `Cache` gives all of them at once.
-- The signals are those of `org.a11y.atspi.Event.Object`, such as `StateChanged`, `TextChanged`, `TextCaretMoved`, `TextSelectionChanged`, `ChildrenChanged`, `PropertyChange` and `Announcement`.
-- `Window.watch_fd` of `ui` wakes the loop when something comes in, so the answers can come from the thread of the window.
-- Nobody knows where a window is on a screen with Wayland. Places can only be told within the window there.
-- What Chrome gives is in its `ui/accessibility/platform/ax_platform_node_auralinux.cc`. GTK 4 talks to the bus without another library, in `gtk/a11y`.
-
-Both can be checked as the Mac is: the program asks its own window for everything, and that is compared with what Chrome gives for the same page on that system. `packages/access/native/trial` does it on the Mac.
+Windows can be checked as the Mac is: the program asks its own window for everything, and that is compared with what Chrome gives for the same page on that system. `packages/access/native/trial` does it on the Mac.
 
 Blood and `ui` are under the [MIT license](https://github.com/anomalyco/blood/blob/main/LICENSE).
