@@ -1,0 +1,91 @@
+/// Somebody who edits a page with lists, tables and components in each other, at random. After each edit, what is saved has to
+/// be the whole page, and what is known of it has to follow from that.
+namespace library
+
+priv const WORDS: [str; 6] = ["snow ", "\"ridge\" ", "two\nlines", "é 😀", "{a}", " "]
+
+priv fn random_block(mut p: doc.Pool, mut r: std.rand.Rng, levels: u64) -> doc.Node {
+    if levels == 0 || r.below(5) < 2 { return random_line(mut p, mut r) }
+    let count = 1 + r.below(3)
+    let inside: Vec<doc.Node> = [random_block(mut p, mut r, levels - 1) for _ in 0..count]
+    match r.below(4) {
+        0 => p.node(.Blockquote, move inside)
+        1 => random_component(mut p, mut r, move inside)
+        2 => list_of_two(mut p, move inside)
+        _ => table_of_three(mut p, move inside)
+    }
+}
+priv fn random_line(mut p: doc.Pool, mut r: std.rand.Rng) -> doc.Node {
+    let words: Vec<doc.Node> = if r.below(6) == 0 { [] } else { [p.words(WORDS[r.below(6)])] }
+    match r.below(8) {
+        0 => p.node(.Title, move words)
+        1 => p.node(.Heading { level: 2 }, move words)
+        2 => p.node(.HorizontalRule, [])
+        _ => p.node(.Paragraph, move words)
+    }
+}
+priv fn random_component(mut p: doc.Pool, mut r: std.rand.Rng, move inside: Vec<doc.Node>) -> doc.Node {
+    let element = match r.below(3) {
+        0 => doc.Element { name: "details", open: "<a>", close: "</a>" }
+        1 => doc.Element { name: "details", open: "<a b={1}>", close: "</a>" }
+        _ => doc.Element { name: "Card", open: "<a>", close: "</a>" }
+    }
+    p.node(.MdxComponent(element), move inside)
+}
+/// A list with the same item twice.
+priv fn list_of_two(mut p: doc.Pool, move inside: Vec<doc.Node>) -> doc.Node {
+    let item = p.node(.ListItem, move inside)
+    p.node(.BulletList, [item, item])
+}
+/// Three rows, of which the first is also the last.
+priv fn table_of_three(mut p: doc.Pool, move inside: Vec<doc.Node>) -> doc.Node {
+    let cell = p.node(.GoogleCell { colspan: 1.0, rowspan: 1.0 }, move inside)
+    let wide = p.node(.GoogleRow, [cell, cell])
+    let short = p.node(.GoogleRow, [cell])
+    p.node(.GoogleTable, [wide, short, wide])
+}
+/// The page after one more edit, or the same one when it isn't possible.
+priv fn edited(mut p: doc.Pool, mut r: std.rand.Rng, page: doc.Node) -> doc.Node {
+    let tr = doc.State.new(p, page).tr()
+    let size = p.content(page).size()
+    let from = r.below(size + 1)
+    let to = std.num.min(size, from + r.below(if r.below(6) == 0 { size } else { 12 }))
+    if !p.is_edge(page, from) || !p.is_edge(page, to) { return page }
+    let block = random_block(mut p, mut r, 2)
+    let _ = match r.below(6) {
+        0 => try tr.delete(mut p, from, to)
+        1 => try tr.delete_range(mut p, from, to)
+        2 => try tr.split(mut p, from, 1 + r.below(2))
+        3 => try tr.replace_range_with(mut p, from, to, block)
+        _ => try tr.insert_text_at(mut p, WORDS[r.below(6)], from, to)
+    }
+    tr.doc
+}
+/// The same value, put together from what it says of its parts.
+priv fn again(v: json.Value) -> json.Value {
+    if v.is_list() { return json.list([again(item) for item in v.items()]) }
+    if !v.is_object() { return v.clone() }
+    let o = json.object()
+    for (key, value) in v.entries() { o.put(key, again(value)) }
+    o.done()
+}
+
+test "what is saved after any edit is the whole page" (seed: u64) {
+    let (p, r, reader) = (doc.Pool.new(), std.rand.seeded(seed), Reader.new())
+    let e = Entry.of(Document { id: "a", title: "", import_format: .Some(.Md), content: blank_page(), created_at: 0.0, updated_at: 0.0 })
+    let blocks = [random_block(mut p, mut r, 3) for _ in 0..1 + r.below(5)]
+    let pages: Vec<doc.Node> = [p.node(.Doc { format: .Page }, move blocks)]
+    for step in 0..60u32 {
+        // Now and then it is the page as it was some time ago, or somebody else has changed the document.
+        let last = if r.below(8) == 0 { r.below(pages.len()) } else { pages.len() - 1 }
+        let page = edited(mut p, mut r, pages[last])
+        if r.below(10) == 0 { e.change({ mut d => if step % 2 == 0 { d.title = "$step" } else { d.write(blank_page()) } }) }
+        reader.follow(p, page, mut e)
+        pages.push(page)
+        let .Some(own) = e.body else { assert false }
+        let saved = own.content.write()
+        std.test.assert_eq("seed $seed, step $step", saved, p.to_json(page).write())
+        std.test.assert_eq("its parts, seed $seed, step $step", again(own.content).write(), saved)
+        std.test.assert_eq("what it says, seed $seed, step $step", e.facts, Facts.of(e.document, json.parse(saved)?))
+    }
+}

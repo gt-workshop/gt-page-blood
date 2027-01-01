@@ -1,0 +1,78 @@
+/// Cells: what a `mut` borrow of a value that JavaScript copies becomes, such as a number, a text or a small struct. Who
+/// gets one reads and writes its `v`. A variable that is lent lives in an object of its own, `{ v: 0 }`, and that is lent.
+/// A field is lent as `$.slot(o, "name")`. Only what is left needs a cell made of two functions, `$.ref`.
+namespace blood.js
+
+/// Gives the cells that `lend` wrote their cheapest form. This comes first, while every variable is where the source has it.
+pub fn settle_cells(mut root: Js) {
+    let lent: Vec<u32> = []
+    find_lent(root, mut lent)
+    if lent.len() > 0 {
+        let others: Vec<u32> = []
+        named_by_others(root, mut others)
+        for id in lent { if !others.contains(id) { let _ = box_up(mut root, id, root.mentions(id)) } }
+    }
+    lend_slots(mut root)
+}
+
+/// What a cell made of two functions reads, the statement that writes it, and the variable that has the new value there.
+priv fn cell_of(n: Js) -> Option<(Js, Js, u32)> {
+    if !(n.op is .Call) || n.kids.len() != 3 || !(n.kids[0].op is .Rt) || n.kids[0].text != "ref" { return .None }
+    let get = n.kids[1].kids[1].kids[0].kids[0].clone()
+    let put = n.kids[2].kids[1].kids[0].clone()
+    .Some((get, put, n.kids[2].kids[0].kids[0].id))
+}
+/// The variable that a cell is all of.
+priv fn lends_whole(n: Js) -> Option<u32> {
+    let .Some((get, put, value)) = cell_of(n) else { return .None }
+    if get.op is .Var && put == js_set(get.id, js_var(value)) { .Some(get.id) } else { .None }
+}
+priv fn find_lent(n: Js, mut out: Vec<u32>) {
+    if lends_whole(n) is .Some(id) && !out.contains(id) { out.push(id) }
+    for k in n.kids { find_lent(k, mut out) }
+}
+/// The variables that get a value from something else than an assignment.
+priv fn named_by_others(n: Js, mut out: Vec<u32>) {
+    if n.op is .Catch { out.push(n.id) }
+    if n.op is .For | .ForOf | .Unpack { out.append_move(js_named_in(n.kids[0])) }
+    for k in n.kids { named_by_others(k, mut out) }
+}
+
+priv fn in_box(move x: Js) -> Js { js_node(.Obj, [js_named(.Field, "v", [x])]) }
+/// Keeps the variable `id` in an object for as long as it lives. `n` has all the `count` places that name it.
+priv fn box_up(mut n: Js, id: u32, count: u64) -> bool {
+    for k in mut n.kids { if k.mentions(id) == count { if box_up(mut k, id, count) { return true }; break } }
+    if n.op is .Arrow && n.kids[0].names(id) {
+        open_up(mut n.kids[1], id)
+        n.kids[1].kids.insert(0, js_set(id, in_box(js_var(id)))) ?? ()
+        return true
+    }
+    if !(n.op is .Seq) { return false }
+    let first = for i in 0..n.kids.len() { if n.kids[i].names(id) { break i } } else { return false }
+    let starts = n.kids[first].op is .Set && n.kids[first].id == id && !n.kids[first].kids[0].names(id)
+    for i in first..n.kids.len() { if i > first || !starts { open_up(mut n.kids[i], id) } }
+    if starts {
+        let value = std.mem.take(mut n.kids[first].kids[0])
+        n.kids[first].kids[0] = in_box(value)
+    } else { n.kids.insert(first, js_set(id, in_box(js_lit("undefined")))) ?? () }
+    true
+}
+/// Reads and writes a variable in its box, and lends the box.
+priv fn open_up(mut n: Js, id: u32) {
+    if lends_whole(n) is .Some(lent) && lent == id { n = Js { op: .Var, id, at: n.at }; return }
+    for k in mut n.kids { open_up(mut k, id) }
+    if n.id != id { return }
+    if n.op is .Var { n = Js { op: .Get, text: "v", kids: [js_var(id)], at: n.at } }
+    else if n.op is .Set { n = Js { op: .Assign, kids: [js_named(.Get, "v", [js_var(id)]), std.mem.take(mut n.kids[0])], at: n.at } }
+}
+
+/// Lends a field or an element by the object it is in and its name there. Nobody else can reach it while it is lent.
+priv fn lend_slots(mut n: Js) {
+    for k in mut n.kids { lend_slots(mut k) }
+    let .Some((get, put, value)) = cell_of(n) else { return }
+    if !(get.op is .Get || get.op is .At && get.text.is_empty()) || put != js_node(.Assign, [get.clone(), js_var(value)]) { return }
+    let key = if get.op is .Get { js_text(get.text) } else { get.kids[1].clone() }
+    let at = n.at
+    n = js_rt("slot", [get.kids[0].clone(), key])
+    n.at = at
+}

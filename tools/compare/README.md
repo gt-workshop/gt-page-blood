@@ -68,6 +68,8 @@ random › 4711 › press Enter
 
 `pnpm compare:app "random 4711"` plays that scene again, as long as nobody changes what scenes are made of. What it finds deserves a scene of its own in [scenes](scenes) or a test of the package. A difference has to be there with a little more time between the steps as well: when a color has faded one frame later than in the original, nobody sees it. The documents and steps are made in [random.mjs](random.mjs).
 
+Chance finds some things again and again that nobody has to mend, such as a text that jumps in the original. They stand in [known.mjs](known.mjs), with the reason, and count as “on purpose”.
+
 ## In the engines of Safari and Firefox
 
 All scenes play in Chrome, because only there a tool can stop the clock. In the other two engines, somebody does things by chance in both versions side by side, while time goes by as it does for people:
@@ -93,6 +95,7 @@ Every pixel, the elements with their classes and attributes, the accessibility t
 ### What differs on purpose
 
 - **Parts that load later.** The original has most commands from the start, and loads each dialog when somebody asks for it. The new version shows its first screen sooner, and loads in one piece right after it whatever isn't needed to go on typing. So a dialog opens even if the connection is gone by then, where the original says that it didn't load. Only who loses the connection in the moment in between reads something like that in the new version: the same words in the place of a dialog, and for other commands, such as copying as MDX, a line at the bottom. Once the connection is back, “Try again” opens the dialog, and the line goes away by itself. [missing-parts.mjs](scenes/missing-parts.mjs) plays all of this.
+- **The first words.** Somebody who was never here can write in the new version before its program is there: its HTML has a blank page for them, and the program takes over what is on it. In the original they see the frame alone until then, and every key is lost. Only typing works that early. Whatever else somebody can do waits for the program in both versions, and so does everybody who was here before. [opening.mjs](scenes/opening.mjs) plays both.
 - **Single scenes** say why with `differs`, and each run ends with a list of them.
 
 ## Writing a scene
@@ -114,7 +117,7 @@ Scenes are in [scenes](scenes), in one file for each part of the app. A file say
 ```
 
 - **Before it opens.** `size: [1280, 800]`, `phone: true`, `theme: 'dark'`, `media: { forcedColors: 'active' }`, `system: 'windows'`, `address: '/?safe=1'`, and `stored` with `documents`, `versions`, `rules` and `settings`, in the form in which the original keeps them. [documents.mjs](documents.mjs) makes documents: `few()` for scenes that are about something else, and `mixed()` with some of everything. `stored: { space: 120_000 }` leaves room for that many bytes. Its `raw` and `session` are texts that the browser keeps under their full names, for good and for the tab, such as the editor of somebody's own that [editor.mjs](editor.mjs) makes. `stored` can also be a function, which only runs when its scene is played. `installers: true` is a server that has the app for every computer.
-- **Steps** find things by role and name, as a person does. All of them are in [person.mjs](person.mjs), also those for fingers, the wheel, dragging, files, input methods and a lost connection. `{ in: ['dialog', 'Rename document'] }` says where to look if two things have the same name, and `{ in: ['frame', 'Custom editor'] }` looks into the frame of a saved editor. [programs.mjs](programs.mjs) has what other programs copy, for `paste`.
+- **Steps** find things by role and name, as a person does. All of them are in [person.mjs](person.mjs), also those for fingers, the wheel, dragging, files, input methods, a lost connection and a visit to another program. `{ in: ['dialog', 'Rename document'] }` says where to look if two things have the same name, and `{ in: ['frame', 'Custom editor'] }` looks into the frame of a saved editor. [programs.mjs](programs.mjs) has what other programs copy, for `paste`.
 - **Time.** The clock of the page stands still. After a step one second passes, in order and without waiting for it: timers, frames and animations that are due run one after the other, and each waits until the page is calm. `{ time: 0 }` shows what is there right after a step, and `wait(5000)` lets more time pass. `sleep(600_000)` closes the computer for ten minutes: when it wakes up, everything that was due happens at once. A page that is loaded again goes on at the time at which the one before it stopped. Only the list of a native select opens without its fade, because the browser keeps that animation to itself. Animations that never end don't move, because how far they are only says how old their element is.
 - **Chance.** Random numbers are the same each time, and random ids are numbered.
 - **On purpose.** `differs: 'why'` is for a scene in which the new version is meant to be another one, for example because the original breaks there. It doesn't count as a difference, and each run ends with the reasons. `--full` shows how it differs, and a run says so when it doesn't any more. `without: '.stats-slot'` leaves out only some elements, and the scene says why.
@@ -150,10 +153,14 @@ GT Page in a native window has no browser in it: our own code finds the place of
 - **Places.** Only what somebody can see counts: texts, controls, pictures, and boxes with a background, a border or a shadow. If everything in a box has moved by the same amount, it's one line that names the box.
 - **Pixels.** Letters and smoothed edges are never the same to the last bit, so only what somebody could see counts. [native/pictures.mjs](native/pictures.mjs) has the limits.
 - **Messages.** Chrome draws the message beside a field with a mistake outside of the page. What it says is compared, and neither picture has it.
+- **Copies.** What somebody has copied before a moment is compared too: the plain text letter for letter, and the HTML by what comes of it in an empty page, because Chrome writes all styles around a copied part into it, in words of its own. [native/copied.mjs](native/copied.mjs) has what counts there, and a moment that differs keeps both as text.
 - **On purpose.** `native: { differs: 'why' }` in a scene is for one that is meant to look different in the window, and `native: { without: '.class' }` leaves elements with that class out. What [noise.mjs](noise.mjs) has for a large library counts here too.
 - **Another way there.** `native` can also have anything else of a scene that has to be different in the app, such as `native: { system: undefined }` or a `play` of its own. With `byLink(scene)` of [google.mjs](google.mjs), a scene that begins with the address of a Google document begins with its pasted link there.
 - **Around the page.** Chrome has a toolbar of its own, to which Tab goes after the last thing of a page. An app has none, and Electron goes straight on with the first thing, so here Tab does that in Chrome too.
-- **Only in a browser.** Scenes about a phone, a saved editor, an address, parts of the program that load later, forced colors or Google's own windows are left out, and so are those that say why with `native: { needs: 'why' }`. `--list` has all the reasons.
+- **Contrast themes.** With `media: { forcedColors: 'active' }` Chrome has one of two fixed themes, the one for dark pages if the scene also says `colorScheme: 'dark'`. The window gets the same colors, see [contrast.blood](../../packages/page/native/trial/contrast.blood). [contrast.mjs](scenes/contrast.mjs) has scenes about that, and `--contrast dark` plays all others with such a theme too.
+- **Only in a browser.** Scenes about a phone, a saved editor, an address, parts of the program that load later or Google's own windows are left out, and so are those that say why with `native: { needs: 'why' }`. `--list` has all the reasons.
+
+`--random 20` plays scenes that chance makes up here too, and `"random 4711"` plays that one again, as above. What somebody does in them depends on what is in the page, so the original plays first. Each click, key and drag is noted there, with its points and with how far everything was scrolled, and the window does the same again: see [native/random.mjs](native/random.mjs).
 
 It only works on a Mac so far. The first run builds [the program](../../packages/page/native/trial) and plays everything in Chrome, which takes some minutes. What Chrome showed is kept, as above.
 
@@ -162,6 +169,9 @@ Four of GitHub's Macs play all of it at once, for a branch that you have pushed,
 ```sh
 gh workflow run compare-native.yml --ref BRANCH                            # all that a window can play
 gh workflow run compare-native.yml --ref BRANCH -f scenes="sidebar looks"  # those that have one of these words
+gh workflow run compare-native.yml --ref BRANCH -f scale=1                 # as on an ordinary screen
+gh workflow run compare-native.yml --ref BRANCH -f scale=1.25              # as with 125% on Windows
+gh workflow run compare-native.yml --ref BRANCH -f contrast=dark           # as with a contrast theme on Windows
 ```
 
 The page of the run has the table, what differs most often, and a link to the pictures. For each thing that differs, “Only this” says in how many moments there is nothing else, so these would look the same without it. “Hardly differ” counts the moments in which everything is at its place and fewer than 100 pixels are different, which nobody would notice. They still count as different. As long as much still differs, that alone doesn't make a run fail: it does when scenes weren't played, or when the program ended by itself.
@@ -176,6 +186,10 @@ The world outside is the same as in scenes of the app: the same servers with the
 | `--program PATH --resources DIR`         | Plays with a program that is there already, and the files that it reads |
 | `--build`, `--built`                     | Only builds what a run needs, or takes what is there already            |
 | `--part 2/4`                             | Plays only the second quarter of the scenes                             |
+| `--scale 1`                              | Draws so many pixels for each point instead of two, see below           |
+| `--contrast dark`                        | Plays all of it with this contrast theme, or with the `light` one       |
+
+A Mac's own display has two pixels to a point, and most others have one. Windows can show everything larger, which makes 1.25 or 1.5 of it. Zooming in twice in the app's View menu makes 1.2 times as many, so 2.4 on a Mac. Most things are the same at each scale, but lines and letters are on other pixels, and what is rounded to whole pixels can have another size.
 
 Each run keeps what it found in `results.json`, and [native/together.mjs](native/together.mjs) makes one report of several. [native/window.mjs](native/window.mjs) talks to the window. Anybody else can do that too: each order is a line of JSON, and [player.blood](../../packages/page/native/trial/player.blood) lists them.
 
@@ -193,7 +207,7 @@ Measures both versions in the same browser, one after the other, and says what e
 [`pnpm bench:app`](../bench/README.md) measures in the way of the original's own benchmark, with limits that ours has to keep. This tool says what is behind such a number: how long the processor worked, what went through the line, and how both grow with a document.
 
 - **Times** are what somebody sees on the clock, so other programs on the machine make them longer. **Work** is the time in which the processor really worked for the page, which is steadier. Both versions take turns, so a busy machine is as busy for one as for the other.
-- **A visit** ends when the first letter that somebody types is there. A later one is the third with the same profile, so that the browser has kept what it compiled, and has a tab of its own. **A key** ends with the frame that shows its letter.
+- **A visit** ends when the first letter that somebody types is there. On a first one, that is in the HTML of the new version, before its program runs. A later one is the third with the same profile, so that the browser has kept what it compiled, and has a tab of its own. **A key** ends with the frame that shows its letter.
 - **The servers make no difference.** A small one in between serves both the way the website's host does: HTTP/2, brotli, and files that the browser keeps. Bytes are what then goes through the line.
 - **Memory** is what only the process of the page has, after it has been cleaned up.
 

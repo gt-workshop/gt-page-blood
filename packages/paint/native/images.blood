@@ -12,9 +12,13 @@ struct Images {
     clock: u64 = 0
 }
 
-/// A picture in one size, in pixels, turned by so many steps. Instead of its colors it can have only its shape, in white.
+/// A picture in one size, in pixels, turned by so many steps.
 @derive(Copy, Eq, Hash)
-struct Shown { picture: u32, width: u32, height: u32, turn: u32, is_shade: bool }
+struct Shown { picture: u32, width: u32, height: u32, turn: u32, colors: Colors }
+/// The colors that a picture is kept in: its own, only white for its shape, or its own with another one that shines through
+/// all of it. Then `seen` says how much is left of its own, from 0 to 255.
+@derive(Copy, Eq, Hash)
+enum Colors { Own, White, Mixed { red: u8, green: u8, blue: u8, seen: u8 } }
 priv fn Shown.pixels(s: Shown) -> u64 { s.width.to_u64() * s.height.to_u64() }
 @derive(Copy)
 struct There { id: ui.ImageId, used: u64, is_solid: bool }
@@ -29,22 +33,22 @@ priv const MOST_PIXELS: u64 = 32 << 20
 /// A turned picture is painted again for each of these steps.
 const STEPS: f64 = 120.0
 
-/// The picture of a mark, or only its shape. It is painted or read when it isn't there yet.
+/// The picture of a mark in some colors. It is painted or read when it isn't there yet.
 fn Window.image(
-    mut w: Window, pictures: paint.Pictures, p: paint.Picture, is_shade: bool = false
+    mut w: Window, pictures: paint.Pictures, p: paint.Picture, colors: Colors = .Own
 ) -> Option<Image> needs { ui.WindowHost, std.sys.Fs } {
     w.read(pictures, p.picture)
-    let (at, part) = if w.size_of(p.picture) is .Some((width, height)) { fitted(p, width, height, w.scale) } else { (p.at, ALL_OF_IT) }
+    let (at, part) = if w.size_of(p.picture) is .Some((width, height)) { fitted(p, width, height, w.scale) } else { (p.rest ?? p.at, ALL_OF_IT) }
     let key = Shown {
         picture: p.picture
         width: (at.w / part.w * w.scale + 0.5).to_u32()
         height: (at.h / part.h * w.scale + 0.5).to_u32()
-        turn: steps(p.turn), is_shade
+        turn: steps(p.turn), colors
     }
     if key.width == 0 || key.height == 0 { return .None }
     let there = w.image_in(pictures, key)?
     let is_shape = if w.images.read.get_view(p.picture) is .Some(.Shapes(s)) { s.is_shape } else { false }
-    .Some(Image { id: there.id, is_shape, is_solid: there.is_solid, at, part })
+    .Some(Image { id: there.id, is_shape, is_solid: there.is_solid, at: p.now(at), part })
 }
 priv fn Window.image_in(mut w: Window, pictures: paint.Pictures, key: Shown) -> Option<There> needs { ui.WindowHost } {
     if w.images.there.lookup(key) is .Some(there) {
@@ -83,16 +87,22 @@ priv fn Window.make_room(mut w: Window, pixels: u64) needs { ui.WindowHost } {
 }
 
 priv const ALL_OF_IT: paint.Rect = paint.Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }
-/// Where a picture of this size goes, and the part of it that is seen there. As in Chrome, the whole picture is on whole pixels,
-/// also when something of it is cut off. Otherwise its pixels would be mixed with the ones beside them.
+/// Where a picture of this size goes when nothing makes it larger or smaller, and the part of it that is seen there. As in
+/// Chrome, the whole picture is on whole pixels, also when something of it is cut off. Otherwise its pixels would be mixed with
+/// the ones beside them.
 fn fitted(p: paint.Picture, width: f64, height: f64, scale: f64) -> (paint.Rect, paint.Rect) {
-    let (across, down) = (p.at.w / width, p.at.h / height)
+    let room = p.rest ?? p.at
     match p.fit {
-        .Fill => (p.at, ALL_OF_IT)
-        .Inside => (in_place(p.at, width, height, std.num.min(across, down), 0.5, 0.5).snapped(scale), ALL_OF_IT)
+        .Fill => (room, ALL_OF_IT)
+        // It is as large as the pixels in its place let it be, and in the middle of where that really is.
+        .Inside => {
+            let inside = room.snapped(scale)
+            let by = std.num.min(inside.w / width, inside.h / height)
+            (in_place(room, paint.snap(width * by, scale), paint.snap(height * by, scale), 1.0, 0.5, 0.5).snapped(scale), ALL_OF_IT)
+        }
         .Cover(x, y) => {
-            let whole = in_place(p.at, width, height, std.num.max(across, down), x, y).snapped(scale)
-            let at = p.at.snapped(scale).shared(whole)
+            let whole = in_place(room, width, height, std.num.max(room.w / width, room.h / height), x, y).snapped(scale)
+            let at = room.snapped(scale).shared(whole)
             (at, paint.rect((at.x - whole.x) / whole.w, (at.y - whole.y) / whole.h, at.w / whole.w, at.h / whole.h))
         }
     }

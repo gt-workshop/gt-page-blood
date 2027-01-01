@@ -63,8 +63,11 @@ class Lines {
         stops: [{ pos: from, x: rect.left }, stop],
       });
   }
-  /** What ends a line: the cursor can be before it. */
+  /** What ends a line: the cursor can be before it, which is the same place as the end of a text there. */
   addBreak(rect, pos, height, x = rect.left) {
+    const last = this.isOver ? undefined : this.lines.at(-1).runs.at(-1);
+    const end = last?.stops?.at(-1);
+    if (end?.pos === pos) end.x = x;
     this.add(
       { ...plain(rect), right: rect.left },
       { from: pos, to: pos, stops: [{ pos, x }] },

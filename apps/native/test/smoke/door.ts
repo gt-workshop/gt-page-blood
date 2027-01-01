@@ -18,6 +18,8 @@ import { HERE, programIn } from '../../build/program.ts';
 export const APP =
   process.env.APP ??
   join(dist, process.platform === 'darwin' ? `${NAME}.app` : `${NAME}-${HERE}`);
+/** What starts it. An AppImage starts the program in it, and goes by `PROGRAM=PATH`. */
+const PROGRAM = process.env.PROGRAM || programIn(APP);
 
 export const resourcesIn = (app: string) =>
   join(app, process.platform === 'darwin' ? 'Contents/Resources' : 'resources');
@@ -83,18 +85,17 @@ export async function say(folder: string, line: string) {
   return answer.endsWith('\n') ? answer.slice(0, -1) : undefined;
 }
 
-/** Starts an app that nobody sees. `ended` has its code. An AppImage starts the program in it: `PROGRAM=PATH`. */
+/** Starts an app that nobody sees, with these settings in its environment. `ended` has its code. */
 export function start(
   t: TestContext,
   folder: string,
-  app = APP,
-  args: string[] = []
+  path = PROGRAM,
+  settings: NodeJS.ProcessEnv = {}
 ) {
-  const program = spawn(
-    process.env.PROGRAM || programIn(app),
-    [`--user-data-dir=${folder}`, ...args],
-    { env: { ...process.env, GT_PAGE_AUTOMATION: '1' }, stdio: 'inherit' }
-  );
+  const program = spawn(path, [`--user-data-dir=${folder}`], {
+    env: { ...process.env, ...settings, GT_PAGE_AUTOMATION: '1' },
+    stdio: 'inherit',
+  });
   t.after(() => program.kill('SIGKILL'));
   const ended = once(program, 'exit').then(([code]) => code as number | null);
   return {

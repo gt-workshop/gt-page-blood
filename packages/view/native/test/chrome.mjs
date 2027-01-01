@@ -1,7 +1,7 @@
 // Plays sessions in Chrome with the same program in a page, and says what it shows after every step. See sessions.mjs for
 // what a session is.
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -35,18 +35,42 @@ function buildPage() {
   return built;
 }
 
-/** Opens Chrome as it is on a screen with two pixels to a CSS pixel, where scrolling isn't animated. */
-export async function openChrome() {
+const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+/**
+ * What starts a Chrome whose bars stay, as on every system but a Mac with a trackpad. That takes a setting as an argument,
+ * which counts for nobody else. Playwright refuses it, so a script adds it. Chrome also takes its value for an address, which
+ * it can't find then.
+ */
+function withBars() {
+  if (process.platform !== 'darwin') return { channel: 'chrome' };
+  const executablePath = join(buildPage(), 'chrome.sh');
+  writeFileSync(
+    executablePath,
+    `#!/bin/sh
+exec '${CHROME}' -AppleShowScrollBars Always '--host-resolver-rules=MAP * ~NOTFOUND' "$@"
+`,
+    { mode: 0o755 }
+  );
+  return { executablePath };
+}
+
+/**
+ * Opens Chrome as it is on a screen with two pixels to a CSS pixel, where scrolling isn't animated. It has no bars unless
+ * they should stay.
+ */
+export async function openChrome({ bars = false } = {}) {
   const dir = buildPage();
   const { chromium } = createRequire(join(root, 'apps/desktop/package.json'))(
     'playwright-core'
   );
   const browser = await chromium.launch({
-    channel: 'chrome',
+    // Playwright hides the bars by itself, and would take out the same argument of ours too.
+    ...(bars
+      ? { ...withBars(), ignoreDefaultArgs: ['--hide-scrollbars'] }
+      : { channel: 'chrome' }),
     args: [
       '--force-device-scale-factor=2',
       '--window-size=1200,1000',
-      '--hide-scrollbars',
       '--disable-smooth-scrolling',
     ],
   });
@@ -86,8 +110,10 @@ async function openPage(context) {
       const seen = [];
       const mouse = { x: 0, y: 0, clicks: 1, pressed: 0 };
       for (const step of session.steps) {
-        await act(page, devtools, step, mouse);
+        const isPicture = step.kind === 'picture';
+        if (!isPicture) await act(page, devtools, step, mouse);
         seen.push(await page.evaluate(look));
+        if (isPicture) seen.at(-1).picture = await takePicture(devtools);
         if (problems.length > 0)
           throw new Error(`The page failed: ${problems.join('; ')}`);
         if (!goesOn(seen.at(-1), seen.length - 1)) break;
@@ -106,6 +132,14 @@ const resize = (devtools, { width, height }) =>
     deviceScaleFactor: 0,
     mobile: false,
   });
+
+async function takePicture(devtools) {
+  const { data } = await devtools.send('Page.captureScreenshot', {
+    format: 'png',
+    optimizeForSpeed: true,
+  });
+  return Buffer.from(data, 'base64');
+}
 
 const point = (devtools, type, at, more) =>
   devtools.send('Input.dispatchMouseEvent', {
@@ -161,10 +195,13 @@ async function act(page, devtools, step, mouse) {
       const isThere = mouse.isHere && mouse.x === x && mouse.y === y;
       Object.assign(mouse, { x, y, isHere: true });
       const button = BUTTONS[step.button];
+      // No time passes here while a button is down, unless a session says so. After a while Chrome would drag what is selected.
+      if (!mouse.isDown) mouse.timestamp = Date.now() / 1000;
+      const { timestamp } = mouse;
       if (step.what === 'move')
         return point(devtools, 'mouseMoved', mouse, {
           modifiers,
-          ...(mouse.isDown ? { button: 'left', buttons: 1 } : {}),
+          ...(mouse.isDown ? { button: 'left', buttons: 1, timestamp } : {}),
         });
       if (step.what === 'down') mouse.clicks = step.clicks;
       mouse.isDown = step.what === 'down';
@@ -179,6 +216,7 @@ async function act(page, devtools, step, mouse) {
           buttons: mouse.isDown ? [1, 4, 2][step.button] : 0,
           clickCount: mouse.clicks,
           modifiers,
+          timestamp,
         }
       );
     }
@@ -189,12 +227,68 @@ async function act(page, devtools, step, mouse) {
       });
     case 'resize':
       return resize(devtools, step);
+    case 'edit':
+      return step.action === 'Copy'
+        ? copy(page, devtools, mouse)
+        : page.keyboard.press('Meta+a');
     case 'wait':
+      mouse.timestamp += step.ms / 1000;
       return page.waitForTimeout(step.ms);
     default:
       // A window without a screen is always the one in which people work.
       throw new Error(`Chrome can't play ${step.kind}`);
   }
+}
+
+/**
+ * Asks for what Chrome would copy, without touching a clipboard: whoever drags what is selected gets the same text. Nothing is
+ * known about it when nobody can begin to drag there.
+ */
+async function copy(page, devtools, mouse) {
+  const at = await page.evaluate(findSelected);
+  if (!at) return;
+  const timestamp = Date.now() / 1000;
+  const held = { button: 'left', buttons: 1, clickCount: 1 };
+  Object.assign(mouse, { x: at[0], y: at[1], isHere: false });
+  await point(devtools, 'mouseMoved', mouse, {});
+  await point(devtools, 'mousePressed', mouse, { ...held, timestamp });
+  for (const by of [3, 9])
+    await point(
+      devtools,
+      'mouseMoved',
+      { ...mouse, x: mouse.x + by },
+      { ...held, timestamp: timestamp + 0.5 + by / 100 }
+    );
+  await point(devtools, 'mouseReleased', mouse, {
+    ...held,
+    buttons: 0,
+    timestamp: timestamp + 1,
+  });
+}
+/** Runs in the page: where a selected letter is that somebody can drag, if anything is selected. */
+function findSelected() {
+  const all = getSelection();
+  window.copied = all.toString() === '' ? '' : null;
+  if (all.rangeCount === 0) return undefined;
+  const range = all.getRangeAt(0);
+  const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (texts.nextNode()) {
+    const node = texts.currentNode;
+    const around = node.parentElement;
+    if (!range.intersectsNode(node) || around.closest('button, label, a'))
+      continue;
+    const part = document.createRange();
+    part.setStart(node, node === range.startContainer ? range.startOffset : 0);
+    part.setEnd(
+      node,
+      node === range.endContainer ? range.endOffset : node.length
+    );
+    for (const { left, top, width, height } of part.getClientRects()) {
+      const at = [left + width / 4, top + height / 2];
+      if (width > 2 && document.elementFromPoint(...at) === around) return at;
+    }
+  }
+  return undefined;
 }
 
 /** Runs in the page: where the corner of an element is, or of the window, and how large that is. */
@@ -226,10 +320,18 @@ async function begin(css) {
   window.addEventListener('blur', ({ target }) => {
     if (target === window) window.isOut = true;
   });
+  // Nothing comes of dragging text or a link here, but it says what a copy of it would be.
+  window.addEventListener('dragstart', (event) => {
+    window.copied = event.dataTransfer.getData('text/plain');
+    if (!event.target.draggable || event.target.matches('a'))
+      event.preventDefault();
+  });
 }
 
 /** Runs in the page: what it shows once the next frames are there. */
 async function look() {
+  // Some events are tasks of their own, such as the one for a popover that has closed, and a frame can come before them.
+  await new Promise((done) => setTimeout(done));
   const frame = () => new Promise((done) => requestAnimationFrame(done));
   await frame();
   await frame();
@@ -238,6 +340,16 @@ async function look() {
     !e || e === document.body ? '' : e.id || (e.localName ?? '');
   const round = (n) => Math.round(n * 1000) / 1000;
   const focused = document.activeElement;
+  const isField = (e) =>
+    e?.localName === 'textarea' ||
+    (e?.localName === 'input' &&
+      !/^(checkbox|radio|range|file|hidden|button|submit|reset|color)$/.test(
+        e.type
+      ));
+  const saysAll = () =>
+    ![...document.querySelectorAll('input, select, textarea, [alt]')].some(
+      (e) => getSelection().containsNode(e, true)
+    );
   const log = window.log();
   const fields = [];
   const places = [];
@@ -252,13 +364,7 @@ async function look() {
       w: round(at.width),
       h: round(at.height),
     });
-    const isField =
-      e.localName === 'textarea' ||
-      (e.localName === 'input' &&
-        !/^(checkbox|radio|range|file|hidden|button|submit|reset|color)$/.test(
-          e.type
-        ));
-    if (isField)
+    if (isField(e))
       fields.push({
         id: e.id,
         text: e.value,
@@ -292,6 +398,14 @@ async function look() {
       .sort(),
     places,
     fields,
+    // What is selected on the page. A field says that by itself, and for the page that is a place without a length. Only a
+    // copy has what the controls say in between.
+    selected: getSelection().isCollapsed
+      ? ''
+      : saysAll()
+        ? String(getSelection())
+        : null,
+    copied: window.copied ?? null,
     scrolled,
     log: news,
   };

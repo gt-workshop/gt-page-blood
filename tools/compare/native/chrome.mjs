@@ -23,15 +23,15 @@ function goRound(page) {
 }
 
 /**
- * A browser that draws two pixels for each point, as a Mac's own display has them. When it only pretends to, which is
- * what Playwright makes of a scale, letters have other edges.
+ * A browser that draws so many pixels for each point, such as two, as a Mac's own display has them. When it only pretends
+ * to, which is what Playwright makes of a scale, letters have other edges.
  */
-export async function openBrowser() {
+export async function openBrowser(scale = 2) {
   const browser = await chromium.launch({
     headless: true,
     args: [
       '--disable-partial-raster',
-      '--force-device-scale-factor=2',
+      `--force-device-scale-factor=${scale}`,
       // Tabs as people have them in Chrome now. This browser is ahead of that, and its tabs go further.
       '--disable-blink-features=TabStopThresholdCh',
       '--host-resolver-rules=MAP localhost localhost, MAP * ~NOTFOUND',
@@ -45,6 +45,7 @@ export async function openBrowser() {
     context.newPage = async () => {
       const page = await newPage();
       const devtools = await context.newCDPSession(page);
+      await devtools.send('Animation.enable');
       const measure = ({ width, height }) =>
         devtools.send('Emulation.setDeviceMetricsOverride', {
           width,
@@ -67,11 +68,19 @@ export async function openBrowser() {
           optimizeForSpeed: true,
           ...(clip && { clip }),
         });
+      const hurry = (playbackRate) =>
+        devtools.send('Animation.setPlaybackRate', { playbackRate });
       page.takePicture = async () => {
+        const isMoving = await page.evaluate(creep, true);
+        if (isMoving) await hurry(1);
         await page.evaluate(drawAnew, true);
         await draw({ x: 0, y: 0, width: 1, height: 1, scale: 1 });
         await page.evaluate(drawAnew, false);
         const { data } = await draw();
+        if (isMoving) {
+          await hurry(0);
+          await page.evaluate(creep, false);
+        }
         return Buffer.from(data, 'base64');
       };
       return page;
@@ -79,6 +88,27 @@ export async function openBrowser() {
     return context;
   };
   return { browser, clipboard };
+}
+
+/**
+ * Runs in the page: lets all that moves there do so a millionth as fast, and says whether there is anything. After that
+ * it's where it was. What grows is drawn once, in its full size, and that picture is made smaller while it does. Only when
+ * it stands still Chrome draws its letters in the size of that moment, which nobody gets to see.
+ */
+function creep(isOn) {
+  if (isOn)
+    window.__creeping = document
+      .getAnimations()
+      .filter(({ playState }) => playState === 'running')
+      .map((animation) => {
+        const { playbackRate, currentTime } = animation;
+        animation.playbackRate = playbackRate / 1e6;
+        return { animation, playbackRate, currentTime };
+      });
+  else
+    for (const { animation, ...was } of window.__creeping)
+      Object.assign(animation, was);
+  return window.__creeping.length > 0;
 }
 
 /**
@@ -102,10 +132,27 @@ function takeMessage() {
   return noted.at(-1)?.match(/^hint at (?:".*"|undefined): (.*)$/s)?.[1];
 }
 
+/** Runs in the page: whether something was copied since somebody has asked this, which ../page/still.mjs notes. */
+function takeCopied() {
+  const { copied } = window.__still;
+  window.__still.copied = false;
+  return copied;
+}
+/** What was copied since the last capture, as texts by their type. */
+async function readCopied(page, clipboard) {
+  if (!(await page.evaluate(takeCopied))) return undefined;
+  const content = Object.fromEntries(await clipboard.read());
+  await page.bringToFront();
+  return content;
+}
+
 /** A scene as it is for a window: with what it says about that in `native`. */
 export const inWindow = (scene) => ({ ...scene, ...scene.native });
 
-/** Plays a scene. Gives its captures, each with a name, a picture and the places of everything, and why it ended early. */
+/**
+ * Plays a scene. Gives its captures, each with a name, a picture, the places of everything and what was copied, and why
+ * it ended early.
+ */
 export async function playInChrome(scene, app, opened) {
   const captures = [];
   const act = async (person) => {
@@ -116,6 +163,7 @@ export async function playInChrome(scene, app, opened) {
         picture: await person.page.takePicture(),
         places: await person.page.evaluate(read),
         message: await person.page.evaluate(takeMessage),
+        copied: await readCopied(person.page, opened.clipboard),
       });
     };
     if (scene.play) await scene.play({ ...person, capture });

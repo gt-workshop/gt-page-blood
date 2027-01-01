@@ -28,6 +28,10 @@ const PARTS = {
     says: 'tests of our scripts and tools',
     run: () => [pnpm('test:tools')],
   },
+  compiler: {
+    says: 'tests in Blood of our compiler to JavaScript',
+    run: () => [['tools/bloodjs/bloodjs', '--test']],
+  },
   unit: {
     says: 'tests in Blood, which run natively',
     run: (names) => [blood('test', ...names)],
@@ -80,7 +84,7 @@ if (unknown || values.list) {
   for (const [name, { says }] of Object.entries(PARTS)) {
     const names = namesFor(name);
     const which = names ? names.join(' ') : 'nothing to do';
-    console.log(`  ${name.padEnd(6)} ${says}${which && `: ${which}`}`);
+    console.log(`  ${name.padEnd(8)} ${says}${which && `: ${which}`}`);
   }
   process.exit(unknown ? 1 : 0);
 }
@@ -110,7 +114,7 @@ for (const name of wanted) {
     failed = name;
     break;
   }
-  took.push(`  ${name.padEnd(6)} ${clock(performance.now() - started)}`);
+  took.push(`  ${name.padEnd(8)} ${clock(performance.now() - started)}`);
 }
 
 console.log(['', ...took].join('\n'));

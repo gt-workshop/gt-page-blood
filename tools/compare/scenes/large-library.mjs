@@ -28,8 +28,8 @@ const stored = {
 };
 const note = (number) => ['button', `Note ${number} · GT Page document`];
 const more = (number) => ['button', `More actions for “Note ${number}”`];
-/** A point in the list that is never right between two rows. */
-const LIST = { x: 150, y: 396 };
+/** A point in the list that is never right between two rows. On a phone, the library has to be open for it. */
+const LIST = { x: 150, y: 396, in: ['navigation', 'Documents'] };
 /** Brings a note outside of folders into the middle of the list. Each row is 32 pixels high. */
 const show = (scroll, number) => scroll(LIST, 32 * (number - 6));
 
@@ -95,6 +95,22 @@ export const scenes = [
       await press('Home');
       await press('ArrowDown', { times: 2 });
       await capture('on a folder');
+    },
+  },
+  {
+    name: 'the keys go on from a document that somebody clicks',
+    stored,
+    async play({ scroll, click, press, capture }) {
+      await scroll(LIST, 32 * 88);
+      await click(...note(93));
+      await capture('in a folder');
+      await press('ArrowDown');
+      await capture('the next one in the folder');
+      await scroll(LIST, 32 * 30);
+      await click(...note(125));
+      await capture('where a group begins');
+      await press('ArrowUp');
+      await capture('the last one of the group before');
     },
   },
   {

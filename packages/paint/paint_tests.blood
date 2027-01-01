@@ -39,6 +39,18 @@ test "something is found on every pixel that it has a part of" {
     assert c.find(20.0, 15.0, 0.5) == .Some(8) && c.find(20.5, 15.0, 0.5) == .Some(7) && c.find(10.5, 10.5, 0.5) == .Some(7)
 }
 
+test "a round corner begins at the side of the pixel that is nearest to its middle" {
+    let c = Canvas.new()
+    c.spot(rect(10.0, 10.0, 30.0, 32.0), 7, .{ top_left: 7.0, top_right: 7.0, bottom_right: 7.0, bottom_left: 7.0 })
+    // What Chrome finds below the left edge, above the lower corner and the upper one, and at the right edge.
+    assert c.find(10.0, 37.5, 0.5) == .Some(7) && c.find(10.0, 38.0, 0.5) is .None
+    assert c.find(10.0, 14.0, 0.5) == .Some(7) && c.find(10.0, 13.5, 0.5) is .None
+    assert c.find(39.5, 37.5, 0.5) == .Some(7) && c.find(39.5, 38.0, 0.5) is .None
+    // Corners are where they are painted: this box is painted from 21.0 on.
+    c.spot(rect(20.8, 60.0, 30.0, 32.0), 8, .{ top_left: 7.0 })
+    assert c.find(20.5, 75.0, 0.5) == .Some(8) && c.find(20.4375, 75.0, 0.5) is .None
+}
+
 test "a border is part of the background's mark when all sides are alike" {
     let c = Canvas.new()
     let style = styles.Style {}
@@ -61,6 +73,17 @@ test "other borders are boxes of their own" {
     assert all == [rect(0.0, 0.0, 20.0, 1.0), rect(0.0, 8.5, 20.0, 1.5), rect(0.0, 1.0, 3.0, 7.5)]
     // With one pixel to a point, half a point is left out.
     assert lines_of(style.frame.border, 1.0).bottom == 1.0 && line_of(0.2, 1.0) == 1.0
+}
+
+test "a gradient goes up from the inner edge of the border" {
+    let c = Canvas.new()
+    let style = styles.Style {}
+    style.frame.border = styles.Edges<f64> { bottom: 1.5, ..same(0.0) }
+    style.paint.border_color = same_color(LINE)
+    let clear = styles.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+    style.paint.picture = .Gradient(styles.Gradient { stops: [styles.Stop { color: styles.WHITE, at: styles.px(6.0) }, styles.Stop { color: clear, at: styles.px(6.0) }] })
+    c.dress(rect(0.0, 0.0, 20.0, 10.0), style, 2.0)
+    assert [f.at for f in fills(c)] == [rect(0.0, 2.5, 20.0, 6.0), rect(0.0, 8.5, 20.0, 1.5)]
 }
 
 test "borders of different widths meet in a round corner" {
@@ -171,18 +194,32 @@ test "changes are applied from the inside out" {
     c.change(Change { seen: 0.5, behind: .Some(styles.WHITE) }) { mut c =>
         c.change(scaled(2.0, 10.0, 10.0)) { mut c =>
             c.fill(rect(10.0, 10.0, 5.0, 5.0), styles.BLACK, 1.0)
-            c.text("a", 11.0, 12.0, 6.0, 0, 13.0, LINE)
-            c.fill(rect(11.0, 11.0, 1.0, 1.0), styles.BLACK)
+            c.text("a", 11.0, 12.0, 6.0, 0, 1.0, styles.Color { a: 0.1, ..styles.WHITE })
+            c.fill(rect(11.0, 13.0, 1.0, 1.0), styles.WHITE)
         }
     }
     c.fill(rect(0.0, 0.0, 1.0, 1.0), styles.BLACK)
     let all = fills(c)
     assert all[0].at == rect(10.0, 10.0, 10.0, 10.0) && all[0].corners == round(2.0)
-    // What is behind it is seen through the first box. What is on that one has the color that comes of both.
-    assert all[0].color == styles.Color { a: 0.5, ..styles.BLACK }
-    assert all[1].color == styles.Color { r: 0.5, g: 0.5, b: 0.5 }
-    assert all[2].color == styles.BLACK
+    assert all[0].color == styles.Color { a: 0.5, ..styles.BLACK } && all[1].color == styles.WHITE && all[2].color == styles.BLACK
     assert c.marks[1] is .Text(t) && t.x == 12.0 && t.baseline == 14.0 && t.scale == 2.0 && t.color.a == 0.1
+}
+
+test "what becomes larger or smaller knows where it is at rest" {
+    let c = Canvas.new()
+    paint_letter_and_picture(mut c)
+    // What only moves it can come before that and after it.
+    c.change(moved(1.0, 2.0)) { mut c => c.change(scaled(0.5, 50.0, 0.0)) { mut c => c.change(scaled(0.5, 0.0, 0.0)) { mut c =>
+        c.change(moved(4.0, 0.0)) { mut c => paint_letter_and_picture(mut c) }
+    } } }
+    assert c.marks[0] is .Text(t) && t.rest is .None
+    assert c.marks[1] is .Picture(p) && p.rest is .None && p.now(rect(11.0, 20.0, 1.0, 1.0)) == rect(11.0, 20.0, 1.0, 1.0)
+    assert c.marks[2] is .Text(t) && t.scale == 0.25 && t.rest == .Some(rect(15.5, 22.75, 6.0, 0.0))
+    assert c.marks[3] is .Picture(p) && p.rest == .Some(rect(15.5, 22.0, 16.0, 16.0)) && p.now(rect(15.5, 22.0, 16.0, 16.0)) == p.at
+}
+priv fn paint_letter_and_picture(mut c: Canvas) {
+    c.text("a", 10.5, 20.75, 6.0, 0, 13.0, styles.BLACK)
+    c.add(.Picture(Picture { at: rect(10.5, 20.0, 16.0, 16.0), picture: 0 }))
 }
 
 test "the color that falls behind a picture fades with it" {
@@ -192,15 +229,13 @@ test "the color that falls behind a picture fades with it" {
     assert c.marks[0] is .Picture(p) && p.seen == 0.25 && p.behind.a == 0.25
 }
 
-test "a box without a color doesn't count as the first that is half seen" {
+test "the color behind everything shines through a picture that is half seen with what is below it" {
     let c = Canvas.new()
-    c.change(Change { seen: 0.5, behind: .Some(styles.WHITE) }) { mut c =>
-        c.fill(rect(0.0, 0.0, 9.0, 9.0), styles.CLEAR)
-        c.fill(rect(0.0, 0.0, 9.0, 9.0), styles.BLACK)
-        c.fill(rect(0.0, 0.0, 5.0, 5.0), styles.BLACK)
-    }
-    let all = fills(c)
-    assert all.len() == 2 && all[0].color == styles.Color { a: 0.5, ..styles.BLACK } && all[1].color.r == 0.5
+    let picture = Picture { at: rect(0.0, 0.0, 10.0, 10.0), picture: 0 }
+    c.change(Change { seen: 0.5, behind: .Some(styles.WHITE) }) { mut c => for _ in 0..2 { c.add(.Picture(picture.clone())) } }
+    // The first one lets through whatever is there.
+    assert c.marks[0] is .Picture(p) && p.seen == 0.5 && p.behind.a == 0.0
+    assert c.marks[1] is .Picture(p) && p.seen == 0.5 && p.behind == styles.WHITE
 }
 
 test "a mark of another canvas brings its words, its font and its picture" {

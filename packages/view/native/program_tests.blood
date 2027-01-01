@@ -24,6 +24,8 @@ struct Count {
     is_late: bool = false
     /// How many parts the program draws in the guest.
     parts: u64 = 0
+    /// How high the guest is.
+    height: f64 = 60.0
 }
 enum Msg {
     Say(str)
@@ -107,14 +109,14 @@ fn play_on(
     t.step()
     scene(mut t)
 }
-/// Goes one step without waiting, with a guest that is 60 points high and notes what it hears.
+/// Goes one step without waiting, with a guest that notes what it hears.
 fn Trial.step(mut t: Trial) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
     let others = t.program.step(0.0) { move ask, mut desk, mut screen => answer_as_guest(move ask, mut screen, mut desk) }
     for e in others { if e.kind == ui.engine.EV_KEY { t.left.push(e.a) } }
 }
 priv fn answer_as_guest(move ask: Ask<str>, mut screen: Screen, mut desk: Desk<Count, Msg, str>) -> Answer<str> {
     match move ask {
-        .Height { .. } => .Height(60.0)
+        .Height { .. } => .Height(desk.state.height)
         .Paint(place) => {
             screen.canvas.fill(place.at, styles.BLACK)
             .Done
@@ -132,7 +134,7 @@ priv fn answer_as_guest(move ask: Ask<str>, mut screen: Screen, mut desk: Desk<C
             }
             .Done
         }
-        .Awake | .Changed | .Drawing | .Find { .. } => .Done
+        .Awake | .Changed | .Drawing | .Settled | .Find { .. } => .Done
     }
 }
 priv fn words_for(input: Input) -> str {
@@ -141,6 +143,7 @@ priv fn words_for(input: Input) -> str {
         .Move(p) => "move ${p.x.to_u64()} ${p.y.to_u64()}"
         .Up(_) => "up"
         .Key(k) => "key ${k.key}"
+        .KeyBeside(k) => "beside ${k.key}"
         .Typed(text) => "typed $text"
         .Edit(action) => "edit $action"
         .Focus(is_on) => "focus $is_on"
@@ -293,6 +296,35 @@ test "what a guest puts into the state once everything is painted is shown at on
     }
 }
 
+test "what somebody sees stays where it is when a guest becomes higher or lower above that" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        play_on(".page { height: 40px; overflow: auto }", draw_page) { mut t =>
+            let page = t.program.screen.named("page")
+            t.program.screen.set_scroll(page, layout.Scroll { y: 20.0 })
+            t.turn_out(110.0, 50.0)
+            assert t.program.screen.scrolled(page).y == 70.0
+            // The end of what can be seen goes up as far, and so it only goes there once.
+            t.turn_out(80.0, -30.0)
+            assert t.program.screen.scrolled(page).y == 40.0
+            t.turn_out(50.0, -5.0)
+            assert t.program.screen.scrolled(page).y == 10.0
+        }?
+    }
+}
+priv fn draw_page(_: Count, mut v: view.View<Msg>) {
+    v.div("page") { mut v =>
+        v.name("page")
+        v.div("") { mut v => v.foreign() }
+    }
+}
+/// The guest finds out that it is so high, and how much of that is new above what can be seen.
+priv fn Trial.turn_out(mut t: Trial, height: f64, by: f64) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    t.program.desk.state.height = height
+    t.program.screen.shift(by)
+    t.program.screen.lay_out_again()
+    t.step()
+}
+
 test "the focus stays where it is when a guest brings parts that stand before it" {
     provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
         play { mut t =>
@@ -348,6 +380,11 @@ test "only one text of the window shows what is selected in it" {
 test "an app's Edit menu and its keys are for the guest, also while a button has the focus" {
     provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
         play { mut t =>
+            // Nothing is selected there yet.
+            t.click(10, 10)
+            let _ = t.heard_there()
+            t.tell(ui.engine.EV_KEY, 'c', 0, SHORTCUT)
+            assert t.heard_there() == ""
             t.click(10, 110)
             let _ = t.heard_there()
             t.tell(ui.engine.EV_KEY, 'x', 0, SHORTCUT)
@@ -424,6 +461,20 @@ test "the program hears of another size of the window" {
             t.tell(ui.engine.EV_RESIZE, 800 * 16, 600 * 16)
             assert t.said() == "800 x 600"
             assert t.program.screen.size().width == 800.0
+        }?
+    }
+}
+
+test "the window shows the same picture again when the system has lost it" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        play { mut t =>
+            let size = t.program.screen.size()
+            let again = ui.engine.HostEvent { kind: ui.engine.EV_RESIZE, mods: 0, a: (size.width * 16.0).to_i32(), b: (size.height * 16.0).to_i32(), t_ns: 0 }
+            assert t.program.screen.is_shown
+            assert t.program.screen.take(again)
+            assert !t.program.screen.is_shown
+            t.step()
+            assert t.program.screen.is_shown && t.said() == ""
         }?
     }
 }

@@ -13,12 +13,26 @@ pub fn Hands.erase<S: Places>(
         e = found
     }
     let (from, to) = (e.start().pos(), e.end().pos())
-    if from == to { return .Done }
+    // A component with no text goes as a whole.
+    if e.start() is .Ahead(inside) && p.count(p.resolve(d, inside).parent()) == 0 {
+        from = inside - 1
+        to = std.num.max(to, inside + 1)
+    }
+    if from == to {
+        // Only the controls of a component are between both. They come back, and the cursor is behind them unless it was in a text.
+        let stays = !e.is_range() || text_before(p, d, h.ends.head.pos()) is .Some(_)
+        return if stays { .Done } else { now.select(.Text { anchor: to, head: to }) }
+    }
     if !(by is .Character) {
         let text = p.text_between(d, from, to, doc.Gaps { blocks: "\n", leaves: "\n" })
+        // Chrome keeps nothing of a line break that it deletes as a word or as the rest of a line.
+        if is_cursor && !(by is .ParagraphEnd) && p.node_at(d, from) is .Some(n) && p.type_of(n) is .HardBreak { text = "" }
         h.killed = if adds { "${h.killed}$text" } else { text }
     }
     if is_cursor {
+        // Chrome remembers the place in the line while the cursor is in the same text.
+        let stays = is_in_text(p, d, from, to) || !way.is_back() && text_before(p, d, from) is .Some(_)
+        if stays { h.kept = h.ends.x }
         // A rule that comes next goes, and nothing else.
         if e.end() is .Before(pos) && p.node_at(d, pos) is .Some(n) && p.type_of(n) is .HorizontalRule {
             return without(mut p, now, pos, pos + 1, from)
@@ -31,9 +45,26 @@ pub fn Hands.erase<S: Places>(
             return without(mut p, now, start, end, to - (end - start))
         }
         if empty_around(p, d, to) is .Some((start, end)) && start >= from { return without(mut p, now, start, end, from) }
-        if is_in_text(p, d, from, to) { h.kept = h.ends.x }
+        if way.is_back() && !(by is .Character) {
+            let whole = with_components(p, d, Extent { from, to })
+            return erase_range(mut p, now, whole.from, whole.to)
+        }
     }
     erase_range(mut p, now, from, to)
+}
+/// A range that starts at a word or a line, together with each component that has nothing outside of it. Chrome starts in front
+/// of the controls then, and takes them along.
+priv fn with_components(p: doc.Pool, d: doc.Node, r: Extent) -> Extent {
+    let (from, to) = (r.from, r.to)
+    loop {
+        let (start, end) = (p.resolve(d, from), p.resolve(d, to))
+        let is_first = p.type_of(start.parent()) is .MdxSpan && from == start.start(start.depth) && to >= start.end(start.depth)
+        let is_last = p.type_of(end.parent()) is .MdxSpan && to == end.end(end.depth) && from <= end.before(end.depth)
+        if is_first { from = start.before(start.depth) } else if is_last { to = end.after(end.depth) } else if
+            child_before(p, start) is .Some(n) && p.type_of(n) is .MdxSpan && p.count(n) == 0 { from -= p.size(n) } else {
+            return Extent { from, to }
+        }
+    }
 }
 /// Whether a range is a part of one text, of which something stays.
 priv fn is_in_text(p: doc.Pool, d: doc.Node, from: u64, to: u64) -> bool {
@@ -75,10 +106,6 @@ priv fn erase_range(mut p: doc.Pool, now: Shown, from: u64, to: u64) -> Outcome 
         && if is_in_block { !changes_more(p, now.doc, from, to) } else { joins_blocks(p, now.doc, from, to) }
     let done = if is_backspace { try tr.delete_selection(mut p) } else { try delete(mut tr, mut p, from, to) }
     if done is .Err(_) { return .Done }
-    // The cursor is where something is gone, even if it was beside that on the other side of a component's controls.
-    if !is_backspace && tr.selection(p) != doc.Selection.cursor_at(from) && holds_text(p, tr.doc, from) {
-        tr.set_selection(doc.Selection.cursor_at(from))
-    }
     tr.scroll_into_view = true
     .Edit(move tr)
 }
@@ -101,8 +128,23 @@ priv fn joins_blocks(p: doc.Pool, d: doc.Node, from: u64, to: u64) -> bool {
 priv fn delete(mut tr: doc.Transaction, mut p: doc.Pool, from: u64, to: u64) -> () fails { doc.ReplaceError } {
     let (start, end) = (p.resolve(tr.doc, from), p.resolve(tr.doc, to))
     let marks: Option<doc.Marks> = if start.same_parent(end) { start.marks_across(mut p, end) } else { .None }
+    // What goes on into a component leaves the cursor in there if nothing comes before it. From a cursor at the start of the text
+    // there, nothing of that is deleted, and the cursor is in front of the component then.
+    let goes_in = !tr.selection(p).is_empty() || end.depth > start.depth && end.parent_offset > 0
     let is_all = change(mut tr, mut p, from, to, "")?
-    if is_all && marks is .Some(m) { tr.ensure_marks(mut p, m) }
+    if !is_all { return }
+    let now = tr.selection(p)
+    let is_inside = goes_in && now.is_empty() && is_in_first(p, tr.doc, now.head(), from)
+    if !is_inside && holds_text(p, tr.doc, from) {
+        let cursor = doc.Selection.cursor_at(settled(p, tr.doc, from))
+        if cursor != now { tr.set_selection(cursor) }
+    }
+    if marks is .Some(m) { tr.ensure_marks(mut p, m) }
+}
+/// Whether a position is in something at the start of a block, which starts at another position.
+priv fn is_in_first(p: doc.Pool, d: doc.Node, pos: u64, start: u64) -> bool {
+    let at = p.resolve(d, start)
+    at.parent_offset == 0 && p.resolve(d, pos).depth > at.depth
 }
 /// What is deleted from a cursor on.
 priv fn Hands.erased_by<S: Places>(h: Hands, mut s: S, p: doc.Pool, d: doc.Node, way: typing.Way, by: typing.Unit) -> Option<Ends> {

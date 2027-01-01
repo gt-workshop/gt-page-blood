@@ -9,17 +9,18 @@ import { addInstallers } from './installers.mjs';
 import { isFrom, Outside } from './outside.mjs';
 import { bridge } from './page/app.mjs';
 import { computer } from './page/computer.mjs';
+import { keyboard } from './page/keyboard.mjs';
 import { read } from './page/read.mjs';
 import { still } from './page/still.mjs';
 import { store } from './page/store.mjs';
 import { person } from './person.mjs';
 import { START, Time, Traffic } from './time.mjs';
 
-const PHONE = {
-  viewport: { width: 390, height: 844 },
-  isMobile: true,
-  hasTouch: true,
-};
+const TOUCH = { isMobile: true, hasTouch: true };
+/** How many pixels a device has to a point. With only one, letters get colored edges, which no phone shows. */
+const FINE = 2;
+/** The size of a phone. */
+const PHONE = [390, 844];
 const CHROME = 'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/161.0.0.0';
 /** What the browser says about its computer. Shortcuts and the download depend on it, not on who runs the scene. */
 const SYSTEMS = {
@@ -43,6 +44,12 @@ const SYSTEMS = {
     platform: 'iPhone',
     userAgent:
       'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1',
+  },
+  // An iPad says that it's a Mac.
+  ipad: {
+    platform: 'MacIntel',
+    userAgent:
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15',
   },
   android: {
     platform: 'Linux armv81',
@@ -81,8 +88,11 @@ export async function play(
 ) {
   const without = [left, scene.without].filter(Boolean).join(', ') || undefined;
   const origin = new URL(side.url).origin;
-  const { media = {}, size = [1280, 800] } = scene;
-  const system = SYSTEMS[scene.system ?? (scene.phone ? 'iphone' : 'mac')];
+  const { media = {}, device } = scene;
+  const size =
+    device?.size ?? scene.size ?? (scene.phone ? PHONE : [1280, 800]);
+  const system =
+    SYSTEMS[device?.system ?? scene.system ?? (scene.phone ? 'iphone' : 'mac')];
   const captures = [];
   /** What happened beside the page: messages, downloads and windows that were opened. */
   const log = [];
@@ -95,9 +105,8 @@ export async function play(
   async function make({ start = START, ...world }) {
     const context = await browser.newContext({
       viewport: { width: size[0], height: size[1] },
-      ...(scene.phone ? PHONE : {}),
-      ...(scene.size && { viewport: { width: size[0], height: size[1] } }),
-      deviceScaleFactor: scene.scale ?? 1,
+      ...((device || scene.phone) && TOUCH),
+      deviceScaleFactor: scene.scale ?? (device ? FINE : 1),
       locale: 'en-US',
       timezoneId: 'America/New_York',
       reducedMotion: media.reducedMotion,
@@ -114,6 +123,11 @@ export async function play(
     const outside = new Outside({ page, traffic, ...world });
     const { endless } = scene;
     await context.addInitScript(still, { start, seed: 1, without, endless });
+    if (device) {
+      await context.addInitScript(keyboard);
+      // What a scene looks for by itself may not be there on a small screen.
+      context.setDefaultTimeout(5000);
+    }
     await devtools.send('Emulation.setUserAgentOverride', system);
     await devtools.send('Animation.enable');
     // ./page/still.mjs moves animations on when time passes.
@@ -130,8 +144,9 @@ export async function play(
   }
 
   /** What a scene can do with a page. */
-  const actor = ({ page, devtools, outside, time }, address) => ({
-    ...person({
+  function actor({ page, devtools, outside, time }, address) {
+    const hasFinger = Boolean(device);
+    const steps = person({
       page,
       devtools,
       time,
@@ -139,25 +154,31 @@ export async function play(
       outside,
       log,
       isApple: /^(Mac|iP)/.test(system.platform),
-    }),
-    async capture(name = scene.name) {
-      await time.calm();
-      captures.push(
-        await capture({
-          name,
-          page,
-          devtools,
-          outside,
-          clipboard,
-          log,
-          downloads,
-          origin: address,
-          read,
-          without,
-        })
-      );
-    },
-  });
+      hasFinger,
+      isComposing: device?.system === 'android',
+    });
+    return {
+      ...steps,
+      async capture(name = scene.name) {
+        await steps.calm();
+        captures.push(
+          await capture({
+            name,
+            page,
+            devtools,
+            outside,
+            clipboard,
+            log,
+            downloads,
+            origin: address,
+            read,
+            without,
+            hasFinger,
+          })
+        );
+      },
+    };
+  }
 
   try {
     // The scene before this one may have left something.

@@ -4,11 +4,9 @@
 // - `details` that the program draws open stay closed once somebody has closed them.
 // - No element asks Tab to come earlier (`tabindex` above 0). None of our pages does, and after a press beside everything or
 //   in `details` Chrome has an order of its own for them.
-// - Home and End in a field first scroll what is around it.
-// - A radio button is a circle that somebody can only press inside. In Chrome its corners belong to it.
+// - `details` have no `tabindex`. With -1 Chrome goes past all that is in them.
 // - A dialog that the program leaves there after Escape closes with the next Escape in Chrome, and stays in the window.
 // - Where the program takes back what somebody writes, an element around the field hears that it is gone again.
-// - The program never selects what is in a field, which scrolls nothing in Chrome, and text areas show all of their text.
 import { randomFrom } from '../../../lines/native/test/paragraphs.mjs';
 import { ask, click, key, mouse, named, session, show } from './pages.mjs';
 
@@ -22,6 +20,8 @@ const CSS = `
   summary::before { display: none }
   details:not([open]) > :not(summary) { display: none }
   input, textarea { box-sizing: border-box }
+  /* As in ours, where nobody can press its corners. */
+  input[type='radio'] { border-radius: 50% }
   textarea { height: 90px }
   dialog { position: fixed; inset: 0; width: 320px; height: fit-content; max-width: none; max-height: 400px; box-sizing: border-box;
     margin: auto; margin-top: var(--dialog-top, auto); padding: 0; border: 1px solid #888; background: #fff; overflow: auto }
@@ -46,6 +46,8 @@ const MARKS = [
   [3, ['class', 'prevents']],
 ];
 const OFF = ['disabled', ''];
+/** More than a text area shows at once. */
+const LINES = 'one\ntwo\nthree\nfour\nfive\nsix\nseven';
 
 /** An element with its name, what is in it, and what it was given. */
 function element(r, page, depth) {
@@ -70,7 +72,7 @@ function element(r, page, depth) {
         }),
     ],
     [8, () => node('input', [['value', 'some words'], ...off()])],
-    [2, () => node('textarea', [['value', 'one\ntwo\nthree'], ...off()])],
+    [2, () => node('textarea', [['value', LINES], ...off()])],
     [3, () => node('input', [['type', 'checkbox'], ...off()], { hears: [] })],
     [
       3,
@@ -204,7 +206,9 @@ function change(r, page) {
       () => {
         const one = r.of(everything(shown.flat()));
         if (one.tag === 'label' || one.given[0]?.[1] === 'radio') return;
-        one.marks = one.marks.length > 0 ? [] : [r.mostly(MARKS)];
+        const fits = ([, [name]]) =>
+          one.tag !== 'details' || name !== 'tabindex';
+        one.marks = one.marks.length > 0 ? [] : [r.mostly(MARKS.filter(fits))];
       },
     ],
     [2, () => (page.isAsking = !page.isAsking && !page.menuAt)],
@@ -233,8 +237,13 @@ const KEYS = [
   [3, 'x'],
   [2, 'Backspace'],
   ...['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight'].map((k) => [2, k]),
-  ...['PageDown', 'PageUp', 'Meta+a'].map((k) => [1, k]),
+  ...['PageDown', 'PageUp', 'Home', 'End', 'Meta+a'].map((k) => [1, k]),
 ];
+
+const WANTS = ['Focus', 'Focus', 'FocusStill', 'Press'];
+/** Whether somebody can write there. */
+const isField = ({ tag, given }) =>
+  tag === 'textarea' || (tag === 'input' && given[0][0] === 'value');
 
 /** A page, and `length` things that happen to it. */
 export function walk(seed, length = 40) {
@@ -279,11 +288,12 @@ export function walk(seed, length = 40) {
       [60, hit],
       [16, press],
       [3, () => mouse('move', r.of(names()), 5, 5)],
+      [8, () => ask(r.of(WANTS), r.of(names()))],
       [
-        8,
+        2,
         () => {
-          const want = r.of(['Focus', 'Focus', 'FocusStill', 'Press']);
-          return ask(want, r.of(names()));
+          const fields = shown().filter(isField);
+          return fields.length > 0 ? ask('Select', r.of(fields).name) : [];
         },
       ],
       [

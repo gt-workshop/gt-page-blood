@@ -16,7 +16,12 @@ const content = (c) =>
   c.is(0.3)
     ? []
     : some(c, 1, () =>
-        longer(c, randomNode(c, c.is(0.7) ? 'paragraph' : 'bullet_list', 2))
+        longer(
+          c,
+          randomNode(c, c.is(0.7) ? 'paragraph' : 'bullet_list', 2),
+          false,
+          'mdx'
+        )
       );
 const file = (c, depth = 0) =>
   c.is(0.6 + depth * 0.2)

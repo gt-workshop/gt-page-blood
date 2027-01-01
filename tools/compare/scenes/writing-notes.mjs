@@ -1,4 +1,17 @@
-import { code, few, h, library, marked, p } from '../documents.mjs';
+import {
+  br,
+  bullets,
+  code,
+  few,
+  h,
+  library,
+  marked,
+  numbers,
+  p,
+  quote,
+  rule,
+  title,
+} from '../documents.mjs';
 
 export const covers = [
   'editor/WritingNotes.tsx',
@@ -225,6 +238,36 @@ export const scenes = [
       await capture('at the top');
       await scroll({ x: 500, y: 400 }, 3000);
       await capture('further down');
+    },
+  },
+  {
+    // There are more notes than lines, so each stands below the one before it. Where they are at the end depends on how high
+    // all the blocks are that nobody has seen on the way.
+    name: 'the end of a long document with blocks of every kind',
+    stored: {
+      documents: library({
+        title: 'Long',
+        content: [
+          title('Long'),
+          ...Array.from({ length: 15 }, (_, i) => [
+            h((i % 6) + 1, `Day ${i + 1}`),
+            p('It was very cold, and the letter was written quickly.'),
+            bullets('The boats moved slowly.', [
+              p('It was really cold.'),
+              numbers('Perhaps they stayed in.', 'Perhaps not.'),
+            ]),
+            quote(p('It was very cold, and the gate was closed slowly.')),
+            p('The river is calm.', br, 'The boats are old.', br, 'The end.'),
+            code('js', 'const boats = 2;\nconst rivers = 1;'),
+            rule,
+          ]).flat(),
+        ],
+      }),
+    },
+    async play({ clickText, press, capture }) {
+      await clickText('It was very cold');
+      await press('Mod+ArrowDown');
+      await capture('at its end');
     },
   },
   {

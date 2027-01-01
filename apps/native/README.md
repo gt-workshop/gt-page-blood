@@ -15,6 +15,8 @@ pnpm check app            # lint, types and the tests of everything in this fold
 
 They build the packages as they are in this checkout. With `ALONE=app.native` in front, only this package counts as it is now, and the others as they were committed.
 
+People sign in to GitHub with [GT Page's own GitHub App](../page/GITHUB.md#browser-sign-in-for-app-owners). `GT_PAGE_GITHUB_CLIENT_ID` takes another one by its public client ID, from the environment or from `apps/page/.env.local`.
+
 ## Secrets and builds
 
 An app that is packaged without a signature keeps its secrets in the keychain under **GT Page Local**, one from `pnpm dev` under **GT Page Dev**, and a release under **GT Page**. So nobody who works on the app is asked about the secrets of the one they use. Each of the three also has a folder of that name for its documents and settings, so none of them touches what another one keeps. macOS knows an unsigned app by the hash of its program, and asks again about its own secrets after each change of that.
@@ -29,11 +31,11 @@ An app that is packaged without a signature keeps its secrets in the keychain un
 | Linux x64          | `pnpm package:desktop --target=linux-x64`     | `GT-Page-Linux-x64.AppImage` and `GT-Page-Linux-x64.deb`     |
 | Linux ARM64        | `pnpm package:desktop --target=linux-arm64`   | `GT-Page-Linux-arm64.AppImage` and `GT-Page-Linux-arm64.deb` |
 
-A Mac builds the programs for both kinds of Macs and of Linux. For Linux it needs `brew install llvm lld`, and the first build downloads the libraries of Debian 12, which are the same on every computer: see [build/linux.ts](build/linux.ts).
+A Mac builds the programs for both kinds of Macs and of Linux. For Linux it needs `brew install llvm lld`, and the first build downloads the libraries of Debian 11, which are the same on every computer: see [build/linux.ts](build/linux.ts).
 
 The program for Windows has to be built on Windows, and the files beside it on one of the others, because our compiler to JavaScript makes some of them. `pnpm build:desktop --resources=FOLDER` writes those files, and `pnpm package:desktop --resources=FOLDER` takes them. `--program=PATH` packs a program that is there already, on any computer.
 
-The app needs macOS 14.4, or a Linux with glibc 2.35 and a driver for Vulkan, such as Ubuntu 22.04 and Debian 12. Intel and AMD processors need AVX2.
+The app needs macOS 14.4, Windows 10 from version 1809 on, or a Linux with glibc 2.30, such as Ubuntu 20.04, Debian 11 and Red Hat 9. It runs on every processor that these systems run on, and draws with Metal, Direct3D 12 and Vulkan. A Linux without a driver for Vulkan gets one that comes along and draws with the processor: see [build/driver.ts](build/driver.ts).
 
 [A workflow](../../.github/workflows/app.yml) does all of this on GitHub's computers. It makes the installers on each system, installs them, tries the installed app and removes it again. For a change it does so on the newest systems, and every night on the oldest ones as well. `gh workflow run app.yml --ref BRANCH` starts it for a branch, and the run keeps its installers for a week. Nobody has signed them, so they are only for trying out.
 
@@ -76,10 +78,12 @@ Nothing here publishes anything by itself.
 
 People who have the Electron app get this one as an update, and nothing changes in how they do that. It reads the same lists, looks for the same file names, and finds an app with the same name and identifier:
 
-- **On a Mac** it downloads the ZIP and hands it to Squirrel. That only accepts an app with the same identifier, signed by the same team, puts it in the place of the old one, and starts a program of its own out of the new app to open it. Ours has a script at that place, see `followElectron` in [build/mac-app.ts](build/mac-app.ts). The list asks for macOS 14.4, so an older Mac keeps the Electron app and hears of nothing.
+- **On a Mac** it downloads the ZIP and hands it to Squirrel. That only accepts an app with the same identifier, signed by the same team, puts it in the place of the old one, and starts a program of its own out of the new app to open it. Ours has a script at that place, see `followElectron` in [build/mac-app.ts](build/mac-app.ts).
 - **On Windows** it checks the publisher if it was packaged with one, and runs our wizard without showing it. That removes the old app, installs ours in the same folder, with the same shortcuts, and starts it.
 - **An AppImage** is replaced by ours under its old name and started. The entry in the menu of applications still leads to it.
 - **A Debian package** is installed over the old one, after the system has asked for the password, because both have the same name.
+
+The Electron app runs on older systems than ours. The lists say how old a system can be, and on one before that the Electron app stays as it is and hears of nothing.
 
 The documents and settings of the Electron app are taken over at the first start and stay where they are. Connected accounts are encrypted with a key of Electron's, which ours can't ask for without a question that would frighten people, so they connect again.
 
@@ -87,5 +91,5 @@ The documents and settings of the Electron app are taken over at the first start
 
 - [build.ts](build.ts), [dev.ts](dev.ts) and [package.ts](package.ts) are the commands, and [build](build) has a file for each thing that they make.
 - [build/resources.ts](build/resources.ts) says which files the program finds beside itself: fonts, pictures, stylesheets, the grammars for colors in code, the pages of a sign-in, and the licenses of all whose work is in there.
-- [build/mac-app.ts](build/mac-app.ts) is what a Mac is told about the app, and [build/about.ts](build/about.ts) what the app is told about itself.
-- [test](test) has the tests of these. [test/smoke](test/smoke) starts the packaged app, which then listens at a door of its own for what it has to do: see [automation.blood](../../packages/app/native/automation.blood). It uses a folder of its own, shows nothing and never comes to the front. `pnpm --filter gt-page-native smoke:built` does that with the app that was built last. [test/installers.ts](test/installers.ts) installs what was packaged and does it with that. It would replace the app of somebody who uses it, so it only runs where `CI` is set.
+- [build/mac-app.ts](build/mac-app.ts) is what a Mac is told about the app, [build/windows.ts](build/windows.ts) what Windows is told, and [build/about.ts](build/about.ts) what the app is told about itself.
+- [test](test) has the tests of these. [test/smoke](test/smoke) starts the packaged app, which then listens at a door of its own for what it has to do: see [automation.blood](../../packages/app/native/automation.blood). It uses a folder of its own, shows nothing and never comes to the front. `pnpm --filter gt-page-native smoke:built` does that with the app that was built last. [test/installers.ts](test/installers.ts) installs what was packaged and does it with that, and [test/installed](test/installed) lets an installed app on Windows and Linux bring itself up to date. They would replace the app of somebody who uses it, so they only run where `CI` is set.

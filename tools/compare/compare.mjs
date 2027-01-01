@@ -14,11 +14,14 @@ import { parseArgs } from 'node:util';
 import { buildApp } from './app/build.mjs';
 import { buildOurs, serveApp, serveOurs } from './app/server.mjs';
 import { openBrowser } from './browser.mjs';
+import { on } from './devices.mjs';
 import { compare } from './difference.mjs';
 import { get } from './get.mjs';
 import { openKept } from './kept.mjs';
+import { known } from './known.mjs';
 import { original } from './original.mjs';
 import { play } from './play.mjs';
+import { touchScene } from './random-finger.mjs';
 import { explore, randomScene, randomScenes, recipe } from './random.mjs';
 import { loadScenes } from './scenes.mjs';
 
@@ -39,6 +42,7 @@ const { values: options, positionals: words } = parseArgs({
     unchecked: { type: 'boolean' },
     fresh: { type: 'boolean' },
     random: { type: 'string' },
+    on: { type: 'string', multiple: true },
     part: { type: 'string' },
     build: { type: 'boolean' },
     built: { type: 'boolean' },
@@ -66,11 +70,21 @@ let scenes = (await loadScenes()).filter(({ name, group }) =>
     ? words.some((word) => plain(`${group} ${name}`).includes(plain(word)))
     : !options.random
 );
+if (options.on) scenes = options.on.flatMap((name) => on(name, scenes));
 for (const word of words) {
-  const number = /^random (\d+)$/.exec(plain(word))?.[1];
-  if (number) scenes.push(randomScene(Number(number)));
+  const [, name, number] =
+    /^random (?:on a ([a-z ]+) )?(\d+)$/.exec(plain(word)) ?? [];
+  if (name) scenes.push(touchScene(Number(number), name));
+  else if (number) scenes.push(randomScene(Number(number)));
 }
-if (options.random) scenes.push(...randomScenes(Number(options.random)));
+if (options.random)
+  for (const name of options.on ?? [undefined])
+    scenes.push(
+      ...randomScenes(
+        Number(options.random),
+        name && ((number) => touchScene(number, name))
+      )
+    );
 if (!scenes.length) {
   console.error(
     `No scene is called “${words.join('” or “')}”. --list shows all.`
@@ -159,17 +173,23 @@ function why({ message }) {
   return awaited ? `${first.replace(/\.$/, '')} ${awaited.slice(2)}` : first;
 }
 
+/** Why a scene may differ, if somebody has written that down for it, or for what chance and fingers find again and again. */
+const reasonFor = (scene, original, moments) =>
+  (!original.failure && scene.differs) ||
+  ((scene.isRandom || scene.device) && known(scene, moments)) ||
+  undefined;
+
 /** Both plays of a scene, compared: what each moment that differs has to say, and its pictures by their names. */
 function report(scene, [original, other]) {
   const folder = join(results, file(scene.group), file(scene.name));
   rmSync(folder, { recursive: true, force: true });
   const full = `${scene.group} › ${scene.name}`;
   const moments = [];
-  function add(moment, made) {
+  function add(moment, made, parts) {
     mkdirSync(folder, { recursive: true });
     const said = [];
     const pictures = {};
-    moments.push({ scene: full, moment, recipe: made, said, pictures });
+    moments.push({ scene: full, moment, recipe: made, parts, said, pictures });
     return {
       say: (...lines) => said.push(...lines),
       show(name, path, picture) {
@@ -196,7 +216,7 @@ function report(scene, [original, other]) {
     }
     if (a && b && !difference) continue;
     const made = scene.isRandom && recipe(scene, original.captures);
-    const { say, show } = add(name, made || undefined);
+    const { say, show } = add(name, made || undefined, difference?.parts);
     if (difference) {
       say(...difference.said);
       writeFileSync(`${path}.differences.txt`, difference.full.join('\n'));
@@ -214,7 +234,13 @@ function report(scene, [original, other]) {
   ].flatMap(([side, { failure }]) =>
     failure ? [{ side, reason: why(failure), picture: failure.picture }] : []
   );
-  if (failures.length) {
+  // Not everything that somebody can do with a mouse can be done on a phone.
+  const hasEnded =
+    scene.device &&
+    !different &&
+    failures.length === 2 &&
+    failures[0].reason === failures[1].reason;
+  if (failures.length && !hasEnded) {
     const [first, second] = failures;
     const { say, show } = add();
     if (first.reason === second?.reason)
@@ -229,9 +255,10 @@ function report(scene, [original, other]) {
     moments,
     different,
     captures: count,
-    failed: original.failure || other.failure,
+    hasEnded: hasEnded && failures[0].reason,
+    failed: !hasEnded && (original.failure || other.failure),
     // With --same, the original plays twice, and may never differ.
-    isMeant: Boolean(scene.differs && !options.same && !original.failure),
+    reason: options.same ? undefined : reasonFor(scene, original, moments),
   };
 }
 
@@ -251,19 +278,24 @@ const isSame = ([a, b]) =>
 /** Every moment that differs, and the scenes that do so on purpose, by their group and the reason. */
 const found = [];
 const meant = new Map();
+/** Scenes that can't go on on a device, in both versions alike. What they showed until then is the same. */
+const ended = [];
 
-function count(scene, { moments, different, captures, failed, isMeant }) {
+function count(scene, result) {
+  const { moments, different, captures, failed, reason, hasEnded } = result;
   totals.captures += captures;
+  if (hasEnded) ended.push(`${scene.group} › ${scene.name}: ${hasEnded}`);
   const isSame = !different && !failed;
-  if (isMeant && isSame)
+  // On a phone, a scene may not get as far as to what differs.
+  if (reason && isSame && !scene.device)
     moments.push({
       scene: `${scene.group} › ${scene.name}`,
       said: ['It’s the same now, so it needs no `differs` any more.'],
       pictures: {},
     });
   if (isSame) totals.scenes++;
-  else if (isMeant) {
-    const about = `${scene.group}: ${scene.differs}`;
+  else if (reason) {
+    const about = `${scene.group}: ${reason}`;
     meant.set(about, (meant.get(about) ?? 0) + 1);
     if (!options.full) return;
   } else if (failed) totals.failed++;
@@ -304,8 +336,8 @@ async function lane() {
   }
   for (let task; (task = tasks.shift()); ) {
     if (task.scene.isRandom) {
-      const found = await explore(task.scene, playBoth);
-      count(found.scene, report(found.scene, found.both));
+      const { scene, both } = await explore(task.scene, playBoth);
+      count(scene, report(scene, both));
       continue;
     }
     const { scene, index } = task;
@@ -333,6 +365,7 @@ const seconds = ((performance.now() - started) / 1000).toFixed(1);
 const onPurpose = [...meant.values()].reduce((sum, one) => sum + one, 0);
 const parts = [
   `${totals.scenes} of ${scenes.length} scenes are the same`,
+  ended.length && `${ended.length} of these can’t be played to their end there`,
   totals.different && `${totals.different} differ`,
   totals.failed && `${totals.failed} stopped early`,
   onPurpose && `${onPurpose} differ on purpose`,
@@ -347,6 +380,10 @@ if (totals.kept)
 if (onPurpose) {
   console.log('On purpose, and --full shows how:');
   for (const [about, number] of meant) console.log(`  ${number} in ${about}`);
+}
+if (ended.length && options.full) {
+  console.log('Ended in both versions at the same step:');
+  for (const one of ended) console.log(`  ${one}`);
 }
 if (without) console.log(`Left out of this run: ${without}`);
 if (unchecked) console.log('All writing checks were off in this run.');
@@ -365,6 +402,7 @@ writeFileSync(
     seconds: Number(seconds),
     part: options.part,
     meant: [...meant],
+    ended,
     found: found.map((one) => ({
       ...one,
       pictures: Object.fromEntries(

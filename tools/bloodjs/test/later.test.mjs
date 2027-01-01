@@ -70,7 +70,7 @@ pub fn clicked() -> js.Fn<fn(str) -> js.Promise<str>> ${WAITS} { js.answer_later
   );
   assert.match(
     text,
-    /const \{ parse, render \} = await import\("\.\/demo\/markdown\.js"\);\n {2}const lines = parse\(text\);/
+    /const \{ parse, render \} = await import\("\.\/demo\/markdown\.js"\);\n {4}return render\(parse\(text\)\);/
   );
   assert.match(
     text,

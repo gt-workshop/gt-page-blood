@@ -29,6 +29,8 @@ typedef struct { float x, y; } Place;
 typedef struct { Place a, b, to; } Curve;
 // From where a place goes for every step to the right and down, and then for all.
 typedef struct { float right_x, right_y, down_x, down_y, x, y; } Matrix;
+// Up to 1 each.
+typedef struct { float red, green, blue, solid; } Color;
 
 typedef struct File File;
 typedef struct Loader Loader;
@@ -46,11 +48,14 @@ typedef struct Sink Sink;
 typedef struct Pen Pen;
 typedef struct Pixels Pixels;
 typedef struct Sharpness Sharpness;
+typedef struct Layers Layers;
 // Letters in a size, and how far each is from the next one.
 typedef struct {
   Letters *letters; float size; uint32_t count; const uint16_t *glyphs; const float *steps; const Offset *places; BOOL is_sideways;
   uint32_t level;
 } Run;
+// Letters of one color that are a part of others. `palette` is 0xFFFF where that is the color of the text.
+typedef struct { Run run; const void *text; float x, y; Color color; uint16_t palette; } Layer;
 
 // IDWriteFontFile, and the loader of files of this computer.
 struct File { const struct {
@@ -169,6 +174,12 @@ struct Sharpness { const struct {
   FLOAT (CALL(GetGamma))(Sharpness *);
   FLOAT (CALL(GetEnhancedContrast))(Sharpness *);
 } *table; };
+// IDWriteColorGlyphRunEnumerator: what letters with colors of their own are made of, from the lowest to the highest.
+struct Layers { const struct {
+  SHARED(Layers);
+  HRESULT (CALL(MoveNext))(Layers *, BOOL *);
+  HRESULT (CALL(GetCurrentRun))(Layers *, const Layer **);
+} *table; };
 
 // IDWriteFactory2. The second way to draw letters is newer, and can also give them without stripes of color.
 struct Factory { const struct {
@@ -185,7 +196,9 @@ struct Factory { const struct {
   HRESULT (CALL(CreateGlyphRunAnalysis))(Factory *, const Run *, FLOAT, const Matrix *, int, int, FLOAT, FLOAT, Pixels **);
   SKIP(24, 25);
   HRESULT (CALL(GetSystemFontFallback))(Factory *, Fallback **);
-  SKIP(27, 29);
+  SKIP(27, 27);
+  HRESULT (CALL(TranslateColorGlyphRun))(Factory *, FLOAT, FLOAT, const Run *, const void *, int, const Matrix *, UINT32, Layers **);
+  SKIP(29, 29);
   HRESULT (CALL(CreateGlyphRunAnalysis2))(Factory *, const Run *, const Matrix *, int, int, int, int, FLOAT, FLOAT, Pixels **);
 } *table; };
 

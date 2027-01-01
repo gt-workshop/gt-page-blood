@@ -20,6 +20,7 @@ import {
   span,
   title,
 } from './documents.mjs';
+import { KEY } from './person.mjs';
 
 /** Makes the same choices for the same number. */
 export class Dice {
@@ -245,7 +246,7 @@ export const TYPED = [
   '家👍 ',
 ];
 /** What an input method shows one after the other, and what it writes at the end. */
-const COMPOSED = [
+export const COMPOSED = [
   ['か', 'かわ', '川'],
   ['n', 'ni', '你'],
   ['´', 'é'],
@@ -255,7 +256,7 @@ const SIZES = [
   [1000, 600],
   [640, 800],
 ];
-const PASTED = [
+export const PASTED = [
   'plain words',
   'two\nlines\n\nand a third',
   '## Boats\n\n- One is **red**.\n- Two\n\n> Quoted',
@@ -288,13 +289,31 @@ const CONTROLS = [
 /** What can be open in front of the page. */
 const IN_FRONT = 'dialog[open], :popover-open, .menu:not([inert]):visible';
 
-const shown = (text) => JSON.stringify(text).slice(0, 40);
+export const shown = (text) => JSON.stringify(text).slice(0, 40);
 const percent = (part) => `${Math.round(part * 100)} %`;
-const where = ([part, along]) =>
+export const where = ([part, along]) =>
   `${percent(part)} of the blocks, ${percent(along)} of its text`;
 
 /** Pages in which somebody has clicked into the text. */
 const clicked = new WeakSet();
+
+/**
+ * Whether somebody is in the text without ever having clicked there, such as after a button of the toolbar. In the original,
+ * Chrome leaves the cursor in front of what comes next then: after Enter in front of a title, one goes on writing in the line
+ * above it. The new version puts the cursor where it belongs.
+ */
+const isLeftBehind = async ({ page }) =>
+  !clicked.has(page) &&
+  page.evaluate(() => Boolean(document.activeElement?.isContentEditable));
+
+/**
+ * Whether a button of a note has the focus. What is pasted then still goes into the text. While that is checked, nobody can
+ * dismiss the note, so Chrome takes the focus from its button a moment later, unless the checks are done by then.
+ */
+const isOnNote = async ({ page }) =>
+  page.evaluate(() =>
+    Boolean(document.activeElement?.closest('.margin-notes'))
+  );
 
 /** Clicks the element at this part of a list, also if it's disabled. Says what it was called. */
 async function clickOne({ clickAt, page }, found, part, options) {
@@ -335,6 +354,52 @@ function inMarked() {
     : undefined;
 }
 
+// What somebody does, with a mouse or with a finger. After each of these, `time` passes.
+export const typing = (text, time) => async (person) => {
+  const lines = text.split('\n');
+  for (const [i, line] of lines.entries()) {
+    if (i && (await isLeftBehind(person)))
+      return 'no Enter before a click into the text';
+    const isLast = i === lines.length - 1;
+    await person.type(i ? `\n${line}` : line, { time: isLast ? time : 0 });
+  }
+};
+export const pressing = (keys, times, time) => async (person) => {
+  for (let left = times; left > 0; left--) {
+    // Enter in a field, such as the font size, can lead into the text, so this is asked each time.
+    if (keys.endsWith('Enter') && (await isLeftBehind(person)))
+      return 'not before a click into the text';
+    await person.press(keys, { time: left > 1 ? KEY : time });
+  }
+};
+export const pasting = (content, options) => async (person) => {
+  if (await isLeftBehind(person)) return 'not before a click into the text';
+  if (await isOnNote(person)) return 'not from a note';
+  await person.paste(content, options);
+};
+/** Clicks at a place in the text, if there is any. */
+export const clicking = (spot, options) => async (person) => {
+  const point = await person.page.evaluate(locate, spot);
+  if (!point) return;
+  await person.clickAt(point.x, point.y, options);
+  clicked.add(person.page);
+};
+/** Clicks one of the elements that `among` gives. */
+export const clickingOne = (among, part, time) => async (person) =>
+  clickOne(person, await among(person), part, { time });
+/** Everything that can be clicked, or only what is in front of the page, if there is something. */
+export const controls =
+  (isInFront) =>
+  async ({ page }) => {
+    const open = page.locator(IN_FRONT).last();
+    const from = isInFront && (await open.count()) ? open : page;
+    return from.locator(CONTROLS);
+  };
+export async function loading({ page, reload }) {
+  await reload();
+  clicked.delete(page);
+}
+
 /** What somebody does, as `{ name, act }`. What `act` gives is added to the name. */
 function step(dice) {
   const time = dice.one([0, 50, 300, 1000, 1000, 1000]);
@@ -346,10 +411,7 @@ function step(dice) {
       8,
       () => {
         const text = dice.one(TYPED);
-        return {
-          name: `type ${shown(text)}`,
-          act: ({ type }) => type(text, { time }),
-        };
+        return { name: `type ${shown(text)}`, act: typing(text, time) };
       },
     ],
     [
@@ -359,7 +421,7 @@ function step(dice) {
         const times = dice.upTo(most);
         return {
           name: `press ${keys}${times > 1 ? ` ${times} times` : ''}`,
-          act: ({ press }) => press(keys, { times, time }),
+          act: pressing(keys, times, time),
         };
       },
     ],
@@ -375,12 +437,7 @@ function step(dice) {
         const how = ['', 'twice ', 'three times '][times - 1];
         return {
           name: `click ${how}${holding ? 'with Shift ' : ''}at ${where(spot)}`,
-          async act(person) {
-            const point = await at(person, spot);
-            if (!point) return;
-            await person.clickAt(point.x, point.y, { times, holding, time });
-            clicked.add(person.page);
-          },
+          act: clicking(spot, { times, holding, time }),
         };
       },
     ],
@@ -402,10 +459,11 @@ function step(dice) {
       4,
       () => ({
         name: 'the toolbar',
-        act: (person) =>
-          clickOne(person, person.find('toolbar').getByRole('button'), part, {
-            time,
-          }),
+        act: clickingOne(
+          ({ find }) => find('toolbar').getByRole('button'),
+          part,
+          time
+        ),
       }),
     ],
     [
@@ -430,7 +488,7 @@ function step(dice) {
         const what = content ? shown(content.html ?? content) : 'what is there';
         return {
           name: `paste ${what}${isPlain ? ' without its looks' : ''}`,
-          act: ({ paste }) => paste(content, { plain: isPlain, time }),
+          act: pasting(content, { plain: isPlain, time }),
         };
       },
     ],
@@ -438,13 +496,11 @@ function step(dice) {
       1,
       () => ({
         name: 'a note',
-        act: (person) =>
-          clickOne(
-            person,
-            person.find('region', 'Suggestions').getByRole('article'),
-            part,
-            { time }
-          ),
+        act: clickingOne(
+          ({ find }) => find('region', 'Suggestions').getByRole('article'),
+          part,
+          time
+        ),
       }),
     ],
     [
@@ -453,12 +509,7 @@ function step(dice) {
         const isInFront = dice.isLucky(0.8);
         return {
           name: 'anything',
-          async act(person) {
-            const { page } = person;
-            const open = page.locator(IN_FRONT).last();
-            const from = isInFront && (await open.count()) ? open : page;
-            return clickOne(person, from.locator(CONTROLS), part, { time });
-          },
+          act: clickingOne(controls(isInFront), part, time),
         };
       },
     ],
@@ -498,10 +549,7 @@ function step(dice) {
       1,
       () => ({
         name: 'load the page again',
-        async act({ page, reload }) {
-          await reload();
-          clicked.delete(page);
-        },
+        act: loading,
       }),
     ],
     [
@@ -520,14 +568,16 @@ function step(dice) {
  * one frame later, so there is a `pause` after each step.
  */
 const build = (number, look, blocks, steps, pause = 100) => ({
-  group: 'random',
+  group: look.device ? `random on a ${look.device}` : 'random',
   name: String(number),
   isRandom: true,
   blocks,
   steps,
   look: [
     look.isMdx ? 'an MDX document' : 'a document',
-    `a window of ${look.scene.size.join(' × ')}`,
+    look.device
+      ? `a ${look.device}`
+      : `a window of ${look.scene.size.join(' × ')}`,
     look.scene.theme,
   ]
     .filter(Boolean)
@@ -565,11 +615,13 @@ const build = (number, look, blocks, steps, pause = 100) => ({
     ),
 });
 
-export function randomScene(number) {
+/** The scene with this number. On a device, its `name`, what it is and the `step` of somebody with a finger are given. */
+export function randomScene(number, on) {
   const dice = new Dice(number);
   const isMdx = dice.isLucky(0.3);
+  const size = dice.isLucky(0.8) ? SIZES[0] : dice.one(SIZES);
   const scene = {
-    size: dice.isLucky(0.8) ? SIZES[0] : dice.one(SIZES),
+    ...(on ? { device: on.device } : { size }),
     theme: dice.isLucky(0.1) ? 'dark' : undefined,
     google: false,
   };
@@ -577,14 +629,14 @@ export function randomScene(number) {
     ...(!isMdx && dice.isLucky(0.7) ? [title('Notes')] : []),
     ...dice.list(dice.upTo(5), () => block(dice, isMdx)),
   ];
-  const steps = dice.list(4 + dice.upTo(10), step);
-  return build(number, { isMdx, scene }, blocks, steps);
+  const steps = dice.list(4 + dice.upTo(10), on?.step ?? step);
+  return build(number, { isMdx, scene, device: on?.name }, blocks, steps);
 }
 
-/** As many scenes as somebody wants, which are others each time. */
-export function randomScenes(count) {
+/** As many scenes as somebody wants, which are others each time. `make` gives the one with a number. */
+export function randomScenes(count, make = (number) => randomScene(number)) {
   const first = Math.floor(Math.random() * 1_000_000);
-  return Array.from({ length: count }, (_, i) => randomScene(first + i));
+  return Array.from({ length: count }, (_, i) => make(first + i));
 }
 
 /** Another pause, after which nothing happens at the same time as with the usual one. */

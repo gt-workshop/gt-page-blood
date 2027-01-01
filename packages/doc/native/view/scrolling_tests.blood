@@ -7,10 +7,10 @@ priv fn long_text(count: u32) -> str {
     std.text.join(["$i $words$words" for i in 0..count], "|")
 }
 /// The rules of a page that scrolls in a room that is 200 points high.
-priv const SCROLLS: str = ".room { height: 200px; overflow: auto } .ProseMirror p { margin: 30px 0; line-height: 31px }"
+const SCROLLS: str = ".room { height: 200px; overflow: auto } .ProseMirror p { margin: 30px 0; line-height: 31px }"
 
 /// Where a block is in that room, by the number of the paragraph.
-priv fn Trial.top_of(t: Trial, number: u64) -> f64 {
+fn Trial.top_of(t: Trial, number: u64) -> f64 {
     let v: view View = t.raw.desk.state.view
     let at = v.paper.block_at(t.start_of(number)) ?? return -1.0
     at.at.y + v.y
@@ -78,6 +78,9 @@ test "a block comes to the top in one even movement, whatever turns out about th
             steps += 1
         }
         assert t.top_of(30) == 0.0
+        // The window knows how high the document has turned out to be on the way.
+        t.step(0)
+        assert t.raw.screen.place(t.raw.screen.named("document")) is .Some(at) && at.h == t.raw.desk.state.view.paper.height()
         let ms = std.num.min(std.f64.sqrt(before * t.raw.screen.window.scale) / 60.0, 1.5) * 1000.0
         assert (steps.to_f64() * 8.0 - ms).abs() <= 8.0
     }
@@ -135,6 +138,51 @@ test "somebody who comes to the document with a key sees where they are" {
         t.choose(.Text { anchor: pos, head: pos + 4 })
         t.enter(.Again)
         assert t.top_of(20) == top
+    }
+}
+/// Presses a key as on a Mac, and takes over what comes of it.
+priv fn Trial.type_key(mut t: Trial, key: str, held: view.Held) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Fs, ui.WindowHost } {
+    t.raw.desk.state.view.hands.system = .Mac
+    let k = doc.KeyPress { key: key.clone(), shift: held.shift, meta: held.meta }
+    let .Edit(tr) = t.raw.desk.state.view.press(mut t.raw.desk.state.pool, mut t.raw.screen, k) else { return }
+    t.raw.desk.state.shown.selection = tr.selection(t.raw.desk.state.pool)
+    if tr.scroll_into_view { t.raw.desk.state.shown.scrolls += 1 }
+    t.raw.desk.draw_again()
+    t.step(0)
+}
+test "the cursor goes behind a picture at the end and the window to it, before ProseMirror selects the text above" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        let rules = "$SCROLLS img { display: block; width: 100%; height: 500px }"
+        let .Some(t) = open_around(rules, "one|two|three|four|{image}") else { return std.test.skip("There are no windows here") }
+        t.step(0)
+        t.type_key("ArrowDown", .{ meta: true })
+        assert t.raw.desk.state.shown.selection.head() == t.start_of(4) - 1
+        let v: view View = t.raw.desk.state.view
+        let .Some(picture) = v.paper.block_at(t.start_of(4)) else { return std.test.assert_msg(false, "the picture is gone") }
+        let .Some(behind) = v.paper.cursor_beside(picture, true, mut []) else { return std.test.assert_msg(false, "no cursor behind it") }
+        assert (behind.y + behind.h / 2.0 + v.y - 100.0).abs() <= 1.0
+    }
+}
+test "at a break with which a paragraph starts, the window goes to its line, and not to the cursor above it" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        let .Some(t) = open_around(SCROLLS, "one|two|three|{break}four|five") else { return std.test.skip("There are no windows here") }
+        t.step(0)
+        let pos = t.start_of(3) + 1
+        t.choose(.Text { anchor: pos, head: pos })
+        t.show_cursor()
+        // The next line is 31 points further down.
+        assert (t.letters_at(pos + 1).bottom() - 31.0 - 195.0).abs() <= 0.5
+        assert t.letters_at(pos).bottom() < 194.0
+    }
+}
+test "End moves the cursor where there is nothing more to see, unless the page keeps the keys for scrolling" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        for (rules, head) in [(SCROLLS, 4u64), ("$SCROLLS .room { overscroll-behavior: contain }", 1)] {
+            let .Some(t) = open_around(rules, "one|two") else { return std.test.skip("There are no windows here") }
+            t.step(0)
+            t.type_key("End", .{})
+            assert t.raw.desk.state.shown.selection.head() == head
+        }
     }
 }
 /// A picture of one pixel, which is as high as it is wide.
@@ -271,6 +319,17 @@ test "the first element of a comment comes to the middle with all that is around
         t.step(0)
         let (top, bottom) = (t.letters_at(from).y, t.letters_at(next - 1).bottom() + 12.0)
         assert bottom - top > 60.0 && ((top + bottom) / 2.0 - 100.0).abs() <= 0.5
+    }
+}
+test "the margin below the last block is seen too when somebody goes there from far away" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        let .Some(t) = open_around(SCROLLS, long_text(60)) else { return std.test.skip("There are no windows here") }
+        t.step(0)
+        let last = t.start_of(59)
+        t.reveal(last, last, .Middle)
+        t.step(0)
+        // It is less than half as high as the room, so the page ends before it is in the middle.
+        assert (t.letters_at(t.start_of(60) - 1).bottom() + 30.0 - 200.0).abs() <= 0.5
     }
 }
 /// How far something goes up that is in a room from 100 to 300, for each goal.
