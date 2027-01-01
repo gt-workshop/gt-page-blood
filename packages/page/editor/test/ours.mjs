@@ -34,10 +34,8 @@ fn does(mut s: page.State, move msg: page.Msg, usual: |u64| -> Option<f64>) -> D
         for command in c.now { if command is .Next(.Link(_)) { out.is_opening = true } }
         for work in move c.work {
             match move work {
-                .Run(.Document(.Resize(change))) => if page.editor.resize(mut s, change, usual) is .Some(msg) { next.push(msg) }
-                .Run(.Document(ask)) => out.asks.push(said(ask))
-                .Run(.Clipboard(job)) => out.jobs.push(.Clipboard(move job))
-                .RunAs { job: .Link(.Read { .. }), .. } => out.is_opening = true
+                .Run(job) => if begin(mut s, mut out, move job, usual) is .Some(msg) { next.push(msg) }
+                .RunAs { job, .. } => if job is .Link(.Read { .. }) { out.is_opening = true }
                 _ => ()
             }
         }
@@ -45,6 +43,18 @@ fn does(mut s: page.State, move msg: page.Msg, usual: |u64| -> Option<f64>) -> D
     }
     page.editor.measure(mut s, usual)
     out
+}
+/// Does what the view can do at once, and remembers the rest.
+fn begin(mut s: page.State, mut out: Done, move job: page.Job, usual: |u64| -> Option<f64>) -> Option<page.Msg> {
+    match move job {
+        .Document(ask) => {
+            if ask is .Resize(change) { return page.editor.resize(mut s, change, usual) }
+            out.asks.push(said(ask))
+        }
+        .Clipboard(own) => out.jobs.push(.Clipboard(move own))
+        _ => ()
+    }
+    .None
 }
 fn said(ask: page.editor.Ask) -> str {
     match ask {

@@ -1,0 +1,62 @@
+/// What someone points at when they ask for the menu of the document.
+namespace page.editor.menu
+
+/// A place in the document.
+@derive(Copy, Eq, Show)
+pub struct Hit {
+    pub pos: u64
+    /// The position before the innermost node that is there, or nothing when that is the document.
+    pub inside: Option<u64> = .None
+    /// Below 0 when the place belongs to what comes before the position, and above 0 when it belongs to what comes after it.
+    pub side: i32 = 0
+}
+/// Nobody points at a word from the empty margin beside it, where windows still give the nearest position. `line` is where
+/// the cursor would be for the hit, and `x` is where the person points.
+pub fn Hit.within(hit: Hit, line: view.Bounds, x: f64) -> Hit {
+    Hit { side: if (line.left - x).abs() > line.height() { 0 } else { hit.side }, ..hit }
+}
+
+/// What the menu is for. A selection stays when someone points at it. Otherwise it is the picture there, the link, the word,
+/// or only the cursor.
+pub fn selection_at(p: doc.Pool, now: doc.State, hit: Hit) -> doc.Selection {
+    let object = object_at(p, now.doc, hit)
+    let at = if object is .Some(o) { o.from() } else if hit.side < 0 && hit.pos > 0 { hit.pos - 1 } else { hit.pos }
+    if at >= now.selection.from() && at < now.selection.to() { return now.selection }
+    object ?? words_at(p, now.doc, hit, at) ?? p.selection_near(p.resolve(now.doc, hit.pos))
+}
+/// What can only be selected as a whole, such as a picture.
+priv fn object_at(p: doc.Pool, root: doc.Node, hit: Hit) -> Option<doc.Selection> {
+    let before = hit.inside?
+    if p.type_of(p.node_at(root, before)?).is_atom() { p.select_node(root, before) } else { .None }
+}
+/// The whole link at a position, or else the word.
+priv fn words_at(p: doc.Pool, root: doc.Node, hit: Hit, at: u64) -> Option<doc.Selection> {
+    let point = p.resolve(root, hit.pos)
+    let (line, start) = (point.parent(), point.start(point.depth))
+    if hit.side == 0 || !p.type_of(line).has_inline_content() || at < start || at >= point.end(point.depth) { return .None }
+    if page.editor.links.link_at(p, p.resolve(root, at)) is .Some(link) { return .Some(.Text { anchor: link.from, head: link.to }) }
+    let word = segments.at(text_of(p, line), at - start, .Word)?
+    if word.is_word { .Some(.Text { anchor: start + word.from, head: start + word.to }) } else { .None }
+}
+
+/// Stands for a position that isn't in a text. It can't be a part of a word.
+priv const OTHER: str = "\u{1}"
+/// The text of a line, with as many characters as the line has positions.
+priv fn text_of(p: doc.Pool, line: doc.Node) -> str {
+    let out = ""
+    for i in 0..p.count(line) {
+        let n = p.child(line, i)
+        if p.type_of(n).is_text() { out.push(p.text(n)) } else { for _ in 0..p.size(n) { out.push(OTHER) } }
+    }
+    out
+}
+
+/// Whether a key asks for the menu. `code` is the place of the key on the keyboard, such as `KeyX`, whatever it types.
+pub fn opens(k: doc.KeyPress, code: str, platform: doc.Platform) -> bool {
+    let is_shortcut = if platform.has_command() { k.meta && code == "Backslash" } else { k.ctrl && code == "KeyX" }
+    k.key == "ContextMenu" || k.shift && (k.key == "F10" || is_shortcut)
+}
+/// Whether a press of the pointer asks for it. With Shift, browsers show their own menu.
+pub fn asks(button: u8, held: view.Held, platform: doc.Platform) -> bool {
+    !held.shift && (button == 2 || button == 0 && held.ctrl && platform.has_command())
+}

@@ -1,0 +1,177 @@
+/// Fills one line after the other. This goes item by item, and back again when one doesn't fit, in the same steps as
+/// Blink's `line_breaker.cc`, because a line in Chrome is what those steps lead to.
+namespace lines
+
+struct Breaker {
+    /// The first thing that isn't in a line yet.
+    now: Place = .{}
+    /// Where the line starts.
+    start: Place = .{}
+    /// What is in the line.
+    taken: Vec<Taken> = []
+    state: State = .Taking
+    tail: Tail = .Start
+    /// How much room the line has, and how much of it is taken.
+    room: i64 = 0
+    x: i64 = 0
+    /// How far from the edge the line starts.
+    indent: i64 = 0
+    /// The span that `now` is in, and the one that the line starts in.
+    span: u32 = 0
+    start_span: u32 = 0
+    /// Whether words are broken anywhere in this line, since one is too long for it.
+    is_desperate: bool = false
+    /// The number of what ends with a hyphen that is shown, or -1, and how wide the hyphen is.
+    hyphen: i64 = -1
+    hyphen_size: i64 = 0
+    /// Whether the text asked for the end of the line, whether this is the last one, and whether it is too wide.
+    is_forced: bool = false
+    is_last: bool = false
+    is_too_wide: bool = false
+    /// How narrow the paragraph can be is asked with lines that have no room.
+    is_narrowest: bool = false
+    /// Words that are broken. Their letters may be at another distance than in the whole word.
+    changes: Vec<Change> = []
+    changed: Vec<i32> = []
+}
+
+@derive(Copy, Eq, Show)
+struct Place {
+    item: u64 = 0
+    at: u64 = 0
+    /// The sum of the steps in the item before it.
+    sum: i64 = 0
+}
+
+/// An item in a line, or the part of a text that is in it.
+@derive(Copy, Eq, Show)
+struct Taken {
+    item: u64
+    from: u64
+    to: u64
+    /// The sum of the steps in the item before `from`.
+    sum: i64
+    /// How much room it takes.
+    size: i64 = 0
+    may_end_after: bool = false
+    may_break_inside: bool = false
+    /// Whether a word in it is broken if it is too long.
+    breaks: bool = false
+    /// Whether it is known where the text ends. If not, the text is too wide.
+    is_cut: bool = true
+    /// Whether it is white space at the end of a line that takes no room, and the same for the order of both directions.
+    hangs: bool = false
+    is_blank: bool = false
+    had_hyphen: bool = false
+    /// The numbers of the changes at its start and at its end, or 0.
+    first_change: u16 = 0
+    last_change: u16 = 0
+}
+
+@derive(Copy, Eq, Show)
+enum State {
+    Taking
+    /// Nothing else fits, but the line can't end yet.
+    Full
+    /// The line ends here. Only spaces and the ends of spans may follow.
+    Ending
+    Done
+}
+
+/// What is known about the white space that the line ends with so far.
+@derive(Copy, Eq, Show)
+enum Tail { Start, None, Unknown, Collapsible, Collapsed, Kept }
+
+/// Steps that count in a line instead of those of the whole word, from `at` on in [[Breaker.changed]].
+@derive(Copy, Eq, Show)
+struct Change { from: u64, to: u64, at: u64, width: i64 }
+
+/// Fills the next line. `indent` is how far from the edge it starts.
+fn Breaker.next_line(mut b: Breaker, mut c: Content, room: i64, indent: i64) needs { Measure } {
+    b.start = b.now
+    b.start_span = b.span
+    b.taken.clear()
+    b.changes.clear()
+    b.changed.clear()
+    b.room = std.num.max(room, 0)
+    b.x = indent
+    b.indent = indent
+    b.is_desperate = false
+    b.hyphen = -1
+    b.is_forced = false
+    b.is_last = false
+    b.is_too_wide = false
+    b.fill(mut c)
+    if !b.is_forced { b.leave_opened(c) }
+    b.drop_last_space(c)
+    b.keep_changes(mut c)
+}
+/// Keeps how far the letters of broken words are from each other in this line.
+priv fn Breaker.keep_changes(b: Breaker, mut c: Content) {
+    if b.changes.is_empty() { return }
+    for t in b.taken {
+        for n in [t.first_change, t.last_change] {
+            if n == 0 { continue }
+            let change = b.changes[(n - 1).to_u64()]
+            for i in change.from..change.to { c.steps[i] = b.changed[change.at + i - change.from] }
+            let item = c.items[t.item]
+            c.altered.push(Altered {
+                span: item.span, from: c.whole_before(item, change.from), to: c.whole_after(item, change.to)
+            })
+        }
+    }
+}
+
+priv fn Breaker.fill(mut b: Breaker, mut c: Content) needs { Measure } {
+    b.state = if b.is_narrowest { .Full } else { .Taking }
+    b.tail = .Start
+    while !(b.state is .Done) {
+        if b.now.item == c.items.len() {
+            if b.gives_back(mut c) && b.now.item < c.items.len() { continue }
+            b.hide_hyphen()
+            b.is_last = true
+            return
+        }
+        if b.state is .Full && b.may_end() { b.state = .Ending }
+        let item = c.items[b.now.item]
+        match item.kind {
+            .Text => if item.to > item.from { b.take_text(mut c, item) } else { b.take_empty(c, item) }
+            .Nothing => b.take_empty(c, item)
+            .Tabs => {
+                b.set_tabs(mut c, item)
+                b.take_text(mut c, c.items[b.now.item])
+            }
+            .Open => b.open(c, item)
+            .Close => b.close(c, item)
+            .Break => b.take_break(mut c, item)
+            .Gap => b.take_gap(c, item)
+            .Box => {
+                if b.state is .Ending { return }
+                b.take_box(mut c, item)
+            }
+        }
+    }
+}
+
+/// Whether the line may end after what was taken last.
+fn Breaker.may_end(b: Breaker) -> bool { b.taken.len() > 0 && b.last().may_end_after }
+fn Breaker.last(b: Breaker) -> Taken { b.taken[b.taken.len() - 1] }
+fn Breaker.set_last(mut b: Breaker, t: Taken) {
+    let i = b.taken.len() - 1
+    b.taken[i] = t
+}
+/// Blink allows a 64th of a pixel more than there is.
+fn Breaker.fits(b: Breaker) -> bool { b.x <= b.room + 1 }
+
+/// Takes what is next until `to`.
+fn Breaker.take(mut b: Breaker, c: Content, to: u64) {
+    let breaks = !(c.look(b.span).breaks is .Never)
+    b.taken.push(Taken { item: b.now.item, from: b.now.at, to, sum: b.now.sum, breaks })
+}
+/// Goes on after what was taken last.
+fn Breaker.go_past(mut b: Breaker, c: Content) { b.now = b.taken[b.taken.len() - 1].next(c) }
+/// The place after it.
+fn Taken.next(t: Taken, c: Content) -> Place {
+    if t.to >= c.items[t.item].to { return Place { item: t.item + 1, at: t.to } }
+    Place { item: t.item, at: t.to, sum: t.sum + c.width_of(t.from, t.to) }
+}

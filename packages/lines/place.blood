@@ -1,0 +1,111 @@
+/// Gives what is in a line its place.
+namespace lines
+
+/// Adds the line that was just filled at `top`. Gives how high it is.
+fn Layout.place(mut l: Layout, b: Breaker, mut h: Heights, room: i64, top: i64) -> i64 {
+    let c = l.content
+    let scale = c.rules.scale
+    let first = l.pieces.len()
+    let hang = b.hanging(c, room)
+    let left = line_start(c.rules, room - (b.x - hang))
+    let x = left + b.indent
+    h.start(c, b.start_span, first)
+    for n in 0..b.taken.len() {
+        let t = b.taken[n]
+        let item = c.items[t.item]
+        let size = if b.hyphen == n.to_i64() { t.size - b.hyphen_size } else { t.size }
+        let at = Piece {
+            kind: .Text, span: item.span, from: c.written(t.from, false), to: c.written(t.to, true)
+            left: px(x, scale), width: px(size, scale)
+        }
+        match item.kind {
+            .Open => {
+                h.open(c, item.span, l.pieces.len())
+                if t.size != 0 { h.has_text() }
+            }
+            .Close => {
+                if t.size != 0 { h.has_text() }
+                h.close(c, mut l.pieces)
+            }
+            .Text | .Tabs => if t.to > t.from {
+                h.has_text()
+                l.pieces.push(Piece { kind: if item.kind is .Tabs { .Tab } else { .Text }, ..at })
+            }
+            .Box => {
+                let box = c.boxes[item.box.to_u64()]
+                let under = units(box.below, scale)
+                let reach = Reach { over: units(box.height, scale) - under, under }
+                let piece = l.pieces.len()
+                l.pieces.push(Piece { kind: .Box, box: item.box, ..at })
+                h.add(c, box.align, reach, piece, mut l.pieces)
+            }
+            .Break => h.has_text()
+            .Gap | .Nothing => {}
+        }
+        x += size
+        if b.hyphen == n.to_i64() {
+            let to = c.written(t.to, true)
+            l.pieces.push(Piece { kind: .Hyphen, from: to, to, left: px(x, scale), width: px(b.hyphen_size, scale), ..at })
+            x += b.hyphen_size
+        }
+    }
+    while h.levels.len() > 1 { h.close(c, mut l.pieces) }
+    h.close(c, mut l.pieces)
+    let reach = h.levels[0].reach
+    l.lines.push(Line {
+        from: c.written(b.start.at, false), to: c.written(b.now.at, false)
+        top: px(top, scale), height: px(reach.height(), scale), baseline: px(top + reach.over, scale)
+        left: px(left + b.indent, scale), width: px(b.x - hang - b.indent, scale)
+        first_piece: first.to_u32(), piece_count: (l.pieces.len() - first).to_u32()
+    })
+    reach.height()
+}
+
+/// How far from the left edge a line starts that leaves `space` free.
+priv fn line_start(r: Rules, space: i64) -> i64 {
+    let side = match r.align {
+        .Start | .Justify => if r.is_right_to_left { TextAlign.Right } else { TextAlign.Left }
+        .End => if r.is_right_to_left { TextAlign.Left } else { TextAlign.Right }
+        _ => r.align
+    }
+    let over = if r.is_right_to_left { space } else { 0 }
+    match side {
+        .Center => if space > 0 { space / 2 } else { over }
+        .Right => if space > 0 { space } else { over }
+        _ => if space > 0 { 0 } else { over }
+    }
+}
+
+/// How wide the spaces at the end of a line are that don't count when it is aligned.
+priv fn Breaker.hanging(b: Breaker, c: Content, room: i64) -> i64 {
+    if !(b.tail is .Kept) { return 0 }
+    let hang: i64 = 0
+    let n = b.taken.len()
+    while n > 0 {
+        n -= 1
+        let t = b.taken[n]
+        let item = c.items[t.item]
+        if item.kind is .Open | .Close | .Gap || t.to == t.from { continue }
+        let goes_on = item.kind is .Break | .Tabs | .Nothing || t.hangs
+        let size = if goes_on { t.size } else { 0 }
+        if item.kind is .Text && !goes_on {
+            let spaces = spaces_before(c.text, t.to)
+            if spaces <= t.from {
+                size = t.size
+                goes_on = true
+            } else if spaces < t.to { size = up(c.width_of(spaces, t.to)) }
+        }
+        if size == 0 && !goes_on { return hang }
+        if size > 0 {
+            let look = c.look(item.span)
+            if look.space is .Break || look.space is .Keep && !look.wraps { return hang }
+            if look.space is .Keep && hang == 0 && b.is_last {
+                let over = std.num.max(std.num.min(size, b.x - room), 0)
+                if over != size { return hang + over }
+            }
+            hang += size
+        }
+        if !goes_on { return hang }
+    }
+    hang
+}

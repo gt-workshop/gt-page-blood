@@ -1,0 +1,123 @@
+/// Making a pull request of an imported repository, with the edits that aren't on GitHub yet.
+namespace github
+
+pub struct PullForm {
+    workspace: Workspace
+    /// The edits, and the lines that each of them changes.
+    pub edits: Vec<Edit>
+    pub lines: Vec<Vec<DiffLine>>
+    first: str
+    pub title: str
+    pub body: str = ""
+    /// Whether it says that it isn't ready yet.
+    pub is_draft: bool = true
+    /// Whether the edits are on GitHub. Only the pull request is tried again then.
+    is_pushed: bool = false
+    waits: Option<u32> = .None
+    error: str = ""
+    made: Option<Pull> = .None
+}
+fn PullForm.of(move w: Workspace, move edits: Vec<Edit>, move lines: Vec<Vec<DiffLine>>) -> PullForm {
+    let suggestion = if edits.is_empty() { "" } else { first_message(edits) }
+    let first = if is_title(suggestion) { suggestion } else { opening_of(update_of(w.repo), TITLE_UNITS) }
+    PullForm { workspace: w, edits, lines, title: first.clone(), first }
+}
+/// The start of a text that only has letters from A to Z, as the names of repositories do.
+priv fn opening_of(text: str, most: u64) -> str { text[0..std.num.min(text.len(), most)].clone() }
+
+/// A writing branch without a single edit has nothing that could be in a pull request.
+priv fn PullForm.has_nothing(f: PullForm) -> bool { f.edits.is_empty() && f.workspace.base is .Some }
+/// Whether all is over, so that there is only something to read.
+pub fn PullForm.is_done(f: PullForm) -> bool { f.made is .Some || f.has_nothing() }
+priv fn PullForm.has_to_push(f: PullForm) -> bool { !f.edits.is_empty() && !f.is_pushed }
+
+pub fn PullForm.window(f: PullForm) -> Window {
+    if f.made is .Some(pull) { return Window { title: pull_name(pull.number), command: DONE, dismiss: .None, size: .Medium } }
+    if f.has_nothing() { return Window { title: CREATE_PULL, command: DONE, dismiss: .None } }
+    let is_busy = f.waits is .Some
+    let working = if !is_busy { "" } else if f.has_to_push() { PUSHING } else { CREATING }
+    Window {
+        title: CREATE_PULL, size: if f.edits.is_empty() { .Medium } else { .Large }, command: if f.has_to_push() { PUSH_AND_CREATE } else { CREATE_PULL }, working
+        labels: [PUSH_AND_CREATE, CREATE_PULL, PUSHING, CREATING], error: f.error.clone(), is_busy, is_disabled: is_busy || !is_title(f.title)
+        is_destructive: true, is_dirty: f.title != f.first || !f.body.is_empty() || !f.is_draft
+    }
+}
+/// What there is to read at the end: the title of the pull request, or why there is none.
+pub fn PullForm.outcome(f: PullForm) -> str { if f.made is .Some(pull) { pull.title.clone() } else if f.has_nothing() { EDIT_FIRST } else { "" } }
+/// The page of the pull request, for [[VIEW_ON_GITHUB]].
+pub fn PullForm.link(f: PullForm) -> str { if f.made is .Some(pull) { pull.url.clone() } else { "" } }
+
+pub fn PullForm.repo(f: PullForm) -> str { f.workspace.repo.clone() }
+/// Which branch it is from and where it should go.
+pub fn PullForm.from(f: PullForm) -> str { "From ${f.workspace.branch}" }
+pub fn PullForm.into(f: PullForm) -> str { "Into ${f.workspace.source.branch}" }
+pub fn PullForm.summary(f: PullForm) -> str {
+    let public = if f.workspace.source.private { "" } else { "These changes will be public. " }
+    "${signed_in_as(f.workspace.login)}. ${public}GitHub may run CI checks even for drafts."
+}
+/// The page with the commits that are on the branch already and get into the pull request too, for [[REVIEW_COMMITTED]] and
+/// below [[EARLIER_COMMITS]]. It's empty when there are none.
+pub fn PullForm.earlier(f: PullForm) -> str {
+    let w = f.workspace
+    if w.base is .Some { "" } else { "https://github.com/${w.repo}/compare/${urls.encode(w.source.branch)}...${urls.encode(w.branch)}" }
+}
+/// How many files it pushes, above their lines.
+pub fn PullForm.files(f: PullForm) -> str { if f.edits.is_empty() { "" } else { texts.count(f.edits.len(), "# file in this commit", "# files in this commit") } }
+
+fn State.on_pull(mut s: State, move f: PullForm, move msg: DialogMsg) {
+    if msg is .Submit && f.is_done() { return s.close() }
+    if f.waits is .None {
+        match move msg {
+            .Type(text) => f.title = text
+            .Describe(text) => f.body = text
+            .Check(is_on) => f.is_draft = is_on
+            .Submit => if is_title(f.title) {
+                match try s.submit_pull(f) {
+                    .Ok(turn) => f.waits = .Some(turn)
+                    .Err(why) => f.error = why.text()
+                }
+            }
+            _ => ()
+        }
+    }
+    s.dialog = .Some(.Pull(f))
+}
+/// Pushes the edits first, if they aren't on GitHub yet.
+priv fn State.submit_pull(mut s: State, f: PullForm) -> u32 fails { Failure } {
+    if f.has_to_push() { s.push_reviewed(f.edits.clone(), trimmed(f.title))? } else { s.create(f) }
+}
+priv fn State.create(mut s: State, f: PullForm) -> u32 {
+    let w = f.workspace
+    let pull = NewPull {
+        login: w.login.clone(), repo: w.repo.clone(), branch: w.branch.clone(), base: w.source.branch.clone()
+        title: trimmed(f.title), body: f.body.clone(), draft: f.is_draft
+    }
+    s.work.start(.CreatePull(pull))
+}
+fn State.hear_pull(mut s: State, move f: PullForm, move done: Done) {
+    f.waits = .None
+    match move done {
+        .Pushed { .. } => {
+            f.is_pushed = true
+            f.waits = .Some(s.create(f))
+        }
+        .Created(pull) => {
+            s.publish(pull.number)
+            f.made = .Some(pull)
+        }
+        .Failed(why) => f.error = if f.is_pushed { "Your changes are on GitHub. Retrying won’t push them again. ${why.text()}" } else { why.text() }
+        _ => ()
+    }
+    s.dialog = .Some(.Pull(f))
+}
+
+pub const PULL_TITLE: str = "Pull request title"
+pub const DESCRIPTION: str = "Description (optional)"
+pub const AS_DRAFT: str = "Create as draft"
+pub const EARLIER_COMMITS: str = "The pull request includes earlier commits on this branch."
+pub const REVIEW_COMMITTED: str = "Review committed changes on GitHub"
+pub const VIEW_ON_GITHUB: str = "View on GitHub"
+priv const CREATE_PULL: str = "Create pull request"
+priv const PUSH_AND_CREATE: str = "Push and create"
+priv const CREATING: str = "Creating"
+priv const EDIT_FIRST: str = "Edit a file before creating a pull request."

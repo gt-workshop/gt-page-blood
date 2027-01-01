@@ -1,0 +1,177 @@
+/// White space as CSS treats it: what is left of it, and which parts a text falls into.
+namespace lines
+
+/// What the text ends with so far, for spaces that come after it.
+@derive(Copy, Eq)
+enum End { Start, Solid, Space, LineFeed, Break }
+
+/// Reads the parts of a paragraph one after the other.
+struct Reader {
+    /// What is shown.
+    text: str = ""
+    len: u64 = 0
+    /// How much was read.
+    read: u64 = 0
+    /// Whether everything is shown, so that `text` isn't needed.
+    is_same: bool
+    items: Vec<Item> = []
+    gone: Vec<Gone> = []
+    end: End = .Start
+    /// The item that ends with the last space, and whether a line may end in it.
+    last: u64 = 0
+    last_wraps: bool = true
+}
+
+fn Reader.read_text(mut r: Reader, text: str, span: u32, look: Look) {
+    match look.space {
+        .Keep | .Break => r.keep(text, span, look.wraps)
+        .Collapse => r.collapse(text, span, look.wraps)
+        .Lines => {
+            let i: u64 = 0
+            while i < text.len() {
+                let to = chars.skip(text, i, { c => c != chars.END && c != '\n' })
+                if to > i { r.collapse(text[i..to], span, look.wraps) }
+                if to == text.len() { break }
+                i = to + chars.width('\n')
+                r.read_break(text[to..i], span, look.space)
+            }
+        }
+    }
+}
+fn Reader.read_break(mut r: Reader, text: str, span: u32, space: Space) {
+    if !space.keeps_spaces() { r.drop_last_space() }
+    r.add(.Break, text, span)
+    r.end = .Break
+}
+fn Reader.read_box(mut r: Reader, text: str, span: u32, box: u32) {
+    r.items.push(Item { kind: .Box, span, box, from: r.len, to: r.len + text.len() })
+    r.take(text)
+    r.end = .Solid
+}
+/// Adds an item, and its text to what is shown.
+fn Reader.add(mut r: Reader, kind: ItemKind, text: str, span: u32) {
+    r.items.push(Item { kind, span, from: r.len, to: r.len + text.len() })
+    r.take(text)
+}
+priv fn Reader.take(mut r: Reader, text: str) {
+    if !r.is_same { r.text.push(text) }
+    r.len += text.len()
+    r.read += text.len()
+}
+/// Leaves out the next `count` units.
+priv fn Reader.leave(mut r: Reader, count: u64) {
+    if count == 0 { return }
+    let n = r.gone.len()
+    if n > 0 && r.gone[n - 1].at == r.len {
+        r.gone[n - 1] = Gone { count: r.gone[n - 1].count + count, ..r.gone[n - 1] }
+    } else {
+        r.gone.push(Gone { at: r.len, from: r.read, count })
+    }
+    r.read += count
+}
+
+/// Takes text as it is. Tabs, line feeds and characters without a glyph become items of their own, and so does what
+/// follows a non-joiner, which keeps its neighbors from being drawn closer.
+priv fn Reader.keep(mut r: Reader, text: str, span: u32, wraps: bool) {
+    let i = r.keep_first_spaces(text, 0, span, wraps)
+    while i < text.len() {
+        let c = chars.at(text, i)
+        let to = i + chars.width(c)
+        if c == '\n' {
+            r.add(.Break, text[i..to], span)
+            r.end = .Break
+            i = r.keep_first_spaces(text, to, span, wraps)
+            continue
+        }
+        r.end = .Solid
+        if c == '\t' { to = chars.skip(text, to, { c => c == '\t' }) }
+        let kind = if c == '\t' { ItemKind.Tabs } else if c == '\r' || c == 12 { ItemKind.Nothing } else { ItemKind.Text }
+        if kind is .Text { to = chars.skip(text, to, { c => c != chars.END && !stands_alone(c) }) }
+        r.add(kind, text[i..to], span)
+        i = to
+    }
+}
+@inline
+priv fn stands_alone(c: u32) -> bool { c < 14 && (c == '\n' || c == '\t' || c == '\r' || c == 12) || c == 0x200c }
+/// A line may end after the spaces that a paragraph or a line begins with.
+priv fn Reader.keep_first_spaces(mut r: Reader, text: str, i: u64, span: u32, wraps: bool) -> u64 {
+    if !wraps || chars.at(text, i) != ' ' || !(r.end is .Start | .Break) { return i }
+    let to = chars.skip(text, i, { c => c == ' ' })
+    r.add(.Text, text[i..to], span)
+    r.add(.Gap, "", span)
+    r.end = .Solid
+    to
+}
+
+/// Takes text and leaves one space of several, and none at the start of a line.
+priv fn Reader.collapse(mut r: Reader, text: str, span: u32, wraps: bool) {
+    let i = r.join_spaces(text, span, wraps)
+    let from = r.len - (if r.last == r.items.len() && r.end is .Space | .LineFeed { 1 } else { 0 })
+    while i < text.len() {
+        let to = chars.skip(text, i, { c => c != chars.END && !collapses(c) })
+        r.take(text[i..to])
+        r.end = .Solid
+        if to == text.len() { break }
+        i = chars.skip(text, to, { c => collapses(c) })
+        let has_feed = chars.any(text, to, i, { c => c == '\n' })
+        if has_feed && loses_feed(r.text, r.len, text, i) { r.leave(i - to) } else { r.take_space(i - to, has_feed, wraps) }
+    }
+    if r.len > from { r.items.push(Item { kind: .Text, span, from, to: r.len }) }
+}
+priv fn collapses(c: u32) -> bool { c == ' ' || c == '\n' || c == '\t' || c == '\r' }
+
+/// Reads the spaces that a text begins with, which the text before it may already have. Gives where they end.
+priv fn Reader.join_spaces(mut r: Reader, text: str, span: u32, wraps: bool) -> u64 {
+    let to = chars.skip(text, 0, { c => collapses(c) })
+    let has_feed = chars.any(text, 0, to, { c => c == '\n' })
+    if r.end is .Space | .LineFeed {
+        if (has_feed || r.end is .LineFeed) && loses_feed(r.text, r.len - 1, text, to) {
+            r.drop_last_space()
+            has_feed = false
+        } else if to > 0 && wraps && !r.last_wraps { r.add(.Gap, "", span) }
+    }
+    if to == 0 { return 0 }
+    if r.end is .Solid && !(has_feed && loses_feed(r.text, r.len, text, to)) {
+        r.take_space(to, has_feed, wraps)
+    } else {
+        r.leave(to)
+    }
+    to
+}
+/// Takes `count` units of white space as one space.
+priv fn Reader.take_space(mut r: Reader, count: u64, has_feed: bool, wraps: bool) {
+    r.take(" ")
+    r.leave(count - 1)
+    r.end = if has_feed { .LineFeed } else { .Space }
+    r.last = r.items.len()
+    r.last_wraps = wraps
+}
+
+/// Takes the last space away again, since the text or the line ends here.
+fn Reader.drop_last_space(mut r: Reader) {
+    if !(r.end is .Space | .LineFeed) { return }
+    let at = r.len - 1
+    let gone = r.gone.len()
+    if gone > 0 && r.gone[gone - 1].at == r.len {
+        let g = r.gone[gone - 1]
+        r.gone[gone - 1] = Gone { at, from: g.from - 1, count: g.count + 1 }
+    } else {
+        r.gone.push(Gone { at, from: r.read - 1, count: 1 })
+    }
+    let text = r.text[0..at].clone()
+    r.text = move text
+    r.len = at
+    r.items[r.last] = Item { to: at, ..r.items[r.last] }
+    for i in r.last + 1..r.items.len() { r.items[i] = Item { from: at, to: at, ..r.items[i] } }
+    r.end = .Solid
+}
+
+/// Whether a line feed between two texts disappears, as it does between Chinese characters.
+priv fn loses_feed(before: str, end: u64, after: str, start: u64) -> bool {
+    let last = chars.before(before, end)
+    let next = chars.at(after, start)
+    last == 0x200b || next == 0x200b || is_han(last) && is_han(next)
+}
+priv fn is_han(c: u32) -> bool {
+    c != chars.END && is_wide(c) && !Kind.of(c).is_syllable() && !(c >= 0x3130 && c <= 0x318f || c >= 0xffa0 && c <= 0xffdc)
+}

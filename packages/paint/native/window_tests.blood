@@ -1,0 +1,178 @@
+/// What is really seen in a window, by its pixels. There are two to a point.
+namespace paint.native
+
+const RED: u32 = 0xff0000
+const BLUE: u32 = 0x0000ff
+const WHITE: u32 = 0xffffff
+const BLACK: u32 = 0x000000
+
+priv fn color(rgb: u32) -> styles.Color {
+    styles.Color { r: part_of(rgb >> 16), g: part_of(rgb >> 8), b: part_of(rgb), a: 1.0 }
+}
+
+priv fn part_of(n: u32) -> f64 { (n & 0xff).to_f64() / 255.0 }
+
+/// Shows what `draw` puts on a white page of 100 by 100 points. A machine without windows has nothing to test.
+priv fn shown(draw: |mut Window, mut paint.Canvas| -> ()) -> Option<paint.Pixels> needs { ui.WindowHost, std.sys.Fs } {
+    let fonts: Vec<styles.Font> = [styles.Font { family: "Katagami Text", file: "/fonts/KatagamiText-s.p.0pcx5ymlqbm5x.woff2", italic: false }]
+    let opening = Opening { title: "Test", width: 100.0, height: 100.0, fonts, folder: "apps/page/public", is_hidden: true }
+    let .Some(w) = open(move opening) else { return .None }
+    let c = paint.Canvas.new()
+    c.fill(paint.rect(0.0, 0.0, 100.0, 100.0), styles.WHITE)
+    draw(mut w, mut c)
+    w.show(c)
+    let pixels = w.pixels()
+    w.close()
+    .Some(move pixels)
+}
+
+test "a box is where it was asked for, over what came before it" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let seen = shown { _, mut c =>
+            c.fill(paint.rect(10.0, 10.0, 20.0, 20.0), color(RED))
+            c.fill(paint.rect(20.0, 20.0, 20.0, 20.0), color(BLUE))
+        }
+        let .Some(p) = move seen else { return std.test.skip("There are no windows here") }
+        assert p.width == 200 && p.height == 200
+        assert p.color(19, 20) == WHITE && p.color(20, 20) == RED
+        assert p.color(40, 40) == BLUE && p.color(39, 39) == RED
+        assert p.color(79, 79) == BLUE && p.color(80, 80) == WHITE
+    }
+}
+
+test "what comes later is over what came before, whatever it is" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let seen = shown { mut w, mut c =>
+            let font = w.font(paint.Font { family: "Katagami Text", weight: 700 })
+            let block = w.pictures.drawing(square())
+            c.text("MMMM", 10.0, 40.0, 60.0, font, 20.0, color(RED))
+            c.fill(paint.rect(5.0, 20.0, 40.0, 30.0), color(BLUE))
+            c.add(.Picture(paint.Picture { at: paint.rect(20.0, 25.0, 10.0, 10.0), picture: block, color: color(RED) }))
+            c.fill(paint.rect(24.0, 30.0, 2.0, 2.0), styles.WHITE)
+        }
+        let .Some(p) = move seen else { return std.test.skip("There are no windows here") }
+        // Nothing of the letters under the box is left, and they go on beside it.
+        for x in 10u32..40u32 { for y in 40u32..100u32 { assert p.color(x, y) == BLUE } }
+        assert holds(p, 90, 130, 40, 82, RED)
+        assert p.color(41, 50) == RED && p.color(50, 62) == WHITE && p.color(50, 66) == RED
+    }
+}
+
+test "letters stand on their baseline, and a scaled text does too" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let seen = shown { mut w, mut c =>
+            let font = w.font(paint.Font { family: "Katagami Text", weight: 500 })
+            let width = w.width("HIH", font, 20.0)
+            assert width > 30.0 && width < 50.0
+            assert w.rise(font, 20.0).capitals > 13.0 && w.rise(font, 20.0).capitals < 15.0
+            c.text("HIH", 10.0, 30.0, width, font, 20.0, color(BLACK))
+            c.change(paint.scaled(0.5, 10.0, 80.0)) { mut c => c.text("HIH", 10.0, 80.0, width, font, 20.0, color(BLACK)) }
+        }
+        let .Some(p) = move seen else { return std.test.skip("There are no windows here") }
+        let whole = rows(p, 0, 70)
+        let half = rows(p, 100, 200)
+        assert whole.1 == 60 && whole.1 - whole.0 >= 27 && whole.1 - whole.0 <= 30
+        assert half.1 == 160 && half.1 - half.0 >= 13 && half.1 - half.0 <= 16
+    }
+}
+
+test "a border is along the inside of its box, and a corner is round" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let seen = shown { _, mut c =>
+            c.add(.Fill(paint.Fill {
+                at: paint.rect(10.0, 10.0, 40.0, 40.0), color: color(RED), line: 2.0, line_color: color(BLUE)
+                corners: paint.Corners { top_left: 10.0 }
+            }))
+        }
+        let .Some(p) = move seen else { return std.test.skip("There are no windows here") }
+        assert p.color(20, 20) == WHITE && p.color(99, 99) == BLUE && p.color(99, 20) == BLUE
+        assert p.color(96, 60) == BLUE && p.color(95, 60) == RED && p.color(100, 60) == WHITE
+    }
+}
+
+test "nothing is seen outside of the boxes around it" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let seen = shown { mut w, mut c =>
+            let font = w.font(paint.Font { family: "Katagami Text", weight: 700 })
+            let block = w.pictures.drawing(square())
+            c.clip(paint.rect(10.0, 10.0, 40.0, 40.0), paint.round(0.0)) { mut c =>
+                c.fill(paint.rect(0.0, 0.0, 100.0, 20.0), color(RED))
+                c.clip(paint.rect(30.0, 0.0, 50.0, 100.0), paint.round(0.0)) { mut c =>
+                    c.text("MMMMMMMM", 0.0, 45.0, 200.0, font, 24.0, color(BLUE))
+                }
+                c.add(.Picture(paint.Picture { at: paint.rect(40.0, 0.0, 15.0, 15.0), picture: block, color: color(BLUE) }))
+            }
+            c.fill(paint.rect(90.0, 90.0, 10.0, 10.0), color(RED))
+        }
+        let .Some(p) = move seen else { return std.test.skip("There are no windows here") }
+        assert p.color(19, 30) == WHITE && p.color(20, 30) == RED && p.color(20, 19) == WHITE
+        assert p.color(79, 24) == RED && p.color(80, 24) == BLUE && p.color(100, 24) == WHITE
+        assert holds(p, 60, 100, 50, 90, BLUE) && !holds(p, 20, 60, 50, 90, BLUE) && !holds(p, 100, 200, 50, 90, BLUE)
+        assert p.color(190, 190) == RED
+    }
+}
+
+test "a picture is turned, mirrored and half seen" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let seen = shown { mut w, mut c =>
+            // The left half of it is there.
+            let half = w.pictures.drawing(paint.Drawing {
+                grid: "0 0 20 20", with: " fill=\"currentColor\"", shapes: "<path d=\"M0 0H10V20H0z\"/>"
+            })
+            c.add(.Picture(red(half, 0.0, 0.0)))
+            c.add(.Picture(paint.Picture { is_mirrored: true, ..red(half, 40.0, 0.0) }))
+            c.add(.Picture(paint.Picture { turn: 90.0, ..red(half, 0.0, 40.0) }))
+            c.add(.Picture(paint.Picture { turn: -90.0, ..red(half, 40.0, 40.0) }))
+        }
+        let .Some(p) = move seen else { return std.test.skip("There are no windows here") }
+        assert p.color(5, 20) == RED && p.color(30, 20) == WHITE
+        assert p.color(85, 20) == WHITE && p.color(110, 20) == RED
+        assert p.color(20, 85) == RED && p.color(20, 110) == WHITE
+        assert p.color(100, 85) == WHITE && p.color(100, 110) == RED
+    }
+}
+
+test "files and pixels are pictures too" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let seen = shown { mut w, mut c =>
+            let dot = w.pictures.pixels(paint.Pixels { width: 1, height: 1, rgba: [0, 0, 255, 255] })
+            let logo = w.pictures.file("/gt-logo.svg")
+            let missing = w.pictures.file("/nothing.png")
+            assert w.picture_size(dot) == .Some((1.0, 1.0)) && w.picture_size(missing) == .None
+            assert w.picture_size(logo).is_some()
+            for picture in [dot, missing] {
+                let x = if picture == dot { 0.0 } else { 50.0 }
+                c.add(.Picture(paint.Picture { at: paint.rect(x, 0.0, 30.0, 30.0), picture }))
+            }
+        }
+        let .Some(p) = move seen else { return std.test.skip("There are no windows here") }
+        assert p.color(30, 30) == BLUE && p.color(130, 30) == WHITE
+    }
+}
+
+priv fn red(picture: u32, x: f64, y: f64) -> paint.Picture {
+    paint.Picture { at: paint.rect(x, y, 20.0, 20.0), picture, color: color(RED) }
+}
+/// A picture that is only one color.
+priv fn square() -> paint.Drawing {
+    paint.Drawing { grid: "0 0 10 10", with: " fill=\"currentColor\"", shapes: "<path d=\"M0 0H10V10H0z\"/>" }
+}
+/// Whether this color is somewhere in a box of pixels.
+priv fn holds(p: paint.Pixels, left: u32, right: u32, top: u32, bottom: u32, rgb: u32) -> bool {
+    for y in top..bottom { for x in left..right { if p.color(x, y) == rgb { return true } } }
+    false
+}
+priv fn is_dark(p: paint.Pixels, y: u32) -> bool {
+    for x in 0u32..p.width { if p.color(x, y) & 0xff < 0x80 { return true } }
+    false
+}
+/// The first row between these that isn't white everywhere, and the one after the last.
+priv fn rows(p: paint.Pixels, from: u32, to: u32) -> (u32, u32) {
+    let (first, last) = (to, from)
+    for y in from..to {
+        if !is_dark(p, y) { continue }
+        first = std.num.min(first, y)
+        last = y + 1
+    }
+    (first, last)
+}

@@ -259,4 +259,11 @@ export class Time {
       else if (until === end) return;
     }
   }
+
+  /** The computer sleeps: the clock goes on, and everything that was due in that time only happens afterwards. */
+  async sleep(ms) {
+    await this.calm();
+    await this.#everywhere((by) => window.__still.skip(by), ms);
+    this.now += ms;
+  }
 }
