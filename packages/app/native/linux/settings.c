@@ -1,8 +1,8 @@
 // What somebody has set on their desktop: whether they want less motion, how the cursor in a text blinks, how large text is, and
 // what desktop.c keeps. Its portal knows, and says when that changes. This listens in a thread of its own, because a desktop that
 // has just started can take a while to answer.
+#include "bus.h"
 #include "desktop.h"
-#include <dlfcn.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -12,30 +12,6 @@
 void gt_app_wake(void);
 // What `ui` says: 0 unless the window is one of X11.
 uint64_t blood_linux_x11_window(void);
-
-// What is used of libdbus, as dbus.h has it. `ui` needs the library too, so it is there.
-enum { SESSION = 0, END = 0, TEXT = 's', VARIANT = 'v', BOOLEAN = 'b', NUMBER = 'u', INTEGER = 'i', EXACT = 'd' };
-typedef struct { _Alignas(void *) char room[128]; } Place;
-#define EACH_FUNCTION(f) \
-  f(dbus_bus_get_private, void *, (int, void *)) f(dbus_connection_set_exit_on_disconnect, void, (void *, uint32_t)) \
-  f(dbus_bus_add_match, void, (void *, const char *, void *)) \
-  f(dbus_message_new_method_call, void *, (const char *, const char *, const char *, const char *)) \
-  f(dbus_message_append_args, uint32_t, (void *, int, ...)) f(dbus_connection_send, uint32_t, (void *, void *, uint32_t *)) \
-  f(dbus_connection_read_write, uint32_t, (void *, int)) f(dbus_connection_pop_message, void *, (void *)) \
-  f(dbus_message_get_reply_serial, uint32_t, (void *)) f(dbus_message_is_signal, uint32_t, (void *, const char *, const char *)) \
-  f(dbus_message_unref, void, (void *)) f(dbus_message_iter_init, uint32_t, (void *, Place *)) \
-  f(dbus_message_iter_next, uint32_t, (Place *)) f(dbus_message_iter_recurse, void, (Place *, Place *)) \
-  f(dbus_message_iter_get_arg_type, int, (Place *)) f(dbus_message_iter_get_basic, void, (Place *, void *))
-#define DECLARE(name, result, arguments) static result (*name) arguments;
-EACH_FUNCTION(DECLARE)
-
-static bool is_loaded(void) {
-  void *library = dlopen("libdbus-1.so.3", RTLD_NOW);
-  if (!library) return false;
-#define LOAD(name, result, arguments) if (!(*(void **)&name = dlsym(library, #name))) return false;
-  EACH_FUNCTION(LOAD)
-  return true;
-}
 
 #define PORTAL "org.freedesktop.portal.Desktop"
 #define SETTINGS "org.freedesktop.portal.Settings"
@@ -109,9 +85,8 @@ static void hear(void *message) {
 }
 static void *listen(void *none) {
   look_at_desktop();
-  void *bus = is_loaded() ? dbus_bus_get_private(SESSION, NULL) : NULL;
+  void *bus = open_bus();
   if (bus) {
-    dbus_connection_set_exit_on_disconnect(bus, false);
     dbus_bus_add_match(bus, "type='signal',sender='" PORTAL "',interface='" SETTINGS "',member='SettingChanged'", NULL);
     for (int i = 0; i < COUNT; i++) ask(bus, i);
     while (dbus_connection_read_write(bus, -1))

@@ -22,6 +22,7 @@ float blood_ui_ui_scale(uint64_t window);
 void blood_linux_minimize(uint64_t window);
 void blood_linux_maximize(uint64_t window);
 bool blood_linux_is_full(uint64_t window);
+void blood_linux_set_icon(uint64_t window, const void *icon, uint32_t count);
 
 // The Electron app waits for a byte from its helper before it ends, and its windows are closed by then: see
 // shell/browser/relauncher.cc of Electron. After that, this program belongs to another parent.
@@ -88,6 +89,7 @@ void gt_app_frame(uint64_t window, double width, double height, double least_wid
   blood_ui_set_min_size(window, (float)least_width / zoom, (float)least_height / zoom);
 }
 void gt_app_front(uint64_t window) { blood_ui_set_visible(window, 1); }
+void gt_app_icon(uint64_t window, const uint8_t *icon, size_t size) { blood_linux_set_icon(window, icon, (uint32_t)(size / 4)); }
 // `ui` doesn't know when the desktop has put it away.
 bool gt_app_is_seen(uint64_t window) { return (void)window, true; }
 bool gt_app_fills_screen(uint64_t window) { return blood_linux_is_full(window); }

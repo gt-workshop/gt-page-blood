@@ -71,6 +71,8 @@ export async function makeFolder(computer: Computer, built: Built = {}) {
     writeDriver(resources, computer);
     // An AppImage adds itself to the computer's list of apps, with this picture.
     writeIcon(join(resources, 'icon.png'));
+    // And this one is for the window.
+    writeIcon(join(resources, 'icon.argb'));
   }
   // The installers for Linux write this themselves, each with its own kind.
   if (isWindows)
