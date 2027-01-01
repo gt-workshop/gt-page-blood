@@ -2,20 +2,33 @@
 namespace page.files
 
 /// What a list is made from. Nothing else can get into it.
-priv struct Source { shelf: view page.files.shelf.Shelf, facts: view Facts, closed: Set<str>, is_large: bool }
-
-fn List.new(shelf: page.files.shelf.Shelf, move facts: Facts) -> List {
-    if facts.awaits_others { return List { facts, top: Branch { is_awaited: true } } }
-    let top = Source { shelf, facts, closed: set_of(facts.closed), is_large: is_large(shelf) }.branch("", shelf.folders.len(), 0)
-    let is_end = is_target(facts.held, .End)
-    List { facts, top, is_end }
+priv struct Source {
+    shelf: view page.files.shelf.Shelf
+    facts: view Facts
+    closed: Set<str>
+    is_large: bool
+    /// What has the menu that is open or was open last, and what had the one before it.
+    menu: Option<Spot>
+    before: Option<Spot>
+}
+priv fn source_of(shelf: page.files.shelf.Shelf, facts: Facts) -> Source {
+    Source {
+        shelf, facts, closed: set_of(facts.closed), is_large: shelf.entries.len() + shelf.folders.len() >= LARGE
+        menu: menu_spot(shelf, facts.menu), before: menu_spot(shelf, facts.before)
+    }
 }
 priv fn set_of(paths: [str]) -> Set<str> {
     let out: Set<str> = Set.new()
     for path in paths { out.insert(path.clone()) }
     out
 }
-priv fn is_large(shelf: page.files.shelf.Shelf) -> bool { shelf.entries.len() + shelf.folders.len() >= LARGE }
+
+fn List.new(shelf: page.files.shelf.Shelf, move facts: Facts) -> List {
+    if facts.awaits_others { return List { facts, top: Branch { is_awaited: true } } }
+    let top = source_of(shelf, facts).branch("", shelf.folders.len(), 0)
+    let is_end = is_target(facts.held, .End)
+    List { facts, top, is_end }
+}
 
 /// Works out the list for other facts. A library can have thousands of documents, and a menu opens in one of them. So while
 /// these and the folders are the same, only those places are made again that the facts say something about, now or before.
@@ -27,9 +40,9 @@ fn List.follow(mut l: List, shelf: page.files.shelf.Shelf, move facts: Facts) {
     if !facts.awaits_others {
         let spots = spots_of(shelf, l.facts)
         spots.append_move(spots_of(shelf, facts))
-        let s = Source { shelf, facts, closed: set_of(facts.closed), is_large: is_large(shelf) }
-        for folder in turned(shelf, l.facts.closed, facts.closed) { s.mend(mut l.top, shelf.way_to(folder), .None) }
-        for spot in spots { s.mend(mut l.top, shelf.way_to(spot.folder), .Some(spot)) }
+        let s = source_of(shelf, facts)
+        for i in turned(shelf, l.facts.closed, facts.closed) { s.change(mut l.top, shelf.path_of(i)) { mut b => b = s.branch(b.path, i, b.depth) } }
+        for spot in spots { s.change(mut l.top, shelf.path_of(spot.folder)) { mut b => s.renew(mut b, spot) } }
         l.is_end = is_target(facts.held, .End)
     }
     l.facts = move facts
@@ -38,24 +51,22 @@ fn List.follow(mut l: List, shelf: page.files.shelf.Shelf, move facts: Facts) {
 priv fn turned(shelf: page.files.shelf.Shelf, before: [str], now: [str]) -> Vec<u64> {
     if before == now { return [] }
     let (was, is) = (set_of(before), set_of(now))
-    let out: Vec<u64> = [i for i in 0..shelf.folders.len() if was.contains(shelf.folders[i].path) != is.contains(shelf.folders[i].path)]
-    if was.contains("") != is.contains("") { out.push(shelf.folders.len()) }
-    out
+    [i for i in 0..=shelf.folders.len() if was.contains(shelf.path_of(i)) != is.contains(shelf.path_of(i))]
 }
 
 // Where something can be seen.
 
-/// A folder, and its rows from `from` up to `to`.
-@derive(Copy)
+/// A folder, and its rows from `from` up to `to`. Without rows it is only the folder's own.
+@derive(Copy, Eq)
 priv struct Spot { folder: u64, from: u64 = 0, to: u64 = 0 }
 
 /// Where these facts can be seen. Everywhere else the list looks the same, whatever they are.
 priv fn spots_of(shelf: page.files.shelf.Shelf, f: Facts) -> Vec<Spot> {
     // The tabs of a document in Google Docs are at the top.
-    let out: Vec<Option<Spot>> = [.Some(Spot { folder: shelf.folders.len() }), spot_of(shelf, f.active), menu_spot(shelf, f.menu), menu_spot(shelf, f.before)]
+    let out: Vec<Option<Spot>> = [folder_spot(shelf, ""), row_spot(shelf, f.active), menu_spot(shelf, f.menu), menu_spot(shelf, f.before)]
     for own in f.moved { out.push(folder_spot(shelf, own.path)) }
     if f.held is .Some(h) {
-        out.push(spot_of(shelf, h.id))
+        out.push(row_spot(shelf, h.id))
         out.push(folder_spot(shelf, h.path, h.first, h.last + 1))
         // Beside a gap is a row on each side.
         if h.target is .Some(.Gap { path, at }) { out.push(folder_spot(shelf, path, at - std.num.min(at, 1), at + 1)) }
@@ -66,40 +77,35 @@ priv fn spots_of(shelf: page.files.shelf.Shelf, f: Facts) -> Vec<Spot> {
 priv fn folder_spot(shelf: page.files.shelf.Shelf, path: str, from: u64 = 0, to: u64 = 0) -> Option<Spot> {
     .Some(Spot { folder: shelf.number_of(path)?, from, to })
 }
-/// The row of a document.
-priv fn spot_of(shelf: page.files.shelf.Shelf, id: str) -> Option<Spot> {
+priv fn row_spot(shelf: page.files.shelf.Shelf, id: str) -> Option<Spot> {
     let place = shelf.place_of(id)?
     let folder = shelf.homes[place]
     let at = shelf.inside[folder].documents.find_index({ own => own == place })?
     .Some(Spot { folder, from: at, to: at + 1 })
 }
-/// The row that has the menu with this name.
+/// What has the menu with this name.
 priv fn menu_spot(shelf: page.files.shelf.Shelf, name: str) -> Option<Spot> {
-    if (try name.strip_prefix(OF_DOCUMENT)) is .Ok(id) { return spot_of(shelf, id) }
-    let folder = (name.strip_prefix(OF_FOLDER) ?? "").parse_u64() ?? return .None
-    if folder < shelf.folders.len() { .Some(Spot { folder }) } else { .None }
+    if (try name.strip_prefix(OF_FILE)) is .Ok(id) { return row_spot(shelf, id) }
+    let path = name.strip_prefix(OF_FOLDER) ?? return .None
+    folder_spot(shelf, urls.decode(path)?)
 }
 
-/// Makes the rows of a spot again, or without one the whole folder. `way` has the numbers of the folders that lead there,
-/// each within the one before, and what follows for these is worked out too.
-priv fn Source.mend(s: Source, mut b: Branch, way: [u64], spot: Option<Spot>) {
-    if way.is_empty() {
-        let own = spot ?? { b = s.branch(b.path, b.number, b.depth); return }
-        s.mend_rows(mut b, own)
-    } else {
-        // A closed folder has nothing in it.
-        let i = b.folders.find_index { inner => inner.number == way[0] } ?? return
-        s.mend(mut b.folders[i], way[1..way.len()], spot)
+/// Changes the folder with this path, and works out what follows for those around it. A closed one has nothing in it.
+priv fn Source.change(s: Source, mut b: Branch, path: str, how: |mut Branch| -> ()) {
+    if b.path == path { how(mut b) } else {
+        let i = b.folders.find_index { inner => path == inner.path || path.starts_with(inner.path) && path[inner.path.len()..].starts_with("/") } ?? return
+        s.change(mut b.folders[i], path, how)
     }
     s.describe(mut b)
 }
-priv fn Source.mend_rows(s: Source, mut b: Branch, spot: Spot) {
+/// Makes the rows of a spot again in their folder.
+priv fn Source.renew(s: Source, mut b: Branch, spot: Spot) {
     let first: u64 = 0
     for i in 0..b.groups.len() {
         let end = first + b.groups[i].rows.len()
         if first < spot.to && spot.from < end {
             let rows = b.groups[i].rows.clone()
-            for at in std.num.max(first, spot.from)..std.num.min(end, spot.to) { rows[at - first] = s.row(b.number, b.path, at) }
+            for at in std.num.max(first, spot.from)..std.num.min(end, spot.to) { rows[at - first] = s.row(spot.folder, b.path, at) }
             b.groups[i] = s.group(move rows, b.path, first)
         }
         first = end
@@ -111,7 +117,7 @@ priv fn Source.mend_rows(s: Source, mut b: Branch, spot: Spot) {
 priv fn Source.branch(s: Source, path: str, number: u64, depth: u32) -> Branch {
     let inside = s.shelf.inside[number]
     let b = Branch {
-        path: path.clone(), depth, number, is_open: !s.closed.contains(path)
+        path: path.clone(), depth, is_open: !s.closed.contains(path)
         is_empty: inside.folders.is_empty() && inside.documents.is_empty()
         can_move: s.shelf.folders.len() > 1, can_drag: can_drag(s.shelf, inside.documents.len())
     }
@@ -125,16 +131,14 @@ priv fn Source.branch(s: Source, path: str, number: u64, depth: u32) -> Branch {
 /// What somebody does with a folder, and what follows for it from what is inside.
 priv fn Source.describe(s: Source, mut b: Branch) {
     let f = s.facts
-    b.menu = s.menu_of(OF_FOLDER, "${b.number}")
+    if folder_spot(s.shelf, b.path) is .Some(own) { b.menu = s.menu_at(own) }
     b.is_target = is_target(f.held, .Folder(b.path.clone()))
     if b.is_open {
         if b.path.is_empty() { b.tabs = f.tabs.clone() }
         b.said = ""
         for own in f.moved { if own.path == b.path { b.said = own.said.clone() } }
-        // Whoever only presses a row to open it has taken it already, but has no place for it.
-        b.is_still = s.has_groups(b.number) && !(f.held is .Some(Held { path, target: .Some(_), .. }) && path == b.path)
     }
-    let height: u64 = 1
+    let (height, count) = (1u64, 0u64)
     // Some of the top is always in sight.
     let is_calm = s.is_large && !b.path.is_empty() && b.menu == .Closed && !b.is_target
     for inner in b.folders {
@@ -142,23 +146,25 @@ priv fn Source.describe(s: Source, mut b: Branch) {
         is_calm = is_calm && inner.is_calm
     }
     for group in b.groups {
-        height += group.rows.len()
+        count += group.rows.len()
         is_calm = is_calm && group.is_calm
     }
-    b.height = height
+    b.height = height + count
     b.is_calm = is_calm
+    // Whoever only presses a row to open it has taken it already, but has no place for it.
+    b.is_still = s.has_groups(count) && !(f.held is .Some(Held { path, target: .Some(_), .. }) && path == b.path)
 }
 
-priv fn Source.has_groups(s: Source, number: u64) -> bool { s.is_large && s.shelf.inside[number].documents.len() > LONG }
+/// Whether so many documents of a folder are in groups.
+priv fn Source.has_groups(s: Source, count: u64) -> bool { s.is_large && count > LONG }
 /// The documents of a folder.
 priv fn Source.groups(s: Source, number: u64, path: str) -> Vec<Group> {
-    let has_groups = s.has_groups(number)
     let out: Vec<Group> = []
     let (rows, first) = (Vec<Row>.new(), 0u64)
     let count = s.shelf.inside[number].documents.len()
     for at in 0..count {
         let row = s.row(number, path, at)
-        if has_groups && at > 0 && begins_group(row.id) {
+        if s.has_groups(count) && at > 0 && begins_group(row.id) {
             out.push(s.group(std.mem.take(mut rows), path, first))
             first = at
         }
@@ -194,16 +200,10 @@ priv fn Source.row(s: Source, number: u64, path: str, at: u64) -> Row {
         id: id.clone(), look: page.files.shelf.Look.of(e), is_active: id == s.facts.active
         can_move: count > 1, has_folders: !s.shelf.folders.is_empty(), can_drag: can_drag(s.shelf, count)
         is_held: held is .Some(h) && h.id == id, shift: shift_of(held, path, at), gap: gap_at(held, path, at, count), below: drag_of(held, path, at)
-        menu: s.menu_of(OF_DOCUMENT, id)
+        menu: s.menu_at(Spot { folder: number, from: at, to: at + 1 })
     }
 }
-
-// How the names of menus go on after [[MENUS]]: with the number of a folder, or with a document.
-priv const OF_FOLDER: str = "folder-"
-priv const OF_DOCUMENT: str = "file-"
-
-priv fn Source.menu_of(s: Source, kind: str, own: str) -> page.ui.Stage {
-    if is_made_of(s.facts.menu, kind, own) { s.facts.stage } else if is_made_of(s.facts.before, kind, own) { .Fading } else { .Closed }
+/// How much there is of the menu of this row or folder.
+priv fn Source.menu_at(s: Source, own: Spot) -> page.ui.Stage {
+    if s.menu == .Some(own) { s.facts.stage } else if s.before == .Some(own) { .Fading } else { .Closed }
 }
-/// Whether a name is made of these two. Thousands of rows ask that, so nobody puts them together.
-priv fn is_made_of(name: str, kind: str, own: str) -> bool { name.len() == kind.len() + own.len() && name.ends_with(own) && name.starts_with(kind) }

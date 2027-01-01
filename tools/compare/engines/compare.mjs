@@ -7,6 +7,7 @@
 //
 // ../README.md says more.
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -14,8 +15,11 @@ import { original } from '../original.mjs';
 import { explore } from '../random.mjs';
 import { walkBoth } from './both.mjs';
 import { known } from './known.mjs';
-import { launch } from './launch.mjs';
 import { walk } from './walks.mjs';
+
+const playwright = createRequire(
+  new URL('../../../apps/web/package.json', import.meta.url)
+)('playwright-core');
 
 const ENGINES = ['webkit', 'firefox'];
 const STEPS = 20;
@@ -147,7 +151,7 @@ for (const engine of named.length ? named : ENGINES) {
     const sides = await Promise.all(
       urls.map(async (url) => ({
         url,
-        browser: await launch(engine),
+        browser: await playwright[engine].launch(),
       }))
     );
     for (let number; (number = take()) !== undefined; ) {
