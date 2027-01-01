@@ -7,6 +7,7 @@ pub struct State {
     pub frame: page.frame.State
     pub files: page.files.State = .{}
     pub editor: page.editor.State = .{}
+    pub links: page.links.State = .{}
     pub installer: page.installer.State = .{}
     /// The accounts that only the app has. [[page.connections.add]] makes them.
     pub chatgpt: Option<chatgpt.State> = .None
@@ -16,6 +17,8 @@ pub struct State {
     pub now: u64 = 0
     /// What the keys are like.
     pub platform: doc.Platform = .Mac
+    /// Where GT Page itself is, such as `https://gt.page`. An app is nowhere.
+    pub origin: str = ""
     /// What went wrong, for a message below everything else.
     pub problem: str = ""
     /// Whether it runs without the accounts and editors that someone added, because one of them may be broken.
@@ -33,6 +36,7 @@ pub enum Msg {
     Frame(page.frame.Msg)
     Files(page.files.Msg)
     Editor(page.editor.Msg)
+    Link(library.LinkMsg)
     Installer(page.installer.Msg)
     Chatgpt(chatgpt.Msg)
     Pangram(pangram.Msg)
@@ -46,6 +50,7 @@ pub enum Job {
     /// Keeps a setting, or says `problem` when there is no room for it.
     Keep { name: str, text: str, problem: str }
     Files(page.files.Job)
+    Link(page.links.Job)
     /// What only the view of the document can do, which isn't done here.
     Document(page.editor.Ask)
     /// The work of an account that only the app has. Its shell does it with [[page.connections.perform]].
@@ -55,10 +60,11 @@ pub enum Job {
 }
 
 /// Does a piece of work with the services that the computer or the browser has, and says what came of it.
-pub fn perform(move job: Job) -> Msg needs { library.Store, host.Settings, host.Window, std.sys.Clock, std.sys.Random } {
+pub fn perform(move job: Job) -> Msg needs { library.Store, library.Downloads, host.Settings, host.Window, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     match move job {
         .Keep { name, text, problem } => keep(name, text, problem)
         .Files(own) => page.files.perform(move own)
+        .Link(own) => page.links.perform(move own)
         .Document(_) | .Account(_) => .Nothing
         .Reload => { host.Window.reload(); .Nothing }
     }
@@ -68,7 +74,9 @@ pub fn perform(move job: Job) -> Msg needs { library.Store, host.Settings, host.
 pub fn start(window: f64, is_safe: bool) -> State needs { host.Settings } { State { frame: page.frame.State.read(window), is_safe } }
 
 pub fn on(mut s: State, move msg: Msg, mut c: view.Commands<Msg, Job>) {
-    if !(msg is .Editor(.Edit(_))) { page.editor.settle(mut s, mut c) }
+    // While someone types, all but the document waits until they see that.
+    let is_edit = msg is .Editor(.Edit(_))
+    if !is_edit { page.editor.settle(mut s, mut c) }
     match move msg {
         .Nothing => ()
         .Start => {
@@ -79,19 +87,25 @@ pub fn on(mut s: State, move msg: Msg, mut c: view.Commands<Msg, Job>) {
         .Frame(own) => page.frame.on(mut s, move own, mut c)
         .Files(own) => page.files.on(mut s, move own, mut c)
         .Editor(own) => page.editor.on(mut s, move own, mut c)
+        .Link(own) => page.links.on(mut s, move own, mut c)
         .Installer(own) => page.installer.on(mut s.installer, own)
         .Chatgpt(own) => if is_app() { page.connections.chatgpt.on(mut s, move own, mut c) }
         .Pangram(own) => if is_app() { page.connections.pangram.on(mut s, move own, mut c) }
         .Warn(problem) => s.problem = problem
         .DismissWarning => s.problem = ""
     }
+    if !is_edit { page.links.follow(mut s, mut c) }
     page.files.follow(mut s)
-    page.editor.follow(mut s, mut c)
+    if !s.is_opening() { page.editor.follow(mut s, mut c) }
 }
+
+/// Whether the window only shows what always stays the same, because the document to show isn't here yet.
+pub fn State.is_opening(s: State) -> bool { !s.files.is_ready || s.links.now.is_starting() }
 
 /// Whether a dialog is in front of everything else.
 pub fn State.has_dialog(s: State) -> bool {
-    s.files.dialog is .Some(_) || s.frame.settings.is_open || s.installer.guide is .Some(_) || page.connections.has_dialog(s)
+    if s.files.dialog is .Some(_) || s.frame.settings.is_open || s.installer.guide is .Some(_) { return true }
+    s.links.now.prompt() is .Some(_) || page.connections.has_dialog(s) || s.editor.mdx.has_dialog()
 }
 
 /// Whether this is the app. A website can't keep an account of ChatGPT, GitHub or Pangram safe, so it has less.

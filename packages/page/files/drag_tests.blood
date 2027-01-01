@@ -1,0 +1,174 @@
+namespace page.files
+
+// The list as it would be on a screen: every row is 30 pixels high, and what is in a folder is 10 pixels further in.
+
+priv const ROW: f64 = 30.0
+priv fn is_row(n: view.Node) -> bool { n.name.starts_with("folder ") || n.name.starts_with("file ") }
+/// Where an element is, by the rows in it.
+priv fn bounds_in(t: view.Tree, at: u64) -> view.Bounds {
+    let (above, within, depth): (f64, f64, f64) = (0.0, 0.0, -1.0)
+    for i in 0..t.nodes.len() {
+        let n = t.nodes[i]
+        if is_row(n) { if i < at { above += 1.0 } else if i < t.nodes[at].end.to_u64() { within += 1.0 } }
+        if n.name.starts_with("branch ") && i <= at && at < n.end.to_u64() { depth += 1.0 }
+    }
+    // The rows in a folder are further in than its own.
+    let left = 10.0 * (if t.nodes[at].name.starts_with("list ") || t.nodes[at].name.starts_with("file ") { depth + 1.0 } else { std.num.max(depth, 0.0) })
+    view.Bounds { left, top: above * ROW, right: 200.0, bottom: (above + within) * ROW }
+}
+priv fn place_of(t: view.Tree, name: str) -> u64 { t.nodes.find_index { n => n.name == name } ?? 0 }
+/// What is below the pointer, the innermost first.
+priv fn spots(t: view.Tree, x: f64, y: f64) -> Vec<view.Spot> {
+    let all = bounds_in(t, place_of(t, AREA))
+    let out: Vec<view.Spot> = []
+    // Below the last row there is a little more of the list itself.
+    if x < 0.0 || y < 0.0 || y >= all.bottom + ROW { return out }
+    let rows = [i for i in 0..t.nodes.len() if is_row(t.nodes[i])]
+    let hit = rows.try_remove((y / ROW).to_u64())
+    for i in 0..t.nodes.len() {
+        let n = t.nodes[i]
+        let has_hit = if hit is .Some(at) { i <= at && at < n.end.to_u64() } else { n.name == AREA }
+        if n.name.is_empty() || !has_hit { continue }
+        let inner = [j for j in i + 1..n.end.to_u64() if !t.nodes[j].name.is_empty()]
+        let first: Option<view.Bounds> = if inner.is_empty() { .None } else { .Some(bounds_in(t, inner[0])) }
+        let count = [j for j in move inner if is_row(t.nodes[j])].len().to_u32()
+        out.insert(0, view.Spot { name: n.name.clone(), bounds: bounds_in(t, i), first, count, own: hit is .None }) ?? ()
+    }
+    out
+}
+/// Takes a document 5 pixels below the top of its row, and moves the pointer to a point.
+priv fn drags(mut p: page.Person, id: str, x: f64, y: f64) needs { library.Store, page.Desk } {
+    let t = p.tree()
+    let at = place_of(t, row_of(id))
+    let from = bounds_in(t, at)
+    let d = view.Drag { step: .Press, x: from.left, y: from.top + 5.0, from, grab: 5.0 }
+    if p.s.files.held is .None { assert p.does(t, at.to_u32(), .Drag, .Drag(d.clone())) }
+    assert p.does(t, at.to_u32(), .Drag, .Drag(view.Drag { step: .Move, x, y, places: spots(t, x, y), ..d }))
+}
+priv fn lets_go(mut p: page.Person, step: view.DragStep) needs { library.Store, page.Desk } {
+    let .Some(h) = p.s.files.held else { assert false }
+    let t = p.tree()
+    let d = view.Drag { step, x: 0.0, y: 0.0, from: view.Bounds { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 }, grab: 0.0 }
+    assert p.does(t, place_of(t, row_of(h.id)).to_u32(), .Drag, .Drag(d))
+}
+/// What the list shows of a drag: each element that is marked, with its marks.
+priv fn marks(p: page.Person) -> str {
+    let t = p.tree()
+    let out: Vec<str> = []
+    for i in 0..t.nodes.len() {
+        let at = i.to_u32()
+        // The mark of a row is on the element around it, which has no name of its own.
+        let name = if t.nodes[i].name.is_empty() && i + 1 < t.nodes.len() { t.nodes[i + 1].name.clone() } else { t.nodes[i].name.clone() }
+        if t.attr(at, .DataShift) is .Some(shift) { out.push("$name $shift") }
+        if t.attr(at, .DataInsert) is .Some(side) { out.push("$name $side") }
+        if t.attr(at, .DataDrop) is .Some(_) { out.push(name) }
+    }
+    std.text.join(out, ", ")
+}
+/// Three documents, the second of which is in a folder within another one.
+priv fn in_folders(mut p: page.Person) needs { library.Store, page.Desk } {
+    for (path, name) in [("", "Work"), ("Work", "Lakes")] {
+        p.tell(.Files(.NewFolder(path.clone())))
+        assert p.types("Folder name", name) && p.submits()
+    }
+    drags(mut p, "b", 20.0, 65.0)
+    assert marks(p) == "folder Work/Lakes, file b leaving"
+    lets_go(mut p, .Drop)
+}
+
+test "a document finds its place among the others of its folder" {
+    provide { page.Desk, library.Store.Brief(three()) } {
+        let p = page.open_page(1280.0)
+        drags(mut p, "a", 20.0, 75.0)
+        assert marks(p) == "file a dragging, file b up" && p.html().contains("--drag-y:40px;")
+        drags(mut p, "a", 20.0, 109.0)
+        assert marks(p) == "file a dragging, file b up, file c up"
+        lets_go(mut p, .Drop)
+        assert marks(p).is_empty() && p.names() == "Bo Untitled Ann"
+        assert p.reads("order-status") == "Moved “Ann” to position 3 of 3." && p.asks().ends_with("scroll file a")
+        drags(mut p, "a", 20.0, 31.0)
+        assert marks(p) == "file b down, file c down, file a dragging"
+        // Below everything is the last place, which it has already.
+        drags(mut p, "a", 20.0, 125.0)
+        assert marks(p) == "file a dragging"
+        lets_go(mut p, .Drop)
+        assert p.names() == "Bo Untitled Ann"
+    }
+}
+
+test "a document goes between those of another folder" {
+    provide { page.Desk, library.Store.Brief(three()) } {
+        let p = page.open_page(1280.0)
+        in_folders(mut p)
+        // The rows are Documents, Work, Lakes, Bo, Ann and Untitled.
+        drags(mut p, "a", 40.0, 100.0)
+        assert marks(p) == "file b before, file a leaving"
+        drags(mut p, "a", 40.0, 110.0)
+        assert marks(p) == "file b after, file a leaving"
+        lets_go(mut p, .Drop)
+        assert p.names() == "Bo Ann Untitled" && p.s.files.folder_of("a") == "Work/Lakes" && p.asks().ends_with("focus file a")
+        // Left of these rows are the folders around theirs.
+        drags(mut p, "a", 25.0, 100.0)
+        assert marks(p) == "folder Work, file a leaving"
+        drags(mut p, "a", 15.0, 100.0)
+        assert marks(p) == "folder , file a leaving"
+        lets_go(mut p, .Drop)
+        assert p.s.files.folder_of("a").is_empty()
+    }
+}
+
+test "below the list there is a place outside of all folders" {
+    provide { page.Desk, library.Store.Brief(three()) } {
+        let p = page.open_page(1280.0)
+        in_folders(mut p)
+        drags(mut p, "b", 20.0, 185.0)
+        assert marks(p) == "file b leaving, file c after"
+        lets_go(mut p, .Stop)
+        for id in ["a", "c"] {
+            drags(mut p, id, 20.0, 65.0)
+            lets_go(mut p, .Drop)
+        }
+        drags(mut p, "a", 20.0, 185.0)
+        assert marks(p) == "documents after, file a leaving"
+        lets_go(mut p, .Drop)
+        assert p.s.files.folder_of("a").is_empty() && p.s.files.folder_of("b") == "Work/Lakes"
+    }
+}
+
+test "nothing moves without a place to go, or after Escape" {
+    provide { page.Desk, library.Store.Brief(three()) } {
+        let p = page.open_page(1280.0)
+        in_folders(mut p)
+        // Outside of the list, on the row of its own folder, and given up over another one.
+        let tries: [(f64, f64, view.DragStep); 3] = [(-5.0, 100.0, .Drop), (20.0, 65.0, .Drop), (20.0, 35.0, .Stop)]
+        for (x, y, step) in tries {
+            drags(mut p, "b", x, y)
+            lets_go(mut p, step)
+            assert marks(p).is_empty() && p.names() == "Ann Bo Untitled" && p.s.files.folder_of("b") == "Work/Lakes"
+        }
+    }
+}
+
+test "a drag is over when its list changes, and the keys wait for it" {
+    provide { page.Desk, library.Store.Brief(three()) } {
+        let p = page.open_page(1280.0)
+        drags(mut p, "a", 20.0, 82.0)
+        assert p.keys("file a", view.Key { key: "ArrowDown", held: view.Held { alt: true } }) && p.names() == "Ann Bo Untitled"
+        p.tell(.Files(.New("")))
+        assert marks(p).is_empty() && p.s.files.held is .None
+    }
+}
+
+test "sorting keeps the grabbed row inside its list and respects the grab point" {
+    assert list_position(3.0, 96.0, 3, .Some(24.0)) == Position { top: 0.0, index: 0 }
+    assert list_position(60.0, 96.0, 3, .Some(24.0)) == Position { top: 36.0, index: 1 }
+    assert list_position(110.0, 96.0, 3, .Some(0.0)) == Position { top: 64.0, index: 2 }
+    assert list_position(28.0, 32.0, 1, .Some(4.0)) == Position { top: 0.0, index: 0 }
+}
+
+test "another list accepts drops before, between and after files" {
+    let gaps: [(f64, u64); 6] = [(0.0, 0), (15.0, 0), (16.0, 1), (47.0, 1), (48.0, 2), (64.0, 2)]
+    for (y, gap) in gaps { assert list_position(y, 64.0, 2, .None).index == gap }
+    assert list_position(7.0, 32.0, 1, .None).index == 0 && list_position(20.0, 32.0, 1, .None).index == 1
+    assert list_position(0.0, 0.0, 0, .None).index == 0
+}

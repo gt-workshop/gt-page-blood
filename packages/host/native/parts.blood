@@ -1,0 +1,62 @@
+/// Secrets of any length, also in a vault that takes only short ones, as the one of Windows does.
+///
+/// There, a short secret is kept after a `=`. A longer one is cut into parts beside it, which have names such as
+/// `NAME b1` and `NAME b2`, and it has only their letter and how many there are, such as `b2`. Each time the parts get the
+/// other letter, so that one secret is whole at any time, even if the program ends in the middle.
+namespace host.native
+
+fn read_secret(name: str) -> Option<str> needs { Vault } fails { host.Locked } {
+    let secret = read_kept(name)? ?? return .None
+    .Some(std.text.from_utf8_lossy(secret))
+}
+priv fn read_kept(name: str) -> Option<Vec<u8>> needs { Vault } fails { host.Locked } {
+    if takes_any() { return Vault.read(name)? }
+    // Somebody may be writing another one, so that the parts change.
+    for _ in 0..3 {
+        let head = Vault.read(name)? ?? return .None
+        if std.bytes.starts_with(head, b"=") { return .Some(head[1..head.len()].to_vec()) }
+        if read_parts(name, head)? is .Some(secret) { return .Some(secret) }
+    }
+    fail host.Locked { detail: "A part of the secret is missing" }
+}
+priv fn read_parts(name: str, head: Vec<u8>) -> Option<Vec<u8>> needs { Vault } fails { host.Locked } {
+    let count = if head.is_empty() { 0 } else { std.num.parse_u64(std.text.from_utf8_lossy(head[1..head.len()])) ?? 0 }
+    if count == 0 { return .None }
+    let secret: Vec<u8> = []
+    for i in 1..count + 1 { secret.push_bytes(Vault.read("$name ${letter_of(head)}$i")? ?? return .None) }
+    .Some(secret)
+}
+
+fn write_secret(name: str, secret: [u8]) needs { Vault } fails { host.Locked } {
+    if takes_any() { return Vault.write(name, secret)? }
+    let most = Vault.most()
+    let old = letter_of(Vault.read(name)? ?? [])
+    let new = if old == "a" { "b" } else { "a" }
+    let count = if secret.len() < most { 0 } else { (secret.len() + most - 1) / most }
+    for i in 0..count { Vault.write("$name $new${i + 1}", secret[i * most..std.num.min((i + 1) * most, secret.len())])? }
+    let head: Vec<u8> = if count == 0 { b"=".to_vec() } else { std.bytes.of_str("$new$count") }
+    if count == 0 { head.push_bytes(secret) }
+    Vault.write(name, head)?
+    remove_parts(name, old, 1)?
+    remove_parts(name, new, count + 1)?
+}
+fn remove_secret(name: str) needs { Vault } fails { host.Locked } {
+    let _ = Vault.remove(name)?
+    if takes_any() { return }
+    remove_parts(name, "a", 1)?
+    remove_parts(name, "b", 1)?
+}
+/// Removes the parts of this letter from `first` on. The last one goes first, so that none is forgotten when this ends in
+/// the middle.
+priv fn remove_parts(name: str, letter: str, first: u64) needs { Vault } fails { host.Locked } {
+    let end = first
+    while Vault.read("$name $letter$end")? is .Some(_) { end += 1 }
+    while end > first {
+        end -= 1
+        let _ = Vault.remove("$name $letter$end")?
+    }
+}
+
+priv fn takes_any() -> bool needs { Vault } { Vault.most() == std.u64.MAX }
+/// The letter of the parts that a head names.
+priv fn letter_of(head: [u8]) -> str { if std.bytes.starts_with(head, b"a") { "a" } else { "b" } }

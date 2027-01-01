@@ -1,60 +1,72 @@
-// Puts files of the original's page together for Node, as a browser gets them.
+// The original's own code for Node, put together from its files.
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { after } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-/** The folder of its source. */
+/** Where its files are. */
 export const SOURCE = realpathSync(
   fileURLToPath(new URL('../../../apps/page/src', import.meta.url))
 );
-const require = createRequire(join(SOURCE, 'root.tsx'));
-const { build } = require('esbuild');
-export const React = require('react');
-export const { renderToStaticMarkup } = require('react-dom/server');
-
-const dir = mkdtempSync(join(tmpdir(), 'page-'));
+const { build } = createRequire(join(SOURCE, 'main.tsx'))('esbuild');
+const dir = mkdtempSync(join(tmpdir(), 'page-original-'));
 after(() => rmSync(dir, { recursive: true }));
-let count = 0;
 
-/** Leaves imports that fit this to Node, so that the test has the same files. */
-const onlyOnce = (filter) => ({
+/** What has to be there only once, such as the nodes that both sides of a test have. */
+const LIBRARIES =
+  /^(react(-dom)?(\/.*)?|prosemirror-(model|state|history|transform))$/;
+const SCHEMA = join(SOURCE, 'editor/schema.ts');
+const once = {
   name: 'once',
-  setup(own) {
-    own.onResolve({ filter }, async ({ path, pluginData, ...from }) => {
-      if (pluginData === filter) return;
-      const found = await own.resolve(path, { ...from, pluginData: filter });
-      return { path: pathToFileURL(found.path).href, external: true };
+  setup({ onResolve }) {
+    const share = (path) => ({
+      path: pathToFileURL(realpathSync(path)).href,
+      external: true,
+    });
+    onResolve({ filter: LIBRARIES }, ({ path, importer }) =>
+      share(
+        createRequire(importer)
+          .resolve(path)
+          .replace(/\.cjs$/, '.js')
+      )
+    );
+    onResolve({ filter: /\/schema(\.ts)?$/ }, ({ path, resolveDir }) => {
+      const found = resolve(resolveDir, path.replace(/(\.ts)?$/, '.ts'));
+      return found === SCHEMA ? share(found) : undefined;
     });
   },
-});
+};
 
-/**
- * Runs a module with this text, as though it were in this folder of the source. React, and each file whose import fits
- * `once`, is there only once. `define` says what stands for a name, such as `navigator`, as JSON.
- */
-export async function load(text, { folder, once = /$^/, define = {} }) {
+let count = 0;
+/** Runs code that could be in this folder of the original. `define` says what some names stand for. */
+export async function original(contents, { folder = '.', define = {} } = {}) {
   const outfile = join(dir, `${count++}.mjs`);
+  const resolveDir = join(SOURCE, folder);
+  const sourcefile = join(resolveDir, 'test.tsx');
   await build({
     outfile,
-    stdin: {
-      contents: text,
-      resolveDir: join(SOURCE, folder),
-      sourcefile: join(SOURCE, folder, 'test.tsx'),
-      loader: 'tsx',
-    },
+    stdin: { contents, resolveDir, sourcefile, loader: 'tsx' },
     bundle: true,
     format: 'esm',
     platform: 'node',
     mainFields: ['module', 'main'],
     jsx: 'automatic',
     logLevel: 'error',
+    loader: { '.css': 'empty' },
     define,
-    plugins: [onlyOnce(/^react(-dom)?(\/.*)?$/), onlyOnce(once)],
+    plugins: [once],
     // What a file imports and doesn't use is left out.
     tsconfigRaw: { compilerOptions: { verbatimModuleSyntax: false } },
   });
   return import(pathToFileURL(outfile).href);
 }
+
+/** What says that the original runs as the app. */
+export const AS_APP = {
+  'import.meta.env.GT_PAGE_DESKTOP': '"true"',
+  location: JSON.stringify({ origin: 'gtpage://app' }),
+  // Dialogs go to the end of the page.
+  document: JSON.stringify({ body: { nodeType: 1 } }),
+};
