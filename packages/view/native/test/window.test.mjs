@@ -7,6 +7,7 @@ import { isGiven, seedsOr } from '../../../../tools/bloodjs/test/seeds.mts';
 import { sessions as behaviors } from './behaviors.mjs';
 import { compare, report } from './compared.mjs';
 import { sessions as controls } from './controls.mjs';
+import { randomCopy } from './copying.mjs';
 import { sessions as fields } from './fields.mjs';
 import { sessions as forms } from './forms.mjs';
 import { sessions as scrolls } from './scrolls.mjs';
@@ -57,6 +58,10 @@ play(
   'what people select on pages by chance',
   () => pages().map(randomSession),
   { isKnown: isSooner }
+);
+
+play('what people copy from pages by chance, as HTML', () =>
+  seedsOr(1, 60).map(randomCopy)
 );
 
 /** Walks in which ours still selects something else, by their seeds. */

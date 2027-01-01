@@ -1,0 +1,171 @@
+/// A part of a screen as HTML, as Chrome writes it for somebody who copies that. Our stylesheets stay behind, so each element
+/// brings along what they say about it, and those on the outside also what they had from all that was around them.
+namespace layout
+
+/// What a screen shows between two places, without what nobody can select.
+pub fn Plan.html_in_passage(p: Plan, looks: styles.Page, s: styles.Scene, t: view.Tree, all: Passage) -> str {
+    let none: Map<u32, str> = Map.new()
+    let m = Markup { copy: Copy { plan: p, looks, scene: s, tree: t, all, fields: none, runs: p.runs_by_node() } }
+    m.run()
+    move m.text
+}
+
+/// HTML while it is written.
+priv struct Markup {
+    copy: Copy
+    /// What is written already. An element that turns out to be around all of it comes to both ends.
+    text: str = ""
+    /// What is around the elements on the outside.
+    outside: u32 = view.NOWHERE
+    /// Whether nothing is written, because this only finds out which element ends last.
+    is_dry: bool = false
+}
+/// Stands for the end of a paragraph that is copied with nothing after it.
+priv const BREAK: str = "<br class=\"Apple-interchange-newline\">"
+/// A space that stays where HTML leaves others out.
+priv const SPACE: str = "<span>&nbsp;</span>"
+
+priv fn Markup.run(mut m: Markup) {
+    let (first, leads_on) = m.copy.first_copied() ?? return
+    let e = m.copy.end_copied()
+    if first >= e.before { if leads_on { m.text = BREAK.clone() }; return }
+    // At the end of a text the copy goes on with the next one in the same line, and ends with the one before in the same way.
+    if !leads_on && first != m.copy.all.from.node { m.copy.all.from = Spot { node: first } }
+    if e.within != m.copy.all.to.node && m.copy.tag(e.within) is .Text {
+        m.copy.all.to = Spot { node: e.within, at: m.copy.length_of(e.within) }
+    }
+    let kept = m.copy.kept_around(if leads_on { m.copy.all.from.node } else { first }, e.within)
+    let ends = if kept == view.NOWHERE { m.find_last(first, e.before) } else { kept }
+    let (last, comes_along) = if kept == view.NOWHERE { m.copy.last_of(ends) } else { (kept, false) }
+    if last != view.NOWHERE { m.outside = m.copy.up(last) }
+    if leads_on { m.text = BREAK.clone() }
+    let closed = m.walk(first, e.before)
+    while kept != view.NOWHERE && closed != kept && m.copy.is_in(closed, kept) {
+        closed = m.copy.up(closed)
+        m.wrap(closed)
+    }
+    if comes_along { m.wrap(last) }
+    if e.starts_paragraph && !(closed != view.NOWHERE && m.copy.tag(closed) is .Br) { m.text.push(BREAK) }
+}
+/// Which element ends last between two nodes.
+priv fn Markup.find_last(mut m: Markup, first: u32, end: u32) -> u32 {
+    m.is_dry = true
+    let last = m.walk(first, end)
+    m.is_dry = false
+    last
+}
+
+/// Writes the nodes from `first` up to `end`, and says which of them was closed last. Elements that begin before the first one
+/// are written around all of it where they end.
+priv fn Markup.walk(mut m: Markup, first: u32, end: u32) -> u32 {
+    let open: Vec<u32> = []
+    let (at, closed) = (first, view.NOWHERE)
+    while at < end {
+        let tag = m.copy.tag(at)
+        let is_there = m.copy.is_copied(at)
+        if at + 1 == end && is_there && m.copy.is_blank_line(at) { closed = m.take_blank_line(at); break }
+        // Nothing is copied of a block that has only just begun.
+        if at + 1 == end && m.copy.stands_alone(at) && can_hold(tag) && !is_table_part(tag) { break }
+        let (after, goes_in) = (m.copy.tree.next(at), is_there && !(tag is .Select) && !m.copy.tree.nodes[at.to_u64()].raw)
+        let next = if goes_in && after > at + 1 { at + 1 } else { std.num.min(after, end) }
+        if is_there { m.begin(at) }
+        if goes_in && after > at + 1 { open.push(at); at = next; continue }
+        if is_there { m.finish(at); closed = at }
+        if m.copy.has_next(at) && next != end { at = next; continue }
+        while open.len() > 0 && !(next < end && m.copy.is_in(next, open[open.len() - 1])) { closed = m.close_last(mut open) }
+        if next != end { closed = m.close_around(at, closed, m.copy.up(next)) }
+        at = next
+    }
+    while open.len() > 0 { closed = m.close_last(mut open) }
+    closed
+}
+/// Writes an element with nothing but the end of a line, which comes along even when the copy ends in front of that.
+priv fn Markup.take_blank_line(mut m: Markup, node: u32) -> u32 {
+    m.begin(node)
+    m.begin(node + 1)
+    m.finish(node)
+    node + 1
+}
+/// Ends the element that began last.
+priv fn Markup.close_last(mut m: Markup, mut open: Vec<u32>) -> u32 {
+    let last = open.try_pop() ?? return view.NOWHERE
+    m.finish(last)
+    last
+}
+/// Writes the elements around that end after a node, up to one that what comes next is in too.
+priv fn Markup.close_around(mut m: Markup, at: u32, closed: u32, around: u32) -> u32 {
+    if at == around { return closed }
+    let last = closed
+    let up = m.copy.up(if closed != view.NOWHERE && m.copy.is_in(at, closed) { closed } else { at })
+    while up != view.NOWHERE && up != around {
+        if m.copy.has_box(up) {
+            m.wrap(up)
+            last = up
+        }
+        up = m.copy.up(up)
+    }
+    last
+}
+
+priv fn Markup.begin(mut m: Markup, node: u32) {
+    if m.is_dry { return }
+    let more = if m.copy.tag(node) is .Text { m.words(node) } else { m.start_of(node) }
+    m.text.push(more)
+}
+priv fn Markup.finish(mut m: Markup, node: u32) {
+    let tag = m.copy.tag(node)
+    if !m.is_dry && !(tag is .Text) && !tag.is_void() { m.text.push("</${tag.html_name()}>") }
+}
+priv fn Markup.wrap(mut m: Markup, node: u32) {
+    if m.is_dry { return }
+    m.text = "${m.start_of(node)}${m.text}"
+    m.finish(node)
+}
+
+/// The start of an element, with all that is in it when that is raw or what somebody can choose.
+priv fn Markup.start_of(m: Markup, node: u32) -> str {
+    let t: view view.Tree = m.copy.tree
+    let n: view view.Node = t.nodes[node.to_u64()]
+    let out = t.start_of(node, m.dress(node))
+    if n.raw { out.push(n.text) }
+    if n.tag is .Select { for one in node + 1..n.end { if t.nodes[one.to_u64()].tag is .Option { out.push(m.choice(one)) } } }
+    out
+}
+/// Something that can be chosen. The lines of a screen don't have it as long as the list is closed.
+priv fn Markup.choice(m: Markup, node: u32) -> str {
+    let out = m.copy.tree.start_of(node, m.dress(node))
+    for one in node + 1..m.copy.tree.next(node) { view.escape(m.copy.tree.nodes[one.to_u64()].text, mut out) }
+    "$out</option>"
+}
+/// What an element says about its style.
+priv fn Markup.dress(m: Markup, node: u32) -> str {
+    let c: view Copy = m.copy
+    let out = ""
+    for one in c.looks.said_about(c.scene, c.tree, node, c.up(node) == m.outside) {
+        out.push("${one.name}: ${m.size_of(node, one) ?? one.value.clone()}; ")
+    }
+    out
+}
+/// How wide or how high an element is when a stylesheet only says which part of the one around it. That isn't there any more.
+priv fn Markup.size_of(m: Markup, node: u32, said: styles.Said) -> Option<str> {
+    let i = m.copy.plan.box_of(node)
+    if i == view.NOWHERE || !said.value.ends_with("%") || said.value.contains(" ") { return .None }
+    let at = m.copy.plan.boxes[i.to_u64()].at
+    match said.name { "width" => .Some(styles.in_pixels(at.w)), "height" => .Some(styles.in_pixels(at.h)), _ => .None }
+}
+
+/// What is copied of a text. On the outside, it brings along how it looks.
+priv fn Markup.words(m: Markup, node: u32) -> str {
+    let c: view Copy = m.copy
+    let out = ""
+    if !c.style(node).ink.is_hidden { view.escape(c.words_in(node), mut out) }
+    out = out.replace("\u{a0}", "&nbsp;")
+    if c.style(node).letters.space is .Collapse {
+        if node == c.all.from.node && out.starts_with(" ") { out = "$SPACE${out[1..]}" }
+        if node == c.all.to.node && out.ends_with(" ") { out = "${out[..out.len() - 1]}$SPACE" }
+    }
+    if c.up(node) != m.outside { return out }
+    let dress = ""
+    for one in c.looks.said_around(c.scene, c.tree, node) { view.escape("${one.name}: ${one.value}; ", mut dress) }
+    "<span style=\"${dress}display: inline !important; float: none;\">$out</span>"
+}

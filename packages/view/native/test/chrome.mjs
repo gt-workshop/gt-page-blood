@@ -89,7 +89,12 @@ export async function openChrome({ bars = false } = {}) {
       ? route.fulfill({ contentType, body })
       : route.fulfill({ status: 404 });
   });
-  return { open: () => openPage(context), close: () => browser.close() };
+  return {
+    open: () => openPage(context),
+    /** An empty page beside the others. */
+    blank: () => context.newPage(),
+    close: () => browser.close(),
+  };
 }
 
 async function openPage(context) {
@@ -115,7 +120,7 @@ async function openPage(context) {
         if (isPicture) seen.at(-1).picture = await takePicture(devtools);
         if (problems.length > 0)
           throw new Error(`The page failed: ${problems.join('; ')}`);
-        if (!goesOn(seen.at(-1), seen.length - 1)) break;
+        if (!(await goesOn(seen.at(-1), seen.length - 1))) break;
       }
       // Nothing stays pressed for the next session.
       await point(devtools, 'mouseReleased', mouse, { button: 'left' });
@@ -322,6 +327,7 @@ async function begin(css) {
   // Nothing comes of dragging text or a link here, but it says what a copy of it would be.
   window.addEventListener('dragstart', (event) => {
     window.copied = event.dataTransfer.getData('text/plain');
+    window.markup = event.dataTransfer.getData('text/html');
     if (!event.target.draggable || event.target.matches('a'))
       event.preventDefault();
   });
@@ -405,6 +411,7 @@ async function look() {
         ? String(getSelection())
         : null,
     copied: window.copied ?? null,
+    markup: window.markup ?? '',
     scrolled,
     log: news,
   };
