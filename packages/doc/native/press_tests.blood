@@ -8,7 +8,7 @@ priv struct Even { doc: doc.Node, hidden: Hidden = .{} }
 impl Places for Even {
     fn lines(mut e: Even, p: doc.Pool, start: u64) -> Vec<Line> { lines_from(p, e.doc, start) }
     fn nearest(mut e: Even, p: doc.Pool, piece: Piece, x: f64) -> u64 {
-        std.num.min(piece.from + ((x - piece.left) / 10.0 + 0.5).floor().to_u64(), piece.to)
+        edge_before(p, e.doc, std.num.min(piece.from + ((x - piece.left) / 10.0 + 0.5).floor().to_u64(), piece.to))
     }
     fn cursor(mut e: Even, p: doc.Pool, place: Place) -> Rect {
         let pos = place.stop.pos()
@@ -32,11 +32,13 @@ impl Places for Even {
         for i in 0..p.count(e.doc) {
             let n = p.child(e.doc, i)
             let after = pos + p.size(n)
-            let lines: Vec<Line> = if p.type_of(n).is_textblock() { lines_from(p, e.doc, pos + 1) } else { [line_of(pos, after)] }
+            let is_text = p.type_of(n).is_textblock()
+            let lines: Vec<Line> = if is_text { lines_from(p, e.doc, pos + 1) } else { [line_of(pos, after)] }
             if y < top + lines.len().to_f64() * 20.0 {
                 let line = lines[((y - top) / 20.0).floor().to_u64()]
-                let letter = std.num.min((x / 10.0 + 0.5).floor().to_u64(), line.to - line.from)
-                return .Some(Hit { pos: line.from + letter, inside: .Some(pos), side: if x > letter.to_f64() * 10.0 { 1 } else { -1 } })
+                let at = edge_before(p, e.doc, std.num.min(line.from + (x / 10.0 + 0.5).floor().to_u64(), line.to))
+                let side: i32 = if x > (at - line.from).to_f64() * 10.0 { 1 } else { -1 }
+                return .Some(Hit { pos: at, inside: .Some(pos), side })
             }
             top += lines.len().to_f64() * 20.0
             pos = after
@@ -57,7 +59,7 @@ priv fn lines_from(p: doc.Pool, d: doc.Node, start: u64) -> Vec<Line> {
     let (from, pos) = (start, start)
     while pos < end {
         let is_break = p.node_at(d, pos) is .Some(n) && p.type_of(n) is .HardBreak
-        if is_break || pos == from + WIDTH {
+        if is_break || pos >= from + WIDTH && p.is_edge(d, pos) {
             out.push(line_of(from, pos))
             from = if is_break { pos + 1 } else { pos }
         }
@@ -66,6 +68,12 @@ priv fn lines_from(p: doc.Pool, d: doc.Node, start: u64) -> Vec<Line> {
     out.push(line_of(from, end))
     out
 }
+/// The edge of a letter that is at a position or in front of it.
+priv fn edge_before(p: doc.Pool, d: doc.Node, pos: u64) -> u64 {
+    let at = pos
+    while !p.is_edge(d, at) { at -= 1 }
+    at
+}
 priv fn line_of(from: u64, to: u64) -> Line {
     Line { from, to, pieces: [Piece { from, to, left: 0.0, right: (to - from).to_f64() * 10.0 }] }
 }
@@ -73,9 +81,9 @@ priv fn line_of(from: u64, to: u64) -> Line {
 /// Somebody who writes in a document.
 struct Writer { pool: doc.Pool, state: doc.State, hands: Hands, now: u64 = 0, can_drag: bool = true }
 
-/// What is selected after some keys such as `Shift+ArrowLeft End`. The document is written as
-/// `some text|{image}|a {object}|> quote|# code|= component|+ closed accordion|~ tab that isn't open`, and what is selected before
-/// as `3`, `1-3` or `node 4`. A picture can have an address, as in `{image a.png}`.
+/// What is selected after some keys such as `Shift+ArrowLeft End`. The document is written as `some text|{image}|a {object}|> quote|
+/// # code|= component|+ closed accordion|~ tab that isn't open`, and what is selected before as `3`, `1-3` or `node 4`. A picture
+/// can have an address, as in `{image a.png}`. In a text there can also be a `{picture}` and a `{break}`.
 priv fn pressed(text: str, selection: str, names: str) -> str {
     let w = writer(text, selection)
     w.press(names)
@@ -156,12 +164,13 @@ priv fn words(mut p: doc.Pool, text: str) -> Vec<doc.Node> {
                 let (line, marks) = (p.node(.HardBreak, []), p.mark_set([.Strong]))
                 out.push(p.with_marks(line, marks))
             }
+            "{picture" => out.push(p.node(.GoogleImage { src: "a.png", alt: "", id: "1", width: .None, height: .None }, []))
             _ => out.push(p.words(part))
         }
     }
     out
 }
-priv fn Writer.press(mut w: Writer, names: str) {
+fn Writer.press(mut w: Writer, names: str) {
     for name in names.split(" ") {
         let k = doc.KeyPress { key: name.clone() }
         for part in name.split("+") {
@@ -179,7 +188,7 @@ priv fn Writer.press(mut w: Writer, names: str) {
         w.hands.follow(w.pool, before, w.shown())
     }
 }
-priv fn Writer.write(mut w: Writer, text: str) {
+fn Writer.write(mut w: Writer, text: str) {
     let before = w.shown()
     if move write(mut w.pool, before, text) is .Edit(tr) { w.state.apply(mut w.pool, mut tr, 0) }
     w.hands.follow(w.pool, before, w.shown())
