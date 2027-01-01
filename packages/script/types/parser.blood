@@ -1,0 +1,197 @@
+/// The parser's state, and the small steps that everything is read with.
+///
+/// Where a text can mean two things, the parser guesses, and it goes back when the guess was wrong. So a mistake
+/// doesn't stop it by itself: it is noted, the current token is the end of the text from then on, and everybody
+/// comes back soon.
+namespace script.types
+
+priv struct Parser {
+    source: str
+    /// Where the next token is looked for
+    at: u64 = 0
+
+    // The current token.
+    kind: Kind = .End
+    word: Word = .Nothing
+    start: u64 = 0
+    end: u64 = 0
+
+    /// The tokens before it
+    tokens: Vec<Token> = []
+    /// The scopes that are over, the first to end first
+    scopes: Vec<Scope> = []
+    /// How many scopes are open
+    depth: u32 = 0
+
+    /// Whether what is read now is part of a type
+    is_type: bool = false
+    /// Whether the type that is read now can't go on with a condition, `extends .. ? .. : ..`
+    no_condition: bool = false
+    /// Where an expression starts that could be an arrow function
+    arrow_at: u64 = NOWHERE
+    /// Whether there was a mistake
+    is_wrong: bool = false
+
+    /// How many groups of tokens have a number
+    groups: u32 = 0
+    /// How many things are being read, each inside the one before
+    nested: u32 = 0
+    /// How many more tokens it may read. Each guess reads some again.
+    left: u32 = MOST_TOKENS
+    /// Whether it has given up, because of one of the limits below
+    gave_up: bool = false
+}
+
+/// A position that no text has.
+priv const NOWHERE: u64 = 0xffff_ffff_ffff
+
+/// Enough for any program that somebody writes. Each wrong guess inside a wrong guess doubles the work, so that
+/// a short text can take forever. The original stops its worker then.
+priv const MOST_TOKENS: u32 = 4_000_000
+
+/// How many expressions, types and statements can stand inside one another.
+priv const MAX_DEPTH: u32 = 1000
+
+/// Where the parser was, for when a guess is wrong.
+@derive(Copy)
+priv struct Place {
+    at: u64
+    kind: Kind
+    word: Word
+    start: u64
+    end: u64
+    tokens: u64
+    scopes: u64
+    depth: u32
+    is_type: bool
+    no_condition: bool
+    arrow_at: u64
+    is_wrong: bool
+}
+
+priv fn place(p: Parser) -> Place {
+    Place {
+        at: p.at, kind: p.kind, word: p.word, start: p.start, end: p.end,
+        tokens: p.tokens.len(), scopes: p.scopes.len(), depth: p.depth,
+        is_type: p.is_type, no_condition: p.no_condition, arrow_at: p.arrow_at, is_wrong: p.is_wrong
+    }
+}
+
+/// Goes back to a place. Who has given up stays at the end.
+priv fn go_back(mut p: Parser, to: Place) -> () {
+    if p.gave_up { return }
+    p.at = to.at
+    p.kind = to.kind
+    p.word = to.word
+    p.start = to.start
+    p.end = to.end
+    p.tokens.truncate(to.tokens)
+    p.scopes.truncate(to.scopes)
+    p.depth = to.depth
+    p.is_type = to.is_type
+    p.no_condition = to.no_condition
+    p.arrow_at = to.arrow_at
+    p.is_wrong = to.is_wrong
+}
+
+/// Notes a mistake.
+priv fn wrong(mut p: Parser) -> () {
+    p.is_wrong = true
+    p.at = p.source.len()
+    set_token(mut p, .End)
+}
+
+priv fn give_up(mut p: Parser) -> () {
+    p.gave_up = true
+    wrong(mut p)
+}
+
+/// Counts one more thing inside another. Without an end to that, a text could fill the stack.
+priv fn descend(mut p: Parser) -> () {
+    p.nested += 1
+    if p.nested > MAX_DEPTH { give_up(mut p) }
+}
+
+/// Goes on when the current token is a `kind`.
+priv fn eat(mut p: Parser, kind: Kind) -> bool {
+    if p.kind != kind { return false }
+    next(mut p)
+    true
+}
+priv fn expect(mut p: Parser, kind: Kind) -> () {
+    if p.kind == kind { next(mut p) } else { wrong(mut p) }
+}
+priv fn eat_word(mut p: Parser, word: Word) -> bool {
+    if p.word != word { return false }
+    next(mut p)
+    true
+}
+priv fn expect_word(mut p: Parser, word: Word) -> () {
+    if p.word == word { next(mut p) } else { wrong(mut p) }
+}
+
+/// The token after the current one.
+@derive(Copy)
+priv struct Ahead { kind: Kind, word: Word }
+priv fn ahead(mut p: Parser) -> Ahead {
+    let here = place(p)
+    next(mut p)
+    let found = Ahead { kind: p.kind, word: p.word }
+    go_back(mut p, here)
+    found
+}
+priv fn kind_ahead(mut p: Parser) -> Kind { ahead(mut p).kind }
+
+/// Whether a line ended between the last token and the current one.
+priv fn after_line(p: Parser) -> bool {
+    let n = p.tokens.len()
+    let from = if n == 0 { 0 } else { p.tokens[n - 1].end }
+    chars.any(p.source, from, p.start, script.syntax.ends_line)
+}
+/// Whether a line ends between the current token and the next one.
+priv fn before_line(p: Parser) -> bool { chars.any(p.source, p.end, after_space(p.source, p.at), script.syntax.ends_line) }
+
+/// Whether a statement can end here without a semicolon.
+priv fn can_end(p: Parser) -> bool { p.kind is .End | .BraceR || after_line(p) }
+/// Whether a statement ends here. A semicolon is taken.
+priv fn ends(mut p: Parser) -> bool { eat(mut p, .Semicolon) || can_end(p) }
+priv fn semicolon(mut p: Parser) -> () { if !ends(mut p) { wrong(mut p) } }
+
+// What is noted about the last token.
+
+priv fn last(p: Parser) -> u64 { p.tokens.len() - 1 }
+priv fn set_kind(mut p: Parser, kind: Kind) -> () {
+    let n = last(p)
+    p.tokens[n].kind = kind
+}
+priv fn set_role(mut p: Parser, role: Role) -> () {
+    let n = last(p)
+    p.tokens[n].role = role
+}
+priv fn set_group(mut p: Parser, group: u32) -> () {
+    let n = last(p)
+    p.tokens[n].group = group
+}
+/// Notes where the value ends that belongs to the token `of`.
+priv fn set_end(mut p: Parser, of: u64) -> () { p.tokens[of].until = .Some(p.tokens.len()) }
+
+priv fn new_group(mut p: Parser) -> u32 {
+    p.groups += 1
+    p.groups
+}
+
+/// From now on everything is part of a type, and so are the last `count` tokens. Gives what `p.is_type` was before,
+/// which has to be set again after the type.
+priv fn start_type(mut p: Parser, count: u64) -> bool {
+    let n = p.tokens.len()
+    for i in (n - count)..n { p.tokens[i].is_type = true }
+    let was_type = p.is_type
+    p.is_type = true
+    was_type
+}
+
+/// Notes that everything since the token `start` was a scope, and leaves it.
+priv fn end_scope(mut p: Parser, start: u64, is_function: bool) -> () {
+    p.scopes.push(Scope { start, end: p.tokens.len(), is_function })
+    p.depth -= 1
+}
