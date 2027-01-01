@@ -403,6 +403,22 @@ export const scenes = [
     },
   },
   {
+    name: 'nobody has clicked into the text before',
+    stored: {
+      documents: library({ content: [p('Bread, milk and two lemons.')] }),
+    },
+    async play({ click, paste, type, capture }) {
+      await click('button', 'Numbered list');
+      await paste({
+        html: '<p>A <b>bold</b> <a href="https://example.com">link</a></p>',
+        text: 'A bold link',
+      });
+      await capture('the caret is behind what was pasted');
+      await type(' and');
+      await capture('and what comes next is there');
+    },
+  },
+  {
     name: 'a long text',
     stored: { documents: text() },
     async play({ clickText, paste, capture }) {

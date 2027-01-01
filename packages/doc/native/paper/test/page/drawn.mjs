@@ -218,10 +218,17 @@ function randomPoints(c, count) {
     ([x, y]) => x > 0 && y > 0 && x < innerWidth - 1 && y < innerHeight - 1
   );
 }
-/** What Chrome says about the element at a point, and about the mark around it. */
+/**
+ * What Chrome says about the element at a point, and about the mark around it. What the program draws into the controls of
+ * a component isn't an element of the document. In a line, ours are as large as that.
+ */
 function namedAt(x, y) {
-  const found = document.elementFromPoint(x, y);
-  if (!found || found === view.dom || !view.dom.contains(found)) return null;
+  const top = document.elementFromPoint(x, y);
+  if (!top || top === view.dom || !view.dom.contains(top)) return null;
+  const controls = top.closest('.jsx-controls');
+  const found = top.matches('span.jsx-controls')
+    ? top.parentElement
+    : (controls ?? top);
   const named = (element) => [
     element.localName,
     element.className,

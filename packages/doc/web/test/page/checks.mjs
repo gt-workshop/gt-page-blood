@@ -2,8 +2,9 @@
 import { Chance } from '../../../test/random.mjs';
 import { coords } from './coords.mjs';
 import { draw } from './draw.mjs';
+import { edges } from './edges.mjs';
 
-const checks = { draw, coords };
+const checks = { draw, coords, edges };
 
 /** Runs a check `often` times, each with a seed of its own, and says what went wrong. */
 export function run(name, seed, often) {
@@ -19,9 +20,11 @@ export function run(name, seed, often) {
         .slice(-2)
         .map((part) => JSON.stringify(part))
         .join('\n');
+      // Only Chrome begins it with what was wrong.
+      const stack = error.stack.replace(`${error}\n`, '');
       return {
         done: i,
-        wrong: `SEED=${own}\n${error.stack}\n${told}\n${root.innerHTML}`,
+        wrong: `SEED=${own}\n${error}\n${stack}\n${told}\n${root.innerHTML}`,
       };
     }
   }

@@ -175,9 +175,9 @@ class Both {
   }
   takeOver(next, isMarked) {
     this.log.push(`take over ${text(next)} ${isMarked}`);
-    // It comes as JSON in the page, so none of its nodes is also one of the editor's.
-    const fresh = schema.nodeFromJSON(JSON.parse(text(next)));
-    const tr = linked.externalUpdate(this.state, fresh, isMarked);
+    // As in the app, so that no block is the same object as another one. The original would take it for that one.
+    const read = schema.nodeFromJSON(JSON.parse(text(next)));
+    const tr = linked.externalUpdate(this.state, read, isMarked);
     const own = this.build.takeOver(
       this.ours,
       this.value(next),
@@ -302,7 +302,7 @@ function write(c, both) {
       randomPosition(c, doc),
       c.is(0.5) ? randomPosition(c, doc) : undefined
     );
-  else if (c.is(0.08)) both.choose(randomMarks(c));
+  else if (c.is(0.15)) both.choose(randomMarks(c));
   else if (c.is(0.1)) both.goBack(c.is(0.7) ? 'undo' : 'redo');
   else if (c.is(0.15) && selection.$cursor?.parentOffset) {
     const { pos } = selection.$cursor;
@@ -328,7 +328,8 @@ test('what others change is taken over as by the original', () => {
       const both = new Both(build, values, some(c));
       try {
         for (let step = 0; step < 12 && !both.isLost; step++) {
-          if (c.is(0.6)) write(c, both);
+          // While marks are chosen for the next text, others change something more often. They keep the marks only now and then.
+          if (c.is(both.state.storedMarks ? 0.2 : 0.6)) write(c, both);
           else both.takeOver(changed(c, both.state.doc), c.is(0.8));
           if (!both.isLost) both.compare();
         }

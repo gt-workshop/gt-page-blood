@@ -2,7 +2,7 @@
 // runs the Blood code that native builds run, and the fast one its JavaScript twins.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -40,10 +40,12 @@ const classes = {
   isLineBreak: /^[\r\n\v\f\u0085\u2028\u2029]$/u,
   // What `.` leaves out.
   isJsLineEnd: /^(?!.)[^]$/u,
+  isControl: /^\p{Cc}$/u,
   isAsciiDigit: /^[0-9]$/,
   isAsciiLetter: /^[A-Za-z]$/,
   isAsciiAlnum: /^[A-Za-z0-9]$/,
   isAsciiWord: /^\w$/,
+  isTabOrSpace: /^[ \t]$/,
   isHexDigit: /^[0-9A-Fa-f]$/,
 };
 const characters = Array.from({ length: 0x110000 }, (_, c) => c).filter(
@@ -164,6 +166,16 @@ test('fast: parts and edges of a text', () => {
   assert(!hasAtAnyCase('\u212a\u017f', 0, 'ks'));
   assert.deepEqual([find(text, '!', 0), find(text, 'n', 1)], [5, undefined]);
   assert.deepEqual([findOrEnd(text, ' ', 1), findOrEnd(text, 'n', 1)], [2, 6]);
+});
+
+/**
+ * In code that has run often, V8 can put half a character where it still needs the position, and reads past the end of a part
+ * of a text. Which code that is depends on everything around it, so no test finds it for sure.
+ */
+test("fast: nothing uses V8's codePointAt, which is wrong now and then", () => {
+  const code = readFileSync(join(dir, 'fast/chars.js'), 'utf8');
+  assert.match(code, /charCodeAt/);
+  assert.doesNotMatch(code, /codePointAt/);
 });
 
 test('fast: half a character at the end of a part of a text stays half', () => {

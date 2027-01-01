@@ -219,17 +219,21 @@ class Element extends Node {
   get tagName() {
     return this.nodeName;
   }
+  /** HTML has no capital letters in the names of attributes, but React uses some. */
+  #named(name) {
+    return this.namespaceURI === SVG ? name : name.toLowerCase();
+  }
   getAttribute(name) {
-    return this.#attributes.get(name) ?? null;
+    return this.#attributes.get(this.#named(name)) ?? null;
   }
   hasAttribute(name) {
-    return this.#attributes.has(name);
+    return this.#attributes.has(this.#named(name));
   }
   setAttribute(name, value) {
-    this.#attributes.set(name, String(value));
+    this.#attributes.set(this.#named(name), String(value));
   }
   removeAttribute(name) {
-    this.#attributes.delete(name);
+    this.#attributes.delete(this.#named(name));
   }
   toggleAttribute(name, on = !this.hasAttribute(name)) {
     if (on) this.setAttribute(name, '');
