@@ -45,6 +45,7 @@ const classes = {
   isAsciiLetter: /^[A-Za-z]$/,
   isAsciiAlnum: /^[A-Za-z0-9]$/,
   isAsciiWord: /^\w$/,
+  isTabOrSpace: /^[ \t]$/,
   isHexDigit: /^[0-9A-Fa-f]$/,
 };
 const characters = Array.from({ length: 0x110000 }, (_, c) => c).filter(

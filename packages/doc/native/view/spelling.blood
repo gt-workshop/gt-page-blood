@@ -1,0 +1,63 @@
+/// Words that are wrong: the view has a line below them, and looks for more where people write.
+///
+/// ```blood
+/// view.show(pool, shown, sets, screen.now)
+/// view.proofread(pool, mut screen.spelling)           // asks a question if somebody has written something
+/// if view.hear_spelling(answer) { screen.repaint() }  // later
+/// ```
+namespace doc.native
+
+/// What the view knows about the spelling of its document.
+struct Proof {
+    book: doc.spelling.Book = doc.spelling.Book.new()
+    /// Somebody writes or deletes something, and the program hasn't done that yet.
+    is_coming: bool = false
+    /// It is done, and nobody has looked at it yet.
+    is_open: bool = false
+}
+fn Proof.marks(q: Proof) -> view spelling.Marks { q.book.marks }
+
+/// Notes what somebody does. Only what they type or delete in a text themselves makes Chrome look at it, and neither what the
+/// program does for them nor what joins blocks.
+fn Proof.note_writing(mut q: Proof, p: doc.Pool, o: Outcome) { if o is .Edit(tr) && is_in_one_text(p, tr) { q.is_coming = true } }
+priv fn is_in_one_text(p: doc.Pool, tr: doc.Transaction) -> bool {
+    if !tr.doc_changed() || tr.mapping.maps.len() != 1 { return false }
+    tr.mapping.maps[0].changes.all { c => is_one_text(p, tr.before(), c.from, c.to) && is_one_text(p, tr.doc, c.new_from, c.new_to) }
+}
+priv fn is_one_text(p: doc.Pool, d: doc.Node, from: u64, to: u64) -> bool {
+    let (a, b) = (p.resolve(d, from), p.resolve(d, to))
+    a.same_parent(b) && p.type_of(a.parent()).is_textblock()
+}
+
+/// The program has another document now. Wrong words stay marked, wherever they are in it.
+fn Proof.follow(mut q: Proof, p: doc.Pool, before: doc.Node, after: doc.Node) {
+    if before == after { return }
+    q.book.follow(p, before, after)
+    if std.mem.replace(mut q.is_coming, false) { q.is_open = true }
+}
+/// Asks about the text around the cursor if somebody has just written there.
+pub fn View.proofread(mut v: View, p: doc.Pool, mut questions: spelling.Questions) {
+    if std.mem.replace(mut v.proof.is_open, false) { v.proof.book.look(p, v.shown.doc, v.shown.selection.head(), mut questions) }
+}
+/// Takes an answer, and says whether the question was about this document.
+pub fn View.hear_spelling(mut v: View, a: spelling.Answer) -> bool { v.proof.book.hear(a) }
+
+/// The wrong word that is selected, for which the system's menu has corrections.
+pub fn View.wrong_word(v: View, p: doc.Pool) -> Option<str> {
+    let word = v.selected_word(p)?
+    .Some(p.text_between(v.shown.doc, word.from, word.to, doc.Gaps {}))
+}
+/// Puts a correction in the place of that word.
+pub fn View.correct(mut v: View, mut p: doc.Pool, with: str) -> Outcome {
+    let .Some(word) = v.selected_word(p) else { return .Nothing }
+    write(mut p, Shown { selection: .Text { anchor: word.from, head: word.to }, ..v.shown }, with)
+}
+priv fn View.selected_word(v: View, p: doc.Pool) -> Option<spelling.Part> {
+    let s = v.shown.selection
+    if !v.shown.editable || !(s is .Text { .. }) || s.is_empty() { return .None }
+    let found = v.proof.marks().between(spelling.Part { from: s.from(), to: s.to() })
+    if found.is_empty() { return .None }
+    let gaps = doc.Gaps { blocks: "\n", leaves: "\n" }
+    let word = p.text_between(v.shown.doc, found[0].from, found[0].to, gaps)
+    if spelling.is_meant(word, p.text_between(v.shown.doc, s.from(), s.to(), gaps)) { .Some(found[0]) } else { .None }
+}
