@@ -57,6 +57,7 @@ Open [localhost:9463](http://localhost:9463/) in your browser. The first start a
 | Command                          | What it does                                                                                                 |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------ |
 | `pnpm dev`, `pnpm dev:docs`      | Start gt.page at localhost:9463 and the docs at [localhost:3012](http://localhost:3012/).                    |
+| `pnpm dev:desktop`               | Opens [the app for computers](apps/native/README.md). Its window is still empty.                             |
 | `pnpm build`                     | Builds both websites for production and `gt-grader`.                                                         |
 | `pnpm preview`, `preview:docs`   | Serve what was built at the same addresses.                                                                  |
 | `pnpm browsers`                  | Installs the browsers for the tests, which also need Google Chrome.                                          |
@@ -70,6 +71,7 @@ Before you change something, read [the working agreement](AGENTS.md) and [the gu
 
 <pre>
 <a href="apps/web">gt.page</a>                Document editor, website and docs
+<a href="apps/native">GT Page</a>                The editor as an app for computers
 <a href="npm/grader">gt-grader</a>              Readability engine
 ├── <a href="npm/core">@gt-grader/core</a>    Language-independent grading
 ├── <a href="npm/en">@gt-grader/en</a>      Rules shared by English dialects

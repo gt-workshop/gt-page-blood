@@ -9,22 +9,23 @@ console.log(`SEED=${seed}`);
 const play = twins(
   `namespace page
 
-/// One of the random lives in \`random_tests.blood\`, with all that is so after each step. With "any" characters besides
-/// plain ASCII.
-pub fn play(mut r: std.rand.Rng, steps: u64, given: str) needs { twins.Out, Desk, library.Store } {
+/// One of the random lives in the folder \`lives\`, with all that is so after each step. With "any" characters besides plain
+/// ASCII.
+pub fn play(mut r: std.rand.Rng, steps: u64, given: str)
+    needs { twins.Out, Machine, github.Session, github.Hub, library.Store } {
     let was: Vec<(str, str)> = []
     twins.Out.step("open GT Page")
-    provide { Crayons, Dice(r.next()) } {
-        let l = born(r.clone(), given == "any", .Some(Ears { told, asked }))
+    let l = born(r.clone(), given == "any", .Some(Ears { told, asked }))
+    tell_all(mut l, mut was)
+    for _ in 0..steps {
+        l.step { doing => twins.Out.step(doing) }
         tell_all(mut l, mut was)
-        for _ in 0..steps {
-            l.step { doing => twins.Out.step(doing) }
-            tell_all(mut l, mut was)
-            if l.problem() is .Some(problem) { twins.Out.say("problem", problem) }
-        }
+        if l.problem() is .Some(problem) { twins.Out.say("problem", problem) }
     }
     for request in host.Asked.requests() { twins.Out.say("request", "$request") }
     for document in library.Store.list() ?? [] { twins.Out.say("saved", "$document") }
+    for file in host.Saved.files() { twins.Out.say("file", "$file") }
+    twins.Out.say("github", "\${github.Hub.site()}")
 }
 fn told(msg: Msg) -> str { "$msg" }
 fn asked(c: view.Commands<Msg, Job>) -> str { "$c" }
@@ -46,12 +47,14 @@ fn tell_all(mut l: Life, mut was: Vec<(str, str)>) needs { twins.Out, host.Windo
 fn names_of<T>(work: Vec<(str, T)>) -> str { std.text.join([name.clone() for (name, _) in work], ", ") }`,
   [],
   {
-    layers: 'Desk, library.Store.Brief([])',
+    layers: [
+      'Machine, github.Session.Brief, library.Store.Brief([])',
+      'Crayons, Dice(seed), Internet(seed), view.Files.Told(FILE_TEXTS.clone()), library.Downloads.Straight, library.files.Pictures.Fetched',
+    ],
     tests: [
       'page/person_tests.blood',
-      'page/random_tests.blood',
-      'page/paper_tests.blood',
-      'page/samples_tests.blood',
+      'page/connections/person_tests.blood',
+      'page/lives',
     ],
     // What reads Markdown is a function that the website loads.
     shown: { 'page.editor.clipboard.Reader': '' },

@@ -48,14 +48,14 @@ priv fn write(what: str, text: str) needs { std.sys.Stdio } {
 }
 `;
 
-/** Reads the seed, how many steps to make, and what the test gives besides. */
-const main = (layers) => `
+/** Reads the seed, how many steps to make, and what the test gives besides. Later layers can need those before them. */
+const main = (layers = []) => `
 pub fn main() -> () needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
     let asked = std.sys.Stdio.read_all_bytes(1000000000)?.to_str()?.splitn(" ", 3)
     let seed = std.text.parse_u64(asked[0])?
     let steps = std.text.parse_u64(asked[1])?
     let r = std.rand.seeded(seed)
-    provide { twins.Lines } { ${layers ? `provide { ${layers} } { ` : ''}play(mut r, steps, asked[2]) ${layers ? '} ' : ''}}
+    ${['twins.Lines', layers].flat().reduceRight((inner, own) => `provide { ${own} } { ${inner} }`, 'play(mut r, steps, asked[2])')}
 }
 `;
 const inNode = (space) => `Object.assign(globalThis, { IS_APP: true });
@@ -75,7 +75,8 @@ await main(stdio);
  * first problem. When lines are different on purpose, its `alike` takes one and gives what has to be the same.
  *
  * - `uses`: our packages that the file needs, besides its own.
- * - `layers`: what to provide for `play`, such as `page.Desk`. It may use `seed`.
+ * - `layers`: what to provide for `play`, such as `page.Desk`. It may use `seed`. In a list, each can need the ones
+ *   before it, and takes the place of what they have for the same service.
  * - `tests`: files of tests that the file uses too, such as `page/person_tests.blood`, or whole folders of them.
  * - `shown`: lets `"$x"` write every type of ours. It holds the types that can't be written as they are, with what to
  *   write instead, where `x` is the value: `{ 'json.Value': 'x.write()' }`.
