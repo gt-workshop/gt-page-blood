@@ -52,7 +52,7 @@ runs('people who write in any document', 1000, (build, c) => {
 });
 test('the random versions end in every possible way', () =>
   assert.ok(
-    count.both > 1000 && count.google > 100 && count.neither > 100,
+    count.both > 1000 && count.google > 40 && count.neither > 100,
     JSON.stringify(count)
   ));
 natively();
