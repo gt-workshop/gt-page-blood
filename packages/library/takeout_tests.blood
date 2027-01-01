@@ -1,0 +1,68 @@
+namespace library
+
+priv const SVG: str = "<svg/>"
+priv const AS_DATA: str = "data:image/svg+xml;base64,PHN2Zy8+"
+/// A document with a name, a text and the picture of the sample.
+priv fn illustrated(title: str) -> Entry {
+    Entry.of(Document { id: "1", title: title.clone(), content: page_of([block("title", "Lakes & <b>"), image(LANDSCAPE, "A lake"), block("paragraph", "Cold.")]), created_at: 1.0, updated_at: 2.0 })
+}
+
+test "a file has the name of its document" {
+    provide { Pictures.Given(SVG) } {
+        for (title, source, other) in [("Notes", "Notes.md", "Notes.txt"), ("a.md", "a.md", "a.md.txt"), ("b.MDX", "b.md", "b.MDX.txt"), ("c.markdown", "c.md", "c.markdown.txt"), (".md", "Untitled.md", ".md.txt"), ("d.md.md", "d.md.md", "d.md.md.txt")] {
+            let e = illustrated(title)
+            std.test.assert_eq(title, e.file(.Md)?.name, source)
+            std.test.assert_eq(title, e.file(.Txt)?.name, other)
+        }
+        assert illustrated("").file(.Json)?.name == "Lakes & <b>.json"
+        assert Entry.of(blank_of("1")).file(.Mdx)?.name == "Untitled.mdx"
+    }
+}
+
+test "a file says what it is and has its picture in it" {
+    provide { Pictures.Given(SVG) } {
+        let e = illustrated("")
+        let md = e.file(.Md)?
+        assert md.kind == "text/markdown;charset=utf-8" && e.file(.Mdx)?.kind == "text/mdx;charset=utf-8"
+        std.test.assert_eq("md", md.text, "# Lakes & \\<b\\>\n\n![A lake][image-1]\n\nCold.\n\n[image-1]: $AS_DATA\n")
+        std.test.assert_eq("txt", e.file(.Txt)?, TextFile { name: "Lakes & <b>.txt", kind: "text/plain", text: "Lakes & <b>\n\nCold." })
+        let html = e.file(.Html)?
+        assert html.kind == "text/html" && html.text.starts_with("<!doctype html><html lang=\"en-US\"><meta charset=\"utf-8\"><title>Lakes &amp; &lt;b&gt;</title><style>body{")
+        assert html.text.contains("</style><h1") && html.text.contains("src=\"$AS_DATA\"") && !html.text.contains(LANDSCAPE)
+    }
+}
+
+test "a backup can be read by people and by GT Page" {
+    provide { Pictures.Given(SVG) } {
+        let e = illustrated("Lakes")
+        let file = e.file(.Json)?
+        assert file.kind == "application/json" && file.text.starts_with("{\n  \"id\": \"1\",\n  \"title\": \"Lakes\",\n")
+        provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+            let back = read_file(file.name, file.text)?
+            assert back.title == "Lakes" && plain_text(back.content) == plain_text(e.document.content)
+        }
+    }
+}
+
+test "only a document with the picture asks for it" {
+    let gone = host.Turn.new(.Get, "/landscape.svg", 404, "")
+    provide { host.Net.Told([gone]), Pictures.Fetched, Takeout.Kept } {
+        copy_mdx(Entry.of(blank_of("1")).document)?
+        assert host.Asked.requests().is_empty() && Taken.copied() == ["\n"] && Taken.given_up() == 0
+        // The copy that was started for the click ends.
+        assert (try copy_mdx(illustrated("").document)) is .Err(.NoPicture)
+        assert (try download(illustrated(""), .Html)) is .Err(.Refused)
+        assert Taken.given_up() == 1 && Taken.saved().is_empty() && Taken.copied().len() == 1
+        download(illustrated(""), .Txt)?
+        assert Taken.saved()[0].name == "Lakes & <b>.txt"
+    }
+}
+
+test "people read why they didn't get it" {
+    provide { Pictures.Given(SVG), Takeout.Refused } {
+        let .Err(why) = (try copy_mdx(illustrated("").document)) else { assert false }
+        assert why.problem(COPY_FAILED).happened == "The MDX wasn’t copied."
+        assert (try download(illustrated(""), .Md)) is .Err(.Refused)
+    }
+    assert NotGiven.NoPicture.problem(DOWNLOAD_FAILED).happened == "The illustration didn’t load for export."
+}

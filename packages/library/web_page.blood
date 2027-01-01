@@ -43,12 +43,11 @@ pub fn opened_before(entries: [Entry], page: WebPage) -> Option<str> {
     .None
 }
 
-/// Makes a document from the Markdown at an address. `read` reads a file, whose name says what is in it, or gives nothing
-/// when that can't be done.
-pub fn open_page(page: WebPage, read: |str, str| -> Option<Document>) -> Document needs { Downloads, std.sys.Clock } fails { NoPage } {
+/// Makes a document from the Markdown at an address.
+pub fn open_page(page: WebPage) -> Document needs { Downloads, std.sys.Clock, std.sys.Random } fails { NoPage } {
     let end = moment_in(if page.is_file { FILE_MS } else { PAGE_MS })
     for place in places(page) {
-        let why = match download(place, time_until(end) ?? fail .Late, read) {
+        let why = match try read_place(place, time_until(end) ?? fail .Late) {
             .Ok(document) => return Document { markdown_url: .Some(place.url.clone()), ..document }
             .Err(why) => why
         }
@@ -58,20 +57,19 @@ pub fn open_page(page: WebPage, read: |str, str| -> Option<Document>) -> Documen
     fail .Missing
 }
 
-priv fn download(place: WebPage, wait_ms: u32, read: |str, str| -> Option<Document>) -> Result<Document, NoPage> needs { Downloads } {
-    let answer = match try Downloads.get(place, wait_ms) {
-        .Ok(answer) => answer
-        .Err(.Late) => return .Err(.Late)
-        .Err(.TooLong) => return .Err(.TooLarge)
-        .Err(.Unreachable { .. }) => return .Err(.Missing)
+priv fn read_place(place: WebPage, wait_ms: u32) -> Document needs { Downloads, std.sys.Clock, std.sys.Random } fails { NoPage } {
+    let answer = Downloads.get(place, wait_ms) catch {
+        host.NoAnswer.Late => fail .Late
+        host.NoAnswer.TooLong => fail .TooLarge
+        host.NoAnswer.Unreachable { .. } => fail .Missing
     }
-    if answer.status == 413 && (place.is_file || names_format(answer)) { return .Err(.TooLarge) }
-    let .Some(kind) = media_type(answer.header("content-type") ?? "") else { return .Err(.Missing) }
-    if answer.status != 200 || !place.is_file && kind == .Plain { return .Err(.Missing) }
-    if !answer.is_utf8 { return .Err(.Invalid) }
-    if !is_markdown(answer.body) { return .Err(.Missing) }
+    if answer.status == 413 && (place.is_file || names_format(answer)) { fail .TooLarge }
+    let kind = media_type(answer.header("content-type") ?? "") ?? fail .Missing
+    if answer.status != 200 || !place.is_file && kind == .Plain { fail .Missing }
+    if !answer.is_utf8 { fail .Invalid }
+    if !is_markdown(answer.body) { fail .Missing }
     let name = if place.is_file { place.name.clone() } else { "${place.name}${if kind == .Mdx { ".mdx" } else { ".md" }}" }
-    if read(name, answer.body) is .Some(document) { .Ok(document) } else { .Err(.Invalid) }
+    read_markdown_file(name, answer.body) ?? fail .Invalid
 }
 /// Whether an answer says that it is Markdown, and not only text.
 priv fn names_format(answer: host.Response) -> bool { media_type(answer.header("content-type") ?? "") is .Some(.Md | .Mdx) }

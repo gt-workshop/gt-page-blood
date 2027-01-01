@@ -8,16 +8,11 @@ priv fn answer_of(status: u32, kind: str, body: str) -> Result<host.Response, ho
     .Ok(host.Response { status, headers: [("content-type", kind.clone())], body: body.clone() })
 }
 priv fn turn_of(url: str, move answer: Result<host.Response, host.NoAnswer>) -> host.Turn { host.Turn { url: url.clone(), answer: move answer } }
-/// Takes any text but this one for a document, whose title is the name of its file.
-priv fn read_any(name: str, text: str) -> Option<Document> {
-    if text == "<Broken>{" { return .None }
-    .Some(Document { id: "new", title: name.clone(), content: page_of([block("paragraph", text)]), created_at: 0.0, updated_at: 0.0 })
-}
 /// What comes of an address, and what was asked for it.
-priv fn outcome_of(url: str) -> str needs { Downloads, host.Asked, std.sys.Clock } {
+priv fn outcome_of(url: str) -> str needs { Downloads, host.Asked, std.sys.Clock, std.sys.Random } {
     let .Some(page) = web_page(url) else { return "no page" }
-    let what = match try open_page(page, { name, text => read_any(name, text) }) {
-        .Ok(d) => "${d.title} from ${d.markdown_url ?? ""}"
+    let what = match try open_page(page) {
+        .Ok(d) => "${d.title}${if d.import_format == .Some(.Mdx) { ".mdx" } else { ".md" }} from ${d.markdown_url ?? ""}"
         .Err(.Missing) => "missing"
         .Err(.Late) => "late"
         .Err(.TooLarge) => "too large"
@@ -28,7 +23,7 @@ priv fn outcome_of(url: str) -> str needs { Downloads, host.Asked, std.sys.Clock
 }
 
 test "a page is read from the file beside it" {
-    provide { std.sys.Clock.Fixed } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         provide { host.Net.Told([turn_of(DOCS_FILE, answer_of(200, "text/markdown; charset=utf-8", "# Start"))]), Downloads.Straight } {
             std.test.assert_eq("md", outcome_of(DOCS), "start.md from $DOCS_FILE after ~.md")
         }
@@ -41,7 +36,7 @@ test "a page is read from the file beside it" {
 }
 
 test "a site can answer in Markdown at the address of the page" {
-    provide { std.sys.Clock.Fixed } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         for (kind, wanted) in [("text/plain", "missing"), ("text/markdown", "start.md from $DOCS"), ("application/mdx", "start.mdx from $DOCS")] {
             let turns = [turn_of(url, answer_of(404, "", "")) for url in [DOCS_FILE, "${DOCS}.mdx", "${DOCS}.markdown"]]
             turns.push(turn_of(DOCS, answer_of(200, kind, "# Start")))
@@ -51,12 +46,12 @@ test "a site can answer in Markdown at the address of the page" {
 }
 
 test "a file that can't be a document says why" {
-    provide { std.sys.Clock.Fixed } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let unreadable: Result<host.Response, host.NoAnswer> = .Ok(host.Response { status: 200, body: "\u{fffd}", is_utf8: false })
         for (answer, wanted) in [
             (answer_of(200, "text/html", "# A"), "missing"), (answer_of(200, "", "<html>Missing</html>"), "missing"), (answer_of(200, "", " \n"), "missing")
             (answer_of(200, "", "bad\0"), "missing"), (answer_of(404, "", "# A"), "missing"), (answer_of(413, "text/html", ""), "too large")
-            (.Err(.Late), "late"), (.Err(.Unreachable { detail: "" }), "missing"), (unreadable, "invalid"), (answer_of(200, "", "<Broken>{"), "invalid")
+            (.Err(.Late), "late"), (.Err(.Unreachable { detail: "" }), "missing"), (unreadable, "invalid")
         ] {
             provide { host.Net.Told([turn_of(DOCS_FILE, answer.clone())]), Downloads.Straight } { std.test.assert_eq(wanted, outcome_of(DOCS_FILE), "$wanted after ~.md") }
         }
@@ -64,7 +59,7 @@ test "a file that can't be a document says why" {
 }
 
 test "what is too long is only too large when it is a text" {
-    provide { std.sys.Clock.Fixed } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let answers: Vec<(u32, str, str)> = [(200, "text/markdown", "too large"), (200, "", "too large"), (200, "text/html", "missing"), (404, "text/markdown", "missing")]
         for (status, kind, wanted) in answers {
             let head = host.Turn { method: .Head, ..turn_of(DOCS_FILE, answer_of(status, kind, "")) }
@@ -75,8 +70,17 @@ test "what is too long is only too large when it is a text" {
     }
 }
 
+test "MDX with a mistake in it is no document, and the same text in a Markdown file is" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        for (ending, wanted) in [("mdx", "invalid"), ("md", "start.md from $DOCS_FILE")] {
+            let turn = turn_of("$DOCS.$ending", answer_of(200, "", "<Broken>{"))
+            provide { host.Net.Told([turn]), Downloads.Straight } { std.test.assert_eq(ending, outcome_of("$DOCS.$ending"), "$wanted after ~.$ending") }
+        }
+    }
+}
+
 test "our server gets a file that its site keeps from other pages" {
-    provide { std.sys.Clock.Fixed } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let asked = host.Turn { method: .Post, url: "/markdown", answer: answer_of(200, "text/plain", "# Start") }
         let gone: Result<host.Response, host.NoAnswer> = .Err(.Unreachable { detail: "" })
         provide { host.Net.Told([turn_of(DOCS_FILE, gone.clone()), asked.clone()]), Downloads.Relayed } {

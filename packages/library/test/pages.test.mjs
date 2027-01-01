@@ -2,7 +2,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createIntegrations } from '../../../apps/page/src/library/integrations.ts';
-import { readMarkdownFile } from '../../../apps/page/src/library/documents.ts';
 import { both } from './both.mjs';
 import { library } from './program.mjs';
 import { chance, pick, seed, some } from './random.mjs';
@@ -13,7 +12,7 @@ pub fn answer(q: Vec<str>) -> str {
     match q[0] {
         "link" => if library.link_text(q[1], q[2]) is .Some(text) { link(library.markdown_link(text)) } else { "null" }
         "follow" => link(library.follow_markdown(library.Document { id: "a", markdown_url: if q[1].is_empty() { .None } else { .Some(q[1].clone()) }, content: library.blank_page(), created_at: 0.0, updated_at: 0.0 }, q[2]))
-        "open" => open(q[1], json.try_decode<Vec<Turn>>(q[2]) ?? [], json.try_decode<Vec<Vec<str>>>(q[3]) ?? [])
+        "open" => open(q[1], json.try_decode<Vec<Turn>>(q[2]) ?? [])
         _ => "null"
     }
 }
@@ -35,25 +34,20 @@ fn turn_of(t: Turn) -> host.Turn {
     host.Turn { method, url: t.url.clone(), answer }
 }
 @derive(json.Json)
-struct Outcome { asked: Vec<str>, name: str = "", format: Option<library.Format>, url: Option<str>, problem: str = "" }
-fn open(url: str, turns: Vec<Turn>, unreadable: Vec<Vec<str>>) -> str {
-    provide { std.sys.Clock.Fixed, host.Net.Stocked([turn_of(t) for t in turns]) } { from_site(url, unreadable) }
+struct Outcome { asked: Vec<str>, title: str = "", format: Option<library.Format>, url: Option<str>, content: Option<json.Value>, problem: str = "" }
+fn open(url: str, turns: Vec<Turn>) -> str {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, host.Net.Stocked([turn_of(t) for t in turns]) } { from_site(url) }
 }
-fn from_site(url: str, unreadable: Vec<Vec<str>>) -> str needs { std.sys.Clock, host.Net, host.Asked } {
+fn from_site(url: str) -> str needs { std.sys.Clock, std.sys.Random, host.Net, host.Asked } {
     provide { library.Downloads.Relayed } {
         let page = library.web_page(url) ?? return "null"
-        let got = try library.open_page(page, { name, text => read(name, text, unreadable) })
+        let got = try library.open_page(page)
         let asked = ["\${if r.method == .Post { "POST" } else { "GET" }} \${r.url} \${r.body}" for r in host.Asked.requests() if r.method != .Head]
         json.encode(match got {
-            .Ok(d) => Outcome { asked, name: d.title[0..d.title.rfind(".") ?? 0].clone(), format: d.import_format, url: d.markdown_url.clone() }
-            .Err(why) => Outcome { asked, format: .None, url: .None, problem: why.problem().text() }
+            .Ok(d) => Outcome { asked, title: d.title.clone(), format: d.import_format, url: d.markdown_url.clone(), content: .Some(d.content.clone()) }
+            .Err(why) => Outcome { asked, format: .None, url: .None, content: .None, problem: why.problem().text() }
         })
     }
-}
-fn read(name: str, text: str, unreadable: Vec<Vec<str>>) -> Option<library.Document> {
-    let format = library.markdown_format(name)
-    if format == .Mdx && unreadable.any({ texts => texts[0] == text }) { return .None }
-    .Some(library.Document { id: "", title: name.clone(), import_format: .Some(format), content: library.blank_page(), created_at: 0.0, updated_at: 0.0 })
 }
 `,
   library
@@ -119,9 +113,6 @@ function relayed() {
 }
 
 test('where the Markdown of a page is found', async (t) => {
-  const unreadable = [];
-  for (const text of bodies.filter((body) => typeof body === 'string'))
-    await readMarkdownFile('a.mdx', text).catch(() => unreadable.push([text]));
   const problems = new Map();
   for (let i = 0; i < 300; i++) {
     const url = pick(sites) + pick(ways);
@@ -153,10 +144,10 @@ test('where the Markdown of a page is found', async (t) => {
     const context = { drafts: [], signal: new AbortController().signal };
     const outcome = await page.open(context).then(
       ({ doc }) => ({
-        ...{ name: doc.title, format: doc.importFormat, url: doc.markdownUrl },
-        problem: '',
+        ...{ title: doc.title, format: doc.importFormat },
+        ...{ url: doc.markdownUrl, content: doc.content, problem: '' },
       }),
-      (error) => ({ name: '', problem: error.message })
+      (error) => ({ title: '', problem: error.message })
     );
     mock.mock.restore();
     problems.set(outcome.problem, (problems.get(outcome.problem) ?? 0) + 1);
@@ -165,11 +156,7 @@ test('where the Markdown of a page is found', async (t) => {
     for (const turn of given.filter(({ failed }) => failed === 'long'))
       given.push({ ...turn, method: 'HEAD', failed: '' });
     const question = ['open', url, JSON.stringify(given)];
-    ask(
-      [...question, JSON.stringify(unreadable)],
-      { asked, ...outcome },
-      `seed ${seed}: ${url} ${JSON.stringify(given)}`
-    );
+    ask(question, { asked, ...outcome }, `seed ${seed}: ${question}`);
   }
   assert.ok(problems.size > 3, [...problems.keys()].join('\n'));
 });

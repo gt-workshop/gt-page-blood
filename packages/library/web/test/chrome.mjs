@@ -10,12 +10,14 @@ const require = createRequire(join(root, 'apps/desktop/package.json'));
 const { chromium } = require('playwright-core');
 const esbuild = require('esbuild');
 
+const types = { js: 'text/javascript', svg: 'image/svg+xml' };
+
 /**
- * TypeScript that exports what the page needs from the original's `src` folder, which it finds as `original`, and a folder
- * with our JavaScript, whose `demo.js` it finds as `ours`. Gives a function that opens the page in a browser that was never
- * used.
+ * TypeScript that exports what the page needs from the original's `src` folder, which it finds as `original`, a folder
+ * with our JavaScript, whose `demo.js` it finds as `ours`, and the texts that it gets from other addresses of its site.
+ * Gives a function that opens the page in a browser that was never used.
  */
-export async function chrome(original, ours) {
+export async function chrome(original, ours, more = {}) {
   const bundle = await esbuild.build({
     stdin: {
       contents: original,
@@ -28,6 +30,7 @@ export async function chrome(original, ours) {
     nodePaths: [join(root, 'apps/page/node_modules')],
   });
   const files = {
+    ...more,
     '/': `<!doctype html><script type=module>
       ${ours ? `import * as ours from '/demo.js';` : 'const ours = {};'}
       import * as original from '/original.js';
@@ -40,7 +43,7 @@ export async function chrome(original, ours) {
     const text =
       files[url] ??
       (ours && (await readFile(join(ours, url)).catch(() => undefined)));
-    const type = url === '/' ? 'text/html' : 'text/javascript';
+    const type = types[url.split('.').at(-1)] ?? 'text/html';
     response.setHeader('content-type', `${type}; charset=utf-8`);
     response.writeHead(text === undefined ? 404 : 200).end(text);
   });

@@ -1,0 +1,138 @@
+/// What people take out of GT Page: a document as a file, or as MDX on the clipboard.
+namespace library
+
+/// js: lower
+@derive(Copy, Eq, Show)
+pub enum FileType { Html, Md, Mdx, Json, Txt }
+
+/// A file that someone gets. `kind` is what it says that it is, such as `text/plain`.
+@derive(Eq, Show)
+pub struct TextFile { pub name: str, pub kind: str, pub text: str }
+
+/// Why someone didn't get what they asked for.
+@derive(Copy, Eq, Show)
+pub enum NotGiven {
+    /// The picture of the sample document isn't where GT Page keeps it.
+    NoPicture
+    Refused
+}
+/// `otherwise` is for what failed: [[COPY_FAILED]] or [[DOWNLOAD_FAILED]].
+pub fn NotGiven.problem(n: NotGiven, otherwise: texts.Problem) -> texts.Problem {
+    match n {
+        .NoPicture => NO_ILLUSTRATION
+        .Refused => otherwise.clone()
+    }
+}
+
+/// The person's clipboard, and the place where a browser or a window puts files.
+pub service Takeout {
+    /// Starts to copy something, while the click that asked for it still counts. Some browsers demand that. What it is
+    /// follows with `copy` and the number that this gives, or never with `give_up`.
+    fn start_copy() -> u32
+    fn copy(turn: u32, text: str) fails { NotGiven }
+    fn give_up(turn: u32)
+    fn save(file: TextFile) fails { NotGiven }
+}
+
+/// For tests: gives nothing to anybody, and remembers it.
+pub layer Takeout.Kept: Takeout, Taken {
+    let kept: std.sync.Mutex<Kept> = std.sync.Mutex.new(Kept {})
+    fn start_copy() -> u32 { kept.with { mut k => k.turn += 1; k.turn } }
+    fn copy(_turn: u32, text: str) fails { NotGiven } { kept.with { mut k => k.texts.push(text.clone()) } }
+    fn give_up(_turn: u32) { kept.with { mut k => k.given_up += 1 } }
+    fn save(file: TextFile) fails { NotGiven } { kept.with { mut k => k.files.push(file.clone()) } }
+    fn copied() -> Vec<str> { kept.with { mut k => k.texts.clone() } }
+    fn saved() -> Vec<TextFile> { kept.with { mut k => k.files.clone() } }
+    fn given_up() -> u32 { kept.with { mut k => k.given_up } }
+}
+/// What someone took from [[Takeout.Kept]].
+pub service Taken {
+    fn copied() -> Vec<str>
+    fn saved() -> Vec<TextFile>
+    /// How many copies were started for nothing.
+    fn given_up() -> u32
+}
+priv struct Kept { turn: u32 = 0, texts: Vec<str> = [], files: Vec<TextFile> = [], given_up: u32 = 0 }
+/// For tests: a browser that doesn't let GT Page do any of this.
+pub layer Takeout.Refused: Takeout {
+    fn start_copy() -> u32 { 0 }
+    fn copy(_turn: u32, _text: str) fails { NotGiven } { fail .Refused }
+    fn give_up(_turn: u32) {}
+    fn save(_file: TextFile) fails { NotGiven } { fail .Refused }
+}
+
+/// Puts a document on the clipboard, as MDX.
+pub fn copy_mdx(d: Document) needs { Takeout, Pictures } fails { NotGiven } {
+    let turn = Takeout.start_copy()
+    errdefer Takeout.give_up(turn)
+    Takeout.copy(turn, source_text(d, .Mdx)?)?
+}
+/// Gives the person a document as a file.
+pub fn download(e: Entry, t: FileType) needs { Takeout, Pictures } fails { NotGiven } { Takeout.save(e.file(t)?)? }
+
+/// A document as a file, which is called what the list calls the document.
+pub fn Entry.file(e: Entry, t: FileType) -> TextFile needs { Pictures } fails { NotGiven } {
+    let d = e.document
+    let (ending, kind, text) = match t {
+        .Html => ("html", "text/html", web_page_of(d, e.name)?)
+        .Md => ("md", "text/markdown;charset=utf-8", source_text(d, .Markdown)?)
+        .Mdx => ("mdx", "text/mdx;charset=utf-8", source_text(d, .Mdx)?)
+        .Json => ("json", "application/json", pretty(Document.to_json(d)))
+        .Txt => ("txt", "text/plain", plain_text(d.content))
+    }
+    TextFile { name: "${if t is .Md | .Mdx { source_name(e.name) } else { e.name }}.$ending", kind, text }
+}
+/// A name that may already end like a file with Markdown, without that.
+priv fn source_name(name: str) -> str {
+    for ending in [".md", ".mdx", ".markdown"] {
+        if ends_with(name, ending) { return if name.len() == ending.len() { UNTITLED } else { name[0..name.len() - ending.len()].clone() } }
+    }
+    name.clone()
+}
+
+/// A document as the text of a file with Markdown or MDX.
+pub fn source_text(d: Document, form: doc.markdown.Form) -> str needs { Pictures } fails { NotGiven } {
+    let p = doc.Pool.new()
+    let page = p.from_json(d.content) ?? fail .Refused
+    let text = if doc.markdown.has_landscape(p, page) { doc.markdown.write_with(p, page, form, landscape()?) } else { doc.markdown.write(p, page, form) }
+    "$text\n"
+}
+
+/// A document as a web page that needs nothing else.
+priv fn web_page_of(d: Document, name: str) -> str needs { Pictures } fails { NotGiven } {
+    let p = doc.Pool.new()
+    let page = p.from_json(d.content) ?? fail .Refused
+    let body = doc.html.write(p, p.content(page))
+    let own = "src=\"$LANDSCAPE\""
+    if body.contains(own) { body = body.replace(own, "src=\"${landscape()?}\"") }
+    let words = p.text_node(name, p.no_marks())
+    let title = doc.html.write(p, p.fragment([words]))
+    "<!doctype html><html lang=\"en-US\"><meta charset=\"utf-8\"><title>$title</title><style>$STYLE</style>$body"
+}
+priv const STYLE: str = "body{font:17px/1.7 system-ui;max-width:680px;margin:60px auto;padding:0 20px}img{max-width:100%;height:auto}h1,h2{line-height:1.2;letter-spacing:-.03em}"
+
+/// With each value in a line of its own.
+/// js: JSON.stringify(#0, null, 2)
+priv fn pretty(v: json.Value) -> str { std.json.format_pretty(v.write()) ?? v.write() }
+
+// The picture of the sample document.
+
+/// The picture that only GT Page has at its own address. In a file, a document needs the picture itself.
+pub service Pictures {
+    /// The picture of the sample document, as SVG.
+    fn landscape() -> str fails { NotGiven }
+}
+/// Gets it from the page's own site.
+pub layer Pictures.Fetched: Pictures needs { host.Net } {
+    fn landscape() -> str fails { NotGiven } {
+        let answer = host.Net.send(host.Request.get(LANDSCAPE)) ?? fail .Refused
+        if answer.is_ok() { answer.body } else { fail .NoPicture }
+    }
+}
+/// For an app that has it, and for tests.
+pub layer Pictures.Given(svg: str): Pictures {
+    fn landscape() -> str fails { NotGiven } { svg.clone() }
+}
+priv fn landscape() -> str needs { Pictures } fails { NotGiven } {
+    "data:image/svg+xml;base64,${std.enc.base64_str(std.bytes.of_str(Pictures.landscape()?), .Standard)}"
+}
