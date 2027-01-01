@@ -129,6 +129,10 @@ export function still({ start, seed, without }) {
     );
     for (let i = 0; i < bytes.length; i++)
       bytes[i] = Math.floor(secure.roll() * 256);
+    // An id begins with the time. So the name that a new branch gets from it is the same in both versions, even if
+    // one of them has made more ids before.
+    if (bytes.length === 16)
+      for (let i = 0; i < 6; i++) bytes[i] = epoch() / 256 ** (5 - i);
     return array;
   };
   Crypto.prototype.randomUUID = () => {

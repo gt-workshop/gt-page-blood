@@ -6,7 +6,7 @@
 //   node scripts/check-blood.mjs test json    only these packages and the ones inside them
 import { spawnSync } from 'node:child_process';
 import { globSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { availableParallelism, homedir } from 'node:os';
 import { delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -17,6 +17,9 @@ const EXCUSED = {
   // `js.later` has no JavaScript in its body, and waits all the same.
   'packages/js/': ['unmarked_copy', 'unused_needs'],
 };
+
+// Each file of tests builds programs, which takes several cores, and others may use this machine too.
+const AT_ONCE = `--test-concurrency=${Math.max(2, Math.floor(availableParallelism() / 4))}`;
 
 const cwd = fileURLToPath(new URL('..', import.meta.url));
 // Where the Blood installer puts it, for shells that don't have it on their path.
@@ -104,7 +107,7 @@ const steps = {
       { cwd }
     );
     if (!tests.length) return;
-    const run = spawnSync(process.execPath, ['--test', ...tests], {
+    const run = spawnSync(process.execPath, ['--test', AT_ONCE, ...tests], {
       cwd,
       env,
       stdio: 'inherit',

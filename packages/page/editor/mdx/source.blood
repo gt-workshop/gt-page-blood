@@ -1,0 +1,167 @@
+/// The dialog with a source: that of a component, of a new one or of the whole document.
+namespace page.editor.mdx
+
+struct Source {
+    request: doc.markdown.SourceRequest
+    /// The name of the component that it belongs to. A new one has none yet.
+    component: Option<str>
+    mode: Mode = .Component
+    /// The texts for the modes. Each keeps its own, so that nobody loses one by looking at another.
+    drafts: Vec<Draft>
+    /// What is wrong with the source.
+    problem: str = ""
+    /// Whether the dialog asks what to do with the changes.
+    is_asking: bool = false
+}
+/// What someone writes the source of.
+@derive(Copy, Eq)
+pub enum Mode { Component, Tabs, Document }
+/// A source as it was first, and as it is now.
+struct Draft { first: str = "", now: str = "" }
+
+pub enum SourceMsg {
+    Show(Mode)
+    Type(str)
+    Apply
+    /// The dialog would close, but there are changes. They stay, or [[SourceMsg.Close]] drops them.
+    Ask
+    Keep
+    Close
+}
+
+priv fn Mode.place(m: Mode) -> u64 { match m { .Component => 0, .Tabs => 1, .Document => 2 } }
+priv fn Mode.label(m: Mode) -> str { match m { .Component => COMPONENT, .Tabs => TABS, .Document => DOCUMENT } }
+fn Draft.of(text: str) -> Draft { Draft { first: text.clone(), now: text.clone() } }
+priv fn Draft.is_changed(d: Draft) -> bool { d.now != d.first }
+
+fn Source.draft(own: Source) -> view Draft { own.drafts[own.mode.place()] }
+priv fn Source.is_blank(own: Source) -> bool { library.trim(own.draft().now).is_empty() }
+/// Whether the command would do anything. It wouldn't for a source that is as it was, or for no source at all.
+fn Source.is_ready(own: Source) -> bool {
+    if own.component is .Some(_) || own.mode is .Document { own.draft().is_changed() } else { !own.is_blank() }
+}
+fn Source.title(own: Source) -> str {
+    if own.component is .Some(name) { return edit_title(if name.is_empty() { FRAGMENT } else { name }) }
+    match own.mode { .Component => INSERT, .Tabs => INSERT_TABS, .Document => EDIT_DOCUMENT }
+}
+fn Source.command(own: Source) -> str {
+    if own.component is .None { return if own.mode is .Document { APPLY } else { own.title() } }
+    if own.is_blank() { DELETE } else { APPLY }
+}
+/// How many lines the field shows: those of the first source and one more. The sources of something new have the same
+/// number, so that looking at another one doesn't move the buttons.
+fn Source.rows(own: Source) -> u64 {
+    let lines: u64 = 1
+    for line in own.draft().first.split("\n") { lines += std.num.max(1, (chars.units(line) + 79) / 80) }
+    std.num.min(20, std.num.max(if own.component is .Some(_) { 6 } else { 10 }, lines))
+}
+
+priv fn open_source(mut s: page.State, request: doc.markdown.SourceRequest, mut c: view.Commands<page.Msg, page.Job>) {
+    let .Some(o) = s.editor.open else { return }
+    let component: Option<str> = if request.target is .Some(target) && !o.pool.type_of(target.node).is_textblock() {
+        .Some(name_of(o.pool, target.node).to_owned())
+    } else { .None }
+    let drafts: Vec<Draft> = [Draft.of(doc.markdown.target_source(o.pool, request.target)), Draft.of(doc.markdown.tabs_template()), Draft {}]
+    let own = Source { request, component, drafts }
+    begin(own, mut c)
+    s.editor.mdx.source = .Some(move own)
+}
+/// Starts in the field. A source that is only an example is selected, so that what someone types takes its place.
+priv fn begin(own: Source, mut c: view.Commands<page.Msg, page.Job>) {
+    let is_example = own.component is .None && !(own.mode is .Document) && !own.draft().is_changed()
+    if is_example { c.select(FIELD) } else { c.focus(FIELD) }
+}
+/// What commands call the field.
+priv const FIELD: str = "mdx-source-field"
+
+priv fn on_source(mut s: page.State, move msg: SourceMsg, mut c: view.Commands<page.Msg, page.Job>) {
+    let was = std.mem.take(mut s.editor.mdx.source)
+    let .Some(own) = move was else { return }
+    match move msg {
+        .Show(mode) => {
+            own.mode = mode
+            own.problem = ""
+            if mode is .Document && own.draft().first.is_empty() && s.editor.open is .Some(o) {
+                own.drafts[mode.place()] = Draft.of(doc.markdown.write(o.pool, own.request.doc, .Source))
+            }
+            begin(own, mut c)
+        }
+        .Type(text) => {
+            own.drafts[own.mode.place()].now = text
+            own.problem = ""
+        }
+        .Apply => if own.is_ready() {
+            own.problem = apply(mut s, own, mut c)
+            if own.problem.is_empty() { return }
+        }
+        .Ask => own.is_asking = true
+        .Keep => own.is_asking = false
+        .Close => return
+    }
+    s.editor.mdx.source = .Some(move own)
+}
+/// Puts the source into the document, or says what is wrong with it.
+priv fn apply(mut s: page.State, own: Source, mut c: view.Commands<page.Msg, page.Job>) -> str {
+    let problem = ""
+    let is_done = page.editor.carry_out(mut s, mut c) { now, mut p =>
+        match source_edit(now, mut p, own) {
+            .Ok(tr) => .Some(tr)
+            .Err(e) => { problem = e.text(); .None }
+        }
+    }
+    if is_done {
+        // The dialog has to be gone before the document can have the focus, so the page shows that at once.
+        c.focus(page.editor.DOCUMENT)
+        page.editor.ask(mut c, .Focus)
+    }
+    problem
+}
+priv fn source_edit(now: doc.State, mut p: doc.Pool, own: Source) -> Result<doc.Transaction, doc.markdown.SourceError> {
+    let source = own.draft().now
+    if own.mode is .Document { try doc.markdown.edit_document(now, mut p, own.request, source) } else { try doc.markdown.edit_source(now, mut p, own.request, source) }
+}
+
+priv fn source_dialog(mut v: view.View<page.Msg>, own: Source) {
+    let labels: Vec<str> = if own.component is .Some(_) { [APPLY, DELETE] } else { [INSERT, INSERT_TABS, APPLY] }
+    page.ui.dialog(mut v, page.ui.Dialog {
+        id: "mdx-source"
+        title: own.title(), command: own.command(), labels, size: .Large, class: "jsx-source"
+        error: own.problem.clone(), invalid: true, disabled: !own.is_ready()
+        dirty: own.drafts.any { d => d.is_changed() }, asking: own.is_asking
+        ask: to_source(.Ask), keep: to_source(.Keep), close: to_source(.Close), submit: to_source(.Apply)
+    }) { mut v =>
+        if own.component is .None { modes(mut v, own.mode) }
+        field(mut v, own)
+    }
+}
+priv fn modes(mut v: view.View<page.Msg>, now: Mode) {
+    v.div("jsx-modes") { mut v =>
+        for mode in [Mode.Component, .Tabs, .Document] {
+            v.button("") { mut v =>
+                v.bool(.AriaPressed, mode == now)
+                v.on_click(to_source(.Show(mode)))
+                v.text(mode.label())
+            }
+        }
+    }
+}
+priv fn field(mut v: view.View<page.Msg>, own: Source) {
+    let text = own.draft().now
+    v.el(.Textarea, "") { mut v =>
+        v.key("source ${own.mode.place()}")
+        v.name(FIELD)
+        v.style("--rows", "${own.rows()}")
+        v.label(CODE)
+        v.bool(.Spellcheck, false)
+        v.attr(.Autocapitalize, "off")
+        v.attr(.Autocorrect, "off")
+        v.value(text)
+        v.on_input { text => to_source(.Type(text.clone())) }
+        v.on_key { key =>
+            if key.key == "Enter" && !key.composing && key.held.command() { .Take(to_source(.Apply)) } else { .Pass }
+        }
+        // With the text inside, the cursor starts before it.
+        v.text(text)
+    }
+}
+priv fn to_source(move msg: SourceMsg) -> page.Msg { .Editor(.Mdx(.Source(move msg))) }

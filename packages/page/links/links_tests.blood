@@ -1,0 +1,147 @@
+namespace page.links
+
+/// Puts a file on a site that everybody can read.
+priv fn put(url: str, text: str) needs { page.Desk } { host.Stock.put(host.Turn.new(.Get, url, 200, text)) }
+priv fn two() -> Vec<library.Document> { [page.page_with("a", "Ann", [("paragraph", "One.")]), page.page_with("b", "Bea", [])] }
+/// Pastes a link in the document, or something else to see when that is all there is to do.
+priv fn pastes(mut p: page.Person, text: str) -> bool needs { library.Store, page.Desk } {
+    let c = view.Commands<page.Msg, page.Job>.none()
+    let is_taken = paste(mut p.s, text, .Warn("Pasted $text"), mut c)
+    follow(mut p.s, mut c)
+    p.carry_out(move c)
+    is_taken
+}
+priv fn goes(mut p: page.Person, href: str) needs { library.Store, page.Desk } {
+    let c = view.Commands<page.Msg, page.Job>.none()
+    go(mut p.s, href, mut c)
+    follow(mut p.s, mut c)
+    p.carry_out(move c)
+}
+
+test "an address with a document opens it" {
+    provide { page.Desk, library.Store.Brief(two()) } {
+        put("https://example.com/notes.md", "# Lakes")
+        let p = page.open_address("https://gt.page/https://example.com/notes.md", 1440.0)
+        assert p.names() == "notes Ann Bea" && p.s.files.name_of(p.s.files.active) == "notes"
+        assert host.Window.address() == "https://gt.page/https://example.com/notes.md"
+        p.tell(.Files(.Open("a")))
+        assert host.Window.address() == "https://gt.page/"
+    }
+}
+
+test "the window only has its frame while the document in the address is on its way" {
+    provide { page.Desk, library.Store.Brief(two()) } {
+        let p = page.open_page(1440.0)
+        start(mut p.s, "/https://example.com/notes.md", "")
+        p.is_slow = true
+        p.tell(.Nothing)
+        assert p.sees("workspace opening") && !p.sees("workspace")
+        assert p.reads("warning") == "Looking for Markdown on example.com Cancel"
+        assert p.press("Cancel")
+        assert p.sees("workspace") && !p.sees("warning") && !p.work.any { work => work.0 == WORK }
+    }
+}
+
+test "an address that leads nowhere says so beside the documents" {
+    provide { page.Desk, library.Store.Brief(two()) } {
+        let p = page.open_address("https://gt.page/https://example.com/notes.md?safe=1", 1440.0)
+        assert p.names() == "Ann Bea" && p.sees("workspace")
+        assert p.html_of("warning").contains("role=\"alert\"")
+        assert host.Window.address() == "https://gt.page/?safe=1"
+        assert p.press("Dismiss") && !p.sees("warning")
+    }
+}
+
+test "a link to a file opens in place of what was pasted" {
+    provide { page.Desk, library.Store.Brief(two()) } {
+        put("https://example.com/guide.mdx", "Deep.")
+        let p = page.open_page(1440.0)
+        assert !pastes(mut p, "Two words") && !pastes(mut p, "http://localhost/a.md")
+        assert pastes(mut p, "https://example.com/guide.mdx")
+        assert p.names() == "guide Ann Bea" && p.s.problem.is_empty()
+        // The address of GT Page with one behind it means the same, and the document is here already.
+        p.tell(.Files(.Open("a")))
+        assert pastes(mut p, "https://gt.page/https://example.com/guide.mdx")
+        assert p.names() == "guide Ann Bea" && p.s.files.name_of(p.s.files.active) == "guide"
+    }
+}
+
+test "a link to a page without Markdown is pasted after all" {
+    provide { page.Desk, library.Store.Brief(two()) } {
+        let p = page.open_page(1440.0)
+        p.is_slow = true
+        assert pastes(mut p, "https://example.com/about")
+        assert p.reads("warning").starts_with("Looking for Markdown on example.com") && p.s.problem.is_empty()
+        p.wait()
+        assert p.s.problem == "Pasted https://example.com/about" && p.names() == "Ann Bea"
+    }
+}
+
+test "a file that isn't there is a problem, and not text" {
+    provide { page.Desk, library.Store.Brief(two()) } {
+        let p = page.open_page(1440.0)
+        assert pastes(mut p, "https://example.com/gone.md")
+        assert p.s.problem.is_empty() && p.sees("warning")
+        put("https://example.com/gone.md", "Found.")
+        assert pastes(mut p, "https://example.com/gone.md") && !p.sees("warning")
+    }
+}
+
+test "what someone does next matters more than a link" {
+    provide { page.Desk, library.Store.Brief(two()) } {
+        put("https://example.com/guide.md", "Deep.")
+        for msg in [page.Msg.Files(.Open("b")), page.Msg.Files(.Rename("a")), page.Msg.Link(.Cancel)] {
+            let p = page.open_page(1440.0)
+            p.is_slow = true
+            assert pastes(mut p, "https://example.com/guide.md") && p.sees("warning")
+            p.tell(.Frame(.ToggleTheme))
+            assert p.sees("warning")
+            p.tell(msg.clone())
+            assert !p.sees("warning") && p.names() == "Ann Bea"
+            p.wait()
+            assert p.names() == "Ann Bea"
+        }
+        // A dialog has to be finished before another document opens, but not one about the list.
+        let p = page.open_page(1440.0)
+        p.tell(.Files(.Rename("a")))
+        assert !pastes(mut p, "https://example.com/guide.md")
+        p.tell(.Files(.NewFolder("")))
+        assert pastes(mut p, "https://example.com/guide.md")
+    }
+}
+
+test "a link in a document leads to a heading of another one from the same site" {
+    provide { page.Desk, library.Store.Brief(two()) } {
+        put("https://example.com/docs/start.md", "Start.")
+        put("https://example.com/docs/guide.md", "# Guide\n\n## Install\n\n## Usage")
+        let p = page.open_page(1440.0)
+        assert !can_follow(p.s)
+        assert pastes(mut p, "https://example.com/docs/start.md") && can_follow(p.s)
+        goes(mut p, "guide.md#usage")
+        assert p.names() == "guide start Ann Bea" && p.s.files.outline.chosen == .Some(2)
+        // It is here now.
+        p.tell(.Files(.Open(p.s.files.entries[1].document.id.clone())))
+        goes(mut p, "./guide.md#install")
+        assert p.names() == "guide start Ann Bea" && p.s.files.outline.chosen == .Some(1)
+        goes(mut p, "mailto:ann@example.com")
+        assert p.sees("warning")
+    }
+}
+
+test "a question before a link opens is a dialog" {
+    provide { page.Desk, library.Store.Brief(two()) } {
+        let p = page.open_page(1440.0)
+        p.is_slow = true
+        assert pastes(mut p, "https://example.com/guide.md")
+        p.tell(.Link(.Opened { turn: 1, what: .Ask(library.Prompt {
+            title: "Open this document", message: "It is in Google Docs.", label: "Open with Google Drive", pending: "Connecting", view: "View in Google Docs"
+        }) }))
+        assert p.s.has_dialog() && !p.sees("warning")
+        let html = p.html()
+        assert html.contains("It is in Google Docs.") && html.contains("href=\"https://example.com/guide.md\"")
+        assert html.contains("viewBox=\"0 -4.65 87.3 87.3\"")
+        assert p.submits() && p.reads("loading-shimmer") == "Connecting"
+        // It can still be left while it is at work.
+        assert p.press("Cancel") && !p.s.has_dialog()
+    }
+}
