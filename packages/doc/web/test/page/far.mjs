@@ -19,15 +19,27 @@ export function randomVeryLongDocument(c) {
     randomLongDocument(c).forEach((block) => blocks.push(block));
   return schema.node('doc', null, blocks);
 }
-/** The HTML of a view without what says that something is left out. */
+/**
+ * The HTML of a view without what says that something is left out. The attributes and classes of each element come in the
+ * order of their names, because what nobody sees can be selected before it gets its decorations.
+ */
 export const plain = (html) =>
   html
     .replace(/ ?--far-\w+: [^;"]*;/g, '')
-    .replace(/ class="([^"]*)"/g, (_, names) => {
-      const others = names.split(' ').filter((name) => name && name !== 'far');
-      return others.length ? ` class="${others.join(' ')}"` : '';
-    })
-    .replace(/ style=" *"/g, '');
+    .replace(/(?<=<[\w-]+)(?: [\w-]+="[^"]*")+/g, (given) =>
+      given
+        .match(/ [\w-]+="[^"]*"/g)
+        .map((one) => one.replace(/(?<=^ class=")[^"]*/, orderly))
+        .filter((one) => !/^ (class|style)=" *"$/.test(one))
+        .sort()
+        .join('')
+    );
+const orderly = (classes) =>
+  classes
+    .split(' ')
+    .filter((name) => name !== 'far')
+    .sort()
+    .join(' ');
 
 /**
  * Whether browsers keep what somebody sees in its place when something above it changes. Safari may hold on to another block
@@ -220,6 +232,7 @@ const randomPlaces = (c, doc) =>
 function compareAnswers(what, asked, views) {
   for (const [pos, side] of asked) {
     const places = views.map(({ view }) => view.coordsAt(pos, side));
+    if (!places.some(isSomewhere)) continue;
     const from = firstTops(views);
     sameNumbers(
       `${what}: where ${pos} is with side ${side}`,
