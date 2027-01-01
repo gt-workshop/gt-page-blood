@@ -48,6 +48,16 @@ async function open(
   };
 }
 
+/** Whether a browser has drawn anything yet. WebKit needs `opening.css` for that while the program is on its way. */
+const isDrawn = (page: Page) =>
+  page
+    .waitForFunction(
+      () => performance.getEntriesByName('first-contentful-paint').length,
+      undefined,
+      { polling: 50, timeout: 10_000 }
+    )
+    .then(Boolean, () => false);
+
 /** The document in the library. */
 const row = (name: string) => `.library [data-file][aria-label^="${name}"]`;
 
@@ -176,6 +186,37 @@ test('what somebody writes before GT Page is there ends as if it had been', () =
       );
       assert.deepEqual([early!.odd, early!.errors], [[], []], `SEED=${seed}`);
     }
+  }));
+
+test('a space stays one where somebody splits a line, and so does a no-break space', () =>
+  inWindows(async (browser, engine) => {
+    for (const space of [' ', '\u00a0'])
+      for (const isEarly of [true, false]) {
+        const context = await browser.newContext(WINDOW);
+        const { page, arrive, invited, ready } = await open(context);
+        await invited();
+        const come = async () => {
+          arrive();
+          await ready();
+          await page.waitForTimeout(100);
+        };
+        if (!isEarly) await come();
+        const write = async (words: string, ...keys: string[]) => {
+          await page.keyboard.type(words);
+          for (const key of keys) {
+            await page.keyboard.press(key);
+            await page.waitForTimeout(50);
+          }
+        };
+        await write(`a${space}b`, 'ArrowLeft', 'Enter', 'ArrowRight', 'Enter');
+        // These two lines are joined again.
+        await write(`c${space}d`, 'ArrowLeft', 'Enter', 'Backspace');
+        if (isEarly) await come();
+        const { text } = await page.evaluate(look);
+        const about = `${isEarly ? 'before' : 'in'} GT Page in ${engine}`;
+        assert.equal(text, `a${space}\nb\nc${space}d`, about);
+        await context.close();
+      }
   }));
 
 /** Where everything on the paper is, and each of its styles. This runs in a browser. */
@@ -454,6 +495,7 @@ test('only somebody new sees a page to write on before GT Page is there', () =>
       const isThere = Boolean(await page.$('.ProseMirror'));
       if (!isThere)
         assert.ok(await page.$('.opening[inert][aria-busy=true]'), about);
+      assert.ok(await isDrawn(page), `Nothing of the page shows: ${about}`);
       arrive();
       await page.waitForFunction(() => !document.querySelector('.opening'));
       assert.ok((await page.locator('.ProseMirror').count()) < 2, about);

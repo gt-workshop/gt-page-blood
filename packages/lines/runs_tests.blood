@@ -30,9 +30,6 @@ test "some letters can be drawn without the others, or with those that they can'
         assert drawn_in("one two six", plain, .In(1, 6)) == ["ne tw 8.0"]
         assert drawn_in("one two six", plain, .NotIn(1, 6)) == ["o 0.0", "o six 48.0"]
         assert drawn_in("one", plain, .NotIn(0, 3)).is_empty()
-        // Where signs can change each other, words stay whole.
-        assert drawn_in("one two six", .{}, .In(1, 6)) == ["one  0.0", "two  32.0"]
-        assert drawn_in("one two six", .{}, .NotIn(1, 6)) == ["six 64.0"]
     }
 }
 
@@ -40,8 +37,8 @@ test "what is written against the way of its script is drawn letter by letter" {
     provide { Measure.Even } {
         // Joined letters need their word.
         let joined = drawn_of("\u{628}\u{628} (\u{628}", .{}, .{ is_right_to_left: true })
-        assert joined == ["\u{628}\u{628}  976.0 24.0", "(\u{628} 960.0 16.0"]
         // From the right, brackets look the other way. A window only does that for letters that it turns around itself.
+        assert joined == ["\u{628}\u{628}  976.0 24.0", ") 968.0 8.0", "\u{628} 960.0 8.0"]
         assert drawn_of("\u{202e}a(b\u{202c}", .{}, .{}) == ["a 16.0 8.0", ") 8.0 8.0", "b 0.0 8.0"]
         let lone = drawn_of("\u{628} ( \u{628}", .{}, .{ is_right_to_left: true })
         assert lone == ["\u{628}  984.0 16.0", ") 976.0 8.0", "\u{628} 960.0 8.0"]
@@ -74,6 +71,88 @@ test "joined letters stay joined where another look starts, and a sign is drawn 
         // The second one has no width, as an alef after a lam.
         assert drawn_of_two("\u{628}", "\u{64e}", rules, .{}) == ["\u{628}\u{64e} 992.0 8.0"]
     }
+}
+
+test "a sign is as high as the letters beside its part make it" {
+    provide { Measure.Even } {
+        // A digit raises brackets. A window that gets both knows that, and one that only gets the bracket is told.
+        assert drawn_of("one (1)", .{}, .{}) == ["one (1) 0.0 56.0"]
+        assert drawn_of_two("one (", "1)", .{}, .{}) == ["one  0.0 32.0", "\u{e081} 32.0 8.0", "1) 40.0 16.0"]
+        // A capital letter does too, but not behind a small one. Here a window would be wrong if it got both.
+        assert drawn_of_two("note", ">N", .{}, .{}) == ["note 0.0 32.0", "> 32.0 8.0", "N 40.0 8.0"]
+        let plain = Look { features: .{ ligatures: false } }
+        assert drawn_in("one (1)", plain, .In(0, 5)) == ["one ( 0.0"] && drawn_in("one (1)", .{}, .In(0, 5)) == ["one  0.0", "\u{e081} 32.0"]
+    }
+}
+
+/// What is drawn of the first line of a text.
+fn drawn_first(text: str, width: f64, rules: Rules) -> Vec<str> needs { Measure } {
+    let l = Layout.new(Paragraph.of(text, .{}, rules), width)
+    [r.text.clone() for r in l.runs_of(l.pieces[0])]
+}
+
+test "at the end of a line, a sign is as high as in the whole text if a space follows" {
+    provide { Measure.Even } {
+        assert drawn_first("A - B", 30.0, .{ scale: 1.0 }) == ["A ", "\u{e088}"]
+        // Chrome measures the last letters again when it has to know exactly where the line ends.
+        assert drawn_first("A - B", 30.0, .{ scale: 1.0, align: .Center }) == ["A -"]
+    }
+}
+
+/// What is drawn of each line of a paragraph, part by part.
+fn drawn_by_line(l: Layout) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    for line in l.lines {
+        let parts: Vec<str> = []
+        for p in l.pieces_of(line) { for r in l.runs_of(p) { parts.push(r.text.clone()) } }
+        out.push(parts)
+    }
+    out
+}
+
+test "a sign at the edge of a line only looks at the letters that were measured with it" {
+    provide { Measure.Even } {
+        let look = Look { breaks: .Anywhere }
+        let rules = Rules { scale: 1.0 }
+        // The first sign looked at the letter before it, and the second one never did.
+        assert drawn_by_line(Layout.new(Paragraph.of("EEE=>&", look, rules), 24.0)) == [["EEE"], ["=", ">&"]]
+        assert drawn_by_line(Layout.new(Paragraph.of("*EE", look, rules), 8.0)) == [["*"], ["E"], ["E"]]
+        // The smile is cut in two, and its first part is measured without the letter before it.
+        assert drawn_by_line(Layout.new(Paragraph.of("E:-)", look, rules), 16.0)) == [["E", ":"], ["-)"]]
+        // Nothing is measured again where a line and a text end together.
+        let p = Paragraph.of("*", look, rules)
+        p.open(.{ look })
+        p.write("EE")
+        p.close()
+        assert drawn_by_line(Layout.new(move p, 8.0)) == [["\u{e0a4}"], ["E"], ["E"]]
+    }
+}
+
+test "an arrow before a digit isn't one, even if the digit is in another text" {
+    provide { Measure.Even } {
+        assert drawn_of_two("x<-", "5", .{}, .{}) == ["x< 0.0 16.0", "- 16.0 8.0", "5 24.0 8.0"]
+        assert drawn_of("x<-5", .{}, .{}) == ["x<-5 0.0 32.0"]
+    }
+}
+
+test "signs in code are higher in every script, and those in other texts only in Latin and scripts like it" {
+    provide { Measure.Even } {
+        // The digit is seen before the Hebrew letter, but it still raises the sign behind it.
+        let code = Look { font: .{ family: MONO } }
+        assert drawn_of("\u{5d0} 1-", code, .{}) == ["1 0.0 8.0", "\u{5d0}  8.0 16.0", "\u{e088} 24.0 8.0"]
+        assert drawn_of("\u{5d0} 1-", .{}, .{}) == ["1 0.0 8.0", "\u{5d0} 16.0 8.0", "- 24.0 8.0"]
+        // A bracket in front of a digit is written from the right here, and the digit isn't.
+        assert drawn_of("\u{5d0} (1", code, .{})[2] == ") 8.0 8.0"
+    }
+}
+
+test "every sign has its higher form" {
+    assert raised_form("(") == "\u{e081}" && raised_form(":") == "\u{e092}" && raised_form("<") == "\u{e097}"
+    assert raised_form("*") == "\u{e0a4}" && raised_form("->") == "\u{e1d7}" && raised_form("<==>") == "\u{e1df}"
+    assert raised_form("▪") == "\u{e1c3}" && raised_form("↗") == "↗"
+    // One longer dash makes an arrow as long as two hyphens do.
+    assert raised_form("–>") == "\u{e1d8}" && raised_form("—-–>") == "\u{e1d9}" && raised_form("<—>") == "\u{e1dd}"
+    assert raised_form("–") == "\u{e089}" && raised_form("<→") == raised_form("<->") && raised_form("⟵>") == raised_form("<-->")
 }
 
 test "a part of a word knows whether its letters are joined to those beside it" {

@@ -1,0 +1,133 @@
+namespace view.native
+
+/// How far a movement is at most from where Chrome has it at some times, in points. A click scrolls by a page, and another one
+/// `then` by the same way, or back. The times are milliseconds since the first click, and Chrome's first picture after that came
+/// so much `later`.
+priv fn farthest(scale: f64, later: f64, then: f64, is_back: bool, seen: Vec<(f64, f64)>) -> f64 {
+    let (page, out, pace): (f64, f64, Pace) = (113.75, 0.0, .Turn)
+    // Chrome hears of a click 0.8 ms after it, and takes the time from then to its first picture off the movement.
+    let ms = pace.time_for(page * scale) - later - 0.8
+    let g = Glide { element: 0, from: .{}, to: .{ y: page }, seen: .{}, start: later - LEAD, ms, curve: curve_from(0.0) }
+    for (time, y) in seen {
+        if time >= then && g.to.y == page { g = g.turned(.{ y: if is_back { 0.0 } else { 2.0 * page } }, pace, then, scale) }
+        // A page only knows how many whole pixels it is scrolled by.
+        out = std.num.max(out, (std.f64.floor(g.at(time).y * scale) / scale - y).abs())
+    }
+    out
+}
+test "a movement is where Chrome has it, also once it is turned on or back" {
+    let on: Vec<(f64, f64)> = [
+        (8.3, 2.0), (41.6, 16.0), (75.0, 45.0), (91.6, 62.0), (108.2, 79.0), (125.0, 97.0), (158.2, 136.0), (191.6, 175.0), (224.9, 205.0), (258.2, 222.0), (291.6, 226.0)
+    ]
+    assert farthest(1.0, 8.3, 100.3, false, on) <= 1.0
+    let back: Vec<(f64, f64)> = [
+        (5.6, 2.0), (38.9, 16.0), (72.2, 43.0), (88.9, 60.0), (105.5, 76.0), (122.3, 88.0), (138.9, 94.0), (155.6, 94.0), (188.9, 76.0), (222.2, 43.0), (255.6, 15.0), (305.6, 0.0)
+    ]
+    assert farthest(1.0, 5.6, 100.3, true, back) <= 1.0
+    // The same way has twice as many pixels here, and takes less time.
+    let fine: Vec<(f64, f64)> = [
+        (4.1, 2.5), (37.3, 21.5), (70.7, 57.5), (87.4, 77.0), (104.1, 93.0), (120.7, 104.5), (137.4, 108.5), (154.0, 106.0), (187.3, 79.5), (220.7, 39.5), (254.1, 9.5), (287.3, 0.0)
+    ]
+    assert farthest(2.0, 4.1, 104.8, true, fine) <= 1.0
+}
+
+priv const ONE_IN_ANOTHER: str = "body { margin: 0 } .outer { height: 200px; overflow: auto } .list { height: 100px; overflow: auto } .list div { height: 2000px } .rest { height: 2000px }"
+priv fn draw_one_in_another(_c: Count, mut v: view.View<Msg>) {
+    v.div("outer") { mut v =>
+        v.name("outer")
+        v.div("list") { mut v =>
+            v.name("list")
+            v.el(.Button, "") { mut v => v.name("first") }
+            v.div("") { mut _v => }
+        }
+        v.div("rest") { mut _v => }
+    }
+}
+priv fn Trial.far(t: Trial, name: str) -> f64 { t.program.screen.scrolled(t.program.screen.named(name)).y }
+/// Turns the wheel by notches that are so many points long together.
+priv fn Trial.turn_notch(mut t: Trial, by: i32) needs { Host } {
+    t.tell(ui.engine.EV_SCROLL, 0, -by * 16, ui.engine.WHEEL_NOTCH)
+}
+
+test "a wheel with notches moves something at once, and is done after a fifth of a second" {
+    provide { Unseen } {
+        play_on(ONE_IN_ANOTHER, draw_one_in_another) { mut t =>
+            t.tell(ui.engine.EV_MOVE, 50 * 16, 50 * 16)
+            t.turn_notch(50)
+            assert t.far("list") > 0.0 && t.far("list") < 2.0
+            t.pass(83)
+            assert (t.far("list") - 25.0).abs() < 1.0
+            t.pass(117)
+            assert t.far("list") == 50.0
+            // Two at once, and a third one on the way.
+            t.turn_notch(50)
+            t.turn_notch(50)
+            t.pass(100)
+            t.turn_notch(50)
+            assert t.far("list") > 50.0 && t.far("list") < 150.0
+            t.pass(300)
+            assert t.far("list") == 200.0 && !t.program.screen.is_gliding()
+            // Back to the top, and not further.
+            t.turn_notch(-500)
+            t.pass(300)
+            assert t.far("list") == 0.0 && t.far("outer") == 0.0
+        }?
+    }
+}
+
+test "everything is there at once where the system wants no movements, and for fingers" {
+    provide { Unseen } {
+        play_on(ONE_IN_ANOTHER, draw_one_in_another) { mut t =>
+            t.tell(ui.engine.EV_MOVE, 50 * 16, 50 * 16)
+            t.tell(ui.engine.EV_SCROLL, 0, -30 * 16, ui.engine.WHEEL_PRECISE)
+            assert t.far("list") == 30.0
+            t.program.screen.let_glide(false)
+            t.turn_notch(50)
+            assert t.far("list") == 80.0 && !t.program.screen.is_gliding()
+        }?
+    }
+}
+
+test "a movement is over when somebody else scrolls, and goes along when there is more above" {
+    provide { Unseen } {
+        play_on(".page { height: 40px; overflow: auto }", draw_page) { mut t =>
+            let page = t.program.screen.named("page")
+            t.turn_out(400.0, 0.0)
+            t.tell(ui.engine.EV_MOVE, 10 * 16, 10 * 16)
+            t.turn_notch(50)
+            t.pass(80)
+            let before = t.far("page")
+            t.turn_out(500.0, 100.0)
+            assert t.far("page") == before + 100.0
+            t.pass(300)
+            assert t.far("page") == 150.0
+            t.turn_notch(50)
+            t.pass(80)
+            t.program.screen.set_scroll(page, layout.Scroll { y: 20.0 })
+            t.pass(300)
+            assert t.far("page") == 20.0
+        }?
+    }
+}
+
+test "a key scrolls in a movement too, and nothing around an element before that is at its end" {
+    provide { Unseen } {
+        play_on(ONE_IN_ANOTHER, draw_one_in_another) { mut t =>
+            t.program.screen.focus_on("first", false)
+            t.step()
+            // Down, and then to the end.
+            t.press(0xF701)
+            assert t.far("list") < 3.0
+            t.pass(150)
+            assert t.far("list") == 40.0
+            t.press(0xF72B)
+            t.press(0xF72B)
+            t.pass(150)
+            let end = t.far("list")
+            assert end > 1900.0 && t.far("outer") == 0.0
+            t.press(0xF701)
+            t.pass(150)
+            assert t.far("list") == end && t.far("outer") == 40.0
+        }?
+    }
+}

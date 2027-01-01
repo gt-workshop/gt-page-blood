@@ -108,6 +108,9 @@ void gt_app_follow(void) {}
 // Every Mac can draw the window.
 bool gt_app_bring_driver(const uint8_t *folder, size_t size) { return (void)folder, (void)size, false; }
 void gt_app_forget_driver(void) {}
+// Pages hear nothing of a Mac's settings for contrast, and there is always something to point with.
+uint32_t gt_app_contrast(uint32_t which) { return (void)which, 0; }
+uint32_t gt_app_pointers(void) { return 1; }
 // A Mac lets every app come to the front.
 void gt_app_let_front(void) {}
 
@@ -242,6 +245,7 @@ void gt_app_front(uint64_t number) {
 }
 // Nobody does while it is in the Dock, hidden, on another desktop or behind other windows.
 bool gt_app_is_seen(uint64_t number) { return (gt_app_window(number).occlusionState & NSWindowOcclusionStateVisible) != 0; }
+bool gt_app_fills_screen(uint64_t number) { return (gt_app_window(number).styleMask & NSWindowStyleMaskFullScreen) != 0; }
 // Only a Mac's own menus do these.
 void gt_app_minimize(uint64_t number) { [gt_app_window(number) miniaturize:nil]; }
 void gt_app_maximize(uint64_t number) { [gt_app_window(number) zoom:nil]; }

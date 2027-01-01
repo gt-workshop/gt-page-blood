@@ -43,11 +43,29 @@ test('the window does what came of a scene in the original', async () => {
   assert.deepEqual(done, notes);
 });
 
+test('what somebody else does in Google Docs is done for the window too', async () => {
+  const person = () => {
+    const done = [];
+    const insert = (...given) => done.push(given);
+    return { page: { evaluate: () => [] }, done, google: { insert } };
+  };
+  const [first, second] = [person(), person()];
+  const scene = {
+    play: ({ google }) => google.insert('river', 'very ', 'high'),
+  };
+  const notes = [];
+  await noted(scene, notes).play(first);
+  await followed(scene, notes).play(second);
+  assert.deepEqual(first.done, [['river', 'very ', 'high']]);
+  assert.deepEqual(second.done, first.done);
+});
+
 test('a scene by chance has a number, and more of them are others each time', () => {
-  const names = (words, count) => madeUp(words, count).map(({ name }) => name);
-  assert.deepEqual(names(['random 4711', 'sidebar', 'random › 12']), [
-    '4711',
-    '12',
+  const names = (words, ...counts) =>
+    madeUp(words, ...counts).map(({ group, name }) => `${group} ${name}`);
+  assert.deepEqual(names(['random 4711', 'sidebar', 'random google 12']), [
+    'random 4711',
+    'random google 12',
   ]);
-  assert.equal(new Set([...names([], 3), ...names([], 3)]).size, 6);
+  assert.equal(new Set([...names([], 3, 2), ...names([], 3, 2)]).size, 10);
 });

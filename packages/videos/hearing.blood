@@ -1,0 +1,145 @@
+/// What the person does with the controls of a video, and when they go away.
+namespace videos
+
+@derive(Eq, Show)
+pub enum Msg {
+    /// A click on the picture, and a second one right after it.
+    Press
+    PressTwice
+    /// The mouse has moved over the video.
+    Move
+    Play
+    Mute
+    Fill
+    /// What the sliders say, and that the mouse takes hold of the line.
+    Volume(str)
+    Time(str)
+    Hold
+    /// A list has opened or closed.
+    Turned { list: List, is_open: bool }
+    /// The mouse or a key goes to a row with this name.
+    Go(str)
+    Choose(Item)
+    Speed(f64)
+    /// From the speeds back to the menu.
+    Back
+}
+
+/// How long a click on the picture waits for a second one, which fills the screen, before the film runs, and how long the
+/// first one counts.
+priv const WAIT: f64 = 300.0
+priv const TWICE: f64 = 500.0
+/// How long the mouse has to be on the sound before its slider opens, and how long it rests before the controls go away.
+priv const OPEN: f64 = 200.0
+priv const REST: f64 = 2500.0
+
+pub fn Film.on(mut f: Film, move msg: Msg, now: f64) {
+    match move msg {
+        .Press => if f.is_playing {
+            f.pause()
+            f.stopped_at = now
+        } else { f.runs_at = .Some(now + WAIT) }
+        .PressTwice => {
+            // The first click counts for nothing then.
+            f.runs_at = .None
+            if now - f.stopped_at < TWICE { f.play() }
+            f.fill()
+        }
+        .Move => f.hides_at = now + REST
+        .Play => f.turn()
+        .Mute => f.mute()
+        .Fill => f.fill()
+        .Volume(text) => f.set_volume(std.num.parse_f64(text) ?? return)
+        .Time(text) => f.seek(std.num.parse_f64(text) ?? return)
+        .Hold => if f.is_playing {
+            f.pause()
+            f.runs_on = true
+        }
+        .Turned { list, is_open } => f.turn_list(list, is_open)
+        .Go(row) => f.ask(.Focus(move row))
+        .Choose(item) => f.choose(item)
+        .Speed(speed) => {
+            f.speed = speed
+            f.ask(.Player(.Speed(speed)))
+            f.ask(.Chosen)
+            f.ask(.Hide(.Speeds))
+        }
+        .Back => {
+            f.ask(.Hide(.Speeds))
+            f.ask(.Show(.Menu))
+        }
+    }
+}
+priv fn Film.turn_list(mut f: Film, list: List, is_open: bool) {
+    if is_open {
+        f.open = .Some(list)
+        f.ask(.Place(list))
+    } else if f.open == .Some(list) { f.open = .None }
+}
+priv fn Film.choose(mut f: Film, item: Item) {
+    f.ask(.Chosen)
+    f.ask(.Hide(.Menu))
+    match item {
+        .Play => f.turn()
+        .Fill => f.fill()
+        .Save => f.ask(.Save)
+        .Mute => f.mute()
+        .Speed => f.ask(.Show(.Speeds))
+        .Float => f.float()
+    }
+}
+
+/// A key that was pressed while the video has the focus, and nothing inside of it. Says whether that was for it.
+pub fn Film.press_key(mut f: Film, k: view.Key) -> bool {
+    if k.held.command() || k.held.alt { return false }
+    let step = f.duration() / 100.0
+    match k.key {
+        " " | "Enter" => f.turn()
+        "ArrowRight" => f.seek(f.time + step)
+        "ArrowLeft" => f.seek(f.time - step)
+        "Home" => f.seek(0.0)
+        "End" => f.seek(f.duration())
+        "ArrowUp" => f.set_volume(f.loudness() + 0.05)
+        "ArrowDown" => if f.loudness() > 0.0 { f.set_volume(f.loudness() - 0.05) }
+        _ => return false
+    }
+    true
+}
+
+/// Takes in where the mouse and the focus are now.
+pub fn Film.follow(mut f: Film, seen: Seen, now: f64) {
+    if seen.is_on_sound != f.seen.is_on_sound {
+        f.opens_at = if seen.is_on_sound { .Some(now + OPEN) } else { .None }
+        f.is_loud = false
+    }
+    // The picture can also have come to the mouse.
+    if f.seen.mouse is .Elsewhere && !(seen.mouse is .Elsewhere) { f.hides_at = now + REST }
+    f.seen = seen
+    if !seen.is_pressed && std.mem.replace(mut f.runs_on, false) { f.play() }
+    f.wake(now)
+    if f.is_playing != std.mem.replace(mut f.ran, f.is_playing) { f.hides_at = now + REST }
+}
+/// Does what its time has come for.
+pub fn Film.wake(mut f: Film, now: f64) {
+    if f.runs_at is .Some(at) && now >= at { f.play() }
+    if f.opens_at is .Some(at) && now >= at {
+        f.opens_at = .None
+        f.is_loud = true
+    }
+}
+/// When that is the next time, if it is known.
+pub fn Film.next(f: Film, now: f64) -> Option<f64> {
+    let out: Option<f64> = .None
+    for at in [f.runs_at, f.opens_at, if f.hides_at > now && !f.keeps_controls() { .Some(f.hides_at) } else { .None }] {
+        if at is .Some(one) { out = .Some(if out is .Some(other) { std.num.min(one, other) } else { one }) }
+    }
+    out
+}
+
+/// Whether the slider of the volume is open.
+fn Film.shows_volume(f: Film) -> bool { f.is_loud || f.seen.focus is .Some(.Volume | .Mute) }
+/// Whether the controls stay, also when the mouse rests or is elsewhere.
+priv fn Film.keeps_controls(f: Film) -> bool {
+    !f.is_playing || f.seen.focus is .Some(_) || f.seen.mouse is .Controls || f.open is .Some(_)
+}
+fn Film.shows_controls(f: Film, now: f64) -> bool { f.keeps_controls() || f.seen.mouse is .Picture && now < f.hides_at }

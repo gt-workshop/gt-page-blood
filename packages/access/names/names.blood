@@ -21,7 +21,8 @@ fn Page.name(p: Page, at: u32) -> Name {
     if p.tag(at) is .Text | .Br { return name }
     let text = one_space(name.text)
     if text.is_empty() { return Name { from: if name.from is .Empty { .Empty } else { .Nothing } } }
-    Name { text, from: name.from }
+    // Chrome keeps a space at the start and one at the end, even of a name that is nothing else.
+    Name { text: if text == " " { "  " } else { text }, from: name.from }
 }
 
 /// Whether people read what it holds and not a name. What can have the focus needs one all the same.
@@ -30,19 +31,25 @@ priv fn Page.is_nameless(p: Page, at: u32) -> bool { !p.facts[at.to_u64()].can_f
 /// The name of something, or what it adds to the name of something else. `met` has what was asked already.
 fn Page.ask(p: Page, at: u32, asked: Asked, mut met: Vec<u32>) -> Name {
     match p.tag(at) {
-        .Text => { met.push(at); return Name { text: p.shown(at), from: .Contents } }
+        .Text => { met.push(at); return Name { text: p.said_as_text(at), from: .Contents } }
         .Br => { met.push(at); return Name { text: "\n", from: .Contents } }
         _ => ()
     }
     let was_met = met.contains(at)
-    if asked.as_part && !was_met && p.held(at, mut met) is .Some(text) { return Name { text: move text, from: .Value } }
+    // A field can be a part of its own name.
+    let names_itself = was_met && asked.names_other == at && p.role(at).is_text_field()
+    let may_hold = asked.as_part && (!was_met || names_itself)
+    if may_hold && p.held(at, mut met) is .Some(text) { return Name { text: move text, from: .Value } }
     met.push(at)
     if p.is_unheard(at, asked) { return .{} }
     if !was_met && asked.names_other == view.NOWHERE && p.has(at, .AriaLabelledby) {
         let text = p.say_all(p.pointed_at(at, .AriaLabelledby), true, mut met)
         if !is_blank(text) { return Name { text: move text, from: .Related } }
     }
-    if !is_blank(p.says(at, .AriaLabel)) { return Name { text: p.says(at, .AriaLabel).to_owned(), from: .Given } }
+    if !is_blank(p.says(at, .AriaLabel)) {
+        // What the program draws in a document has a box of its own in the original, which is read as its contents.
+        return Name { text: p.says(at, .AriaLabel).to_owned(), from: if p.tag(at) is .Inside { .Contents } else { .Given } }
+    }
     let own = p.own_name(at, mut met)
     if !own.text.is_empty() { return own }
     if p.is_named_by_contents(at, asked) {
@@ -61,6 +68,7 @@ fn Page.say_all(p: Page, elements: [u32], even_hidden: bool, mut met: Vec<u32>) 
         let asked = Asked { as_part: true, names_other: if even_hidden { at } else { view.NOWHERE } }
         if met.contains(at) && !even_hidden { continue }
         let name = p.ask(at, asked, mut met)
+        if !met.contains(at) { met.push(at) }
         if name.text.is_empty() { continue }
         if !out.is_empty() { out.push(" ") }
         out.push(name.text)
@@ -74,7 +82,7 @@ fn Page.pointed_at(p: Page, at: u32, name: view.Attr) -> Vec<u32> {
     let ids = p.says(at, name).to_owned()
     for id in ids.split(" ") {
         let found = p.by_id(id)
-        if !id.is_empty() && found != view.NOWHERE { out.push(found) }
+        if !id.is_empty() && found != view.NOWHERE && !p.is_put_away(found) { out.push(found) }
     }
     out
 }
@@ -83,7 +91,7 @@ fn Page.pointed_at(p: Page, at: u32, name: view.Attr) -> Vec<u32> {
 fn Page.is_unheard(p: Page, at: u32, asked: Asked) -> bool {
     if p.tag(at) is .Option && !p.facts[at.to_u64()].is_silent { return false }
     if asked.names_other != view.NOWHERE && p.is_out_of_sight(asked.names_other) { return false }
-    p.is_true(at, .AriaHidden) || p.facts[at.to_u64()].is_hidden
+    p.is_kept_silent(at) || p.facts[at.to_u64()].is_hidden
 }
 
 priv fn Page.is_out_of_sight(p: Page, at: u32) -> bool {
@@ -96,9 +104,10 @@ priv fn Page.own_name(p: Page, at: u32, mut met: Vec<u32>) -> Name {
     if p.tag(at) is .Option { return Name { text: one_space_inside(p.all_text(at)), from: .Contents } }
     if p.can_be_labelled(at) {
         let labels = [one.label for one in p.labels if one.field == at]
+        // Even a label without words keeps the hint in a field from being its name.
         if !labels.is_empty() {
-            let text = p.say_all(labels, false, mut met)
-            if !is_blank(text) { return Name { text: trimmed(text).to_owned(), from: .Related } }
+            let text = trimmed(p.say_all(labels, false, mut met)).to_owned()
+            return Name { from: if text.is_empty() { .Nothing } else { .Related }, text }
         }
     }
     match p.tag(at) {

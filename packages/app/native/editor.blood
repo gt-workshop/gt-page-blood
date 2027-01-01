@@ -17,25 +17,46 @@ pub struct Editor {
     priv drops: drops.native.Link
     /// Whether the system says more about what is below the pointer.
     priv has_hints: bool
+    /// Whether nobody should notice it. Then nobody hears its videos either.
+    priv is_hidden: bool
+    /// What it does for a video that fills it.
+    priv filling: Filling = .Not
 }
 /// What goes on around the page.
-@derive(Copy)
 pub struct Outside {
     /// Whether somebody could see some of the window.
     pub is_seen: bool = true
     /// Whether the computer has a connection to others.
     pub is_online: bool = true
-    /// Whether somebody wants less motion.
+    /// Whether somebody wants less motion, their contrast theme, and what they can point with.
     pub is_still: bool = false
+    pub contrast: styles.Contrast = .{}
+    pub pointers: styles.Pointers = .{}
+    /// Whether scrolling by a page or a step is one movement.
+    pub glides: bool = true
     /// Which bars the system has for what is scrolled, and whether a press beside the piece of one goes straight there.
     pub bars: layout.BarKind = .Passing
     pub bars_jump: bool = false
+    /// How it shows selected text and the cursor.
+    pub look: view.native.SystemLook = .{}
 }
 /// What the system says of that now.
 pub fn Outside.of(window: u64) -> Outside needs { System } {
+    let pointers = System.pointers()
     Outside {
-        is_seen: System.is_seen(window), is_online: System.is_online(), is_still: System.keeps_still(), bars_jump: System.bars_jump()
-        bars: if !System.keeps_bars() { .Passing } else if std.os.target() is .MacOs { .Mac } else { .Fluent }
+        is_seen: System.is_seen(window), is_online: System.is_online(), is_still: System.keeps_still(), glides: System.glides()
+        contrast: contrast_now(), pointers: .{ has_mouse: pointers & 1 != 0, has_touch: pointers & 2 != 0 }
+        bars_jump: System.bars_jump()
+        bars: if System.keeps_bars() { layout.BarKind.staying() } else { .Passing }
+        look: look_of_system()
+    }
+}
+/// The contrast theme of the system, if it has one.
+priv fn contrast_now() -> styles.Contrast needs { System } {
+    if System.contrast(0) == 0 { return .{} }
+    styles.Contrast {
+        is_on: true, canvas: System.contrast(0), text: System.contrast(1), link: System.contrast(2), button: System.contrast(3)
+        button_text: System.contrast(4), highlight: System.contrast(5), highlight_text: System.contrast(6), gray: System.contrast(7)
     }
 }
 /// How long it waits, in nanoseconds.
@@ -73,6 +94,7 @@ pub fn Editor.open(o: Opening) -> Editor
         // Nobody drags anything over a window that nobody sees.
         drops: if o.is_hidden { drops.native.no_link() } else { drops.native.link(number) }
         has_hints: !o.is_hidden
+        is_hidden: o.is_hidden
     }
     // An automatic run does the same on every computer.
     if !o.is_hidden { e.follow(Outside.of(number)) }
@@ -95,6 +117,8 @@ pub fn Editor.start_over(mut e: Editor, is_safe: bool) needs { host.Settings, pa
 pub fn Editor.step(mut e: Editor, menus: [Line]) -> Vec<Event> needs { Host } {
     let is_dragging = e.hear_drags()
     let events = e.page.step(if is_dragging { 0.0 } else if e.appears_at is .Some(_) { SOON } else { WAIT })
+    e.page.play_videos(e.is_hidden)
+    e.follow_films()
     e.answer_drags()
     if e.has_hints && e.page.take_hint() is .Some(text) { System.hint(e.number, std.bytes.of_str(text)) }
     if e.appears_at is .Some(at) && (e.page.look({ s => s.files.is_ready }) || std.sys.Clock.now() >= at) {
@@ -125,16 +149,20 @@ priv fn Editor.answer_drags(mut e: Editor) needs { drops.native.System, lines.Me
 priv fn Editor.follow(mut e: Editor, now: Outside) {
     e.page.set_seen(now.is_seen)
     e.page.keep_still(now.is_still)
+    e.page.let_glide(now.glides)
+    e.page.set_contrast(now.contrast)
+    e.page.set_pointers(now.pointers)
     e.page.set_bars(now.bars, now.bars_jump)
+    e.page.follow_look(now.look)
 }
 /// Tells the page when nobody sees its window any more and when somebody does again, when the computer has a connection again,
 /// and what it should look like. Google Docs looks for news only while somebody could see them.
-pub fn Editor.notice(mut e: Editor, now: Outside) {
+pub fn Editor.notice(mut e: Editor, move now: Outside) {
     e.follow(now)
     if e.appears_at is .Some(_) { return }
-    let before = std.mem.replace(mut e.outside, now)
-    if now.is_seen != before.is_seen { e.page.send(.Google(.Docs(.Visible(now.is_seen)))) }
-    if now.is_online && !before.is_online { e.page.send(.Google(.Docs(.Online))) }
+    if now.is_seen != e.outside.is_seen { e.page.send(.Google(.Docs(.Visible(now.is_seen)))) }
+    if now.is_online && !e.outside.is_online { e.page.send(.Google(.Docs(.Online))) }
+    e.outside = move now
 }
 /// How long a step can wait, in milliseconds. Nothing waits for the end of that, because [[System.wake]] ends it sooner.
 priv const WAIT: f64 = 1000.0
@@ -189,6 +217,8 @@ pub fn Editor.finish(mut e: Editor) needs { Host } {
 }
 /// How long a window that closes waits for a slow disk, in nanoseconds.
 priv const LONGEST: u64 = 1000000000
+/// Whether something has happened that the window doesn't show yet.
+pub fn Editor.is_behind(e: Editor) -> bool { e.page.is_behind() }
 /// Whether something would be lost if the window closed now.
 pub fn Editor.is_unsaved(e: Editor) -> bool { e.page.can_lose() }
 /// Makes everything larger or smaller.
@@ -196,8 +226,10 @@ pub fn Editor.set_zoom(mut e: Editor, factor: f64) needs { ui.WindowHost } { e.p
 pub fn Editor.fill_screen(e: Editor) needs { ui.WindowHost } { let _ = ui.WindowHost.toggle_fullscreen(e.number) }
 /// Writes a picture of the window into a file.
 pub fn Editor.keep_picture(e: Editor, path: str) -> bool needs { ui.WindowHost } { e.page.keep_picture(path) }
-pub fn Editor.close(mut e: Editor) needs { access.native.System, drops.native.System, page.native.Errands, System, ui.WindowHost } {
+pub fn Editor.close(mut e: Editor)
+    needs { access.native.System, drops.native.System, page.native.Errands, System, ui.WindowHost, videos.Player } {
     System.clear(e.number)
     e.drops.close()
+    e.page.end_videos()
     e.page.close()
 }

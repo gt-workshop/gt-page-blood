@@ -1,4 +1,4 @@
-/// The cursor of a document in a window that nobody sees.
+/// The cursor of a document in a window that nobody sees, and what looks selected there.
 namespace doc.native
 
 /// Whether the window shows the cursor.
@@ -8,7 +8,7 @@ priv fn Trial.shows_cursor(t: Trial) -> bool {
 }
 
 test "the cursor blinks, and stays in pictures that are compared" {
-    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+    provide { view.native.Unseen } {
         let .Some(t) = open_around("p { margin: 0 }", "one two") else { return std.test.skip("There are no windows here") }
         t.step(0)
         t.raw.desk.state.view.set_focus(true, t.raw.screen.now)
@@ -24,5 +24,100 @@ test "the cursor blinks, and stays in pictures that are compared" {
         seen.push(t.shows_cursor())
         let (has_focus, since, now) = (t.raw.desk.state.view.has_focus, t.raw.desk.state.view.still_since, t.raw.screen.now)
         std.test.assert_msg(seen == [true, false, true, true], "$seen focus $has_focus since $since now $now posed ${t.raw.screen.is_posed}")
+    }
+}
+
+/// Opens a window in which somebody works in a document with these words.
+priv fn open_focused(texts: str, rules: str = "") -> Option<Trial> needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Fs, ui.WindowHost } {
+    let t = open_around("p { margin: 0 } $rules", texts)?
+    for kind in [ui.engine.EV_DOWN, ui.engine.EV_UP] {
+        t.step(0)
+        let _ = t.raw.screen.window.ui.post_event(kind, 0, 160, 480)
+    }
+    t.step(0)
+    t.raw.screen.focus_on("document", false)
+    .Some(move t)
+}
+
+test "a cursor that doesn't blink stays until people work in another window" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        let .Some(t) = open_focused("one two") else { return std.test.skip("There are no windows here") }
+        t.raw.screen.follow_look(view.native.SystemLook { blink: .None })
+        t.raw.desk.state.view.set_focus(true, t.raw.screen.now)
+        let seen: Vec<bool> = []
+        for _ in 0..3 {
+            t.step(500)
+            seen.push(t.shows_cursor())
+        }
+        let _ = t.raw.screen.window.ui.post_event(ui.engine.EV_BLUR, 0, 0, 0)
+        t.step(0)
+        seen.push(t.shows_cursor())
+        std.test.assert_msg(seen == [true, true, true, false], "$seen")
+    }
+}
+
+test "what is selected in a document has the colors of the system, in front and in the background" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        let .Some(t) = open_focused("one two") else { return std.test.skip("There are no windows here") }
+        t.raw.desk.state.view.shown.selection = .Text { anchor: 1, head: 4 }
+        let (usual, orange, brown) = (styles.Selected {}, styles.Selected { light: 0xffd8b399, letters: .Some(0x102030ff) }, styles.Selected { light: 0xc0b0a099 })
+        let seen: Vec<(bool, bool)> = []
+        for look in [view.native.SystemLook {}, view.native.SystemLook { selected: orange, selected_behind: brown }] {
+            t.raw.screen.follow_look(look)
+            t.raw.screen.repaint()
+            t.step(0)
+            seen.push((t.shows_behind(look.selected.light), t.raw.screen.canvas.marks.any({ mark => mark is .Text(m) && m.color == styles.rgba(0x102030ff) })))
+        }
+        let _ = t.raw.screen.window.ui.post_event(ui.engine.EV_BLUR, 0, 0, 0)
+        t.step(0)
+        seen.push((t.shows_behind(brown.light), t.shows_behind(usual.light)))
+        std.test.assert_msg(seen == [(true, false), (true, true), (true, false)], "$seen")
+    }
+}
+
+test "styles for what has the focus don't count while people work in another window" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        let .Some(t) = open_focused("one two", ".ProseMirror:focus p { color: #102030 }") else { return std.test.skip("There are no windows here") }
+        t.raw.desk.state.view.set_focus(true, t.raw.screen.now)
+        let seen: Vec<bool> = []
+        for kind in [ui.engine.EV_FOCUS, ui.engine.EV_BLUR, ui.engine.EV_FOCUS] {
+            let _ = t.raw.screen.window.ui.post_event(kind, 0, 0, 0)
+            t.raw.screen.repaint()
+            t.step(0)
+            seen.push(t.raw.screen.canvas.marks.any({ mark => mark is .Text(m) && m.color == styles.rgba(0x102030ff) }))
+        }
+        std.test.assert_msg(seen == [true, false, true], "$seen")
+    }
+}
+/// Whether three letters, which are this wide here, have this color behind them.
+priv fn Trial.shows_behind(t: Trial, color: u32) -> bool {
+    t.raw.screen.canvas.marks.any({ mark => mark is .Fill(f) && f.at.w == 24.0 && f.color == styles.rgba(color) })
+}
+
+/// The letters that have the color of something that is selected in a contrast theme.
+priv fn Trial.highlighted(t: Trial) -> str {
+    let c: view paint.Canvas = t.raw.screen.canvas
+    std.text.join([c.words_of(words).to_owned() for mark in c.marks if mark is .Text(words) && words.color == styles.rgba(0x00ff00ff)], "|")
+}
+
+test "a component that is selected as a whole has its text highlighted in a contrast theme, if somebody can edit it" {
+    provide { view.native.Unseen } {
+        let .Some(t) = open_around("p { margin: 0 }", "a [xy]") else { return std.test.skip("There are no windows here") }
+        t.step(0)
+        // Only the text that had the focus last shows what is selected in it.
+        t.raw.screen.focus_on("document", false)
+        t.choose(.Node { from: 3, to: 7 })
+        t.raw.screen.repaint()
+        t.step(0)
+        let seen: Vec<str> = [t.highlighted()]
+        t.raw.screen.set_contrast(.{ is_on: true, highlight_text: 0x00ff00ff })
+        t.step(0)
+        seen.push(t.highlighted())
+        t.raw.desk.state.shown.editable = false
+        t.choose(.Node { from: 3, to: 7 })
+        t.raw.screen.repaint()
+        t.step(0)
+        seen.push(t.highlighted())
+        std.test.assert_msg(seen == ["", "xy", ""], "$seen")
     }
 }

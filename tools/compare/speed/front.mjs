@@ -53,8 +53,13 @@ export async function openFront(url, { key, cert }) {
   const front = { sent: [], line: undefined };
   async function load(path) {
     const response = await get(url + path);
-    const body = Buffer.from(await response.arrayBuffer());
     const type = response.headers.get('content-type') ?? '';
+    // A quick build listens for the next one. That answer never ends, and the website's host has none.
+    if (type === 'text/event-stream') {
+      await response.body.cancel();
+      return { status: 404, kind: 'other', body: Buffer.alloc(0), headers: {} };
+    }
+    const body = Buffer.from(await response.arrayBuffer());
     const isText = TEXT.test(type);
     const isKept =
       KEPT.test(path) ||
@@ -92,7 +97,8 @@ export async function openFront(url, { key, cert }) {
       }
       if (!files.has(path)) files.set(path, load(path));
       const { status, kind, body, headers } = await files.get(path);
-      const isSame = request.headers['if-none-match'] === headers.etag;
+      const has = request.headers['if-none-match'];
+      const isSame = has !== undefined && has === headers.etag;
       const { line } = front;
       await line?.arrive(request);
       front.sent.push({ path, kind, bytes: isSame ? 0 : body.length });

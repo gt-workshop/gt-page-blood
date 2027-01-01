@@ -125,8 +125,9 @@ const INSIDE = 'inside';
 
 /** What follows a dragged picture. In a window the document paints it, so only the pictures say whether it's right. */
 const PAINTED = ['image-ghost', 'image-drop'];
-/** What is in the document belongs to its own view, and only one of the two sides knows what is in an icon. */
-const isClosed = (node) => node.tag === 'svg' || has(node, 'writing-surface');
+/** What is in the document belongs to its own view, and only one of the two sides knows what is in an icon or a video. */
+const isClosed = (node) =>
+  ['svg', 'video'].includes(node.tag) || has(node, 'writing-surface');
 const inside = (node) =>
   isClosed(node)
     ? []
@@ -203,6 +204,9 @@ const isNoteOutOfSight = (node, height) =>
 export function comparePlaces(original, native, without = []) {
   const found = { count: 0, moved: 0, said: [], tree: grow(original) };
   const height = found.tree.children.find(({ rect }) => rect)?.rect[3] ?? 0;
+  // While a film fills the window, nobody can see anything else, and what is in a film is only in the pictures.
+  const isFilled = ([, tag, , rect]) => tag === 'video' && rect?.[3] === height;
+  if (original.some(isFilled)) return found;
   const say = (text) => found.said.push(text);
   const differs = (text) => {
     found.count++;
