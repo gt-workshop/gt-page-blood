@@ -208,11 +208,13 @@ export class Journey {
       (ours) => ours.dismiss()
     );
   /** Somebody doesn't wait for the settings any longer. */
-  giveUp = () =>
-    this.both(
+  giveUp() {
+    this.hasGivenUp = true;
+    return this.both(
       (theirs) => theirs.page.pressKey(t.settings, 'Escape'),
       (ours) => ours.pressKey(t.settings, 'Escape')
     );
+  }
   async visit(ms = 1000) {
     const { query, headers } = visitFrom(this.computer.opened.theirs.at(-1));
     const visit = {
@@ -325,6 +327,13 @@ export class Journey {
     openai.waiting = openai.waiting.filter((one) => !answered.includes(one));
     for (const { resolve } of answered) resolve(reply);
     await settle();
+    // Nobody waits for the settings any more, for which the session was to be renewed. If it is over, the original shows that
+    // when it asks for the account next, and ours at once.
+    if (this.hasGivenUp && kind === 'Renew') {
+      this.hasGivenUp = false;
+      this.theirs.account.refresh();
+      await settle();
+    }
     await this.repeat();
     for (const _ of answered) {
       openai.given = reply;
