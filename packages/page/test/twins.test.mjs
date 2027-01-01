@@ -11,8 +11,7 @@ const play = twins(
 
 /// One of the random lives in the folder \`lives\`, with all that is so after each step. With "any" characters besides plain
 /// ASCII.
-pub fn play(mut r: std.rand.Rng, steps: u64, given: str)
-    needs { twins.Out, Machine, github.Session, github.Hub, library.Store } {
+pub fn play(mut r: std.rand.Rng, steps: u64, given: str) needs { twins.Out, Around, library.Store } {
     let was: Vec<(str, str)> = []
     twins.Out.step("open GT Page")
     let l = born(r.clone(), given == "any", .Some(Ears { told, asked }))
@@ -26,6 +25,7 @@ pub fn play(mut r: std.rand.Rng, steps: u64, given: str)
     for document in library.Store.list() ?? [] { twins.Out.say("saved", "$document") }
     for file in host.Saved.files() { twins.Out.say("file", "$file") }
     twins.Out.say("github", "\${github.Hub.site()}")
+    for book in Books.books() { twins.Out.say("google", "$book") }
 }
 fn told(msg: Msg) -> str { "$msg" }
 fn asked(c: view.Commands<Msg, Job>) -> str { "$c" }
@@ -49,15 +49,15 @@ fn names_of<T>(work: Vec<(str, T)>) -> str { std.text.join([name.clone() for (na
   {
     layers: [
       'Machine, github.Session.Brief, library.Store.Brief([])',
-      'Crayons, Dice(seed), Internet(seed), view.Files.Told(FILE_TEXTS.clone()), library.Downloads.Straight, library.files.Pictures.Fetched',
+      'Crayons, Dice(seed), Internet, view.Files.Told(FILE_TEXTS.clone()), library.Downloads.Straight, library.files.Pictures.Fetched',
     ],
     tests: [
       'page/person_tests.blood',
       'page/connections/person_tests.blood',
       'page/lives',
     ],
-    // What reads Markdown is a function that the website loads.
-    shown: { 'page.editor.clipboard.Reader': '' },
+    // What reads Markdown is a function that the website loads, and a browser hides the access to Google in another one.
+    shown: { 'page.editor.clipboard.Reader': '', 'google.Token': 'x.reveal()' },
   }
 );
 

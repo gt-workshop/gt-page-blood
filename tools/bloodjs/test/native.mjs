@@ -36,7 +36,7 @@ pub fn main() -> () needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoErr
 export function native(source, uses = [], flags = []) {
   const cwd = mkdtempSync(join(tmpdir(), 'native-'));
   after(() => rmSync(cwd, { recursive: true }));
-  const { members, deps } = copyPackages(uses, cwd);
+  const { members, deps } = copyPackages(uses, cwd, '[.Scheduler]');
   const [, system] = /^extern service (\w+)/m.exec(source) ?? [];
   const named = [...source.matchAll(/^ *fn .* = ("\w+")$/gm)].map((m) => m[1]);
   const ffi = system ? `, ffi: Ffi { symbols: [${named}] }` : '';
@@ -44,7 +44,7 @@ export function native(source, uses = [], flags = []) {
   mkdirSync(join(cwd, 'demo'));
   for (const [name, text] of Object.entries({
     'workspace.blood': workspaceOf(['demo', ...members]),
-    'demo/package.blood': `Package { name: "demo", caps: [.Fs, .Stdio, .Env, .Clock], deps: [${deps}]${ffi} }\n`,
+    'demo/package.blood': `Package { name: "demo", caps: [.Fs, .Stdio, .Env, .Clock, .Scheduler], deps: [${deps}]${ffi} }\n`,
     'demo/demo.blood': `namespace demo\n${source}`,
     'demo/main.blood': mainOf(
       system ? `provide { ${system} } { ${ask} }` : ask
