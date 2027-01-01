@@ -16,7 +16,7 @@ const SETS = {
 
 /** The triangle of a `summary` counts as a word before a space at its start. In the app every one starts with words. */
 const PAGE =
-  '<!doctype html><html lang=en><title>Page</title><style>summary{list-style:none}</style>';
+  '<!doctype html><html lang=en-US><title>Page</title><style>summary{list-style:none}</style>';
 
 /** Runs in the page: shows it, and does what has happened in it. */
 function show({ html, acts }) {
