@@ -1,0 +1,133 @@
+/// Paints the pieces of lines: their letters, the lines under and through those, and what shows that they are selected. This
+/// follows Blink's `text_fragment_painter.cc` and `highlight_painter.cc`.
+namespace lines.drawing
+
+/// A part of the paragraph that is selected. It goes on after the paragraph when `to` is greater than the length of the
+/// text: see [[lines.Layout.selection]].
+@derive(Copy, Eq, Show)
+pub struct Selected {
+    pub from: u64
+    pub to: u64
+    /// The color that its letters and the lines under them have there.
+    pub color: styles.Color
+    /// The color behind it, if that isn't painted yet.
+    pub ground: Option<styles.Color> = .None
+}
+
+/// A piece of the line with the number `n`, and where the top left corner of the paragraph is on the canvas, in points.
+@derive(Copy)
+struct Place { n: u64, p: lines.Piece, x: f64, y: f64 }
+
+/// A part of a piece that is painted apart from the rest of it. This is all of it if nothing is selected there.
+@derive(Copy)
+struct Share {
+    wanted: lines.Wanted = .All
+    /// Where it starts and ends, in pixels of the screen.
+    edges: Option<(f64, f64)> = .None
+    /// The color that everything in it has, if that isn't its own.
+    ink: Option<styles.Color> = .None
+}
+
+/// Paints a piece of the line with the number `n`: what elements draw under its text, its letters, and then what they
+/// draw through it. The top left corner of the paragraph is at `x` and `y` on the canvas, in points. `letters` and `color`
+/// are those of the piece, and the strokes of outer elements come first. What is selected gets its color behind it, as
+/// tabs and breaks do too. Only boxes are left to whoever paints them.
+pub fn paint_piece(
+    mut c: paint.Canvas, l: lines.Layout, n: u64, p: lines.Piece, x: f64, y: f64, letters: styles.Letters, color: styles.Color
+    strokes: [Stroke], selected: Option<Selected> = .None
+) needs { lines.Measure } {
+    let at = Place { n, p, x, y }
+    if selected is .Some(s) && l.selection_at(n, p, s.from, s.to) is .Some(r) {
+        let ground = paint.rect(x + r.left, y + r.top, r.width, r.height).snapped(l.scale())
+        if strokes.is_empty() {
+            paint_chosen(mut c, l, at, letters, color, s, ground)
+        } else {
+            paint_shares(mut c, l, at, letters, color, strokes, s, ground)
+        }
+        return
+    }
+    match p.kind {
+        .Text | .Hyphen => paint_share(mut c, l, at, letters, color, strokes, .{})
+        // The three dots have no lines.
+        .Dots => paint_some(mut c, l, at, letters, color, .All)
+        _ => ()
+    }
+}
+
+/// Paints a piece without lines that is selected, or a part of it. The other letters are under the color behind that, where
+/// they reach into it. Those that are selected only have another color in front of it, and not where they reach out of it.
+priv fn paint_chosen(
+    mut c: paint.Canvas, l: lines.Layout, at: Place, letters: styles.Letters, color: styles.Color, s: Selected, ground: paint.Rect
+) needs { lines.Measure } {
+    let (p, line) = (at.p, l.lines[at.n])
+    let is_whole = p.kind is .Hyphen || s.from <= p.from && s.to >= p.to
+    if !is_whole { paint_some(mut c, l, at, letters, color, .NotIn(s.from, s.to)) }
+    if s.ground is .Some(g) { c.fill(ground, g) }
+    if is_whole || s.color == color {
+        paint_some(mut c, l, at, letters, s.color, .In(s.from, s.to))
+        return
+    }
+    let all = around(at, line, letters.size)
+    for (area, own) in [
+        (ground, s.color), (paint.between(all.x, all.y, ground.x, all.bottom()), color)
+        (paint.between(ground.right(), all.y, all.right(), all.bottom()), color)
+        (paint.between(ground.x, all.y, ground.right(), ground.y), color)
+        (paint.between(ground.x, ground.bottom(), ground.right(), all.bottom()), color)
+    ] {
+        c.begin_clip(area, .{})
+        paint_some(mut c, l, at, letters, own, .In(s.from, s.to))
+        c.end_clip()
+    }
+}
+
+/// Paints a piece with lines that is selected, or a part of it. What is selected and what isn't are painted apart. Nothing
+/// reaches from one into the other, and the lines under each leave room only for its own letters.
+priv fn paint_shares(
+    mut c: paint.Canvas, l: lines.Layout, at: Place, letters: styles.Letters, color: styles.Color, strokes: [Stroke], s: Selected
+    ground: paint.Rect
+) needs { lines.Measure } {
+    let p = at.p
+    if s.ground is .Some(g) { c.fill(ground, g) }
+    let (from, to) = (std.num.max(s.from, p.from), std.num.min(s.to, p.to))
+    if p.kind is .Hyphen { return paint_share(mut c, l, at, letters, color, strokes, share_of(l, at, p.from, p.to, .Some(s.color))) }
+    if from > p.from { paint_share(mut c, l, at, letters, color, strokes, share_of(l, at, p.from, from, .None)) }
+    paint_share(mut c, l, at, letters, color, strokes, share_of(l, at, from, to, .Some(s.color)))
+    if to < p.to { paint_share(mut c, l, at, letters, color, strokes, share_of(l, at, to, p.to, .None)) }
+}
+priv fn share_of(l: lines.Layout, at: Place, from: u64, to: u64, ink: Option<styles.Color>) -> Share {
+    let (left, width) = l.part_of(at.p, from, to)
+    let start = units(at.x + left, l.scale())
+    Share {
+        wanted: .In(from, to), edges: .Some((start.to_f64() / 64.0, (start + units(width, l.scale())).to_f64() / 64.0)), ink
+    }
+}
+priv fn paint_share(
+    mut c: paint.Canvas, l: lines.Layout, at: Place, letters: styles.Letters, color: styles.Color, strokes: [Stroke], share: Share
+) needs { lines.Measure } {
+    paint_strokes(mut c, l, at, strokes, share, false)
+    let area = area_of(l, at, letters.size, share)
+    if area is .Some(a) { c.begin_clip(a, .{}) }
+    paint_some(mut c, l, at, letters, share.ink ?? color, share.wanted)
+    if area is .Some(_) { c.end_clip() }
+    paint_strokes(mut c, l, at, strokes, share, true)
+}
+/// Where letters of a part of a piece may be. At the ends of the whole piece they can reach out of it. Chrome opens the
+/// wrong end of text that is written from right to left, which only shows when a sign for two letters is half selected.
+priv fn area_of(l: lines.Layout, at: Place, size: f64, share: Share) -> Option<paint.Rect> {
+    let (left, right) = share.edges?
+    let (p, scale) = (at.p, l.scale())
+    let (start, end) = (units(at.x + p.left, scale).to_f64() / 64.0, units(at.x + p.left + p.width, scale).to_f64() / 64.0)
+    if left <= start && right >= end { return .None }
+    let all = around(at, l.lines[at.n], size)
+    .Some(paint.between(
+        if left <= start { all.x } else { std.f64.floor(left) / scale }, all.y
+        if right >= end { all.right() } else { std.f64.ceil(right) / scale }, all.bottom()
+    ))
+}
+/// More than all letters of a piece need. Some reach out of their line, but none as far as it is to the next one.
+priv fn around(at: Place, line: lines.Line, size: f64) -> paint.Rect {
+    let p = at.p
+    paint.between(
+        at.x + p.left - size, at.y + line.top - size, at.x + p.left + p.width + size, at.y + line.top + line.height + size
+    )
+}
