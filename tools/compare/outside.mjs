@@ -1,6 +1,6 @@
 // The world outside of this machine, made up. A scene says what its websites and servers answer. Nothing leaves the
 // machine: an address that no scene knows is refused, and the capture says so.
-import { isForHost } from './app/computer.mjs';
+import { COMPANION, isForHost } from './app/computer.mjs';
 
 const ANYONE = { 'access-control-allow-origin': '*' };
 /** Without this header Playwright would allow everyone. */
@@ -90,18 +90,27 @@ function inWords({ method, url, headers, body }) {
 export class Outside {
   /** What was asked for, in order, for the next capture: a list of lines for each request. */
   asked = [];
-  #holds = [];
-  #changes = [];
+  /** What is out there, with the answers that a scene changed and those that it holds back. */
+  #world;
   /** Ends when the page has taken in all answers so far. */
   #taken = Promise.resolve();
 
-  /** `configure` may change a script of the page on its way, and gives nothing for those that stay as they are. */
-  constructor({ page, sites = {}, origin, traffic, configure }) {
+  /**
+   * `configure` may change a script of the page on its way, and gives nothing for those that stay as they are. A page
+   * `beside` another one is in the same world.
+   */
+  constructor({ page, sites = {}, origin, traffic, configure, beside }) {
     this.configure = configure;
     this.page = page;
-    this.sites = { ...sites };
+    this.#world = beside
+      ? beside.#world
+      : { sites: { ...sites }, holds: [], changes: [] };
     this.origin = origin;
     this.traffic = traffic;
+  }
+
+  get sites() {
+    return this.#world.sites;
   }
 
   /** `host` is what the app does outside of its page, in scenes that play the app. */
@@ -174,32 +183,35 @@ export class Outside {
   }
 
   #held(address) {
-    return this.#holds.find(({ pattern }) => isMeant(pattern, address));
+    return this.#world.holds.find(({ pattern }) => isMeant(pattern, address));
   }
 
   /** Keeps the answers of an address back until `release` is called. `scripts` are those of the page itself. */
   hold(pattern) {
-    this.#holds.push({ pattern, ...Promise.withResolvers() });
+    this.#world.holds.push({ pattern, ...Promise.withResolvers() });
   }
 
   /** With `again`, only those that wait already are answered, and the next ones have to wait again. */
   release(pattern, { again } = {}) {
     const isIt = (held) => String(held.pattern) === String(pattern);
-    for (const held of this.#holds.filter(isIt)) held.resolve();
-    this.#holds = this.#holds.filter((held) => !isIt(held));
+    const world = this.#world;
+    for (const held of world.holds.filter(isIt)) held.resolve();
+    world.holds = world.holds.filter((held) => !isIt(held));
     if (again) this.hold(pattern);
   }
 
   change(pattern, answer) {
-    this.#changes = this.#changes.filter(
+    const world = this.#world;
+    world.changes = world.changes.filter(
       (change) => String(change.pattern) !== String(pattern)
     );
-    if (answer) this.#changes.push({ pattern, answer });
+    if (answer) world.changes.push({ pattern, answer });
   }
 
   async #find(address, request) {
     const answers = [
-      this.#changes.find(({ pattern }) => isMeant(pattern, address))?.answer,
+      this.#world.changes.find(({ pattern }) => isMeant(pattern, address))
+        ?.answer,
       this.sites[address] ??
         Object.entries(this.sites).find(([key]) => isMeant(key, address))?.[1],
     ];
@@ -242,9 +254,10 @@ export class Outside {
     const address = isReader
       ? JSON.parse(request.postData() ?? '{}').url
       : url.href;
-    // Its place is certain now. Reading the headers takes longer for some than for others.
+    // Its place is certain now. Reading the headers takes longer for some than for others. What a browser asks the app
+    // itself isn't listed, like what a page asks its own server.
     const lines = [];
-    this.asked.push(lines);
+    if (url.origin !== COMPANION) this.asked.push(lines);
     let place = this.line();
     const headers = await request.allHeaders();
     const body = request.postData();

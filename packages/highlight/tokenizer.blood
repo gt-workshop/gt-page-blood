@@ -24,8 +24,9 @@ struct Tokenizer {
     /// How many of the frames are in use.
     depth: u64
     /// Where the matches that are being looked at and their groups are: the start and the end of each. A match inside of a
-    /// group of another one comes after that one.
+    /// group of another one comes after that one. Only the first `used` numbers count.
     places: Vec<u32>
+    used: u64
     /// The groups with names that are open, with the end and the node of each.
     groups: Vec<u32>
     /// In how many groups of others the search is.
@@ -49,7 +50,7 @@ priv const DEEPEST: u32 = 200
 
 fn Tokenizer.new() -> Tokenizer {
     Tokenizer {
-        grammar: 0, lines: highlight.regex.Lines.new(), frames: [], depth: 0, places: [], groups: [], inside: 0
+        grammar: 0, lines: highlight.regex.Lines.new(), frames: [], depth: 0, places: [], used: 0, groups: [], inside: 0
         line: 0, long: 0, at: 0, end: 0, anchor: 0, first: true, spans: Spans.new()
     }
 }
@@ -59,7 +60,7 @@ fn Tokenizer.start(mut t: Tokenizer, mut g: Grammars, grammar: u32) -> () {
     g.begin(grammar)
     t.grammar = grammar
     t.lines.clear()
-    t.places.clear()
+    t.used = 0
     t.groups.clear()
     t.depth = 0
     t.first = true
@@ -98,7 +99,7 @@ fn Tokenizer.cover(mut t: Tokenizer, g: Grammars, node: u32, to: u32) -> () {
 
 /// Finds the next match and what comes of it, and says whether there can be more.
 priv fn Tokenizer.step(mut t: Tokenizer, mut g: Grammars) -> bool {
-    let base = t.places.len()
+    let base = t.used
     let rule = t.search(mut g, base)
     if rule == NOTHING { return false }
     let moved = t.places[base + 1] > t.at
@@ -111,7 +112,7 @@ priv fn Tokenizer.step(mut t: Tokenizer, mut g: Grammars) -> bool {
         t.enter(mut g, rule, base, moved)
     }
     if moved { t.at = t.places[base + 1]; t.first = false }
-    t.places.truncate(base)
+    t.used = base
     more && !t.spans.failed
 }
 
@@ -194,7 +195,7 @@ priv fn Tokenizer.search(mut t: Tokenizer, mut g: Grammars, base: u64) -> u32 {
         if other != NOTHING {
             let from = g.engine.places[0]
             if found == NOTHING || from < t.places[base] || from == t.places[base] && g.rules[rule.to_u64()].last {
-                t.places.truncate(base)
+                t.used = base
                 t.take(g)
                 found = other
             }
@@ -208,14 +209,14 @@ priv fn Tokenizer.search(mut t: Tokenizer, mut g: Grammars, base: u64) -> u32 {
 priv fn Tokenizer.search_injected(mut t: Tokenizer, mut g: Grammars, list: u32, base: u64, found: u32) -> u32 {
     let n = t.grammar.to_u64()
     // The best match so far is kept in `places` after the one that was found.
-    let middle = t.places.len()
+    let middle = t.used
     let (best, order) = (NOTHING, 0u32)
     for i in 0..g.all[n].lists[list.to_u64()].len() {
         let k = g.all[n].lists[list.to_u64()][i].to_u64()
         let scanner = g.scanner(g.all[n].injections[k].rule)
         let other = t.find(mut g, scanner)
         if other == NOTHING || best != NOTHING && g.engine.places[0] >= t.places[middle] { continue }
-        t.places.truncate(middle)
+        t.used = middle
         t.take(g)
         best = other
         order = g.all[n].injections[k].selector.order
@@ -224,12 +225,12 @@ priv fn Tokenizer.search_injected(mut t: Tokenizer, mut g: Grammars, list: u32, 
     let is_first = found == NOTHING || best != NOTHING && (t.places[middle] < t.places[base]
         || order == 0 && t.places[middle] == t.places[base])
     if best == NOTHING || !is_first {
-        t.places.truncate(middle)
+        t.used = middle
         return found
     }
-    let count = t.places.len() - middle
+    let count = t.used - middle
     for i in 0..count { t.places[base + i] = t.places[middle + i] }
-    t.places.truncate(base + count)
+    t.used = base + count
     best
 }
 
@@ -242,7 +243,14 @@ priv fn Tokenizer.find(mut t: Tokenizer, mut g: Grammars, scanner: u32) -> u32 {
     if found == highlight.regex.NONE { NOTHING } else { g.targets[scanner.to_u64()][found.to_u64()] }
 }
 /// Keeps the places of what was found.
-fn Tokenizer.take(mut t: Tokenizer, g: Grammars) -> () { for place in g.engine.places { t.places.push(place) } }
+fn Tokenizer.take(mut t: Tokenizer, g: Grammars) -> () {
+    write_at(mut t.places, t.used, g.engine.places, g.engine.count)
+    t.used += g.engine.count
+}
+priv fn write_at(mut list: Vec<u32>, at: u64, more: [u32], count: u64) -> () {
+    if list.len() < at + count { list.append_copy(Vec.filled(at + count - list.len(), 0)) }
+    for i in 0..count { list[at + i] = more[i] }
+}
 
 /// Ends the rules that only go on in lines that match their condition, and takes what those matched.
 priv fn Tokenizer.check(mut t: Tokenizer, mut g: Grammars) -> () {
@@ -256,7 +264,7 @@ priv fn Tokenizer.check(mut t: Tokenizer, mut g: Grammars) -> () {
             t.depth = i
             return
         }
-        let base = t.places.len()
+        let base = t.used
         t.take(g)
         let (node, to) = (t.frames[i].inner, t.places[base + 1])
         t.cover(g, node, t.places[base])
@@ -266,6 +274,6 @@ priv fn Tokenizer.check(mut t: Tokenizer, mut g: Grammars) -> () {
         t.cover(g, node, to)
         t.anchor = to
         if to > t.at { t.at = to; t.first = false }
-        t.places.truncate(base)
+        t.used = base
     }
 }

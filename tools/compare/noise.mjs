@@ -89,9 +89,9 @@ export const noise = {
   /** Random ids of documents. The first one that is met is 1, the next one 2, and so on. */
   uuids: '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',
 
-  /** Random values that a sign-in sends along, and that only have to come back. */
+  /** Random values that a sign-in sends along, and that only have to come back. Some are behind the # of our own page. */
   secrets:
-    '\\b(state|nonce|code_challenge|code_verifier|ext_agent_host_id)=[^&\\s"]+',
+    '(?<=\\b(?:state|nonce|code_challenge|code_verifier|ext_agent_host_id)=)[^&\\s"]+|(?<=//127\\.0\\.0\\.1:9465/[\\w.]+#)\\w+',
 
   /**
    * Requests and messages that count once between two captures: questions that the editor asks again and again, and what

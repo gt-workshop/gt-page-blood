@@ -3,7 +3,8 @@
 // in ./ours.mjs what the new version does.
 import { noise } from '../noise.mjs';
 
-const COMPANION = 'http://127.0.0.1:9465';
+/** The address to which browsers bring the result of a sign-in. */
+export const COMPANION = 'http://127.0.0.1:9465';
 const services = new RegExp(noise.services);
 /** Whether the page asks the app around it. */
 export const isForHost = (url) => services.test(url.pathname);
@@ -11,8 +12,6 @@ export const isForHost = (url) => services.test(url.pathname);
 export class Computer {
   /** The addresses that the app opened in the browser. */
   opened = [];
-  /** Answers for a tab that hasn't asked yet, by address. */
-  #ready = new Map();
 
   /**
    * A keychain that `isLocked` refuses everything. Without `hasBrowser` there's nothing to open addresses with, and
@@ -57,27 +56,14 @@ export class Computer {
     this.log.push(`the browser shows: ${title ?? text} (${response.status})`);
   }
 
-  /**
-   * The app's own tab is about to go to an address, as if it were the person's browser. The app answers before that,
-   * because the new version needs its page for it.
-   */
-  async expect(address) {
-    if (address.startsWith(COMPANION))
-      this.#ready.set(address, await this.#visit(address));
-  }
-
-  /** The same for a page that is a browser itself, as after `go`. */
+  /** The same for a tab beside the app, as `visit` in a scene opens it. */
   async #show({ url, ...question }) {
     // Browsers add this on the way, and only pages of this address ask here.
     const site = { 'sec-fetch-site': 'same-origin' };
-    const ready = this.#ready.get(url.href);
-    this.#ready.delete(url.href);
-    const response =
-      ready ??
-      (await this.#visit(url.href, {
-        ...question,
-        headers: { ...site, ...question.headers },
-      }));
+    const response = await this.#visit(url.href, {
+      ...question,
+      headers: { ...site, ...question.headers },
+    });
     const { status, headers } = response;
     return {
       status,

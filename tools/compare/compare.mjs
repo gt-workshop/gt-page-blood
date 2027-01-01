@@ -74,9 +74,9 @@ const results =
     'compare',
     basename(dirname(root))
   );
-// The new version has no GitHub yet.
-const isMissing = ({ app, github, group }) =>
-  app && (github || group === 'app library');
+// The new version has no GitHub and no Google Docs yet.
+const isMissing = ({ app, github, google, group }) =>
+  app && (github || google || group === 'app library');
 const unplayed = options.same ? [] : scenes.filter(isMissing);
 scenes = scenes.filter((scene) => !unplayed.includes(scene));
 const isForApp = scenes.some((scene) => scene.app);
@@ -213,8 +213,9 @@ const tasks = scenes.flatMap((scene) =>
 const plays = new Map(scenes.map((scene) => [scene, []]));
 const totals = { scenes: 0, captures: 0, different: 0, failed: 0 };
 
+const hosts = ['localhost', ...sides.map(({ url }) => new URL(url).hostname)];
 async function lane() {
-  const { browser, clipboard } = await openBrowser();
+  const { browser, clipboard } = await openBrowser([...new Set(hosts)]);
   for (let task; (task = tasks.shift()); ) {
     const both = plays.get(task.scene);
     both[task.index] = await play(task.scene, task.side, {
@@ -253,6 +254,6 @@ if (without) console.log(`Left out of this run: ${without}`);
 if (unchecked) console.log('All writing checks were off in this run.');
 if (unplayed.length)
   console.log(
-    `Left out of this run: ${unplayed.length} scenes with GitHub, which only --same can play so far.`
+    `Left out of this run: ${unplayed.length} scenes with GitHub or Google Docs, which only --same can play so far.`
   );
 process.exitCode = totals.different || totals.failed ? 1 : 0;
