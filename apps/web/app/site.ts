@@ -4,15 +4,14 @@
  * app, and is the computer around it.
  */
 import type { Site } from '../build/site.ts';
-import { headOf, SHEETS, style, site as website } from '../page/site.ts';
+import { FONTS, headOf, SHEETS, style, site as website } from '../page/site.ts';
 
-/** The styles for GitHub are where the original has them among the others. */
-const [host, ...editor] = SHEETS;
 const github = (name: string) => style(`workspace/github${name}.css`);
+/** The styles for GitHub are where the original has them among the others. */
 const STYLES = [
-  host,
+  ...SHEETS.slice(0, 1),
   ...['Commit', 'Settings'].map(github),
-  ...editor,
+  ...SHEETS.slice(1),
   ...['Project', 'Tree'].map(github),
 ];
 
@@ -51,11 +50,5 @@ export const site: Site = {
       },
     ];
   },
-  routes: {
-    // The frame of a saved editor may only read fonts that say so.
-    first: website.routes.first.filter(({ src }) =>
-      src?.startsWith('^/fonts/')
-    ),
-    last: [],
-  },
+  routes: { first: [FONTS], last: [] },
 };

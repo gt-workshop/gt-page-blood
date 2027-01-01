@@ -125,6 +125,7 @@ export const instead = () =>
     0
   );
 export const randomForeign = (c) => c.pick(FOREIGN);
+export const randomLines = (c) => c.pick(LINES);
 
 /** What somebody has started to drag. */
 export function dragged({ dataTransfer, defaultPrevented }) {

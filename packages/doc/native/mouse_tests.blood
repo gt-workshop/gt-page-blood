@@ -1,0 +1,97 @@
+/// Tests of what the mouse does, on the page that the tests of keys have.
+namespace doc.native
+
+/// Uses the mouse, with steps such as `down:12,5 move:40,5 up:40,5`. A step can have more clicks, keys that are held and a
+/// pause before it, as in `down:12,5*2`, `down:12,5+Shift` and `move:40,5~200`. Dropping is a step of its own.
+fn Writer.point(mut w: Writer, steps: str) {
+    let time = 0.0
+    for step in steps.split(" ") {
+        let (name, rest) = cut(step, ":")
+        let (still, pause) = cut(rest, "~")
+        let (pressed, key) = cut(still, "+")
+        let (place, clicks) = cut(pressed, "*")
+        let (x, y) = cut(place, ",")
+        time += 10.0 + number(pause)
+        w.act(name, Pointer {
+            x: number(x),
+            y: number(y),
+            clicks: (clicks.parse_u64() ?? 1).to_u32(),
+            held: view.Held { shift: key == "Shift", alt: key == "Alt", meta: key == "Meta" },
+            time,
+        })
+    }
+}
+priv fn number(text: str) -> f64 { std.num.parse_f64(text) ?? 0.0 }
+/// What is before and after a sign.
+priv fn cut(text: str, sign: str) -> (str, str) {
+    let parts = text.split_once(sign) ?? return (text.clone(), "")
+    (parts.before.clone(), parts.after.clone())
+}
+fn Writer.act(mut w: Writer, kind: str, at: Pointer) {
+    let before = w.shown()
+    let page = Even { doc: w.state.doc }
+    let outcome = match kind {
+        "down" => w.hands.push(mut page, mut w.pool, before, at)
+        "move" => w.hands.pull(mut page, mut w.pool, before, at)
+        "up" => w.hands.let_go(mut page, mut w.pool, before, at, true)
+        "menu" => w.hands.push_menu(mut page, w.pool, before, at)
+        _ => w.hands.drop(mut page, mut w.pool, before, at)
+    }
+    let .Edit(tr) = move outcome else { return }
+    w.state.apply(mut w.pool, mut tr, 0)
+    w.hands.follow(w.pool, before, w.shown())
+}
+priv fn pointed(text: str, selection: str, steps: str) -> str {
+    let w = writer(text, selection)
+    w.point(steps)
+    w.selected()
+}
+
+test "one click puts the cursor there, two take the word and three the block" {
+    assert pointed("one two three", "1", "down:52,5 up:52,5") == "6"
+    assert pointed("one two three", "1", "down:52,5*2 up:52,5*2") == "5-8"
+    assert pointed("one two three", "1", "down:52,5*3 up:52,5*3") == "1-14"
+    assert pointed("don’t x.y", "1", "down:12,5*2 up:12,5*2") == "1-8"
+    assert pointed("one|two", "1", "down:150,95 up:150,95") == "9"
+}
+test "the mouse selects by letter, and by word or block after more clicks" {
+    assert pointed("one two three", "1", "down:12,5 move:52,5 up:52,5") == "2-6"
+    assert pointed("one two three", "1", "down:52,5 move:12,5 up:12,5") == "6-2"
+    assert pointed("one two three", "1", "down:12,5*2 move:52,5 up:52,5") == "1-8"
+    assert pointed("one two three", "1", "down:52,5*2 move:12,5 up:12,5") == "8-1"
+    assert pointed("one|two|three", "1", "down:12,5*3 move:12,25 up:12,25") == "1-9"
+}
+test "Shift goes on from where the selection started" {
+    assert pointed("one two three", "3", "down:82,5+Shift up:82,5+Shift") == "3-9"
+    assert pointed("one two three", "9-6", "down:12,5+Shift up:12,5+Shift") == "9-2"
+}
+test "a click on what is selected takes effect when the button is let go" {
+    assert pointed("one two three", "1-9", "down:32,5") == "1-9"
+    assert pointed("one two three", "1-9", "down:32,5 up:32,5") == "4"
+}
+test "what is selected can be dragged after a moment, and Option copies it" {
+    let w = writer("one two|three", "1-5")
+    w.point("down:12,5 move:16,5~200 drop:52,25")
+    assert w.text() == "two|threeone "
+    assert w.selected() == "11-15"
+    let other = writer("one two|three", "1-5")
+    other.point("down:12,5 move:16,5~200 drop:52,25+Alt")
+    assert other.text() == "one two|threeone "
+}
+test "text that is moved at once is selected anew" {
+    assert pointed("one two three", "1-9", "down:12,5 move:16,5 move:42,5 move:72,5 up:72,5") == "5-8"
+}
+test "a picture is selected by a click, and dragged at once" {
+    assert pointed("one|{image}|two", "1", "down:12,25 up:12,25") == "node 5"
+    let w = writer("one|{image}|two", "1")
+    w.point("down:12,25 move:17,25 drop:150,95")
+    assert w.text() == "one|two|*"
+    assert w.selected() == "node 10"
+}
+test "Command selects the node around the text" {
+    assert pointed("one|two", "1", "down:12,25+Meta up:12,25+Meta") == "node 5"
+}
+test "the context menu takes the word, unless it is on what is selected" {
+    assert pointed("one two three", "1", "menu:52,5") == "5-8"
+    assert pointed("one two three", "4-7", "menu:52,5") == "4-7"
+}

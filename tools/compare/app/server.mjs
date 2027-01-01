@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { app as web, dist } from '../../../apps/web/build/folders.ts';
 import { Built, serve } from '../../../apps/web/serve/server.ts';
-import { buildApp } from './build.mjs';
+import { buildApp, google } from './build.mjs';
 import { Host } from './host.mjs';
 import { Ours } from './ours.mjs';
 
@@ -60,11 +60,13 @@ export async function serveApp() {
   return { ...opened, computer: (around) => new Host({ program, ...around }) };
 }
 
-/** The new version as it is in this repository now, which apps/web/app shows in a browser. */
+/**
+ * The new version as it is in this repository now, which apps/web/app shows in a browser, and the pages that the app
+ * serves for a sign-in.
+ */
 export async function serveOurs() {
-  // Google Docs isn't in the app yet. With `google` of ./build.mjs in its environment, the page would load the sign-in of
-  // the website.
-  execFileSync(process.execPath, [join(web, 'build.ts'), 'app'], {
+  execFileSync(process.execPath, [join(web, 'build.ts'), 'app', 'signin'], {
+    env: { ...process.env, ...google },
     stdio: 'inherit',
   });
   const built = new Built(join(dist, 'app'));

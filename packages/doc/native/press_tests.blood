@@ -26,6 +26,28 @@ impl Places for Even {
     }
     fn page_step(e: Even) -> f64 { 100.0 }
     fn can_scroll(e: Even, scroll: Scroll) -> bool { false }
+    /// The blocks are below each other, each with a whole number of lines.
+    fn hit(mut e: Even, p: doc.Pool, x: f64, y: f64) -> Option<Hit> {
+        if x < 0.0 || x > 200.0 || y < 0.0 { return .None }
+        let (pos, top) = (0u64, 0.0f64)
+        for i in 0..p.count(e.doc) {
+            let n = p.child(e.doc, i)
+            let after = pos + p.size(n)
+            let lines: Vec<Line> = if p.type_of(n).is_textblock() { lines_from(p, e.doc, pos + 1) } else { [line_of(pos, after)] }
+            if y < top + lines.len().to_f64() * 20.0 {
+                let line = lines[((y - top) / 20.0).floor().to_u64()]
+                let letter = std.num.min((x / 10.0 + 0.5).floor().to_u64(), line.to - line.from)
+                return .Some(Hit { pos: line.from + letter, inside: .Some(pos), side: if x > letter.to_f64() * 10.0 { 1 } else { -1 } })
+            }
+            top += lines.len().to_f64() * 20.0
+            pos = after
+        }
+        .Some(Hit { pos, side: -1 })
+    }
+    fn is_on(mut e: Even, p: doc.Pool, from: u64, to: u64, x: f64, y: f64) -> bool {
+        let .Some(hit) = e.hit(p, x, y) else { return false }
+        from <= hit.pos && hit.pos <= to
+    }
 }
 priv fn lines_from(p: doc.Pool, d: doc.Node, start: u64) -> Vec<Line> {
     let out: Vec<Line> = []
@@ -47,7 +69,7 @@ priv fn line_of(from: u64, to: u64) -> Line {
 }
 
 /// Somebody who writes in a document.
-priv struct Writer { pool: doc.Pool, state: doc.State, hands: Hands }
+struct Writer { pool: doc.Pool, state: doc.State, hands: Hands }
 
 /// What is selected after some keys such as `Shift+ArrowLeft End`. The document is written as
 /// `some text|{image}|a {object}|> quote|# code`, and what is selected before as `3`, `1-3` or `node 4`.
@@ -89,9 +111,13 @@ priv fn paragraph(mut p: doc.Pool, text: str) -> doc.Node {
 }
 priv fn words(mut p: doc.Pool, text: str) -> Vec<doc.Node> {
     let out: Vec<doc.Node> = []
-    for part in text.replace("{", "|{").replace("}", "|").split("|") {
+    for part in text.replace("{", "|{").replace("}", "|").replace("[", "|[").replace("]", "|").split("|") {
         match part {
             "" => {}
+            _ if part.starts_with("[") => {
+                let inside = p.words(part[1..].clone())
+                out.push(p.node(.MdxSpan(doc.Element { name: "b", open: "<b>", close: "</b>" }), [inside]))
+            }
             "{object" => out.push(p.node(.GoogleObject { id: "1", label: "Chart" }, []))
             "{break" => out.push(p.node(.HardBreak, []))
             _ => out.push(p.words(part))
@@ -122,8 +148,8 @@ priv fn Writer.write(mut w: Writer, text: str) {
     if move write(mut w.pool, before, text) is .Edit(tr) { w.state.apply(mut w.pool, mut tr, 0) }
     w.hands.follow(w.pool, before, w.shown())
 }
-priv fn Writer.shown(w: Writer) -> Shown { Shown { doc: w.state.doc, selection: w.state.selection } }
-priv fn Writer.selected(w: Writer) -> str {
+fn Writer.shown(w: Writer) -> Shown { Shown { doc: w.state.doc, selection: w.state.selection } }
+fn Writer.selected(w: Writer) -> str {
     match w.state.selection {
         .Text { anchor, head } => if anchor == head { "$head" } else { "$anchor-$head" }
         .Node { from, .. } => "node $from"
@@ -131,7 +157,7 @@ priv fn Writer.selected(w: Writer) -> str {
     }
 }
 /// The text of every block.
-priv fn Writer.text(w: Writer) -> str {
+fn Writer.text(w: Writer) -> str {
     w.pool.text_between(w.state.doc, 0, w.pool.content(w.state.doc).size(), doc.Gaps { blocks: "|", leaves: "*" })
 }
 
@@ -141,6 +167,12 @@ test "words end before the next block, whatever is at the end of this one" {
     assert pressed("ab|{object}|cd ef", "6", "ArrowRight") == "8"
     assert pressed("ab|cd ef", "1", "Alt+ArrowRight Alt+ArrowRight Alt+ArrowRight") == "7"
     assert pressed("ab|cd ef", "10", "Alt+ArrowLeft Alt+ArrowLeft Alt+ArrowLeft") == "3"
+}
+test "text right after a component goes into it" {
+    let w = writer("ab [cd] e", "8")
+    w.write("x")
+    assert w.selected() == "8"
+    assert w.pool.type_of(w.pool.resolve(w.state.doc, 8).parent()) is .MdxSpan
 }
 test "a picture at the end stays selected, and a word ends the selection" {
     assert pressed("ab|{image}", "node 4", "ArrowDown") == "node 4"

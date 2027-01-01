@@ -47,8 +47,8 @@ struct Run {
     until: Option<u64> = .None
 }
 
-fn State.open(mut s: State, document: str, can_copy: bool, mut asks: Vec<Ask>) {
-    s.can_copy = can_copy
+fn State.open(mut s: State, document: str, barrier: Option<Barrier>, mut asks: Vec<Ask>) {
+    s.barrier = barrier
     if s.document == .Some(document.clone()) { return }
     s.stop_watch(mut asks)
     s.document = .Some(document.clone())
@@ -57,7 +57,7 @@ fn State.open(mut s: State, document: str, can_copy: bool, mut asks: Vec<Ask>) {
 
 /// Begins to check the document or ends it, after anything that can decide that.
 fn State.follow(mut s: State, mut asks: Vec<Ask>) needs { std.sys.Clock } {
-    let may_check = s.is_connected && s.deed is .None && s.setup is .None && s.document is .Some && s.can_copy
+    let may_check = s.is_connected && s.deed is .None && s.setup is .None && s.document is .Some && s.barrier is .None
     let is_wanted = may_check && s.is_automatic
     if is_wanted == s.watch.is_on { return }
     if !is_wanted { return s.stop_watch(mut asks) }
@@ -115,7 +115,7 @@ priv fn State.check(mut s: State, mut asks: Vec<Ask>) needs { std.sys.Clock } {
     let text = if part is .Some(at) { prose[at.from..at.to].clone() } else { prose }
     if !is_clean(text) { return s.give_up(.Some(.Invalid)) }
     let digest = digest_of(text)
-    let known = s.known.find(digest)
+    let known = s.earlier.known.find(digest)
     s.runs += 1
     s.watch.run = .Some(Run { id: s.runs, part, text, digest })
     if known is .Some(found) { s.take(found) } else { s.wait_for_room(mut asks) }
@@ -125,7 +125,7 @@ priv fn State.check(mut s: State, mut asks: Vec<Ask>) needs { std.sys.Clock } {
 fn State.wait_for_room(mut s: State, mut asks: Vec<Ask>) needs { std.sys.Clock } {
     let .Some(run) = s.watch.run.clone() else { return }
     if run.until is .Some { return }
-    let ms = s.pace.wait()
+    let ms = s.earlier.pace.wait()
     if ms > 0 { return asks.push(.After { name: ROOM, ms, msg: .Due(.Room) }) }
     s.watch.run = .Some(Run { until: .Some(std.sys.Clock.now() + CHECK_NS), ..run })
     s.at_account(.Unlock { run: s.runs, build: s.build.clone() }, mut asks)
@@ -148,7 +148,8 @@ priv fn State.send(mut s: State, id: u32, move pass: Pass, mut asks: Vec<Ask>) n
     let .Some(run) = s.run_with(id) else { return }
     let left = (run.until ?? 0).saturating_sub(std.sys.Clock.now()) / MS_NS
     if left == 0 { return s.give_up(.Some(.Failed)) }
-    s.pace.record()
+    s.earlier.pace.record()
+    s.is_earlier_new = true
     asks.push(.DoAs { name: CHECK, job: .Check { run: id, pass, text: run.text, wait_ms: left.to_u32() } })
 }
 
@@ -156,7 +157,7 @@ fn State.checked(mut s: State, id: u32, move found: Result<Vec<Passage>, Trouble
     let .Some(run) = s.run_with(id) else { return }
     match move found {
         .Ok(passages) => {
-            s.known.keep(run.digest, passages)
+            s.earlier.known.keep(run.digest, passages)
             s.take(move passages)
         }
         // The session is over, so the account goes first. Until then the check goes on for whoever looks at it.
@@ -177,6 +178,7 @@ priv fn State.take(mut s: State, move found: Vec<Passage>) {
     s.watch.found = scan.passages.clone()
     s.watch.last = .Some(scan)
     s.watch.end(.None)
+    s.is_earlier_new = true
 }
 /// Ends it without a result. Passages that haven't changed since the last one keep their marks.
 priv fn State.give_up(mut s: State, why: Option<Trouble>) {

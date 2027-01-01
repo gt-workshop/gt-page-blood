@@ -33,7 +33,8 @@ import { Built, serve } from './serve/server.ts';
 const WIDTHS = [360, 480, 700, 900, 1280, 1920];
 /**
  * How often to look before something counts as different. A busy computer can
- * take a picture too early, but never the same wrong one twice.
+ * take a picture too early or hold a key for too long, but never twice in the
+ * same way.
  */
 const TRIES = 4;
 const { positionals, values } = parseArgs({
@@ -178,6 +179,19 @@ for (const one of wrong) console.warn(one);
 let same = asked.length - wrong.length;
 let different = wrong.length;
 
+/** Looks again while something differs, until that is the same twice. */
+async function settle<Seen extends { found: string[] }>(
+  look: (isFirst: boolean) => Promise<Seen>
+) {
+  let last = '';
+  for (let left = TRIES; ; left--) {
+    const seen = await look(left === TRIES);
+    const words = seen.found.join('\n');
+    if (!words || words === last || left === 1) return seen;
+    last = words;
+  }
+}
+
 /** Compares one page at all of its widths. */
 async function compare(look: Look, theme: Theme) {
   const addresses = [sites.ours, sites.original].map(
@@ -195,8 +209,8 @@ async function compare(look: Look, theme: Theme) {
     (one) => !chosen || chosen.includes(one)
   );
   for (const width of widths) {
-    let last = '';
-    for (let left = TRIES; left > 0; left--) {
+    const { found, mine, theirs } = await settle(async (isFirst) => {
+      if (!isFirst) await loadAll();
       const [mine, theirs] = await Promise.all(
         pages.map(async (page) => {
           await page.setViewportSize({ width, height: 800 });
@@ -209,23 +223,21 @@ async function compare(look: Look, theme: Theme) {
           return seen;
         })
       );
-      const found = (await differences(mine!, theirs!)).join('\n');
-      if (!found) {
-        same++;
-        break;
-      }
-      if (left > 1 && found !== last) {
-        last = found;
-        await loadAll();
-        continue;
-      }
-      different++;
-      const after = look.after ? `, ${look.after}` : '';
-      const title = `${look.path}${after}, ${width} ${theme}`;
-      console.warn(`${title}\n${found}`);
-      keep(title, mine!, theirs!);
-      break;
+      return {
+        found: await differences(mine!, theirs!),
+        mine: mine!,
+        theirs: theirs!,
+      };
+    });
+    if (!found.length) {
+      same++;
+      continue;
     }
+    different++;
+    const after = look.after ? `, ${look.after}` : '';
+    const title = `${look.path}${after}, ${width} ${theme}`;
+    console.warn(`${title}\n${found.join('\n')}`);
+    keep(title, mine, theirs);
   }
   await Promise.all(pages.map((page) => page.close()));
 }
@@ -250,7 +262,7 @@ async function walk() {
   );
   await Promise.all(
     walks.map(async (one) => {
-      const { found, seen } = await compareWalk(one, versions);
+      const { found, seen } = await settle(() => compareWalk(one, versions));
       same += one.steps.length - found.length;
       different += found.length;
       if (!found.length) return;
