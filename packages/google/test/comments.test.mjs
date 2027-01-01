@@ -8,7 +8,7 @@ import { readGoogleDocument } from '../../../apps/page/src/library/googleRead.ts
 import { randomRange } from '../../doc/test/random.mjs';
 import { schema } from '../../doc/test/original.mjs';
 import { Docs } from './docs.mjs';
-import { runs } from './ours.mjs';
+import { natively, runs } from './ours.mjs';
 import { randomSource } from './source.mjs';
 
 const { EditorState } = createRequire(
@@ -112,3 +112,4 @@ test('the random selections and quotes end in every possible way', () =>
       count.places > 300,
     JSON.stringify(count)
   ));
+natively();

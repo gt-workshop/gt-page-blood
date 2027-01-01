@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readGoogleDocument } from '../../../apps/page/src/library/googleRead.ts';
-import { ours, runs } from './ours.mjs';
+import { natively, ours, runs } from './ours.mjs';
 import { randomSource } from './source.mjs';
 
 /** The original's document without what nothing uses. */
@@ -41,3 +41,4 @@ runs(
 );
 test('most of the random documents can be read', () =>
   assert.ok(readable > 1000, `only ${readable}`));
+natively();

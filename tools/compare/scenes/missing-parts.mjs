@@ -19,7 +19,10 @@ async function choose({ click }, name) {
 /** `play` begins without a connection. What the first screen needs is there. */
 const scene = (name, play) => ({
   name,
+  differs:
+    'The new version loads everything else in one piece right behind its first screen, and has one message for when that fails.',
   stored: { documents: few() },
+  isCutOff: true,
   opening: 0,
   async play(person) {
     await person.connect(false);

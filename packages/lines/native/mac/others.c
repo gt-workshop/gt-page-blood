@@ -77,12 +77,14 @@ static CTFontRef sign_for(CTFontRef emoji, CFStringRef text, double size) {
   return font;
 }
 
-static CTFontRef substitute_for(const Face *face, uint32_t c, bool is_emoji) {
+// What the system shows a character with in the style of a face. `kind` is that of `lines_other`.
+static CTFontRef substitute_for(const Face *face, uint32_t c, uint32_t kind) {
   // Chrome asks for a whole number of pixels here.
   double size = (double)(int)(face->size + 0.5);
   CFStringRef text = text_of(c);
   if (!text) return NULL;
-  CTFontRef font = CTFontCreateForString(face->font, text, CFRangeMake(0, CFStringGetLength(text)));
+  bool is_emoji = kind == 2;
+  CTFontRef font = kind == 4 ? CTFontCreateWithName(CFSTR("Times"), size, NULL) : CTFontCreateForString(face->font, text, CFRangeMake(0, CFStringGetLength(text)));
   if (font && is_called(font, kCTFontPostScriptNameKey, CFSTR("LastResort"))) { CFRelease(font); font = NULL; }
   if (font && is_emoji && (is_called(font, kCTFontFamilyNameKey, CFSTR("Apple Color Emoji")) || is_called(font, kCTFontFamilyNameKey, CFSTR(".Apple Color Emoji UI")))) {
     CTFontRef sign = sign_for(font, text, size);
@@ -106,26 +108,44 @@ static CTFontRef substitute_for(const Face *face, uint32_t c, bool is_emoji) {
   return font;
 }
 
+// A font in a size, with all of its characters. When the system gives a font for a sign, such as Apple Symbols, it hides
+// those that it would take from another one. Chrome reads the font itself.
+static CTFontRef whole_font(CTFontRef font, double size) {
+  CGFontRef letters = CTFontCopyGraphicsFont(font, NULL);
+  CTFontRef whole = CTFontCreateWithGraphicsFont(letters, size, NULL, NULL);
+  CFCharacterSetRef all = CTFontCopyCharacterSet(whole), shown = CTFontCopyCharacterSet(font);
+  bool hides = !CFEqual(all, shown);
+  CFRelease(shown);
+  CFRelease(all);
+  CFRelease(letters);
+  if (hides) return whole;
+  CFRelease(whole);
+  return CTFontGetSize(font) == size ? (CTFontRef)CFRetain(font) : CTFontCreateCopyWithAttributes(font, size, NULL, NULL);
+}
+
 // The face with this font among those that were found before, or a new one.
 static Face *keep(Face *face, CTFontRef font) {
-  for (Face *other = face->others; other; other = other->next) if (CFEqual(other->font, font)) return other;
-  Face *other = face_of(font, face->size, face->weight, face->is_italic);
+  for (Face *other = face->others; other; other = other->next) if (CFEqual(other->given, font)) return other;
+  CTFontRef wanted = face->has_no_ligatures ? without_ligatures(font) : (CTFontRef)CFRetain(font);
+  Face *other = face_of(wanted, face);
+  CFRelease(wanted);
   if (!other) return NULL;
+  other->given = CFRetain(font);
   other->next = face->others;
   face->others = other;
   return other;
 }
 
 // The font that shows a character which the face doesn't have, or 0 when nothing on this Mac has it. `kind` is 1 for a
-// Chinese character, 2 for an emoji that is shown as text, and 3 for one in color.
+// Chinese character, 2 for an emoji that is shown as text, 3 for one in color, and 4 for Times, the last font of all.
 uint64_t lines_other(uint64_t handle, uint32_t c, uint32_t kind) {
   Face *face = (Face *)(uintptr_t)handle;
   if (!face) return 0;
   // One font is used for all Chinese characters that it has.
   if (kind == 1 && face->ideographs && font_has(face->ideographs->font, c)) return (uint64_t)(uintptr_t)face->ideographs;
-  CTFontRef found = kind == 3 ? CTFontCreateWithName(CFSTR("Apple Color Emoji"), face->size, NULL) : substitute_for(face, c, kind == 2);
+  CTFontRef found = kind == 3 ? CTFontCreateWithName(CFSTR("Apple Color Emoji"), face->size, NULL) : substitute_for(face, c, kind);
   if (!found) return 0;
-  CTFontRef sized = CTFontGetSize(found) == face->size ? (CTFontRef)CFRetain(found) : CTFontCreateCopyWithAttributes(found, face->size, NULL, NULL);
+  CTFontRef sized = whole_font(found, face->size);
   Face *other = keep(face, sized);
   CFRelease(sized);
   CFRelease(found);
@@ -144,7 +164,7 @@ bool lines_has(uint64_t handle, const uint8_t *text, size_t size) {
   bool has = count <= 64;
   if (has) {
     CFStringGetCharacters(string, CFRangeMake(0, count), units);
-    has = CTFontGetGlyphsForCharacters(face->font, units, glyphs, count);
+    has = count == 1 && units[0] == 0x3000 && face->makes_wide_space || CTFontGetGlyphsForCharacters(face->font, units, glyphs, count);
   }
   CFRelease(string);
   return has;

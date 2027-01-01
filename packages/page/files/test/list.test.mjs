@@ -9,8 +9,15 @@ console.log(`SEED=${seed}`);
 const play = twins(
   `namespace page.files
 
-pub fn play(mut r: std.rand.Rng, steps: u64, _given: str) needs { twins.Out, library.Store, page.Desk } { provide { page.google.Around } {
+/// Plays with as many documents as are \`given\`.
+pub fn play(mut r: std.rand.Rng, steps: u64, given: str) needs { twins.Out, page.Desk } {
+    let count = std.text.parse_u64(given) ?? 0
+    provide { library.Store.Brief(made_up(count)) } { provide { page.google.Around } { play_with(count, mut r, steps) } }
+}
+fn play_with(count: u64, mut r: std.rand.Rng, steps: u64) needs { twins.Out, google.SignIn, library.Store, page.Desk } {
     let p = page.open_page(1280.0)
+    if count >= LARGE { sort_in(mut p.s) }
+    p.tell(.Nothing)
     let m = Memory {}
     // Only a browser counts the units of a text like this.
     let is_browser = "é".len() == 1
@@ -19,14 +26,15 @@ pub fn play(mut r: std.rand.Rng, steps: u64, _given: str) needs { twins.Out, lib
         plays(mut p, mut r)
         let t = p.tree()
         twins.Out.say("shows", if is_browser { m.shows(p.s) } else { t.to_html() })
+        for wrong in wrong_parts(t) { twins.Out.say("problem", wrong) }
         for _ in 0..4 {
             let (listener, event) = something(p.s, t, mut r) ?? break
             let heard = if is_browser { m.hears(p.s, listener, move event) } else { view.hear<page.Msg>(listener, move event) { mut v => page.draw(p.s, mut v) } }
             twins.Out.say("hears", "\${heard.sent} \${heard.prevented}")
         }
     }
-    if m.drawn > steps.to_u32() * 8 { twins.Out.say("problem", "It has drawn \${m.drawn} elements in $steps steps.") }
-} }
+    if m.drawn.to_u64() > steps * (8 + count / 8) { twins.Out.say("problem", "It has drawn \${m.drawn} elements in $steps steps.") }
+}
 
 /// Something that can happen in the list, often to the row that the pointer has.
 fn something(s: page.State, t: view.Tree, mut r: std.rand.Rng) -> Option<(u32, view.Event)> {
@@ -91,7 +99,7 @@ fn Memory.add_listeners(m: Memory, own: str, mut all: Vec<(str, u32)>) {
 }`,
   [],
   {
-    layers: 'page.Desk, library.Store.Brief(seven())',
+    layers: 'page.Desk',
     tests: [
       'page/person_tests.blood',
       'page/google/google_tests.blood',
@@ -104,6 +112,8 @@ fn Memory.add_listeners(m: Memory, own: str, mut all: Vec<(str, u32)>) {
 );
 
 test('a page whose elements are kept is never old', async () => {
-  const seeds = [0, 1].map((i) => seed + i);
-  await Promise.all(seeds.map((seed) => play({ seed, steps: 300 })));
+  const lives = [0, 1].map((i) => ({ seed: seed + i, steps: 300, given: '7' }));
+  // With so many, long lists are in groups.
+  lives.push({ seed: seed + 2, steps: 100, given: '150' });
+  await Promise.all(lives.map(play));
 });

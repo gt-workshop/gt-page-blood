@@ -25,12 +25,15 @@ export const SHEETS = [
   'editor/page.css',
   'editor/surfaces.css',
 ].map(style);
+/** What the editor has besides, so that a large library is fast. */
+export const ROWS = join(import.meta.dirname, 'rows.css');
 
 /** What the original makes in its folder of public files. */
 const MADE = ['vendor.js', 'celsus.png', 'oauth/logo.png'];
 
 const LOGO = '/gt-logo.svg';
 const FONT = '/fonts/KatagamiText-s.p.0pcx5ymlqbm5x.woff2';
+const MONO = '/fonts/KatagamiMono-s.3ab16mv8-q1q8.woff2';
 
 type Head = Omit<import('#blood/site/site.js').Head, 'styles'>;
 
@@ -42,6 +45,16 @@ export const headOf = async (made: Made): Promise<Head> => ({
   early: made.early(style('workspace/appearance.js')),
   scripts: '',
 });
+
+/**
+ * Only one word of the first screen is in the font for code. It brings its three
+ * letters along, because the file with that font is half as large as the script.
+ * Some browsers would load that file too if it came next in the list.
+ */
+async function insertMdx(made: Made) {
+  const face = `font-family:"GT Page MDX";font-weight:100 700;src:url(${await made.letters(MONO, 'MDX')})`;
+  return `<style>@font-face{${face}}.toolbar .mdx-insert{font-family:"GT Page MDX",monospace}</style>`;
+}
 
 /** An editor that somebody made is in a frame that counts as another website, and has these fonts too. */
 export const FONTS = {
@@ -174,13 +187,15 @@ export const site: Site = {
     const early =
       head.early + made.early(join(import.meta.dirname, 'early.js'));
     const scripts = made.script('editor');
+    const word = await insertMdx(made);
     for (const { body, has } of await editor())
       pages.push({
         path: '/',
         also: EDITOR,
         has,
-        styles: SHEETS,
-        html: (styles) => writePage({ ...head, early, styles, scripts }, body),
+        styles: [...SHEETS, ROWS],
+        html: (styles) =>
+          writePage({ ...head, early, styles: styles + word, scripts }, body),
       });
     return [...pages, ...(await around(made, head))];
   },
