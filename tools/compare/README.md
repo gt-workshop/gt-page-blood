@@ -95,6 +95,7 @@ Every pixel, the elements with their classes and attributes, the accessibility t
 ### What differs on purpose
 
 - **Parts that load later.** The original has most commands from the start, and loads each dialog when somebody asks for it. The new version shows its first screen sooner, and loads in one piece right after it whatever isn't needed to go on typing. So a dialog opens even if the connection is gone by then, where the original says that it didn't load. Only who loses the connection in the moment in between reads something like that in the new version: the same words in the place of a dialog, and for other commands, such as copying as MDX, a line at the bottom. Once the connection is back, “Try again” opens the dialog, and the line goes away by itself. [missing-parts.mjs](scenes/missing-parts.mjs) plays all of this.
+- **The first words.** Somebody who was never here can write in the new version before its program is there: its HTML has a blank page for them, and the program takes over what is on it. In the original they see the frame alone until then, and every key is lost. Only typing works that early. Whatever else somebody can do waits for the program in both versions, and so does everybody who was here before. [opening.mjs](scenes/opening.mjs) plays both.
 - **Single scenes** say why with `differs`, and each run ends with a list of them.
 
 ## Writing a scene
@@ -203,7 +204,7 @@ Measures both versions in the same browser, one after the other, and says what e
 [`pnpm bench:app`](../bench/README.md) measures in the way of the original's own benchmark, with limits that ours has to keep. This tool says what is behind such a number: how long the processor worked, what went through the line, and how both grow with a document.
 
 - **Times** are what somebody sees on the clock, so other programs on the machine make them longer. **Work** is the time in which the processor really worked for the page, which is steadier. Both versions take turns, so a busy machine is as busy for one as for the other.
-- **A visit** ends when the first letter that somebody types is there. A later one is the third with the same profile, so that the browser has kept what it compiled, and has a tab of its own. **A key** ends with the frame that shows its letter.
+- **A visit** ends when the first letter that somebody types is there. On a first one, that is in the HTML of the new version, before its program runs. A later one is the third with the same profile, so that the browser has kept what it compiled, and has a tab of its own. **A key** ends with the frame that shows its letter.
 - **The servers make no difference.** A small one in between serves both the way the website's host does: HTTP/2, brotli, and files that the browser keeps. Bytes are what then goes through the line.
 - **Memory** is what only the process of the page has, after it has been cleaned up.
 
