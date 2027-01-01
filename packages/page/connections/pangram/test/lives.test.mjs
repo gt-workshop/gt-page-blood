@@ -12,10 +12,11 @@ import {
   seed,
   startFrom,
 } from '../../../../pangram/test/texts.mjs';
+import { Clock } from '../../../test/clock.mjs';
 import { Life, PASSAGE } from './life.mjs';
 import { OurComputer } from './ours.mjs';
 import { TheirComputer } from './theirs.mjs';
-import { Chance, Clock, Servers } from './world.mjs';
+import { Chance, Servers } from './world.mjs';
 
 /** With TIMES there are more of them. */
 const LIVES = 20 * Number(process.env.TIMES ?? 1);

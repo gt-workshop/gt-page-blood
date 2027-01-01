@@ -87,7 +87,7 @@ export class Screen {
     );
     if (!found) return false;
     const { props } = found;
-    if (props.role === 'switch')
+    if (isSwitch(props))
       props.onChange({ target: { checked: !props.checked } });
     else if (props.type === 'radio') props.onChange(eventOn(found));
     else if (props.type === 'submit') {
@@ -97,6 +97,18 @@ export class Screen {
     } else props.onClick(eventOn(found));
     this.#show();
     return true;
+  }
+  /** The fields that someone can write in, by their names. */
+  fields() {
+    return this.#inFront().filter(canWrite).map(this.#nameOf);
+  }
+  /** Writes this in a field, in place of what it says. */
+  write(name, value) {
+    const found = this.#inFront().findLast(
+      (node) => canWrite(node) && this.#nameOf(node) === name
+    );
+    found.props.onChange({ ...eventOn(found), target: { value } });
+    this.#show();
   }
   /** Whether a dialog is in front of everything else. */
   get hasDialog() {
@@ -131,7 +143,8 @@ export class Screen {
     const { id, 'aria-label': label } = node.props;
     if (label) return label;
     const own = id && this.#all().find(({ props }) => props.htmlFor === id);
-    return textOf(own || (node.tag === 'input' && node.parent) || node);
+    const isField = node.tag === 'input' || node.tag === 'textarea';
+    return textOf(own || (isField && node.parent) || node);
   };
 
   /** Draws it until nothing changes any more. What has a place outside comes last. */
@@ -282,10 +295,15 @@ export const within = (nodes) =>
   nodes.flatMap((node) =>
     typeof node === 'string' ? [] : [node, ...within(node.children)]
   );
+const isSwitch = ({ role, type }) => role === 'switch' || type === 'checkbox';
+const canWrite = ({ tag, props: { disabled, type = 'text' } }) =>
+  !disabled &&
+  (tag === 'textarea' ||
+    (tag === 'input' && ['text', 'search', 'url'].includes(type)));
 /** Nothing comes of a press on a choice that is already made. */
 export const canPress = ({ tag, props }) =>
   !props.disabled &&
-  (props.role === 'switch' ||
+  (isSwitch(props) ||
     (props.type === 'radio' && !props.checked) ||
     (tag === 'button' && !!(props.onClick || props.type === 'submit')));
 /** What is written in an element. */
