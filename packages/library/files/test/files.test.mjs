@@ -61,7 +61,7 @@ pub fn download(v: json.Value, kind: library.files.FileType) -> Given needs { st
 pub fn copy(v: json.Value) -> Given needs { std.tasks.Tasks } {
     provide { Site, library.files.Pictures.Fetched, host.Clipboard.Brief } {
         let d = library.read_document(v) ?? return Given { problem: "0" }
-        match try library.files.copy_mdx(d, host.Clipboard.begin()) {
+        match try library.files.copy_mdx(d, host.Clipboard.begin(false)) {
             .Ok(_) => Given { problem: "", texts: [host.Clipboard.read_text() ?? ""] }
             .Err(why) => Given { problem: why.problem(library.COPY_FAILED).text() }
         }

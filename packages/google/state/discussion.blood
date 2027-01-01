@@ -1,0 +1,168 @@
+/// The comments beside the document, and writing one.
+namespace google
+
+/// Which tab each comment is about.
+struct CommentPlaces {
+    tabs: Map<str, str> = Map.new<str, str>()
+    /// What they were found in: the id and the content of each tab, and the comments.
+    content: Vec<(str, doc.Node)> = []
+    threads: Option<Vec<Thread>> = .None
+}
+/// Finds them again when the document or the comments have changed.
+fn CommentPlaces.follow(mut c: CommentPlaces, p: doc.Pool, file: Option<File>, t: Threads) {
+    let content: Vec<(str, doc.Node)> = []
+    if file is .Some(f) { for tab in f.document.tabs { content.push((tab.id.clone(), tab.content)) } }
+    // What was just saved counts once the document is read again, because Google can have moved the comments with it.
+    if file is .Some(f) && f.pending is .Some(_) { content = c.content.clone() }
+    if content == c.content && t.all == c.threads { return }
+    c.tabs = comment_tabs(p, content, t.all ?? [])
+    c.content = move content
+    c.threads = t.all.clone()
+}
+
+/// The tab that a comment is about, if the text that it quotes is in exactly one place.
+pub fn State.tab_of(s: State, thread: str) -> Option<str> { s.places.tabs.lookup(thread) }
+/// The comments that the editor highlights in the tab that it shows.
+pub fn State.quotes(s: State) -> Vec<Quote> {
+    let out: Vec<Quote> = []
+    let .Some(f) = s.session.file else { return out }
+    let tab: Option<str> = .Some(f.tab().id.clone())
+    for t in s.threads.all ?? [] {
+        if t.is_resolved || s.tab_of(t.post.id) != tab { continue }
+        out.push(Quote { id: t.post.id.clone(), quote: t.quote.clone() })
+    }
+    out
+}
+
+/// Whether the panel is open.
+pub fn State.has_panel(s: State) -> bool { s.shows_comments && s.session.file is .Some(_) }
+pub fn State.can_comment(s: State) -> bool { s.is_connected() && s.session.file is .Some(f) && f.access.can_comment }
+/// Whether the button above the document that begins a comment makes sense now.
+pub fn State.offers_comment(s: State) -> bool {
+    s.can_comment() && s.selected is .Some(_) && !s.has_panel() && s.threads.draft is .None
+}
+
+/// Shows a comment that isn't posted yet, and says so, in place of something that would lose it.
+fn State.keeps_comment(mut s: State) -> bool {
+    if !s.threads.is_unsent() { return false }
+    s.shows_comments = true
+    s.report(s.origin(), .Unsent)
+    true
+}
+/// Opens or closes the panel, and chooses a comment or none.
+fn State.show_comments(mut s: State, is_open: bool, thread: Option<str>) {
+    s.shows_comments = is_open
+    s.chosen = if thread is .Some(id) { .Some(Chosen { thread: id.clone(), turn: s.next_tag() }) } else { .None }
+}
+
+fn State.on_comments(mut s: State, mut p: doc.Pool, move msg: CommentsMsg, mut todo: Todo) {
+    match move msg {
+        .Toggle => s.show_comments(!s.has_panel(), .None)
+        .Close => s.show_comments(false, .None)
+        .Show(thread) => s.show_comments(true, .Some(thread))
+        .GoTo { thread, stays_open } => s.go_to(mut p, thread, stays_open, mut todo)
+        .Release => s.show_comments(true, .None)
+        .Add => s.add_comment(p)
+        .Write(draft) => s.write(move draft)
+        .Post => s.post_draft(mut todo)
+        .Delete(post) => s.post(.Delete(post), mut todo)
+        .Resolve { thread, is_resolved } => s.post(.Resolve { thread, is_resolved }, mut todo)
+        .Retry => s.threads.refresh(true, 0, s.now, mut todo.threads)
+    }
+}
+
+/// Shows the tab that a comment is about, and the comment in it. With edits that aren't saved yet, the tab comes later.
+priv fn State.go_to(mut s: State, mut p: doc.Pool, thread: str, stays_open: bool, mut todo: Todo) {
+    let .Some(f) = s.session.file else { return }
+    let tab = s.tab_of(thread) ?? return
+    let (is_other, has_draft) = (tab != f.tab().id, f.draft is .Some(_))
+    if is_other { s.with_saved(mut p, .Select(tab), mut todo) }
+    if !is_other || !has_draft { s.show_comments(stays_open, .Some(thread.clone())) }
+}
+
+/// Begins a comment, unless one has begun. It only belongs to a place when what is selected is in Google's document too.
+priv fn State.add_comment(mut s: State, p: doc.Pool) {
+    let .Some(f) = s.session.file else { return }
+    let is_saved = f.draft is .None && f.pending is .None
+    let revision: Option<str> = if is_saved { f.document.revision.clone() } else { .None }
+    let range = s.selected_range(p, f.tab())
+    if !s.can_comment() || s.is_busy() { return }
+    s.show_comments(true, .None)
+    if s.threads.draft is .Some(_) { return }
+    let quote = if s.selected is .Some(at) { at.quote.clone() } else { "" }
+    let place: Option<CommentPlace> = match (revision, range) {
+        (.Some(own), .Some(at)) => .Some(CommentPlace { revision: own, range: at })
+        _ => .None
+    }
+    s.write(.Some(Draft { text: "", aim: .Comment { quote, place } }))
+}
+/// Where the selection is in Google's document.
+priv fn State.selected_range(s: State, p: doc.Pool, tab: Tab) -> Option<Range> {
+    let .Some(at) = s.selected else { return .None }
+    range_of(p, tab, at)
+}
+fn State.write(mut s: State, move draft: Option<Draft>) {
+    s.forget_unsent()
+    s.threads.compose(move draft)
+}
+/// Takes away the line that says that a comment isn't posted.
+priv fn State.forget_unsent(mut s: State) { if s.error is .Some(.Unsent) { s.error = .None } }
+
+/// Posts what the person wrote, without the spaces around it.
+priv fn State.post_draft(mut s: State, mut todo: Todo) {
+    let .Some(c) = s.composing() else { return }
+    if c.can_post { s.post(.Write(Draft { text: trimmed(c.draft.text), aim: c.draft.aim }), mut todo) }
+}
+fn State.post(mut s: State, move deed: Deed, mut todo: Todo) {
+    if s.can_comment() && !s.is_busy() { s.threads.post(move deed, s.now, mut todo.threads) }
+}
+fn State.hear_threads(mut s: State, move news: ThreadsNews, mut todo: Todo) {
+    match move news {
+        .Changed => s.session.forget_comments()
+        .Polled(tag) => s.looked(tag, mut todo)
+        .Posted { deed, thread } => {
+            s.forget_unsent()
+            match deed {
+                .Write(Draft { aim: .Comment { place, .. }, .. }) => {
+                    s.show_comments(s.shows_comments, .Some(thread))
+                    // Google has put a mark into the document for it.
+                    if place is .Some(_) { s.session.refresh(true, 0, s.now, mut todo.session) }
+                }
+                .Write(_) => ()
+                .Delete(_) | .Resolve { .. } => s.chosen = .None
+            }
+        }
+    }
+}
+
+/// What the person is writing.
+pub struct Composing {
+    pub draft: Draft
+    /// Whether the comment that it belongs to is gone.
+    pub is_missing: bool
+    /// Whether the document has changed, so that its place isn't certain any more.
+    pub is_stale: bool
+    /// Whether Google would refuse it.
+    pub is_long: bool
+    pub can_post: bool
+}
+
+pub fn State.composing(s: State) -> Option<Composing> {
+    let .Some(draft) = s.threads.draft.clone() else { return .None }
+    let is_missing = match draft.aim {
+        .Comment { .. } => false
+        .Reply(thread) => s.threads.find(thread) is .None
+        .Edit(post) => !s.has_post(post)
+    }
+    let revision: Option<str> = if s.session.file is .Some(f) { f.document.revision.clone() } else { .None }
+    let is_stale = draft.aim is .Comment { place: .Some(at), .. } && revision != .Some(at.revision.clone())
+    let text = trimmed(draft.text)
+    let is_long = bytes(text) > MOST_COMMENT
+    let is_ready = !is_missing && !is_stale && !is_long && !text.is_empty() && s.threads.posting is .None
+    .Some(Composing { draft, is_missing, is_stale, is_long, can_post: is_ready && !s.is_busy() && s.can_comment() })
+}
+priv fn State.has_post(s: State, post: PostId) -> bool {
+    let .Some(found) = s.threads.find(post.thread) else { return false }
+    let .Some(id) = post.reply else { return true }
+    found.replies.any { r => r.id == id }
+}
