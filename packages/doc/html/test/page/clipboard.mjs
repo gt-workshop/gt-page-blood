@@ -48,8 +48,8 @@ function randomHtml(c) {
     // A browser also takes sizes without a unit in there.
     for (const one of element.querySelectorAll('svg *, svg')) one.removeAttribute('style');
     html = element.innerHTML.replace(/\u00a0|&nbsp;/g, () => c.pick(['&nbsp;', '<span>&nbsp;</span>', '<span class="Apple-converted-space">&nbsp;</span>']));
-    // A quote that is left open would also take in what the sheet adds.
-    if (c.is(0.3)) html = randomSheet(c) + html.replaceAll('&quot;red', 'red');
+    // A quote or a bracket that is left open would also take in what the sheet adds.
+    if (c.is(0.3)) html = randomSheet(c) + html.replaceAll('&quot;red', 'red').replaceAll('wrap[', 'wrap');
   }
   return c.pick(ENDS)(html);
 }

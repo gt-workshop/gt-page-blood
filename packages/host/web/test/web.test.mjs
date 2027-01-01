@@ -42,12 +42,7 @@ pub fn open_beside(url: str) { provide { host.web.Tab } { host.Window.open_besid
 pub fn reload() { provide { host.web.Tab } { host.Window.reload() } }
 pub fn save(name: str, kind: str, text: str) -> str {
     provide { host.web.Tab } { match try host.Window.save(name, kind, text) { .Ok(()) => "", .Err(e) => e.detail } }
-}
-pub fn begin() -> u32 needs { std.tasks.Tasks } { provide { host.web.Clipboard } { host.Clipboard.begin() } }
-pub fn finish(id: u32, text: str) -> str needs { std.tasks.Tasks } {
-    provide { host.web.Clipboard } { match try host.Clipboard.finish(id, text) { .Ok(()) => "", .Err(e) => e.detail } }
-}
-pub fn give_up(id: u32) needs { std.tasks.Tasks } { provide { host.web.Clipboard } { host.Clipboard.give_up(id) } }`,
+}`,
   ['host', 'host.web']
 );
 
@@ -177,40 +172,4 @@ test('a tab gives a file to the person', async (t) => {
     throw new Error('no room');
   };
   assert.match(fast.save('a.md', 'text/markdown', 'a'), /no room/);
-});
-
-test('a copy starts with the click, and its text comes later', async () => {
-  const copied = [];
-  let refuses = false;
-  class ClipboardItem {
-    constructor(data) {
-      this.data = data;
-    }
-  }
-  const clipboard = {
-    async write([item]) {
-      copied.push('started');
-      const blob = await item.data['text/plain'];
-      if (refuses) throw new DOMException('not now', 'NotAllowedError');
-      copied.push(`${blob.type} ${await blob.text()}`);
-    },
-    writeText: async (text) => void copied.push(`only ${text}`),
-  };
-  stand('navigator', { clipboard });
-  stand('ClipboardItem', ClipboardItem);
-  const first = await fast.begin();
-  assert.deepEqual(copied, ['started']);
-  assert.equal(await fast.finish(first, '# é'), '');
-  assert.deepEqual(copied.splice(0), ['started', 'text/plain # é']);
-  // Nothing complains about a copy without a text.
-  await fast.giveUp(await fast.begin());
-  await new Promise((resolve) => setTimeout(resolve));
-  assert.deepEqual(copied.splice(0), ['started']);
-  refuses = true;
-  assert.match(await fast.finish(await fast.begin(), 'a'), /not now/);
-  // An older browser gets the text once it is there.
-  stand('ClipboardItem', undefined);
-  const old = await fast.begin();
-  assert.equal(await fast.finish(old, 'b'), '');
-  assert.deepEqual(copied.splice(0), ['started', 'only b']);
 });

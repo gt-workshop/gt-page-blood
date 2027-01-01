@@ -37,9 +37,32 @@ function isMeant(pattern, address) {
     : pattern === address;
 }
 
-/** A question in one line, as captures list them. */
-const inWords = ({ method, url, headers, body }) =>
-  [
+/** A value from JSON, or nothing. */
+function parsed(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Puts the keys of objects in order, which no server minds, and opens texts that are JSON themselves. */
+function tidy(_, value) {
+  const isJson = typeof value === 'string' && /^[[{]/.test(value);
+  const opened = (isJson && parsed(value)) || value;
+  return opened?.constructor === Object
+    ? Object.fromEntries(
+        Object.entries(opened).sort(([a], [b]) => (a < b ? -1 : 1))
+      )
+    : opened;
+}
+
+/** A question as captures list it: in one line, and below it a long body in lines of its own. */
+function inWords({ method, url, headers, body }) {
+  const value = parsed(body);
+  const text = value && JSON.stringify(value, tidy);
+  const isLong = text?.length > 200;
+  const line = [
     method,
     url,
     headers.authorization && `authorization: ${headers.authorization}`,
@@ -47,10 +70,14 @@ const inWords = ({ method, url, headers, body }) =>
     !headers.accept || headers.accept.startsWith('*')
       ? ''
       : `accept: ${headers.accept}`,
-    body,
+    !isLong && (text ?? body),
   ]
     .filter(Boolean)
     .join(' · ');
+  return isLong
+    ? [line, ...JSON.stringify(value, tidy, 2).split('\n')]
+    : [line];
+}
 
 /**
  * `sites` maps an address to its answer: a text, `{ status, type, text, headers, private, down, waits }`, or a
@@ -135,10 +162,9 @@ export class Outside {
     this.#taken = before.then(() => promise);
     const give = async (request, answer) => {
       await before;
-      await this.page
-        .evaluate(() => window.__still.calm())
-        // The page that asked may be gone.
-        .catch(() => {});
+      // A page that is about to be left shows nothing more. Others may be gone.
+      if (!request.isNavigationRequest())
+        await this.page.evaluate(() => window.__still.calm()).catch(() => {});
       const end = this.traffic.end(request);
       await answer().then(
         () => end,
@@ -158,10 +184,12 @@ export class Outside {
     this.#holds.push({ pattern, ...Promise.withResolvers() });
   }
 
-  release(pattern) {
+  /** With `again`, only those that wait already are answered, and the next ones have to wait again. */
+  release(pattern, { again } = {}) {
     const isIt = (held) => String(held.pattern) === String(pattern);
     for (const held of this.#holds.filter(isIt)) held.resolve();
     this.#holds = this.#holds.filter((held) => !isIt(held));
+    if (again) this.hold(pattern);
   }
 
   change(pattern, answer) {
@@ -192,7 +220,7 @@ export class Outside {
    */
   async ask({ pause, ...question }) {
     const address = question.url.href;
-    const lines = [inWords(question)];
+    const lines = inWords(question);
     this.asked.push(lines);
     const held = this.#held(address);
     if (held) {
@@ -223,9 +251,8 @@ export class Outside {
     const headers = await request.allHeaders();
     const body = request.postData();
     const method = request.method();
-    lines.push(
-      inWords({ method, url: isReader ? '/markdown' : url.href, headers, body })
-    );
+    const asked = isReader ? '/markdown' : url.href;
+    lines.push(...inWords({ method, url: asked, headers, body }));
     const held = this.#held(address);
     if (held) {
       place.leave();

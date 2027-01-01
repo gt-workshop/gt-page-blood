@@ -1,0 +1,123 @@
+/// The dialogs about Google Docs: the settings, a new document, another name, and the documents that were open lately.
+namespace google
+
+pub struct Dialog {
+    pub kind: DialogKind
+    /// What went wrong.
+    pub problem: Option<Notice> = .None
+    /// Whether it is at work. It can't be closed then.
+    pub is_busy: bool = false
+    /// Tells it apart from those before.
+    priv number: u32
+    /// The number that an answer for it has.
+    priv tag: u32 = 0
+}
+pub enum DialogKind {
+    Settings
+    /// Makes a document. `created` is its id once Google has made it, even if it can't be opened yet.
+    New { name: str, created: Option<str> }
+    /// Gives the document another name than `title`.
+    Rename { id: str, title: str, name: str }
+    Recent { files: Vec<Recent>, chosen: str }
+}
+
+/// The dialog that is open.
+pub fn State.dialog(s: State) -> Option<Dialog> {
+    let .Some(d) = s.dialog else { return .None }
+    .Some(if d.kind is .Settings { Dialog { is_busy: s.is_busy(), ..d.clone() } } else { d.clone() })
+}
+/// Whether its command can be given.
+pub fn State.can_submit(s: State, d: Dialog) -> bool {
+    match d.kind {
+        .Settings => true
+        .New { name, .. } => !trimmed(name).is_empty()
+        .Rename { title, name, .. } => !trimmed(name).is_empty() && trimmed(name) != title
+        .Recent { files, chosen } => files.is_empty() || !chosen.is_empty() && !s.shows_document(chosen)
+    }
+}
+
+/// Opens a dialog in place of the one before.
+fn State.show(mut s: State, move kind: DialogKind) { s.put_dialog(move kind, .None) }
+fn State.show_settings(mut s: State, move problem: Option<Notice>) { s.put_dialog(.Settings, move problem) }
+priv fn State.put_dialog(mut s: State, move kind: DialogKind, move problem: Option<Notice>) {
+    s.dialogs += 1
+    s.dialog = .Some(Dialog { kind, problem, number: s.dialogs })
+    s.comes_back = .None
+}
+fn State.show_nothing(mut s: State) {
+    s.dialog = .None
+    s.comes_back = .None
+}
+
+fn State.on_dialog(mut s: State, msg: DialogMsg, mut todo: Todo) {
+    let .Some(d) = s.dialog() else { return }
+    if d.is_busy { return }
+    match msg {
+        .Close => s.show_nothing()
+        .Type(text) => match d.kind {
+            .New { created: .None, .. } => s.fill(d, .New { name: text.clone(), created: .None })
+            .Rename { id, title, .. } => s.fill(d, .Rename { id: id.clone(), title: title.clone(), name: text.clone() })
+            _ => ()
+        }
+        .Choose(id) => if d.kind is .Recent { files, .. } {
+            s.fill(d, .Recent { files: files.clone(), chosen: id.clone() })
+        }
+        .Submit => if s.can_submit(d) { s.submit(move d, mut todo) }
+    }
+}
+/// Puts something else into the dialog. What went wrong before that doesn't count any more.
+priv fn State.fill(mut s: State, d: Dialog, move kind: DialogKind) {
+    s.dialog = .Some(Dialog { kind, problem: .None, ..d.clone() })
+}
+
+priv fn State.submit(mut s: State, move d: Dialog, mut todo: Todo) {
+    if d.kind is .Settings { return }
+    if d.kind is .Recent { files, .. } && files.is_empty() { return s.show_nothing() }
+    let tag = s.next_tag()
+    s.dialog = .Some(Dialog { problem: .None, is_busy: true, tag, ..d.clone() })
+    match d.kind {
+        .Settings => ()
+        .New { created: .Some(id), .. } | .Recent { chosen: id, .. } => s.session.open(id, .None, tag, mut todo.session)
+        .New { name, .. } => todo.asks.push(.Do(s.job(.Create { tag, title: trimmed(name) })))
+        .Rename { id, name, .. } => {
+            let begun = try s.session.rename(id, trimmed(name), mut todo.session)
+            if begun is .Err(why) { s.fail_dialog(why) }
+        }
+    }
+}
+/// Google has made a document. From now on only opening it is tried again, so that there is never a second one.
+fn State.created(mut s: State, tag: u32, id: Result<str, Trouble>, mut todo: Todo) {
+    let .Some(d) = s.dialog.clone() else { return }
+    let .New { name, .. } = d.kind else { return }
+    if d.tag != tag { return }
+    match id {
+        .Err(why) => s.fail_dialog(why)
+        .Ok(own) => {
+            s.dialog = .Some(Dialog { kind: .New { name: name.clone(), created: .Some(own.clone()) }, ..d })
+            s.session.open(own, .None, tag, mut todo.session)
+        }
+    }
+}
+fn State.opened_for_dialog(mut s: State, result: Result<bool, Trouble>, mut todo: Todo) {
+    match result {
+        .Err(why) => s.fail_dialog(why)
+        .Ok(is_open) => if is_open {
+            s.opened(mut todo)
+            s.show_nothing()
+        } else { s.fail_dialog(.Conflict) }
+    }
+}
+fn State.renamed(mut s: State, result: Result<(), Trouble>) {
+    if !(s.dialog is .Some(d) && d.is_busy && d.kind is .Rename { .. }) { return }
+    if result is .Err(why) { s.fail_dialog(why) } else { s.show_nothing() }
+}
+/// Says in the dialog why its command didn't work. It can be given again.
+priv fn State.fail_dialog(mut s: State, why: Trouble) {
+    let .Some(d) = s.dialog.clone() else { return }
+    let problem: Notice = match d.kind {
+        .New { created: .Some(_), .. } => if why is .Missing { .CreatedOnly } else { .Trouble(why) }
+        .New { .. } => if why is .Unavailable { .CreateUnconfirmed } else { .Trouble(why) }
+        _ => .Trouble(why)
+    }
+    s.dialog = .Some(Dialog { problem: .Some(problem), is_busy: false, ..d })
+}
