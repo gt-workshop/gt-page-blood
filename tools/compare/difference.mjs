@@ -1,6 +1,6 @@
 // Finds out how two captures differ, and says it in a few lines.
 import { changes } from './changes.mjs';
-import { named } from './names.mjs';
+import { named, spaced } from './names.mjs';
 import { differ, FAINT } from './picture.mjs';
 
 /** Parts whose lines are elements. */
@@ -113,7 +113,7 @@ export function compare(original, other) {
     if (isLeftOut(one) || isLeftOut(two)) continue;
     const found = ELEMENTS.has(name)
       ? describe(...named(one, two))
-      : describe(one, two);
+      : describe(one, name === 'accessibility' ? spaced(one, two) : two);
     if (!found.length) continue;
     parts.push(name);
     said.push(...summary(name, found));
