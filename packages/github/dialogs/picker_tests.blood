@@ -1,0 +1,148 @@
+namespace github
+
+/// What the picker says around its list: above it, in place of it and below.
+priv fn said(w: World) -> (str, str, str) { if w.state.dialog is .Some(.Picker(p)) { (p.intro(), p.nothing(), p.help()) } else { ("", "", "") } }
+priv fn rows_in(w: World) -> Vec<(str, str)> { if w.state.dialog is .Some(.Picker(p)) { [(row.value.clone(), row.note.clone()) for row in p.rows()] } else { [] } }
+/// The same names on a page of GitHub's, which is full as long as others follow.
+priv fn full_page(names: [str], page: u32, more: bool) -> Vec<str> {
+    let out = names.to_vec()
+    if more { for i in 0..(100 - names.len()) { out.push("more/$page-$i") } }
+    out
+}
+priv fn repos_page(page: u32) -> str { "$API/user/repos?sort=pushed&per_page=100&page=$page" }
+priv fn page_of_repos(page: u32, names: [str], more: bool) -> host.Turn {
+    let all: Vec<json.Value> = [shown_repo(library.Repo { name: name.clone(), branch: "main", private: false }) for name in full_page(names, page, more)]
+    host.Turn.new(.Get, repos_page(page), 200, json.list(move all).write())
+}
+
+test "repositories come page by page, and the choice stays while another page loads" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = World.with("example/manual", [("guide.md", "# Guide\n")])
+    meanwhile { mut s => s.turns = [page_of_repos(1, ["a/one", "a/two"], true), page_of_repos(2, ["a/two", "a/three"], false)] }
+    w.held = ["ListRepos"]
+    w.sign_in_to(.Open)
+    assert w.state.waiting() == "Loading repositories" && w.state.window() is .None
+    w.let_go("ListRepos")
+    assert w.rows().len() == 100 && w.rows()[..2].to_vec() == ["a/one", "a/two"] && said(w) == ("@test-writer", INSTALL_HELP, CHOOSE_HELP) && w.window().is_disabled
+    w.choose("a/two")
+    assert !w.window().is_disabled && w.window().command == "Choose repository"
+    w.held = ["ListRepos"]
+    w.do(.More)
+    assert w.window().is_disabled && w.window().working == "Opening" && !w.window().is_busy
+    // Someone may look for something in the list meanwhile, but the choice stays.
+    w.do(.Choose(Picked { value: "a/one", query: "on", first: "a/two" }))
+    w.do(.Submit)
+    assert w.state.dialog is .Some(.Picker(p)) && p.picked == Picked { value: "a/two", query: "on", first: "a/two" }
+    w.let_go("ListRepos")
+    assert w.rows().len() == 101 && w.rows()[100] == "a/three" && w.state.dialog is .Some(.Picker(q)) && !q.has_more && q.picked.value == "a/two"
+    w.do(.More)
+    assert w.jobs.is_empty() && w.rows().len() == 101
+} }
+
+test "a list that didn't come can be tried again" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = World.with("example/manual", [("guide.md", "# Guide\n")])
+    meanwhile { mut s => s.turns = [host.Turn.new(.Get, repos_page(1), 500, "")] }
+    w.sign_in_to(.Open)
+    assert w.window() == Window { title: "Open from GitHub", size: .Medium, error: Failure.text(.Unavailable), command: "Try again", labels: ["Opening", "Try again", "Refresh repositories"] }
+    assert said(w) == ("@test-writer", "", "")
+    w.held = ["ListRepos"]
+    w.do(.Submit)
+    assert w.state.waiting() == "Loading repositories"
+    w.let_go("ListRepos")
+    assert rows_in(w) == [("example/manual", "Private")] && w.error().is_empty()
+} }
+
+test "an account without repositories is told how to let the app see them" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = World.with("example/manual", [("guide.md", "# Guide\n")])
+    meanwhile { mut s => s.is_installed = false }
+    w.sign_in_to(.Open)
+    assert w.state.dialog is .Some(.Picker(p)) && p.can_install && said(w) == ("@test-writer", INSTALL_HELP, "") && !w.window().is_disabled
+    // The window gets its focus back many times, but the list is read once, after a visit to GitHub.
+    let count = host.Asked.requests().len()
+    w.tell(.Focus)
+    assert host.Asked.requests().len() == count
+    w.do(.Install)
+    w.tell(.Focus)
+    w.tell(.Focus)
+    assert host.Asked.requests().len() == count + 1
+    w.do(.Install)
+    w.tell(.Close)
+    w.tell(.Focus)
+    assert host.Asked.requests().len() == count + 1
+} }
+
+test "importing begins with the repositories from before, and keeps what was chosen" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = World.with("example/manual", [("guide.md", "# Guide\n")])
+    meanwhile { mut s => s.add("example/mono", [("README.md", "# Mono\n")]) }
+    w.sign_in_to(.Import)
+    w.pick("example/mono")
+    assert w.state.panel() is .Some
+    w.held = ["ListRepos"]
+    w.go(.Repos)
+    w.let_go("ListRepos")
+    assert w.rows() == ["example/manual", "example/mono"] && w.title() == "Open from GitHub"
+    w.choose("example/manual")
+    w.go(.Import)
+    assert rows_in(w) == [("example/mono", "Resume workspace"), ("example/manual", "Private")] && w.jobs.is_empty() && !w.window().is_disabled
+    assert w.title() == "Import repository" && w.window().command == "Import repository" && said(w).0 == ABOUT_IMPORT && said(w).2 == "@test-writer"
+    w.do(.Submit)
+    assert w.state.panel() is .Some(own) && own.repo == "example/manual" && w.state.recent.len() == 2 && w.state.recent[0].name == "example/manual"
+} }
+
+test "files of a branch or a pull request" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = World.with("example/manual", [("guide.md", "# Guide\n"), ("a.txt", "No Markdown"), ("docs/b.mdx", "# B\n")])
+    meanwhile { mut s => s.repos[0].pulls = [HostedPull { number: 3, title: "Notes", repo: "example/manual", branch: "main", files: [] }] }
+    w.begin("example/manual")
+    assert w.title() == "example/manual" && w.window().command == "Open file" && w.window().is_disabled
+    assert w.rows() == ["guide.md", "docs/b.mdx"] && said(w) == ("Markdown files on ${heads_to(w)}", NO_FILES, "Auto-push · Every 5 minutes")
+    w.go(.Settings)
+    w.do(.Kind(.Pull))
+    w.do(.Type("3"))
+    w.do(.Submit)
+    assert w.rows().is_empty() && said(w) == ("Markdown files changed in example/manual#3", NO_CHANGED_FILES, MANUAL_HELP) && w.window().command == "Open file"
+} }
+priv fn heads_to(w: World) -> str { if w.state.workspace is .Some(own) { own.branch.clone() } else { "" } }
+
+test "a file opens once, and its draft takes what the file says now unless it has edits" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = at_work()
+    let id = w.active.clone()
+    w.go(.Open)
+    w.pick("notes.md")
+    assert w.docs.len() == 2 && w.says() == "Notes\n\nThree."
+    someone_writes("main", "guide.md", "# Guide\n\nTheirs.\n")
+    w.go(.Open)
+    w.pick("guide.md")
+    assert w.docs.len() == 2 && w.active == id && w.says() == "Guide\n\nTheirs." && w.page().github_dirty != .Some(true) && w.state.dialog is .None
+    w.write("Theirs.", "Mine.")
+    someone_writes("main", "guide.md", "# Guide\n\nAnother one.\n")
+    let other = w.docs[0].document.id.clone()
+    w.carry_out([.Open(other)])
+    w.go(.Open)
+    let asked = host.Asked.requests().len()
+    w.pick("guide.md")
+    assert w.active == id && w.says() == "Guide\n\nMine." && w.page().github_source == .Some("# Guide\n\nTheirs.\n") && host.Asked.requests().len() == asked
+} }
+
+test "a file that can't be opened leaves the list as it is" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = World.with("example/manual", [("guide.md", "# Guide\n"), ("bad.mdx", "<Open>\n")])
+    w.begin("example/manual")
+    w.pick("bad.mdx")
+    assert w.error() == Failure.text(.NotMarkdown) && w.rows().len() == 2 && w.docs.is_empty() && !w.window().is_disabled
+    w.choose("guide.md")
+    assert w.error().is_empty()
+    // Whoever closes the dialog doesn't get the file.
+    w.held = ["OpenFile"]
+    w.do(.Submit)
+    assert w.window().working == "Opening"
+    let late = w.answer("OpenFile")
+    w.tell(.Close)
+    w.tell(late)
+    assert w.docs.is_empty() && w.state.dialog is .None
+} }
+
+test "a repository that can't be kept isn't used" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = World.with("example/manual", [("guide.md", "# Guide\n")])
+    w.sign_in_to(.Import)
+    Disk.fill()
+    w.pick("example/manual")
+    assert w.error() == Failure.text(.NotSaved) && w.state.workspace is .None && w.title() == "Import repository" && !w.window().is_disabled
+} }

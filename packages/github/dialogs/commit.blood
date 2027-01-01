@@ -13,6 +13,8 @@ pub struct CommitForm {
     /// The version on GitHub that the person agreed to replace, for a draft that doesn't say which one it began with.
     accepted: str = ""
     waits: Option<u32> = .None
+    /// Whether that only compares again because the draft has changed. Nobody has to wait for it.
+    is_quiet: bool = false
     error: str = ""
     /// The commit with the draft, once there is one.
     commit: str = ""
@@ -24,7 +26,9 @@ fn State.commit_of(mut s: State, draft: library.Entry) -> CommitForm {
 
 /// Whether it reads the file before there is anything to show.
 fn CommitForm.waiting(f: CommitForm) -> str { if f.review is .None && f.error.is_empty() { CHECKING_LATEST } else { "" } }
-fn CommitForm.is_at_work(f: CommitForm) -> bool { f.waits is .Some && f.review is .Some && f.error.is_empty() }
+priv fn CommitForm.is_busy(f: CommitForm) -> bool { f.waits is .Some && !f.is_quiet }
+/// Whether it commits, or replaces the draft.
+fn CommitForm.is_at_work(f: CommitForm) -> bool { f.is_busy() && f.review is .Some && f.error.is_empty() }
 
 /// What to review, when the draft has edits.
 pub fn CommitForm.changes(f: CommitForm) -> Option<view Comparison> { if f.review is .Some(c) && c.outcome is .Changes { .. } { .Some(c) } else { .None } }
@@ -32,7 +36,7 @@ pub fn CommitForm.changes(f: CommitForm) -> Option<view Comparison> { if f.revie
 pub fn CommitForm.has_to_agree(f: CommitForm) -> bool { f.review is .Some(c) && c.outcome is .Changes { is_unverified, .. } && is_unverified }
 pub fn CommitForm.has_agreed(f: CommitForm) -> bool { f.review is .Some(c) && f.accepted == c.sha }
 /// Whether nothing can be typed now.
-pub fn CommitForm.is_locked(f: CommitForm) -> bool { f.waits is .Some || !f.error.is_empty() }
+pub fn CommitForm.is_locked(f: CommitForm) -> bool { f.is_busy() || !f.error.is_empty() }
 priv fn CommitForm.is_ready(f: CommitForm) -> bool {
     if !f.error.is_empty() { return true }
     f.review is .Some && (f.changes() is .None || !is_blank(f.message) && (!f.has_to_agree() || f.has_agreed()))
@@ -56,9 +60,9 @@ pub fn CommitForm.window(f: CommitForm) -> Window {
     let labels: Vec<str> = if has_changes { [COMMIT, COMMITTING, CHECK_AGAIN] } else { [action.clone(), CHECK_AGAIN] }
     Window {
         title, size: if has_changes { .Large } else { .Medium }, command: if has_failed { CHECK_AGAIN } else { action }, error: f.error.clone()
-        working: if !has_failed && has_changes && f.waits is .Some { COMMITTING } else { "" }, labels
+        working: if !has_failed && has_changes && f.is_busy() { COMMITTING } else { "" }, labels
         dismiss: if !has_failed && f.review is .Some(c) && c.outcome is .Current { .None } else { .Some(CANCEL) }
-        is_busy: f.waits is .Some, is_disabled: !f.is_ready(), is_destructive: has_changes, is_dirty: has_changes && f.message != f.first
+        is_busy: f.is_busy(), is_disabled: !f.is_ready(), is_destructive: has_changes, is_dirty: has_changes && f.message != f.first
     }
 }
 /// What came of the comparison or the commit, unless the changes say so themselves.
@@ -81,7 +85,7 @@ pub fn CommitForm.link(f: CommitForm) -> str { if f.review is .Some(c) && !f.com
 
 fn State.on_commit(mut s: State, move f: CommitForm, move msg: DialogMsg, docs: [library.Entry]) {
     if !f.commit.is_empty() { if msg is .Submit { return s.close() } }
-    else if f.waits is .None {
+    else if !f.is_busy() {
         if msg is .Submit && f.is_ready() { return s.submit_commit(move f, docs) }
         if f.error.is_empty() && f.review is .Some(c) {
             if msg is .Type(text) { f.message = text.clone() }
@@ -94,6 +98,9 @@ fn State.on_commit(mut s: State, move f: CommitForm, move msg: DialogMsg, docs: 
 /// instead of sending the same again.
 priv fn State.submit_commit(mut s: State, move f: CommitForm, docs: [library.Entry]) {
     let .Some(draft) = entry_of(docs, f.id) else { return s.close() }
+    s.work.stop(f.waits)
+    f.waits = .None
+    f.is_quiet = false
     if !f.error.is_empty() {
         f.seen = draft.changes
         f.waits = .Some(s.work.start(.Compare(draft)))
@@ -116,6 +123,7 @@ priv fn State.mark_committed(mut s: State, draft: library.Entry, text: str) {
 
 fn State.hear_commit(mut s: State, move f: CommitForm, move done: Done, docs: [library.Entry]) {
     f.waits = .None
+    f.is_quiet = false
     match move done {
         .Compared(c) => f.take(move c)
         .Latest { copy, content, text } => return s.replace_draft(f.id, move copy, move content, text, docs)
@@ -139,15 +147,23 @@ priv fn CommitForm.take(mut f: CommitForm, move c: Comparison) {
     f.accepted = ""
 }
 
-/// Compares again when someone types on while the file is being read.
+/// Compares again when the draft changes meanwhile.
 fn State.follow_draft(mut s: State, docs: [library.Entry]) {
     let .Some(.Commit(f)) = s.dialog else { return }
-    if f.waiting().is_empty() { return }
-    for own in docs {
-        if own.document.id != f.id || own.changes == f.seen { continue }
-        s.work.stop(f.waits)
-        s.dialog = .Some(.Commit(s.commit_of(own)))
-        return
+    if !f.commit.is_empty() || f.is_at_work() { return }
+    for own in docs { if own.document.id == f.id && own.changes != f.seen { return s.compare_again(own) } }
+}
+priv fn State.compare_again(mut s: State, draft: library.Entry) {
+    match move s.dialog.take() {
+        .Some(.Commit(f)) => {
+            s.work.stop(f.waits)
+            f.is_quiet = !f.is_busy()
+            f.seen = draft.changes
+            f.waits = .Some(s.work.start(.Compare(draft.clone())))
+            s.dialog = .Some(.Commit(f))
+        }
+        .Some(other) => s.dialog = .Some(other)
+        .None => ()
     }
 }
 
