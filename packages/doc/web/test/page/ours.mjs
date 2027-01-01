@@ -106,6 +106,10 @@ export class Ours {
   isAtEdge(way) {
     return trial.Trial_isAtEdge(this.trial, way);
   }
+  /** Whether blocks that nobody sees still have the decorations of before. */
+  isBehind() {
+    return trial.Trial_isBehind(this.trial);
+  }
   focus() {
     trial.Trial_focus(this.trial);
   }

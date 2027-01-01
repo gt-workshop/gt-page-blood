@@ -85,7 +85,8 @@ export async function start(kind, { seed = 1, json, editable = true, long }) {
   document.getSelection().removeAllRanges();
   document.body.replaceChildren(document.createElement('div'));
   const root = document.body.firstChild;
-  const far = { from: 0, calm: 1 };
+  // In some documents, blocks that are left out get other decorations as late as they can.
+  const far = { from: 0, calm: 1, piece: doc.childCount % 2 ? 0 : 8 };
   const options = { editable, marks, program, far: isLong ? far : undefined };
   view = new VIEWS[kind](root, doc, options);
   return String(doc);
@@ -135,6 +136,11 @@ export function scroll(top) {
 /** What there is to see and to know some time after something was done. */
 export async function look(ms = 30) {
   await pass(ms);
+  // Ours draws what nobody sees in pieces, one after each frame.
+  for (let i = 0; i < 100 && view.isBehind?.(); i++) {
+    await new Promise(requestAnimationFrame);
+    await pass(0);
+  }
   const { selection, storedMarks } = view.state;
   const asked = told.join('\n');
   told = [];

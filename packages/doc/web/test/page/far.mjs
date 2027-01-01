@@ -244,7 +244,8 @@ export async function far(c, root, story) {
   const options = { editable: true, marks: randomFeatures(c, doc) };
   story.push({ doc: String(doc), ...options });
   const boxes = [box(root), box(root)];
-  const far = { from: 0, calm: 1 };
+  // In some documents, blocks that are left out get other decorations as late as they can.
+  const far = { from: 0, calm: 1, piece: doc.childCount % 2 ? 0 : 8 };
   const views = [
     new Ours(boxes[0], doc, { ...options, far }),
     new Theirs(boxes[1], doc, options),
