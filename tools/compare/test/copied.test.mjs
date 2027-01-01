@@ -37,6 +37,14 @@ test('the plain text has to be the same, letter for letter', async () => {
   ]);
 });
 
+test('where a picture that isn’t there begins, and who has the focus first, are the same too', async () => {
+  const [theirs, ours] = [
+    '<button autofocus="" style="background: 0 0">Close</button>',
+    '<button style="background: none">Close</button>',
+  ].map((html) => clip(html, 'Close'));
+  assert.deepEqual(await compare(theirs, ours), []);
+});
+
 test('another style is only named where it begins', async () => {
   const [theirs, ours] = ['rgb(1, 2, 3)', 'rgb(1, 2, 4)'].map((color) =>
     clip(`<div style="color: ${color}"><p>Hill <b>top</b></p></div>`)
