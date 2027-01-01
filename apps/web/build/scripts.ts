@@ -79,17 +79,19 @@ export async function bundle(
   return { files, scripts };
 }
 
+/** `inside` are the workers that are being bundled at this moment, the innermost last. */
 async function bundleOne(
   name: string,
   path: string,
-  options: Options
+  options: Options,
+  inside: string[] = []
 ): Promise<Made[]> {
   const { constants, minify } = options;
   const beside: Made[] = [];
   const build = await rolldown({
     ...input(constants),
     input: { [name]: path },
-    plugins: [workers(options, beside)],
+    plugins: [workers(options, beside, inside)],
   });
   const { output } = await build.generate({
     format: 'esm',
@@ -103,32 +105,58 @@ async function bundleOne(
   return [...output, ...beside];
 }
 
+/** Stands before the path of a worker until it is known whether anything starts it. */
+const WORKER = 'worker:';
+
 /**
  * `new URL('./worker.ts', import.meta.url)` gives the address of a script of
  * its own. It shares no files with the page, so that neither of them loads what
  * only the other needs, and the worker comes in one piece. What is made for it
  * goes to `beside`.
+ *
+ * A module can hold both what runs in a worker and what starts it. So a worker
+ * is only made for code that is still there once unused code is gone.
  */
-const workers = (options: Options, beside: Made[]): Plugin => ({
+const workers = (
+  options: Options,
+  beside: Made[],
+  inside: string[]
+): Plugin => ({
   name: 'workers',
   transform: {
     filter: { code: 'import.meta.url' },
-    async handler(code, id) {
-      let text = code;
-      for (const [whole, , path] of code.matchAll(
-        /new URL\(\s*(['"])(\.{1,2}\/[^'"]+\.[cm]?[jt]s)\1,\s*import\.meta\.url\s*\)/g
-      )) {
-        const name = basename(path!).replace(/\.[cm]?[jt]s$/, '');
-        const made = await bundleOne(name, resolve(id, '..', path!), options);
-        beside.push(...made);
-        const { fileName } = made.find(
-          (one) => one.type === 'chunk' && one.isEntry
-        )!;
-        const address = JSON.stringify(`./${basename(fileName)}`);
-        text = text.replace(whole, `new URL(${address}, import.meta.url)`);
-      }
+    handler(code, id) {
+      const text = code.replace(
+        /new URL\(\s*(['"])(\.{1,2}\/[^'"]+\.[cm]?[jt]s)\1,\s*import\.meta\.url\s*\)/g,
+        (_whole, _quote, path: string) => {
+          const named = JSON.stringify(WORKER + resolve(id, '..', path));
+          return `new URL(${named}, import.meta.url)`;
+        }
+      );
       return text === code ? undefined : text;
     },
+  },
+  async renderChunk(code) {
+    let text = code;
+    for (const [whole, , path] of code.matchAll(
+      new RegExp(`(["'\`])${WORKER}([^"'\`]+)\\1`, 'g')
+    )) {
+      // One that starts another of its kind knows its own address.
+      if (path === inside.at(-1)) {
+        text = text.replace(whole, 'location.href');
+        continue;
+      }
+      if (inside.includes(path!))
+        throw new Error(`Workers start each other: ${inside.join(', ')}`);
+      const name = basename(path!).replace(/\.[cm]?[jt]s$/, '');
+      const made = await bundleOne(name, path!, options, [...inside, path!]);
+      beside.push(...made);
+      const { fileName } = made.find(
+        (one) => one.type === 'chunk' && one.isEntry
+      )!;
+      text = text.replace(whole, JSON.stringify(`./${basename(fileName)}`));
+    }
+    return text === code ? undefined : text;
   },
 });
 
