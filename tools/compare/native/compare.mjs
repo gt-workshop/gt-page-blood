@@ -48,8 +48,8 @@ const without = (options.without ?? []).flatMap((list) => list.split(','));
 
 /** What a scene needs that a native window doesn't have yet, or never will. */
 const WORLDS = [
-  ...['phone', 'google', 'chatgpt', 'pangram', 'system'],
-  ...['media', 'address', 'installers', 'scale'],
+  ...['phone', 'google', 'system', 'media'],
+  ...['address', 'installers', 'scale'],
 ];
 /** What a scene says about the app that counts for a native window too. */
 const AROUND = ['files', 'hasBrowser', 'hasPort', 'isLocked'];
@@ -118,9 +118,10 @@ const kept = await openKept(
   options.fresh
 );
 
-/** Plays a scene in a native window. Gives its captures, and why it ended early. */
+/** Plays a scene in a native window. Gives its captures, why it ended early, and what the program complained about. */
 async function playNatively(scene, folder) {
   const captures = [];
+  const windows = [];
   const stored =
     typeof scene.stored === 'function' ? await scene.stored() : scene.stored;
   const world = await new World(scene).open();
@@ -128,13 +129,16 @@ async function playNatively(scene, folder) {
   makeHome(folder, { ...scene, stored: { ...stored, raw } });
   const steps = person({
     world,
-    open: () =>
-      new NativeWindow({
+    open() {
+      const window = new NativeWindow({
         ...built,
         home: folder,
         size: scene.size ?? [1280, 800],
         world: world.url,
-      }),
+      });
+      windows.push(window);
+      return window;
+    },
     async keep(name = scene.name, window) {
       const path = join(folder, `${captures.length}.png`);
       const { places } = await window.ask({ places: true, picture: path });
@@ -151,7 +155,8 @@ async function playNatively(scene, folder) {
   }
   await steps.close();
   world.close();
-  return { captures, failure };
+  const problems = windows.map(({ problems }) => problems).join('');
+  return { captures, failure, problems };
 }
 
 /** Where everything is, as one text. */
@@ -239,9 +244,10 @@ async function compareScene(scene, browser, number) {
     moments.push(one);
     if (one.said.length) console.log(one.said.join('\n'));
   }
-  const { failure } = native;
-  if (!failure && !original.failure) return;
+  const { failure, problems } = native;
   const where = `${scene.group} › ${scene.name}`;
+  if (problems) console.log(`\n${where}\n  The program says: ${problems}`);
+  if (!failure && !original.failure) return;
   const isUnplayed = failure instanceof NotPlayed;
   const why = original.failure
     ? `The original stopped: ${original.failure.split('\n')[0]}`

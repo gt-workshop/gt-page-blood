@@ -1,6 +1,8 @@
 // What a person does in a scene, in a native window. These are the steps of ../person.mjs as far as they make sense there.
 const PACE = 1000;
 const KEY = 50;
+/** How long somebody outside waits for the window, in real time. */
+const PATIENCE = 30_000;
 
 /** What the system tells a window, by the numbers of Blood's `ui`. */
 const MOVE = 3;
@@ -153,6 +155,33 @@ export function person({ open, keep, world }) {
     });
   }
 
+  /** Waits for something outside. A browser that comes back from a sign-in wants a page of the app, so that goes on meanwhile. */
+  async function meanwhile(doing) {
+    let isOver = false;
+    const end = () => (isOver = true);
+    doing.then(end, end);
+    const until = performance.now() + PATIENCE;
+    while (!isOver) {
+      if (performance.now() > until)
+        throw new Error('The window has no answer for the browser');
+      await pass(0);
+    }
+    return doing;
+  }
+  /** Somebody who does things outside: an account, or the computer. */
+  const outsider = (one) =>
+    new Proxy(one, {
+      get(target, name) {
+        const own = target[name];
+        if (typeof own !== 'function') return own;
+        return (...given) => {
+          const result = own.apply(target, given);
+          return result instanceof Promise ? meanwhile(result) : result;
+        };
+      },
+      set: (target, name, value) => Reflect.set(target, name, value),
+    });
+
   /** Presses a key, or several together such as Mod+b. */
   async function strike(combination) {
     const names = combination
@@ -298,8 +327,10 @@ export function person({ open, keep, world }) {
       await after(options);
     },
     answer: (address, answer) => world.outside.change(address, answer),
-    host: world.computer,
-    ...world.accounts,
+    host: outsider(world.computer),
+    ...Object.fromEntries(
+      Object.entries(world.accounts).map(([name, one]) => [name, outsider(one)])
+    ),
     async capture(name) {
       await keep(name, window);
     },
