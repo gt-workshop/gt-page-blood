@@ -5,6 +5,7 @@
 //   pnpm check:blood lint              one step: check, lint, test or js
 //   pnpm check:blood test json view    only these packages and the ones inside them
 //   pnpm check:blood js --shard 1/3    the first third of the tests in JavaScript
+//   pnpm check:blood js --mac          only those that need a Mac
 //
 // It works in the folder that `pnpm alone all` lays out, because that has `ui` with our changes.
 import { spawnSync } from 'node:child_process';
@@ -22,6 +23,12 @@ const EXCUSED = {
   // `js.later` has no JavaScript in its body, and waits all the same.
   'packages/js/': ['unmarked_copy', 'unused_needs'],
 };
+
+// The JavaScript tests in these compare a window of ours with Chrome on a Mac. Other systems have other fonts, keys and rules
+// for the mouse.
+const ON_A_MAC = ['packages/doc/native/', 'packages/fields/'];
+const needsMac = (path) => ON_A_MAC.some((folder) => path.startsWith(folder));
+const isMac = process.platform === 'darwin';
 
 // Each file of tests builds programs, which takes several cores, and others may use this machine too.
 const AT_ONCE = `--test-concurrency=${Math.max(2, Math.floor(availableParallelism() / 4))}`;
@@ -66,7 +73,7 @@ function isBinding(advice) {
 const STEPS = ['check', 'lint', 'test', 'js'];
 const { positionals, values } = parseArgs({
   allowPositionals: true,
-  options: { shard: { type: 'string' } },
+  options: { shard: { type: 'string' }, mac: { type: 'boolean' } },
 });
 const [step, ...rest] = positionals;
 const only = STEPS.includes(step) ? step : undefined;
@@ -116,12 +123,17 @@ const steps = {
   },
   // What our compiler makes of the packages, against JavaScript's own answers.
   js() {
-    const tests = globSync(
+    const found = globSync(
       folders.length
         ? folders.map((path) => `${path}**/test/*.test.mjs`)
         : ['tools/bloodjs/test/*.test.mjs', 'packages/**/test/*.test.mjs'],
       { cwd }
     );
+    const onMac = found.filter(needsMac);
+    const elsewhere = found.filter((path) => !needsMac(path));
+    if (!values.mac && !isMac && onMac.length)
+      console.log(`Only a Mac can run ${onMac.join(', ')}`);
+    const tests = values.mac ? onMac : isMac ? found : elsewhere;
     if (!tests.length) return;
     const options = ['--test', AT_ONCE];
     if (values.shard) options.push(`--test-shard=${values.shard}`);
