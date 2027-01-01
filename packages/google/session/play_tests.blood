@@ -1,0 +1,171 @@
+/// A person with a Google Doc, and a Google that does what a test says.
+namespace google
+
+pub struct Play {
+    p: doc.Pool
+    s: Session
+    out: Steps = .{}
+    now: f64 = 500000.0
+    /// What was asked so far, in short.
+    log: Vec<str> = []
+
+    // What Google has: the lines of the first tab, the number of its revision, and whether it is a short document.
+    lines: Vec<str>
+    at: u32 = 1
+    access: Access = .{ version: "1", can_edit: true, can_copy: true, can_comment: true, can_rename: true }
+    is_short: bool = false
+    /// Another source for the next read.
+    other: Option<str> = .None
+}
+
+/// A document with these lines that was just opened.
+priv fn play(lines: Vec<str>) -> Play {
+    let g = Play { p: doc.Pool.new(), s: Session.new(), lines: lines.clone() }
+    g.open("one", .None)
+    assert g.news() == "opened 1 true"
+    g.log = []
+    g
+}
+/// Opens a document, all at once.
+pub fn Play.open(mut g: Play, id: str, tab: Option<str>) {
+    g.s.open(id, tab, 1, mut g.out)
+    g.settle()
+}
+pub fn Play.edit(mut g: Play, text: str) {
+    let n = page(mut g.p, text)
+    g.s.edit(g.p, n, g.now)
+}
+/// Looks for news, all at once.
+pub fn Play.poll(mut g: Play) {
+    g.s.poll(7, g.now, mut g.out)
+    g.settle()
+}
+pub fn Play.refresh(mut g: Play, is_forced: bool) {
+    g.start_refresh(is_forced)
+    g.settle()
+}
+pub fn Play.start_refresh(mut g: Play, is_forced: bool) { g.s.refresh(is_forced, g.now, mut g.out) }
+pub fn Play.save(mut g: Play) { let _ = g.s.save(mut g.p, g.now, mut g.out) }
+pub fn Play.flush(mut g: Play) { g.s.flush(mut g.p, 9, g.now, mut g.out) }
+/// Someone else writes.
+pub fn Play.change(mut g: Play, lines: Vec<str>) {
+    g.lines = lines.clone()
+    g.at += 1
+}
+
+// Google's side.
+
+/// Takes out the next piece of work, to do it later.
+pub fn Play.hold(mut g: Play) -> SessionJob {
+    g.out.jobs.try_remove(0) ?? SessionJob { ticket: ticket(g.s, .Refreshing, 0), work: .Read("nothing that was asked") }
+}
+/// Google answers everything that is asked, also what comes of the answers.
+pub fn Play.settle(mut g: Play) { while !g.out.jobs.is_empty() { g.step() } }
+/// Google answers what is asked next.
+pub fn Play.step(mut g: Play) {
+    let job = g.hold()
+    g.does(move job)
+}
+/// Google can't do what is asked next, for this reason.
+pub fn Play.fail_with(mut g: Play, why: Trouble) {
+    let job = g.hold()
+    g.refuses(move job, why)
+}
+pub fn Play.refuses(mut g: Play, move job: SessionJob, why: Trouble) {
+    g.log.push("${told_work(job.work)} fails")
+    let result: SessionResult = match job.work {
+        .Look(_) => .Looked(.Err(why))
+        .Read(_) => .Read(.Err(why))
+        .Write { .. } => .Written(.Err(why))
+        .Rename { .. } => .Renamed(.Err(why))
+    }
+    g.s.on(mut g.p, SessionAnswer { ticket: job.ticket, result }, g.now, mut g.out)
+}
+pub fn Play.does(mut g: Play, move job: SessionJob) {
+    g.log.push(told_work(job.work))
+    let result: SessionResult = match job.work {
+        .Look(what) => .Looked(.Ok(g.look_at(what)))
+        .Read(id) => .Read(try read_source(id, g.source(id)))
+        .Write { .. } => {
+            g.change(g.sent_lines())
+            .Written(.Ok(g.revision()))
+        }
+        .Rename { title, .. } => .Renamed(.Ok(title.clone()))
+    }
+    g.s.on(mut g.p, SessionAnswer { ticket: job.ticket, result }, g.now, mut g.out)
+}
+pub fn Play.look_at(mut g: Play, what: Look) -> Seen {
+    let own = if what.checks_access { g.access.clone() } else { what.access.clone() }
+    match what.probe {
+        .Nothing => Seen { access: own }
+        .Revision => seen(what, own, .Revision(g.revision() ?? ""))
+        .Whole => {
+            let source = g.source(what.id)
+            seen(what, own, .Whole(move source))
+        }
+    }
+}
+/// Nothing for people who may only look at it.
+pub fn Play.revision(g: Play) -> Option<str> { if g.at == 0 { .None } else { .Some("r${g.at}") } }
+pub fn Play.source(mut g: Play, id: str) -> Source {
+    if std.mem.replace(mut g.other, .None) is .Some(text) { return Source { data: json.parse(quoted(text)) ?? json.null() } }
+    let view = if g.is_short { "'commentsViewMode':'COMMENTS_VIEW_MODE_INCLUDED'," } else { "" }
+    let tabs = "${tab_source("intro", blocks_of(g.lines), "")},${tab_source("other", line(1, "Second"), "")}"
+    let text = "{'documentId':'$id','title':'Notes','revisionId':'${g.revision() ?? ""}',$view'tabs':[$tabs]}"
+    Source { data: json.parse(quoted(text)) ?? json.null() }
+}
+/// The lines of what is being saved.
+pub fn Play.sent_lines(g: Play) -> Vec<str> {
+    let .Some(sent) = g.s.sent else { return [] }
+    [g.p.text_content(n) for n in g.p.nodes(g.p.content(sent.pending.content))]
+}
+
+priv fn told_work(work: Work) -> str {
+    match work {
+        .Look(what) => {
+            let probe = match what.probe { .Nothing => "", .Revision => "revision", .Whole => "whole" }
+            if what.checks_access && !probe.is_empty() { "access and $probe" } else if what.checks_access { "access" } else { probe }
+        }
+        .Read(id) => "read $id"
+        .Write { revision, changes, basis, .. } => "write $revision $basis: ${std.text.join([told_change(c) for c in changes], "; ")}".replace("Basis.", "")
+        .Rename { id, title } => "rename $id $title"
+    }
+}
+
+// What the test looks at.
+
+pub fn Play.is_idle(g: Play) -> bool { g.out.jobs.is_empty() }
+/// How long it takes until the draft is saved, or less than nothing when it isn't.
+pub fn Play.due(g: Play) -> f64 { if g.s.save_at() is .Some(at) { at - g.now } else { -1.0 } }
+pub fn Play.can_edit(g: Play) -> bool { g.s.file is .Some(f) && f.is_editable() }
+/// What Google has as far as the session knows.
+pub fn Play.saved(g: Play) -> str { if g.s.file is .Some(f) { told(g.p, f.tab().content) } else { "" } }
+
+/// What was asked since the last time.
+pub fn Play.asked(mut g: Play) -> str { std.text.join(std.mem.replace(mut g.log, []), ", ") }
+/// What was said since the last time.
+pub fn Play.news(mut g: Play) -> str {
+    let all = [match one {
+        .Opened { tag, result } => match result { .Ok(is_open) => "opened $tag $is_open", .Err(why) => "opened $tag ${told_trouble(why)}" }
+        .Renamed(result) => match result { .Ok(()) => "renamed", .Err(why) => "renamed ${told_trouble(why)}" }
+        .Flushed { tag, is_saved } => "flushed $tag $is_saved"
+        .Polled(tag) => "polled $tag"
+    } for one in std.mem.replace(mut g.out.news, [])]
+    std.text.join(all, ", ")
+}
+priv fn told_trouble(why: Trouble) -> str { "$why".replace("Trouble.", "") }
+/// What the editor shows, and how it stands with that.
+pub fn Play.shows(g: Play) -> str {
+    let .Some(f) = g.s.file else { return "nothing${g.told_state()}" }
+    let revision = f.document.revision ?? "-"
+    let draft = if f.draft is .Some(_) { " draft" } else { "" }
+    let conflict = if f.has_conflict { " conflict" } else { "" }
+    let pending = if f.pending is .Some(w) { if w.is_confirmed { " saved" } else { " sent" } } else { "" }
+    "$revision ${told(g.p, f.content())}$draft$conflict$pending${g.told_state()}"
+}
+pub fn Play.told_state(g: Play) -> str {
+    let saving = if g.s.is_saving { ", saving" } else { "" }
+    let refused = if g.s.refused is .Some(why) { match why { .Unsupported => ", unsupported", .Trouble(own) => ", ${told_trouble(own)}" } } else { "" }
+    let offline = if g.s.offline is .Some(why) { ", offline ${told_trouble(why)}" } else { "" }
+    "$saving$refused$offline"
+}

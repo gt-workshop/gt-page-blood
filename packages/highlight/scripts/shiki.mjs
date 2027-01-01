@@ -1,6 +1,6 @@
 // The grammars and themes of the installed Shiki.
 import { createRequire } from 'node:module';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 
 const require = createRequire(
   new URL('../../../apps/page/package.json', import.meta.url)
@@ -28,15 +28,5 @@ for (const [name, get] of Object.entries(bundledLanguages)) {
 export const [day, night] = await Promise.all(
   ['light', 'dark'].map(
     async (kind) => (await load(`shiki/themes/github-${kind}.mjs`)).default
-  )
-);
-
-/** The license of the package that holds the grammars. */
-export const license = fileURLToPath(
-  new URL(
-    '../LICENSE',
-    pathToFileURL(
-      createRequire(find('shiki/langs')).resolve('@shikijs/langs/abap')
-    )
   )
 );

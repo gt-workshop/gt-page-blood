@@ -149,6 +149,10 @@ export class Editors extends Both {
     assert.equal(doc.History_canUndo(ownState.history), history.undo(this.state));
     assert.equal(doc.History_canRedo(ownState.history), history.redo(this.state));
   }
+  /** Drops what nobody needs any more, which the checked build does and the fast one leaves to JavaScript. */
+  keepOnly() {
+    this.doc.Pool_keepOnly(this.p, this.ownState, []);
+  }
   /**
    * Undoes or redoes something. Gives whether there was something.
    *
@@ -284,6 +288,7 @@ runs('edits, and what can be undone', 2000, (ours, c) => {
   const e = new Editors(ours, original, c.is(0.7) ? randomSelection(c, original) : undefined);
   let before;
   for (let i = 0; i < 12 && !e.broken; i++) {
+    if (c.is(0.2)) e.keepOnly();
     if (c.is(0.25)) {
       if (e.undo(c.is(0.6) ? 'undo' : 'redo')) before = { tr: e.tr, own: e.own };
       continue;
@@ -295,8 +300,8 @@ runs('edits, and what can be undone', 2000, (ours, c) => {
     before = { tr: e.tr, own: e.own };
   }
   // All the way back, and all the way forward.
-  while (e.undo('undo'));
-  while (e.undo('redo'));
+  while (e.undo('undo')) e.keepOnly();
+  while (e.undo('redo')) e.keepOnly();
 });
 
 runs('typing and deleting a little at a time', 300, (ours, c) => {
@@ -323,6 +328,7 @@ runs('typing and deleting a little at a time', 300, (ours, c) => {
       );
     } else if (!EDITS.type(c, e)) continue;
     e.apply(`${text(e.tr.steps)} in ${text(e.state.doc)}`);
+    if (c.is(0.1)) e.keepOnly();
     if (c.is(0.1)) e.undo(c.is(0.6) ? 'undo' : 'redo');
   }
   while (e.undo('undo'));

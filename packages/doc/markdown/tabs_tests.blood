@@ -1,0 +1,139 @@
+namespace doc.markdown
+
+priv fn labels_in(p: doc.Pool, n: Option<doc.Node>) -> str {
+    let .Some(group) = n else { return "nothing" }
+    let .Some(own) = tabs(p, group) else { return "no tabs" }
+    "${std.text.join(own.labels, ", ")}${if own.can_edit { "" } else { " (fixed)" }}"
+}
+/// The opening tag of a tab.
+priv fn tab_open(p: doc.Pool, group: doc.Node, index: u64) -> str { tag_of(p, p.child(group, index)).open }
+
+priv fn quickstart() -> str {
+    lines_of([
+        "<Tabs items={['npm', 'bun']} groupId=\"install\">", "  <Tab value=\"npm\" icon={<Icon />}>", "    ~~~bash"
+        "    npm install generaltranslation", "    ~~~", "  </Tab>", "", "  <Tab value=\"bun\">", "    ~~~bash"
+        "    bun add generaltranslation", "    ~~~", "  </Tab>", "</Tabs>"
+    ])
+}
+
+test "tabs are renamed, added and removed in both tags" {
+    let p = doc.Pool.new()
+    let group = block_sample(mut p, quickstart())
+    assert(labels_in(p, .Some(group)) == "npm, bun")
+    let renamed = rename_tab(mut p, group, 0, "yarn") ?? group
+    assert(tab_open(p, renamed, 0) == "<Tab value=\"yarn\" icon={<Icon />}>")
+    assert(p.same_content(p.content(p.child(renamed, 0)), p.content(p.child(group, 0))))
+    assert(p.child(renamed, 1) == p.child(group, 1))
+    assert(labels_in(p, .Some(group)) == "npm, bun")
+    let added = add_tab(mut p, renamed, "pnpm") ?? group
+    assert(tab_open(p, added, 2) == "<Tab value=\"pnpm\">")
+    assert(p.show(p.child(added, 2)) == "mdx_component(paragraph)")
+    let removed = remove_tab(mut p, added, 1) ?? group
+    let restored = block_sample(mut p, write(p, removed, .Mdx))
+    assert(tag_of(p, restored).open == "<Tabs items={[\"yarn\", \"pnpm\"]} groupId=\"install\">")
+    assert(labels_in(p, .Some(restored)) == "yarn, pnpm")
+    assert(p.text_content(p.child(restored, 0)) == "npm install generaltranslation")
+}
+test "a name can't add anything to the source, and what programs call a tab stays" {
+    let p = doc.Pool.new()
+    let source = "<Tabs><TabItem label=\"One\" value=\"one\">A</TabItem><TabItem title={\"Two\"}>B</TabItem></Tabs>"
+    let group = block_sample(mut p, source)
+    assert(labels_in(p, .Some(group)) == "One, Two")
+    let name = "\"><Injected /> {run()} & '💡'"
+    for n in [group, block_sample(mut p, quickstart())] {
+        let renamed = rename_tab(mut p, n, 0, name) ?? n
+        let restored = block_sample(mut p, write(p, renamed, .Mdx))
+        assert(tabs(p, restored) is .Some(own) && own.labels[0] == name)
+        assert(p.count(restored) == 2)
+        assert(p.text_content(p.child(restored, 0)) == p.text_content(p.child(n, 0)))
+    }
+    let first = rename_tab(mut p, group, 0, "First") ?? group
+    assert(tab_open(p, first, 0) == "<TabItem label=\"First\" value=\"one\">")
+    assert(tab_open(p, add_tab(mut p, first, "Three") ?? group, 2) == "<TabItem label=\"Three\" value=\"Three\">")
+}
+test "tabs whose names come from JavaScript can't be changed" {
+    let p = doc.Pool.new()
+    let sources = [
+        "<Tabs items={loadItems()}><Tab title=\"First\">X</Tab></Tabs>"
+        "<Tabs items={[\"First\", \"Second\"]}><Tab>X</Tab></Tabs>", "<Tabs {...props}><Tab label=\"First\">X</Tab></Tabs>"
+        "<Tabs><Tab value={compute()}>X</Tab><Tab>Y</Tab></Tabs>"
+    ]
+    for source in sources {
+        let group = block_sample(mut p, source)
+        assert(labels_in(p, .Some(group)).ends_with(" (fixed)"))
+        assert(add_tab(mut p, group, "Third") is .None && remove_tab(mut p, group, 0) is .None)
+        assert(rename_tab(mut p, group, 0, "Third") is .None)
+    }
+}
+test "the last tab stays, and names are on one line and only there once" {
+    let p = doc.Pool.new()
+    let group = block_sample(mut p, "<Tabs><Tab>Only</Tab></Tabs>")
+    assert(labels_in(p, .Some(group)) == "1")
+    assert(remove_tab(mut p, group, 0) is .None && rename_tab(mut p, group, 99, "Third") is .None)
+    assert(rename_tab(mut p, group, 0, "  ") is .None)
+    let named = rename_tab(mut p, group, 0, "First") ?? group
+    assert(labels_in(p, .Some(named)) == "First" && tab_open(p, named, 0) == "<Tab value=\"First\">")
+    assert(add_tab(mut p, named, "First") is .None && add_tab(mut p, named, "line\nbreak") is .None)
+}
+test "components with something else in them aren't tabs" {
+    let p = doc.Pool.new()
+    let sources = [
+        "<Other><Tab>A</Tab></Other>", "<Tabs />", "<Tabs><Tab /></Tabs>", "<Tabs><Tab>A</Tab><Note>Explanation</Note></Tabs>"
+        "<Tabs>\n\nIntro\n\n<Tab>A</Tab>\n\n</Tabs>"
+    ]
+    for source in sources { assert(tabs(p, block_sample(mut p, source)) is .None) }
+}
+test "tabs in a Markdown file" {
+    let p = doc.Pool.new()
+    let root = read(mut p, "<Tabs><Tab title=\"One\">First</Tab><Tab title=\"Two\">Next</Tab></Tabs>")
+    assert(labels_in(p, .Some(p.child(root, 0))) == "One, Two")
+}
+
+/// Closes a tab with the cursor one letter into the one that is shown, and tells which is shown then, the text with the
+/// cursor in it, and the labels. Undoing it has to give back what was there.
+priv fn closed_sample(active: u64, index: u64) -> str {
+    let p = doc.Pool.new()
+    let source = "<Tabs items={[\"A\",\"B\",\"C\"]}><Tab>Alpha</Tab><Tab>Bravo</Tab><Tab>Charlie</Tab></Tabs>"
+    let state = doc.State.new(p, mdx_sample(mut p, source))
+    let (root, group) = (state.doc, p.child(state.doc, 0))
+    let pos: u64 = 5
+    for i in 0..active { pos += p.size(p.child(group, i)) }
+    state.selection = doc.Selection.cursor_at(pos)
+    let .Some(closed) = close_tab(state, mut p, 0, index, active) else { return "nothing" }
+    let ClosedTab { tr, active: shown } = closed
+    state.apply(mut p, mut tr, 0)
+    let at = p.resolve(state.doc, state.selection.head())
+    assert(at.index(1) == shown)
+    let out = "$shown ${p.text_content(at.parent())} ${at.parent_offset} ${labels_in(p, .Some(p.child(state.doc, 0)))}"
+    let .Some(back) = state.undo(mut p) else { return "nothing to undo" }
+    state.apply(mut p, mut back, 0)
+    assert(p.eq(state.doc, root) && state.selection == doc.Selection.cursor_at(pos))
+    out
+}
+test "closing a tab keeps the one that is shown, or shows the next one" {
+    assert(closed_sample(1, 0) == "0 Bravo 2 B, C")
+    assert(closed_sample(1, 2) == "1 Bravo 2 A, B")
+    assert(closed_sample(1, 1) == "1 Charlie 0 A, C")
+    assert(closed_sample(2, 2) == "1 Bravo 0 A, B")
+    assert(closed_sample(0, 0) == "0 Bravo 0 B, C")
+}
+test "closing a tab of a group that doesn't name them" {
+    let p = doc.Pool.new()
+    let root = mdx_sample(mut p, "Intro\n\n<Tabs><Tab value=\"A\">One</Tab><Tab value=\"B\">Two</Tab></Tabs>")
+    let state = doc.State.new(p, root)
+    let pos = p.size(p.child(root, 0))
+    let .Some(ClosedTab { tr, .. }) = close_tab(state, mut p, pos, 0, 0) else { assert(false); return }
+    state.apply(mut p, mut tr, 0)
+    let group = p.child(state.doc, 1)
+    assert(p.text_content(group) == "Two" && tag_of(p, group).open == "<Tabs>")
+    assert(close_tab(state, mut p, pos, 0, 0) is .None)
+}
+test "a row of tabs scrolls only as far as it has to" {
+    let row = Extent { left: 24.0, right: 197.0 }
+    assert(tab_scroll(row, Extent { left: 47.0, right: 114.0 }) == 0.0)
+    assert(tab_scroll(row, Extent { left: 87.0, right: 226.0 }) == 29.0)
+    assert(tab_scroll(row, Extent { left: -5.0, right: 120.0 }) == -29.0)
+    // A long name can take the whole width.
+    assert(tab_scroll(row, Extent { left: 139.0, right: 312.0 }) == 115.0)
+    assert(tab_scroll(row, Extent { left: 0.0, right: 250.0 }) == 0.0)
+}

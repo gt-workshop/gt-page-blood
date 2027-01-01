@@ -1,0 +1,85 @@
+namespace doc.html
+
+/// A tree with an element in the root for each of these names, which have a text in them.
+priv fn small_tree(elements: [(str, str)]) -> Tree {
+    let t = Tree.new("div")
+    for (name, text) in elements {
+        let n = t.add_element(ROOT, name)
+        let _ = t.add_text(n, text)
+    }
+    t
+}
+priv fn shown(move t: Tree, move how: Reading) -> str {
+    let p = doc.Pool.new()
+    let found = read(mut p, move t, ROOT, move how) { _, _ => .None }
+    p.show(found.node)
+}
+/// A slice as text, between how deep it is open at its start and its end.
+priv fn shown_slice(p: doc.Pool, s: doc.Slice) -> str { "${s.open_start} ${p.show_fragment(s.content)} ${s.open_end}" }
+
+test "elements become nodes and marks" {
+    let t = small_tree([("h2", " One\n two "), ("p", "three")])
+    let bold = t.add_element(t.last(ROOT) ?? 0, "b")
+    let _ = t.add_text(bold, " four ")
+    assert(shown(t.clone(), Reading {}) == "doc(heading(\"One two\"), paragraph(\"three\", strong(\" four\")))")
+    assert(shown(move t, Reading { space: .KeepLines }) == "doc(heading(\" One\\n two \"), paragraph(\"three\", strong(\" four \")))")
+}
+
+test "text gets what has to be around it" {
+    let t = small_tree([("li", "one"), ("span", "two")])
+    assert(shown(t.clone(), Reading {}) == "doc(ordered_list(list_item(paragraph(\"one\"))), paragraph(\"two\"))")
+    assert(shown(t.clone(), Reading { from: 1 }) == "doc(paragraph(\"two\"))")
+    assert(shown(t.clone(), Reading { to: .Some(0) }) == "doc(paragraph)")
+    assert(shown(move t, Reading { top: .Some(.Paragraph) }) == "paragraph(\"onetwo\")")
+}
+
+test "a list right in a list belongs to the item before it" {
+    let t = small_tree([("ul", "")])
+    let list = t.first(ROOT) ?? 0
+    let item = t.add_element(list, "li")
+    let _ = t.add_text(item, "one")
+    let inner = t.add_element(list, "ol")
+    t.add_attribute(inner, "start", " 3 ")
+    let _ = t.add_text(t.add_element(inner, "li"), "two")
+    assert(shown(move t, Reading {}) == "doc(bullet_list(list_item(paragraph(\"one\"), ordered_list(list_item(paragraph(\"two\"))))))")
+}
+
+test "slices are open as deep as they can be" {
+    let p = doc.Pool.new()
+    let t = small_tree([("li", "one"), ("li", "two")])
+    let s = read_slice(mut p, move t, ROOT, Reading {}) { _, _ => .None }
+    assert(shown_slice(p, s) == "2 list_item(paragraph(\"one\")), list_item(paragraph(\"two\")) 2")
+    let alone = Tree.new("span")
+    let _ = alone.add_text(ROOT, "only text ")
+    let s = read_slice(mut p, move alone, ROOT, Reading {}) { _, _ => .None }
+    assert(shown_slice(p, s) == "0 \"only text\" 0")
+}
+
+test "someone else can say what an element stands for" {
+    let p = doc.Pool.new()
+    let t = small_tree([("p", "one"), ("x", "two"), ("p", "three"), ("y", "four")])
+    let quote = p.fragment([p.node(.Paragraph, [p.words("made")])])
+    let found = read(mut p, move t, ROOT, Reading {}) { t, n =>
+        match t.name(n) {
+            "x" => .Some(.Ignore)
+            "y" => .Some(.Made(.Blockquote, quote))
+            _ => .None
+        }
+    }
+    assert(p.show(found.node) == "doc(paragraph(\"one\"), paragraph(\"three\"), blockquote(paragraph(\"made\")))")
+}
+
+test "places in a tree have positions in the document" {
+    let p = doc.Pool.new()
+    let t = small_tree([("p", "one"), ("script", "x"), ("p", "é  two")])
+    let text = t.last(t.last(ROOT) ?? 0) ?? 0
+    let find: Vec<Spot> = [
+        Spot { node: 2, offset: 0 }, Spot { node: 2, offset: 3 }, Spot { node: 4, offset: 1 }, Spot { node: ROOT, offset: 3 }
+        Spot { node: text, offset: "é  t".len() }, Spot { node: text, offset: "é  two".len() }
+    ]
+    let found = read(mut p, move t, ROOT, Reading { find: move find }) { _, _ => .None }
+    assert(p.show(found.node) == "doc(paragraph(\"one\"), paragraph(\"é two\"))")
+    let places = [at ?? -1 for at in found.positions]
+    let start: i64 = 6
+    assert(places == [1, 4, 5, start + "é two".len().to_i64() + 1, start + "é t".len().to_i64(), start + "é two".len().to_i64()])
+}
