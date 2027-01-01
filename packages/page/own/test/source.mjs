@@ -9,7 +9,7 @@ export const source = String.raw`
 pub fn answer(q: Vec<str>) -> str {
     match q[0] {
         "life" => json.list(live(json.try_decode<Start>(q[1]) ?? Start {}, json.try_decode<Vec<Step>>(q[2]) ?? [])).write()
-        "frame" => frame_at(q[1], json.try_decode<Start>(q[2]) ?? Start {})
+        "frame" => json.text(frame_of(json.try_decode<Start>(q[1]) ?? Start {})).write()
         _ => "null"
     }
 }
@@ -17,6 +17,7 @@ pub fn answer(q: Vec<str>) -> str {
 /// What somebody has when they open GT Page.
 @derive(json.Json)
 struct Start {
+    origin: str = "https://gt.page"
     width: f64 = 1440.0
     documents: Vec<library.Document> = []
     active: str = ""
@@ -106,7 +107,7 @@ fn live(start: Start, steps: Vec<Step>) -> Vec<json.Value> {
 }
 fn open(start: Start) -> Life needs { host.Settings, library.Editors, library.Rules, rules.Engine, highlight.Painter } {
     let l = Life { s: page.start(start.width, false) }
-    l.s.origin = "https://gt.page"
+    l.s.origin = start.origin.clone()
     l.s.add_dialogs(page.dialog_parts())
     l.s.own.add(page.own.parts())
     l.s.own.is_awaited = true
@@ -287,14 +288,11 @@ fn warning_of(s: page.State) -> Vec<str> {
     let (from, end) = part_of(t, "warning")
     if from == end { [] } else { [text_in(t, from)] }
 }
-/// The frame as a page shows it.
-fn frame_at(origin: str, start: Start) -> str {
+/// The frame as HTML.
+fn frame_of(start: Start) -> str {
     provide { Tab(start.kept), Database(start.rules), rules.Engine.Told(Map.new()), highlight.Painter.Blank } {
-        let l = open(start)
-        l.s.origin = origin.clone()
-        l.tell(.Files(.Open("other")))
-        let t = view.draw<page.Msg>({ mut v => page.own.draw(mut v, l.s, .Page) })
-        json.text(t.to_html()).write()
+        let s = open(start).s
+        view.draw<page.Msg>({ mut v => page.own.draw(mut v, s, .Page) }).to_html()
     }
 }
 ${PERSON}`;

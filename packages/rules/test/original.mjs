@@ -7,19 +7,18 @@ const name = (error) => {
   const key = Object.keys(ruleErrors).find((key) => ruleErrors[key] === error);
   return key[0].toUpperCase() + key.slice(1);
 };
-/** It gives a rule 150 ms. They pass with its steps here, or else a busy machine would stop rules that are fast. */
-function steadily(run) {
-  const { now } = performance;
-  let steps = 0;
-  performance.now = () => ++steps;
-  try {
-    return run();
-  } finally {
-    performance.now = now;
-  }
-}
-/** What a rule marks in a text, or the reason why it can't: `Syntax`, `Failed`, `Range`, `Limit` or `Input`. */
+/** The time in which this thread computed, in milliseconds. */
+const computed = () => {
+  const { user, system } = process.threadCpuUsage();
+  return (user + system) / 1000;
+};
+/**
+ * What a rule marks in a text, or the reason why it can't: `Syntax`, `Failed`, `Range`, `Limit` or `Input`. It stops a rule
+ * by the clock, which only goes on here while it computes, however busy the computer is.
+ */
 export function original(source, text) {
-  const { matches, error } = steadily(() => run({ source, text }));
+  performance.now = computed;
+  const { matches, error } = run({ source, text });
+  delete performance.now;
   return matches ? { matches } : { trouble: name(error) };
 }
