@@ -1,11 +1,12 @@
 // Plays sessions in Chrome with the same program in a page, and says what it shows after every step. See sessions.mjs for
 // what a session is.
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { withBars } from '../../../../tools/compare/native/bars.mjs';
 import { press } from '../../../typing/test/keys.mjs';
 import { FONTS } from '../../../lines/native/test/chrome.mjs';
 import { root } from './ours.mjs';
@@ -35,25 +36,7 @@ function buildPage() {
   return built;
 }
 
-const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-/**
- * What starts a Chrome whose bars stay, as on every system but a Mac with a trackpad. That takes a setting as an argument,
- * which counts for nobody else. Playwright refuses it, so a script adds it. Chrome also takes its value for an address, which
- * it can't find then.
- */
-function withBars() {
-  if (process.platform !== 'darwin') return { channel: 'chrome' };
-  const executablePath = join(buildPage(), 'chrome.sh');
-  writeFileSync(
-    executablePath,
-    `#!/bin/sh
-exec '${CHROME}' -AppleShowScrollBars Always '--host-resolver-rules=MAP * ~NOTFOUND' "$@"
-`,
-    { mode: 0o755 }
-  );
-  return { executablePath };
-}
-
+const ON_A_MAC = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 /**
  * Opens Chrome as it is on a screen with two pixels to a CSS pixel, where scrolling isn't animated. It has no bars unless
  * they should stay.
@@ -64,9 +47,12 @@ export async function openChrome({ bars = false } = {}) {
     'playwright-core'
   );
   const browser = await chromium.launch({
-    ...(bars ? withBars() : { channel: 'chrome' }),
+    ...(bars && process.platform === 'darwin'
+      ? { executablePath: withBars(ON_A_MAC) }
+      : { channel: 'chrome' }),
     ignoreDefaultArgs: ['--hide-scrollbars'],
     args: [
+      '--host-resolver-rules=MAP * ~NOTFOUND',
       '--force-device-scale-factor=2',
       '--window-size=1200,1000',
       '--disable-smooth-scrolling',
