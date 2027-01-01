@@ -1,0 +1,277 @@
+/// The handles at both ends of what a finger has selected, and the one below a cursor that it has put into a text. A finger that
+/// comes down on one pulls that end along, character by character. The other end stays, and something stays selected.
+///
+/// Chromium has them on Windows and Linux (`ui/touch_selection`, and `web_contents_view_aura.cc` for when they go). On a Mac,
+/// which has no touch screen, they never come, see [[Screen.show_handles]].
+///
+/// - They come with a tap or a hold in a text that somebody can write in. A tap in an empty field brings none. They go when
+///   somebody does anything else: presses a key or a button of the mouse, moves it, turns its wheel or works in another window.
+///   They also go when the program changes what is selected, or the text. While something scrolls, nobody sees them.
+/// - Nobody else hears of a finger that has come down on a handle, nor of others while it is there.
+/// - A handle can go past the other end. That one looks like the other kind at once, and the one that is held does so once the
+///   finger has left.
+namespace view.native
+
+pub struct Handles {
+    /// Whether this window has any.
+    priv has: bool = false
+    /// Both ends of what is selected, as the last picture shows them.
+    priv ends: Option<SeenEnds> = .None
+    /// A finger has just selected something. The next picture shows what.
+    priv is_asked: bool = false
+    /// Since when that is selected, as long as the handles belong to it.
+    priv since: Option<f64> = .None
+    /// Whether fingers scroll right now, or something slides.
+    priv is_scrolling: bool = false
+    priv held: Option<Grip> = .None
+    small_menu: SmallMenu = .{}
+    /// Where the system has told of the mouse last.
+    priv mouse: Option<(i32, i32)> = .None
+}
+/// Where both ends of what is selected are in the window: on the left of `start` and on the right of `end`. For a cursor, both are
+/// where that is.
+pub struct SeenEnds {
+    pub start: paint.Rect
+    pub end: paint.Rect
+    pub is_cursor: bool = false
+    /// Whether the start is the end that moves.
+    pub is_back: bool = false
+    /// The part of the window in which somebody can see them.
+    pub seen: paint.Rect
+    /// When the text or what is selected has changed last, in milliseconds.
+    pub since: f64
+}
+@derive(Copy, Eq)
+priv enum Handle { Cursor, Start, End }
+/// What a finger holds, and how far the place that it pulls is from it.
+@derive(Copy)
+priv struct Grip { finger: u32, handle: Handle, right: f64, down: f64, from: fingers.Finger, is_tap: bool = true }
+
+/// Lets the window have handles, on a system where others have them too.
+pub fn Screen.show_handles(mut s: Screen) { s.touch.handles.has = true }
+/// Whether what a finger selects gets handles and the small menu, so that nobody needs the app's own menu for it.
+pub fn Screen.has_handles(s: Screen) -> bool { s.touch.handles.has }
+
+// Where they are.
+
+/// Whether somebody has to say where the ends of what is selected are, with [[Screen.note_ends]].
+pub fn Screen.wants_ends(s: Screen) -> bool { s.touch.handles.is_asked || s.touch.handles.since is .Some(_) }
+/// Comes while the window is painted, from whoever shows what is selected.
+pub fn Screen.note_ends(mut s: Screen, move ends: SeenEnds) { s.touch.handles.ends = .Some(ends) }
+fn Screen.forget_ends(mut s: Screen) { s.touch.handles.ends = .None }
+/// The same for a field.
+fn Screen.note_ends_in_field(mut s: Screen, element: u32) {
+    if !s.wants_ends() { return }
+    let (f, at) = (s.field(element) ?? return, s.field_place(element) ?? return)
+    let rects: Vec<lines.Rect> = if f.ends.is_range() { f.selection() } else { [f.cursor()] }
+    if rects.is_empty() { return }
+    let p = s.layout.plan()
+    let i = p.box_of(s.elements.node(element))
+    s.note_ends(SeenEnds {
+        start: placed(rects[0], at), end: placed(rects[rects.len() - 1], at), is_cursor: !f.ends.is_range(), is_back: f.ends.is_back()
+        seen: p.seen(i).shared(p.window_of(s.looks, i, paint.rect(0.0, 0.0, s.window.width, s.window.height)))
+        since: s.controls.still_since
+    })
+}
+
+/// How large they are, and how far beside one a finger still has it, in points of the system.
+priv const HANDLE: f64 = 32.0
+priv const DROP: f64 = 39.0
+priv const AROUND_HANDLE: f64 = 6.0
+/// The end that a handle is for, at the bottom of its line.
+priv fn SeenEnds.place(e: SeenEnds, h: Handle) -> (f64, f64) {
+    if h is .End { (e.end.right(), e.end.bottom()) } else { (e.start.x, e.start.bottom()) }
+}
+/// Where a handle is. `point` is how large a point of the system is here.
+fn SeenEnds.box_of(e: SeenEnds, h: Handle, point: f64) -> paint.Rect {
+    let (x, y) = e.place(h)
+    h.box_at(x, y, point)
+}
+/// Where one is that has its tip at a place.
+priv fn Handle.box_at(h: Handle, x: f64, y: f64, point: f64) -> paint.Rect {
+    let (left, size): (f64, f64) = match h { .Start => (-HANDLE, HANDLE), .End => (0.0, HANDLE), .Cursor => (-19.0, DROP) }
+    paint.rect((std.f64.round(x / point) + left) * point, std.f64.round(y / point) * point, size * point, size * point)
+}
+/// Whether somebody can see the line of an end.
+priv fn SeenEnds.shows(e: SeenEnds, h: Handle) -> bool {
+    let (x, y) = e.place(h)
+    x >= e.seen.x && x <= e.seen.right() && y - 1.0 >= e.seen.y && y - 1.0 < e.seen.bottom()
+}
+/// How far a finger is from an end, squared.
+priv fn SeenEnds.from_place(e: SeenEnds, h: Handle, f: fingers.Finger) -> f64 {
+    let (x, y) = e.place(h)
+    (f.x - x) * (f.x - x) + (f.y - y) * (f.y - y)
+}
+/// The handle that a finger has touched. Only the one is asked whose end is closer, and the line above it belongs to the text.
+fn SeenEnds.touched(e: SeenEnds, f: fingers.Finger, point: f64) -> Option<Handle> {
+    let h: Handle = if e.is_cursor { .Cursor } else if e.from_place(.Start, f) <= e.from_place(.End, f) { .Start } else { .End }
+    let at = e.box_of(h, point)
+    if !e.shows(h) || f.y < at.y { return .None }
+    let around = AROUND_HANDLE * point
+    let (left, right, bottom) = (at.x - around, at.right() + around, at.bottom() + around)
+    let (x, y) = (f.x - std.num.clamp(f.x, left, right), f.y - std.num.min(f.y, bottom))
+    let radius = std.num.clamp(f.size, 1.0, WIDEST_FINGER) / 2.0 * point
+    if x * x + y * y < radius * radius { .Some(h) } else { .None }
+}
+priv const WIDEST_FINGER: f64 = 36.0
+
+// When they come and go.
+
+/// A finger has selected something in a field or in the guest.
+fn Screen.ask_for_handles(mut s: Screen) {
+    if !s.touch.handles.has { return }
+    s.touch.handles.is_asked = true
+    s.repaint()
+}
+/// What the last picture showed, if that has handles now.
+fn Handles.shown(h: Handles) -> Option<SeenEnds> { if h.since is .Some(_) && !h.is_scrolling { h.ends.clone() } else { .None } }
+
+/// Comes when everything has its place, and it is known what is selected.
+fn Screen.follow_handles(mut s: Screen) needs { host.Clipboard } {
+    if !s.wants_ends() { return }
+    let h = s.touch.handles.ends.clone()
+    if std.mem.replace(mut s.touch.handles.is_asked, false) {
+        s.touch.handles.since = .None
+        s.repaint()
+        let .Some(ends) = h else { return s.touch.handles.small_menu = .{} }
+        s.touch.handles.since = .Some(ends.since)
+        s.touch.handles.small_menu = SmallMenu { is_wanted: !ends.is_cursor }
+    }
+    let .Some(ends) = h else { return s.end_handles() }
+    // What is pulled changes what is selected, and so can nobody else meanwhile.
+    if s.touch.handles.since != .Some(ends.since) {
+        if s.touch.handles.held is .None { return s.end_handles() }
+        s.touch.handles.since = .Some(ends.since)
+    }
+    s.follow_small_menu(ends)
+}
+fn Screen.end_handles(mut s: Screen) {
+    if !s.wants_ends() { return }
+    s.touch.handles.is_asked = false
+    s.touch.handles.since = .None
+    s.touch.handles.small_menu = .{}
+    s.repaint()
+}
+/// They go when somebody does something without a finger. The system tells of the mouse now and then although nobody moves it.
+fn Screen.leave_handles(mut s: Screen, e: ui.engine.HostEvent) {
+    match e.kind {
+        ui.engine.EV_MOVE => {
+            let here: Option<(i32, i32)> = if e.a == GONE && e.b == GONE { return } else { .Some((e.a, e.b)) }
+            if std.mem.replace(mut s.touch.handles.mouse, here) != here { s.end_handles() }
+        }
+        ui.engine.EV_DOWN | ui.engine.EV_SCROLL | ui.engine.EV_KEY | ui.engine.EV_TEXT | ui.engine.EV_PREEDIT | ui.engine.EV_COMMIT
+            | ui.engine.EV_BLUR => s.end_handles()
+        _ => ()
+    }
+}
+/// They hide while the fingers scroll something, or while it slides on.
+fn Screen.hide_handles(mut s: Screen, is_scrolling: bool) {
+    s.touch.handles.is_scrolling = is_scrolling
+    if !s.wants_ends() { return }
+    s.touch.handles.small_menu.close(s.now)
+    s.repaint()
+}
+
+// What a finger does with them.
+
+/// Takes what a finger does if it holds a handle, or a part of the small menu. Then nobody else hears of any finger.
+fn Screen.take_handle(mut s: Screen, change: fingers.Change, f: fingers.Finger) -> bool {
+    if s.take_on_small_menu(change, f) { return true }
+    if s.wants_ends() && !(change is .Move) {
+        s.touch.handles.small_menu.close(s.now)
+        s.repaint()
+    }
+    if s.touch.handles.held is .Some(g) {
+        if f.id == g.finger { s.pull(g, change, f) }
+        return true
+    }
+    if !(change is .Down) || s.touch.hand.is_there() { return false }
+    let ends = s.touch.handles.shown() ?? return false
+    let point = 1.0 / s.window.zoom
+    let h = ends.touched(f, point) ?? return false
+    let (x, y) = ends.place(h)
+    // The finger pulls a place in the line, and not below it.
+    let height = if h is .End { ends.end.h } else { ends.start.h }
+    let down = y - std.num.min(height / 2.0, LIFTED * point) - f.y
+    s.touch.handles.held = .Some(Grip { finger: f.id, handle: h, right: x - f.x, down, from: f })
+    if !(h is .Cursor) { s.grab_end(h is .Start) }
+    true
+}
+priv const LIFTED: f64 = 8.0
+/// How far a finger may go that only taps, and for how long it may stay.
+priv const TAPS_WITHIN: f64 = 15.0
+priv const TAPS_FOR: f64 = 650.0
+
+priv fn Screen.pull(mut s: Screen, g: Grip, change: fingers.Change, f: fingers.Finger) {
+    let (x, y) = (f.x - g.from.x, f.y - g.from.y)
+    let is_tap = g.is_tap && x * x + y * y <= TAPS_WITHIN * TAPS_WITHIN && f.at - g.from.at < TAPS_FOR
+    if change is .Move {
+        s.touch.handles.held = .Some(Grip { is_tap, ..g })
+        return s.pull_end(f.x + g.right, f.y + g.down)
+    }
+    s.touch.handles.held = .None
+    // A tap on the handle of a cursor opens the small menu, and the next one closes it.
+    if change is .Up && is_tap && g.handle is .Cursor { s.touch.handles.small_menu.is_wanted = !s.touch.handles.small_menu.is_wanted }
+    s.repaint()
+}
+/// The end that a finger has come down on moves from now on, whichever of them has moved before.
+priv fn Screen.grab_end(mut s: Screen, is_start: bool) {
+    let guest = s.focused_guest()
+    if guest != view.NOWHERE { return s.ask(guest, .Grab { is_start }) }
+    let i = s.controls.index_of(s.focus.at) ?? return
+    let e = s.controls.fields[i].field.ends
+    let (from, to) = (e.from(), e.to())
+    let _ = if is_start { s.controls.fields[i].field.select(to, from) } else { s.controls.fields[i].field.select(from, to) }
+    s.hold_cursor()
+}
+/// Moves it to a place of the window, but not on the other end.
+priv fn Screen.pull_end(mut s: Screen, x: f64, y: f64) {
+    let guest = s.focused_guest()
+    if guest != view.NOWHERE { return s.ask(guest, .Pull(Pointer { x, y })) }
+    let i = s.controls.index_of(s.focus.at) ?? return
+    let at = s.field_place(s.focus.at) ?? return
+    let spot = s.controls.fields[i].field.spot_at(x - at.x, y - at.y)
+    let e = s.controls.fields[i].field.ends
+    if spot.at == e.head || e.is_range() && spot.at == e.anchor { return }
+    let _ = s.controls.fields[i].field.select(if e.is_range() { e.anchor } else { spot.at }, spot.at)
+    s.controls.fields[i].field.ends.side = spot.side
+    s.hold_cursor()
+}
+
+// Their look.
+
+/// Paints them, and the small menu. They are in front of everything.
+fn Screen.paint_handles(mut s: Screen) needs { lines.Measure } {
+    let .Some(ends) = s.touch.handles.shown() else { return }
+    let color = s.handle_color()
+    let held: Option<Handle> = if s.touch.handles.held is .Some(g) && !ends.is_cursor { .Some(g.handle) } else { .None }
+    let all: Vec<Handle> = if ends.is_cursor { [.Cursor] } else { [.Start, .End] }
+    for h in all {
+        if !ends.shows(h) { continue }
+        // The one that is held stays as it was when it goes past the other one.
+        let looks = if held is .Some(was) && (h is .Start) == ends.is_back { was } else { h }
+        s.paint_handle(looks, ends, h, color)
+    }
+    s.paint_small_menu(ends)
+}
+/// Paints a handle that looks like one of them, at the end that another one is for.
+priv fn Screen.paint_handle(mut s: Screen, looks: Handle, ends: SeenEnds, h: Handle, color: styles.Color) {
+    let (x, y) = ends.place(h)
+    let at = looks.box_at(x, y, 1.0 / s.window.zoom)
+    let round = at.w / 2.0
+    match looks {
+        .Cursor => {
+            let picture = s.canvas.pictures.drawing(paint.Drawing { grid: "0 0 39 39", with: " fill=\"currentColor\"", shapes: DROP_SHAPE })
+            s.canvas.add(.Picture(paint.Picture { at, picture, color }))
+        }
+        .Start => s.canvas.add(.Fill(paint.Fill { at, color, corners: paint.Corners { top_right: 0.0, ..paint.round(round) } }))
+        .End => s.canvas.add(.Fill(paint.Fill { at, color, corners: paint.Corners { top_left: 0.0, ..paint.round(round) } }))
+    }
+}
+/// A circle with a tip above it, which is one of the others turned by an eighth.
+priv const DROP_SHAPE: str = "<path d=\"M19.5 0L30.81 11.31A16 16 0 1 1 8.19 11.31z\"/>"
+priv fn Screen.handle_color(s: Screen) -> styles.Color {
+    let contrast = s.looks.contrast()
+    if contrast.is_on { return contrast.color(.Highlight) }
+    styles.rgba(if s.system_look.is_dark { 0xa8c7facc } else { 0x0b57d0cc })
+}
