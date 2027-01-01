@@ -1,0 +1,216 @@
+/// A guest that shows a card, and a program that draws a button and more into the bar of this card.
+namespace view.native
+
+priv const CARD: str = "
+    body { margin: 0; font-size: 16px; line-height: 20px }
+    button { display: block; width: 40px; height: 20px; border: 0; padding: 0; font: inherit; background: #fff }
+    .paper { width: 200px }
+    .card { position: relative }
+    .bar { padding: 5px 10px }
+    .card:hover .go { background: #f00 }
+    .card:focus-within .go { background: #0f0 }
+    .more { height: 50px }
+    .menu { position: absolute; top: 10px; right: 10px; width: 50px; height: 60px; background: #00f }
+"
+
+priv struct Drawn {
+    said: Vec<str> = []
+    /// What the guest has heard.
+    heard: Vec<str> = []
+    /// Whether the guest has said that its card can be seen.
+    is_near: bool = false
+    has_more: bool = false
+    has_menu: bool = false
+}
+priv enum Told { Say(str), Near, More, Menu }
+
+priv fn draw_around(d: Drawn, mut v: view.View<Told>) {
+    v.button("before") { mut _v => }
+    v.div("") { mut v =>
+        v.on(.Click, .Say("around the guest"))
+        v.div("paper") { mut v =>
+            v.name("paper")
+            v.foreign()
+        }
+    }
+    v.div("") { mut v =>
+        v.on(.Click, .Say("never"))
+        if d.is_near {
+            v.el(.Inside, "") { mut v =>
+                v.name("bar")
+                draw_bar(d, mut v)
+            }
+        }
+    }
+    v.button("after") { mut v => v.on_click(.Say("after")) }
+}
+priv fn draw_bar(d: Drawn, mut v: view.View<Told>) {
+    v.button("go") { mut v =>
+        v.on_click(.Say("go"))
+        v.on_key { key => if key.key == "q" { .Take(.Say("q")) } else { .Pass } }
+    }
+    if d.has_more { v.div("more") { mut _v => } }
+    if d.has_menu { v.div("menu") { mut v => v.on_click(.Say("menu")) } }
+}
+priv fn hear_told(mut d: Drawn, move msg: Told, mut _out: view.Commands<Told, str>) {
+    match move msg {
+        .Say(text) => d.said.push(text)
+        .Near => d.is_near = true
+        .More => d.has_more = !d.has_more
+        .Menu => d.has_menu = true
+    }
+}
+
+/// The guest, with its own tree. Its card is as high as the bar, with 40 points below it.
+priv struct Card { scene: styles.Scene, tree: view.Tree, height: f64 = 0.0 }
+priv fn Card.new() -> Card {
+    let tree = view.draw<str> { mut v => v.div("card") { mut v => v.div("bar") { mut _v => } } }
+    Card { scene: styles.Scene.new(), tree: move tree }
+}
+priv fn Card.answer(mut c: Card, move ask: Ask<str>, mut desk: Desk<Drawn, Told, str>, mut screen: Screen) -> Answer<str> needs { lines.Measure } {
+    match move ask {
+        .Height { place, width } => {
+            c.show(mut screen, place)
+            c.height = screen.lay_out_inside("bar", c.outer(), width).height
+            .Height(c.height + 40.0)
+        }
+        .Paint(place) => {
+            // It only finds out here that somebody can see it.
+            if !desk.state.is_near { desk.send(.Near) }
+            c.show(mut screen, place)
+            screen.canvas.fill(place.at, styles.BLACK)
+            screen.paint_inside("bar", c.outer(), paint.rect(place.at.x, place.at.y, place.at.w, c.height), place.at)
+            .Done
+        }
+        .Hear { input, .. } => {
+            let within = match input {
+                .Down(p) | .Move(p) | .Up(p) => p.within.clone()
+                .Key(k) => k.within.clone()
+                _ => ""
+            }
+            desk.state.heard.push(if within.is_empty() { words_for(input) } else { "${words_for(input)} in $within" })
+            .Done
+        }
+        .Work(job) => .Back(move job)
+        .Awake | .Changed | .Drawing | .Find { .. } => .Done
+    }
+}
+priv fn Card.outer(c: Card) -> Outer { Outer { scene: c.scene, tree: c.tree, node: 1 } }
+/// The bar has the mouse and the focus when what the program draws there has it.
+priv fn Card.show(mut c: Card, mut screen: Screen, place: Place) {
+    let hover = if screen.part_below() == "bar" { 1 } else { view.NOWHERE }
+    let focus = if screen.part_in_focus() == "bar" { 1 } else { view.NOWHERE }
+    screen.show_inside(mut c.scene, c.tree, styles.Now { hover, focus }, place)
+    screen.looks.reach_all(mut c.scene, c.tree, { _ => .None }, { _ => styles.Sizes { digit: 8.0, line: 20.0 } })
+}
+
+priv struct Play { program: Program<Drawn, Told, str>, card: Card }
+
+priv fn play_card(scene: |mut Play| -> ()) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, std.test.Asserts, ui.WindowHost } fails { styles.Refused } {
+    let sheet = styles.read([styles.File { name: "a.css", text: CARD }])?
+    let window = paint.native.open(paint.native.Opening { title: "Trial", width: 400.0, height: 300.0, fonts: [], folder: "", is_hidden: true })
+    let .Some(w) = move window else { return std.test.skip("There are no windows here") }
+    let app = App<Drawn, Told, str> { draw: draw_around, on: hear_told }
+    let p = Play { program: Program.new<Drawn, Told, str>(app, Drawn {}, move w, move sheet, ["Even"]), card: Card.new() }
+    p.go()
+    scene(mut p)
+}
+priv fn Play.go(mut p: Play) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    go_with(mut p.program, mut p.card)
+}
+priv fn go_with(
+    mut p: Program<Drawn, Told, str>, mut c: Card
+) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    let _ = p.step(0.0) { move ask, mut desk, mut screen => c.answer(move ask, mut desk, mut screen) }
+}
+priv fn Play.tell(mut p: Play, kind: u32, a: i32, b: i32) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    let _ = p.program.screen.window.ui.post_event(kind, 0, a, b)
+    p.go()
+}
+priv fn Play.mouse(mut p: Play, kind: u32, x: i32, y: i32) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } { p.tell(kind, x * 16, y * 16) }
+priv fn Play.click(mut p: Play, x: i32, y: i32) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    p.mouse(ui.engine.EV_DOWN, x, y)
+    p.mouse(ui.engine.EV_UP, x, y)
+}
+priv fn Play.said(mut p: Play) -> str { std.text.join(std.mem.take(mut p.program.desk.state.said), ", ") }
+priv fn Play.heard(mut p: Play) -> str { std.text.join(std.mem.take(mut p.program.desk.state.heard), ", ") }
+/// The color of the box that is painted at a point, the last one.
+priv fn Play.color(p: Play, x: f64, y: f64) -> styles.Color {
+    let out = styles.CLEAR
+    for mark in p.program.screen.canvas.marks { if mark is .Fill(f) && f.at.holds(x, y) { out = f.color } }
+    out
+}
+/// Where the first element with a class is.
+priv fn Play.place(p: Play, class: str) -> paint.Rect {
+    let s = p.program.screen
+    let node = s.tree.nodes.find_index({ n => n.class == class }) ?? return paint.rect(0.0, 0.0, 0.0, 0.0)
+    s.place(s.elements.of(node.to_u32())) ?? paint.rect(0.0, 0.0, 0.0, 0.0)
+}
+/// The class of the element that has the focus.
+priv fn Play.focused(p: Play) -> str { if p.program.screen.node(p.program.screen.focus.at) is .Some(n) { n.class.clone() } else { "" } }
+
+test "what the program draws in a guest is there with the first picture, at the place that the guest gives it" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        play_card { mut p =>
+            assert p.place("go") == paint.rect(10.0, 25.0, 40.0, 20.0)
+            assert p.place("after") == paint.rect(0.0, 90.0, 40.0, 20.0)
+            // All below makes room in the same picture when there is more in it.
+            p.program.send(.More)
+            p.go()
+            assert p.place("more") == paint.rect(10.0, 45.0, 180.0, 50.0)
+            assert p.place("after") == paint.rect(0.0, 140.0, 40.0, 20.0)
+            p.program.send(.More)
+            p.go()
+            assert p.place("after") == paint.rect(0.0, 90.0, 40.0, 20.0)
+            // A menu there counts from the card, and is in front of it.
+            p.program.send(.Menu)
+            p.go()
+            assert p.place("menu") == paint.rect(140.0, 30.0, 50.0, 60.0)
+            assert p.color(150.0, 80.0) == styles.Color { r: 0.0, g: 0.0, b: 1.0, a: 1.0 }
+            p.click(150, 80)
+            assert p.said() == "menu, around the guest"
+        }?
+    }
+}
+
+test "what happens there goes on to the guest and to all around it, and the card looks as if it happened there" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        play_card { mut p =>
+            let (white, red, lime) = (styles.WHITE, styles.Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }, styles.Color { r: 0.0, g: 1.0, b: 0.0, a: 1.0 })
+            assert p.color(20.0, 30.0) == white
+            p.mouse(ui.engine.EV_MOVE, 180, 40)
+            assert p.color(20.0, 30.0) == red
+            p.mouse(ui.engine.EV_MOVE, 180, 200)
+            assert p.color(20.0, 30.0) == white
+            let _ = p.heard()
+            p.click(20, 30)
+            assert p.said() == "go, around the guest"
+            assert p.color(20.0, 30.0) == lime
+            assert p.heard() == "move 20 30 in bar, down 20 30 in bar, up in bar"
+            // A drag that begins there is heard wherever it goes.
+            p.mouse(ui.engine.EV_DOWN, 20, 30)
+            p.mouse(ui.engine.EV_MOVE, 300, 200)
+            p.mouse(ui.engine.EV_UP, 300, 200)
+            assert p.heard() == "down 20 30 in bar, move 300 200 in bar, up in bar, leave"
+        }?
+    }
+}
+
+test "Tab gets there after the guest, and the guest hears the keys that nobody there has used" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        play_card { mut p =>
+            let order: Vec<str> = []
+            for _ in 0..4 {
+                p.tell(ui.engine.EV_KEY, 9, 0)
+                order.push(p.focused())
+            }
+            assert order == ["before", "paper", "go", "after"]
+            p.click(20, 30)
+            let (_, _) = (p.heard(), p.said())
+            p.tell(ui.engine.EV_TEXT, 0, 'z')
+            p.tell(ui.engine.EV_TEXT, 0, 'q')
+            assert p.heard() == "key z in bar"
+            assert p.said() == "q"
+        }?
+    }
+}

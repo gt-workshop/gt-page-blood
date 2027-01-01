@@ -130,6 +130,7 @@ export function randomSession(seed, length = 40, scripts = SCRIPTS) {
   const isPlain = r.chance(0.4);
   if (isPlain) scripts = scripts.filter((script) => PLAIN.includes(script));
   const size = r.of([12, 13, 14, 15, 16, 17, 20]);
+  const lineHeight = isPlain ? null : r.of([1.3, 1.5, 1.6]) * size;
   const field = {
     seed,
     isLong,
@@ -140,11 +141,15 @@ export function randomSession(seed, length = 40, scripts = SCRIPTS) {
     size,
     weight: r.of([400, 400, 500, 600]),
     spacing: r.of([0, 0, -0.01 * size, 0.2]),
-    lineHeight: isPlain ? null : r.of([1.3, 1.5, 1.6]) * size,
+    lineHeight,
     // Our screens have no field whose text is centered or at the right.
     align: 'start',
     width: r.of([60, 120, 200, 312, 411]) + r.of([0, 0, 0.5]),
-    height: isLong ? r.of([1.6 * size, 48, 90, 160]) : r.of([18, 24, 40]),
+    // With more room than its line is high, a single line has no height of its own in Chrome either. Pictures make it higher
+    // then, and the mouse is above the line in another row of pixels.
+    height: isLong
+      ? r.of([1.6 * size, 48, 90, 160])
+      : Math.min(r.of([18, 24, 40]), Math.floor(lineHeight ?? 40)),
     before: r.of([0, 8, 12]),
     after: r.of([0, 8, 12]),
     over: r.of([0, 4, 9]),
@@ -154,12 +159,14 @@ export function randomSession(seed, length = 40, scripts = SCRIPTS) {
   };
   // Chrome keeps what was typed before a program has set another text, and says so for an undo that changes nothing.
   const isSet = r.chance(0.25);
+  const isComposed = r.chance(0.4);
+  const how = { isSet, isPlain, isComposed, scripts };
   while (field.steps.length < length)
-    field.steps.push(...randomSteps(r, field, { isSet, isPlain, scripts }));
+    field.steps.push(...randomSteps(r, field, how));
   return field;
 }
 
-function randomSteps(r, field, { isSet, isPlain, scripts }) {
+function randomSteps(r, field, { isSet, isPlain, isComposed, scripts }) {
   // The padding of a text that can't be written in is outside of it for Chrome.
   const pad = (size) => (field.isFixed ? -1 : size);
   const point = () => ({
@@ -179,20 +186,16 @@ function randomSteps(r, field, { isSet, isPlain, scripts }) {
       12,
       () =>
         r
-          .of(['a', ' ', 'the ', 'x.', 'über', '-', '1,5', '(', 'né'])
+          .of(['a', ' ', 'the ', 'x.', 'über', '-', '1,5', '(', 'né', 'ж'])
           .split('')
-          .map((text) => ({ kind: 'write', text, isTyped: text < '\x7f' })),
+          .map((text) => ({ kind: 'write', text, isTyped: true })),
     ],
     [
-      3,
+      isComposed ? 3 : 0,
       () => [
         {
           kind: 'write',
-          text: r.of([
-            'ж',
-            'words of speech',
-            ...(isPlain ? [] : ['你', '👩‍👩‍👧']),
-          ]),
+          text: r.of(['words of speech', ...(isPlain ? [] : ['你', '👩‍👩‍👧'])]),
           isTyped: false,
         },
       ],
@@ -230,7 +233,7 @@ function randomSteps(r, field, { isSet, isPlain, scripts }) {
         ),
     ],
     [14, () => pressed(r, point, field.isFixed)],
-    [3, () => composed(r, field, isPlain)],
+    [isComposed ? 3 : 0, () => composed(r, isPlain)],
     [
       isSet ? 3 : 0,
       () => [
@@ -274,18 +277,13 @@ function pressed(r, point, isFixed) {
     steps.push({ kind: 'drag', ...(last = point()), ms: (ms += 10) });
   return [...steps, { kind: 'release', ...last }];
 }
-function composed(r, field, isPlain) {
+function composed(r, isPlain) {
   const [shown, text] = r.of(isPlain ? COMPOSED.slice(0, 1) : COMPOSED);
-  // After Enter at the end of the text, Chrome makes two steps of this that can be undone.
-  const isAfterEnter = field.steps.slice(-8).some(({ key }) => key === 'Enter');
-  const steps = isAfterEnter ? [{ kind: 'select', from: 1, to: 1 }] : [];
-  steps.push(
-    ...shown.map((text) => ({
-      kind: 'mark',
-      text,
-      from: r.chance(0.2) ? 0 : text.length,
-      to: text.length,
-    }))
-  );
-  return [...steps, { kind: 'commit', text: r.chance(0.8) ? text : '' }];
+  const marks = shown.map((text) => ({
+    kind: 'mark',
+    text,
+    from: r.chance(0.2) ? 0 : text.length,
+    to: text.length,
+  }));
+  return [...marks, { kind: 'commit', text: r.chance(0.8) ? text : '' }];
 }

@@ -192,8 +192,9 @@ export async function play(
     for (const account of [google, chatgpt, pangram])
       if (account) account.host = host;
     for (const address of scene.holds ?? []) outside.hold(address);
-    if (scene.isCutOff)
+    if (scene.isCutOff || scene.holds?.includes('later scripts'))
       outside.first = await get(origin).then((page) => page.text());
+    outside.isCutOff = Boolean(scene.isCutOff);
     outside.lacks = scene.lacks;
     await outside.open(context, host);
     if (scene.installers) await addInstallers(context, origin);
