@@ -1,0 +1,143 @@
+/// Finding the part for the node that comes next: the one that shows it already, one that can be changed to show it, or a
+/// new one.
+namespace doc.web
+
+/// What is known about the node that comes next.
+@derive(Copy)
+priv struct Coming {
+    node: doc.Node
+    /// Its index among the children. A piece of a text has none.
+    index: Option<u64>
+    /// Where it starts, in its parent and in the document.
+    offset: u64
+    pos: u64
+}
+
+/// Whether a part shows a node just as it has to look now. `sets` are those of the node around it.
+priv fn is_right(
+    t: Part, c: Coming, outer: Vec<doc.decorations.Decoration>, sets: Vec<doc.decorations.DecorationSet>
+) -> bool {
+    let p = pool()
+    if t.damage() != 0 { return false }
+    let .Some(old) = t.node() else { return false }
+    if old != c.node && !p.eq(old, c.node) { return false }
+    t.use { mut k =>
+        is_same_outer(k.outer, outer) && doc.decorations.is_same_inside(sets, p, c.node, c.offset, k.sets)
+    }
+}
+
+/// Goes on to a part that is right already, if there is one close by.
+pub fn Updater.find(
+    mut u: Updater, c: Coming, outer: Vec<doc.decorations.Decoration>, sets: Vec<doc.decorations.DecorationSet>
+) -> bool {
+    let .Some(found) = u.index_of_right(c, outer, sets) else { return false }
+    u.drop_until(found)
+    u.next += 1
+    true
+}
+priv fn Updater.index_of_right(
+    u: Updater, c: Coming, outer: Vec<doc.decorations.Decoration>, sets: Vec<doc.decorations.DecorationSet>
+) -> Option<u64> {
+    if c.index is .Some(i) && i >= u.first_same {
+        let same = u.ending[u.ending.len() - 1 - (i - u.first_same)]
+        if same.parent() is .Some(around) && around.is(u.top) && is_right(same, c, outer, sets) {
+            return for k in u.next..u.top.count() { if u.top.child(k).is(same) { break .Some(k) } } else { .None }
+        }
+    }
+    for k in u.next..std.num.min(u.next + 5, u.top.count()) {
+        let child = u.top.child(k)
+        if is_right(child, c, outer, sets) && !u.is_reserved(child) { break .Some(k) }
+    } else { .None }
+}
+/// Whether a part belongs to one of the nodes at the end that stayed the same.
+pub fn Updater.is_reserved(u: Updater, t: Part) -> bool { t.use { mut k => k.round == u.round } }
+
+/// Shows the node in the next part that stands for a node, unless that one is still needed.
+pub fn Updater.change_next(
+    mut u: Updater, c: Coming, outer: Vec<doc.decorations.Decoration>, sets: Vec<doc.decorations.DecorationSet>
+) -> bool {
+    let i = u.next
+    while i < u.top.count() && u.top.child(i).node() is .None { i += 1 }
+    if i >= u.top.count() { return false }
+    let t = u.top.child(i)
+    if u.is_reserved(t) && !(c.index is .Some(index) && t.use({ mut k => k.found }) == index) { return false }
+    let dom = t.dom()
+    if u.is_locked(dom) && !is_written_already(t, c.node, outer) { return false }
+    if update_part(u.v, t, c.node, outer, sets, c.pos + 1) {
+        u.drop_until(i)
+        if !t.dom().same(dom) { u.has_changed = true }
+        u.next += 1
+        return true
+    }
+    let .Some(wrapper) = u.wrap_anew(t, c, outer, sets) else { return false }
+    u.drop_until(i)
+    u.top.use { mut k => k.children[u.next] = wrapper }
+    if wrapper.inside() is .Some(_) {
+        wrapper.use { mut k => k.damage |= DAMAGED_CHILDREN }
+        update_children(u.v, wrapper, c.pos + 1)
+        wrapper.use { mut k => k.damage = 0 }
+    }
+    u.has_changed = true
+    u.next += 1
+    true
+}
+/// Whether a text in the page that must not be touched already says what it has to.
+priv fn is_written_already(t: Part, n: doc.Node, outer: Vec<doc.decorations.Decoration>) -> bool {
+    pool().type_of(n).is_text() && t.sort() is .Text && t.own().data() == pool().text(n)
+        && t.damage() & DAMAGED_ELEMENT == 0 && t.use({ mut k => is_same_outer(outer, k.outer) })
+}
+/// When only the node around the same content is another one, such as a heading that was a paragraph, makes an element
+/// for it and moves the content over.
+priv fn Updater.wrap_anew(
+    u: Updater, old: Part, c: Coming
+    outer: Vec<doc.decorations.Decoration>, sets: Vec<doc.decorations.DecorationSet>
+) -> Option<Part> {
+    let p = pool()
+    if old.damage() & (DAMAGED_CHILDREN | DAMAGED_CHILD) != 0 || p.type_of(c.node).is_atom() || old.count() == 0 {
+        return .None
+    }
+    if !p.same_content(p.content(old.node()?), p.content(c.node)) { return .None }
+    let is_same = old.use { mut k => is_same_outer(outer, k.outer) && doc.decorations.is_same(sets, k.sets) }
+    if !is_same { return .None }
+    let made = draw_node(u.v, u.top, c.node, outer, sets, c.pos + 1)
+    if made.inside() is .Some(_) { move_children(old, made) }
+    old.forget()
+    .Some(made)
+}
+priv fn move_children(from: Part, to: Part) {
+    for i in 0..from.count() { from.child(i).use { mut k => k.parent = .Some(to) } }
+    let children = from.use { mut k => js.Ref.of(std.mem.take(mut k.children)) }
+    to.use { mut k => k.children = children.take() }
+}
+
+/// Makes a new part for the node.
+pub fn Updater.add_node(
+    mut u: Updater, c: Coming, outer: Vec<doc.decorations.Decoration>, sets: Vec<doc.decorations.DecorationSet>
+) {
+    let made = draw_node(u.v, u.top, c.node, outer, sets, c.pos + 1)
+    update_children(u.v, made, c.pos + 1)
+    u.add(made)
+}
+
+/// While somebody writes in a block below, changes the part that the text is in, and not another one that would do.
+pub fn Updater.change_around(
+    mut u: Updater, text: js.Node, c: Coming
+    outer: Vec<doc.decorations.Decoration>, sets: Vec<doc.decorations.DecorationSet>
+) -> bool {
+    let .Some(i) = u.index_around(text) else { return false }
+    let t = u.top.child(i)
+    if t.damage() & DAMAGED_ELEMENT != 0 && t.inside() is .Some(inside) && inside.same(t.dom()) {
+        t.use { mut k => k.damage = DAMAGED_CHILDREN }
+    }
+    if !update_part(u.v, t, c.node, outer, sets, c.pos + 1) { return false }
+    u.drop_until(i)
+    u.next += 1
+    true
+}
+/// The index of the child that a node of the page is in.
+priv fn Updater.index_around(u: Updater, n: js.Node) -> Option<u64> {
+    let inside = u.top.inside()?
+    if !inside.contains(n) || inside.same(n) { return .None }
+    let around = part_of(child_around(inside, n))?
+    for i in u.next..u.top.count() { if u.top.child(i).is(around) { break .Some(i) } } else { .None }
+}
