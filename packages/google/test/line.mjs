@@ -22,7 +22,14 @@ priv layer Line: host.Net needs { std.tasks.Tasks } {
 }`;
 
 const MIME = 'application/vnd.google-apps.document';
-const STATUS = { expired: 401, limit: 429, denied: 403, missing: 404, conflict: 409, invalid: 400 };
+const STATUS = {
+  expired: 401,
+  limit: 429,
+  denied: 403,
+  missing: 404,
+  conflict: 409,
+  invalid: 400,
+};
 const lines = new Map();
 /** Gives a request to the client that the session with this token has, as Google would answer it. */
 globalThis.googleReply = async (asked) => {
@@ -32,7 +39,12 @@ globalThis.googleReply = async (asked) => {
 };
 
 /** Google's form of a comment that a client answers with. */
-const posted = ({ id, text, author, createdTime, mine }) => ({ id, content: text, createdTime, author: { displayName: author, me: mine } });
+const posted = ({ id, text, author, createdTime, mine }) => ({
+  id,
+  content: text,
+  createdTime,
+  author: { displayName: author, me: mine },
+});
 const commented = (thread) => ({
   ...posted(thread),
   quotedFileContent: { value: thread.quote },
@@ -54,20 +66,45 @@ function serve(client) {
       if (!searchParams.has('fields')) throw refused;
       return { revisionId: await client.revision(id) };
     },
-    POST: async (_url, [id], { requests, writeControl: { targetRevisionId, requiredRevisionId } }) => {
+    POST: async (
+      _url,
+      [id],
+      { requests, writeControl: { targetRevisionId, requiredRevisionId } }
+    ) => {
       const { insertComment } = requests[0];
       if (insertComment) {
-        const commentId = await client.insertComment(id, requiredRevisionId, insertComment.range, insertComment.content);
-        return { commentUpdateState: 'ALL_SAVED', replies: [{ insertComment: { commentThread: { commentId } } }] };
+        const commentId = await client.insertComment(
+          id,
+          requiredRevisionId,
+          insertComment.range,
+          insertComment.content
+        );
+        return {
+          commentUpdateState: 'ALL_SAVED',
+          replies: [{ insertComment: { commentThread: { commentId } } }],
+        };
       }
-      const revision = await client.save(id, targetRevisionId ?? requiredRevisionId, requests, !!targetRevisionId);
+      const revision = await client.save(
+        id,
+        targetRevisionId ?? requiredRevisionId,
+        requests,
+        !!targetRevisionId
+      );
       return { documentId: id, writeControl: { requiredRevisionId: revision } };
     },
   };
   const drive = {
     GET: async (_url, [id]) => {
-      const { version, canEdit, canCopy, canComment, canRename } = await client.metadata(id);
-      const capabilities = { canEdit, canModifyContent: canEdit, canCopy, canDownload: canCopy, canComment, canRename };
+      const { version, canEdit, canCopy, canComment, canRename } =
+        await client.metadata(id);
+      const capabilities = {
+        canEdit,
+        canModifyContent: canEdit,
+        canCopy,
+        canDownload: canCopy,
+        canComment,
+        canRename,
+      };
       return { mimeType: MIME, version, capabilities };
     },
     PATCH: async (_url, [id], { name }) => {
@@ -77,29 +114,65 @@ function serve(client) {
   };
   // The list of all files has no file in its address, and neither has the one that a new document comes from.
   const lists = {
-    GET: async () => ({ files: (await client.recent()).map(({ id, title, modified }) => ({ id, name: title, modifiedTime: modified })) }),
-    POST: async (_url, _ids, { title }) => ({ documentId: await client.create(title) }),
+    GET: async () => ({
+      files: (await client.recent()).map(({ id, title, modified }) => ({
+        id,
+        name: title,
+        modifiedTime: modified,
+      })),
+    }),
+    POST: async (_url, _ids, { title }) => ({
+      documentId: await client.create(title),
+    }),
   };
   const comments = {
-    GET: async (_url, [id]) => ({ comments: (await client.comments(id)).map(commented) }),
-    POST: async (_url, [id, , thread], { content, quotedFileContent, action }) => {
-      if (!thread) return commented(await client.createComment(id, content, quotedFileContent?.value));
-      await (action ? client.setResolved(id, thread, action === 'resolve') : client.reply(id, thread, content));
+    GET: async (_url, [id]) => ({
+      comments: (await client.comments(id)).map(commented),
+    }),
+    POST: async (
+      _url,
+      [id, , thread],
+      { content, quotedFileContent, action }
+    ) => {
+      if (!thread)
+        return commented(
+          await client.createComment(id, content, quotedFileContent?.value)
+        );
+      await (action
+        ? client.setResolved(id, thread, action === 'resolve')
+        : client.reply(id, thread, content));
       return {};
     },
-    PATCH: async (_url, [id, , thread, , reply], { content }) => void (await client.editComment(id, thread, content, reply)),
-    DELETE: async (_url, [id, , thread, , reply]) => void (await client.deleteComment(id, thread, reply)),
+    PATCH: async (_url, [id, , thread, , reply], { content }) =>
+      void (await client.editComment(id, thread, content, reply)),
+    DELETE: async (_url, [id, , thread, , reply]) =>
+      void (await client.deleteComment(id, thread, reply)),
   };
   return async ({ method, url, body }) => {
     const address = new URL(url);
-    const [, kind, path] = address.pathname.match(/^\/(drive|v1)\/(?:v3\/files|documents)(?:\/(.*?))?(?::batchUpdate)?$/);
+    const [, kind, path] = address.pathname.match(
+      /^\/(drive|v1)\/(?:v3\/files|documents)(?:\/(.*?))?(?::batchUpdate)?$/
+    );
     const ids = path?.split('/').map(decodeURIComponent);
-    const call = !ids ? lists : kind === 'v1' ? files : ids.length > 1 ? comments : drive;
+    const call = !ids
+      ? lists
+      : kind === 'v1'
+        ? files
+        : ids.length > 1
+          ? comments
+          : drive;
     try {
-      return '200' + JSON.stringify((await call[method](address, ids, body && JSON.parse(body))) ?? {});
+      return (
+        '200' +
+        JSON.stringify(
+          (await call[method](address, ids, body && JSON.parse(body))) ?? {}
+        )
+      );
     } catch (error) {
       // What isn't an error of Google's is a connection that broke.
-      return error instanceof GoogleError ? `${STATUS[error.code] ?? 500}{}` : '';
+      return error instanceof GoogleError
+        ? `${STATUS[error.code] ?? 500}{}`
+        : '';
     }
   };
 }
@@ -112,5 +185,8 @@ export function connect(client) {
   return token;
 }
 /** The name that the original has for a trouble. */
-export const code = (name) => name.replace(/^(Trouble|Refusal)\./, '').replace(/^./, (c) => c.toLowerCase());
+export const code = (name) =>
+  name
+    .replace(/^(Trouble|Refusal)\./, '')
+    .replace(/^./, (c) => c.toLowerCase());
 export const message = (name) => googleErrors[code(name)];

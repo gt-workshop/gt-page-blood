@@ -1,8 +1,10 @@
 /**
- * Serves a site on this computer:
+ * Serves a site on this computer, gt.page at http://localhost:9463 and the docs
+ * at http://localhost:3012:
  *
- *   node serve.ts page            what `node build.ts page` made
- *   node serve.ts page --watch    builds it again after every change
+ *   node serve.ts page                what `node build.ts page` made
+ *   node serve.ts page --watch        builds it again after every change
+ *   node serve.ts docs --port 9471    at another address
  *
  * A page that is open reloads once the new build is there.
  */
@@ -14,18 +16,15 @@ import { parseArgs } from 'node:util';
 import { app, dist, root } from './build/folders.ts';
 import { Built, serve } from './serve/server.ts';
 
-const PORTS: Record<string, { watch: number; built: number }> = {
-  page: { watch: 9463, built: 9464 },
-  docs: { watch: 3012, built: 3013 },
-};
+/** The original has 9464 and 3013, so that both can run side by side. */
+const PORTS: Record<string, number> = { page: 9463, docs: 3012 };
 const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: { watch: { type: 'boolean' }, port: { type: 'string' } },
 });
 const name = positionals[0] ?? 'page';
-const ports = PORTS[name];
-if (!ports) throw new Error('Say which site: node serve.ts page or docs');
-const port = Number(values.port ?? (values.watch ? ports.watch : ports.built));
+if (!PORTS[name]) throw new Error('Say which site: node serve.ts page or docs');
+const port = Number(values.port ?? PORTS[name]);
 
 /** Builds the site in a process of its own, which starts afresh every time. */
 const build = () =>
@@ -78,6 +77,14 @@ const server = serve(
     return true;
   }
 );
+server.on('error', (error: NodeJS.ErrnoException) => {
+  if (error.code !== 'EADDRINUSE') throw error;
+  console.error(
+    `Something else answers at http://localhost:${port}/ already. ` +
+      'Stop that first, or add --port with another number.'
+  );
+  process.exit(1);
+});
 server.listen(port, 'localhost', () =>
   console.warn(`http://localhost:${port}/`)
 );

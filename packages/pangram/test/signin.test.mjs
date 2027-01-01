@@ -14,7 +14,7 @@ import {
 import { build } from '../../../tools/bloodjs/test/build.mjs';
 import { Shared, call, ourNet, theirNet } from './servers.mjs';
 import { signinReply } from './signins.mjs';
-import { USES, below, maybe, mood, odd, pick, seed } from './texts.mjs';
+import { USES, maybe, mood, odd, pick, seed } from './texts.mjs';
 
 const { fast, folder } = await build(
   `

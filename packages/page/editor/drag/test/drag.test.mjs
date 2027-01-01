@@ -42,7 +42,11 @@ function gaps(doc) {
 function pictures(c) {
   let doc = randomDocument(c);
   const { tr } = state.EditorState.create({ doc });
-  for (let i = c.below(3); i >= 0; i--) tr.insert(c.pick(gaps(tr.doc)), image.create({ src: `${i}.png`, alt: 'Hills' }));
+  for (let i = c.below(3); i >= 0; i--)
+    tr.insert(
+      c.pick(gaps(tr.doc)),
+      image.create({ src: `${i}.png`, alt: 'Hills' })
+    );
   doc = tr.doc;
   doc.check();
   const found = [];
@@ -53,7 +57,9 @@ function pictures(c) {
 function after(edit) {
   if (!edit) return null;
   const { selection, doc } = edit;
-  assert.ok(selection instanceof state.NodeSelection && selection.node.type === image);
+  assert.ok(
+    selection instanceof state.NodeSelection && selection.node.type === image
+  );
   return [doc.toJSON(), selection.from, edit.scrolledIntoView];
 }
 
@@ -62,7 +68,11 @@ runs('an image moves into another gap', 1500, (c, where) => {
   const to = c.pick(gaps(doc));
   const at = c.is(0.9) ? from : c.pick(gaps(doc));
   const edit = moveImage(state.EditorState.create({ doc }), at, to);
-  ask(['move', JSON.stringify(doc), `${at}`, `${to}`], after(edit), `${where} from ${at} to ${to} in ${JSON.stringify(doc)}`);
+  ask(
+    ['move', JSON.stringify(doc), `${at}`, `${to}`],
+    after(edit),
+    `${where} from ${at} to ${to} in ${JSON.stringify(doc)}`
+  );
 });
 
 runs('somebody drags an image', 1500, (c, where) => {
@@ -78,7 +88,12 @@ runs('somebody drags an image', 1500, (c, where) => {
     paper: layout.paper,
     window: layout.window,
     blocks: [...layout.boxes].map(([at, area]) => ({ at, area })),
-    points: over.map(({ x, y, asked: { hit } }) => ({ x, y, pos: hit?.pos, inside: inside(hit) })),
+    points: over.map(({ x, y, asked: { hit } }) => ({
+      x,
+      y,
+      pos: hit?.pos,
+      inside: inside(hit),
+    })),
   };
   const shown = over.map(({ asked, line }) => [...asked.at, line]);
   const isOver = steps.at(-1).asked;
@@ -89,7 +104,7 @@ runs('somebody drags an image', 1500, (c, where) => {
     `${where} ${JSON.stringify({ from, doc, seen })}`,
     true,
     // The last point that somebody was over may not be the one where they let go.
-    ([lines, dropped]) => [lines, isOver ? dropped : null],
+    ([lines, dropped]) => [lines, isOver ? dropped : null]
   );
 });
 

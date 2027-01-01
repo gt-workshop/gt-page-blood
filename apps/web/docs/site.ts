@@ -32,7 +32,7 @@ const LATER = [
  * page that is somewhere else corrects them.
  */
 const { VERCEL_PROJECT_PRODUCTION_URL: known } = process.env;
-const origin = known ? `https://${known}` : 'http://localhost:3013';
+const origin = known ? `https://${known}` : 'http://localhost:3012';
 
 export const site: Site = {
   blood: ['docs', 'docs.web'],

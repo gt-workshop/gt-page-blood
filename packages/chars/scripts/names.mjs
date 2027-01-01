@@ -33,4 +33,6 @@ ${lines.map((text) => `    "${text}"`).join('\n')}
 ]
 `
 );
-console.log(`${items.length} names, ${characterEntitiesLegacy.length} of them old`);
+console.log(
+  `${items.length} names, ${characterEntitiesLegacy.length} of them old`
+);
