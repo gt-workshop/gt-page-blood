@@ -93,11 +93,12 @@ function tell(steps, said) {
   const at = Number(/^step (\d+)/.exec(said)?.[1] ?? 1);
   const told = steps
     .slice(Math.max(0, at - 3), at + 1)
-    .map(({ doc, selection, key, set, mouse, points, composed }) => {
+    .map(({ doc, selection, hidden, key, set, mouse, points, composed }) => {
       const did = set ? { set } : (key ?? mouse ?? composed);
       const act = did ? JSON.stringify(did) : 'the end';
+      const unseen = hidden.length ? ` without ${JSON.stringify(hidden)}` : '';
       const found = mouse ? `\n    with ${JSON.stringify(points)}` : '';
-      return `  ${schema.nodeFromJSON(doc)}\n  ${JSON.stringify(selection)} then ${act}${found}`;
+      return `  ${schema.nodeFromJSON(doc)}${unseen}\n  ${JSON.stringify(selection)} then ${act}${found}`;
     });
   return `${said}\n${told.join('\n')}`;
 }
