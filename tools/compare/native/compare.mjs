@@ -213,7 +213,7 @@ const source = (name) =>
 const kept = await openKept(
   app.url,
   {
-    native: source('chrome') + source('read'),
+    native: source('chrome') + source('electron') + source('read'),
     heard: options.heard && source('heard'),
     ...(scale !== 2 && { scale }),
     ...(hasBars && { hasBars }),
@@ -491,7 +491,10 @@ async function report(scene, original, native, browser) {
 
 const started = performance.now();
 const room = Math.round(availableParallelism() - loadavg()[0]);
-const pages = Number(options.pages ?? Math.max(3, Math.min(8, room)));
+/** How many scenes play at a time. Programs on Linux and Windows would take the clipboard from each other. */
+const pages = Number(
+  options.pages ?? (HERE === 'mac' ? Math.max(3, Math.min(8, room)) : 1)
+);
 const tasks = [...scenes.entries()];
 async function lane() {
   // What the original shows is mostly known already, and then nobody needs a browser.

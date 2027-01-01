@@ -20,6 +20,7 @@ void blood_linux_minimize(uint64_t window) { (void)window; }
 void blood_linux_maximize(uint64_t window) { (void)window; }
 bool blood_linux_is_full(uint64_t window) { return (void)window, false; }
 void blood_linux_set_icon(uint64_t window, const void *icon, uint32_t count) { (void)window, (void)icon, (void)count; }
+void blood_linux_front(uint64_t window, const char *token) { (void)window, (void)token; }
 
 static int turns, answer;
 // Gives the answer when the window has heard the desktop so many times.
