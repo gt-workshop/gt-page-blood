@@ -1,17 +1,15 @@
 // Lets a person type, press keys and use the mouse in our view and in the original's, at random, and compares them after
 // each step: the document, what is selected, and the page.
 import { describe, test } from 'node:test';
-import { seedsOr } from '../../../../tools/bloodjs/test/seeds.mts';
+import { isGiven, seedsOr } from '../../../../tools/bloodjs/test/seeds.mts';
 import { Chance } from '../../test/random.mjs';
 import { open, start } from './browsers.mjs';
 import { bundle } from './build.mjs';
 import { Both, Broken, use } from './person.mjs';
 
-const { BROWSERS, CI, SEEDS } = process.env;
-/** Those that take the same document to the same end every time. In Safari's engine, a click or a drag now and then doesn't. */
-const STEADY = 'chrome,android,firefox';
-/** GitHub plays these in each check, and all of them at night. That takes minutes, so elsewhere it's Chrome alone. */
-const usual = CI ? (SEEDS ? `${STEADY},webkit,iphone` : STEADY) : 'chrome';
+const { BROWSERS, CI } = process.env;
+/** GitHub plays all of these in each check. That takes minutes, so elsewhere it's Chrome alone, unless SEED says what to play. */
+const usual = CI || isGiven ? 'chrome,android,firefox,webkit,iphone' : 'chrome';
 const names = (BROWSERS ?? usual).split(',');
 /** What people do everywhere, and what they only do in some browsers. Chrome alone lets a test use an input method. */
 const DEEDS =
@@ -27,6 +25,8 @@ const deedsIn = (name) =>
   process.env.DEEDS?.split(',') ?? [...DEEDS, ...(OTHERS[name] ?? [])];
 /** How many documents there are, how many at a time, and how much is done to each. */
 const [DOCUMENTS, AT_ONCE, STEPS] = [80, 4, 20];
+/** How long one may take, in milliseconds. Most take less than two seconds. */
+const LONGEST = 60_000;
 
 const script = await bundle('person.mjs');
 /** Edits one document at random. */
@@ -48,8 +48,12 @@ const PLAIN = node('doc', [
   node('blockquote', [text('paragraph', 'quote')]),
   text('code_block', 'some code'),
 ]);
+/** What the element of a block has left once the block is no longer selected, which changes nothing. */
+const withoutTraces = (text) => text.replaceAll(' class=""', '');
 /** Goes on typing before the program has what reads a pasted text. */
 async function typeEarly(browser, both, own) {
+  // The text comes before the letters in the original and after them in ours, so other blocks can get the elements of before.
+  both.plain = withoutTraces;
   await both.show({ json: PLAIN });
   const deeds = ['type', 'click', 'early', 'early'];
   await use(both, new Chance(own), deeds, STEPS);
@@ -75,8 +79,8 @@ async function typeInLines(browser, both, own) {
 }
 /** Drops something before the program has what reads it, while somebody writes, goes on or leaves. */
 async function dropEarly(browser, both, own) {
-  // Only the original selects every node that was dropped, which leaves this behind.
-  both.plain = (text) => text.replaceAll(' class=""', '');
+  // Only the original selects every node that was dropped.
+  both.plain = withoutTraces;
   await both.show({ json: PLAIN });
   const deeds = ['drop, type', 'drop, leave'];
   if (OTHERS[browser.name]?.includes('compose'))
@@ -106,7 +110,7 @@ async function editAll(browser, seeds, found, edit) {
   /** Edits a document, and gives what was wrong with it. Pages in which something was wrong aren't used again. */
   const attempt = async (own) => {
     try {
-      await edit(browser, both, own);
+      await both.inTime(edit(browser, both, own), LONGEST);
     } catch (error) {
       await both.close();
       both = await Both.open(browser, open, script);
