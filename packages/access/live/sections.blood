@@ -1,0 +1,109 @@
+/// Takes over a tree that somebody tells, and finds the things of the last one again in it.
+namespace access.live
+
+/// What is kept of such a tree: that of the window itself, or of a part of what its guest shows.
+struct Section {
+    /// The number that the guest gave it.
+    number: u32 = view.NOWHERE
+    bones: Vec<Bone> = []
+    /// The things that aren't inside of another one of this tree.
+    top: Vec<u32> = []
+    /// Its texts in their lines, where each of them is, and which part of them each node of the tree has.
+    sheets: Vec<Sheet> = []
+    corners: Vec<Corner> = []
+    parts: Vec<Part> = []
+    /// Where it begins in what the guest shows.
+    x: f64 = 0.0
+    y: f64 = 0.0
+    /// Whether the guest tells it anew right now, and whether it still has it.
+    is_told: bool = false
+    is_shown: bool = true
+}
+
+/// What has become of the things that were there.
+struct Turn {
+    /// The number of each thing that is there now: the one that it had, or a new one.
+    numbers: Vec<u32> = []
+    /// What was there before, and for each thing that is there now which of them it was, or [[view.NOWHERE]].
+    before: Vec<Entry> = []
+    was: Vec<u32> = []
+    /// The numbers of those that are gone. Others can have them from the next change on.
+    gone: Vec<u32> = []
+}
+
+/// Puts the things of a tree in the place of those that its section had. In a section of the guest the first thing is the
+/// element around all that the guest shows. The window has that one already, so it is left out.
+fn Register.turn(mut r: Register, slot: u32, t: view.Tree, move found: access.Things) -> Turn {
+    let out = Turn {}
+    let old = std.mem.take(mut r.sections[slot.to_u64()].bones)
+    let same = same_as(old, t)
+    // For each bone the thing that it was.
+    let things: Vec<u32> = [view.NOWHERE for _ in old]
+    for i in 0..old.len() {
+        if old[i].number == view.NOWHERE { continue }
+        things[i] = out.before.len().to_u32()
+        out.before.push(std.mem.replace(mut r.entries[old[i].number.to_u64()], .{}))
+    }
+    let first: u64 = if slot == 0 { 0 } else { 1 }
+    let stays: Vec<bool> = [false for _ in out.before]
+    for spot in found.spots[first..] {
+        let bone = same[spot.node.to_u64()]
+        let was = if bone == view.NOWHERE { bone } else { things[bone.to_u64()] }
+        out.was.push(was)
+        if was != view.NOWHERE { stays[was.to_u64()] = true }
+        out.numbers.push(if was == view.NOWHERE { r.new_number() } else { old[bone.to_u64()].number })
+    }
+    for i in 0..old.len() { if things[i] != view.NOWHERE && !stays[things[i].to_u64()] { out.gone.push(old[i].number) } }
+    let bones = bones_of(t, found.spots[first..], out.numbers)
+    let access.Things { all, spots, ties, .. } = found
+    let (i, top) = (0u64, Vec<u32>.new())
+    for thing in move all {
+        if i >= first { r.fill(out.numbers, t, move thing, spots[i], i - first, slot, mut top) }
+        i += 1
+    }
+    for tie in ties { r.tie(bones, tie) }
+    r.sections[slot.to_u64()].bones = move bones
+    r.sections[slot.to_u64()].top = move top
+    out
+}
+
+/// Notes the thing with the index `i`. Those that aren't inside of another one come into `top`.
+priv fn Register.fill(
+    mut r: Register, numbers: [u32], t: view.Tree, move thing: access.Thing, spot: access.Spot, i: u64, slot: u32, mut top: Vec<u32>
+) {
+    let first: u32 = if slot == 0 { 0 } else { 1 }
+    let is_top = spot.parent == view.NOWHERE || spot.parent < first
+    let parent = if is_top { view.NOWHERE } else { numbers[(spot.parent - first).to_u64()] }
+    let skips = if thing.role is .Text { skips_of(t.nodes[spot.node.to_u64()].text, thing.name) } else { [] }
+    let place = (if is_top { top.len() } else { r.children(parent).len() }).to_u32()
+    let number = numbers[i]
+    r.entries[number.to_u64()] = Entry { thing: move thing, parent, place, node: spot.node, section: slot, skips: move skips }
+    if is_top { top.push(number) } else { r.entries[parent.to_u64()].children.push(number) }
+}
+
+/// Notes what a thing has to do with another one, unless a screen reader doesn't meet that one.
+priv fn Register.tie(mut r: Register, bones: [Bone], tie: access.Tie) {
+    let (from, to) = (bones[tie.from.to_u64()].number, bones[tie.to.to_u64()].number)
+    if from != view.NOWHERE && to != view.NOWHERE { r.entries[from.to_u64()].ties.push(Tie { to, why: tie.why }) }
+}
+
+fn Register.new_number(mut r: Register) -> u32 {
+    if r.empty.try_pop() is .Some(number) { return number }
+    r.entries.push(.{})
+    r.entries.len().to_u32() - 1
+}
+
+/// The thing that an element of the window is, or [[view.NOWHERE]].
+fn Register.number_of(r: Register, node: u32) -> u32 { if node == view.NOWHERE { node } else { r.sections[0].bones[node.to_u64()].number } }
+
+/// The thing at an element of a section, or else the closest one around it.
+fn Section.thing_at(s: Section, node: u32) -> u32 {
+    if node == view.NOWHERE { return node }
+    for back in 0..=node {
+        let bone = s.bones[(node - back).to_u64()]
+        if bone.end > node && bone.number != view.NOWHERE { return bone.number }
+    }
+    view.NOWHERE
+}
+/// The same for the tree that the window showed last.
+pub fn Register.thing_at(r: Register, node: u32) -> u32 { r.sections[0].thing_at(node) }

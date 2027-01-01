@@ -1,0 +1,265 @@
+/// What somebody else shows in an element of the window, such as the editing view its document. It is told in sections, one
+/// for each of its blocks, so that a change in one of them costs as much as that one does, however many there are.
+namespace access.live
+
+/// What a guest shows now. The thing that stands for all of it is in the tree of the window, see [[access.Now]].
+pub struct Visit {
+    /// Whether nothing from before counts any more, because it shows something else now.
+    pub is_new: bool = false
+    /// Where it is in the window. Its sections are counted from the corner of that.
+    pub at: paint.Rect = paint.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    /// What is selected in it. Nothing before somebody has been there.
+    pub selection: Selection = .{}
+    /// What is in it, if that is different now.
+    pub content: Option<Content> = .None
+    /// The sections with other lines or places than before.
+    pub laid_out: Vec<LaidOut> = []
+}
+pub struct Content {
+    /// All sections in order, and those that are new or hold other things than before.
+    pub order: Vec<Standing> = []
+    pub told: Vec<Told> = []
+    /// What the window shows in it.
+    pub bars: Vec<Bar> = []
+}
+
+/// A section by its number, and where it begins.
+@derive(Copy, Eq, Show)
+pub struct Standing { pub section: u32, pub x: f64, pub y: f64 }
+
+/// What is in a section. At the top of its tree is the element around all that the guest shows, because what is inside can
+/// depend on that.
+pub struct Told { pub section: u32, pub tree: view.Tree, pub found: access.Things }
+
+/// The lines of a section and the places in it, counted from where it begins.
+pub struct LaidOut { pub section: u32, pub written: Written, pub places: Places }
+
+/// Something that the window draws for a part of the guest, such as the controls of a component in a document: the name of
+/// the [[view.Tag.Inside]] that holds it, and the node of a section in which it is told.
+@derive(Eq, Show)
+pub struct Bar { pub name: str, pub section: u32, pub node: u32 }
+
+/// What is known about the guest.
+struct Guest {
+    /// The thing that stands for all of it. Nobody finds anything of it while there is none.
+    whole: u32 = view.NOWHERE
+    at: paint.Rect = paint.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    selection: Selection = .{}
+    /// Where the register has each section, which places there are free, and the order of the sections.
+    slots: Map<u32, u32> = Map.new()
+    free: Vec<u32> = []
+    order: Vec<u32> = []
+    /// What the window draws for it, the node of each of these in the window's tree, and the things that have moved because of that.
+    bars: Vec<Bar> = []
+    drawn: Map<str, u32> = Map.new()
+    moved: Vec<Move> = []
+    /// What the window itself has in `whole`.
+    own: Vec<u32> = []
+}
+/// So many of the window's things stand in something of a section, and not where the window has them. They are the ones of its
+/// nodes from `drawn` to `end`, and the section has room for them at its own node `room`.
+@derive(Copy)
+priv struct Move { from: u32, place: u64, count: u64, slot: u32, into: u32, place_there: u64, drawn: u32, end: u32, room: u32 }
+/// Where the guest has room for something that the window draws at this node. The point is a node of the section with that place
+/// in the register.
+fn Guest.room_for(g: Guest, node: u32) -> Option<Point> {
+    let m = g.moved[g.moved.find_index({ one => one.drawn <= node && node < one.end })?]
+    .Some(Point { of: m.room, section: m.slot })
+}
+
+/// Takes over what the guest shows now. Gives the numbers of the things that are gone.
+pub fn Register.visit(mut r: Register, move v: Visit) -> Vec<u32> {
+    let Visit { is_new, at, selection, content, laid_out } = v
+    let gone: Vec<u32> = []
+    if is_new {
+        r.part()
+        gone = r.forget_guest()
+        r.join()
+    }
+    r.guest.at = at
+    r.guest.selection = selection
+    if move content is .Some(c) { gone.append_move(r.take_content(move c, is_new)) }
+    for one in move laid_out {
+        let LaidOut { section, written, places } = one
+        if r.guest.slots.lookup(section) is .Some(slot) {
+            r.write_in(slot, move written)
+            r.put_in(slot, move places)
+        }
+    }
+    for at in gone { r.empty.push(at) }
+    gone
+}
+
+priv fn Register.take_content(mut r: Register, move c: Content, is_new: bool) -> Vec<u32> {
+    let Content { order, told, bars } = c
+    r.part()
+    for one in told { if r.guest.slots.lookup(one.section) is .Some(slot) { r.sections[slot.to_u64()].is_told = true } }
+    let same = r.same_sections(order)
+    let was = r.read_between(same)
+    let gone: Vec<u32> = []
+    for one in move told { gone.append_move(r.take_section(move one)) }
+    gone.append_move(r.arrange(order))
+    let now = r.read_between(same)
+    if is_new || was != now { r.note_text(same.first, was, now) }
+    r.guest.bars = bars
+    r.join()
+    gone
+}
+
+/// How many sections at the start and at the end are still the same.
+@derive(Copy)
+priv struct Same { first: u64 = 0, last: u64 = 0 }
+priv fn Register.same_sections(r: Register, now: [Standing]) -> Same {
+    let old: view Vec<u32> = r.guest.order
+    let least = std.num.min(old.len(), now.len())
+    let out = Same {}
+    while out.first < least && r.stays(old[out.first], now[out.first]) { out.first += 1 }
+    while out.last < least - out.first && r.stays(old[old.len() - 1 - out.last], now[now.len() - 1 - out.last]) { out.last += 1 }
+    out
+}
+priv fn Register.stays(r: Register, slot: u32, now: Standing) -> bool {
+    let s: view Section = r.sections[slot.to_u64()]
+    s.number == now.section && !s.is_told
+}
+/// The text of all sections between those.
+priv fn Register.read_between(r: Register, same: Same) -> str {
+    let out = ""
+    for slot in r.guest.order[same.first..r.guest.order.len() - same.last] {
+        for at in r.sections[slot.to_u64()].top { r.read_into(at, mut out) }
+    }
+    out
+}
+
+priv fn Register.take_section(mut r: Register, move one: Told) -> Vec<u32> {
+    let Told { section, tree, found } = one
+    let slot = r.guest.slots.lookup(section) ?? r.new_slot(section)
+    let is_first = r.sections[slot.to_u64()].bones.is_empty()
+    let turn = r.turn(slot, tree, move found)
+    r.sections[slot.to_u64()].is_told = false
+    r.note(turn, is_first)
+    let Turn { gone, .. } = turn
+    gone
+}
+priv fn Register.new_slot(mut r: Register, section: u32) -> u32 {
+    let slot = r.guest.free.try_pop() ?? r.sections.len().to_u32()
+    if slot.to_u64() == r.sections.len() { r.sections.push(.{}) }
+    r.sections[slot.to_u64()].number = section
+    r.guest.slots.insert(section, slot)
+    slot
+}
+
+/// Puts the sections in this order, and forgets all others.
+priv fn Register.arrange(mut r: Register, order: [Standing]) -> Vec<u32> {
+    let before = std.mem.take(mut r.guest.order)
+    for slot in before { r.sections[slot.to_u64()].is_shown = false }
+    for one in order {
+        let slot = r.guest.slots.lookup(one.section) ?? continue
+        r.sections[slot.to_u64()].x = one.x
+        r.sections[slot.to_u64()].y = one.y
+        r.sections[slot.to_u64()].is_shown = true
+        r.guest.order.push(slot)
+    }
+    let gone: Vec<u32> = []
+    for slot in before { if !r.sections[slot.to_u64()].is_shown { gone.append_move(r.forget_section(slot)) } }
+    gone
+}
+/// Forgets a section. Gives the numbers of its things.
+priv fn Register.forget_section(mut r: Register, slot: u32) -> Vec<u32> {
+    let s = std.mem.replace(mut r.sections[slot.to_u64()], .{})
+    let gone = [bone.number for bone in s.bones if bone.number != view.NOWHERE]
+    for at in gone { r.entries[at.to_u64()] = .{} }
+    let _ = r.guest.slots.remove(s.number)
+    r.guest.free.push(slot)
+    gone
+}
+/// The same for all that the guest has told.
+fn Register.forget_guest(mut r: Register) -> Vec<u32> {
+    let gone: Vec<u32> = []
+    for slot in std.mem.take(mut r.guest.order) { gone.append_move(r.forget_section(slot)) }
+    r.guest.bars = []
+    r.guest.selection = .{}
+    gone
+}
+
+/// Puts the sections into the thing that stands for the guest, and what the window shows in that to where it belongs.
+fn Register.join(mut r: Register) {
+    let whole = r.guest.whole
+    if whole == view.NOWHERE { return }
+    r.guest.own = r.children(whole).to_vec()
+    for i in 0..r.guest.bars.len() { r.put_bar(i) }
+    let all: Vec<u32> = []
+    for slot in r.guest.order {
+        for at in r.sections[slot.to_u64()].top {
+            if r.entry(at).size is .None { r.entries[at.to_u64()].size = .Some(r.size(at)) }
+            all.push(at)
+        }
+    }
+    all.append_copy(r.guest.own)
+    r.hold(whole, move all)
+}
+/// Takes what the window draws for a part of the guest to where that is.
+priv fn Register.put_bar(mut r: Register, i: u64) {
+    let bar: view Bar = r.guest.bars[i]
+    let node = bar.node
+    let .Some(slot) = r.guest.slots.lookup(bar.section) else { return }
+    let .Some(drawn) = r.guest.drawn.lookup(bar.name) else { return }
+    let end = r.sections[0].bones[drawn.to_u64()].end
+    let .Some(first) = r.sections[0].first_in(drawn, end) else { return }
+    let (from, place) = (r.parent(first), r.entry(first).place.to_u64())
+    let mine = [at for at in r.children(from)[place..] if r.entry(at).section == 0 && r.entry(at).node < end]
+    let into = r.sections[slot.to_u64()].thing_at(node)
+    let there = r.row(slot, into)
+    let place_there = there.to_vec().find_index({ at => r.entry(at).section == slot && r.entry(at).node > node }) ?? there.len()
+    r.guest.moved.push(Move { from, place, count: mine.len(), slot, into, place_there, drawn, end, room: node })
+    r.replace_in(0, from, place, mine.len(), [])
+    r.replace_in(slot, into, place_there, 0, mine)
+}
+/// The first thing among these nodes.
+priv fn Section.first_in(s: Section, from: u32, end: u32) -> Option<u32> {
+    for i in from..end { if s.bones[i.to_u64()].number != view.NOWHERE { return .Some(s.bones[i.to_u64()].number) } }
+    .None
+}
+/// What is in a thing, or else what is at the top of a section.
+priv fn Register.row(r: Register, slot: u32, at: u32) -> [u32] {
+    if at == view.NOWHERE && slot != 0 { r.sections[slot.to_u64()].top } else { r.children(at) }
+}
+/// Puts other things in the place of some of these.
+priv fn Register.replace_in(mut r: Register, slot: u32, at: u32, place: u64, count: u64, new: [u32]) {
+    let old = r.row(slot, at)
+    let all = old[0..place].to_vec()
+    all.append_move(new.to_vec())
+    all.append_move(old[place + count..old.len()].to_vec())
+    if at == view.NOWHERE && slot != 0 { r.sections[slot.to_u64()].top = move all } else {
+        r.hold(at, move all)
+        r.forget_size(at)
+    }
+}
+/// Takes everything apart again.
+fn Register.part(mut r: Register) {
+    let whole = r.guest.whole
+    if whole == view.NOWHERE { return }
+    for slot in r.guest.order { for at in r.sections[slot.to_u64()].top { r.entries[at.to_u64()].parent = view.NOWHERE } }
+    r.hold(whole, std.mem.take(mut r.guest.own))
+    let moved = std.mem.take(mut r.guest.moved)
+    while moved.try_pop() is .Some(m) {
+        let mine = r.row(m.slot, m.into)[m.place_there..m.place_there + m.count].to_vec()
+        r.replace_in(m.slot, m.into, m.place_there, m.count, [])
+        r.replace_in(0, m.from, m.place, 0, mine)
+    }
+}
+/// Gives a thing these children, or the window for [[view.NOWHERE]].
+fn Register.hold(mut r: Register, at: u32, move children: Vec<u32>) {
+    for i in 0..children.len() {
+        r.entries[children[i].to_u64()].parent = at
+        r.entries[children[i].to_u64()].place = i.to_u32()
+    }
+    if at == view.NOWHERE { r.top = children } else { r.entries[at.to_u64()].children = children }
+}
+/// More or less can be read in something from now on.
+priv fn Register.forget_size(mut r: Register, at: u32) {
+    let up = at
+    while up != view.NOWHERE {
+        r.entries[up.to_u64()].size = .None
+        up = r.parent(up)
+    }
+}

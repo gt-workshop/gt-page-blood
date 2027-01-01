@@ -371,6 +371,18 @@ async function clickOne({ clickAt, page }, found, part, options) {
   return shown(name.replaceAll(/\s+/g, ' ').trim());
 }
 
+/**
+ * Whether the focus is where people write. Input methods do nothing elsewhere, such as in an open list, but the one of
+ * Chrome's tools would write where somebody was before. Runs in the page.
+ */
+function canWrite() {
+  const at = document.activeElement;
+  return Boolean(
+    at?.isContentEditable ||
+    at?.matches('textarea, input:not([type=range], [type=checkbox])')
+  );
+}
+
 /** A point in the text that is marked, if there is any. Runs in the page. */
 function inMarked() {
   const { isCollapsed, rangeCount } = getSelection();
@@ -586,7 +598,11 @@ export function step(dice) {
         const texts = dice.one(COMPOSED);
         return {
           name: `write ${shown(texts.join(' → '))} with an input method`,
-          act: ({ compose }) => compose(...texts),
+          async act({ page, compose }) {
+            if (!(await page.evaluate(canWrite)))
+              return 'nobody can write here';
+            await compose(...texts);
+          },
         };
       },
     ],
