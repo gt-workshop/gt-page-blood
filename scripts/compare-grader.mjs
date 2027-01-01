@@ -10,6 +10,7 @@ import { isDeepStrictEqual } from 'node:util';
 import * as original from 'gt-grader-typescript';
 import { corpus, MARKS, WORDS } from '../packages/grader/test/texts.mjs';
 import { isGiven, seedsOr } from '../tools/bloodjs/test/seeds.mts';
+import { tell } from './again.mjs';
 import { compareSlowChecks } from './compare-slow-checks.mjs';
 
 const root = resolve(import.meta.dirname, '..');
@@ -187,4 +188,11 @@ for (const seed of seeds) {
 console.log(
   `${counts.texts} texts and ${counts.sessions} sessions of ${counts.seeds} seeds: ${problems.size} differences`
 );
-process.exitCode = problems.size ? 1 : 0;
+if (problems.size) {
+  const seeds = [...new Set(problems.values())].slice(0, 2);
+  const name = 'gt-grader says what its version in TypeScript says';
+  const command = `SEED=${seeds} pnpm compare:grader`;
+  const path = 'scripts/compare-grader.mjs';
+  console.log(tell([{ name, path, line: 1, command }]));
+  process.exitCode = 1;
+}
