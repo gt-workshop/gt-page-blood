@@ -17,11 +17,13 @@ priv enum Target {
 /// Evaluates the parts of a target. They stay in their registers until the text up to `end` has run. When somebody reads
 /// it first, its key is made only once.
 priv fn target_of(mut k: Maker, t: script.syntax.Tree, node: u64, end: u64, is_read: bool) -> Target {
+    k.at = t.start(node)
     let .Member { object, property, computed, .. } = t.nodes[node] else { return .Name(node) }
     if t.nodes[object] is .Super {
         let receiver = special(mut k, .This)
         let base = super_base(mut k)
         let key = super_key(mut k, t, property, computed)
+        k.at = t.end(object)
         if is_read && key < CONSTANT {
             let made = take(mut k)
             put(mut k, .ToKey, made, key, 0)
@@ -30,11 +32,17 @@ priv fn target_of(mut k: Maker, t: script.syntax.Tree, node: u64, end: u64, is_r
         return .Super { object: receiver, key, base }
     }
     let held = evaluate_before(mut k, t, object, end)
-    if t.nodes[property] is .PrivateName { return .Private { object: held, name: evaluate(mut k, t, property), property } }
+    if t.nodes[property] is .PrivateName {
+        let name = evaluate(mut k, t, property)
+        k.at = t.end(object)
+        return .Private { object: held, name, property }
+    }
+    k.at = t.end(object)
     if !computed { return .Member { object: held, key: key_of(mut k, t, property) } }
     let known = if is_read && !is_plain_key(t, property) { NONE } else { constant_of(mut k, t, property) }
     if known != NONE { return .Item { object: held, key: known } }
     let key = evaluate_before(mut k, t, property, end)
+    k.at = t.end(object)
     if is_read {
         let made = take(mut k)
         put_all(mut k, .ToKey, made, key, held, 1)
@@ -88,16 +96,12 @@ priv fn open_register(k: Maker, t: script.syntax.Tree, node: u64) -> u32 {
 priv fn assign(mut k: Maker, t: script.syntax.Tree, op: Option<script.syntax.Op>, target: u64, value: u64) -> u32 {
     let node = without_parens(t, target)
     if t.nodes[node] is .ObjectPattern | .ArrayPattern {
-        let from = evaluate_for(mut k, t, value, node)
-        take_apart(mut k, t, node, from, false)
-        return from
+        return take_value_apart(mut k, t, node, value, false)
     }
-    let at = k.at
     let .Some(operator) = op else {
         if t.nodes[node] is .Name { return assign_variable(mut k, t, node, value, naming_key(mut k, t, target)) }
         let place = target_of(mut k, t, node, t.end(value), false)
         let from = evaluate(mut k, t, value)
-        k.at = at
         write_target(mut k, t, place, from)
         return from
     }
@@ -108,7 +112,7 @@ priv fn assign(mut k: Maker, t: script.syntax.Tree, op: Option<script.syntax.Op>
     if own != NONE {
         let before = evaluate_before(mut k, t, node, t.end(value))
         let more = evaluate_or_constant(mut k, t, value)
-        k.at = at
+        k.at = t.end(target)
         put(mut k, step_of(operator), own, before, more)
         return own
     }
@@ -116,7 +120,7 @@ priv fn assign(mut k: Maker, t: script.syntax.Tree, op: Option<script.syntax.Op>
     let held = take(mut k)
     read_target(mut k, t, place, held)
     let more = evaluate_or_constant(mut k, t, value)
-    k.at = at
+    k.at = t.end(target)
     put(mut k, step_of(operator), held, held, more)
     write_target(mut k, t, place, held)
     held
@@ -136,14 +140,13 @@ priv fn assign_maybe(
     held
 }
 priv fn assign_variable(mut k: Maker, t: script.syntax.Tree, node: u64, value: u64, name: u32) -> u32 {
+    k.at = t.start(node)
     let own = open_register(k, t, node)
     if own != NONE && is_written_last(t, value) {
         evaluate_named_to(mut k, t, value, own, name)
         return own
     }
-    let at = k.at
     let from = evaluate_named(mut k, t, value, name)
-    k.at = at
     write_name(mut k, t, node, from)
     from
 }
@@ -161,16 +164,19 @@ priv fn is_written_last(t: script.syntax.Tree, node: u64) -> bool {
 }
 
 /// `++a` and `a++`. Without a register `to`, nobody wants the value.
-priv fn update_to(mut k: Maker, t: script.syntax.Tree, op: script.syntax.Op, prefix: bool, target: u64, to: u32) -> () {
-    let node = without_parens(t, target)
+priv fn update_to(
+    mut k: Maker, t: script.syntax.Tree, node: u64, op: script.syntax.Op, prefix: bool, target: u64, to: u32
+) -> () {
+    let changed = without_parens(t, target)
     let step: Op = if op == .Increment { .Increment } else { .Decrement }
-    let own = open_register(k, t, node)
-    let place = if own != NONE { Target.Name(node) } else { target_of(mut k, t, node, 0, true) }
+    let own = open_register(k, t, changed)
+    let place = if own != NONE { Target.Name(changed) } else { target_of(mut k, t, changed, 0, true) }
     let held = own
     if own == NONE {
         held = take(mut k)
         read_target(mut k, t, place, held)
     }
+    k.at = if prefix { t.start(node) } else { t.end(target) }
     if prefix || to == NONE {
         put(mut k, step, held, held, 0)
         if to != NONE { put(mut k, .Move, to, held, 0) }
