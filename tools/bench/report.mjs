@@ -1,9 +1,12 @@
 // The limits, and the numbers of many runs in a few words.
 
-/** What counts, with its limit. They leave room for a machine in the cloud, and include the time until grading starts. */
+/**
+ * What counts, with its limit. They leave room for a machine in the cloud, and include the time until grading starts. The one
+ * with Windows has no graphics card, and some of its letters take up to 100 ms.
+ */
 const LIMITS = {
   coldStart: ['median', 2000],
-  typing: ['p95', 50],
+  typing: ['p95', process.platform === 'win32' ? 150 : 50],
   initialGrade: ['median', 500],
   regrade: ['median', 350],
   reopen: ['median', 2000],

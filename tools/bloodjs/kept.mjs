@@ -23,6 +23,7 @@ import {
 import { homedir, totalmem } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { fetchPackages } from './fetch.mjs';
 
 const cache = join(
   process.env.GT_PAGE_CACHE ?? join(homedir(), '.cache/gt-page'),
@@ -155,7 +156,9 @@ function places(compiler) {
     }),
   };
 }
-function run(compiler, args, cwd) {
+/** What the compiler says on a new computer, or when the lock file names other packages than before. */
+const MISSES_PACKAGES = /run blood pkg fetch/;
+function run(compiler, args, cwd, hasFetched = false) {
   const { error, status, signal, stdout, stderr } = spawnSync(compiler, args, {
     ...{ cwd, encoding: 'utf8', maxBuffer: 1 << 28 },
     env: isOurs(compiler)
@@ -165,6 +168,12 @@ function run(compiler, args, cwd) {
   });
   if (error) throw error;
   if (status !== 0) {
+    if (!hasFetched && MISSES_PACKAGES.test(stderr)) {
+      mkdirSync(cache, { recursive: true });
+      const isMade = () => false;
+      alone(['packages.lock'], isMade, () => fetchPackages(cwd));
+      return run(compiler, args, cwd, true);
+    }
     const what = `${args.join(' ')} ended with ${signal ?? status}`;
     const said = { status, stdout, stderr };
     throw Object.assign(new Error(`${what}\n${stdout}${stderr}`), said);

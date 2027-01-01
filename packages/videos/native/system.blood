@@ -6,8 +6,6 @@ pub extern service System {
     /// any.
     fn open(address: [u8], is_silent: u32) -> u64 = "gt_videos_open"
     fn close(film: u64) = "gt_videos_close"
-    /// Fetches the file at an address and puts it there, beside everything else.
-    fn save(address: [u8], path: [u8]) = "gt_videos_save"
     /// What it should do: run, stop, go to a time, be as loud as this, run so many times as fast, or come back from where it
     /// floats.
     fn tell(film: u64, wish: u32, amount: f64) = "gt_videos_tell"
@@ -15,8 +13,11 @@ pub extern service System {
     fn float(film: u64, x: f64, y: f64, width: f64, height: f64) = "gt_videos_float"
     /// The next thing that it has to say, with up to four numbers, or 0 when there is nothing.
     fn news(film: u64, mut out: [f64]) -> u64 = "gt_videos_news"
-    /// What it shows now, if that is new: a `CVPixelBufferRef` that it keeps until it is asked again.
-    fn picture(film: u64) -> u64 = "gt_videos_picture"
+    /// What it shows now, if that is new: a `CVPixelBufferRef` that a Mac keeps until it is asked again. The others say how wide
+    /// and how high the picture is, and [[System.read]] has to fetch it.
+    fn picture(film: u64, mut size: [u32]) -> u64 = "gt_videos_picture"
+    /// Four bytes for each pixel of that picture: red, green, blue and alpha.
+    fn read(film: u64, mut out: [u8]) = "gt_videos_read"
 }
 
 /// Where the film at an address is.
@@ -46,11 +47,15 @@ pub layer Player: videos.Player needs { Source, System } {
         }
     }
     fn close(film: u64) { System.close(film) }
-    fn save(address: str, path: str) { System.save(std.bytes.of_str(address), std.bytes.of_str(path)) }
     fn news(film: u64) -> Vec<videos.News> { heard(film) }
     fn picture(film: u64) -> Option<videos.Picture> {
-        let buffer = System.picture(film)
-        if buffer == 0 { .None } else { .Some(.Kept(buffer)) }
+        let size: [u32; 2] = [0, 0]
+        let buffer = System.picture(film, mut size)
+        if buffer == 0 { return .None }
+        if size[0] == 0 { return .Some(.Kept(buffer)) }
+        let rgba = Vec.zeroed_u8(size[0].to_u64() * size[1].to_u64() * 4)
+        System.read(film, mut rgba)
+        .Some(.Pixels { width: size[0], height: size[1], rgba: move rgba })
     }
 }
 /// All that a film has to say now.
@@ -59,7 +64,11 @@ priv fn heard(film: u64) -> Vec<videos.News> needs { System } {
     loop {
         let n: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
         out.push(match System.news(film, mut n) {
-            1 => .Ready(videos.Facts { duration: n[0], width: n[1], height: n[2], has_sound: n[3] != 0.0 })
+            1 => .Ready(videos.Facts {
+                duration: n[0], width: n[1], height: n[2], has_sound: n[3] != 0.0
+                // Only a Mac has a window for that.
+                can_float: std.os.target() is .MacOs
+            })
             2 => {
                 // While it runs, this is another time whenever somebody asks.
                 out.push(.At(n[0]))

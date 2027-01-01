@@ -1,0 +1,237 @@
+/// WebPs and PNGs that move, also broken ones. Their pictures are written as `r`, `g` and `b` for the colors and `.` for
+/// nothing, with `/` between the rows. What is expected of the broken ones is what Chrome 156 shows.
+namespace paint.native.photos
+
+/// A frame: its pixels, where it goes, how many milliseconds it stays and what becomes of it then, and whether what was there
+/// shines through.
+priv struct Drawn {
+    rows: str
+    x: u32 = 0
+    y: u32 = 0
+    stays: u32 = 50
+    after: After = .Stays
+    is_over: bool = false
+}
+priv fn pixels_drawn(rows: str) -> image.Image {
+    let pixels: Vec<u8> = []
+    for b in std.bytes.of_str(rows) {
+        match b {
+            'r' => pixels.push_bytes([255, 0, 0, 255])
+            'g' => pixels.push_bytes([0, 255, 0, 255])
+            'b' => pixels.push_bytes([0, 0, 255, 255])
+            '.' => pixels.push_bytes([0, 0, 0, 0])
+            _ => ()
+        }
+    }
+    let lines = rows.split("/")
+    image.Image { w: lines[0].len().to_u32(), h: lines.len().to_u32(), pixels }
+}
+priv fn written(p: image.Image) -> str {
+    let row = p.w.to_u64() * 4
+    std.text.join([std.text.join([color_at(p.pixels, y * row + x * 4) for x in 0..p.w.to_u64()], "") for y in 0..p.h.to_u64()], "/")
+}
+priv fn color_at(pixels: [u8], at: u64) -> str {
+    if pixels[at + 3] == 0 { "." } else if pixels[at] == 255 { "r" } else if pixels[at + 1] == 255 { "g" } else { "b" }
+}
+
+/// A PNG that is played so many times. Its first frame is what other programs show.
+priv fn png_of(w: u32, h: u32, plays: u32, frames: Vec<Drawn>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(b"\x89PNG\r\n\x1a\n")
+    let head = std.bytes.Bytes.new()
+    head.push_u32_be(w)
+    head.push_u32_be(h)
+    head.push_bytes([8, 6, 0, 0, 0])
+    add_part(mut out, b"IHDR", head.view_of())
+    let count = std.bytes.Bytes.new()
+    count.push_u32_be(frames.len().to_u32())
+    count.push_u32_be(plays)
+    add_part(mut out, b"acTL", count.view_of())
+    let number: u32 = 0
+    for f in frames {
+        let p = pixels_drawn(f.rows)
+        let how = std.bytes.Bytes.new()
+        for n in [number, p.w, p.h, f.x, f.y] { how.push_u32_be(n) }
+        how.push_u16_be(f.stays.to_u16())
+        how.push_u16_be(1000)
+        let after: u8 = match f.after {
+            .Stays => 0
+            .Goes => 1
+            .GivesBack => 2
+        }
+        how.push_bytes([after, if f.is_over { 1 } else { 0 }])
+        add_part(mut out, b"fcTL", how.view_of())
+        let data = std.bytes.Bytes.new()
+        if number > 0 { data.push_u32_be(number + 1) }
+        data.push_bytes(std.compress.deflate.deflate_zlib(rows_written(p)))
+        add_part(mut out, if number > 0 { b"fdAT" } else { b"IDAT" }, data.view_of())
+        number += if number > 0 { 2 } else { 1 }
+    }
+    add_part(mut out, b"IEND", [])
+    out.into_vec()
+}
+/// Each row as it is, after the number that says so.
+priv fn rows_written(p: image.Image) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let row = p.w.to_u64() * 4
+    for y in 0..p.h.to_u64() {
+        out.push(0)
+        out.push_bytes(p.pixels[y * row..(y + 1) * row])
+    }
+    out
+}
+
+/// A WebP that is played so many times.
+priv fn webp_of(w: u32, h: u32, plays: u16, frames: Vec<Drawn>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x12\0\0\0")
+    out.push_u24_le(w - 1)
+    out.push_u24_le(h - 1)
+    out.push_bytes(b"ANIM\x06\0\0\0\0\0\0\0")
+    out.push_u16_le(plays)
+    for f in frames {
+        let p = pixels_drawn(f.rows)
+        let still = (try image.webp_encode(p)).ok() ?? []
+        out.push_bytes(b"ANMF")
+        out.push_u32_le((still.len() + 4).to_u32())
+        for n in [f.x / 2, f.y / 2, p.w - 1, p.h - 1, f.stays] { out.push_u24_le(n) }
+        out.push_byte((if f.is_over { 0u8 } else { 2 }) | (if f.after == .Goes { 1u8 } else { 0 }))
+        out.push_bytes(still[12..still.len()])
+    }
+    with_length(out.into_vec())
+}
+/// The file with its length, as it stands in a WebP.
+priv fn with_length(move file: Vec<u8>) -> Vec<u8> {
+    let out = std.bytes.Bytes.from_vec(move file)
+    out.put_u32_le(4, (out.len() - 8).to_u32())
+    out.into_vec()
+}
+
+/// The pictures that follow each other, and up to eight of them.
+priv fn sequence(file: Vec<u8>) -> str {
+    let head = head_of(file) ?? return "broken"
+    let .Some(m) = move motion_of(file) else { return "still" }
+    let out: Vec<str> = []
+    let _ = m.go_on(file, 0.0)
+    for _ in 0..8 {
+        out.push(written(m.pixels(head.width, head.height)))
+        let .Some(at) = m.until() else { break }
+        if !m.go_on(file, at) { break }
+    }
+    std.text.join(out, " ")
+}
+
+test "a WebP and a PNG are played as often as they say, and their last frame stays" {
+    let two: Vec<Drawn> = [Drawn { rows: "r" }, Drawn { rows: "g", stays: 200 }]
+    // Other than for a GIF, 1 stands for once. And 0 is for ever.
+    assert sequence(webp_of(1, 1, 1, two)) == "r g" && sequence(png_of(1, 1, 1, two)) == "r g"
+    assert sequence(webp_of(1, 1, 3, two)) == "r g r g r g" && sequence(png_of(1, 1, 3, two)) == "r g r g r g"
+    assert sequence(webp_of(1, 1, 0, two)) == "r g r g r g r g" && sequence(png_of(1, 1, 0, two)) == "r g r g r g r g"
+}
+
+test "a frame stays, leaves a hole, or gives back what was there before" {
+    let one: Vec<Drawn> = [
+        Drawn { rows: "rrr" }
+        Drawn { rows: "g", x: 1, after: .Goes }
+        Drawn { rows: "b", x: 2, after: .GivesBack }
+        Drawn { rows: "g", after: .GivesBack }
+        Drawn { rows: "b", x: 1 }
+    ]
+    assert sequence(png_of(3, 1, 1, one)) == "rrr rgr r.b g.r rbr"
+    // Before the first one there was nothing, and a WebP can't give back anything.
+    assert sequence(png_of(2, 1, 1, [Drawn { rows: "rr", after: .GivesBack }, Drawn { rows: "g" }])) == "rr g."
+    assert sequence(webp_of(4, 1, 1, [Drawn { rows: "rrrr" }, Drawn { rows: "gg", x: 2, after: .Goes }, Drawn { rows: "b" }])) == "rrrr rrgg br.."
+    // All begins again with an empty picture.
+    assert sequence(webp_of(3, 1, 2, [Drawn { rows: "r" }, Drawn { rows: "g", x: 2 }])) == "r.. r.g r.. r.g"
+}
+test "what was there shines through a frame, or is gone" {
+    for (is_over, then) in [(true, "rgr"), (false, ".g.")] {
+        let two: Vec<Drawn> = [Drawn { rows: "rrr" }, Drawn { rows: ".g.", is_over }]
+        assert sequence(png_of(3, 1, 1, two)) == "rrr $then" && sequence(webp_of(3, 1, 1, two)) == "rrr $then"
+    }
+    // Half of a blue on red, on nothing, and on half of a red.
+    let below: Vec<u8> = [255, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 128]
+    let line = below.slice_mut(0, 12)
+    over([0, 0, 255, 128, 0, 0, 255, 128, 0, 0, 255, 128], mut line)
+    assert below == [127, 0, 128, 255, 0, 0, 255, 128, 85, 0, 170, 192]
+}
+
+/// What comes out when the file ends at each of its places, one after the other. Two that are the same count once.
+priv fn cut_off(file: Vec<u8>) -> Vec<str> {
+    let out: Vec<str> = []
+    for end in 0..file.len() + 1 {
+        let now = sequence(file[0..end].to_vec())
+        if out.is_empty() || out[out.len() - 1] != now { out.push(now) }
+    }
+    out
+}
+/// Where these letters are in a file, and how often they come before.
+priv fn place(file: Vec<u8>, name: str, before: u64) -> u64 {
+    [i for i in 0..file.len() - 3 if file[i..i + 4].eq(std.bytes.of_str(name))][before]
+}
+/// The file with another byte so many places behind these letters.
+priv fn with_byte(file: Vec<u8>, name: str, before: u64, at: u64, value: u8) -> Vec<u8> {
+    let out = file.clone()
+    out[place(file, name, before) + at] = value
+    out
+}
+
+test "a PNG that is cut off plays what is there, also the upper rows of a frame" {
+    let file = png_of(2, 2, 1, [Drawn { rows: "rr/rr" }, Drawn { rows: "gg/gg" }, Drawn { rows: "b/b", x: 1, is_over: true }])
+    assert cut_off(file) == [
+        "broken"
+        "../.."
+        "rr/.."
+        "rr/rr"
+        "rr/rr ../.."
+        "rr/rr gg/.."
+        "rr/rr gg/gg"
+        // Its first row isn't there yet, and the one before shines through it.
+        "rr/rr gg/gg gg/gg"
+        "rr/rr gg/gg gb/gg"
+        "rr/rr gg/gg gb/gb"
+    ]
+}
+test "a WebP that is cut off shows nothing" {
+    let file = webp_of(2, 2, 1, [Drawn { rows: "rr/rr" }, Drawn { rows: "gg/gg" }])
+    assert cut_off(file) == ["broken", "rr/rr gg/gg"]
+}
+test "a PNG with a mistake plays what comes before it" {
+    let three: Vec<Drawn> = [Drawn { rows: "rr" }, Drawn { rows: "gg" }, Drawn { rows: "bb" }]
+    let file = png_of(2, 1, 1, three)
+    assert sequence(file) == "rr gg bb"
+    // It can say that there are more frames, or fewer. One that says nothing about them stands still.
+    assert sequence(with_byte(file, "acTL", 0, 7, 9)) == "rr gg bb" && sequence(with_byte(file, "acTL", 0, 7, 2)) == "rr gg"
+    assert sequence(with_byte(file, "acTL", 0, 7, 0)) == "still" && sequence(with_byte(file, "acTL", 0, 0, 'b')) == "still"
+    // The number of the second frame or of its pixels, its width, how it ends, and how it is put there.
+    let places: Vec<(str, u64, u64)> = [("fcTL", 1, 7), ("fdAT", 0, 7), ("fcTL", 1, 11), ("fcTL", 1, 28), ("fcTL", 1, 29)]
+    for (name, before, at) in places { assert sequence(with_byte(file, name, before, at, 7)) == "rr" }
+    // A picture only has one size.
+    let other = std.bytes.Bytes.from_vec(file[0..place(file, "fcTL", 1) - 4].to_vec())
+    add_part(mut other, b"IHDR", [0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0])
+    other.push_bytes(file[place(file, "fcTL", 1) - 4..file.len()])
+    assert sequence(other.into_vec()) == "rr"
+    // Pixels that can't be read leave nothing to see, until all begins again.
+    let twice = png_of(2, 1, 2, three)
+    assert sequence(with_byte(twice, "fdAT", 0, 8, 0)) == "rr .. .. rr .. .."
+}
+test "a WebP with a mistake isn't shown at all" {
+    let file = webp_of(4, 1, 1, [Drawn { rows: "rrrr" }, Drawn { rows: "gg", x: 2 }, Drawn { rows: "bbbb" }])
+    assert sequence(file) == "rrrr rrgg bbbb"
+    // It says that it stands still. Its frames begin before it says how often they are played. One of them goes too far to the
+    // right, and the pixels of one don't start as they should.
+    let places: Vec<(str, u64, u64, u8)> = [("VP8X", 0, 8, 0x10), ("ANIM", 0, 0, 'x'), ("ANMF", 1, 8, 2), ("VP8L", 1, 8, 0)]
+    for (name, before, at, value) in places { assert sequence(with_byte(file, name, before, at, value)) == "broken" }
+    // Nothing is in it at all, or a frame that is 0 wide.
+    assert sequence(with_byte(webp_of(1, 1, 1, [Drawn { rows: "r" }]), "RIFF", 0, 4, 4)) == "broken"
+    let narrow = std.bytes.Bytes.from_vec(file[0..place(file, "ANMF", 1)].to_vec())
+    narrow.push_bytes(b"ANMF\x2c\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x64\0\0\0ALPH\x02\0\0\0\0\0VP8 \x0a\0\0\0\x10\0\0\x9d\x01\x2a\0\0\x01\0")
+    assert sequence(with_length(narrow.into_vec())) == "broken"
+    // What nobody knows does no harm between the frames, and neither does what comes behind the end.
+    assert sequence(with_byte(file, "ANMF", 1, 0, 'x')) == "rrrr bbbb"
+    let longer = file.clone()
+    longer.push_bytes(b"more")
+    assert sequence(longer) == "rrrr rrgg bbbb" && sequence(with_length(longer)) == "broken"
+    // It may have only some of the frames if its length says so.
+    assert sequence(with_length(file[0..place(file, "ANMF", 2)].to_vec())) == "rrrr rrgg"
+}
