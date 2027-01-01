@@ -5,10 +5,11 @@
 
 bool lines_widths(uint64_t handle, bool is_leftward, const uint8_t *text, size_t size, int32_t *steps, size_t room);
 
-// Chrome counts in 65,536ths. It cuts off what is left of a letter's own width, unless HarfBuzz has worked it out.
+// Chrome counts in 65,536ths. It cuts off what is left of a letter's own width, unless HarfBuzz has worked it out. In a damaged
+// font a width can be no number at all. C doesn't say what a plain conversion makes of that, or whether the program goes on.
 static int32_t own_step(const Face *face, double own) {
   bool is_rounded = face->is_tracked || face->zoom != 1;
-  return is_rounded ? (int32_t)lround(own * face->zoom * 65536.0) : (int32_t)((float)own * 65536.0f);
+  return (int32_t)(is_rounded ? lround(own * face->zoom * 65536.0) : lroundf(truncf((float)own * 65536.0f)));
 }
 // A space, which in some fonts is another one in numbers of equal width.
 static int32_t narrow_space(const Face *face) {
