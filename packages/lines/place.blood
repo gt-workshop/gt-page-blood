@@ -3,68 +3,65 @@ namespace lines
 
 /// Adds the line that was just filled at `top`. Gives how high it is.
 fn Layout.place(mut l: Layout, b: Breaker, mut h: Heights, room: i64, top: i64) -> i64 {
+    let rules = l.content.rules
+    let scale = rules.scale
+    let first = l.pieces.len()
+    let hang = b.hanging(l.content, room)
+    let left = line_start(rules, room - (b.x - hang))
+    // Spaces that hang over the end of a line are on its left when it is written from the right.
+    let (x, edge) = if rules.is_right_to_left { (left - hang, left) } else { (left + b.indent, left + b.indent) }
+    h.start(l.content, b.start_span, first)
+    l.add_pieces(b, mut h, x)
+    let reach = h.end(l.content, mut l.pieces)
+    if l.content.is_mixed { l.order_line(b, first, x) }
+    l.lines.push(Line {
+        from: l.content.written(b.start.at, false), to: l.content.written(b.now.at, false)
+        top: px(top, scale), height: px(reach.height(), scale), baseline: px(top + reach.over, scale)
+        left: px(edge, scale), width: px(b.x - hang - b.indent, scale)
+        first_piece: first.to_u32(), piece_count: (l.pieces.len() - first).to_u32()
+    })
+    l.starts.push(b.start.item.to_u32())
+    reach.height()
+}
+
+/// Adds the pieces of a line one after the other from `x` on, as they are written.
+priv fn Layout.add_pieces(mut l: Layout, b: Breaker, mut h: Heights, from: i64) {
     let c = l.content
     let scale = c.rules.scale
-    let first = l.pieces.len()
-    let hang = b.hanging(c, room)
-    let left = line_start(c.rules, room - (b.x - hang))
-    let x = left + b.indent
-    h.start(c, b.start_span, first)
+    let x = from
     for n in 0..b.taken.len() {
         let t = b.taken[n]
         let item = c.items[t.item]
-        let size = if b.hyphen == n.to_i64() { t.size - b.hyphen_size } else { t.size }
-        let at = Piece {
-            kind: .Text, span: item.span, from: c.written(t.from, false), to: c.written(t.to, true)
+        let has_hyphen = b.hyphen == n.to_i64()
+        let size = if has_hyphen { t.size - b.hyphen_size } else { t.size }
+        let p = Piece {
+            kind: .Text, level: item.level, span: item.span, part: item.part, from: c.written(t.from, false), to: c.written(t.to, true)
             left: px(x, scale), width: px(size, scale)
         }
         match item.kind {
-            .Open => {
-                h.open(c, item.span, l.pieces.len())
-                if t.size != 0 { h.has_text() }
-            }
-            .Close => {
-                if t.size != 0 { h.has_text() }
-                h.close(c, mut l.pieces)
-            }
-            .Text | .Tabs => if t.to > t.from {
-                h.has_text()
-                l.pieces.push(Piece { kind: if item.kind is .Tabs { .Tab } else { .Text }, ..at })
-            }
+            .Open => h.open(c, item.span, l.pieces.len())
+            .Close => h.close(c, mut l.pieces)
+            .Text => if t.to > t.from { l.pieces.push(p) }
+            .Tabs => if t.to > t.from { l.pieces.push(Piece { kind: .Tab, ..p }) }
             .Box => {
+                l.pieces.push(Piece { kind: .Box, box: item.box, ..p })
                 let box = c.boxes[item.box.to_u64()]
-                let under = units(box.below, scale)
-                let reach = Reach { over: units(box.height, scale) - under, under }
-                let piece = l.pieces.len()
-                l.pieces.push(Piece { kind: .Box, box: item.box, ..at })
-                h.add(c, box.align, reach, piece, mut l.pieces)
+                h.add(c, box.align, box_reach(box, scale), l.pieces.len() - 1, mut l.pieces)
             }
-            .Break => h.has_text()
-            .Gap | .Nothing => {}
+            .Break | .Gap | .Nothing => {}
         }
         x += size
-        if b.hyphen == n.to_i64() {
-            let to = c.written(t.to, true)
-            l.pieces.push(Piece { kind: .Hyphen, from: to, to, left: px(x, scale), width: px(b.hyphen_size, scale), ..at })
+        if has_hyphen {
+            l.pieces.push(Piece { kind: .Hyphen, from: p.to, left: px(x, scale), width: px(b.hyphen_size, scale), ..p })
             x += b.hyphen_size
         }
     }
-    while h.levels.len() > 1 { h.close(c, mut l.pieces) }
-    h.close(c, mut l.pieces)
-    let reach = h.levels[0].reach
-    l.lines.push(Line {
-        from: c.written(b.start.at, false), to: c.written(b.now.at, false)
-        top: px(top, scale), height: px(reach.height(), scale), baseline: px(top + reach.over, scale)
-        left: px(left + b.indent, scale), width: px(b.x - hang - b.indent, scale)
-        first_piece: first.to_u32(), piece_count: (l.pieces.len() - first).to_u32()
-    })
-    reach.height()
 }
 
 /// How far from the left edge a line starts that leaves `space` free.
 priv fn line_start(r: Rules, space: i64) -> i64 {
     let side = match r.align {
-        .Start | .Justify => if r.is_right_to_left { TextAlign.Right } else { TextAlign.Left }
+        .Start => if r.is_right_to_left { TextAlign.Right } else { TextAlign.Left }
         .End => if r.is_right_to_left { TextAlign.Left } else { TextAlign.Right }
         _ => r.align
     }
