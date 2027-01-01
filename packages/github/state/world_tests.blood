@@ -1,0 +1,250 @@
+/// A person with GT Page in front of a made-up GitHub. What the connection asks for happens here, one thing after another,
+/// as the page would do it.
+namespace github
+
+priv layer Around = { std.sys.Clock.Test, std.sys.Random.Live, Board, host.Secrets.Guarded, Hub.Small, Tabs }
+
+/// Settings on a disk that a test can fill.
+priv service Disk { fn fill() }
+priv layer Board: host.Settings, Disk {
+    let kept: std.sync.Mutex<Plate> = std.sync.Mutex.new(Plate {})
+    fn get(name: str) -> Option<str> { std.sync.Mutex.with(kept, |mut p: Plate| -> Option<str> { p.texts.get_cloned(name) }) }
+    fn set(name: str, text: str) fails { host.NotKept } {
+        let is_full = std.sync.Mutex.with(kept, |mut p: Plate| -> bool { p.texts.insert(name.clone(), text.clone()); p.is_full })
+        if is_full { fail host.NotKept { detail: "The disk is full" } }
+    }
+    fn remove(name: str) { std.sync.Mutex.with(kept, |mut p: Plate| -> () { let _ = p.texts.remove(name) }) }
+    fn fill() { std.sync.Mutex.with(kept, |mut p: Plate| -> () { p.is_full = true }) }
+}
+priv struct Plate { texts: Map<str, str> = Map.new(), is_full: bool = false }
+
+/// A browser that only opens pages.
+priv layer Tabs: host.Browser, host.Seen {
+    let pages: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new(no_pages())
+    fn open(url: str) fails { host.NoBrowser } { std.sync.Mutex.with(pages, |mut p: Vec<str>| -> () { p.push(url.clone()) }) }
+    fn opened() -> Vec<str> { std.sync.Mutex.with(pages, |mut p: Vec<str>| -> Vec<str> { p.clone() }) }
+    fn answers() -> Vec<host.Page> { [] }
+}
+priv fn no_pages() -> Vec<str> { [] }
+
+struct World {
+    state: State = State.start()
+    /// The library, and the document on the screen.
+    docs: Vec<library.Entry> = []
+    active: str = ""
+    has_library: bool = true
+    /// Whether another dialog is open, and whether that is about a document.
+    has_dialog: bool = false
+    is_asking: bool = false
+    /// The jobs that aren't done yet, and kinds of jobs that nobody does until the test does.
+    jobs: Vec<(u32, Job)> = []
+    held: Vec<str> = []
+    timers: Vec<Timer> = []
+    /// What else the page was asked to do.
+    asked: Vec<str> = []
+}
+priv struct Timer { name: str, at: u64, msg: Msg }
+
+priv fn kind_of(job: Job) -> str {
+    match job {
+        .Forget => "Forget", .Disconnect => "Disconnect", .Invite => "Invite", .Poll => "Poll"
+        .ListRepos(_) => "ListRepos", .ListBranches { .. } => "ListBranches", .ListFiles(_) => "ListFiles", .ListProject(_) => "ListProject"
+        .OpenFile { .. } => "OpenFile", .MakeFile { .. } => "MakeFile", .LookUp { .. } => "LookUp", .Decide { .. } => "Decide", .Resume { .. } => "Resume"
+        .Select(_) => "Select", .Import { .. } => "Import", .Save(_) => "Save", .Prepare { .. } => "Prepare", .Push { .. } => "Push", .CreatePull(_) => "CreatePull"
+        .Refresh { .. } => "Refresh", .TakeLatest { .. } => "TakeLatest", .Compare(_) => "Compare", .Commit { .. } => "Commit"
+    }
+}
+
+fn World.now(w: World) -> Now { Now { active: w.active.clone(), has_library: w.has_library, has_dialog: w.has_dialog, is_asking: w.is_asking } }
+
+/// Tells the connection something, and does at once what it asks for, apart from the jobs.
+fn World.hear(mut w: World, move msg: Msg) needs { Around, Session, library.Store } {
+    let now = w.now()
+    w.carry_out(w.state.on(move msg, w.docs, now))
+}
+/// The page does this after each of its messages.
+fn World.look(mut w: World) needs { Around, Session, library.Store } {
+    let now = w.now()
+    let asks = w.state.watch(w.docs, now)
+    if !asks.is_empty() { w.carry_out(move asks) }
+}
+priv fn World.carry_out(mut w: World, move asks: Vec<Ask>) needs { Around, Session, library.Store } {
+    for ask in move asks {
+        match move ask {
+            .Do { turn, job } => w.jobs.push((turn, job))
+            .Stop(turn) => w.jobs.retain({ j => j.0 != turn })
+            .After { name, ms, msg } => {
+                w.timers.retain({ t => t.name != name })
+                w.timers.push(Timer { name, at: std.sys.Clock.now() + ms.to_u64() * MS_NS, msg })
+            }
+            .Forget(name) => w.timers.retain({ t => t.name != name })
+            .Add(d) => {
+                keep(d)
+                w.active = d.id.clone()
+                w.docs.insert(0, library.Entry.of(d)) ?? ()
+            }
+            .Open(id) => w.active = id
+            .List(d) => w.docs.insert(0, library.Entry.of(d)) ?? ()
+            .Replace { document, .. } => {
+                keep(document)
+                for i in 0..w.docs.len() { if w.docs[i].document.id == document.id { w.docs[i].change { mut d => d = document.clone() } } }
+            }
+            .RetryLink => w.asked.push("link")
+            .Copy(text) => w.asked.push("copy $text")
+            .Warn(text) => w.asked.push("warn $text")
+            .Focus(.Row) => w.asked.push("row")
+            .Focus(.Search) => w.asked.push("search")
+            .Reveal => w.asked.push("reveal")
+        }
+    }
+    w.look()
+}
+priv const MS_NS: u64 = 1000000
+priv fn keep(d: library.Document) needs { library.Store } { library.Store.save(d) ?? () }
+
+/// Tells it something and does all the work that comes of it.
+fn World.tell(mut w: World, move msg: Msg) needs { Around, Session, library.Store } {
+    w.hear(move msg)
+    w.work()
+}
+fn World.work(mut w: World) needs { Around, Session, library.Store } {
+    loop {
+        let held = w.held.clone()
+        let at = w.jobs.find_index({ j => !held.contains(kind_of(j.1)) }) ?? break
+        let .Some((turn, job)) = w.jobs.try_remove(at) else { return }
+        w.hear(perform(turn, job))
+    }
+}
+/// Does the jobs of this kind that were held.
+fn World.let_go(mut w: World, kind: str) needs { Around, Session, library.Store } {
+    w.held.retain({ k => k != kind })
+    w.work()
+}
+/// Does a job of this kind without telling what came of it, as when that is still on its way.
+fn World.answer(mut w: World, kind: str) -> Msg needs { Around, Session, library.Store } {
+    let at = w.jobs.find_index({ j => kind_of(j.1) == kind }) ?? w.jobs.len()
+    if w.jobs.try_remove(at) is .Some((turn, job)) { perform(turn, job) } else { .Close }
+}
+fn World.has_job(w: World, kind: str) -> bool { w.jobs.any { j => kind_of(j.1) == kind } }
+
+/// Lets time pass, with all that happens meanwhile.
+fn World.wait(mut w: World, seconds: u64) needs { Around, Session, library.Store } {
+    let end = std.sys.Clock.now() + seconds * 1000 * MS_NS
+    loop {
+        let next: Option<u64> = .None
+        for i in 0..w.timers.len() {
+            let is_sooner = if next is .Some(n) { w.timers[i].at < w.timers[n].at } else { w.timers[i].at <= end }
+            if is_sooner { next = .Some(i) }
+        }
+        let timer = w.timers.try_remove(next ?? break) ?? break
+        pass_until(timer.at)
+        w.tell(timer.msg)
+    }
+    pass_until(end)
+}
+priv fn pass_until(at: u64) needs { Around } {
+    let now = std.sys.Clock.now()
+    if at > now { std.sys.Clock.TestControl.advance(std.time.nanos(at - now)) }
+}
+/// The timers that run, and in how many seconds each is over.
+fn World.running(w: World) -> Vec<(str, u64)> needs { std.sys.Clock } { [(t.name.clone(), (t.at - std.sys.Clock.now()) / 1000 / MS_NS) for t in w.timers] }
+
+/// Something happens on GitHub that isn't asked for here.
+priv fn meanwhile(change: |mut Site| -> ()) needs { Hub } {
+    let site = Hub.site()
+    change(mut site)
+    Hub.put(site)
+}
+/// Somebody else changes a file there.
+priv fn someone_writes(branch: str, path: str, text: str) needs { Hub } { meanwhile { mut s => s.repos[0].write(branch, path, text) } }
+
+// What a person does.
+
+/// A world with one repository, whose owner has entered the code already.
+fn World.with(name: str, files: [(str, str)]) -> World needs { Hub } {
+    let site = Site { is_entered: true }
+    site.add(name, files)
+    Hub.put(site)
+    World {}
+}
+fn World.go(mut w: World, action: Action) needs { Around, Session, library.Store } { w.tell(.Go(action.clone())) }
+fn World.do(mut w: World, move msg: DialogMsg) needs { Around, Session, library.Store } { w.tell(.Dialog(msg)) }
+/// Begins something that needs an account, and waits until the code was entered.
+fn World.sign_in_to(mut w: World, action: Action) needs { Around, Session, library.Store } {
+    w.go(action)
+    w.wait(5)
+}
+fn World.choose(mut w: World, value: str) needs { Around, Session, library.Store } { w.do(.Choose(Picked { value: value.clone() })) }
+/// Chooses something in a list, and gives the command.
+fn World.pick(mut w: World, value: str) needs { Around, Session, library.Store } {
+    w.choose(value)
+    w.do(.Submit)
+}
+/// Signs in and lets the edits go to a new branch of the repository, every five minutes.
+fn World.begin(mut w: World, repo: str) needs { Around, Session, library.Store } {
+    w.sign_in_to(.Open)
+    w.pick(repo)
+    w.do(.Submit)
+}
+/// Looks for a file in the tree and opens it.
+fn World.open(mut w: World, path: str) needs { Around, Session, library.Store } {
+    w.tell(.Tree(.Search(path.clone())))
+    w.tell(.Tree(.SearchKey(.Enter)))
+}
+/// A world with two files in a repository. Someone writes in the first one, and the edits go to a new branch every five
+/// minutes.
+priv fn at_work() -> World needs { Around, Session, library.Store } {
+    let w = World.with("example/manual", [("guide.md", "# Guide\n\nOne two.\n"), ("notes.md", "# Notes\n\nThree.\n")])
+    w.begin("example/manual")
+    w.pick("guide.md")
+    w
+}
+/// Writes something else in the document on the screen.
+fn World.write(mut w: World, old: str, new: str) needs { Around, Session, library.Store } {
+    for i in 0..w.docs.len() {
+        if w.docs[i].document.id != w.active { continue }
+        let content = json.parse(w.docs[i].document.content.write().replace(old, new)) ?? json.null()
+        w.docs[i].change { mut d => d.write(content.clone()) }
+    }
+    w.look()
+    w.work()
+}
+
+// What they see.
+
+fn World.code(w: World) -> SignIn { w.state.sign_in() ?? SignIn {} }
+fn World.window(w: World) -> Window { w.state.window() ?? Window { title: "" } }
+fn World.title(w: World) -> str { w.window().title }
+fn World.error(w: World) -> str { w.window().error }
+/// The choices of the list on the screen.
+fn World.rows(w: World) -> Vec<str> {
+    match w.state.dialog {
+        .Some(.Picker(p)) => [row.value.clone() for row in p.rows()]
+        .Some(.Settings(f)) => if f.branches is .Some(b) { [row.value.clone() for row in b.rows()] } else { [] }
+        _ => []
+    }
+}
+/// The row with the cursor, and what it has.
+fn World.cursor(w: World) -> (u64, str) {
+    for own in w.state.tree_rows() { if own.has_cursor { break (own.place, own.row.path.clone()) } } else { (0, "") }
+}
+/// The document on the screen, and what the bar says about it.
+fn World.page(w: World) -> library.Document { for own in w.docs { if own.document.id == w.active { break own.document.clone() } } else { blank() } }
+fn World.says(w: World) -> str { library.plain_text(w.page().content) }
+fn World.status(w: World) -> str { if w.state.saved(w.page()) is .Some(own) { own.status } else { "" } }
+
+/// What a file says on GitHub, and the last commit of each branch.
+priv fn on_github(branch: str, path: str) -> str needs { Hub } { Hub.site().repos[0].files(branch).get_cloned(path) ?? "" }
+priv fn heads() -> Vec<(str, str)> needs { Hub } { Hub.site().repos[0].branches() }
+/// How many requests changed something in a repository.
+priv fn writes() -> u64 needs { host.Asked } { host.Asked.requests().filter({ r => r.method != .Get && r.url.starts_with(API) }).len() }
+priv const PLACE_OF_FILES: str = "/contents/"
+/// The files that were read, in order.
+priv fn reads() -> Vec<str> needs { host.Asked } {
+    let out: Vec<str> = []
+    for r in host.Asked.requests() {
+        let start = (r.url.find(PLACE_OF_FILES) ?? continue) + PLACE_OF_FILES.len()
+        if r.method == .Get { out.push(urls.decode(r.url[start..r.url.find("?") ?? r.url.len()]) ?? "") }
+    }
+    out
+}
