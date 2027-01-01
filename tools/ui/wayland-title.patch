@@ -1,0 +1,338 @@
+diff --git a/ui/linux/gt_page_title.h b/ui/linux/gt_page_title.h
+new file mode 100644
+index 0000000..75e5a42
+--- /dev/null
++++ b/ui/linux/gt_page_title.h
+@@ -0,0 +1,181 @@
++// GT Page: a title with its buttons, and edges to pull, where the desktop leaves them to the program, as GNOME does under
++// Wayland. libdecor draws them the way GNOME's own programs have them. It is there on most computers with that desktop, and is
++// only loaded when it is needed: GNOME does all of this for a window of X11, so that is what the window is there, unless a
++// screen has a scale in between, such as 125 %, where such a window is soft.
++#include <dlfcn.h>
++#include <sys/syscall.h>
++
++// What is used of libdecor, as its header has it.
++struct libdecor;
++struct libdecor_frame;
++struct libdecor_state;
++struct libdecor_configuration;
++typedef struct { void (*error)(struct libdecor *, int, const char *); void (*later[10])(void); } GtDecorHears;
++typedef struct {
++    void (*configure)(struct libdecor_frame *, struct libdecor_configuration *, void *);
++    void (*close)(struct libdecor_frame *, void *);
++    void (*commit)(struct libdecor_frame *, void *);
++    void (*dismiss_popup)(struct libdecor_frame *, const char *, void *);
++    void (*later[10])(void);
++} GtFrameHears;
++enum { GT_FRAME_MAXIMIZED = 1 << 1, GT_FRAME_FULLSCREEN = 1 << 2 };
++#define GT_EACH_DECOR(f) \
++    f(new, struct libdecor *, (struct wl_display *, const GtDecorHears *)) f(unref, void, (struct libdecor *)) \
++    f(dispatch, int, (struct libdecor *, int)) \
++    f(decorate, struct libdecor_frame *, (struct libdecor *, struct wl_surface *, const GtFrameHears *, void *)) \
++    f(frame_unref, void, (struct libdecor_frame *)) f(frame_map, void, (struct libdecor_frame *)) \
++    f(frame_set_title, void, (struct libdecor_frame *, const char *)) f(frame_set_app_id, void, (struct libdecor_frame *, const char *)) \
++    f(frame_set_min_content_size, void, (struct libdecor_frame *, int, int)) \
++    f(frame_get_xdg_toplevel, struct xdg_toplevel *, (struct libdecor_frame *)) \
++    f(frame_commit, void, (struct libdecor_frame *, struct libdecor_state *, struct libdecor_configuration *)) \
++    f(state_new, struct libdecor_state *, (int, int)) f(state_free, void, (struct libdecor_state *)) \
++    f(configuration_get_content_size, bool, (struct libdecor_configuration *, struct libdecor_frame *, int *, int *)) \
++    f(configuration_get_window_state, bool, (struct libdecor_configuration *, int *))
++#define GT_DECLARE(name, result, arguments) static result (*gt_decor_##name) arguments;
++GT_EACH_DECOR(GT_DECLARE)
++
++// The system's headers only have these two for programs that ask for its extensions. The first one goes through all libraries
++// that are loaded, and the second one says which thread this is.
++typedef struct { uintptr_t at; const char *file; } GtLoaded;
++extern int dl_iterate_phdr(int (*each)(GtLoaded *, size_t, void *), void *data);
++extern long syscall(long number, ...);
++
++static bool gt_decor_load(void) {
++    static bool is_there;
++    void *library = is_there ? NULL : dlopen("libdecor-0.so.0", RTLD_NOW);
++    if (!library) return is_there;
++#define GT_LOAD(name, result, arguments) if (!(*(void **)&gt_decor_##name = dlsym(library, "libdecor_" #name))) return false;
++    GT_EACH_DECOR(GT_LOAD)
++    return is_there = true;
++}
++// Whether this is the part of libdecor that draws, such as libdecor-gtk.so. It goes on without one if none is there, or if GTK
++// refuses, as it does with GDK_BACKEND=x11, and then there would be a window without a title.
++static int gt_is_drawer(GtLoaded *one, size_t size, void *d) {
++    (void)size, (void)d;
++    const char *name = one->file ? strrchr(one->file, '/') : NULL;
++    return name && strncmp(name, "/libdecor-", 10) == 0 && name[10] != '0';
++}
++
++// How many points each screen has, which not even the scale of a desktop with scales in between says (xdg_output).
++static const struct wl_interface gt_screen;
++static const struct wl_interface *gt_for_screen[] = { &gt_screen, &wl_output_interface };
++static const struct wl_message gt_screens_asks[] = { { "destroy", "", gt_no_kinds }, { "get_xdg_output", "no", gt_for_screen } };
++static const struct wl_message gt_screen_asks[] = { { "destroy", "", gt_no_kinds } };
++static const struct wl_message gt_screen_tells[] = {
++    { "logical_position", "ii", gt_no_kinds }, { "logical_size", "ii", gt_no_kinds }, { "done", "", gt_no_kinds },
++};
++static const struct wl_interface gt_screens = { "zxdg_output_manager_v1", 1, 2, gt_screens_asks, 0, NULL };
++static const struct wl_interface gt_screen = { "zxdg_output_v1", 1, 1, gt_screen_asks, 3, gt_screen_tells };
++static void gt_screen_position(void *d, struct wl_proxy *from, int32_t x, int32_t y) { (void)d, (void)from, (void)x, (void)y; }
++static void gt_screen_size(void *longest, struct wl_proxy *from, int32_t w, int32_t h) { (void)from, *(int32_t *)longest = w > h ? w : h; }
++static void gt_screen_done(void *d, struct wl_proxy *from) { (void)d, (void)from; }
++static const struct {
++    void (*position)(void *, struct wl_proxy *, int32_t, int32_t), (*size)(void *, struct wl_proxy *, int32_t, int32_t);
++    void (*done)(void *, struct wl_proxy *);
++} gt_screen_l = { gt_screen_position, gt_screen_size, gt_screen_done };
++
++static bool gt_scale_is_between(LinuxShell *s) {
++    if (!s->screens_name) return false;
++    int32_t longest[MAX_OUTPUTS] = { 0 };
++    struct wl_proxy *all = wl_registry_bind(s->wl_reg, s->screens_name, &gt_screens, 1), *each[MAX_OUTPUTS] = { 0 };
++    for (uint32_t i = 0; all && i < s->out_n; i++) {
++        if (s->wl_out[i]) each[i] = wl_proxy_marshal_flags(all, GT_FOR_SURFACE, &gt_screen, 1, 0, NULL, s->wl_out[i]);
++        if (each[i]) wl_proxy_add_listener(each[i], (void (**)(void))&gt_screen_l, &longest[i]);
++    }
++    (void)wl_display_roundtrip(s->wl_dpy);
++    bool is_between = false;
++    for (uint32_t i = 0; i < s->out_n; i++) {
++        float pixels = (float)(s->out_w_px[i] > s->out_h_px[i] ? s->out_w_px[i] : s->out_h_px[i]);
++        float scale = longest[i] > 0 ? pixels / (float)longest[i] : 1.0f;
++        if (fabsf(scale - roundf(scale)) > 0.01f) is_between = true;
++        gt_scale_drop(&each[i]);
++    }
++    gt_scale_drop(&all);
++    return is_between;
++}
++
++static void gt_decor_error(struct libdecor *d, int number, const char *message) {
++    (void)d;
++    fprintf(stderr, "ui linux: libdecor says %s (%d)\n", message, number);
++}
++static const GtDecorHears gt_decor_hears = { .error = gt_decor_error };
++
++// Whether the window gets its title from here. GTK, which draws it, only works on the program's first thread.
++static bool gt_title_begin(LinuxShell *s) {
++    if (s->is_panel || syscall(SYS_gettid) != getpid()) return false;
++    bool has_x11 = s->needs_desk || (s->xcb && !xcb_connection_has_error(s->xcb));
++    if ((has_x11 && !gt_scale_is_between(s)) || !gt_decor_load()) return false;
++    s->decor = gt_decor_new(s->wl_dpy, &gt_decor_hears);
++    if (s->decor && !dl_iterate_phdr(gt_is_drawer, NULL)) {
++        gt_decor_unref(s->decor);
++        s->decor = NULL;
++    }
++    return s->decor != NULL;
++}
++static void gt_title_end(LinuxShell *s) {
++    if (s->decor) gt_decor_unref(s->decor);
++    s->decor = NULL;
++    s->screens_name = 0u;
++}
++// Lets it do what it has to between the turns of the window.
++static void gt_title_turn(LinuxShell *s) {
++    if (s->decor) (void)gt_decor_dispatch(s->decor, 0);
++}
++
++// Says how large the window is, without the title, and that it has heard `to`, if the desktop has asked for something.
++static void gt_frame_fit(LinuxShell *s, struct libdecor_configuration *to) {
++    struct libdecor_state *now = gt_decor_state_new(gt_side(s, s->w_pt, s->pending_w, s->shown_w), gt_side(s, s->h_pt, s->pending_h, s->shown_h));
++    gt_decor_frame_commit(s->frame, now, to);
++    gt_decor_state_free(now);
++}
++static void gt_frame_configure(struct libdecor_frame *frame, struct libdecor_configuration *to, void *d) {
++    LinuxShell *s = d;
++    s->frame = frame; // It can hear of this before the function that makes it has returned.
++    int w = 0, h = 0, states = 0;
++    bool has_size = gt_decor_configuration_get_content_size(to, frame, &w, &h);
++    s->pending_w = has_size ? w : 0;
++    s->pending_h = has_size ? h : 0;
++    (void)gt_decor_configuration_get_window_state(to, &states);
++    s->pending_full = states & GT_FRAME_FULLSCREEN;
++    s->is_maximized = states & GT_FRAME_MAXIMIZED;
++    s->xdg_top = gt_decor_frame_get_xdg_toplevel(frame);
++    wayland_take_configure(s);
++    gt_frame_fit(s, to);
++    // All of that is seen with the next picture.
++    if (s->gpu) ui_linux_request_repaint(s);
++}
++static void gt_frame_close(struct libdecor_frame *frame, void *d) { (void)frame, top_close(d, NULL); }
++// Another look of a button, for example. A picture that is on its way brings it along.
++static void gt_frame_commit(struct libdecor_frame *frame, void *d) {
++    (void)frame;
++    LinuxShell *s = d;
++    if (!s->wl_scale_pending) wl_surface_commit(s->wl_surf);
++}
++static void gt_frame_dismiss(struct libdecor_frame *frame, const char *seat, void *d) { (void)frame, (void)seat, (void)d; }
++static const GtFrameHears gt_frame_hears = {
++    .configure = gt_frame_configure, .close = gt_frame_close, .commit = gt_frame_commit, .dismiss_popup = gt_frame_dismiss,
++};
++
++static bool gt_title_create(LinuxShell *s, const char *app_id) {
++    s->frame = gt_decor_decorate(s->decor, s->wl_surf, &gt_frame_hears, s);
++    if (!s->frame) return false;
++    gt_decor_frame_set_title(s->frame, s->title);
++    gt_decor_frame_set_app_id(s->frame, app_id);
++    toplevel_min_size(s);
++    // The first time, it makes the window only after it has heard of the desktop.
++    s->xdg_top = gt_decor_frame_get_xdg_toplevel(s->frame);
++    if (s->fullscreen && s->xdg_top) xdg_toplevel_set_fullscreen(s->xdg_top, NULL);
++    gt_decor_frame_map(s->frame);
++    return true;
++}
++static void gt_title_destroy(LinuxShell *s) {
++    if (!s->frame) return;
++    gt_decor_frame_unref(s->frame);
++    s->frame = NULL;
++    s->xdg_top = NULL; // It was a part of the frame.
++}
++UI_LINUX_INTERNAL void gt_title_min_size(LinuxShell *s, int32_t w, int32_t h) {
++    gt_decor_frame_set_min_content_size(s->frame, w, h);
++    if (s->configured) gt_frame_fit(s, NULL);
++}
++UI_LINUX_INTERNAL void gt_title_say(LinuxShell *s) { gt_decor_frame_set_title(s->frame, s->title); }
+diff --git a/ui/linux/shell_linux.h b/ui/linux/shell_linux.h
+index 889a310..47de766 100644
+--- a/ui/linux/shell_linux.h
++++ b/ui/linux/shell_linux.h
+@@ -139,6 +139,10 @@ typedef struct LinuxShell {
+     struct wl_proxy      *viewporter, *viewport, *scaler, *own_scale;
+     bool                  knows_scale;
+     int32_t               shown_w, shown_h; // how large the desktop has the window, in its own points, or in pixels under X11
++    // GT Page: see gt_page_title.h. Only where the desktop leaves the title to the program.
++    struct libdecor       *decor;
++    struct libdecor_frame *frame;
++    uint32_t               screens_name;
+     struct xdg_wm_base   *xdg_base;
+     struct zxdg_decoration_manager_v1 *deco_mgr;
+     struct zxdg_toplevel_decoration_v1 *deco;
+@@ -328,6 +332,8 @@ UI_LINUX_INTERNAL float    ui_scale_of(const LinuxShell *s);
+ UI_LINUX_INTERNAL float    effective_scale(const LinuxShell *s);
+ UI_LINUX_INTERNAL void     ui_linux_wayland_gpu_dims(LinuxShell *s, float es, uint32_t *gw_out, uint32_t *gh_out, float *es_out);
+ UI_LINUX_INTERNAL bool     wayland_fit_scale(LinuxShell *s); // GT Page
++UI_LINUX_INTERNAL void     gt_title_min_size(LinuxShell *s, int32_t w, int32_t h);
++UI_LINUX_INTERNAL void     gt_title_say(LinuxShell *s);
+ UI_LINUX_INTERNAL void     resize_gpu_for_shell(LinuxShell *s);
+ UI_LINUX_INTERNAL void     set_size(LinuxShell *s, uint32_t w, uint32_t h);
+ UI_LINUX_INTERNAL void     shell_die(LinuxShell *s);
+diff --git a/ui/linux/wayland_linux.c b/ui/linux/wayland_linux.c
+index f6c0825..266e7a7 100644
+--- a/ui/linux/wayland_linux.c
++++ b/ui/linux/wayland_linux.c
+@@ -704,7 +704,8 @@ static void toplevel_min_size(LinuxShell *s) {
+     float ui_sc = ui_scale_of(s);
+     int32_t mw = s->min_w_pt > 0.0f ? (int32_t)lroundf(s->min_w_pt * ui_sc) : 0;
+     int32_t mh = s->min_h_pt > 0.0f ? (int32_t)lroundf(s->min_h_pt * ui_sc) : 0;
+-    xdg_toplevel_set_min_size(s->xdg_top, mw, mh);
++    if (s->frame) gt_title_min_size(s, mw, mh); // GT Page
++    else xdg_toplevel_set_min_size(s->xdg_top, mw, mh);
+ }
+ 
+ UI_LINUX_INTERNAL void sync_wayland_min_size(LinuxShell *s) {
+@@ -879,6 +880,7 @@ static void ptr_leave(void *d, struct wl_pointer *p, uint32_t ser, struct wl_sur
+ static void ptr_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fixed_t y) {
+     (void)p; (void)t;
+     LinuxShell *s = d;
++    if (!s->ptr_inside) return; // GT Page: over the title
+     double us = (double)ui_scale_of(s);
+     s->ptr_x = wl_fixed_to_double(x) / us;
+     s->ptr_y = wl_fixed_to_double(y) / us;
+@@ -901,6 +903,7 @@ static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t,
+     if (wayland_button_code(button, &btn)) {
+         bool pressed = state == WL_POINTER_BUTTON_STATE_PRESSED;
+         uint8_t bit = (uint8_t)(1u << btn);
++        if (!s->ptr_inside && !(s->ptr_buttons & bit)) return; // GT Page: on the title
+         if (pressed) s->ptr_buttons |= bit; else s->ptr_buttons &= (uint8_t)~bit;
+         push_point(s, pressed ? EV_DOWN : EV_UP, xkb_mods(s->xkb_st) | (btn << UI_BUTTON_SHIFT), s->ptr_x, s->ptr_y);
+     }
+@@ -922,7 +925,7 @@ static void ptr_frame(void *d, struct wl_pointer *p) {
+     s->axis_x = s->axis_y = 0.0;
+     s->axis_discrete_x = s->axis_discrete_y = 0;
+     s->axis_fine = s->axis_fingers = s->axis_stops = false;
+-    if (!moves && !ends) return;
++    if ((!moves && !ends) || !s->ptr_inside) return;
+     ui_linux_push(s, (HostEvent){
+         .kind = EV_SCROLL, .mods = xkb_mods(s->xkb_st) | flags, .a = clamp_fp16(dx), .b = clamp_fp16(dy), .t_ns = mono_ns(),
+     });
+@@ -1154,9 +1157,8 @@ static uint32_t wayland_points(const LinuxShell *s, uint32_t size) {
+ }
+ #include "gt_page_scale.h" // GT Page
+ 
+-static void surf_configure(void *d, struct xdg_surface *xs, uint32_t ser) {
+-    LinuxShell *s = d;
+-    xdg_surface_ack_configure(xs, ser);
++// GT Page: a function of its own, because a window with its own title hears of it another way.
++static void wayland_take_configure(LinuxShell *s) {
+     // Only a change is news: a configure sent before a fullscreen request repeats the old state.
+     if (s->acked_full != s->pending_full) s->fullscreen = s->acked_full = s->pending_full;
+     s->configured = true;
+@@ -1169,6 +1171,11 @@ static void surf_configure(void *d, struct xdg_surface *xs, uint32_t ser) {
+         }
+     }
+ }
++#include "gt_page_title.h" // GT Page
++static void surf_configure(void *d, struct xdg_surface *xs, uint32_t ser) {
++    xdg_surface_ack_configure(xs, ser);
++    wayland_take_configure(d);
++}
+ static const struct xdg_surface_listener surf_l = { .configure = surf_configure };
+ 
+ #if UI_LINUX_HAS_TEXT_INPUT
+@@ -1401,6 +1408,7 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
+     WaylandRegistry *state = d;
+     LinuxShell *s = state->shell;
+     if (gt_scale_bind(s, reg, name, iface)) return; // GT Page
++    if (strcmp(iface, gt_screens.name) == 0) s->screens_name = name; // GT Page: only bound if somebody asks
+     // Freeze role before s->wl_surf exists; Wayland forbids changing a surface's role.
+     if (s->is_panel && !s->wl_surf && !state->manager && strcmp(iface, zwlr_layer_shell_v1_interface.name) == 0) {
+         state->manager = wl_registry_bind(reg, name, &zwlr_layer_shell_v1_interface, ver < 4u ? ver : 4u);
+@@ -1492,6 +1500,7 @@ static void app_id_of(const char *title, char *out, size_t cap) {
+ }
+ 
+ static void destroy_toplevel(LinuxShell *s) {
++    gt_title_destroy(s); // GT Page
+     if (s->deco) { zxdg_toplevel_decoration_v1_destroy(s->deco); s->deco = NULL; }
+     if (s->xdg_top) { xdg_toplevel_destroy(s->xdg_top); s->xdg_top = NULL; }
+     if (s->xdg_surf) { xdg_surface_destroy(s->xdg_surf); s->xdg_surf = NULL; }
+@@ -1503,6 +1512,7 @@ static void destroy_toplevel(LinuxShell *s) {
+ 
+ // Gives the surface its xdg-shell window; the caller commits. On false, destroy_toplevel cleans up.
+ static bool create_toplevel(LinuxShell *s, const char *app_id) {
++    if (s->decor) return gt_title_create(s, app_id); // GT Page
+     s->xdg_surf = xdg_wm_base_get_xdg_surface(s->xdg_base, s->wl_surf);
+     if (!s->xdg_surf) return false;
+     xdg_surface_add_listener(s->xdg_surf, &surf_l, s);
+@@ -1543,7 +1553,8 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
+     }
+     destroy_toplevel(s);
+     wayland_drop_frame(s);
+-    gt_scale_end(s); // GT Page
++    gt_title_end(s); // GT Page
++    gt_scale_end(s);
+     if (s->wl_surf) { wl_surface_destroy(s->wl_surf); s->wl_surf = NULL; }
+     release_wl_keyboard(s);
+     release_wl_pointer(s);
+@@ -1590,7 +1601,10 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
+     if (wl_registry_add_listener(s->wl_reg, &reg_l, reg) < 0) { free(reg); goto fail; }
+     if (wl_display_roundtrip(s->wl_dpy) < 0 || wl_display_roundtrip(s->wl_dpy) < 0) goto fail;
+     if (!s->wl_comp || (!reg->manager && !s->xdg_base)) goto fail;
+-    if (s->needs_desk && !(s->deco_mgr && s->cur_mgr)) goto fail; // GT Page: no frame, or always the same pointer
++    // GT Page: without these, the window has no frame, or always the same pointer.
++    bool can_point = s->cur_mgr || !s->needs_desk;
++    bool has_title = can_point && (s->deco_mgr || gt_title_begin(s));
++    if (s->needs_desk && !has_title) goto fail;
+     int32_t sc = 1;
+     if (s->wl_comp_ver >= 3u) {
+         for (uint32_t i = 0; i < s->out_n; i++) if (s->out_scale[i] > sc) sc = s->out_scale[i];
+@@ -1701,6 +1715,7 @@ UI_LINUX_INTERNAL bool wayland_wait(LinuxShell *s, uint64_t host, int timeout) {
+ }
+ 
+ UI_LINUX_INTERNAL void wayland_dispatch_pending(LinuxShell *s) {
++    gt_title_turn(s); // GT Page
+     if (wl_display_dispatch_pending(s->wl_dpy) < 0 ||
+         !wl_clip_dispatch_src_pending(s) ||
+         wl_display_get_error(s->wl_dpy) != 0) shell_die(s);
+@@ -1829,7 +1844,8 @@ fail:
+ 
+ UI_LINUX_INTERNAL void wayland_set_title(LinuxShell *s) {
+     if (!s || !s->xdg_top) return;
+-    xdg_toplevel_set_title(s->xdg_top, s->title);
++    if (s->frame) gt_title_say(s); // GT Page
++    else xdg_toplevel_set_title(s->xdg_top, s->title);
+     if (s->wl_dpy && wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) shell_die(s);
+ }
+ 
