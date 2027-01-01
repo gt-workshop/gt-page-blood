@@ -75,6 +75,12 @@ const CONTEXTS = [
   '["image",null]',
 ];
 
+/** Whether what a sheet adds to a style ends up in a quote or a bracket that is open at its end. */
+function staysOpen({ cssText }) {
+  const { style } = document.createElement('i');
+  style.cssText = `${cssText}z-index: 1`;
+  return !style.zIndex;
+}
 function randomHtml(c) {
   const way = c.next();
   let html;
@@ -97,18 +103,19 @@ function randomHtml(c) {
     // A browser also takes sizes without a unit in there.
     for (const one of element.querySelectorAll('svg *, svg'))
       one.removeAttribute('style');
-    html = element.innerHTML.replace(/\u00a0|&nbsp;/g, () =>
-      c.pick([
-        '&nbsp;',
-        '<span>&nbsp;</span>',
-        '<span class="Apple-converted-space">&nbsp;</span>',
-      ])
-    );
-    // A quote or a bracket that is left open would also take in what the sheet adds.
-    if (c.is(0.3))
-      html =
-        randomSheet(c) +
-        html.replaceAll('&quot;red', 'red').replaceAll('wrap[', 'wrap');
+    const sheet = c.is(0.3) ? randomSheet(c) : '';
+    if (sheet)
+      for (const one of element.querySelectorAll('[style]'))
+        if (staysOpen(one.style)) one.removeAttribute('style');
+    html =
+      sheet +
+      element.innerHTML.replace(/\u00a0|&nbsp;/g, () =>
+        c.pick([
+          '&nbsp;',
+          '<span>&nbsp;</span>',
+          '<span class="Apple-converted-space">&nbsp;</span>',
+        ])
+      );
   }
   return c.pick(ENDS)(html);
 }

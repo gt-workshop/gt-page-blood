@@ -4,8 +4,6 @@ import { player } from './ours.mjs';
 
 /** Places can be a part of a pixel apart, because both round something else. */
 const NEAR = 0.51;
-/** How long all sessions may take. GitHub's Macs are much slower. */
-const SECONDS = process.env.CI ? 300 : 80;
 
 /** What is different between two looks at the same step, as a list of sentences. */
 export function differences(theirs, ours) {
@@ -65,7 +63,7 @@ export function nameOf(step) {
  */
 export async function compare(
   sessions,
-  { atOnce = 2, seconds = SECONDS, isKnown = () => false } = {}
+  { atOnce = 4, seconds = 160, isKnown = () => false } = {}
 ) {
   const ours = player()(sessions);
   const until = Date.now() + seconds * 1000;

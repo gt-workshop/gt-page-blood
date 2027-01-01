@@ -29,6 +29,7 @@ const EXCUSED = {
 const ON_A_MAC = [
   'packages/doc/native/',
   'packages/fields/',
+  'packages/spelling/',
   'packages/view/native/',
 ];
 const needsMac = (path) => ON_A_MAC.some((folder) => path.startsWith(folder));

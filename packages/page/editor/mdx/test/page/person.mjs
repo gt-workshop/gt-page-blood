@@ -105,11 +105,28 @@ const middle = (one) => {
   const { x, y, width, height } = one.getBoundingClientRect();
   return [x + width / 2, y + height / 2];
 };
-/** Brings a control into sight, and says where it can be pressed. */
+/**
+ * Brings a control into sight, and says where it can be pressed: in the middle, or else beside its icon. The original puts
+ * another icon into the button of a component when a press on it ends the writing of its name, and a browser sends no
+ * click when what the mouse went down on is gone. In ours the icon stays, so the menu opens.
+ */
 export function reach(only, i) {
   const one = reachable(only)[i];
   one.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  return middle(one);
+  const [x, y] = middle(one);
+  const { left, right } = one.getBoundingClientRect();
+  const isOnIcon = (x) => document.elementFromPoint(x, y)?.closest('svg');
+  return [[x, left + 3, right - 3].find((x) => !isOnIcon(x)) ?? x, y];
+}
+/** Whether somebody writes the name of a component, or what stands below it. */
+export const isNaming = () =>
+  Boolean(
+    document.activeElement?.closest('.jsx-controls :is(input, textarea)')
+  );
+/** How far the page is scrolled. */
+export const scrolled = () => scroller().scrollTop;
+export function scrollTo(top) {
+  scroller().scrollTop = top;
 }
 /** Where the toolbar's button for components is. */
 export const insert = () => middle(document.querySelector(INSERT));
