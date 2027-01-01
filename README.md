@@ -64,7 +64,7 @@ Open [localhost:9463](http://localhost:9463/) in your browser. The first start a
 | `pnpm compare:app`               | Uses [gt.page and the original](#the-original) in the same way, and says where they differ.                  |
 | `pnpm bench:app`, `bench:grader` | Measure how fast the editor and `gt-grader` are.                                                             |
 
-Before you change something, read [the working agreement](AGENTS.md) and [the guide to the Blood packages](packages/AGENTS.md).
+Before you change something, read [the working agreement](AGENTS.md) and [the guide to the Blood packages](packages/AGENTS.md). [What is open](packages/OPEN.md) lists what is missing or wrong today.
 
 ## Apps and Packages
 
