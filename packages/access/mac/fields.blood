@@ -1,14 +1,18 @@
 /// What a Mac is told about what people write in a field, and what they have selected there.
 namespace access.mac
 
-/// What something says, as the questions count it that only know numbers.
+/// What something says, as the questions count it that only know numbers. They don't count where the paragraphs of a document end.
 priv fn Window.own_words(w: Window, of: Item) -> str {
     if of is .Thing(at) && w.is(at, .Text) { return w.thing(at).name.clone() }
     w.texts().text(w.range_of(of))
 }
+/// How long its value is, which also has the ends of paragraphs.
+priv fn Window.size_of(w: Window, of: Item) -> u64 {
+    chars.units(if of is .Thing(at) && w.is_document(at) { w.texts().text_by_lines(at) } else { w.own_words(of) })
+}
 priv fn Window.holds_text(w: Window, at: u32) -> bool { w.is(at, .Text) || w.is_field(at) }
-/// Whether it is a field with a text of its own, and not the place for a document.
-fn Window.is_field(w: Window, at: u32) -> bool { w.thing(at).role.is_text_field() && w.hides_children(at) }
+/// Whether it is a field with a text of its own.
+fn Window.is_field(w: Window, at: u32) -> bool { w.thing(at).role.is_text_field() && !w.is_document(at) }
 
 /// Whether it is something that people write in, but not all of it.
 priv fn Window.is_part_of_field(w: Window, at: u32) -> bool { w.is_editable(at) && !w.thing(at).role.is_text_field() }
@@ -17,28 +21,29 @@ priv fn Window.is_part_of_field(w: Window, at: u32) -> bool { w.is_editable(at) 
 fn Window.length_answer(w: Window, at: u32, name: str) -> Value {
     let t = w.thing(at)
     if !t.role.is_text_field() { return .Nothing }
-    let count = chars.units(w.own_words(.Thing(at)))
+    let count = w.size_of(.Thing(at))
     if name == "AXNumberOfCharacters" { return .Number(count.to_f64()) }
     if t.state.is_password { .Nothing } else { .Range { from: 0, count } }
 }
 
-/// What is selected in the field that has the focus. No other one says anything.
+/// What is selected in the field or the document that has the focus. No other one says anything.
 fn Window.selection_answer(w: Window, at: u32, name: str) -> Value {
     let r = w.selected() ?? return .Nothing
-    if w.register.focus != at || r.from.thing != at { return .Nothing }
     let t = w.texts()
+    if w.register.focus != at || !t.is_in(r.from.thing, at) || !t.is_in(r.to.thing, at) { return .Nothing }
     let forward = if t.order(r.from, r.to) is .Greater { access.texts.Range { from: r.to, to: r.from } } else { r }
+    let before = t.units_before(t.seen_from(at, forward.from))
     match name {
         "AXSelectedText" => .Words(t.text(forward))
-        "AXSelectedTextRange" => .Range { from: t.units_before(forward.from), count: chars.units(t.text(forward)) }
-        _ => if r.from.at == r.to.at { .Number(line_of(w.line_starts(.Thing(at)), t.units_before(r.to)).to_f64()) } else { .NotFound }
+        "AXSelectedTextRange" => .Range { from: before, count: chars.units(t.text(forward)) }
+        _ => if r.from == r.to { .Number(line_of(w.line_starts(.Thing(at)), before).to_f64()) } else { .NotFound }
     }
 }
 
 /// Where the lines of something begin, in units of UTF-16. Chrome only counts those after a line feed, and not where a line was full.
 fn Window.line_starts(w: Window, of: Item) -> Vec<u64> {
     let .Thing(at) = of else { return [0] }
-    if !w.holds_text(at) { return [0] }
+    if !w.holds_text(at) && !w.is_document(at) { return [0] }
     let text = w.own_words(of)
     let out: Vec<u64> = [0]
     for i in 0..text.len() { if text.byte(i) == '\n' { out.push(chars.units(text[0..i + 1])) } }
@@ -59,7 +64,7 @@ priv fn Window.line_ends(w: Window, of: Item, number: f64) -> Option<(u64, u64)>
     let starts = w.line_starts(of)
     if number < 0.0 || number.to_u64() >= starts.len() { return .None }
     let i = number.to_u64()
-    .Some((starts[i], if i + 1 < starts.len() { starts[i + 1] } else { chars.units(w.own_words(of)) }))
+    .Some((starts[i], if i + 1 < starts.len() { starts[i + 1] } else { w.size_of(of) }))
 }
 
 /// Questions about places in a field or in a text that are only numbers. A text in something that people write in has no lines
@@ -77,14 +82,14 @@ fn Window.field_answer(w: Window, of: Item, name: str, numbers: [f64]) -> Value 
     if of is .Thing(at) && w.is_part_of_field(at) { return if name == "AXLineForIndex" { .NotFound } else { .Range { from: 0, count: 0 } } }
     match name {
         "AXLineForIndex" => {
-            if i < 0.0 || i >= size.to_f64() { return .NotFound }
+            if i < 0.0 || i >= w.size_of(of).to_f64() { return .NotFound }
             .Number(line_of(w.line_starts(of), i.to_u64()).to_f64())
         }
         "AXRangeForLine" => {
             let (from, to) = w.line_ends(of, i) ?? (0, 0)
             .Range { from, count: to - from }
         }
-        "AXStyleRangeForIndex" => .Range { from: 0, count: size }
+        "AXStyleRangeForIndex" => .Range { from: 0, count: w.size_of(of) }
         // Chrome doesn't know this.
         "AXRangeForIndex" => .Range { from: 0, count: 0 }
         _ => .Nothing
