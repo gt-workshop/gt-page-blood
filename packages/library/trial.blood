@@ -1,0 +1,67 @@
+/// The rules that every store has to follow. The tests of each store try them, here and in the packages that have others.
+namespace library
+
+/// Uses an empty store in every way. Gives the first rule that it breaks, or nothing, and leaves one document in it.
+pub fn try_store() -> str needs { Store, std.sys.Clock, std.sys.Random } fails { NotKept } {
+    for mistake in [try_saving()?, try_versions()?, try_removing()?] { if !mistake.is_empty() { break mistake.clone() } } else { "" }
+}
+
+/// A document with this title and text, saved at this moment.
+priv fn document_from(moment: f64, title: str, text: str) -> Document needs { std.sys.Clock, std.sys.Random } {
+    let content = page_of([block("paragraph", text)])
+    let document = new_document(title, move content)
+    document.updated_at = moment
+    document
+}
+/// The titles in the list, one after another.
+priv fn listed_titles() -> str needs { Store } fails { NotKept } { std.text.join([e.document.title.clone() for e in Store.list()?], " ") }
+
+priv fn try_saving() -> str needs { Store, std.sys.Clock, std.sys.Random } fails { NotKept } {
+    if !Store.list()?.is_empty() { return "a new store is empty" }
+    let a = Document { github_dirty: .Some(true), import_format: .Some(.Mdx), ..document_from(20.0, "a", "A “quoted” 你好 👩‍🚀\n") }
+    Store.save(a)?
+    Store.save(document_from(30.0, "b", ""))?
+    Store.save(document_from(10.0, "c", "C"))?
+    if listed_titles()? != "b a c" { return "the document that was saved last comes first" }
+    let .Some(read) = Store.read(a.id)? else { return "a document that was saved can be read" }
+    if json.encode(read) != json.encode(a) { return "a document is read as it was saved" }
+    if Store.read("other")? is .Some { return "there is nothing for another identifier" }
+    Store.save(Document { title: "d", updated_at: 40.0, ..a })?
+    if listed_titles()? != "d b c" { return "a document takes the place of the one before" }
+    for e in Store.list()? { let _ = Store.remove(e.document.id, true, .None)? }
+    ""
+}
+
+priv fn try_versions() -> str needs { Store, std.sys.Clock, std.sys.Random } fails { NotKept } {
+    let a = document_from(1.0, "a", "0")
+    let other = document_from(1.0, "other", "")
+    if !Store.versions(a.id)?.is_empty() || !Store.snapshot(a)? || !Store.snapshot(other)? { return "the first version is kept" }
+    if Store.snapshot(a)? || Store.versions(a.id)?.len() != 1 { return "a version that says the same isn't kept" }
+    for i in 1..=MOST_VERSIONS { let _ = Store.snapshot(Document { content: page_of([block("paragraph", "$i")]), ..a.clone() })? }
+    let all = Store.versions(a.id)?
+    if all.len() != MOST_VERSIONS { return "only so many versions are kept" }
+    for i in 0..all.len() {
+        if plain_text(all[i].content) != "${MOST_VERSIONS - i}" { return "the newest version comes first, and the oldest goes" }
+        if i > 0 && all[i].updated_at >= all[i - 1].updated_at { return "no two versions have the same moment" }
+    }
+    if Store.versions(other.id)?.len() != 1 { return "each document has its own versions" }
+    if !Store.list()?.is_empty() { return "a version isn't a document" }
+    Store.save(a)?
+    if Store.remove(a.id, true, .None)? != .Removed || !Store.versions(a.id)?.is_empty() { return "versions go with their document" }
+    if Store.versions(other.id)?.len() == 1 && Store.remove(other.id, true, .None)? == .Removed { "" } else { return "versions of other documents stay" }
+}
+
+priv fn try_removing() -> str needs { Store, std.sys.Clock, std.sys.Random } fails { NotKept } {
+    let blank = document_from(1.0, "", "")
+    Store.save(blank)?
+    if Store.remove(blank.id, false, .None)? != .Removed || Store.read(blank.id)? is .Some { return "a blank document goes without a question" }
+    if Store.remove(blank.id, false, .None)? != .Removed { return "a document that is gone can be deleted again" }
+    Store.save(Document { title: "a", ..blank.clone() })?
+    if Store.remove(blank.id, false, .None)? != .Changed || Store.read(blank.id)? is .None { return "a document that isn't blank stays" }
+    Store.save(blank)?
+    let _ = Store.snapshot(blank)?
+    if Store.remove(blank.id, false, .None)? != .Confirm || Store.read(blank.id)? is .None { return "a document with versions stays" }
+    let other = document_from(1.0, "other", "")
+    if Store.remove(blank.id, true, .Some(other))? != .Removed || listed_titles()? != "other" { return "another document takes the place of the last" }
+    ""
+}
