@@ -239,11 +239,53 @@ export function still({ start, seed }) {
       };
     }
 
-  // ---- The caret doesn't blink, and stays visible.
+  // ---- The browser draws a hint at a field with a wrong value by itself, outside of the page and on the real clock.
+  // The page only decides on its text, so note that, and don't let the hint be drawn.
+  let onlyChecks = false;
+  let hinted = false;
+  const fields = [
+    HTMLFormElement,
+    HTMLInputElement,
+    HTMLSelectElement,
+    HTMLTextAreaElement,
+  ];
+  for (const { prototype } of fields) {
+    const check = prototype.checkValidity;
+    prototype.checkValidity = function () {
+      onlyChecks = true;
+      try {
+        return check.call(this);
+      } finally {
+        onlyChecks = false;
+      }
+    };
+  }
+  addEventListener(
+    'invalid',
+    (event) => {
+      event.preventDefault();
+      // Only the first field of a form gets a hint, and the focus.
+      if (onlyChecks || hinted) return;
+      hinted = true;
+      real.setTimeout(() => (hinted = false));
+      const { target } = event;
+      const name = target.ariaLabel || target.labels?.[0]?.textContent;
+      window.__still.hints.push(
+        `hint at ${JSON.stringify(name)}: ${target.validationMessage}`
+      );
+      target.focus();
+    },
+    true
+  );
+
+  // ---- The caret doesn't blink, and stays visible. A tap leaves no highlight, which fades on the real clock.
   function steady() {
     const sheet = new CSSStyleSheet();
     sheet.replaceSync(
-      '*, ::before, ::after { caret-animation: manual !important }'
+      `*, ::before, ::after {
+        caret-animation: manual !important;
+        -webkit-tap-highlight-color: transparent !important;
+      }`
     );
     document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
   }
@@ -349,6 +391,6 @@ export function still({ start, seed }) {
   }
 
   Object.defineProperty(window, '__still', {
-    value: { calm, pass, time: () => start + now, copied: false },
+    value: { calm, pass, time: () => start + now, copied: false, hints: [] },
   });
 }

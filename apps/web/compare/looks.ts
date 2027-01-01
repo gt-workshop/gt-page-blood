@@ -1,5 +1,6 @@
 /** What a site's own file says about how to compare it, such as `page/looks.ts`. */
 import type { Page } from 'playwright-core';
+import type { Asked } from './answers.ts';
 
 export type Looks = {
   /** Where the original runs. */
@@ -7,6 +8,8 @@ export type Looks = {
   /** The setting that holds the choice of light or dark. */
   theme: string;
   pages: Look[];
+  /** Requests whose answers have to be the same. */
+  answers: Asked[];
 };
 
 export type Look = {

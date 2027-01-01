@@ -1,0 +1,94 @@
+/// The account on this computer. Its tokens are in `host.Secrets`, where reading them can make the system ask the person
+/// first. So `host.Settings` has beside them what the app wants to know as soon as it starts.
+namespace pangram
+
+/// The name of the tokens.
+priv const SECRET: str = "pangram"
+/// Whether there are any.
+priv const IS_THERE: str = "pangram-account"
+/// The build of the app in which documents are checked automatically. The tokens have to say so too.
+priv const BUILD: str = "pangram-automatic"
+/// What the server called GT Page last time. See [[register]].
+priv const NAME: str = "pangram-client"
+
+fn is_saved() -> bool needs { host.Settings } { host.Settings.get(IS_THERE) is .Some }
+fn automatic_build() -> Option<str> needs { host.Settings } { host.Settings.get(BUILD) }
+fn last_name() -> Option<str> needs { host.Settings } { host.Settings.get(NAME) }
+/// Remembers a name that the server gave. Without it there is a new one next time.
+fn keep_name(name: str) needs { host.Settings } { if name != DESCRIPTION { host.Settings.set(NAME, name) ?? () } }
+
+/// What a person wants to change may ask them for the keychain.
+fn read_account() -> Account needs { host.Secrets } fails { Trouble } { account_in(host.Secrets.get(SECRET) catch { host.Locked { .. } => fail .Storage })? }
+/// A check that starts by itself may not.
+fn read_quietly() -> Account needs { host.Secrets } fails { Trouble } { account_in(host.Secrets.get_quietly(SECRET) catch { host.Locked { .. } => fail .Storage })? }
+priv fn account_in(secret: Option<str>) -> Account fails { Trouble } {
+    let account = json.try_decode<Account>(secret ?? fail .Expired) ?? fail .Storage
+    if account.is_sound() { account } else { fail .Storage }
+}
+
+fn save_account(a: Account) needs { host.Secrets, host.Settings } fails { Trouble } {
+    host.Secrets.set(SECRET, json.encode(a)) catch { host.Locked { .. } => fail .Storage }
+    if is_saved() { return }
+    host.Settings.set(IS_THERE, "yes") catch { host.NotKept => {
+        host.Secrets.remove(SECRET) ?? ()
+        fail .Storage
+    } }
+}
+fn remove_account() needs { host.Secrets, host.Settings } fails { Trouble } {
+    host.Secrets.remove(SECRET) catch { host.Locked { .. } => fail .Storage }
+    host.Settings.remove(IS_THERE)
+}
+/// From now on nothing is checked by itself.
+fn stop_automatic() needs { host.Settings } { host.Settings.remove(BUILD) }
+
+/// Lets a check into the account. Nothing prints it.
+pub struct Pass { token: str }
+
+/// Opens the account for a check that starts by itself, and renews its tokens where they end soon. Nothing may stop this
+/// halfway, because the new tokens can be the only ones that are still worth something. `build` has to be the one in which
+/// the person turned the checks on. After most failures none starts by itself any more, so that nobody is asked for the
+/// keychain again and again.
+fn unlock(build: str) -> Pass needs { host.Net, host.Secrets, host.Settings, std.sys.Clock } fails { Trouble } {
+    let account = open_account(build) catch {
+        Trouble.Failed => fail .Failed
+        why => {
+            stop_automatic()
+            if why == .Expired { host.Settings.remove(IS_THERE) }
+            fail why
+        }
+    }
+    Pass { token: account.access_token }
+}
+priv fn open_account(build: str) -> Account needs { host.Net, host.Secrets, host.Settings, std.sys.Clock } fails { Trouble } {
+    let account = read_quietly()?
+    if (account.automatic ?? "") != build { fail .Access }
+    if !account.is_old() { return account }
+    let next = account.renew() catch { why => {
+        // The tokens are worth nothing any more. It doesn't matter if the system keeps them nevertheless.
+        if why == .Expired { remove_account() ?? () }
+        fail why
+    } }
+    save_account(next)?
+    next
+}
+
+/// Lets documents be checked by themselves in this build of the app, or not any more.
+fn set_automatic(on: bool, build: str) needs { host.Secrets, host.Settings } fails { Trouble } {
+    let account = read_account() catch { why => {
+        if why == .Expired { host.Settings.remove(IS_THERE) }
+        fail why
+    } }
+    account.automatic = if on { .Some(build.clone()) } else { .None }
+    save_account(account)?
+    if on { host.Settings.set(BUILD, build) catch { host.NotKept => fail .Storage } } else { stop_automatic() }
+}
+
+/// Removes the account from this computer, and then ends the session at the server. It fails with `.Logout` when only the
+/// second didn't work.
+fn sign_out() needs { host.Net, host.Secrets, host.Settings } fails { Trouble } {
+    if !is_saved() { return }
+    let account = try read_account()
+    stop_automatic()
+    remove_account()?
+    if account is .Ok(a) { a.revoke()? } else { fail .Logout }
+}

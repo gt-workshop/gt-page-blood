@@ -1,0 +1,58 @@
+/// Documents that are only kept in memory, for tests.
+namespace library
+
+/// Keeps these documents as long as the `provide`.
+///
+/// ```blood
+/// provide { library.Store.Brief([library.blank_document()]) } { assert library.Store.list()?.len() == 1 }
+/// ```
+pub layer Store.Brief(move documents: Vec<Document>): Store needs { std.sys.Clock } {
+    let shelf: std.sync.Mutex<Shelf> = new_shelf(move documents)
+    fn list() -> Vec<Entry> fails { NotKept } { std.sync.Mutex.with(shelf, |mut s: Shelf| -> Vec<Entry> { s.entries() }) }
+    fn read(id: str) -> Option<Document> fails { NotKept } { std.sync.Mutex.with(shelf, |mut s: Shelf| -> Option<Document> { s.documents.get_cloned(id) }) }
+    fn save(document: Document) fails { NotKept } { std.sync.Mutex.with(shelf, |mut s: Shelf| -> () { s.put(document) }) }
+    fn remove(id: str, is_confirmed: bool, other: Option<Document>) -> Removal fails { NotKept } {
+        std.sync.Mutex.with(shelf, |mut s: Shelf| -> Removal { s.remove(id, is_confirmed, other) })
+    }
+    fn versions(id: str) -> Vec<Document> fails { NotKept } { std.sync.Mutex.with(shelf, |mut s: Shelf| -> Vec<Document> { s.versions_of(id) }) }
+    fn snapshot(document: Document) -> bool fails { NotKept } {
+        std.sync.Mutex.with(shelf, |mut s: Shelf| -> bool { s.snapshot(document) })
+    }
+}
+
+/// The documents by their identifiers, and the versions of each, the newest first.
+priv struct Shelf { documents: Map<str, Document> = Map.new<str, Document>(), versions: Map<str, Vec<Document>> = Map.new<str, Vec<Document>>() }
+priv fn new_shelf(move documents: Vec<Document>) -> std.sync.Mutex<Shelf> {
+    let s = Shelf {}
+    for document in documents { s.put(document) }
+    std.sync.Mutex.new(move s)
+}
+
+priv fn Shelf.put(mut s: Shelf, document: Document) { s.documents.insert(document.id.clone(), document.clone()) }
+priv fn Shelf.entries(s: Shelf) -> Vec<Entry> {
+    let ids = s.documents.keys()
+    ids.sort()
+    let out: Vec<Entry> = []
+    for id in ids { if s.documents.get_cloned(id) is .Some(document) { out.push(Entry.of(move document)) } }
+    sort_by_moment(mut out)
+    out
+}
+priv fn Shelf.versions_of(s: Shelf, id: str) -> Vec<Document> { s.versions.get_cloned(id) ?? [] }
+priv fn Shelf.remove(mut s: Shelf, id: str, is_confirmed: bool, other: Option<Document>) -> Removal {
+    let answer = if is_confirmed { .Removed } else { Removal.unconfirmed(s.documents.get_cloned(id), !s.versions_of(id).is_empty()) }
+    if answer == .Removed {
+        let _ = s.versions.remove(id)
+        if other is .Some(document) { s.put(document) }
+        let _ = s.documents.remove(id)
+    }
+    answer
+}
+priv fn Shelf.snapshot(mut s: Shelf, document: Document) -> bool needs { std.sys.Clock } {
+    let all = s.versions_of(document.id)
+    if !all.is_empty() && is_same_draft(all[0], document) { return false }
+    let moment = version_moment(if all.is_empty() { .None } else { .Some(all[0].updated_at) })
+    all.insert(0, Document { updated_at: moment, ..document.clone() }) ?? return false
+    all.truncate(MOST_VERSIONS)
+    s.versions.insert(document.id.clone(), move all)
+    true
+}

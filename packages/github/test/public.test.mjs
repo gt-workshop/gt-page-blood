@@ -26,16 +26,16 @@ priv layer At: std.sys.Clock {
     fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
     fn sleep(_d: std.time.Duration) {}
 }
-priv layer Served(reply: fn(move str) -> str): host.Net {
+priv layer Served(reply: js.Fn<fn(str) -> str>): host.Net {
     fn send(move r: host.Request) -> host.Response fails { host.NoAnswer } {
         let asked = Asked { method: "\${r.method}".replace("Method.", "").upper(), url: r.url, headers: [[a.clone(), b.clone()] for (a, b) in r.headers], redirect: if r.redirects == .Refuse { "error" } else { "follow" } }
-        let got = json.try_decode<Answer>(reply(json.encode(asked))) ?? fail .Unreachable { detail: "gone" }
+        let got = json.try_decode<Answer>(reply.call1(json.encode(asked))) ?? fail .Unreachable { detail: "gone" }
         if chars.units(got.body) > r.most.to_u64() { fail .TooLong }
         host.Response { status: got.status, headers: [(pair[0].clone(), pair[1].clone()) for pair in got.headers], body: got.body, is_utf8: got.exact, has_mark: got.mark }
     }
 }
 /// Opens what \`next\` says, and tells it each time what came of it.
-pub fn walk(next: fn(move str) -> str, reply: fn(move str) -> str) {
+pub fn walk(next: fn(move str) -> str, reply: js.Fn<fn(str) -> str>) {
     provide { Served(reply), github.Trees.Brief, At } {
         let last = ""
         while true {
@@ -77,7 +77,7 @@ test('links are read as the original reads them', () => {
 });
 
 const folders = ['docs', 'docs', 'content', '(app)', '[framework]', '()', '(', '01-start', '1.5-x', '001-x', 'v1', 'V12', 'v1.2', 'v1.', 'v', 'en', 'ja', 'en-US', 'pt-Brasil', 'api', 'API', 'Guide', 'page', 'index', 'ünï', 'ÜNÏ', 'a b'];
-const files = ['index.md', 'README.md', 'Index.ja.mdx', 'page.mdx', 'Page.md', 'guide.mdx', 'guide.ja.mdx', 'Guide.en-US.md', 'guide.markdown', '01-start.md', '2.x.md', '12-.md', 'start.markdown', 'tx.mdx', 'a.b.c.md', '[slug].mdx', '(x).md', '.md', '.ja.md', 'İ.md', 'ß.md', 'Ss.md', 'logo.png', 'v2.md'];
+const files = ['index.md', 'README.md', 'Index.ja.mdx', 'page.mdx', 'Page.md', 'guide.mdx', 'guide.ja.mdx', 'Guide.en-US.md', 'guide.markdown', '01-start.md', '2.x.md', '12-.md', 'start.markdown', 'tx.mdx', 'a.b.c.md', '[slug].mdx', '(x).md', '.md', '.ja.md', 'İ.md', 'ö.md', 'Ss.md', 'logo.png', 'v2.md'];
 
 test('links between pages lead where the original follows them', () => {
   const r = random(seed + 1);

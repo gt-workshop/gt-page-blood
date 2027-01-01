@@ -1,0 +1,283 @@
+/// Code that is loaded when it runs: the blocks of `js.later`. Lowering leaves each as a function under a `Later`. Once
+/// every definition is lowered it is known which of them a page needs from the start. What else is in their namespaces
+/// gets a module of its own, `a/b-later.js`, and each block `import()`s what it uses of modules that are not there yet.
+namespace blood.js
+
+pub fn is_later(name: str) -> bool { name == "js.later" || name == "js.try_later" }
+
+/// A call of `js.later`, with the block taken from the steps before it.
+priv fn lower_later(mut c: Low, m: Member, g: Body, name: str, block: blood.cfg.Arg, mut out: Vec<Js>) -> Js fails { Refused } {
+    let .Temp { temp } = block else { fail elsewhere(name) }
+    if closure_of(g, block) is .None { fail elsewhere(name) }
+    let v = temp_var(g, temp)
+    let k = for back in 0..out.len() { let k = out.len() - 1 - back; if out[k].op is .Set && out[k].id == v { break k } } else { fail elsewhere(name) }
+    let kids: Vec<Js> = [cut(mut out, k).kids[0].clone()]
+    if c.signal is .Some(s) { kids.push(js_var(s)) }
+    Js { op: .Later, text: name.clone(), fixed: given_pause(c, m, g, block) is .Waits, kids }
+}
+priv fn elsewhere(name: str) -> Refused { Refused { text: "gives `$name` a function that is not written there, so nothing says what to load; write the block in the call: `$name { => markdown.parse(text) }`" } }
+
+priv fn has_later(n: Js) -> bool { n.op is .Later || n.kids.any { k => has_later(k) } }
+
+// What code names: a definition, or what it takes from an npm module, as the module and the export on a line each.
+
+priv fn asked_name(n: Js) -> Option<str> {
+    match n.op {
+        .Def => .Some(n.text.clone())
+        .Import => .Some(n.text[0..std.text.find_from(n.text, ".", (std.text.find(n.text, "\n") ?? 0) + 1) ?? n.text.len()].clone())
+        _ => .None
+    }
+}
+/// What `n` needs from the start, which is all but its blocks.
+priv fn named_now(n: Js, mut out: Set<str>) {
+    if n.op is .Later { return }
+    if asked_name(n) is .Some(x) { let _ = out.insert(x) }
+    for k in n.kids { named_now(k, mut out) }
+}
+/// What the blocks in `n` name.
+priv fn named_later(n: Js, inside: bool, mut out: Set<str>) {
+    if inside && asked_name(n) is .Some(x) { let _ = out.insert(x) }
+    for k in n.kids { named_later(k, inside || n.op is .Later, mut out) }
+}
+/// What code loads.
+priv fn loads_in(n: Js, mut out: Set<str>) {
+    if n.op is .Load { for x in n.text.split("\t") { let _ = out.insert(x.clone()) } }
+    for k in n.kids { loads_in(k, mut out) }
+}
+
+/// Moves definitions that only blocks lead to away from those that a page needs from the start. What the entry exports
+/// stays where it is.
+priv fn part_late(exported: Vec<str>, mut items: Vec<Item>) {
+    let uses = Map.new<str, Vec<str>>()
+    let asked = Set.new<str>()
+    for it in items {
+        let now = Set.new<str>()
+        named_now(it.code, mut now)
+        uses.insert(it.name.clone(), [x.clone() for x in now.items_view()])
+        named_later(it.code, false, mut asked)
+    }
+    // An export that blocks lead to is there for them, unless nothing else would be left.
+    let late = used_by([x.clone() for x in asked.items_view()], uses)
+    let first = [x.clone() for x in exported if !late.contains(x)]
+    let early = used_by(if first.len() > 0 { first } else { exported.clone() }, uses)
+    let stays = Set.new<str>()
+    for x in exported { let _ = stays.insert(x.clone()) }
+    let full = Set.new<str>()
+    for it in items { if early.contains(it.name) { let _ = full.insert(it.ns.clone()) } }
+    for it in mut items { if full.contains(it.ns) && !early.contains(it.name) && !stays.contains(it.name) { it.ns = "${it.ns}$APART" } }
+}
+/// No namespace has a hyphen in its name.
+priv const APART: str = "-later"
+
+/// Which modules need which, by namespace, and for an npm module by its name and a line break.
+priv struct Modules {
+    /// The module of each definition, and its name there.
+    homes: Map<str, (str, str)>
+    /// The modules that each one imports.
+    imports: Map<str, Vec<str>>
+    /// What each one names of others, and the definition that does.
+    users: Map<str, Vec<(str, str)>>
+    /// The modules that are there whenever the code of this one runs.
+    there: Map<str, Set<str>>
+}
+priv fn Modules.home(all: Modules, name: str) -> Option<str> {
+    if name.contains("\n") { return .Some("${name.split("\n")[0]}\n") }
+    if all.homes.lookup(name) is .Some((module, _)) { .Some(module) } else { .None }
+}
+priv fn modules_of(items: Vec<Item>) -> Modules {
+    let all = Modules { homes: Map.new(), imports: Map.new(), users: Map.new(), there: Map.new() }
+    for it in items { all.homes.insert(it.name.clone(), (it.ns.clone(), it.js.clone())) }
+    let late = Map.new<str, Vec<str>>()
+    let seen = Set.new<(str, str)>()
+    for it in items {
+        let now = Set.new<str>()
+        named_now(it.code, mut now)
+        for x in now.items_view() {
+            let to = all.home(x) ?? continue
+            if to == it.ns { continue }
+            all.users.push_entry(it.ns.clone(), (x.clone(), it.name.clone()))
+            if seen.insert((it.ns.clone(), to.clone())) { all.imports.push_entry(it.ns.clone(), to) }
+        }
+        let later = Set.new<str>()
+        named_later(it.code, false, mut later)
+        for x in later.items_view() { if all.home(x) is .Some(to) && to != it.ns { late.push_entry(it.ns.clone(), to) } }
+    }
+    find_there(mut all, items, late)
+    all
+}
+/// A page starts with a module that no other leads to. Whoever loads a module later has what was there for it, and all
+/// that the module imports. Where several do, only what each of them has is certain.
+priv fn find_there(mut all: Modules, items: Vec<Item>, late: Map<str, Vec<str>>) {
+    let both = Map.new<str, Vec<str>>()
+    for (from, to) in all.imports.entries() { both.insert(from.clone(), to.clone()) }
+    for (from, to) in late.entries() { for x in to { both.push_entry(from.clone(), x.clone()) } }
+    let reach = Map.new<str, Set<str>>()
+    for it in items { if !reach.contains(it.ns) { reach.insert(it.ns.clone(), used_by([it.ns.clone()], both)) } }
+    let work: Vec<(str, Set<str>)> = []
+    for (at, own) in reach.entries() {
+        // One of several that lead to each other can be the first.
+        let inner = for (other, far) in reach.entries() { if far.contains(at) && !own.contains(other) { break true } } else { false }
+        if !inner { work.push((at.clone(), used_by([at.clone()], all.imports))) }
+    }
+    while work.try_pop() is .Some((module, with)) {
+        for at in used_by([module.clone()], all.imports).items_view() {
+            let now = with.clone()
+            if all.there.get_view(at) is .Some(old) {
+                now.retain { x => old.contains(x) }
+                if now.len() == old.len() { continue }
+            }
+            all.there.insert(at.clone(), now.clone())
+            let next = late.lookup(at) ?? []
+            for to in next {
+                let more = now.clone()
+                for x in used_by([to.clone()], all.imports).items_view() { let _ = more.insert(x.clone()) }
+                work.push((to.clone(), more))
+            }
+        }
+    }
+}
+
+/// Finishes the definitions that have such blocks, in a program that exports these definitions.
+priv fn load_later(exported: Vec<str>, mut items: Vec<Item>, fast: bool, mut out: Output) {
+    if !(items.any { it => has_later(it.code) }) { return }
+    part_late(exported, mut items)
+    let all = modules_of(items)
+    for i in 0..items.len() {
+        if !has_later(items[i].code) { continue }
+        let it = items[i].clone()
+        let l = Loading { all, it: it.name.clone(), there: all.there.lookup(it.ns) ?? used_by([it.ns.clone()], all.imports) }
+        try {
+            load_blocks(mut it.code, mut it.vars, exported, mut l)?
+            finish_tidied(mut it.code, mut it.vars, fast)?
+        } catch { Refused { text } => out.refused.push(Refusal { name: it.name.clone(), path: it.path.clone(), line: it.line, text, user: "" }) }
+        out.notes.append_cloned(l.notes)
+        items[i] = it
+    }
+}
+
+/// The blocks of one definition. `there` are the modules it finds when it runs.
+priv struct Loading { all: view Modules, it: str, there: Set<str>, notes: Vec<str> = [] }
+/// Makes each block load what it names of modules that are not there.
+priv fn load_blocks(mut n: Js, mut vars: Vec<Var>, exported: Vec<str>, mut l: Loading) fails { Refused } {
+    if n.op is .Later { load_block(mut n, mut vars, exported, mut l)? }
+    for k in mut n.kids { load_blocks(mut k, mut vars, exported, mut l)? }
+}
+priv fn load_block(mut n: Js, mut vars: Vec<Var>, exported: Vec<str>, mut l: Loading) fails { Refused } {
+    let names = Set.new<str>()
+    named_now(n.kids[0], mut names)
+    let known = [x.clone() for x in names.items_view() if l.all.home(x).is_some()]
+    if known.len() == 0 && only_calls_given(n.kids[0]) { fail elsewhere(n.text) }
+    if known.len() == 0 { fail Refused { text: "has a block of `${n.text}` that uses nothing of another namespace, so there is nothing to load; move what it should load out of the block, to a function" } }
+    let wanted = [x.clone() for x in known if l.all.home(x) is .Some(home) && !l.there.contains(home)]
+    let signal: Option<Js> = if n.kids.len() == 2 { .Some(n.kids[1].clone()) } else { .None }
+    let f = as_function(std.mem.take(mut n.kids[0]), signal)
+    // The block may take the signal of the task that runs it, which is this one.
+    if f.kids[0].kids.len() > 0 {
+        let own = f.kids[0].kids[0].id
+        f.kids[0].kids = []
+        if signal is .Some(s) { rename(mut f.kids[1], own, s.id) } else { never_stops(mut f.kids[1], own) }
+    }
+    // Calling the one thing it loads: `(await import("./markdown.js")).parse(text)`.
+    if wanted.len() == 1 && signal is .None && step_count(f.kids[1]) == 1 && first_step(f.kids[1]).op is .Return | .Do && first_step(f.kids[1]).kids.len() == 1 {
+        let x = first_step(f.kids[1]).kids[0].clone()
+        if count_named(x, wanted[0]) == 1 && comes_first(x, wanted[0]) {
+            put_load(mut x, wanted[0])
+            n = if n.fixed { js_node(.Await, [x]) } else { x }
+            return
+        }
+    }
+    let steps: Vec<Js> = []
+    if wanted.len() == 0 {
+        l.notes.push("`${n.text}` in `${l.it}` has nothing to load: ${why_there(l, exported, known[0])}")
+        // It still waits, as its signature says.
+        steps.push(js_node(.Do, [js_node(.Await, [js_lit("null")])]))
+    } else {
+        let own: Vec<Js> = []
+        for x in wanted {
+            let v = vars.len().to_u32()
+            vars.push(Var { name: loaded_word(l.all, x), kind: .User })
+            put_var(mut f.kids[1], x, v)
+            own.push(js_var(v))
+        }
+        steps.push(js_node(.Unpack, [js_node(.Arr, own), js_named(.Load, std.text.join(wanted, "\t"), [])]))
+        if signal is .Some(s) { steps.push(js_node(.Do, [js_rt("live", [s.clone()])])) }
+    }
+    steps.push(std.mem.take(mut f.kids[1]))
+    f.kids[1] = js_node(.Seq, steps)
+    n = js_node(.Await, [js_call(f, [])])
+}
+/// Whether a block only calls a function that is in a variable.
+priv fn only_calls_given(n: Js) -> bool {
+    if n.op is .Arrow { return step_count(n.kids[1]) == 1 && first_step(n.kids[1]).kids.len() == 1 && only_calls_given(first_step(n.kids[1]).kids[0]) }
+    n.op is .Var || n.op is .Call && n.kids[0].op is .Var
+}
+/// Takes out what asks a signal that nobody gives.
+priv fn never_stops(mut n: Js, signal: u32) {
+    let last = n.kids.len()
+    if n.op is .Call && last > 1 && n.kids[0].op is .Rt && (n.kids[0].text == "live" || n.kids[0].text == "until") && is_var(n.kids[1], signal) {
+        n = if last == 3 { n.kids[2].clone() } else { js_node(.Nothing, []) }
+    } else if n.op is .Call && last > 1 && is_var(n.kids[last - 1], signal) { let _ = n.kids.try_pop() }
+    if is_var(n, signal) { n = js_lit("undefined") }
+    for k in mut n.kids { never_stops(mut k, signal) }
+}
+priv fn is_var(n: Js, v: u32) -> bool { n.op is .Var && n.id == v }
+/// The block as a function written out: one that only calls another may have become that one.
+priv fn as_function(move f: Js, signal: Option<Js>) -> Js {
+    if f.op is .Arrow { return f }
+    js_node(.Arrow, [js_node(.Params, []), js_node(.Seq, [js_node(.Return, [js_call(f, if signal is .Some(s) { [s.clone()] } else { [] })])])])
+}
+/// Who brings a module along that a block could load: the one that uses `name`, or something next to it.
+priv fn why_there(l: Loading, exported: Vec<str>, name: str) -> str {
+    let home = l.all.home(name) ?? ""
+    let modules = [x.clone() for x in l.there.items_view()]
+    modules.sort()
+    let beside: Option<(str, str)> = .None
+    for module in modules {
+        for (used, user) in (l.all.users.lookup(module) ?? []) {
+            if used == name { return "`$user` uses ${word_in(name)} at once" }
+            if beside is .None && l.all.home(used) is .Some(at) && at == home { beside = .Some((used.clone(), user.clone())) }
+        }
+    }
+    let stays = exported.contains(name)
+    let with = if beside is .Some((used, user)) { "${word_in(used)}, which `$user` uses at once" } else { "the code that asks for it" }
+    if stays { return "${word_in(name)} is an export of this build, so it stays with $with; build only what a page starts with, such as its `main`" }
+    "${word_in(name)} comes with $with; move it to a namespace of its own"
+}
+priv fn word_in(name: str) -> str { "`${name[0..std.text.find(name, "\n") ?? name.len()]}`" }
+/// What a block calls the thing it loads.
+priv fn loaded_word(all: Modules, name: str) -> str {
+    if all.homes.lookup(name) is .Some((_, js)) { return js }
+    let parts = name.split("\n")
+    if parts[1] == "default" || parts[1] == "*" { module_word(parts[0]) } else { parts[1].clone() }
+}
+priv fn asks_for(n: Js, name: str) -> bool { asked_name(n) is .Some(x) && x == name }
+priv fn count_named(n: Js, name: str) -> u64 {
+    let total: u64 = if asks_for(n, name) { 1 } else { 0 }
+    for k in n.kids { total += count_named(k, name) }
+    total
+}
+/// Whether evaluating `n` needs this before anything else, so that waiting for it changes nothing.
+priv fn comes_first(n: Js, name: str) -> bool {
+    if asks_for(n, name) { return true }
+    match n.op {
+        .Call | .Method | .Get | .At | .Await | .Un | .ToStr | .Arr | .Obj | .Field | .Concat => {
+            for k in n.kids { if !(k.op is .Lit | .Text | .Rt | .Import | .Def) || asks_for(k, name) { break comes_first(k, name) } } else { false }
+        }
+        .Bin | .Cond => comes_first(n.kids[0], name)
+        _ => false
+    }
+}
+priv fn put_load(mut n: Js, name: str) {
+    if asks_for(n, name) { take_name(mut n, js_named(.Load, name, [])); return }
+    for k in mut n.kids { put_load(mut k, name) }
+}
+priv fn put_var(mut n: Js, name: str, v: u32) {
+    if asks_for(n, name) { take_name(mut n, js_var(v)); return }
+    for k in mut n.kids { put_var(mut k, name, v) }
+}
+/// Puts `x` where `n` names it, with the members of an export that `n` may go on to: `Dialog.Root`.
+priv fn take_name(mut n: Js, move x: Js) {
+    x.at = n.at
+    if n.op is .Import { let path = n.text.split("\n")[1].split("."); for i in 1..path.len() { x = Js { op: .Get, text: path[i].clone(), fixed: true, kids: [x] } } }
+    n = x
+}
