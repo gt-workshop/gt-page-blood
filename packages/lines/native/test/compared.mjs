@@ -25,16 +25,53 @@ export async function compare(program, chrome, paragraphs, scale = 2) {
 /** What differs first, if anything does: what it is, and how it is in both. */
 export function differenceOf(p, ours, chrome, scale = 2) {
   const ruler = rulerFor(scale);
+  const moved = linesWithMovedSpace(p, ours, chrome, ruler);
+  const isMoved = (at) => moved.some(({ from, to }) => at >= from && at < to);
   return (
-    differentLetter(p, ours, chrome, ruler) ??
+    differentLetter(p, ours, chrome, ruler, isMoved) ??
     differentSize(p, ours, chrome, ruler) ??
     (chrome.cuts
       ? differentCut(ours, chrome, ruler)
-      : differentAnswer(p, ours, chrome, ruler))
+      : moved.length
+        ? undefined
+        : differentAnswer(p, ours, chrome, ruler))
   );
 }
 
-function differentLetter(p, ours, chrome, { sameRect, sameRects }) {
+/**
+ * The lines in which Chrome draws the last letter of an Arabic word behind the word, لفة as ةلف. This happens when the line starts
+ * with the rest of a broken word and ends with a space before text in the other direction. Chrome has then measured the line in two
+ * parts, counts them from the left although they are read from the right, and so takes the space for a letter of the word. We don't
+ * copy this mistake, but know how wide each letter gets by it.
+ */
+function linesWithMovedSpace(p, ours, chrome, { near }) {
+  if (p.rules.rtl) return [];
+  const text = textOf(p);
+  const widthsOf = ({ chars }) =>
+    new Map(chars.map(([at, rects]) => [at, rects[0]?.[2] ?? 0]));
+  const [own, theirs] = [widthsOf(ours), widthsOf(chrome)];
+  const isMoved = ({ from, to }) => {
+    const spaces = to - text.slice(0, to).replace(/[ \t]+$/, '').length;
+    if (!spaces || !/^\p{scx=Arab}{2}/u.test(text.slice(from - 1)))
+      return false;
+    if (numbers(from, to).every((at) => near(own.get(at), theirs.get(at), 2)))
+      return false;
+    return numbers(from, to - 2 * spaces + 1).some((start) => {
+      const seen = [
+        ...numbers(from, start),
+        ...numbers(start + spaces, to),
+        ...numbers(start, start + spaces),
+      ];
+      return seen.every((at, i) => near(own.get(at), theirs.get(from + i), 2));
+    });
+  };
+  return ours.lines.filter(isMoved);
+}
+
+const numbers = (from, to) =>
+  Array.from({ length: Math.max(to - from, 0) }, (_, i) => from + i);
+
+function differentLetter(p, ours, chrome, { sameRect, sameRects }, isMoved) {
   const own = new Map(ours.chars);
   // What was cut off still has rectangles in Chrome, and a text that ends with three dots has two for the same letter.
   const isSeen = ([left, top, width, height]) =>
@@ -43,6 +80,7 @@ function differentLetter(p, ours, chrome, { sameRect, sameRects }) {
     left + width > 0 &&
     top + height / 2 < chrome.height;
   for (const [at, all] of chrome.chars) {
+    if (isMoved(at)) continue;
     const mine = own.get(at) ?? [];
     if (!chrome.cuts) {
       if (!sameRects(mine, all)) return { what: 'letter', at, mine, all };
