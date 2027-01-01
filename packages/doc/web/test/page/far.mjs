@@ -102,6 +102,7 @@ const DEEDS = {
   },
 };
 
+const isLeftOut = (block) => Boolean(block?.classList.contains('far'));
 /** Throws if something near is left out, or something far is still there. */
 function checkOut([ours, theirs]) {
   const blocks = [...ours.view.dom.children];
@@ -116,7 +117,7 @@ function checkOut([ours, theirs]) {
   for (const [at, block] of blocks.entries()) {
     const { top, bottom } = block.getBoundingClientRect();
     const windows = Math.max(-bottom, top - innerHeight) / innerHeight;
-    const isOut = block.classList.contains('far');
+    const isOut = isLeftOut(block);
     if (isOut && windows < 1.99)
       throw new Error(`Block ${at} is near and left out`);
     const stays =
@@ -125,6 +126,10 @@ function checkOut([ours, theirs]) {
       throw new Error(`Block ${at} is far and not left out`);
   }
 }
+/** Whether two places or heights are more than the browsers' rounding apart. */
+const isOff = (a, b) => Math.abs(a - b) > 0.1;
+const heights = ({ view }) =>
+  [...view.dom.children].map((block) => block.getBoundingClientRect().height);
 /** The index of the block that is seen first in a box. */
 function firstSeen({ view, box }) {
   const { top } = box.getBoundingClientRect();
@@ -136,8 +141,11 @@ function firstSeen({ view, box }) {
  * Lays out both documents from scratch. When Firefox lays out only a part of a text again, letters that its font doesn't have
  * can come from another one than before, which are wider or higher. So where something is depends on all that was there.
  * Ours remembers how high what it leaves out is, and hears of it as it does of a font that arrives.
+ *
+ * Says whether a block was higher in one of them until now. Then they don't show the same where they are scrolled to.
  */
 function layOutAgain(views) {
+  const [ours, theirs] = views.map(heights);
   for (const { view, box } of views) {
     const { scrollTop } = box;
     const seen = view.dom.children[firstSeen({ view, box })];
@@ -150,13 +158,18 @@ function layOutAgain(views) {
     box.scrollTop += seen.getBoundingClientRect().top - top;
   }
   document.fonts.dispatchEvent(new Event('loadingdone'));
+  return ours.some((height, at) => isOff(height, theirs[at]));
 }
 const isFirefox = navigator.userAgent.includes('Firefox');
 /** Looks again in every frame until nothing is wrong any more. What is wrong for too long is an error. */
 async function soon(views, look) {
+  let isElsewhere = false;
   for (let i = 0; ; i++) {
     await frame();
-    if (isFirefox && i === 50) layOutAgain(views);
+    if (isFirefox && i === 50) isElsewhere = layOutAgain(views);
+    // By now ours knows how high everything is.
+    if (isElsewhere && i === 100)
+      views[0].box.scrollTop = views[1].box.scrollTop;
     try {
       return look();
     } catch (error) {
@@ -195,7 +208,6 @@ function comparePlaces(what, views, isScrolled = false) {
   );
   const by = ours.scrolled - theirs.scrolled;
   const further = isScrolled || Math.abs(by) <= 1 ? by : 0;
-  const isOff = (a, b) => Math.abs(a - b) > 0.1;
   const at = theirs.all.findIndex(
     ([top, height], i) =>
       isOff(ours.all[i][0] + further, top) || isOff(ours.all[i][1], height)
@@ -217,24 +229,21 @@ function comparePlaces(what, views, isScrolled = false) {
     );
 }
 /** How high each block of the original is. */
-const heights = ([, { view }]) =>
-  new Map(
-    [...view.dom.children].map((block) => [
-      block,
-      block.getBoundingClientRect().height,
-    ])
-  );
+function theirHeights([, { view }]) {
+  const all = heights({ view });
+  return new Map([...view.dom.children].map((block, at) => [block, all[at]]));
+}
 /**
  * Whether a block that ours has left out has another height than before in the original, where it is the same element. Only
  * other decorations can do that.
  */
 function haveOthersGrown(views, before) {
   const [ours, theirs] = views.map(({ view }) => [...view.dom.children]);
-  const now = heights(views);
+  const now = theirHeights(views);
   return theirs.some(
     (block, at) =>
-      ours[at]?.classList.contains('far') &&
-      Math.abs(now.get(block) - (before.get(block) ?? now.get(block))) > 0.1
+      isLeftOut(ours[at]) &&
+      isOff(now.get(block), before.get(block) ?? now.get(block))
   );
 }
 /** Throws if two lists of numbers differ by more than half a pixel. Browsers round them, each in a way of its own. */
@@ -264,6 +273,9 @@ function compareAnswers(what, asked, views) {
   for (const [pos, side] of asked) {
     const places = views.map(({ view }) => view.coordsAt(pos, side));
     if (!places.some(isSomewhere)) continue;
+    // When the whole text gets smaller, a browser goes back to the new end of the document by itself. Ours hears of that in
+    // the next frame, and doesn't know before how much room there is between the blocks at that place.
+    if (isLeftOut(views[0].view.dom.children[firstSeen(views[0])])) continue;
     const from = firstTops(views);
     sameNumbers(
       `${what}: where ${pos} is with side ${side}`,
@@ -297,7 +309,7 @@ export async function far(c, root, story) {
   await soon(views, () => compareAll('At the start', views));
   for (let i = 0; i < 8; i++) {
     const name = c.pick(OFTEN);
-    const before = heights(views);
+    const before = theirHeights(views);
     const done = DEEDS[name](c, views);
     const { doc } = views[1].view.view.state;
     const drawn = [...views[0].view.dom.children];
