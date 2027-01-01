@@ -22,6 +22,12 @@ const ask = (views, question) =>
   });
 
 function compare(c, views) {
+  // Only one of them can have the focus.
+  const drawn = ask(views, (view) => {
+    view.focus();
+    return view.dom.outerHTML;
+  });
+  same('The HTML', ...drawn);
   const doc = views[1].view.state.doc;
   for (let i = 0; i < 8; i++) {
     const pos = randomPosition(c, doc);

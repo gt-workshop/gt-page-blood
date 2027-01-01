@@ -1,24 +1,18 @@
 /** The built website as a visitor gets it. */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
-import { after, test } from 'node:test';
-import { dist, root } from '../build/folders.ts';
-import { Built, serve } from '../serve/server.ts';
+import { test } from 'node:test';
+import { root } from '../build/folders.ts';
+import { visit } from './visit.ts';
 
-const built = new Built(join(dist, 'page'));
-const server = serve(() => built);
-await new Promise<void>((ready) => server.listen(0, 'localhost', ready));
-after(() => server.close());
-const { port } = server.address() as AddressInfo;
-const get = (path: string, headers?: Record<string, string>) =>
-  fetch(`http://localhost:${port}${path}`, { headers, redirect: 'manual' });
-const html = async (path: string) => {
-  const answer = await get(path);
-  assert.equal(answer.status, 200, path);
-  return answer.text();
-};
+const { get, read: html } = await visit('page');
+/** The scripts and styles that a page asks for right away. */
+const linked = (page: string) =>
+  Array.from(
+    page.matchAll(/(?:src|href)="(\/assets\/[^"]+\.(?:js|css))"/g),
+    (found) => found[1]!
+  );
 const client = JSON.parse(
   readFileSync(join(root, 'apps/page/public/oauth/client.json'), 'utf8')
 ) as Record<
@@ -57,11 +51,6 @@ test('the public OAuth identity leads to its logo, its page and the policies', a
 });
 
 test('the editor loads nothing of the legal pages, and they load nothing of the editor', async () => {
-  const linked = (page: string) =>
-    Array.from(
-      page.matchAll(/(?:src|href)="(\/assets\/[^"]+\.(?:js|css))"/g),
-      (found) => found[1]!
-    );
   const editor = await html('/');
   const files = linked(editor);
   assert.ok(files.length);
@@ -77,6 +66,24 @@ test('the editor loads nothing of the legal pages, and they load nothing of the 
     const page = await html(path);
     for (const file of linked(page)) assert.ok(!files.includes(file), file);
   }
+});
+
+test('the editor loads nothing for the colors of code before there is some', async () => {
+  const files = linked(await html('/'));
+  const texts = await Promise.all(
+    files.map(async (file) => (await get(file)).text())
+  );
+  const text = texts.join('\n');
+  const worker = /highlight\.web\.serve\.worker-[\w-]+\.js/.exec(text)![0];
+  assert.ok(!files.some((file) => file.endsWith(worker)));
+  assert.equal((await get(`/assets/${worker}`)).status, 200);
+  // Only whoever finds the colors knows the names of all languages.
+  assert.ok(!text.includes('emacs-lisp'));
+  const folder = /\/assets\/grammars-\w+/.exec(text)![0];
+  const grammar = await get(`${folder}/emacs-lisp.json`);
+  assert.match(grammar.headers.get('cache-control')!, /immutable/);
+  assert.ok(Object.keys((await grammar.json()) as object).length);
+  assert.match(await (await get(`${folder}/LICENSE`)).text(), /shikijs\/shiki/);
 });
 
 test('safe mode shows from the first screen on', async () => {
