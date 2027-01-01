@@ -1,0 +1,170 @@
+/// The Google Doc that is open: what Google has, what the person changed since then, and what goes on between the two.
+namespace google
+
+/// Nothing here waits. What has to be done comes out as [[Steps]], and [[Session.on]] hears how that went. Times are in
+/// milliseconds since 1970.
+pub struct Session {
+    pub file: Option<File> = .None
+    /// Whether changes or a new name are on their way to Google.
+    pub is_saving: bool = false
+    /// Why Google didn't take the last changes. Another edit starts over.
+    pub refused: Option<Refusal> = .None
+    /// Why Google can't be asked now. It goes on by itself once that works again.
+    pub offline: Option<Trouble> = .None
+    /// Grows whenever the editor has to take over [[File.source]].
+    pub updates: u32 = 0
+
+    /// Grows with everything after which an answer that is still on its way comes too late.
+    priv round: u32 = 0
+    /// What is being read now.
+    priv reading: Option<Fetching> = .None
+    /// What Google is saving now.
+    priv sent: Option<Sent> = .None
+    /// The text before the last change that Google took.
+    priv earlier: Option<Earlier> = .None
+    /// Who waits until everything is saved.
+    priv waiting: Vec<Flush> = []
+    priv times: Times = .{}
+}
+
+/// Why changes weren't saved.
+@derive(Copy, Eq, Show)
+pub enum Refusal {
+    /// Google Docs has nothing like that.
+    Unsupported
+    Trouble(Trouble)
+}
+
+/// The document that is open.
+pub struct File {
+    pub document: Document
+    /// Which of its tabs the editor shows.
+    pub at: u64 = 0
+    pub access: Access
+    /// What the editor shows when Google doesn't have that yet.
+    pub draft: Option<doc.Node> = .None
+    /// The draft when the editor last had to take one over, because others had changed something.
+    pub merged: Option<doc.Node> = .None
+    /// Whether others changed something that doesn't go together with the draft. The person has to decide then.
+    pub has_conflict: bool = false
+    /// What was sent to Google and hasn't been read back yet.
+    pub pending: Option<Pending> = .None
+    /// Whether a change that seemed to fail may still reach Google late. The next one is only right for the revision that it
+    /// was made in then.
+    priv is_strict: bool = false
+    /// Whether it is short enough to read it as a whole all the time.
+    priv is_small: bool = false
+}
+/// Changes that Google got, or may have got.
+@derive(Eq)
+pub struct Pending {
+    pub content: doc.Node
+    /// Whether Google said that it has them.
+    pub is_confirmed: bool
+    /// The revision that Google said the document has with them.
+    priv revision: Option<str> = .None
+}
+
+pub fn File.tab(f: File) -> view Tab { f.document.tabs[f.at] }
+/// Whether the person may change it, and Google gave what it takes to do so.
+pub fn File.is_editable(f: File) -> bool { f.document.revision is .Some(_) && f.access.can_edit }
+/// What the editor shows.
+pub fn File.content(f: File) -> doc.Node { f.draft ?? f.tab().content }
+/// What the editor has to show once [[Session.updates]] has grown.
+pub fn File.source(f: File) -> doc.Node { f.merged ?? f.tab().content }
+
+/// What has to happen next.
+pub struct Steps {
+    pub jobs: Vec<SessionJob> = []
+    pub news: Vec<News> = []
+}
+/// What is over now. A tag says who waits for it.
+@derive(Copy)
+pub enum News {
+    /// Whether the document is open now. It isn't when something else came in between.
+    Opened { tag: u32, result: Result<bool, Trouble> }
+    Renamed(Result<(), Trouble>)
+    /// Whether Google has all that the editor shows.
+    Flushed { tag: u32, is_saved: bool }
+    /// A look at Google that [[Session.poll]] asked for. The next one may come at [[Session.next_poll]].
+    Polled(u32)
+}
+
+/// What is being saved. `is_inline` says that only text in paragraphs changes.
+priv struct Sent { pending: Pending, is_inline: bool }
+/// A text, and when Google took the change after it.
+@derive(Copy)
+priv struct Earlier { content: doc.Node, at: f64 }
+
+pub fn Session.new() -> Session { Session {} }
+
+/// Takes in what came of a piece of work.
+pub fn Session.on(mut s: Session, mut p: doc.Pool, move answer: SessionAnswer, now: f64, mut out: Steps) {
+    let SessionAnswer { ticket, result } = move answer
+    match ticket.purpose {
+        .Opening => on_opening(mut s, mut p, ticket, move result, now, mut out)
+        .Refreshing => on_refreshing(mut s, mut p, ticket, move result, now, mut out)
+        .Saving => on_saving(mut s, mut p, ticket, move result, now, mut out)
+        .Rebasing => on_rebasing(mut s, mut p, ticket, move result, now, mut out)
+        .Renaming => on_renaming(mut s, move result, mut out)
+    }
+}
+
+// What everything else here uses.
+
+/// Makes all answers that are still on their way worthless.
+priv fn turn(mut s: Session) {
+    s.round += 1
+    s.reading = .None
+}
+/// Takes the file out to change it. [[put]] brings it back.
+priv fn take(mut s: Session) -> Option<File> { std.mem.replace(mut s.file, .None) }
+priv fn put(mut s: Session, move f: File) {
+    if f.draft is .None { s.times.first_edit = .None }
+    s.file = .Some(move f)
+}
+/// Forgets what went wrong, and that something is being saved.
+priv fn clear(mut s: Session) {
+    s.is_saving = false
+    s.refused = .None
+    s.offline = .None
+}
+/// Forgets what belongs to the text that was open.
+priv fn leave(mut s: Session) {
+    s.earlier = .None
+    s.times.first_edit = .None
+}
+
+/// Shows what Google has now, with the draft that goes on top of it.
+priv fn accept(mut s: Session, move f: File, now: f64) {
+    let (is_same_tab, is_same_revision) = if s.file is .Some(old) {
+        (old.document.id == f.document.id && old.tab().id == f.tab().id, old.document.revision == f.document.revision)
+    } else { (false, false) }
+    if !is_same_tab { leave(mut s) }
+    if !is_same_revision { s.times.direct_until = now + DIRECT }
+    s.updates += 1
+    go_on(mut s, move f, now)
+}
+/// Goes on with the document after Google answered as it should.
+priv fn go_on(mut s: Session, move f: File, now: f64) {
+    s.times.retry_at = 0.0
+    s.times.failures = 0
+    s.times.read_at = now
+    clear(mut s)
+    put(mut s, move f)
+}
+
+/// Google doesn't let the person in any more. Nothing of the file is shown then, unless there is something to rescue.
+priv fn lose_access(mut s: Session, why: Trouble) {
+    let .Some(f) = take(mut s) else { return }
+    clear(mut s)
+    if f.draft is .None {
+        leave(mut s)
+        s.refused = .Some(.Trouble(why))
+        return
+    }
+    s.times.access_at = 0.0
+    s.offline = .Some(why)
+    f.access = Access {}
+    put(mut s, move f)
+}

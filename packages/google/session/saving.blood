@@ -1,0 +1,136 @@
+/// Sending the draft to Google and reading back what came of it. Two saves never run side by side.
+namespace google
+
+/// Sends the draft, unless something is in the way. It says whether that has begun.
+pub fn Session.save(mut s: Session, mut p: doc.Pool, now: f64, mut out: Steps) -> bool {
+    let .Some(f) = s.file else { return false }
+    let .Some(draft) = f.draft else { return false }
+    if s.is_saving || s.offline is .Some(_) || f.has_conflict || f.pending is .Some(_) || !f.is_editable() { return false }
+    let patch = try write_changes(p, f.tab(), draft)
+    turn(mut s)
+    s.times.first_edit = .None
+    match move patch {
+        .Err(_) => give_up(mut s, .Unsupported, false)
+        .Ok(own) => if own.changes.is_empty() { forget_draft(mut s, now) } else {
+            s.times.write_at = now + SAVES
+            send_changes(mut s, draft, move own, mut out)
+            return true
+        }
+    }
+    false
+}
+priv fn send_changes(mut s: Session, draft: doc.Node, move patch: Patch, mut out: Steps) {
+    clear(mut s)
+    s.is_saving = true
+    s.sent = .Some(Sent { pending: Pending { content: draft, is_confirmed: false }, is_inline: patch.is_inline })
+    let .Some(f) = s.file else { return }
+    let basis: Basis = if patch.is_inline && !f.is_strict { .Merging } else { .Exact }
+    let work: Work = .Write { id: f.document.id.clone(), revision: f.document.revision.clone() ?? "", changes: move patch.changes, basis }
+    out.jobs.push(SessionJob { ticket: ticket(s, .Saving, 0), work })
+}
+/// There is nothing to send, so the draft is what Google has.
+priv fn forget_draft(mut s: Session, now: f64) {
+    let .Some(f) = take(mut s) else { return }
+    f.draft = .None
+    f.merged = .None
+    go_on(mut s, move f, now)
+}
+/// Says why the draft can't be saved.
+priv fn give_up(mut s: Session, why: Refusal, has_conflict: bool) {
+    let .Some(f) = take(mut s) else { return }
+    f.has_conflict = has_conflict
+    clear(mut s)
+    s.refused = .Some(why)
+    put(mut s, move f)
+}
+
+priv fn on_saving(mut s: Session, mut p: doc.Pool, t: Ticket, move result: SessionResult, now: f64, mut out: Steps) {
+    let .Some(sent) = s.sent.clone() else { return }
+    match move result {
+        .Written(.Ok(revision)) => return read_back(mut s, t, sent, revision.clone(), now, mut out)
+        .Written(.Err(.Conflict)) => return look_again(mut s, mut out)
+        .Written(.Err(why)) => fail_saving(mut s, p, sent.pending, why, now)
+        .Read(.Ok(copy)) => if finish_reading(mut s, t) is .Some(r) {
+            let incoming = bring_file(mut p, move copy, r, s.file)
+            settle(mut s, mut p, sent.pending, move incoming, now)
+        }
+        .Read(.Err(why)) => {
+            s.reading = .None
+            wait_to_read(mut s, p, sent.pending, why, now)
+        }
+        _ => ()
+    }
+    finish_saving(mut s, mut p, now, mut out)
+}
+
+/// Google has the changes. Where everything is now only shows in the document. What the person may do with it is asked at
+/// times of its own.
+priv fn read_back(mut s: Session, t: Ticket, sent: Sent, move revision: Option<str>, now: f64, mut out: Steps) {
+    let .Some(f) = s.file else { return }
+    let r = Fetching { id: f.document.id.clone(), purpose: .Saving, tab: .Some(f.tab().id.clone()), access: f.access.clone() }
+    s.earlier = if sent.is_inline { .Some(Earlier { content: f.tab().content, at: now }) } else { .None }
+    s.sent = .Some(Sent { pending: Pending { content: sent.pending.content, is_confirmed: true, revision }, is_inline: sent.is_inline })
+    read_next(mut s, t, move r, now, mut out)
+}
+
+priv fn fail_saving(mut s: Session, p: doc.Pool, pending: Pending, why: Trouble, now: f64) {
+    match why {
+        .Denied | .Missing => {
+            s.times.retry_at = now + REFUSED
+            lose_access(mut s, why)
+        }
+        // Google may have the changes all the same, so nothing is sent again before the document was read.
+        .Unavailable | .Expired | .Limit => wait_to_read(mut s, p, pending, why, now)
+        .Invalid if was_corrected(p, s, pending) => {
+            let .Some(f) = take(mut s) else { return }
+            if p.eq(f.content(), f.tab().content) {
+                f.draft = .None
+                f.merged = .None
+            }
+            clear(mut s)
+            put(mut s, move f)
+        }
+        _ => give_up(mut s, .Trouble(why), why is .Conflict)
+    }
+}
+/// Whether the person has already changed what Google refused.
+priv fn was_corrected(p: doc.Pool, s: Session, pending: Pending) -> bool {
+    s.file is .Some(f) && f.draft is .Some(draft) && !p.eq(draft, pending.content)
+}
+
+/// Keeps what was sent until the document can be read, because Google has it or may have it.
+priv fn wait_to_read(mut s: Session, p: doc.Pool, pending: Pending, why: Trouble, now: f64) {
+    let .Some(f) = take(mut s) else { return }
+    let latest = f.content()
+    s.times.retry_at = now + (if why is .Limit { LIMITED } else { READ_BACK })
+    f.draft = if pending.is_confirmed && p.eq(pending.content, latest) { .None } else { .Some(latest) }
+    f.merged = .Some(latest)
+    if pending.is_confirmed { f.document.tabs[f.at].content = pending.content }
+    f.pending = .Some(pending.clone())
+    clear(mut s)
+    s.offline = .Some(why)
+    put(mut s, move f)
+}
+
+// When the revision is too old, even for Google to put the changes where they belong now.
+
+/// Reads the document, to put the draft on top of what others have changed.
+priv fn look_again(mut s: Session, mut out: Steps) {
+    let .Some(f) = s.file else { return }
+    let id = f.document.id.clone()
+    s.reading = .Some(Fetching { id: id.clone(), purpose: .Rebasing, tab: .Some(f.tab().id.clone()) })
+    out.jobs.push(SessionJob { ticket: ticket(s, .Rebasing, 0), work: .Look(Look { id, checks_access: true }) })
+}
+priv fn on_rebasing(mut s: Session, mut p: doc.Pool, t: Ticket, move result: SessionResult, now: f64, mut out: Steps) {
+    let .Some(r) = finish_reading(mut s, t) else { return }
+    match move result {
+        .Looked(.Ok(seen)) => return read_next(mut s, t, Fetching { access: seen.access, ..r }, now, mut out)
+        .Read(.Ok(copy)) => {
+            let incoming = bring_file(mut p, move copy, r, s.file)
+            let is_newer = !(s.file is .Some(f) && f.document.revision == incoming.document.revision)
+            if !is_newer || !rebase(mut s, mut p, move incoming, .None, false, now) { give_up(mut s, .Trouble(.Conflict), true) }
+        }
+        _ => give_up(mut s, .Trouble(.Conflict), true)
+    }
+    finish_saving(mut s, mut p, now, mut out)
+}
