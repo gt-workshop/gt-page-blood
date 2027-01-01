@@ -13,8 +13,8 @@ pub struct Change {
     pub is_mirrored: bool = false
     /// How much of it is seen, from 0 to 1.
     pub seen: f64 = 1.0
-    /// The color behind it, when that is the same everywhere. What is painted over each other then looks right, as it
-    /// does when the whole is painted first and made half seen after that.
+    /// The color behind it, or behind most of it. What is painted over each other looks right there, as it does when the
+    /// whole is painted first and made half seen after that.
     pub behind: Option<styles.Color> = .None
 }
 
@@ -32,64 +32,54 @@ priv fn Change.rest(c: Change, now: Rect, rest: Option<Rect>) -> Option<Rect> {
     .Some(c.place(rest?))
 }
 
-/// The color that something becomes. Over the color behind it, that is the same as being half seen. Something else can be
-/// behind a little of it, such as the line around its neighbor, and is seen through what is painted first.
-priv fn Change.tint(c: Change, color: styles.Color, is_first: bool = false) -> styles.Color {
-    if c.seen >= 1.0 { return color }
-    let faint = styles.Color { a: color.a * c.seen, ..color }
-    if is_first { return faint }
-    let .Some(behind) = c.behind else { return faint }
-    let rest = 1.0 - c.seen
-    styles.Color {
-        r: color.r * c.seen + behind.r * rest
-        g: color.g * c.seen + behind.g * rest
-        b: color.b * c.seen + behind.b * rest
-        a: color.a
-    }
-}
-
-/// What shines through a picture that has its own colors. That is the color behind everything, as for all other things.
-priv fn Change.through(c: Change, p: Picture, is_first: bool) -> styles.Color {
+/// What shines through a picture that has its own colors. On something else of the same whole, that is the color behind all of
+/// it.
+priv fn Change.through(c: Change, p: Picture, under: Option<styles.Color>) -> styles.Color {
+    let is_first = under is .Some(u) && u.a <= 0.0
     if !is_first && c.seen < 1.0 && p.seen >= 1.0 && c.behind is .Some(behind) { return behind }
     styles.Color { a: p.behind.a * c.seen, ..p.behind }
 }
 
-/// `is_first` says that nothing of it is painted yet.
-fn Change.on(c: Change, move mark: Mark, is_first: bool) -> Mark {
+/// `under` is the color that is there already, as [[Change.tint]] takes it.
+fn Change.on(c: Change, move mark: Mark, under: Option<styles.Color>) -> Mark {
     match move mark {
         .Fill(f) => .Fill(Fill {
             at: c.place(f.at)
-            color: c.tint(f.color, is_first)
+            color: c.tint(f.color, under)
             corners: f.corners.scaled(c.scale)
             line: f.line * c.scale
-            line_color: c.tint(f.line_color, is_first)
+            line_color: c.tint(f.line_color, if under is .Some(u) { .Some(f.color.over(u)) } else { .None })
         })
         .Shadow(s) => .Shadow(Shadow {
             at: c.place(s.at)
             corners: s.corners.scaled(c.scale)
             y: s.y * c.scale
             blur: s.blur * c.scale
-            color: c.tint(s.color)
+            color: c.tint(s.color, .Some(styles.CLEAR))
         })
         .Text(t) => .Text(Text {
             x: t.x * c.scale + c.x
             baseline: t.baseline * c.scale + c.y
-            color: c.tint(t.color)
+            color: c.tint(t.color, under)
             scale: t.scale * c.scale
             rest: c.rest(t.line(), t.rest)
             ..t
         })
-        .Picture(p) => .Picture(Picture {
-            at: c.place(p.at)
-            color: c.tint(p.color)
-            corners: p.corners.scaled(c.scale)
-            seen: p.seen * c.seen
-            behind: c.through(p, is_first)
-            turn: p.turn + c.turn
-            is_mirrored: p.is_mirrored != c.is_mirrored
-            rest: c.rest(p.at, p.rest)
-            ..p
-        })
+        .Picture(p) => {
+            let color = c.tint(p.color, under)
+            .Picture(Picture {
+                at: c.place(p.at)
+                // One that has its own colors doesn't use this, but is only painted if there is one.
+                color: if color.a > 0.0 { color } else { c.tint(p.color, .Some(styles.CLEAR)) }
+                corners: p.corners.scaled(c.scale)
+                seen: p.seen * c.seen
+                behind: c.through(p, under)
+                turn: p.turn + c.turn
+                is_mirrored: p.is_mirrored != c.is_mirrored
+                rest: c.rest(p.at, p.rest)
+                ..p
+            })
+        }
         .Clip(k) => .Clip(Clip { at: c.place(k.at), corners: k.corners.scaled(c.scale) })
         .End => .End
         .Spot(s) => .Spot(Spot { at: c.place(s.at), corners: s.corners.scaled(c.scale), ..s })
