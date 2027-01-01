@@ -7,7 +7,7 @@ import { dist } from './folders.ts';
 import { writeIcon } from './icon.ts';
 import { makeMacApp, signForHere } from './mac-app.ts';
 import { signApp, teamOf, type Signer } from './mac-release.ts';
-import { compile, compileUniversal, HERE, type Computer } from './program.ts';
+import { compile, HERE, type Computer } from './program.ts';
 import { writeResources } from './resources.ts';
 
 /** Somewhere for what only the packager needs. */
@@ -25,7 +25,7 @@ const folderFor = (computer: Computer) => join(dist, `${NAME}-${computer}`);
 export const lastApp = () =>
   process.platform === 'darwin' ? macApp('development') : folderFor(HERE);
 
-/** The app for this Mac. It never gets new versions, because nobody has signed it. */
+/** The app for a Mac of somebody who works on it. It never gets new versions, because nobody has signed it. */
 export async function makeLocalMacApp(computer: Computer, build: Build) {
   const program = work(computer);
   compile(computer, program);
@@ -38,7 +38,7 @@ export async function makeLocalMacApp(computer: Computer, build: Build) {
 /** The app for everybody’s Mac. */
 export async function makeMacRelease(signer: Signer) {
   const program = work('darwin-universal');
-  compileUniversal(program);
+  compile('darwin-universal', program);
   const path = join(dist, 'release', `${NAME}.app`);
   const feed = updateConfig('darwin', process.env);
   const made = about('release', teamOf(signer));
@@ -47,14 +47,14 @@ export async function makeMacRelease(signer: Signer) {
   return path;
 }
 
-/**
- * The folder with the app for Windows or Linux. `program` is one that was
- * built before, maybe on another computer.
- */
-export async function makeFolder(computer: Computer, program?: string) {
+/** What another computer has built before. */
+export type Built = { program?: string; resources?: string };
+
+/** The folder with the app for Windows or Linux. */
+export async function makeFolder(computer: Computer, built: Built = {}) {
   const isWindows = computer.startsWith('win32');
-  const compiled = program ?? work(computer + (isWindows ? '.exe' : ''));
-  if (!program) compile(computer, compiled);
+  const compiled = built.program ?? work(computer + (isWindows ? '.exe' : ''));
+  if (!built.program) compile(computer, compiled);
   const folder = folderFor(computer);
   const resources = join(folder, 'resources');
   rmSync(folder, { recursive: true, force: true });
@@ -62,7 +62,8 @@ export async function makeFolder(computer: Computer, program?: string) {
   const to = join(folder, isWindows ? `${NAME}.exe` : LINUX_PROGRAM);
   cpSync(compiled, to);
   chmodSync(to, 0o755);
-  await writeResources(resources, about('release'));
+  if (built.resources) cpSync(built.resources, resources, { recursive: true });
+  else await writeResources(resources, about('release'));
   // An AppImage adds itself to the computer's list of apps, with this picture.
   if (!isWindows) writeIcon(join(resources, 'icon.png'));
   // The installers for Linux write this themselves, each with its own kind.
