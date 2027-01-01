@@ -1,5 +1,6 @@
 name: Check gt.page and gt-grader
 
+# The parts of `pnpm check`, side by side. AGENTS.md says what each of them looks at.
 on:
   push:
     branches: [main]
@@ -11,9 +12,9 @@ permissions:
   contents: read
 
 jobs:
-  check:
+  code:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -24,35 +25,19 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Install Blood
-        run: |
-          curl -fsSL https://blood-lang.org/install.sh | sh
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - name: Keep the built Blood to JavaScript compiler
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.cache/gt-page/bloodjs
-          key: bloodjs-${{ runner.os }}-${{ hashFiles('tools/bloodjs/**/*.blood', 'tools/bloodjs/upstream.patch') }}
-      - run: pnpm check
-      - name: Compare gt-grader with its last TypeScript version on new texts
-        run: node scripts/compare-grader.mjs --seconds 30
-      - name: Benchmark the production web editor in headless Chrome
-        run: node apps/desktop/bench/run.mjs --target web --runs 3 --check
-      - run: pnpm check:package
+      - uses: ./.github/actions/blood
+      - run: pnpm check types lint tools
 
-  desktop:
+  unit:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-24.04, ubuntu-24.04-arm]
+        os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # HEAD^1 is the PR's base on merge checkouts and the previous
-          # revision on main, including the reusable release check.
-          fetch-depth: 2
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -60,70 +45,79 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm package:desktop
-      - name: Install and test the Windows download
-        if: runner.os == 'Windows'
-        run: |
-          $installer = Start-Process -FilePath 'apps/desktop/dist/downloads/GT-Page-Windows.exe' -ArgumentList '/S' -PassThru -Wait
-          if ($installer.ExitCode -ne 0) { throw "Installer failed with code $($installer.ExitCode)" }
-          if (!(Test-Path "$env:LOCALAPPDATA\Programs\gt-page-desktop\resources\app-update.yml")) { throw "Missing update configuration" }
-          node apps/desktop/tests/smoke.mjs "$env:LOCALAPPDATA\Programs\gt-page-desktop\GT Page.exe"
-      - name: Check the AppImage and test the installed Debian package
-        if: runner.os == 'Linux'
-        run: |
-          dir="apps/desktop/dist/downloads"
-          arch="$(node -p process.arch)"
-          "$dir/GT-Page-Linux-$arch.AppImage" --appimage-extract
-          test -x squashfs-root/gt-page
-          test -s squashfs-root/resources/app-update.yml
-          sudo apt-get update
-          sudo apt-get install -y xvfb xauth libgbm1 libasound2t64 "./$dir/GT-Page-Linux-$arch.deb"
-          test -x "/opt/GT Page/gt-page"
-          test "$(cat '/opt/GT Page/resources/package-type')" = deb
-          xvfb-run -a -s "-screen 0 1440x960x24" node apps/desktop/tests/smoke.mjs "/opt/GT Page/gt-page"
-      - name: Save Windows and Linux installers from manual checks
-        if: github.event_name == 'workflow_dispatch' && runner.os != 'macOS'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: gt-page-${{ runner.os }}-${{ runner.arch }}
-          path: |
-            apps/desktop/dist/downloads/GT-Page-*
-            apps/desktop/dist/downloads/latest*.yml
-          if-no-files-found: error
-          compression-level: 0
-      - name: Install from the DMG, test the editor and compare desktop typing
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          install_dir="$(mktemp -d "$RUNNER_TEMP/gt-page.XXXXXX")"
-          trap 'rm -rf "$install_dir"' EXIT
-          install_mac_app() (
-            volume="$install_dir/volume"
-            mkdir -p "$volume"
-            hdiutil attach -readonly -noautoopen -nobrowse -mountpoint "$volume" "$1"
-            trap 'hdiutil detach "$volume"' EXIT
-            test "$(readlink "$volume/Applications")" = /Applications
-            test -s "$volume/.DS_Store"
-            test -s "$volume/.background.tiff"
-            ditto "$volume/GT Page.app" "$2"
-            codesign --verify --deep --strict "$2"
-          )
-          dmg="apps/desktop/dist/downloads/GT-Page-macOS.dmg"
-          install_mac_app "$dmg" "$install_dir/GT Page.app"
-          binary="$install_dir/GT Page.app/Contents/MacOS/GT Page"
-          node apps/desktop/tests/smoke.mjs "$binary"
-          node apps/desktop/tests/google.mjs
-          node apps/desktop/tests/pangram.mjs "$binary"
+      - uses: ./.github/actions/blood
+      - run: pnpm check unit
 
-          base="$install_dir/base"
-          mkdir "$base"
-          git archive HEAD^1 | tar -x -C "$base"
-          (
-            cd "$base"
-            pnpm install --frozen-lockfile
-            pnpm package:desktop
-          )
-          install_mac_app "$base/$dmg" "$base/GT Page.app"
-          node apps/desktop/bench/run.mjs --target desktop --runs 3 --check \
-            --executable "$binary" --base-workspace "$base" \
-            --base-executable "$base/GT Page.app/Contents/MacOS/GT Page"
+  npm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/blood
+      - run: pnpm check npm
+      - name: Compare gt-grader with its last TypeScript version on more new texts
+        run: node scripts/compare-grader.mjs --seconds 30
+
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/blood
+      - run: pnpm browsers --with-deps
+      - run: pnpm check web
+      - name: Measure the production editor beside the original in headless Chrome
+        run: pnpm bench:app --runs 3 --check
+
+  js:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    name: js (${{ matrix.part }} of 4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/blood
+      - run: pnpm browsers --with-deps
+      - run: pnpm check:blood js --shard ${{ matrix.part }}/4
+
+  # One name that stands for all of the above, for the rule about what has to pass before a merge.
+  check:
+    needs: [code, unit, npm, web, js]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: See whether every job passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for result in $RESULTS; do
+            test "$result" = success
+          done

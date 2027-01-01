@@ -1,0 +1,69 @@
+namespace page.github
+
+priv fn file_at(repo: str, path: str) -> str { "https://github.com/$repo/blob/main/$path" }
+/// Pastes a link, and does what comes of it.
+priv fn opens(mut p: page.Person, text: str) -> bool needs { page.Desk, library.Store, AtGithub, github.Session } {
+    let is_taken = page.links.pastes(mut p, text)
+    p.work_with_github()
+    is_taken
+}
+/// Goes along a link in the open document.
+priv fn goes_to(mut p: page.Person, href: str) needs { page.Desk, library.Store, AtGithub, github.Session } {
+    page.links.goes(mut p, href)
+    p.work_with_github()
+}
+/// Whose request it was.
+priv fn has_told_who(r: host.Request) -> bool { r.headers.any { h => h.0 == "Authorization" } }
+
+test "a public file opens without an account, and so do those that it leads to" {
+    provide { page.Desk, library.Store.Brief(ann()) } { provide { AtGithub, github.Session.Of(github.APP) } {
+        put_repos()
+        let p = open_app()
+        assert opens(mut p, file_at("example/open", "docs/intro.md")) && p.names() == "intro Ann Bea"
+        goes_to(mut p, "./setup.md")
+        assert p.names() == "setup intro Ann Bea" && !p.s.links.has_feedback() && p.s.problem.is_empty()
+        // It is here already.
+        assert opens(mut p, file_at("example/open", "docs/intro.md?plain=1#L3")) && p.names() == "setup intro Ann Bea"
+        assert p.s.files.name_of(p.s.files.active) == "intro" && !host.Asked.requests().any { r => has_told_who(r) }
+    } }
+}
+
+test "a link to a private file leads to a sign-in and then to the file" {
+    provide { page.Desk, library.Store.Brief(ann()) } { provide { AtGithub, github.Session.Of(github.APP) } {
+        put_repos()
+        let p = open_app()
+        assert opens(mut p, file_at("example/manual", "docs/intro.md")) && p.names() == "Ann Bea"
+        assert p.html_of("warning").contains("<button type=\"button\">Connect GitHub</button><button type=\"button\">Dismiss</button>")
+        // That is the button in the message, after the one in the library.
+        p.tell(.Github(.Go(.Link)))
+        p.work_with_github()
+        assert !p.sees("warning") && p.reads("device-code") == "ABCD-EFGH"
+        waits_for_code(mut p)
+        assert p.names() == "intro Ann Bea" && !p.sees("warning") && !p.s.has_dialog()
+        // Its links lead to private files too.
+        goes_to(mut p, "setup.md")
+        assert p.names() == "setup intro Ann Bea"
+    } }
+}
+
+test "a file that the account can't open either leads to those that it can" {
+    provide { page.Desk, library.Store.Brief(ann()) } { provide { AtGithub, github.Session.Of(github.APP) } {
+        put_repos()
+        let p = open_app()
+        assert signs_in(mut p)
+        p.tell(.Github(.Close))
+        assert opens(mut p, file_at("example/secret", "plan.md")) && p.html_of("warning").contains("alert")
+        assert !p.html_of("warning").contains("Open from GitHub")
+    } }
+}
+
+test "a link stops when somebody turns to GitHub, and no other opens meanwhile" {
+    provide { page.Desk, library.Store.Brief(ann()) } { provide { AtGithub, github.Session.Of(github.APP) } {
+        put_repos()
+        let p = open_app()
+        assert page.links.pastes(mut p, file_at("example/open", "docs/intro.md")) && p.reads("warning") == "Opening intro.md from GitHub Cancel"
+        assert p.press("Connect GitHub") && !p.sees("warning") && !p.errands.any { e => e.0 == "link" }
+        p.work_with_github()
+        assert !page.links.pastes(mut p, file_at("example/open", "docs/intro.md")) && p.names() == "Ann Bea"
+    } }
+}

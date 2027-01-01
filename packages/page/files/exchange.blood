@@ -1,0 +1,101 @@
+/// Files that people bring into GT Page, and documents that they take elsewhere.
+namespace page.files
+
+pub enum ExchangeMsg {
+    /// Someone chose a file to import.
+    Import(view.File)
+    /// Someone chose something in the app's own menu, which doesn't know whether it can be done now.
+    Menu(MenuCommand)
+    /// Copies a document as MDX.
+    Copy(str)
+    Copied(str)
+    /// Doesn't say any more that it was copied.
+    HideCopied
+    Download { id: str, kind: library.files.FileType }
+}
+/// What the app has in the menu of the computer, outside of its window.
+pub enum MenuCommand {
+    New
+    /// The name of a file that was chosen there, and what is in it.
+    Import { name: str, text: str }
+}
+
+pub enum ExchangeJob {
+    Import(view.File)
+    /// Makes a document of what is in a file.
+    Read { name: str, text: str }
+    Copy(library.Document)
+    Download { document: library.Document, kind: library.files.FileType }
+}
+
+priv fn on_exchange(mut s: page.State, move msg: ExchangeMsg, mut c: view.Commands<page.Msg, page.Job>) {
+    match move msg {
+        .Import(file) => c.run(.Files(.Exchange(.Import(file))))
+        .Menu(command) => if page.is_app() && s.is_free() { follow_menu(move command, mut c) }
+        .Copy(id) => if has_content(s, id, .Files(.Exchange(.Copy(id.clone()))), mut c) && s.files.entry(id) is .Some(e) {
+            c.run(.Files(.Exchange(.Copy(e.document.clone()))))
+        }
+        .Copied(id) => {
+            if s.problem == library.COPY_FAILED.text() { s.problem = "" }
+            s.files.copied = id
+            c.after("copied", SHOWN, .Files(.Exchange(.HideCopied)))
+        }
+        .HideCopied => s.files.copied = ""
+        .Download { id, kind } => if has_content(s, id, .Files(.Exchange(.Download { id: id.clone(), kind })), mut c) && s.files.entry(id) is .Some(e) {
+            c.run(.Files(.Exchange(.Download { document: e.document.clone(), kind })))
+        }
+    }
+}
+/// How long the window says that a document was copied, in milliseconds.
+priv const SHOWN: u32 = 2000
+
+priv fn follow_menu(move command: MenuCommand, mut c: view.Commands<page.Msg, page.Job>) {
+    match move command {
+        .New => c.next(.Files(.New("")))
+        .Import { name, text } => c.run(.Files(.Exchange(.Read { name, text })))
+    }
+}
+
+/// Says for a moment that the open document was copied.
+pub fn copied(mut v: view.View<page.Msg>, f: State) {
+    if !f.copied.is_empty() && f.copied == f.active { v.say(.Output, "warning", COPIED) }
+}
+
+// The work. The code that reads and writes files is only loaded for it.
+
+priv fn exchange(move job: ExchangeJob) -> page.Msg needs { view.Files, library.files.Pictures, host.Clipboard, host.Window, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    match move job {
+        .Import(file) => match try view.Files.text(file) {
+            .Ok(text) => read_file(file.name, text)
+            .Err(_) => .Warn(library.IMPORT_FAILED.text())
+        }
+        .Read { name, text } => read_file(name, text)
+        .Copy(document) => copy(document)
+        .Download { document, kind } => download(move document, kind)
+    }
+}
+priv fn read_file(name: str, text: str) -> page.Msg needs { std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let read = (try js.try_later { => library.files.read(name, text) }).ok() ?? .None
+    let .Some(document) = move read else { return .Warn(library.IMPORT_FAILED.text()) }
+    .Files(.Add { document, path: "" })
+}
+priv fn copy(d: library.Document) -> page.Msg needs { library.files.Pictures, host.Clipboard, std.tasks.Tasks } {
+    // A browser only lets a page do this right after a click, so it can't wait for anything.
+    let copy = host.Clipboard.begin(false)
+    let problem = try { js.try_later { => library.files.copy_mdx(d, copy)? }?; "" } catch {
+        js.Error { .. } => {
+            host.Clipboard.give_up(copy)
+            library.COPY_FAILED.text()
+        }
+        n => n.problem(library.COPY_FAILED).text()
+    }
+    if problem.is_empty() { .Files(.Exchange(.Copied(d.id.clone()))) } else { .Warn(problem) }
+}
+priv fn download(move d: library.Document, kind: library.files.FileType) -> page.Msg needs { library.files.Pictures, host.Window, std.tasks.Tasks } {
+    let e = library.Entry.of(move d)
+    try { js.try_later { => library.files.download(e, kind)? }? } catch {
+        js.Error { .. } => return .Warn(library.DOWNLOAD_FAILED.text())
+        n => return .Warn(n.problem(library.DOWNLOAD_FAILED).text())
+    }
+    .Nothing
+}

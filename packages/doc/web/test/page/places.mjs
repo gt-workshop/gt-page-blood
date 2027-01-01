@@ -5,12 +5,14 @@ export function path(around, node, offset) {
   if (!node) return 'nowhere';
   if (!around.contains(node)) return 'outside';
   const steps = [offset];
-  for (let at = node; at !== around; at = at.parentNode) steps.unshift([...at.parentNode.childNodes].indexOf(at));
+  for (let at = node; at !== around; at = at.parentNode)
+    steps.unshift([...at.parentNode.childNodes].indexOf(at));
   return steps.join('/');
 }
 /** The selection of the page as two ways. */
 export function selected(around) {
-  const { anchorNode, anchorOffset, focusNode, focusOffset } = document.getSelection();
+  const { anchorNode, anchorOffset, focusNode, focusOffset } =
+    document.getSelection();
   return `${path(around, anchorNode, anchorOffset)} to ${path(around, focusNode, focusOffset)}`;
 }
 /** The node in an element with a number, when they are counted from the start. */

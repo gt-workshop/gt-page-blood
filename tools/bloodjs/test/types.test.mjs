@@ -80,8 +80,12 @@ test('functions say what they take, give and throw', () => {
 });
 
 test('a function that may give nothing is there itself', () => {
-  says('paint(text: string, color: (a: string) => string | undefined): string;');
-  says('listen(text: string, heard?: (a: string) => string | undefined): void;');
+  says(
+    'paint(text: string, color: (a: string) => string | undefined): string;'
+  );
+  says(
+    'listen(text: string, heard?: (a: string) => string | undefined): void;'
+  );
   says('  color(a: string): string | undefined;\n');
   says('  note?: (() => string | undefined) | undefined;\n');
 });

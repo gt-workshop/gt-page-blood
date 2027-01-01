@@ -2,6 +2,7 @@
 import { join } from 'node:path';
 import type { Product } from '#blood/docs/docs.js';
 import { root } from '../build/folders.ts';
+import { WESTERN } from '../build/fonts.ts';
 import type { Page, Site } from '../build/site.ts';
 import { readGuides } from './guides.ts';
 
@@ -31,12 +32,13 @@ const LATER = [
  * page that is somewhere else corrects them.
  */
 const { VERCEL_PROJECT_PRODUCTION_URL: known } = process.env;
-const origin = known ? `https://${known}` : 'http://localhost:3013';
+const origin = known ? `https://${known}` : 'http://localhost:3012';
 
 export const site: Site = {
   blood: ['docs', 'docs.web'],
   scripts: { search: 'docs/search.ts', grading: 'docs/grading.ts' },
   server: 'docs/server.ts',
+  letters: WESTERN,
   async constants({ keep }) {
     const { closeButton, Guide_listed, Guide_searched, PRODUCTS } =
       await import('#blood/docs/docs.js');
@@ -73,7 +75,7 @@ export const site: Site = {
     };
     const head = {
       logo: made.file('/gt-logo.svg'),
-      font: made.file(`/fonts/${TEXT}`),
+      font: made.font(`/fonts/${TEXT}`),
       early: made.early(join(import.meta.dirname, 'appearance.js')),
       styles: '',
       scripts: '',

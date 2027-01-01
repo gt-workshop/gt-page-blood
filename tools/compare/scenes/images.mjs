@@ -1,7 +1,9 @@
 import {
   bullets,
+  component,
   image,
   library,
+  mdx,
   p,
   picture,
   png,
@@ -199,6 +201,119 @@ export const scenes = [
       bring({ name: 'red.gif', type: 'image/gif', bytes: png(90, 60) });
       await click('button', 'Insert image');
       await capture('another one takes its place');
+    },
+  },
+  {
+    name: 'a press that does not move an image',
+    stored: { documents: text() },
+    async play({ drag, drop, press, capture }) {
+      const at = (x, y) => [...mountains, { at: { x, y } }];
+      await drag(at(20, 20), at(22, 21), { drop: false });
+      await capture('hardly any way');
+      await drop();
+      await capture('let go');
+      await press('ArrowLeft');
+      await capture('the caret is before it');
+    },
+  },
+  {
+    name: 'an image is dragged with Shift',
+    stored: { documents: text() },
+    async play({ page, drag, drop, capture }) {
+      await page.keyboard.down('Shift');
+      await drag(mountains, { text: 'The last paragraph.' }, { drop: false });
+      await capture('on its way');
+      await drop();
+      await page.keyboard.up('Shift');
+      await capture('moved');
+    },
+  },
+  {
+    name: 'someone types while an image is moved',
+    stored: { documents: text() },
+    async play({ drag, drop, type, press, capture }) {
+      await drag(mountains, { text: 'The last paragraph.' }, { drop: false });
+      await type('x');
+      await capture('a letter takes its place');
+      await drop();
+      await press('Mod+z');
+      await capture('undone');
+    },
+  },
+  {
+    name: 'the page scrolls up while an image is moved',
+    size: [1280, 480],
+    stored: {
+      documents: library({
+        content: [
+          ...Array.from({ length: 24 }, (_, i) => p(`Paragraph ${i + 1}.`)),
+          image(picture(360, 120), 'Mountains'),
+          p('The last.'),
+        ],
+      }),
+    },
+    async play({ drag, drop, wait, capture }) {
+      await drag(mountains, { x: 500, y: 150 }, { drop: false });
+      await wait(500);
+      await capture('up');
+      await drop();
+      await capture('dropped');
+    },
+  },
+  {
+    name: 'an image moves through components',
+    stored: {
+      documents: library({
+        title: 'guide.mdx',
+        importFormat: 'mdx',
+        content: mdx(
+          p('Above it.'),
+          image(picture(360, 120), 'Mountains'),
+          component('Callout', 'type="tip"', p('Mind the gap.')),
+          component(
+            'Tabs',
+            '',
+            component('Tab', 'title="One"', p('The first.')),
+            component('Tab', 'title="Two"', p('The second.'))
+          ),
+          p('Below it.')
+        ),
+      }),
+    },
+    async play({ drag, drop, press, capture }) {
+      await drag(mountains, { text: 'Mind the gap.' }, { drop: false });
+      await capture('over a callout');
+      await drop();
+      await capture('in the callout');
+      await drag(mountains, { text: 'The first.' });
+      await capture('in a tab');
+      await drag(mountains, { text: 'Below it.' });
+      await capture('out again');
+      await press('Mod+z', { times: 3 });
+      await press('Mod+Shift+z', { times: 2 });
+      await capture('undone and done again');
+    },
+  },
+  {
+    name: 'an image moves in the dark',
+    theme: 'dark',
+    stored: { documents: text() },
+    async play({ drag, drop, capture }) {
+      await drag(mountains, { text: 'A quote.' }, { drop: false });
+      await capture('on its way');
+      await drop();
+      await capture('moved');
+    },
+  },
+  {
+    name: 'a finger on an image',
+    phone: true,
+    stored: { documents: text() },
+    async play({ touch, capture }) {
+      await touch(mountains);
+      await capture('a touch');
+      await touch(mountains, { to: { x: 200, y: 200 } });
+      await capture('a swipe');
     },
   },
 ];

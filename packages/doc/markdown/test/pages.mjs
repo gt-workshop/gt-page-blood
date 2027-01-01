@@ -168,8 +168,8 @@ const ATTRIBUTES = {
   mdx_component: element,
   mdx_span: element,
   mdx_block: (c) => ({ html: c.is(0.5) }),
-  google_image: (c) => ({ src: 'g', alt: 'h' }),
-  google_object: (c) => ({ label: 'chip' }),
+  google_image: () => ({ src: 'g', alt: 'h' }),
+  google_object: () => ({ label: 'chip' }),
   link: (c) => ({
     href: c.pick(LINKS),
     title: c.pick([null, '', 't', 'a"b\\c']),
@@ -179,7 +179,9 @@ const ATTRIBUTES = {
 };
 const attributes = (c, name) => ATTRIBUTES[name]?.(c) ?? null;
 
-const MARKS = Object.keys(schema.marks).filter((name) => !/^google/.test(name));
+const MARKS = Object.keys(schema.marks).filter(
+  (name) => !name.startsWith('google')
+);
 /** A few sets of marks, so that the same ones come after each other. */
 function palette(c) {
   const sets = [[], []];

@@ -1,4 +1,17 @@
-import { br, code, h, library, link, marked, mdx, p } from '../documents.mjs';
+import {
+  br,
+  bullets,
+  code,
+  component,
+  h,
+  library,
+  link,
+  marked,
+  mdx,
+  p,
+  quote,
+  title,
+} from '../documents.mjs';
 
 export const covers = [
   'editor/LinkPopover.tsx',
@@ -19,6 +32,26 @@ const text = () =>
       p('Nobody has lived there for years.'),
     ],
   });
+/** A paragraph with two links. */
+const two = () =>
+  library(
+    {
+      title: 'Rivers',
+      content: [
+        p(
+          'See the ',
+          link('field notes', NOTES),
+          ' and the ',
+          link('map', 'https://example.com/map'),
+          '.'
+        ),
+        p('Nobody has lived there for years.'),
+      ],
+    },
+    { title: 'Groceries', content: 'Bread and milk.' }
+  );
+const guide = (...blocks) =>
+  library({ title: 'guide.mdx', importFormat: 'mdx', content: mdx(...blocks) });
 const edit = async ({ clickText, click }) => {
   await clickText('field notes');
   await click('button', 'Edit link');
@@ -432,6 +465,188 @@ export const scenes = [
       await clickText('See ', { side: 'end' });
       await type('example.com ');
       await capture('a link in the middle');
+    },
+  },
+  {
+    name: 'one link after the other',
+    stored: { documents: two() },
+    async play({ clickText, click, type, capture }) {
+      await clickText('field notes');
+      await clickText('field notes');
+      await capture('the same one again');
+      await clickText('map');
+      await capture('the other one');
+      await click('button', 'Edit link');
+      await type('example.org');
+      await clickText('field notes');
+      await capture('a click while the form is open');
+      await type('x');
+      await capture('typing closes it');
+    },
+  },
+  {
+    name: 'a link that runs over the end of a line',
+    size: [560, 600],
+    stored: {
+      documents: library({
+        content: [
+          p(
+            'A paragraph that is long enough for ',
+            link('a link with a text that needs two lines', NOTES),
+            ' and for more.'
+          ),
+        ],
+      }),
+    },
+    async play({ clickText, click, capture }) {
+      await clickText('needs');
+      await capture('shown');
+      await click('button', 'Edit link');
+      await capture('edited');
+    },
+  },
+  {
+    name: 'a text is selected over links',
+    stored: { documents: two() },
+    async play({ select, clickText, capture }) {
+      await select('notes', 'and');
+      await capture('from a link');
+      await select('See', 'field');
+      await capture('up to a link');
+      await clickText('notes', { times: 2 });
+      await capture('with a double click');
+      await clickText('Nobody');
+      await clickText('notes', { holding: ['Shift'] });
+      await capture('with Shift');
+    },
+  },
+  {
+    name: 'writing beside a link and in it',
+    stored: { documents: two() },
+    async play({ clickText, type, press, capture }) {
+      await clickText('field notes', { side: 'end' });
+      await type('x');
+      await capture('after it');
+      await clickText('field notes', { side: 'start' });
+      await type('x');
+      await capture('before it');
+      await clickText('notes', { side: 'start' });
+      await type('x');
+      await capture('in it');
+      await press('Enter');
+      await capture('in two halves');
+    },
+  },
+  {
+    name: 'addresses in a title, headings, lists, quotes and code',
+    stored: {
+      documents: library({
+        content: [
+          title('Title'),
+          h(2, 'Heading'),
+          bullets('Item'),
+          quote(p('Quote')),
+          p(marked('word', 'code')),
+          code('', 'block'),
+        ],
+      }),
+    },
+    async play({ clickText, type, capture }) {
+      const texts = ['Title', 'Heading', 'Item', 'Quote', 'word', 'block'];
+      for (const text of texts) {
+        await clickText(text, { side: 'end' });
+        await type(' example.com ');
+      }
+      await capture();
+    },
+  },
+  {
+    name: 'other parts of the page while a link is shown',
+    stored: { documents: two() },
+    async play({ clickText, click, resize, press, capture }) {
+      await clickText('field notes');
+      await resize(1100, 500);
+      await capture('a smaller window');
+      await click('button', 'Bold (⌘B)');
+      await capture('a button of the toolbar');
+      await clickText('map');
+      await press('Mod+k');
+      await capture('the key of links');
+      await press('Escape');
+      await clickText('map');
+      await click('button', 'Groceries · GT Page document');
+      await capture('another document');
+    },
+  },
+  {
+    name: 'links in an MDX document open with a key',
+    size: [1280, 420],
+    stored: {
+      documents: guide(
+        h(1, 'Guide'),
+        p('Go to ', link('the end', '#the-end'), ' or to '),
+        p(link('nowhere', '#nowhere'), ' or '),
+        p(link('another file', './other.md'), '.'),
+        ...Array.from({ length: 12 }, (_, i) => p(`Paragraph ${i + 1}.`)),
+        h(2, 'The end'),
+        p('That was it.')
+      ),
+    },
+    async play({ clickText, press, capture }) {
+      await clickText('nowhere', { holding: ['Mod'] });
+      await capture('a heading that is not there');
+      await clickText('another file', { holding: ['Mod'] });
+      await capture('a file that cannot be found from here');
+      await clickText('the end', { holding: ['Mod'] });
+      await capture('a heading');
+      await clickText('the end');
+      await press('Alt+Enter');
+      await capture('with the keyboard');
+    },
+  },
+  {
+    name: 'a link to a heading in a closed accordion',
+    stored: {
+      documents: guide(
+        p('Here is ', link('the answer', '#the-answer'), '.'),
+        component(
+          'Accordions',
+          '',
+          component('Accordion', 'title="One"', p('Nothing here.')),
+          component('Accordion', 'title="Two"', h(2, 'The answer'), p('42.'))
+        )
+      ),
+    },
+    async play({ clickText, click, capture }) {
+      await clickText('the answer');
+      await click('button', 'Open link');
+      await capture();
+    },
+  },
+  {
+    name: 'on a phone',
+    phone: true,
+    stored: { documents: two() },
+    async play({ touch, tap, capture }) {
+      await touch({ text: 'field notes' });
+      await capture('a touch puts the caret there');
+      await tap('button', 'Link');
+      await capture('edited');
+      await tap('button', 'Cancel');
+      await capture('left as it was');
+    },
+  },
+  {
+    name: 'dark',
+    theme: 'dark',
+    stored: { documents: two() },
+    async play({ clickText, click, type, press, capture }) {
+      await clickText('map');
+      await capture('shown');
+      await click('button', 'Edit link');
+      await type('two words');
+      await press('Enter');
+      await capture('a message');
     },
   },
 ];

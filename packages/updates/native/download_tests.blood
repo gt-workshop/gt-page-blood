@@ -1,0 +1,87 @@
+namespace updates.native
+
+test "what comes with an app says where new versions are" {
+    provide { Machine } {
+        let folder = std.test.TempDir.new()?
+        defer folder.close_quiet()
+        assert Feed.read(folder.path()) is .None
+        let cases: Vec<(str, Option<Feed>)> = [
+            ("{\"provider\":\"generic\",\"url\":\"https://gt.page/updates/\",\"updaterCacheDirName\":\"gt-page-desktop-updater\"}", .Some(Feed { url: "https://gt.page/updates/" }))
+            ("{\"url\":\"https://gt.page/updates/\",\"publisherName\":\"General Translation\"}", .Some(Feed { url: "https://gt.page/updates/", signer: "General Translation" }))
+            ("{\"url\":\"http://127.0.0.1:9000/\"}", .Some(Feed { url: "http://127.0.0.1:9000/" }))
+            ("{\"url\":\"http://gt.page/updates/\"}", .None), ("{\"url\":\"https://gt.page/updates\"}", .None), ("{\"url\":7}", .None), ("{}", .None), ("url: a", .None)
+        ]
+        for (text, wanted) in cases {
+            std.sys.Fs.write(folder.join("app-update.yml")?, std.bytes.of_str(text))?
+            std.test.assert_eq(text, Feed.read(folder.path()), wanted)
+        }
+    }
+}
+
+test "the list says what is new" {
+    provide { Machine } {
+        let shop = open_shop([])?
+        defer shop.close()
+        scope {
+            let selling = fork { shop.sell() }
+            assert find(shop.feed(), mac()) is .Trouble
+            shop.put("latest-mac.yml", list_of("1.2.0", ZIP, [1u8, 2, 3]))
+            let found = find(shop.feed(), mac())
+            assert found == .Newer(updates.Release { version: "1.2.0", file: updates.File { name: ZIP, size: 3, sha512: digest_of([1u8, 2, 3]) } })
+            shop.put("latest-mac.yml", list_of("1.0.0", ZIP, [1u8]))
+            assert find(shop.feed(), mac()) is .Nothing
+            // More than any list has.
+            shop.put("latest-mac.yml", Vec.zeroed_u8(1000001))
+            assert find(shop.feed(), mac()) is .Trouble
+            assert shop.asked() == ["latest-mac.yml", "latest-mac.yml", "latest-mac.yml", "latest-mac.yml"]
+            selling.cancel()
+        }
+    }
+}
+
+test "a download is the whole file or nothing" {
+    provide { Machine } {
+        let data = Vec.zeroed_u8(2000000)
+        for i in 0..data.len() { data[i] = ((i * 31 + i / 1009) % 256).to_u8() }
+        let file = updates.File { name: ZIP, size: data.len(), sha512: digest_of(data) }
+        let home = std.test.TempDir.new()?
+        defer home.close_quiet()
+        let folder = home.join("Caches/updater/pending")?
+        let shop = open_shop([(ZIP, data.clone())])?
+        defer shop.close()
+        scope {
+            let selling = fork { shop.sell() }
+            let seen: Vec<u32> = []
+            let path = get(shop.feed(), folder, file, { percent => seen.push(percent) })
+            assert path == .Some("$folder/$ZIP") && read("$folder/$ZIP") == data
+            assert !seen.is_empty() && seen[seen.len() - 1] == 100
+            for i in 1..seen.len() { assert seen[i] >= seen[i - 1] }
+            assert mode_of(folder) == 0o700
+            // It is there, so nobody asks for it again.
+            assert shop.asked() == [ZIP] && get(shop.feed(), folder, file, { _ => assert false }) == path && shop.asked().is_empty()
+
+            // Somebody has changed what was there. An older version goes too.
+            write("$folder/$ZIP", "changed")
+            write("$folder/older.zip", "older")
+            assert get(shop.feed(), folder, file, { _ => () }) == path && shop.asked() == [ZIP]
+            assert names_in(folder) == [ZIP]
+
+            // A file that isn't the one in the list, by its bytes or by its length.
+            let other = data.clone()
+            other[1234567] = other[1234567] ^ 1
+            let cases: Vec<Vec<u8>> = [other, data[0..1999999].to_vec(), { let long = data.clone(); long.push(0); long }, []]
+            for wrong in cases {
+                write("$folder/$ZIP", "changed")
+                shop.put(ZIP, wrong)
+                assert get(shop.feed(), folder, file, { _ => () }) is .None && names_in(folder).is_empty()
+            }
+            selling.cancel()
+        }
+        // Nobody is there.
+        let closed = open_shop([])?
+        let feed = closed.feed()
+        closed.close()
+        assert get(feed, folder, file, { _ => () }) is .None
+    }
+}
+priv fn mode_of(path: str) -> u32 needs { std.sys.Fs } { ((std.sys.Fs.stat(path) ?? return 0).mode & 0o777).to_u32() }

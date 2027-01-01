@@ -13,6 +13,8 @@ export class Life {
   path = [];
   /** Their documents, as they were at first and as they are now. */
   library = [];
+  /** Whether anybody may copy what is in the documents. */
+  canCopy = true;
   #compared = 0;
   /** `saw` hears what was on the screen and in the document whenever both have shown the same. */
   constructor(clock, keychain, theirs, ours, saw) {
@@ -62,7 +64,7 @@ export class Life {
         names: [...controls, ...controls, ...controls, ...more],
         waits: [...SHORT, ...LONG],
       };
-    more.push('open', 'back', 'undo', ...often(this.barrier ? 5 : 1, 'bar'));
+    more.push('open', 'back', 'undo', ...often(this.canCopy ? 1 : 5, 'share'));
     more.push(...often(10, 'type'), ...often(5, 'wait'));
     const settings = often(theirs.paper.isOn ? 1 : 8, controls).flat();
     return {
@@ -86,9 +88,9 @@ export class Life {
     },
     /** Opens one that was open before. */
     back: () => this.#show(pick(this.library)),
-    /** From now on documents are in an editor of somebody's own, or may not be copied. */
-    bar: () => {
-      this.barrier = pick([undefined, undefined, 'custom', 'restricted']);
+    /** From now on nobody may copy what is in the documents, or everybody may again. */
+    share: () => {
+      this.canCopy = !this.canCopy;
       this.#show(this.document);
     },
     type: () => this.#change(someEdit),
@@ -117,12 +119,11 @@ export class Life {
   #show(document) {
     const { key, doc } = (this.document = document);
     this.#both((computer) =>
-      computer.open({ key, doc, barrier: this.barrier })
+      computer.open({ key, doc, canCopy: this.canCopy })
     );
   }
   #change(edit) {
     const { view } = this.theirs.paper.read();
-    if (!view) return;
     const tr = edit(view.state);
     if (tr.doc === view.state.doc) return;
     this.document.doc = tr.doc;

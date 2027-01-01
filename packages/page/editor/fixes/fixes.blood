@@ -1,0 +1,101 @@
+/// The fixes that ChatGPT suggests for the document that is open. When it is asked, and what about, is in the package
+/// `chatgpt`. This tells it what the checks have found, tries its drafts, and puts a fix into the document. Only the app has
+/// that.
+namespace page.editor.fixes
+
+pub struct State {
+    /// The document that ChatGPT knows, and whether that may get fixes.
+    id: str = ""
+    generation: u32 = 0
+    can_fix: bool = false
+    /// How often a document was edited.
+    version: u32 = 0
+    /// The findings that it has heard of, by `grading.State.own_turn`. It doesn't have any after an edit, or when it asks
+    /// for them again.
+    told: Option<u32> = .None
+}
+
+@derive(Copy)
+pub enum Msg {
+    /// Puts the fix for the finding with this number into the document.
+    Apply(u32)
+}
+
+pub fn on(mut s: page.State, msg: Msg, mut c: view.Commands<page.Msg, page.Job>) {
+    match msg { .Apply(id) => apply(mut s, id, mut c) }
+}
+
+/// Follows an edit of the document.
+pub fn State.edit(mut own: State, tr: doc.Transaction) { if tr.doc_changed() { own.version += 1 } }
+/// Tells ChatGPT about the findings once more.
+pub fn State.tell_again(mut own: State) { own.told = .None }
+
+/// Follows everything that happens, so that ChatGPT always knows whether the findings are those of the document as it is.
+pub fn follow(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
+    if s.chatgpt is .None || !page.is_app() { return }
+    if s.news_about_document() is .Some(msg) { page.connections.chatgpt.on(mut s, move msg, mut c) }
+    if s.news_about_findings() is .Some(msg) { page.connections.chatgpt.on(mut s, move msg, mut c) }
+}
+/// Says which document is open now, and whether it may get fixes, if that isn't as it was before. What a person can't
+/// change gets none, and what they may not copy isn't shown to anybody.
+priv fn page.State.news_about_document(mut s: page.State) -> Option<chatgpt.Msg> {
+    let (id, generation) = if s.editor.open is .Some(o) { (o.id.clone(), o.generation) } else { ("", 0u32) }
+    let can_fix = !id.is_empty() && s.editor.can_edit && s.editor.can_copy
+    let own: view State = s.editor.fixes
+    if id == own.id && generation == own.generation && can_fix == own.can_fix { return .None }
+    let document = if id.is_empty() { "" } else { "$id $generation" }
+    s.editor.fixes = State { id, generation, can_fix, version: own.version }
+    .Some(.Open { document, can_fix })
+}
+/// Says what was found, or that it isn't up to date any more.
+priv fn page.State.news_about_findings(mut s: page.State) -> Option<chatgpt.Msg> {
+    let .Some(o) = s.editor.open else { return .None }
+    let checks: view grading.State = s.editor.writing.checks
+    let now: Option<u32> = if checks.is_stale { .None } else { .Some(checks.own_turn) }
+    if now == s.editor.fixes.told || !(s.chatgpt is .Some(own) && own.is_fixing()) { return .None }
+    if now is .None {
+        s.editor.fixes.told = .None
+        return .Some(.Edit)
+    }
+    let .Some(report) = checks.report else { return .None }
+    let settings: view grading.Settings = checks.settings
+    let found = chatgpt.Report {
+        version: s.editor.fixes.version
+        size: o.pool.units_of(o.now.doc)
+        rules: .{ hard: settings.hard.to_f64(), very_hard: settings.very_hard.to_f64(), disabled: settings.disabled.clone() }
+        marks: marks_of(o.pool, o.now.doc, report.findings)
+    }
+    s.editor.fixes.told = now
+    .Some(.Report(found))
+}
+
+/// Tries drafts beside the page. What the checks say to them comes back as `chatgpt.Msg.Tried`.
+pub fn try_out(mut s: page.State, id: u32, trials: Vec<chatgpt.Trial>, mut c: view.Commands<page.Msg, page.Job>) {
+    let was = std.mem.take(mut s.editor.open)
+    let .Some(o) = move was else { return }
+    let checks: view grading.State = s.editor.writing.checks
+    let ready: Vec<Option<grading.Trial>> = []
+    for t in trials {
+        ready.push(if checks.finding(t.mark) is .Some(f) { rehearse(mut o.pool, o.now.doc, f, t.edit) } else { .None })
+    }
+    let settings = checks.settings.clone()
+    s.editor.open = .Some(move o)
+    c.run(.Grade(.Try { id, settings, trials: ready }))
+}
+
+/// Puts a fix into the document, and goes back to writing.
+priv fn apply(mut s: page.State, id: u32, mut c: view.Commands<page.Msg, page.Job>) {
+    let .Some((f, edit)) = fix_for(s, id) else { return }
+    s.editor.writing.checks.mend(.Some(id))
+    if !page.editor.carry_out(mut s, mut c, { now, mut pool => fix(now, mut pool, f, edit) }) { return s.editor.writing.checks.mend(.None) }
+    page.editor.ask(mut c, .Focus)
+}
+/// The fix that a note shows, as long as the document is still the one that it was made for.
+priv fn fix_for(s: page.State, id: u32) -> Option<(grading.Finding, chatgpt.Edit)> {
+    let checks: view grading.State = s.editor.writing.checks
+    if checks.is_stale { return .None }
+    let f = checks.finding(id)?
+    let .Some(own) = s.chatgpt else { return .None }
+    let .Some(.Fix { edit, .. }) = own.card(id) else { return .None }
+    if edit.copies_context { .None } else { .Some((f.to_owned(), edit)) }
+}
