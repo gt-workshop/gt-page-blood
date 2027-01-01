@@ -93,3 +93,15 @@ test('whoever reads what it says gets that, and nothing else changes', () => {
 test('the program goes on where no file can be', () => {
   run(join(dir, 'nowhere'), 'one', 1);
 });
+
+test(
+  'after a click Windows gives it nothing to write to, and the file has all of it',
+  { skip: !isWindows && 'This needs Windows' },
+  () => {
+    const { folder, file } = make();
+    const args = `"${folder}" "start one\n" 2 "mistake one\n"`;
+    const command = `Start-Process -Wait '${program}' '${args}'`;
+    execFileSync('powershell', ['-NoProfile', '-Command', command]);
+    assert.equal(read(file), 'start one\nframe 0\nframe 1\nmistake one\n');
+  }
+);
