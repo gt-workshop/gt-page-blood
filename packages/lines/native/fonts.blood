@@ -13,34 +13,63 @@ pub layer Fonts(files: Vec<File>): lines.Measure needs { CoreText } {
             d.widths(text, look, scale, is_right_to_left, mut steps, mut others)
         })
     }
+    fn widths_in(font: u32, text: str, is_right_to_left: bool, mut steps: Vec<i32>) {
+        std.sync.Mutex.with(desk, |mut d: Desk| -> () { d.measure(text, font.to_u64(), is_right_to_left, mut steps) })
+    }
     fn metrics(look: lines.Look, scale: f64) -> lines.Metrics {
         std.sync.Mutex.with(desk, |mut d: Desk| -> lines.Metrics { let n = d.face(look, scale); d.faces[n].metrics })
     }
     fn metrics_of(font: u32) -> lines.Metrics {
-        std.sync.Mutex.with(desk, |mut d: Desk| -> lines.Metrics { metrics_of(d.strangers[font.to_u64()]) })
+        std.sync.Mutex.with(desk, |mut d: Desk| -> lines.Metrics { d.faces[font.to_u64()].metrics })
     }
     fn name_of(font: u32) -> str {
-        std.sync.Mutex.with(desk, |mut d: Desk| -> str { name_of(d.strangers[font.to_u64()]) })
+        std.sync.Mutex.with(desk, |mut d: Desk| -> str { name_of(d.faces[font.to_u64()].handle) })
     }
 }
 
 /// What the layer keeps.
 struct Desk {
     files: Vec<Opened>
+    /// Our fonts as texts asked for them, and the fonts of the system that have what ours don't.
     faces: Vec<Face> = []
     /// The face that was used last, which is the next one most of the time.
     now: u64 = 0
     words: lines.Words = lines.Words.new()
-    /// The fonts of the system that were needed for letters that ours don't have. [[lines.Other]] has their places here.
-    strangers: Vec<u64> = []
+    /// What each file has for a script: see [[CoreText.features]].
+    features: Map<(u64, u32), u32> = Map.new()
 }
 @derive(Copy)
 struct Opened { family: u16, is_italic: bool, file: u64 }
 
-/// A font in one size, by what CoreText needs to know about a look.
-struct Face { look: Kind, handle: u64, metrics: lines.Metrics, missing: i32 }
+/// A font in one size.
+struct Face {
+    /// What a text asked for, or nothing for a font of the system.
+    kind: Option<Kind>
+    handle: u64
+    metrics: lines.Metrics
+    /// The step of the sign that stands for a character which the font doesn't have.
+    missing: i32
+    /// What the font adds behind every letter.
+    tracking: i32
+    /// Whether no letter changes another one, so that each can be measured alone.
+    is_plain: bool
+    /// Which characters it has, by two bits for each: 0 is unknown, 1 is yes and 2 is no.
+    known: Vec<u8> = []
+    /// The fonts for those that it doesn't have.
+    found: Map<(u32, u32), u64> = Map.new()
+}
+/// The features that a font may have for the letters of one script and not for those of another.
+priv const TABULAR: u32 = 1
+priv const LIGATURES: u32 = 2
+priv const FORMS: u32 = 4
+priv const KERNING: u32 = 8
+priv const ALL_FEATURES: u32 = 15
+
+/// A look, by what CoreText needs to know about it. `points` is the size in CSS.
 @derive(Copy, Eq)
-struct Kind { font: lines.Font, size: f64, is_tabular: bool, ligatures: bool, forms: u32 }
+struct Kind {
+    font: lines.Font, size: f64, points: f64, is_tabular: bool, ligatures: bool, kerning: bool, forms: u32
+}
 
 priv fn open(files: Vec<File>) -> std.sync.Mutex<Desk> needs { CoreText } {
     let opened = [Opened { family: f.family, is_italic: f.is_italic, file: CoreText.file(std.bytes.of_str(f.path)) } for f in files]
@@ -49,26 +78,36 @@ priv fn open(files: Vec<File>) -> std.sync.Mutex<Desk> needs { CoreText } {
 
 /// The place of a look's font in `faces`.
 fn Desk.face(mut d: Desk, look: lines.Look, scale: f64) -> u64 needs { CoreText } {
+    let f = look.features
+    let has = if f.script == 0 { ALL_FEATURES } else { d.features_for(d.file_of(look.font), f.script) }
     let kind = Kind {
-        font: look.font, size: exact_size(look.size, scale), is_tabular: look.features.is_tabular
-        ligatures: look.features.ligatures && look.spacing == 0.0, forms: look.features.forms
+        font: look.font, size: exact_size(look.size, scale), points: look.size, is_tabular: f.is_tabular && has & TABULAR != 0
+        ligatures: f.ligatures && look.spacing == 0.0 && has & LIGATURES != 0, kerning: has & KERNING != 0
+        forms: if has & FORMS != 0 { f.forms } else { 0 }
     }
-    if d.now < d.faces.len() && d.faces[d.now].look == kind { return d.now }
-    d.now = d.faces.find_index({ f => f.look == kind }) ?? d.faces.len()
-    if d.now == d.faces.len() { d.faces.push(d.make(kind)) }
+    if d.now < d.faces.len() && d.faces[d.now].is_for(kind) { return d.now }
+    d.now = d.faces.find_index({ f => f.is_for(kind) }) ?? d.faces.len()
+    if d.now == d.faces.len() {
+        let handle = CoreText.face(
+            d.file_of(kind.font), kind.font.weight.to_u32(), kind.font.is_italic, kind.size, kind.points, kind.is_tabular
+            kind.ligatures, kind.kerning, kind.forms
+        )
+        d.faces.push(Face.new(handle, .Some(kind)))
+    }
     d.now
 }
+priv fn Desk.features_for(mut d: Desk, file: u64, script: u32) -> u32 needs { CoreText } {
+    if d.features.lookup((file, script)) is .Some(known) { return known }
+    let has = CoreText.features(file, script)
+    let _ = d.features.put((file, script), has)
+    has
+}
+@inline
+priv fn Face.is_for(f: Face, kind: Kind) -> bool { f.kind is .Some(k) && k == kind }
 /// Chrome counts sizes in numbers of 32 bits, and cuts them off after two digits.
 priv fn exact_size(size: f64, scale: f64) -> f64 {
     let hundred: f32 = 100.0
     (std.f64.floor((size.to_f32() * scale.to_f32() * hundred).to_f64()).to_f32() / hundred).to_f64()
-}
-priv fn Desk.make(d: Desk, kind: Kind) -> Face needs { CoreText } {
-    let file = d.file_of(kind.font)
-    let handle = CoreText.face(
-        file, kind.font.weight.to_u32(), kind.font.is_italic, kind.size, kind.is_tabular, kind.ligatures, kind.forms
-    )
-    Face { look: kind, handle, metrics: metrics_of(handle), missing: missing_of(handle) }
 }
 priv fn Desk.file_of(d: Desk, font: lines.Font) -> u64 {
     for f in d.files { if f.family == font.family && f.is_italic == font.is_italic { return f.file } }
@@ -76,10 +115,15 @@ priv fn Desk.file_of(d: Desk, font: lines.Font) -> u64 {
     0
 }
 
+fn Face.new(handle: u64, kind: Option<Kind>) -> Face needs { CoreText } {
+    let s: Vec<f64> = Vec.filled(11, 0.0)
+    CoreText.sizes(handle, mut s)
+    Face {
+        kind, handle, metrics: metrics_of(s), missing: (s[7] * 65536.0).to_i32(), tracking: s[9].to_i32(), is_plain: s[10] != 0.0
+    }
+}
 /// What a font says about itself, rounded as Blink does it in `font_metrics.cc`.
-fn metrics_of(face: u64) -> lines.Metrics needs { CoreText } {
-    let s: Vec<f64> = Vec.filled(9, 0.0)
-    CoreText.sizes(face, mut s)
+priv fn metrics_of(s: Vec<f64>) -> lines.Metrics {
     let (ascent, descent) = (s[0], s[1])
     if ascent >= 3.0 && ascent + descent >= 2.0 {
         ascent = std.f64.round(ascent)
@@ -89,12 +133,6 @@ fn metrics_of(face: u64) -> lines.Metrics needs { CoreText } {
     lines.Metrics {
         ascent, descent, gap: std.f64.round(s[2]), x_height: s[3], cap_height: s[4], underline: s[5], thickness: s[6]
     }
-}
-/// The step of the sign that stands for a character which nobody has.
-priv fn missing_of(face: u64) -> i32 needs { CoreText } {
-    let s: Vec<f64> = Vec.filled(9, 0.0)
-    CoreText.sizes(face, mut s)
-    (s[7] * 65536.0).to_i32()
 }
 priv fn name_of(face: u64) -> str needs { CoreText } {
     let name = Vec.zeroed_u8(256)
