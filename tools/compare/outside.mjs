@@ -1,6 +1,7 @@
 // The world outside of this machine, made up. A scene says what its websites and servers answer. Nothing leaves the
 // machine: an address that no scene knows is refused, and the capture says so.
 import { COMPANION, isForHost } from './app/computer.mjs';
+import { get } from './get.mjs';
 
 /** Pages may ask, and read all that the answer says. The app on a computer always may. */
 const ANYONE = {
@@ -179,7 +180,7 @@ export class Outside {
     if (this.configure && !configured.has(name))
       configured.set(
         name,
-        fetch(url)
+        get(url)
           .then((response) => response.text())
           .then(this.configure)
       );
