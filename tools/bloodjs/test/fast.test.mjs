@@ -172,6 +172,22 @@ pub fn is_left(s: Side) -> bool { s == .Left }`);
   }
 });
 
+test('names can be in capitals, such as those of HTTP methods', async () => {
+  const { checked, fast, types } = await build(`
+/// js: upper
+@derive(Copy, Eq, Show)
+pub enum Method { Get, PatchAll }
+pub fn is_get(m: Method) -> bool { m == .Get }
+pub fn given() -> Vec<Method> { [.Get, .PatchAll] }
+pub fn name(m: Method) -> str { match m { .Get => "get", .PatchAll => "patch" } }`);
+  for (const { isGet, given, name } of [checked, fast]) {
+    assert.deepEqual([isGet('GET'), isGet('PATCH_ALL')], [true, false]);
+    assert.deepEqual(given().map(name), ['get', 'patch']);
+  }
+  assert.deepEqual(fast.given(), ['GET', 'PATCH_ALL']);
+  assert.match(types, /type Method = "GET" \| "PATCH_ALL"/);
+});
+
 test('a function in a generic struct changes what it is lent', async () => {
   const { checked, fast } = await build(`
 pub struct State { pub n: u32, pub log: Vec<str> = [] }

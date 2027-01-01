@@ -1,0 +1,134 @@
+/// Writes tests of what is ahead and behind.
+namespace highlight.regex
+
+fn Pattern.write_ahead(mut p: Pattern, n: Node, mut out: Programs) -> () {
+    let part = p.tree.only(n)
+    let keeps = p.keeps(part)
+    let set = if keeps { NONE } else { p.decided(part, mut out.sets) }
+    if set == ALL { return }
+    if set != NONE { out.add([NEXT, set]); return }
+    let r = p.register(2)
+    out.add([KEEP, r])
+    p.write(part, DONE, mut out)
+    out.add([RESET, r, if keeps { 1 } else { 0 }])
+}
+
+fn Pattern.write_not_ahead(mut p: Pattern, n: Node, mut out: Programs) -> () {
+    let part = p.tree.only(n)
+    let set = p.decided(part, mut out.sets)
+    if set != NONE { out.add([NEXT, out.sets.others(set)]); return }
+    let start = p.start(part, mut out.sets)
+    let first = out.sets.join(start.first, start.next)
+    // Most of the time, the next character is enough to tell.
+    let skip = if first == ALL { NONE } else { out.add_open([IF_NEXT, out.sets.others(first)]) }
+    let r = p.register(2)
+    out.add([KEEP, r])
+    let open = out.add_open([PUSH])
+    p.write(part, DONE, mut out)
+    out.add([REFUSED, r])
+    out.close(open)
+    if skip != NONE { out.close(skip) }
+}
+
+fn Pattern.write_behind(mut p: Pattern, id: u32, mut out: Programs) -> () {
+    let part = p.plain(p.tree.only(p.tree.at(id)))
+    let n = p.tree.at(part)
+    if n.kind == .Either && !p.keeps(part) {
+        // One test for each alternative.
+        let parts: Vec<u32> = []
+        p.flatten(n, mut parts)
+        let tests: Vec<u32> = [p.tree.around(.Behind, alternative, 0) for alternative in parts]
+        p.write_any(tests, mut out)
+        return
+    }
+    let set = p.decided_before(part, mut out.sets)
+    if set != NONE && !p.keeps(part) { out.add([PREV, set]); return }
+    // What matches everywhere matches up to here too.
+    if p.decided(part, mut out.sets) == ALL && !p.keeps(part) { return }
+    let (low, high) = p.length(part, 3)
+    let r = p.register(2)
+    out.add([KEEP, r])
+    p.write_up_to(part, r, low, high, mut out)
+    out.add([CUT, r, if p.keeps(part) { 1 } else { 0 }])
+}
+
+/// A part that has to end at the place that `KEEP r` remembers.
+priv fn Pattern.write_up_to(mut p: Pattern, part: u32, r: u32, low: u32, high: u32, mut out: Programs) -> () {
+    out.add([BACK, low])
+    if low == high { p.write(part, OPEN, mut out); return }
+    // The shortest way first, then one character more each time.
+    let start = out.add_open([JUMP])
+    let more = out.here()
+    out.add([STEP_BACK, r, high])
+    out.close(start)
+    out.add([PUSH, more])
+    p.write(part, OPEN, mut out)
+    out.add([ENDS, r])
+}
+
+fn Pattern.write_not_behind(mut p: Pattern, id: u32, mut out: Programs) -> () {
+    let part = p.plain(id)
+    let n = p.tree.at(part)
+    let parts: Vec<u32> = []
+    if n.kind == .Either { p.flatten(n, mut parts) } else { parts.push(part) }
+    let singles = NOTHING
+    let others: Vec<u32> = []
+    for alternative in parts {
+        let set = p.decided_before(alternative, mut out.sets)
+        if set == NONE { others.push(alternative) } else { singles = out.sets.join(singles, set) }
+    }
+    if singles != NOTHING { out.add([PREV, out.sets.others(singles)]) }
+    for alternative in others { p.write_refused_before(alternative, mut out) }
+}
+priv fn Pattern.write_refused_before(mut p: Pattern, part: u32, mut out: Programs) -> () {
+    if p.decided(part, mut out.sets) == ALL { out.add([NEXT, NOTHING]); return }
+    let (low, high) = p.length(part, 3)
+    let last = p.last(part, mut out.sets)
+    let skip = if last == ALL { NONE } else { out.add_open([IF_PREV, out.sets.others(last)]) }
+    let r = p.register(2)
+    out.add([KEEP, r])
+    let open = out.add_open([PUSH])
+    p.write_up_to(part, r, low, high, mut out)
+    out.add([REFUSED, r])
+    out.close(open)
+    if skip != NONE { out.close(skip) }
+}
+
+/// Whether all parts only test the place where they are, and remember nothing.
+fn Pattern.are_tests(mut p: Pattern, parts: [u32], mut sets: Sets) -> bool {
+    for part in parts { if p.start(part, mut sets).first != NOTHING || p.keeps(part) { return false } }
+    true
+}
+
+/// Tests whether one of these parts matches. Since none takes anything, the cheap ones can come first, and no other is
+/// tried once one has matched.
+fn Pattern.write_any(mut p: Pattern, parts: [u32], mut out: Programs) -> () {
+    let (before, next) = (NOTHING, NOTHING)
+    let others: Vec<u32> = []
+    for part in parts {
+        let set = p.decided_before(part, mut out.sets)
+        if set != NONE { before = out.sets.join(before, set); continue }
+        set = p.decided(part, mut out.sets)
+        if set != NONE { next = out.sets.join(next, set) } else { others.push(part) }
+    }
+    if before == ALL || next == ALL { return }
+    if others.len() == 0 && next == NOTHING { out.add([PREV, before]); return }
+    let ends: Vec<u32> = []
+    if before != NOTHING { ends.push(out.add_open([IF_PREV, before])) }
+    if others.len() == 0 {
+        out.add([NEXT, next])
+    } else {
+        if next != NOTHING { ends.push(out.add_open([IF_NEXT, next])) }
+        for i in 0..others.len() - 1 {
+            let r = p.register(2)
+            out.add([KEEP, r])
+            let open = out.add_open([PUSH])
+            p.write(others[i], DONE, mut out)
+            out.add([CUT, r, 0])
+            ends.push(out.add_open([JUMP]))
+            out.close(open)
+        }
+        p.write(others[others.len() - 1], DONE, mut out)
+    }
+    for end in ends { out.close(end) }
+}

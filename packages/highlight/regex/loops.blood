@@ -1,0 +1,152 @@
+/// Writes repetitions.
+namespace highlight.regex
+
+/// A part with more copies than this is counted.
+priv const COPIES: u32 = 6
+
+fn Pattern.write_repeat(mut p: Pattern, n: Node, then: Then, mut out: Programs) -> () {
+    let part = p.tree.only(n)
+    if n.high == 0 {
+        // Groups that are only there to be called.
+        if p.keeps(part) {
+            let over = out.add_open([JUMP])
+            p.write(part, OPEN, mut out)
+            out.close(over)
+        }
+        return
+    }
+    let set = p.single(part, mut out.sets)
+    if set != NONE && (n.kind == .Repeat || n.high == NONE) {
+        p.write_run(n, set, then, mut out)
+    } else if n.kind == .Repeat && n.high != NONE && n.high > COPIES {
+        p.write_counted(n, then, mut out)
+    } else {
+        p.write_loop(n, then, mut out)
+    }
+}
+
+/// Repeats a single character of a set.
+priv fn Pattern.write_run(mut p: Pattern, n: Node, set: u32, then: Then, mut out: Programs) -> () {
+    if n.low > 3 { out.add([EXACTLY, set, n.low]) } else { for _ in 0..n.low { out.add([SET, set]) } }
+    let left = if n.high == NONE { NONE } else { n.high - n.low }
+    if left == 0 { return }
+    if n.kind == .Lazy {
+        // One more isn't taken when nothing after it can fail.
+        if then.sure { return }
+        let start = out.add_open([JUMP])
+        let body = out.here()
+        out.add([SET, set])
+        out.close(start)
+        out.add([LAZY, set, then.next, body])
+        return
+    }
+    if !then.sure && out.sets.meet(set, then.next) != NOTHING {
+        out.add([BACK_SPAN, set, then.next, left])
+    } else if left == NONE {
+        out.add([SPAN, set])
+    } else {
+        out.add([SPAN_UPTO, set, left])
+    }
+}
+
+/// What the turns of a loop have in common.
+@derive(Copy)
+priv struct Turns {
+    part: u32
+    /// What a turn can start with, and for which of it the loop can be left too.
+    first: u32
+    both: u32
+    /// What comes after a turn.
+    after: Then
+    /// Whether a turn may take nothing.
+    empty: bool
+    greedy: bool
+}
+
+priv fn Pattern.turns(mut p: Pattern, n: Node, then: Then, mut sets: Sets) -> Turns {
+    let part = p.tree.only(n)
+    let start = p.start(part, mut sets)
+    let first = sets.join(start.first, start.next)
+    let greedy = n.kind == .Repeat
+    // A turn that can't fail once it has started needs no way back when nothing after the loop can fail.
+    let never = then.sure && greedy && p.decided(part, mut sets) != NONE
+    Turns {
+        part
+        first
+        both: if never { NOTHING } else { sets.meet(first, then.next) }
+        after: Then { next: sets.join(first, then.next), sure: then.sure }
+        empty: start.next != NOTHING
+        greedy
+    }
+}
+
+priv fn Pattern.write_loop(mut p: Pattern, n: Node, then: Then, mut out: Programs) -> () {
+    let t = p.turns(n, then, mut out.sets)
+    let endless = n.high == NONE
+    // With no limit, the last of the copies that have to be there is the loop.
+    let copies = if endless && n.low > 0 { n.low - 1 } else { n.low }
+    for i in 0..copies { p.write(t.part, if i + 1 == n.high { then } else { t.after }, mut out) }
+    let ends: Vec<u32> = []
+    if endless {
+        p.write_endless(n.low == 0, t, then, mut ends, mut out)
+    } else if t.greedy || !then.sure {
+        for i in n.low..n.high { p.write_optional(t, if i + 1 == n.high { then } else { t.after }, then, mut ends, mut out) }
+    }
+    for end in ends { out.close(end) }
+}
+
+/// A turn that may be left out.
+priv fn Pattern.write_optional(mut p: Pattern, t: Turns, after: Then, then: Then, mut ends: Vec<u32>, mut out: Programs) -> () {
+    if t.greedy {
+        ends.push(choice(t.first, t.both, mut out))
+    } else {
+        let open = choice(then.next, t.both, mut out)
+        ends.push(out.add_open([JUMP]))
+        out.close(open)
+    }
+    p.write_turn(t, after, mut ends, mut out)
+}
+/// Goes on if next is in `set`. What the address leads to can be tried later if next is in `both`.
+priv fn choice(set: u32, both: u32, mut out: Programs) -> u32 {
+    if both == NOTHING { out.add_open([UNLESS, set]) } else { out.add_open([CHOICE, set, both]) }
+}
+
+/// One turn. If it took nothing, the loop is over.
+priv fn Pattern.write_turn(mut p: Pattern, t: Turns, after: Then, mut ends: Vec<u32>, mut out: Programs) -> () {
+    if !t.empty { p.write(t.part, after, mut out); return }
+    let r = p.register(1)
+    out.add([MARK, r])
+    p.write(t.part, after, mut out)
+    ends.push(out.add_open([MOVED, r]))
+}
+
+priv fn Pattern.write_endless(mut p: Pattern, none: bool, t: Turns, then: Then, mut ends: Vec<u32>, mut out: Programs) -> () {
+    if t.greedy {
+        if none { ends.push(choice(t.first, t.both, mut out)) }
+        let body = out.here()
+        p.write_turn(t, t.after, mut ends, mut out)
+        if t.both == NOTHING { out.add([WHILE, t.first, body]) } else { out.add([AGAIN, t.first, t.both, body]) }
+        return
+    }
+    if then.sure {
+        if !none { p.write(t.part, then, mut out) }
+        return
+    }
+    let start = if none { out.add_open([JUMP]) } else { NONE }
+    let body = out.here()
+    p.write_turn(t, t.after, mut ends, mut out)
+    if start != NONE { out.close(start) }
+    out.add([CHOICE, then.next, t.both, body])
+}
+
+/// A loop with many turns.
+priv fn Pattern.write_counted(mut p: Pattern, n: Node, then: Then, mut out: Programs) -> () {
+    let t = p.turns(n, then, mut out.sets)
+    let r = p.register(1)
+    out.add([COUNT, r])
+    let start = out.here()
+    let ends: Vec<u32> = [out.add_open([TURN, r, n.low, n.high, t.first, t.both])]
+    p.write_turn(t, t.after, mut ends, mut out)
+    out.add([JUMP, start])
+    for end in ends { out.close(end) }
+}

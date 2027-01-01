@@ -63,12 +63,12 @@ export class Built {
   async answer(request: IncomingMessage, response: ServerResponse) {
     const url = request.url ?? '/';
     const mark = url.indexOf('?');
-    const path = mark < 0 ? url : url.slice(0, mark);
+    const end = mark < 0 ? url.length : mark;
     const found = find(
       this.config,
       {
-        path,
-        query: new URLSearchParams(mark < 0 ? '' : url.slice(mark)),
+        path: url.slice(0, end),
+        search: url.slice(end),
         headers: request.headers,
       },
       // An address with `..` in it is never the name of a file.

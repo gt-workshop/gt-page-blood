@@ -1,0 +1,170 @@
+/// Writes the program for a pattern.
+namespace highlight.regex
+
+/// What comes after a part.
+@derive(Copy)
+struct Then {
+    /// The characters with which it can match.
+    next: u32
+    /// Whether it always matches, so that nothing before it is ever tried in another way.
+    sure: bool
+}
+
+/// The end of a pattern, and of a part that isn't tried in another way once it has matched.
+priv const DONE: Then = Then { next: ALL, sure: true }
+/// Something that can fail, and that is all that is known.
+priv const OPEN: Then = Then { next: ALL, sure: false }
+
+/// Adds the program, and gives its address.
+pub fn Pattern.compile(mut p: Pattern, mut out: Programs) -> u32 {
+    let at = out.here()
+    let whole = p.tree.members[0]
+    if p.tree.called[0] {
+        p.call(0, mut out)
+        out.add([MATCH])
+        p.addresses[0] = out.here()
+        p.write(whole, OPEN, mut out)
+        out.add([RETURN])
+    } else {
+        p.write(whole, DONE, mut out)
+        out.add([MATCH])
+    }
+    for i in 0..p.calls.len() / 2 {
+        let group = p.calls[2 * i + 1]
+        out.code[p.calls[2 * i].to_u64()] = p.addresses[group.to_u64()]
+    }
+    at
+}
+
+fn Pattern.write(mut p: Pattern, id: u32, then: Then, mut out: Programs) -> () {
+    let n = p.tree.at(id)
+    match n.kind {
+        .Empty => {}
+        .Text => p.write_text(n, mut out)
+        .Set => out.add([SET, n.value])
+        .List => p.write_list(n, then, mut out)
+        .Either => p.write_either(n, then, mut out)
+        .Repeat | .Lazy => p.write_repeat(n, then, mut out)
+        .Group => p.write_group(n, then, mut out)
+        .Atomic => p.write_atomic(n, mut out)
+        .Ahead => p.write_ahead(n, mut out)
+        .NotAhead => p.write_not_ahead(n, mut out)
+        .Behind => p.write_behind(id, mut out)
+        .NotBehind => p.write_not_behind(p.tree.only(n), mut out)
+        .LineStart => out.add([PREV, OUTSIDE])
+        .LineEnd => out.add([NEXT, LINE_END])
+        .TextEnd => out.add([NEXT, OUTSIDE])
+        .TextStart => out.add([TEXT_START])
+        .SearchStart => out.add([SEARCH_START])
+        .WordEdge | .NotWordEdge => write_edge(n.kind == .WordEdge, ALL, then.next, mut out)
+        .Back => {
+            out.add([SAME, n.value, n.high - n.low])
+            for i in n.low..n.high { out.add([p.tree.groups[i.to_u64()]]) }
+        }
+        .Call => p.call(n.value, mut out)
+        .Absent => {
+            let open = out.here() + 1
+            out.add([ABSENT, 0, then.next, NONE])
+            let over = out.add_open([JUMP])
+            out.close(open)
+            p.write(p.tree.only(n), DONE, mut out)
+            out.add([MATCH])
+            out.close(over)
+        }
+    }
+}
+
+priv fn Pattern.write_text(p: Pattern, n: Node, mut out: Programs) -> () {
+    let any_case = false
+    for i in n.from..n.to { any_case = any_case || n.value == 1 && is_lowercase(p.tree.letter(i)) }
+    if any_case || n.to - n.from > 1 { out.add([if any_case { LETTERS } else { TEXT }, n.to - n.from]) } else { out.add([CHAR]) }
+    for i in n.from..n.to {
+        let c = p.tree.letter(i)
+        out.add([if n.value == 1 && is_lowercase(c) { c + LETTER } else { c }])
+    }
+}
+priv fn is_lowercase(c: u32) -> bool { c >= 'a' && c <= 'z' }
+
+priv fn Pattern.write_list(mut p: Pattern, n: Node, then: Then, mut out: Programs) -> () {
+    // What comes after each part, from the last one on.
+    let thens: Vec<Then> = [then]
+    let id = n.to
+    while id > n.from + 1 {
+        id -= 1
+        thens.push(p.before(p.tree.part(id), thens[thens.len() - 1], mut out.sets))
+    }
+    for i in n.from..n.to {
+        let part = p.tree.part(i)
+        let after = thens[(n.to - 1 - i).to_u64()]
+        let kind = p.tree.at(part).kind
+        if i > n.from && (kind == .WordEdge || kind == .NotWordEdge) {
+            write_edge(kind == .WordEdge, p.last(p.tree.part(i - 1), mut out.sets), after.next, mut out)
+        } else {
+            p.write(part, after, mut out)
+        }
+    }
+}
+
+/// What a part and all that comes after it are for what is before them.
+fn Pattern.before(mut p: Pattern, id: u32, then: Then, mut sets: Sets) -> Then {
+    let start = p.start(id, mut sets)
+    Then {
+        next: sets.join(start.first, sets.meet(start.next, then.next))
+        sure: then.sure && p.decided(id, mut sets) == ALL
+    }
+}
+
+/// An edge of a word. One test is enough where the character on one side is known to be in a word, or not to be.
+priv fn write_edge(edge: bool, before: u32, next: u32, mut out: Programs) -> () {
+    let (same, other) = if edge { (NOT_WORD, WORD) } else { (WORD, NOT_WORD) }
+    if out.sets.holds(WORD, next) {
+        out.add([PREV, same])
+    } else if out.sets.holds(NOT_WORD, next) {
+        out.add([PREV, other])
+    } else if out.sets.holds(WORD, before) {
+        out.add([NEXT, same])
+    } else if out.sets.holds(NOT_WORD, before) {
+        out.add([NEXT, other])
+    } else {
+        out.add([if edge { EDGE } else { NOT_EDGE }])
+    }
+}
+
+priv fn Pattern.write_group(mut p: Pattern, n: Node, then: Then, mut out: Programs) -> () {
+    let called = p.tree.called[n.value.to_u64()]
+    if !called && !p.kept[n.value.to_u64()] { p.write(p.tree.only(n), then, mut out); return }
+    let over = NONE
+    if called {
+        p.call(n.value, mut out)
+        over = out.add_open([JUMP])
+        p.addresses[n.value.to_u64()] = out.here()
+    }
+    out.add([SAVE, 2 * n.value])
+    p.write(p.tree.only(n), if called { OPEN } else { then }, mut out)
+    if !called { out.add([SAVE, 2 * n.value + 1]); return }
+    out.add([CLOSE, 2 * n.value, RETURN])
+    out.close(over)
+}
+/// Calls a group, whose address may not be known yet.
+fn Pattern.call(mut p: Pattern, group: u32, mut out: Programs) -> () {
+    p.calls.push(out.add_open([CALL]))
+    p.calls.push(group)
+}
+
+priv fn Pattern.write_atomic(mut p: Pattern, n: Node, mut out: Programs) -> () {
+    let part = p.tree.only(n)
+    // A run of single characters never leaves a choice when nothing after it can fail.
+    let inner = p.tree.at(part)
+    if inner.kind == .Repeat && p.single(p.tree.only(inner), mut out.sets) != NONE { p.write(part, DONE, mut out); return }
+    let r = p.register(2)
+    out.add([KEEP, r])
+    p.write(part, DONE, mut out)
+    out.add([CUT, r, if p.keeps(part) { 1 } else { 0 }])
+}
+
+/// Sets registers aside, and gives the first of them.
+fn Pattern.register(mut p: Pattern, count: u32) -> u32 {
+    let r = p.registers
+    p.registers += count
+    r
+}

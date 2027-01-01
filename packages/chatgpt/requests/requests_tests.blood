@@ -1,0 +1,210 @@
+namespace chatgpt
+
+priv const MODELS: str = "https://api.openai.com/v1/models"
+priv const RESPONSES: str = "https://api.openai.com/v1/responses"
+
+/// An account with the access token `access`.
+priv fn account() -> Credentials {
+    Credentials {
+        client_id: CLIENT, subject: "abc", email: .None, id_token: "id", access_token: "access", refresh_token: .Some("refresh")
+        expires_at: 0.0, scopes: [USE.clone(), PLAN.clone()]
+    }
+}
+
+priv fn hard() -> Passage {
+    Passage { check: "difficulty.hard", before: "We met. ", text: "After hearing the report, we talked and then voted.", sentence: .None }
+}
+priv fn very() -> Passage { Passage { check: "english.intensifier", before: "She was ", text: "very", after: " happy.", sentence: .Some(12345) } }
+priv fn ask(passage: Passage) -> Question { Question { passage: passage.clone(), review: .None } }
+priv fn delighted() -> Draft { Draft { replacement: "delighted", original: .Some("very happy") } }
+priv fn reviewed(passage: Passage, draft: Draft, problems: Vec<str>) -> Question {
+    Question { passage: passage.clone(), review: .Some(Review { draft: draft.clone(), problems: problems.clone() }) }
+}
+
+priv fn event(text: str) -> str { "data: $text\r\n\r\n" }
+priv fn delta(text: str) -> str { event(object_of([("type", json.text("response.output_text.delta")), ("delta", json.text(text))]).write()) }
+/// An answer that says this to the end.
+priv fn told(text: str) -> host.Turn { host.Turn.new(.Post, RESPONSES, 200, "${delta(text)}${event(r#"{"type":"response.completed"}"#)}") }
+/// The passages in the last request, as ChatGPT reads them.
+priv fn sent_passages() -> Vec<json.Value> needs { host.Asked } {
+    let asked = host.Asked.requests()
+    let body = json.parse(asked[asked.len() - 1].body) ?? json.null()
+    (json.parse(text_at(items_at(body, "input")[0], "content") ?? "") ?? json.null()).items()
+}
+priv fn fixes(list: str) -> host.Turn { told("{\"fixes\":$list}") }
+
+test "the models that can be chosen come in OpenAI's order" {
+    let answer = r#"{"default_model": "a", "models": [
+        {"slug": "b", "display_name": "Beta", "visibility": "list"}, {"slug": "hidden", "display_name": "Hidden", "visibility": "hide"},
+        {"display_name": "Broken", "visibility": "list"}, {"slug": "a", "display_name": "Alpha", "visibility": "list"},
+        {"slug": "b", "display_name": "Again", "visibility": "list"}, {"slug": "a b", "display_name": "Bad", "visibility": "list"}
+    ]}"#
+    provide { host.Net.Stocked([host.Turn.new(.Get, MODELS, 200, answer)]) } {
+        let models = account().models()?
+        assert models == [Model { id: "b", name: "Beta" }, Model { id: "a", name: "Alpha", is_default: true }]
+        let r = host.Asked.requests()[0].clone()
+        assert r.redirects == .Refuse && r.body == "" && r.most == 1048576
+        assert r.headers.contains(("Authorization", "Bearer access")) && r.headers.contains(("Cache-Control", "no-cache"))
+        host.Stock.put(host.Turn.new(.Get, MODELS, 200, r#"{"models": "none"}"#))
+        assert (try account().models()) is .Err(.Models)
+        host.Stock.put(host.Turn.new(.Get, MODELS, 200, "<html>"))
+        assert (try account().models()) is .Err(.Response)
+        host.Stock.put(host.Turn.new(.Get, MODELS, 200, r#"{"models": []}"#))
+        assert account().models()? == []
+    }
+}
+
+test "only the passages are sent, and the replies find them by number" {
+    let answer = r#"[{"id": 1, "replacement": ""}, {"id": 0, "replacement": "We heard the report. We talked and then voted."}]"#
+    provide { host.Net.Stocked([fixes(answer)]) } {
+        let replies = account().suggest("test-model", [ask(hard()), ask(very())])?
+        let heard = Draft { replacement: "We heard the report. We talked and then voted.", original: .None }
+        assert replies == [.Change { draft: heard }, .Change { draft: Draft { replacement: "", original: .None } }]
+        let sent = host.Asked.requests()[0].body.clone()
+        assert !sent.contains("access") && !sent.contains("12345")
+        let body = json.parse(sent)?
+        assert text_at(body, "instructions") == .Some(DRAFTING) && text_at(body, "model") == .Some("test-model")
+        assert flag_at(body, "store") == .Some(false) && flag_at(body, "stream") == .Some(true)
+        assert sent_passages()[1].write() == r#"{"id":1,"type":"english.intensifier","text":"very","before":"She was ","after":" happy.","comment":"Consider a stronger word that can stand on its own."}"#
+    }
+}
+
+test "a question that doesn't fit never leaves the computer" {
+    provide { host.Net.Stocked([]) } {
+        let long = "a".repeat(4001)
+        let wrong: Vec<Vec<Question>> = [
+            [], [ask(very()) for _ in 0..9], [ask(Passage { check: "custom.check", ..very() })], [ask(Passage { text: " ", ..very() })]
+            [ask(Passage { text: long, ..very() })], [ask(Passage { before: "a".repeat(161), ..very() })], [ask(Passage { after: "a".repeat(161), ..very() })]
+            [reviewed(very(), delighted(), []), ask(hard())], [reviewed(very(), delighted(), ["custom.rule"])]
+            [reviewed(very(), Draft { original: .Some("unrelated text"), ..delighted() }, [])], [reviewed(very(), Draft { original: .Some("happy"), ..delighted() }, [])]
+            [reviewed(very(), Draft { replacement: "a\nb", ..delighted() }, [])], [reviewed(very(), Draft { replacement: "very happy", ..delighted() }, [])]
+            [reviewed(very(), Draft { replacement: "", ..delighted() }, [])]
+        ]
+        for questions in wrong { assert (try account().suggest("test-model", questions)) is .Err(.Request) }
+        for model in ["", " ", ":a", "a b", "a".repeat(129)] { assert (try account().suggest(model, [ask(very())])) is .Err(.Model) }
+        let lost = Credentials { access_token: "a b", ..account() }
+        assert (try lost.suggest("test-model", [ask(very())])) is .Err(.Disconnected) && (try lost.models()) is .Err(.Disconnected)
+        assert host.Asked.requests().is_empty()
+    }
+}
+
+test "an answer counts only when it has one good reply for each passage" {
+    provide { host.Net.Stocked([]) } {
+        let first = r#"{"id": 0, "replacement": "After hearing the report, we talked and then voted."}"#
+        let wrong = [
+            "null", "[$first]", "[$first, $first]", r#"[{"id": 1, "replacement": null}, {"id": 1, "replacement": null}]"#, "[$first, null]"
+        ]
+        let second = [
+            r#"{"id": 2, "replacement": "other"}"#, r#"{"id": 1}"#, r#"{"id": 1, "replacement": 123}"#, r#"{"id": 1, "original": 123, "replacement": "happy"}"#
+            r#"{"id": 1, "replacement": " "}"#, r#"{"id": 1, "replacement": "too\nmany"}"#, r#"{"id": 1.5, "replacement": "a"}"#, r#"{"id": "1", "replacement": "a"}"#
+            "{\"id\": 1, \"replacement\": \"${"a".repeat(4001)}\"}", r#"{"id": 1, "original": " ", "replacement": "a"}"#
+        ]
+        let questions: Vec<Question> = [ask(hard()), ask(very())]
+        for list in wrong {
+            host.Stock.put(fixes(list))
+            assert (try account().suggest("test-model", questions)) is .Err(.Response)
+        }
+        for fix in second {
+            host.Stock.put(fixes("[$first, $fix]"))
+            assert (try account().suggest("test-model", questions)) is .Err(.Response)
+        }
+        host.Stock.put(fixes("[$first, {\"id\": 1, \"replacement\": null}]"))
+        assert account().suggest("test-model", questions)? == [.Nothing { is_decided: true }, .Nothing { is_decided: true }]
+        host.Stock.put(fixes("[$first, {\"id\": 1, \"original\": \"very happy\", \"replacement\": \"delighted\"}]"))
+        assert account().suggest("test-model", questions)?[1] == .Change { draft: delighted() }
+    }
+}
+
+test "a reviewer sees what the edit makes of the sentence" {
+    provide { host.Net.Stocked([]) } {
+        let p = Passage { check: "english.intensifier", before: "I was ", text: "really", after: " hurt by the resolution.", sentence: .Some(7) }
+        let partial = Draft { original: .Some("I was really hurt"), replacement: "The resolution hurt me" }
+        host.Stock.put(fixes(r#"[{"id": 0, "decision": "approve", "original": null, "replacement": null}, {"id": 1, "decision": "approve", "original": null, "replacement": null}]"#))
+        let deletion = Draft { replacement: "", original: .None }
+        let replies = account().suggest("test-model", [reviewed(p, partial, ["difficulty.hard"]), reviewed(p, deletion, [])])?
+        // The first says words twice, so nobody can approve it.
+        assert replies == [.Nothing { is_decided: false }, .Approved { draft: deletion }]
+        let body = json.parse(host.Asked.requests()[0].body)?
+        assert text_at(body, "instructions") == .Some(REVIEWING)
+        let reviews = [passage.get("review") ?? json.null() for passage in sent_passages()]
+        assert reviews[0].write() == r#"{"original":"I was really hurt","replacement":"The resolution hurt me","result":"The resolution hurt me by the resolution.","copiesContext":true,"problems":[{"type":"difficulty.hard","comment":"Try splitting the sentence at a natural pause."}]}"#
+        assert text_at(reviews[1], "result") == .Some("I was hurt by the resolution.")
+    }
+}
+
+/// What comes of a decision on the draft "delighted".
+priv fn decided(fix: str, problems: Vec<str>) -> Result<Reply, Trouble> needs { host.Net, host.Stock } {
+    host.Stock.put(fixes("[{\"id\": 0, $fix}]"))
+    let replies = try account().suggest("test-model", [reviewed(very(), delighted(), problems)])
+    match replies {
+        .Ok(found) => .Ok(found[0].clone())
+        .Err(why) => .Err(why)
+    }
+}
+
+test "a reviewer can approve the exact draft, revise it or decline" {
+    provide { host.Net.Stocked([]) } {
+        let nothing = Reply.Nothing { is_decided: false }
+        let approve = r#""decision": "approve", "original": null, "replacement": null"#
+        assert decided(approve, []) == .Ok(.Approved { draft: delighted() })
+        assert decided(approve, ["english.intensifier"]) == .Ok(nothing.clone())
+        assert decided(r#""decision": "approve", "original": null, "replacement": "joyful""#, []) == .Ok(nothing.clone())
+        assert decided(r#""decision": "decline", "original": null, "replacement": null"#, []) == .Ok(.Nothing { is_decided: true })
+        assert decided(r#""decision": "decline", "original": null, "replacement": "joyful""#, []) == .Ok(nothing.clone())
+        assert decided(r#""decision": "revise", "original": "very happy", "replacement": "joyful""#, []) == .Ok(.Change { draft: Draft { replacement: "joyful", ..delighted() } })
+        for other in [r#""very happy", "replacement": "delighted""#, r#""unrelated text", "replacement": "joyful""#, r#"null, "replacement": null"#, r#"null, "replacement": "very""#] {
+            assert decided("\"decision\": \"revise\", \"original\": $other", []) == .Ok(nothing.clone())
+        }
+        for wrong in [r#""decision": "other", "original": null, "replacement": null"#, r#""original": null, "replacement": "joyful""#, r#""decision": "approve", "replacement": null"#] {
+            assert decided(wrong, []) == .Err(.Response)
+        }
+    }
+}
+
+test "an answer needs a good end, whatever it said before" {
+    provide { host.Net.Stocked([]) } {
+        let output = delta(r#"{"fixes": [{"id": 0, "replacement": null}]}"#)
+        let ends: Vec<(str, Trouble)> = [
+            ("", .Interrupted), (r#"{"type": "response.incomplete"}"#, .Interrupted), (r#"{"type": "response.refusal.done"}"#, .Refused)
+            (r#"{"type": "response.failed", "response": {"error": {"code": "subscription_sharing_usage_limit_exceeded", "message": "access"}}}"#, .Limit)
+            (r#"{"type": "error", "code": "subscription_sharing_invalid_user"}"#, .Disconnected), (r#"{"type": "error"}"#, .Failed), ("[]", .Response), ("{", .Response)
+        ]
+        for (end, why) in ends {
+            host.Stock.put(host.Turn.new(.Post, RESPONSES, 200, "$output${if end.is_empty() { "" } else { event(end) }}"))
+            assert (try account().suggest("test-model", [ask(very())])) is .Err(t) && t == why
+        }
+        for text in ["plain text", r#"{"reply": "no fixes"}"#] {
+            host.Stock.put(told(text))
+            assert (try account().suggest("test-model", [ask(very())])) is .Err(.Response)
+        }
+        host.Stock.put(told("x".repeat(512 * 1024 + 1)))
+        assert (try account().suggest("test-model", [ask(very())])) is .Err(.Size)
+    }
+}
+
+test "an answer can come in pieces with other events between them" {
+    let text = r#"{"fixes": [{"id": 0, "replacement": "happy 🖋"}]}"#
+    let whole = ": heartbeat\n\nevent: a\ndata: {\"type\":\ndata:\"other\"}\n\n\r\ndata: [DONE]\n\n${delta(text[0..10])}${delta(text[10..text.len()])}"
+    provide { host.Net.Stocked([host.Turn.new(.Post, RESPONSES, 200, "$whole${event(r#"{"type":"response.completed"}"#)}more")]) } {
+        assert account().suggest("test-model", [ask(very())])? == [.Change { draft: Draft { replacement: "happy 🖋", original: .None } }]
+    }
+}
+
+test "a refusal is told by its status or its code, never in OpenAI's words" {
+    provide { host.Net.Stocked([]) } {
+        let refusals: Vec<(u32, str, Trouble)> = [
+            (401, "access", .Disconnected), (403, "", .Denied), (429, "", .Limit), (503, "", .Busy), (400, "", .Unsupported), (500, "", .Failed), (404, "[]", .Failed)
+            (500, r#"{"error": {"code": "subscription_sharing_usage_unavailable"}}"#, .Busy), (403, r#"{"error": {"code": "subscription_sharing_usage_limit_exceeded"}}"#, .Limit)
+            (400, r#"{"code": "subscription_sharing_user_not_eligible"}"#, .Denied), (500, r#"{"error": "x", "code": "subscription_sharing_unsupported_capability"}"#, .Unsupported)
+        ]
+        for (status, body, why) in refusals {
+            host.Stock.put(host.Turn.new(.Get, MODELS, status, body))
+            assert (try account().models()) is .Err(t) && t == why
+        }
+        let silences: Vec<(host.NoAnswer, Trouble)> = [(.Unreachable { detail: "access" }, .Connection), (.Late, .Stopped), (.TooLong, .Size)]
+        for (silence, why) in silences {
+            host.Stock.put(host.Turn { url: MODELS, answer: .Err(silence.clone()) })
+            assert (try account().models()) is .Err(t) && t == why
+        }
+    }
+}

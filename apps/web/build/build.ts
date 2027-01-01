@@ -33,7 +33,8 @@ export async function build(name: string, quick: boolean) {
   };
   for (const [address, path] of files) output.file(address, readFileSync(path));
 
-  const options = { constants: site.constants?.(file) ?? {}, minify: !quick };
+  const constants = (await site.constants?.(file)) ?? {};
+  const options = { constants, minify: !quick };
   const { files: bundled, scripts } = await bundle(site.scripts, options);
   for (const [address, content] of bundled) output.file(address, content);
   const made: Made = {
@@ -73,7 +74,7 @@ export async function build(name: string, quick: boolean) {
     const html = page.html(await style(page));
     output.page(page, quick ? html.replace('</body>', RELOAD + '$&') : html);
   }
-  if (site.server) output.server(await bundleServer(site.server));
+  if (site.server) output.server(await bundleServer(site.server, options));
   output.finish(site.routes);
   return output;
 }

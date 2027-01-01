@@ -43,16 +43,16 @@ Each module comes with a `.d.ts` file that says all the Blood code knows: names 
 
 A few lines in a `///` comment speak to this compiler. The declarations leave them out.
 
-| Line                                   | On                           | Says                                                                                                                                               |
-| -------------------------------------- | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `js: Math.hypot(#0, #1)`               | a function                   | The JavaScript that stands for a call in a fast build. `#0` is the first argument. Start the code with `!` when it does more than compute a value. |
-| `js: options`                          | a struct                     | A caller builds it one field at a time, so its fields aren't `readonly` but the lists in them are.                                                 |
-| `js: readonly`                         | a struct or an enum          | Callers only read it.                                                                                                                              |
-| `js: camel`, `kebab`, `snake`, `lower` | an enum                      | How its variants are spelled.                                                                                                                      |
-| `js: untagged`                         | an enum                      | A value is what its variant holds, with no tag.                                                                                                    |
-| `ts: Set<#0>`                          | a type                       | The TypeScript type it stands for. `#0` is its first type argument.                                                                                |
-| `ts: 10`                               | a field                      | The type of this field.                                                                                                                            |
-| `args: text, listener(event)`          | a field, a variant or a type | Names for the parameters of the function it holds.                                                                                                 |
+| Line                                            | On                           | Says                                                                                                                                               |
+| ----------------------------------------------- | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `js: Math.hypot(#0, #1)`                        | a function                   | The JavaScript that stands for a call in a fast build. `#0` is the first argument. Start the code with `!` when it does more than compute a value. |
+| `js: options`                                   | a struct                     | A caller builds it one field at a time, so its fields aren't `readonly` but the lists in them are.                                                 |
+| `js: readonly`                                  | a struct or an enum          | Callers only read it.                                                                                                                              |
+| `js: camel`, `kebab`, `snake`, `lower`, `upper` | an enum                      | How its variants are spelled.                                                                                                                      |
+| `js: untagged`                                  | an enum                      | A value is what its variant holds, with no tag.                                                                                                    |
+| `ts: Set<#0>`                                   | a type                       | The TypeScript type it stands for. `#0` is its first type argument.                                                                                |
+| `ts: 10`                                        | a field                      | The type of this field.                                                                                                                            |
+| `args: text, listener(event)`                   | a field, a variant or a type | Names for the parameters of the function it holds.                                                                                                 |
 
 ```blood
 /// The character at `i`, or `END` past the last one.
