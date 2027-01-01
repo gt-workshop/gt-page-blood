@@ -83,10 +83,6 @@ const results =
     'compare',
     basename(dirname(root))
   );
-// The new version has no Google Docs yet.
-const isMissing = ({ app, google }) => app && google;
-const unplayed = options.same ? [] : scenes.filter(isMissing);
-scenes = scenes.filter((scene) => !unplayed.includes(scene));
 const isForApp = scenes.some((scene) => scene.app);
 const app = isForApp && (await serveApp());
 const ours = options.same ? app : isForApp && (await serveOurs());
@@ -309,8 +305,4 @@ if (totals.kept)
   );
 if (without) console.log(`Left out of this run: ${without}`);
 if (unchecked) console.log('All writing checks were off in this run.');
-if (unplayed.length)
-  console.log(
-    `Left out of this run: ${unplayed.length} scenes of the app with Google Docs, which only --same can play so far.`
-  );
 process.exitCode = totals.different || totals.failed ? 1 : 0;

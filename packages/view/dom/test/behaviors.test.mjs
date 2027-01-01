@@ -164,6 +164,21 @@ test('a dialog starts on its field and gives the focus back', async () => {
   await end();
 });
 
+test('who gets the focus back from a dialog hears of it', async () => {
+  const { page, show, focused, log, end } = await open();
+  const [button, , ...own] = dialog({}, [field]);
+  const opener = { ...button, hears: ['Focus'] };
+  await show([opener, LOG]);
+  await page.focus('#opener');
+  await show([opener, LOG, ...own]);
+  assert.equal(await log(), 'opener focus');
+  // The page is still on its way from one tree to the next when the dialog closes.
+  await show([opener, LOG]);
+  assert.equal(await focused(), 'opener');
+  assert.equal(await log(), 'opener focus,opener focus');
+  await end();
+});
+
 test('a dialog without a field starts on its command, or on the way out', async () => {
   const { show, focused, end } = await open();
   await show(dialog());
