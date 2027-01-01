@@ -162,7 +162,7 @@ async function playNatively(scene, folder) {
   const windows = [];
   const stored =
     typeof scene.stored === 'function' ? await scene.stored() : scene.stored;
-  const world = await new World(scene).open();
+  const world = await new World(scene, folder).open();
   const raw = { ...world.computer.settings, ...stored?.raw };
   makeHome(folder, { ...scene, stored: { ...stored, raw } });
   const steps = person({
