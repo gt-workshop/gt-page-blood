@@ -263,6 +263,7 @@ async function look() {
     // What people see of it. Nothing else has an outline in these pages.
     isShown:
       !!nameOf(focused) && getComputedStyle(focused).outlineStyle !== 'none',
+    wrong: focused.validationMessage ?? '',
     open: all
       .filter((e) => e.matches('dialog:modal, :popover-open, select:open'))
       .map((e) => e.id)

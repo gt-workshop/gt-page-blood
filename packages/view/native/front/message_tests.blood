@@ -1,0 +1,144 @@
+/// The message beside a field that somebody has to correct, in a form that isn't sent before that.
+namespace view.native
+
+test "a message goes below its control, or above it without room there, and stays in the window" {
+    let window = paint.rect(0.0, 0.0, 1200.0, 600.0)
+    // The control, the size of the message, and where Chrome 159 puts it and the tip of its arrow.
+    let rows: [(paint.Rect, f64, f64, paint.Rect, f64, bool); 6] = [
+        (paint.rect(20.0, 20.0, 200.0, 30.0), 198.0, 42.0, paint.rect(21.0, 58.0, 198.0, 42.0), 39.0, true)
+        (paint.rect(600.0, 20.0, 200.0, 30.0), 600.0, 59.0, paint.rect(400.0, 58.0, 600.0, 59.0), 608.0, true)
+        (paint.rect(5.0, 20.0, 13.0, 13.0), 198.0, 42.0, paint.rect(0.0, 41.0, 198.0, 42.0), 18.0, true)
+        (paint.rect(1100.0, 20.0, 90.0, 30.0), 198.0, 42.0, paint.rect(1002.0, 58.0, 198.0, 42.0), 1108.0, true)
+        (paint.rect(600.0, 540.0, 200.0, 30.0), 198.0, 42.0, paint.rect(601.0, 490.0, 198.0, 42.0), 619.0, false)
+        (paint.rect(600.0, 240.0, 200.0, 330.0), 198.0, 400.0, paint.rect(601.0, 0.0, 198.0, 400.0), 619.0, false)
+    ]
+    for (control, width, height, at, tip, is_below) in rows {
+        assert place_message(control, width, height, window) == MessagePlace { at, tip, is_below }
+    }
+}
+
+priv const LETTER: str = "
+    body { margin: 0; font-size: 16px; line-height: 20px }
+    input, button { display: block; border: 0; padding: 0; margin: 0; width: 100px; height: 20px; font: inherit }
+"
+priv struct Letter { title: str = "", agrees: bool = false, sent: u64 = 0 }
+priv enum LetterMsg { Title(str), Agree(bool), Send, Refuse }
+
+priv fn draw_letter(l: Letter, mut v: view.View<LetterMsg>) {
+    v.el(.Form, "") { mut v =>
+        v.on(.Submit, .Send)
+        v.input("") { mut v =>
+            v.name("title")
+            v.flag(.Required, true)
+            v.value(l.title)
+            v.on_input { text => .Title(text.clone()) }
+        }
+        v.input("") { mut v =>
+            v.name("agrees")
+            v.kind("checkbox")
+            v.flag(.Required, true)
+            v.checked(l.agrees)
+            v.on_switch(.Change) { on => .Agree(on) }
+        }
+        v.button("") { mut v =>
+            v.kind("submit")
+            v.text("Send")
+        }
+    }
+}
+priv fn on_letter(mut l: Letter, move msg: LetterMsg, mut out: view.Commands<LetterMsg, str>) {
+    match move msg {
+        .Title(text) => l.title = move text
+        .Agree(on) => l.agrees = on
+        .Send => l.sent += 1
+        .Refuse => out.complain("title", "Somebody has used this title")
+    }
+}
+
+priv struct Post { program: Program<Letter, LetterMsg, str> }
+priv fn write_letter(scene: |mut Post| -> ()) needs { lines.Measure, std.test.Asserts, ui.WindowHost } fails { styles.Refused } {
+    let sheet = styles.read([styles.File { name: "a.css", text: LETTER }])?
+    let window = paint.native.open(paint.native.Opening { title: "Letter", width: 400.0, height: 300.0, fonts: [], folder: "", is_hidden: true })
+    let .Some(w) = move window else { return std.test.skip("There are no windows here") }
+    let p = Post { program: Program.new<Letter, LetterMsg, str>(App { draw: draw_letter, on: on_letter }, Letter {}, move w, move sheet, ["Even"]) }
+    scene(mut p)
+}
+priv fn Post.step(mut p: Post) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    let _ = p.program.step(0.0) { move _ask, mut _desk, mut _screen => .Done }
+}
+priv fn Post.click(mut p: Post, y: i32) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    p.step()
+    for kind in [ui.engine.EV_DOWN, ui.engine.EV_UP] {
+        let _ = p.program.screen.window.ui.post_event(kind, 0, 160, y * 16)
+        p.step()
+    }
+}
+priv fn Post.write(mut p: Post, c: i32) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    let _ = p.program.screen.window.ui.post_event(ui.engine.EV_TEXT, 0, 0, c)
+    p.step()
+}
+/// What the message says and beside which element, if the window shows one.
+priv fn Post.reads(p: Post) -> str {
+    for name in ["title", "agrees"] {
+        if p.program.screen.message_beside(p.program.screen.named(name)) is .Some(text) {
+            assert p.program.screen.canvas.words.contains(text[0..6]) && p.program.screen.focus.at == p.program.screen.named(name)
+            return "$name: $text"
+        }
+    }
+    ""
+}
+
+test "a form is only sent once everything in it is right, and a message says what isn't" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        write_letter { mut p =>
+            p.click(50)
+            assert p.reads() == "title: Please fill out this field." && p.program.desk.state.sent == 0
+            // It goes as soon as that isn't so any more, and the next mistake comes only with the next try.
+            p.write(65)
+            assert p.reads() == ""
+            p.click(50)
+            assert p.reads() == "agrees: Please check this box if you want to proceed."
+            p.click(30)
+            assert p.reads() == "" && p.program.desk.state.agrees
+            p.click(50)
+            assert p.reads() == "" && p.program.desk.state.sent == 1
+        }?
+    }
+}
+test "a message stays for five seconds or as long as the focus" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        write_letter { mut p =>
+            p.click(50)
+            std.sys.Clock.Test.advance(std.time.millis(4990))
+            p.step()
+            assert p.reads() != ""
+            std.sys.Clock.Test.advance(std.time.millis(20))
+            p.step()
+            assert p.reads() == ""
+            p.click(50)
+            assert p.reads() != ""
+            p.click(200)
+            assert p.reads() == ""
+        }?
+    }
+}
+test "what the program has against a field counts until somebody changes it" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        write_letter { mut p =>
+            p.program.desk.state.agrees = true
+            p.click(10)
+            p.write(65)
+            p.program.send(.Refuse)
+            p.step()
+            assert p.reads() == "title: Somebody has used this title"
+            // The text is selected, so that the next letter takes its place.
+            p.write(66)
+            assert p.reads() == "" && p.program.desk.state.title == "B"
+            p.program.send(.Refuse)
+            p.step()
+            p.click(200)
+            p.click(50)
+            assert p.program.desk.state.sent == 1
+        }?
+    }
+}
