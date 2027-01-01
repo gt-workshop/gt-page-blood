@@ -1,0 +1,64 @@
+/// Points of the window and positions of the document, for what the page opens beside the text, such as a menu.
+namespace doc.native
+
+/// What is at a point of the window, or nothing when that is beside the document.
+pub fn View.hit(v: View, p: doc.Pool, screen: view.native.Screen, x: f64, y: f64) -> Option<Hit> {
+    let on = v.on_paper(screen)
+    on.hit(p, std.f64.floor(x), std.f64.floor(y))
+}
+
+/// The place of a position, as ProseMirror takes it: a line without a width at the side of the letter after it, or of the
+/// one before it if `side` is below 0. The cursor is painted on whole pixels near there. Between two blocks it is the edge
+/// of one of them, which has no height.
+pub fn View.coords_at(
+    mut v: View, p: doc.Pool, mut screen: view.native.Screen, pos: u64, side: i32
+) -> view.Bounds needs { lines.Measure, std.sys.Fs } {
+    for _ in 0..MOST_TRIES {
+        let on = v.on_paper(screen)
+        let found = on.coords_at(p, v.shown.doc, pos, side)
+        let wanted = std.mem.take(mut on.wanted)
+        if wanted.is_empty() { return found }
+        v.lay_out(p, mut screen, wanted)
+    }
+    corner(v.x, v.y)
+}
+priv fn OnPaper.coords_at(mut s: OnPaper, p: doc.Pool, d: doc.Node, pos: u64, side: i32) -> view.Bounds {
+    let at = p.resolve(d, pos)
+    if p.type_of(at.parent()).has_inline_content() {
+        if s.beside_letter(p, at, side) is .Some(r) { return r }
+        let r = s.cursor(p, Place { stop: .Inside(pos), side: if side < 0 { .Before } else { .After } })
+        return .{ left: r.left, top: r.top, right: r.left, bottom: r.bottom }
+    }
+    let i = at.index(at.depth)
+    let is_before = i > 0 && (side < 0 || i == p.count(at.parent()))
+    let found = if is_before { s.paper.block_before(pos) } else { s.paper.block_at(pos) }
+    let .Some(f) = found else { return corner(s.x, s.y) }
+    let r = f.at.moved(s.x, s.y)
+    let edge = if is_before { r.bottom() } else { r.y }
+    .{ left: r.x, top: edge, right: r.right(), bottom: edge }
+}
+/// The side of a letter beside a position in a line, or nothing when there is none. At an end of the text it is the one
+/// letter there.
+priv fn OnPaper.beside_letter(mut s: OnPaper, p: doc.Pool, at: doc.ResolvedPos, side: i32) -> Option<view.Bounds> {
+    let pos = at.pos
+    let is_before = pos > at.start(at.depth) && (side < 0 || pos == at.end(at.depth))
+    let length = (if is_before { letter_before(p, at) } else { letter_after(p, at) })?
+    let (from, to) = if is_before { (pos - length, pos) } else { (pos, pos + length) }
+    let found = s.paper.rects(from, to, mut s.wanted)
+    if found.is_empty() { return .None }
+    let r = (if is_before { found[found.len() - 1] } else { found[0] }).moved(s.x, s.y)
+    let x = if is_before { r.right() } else { r.x }
+    .Some(.{ left: x, top: r.y, right: x, bottom: r.bottom() })
+}
+/// How long the letter is that ends or starts at a position, if there is a text.
+priv fn letter_before(p: doc.Pool, at: doc.ResolvedPos) -> Option<u64> {
+    let (i, inside) = (at.index(at.depth), at.text_offset())
+    let n = if inside > 0 { p.child(at.parent(), i) } else if i > 0 { p.child(at.parent(), i - 1) } else { return .None }
+    if !p.type_of(n).is_text() { return .None }
+    .Some(chars.width(chars.before(p.text(n), if inside > 0 { inside } else { p.size(n) })))
+}
+priv fn letter_after(p: doc.Pool, at: doc.ResolvedPos) -> Option<u64> {
+    let n = p.maybe_child(at.parent(), at.index(at.depth))?
+    if p.type_of(n).is_text() { .Some(chars.width(chars.at(p.text(n), at.text_offset()))) } else { .None }
+}
+priv fn corner(x: f64, y: f64) -> view.Bounds { .{ left: x, top: y, right: x, bottom: y } }
