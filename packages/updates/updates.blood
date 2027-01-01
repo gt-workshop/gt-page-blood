@@ -1,0 +1,128 @@
+/// New versions of the app: when it looks for one, which ones it accepts, and what happens until one runs.
+///
+/// The app looks by itself from time to time, and says nothing when that fails, because many people write without a network.
+/// Somebody else decides about the download and about the restart. `updates.native` does the work.
+namespace updates
+
+/// What an app knows that can update itself. One that somebody has built for themselves can't, and has no such state.
+@derive(Eq, Show)
+pub struct State {
+    /// The version that runs.
+    pub current: str
+    pub phase: Phase = .Idle
+    /// Whether somebody waits for the check that goes on, and has to hear when it fails.
+    priv is_asked: bool = false
+}
+
+@derive(Eq, Show)
+pub enum Phase {
+    Idle
+    Checking
+    /// There is nothing newer.
+    Current
+    Available(Release)
+    /// So many percent of it are here.
+    Downloading { release: Release, percent: u32 }
+    /// It is here, and runs after a restart.
+    Ready(Release)
+    Installing(Release)
+    Failed(Step)
+}
+/// What can go wrong.
+@derive(Copy, Eq, Show)
+pub enum Step { Check, Download, Install }
+
+pub enum Msg {
+    /// Looks for a newer version, because somebody asked for it or because it is time to.
+    Check { is_asked: bool }
+    Checked(Found)
+    Download
+    /// So many percent of the download are here.
+    Grown(u32)
+    Downloaded { is_whole: bool }
+    /// Starts the app again with the new version, as soon as its window is closed.
+    Restart
+    /// The window stays open, because something in it isn't saved.
+    Stay
+    /// The window is closed.
+    Closed
+    /// The system doesn't take the new version.
+    Refused
+}
+/// What came of a check.
+@derive(Eq, Show)
+pub enum Found {
+    Newer(Release)
+    Nothing
+    /// Nobody knows, because there is no network or because the answer isn't one of ours.
+    Trouble
+}
+
+/// What to do. There is never more than one of these at a time.
+@derive(Eq, Show)
+pub enum Job {
+    Check
+    Download(Release)
+    /// Closes the window, which may ask about what isn't saved.
+    Close
+    Install(Release)
+}
+
+pub fn State.new(current: str) -> State { State { current: current.clone() } }
+
+/// Tells it what has happened, and gives what there is to do now.
+pub fn State.on(mut s: State, move msg: Msg) -> Option<Job> {
+    match move msg {
+        .Check { is_asked } => if s.begin_check(is_asked) { return .Some(.Check) }
+        .Checked(found) => if s.phase is .Checking { s.phase = s.after_check(move found) }
+        .Download => if s.phase is .Available(release) {
+            let job = Job.Download(release.clone())
+            s.phase = .Downloading { release: release.clone(), percent: 0 }
+            return .Some(job)
+        }
+        .Grown(now) => if s.phase is .Downloading { release, percent } && now > percent {
+            s.phase = .Downloading { release: release.clone(), percent: std.num.min(now, 100) }
+        }
+        .Downloaded { is_whole } => if s.phase is .Downloading { release, .. } {
+            s.phase = if is_whole { .Ready(release.clone()) } else { .Failed(.Download) }
+        }
+        .Restart => if s.phase is .Ready(release) {
+            s.phase = .Installing(release.clone())
+            return .Some(.Close)
+        }
+        .Stay => if s.phase is .Installing(release) { s.phase = .Ready(release.clone()) }
+        .Closed => if s.phase is .Installing(release) { return .Some(.Install(release.clone())) }
+        .Refused => if s.phase is .Installing(_) { s.phase = .Failed(.Install) }
+    }
+    .None
+}
+
+/// Whether there is something to check now. Once there is a newer version, nothing looks for another one.
+priv fn State.begin_check(mut s: State, is_asked: bool) -> bool {
+    match s.phase {
+        // Somebody asks while the app looks by itself.
+        .Checking => { s.is_asked = s.is_asked || is_asked; return false }
+        .Idle | .Current | .Failed(.Check) => ()
+        // What went wrong there stays on the screen until somebody tries again.
+        .Failed(_) => if !is_asked { return false }
+        _ => return false
+    }
+    s.is_asked = is_asked
+    s.phase = .Checking
+    true
+}
+priv fn State.after_check(s: State, move found: Found) -> Phase {
+    match move found {
+        .Newer(release) => .Available(release)
+        .Nothing => .Current
+        .Trouble => if s.is_asked { .Failed(.Check) } else { .Idle }
+    }
+}
+
+/// The version that isn't here yet, or not running yet.
+pub fn Phase.version(p: Phase) -> Option<str> {
+    match p {
+        .Available(release) | .Ready(release) | .Installing(release) | .Downloading { release, .. } => .Some(release.version.clone())
+        .Idle | .Checking | .Current | .Failed(_) => .None
+    }
+}
