@@ -25,6 +25,16 @@ const WORDS = [
   'យើងរៀនភាសានៅសាលា',
   'မြန်မာစာကိုသင်ယူနေပါသည်။',
 ];
+/** The same document with line ends in the place of some spaces, as in files that somebody has written in lines. */
+export function withLines(c, node) {
+  if (node.isText) {
+    const text = node.text.replaceAll(' ', () => (c.is(0.2) ? '\n' : ' '));
+    return schema.text(text, node.marks);
+  }
+  const inside = [];
+  node.forEach((child) => inside.push(withLines(c, child)));
+  return node.copy(Fragment.from(inside));
+}
 /** Chrome does odd things beside this that nobody needs, so it is only there if RARE asks for it. */
 const isRare = (node) => node.type.name === 'google_object';
 /** What is only in documents of Google, and what is only in those with components. */
