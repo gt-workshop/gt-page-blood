@@ -6,9 +6,8 @@ namespace blood.js
 pub struct File { path: str, text: str, trace: Option<Trace> = .None }
 /// A definition JavaScript can't express, and the definition that uses it.
 pub struct Refusal { name: str, path: str, line: u64, text: str, user: str }
-/// `wasm`: the entries of the Wasm modules the files load, which the caller builds. The module of
-/// `native.answer` goes to `native/answer.wasm`. `notes` are for the person who reads what the build says.
-pub struct Output { files: Vec<File>, refused: Vec<Refusal>, wasm: Vec<str> = [], notes: Vec<str> = [] }
+/// `notes` are for the person who reads what the build says.
+pub struct Output { files: Vec<File>, refused: Vec<Refusal>, notes: Vec<str> = [] }
 
 /// One definition, lowered and tidied, waiting for names. `main` is the default export.
 priv struct Item { name: str, ns: str, path: str, line: u64 = 0, js: str, shape: Shape, code: Js, vars: Vec<Var>, public: bool, main: bool = false, server: bool = false }
@@ -155,7 +154,7 @@ pub fn build_as(roots: Vec<str>, extras: Vec<str>, fast: bool, load: |Vec<str>| 
         if fast { share_words(mut items) }
         tell_apart(mut items)
         let types = write_types(items, extras, w)
-        out.files = write_files(move items, types, fast, mut out.wasm)
+        out.files = write_files(move items, types, fast)
         out.files.append_move(types)
         if write_checks(w) is .Some(f) { out.files.push(f) }
     }
@@ -658,7 +657,7 @@ pub fn import_path(from: str, to: str) -> str {
 }
 priv fn has_jsx(n: Js) -> bool { n.op is .Elem || n.kids.any { k => has_jsx(k) } }
 
-priv fn write_files(move items: Vec<Item>, types: Vec<File>, fast: bool, mut wasm: Vec<str>) -> Vec<File> {
+priv fn write_files(move items: Vec<Item>, types: Vec<File>, fast: bool) -> Vec<File> {
     let spaces: Vec<str> = []
     let ends = Map.new<str, str>()
     // An import takes the default export by the word `default`.
@@ -688,22 +687,8 @@ priv fn write_files(move items: Vec<Item>, types: Vec<File>, fast: bool, mut was
     let runtime = false
     for m in move made {
         if m.runtime { runtime = true }
-        for entry in m.wasm { if !wasm.contains(entry) { wasm.push(entry.clone()) } }
         let Module { file, .. } = move m
         out.push(file)
-    }
-    for entry in wasm {
-        runtime = true
-        let path = "${module_path(entry)}.wasm.js"
-        let file = entry.split(".")
-        let name = file[file.len() - 1].clone()
-        out.push(File { path: path.clone(), text: """
-// Written by `blood build --emit js` to load `$entry`.
-import { openWasm } from "${import_path(path, "blood-runtime.js")}";
-
-export default await openWasm(new URL("./$name.wasm", import.meta.url));
-
-""" })
     }
     out.append_move(worker_files(all))
     if runtime {
@@ -802,11 +787,10 @@ priv struct Homes {
     wanted: Set<str>
     moved: Vec<Moved>
 }
-/// A module, the Wasm modules it loads, and whether it uses the runtime.
-priv struct Module { file: File, wasm: Vec<str>, runtime: bool }
+/// A module, and whether it uses the runtime.
+priv struct Module { file: File, runtime: bool }
 priv fn write_module(ns: str, all: Homes) -> Module {
     let mine = [i for i in 0..all.items.len() if all.items[i].ns == ns]
-    let wasm: Vec<str> = []
     let file = "${module_path(ns)}${all.ends.lookup(ns) ?? ".js"}"
     let unfit = Map.new<str, Vec<str>>()
     for i in mine { find_unfit(all.items[i].code, mut unfit) }
@@ -861,10 +845,9 @@ priv fn write_module(ns: str, all: Homes) -> Module {
     for name in late.items_view() {
         if all.homes.lookup(name) is .Some((home, js)) {
             loads.insert(name.clone(), (import_path(file, "${module_path(home)}${all.ends.lookup(home) ?? ".js"}"), if all.mains.contains(name) { "default" } else { js }))
-        } else if name.contains("\n") { let parts = name.split("\n"); loads.insert(name.clone(), (npm_path(parts[0], file, mut wasm), parts[1].clone())) }
+        } else if name.contains("\n") { let parts = name.split("\n"); loads.insert(name.clone(), (parts[0].clone(), parts[1].clone())) }
     }
-    for (from, names) in lines.entries() {
-        let path = npm_path(from, file, mut wasm)
+    for (path, names) in lines.entries() {
         let plain = [n.clone() for n in names if !n.starts_with("* as ") && !n.starts_with("default as ")]
         for n in names {
             if n.starts_with("* as ") { head.push("import $n from ${quoted(path)};\n") }
@@ -901,14 +884,7 @@ priv fn write_module(ns: str, all: Homes) -> Module {
         text.push("export { ${if one.made == name { name } else { "${one.made} as $name" }} } from \"${import_path(file, "${module_path(one.from)}${all.ends.lookup(one.from) ?? ".js"}")}\";\n")
     }
     let (plain, trace) = unmark(text, sources)
-    Module { file: File { path: file, text: plain, trace: if trace.sources.len() == 0 { .None } else { .Some(trace) } }, wasm, runtime: calls_runtime }
-}
-/// Where `file` imports a module from that is not the program's own: as it is called, or the one written for a Wasm module.
-priv fn npm_path(from: str, file: str, mut wasm: Vec<str>) -> str {
-    if !from.starts_with(WASM) { return from.clone() }
-    let entry = from[WASM.len()..from.len()].clone()
-    if !wasm.contains(entry) { wasm.push(entry.clone()) }
-    import_path(file, "${module_path(entry)}.wasm.js")
+    Module { file: File { path: file, text: plain, trace: if trace.sources.len() == 0 { .None } else { .Some(trace) } }, runtime: calls_runtime }
 }
 /// Whether a module calls a hook, makes a context or hands an element a function, which only a
 /// browser can keep.
