@@ -73,15 +73,77 @@ test "the account has a dialog, and signs out there" {
         p.tell(.Files(.Open("b")))
         assert !p.s.has_dialog()
         assert page.connections.press(mut p, "GitHub Settings") && page.connections.press(mut p, "Disconnect GitHub")
-        assert !p.s.has_dialog() && p.html().contains("Connect GitHub") && host.Secrets.get("github")? is .None
+        assert !p.s.has_dialog() && p.html().contains("Connect GitHub") && github.Session.token() is .None
     } }
 }
 
-test "whoever was signed in when the app closed isn't any more" {
-    provide { page.connections.Computer, library.Store.Brief(ann()) } { provide { github.Hub.Small } {
-        host.Secrets.set("github", "private-token")?
+/// Everything that is ever written down on a computer: its secrets, its files and its settings, each with its kind before its
+/// name.
+priv shareable service Paper {
+    fn read(name: str) -> Option<str>
+    fn write(name: str, text: str)
+    fn all() -> Vec<(str, str)>
+}
+priv layer Pad: Paper {
+    let kept: std.sync.Mutex<Vec<(str, str)>> = std.sync.Mutex.new(nothing_written())
+    fn read(name: str) -> Option<str> { std.sync.Mutex.with(kept, |mut all: Vec<(str, str)>| -> Option<str> { newest(all, name) }) }
+    fn write(name: str, text: str) { std.sync.Mutex.with(kept, |mut all: Vec<(str, str)>| -> () { all.push((name.clone(), text.clone())) }) }
+    fn all() -> Vec<(str, str)> { std.sync.Mutex.with(kept, |mut all: Vec<(str, str)>| -> Vec<(str, str)> { all.clone() }) }
+}
+priv fn nothing_written() -> Vec<(str, str)> { [] }
+priv fn newest(all: [(str, str)], name: str) -> Option<str> {
+    let found: Option<str> = .None
+    for (own, text) in all { if own == name { found = .Some(text.clone()) } }
+    found
+}
+priv layer Chest: host.Secrets needs { Paper } {
+    fn get(name: str) -> Option<str> fails { host.Locked } { Paper.read("secret $name") }
+    fn set(name: str, secret: str) fails { host.Locked } { Paper.write("secret $name", secret) }
+    fn remove(_name: str) fails { host.Locked } {}
+}
+priv layer Folder: host.Files needs { Paper } {
+    fn read(_name: str) -> Option<Vec<u8>> fails { host.NoFile } { .None }
+    fn write(name: str, data: Vec<u8>) fails { host.NoFile } { Paper.write("file $name", std.text.from_utf8_lossy(data)) }
+    fn remove(_name: str) fails { host.NoFile } {}
+}
+priv layer Shelf: host.Settings needs { Paper } {
+    fn get(name: str) -> Option<str> { Paper.read("setting $name") }
+    fn set(name: str, text: str) fails { host.NotKept } { Paper.write("setting $name", text) }
+    fn remove(_name: str) {}
+}
+/// Whether the screen leaves out what only GitHub may know.
+priv fn hides(p: page.Person) -> bool { !p.html().contains("private-") }
+
+test "what lets the app into the account is in memory until somebody disconnects, and never written down" {
+    provide { page.connections.Computer, library.Store.Brief(ann()), Pad } { provide { github.Hub.Small, Chest, Folder, Shelf } {
+        put_repos()
         let p = page.connections.open_app("build")
-        assert host.Secrets.get("github")? is .None && p.html().contains("Connect GitHub") && p.s.problem.is_empty()
+        assert page.connections.press(mut p, "Connect GitHub") && hides(p)
+        waits_for_code(mut p)
+        assert picks(mut p, "example/manual") && hides(p)
+        gives(mut p)
+        assert picks(mut p, "docs/intro.md") && hides(p)
+        writes(mut p, "Setup", "Set it up")
+        assert taps(mut p, "GitHub Settings") && hides(p) && taps(mut p, "Review and push") && hides(p)
+        gives(mut p)
+        assert title(p) == "Changes pushed" && hides(p) && github.Session.token() is .Some
+        gives(mut p)
+        // GitHub refuses it from now on, and the app says so without saying what it refuses.
+        let site = github.Hub.site()
+        site.turns.push(host.Turn.new(.Get, "https://api.github.com/user/repos?sort=pushed&per_page=100&page=1", 401, "{}"))
+        github.Hub.put(site)
+        p.tell(.Github(.Go(.Repos)))
+        page.connections.work(mut p)
+        assert p.html().contains("Reconnect GitHub") && hides(p) && github.Session.token() is .None
+        p.tell(.Github(.Disconnect))
+        page.connections.work(mut p)
+        assert p.html().contains("Connect GitHub") && hides(p)
+
+        let all = Paper.all()
+        // What it did write is there, so the rest would be as well.
+        assert all.any { own => own.0.starts_with("setting ") && own.1.contains("example/manual") }
+        assert !all.any { own => own.0.starts_with("secret ") || own.0.starts_with("file ") || own.1.contains("private-") }
+        for e in library.Store.list()? { if e.whole() is .Some(d) { assert !json.encode(d).contains("private-") } }
     } }
 }
 

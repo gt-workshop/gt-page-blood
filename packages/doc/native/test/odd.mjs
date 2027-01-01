@@ -4,18 +4,7 @@ import { schema, state } from '../../test/original.mjs';
 
 const isPicture = (node) => node?.type.name === 'google_image';
 const isComponent = (node) => node?.type.name === 'mdx_span';
-
-/** In front of a component that starts a line. */
-const isBeforeStart = ({ nodeBefore, nodeAfter }) =>
-  isComponent(nodeAfter) &&
-  (!nodeBefore || (!nodeBefore.isText && !isComponent(nodeBefore)));
-/** Whether the first thing in a document is the text of a block, and not a picture, a rule or the controls of a component. */
-const startsWithText = (node) =>
-  node.isTextblock ||
-  (node.type.name !== 'mdx_component' &&
-    node.childCount > 0 &&
-    startsWithText(node.firstChild));
-
+const isBreak = (node) => node?.type.name === 'hard_break';
 const textOf = (node) =>
   node.textBetween(0, node.content.size, '\ufffc', '\ufffc');
 /** Both nodes that each end of what is selected is between. */
@@ -23,6 +12,49 @@ const beside = ({ $from, $to }) =>
   [$from, $to]
     .flatMap(({ nodeBefore, nodeAfter }) => [nodeBefore, nodeAfter])
     .filter(Boolean);
+/** The textblock that a position is in, which can be in a component there. */
+const blockOf = ($pos) => $pos.node(depthOf($pos));
+const depthOf = ($pos) => {
+  let depth = $pos.depth;
+  while (isComponent($pos.node(depth))) depth--;
+  return depth;
+};
+/** Whether the first thing in a document is the text of a block, and not a picture, a rule or the controls of a component. */
+const startsWithText = (node) =>
+  node.isTextblock
+    ? !isComponent(node.firstChild)
+    : node.type.name !== 'mdx_component' &&
+      node.childCount > 0 &&
+      startsWithText(node.firstChild);
+
+/** In front of a component that starts a line, or at the start of its text. */
+const startsLine = ($pos) => {
+  const { parent, parentOffset, doc } = $pos;
+  const isInside = isComponent(parent) && !parentOffset;
+  const at = isInside ? doc.resolve($pos.before()) : $pos;
+  const { nodeBefore, nodeAfter } = at;
+  return (
+    isComponent(nodeAfter) &&
+    (!nodeBefore || isBreak(nodeBefore) || nodeBefore.text?.endsWith('\n'))
+  );
+};
+/** Whether all of a component's text is selected, which can be none. */
+const isWhole = ({ $from, $to }) =>
+  isComponent($from.parent) &&
+  $from.sameParent($to) &&
+  !$from.parentOffset &&
+  $to.parentOffset === $to.parent.content.size;
+const isEmpty = (node) => isComponent(node) && !node.childCount;
+/** Whether a component in a block has a line break at its start or its end. */
+const hasBreakAtEdge = (block) => {
+  let found = false;
+  block.descendants((node) => {
+    if (isComponent(node) && [node.firstChild, node.lastChild].some(isBreak))
+      found = true;
+  });
+  return found;
+};
+const deletes = (key) => /(Backspace|Delete)$|^Control\+[dhk]$/.test(key);
 
 const ODD = [
   // Where Control-K joins two blocks, Chrome loses pictures, gives the text that comes along the size that it had, and makes
@@ -35,14 +67,19 @@ const ODD = [
     if (!empty || $to.parentOffset < $to.parent.content.size) return false;
     const next = doc.resolve($to.after()).nodeAfter;
     if (!next) return $to.depth > 1;
-    if (next.type.name === 'horizontal_rule') return false;
-    return !next.sameMarkup($to.parent) || /[\n\ufffc]/.test(textOf(next));
+    if (next.type.name === 'horizontal_rule') return !$to.parentOffset;
+    return (
+      !next.sameMarkup($to.parent) ||
+      /[\n\ufffc]/.test(textOf($to.parent) + textOf(next))
+    );
   },
-  // In front of the controls of a component that starts a line, Chrome doesn't know that line. Its keys for both ends of a
-  // line lead to the end of the document or into the line above.
+  // In front of a component that starts a line, Chrome doesn't know that line. Its keys for both ends of a line lead to the
+  // end of the document or into the line above, and Control-K only goes into the component.
   (key, { $from, $to }) =>
-    /^(Home|End|(Meta|Control)\+(Shift\+)?Arrow(Left|Right))$/.test(key) &&
-    (isBeforeStart($from) || isBeforeStart($to)),
+    /^(Home|End|(Meta|Control)\+(Shift\+)?Arrow(Left|Right)|Meta\+Backspace|Control\+k)$/.test(
+      key
+    ) &&
+    (startsLine($from) || startsLine($to)),
   // Chrome has no place before what comes first if that isn't text. With it selected as a whole, its keys do nothing, or
   // select something else although nothing moves.
   (key, { from, jsonID }, doc) =>
@@ -57,16 +94,79 @@ const ODD = [
     beside(selected).some(isPicture),
   // Option with Up only goes to the other side of a picture, and not to the start of the paragraph.
   (key, { $from }) => key === 'Alt+ArrowUp' && isPicture($from.nodeBefore),
-  // From what is selected right behind a picture, Up stays in the same line if a component comes first. No document of
-  // somebody has both.
-  (key, { $from, empty }) =>
-    key === 'ArrowUp' &&
-    !empty &&
-    isPicture($from.nodeBefore) &&
-    isComponent($from.nodeAfter),
   // Option with Page Up does nothing when a picture is selected that comes right after another one.
   (key, { $from, node }) =>
     key === 'Alt+PageUp' && node?.isLeaf && $from.nodeBefore?.isLeaf,
+
+  // Behind a line break at the end of a component, the cursor is in it for some keys and behind it for others. So it is in
+  // front of one that starts with a break.
+  (key, { $from, $to }) =>
+    [$from, $to].some((at) => hasBreakAtEdge(blockOf(at))),
+  // Nobody can see the place in a component that has no text, so that only a program puts the cursor there. Where the
+  // component is all of a paragraph, a page goes from there to the end of the document.
+  (key, { $from, $to }) =>
+    [$from, $to].some((at) => {
+      const block = blockOf(at);
+      const isAlone = isEmpty(block.firstChild) && block.childCount === 1;
+      return isEmpty(at.parent) || (isAlone && /Page|^Control\+v$/.test(key));
+    }),
+  // Chrome loses what somebody types in front of a component that starts a line, and a space over all of a component's text.
+  // A space over what comes right behind one gets a component of its own.
+  (key, selected) => {
+    const { $from, empty } = selected;
+    if (key.length > 1) return false;
+    if (empty) return startsLine($from) && Boolean($from.nodeBefore);
+    return key === ' ' && (isWhole(selected) || isComponent($from.nodeBefore));
+  },
+  // Chrome takes a component apart when its last letter goes, or its last word with Option and Delete. ProseMirror puts that
+  // back then, in most cases with the text in it.
+  (key, { $from, empty }, doc) => {
+    if (!empty || !deletes(key)) return false;
+    const { parent, parentOffset, nodeAfter } = $from;
+    const next =
+      nodeAfter || !isComponent(parent)
+        ? nodeAfter
+        : doc.resolve($from.after()).nodeAfter;
+    if (key === 'Alt+Delete' && isComponent(next)) return true;
+    if (!isComponent(parent)) return false;
+    const isWord = !parentOffset && !/\s/.test(textOf(parent));
+    return parent.content.size === 1 || (key === 'Alt+Delete' && isWord);
+  },
+  // When a paragraph that starts with a component is joined to the one before, ProseMirror reads the words of the controls as
+  // text. Behind a component at the end of a heading, text that comes there gets the size that it had.
+  (key, { $from, empty }, doc) => {
+    if (!empty || !deletes(key)) return false;
+    const [depth, { parent, parentOffset }] = [depthOf($from), $from];
+    if (/Backspace$|^Control\+h$/.test(key))
+      return isComponent(parent) && $from.pos === $from.start(depth) + 1;
+    const next = doc.resolve($from.after(depth)).nodeAfter;
+    if (!isComponent(parent)) return isComponent(next?.firstChild);
+    return (
+      parentOffset === parent.content.size &&
+      (isComponent(next?.firstChild) || blockOf($from).type.name === 'heading')
+    );
+  },
+  // Between two components, Control-K only moves the cursor into the first one.
+  (key, { $from }) =>
+    key === 'Control+k' &&
+    isComponent($from.nodeBefore) &&
+    isComponent($from.nodeAfter),
+  // Around a component in another one, Chrome leaves the cursor in different places after it has deleted something.
+  (key, { $from }) =>
+    deletes(key) &&
+    isComponent($from.parent) &&
+    ($from.depth > depthOf($from) + 1 || isComponent($from.nodeAfter)),
+  // A word that begins in a component can go on behind it. When it goes, ProseMirror reads the whole paragraph again and makes
+  // a space of each end of a line in it.
+  (key, { $from }) =>
+    key === 'Alt+Delete' &&
+    isComponent($from.parent) &&
+    textOf(blockOf($from)).includes('\n'),
+  // Option with Backspace only moves the cursor when a component is selected that comes right after another one.
+  (key, { $from: { nodeBefore }, node }) =>
+    key === 'Alt+Backspace' &&
+    [nodeBefore, node].every((n) => n?.type.name === 'mdx_component'),
+
   // When somebody types over the start of a text that has a line through or below it and other marks, Chrome takes the
   // marks away from what is left.
   (key, { $from, $to, empty }) =>
