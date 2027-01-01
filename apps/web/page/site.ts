@@ -105,7 +105,7 @@ export const site: Site = {
     link: 'page/link.ts',
   },
   server: 'page/server.ts',
-  constants: async (file) => ({
+  constants: async ({ file }) => ({
     INSTALLERS: await installersThere(),
     ART: file('/celsus.png'),
     BUILT: built,
