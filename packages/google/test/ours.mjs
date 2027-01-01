@@ -122,11 +122,11 @@ export const { checked, natively } = remembered(source, uses, real);
 /** Our functions in both builds. */
 export const ours = { fast, checked };
 
-const times = Number(process.env.RUNS ?? 1);
+const times = Number(process.env.TIMES ?? 1);
 
 /**
  * Runs something many times, each with a seed of its own, which a failure tells. The checked build is much slower, so it
- * gets fewer runs. `RUNS=20` makes it 20 times as many.
+ * gets fewer runs. `TIMES=20` makes it 20 times as many.
  */
 export function runs(name, count, compare) {
   test(name, () => {

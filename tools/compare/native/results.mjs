@@ -19,6 +19,11 @@ export const wordsFor = ({ said, areas }) => ({
 
 const sum = (list, of) => list.reduce((all, one) => all + of(one), 0);
 
+/** Whether somebody would hardly notice what differs: nothing is elsewhere, and fewer pixels differ than a letter has. */
+export const FEW = 100;
+const isSlight = ({ isSame, why, said, areas }) =>
+  !isSame && !why && !said.length && sum(areas, ({ count }) => count) < FEW;
+
 /** The numbers of a run. */
 export function numbersOf(moments, stopped) {
   const shares = moments
@@ -28,6 +33,7 @@ export function numbersOf(moments, stopped) {
     moments: moments.length,
     same: sum(moments, ({ isSame }) => Number(isSame)),
     meant: sum(moments, ({ isSame, why }) => Number(!isSame && Boolean(why))),
+    slight: sum(moments, (one) => Number(isSlight(one))),
     count: sum(moments, ({ count }) => count),
     moved: sum(moments, ({ moved }) => moved),
     stopped: stopped.length,
@@ -46,6 +52,7 @@ export function groupTable(moments, stopped) {
       'Group',
       'Moments',
       'Look the same',
+      'Hardly differ',
       'Boxes and texts',
       'Elsewhere',
       'Stopped early',
@@ -59,6 +66,7 @@ export function groupTable(moments, stopped) {
         group,
         own.moments,
         own.same,
+        own.slight || '',
         own.count,
         own.moved,
         own.stopped || '',

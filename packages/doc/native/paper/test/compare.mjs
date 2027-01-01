@@ -39,8 +39,9 @@ export function compare(ours, theirs) {
   const bars = new Map(ours.bars.map(([pos, ...rect]) => [pos, rect]));
   for (const [pos, ...rect] of theirs.bars)
     check('controls', pos, bars.get(pos), rect);
-  if (Math.abs(ours.height - theirs.height) > NEAR)
-    said.push(`height: ${ours.height} and not ${theirs.height}`);
+  for (const what of ['height', 'below'])
+    if (Math.abs(ours[what] - theirs[what]) > NEAR)
+      said.push(`${what}: ${ours[what]} and not ${theirs[what]}`);
   for (const [i, [text, rects]] of theirs.texts.entries()) {
     const own = ours.texts[i];
     const [a, b] = [joined(own?.[1] ?? []), joined(rects)];
