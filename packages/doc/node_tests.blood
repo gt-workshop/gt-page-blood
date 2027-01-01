@@ -1,0 +1,160 @@
+namespace doc
+
+test "a node says what it is and how much room it takes" {
+    let p = Pool.new()
+    let s = sample(mut p, "h2(ab) {img} p(c{br})")
+    let heading = p.child(s.doc, 0)
+    assert(p.kind(heading) is .Heading(level) && level == 2)
+    assert(p.type_of(heading) is .Heading && p.size(heading) == 4 && p.count(heading) == 1)
+    assert(p.text(p.child(heading, 0)) == "ab" && p.text(heading) == "")
+    assert(p.size(p.child(s.doc, 1)) == 1 && p.size(s.doc) == 11)
+    assert(p.maybe_child(s.doc, 3) is .None && p.last_child(s.doc) == .Some(p.child(s.doc, 2)))
+}
+
+test "text with the same marks becomes one node" {
+    let p = Pool.new()
+    let em = p.mark_set([.Em])
+    let also = p.mark_set([.Em])
+    let nodes: Vec<Node> = [p.words("a"), p.words("b"), p.text_node("c", em), p.text_node("d", also), p.words("e")]
+    let f = p.fragment(move nodes)
+    assert(p.show_fragment(f) == "\"ab\", em(\"cd\"), \"e\"" && f.size() == 5)
+    let more = p.fragment([p.words("f"), p.text_node("g", em)])
+    let joined = p.append(f, more)
+    assert(p.show_fragment(joined) == "\"ab\", em(\"cd\"), \"ef\", em(\"g\")" && joined.size() == 7)
+    assert(p.append(f, p.empty()).count() == 3 && p.append(p.empty(), f).count() == 3)
+}
+
+test "cutting" {
+    let p = Pool.new()
+    let s = sample(mut p, "p(one<a> two) bq(p(three) p(fo<b>ur))")
+    let content = p.content(s.doc)
+    let cut = p.cut(content, s.at("a"), s.at("b"))
+    assert(p.show_fragment(cut) == "paragraph(\" two\"), blockquote(paragraph(\"three\"), paragraph(\"fo\"))")
+    assert(cut.size() == 6 + 2 + 7 + 4)
+    assert(p.cut(content, 3, 3).is_empty())
+    // At the border between two nodes, both stay, empty.
+    assert(p.show_fragment(p.cut(content, 8, 10)) == "paragraph, blockquote")
+    assert(p.child(p.cut_node(s.doc, 0, 9), 0) == p.child(s.doc, 0))
+    let text = p.words("héllo")
+    assert(p.text(p.cut_node(text, 1, 1 + chars.width('é'))) == "é")
+}
+
+test "changing one child shares the others" {
+    let p = Pool.new()
+    let s = sample(mut p, "p(a) p(b) p(c)")
+    let content = p.content(s.doc)
+    let changed = p.with_content(s.doc, p.replace_child(content, 1, p.node(.Title, [p.words("bb")])))
+    assert(p.show(changed) == "doc(paragraph(\"a\"), title(\"bb\"), paragraph(\"c\"))")
+    assert(p.child(changed, 0) == p.child(s.doc, 0) && p.child(changed, 1) != p.child(s.doc, 1))
+    assert(p.size(changed) == p.size(s.doc) + 1)
+    assert(p.with_content(s.doc, p.replace_child(content, 1, p.child(s.doc, 1))) == s.doc)
+}
+
+test "walking visits parents before what is in them" {
+    let p = Pool.new()
+    let s = sample(mut p, "p(ab{br}) ul(li(p(c)) li(p(d)))")
+    let seen: Vec<str> = []
+    p.descendants(s.doc) { n, pos, parent, i =>
+        seen.push("${p.type_of(n).name()} $pos $i ${p.type_of(parent).name()}")
+        !(p.type_of(n) is .ListItem && i == 1)
+    }
+    assert(seen == [
+        "paragraph 0 0 doc", "text 1 0 paragraph", "hard_break 3 1 paragraph", "bullet_list 5 1 doc"
+        "list_item 6 0 bullet_list", "paragraph 7 0 list_item", "text 8 0 paragraph", "list_item 11 1 bullet_list"
+    ])
+    let found: Vec<u64> = []
+    p.nodes_between(s.doc, 2, 8) { _, pos, _, _ =>
+        found.push(pos)
+        true
+    }
+    assert(found == [0, 1, 3, 5, 6, 7])
+}
+
+test "the text of a document" {
+    let p = Pool.new()
+    let s = sample(mut p, "p(one{br}two) {hr} p() bq(p(th<a>ree)) {img}")
+    assert(p.text_content(s.doc) == "onetwothree")
+    assert(p.text_between(s.doc, 0, s.at("a"), Gaps { blocks: "\n" }) == "onetwo\n\nth")
+    assert(p.text_between(s.doc, 2, s.at("a"), Gaps { blocks: "|", leaves: "*" }) == "ne*two|*||th")
+    assert((p.text_with(s.doc, 0, p.content(s.doc).size(), "|") { n => p.type_of(n).name() })
+        == "onehard_breaktwo|horizontal_rule||three|image")
+}
+
+test "finding a node by its position" {
+    let p = Pool.new()
+    let s = sample(mut p, "p(ab<a>c{br}<b>) p<c>()")
+    assert(p.node_at(s.doc, 0) == p.first_child(s.doc))
+    assert(p.node_at(s.doc, s.at("a")) is .Some(n) && p.text(n) == "abc")
+    assert(p.node_at(s.doc, 4) is .Some(n) && p.type_of(n) is .HardBreak)
+    assert(p.node_at(s.doc, s.at("b")) is .None)
+    let first = Place { node: p.first_child(s.doc), index: 0, offset: 0 }
+    assert(p.child_after(s.doc, 3) == first && p.child_before(s.doc, 6) == first)
+    assert(p.child_after(s.doc, 8) == Place { node: .None, index: 2, offset: 8 })
+    assert(p.child_before(s.doc, 0) == Place { node: .None, index: 0, offset: 0 })
+}
+
+priv fn names(p: Pool, m: Marks) -> str { std.text.join([x.r#type().name() for x in p.list_marks(m)], " ") }
+
+test "sets of marks keep their order" {
+    let p = Pool.new()
+    let set = p.mark_set([.GoogleComment("2"), .Code, .Em])
+    assert(names(p, set) == "em code google_comment")
+    let more = p.add_mark(p.add_mark(set, .Strong), .GoogleComment("1"))
+    assert(names(p, more) == "em strong code google_comment google_comment")
+    assert(p.same_marks(p.add_mark(more, .Strong), more))
+    let link = p.add_mark(more, .Link { href: "a", title: .None })
+    let other = p.add_mark(link, .Link { href: "b", title: .None })
+    assert(other.count() == 6 && p.find_mark(other, .Link) is .Some(m) && m == .Link { href: "b", title: .None })
+    assert(names(p, p.remove_mark(other, .Strong)) == "link em code google_comment google_comment")
+    assert(p.remove_mark(other, .GoogleComment("3")).count() == 6)
+    assert(p.remove_mark_type(other, .GoogleComment).count() == 4)
+    assert(!p.has_mark(other, .GoogleComment("3")) && p.has_mark(other, .GoogleComment("1")))
+}
+
+priv fn differ(mut p: Pool, a: str, b: str) -> (Option<u64>, Option<DiffEnd>) {
+    let (x, y) = (p.content(sample(mut p, a).doc), p.content(sample(mut p, b).doc))
+    (p.find_diff_start(x, y), p.find_diff_end(x, y))
+}
+
+test "where two documents differ" {
+    let p = Pool.new()
+    assert(differ(mut p, "p(ab) p(cd)", "p(ab) p(cd)") == (.None, .None))
+    assert(differ(mut p, "p(ab) p(cd)", "p(ab) p(cxd)") == (.Some(6), .Some(DiffEnd { a: 6, b: 7 })))
+    assert(differ(mut p, "p(ab) p(cd)", "p(ab) h1(cd)") == (.Some(4), .Some(DiffEnd { a: 8, b: 8 })))
+    assert(differ(mut p, "p(ab)", "p(ab) p(cd)") == (.Some(4), .Some(DiffEnd { a: 3, b: 7 })))
+    assert(differ(mut p, "p(aa)", "p(aaa)") == (.Some(3), .Some(DiffEnd { a: 1, b: 2 })))
+    // Half of these characters is the same.
+    let e = chars.width('é')
+    assert(differ(mut p, "p(xéy)", "p(xèy)") == (.Some(2), .Some(DiffEnd { a: 2 + e, b: 2 + e })))
+}
+
+test "the same is not one and the same" {
+    let p = Pool.new()
+    let a = sample(mut p, "p(one em(two)) {img}").doc
+    let b = sample(mut p, "p(one em(two)) {img}").doc
+    assert(a != b && p.eq(a, b))
+    assert(!p.eq(a, sample(mut p, "p(one strong(two)) {img}").doc))
+    assert(p.same_kind(p.child(a, 1), p.child(b, 1)))
+}
+
+test "positions in units of UTF-16" {
+    let p = Pool.new()
+    let s = sample(mut p, "p(aé<a>b) p(😀<b>c)<c>")
+    for (tag, units) in [("a", 3u64), ("b", 8), ("c", 10)] {
+        assert(p.to_units(s.doc, s.at(tag)) == units && p.from_units(s.doc, units) == s.at(tag))
+    }
+    assert(p.units_of(s.doc) == 12 && p.from_units(s.doc, 7) == 7)
+    for u in 0..=10 { assert(u == 7 || p.to_units(s.doc, p.from_units(s.doc, u)) == u) }
+}
+
+test "marks in a range" {
+    let p = Pool.new()
+    let s = sample(mut p, "p(<a>one <b>a(two)<c> three) bq(p(<d>c1(four)<e>))")
+    let link = Mark.Link { href: "https://a.b", title: .None }
+    assert(p.range_has_mark(s.doc, s.at("a"), s.at("c"), link) && !p.range_has_mark(s.doc, s.at("a"), s.at("b"), link))
+    assert(!p.range_has_mark(s.doc, s.at("a"), s.at("e"), .Link { href: "#x", title: .None }))
+    assert(p.range_has_mark_type(s.doc, 0, s.at("e"), .GoogleComment)
+        && !p.range_has_mark_type(s.doc, 0, s.at("d"), .GoogleComment))
+    // Nothing is in an empty range.
+    assert(!p.range_has_mark_type(s.doc, s.at("b") + 1, s.at("b") + 1, .Link))
+}

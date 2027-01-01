@@ -1,0 +1,87 @@
+namespace github
+
+priv fn answered(move a: host.Response) -> host.Turn { host.Turn { url: guide_file().raw, answer: .Ok(a) } }
+
+test "a public file is asked for without saying who asks" {
+    provide { host.Net.Stocked([answered(host.Response { status: 200, body: "# Café 🌊\n" })]) } {
+        assert read_public(guide_file())? == "# Café 🌊\n"
+        let r = host.Asked.requests()[0].clone()
+        assert r.method == .Get && r.headers.is_empty() && r.redirects == .Refuse && r.wait_ms == 20000 && r.most == 2097152
+    }
+}
+
+test "a mark at the start of a file stays" {
+    provide { host.Net.Stocked([answered(host.Response { status: 200, body: "# Guide\r\n", has_mark: true })]) } {
+        assert read_public(guide_file())? == "\u{FEFF}# Guide\r\n"
+    }
+}
+
+test "why a public file isn't opened" {
+    let waits: Vec<(str, str)> = [("retry-after", "60")]
+    let cases: Vec<(host.Response, Failure)> = [
+        (host.Response { status: 401 }, .NotPublic), (host.Response { status: 403 }, .NotPublic), (host.Response { status: 404 }, .NotPublic)
+        (host.Response { status: 429 }, .Limit), (host.Response { status: 403, headers: waits.clone() }, .Limit), (host.Response { status: 403, headers: [("x-ratelimit-remaining", "0")] }, .Limit)
+        // Only a 403 can mean that there were too many requests.
+        (host.Response { status: 404, headers: waits }, .NotPublic), (host.Response { status: 500 }, .NoDownload), (host.Response { status: 204 }, .NoDownload)
+        (host.Response { status: 200, headers: [("content-type", "text/html; charset=utf-8")], body: "sign in" }, .NotMarkdown), (host.Response { status: 200, body: "a\0" }, .NotMarkdown)
+        (host.Response { status: 200, body: "\u{FFFD}", is_utf8: false }, .NotMarkdown), (host.Response { status: 200, headers: [("content-length", "9000000")] }, .TooLong)
+    ]
+    for (answer, why) in move cases {
+        provide { host.Net.Stocked([answered(answer.clone())]) } {
+            let .Err(said) = try read_public(guide_file()) else { assert false }
+            assert said == why
+        }
+    }
+    let silent: Vec<(host.NoAnswer, Failure)> = [(.Unreachable { detail: "a private address" }, .NoDownload), (.Late, .Late), (.TooLong, .TooLong)]
+    for (answer, why) in move silent {
+        provide { host.Net.Stocked([host.Turn { url: guide_file().raw, answer: .Err(answer.clone()) }]) } {
+            let .Err(said) = try read_public(guide_file()) else { assert false }
+            assert said == why && !said.text().contains("private address")
+        }
+    }
+}
+
+test "a link that someone put together asks nothing" {
+    provide { host.Net.Stocked([]) } {
+        for l in [Link { raw: "https://untrusted.example/Guide.md", ..guide_file() }, Link { name: "draft.json", ..guide_file() }, Link { url: "$DOCS/blob/main/other.md", ..guide_file() }] {
+            assert (try read_public(l)) is .Err(.BadLink)
+        }
+        assert host.Asked.requests().is_empty()
+    }
+}
+
+priv fn listed(ref: str, status: u32, paths: Vec<str>) -> host.Turn {
+    let entries = ["{'type': 'blob', 'path': '$path'}" for path in paths]
+    host.Turn.new(.Get, "$API/repos/owner/repo/git/trees/$ref?recursive=1", status, quoted("{'tree': [${std.text.join(entries, ", ")}]}"))
+}
+priv fn place_of(path: str) -> Link { link("https://raw.githubusercontent.com/owner/repo/$path") ?? guide_file() }
+
+test "a repository is listed once in five minutes" {
+    provide { host.Net.Stocked([listed("feature", 404, []), listed("feature%2Fguide", 200, ["docs/a.md", "docs/b #1.md", "logo.png"])]), Trees.Brief, std.sys.Clock.Test } {
+        let from = place_of("feature/guide/docs/a.md")
+        assert follow_public(from, "b%20%231")? == place_of("feature/guide/docs/b%20%231.md")
+        assert follow_public(place_of("feature/guide/docs/b%20%231.md"), "./a.md")? == from
+        assert (try follow_public(from, "./logo.png")) is .Err(.NoPage)
+        // Nothing but the address says where the branch ends.
+        assert [r.url.clone() for r in host.Asked.requests()] == ["$API/repos/owner/repo/git/trees/feature?recursive=1", "$API/repos/owner/repo/git/trees/feature%2Fguide?recursive=1"]
+        std.sys.Clock.Test.advance(std.time.seconds(300))
+        assert follow_public(from, "./a.md")? == from
+        assert host.Asked.requests().len() == 4
+    }
+}
+
+test "a branch with its whole name is found at once" {
+    provide { host.Net.Stocked([listed("refs%2Fheads%2Fmain", 200, ["a.md", "b.md"])]), Trees.Brief, std.sys.Clock.Test } {
+        assert follow_public(place_of("refs/heads/main/a.md"), "/b")? == place_of("refs/heads/main/b.md")
+        assert host.Asked.requests().len() == 1
+    }
+}
+
+test "a repository that can't be listed" {
+    for (status, why) in [(404u32, Failure.NotPublic), (403, .NotPublic), (429, .Limit), (500, .NoDownload)] {
+        provide { host.Net.Stocked([listed("main", status, [])]), Trees.Brief, std.sys.Clock.Test } {
+            let .Err(said) = try follow_public(place_of("main/a.md"), "b.md") else { assert false }
+            assert said == why && host.Asked.requests().len() == 1
+        }
+    }
+}

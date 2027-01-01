@@ -1,0 +1,152 @@
+/// Elements of JSX, as in `<a href="b">{c}</a>`, ported from acorn-jsx.
+namespace script.syntax
+
+/// Reads the next token where tags have tokens of their own, and answers whether that was so.
+priv fn read_in_tag(mut p: Parser, around: Context) -> bool fails { Error } {
+    let c = peek(p, 0)
+    if around == .Element {
+        read_element_text(mut p)?
+        return true
+    }
+    if around is .OpeningTag | .ClosingTag {
+        if starts_name(c) {
+            read_tag_word(mut p, c)?
+            return true
+        }
+        if c == '>' {
+            set_mark(mut p, .TagEnd, 1)
+            return true
+        }
+        if around == .OpeningTag && (c == '"' || c == '\'') {
+            read_attribute_text(mut p, c)?
+            return true
+        }
+    }
+    if c != '<' || !p.wants_expression || peek(p, 1) == '!' { return false }
+    set_mark(mut p, .TagStart, 1)
+    true
+}
+/// Reads a name in a tag. acorn-jsx goes through them by UTF-16 unit, so it stops inside the first character above
+/// U+FFFF: that becomes a name of its own, and the step after it fails.
+priv fn read_tag_word(mut p: Parser, first: u32) -> () fails { Error } {
+    if first > 0xffff && p.token == .TagName && p.last_start == p.at { fail unexpected_character(p, first) }
+    p.at = chars.skip(p.source, p.at, { c => c <= 0xffff && (continues_name(c) || c == '-') })
+    let found = p.source[p.start..p.at].clone()
+    p.word = move found
+    set_token(mut p, .TagName)
+}
+/// Reads the text between tags, up to the next tag or `{`.
+priv fn read_element_text(mut p: Parser) -> () fails { Error } {
+    p.at = chars.skip(p.source, p.at, { c => !(c is '<' | '{' | '>' | '}') && c != chars.END })
+    let c = peek(p, 0)
+    match c {
+        chars.END => fail wrong(p, p.start, "Unterminated JSX contents")
+        '>' => fail wrong(p, p.at, "Unexpected token `>`. Did you mean `&gt;` or `{\">\"}`?")
+        '}' => fail wrong(p, p.at, "Unexpected token `}`. Did you mean `&rbrace;` or `{\"}\"}`?")
+        _ => if p.at > p.start {
+            set_token(mut p, .TagText)
+        } else if c == '<' && p.wants_expression {
+            set_mark(mut p, .TagStart, 1)
+        } else {
+            read_token(mut p)?
+        }
+    }
+}
+/// Reads the text of an attribute. A backslash means nothing there.
+priv fn read_attribute_text(mut p: Parser, quote: u32) -> () fails { Error } {
+    let from = p.at + 1
+    p.at = chars.skip(p.source, from, { c => c != quote && c != chars.END })
+    if p.at >= p.source.len() { fail wrong(p, p.start, "Unterminated string constant") }
+    p.text = script.Text.from_str(p.source[from..p.at])
+    set_mark(mut p, .Text, 1)
+}
+
+/// An element from its `<` on.
+priv fn element(mut p: Parser) -> u64 fails { Error } {
+    let start = p.start
+    next(mut p)?
+    element_after(mut p)?
+    if p.token == .Relation && p.op == .Less {
+        fail wrong(p, p.start, "Adjacent JSX elements must be wrapped in an enclosing tag")
+    }
+    finish(mut p, start, .Element)
+}
+/// The rest of an element after its `<`.
+priv fn element_after(mut p: Parser) -> () fails { Error } {
+    descend(mut p)?
+    let name = tag_name(mut p)?
+    while !(p.token is .Slash | .TagEnd) { attribute(mut p)? }
+    let has_content = !eat(mut p, .Slash)?
+    expect(mut p, .TagEnd)?
+    while has_content {
+        match p.token {
+            .TagStart => {
+                let start = p.start
+                next(mut p)?
+                if eat(mut p, .Slash)? {
+                    if tag_name(mut p)? != name {
+                        // The tag is read to its end before acorn compares the names.
+                        expect(mut p, .TagEnd)?
+                        fail wrong(p, start, "Expected corresponding JSX closing tag for <$name>")
+                    }
+                    expect(mut p, .TagEnd)?
+                    break
+                }
+                element_after(mut p)?
+                if p.token == .Relation && p.op == .Less {
+                    fail wrong(p, p.start, "Adjacent JSX elements must be wrapped in an enclosing tag")
+                }
+            }
+            .TagText => next(mut p)?
+            .BraceL => {
+                next(mut p)?
+                if p.token != .BraceR { let _ = expression(mut p, .Anywhere)? }
+                expect(mut p, .BraceR)?
+            }
+            _ => fail unexpected(p)
+        }
+    }
+    p.depth -= 1
+}
+/// The name of an element, such as `a`, `a.b` or `a:b`. A fragment has none.
+priv fn tag_name(mut p: Parser) -> str fails { Error } {
+    if p.token == .TagEnd { return "" }
+    let name = attribute_name(mut p)?
+    if p.token == .Dot && name.contains(":") { fail unexpected(p) }
+    while eat(mut p, .Dot)? { name.push(".${tag_word(mut p)?}") }
+    name
+}
+priv fn attribute_name(mut p: Parser) -> str fails { Error } {
+    let name = tag_word(mut p)?
+    if eat(mut p, .Colon)? { name.push(":${tag_word(mut p)?}") }
+    name
+}
+priv fn tag_word(mut p: Parser) -> str fails { Error } {
+    if p.token != .TagName && !p.is_keyword { fail unexpected(p) }
+    let found = p.word.clone()
+    next(mut p)?
+    found
+}
+
+priv fn attribute(mut p: Parser) -> () fails { Error } {
+    if eat(mut p, .BraceL)? {
+        expect(mut p, .Dots)?
+        let _ = assignment(mut p, .Anywhere)?
+        return expect(mut p, .BraceR)?
+    }
+    let _ = attribute_name(mut p)?
+    if !eat(mut p, .Equals)? { return }
+    let start = p.start
+    match p.token {
+        .BraceL => {
+            next(mut p)?
+            let is_empty = p.token == .BraceR
+            if !is_empty { let _ = expression(mut p, .Anywhere)? }
+            expect(mut p, .BraceR)?
+            if is_empty { fail wrong(p, start, "JSX attributes must only be assigned a non-empty expression") }
+        }
+        .Text => next(mut p)?
+        .TagStart => { let _ = element(mut p)? }
+        _ => fail wrong(p, start, "JSX value should be either an expression or a quoted JSX text")
+    }
+}

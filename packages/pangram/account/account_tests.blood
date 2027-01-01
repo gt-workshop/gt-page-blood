@@ -1,0 +1,242 @@
+namespace pangram
+
+priv fn registered(move turns: Vec<host.Turn>, last: Option<str>) -> (Option<str>, Vec<host.Request>) {
+    provide { host.Net.Told(move turns) } {
+        let name: Option<str> = if (try register(last)) is .Ok(found) { .Some(found) } else { .None }
+        (name, host.Asked.requests())
+    }
+}
+priv fn with_descriptions() -> str { with(SERVER_JSON, [("client_id_metadata_document_supported", "true")]) }
+
+test "the server calls GT Page by its description where it can, and isn't asked for a name then" {
+    let turns = about(SERVICE_JSON, with(with_descriptions(), [("registration_endpoint", "")]))
+    turns.push(at_description(200, "application/json; charset=utf-8", DESCRIBED))
+    let (name, asked) = registered(move turns, .None)
+    assert name == .Some(DESCRIPTION) && asked.len() == 3
+    assert asked[2].url == "https://gt.page/oauth/client.json" && asked[2].method == .Get
+    assert !(asked[2].headers.any { h => h.0.ascii_lower_str() == "authorization" }) && asked[2].redirects == .Refuse
+    provide { Counted } { assert (try Attempt.new("$DESCRIPTION?test")) is .Err(_) }
+}
+
+test "a description that is missing or changed leaves the name from last time" {
+    let others: Vec<host.Turn> = [
+        nobody(.Get, DESCRIPTION)
+        at_description(200, "text/html", DESCRIBED)
+        at_description(404, "application/json", DESCRIBED)
+        at_description(200, "application/json", with(DESCRIBED, [("client_id", "\"https://other.test/client.json\"")]))
+        at_description(200, "application/json", with(DESCRIBED, [("logo_uri", "\"https://other.test/logo.png\"")]))
+        at_description(200, "application/json", with(DESCRIBED, [("redirect_uris", "[\"$CALLBACK\",\"https://other.test/\"]")]))
+        at_description(200, "application/json", with(DESCRIBED, [("token_endpoint_auth_method", "\"client_secret_post\"")]))
+        at_description(200, "application/json", with(DESCRIBED, [("scope", "")]))
+        at_description(200, "application/json", with(DESCRIBED, [("contacts", "[]")]))
+        at_description(200, "application/json", "[$DESCRIBED]")
+        at_description(200, "application/json", "Not found")
+    ]
+    for other in move others {
+        let turns = about(SERVICE_JSON, with_descriptions())
+        turns.push(move other)
+        let (name, asked) = registered(move turns, .Some(CLIENT_TEST))
+        assert name == .Some(CLIENT_TEST) && asked.len() == 3
+    }
+}
+
+test "the order of what the description says doesn't matter" {
+    let turns = about(SERVICE_JSON, with_descriptions())
+    turns.push(at_description(200, "application/json", with(DESCRIBED, [("client_id", "\"$DESCRIPTION\"")])))
+    assert registered(move turns, .Some(CLIENT_TEST)).0 == .Some(DESCRIPTION)
+}
+
+test "no name can be an address that was saved or that the server gives" {
+    let turns = about(SERVICE_JSON, with_descriptions())
+    turns.push(nobody(.Get, DESCRIPTION))
+    turns.push(post_to("register", 200, r#"{"client_id":"https://gt.page/oauth/client.json"}"#))
+    let (name, asked) = registered(move turns, .Some(DESCRIPTION))
+    assert name is .None && asked.len() == 4
+    assert !asked[3].body.contains("gt.page") && !asked[3].body.contains("logo_uri")
+}
+
+test "a new name is for an app without a secret, and the browser comes back to this computer" {
+    let turns = about(SERVICE_JSON, SERVER_JSON)
+    turns.push(post_to("register", 201, r#"{"client_id":"client_test","token_endpoint_auth_method":"none","redirect_uris":["http://127.0.0.1:9465/pangram/callback"]}"#))
+    let (name, asked) = registered(move turns, .None)
+    assert name == .Some(CLIENT_TEST)
+    assert ([r.url.clone() for r in asked]) == [
+        "https://mcp.pangram.com/.well-known/oauth-protected-resource"
+        "$ISSUER/.well-known/oauth-authorization-server"
+        "$ISSUER/oauth2/register"
+    ]
+    assert asked[2].method == .Post && asked[2].headers.contains(("Content-Type", "application/json"))
+    assert asked[2].body == r#"{"client_name":"GT Page","application_type":"native","redirect_uris":["http://127.0.0.1:9465/pangram/callback"],"grant_types":["authorization_code","refresh_token"],"response_types":["code"],"token_endpoint_auth_method":"none","scope":"openid profile email offline_access"}"#
+    assert asked.all { r => r.redirects == .Refuse && r.headers.contains(("Accept", "application/json")) }
+}
+
+test "servers that name other addresses are refused" {
+    let other = "\"https://other.test/\""
+    let services = [with(SERVICE_JSON, [("authorization_servers", "[\"https://other.test/$ISSUER\"]")]), with(SERVICE_JSON, [("resource", other.clone())]), "[]", "Not found"]
+    for service in services { assert registered(about(service, SERVER_JSON), .Some(CLIENT_TEST)).0 is .None }
+    for key in ["issuer", "authorization_endpoint", "token_endpoint", "revocation_endpoint"] {
+        assert registered(about(SERVICE_JSON, with(SERVER_JSON, [(key.clone(), other.clone())])), .Some(CLIENT_TEST)).0 is .None
+    }
+    assert registered(about(SERVICE_JSON, with(SERVER_JSON, [("code_challenge_methods_supported", "[\"plain\"]")])), .Some(CLIENT_TEST)).0 is .None
+    for i in 0..2u64 {
+        let turns = about(SERVICE_JSON, SERVER_JSON)
+        turns[i] = host.Turn.new(.Get, turns[i].url, 500, if i == 0 { SERVICE_JSON } else { SERVER_JSON })
+        assert registered(move turns, .Some(CLIENT_TEST)).0 is .None
+    }
+    // Only a new name needs the last one.
+    let elsewhere = with(SERVER_JSON, [("registration_endpoint", other.clone())])
+    assert registered(about(SERVICE_JSON, elsewhere), .Some(CLIENT_TEST)).0 == .Some(CLIENT_TEST)
+    assert registered(about(SERVICE_JSON, elsewhere), .None).0 is .None
+}
+
+test "a name that needs a secret or sends the browser elsewhere is refused" {
+    let answers = [
+        r#"{"client_id":"client_test","client_secret":"private"}"#
+        r#"{"client_id":"client_test","redirect_uris":["https://other.test/"]}"#
+        r#"{"client_id":"client_test","redirect_uris":[]}"#
+        r#"{"client_id":"client_test","redirect_uris":null}"#
+        r#"{"client_id":"client_test","token_endpoint_auth_method":"client_secret_post"}"#
+        r#"{"client_id":"client_"}"#
+        r#"{"client_id":"test"}"#
+        r#"{}"#
+    ]
+    for answer in answers {
+        let turns = about(SERVICE_JSON, SERVER_JSON)
+        turns.push(post_to("register", 201, answer))
+        std.test.assert_eq(answer, registered(move turns, .None).0, .None)
+    }
+    let turns = about(SERVICE_JSON, SERVER_JSON)
+    turns.push(post_to("register", 400, r#"{"client_id":"client_test"}"#))
+    assert registered(move turns, .None).0 is .None
+}
+
+/// A visit with this query, as a browser on this computer makes it.
+priv fn visit_with(query: str) -> host.Visit { host.Visit { id: 7, path: CALLBACK_PATH, query: query.clone(), headers: [("host", "127.0.0.1:9465")] } }
+
+test "the page to sign in on belongs to one attempt" {
+    provide { Counted } {
+        let (first, second) = (Attempt.new(CLIENT_TEST)?, Attempt.new(CLIENT_TEST)?)
+        assert first.state != second.state && first.verifier != second.verifier
+        assert first.state.len() == 43 && first.verifier.len() == 86
+        let page = first.page()
+        assert page.starts_with("https://straightforward-velocity-64.authkit.app/oauth2/authorize?") && !page.contains(first.verifier)
+        assert urls.params(page.split("?")[1]) == [
+            ("client_id", CLIENT_TEST.clone())
+            ("redirect_uri", "http://127.0.0.1:9465/pangram/callback")
+            ("response_type", "code")
+            ("scope", "openid profile email offline_access")
+            ("resource", "https://mcp.pangram.com/mcp")
+            ("state", first.state.clone())
+            ("code_challenge_method", "S256")
+            ("code_challenge", std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(first.verifier)), .UrlNoPad))
+        ]
+        assert (try Attempt.new("https://other.test/")) is .Err(_)
+    }
+}
+
+test "only the page that was opened can end an attempt" {
+    let a = attempt()?
+    let right = "?state=${a.state}&iss=${urls.encode(ISSUER)}&code=abc"
+    assert a.knows(visit_with(right))
+    let wrong = ["?state=other&iss=${urls.encode(ISSUER)}", "?state=${a.state}", "?state=${a.state}&iss=https://other.test", "$right&state=${a.state}", "$right&iss=${urls.encode(ISSUER)}", ""]
+    for query in wrong { assert !a.knows(visit_with(query)) }
+    assert !a.knows(host.Visit { method: .Post, ..visit_with(right) }) && !a.knows(host.Visit { path: "/auth/callback", ..visit_with(right) })
+    assert !a.knows(host.Visit { headers: [("host", "localhost:9465")], ..visit_with(right) }) && !a.knows(host.Visit { headers: [], ..visit_with(right) })
+    for name in ["forwarded", "x-forwarded-for", "x-forwarded-host"] {
+        assert !a.knows(host.Visit { headers: [("host", "127.0.0.1:9465"), (name.clone(), "1.2.3.4")], ..visit_with(right) })
+    }
+    assert code_in(visit_with(right)) == .Some("abc")
+    for query in ["?state=1", "?code=", "?code=a&code=b", "?code=a&error=access_denied", "?code=a%20b"] { assert code_in(visit_with(query)) is .None }
+}
+
+priv fn finished(a: Attempt, answer: str) -> (Option<Account>, Vec<host.Request>) {
+    provide { std.sys.Clock.Test, host.Net.Told([post_to("token", 200, answer)]) } {
+        std.sys.Clock.TestControl.advance(std.time.millis(1000))
+        let account: Option<Account> = if (try a.finish("fake-code")) is .Ok(found) { .Some(found) } else { .None }
+        (account, host.Asked.requests())
+    }
+}
+
+test "the code is traded with the text that only this app knows" {
+    let a = attempt()?
+    let (account, asked) = finished(a, with(GRANT_JSON, [("refresh_token", "\"saved-refresh\""), ("id_token", "\"unused\"")]))
+    let .Some(got) = account else { fail Trouble.Login }
+    assert got.client_id == CLIENT_TEST && got.access_token == "test-token" && got.refresh_token == .Some("saved-refresh")
+    assert got.expires == 301000.0 && got.automatic is .None && got.is_sound()
+    assert asked[0].url == "$ISSUER/oauth2/token" && asked[0].wait_ms == 15000 && asked[0].redirects == .Refuse
+    assert fields_of(asked[0]) == [
+        ("client_id", CLIENT_TEST.clone())
+        ("resource", "https://mcp.pangram.com/mcp")
+        ("grant_type", "authorization_code")
+        ("redirect_uri", "http://127.0.0.1:9465/pangram/callback")
+        ("code", "fake-code")
+        ("code_verifier", a.verifier.clone())
+    ]
+    assert finished(a, r#"{"error":"invalid_grant"}"#).0 is .None
+}
+
+priv fn renewed(a: Account, move turn: host.Turn) -> (Result<Account, Trouble>, Vec<host.Request>) {
+    provide { std.sys.Clock.Test, host.Net.Told([move turn]) } { (try a.renew(), host.Asked.requests()) }
+}
+
+test "a renewed session keeps its other token unless there is a new one" {
+    let before = Account { automatic: .Some("this build"), ..saved_test() }
+    let (first, asked) = renewed(before, post_to("token", 200, with(GRANT_JSON, [("refresh_token", "\"rotated\"")])))
+    let rotated = first?
+    assert rotated.refresh_token == .Some("rotated") && rotated.automatic == .Some("this build") && rotated.expires == 300000.0
+    assert fields_of(asked[0]) == [("client_id", CLIENT_TEST.clone()), ("resource", RESOURCE.clone()), ("grant_type", "refresh_token"), ("refresh_token", "saved-refresh")]
+    let (second, later) = renewed(rotated, post_to("token", 200, GRANT_JSON))
+    assert second?.refresh_token == .Some("rotated")
+    assert urls.param(later[0].body, "refresh_token") == .Some("rotated")
+}
+
+test "only the newest token is given back" {
+    provide { host.Net.Told([post_to("revoke", 200, ""), post_to("revoke", 503, "")]) } {
+        Account { refresh_token: .None, ..saved_test() }.revoke()?
+        assert host.Asked.requests().is_empty()
+        saved_test().revoke()?
+        assert fields_of(host.Asked.requests()[0]) == [("client_id", CLIENT_TEST.clone()), ("token_type_hint", "refresh_token"), ("token", "saved-refresh")]
+        assert host.Asked.requests()[0].wait_ms == 5000
+        assert (try saved_test().revoke()) is .Err(.Logout)
+        assert (try saved_test().revoke()) is .Err(.Logout)
+    }
+}
+
+test "a session that is over isn't the same as a server that is out of order" {
+    for error in ["invalid_grant", "invalid_client"] {
+        assert renewed(saved_test(), post_to("token", 400, "{\"error\":\"$error\"}")).0 is .Err(.Expired)
+        assert renewed(saved_test(), post_to("token", 401, "{\"error\":\"$error\"}")).0 is .Err(.Expired)
+        assert renewed(saved_test(), post_to("token", 503, "{\"error\":\"$error\"}")).0 is .Err(.Failed)
+    }
+    assert renewed(saved_test(), post_to("token", 400, r#"{"error":"invalid_request"}"#)).0 is .Err(.Failed)
+    assert renewed(saved_test(), nobody(.Post, "$ISSUER/oauth2/token")).0 is .Err(.Failed)
+    assert renewed(saved_test(), post_to("token", 200, "bad response including private data")).0 is .Err(.Failed)
+    let (none, asked) = renewed(Account { refresh_token: .None, ..saved_test() }, post_to("token", 200, GRANT_JSON))
+    assert none is .Err(.Expired) && asked.is_empty()
+}
+
+test "tokens that aren't what they should be are refused" {
+    let changes: Vec<(str, str)> = [
+        ("access_token", r#""token\nvalue""#)
+        ("access_token", "\"\"")
+        ("access_token", "\"${"a".repeat(16385)}\"")
+        ("access_token", "7")
+        ("token_type", "\"Basic\"")
+        ("token_type", "")
+        ("expires_in", "0")
+        ("expires_in", "1.5")
+        ("expires_in", "\"300\"")
+        ("expires_in", "9007199254740991")
+        ("refresh_token", "null")
+        ("refresh_token", "\"\"")
+        ("error", "\"something\"")
+    ]
+    for (key, text) in move changes {
+        let (got, _asked) = renewed(saved_test(), post_to("token", 200, with(GRANT_JSON, [(key.clone(), text)])))
+        std.test.assert_eq(key, got is .Err(.Failed), true)
+    }
+    assert renewed(saved_test(), post_to("token", 201, GRANT_JSON)).0 is .Err(.Failed)
+    assert renewed(saved_test(), post_to("token", 200, with(GRANT_JSON, [("token_type", "\"bearer\""), ("error", "null")]))).0 is .Ok(_)
+    assert saved_test().is_sound() && !Account { access_token: "broken token", ..saved_test() }.is_sound()
+    assert !Account { client_id: "other", ..saved_test() }.is_sound() && !Account { expires: 0.0, ..saved_test() }.is_sound()
+}

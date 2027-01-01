@@ -1,0 +1,110 @@
+/// Classes of characters while they are put together, as between the brackets of `[a-z&&[^aeiou]]`.
+namespace highlight.regex
+
+pub struct Class {
+    /// A bit for each ASCII character, sixteen to a number.
+    ascii: Vec<u32>
+    /// What is in the class beyond ASCII, in pieces: the character where one starts, then a bit for each kind that is in
+    /// the class from there on, up to the next piece. The first starts where ASCII ends.
+    beyond: Vec<u32>
+}
+
+pub fn Class.empty() -> Class { Class { ascii: Vec.filled(8, 0), beyond: [WIDE, 0] } }
+
+/// A class from the table, where it is a set as in [[Sets]].
+pub fn Class.from_table(at: u32) -> Class {
+    let from = at.to_u64()
+    let to = from + 9 + 2 * NAMED[from + 8].to_u64()
+    Class { ascii: [NAMED[i] for i in from..from + 8], beyond: [NAMED[i] for i in from + 9..to] }
+}
+
+/// The class with this name, as in `[:alpha:]` and `\p{Lu}`. Case, spaces, `-` and `_` don't matter.
+pub fn Class.named(name: str) -> Option<Class> {
+    let plain = ""
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b == ' ' || b == '-' || b == '_' { continue }
+        plain.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else { b & 127 })
+    }
+    for i in 0..NAMES.len() {
+        if NAMES[i] == plain { return .Some(Class.from_table(NAMED_AT[i])) }
+    }
+    .None
+}
+
+/// What `\w` matches outside of brackets.
+pub fn Class.word() -> Class { Class.from_table(NAMED_AT[0]) }
+
+pub fn Class.add(mut c: Class, code: u32, runs: Runs) -> () { c.add_range(code, code, runs) }
+
+/// Adds the characters from `from` to `to`.
+pub fn Class.add_range(mut c: Class, from: u32, to: u32, runs: Runs) -> () {
+    if from < WIDE { for code in from..=std.num.min(to, WIDE - 1) { c.add_ascii(code) } }
+    if to < WIDE { return }
+    let low = std.num.max(from, WIDE)
+    let high = std.num.min(to, END - 1)
+    if low > high { return }
+    let pieces: Vec<u32> = [WIDE, 0]
+    if low == WIDE { pieces.clear() }
+    pieces.push(low)
+    pieces.push(runs.mask_of(low, high))
+    if high + 1 < END { pieces.push(high + 1); pieces.push(0) }
+    c.beyond = merged(c.beyond, pieces, false)
+}
+pub fn Class.add_ascii(mut c: Class, code: u32) -> () {
+    let word = (code >> 4).to_u64()
+    c.ascii[word] = c.ascii[word] | 1 << (code & 15)
+}
+
+pub fn Class.join(mut c: Class, other: Class) -> () {
+    for i in 0..8 { c.ascii[i] = c.ascii[i] | other.ascii[i] }
+    c.beyond = merged(c.beyond, other.beyond, false)
+}
+/// Keeps what is in the other class too.
+pub fn Class.meet(mut c: Class, other: Class) -> () {
+    for i in 0..8 { c.ascii[i] = c.ascii[i] & other.ascii[i] }
+    c.beyond = merged(c.beyond, other.beyond, true)
+}
+/// Swaps what is in the class and what isn't.
+pub fn Class.invert(mut c: Class) -> () {
+    for i in 0..8 { c.ascii[i] = c.ascii[i] ^ 0xffff }
+    let i: u64 = 1
+    while i < c.beyond.len() {
+        c.beyond[i] = c.beyond[i] ^ EVERY
+        i += 2
+    }
+}
+/// Adds [[END]], which is part of the last piece, or takes it out.
+pub fn Class.flip_end(mut c: Class) -> () {
+    let last = c.beyond.len() - 1
+    c.beyond[last] = c.beyond[last] ^ END_BIT
+}
+
+pub fn Class.has(c: Class, code: u32, runs: Runs) -> bool {
+    if code < WIDE { return c.ascii[(code >> 4).to_u64()] >> (code & 15) & 1 == 1 }
+    let i: u64 = 0
+    while i + 2 < c.beyond.len() && c.beyond[i + 2] <= code { i += 2 }
+    c.beyond[i + 1] >> runs.kind_of(code) - WIDE & 1 == 1
+}
+
+/// Whether it holds no character beyond ASCII, or each one.
+pub fn Class.is_plain(c: Class) -> bool { c.beyond.len() == 2 && (c.beyond[1] == 0 || c.beyond[1] == EVERY) }
+
+/// Two lists of pieces as one, with what is in both or in either of them.
+priv fn merged(a: [u32], b: [u32], both: bool) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let (i, j): (u64, u64) = (0, 0)
+    let at = WIDE
+    loop {
+        let next_a = if i + 2 < a.len() { a[i + 2] } else { END }
+        let next_b = if j + 2 < b.len() { b[j + 2] } else { END }
+        let next = std.num.min(next_a, next_b)
+        let mask = if both { a[i + 1] & b[j + 1] } else { a[i + 1] | b[j + 1] }
+        if next != END { mask = mask & EVERY }
+        if out.len() == 0 || out[out.len() - 1] != mask { out.push(at); out.push(mask) }
+        if next == END { return out }
+        at = next
+        if next_a == at { i += 2 }
+        if next_b == at { j += 2 }
+    }
+}

@@ -1,0 +1,119 @@
+/// Signing in. GitHub gives a short code that the person enters in their browser, so the app needs no secret of its own.
+namespace github
+
+/// https://github.com/apps/gt-page by its public name.
+pub const APP: str = "Iv23lirlhSVvjfU2lxO2"
+/// Where people enter the code.
+pub const CODE_PAGE: str = "https://github.com/login/device"
+
+priv const LOGIN: str = "https://github.com/login/"
+/// A code ends after this many seconds, even if GitHub gives it longer.
+priv const CODE_SECONDS: u32 = 900
+
+/// What the person needs to sign in.
+@derive(Eq, Show)
+pub struct Invitation {
+    /// Such as `WDJB-MJHT`.
+    pub code: str
+    /// How many seconds to wait before each [[poll]].
+    pub interval: u32
+}
+
+/// Signs out, asks GitHub for a code and opens the page where the person enters it.
+pub fn start() -> Invitation needs { host.Browser, host.Net, host.Secrets, Session, std.sys.Clock } fails { Failure } {
+    disconnect()?
+    if is_blank(Session.app()) { fail .Setup }
+    let round = Session.round()
+    let answer = try post("device/code", [])
+    still(round)?
+    let v = answer?
+    let code = text_at(v, "user_code")
+    let device = text_at(v, "device_code")
+    let seconds = count_at(v, "expires_in") ?? fail .Unavailable
+    let interval = count_at(v, "interval") ?? fail .Unavailable
+    if text_at(v, "verification_uri") != CODE_PAGE || device.is_empty() || !is_code(code) { fail .Unavailable }
+    let now = texts.now()
+    let expires = now + std.num.min(seconds, CODE_SECONDS).to_f64() * 1000.0
+    Session.set_code(.Some(Code { device: Secret { text: device }, interval, next: now + after(interval), expires }))
+    // The page is also linked beside the code, in case no browser opens.
+    let _ = is_opened(CODE_PAGE)
+    Invitation { code, interval }
+}
+/// Whether a browser shows the page now.
+priv fn is_opened(page: str) -> bool needs { host.Browser } {
+    try {
+        host.Browser.open(page)?
+        true
+    } catch { host.NoBrowser { .. } => false }
+}
+
+/// Asks GitHub whether the person entered the code. Once they did, they are signed in and this says who they are.
+pub fn poll() -> Option<str> needs { host.Net, host.Secrets, Session, std.sys.Clock } fails { Failure } {
+    if Session.login() is .Some { fail .Invalid }
+    let round = Session.round()
+    let now = texts.now()
+    let .Some(code) = Session.code() else { fail .Expired }
+    if code.expires <= now {
+        disconnect()?
+        fail .Expired
+    }
+    if now < code.next { return .None }
+    Session.set_code(.Some(Code { device: Secret { text: code.device.text.clone() }, next: now + after(code.interval), ..code }))
+    let answer = try post("oauth/access_token", [("device_code", code.device.text.clone()), ("grant_type", "urn:ietf:params:oauth:grant-type:device_code")])
+    still(round)?
+    let v = answer?
+    match text_at(v, "error") {
+        "slow_down" => {
+            let interval = code.interval.saturating_add(5)
+            Session.set_code(.Some(Code { interval, next: texts.now() + after(interval), ..code }))
+            return .None
+        }
+        "authorization_pending" => return .None
+        problem => {
+            Session.set_code(.None)
+            let secret = text_at(v, "access_token")
+            if problem == "access_denied" { fail .Denied }
+            if problem == "expired_token" { fail .Expired }
+            if v.get("error") is .Some || secret.is_empty() { fail .Unavailable }
+            .Some(enter(round, Secret { text: secret })?)
+        }
+    }
+}
+
+/// Signs the owner of a token in and says who they are.
+priv fn enter(round: u32, token: Secret) -> str needs { host.Net, host.Secrets, Session } fails { Failure } {
+    let answer = try ask(authorized(token, .Get, "/user", "")?)
+    still(round)?
+    let login = text_at(record(answer?)?, "login")
+    if login.is_empty() || login.len() > 100 || chars.skip(login, 0, { c => is_word(c) || c == '-' }) != login.len() { fail .Login }
+    try { host.Secrets.set(TOKEN, token.text)? } catch { host.Locked { .. } => fail .Locked }
+    Session.begin(login)
+    login
+}
+
+/// Signs out. What was begun before fails with `.Cancelled`. An app also does this when it starts, because a sign-in ends
+/// with the app.
+pub fn disconnect() needs { host.Secrets, Session } fails { Failure } {
+    Session.end()
+    if !forget_token() { fail .Locked }
+}
+
+/// Asks the part of GitHub that gives out codes and tokens.
+priv fn post(path: str, move fields: Vec<(str, str)>) -> json.Value needs { host.Net, Session } fails { Failure } {
+    let all: Vec<(str, str)> = [("client_id", Session.app())]
+    all.append_move(move fields)
+    let r = host.Request { url: "$LOGIN$path", method: .Post, body: urls.query(all), wait_ms: WAIT_MS, most: 8192, redirects: .Refuse }
+    let v = ask(r.header("Accept", "application/json").header("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8"))?
+    let problem = text_at(v, "error")
+    if problem == "device_flow_disabled" || problem == "incorrect_client_credentials" { fail .Setup }
+    v
+}
+
+/// Four letters or digits, a dash and four more.
+priv fn is_code(text: str) -> bool {
+    if text.len() != 9 || !text.is_ascii() || text.byte(4) != '-' { return false }
+    for i in 0..9u64 { if i != 4 && !is_code_mark(text.byte(i)) { break false } } else { true }
+}
+priv fn is_code_mark(b: u8) -> bool { b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' }
+/// A number of seconds in milliseconds.
+priv fn after(seconds: u32) -> f64 { seconds.to_f64() * 1000.0 }

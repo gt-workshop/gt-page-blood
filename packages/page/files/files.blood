@@ -1,0 +1,239 @@
+/// The documents in the library: which one is open, their folders and their order.
+namespace page.files
+
+pub struct State {
+    /// The documents, as the list has them.
+    pub entries: Vec<library.Entry> = []
+    /// Their folders, by name.
+    pub folders: Vec<library.Folder> = []
+    /// The one that is open, by its identifier.
+    pub active: str = ""
+    /// Whether they are here. Until then the window only shows what stays the same.
+    pub is_ready: bool = false
+    /// Whether someone has put them in an order. Otherwise those that were saved last come first.
+    pub is_ordered: bool = false
+    /// The folders that are closed in the list.
+    pub closed: Vec<str> = []
+    /// The folder that the open document was in when the list last made sure that it is in sight.
+    shown: Shown = .{}
+    pub dialog: Option<Dialog> = .None
+    moved: Moved = .{}
+    pub saving: Saving = .{}
+}
+/// The open document and its folder, when the list last made sure that they are in sight.
+@derive(Eq)
+priv struct Shown { id: str = "", path: str = "" }
+/// The folder in which a document was moved last, and what a screen reader says about it.
+priv struct Moved { path: str = "", said: str = "" }
+
+pub enum Msg {
+    Loaded(Loaded)
+    /// A document whose content was left out is here as a whole. `again` is what has waited for that.
+    Read { document: library.Document, again: std.Box<page.Msg> }
+    Open(str)
+    /// Makes an empty document in a folder, or at the top.
+    New(str)
+    /// A document that was made goes into a folder, on top of the others, and opens.
+    Add { document: library.Document, path: str }
+    /// Opens or closes a folder in the list.
+    Toggle(str)
+    /// Moves a document within its list, where `to` counts from the top.
+    Move { id: str, to: u64 }
+    /// Puts a document between two others of a folder, or behind them.
+    Drop { id: str, path: str, gap: Option<u64> }
+    DeleteFolder(str)
+    Rename(str)
+    /// Deletes a document, after a question unless it is empty.
+    Delete(str)
+    History(str)
+    Duplicate(str)
+    NewFolder(str)
+    RenameFolder(str)
+    MoveFolder(str)
+    /// Asks for the folder of a document. `in_bar` says whether the menu in the bar asked.
+    MoveFile { id: str, in_bar: bool }
+    Dialog(DialogMsg)
+    Saving(SavingMsg)
+}
+
+/// What was saved on this machine. There is at least one document, and the one that opens has its content.
+pub struct Loaded { pub entries: Vec<library.Entry>, pub folders: Vec<library.Folder>, pub is_ordered: bool, pub active: str }
+
+pub enum Job {
+    /// Reads what was saved.
+    Load
+    /// Reads a document as a whole, and answers with `again` too.
+    Read { id: str, again: std.Box<page.Msg> }
+    /// Makes a document with this title and content, or an empty one, and puts it into a folder.
+    Make { title: str, content: Option<json.Value>, format: Option<library.Format>, access: Option<library.Access>, path: str }
+    /// Saves a document. The answer repeats `turn`.
+    Save { document: library.Document, turn: u32 }
+    /// Deletes a document. One that isn't confirmed has to be empty. The last one gets a new one in its place.
+    Delete { id: str, is_confirmed: bool, is_last: bool }
+    /// Keeps a version of a document, unless it says the same as the one before.
+    Snapshot(library.Document)
+    /// The same, before the document goes back to another version.
+    Restore { document: library.Document, version: library.Document }
+    Versions(str)
+}
+
+pub fn on(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, page.Job>) {
+    match move msg {
+        .Loaded(saved) => load(mut s, move saved)
+        .Read { document, again } => {
+            if s.files.place_of(document.id) is .Some(at) { s.files.entries[at] = library.Entry.of(move document) }
+            c.next(again.into_inner())
+        }
+        .Open(id) => open(mut s, id, mut c)
+        .New(path) => c.run(.Files(.Make { title: "", content: .None, format: .None, access: .None, path }))
+        .Add { document, path } => add(mut s, move document, path, mut c)
+        .Toggle(path) => if s.files.closed.contains(path) { s.files.closed.retain { own => own != path } } else { s.files.closed.push(path) }
+        .Move { id, to } => move_in_list(mut s, id, to, mut c)
+        .Drop { id, path, gap } => drop_in(mut s, id, path, gap, mut c)
+        .DeleteFolder(path) => {
+            s.files.folders.retain { folder => folder.path != path }
+            show_folders(mut s, library.parent_folder(path), "", mut c)
+        }
+        .Rename(id) => ask_name(mut s, id)
+        .Delete(id) => ask_delete(mut s, id, mut c)
+        .History(id) => {
+            s.files.dialog = .Some(.History(Versions { id: id.clone() }))
+            c.run(.Files(.Versions(id)))
+        }
+        .Duplicate(id) => if has_content(s, id, .Files(.Duplicate(id.clone())), mut c) { duplicate(s, id, mut c) }
+        .NewFolder(path) => s.files.dialog = .Some(.Folder(FolderDialog.new(path)))
+        .RenameFolder(path) => s.files.dialog = .Some(.Folder(FolderDialog.rename(path)))
+        .MoveFolder(path) => s.files.dialog = .Some(.Folder(FolderDialog.move_folder(path)))
+        .MoveFile { id, in_bar } => if s.files.entry(id) is .Some(e) { s.files.dialog = .Some(.Folder(FolderDialog.move_file(s.files.folder_of(id), id, e.name, in_bar))) }
+        .Dialog(own) => on_dialog(mut s, move own, mut c)
+        .Saving(own) => on_saving(mut s, move own)
+    }
+    reveal_active(mut s.files)
+    follow_saving(mut s, mut c)
+}
+
+priv fn load(mut s: page.State, move saved: Loaded) {
+    s.files.active = move saved.active
+    s.files.entries = move saved.entries
+    s.files.folders = sorted(move saved.folders)
+    s.files.is_ordered = saved.is_ordered
+    s.files.is_ready = true
+}
+
+// Finding them.
+
+pub fn State.entry(f: State, id: str) -> Option<view library.Entry> {
+    let i = f.place_of(id)?
+    f.entries.get_view(i)
+}
+pub fn State.place_of(f: State, id: str) -> Option<u64> { f.entries.find_index { e => e.document.id == id } }
+/// What the document is called, or nothing when it is gone.
+pub fn State.name_of(f: State, id: str) -> str { if f.entry(id) is .Some(e) { e.name.clone() } else { "" } }
+/// The path of the folder that a document is in, or nothing at the top.
+pub fn State.folder_of(f: State, id: str) -> str { library.folder_of(f.folders, id) }
+/// The documents right in a folder, by their places in the list of all.
+pub fn State.places_in(f: State, path: str) -> Vec<u64> { [i for i in 0..f.entries.len() if f.folder_of(f.entries[i].document.id) == path] }
+/// The folders right in another one.
+pub fn State.folders_in(f: State, path: str) -> Vec<u64> { [i for i in 0..f.folders.len() if library.parent_folder(f.folders[i].path) == path] }
+
+// Changing them.
+
+/// Whether a document is here with its content. Otherwise it is read, and `again` comes after that.
+priv fn has_content(s: page.State, id: str, move again: page.Msg, mut c: view.Commands<page.Msg, page.Job>) -> bool {
+    let is_here = if s.files.entry(id) is .Some(e) { e.is_whole } else { true }
+    if !is_here { c.run(.Files(.Read { id: id.clone(), again: std.Box.new(move again) })) }
+    is_here
+}
+
+/// Opens a document, and closes what belonged to the one before.
+pub fn open(mut s: page.State, id: str, mut c: view.Commands<page.Msg, page.Job>) {
+    let _ = has_content(s, id, .Nothing, mut c)
+    s.files.active = id.clone()
+    page.remember(mut c, "active", json.text(id), "")
+    s.files.dialog = .None
+    if s.frame.is_narrow() { s.frame.library.show(false) }
+}
+
+/// Puts a document on top of the others, opens it and saves it.
+pub fn add(mut s: page.State, move document: library.Document, path: str, mut c: view.Commands<page.Msg, page.Job>) {
+    let id = document.id.clone()
+    if !path.is_empty() {
+        library.move_to_folder(mut s.files.folders, id, path)
+        keep_folders(s, mut c)
+    }
+    save(mut s, document, mut c)
+    s.files.entries.insert(0, library.Entry.of(move document)) ?? ()
+    keep_order(s, mut c)
+    open(mut s, id, mut c)
+}
+
+priv fn duplicate(s: page.State, id: str, mut c: view.Commands<page.Msg, page.Job>) {
+    if s.files.entry(id) is .Some(e) {
+        c.run(.Files(.Make {
+            title: library.copy_title(e.name), content: .Some(e.document.content.clone()), format: e.format, access: e.document.github_access
+            path: s.files.folder_of(id)
+        }))
+    }
+}
+
+/// Moves a document among those of its folder. All of them share one order.
+priv fn move_in_list(mut s: page.State, id: str, to: u64, mut c: view.Commands<page.Msg, page.Job>) {
+    let path = s.files.folder_of(id)
+    let places = s.files.places_in(path)
+    if to >= places.len() || s.files.entries[places[to]].document.id == id { return }
+    s.files.moved = Moved { path, said: library.moved(s.files.name_of(id), to + 1, places.len()) }
+    reorder(mut s, id, places[to], mut c)
+    c.scroll(row_of(id), .Nearest)
+}
+
+priv fn drop_in(mut s: page.State, id: str, path: str, gap: Option<u64>, mut c: view.Commands<page.Msg, page.Job>) {
+    let all = s.files.ids()
+    let siblings = [all[i].clone() for i in s.files.places_in(path)]
+    let to = library.insertion_index(all, id, siblings, gap) ?? return
+    reorder(mut s, id, to, mut c)
+    library.move_to_folder(mut s.files.folders, id, path)
+    show_folders(mut s, path, id, mut c)
+}
+
+priv fn reorder(mut s: page.State, id: str, to: u64, mut c: view.Commands<page.Msg, page.Job>) {
+    s.files.is_ordered = true
+    page.remember(mut c, "active", json.text(s.files.active), "")
+    library.move_entry(mut s.files.entries, id, to)
+    keep_order(s, mut c)
+}
+
+priv fn State.ids(f: State) -> Vec<str> { [e.document.id.clone() for e in f.entries] }
+priv fn keep_order(s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
+    if s.files.is_ordered { page.remember(mut c, "document-order", json.list([json.text(id) for id in s.files.ids()]), library.ORDER_NOT_SAVED.text()) }
+}
+priv fn keep_folders(s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
+    page.remember(mut c, "document-folders", json.list([library.Folder.to_json(folder) for folder in s.files.folders]), library.FOLDERS_NOT_SAVED.text())
+}
+
+// Folders.
+
+/// The folders by name, as people sort them.
+priv fn sorted(move folders: Vec<library.Folder>) -> Vec<library.Folder> {
+    folders.sort_by { a, b => texts.compare(a.path, b.path) }
+    move folders
+}
+
+/// Keeps the folders after a change, and gives the focus to the row of a folder, or to that of a document in it.
+priv fn show_folders(mut s: page.State, path: str, id: str, mut c: view.Commands<page.Msg, page.Job>) {
+    s.files.folders = sorted(std.mem.take(mut s.files.folders))
+    s.files.dialog = .None
+    reveal(mut s.files, path)
+    keep_folders(s, mut c)
+    c.focus(if id.is_empty() { folder_row(path) } else { row_of(id) })
+}
+
+/// Opens a folder in the list, with all those around it.
+priv fn reveal(mut f: State, path: str) { f.closed.retain { own => !own.is_empty() && own != path && !path.starts_with("$own/") } }
+
+/// Makes sure that the open document is in sight when it is another one or has moved.
+priv fn reveal_active(mut f: State) {
+    let now = Shown { id: f.active.clone(), path: f.folder_of(f.active) }
+    if f.shown == now { return }
+    reveal(mut f, now.path)
+    f.shown = move now
+}

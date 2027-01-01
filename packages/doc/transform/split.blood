@@ -1,0 +1,91 @@
+/// Making two blocks of one, and one of two.
+namespace doc
+
+/// Whether the nodes around a position can be split there, as many as `depth` says. `after` has kinds for the nodes
+/// after the split, from the outside in, where they are to differ.
+pub fn Pool.can_split(p: Pool, doc: Node, pos: u64, depth: u64 = 1, after: Vec<Option<Kind>> = []) -> bool {
+    let at = p.resolve(doc, pos)
+    if depth > at.depth { return false }
+    let base = at.depth - depth
+    let parent = at.parent()
+    let index = at.index(at.depth)
+    let inner = if after.len() > 0 { kind_type(after, after.len() - 1) ?? p.type_of(parent) } else { p.type_of(parent) }
+    if p.type_of(parent).is_isolating() || !p.can_replace(parent, index, p.count(parent), p.empty()) { return false }
+    if !p.valid_range(inner, .None, p.content(parent), index) { return false }
+    for up in 1..depth {
+        let n = at.node(at.depth - up)
+        let index = at.index(at.depth - up)
+        let t = kind_type(after, depth - 1 - up) ?? p.type_of(n)
+        if p.type_of(n).is_isolating() || !p.can_replace(n, index + 1, p.count(n), p.empty()) { return false }
+        if !p.valid_range(t, kind_type(after, depth - up), p.content(n), index) { return false }
+    }
+    let index = at.index_after(base)
+    p.can_replace_with(at.node(base), index, index, kind_type(after, 0) ?? p.type_of(at.node(base + 1)))
+}
+priv fn kind_type(kinds: Vec<Option<Kind>>, i: u64) -> Option<Type> {
+    if i < kinds.len() && kinds[i] is .Some(kind) { .Some(kind.r#type()) } else { .None }
+}
+/// Whether the nodes of a fragment from an index on can be all that is in a node of a type, when the first of them is
+/// one of the type `first` instead.
+priv fn Pool.valid_range(p: Pool, t: Type, first: Option<Type>, f: Fragment, from: u64) -> bool {
+    let m = t.content_match()
+    let start = from
+    if first is .Some(other) {
+        let .Some(next) = m.match_type(other) else { return false }
+        m = next
+        start += 1
+    }
+    if !(p.match_fragment(m, f, start, f.count()) is .Some(end) && end.valid_end()) { return false }
+    if !t.allows_marks() { for i in start..f.count() { if p.marks(p.at(f, i)).count() > 0 { return false } } }
+    true
+}
+/// Splits the nodes around a position, as many as `depth` says. See [[Pool.can_split]].
+pub fn Transaction.split(
+    mut tr: Transaction, mut p: Pool, pos: u64, depth: u64 = 1, after: Vec<Option<Kind>> = []
+) -> () fails { ReplaceError } {
+    let at = resolve_in(tr, p, pos)?
+    if depth > at.depth { fail .Position }
+    let before_split = p.empty()
+    let after_split = p.empty()
+    for up in 0..depth {
+        let n = at.node(at.depth - up)
+        let i = depth - 1 - up
+        before_split = p.fragment([p.with_content(n, before_split)])
+        let next = if i < after.len() && after[i] is .Some(kind) {
+            p.node_with(same_kind(kind), after_split)
+        } else {
+            p.with_content(n, after_split)
+        }
+        after_split = p.fragment([next])
+    }
+    let slice = Slice { content: p.append(before_split, after_split), open_start: depth, open_end: depth }
+    tr.step(mut p, .Replace { from: pos, to: pos, slice, structure: true })?
+}
+
+/// Whether the nodes before and after a position can become one.
+pub fn Pool.can_join(p: Pool, doc: Node, pos: u64) -> bool {
+    let at = p.resolve(doc, pos)
+    let parent = at.parent()
+    let index = at.index(at.depth)
+    if at.text_offset() > 0 || index == 0 { return false }
+    let before = p.child(parent, index - 1)
+    let .Some(after) = p.maybe_child(parent, index) else { return false }
+    !p.type_of(before).is_leaf() && p.can_replace(before, p.count(before), p.count(before), p.content(after))
+        && p.can_replace(parent, index, index + 1, p.empty())
+}
+/// Makes one node of those before and after a position, and the same with the ones inside them as deep as `depth` says.
+/// What can't be in the first of two textblocks is taken out of the second.
+pub fn Transaction.join(mut tr: Transaction, mut p: Pool, pos: u64, depth: u64 = 1) -> () fails { ReplaceError } {
+    if pos < depth { fail .Position }
+    let before = resolve_in(tr, p, pos - depth)?
+    check_range(p, tr.doc, pos, pos + depth)?
+    let first = tr.steps.len()
+    let t = p.type_of(before.parent())
+    if t.has_inline_content() {
+        let next = p.match_at(before.parent(), before.index(before.depth)) ?? .Nothing
+        tr.clear_incompatible(mut p, pos + depth - 1, t, next)?
+    }
+    let from = tr.mapping.map(pos - depth, .After, first)
+    let to = tr.mapping.map(pos + depth, .Before, first)
+    tr.step(mut p, .Replace { from, to, slice: p.no_slice(), structure: true })?
+}

@@ -1,0 +1,87 @@
+/// Whether the edits are safe on this machine, and what the bar says about that.
+namespace page.files
+
+pub struct Saving {
+    /// The documents with edits that aren't saved, and how that goes.
+    pub open: Vec<Attempt> = []
+    priv turns: u32 = 0
+    /// The document that the bar is about, what it says, and what it has to say by now.
+    of: str = ""
+    indicator: library.Indicator = .{}
+    status: library.SaveStatus = .Saved
+}
+/// The last attempt to save a document. `turn` tells it from those before.
+pub struct Attempt { pub id: str, pub turn: u32, pub status: library.SaveStatus }
+
+pub enum SavingMsg {
+    /// An attempt is over, with a problem unless it worked.
+    Done { id: str, turn: u32, problem: str }
+    /// The status has been the same for long enough to show it.
+    Show
+}
+
+pub fn State.status_of(f: State, id: str) -> library.SaveStatus {
+    for attempt in f.saving.open { if attempt.id == id { return attempt.status } }
+    .Saved
+}
+
+/// Saves a document. An attempt from before that is still on its way doesn't count any more.
+pub fn save(mut s: page.State, document: library.Document, mut c: view.Commands<page.Msg, page.Job>) {
+    mark(mut s.files.saving, document.id, .Saving)
+    c.run(.Files(.Save { document: document.clone(), turn: s.files.saving.turns }))
+}
+
+priv fn mark(mut b: Saving, id: str, status: library.SaveStatus) {
+    b.turns += 1
+    b.open.retain { attempt => attempt.id != id }
+    if status != .Saved { b.open.push(Attempt { id: id.clone(), turn: b.turns, status }) }
+}
+
+priv fn on_saving(mut s: page.State, move msg: SavingMsg) {
+    match move msg {
+        .Done { id, turn, problem } => {
+            if !problem.is_empty() { s.problem = problem.clone() }
+            let is_last = s.files.saving.open.any { attempt => attempt.id == id && attempt.turn == turn }
+            if is_last { mark(mut s.files.saving, id, if problem.is_empty() { .Saved } else { .Unsaved }) }
+        }
+        .Show => s.files.saving.indicator.show(s.files.saving.status)
+    }
+}
+
+/// Lets the bar follow what has happened to the document that is open.
+priv fn follow_saving(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
+    let status = s.files.status_of(s.files.active)
+    let is_other = s.files.saving.of != s.files.active
+    if is_other {
+        s.files.saving.of = s.files.active.clone()
+        s.files.saving.indicator = .{}
+    }
+    if status == s.files.saving.status && !is_other { return }
+    s.files.saving.status = status
+    match s.files.saving.indicator.on(status) {
+        .Done => c.forget("saving")
+        .After(ms) => c.after("saving", ms, .Files(.Saving(.Show)))
+    }
+}
+
+/// Shows it beside the name of the document.
+pub fn status_line(mut v: view.View<page.Msg>, s: page.State) {
+    v.el(.Output, "save-state local-state") { mut v =>
+        v.key(s.files.active)
+        v.title(ON_DEVICE)
+        match s.files.saving.indicator.shown {
+            .Saved => {
+                icons.show(mut v, icons.CHECK, 14)
+                v.text(SAVED)
+            }
+            .Saving => {
+                icons.show(mut v, icons.CLOCK, 14)
+                page.ui.loading(mut v, SAVING)
+            }
+            .Unsaved => {
+                page.ui.inline_icon(mut v, icons.SOLID_EXCLAMATION_TRIANGLE_16)
+                v.text(UNSAVED)
+            }
+        }
+    }
+}

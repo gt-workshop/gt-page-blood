@@ -1,0 +1,81 @@
+/// Documents and their versions in the browser. An older GT Page can open what this one saves, and the other way around.
+namespace library.web
+
+/// Keeps documents in the site's database `gt.page`. They are whole in the list, because the browser only gives whole
+/// values.
+pub layer Indexed: library.Store needs { std.sys.Clock, std.tasks.Tasks } {
+    let database: Database = documents()
+    fn list() -> Vec<library.Entry> fails { library.NotKept } { list(database)? }
+    fn read(id: str) -> Option<library.Document> fails { library.NotKept } { read(database, id)? }
+    fn save(document: library.Document) fails { library.NotKept } { save(database, document)? }
+    fn remove(id: str, is_confirmed: bool, other: Option<library.Document>) -> library.Removal fails { library.NotKept } {
+        remove(database, id, is_confirmed, other)?
+    }
+    fn versions(id: str) -> Vec<library.Document> fails { library.NotKept } { versions(database, id)? }
+    fn snapshot(document: library.Document) -> bool fails { library.NotKept } { snapshot(database, document)? }
+}
+
+priv const DOCUMENTS: str = "documents"
+/// The same documents as they were at some moment.
+priv const VERSIONS: str = "versions"
+priv fn documents() -> Database { new_database("gt.page", [(DOCUMENTS.clone(), ["id"]), (VERSIONS.clone(), ["id", "updatedAt"])]) }
+
+/// A document as it was saved.
+priv fn saved(v: json.Value) -> library.Document fails { library.NotKept } { try { library.read_document(v)? } catch { library.Unreadable {} => fail .Unreadable } }
+
+priv fn list(d: Database) -> Vec<library.Entry> needs { std.tasks.Tasks } fails { library.NotKept } {
+    let entries = [library.Entry.of(saved(v)?) for v in d.begin([DOCUMENTS], false)?.values(DOCUMENTS, all_keys())?]
+    library.sort_by_moment(mut entries)
+    entries
+}
+priv fn read(d: Database, id: str) -> Option<library.Document> needs { std.tasks.Tasks } fails { library.NotKept } {
+    let .Some(v) = d.begin([DOCUMENTS], false)?.get(DOCUMENTS, key_of(id))? else { return .None }
+    .Some(saved(v)?)
+}
+priv fn save(d: Database, document: library.Document) needs { std.tasks.Tasks } fails { library.NotKept } {
+    let change = d.begin([DOCUMENTS], true)?
+    change.put(DOCUMENTS, library.Document.to_json(document))?
+    change.finish()?
+}
+priv fn remove(d: Database, id: str, is_confirmed: bool, other: Option<library.Document>) -> library.Removal needs { std.tasks.Tasks } fails { library.NotKept } {
+    // Another tab can't save a word or a version between the look and the deletion.
+    let change = d.begin([DOCUMENTS, VERSIONS], true)?
+    if !is_confirmed {
+        let now = change.get(DOCUMENTS, key_of(id))?
+        let answer = unconfirmed(now, !change.keys(VERSIONS, keys_of(id))?.is_empty())
+        if answer != .Removed { return answer }
+    }
+    change.delete(VERSIONS, keys_of(id))?
+    if other is .Some(document) { change.put(DOCUMENTS, library.Document.to_json(document))? }
+    change.delete(DOCUMENTS, key_of(id))?
+    change.finish()?
+    .Removed
+}
+/// What can't be read isn't blank.
+priv fn unconfirmed(now: Option<json.Value>, has_versions: bool) -> library.Removal {
+    let .Some(v) = now else { return library.Removal.unconfirmed(.None, has_versions) }
+    try { library.Removal.unconfirmed(.Some(library.read_document(v)?), has_versions) } catch { library.Unreadable {} => .Changed }
+}
+
+priv fn versions(d: Database, id: str) -> Vec<library.Document> needs { std.tasks.Tasks } fails { library.NotKept } {
+    let all = [saved(v)? for v in d.begin([VERSIONS], false)?.values(VERSIONS, keys_of(id))?]
+    all.reverse()
+    all
+}
+priv fn snapshot(d: Database, document: library.Document) -> bool needs { std.sys.Clock, std.tasks.Tasks } fails { library.NotKept } {
+    let change = d.begin([VERSIONS], true)?
+    let keys = change.keys(VERSIONS, keys_of(document.id))?
+    let count = keys.len()
+    // The same again would only push an older one out.
+    if count > 0 && is_kept(change.get(VERSIONS, keys[count - 1])?, document) { return false }
+    let moment = library.version_moment(if count > 0 { .Some(keys[count - 1].moment()) } else { .None })
+    change.put(VERSIONS, library.Document.to_json(library.Document { updated_at: moment, ..document.clone() }))?
+    for i in 0..count { if count - i >= library.MOST_VERSIONS { change.delete(VERSIONS, keys[i])? } }
+    change.finish()?
+    true
+}
+/// Whether the newest version says what the document says now.
+priv fn is_kept(newest: Option<json.Value>, document: library.Document) -> bool {
+    let .Some(v) = newest else { return false }
+    try { library.is_same_draft(library.read_document(v)?, document) } catch { library.Unreadable {} => false }
+}

@@ -1,0 +1,72 @@
+namespace github
+
+priv const NOTES: str = "$MANUAL/contents/docs/Price%20%231.md"
+priv fn notes() -> Place { Place { repo: "example/manual", branch: "work/edits", path: "docs/Price #1.md" } }
+
+/// A file as GitHub describes it.
+priv fn described(path: str, sha: str, text: str) -> str {
+    let bytes: [u8] = text
+    "{'type': 'file', 'path': '$path', 'sha': '$sha', 'size': ${bytes.len()}, 'encoding': 'base64', 'content': '${std.enc.base64_str(text, .Standard)}\\n'}"
+}
+
+test "a commit changes only the version that was read" {
+    let source = "\u{FEFF}# Notes\r\n"
+    let done = "{'content': {'sha': '${same("b")}'}, 'commit': {'sha': '${same("c")}'}}"
+    provide { host.Net.Stocked([told("$NOTES?ref=work%2Fedits", described("docs/Price #1.md", same("a"), source)), replied(.Put, NOTES, done)]), host.Secrets.Brief, Session.Of("id") } {
+        sign_in()?
+        assert (try commit(notes(), same("a"), "# Νέο\n", "Update guide")) is .Err(.Conflict)
+        assert read(notes())? == Text { text: source, sha: same("a") }
+        assert (try commit(notes(), same("b"), "# Νέο\n", "Update guide")) is .Err(.Conflict)
+        for other in [Place { path: "other.md", ..notes() }, Place { repo: "other/repo", ..notes() }, Place { branch: "main", ..notes() }] {
+            assert (try commit(other, same("a"), "# Νέο\n", "Update guide")) is .Err(.Conflict)
+        }
+        assert host.Asked.requests().len() == 1
+        assert commit(notes(), same("a"), "# Νέο\n", "  Update guide ")? == Commit { sha: same("b"), commit: same("c") }
+        assert sent() == ["{'branch':'work/edits','content':'IyDOnc6tzr8K','message':'Update guide','sha':'${same("a")}'}"]
+        // The file has another version now, and a new session knows none.
+        assert (try commit(notes(), same("a"), "# Νέο\n", "Update guide")) is .Err(.Conflict)
+        disconnect()?
+        sign_in()?
+        assert (try commit(notes(), same("b"), "# Νέο\n", "Update guide")) is .Err(.Conflict)
+        assert host.Asked.requests().len() == 2
+    }
+}
+
+test "nothing is asked for a place that can't be" {
+    provide { host.Net.Stocked([]), host.Secrets.Brief, Session.Of("id") } {
+        sign_in()?
+        for at in [Place { repo: "../other", ..notes() }, Place { repo: "https://other.org", ..notes() }, Place { branch: "x?ref=other", ..notes() }, Place { path: "../draft.md", ..notes() }, Place { path: "images/photo.png", ..notes() }, Place { path: "docs/\0.md", ..notes() }] {
+            assert (try read(at)) is .Err(.Invalid)
+        }
+        assert (try commit(notes(), same("a"), "Text", " ")) is .Err(.Invalid)
+        assert (try commit(notes(), same("a"), "binary\0data", "Edit")) is .Err(.Invalid)
+        assert (try commit(notes(), "", "Text", "Edit")) is .Err(.Invalid)
+        assert (try commit(notes(), same("a"), std.text.repeat("é", 524289), "Edit")) is .Err(.Large)
+        assert host.Asked.requests().is_empty()
+    }
+}
+
+test "a file that can't be read as it is can't be written" {
+    let good = described("docs/Price #1.md", same("a"), "Text")
+    let bad: Vec<(str, str, Failure)> = [
+        ("docs/Price #1.md", "different.md", .Invalid), ("'file'", "'symlink'", .Invalid), (same("a"), "malformed", .Invalid)
+        ("VGV4dA==\\n", "AAAAAA==", .Invalid), ("VGV4dA==\\n", "/////w==", .Invalid), ("VGV4dA==\\n", "", .Invalid), ("VGV4dA==\\n", "VGV4dB==", .Invalid)
+        ("'base64'", "'utf-8'", .Invalid), ("'base64'", "'none'", .Large), ("'size': 4", "'size': 1048577", .Large), ("'size': 4", "'size': '4'", .Invalid)
+    ]
+    for (part, other, why) in move bad {
+        provide { host.Net.Stocked([told("$NOTES?ref=work%2Fedits", good.replace(part, other))]), host.Secrets.Brief, Session.Of("id") } {
+            sign_in()?
+            let .Err(said) = try read(notes()) else { assert false }
+            assert said == why
+            assert (try commit(notes(), same("a"), "Text", "Edit")) is .Err(.Conflict)
+        }
+    }
+}
+
+test "GitHub checks the version again" {
+    provide { host.Net.Stocked([told("$NOTES?ref=work%2Fedits", described("docs/Price #1.md", same("a"), "Text")), refused(.Put, NOTES, 409)]), host.Secrets.Brief, Session.Of("id") } {
+        sign_in()?
+        let _ = read(notes())?
+        assert (try commit(notes(), same("a"), "Edited", "Edit")) is .Err(.Conflict)
+    }
+}

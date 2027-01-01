@@ -1,0 +1,144 @@
+/// Putting a slice in the place of a part of a document.
+namespace doc
+
+/// Why a change to a document is refused.
+@derive(Copy, Eq, Show)
+pub enum ReplaceError {
+    /// The document has no such positions.
+    Position
+    /// There is no node at the position, or one of another type.
+    NoNode
+    /// The slice is open deeper than the place where it should go.
+    TooDeep
+    /// The sides of the slice and of the place are open to different depths.
+    Depths
+    /// Two nodes would have to become one, but hold different things.
+    Join { node: Type, onto: Type }
+    /// A node of this type would hold what it can't.
+    Content(Type)
+    /// It should only change which nodes are around something, but would delete some of it.
+    Overwrites
+    /// What should stay isn't made of whole nodes, or doesn't fit into the new ones.
+    Gap
+}
+
+/// The document with a slice in the place of what is between two positions. The open nodes of the slice become one with
+/// those around the positions.
+pub fn Pool.replace(mut p: Pool, doc: Node, from: u64, to: u64, slice: Slice) -> Node fails { ReplaceError } {
+    if from > to || to > p.content(doc).size() { fail .Position }
+    let start = p.resolve(doc, from)
+    let end = p.resolve(doc, to)
+    if slice.open_start > start.depth { fail .TooDeep }
+    if start.depth + slice.open_end != end.depth + slice.open_start { fail .Depths }
+    replace_outer(mut p, start, end, slice, 0)?
+}
+
+/// Goes down to the node where something changes, and makes those around it again.
+priv fn replace_outer(
+    mut p: Pool, from: ResolvedPos, to: ResolvedPos, slice: Slice, depth: u64
+) -> Node fails { ReplaceError } {
+    let node = from.node(depth)
+    let index = from.index(depth)
+    if index == to.index(depth) && depth + slice.open_start < from.depth {
+        let inner = replace_outer(mut p, from, to, slice, depth + 1)?
+        return p.with_content(node, p.replace_child(p.content(node), index, inner))
+    }
+    let whole = slice.open_start == 0 && slice.open_end == 0 && from.depth == depth && to.depth == depth
+    let content = if slice.content.is_empty() {
+        join_two(mut p, from, to, depth)?
+    } else if whole {
+        let all = p.content(node)
+        let before = p.append(p.cut(all, 0, from.parent_offset), slice.content)
+        p.append(before, p.cut(all, to.parent_offset, all.size()))
+    } else {
+        let (start, end) = resolve_slice(mut p, slice, from)
+        join_three(mut p, from, start, end, to, depth)?
+    }
+    close(mut p, node, content)?
+}
+/// The node around other content, which has to be allowed in it.
+priv fn close(mut p: Pool, n: Node, content: Fragment) -> Node fails { ReplaceError } {
+    if !p.valid_content(p.type_of(n), content) { fail .Content(p.type_of(n)) }
+    p.with_content(n, content)
+}
+/// The node before a place, when the one after it can become a part of it.
+priv fn joinable(p: Pool, before: ResolvedPos, after: ResolvedPos, depth: u64) -> Node fails { ReplaceError } {
+    let node = before.node(depth)
+    check_join(p, node, after.node(depth))?
+    node
+}
+priv fn check_join(p: Pool, node: Node, more: Node) -> () fails { ReplaceError } {
+    if !p.type_of(more).compatible_content(p.type_of(node)) {
+        fail .Join { node: p.type_of(more), onto: p.type_of(node) }
+    }
+}
+
+/// The children at a depth before one position and after another, with the nodes between them joined.
+priv fn join_two(mut p: Pool, from: ResolvedPos, to: ResolvedPos, depth: u64) -> Fragment fails { ReplaceError } {
+    let out: Vec<Node> = []
+    add_before(mut p, mut out, from, depth, 0)
+    if from.depth > depth {
+        let node = joinable(p, from, to, depth + 1)?
+        let inner = join_two(mut p, from, to, depth + 1)?
+        push_joined(mut p, mut out, close(mut p, node, inner)?)
+    }
+    add_after(mut p, mut out, to, depth)
+    p.fragment(move out)
+}
+/// The children at a depth before `from`, then those between `start` and `end`, which are in a slice, and those after
+/// `to`.
+priv fn join_three(
+    mut p: Pool, from: ResolvedPos, start: ResolvedPos, end: ResolvedPos, to: ResolvedPos, depth: u64
+) -> Fragment fails { ReplaceError } {
+    let opens_start = from.depth > depth
+    let opens_end = to.depth > depth
+    let out: Vec<Node> = []
+    if opens_start { let _ = joinable(p, from, start, depth + 1)? }
+    if opens_end { let _ = joinable(p, end, to, depth + 1)? }
+    add_before(mut p, mut out, from, depth, 0)
+    if opens_start && opens_end && start.index(depth) == end.index(depth) {
+        check_join(p, from.node(depth + 1), end.node(depth + 1))?
+        let inner = join_three(mut p, from, start, end, to, depth + 1)?
+        push_joined(mut p, mut out, close(mut p, from.node(depth + 1), inner)?)
+    } else {
+        if opens_start {
+            let inner = join_two(mut p, from, start, depth + 1)?
+            push_joined(mut p, mut out, close(mut p, from.node(depth + 1), inner)?)
+        }
+        let first = add_rest_of_text(mut p, mut out, start, depth)
+        add_before(mut p, mut out, end, depth, first)
+        if opens_end {
+            let inner = join_two(mut p, end, to, depth + 1)?
+            push_joined(mut p, mut out, close(mut p, end.node(depth + 1), inner)?)
+        }
+    }
+    add_after(mut p, mut out, to, depth)
+    p.fragment(move out)
+}
+
+/// Adds the children at a depth that are before a position, from an index on.
+priv fn add_before(mut p: Pool, mut out: Vec<Node>, at: ResolvedPos, depth: u64, first: u64) {
+    for i in first..std.num.max(first, at.index(depth)) { push_joined(mut p, mut out, p.child(at.node(depth), i)) }
+    if at.depth == depth && at.text_offset() > 0 && at.node_before(mut p) is .Some(n) { push_joined(mut p, mut out, n) }
+}
+/// Adds the children at a depth that are after a position.
+priv fn add_after(mut p: Pool, mut out: Vec<Node>, at: ResolvedPos, depth: u64) {
+    let first = add_rest_of_text(mut p, mut out, at, depth)
+    for i in first..p.count(at.node(depth)) { push_joined(mut p, mut out, p.child(at.node(depth), i)) }
+}
+/// Adds what follows in the text that a position is in, and gives the index of the first child after the position.
+priv fn add_rest_of_text(mut p: Pool, mut out: Vec<Node>, at: ResolvedPos, depth: u64) -> u64 {
+    let index = at.index(depth)
+    if at.depth > depth { return index + 1 }
+    if at.text_offset() == 0 { return index }
+    if at.node_after(mut p) is .Some(n) { push_joined(mut p, mut out, n) }
+    index + 1
+}
+
+/// The start and the end of a slice, resolved as if it were in the nodes around a position.
+priv fn resolve_slice(mut p: Pool, s: Slice, along: ResolvedPos) -> (ResolvedPos, ResolvedPos) {
+    let extra = along.depth - s.open_start
+    let node = p.with_content(along.node(extra), s.content)
+    for up in 1..=extra { node = p.with_content(along.node(extra - up), p.fragment([node])) }
+    (p.resolve(node, s.open_start + extra), p.resolve(node, p.content(node).size() - s.open_end - extra))
+}

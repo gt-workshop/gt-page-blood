@@ -1,0 +1,119 @@
+/// Who signs people in for Pangram, and what it calls GT Page.
+namespace pangram
+
+/// What the tokens are for, and where the checks are asked for.
+const RESOURCE: str = "https://mcp.pangram.com/mcp"
+/// The server that gives the tokens. What it says of itself can only confirm these addresses. It can't send a code or a
+/// token to another one.
+const ISSUER: str = "https://straightforward-velocity-64.authkit.app"
+priv const OAUTH: str = "https://straightforward-velocity-64.authkit.app/oauth2"
+/// Where the browser comes back to after a sign-in.
+pub const CALLBACK: str = "http://127.0.0.1:9465/pangram/callback"
+
+/// The address at which the website describes GT Page. The server can call GT Page by it.
+const DESCRIPTION: str = "https://gt.page/oauth/client.json"
+/// What has to be there.
+priv const DESCRIBED: str = r#"{
+  "client_id": "https://gt.page/oauth/client.json",
+  "client_name": "GT Page",
+  "client_uri": "https://gt.page/connections",
+  "logo_uri": "https://gt.page/oauth/logo.png",
+  "policy_uri": "https://gt.page/legal/privacy",
+  "tos_uri": "https://gt.page/legal/terms",
+  "application_type": "native",
+  "redirect_uris": ["http://127.0.0.1:9465/pangram/callback"],
+  "grant_types": ["authorization_code", "refresh_token"],
+  "response_types": ["code"],
+  "token_endpoint_auth_method": "none",
+  "scope": "openid profile email offline_access"
+}"#
+/// What GT Page tells the server when it has to ask for a name. There is no address of the website in it, because that
+/// could be missing or say something else.
+priv const INTRODUCED: str = r#"{"client_name":"GT Page","application_type":"native","redirect_uris":["http://127.0.0.1:9465/pangram/callback"],"grant_types":["authorization_code","refresh_token"],"response_types":["code"],"token_endpoint_auth_method":"none","scope":"openid profile email offline_access"}"#
+const SCOPE: str = "openid profile email offline_access"
+
+/// Whether the server can call GT Page that.
+fn is_client(name: str) -> bool { name == DESCRIPTION || is_given(name) }
+/// Whether it's a name that the server gave to a copy of GT Page.
+priv fn is_given(name: str) -> bool {
+    let rest = name.strip_prefix("client_") ?? ""
+    rest.len() >= 1 && rest.len() <= 128 && chars.skip(rest, 0, is_name) == rest.len()
+}
+fn is_name(c: u32) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' }
+
+/// What the server calls GT Page: the address of its description, or else the name that it gave this copy of the app.
+/// `last` is the one from last time, if there was one.
+fn register(last: Option<str>) -> str needs { host.Net } fails { Trouble } {
+    let service = told(asking("https://mcp.pangram.com/.well-known/oauth-protected-resource", 15000))?
+    let server = told(asking("$ISSUER/.well-known/oauth-authorization-server", 15000))?
+    if !is_ours(service, server) { fail .Login }
+    let takes_descriptions = server.get("client_id_metadata_document_supported") is .Some(v) && v.as_bool() == .Some(true)
+    if takes_descriptions && is_described() { return DESCRIPTION.clone() }
+    if last is .Some(name) && is_given(name) { return name.clone() }
+    if !says(server, "registration_endpoint", "$OAUTH/register") { fail .Login }
+    let request = host.Request { method: .Post, body: INTRODUCED.clone(), ..asking("$OAUTH/register", 15000) }
+    let given = told(request.header("Content-Type", "application/json"))?
+    let name = text_in(given, "client_id")
+    if is_given(name) && is_public(given) { name } else { fail .Login }
+}
+
+/// Whether both servers say that they belong together, and have the addresses that we know.
+priv fn is_ours(service: json.Value, server: json.Value) -> bool {
+    says(service, "resource", RESOURCE) && lists(service, "authorization_servers", ISSUER)
+        && says(server, "issuer", ISSUER)
+        && says(server, "authorization_endpoint", "$OAUTH/authorize")
+        && says(server, "token_endpoint", "$OAUTH/token")
+        && says(server, "revocation_endpoint", "$OAUTH/revoke")
+        && lists(server, "code_challenge_methods_supported", "S256")
+}
+
+/// Whether the website describes this version of GT Page. An app can be out before its website is.
+priv fn is_described() -> bool needs { host.Net } {
+    let answer = send(asking(DESCRIPTION, 2500)) ?? return false
+    let kind = (answer.header("content-type") ?? "").split(";")[0].trim()
+    answer.status == 200 && chars.lower(kind) == "application/json" && is_same(json.parse(answer.body) ?? json.null(), json.parse(DESCRIBED) ?? json.null())
+}
+/// Whether two values say the same, in whatever order.
+priv fn is_same(a: json.Value, b: json.Value) -> bool {
+    if a.is_object() && b.is_object() {
+        let own = a.entries()
+        return own.len() == b.entries().len() && own.all { field => b.has(field.0) && is_same(field.1, b.get(field.0) ?? json.null()) }
+    }
+    if a.is_list() && b.is_list() {
+        let (own, other) = (a.items(), b.items())
+        return own.len() == other.len() && !([is_same(own[i], other[i]) for i in 0..own.len()].contains(false))
+    }
+    !a.is_object() && !b.is_object() && !a.is_list() && !b.is_list() && a.write() == b.write()
+}
+
+/// Whether the name is for an app that keeps no secret, and that only hears from the server on this computer.
+priv fn is_public(given: json.Value) -> bool {
+    let is_back_here = !given.has("redirect_uris") || (given.get("redirect_uris") ?? json.null()).items().len() == 1 && lists(given, "redirect_uris", CALLBACK)
+    !is_set(given, "client_secret") && is_back_here && (!given.has("token_endpoint_auth_method") || says(given, "token_endpoint_auth_method", "none"))
+}
+
+// Requests.
+
+/// A request that has to be answered by this address itself.
+priv fn asking(url: str, wait_ms: u32) -> host.Request {
+    let r = host.Request { url: url.clone(), wait_ms, redirects: .Refuse }
+    r.header("Accept", "application/json")
+}
+/// The same with a form.
+fn form(name: str, fields: Vec<(str, str)>, wait_ms: u32) -> host.Request {
+    let r = host.Request { method: .Post, body: urls.query(fields), ..asking("$OAUTH/$name", wait_ms) }
+    r.header("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8")
+}
+fn send(move r: host.Request) -> host.Response needs { host.Net } fails { Trouble } {
+    host.Net.send(move r) catch { host.NoAnswer.Unreachable { .. } | host.NoAnswer.Late | host.NoAnswer.TooLong => fail .Login }
+}
+/// The object that a server answers with when all is well.
+priv fn told(move r: host.Request) -> json.Value needs { host.Net } fails { Trouble } {
+    let answer = send(move r)?
+    if answer.is_ok() { object_in(answer)? } else { fail .Login }
+}
+/// The object in an answer. Nothing of another answer is repeated.
+fn object_in(answer: host.Response) -> json.Value fails { Trouble } {
+    let v = json.parse(answer.body) ?? json.null()
+    if v.is_object() { v } else { fail .Login }
+}

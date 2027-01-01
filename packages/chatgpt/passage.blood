@@ -1,0 +1,105 @@
+/// What a check marks, and the edits that are suggested for it.
+namespace chatgpt
+
+/// A marked passage with the words around it, as the editor cuts them out of the document.
+///
+/// The editor gives one only for text that can be changed as it stands: in one paragraph, without code, links to other
+/// things or anything that isn't text. `before` and `after` are at most [[CONTEXT]] long, empty for a whole sentence
+/// that is hard to read, and never go past the sentences beside the passage.
+@derive(Eq, Show)
+pub struct Passage {
+    /// The check that marks it, such as `english.adverb`.
+    pub check: str
+    pub text: str
+    pub before: str = ""
+    pub after: str = ""
+    /// A number that changes with the sentence, for a sentence that isn't all in the three texts. It stays on this
+    /// computer.
+    pub sentence: Option<i32>
+}
+
+/// The passage as one text, which no other passage has.
+pub fn Passage.key(p: Passage) -> str {
+    let sentence = if p.sentence is .Some(n) { "$n" } else { "" }
+    "${p.check} ${p.text.len()} ${p.before.len()} $sentence\n${p.text}${p.before}${p.after}"
+}
+
+/// Where a draft changes the text and what comes of it.
+@derive(Eq, Show)
+pub struct Edit {
+    /// How far before the passage it begins, and how far after the passage it ends.
+    pub before: u64
+    pub after: u64
+    /// The passage and the words around it after the edit.
+    pub result: str
+    /// Whether the new text repeats words that also stay beside it, so that the sentence would say them twice.
+    pub copies_context: bool
+}
+
+/// The edit that a draft makes, or nothing when its quote isn't around the passage, is there more than once or cuts a
+/// word in two.
+///
+/// ```blood
+/// let p = chatgpt.Passage { check: "english.intensifier", text: "very", before: "A ", after: " small bridge." }
+/// let edit = p.edit(chatgpt.Draft { replacement: "tiny", original: .Some("very small") })
+/// assert edit is .Some(e) && e.result == "A tiny bridge."
+/// ```
+pub fn Passage.edit(p: Passage, draft: Draft) -> Option<Edit> {
+    let original = draft.original ?? p.text
+    let is_wider = original != p.text
+    let (before, after) = if is_wider { around(p, draft.replacement, original)? } else { spaces(p, draft.replacement) }
+    let left = p.before[0..p.before.len() - before]
+    let right = p.after[after..p.after.len()]
+    if is_wider && (cuts_word(left, original) || cuts_word(original, right)) { return .None }
+    // Words that the draft moved don't count, because the quote has their old place.
+    let moved = word_pairs(original)
+    let outside = word_pairs(left)
+    outside.append_move(move word_pairs(right))
+    let copies_context = word_pairs(draft.replacement).any(|pair| outside.contains(pair) && !moved.contains(pair))
+    .Some(Edit { before, after, result: "$left${draft.replacement}$right", copies_context })
+}
+
+/// How far a quote reaches before and after the passage.
+priv fn around(p: Passage, replacement: str, original: str) -> Option<(u64, u64)> {
+    let source = "${p.before}${p.text}${p.after}"
+    let start = source.find(original) ?? return .None
+    let end = start + original.len()
+    let passage_end = p.before.len() + p.text.len()
+    let has_passage = start <= p.before.len() && end >= passage_end
+    let is_once = !original.is_empty() && (source.rfind(original) ?? 0) == start
+    if has_passage && is_once && !replacement.is_empty() { .Some((p.before.len() - start, end - passage_end)) } else { .None }
+}
+
+/// The space that goes with a passage that is taken away, so that there aren't two in a row or one before a comma.
+priv fn spaces(p: Passage, replacement: str) -> (u64, u64) {
+    if !replacement.is_empty() { return (0, 0) }
+    let is_before = p.before.ends_with(" ")
+    let goes_before = is_before && (p.after.is_empty() || ends_clause(chars.at(p.after, 0)))
+    let goes_after = (is_before || p.before.is_empty()) && p.after.starts_with(" ")
+    (if goes_before { 1 } else { 0 }, if goes_after { 1 } else { 0 })
+}
+priv fn ends_clause(c: u32) -> bool { c == '.' || c == ',' || c == '!' || c == '?' || c == ';' || c == ':' }
+
+/// Whether two pieces of a text meet inside a word.
+priv fn cuts_word(left: str, right: str) -> bool { is_word(chars.before(left, left.len())) && is_word(chars.at(right, 0)) }
+priv fn is_word(c: u32) -> bool { chars.is_letter(c) || chars.is_mark(c) || chars.is_number(c) }
+
+/// Each two words that follow each other, in lower case.
+priv fn word_pairs(text: str) -> Vec<str> {
+    let lower = chars.lower(text)
+    let out: Vec<str> = []
+    let last = ""
+    let i: u64 = 0
+    while i < lower.len() {
+        let end = chars.skip(lower, i, is_word)
+        if end == i {
+            i += chars.width(chars.at(lower, i))
+            continue
+        }
+        let word = lower[i..end].clone()
+        if !last.is_empty() { out.push("$last $word") }
+        last = word
+        i = end
+    }
+    out
+}

@@ -7,8 +7,8 @@ pub struct App<S, Msg, Job> {
     pub draw: fn(S, mut view.View<Msg>) -> ()
     /// Changes the state when something has happened.
     pub on: fn(mut S, move Msg, mut view.Commands<Msg, Job>) -> ()
-    /// Starts work that takes a while, and sends what comes of it.
-    pub work: fn(move Job, Sender<Msg>) -> ()
+    /// Starts work that takes a while, sends what comes of it, and gives what stops it.
+    pub work: js.Fn<fn(js.Ref<Job>, Sender<Msg>) -> js.Stopper>
 }
 
 /// Tells a program something.
@@ -26,12 +26,14 @@ priv struct Program<S, Msg, Job> {
     busy: bool = false
     /// Stops each timer that is still running.
     timers: Map<str, js.Fn<fn() -> ()>>
+    /// Stops the work that has a name.
+    running: Map<str, js.Stopper>
 }
 
 /// Shows a program in `root` and keeps it running as long as the page is there.
 pub fn start<S, Msg: std.Storable, Job: std.Storable>(root: js.Node, move app: App<S, Msg, Job>, move state: S) -> Sender<Msg> {
     let shown = Shown { root, tell: js.unset() }
-    let program = js.Ref.of(Program<S, Msg, Job> { app: move app, state: move state, shown: move shown, timers: Map.new() })
+    let program = js.Ref.of(Program<S, Msg, Job> { app: move app, state: move state, shown: move shown, timers: Map.new(), running: Map.new() })
     program.use { mut p => p.shown.tell = js.on { h => hear(program, h) } }
     root.set_html("")
     program.use { mut p => p.refresh() }
@@ -83,10 +85,16 @@ priv fn Program.forget<S, Msg: std.Storable, Job: std.Storable>(mut p: Program<S
     let _ = p.timers.remove(name)
 }
 
+/// Keeps what stops some work, and stops the work that had this name before.
+priv fn Program.replace<S, Msg: std.Storable, Job: std.Storable>(mut p: Program<S, Msg, Job>, name: str, next: Option<js.Stopper>) {
+    if p.running.remove(name) is .Some(stopper) { stopper.stop() }
+    if next is .Some(stopper) { p.running.insert(name.clone(), stopper) }
+}
+
 /// Sends what the listener for something that happened answers.
 priv fn hear<S, Msg: std.Storable, Job: std.Storable>(program: js.Ref<Program<S, Msg, Job>>, h: Happened) {
     let heard = program.use { mut p => p.hear(h) }
-    if heard.prevented { h.event.prevent() }
+    if heard.prevented && h.event is .Some(event) { event.prevent() }
     if move heard.sent is .Some(msg) { tell(program, js.Ref.of(move msg)) }
 }
 
@@ -99,9 +107,21 @@ priv fn tell<S, Msg: std.Storable, Job: std.Storable>(program: js.Ref<Program<S,
     while !is_done {
         let asked = program.use { mut p => p.step() }
         for command in move asked.now { carry_out(program, move command) }
-        let work = program.use { mut p => p.app.work }
-        for job in move asked.jobs { work(move job, sender_of(program)) }
+        for work in move asked.work { begin(program, move work) }
         is_done = program.use { mut p => p.rest() }
+    }
+}
+
+priv fn begin<S, Msg: std.Storable, Job: std.Storable>(program: js.Ref<Program<S, Msg, Job>>, move work: view.Work<Job>) {
+    let start = program.use { mut p => p.app.work }
+    match move work {
+        .Run(job) => { let _ = start.ask2(js.Ref.of(move job), sender_of(program)) }
+        .RunAs { name, job } => {
+            program.use { mut p => p.replace(name, .None) }
+            let stopper = start.ask2(js.Ref.of(move job), sender_of(program))
+            program.use { mut p => p.replace(name, .Some(stopper)) }
+        }
+        .Stop(name) => program.use { mut p => p.replace(name, .None) }
     }
 }
 
@@ -111,6 +131,9 @@ priv fn carry_out<S, Msg: std.Storable, Job: std.Storable>(program: js.Ref<Progr
         .Select(name) => with_node(program, name) { node => node.focus(); node.select() }
         .Press(name) => with_node(program, name) { node => node.click() }
         .Scroll { name, to } => with_node(program, name) { node => node.scroll_to(place_name(to)) }
+        .Step { name, to } => with_node(program, name) { node => step(node, to) }
+        .Complain { name, text } => with_node(program, name) { node => complain(node, text) }
+        .Capture { name, pointer } => with_node(program, name) { node => node.capture(pointer) }
         .ShowPopover(name) => with_node(program, name) { node => node.show_popover() }
         .HidePopover(name) => with_node(program, name) { node => node.hide_popover() }
         .After { name, ms, msg } => set_timer(program, name, ms, move msg)

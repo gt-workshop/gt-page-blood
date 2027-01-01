@@ -98,6 +98,20 @@ test('text functions of std give what a checked build gives', async () => {
     built:
       '{ let out = ""; for c in s.chars() { out.push_char(c); out.push("-") }; out }',
     counted: '"${std.text.count(s, "a")} ${s < "b"} ${s == "a"}"',
+    stripPrefix:
+      's.strip_prefix("é") ?? s.strip_prefix(" ") ?? s.strip_prefix("a") ?? "none"',
+    stripSuffix:
+      's.strip_suffix("漢") ?? s.strip_suffix("b") ?? s.strip_suffix("\\n") ?? "none"',
+    splitOnce:
+      '{ let p = s.split_once("b") ?? { return "none" }; "${p.before}|${p.after}" }',
+    splitLast:
+      '{ let p = s.rsplit_once("a") ?? { return "none" }; "${p.before}|${p.after}" }',
+    splitFirst:
+      'std.text.join([std.text.join(s.splitn("a", n), "|") for n in 0..4], "/")',
+    trimBytes: 's.trim_bytes({ b => b == 97 || b == 32 })',
+    trimMatches: 's.trim_matches("a")',
+    quoted:
+      '{ let out = std.text.fmt_quoted(s); std.text.push_quoted(mut out, s); out }',
   };
   const { checked, fast } = await build(
     Object.entries(calls)
@@ -115,6 +129,8 @@ test('text functions of std give what a checked build gives', async () => {
     '99999999999999999999',
     'ÀÉ Ñ a b',
     '😀a😀b😀',
+    'é😀"\\\0\u007f\u001b',
+    'a long text with an é, a "quote" and 😀 in it\r\n',
   ];
   for (const name of Object.keys(calls))
     for (const text of texts)
@@ -156,6 +172,22 @@ pub fn is_left(s: Side) -> bool { s == .Left }`);
   }
 });
 
+test('names can be in capitals, such as those of HTTP methods', async () => {
+  const { checked, fast, types } = await build(`
+/// js: upper
+@derive(Copy, Eq, Show)
+pub enum Method { Get, PatchAll }
+pub fn is_get(m: Method) -> bool { m == .Get }
+pub fn given() -> Vec<Method> { [.Get, .PatchAll] }
+pub fn name(m: Method) -> str { match m { .Get => "get", .PatchAll => "patch" } }`);
+  for (const { isGet, given, name } of [checked, fast]) {
+    assert.deepEqual([isGet('GET'), isGet('PATCH_ALL')], [true, false]);
+    assert.deepEqual(given().map(name), ['get', 'patch']);
+  }
+  assert.deepEqual(fast.given(), ['GET', 'PATCH_ALL']);
+  assert.match(types, /type Method = "GET" \| "PATCH_ALL"/);
+});
+
 test('a function in a generic struct changes what it is lent', async () => {
   const { checked, fast } = await build(`
 pub struct State { pub n: u32, pub log: Vec<str> = [] }
@@ -178,4 +210,28 @@ test('a check for something missing reads forwards', async () => {
   const { text } = await build(`
 pub fn has_name(name: str, tags: Vec<u32>) -> bool { !name.is_empty() && !tags.is_empty() }`);
   assert.match(text, /\(name !== ""\) && \(tags\.length > 0\)/);
+});
+
+test('a value from branches inside branches is never lost', async () => {
+  const { checked, fast } = await build(`
+fn add(mut out: Vec<u64>) -> u64 { out.push(1); out.len() }
+pub fn f(size: u64, depth: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let pos: u64 = size
+    loop {
+        let next: u64 = if pos > 5 && depth < 80 {
+            let r: u64 = add(mut out)
+            if r != 4 { out.push(2) }
+            r
+        } else {
+            if pos > 4 { out.push(5); pos + 2 } else { add(mut out) }
+        }
+        out.push(next)
+        pos = next
+        if pos >= size { break }
+    }
+    out
+}`);
+  for (const { f } of [checked, fast])
+    assert.deepEqual(f(8, 1), [1, 2, 1, 1, 4, 1, 6, 1, 2, 8]);
 });

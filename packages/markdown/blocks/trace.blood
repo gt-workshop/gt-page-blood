@@ -1,0 +1,122 @@
+/// Where containers end, and how far their items are apart.
+///
+/// Both follow from the line endings before the place where a container is left. Micromark finds them in its list of events.
+/// This keeps the few of those that matter.
+namespace markdown
+
+@derive(Copy, Eq)
+priv enum Event {
+    /// An item starts: its marker is at `at`, and what follows it at `to`.
+    Item
+    /// The line ending at `at`.
+    Ending
+    /// Anything else, except for spaces.
+    Solid
+}
+
+priv struct Trace {
+    kind: Event
+    at: u64 = 0
+    to: u64 = 0
+    node: u32 = NOWHERE
+    /// The line has nothing in it, or only the start of block quotes, which `quoted` says.
+    blank: bool = false
+    quoted: bool = false
+}
+
+/// Notes that the line has something in it.
+fn Blocks.trace_solid(mut b: Blocks) { if !b.open.is_empty() { let _ = b.trace_start() } }
+
+/// Notes that something starts that isn't a list, and tells where its trace does.
+fn Blocks.trace_start(mut b: Blocks) -> u64 {
+    // A line ending between two lines of a block says nothing.
+    while b.ends_with(.Ending) && !b.trace[b.trace.len() - 1].blank { b.trace.try_pop() }
+    if !b.ends_with(.Solid) { b.trace.push(Trace { kind: .Solid }) }
+    b.trace.len() - 1
+}
+
+/// Notes the ending of the line.
+fn Blocks.trace_ending(mut b: Blocks, blank: bool) {
+    if b.open.is_empty() || b.end == b.next { return }
+    let quoted = blank && b.passed > 0
+    let n = b.trace.len()
+    // Of a long run only the first two and the last one matter.
+    if b.run_start(false) + 2 < n && b.trace[n - 1].quoted == quoted { b.trace[n - 1].at = b.end } else {
+        b.trace.push(Trace { kind: .Ending, at: b.end, blank, quoted })
+    }
+}
+
+/// Takes back the blank lines at the end, which turned out to be in a block.
+fn Blocks.untrace_endings(mut b: Blocks) {
+    while b.ends_with(.Ending) { b.trace.try_pop() }
+}
+
+priv fn Blocks.ends_with(b: Blocks, kind: Event) -> bool {
+    b.trace.len() > 0 && b.trace[b.trace.len() - 1].kind == kind
+}
+
+/// Where the line endings at the end of the trace start. With `quoted` the start of a block quote parts them.
+priv fn Blocks.run_start(b: Blocks, quoted: bool) -> u64 {
+    let i = b.trace.len()
+    while i > 0 && b.trace[i - 1].kind == .Ending {
+        i -= 1
+        if quoted && b.trace[i].quoted { break }
+    }
+    i
+}
+
+/// Ends all containers but the first `keep`. They end before the line endings that we have seen last, or at `at` if there are
+/// none. `quoted` says that the start of a block quote was the last thing we saw.
+fn Blocks.leave(mut b: Blocks, keep: u64, at: u64, quoted: bool) {
+    while b.open.len() > keep {
+        let c = b.open.try_pop() ?? { return }
+        let start = if quoted { b.trace.len() } else { b.run_start(true) }
+        let to = if start < b.trace.len() { b.trace[start].at } else { at }
+        b.tree.nodes[c.node.to_u64()].to = to
+        match c.kind {
+            .Quote => { b.quotes.try_pop() }
+            .Bullets | .Numbers => b.finish_items(c, start, to)
+            .Note => {}
+        }
+        b.close_trace(if c.kind == .Note { start } else { c.trace }, start)
+    }
+    if b.open.is_empty() { b.trace.clear() }
+}
+
+/// Makes one thing of the trace between `from` and `start`, and keeps the line endings after it.
+priv fn Blocks.close_trace(mut b: Blocks, from: u64, start: u64) {
+    let endings = [b.trace[i].at for i in start..b.trace.len()]
+    b.trace.truncate(from)
+    b.trace.push(Trace { kind: .Solid })
+    for i in 0..endings.len() { b.trace.push(Trace { kind: .Ending, at: endings[i], blank: i > 0 }) }
+}
+
+/// Tells each item of a list where it ends and whether it is spread, and the list whether its items are. The list ends at
+/// `stop` in the trace and at `to` in the source.
+priv fn Blocks.finish_items(mut b: Blocks, list: Container, stop: u64, to: u64) {
+    let spread = false
+    let item = NOWHERE
+    // The first blank line in the item, which doesn't count when it is the line of the marker.
+    let blank = stop
+    let at_marker = false
+    for i in list.trace..=stop {
+        if i < stop && b.trace[i].kind != .Item {
+            if b.trace[i].blank && !at_marker && blank == stop { blank = i }
+            at_marker = false
+            continue
+        }
+        if item != NOWHERE {
+            let run = i
+            while run > list.trace && b.trace[run - 1].kind == .Ending { run -= 1 }
+            if i - run > 1 { spread = true }
+            let end = if run < i { b.trace[run].at } else if i == stop { to } else { b.trace[i].to }
+            b.tree.nodes[item.to_u64()].to = end
+            b.tree.nodes[item.to_u64()].kind = .ListItem { spread: blank < run, checked: .None }
+        }
+        if i == stop { break }
+        item = b.trace[i].node
+        blank = stop
+        at_marker = true
+    }
+    b.tree.nodes[list.node.to_u64()].kind = .List { ordered: list.kind == .Numbers, start: list.first, spread }
+}

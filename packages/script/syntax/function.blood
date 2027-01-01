@@ -1,0 +1,179 @@
+/// Functions of every shape.
+namespace script.syntax
+
+/// What is known about a function before its parameters.
+@derive(Copy)
+priv struct FunctionWords {
+    /// Whether it is a statement
+    is_declaration: bool = false
+    /// Whether it is the only statement after `if (..)` or a label. Then it declares nothing.
+    is_single: bool = false
+    /// Whether it may go without a name, as after `export default`
+    may_lack_name: bool = false
+    is_async: bool = false
+}
+
+/// The positions that a function keeps from its surroundings.
+@derive(Copy)
+priv struct Seen { yield_at: u64, await_at: u64, await_name_at: u64 }
+priv fn forget_seen(mut p: Parser) -> Seen {
+    let seen = Seen { yield_at: p.yield_at, await_at: p.await_at, await_name_at: p.await_name_at }
+    p.yield_at = 0
+    p.await_at = 0
+    p.await_name_at = 0
+    seen
+}
+priv fn restore_seen(mut p: Parser, seen: Seen) -> () {
+    p.yield_at = seen.yield_at
+    p.await_at = seen.await_at
+    p.await_name_at = seen.await_name_at
+}
+/// The same for what turned out to be no function: what was seen inside counts outside too.
+priv fn keep_seen(mut p: Parser, seen: Seen) -> () {
+    if seen.yield_at != 0 { p.yield_at = seen.yield_at }
+    if seen.await_at != 0 { p.await_at = seen.await_at }
+    if seen.await_name_at != 0 { p.await_name_at = seen.await_name_at }
+}
+
+/// A function from the token after `function`.
+priv fn function(mut p: Parser, start: u64, words: FunctionWords, place: ValuePlace) -> u64 fails { Error } {
+    if p.token == .Star && words.is_single { fail unexpected(p) }
+    let is_generator = eat(mut p, .Star)?
+    let is_async = words.is_async
+    let name: Option<u64> = .None
+    if words.is_declaration && !(words.may_lack_name && p.token != .Name) {
+        let n = identifier(mut p)?
+        name = .Some(n)
+        if !words.is_single {
+            let is_like_var = !p.is_strict && !is_generator && !is_async
+            let binding: Binding = if is_like_var { .Function } else if hoists_functions(p, here(p)) { .Var } else { .Lexical }
+            check_target(mut p, n, binding)?
+        }
+    }
+    let seen = forget_seen(mut p)
+    enter_scope(mut p, function_flags(is_async, is_generator))
+    if !words.is_declaration && p.token == .Name { name = .Some(identifier(mut p)?) }
+    let params = parameters(mut p)?
+    let f = Function {
+        name, params, body: 0, shape: .Plain, is_async, is_generator, is_strict: false
+        is_declaration: words.is_declaration
+    }
+    function_body(mut p, start, move f, place, seen)?
+}
+
+/// A method from its parameters on.
+priv fn method(mut p: Parser, is_async: bool, is_generator: bool, can_call_super: bool) -> u64 fails { Error } {
+    let start = p.start
+    let seen = forget_seen(mut p)
+    let flags = function_flags(is_async, is_generator) | SUPER
+    enter_scope(mut p, if can_call_super { flags | SUPER_CALL } else { flags })
+    let params = parameters(mut p)?
+    let f = Function { name: .None, params, body: 0, shape: .Method, is_async, is_generator, is_strict: false }
+    function_body(mut p, start, move f, .Anywhere, seen)?
+}
+
+/// An arrow function from the token after `=>`. `params` were read as expressions.
+priv fn arrow(
+    mut p: Parser, start: u64, move params: Vec<u64>, is_async: bool, place: ValuePlace
+) -> u64 fails { Error } {
+    let seen = forget_seen(mut p)
+    enter_scope(mut p, function_flags(is_async, false) | ARROW)
+    for i in 0..params.len() { to_target(mut p, params[i], true, no_doubts())? }
+    let f = Function { name: .None, params, body: 0, shape: .Arrow, is_async, is_strict: false }
+    function_body(mut p, start, move f, place, seen)?
+}
+
+priv fn parameters(mut p: Parser) -> Vec<u64> fails { Error } {
+    expect(mut p, .ParenL)?
+    let params: Vec<u64> = []
+    for item in binding_list(mut p, .ParenR)? { if item is .Some(param) { params.push(param) } }
+    check_defaults(p)?
+    params
+}
+/// Stops at a `yield` or `await` among the parameters.
+priv fn check_defaults(p: Parser) -> () fails { Error } {
+    if p.yield_at != 0 && (p.await_at == 0 || p.yield_at < p.await_at) {
+        fail wrong(p, p.yield_at, "Yield expression cannot be a default value")
+    }
+    if p.await_at != 0 { fail wrong(p, p.await_at, "Await expression cannot be a default value") }
+}
+
+/// Reads the body of `f`, checks its parameters, and leaves its scope.
+priv fn function_body(
+    mut p: Parser, start: u64, move f: Function, place: ValuePlace, seen: Seen
+) -> u64 fails { Error } {
+    let was_strict = p.is_strict
+    if f.shape == .Arrow && p.token != .BraceL {
+        f.body = assignment(mut p, place)?
+        f.is_strict = was_strict
+        for param in f.params { check_part(mut p, param, .Param)? }
+    } else {
+        let is_simple = all_names(p, f.params)
+        if (!was_strict || !is_simple) && starts_strict(p, p.end) {
+            if !is_simple {
+                fail wrong(p, start, "Illegal 'use strict' directive in function with non-simple parameter list")
+            }
+            p.is_strict = true
+        }
+        f.is_strict = p.is_strict
+        let labels = std.mem.replace(mut p.labels, [])
+        // Only plain functions in old scripts can name two parameters the same.
+        let binding: Binding = if p.is_strict || !is_simple || f.shape != .Plain { .Param } else { .Var }
+        for param in f.params { check_part(mut p, param, binding)? }
+        if p.is_strict && f.name is .Some(name) { check_target(mut p, name, .Own)? }
+        let from = p.start
+        expect(mut p, .BraceL)?
+        let body = statements(mut p)?
+        // The next token is read with the rules from outside.
+        p.is_strict = was_strict
+        next(mut p)?
+        f.body = finish(mut p, from, .Block(move body))
+        p.labels = move labels
+    }
+    leave_scope(mut p)
+    restore_seen(mut p, seen)
+    finish(mut p, start, .Function(move f))
+}
+priv fn all_names(p: Parser, params: Vec<u64>) -> bool {
+    for param in params { if !(p.tree.nodes[param] is .Name) { return false } }
+    true
+}
+
+/// Whether the statements from `from` on begin with `"use strict"`.
+priv fn starts_strict(p: Parser, from: u64) -> bool {
+    let at = from
+    loop {
+        at = skip_ahead(p, at).at
+        let quote = chars.at(p.source, at)
+        if quote != '"' && quote != '\'' { return false }
+        let end = at + 1
+        loop {
+            end = chars.skip(p.source, end, { c => c != quote && c != '\\' && c != chars.END })
+            if chars.at(p.source, end) != '\\' { break }
+            end += 1
+            end += chars.width(chars.at(p.source, end))
+        }
+        if end >= p.source.len() { return false }
+        if p.source[at + 1..end] == "use strict" { return ends_directive(p, end + 1) }
+        at = skip_ahead(p, end + 1).at
+        if chars.at(p.source, at) == ';' { at += 1 }
+    }
+}
+/// Whether a text that ends at `from` is a statement of its own.
+priv fn ends_directive(p: Parser, from: u64) -> bool {
+    let ahead = skip_ahead(p, from)
+    let c = chars.at(p.source, ahead.at)
+    if c is chars.END | ';' | '}' { return true }
+    if !ahead.after_line { return false }
+    // After a line end, `++` and `--` start a statement where a single sign goes on with the text before.
+    match c {
+        '(' | '`' | '.' | '[' | '/' | '*' | '%' | '<' | '>' | '=' | ',' | '?' | '^' | '&' => false
+        '+' | '-' => chars.at(p.source, ahead.at + 1) == c
+        '!' => chars.at(p.source, ahead.at + 1) != '='
+        'i' => {
+            let end = chars.skip(p.source, ahead.at, continues_name)
+            chars.at(p.source, end) == '\\' || !(p.source[ahead.at..end] is "in" | "instanceof")
+        }
+        _ => true
+    }
+}

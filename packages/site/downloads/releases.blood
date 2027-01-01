@@ -1,0 +1,75 @@
+/// Where the installers are: on the web, or on the machine of someone who builds them.
+namespace site
+
+/// What a server knows about installers.
+pub service Depot {
+    /// One of its settings, such as `GT_PAGE_MACOS_DOWNLOAD_URL`.
+    fn setting(name: str) -> Option<str>
+    /// The size of an installer that was built on this machine, by the name of its file. It is 0 for one that isn't
+    /// there or isn't finished, and for a link, which could lead to any other file.
+    fn size(file: str) -> u64
+}
+
+priv enum Source {
+    Release { url: str }
+    Built { size: u64 }
+}
+
+/// Which installers the server has.
+pub fn installers_there() -> Vec<Installer> needs { Depot } { [installer for installer in INSTALLERS if source_of(installer) is .Some(_)] }
+
+/// What the settings say comes first, also when that is nothing we trust.
+priv fn source_of(installer: Installer) -> Option<Source> needs { Depot } {
+    if address_of(installer) is .Some(address) { return .Some(.Release { url: trusted(installer, address)? }) }
+    let size = Depot.size(installer.file())
+    if size > 0 { .Some(.Built { size }) } else { .None }
+}
+priv fn address_of(installer: Installer) -> Option<str> needs { Depot } {
+    let address = Depot.setting("GT_PAGE_${installer.name().replace("-", "_").upper()}_DOWNLOAD_URL")?
+    if address.is_empty() { .None } else { .Some(address) }
+}
+
+/// The address of a release, if it's one of ours and has an installer of this kind.
+priv fn trusted(installer: Installer, address: str) -> Option<str> {
+    let url = urls.parse(address)?
+    let is_plain = url.protocol == "https:" && url.port.is_empty() && url.username.is_empty() && url.password.is_empty() && url.search.is_empty() && url.hash.is_empty()
+    if !is_plain || !url.pathname.lower().ends_with(ending_of(installer.file()).lower()) { return .None }
+    let is_ours = url.hostname == "gt.page" || url.hostname == "downloads.gt.page" || url.hostname == "github.com" && is_release(url.pathname)
+    if is_ours { .Some(url.href) } else { .None }
+}
+priv fn ending_of(file: str) -> str { file[file.rfind(".") ?? 0..file.len()].clone() }
+
+/// Whether a path on GitHub is a file of one of our releases: `.../releases/download/v1/app.dmg` or `.../releases/latest/download/app.dmg`.
+priv fn is_release(path: str) -> bool {
+    let start = "/generaltranslation/gt.page/releases/"
+    if !path.starts_with(start) { return false }
+    let rest = path[start.len()..path.len()].clone()
+    let names = rest.split("/")
+    names.len() == 3 && names.all { name => !name.is_empty() } && (names[0] == "download" || names[0] == "latest" && names[1] == "download")
+}
+
+/// The file with which the app updates itself. Finder installs a disk image, but the app on a Mac needs a ZIP of itself.
+priv fn Installer.update(i: Installer) -> str { if i == .Macos { "GT-Page-macOS-universal.zip" } else { i.file() } }
+
+/// The list of updates that the app reads, which is the same for both formats on Linux.
+priv fn Installer.index(i: Installer) -> str {
+    match i {
+        .Macos => "latest-mac.yml"
+        .Windows => "latest.yml"
+        .LinuxX64 | .LinuxX64Deb => "latest-linux.yml"
+        .LinuxArm64 | .LinuxArm64Deb => "latest-linux-arm64.yml"
+    }
+}
+
+/// The address of a file for updates, which come from the same release as the installers.
+priv fn update_of(name: str) -> Option<str> needs { Depot } {
+    for installer in INSTALLERS {
+        if name != installer.index() && name != installer.update() { continue }
+        let .Some(address) = address_of(installer) else { continue }
+        let .Some(release) = trusted(installer, address) else { continue }
+        if name == installer.file() { return .Some(release) }
+        // The lists and the ZIP are beside the installer.
+        if urls.resolve(name, release) is .Some(beside) { return .Some(beside.href) }
+    }
+    .None
+}

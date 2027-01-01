@@ -20,7 +20,7 @@ pub fn tidy(mut root: Js, mut vars: Vec<Var>) {
             u = js_uses(root, vars.len())
         }
         if part_tuples(mut root, mut vars, u) { u = js_uses(root, vars.len()) }
-        tidy_node(mut root, vars, u)
+        tidy_node(mut root, vars, mut u)
         end_function(mut root)
         let after = root.print_of()
         if after == before { return }
@@ -102,18 +102,18 @@ pub fn Js.makes(n: Js) -> bool { n.op is .Arr | .Obj || n.kids.any { k => k.make
 /// Whether evaluating the node runs a call, which may trap even when it is pure.
 pub fn Js.calls(n: Js) -> bool {
     match n.op {
-        .Call | .Method | .Raw | .Await | .Yield => true
+        .Call | .Method | .Raw | .Await | .Yield | .Later | .Load => true
         .At => n.text == "checked"
         .Arrow => false
         _ => n.kids.any { k => k.calls() }
     }
 }
 
-priv fn tidy_node(mut n: Js, vars: Vec<Var>, u: Uses) {
+priv fn tidy_node(mut n: Js, vars: Vec<Var>, mut u: Uses) {
     if n.op is .ForOf && n.text == ITEMS { drop_last(mut n.kids[2], .Continue, n.id) }
-    for k in mut n.kids { tidy_node(mut k, vars, u) }
+    for k in mut n.kids { tidy_node(mut k, vars, mut u) }
     match n.op {
-        .Seq => tidy_seq(mut n, vars, u)
+        .Seq => tidy_seq(mut n, vars, mut u)
         .If => tidy_if(mut n)
         .Block => tidy_block(mut n)
         .Try => tidy_try(mut n, vars, u)
@@ -140,7 +140,7 @@ priv fn tidy_node(mut n: Js, vars: Vec<Var>, u: Uses) {
         } else if calls_written(n) { value_in_place(mut n, u) }
         .Arrow => tidy_arrow(mut n, vars)
         // Whoever waits for this function asks the same signal once more.
-        .Return => if n.kids.len() == 1 && n.kids[0].op is .Call && n.kids[0].kids[0].op is .Rt && n.kids[0].kids[0].text == "live" && n.kids[0].kids[2].op is .Await { n = js_node(.Return, [n.kids[0].kids[2].clone()]) }
+        .Return => if n.kids.len() == 1 && n.kids[0].op is .Call && n.kids[0].kids[0].op is .Rt && n.kids[0].kids[0].text == "live" && n.kids[0].kids.len() == 3 && n.kids[0].kids[2].op is .Await { n = js_node(.Return, [n.kids[0].kids[2].clone()]) }
         // Nothing there and `undefined` are one to JavaScript, unless it overrides a spread.
         .Obj => {
             if overlaps(n.kids) { spread_out(mut n) }
@@ -513,14 +513,15 @@ priv fn end_function(mut n: Js) {
     for k in mut n.kids { end_function(mut k) }
 }
 
-priv fn tidy_seq(mut n: Js, vars: Vec<Var>, u: Uses) {
+priv fn tidy_seq(mut n: Js, vars: Vec<Var>, mut u: Uses) {
     let s: Vec<Js> = []
     let old = std.mem.take(mut n.kids)
     for k in move old { flatten(mut s, k) }
     let i: u64 = 0
     while i < s.len() {
-        // One rewrite at a time: the next round sees fresh counts.
-        if rewrite_at(mut s, i, vars, u) { break }
+        // One rewrite at a time: the next round sees fresh counts. Lists around this one are rewritten in the same round.
+        // To them a count may be too high, but never too low.
+        if rewrite_at(mut s, i, vars, mut u) { break }
         i += 1
     }
     n.kids = s
@@ -543,7 +544,7 @@ priv fn cut_from(mut s: Vec<Js>, from: u64) -> Vec<Js> {
     out
 }
 
-priv fn rewrite_at(mut s: Vec<Js>, i: u64, vars: Vec<Var>, u: Uses) -> bool {
+priv fn rewrite_at(mut s: Vec<Js>, i: u64, vars: Vec<Var>, mut u: Uses) -> bool {
     let op = s[i].op
     if op is .Set {
         let v = s[i].id
@@ -577,7 +578,7 @@ priv fn rewrite_at(mut s: Vec<Js>, i: u64, vars: Vec<Var>, u: Uses) -> bool {
             return true
         }
     }
-    if i + 1 < s.len() && op is .If | .Block | .Try && sink(mut s, i, vars, u) { return true }
+    if i + 1 < s.len() && op is .If | .Block | .Try && sink(mut s, i, vars, mut u) { return true }
     if op is .Loop && (rest_in_loop(mut s, i) || counted(mut s, i, vars, u) || gate_loop(mut s[i], vars)) { return true }
     if op is .For && each_item(mut s, i, vars, u) { return true }
     if op is .ForOf && comprehends(mut s, i, vars, u) { return true }
@@ -746,7 +747,7 @@ priv fn any_place(mut n: Js, from: u64, v: u32, mut value: Option<Js>, e: Effect
 
 /// `if (..) { t = a } else { t = b }; return t` returns from each side instead, and likewise
 /// sets the variable `t` was for.
-priv fn sink(mut s: Vec<Js>, i: u64, vars: Vec<Var>, u: Uses) -> bool {
+priv fn sink(mut s: Vec<Js>, i: u64, vars: Vec<Var>, mut u: Uses) -> bool {
     if !(s[i + 1].op is .Return | .Set) || s[i + 1].kids.len() > 1 { return false }
     let after = s[i + 1].clone()
     if after.op is .Return && (after.kids.len() == 0 || after.kids[0].op is .Lit | .Text) && s[i].op is .Block {
@@ -765,6 +766,7 @@ priv fn sink(mut s: Vec<Js>, i: u64, vars: Vec<Var>, u: Uses) -> bool {
     let ends: Vec<u32> = []
     sink_into(mut trial, v, to, ends, true, mut done)
     if done != u.writes[k] { return false }
+    if s[i + 1].op is .Set { u.writes[s[i + 1].id.to_u64()] += done - 1 }
     s[i] = trial
     let _ = cut(mut s, i + 1)
     true

@@ -1,0 +1,111 @@
+namespace github
+
+priv const TREES_OF: str = "$MANUAL/git/trees/"
+priv const WHOLE: str = "?recursive=1"
+/// The address of the branch in these tests.
+priv const NEXT: str = "${TREES_OF}docs%2Fnext"
+
+priv fn file(path: str, mode: str = "100644") -> str { "{'type': 'blob', 'path': '$path', 'mode': '$mode'}" }
+priv fn folder(path: str, sha: str) -> str { "{'type': 'tree', 'mode': '040000', 'path': '$path', 'sha': '$sha'}" }
+priv fn tree(sha: str, entries: Vec<str>) -> str { "{'sha': '$sha', 'truncated': false, 'tree': [${std.text.join(entries, ", ")}]}" }
+priv fn part_of(sha: str) -> str { "{'sha': '$sha', 'truncated': true, 'tree': [${file("incomplete.md")}]}" }
+
+test "only Markdown files are listed" {
+    let all = tree(same("a"), [file("docs/Price #1.md"), file("file.mdx", "100755"), file("file.markdown"), file("link.md", "120000"), folder("folder.md", same("b")), file("../outside.md"), file("private.txt")])
+    provide { host.Net.Stocked([told("$NEXT$WHOLE", all)]), host.Secrets.Brief, Session.Of("id") } {
+        sign_in()?
+        assert files("example/manual", "docs/next")? == ["docs/Price #1.md", "file.mdx", "file.markdown"]
+        assert (try files("example/manual", "docs next")) is .Err(.Invalid)
+    }
+}
+
+test "a large repository needs one request" {
+    let paths = ["docs/$i/readme.md" for i in 0..10000u32]
+    let entries: Vec<str> = []
+    for path in paths {
+        entries.push(file(path))
+        entries.push(file("$path.svg"))
+    }
+    provide { host.Net.Stocked([told("$NEXT$WHOLE", tree(same("a"), entries))]), host.Secrets.Brief, Session.Of("id") } {
+        sign_in()?
+        assert files("example/manual", "docs/next")? == paths
+        assert host.Asked.requests().len() == 1
+    }
+}
+
+test "only the folders that are too long are read one by one, and the same folder only once" {
+    let docs = same("b")
+    let guide = same("c")
+    let turns: Vec<host.Turn> = [
+        told("$NEXT$WHOLE", part_of(same("a")))
+        told("$TREES_OF${same("a")}", tree(same("a"), [file("README.MD"), file("symlink.md", "120000"), "{'type': 'commit', 'path': 'module.md', 'mode': '160000'}", folder("docs", docs), folder("copy", docs), folder("../escape", guide)]))
+        told("$TREES_OF$docs$WHOLE", part_of(docs))
+        told("$TREES_OF$docs", tree(docs, [file("FAQ.md"), folder("Guide #1", guide)]))
+        told("$TREES_OF$guide$WHOLE", tree(guide, [folder("nested", same("d")), file("nested/intro.mdx", "100755"), file("nested/notes.markdown"), file("nested/alias.md", "120000"), file("nested/style.css"), file("nested/.git/internals.md")]))
+    ]
+    provide { host.Net.Stocked(move turns), host.Secrets.Brief, Session.Of("id") } {
+        sign_in()?
+        assert files("example/manual", "docs/next")? == [
+            "README.MD"
+            "docs/FAQ.md", "docs/Guide #1/nested/intro.mdx", "docs/Guide #1/nested/notes.markdown"
+            "copy/FAQ.md", "copy/Guide #1/nested/intro.mdx", "copy/Guide #1/nested/notes.markdown"
+        ]
+        assert asked() == ["Get $NEXT$WHOLE", "Get $TREES_OF${same("a")}", "Get $TREES_OF$docs$WHOLE", "Get $TREES_OF$docs", "Get $TREES_OF$guide$WHOLE"]
+    }
+}
+
+test "an answer that is too long is asked for in parts, too" {
+    provide { host.Net.Stocked([host.Turn { url: "$API$NEXT$WHOLE", answer: .Err(.TooLong) }, told(NEXT, tree(same("a"), [file("README.md")]))]), host.Secrets.Brief, Session.Of("id") } {
+        sign_in()?
+        assert files("example/manual", "docs/next")? == ["README.md"]
+        // A part of one folder is never taken for all of it.
+        host.Stock.put(told(NEXT, part_of(same("a"))))
+        assert (try files("example/manual", "docs/next")) is .Err(.Large)
+    }
+}
+
+test "folders that don't fit together give nothing" {
+    let docs = same("b")
+    for (sha, whole) in [("../bad", part_of(docs)), (docs.clone(), "{'sha': '${same("c")}', 'tree': []}"), (docs.clone(), part_of(docs))] {
+        let turns: Vec<host.Turn> = [
+            told("$NEXT$WHOLE", part_of(same("a"))), told("$TREES_OF${same("a")}", tree(same("a"), [file("README.md"), folder("docs", sha)]))
+            // This folder would be inside itself.
+            told("$TREES_OF$docs$WHOLE", whole), told("$TREES_OF$docs", tree(docs, [folder("docs", docs)]))
+        ]
+        provide { host.Net.Stocked(move turns), host.Secrets.Brief, Session.Of("id") } {
+            sign_in()?
+            assert (try files("example/manual", "docs/next")) is .Err(.Unavailable)
+        }
+    }
+}
+
+test "a failure stops before the next folder" {
+    let docs = same("b")
+    provide { host.Net.Stocked([told("$NEXT$WHOLE", part_of(same("a"))), told("$TREES_OF${same("a")}", tree(same("a"), [folder("docs", docs), folder("guide", same("c"))])), refused(.Get, "$TREES_OF$docs$WHOLE", 429)]), host.Secrets.Brief, Session.Of("id") } {
+        sign_in()?
+        assert (try files("example/manual", "docs/next")) is .Err(.Limit)
+        assert host.Asked.requests().len() == 3
+    }
+}
+
+/// A server where every folder of a tree has a thousand others.
+priv layer Endless: host.Net {
+    fn send(move r: host.Request) -> host.Response fails { host.NoAnswer } {
+        let path = r.url.replace(API, "")
+        let body = if path == "$NEXT$WHOLE" { part_of(same("a")) } else if path == "$TREES_OF${same("a")}" {
+            tree(same("a"), [folder("d$i", numbered(i)) for i in 0..1000u64])
+        } else { tree(path.replace(TREES_OF, "").replace(WHOLE, ""), [file("page.md")]) }
+        host.Response { status: 200, body: quoted(body) }
+    }
+}
+/// A hash that ends with a number.
+priv fn numbered(i: u64) -> str {
+    let digits = "$i"
+    "${std.text.repeat("0", 40 - digits.len())}$digits"
+}
+test "a repository can't ask for requests without end" {
+    provide { Endless, host.Secrets.Brief, Session.Of("id") } {
+        sign_in()?
+        assert (try files("example/manual", "docs/next")) is .Err(.Large)
+    }
+}

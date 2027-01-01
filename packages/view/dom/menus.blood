@@ -1,0 +1,110 @@
+/// Menus and lists that open beside something, and close when someone goes elsewhere.
+namespace view.dom
+
+priv const ITEMS: str = "button:enabled"
+
+/// Opens the menu of a button, with the focus on its first or its last item.
+priv fn open_dropdown(o: Own, d: view.Dropdown) {
+    if o.node.first() is .Some(button) && o.node.last() is .Some(menu) {
+        if !d.within.is_empty() && menu.closest(".${d.within}") is .Some(area) { choose_side(menu, button.rect(), area.rect()) }
+        let items = menu.find_all(ITEMS)
+        if items.len() > 0 { items[if d.last { items.len() - 1 } else { 0 }].focus() }
+        watch(o, js.document(), "click", true) { event =>
+            let target = event.target()
+            if !button.contains(target) {
+                // A dialog that the item opens gives the focus back to the button.
+                if menu.contains(target) { button.focus() }
+                dismiss(o, false)
+            }
+        }
+        watch(o, js.document(), "focusin", false) { event => if !o.node.contains(event.target()) { dismiss(o, false) } }
+        watch(o, js.window(), "blur", false) { _ => dismiss(o, false) }
+    }
+}
+
+/// Opens upwards when the menu doesn't fit below its button and has more room above it. This comes before the focus,
+/// which could scroll the button away from under the pointer.
+priv fn choose_side(menu: js.Node, button: js.Rect, area: js.Rect) {
+    let below = area.bottom - button.bottom
+    if below < menu.height() + 7.0 && button.top - area.top > below {
+        menu.set_attribute("data-above", "")
+    } else {
+        menu.remove_attribute("data-above")
+    }
+}
+
+/// Opens a menu at a place in the window. In front of everything else, its place doesn't depend on what is around it.
+priv fn open_floating(o: Own, f: view.Floating) {
+    let menu = o.node
+    menu.show_popover()
+    place_floating(menu, f)
+    for name in ["pointerdown", "focusin", "scroll"] {
+        let is_scroll = name == "scroll"
+        watch(o, js.document(), name, true) { event => if !menu.contains(event.target()) { dismiss(o, is_scroll) } }
+    }
+    watch(o, js.window(), "blur", false) { _ => dismiss(o, false) }
+    watch(o, js.window(), "resize", false) { _ => dismiss(o, true) }
+}
+
+priv fn place_floating(menu: js.Node, f: view.Floating) {
+    let (left, top) = view.place_menu(f, (menu.width(), menu.height()), (js.window_width(), js.window_height()))
+    menu.set_style("left", pixels(left))
+    menu.set_style("top", pixels(top))
+    let (x, y) = view.keep_inside(f, (js.window_width(), js.window_height()))
+    menu.set_style("transform-origin", "${pixels(x - menu.left())} ${pixels(y - menu.top())}")
+    let first = menu.find(ITEMS)
+    if f.keyboard && first is .Some(item) { item.focus_still() } else { menu.focus_still() }
+}
+
+/// Opens a list below the field before it. In front of everything else, it can be longer than a toolbar that scrolls.
+priv fn open_below(o: Own, item: Option<u32>) {
+    let list = o.node
+    list.show_popover()
+    place_below(list)
+    show_item(list, item)
+    watch(o, js.window(), "resize", false) { _ => place_below(list) }
+    watch(o, js.document(), "scroll", true) { _ => place_below(list) }
+}
+
+priv fn place_below(list: js.Node) {
+    if list.previous() is .Some(field) {
+        let at = field.rect()
+        let right = js.window_width() - list.width() - 4.0
+        list.set_style("top", pixels(at.bottom + 4.0))
+        list.set_style("left", pixels(std.num.max(4.0, std.num.min(at.left, right))))
+        list.set_style("max-height", pixels(js.window_height() - at.bottom - 12.0))
+    }
+}
+
+priv fn show_item(list: js.Node, item: Option<u32>) { if item is .Some(i) && list.child(i) is .Some(shown) { shown.scroll_to("nearest") } }
+
+/// Says beside a field what is wrong with it, in the browser's own way.
+priv fn complain(field: js.Node, text: str) {
+    field.focus()
+    field.set_problem(text)
+    field.report_problem()
+    field.select()
+    let stops: js.Ref<Vec<js.Fn<fn() -> ()>>> = js.Ref.of([])
+    for name in ["input", "blur"] {
+        let stop = field.listen(name, true) { _ =>
+            field.set_problem("")
+            for own in stops.use({ mut all => std.mem.take(mut all) }) { own.call() }
+        }
+        stops.use { mut all => all.push(stop) }
+    }
+}
+
+/// Moves the focus to another button or field inside.
+priv fn step(list: js.Node, to: view.Step) {
+    let items = list.find_all("button:enabled, input:enabled")
+    if items.is_empty() { return }
+    let last = items.len() - 1
+    let at = for i in 0..items.len() { if items[i].is_focused() { break Option.Some(i) } } else { .None }
+    let next = match to {
+        .First => 0
+        .Last => last
+        .Next => if at is .Some(i) && i < last { i + 1 } else { 0 }
+        .Previous => if at is .Some(i) && i > 0 { i - 1 } else { last }
+    }
+    items[next].focus()
+}

@@ -1,0 +1,82 @@
+/// Reading and saving documents, which the library asks for.
+namespace page.files
+
+/// Does a piece of work and says what came of it.
+pub fn perform(move job: Job) -> page.Msg needs { library.Store, host.Settings, std.sys.Clock, std.sys.Random } {
+    match move job {
+        .Load => try { .Files(.Loaded(load_all()?)) } catch { n => .Warn(n.problem().text()) }
+        .Read { id, again } => try { read_whole(id, move again)? } catch { n => .Warn(n.problem().text()) }
+        .Make { title, content, format, access, path } => {
+            let document = if content is .Some(own) { library.new_document(title, own.clone()) } else { library.blank_document() }
+            .Files(.Add { document: library.Document { import_format: format, github_access: access, ..document }, path })
+        }
+        .Save { document, turn } => {
+            let problem = try { library.Store.save(document)?; "" } catch { n => n.problem().text() }
+            .Files(.Saving(.Done { id: document.id, turn, problem }))
+        }
+        .Delete { id, is_confirmed, is_last } => answer(try delete_from_store(id, is_confirmed, is_last))
+        .Snapshot(document) => answer(try snapshot(document))
+        .Restore { document, version } => answer(try keep_and_restore(document, move version))
+        .Versions(id) => answer(try versions_of(id, false))
+    }
+}
+
+/// What a dialog hears about its work.
+priv fn answer(move result: Result<DialogMsg, library.NotKept>) -> page.Msg {
+    .Files(.Dialog(match move result {
+        .Ok(msg) => msg
+        .Err(n) => .Fail(n.problem().text())
+    }))
+}
+
+/// Reads all that was saved. The first time, there are some documents to begin with.
+priv fn load_all() -> Loaded needs { library.Store, host.Settings, std.sys.Clock, std.sys.Random } fails { library.NotKept } {
+    let entries = library.Store.list()?
+    if entries.is_empty() {
+        let starters = library.starter_documents()
+        for document in move starters {
+            library.Store.save(document)?
+            entries.push(library.Entry.of(move document))
+        }
+    }
+    let order: Option<Vec<str>> = if page.recall("document-order") is .Some(saved) { library.read_order(saved) } else { .None }
+    if order is .Some(ids) { library.restore_order(mut entries, ids) }
+    let ids = [e.document.id.clone() for e in entries]
+    let folders = if page.recall("document-folders") is .Some(saved) { library.read_folders(saved, ids) } else { [] }
+    let last = if page.recall("active") is .Some(saved) && saved.as_str() is .Some(id) { id.clone() } else { "" }
+    let at = ids.find_index { id => id == last } ?? 0
+    if !entries[at].is_whole && library.Store.read(ids[at])? is .Some(document) { entries[at] = library.Entry.of(move document) }
+    Loaded { entries, folders, is_ordered: order is .Some(_), active: ids[at].clone() }
+}
+
+priv fn read_whole(id: str, move again: std.Box<page.Msg>) -> page.Msg needs { library.Store } fails { library.NotKept } {
+    let .Some(document) = library.Store.read(id)? else { return .Warn(library.INVALID_DOCUMENT.text()) }
+    .Files(.Read { document, again })
+}
+
+priv fn delete_from_store(id: str, is_confirmed: bool, is_last: bool) -> DialogMsg needs { library.Store, std.sys.Clock, std.sys.Random } fails { library.NotKept } {
+    let other: Option<library.Document> = if is_last { .Some(library.blank_document()) } else { .None }
+    match library.Store.remove(id, is_confirmed, other)? {
+        .Removed => .Deleted { id: id.clone(), other }
+        .Confirm => .Confirm(id.clone())
+        .Changed => .Fail(library.DRAFT_CHANGED.text())
+    }
+}
+
+priv fn versions_of(id: str, is_unchanged: bool) -> DialogMsg needs { library.Store, std.sys.Clock } fails { library.NotKept } {
+    let list: Vec<Version> = []
+    let documents = library.Store.versions(id)?
+    for document in move documents {
+        let moment = texts.exact_moment(texts.here(document.updated_at))
+        list.push(Version { document: move document, moment })
+    }
+    .Versions { id: id.clone(), list, is_unchanged }
+}
+priv fn snapshot(document: library.Document) -> DialogMsg needs { library.Store, std.sys.Clock } fails { library.NotKept } {
+    let is_new = library.Store.snapshot(document)?
+    versions_of(document.id, !is_new)?
+}
+priv fn keep_and_restore(document: library.Document, move version: library.Document) -> DialogMsg needs { library.Store } fails { library.NotKept } {
+    let _ = library.Store.snapshot(document)?
+    .Restored { id: document.id.clone(), version }
+}

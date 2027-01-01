@@ -1,0 +1,168 @@
+/// Positions in a document with the nodes around them.
+namespace doc
+
+/// A position with what it is in, from the document at depth 0 down to its parent at `depth`.
+pub struct ResolvedPos {
+    pub pos: u64
+    /// How many nodes are around the parent: 0 directly in the document, 1 in a paragraph of it.
+    pub depth: u64
+    /// How far it is into its parent.
+    pub parent_offset: u64
+    priv path: Vec<Level>
+}
+/// One of the nodes that a position is in.
+@derive(Copy)
+priv struct Level {
+    node: Node
+    /// Where its content starts and ends.
+    start: u64
+    end: u64
+    /// The child that the position is in or before, and where that child starts.
+    index: u64
+    child: u64
+}
+
+/// Looks up what is around a position inside a node, which has to be a position that is there.
+pub fn Pool.resolve(p: Pool, doc: Node, pos: u64) -> ResolvedPos {
+    let path: Vec<Level> = []
+    let node = doc
+    let start: u64 = 0
+    loop {
+        let content = p.content(node)
+        let (index, offset) = find_index(p, content, pos - start)
+        path.push(Level { node, start, end: start + content.size(), index, child: start + offset })
+        if start + offset == pos { break }
+        node = p.at(content, index)
+        if p.type_of(node).is_text() { break }
+        start += offset + 1
+    }
+    ResolvedPos { pos, depth: path.len() - 1, parent_offset: pos - start, path }
+}
+
+/// The node at a depth.
+pub fn ResolvedPos.node(at: ResolvedPos, depth: u64) -> Node { at.path[depth].node }
+/// The node that the position is directly in. Text doesn't count, since it has no positions of its own.
+pub fn ResolvedPos.parent(at: ResolvedPos) -> Node { at.path[at.depth].node }
+/// The index of the child, in the node at a depth, that the position is in or before.
+pub fn ResolvedPos.index(at: ResolvedPos, depth: u64) -> u64 { at.path[depth].index }
+/// The index of the child after the position, in the node at a depth.
+pub fn ResolvedPos.index_after(at: ResolvedPos, depth: u64) -> u64 {
+    if depth == at.depth && at.text_offset() == 0 { at.path[depth].index } else { at.path[depth].index + 1 }
+}
+/// Where the content of the node at a depth starts.
+pub fn ResolvedPos.start(at: ResolvedPos, depth: u64) -> u64 { at.path[depth].start }
+/// Where the content of the node at a depth ends.
+pub fn ResolvedPos.end(at: ResolvedPos, depth: u64) -> u64 { at.path[depth].end }
+/// The position before the node at a depth, which can't be 0. One deeper than the parent, it is the position itself.
+pub fn ResolvedPos.before(at: ResolvedPos, depth: u64) -> u64 {
+    if depth > at.depth { at.pos } else { at.path[depth].start - 1 }
+}
+/// The position after the node at a depth, which can't be 0. One deeper than the parent, it is the position itself.
+pub fn ResolvedPos.after(at: ResolvedPos, depth: u64) -> u64 {
+    if depth > at.depth { at.pos } else { at.path[depth].end + 1 }
+}
+/// How far the position is into a node of text, and 0 when it is between two nodes.
+pub fn ResolvedPos.text_offset(at: ResolvedPos) -> u64 { at.pos - at.path[at.depth].child }
+
+/// The node after the position, which is the rest of a text that the position is in.
+pub fn ResolvedPos.node_after(at: ResolvedPos, mut p: Pool) -> Option<Node> {
+    let child = p.maybe_child(at.parent(), at.index(at.depth))?
+    let inside = at.text_offset()
+    .Some(if inside > 0 { p.cut_node(child, inside, p.size(child)) } else { child })
+}
+/// The node before the position, which is the first part of a text that the position is in.
+pub fn ResolvedPos.node_before(at: ResolvedPos, mut p: Pool) -> Option<Node> {
+    let index = at.index(at.depth)
+    let inside = at.text_offset()
+    if inside > 0 { return .Some(p.cut_node(p.child(at.parent(), index), 0, inside)) }
+    if index == 0 { .None } else { .Some(p.child(at.parent(), index - 1)) }
+}
+/// Where the child at an index starts, in the node at a depth.
+pub fn ResolvedPos.pos_at_index(at: ResolvedPos, p: Pool, i: u64, depth: u64) -> u64 {
+    let pos = at.start(depth)
+    for k in 0..i { pos += p.size(p.child(at.node(depth), k)) }
+    pos
+}
+
+/// How deep the position and another one in the document are in the same nodes.
+pub fn ResolvedPos.shared_depth(at: ResolvedPos, pos: u64) -> u64 {
+    let depth = at.depth
+    while depth > 0 && (at.start(depth) > pos || at.end(depth) < pos) { depth -= 1 }
+    depth
+}
+/// Whether two positions have the same parent.
+pub fn ResolvedPos.same_parent(at: ResolvedPos, other: ResolvedPos) -> bool {
+    at.start(at.depth) == other.start(other.depth)
+}
+
+/// The marks that text typed here gets: those of the text before it, or of the text after it at the start.
+pub fn ResolvedPos.marks(at: ResolvedPos, mut p: Pool) -> Marks {
+    let parent = at.parent()
+    let index = at.index(at.depth)
+    if p.count(parent) == 0 { return p.no_marks() }
+    if at.text_offset() > 0 { return p.marks(p.child(parent, index)) }
+    let after = p.maybe_child(parent, index)
+    if index == 0 { return p.keep_inclusive(after, .None) }
+    p.keep_inclusive(.Some(p.child(parent, index - 1)), after)
+}
+/// The marks to keep when everything up to `end` is deleted, which are those of the text after this position. `.None`
+/// when there is no text after it in the same node.
+pub fn ResolvedPos.marks_across(at: ResolvedPos, mut p: Pool, end: ResolvedPos) -> Option<Marks> {
+    let after = p.maybe_child(at.parent(), at.index(at.depth))?
+    if !p.type_of(after).is_inline() { return .None }
+    .Some(p.keep_inclusive(.Some(after), p.maybe_child(end.parent(), end.index(end.depth))))
+}
+/// The marks of a node, without those that don't go on unless the other node has them too.
+priv fn Pool.keep_inclusive(mut p: Pool, n: Option<Node>, beside: Option<Node>) -> Marks {
+    let .Some(node) = n else { return p.no_marks() }
+    let marks = p.marks(node)
+    for i in 0..marks.count() {
+        let m = same_mark(p.mark_at(p.marks(node), i))
+        if !m.r#type().is_inclusive() && (beside is .None || beside is .Some(other) && !p.has_mark(p.marks(other), m)) {
+            marks = p.remove_mark(marks, m)
+        }
+    }
+    marks
+}
+
+/// Children that stand next to each other in one node, all around a range of positions.
+@derive(Copy, Eq)
+pub struct NodeRange {
+    /// The positions that the range was made from. They can be deeper than the children.
+    pub from: u64
+    pub to: u64
+    /// The node that the children are in, and how deep it is.
+    pub parent: Node
+    pub depth: u64
+    /// Where the first child starts and the last one ends.
+    pub start: u64
+    pub end: u64
+    pub start_index: u64
+    pub end_index: u64
+}
+/// The range of children of the node at a depth around two positions.
+pub fn NodeRange.new(from: ResolvedPos, to: ResolvedPos, depth: u64) -> NodeRange {
+    NodeRange {
+        from: from.pos
+        to: to.pos
+        parent: from.node(depth)
+        depth
+        start: from.before(depth + 1)
+        end: to.after(depth + 1)
+        start_index: from.index(depth)
+        end_index: to.index_after(depth)
+    }
+}
+/// The smallest range of blocks around two positions: the textblock when both are in the same one, or else the blocks
+/// that they are in. `fits` says whether the node around them will do.
+pub fn ResolvedPos.block_range(
+    at: ResolvedPos, p: Pool, other: ResolvedPos, fits: |Node| -> bool
+) -> Option<NodeRange> {
+    if other.pos < at.pos { return other.block_range(p, at, { _ => true }) }
+    let first: u64 = if p.type_of(at.parent()).has_inline_content() || at.pos == other.pos { 1 } else { 0 }
+    for up in first..=at.depth {
+        let depth = at.depth - up
+        if other.pos <= at.end(depth) && fits(at.node(depth)) { return .Some(NodeRange.new(at, other, depth)) }
+    }
+    .None
+}

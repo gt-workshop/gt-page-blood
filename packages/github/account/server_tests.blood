@@ -1,0 +1,74 @@
+/// The made-up GitHub that the other tests of the account talk to.
+namespace github
+
+priv const WRITER: str = "test-writer"
+priv const MANUAL: str = "/repos/example/manual"
+
+/// A hash of 40 times the same digit.
+priv fn same(digit: str) -> str { std.text.repeat(digit, 40) }
+/// JSON, written with `'` for `"`.
+priv fn quoted(text: str) -> str { text.replace("'", "\"") }
+
+/// What GitHub answers to a question about `path`.
+priv fn told(path: str, body: str) -> host.Turn { replied(.Get, path, body) }
+priv fn replied(method: host.Method, path: str, body: str) -> host.Turn { host.Turn.new(method, "$API$path", 200, quoted(body)) }
+/// A status in place of an answer.
+priv fn refused(method: host.Method, path: str, status: u32) -> host.Turn { host.Turn.new(method, "$API$path", status, "{}") }
+/// An answer that got lost.
+priv fn lost(method: host.Method, path: str) -> host.Turn { host.Turn { method, url: "$API$path", answer: .Err(.Unreachable { detail: "a detail of the network" }) } }
+
+priv fn sign_in() needs { host.Secrets, Session } fails { Failure } {
+    try { host.Secrets.set(TOKEN, "a-token")? } catch { host.Locked { .. } => fail .Locked }
+    Session.begin(WRITER)
+}
+
+/// The requests so far, such as `Get /user`.
+priv fn asked() -> Vec<str> needs { host.Asked } {
+    ["${r.method}".replace("Method.", "").concat(" ${r.url.replace(API, "")}") for r in host.Asked.requests()]
+}
+/// What was sent so far, apart from questions.
+priv fn sent() -> Vec<str> needs { host.Asked } { [r.body.replace("\"", "'") for r in host.Asked.requests() if !r.body.is_empty()] }
+
+test "every request says whose it is, and nothing follows a redirect" {
+    provide { host.Net.Stocked([told("/repos/owner/docs", "{}")]), host.Secrets.Brief, Session.Of("id") } {
+        sign_in()?
+        let me = account()?
+        let _ = me.get("/repos/owner/docs")?
+        let r = host.Asked.requests()[0].clone()
+        assert r.headers == [
+            ("Accept", "application/vnd.github+json")
+            ("User-Agent", "GT-Page")
+            ("X-GitHub-Api-Version", "2026-03-10")
+            ("Authorization", "Bearer a-token")
+        ]
+        assert r.redirects == .Refuse && r.wait_ms == 25000
+        for path in ["//other.test/user", "user", "/repos\\x"] { assert (try me.get(path)) is .Err(.Invalid) }
+        assert host.Asked.requests().len() == 1
+    }
+}
+
+test "lists of files may be longer than other answers" {
+    for path in ["/repos/a/b/git/trees/x?recursive=1", "/repos/a/b/git/trees", "/repos/a/b/pulls/12/files?page=1"] { assert most_of(path) == 8388608 }
+    for path in ["/user", "/repos/a/b/git/refs", "/repos/a/b/pulls?state=open", "/repos/a/b/pulls/12"] { assert most_of(path) == 2097152 }
+}
+
+test "what each status means" {
+    let meanings: Vec<(u32, Failure)> = [
+        (401, .Login), (403, .Denied), (451, .Denied), (404, .Missing), (409, .Conflict), (413, .Large), (422, .Invalid), (429, .Limit)
+        (500, .Unavailable), (304, .Unavailable)
+    ]
+    for (status, why) in move meanings {
+        assert refusal(host.Response { status }) == why
+        assert refusal(host.Response { status, headers: [("retry-after", "60")] }) == .Limit
+        assert refusal(host.Response { status, headers: [("x-ratelimit-remaining", "0")] }) == .Limit
+    }
+}
+
+test "a token is never in a text" {
+    provide { host.Net.Stocked([lost(.Get, "/repos/owner/docs")]), host.Secrets.Brief, Session.Of("id") } {
+        sign_in()?
+        let .Err(why) = try repo("owner/docs") else { assert false }
+        assert why == .Unavailable
+        for text in ["$why", why.text()] { assert !text.contains("a-token") && !text.contains("detail") }
+    }
+}

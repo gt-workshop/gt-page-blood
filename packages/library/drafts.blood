@@ -1,0 +1,84 @@
+/// Making documents, and reading those that were saved.
+namespace library
+
+/// What was saved isn't a document that this version can read.
+@derive(Copy, Eq, Show)
+pub struct Unreadable {}
+
+/// A new document, with a title and content, or an empty one.
+pub fn new_document(title: str, move content: json.Value) -> Document needs { std.sys.Clock, std.sys.Random } {
+    let now = texts.now()
+    Document { id: new_id(), title: title.clone(), content, created_at: now, updated_at: now }
+}
+pub fn blank_document() -> Document needs { std.sys.Clock, std.sys.Random } { new_document("", blank_page()) }
+/// An identifier that no other document has. Every system we know gives random numbers, and the time differs too.
+pub fn new_id() -> str needs { std.sys.Clock, std.sys.Random } {
+    try { std.Uuid.v4()?.text() } catch { std.os.Errno { .. } => "${std.sys.Clock.wall().ns}" }
+}
+
+/// Reads a document as it was saved, by any version of GT Page. It has to be one that the editor can open, but a part that
+/// this version doesn't know or can't read only gets lost.
+///
+/// The oldest drafts, versions and backups had their visible first line outside of the content. It becomes a title there
+/// once, which stays when the document gets another name.
+pub fn read_document(v: json.Value) -> Document fails { Unreadable } {
+    let title = if v.get("title") is .Some(own) { own.as_str() ?? fail Unreadable {} } else { "" }
+    let content = v.get("content") ?? fail Unreadable {}
+    if type_of(content) != "doc" || nodes_in(content).is_empty() { fail Unreadable {} }
+    // The first version didn't say so.
+    let was = if v.get("formatVersion") is .Some(form) { form.as_f64() ?? fail Unreadable {} } else { 1.0 }
+    if v.get("formatVersion") is .Some(_) && was != 2.0 && was != 3.0 && was != 4.0 { fail Unreadable {} }
+    Document {
+        id: part<str>(v, "id") ?? ""
+        content: if was == 1.0 && !trim(title).is_empty() { with_title(title, content) } else { content }
+        title
+        import_format: part<Format>(v, "importFormat")
+        markdown_url: part<str>(v, "markdownUrl")
+        github_url: part<str>(v, "githubUrl")
+        github_access: part<Access>(v, "githubAccess")
+        github_source: part<str>(v, "githubSource")
+        github_target: part<GitHubTarget>(v, "githubTarget")
+        github_dirty: part<bool>(v, "githubDirty")
+        created_at: part<f64>(v, "createdAt") ?? 0.0
+        updated_at: part<f64>(v, "updatedAt") ?? 0.0
+    }
+}
+/// What an object has for `key`, when it can be read.
+priv fn part<T: json.Json>(v: json.Value, key: str) -> Option<T> {
+    let found = v.get(key)?
+    try { .Some(T.from_json(found)?) } catch { json.Bad { .. } => .None }
+}
+priv fn with_title(title: str, content: json.Value) -> json.Value {
+    let nodes: Vec<json.Value> = [block("title", title)]
+    for node in nodes_in(content) { nodes.push(node.clone()) }
+    page_of(move nodes)
+}
+
+// Content.
+
+/// A node with text, or with nothing in it.
+priv fn block(t: str, text: str) -> json.Value { node(t, if text.is_empty() { [] } else { [text_node(text)] }) }
+priv fn node(t: str, move nodes: Vec<json.Value>) -> json.Value {
+    let o = json.object()
+    o.put("type", json.text(t))
+    o.put("content", json.list(move nodes))
+    o.done()
+}
+priv fn text_node(text: str) -> json.Value {
+    let o = json.object()
+    o.put("type", json.text("text"))
+    o.put("text", json.text(text))
+    o.done()
+}
+/// A node with attributes, whose values are the last argument.
+priv fn with_attributes(t: str, move attributes: json.Object, move nodes: Vec<json.Value>) -> json.Value {
+    let o = json.object()
+    o.put("type", json.text(t))
+    o.put("attrs", attributes.done())
+    if !nodes.is_empty() { o.put("content", json.list(move nodes)) }
+    o.done()
+}
+/// The content of a document with these blocks.
+pub fn page_of(move blocks: Vec<json.Value>) -> json.Value { node("doc", move blocks) }
+/// The content of a new document, which is an empty paragraph.
+pub fn blank_page() -> json.Value { page_of([block("paragraph", "")]) }

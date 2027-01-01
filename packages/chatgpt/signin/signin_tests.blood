@@ -1,0 +1,177 @@
+namespace chatgpt
+
+test "the page belongs to this sign-in, and the code is traded with its proof" {
+    provide { host.Net.Stocked([keys()]), Notary, Dice, std.sys.Clock.Test } {
+        let a = Attempt.new(newcomer())?
+        let page = urls.parse(a.url) ?? fail Trouble.Failed
+        assert "${page.origin}${page.pathname}" == "https://auth.openai.com/api/accounts/authorize"
+        assert asked(a, "client_id") == .Some("dynamic_agent_client") && asked(a, "agent_name_hint") == .Some("GT Page")
+        assert asked(a, "ext_agent_host_id") == .Some("urn:uuid:1") && asked(a, "redirect_uri") == .Some(CALLBACK)
+        assert asked(a, "state") == .Some(a.state.clone()) && asked(a, "nonce") == .Some(a.nonce.clone())
+        assert asked(a, "scope") == .Some(ALLOWED) && asked(a, "code_challenge_method") == .Some("S256")
+        assert CALLBACK == "http://127.0.0.1:9465/auth/callback" && !a.url.contains(a.verifier)
+        let other = Attempt.new(newcomer())?
+        assert other.state != a.state && other.nonce != a.nonce && other.verifier != a.verifier
+
+        host.Stock.put(host.Turn.new(.Post, TOKENS, 200, given([("id_token", .Some(json.text(id_token(a.nonce, []))))])))
+        let c = a.finish(a.read(came_back(a, []))?)?
+        let r = host.Asked.requests()[0].clone()
+        assert r.redirects == .Refuse && !r.headers.any({ h => h.0 == "Authorization" })
+        assert urls.param(r.body, "client_id") == .Some(CLIENT) && urls.param(r.body, "grant_type") == .Some("authorization_code")
+        assert urls.param(r.body, "resource") == .Some("https://api.openai.com/v1") && urls.param(r.body, "code") == .Some("code")
+        assert urls.param(r.body, "redirect_uri") == .Some(CALLBACK)
+        let proof = urls.param(r.body, "code_verifier") ?? ""
+        assert asked(a, "code_challenge") == .Some(part(std.crypto.sha256(std.bytes.of_str(proof).view_of())))
+        assert c.subject == "abc" && c.email == .Some("a@example.com") && c.client_id == CLIENT
+        assert c.expires_at == 3600000.0 && c.is_sound() && !c.is_old()
+        std.sys.Clock.Test.advance(std.time.seconds(3540))
+        assert c.is_old()
+    }
+}
+
+test "a visit that doesn't fit is refused before anything is sent" {
+    provide { host.Net.Stocked([]), Dice, std.sys.Clock.Test } {
+        let a = Attempt.new(newcomer())?
+        let refusals: Vec<(str, str, Trouble)> = [
+            ("state", "wrong", .Verification), ("iss", "https://other.invalid", .Verification), ("error", "access_denied", .Declined)
+            ("error", "server_error", .SignInInterrupted), ("code", "", .SignInInterrupted), ("code", "a b", .SignInInterrupted)
+            ("client_id", "dynamic_agent_client", .Registration), ("client_id", "invalid", .Registration)
+            ("client_id", "oaiapp_bad id", .Registration), ("client_id", "oaiapp_", .Registration), ("client_id", "", .Registration)
+        ]
+        for (name, text, why) in refusals { assert (try a.read(came_back(a, [(name.clone(), .Some(text.clone()))]))) is .Err(t) && t == why }
+        for name in ["state", "code", "client_id"] {
+            let twice = "${came_back(a, [])}&$name=x"
+            assert (try a.read(twice)) is .Err(.Verification)
+        }
+        assert (try a.read(came_back(a, [("client_id", .None)]))) is .Err(.Registration)
+        let known = Attempt.new(Before { client: .Some("oaiapp_another"), ..newcomer() })?
+        assert (try known.read(came_back(known, []))) is .Err(.Registration)
+        assert a.read(came_back(a, [("iss", .Some("https://auth.openai.com"))]))?.client == CLIENT
+        std.sys.Clock.Test.advance(std.time.seconds(600))
+        assert (try a.read(came_back(a, []))) is .Err(.Verification)
+        assert host.Asked.requests().is_empty()
+    }
+}
+
+test "a new name is told apart, and permission is only asked for on demand" {
+    provide { host.Net.Stocked([keys(), host.Turn.new(.Post, TOKENS, 400, r#"{"error":"invalid_grant"}"#)]), Notary, Dice, std.sys.Clock.Test } {
+        let a = Attempt.new(newcomer())?
+        let permit = a.read(came_back(a, []))?
+        assert permit.is_new && permit.client == CLIENT
+        assert (try a.finish(permit)) is .Err(.Exchange)
+        let again = Attempt.new(Before { client: .Some(CLIENT), asks_again: true, ..newcomer() })?
+        assert asked(again, "prompt") == .Some("consent") && asked(again, "agent_name_hint") is .None
+        host.Stock.put(host.Turn.new(.Post, TOKENS, 200, given([("id_token", .Some(json.text(id_token(again.nonce, []))))])))
+        let back = again.read(came_back(again, [("client_id", .None)]))?
+        assert !back.is_new && again.finish(back)?.client_id == CLIENT
+        assert (try Attempt.new(Before { client: .Some("another"), ..newcomer() })) is .Err(.Configuration)
+    }
+}
+
+test "only what OpenAI signed for this sign-in counts" {
+    provide { host.Net.Stocked([keys()]), Notary, Dice, std.sys.Clock.Test } {
+        let a = Attempt.new(regular())?
+        assert asked(a, "client_id") == .Some(CLIENT) && asked(a, "prompt") is .None
+        let permit = a.read(came_back(a, [("client_id", .None)]))?
+        let claims: Vec<(str, Option<json.Value>)> = [
+            ("nonce", .Some(json.text("mismatch"))), ("iss", .Some(json.text("https://elsewhere.invalid"))), ("sub", .Some(json.text("someone-else")))
+            ("aud", .Some(json.text("other"))), ("azp", .Some(json.text("other"))), ("exp", .Some(json.number(0.0 - 5.0))), ("exp", .None)
+            ("nbf", .Some(json.number(6.0))), ("iat", .Some(json.number(6.0))), ("iat", .None), ("sub", .None)
+        ]
+        for claim in claims {
+            host.Stock.put(host.Turn.new(.Post, TOKENS, 200, given([("id_token", .Some(json.text(id_token(a.nonce, [claim.clone()]))))])))
+            assert (try a.finish(permit)) is .Err(.Identity)
+        }
+        let id = id_token(a.nonce, [])
+        let answers: Vec<(str, Option<json.Value>, Trouble)> = [
+            ("id_token", .Some(json.text("$id.bad")), .Identity), ("id_token", .Some(json.text("${id}A")), .Identity), ("id_token", .None, .Identity)
+            ("scope", .Some(json.text("openid")), .Plan), ("scope", .None, .Plan), ("expires_in", .Some(json.number(0.0)), .Token)
+            ("token_type", .Some(json.text("mac")), .Token), ("access_token", .Some(json.text("a b")), .Token), ("refresh_token", .Some(json.null()), .Token)
+        ]
+        for (name, value, why) in answers {
+            let parts: Vec<(str, Option<json.Value>)> = if name == "id_token" { [] } else { [("id_token", .Some(json.text(id)))] }
+            parts.push((name.clone(), value.clone()))
+            host.Stock.put(host.Turn.new(.Post, TOKENS, 200, given(parts)))
+            assert (try a.finish(permit)) is .Err(t) && t == why
+        }
+        host.Stock.put(host.Turn.new(.Post, TOKENS, 200, given([("id_token", .Some(json.text(id)))])))
+        assert a.finish(permit)?.subject == "abc"
+    }
+}
+
+/// An account that has just signed in.
+priv fn signed_in() -> Credentials needs { host.Net, host.Stock, Signatures, std.sys.Clock, std.sys.Random } fails { Trouble } {
+    let a = Attempt.new(newcomer())?
+    host.Stock.put(host.Turn.new(.Post, TOKENS, 200, given([("id_token", .Some(json.text(id_token(a.nonce, []))))])))
+    a.finish(a.read(came_back(a, []))?)?
+}
+
+test "the newest tokens are the ones that count" {
+    provide { host.Net.Stocked([keys()]), Notary, Dice, std.sys.Clock.Test } {
+        let c = signed_in()?
+        let next = given([("access_token", .Some(json.text("next"))), ("refresh_token", .Some(json.text("new"))), ("scope", .None)])
+        host.Stock.put(host.Turn.new(.Post, TOKENS, 200, next))
+        let renewed = c.renew()?
+        assert renewed.access_token == "next" && renewed.refresh_token == .Some("new")
+        assert renewed.subject == c.subject && renewed.scopes == c.scopes && renewed.id_token == c.id_token && renewed.email == c.email
+        assert sent("grant_type") == .Some("refresh_token") && sent("refresh_token") == .Some("refresh")
+        assert sent("client_id") == .Some(CLIENT) && sent("resource") == .Some("https://api.openai.com/v1")
+        host.Stock.put(host.Turn.new(.Post, TOKENS, 200, given([("refresh_token", .None)])))
+        assert renewed.renew()?.refresh_token == .Some("new")
+        host.Stock.put(host.Turn.new(.Post, REVOKE, 200, ""))
+        assert renewed.revoke()
+        assert sent("token") == .Some("new") && sent("token_type_hint") == .Some("refresh_token") && sent("client_id") == .Some(CLIENT)
+    }
+}
+
+test "a session that lost its permission isn't renewed, and no other account takes its place" {
+    provide { host.Net.Stocked([keys()]), Notary, Dice, std.sys.Clock.Test } {
+        let c = signed_in()?
+        let before = host.Asked.requests().len()
+        assert (try Credentials { refresh_token: .None, ..c.clone() }.renew()) is .Err(NotRenewed { why: .Renew, is_over: true })
+        assert host.Asked.requests().len() == before
+        host.Stock.put(host.Turn.new(.Post, TOKENS, 200, given([("scope", .Some(json.text("openid resource.invoke")))])))
+        assert (try c.renew()) is .Err(NotRenewed { why: .Plan, is_over: true })
+        host.Stock.put(host.Turn.new(.Post, TOKENS, 200, given([("scope", .Some(json.null()))])))
+        assert (try c.renew()) is .Err(NotRenewed { why: .Plan, is_over: false })
+        host.Stock.put(host.Turn.new(.Post, TOKENS, 200, given([("id_token", .Some(json.text(id_token("", [("sub", .Some(json.text("other")))]))))])))
+        assert (try c.renew()) is .Err(NotRenewed { why: .Identity, is_over: false })
+        host.Stock.put(host.Turn.new(.Post, TOKENS, 401, "sensitive token endpoint details"))
+        assert (try c.renew()) is .Err(NotRenewed { why: .Exchange, is_over: false })
+        host.Stock.put(host.Turn.new(.Post, TOKENS, 200, "sensitive malformed token response"))
+        assert (try c.renew()) is .Err(NotRenewed { why: .Token, is_over: false })
+        host.Stock.put(host.Turn { method: .Post, url: TOKENS, answer: .Err(.Late) })
+        assert (try c.renew()) is .Err(NotRenewed { why: .Stopped, is_over: false })
+    }
+}
+
+test "only an end that OpenAI confirms ends the session" {
+    provide { host.Net.Stocked([keys()]), Notary, Dice, std.sys.Clock.Test } {
+        let c = signed_in()?
+        let codes = [r#""invalid_grant""#, r#""invalid_refresh_token""#, r#""token_expired""#, r#""refresh_token_expired""#, r#""refresh_token_invalidated""#, r#"{"code":"refresh_token_reused"}"#]
+        for code in codes {
+            host.Stock.put(host.Turn.new(.Post, TOKENS, 400, "{\"error\":$code}"))
+            assert (try c.renew()) is .Err(NotRenewed { why: .Renew, is_over: true })
+        }
+        let others: Vec<(u32, str)> = [(503, "invalid_grant"), (429, "rate_limited"), (400, "invalid_client")]
+        for (status, code) in others {
+            host.Stock.put(host.Turn.new(.Post, TOKENS, status, "{\"error\":\"$code\"}"))
+            assert (try c.renew()) is .Err(NotRenewed { why: .Exchange, is_over: false })
+        }
+    }
+}
+
+test "the end of a session is tried again and has to be confirmed" {
+    provide { host.Net.Stocked([keys()]), Notary, Dice, std.sys.Clock.Test } {
+        let c = signed_in()?
+        host.Stock.put(host.Turn.new(.Post, REVOKE, 400, ""))
+        let before = host.Asked.requests().len()
+        assert !c.revoke() && host.Asked.requests().len() == before + 1
+        host.Stock.put(host.Turn.new(.Post, REVOKE, 503, ""))
+        let start = std.sys.Clock.now()
+        assert !c.revoke() && host.Asked.requests().len() == before + 4
+        assert std.sys.Clock.now() - start == 1200000000
+        assert Credentials { refresh_token: .None, ..c }.revoke()
+        assert host.Asked.requests().len() == before + 4
+    }
+}

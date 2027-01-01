@@ -1,0 +1,142 @@
+/// Making nodes and lists of nodes.
+namespace doc
+
+/// A node with these children, such as `p.node(.Paragraph, [p.words("Hello")])`. Nothing checks here that they fit
+/// together, see [[Pool.check]].
+pub fn Pool.node(mut p: Pool, move kind: Kind, move children: Vec<Node>) -> Node {
+    let content = p.fragment(move children)
+    p.node_with(move kind, content)
+}
+/// A node with this content. For text there is [[Pool.text_node]].
+pub fn Pool.node_with(mut p: Pool, move kind: Kind, content: Fragment) -> Node {
+    let t = kind.r#type()
+    assert(!(t is .Text))
+    add_node(mut p, t, move kind, content, p.no_marks(), if t.is_leaf() { 1 } else { content.size() + 2 })
+}
+/// Text with marks. It can't be empty.
+pub fn Pool.text_node(mut p: Pool, text: str, marks: Marks) -> Node {
+    assert(!text.is_empty())
+    add_text(mut p, text, marks)
+}
+/// Text without marks. It can't be empty.
+pub fn Pool.words(mut p: Pool, text: str) -> Node { p.text_node(text, p.no_marks()) }
+
+/// The same node around other content.
+pub fn Pool.with_content(mut p: Pool, n: Node, content: Fragment) -> Node {
+    if is_fragment(p.content(n), content) { n } else { add_copy(mut p, n, content) }
+}
+/// The same node with other marks.
+pub fn Pool.with_marks(mut p: Pool, n: Node, marks: Marks) -> Node {
+    if is_marks(p.marks(n), marks) { n } else { add_marked(mut p, n, marks) }
+}
+/// The same node of text with another text, which can't be empty.
+pub fn Pool.with_text(mut p: Pool, n: Node, text: str) -> Node {
+    if p.text(n) == text { n } else { p.text_node(text, p.marks(n)) }
+}
+
+/// Nodes as the content of another. Two nodes of text with the same marks become one.
+pub fn Pool.fragment(mut p: Pool, move nodes: Vec<Node>) -> Fragment {
+    let size: u64 = 0
+    let joins = false
+    for i in 0..nodes.len() {
+        size += p.size(nodes[i])
+        if i > 0 && can_join(p, nodes[i - 1], nodes[i]) { joins = true }
+    }
+    if size == 0 { return p.empty() }
+    if !joins { return hold(mut p, move nodes, size) }
+    let out: Vec<Node> = []
+    for n in nodes { push_joined(mut p, mut out, n) }
+    hold(mut p, move out, size)
+}
+/// Whether two nodes that stand next to each other have to be one.
+priv fn can_join(p: Pool, before: Node, after: Node) -> bool {
+    p.type_of(before).is_text() && p.type_of(after).is_text() && p.same_marks(p.marks(before), p.marks(after))
+}
+/// Adds a node, or its text to the last one.
+priv fn push_joined(mut p: Pool, mut out: Vec<Node>, n: Node) {
+    let last = out.len()
+    if last > 0 && can_join(p, out[last - 1], n) {
+        let text = "${p.text(out[last - 1])}${p.text(n)}"
+        out[last - 1] = p.text_node(text, p.marks(n))
+    } else {
+        out.push(n)
+    }
+}
+
+/// One fragment after the other.
+pub fn Pool.append(mut p: Pool, f: Fragment, more: Fragment) -> Fragment {
+    if more.is_empty() { return f }
+    if f.is_empty() { return more }
+    let nodes = p.nodes(f)
+    push_joined(mut p, mut nodes, p.at(more, 0))
+    for i in 1..more.count() { nodes.push(p.at(more, i)) }
+    hold(mut p, move nodes, f.size() + more.size())
+}
+/// The fragment with one more node at its start, which isn't joined with the next.
+pub fn Pool.add_to_start(mut p: Pool, f: Fragment, n: Node) -> Fragment {
+    let nodes: Vec<Node> = [n]
+    for i in 0..f.count() { nodes.push(p.at(f, i)) }
+    hold(mut p, move nodes, f.size() + p.size(n))
+}
+/// The fragment with one more node at its end, which isn't joined with the one before.
+pub fn Pool.add_to_end(mut p: Pool, f: Fragment, n: Node) -> Fragment {
+    let nodes = p.nodes(f)
+    nodes.push(n)
+    hold(mut p, move nodes, f.size() + p.size(n))
+}
+/// The fragment with another node at an index.
+pub fn Pool.replace_child(mut p: Pool, f: Fragment, i: u64, n: Node) -> Fragment {
+    let old = p.at(f, i)
+    if old == n { return f }
+    let nodes = p.nodes(f)
+    nodes[i] = n
+    hold(mut p, move nodes, f.size() - p.size(old) + p.size(n))
+}
+
+/// What is between two positions of a fragment. Nodes that are only partly inside are cut.
+pub fn Pool.cut(mut p: Pool, f: Fragment, from: u64, to: u64) -> Fragment {
+    if from == 0 && to == f.size() { return f }
+    let nodes: Vec<Node> = []
+    let size: u64 = 0
+    let i: u64 = 0
+    let pos: u64 = 0
+    while pos < to && from < to {
+        let n = p.at(f, i)
+        let end = pos + p.size(n)
+        if end > from {
+            let part = if pos < from || end > to { cut_child(mut p, n, pos, from, to) } else { n }
+            nodes.push(part)
+            size += p.size(part)
+        }
+        pos = end
+        i += 1
+    }
+    if size == 0 { p.empty() } else { hold(mut p, move nodes, size) }
+}
+/// What is between two positions of the parent of a node that starts at `pos`.
+priv fn cut_child(mut p: Pool, n: Node, pos: u64, from: u64, to: u64) -> Node {
+    if p.type_of(n).is_text() {
+        let text = p.text(n)[less(from, pos)..std.num.min(p.size(n), to - pos)].clone()
+        return p.text_node(text, p.marks(n))
+    }
+    let content = p.content(n)
+    p.with_content(n, p.cut(content, less(from, pos + 1), std.num.min(content.size(), less(to, pos + 1))))
+}
+/// A node with only what is between two positions inside it.
+pub fn Pool.cut_node(mut p: Pool, n: Node, from: u64, to: u64) -> Node {
+    if !p.type_of(n).is_text() { return p.with_content(n, p.cut(p.content(n), from, to)) }
+    if from == 0 && to == p.size(n) { return n }
+    let text = p.text(n)[from..to].clone()
+    p.text_node(text, p.marks(n))
+}
+/// `a - b`, or 0 when `b` is more.
+/// js: Math.max(#0 - #1, 0)
+@inline
+priv fn less(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
+
+/// The nodes of a fragment from one index up to another.
+priv fn between(mut p: Pool, f: Fragment, from: u64, to: u64) -> Fragment {
+    if from == to { return p.empty() }
+    if from == 0 && to == f.count() { return f }
+    p.fragment([p.at(f, i) for i in from..to])
+}

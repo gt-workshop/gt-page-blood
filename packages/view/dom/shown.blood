@@ -8,11 +8,20 @@ priv struct Slot {
     at: u32
     /// What it already tells about.
     hears: Vec<view.Event.Kind> = []
+    behavior: view.Behavior = .None
+    /// Ends what its behavior has started.
+    stops: Vec<js.Fn<fn() -> ()>> = []
 }
 
 /// Something that happened to the node at `at`.
 @derive(Copy)
-priv struct Happened { at: u32, kind: view.Event.Kind, event: js.Event }
+priv struct Happened {
+    at: u32
+    kind: view.Event.Kind
+    /// What the page says about it. A behavior tells by itself, with `on`.
+    event: Option<js.Event>
+    on: bool = false
+}
 
 priv struct Shown {
     root: js.Node
@@ -33,23 +42,35 @@ priv fn named(s: Shown, name: str) -> Option<js.Node> {
 priv fn show(mut s: Shown, move next: view.Tree) {
     let old = std.mem.replace(mut s.tree, move next)
     let old_slots = std.mem.take(mut s.slots)
-    let work = Work { old: move old, old_slots: move old_slots, wants_focus: .None }
+    let work = Work { old: move old, old_slots: move old_slots }
     let end = s.tree.nodes.len().to_u32()
     let had_focus = js.focused()
     children(mut s, mut work, s.root, 0, work.old.nodes.len().to_u32(), 0, end)
-    if work.wants_focus is .Some(node) {
-        node.focus()
-    } else if had_focus is .Some(node) && node.is_connected() && !node.is_focused() {
-        // A browser takes the focus from an element that moves.
-        node.focus_still()
-    }
+    // A browser takes the focus from an element that moves.
+    if had_focus is .Some(node) && node.is_connected() && !node.is_focused() { node.focus_still() }
+    behave(s, work)
+    if work.wants_focus is .Some(node) { node.focus() }
 }
 
 priv struct Work {
     old: view.Tree
     old_slots: Vec<js.Ref<Slot>>
-    wants_focus: Option<js.Node>
+    wants_focus: Option<js.Node> = .None
+    /// The nodes whose behavior starts, the inner ones first.
+    starts: Vec<u32> = []
+    /// Those whose behavior has changed, with what it was.
+    changes: Vec<(u32, view.Behavior)> = []
 }
+
+/// Lets the nodes behave as the tree says now. A row can only be brought into sight once the dialog around it is open.
+priv fn behave(s: Shown, w: Work) {
+    for at in w.starts { if !is_last(s, at) { start_behavior(s, at) } }
+    for (at, was) in w.changes { if !is_last(s, at) { change_behavior(s, at, was) } }
+    for at in w.starts { if is_last(s, at) { start_behavior(s, at) } }
+    for (at, was) in w.changes { if is_last(s, at) { change_behavior(s, at, was) } }
+}
+
+priv fn is_last(s: Shown, at: u32) -> bool { s.tree.nodes[at.to_u64()].behavior is .Chosen(_) }
 
 priv fn alike(a: view.Node, b: view.Node) -> bool { a.tag == b.tag && a.key == b.key }
 
@@ -167,7 +188,13 @@ priv fn longest_rise(numbers: [u32]) -> Vec<bool> {
 /// Takes a node off the page with everything inside. Their listeners are told nothing, even if the page then says that
 /// one of them lost the focus.
 priv fn leave(w: Work, at: u32) {
-    for i in at..w.old.nodes[at.to_u64()].end { w.old_slots[i.to_u64()].use { mut slot => slot.at = view.NOWHERE } }
+    for i in at..w.old.nodes[at.to_u64()].end {
+        let stops = w.old_slots[i.to_u64()].use { mut slot =>
+            slot.at = view.NOWHERE
+            std.mem.take(mut slot.stops)
+        }
+        for stop in stops { stop.call() }
+    }
     if is_placed(w.old.nodes[at.to_u64()].tag) { w.old_slots[at.to_u64()].use { mut slot => slot.node.remove() } }
 }
 
@@ -184,11 +211,15 @@ priv fn create(mut s: Shown, mut w: Work, at: u32) -> js.Node {
     s.slots.push(js.Ref.of(Slot { node, at }))
     if n.tag == .Text { return node }
     if !n.class.is_empty() { node.set_attribute("class", n.class) }
-    for i in n.given_from..n.given_to { give(node, s.tree.given[i.to_u64()]) }
+    for i in n.given_from..n.given_to { give(node, n.tag, s.tree.given[i.to_u64()]) }
     listen(s, at)
     if n.raw { node.set_html(n.text) } else { children(mut s, mut w, node, 0, 0, at + 1, n.end) }
     settle(s, node, at)
     if n.focus { w.wants_focus = .Some(node) }
+    if !(n.behavior is .None) {
+        s.slots[at.to_u64()].use { mut slot => slot.behavior = n.behavior.clone() }
+        w.starts.push(at)
+    }
     node
 }
 
@@ -203,6 +234,11 @@ priv fn change(mut s: Shown, mut w: Work, was: u32, at: u32) {
         if n.text != old.text { node.set_data(n.text) }
         return
     }
+    let behaves = n.behavior != old.behavior
+    if behaves {
+        prepare_behavior(node, old.behavior, n.behavior)
+        slot.use { mut slot => slot.behavior = n.behavior.clone() }
+    }
     if n.class != old.class { if n.class.is_empty() { node.remove_attribute("class") } else { node.set_attribute("class", n.class) } }
     change_given(s, w.old, node, old, n)
     listen(s, at)
@@ -214,6 +250,7 @@ priv fn change(mut s: Shown, mut w: Work, was: u32, at: u32) {
     }
     settle(s, node, at)
     if n.focus && !old.focus { w.wants_focus = .Some(node) }
+    if behaves { w.changes.push((at, old.behavior.clone())) }
 }
 
 priv fn change_given(s: Shown, was: view.Tree, node: js.Node, old: view.Node, n: view.Node) {
@@ -224,7 +261,7 @@ priv fn change_given(s: Shown, was: view.Tree, node: js.Node, old: view.Node, n:
         let a = was.given[(old.given_from + kept).to_u64()]
         let b = s.tree.given[(n.given_from + kept).to_u64()]
         if a.name != b.name || a.property != b.property { break }
-        if a.value != b.value { give(node, b) }
+        if a.value != b.value { give(node, n.tag, b) }
         kept += 1
     }
     for i in old.given_from + kept..old.given_to {
@@ -233,7 +270,7 @@ priv fn change_given(s: Shown, was: view.Tree, node: js.Node, old: view.Node, n:
             let b = s.tree.given[j.to_u64()]
             if a.name == b.name && a.property == b.property { break true }
         } else { false }
-        if !stays { take_away(node, a) }
+        if !stays { take_away(node, n.tag, a) }
     }
     for j in n.given_from + kept..n.given_to {
         let b = s.tree.given[j.to_u64()]
@@ -241,11 +278,12 @@ priv fn change_given(s: Shown, was: view.Tree, node: js.Node, old: view.Node, n:
             let a = was.given[i.to_u64()]
             if a.name == b.name && a.property == b.property { break a.value == b.value }
         } else { false }
-        if !same { give(node, b) }
+        if !same { give(node, n.tag, b) }
     }
 }
 
-priv fn give(node: js.Node, g: view.Given) {
+priv fn give(node: js.Node, tag: view.Tag, g: view.Given) {
+    if tag == .Document { return give_page(g) }
     match g.name {
         .Style => node.set_style(g.property, g.value)
         // `settle` sets these once everything inside is there.
@@ -255,7 +293,9 @@ priv fn give(node: js.Node, g: view.Given) {
     }
 }
 
-priv fn take_away(node: js.Node, g: view.Given) {
+priv fn take_away(node: js.Node, tag: view.Tag, g: view.Given) {
+    // The page always has a title.
+    if tag == .Document { return if g.name != .Title { js.page().remove_attribute(attr_name(g.name)) } }
     match g.name {
         .Style => node.remove_style(g.property)
         .Value => node.set_value("")
@@ -264,6 +304,9 @@ priv fn take_away(node: js.Node, g: view.Given) {
         _ => node.remove_attribute(attr_name(g.name))
     }
 }
+
+/// Gives something to the page itself.
+priv fn give_page(g: view.Given) { if g.name == .Title { js.set_title(g.value) } else { js.page().set_attribute(attr_name(g.name), g.value) } }
 
 /// What a field holds is the program's to say, whatever someone typed or pressed. A `select` can only hold what is
 /// among its options.
@@ -287,6 +330,8 @@ priv fn listen(s: Shown, at: u32) {
     let slot = s.slots[at.to_u64()]
     for i in n.hears_from..n.hears_to {
         let kind = s.tree.hears[i.to_u64()]
+        // No event of the page has this name.
+        if kind == .Dismiss { continue }
         let is_new = slot.use { mut slot =>
             let is_new = !slot.hears.contains(kind)
             if is_new { slot.hears.push(kind) }
@@ -300,7 +345,7 @@ priv fn attach(slot: js.Ref<Slot>, kind: view.Event.Kind, tell: js.Fn<fn(Happene
     let node = slot.use { mut slot => slot.node }
     node.hear(event_name(kind), kind == .KeyDownFirst || kind == .FocusIn, { event =>
         let at = slot.use { mut slot => slot.at }
-        if at != view.NOWHERE { tell.send(Happened { at, kind, event }) }
+        if at != view.NOWHERE { tell.send(Happened { at, kind, event: .Some(event) }) }
     })
 }
 

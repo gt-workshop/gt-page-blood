@@ -1,0 +1,107 @@
+/// The comments on a Google Doc, which Google keeps with the file.
+namespace google
+
+/// What a person wrote in a comment or a reply.
+@derive(Eq, Show)
+pub struct Post {
+    pub id: str
+    /// Their name.
+    pub author: str
+    /// Whether it is the person who signed in.
+    pub is_mine: bool
+    pub text: str
+    /// When, as Google writes it: `2026-07-02T10:00:00.000Z`.
+    pub created: str
+}
+
+/// A comment and its replies.
+@derive(Eq, Show)
+pub struct Thread {
+    pub post: Post
+    /// The text that it is about.
+    pub quote: str
+    pub is_resolved: bool
+    pub replies: Vec<Post>
+}
+
+priv const POST_FIELDS: str = "id,author(displayName,me),content,createdTime,deleted"
+priv const THREAD_FIELDS: str = "${POST_FIELDS},quotedFileContent(value),resolved,replies(${POST_FIELDS})"
+
+/// All comments of a document.
+pub fn comments(token: Token, id: str) -> Vec<Thread> needs { host.Net, std.sys.Clock } fails { Trouble } {
+    let url = "${file_url(id)?}/comments?"
+    let found: Vec<Thread> = []
+    let query: Vec<(str, str)> = [("fields", "nextPageToken,comments($THREAD_FIELDS)"), ("pageSize", "100")]
+    let mark = ""
+    loop {
+        let page = get(token, "$url${urls.query(query)}")?
+        for entry in list_at(page, "comments") {
+            if !flag_at(entry, "deleted") && !text_at(entry, "id").is_empty() { found.push(read_thread(entry)) }
+        }
+        let next = text_at(page, "nextPageToken")
+        if next.is_empty() { return found }
+        if next == mark { fail .Unavailable }
+        query.truncate(2)
+        query.push(("pageToken", next.clone()))
+        mark = next
+    }
+}
+priv fn read_thread(v: json.Value) -> Thread {
+    Thread {
+        post: read_post(v)
+        quote: text_at(inside(v, "quotedFileContent"), "value")
+        is_resolved: flag_at(v, "resolved")
+        // Google notes that somebody resolved a comment or opened it again as a reply without text.
+        replies: [read_post(reply) for reply in list_at(v, "replies") if is_reply(reply)]
+    }
+}
+priv fn is_reply(v: json.Value) -> bool { !flag_at(v, "deleted") && !text_at(v, "id").is_empty() && !trimmed(text_at(v, "content")).is_empty() }
+priv fn read_post(v: json.Value) -> Post {
+    let author = inside(v, "author")
+    Post {
+        id: text_at(v, "id")
+        author: text_at(author, "displayName")
+        is_mine: flag_at(author, "me")
+        text: text_at(v, "content")
+        created: text_at(v, "createdTime")
+    }
+}
+
+/// Writes a comment on the whole document. It can quote a text, but Google doesn't tie it to a place there: that is what
+/// [[insert_comment]] does.
+pub fn comment(token: Token, id: str, text: str, quote: str) -> Thread needs { host.Net, std.sys.Clock } fails { Trouble } {
+    let url = "${file_url(id)?}/comments?fields=$THREAD_FIELDS"
+    let body = json.object()
+    body.put("content", json.text(filled(text.clone())?))
+    if !quote.is_empty() { body.put("quotedFileContent", object_of([("mimeType", "text/plain"), ("value", quote.clone())])) }
+    let made = send(token, .Post, url, body.done())?
+    if text_at(made, "id").is_empty() { fail .Unavailable }
+    read_thread(made)
+}
+
+pub fn reply(token: Token, id: str, thread: str, text: str) needs { host.Net, std.sys.Clock } fails { Trouble } {
+    let url = "${comment_url(id, thread, .None)?}/replies?fields=id"
+    let _ = send(token, .Post, url, object_of([("content", filled(text.clone())?)]))?
+}
+
+/// Says that a comment is done, or opens it again.
+pub fn resolve(token: Token, id: str, thread: str, is_resolved: bool) needs { host.Net, std.sys.Clock } fails { Trouble } {
+    let url = "${comment_url(id, thread, .None)?}/replies?fields=id"
+    let _ = send(token, .Post, url, object_of([("action", if is_resolved { "resolve" } else { "reopen" })]))?
+}
+
+/// Gives a comment, or one of its replies, another text.
+pub fn edit_comment(token: Token, id: str, thread: str, reply: Option<str>, text: str) needs { host.Net, std.sys.Clock } fails { Trouble } {
+    let url = "${comment_url(id, thread, reply)?}?fields=id"
+    let _ = send(token, .Patch, url, object_of([("content", filled(text.clone())?)]))?
+}
+
+/// Deletes a comment with its replies, or one of the replies.
+pub fn delete_comment(token: Token, id: str, thread: str, reply: Option<str>) needs { host.Net, std.sys.Clock } fails { Trouble } {
+    delete(token, comment_url(id, thread, reply)?)?
+}
+
+priv fn comment_url(id: str, thread: str, reply: Option<str>) -> str fails { Trouble } {
+    let url = "${file_url(id)?}/comments/${checked(thread)?}"
+    if reply is .Some(own) { "$url/replies/${checked(own)?}" } else { url }
+}

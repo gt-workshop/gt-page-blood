@@ -1,22 +1,13 @@
 // The page after many changes is the same as one that is made at once.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
+import { build } from './build.mjs';
 import { event, Node, openPage } from './page.mjs';
 
-const root = fileURLToPath(new URL('../../../..', import.meta.url));
-const dir = mkdtempSync(join(tmpdir(), 'view-dom-'));
-after(() => rmSync(dir, { recursive: true }));
-execFileSync(
-  join(root, 'tools/bloodjs/bloodjs'),
-  ['build', 'view.dom.trial', '--emit', 'js', '--fast', '-o', dir],
-  { cwd: root, stdio: ['ignore', 'ignore', 'inherit'] }
-);
+const dir = build('show');
 const trial = await import(pathToFileURL(join(dir, 'view/dom/trial.js')).href);
 
 /** Numbers that look random and are the same on every run. */
@@ -38,6 +29,7 @@ const line = (depth, tag, more = {}) => ({
   given: [],
   style: [],
   hears: [],
+  behavior: 'None',
   ...more,
 });
 
