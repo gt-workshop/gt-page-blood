@@ -8,6 +8,7 @@ import { createSecureServer } from 'node:http2';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { brotliCompressSync, constants } from 'node:zlib';
+import { get } from '../get.mjs';
 
 const TEXT = /^(?:text\/|image\/svg|application\/(?:json|javascript|wasm))/;
 /** What the host of the original keeps for good: see apps/page/vercel.json. The new version says it by itself. */
@@ -51,7 +52,7 @@ export async function openFront(url, { key, cert }) {
   const files = new Map();
   const front = { sent: [], line: undefined };
   async function load(path) {
-    const response = await fetch(url + path);
+    const response = await get(url + path);
     const body = Buffer.from(await response.arrayBuffer());
     const type = response.headers.get('content-type') ?? '';
     const isText = TEXT.test(type);
