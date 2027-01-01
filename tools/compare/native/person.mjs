@@ -73,14 +73,12 @@ const formatsOf = (content) =>
     ).map(([type, text]) => [SHORT[type] ?? type, text])
   );
 
-/** What people do that the window doesn't take notice of yet. */
-const NOT_YET = {
-  bring: 'The window has no panel for choosing a file yet',
-  compose: 'The document doesn’t hear of input methods yet',
-};
 export class NotPlayed extends Error {}
 
-/** `open` opens the window again, with what is stored by then. `keep` gets what a capture shows. `world` is around it. */
+/**
+ * `open` opens the window again, with what is stored by then, and at an address if it gets one. `keep` gets what a capture
+ * shows. `world` is around it.
+ */
 export function person({ open, keep, world }) {
   let window = open();
   let mouse = { x: -1, y: -1 };
@@ -102,17 +100,19 @@ export function person({ open, keep, world }) {
         if (at === outer) return true;
       return false;
     };
-    const look = ([itsRole, itsName, more = {}], all) => {
-      const scope = more.in ? look(more.in, all) : undefined;
-      const found = all.filter(
+    /** All that fit, in their order. What is around them can be any of several things too, unless `nth` says which. */
+    const look = ([itsRole, itsName, { in: scope, nth: which } = {}]) => {
+      const scopes = scope && look(scope);
+      const all = things.filter(
         ([node, , kind, called]) =>
           roleOf(kind) === itsRole &&
           fits(called, itsName) &&
-          (!scope || (node !== scope[0] && isIn(node, scope[0])))
+          (!scopes ||
+            scopes.some(([outer]) => node !== outer && isIn(node, outer)))
       );
-      return found[more.nth ?? 0];
+      return which === undefined ? all : all.slice(which, which + 1);
     };
-    const found = look([role, name, { in: place, nth }], things);
+    const [found] = look([role, name, { in: place, nth }]);
     if (!found) throw new Error(`There is no ${role} “${name}” in the window`);
     return { node: found[0], at: found[4] };
   }
@@ -142,11 +142,8 @@ export function person({ open, keep, world }) {
     return 'text' in target ? word(target.text, target) : target;
   };
 
-  /** Whether there is text at a place that somebody has marked. */
-  const isMarked = async (at) =>
-    (await window.ask({ marked: true })).marked.some(
-      ([x, y, w, h]) => at.x >= x && at.x <= x + w && at.y >= y && at.y <= y + h
-    );
+  /** Whether the mouse is on something that somebody has marked. */
+  const isMarked = async () => (await window.ask({ marked: true })).marked;
 
   // The system counts in 16ths. The middle of something belongs to its lower half, whatever is lost there.
   const tellMouse = (kind, button = 0) =>
@@ -261,7 +258,7 @@ export function person({ open, keep, world }) {
     async drag(from, to, { over = [], drop = true, ...options } = {}) {
       let at = await place(from);
       await move(at);
-      const takesText = await isMarked(at);
+      const takesText = await isMarked();
       await holding(options.holding, async () => {
         await tellMouse(DOWN);
         // Marked text only comes along after 150 ms.
@@ -322,6 +319,15 @@ export function person({ open, keep, world }) {
       }
       await after(options);
     },
+    async compose(...texts) {
+      const last = texts.pop();
+      for (const text of texts) {
+        await window.ask({ compose: [text, false] });
+        await pass(KEY);
+      }
+      await window.ask({ compose: [last, true] });
+      await after();
+    },
     async walk(times, { back = false, ...options } = {}) {
       for (let i = 0; i < times; i++) {
         await strike(back ? 'Shift+Tab' : 'Tab');
@@ -377,6 +383,12 @@ export function person({ open, keep, world }) {
         const { node } = await find(...wanted);
         await window.ask({ focus: node });
       },
+      /** Everything in a field makes way for a text, without a key for each letter. */
+      async fill(text) {
+        await this.focus();
+        await strike('Mod+a');
+        await window.ask({ compose: [text, true] });
+      },
       async boundingBox() {
         const [x, y, width, height] = (await find(...wanted)).at;
         return { x, y, width, height };
@@ -393,6 +405,13 @@ export function person({ open, keep, world }) {
       window = open();
       await after(options);
     },
+    /** The app only has one other address, which is its safe mode. */
+    async go(address, options) {
+      await window.close();
+      window = open(address);
+      await after(options);
+    },
+    bring: (...files) => world.bring(files),
     hold: (address) => world.outside.hold(address),
     async release(address, options) {
       world.outside.release(address, options);
@@ -415,10 +434,6 @@ export function person({ open, keep, world }) {
     close: () => window.close(),
   };
   steps.reload = steps.restart;
-  for (const [name, why] of Object.entries(NOT_YET))
-    steps[name] = () => {
-      throw new NotPlayed(why);
-    };
   return new Proxy(steps, {
     get: (target, name) =>
       name in target || typeof name === 'symbol'

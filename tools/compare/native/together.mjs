@@ -7,7 +7,6 @@
 // goes to the standard output. Fails if a part is missing, or if the program ended in the middle of a scene.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { crop } from '../picture.mjs';
 import {
   cell,
   html,
@@ -26,11 +25,8 @@ import {
 } from './results.mjs';
 
 /** How many of the most frequent differences the report names, and how many lines of each moment the page shows. */
-const MOST_KINDS = 40;
+const MOST_KINDS = 60;
 const MOST_LINES = 12;
-/** How much around a difference its pictures show, in points, and how many pixels there are to a point. */
-const AROUND = 48;
-const SCALE = 2;
 
 const [folder, page] = process.argv.slice(2);
 if (!page) {
@@ -55,11 +51,10 @@ const numbers = [
   longest(runs),
 ].filter(Boolean);
 
-/** The same difference at another place, or with other words in it, is the same kind. */
+/** The same difference at another place, and as many or as few pixels at the same thing, are the same kind. */
 const kindOf = (line) =>
   line
     .replace(/^\d+ pixels differ in [\d. -]+/, 'pixels')
-    .replaceAll(/“[^”]*”/g, '“…”')
     .replaceAll(/-?\d+(?:\.\d+)?/g, '#');
 const kinds = new Map();
 for (const one of found) {
@@ -67,21 +62,27 @@ for (const one of found) {
   const own = Map.groupBy([...places, ...pixels], kindOf);
   for (const [kind, [line]] of own) {
     const known = kinds.getOrInsertComputed(kind, () => ({
-      count: 0,
-      line,
-      one,
+      ...{ count: 0, alone: 0 },
+      ...{ line, one },
     }));
     known.count++;
+    // Without this one, the moment would look the same.
+    if (own.size === 1) known.alone++;
   }
 }
 const frequent = [...kinds.values()]
-  .toSorted((a, b) => b.count - a.count)
+  .toSorted((a, b) => b.count - a.count || b.alone - a.alone)
   .slice(0, MOST_KINDS);
 
+/** Numbers stand at the right, and words at the left. */
 const inMarkdown = ([head, ...rows]) =>
-  [head, head.map((_, i) => (i ? '---:' : '---')), ...rows].map(
-    (row) => `| ${row.map((one) => cell(String(one))).join(' | ')} |`
-  );
+  [
+    head,
+    head.map((_, i) =>
+      rows.some((row) => typeof row[i] === 'number') ? '---:' : '---'
+    ),
+    ...rows,
+  ].map((row) => `| ${row.map((one) => cell(String(one))).join(' | ')} |`);
 const inHtml = ([head, ...rows]) =>
   `<table><tr>${head.map((one) => `<th>${html(one)}</th>`).join('')}</tr>${rows
     .map(
@@ -101,10 +102,10 @@ const tables = [
   {
     about: 'What differs most often, with an example',
     table: [
-      ['What', 'Moments', 'For example in'],
-      ...frequent.map(({ count, line, one }) => [
+      ['What', 'Moments', 'Only this', 'For example in'],
+      ...frequent.map(({ count, alone, line, one }) => [
         shorten(line),
-        count,
+        ...[count, alone || ''],
         title(one),
       ]),
     ],
@@ -141,22 +142,6 @@ console.log(
   ].join('\n')
 );
 
-/** The part of a picture in which something differs, with a little around it. */
-function part({ areas }) {
-  const sides = areas.map(({ rect: [x, y, w, h] }) => [x, y, x + w, y + h]);
-  const [left, top] = [0, 1].map((i) =>
-    Math.min(...sides.map((one) => one[i]))
-  );
-  const [right, bottom] = [2, 3].map((i) =>
-    Math.max(...sides.map((one) => one[i]))
-  );
-  return {
-    x: (left - AROUND) * SCALE,
-    y: (top - AROUND) * SCALE,
-    width: (right - left + 2 * AROUND) * SCALE,
-    height: (bottom - top + 2 * AROUND) * SCALE,
-  };
-}
 const size = ({ areas }) => areas.reduce((all, { count }) => all + count, 0);
 // The page has no room for the pictures of all moments, so the clearest of each group come first, then the next ones.
 const ranked = [...Map.groupBy(found, ({ group }) => group).values()].flatMap(
@@ -199,7 +184,7 @@ writePage(page, {
         pictures: Object.fromEntries(
           Object.entries(names).map(([kind, name]) => [
             name,
-            () => crop(readFileSync(`${one.file}.${kind}.png`), part(one)),
+            () => readFileSync(`${one.file}.${kind}.part.png`),
           ])
         ),
       };

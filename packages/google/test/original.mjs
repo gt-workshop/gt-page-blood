@@ -23,6 +23,7 @@ import { createRoot } from 'react-dom/client';
 import * as react from 'react';
 import * as state from 'prosemirror-state';
 import * as history from 'prosemirror-history';
+import { autoLink } from '../editor/autolink';
 import * as linked from '../editor/linked';
 import { schema } from '../editor/schema';
 import { UserError } from '../editor/locale';
@@ -37,7 +38,7 @@ import { GoogleConnection, GoogleDialogs } from './GoogleConnection';
 import { GoogleActions, GoogleDiscardDialog, GoogleFeedback, GoogleMenu, GoogleTabs } from './GoogleDocs';
 import { useDocumentLinks } from './useDocumentLinks';
 import { useGoogleDocs } from './useGoogleDocs';
-export { driveErrors, GoogleClient, history, libraryErrors, linked, localDocuments, react, schema, state, UserError };
+export { autoLink, driveErrors, GoogleClient, history, libraryErrors, linked, localDocuments, react, schema, state, UserError };
 
 const local = { id: 'local' };
 function Screens({ integration, page }) {
