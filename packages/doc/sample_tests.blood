@@ -1,0 +1,101 @@
+/// Documents for tests, written as `p(one<a> em(two){br}) ul(li(p(three)))`.
+namespace doc
+
+/// A document and the positions that are noted in it with `<a>`.
+struct Sample { doc: Node, tags: Map<str, u64> }
+fn Sample.at(s: Sample, tag: str) -> u64 { s.tags.lookup(tag) ?? 0 }
+
+priv struct Reader { text: str, at: u64 = 0, pos: u64 = 0, tags: Map<str, u64> = Map.new() }
+
+/// Reads a document. A name before a parenthesis is a node or a mark, and one in braces is a leaf.
+priv fn sample(mut p: Pool, text: str) -> Sample {
+    let r = Reader { text: text.clone() }
+    let nodes = read_nodes(mut p, mut r, true, p.no_marks())
+    Sample { doc: p.node(.Doc(.Page), move nodes), tags: r.tags }
+}
+priv fn read_nodes(mut p: Pool, mut r: Reader, in_block: bool, marks: Marks) -> Vec<Node> {
+    let out: Vec<Node> = []
+    let text = ""
+    loop {
+        let c = chars.at(r.text, r.at)
+        let word = chars.skip(r.text, r.at, { c => chars.is_letter(c) || chars.is_digit(c) })
+        let opens = word > r.at && chars.at(r.text, word) == '('
+        if !text.is_empty() && (opens || c == ')' || c == '<' || c == '{' || c == chars.END) {
+            out.push(p.text_node(text, marks))
+            text = ""
+        }
+        if c == ')' || c == chars.END { return out }
+        if opens {
+            let name = r.text[r.at..word].clone()
+            r.at = word + 1
+            if sample_mark(name) is .Some(mark) {
+                out.append_move(move read_nodes(mut p, mut r, false, p.add_mark(marks, mark)))
+            } else {
+                let kind = sample_kind(name)
+                r.pos += 1
+                let children = read_nodes(mut p, mut r, !kind.r#type().has_inline_content(), p.no_marks())
+                r.pos += 1
+                out.push(p.with_marks(p.node(move kind, move children), marks))
+            }
+            r.at += 1
+        } else if c == '<' || c == '{' {
+            let end = chars.skip(r.text, r.at, { c => c != '>' && c != '}' })
+            let name = r.text[r.at + 1..end].clone()
+            r.at = end + 1
+            if c == '<' { r.tags.insert(name, r.pos) } else {
+                out.push(p.with_marks(p.node(sample_kind(name), []), marks))
+                r.pos += 1
+            }
+        } else {
+            let next = std.num.max(word, r.at + chars.width(c))
+            if !in_block || !chars.is_space(c) {
+                text.push(r.text[r.at..next])
+                r.pos += next - r.at
+            }
+            r.at = next
+        }
+    }
+}
+priv fn sample_mark(name: str) -> Option<Mark> {
+    .Some(match name {
+        "em" => .Em
+        "strong" => .Strong
+        "code" => .Code
+        "a" => .Link { href: "https://a.b", title: .None }
+        "small" => .FontSize(8.0)
+        "c1" => .GoogleComment("1")
+        "c2" => .GoogleComment("2")
+        _ => return .None
+    })
+}
+priv fn sample_kind(name: str) -> Kind {
+    match name {
+        "p" => .Paragraph
+        "h1" => .Heading(1)
+        "h2" => .Heading(2)
+        "bq" => .Blockquote
+        "ul" => .BulletList
+        "ol" => .OrderedList(1.0)
+        "li" => .ListItem
+        "pre" => .CodeBlock("")
+        "mdx" => .MdxBlock(false)
+        "box" => .MdxComponent(Element { name: "Box", open: "<Box>", close: "</Box>" })
+        "span" => .MdxSpan(Element { name: "b", open: "<b>", close: "</b>" })
+        "title" => .Title
+        "table" => .GoogleTable
+        "tr" => .GoogleRow
+        "td" => .GoogleCell { colspan: 1.0, rowspan: 1.0 }
+        "hr" => .HorizontalRule
+        "br" => .HardBreak
+        "img" => .Image { src: "a.png", alt: .None, title: .None }
+        "object" => .GoogleObject { id: "", label: "" }
+        _ => .Text
+    }
+}
+
+test "a sample is read as it is written" {
+    let p = Pool.new()
+    let s = sample(mut p, "p(one <a>em(two){br}<b>) ul(li(p(a){hr}) li(p()))<c>")
+    assert(p.show(s.doc) == "doc(paragraph(\"one \", em(\"two\"), hard_break), bullet_list(list_item(paragraph(\"a\"), horizontal_rule), list_item(paragraph)))")
+    assert(s.at("a") == 5 && s.at("b") == 9 && s.at("c") == p.content(s.doc).size())
+}

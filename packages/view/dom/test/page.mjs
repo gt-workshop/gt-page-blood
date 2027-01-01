@@ -26,6 +26,9 @@ class Node extends EventTarget {
     this.tag = tag;
     this.data = data;
   }
+  get localName() {
+    return this.tag;
+  }
   get firstChild() {
     return this.children[0] ?? null;
   }

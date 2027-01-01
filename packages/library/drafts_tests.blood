@@ -1,0 +1,122 @@
+namespace library
+
+priv fn value(text: str) -> json.Value { json.parse(text) ?? json.null() }
+/// A document whose blocks are pairs of a type and a text.
+priv fn draft(title: str, blocks: [(str, str)]) -> Document {
+    Document { id: "1", title: title.clone(), content: page_of([block(t, text) for (t, text) in blocks]), created_at: 1.0, updated_at: 2.0 }
+}
+priv fn named(title: str, content: json.Value) -> str { Entry.of(Document { id: "1", title: title.clone(), content: content.clone(), created_at: 1.0, updated_at: 1.0 }).name }
+
+test "a new document is an empty paragraph without a name" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live } {
+        let (first, second) = (blank_document(), blank_document())
+        assert first.id != second.id && first.id.len() == 36
+        let entry = Entry.of(move first)
+        assert entry.is_blank && entry.name == "Untitled" && entry.format is .None
+        assert !(Entry.of(new_document("Draft", blank_page())).is_blank)
+    }
+}
+
+test "a name follows the text until someone gives one" {
+    assert named("", blank_page()) == "Untitled"
+    assert named("", page_of([block("paragraph", "A walk")])) == "A walk"
+    let longer = page_of([block("paragraph", "  A   walk through the woods in winter")])
+    assert named("", longer) == "A walk through the woods in"
+    assert named("A walk", longer) == "A walk"
+    assert named("  ", longer) == "A walk through the woods in"
+}
+
+test "a name is the first line that says something, across marks and nested blocks" {
+    let content = value(r#"{"type":"doc","content":[{"type":"paragraph"},{"type":"bullet_list","content":[{"type":"list_item","content":[{"type":"paragraph","content":[
+        {"type":"text","text":"Sun"},{"type":"text","marks":[{"type":"strong"}],"text":"rise"},{"type":"text","text":" 🌄"},{"type":"hard_break"},{"type":"text","text":"Later that day"}
+    ]}]}]}]}"#)
+    assert named("", content) == "Sunrise 🌄"
+}
+
+test "a long name ends after a word or a character" {
+    let start = std.text.repeat("a", 79)
+    for line in ["$start lake", "$start👩‍🚀"] {
+        let content = page_of([block("paragraph", line)])
+        assert named("", content) == start
+        assert named(line, content) == line
+    }
+}
+
+test "the first title that says something wins over a heading" {
+    let heading = "What we found on the way home"
+    let title = "A field guide to the northern lakes"
+    let blocks: Vec<json.Value> = [block("heading", heading)]
+    assert named("", page_of(blocks.clone())) == heading
+    blocks.push(block("title", ""))
+    blocks.push(block("title", title))
+    blocks.push(block("title", "Another title"))
+    assert named("", page_of(blocks.clone())) == title
+    assert named(" Notes ", page_of(move blocks)) == "Notes"
+}
+
+test "old drafts keep the title that was outside of the text, once" {
+    let content = json.encode(page_of([block("paragraph", "Opening.")]))
+    let old = read_document(value("{\"id\":\"draft\",\"title\":\"Café 🌲\",\"content\":$content,\"createdAt\":1,\"updatedAt\":2}"))?
+    assert old.id == "draft" && old.updated_at == 2.0 && old.format_version == 4
+    assert plain_text(old.content) == "Café 🌲\n\nOpening."
+    assert json.encode(read_document(Document.to_json(old))?) == json.encode(old)
+    let renamed = Document { title: "Revision", ..old }
+    assert plain_text(read_document(Document.to_json(renamed))?.content) == "Café 🌲\n\nOpening."
+}
+
+test "drafts of every version open, and nothing else does" {
+    for form in ["2", "3", "4"] {
+        let d = read_document(value("{\"id\":\"1\",\"title\":\"Guide\",\"formatVersion\":$form,\"content\":{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\"}]}}"))?
+        assert d.title == "Guide" && plain_text(d.content) == ""
+    }
+    let bad = [
+        r#"{"title":42,"content":{"type":"doc","content":[{"type":"paragraph"}]}}"#
+        r#"{"title":"","formatVersion":99,"content":{"type":"doc","content":[{"type":"paragraph"}]}}"#
+        r#"{"title":"","formatVersion":1,"content":{"type":"doc","content":[{"type":"paragraph"}]}}"#
+        r#"{"title":"","formatVersion":4,"content":{"type":"paragraph"}}"#
+        r#"{"title":"","formatVersion":4,"content":{"type":"doc","content":[]}}"#
+        r#"{"title":"","formatVersion":4}"#
+        "null"
+    ]
+    for text in bad { assert (try read_document(value(text))) is .Err }
+}
+
+test "a part that can't be read doesn't keep a document from opening" {
+    let d = read_document(value(r#"{"id":"1","title":"","formatVersion":4,"importFormat":"rtf","githubTarget":7,"content":{"type":"doc","content":[{"type":"paragraph"}]}}"#))?
+    assert d.import_format is .None && d.github_target is .None
+}
+
+priv fn format_with(format: Option<Format>, url: Option<str>, content: str) -> Option<Format> {
+    let d = draft("", [])
+    d.import_format = format
+    d.github_url = url.clone()
+    d.content = value(content)
+    Entry.of(move d).format
+}
+
+test "the format is that of the file, except for JSX in Markdown" {
+    let plain = r#"{"type":"doc","content":[{"type":"paragraph"}]}"#
+    let old = r#"{"type":"doc","attrs":{"format":"mdx"},"content":[{"type":"paragraph"}]}"#
+    assert format_with(.Some(.Md), .None, plain) == .Some(.Md)
+    assert format_with(.Some(.Txt), .None, plain) == .Some(.Txt)
+    assert format_with(.None, .None, plain) is .None
+    assert format_with(.None, .None, old) == .Some(.Mdx)
+    assert format_with(.Some(.Txt), .None, old) == .Some(.Mdx)
+    assert format_with(.None, .Some("https://github.com/a/b/blob/main/README.md"), old) == .Some(.Md)
+    assert format_with(.Some(.Md), .Some("https://github.com/a/b/blob/main/a.mdx"), plain) == .Some(.Mdx)
+    for (name, open, expected) in [("details", "<details>", Format.Md), ("div", "<div style={{}}>", Format.Mdx), ("", "<>", Format.Mdx), ("Card", "<Card>", Format.Mdx)] {
+        let content = "{\"type\":\"doc\",\"content\":[{\"type\":\"list\",\"content\":[{\"type\":\"mdx_component\",\"attrs\":{\"name\":\"$name\",\"open\":\"$open\"}}]}]}"
+        assert format_with(.Some(.Md), .None, content) == .Some(expected)
+    }
+}
+
+test "only an untouched document is blank" {
+    let blank = draft("", [("paragraph", "")])
+    assert Entry.of(blank.clone()).is_blank
+    assert !(Entry.of(Document { title: "Notes", ..blank.clone() }).is_blank)
+    assert !(Entry.of(Document { import_format: .Some(.Md), ..blank.clone() }).is_blank)
+    assert !(Entry.of(Document { markdown_url: .Some("https://example.com/a.md"), ..blank.clone() }).is_blank)
+    assert !(Entry.of(Document { content: value(r#"{"type":"doc","attrs":{"format":"mdx"},"content":[{"type":"paragraph"}]}"#), ..blank }).is_blank)
+    assert !(Entry.of(draft("", [("paragraph", ""), ("paragraph", "")])).is_blank)
+    assert !(Entry.of(draft("", [("horizontal_rule", "")])).is_blank)
+}

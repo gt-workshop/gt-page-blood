@@ -1,0 +1,62 @@
+/// Makes the elements of a page behave as the tree says, with what a browser has for that.
+namespace view.dom
+
+/// A node that behaves in some way, for what listens to the page because of that.
+@derive(Copy)
+priv struct Own {
+    node: js.Node
+    slot: js.Ref<Slot>
+    /// Hears what happens to the nodes.
+    tell: js.Fn<fn(Happened) -> ()>
+}
+
+/// Tells the program that this wants to close. `back` says whether the focus should go back to where it was.
+priv fn dismiss(o: Own, back: bool) {
+    let at = o.slot.use { mut slot => slot.at }
+    if at != view.NOWHERE { o.tell.send(Happened { at, kind: .Dismiss, event: .None, on: back }) }
+}
+
+/// Runs `stop` when the behavior ends, or when the node goes.
+priv fn keep(o: Own, stop: js.Fn<fn() -> ()>) { o.slot.use { mut slot => slot.stops.push(stop) } }
+
+/// Hears of something anywhere on the page until the behavior ends.
+priv fn watch(o: Own, place: js.Node, name: str, first: bool, f: (js.Event) -> ()) { keep(o, place.listen(name, first, f)) }
+
+/// Ends what the behavior has started.
+priv fn end_behavior(o: Own) { for stop in o.slot.use({ mut slot => std.mem.take(mut slot.stops) }) { stop.call() } }
+
+priv fn own_at(s: Shown, at: u32) -> Own { .{ node: node_at(s, at), slot: s.slots[at.to_u64()], tell: s.tell } }
+
+/// Starts the behavior of a node. Everything around it and inside is on the page by now.
+priv fn start_behavior(s: Shown, at: u32) {
+    let own = own_at(s, at)
+    match s.tree.nodes[at.to_u64()].behavior {
+        .None => ()
+        .Dialog(d) => start_dialog(own, d)
+        .Dropdown(d) => if d.open { open_dropdown(own, d) }
+        .Floating(f) => open_floating(own, f)
+        .Below { item } => open_below(own, item)
+        .Chosen(_) => show_chosen(own.node)
+    }
+}
+
+/// Changes the behavior of a node from what it was, once the page shows everything else that has changed.
+priv fn change_behavior(s: Shown, at: u32, was: view.Behavior) {
+    let own = own_at(s, at)
+    match s.tree.nodes[at.to_u64()].behavior {
+        .None => end_behavior(own)
+        .Dialog(d) => if was is .Dialog(before) { change_dialog(own, before, d) } else { start_dialog(own, d) }
+        .Dropdown(d) => if d.open { open_dropdown(own, d) } else { end_behavior(own) }
+        .Floating(f) => place_floating(own.node, f)
+        .Below { item } => show_item(own.node, item)
+        .Chosen(_) => show_chosen(own.node)
+    }
+}
+
+/// What has to be done before the page changes.
+priv fn prepare_behavior(node: js.Node, was: view.Behavior, next: view.Behavior) {
+    if was is .Dialog(before) && next is .Dialog(d) && d.asking && !before.asking { hold(node, d) }
+}
+
+/// Brings the row that is chosen into the middle of a list.
+priv fn show_chosen(list: js.Node) { if list.find("label:has(:checked)") is .Some(row) { row.scroll_to("center") } }

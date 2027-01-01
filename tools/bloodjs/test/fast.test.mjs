@@ -179,3 +179,27 @@ test('a check for something missing reads forwards', async () => {
 pub fn has_name(name: str, tags: Vec<u32>) -> bool { !name.is_empty() && !tags.is_empty() }`);
   assert.match(text, /\(name !== ""\) && \(tags\.length > 0\)/);
 });
+
+test('a value from branches inside branches is never lost', async () => {
+  const { checked, fast } = await build(`
+fn add(mut out: Vec<u64>) -> u64 { out.push(1); out.len() }
+pub fn f(size: u64, depth: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let pos: u64 = size
+    loop {
+        let next: u64 = if pos > 5 && depth < 80 {
+            let r: u64 = add(mut out)
+            if r != 4 { out.push(2) }
+            r
+        } else {
+            if pos > 4 { out.push(5); pos + 2 } else { add(mut out) }
+        }
+        out.push(next)
+        pos = next
+        if pos >= size { break }
+    }
+    out
+}`);
+  for (const { f } of [checked, fast])
+    assert.deepEqual(f(8, 1), [1, 2, 1, 1, 4, 1, 6, 1, 2, 8]);
+});
