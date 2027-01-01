@@ -59,4 +59,13 @@ For gt.page and the docs, the original has to run, as [compare.ts](compare.ts) s
 
 ## Deploying
 
-[vercel.json](vercel.json) is for both sites. The project of the docs sets `GT_PAGE_SITE=docs`. The first build makes our compiler, which takes minutes, and Vercel keeps it for the next ones.
+Each site is a project of its own on Vercel, and both take this folder. [vercel.json](vercel.json) has the commands and [package.json](package.json) the version of Node, so a project only needs these settings:
+
+- **Root Directory:** `apps/web`, where the old sites had `apps/page` and `apps/docs`. Vercel includes the files outside of it unless somebody has turned that off.
+- **Build machine:** any. The smallest has enough memory.
+- **Environment Variables of gt.page:** the same as before, as in [.env.example](../page/.env.example).
+- **Environment Variables of the docs:** `GT_PAGE_SITE=docs`, which is new. “Enable access to System Environment Variables” has to be on, because the docs learn their address from it.
+
+The first build makes our compiler and takes about a quarter of an hour on the smallest machine, of the 45 minutes that Vercel allows. Vercel keeps that for a month, and the next builds take one to three minutes. [A workflow](../../.github/workflows/vercel.yml) builds both sites as Vercel does every week, because Vercel's image and its program change without us.
+
+**The day of the change.** New settings count from the next deployment on, and what is online stays until one has succeeded. So change both projects, look at the preview of a branch, and then merge. Visitors keep their documents and settings: the address is the same, and so are the databases in IndexedDB and the names in `localStorage`. The old version can read what the new one has saved, should you have to go back. A page that was open all the time goes on saving, and asks for a reload once it needs a part that only the old site had.
