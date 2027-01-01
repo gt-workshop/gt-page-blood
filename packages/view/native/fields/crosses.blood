@@ -1,0 +1,74 @@
+/// The cross at the end of a search field, as Chrome has one: a click there empties the field, and so does Escape. It always
+/// takes room from the text, but can only be seen while there is something to empty and the field has the mouse or the focus.
+namespace view.native
+
+/// The room between the text and the cross, and behind it.
+priv const BEFORE: f64 = 1.0
+priv const BEHIND: f64 = 3.0
+
+priv fn is_search(t: view.Tree, node: u32) -> bool { t.nodes[node.to_u64()].tag is .Input && t.attr(node, .Type) == .Some("search") }
+
+/// The part of the room in a field that is for its text.
+fn text_room(t: view.Tree, node: u32, s: styles.Style, room: paint.Rect, scale: f64) -> paint.Rect {
+    if !is_search(t, node) { return room }
+    paint.between(room.x, room.y, cross_in(room, s, scale).x - BEFORE, room.bottom())
+}
+/// Where the cross is in the room of a search field. Larger letters have a larger one, but it has whole pixels and never more
+/// than 21 of them, however many of these a point has.
+priv fn cross_in(room: paint.Rect, s: styles.Style, scale: f64) -> paint.Rect {
+    let size = (std.num.clamp(9.0 * s.letters.size * scale / 13.0, 5.0, 21.0) + 0.5).floor() / scale
+    paint.rect(room.right() - BEHIND - size, room.y + (room.h - size) / 2.0, size, size)
+}
+
+/// Whether a field has a cross that would take something away.
+priv fn Screen.can_empty(s: Screen, element: u32) -> bool {
+    let node = s.elements.node(element)
+    if node == view.NOWHERE || !is_search(s.tree, node) || s.is_disabled(node) { return false }
+    s.field(element) is .Some(f) && !f.rules.is_fixed && !f.text.is_empty()
+}
+/// Whether the mouse is on the cross of a field.
+fn Screen.is_on_cross(s: Screen, element: u32) -> bool { s.has_cross_at(element, s.mouse.x, s.mouse.y) }
+/// Whether it was there too when its button was pressed.
+priv fn Screen.presses_cross(s: Screen, element: u32) -> bool {
+    s.is_on_cross(element) && s.has_cross_at(element, s.mouse.clicked_x, s.mouse.clicked_y)
+}
+priv fn Screen.has_cross_at(s: Screen, element: u32, x: f64, y: f64) -> bool {
+    if !s.can_empty(element) { return false }
+    let p = s.layout.plan()
+    let i = p.box_of(s.elements.node(element))
+    i != view.NOWHERE && cross_in(p.room(s.looks, i), p.style(s.looks, i), s.window.scale).holds(x, y)
+}
+
+/// A click in a field, which empties it on the cross.
+fn Screen.click_cross(mut s: Screen, element: u32) needs { lines.Measure } { if s.presses_cross(element) { let _ = s.empty(element) } }
+/// Empties a search field. False when there is nothing in it. As in Chrome, nobody can undo that.
+fn Screen.empty(mut s: Screen, element: u32) -> bool needs { lines.Measure } {
+    if !s.can_empty(element) { return false }
+    s.change_field(element) { mut f => f.set("") }
+    true
+}
+
+/// A cross that can be seen now.
+struct Cross { node: u32, is_pressed: bool }
+fn Screen.crosses(s: Screen) -> Vec<Cross> {
+    let (fields, is_down): (Vec<u32>, bool) = ([s.focus.at, s.mouse.hover], s.mouse.button == .Some(0))
+    fields.dedup()
+    [Cross { node: s.elements.node(at), is_pressed: is_down && s.presses_cross(at) } for at in fields if s.can_empty(at)]
+}
+
+/// Paints it in the room of its field. On a light page it is blue and gets darker to its bottom, and on a dark one white.
+fn Cross.paint(k: Cross, mut c: paint.Canvas, room: paint.Rect, s: styles.Style, scale: f64) {
+    let (top, middle, bottom) = match (s.ink.is_dark, k.is_pressed) {
+        (false, false) => ("#407cbf", "#3c65aa", "#1d3a66")
+        (false, true) => ("#34649e", "#30518a", "#172e52")
+        (true, false) => ("#fff", "#fff", "#fff")
+        (true, true) => ("#f8f8f8", "#f8f8f8", "#f8f8f8")
+    }
+    let stops = "<stop offset=\"0\" stop-color=\"$top\"/><stop offset=\".4\" stop-color=\"$middle\"/><stop offset=\"1\" stop-color=\"$bottom\"/>"
+    let picture = c.pictures.drawing(paint.Drawing {
+        grid: "0 0 100 100"
+        with: " stroke=\"url(#down)\" stroke-width=\"22\""
+        shapes: "<linearGradient id=\"down\" gradientUnits=\"userSpaceOnUse\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"100\">$stops</linearGradient><path d=\"M10 10L91 90M91 10L10 90\"/>"
+    })
+    c.add(.Picture(paint.Picture { at: cross_in(room, s, scale).snapped(scale), picture }))
+}
