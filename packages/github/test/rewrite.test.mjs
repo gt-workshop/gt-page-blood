@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { globSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parseMarkdown } from '../../../apps/page/src/editor/markdown.ts';
 import { UserError } from '../../../apps/page/src/editor/locale.ts';
@@ -35,6 +35,9 @@ fn written(move content: json.Value, path: str, original: Option<str>) -> str ne
   { onlyFast: true }
 );
 console.log(`seed ${seed}`);
+// Both write a whole file anew when they need more than a tenth of a second to find what changed, as can happen on a busy
+// computer. Ours has a clock here that stands still, so the original gets one too.
+mock.timers.enable({ apis: ['Date'] });
 
 const FORMATS = ['md', 'mdx'];
 /** What ours says when a file can't be read. The original has the reader's own error then. */
