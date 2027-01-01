@@ -1,39 +1,77 @@
-/// How much of each block is marked as selected. Every letter is 8 points wide here, as the mark for the end of a line is, and
-/// every line 20 high.
+/// Tests of what is shown as selected. Every letter is 8 points wide here, as the mark for the end of a line is, and every line
+/// 20 high.
 namespace doc.native.paper
 
 /// How wide the mark is in each of these paragraphs when somebody has selected from the first one to the start of the last one,
 /// or to its end.
-priv fn marked(texts: Vec<str>, to_end: bool) -> Vec<f64> needs { lines.Measure } {
+priv fn marked(texts: Vec<str>, to_end: bool) -> Vec<f64> needs { lines.Measure } fails { styles.Refused } {
     let p = doc.Pool.new()
-    let blocks: Vec<doc.Node> = []
-    for text in texts { blocks.push(if text == "" { p.node(.Paragraph, []) } else { p.node(.Paragraph, [p.words(text)]) }) }
-    let page = p.node(.Doc { format: .Page }, move blocks)
-    // Behind the last text come the end of its paragraph and that of the document, which starts with one more.
-    let end = p.size(page) - 3 - (if to_end { 0 } else { texts[texts.len() - 1].len() })
-    let css = "p { margin: 0 } .room { font-size: 16px; line-height: 20px }"
-    let looks = styles.Page.new(styles.read([styles.File { name: "a.css", text: css }]) ?? return [])
-    let window = styles.Window { width: 400.0, height: 300.0, scale: 2.0 }
-    let (room, scene, families) = (elements_of_paper("room"), styles.Scene.new(), layout.Families { names: ["Even"] })
-    looks.show(mut scene, room.tree, .{}, window)
-    let s = Paper.new(p, What { doc: page })
-    let outer = Outer { scene, tree: room.tree, node: room.inside }
-    let _ = s.fit(mut looks, Around { pool: p, families, window }, outer, 400.0, EVERYWHERE, [])
-    let (c, seen) = (paint.Canvas.new(), paint.rect(0.0, 0.0, 400.0, 300.0))
-    s.paint(mut c, looks, Sight { x: 0.0, y: 0.0, seen, scale: 2.0, selected: .Some((1, end)), wrong: spelling.Marks {} })
+    let (blocks, end): (Vec<doc.Node>, u64) = ([], 0)
+    for text in texts {
+        let one = if text == "" { p.node(.Paragraph, []) } else { words(mut p, text) }
+        end += p.size(one)
+        blocks.push(one)
+    }
+    end -= 1 + (if to_end { 0 } else { texts[texts.len() - 1].len() })
     let out: Vec<f64> = [0.0 for _ in texts]
-    for m in c.marks { if m is .Fill(f) { out[(f.at.y / 20.0).to_u64()] += f.at.w } }
+    for m in canvas_of("", mut p, move blocks, .None, .Some((1, end)))?.marks { if m is .Fill(f) { out[(f.at.y / 20.0).to_u64()] += f.at.w } }
     out
+}
+/// What is shown as selected: the number of each line, where it starts there, and how wide it is.
+priv fn selected_of(
+    mut p: doc.Pool, move blocks: Vec<doc.Node>, from: u64, to: u64, is_followed: bool = false
+) -> str needs { lines.Measure } fails { styles.Refused } {
+    let c = canvas_of("", mut p, move blocks, .None, .Some((from, to)), is_followed)?
+    std.text.join(["${(f.at.y / 20.0).to_u64() + 1}: ${f.at.x}, ${f.at.w}" for m in c.marks if m is .Fill(f)], "; ")
 }
 
 test "an empty line is marked when the selection goes on after it, and the end of a text only if something after it is selected" {
     provide { lines.Measure.Even } {
-        assert marked(["", "", ""], false) == [8.0, 8.0, 0.0]
-        assert marked(["a", "", "b"], false) == [16.0, 8.0, 0.0]
-        assert marked(["a", "b", ""], false) == [16.0, 8.0, 0.0]
-        assert marked(["a", "b"], false) == [8.0, 0.0]
-        assert marked(["", "b"], false) == [8.0, 0.0]
-        assert marked(["a", "", "b"], true) == [16.0, 8.0, 8.0]
-        assert marked(["", "b"], true) == [8.0, 8.0]
+        assert marked(["", "", ""], false)? == [8.0, 8.0, 0.0]
+        assert marked(["a", "", "b"], false)? == [16.0, 8.0, 0.0]
+        assert marked(["a", "b", ""], false)? == [16.0, 8.0, 0.0]
+        assert marked(["a", "b"], false)? == [8.0, 0.0]
+        assert marked(["", "b"], false)? == [8.0, 0.0]
+        assert marked(["a", "", "b"], true)? == [16.0, 8.0, 8.0]
+        assert marked(["", "b"], true)? == [8.0, 8.0]
+    }
+}
+test "a text that is selected goes on with a space if something after it is selected too" {
+    provide { lines.Measure.Even } {
+        let p = doc.Pool.new()
+        let (a, b) = (words(mut p, "abc"), words(mut p, "def"))
+        assert selected_of(mut p, [a, b], 2, 7)? == "1: 8.0, 24.0; 2: 0.0, 8.0"
+        // The cursor at the start of the next text has nothing of that.
+        assert selected_of(mut p, [a, b], 2, 6)? == "1: 8.0, 16.0"
+        assert selected_of(mut p, [a, b], 4, 7)? == "2: 0.0, 8.0"
+        // The controls of a component are before its text.
+        let card = p.node(.MdxComponent(named("Card")), [b])
+        assert selected_of(mut p, [a, card], 2, 7)? == "1: 8.0, 24.0"
+    }
+}
+test "the controls of a component in a line have no color over them if they are selected with the text around them" {
+    provide { lines.Measure.Even } {
+        let p = doc.Pool.new()
+        // `a `, a component with `xy`, and ` z`.
+        let text = line(mut p, "b", "xy")
+        assert selected_of(mut p, [text], 1, 9)? == "1: 0.0, 16.0; 1: 46.0, 16.0; 1: 62.0, 16.0"
+    }
+}
+test "the break behind an empty text is selected with the end of its block" {
+    provide { lines.Measure.Even } {
+        let p = doc.Pool.new()
+        let (a, empty, b) = (words(mut p, "abc"), p.node(.Paragraph, []), words(mut p, "def"))
+        let broken = p.node(.Paragraph, [say(mut p, "abc"), p.node(.HardBreak, [])])
+        assert selected_of(mut p, [empty, b], 1, 3)? == "1: 0.0, 8.0"
+        assert selected_of(mut p, [a, empty], 2, 6)? == "1: 8.0, 16.0"
+        // A break that is between two lines is always selected with its place.
+        assert selected_of(mut p, [broken, b], 2, 5)? == "1: 8.0, 16.0; 1: 24.0, 8.0"
+        assert selected_of(mut p, [broken, b], 2, 7)? == "1: 8.0, 16.0; 1: 24.0, 8.0; 2: 0.0, 8.0"
+        assert selected_of(mut p, [broken, b], 5, 7)? == "2: 0.0, 8.0"
+        // The last thing on the page has none, even if everything is selected. Notes beside the document come after it.
+        assert selected_of(mut p, [empty, a, empty], 0, 9)? == "1: 0.0, 8.0; 2: 0.0, 32.0"
+        assert selected_of(mut p, [empty, a, empty], 0, 9, true)? == "1: 0.0, 8.0; 2: 0.0, 32.0; 3: 0.0, 8.0"
+        // A rule is painted too, over the whole width.
+        assert selected_of(mut p, [empty, p.node(.HorizontalRule, [])], 0, 3)? == "1: 0.0, 8.0; 2: 0.0, 400.0"
     }
 }
