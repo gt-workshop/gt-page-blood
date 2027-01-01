@@ -1,0 +1,58 @@
+/// LevelDB's logs: what was written last, in the order in which it was written.
+namespace library.native.electron
+
+/// A log is made of pieces of this size. A record that doesn't fit into the rest of one goes on in the next.
+priv const PIECE: u64 = 32768
+/// What is before each part of a record: a checksum, how long it is, and whether the record begins or ends here.
+priv const HEAD: u64 = 7
+
+/// The records of a log. One that broke off, because the app was stopped while it wrote, never counted.
+fn records(data: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    // A record that goes on in the next part, and whether there is one.
+    let (open, is_open) = (Vec.new<u8>(), false)
+    let at: u64 = 0
+    while at + HEAD <= data.len() {
+        let end = part_end(data, at) ?? {
+            // After a mistake, nobody knows where the next part is before the next piece.
+            is_open = false
+            at += PIECE - at % PIECE
+            continue
+        }
+        let (kind, part) = (data[at + 6], data[at + HEAD..end])
+        if kind == WHOLE || kind == FIRST {
+            open = part.to_vec()
+            is_open = true
+        } else if is_open { open.push_bytes(part) }
+        if is_open && (kind == WHOLE || kind == LAST) {
+            out.push(std.mem.take(mut open))
+            is_open = false
+        }
+        at = end
+    }
+    out
+}
+/// The kinds of parts. There is one more, for what is in the middle.
+priv const WHOLE: u8 = 1
+priv const FIRST: u8 = 2
+priv const LAST: u8 = 4
+/// Where the part ends that is here, if it is one and isn't damaged.
+priv fn part_end(data: [u8], at: u64) -> Option<u64> {
+    let end = at + HEAD + std.bytes.load_u16_le(data, at + 4).to_u64()
+    if end > data.len() || end - at > PIECE - at % PIECE || data[at + 6] == 0 || data[at + 6] > LAST { return .None }
+    if std.bytes.load_u32_le(data, at) == snappy.masked_crc32c(data[at + 6..end]) { .Some(end) } else { .None }
+}
+
+/// What a record of a database's log changes, all of it or nothing.
+fn changes(record: [u8]) -> Vec<Item> fails { Broken } {
+    let r = std.bytes.Reader.new(record)
+    let order = r.u64_le() ?? fail Broken {}
+    let count = (r.u32_le() ?? fail Broken {}).to_u64()
+    let out: Vec<Item> = []
+    for i in 0..count {
+        let kind = r.u8() ?? fail Broken {}
+        let key = counted(mut r)?
+        out.push(Item { key, order: order + i, place: if kind == 1 { .Here(counted(mut r)?) } else { .Gone } })
+    }
+    out
+}

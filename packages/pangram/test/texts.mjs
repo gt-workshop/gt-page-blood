@@ -5,6 +5,8 @@
 export const seed = Number(process.env.SEED ?? Date.now() % 2147483647);
 console.log(`SEED=${seed}`);
 let state = seed;
+/** Starts over with a seed of its own. */
+export const startFrom = (own) => void (state = own);
 export const below = (n) => {
   state = (state * 48271) % 2147483647;
   return state % n;

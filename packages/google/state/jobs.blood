@@ -1,0 +1,98 @@
+/// Work that takes a while, and doing it.
+namespace google
+
+/// [[perform]] does it. It can hold the token, so nothing prints a job or what comes of it.
+pub struct Job {
+    token: Option<Token>
+    /// The number of the account that the token belongs to.
+    account: u32
+    work: Chore
+}
+enum Chore {
+    Session(SessionJob)
+    Threads(ThreadsJob)
+    /// Asks the person for access, and maybe for a document.
+    Ask { tag: u32, task: Task }
+    Prepare
+    Revoke(u32)
+    Recent(u32)
+    Create { tag: u32, title: str }
+    /// Saves a copy of a document on this machine.
+    Copy { tag: u32, title: str, content: json.Value }
+}
+
+/// What came of a job.
+pub struct Done { account: u32, what: Upshot }
+enum Upshot {
+    Nothing
+    Session(SessionAnswer)
+    Threads(ThreadsAnswer)
+    Granted { tag: u32, grant: Grant }
+    Revoked { tag: u32, trouble: Option<Trouble> }
+    Listed { tag: u32, files: Result<Vec<Recent>, Trouble> }
+    Created { tag: u32, id: Result<str, Trouble> }
+    Copied { tag: u32, document: Result<library.Document, library.NotKept> }
+}
+
+/// Does a job, and gives what to tell [[State.on]] about it.
+pub fn perform(move job: Job) -> Msg
+    needs { SignIn, host.Net, library.Store, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let Job { token, account, work } = move job
+    .Done(Done { account, what: do_chore(token, move work) })
+}
+priv fn do_chore(token: Option<Token>, move work: Chore) -> Upshot
+    needs { SignIn, host.Net, library.Store, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let own = if token is .Some(t) { t.clone() } else { Token.new("", 0.0) }
+    match move work {
+        .Session(job) => .Session(perform_session(token, move job))
+        .Threads(job) => .Threads(perform_threads(token, job))
+        .Ask { tag, task } => .Granted { tag, grant: SignIn.ask(move task) }
+        .Prepare => {
+            // Signing in tries again, and says what went wrong.
+            SignIn.prepare() ?? ()
+            .Nothing
+        }
+        .Revoke(tag) => .Revoked { tag, trouble: if (try SignIn.revoke(own)) is .Err(why) { .Some(why) } else { .None } }
+        .Recent(tag) => .Listed { tag, files: try recent(own) }
+        .Create { tag, title } => .Created { tag, id: try create(own, title) }
+        .Copy { tag, title, content } => .Copied { tag, document: try keep_copy(title, move content) }
+    }
+}
+priv fn keep_copy(title: str, move content: json.Value) -> library.Document
+    needs { library.Store, std.sys.Clock, std.sys.Random } fails { library.NotKept } {
+    let copy = library.new_document(title, move content)
+    library.Store.save(copy)?
+    copy
+}
+
+/// A job for the account as it is now.
+fn State.job(s: State, move work: Chore) -> Job {
+    Job { token: s.account.token.clone(), account: s.account.number, work: move work }
+}
+
+fn State.finish(mut s: State, mut p: doc.Pool, move done: Done, mut todo: Todo) {
+    let account = done.account
+    match move done.what {
+        .Nothing => ()
+        .Session(answer) => {
+            let own = if s.is_late(account, answer.trouble()) { answer.too_late() } else { answer }
+            s.session.on(mut p, move own, s.now, mut todo.session)
+        }
+        .Threads(answer) => {
+            let own = if s.is_late(account, answer.trouble()) { answer.too_late() } else { answer }
+            s.threads.on(move own, s.now, mut todo.threads)
+        }
+        .Granted { tag, grant } => s.granted(tag, move grant, mut todo)
+        .Revoked { tag, trouble } => s.revoked(tag, trouble)
+        .Listed { tag, files } => {
+            let is_late = s.is_late(account, trouble_of(files))
+            s.listed(tag, if is_late { .Err(.Expired) } else { files })
+        }
+        .Created { tag, id } => {
+            let is_late = s.is_late(account, trouble_of(id))
+            s.created(tag, if is_late { .Err(.Expired) } else { id }, mut todo)
+        }
+        .Copied { tag, document } => s.copied(tag, move document, mut todo)
+    }
+}
+priv fn trouble_of<T>(r: Result<T, Trouble>) -> Option<Trouble> { if r is .Err(why) { .Some(why) } else { .None } }

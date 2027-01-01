@@ -11,7 +11,7 @@ import {
   some,
 } from '../../test/random.mjs';
 import { buildFast, workspace } from '../../test/program.mjs';
-import { chrome } from './chrome.mjs';
+import { chrome } from '../../test/chrome.mjs';
 
 const demo = workspace(
   `

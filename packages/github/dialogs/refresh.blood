@@ -1,0 +1,58 @@
+/// Taking the latest version of a draft's file. What the draft says now stays in the library as a copy.
+namespace github
+
+pub struct RefreshForm {
+    /// The document, by its identifier, and its file.
+    id: str
+    workspace: Workspace
+    path: str
+    /// How often the document had changed when the file was asked for.
+    seen: u32 = 0
+    waits: Option<u32> = .None
+    error: str = ""
+}
+
+pub fn RefreshForm.window(f: RefreshForm) -> Window { Window { title: REFRESH, size: .Medium, command: KEEP_AND_REFRESH, is_busy: f.waits is .Some, error: f.error.clone() } }
+pub fn RefreshForm.place(f: RefreshForm) -> Where { Where { repo: f.workspace.repo.clone(), branch: f.workspace.reading_branch(), path: f.path.clone() } }
+
+fn State.on_refresh(mut s: State, move f: RefreshForm, msg: DialogMsg, docs: [library.Entry]) {
+    if msg is .Submit && f.waits is .None { f.ask(docs, mut s.work) }
+    s.dialog = .Some(.Refresh(f))
+}
+priv fn RefreshForm.ask(mut f: RefreshForm, docs: [library.Entry], mut w: Work) {
+    let .Some(draft) = entry_of(docs, f.id) else { return }
+    f.seen = draft.changes
+    f.waits = .Some(w.start(.Refresh { workspace: f.workspace.clone(), path: f.path.clone(), draft }))
+}
+fn State.hear_refresh(mut s: State, move f: RefreshForm, move done: Done, docs: [library.Entry]) {
+    f.waits = .None
+    match move done {
+        .Latest { copy, content, text } => {
+            s.work.ask(.List(copy))
+            if !has_changed(docs, f.id, f.seen) { return s.replace_draft(f.id, content, text, docs) }
+            f.ask(docs, mut s.work)
+        }
+        .Failed(why) => f.error = why.text()
+        _ => ()
+    }
+    s.dialog = .Some(.Refresh(f))
+}
+
+priv fn entry_of(docs: [library.Entry], id: str) -> Option<library.Entry> { for own in docs { if own.document.id == id { break .Some(own.clone()) } } else { .None } }
+
+/// Whether the draft says something else by now than the copy of it. Then it needs another one before it is replaced.
+fn has_changed(docs: [library.Entry], id: str, seen: u32) -> bool { entry_of(docs, id) is .Some(draft) && draft.changes != seen }
+/// Lets a draft say what its file says now.
+fn State.replace_draft(mut s: State, id: str, content: json.Value, text: str, docs: [library.Entry]) {
+    for own in docs {
+        if own.document.id != id { continue }
+        let document = library.Document { content: content.clone(), github_source: .Some(text.clone()), github_dirty: .Some(false), ..own.document.clone() }
+        s.work.ask(.Replace { document, is_edit: true, is_other: true })
+    }
+    s.sync.error = ""
+    s.close()
+}
+
+pub const REFRESH: str = "Refresh from GitHub"
+pub const REFRESH_HELP: str = "GT Page will keep your current draft as a separate local copy and load the latest version from GitHub."
+priv const KEEP_AND_REFRESH: str = "Keep copy and refresh"
