@@ -45,6 +45,8 @@ export function randomStyle(c) {
     const at = c.pick(ends);
     css = css.slice(0, at) + c.pick(ODD) + css.slice(at);
   }
+  // By the standard a `{` has to be alone in a value. Chrome overlooks a variable that is right beside it.
+  if (/\b(var|env)\(/.test(css)) css = css.replace(/[{}]/g, '');
   // Chrome itself is of two minds about the importance of what `all` sets.
   return /\ball\b/.test(css) ? css.replace(/important/gi, 'color') : css;
 }

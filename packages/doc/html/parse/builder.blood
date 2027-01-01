@@ -39,8 +39,9 @@ enum Language { Html, Svg, Math }
 @derive(Copy, Eq, Show)
 enum Takes { Nothing, Text, Html }
 
-/// A mark such as `<b>` that goes on, or a border that the ones before it don't cross.
-struct Running { node: u64, tag: Tag, is_border: bool = false }
+/// The newest element of a mark such as `<b>` that goes on, or a border that the ones before it don't cross.
+@derive(Copy)
+struct Running { node: u64, is_border: bool = false }
 
 fn Builder.new(html: str, around: str) -> Builder {
     let b = Builder {
@@ -59,29 +60,29 @@ fn Builder.run(mut b: Builder) {
         let part = b.html.next(in_foreign) ?? { return }
         if b.drops_line && part is .Text(text) && text.starts_with("\n") { part = .Text(text[1..].clone()) }
         b.drops_line = false
-        if !(part is .Text(text) && text.is_empty()) { b.take(part) }
+        if !(part is .Text(text) && text.is_empty()) { b.take(move part) }
     }
 }
 /// Takes one part, with the rules for where it is.
-fn Builder.take(mut b: Builder, part: Part) {
-    if b.is_foreign(part) { return b.take_foreign(part) }
-    if part is .Text(text) && text.contains("\0") {
+fn Builder.take(mut b: Builder, move part: Part) {
+    if b.is_foreign(part) { return b.take_foreign(move part) }
+    if b.html.has_zeros && part is .Text(text) && text.contains("\0") {
         let rest = std.text.replace(text, "\0", "")
-        if !rest.is_empty() { b.take_html(.Text(rest)) }
+        if !rest.is_empty() { b.take_html(.Text(move rest)) }
         return
     }
-    b.take_html(part)
+    b.take_html(move part)
 }
-fn Builder.take_html(mut b: Builder, part: Part) {
+fn Builder.take_html(mut b: Builder, move part: Part) {
     match b.mode {
-        .Body => b.in_body(part)
-        .Table => b.in_table(part)
-        .Caption => b.in_caption(part)
-        .Columns => b.in_columns(part)
-        .Rows => b.in_rows(part)
-        .Row => b.in_row(part)
-        .Cell => b.in_cell(part)
-        .Template => b.in_template(part)
+        .Body => b.in_body(move part)
+        .Table => b.in_table(move part)
+        .Caption => b.in_caption(move part)
+        .Columns => b.in_columns(move part)
+        .Rows => b.in_rows(move part)
+        .Row => b.in_row(move part)
+        .Cell => b.in_cell(move part)
+        .Template => b.in_template(move part)
     }
 }
 /// Finds the mode from what is open.
@@ -112,7 +113,7 @@ fn Builder.top(b: Builder) -> view Open from { b } { b.open[b.open.len() - 1] }
 fn Builder.is_at(b: Builder, name: str) -> bool { b.top().language is .Html && b.top().name == name }
 fn Builder.close(mut b: Builder) { let _ = b.open.try_pop() }
 /// Closes the open element with this index, and all in it.
-fn Builder.close_at(mut b: Builder, i: u64) { b.open.truncate(i) }
+fn Builder.close_at(mut b: Builder, i: u64) { if i + 1 == b.open.len() { b.close() } else { b.open.truncate(i) } }
 /// Closes the elements that end by themselves, except for those with one name.
 fn Builder.close_loose(mut b: Builder, but: str) {
     while b.top().language is .Html && b.top().name != but && ends_by_itself(b.top().name) { b.close() }
@@ -189,65 +190,72 @@ fn Builder.is_in_select(b: Builder) -> bool { b.find(.Any, "select") is .Some(_)
 // Adding.
 
 /// Adds an element for a tag and opens it.
-fn Builder.add(mut b: Builder, tag: Tag) { let _ = b.add_in(.Html, tag) }
-fn Builder.add_named(mut b: Builder, name: str) { b.add(Tag { name: name.clone() }) }
+fn Builder.add(mut b: Builder, move tag: Tag) { let _ = b.add_in(.Html, move tag) }
+fn Builder.add_named(mut b: Builder, move name: str) { b.add(Tag { name }) }
 /// Adds an element that has nothing in it.
-fn Builder.add_empty(mut b: Builder, tag: Tag) { b.put_empty(b.new_element(tag)) }
+fn Builder.add_empty(mut b: Builder, move tag: Tag) { b.put_empty(b.new_element(move tag)) }
 /// Adds an element in which only text counts, and its text.
-fn Builder.add_with_text(mut b: Builder, tag: Tag) {
-    b.add(tag)
-    let text = b.html.raw_text(tag.name)
-    if tag.name == "title" || tag.name == "textarea" { text = decoded(text, false) }
-    if tag.name == "textarea" && text.starts_with("\n") { text = text[1..].clone() }
-    if !text.is_empty() { b.add_text(text) }
+fn Builder.add_with_text(mut b: Builder, move tag: Tag) {
+    let name = tag.name.clone()
+    b.add(move tag)
+    let text = b.html.raw_text(name)
+    if name == "title" || name == "textarea" { text = decoded(text, false) }
+    if name == "textarea" && text.starts_with("\n") { text = text[1..].clone() }
+    if !text.is_empty() { b.add_text(move text) }
     b.close()
 }
-fn Builder.add_in(mut b: Builder, language: Language, tag: Tag) -> u64 {
-    let node = b.new_element(tag)
+fn Builder.add_in(mut b: Builder, language: Language, move tag: Tag) -> u64 {
+    let (name, takes) = (tag.name.clone(), takes(language, tag))
+    let node = b.new_element(move tag)
     b.put(node, MOST_DEEP)
-    let is_template = language is .Html && tag.name == "template"
+    let is_template = language is .Html && name == "template"
     let inside = if is_template { b.tree.new_node(Entry { sort: .Element }) } else { node }
-    b.open.push(Open { node, name: tag.name.clone(), language, inside, takes: takes(language, tag) })
+    b.open.push(Open { node, name, language, inside, takes })
     node
 }
 /// An element that isn't in the tree yet.
-fn Builder.new_element(mut b: Builder, tag: Tag) -> u64 {
-    b.tree.new_node(Entry { sort: .Element, name: tag.name.clone(), attributes: tag.attributes.clone() })
+fn Builder.new_element(mut b: Builder, move tag: Tag) -> u64 {
+    let Tag { name, attributes, .. } = move tag
+    b.tree.new_node(Entry { sort: .Element, name, attributes })
 }
-fn Builder.add_comment(mut b: Builder, text: str) {
-    b.put_empty(b.tree.new_node(Entry { sort: .Comment, text: text.clone() }))
-}
+fn Builder.add_comment(mut b: Builder, move text: str) { b.put_empty(b.tree.new_node(Entry { sort: .Comment, text })) }
 /// Adds text to the one before it, or as a new one.
-fn Builder.add_text(mut b: Builder, text: str) {
+fn Builder.add_text(mut b: Builder, move text: str) {
     let at = b.place(b.open.len() - 1)
     let before = if at.before is .Some(next) { b.tree.previous(next) } else { b.tree.last(at.parent) }
     if before is .Some(i) && b.tree.sort(i) is .Text { return b.tree.add_to_text(i, text) }
-    let node = b.tree.new_node(Entry { sort: .Text, text: text.clone() })
+    let node = b.tree.new_node(Entry { sort: .Text, text })
     b.put_at(node, at)
 }
 
 /// A place for a node: at the end of an element, or before another node in it.
 @derive(Copy)
-struct Place { parent: u64, before: Option<u64> = .None }
+struct Place {
+    parent: u64
+    before: Option<u64> = .None
+    /// Whether it is outside of a table that is open.
+    is_out: bool = false
+}
 
 /// Where new nodes in an open element go. What can't be in a table goes before it.
 fn Builder.place(b: Builder, i: u64) -> Place {
-    let in_rows = b.open[i].language is .Html && holds_rows(b.open[i].name)
-    if !b.is_moving || !in_rows { return Place { parent: b.open[i].inside } }
+    if !b.is_moving || !(b.open[i].language is .Html) || !holds_rows(b.open[i].name) {
+        return Place { parent: b.open[i].inside }
+    }
     let table = b.last_open("table") ?? 0
     let template = b.last_open("template") ?? 0
-    if template > table { return Place { parent: b.open[template].inside } }
-    if table == 0 { return Place { parent: b.open[0].inside } }
+    if template > table { return Place { parent: b.open[template].inside, is_out: true } }
+    if table == 0 { return Place { parent: b.open[0].inside, is_out: true } }
     let node = b.open[table].node
-    if b.tree.parent(node) is .Some(parent) { return Place { parent, before: .Some(node) } }
-    Place { parent: b.open[table - 1].inside }
+    if b.tree.parent(node) is .Some(parent) { return Place { parent, before: .Some(node), is_out: true } }
+    Place { parent: b.open[table - 1].inside, is_out: true }
 }
 priv fn holds_rows(name: str) -> bool { name == "table" || name == "tr" || is_rows(name) }
 
 /// Puts a node into the innermost open element, or next to that one when more than `most` are open.
 fn Builder.put(mut b: Builder, node: u64, most: u64) {
     let at = b.place(b.open.len() - 1)
-    if at.before is .None && b.open.len() > most && b.tree.parent(b.top().node) is .Some(parent) { at.parent = parent }
+    if !at.is_out && b.open.len() > most && b.tree.parent(b.top().node) is .Some(parent) { at.parent = parent }
     b.put_at(node, at)
 }
 /// The same for a node that has nothing in it.
