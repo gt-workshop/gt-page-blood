@@ -8,16 +8,19 @@ const names = new Map(
   Object.entries(ruleErrors).map(([name, text]) => [text, name])
 );
 /** A machine at GitHub computes a few times slower, so this clock is slower there too, for both engines. */
-export const SLOWER = process.env.CI ? 4 : 1;
+const SLOWER = process.env.CI ? 4 : 1;
 /** Milliseconds */
-export const computed = () => {
+const computed = () => {
   const { user, system } = process.threadCpuUsage();
   return (user + system) / 1000 / SLOWER;
 };
 
-/** What a rule marks in a text, or why it can't: `Syntax`, `Failed`, `Range`, `Limit` or `Input`. */
-export function original(source, text) {
-  performance.now = computed;
+/**
+ * What a rule marks in a text, or why it can't: `Syntax`, `Failed`, `Range`, `Limit` or `Input`. It gets 150 milliseconds of
+ * the clock.
+ */
+export function original(source, text, clock = computed) {
+  performance.now = clock;
   const { matches, error } = run({ source, text });
   delete performance.now;
   if (matches) return { matches };

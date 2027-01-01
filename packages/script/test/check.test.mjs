@@ -201,17 +201,19 @@ pub fn answer(question: str) -> str {
         "Spread" => .Spread
         _ => .Module { names: if q[1].is_empty() { [] } else { q[1].split(",") } }
     }
+    let is_blank = q[0] != "Module" && script.is_blank(q[2])
     let o = json.object()
     match try script.check(q[2], goal) {
-        .Err(e) => {
+        .Err(e) if !is_blank || q[0] != "Spread" => {
             o.put("message", json.text(e.message))
             o.put("at", json.number(e.at.to_f64()))
             o.put("kind", json.text("\${e.kind}".split(".")[1]))
         }
-        .Ok(found) => if found.is_blank { o.put("isBlank", json.boolean(true)) } else {
+        .Ok(found) if !is_blank => {
             if found.value is .Some(value) { o.put("value", told(value)) }
             if q[0] == "Module" { o.put("imports", json.list([json.text(name) for name in found.imports])) }
         }
+        _ => o.put("isBlank", json.boolean(true))
     }
     o.done().write()
 }
