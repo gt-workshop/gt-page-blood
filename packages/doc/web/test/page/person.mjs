@@ -117,7 +117,7 @@ export async function start(kind, { seed = 1, json, editable = true, long }) {
   const root = document.body.firstChild;
   // The window would stay where it was in the last document.
   scrollTo(0, 0);
-  // In some documents, blocks that are left out get other decorations as late as they can.
+  // In some documents, ours does as little as it can at a time for blocks that nobody sees.
   const far = { from: 0, calm: 1, piece: doc.childCount % 2 ? 0 : 8 };
   const options = { editable, marks, program, far: isLong ? far : undefined };
   view = new VIEWS[kind](root, doc, options);
