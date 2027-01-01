@@ -1,0 +1,100 @@
+/// What the checks find and where that is in the document, with the samples of the original.
+namespace grading
+
+const HARD_SENTENCE: str = "The museum will offer free admission to all visitors on Saturday morning."
+const VERY_HARD_SENTENCE: str = "The committee unanimously recommended postponing the implementation of the regional development plan."
+priv fn with_hard_sentences(move disabled: Vec<str>) -> Author {
+    Author.open("$HARD_SENTENCE\n\n$VERY_HARD_SENTENCE", Settings { hard: 8, very_hard: 11, disabled })
+}
+
+test "hard sentences and very hard ones can be hidden without the others" {
+    let all = with_hard_sentences([])
+    let (hard, very_hard) = ("difficulty.hard $HARD_SENTENCE", "difficulty.veryHard $VERY_HARD_SENTENCE")
+    assert all.found_by().contains(hard) && all.found_by().contains(very_hard)
+    let choices: Vec<Vec<str>> = [["difficulty.hard"], ["difficulty.veryHard"], ["difficulty.hard", "difficulty.veryHard"]]
+    for off in choices {
+        let some = with_hard_sentences(off.clone())
+        assert some.report().score == all.report().score && some.report().counts == all.report().counts
+        let left = [f.text.clone() for f in all.report().findings if !off.contains(f.check)]
+        assert [f.text.clone() for f in some.report().findings] == left
+    }
+}
+
+test "a check, a rule and a service can find the same, and each can be turned off" {
+    let rule = Rule { id: "custom.adverb", name: "Adverb", description: "", color: "red" }
+    let service = Rule { id: "review.adverb", name: "Review", description: "", color: "blue" }
+    for (disabled, found) in [
+        ("", "english.adverb quickly | custom.adverb quickly | review.adverb quickly")
+        ("english.adverb", "custom.adverb quickly | review.adverb quickly")
+        ("custom.adverb", "english.adverb quickly | review.adverb quickly")
+    ] {
+        let a = Author.open("🌲 We quickly left.", Settings { rules: [rule.clone()], disabled: [disabled.clone()] })
+        let start = "🌲 We ".len()
+        let end = start + "quickly".len()
+        a.rule([Match { check: "custom.adverb", start, end }])
+        a.tell(.Ask(.Some(service.clone())))
+        a.tell(.Tell(Opinion { passages: [Passage { start, end }], waiting: .None }))
+        assert a.found_by() == found
+    }
+}
+
+/// The report about a document with nothing but this block.
+priv fn report_on(move kind: doc.Kind, text: str) -> Report {
+    let pool = doc.Pool.new()
+    let document = pool.node(.Doc(.Page), [pool.node(kind, [pool.words(text)])])
+    Author.open_in(move pool, document, .{}).report()
+}
+test "a title is graded as a paragraph is, and on a line of its own" {
+    let text = "🌲 The committee quickly recommended postponing the implementation of the development plan"
+    let (title, paragraph) = (report_on(.Title, text), report_on(.Paragraph, text))
+    assert title.score > 0 && title.score == paragraph.score && title.findings == paragraph.findings
+    let pool = doc.Pool.new()
+    let blocks: Vec<doc.Node> = [pool.node(.Title, [pool.words(text)]), pool.node(.Paragraph, [pool.words("We quickly left.")])]
+    let document = pool.node(.Doc(.Page), move blocks)
+    let page = Author.open_in(move pool, document, .{})
+    assert page.report().counts.sentences == 2 && page.text() == "$text\nWe quickly left."
+    assert [f.from for f in page.report().findings if f.text == "quickly"] == ["🌲 The committee ".len() + 1, text.len() + 2 + "We ".len() + 1]
+}
+
+test "findings can lie in each other, and the choice of checks doesn't change the grade" {
+    let text = "The report was quickly reviewed by the committee.\n\nThe details were discussed by members of the committee over several months."
+    let all = Author.open(text)
+    assert all.found_by().starts_with("english.passive was quickly reviewed | english.adverb quickly | ") && !all.found_by().contains("difficulty.hard")
+    let other = Author.open(text, Settings { hard: 7, very_hard: 12, disabled: ["english.adverb"] })
+    assert other.found_by().contains("difficulty.hard") && !other.found_by().contains("english.adverb")
+    assert other.report().score == all.report().score
+}
+
+/// What is left of these matches of a rule.
+priv fn left_of(a: Author, ranges: Vec<(u64, u64)>) -> str {
+    let .Some(own) = a.checks.reading else { return "" }
+    let matches = [Match { check: "custom.any", start, end } for (start, end) in ranges]
+    std.text.join([f.text.clone() for f in own.snapshot.place_matches(matches, .{})], " | ")
+}
+test "a rule doesn't look into code, but can find it with the words around it" {
+    let a = Author.open("A `b c` d.\n\nThen `e`**`f`** g.")
+    assert a.text() == "A [b c] d.\nThen [ef] g."
+    assert left_of(a, [(2, 3), (2, 5), (4, 5), (14, 16)]) == ""
+    assert left_of(a, [(0, 1), (0, 3), (4, 7), (6, 7), (9, 13), (14, 18)]) == "A b | A | c d | d | Then | ef g"
+}
+
+test "what a service found is one note, which marks the prose alone" {
+    let a = Author.open("🌲 Read `inline` prose.\n\n~~~ts\nlet n = 3;\n~~~\n\nThen <b>write</b>.")
+    let assert .Some(own) = a.checks.reading
+    let end = own.snapshot.text.len()
+    let code = own.snapshot.opaque[0]
+    let found = own.snapshot.place_passages("review.passage", [
+        Passage { start: 0, end }
+        // Half of a character, nothing, and something after the end.
+        Passage { start: 1, end }
+        Passage { start: 0, end: 1 }
+        Passage { start: 2, end: 2 }
+        Passage { start: 0, end: end + 1 }
+        Passage { start: code.start, end: code.end }
+    ])
+    assert found.len() == 1
+    let f: view Finding = found[0]
+    assert [a.pool.text_between(a.document, span.from, span.to, .{}) for span in f.spans] == ["🌲 Read", "prose.", "Then", "write", "."]
+    assert f.from == f.spans[0].from && f.to == f.spans[4].to
+    assert !f.text.contains("inline") && !f.text.contains("let n") && f.text.ends_with("Then write.")
+}
