@@ -46,6 +46,10 @@ export class Ours {
     trial.Trial_setEditable(this.trial, on);
     trial.Trial_show(this.trial);
   }
+  /** Whether what comes from elsewhere can be read, or has to wait for that. */
+  setReads(on) {
+    trial.Trial_setReads(this.trial, on);
+  }
   spotAt(pos, side) {
     const { node, offset } = trial.Trial_spotAt(this.trial, pos, side);
     return [node, offset];
