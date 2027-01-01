@@ -58,6 +58,15 @@ const fits = (name, asked) =>
   asked === undefined ||
   (asked instanceof RegExp ? asked.test(name) : tidy(name) === tidy(asked));
 
+/** What another program copies, by the names of browsers: `{ text, html }` and so on, or a text. */
+const SHORT = { text: 'text/plain', html: 'text/html' };
+const formatsOf = (content) =>
+  Object.fromEntries(
+    Object.entries(
+      typeof content === 'string' ? { text: content } : content
+    ).map(([type, text]) => [SHORT[type] ?? type, text])
+  );
+
 export class NotPlayed extends Error {}
 
 /** `open` opens the window again, with what is stored by then. `keep` gets what a capture shows. `world` is around it. */
@@ -242,6 +251,11 @@ export function person({ open, keep, world }) {
       await press(center(await reach(role, name, options)), {});
       await strike('Mod+a');
       await steps.type(text, options);
+    },
+    async paste(content, options = {}) {
+      if (content) await window.ask({ copy: formatsOf(content) });
+      await strike(options.plain ? 'Mod+Shift+v' : 'Mod+v');
+      await after(options);
     },
     async choose(role, name, option, options = {}) {
       await press(center(await reach(role, name, options)), {});

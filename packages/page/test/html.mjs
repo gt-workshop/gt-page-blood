@@ -30,11 +30,9 @@ export function plain(html) {
         .map(([name, value]) => {
           // What the choices of one list have in common is made up like an id.
           const isGroup = name === 'name' && given.includes(' type="radio"');
-          const ids = isGroup
-            ? [value]
-            : HOLDS_IDS.test(name) && value.split(' ');
-          const own = ids ? ids.map(numbered).join(' ') : value;
-          return ` ${name}="${own}"`;
+          if (isGroup) return ` ${name}="${numbered(value)}"`;
+          if (!HOLDS_IDS.test(name)) return ` ${name}="${value}"`;
+          return ` ${name}="${value.split(' ').map(numbered).join(' ')}"`;
         });
       return `\n<${tag}${all.join('')}>`;
     });

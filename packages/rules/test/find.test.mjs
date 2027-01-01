@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { both } from '../../library/test/both.mjs';
+import { computed, original } from '../../script/test/rules.mjs';
 import { seed } from './chance.mjs';
-import { computed, original } from './original.mjs';
 import { rule, text } from './programs.mjs';
 
 const [ask, askNatively] = await both(
@@ -44,9 +44,7 @@ function same(source, text, known) {
   if (known) assert.deepEqual(answer, known, source);
   const where = `${source}\non ${JSON.stringify(text)}`;
   const read = isLong ? ended : (said) => said;
-  // For now the native program doesn't know `\p{..}`.
-  const natively = !source.includes('\\p{');
-  ask([source, text], read(answer), where, natively, read);
+  ask([source, text], read(answer), where, true, read);
   return trouble ?? 'Found';
 }
 

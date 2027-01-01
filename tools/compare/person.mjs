@@ -56,6 +56,16 @@ function locate({ text, nth, within }) {
   return { first: plain(rects[0]), last: plain(rects.at(-1)) };
 }
 
+/** Whether a point is in text that is marked. Runs in the page. */
+function isMarked({ x, y }) {
+  const marked = getSelection();
+  if (!marked.rangeCount || marked.isCollapsed) return false;
+  return [...marked.getRangeAt(0).getClientRects()].some(
+    ({ left, right, top, bottom }) =>
+      x >= left && x <= right && y >= top && y <= bottom
+  );
+}
+
 /** What has the focus, in a few words. Runs in the page. */
 function focused() {
   const element = document.activeElement;
@@ -214,24 +224,53 @@ export function person({
 
     /**
      * Drags from one place to another: [role, name], { text } or { x, y }. `over` lists places on the way, and
-     * `drop: false` keeps the button down.
+     * `drop: false` keeps the button down. Dragging from text that is marked takes that text along.
      */
     async drag(from, to, { over = [], drop = true, ...options } = {}) {
       let at = await place(from);
       await mouse.move(at.x, at.y);
-      await mouse.down();
-      for (const target of [...over, to]) {
-        const end = await place(target);
-        for (let part = 0.25; part <= 1; part += 0.25) {
-          await mouse.move(
-            at.x + (end.x - at.x) * part,
-            at.y + (end.y - at.y) * part
-          );
+      const takesText = await page.evaluate(isMarked, at);
+      await holding(options.holding, async () => {
+        await mouse.down();
+        // The browser only takes marked text along after 150 ms, by a clock of its own, and the editor marks anew once
+        // the mouse is more than 8 pixels away.
+        if (takesText) {
+          await new Promise((resolve) => setTimeout(resolve, 200));
+          await mouse.move(at.x + 5, at.y);
           await time.pass(KEY);
         }
-        at = end;
+        for (const target of [...over, to]) {
+          const end = await place(target);
+          for (let part = 0.25; part <= 1; part += 0.25) {
+            await mouse.move(
+              at.x + (end.x - at.x) * part,
+              at.y + (end.y - at.y) * part
+            );
+            await time.pass(KEY);
+          }
+          at = end;
+        }
+        if (drop) await mouse.up();
+      });
+      await after(options);
+    },
+
+    /** Drags something from another program to a place: `{ text, html }`. `drop: false` doesn't let it go yet. */
+    async dragIn(content, to, { drop = true, ...options } = {}) {
+      const { x, y } = await place(to);
+      const TYPES = { text: 'text/plain', html: 'text/html' };
+      const data = {
+        items: Object.entries(content).map(([type, text]) => ({
+          mimeType: TYPES[type],
+          data: text,
+        })),
+        // It may be copied, and nothing else.
+        dragOperationsMask: 1,
+      };
+      for (const type of ['dragEnter', 'dragOver', ...(drop ? ['drop'] : [])]) {
+        await devtools.send('Input.dispatchDragEvent', { type, x, y, data });
+        await time.pass(KEY);
       }
-      if (drop) await mouse.up();
       await after(options);
     },
 
@@ -464,7 +503,7 @@ export function person({
     /** Loses the connection to the network, also to the app's own server, or gets it back. */
     async connect(isOn, options) {
       outside.isOffline = !isOn;
-      if (isOn) outside.first = undefined;
+      if (isOn) outside.complete();
       await page.context().setOffline(!isOn);
       await after(options);
     },
