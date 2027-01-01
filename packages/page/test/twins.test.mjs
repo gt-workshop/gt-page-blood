@@ -61,25 +61,32 @@ fn names_of<T>(work: Vec<(str, T)>) -> str { std.text.join([name.clone() for (na
   }
 );
 
-// What is different on purpose as soon as a text isn't plain ASCII. Positions in a document are bytes natively and units of
-// UTF-16 in JavaScript, and so a grade doesn't always take over as much of the last one. What lies at all these positions
-// is compared anyway: the page, the document and what is selected. Where a text gets too long, only JavaScript can cut a
-// character in two.
-const alike = (line) =>
-  (/^(state|hears|asked) /.test(line)
-    ? line
+// What is different on purpose. An editor that somebody has made for themselves hears `null` from the app when no heading was
+// chosen, and nothing about that in a browser, see `packages/page/own/telling.blood`.
+const plain = (line) => line.replaceAll(/,?"jump":null/g, '');
+// As soon as a text isn't plain ASCII, there is more. Positions in a document are bytes natively and units of UTF-16 in
+// JavaScript, and so a grade doesn't always take over as much of the last one. What lies at all these positions is compared
+// anyway: the page, the document and what is selected. In the text that Pangram gets, a space stands for each of them that
+// is code. Where a text gets too long, only JavaScript can cut a character in two.
+const any = (line) => {
+  const own = plain(line).replaceAll('\ufffd', '');
+  if (!/^(state|hears|asked|request) /.test(own)) return own;
+  const text = own.replaceAll(/ +/g, ' ');
+  return own.startsWith('request ')
+    ? text
+    : text
         .replace(/(Grade \{ score.*?\}), before: .*/, '$1')
-        .replaceAll(/-?\d+/g, '_')
-    : line
-  ).replaceAll('\ufffd', '');
+        .replaceAll(/digest: \w+/g, 'digest')
+        .replaceAll(/-?\d+/g, '_');
+};
 
 test('the app and the website show the same page', async () => {
   const seeds = [0, 1, 2, 3].map((i) => seed + i);
   await Promise.all(
     seeds.map((seed, i) =>
       i % 2
-        ? play({ seed, steps: 400, given: 'any', alike })
-        : play({ seed, steps: 400 })
+        ? play({ seed, steps: 400, given: 'any', alike: any })
+        : play({ seed, steps: 400, alike: plain })
     )
   );
 });
