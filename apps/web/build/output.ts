@@ -64,7 +64,7 @@ export class Output {
     this.write(
       'functions/server.func/.vc-config.json',
       json({
-        runtime: 'nodejs24.x',
+        runtime: 'nodejs26.x',
         handler: 'index.mjs',
         launcherType: 'Nodejs',
         shouldAddHelpers: false,
@@ -79,23 +79,26 @@ export class Output {
       'config.json',
       json({
         version: 3,
-        // What Vercel keeps for the next build: our compiler takes minutes to make.
-        cache: ['.cache/**'],
+        // Vercel keeps `.vercel/cache` anyway, where vercel.json has our compiler. Without this line it would also keep all
+        // `node_modules`, which pnpm installs in less time than that takes.
+        cache: [],
         routes: [
-          {
-            src: '^/assets/.*$',
-            headers: { 'Cache-Control': FOREVER },
-            continue: true,
-          },
-          ...first,
-          ...Array.from(this.varied, ([src, names]) => ({
-            src,
-            headers: { Vary: Array.from(names).join(', ') },
-            continue: true,
-          })),
-          ...this.choices,
+          ...inOrder([
+            {
+              src: '^/assets/.*$',
+              headers: { 'Cache-Control': FOREVER },
+              continue: true,
+            },
+            ...first,
+            ...Array.from(this.varied, ([src, names]) => ({
+              src,
+              headers: { Vary: Array.from(names).join(', ') },
+              continue: true,
+            })),
+            ...this.choices,
+          ]),
           { handle: 'filesystem' },
-          ...last,
+          ...inOrder(last),
           ...(this.hasLast
             ? [{ src: '^/.*$', status: 404, dest: '/404.html' }]
             : []),
@@ -107,6 +110,11 @@ export class Output {
   }
 }
 
+/** Vercel moves the rules after which it goes on to the front, so they stand there on this computer too. */
+const inOrder = (routes: Route[]) => [
+  ...routes.filter((one) => one.continue),
+  ...routes.filter((one) => !one.continue),
+];
 const json = (value: unknown) => JSON.stringify(value, undefined, 2) + '\n';
 const escape = (path: string) => path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 

@@ -22,23 +22,27 @@ struct Move {
     bound: Bound = .Anywhere
     /// Whether it stays where it is when that is such a place already.
     stays: bool = false
+    /// Whether a line only starts and ends where its piece of a text does, and a paragraph without a text belongs to the one
+    /// before. That's how Windows wants it.
+    is_strict: bool = false
 }
 
 /// The place behind the next letter.
-pub fn Texts.next_letter(t: Texts, s: Spot) -> Option<Spot> {
-    let at = t.place_of(s)
-    if t.has_gap(at, false) { return .Some(t.spot_in(s.thing, t.other_with_text(at.piece, false)?.start())) }
-    let p = t.before_letter(s)?
-    p.at = p.piece.in_line.from + t.letter_at(p).to
-    .Some(t.spot_in(s.thing, p))
-}
+pub fn Texts.next_letter(t: Texts, s: Spot) -> Option<Spot> { .Some(t.spot_in(s.thing, t.letter_on(t.place_of(s))?)) }
 /// The place in front of the letter before.
-pub fn Texts.previous_letter(t: Texts, s: Spot) -> Option<Spot> {
-    let at = t.place_of(s)
-    if t.has_gap(at, true) { return .Some(t.spot_in(s.thing, t.other_with_text(at.piece, true)?.end())) }
-    let p = t.after_letter(s)?
+pub fn Texts.previous_letter(t: Texts, s: Spot) -> Option<Spot> { .Some(t.spot_in(s.thing, t.letter_back(t.place_of(s))?)) }
+
+fn Texts.letter_on(t: Texts, at: Place) -> Option<Place> {
+    if t.has_gap(at, false) { return .Some(t.other_with_text(at.piece, false)?.start()) }
+    let p = t.before_letter(at)?
+    p.at = p.piece.in_line.from + t.letter_at(p).to
+    .Some(p)
+}
+fn Texts.letter_back(t: Texts, at: Place) -> Option<Place> {
+    if t.has_gap(at, true) { return .Some(t.other_with_text(at.piece, true)?.end()) }
+    let p = t.after_letter(at)?
     p.at = p.piece.in_line.from + t.letter_at(Place { at: p.at - 1, ..p }).from
-    .Some(t.spot_in(s.thing, p))
+    .Some(p)
 }
 /// The letter at a place, as people see it, in the text of the piece.
 priv fn Texts.letter_at(t: Texts, p: Place) -> segments.Segment {
@@ -46,7 +50,7 @@ priv fn Texts.letter_at(t: Texts, p: Place) -> segments.Segment {
 }
 
 /// Whether the end of a paragraph is between a place and the next text, or the one before. That is a step of its own, unless a
-/// `<br>` is there already. There's none beside a `select`, which is one letter and no text.
+/// `<br>` is there already. On a Mac there's none beside a `select`, which is one letter and no text.
 fn Texts.has_gap(t: Texts, p: Place, is_back: bool) -> bool {
     let is_edge = if is_back { p.is_start() && t.starts_paragraph(p.piece) } else { p.is_end() && t.ends_paragraph(p.piece) }
     if !is_edge || !t.is_read(p.piece) { return false }
@@ -54,23 +58,19 @@ fn Texts.has_gap(t: Texts, p: Place, is_back: bool) -> bool {
     t.is_read(other) && (if is_back { t.ends_paragraph(other) } else { t.starts_paragraph(other) })
 }
 
-priv fn Texts.is_read(t: Texts, p: Piece) -> bool { !p.is_empty() && !t.is_break(p) && !(t.live.thing(p.thing).role is .Select) }
-
-/// The place of a spot in the piece that has the next letter.
-priv fn Texts.before_letter(t: Texts, s: Spot) -> Option<Place> {
-    let at = t.place_of(s)
-    if t.has_gap(at, false) { return .Some(at) }
-    let p = t.place_of(Spot { is_before: false, ..s })
-    if !p.is_end() { return .Some(p) }
-    .Some(t.other_with_text(p.piece, false)?.start())
+priv fn Texts.is_read(t: Texts, p: Piece) -> bool {
+    !p.is_empty() && !t.is_break(p) && !(t.objects is .Uncounted && t.live.thing(p.thing).role is .Select)
 }
-/// The place of a spot in the piece that has the letter before it.
-priv fn Texts.after_letter(t: Texts, s: Spot) -> Option<Place> {
-    let at = t.place_of(s)
-    if t.has_gap(at, true) { return .Some(at) }
-    let p = t.place_of(Spot { is_before: true, ..s })
-    if !p.is_start() { return .Some(p) }
-    .Some(t.other_with_text(p.piece, true)?.end())
+
+/// The same place in the piece that has the next letter.
+fn Texts.before_letter(t: Texts, at: Place) -> Option<Place> {
+    if !at.is_end() || t.has_gap(at, false) { return .Some(at) }
+    .Some(t.other_with_text(at.piece, false)?.start())
+}
+/// The same place in the piece that has the letter before it.
+fn Texts.after_letter(t: Texts, at: Place) -> Option<Place> {
+    if !at.is_start() || t.has_gap(at, true) { return .Some(at) }
+    .Some(t.other_with_text(at.piece, true)?.end())
 }
 
 /// Goes from a spot to where a unit starts or ends.
@@ -79,25 +79,7 @@ fn Texts.go(t: Texts, s: Spot, m: Move) -> Option<Spot> {
     if !m.stays {
         p = t.one_on(p, m.is_back) ?? return if m.bound is .Anywhere { .None } else { .Some(s) }
     }
-    if !t.is_at(p, m) {
-        p = t.next_stop(p, m)
-        while !t.is_at(p, m) {
-            // The edge of a piece in the direction of the move counts before the next piece does.
-            if m.is_end != m.is_back && !(if m.is_back { p.is_start() } else { p.is_end() }) {
-                p = if m.is_back { p.piece.start() } else { p.piece.end() }
-                continue
-            }
-            let (next, _) = (if m.is_back { t.previous(p.piece) } else { t.next(p.piece) }) ?? {
-                match m.bound {
-                    .Anywhere => return .None
-                    .InThing => return .Some(t.edge_of(s.thing, m.is_back))
-                    .ToLast => { p = if m.is_back { p.piece.start() } else { p.piece.end() }; break }
-                }
-            }
-            p = t.first_stop(next, m)
-            if m.is_end == m.is_back && !t.is_at(p, m) { p = t.next_stop(p, m) }
-        }
-    }
+    p = t.stop_from(p, m) ?? return if m.bound is .InThing { .Some(t.edge_of(s.thing, m.is_back)) } else { .None }
     if m.bound is .InThing && !t.is_in(p.piece.thing, s.thing) { return .Some(t.edge_of(s.thing, m.is_back)) }
     let out = t.spot_in(s.thing, p)
     // The end of a full line is the start of the next one as well, and here it is meant as an end.
@@ -106,13 +88,35 @@ fn Texts.go(t: Texts, s: Spot, m: Move) -> Option<Spot> {
 }
 priv fn Texts.edge_of(t: Texts, thing: u32, is_start: bool) -> Spot { if is_start { t.start_of(thing) } else { t.end_of(thing) } }
 
+/// The closest place that a move looks for, from one on that can be such a place already. Without any there is nothing, or the
+/// edge of the last text.
+fn Texts.stop_from(t: Texts, from: Place, m: Move) -> Option<Place> {
+    if t.is_at(from, m) { return .Some(from) }
+    let p = t.next_stop(from, m)
+    while !t.is_at(p, m) {
+        // The edge of a piece in the direction of the move counts before the next piece does.
+        if m.is_end != m.is_back && !(if m.is_back { p.is_start() } else { p.is_end() }) {
+            p = if m.is_back { p.piece.start() } else { p.piece.end() }
+            continue
+        }
+        let (next, _) = (if m.is_back { t.previous(p.piece) } else { t.next(p.piece) }) ?? {
+            if !(m.bound is .ToLast) { return .None }
+            return .Some(if m.is_back { p.piece.start() } else { p.piece.end() })
+        }
+        p = t.first_stop(next, m)
+        if m.is_end == m.is_back && !t.is_at(p, m) { p = t.next_stop(p, m) }
+    }
+    .Some(p)
+}
+
 /// Where a move begins. Starts are looked for in front of a letter and ends behind one, but not out of the thing.
 priv fn Texts.begin(t: Texts, s: Spot, m: Move) -> Option<Place> {
-    if s == t.edge_of(s.thing, m.is_end) { return .Some(t.place_of(s)) }
-    if m.is_end { t.after_letter(s) } else { t.before_letter(s) }
+    let p = t.place_of(s)
+    if s == t.edge_of(s.thing, m.is_end) { return .Some(p) }
+    if m.is_end { t.after_letter(p) } else { t.before_letter(p) }
 }
 /// One character on, over what has no text.
-priv fn Texts.one_on(t: Texts, from: Place, is_back: bool) -> Option<Place> {
+fn Texts.one_on(t: Texts, from: Place, is_back: bool) -> Option<Place> {
     let p = from
     while if is_back { p.is_start() } else { p.is_end() } {
         let (next, _) = (if is_back { t.previous(p.piece) } else { t.next(p.piece) })?
@@ -127,8 +131,11 @@ priv fn Texts.one_on(t: Texts, from: Place, is_back: bool) -> Option<Place> {
 priv fn Texts.is_at(t: Texts, p: Place, m: Move) -> bool {
     match m.unit {
         .Word | .Sentence => t.stops(p.piece, m.unit, m.is_end).contains(p.at)
+        .Line if m.is_strict && !(if m.is_end { p.is_end() } else { p.is_start() }) => false
         .Line => if m.is_end { t.ends_line(p) } else { t.starts_line(p) }
+        .Paragraph if m.is_strict && t.is_empty_paragraph(p.piece) => false
         .Paragraph => if m.is_end { p.is_end() && t.ends_paragraph(p.piece) } else { p.is_start() && t.starts_paragraph(p.piece) }
+        .Look => t.changes_look(p, m.is_end)
     }
 }
 /// The next place of this kind in the same piece, or the place itself when there is none.
@@ -138,6 +145,10 @@ priv fn Texts.next_stop(t: Texts, p: Place, m: Move) -> Place {
     if m.is_back { for at in stops { if at < p.at { out.at = at } } }
     else if stops.find({ at => at > p.at }) is .Some(at) { out.at = at }
     out
+}
+/// Whether a paragraph that starts with a piece has no text: an empty line, or something like a button with an icon.
+priv fn Texts.is_empty_paragraph(t: Texts, p: Piece) -> bool {
+    t.words_of(p).starts_with("\n") || t.kind(p.thing) is .Object && t.live.thing(p.thing).is_apart
 }
 /// The first one in another piece. Lines and paragraphs have none inside of a piece.
 priv fn Texts.first_stop(t: Texts, piece: Piece, m: Move) -> Place {

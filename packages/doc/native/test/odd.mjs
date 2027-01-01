@@ -108,6 +108,13 @@ const ODD = [
       key
     ) &&
     (startsLine($from) || startsLine($to)),
+  // ProseMirror hides a picture in front of a break that starts a text or comes right after another one. Where what is selected
+  // begins there, Chrome doesn't know the line either, and Command-Right leads to the end of the document.
+  (key, { $from, anchor, head }) =>
+    /^(Meta|Control)\+ArrowRight$/.test(key) &&
+    anchor < head &&
+    isBreak($from.nodeAfter) &&
+    (!$from.parentOffset || isBreak($from.nodeBefore)),
   // Chrome has no place before what comes first if that isn't text. With it selected as a whole, or something else before the
   // first text, its keys do nothing, or select something else although nothing moves.
   (key, { from, jsonID }, doc) =>
@@ -146,15 +153,6 @@ const ODD = [
         [doc.firstChild, doc.lastChild].some(
           ({ type }) => type.name === 'google_table'
         ))),
-  // A letter of Khmer or Burmese with another one below it is one character for Unicode, for ours and for the rest of Chrome.
-  // Only Chrome's keys that go by one stop between the two.
-  (key, { $head: { nodeBefore, nodeAfter } }) =>
-    /^(Shift\+)?(Arrow(Left|Right)|Delete)$|^Control\+(Shift\+)?[bdft]$/.test(
-      key
-    ) &&
-    [nodeBefore?.text?.slice(-8), nodeAfter?.text?.slice(0, 8)].some((text) =>
-      /[\u1039\u17d2]/.test(text)
-    ),
   // A table without any cell is only in documents made at random. With Shift, Chrome starts from the text before it on systems
   // that know where a selection began.
   (key, { node }) => node?.type.name === 'google_table' && !hasCells(node),
