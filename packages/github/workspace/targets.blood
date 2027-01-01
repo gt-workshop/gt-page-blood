@@ -1,0 +1,78 @@
+/// Finds out where edits can go, which GitHub has to confirm for everything that exists there already.
+namespace github
+
+/// What a person chose for a repository.
+@derive(Eq, Show)
+pub enum Choice {
+    /// A writing branch that the first push makes.
+    New { branch: str, interval: u32 }
+    Existing { branch: str, interval: u32 }
+    /// A pull request, by its number or a link to it.
+    Pull(str)
+}
+
+/// The workspace for a choice.
+pub fn resolve(login: str, source: library.Repo, move choice: Choice) -> Workspace needs { host.Net, host.Secrets, Session } fails { Failure } {
+    let w = Workspace { login: login.clone(), repo: source.name.clone(), branch: "", source: source.clone() }
+    match move choice {
+        .New { branch, interval } => {
+            if !is_writing_branch(login, branch) { fail .BadTarget }
+            Workspace { branch, base: .Some(source.branch.clone()), interval, ..w }
+        }
+        .Existing { branch: name, interval } => {
+            let _ = branch(source.name, name)?
+            Workspace { branch: name, interval, ..w }
+        }
+        .Pull(text) => {
+            let number = pull_number(source.name, text)?
+            let head = open_pull(source.name, number)?
+            let pull = library.Pull { repo: source.name.clone(), number, title: head.title }
+            Workspace { repo: head.repo, branch: head.branch, pull: .Some(pull), ..w }
+        }
+    }
+}
+
+/// Reads the pull request of a workspace again. Edits only go where it has been since the person chose it.
+pub fn check_pull(w: Workspace) -> OpenPull needs { host.Net, host.Secrets, Session } fails { Failure } {
+    let number = if w.pull is .Some(pull) { pull.number } else { w.published ?? fail .BadPull }
+    let head = open_pull(w.source.name, number)?
+    if head.branch != w.branch || head.repo != w.repo { fail .BadTarget }
+    head
+}
+
+/// What an address leads to.
+@derive(Eq, Show)
+pub enum Found {
+    Repo(library.Repo)
+    /// A pull request can be used right away.
+    Pull(Workspace)
+}
+/// Finds a repository or a pull request by its address. The list of an account leaves out those that it isn't a member of.
+pub fn look_up(login: str, text: str) -> Found needs { host.Net, host.Secrets, Session } fails { Failure } {
+    let value = trimmed(text)
+    let address = Address.of(value) ?? fail .BadRepo
+    let is_pull = !address.pull.is_empty()
+    if is_pull && !value.starts_with("https://") { fail .BadRepo }
+    let source = repo(address.repo)?
+    if is_pull { .Pull(resolve(login, source, .Pull(value))?) } else { .Repo(source) }
+}
+
+/// Goes back to where the edits of a draft went. A branch may not exist yet, and pushes that nobody has to ask for don't
+/// start again on their own.
+pub fn resume(login: str, t: library.GitHubTarget) -> Workspace needs { host.Net, host.Secrets, host.Settings, Session } fails { Failure } {
+    if t.login != login { fail .OtherAccount }
+    let w = Workspace { login: login.clone(), source: t.source.clone(), repo: t.repo.clone(), branch: t.branch.clone(), pull: t.pull.clone() }
+    let is_own = is_writing_branch(login, t.branch)
+    if t.project == .Some(true) && t.pull is .None && is_own {
+        w.is_project = true
+        for saved in saved_projects(login) { if saved.repo == t.repo && saved.branch == t.branch { w.published = saved.published; break } }
+    }
+    if t.pull is .Some {
+        let _ = check_pull(w)?
+        return w
+    }
+    let tip = try branch(t.repo, t.branch)
+    if tip is .Err(.Missing) && t.base is .Some && is_own { return Workspace { base: t.base.clone(), ..w } }
+    let _ = tip?
+    w
+}

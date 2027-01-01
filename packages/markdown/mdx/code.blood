@@ -1,0 +1,129 @@
+/// JavaScript in the braces of MDX.
+///
+/// A `}` can be part of the JavaScript, so it ends at the first one with something correct before it. The original tries one
+/// after the other. We do that a few times, and then let the parser for JavaScript tell where it stops.
+namespace markdown
+
+/// Why something of MDX can't be read.
+@derive(Copy)
+priv struct Stop {
+    /// Where the mistake is, or [[UNKNOWN]] for the end of the text.
+    at: u64
+    /// The text was over too early, so more of it could still make this right.
+    is_over: bool
+}
+
+/// What can be in the braces.
+@derive(Copy, Eq)
+priv enum Wanted {
+    /// A value, or nothing but comments
+    Any
+    Value
+    /// `...props`
+    Spread
+}
+
+/// JavaScript, its value when it says nothing but one, and where the braces end.
+priv struct Code { text: str, literal: Option<script.Literal>, to: u64 }
+
+/// How many columns the lines after the first one lose. The original writes them with as many.
+priv const INDENT: u64 = 2
+
+/// How many braces are tried before the parser has to tell.
+priv const TRIES: u64 = 4
+
+/// Reads the JavaScript whose `{` is at `from`.
+fn read_code(s: Stretch, source: str, from: u64, to: u64, wanted: Wanted) -> Code fails { Stop } {
+    let start = from + 1
+    let end = find_or_end(s.text, "}", start)
+    let last = UNKNOWN
+    let tries: u64 = 0
+    loop {
+        if end >= to { fail Stop { at: last, is_over: true } }
+        if tries == TRIES { end = code_end(s, source, start, to, wanted) ?? last_brace(s.text, to) }
+        return code_before(s, source, start, end, wanted) catch {
+            Stop { at, is_over } => {
+                if !is_over || tries == TRIES { fail Stop { at, is_over } }
+                last = at
+                tries += 1
+                end = find_or_end(s.text, "}", end + 1)
+                continue
+            }
+        }
+    }
+}
+
+priv fn last_brace(text: str, to: u64) -> u64 {
+    let i = to
+    while i > 0 && text.byte(i - 1) != '}' { i -= 1 }
+    i - 1
+}
+
+/// The JavaScript between `start` and the `}` at `end`. A mistake that is over may be right with a later brace.
+priv fn code_before(s: Stretch, source: str, start: u64, end: u64, wanted: Wanted) -> Code fails { Stop } {
+    let code = s.without_indent(source, start, end, INDENT, false)
+    let found = script.check(code.text, if wanted == .Spread { .Spread } else { .Expression }) catch {
+        script.SyntaxError { at, kind, .. } => fail Stop { at: s.source_in(code, at), is_over: kind != .Misplaced }
+    }
+    if found.is_blank && wanted != .Any { fail Stop { at: s.source(start), is_over: false } }
+    // What is left of a tab belongs to the text, but not to the JavaScript.
+    let text = if code.jumps.len() > 1 { s.without_indent(source, start, end, INDENT, true).text } else { code.text }
+    Code { text, literal: found.value, to: end + 1 }
+}
+
+/// Where a place in `part`, which is made of lines of this stretch, is in the source.
+priv fn Stretch.source_in(s: Stretch, part: Stretch, at: u64) -> u64 {
+    // After the last line ending is before whatever the next line starts with, if nothing of that line is left.
+    let is_last = at > 0 && at == part.text.len() && part.jumps[part.jumps.len() - 1].at < at
+    if is_last && is_ending(part.text.byte(at - 1).to_u32()) { return s.source(part.source(at - 1)) + 1 }
+    s.source(part.source(at))
+}
+
+/// JavaScript that can have elements in it, as all of it in MDX.
+priv const ELEMENTS: script.syntax.Dialect = script.syntax.Dialect { is_module: true, has_elements: true }
+
+/// The `}` where the parser for JavaScript stops, if it gets to one. It doesn't need to see much more than what it reads.
+priv fn code_end(s: Stretch, source: str, start: u64, to: u64, wanted: Wanted) -> Option<u64> {
+    let size: u64 = 1024
+    loop {
+        let end = std.num.min(start + size, to)
+        while !chars.is_edge(s.text, end) { end += 1 }
+        let code = s.without_indent(source, start, end, INDENT, false)
+        let (at, is_whole) = stop_in(code.text, wanted)
+        if is_whole || end == to {
+            return if unit(code.text, at, code.text.len()) == '}' { .Some(code.source(at)) } else { .None }
+        }
+        size *= 2
+    }
+}
+
+/// Where the brace should be that ends what a text starts with, and whether the text went on long enough to tell.
+priv fn stop_in(text: str, wanted: Wanted) -> (u64, bool) {
+    let at = after_comments(text, 0)
+    if unit(text, at, text.len()) == '}' { (at, true) } else if wanted == .Spread { spread_end(text) } else { value_end_in(text) }
+}
+
+priv fn value_end_in(text: str) -> (u64, bool) {
+    let p = script.syntax.Parser.new(text, ELEMENTS)
+    let node = p.expression() catch { script.syntax.Error { at, read, .. } => return (text.len(), read < text.len()) }
+    let at = after_comments(text, p.tree.end(node))
+    (at, at < text.len())
+}
+
+/// The same for `...props`. In a list, the parser takes it and then doesn't want the brace.
+priv fn spread_end(text: str) -> (u64, bool) {
+    let p = script.syntax.Parser.new("[$text", ELEMENTS)
+    let _ = p.expression() catch { script.syntax.Error { at, read, .. } => return (at - 1, read <= text.len()) }
+    (text.len(), true)
+}
+
+/// Steps over spaces and comments.
+priv fn after_comments(text: str, from: u64) -> u64 {
+    let i = from
+    loop {
+        i = chars.skip(text, i, chars.is_space)
+        if chars.has_at(text, i, "//") { i = chars.skip(text, i, { c => !is_ending(c) && c != chars.END }) }
+            else if chars.has_at(text, i, "/*") { i = find_or_end(text, "*/", i + 2) + 2 }
+            else { return std.num.min(i, text.len()) }
+    }
+}

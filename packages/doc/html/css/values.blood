@@ -1,0 +1,161 @@
+/// What the values of CSS mean, in the words in which a browser gives them back. One that no document can keep is
+/// `other`, because it only matters that it takes the place of an earlier one.
+namespace doc.html
+
+/// What a declaration with this name sets.
+priv fn properties_of(name: str) -> Vec<Property> {
+    match name {
+        "font-style" => [.FontStyle]
+        "font-weight" => [.FontWeight]
+        "font-size" => [.FontSize]
+        "font" => [.FontStyle, .FontWeight, .FontSize]
+        "text-decoration-line" => [.DecorationLine]
+        "text-decoration-style" => [.DecorationStyle]
+        "text-decoration-color" => [.DecorationColor]
+        "text-decoration-thickness" => [.DecorationThickness]
+        "text-decoration" => [.DecorationLine, .DecorationStyle, .DecorationColor, .DecorationThickness]
+        "white-space-collapse" => [.Spaces]
+        "text-wrap-mode" | "text-wrap" => [.Wrap]
+        "white-space" => [.Spaces, .Wrap]
+        "all" => [
+            .FontStyle, .FontWeight, .FontSize
+            .DecorationLine, .DecorationStyle, .DecorationColor, .DecorationThickness, .Spaces, .Wrap
+        ]
+        _ => []
+    }
+}
+
+/// A value that is read part by part. What reads something takes its parts, and takes none when it isn't there.
+struct Value { css: str, parts: Vec<Token>, at: u64 = 0 }
+
+/// What a value sets these to: one thing for each of them, or one for all. `.None` when a browser doesn't understand it.
+fn Value.meaning(mut v: Value, name: str) -> Option<Vec<str>> {
+    // What a variable stands for is only known in a page.
+    if v.has_variable()? { return .Some([v.css[v.parts[0].from..v.parts[v.parts.len() - 1].to].clone()]) }
+    if v.parts.len() == 1 && v.take_word(" initial inherit unset revert revert-layer revert-rule ") is .Some(word) {
+        return .Some([word])
+    }
+    let out: Vec<str> = match name {
+        "font-style" => [v.font_style()?]
+        "font-weight" => [v.font_weight()?]
+        "font-size" => [v.font_size()?]
+        "font" => v.font()?
+        "text-decoration-line" => [v.line()?]
+        "text-decoration-style" => [v.line_style()?]
+        "text-decoration-color" => [v.color()?]
+        "text-decoration-thickness" => [v.thickness()?]
+        "text-decoration" => v.decoration()?
+        "white-space-collapse" => [v.spaces()?]
+        "text-wrap-mode" => [v.wrap()?]
+        "text-wrap" => [v.text_wrap()?]
+        "white-space" => v.white_space()?
+        _ => return .None
+    }
+    if v.is_done() { .Some(out) } else { .None }
+}
+
+fn Value.is_done(v: Value) -> bool { v.at == v.parts.len() }
+/// The word that comes next, in small letters, or nothing.
+fn Value.word(v: Value) -> str {
+    if v.is_done() || !(v.parts[v.at].kind is .Word) { return "" }
+    word_text(v.css, v.parts[v.at].from, v.parts[v.at].to)
+}
+/// Takes the next word when it is one of these, which have spaces around them.
+fn Value.take_word(mut v: Value, words: str) -> Option<str> {
+    let word = v.word()
+    if word.is_empty() || !words.contains(" $word ") { return .None }
+    v.at += 1
+    .Some(word)
+}
+/// The name of the function that comes next, in small letters, or nothing.
+fn Value.function(v: Value) -> str {
+    if v.is_done() { "" } else { function_name(v.css, v.parts[v.at]) }
+}
+priv fn function_name(css: str, token: Token) -> str {
+    if token.kind is .Function { word_text(css, token.from, word_end(css, token.from)) } else { "" }
+}
+/// Takes the next function when it is one of these, which have spaces around them.
+fn Value.take_function(mut v: Value, functions: str) -> bool {
+    let name = v.function()
+    if name.is_empty() || !functions.contains(" $name ") { return false }
+    v.at += 1
+    true
+}
+/// Whether something that only a page can work out is anywhere in it. `.None` when that is written wrongly.
+fn Value.has_variable(v: Value) -> Option<bool> {
+    let (is_found, is_wrong) = (false, false)
+    for part in v.parts {
+        if (v.css.byte(part.from) is '!' | '{') && v.parts.len() > 1 { is_wrong = true }
+        if !(part.kind is .Function | .Open) { continue }
+        let i = part.from
+        while i < part.to {
+            let token = token_at(v.css, i)
+            let name = function_name(v.css, token)
+            if name is "var" | "env" | "attr" | "if" || name.starts_with("--") { is_found = true }
+            if name == "var" && !is_variable(v.css, skip_space(v.css, token.to)) { is_wrong = true }
+            i = token.to
+        }
+    }
+    if is_found && is_wrong { .None } else { .Some(is_found) }
+}
+/// Whether the name of a variable is at `i`, with nothing else before the next comma or bracket.
+priv fn is_variable(css: str, i: u64) -> bool {
+    let name = token_at(css, i)
+    if !(name.kind is .Word) || !word_text(css, name.from, name.to).starts_with("--") { return false }
+    token_at(css, skip_space(css, name.to)).kind is .Comma | .Close | .End
+}
+
+// Numbers.
+
+/// The number that comes next, without its unit.
+fn Value.number(v: Value) -> Option<f64> {
+    if v.is_done() || !(v.parts[v.at].kind is .Number) { return .None }
+    let from = v.parts[v.at].from
+    try { .Some(std.num.parse_f64(v.css[from..figures_end(v.css, from)])?) } catch { std.Malformed { .. } => .None }
+}
+/// The unit of the number that comes next, in small letters: `%`, or nothing when it has none.
+fn Value.unit(v: Value) -> str { word_text(v.css, figures_end(v.css, v.parts[v.at].from), v.parts[v.at].to) }
+/// Takes a function that works out a number.
+fn Value.take_math(mut v: Value) -> bool {
+    v.take_function(" calc min max clamp round mod rem sin cos tan asin acos atan atan2 pow sqrt hypot log exp abs sign ")
+}
+/// Takes a length or a percentage, and gives its text. A number without a unit has to be 0.
+fn Value.take_length(mut v: Value, least: f64) -> Option<str> {
+    if v.take_math() { return .Some("other") }
+    let n = v.number()?
+    let unit = v.unit()
+    if n < least || unit.is_empty() && n != 0.0 || !unit.is_empty() && !LENGTHS.contains(" $unit ") { return .None }
+    v.at += 1
+    // More than that is too large for any document.
+    .Some(if n.abs() >= 1000.0 { "other" } else if unit.is_empty() { "0px" } else { "${six_digits(n)}$unit" })
+}
+priv const LENGTHS: str = " % px pt pc in cm mm q em rem ex rex ch rch ic ric cap rcap lh rlh vw vh vi vb vmin vmax svw svh svi svb svmin svmax lvw lvh lvi lvb lvmin lvmax dvw dvh dvi dvb dvmin dvmax cqw cqh cqi cqb cqmin cqmax "
+
+// Spaces.
+
+/// Which spaces are kept.
+fn Value.spaces(mut v: Value) -> Option<str> { v.take_word(" collapse preserve preserve-breaks break-spaces ") }
+/// Whether long lines are broken.
+fn Value.wrap(mut v: Value) -> Option<str> { v.take_word(" wrap nowrap ") }
+fn Value.white_space(mut v: Value) -> Option<Vec<str>> {
+    if v.parts.len() == 1 && v.take_word(" normal pre pre-wrap pre-line ") is .Some(word) {
+        return .Some(match word {
+            "normal" => ["collapse", "wrap"]
+            "pre" => ["preserve", "nowrap"]
+            "pre-wrap" => ["preserve", "wrap"]
+            _ => ["preserve-breaks", "wrap"]
+        })
+    }
+    // Both in any order, and at least one of them.
+    let first = v.spaces()
+    let wrap = v.wrap()
+    let spaces = if first is .None { v.spaces() } else { first }
+    if spaces is .None && wrap is .None { .None } else { .Some([spaces ?? "collapse", wrap ?? "wrap"]) }
+}
+/// `text-wrap`, which also says how a page chooses where lines end.
+fn Value.text_wrap(mut v: Value) -> Option<str> {
+    let first = v.wrap()
+    let way = v.take_word(" auto balance stable pretty ")
+    let wrap = if first is .None { v.wrap() } else { first }
+    if wrap is .None && way is .None { .None } else { .Some(wrap ?? "wrap") }
+}

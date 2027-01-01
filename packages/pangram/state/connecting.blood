@@ -1,0 +1,116 @@
+/// Signing in, as the person sees it.
+namespace pangram
+
+/// How long a person has to sign in, in milliseconds.
+priv const PATIENCE_MS: f64 = 600000.0
+/// How often to look whether that is over. One long timer could stand still while the computer sleeps.
+priv const LOOK_MS: u32 = 800
+
+priv const SIGN_IN: str = "pangram sign-in"
+priv const VISIT: str = "pangram visit"
+
+/// A sign-in that goes on.
+struct SignIn {
+    /// When it is too late, in milliseconds since 1970.
+    until: f64
+    step: SignInStep
+}
+enum SignInStep {
+    Starting
+    /// The page is open in the browser.
+    Open(Attempt)
+    /// The browser came back with this visit, which waits for an answer.
+    Back(u32)
+}
+
+fn State.press(mut s: State, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    if s.deed is .Some || s.sign_in is .Some { return }
+    if s.is_connected {
+        s.settings = .Some(s.is_automatic)
+        return
+    }
+    s.error = .None
+    s.deed = .Some(.SignIn)
+    s.sign_in = .Some(SignIn { until: texts.now() + PATIENCE_MS, step: .Starting })
+    asks.push(.Do(.Begin))
+}
+
+fn State.begun(mut s: State, move attempt: Result<Attempt, Trouble>, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    s.deed = .None
+    match move attempt {
+        .Err(why) => {
+            s.sign_in = .None
+            s.error = .Some(why)
+        }
+        .Ok(a) => {
+            if s.sign_in is .Some(own) { s.sign_in = .Some(SignIn { until: own.until, step: .Open(a) }) }
+            asks.push(.DoAs { name: VISIT, job: .Visit })
+            s.look_at_sign_in(mut asks)
+        }
+    }
+}
+
+/// Ends the sign-in when its time is over.
+fn State.look_at_sign_in(mut s: State, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    let .Some(own) = s.sign_in else { return }
+    if own.until <= texts.now() { return s.end_sign_in(.Some(.Expired), mut asks) }
+    asks.push(.After { name: SIGN_IN, ms: LOOK_MS, msg: .Due(.SignIn) })
+}
+
+/// Ends the sign-in without an account.
+fn State.end_sign_in(mut s: State, why: Option<Trouble>, mut asks: Vec<Ask>) {
+    let .Some(own) = s.sign_in.take() else { return }
+    if own.step is .Back(visit) { asks.push(.Do(.Answer { visit, is_connected: false })) }
+    asks.push(.Stop(VISIT))
+    asks.push(.Forget(SIGN_IN))
+    s.error = why
+}
+
+/// Somebody came to where the browser should come back to.
+fn State.visited(mut s: State, v: host.Visit, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    // The job was stopped before anybody came.
+    if v.path.is_empty() { return }
+    let is_answer = s.sign_in is .Some(own) && own.step is .Open(attempt) && attempt.knows(v)
+    if is_answer { s.come_back(v, mut asks) } else { asks.push(.Do(.Refuse(v.id))) }
+    if s.sign_in is .Some { asks.push(.DoAs { name: VISIT, job: .Visit }) }
+}
+
+/// The browser came back. From now on nothing else that says the same is an answer.
+priv fn State.come_back(mut s: State, v: host.Visit, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    let .Some(own) = s.sign_in.take() else { return }
+    s.sign_in = .Some(SignIn { until: own.until, step: .Back(v.id) })
+    if own.until <= texts.now() { return s.end_sign_in(.Some(.Expired), mut asks) }
+    let .Some(code) = code_in(v) else { return s.end_sign_in(.Some(.Login), mut asks) }
+    if own.step is .Open(attempt) { asks.push(.Do(.Exchange { visit: v.id, attempt: attempt.clone(), code })) }
+}
+/// Whether the sign-in still goes on with this visit.
+priv fn State.is_back_with(s: State, visit: u32) -> bool { s.sign_in is .Some(own) && own.step is .Back(id) && id == visit }
+
+fn State.granted(mut s: State, visit: u32, move account: Result<Account, Trouble>, mut asks: Vec<Ask>) {
+    let is_wanted = s.is_back_with(visit)
+    match move account {
+        .Ok(a) => if is_wanted { s.at_account(.Keep { visit, account: a }, mut asks) } else { asks.push(.Do(.Revoke(a))) }
+        .Err(why) => if is_wanted { s.end_sign_in(.Some(why), mut asks) }
+    }
+}
+
+fn State.kept(mut s: State, visit: u32, move account: Account, trouble: Option<Trouble>, mut asks: Vec<Ask>) {
+    s.stop_automatic()
+    let is_wanted = s.is_back_with(visit)
+    if trouble is .Some(why) {
+        asks.push(.Do(.Revoke(account)))
+        if is_wanted { s.end_sign_in(.Some(why), mut asks) }
+        return
+    }
+    if !is_wanted {
+        // Nobody else may find it there.
+        s.line.insert(0, .Undo(account)) ?? ()
+        return
+    }
+    s.sign_in = .None
+    s.is_connected = true
+    s.setup = .Some(true)
+    asks.push(.Do(.Answer { visit, is_connected: true }))
+    asks.push(.Stop(VISIT))
+    asks.push(.Forget(SIGN_IN))
+}

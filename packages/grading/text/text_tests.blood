@@ -1,0 +1,59 @@
+namespace grading
+
+priv fn block_of(mut p: doc.Pool, info: str, source: str) -> doc.Node {
+    let words = p.words(source)
+    p.node(.CodeBlock { info: info.clone() }, [words])
+}
+/// A document with a line, a block of data and another line.
+priv fn sample(mut p: doc.Pool, data: doc.Node) -> doc.Node {
+    let first = p.words("We quickly left.")
+    let last = p.words("Next step.")
+    let lines: Vec<doc.Node> = [p.node(.Paragraph, [first]), data, p.node(.Paragraph, [last])]
+    p.node(.Doc(.Page), lines)
+}
+priv fn read_all(p: doc.Pool, d: doc.Node) -> Snapshot {
+    let known = Known.new()
+    loop {
+        match try read(p, d, mut known) {
+            .Ok(snapshot) => return snapshot
+            .Err(unread) => known.learn(unread, [prose_in(block) for block in unread.blocks])
+        }
+    }
+}
+
+test "the values of data are read, and its keys aren't" {
+    let p = doc.Pool.new()
+    let data = block_of(mut p, "yaml", "quickly: We quickly ran.\nname: getting-started")
+    let d = sample(mut p, data)
+    let snapshot = read_all(p, d)
+    assert snapshot.text == "We quickly left.\nWe quickly ran.\nNext step."
+    // Each piece knows where it is in the document.
+    for run in snapshot.runs {
+        let start = p.resolve(d, run.pos)
+        assert p.text_content(start.parent())[run.pos - start.start(start.depth)..].starts_with(snapshot.text[run.start..run.start + 4])
+    }
+}
+
+test "code in a block isn't read, and a large block isn't either" {
+    let p = doc.Pool.new()
+    let code = block_of(mut p, "ts title=\"a.ts\"", "const x = \"We quickly ran.\"")
+    let d = sample(mut p, code)
+    assert read_all(p, d).text == "We quickly left.\nNext step."
+    let large = block_of(mut p, "json", "[\"We quickly ran.${" ".repeat(300000)}\"]")
+    d = sample(mut p, large)
+    assert read_all(p, d).text == "We quickly left.\nNext step."
+}
+
+test "a block is only read once, wherever it moves" {
+    let p = doc.Pool.new()
+    let data = block_of(mut p, "json", "[\"We quickly ran.\"]")
+    let known = Known.new()
+    let d = sample(mut p, data)
+    let .Err(unread) = try read(p, d, mut known) else { assert false; return }
+    assert unread.blocks == [Block { format: .Json, source: "[\"We quickly ran.\"]" }]
+    // The answer can come after an edit that moves the block.
+    let more = p.node(.Paragraph, [p.words("More.")])
+    let moved = p.node(.Doc(.Page), [more, data])
+    known.learn(unread, [prose_in(block) for block in unread.blocks])
+    assert read(p, moved, mut known)?.text == "More.\nWe quickly ran."
+}

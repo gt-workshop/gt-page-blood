@@ -1,0 +1,119 @@
+/// The connection to Pangram: whose account it is, and the checks of the document on the screen. It is told what happens
+/// and answers with what to do, so that nothing here waits.
+///
+/// ```blood
+/// let asks: Vec<pangram.Ask> = []
+/// s.pangram.on(.Read { text, gaps }, mut asks)
+/// // Start the jobs and the timers that it asks for, and tell it what `pangram.perform` makes of each job.
+/// ```
+namespace pangram
+
+pub struct State {
+    /// This build of the app, as the keychain knows it. Only the one in which a person turned the checks on makes them.
+    build: str
+    is_connected: bool
+    /// Whether documents are checked automatically.
+    is_automatic: bool
+    /// What the person wants to do with their account, until it's done.
+    deed: Option<Deed> = .None
+    /// What went wrong with that, or with the account since then.
+    error: Option<Trouble> = .None
+    sign_in: Option<SignIn> = .None
+    /// The switch in the window after a sign-in, while that is open, and the one in the settings.
+    setup: Option<bool> = .None
+    settings: Option<bool> = .None
+    /// What waits for the account, whether something is at it, and whether that will be the last.
+    line: Vec<Job> = []
+    is_at_account: bool = false
+    is_leaving: bool = false
+    document: Option<str> = .None
+    barrier: Option<Barrier> = .None
+    /// What the document says now, once the page has read it.
+    text: Option<Text> = .None
+    watch: Watch = .{}
+    known: Known = .{}
+    pace: host.Pace
+    /// How many checks there were.
+    runs: u32 = 0
+}
+
+@derive(Copy, Eq)
+enum Deed { SignIn, Turn, SignOut }
+
+/// The connection as it is when the app starts.
+pub fn State.start(build: str) -> State needs { host.Settings } {
+    let is_connected = is_saved()
+    let is_automatic = is_connected && automatic_build() == .Some(build.clone())
+    State { build: build.clone(), is_connected, is_automatic, pace: host.Pace.new(24) }
+}
+
+pub fn State.on(mut s: State, move msg: Msg, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    match move msg {
+        .Press => s.press(mut asks)
+        .Cancel => if s.deed is .None { s.end_sign_in(.None, mut asks) }
+        .Setup(m) => s.set_up(m, mut asks)
+        .Settings(m) => s.settle(m, mut asks)
+        .Open { document, barrier } => s.open(document, barrier, mut asks)
+        .Edit => s.edit(mut asks)
+        .Read { text, gaps } => s.read(Text { text, gaps }, mut asks)
+        .Due(.SignIn) => s.look_at_sign_in(mut asks)
+        .Due(.Quiet) => s.calm_down(mut asks)
+        .Due(.Room) => s.wait_for_room(mut asks)
+        .Done(done) => s.hear(move done, mut asks)
+    }
+    s.follow(mut asks)
+}
+
+priv fn State.hear(mut s: State, move done: Done, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    match move done {
+        .Nothing => ()
+        .Begun(attempt) => s.begun(move attempt, mut asks)
+        .Visited(visit) => s.visited(visit, mut asks)
+        .Granted { visit, account } => s.granted(visit, move account, mut asks)
+        .Kept { visit, account, trouble } => {
+            s.kept(visit, move account, trouble, mut asks)
+            s.go_on(mut asks)
+        }
+        .Undone => s.go_on(mut asks)
+        .Unlocked { run, pass } => {
+            s.unlocked(run, move pass, mut asks)
+            s.go_on(mut asks)
+        }
+        .Turned { on, trouble } => {
+            s.turned(on, trouble)
+            s.go_on(mut asks)
+        }
+        .SignedOut(trouble) => {
+            s.signed_out(trouble)
+            s.go_on(mut asks)
+        }
+        .Checked { run, found } => s.checked(run, move found, mut asks)
+    }
+}
+
+// The account. Only one job at a time reads and changes it, and none of them is stopped, because the newest tokens could be
+// lost then.
+
+fn State.at_account(mut s: State, move job: Job, mut asks: Vec<Ask>) {
+    if s.is_at_account { s.line.push(move job) } else {
+        s.is_at_account = true
+        asks.push(.Do(move job))
+    }
+}
+/// Starts what waited for the last one to be done.
+priv fn State.go_on(mut s: State, mut asks: Vec<Ask>) {
+    if s.line.try_remove(0) is .Some(job) { asks.push(.Do(job)) } else { s.is_at_account = false }
+}
+
+/// There is no account any more.
+fn State.lose_account(mut s: State) {
+    s.is_connected = false
+    s.setup = .None
+    s.settings = .None
+    s.stop_automatic()
+}
+/// From now on no document is checked automatically, and nothing is left of earlier checks.
+fn State.stop_automatic(mut s: State) {
+    s.is_automatic = false
+    s.known = Known {}
+}

@@ -43,9 +43,11 @@ fn is_name(c: u32) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >
 
 /// What the server calls GT Page: the address of its description, or else the name that it gave this copy of the app.
 /// `last` is the one from last time, if there was one.
-fn register(last: Option<str>) -> str needs { host.Net } fails { Trouble } {
-    let service = told(asking("https://mcp.pangram.com/.well-known/oauth-protected-resource", 15000))?
-    let server = told(asking("$ISSUER/.well-known/oauth-authorization-server", 15000))?
+fn register(last: Option<str>) -> str needs { host.Net, std.tasks.Tasks } fails { Trouble } {
+    let (service, server) = all {
+        told(asking("https://mcp.pangram.com/.well-known/oauth-protected-resource", 15000))?
+        told(asking("$ISSUER/.well-known/oauth-authorization-server", 15000))?
+    }
     if !is_ours(service, server) { fail .Login }
     let takes_descriptions = server.get("client_id_metadata_document_supported") is .Some(v) && v.as_bool() == .Some(true)
     if takes_descriptions && is_described() { return DESCRIPTION.clone() }
@@ -71,13 +73,15 @@ priv fn is_ours(service: json.Value, server: json.Value) -> bool {
 priv fn is_described() -> bool needs { host.Net } {
     let answer = send(asking(DESCRIPTION, 2500)) ?? return false
     let kind = (answer.header("content-type") ?? "").split(";")[0].trim()
-    answer.status == 200 && chars.lower(kind) == "application/json" && is_same(json.parse(answer.body) ?? json.null(), json.parse(DESCRIBED) ?? json.null())
+    if answer.status != 200 || chars.lower(kind) != "application/json" { return false }
+    is_same(json.parse(answer.body) ?? json.null(), json.parse(DESCRIBED) ?? json.null())
 }
 /// Whether two values say the same, in whatever order.
 priv fn is_same(a: json.Value, b: json.Value) -> bool {
     if a.is_object() && b.is_object() {
         let own = a.entries()
-        return own.len() == b.entries().len() && own.all { field => b.has(field.0) && is_same(field.1, b.get(field.0) ?? json.null()) }
+        if own.len() != b.entries().len() { return false }
+        return own.all { field => b.has(field.0) && is_same(field.1, b.get(field.0) ?? json.null()) }
     }
     if a.is_list() && b.is_list() {
         let (own, other) = (a.items(), b.items())
@@ -88,17 +92,21 @@ priv fn is_same(a: json.Value, b: json.Value) -> bool {
 
 /// Whether the name is for an app that keeps no secret, and that only hears from the server on this computer.
 priv fn is_public(given: json.Value) -> bool {
-    let is_back_here = !given.has("redirect_uris") || (given.get("redirect_uris") ?? json.null()).items().len() == 1 && lists(given, "redirect_uris", CALLBACK)
-    !is_set(given, "client_secret") && is_back_here && (!given.has("token_endpoint_auth_method") || says(given, "token_endpoint_auth_method", "none"))
+    let addresses = (given.get("redirect_uris") ?? json.null()).items()
+    let comes_back_here = !given.has("redirect_uris") || addresses.len() == 1 && lists(given, "redirect_uris", CALLBACK)
+    let needs_no_secret = !given.has("token_endpoint_auth_method") || says(given, "token_endpoint_auth_method", "none")
+    comes_back_here && needs_no_secret && !is_set(given, "client_secret")
 }
 
 // Requests.
 
-/// A request that has to be answered by this address itself.
+/// A request that has to be answered by this address itself, and by no cache.
 priv fn asking(url: str, wait_ms: u32) -> host.Request {
-    let r = host.Request { url: url.clone(), wait_ms, redirects: .Refuse }
+    let r = host.Request { url: url.clone(), wait_ms, redirects: .Refuse, headers: FRESH.clone() }
     r.header("Accept", "application/json")
 }
+/// What a request says so that no cache between us and the server answers it.
+const FRESH: Vec<(str, str)> = [("Pragma", "no-cache"), ("Cache-Control", "no-cache")]
 /// The same with a form.
 fn form(name: str, fields: Vec<(str, str)>, wait_ms: u32) -> host.Request {
     let r = host.Request { method: .Post, body: urls.query(fields), ..asking("$OAUTH/$name", wait_ms) }

@@ -27,7 +27,8 @@ function random(n) {
 test('names are in the order of the browser', () => {
   const { compare } = new Intl.Collator('en-US', { numeric: true });
   const parts = [
-    ...'aAbBzZ019 _-./éÉüñ#(',
+    ...'aAbBzZ019 _-./éÉüñ#(øŁßœ–’…ωЯ日',
+    '😀',
     '10',
     '02',
     'page',

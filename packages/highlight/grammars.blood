@@ -1,0 +1,140 @@
+/// The languages that are loaded, in the way in which Shiki keeps track of them.
+///
+/// Some grammars inject rules into others. What is injected into a grammar is settled when Shiki first meets that one,
+/// and loading a language that a grammar includes `later` makes that grammar new, without what was injected into it. So
+/// the colors of Markdown can depend on what was loaded before it, and here they do in the same way.
+namespace highlight
+
+/// All grammars, and what was made of them so far.
+struct Grammars {
+    index: Index
+    languages: Vec<Loaded>
+    /// The loaded languages, in the order in which they came.
+    loaded: Vec<u32>
+    sources: Vec<Source>
+    engine: highlight.regex.Engine
+    scopes: Scopes
+    names: Names
+    /// The grammars that languages were loaded as, and the rules of all of them, both from 1 on.
+    all: Vec<Grammar>
+    rules: Vec<Rule>
+    /// For each scanner of the engine the rules that its patterns belong to, where 0 is the end of the rule it is for.
+    targets: Vec<Vec<u32>>
+    /// The scanners for ends that depend on what their start matched, by the pattern and its text.
+    ends: Map<str, u32>
+}
+
+/// What has become of a language of [[LANGUAGES]].
+struct Loaded {
+    /// The text of its file until it is read, and then its source, from 1 on.
+    text: str = ""
+    source: u32 = 0
+    /// Its place among the loaded ones, from 1 on.
+    place: u32 = 0
+    /// Whether its rules can be seen from others, and whether it was met, which settles what is injected into it.
+    known: bool = false
+    met: bool = false
+    injected: Vec<u32> = []
+    /// What it is now loaded as.
+    grammar: u32 = 0
+}
+
+fn Loaded.is_added(l: Loaded) -> bool { l.source != 0 || !l.text.is_empty() }
+
+fn Grammars.new() -> Grammars {
+    Grammars {
+        index: Index.new(), languages: [Loaded {} for _ in 0..LANGUAGES.len()], loaded: [], sources: []
+        engine: highlight.regex.Engine.new(), scopes: Scopes.new(), names: Names.new()
+        all: [Grammar.new(0)], rules: [Rule {}], targets: [], ends: Map.new()
+    }
+}
+
+/// Adds a language after all those that it brings.
+fn Grammars.with_brought(g: Grammars, language: u32, mut out: Vec<u32>) -> () {
+    if out.contains(language) { return }
+    for name in words(LANGUAGES[language.to_u64()].brings) {
+        if g.index.names.lookup(name) is .Some(brought) { g.with_brought(brought, mut out) }
+    }
+    out.push(language)
+}
+
+/// Loads languages and all that they bring.
+fn Grammars.load(mut g: Grammars, languages: [u32]) -> () {
+    let all: Vec<u32> = []
+    for language in languages { g.with_brought(language, mut all) }
+    for language in all {
+        if g.languages[language.to_u64()].place != 0 { continue }
+        g.loaded.push(language)
+        g.languages[language.to_u64()].place = g.loaded.len().to_u32()
+    }
+    for i in 0..g.loaded.len() { g.load_one(g.loaded[i]) }
+}
+
+priv fn Grammars.load_one(mut g: Grammars, language: u32) -> () {
+    let l = language.to_u64()
+    if g.languages[l].grammar != 0 { return }
+    g.languages[l].known = true
+    g.meet(language)
+    g.languages[l].grammar = g.all.len().to_u32()
+    g.all.push(Grammar.new(language))
+    // Those that include it now that it is there are made new.
+    let users = [user for user in g.loaded if has_word(LANGUAGES[user.to_u64()].later, LANGUAGES[l].name)]
+    for user in users {
+        g.languages[user.to_u64()].grammar = 0
+        g.languages[user.to_u64()].injected = []
+        g.load_one(user)
+    }
+}
+
+/// Meets a language, all that its rules include and all that is injected into it, and so on with each of those.
+priv fn Grammars.meet(mut g: Grammars, language: u32) -> () {
+    let queue: Vec<str> = [LANGUAGES[language.to_u64()].name.clone()]
+    let next: u64 = 0
+    while next < queue.len() {
+        let name = queue[next].clone()
+        next += 1
+        let end = chars.skip(name, 0) { c => c != '#' && c != chars.END }
+        let .Some(met) = g.index.names.lookup(name[0..end]) else { continue }
+        g.settle(met)
+        if !g.languages[met.to_u64()].known { continue }
+        let found = words(meets(name, met))
+        for other in g.languages[met.to_u64()].injected { found.push(LANGUAGES[other.to_u64()].name.clone()) }
+        for other in move found { if !queue.contains(other) { queue.push(other) } }
+    }
+}
+/// What a language leads to, or one of its rules if the name has one.
+priv fn meets(name: str, language: u32) -> str {
+    if !name.contains("#") { return LANGUAGES[language.to_u64()].meets.clone() }
+    for entry in ENTRIES { if entry.name == name { return entry.meets.clone() } }
+    ""
+}
+
+/// Settles what is injected into a language, when it is met for the first time.
+priv fn Grammars.settle(mut g: Grammars, language: u32) -> () {
+    let l = language.to_u64()
+    if g.languages[l].met { return }
+    g.languages[l].met = true
+    if g.languages[l].place == 0 { return }
+    g.languages[l].known = true
+    let scope = LANGUAGES[l].scope
+    let injected: Vec<u32> = []
+    // What goes into `text` comes before what goes into `text.html`.
+    for end in 1..=scope.len() {
+        if end < scope.len() && scope.byte(end) != '.' { continue }
+        for other in g.loaded {
+            if has_word(LANGUAGES[other.to_u64()].into, scope[0..end]) && !injected.contains(other) { injected.push(other) }
+        }
+    }
+    g.languages[l].injected = injected
+}
+
+/// The source of a language, which is read when it is first needed.
+fn Grammars.source(mut g: Grammars, language: u32) -> u32 {
+    let l = language.to_u64()
+    if g.languages[l].source == 0 {
+        g.sources.push(Source.read(g.languages[l].text))
+        g.languages[l].source = g.sources.len().to_u32()
+        g.languages[l].text = ""
+    }
+    g.languages[l].source - 1
+}

@@ -44,6 +44,7 @@ const line = (depth, tag, more = {}) => ({
   depth,
   tag,
   key: '',
+  name: '',
   class: '',
   text: '',
   raw: false,
@@ -188,6 +189,18 @@ test('Escape asks the program, unless a command is at work', async () => {
   await show(dialog({ dirty: true }));
   await page.keyboard.press('Escape');
   assert.equal(await log(), 'dialog dismiss,dialog dismiss');
+  await end();
+});
+
+test('a dialog at work that goes away stays away', async () => {
+  const { page, show, focused, end } = await open();
+  await show(dialog().slice(0, 2));
+  await page.focus('#opener');
+  await show(dialog({ busy: true }));
+  await show(dialog().slice(0, 2));
+  // The page says a moment later that the dialog has closed.
+  await page.evaluate(() => new Promise((done) => setTimeout(done, 50)));
+  assert.equal(await focused(), 'opener');
   await end();
 });
 
@@ -347,5 +360,130 @@ test('a list opens below its field and shows its item', async () => {
   assert.ok(place.left === 4 && place.bottom <= 492);
   await show(list(50));
   assert.ok((await page.locator('#list').evaluate((n) => n.scrollTop)) > 400);
+  await end();
+});
+
+/** Rows of 30 pixels in an area that scrolls in 300 pixels. The first 50 belong to something else. */
+const rows = (names) => [
+  line(0, 'div', { ...id('area'), class: 'window' }),
+  line(1, 'div', { key: 'above', style: [['height', '50px']] }),
+  line(1, 'div', {
+    ...id('rows'),
+    name: 'rows',
+    class: 'rows',
+    style: [['padding-bottom', '20px']],
+  }),
+  ...names.map((name) =>
+    line(2, 'button', {
+      key: name,
+      name,
+      given: [['id', name]],
+      style: [
+        ['display', 'block'],
+        ['width', '100px'],
+        ['height', '30px'],
+        ['padding', '0'],
+        ['border', '0'],
+      ],
+      text: name,
+      hears: ['Click', 'Drag'],
+      behavior: { $: 'Draggable', _0: { area: 'rows', within: 'window' } },
+    })
+  ),
+  LOG,
+];
+const LETTERS = ['a', 'b', 'c'];
+
+test('a row is dragged over others, and the click after that does nothing', async () => {
+  const { page, show, log, end } = await open();
+  await show(rows(LETTERS));
+  const { mouse } = page;
+  await mouse.move(10, 62);
+  await mouse.down();
+  // Until the pointer has gone 5 pixels, this can still be a click.
+  await mouse.move(10, 66);
+  await mouse.move(10, 90);
+  // Below the last row, and then outside of the area.
+  await mouse.move(10, 145);
+  await mouse.move(10, 170);
+  await mouse.move(10, 111);
+  await mouse.up();
+  assert.deepEqual((await log()).split(','), [
+    'a press 12',
+    'a move 90: b 80 0 0 own; rows 50 80 3',
+    'a move 145: rows 50 80 3 own',
+    'a move 170',
+    'a move 111: c 110 0 0 own; rows 50 80 3',
+    // Where it is released counts again.
+    'a move 111: c 110 0 0 own; rows 50 80 3',
+    'a drop',
+  ]);
+  await end();
+});
+
+test('a press without a drag is a click, and so is a key after a drag', async () => {
+  const { page, show, log, end } = await open();
+  await show(rows(LETTERS));
+  await page.mouse.click(10, 60);
+  await page.waitForFunction(() => /late/.test(document.body.textContent));
+  assert.equal(await log(), 'a press 10,a stop,a click,late a');
+  await page.mouse.move(10, 60);
+  await page.mouse.down();
+  await page.mouse.move(10, 100);
+  await page.mouse.up();
+  await page.focus('#a');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(
+    () => document.body.textContent.match(/late/g).length === 2
+  );
+  assert.match(await log(), /a drop,a click,late a$/);
+  await end();
+});
+
+test('Escape gives a drag up, and so does a row that goes away', async () => {
+  const { page, show, log, end } = await open();
+  await show(rows(LETTERS));
+  const { mouse } = page;
+  await mouse.move(10, 60);
+  await mouse.down();
+  await mouse.move(10, 100);
+  await page.keyboard.press('Escape');
+  await mouse.move(10, 110);
+  await mouse.up();
+  const before = await log();
+  assert.match(before, /^a press 10,a move 100: [^,]*,a stop$/);
+  await mouse.move(10, 60);
+  await mouse.down();
+  await mouse.move(10, 100);
+  await show(rows(['b', 'c']));
+  await mouse.move(10, 110);
+  await mouse.up();
+  // Nobody hears that it is over, because nobody is left who could.
+  assert.match(
+    (await log()).slice(before.length),
+    /^,a press 10,a move 100: [^,]*$/
+  );
+  await end();
+});
+
+test('a drag at the edge scrolls until there is no more of the area', async () => {
+  const { page, show, log, end } = await open();
+  await show(rows(Array.from({ length: 20 }, (_, i) => `row${i}`)));
+  const { mouse } = page;
+  const scrolled = () => page.evaluate(() => area.scrollTop);
+  await mouse.move(10, 60);
+  await mouse.down();
+  await mouse.move(10, 200);
+  assert.equal(await scrolled(), 0);
+  await mouse.move(10, 290);
+  // The area ends at 50 + 20 * 30 + 20 pixels.
+  await page.waitForFunction(() => area.scrollTop === 670 - 300);
+  // Every step says what is below the pointer by then.
+  assert.match(await log(), /move 290: rows -320 -290 20 own$/);
+  await mouse.move(10, 2);
+  // What is above the area stays out of sight.
+  await page.waitForFunction(() => area.scrollTop === 50);
+  await mouse.up();
+  assert.match(await log(), /move 2: row0 [^,]*,row0 drop$/);
   await end();
 });

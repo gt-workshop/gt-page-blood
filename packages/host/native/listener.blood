@@ -1,0 +1,224 @@
+/// The thread that talks to browsers, so that nobody who is slow or silent keeps anybody else waiting.
+namespace host.native
+
+/// How long each part of a visit may take, in nanoseconds.
+@derive(Copy)
+pub struct Patience {
+    /// Until the whole request has come.
+    pub asking: u64 = 10000000000
+    /// Until a task wants the visit.
+    pub waiting: u64 = 3000000000
+    /// Until that task has a page for it.
+    pub serving: u64 = 150000000000
+    /// Until the browser has the page.
+    pub telling: u64 = 30000000000
+    /// The same once the listener is closed.
+    pub leaving: u64 = 1000000000
+}
+/// The most connections at the same time.
+priv const MOST_CALLERS: u64 = 32
+
+/// What the thread is told when it starts: whom it works for, and the port, where 0 is any free one.
+struct Work { board: Board, port: u16, patience: Patience }
+
+/// Everything the thread works with. Descriptors are numbers here, because a list can't hold an [[std.os.Fd]].
+priv struct Porter {
+    poll: std.sys.Poller
+    patience: Patience
+    /// What the port's knocks come in on, while it is open.
+    listener: Option<i32> = .None
+    port: u16 = 0
+    callers: Vec<Caller> = []
+}
+
+/// Somebody at the other end of a connection.
+priv struct Caller {
+    fd: i32
+    step: Step = .Asking
+    /// When the time for this step is over.
+    until: u64
+    request: std.bytes.Bytes = std.bytes.Bytes.new()
+    method: host.Method = .Get
+    /// The number of its visit, once the request is whole, and whether a task has it.
+    visit: u32 = 0
+    is_served: bool = false
+    page: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// How much of the page is sent.
+    sent: u64 = 0
+}
+@derive(Copy, Eq)
+priv enum Step { Asking, Waiting, Telling }
+
+/// The thread, which ends with the app.
+fn Work.go(move w: Work) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    let Work { board, port, patience } = move w
+    board.end(try { serve(board, port, patience)?; "The app ends" } catch { e => why(e) })
+    board.release()
+}
+priv fn serve(board: Board, port: u16, patience: Patience) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let p = Porter { poll: std.sys.Poll.open()?, patience }
+    defer p.leave()
+    board.meet(p.poll.waker(std.sys.Token { raw: 0 })?)
+    loop {
+        // The wish comes first, so that what the app answered before it closed the port is still sent.
+        let wish = board.wish()
+        p.see_to_all(board)
+        if wish == .Open && p.listener.is_none() { p.open(port, board) }
+        if wish != .Open && p.listener.is_some() { p.close(board) }
+        if wish == .Over && p.callers.is_empty() { return }
+        p.let_in()
+        p.wait()?
+    }
+}
+
+priv fn Porter.open(mut p: Porter, port: u16, board: Board) needs { std.sys.Net, std.sys.Poll } {
+    try {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions {})?
+        errdefer std.sys.Net.close_quiet(move listener)
+        std.sys.Net.set_nonblocking(listener, true)?
+        std.sys.Poll.register_fd(mut p.poll, listener.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+        p.port = std.sys.Net.local_port(listener)?
+        p.listener = .Some(std.os.into_raw(move listener))
+        board.tell(p.port, .None)
+    } catch { e => board.tell(0, .Some(why(e))) }
+}
+/// Closes the port. Whoever has a page already still gets all of it.
+priv fn Porter.close(mut p: Porter, board: Board) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    if p.listener.take() is .Some(fd) { p.hang_up(fd) }
+    for c in p.callers { if c.step != .Telling { p.hang_up(c.fd) } }
+    p.callers.retain({ c => c.step == .Telling })
+    let end = std.sys.Clock.now() + p.patience.leaving
+    for i in 0..p.callers.len() { p.callers[i].until = std.num.min(p.callers[i].until, end) }
+    board.tell(0, .None)
+}
+priv fn Porter.leave(mut p: Porter) needs { std.sys.Net, std.sys.Poll } {
+    if p.listener.take() is .Some(fd) { p.hang_up(fd) }
+    for c in p.callers { p.hang_up(c.fd) }
+    std.sys.Poll.close(mut p.poll) ?? ()
+}
+
+/// Waits until there is something to do or somebody's time is over.
+priv fn Porter.wait(mut p: Porter) needs { std.sys.Clock, std.sys.Poll } fails { std.sys.IoError } {
+    let now = std.sys.Clock.now()
+    let next: Option<u64> = .None
+    for c in p.callers { next = .Some(std.num.min(next ?? c.until, c.until)) }
+    let events: Vec<std.sys.PollEvent> = []
+    // Which events these are doesn't matter. There are few callers, and each is seen to.
+    let _ = std.sys.Poll.wait(mut p.poll, mut events, next.map({ move time => std.num.max(time, now) - now }))?
+}
+
+/// Lets in those who knock, though not so many at once that the others have to wait.
+priv fn Porter.let_in(mut p: Porter) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    let .Some(listener) = p.listener else { return }
+    for _ in 0..MOST_CALLERS {
+        let .Some(fd) = accept(listener) else { return }
+        if p.callers.len() == MOST_CALLERS { p.make_room() }
+        if p.callers.len() == MOST_CALLERS || !p.watch(fd, .Readable) { p.hang_up(fd); continue }
+        p.callers.push(Caller { fd, until: std.sys.Clock.now() + p.patience.asking })
+    }
+}
+/// Hangs up on whoever has been silent the longest.
+priv fn Porter.make_room(mut p: Porter) needs { std.sys.Net, std.sys.Poll } {
+    for i in 0..p.callers.len() {
+        if p.callers[i].step != .Asking { continue }
+        if p.callers.try_remove(i) is .Some(c) { p.hang_up(c.fd) }
+        return
+    }
+}
+priv fn Porter.watch(mut p: Porter, fd: i32, flag: std.sys.InterestFlag) -> bool needs { std.sys.Poll } {
+    (try std.sys.Poll.register(mut p.poll, fd, std.sys.Token { raw: 1 }, std.sys.Interest.of(flag))) is .Ok(_)
+}
+priv fn Porter.hang_up(mut p: Porter, fd: i32) needs { std.sys.Net, std.sys.Poll } {
+    std.sys.Poll.deregister(mut p.poll, fd) ?? ()
+    std.sys.Net.close_quiet(std.os.from_raw(fd))
+}
+
+/// Takes the next step with everybody, and hangs up on those who have none.
+priv fn Porter.see_to_all(mut p: Porter, board: Board) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    let now = std.sys.Clock.now()
+    let pages = board.pages()
+    std.mem.take(mut p.callers).drain_with { move c => if p.see_to(mut c, board, pages, now) { p.callers.push(move c) } else { p.hang_up(c.fd) } }
+}
+priv fn Porter.see_to(mut p: Porter, mut c: Caller, board: Board, pages: Vec<(u32, host.Page)>, now: u64) -> bool needs { std.sys.Net, std.sys.Poll } {
+    match c.step {
+        .Asking => now < c.until && p.hear(mut c, board, now)
+        .Waiting => p.reply(mut c, board, pages, now)
+        .Telling => now < c.until && c.tell()
+    }
+}
+
+/// Reads what has come. Once that is a whole request, it goes up on the board.
+priv fn Porter.hear(mut p: Porter, mut c: Caller, board: Board, now: u64) -> bool needs { std.sys.Net, std.sys.Poll } {
+    match receive(c.fd, mut c.request) { .Some(0) => return true, .Some(_) => {}, .None => return false }
+    let reading = read_request(c.request.view_of(), "127.0.0.1:${p.port}")
+    if reading is .Partial { return true }
+    std.sys.Poll.deregister(mut p.poll, c.fd) ?? ()
+    match reading {
+        .Partial => true
+        .Refused { status } => p.answer(mut c, host.Page { status }, now)
+        .Whole { visit } => {
+            c.request = std.bytes.Bytes.new()
+            c.method = visit.method
+            c.visit = board.post(visit)
+            c.step = .Waiting
+            c.until = now + p.patience.waiting
+            true
+        }
+    }
+}
+/// Answers once a task has a page for the visit, or when none will.
+priv fn Porter.reply(mut p: Porter, mut c: Caller, board: Board, pages: Vec<(u32, host.Page)>, now: u64) -> bool needs { std.sys.Poll } {
+    for (visit, page) in pages { if visit == c.visit { return p.answer(mut c, page, now) } }
+    if now < c.until { return true }
+    if c.is_served { return p.answer(mut c, host.Page { status: 504 }, now) }
+    if board.withdraw(c.visit) { return p.answer(mut c, host.Page { status: 404 }, now) }
+    c.is_served = true
+    c.until = now + p.patience.serving
+    true
+}
+priv fn Porter.answer(mut p: Porter, mut c: Caller, page: host.Page, now: u64) -> bool needs { std.sys.Poll } {
+    c.page = write_page(page, c.method)
+    c.step = .Telling
+    c.until = now + p.patience.telling
+    p.watch(c.fd, .Writable)
+}
+/// Sends what fits of the page, until there is no more.
+priv fn Caller.tell(mut c: Caller) -> bool needs { std.sys.Net } {
+    c.sent += send(c.fd, c.page, c.sent) ?? return false
+    c.sent < c.page.len()
+}
+
+/// The next one who knocks, if there is one.
+priv fn accept(raw: i32) -> Option<i32> needs { std.sys.Clock, std.sys.Net } {
+    let listener = std.os.from_raw(raw)
+    let knock = try std.sys.Net.accept_nonblocking(listener)
+    let _ = std.os.into_raw(move listener)
+    match knock {
+        .Ok(fd) => .Some(std.os.into_raw(move fd))
+        .Err(e) => {
+            // Too many files are open, perhaps. They would knock again at once.
+            if !(e.kind is .WouldBlock) { std.sys.Clock.sleep(std.time.millis(20)) }
+            .None
+        }
+    }
+}
+priv fn receive(raw: i32, mut into: std.bytes.Bytes) -> Option<u64> needs { std.sys.Net } {
+    let fd = std.os.from_raw(raw)
+    let count = try std.sys.Net.recv_upto(fd, mut into, 65536)
+    let _ = std.os.into_raw(move fd)
+    moved(count)
+}
+priv fn send(raw: i32, bytes: std.bytes.Bytes, start: u64) -> Option<u64> needs { std.sys.Net } {
+    let fd = std.os.from_raw(raw)
+    let count = try std.sys.Net.send_from(fd, bytes, start)
+    let _ = std.os.into_raw(move fd)
+    moved(count)
+}
+/// How many bytes went through, or 0 when it has to wait. Nothing when the connection is over.
+priv fn moved(r: Result<u64, std.sys.IoError>) -> Option<u64> {
+    match r {
+        .Ok(0) => .None
+        .Ok(n) => .Some(n)
+        .Err(e) => if e.kind is .WouldBlock { .Some(0) } else { .None }
+    }
+}

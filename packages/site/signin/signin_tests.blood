@@ -1,0 +1,45 @@
+namespace site
+
+priv fn html_of(s: Signin) -> str { view.draw<()> { mut v => draw_signin(mut v, s, 2026) { _ => } }.to_html() }
+
+test "the page shows the mark of the account before ours" {
+    for (account, mark) in [(Account.Chatgpt, icons.CHATGPT), (.Google, icons.GOOGLE_DOCS), (.Pangram, icons.PANGRAM)] {
+        let html = html_of(Signin { account })
+        let ours = html.find("src=\"/gt-logo.svg\"") ?? 0
+        assert html[0..ours].contains(mark.markup)
+        assert html.contains("data-state=\"pending\"") && html.contains("© 2026 General Translation, Inc.")
+    }
+}
+
+test "only a sign-in that worked leads back to the app" {
+    for (account, name) in [(Account.Chatgpt, "ChatGPT"), (.Google, "Google Docs"), (.Pangram, "Pangram")] {
+        let connected = signin_html(account, true, "n", 2026)
+        assert connected.contains("<title>$name connected · GT Page</title>") && connected.contains("<h1>$name connected</h1>")
+        assert connected.contains("data-state=\"connected\"") && connected.contains("<p role=\"status\">You can close this tab safely.</p>")
+        assert connected.contains("<form method=\"post\" action=\"/return\"><button class=\"dark-button\" type=\"submit\">Return to GT Page<svg")
+        let stopped = signin_html(account, false, "n", 2026)
+        assert stopped.contains("<h1>$name didn’t connect</h1>") && stopped.contains("data-state=\"stopped\"")
+        assert stopped.contains("<p role=\"status\">Close this tab and try again in GT Page.</p>") && !stopped.contains("<form")
+    }
+}
+
+test "a message that waits for something shimmers" {
+    assert html_of(Signin { account: .Google, message: "Connecting", loading: true }).contains("<p class=\"loading-shimmer\" role=\"status\">Connecting</p>")
+}
+
+test "the answer runs its own scripts alone and takes the code out of the history" {
+    let nonces: Vec<str> = []
+    for _ in 0..2 {
+        let page = provide { std.sys.Clock.Fixed, std.sys.Random.Live } { answer_signin(.Chatgpt, true) }
+        assert page.status == 200
+        let policy = [value.clone() for (name, value) in page.headers if name == "content-security-policy"][0]
+        let nonce = policy[(policy.find("'nonce-") ?? 0) + "'nonce-".len()..policy.find("'; style-src") ?? 0].clone()
+        assert nonce.len() == 24 && !nonces.contains(nonce)
+        assert policy == "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; script-src 'nonce-$nonce'; style-src 'self'; img-src 'self'; font-src 'self'"
+        assert page.body.contains("<script nonce=\"$nonce\">history.replaceState(null, \"\", location.pathname); window.close()</script>")
+        assert page.body.contains("<script nonce=\"$nonce\" src=\"/connection-art.js\" defer></script>")
+        assert page.body.contains("<link rel=\"stylesheet\" href=\"/connection.css\">") && page.body.contains("© 1970")
+        assert page.headers.contains(("cache-control", "no-store")) && page.headers.contains(("content-type", "text/html; charset=utf-8"))
+        nonces.push(nonce)
+    }
+}

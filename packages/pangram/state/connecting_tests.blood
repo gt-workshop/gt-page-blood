@@ -1,0 +1,178 @@
+namespace pangram
+
+test "signing in alone sends nothing, and the tab says that it worked" { provide { Around } {
+    let w = World.start(HERE)
+    assert w.state.button() == Button { label: CONNECT }
+    w.hear(.Press)
+    assert w.state.button() == Button { label: CONNECT, is_busy: true, is_progress: true }
+    // There is nothing to press until the browser is open.
+    w.hear(.Press)
+    w.hear(.Cancel)
+    assert w.jobs.len() == 1
+    w.work()
+    assert w.state.button() == Button { label: FINISH_SIGN_IN, is_busy: true, is_progress: true, can_cancel: true }
+    let opened = host.Seen.opened()
+    assert opened.len() == 1 && urls.param(opened[0].split("?")[1], "client_id") == .Some(DESCRIPTION)
+    w.visit(visit_from_page("&code=private-code"))
+    assert w.state.button() == Button { label: SETTINGS } && w.state.setup_window() == .Some(true)
+    assert !w.has_job("Visit") && w.timers.is_empty()
+    let answers = host.Seen.answers()
+    assert answers.len() == 1 && tabs() == ["Pangram connected"]
+    let nonce = answers[0].body.split("\n")[1].clone()
+    assert nonce.len() == 24 && answers[0].headers.any { h => h.0 == "content-security-policy" && h.1.contains("script-src 'nonce-$nonce'; style-src 'self'") }
+    w.show("one", "A document to check.")
+    w.wait(10000)
+    assert w.sent.is_empty() && w.passages().is_empty()
+    w.tell(.Setup(.Leave))
+    assert w.state.setup_window() is .None && w.texts() == ["A document to check."]
+    assert w.passages() == FLAGGED && w.sent[0].0 == "private-access"
+} }
+
+test "whoever turns the switch off in the first window sends nothing" { provide { Around } {
+    let w = World.start(HERE)
+    w.connect(false)
+    w.show("one", "A document to check.")
+    w.wait(10000)
+    assert w.sent.is_empty() && w.label() == SETTINGS && w.state.setup_window() is .None
+    w.tell(.Press)
+    assert w.state.settings_window() == .Some(SettingsWindow { is_on: false, can_choose: true, can_save: false, can_stop_check: false, is_busy: false, error: "" })
+    w.disconnect()
+    w.sign_in()
+    w.tell(.Setup(.Disconnect))
+    assert w.label() == CONNECT && w.state.setup_window() is .None && Keys.all().is_empty()
+} }
+
+test "only a live visit with the right issuer and state ends a sign-in, and only once" { provide { Around } {
+    let w = World.start(HERE)
+    w.tell(.Press)
+    let right = visit_from_page("&code=private-code")
+    let wrong: Vec<host.Visit> = [
+        visit_with("?code=private-code")
+        visit_with("?state=wrong&iss=${urls.encode(ISSUER)}&code=private-code")
+        visit_with("${right.query}&state=wrong")
+        visit_with("${right.query}&iss=wrong")
+        host.Visit { headers: [("host", "example.org")], ..right.clone() }
+        host.Visit { headers: [("host", "127.0.0.1:9465"), ("x-forwarded-host", "example.org")], ..right.clone() }
+    ]
+    let count = wrong.len()
+    for v in move wrong { w.visit(v) }
+    assert tabs() == Vec.filled(count, "403 {\"error\":\"expired\"}") && w.label() == FINISH_SIGN_IN
+    // While the server is asked, the same visit is worth nothing any more.
+    w.held = ["Exchange"]
+    w.visit(right.clone())
+    w.visit(right.clone())
+    assert tabs().len() == count + 1 && w.jobs.len() == 2
+    w.let_go("Exchange")
+    assert tabs()[count + 1] == "Pangram connected" && asked_of("token").len() == 1 && w.label() == SETTINGS
+} }
+
+test "a sign-in that the person stops or refuses leaves nothing behind" { provide { Around } {
+    let w = World.start(HERE)
+    w.tell(.Press)
+    let late = visit_from_page("&code=private-code")
+    w.tell(.Cancel)
+    assert w.state.button() == Button { label: CONNECT } && w.jobs.is_empty() && w.timers.is_empty()
+    w.tell(.Press)
+    w.visit(move late)
+    assert tabs() == ["403 {\"error\":\"expired\"}"] && w.label() == FINISH_SIGN_IN
+    w.visit(visit_from_page("&code=private-code&error=access_denied"))
+    assert tabs()[1] == "Pangram didn’t connect"
+    assert w.state.button() == Button { label: CONNECT, error: "GT Page couldn’t connect to Pangram. Check your connection and sign in again." }
+    assert asked_of("token").is_empty() && w.jobs.is_empty() && w.timers.is_empty()
+} }
+
+test "a sign-in ends after ten minutes" { provide { Around } {
+    let w = World.start(HERE)
+    w.tell(.Press)
+    w.wait(599000)
+    assert w.label() == FINISH_SIGN_IN
+    w.wait(1800)
+    let expired = "Your Pangram session has ended. Connect Pangram again to check your text."
+    assert w.error() == expired && !w.has_job("Visit")
+    // The computer can sleep through the end.
+    w.tell(.Press)
+    std.sys.Clock.TestControl.advance(std.time.seconds(601))
+    w.visit(visit_from_page("&code=private-code"))
+    assert w.error() == expired && tabs() == ["Pangram didn’t connect"] && asked_of("token").is_empty()
+} }
+
+test "what comes of a sign-in that was stopped is given back, and nothing is kept" { provide { Around } {
+    for held in ["Exchange", "Keep"] {
+        let w = World.start(HERE)
+        w.held = [held.clone()]
+        w.tell(.Press)
+        w.visit(visit_from_page("&code=private-code"))
+        assert w.has_job(held)
+        let before = tabs().len()
+        w.tell(.Cancel)
+        assert tabs().len() == before + 1 && tabs()[before] == "Pangram didn’t connect" && w.label() == CONNECT
+        let revoked = asked_of("revoke").len()
+        w.let_go(held)
+        assert Keys.all().is_empty() && w.label() == CONNECT && w.error() == "" && w.state.setup_window() is .None
+        assert asked_of("revoke").len() == revoked + 1
+        assert World.start(HERE).label() == CONNECT
+    }
+} }
+
+test "another sign-in can begin before the last one is cleaned up" {
+    for held in ["Exchange", "Keep"] { provide { Around } {
+        let w = World.start(HERE)
+        w.held = [held.clone()]
+        w.tell(.Press)
+        w.visit(visit_from_page("&code=private-code"))
+        w.tell(.Cancel)
+        w.tell(.Press)
+        w.visit(visit_from_page("&code=private-code"))
+        // Now both go on, the first one before the second.
+        w.let_go(held)
+        assert w.label() == SETTINGS && Keys.all().len() == 1 && asked_of("revoke").len() == 1
+        assert tabs() == ["Pangram didn’t connect", "Pangram connected"]
+        assert World.start(HERE).label() == SETTINGS
+    } }
+}
+
+test "the name from last time is used until the website describes GT Page, and each session keeps its own" { provide { Around } {
+    host.Settings.set("pangram-client", CLIENT_TEST)?
+    host.Stock.put(grant(1))
+    for name in [CLIENT_TEST, DESCRIPTION] {
+        host.Stock.put(at_description(if name == DESCRIPTION { 200 } else { 404 }, "application/json", DESCRIBED))
+        let before = host.Asked.requests().len()
+        let w = World.start(HERE)
+        w.connect(true)
+        w.restart(HERE)
+        w.show("one", "Private sample.")
+        w.disconnect()
+        let asked = [r.clone() for r in host.Asked.requests()[before..] if r.url.starts_with(OAUTH)]
+        assert ([r.url.clone() for r in asked]) == ["$OAUTH/token", "$OAUTH/token", "$OAUTH/revoke"]
+        assert asked.all { r => urls.param(r.body, "client_id") == .Some(name.clone()) }
+        assert w.texts() == ["Private sample."] && host.Settings.get("pangram-client") == .Some(CLIENT_TEST)
+    }
+} }
+
+test "what the computer refuses is said without its details" { provide { Around } {
+    let w = World.start(HERE)
+    Keys.lock(false, true)
+    w.sign_in()
+    let locked = "GT Page couldn’t access your saved Pangram sign-in. Unlock your computer’s keychain and try again."
+    assert w.error() == locked && Keys.all().is_empty() && asked_of("revoke").len() == 1
+    assert tabs() == ["Pangram didn’t connect"] && World.start(HERE).label() == CONNECT
+    host.Stock.put(host.Turn.new(.Get, "$ISSUER/.well-known/oauth-authorization-server", 500, "private-service-error"))
+    w.tell(.Press)
+    assert w.error() == "GT Page couldn’t connect to Pangram. Check your connection and sign in again." && host.Seen.opened().len() == 1
+} }
+
+/// A computer on which another program uses the address that the browser comes back to, or without a browser.
+priv layer Taken(is_free: bool): host.Visits, host.Browser {
+    fn listen() fails { host.Occupied } { if !is_free { fail host.Occupied { detail: "private-listener" } } }
+    fn next(_paths: Vec<str>) -> host.Visit { visit_with("") }
+    fn answer(_visit: u32, move page: host.Page) { let _ = page }
+    fn open(_url: str) fails { host.NoBrowser } { fail host.NoBrowser { detail: "private-browser" } }
+}
+test "a sign-in needs the address and a browser" {
+    for (is_free, why) in [(false, "Listen"), (true, "Login")] {
+        provide { std.tasks.PoolTasks, std.sys.Clock.Test, Counted, host.Settings.Brief, Keychain, Taken(is_free), Servers } {
+            let .Done(.Begun(.Err(trouble))) = perform(.Begin, ENDINGS) else { fail Trouble.Failed }
+            assert "$trouble" == "Trouble.$why" && host.Asked.requests().is_empty() == !is_free
+        }
+    }
+}
