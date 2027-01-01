@@ -27,6 +27,15 @@ const startsWithText = (node) =>
       node.childCount > 0 &&
       startsWithText(node.firstChild);
 
+/** Whether a text starts in front of a position. */
+const hasTextBefore = (doc, pos) => {
+  let found = false;
+  doc.nodesBetween(0, pos, (node) => {
+    if (node.isTextblock) found = true;
+  });
+  return found;
+};
+
 /** In front of a component that starts a line, or at the start of its text. */
 const startsLine = ($pos) => {
   const { parent, parentOffset, doc } = $pos;
@@ -55,6 +64,18 @@ const hasBreakAtEdge = (block) => {
   return found;
 };
 const deletes = (key) => /(Backspace|Delete)$|^Control\+[dhk]$/.test(key);
+const isPage = (key) => /PageUp|PageDown|^Control\+(Shift\+)?v$/.test(key);
+/** Whether a key goes line by line, which those for a paragraph or a page do as well. */
+const goesByLines = (key) =>
+  isPage(key) ||
+  /^((Alt\+)?(Shift\+)?Arrow(Up|Down)|Control\+(Shift\+)?[np])$/.test(key);
+/** The letters that Control-T swaps: one on each side, or at the end of a line both before the cursor. */
+const swapped = ({ $from }) => {
+  const { nodeBefore, nodeAfter, parent, parentOffset } = $from;
+  const isOne = nodeBefore?.isText && [...nodeBefore.text].length === 1;
+  const at = isOne ? parentOffset - nodeBefore.nodeSize : 0;
+  return [nodeBefore, nodeAfter, at ? parent.childBefore(at).node : null];
+};
 
 const ODD = [
   // Where Control-K joins two blocks, Chrome loses pictures, gives the text that comes along the size that it had, and makes
@@ -80,18 +101,35 @@ const ODD = [
       key
     ) &&
     (startsLine($from) || startsLine($to)),
-  // Chrome has no place before what comes first if that isn't text. With it selected as a whole, its keys do nothing, or
-  // select something else although nothing moves.
+  // Chrome has no place before what comes first if that isn't text. With it selected as a whole, or something else before the
+  // first text, its keys do nothing, or select something else although nothing moves.
   (key, { from, jsonID }, doc) =>
-    jsonID !== 'text' && from === 0 && !startsWithText(doc),
+    jsonID !== 'text' && !startsWithText(doc) && !hasTextBefore(doc, from),
   // Beside a picture in the text that has marks of its own, Chrome has no cursor.
   (key, selected) =>
     beside(selected).some((node) => isPicture(node) && node.marks.length > 0),
   // Beside any other, the cursor is as high as the letters or as the line, depending on how it came there, and a page can end
   // a line earlier for it.
-  (key, selected) =>
-    /PageUp|PageDown|^Control\+(Shift\+)?v$/.test(key) &&
-    beside(selected).some(isPicture),
+  (key, selected) => isPage(key) && beside(selected).some(isPicture),
+  // Where a picture is alone in a line, Chrome doesn't always find that line. It goes to the end of the document then, and a
+  // page ends above it.
+  (key, { $from, $to }, doc, texts) => {
+    if (!goesByLines(key)) return false;
+    const starts = [$from, $to].map((at) => at.start(depthOf(at)));
+    return texts.some(
+      ({ start, lines }) =>
+        (isPage(key) || starts.includes(start)) &&
+        lines.some(
+          ({ runs }) => runs.length === 1 && isPicture(doc.nodeAt(runs[0].from))
+        )
+    );
+  },
+  // An object of Google without any words, which is only in documents made at random, takes no room. Where it starts a line,
+  // its end does so too for Chrome, and Down stays there.
+  (key, { node }) =>
+    goesByLines(key) &&
+    node?.type.name === 'google_object' &&
+    !node.attrs.label,
   // Option with Up only goes to the other side of a picture, and not to the start of the paragraph.
   (key, { $from }) => key === 'Alt+ArrowUp' && isPicture($from.nodeBefore),
   // Option with Page Up does nothing when a picture is selected that comes right after another one. In a document that doesn't
@@ -112,6 +150,15 @@ const ODD = [
       const isAlone = isEmpty(block.firstChild) && block.childCount === 1;
       return isEmpty(at.parent) || (isAlone && /Page|^Control\+v$/.test(key));
     }),
+  // What is selected up to the end of a text with such a component there ends right behind its controls if Chrome has put the
+  // end there. So the lines above and below are entered a little further to the left.
+  (key, { $from, $to, empty }) =>
+    !empty &&
+    goesByLines(key) &&
+    [$from, $to].some((at) => isEmpty(at.nodeBefore) && !at.nodeAfter),
+  // Where nothing of a document can be seen, which the app never lets happen, Chrome writes into a new paragraph before it.
+  (key, { $from }, doc, texts) =>
+    key.length === 1 && !texts.length && blockOf($from).isTextblock,
   // Chrome loses what somebody types in front of a component that starts a line, and a space over all of a component's text.
   // A space over what comes right behind one gets a component of its own.
   (key, selected) => {
@@ -180,6 +227,13 @@ const ODD = [
     $to.nodeAfter.marks.some(({ type }) =>
       /^(strike|underline)$/.test(type.name)
     ),
+  // What somebody types behind an end of a line is in the text that comes next, also if that is a link, or in none of the
+  // marks around if nothing comes. The end of the line becomes a space then.
+  (key, { $from: { nodeBefore, nodeAfter, textOffset } }) =>
+    key.length === 1 &&
+    !textOffset &&
+    Boolean(nodeBefore?.text?.endsWith('\n')) &&
+    [nodeBefore, nodeAfter].some((node) => node?.marks.length > 0),
   // A space typed over everything in a code block is gone again right away.
   (key, { $from, $to, empty }) =>
     key === ' ' &&
@@ -188,9 +242,9 @@ const ODD = [
     $from.parent.type.spec.code &&
     $to.pos - $from.pos === $from.parent.content.size,
   // Where Control-T swaps two bold letters, the cursor goes to the end of the bold text, and at the end of a link they aren't
-  // in it any more.
+  // in it any more. If only one is bold, ProseMirror can read the whole document again and lose every end of a line in it.
   (key, selected) =>
-    key === 'Control+t' && beside(selected).some((n) => n.marks.length > 0),
+    key === 'Control+t' && swapped(selected).some((n) => n?.marks.length > 0),
   // When Control-H deletes one of two equal letters, ProseMirror takes the second one for it, which can be at the end of a
   // comment or link. Text that is typed next isn't in that then.
   (key, { $from: { nodeBefore, nodeAfter }, empty }) =>
@@ -201,9 +255,9 @@ const ODD = [
     nodeBefore.text.at(-1) === nodeAfter.text[0],
 ];
 
-/** Whether a key does something odd where this is selected. */
-export function isOdd(key, { doc, selection }) {
+/** Whether a key does something odd where this is selected. `texts` are the lines of each text, as Chrome has them. */
+export function isOdd(key, { doc, selection, texts }) {
   const all = schema.nodeFromJSON(doc);
   const selected = state.Selection.fromJSON(all, selection);
-  return ODD.some((isIt) => isIt(key, selected, all));
+  return ODD.some((isIt) => isIt(key, selected, all, texts));
 }

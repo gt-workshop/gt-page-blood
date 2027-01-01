@@ -78,6 +78,16 @@ const formatsOf = (content) =>
     ).map(([type, text]) => [SHORT[type] ?? type, text])
   );
 
+/**
+ * A place for the mouse, in the 16ths of a point that the system counts. The middle of something belongs to its lower half,
+ * whatever is lost there. But it stays within its whole number, which is all that most of a page hears.
+ */
+export function sixteenthsOf({ x, y }) {
+  const within = (n, rounded) =>
+    Math.min(rounded(n * 16), Math.floor(n) * 16 + 15);
+  return [within(x, Math.round), within(y, Math.ceil)];
+}
+
 export class NotPlayed extends Error {}
 
 /**
@@ -167,18 +177,9 @@ export function person({ open, keep, world, size, media }) {
     await window.ask({ ended: true });
   }
 
-  // The system counts in 16ths. The middle of something belongs to its lower half, whatever is lost there. But it stays
-  // within its whole number, which is all that a page hears.
-  const sixteenths = (n, rounded) =>
-    Math.min(rounded(n * 16), Math.floor(n) * 16 + 15);
   async function tellMouse(kind, button = 0) {
     if (!isCarried)
-      return window.post(
-        kind,
-        held | (button << 16),
-        sixteenths(mouse.x, Math.round),
-        sixteenths(mouse.y, Math.ceil)
-      );
+      return window.post(kind, held | (button << 16), ...sixteenthsOf(mouse));
     const at = [mouse.x, mouse.y, held];
     await window.ask(kind === UP ? { drop: at } : { over: at });
     if (kind === UP) await letGo();

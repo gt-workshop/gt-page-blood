@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { build } from '../../../tools/bloodjs/test/build.mjs';
 import { native } from '../../../tools/bloodjs/test/native.mjs';
+import { Chance } from '../../../tools/bloodjs/test/chance.mts';
 import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
 
 // Stands between two parts of a question, and is in no text.
@@ -37,12 +38,9 @@ pub fn now() -> f64 { provide { js.Clock } { texts.now() } }
 );
 
 const seed = seedOr(1);
-let state = seed;
-function random(n) {
-  state = (Math.imul(state, 1103515245) + 12345) >>> 0;
-  return Math.floor((state / 2 ** 32) * n);
-}
-const pick = (list) => list[random(list.length)];
+const chance = new Chance(seed);
+const random = (n) => chance.below(n);
+const pick = (list) => chance.pick(list);
 
 const { compare } = new Intl.Collator('en-US', { numeric: true });
 const ORDER = ['Less', 'Equal', 'Greater'];

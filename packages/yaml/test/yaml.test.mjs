@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { readYaml } from '../../../apps/page/src/grading/yaml.ts';
 import { build } from '../../../tools/bloodjs/test/build.mjs';
 import { native } from '../../../tools/bloodjs/test/native.mjs';
+import { Chance } from '../../../tools/bloodjs/test/chance.mts';
 import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
 
 const apps = fileURLToPath(new URL('../../../apps', import.meta.url));
@@ -302,12 +303,9 @@ test('what text without quotes stands for', () => {
 });
 
 const seed = seedOr(1);
-let state = seed;
-function random(n) {
-  state = (Math.imul(state, 1103515245) + 12345) >>> 0;
-  return Math.floor((state / 2 ** 32) * n);
-}
-const pick = (list) => list[random(list.length)];
+const chance = new Chance(seed);
+const random = (n) => chance.below(n);
+const pick = (list) => chance.pick(list);
 const some = (most, make) =>
   Array.from({ length: random(most + 1) }, make).join('');
 

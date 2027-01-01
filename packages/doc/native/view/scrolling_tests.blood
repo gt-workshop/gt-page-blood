@@ -140,27 +140,72 @@ test "somebody who comes to the document with a key sees where they are" {
         assert t.top_of(20) == top
     }
 }
-/// Presses a key as on a Mac or another system, and takes over what comes of it.
-priv fn Trial.type_key(mut t: Trial, key: str, held: view.Held, system: typing.System = .Mac) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Fs, ui.WindowHost } {
+/// Presses a key as on a Mac, and takes over what comes of it.
+priv fn Trial.type_key(mut t: Trial, key: str, held: view.Held) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Fs, ui.WindowHost } {
+    t.type_on(.Mac, key, held)
+}
+priv fn Trial.type_on(mut t: Trial, system: typing.System, key: str, held: view.Held) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Fs, ui.WindowHost } {
     t.raw.desk.state.view.hands.system = system
-    let k = doc.KeyPress { key: key.clone(), shift: held.shift, alt: held.alt, meta: held.meta }
+    let k = doc.KeyPress { key: key.clone(), shift: held.shift, ctrl: held.ctrl, alt: held.alt, meta: held.meta }
     let .Edit(tr) = t.raw.desk.state.view.press(mut t.raw.desk.state.pool, mut t.raw.screen, k) else { return }
     t.raw.desk.state.shown.selection = tr.selection(t.raw.desk.state.pool)
     if tr.scroll_into_view { t.raw.desk.state.shown.scrolls += 1 }
     t.raw.desk.draw_again()
     t.step(0)
 }
-test "the cursor goes behind a picture at the end and the window to it, before ProseMirror selects the text above" {
+/// A page that is 20 lines high, as in `typing.scenes`.
+priv const LINES: str = ".room { height: 300px; overflow: auto } .ProseMirror p { margin: 0; line-height: 15px; font-size: 10px }"
+/// Presses the keys of a scene, and gives how much of the document is above what can be seen then.
+priv fn Trial.play(mut t: Trial, s: typing.scenes.Scene, system: typing.System) -> f64 needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Fs, ui.WindowHost } {
+    let start = typing.scenes.Scrolled.read(s.text)
+    // Two digits and the ends of a paragraph, where the text has a line feed.
+    let pos = start.head / 3 * 4 + 1
+    t.choose(.Text { anchor: pos, head: pos })
+    let room = t.raw.screen.around(t.raw.screen.named("document"))
+    // Something else is above the document on this page.
+    let before = t.raw.desk.state.view.y + t.raw.screen.scrolled(room).y
+    t.raw.screen.set_scroll(room, .{ y: start.above * 15.0 + before })
+    t.step(0)
+    for step in s.list_steps(system) { if step is .Key { key, held } { t.type_on(system, key, held) } }
+    -t.raw.desk.state.view.y
+}
+test "a cursor that a key has moved out of sight comes to the middle on a Mac, and to the nearest edge elsewhere" {
     provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
-        let rules = "$SCROLLS img { display: block; width: 100%; height: 500px }"
-        let .Some(t) = open_around(rules, "one|two|three|four|{image}") else { return std.test.skip("There are no windows here") }
+        let .Some(t) = open_around(LINES, typing.scenes.Scrolled.read("0/0").text.replace("\n", "|")) else {
+            return std.test.skip("There are no windows here")
+        }
         t.step(0)
-        t.type_key("ArrowDown", .{ meta: true })
-        assert t.raw.desk.state.shown.selection.head() == t.start_of(4) - 1
-        let v: view View = t.raw.desk.state.view
-        let .Some(picture) = v.paper.block_at(t.start_of(4)) else { return std.test.assert_msg(false, "the picture is gone") }
-        let .Some(behind) = v.paper.cursor_beside(picture, true, mut []) else { return std.test.assert_msg(false, "no cursor behind it") }
-        assert (behind.y + behind.h / 2.0 + v.y - 100.0).abs() <= 1.0
+        // How far a page goes is up to how high the window is.
+        typing.scenes.check([s.clone() for s in typing.scenes.reveals() if !s.steps.contains("Page")]) { s, system =>
+            typing.scenes.above_in_halves(t.play(s, system) / 15.0)
+        }
+        for s in typing.scenes.reveals() {
+            if s.steps != "Page>" && s.steps != "Page<" { continue }
+            for system in [typing.System.Mac, .Windows, .Linux] {
+                let _ = t.play(s, system)
+                let at = t.letters_at(t.raw.desk.state.shown.selection.head())
+                let far = if system is .Mac { at.y + at.h / 2.0 - 150.0 } else { at.y }
+                assert far.abs() <= 1.0
+            }
+        }
+    }
+}
+test "the cursor goes behind what is at the end and the window to it, before ProseMirror selects the text above" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        let blocks = "img { display: block; width: 100%; height: 500px } hr { margin: 0; border: 0; height: 1px; line-height: 50px }"
+        let rules = "$SCROLLS .ProseMirror { padding-bottom: 500px } $blocks"
+        // Chrome takes a rule for an empty text, which has the cursor in the middle of its first line.
+        for (last, down) in [("{image}", 0.0f64), ("{rule}", 17.0f64)] {
+            let .Some(t) = open_around(rules, "one|two|three|four|$last") else { return std.test.skip("There are no windows here") }
+            t.step(0)
+            t.type_key("ArrowDown", .{ meta: true })
+            assert t.raw.desk.state.shown.selection.head() == t.start_of(4) - 1
+            let v: view View = t.raw.desk.state.view
+            let .Some(one) = v.paper.block_at(t.start_of(4)) else { return std.test.assert_msg(false, "it is gone") }
+            let .Some(behind) = v.paper.cursor_beside(t.raw.screen.looks, one, true, mut []) else { return std.test.assert_msg(false, "no cursor behind it") }
+            assert behind.y - one.at.y == down
+            assert (behind.y + behind.h / 2.0 + v.y - 100.0).abs() <= 1.0
+        }
     }
 }
 test "at a break with which a paragraph starts, the window goes to its line, and not to the cursor above it" {
@@ -192,7 +237,7 @@ test "after a page, the cursor is in the middle on a Mac and at the top elsewher
             t.step(0)
             let pos = t.start_of(20) + 3
             t.choose(.Text { anchor: pos, head: pos })
-            t.type_key("PageDown", .{ alt: system is .Mac }, system)
+            t.type_on(system, "PageDown", .{ alt: system is .Mac })
             let head = t.raw.desk.state.shown.selection.head()
             let at = t.letters_at(head)
             let from_goal = if system is .Mac { at.y + at.h / 2.0 - 100.0 } else { at.y }
@@ -203,7 +248,7 @@ test "after a page, the cursor is in the middle on a Mac and at the top elsewher
             t.reveal(last, last, .Near(0.0))
             t.step(0)
             let .Some(before) = t.raw.desk.state.view.scroller(t.raw.screen) else { return std.test.fail_msg("The document doesn't scroll") }
-            t.type_key("PageDown", .{ alt: system is .Mac }, system)
+            t.type_on(system, "PageDown", .{ alt: system is .Mac })
             let .Some(after) = t.raw.desk.state.view.scroller(t.raw.screen) else { return std.test.fail_msg("The document doesn't scroll") }
             std.test.assert_msg(before.at < before.most - 20.0 && after.at == after.most, "$system: ${before.at} of ${before.most}, then ${after.at}")
         }
@@ -359,7 +404,7 @@ test "the margin below the last block is seen too when somebody goes there from 
 /// How far something goes up that is in a room from 100 to 300, for each goal.
 priv fn ways(y: f64, h: f64) -> Vec<f64> {
     let room = paint.rect(0.0, 100.0, 50.0, 200.0)
-    [way_to(paint.rect(0.0, y, 9.0, h), room, goal) for goal in [Goal.Near(5.0), .Needed, .Passage, .Middle, .Top]]
+    [way_to(paint.rect(0.0, y, 9.0, h), room, goal) for goal in [Goal.Near(5.0), .Browser(.Center), .Passage, .Middle, .Top]]
 }
 test "how far something goes up" {
     assert ways(150.0, 20.0) == [0.0, 0.0, 0.0, -40.0, 50.0]

@@ -13,6 +13,7 @@ import {
   randomPosition,
 } from '../../../test/random.mjs';
 import { randomNodePosition } from '../../../decorations/test/edits.mjs';
+import { documentOfTables } from '../../paper/test/page/tables.mjs';
 import { Theirs } from '../../../web/test/page/theirs.mjs';
 import { hidden, reveal, veil } from './hidden.mjs';
 import { plain, texts } from './lines.mjs';
@@ -46,11 +47,13 @@ const component = (node) => {
   return { dom, contentDOM: content, ignoreMutation };
 };
 
-/** Shows a random document, and waits for its pictures. */
-export async function start(seed, hasRare) {
+/** Shows a random document, or one that `hasTables` in most places, and waits for its pictures. */
+export async function start(seed, { hasRare, hasTables }) {
   const c = new Chance(seed);
-  const doc = longer(c, randomDocument(c), hasRare);
-  const width = 120 + c.below(500);
+  const random = hasTables ? documentOfTables(c) : randomDocument(c);
+  const doc = longer(c, random, hasRare);
+  // Where a cell has no room at all for text, Chrome doesn't find its lines.
+  const width = hasTables ? 450 + c.below(200) : 120 + c.below(500);
   if (c.is(0.5)) hides = c;
   canDrag = !new Chance(seed + 1).is(0.25);
   const said = open(doc, width);
@@ -195,12 +198,9 @@ async function settle() {
   while (due.size || isScrolling) await new Promise((done) => later(done, 5));
 }
 
-/** How far a page is, as Chrome counts it. */
-function pageStep() {
-  const { height: all } = view.dom.getBoundingClientRect();
-  const height = Math.min(Math.trunc(all), innerHeight);
-  return Math.max(Math.trunc(height * 0.875), height - 40, 1);
-}
+/** How high a page is for a key that goes by one. */
+const pageHeight = () =>
+  Math.min(Math.trunc(view.dom.getBoundingClientRect().height), innerHeight);
 
 /** Whether a point is on something that is selected, as the view asks. */
 function isSelected(x, y) {
@@ -299,7 +299,7 @@ export async function look(points = [], isPressed = false) {
     doc: doc.toJSON(),
     selection: selected(),
     marks: storedMarks?.map((mark) => mark.toJSON()) ?? null,
-    step: pageStep(),
+    pageHeight: pageHeight(),
     atTop: scrollY < 1,
     atBottom: scrollY + innerHeight > document.documentElement.scrollHeight - 1,
     points: points.flatMap((at) => [at, ...closest(at)]).map(pointAt),

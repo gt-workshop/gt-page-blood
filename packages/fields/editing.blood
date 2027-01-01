@@ -10,13 +10,13 @@ pub struct Killed {
 }
 
 /// Does what a key is for. `killed` is shared by all texts of the window.
-pub fn Field.press_key(mut f: Field, system: typing.System, key: str, held: view.Held, mut killed: Killed) -> Done needs { lines.Measure } {
-    if typing.action_of(system, key, held) is .Some(action) { return f.edit(action) }
+pub fn Field.press_key(mut f: Field, key: str, held: view.Held, mut killed: Killed) -> Done needs { lines.Measure } {
+    if typing.action_of(f.system, key, held) is .Some(action) { return f.edit(action) }
     // In a text that can only be read, Space does what it does on a page.
     if f.rules.is_fixed && key == " " && !held.command() && !held.alt {
         return Done { is_used: true, scroll: f.left_to_scroll(if held.shift { .PageUp } else { .PageDown }) }
     }
-    let commands = typing.commands_of(system, key, held)
+    let commands = typing.commands_of(f.system, key, held)
     let went_on = killed.goes_on
     killed.goes_on = commands.any({ c => c is .Delete { by, .. } && !(by is .Character) })
     let done = Done { is_used: !commands.is_empty() }
@@ -25,7 +25,7 @@ pub fn Field.press_key(mut f: Field, system: typing.System, key: str, held: view
             .Move { way, by, extends } => {
                 if f.rules.is_fixed && by is .DocumentEnd && !extends { let _ = f.scroll(if way.is_back() { .ToStart } else { .ToEnd }) } else if (
                     f.moved(f.ends, way, by, extends) is .Some(ends)
-                ) { done.has_selected = f.go(ends, if by is .Page && !extends { .Middle } else { .Center }) }
+                ) { done.has_selected = f.go(ends, f.system.reveal_for(by, extends)) }
             }
             .Delete { way, by } => done.has_changed = f.erase(way, by, went_on, mut killed)
             .Transpose => done.has_changed = f.transpose()
@@ -55,10 +55,10 @@ pub fn Field.edit(mut f: Field, action: typing.Action) -> Done needs { lines.Mea
 }
 /// Selects what a key has moved to, which ends the step even if that is where the cursor is already. Gives whether anything
 /// else is selected now.
-fn Field.go(mut f: Field, ends: Ends, how: Reveal) -> bool {
+fn Field.go(mut f: Field, ends: Ends, how: typing.Reveal) -> bool {
     f.history.close()
     let b = f.ends
-    let is_other = ends.anchor != b.anchor || ends.head != b.head || ends.is_directed != b.is_directed
+    let is_other = !f.is_same(ends, b)
     // Where there is nothing more to go to, Chrome doesn't scroll to the cursor either.
     if !is_other && f.shown.cursor(ends.spot()) == f.shown.cursor(b.spot()) { return false }
     f.ends = ends
@@ -70,7 +70,7 @@ priv fn Field.left_to_scroll(mut f: Field, s: typing.Scroll) -> Option<typing.Sc
 /// Where neither the field nor anything around it scrolls, the keys for the start and the end move the cursor.
 pub fn Field.move_instead(mut f: Field, s: typing.Scroll) {
     let way: typing.Way = match s { .ToStart => .Backward, .ToEnd => .Forward, .PageUp | .PageDown => return }
-    if f.moved(f.ends, way, .LineEnd, false) is .Some(ends) { let _ = f.go(ends, .Center) }
+    if f.moved(f.ends, way, .LineEnd, false) is .Some(ends) { let _ = f.go(ends, f.system.reveal_for(.LineEnd, false)) }
 }
 
 /// Writes what somebody types at the cursor, in place of what is selected. Gives whether that has changed anything.
@@ -190,7 +190,7 @@ priv fn Field.erase(mut f: Field, way: typing.Way, by: typing.Unit, adds: bool, 
     let is_back = is_range || way.is_back()
     let joins = is_character && !is_range && (if is_back { f.history.typing is .Back } else { f.history.typing is .Text | .Back })
     f.change(from, to, "", if joins { .Goes } else { .Starts })
-    if !is_range { f.note_erased(gone, caret, is_back) }
+    if !is_range && f.system.habits().selects_undone { f.note_erased(gone, caret, is_back) }
     // A step ends where a line goes away, or its last letter.
     let ends_it = joins && (gone.contains("\n") || f.paragraph_start(from) == f.paragraph_end(from))
     f.history.typing = if is_range && !is_character || ends_it { .Over } else if is_back { .Back } else { .Text }

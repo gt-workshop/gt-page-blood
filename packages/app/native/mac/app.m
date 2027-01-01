@@ -34,33 +34,42 @@ int64_t gt_app_next(void) {
     memmove(chosen, chosen + 1, --chosen_count * sizeof *chosen);
     return line;
 }
-void gt_app_allow(const uint8_t *lines, size_t count) { allowed = [NSData dataWithBytes:lines length:count]; }
 
 // Hears what nobody else in the app wants, before the one that `ui` has for its windows.
-@interface GTApp : NSObject <NSApplicationDelegate, NSMenuItemValidation>
+@interface GTApp : NSObject <NSApplicationDelegate>
 @property (strong) id<NSApplicationDelegate> next;
 @end
 static GTApp *app;
 
+static void show_allowed(NSMenu *menu) {
+    for (NSMenuItem *item in menu.itemArray) {
+        if (item.submenu) show_allowed(item.submenu);
+        else if (item.target == app) item.enabled = (NSUInteger)item.tag < allowed.length && ((const uint8_t *)allowed.bytes)[item.tag];
+    }
+}
+void gt_app_allow(const uint8_t *lines, size_t count) {
+    allowed = [NSData dataWithBytes:lines length:count];
+    if (app) show_allowed(NSApp.mainMenu);
+}
+
+// A panel or a question on the window comes first.
+static void choose_item(NSMenuItem *item) {
+    if (!NSApp.mainWindow.attachedSheet || item.tag == show_line || item.tag == quit_line) choose(item.tag);
+}
+
 @implementation GTApp
-- (void)choose:(NSMenuItem *)item { choose(item.tag); }
+- (void)choose:(NSMenuItem *)item { choose_item(item); }
 // A field in one of the system's panels does these by itself. The window gets them as a choice.
-- (void)pasteAsPlainText:(NSMenuItem *)item { choose(item.tag); }
-- (void)delete:(NSMenuItem *)item { choose(item.tag); }
-- (void)orderFrontSubstitutionsPanel:(NSMenuItem *)item { choose(item.tag); }
-- (void)toggleAutomaticQuoteSubstitution:(NSMenuItem *)item { choose(item.tag); }
-- (void)toggleAutomaticDashSubstitution:(NSMenuItem *)item { choose(item.tag); }
-- (void)toggleAutomaticTextReplacement:(NSMenuItem *)item { choose(item.tag); }
-- (void)startSpeaking:(NSMenuItem *)item { choose(item.tag); }
+- (void)pasteAsPlainText:(NSMenuItem *)item { choose_item(item); }
+- (void)delete:(NSMenuItem *)item { choose_item(item); }
+- (void)orderFrontSubstitutionsPanel:(NSMenuItem *)item { choose_item(item); }
+- (void)toggleAutomaticQuoteSubstitution:(NSMenuItem *)item { choose_item(item); }
+- (void)toggleAutomaticDashSubstitution:(NSMenuItem *)item { choose_item(item); }
+- (void)toggleAutomaticTextReplacement:(NSMenuItem *)item { choose_item(item); }
+- (void)startSpeaking:(NSMenuItem *)item { choose_item(item); }
 // The system adds a line of its own for full screen unless it finds one whose action is called like this. The window hears of
 // it as a choice too, because the program has to know.
-- (void)toggleFullScreenMode:(NSMenuItem *)item { choose(item.tag); }
-- (BOOL)validateMenuItem:(NSMenuItem *)item {
-    if (item.tag < 0 || (NSUInteger)item.tag >= allowed.length) return NO;
-    // A panel or a question comes first.
-    bool is_busy = NSApp.mainWindow.attachedSheet != nil && item.tag != show_line && item.tag != quit_line;
-    return !is_busy && ((const uint8_t *)allowed.bytes)[item.tag] != 0;
-}
+- (void)toggleFullScreenMode:(NSMenuItem *)item { choose_item(item); }
 
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)any {
     (void)sender, (void)any;
@@ -118,10 +127,9 @@ static NSEventModifierFlags mods_of(NSString *marks) {
 static NSMenu *add_menu(NSMenu *to, NSString *label, NSString *own) {
     NSMenuItem *item = [to addItemWithTitle:label action:nil keyEquivalent:@""];
     item.submenu = [[NSMenu alloc] initWithTitle:label];
-    if ([own isEqual:@"services"]) NSApp.servicesMenu = item.submenu;
+    // As in Electron, nothing is grey but what `gt_app_allow` says. The system's own menu sees to itself.
+    if ([own isEqual:@"services"]) NSApp.servicesMenu = item.submenu; else item.submenu.autoenablesItems = NO;
     if ([own isEqual:@"window"]) NSApp.windowsMenu = item.submenu;
-    // As in Electron, everything in such a menu can always be chosen.
-    if ([own isEqual:@"menu"]) item.submenu.autoenablesItems = NO;
     return item.submenu;
 }
 static void add_line(NSMenu *to, NSArray<NSString *> *row, NSInteger line) {
@@ -169,7 +177,11 @@ void gt_app_menus(uint64_t window, const uint8_t *rows, size_t size, int64_t sho
             }
             line++;
         }
+        // The system gives the line for full screen the key that Macs have for it now, unless another line has that already.
+        // So the bar that was there goes first.
+        NSApp.mainMenu = [NSMenu new];
         NSApp.mainMenu = bar;
+        show_allowed(bar);
     }
 }
 
@@ -214,8 +226,15 @@ void gt_app_frame(uint64_t number, double width, double height, double least_wid
     // The system decides between light and dark here.
     window.appearance = nil;
     window.minSize = NSMakeSize(least_width, least_height);
-    NSRect all = (window.screen ? window.screen : NSScreen.mainScreen).frame;
-    [window setFrame:NSMakeRect(NSMidX(all) - width / 2, NSMidY(all) - height / 2, width, height) display:NO];
+    NSScreen *screen = window.screen ? window.screen : NSScreen.mainScreen;
+    NSRect all = screen.frame, room = screen.visibleFrame;
+    // On a small screen it only takes the room that there is. The system sees to that too, but goes back to the whole size after
+    // full screen. What nobody sees doesn't need any room.
+    bool is_unseen = NSApp.activationPolicy == NSApplicationActivationPolicyAccessory;
+    double w = is_unseen ? width : MIN(width, NSWidth(room)), h = is_unseen ? height : MIN(height, NSHeight(room));
+    double x = MAX(NSMinX(room), MIN(NSMidX(all) - w / 2, NSMaxX(room) - w));
+    double y = h < height ? NSMinY(room) : NSMidY(all) - h / 2;
+    [window setFrame:NSMakeRect(x, y, w, h) display:NO];
 }
 void gt_app_front(uint64_t number) {
     NSWindow *window = gt_app_window(number);

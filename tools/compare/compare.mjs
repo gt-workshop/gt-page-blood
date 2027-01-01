@@ -5,7 +5,7 @@
 //   pnpm compare:app sidebar top-bar  those that have one of these words
 //   pnpm compare:app --list           only says which scenes there are
 //
-// See README.md for the other options and how to write a scene.
+// See README.md for the other options, and scenes/README.md for how to write a scene.
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, homedir, loadavg } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
@@ -16,12 +16,13 @@ import { buildOurs, serveApp, serveOurs } from './app/server.mjs';
 import { openBrowser } from './browser.mjs';
 import { on } from './devices.mjs';
 import { compare } from './difference.mjs';
-import { get } from './get.mjs';
+import { isThere } from './get.mjs';
 import { openKept } from './kept.mjs';
 import { known } from './known.mjs';
 import { original } from './original.mjs';
 import { play } from './play.mjs';
 import { touchScene } from './random-finger.mjs';
+import { googleScene } from './random-google.mjs';
 import { explore, randomScene, randomScenes, recipe } from './random.mjs';
 import { loadScenes } from './scenes.mjs';
 
@@ -42,6 +43,7 @@ const { values: options, positionals: words } = parseArgs({
     unchecked: { type: 'boolean' },
     fresh: { type: 'boolean' },
     random: { type: 'string' },
+    'random-google': { type: 'string' },
     on: { type: 'string', multiple: true },
     part: { type: 'string' },
     build: { type: 'boolean' },
@@ -68,7 +70,7 @@ const plain = (text) =>
 let scenes = (await loadScenes()).filter(({ name, group }) =>
   words.length
     ? words.some((word) => plain(`${group} ${name}`).includes(plain(word)))
-    : !options.random
+    : !options.random && !options['random-google']
 );
 if (options.on) scenes = options.on.flatMap((name) => on(name, scenes));
 for (const word of words) {
@@ -76,6 +78,8 @@ for (const word of words) {
     /^random (?:on a ([a-z ]+) )?(\d+)$/.exec(plain(word)) ?? [];
   if (name) scenes.push(touchScene(Number(number), name));
   else if (number) scenes.push(randomScene(Number(number)));
+  const [, google] = /^random google (\d+)$/.exec(plain(word)) ?? [];
+  if (google) scenes.push(googleScene(Number(google)));
 }
 if (options.random)
   for (const name of options.on ?? [undefined])
@@ -85,6 +89,8 @@ if (options.random)
         name && ((number) => touchScene(number, name))
       )
     );
+if (options['random-google'])
+  scenes.push(...randomScenes(Number(options['random-google']), googleScene));
 if (!scenes.length) {
   console.error(
     `No scene is called “${words.join('” or “')}”. --list shows all.`
@@ -133,11 +139,7 @@ const sides = [
 ];
 const isForWeb = scenes.some((scene) => !scene.app);
 for (const { name, url, start } of isForWeb ? sides : []) {
-  const isThere = await get(url).then(
-    (response) => response.ok,
-    () => false
-  );
-  if (!isThere) {
+  if (!(await isThere(url))) {
     console.error(
       `Nothing answers at ${url}, where the ${name} version should be. \`${start}\` starts it.`
     );

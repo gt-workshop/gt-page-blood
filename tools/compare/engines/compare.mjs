@@ -1,11 +1,13 @@
-// Somebody does things by chance in the original and in the new version side by side, in the engines of Safari and Firefox.
-// Everything else plays in Chrome, where time can stand still. Here it goes by, so only what differs each time counts.
+// Somebody does things by chance in the original and in the new version side by side, in the engines of Safari and Firefox,
+// and with a finger on an iPhone and an iPad. Everything else plays in Chrome, where time can stand still. Here it goes by,
+// so only what differs each time counts.
 //
 //   pnpm compare:engines                        a minute in each
 //   pnpm compare:engines firefox --minutes 5    five minutes in one
+//   pnpm compare:engines iphone ipad            only with a finger, in Safari's engine
 //   pnpm compare:engines webkit 4711            one walk again, as long as nobody changes what walks are made of
 //
-// ../README.md says more.
+// README.md says more.
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
@@ -14,6 +16,7 @@ import { parseArgs } from 'node:util';
 import { original } from '../original.mjs';
 import { explore } from '../random.mjs';
 import { walkBoth } from './both.mjs';
+import { DEVICES } from './devices.mjs';
 import { known } from './known.mjs';
 import { walk } from './walks.mjs';
 
@@ -21,7 +24,9 @@ const playwright = createRequire(
   new URL('../../../apps/web/package.json', import.meta.url)
 )('playwright-core');
 
-const ENGINES = ['webkit', 'firefox'];
+/** The places for a walk: an engine on a computer, or a device. */
+const PLACES = ['webkit', 'firefox', ...Object.keys(DEVICES)];
+const engineOf = (place) => (place in DEVICES ? 'webkit' : place);
 const STEPS = 20;
 /** How often two versions have to differ in a walk before it counts. */
 const TIMES = 3;
@@ -40,9 +45,9 @@ const { values: options, positionals: words } = parseArgs({
 });
 const numbers = words.map(Number).filter((number) => number >= 0);
 const named = words.filter((word) => Number.isNaN(Number(word)));
-const unknown = named.find((word) => !ENGINES.includes(word));
+const unknown = named.find((word) => !PLACES.includes(word));
 if (unknown) {
-  console.error(`There are only ${ENGINES.join(' and ')}, and no ${unknown}.`);
+  console.error(`There are only ${PLACES.join(', ')}, and no ${unknown}.`);
   process.exit(1);
 }
 const SIDES = ['original', 'new'];
@@ -63,11 +68,11 @@ const found = [];
 const meant = new Map();
 
 /** Says how the two versions differ at the end of a walk, and keeps a picture of each. */
-function report(engine, { number, look, blocks, steps }, result) {
+function report(place, { number, look, blocks, steps }, result) {
   const { both, at, doing, difference, pictures: taken } = result;
   const names = both[0].captures.map(({ name }) => name);
   names[at] ??= doing;
-  const scene = `${engine} › ${number}`;
+  const scene = `${place} › ${number}`;
   const moment = names[at];
   const recipe = [
     look,
@@ -88,7 +93,7 @@ function report(engine, { number, look, blocks, steps }, result) {
     ['difference', difference?.picture?.shown],
   ])
     if (picture) {
-      pictures[name] = `${engine}-${number}.${name}.png`;
+      pictures[name] = `${place}-${number}.${name}.png`;
       writeFileSync(join(results, pictures[name]), picture);
     }
   found.push({ scene, moment, recipe, said, pictures });
@@ -99,27 +104,27 @@ function report(engine, { number, look, blocks, steps }, result) {
 }
 
 /** What a difference is about if it's known. */
-const knownAs = (engine, { both, at, difference }) =>
+const knownAs = (place, { both, at, difference }) =>
   difference &&
   known(
-    engine,
+    engineOf(place),
     difference,
     both.map(({ captures }) => captures[at])
   );
 
 /** Takes a walk, and again if the two versions differ: what they don't do each time depends on the speed of the computer. */
-async function judge(engine, sides, scene) {
+async function judge(place, sides, scene) {
   let result;
   for (let times = 0; times < TIMES; times++) {
     result = await walkBoth(sides, scene);
     totals.captures += result.both[0].captures.length;
     if (result.at === undefined) {
       if (times)
-        console.log(`${engine} › ${scene.number} doesn’t always differ`);
+        console.log(`${place} › ${scene.number} doesn’t always differ`);
       totals.same++;
       return;
     }
-    const about = knownAs(engine, result);
+    const about = knownAs(place, result);
     if (!about) continue;
     meant.set(about, (meant.get(about) ?? 0) + 1);
     return;
@@ -130,15 +135,15 @@ async function judge(engine, sides, scene) {
     if (one === scene) return result;
     if (performance.now() > end) return { both: result.both };
     const shorter = await walkBoth(sides, one);
-    if (shorter.at === undefined || knownAs(engine, shorter))
+    if (shorter.at === undefined || knownAs(place, shorter))
       return { both: shorter.both };
     result = shorter;
     return shorter;
   });
-  report(engine, shortest.scene, result);
+  report(place, shortest.scene, result);
 }
 
-for (const engine of named.length ? named : ENGINES) {
+for (const place of named.length ? named : PLACES) {
   const end = performance.now() + Number(options.minutes) * 60_000;
   const first = Math.floor(Math.random() * 1_000_000);
   let next = first;
@@ -151,18 +156,18 @@ for (const engine of named.length ? named : ENGINES) {
     const sides = await Promise.all(
       urls.map(async (url) => ({
         url,
-        browser: await playwright[engine].launch(),
+        browser: await playwright[engineOf(place)].launch(),
       }))
     );
     for (let number; (number = take()) !== undefined; ) {
       totals.scenes++;
-      await judge(engine, sides, walk(number, STEPS));
+      await judge(place, sides, walk(number, STEPS, DEVICES[place]));
     }
     await Promise.all(sides.map(({ browser }) => browser.close()));
   };
   await Promise.all(Array.from({ length: Number(options.pages) }, lane));
   if (!numbers.length)
-    console.log(`\n${engine}: the walks ${first} to ${next - 1}`);
+    console.log(`\n${place}: the walks ${first} to ${next - 1}`);
 }
 
 const seconds = (performance.now() - started) / 1000;

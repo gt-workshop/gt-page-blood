@@ -1,8 +1,8 @@
 // Natively a value is a text that knows its parts. It has to say what JavaScript makes of the same text.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { Chance } from '../../../tools/bloodjs/test/chance.mts';
 import { native } from '../../../tools/bloodjs/test/native.mjs';
-import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
 
 const answers = native(
   `
@@ -24,12 +24,9 @@ fn again(v: json.Value) -> json.Value {
   ['json']
 );
 
-let state = seedOr(1);
-const random = (n) => {
-  state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
-  return Math.floor((state / 2 ** 32) * n);
-};
-const pick = (list) => list[random(list.length)];
+const c = new Chance();
+const random = (n) => c.below(n);
+const pick = (list) => c.pick(list);
 const some = (most, make) => Array.from({ length: random(most) }, make);
 
 const space = () =>

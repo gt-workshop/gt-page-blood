@@ -1,5 +1,5 @@
 // What somebody does by chance in a library of documents: clicks, words, keys, drags, files and windows of other sizes.
-// A number always gives the same walk.
+// A number always gives the same walk. ./devices.mjs has what they do with a finger instead.
 import { bullets, h, library, mdx, p, title, versions } from '../documents.mjs';
 import { Dice, KEYS as IN_TEXT, locate, TYPED } from '../random.mjs';
 
@@ -161,36 +161,39 @@ function stored(documents, { paths, look }) {
   };
 }
 
+/** A place in the text, and what somebody writes or presses there. */
+export const inText = (dice) => [
+  dice.list(2, () => dice.roll()),
+  dice.isLucky(0.5)
+    ? { text: dice.one(TYPED) }
+    : dice.weighted(
+        IN_TEXT.map(([weight, keys, most]) => [
+          weight,
+          { keys, times: dice.upTo(most) },
+        ])
+      ),
+];
+/** One of a list, by a number from 0 to 1. */
+export const one = (list, part) => list[Math.floor(part * list.length)];
+export const look = (page) => page.evaluate(() => window.__hands.look());
+
+const byMouse = (page) => ({
+  page,
+  press: ({ x, y }) => page.mouse.click(x, y),
+});
+
 /** Something that somebody does. What it is depends on what is there by then. */
 function step(dice) {
   const [what, which, other] = dice.list(3, () => dice.roll());
-  const inText = [
-    dice.list(2, () => dice.roll()),
-    dice.isLucky(0.5)
-      ? { text: dice.one(TYPED) }
-      : dice.weighted(
-          IN_TEXT.map(([weight, keys, most]) => [
-            weight,
-            { keys, times: dice.upTo(most) },
-          ])
-        ),
-  ];
-  const one = (list, part) => list[Math.floor(part * list.length)];
+  const written = inText(dice);
   return {
     name: 'something',
     async act(page) {
-      const { things, isInField, hasDialog } = await page.evaluate(() =>
-        window.__hands.look()
-      );
-      if (isInField && what < 0.4) {
-        const name = one(NAMES, which);
-        if (other < 0.7) await page.keyboard.press('ControlOrMeta+a');
-        await page.keyboard.type(name);
-        return `write ${JSON.stringify(name)}`;
-      }
+      const { things, isInField, hasDialog } = await look(page);
+      if (isInField && what < 0.4) return fill(page, which, other < 0.7);
       if (what < 0.5 && things.length)
-        return click(page, one(things, which), one(FILES, other));
-      if (what < 0.72 && !hasDialog) return write(page, ...inText);
+        return click(byMouse(page), one(things, which), other);
+      if (what < 0.72 && !hasDialog) return write(byMouse(page), ...written);
       if (what < 0.9) {
         await page.keyboard.press(one(KEYS, which));
         return `press ${one(KEYS, which)}`;
@@ -210,13 +213,21 @@ function step(dice) {
   };
 }
 
-/** Clicks into the document, and writes or presses a key there. */
-async function write(page, place, { text, keys, times }) {
+/** Writes a name into the field that has the focus, in front of what is there or instead of it. */
+export async function fill(page, which, isInstead) {
+  const name = one(NAMES, which);
+  if (isInstead) await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.type(name);
+  return `write ${JSON.stringify(name)}`;
+}
+
+/** Clicks into the document, and writes or presses a key there. `press` does that with a mouse or a finger. */
+export async function write({ page, press }, place, { text, keys, times }) {
   const point = await page.evaluate(locate, place);
   if (!point) return 'there is no text';
   const above = await page.evaluate((at) => window.__hands.above(at), point);
   if (above?.isAway) return 'something else covers the text';
-  await page.mouse.click(point.x, point.y);
+  await press(point);
   await page.waitForTimeout(MOMENT);
   const where = above
     ? `after a click on ${JSON.stringify(above.name)}`
@@ -230,22 +241,27 @@ async function write(page, place, { text, keys, times }) {
     return `type ${JSON.stringify(text)} ${where}`;
   }
   for (let i = 0; i < times; i++) {
+    // Outside of a text, Playwright's engine of Safari takes this key for a way back to the page before.
+    if (keys.endsWith('Backspace') && !(await isInText(page)))
+      return `nobody can write ${where}`;
     await page.keyboard.press(keys.replace('Mod', 'ControlOrMeta'));
     await takeTime(page);
   }
   return `press ${keys} ${times} times ${where}`;
 }
 
+const isInText = (page) => page.evaluate(() => window.__hands.isInText());
 /** Waits for what a key has opened, unless it has written something. */
 async function takeTime(page) {
-  if (!(await page.evaluate(() => window.__hands.isInText())))
-    await page.waitForTimeout(MOMENT);
+  if (!(await isInText(page))) await page.waitForTimeout(MOMENT);
 }
 
 const reach = (page, { index }) =>
   page.evaluate((at) => window.__hands.reach(at), index);
 
-async function click(page, thing, file) {
+/** Clicks one of the things that somebody can press. If that asks for a file, `part` says for which one. */
+export async function click({ page, press }, thing, part) {
+  const file = one(FILES, part);
   if (thing.name === 'Import document')
     page.once('filechooser', (chooser) =>
       chooser.setFiles({
@@ -254,8 +270,8 @@ async function click(page, thing, file) {
         buffer: Buffer.from(file.text),
       })
     );
-  const { x, y } = await reach(page, thing);
-  const act = () => page.mouse.click(x, y);
+  const at = await reach(page, thing);
+  const act = () => press(at);
   if (thing.name === 'Refresh GT Page') await loadAgain(page, act);
   else await act();
   return `click the ${thing.tag} ${JSON.stringify(thing.name)}`;
@@ -281,7 +297,7 @@ async function drag(page, from, to) {
 }
 
 /** Does what loads the page again, and waits until the new one is there. */
-async function loadAgain(page, act) {
+export async function loadAgain(page, act) {
   await page.evaluate(() => (window.isOld = true));
   await act();
   await page.waitForFunction(
@@ -295,6 +311,7 @@ const build = (number, more, blocks, steps) => ({
   blocks,
   steps,
   size: more.size,
+  device: more.device,
   look: [
     `a window of ${more.size.join(' × ')}`,
     more.look.theme,
@@ -310,11 +327,13 @@ const build = (number, more, blocks, steps) => ({
     build(number, more, changed.blocks ?? blocks, changed.steps ?? steps),
 });
 
-export function walk(number, length) {
+/** The walk with this number, on a computer or on one of the `DEVICES` in ./devices.mjs. */
+export function walk(number, length, device) {
   const dice = new Dice(number);
   const maybe = (share, value) => (dice.isLucky(share) ? value() : undefined);
   const more = {
-    size: dice.one(WINDOWS),
+    device,
+    size: dice.one(device?.sizes ?? WINDOWS),
     paths: folders(dice),
     look: {
       active: maybe(0.8, () => dice.roll()),
@@ -327,5 +346,6 @@ export function walk(number, length) {
   const documents = dice.list(dice.one([1, 2, 3, 5, 8, 14, 30]), () =>
     document(dice)
   );
-  return build(number, more, documents, dice.list(length, step));
+  const steps = dice.list(length, device?.step ?? step);
+  return build(number, more, documents, steps);
 }

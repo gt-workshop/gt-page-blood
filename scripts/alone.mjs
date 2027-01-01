@@ -213,7 +213,7 @@ for (const dir of ['tools/bloodjs', 'tools/ui'])
 for (const [path, data] of working('tools/compare')) put(path, data);
 for (const path of [
   ...['blood-lint.json', '.oxlintrc.json', '.oxfmtrc.json'],
-  ...['scripts/check-blood.mjs', 'scripts/lint.mjs'],
+  ...['again', 'check-blood', 'lint'].map((name) => `scripts/${name}.mjs`),
   ...globSync('*.md', { cwd: root }),
 ])
   put(path, readFileSync(join(root, path)));

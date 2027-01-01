@@ -1,0 +1,98 @@
+/// Keys beside nodes that are selected as a whole, or that nobody can write in. Browsers and systems move and delete in text by
+/// themselves, and do something wrong there.
+namespace doc
+
+/// Where a key for the previous or the next place leads.
+@derive(Copy)
+pub struct Stride {
+    pub way: Side
+    /// Whether everything up to there is selected as well.
+    pub extends: bool = false
+    /// Whether that is the end of a line or further.
+    pub is_to_end: bool = false
+}
+/// What such a key selects, or nothing where the browser does it right. `is_at_edge` says whether the cursor is at that end
+/// of its textblock already.
+pub fn Pool.select_sideways(p: Pool, doc: Node, s: Selection, go: Stride, is_at_edge: () -> bool) -> Option<Selection> {
+    let way = go.way
+    match s {
+        .Text { anchor, head } => {
+            if go.extends { return extend_over_leaf(p, doc, anchor, head, way) }
+            if anchor != head { return .None }
+            if is_at_edge() { return node_beyond(p, doc, s, way) }
+            if go.is_to_end { .None } else { pass_node(p, doc, head, way) }
+        }
+        .Node { from, to } if p.node_at(doc, from) is .Some(n) && p.type_of(n).is_inline() => {
+            .Some(Selection.cursor_at(if way is .After { to } else { from }))
+        }
+        _ => find_beyond(p, doc, s, way)
+    }
+}
+/// Extends the selection over something in the text that is no text, such as a line break.
+priv fn extend_over_leaf(p: Pool, doc: Node, anchor: u64, head: u64, way: Side) -> Option<Selection> {
+    let n = node_beside(p, doc, head, way)?
+    if p.type_of(n).is_text() || !p.type_of(n).is_leaf() { return .None }
+    .Some(.Text { anchor, head: if way is .After { head + p.size(n) } else { head - p.size(n) } })
+}
+/// Moves the cursor past a node in the text that can't be edited, or selects it. Chrome and Safari have more places for
+/// the cursor there than there are, and Firefox sometimes doesn't get past at all.
+priv fn pass_node(p: Pool, doc: Node, pos: u64, way: Side) -> Option<Selection> {
+    let n = node_beside(p, doc, pos, way)?
+    let kind = p.type_of(n)
+    if kind.is_text() || !kind.is_atom() { return .None }
+    let size = p.size(n)
+    let start = if way is .After { pos } else { pos - size }
+    if kind.is_selectable() { return .Some(.Node { from: start, to: start + size }) }
+    .Some(Selection.cursor_at(if way is .After { start + size } else { start }))
+}
+/// The node right beside a position, if the position isn't in a text.
+priv fn node_beside(p: Pool, doc: Node, pos: u64, way: Side) -> Option<Node> {
+    let at = p.resolve(doc, pos)
+    if at.text_offset() > 0 { return .None }
+    let i = at.index(at.depth)
+    if way is .After { p.maybe_child(at.parent(), i) } else if i > 0 { .Some(p.child(at.parent(), i - 1)) } else { .None }
+}
+
+/// The same for a key that leads up or down. `is_at_last_line` says whether the textblock has no other line that way.
+pub fn Pool.select_vertically(p: Pool, doc: Node, s: Selection, way: Side, is_at_last_line: () -> bool) -> Option<Selection> {
+    if s is .Text { .. } && !s.is_empty() { return .None }
+    let holds_text = p.type_of(p.resolve(doc, s.from()).parent()).has_inline_content()
+    if !holds_text || is_at_last_line() { if node_beyond(p, doc, s, way) is .Some(next) { return .Some(next) } }
+    if holds_text { return .None }
+    let side = p.resolve(doc, if way is .After { s.to() } else { s.from() })
+    if s is .All { .. } { .Some(p.selection_near(side, way)) } else { p.find_selection(side, way) }
+}
+/// What can be selected before or after the block with the selection.
+priv fn find_beyond(p: Pool, doc: Node, s: Selection, way: Side) -> Option<Selection> {
+    let side = p.resolve(doc, if way is .After { s.to() } else { s.from() })
+    if !p.type_of(side.parent()).has_inline_content() { return p.find_selection(side, way) }
+    if side.depth == 0 { return .None }
+    let pos = if way is .After { side.after(side.depth) } else { side.before(side.depth) }
+    p.find_selection(p.resolve(doc, pos), way)
+}
+/// The same if that is a node as a whole.
+priv fn node_beyond(p: Pool, doc: Node, s: Selection, way: Side) -> Option<Selection> {
+    let next = find_beyond(p, doc, s, way)?
+    if next is .Node { .. } { .Some(next) } else { .None }
+}
+
+/// What Backspace and Delete take away.
+@derive(Copy, Eq, Show)
+pub enum Erased {
+    /// Whatever the browser or the system takes.
+    Usual
+    Nothing
+    /// A node as a whole.
+    Node(Extent)
+}
+/// Keeps back what would delete too much or the wrong thing, and finds the node beside the cursor.
+pub fn Pool.erase_beside(p: Pool, doc: Node, s: Selection, way: Side, is_at_edge: () -> bool) -> Erased {
+    let .Text { anchor, head } = s else { return .Nothing }
+    if !p.resolve(doc, head).same_parent(p.resolve(doc, anchor)) { return .Nothing }
+    if anchor != head { return .Usual }
+    if is_at_edge() { return .Nothing }
+    let n = node_beside(p, doc, head, way) ?? return .Usual
+    if p.type_of(n).is_text() { return .Usual }
+    let from = if way is .After { head } else { head - p.size(n) }
+    .Node(Extent { from, to: from + p.size(n) })
+}

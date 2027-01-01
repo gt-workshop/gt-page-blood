@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { build } from '../../../tools/bloodjs/test/build.mjs';
-import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
+import { Chance } from '../../../tools/bloodjs/test/chance.mts';
 import { openChrome } from '../../lines/native/test/chrome.mjs';
 
 const { fast } = await build(
@@ -24,23 +24,19 @@ pub fn line(left: f64, right: f64, baseline: f64, scale: f64) -> Vec<Vec<f64>> {
   { onlyFast: true }
 );
 
-let state = seedOr(1);
-const random = () => {
-  state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
-  return state / 2 ** 32;
-};
+const chance = new Chance();
 
 /** Words at random places, each in a row of its own. */
 const ROW = 26;
 const words = () =>
   Array.from({ length: 30 }, (_, i) => ({
     text: Array.from(
-      { length: 1 + Math.floor(random() * (i % 3 ? 6 : 24)) },
-      () => 'iltmwao'[Math.floor(random() * 7)]
+      { length: 1 + chance.below(i % 3 ? 6 : 24) },
+      () => 'iltmwao'[chance.below(7)]
     ).join(''),
-    x: 20 + random() * 3,
-    y: 10 + i * ROW + random(),
-    size: 9 + Math.floor(random() * 10),
+    x: 20 + chance.next() * 3,
+    y: 10 + i * ROW + chance.next(),
+    size: 9 + chance.below(10),
   }));
 
 /** Runs in the page. Draws the lines of these words without their letters, and says where each of them is. */

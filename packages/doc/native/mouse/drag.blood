@@ -1,17 +1,6 @@
 /// Dragging something to another place in the document.
 namespace doc.native
 
-/// What somebody drags.
-@derive(Copy, doc.Holder)
-pub struct Dragged {
-    pub slice: doc.Slice
-    /// The node, if it isn't what is selected.
-    priv node: Option<DraggedNode>
-}
-/// A node and the position before it.
-@derive(Copy, doc.Holder)
-priv struct DraggedNode { pos: u64, node: doc.Node }
-
 /// Starts to drag what is selected once that is `done`, or the node below the mouse that isn't.
 fn Hands.start_drag<S: Places>(mut h: Hands, mut s: S, mut p: doc.Pool, now: Shown, k: Press, move done: Outcome) -> Outcome {
     let sel = now.selection
@@ -24,28 +13,24 @@ fn Hands.start_drag<S: Places>(mut h: Hands, mut s: S, mut p: doc.Pool, now: Sho
     }
     let last = if sel is .Node { to, .. } { to - 1 } else { sel.to() }
     let is_on_selected = !sel.is_empty() && s.hit(p, k.at.x, k.at.y) is .Some(hit) && sel.from() <= hit.pos && hit.pos <= last
-    let node: Option<DraggedNode> = .None
+    let node: Option<doc.Placed> = .None
     // Somebody can have changed the document meanwhile, so that it is at another position, or gone.
-    if !is_on_selected && k.handle is .Some(at) && p.node_at(k.doc, at) is .Some(n) {
-        if p.find_again(n, at, k.doc, now.doc) is .Some(pos) { node = .Some(.{ pos, node: n }) }
-    }
-    let what: doc.Selection = if node is .Some(n) { .Node { from: n.pos, to: n.pos + p.size(n.node) } } else { sel }
-    h.dragged = .Some(Dragged { slice: p.selected(now.doc, what), node })
+    if !is_on_selected && k.handle is .Some(pos) && p.to_drag(k.doc, pos) is .Some(n) { node = n.follow(p, k.doc, now.doc) }
+    let what = if node is .Some(n) { n.selection(p) } else { sel }
+    h.dragged = .Some(doc.Dragged { slice: p.selected(now.doc, what), node })
     move outcome
 }
 /// Starts to drag what is selected, if it has a position in it. A node can be dragged at once, and text only after a moment.
 pub fn Hands.carry(mut h: Hands, mut p: doc.Pool, now: Shown, pos: u64, waited: f64) {
-    if !is_in(now.selection, pos) || !(now.selection is .Node { .. }) && waited < MOMENT { return }
-    h.dragged = .Some(Dragged { slice: p.selected(now.doc, now.selection), node: .None })
+    if !is_in(now.selection, pos) || !(now.selection is .Node { .. }) && !can_drag_text(h.system, waited) { return }
+    h.dragged = .Some(doc.Dragged { slice: p.selected(now.doc, now.selection) })
 }
 fn is_in(s: doc.Selection, pos: u64) -> bool { s.from() <= pos && pos < s.to() }
 /// Finds the node that is dragged again after the document has changed.
 pub fn Hands.follow_dragged(mut h: Hands, p: doc.Pool, old: doc.Node, now: doc.Node) {
-    let .Some(dragged) = h.dragged else { return }
-    let .Some(n) = dragged.node else { return }
-    let node: Option<DraggedNode> = .None
-    if p.find_again(n.node, n.pos, old, now) is .Some(pos) { node = .Some(.{ pos, node: n.node }) }
-    h.dragged = .Some(Dragged { slice: dragged.slice, node })
+    let .Some(dragged) = h.dragged.take() else { return }
+    if dragged.node is .Some(n) { dragged.node = n.follow(p, old, now) }
+    h.dragged = .Some(move dragged)
 }
 
 /// Drops what is dragged. With Option held, or Control on other systems than a Mac, the document keeps it where it was as
@@ -53,61 +38,35 @@ pub fn Hands.follow_dragged(mut h: Hands, p: doc.Pool, old: doc.Node, now: doc.N
 pub fn Hands.drop<S: Places>(mut h: Hands, mut s: S, mut p: doc.Pool, now: Shown, at: Pointer) -> Outcome {
     let .Some(dragged) = h.dragged.take() else { return .Nothing }
     let .Some(hit) = s.hit(p, at.x, at.y) else { return .Done }
-    let keeps = if std.os.target() is .MacOs { at.held.alt } else { at.held.ctrl }
-    drop_in(mut p, now, dragged.slice, hit.pos, if keeps { .None } else { .Some(dragged) })
+    let keeps = if h.system is .Mac { at.held.alt } else { at.held.ctrl }
+    let slice = dragged.slice
+    drop_in(mut p, now, slice, hit.pos, if keeps { .None } else { .Some(move dragged) })
 }
 /// Puts a slice near a position and selects it, after what is `moved` was taken from its old place.
 pub fn drop_in(
-    mut p: doc.Pool, now: Shown, slice: doc.Slice, near: u64, moved: Option<Dragged> = .None
+    mut p: doc.Pool, now: Shown, slice: doc.Slice, near: u64, moved: Option<doc.Dragged> = .None
 ) -> Outcome {
     let tr = now.tr()
-    if !((try put_in(mut tr, mut p, now.doc, slice, near, moved)) is .Ok(true)) { return .Done }
+    let .Ok(.Some(dropped)) = try tr.drop_in(mut p, slice, near, moved) else { return .Done }
+    tr.set_selection(dropped)
     tr.ui_event = .Some(.Drop)
     .Edit(move tr)
-}
-priv fn put_in(
-    mut tr: doc.Transaction, mut p: doc.Pool, d: doc.Node, slice: doc.Slice, near: u64, moved: Option<Dragged>
-) -> bool fails { doc.ReplaceError } {
-    let place = p.drop_point(d, near, slice) ?? near
-    if moved is .Some(dragged) { take_out(mut tr, mut p, dragged)? }
-    let pos = tr.mapping.map(place)
-    let before = tr.doc
-    let single = only_node(p, slice)
-    if single is .Some(n) { tr.replace_range_with(mut p, pos, pos, n)? } else { tr.replace_range(mut p, pos, pos, slice)? }
-    // An open slice with nothing in it can take away the empty block at the end that it was dropped on.
-    if p.eq(tr.doc, before) || pos > p.content(tr.doc).size() { return false }
-    let is_whole = single is .Some(n) && p.resolve(tr.doc, pos).node_after(mut p) is .Some(there) && p.same_markup(there, n)
-    let whole: Option<doc.Selection> = if is_whole { p.select_node(tr.doc, pos) } else { .None }
-    tr.set_selection(whole ?? p.selection_between(p.resolve(tr.doc, pos), p.resolve(tr.doc, end_of(tr, place))))
-    true
-}
-priv fn take_out(mut tr: doc.Transaction, mut p: doc.Pool, dragged: Dragged) fails { doc.ReplaceError } {
-    if dragged.node is .Some(n) { tr.delete_range(mut p, n.pos, n.pos + p.size(n.node))? } else { tr.delete_selection(mut p)? }
-}
-priv fn only_node(p: doc.Pool, s: doc.Slice) -> Option<doc.Node> {
-    if s.open_start == 0 && s.open_end == 0 && s.content.count() == 1 { .Some(p.at(s.content, 0)) } else { .None }
-}
-/// Where what the last step put in ends.
-priv fn end_of(tr: doc.Transaction, place: u64) -> u64 {
-    let last = tr.mapping.maps[tr.mapping.maps.len() - 1]
-    let count = last.changes.len()
-    if count == 0 { tr.mapping.map(place) } else { last.changes[count - 1].new_to }
 }
 
 /// Takes out what somebody has dragged into a field beside the document. Browsers do that by themselves, and the editor of the
 /// website reads what is left.
-pub fn move_out(mut p: doc.Pool, now: Shown, dragged: Dragged) -> Outcome {
+pub fn Hands.move_out(h: Hands, mut p: doc.Pool, now: Shown) -> Outcome {
+    let .Some(dragged) = h.dragged else { return .Nothing }
     let tr = now.tr()
-    if dragged.node is .None && now.selection is .Text { .. } && typing.here() is .Mac {
+    if dragged.node is .None && now.selection is .Text { .. } && h.system.habits().minds_spaces {
         let (from, to) = with_space(p, now.doc, now.selection.from(), now.selection.to())
         tr.set_selection(.Text { anchor: from, head: to })
     }
-    if (try take_out(mut tr, mut p, dragged)) is .Err(_) { return .Done }
+    if (try tr.take_out(mut p, dragged)) is .Err(_) { return .Done }
     tr.scroll_into_view = true
     .Edit(move tr)
 }
-/// The space before some words goes with them, or else the one behind them, unless they have one at an end themselves. That is
-/// a habit of the Mac.
+/// Words with the space before them, or else the one behind them, unless they have one at an end themselves.
 priv fn with_space(p: doc.Pool, d: doc.Node, from: u64, to: u64) -> (u64, u64) {
     let (a, b) = (p.resolve(d, from), p.resolve(d, to))
     // Whatever isn't text is no space.
