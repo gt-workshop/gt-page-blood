@@ -1,0 +1,485 @@
+diff --git a/ui/linux/gt_page_font.h b/ui/linux/gt_page_font.h
+index 177acce..a583cc3 100644
+--- a/ui/linux/gt_page_font.h
++++ b/ui/linux/gt_page_font.h
+@@ -19,6 +19,7 @@
+ #include FT_OUTLINE_H
+ #include "../ui_ime.h"
+ #include "gt_page_pictures.h"
++#include "gt_page_stripes.h"
+ 
+ typedef struct {
+     int          index;
+@@ -191,9 +192,17 @@ static void gt_shape(const FontSteps *steps, const FontUse *use, hb_buffer_t *al
+     if (from) hb_buffer_append(all, part, 0, hb_buffer_get_length(part));
+ }
+ 
++// How letters with stripes are drawn, in a color of this shade. 0 stands for gray edges.
++typedef struct {
++    GtStripes          stripes;
++    uint32_t           shade;
++    const GtStrengths *strengths;
++    FT_Bitmap         *room;
++} Striped;
++
+ // Draws one letter into the bitmap of `letters`, `quarter` of a pixel to the right. Chrome moves strokes to whole pixels
+-// only on a screen that has one for each of CSS.
+-static FT_Error gt_draw(FT_Face letters, const FontUse *use, float size, bool is_coarse, FT_UInt glyph, uint32_t quarter) {
++// only on a screen that has one for each of CSS. What has stripes in the end is still an outline.
++static FT_Error gt_draw(FT_Face letters, const FontUse *use, float size, bool is_coarse, FT_UInt glyph, uint32_t quarter, Striped how_striped) {
+     FT_Vector place = { (FT_Pos)(quarter * 16u), 0 };
+     FT_Matrix leaning = { 0x10000, 0x4000, 0, 0x10000 };
+     FT_Int32 how = is_coarse && !use->is_leaned ? FT_LOAD_TARGET_LIGHT : FT_LOAD_NO_HINTING;
+@@ -208,6 +217,9 @@ static FT_Error gt_draw(FT_Face letters, const FontUse *use, float size, bool is
+         FT_Outline_Embolden(&letters->glyph->outline, more);
+         FT_Outline_Translate(&letters->glyph->outline, -more / 2, -more / 2);
+     }
++    if (how_striped.shade && letters->glyph->format == FT_GLYPH_FORMAT_OUTLINE) {
++        return gt_draw_stripes(letters->glyph, how_striped.stripes, how_striped.shade, how_striped.strengths, how_striped.room);
++    }
+     return FT_Render_Glyph(letters->glyph, FT_RENDER_MODE_NORMAL);
+ }
+ 
+diff --git a/ui/linux/gt_page_stripes.h b/ui/linux/gt_page_stripes.h
+new file mode 100644
+index 0000000..d5f36eb
+--- /dev/null
++++ b/ui/linux/gt_page_stripes.h
+@@ -0,0 +1,134 @@
++// GT Page: letters whose edges use the three stripes of each pixel, as Chromium has them where the desktop asks for that, such as
++// on Ubuntu. A system's FreeType may come without them, so they are made here of letters that are three times as fine.
++#ifndef GT_PAGE_STRIPES_LINUX_H
++#define GT_PAGE_STRIPES_LINUX_H
++
++#include <fontconfig/fontconfig.h>
++#include <math.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++#include <ft2build.h>
++#include FT_FREETYPE_H
++#include FT_OUTLINE_H
++
++// The colors of a pixel's stripes, from left to right or, in the last two, from top to bottom.
++typedef enum { GT_NO_STRIPES, GT_RGB, GT_BGR, GT_VRGB, GT_VBGR } GtStripes;
++enum { GT_LARGEST_STRIPED = 48 }; // In pixels. Skia gives larger letters gray edges.
++
++// What fontconfig says in `letters`. Chromium asks the desktop first, and this has the last word.
++static inline GtStripes gt_stripes_in(const FcPattern *letters, GtStripes desktop) {
++    FcBool is_smooth = FcTrue;
++    int order = FC_RGBA_NONE;
++    if (FcPatternGetBool(letters, FC_ANTIALIAS, 0, &is_smooth) == FcResultMatch && !is_smooth) return GT_NO_STRIPES;
++    if (FcPatternGetInteger(letters, FC_RGBA, 0, &order) != FcResultMatch) return desktop;
++    return order == FC_RGBA_RGB ? GT_RGB : order == FC_RGBA_BGR ? GT_BGR : order == FC_RGBA_VRGB ? GT_VRGB : order == FC_RGBA_VBGR ? GT_VBGR : GT_NO_STRIPES;
++}
++
++// What fontconfig says about fonts that come with a page, which is the same for all of them.
++static inline GtStripes gt_ask_for_stripes(FcConfig *config, GtStripes desktop) {
++    GtStripes stripes = GT_NO_STRIPES;
++    FcPattern *wish = FcPatternBuild(NULL, FC_SCALABLE, FcTypeBool, FcTrue, (char *)NULL), *letters = NULL;
++    if (wish && FcConfigSubstitute(config, wish, FcMatchPattern)) {
++        FcDefaultSubstitute(wish);
++        letters = FcPatternDuplicate(wish);
++    }
++    if (letters) {
++        FcPatternDel(letters, FC_FAMILY);
++        FcPatternDel(letters, FC_PIXEL_SIZE);
++        FcPatternDel(letters, FC_SIZE);
++        FcConfigSubstituteWithPat(config, letters, wish, FcMatchFont);
++        stripes = gt_stripes_in(letters, desktop);
++        FcPatternDestroy(letters);
++    }
++    if (wish) FcPatternDestroy(wish);
++    return stripes;
++}
++
++// How much of a stripe's color is seen, from 0 to 255, by how much of the stripe a letter covers. The eight tables are for
++// colors from dark to light, since Skia makes dark letters a little stronger.
++typedef struct { uint8_t of[8][256]; } GtStrengths;
++
++static inline void gt_make_strengths(GtStrengths *s) {
++    const float gamma = 76.0f / 64.0f, contrast = 0.2f; // 1.2 in the parts that Skia counts in
++    for (uint32_t shade = 0; shade < 8; shade++) {
++        float color = (float)(shade << 5 | shade << 2 | shade >> 1) / 255.0f, ground = 1.0f - color;
++        float light = powf(color, gamma), behind = powf(ground, gamma);
++        for (uint32_t i = 0; i < 256; i++) {
++            float part = (float)i / 255.0f;
++            part += (1.0f - part) * contrast * behind * part;
++            part = (powf(light * part + behind * (1.0f - part), 1.0f / gamma) - ground) / (color - ground);
++            // Skia keeps five bits of it, and rounds what comes of it down.
++            uint32_t bits = (uint32_t)(part * 255.0f + 0.5f) >> 3;
++            bits += bits >> 4;
++            s->of[shade][i] = (uint8_t)((bits * 255 + (shade < 4 ? 31 : 0)) / 32);
++        }
++    }
++}
++
++// The shade of a color in each of the three stripes. It is never 0, which stands for gray edges.
++static inline uint32_t gt_shade(const uint8_t color[4]) {
++    return 1u << 9 | (uint32_t)(color[0] >> 5) << 6 | (uint32_t)(color[1] >> 5) << 3 | (uint32_t)(color[2] >> 5);
++}
++
++// Spreads `count` stripes that are `step` apart to those beside them, as FreeType does by default. Else one would see the colors.
++static inline void gt_spread(uint8_t *stripes, uint32_t count, size_t step) {
++    static const uint32_t shares[5] = { 0x08, 0x4D, 0x56, 0x4D, 0x08 };
++    uint32_t near[5] = { 0, 0, 0, count > 0 ? stripes[0] : 0, count > 1 ? stripes[step] : 0 };
++    for (uint32_t i = 0; i < count; i++) {
++        memmove(near, near + 1, 4 * sizeof(near[0]));
++        near[4] = i + 2 < count ? stripes[(i + 2) * step] : 0;
++        uint32_t sum = 0;
++        for (uint32_t k = 0; k < 5; k++) sum += shares[k] * near[k];
++        stripes[i * step] = (uint8_t)(sum >> 8);
++    }
++}
++
++static inline FT_Pos gt_steps_before(FT_Pos at, FT_Pos step) { return at >= 0 ? at / step : -((step - 1 - at) / step); }
++
++// Puts a letter into the bitmap of `slot` with three bytes for each pixel: how strongly its red, its green and its blue are
++// seen. `room` keeps the bitmap until the next letter.
++static inline FT_Error gt_draw_stripes(FT_GlyphSlot slot, GtStripes stripes, uint32_t shade, const GtStrengths *strengths, FT_Bitmap *room) {
++    bool is_beside = stripes == GT_RGB || stripes == GT_BGR, is_backwards = stripes == GT_BGR || stripes == GT_VBGR;
++    FT_Pos across = is_beside ? 192 : 64, up = is_beside ? 64 : 192; // A pixel, in 64ths of what is drawn.
++    FT_Matrix finer = { across * 1024, 0, 0, up * 1024 };
++    FT_Outline_Transform(&slot->outline, &finer);
++    FT_BBox box;
++    FT_Outline_Get_CBox(&slot->outline, &box);
++    // It is spread by two stripes at each side.
++    FT_Pos wider = is_beside ? 128 : 0, higher = is_beside ? 0 : 128;
++    FT_Pos left = gt_steps_before(box.xMin - wider, across), right = -gt_steps_before(-box.xMax - wider, across);
++    FT_Pos bottom = gt_steps_before(box.yMin - higher, up), top = -gt_steps_before(-box.yMax - higher, up);
++    if (box.xMin >= box.xMax || box.yMin >= box.yMax || right - left > 1024 || top - bottom > 1024) right = left;
++    uint32_t width = (uint32_t)(right - left), height = (uint32_t)(top - bottom), columns = is_beside ? width * 3 : width;
++    size_t fine = (size_t)width * height * 3;
++    if (!fine) return slot->bitmap.width = slot->bitmap.rows = 0, FT_Err_Ok;
++    // What is drawn comes after what is made of it.
++    uint8_t *bytes = realloc(room->buffer, fine * 2);
++    if (!bytes) return FT_Err_Out_Of_Memory;
++    room->buffer = bytes;
++    memset(bytes + fine, 0, fine);
++    FT_Bitmap drawn = {
++        .rows = is_beside ? height : height * 3, .width = columns, .pitch = (int)columns, .buffer = bytes + fine, .num_grays = 256,
++        .pixel_mode = FT_PIXEL_MODE_GRAY,
++    };
++    FT_Outline_Translate(&slot->outline, -left * across, -bottom * up);
++    FT_Error error = FT_Outline_Get_Bitmap(slot->library, &slot->outline, &drawn);
++    if (error) return error;
++    if (is_beside) for (uint32_t y = 0; y < drawn.rows; y++) gt_spread(drawn.buffer + (size_t)y * columns, columns, 1);
++    else for (uint32_t x = 0; x < columns; x++) gt_spread(drawn.buffer + x, drawn.rows, columns);
++    for (uint32_t y = 0; y < height; y++) for (uint32_t x = 0; x < width; x++) for (uint32_t color = 0; color < 3; color++) {
++        uint32_t stripe = is_backwards ? 2 - color : color;
++        size_t at = is_beside ? (size_t)y * columns + x * 3 + stripe : (size_t)(y * 3 + stripe) * columns + x;
++        bytes[((size_t)y * width + x) * 3 + color] = strengths->of[shade >> (6 - 3 * color) & 7][drawn.buffer[at]];
++    }
++    slot->bitmap = (FT_Bitmap){
++        .rows = height, .width = width * 3, .pitch = (int)width * 3, .buffer = bytes, .num_grays = 256, .pixel_mode = FT_PIXEL_MODE_GRAY,
++    };
++    slot->bitmap_left = (FT_Int)left;
++    slot->bitmap_top = (FT_Int)top;
++    return FT_Err_Ok;
++}
++
++#endif
+diff --git a/ui/linux/shaders.wgsl.inc b/ui/linux/shaders.wgsl.inc
+index 28198d7..24e910a 100644
+--- a/ui/linux/shaders.wgsl.inc
++++ b/ui/linux/shaders.wgsl.inc
+@@ -494,8 +494,8 @@ fn unit_quad(vid: u32) -> vec2<f32> {
+     return vec2<f32>(f32((0x1Au >> vid) & 1u), f32((0x34u >> vid) & 1u));
+ }
+ 
+-@vertex
+-fn glyph_vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> GlyphVOut {
++// GT Page: `stripe` is how far the stripe that is painted lies from the one in the middle of a pixel.
++fn glyph_at(vid: u32, iid: u32, stripe: f32) -> GlyphVOut {
+     let g = glyphs[iid];
+     let o = unit_quad(vid);
+     // Text at rest sits on whole pixels, where px0 is g.pos and frac and grow are zero. A run in
+@@ -516,9 +516,18 @@ fn glyph_vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32)
+     out.frac = frac;
+     out.size = sz;
+     out.uv_rect = vec4<f32>(unpack2x16float(g.uv_pos), uvs); // GT Page
++    if (g.clip_ix >> 30u == 1u) { out.uv.x = out.uv.x + stripe * uvs.x / (sz.x * 3.0); }
+     return out;
+ }
+ 
++@vertex
++fn glyph_vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> GlyphVOut { return glyph_at(vid, iid, 0.0); }
++// GT Page: for the red and the blue of letters with stripes, which are painted one after the other. Green lies in the middle.
++@vertex
++fn red_vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> GlyphVOut { return glyph_at(vid, iid, -1.0); }
++@vertex
++fn blue_vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> GlyphVOut { return glyph_at(vid, iid, 1.0); }
++
+ fn txb_srgb_encode(l: f32) -> f32 {
+     return select(1.055 * pow(max(l, 0.0031308), 1.0 / 2.4) - 0.055, l * 12.92, l <= 0.0031308);
+ }
+diff --git a/ui/linux/text_linux.c b/ui/linux/text_linux.c
+index ccb8edb..9c40a08 100644
+--- a/ui/linux/text_linux.c
++++ b/ui/linux/text_linux.c
+@@ -77,6 +77,7 @@ typedef struct {
+     int16_t  bx, by;
+     bool     used;
+     bool     is_picture; // GT Page: it is in the other atlas
++    bool     is_striped; // GT Page: it has three texels for each pixel
+ } GlyphEntry;
+ 
+ // One shaped glyph: its id in its face (the fallback face when fb), its advance and offsets in pixels.
+@@ -123,6 +124,9 @@ struct UiText {
+     GlyphEntry   glyphs[GLYPH_CAP];
+     uint8_t     *atlas;
+     PictureAtlas pictures; // GT Page
++    GtStripes    stripes;
++    GtStrengths  strengths;
++    FT_Bitmap    room;
+     uint32_t     shelf_x, shelf_y, shelf_h;
+     uint32_t     dirty_y0, dirty_y1;
+     // Set when a glyph did not fit: ui_text_begin_frame starts the atlas over.
+@@ -163,6 +167,7 @@ static void forget_glyphs(UiText *t) {
+     t->age++; // GT Page
+ }
+ uint64_t ui_text_age(const UiText *t) { return t->age; } // GT Page
++bool ui_text_has_stripes(const UiText *t) { return t->stripes != GT_NO_STRIPES; }
+ 
+ static void forget_shapes(UiText *t) {
+     for (uint32_t i = 0; i < SHAPE_CACHE_CAP; i++) {
+@@ -202,6 +207,8 @@ UiText *ui_text_create(float scale) {
+         ui_text_destroy(t);
+         return NULL;
+     }
++    t->stripes = gt_ask_for_stripes(NULL, GT_NO_STRIPES); // GT Page
++    if (t->stripes) gt_make_strengths(&t->strengths);
+     forget_glyphs(t);
+     return t;
+ }
+@@ -218,6 +225,7 @@ void ui_text_destroy(UiText *t) {
+     free(t->shaped);
+     free(t->atlas);
+     free(t->pictures.pixels);
++    free(t->room.buffer);
+     forget_shapes(t);
+     free(t);
+ }
+@@ -383,9 +391,9 @@ static const GlyphEntry *raster_picture(UiText *t, SizedFont *f, GlyphEntry *e,
+     return e;
+ }
+ 
+-static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t subbin) {
+-    // slot and size 25 bits | glyph 24 | subpixel bin 2.
+-    uint64_t key = ((uint64_t)f->key << 26) | ((uint64_t)(gid & 0xFFFFFFu) << 2) | (uint64_t)(subbin & 3u);
++static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t subbin, uint32_t shade) {
++    // GT Page: shade 10 bits | slot and size 25 bits | glyph 24 | subpixel bin 2.
++    uint64_t key = ((uint64_t)shade << 51) | ((uint64_t)f->key << 26) | ((uint64_t)(gid & 0xFFFFFFu) << 2) | (uint64_t)(subbin & 3u);
+     uint32_t home = (uint32_t)((key * 0x9E3779B97F4A7C15uLL) >> (64u - GLYPH_BITS));
+     uint32_t ix = GLYPH_CAP;
+     for (uint32_t probe = 0; probe < 64u; probe++) {
+@@ -398,7 +406,9 @@ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t
+     GlyphEntry *e = &t->glyphs[ix];
+     if (f->steps.pictures) return raster_picture(t, f, e, key, gid, subbin); // GT Page
+ 
+-    FT_Error err = gt_draw(f->ft, f->use, f->px, t->screen <= 1.0f, gid, subbin); // GT Page
++    Striped how = { .stripes = t->stripes, .shade = shade, .strengths = &t->strengths, .room = &t->room };
++    FT_Error err = gt_draw(f->ft, f->use, f->px, t->screen <= 1.0f, gid, subbin, how); // GT Page
++    bool is_striped = !err && shade && f->ft->glyph->format == FT_GLYPH_FORMAT_OUTLINE;
+     const FT_Bitmap *bm = &f->ft->glyph->bitmap;
+     uint32_t gw = err ? 0u : bm->width;
+     uint32_t gh = err ? 0u : bm->rows;
+@@ -436,9 +446,9 @@ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t
+     if (ay + gh > t->dirty_y1) t->dirty_y1 = ay + gh;
+     *e = (GlyphEntry){
+         .key = key,
+-        .x = (uint16_t)ax, .y = (uint16_t)ay, .w = (uint16_t)gw, .h = (uint16_t)gh,
++        .x = (uint16_t)ax, .y = (uint16_t)ay, .w = (uint16_t)(is_striped ? gw / 3u : gw), .h = (uint16_t)gh,
+         .bx = (int16_t)bl, .by = (int16_t)bt,
+-        .used = true,
++        .used = true, .is_striped = is_striped,
+     };
+     return e;
+ }
+@@ -581,6 +591,7 @@ typedef struct {
+     uint32_t    cap;
+     // The run's TextRun.shift in pixels and its TextRun.loose: zero for a run at rest.
+     float       shift_x, shift_y, loose, zoom, zoom_y;
++    uint32_t    shade; // GT Page: see `gt_shade`, or 0 for gray edges
+ } Emit;
+ 
+ static void emit_glyph(UiText *t, Emit *em, SizedFont *f, uint32_t gid, float gx, float base_px, float dy) {
+@@ -589,7 +600,8 @@ static void emit_glyph(UiText *t, Emit *em, SizedFont *f, uint32_t gid, float gx
+     if (!single_bin) gx += 0.125f; // GT Page: the nearest quarter of a pixel
+     float fl = single_bin ? roundf(gx) : floorf(gx);
+     uint32_t subbin = single_bin ? 0u : ((uint32_t)floorf((gx - fl) * 4.0f) & 3u);
+-    const GlyphEntry *e = raster(t, f, gid, subbin);
++    uint32_t shade = f->steps.pictures || f->px > GT_LARGEST_STRIPED ? 0u : em->shade; // GT Page
++    const GlyphEntry *e = raster(t, f, gid, subbin, shade);
+     if (!e || e->w == 0 || e->h == 0) return;
+     float inv = 1.0f / (float)(e->is_picture ? UI_PICTURES_DIM : UI_ATLAS_DIM); // GT Page
+     GlyphInst *g = &em->out[em->n++];
+@@ -610,8 +622,8 @@ static void emit_glyph(UiText *t, Emit *em, SizedFont *f, uint32_t gid, float gx
+     g->color = em->color;
+     g->size = (blood_f16x2){ (_Float16)(e->w * em->zoom), (_Float16)(e->h * em->zoom_y) };
+     g->uv_pos = (blood_f16x2){ (_Float16)((float)e->x * inv), (_Float16)((float)e->y * inv) };
+-    g->uv_size = (blood_f16x2){ (_Float16)((float)e->w * inv), (_Float16)((float)e->h * inv) };
+-    g->clip_ix = e->is_picture ? em->clip_ix | UI_GLYPH_PICTURE : em->clip_ix; // GT Page
++    g->uv_size = (blood_f16x2){ (_Float16)((float)e->w * (e->is_striped ? 3.0f : 1.0f) * inv), (_Float16)((float)e->h * inv) };
++    g->clip_ix = em->clip_ix | (e->is_picture ? UI_GLYPH_PICTURE : e->is_striped ? UI_GLYPH_STRIPED : 0u); // GT Page
+ }
+ 
+ // Shaped glyphs [i0, i1) from pen x_px on the baseline base_px.
+@@ -873,8 +885,11 @@ uint32_t ui_text_shape_band(
+             uint32_t feather = (uint32_t)lrintf(fminf(255.0f, tr->fade_y) * 64.0f) & 0x3FFFu;
+             clip_ix |= feather << 16;
+         }
+-        uint32_t pol = (tr->align & UI_RUN_ON_LIGHT) ? 1u : ((tr->align & UI_RUN_ON_DARK) ? 2u : 0u);
+-        em.clip_ix = clip_ix | (pol << 30);
++        em.clip_ix = clip_ix;
++        // GT Page: both of these together ask for gray edges. So has what is between two pixels, or larger or smaller for a moment.
++        bool is_gray = (tr->align & UI_RUN_ON_LIGHT) && (tr->align & UI_RUN_ON_DARK);
++        bool is_at_rest = em.zoom == 1.0f && em.zoom_y == 1.0f && em.loose == 0.0f && em.shift_x == roundf(em.shift_x) && em.shift_y == roundf(em.shift_y);
++        em.shade = t->stripes && !is_gray && is_at_rest ? gt_shade(tr->rgba) : 0u;
+         float a = (float)tr->rgba[3] / 255.0f;
+         em.color = (blood_f16x4){
+             (_Float16)(srgb_to_lin(tr->rgba[0]) * a), (_Float16)(srgb_to_lin(tr->rgba[1]) * a),
+diff --git a/ui/linux/ui_linux.h b/ui/linux/ui_linux.h
+index 02cdead..28d2ed8 100644
+--- a/ui/linux/ui_linux.h
++++ b/ui/linux/ui_linux.h
+@@ -151,10 +151,11 @@ uint64_t blood_linux_window_display(uint64_t host, UiDisplayMetrics *out, uint64
+ // QuadInst.flags, ImageInst.flags and StrokeInst.meta[2]: this bit puts the instance on the overlay layer.
+ #define UI_FLAG_OVERLAY 4u
+ #define UI_ATLAS_DIM    2048u
+-// GT Page: the atlas of letters that are pictures, and the sign for them in GlyphInst.clip_ix. Runs for light and dark
+-// backgrounds have 1 and 2 there.
++// GT Page: the atlas of letters that are pictures, and the signs in GlyphInst.clip_ix for them and for letters whose edges use
++// the stripes of the pixels. Those have three texels for each pixel.
+ #define UI_PICTURES_DIM  1024u
+ #define UI_GLYPH_PICTURE (3u << 30)
++#define UI_GLYPH_STRIPED (1u << 30)
+ // The most pixels a side the Linux host asks a GPU for, in an image or a window.
+ #define UI_MAX_IMAGE_DIM 16384u
+ #define UI_NO_CLIP      0xFFFFFFFFu
+@@ -188,6 +189,7 @@ bool           ui_text_face_features(UiText *t, uint32_t face, const uint8_t *na
+ void           ui_text_set_screen(UiText *t, float scale);
+ // How often the atlas has started over. A place in it stands for another glyph after that.
+ uint64_t       ui_text_age(const UiText *t);
++bool           ui_text_has_stripes(const UiText *t); // GT Page: whether the screen asks for letters that use them
+ // Shapes the runs of one layer into glyphs from out[start], each glyph clipped by a rect this
+ // appends to clips; answers how many glyphs it wrote.
+ uint32_t       ui_text_shape(
+diff --git a/ui/linux/wgpu_linux.c b/ui/linux/wgpu_linux.c
+index bc33f79..a471b8c 100644
+--- a/ui/linux/wgpu_linux.c
++++ b/ui/linux/wgpu_linux.c
+@@ -110,6 +110,7 @@ struct UiGpu {
+     WGPURenderPipeline  quad_pso;
+     WGPURenderPipeline  vibrancy_pso;
+     WGPURenderPipeline  glyph_pso;
++    WGPURenderPipeline  stripe_pso[3]; // GT Page: for red, green and blue, as soon as a letter has stripes
+     WGPURenderPipeline  stroke_pso;
+     WGPURenderPipeline  image_pso;
+     WGPURenderPipeline  plain_image_pso, kept_pso; // GT Page
+@@ -293,11 +294,13 @@ static void on_map(WGPUMapAsyncStatus st, WGPUStringView msg, void *u1, void *u2
+     map_wait_release(w);
+ }
+ 
+-static WGPURenderPipeline make_pso_with_blend(UiGpu *g, WGPUPipelineLayout pl, const char *vs, const char *fs, WGPUBlendState blend) {
++static WGPURenderPipeline make_pso_with_blend(
++    UiGpu *g, WGPUPipelineLayout pl, const char *vs, const char *fs, WGPUBlendState blend, WGPUColorWriteMask colors // GT Page
++) {
+     WGPUColorTargetState target = WGPU_COLOR_TARGET_STATE_INIT;
+     target.format = g->view_fmt;
+     target.blend = &blend;
+-    target.writeMask = WGPUColorWriteMask_All;
++    target.writeMask = colors;
+     WGPUFragmentState frag = WGPU_FRAGMENT_STATE_INIT;
+     frag.module = g->shader;
+     frag.entryPoint = sv(fs);
+@@ -316,12 +319,15 @@ static WGPURenderPipeline make_pso_with_blend(UiGpu *g, WGPUPipelineLayout pl, c
+ }
+ 
+ // Standard pipelines blend premultiplied source-over, as metal_mac.m's do.
+-static WGPURenderPipeline make_pso(UiGpu *g, WGPUPipelineLayout pl, const char *vs, const char *fs) {
++static WGPURenderPipeline make_pso_for(UiGpu *g, WGPUPipelineLayout pl, const char *vs, const char *fs, WGPUColorWriteMask colors) { // GT Page
+     WGPUBlendState blend = {
+         .color = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_One, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
+         .alpha = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_One, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
+     };
+-    return make_pso_with_blend(g, pl, vs, fs, blend);
++    return make_pso_with_blend(g, pl, vs, fs, blend, colors);
++}
++static WGPURenderPipeline make_pso(UiGpu *g, WGPUPipelineLayout pl, const char *vs, const char *fs) { // GT Page
++    return make_pso_for(g, pl, vs, fs, WGPUColorWriteMask_All);
+ }
+ 
+ static WGPUBuffer make_buffer(UiGpu *g, WGPUBufferUsage usage, uint64_t size) {
+@@ -558,7 +564,7 @@ static bool make_pipelines(UiGpu *g) {
+         .alpha = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_Zero, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
+     };
+     g->quad_pso = make_pso(g, g->frame_pl, "quad_vs", "quad_fs");
+-    g->vibrancy_pso = make_pso_with_blend(g, g->frame_pl, "quad_vs", "vibrancy_fs", vib_blend);
++    g->vibrancy_pso = make_pso_with_blend(g, g->frame_pl, "quad_vs", "vibrancy_fs", vib_blend, WGPUColorWriteMask_All);
+     g->glyph_pso = make_pso(g, g->frame_pl, "glyph_vs", "glyph_fs");
+     g->tri_pso = make_pso(g, g->frame_pl, "tri_vs", "tri_fs");
+     g->stroke_pso = make_pso(g, g->frame_pl, "stroke_vs", "stroke_fs");
+@@ -569,7 +575,7 @@ static bool make_pipelines(UiGpu *g) {
+     g->plain_image_pso = make_pso(g, g->image_pl, "plain_image_vs", "plain_image_fs");
+     if (g->headless || g->can_copy) return g->plain_image_pso != NULL;
+     WGPUBlendComponent as_it_is = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_One, .dstFactor = WGPUBlendFactor_Zero };
+-    g->kept_pso = make_pso_with_blend(g, g->image_pl, "kept_vs", "kept_fs", (WGPUBlendState){ .color = as_it_is, .alpha = as_it_is });
++    g->kept_pso = make_pso_with_blend(g, g->image_pl, "kept_vs", "kept_fs", (WGPUBlendState){ .color = as_it_is, .alpha = as_it_is }, WGPUColorWriteMask_All);
+     return g->plain_image_pso && g->kept_pso;
+ }
+ 
+@@ -1162,18 +1168,34 @@ static void draw(WGPURenderPassEncoder rp, WGPURenderPipeline pso, uint32_t firs
+     wgpuRenderPassEncoderDraw(rp, 6, count, 0, first);
+ }
+ 
++// GT Page: a letter covers each stripe of a pixel in its own way, so each color gets a pass of its own. What has gray edges
++// looks the same in three passes as in one.
++static void draw_stripes(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint32_t count) {
++    static const struct { const char *shader; WGPUColorWriteMask colors; } stripes[3] = {
++        { "red_vs", WGPUColorWriteMask_Red | WGPUColorWriteMask_Alpha }, { "glyph_vs", WGPUColorWriteMask_Green }, { "blue_vs", WGPUColorWriteMask_Blue },
++    };
++    bool has_any = false;
++    for (uint32_t i = first; ui_text_has_stripes(g->text) && i < first + count && !has_any; i++) has_any = g->glyphs[i].clip_ix >> 30 == UI_GLYPH_STRIPED >> 30;
++    if (!has_any) { draw(rp, g->glyph_pso, first, count); return; }
++    for (int i = 0; i < 3; i++) {
++        WGPURenderPipeline *pso = &g->stripe_pso[i];
++        if (!*pso) *pso = make_pso_for(g, g->frame_pl, stripes[i].shader, "glyph_fs", stripes[i].colors);
++        if (*pso) draw(rp, *pso, first, count);
++    }
++}
++
+ // GT Page: the letters in the part that is drawn right now. A page has more than a thousand, and all of them would cost the
+ // processor some milliseconds for each part, even where none of them is seen.
+-static void draw_letters(const UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint32_t count) {
++static void draw_letters(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint32_t count) {
+     enum { FEW = 16 }; // Letters in between that are faster than another call.
+-    if (g->now.is_all) { draw(rp, g->glyph_pso, first, count); return; }
++    if (g->now.is_all) { draw_stripes(g, rp, first, count); return; }
+     uint32_t from = first, to = first; // Those that are drawn next.
+     for (uint32_t i = first; i < first + count; i++) {
+         if (!gt_is_near_letter(&g->now, &g->glyphs[i], g->scale)) continue;
+-        if (i - to > FEW) { draw(rp, g->glyph_pso, from, to - from); from = i; }
++        if (i - to > FEW) { draw_stripes(g, rp, from, to - from); from = i; }
+         to = i + 1u;
+     }
+-    draw(rp, g->glyph_pso, from, to - from);
++    draw_stripes(g, rp, from, to - from);
+ }
+ 
+ static WGPURenderPipeline pipeline_of(const UiGpu *g, const QuadInst *q, GtWay way) { // GT Page
+@@ -2242,10 +2264,11 @@ void ui_gpu_destroy(UiGpu *g) {
+     if (g->atlas_tex) wgpuTextureRelease(g->atlas_tex);
+     WGPUBuffer bufs[6] = { g->uni_buf, g->quad_buf, g->glyph_buf, g->clip_buf, g->stroke_buf, g->image_buf };
+     for (int i = 0; i < 6; i++) if (bufs[i]) wgpuBufferRelease(bufs[i]);
+-    WGPURenderPipeline psos[8] = { // GT Page
++    WGPURenderPipeline psos[11] = { // GT Page
+         g->quad_pso, g->vibrancy_pso, g->glyph_pso, g->stroke_pso, g->image_pso, g->plain_pso, g->plain_image_pso, g->kept_pso,
++        g->stripe_pso[0], g->stripe_pso[1], g->stripe_pso[2],
+     };
+-    for (int i = 0; i < 8; i++) if (psos[i]) wgpuRenderPipelineRelease(psos[i]);
++    for (int i = 0; i < 11; i++) if (psos[i]) wgpuRenderPipelineRelease(psos[i]);
+     if (g->image_pl) wgpuPipelineLayoutRelease(g->image_pl);
+     if (g->frame_pl) wgpuPipelineLayoutRelease(g->frame_pl);
+     if (g->image_bgl) wgpuBindGroupLayoutRelease(g->image_bgl);

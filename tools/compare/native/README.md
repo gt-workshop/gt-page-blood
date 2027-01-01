@@ -42,8 +42,6 @@ gh workflow run compare-native.yml --ref BRANCH -f contrast=dark           # as 
 gh workflow run compare-native.yml --ref BRANCH -f heard=true              # as with a screen reader
 ```
 
-Ubuntu asks for letters with colored edges, which the window can't draw yet. That setting is taken away there, and then both have gray ones, as on Debian and Fedora.
-
 The page of the run has the table, what differs most often, and a link to the pictures. For each thing that differs, “Only this” says in how many moments there is nothing else, so these would look the same without it. “Hardly differ” counts the moments in which everything is at its place and fewer than 100 pixels are different, which nobody would notice. They still count as different. As long as much still differs, that alone doesn't make a run fail: it does when scenes weren't played, or when the program ended by itself.
 
 ## What somebody hears
