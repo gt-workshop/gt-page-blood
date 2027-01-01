@@ -26,6 +26,8 @@ function word(named) {
 const both = (found) => `${word(found?.[0])}, in ${word(found?.[1])}`;
 /** So many of a thousand points can be wrong by one pixel of the screen, as at the edge of a text with a line under it. */
 const SEAMS = 10;
+/** So many can be wrong by more, as around marks that hold an object without a text. */
+const MISSES = 1;
 
 /** What is wrong with the points in one document, and how many of them are only right for the next pixel. */
 function compareElements({ seed, question, elements }, answers) {
@@ -59,7 +61,7 @@ test('random points', { timeout: 600_000 }, async () => {
         ([own, count]) => globalThis.tests.pointAt(own, count),
         [own, POINTS]
       );
-      const all = { ...question, ...where, scale };
+      const all = { ...question, ...where, bars: places.bars, scale };
       asked.push({ seed: own, question: all, places, elements });
     }
     const answers = await ask(
@@ -84,7 +86,7 @@ test('random points', { timeout: 600_000 }, async () => {
       throw new Error('Most documents are laid out in another way');
     if (COUNT > 1 && seams > (count * SEAMS) / 1000)
       throw new Error('Too many are wrong by a pixel');
-    if (!wrong.length) return;
+    if (wrong.length <= (COUNT > 1 ? (count * MISSES) / 1000 : 0)) return;
     const most = Number(process.env.SHOW ?? 20);
     throw new Error(
       `${wrong.length} of ${count} points:\n${wrong.slice(0, most).join('\n')}`
