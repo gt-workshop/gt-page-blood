@@ -62,6 +62,17 @@ void gt_app_suggest(uint64_t window, const uint8_t *text, size_t size, double x,
 }
 int32_t gt_app_said(uint64_t window) { return (void)window, 0; }
 bool gt_app_withdraw(uint64_t window) { return (void)window, true; }
+
+// Only a Mac hands what is selected to other programs, and has a dictionary and a voice for every app.
+void gt_app_serve(uint64_t window, bool has_text, bool takes_text) { (void)window, (void)has_text, (void)takes_text; }
+void gt_app_give(uint64_t window, const uint8_t *text, size_t size) { (void)window, (void)text, (void)size; }
+int64_t gt_app_returned(uint64_t window) { return (void)window, -1; }
+void gt_app_take(uint64_t window, uint8_t *out, size_t room) { (void)window, (void)out, (void)room; }
+bool gt_app_looked_up(uint64_t window, double *out, size_t room) { return (void)window, (void)out, (void)room, false; }
+void gt_app_define(uint64_t window, const uint8_t *text, size_t size, double points, double x, double y) {
+    (void)window, (void)text, (void)size, (void)points, (void)x, (void)y;
+}
+void gt_app_speak(const uint8_t *text, size_t size) { (void)text, (void)size; }
 int64_t gt_app_next(void) {
     if (!chosen_count) return -1;
     int64_t line = chosen[0];

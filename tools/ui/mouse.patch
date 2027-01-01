@@ -1,0 +1,115 @@
+diff --git a/ui/mac/shell_mac.m b/ui/mac/shell_mac.m
+index 5959225..b385678 100644
+--- a/ui/mac/shell_mac.m
++++ b/ui/mac/shell_mac.m
+@@ -146,6 +146,9 @@ static OSType mac_next_hotkey_signature(void) {
+     NSView            *left_drag_sibling;
+     NSView            *right_drag_sibling;
+     NSView            *middle_drag_sibling;
++    // GT Page: a bit for each button whose press AppKit has kept for itself, as it does with the first click on a window in
++    // the background (main thread only).
++    uint8_t            kept_presses;
+     // Native glass and frost behind the whole window, made the first time blood_ui_set_glass asks
+     // for them; glass_native says glass_view is an NSGlassEffectView rather than its fallback.
+     NSView            *glass_view;
+@@ -1547,7 +1550,12 @@ - (CALayer *)makeBackingLayer { return [CAMetalLayer layer]; }
+ - (BOOL)isFlipped { return YES; }
+ - (BOOL)wantsUpdateLayer { return YES; }
+ - (BOOL)acceptsFirstResponder { return YES; }
+-- (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return YES; }
++// GT Page: as in a browser, a click on a window in the background only brings that to the front.
++- (BOOL)acceptsFirstMouse:(NSEvent *)e {
++    (void)e;
++    BORROW_SHELL(s, self.shellHandle);
++    return s && s->is_panel;
++}
+ #ifdef UI_METAL_TEST
+ - (void)interpretKeyEvents:(NSArray<NSEvent *> *)eventArray {
+     if (tl_test_ime_skip_interpret) {
+@@ -1571,11 +1579,14 @@ - (void)pushNonPanelMouseDown:(NSEvent *)e button:(uint32_t)button {
+         BORROW_SHELL(s, self.shellHandle);
+         if (s && !s->is_panel) {
+             s->pointer_on_sibling = false;
++            s->kept_presses &= (uint8_t)~(1u << button); // GT Page
+             double inv_ui = (s->ui_scale > 0.0f) ? (1.0 / (double)s->ui_scale) : 1.0;
+             NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
++            // GT Page: bits 24..31 say how many clicks came one after the other, with the speed that people have chosen.
++            uint32_t clicks = (uint32_t)MIN(MAX(e.clickCount, 0), 255) << 24;
+             inbox_push(s, (HostEvent){
+                 .kind = 4u,
+-                .mods = translate_mods(e.modifierFlags) | (button << UI_BUTTON_SHIFT),
++                .mods = translate_mods(e.modifierFlags) | (button << UI_BUTTON_SHIFT) | clicks,
+                 .a = (int32_t)lround(pt.x * inv_ui * 16.0),
+                 .b = (int32_t)lround(pt.y * inv_ui * 16.0),
+                 .t_ns = shell_now_ns(s),
+@@ -3258,6 +3269,17 @@ static bool key_tries_menu(NSEventModifierFlags flags, int32_t named, uint32_t i
+         && is_printable_key_scalar(ign_scalar);
+ }
+ 
++// GT Page: whether somebody works in another window than this one.
++static bool shell_is_behind(MacShell *s) { return !s->is_panel && s->window && !s->window.isMainWindow && !s->window.isKeyWindow; }
++
++// GT Page: whether AppKit has kept the press for itself that this drag or release belongs to. Nobody hears of these then.
++static bool belongs_to_kept_press(MacShell *s, NSEventType t) {
++    uint32_t button = UI_BUTTON_MIDDLE;
++    if (t == NSEventTypeLeftMouseDragged || t == NSEventTypeLeftMouseUp) button = UI_BUTTON_LEFT;
++    if (t == NSEventTypeRightMouseDragged || t == NSEventTypeRightMouseUp) button = UI_BUTTON_RIGHT;
++    return t != NSEventTypeMouseMoved && (s->kept_presses >> button & 1u) != 0u;
++}
++
+ // Non-Cmd keys go to IME when a cursor is active and either a composition is in progress
+ // (including Ctrl chords and named keys) or the key is a non-Ctrl, non-named key.
+ static bool key_tries_ime(uint32_t mods, int32_t named, bool ime_active, bool ime_composing) {
+@@ -3598,6 +3620,8 @@ static uint64_t blood_ui_poll_impl(
+                             hit_checked = true;
+                             send_to_sibling = has_sibling && hosted_sibling_for_view(dst, hit_v);
+                         }
++                        // GT Page: in a window in the background nothing lights up below the pointer, and what was lit goes out.
++                        if (t == NSEventTypeMouseMoved && shell_is_behind(dst)) send_to_sibling = true;
+                         if (send_to_sibling) {
+                             if (t == NSEventTypeMouseMoved && !dst->pointer_on_sibling) {
+                                 dst->pointer_on_sibling = true;
+@@ -3612,7 +3636,7 @@ static uint64_t blood_ui_poll_impl(
+                             bool sibling_drag = is_btn_drag && *owner_ptr == 2u;
+                             if (!hit_checked && overlay_active) hit_v = shell_hit_view(dst, e.locationInWindow);
+                             bool over_overlay = overlay_active && hit_v == dst->overlay_metal_view;
+-                            if (dst->metal_view && !sibling_drag) {
++                            if (dst->metal_view && !sibling_drag && !belongs_to_kept_press(dst, t)) { // GT Page
+                                 dst->pointer_on_sibling = false;
+                                 NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
+                                 inbox_push(dst, (HostEvent){
+@@ -3680,6 +3704,7 @@ static uint64_t blood_ui_poll_impl(
+                                 NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
+                                 inbox_push(dst, (HostEvent){ .kind = 4u, .mods = translate_mods(e.modifierFlags) | (btn << UI_BUTTON_SHIFT), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
+                             }
++                            if (!dst->is_panel) dst->kept_presses |= (uint8_t)(1u << btn); // GT Page: until the view hears of it
+                             end_shell_borrow(dst);
+                             dst = NULL;
+                             tl_live_poll.in_appkit_send = true;
+@@ -3707,7 +3732,7 @@ static uint64_t blood_ui_poll_impl(
+                         } else {
+                             // A release carries the point it happened at, so the host can tell a click from a
+                             // drag that ended somewhere else.
+-                            if (dst->metal_view) {
++                            if (dst->metal_view && !belongs_to_kept_press(dst, t)) { // GT Page
+                                 NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
+                                 inbox_push(dst, (HostEvent){ .kind = 5u, .mods = translate_mods(e.modifierFlags) | (btn << UI_BUTTON_SHIFT), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
+                                 if (!NSPointInRect(pt, dst->metal_view.bounds)) {
+@@ -3767,6 +3792,8 @@ static uint64_t blood_ui_poll_impl(
+                                 .b = (int32_t)lround(e.scrollingDeltaY * unit),
+                                 .t_ns = ts,
+                             });
++                            // GT Page: in the background the pointer is only there for that.
++                            if (shell_is_behind(dst)) inbox_push(dst, (HostEvent){ .kind = 3u, .a = -16, .b = -16, .t_ns = ts });
+                         }
+                     } else if (t == NSEventTypeKeyDown && shell_key_goes_to_sibling(dst, has_sibling, overlay_active)) {
+                         bool pass_close = dst->tabbed;
+@@ -3810,6 +3837,8 @@ static uint64_t blood_ui_poll_impl(
+                             }
+                         }
+                         bool by_ime = false;
++                        // GT Page: while somebody writes, the pointer is out of the way until they move it.
++                        if (dst && dst->ime_cursor.active != 0u && (mods & UI_MOD_CMD) == 0u) [NSCursor setHiddenUntilMouseMoves:YES];
+                         if (dst && !by_menu && !is_edit && dst->metal_view) {
+                             pthread_mutex_lock(&dst->mu);
+                             bool ime_on = key_tries_ime(

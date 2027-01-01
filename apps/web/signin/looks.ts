@@ -96,14 +96,17 @@ const SCENES: Record<string, { after: string; task?: object }> = {
 
 /** Google's scripts, as far as the page uses them. This runs in the page. */
 function google(scene: string) {
+  // A browser only opens another window after a click. This one can't say whether there was one, because Playwright
+  // tells it that for everything it asks a page.
+  let isClicked = false;
+  addEventListener('click', () => (isClicked = true), true);
   const session = () => ({ access_token: 'test', expires_in: 3600 });
   type Said = Record<string, (value?: unknown) => void>;
   const oauth2 = {
     initTokenClient: ({ callback, error_callback }: Said) => ({
       requestAccessToken() {
         const problem: Record<string, string> = {
-          // A browser only opens another window after a click.
-          c: navigator.userActivation.isActive ? '' : 'popup_failed_to_open',
+          c: isClicked ? '' : 'popup_failed_to_open',
           e: 'popup_closed',
           f: 'unknown',
         };

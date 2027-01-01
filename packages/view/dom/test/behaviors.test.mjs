@@ -253,15 +253,13 @@ test('the page scrolls to what goes elsewhere and gets the focus there', async (
       area([], [...others, 'own'])
     );
     assert.equal(await focused(), 'own');
-    const [below, edge] = await page.evaluate(() =>
-      ['own', 'area'].map(
-        (id) => document.getElementById(id).getBoundingClientRect().bottom
-      )
-    );
-    assert.ok(
-      below <= edge,
-      `the row ends at ${below}, and the area at ${edge}`
-    );
+    // Safari scrolls a moment after something has got the focus.
+    await page.waitForFunction(() => {
+      const [row, area] = ['own', 'area'].map((id) =>
+        document.getElementById(id).getBoundingClientRect()
+      );
+      return row.bottom <= area.bottom;
+    });
     await end();
   }
 });
