@@ -3,7 +3,7 @@
 //   pnpm compare:native                all scenes that a native window can play
 //   pnpm compare:native looks sidebar  those whose name, or whose group's name, has one of these words
 //   pnpm compare:native --list         only says which scenes there are, and which can't be played
-//   pnpm compare:native --random 20    so many scenes that chance makes up
+//   pnpm compare:native --random 20    so many scenes that chance makes up, or --random-google 20 with Google Docs
 //
 // See README.md for the other options.
 import {
@@ -62,6 +62,7 @@ const { values: options, positionals: words } = parseArgs({
     scale: { type: 'string', default: '2' },
     bars: { type: 'boolean' },
     random: { type: 'string' },
+    'random-google': { type: 'string' },
     contrast: { type: 'string' },
   },
 });
@@ -142,11 +143,12 @@ const written = (await loadScenes())
   .filter(({ name, group }) =>
     words.length
       ? words.some((word) => plain(`${group} ${name}`).includes(plain(word)))
-      : !options.random
+      : !options.random && !options['random-google']
   );
-const all = [...written, ...madeUp(words, options.random)].map((scene) =>
-  contrast ? withContrast(scene) : scene
-);
+const all = [
+  ...written,
+  ...madeUp(words.map(plain), options.random, options['random-google']),
+].map((scene) => (contrast ? withContrast(scene) : scene));
 let scenes = all.filter((scene) => !missing(scene));
 if (options.list) {
   for (const scene of all)
