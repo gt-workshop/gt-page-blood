@@ -29,7 +29,7 @@ typedef struct Face {
   // The fonts that were found for characters that this one doesn't have.
   struct Face *others;
   struct Face *next;
-  // The last of them that had a Chinese character.
+  // The one that was found for the first Chinese character.
   struct Face *ideographs;
 } Face;
 

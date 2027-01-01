@@ -16,9 +16,6 @@ priv fn step(mut p: Parser) -> () fails { Error } {
 /// Reads the next token, wherever `p.at` is.
 priv fn scan(mut p: Parser) -> () fails { Error } {
     p.after_line = false
-    scan_on(mut p)?
-}
-priv fn scan_on(mut p: Parser) -> () fails { Error } {
     let around = context(p)
     if !(around is .Template | .Element) { skip_space(mut p)? }
     p.start = p.at
@@ -75,19 +72,19 @@ priv fn read_token(mut p: Parser) -> () fails { Error } {
         ']' => set_mark(mut p, .BracketR, 1)
         '=' | '!' => read_equals(mut p, c)
         '`' => set_mark(mut p, .Backquote, 1)
-        '/' => if p.wants_expression {
+        '/' => if p.wants_expression && guesses_slashes(p) {
             p.at += 1
             read_regex(mut p)?
         } else {
             set_op_or_assign(mut p, .Slash, .Divide, 1)
         }
-        '+' | '-' => read_sum(mut p, c)?
+        '+' | '-' => read_sum(mut p, c)
         '*' => if peek(p, 1) == '*' {
             set_op_or_assign(mut p, .Power, .Power, 2)
         } else {
             set_op_or_assign(mut p, .Star, .Multiply, 1)
         }
-        '<' | '>' => read_angle(mut p, c)?
+        '<' | '>' => read_angle(mut p, c)
         '&' => if peek(p, 1) == '&' {
             set_op_or_assign(mut p, .And, .And, 2)
         } else {
@@ -134,26 +131,16 @@ priv fn read_equals(mut p: Parser, c: u32) -> () {
     }
 }
 
-priv fn read_sum(mut p: Parser, c: u32) -> () fails { Error } {
+priv fn read_sum(mut p: Parser, c: u32) -> () {
     let is_plus = c == '+'
     if peek(p, 1) != c { return set_op_or_assign(mut p, .Sum, if is_plus { .Add } else { .Subtract }, 1) }
-    // In a script, a line that starts with `-->` is a comment.
-    if !is_plus && !p.dialect.is_module && peek(p, 2) == '>' && (p.last_end == 0 || p.after_line) {
-        skip_line_comment(mut p, 3)
-        return scan_on(mut p)?
-    }
     set_op(mut p, .Update, if is_plus { .Increment } else { .Decrement }, 2)
 }
 
-priv fn read_angle(mut p: Parser, c: u32) -> () fails { Error } {
+priv fn read_angle(mut p: Parser, c: u32) -> () {
     let second = peek(p, 1)
     if c == '<' {
         if second == '<' { return set_op_or_assign(mut p, .Shift, .ShiftLeft, 2) }
-        // In a script, `<!--` starts a comment.
-        if second == '!' && !p.dialect.is_module && peek(p, 2) == '-' && peek(p, 3) == '-' {
-            skip_line_comment(mut p, 4)
-            return scan_on(mut p)?
-        }
         set_op(mut p, .Relation, if second == '=' { .LessEqual } else { .Less }, if second == '=' { 2 } else { 1 })
     } else {
         if second == '>' && peek(p, 2) == '>' {
@@ -238,6 +225,8 @@ priv fn skip_space(mut p: Parser) -> () fails { Error } {
         } else if chars.is_space(c) {
             if chars.is_js_line_end(c) { note_line_end(mut p) }
             p.at += chars.width(c)
+        } else if (c == '<' || c == '-') && is_old_comment(p, p.at, p.after_line || p.last_end == 0) {
+            skip_line_comment(mut p, 3)
         } else {
             return
         }
@@ -276,16 +265,16 @@ priv fn skip_ahead(p: Parser, from: u64) -> Ahead {
             let end = p.source.find_from("*/", at + 2) catch { NotFound => return Ahead { at, after_line } }
             if !after_line { after_line = chars.any(p.source, at, end, chars.is_js_line_end) }
             at = end + 2
-        } else if !p.dialect.is_module && is_old_comment(p, at, after_line) {
+        } else if is_old_comment(p, at, after_line) {
             at = chars.skip(p.source, at, { c => c != chars.END && !chars.is_js_line_end(c) })
         } else {
             return Ahead { at, after_line }
         }
     }
 }
-/// Whether a comment in the style of HTML starts at `at`.
+/// Whether a comment in the style of HTML starts at `at`. Only scripts have those.
 priv fn is_old_comment(p: Parser, at: u64, after_line: bool) -> bool {
-    chars.has_at(p.source, at, "<!--") || after_line && chars.has_at(p.source, at, "-->")
+    !p.dialect.is_module && (chars.has_at(p.source, at, "<!--") || after_line && chars.has_at(p.source, at, "-->"))
 }
 @derive(Copy)
 priv struct Ahead { at: u64, after_line: bool }

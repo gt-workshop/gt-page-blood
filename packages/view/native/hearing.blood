@@ -9,14 +9,18 @@ fn Screen.wait(s: Screen, ms: u64) -> Vec<ui.engine.HostEvent> needs { ui.Window
     let nothing = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
     let events = Vec.filled(MOST_EVENTS, nothing)
     events.truncate(s.window.ui.poll(ms, mut events))
-    // Nobody has to see where the mouse was on the way.
-    let out: Vec<ui.engine.HostEvent> = []
-    for i in 0..events.len() {
-        if events[i].kind == ui.engine.EV_MOVE && i + 1 < events.len() && events[i + 1].kind == ui.engine.EV_MOVE { continue }
-        out.push(events[i])
-    }
-    out
+    [events[i] for i in 0..events.len() if i + 1 == events.len() || !is_over_with(events[i], events[i + 1])]
 }
+/// Whether the next event says all that somebody has to know of this one. Nobody has to see where the mouse was on the way, or
+/// that unfinished text is gone right before what came of it takes its place.
+priv fn is_over_with(e: ui.engine.HostEvent, next: ui.engine.HostEvent) -> bool {
+    match e.kind {
+        ui.engine.EV_MOVE => next.kind == ui.engine.EV_MOVE
+        ui.engine.EV_PREEDIT => e.mods == 0 && next.kind == ui.engine.EV_COMMIT && is_composed(next)
+        _ => false
+    }
+}
+priv fn is_composed(commit: ui.engine.HostEvent) -> bool { commit.mods & ui.engine.COMMIT_COMPOSED != 0 }
 
 /// Whether the canvas has to be right for an event, because it says where something is.
 priv fn is_at_a_place(e: ui.engine.HostEvent) -> bool {
@@ -94,14 +98,18 @@ priv fn Screen.activate(mut s: Screen, is_active: bool) {
     }
 }
 
-/// What `ui` calls the keys that are held, and a key that comes again because it is held down.
-priv const COMMAND: u32 = 1
+/// What `ui` calls the keys that are held, and a key that comes again because it is held down. The first is the one that
+/// shortcuts have: Command on a Mac, whose other one is Control. On Windows and Linux it is Control, and the other one belongs
+/// to the system.
+priv const SHORTCUT: u32 = 1
 priv const SHIFT: u32 = 2
 priv const OPTION: u32 = 4
-priv const CONTROL: u32 = 8
+priv const OTHER: u32 = 8
 priv const REPEATS: u32 = 16
 priv fn held_of(mods: u32) -> view.Held {
-    view.Held { shift: mods & SHIFT != 0, ctrl: mods & CONTROL != 0, alt: mods & OPTION != 0, meta: mods & COMMAND != 0 }
+    let (shortcut, other) = (mods & SHORTCUT != 0, mods & OTHER != 0)
+    let (meta, ctrl) = if typing.here() is .Mac { (shortcut, other) } else { (other, shortcut) }
+    view.Held { shift: mods & SHIFT != 0, ctrl, alt: mods & OPTION != 0, meta }
 }
 /// The button as browsers count them: the main one, the one in the middle and the one for menus.
 priv fn button_of(mods: u32) -> u8 {
@@ -121,19 +129,28 @@ priv fn typed_by(key: i32, held: view.Held) -> str { if key != ' ' || held.comma
 priv fn Screen.press_letter(mut s: Screen, text: str, held: view.Held, is_repeat: bool) {
     s.press_key(Key { key: text.clone(), code: code_of(text), held, is_repeat }, text)
 }
-/// Text from the system while somebody writes: a letter, or what an input method has put together.
+/// Text from the system while somebody writes: a letter, what an input method has put together, or the accented letter that
+/// somebody has picked while a key was down, for the one that the key has written.
 priv fn Screen.take_words(mut s: Screen, e: ui.engine.HostEvent) needs { lines.Measure, ui.WindowHost } {
     let bytes: Vec<u8> = Vec.filled(std.num.max(e.a, 0).to_u64(), 0)
     let _ = s.window.ui.ime_commit(mut bytes)
     let text = move bytes.into_str_lossy()
-    let is_letter = e.mods & ui.engine.COMMIT_COMPOSED == 0 && chars.count(text) == 1
-    // The event has no place for what is held down.
-    if is_letter { s.press_letter(text, s.mouse.held, e.mods & REPEATS != 0) } else { s.write(text) }
+    let gone = (e.mods >> GOES & 0xff).to_u64()
+    if gone > 0 { s.swap(text, gone) } else if is_composed(e) { s.commit(text) } else if chars.count(text) == 1 {
+        // The event has no place for what is held down.
+        s.press_letter(text, s.mouse.held, e.mods & REPEATS != 0)
+    } else { s.write(text) }
 }
+/// From which bit on a commit and unfinished text say how many UTF-16 units before the cursor go for them. See
+/// `held-keys.patch` in `tools/ui`.
+priv const GOES: u32 = 8
+priv const GOES_FOR_UNFINISHED: u32 = 24
 priv fn Screen.take_unfinished(mut s: Screen, e: ui.engine.HostEvent) needs { lines.Measure, ui.WindowHost } {
-    let bytes: Vec<u8> = Vec.filled(e.mods.to_u64(), 0)
+    let bytes: Vec<u8> = Vec.filled((e.mods & 0xffffff).to_u64(), 0)
     let _ = s.window.ui.ime_preedit(mut bytes)
     let text = move bytes.into_str_lossy()
+    let gone = (e.mods >> GOES_FOR_UNFINISHED).to_u64()
+    if gone > 0 { s.swap("", gone) }
     let end = text.len()
     let (from, to) = (std.num.max(e.a, 0).to_u64(), std.num.max(e.b, 0).to_u64())
     s.mark(Marked { text, from: std.num.min(from, end), to: std.num.min(to, end) })

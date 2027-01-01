@@ -72,6 +72,34 @@ export function show(json, selection) {
   return said;
 }
 
+/** What the page can't say about a text: these marks, and links that have a title or lead to somewhere near. */
+const UNSAID = [
+  'google_insert',
+  'google_delete',
+  'google_comment',
+  'mdx_inline',
+];
+const isSaid = ({ type, attrs }) =>
+  type.name === 'link'
+    ? !attrs.title && attrs.href.startsWith('https:')
+    : !UNSAID.includes(type.name);
+
+/**
+ * Takes what the page can't say out of the document, and the line ends out of its texts. An input method changes the page,
+ * and where the original reads that again, all of it is lost.
+ */
+export function simplify() {
+  const { view: editor } = view;
+  const { doc, tr } = editor.state;
+  doc.descendants((node, pos) => {
+    for (const mark of node.marks)
+      if (!isSaid(mark)) tr.removeMark(pos, pos + node.nodeSize, mark);
+    for (const { index } of (node.text ?? '').matchAll(/\n/g))
+      tr.insertText(' ', pos + index, pos + index + 1);
+  });
+  editor.dispatch(tr.setMeta('addToHistory', false));
+}
+
 /** The position that the view reads for a place in the page. */
 export const posAt = (node, offset) => view.view.posAtDOM(node, offset, 1);
 
@@ -89,14 +117,15 @@ function betweenCharacters(doc, pos) {
   );
 }
 
-/** Selects something, as a program does. */
-export function select(seed) {
+/** Selects something, as a program does. It is never a single node if `isTextWanted`. */
+export function select(seed, isTextWanted = false) {
   const c = new Chance(seed);
   const { view: editor } = view;
   const { doc, tr } = editor.state;
   const some = () =>
     doc.resolve(betweenCharacters(doc, randomPosition(c, doc)));
-  const node = c.is(0.2) ? randomNodePosition(c, doc) : undefined;
+  const node =
+    !isTextWanted && c.is(0.2) ? randomNodePosition(c, doc) : undefined;
   const from = some();
   const found =
     node !== undefined && NodeSelection.isSelectable(doc.nodeAt(node))
@@ -182,6 +211,22 @@ export function somewhere(seed, mustBeInside) {
   return [20, 20];
 }
 
+/**
+ * What is selected. While an input method writes, that is what the page shows: ProseMirror doesn't always take in where the
+ * input method has the cursor.
+ */
+function selected() {
+  const { view: editor } = view;
+  if (!editor.composing) return view.state.selection;
+  const { anchorNode, anchorOffset, focusNode, focusOffset } = getSelection();
+  const anchor = editor.posAtDOM(anchorNode, anchorOffset);
+  return {
+    type: 'text',
+    anchor,
+    head: editor.posAtDOM(focusNode, focusOffset),
+  };
+}
+
 /** What there is now, and what is at some points. */
 export async function look(points = []) {
   await settle();
@@ -191,10 +236,10 @@ export async function look(points = []) {
     await settle();
   }
   time += 1000;
-  const { doc, selection, storedMarks } = view.state;
+  const { doc, storedMarks } = view.state;
   return {
     doc: doc.toJSON(),
-    selection,
+    selection: selected(),
     marks: storedMarks?.map((mark) => mark.toJSON()) ?? null,
     step: pageStep(),
     atTop: scrollY < 1,

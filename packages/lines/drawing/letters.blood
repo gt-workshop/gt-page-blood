@@ -1,12 +1,17 @@
 /// Paints the letters of a text.
 namespace lines.drawing
 
+/// A part of the paragraph that is selected, and the color that its letters have there.
+@derive(Copy, Eq, Show)
+pub struct Selected { pub from: u64, pub to: u64, pub color: styles.Color }
+
 /// Paints a piece of the line with the number `n`: what elements draw under its text, its letters, and then what they
 /// draw through it. The top left corner of the paragraph is at `x` and `y` on the canvas, in points. `letters` and `color`
-/// are those of the piece, and the strokes of outer elements come first.
+/// are those of the piece, and the strokes of outer elements come first. `selected` is only needed if letters have another
+/// color there.
 pub fn paint_piece(
     mut c: paint.Canvas, l: lines.Layout, n: u64, p: lines.Piece, x: f64, y: f64, letters: styles.Letters, color: styles.Color
-    strokes: [Stroke]
+    strokes: [Stroke], selected: Option<Selected> = .None
 ) needs { lines.Measure } {
     if !(p.kind is .Text | .Hyphen | .Dots) { return }
     // The three dots have no lines.
@@ -18,8 +23,36 @@ pub fn paint_piece(
         add_gaps(l, p, b, standing(l, n, p, y).to_f64() / 64.0, mut gaps)
         paint_bar(mut c, b, gaps, s.color, l.scale())
     }
-    paint_letters(mut c, l, n, p, x, y, letters, color)
+    match selected {
+        .Some(s) => paint_in_two_colors(mut c, l, n, p, x, y, letters, color, s)
+        .None => paint_letters(mut c, l, n, p, x, y, letters, color)
+    }
     for s in strokes { if s.is_through && has_lines { paint_bar(mut c, bar_of(l, n, p, x, y, s), [], s.color, l.scale()) } }
+}
+
+/// Paints the letters in the color of what is selected where they are, and else in their own. At the edges the same letters
+/// are painted in both, each time only where the other color isn't, so that none moves and a letter can have a part of each.
+priv fn paint_in_two_colors(
+    mut c: paint.Canvas, l: lines.Layout, n: u64, p: lines.Piece, x: f64, y: f64, letters: styles.Letters, color: styles.Color, s: Selected
+) needs { lines.Measure } {
+    if s.to <= p.from || s.from >= p.to {
+        paint_letters(mut c, l, n, p, x, y, letters, color)
+        return
+    }
+    if s.from <= p.from && s.to >= p.to || p.kind is .Hyphen {
+        paint_letters(mut c, l, n, p, x, y, letters, s.color)
+        return
+    }
+    let (left, width) = l.part_of(p, s.from, s.to)
+    let line = l.lines[n]
+    // Some letters reach out of their line, but none as far as it is to the next one.
+    let (top, bottom) = (y + line.top - letters.size, y + line.top + line.height + letters.size)
+    let (start, end) = (p.left - letters.size, p.left + p.width + letters.size)
+    for (from, to, ink) in [(start, left, color), (left, left + width, s.color), (left + width, end, color)] {
+        c.begin_clip(paint.between(x + from, top, x + to, bottom).snapped(l.scale()), .{})
+        paint_letters(mut c, l, n, p, x, y, letters, ink)
+        c.end_clip()
+    }
 }
 
 /// Paints only the letters.
@@ -30,27 +63,32 @@ pub fn paint_letters(
     let font = paint.Font.of(letters)
     font.ligatures = font.ligatures && letters.spacing == 0.0
     let baseline = nearest(standing(l, n, p, y)).to_f64() / l.scale()
-    for r in l.runs_of(p, drifts(l, p, letters)) {
+    for r in l.runs_of(p, widest(l, p, letters)) {
         let number = match r.font {
             .Some(other) => number_of(mut c, lines.Measure.name_of(other), font)
-            .None => c.fonts.number(paint.Font { tabular: font.tabular && !r.is_foreign, ..font.clone() })
+            .None => c.fonts.number(paint.Font {
+                tabular: font.tabular && !r.is_foreign, spacing: if r.spacing == 0.0 { 0.0 } else { font.spacing }, ..font.clone()
+            })
         }
-        c.text(r.text, x + r.left, baseline, r.width, number, letters.size, color)
+        // `ui` cuts off a text that it finds wider than its room, and small emoji are wider there than in Chrome.
+        let room = if r.font is .Some(_) { letters.size } else { 0.0 }
+        c.text(r.text, x + r.left, baseline, r.width + room, number, letters.size, color)
     }
 }
-/// Whether letters would be in other places at the end of a piece if the window put it together as a whole. It only knows
-/// sizes in 64ths of a point, and spacing in 10,000ths of a letter's size.
-priv fn drifts(l: lines.Layout, p: lines.Piece, letters: styles.Letters) -> bool {
+/// How wide a part of a piece can be before a window puts its last letters in other places. It only knows sizes in 64ths of
+/// a point, and spacing in 10,000ths of a letter's size.
+priv fn widest(l: lines.Layout, p: lines.Piece, letters: styles.Letters) -> f64 {
     let size = letters.size
-    if size <= 0.0 { return false }
+    let all = p.width + 1.0
+    if size <= 0.0 { return all }
     let has = std.f64.round(size * 64.0) / 64.0
     let spacing = letters.spacing / size
     let off = std.f64.abs(has / size - 1.0) * p.width
         + std.f64.abs(std.f64.round(spacing * 10000.0) / 10000.0 - spacing) * size * (p.to - p.from).to_f64()
-    off * l.scale() > MOST_OFF
+    if off * l.scale() <= MOST_OFF { all } else { p.width * MOST_OFF / (off * l.scale()) }
 }
-/// In pixels of the screen. Letters are put on quarters of them.
-priv const MOST_OFF: f64 = 0.03
+/// In pixels of the screen. Letters are put on quarters of them, so this moves about one in a hundred.
+priv const MOST_OFF: f64 = 0.004
 
 /// The number of a font of the system in a canvas. Letters of our own font get some from the system by themselves, and
 /// have to for those with a name that begins with a dot, by which nobody can ask for them. So do the emoji of a Mac, since
