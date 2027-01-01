@@ -15,6 +15,8 @@ const FILL = ['required', ''];
 const control = (tag, name, ...given) =>
   named(1, tag, name, { hears: HEARS, given });
 const field = (name, ...given) => control('input', name, ...given);
+const choice = (kind, name, ...given) =>
+  field(name, ['type', kind], ['value', name], ...given);
 const option = (name, value = name) =>
   named(2, 'option', `choice-${name}`, {
     text: name,
@@ -66,21 +68,14 @@ export const sessions = () => [
     click('first'),
     ...keys('Backspace', 'Enter', 'd', 'Enter')
   ),
-  // Nobody hears of a switch here, because one that the program draws without a state goes back to where it was.
   play(
     'switches',
-    [
-      named(0, 'form', 'form', { hears: ['Submit'] }),
-      ...[
-        ['checkbox', 'agrees', FILL],
-        ['radio', 'red', ['name', 'color']],
-        ['radio', 'green', ['name', 'color'], FILL],
-        ['radio', 'blue', ['name', 'color']],
-      ].map(([kind, name, ...given]) =>
-        named(1, 'input', name, { given: [['type', kind], ...given] })
-      ),
-      named(1, 'button', 'send', { given: [['type', 'submit']] }),
-    ],
+    form(
+      choice('checkbox', 'agrees', FILL),
+      choice('radio', 'red', ['name', 'color']),
+      choice('radio', 'green', ['name', 'color'], FILL),
+      choice('radio', 'blue', ['name', 'color'])
+    ),
     click('send'),
     ...keys(' '),
     click('send'),
