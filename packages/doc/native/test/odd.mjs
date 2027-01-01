@@ -108,6 +108,13 @@ const ODD = [
       key
     ) &&
     (startsLine($from) || startsLine($to)),
+  // ProseMirror hides a picture in front of a break that starts a text or comes right after another one. Where what is selected
+  // begins there, Chrome doesn't know the line either, and Command-Right leads to the end of the document.
+  (key, { $from, anchor, head }) =>
+    /^(Meta|Control)\+ArrowRight$/.test(key) &&
+    anchor < head &&
+    isBreak($from.nodeAfter) &&
+    (!$from.parentOffset || isBreak($from.nodeBefore)),
   // Chrome has no place before what comes first if that isn't text. With it selected as a whole, or something else before the
   // first text, its keys do nothing, or select something else although nothing moves.
   (key, { from, jsonID }, doc) =>
@@ -131,6 +138,13 @@ const ODD = [
         )
     );
   },
+  // Behind a line end that is the last of a text, ProseMirror selects the place again if a decoration ends there, too. Chrome
+  // forgets its place in the line then.
+  (key, { $head }, doc, texts, decorated) =>
+    goesByLines(key) &&
+    !$head.nodeAfter &&
+    Boolean($head.nodeBefore?.text?.endsWith('\n')) &&
+    decorated.some(({ to }) => to === $head.pos),
   // An object of Google without any words, which is only in documents made at random, takes no room. Where it starts a line,
   // its end does so too for Chrome, and Down stays there.
   (key, { node }) =>
@@ -288,9 +302,12 @@ const ODD = [
     nodeBefore.text.at(-1) === nodeAfter.text[0],
 ];
 
-/** Whether a key does something odd where this is selected. `texts` are the lines of each text, as Chrome has them. */
-export function isOdd(key, { doc, selection, texts }) {
+/**
+ * Whether a key does something odd where this is selected. `texts` are the lines of each text, as Chrome has them, and
+ * `decorated` is where decorations are.
+ */
+export function isOdd(key, { doc, selection, texts, decorated }) {
   const all = schema.nodeFromJSON(doc);
   const selected = state.Selection.fromJSON(all, selection);
-  return ODD.some((isIt) => isIt(key, selected, all, texts));
+  return ODD.some((isIt) => isIt(key, selected, all, texts, decorated));
 }

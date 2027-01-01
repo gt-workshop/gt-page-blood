@@ -3,6 +3,7 @@
 import { createRequire } from 'node:module';
 import { openClipboard } from '../clipboard.mjs';
 import { play } from '../play.mjs';
+import { HERE } from '../systems.mjs';
 import { withBars } from './bars.mjs';
 import { sixteenthsOf } from './person.mjs';
 import { read } from './read.mjs';
@@ -11,11 +12,26 @@ const require = createRequire(
   new URL('../../../apps/web/package.json', import.meta.url)
 );
 const { chromium } = require('playwright-core');
-/** Where the browser is that Playwright starts when nobody sees it. */
+/**
+ * The browser that nobody sees. The small one has letters of its own everywhere but on a Mac. The full one asks the system how
+ * they look, as the app's does.
+ */
+const BROWSER = HERE === 'mac' ? 'chromium-headless-shell' : 'chromium';
 const pathOfBrowser = () =>
   require('playwright-core/lib/coreBundle')
-    .registry.registry.findExecutable('chromium-headless-shell')
+    .registry.registry.findExecutable(BROWSER)
     .executablePath();
+
+/**
+ * Runs in the page before its own code. Where a desktop of Linux has several pixels for each point, Chrome puts letters on
+ * parts of a pixel, and a line of them often one pixel higher. Without a desktop it doesn't know of these pixels, and only
+ * does so for a text that asks for it.
+ */
+function seeDesktop() {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('* { text-rendering: geometricPrecision }');
+  document.adoptedStyleSheets = [sheet];
+}
 
 /** Runs in the page: whether nothing in it has the focus. */
 const hasNoFocus = () => document.activeElement === document.body;
@@ -45,6 +61,7 @@ function countAsWindow({ mouse }) {
 export async function openBrowser(scale = 2, hasBars = false) {
   const browser = await chromium.launch({
     headless: true,
+    channel: BROWSER,
     ...(hasBars && {
       executablePath: withBars(pathOfBrowser()),
       ignoreDefaultArgs: ['--hide-scrollbars'],
@@ -55,12 +72,15 @@ export async function openBrowser(scale = 2, hasBars = false) {
       // Tabs as people have them in Chrome now. This browser is ahead of that, and its tabs go further.
       '--disable-blink-features=TabStopThresholdCh',
       '--host-resolver-rules=MAP localhost localhost, MAP * ~NOTFOUND',
+      // A wheel and keys scroll in movements there that take some time, on the real clock.
+      ...(HERE === 'mac' ? [] : ['--disable-smooth-scrolling']),
     ],
   });
   const clipboard = await openClipboard(browser);
   const newContext = browser.newContext.bind(browser);
   browser.newContext = async (options) => {
     const context = await newContext(options);
+    if (HERE === 'linux' && scale > 1) await context.addInitScript(seeDesktop);
     const newPage = context.newPage.bind(context);
     context.newPage = async () => {
       const page = await newPage();
@@ -240,8 +260,14 @@ export async function playInChrome(scene, app, opened, take = see) {
   };
   const side = { name: 'original', url: app.url, computer: app.computer };
   const { failure } = await play(
-    // The window shows animations that never end as they begin.
-    { ...scene, app: scene.app ?? {}, endless: 0, play: act },
+    {
+      ...scene,
+      system: HERE,
+      app: scene.app ?? {},
+      // The window shows animations that never end as they begin.
+      endless: 0,
+      play: act,
+    },
     side,
     opened
   );

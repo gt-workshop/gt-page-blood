@@ -9,8 +9,11 @@ const NEAR = 0.51;
 /** Round edges are smoothed in another way in Chrome, by so much of 255 at most. */
 const SMOOTHED = 24;
 
-/** What is different between two looks at the same step, as a list of sentences. */
-export function differences(theirs, ours, step) {
+/**
+ * What is different between two looks at the same step, as a list of sentences. `near` says how far places can be apart, where
+ * a session allows more than usual.
+ */
+export function differences(theirs, ours, step, near = NEAR) {
   const out = [];
   const say = (what, a, b) => {
     if (JSON.stringify(a) !== JSON.stringify(b))
@@ -39,7 +42,7 @@ export function differences(theirs, ours, step) {
       if (other && one.h === 0 && other.h === 0) continue;
       if (
         !other ||
-        ['x', 'y', 'w', 'h'].some((n) => Math.abs(one[n] - other[n]) > NEAR)
+        ['x', 'y', 'w', 'h'].some((n) => Math.abs(one[n] - other[n]) > near)
       )
         out.push(
           `${kind} of ${one.id}: ${placeOf(one)} in Chrome, ${placeOf(other)} here`
@@ -136,7 +139,7 @@ export async function compare(
         if (step.goesOn) return true;
         // Where nothing is a stop, Tab stays in Chrome's own toolbar, and an app has none.
         if (seen.isOut && seen.focus === '') return false;
-        const all = differences(seen, ours[n][i], step);
+        const all = differences(seen, ours[n][i], step, session.near);
         if (step.action === 'Copy' && seen.copied)
           all.push(...(await compareMarkup(seen, ours[n][i], chrome.blank)));
         different = all.filter((what) => !isKnown(what, step, seen, before));

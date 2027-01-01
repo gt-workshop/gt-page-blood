@@ -100,13 +100,18 @@ export function pictured(seed) {
   };
 }
 
-/** Where the letter starts that a position is in, or the position itself if it is in none. */
+/**
+ * Where the letter starts that a position is in, or the position itself if it is in none. All signs belong to their letter,
+ * also the vowels of Burmese that are characters of their own for Unicode: Chrome draws one twice if a mark begins with it.
+ */
 function letterAt(doc, pos) {
   const at = doc.resolve(pos);
   if (!at.textOffset) return pos;
   const { text } = at.parent.child(at.index());
-  const { index } = characters.segment(text).containing(at.textOffset);
-  return pos - at.textOffset + index;
+  const letter = [...characters.segment(text)].findLast(
+    ({ index, segment }) => index <= at.textOffset && !/^\p{M}/u.test(segment)
+  );
+  return pos - at.textOffset + (letter?.index ?? 0);
 }
 
 let view;
@@ -396,6 +401,8 @@ export function places() {
  * - Chrome's small picture in front of the words of one that can't be shown.
  * - the ends of lines in a mark. If nothing else is in the line, it depends on where the paper is whether Chrome shows that
  *   they are selected: it only does so between two pixels.
+ * - the line under a link that somebody wants to delete, while its block is selected as a whole. Chrome gives it the color of
+ *   the letters then.
  * - letters of other scripts that are made bold because their font has no bold ones. Chrome smooths their edges in another way.
  */
 export function exceptions() {
@@ -408,9 +415,14 @@ export function exceptions() {
   const breaks = [...view.dom.querySelectorAll('br')]
     .filter((it) => isInMark(it.parentNode))
     .map(box);
+  const chosen = view.dom.querySelectorAll(
+    '.ProseMirror-selectednode a .google-delete'
+  );
+  const struck = [...chosen].flatMap((it) => [...it.getClientRects()]);
   return [
     ...missing.map(({ x, y }) => [x - 1, y - 1, x + 20, y + 20, 255]),
     ...[...inTexts(/\n/g, isInMark), ...breaks].map((it) => wider(it, 1, 0.5)),
+    ...struck.map((it) => wider(it, 0, 0.25)),
     ...[...inTexts(FOREIGN, isBold)].map((it) => wider(it, 0.25, 0.5, 128)),
   ];
 }

@@ -1,6 +1,7 @@
 // What fingers do on a touch screen, as sessions with a name. None comes down less than ten points beside something else that
 // could be meant, because Chrome takes that for a tap on it. `aims.mjs` has such taps.
 import {
+  flick,
   hold,
   key,
   mouse,
@@ -40,6 +41,12 @@ const HEARS = [
 ];
 const play = (name, lines, ...steps) =>
   session([show(lines), ...steps.flat()], { css: CSS, name, fingers: true });
+/**
+ * So many points too soon something can stop that slides for about 750. What is left of its way after the last picture gets
+ * lost, and on a busy Mac of GitHub's, Chrome's last one comes up to a quarter of a second before the end. And our window leaves
+ * out the last 5 ms of a finger, as Chromium does elsewhere. `packages/fingers/test` compares how fast something slides.
+ */
+const LOST = 50;
 /** A tap that belongs to the one before it. */
 const again = (at, x, y) => tap(at, x, y, { ms: 100 });
 
@@ -212,17 +219,21 @@ const scrolling = () => [
     ...tap('long', 46, 50),
     ...pull('long', [100, 20], [100, 90])
   ),
-  play(
-    'what a finger lets go of slides to the same place',
-    [
-      block(0, 'outer', 'low'),
-      block(1, 'endless', '', { style: [['height', '20000px']] }),
-    ],
-    ...pull('', [100, 100], [100, 40], { rest: 10 }),
-    wait(3000),
-    ...pull('', [100, 30], [100, 100], { rest: 10, steps: 4 }),
-    wait(3000)
-  ),
+  {
+    ...play(
+      'what a finger lets go of slides to the same place',
+      [
+        block(0, 'outer', 'low'),
+        block(1, 'endless', '', { style: [['height', '20000px']] }),
+      ],
+      ...flick('', [100, 110], [100, 10]),
+      wait(3000),
+      // Back to where it began, which stops it.
+      ...flick('', [100, 10], [100, 310]),
+      wait(3000)
+    ),
+    near: LOST,
+  },
   play(
     'the wheel goes on where a finger has scrolled to',
     lists,

@@ -4,7 +4,7 @@
 import * as crypto from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { dirname, join, posix } from 'node:path';
 import { compileFunction } from 'node:vm';
 import { START } from '../time.mjs';
 import { Computer } from './computer.mjs';
@@ -156,6 +156,8 @@ export class Host extends Computer {
       'node:crypto': { ...crypto, randomBytes, randomUUID },
       'node:fs': files.sync,
       'node:fs/promises': files.promises,
+      // Names in memory have the same form on every system.
+      'node:path': posix,
       'node:timers/promises': { setTimeout: pause },
       // Nothing may listen here. Browsers come in through `browse`.
       'node:http': {
