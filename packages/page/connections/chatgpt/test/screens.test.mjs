@@ -70,6 +70,7 @@ test('the same is shown, and the same happens', async (own) => {
     mood.calm = isCalm ? 30 : pick([1, 4, 16]);
     journey = new Journey(own.mock.timers, directory, kind);
     try {
+      await journey.start();
       await journey.open();
       for (let i = 0; i < (kind === 'tries' ? 90 : 45); i += 1) {
         await journey.step();

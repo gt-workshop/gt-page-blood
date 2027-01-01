@@ -32,7 +32,7 @@ pub fn finish(a: chatgpt.Attempt, query: str) -> Outcome needs { host.Net, chatg
 pub fn renew(c: chatgpt.Credentials) -> Outcome needs { host.Net, chatgpt.Signatures, std.sys.Clock } {
     try { Outcome { account: .Some(c.renew()?), trouble: "" } } catch { chatgpt.NotRenewed { why, is_over } => Outcome { account: .None, trouble: why.problem().text(), is_over } }
 }
-pub fn revoke(c: chatgpt.Credentials) -> bool needs { host.Net, std.sys.Clock } { c.revoke() }
+pub fn revoke(c: chatgpt.Credentials) -> bool needs { host.Net, std.tasks.Tasks } { c.revoke() }
 pub fn is_sound(text: str) -> bool { if json.try_decode<chatgpt.Credentials>(text) is .Some(c) { c.is_sound() } else { false } }
 pub fn save(c: chatgpt.Credentials) -> str { json.encode(c) }`,
   ['chatgpt', 'host', 'json'],
@@ -390,32 +390,30 @@ const account = {
 
 test('a session ends in the same way', async (t) => {
   const lists = [[200], [400], [503, 200], [503, 404], [500, 502, 503]];
-  const answers = new Map();
-  const reply = (_, body) => {
-    const name = new URLSearchParams(body).get('token');
-    const list = answers.get(name);
-    return { status: list.shift(), body: '' };
-  };
+  let answers;
+  const reply = () => ({ status: answers.shift(), body: '' });
   const requests = theirNet(t, reply);
-  await Promise.all(
-    lists.map(async (list, i) => {
-      const one = { ...account, refreshToken: `refresh${i}` };
-      answers.set(one.refreshToken, [...list]);
-      const wanted = await revokeLogin(one);
-      const mine = requests.filter((r) => r.body.includes(one.refreshToken));
-      answers.set(one.refreshToken, [...list]);
-      const { asked, net, clock } = services(reply, 0);
-      const pauses = [];
-      clock.sleep = ({ ns }) => pauses.push(Number(ns) / 1e6);
-      assert.equal(fast.revoke(one, net, clock), wanted);
-      assert.deepEqual(asked, mine);
-      assert.deepEqual(pauses, [300, 900].slice(0, list.length - 1));
-    })
-  );
-  const { asked, net, clock } = services(reply, 0);
+  const pauses = [];
+  t.mock.method(globalThis, 'setTimeout', (done, ms) => {
+    pauses.push(ms);
+    queueMicrotask(done);
+  });
+  const ended = async (list, end) => {
+    answers = [...list];
+    return { isOver: await end(), pauses: pauses.splice(0) };
+  };
+  for (const list of lists) {
+    const { asked, net } = services(reply, 0);
+    const wanted = await ended(list, () => revokeLogin(account));
+    const ours = await ended(list, () => fast.revoke(account, net));
+    assert.deepEqual(ours, wanted);
+    assert.deepEqual(asked, requests.splice(0));
+    assert.equal(wanted.pauses.length, list.length - 1);
+  }
+  const { asked, net } = services(reply, 0);
   const without = { ...account, refreshToken: undefined };
-  assert.equal(fast.revoke(without, net, clock), await revokeLogin(without));
-  assert.equal(asked.length, 0);
+  assert.equal(await fast.revoke(without, net), await revokeLogin(without));
+  assert.deepEqual([asked, requests], [[], []]);
 });
 
 test('the same saved accounts are sound', () => {

@@ -354,7 +354,19 @@ export function person({
       await after(options);
     },
 
+    /**
+     * Says goodbye to the page before it's gone. What a page asks while it goes away gets past everything that could
+     * answer it, so this lets it ask a moment before.
+     */
+    async leave() {
+      await page.evaluate(() =>
+        dispatchEvent(new PageTransitionEvent('pagehide'))
+      );
+      await time.calm();
+    },
+
     async go(address, options) {
+      await steps.leave();
       await page.goto(new URL(address, page.url()).href, {
         waitUntil: 'commit',
       });
@@ -362,6 +374,7 @@ export function person({
     },
 
     async reload(options) {
+      await steps.leave();
       await page.reload({ waitUntil: 'commit' });
       await after(options);
     },
@@ -374,6 +387,7 @@ export function person({
     },
 
     async back(options) {
+      await steps.leave();
       await page.goBack({ waitUntil: 'commit' });
       await after(options);
     },
@@ -428,7 +442,7 @@ export function person({
       await time.calm();
     },
 
-    /** Keeps the answers of an address back, or lets them go. With `slow`, a scene begins with its scripts held. */
+    /** Keeps the answers of an address back, or lets them go. A scene's `holds` are kept back from the beginning. */
     hold: (address) => outside.hold(address),
     async release(address, options) {
       outside.release(address, options);

@@ -22,3 +22,5 @@ pnpm preview   # serves that on localhost:9464
 ## The editor
 
 [page/editor.ts](page/editor.ts) starts the editor in a browser, and [page/editor-page.ts](page/editor-page.ts) has the HTML that a visitor sees until then. A page can have several versions: `has` says who gets one, such as someone on a Mac.
+
+[app/site.ts](app/site.ts) is the editor as the app on a computer, with the accounts that only the app has. Nobody gets that one: [tools/compare](../../tools/compare/README.md) shows it in a browser beside the original's app.

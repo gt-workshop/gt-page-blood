@@ -1,0 +1,117 @@
+/// Somebody connects Pangram, writes, and disconnects it again, as in the original's test of the whole app.
+namespace page.connections.pangram
+
+test "somebody connects Pangram, and nothing is sent before they say so" {
+    provide { page.connections.Computer, library.Store.Brief([page.page_with("a", "", [])]) } {
+        provide { pangram.Servers } {
+            let p = page.connections.open_app("build")
+            write(mut p, "🍏 We quickly left. ${pangram.SUSPECT}")
+            // They change their mind, and then they refuse it in the browser.
+            assert page.connections.press(mut p, "Connect Pangram") && !p.s.has_dialog()
+            assert in_library(p) == "Finish in browser | Cancel Pangram sign-in"
+            let first = page.connections.page_in_browser()
+            assert page.connections.press(mut p, "Cancel Pangram sign-in") && in_library(p) == "Connect Pangram" && !is_waiting(p)
+            assert page.connections.press(mut p, "Connect Pangram") && page.connections.page_in_browser() != first
+            assert come_back(mut p, "&error=access_denied") == "Pangram didn’t connect" && !p.s.has_dialog()
+            assert in_library(p) == "Connect Pangram | GT Page couldn’t connect to Pangram. Check your connection and sign in again."
+            // Connecting alone sends nothing, and neither does it once the switch is off.
+            assert page.connections.press(mut p, "Connect Pangram") && come_back(mut p, "&code=private-code") == "Pangram connected"
+            assert in_library(p) == "Pangram Settings" && p.reads("dialog-heading") == "Connect PangramConnected" && p.html().contains("Starts when you close this window.")
+            assert page.connections.turn(mut p, false) && p.html().contains("Nothing is sent. Turn it on later in Pangram Settings.")
+            assert p.submits() && !p.s.has_dialog()
+            assert page.connections.press(mut p, "Pangram Settings") && p.reads("dialog-heading") == "Pangram SettingsConnected" && !p.press("Cancel check")
+            rest(mut p)
+            assert sent().is_empty() && found(p) == "" && checking(p) == ""
+            // Only what they save counts.
+            assert page.connections.turn(mut p, true) && sent().is_empty() && p.submits()
+            page.connections.work(mut p, [])
+            assert !p.s.has_dialog() && sent() == ["🍏 We quickly left. A line to flag."]
+            assert found(p) == FLAGGED && p.sees("note gt-english.adverb")
+            assert marked(p) == pangram.SUSPECT
+        }
+    }
+}
+
+test "Pangram reads what somebody writes when they stop, until they cancel that or have no credits left" {
+    provide { page.connections.Computer, library.Store.Brief([page.page_with("a", "", [("paragraph", pangram.SUSPECT.clone())])]) } {
+        provide { pangram.Servers } {
+            let p = connected()
+            assert sent() == [pangram.SUSPECT] && found(p) == FLAGGED && !is_waiting(p)
+            // An edit takes the note away at once, and the progress stands in its place.
+            replace(mut p, 16, 16, " More.")
+            assert found(p) == "" && marked(p) == "" && checking(p) == "Checking with Pangram“A line to flag. More.”" && sent().len() == 1
+            assert in_library(p) == "Pangram Settings"
+            p.ring("pangram quiet")
+            page.connections.work(mut p, ["pangram check"])
+            assert is_waiting(p) && checking(p) != "" && p.press("Pangram Settings") && p.press("Cancel check")
+            assert !is_waiting(p) && checking(p) == "" && !p.press("Cancel check") && p.press("Cancel") && !p.s.has_dialog()
+            // Why Pangram says no stands in the settings, and nowhere else.
+            host.Stock.put(host.Turn.new(.Post, PANGRAM, 402, ""))
+            replace(mut p, 22, 22, " Again.")
+            assert checking(p) == "Checking with Pangram“A line to flag. More. Again.”"
+            rest(mut p)
+            assert checking(p) == "" && found(p) == "" && in_library(p) == "Pangram Settings" && !p.html().contains("API credits")
+            assert p.press("Pangram Settings") && p.reads("dialog-error").starts_with("Pangram needs API credits") && p.press("Cancel")
+            p.ring("saving")
+        }
+        // The next time, GT Page tries the whole text again.
+        provide { pangram.Servers } {
+            let p = page.connections.open_app("build")
+            assert sent() == ["A line to flag. More. Again."] && found(p) == FLAGGED
+        }
+    }
+}
+
+test "only the open document is sent, without what Pangram has seen already" {
+    let long: Vec<(str, str)> = [("paragraph", pangram.SUSPECT.clone())]
+    for i in 1..30 { long.push(("paragraph", "${"Fox$i ".repeat(50).trim()}.")) }
+    let text = std.text.join([p.1.clone() for p in long], "\n")
+    provide { page.connections.Computer, library.Store.Brief([page.page_with("a", "", []), page.page_with("b", "Long", long)]) } {
+        provide { pangram.Servers } {
+            let p = connected()
+            assert sent().is_empty() && checking(p) == "" && !is_waiting(p)
+            // While they type, nothing is sent.
+            write(mut p, "Another draft. A line to flag.")
+            write(mut p, " One.")
+            write(mut p, " Two.")
+            assert sent().is_empty() && checking(p) != ""
+            rest(mut p)
+            let draft = "Another draft. A line to flag. One. Two."
+            assert sent() == [draft.clone()] && found(p) == FLAGGED && checking(p) == ""
+            // Without any text there is nothing to check, and the same text needs no second check.
+            replace(mut p, 1, 1 + draft.len(), "")
+            assert found(p) == "" && checking(p) == ""
+            rest(mut p)
+            assert checking(p) == "" && sent().len() == 1
+            write(mut p, draft)
+            assert sent().len() == 1 && found(p) == FLAGGED && checking(p) == ""
+            // In a long document, what is far from an edit keeps its note and stays on this computer.
+            assert p.press("Long · GT Page document")
+            p.ring("grade")
+            page.connections.work(mut p, [])
+            assert sent().len() == 2 && sent()[1] == text
+            assert found(p) == FLAGGED
+            let at = 1u64
+            for i in 0..20 { at += long[i].1.len() + 2 }
+            replace(mut p, at + 6, at + 6, " Changed. ")
+            assert checking(p).contains("Fox20") && found(p) == FLAGGED && marked(p) == pangram.SUSPECT
+            rest(mut p)
+            let all = sent()
+            assert all.len() == 3 && all[2].contains("Changed.") && !all[2].contains(pangram.SUSPECT) && !all[2].contains("Fox10 ")
+            assert all[2].split_whitespace().len() < 560 && found(p) == FLAGGED && checking(p) == ""
+            // The first document is as they left it, and nothing is sent any more once they say so.
+            assert p.press("Another draft. A line to flag. · GT Page document")
+            p.ring("grade")
+            page.connections.work(mut p, [])
+            assert found(p) == FLAGGED && sent().len() == 3
+            assert p.press("Pangram Settings") && page.connections.turn(mut p, false) && p.submits()
+            page.connections.work(mut p, [])
+            write(mut p, "Paused. A line to flag.")
+            rest(mut p)
+            assert found(p) == "" && checking(p) == "" && sent().len() == 3
+            assert p.press("Pangram Settings") && p.press("Disconnect Pangram") && in_library(p) == "Pangram Settings | ..."
+            page.connections.work(mut p, [])
+            assert !p.s.has_dialog() && in_library(p) == "Connect Pangram" && sent().len() == 3
+        }
+    }
+}
