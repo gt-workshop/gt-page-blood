@@ -70,13 +70,14 @@ fn Breaker.break_text(mut b: Breaker, c: Content, n: u64, room: i64, whole_room:
     let left = room
     loop {
         let .Some(found) = b.fit(c, item, from, std.num.max(left, 0), is_strict) else {
-            b.taken[n] = Taken { to: item.to, size: whole_room + 1, is_cut: false, ..t }
+            b.taken[n] = Taken { to: item.to, size: whole_room + 64, is_cut: false, ..t }
             return false
         }
         let size = std.num.max(up(found.width), 0)
         let has_hyphen = chars.before(c.text, found.to) == 0xad
         if has_hyphen {
-            let hyphen = b.measure_hyphen(c, item)
+            let hyphen = c.own_width(HYPHEN, item.span, item.is_leftward())
+            b.hyphen_size = hyphen
             if !found.is_too_wide && size <= left && whole_room >= size && hyphen > whole_room - size {
                 left -= hyphen
                 continue
@@ -88,7 +89,7 @@ fn Breaker.break_text(mut b: Breaker, c: Content, n: u64, room: i64, whole_room:
         b.tail = if is_inside && !b.breaks_anywhere(c) { .None } else { .Unknown }
         b.taken[n] = Taken {
             to: found.to, size, is_cut: true, hangs: found.is_blank, is_blank: found.is_blank, had_hyphen: has_hyphen
-            may_end_after: is_inside || c.may_end_after(t.item), may_break_inside: !found.is_too_wide
+            may_end_after: is_inside || b.may_end_after(c, t.item), may_break_inside: !found.is_too_wide
             first_change: found.first_change, last_change: found.last_change, ..t
         }
         return size <= whole_room
@@ -181,10 +182,8 @@ fn Breaker.take_break(mut b: Breaker, mut c: Content, item: Item) needs { Measur
 
 /// Tabs go to the next of the places that are as far apart as some spaces.
 fn Breaker.set_tabs(b: Breaker, mut c: Content, item: Item) needs { Measure } {
-    let spaces: Vec<i32> = []
-    c.measure_part_of(" ", 0, false, mut spaces)
-    let space = spaces[0].to_f64() / 65536.0
-    let every = c.look(item.span).tab.to_f64() * space
+    let space = c.own_steps(" ", 0, false).to_f64() / 65536.0
+    let every = c.look(item.span).tab.to_f64() * (space + c.look(0).spacing * c.rules.scale)
     let first = every
     if every > 0.0 {
         let x = b.x.to_f64() / 64.0
@@ -220,7 +219,7 @@ fn Breaker.open(mut b: Breaker, c: Content, item: Item) {
     b.now = Place { item: b.now.item + 1, at: item.to }
     let n = b.taken.len()
     if !wrapped && b.wraps(c) && n > 1 && c.items[b.taken[n - 2].item].kind is .Text {
-        b.taken[n - 2] = Taken { may_end_after: c.may_end_at(item.to), ..b.taken[n - 2] }
+        b.taken[n - 2] = Taken { may_end_after: b.may_end_at(c, item.to), ..b.taken[n - 2] }
     }
 }
 
@@ -236,23 +235,17 @@ fn Breaker.close(mut b: Breaker, c: Content, item: Item) {
     let is_after_space = is_tab_or_space(chars.before(c.text, item.to))
     let may_end = false
     if wrapped {
-        may_end = is_tab_or_space(chars.at(c.text, item.to)) && (c.look(b.span).space is .Break || is_after_space)
-            && !c.opens(b.now.item)
-    } else if b.wraps(c) && !is_after_space { may_end = c.may_end_at(item.to) }
+        let around = c.look(b.span)
+        // Where spaces are kept, a line never ends before the first of several.
+        may_end = is_tab_or_space(chars.at(c.text, item.to)) && !c.opens(b.now.item)
+            && (is_after_space || around.space.collapses() || !around.wraps)
+    } else if b.wraps(c) && !is_after_space { may_end = b.may_end_at(c, item.to) }
     b.set_last(Taken { may_end_after: may_end, ..b.last() })
 }
 
 /// Whether a line may end inside of what is next.
 fn Breaker.wraps(b: Breaker, c: Content) -> bool { c.look(b.span).wraps }
 
-priv fn Breaker.measure_hyphen(mut b: Breaker, c: Content, item: Item) -> i64 needs { Measure } {
-    let steps: Vec<i32> = []
-    c.measure_part_of(HYPHEN, item.span, item.is_leftward(), mut steps)
-    let width: i64 = 0
-    for s in steps { width += s.to_i64() }
-    b.hyphen_size = up(width)
-    b.hyphen_size
-}
 /// Takes the hyphen away again, since more follows.
 fn Breaker.hide_hyphen(mut b: Breaker) {
     if b.hyphen < 0 { return }
@@ -269,15 +262,17 @@ fn is_tab_or_space(c: u32) -> bool { c == ' ' || c == '\t' }
 fn is_blank(text: str, from: u64, to: u64) -> bool { !chars.any(text, from, to, { c => !is_tab_or_space(c) }) }
 
 /// Whether a line may end at a place, if the text on both sides of it wraps.
-fn Content.may_end_at(c: Content, at: u64) -> bool { c.marks[at] % 2 == 1 }
+priv fn Breaker.may_end_at(b: Breaker, c: Content, at: u64) -> bool {
+    if b.breaks_anywhere(c) { letter_before(c.text, at, 0) == at } else { c.marks[at] % 2 == 1 }
+}
 /// Whether a line may end after an item. That is so before every box.
-priv fn Content.may_end_after(c: Content, n: u64) -> bool {
+priv fn Breaker.may_end_after(b: Breaker, c: Content, n: u64) -> bool {
     for i in n + 1..c.items.len() {
         let next = c.items[i]
         if next.kind is .Box { return true }
         if next.to > next.from { break }
     }
-    c.may_end_at(c.items[n].to)
+    b.may_end_at(c, c.items[n].to)
 }
 /// Whether an item opens a span.
 priv fn Content.opens(c: Content, n: u64) -> bool { n < c.items.len() && c.items[n].kind is .Open }

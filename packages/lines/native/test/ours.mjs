@@ -104,6 +104,7 @@ function write(p, scale) {
         open.end,
         open.over,
         open.under,
+        +open.marked,
       ]);
     else if (close) lines.push(['close']);
     else if (box)
@@ -163,6 +164,7 @@ function read(answer, p) {
     chars: [],
     answers: [],
     selections: [],
+    cuts: [],
   };
   for (const line of answer.split('\n')) {
     const [what, ...words] = line.split(' ');
@@ -185,6 +187,7 @@ function read(answer, p) {
     else if (what === 'range' || what === 'span')
       out.answers.push(rectsOf(words));
     else if (what === 'selection') out.selections.push(rectsOf(words));
+    else if (what === 'cut') out.cuts.push(rectsOf(words));
   }
   return out;
 }
