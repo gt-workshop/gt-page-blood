@@ -119,6 +119,10 @@ void gt_probe_stay_out(void) {
 }
 
 // What the program tells by itself from now on, and then what it has told since the last time. Some of it comes a moment later.
+// People would have to allow that here.
+size_t gt_probe_other(const uint8_t *title, size_t size, bool wants_texts, uint64_t seed) {
+    return (void)title, (void)size, (void)wants_texts, (void)seed, 0;
+}
 void gt_probe_listen_here(void) { gt_probe_listen(NULL); }
 size_t gt_probe_heard_here(void) {
     @autoreleasepool {

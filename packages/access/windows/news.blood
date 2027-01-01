@@ -1,0 +1,123 @@
+/// What a window tells Windows by itself when something has happened, in the same way and order as Chrome does it for a page.
+namespace access.windows
+
+/// Something that the system should hear. A number from [[CONTROL_TYPE]] on says what holds for the item in another way than
+/// before, and all others say what has happened.
+@derive(Copy, Eq, Show)
+pub struct Post {
+    pub item: Item
+    pub event: i32
+    /// Whether the new value is as long as a document, so that nobody should read it just to tell it along with this.
+    pub is_long: bool = false
+}
+
+/// What the system knows already.
+pub struct Heard {
+    /// What has the focus, and how many things had its number before.
+    focus: Option<(Item, u32)> = .None
+    selection: access.live.Selection = .{}
+    has_begun: bool = false
+    /// What somebody has selected with a screen reader where the window itself can't select anything. It counts until the window
+    /// has another selection.
+    pub reading: Option<access.texts.Range> = .None
+}
+
+/// What is only told once at the end, however much has happened to it.
+priv struct Late { states: Vec<u32> = [], texts: Vec<Item> = [], picked: Vec<u32> = [] }
+priv fn add_once<T: std.Eq + std.Copy>(mut all: Vec<T>, one: T) { if !all.contains(one) { all.push(one) } }
+
+/// All that has happened since the last time. What has the focus is only told while people work in this window.
+pub fn Heard.posts(mut h: Heard, w: Window, news: access.live.News, is_in_front: bool) -> Vec<Post> {
+    let (focus, late) = (w.focus(), Late {})
+    let out: Vec<Post> = [Post { item: .Page, event: MENU_CLOSED } for _ in 0..news.closed]
+    if !h.has_begun { out.push(Post { item: .Page, event: PARTS_CHANGED }) }
+    let of = (focus, if focus is .Thing(at) { w.live.life(at) } else { 0 })
+    if is_in_front && h.focus != .Some(of) { out.push(Post { item: focus, event: FOCUS_CHANGED }) }
+    for c in news.changes { w.say(c, mut late, mut out) }
+    for at in late.states { out.push(Post { item: .Thing(at), event: ARIA_PROPERTIES }) }
+    if w.live.selection != h.selection {
+        h.reading = .None
+        let head = w.live.selection.head
+        if head.of != view.NOWHERE {
+            let spot = access.texts.Spot { thing: head.of, at: head.at }
+            for item in w.around_cursor(spot) { out.push(Post { item, event: TEXT_SELECTION_CHANGED }) }
+        }
+    }
+    for item in late.texts { out.push(Post { item, event: TEXT_CHANGED }) }
+    w.say_picked(late.picked, mut out)
+    if !h.has_begun { out.push(Post { item: .Page, event: HAS_LOADED }) }
+    h.focus = if is_in_front { .Some(of) } else { .None }
+    h.selection = w.live.selection
+    h.has_begun = true
+    out
+}
+
+priv fn Window.say(w: Window, c: access.live.Change, mut late: Late, mut out: Vec<Post>) {
+    if c.thing == view.NOWHERE { return add_once(mut out, Post { item: .Page, event: PARTS_CHANGED }) }
+    // Nobody knows anything of what is in a button with a name.
+    if w.found(c.thing) != c.thing { return }
+    let t = w.live.thing(c.thing)
+    if c.what is .Busy | .Checked | .Collapsed | .Enabled | .Expanded | .Invalid | .Moved | .Picked { add_once(mut late.states, c.thing) }
+    if c.what is .Picked || c.what is .Checked && t.role is .Radio | .MenuItemRadio { add_once(mut late.picked, c.thing) }
+    if c.what is .Chosen | .Written || c.what is .Named && w.is_text(c.thing) { add_once(mut late.texts, w.with_text(c.thing)) }
+    let event = match c.what {
+        .Alert | .Live => LIVE_REGION_CHANGED
+        .Inside => PARTS_CHANGED
+        .Opened => MENU_OPENED
+        .Collapsed | .Expanded => EXPANDED
+        .Described => FULL_DESCRIPTION
+        .Enabled => IS_ENABLED
+        .Invalid => IS_VALID
+        .Moved => NUMBER
+        .Checked => if is_button(t.role) && can_expand(t) { EXPANDED } else { TOGGLED }
+        .Named => if w.is_text(c.thing) { return } else { NAME }
+        .Chosen | .Written => VALUE
+        .Active | .Busy | .LiveBegins | .Picked | .Reached | .Rows | .Selected => return
+    }
+    out.push(Post { item: .Thing(c.thing), event, is_long: event == VALUE && t.role.is_text_field() && !(t.tag is .Input | .Textarea) })
+}
+
+/// The closest part of the window with a text of its own in which people can find their way: the thing itself, one around it, or
+/// the page.
+fn Window.with_text(w: Window, at: u32) -> Item {
+    let up = at
+    while up != view.NOWHERE && !w.can(.Thing(up), HAS_TEXT) { up = w.live.parent(up) }
+    item_at(up)
+}
+
+/// Who tells that something else is selected: the text with the cursor, and the field around it or the page.
+fn Window.around_cursor(w: Window, cursor: access.texts.Spot) -> Vec<Item> {
+    let at = w.texts(.Name).innermost(cursor).thing
+    let out: Vec<Item> = []
+    if w.can(.Thing(at), HAS_TEXT) && w.found(at) == at { out.push(.Thing(at)) }
+    add_once(mut out, if w.live.field_around(at) is .Some(field) { Item.Thing(field) } else { .Page })
+    out
+}
+
+/// More than this is told as one change of the whole list.
+priv const MANY: u64 = 20
+
+/// What was chosen and what isn't any more, list by list. If there is only one chosen item in a list now, that says it all.
+priv fn Window.say_picked(w: Window, picked: [u32], mut out: Vec<Post>) {
+    let lists: Vec<u32> = []
+    for at in picked { add_once(mut lists, w.chosen_in(at) ?? at) }
+    for list in lists {
+        let mine = [at for at in picked if (w.chosen_in(at) ?? at) == list]
+        let now = [at for at in w.live.children(list) if is_selected(w.live.thing(at))]
+        let holds = w.live.thing(list).role.holds_choices()
+        if holds && now.len() != 1 && mine.len() > MANY { out.push(Post { item: .Thing(list), event: SELECTION_CHANGED }); continue }
+        if holds && now.len() == 1 {
+            let one = Item.Thing(now[0])
+            out.append_copy([Post { item: one, event: SELECTED }, Post { item: one, event: IS_SELECTED }])
+        }
+        let is_one = holds && now.len() == 1
+        let added = if w.live.thing(list).state.allows_several { ADDED_TO_SELECTION } else { SELECTED }
+        for (is_on, event) in [(true, added), (false, REMOVED_FROM_SELECTION)] {
+            for at in mine {
+                if is_selected(w.live.thing(at)) != is_on || is_one && is_on { continue }
+                if !is_one { out.push(Post { item: .Thing(at), event }) }
+                out.push(Post { item: .Thing(at), event: IS_SELECTED })
+            }
+        }
+    }
+}

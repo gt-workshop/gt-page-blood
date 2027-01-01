@@ -72,21 +72,14 @@ The folder has a Git commit for Blood's own version and for each patch that went
 
 ## Screen readers on Windows and Linux
 
-The Mac has somebody who answers them, `packages/access/native/mac`, and so has Linux, `packages/access/native/linux`. On Windows a screen reader finds a window with nothing in it. This is what it would need. None of it is a patch of `ui`.
+They need no patch. `ui` has answers of its own for both, but it knows about a dozen kinds of things and no texts with lines, so ours come first.
 
-What a window has for a screen reader is known on every system: `access`, `access.live`, `access.texts`, `access.seen` and `access.doc` know what each thing is, what it is called and holds, where its lines, words and letters are, what is selected, and what has changed since the last time. `access.mac` says that in the words of the Mac, and `access.native` passes it on. So each system needs a package like `access.mac`, and the functions of `access/native/other/access.c`. They ask `gt_access_asked` for one thing at a time, and get JSON. What somebody wants to be done comes out of `Link.wishes`, and the loop of the window already does it.
+What a window has for a screen reader is known on every system: `access`, `access.live`, `access.texts`, `access.seen` and `access.doc` know what each thing is, what it is called and holds, where its lines, words and letters are, what is selected, and what has changed since the last time. `access.mac`, `access.windows` and `access.linux` say that in the words in which Chrome does on each system, and `access.native` passes it on. What somebody wants to be done comes out of `Link.wishes`.
 
-**Windows** asks through UI Automation.
-
-- `ui` has a provider (`win/uia_win.c`). It knows 14 roles, which become 12 control types, with a name, a help text, a value, and whether they are on, switched off or have the focus. Headings are texts without a level, and there are no links, menus, tabs, trees, tables, sliders, landmarks, nor anything that opens, and no text with lines.
-- Ours can answer first: `blood_win_hwnd_for_host(host)` gives the window, and whoever subclasses it gets `WM_GETOBJECT` before `ui` does. Nobody has asked before that message comes. Providers that say `ProviderOptions_UseComThreading`, as those of `ui` do, are called on the thread of the window, where the box can be opened.
-- Each thing is an `IRawElementProviderSimple` and an `IRawElementProviderFragment`, and the page is an `IRawElementProviderFragmentRoot`. What they can do are the patterns Invoke, Toggle, Value, RangeValue, ExpandCollapse, Selection, SelectionItem, Grid, GridItem, Table, TableItem and ScrollItem.
-- Fields and the document need `ITextProvider2` and `ITextRangeProvider`, with the units letter, word, line, paragraph and document. `access.texts` has all of these.
-- The events are those for the focus, for properties, for the structure, `Text_TextChanged`, `Text_TextSelectionChanged`, `LiveRegionChanged`, and `UiaRaiseNotificationEvent` for what is announced.
-- What Chrome gives for each element there is in its `ui/accessibility/platform/ax_platform_node_win.cc`, and in `ax_platform_node_textrangeprovider_win.cc` for texts.
+**Windows** asks through UI Automation. `packages/access/native/windows/access.c` puts itself in front of the window's own function, and so gets `WM_GETOBJECT` before `ui` does (`win/uia_win.c`). Nobody has asked before that message comes, and only then it opens `uiautomationcore.dll`. Everything else is asked on the thread of the window too, where the box can be opened. It knows no answer itself: each question has a number in `access.windows.Ask`, and the system's own numbers for values and abilities go through as they are. NVDA takes the app for a web page, because it says that it is Chrome. In a few places it says more than Chrome does or something else, so that NVDA reads out what it reads in the original, where it has other ways to ask. Each of these has a comment.
 
 **Linux** asks through AT-SPI, on a D-Bus of its own. `packages/access/linux` answers in the words in which Chrome does there, and reads and writes the messages itself. `packages/access/native/linux` joins that bus once the desktop says that somebody needs it, and carries them. What `ui` has for this (`linux/a11y_linux.c`) stays switched off with `UI_LINUX_A11Y_ENABLED`: it sends a few signals in a form that nobody reads, and has no objects that somebody could ask.
 
-Windows can be checked as the Mac is: the program asks its own window for everything, and that is compared with what Chrome gives for the same page on that system. `packages/access/native/trial` does it on the Mac.
+The answers for Windows are checked as those for a Mac are: `node packages/access/native/test/windows.mjs` shows made-up pages in Chrome and in a window of ours, asks both, and compares what they say. GitHub does that with each check of the app.
 
 Blood and `ui` are under the [MIT license](https://github.com/anomalyco/blood/blob/main/LICENSE).
