@@ -1,0 +1,135 @@
+/// Writing classes, whose fields and constructors can do more in TypeScript.
+namespace script.types
+
+/// What has to change in a class.
+priv struct ClassChanges {
+    /// Fields that are only there for their types: the numbers of their first tokens, and of the ones after them
+    fields: Vec<(u64, u64)> = []
+    /// What the constructor does for parameters that are properties as well, such as `this.a = a`
+    setup: str = ""
+    /// The token after which it does that
+    setup_at: Option<u64> = .None
+}
+
+priv fn write_class(mut w: Writer) -> () fails { Error } {
+    let changes = class_changes(w)?
+    let group = w.tokens[w.at].group
+    copy(mut w)?
+    while !is_mark(w, w.at, .BraceL, group)? { write_next(mut w)? }
+    copy(mut w)?
+    let removed: u64 = 0
+    while !is_mark(w, w.at, .BraceR, group)? {
+        if removed < changes.fields.len() && w.at >= changes.fields[removed].0 {
+            let end = changes.fields[removed].1
+            if w.at < end { leave_out(mut w)? }
+            remove_up_to(mut w, end)?
+            removed += 1
+            continue
+        }
+        if changes.setup_at == .Some(w.at) {
+            copy(mut w)?
+            if !changes.setup.is_empty() { w.out.push(";${changes.setup};") }
+        }
+        write_next(mut w)?
+    }
+    copy(mut w)?
+}
+
+/// Looks through the class that starts with the current token.
+priv fn class_changes(w: Writer) -> ClassChanges fails { Error } {
+    let group = w.tokens[w.at].group
+    let changes = ClassChanges {}
+    let i = w.at + 1
+    while !is_mark(w, i, .BraceL, group)? { i += 1 }
+    i += 1
+    while !is_mark(w, i, .BraceR, group)? { i = look_at_member(w, i, group, mut changes)? }
+    changes
+}
+
+/// Looks at a member of the class `group`, or at a part of one, and gives the number of the token after it.
+priv fn look_at_member(w: Writer, first: u64, group: u32, mut changes: ClassChanges) -> u64 fails { Error } {
+    let t = token_at(w, first)?
+    if starts_constructor(w, first) { return look_at_constructor(w, first, mut changes)? }
+    if t.kind == .Semicolon || t.is_type { return first + 1 }
+    let i = first
+    let (is_static, is_private, is_declared) = (false, false, false)
+    while is_before_name(token_at(w, i)?.kind) {
+        match w.tokens[i].kind {
+            .Static => is_static = true
+            .Hash => is_private = true
+            .Declare | .Abstract => is_declared = true
+            _ => {}
+        }
+        i += 1
+    }
+    if is_private || is_static && kind_at(w, i) == .BraceL { return next_member(w, i, group)? }
+    if starts_constructor(w, i) { return look_at_constructor(w, i, mut changes)? }
+    i = after_key(w, i)?
+    if kind_at(w, i) is .Less | .ParenL { return next_member(w, i, group)? }
+    while token_at(w, i)?.is_type { i += 1 }
+    if kind_at(w, i) == .Equals {
+        let .Some(end) = w.tokens[i].until else { fail .Wrong }
+        return end
+    }
+    if is_declared { changes.fields.push((first, i)) }
+    i
+}
+priv fn starts_constructor(w: Writer, i: u64) -> bool { word_at(w, i) == .Constructor && !is_type_at(w, i) }
+
+/// Whether a token can stand in front of the name of a member or a parameter.
+priv fn is_before_name(kind: Kind) -> bool {
+    match kind {
+        .Async | .Get | .Set | .Plus | .Minus | .Star | .Hash | .Static | .Modifier | .Abstract | .Declare => true
+        _ => false
+    }
+}
+/// The number of the token after the name `i` of a member, which can be in brackets.
+priv fn after_key(w: Writer, i: u64) -> u64 fails { Error } {
+    if kind_at(w, i) != .BracketL { return i + 1 }
+    let group = w.tokens[i].group
+    if group == 0 { fail .Wrong }
+    let end = i
+    while !is_mark(w, end, .BracketR, group)? { end += 1 }
+    end + 1
+}
+/// Where the next member starts after the token `i`, with the words in front of its name.
+priv fn next_member(w: Writer, i: u64, group: u32) -> u64 fails { Error } {
+    let next = i + 1
+    while token_at(w, next)?.group != group { next += 1 }
+    while is_before_name(w.tokens[next - 1].kind) { next -= 1 }
+    next
+}
+
+/// Looks at a constructor from its name `first` on. The values of its parameters come after the call of `super`, or
+/// at the start.
+priv fn look_at_constructor(w: Writer, first: u64, mut changes: ClassChanges) -> u64 fails { Error } {
+    let i = first + 1
+    let group = token_at(w, i)?.group
+    if group == 0 { fail .Wrong }
+    let setup: Vec<str> = []
+    while !is_mark(w, i, .ParenR, group)? {
+        let was_before = w.tokens[i].group == group
+        i += 1
+        if !was_before || !is_before_name(token_at(w, i)?.kind) { continue }
+        while is_before_name(token_at(w, i)?.kind) { i += 1 }
+        if w.tokens[i].kind != .Name { fail .Wrong }
+        let name = text_at(w, i)
+        setup.push("this.$name = $name")
+    }
+    i = after_types_at(w, i)
+    changes.setup = std.text.join(setup, ";")
+    changes.setup_at = .Some(i)
+    let has_super = false
+    while !is_mark(w, i, .BraceR, group)? {
+        if !has_super && kind_at(w, i) == .Super && kind_at(w, i + 1) == .ParenL {
+            i += 1
+            let call = w.tokens[i].group
+            if call == 0 { fail .Wrong }
+            while !is_mark(w, i, .ParenR, call)? { i += 1 }
+            changes.setup_at = .Some(i)
+            has_super = true
+        }
+        i += 1
+    }
+    i + 1
+}
