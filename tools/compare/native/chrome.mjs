@@ -14,10 +14,11 @@ const require = createRequire(
 const { chromium } = require('playwright-core');
 /**
  * The browser that nobody sees. The small one has letters of its own everywhere but on a Mac. The full one asks the system how
- * they look, as the app's does.
+ * they look, as the app's does. `COMPARE_CHROME` is the path of another one, such as one with the version that the app has.
  */
 const BROWSER = HERE === 'mac' ? 'chromium-headless-shell' : 'chromium';
 const pathOfBrowser = () =>
+  process.env.COMPARE_CHROME ||
   require('playwright-core/lib/coreBundle')
     .registry.registry.findExecutable(BROWSER)
     .executablePath();
@@ -62,10 +63,8 @@ export async function openBrowser(scale = 2, hasBars = false) {
   const browser = await chromium.launch({
     headless: true,
     channel: BROWSER,
-    ...(hasBars && {
-      executablePath: withBars(pathOfBrowser()),
-      ignoreDefaultArgs: ['--hide-scrollbars'],
-    }),
+    executablePath: hasBars ? withBars(pathOfBrowser()) : pathOfBrowser(),
+    ...(hasBars && { ignoreDefaultArgs: ['--hide-scrollbars'] }),
     args: [
       '--disable-partial-raster',
       `--force-device-scale-factor=${scale}`,
