@@ -1,0 +1,252 @@
+/// The colors of pictures that were made for another screen. Their files have a profile that says which ones are meant, as
+/// the International Color Consortium describes it. A window shows them as a screen of the common kind does, which is sRGB.
+namespace paint.native.photos
+
+/// Three numbers that belong together: how much red, green and blue light there is, or how much of it an eye sees in each
+/// of its three ways.
+@derive(Copy)
+struct Light { a: f64, b: f64, c: f64 }
+/// What each of three numbers gives to three others.
+struct Mix { a: Light, b: Light, c: Light }
+fn Light.of(a: f64, b: f64, c: f64) -> Light { Light { a, b, c } }
+priv fn Light.times(l: Light, o: Light) -> f64 { l.a * o.a + l.b * o.b + l.c * o.c }
+priv fn Mix.of(m: Mix, l: Light) -> Light { Light { a: m.a.times(l), b: m.b.times(l), c: m.c.times(l) } }
+
+/// What an eye sees of the colors of a common screen, and the other way round.
+priv const SEEN: Mix = Mix {
+    a: Light { a: 0.436065674, b: 0.385147095, c: 0.143066406 }
+    b: Light { a: 0.222488403, b: 0.716873169, c: 0.060607910 }
+    c: Light { a: 0.013916016, b: 0.097076416, c: 0.714096069 }
+}
+priv const SHOWN: Mix = Mix {
+    a: Light { a: 3.1341122, b: -1.6173925, c: -0.4906334 }
+    b: Light { a: -0.9787873, b: 1.9162796, c: 0.0334547 }
+    c: Light { a: 0.0719830, b: -0.2289858, c: 1.4053851 }
+}
+
+/// Which colors the numbers in a picture mean.
+struct Profile {
+    /// What each of the 256 values of red, green and blue becomes when the file is read, so that the usual curve of light
+    /// fits them. Empty when nothing has to change.
+    read: Vec<Vec<f64>>
+    /// How much light each value stands for then, up to 1.
+    light: Vec<f64>
+    /// What an eye sees of that.
+    seen: Mix
+}
+/// The profile of a picture, if it has one that changes something.
+fn profile_of(file: [u8], is_gray: bool) -> Option<Profile> { followed(read_profile(file_of_profile(file)?, is_gray)?, is_gray) }
+
+/// How Chrome follows a profile. The graphics processor can only do that with one formula for all three curves. With others
+/// Chrome brings the values to the usual curve first, and leaves the rest to the processor.
+priv fn followed(move p: Written, is_gray: bool) -> Option<Profile> {
+    if p.is_common(is_gray) { return .None }
+    let is_one = !p.curves.any({ c => c.is_table }) && p.curves.all({ c => c.light == p.curves[0].light })
+    let light = if is_one { p.curves[0].light.clone() } else { [light_of(i.to_f64() / 255.0) for i in 0..256u64] }
+    let read: Vec<Vec<f64>> = if is_one || p.curves.all({ c => c.is_usual() }) { [] } else {
+        [[value_of(l) * 255.0 for l in c.light] for c in p.curves]
+    }
+    .Some(Profile { read, light, seen: p.seen })
+}
+
+/// Brings the values of a picture that was just read to the usual curve, and does what [[blend]] does in the same step.
+fn Profile.level(p: Profile, mut picture: image.Image) -> bool {
+    let has_alpha = false
+    for i in 0..picture.pixels.len() / 4 {
+        let a = picture.pixels[i * 4 + 3]
+        if a != 255 { has_alpha = true }
+        for c in 0..3u64 {
+            let value = p.read[c][picture.pixels[i * 4 + c].to_u64()]
+            picture.pixels[i * 4 + c] = (value * a.to_f64() / 255.0).round().to_u8()
+        }
+    }
+    has_alpha
+}
+/// Gives the pixels the colors of the window. They count as much as is seen of them, and one that is brighter than any color of
+/// a window even more, as in Chrome.
+fn Profile.paint(p: Profile, mut picture: image.Image) {
+    // So many steps that each of them is less than one of the 256 values.
+    let values: Vec<f64> = [value_of(i.to_f64() / STEPS) * 255.0 for i in 0..STEPS.to_u64() + 1]
+    let i: u64 = 0
+    while i < picture.pixels.len() {
+        let all: view Vec<u8> = picture.pixels
+        let a = all[i + 3].to_f64() / 255.0
+        if a > 0.0 {
+            let of_eye = p.seen.of(Light { a: p.light_at(all[i], a), b: p.light_at(all[i + 1], a), c: p.light_at(all[i + 2], a) })
+            let light = SHOWN.of(of_eye)
+            let all = [light.a, light.b, light.c]
+            for c in 0..3u64 {
+                let one = all[c]
+                let value = if a < 1.0 && one > 1.0 { std.num.min(value_of(one) * a, 1.0) * 255.0 } else { values[step(one)] * a }
+                picture.pixels[i + c] = value.round().to_u8()
+            }
+        }
+        i += 4
+    }
+}
+priv const STEPS: f64 = 16384.0
+priv fn step(light: f64) -> u64 { (std.num.clamp(light, 0.0, 1.0) * STEPS).round().to_u64() }
+/// How much light a value stands for of which only `a` is seen.
+priv fn Profile.light_at(p: Profile, value: u8, a: f64) -> f64 {
+    if a == 1.0 { return p.light[value.to_u64()] }
+    let at = std.num.min(value.to_f64() / a, 255.0)
+    let first = std.num.min(at.to_u64(), 254)
+    p.light[first] + (p.light[first + 1] - p.light[first]) * (at - first.to_f64())
+}
+
+/// What the file of a profile says: its curves for red, green and blue, and what an eye sees of each.
+priv struct Written { curves: Vec<Curve>, seen: Mix }
+/// How much light each of the 256 values stands for, up to 1, and whether the file has a table of that instead of a formula.
+priv struct Curve { light: Vec<f64>, is_table: bool }
+
+/// Whether the colors look the same on a common screen. Skia doesn't change pictures whose profile is this close to it.
+priv fn Written.is_common(p: Written, is_gray: bool) -> bool {
+    for i in 0..256u64 {
+        let (r, g, b) = if is_gray { (i, i, i) } else { (i, (i * 85 + 17) % 256, (i * 171 + 99) % 256) }
+        let own = p.seen.of(Light { a: p.curves[0].light[r], b: p.curves[1].light[g], c: p.curves[2].light[b] })
+        let usual = SEEN.of(Light { a: light_of(r.to_f64() / 255.0), b: light_of(g.to_f64() / 255.0), c: light_of(b.to_f64() / 255.0) })
+        if !(is_near(own.a, usual.a) && is_near(own.b, usual.b) && is_near(own.c, usual.c)) { return false }
+    }
+    true
+}
+priv fn is_near(a: f64, b: f64) -> bool { ((a * 255.0).round() - (b * 255.0).round()).abs() <= 1.0 }
+/// Whether a curve is so close to the usual one that nobody sees a difference.
+priv fn Curve.is_usual(c: Curve) -> bool {
+    for i in 0..256u64 { if (i.to_f64() / 255.0 - value_of(c.light[i])).abs() >= 1.0 / 512.0 { return false } }
+    true
+}
+/// How much light a value stands for on a common screen, and which value stands for so much light.
+priv fn light_of(v: f64) -> f64 { if v <= 0.04045 { v / 12.92 } else { std.f64.pow((v + 0.055) / 1.055, 2.4) } }
+priv fn value_of(light: f64) -> f64 { if light <= 0.0031308 { light * 12.92 } else { 1.055 * std.f64.pow(light, 1.0 / 2.4) - 0.055 } }
+
+// The file of a profile.
+
+/// PNGs make it smaller, and JPEGs have it in pieces.
+priv fn file_of_profile(file: [u8]) -> Option<Vec<u8>> {
+    let parts = parts_of(file)
+    for p in parts {
+        let part: [u8] = file[p.from..p.to]
+        if p.kind == letters("ICCP") {
+            let out: Vec<u8> = []
+            out.push_bytes(part)
+            return .Some(move out)
+        }
+        if p.kind == letters("iCCP") {
+            let start = std.bytes.find_byte_opt(part, 0)? + 2
+            if start > part.len() { return .None }
+            return (try std.compress.deflate.inflate_zlib(part[start..part.len()], .{})).ok()
+        }
+    }
+    joined(file, parts)
+}
+/// Each piece in a JPEG says its number, and how many there are. None can be missing or there twice. What comes after the
+/// last one doesn't count.
+priv fn joined(file: [u8], parts: Vec<Part>) -> Option<Vec<u8>> {
+    let pieces: Vec<Option<Part>> = []
+    let left: u64 = 0
+    for p in parts {
+        let part: [u8] = file[p.from..p.to]
+        if p.kind != 0xe2 || part.len() <= 14 || !std.bytes.starts_with(part, std.bytes.of_str("ICC_PROFILE\0")) { continue }
+        let (number, count) = (part[12].to_u64(), part[13].to_u64())
+        if pieces.is_empty() {
+            pieces = [.None for _ in 0..count]
+            left = count
+        }
+        if number == 0 || number > count || count != pieces.len() || pieces[number - 1] is .Some(_) { return .None }
+        pieces[number - 1] = .Some(Part { from: p.from + 14, ..p })
+        left -= 1
+        if left == 0 { break }
+    }
+    if pieces.is_empty() { return .None }
+    let out: Vec<u8> = []
+    for piece in pieces {
+        let p = piece?
+        out.push_bytes(file[p.from..p.to])
+    }
+    .Some(move out)
+}
+
+/// What a profile has under a name.
+priv fn part_of(profile: [u8], name: str) -> Option<[u8]> {
+    let r = std.bytes.Reader.new(profile)
+    r.seek(128)?
+    for _ in 0..r.u32_be()? {
+        let kind = r.u32_be()?
+        let from = r.u32_be()?.to_u64()
+        let to = from + r.u32_be()?.to_u64()
+        if kind == letters(name) { return if to <= profile.len() { .Some(profile[from..to]) } else { .None } }
+    }
+    .None
+}
+/// Reads a profile for pictures with three colors, or with gray only. Chrome doesn't follow those for printers either.
+priv fn read_profile(profile: [u8], is_gray: bool) -> Option<Written> {
+    if profile.len() < 132 { return .None }
+    let space = std.bytes.load_u32_be(profile, 16)
+    if space == letters("GRAY") && is_gray {
+        let gray = curve_of(part_of(profile, "kTRC")?)?
+        let seen = Mix { a: Light.of(0.9642, 0.0, 0.0), b: Light.of(0.0, 1.0, 0.0), c: Light.of(0.0, 0.0, 0.8249) }
+        return .Some(Written { curves: [gray.clone(), gray.clone(), move gray], seen })
+    }
+    if space != letters("RGB ") { return .None }
+    let (r, g, b) = (seen_of(part_of(profile, "rXYZ")?)?, seen_of(part_of(profile, "gXYZ")?)?, seen_of(part_of(profile, "bXYZ")?)?)
+    .Some(Written {
+        curves: [curve_of(part_of(profile, "rTRC")?)?, curve_of(part_of(profile, "gTRC")?)?, curve_of(part_of(profile, "bTRC")?)?]
+        seen: Mix { a: Light.of(r.a, g.a, b.a), b: Light.of(r.b, g.b, b.b), c: Light.of(r.c, g.c, b.c) }
+    })
+}
+priv fn seen_of(part: [u8]) -> Option<Light> {
+    let r = std.bytes.Reader.new(part)
+    r.skip(8)?
+    .Some(Light { a: fixed(mut r)?, b: fixed(mut r)?, c: fixed(mut r)? })
+}
+/// A number whose second half is behind the point.
+priv fn fixed(mut r: std.bytes.Reader) -> Option<f64> { .Some(r.i32_be()?.to_f64() / 65536.0) }
+
+/// Curves are formulas, tables, or only powers.
+priv fn curve_of(part: [u8]) -> Option<Curve> {
+    let r = std.bytes.Reader.new(part)
+    let kind = r.u32_be()?
+    r.skip(4)?
+    if kind == letters("para") { return curve_by_formula(mut r) }
+    if kind != letters("curv") { return .None }
+    let count = r.u32_be()?.to_u64()
+    if count < 2 {
+        let power = if count == 0 { 1.0 } else { r.u16_be()?.to_f64() / 256.0 }
+        return .Some(Curve { light: [std.f64.pow(i.to_f64() / 255.0, power) for i in 0..256u64], is_table: false })
+    }
+    let table = r.take(count * 2)?
+    let out: Vec<f64> = []
+    for i in 0..256u64 {
+        let at = i.to_f64() / 255.0 * (count - 1).to_f64()
+        let first = std.num.min(at.to_u64(), count - 2)
+        let (a, b) = (std.bytes.load_u16_be(table, first * 2).to_f64(), std.bytes.load_u16_be(table, first * 2 + 2).to_f64())
+        out.push((a + (b - a) * (at - first.to_f64())) / 65535.0)
+    }
+    .Some(Curve { light: out, is_table: true })
+}
+/// Every formula is a power of `a` times the value and `b`. Most have a straight line for the values before `start`.
+priv fn curve_by_formula(mut r: std.bytes.Reader) -> Option<Curve> {
+    let form = r.u16_be()?
+    r.skip(2)?
+    let power = fixed(mut r)?
+    let (a, b): (f64, f64) = if form == 0 { (1.0, 0.0) } else { (fixed(mut r)?, fixed(mut r)?) }
+    let (start, slope, over, under): (f64, f64, f64, f64) = match form {
+        0 | 1 => (-b / a, 0.0, 0.0, 0.0)
+        2 => {
+            let more = fixed(mut r)?
+            (-b / a, 0.0, more, more)
+        }
+        3 | 4 => {
+            let (slope, start) = (fixed(mut r)?, fixed(mut r)?)
+            if form == 3 { (start, slope, 0.0, 0.0) } else { (start, slope, fixed(mut r)?, fixed(mut r)?) }
+        }
+        _ => return .None
+    }
+    let out: Vec<f64> = []
+    for i in 0..256u64 {
+        let v = i.to_f64() / 255.0
+        let light = if v >= start { std.f64.pow(std.num.max(a * v + b, 0.0), power) + over } else { slope * v + under }
+        out.push(std.num.clamp(light, 0.0, 1.0))
+    }
+    .Some(Curve { light: out, is_table: false })
+}

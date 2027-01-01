@@ -157,6 +157,10 @@ export const scenes = [
         ],
       }),
     },
+    native: {
+      differs:
+        'Chrome only pretends to have a sharp screen here, and then makes its blurred sign for a broken image larger',
+    },
   },
   {
     name: 'an image is copied and pasted',

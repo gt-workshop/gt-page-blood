@@ -17,7 +17,7 @@ export class Mouse {
     await devtools.send('Input.setInterceptDrags', { enabled: true });
     return new Mouse(page, devtools);
   }
-  async send(type, event, button = 'left') {
+  async send(type, event) {
     const modifiers = modifiersOf(event.held);
     const at = { x: event.x, y: event.y, modifiers };
     if (this.dragged) {
@@ -28,12 +28,12 @@ export class Mouse {
       });
       return;
     }
-    const buttons = type === 'mouseReleased' ? 0 : button === 'right' ? 2 : 1;
+    const buttons = type === 'mouseReleased' ? 0 : 1;
     await this.devtools.send('Input.dispatchMouseEvent', {
       ...{
         type,
         ...at,
-        button,
+        button: 'left',
         buttons,
         timestamp: this.time + event.time / 1000,
       },
@@ -43,10 +43,7 @@ export class Mouse {
   async play(event) {
     if (event.type === 'down') await this.send('mousePressed', event);
     else if (event.type === 'move') await this.move(event);
-    else if (event.type === 'menu') {
-      await this.send('mousePressed', event, 'right');
-      await this.send('mouseReleased', event, 'right');
-    } else {
+    else {
       await this.send(this.dragged ? 'drop' : 'mouseReleased', event);
       this.dragged = undefined;
     }
@@ -80,15 +77,16 @@ export class Mouse {
   }
 }
 
-/** What somebody does next with the mouse: each event, without its point for those that are at a new one. */
+/**
+ * What somebody does next with the mouse: each event, without its point for those that are at a new one. The right button
+ * isn't among it, because GT Page has a menu of its own and keeps it from Chrome.
+ */
 export function randomGesture(c, points) {
   const held = c.pick([[], [], [], [], ['shift'], ['meta']]);
   const [from, to, between] = points;
   const at = ([x, y]) => ({ x, y });
   const events = [];
   let time = 0;
-  if (c.is(0.15))
-    return [{ type: 'menu', ...at(from), clicks: 1, held: [], time }];
   const clicks = c.pick([1, 1, 1, 2, 2, 3]);
   for (let i = 1; i <= clicks; i++) {
     events.push({ type: 'down', ...at(from), clicks: i, held, time });
