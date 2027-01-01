@@ -1,8 +1,8 @@
-// Compares commands with prosemirror-commands and prosemirror-schema-list, and the names of keys with
-// prosemirror-keymap.
+// Compares commands with prosemirror-commands, prosemirror-schema-list and those of the app, and the names of keys
+// with prosemirror-keymap.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { commands, lists, loadKeymap, schema, state } from './original.mjs';
+import { commands, fontSize, lists, loadKeymap, schema, state } from './original.mjs';
 import { builds, runs } from './ours.mjs';
 import { randomDocument, randomMark, randomNode, randomPosition } from './random.mjs';
 import { Editors, randomEdit, randomSelection } from './state.mjs';
@@ -29,6 +29,17 @@ const key = (names, edge = 'AtStart') => (c, e) => {
   const name = c.pick(names);
   const own = (s, p, at, doc) => doc.State_run(s, p, doc.baseCommand(name, 'Mac'), at);
   return atEdge(commands.macBaseKeymap[name], edge, own)(c, e);
+};
+
+/** What the page says about the size of text, in pixels, and nothing for some. */
+const pixels = (pos) => [16, 24, undefined, 18.7][pos % 4];
+globalThis.Element ??= class {};
+globalThis.getComputedStyle ??= ({ pixels }) => ({ fontSize: `${pixels}px` });
+const nodeDOM = (pos) => pixels(pos) && Object.assign(new Element(), { pixels: pixels(pos) });
+/** The same for ours, in whole points. */
+const usual = (e) => (pos) => {
+  const size = pixels(e.ours.units(e.ownState.doc, pos));
+  return size && Math.round(Number(((size * 72) / 96).toFixed(2)));
 };
 
 /** Gives the command of the original, and ours. */
@@ -65,6 +76,25 @@ const COMMANDS = {
   splitListItem: list('splitListItem'),
   liftListItem: list('liftListItem'),
   sinkListItem: list('sinkListItem'),
+  fontSize(c, e) {
+    const change = c.pick(['increase', 'decrease', 'increase', 10, 12.345, 400, 401]);
+    const own = { increase: 'Increase', decrease: 'Decrease' }[change] ?? { $: 'Points', _0: change };
+    const shown = fontSize.selectedFontSize({ state: e.state, nodeDOM });
+    const size = e.doc.State_fontSize(e.ownState, e.p, usual(e));
+    assert.deepEqual(size, { undefined: 'None', '': 'Several' }[shown] ?? { $: 'Points', _0: shown });
+    return [
+      (s, dispatch) => fontSize.changeFontSize(change)(s, dispatch, { nodeDOM }),
+      (s, p, doc) => doc.State_changeFontSize(s, p, own, usual(e)),
+    ];
+  },
+  enterWithSize() {
+    const own = (s, p, doc) => {
+      const tr = doc.State_enter(s, p);
+      if (tr) doc.State_keepFontSize(s, p, tr);
+      return tr;
+    };
+    return [fontSize.keepFontSizeOnEnter(commands.macBaseKeymap.Enter), own];
+  },
   enter: key(['Enter']),
   backspace: key(['Backspace', 'Mod-Backspace', 'Shift-Backspace', 'Ctrl-h', 'Alt-Backspace']),
   delete: key(['Delete', 'Mod-Delete', 'Ctrl-d', 'Ctrl-Alt-Backspace', 'Alt-Delete', 'Alt-d'], 'AtEnd'),
