@@ -1,6 +1,7 @@
 // Plays one scene in one version of the app and brings back what there was to see.
 import { readFileSync } from 'node:fs';
-import { Host } from './app/host.mjs';
+import { GitHub } from './app/github.mjs';
+import { Host, isForHost } from './app/host.mjs';
 import { capture } from './capture.mjs';
 import { configure, Google } from './google.mjs';
 import { isFrom, Outside } from './outside.mjs';
@@ -76,9 +77,10 @@ export async function play(scene, side, { browser, clipboard, without }) {
     const traffic = new Traffic(page, devtools);
     await traffic.start();
     const google = scene.google && new Google(scene.google);
+    const github = scene.github && new GitHub(scene.github);
     const outside = new Outside({
       page,
-      sites: { ...google?.sites, ...scene.sites },
+      sites: { ...google?.sites, ...github?.sites, ...scene.sites },
       origin,
       traffic,
       configure: google && configure,
@@ -91,7 +93,13 @@ export async function play(scene, side, { browser, clipboard, without }) {
     if (scene.slow) outside.hold('scripts');
     await outside.open(context, host);
     await context.addInitScript(still, { start: START, seed: 1, without });
-    if (host) await context.addInitScript(bridge, scene.app);
+    if (host) {
+      await context.addInitScript(bridge, scene.app);
+      // A page that goes away takes its sessions along, as in apps/desktop/src/main.ts.
+      page.on('framenavigated', (frame) => {
+        if (frame === page.mainFrame()) host.app.disconnect();
+      });
+    }
     await devtools.send('Emulation.setUserAgentOverride', system);
     await devtools.send('Animation.enable');
     // ./page/still.mjs moves animations on when time passes.
@@ -145,7 +153,7 @@ export async function play(scene, side, { browser, clipboard, without }) {
       throw new Error(`${origin} answered with status ${answer.status()}`);
     await time.pass(scene.opening ?? 1000);
     if (scene.play)
-      await scene.play({ ...actor, google, host, capture: shoot });
+      await scene.play({ ...actor, google, github, host, capture: shoot });
     else await shoot();
   } catch (error) {
     failure = error;
@@ -185,6 +193,8 @@ async function prepare({ page, devtools, origin, scene }) {
 
 function listen({ page, context, log, downloads }) {
   page.on('console', (message) => {
+    const from = URL.parse(message.location().url);
+    if (from && isForHost(from)) return;
     if (['error', 'warning', 'assert'].includes(message.type()))
       log.push(`console ${message.type()}: ${message.text()}`);
   });
