@@ -56,10 +56,10 @@ export class Mouse {
     if (this.dragged) return this.send('dragOver', event);
     const said = new Promise((done) => (this.onDrag = done));
     await this.page.evaluate(() => {
-      window.drag = 'none';
+      globalThis.drag = 'none';
       const look = (event) =>
         setTimeout(
-          () => (window.drag = event.defaultPrevented ? 'refused' : 'started')
+          () => (globalThis.drag = event.defaultPrevented ? 'refused' : 'started')
         );
       addEventListener('dragstart', look, { capture: true, once: true });
       globalThis.endLook = () =>
@@ -69,7 +69,7 @@ export class Mouse {
     const drag = await this.page.evaluate(
       () =>
         new Promise((done) =>
-          setTimeout(() => (globalThis.endLook(), done(window.drag)), 10)
+          setTimeout(() => (globalThis.endLook(), done(globalThis.drag)), 10)
         )
     );
     if (drag !== 'started') return;
