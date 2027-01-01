@@ -1,0 +1,179 @@
+namespace page.files
+
+/// Three documents, of which the last is empty. The list begins with the one that was saved last.
+priv fn three() -> Vec<library.Document> {
+    let a = page.page_with("a", "Ann", [("paragraph", "One")])
+    let b = page.page_with("b", "", [("heading", "Bo"), ("paragraph", "Two")])
+    let c = page.page_with("c", "", [])
+    a.updated_at = 3.0
+    b.updated_at = 2.0
+    c.updated_at = 1.0
+    [a, b, c]
+}
+
+test "there are documents to begin with" {
+    provide { page.Desk, library.Store.Brief([]) } {
+        let p = page.open_page(1280.0)
+        assert p.s.files.entries.len() > 1 && p.s.files.active == p.s.files.entries[0].document.id
+        // They are saved, so that next time they are the same.
+        let again = page.open_page(1280.0)
+        assert again.names() == p.names() && again.s.files.active == p.s.files.active
+    }
+}
+
+test "the list shows each document with what it is called" {
+    provide { page.Desk, library.Store.Brief(three()) } {
+        let p = page.open_page(1280.0)
+        assert p.names() == "Ann Bo Untitled" && p.reads("ellipsis") == "Ann | Documents | Ann | Bo | Untitled"
+        assert p.html().contains("aria-label=\"Ann · GT Page document\" aria-current=\"page\"")
+        assert p.press("Bo · GT Page document") && p.s.files.active == "b"
+        assert page.open_page(1280.0).s.files.active == "b"
+    }
+}
+
+test "an empty document is deleted once, however fast someone clicks" {
+    provide { page.Desk, library.Store.Brief(three()) } {
+        let p = page.open_page(1280.0)
+        p.is_slow = true
+        assert p.press("Delete empty document") && p.press("Delete empty document")
+        assert p.work.len() == 1 && p.s.files.dialog is .None
+        p.wait()
+        assert p.names() == "Ann Bo" && !p.press("Delete empty document")
+    }
+}
+
+test "an empty document with versions asks first" {
+    provide { page.Desk, library.Store.Brief(three()) } {
+        let p = page.open_page(1280.0)
+        let _ = library.Store.snapshot(three()[2])?
+        assert p.press("Delete empty document")
+        assert p.names() == "Ann Bo Untitled" && p.html_of("dialog-heading").contains("Delete “Untitled”?")
+        // The dialog of another document stays while an empty one goes.
+        assert p.submits() && p.names() == "Ann Bo" && p.s.files.dialog is .None
+    }
+}
+
+test "another document opens when the open one is deleted" {
+    provide { page.Desk, library.Store.Brief(three()) } {
+        let p = page.open_page(1280.0)
+        p.tell(.Files(.Delete("a")))
+        assert p.names() == "Ann Bo Untitled" && p.html().contains("Its saved versions will be deleted too.")
+        assert p.submits() && p.names() == "Bo Untitled" && p.s.files.active == "b" && p.s.files.dialog is .None
+        p.tell(.Files(.Delete("c")))
+        assert p.names() == "Bo"
+        // There is always one.
+        p.tell(.Files(.Delete("b")))
+        assert p.submits() && p.names() == "Untitled" && p.s.files.active == p.s.files.entries[0].document.id
+        assert page.open_page(1280.0).s.files.active == p.s.files.active
+    }
+}
+
+/// A store that keeps what it has and takes nothing.
+priv layer Full: library.Store {
+    fn list() -> Vec<library.Entry> fails { library.NotKept } { [library.Entry.of(move document) for document in move three()] }
+    fn read(_id: str) -> Option<library.Document> fails { library.NotKept } { .None }
+    fn save(_document: library.Document) fails { library.NotKept } { fail .Full }
+    fn remove(_id: str, _is_confirmed: bool, _other: Option<library.Document>) -> library.Removal fails { library.NotKept } { fail .Full }
+    fn versions(_id: str) -> Vec<library.Document> fails { library.NotKept } { fail .Full }
+    fn snapshot(_document: library.Document) -> bool fails { library.NotKept } { fail .Full }
+}
+
+test "what couldn't be done is said where it was asked for" {
+    provide { page.Desk, Full } {
+        let p = page.open_page(1280.0)
+        let why = library.NO_ROOM.text()
+        // An empty document has no dialog, and can be deleted again.
+        assert p.press("Delete empty document") && p.reads("warning") == "$why Dismiss"
+        assert p.press("Dismiss") && !p.sees("warning")
+        assert p.press("Delete empty document") && p.sees("warning") && p.press("Dismiss")
+        p.tell(.Files(.Delete("a")))
+        assert p.submits() && p.reads("dialog-error") == why && !p.sees("warning")
+        assert p.submits() && p.reads("dialog-error") == why
+        p.tell(.Files(.Dialog(.Close)))
+        p.tell(.Files(.History("a")))
+        assert p.reads("dialog-error") == why
+        p.tell(.Files(.Dialog(.Close)))
+        p.tell(.Files(.Rename("a")))
+        assert p.types("Document name", "Cy") && p.submits() && p.reads("warning") == "$why Dismiss"
+        // The edit stays, and the bar says that it isn't safe.
+        assert p.names() == "Cy Bo Untitled" && p.reads("save-state local-state") == "Unsaved"
+        assert p.tree().hears.any { kind => kind == .Leave }
+    }
+}
+
+test "a document takes its name from its text" {
+    provide { page.Desk, library.Store.Brief(three()) } {
+        let p = page.open_page(1280.0)
+        p.tell(.Files(.Rename("b")))
+        assert p.html().contains("aria-label=\"Document name\"") && p.html().contains("value=\"Bo\"") && p.html().contains("placeholder=\"Bo\"")
+        assert p.types("Document name", "  Di  ") && p.submits() && p.names() == "Ann Di Untitled"
+        assert library.Store.read("b")? is .Some(saved) && saved.title == "Di"
+        p.tell(.Files(.Rename("b")))
+        assert p.types("Document name", " ") && p.submits() && p.names() == "Ann Bo Untitled"
+    }
+}
+
+test "what was changed last comes first next time" {
+    provide { page.Desk, library.Store.Brief(three()) } {
+        let p = page.open_page(1280.0)
+        std.sys.Clock.Test.advance(std.time.seconds(60))
+        p.tell(.Files(.Rename("b")))
+        assert p.submits() && p.names() == "Ann Bo Untitled"
+        assert page.open_page(1280.0).names() == "Bo Ann Untitled"
+    }
+}
+
+test "a version comes back with its title, and the editor starts over" {
+    provide { page.Desk, library.Store.Brief(three()) } {
+        let p = page.open_page(1280.0)
+        p.tell(.Files(.History("a")))
+        assert p.reads("version") == "No snapshots yet." && p.submits() && p.reads("version").ends_with("Restore")
+        // The same again isn't worth keeping.
+        assert p.submits() && !p.reads("version").contains(" | ") && p.html().contains("No changes to save")
+        p.tell(.Files(.Dialog(.Close)))
+        p.tell(.Files(.Rename("a")))
+        assert p.types("Document name", "Ed") && p.submits() && p.s.files.generation == 0
+        let changes = p.s.files.entries[0].changes
+        p.tell(.Files(.History("a")))
+        assert p.press("Restore") && p.names() == "Ann Bo Untitled" && p.s.files.dialog is .None
+        assert p.s.files.generation == 1 && p.s.files.entries[0].changes > changes
+        // What it said before is a version now.
+        assert library.Store.versions("a")?.len() == 2
+    }
+}
+
+test "a copy has the name, the place and the content" {
+    provide { page.Desk, library.Store.Brief(three()) } {
+        let p = page.open_page(1280.0)
+        assert p.press("New folder") && p.types("Folder name", "Work") && p.submits()
+        p.tell(.Files(.Drop { id: "b", path: "Work", gap: .None }))
+        p.tell(.Files(.Duplicate("b")))
+        assert p.names() == "Bo (copy) Ann Bo Untitled" && p.s.files.folder_of(p.s.files.active) == "Work"
+        assert json.encode(p.s.files.entries[0].document.content) == json.encode(three()[1].content)
+    }
+}
+
+test "a narrow window shows the document that was opened" {
+    provide { page.Desk, library.Store.Brief(three()) } {
+        let p = page.open_page(800.0)
+        assert !p.sees("library") && p.press("Toggle library") && p.sees("library")
+        assert p.press("Bo · GT Page document") && !p.sees("library")
+        let wide = page.open_page(1280.0)
+        assert wide.press("Ann · GT Page document") && wide.sees("library")
+    }
+}
+
+test "the bar doesn't say that a quick save is going on" {
+    provide { page.Desk, library.Store.Brief(three()) } {
+        let p = page.open_page(1280.0)
+        p.is_slow = true
+        p.tell(.Files(.Rename("a")))
+        assert p.submits() && p.reads("save-state local-state") == "Saved"
+        p.ring("saving")
+        assert p.reads("save-state local-state") == "Saving"
+        p.wait()
+        assert p.reads("save-state local-state") == "Saving"
+        p.ring("saving")
+        assert p.reads("save-state local-state") == "Saved" && p.timers.is_empty()
+    }
+}
