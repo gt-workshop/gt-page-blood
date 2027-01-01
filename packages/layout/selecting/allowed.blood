@@ -1,0 +1,92 @@
+/// Where somebody can select, and where that goes on before and after text that nobody can select or see.
+namespace layout
+
+/// The element that says how a node looks. A text and the end of a line look as what is around them.
+fn element_of(t: view.Tree, node: u32) -> u32 {
+    let n = t.nodes[node.to_u64()]
+    if n.tag is .Text | .Br && n.parent != view.NOWHERE { n.parent } else { node }
+}
+/// Whether people see what a node says and can select it.
+fn can_select(looks: styles.Page, s: styles.Scene, t: view.Tree, node: u32) -> bool {
+    let element = element_of(t, node)
+    if s.look(element) == view.NOWHERE { return false }
+    let ink: view styles.Ink = looks.look(s, element).style.ink
+    !(ink.select is .None) && !ink.is_hidden
+}
+/// The place that counts for one in text that nobody can select or see. As in Chrome that is the next one in the same lines,
+/// or else the last one there, or else the next one on the screen, or the last of all.
+fn Plan.settled(p: Plan, looks: styles.Page, s: styles.Scene, t: view.Tree, spot: Spot) -> Spot {
+    if can_select(looks, s, t, spot.node) { return spot }
+    let i = p.box_of(spot.node)
+    let here = p.outermost(spot)
+    if p.lines_of(spot.node) is .Some((own, r)) { here = .Some((own, r.from + spot.at)) }
+    if here is .Some((own, at)) {
+        if p.first_from(looks, s, t, own, at) is .Some(one) { return one }
+        if p.last_to(looks, s, t, own, at) is .Some(one) { return one }
+        i = own
+    }
+    if i == view.NOWHERE { return spot }
+    if p.first_in(looks, s, t, p.boxes[i.to_u64()].end, p.boxes.len().to_u32()) is .Some(one) { return one }
+    p.last_in(looks, s, t, 0, i) ?? spot
+}
+
+/// The first place in the boxes from one up to another where somebody can select.
+fn Plan.first_in(p: Plan, looks: styles.Page, s: styles.Scene, t: view.Tree, from: u32, to: u32) -> Option<Spot> {
+    for i in from..to {
+        let node = p.boxes[i.to_u64()].node
+        // What stands in the lines of a text comes after it, and can be before all that it says by itself.
+        if p.text_in(i) is .Some(_) {
+            if p.first_from(looks, s, t, i, 0) is .Some(own) { return .Some(own) }
+        } else if p.is_letter(t, i) && can_select(looks, s, t, node) {
+            return .Some(Spot { node })
+        }
+    }
+    .None
+}
+/// The last one there.
+fn Plan.last_in(p: Plan, looks: styles.Page, s: styles.Scene, t: view.Tree, from: u32, to: u32) -> Option<Spot> {
+    let last: Option<Spot> = .None
+    for i in from..to {
+        for own in p.parts_of(t, i) {
+            if last is .Some(one) && !one.is_before(own.to) || !can_select(looks, s, t, own.to.node) { continue }
+            last = .Some(own.to)
+        }
+    }
+    last
+}
+
+/// The first place where somebody can select from one in the lines of a box on, or in what stands in these.
+fn Plan.first_from(p: Plan, looks: styles.Page, s: styles.Scene, t: view.Tree, i: u32, from: u64) -> Option<Spot> {
+    let text = p.text_in(i)?
+    let own: Option<Spot> = .None
+    for r in text.runs {
+        if r.to <= from || !text.says(t, r) || !can_select(looks, s, t, r.node) { continue }
+        own = .Some(Spot { node: r.node, at: std.num.max(r.from, from) - r.from })
+        break
+    }
+    for piece in text.lines.pieces {
+        if !(piece.kind is .Box) || piece.from < from { continue }
+        let box = text.boxes[piece.box.to_u64()].box
+        let inner = p.first_in(looks, s, t, box, p.boxes[box.to_u64()].end) ?? continue
+        return .Some(if own is .Some(one) && one.is_before(inner) { one } else { inner })
+    }
+    own
+}
+/// The last one up to a place there. Nothing is after the end of a line by itself.
+fn Plan.last_to(p: Plan, looks: styles.Page, s: styles.Scene, t: view.Tree, i: u32, to: u64) -> Option<Spot> {
+    let text = p.text_in(i)?
+    let own: Option<Spot> = .None
+    for r in text.runs {
+        if r.from >= to || !text.says(t, r) || !can_select(looks, s, t, r.node) { continue }
+        let is_break = t.nodes[r.node.to_u64()].tag is .Br
+        own = .Some(Spot { node: r.node, at: if is_break { 0 } else { std.num.min(r.to, to) - r.from }, side: .Before })
+    }
+    for piece in text.lines.pieces {
+        if !(piece.kind is .Box) || piece.to > to { continue }
+        let box = text.boxes[piece.box.to_u64()].box
+        let inner = p.last_in(looks, s, t, box, p.boxes[box.to_u64()].end) ?? continue
+        if own is .Some(one) && inner.is_before(one) { continue }
+        own = .Some(inner)
+    }
+    own
+}

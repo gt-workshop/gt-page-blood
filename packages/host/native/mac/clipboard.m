@@ -77,12 +77,19 @@ uint64_t gt_clip_take_dropped(NSPasteboard *board) {
   }
 }
 
-// A picture as PNG, which most programs copy by itself. Others copy a TIFF or a PDF, and browsers make a PNG of that. What
-// stands for a file is no picture, also when there is one in the file.
+// Whether somebody has copied files.
+bool gt_clip_has_files(const uint8_t *name, size_t size) {
+  @autoreleasepool {
+    ALONE { return [board_of(name, size).types containsObject:NSPasteboardTypeFileURL]; }
+  }
+}
+
+// A picture as PNG, which most programs copy by itself. Others copy a TIFF or a PDF, and browsers make a PNG of that. Of a
+// file they take what the system finds: the icon, which the Finder copies with it, or else the picture that is in it.
 static NSData *picture_of(NSPasteboard *board) {
   NSData *png = [board dataForType:NSPasteboardTypePNG];
   if (png.length) return png;
-  if ([board.types containsObject:NSPasteboardTypeFileURL] || ![NSImage canInitWithPasteboard:board]) return nil;
+  if (![NSImage canInitWithPasteboard:board]) return nil;
   CGImageRef image = [[[NSImage alloc] initWithPasteboard:board] CGImageForProposedRect:nil context:nil hints:nil];
   return image ? [[[NSBitmapImageRep alloc] initWithCGImage:image] representationUsingType:NSBitmapImageFileTypePNG properties:@{}] : nil;
 }

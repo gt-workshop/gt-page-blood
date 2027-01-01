@@ -337,6 +337,21 @@ const list = (item, count = 60, above = 0) => [
   }),
   ...Array.from({ length: count }, (_, i) => block(2, `row${i}`, 20)),
 ];
+/** Something below a field that the program makes into something else. */
+const changing = (behavior) => [
+  named(0, 'div', 'picker'),
+  named(1, 'input', 'size', { hears: ['Focus', 'Blur'] }),
+  named(1, 'div', 'changing', {
+    given: [['tabindex', '-1'], ...(behavior ? [['popover', 'manual']] : [])],
+    style: [
+      ['overflow', 'auto'],
+      ['width', '90px'],
+    ],
+    hears: ['Dismiss'],
+    ...(behavior && { behavior }),
+  }),
+  ...Array.from({ length: 60 }, (_, i) => block(2, `row${i}`, 20)),
+];
 const lists = () => [
   play(
     'a list opens below its field and shows its item',
@@ -352,6 +367,16 @@ const lists = () => [
     show(list(20, 60, 300)),
     show(list(21, 60, 420)),
     resize(600, 700)
+  ),
+  play(
+    'what was something else opens too, and closes with that',
+    show(changing()),
+    show(changing({ $: 'Below', item: 50 })),
+    show(changing({ $: 'Floating', _0: { keyboard: false, x: 200, y: 100 } })),
+    resize(600, 300),
+    show(changing()),
+    show(changing({ $: 'Below', item: 3 })),
+    show(changing())
   ),
 ];
 

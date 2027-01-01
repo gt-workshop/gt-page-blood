@@ -14,20 +14,24 @@ try {
 
 // Opens the databases of `library.web` while the program is on its way. For somebody who was never here the browser has
 // to make them, and no document is there before that. It takes 130 to 220 ms on Windows, 20 to 40 on a Mac and about 10
-// on Linux.
+// on Linux. Only the database of the documents can tell who is new, for `first-words.js`: settings may be there or not.
 try {
-  const open = (name, stores) => {
+  const open = (name, stores, made) => {
     const request = indexedDB.open(name, 1);
     request.onupgradeneeded = () => {
       for (const [store, keyPath] of stores)
         request.result.createObjectStore(store, { keyPath });
+      made?.();
     };
     request.onsuccess = () => request.result.close();
   };
-  open('gt.page', [
+  let made;
+  globalThis.firstVisit = new Promise((resolve) => (made = resolve));
+  const stores = [
     ['documents', 'id'],
     ['versions', ['id', 'updatedAt']],
-  ]);
+  ];
+  open('gt.page', stores, made);
   open('gt-page-rules', [['rules', 'id']]);
 } catch {
   // Storage is unavailable.

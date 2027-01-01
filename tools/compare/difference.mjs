@@ -4,7 +4,12 @@ import { named } from './names.mjs';
 import { differ, FAINT } from './picture.mjs';
 
 /** What makes two lists of lines comparable, for parts in which something may differ that nobody notices. */
-const PAIRED = { page: named, frames: named, accessibility: spaced };
+const PAIRED = {
+  page: named,
+  frames: named,
+  clipboard: named,
+  accessibility: spaced,
+};
 /** A focus or a selection in a part that is left out of the run. */
 const isLeftOut = ([line]) => line === '(left out)';
 
@@ -125,7 +130,9 @@ export function compare(original, other) {
   const parts = [];
   const said = [];
   const full = [];
-  const differing = differ(original.picture, other.picture);
+  // While a page is larger, the browser doesn't draw it the same way each time.
+  const differing =
+    !original.isLarger && differ(original.picture, other.picture);
   const picture = differing && isSeen(differing) ? differing : undefined;
   if (picture) {
     parts.push('picture');

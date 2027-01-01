@@ -222,6 +222,9 @@ const OTHERS = [
   '<?xml:namespace prefix = o />',
   '<?a b?>',
   '<?',
+  '<?a-b c',
+  '<?a.b c',
+  '<?xml a',
   '</>',
   '</ x>',
   '</1>',
@@ -342,8 +345,6 @@ const withoutInstructions = (json) =>
 function withoutDeviations(html, around, isAtEnd) {
   // A zero after a `<` that is text, or before a line break that doesn't count.
   html = html.replace(/<\0+/g, '<').replace(/\0+(?=[\r\n])/g, '');
-  // Nothing is left of an instruction that the text ends in, where ours has a comment.
-  html = html.replace(/<\?[^>]*$/, '');
   // Ours drops a doctype without looking at what is around it.
   html = html.replace(/<!doctype[^>]*(?:>|$)/gi, (found) =>
     /<(?:pre|listing)/i.test(html) ? '' : found
