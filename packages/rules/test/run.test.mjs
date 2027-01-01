@@ -1,4 +1,4 @@
-// Several rules on one text, beside the original's `runChecks`. Each run has other rules, texts and answers.
+// Several rules on one text, beside the original's `runChecks`: random rules, texts and answers.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { runChecks } from '../../../apps/page/src/remix/ruleTools.ts';

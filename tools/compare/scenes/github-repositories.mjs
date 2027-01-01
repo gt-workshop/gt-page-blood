@@ -311,6 +311,8 @@ export const scenes = [
     await capture('chosen');
     await click('button', 'Use branch');
     await capture('back in the settings');
+    await click('button', 'Browse branches');
+    await capture('the usual one and the chosen one');
   }),
   scene('the branches don’t come', async (person) => {
     await choose(person);

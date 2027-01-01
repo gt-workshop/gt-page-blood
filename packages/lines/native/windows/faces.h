@@ -66,6 +66,8 @@ typedef struct { Table table; void *held; } Held;
 Held hold_table(Letters *letters, uint32_t name);
 void let_go(Letters *letters, Held held);
 bool has_table(Letters *letters, uint32_t name);
+// See `features_in`.
+uint32_t features_of(Letters *letters, uint32_t script);
 // Whether the font has pictures of its letters in a size, which counts pixels of the screen.
 bool has_pictures(Letters *letters, double size);
 // The size in which a font is asked for pictures of its letters and for how wide these are.
