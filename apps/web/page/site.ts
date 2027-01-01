@@ -147,6 +147,7 @@ export const site: Site = {
     guide: 'page/guide.ts',
     link: 'page/link.ts',
   },
+  later: { rest: 'page/web/rest.js' },
   server: 'page/server.ts',
   sheets: { '/mdx.css': ['editor/mdx.css', 'editor/mdxDocs.css'].map(style) },
   // People write here, and a name from anywhere is in many texts.
