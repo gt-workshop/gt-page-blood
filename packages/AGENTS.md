@@ -40,7 +40,7 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `view`                                         | A screen as a tree of typed elements                                                       |
 | `view.dom`, `view.native`                      | Run a program with such screens in a page, and in a window                                 |
 | `styles`                                       | Reads our stylesheets and works out how an element looks, for the window                   |
-| `lines`, `lines.native`                        | Puts text into lines where Chrome breaks them, and measures it with the fonts of a window  |
+| `lines`, `lines.native`, `lines.drawing`       | Puts text into lines as Chrome does, measures it with the fonts of a window, and paints it |
 | `layout`                                       | Where every element and every line of text goes in the window, as Chrome puts it           |
 | `paint`, `paint.native`                        | What a window shows, as plain data, and the window that shows it                           |
 | `paint.native.photos`                          | Reads the files of pictures, and brings them to the size in which they are shown           |
@@ -53,7 +53,7 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `docs`, `docs.web`                             | The documentation: its guides, its search, and what its pages do in a browser              |
 | `js`, `npm`, `npm.*`                           | What only JavaScript needs: bindings, and gt-grader's npm packages                         |
 
-A package that only works in a browser is named after the one it serves, with `.web` at the end, and one that only works in an app on a computer ends in `.native`. One that ends in `.trial` is a small program that tests talk to. Everything else compiles both ways.
+A package that only works in a browser is named after the one it serves, with `.web` at the end, and one that only works in an app on a computer ends in `.native`. One that ends in `.trial` is a small program that tests talk to, and `typing.scenes` and `styles.screens` are only for tests too. Everything else compiles both ways.
 
 ## How the app fits together
 
