@@ -1,0 +1,103 @@
+namespace github
+
+/// A writing branch of the writer, and the repository that these tests write in.
+priv const DRAFTS: str = "test-writer/gt-page/b95c3e01a62f"
+priv fn manual() -> library.Repo { library.Repo { name: "example/manual", branch: "main", private: true } }
+/// Edits for a branch that isn't there yet.
+priv fn writing() -> Workspace {
+    Workspace { login: WRITER, source: manual(), repo: "example/manual", branch: DRAFTS, base: .Some("main"), interval: 5 }
+}
+/// A pull request from a fork.
+priv fn reviewing() -> Workspace {
+    Workspace { repo: "writer/manual", branch: "work/edits", base: .None, interval: 0, pull: .Some(library.Pull { repo: "example/manual", number: 57, title: "Notes" }), ..writing() }
+}
+/// An imported repository.
+priv fn project() -> Workspace { new_project(WRITER, manual(), DRAFTS) }
+
+/// The branch that the edits of a draft start from.
+priv fn base_of(d: library.Document) -> Option<str> { if d.github_target is .Some(t) { t.base.clone() } else { .None } }
+priv fn blank() -> library.Document { library.Document { id: "a", content: library.blank_page(), created_at: 0.0, updated_at: 0.0 } }
+
+test "new paths stay in the repository and lead to Markdown" {
+    for (text, path) in [(" drafts/new piece ", "drafts/new piece.md"), ("examples/One.MDX", "examples/One.MDX"), ("v1.2/notes", "v1.2/notes.md")] { assert new_path(text)? == path }
+    for text in ["", "/file.md", "a//b.md", "../a.md", "a/../b.md", "bad\\b.md", "a.txt", ".git/file.md", "a/b."] { assert (try new_path(text)) is .Err(.BadPath) }
+}
+
+test "a pull request by its number or link" {
+    let site = "https://github.com/example/manual/pull"
+    for text in ["57", "#57", " 057 ", "$site/57", "$site/57/", "$site/57/files#diff-a", "$site/57?w=1", "HTTPS://GitHub.com/Example/Manual/PULL/57/FILES/"] { assert pull_number("example/manual", text)? == 57 }
+    let bad: Vec<str> = [
+        "0", "-2", "", "#", "##5", "5a", "99999999999", "https://example.com/example/manual/pull/5", "https://github.com/other/manual/pull/5", "$site/", "$site/5/commits"
+        "$site/5/filesx", "$site/5#a\nb", "github.com/example/manual/pull/5", "example/manual/pull/5"
+    ]
+    for text in bad { assert (try pull_number("example/manual", text)) is .Err(.BadPull) }
+}
+
+test "a draft belongs to one branch or pull request of one account" {
+    let d = reviewing().attach(blank(), "docs/notes.md")?
+    assert d.github_url == .Some("https://github.com/writer/manual/blob/work/edits/docs/notes.md") && d.github_access == .Some(.Private)
+    assert reviewing().covers(d)
+    for other in [Workspace { pull: .None, interval: 5, ..reviewing() }, Workspace { login: "other", ..reviewing() }, Workspace { branch: "main", ..reviewing() }, project()] { assert !other.covers(d) }
+    assert !reviewing().covers(blank())
+    let page = project().attach(blank(), "a.md")?
+    assert project().covers(page) && !Workspace { is_project: false, interval: 5, ..project() }.covers(page)
+    assert Workspace { published: .Some(7), base: .None, ..project() }.covers(page)
+    assert (try writing().attach(blank(), "a.txt")) is .Err(.BadLink)
+}
+
+test "a workspace comes back for the same account only, and never with a mistake in it" {
+    provide { host.Settings.Brief } {
+        for w in [writing(), reviewing(), project(), Workspace { branch: "main", base: .None, ..writing() }, Workspace { published: .Some(7), base: .None, ..project() }] {
+            save_workspace(w)?
+            assert saved_workspace(WRITER) == .Some(w.clone())
+            assert saved_workspace("other") is .None
+        }
+        save_workspace(writing())?
+        let text = host.Settings.get("github-$WRITER") ?? ""
+        let bad: Vec<(str, str)> = [
+            (WRITER, "other"), ("\"interval\":5", "\"interval\":3"), ("\"interval\":5", "\"interval\":\"5\""), ("\"interval\":5", "\"interval\":5,\"pull\":null")
+            ("\"interval\":5", "\"interval\":0,\"pull\":{\"repo\":\"example/manual\",\"number\":2,\"title\":\"test\"}"), (DRAFTS, "main"), ("\"source\"", "\"sources\"")
+            ("\"private\":true", "\"private\":1"), ("\"interval\":5", "\"interval\":0,\"project\":false"), ("\"interval\":5", "\"interval\":0,\"published\":2"), ("{", "")
+        ]
+        for (part, other) in bad {
+            let changed = text.replace(part, other)
+            assert changed != text
+            host.Settings.set("github-$WRITER", changed)?
+            assert saved_workspace(WRITER) is .None
+        }
+    }
+}
+
+test "what can't be a workspace isn't saved" {
+    provide { host.Settings.Brief } {
+        let bad: Vec<Workspace> = [
+            Workspace { interval: 5, ..project() }, Workspace { branch: "main", ..project() }, Workspace { published: .Some(7), ..project() }
+            Workspace { published: .Some(0), base: .None, ..project() }, Workspace { published: .Some(7), base: .None, ..writing() }, Workspace { interval: 5, ..reviewing() }
+            Workspace { base: .Some("main"), ..reviewing() }, Workspace { repo: "other/manual", ..writing() }, Workspace { base: .Some("other"), ..writing() }
+            Workspace { branch: "", ..writing() }, Workspace { interval: 2, ..writing() }
+        ]
+        for w in bad { assert (try save_workspace(w)) is .Err(.BadTarget) }
+        assert saved_workspace(WRITER) is .None
+    }
+    provide { host.Settings.Full } { assert (try save_workspace(writing())) is .Err(.NotSaved) }
+}
+
+test "imported repositories keep their branch" {
+    provide { host.Settings.Brief, std.sys.Clock.Fixed, std.sys.Random.Live } {
+        let first = new_project(WRITER, manual(), generated_branch(WRITER))
+        assert is_writing_branch(WRITER, first.branch) && first.branch.len() == WRITER.len() + 21 && first.interval == 0 && first.base == .Some("main")
+        save_workspace(first)?
+        let second = new_project(WRITER, library.Repo { name: "example/company", ..manual() }, generated_branch(WRITER))
+        save_workspace(second)?
+        let all = saved_projects(WRITER)
+        assert all == [second.clone(), first.clone()] && saved_projects("other").is_empty()
+        assert import_project(WRITER, manual(), all, DRAFTS) == first
+        // The name of the usual branch belongs to it, and whether others may see it can change.
+        assert import_project(WRITER, library.Repo { branch: "trunk", ..manual() }, all, DRAFTS).branch == DRAFTS
+        assert !import_project(WRITER, library.Repo { private: false, ..manual() }, all, DRAFTS).source.private
+        save_workspace(Workspace { published: .Some(7), base: .None, ..first.clone() })?
+        assert [w.repo.clone() for w in saved_projects(WRITER)] == ["example/manual", "example/company"]
+        for i in 0..25u32 { save_workspace(new_project(WRITER, library.Repo { name: "example/r$i", ..manual() }, DRAFTS))? }
+        assert saved_projects(WRITER).len() == 20 && saved_projects(WRITER)[19].repo == "example/r5"
+    }
+}
