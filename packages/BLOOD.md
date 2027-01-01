@@ -40,6 +40,8 @@ What to know about Blood 0.0.28 to write code here. The language's own guides ar
 - `while true` has no value, `loop` does.
 - `"$x"` of an enum is its full name, such as `Tag.Div`.
 - A text `const` can't be a pattern in a `match`. Compare with `==`.
+- One arm of a `match move x` that looks deeper, such as `.RunAs { job: .Link(.Read { .. }), .. }`, makes what all other arms bind borrowed. Bind the whole there, `.RunAs { job, .. } => if job is .Link(..) { .. }`.
+- A group of layers can't hold one that takes arguments: name that one beside the group in each `provide`.
 - `chars.at(text, i + 1)` stops the program natively when `i` is a wide character, so add `chars.width(c)`.
 - `std.text.find` fails, and `text.find(..)` gives an `Option`.
 - A default for a field can't be a tuple, a tuple can't be assigned to, and long tuples can't be compared.
@@ -59,5 +61,5 @@ What to know about Blood 0.0.28 to write code here. The language's own guides ar
 - A `/// js: CODE` line gives a function other code in fast builds. Keep those few: the Blood body stays the definition, and tests cover both. `/// js: lower` and the like say how the variants of an enum are spelled, and go on the enum.
 - For speed, look at what was printed. Don't `.clone()` structs or lists that also change, because their type then checks for sharing at every change. Read maps with `lookup` or `get_view`, and lists with `try_pop`, since `m.get(k) ?? x` catches an exception. A `mut` parameter that is a number or a `Copy` struct becomes an object. Use `u32` for bit masks.
 - A loop that runs on every keystroke shouldn't make objects or cut texts for each character.
-- Nanoseconds in an `i64` lose precision there, so count in milliseconds.
+- Nanoseconds in 64 bits lose precision there, so count in milliseconds: `texts.now()` for the date, and `host.now_ms()` for how long something takes.
 - If the compiler itself is wrong, copy `tools/bloodjs` to a folder of your own and fix it there: `COPY/bloodjs --test` runs its tests and `COPY/bloodjs --path` prints the built compiler. Then copy the changed files back at once, with a test in `tools/bloodjs/test`, and commit them.

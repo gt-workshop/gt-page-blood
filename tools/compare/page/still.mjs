@@ -381,14 +381,25 @@ export function still({ start, seed, without }) {
       real.frame(resolve);
       real.setTimeout(resolve, 100);
     });
-  const animations = () =>
-    real.getAnimations
-      .call(document)
-      .filter((a) => a.playState === 'running' && a.playbackRate > 0);
   const left = (animation) => {
     const end = animation.effect?.getComputedTiming().endTime ?? Infinity;
     return (end - (animation.currentTime ?? 0)) / animation.playbackRate;
   };
+  /**
+   * How far an animation that never ends has come, in milliseconds. That only says since when its element has been
+   * there. The original makes such elements again with every grade, and the new version keeps them, so time doesn't
+   * move these animations.
+   */
+  const ENDLESS = 700;
+  /** The animations that time moves. */
+  const animations = () =>
+    real.getAnimations.call(document).filter((animation) => {
+      if (animation.playState !== 'running' || animation.playbackRate <= 0)
+        return false;
+      const ends = left(animation) < Infinity;
+      if (!ends) animation.currentTime = ENDLESS;
+      return ends;
+    });
 
   /** How much had happened when the page was last drawn. */
   let drawn;
@@ -408,6 +419,7 @@ export function still({ start, seed, without }) {
         // Observers, animation events and scroll events need the page to be drawn.
         if (drawn === happened) return happened;
         drawn = happened;
+        animations();
         await shown();
       }
     }

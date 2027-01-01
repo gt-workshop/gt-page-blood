@@ -43,7 +43,8 @@ export function tree(): string[] {
     // `/assets/gt-logo-Ot7-sFdi.svg` is `/gt-logo.svg` under a name that changes with it.
     const address = value
       .replace(/\/assets\/([\w.-]+?)-[\w-]{8}(\.\w+)/g, '/$1$2')
-      .replace(/\/fonts\/(?=[^/]+$)/, '/');
+      // Ours first loads a part of each font.
+      .replace(/(?:\/fonts)?\/(Katagami\w+)-[\w.-]+(?=\.woff2$)/, '/$1');
     return [`${name}=${JSON.stringify(address)}`];
   };
 
