@@ -7,11 +7,9 @@ import { open, start } from './browsers.mjs';
 import { bundle } from './build.mjs';
 import { Both, Broken, use } from './person.mjs';
 
-const { BROWSERS, CI, SEEDS } = process.env;
-/** Those that take the same document to the same end every time. In Safari's engine, a click or a drag now and then doesn't. */
-const STEADY = 'chrome,android,firefox';
-/** GitHub plays these in each check, and all of them at night. That takes minutes, so elsewhere it's Chrome alone. */
-const usual = CI ? (SEEDS ? `${STEADY},webkit,iphone` : STEADY) : 'chrome';
+const { BROWSERS, CI } = process.env;
+/** GitHub plays all of these in each check. That takes minutes, so elsewhere it's Chrome alone. */
+const usual = CI ? 'chrome,android,firefox,webkit,iphone' : 'chrome';
 const names = (BROWSERS ?? usual).split(',');
 /** What people do everywhere, and what they only do in some browsers. Chrome alone lets a test use an input method. */
 const DEEDS =

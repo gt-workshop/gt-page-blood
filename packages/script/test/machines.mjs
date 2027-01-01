@@ -14,16 +14,19 @@ const TELL = `(() => { ${SHOW} return show })()`;
 
 /** What our machine makes of a program: `gives ..` or `throws ..`. */
 export function ours(source, options = {}) {
+  const m = machine.Machine_new();
   try {
-    return evaluate(source, options);
+    const told = evaluate(m, source, options);
+    if (!m.isStopped) return told;
   } catch (error) {
     // `detect` also ends a rule for which this thread is too small.
     if (error instanceof RangeError) return 'fills the stack';
-    throw error;
+    // The time can be over at any moment, also while a value is written down.
+    if (!m.isStopped) throw error;
   }
+  return 'takes too long';
 }
-function evaluate(source, { strict = true, ms = 1000, isTidy = false }) {
-  const m = machine.Machine_new();
+function evaluate(m, source, { strict = true, ms = 1000, isTidy = false }) {
   if (isTidy) tidyAlways(m);
   machine.Machine_stopAt(m, world.now() + ms * 1e6, world);
   const show = machine.Machine_evaluate(m, TELL, 'Strict', world);
@@ -39,7 +42,7 @@ function evaluate(source, { strict = true, ms = 1000, isTidy = false }) {
     value = m.thrown;
     told = 'throws ';
   }
-  return m.isStopped ? 'takes too long' : told + tell(value);
+  return told + tell(value);
 }
 
 /** Lets a machine free memory at every turn, so that a value that the library forgot to hold is gone at once. */
