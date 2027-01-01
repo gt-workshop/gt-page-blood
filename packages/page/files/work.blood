@@ -2,7 +2,7 @@
 namespace page.files
 
 /// Does a piece of work and says what came of it.
-pub fn perform(move job: Job) -> page.Msg needs { library.Store, host.Settings, std.sys.Clock, std.sys.Random } {
+pub fn perform(move job: Job) -> page.Msg needs { library.Store, host.Settings, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     match move job {
         .Load => try { .Files(.Loaded(load_all()?)) } catch { n => .Warn(n.problem().text()) }
         .Read { id, again } => try { read_whole(id, move again)? } catch { n => .Warn(n.problem().text()) }
@@ -15,18 +15,11 @@ pub fn perform(move job: Job) -> page.Msg needs { library.Store, host.Settings, 
             .Files(.Saving(.Done { id: document.id, turn, problem }))
         }
         .Delete { id, is_confirmed, is_last } => .Files(.Dialog(try { delete_from_store(id, is_confirmed, is_last)? } catch { n => .Undeleted { id, problem: n.problem().text() } }))
-        .Snapshot(document) => answer(try snapshot(document))
-        .Restore { document, version } => answer(try keep_and_restore(document, move version))
-        .Versions(id) => answer(try versions_of(id, false))
+        .Versions(own) => .Files(.Dialog(try { js.try_later { => work_on_versions(own)? }? } catch {
+            js.Error { .. } => .Fail("${page.NOT_LOADED}. ${page.LOAD_AGAIN}")
+            n => .Fail(n.problem().text())
+        }))
     }
-}
-
-/// What a dialog hears about its work.
-priv fn answer(move result: Result<DialogMsg, library.NotKept>) -> page.Msg {
-    .Files(.Dialog(match move result {
-        .Ok(msg) => msg
-        .Err(n) => .Fail(n.problem().text())
-    }))
 }
 
 /// Reads all that was saved. The first time, there are some documents to begin with.
@@ -61,22 +54,4 @@ priv fn delete_from_store(id: str, is_confirmed: bool, is_last: bool) -> DialogM
         .Confirm => .Confirm(id.clone())
         .Changed => .Undeleted { id: id.clone(), problem: library.DRAFT_CHANGED.text() }
     }
-}
-
-priv fn versions_of(id: str, is_unchanged: bool) -> DialogMsg needs { library.Store, std.sys.Clock } fails { library.NotKept } {
-    let list: Vec<Version> = []
-    let documents = library.Store.versions(id)?
-    for document in move documents {
-        let moment = texts.exact_moment(texts.here(document.updated_at))
-        list.push(Version { document: move document, moment })
-    }
-    .Versions { id: id.clone(), list, is_unchanged }
-}
-priv fn snapshot(document: library.Document) -> DialogMsg needs { library.Store, std.sys.Clock } fails { library.NotKept } {
-    let is_new = library.Store.snapshot(document)?
-    versions_of(document.id, !is_new)?
-}
-priv fn keep_and_restore(document: library.Document, move version: library.Document) -> DialogMsg needs { library.Store } fails { library.NotKept } {
-    let _ = library.Store.snapshot(document)?
-    .Restored { id: document.id.clone(), version }
 }

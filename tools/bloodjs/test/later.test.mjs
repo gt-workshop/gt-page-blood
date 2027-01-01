@@ -112,6 +112,46 @@ pub fn log(mut seen: Vec<str>, text: str) ${WAITS} {
   }
 });
 
+test('what a block gives is there when it waits for a service, also in a task that can be stopped', async () => {
+  const { checked, fast, text } = await build(
+    `
+pub service Net { fn get(url: str) -> str }
+pub layer Slow: Net ${WAITS} { fn get(url: str) -> str { slow(url) } }
+fn slow(text: str) -> str ${WAITS} { pause(5).wait(); "slow $text" }
+priv fn pause(ms: u32) -> js.Promise<u32> { js.expr("new Promise((done) => setTimeout(() => done(1), #0))") }
+
+pub enum Msg { Shown(str), Failed }
+pub fn run(way: u32) -> Msg ${WAITS} { provide { Slow } { race(way) } }
+fn race(way: u32) -> Msg needs { Net, std.tasks.Tasks } { race { work(way), late() } }
+fn work(way: u32) -> Msg needs { Net, std.tasks.Tasks } { if way == 1 { in_a_value() } else if way == 2 { set() } else if way == 3 { several() } else { .Shown(tried()) } }
+fn late() -> Msg ${WAITS} { pause(2000).wait(); .Failed }
+
+fn in_a_value() -> Msg needs { Net, std.tasks.Tasks } { .Shown(js.later { => demo.parts.get("a") }) }
+fn set() -> Msg needs { Net, std.tasks.Tasks } { let x = js.later { => demo.parts.get("a") }; .Shown("$x!") }
+fn several() -> Msg needs { Net, std.tasks.Tasks } { .Shown(js.later { => demo.parts.around(demo.parts.get("a"), demo.colors.of("b")) }) }
+fn tried() -> str needs { Net, std.tasks.Tasks } { try { js.try_later { => demo.parts.get("a") }? } catch { js.Error { .. } => "offline" } }`,
+    [],
+    {
+      more: {
+        ...more,
+        'demo.parts': `
+pub fn get(url: str) -> str needs { demo.Net } { let x = demo.Net.get(url); "$x, $x" }
+pub fn around(a: str, b: str) -> str { "($a $b)" }`,
+      },
+      entry: 'demo.run',
+    }
+  );
+  assert.deepEqual(needs(text), []);
+  for (const m of [checked, fast])
+    for (const [way, _0] of [
+      'slow a, slow a',
+      'slow a, slow a!',
+      '(slow a, slow a [b])',
+      'slow a, slow a',
+    ].entries())
+      assert.deepEqual(await m.run(way + 1), { $: 'Shown', _0 });
+});
+
 const START = `
 pub fn main(text: str) -> str ${WAITS} { "\${demo.markdown.title(text)} \${open(text)}" }
 fn open(text: str) -> str ${WAITS} { js.later { => "\${demo.markdown.count(text) ?? 0} \${heavy(text)}" } }
