@@ -5,15 +5,17 @@ namespace doc.native
 /// Puts a text in the place of what is between two positions of a textblock, with the cursor behind it. With no text, it
 /// deletes that. Says whether nothing else has changed.
 priv fn change(mut tr: doc.Transaction, mut p: doc.Pool, from: u64, to: u64, text: str) -> bool fails { doc.ReplaceError } {
-    let r = reread(p, tr.doc, from, to, !text.is_empty())
+    let at = p.resolve(tr.doc, from)
+    let goes_before = !text.is_empty() && is_put_before(p, at, p.resolve(tr.doc, to), text)
+    let r = reread(p, tr.doc, from, to, goes_before)
     if !has_line_end(p, tr.doc, r, from, to) {
         if text.is_empty() { tr.delete(mut p, from, to)? } else { tr.insert_text_at(mut p, text, from, to)? }
         return true
     }
-    let at = p.resolve(tr.doc, from)
     let start = at.start(at.depth)
     let old = p.cut(p.content(at.parent()), r.from - start, r.to - start)
-    let read = Read { from: r.from, text: text.clone(), gone: from, back: to, cursor: from }
+    let marks = marks_of_put(mut p, at, from < to, goes_before)
+    let read = Read { from: r.from, text: text.clone(), marks, gone: from, back: to, cursor: from }
     read.add_all(mut p, at, r)
     let cursor = read.cursor
     let now = p.fragment(move read.nodes)
@@ -29,11 +31,33 @@ priv fn changes_more(p: doc.Pool, d: doc.Node, from: u64, to: u64) -> bool {
     has_line_end(p, d, reread(p, d, from, to, false), from, to)
 }
 
+/// Whether a page puts a text that somebody writes behind the text before it, and not where it belongs. It only swaps the
+/// letters when all that is selected is in one text, and writes no space then.
+priv fn is_put_before(p: doc.Pool, from: doc.ResolvedPos, to: doc.ResolvedPos, text: str) -> bool {
+    let i = from.index(from.depth)
+    if from.text_offset() > 0 || i == 0 || !p.type_of(p.child(from.parent(), i - 1)).is_text() { return false }
+    let swaps = from.parent_offset < to.parent_offset && to.index_after(to.depth) == i + 1 && p.type_of(p.child(from.parent(), i)).is_text()
+    !swaps || text.contains(" ")
+}
+/// The marks that the page gives it: those of the text that it goes into, and some of the first one that it replaces.
+priv fn marks_of_put(mut p: doc.Pool, at: doc.ResolvedPos, replaces: bool, goes_before: bool) -> doc.Marks {
+    let i = at.index(at.depth)
+    let next: Option<doc.Node> = if p.maybe_child(at.parent(), i) is .Some(n) && p.type_of(n).is_text() { .Some(n) } else { .None }
+    if !goes_before { return if next is .Some(n) { p.marks(n) } else { p.no_marks() } }
+    let marks = p.marks(p.child(at.parent(), i - 1))
+    let .Some(first) = next else { return marks }
+    if !replaces { return marks }
+    for mark in p.list_marks(p.marks(first)) {
+        if mark is .Em | .Strong | .Strike | .Underline { marks = p.add_mark(marks, mark) }
+    }
+    marks
+}
+
 /// What ProseMirror reads again for a change: the parts of the text that it touches, with everything that has the same
 /// first mark.
 @derive(Copy)
 priv struct Reread { from: u64 = 0, to: u64 = 0 }
-priv fn reread(p: doc.Pool, d: doc.Node, from: u64, to: u64, is_typed: bool) -> Reread {
+priv fn reread(p: doc.Pool, d: doc.Node, from: u64, to: u64, goes_before: bool) -> Reread {
     let (start, end) = (p.resolve(d, from), p.resolve(d, to))
     let around = start.parent()
     if !start.same_parent(end) || !p.type_of(around).has_inline_content() { return Reread {} }
@@ -42,8 +66,7 @@ priv fn reread(p: doc.Pool, d: doc.Node, from: u64, to: u64, is_typed: bool) -> 
     let count = p.count(around)
     let first = start.index(start.depth)
     let last = end.index_after(end.depth)
-    // Text goes to the end of what comes before the cursor.
-    if is_typed && start.text_offset() == 0 && first > 0 && p.type_of(p.child(around, first - 1)).is_text() { first -= 1 }
+    if goes_before { first -= 1 }
     if last <= first {
         // Where there is no text, it is something new between the others.
         let is_in_next = first < count && p.type_of(p.child(around, first)).is_text()
@@ -93,6 +116,7 @@ priv struct Read {
     /// Where it starts.
     from: u64
     text: str
+    marks: doc.Marks
     /// What the text takes the place of.
     gone: u64
     back: u64
@@ -102,47 +126,35 @@ priv struct Read {
 /// Reads everything in a range of the textblock around a place.
 priv fn Read.add_all(mut r: Read, mut p: doc.Pool, at: doc.ResolvedPos, range: Reread) {
     let around = at.parent()
-    let target = target_of(p, at, r.gone < r.back)
     let pos = at.start(at.depth)
     for i in 0..p.count(around) {
         let n = p.child(around, i)
         let end = pos + p.size(n)
-        if pos == r.gone && target is .None && !r.text.is_empty() && end > range.from {
-            r.nodes.push(p.words(r.text))
-            r.cursor = r.gone + r.text.len()
-        }
-        if pos >= range.from && end <= range.to { r.add(mut p, n, pos, target == .Some(i)) }
+        if pos == r.gone { r.write(mut p) }
+        if pos >= range.from && end <= range.to { r.add(mut p, n, pos) }
         pos = end
     }
-    if pos == r.gone && target is .None && !r.text.is_empty() {
-        r.nodes.push(p.words(r.text))
-        r.cursor = r.gone + r.text.len()
-    }
+    if pos == r.gone { r.write(mut p) }
 }
-/// The child that takes up a text at a place: the first one of those that it replaces, or else the one before the cursor.
-priv fn target_of(p: doc.Pool, at: doc.ResolvedPos, replaces: bool) -> Option<u64> {
-    let index = at.index(at.depth)
-    let next = p.maybe_child(at.parent(), index) is .Some(n) && p.type_of(n).is_text()
-    if at.text_offset() > 0 || replaces && next { return .Some(index) }
-    if index > 0 && p.type_of(p.child(at.parent(), index - 1)).is_text() { return .Some(index - 1) }
-    if next { .Some(index) } else { .None }
+/// Puts in the text, which becomes one with a text beside it that has the same marks.
+priv fn Read.write(mut r: Read, mut p: doc.Pool) {
+    if r.text.is_empty() { return }
+    r.nodes.push(p.text_node(r.text, r.marks))
+    r.cursor += r.text.len()
 }
-priv fn Read.add(mut r: Read, mut p: doc.Pool, n: doc.Node, pos: u64, is_target: bool) {
+priv fn Read.add(mut r: Read, mut p: doc.Pool, n: doc.Node, pos: u64) {
     let end = pos + p.size(n)
     if !p.type_of(n).is_text() {
         if pos < r.gone || end > r.back || r.gone == r.back { r.nodes.push(in_one_line(mut p, n)) }
         return
     }
     let before = p.text(n)[..less(std.num.min(r.gone, end), pos)].clone()
-    let after = p.text(n)[less(std.num.min(r.back, end), pos)..].clone()
     let now = without_line_ends(before)
     if pos < r.gone { r.cursor -= before.len() - now.len() }
-    if is_target {
-        now.push(r.text)
-        r.cursor += r.text.len()
-    }
-    now.push(without_line_ends(after))
     if !now.is_empty() { r.nodes.push(p.with_text(n, now)) }
+    if pos < r.gone && r.gone < end { r.write(mut p) }
+    let after = without_line_ends(p.text(n)[less(std.num.min(r.back, end), pos)..].clone())
+    if !after.is_empty() { r.nodes.push(p.with_text(n, after)) }
 }
 priv fn less(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
 /// A text with a space for every end of a line.

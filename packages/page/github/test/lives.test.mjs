@@ -3,6 +3,7 @@
 // show the same, have asked the same at the same time and keep the same.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { gtPageClientId } from '../../../../apps/desktop/src/githubDevice.ts';
 import { random, seed } from '../../../github/test/random.mjs';
 import { Clock } from '../../test/clock.mjs';
 import { troubleIn } from '../../test/trouble.mjs';
@@ -65,8 +66,16 @@ function begin(t, clock, own, saw) {
     createdAt: i,
     updatedAt: i,
   }));
-  const theirs = new TheirComputer(forTheirs, new Names(clock), documents);
-  const ours = new OurComputer(clock, forOurs, new Names(clock), documents);
+  // Some builds have a GitHub App of their own.
+  const app = own % 3 ? gtPageClientId : 'Iv1.public-test';
+  const theirs = new TheirComputer(app, forTheirs, new Names(clock), documents);
+  const ours = new OurComputer(
+    app,
+    clock,
+    forOurs,
+    new Names(clock),
+    documents
+  );
   t.mock.method(globalThis, 'fetch', (url, options) => {
     if (url.startsWith('/')) return theirs.ask(url, options);
     // Only ours gives its headers as a list.
