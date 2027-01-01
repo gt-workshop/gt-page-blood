@@ -37,9 +37,11 @@ const file = join(
 writeFileSync(
   file,
   `import { parentPort } from 'node:worker_threads';
-parentPort.on('message', ({ source }) => {
-  if (source === 'hang') for (;;);
-  if (source === 'break') throw new TypeError('A bug');
+parentPort.on('message', (message) => {
+  // Only our own code knows what the fields are called.
+  const said = Object.values(message);
+  if (said.includes('hang')) for (;;);
+  if (said.includes('break')) throw new TypeError('A bug');
 });
 performance.now = () => {
   const { user, system } = process.threadCpuUsage();
