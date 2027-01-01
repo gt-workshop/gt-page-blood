@@ -17,16 +17,19 @@ export function read() {
       Math.max(...all.map((rect) => rect.bottom)) - top,
     ];
   };
-  function visit(node, depth) {
+  /** What a closed `details` holds has a place in Chrome too, though nobody can see it. */
+  const hides = (node) => node.localName === 'details' && !node.open;
+  function visit(node, depth, isHidden = false) {
     if (node.nodeType === Node.TEXT_NODE) {
       if (!node.data) return;
       const range = document.createRange();
       range.selectNodeContents(node);
-      out.push([depth, '', node.data, around(range.getClientRects())]);
+      const rect = isHidden ? undefined : around(range.getClientRects());
+      out.push([depth, '', node.data, rect]);
       return;
     }
     if (node.nodeType !== Node.ELEMENT_NODE || node.matches(skipped)) return;
-    const isThere = node.getClientRects().length > 0;
+    const isThere = !isHidden && node.getClientRects().length > 0;
     const { x, y, width, height } = node.getBoundingClientRect();
     out.push([
       depth,
@@ -35,7 +38,12 @@ export function read() {
       isThere ? [x, y, width, height] : undefined,
     ]);
     if (node.localName !== 'svg')
-      for (const child of node.childNodes) visit(child, depth + 1);
+      for (const child of node.childNodes)
+        visit(
+          child,
+          depth + 1,
+          isHidden || (hides(node) && child.localName !== 'summary')
+        );
   }
   const root = document.querySelector('#root');
   for (const child of document.body.childNodes)
