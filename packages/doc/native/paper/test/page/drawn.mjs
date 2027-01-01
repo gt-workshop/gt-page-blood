@@ -11,6 +11,9 @@ import {
 } from '../../../../test/random.mjs';
 import { longer } from '../../../test/page/longer.mjs';
 import { barOf, dresses, wear, withGroups } from './groups.mjs';
+import { withoutLater } from './later.mjs';
+
+export { tables } from './tables.mjs';
 
 const FONTS = [
   '16px "Katagami Text"',
@@ -21,11 +24,16 @@ const FONTS = [
 export const ready = () =>
   Promise.all(FONTS.map((font) => document.fonts.load(font)));
 
-/** A document for a seed, with decorations, and how a window shows it. */
-export function random(seed) {
-  const c = new Chance(seed);
+function documentOf(c, hasAll) {
   const plain = longer(c, randomDocument(c), c.is(0.3));
   const doc = c.is(0.4) ? withGroups(c, plain) : plain;
+  return hasAll ? doc : withoutLater(doc);
+}
+
+/** A document for a seed, with decorations, and how a window shows it. */
+export function random(seed, hasAll = false) {
+  const c = new Chance(seed);
+  const doc = documentOf(c, hasAll);
   const sets = [];
   while (c.is(0.4)) {
     const set = [];
@@ -150,6 +158,18 @@ function* inLines() {
   }
 }
 
+/** The room for the document in the element around it, where the margins of its first and its last block are too. */
+function room() {
+  const surface = view.dom.parentNode;
+  const end = surface.parentNode.appendChild(document.createElement('div'));
+  const { paddingLeft, paddingTop } = getComputedStyle(surface.parentNode);
+  const { x, y } = surface.parentNode.getBoundingClientRect();
+  const top = y + parseFloat(paddingTop);
+  const height = end.getBoundingClientRect().y - top;
+  end.remove();
+  return { x: x + parseFloat(paddingLeft), y: top, height };
+}
+
 /**
  * What is at so many random points, once the document is scrolled by a random way: the tag, the classes and the start of the
  * element there, and of the mark around it. After each point come the four pixels beside it.
@@ -158,7 +178,7 @@ export function pointAt(seed, count) {
   const c = new Chance(seed);
   const scroller = document.querySelector('.scroll-page');
   scroller.scrollTop = c.below(scroller.scrollHeight);
-  const corner = view.dom.parentNode.getBoundingClientRect();
+  const corner = room();
   const isElsewhere = notInOurs();
   const pixel = 1 / devicePixelRatio;
   const points = randomPoints(c, count)
@@ -198,10 +218,17 @@ function randomPoints(c, count) {
     ([x, y]) => x > 0 && y > 0 && x < innerWidth - 1 && y < innerHeight - 1
   );
 }
-/** What Chrome says about the element at a point, and about the mark around it. */
+/**
+ * What Chrome says about the element at a point, and about the mark around it. What the program draws into the controls of
+ * a component isn't an element of the document. In a line, ours are as large as that.
+ */
 function namedAt(x, y) {
-  const found = document.elementFromPoint(x, y);
-  if (!found || found === view.dom || !view.dom.contains(found)) return null;
+  const top = document.elementFromPoint(x, y);
+  if (!top || top === view.dom || !view.dom.contains(top)) return null;
+  const controls = top.closest('.jsx-controls');
+  const found = top.matches('span.jsx-controls')
+    ? top.parentElement
+    : (controls ?? top);
   const named = (element) => [
     element.localName,
     element.className,
@@ -239,9 +266,9 @@ function notInOurs() {
   };
 }
 
-/** Where all blocks are and every line of each text, from the corner of the window. */
+/** Where all blocks are and every line of each text, from the corner of that room. */
 export function places() {
-  const area = view.dom.parentNode.getBoundingClientRect();
+  const area = room();
   corner = area;
   const [blocks, bars] = [[], []];
   view.state.doc.descendants((node, pos) => {
@@ -258,6 +285,7 @@ export function places() {
   return {
     left: area.x,
     top: area.y,
+    width: view.dom.getBoundingClientRect().width,
     height: area.height,
     blocks,
     bars,

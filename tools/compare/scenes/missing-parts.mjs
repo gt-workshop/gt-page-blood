@@ -16,11 +16,10 @@ async function choose({ click }, name) {
   await click('button', name, menu);
 }
 
-/** `play` begins without a connection. What loads by itself right after the first screen is there. */
+/** `play` begins without a connection. What loads by itself after the first screen is there. */
 const scene = (name, play) => ({
   name,
   stored: { documents: few() },
-  opening: 0,
   async play(person) {
     await person.connect(false);
     await play(person);

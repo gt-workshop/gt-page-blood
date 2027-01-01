@@ -15,6 +15,7 @@ import { buildApp } from './app/build.mjs';
 import { buildOurs, serveApp, serveOurs } from './app/server.mjs';
 import { openBrowser } from './browser.mjs';
 import { compare } from './difference.mjs';
+import { get } from './get.mjs';
 import { openKept } from './kept.mjs';
 import { original } from './original.mjs';
 import { play } from './play.mjs';
@@ -70,15 +71,16 @@ for (const word of words) {
   if (number) scenes.push(randomScene(Number(number)));
 }
 if (options.random) scenes.push(...randomScenes(Number(options.random)));
-if (options.part) {
-  const [part, of] = options.part.split('/').map(Number);
-  scenes = scenes.filter((_, i) => i % of === part - 1);
-}
 if (!scenes.length) {
   console.error(
     `No scene is called “${words.join('” or “')}”. --list shows all.`
   );
   process.exit(1);
+}
+// If there are fewer scenes than parts, some parts have none, and nothing to say.
+if (options.part) {
+  const [part, of] = options.part.split('/').map(Number);
+  scenes = scenes.filter((_, i) => i % of === part - 1);
 }
 if (options.list) {
   let last;
@@ -117,7 +119,7 @@ const sides = [
 ];
 const isForWeb = scenes.some((scene) => !scene.app);
 for (const { name, url, start } of isForWeb ? sides : []) {
-  const isThere = await fetch(url).then(
+  const isThere = await get(url).then(
     (response) => response.ok,
     () => false
   );

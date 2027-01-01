@@ -9,11 +9,14 @@ import { Ours } from './ours.mjs';
 import { same } from './same.mjs';
 import { Theirs } from './theirs.mjs';
 
-/** A box that scrolls, in the same place as the others. */
+/**
+ * A box that scrolls, in the same place as the others. Browsers that keep what is in sight in its place would do that a
+ * moment later, and not at the same time in all boxes.
+ */
 function box(root) {
   const made = root.appendChild(document.createElement('div'));
   made.style.cssText =
-    'position: absolute; left: 20px; top: 20px; width: 600px; height: 500px; overflow: auto; background: white';
+    'position: absolute; left: 20px; top: 20px; width: 600px; height: 500px; overflow: auto; overflow-anchor: none; background: white';
   return made;
 }
 /** What each of the views says while it is in front of the other. */

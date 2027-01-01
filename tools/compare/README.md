@@ -30,6 +30,29 @@ The original doesn't change, so what it shows is kept in `~/.cache/gt-page/compa
 
 `node apps/web/build.ts page && node apps/web/serve.ts page --port 9471` and `--new http://localhost:9471` compare a build of your own, which doesn't change while you look at it.
 
+## On GitHub's machines
+
+```sh
+git push origin HEAD
+gh workflow run compare.yml --ref BRANCH                              # all scenes
+gh workflow run compare.yml --ref BRANCH -f scenes="toolbar top-bar"  # those that have one of these words
+gh workflow run compare.yml --ref BRANCH -f measure=9                 # only measures how fast both versions are
+gh run list --workflow compare.yml                                    # the numbers of the runs
+```
+
+Ten machines play a tenth of the scenes each, and with all scenes also some that chance makes up. That takes about six minutes instead of an hour, and nothing of your computer. So play here what you work on, and everything there. It also runs every night for `main`. All of us share twenty machines, so a run may have to wait for its turn.
+
+The page of the run has a table of all that differs, and a link to the same with its pictures, which your browser shows right away. The run fails if anything differs that isn't meant to. `gh run watch RUN` waits for it, `gh run view RUN --log-failed` shows the table in a terminal, and `gh run download RUN --pattern 'results-*'` gets the pictures as files.
+
+The machines run Linux. [browser.mjs](browser.mjs) has the settings with which a browser behaves there as on a Mac, and the workflow installs fonts for all scripts. What the original shows in all scenes has been compared on both systems, and apart from fractions of a pixel only two differ, in both versions alike:
+
+- `keyboard › keys of a Mac on Windows do nothing`: a browser on a Mac makes text bold with ⌘B by itself, even if the page believes that it's on Windows. On Linux, nothing happens, as on Windows.
+- `toolbar › text styles with the keyboard`: an arrow key opens a list on a Mac, and chooses the next entry on Linux.
+
+`-f system=macos-latest` plays on Macs. They find the same, but GitHub has only five of them for us, and they take three times as long.
+
+[The workflow](../../.github/workflows/compare.yml) builds both versions once with `--build`. Each machine gets these builds, plays its part with `--built --part 3/10`, and keeps what it found in `results.json` beside the pictures. [together.mjs](together.mjs) makes one report of all parts.
+
 ## Scenes that chance makes up
 
 `pnpm compare:app --random 50` makes up fifty documents and what somebody does with each, and compares every moment. It finds what nobody has thought of. When something differs, the tool leaves out every step and every block that isn't needed to see it, and shows what remains:
@@ -77,7 +100,7 @@ Scenes are in [scenes](scenes), in one file for each part of the app. A file say
 - **Time.** The clock of the page stands still. After a step one second passes, in order and without waiting for it: timers, frames and animations that are due run one after the other, and each waits until the page is calm. `{ time: 0 }` shows what is there right after a step, and `wait(5000)` lets more time pass. `sleep(600_000)` closes the computer for ten minutes: when it wakes up, everything that was due happens at once. A page that is loaded again goes on at the time at which the one before it stopped. Only the list of a native select opens without its fade, because the browser keeps that animation to itself. Animations that never end don't move, because how far they are only says how old their element is.
 - **Chance.** Random numbers are the same each time, and random ids are numbered.
 - **On purpose.** `differs: 'why'` is for a scene in which the new version is meant to be another one, for example because the original breaks there. It doesn't count as a difference, and each run ends with the reasons. `--full` shows how it differs, and a run says so when it doesn't any more. `without: '.stats-slot'` leaves out only some elements, and the scene says why.
-- **The world outside.** `sites` says what other addresses answer. Every address that isn't there is refused, and the capture says so. Nothing ever leaves the machine, because the browser can only reach the two versions. `hold(address)` keeps an answer back until `release(address)`, and with `{ again: true }` only what waits already is answered. `holds: [address]` does it from the beginning, and `holds: ['scripts']` shows the page before its program is there. `isCutOff: true` loses the connection right after the scripts that the page itself names, so what the program loads later is missing until `connect(true)`. `lacks: /\/rest-/` only keeps those scripts away whose address has that in it. `answer(address, { status: 503 })` gives another answer from then on, and `answer(address)` the first one again. An address may end with `*`.
+- **The world outside.** `sites` says what other addresses answer. Every address that isn't there is refused, and the capture says so. Nothing ever leaves the machine, because the browser can only reach the two versions. `hold(address)` keeps an answer back until `release(address)`, and with `{ again: true }` only what waits already is answered. `holds: [address]` does it from the beginning, and `holds: ['scripts']` shows the page before its program is there. With `holds: ['later scripts']`, only those have arrived that the page itself names. `isCutOff: true` loses the connection right after the scripts that the page itself names, so what the program loads later is missing until `connect(true)`. `lacks: /\/rest-/` only keeps those scripts away whose address has that in it. `answer(address, { status: 503 })` gives another answer from then on, and `answer(address)` the first one again. An address may end with `*`.
 - **Google.** `google: { files: [file('plan', 'Plan', …)] }` makes up an account with documents, which [google.mjs](google.mjs) keeps and changes as Google does. The original's build has no Google settings, so they are added to its program on the way. The new version needs them when it's built: `VITE_GOOGLE_CLIENT_ID=test-client VITE_GOOGLE_API_KEY=test-key VITE_GOOGLE_APP_ID=1234`. In scenes that say nothing about Google they are taken out again, so that Google knows neither version. Scenes of the app do that with `google: false`.
 
 ## Scenes of the app
@@ -126,7 +149,7 @@ pnpm measure:app --new http://localhost:9471      # a build of your own
 pnpm measure:app --list                           # which parts there are
 ```
 
-Measures both versions in the same browser, one after the other, and says what each needed and how they compare: a first visit, also on a slow line, later visits, typing in documents of 500, 10,000 and 100,000 words, opening one of 100,000 words, and memory. `--runs 9` takes more runs than three. Measure a real build and not the development server, because that one may be building while you measure.
+Measures both versions in the same browser, one after the other, and says what each needed and how they compare: a first visit, also on a slow line, later visits, typing in documents of 500, 10,000 and 100,000 words, opening one of 100,000 words, and memory. `--runs 9` takes more runs than three. Measure a real build and not the development server, because that one may be building while you measure. If your computer is busy, [a machine of GitHub's](#on-githubs-machines) isn't.
 
 [`pnpm bench:app`](../bench/README.md) measures in the way of the original's own benchmark, with limits that ours has to keep. This tool says what is behind such a number: how long the processor worked, what went through the line, and how both grow with a document.
 

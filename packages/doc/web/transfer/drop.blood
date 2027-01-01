@@ -9,30 +9,34 @@ fn View.on_drop(v: View, event: js.Event) {
         let clip = Clip.of(transfer, false)
         if clip.is_empty() { return }
         event.prevent()
-        return v.drop_clip(js.Ref.of(move clip), hit.pos)
+        return v.drop_clip(js.Ref.of(move clip), hit.pos, false)
     }
     event.prevent()
     // With this key held, the document keeps what was dragged.
     let keeps = if browser().mac { event.alt() } else { event.ctrl() }
-    v.drop(own.use { mut k => k.slice }, hit.pos, if keeps { .None } else { dragged })
+    v.drop(own.use { mut k => k.slice }, hit.pos, if keeps { .None } else { dragged }, false)
 }
-fn View.drop_clip(v: View, clip: js.Ref<Clip>, near: u64) {
+/// Drops something from elsewhere near a position. Whoever `has_gone_on` since then keeps their cursor and the focus.
+fn View.drop_clip(v: View, clip: js.Ref<Clip>, near: u64, has_gone_on: bool) {
     let .Some(reader) = v.reader() else { return v.put_off(Waiting { clip, from: near, to: near, is_drop: true }) }
-    if clip.use({ mut k => (reader.read)(v, k, near) }) is .Some(slice) { v.drop(slice, near, .None) }
+    if clip.use({ mut k => (reader.read)(v, k, near) }) is .Some(slice) { v.drop(slice, near, .None, has_gone_on) }
 }
-priv fn View.drop(v: View, slice: doc.Slice, near: u64, moved: Option<js.Ref<Dragged>>) {
+priv fn View.drop(v: View, slice: doc.Slice, near: u64, moved: Option<js.Ref<Dragged>>, has_gone_on: bool) {
     let tr = v.tr()
-    if (try v.drop_in(mut tr, slice, near, moved)) is .Ok(true) {
+    if (try v.drop_in(mut tr, slice, near, moved)) is .Ok(.Some(dropped)) {
         tr.ui_event = .Some(.Drop)
-        v.focus()
+        if !has_gone_on {
+            tr.set_selection(dropped)
+            v.focus()
+        }
         v.make(move tr)
     }
 }
-/// Puts a slice near a position and selects it, after what is `moved` was taken from its old place. Says whether
-/// anything has changed.
+/// Puts a slice near a position, after what is `moved` was taken from its old place. Gives what selects it there, or nothing
+/// when that changes nothing.
 priv fn View.drop_in(
     v: View, mut tr: doc.Transaction, slice: doc.Slice, near: u64, moved: Option<js.Ref<Dragged>>
-) -> bool fails { doc.ReplaceError } {
+) -> Option<doc.Selection> fails { doc.ReplaceError } {
     let p = pool()
     let place = p.drop_point(v.doc(), near, slice) ?? near
     if moved is .Some(dragged) {
@@ -45,11 +49,10 @@ priv fn View.drop_in(
     let single = only_node(slice)
     if single is .Some(n) { tr.replace_range_with(mut p, pos, pos, n)? } else { tr.replace_range(mut p, pos, pos, slice)? }
     // An open slice with nothing in it can take away the empty block at the end that it was dropped on.
-    if p.eq(tr.doc, before) || pos > p.content(tr.doc).size() { return false }
+    if p.eq(tr.doc, before) || pos > p.content(tr.doc).size() { return .None }
     let is_whole = single is .Some(n) && is_there(tr.doc, pos, n)
     let whole: Option<doc.Selection> = if is_whole { p.select_node(tr.doc, pos) } else { .None }
-    tr.set_selection(whole ?? p.selection_between(p.resolve(tr.doc, pos), p.resolve(tr.doc, end_of(tr, place))))
-    true
+    .Some(whole ?? p.selection_between(p.resolve(tr.doc, pos), p.resolve(tr.doc, end_of(tr, place))))
 }
 /// Whether a node like this one starts at a position.
 priv fn is_there(d: doc.Node, pos: u64, n: doc.Node) -> bool {
