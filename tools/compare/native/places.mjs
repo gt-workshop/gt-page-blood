@@ -1,14 +1,36 @@
 // Compares where everything is in the original and in the native window.
+import { noise } from '../noise.mjs';
 
 /** By less than this, in points, two places only differ in how they were rounded. */
 const NEAR = 0.07;
 
+/** The classes that count. */
+const counted = (classes) =>
+  classes
+    .split(' ')
+    .filter((one) => !noise.classes.includes(one))
+    .join(' ');
+/** Elements that only divide a long list, as pairs: the class of the list, and that of its parts. */
+const parts = noise.wrappers
+  .map((selector) => selector.match(/^\.([\w-]+) > \.([\w-]+)$/))
+  .filter(Boolean);
+const isPart = (text, around) =>
+  parts.some(
+    ([, list, part]) =>
+      text.split(' ').includes(part) && around.text.split(' ').includes(list)
+  );
+
 /** The lines of ./read.mjs as a tree. Texts beside each other are one. */
 function grow(lines) {
   const path = [{ tag: 'window', text: '', children: [] }];
-  for (const [depth, tag, text, rect] of lines) {
+  for (const [depth, tag, said, rect] of lines) {
     path.length = depth + 1;
     const around = path[depth];
+    const text = tag ? counted(said) : said;
+    if (tag && isPart(text, around)) {
+      path.push(around);
+      continue;
+    }
     const before = around.children.at(-1);
     if (!tag && before && !before.tag) {
       before.text += text;
