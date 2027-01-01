@@ -1,0 +1,86 @@
+/// Reviewing edits and pushing them in one commit.
+namespace github
+
+pub struct PushForm {
+    workspace: Workspace
+    /// The edits, and the lines that each of them changes.
+    pub edits: Vec<Edit>
+    pub lines: Vec<Vec<DiffLine>>
+    first: str
+    pub message: str
+    waits: Option<u32> = .None
+    error: str = ""
+    /// The commit that they are in, which is empty when GitHub had them already.
+    commit: Option<str> = .None
+}
+fn PushForm.of(move w: Workspace, move edits: Vec<Edit>, move lines: Vec<Vec<DiffLine>>) -> PushForm {
+    let first = first_message(edits)
+    PushForm { workspace: w, edits, lines, message: first.clone(), first }
+}
+
+/// Whether all is over, so that there is only something to read.
+pub fn PushForm.is_done(f: PushForm) -> bool { f.commit is .Some || f.edits.is_empty() }
+
+pub fn PushForm.window(f: PushForm) -> Window {
+    if f.is_done() {
+        let title = match f.commit { .None => NOTHING_TO_PUSH, .Some(sha) if sha.is_empty() => UP_TO_DATE, .Some(_) => PUSHED }
+        return Window { title, command: DONE, dismiss: .None, size: .Medium }
+    }
+    let is_busy = f.waits is .Some
+    Window {
+        title: REVIEW_CHANGES, size: .Large, command: PUSH_CHANGES, working: if is_busy { PUSHING } else { "" }, labels: [PUSH_CHANGES, PUSHING], error: f.error.clone()
+        is_busy, is_disabled: is_busy || is_blank(f.message), is_destructive: true, is_dirty: f.message != f.first
+    }
+}
+pub fn PushForm.place(f: PushForm) -> Where { Where { repo: f.workspace.repo.clone(), branch: f.workspace.branch.clone() } }
+/// What will happen, above the place. At the end it says why there was nothing to do.
+pub fn PushForm.summary(f: PushForm) -> str {
+    if f.commit is .Some(sha) { return if sha.is_empty() { SAME_FILES } else { "" } }
+    if f.edits.is_empty() { return NO_EDITS }
+    "${texts.count(f.edits.len(), "Commit and push this file.", "Push # files in one commit.")} ${signed_in_as(f.workspace.login)}"
+}
+/// What else people should know before, each in a paragraph below the place.
+pub fn PushForm.notes(f: PushForm) -> Vec<str> {
+    let w = f.workspace
+    let out: Vec<str> = []
+    if w.base is .Some(base) { out.push("This push creates the branch from $base.") }
+    if w.pull is .Some(pull) { out.push("This push updates pull request ${pull.repo}#${pull.number} and may start CI checks.") }
+    else if w.published is .Some(number) { out.push("Pushing to the branch for pull request ${w.repo}#$number may start CI checks.") }
+    out
+}
+/// The page of the commit, once there is one.
+pub fn PushForm.link(f: PushForm) -> str { if f.commit is .Some(sha) && !sha.is_empty() { commit_page(f.workspace.repo, sha) } else { "" } }
+priv fn commit_page(repo: str, sha: str) -> str { "https://github.com/$repo/commit/$sha" }
+
+fn State.on_push(mut s: State, move f: PushForm, move msg: DialogMsg) {
+    if msg is .Submit && f.is_done() { return s.close() }
+    if f.waits is .None {
+        if msg is .Type(text) { f.message = text.clone() }
+        if msg is .Submit && !is_blank(f.message) {
+            match try s.push_reviewed(f.edits.clone(), trimmed(f.message)) {
+                .Ok(turn) => f.waits = .Some(turn)
+                .Err(why) => f.error = why.text()
+            }
+        }
+    }
+    s.dialog = .Some(.Push(f))
+}
+fn State.hear_push_form(mut s: State, move f: PushForm, move done: Done) {
+    f.waits = .None
+    match move done {
+        .Pushed { commit, .. } => f.commit = .Some(commit)
+        .Failed(why) => f.error = why.text()
+        _ => ()
+    }
+    s.dialog = .Some(.Push(f))
+}
+
+pub const MESSAGE: str = "Commit message"
+pub const VIEW_COMMIT: str = "View commit on GitHub"
+priv const REVIEW_CHANGES: str = "Review changes for GitHub"
+priv const PUSHING: str = "Pushing"
+priv const PUSHED: str = "Changes pushed"
+priv const UP_TO_DATE: str = "Already up to date"
+priv const SAME_FILES: str = "These files already match GitHub. No new commit was needed."
+priv const NOTHING_TO_PUSH: str = "No changes to push"
+priv const NO_EDITS: str = "You have no local edits to push to this branch."

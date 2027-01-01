@@ -1,0 +1,182 @@
+/// What someone does with GitHub on one day, from the first code to the last word. The two tests of the original's app have
+/// the same steps.
+namespace github
+
+priv const TOPIC: str = "review/topic"
+priv const START_PAGE: str = "docs/guides/start.md"
+priv const API_PAGE: str = "packages/sdk/docs/start.mdx"
+
+test "someone signs in, edits two files, pushes them and leaves" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let site = Site { is_installed: false }
+    site.add("example/manual", [("docs/manual.md", "# Private draft\n\nFirst version.\n"), ("README.mdx", "# Overview\n\nWelcome.\n")])
+    site.repos[0].add_branch(TOPIC, [("docs/manual.md", "# PR draft\n\nReview copy.\n")])
+    site.repos[0].pulls.push(HostedPull { number: 17, title: "Update the manual", repo: "example/manual", branch: TOPIC, files: ["docs/manual.md"] })
+    Hub.put(site)
+    let w = World {}
+    w.tell(.Start)
+    assert w.state.connection() == Connection { label: "Connect GitHub", opens: .Open }
+
+    // The code appears above the editor, and not in a dialog.
+    w.go(.Open)
+    assert w.code().code == "ABCD-EFGH" && w.state.dialog is .None && host.Seen.opened() == [CODE_PAGE]
+    w.tell(.SignIn(.Copy))
+    assert w.asked == ["copy ABCD-EFGH"]
+    w.tell(.SignIn(.Copied(false)))
+    assert w.code().copy_label() == COPY_CODE && w.code().copy_problem().contains("copy it manually")
+    w.tell(.SignIn(.Copied(true)))
+    assert w.code().copy_label() == CODE_COPIED && w.code().copy_problem().is_empty()
+    w.tell(.SignIn(.Cancel))
+    assert w.state.sign_in() is .None && w.running().is_empty() && Session.code() is .None
+
+    // The next time the app isn't set up, and the one after that it is.
+    meanwhile { mut s => s.turns.push(host.Turn.new(.Post, "${LOGIN}device/code", 200, r#"{"error":"device_flow_disabled"}"#)) }
+    w.go(.Open)
+    assert w.code().error.contains("GitHub App client ID") && w.code().code.is_empty() && w.running().is_empty()
+    w.tell(.SignIn(.Retry))
+    assert w.code().code == "ABCD-EFGH" && w.code().error.is_empty() && w.running() == [("github sign-in", 5)]
+    w.wait(12)
+    assert w.code().code == "ABCD-EFGH" && w.running() == [("github sign-in", 3)]
+    meanwhile { mut s => s.is_entered = true }
+    w.wait(3)
+    assert w.state.sign_in() is .None && w.running().is_empty()
+    assert w.title() == "Open from GitHub" && w.window().command == "Refresh repositories" && w.rows().is_empty()
+
+    // The account has let the app see nothing yet. Once it has, the list is read again when the person comes back.
+    w.do(.Submit)
+    assert w.window().command == "Refresh repositories"
+    w.do(.Install)
+    meanwhile { mut s => s.is_installed = true }
+    w.tell(.Focus)
+    assert w.rows() == ["example/manual"]
+    w.pick("example/manual")
+    let .Some(.Settings(f)) = w.state.dialog() else { fail Failure.Missing }
+    assert f.kind == .New && f.interval() == 5
+    w.do(.Submit)
+    assert w.title() == "example/manual" && w.rows() == ["docs/manual.md", "README.mdx"] && w.running() == [("github push", 300)]
+
+    w.pick("docs/manual.md")
+    assert w.says().contains("First version.") && w.state.dialog is .None && w.status() == "Saved locally"
+    w.write("First version.", "First version. Second version.")
+    assert w.status() == "Waiting to push"
+    w.go(.Account)
+    assert w.title() == "GitHub Settings" && w.state.account().open == "Open from GitHub"
+    w.do(.Submit)
+    w.pick("README.mdx")
+    w.write("Welcome.", "Welcome. Get started.")
+    w.go(.Review)
+    let .Some(.Push(own)) = w.state.dialog() else { fail Failure.Missing }
+    assert [e.path.clone() for e in own.edits] == ["README.mdx", "docs/manual.md"] && writes() == 0
+    assert own.lines[1].any { l => l.mark == .Added && l.text.contains("Second version.") }
+    w.do(.Submit)
+    assert w.title() == "Changes pushed" && heads().len() == 3
+    let (branch, message) = heads()[2].clone()
+    assert branch.starts_with("test-writer/gt-page/") && message == "Update 2 files with GT Page"
+    assert on_github(branch, "docs/manual.md") == "# Private draft\n\nFirst version. Second version.\n"
+    assert on_github(branch, "README.mdx") == "# Overview\n\nWelcome. Get started.\n" && on_github("main", "README.mdx") == "# Overview\n\nWelcome.\n"
+    w.do(.Submit)
+    assert w.state.dialog is .None && w.status() == "Saved to GitHub"
+
+    // Later edits go to the same branch on their own, without the files that have none.
+    w.write("Get started.", "Get started. More notes.")
+    assert w.status() == "Waiting to push" && w.running() == [("github push", 300)]
+    w.wait(300)
+    assert w.status() == "Saved to GitHub" && heads().len() == 3 && heads()[2].1 == "Save writing from GT Page"
+    assert on_github(branch, "README.mdx") == "# Overview\n\nWelcome. Get started. More notes.\n"
+
+    // Nothing is pushed over what somebody else wrote. The draft stays as a copy before the latest version takes its place.
+    someone_writes(branch, "README.mdx", "# Overview\n\nNew text from a collaborator.\n")
+    let before = writes()
+    w.write("More notes.", "More notes. Keep this in the backup.")
+    w.wait(300)
+    assert w.state.connection().status.contains("changed on GitHub") && w.status() == "Push failed · Saved locally" && writes() == before
+    w.go(.Refresh)
+    w.do(.Submit)
+    assert w.says().contains("New text from a collaborator.") && w.state.dialog is .None && w.docs.len() == 3
+    assert w.docs[0].document.title.ends_with("(copy)") && library.plain_text(w.docs[0].document.content).contains("Keep this in the backup.")
+    w.wait(300)
+    assert writes() == before && w.status() == "Saved to GitHub"
+
+    // A pull request only has its own files, and nothing is ever pushed to it without a review.
+    w.go(.Settings)
+    let .Some(.Settings(next)) = w.state.dialog() else { fail Failure.Missing }
+    assert next.kind == .Existing
+    w.do(.Kind(.Pull))
+    w.do(.Type("https://github.com/example/manual/pull/17"))
+    w.do(.Submit)
+    assert w.rows() == ["docs/manual.md"] && w.running().is_empty()
+    w.pick("docs/manual.md")
+    assert w.says().contains("Review copy.")
+    w.write("Review copy.", "Review copy. Local review only.")
+    w.wait(900)
+    assert w.status() == "Saved locally" && writes() == before
+
+    w.tell(.Disconnect)
+    assert w.state.connection().label == "Connect GitHub" && Session.login() is .None && host.Secrets.get(TOKEN)? is .None && w.asked.len() == 1
+} }
+
+test "someone imports a repository, edits two files and makes a pull request" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let files: Vec<(str, str)> = [("translations/en/chapter-$i.md", "# Chapter\n") for i in 0..2000]
+    files.append_move([(START_PAGE, "# Getting started\n\nInstall the package.\n"), (API_PAGE, "# API START_PAGE\n\nChoose a client.\n\n<Example />\n")])
+    let w = World.with("example/mono", files)
+    w.sign_in_to(.Open)
+    w.go(.Import)
+    assert w.title() == "Import repository" && w.rows() == ["example/mono"]
+    w.pick("example/mono")
+    assert w.state.dialog is .None && w.running().is_empty()
+
+    // The tree only draws what is in sight, and looking through it reads no file.
+    w.tell(.Tree(.Search("chapter-")))
+    let .Some(t) = w.state.tree() else { fail Failure.Missing }
+    assert t.rows.len() == 2000 && w.state.tree_rows().len() < 200
+    w.tell(.Tree(.SearchKey(.Down)))
+    w.tell(.Tree(.Key(.Last)))
+    assert w.cursor() == (1999, "translations/en/chapter-1999.md") && w.asked.contains("row")
+    w.tell(.Tree(.Key(.Escape)))
+    let .Some(again) = w.state.tree() else { fail Failure.Missing }
+    assert again.query.is_empty() && w.asked.contains("search") && reads().is_empty()
+
+    w.open(START_PAGE)
+    w.write("Install the package.", "Install the package. Check your version.")
+    w.open(API_PAGE)
+    w.write("Choose a client.", "Choose a client. Copy the sample.")
+    w.open(START_PAGE)
+    assert w.says().contains("Check your version.") && w.status() == "Saved locally" && reads() == [START_PAGE, API_PAGE]
+
+    // Nothing happens before someone agrees.
+    w.go(.Publish)
+    let .Some(.Pull(own)) = w.state.dialog() else { fail Failure.Missing }
+    assert own.edits.len() == 2 && own.is_draft && w.window().command == "Push and create"
+    assert own.lines.any({ lines => lines.any({ l => l.text.contains("Check your version.") }) }) && own.lines.any({ lines => lines.any({ l => l.text.contains("Copy the sample.") }) })
+    w.tell(.Close)
+    assert writes() == 0 && w.running().is_empty()
+
+    // The edits are on GitHub even when the pull request isn't, so only that is tried again.
+    let title = "Clarify setup for the SDK"
+    meanwhile { mut s => s.turns.push(host.Turn.new(.Post, "$API/repos/example/mono/pulls", 503, "{}")) }
+    w.go(.Publish)
+    w.do(.Type(title.clone()))
+    w.do(.Submit)
+    let pushed = writes()
+    assert w.error().contains("Retrying won’t push them again.") && w.window().command == "Create pull request" && heads().len() == 2
+    w.do(.Submit)
+    assert writes() == pushed + 1 && w.title() == "Pull request #19"
+    let .Some(.Pull(made)) = w.state.dialog() else { fail Failure.Missing }
+    assert made.link() == "https://github.com/example/mono/pull/19" && made.outcome() == title
+    let asked = host.Asked.requests().filter { r => r.method == .Post && r.url.ends_with("/pulls") }
+    assert asked.len() == 2 && asked[0].body == asked[1].body && asked[0].body.contains(r#""draft":true"#)
+    let (branch, message) = heads()[1].clone()
+    assert branch.starts_with("test-writer/gt-page/") && message == title
+    assert on_github(branch, START_PAGE).contains("Check your version.") && on_github(branch, API_PAGE) == "# API START_PAGE\n\nChoose a client. Copy the sample.\n\n<Example />\n"
+    w.do(.Submit)
+
+    // The library shows the documents again, until someone goes back to the repository.
+    w.tell(.Panel(.Leave))
+    assert w.state.panel() is .None && w.running().is_empty()
+    w.go(.Account)
+    assert w.state.account().open == "Open workspace"
+    w.do(.Submit)
+    let .Some(panel) = w.state.panel() else { fail Failure.Missing }
+    assert panel.pull == .Some(("View pull request #19", "https://github.com/example/mono/pull/19")) && panel.count == "2,002 files"
+    w.tell(.Disconnect)
+    assert w.state.panel() is .None && w.state.connection().label == "Connect GitHub"
+} }

@@ -3,7 +3,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createGitHub } from '../../../apps/desktop/src/github.ts';
-import { createDevice, gtPageClientId } from '../../../apps/desktop/src/githubDevice.ts';
+import {
+  createDevice,
+  gtPageClientId,
+} from '../../../apps/desktop/src/githubDevice.ts';
 import { appOrigin } from '../../../apps/page/src/library/platform.ts';
 import { build } from '../../../tools/bloodjs/test/build.mjs';
 import { random, seed } from './random.mjs';
@@ -157,24 +160,87 @@ class Session {
     const requests = this.server.requests.splice(0);
     this.log.push({ step: this.step, result, requests });
     const { action, path, repo, branch } = this.step;
-    if (action === 'read' && result.sha) this.read.push({ path, repo, branch, sha: result.sha });
+    if (action === 'read' && result.sha)
+      this.read.push({ path, repo, branch, sha: result.sha });
     if (result.login) this.signedIn = true;
-    if (['login', 'disconnected', 'expired', 'cancelled'].includes(result.error)) this.signedIn = false;
+    if (
+      ['login', 'disconnected', 'expired', 'cancelled'].includes(result.error)
+    )
+      this.signedIn = false;
   }
   choose() {
     const { r, server } = this;
-    if (!this.signedIn && r.chance(0.9)) return { action: r.pick(['start', 'poll', 'poll', 'poll']) };
-    const repo = r.chance(0.95) ? r.pick(server.repos).name : r.pick(['EXAMPLE/Manual', 'nobody/none', '../x', 'a/b/c', 'x', 'a/..']);
+    if (!this.signedIn && r.chance(0.9))
+      return { action: r.pick(['start', 'poll', 'poll', 'poll']) };
+    const repo = r.chance(0.95)
+      ? r.pick(server.repos).name
+      : r.pick(['EXAMPLE/Manual', 'nobody/none', '../x', 'a/b/c', 'x', 'a/..']);
     const known = server.repos.find(({ name }) => name === repo);
-    const branch = r.chance(0.9) ? r.pick(['work/edits', known?.branch ?? 'main', 'work', 'ü#%', 'test-writer/gt-page/123abc']) : r.pick(['none', '../main', 'x y', 'a..b', '-x', 'x.lock', '']);
+    const branch = r.chance(0.9)
+      ? r.pick([
+          'work/edits',
+          known?.branch ?? 'main',
+          'work',
+          'ü#%',
+          'test-writer/gt-page/123abc',
+        ])
+      : r.pick(['none', '../main', 'x y', 'a..b', '-x', 'x.lock', '']);
     const place = { repo, branch };
-    const path = r.chance(0.9) ? r.pick(paths) : r.pick(['../x.md', 'docs/none.md', '/a.md', 'docs/.git/a.md', 'a\u0000.md', 'x'.repeat(5000) + '.md']);
-    const message = r.pick(r.chance(0.9) ? ['Edit', '  Edit \n', 'Ένα'] : [' ', 'm'.repeat(1001), 'a\0b']);
-    const text = r.chance(0.97) ? r.pick(contents) + r.below(100) : r.pick(['a\0', 'é'.repeat(524289)]);
+    const path = r.chance(0.9)
+      ? r.pick(paths)
+      : r.pick([
+          '../x.md',
+          'docs/none.md',
+          '/a.md',
+          'docs/.git/a.md',
+          'a\u0000.md',
+          'x'.repeat(5000) + '.md',
+        ]);
+    const message = r.pick(
+      r.chance(0.9)
+        ? ['Edit', '  Edit \n', 'Ένα']
+        : [' ', 'm'.repeat(1001), 'a\0b']
+    );
+    const text = r.chance(0.97)
+      ? r.pick(contents) + r.below(100)
+      : r.pick(['a\0', 'é'.repeat(524289)]);
     const login = r.chance(0.95) ? server.login : 'other';
-    const writing = server.login + '/gt-page/' + r.pick(r.chance(0.9) ? ['123abc', '456def', '789'] : ['a/b', 'A', '']);
-    const action = r.pick(['repos', 'repo', 'branches', 'branch', 'pull', 'files', 'read', 'read', 'read', 'read', 'read', 'commit', 'commit', 'push', 'push', 'push', 'push', 'createPull', 'createPull', 'start', 'poll', 'disconnect'].filter((name) => !['start', 'disconnect'].includes(name) || r.chance(0.2)));
-    const old = r.chance(0.9) && this.read.length ? r.pick(this.read) : { ...place, path, sha: 'a'.repeat(40) };
+    const writing =
+      server.login +
+      '/gt-page/' +
+      r.pick(r.chance(0.9) ? ['123abc', '456def', '789'] : ['a/b', 'A', '']);
+    const action = r.pick(
+      [
+        'repos',
+        'repo',
+        'branches',
+        'branch',
+        'pull',
+        'files',
+        'read',
+        'read',
+        'read',
+        'read',
+        'read',
+        'commit',
+        'commit',
+        'push',
+        'push',
+        'push',
+        'push',
+        'createPull',
+        'createPull',
+        'start',
+        'poll',
+        'disconnect',
+      ].filter(
+        (name) => !['start', 'disconnect'].includes(name) || r.chance(0.2)
+      )
+    );
+    const old =
+      r.chance(0.9) && this.read.length
+        ? r.pick(this.read)
+        : { ...place, path, sha: 'a'.repeat(40) };
     switch (action) {
       case 'repos':
         return { action, page: r.below(4) };
@@ -187,22 +253,74 @@ class Session {
       case 'commit':
         return { action, ...old, text, message };
       case 'push': {
-        const same = this.read.filter((file) => file.repo === old.repo && file.branch === old.branch);
-        const files = new Map(r.some(same, 4).map(({ path, sha }) => [path, { path, sha, text: r.pick(contents) + r.below(100) }]));
-        for (const path of r.some(['new.md', 'docs/new/page.md', 'README.md', 'docs/Price #1.md/x.md', 'a.txt'], r.below(3)))
+        const same = this.read.filter(
+          (file) => file.repo === old.repo && file.branch === old.branch
+        );
+        const files = new Map(
+          r
+            .some(same, 4)
+            .map(({ path, sha }) => [
+              path,
+              { path, sha, text: r.pick(contents) + r.below(100) },
+            ])
+        );
+        for (const path of r.some(
+          [
+            'new.md',
+            'docs/new/page.md',
+            'README.md',
+            'docs/Price #1.md/x.md',
+            'a.txt',
+          ],
+          r.below(3)
+        ))
           files.set(path, { path, sha: null, text });
-        const step = { action, login, repo: old.repo, branch: old.branch, files: [...files.values()], message };
+        const step = {
+          action,
+          login,
+          repo: old.repo,
+          branch: old.branch,
+          files: [...files.values()],
+          message,
+        };
         // The same push once more, as after an answer that got lost.
-        const again = this.log.filter(({ step }) => step.action === 'push' && step.base).at(-1)?.step;
+        const again = this.log
+          .filter(({ step }) => step.action === 'push' && step.base)
+          .at(-1)?.step;
         if (again && r.chance(0.3)) return again;
-        return r.chance(0.5) ? step : { ...step, branch: writing, base: old.branch };
+        return r.chance(0.5)
+          ? step
+          : { ...step, branch: writing, base: old.branch };
       }
       case 'createPull': {
         // Mostly for a branch that was pushed before.
-        const pushed = this.log.filter(({ step, result }) => step.action === 'push' && step.base && result.commit);
-        const own = pushed.length && r.chance(0.9) ? r.pick(pushed).step : { repo, branch: writing };
-        const usual = server.repos.find(({ name }) => name === own.repo)?.branch;
-        return { action, login, repo: own.repo, branch: own.branch, base: r.chance(0.9) && usual ? usual : branch, title: r.pick(r.chance(0.9) ? ['A change', '  B ', 'Ünï'] : ['', 'two\nlines', 't'.repeat(257)]), body: r.pick(r.chance(0.9) ? ['', 'Why\n\nnot'] : ['b'.repeat(65537), 'a\0']), draft: r.chance(0.5) };
+        const pushed = this.log.filter(
+          ({ step, result }) =>
+            step.action === 'push' && step.base && result.commit
+        );
+        const own =
+          pushed.length && r.chance(0.9)
+            ? r.pick(pushed).step
+            : { repo, branch: writing };
+        const usual = server.repos.find(
+          ({ name }) => name === own.repo
+        )?.branch;
+        return {
+          action,
+          login,
+          repo: own.repo,
+          branch: own.branch,
+          base: r.chance(0.9) && usual ? usual : branch,
+          title: r.pick(
+            r.chance(0.9)
+              ? ['A change', '  B ', 'Ünï']
+              : ['', 'two\nlines', 't'.repeat(257)]
+          ),
+          body: r.pick(
+            r.chance(0.9) ? ['', 'Why\n\nnot'] : ['b'.repeat(65537), 'a\0']
+          ),
+          draft: r.chance(0.5),
+        };
       }
       default:
         return { action, ...place };
@@ -230,7 +348,11 @@ async function original({ next, server }) {
   for (let last = '', step; (step = next(last)); ) {
     const input = JSON.parse(step);
     const answer = await github.handle(
-      new Request(appOrigin + '/github', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) })
+      new Request(appOrigin + '/github', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(input),
+      })
     );
     last = await answer.text();
   }
@@ -241,7 +363,12 @@ test('whole sessions ask and answer as the original does', async () => {
   console.log(`seed ${seed}`);
   const seen = {};
   for (let round = 0; round < 150; round++) {
-    const options = [{}, { calm: 1 }, { calm: 1, most: 4 }, { calm: 0.97, most: 3 }][round % 4];
+    const options = [
+      {},
+      { calm: 1 },
+      { calm: 1, most: 4 },
+      { calm: 0.97, most: 3 },
+    ][round % 4];
     const run = (version) => play(seed + round * 7, 60, options, version);
     const wanted = await run(original);
     for (const { step, result } of wanted) {
@@ -249,7 +376,8 @@ test('whole sessions ask and answer as the original does', async () => {
       seen[kind] = (seen[kind] ?? 0) + 1;
     }
     const got = await run(({ next, server }) => fast.play(next, server.reply));
-    for (const [i, one] of wanted.entries()) assert.deepEqual(got[i], one, `seed ${seed}, round ${round}, step ${i}`);
+    for (const [i, one] of wanted.entries())
+      assert.deepEqual(got[i], one, `seed ${seed}, round ${round}, step ${i}`);
   }
   if (process.env.SHOW) console.log(seen);
 });

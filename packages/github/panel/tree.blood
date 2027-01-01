@@ -1,0 +1,185 @@
+/// The tree with the files of a repository: which folders are open, what someone looks for, and where the keyboard is. It
+/// only ever draws the rows in sight, so that it stays quick for a hundred thousand files.
+namespace github
+
+pub enum TreeMsg {
+    /// Looks for files. All rows are back when there is nothing to look for.
+    Search(str)
+    /// A key on a row, or one in the field for searches.
+    Key(TreeKey)
+    SearchKey(TreeKey)
+    /// A row was pressed or has got the focus, by its place among all rows.
+    Choose(u64)
+    Enter(u64)
+    /// How far the list is scrolled down, and how much of it is in sight.
+    Scroll(f64)
+    Resize(f64)
+}
+
+/// The keys that lead through it, unless another one is held down.
+@derive(Copy, Eq, Show)
+pub enum TreeKey { First, Last, Up, Down, Left, Right, Escape, Enter }
+/// Reads a key by the name that browsers have for it.
+pub fn TreeKey.of(name: str) -> Option<TreeKey> {
+    match name {
+        "Home" => .Some(.First)
+        "End" => .Some(.Last)
+        "ArrowUp" => .Some(.Up)
+        "ArrowDown" => .Some(.Down)
+        "ArrowLeft" => .Some(.Left)
+        "ArrowRight" => .Some(.Right)
+        "Escape" => .Some(.Escape)
+        "Enter" => .Some(.Enter)
+        _ => .None
+    }
+}
+
+pub struct FileTree {
+    rows: Rows = .{}
+    /// The folders that are open.
+    open: Set<str>
+    pub query: str = ""
+    /// The row that the keyboard is on, by its path. Without one it is the first row. `index` says where that is.
+    cursor: Option<str>
+    index: u64 = 0
+    /// The file on the screen.
+    active: Option<str>
+    top: f64 = 0.0
+    height: f64 = 600.0
+    is_touch: bool
+}
+
+/// The tree when it appears, with the file on the screen in sight.
+fn FileTree.of(active: Option<str>, is_touch: bool, mut paths: Paths, mut w: Work) -> FileTree {
+    let t = FileTree { open: if active is .Some(path) { folders_around([path.clone()]) } else { Set.new() }, cursor: active.clone(), active: active.clone(), is_touch }
+    t.update(mut paths)
+    w.ask(.Reveal)
+    t
+}
+
+pub fn FileTree.is_searching(t: FileTree) -> bool { !is_blank(t.query) }
+/// How high each row is, in pixels.
+pub fn FileTree.row_height(t: FileTree) -> f64 { if t.is_touch || t.is_searching() { 44.0 } else { 32.0 } }
+/// How high the whole list is.
+pub fn FileTree.full_height(t: FileTree) -> f64 { t.rows.len().to_f64() * t.row_height() }
+/// Whether a search found nothing.
+pub fn FileTree.is_empty(t: FileTree) -> bool { t.is_searching() && t.rows.len() == 0 }
+
+/// Whether a key does something on a row, or in the field for searches. Nothing else may come of it then.
+pub fn FileTree.takes(t: FileTree, key: TreeKey) -> bool { t.rows.len() > 0 && key != .Enter && (key != .Escape || t.is_searching()) }
+pub fn FileTree.takes_in_search(t: FileTree, key: TreeKey) -> bool {
+    key == .Down || key == .Enter && t.is_searching() && t.rows.len() > 0 || key == .Escape && !t.query.is_empty()
+}
+
+// What happens in it.
+
+/// Hears a message, and says which file to open. `loading` is the one that opens already.
+fn FileTree.on(mut t: FileTree, move msg: TreeMsg, loading: str, mut paths: Paths, mut w: Work) -> Option<str> {
+    let before = t.place()
+    let wanted = t.hear(move msg, loading, mut paths, mut w)
+    t.reveal(before, mut w)
+    wanted
+}
+priv fn FileTree.hear(mut t: FileTree, move msg: TreeMsg, loading: str, mut paths: Paths, mut w: Work) -> Option<str> {
+    match move msg {
+        .Search(text) => t.look_for(text, mut paths)
+        .Key(key) => if t.takes(key) { return t.press(key, loading, mut paths, mut w) }
+        .SearchKey(key) => if t.takes_in_search(key) {
+            match key {
+                .Down => w.ask(.Focus(.Row))
+                .Enter => return t.choose(0, loading, mut paths)
+                _ => t.look_for("", mut paths)
+            }
+        }
+        .Choose(at) => if at < t.rows.len() { return t.choose(at, loading, mut paths) }
+        .Enter(at) => if at < t.rows.len() { t.put_cursor(.Some(paths.row(t.rows, at).path), paths) }
+        .Scroll(top) => t.top = top
+        .Resize(height) => t.height = height
+    }
+    .None
+}
+
+priv fn FileTree.press(mut t: FileTree, key: TreeKey, loading: str, mut paths: Paths, mut w: Work) -> Option<str> {
+    let row = paths.row(t.rows, t.index)
+    let is_open = row.is_folder && t.open.contains(row.path)
+    let last = t.rows.len() - 1
+    match key {
+        .First => t.go_to(0, paths, mut w)
+        .Last => t.go_to(last, paths, mut w)
+        .Up => if t.index > 0 { t.go_to(t.index - 1, paths, mut w) }
+        .Down => if t.index < last { t.go_to(t.index + 1, paths, mut w) }
+        .Left => if is_open { return t.choose(t.index, loading, mut paths) } else if !t.is_searching() && folder_end(row.path) > 0 {
+            t.put_cursor(.Some(row.path[0..folder_end(row.path)].clone()), paths)
+            w.ask(.Focus(.Row))
+        }
+        .Right => if row.is_folder {
+            if !is_open { return t.choose(t.index, loading, mut paths) }
+            if t.index < last { t.go_to(t.index + 1, paths, mut w) }
+        }
+        .Escape => {
+            t.look_for("", mut paths)
+            w.ask(.Focus(.Search))
+        }
+        .Enter => ()
+    }
+    .None
+}
+/// Puts the keyboard on another row.
+priv fn FileTree.go_to(mut t: FileTree, at: u64, paths: Paths, mut w: Work) {
+    t.put_cursor(.Some(paths.row(t.rows, at).path), paths)
+    w.ask(.Focus(.Row))
+}
+
+/// Opens or closes a folder, or says that a file has to open.
+priv fn FileTree.choose(mut t: FileTree, at: u64, loading: str, mut paths: Paths) -> Option<str> {
+    let row = paths.row(t.rows, at)
+    t.cursor = .Some(row.path.clone())
+    if row.is_folder {
+        if !t.open.remove(row.path) { let _ = t.open.insert(row.path) }
+        t.update(mut paths)
+        return .None
+    }
+    t.put_cursor(.Some(row.path.clone()), paths)
+    if row.path == loading { .None } else { .Some(row.path) }
+}
+
+priv fn FileTree.look_for(mut t: FileTree, text: str, mut paths: Paths) {
+    t.query = text.clone()
+    t.cursor = if t.is_searching() { .None } else { t.active.clone() }
+    t.update(mut paths)
+}
+
+// Keeping up.
+
+/// Takes other files or another one on the screen. That one comes in sight, even if a search has hidden it.
+fn FileTree.follow(mut t: FileTree, has_changed: bool, active: Option<str>, mut paths: Paths, mut w: Work) {
+    if !has_changed && t.active == active { return }
+    let before = t.place()
+    if t.active != active {
+        t.active = active.clone()
+        if active is .Some(path) {
+            for folder in folders_around([path.clone()]).items() { let _ = t.open.insert(folder.clone()) }
+            t.cursor = .Some(path.clone())
+            if t.is_searching() && !t.has_row(path, paths) { t.query = "" }
+        }
+    }
+    t.update(mut paths)
+    t.reveal(before, mut w)
+}
+priv fn FileTree.update(mut t: FileTree, mut paths: Paths) {
+    t.rows = paths.rows(t.open, t.query)
+    t.put_cursor(t.cursor.clone(), paths)
+}
+/// Finds the row of the cursor. When it isn't there, the first one takes its place.
+priv fn FileTree.put_cursor(mut t: FileTree, cursor: Option<str>, paths: Paths) {
+    t.cursor = cursor.clone()
+    t.index = 0
+    if cursor is .Some(path) && paths.row_of(path) is .Some(id) { for i in 0..t.rows.ids.len() { if t.rows.ids[i] == id { t.index = i; break } } }
+}
+priv fn FileTree.has_row(t: FileTree, path: str, paths: Paths) -> bool { paths.row_of(path) is .Some(id) && t.rows.ids.contains(id) }
+
+/// All that decides where the cursor's row is. When that changes, the row has to come in sight.
+@derive(Eq)
+priv struct CursorPlace { index: u64, cursor: Option<str>, query: str, row_height: f64 }
+priv fn FileTree.place(t: FileTree) -> CursorPlace { CursorPlace { index: t.index, cursor: t.cursor.clone(), query: t.query.clone(), row_height: t.row_height() } }
+priv fn FileTree.reveal(t: FileTree, before: CursorPlace, mut w: Work) { if t.place() != before { w.ask(.Reveal) } }

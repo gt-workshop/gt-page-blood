@@ -2,7 +2,7 @@
 /// wrong order.
 namespace doc.html
 
-fn Builder.start_mark(mut b: Builder, tag: Tag) {
+fn Builder.start_mark(mut b: Builder, move tag: Tag) {
     // A link can't be in another one, and ends it.
     if tag.name == "a" && b.last_mark("a") is .Some(k) {
         let node = b.marks[k].node
@@ -15,26 +15,26 @@ fn Builder.start_mark(mut b: Builder, tag: Tag) {
         b.end_mark("nobr")
         b.restore_marks()
     }
-    let node = b.add_in(.Html, tag)
-    b.remember_mark(Running { node, tag: tag.clone() })
+    b.remember_mark(b.add_in(.Html, move tag))
 }
 /// Adds a mark to those that go on. Of four equal ones the first is forgotten.
-fn Builder.remember_mark(mut b: Builder, move mark: Running) {
+fn Builder.remember_mark(mut b: Builder, node: u64) {
     let (equal, first): (u64, u64) = (0, 0)
     let k = b.marks.len()
     while k > 0 && !b.marks[k - 1].is_border {
         k -= 1
-        if b.marks[k].tag.is_equal(mark.tag) { equal += 1; first = k }
+        if b.tree.is_same_tag(b.marks[k].node, node) { equal += 1; first = k }
     }
     if equal >= 3 { let _ = b.marks.try_remove(first) }
-    b.marks.push(move mark)
+    b.marks.push(Running { node })
 }
-fn Tag.is_equal(t: Tag, other: Tag) -> bool {
-    t.name == other.name && t.attributes.len() == other.attributes.len()
-        && t.attributes.all({ a => other.attributes.contains(a) })
+/// Whether two elements have the same name and the same attributes, in any order.
+fn Tree.is_same_tag(t: Tree, n: u64, other: u64) -> bool {
+    t.name(n) == t.name(other) && t.attributes(n).len() == t.attributes(other).len()
+        && t.attributes(n).all({ a => t.attribute(other, a.name) is .Some(value) && value == a.value })
 }
 /// Adds a border, which the marks before it don't cross.
-fn Builder.add_border(mut b: Builder) { b.marks.push(Running { node: ROOT, tag: Tag { name: "" }, is_border: true }) }
+fn Builder.add_border(mut b: Builder) { b.marks.push(Running { node: ROOT, is_border: true }) }
 /// Forgets the marks up to the last border.
 fn Builder.forget_marks(mut b: Builder) { while b.marks.try_pop() is .Some(mark) && !mark.is_border {} }
 
@@ -43,7 +43,7 @@ fn Builder.last_mark(b: Builder, name: str) -> Option<u64> {
     let k = b.marks.len()
     while k > 0 && !b.marks[k - 1].is_border {
         k -= 1
-        if b.marks[k].tag.name == name { return .Some(k) }
+        if b.tree.name(b.marks[k].node) == name { return .Some(k) }
     }
     .None
 }
@@ -51,10 +51,11 @@ fn Builder.last_mark(b: Builder, name: str) -> Option<u64> {
 fn Builder.restore_marks(mut b: Builder) {
     let from = b.marks.len()
     while from > 0 && !b.marks[from - 1].is_border && b.index_of(b.marks[from - 1].node) is .None { from -= 1 }
-    for k in from..b.marks.len() {
-        let tag = b.marks[k].tag.clone()
-        b.marks[k].node = b.add_in(.Html, tag)
-    }
+    for k in from..b.marks.len() { b.marks[k].node = b.add_in(.Html, b.tree.tag_of(b.marks[k].node)) }
+}
+/// A tag for another element like this one.
+fn Tree.tag_of(t: Tree, n: u64) -> Tag {
+    Tag { name: t.name(n).to_owned(), attributes: [given(a.name, a.value) for a in t.attributes(n)] }
 }
 
 /// Takes the end tag of a mark. Blocks that are open in the mark stay open, and get a mark of their own for what they have
@@ -102,7 +103,7 @@ fn Builder.move_mark(mut b: Builder, k: u64, i: u64, block: u64) {
             continue
         }
         let j = own ?? 0
-        let copy = b.new_element(b.marks[j].tag.clone())
+        let copy = b.new_element(b.tree.tag_of(node))
         b.marks[j].node = copy
         b.open[at].node = copy
         b.open[at].inside = copy
@@ -112,16 +113,15 @@ fn Builder.move_mark(mut b: Builder, k: u64, i: u64, block: u64) {
     }
     b.put_at(last, b.place(i - 1))
     let found = b.marks.find_index({ m => m.node == mark }) ?? { return }
-    let tag = b.marks[found].tag.clone()
-    let copy = b.new_element(tag)
+    let copy = b.new_element(b.tree.tag_of(mark))
     let from = b.open[b.index_of(inner) ?? 0].inside
     while b.tree.first(from) is .Some(child) { b.tree.append(copy, child) }
     b.tree.append(from, copy)
 
     let place = if after is .Some(node) { (b.marks.find_index({ m => m.node == node }) ?? 0) + 1 } else { found }
-    b.marks.insert(place, Running { node: copy, tag: tag.clone() }) ?? ()
+    b.marks.insert(place, Running { node: copy }) ?? ()
     let _ = b.marks.try_remove(if found >= place { found + 1 } else { found })
     if b.index_of(mark) is .Some(own) { let _ = b.open.try_remove(own) }
     let end = (b.index_of(inner) ?? 0) + 1
-    b.open.insert(end, Open { node: copy, name: tag.name.clone(), inside: copy }) ?? ()
+    b.open.insert(end, Open { node: copy, name: b.tree.name(copy).to_owned(), inside: copy }) ?? ()
 }

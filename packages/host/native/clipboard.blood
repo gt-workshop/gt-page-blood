@@ -1,0 +1,46 @@
+/// The clipboard of the computer.
+namespace host.native
+
+/// What all programs copy to and paste from. A test gives the name of a `board` of its own, which is gone when the
+/// `provide` ends, so that it never touches what somebody has copied. Only a Mac has such boards.
+pub layer Clipboard(board: str): host.Clipboard needs { System } {
+    defer forget_board(board)
+    fn read() -> host.Clip fails { host.NoClipboard } { take_clip(board)? }
+    fn read_text() -> str fails { host.NoClipboard } { take_clip(board)?.text }
+    fn write(clip: host.Clip) fails { host.NotCopied } { put_clip(board, clip)? }
+    /// An app may copy whenever it has something, so nothing has to begin.
+    fn begin(_: bool) -> u32 { 0 }
+    fn finish(_: u32, clip: host.Clip) fails { host.NotCopied } { put_clip(board, clip)? }
+    fn give_up(_: u32) { }
+}
+
+priv fn forget_board(board: str) needs { System } { System.clip_drop(board) }
+
+priv fn take_clip(board: str) -> host.Clip needs { System } fails { host.NoClipboard } {
+    let taken = System.clip_take(board)
+    if taken == 0 { fail host.NoClipboard { detail: "The system doesn't give it to this program" } }
+    defer System.clip_free(taken)
+    let html = std.text.from_utf8_lossy(format_of(taken, 0))
+    if std.os.target() is .Windows { html = unwrap_html(html) }
+    let text = std.text.from_utf8_lossy(format_of(taken, 1))
+    let web = read_web_formats(format_of(taken, 2))
+    host.Clip.of { name =>
+        match name {
+            "text/html" => html.clone()
+            "text/plain" => text.clone()
+            _ => if web.find_index({ w => w.name == name }) is .Some(i) { web[i].text.clone() } else { "" }
+        }
+    }
+}
+priv fn format_of(taken: u64, format: i32) -> Vec<u8> needs { System } {
+    let out = Vec.zeroed_u8(System.clip_size(taken, format))
+    System.clip_copy(taken, format, mut out)
+    out
+}
+
+priv fn put_clip(board: str, clip: host.Clip) needs { System } fails { host.NotCopied } {
+    let is_windows = std.os.target() is .Windows
+    let html = if clip.html.is_empty() { "" } else if is_windows { wrap_html(clip.html) } else { mark_html(clip.html) }
+    let text = if is_windows { clip.text.replace("\r\n", "\n").replace("\n", "\r\n") } else { clip.text.clone() }
+    if !System.clip_put(board, html, text) { fail host.NotCopied { detail: "The system didn't take it" } }
+}

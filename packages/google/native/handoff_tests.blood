@@ -1,0 +1,280 @@
+/// A person's browser as the app sees it while they sign in.
+namespace google.native
+
+priv const NATIVE: str = "123-native.apps.googleusercontent.com"
+priv const GIVEN: str = "{'access_token':'temporary','token_type':'Bearer','expires_in':3600,'refresh_token':'never-stored','scope':'https://www.googleapis.com/auth/drive.file'}"
+priv const TEMPORARY: str = "{'value':'temporary','expires':3600000}"
+priv fn token() -> google.Token { google.Token.new("temporary", 3600000.0) }
+priv fn quoted(text: str) -> str { text.replace("'", "\"") }
+/// The rest of a text that starts like this.
+priv fn after(text: str, start: str) -> Option<str> { if text.starts_with(start) { .Some(text[start.len()..].clone()) } else { .None } }
+
+/// The page that the app opened, and what it has answered the browser since.
+priv struct Sight { opened: str = "", answers: Vec<host.Page> = [] }
+priv service Witness { fn sight() -> Sight }
+
+/// A browser that makes these requests one after another, each of which can depend on what it has seen.
+priv layer Person(steps: Vec<fn(move Sight) -> host.Visit>): host.Browser, host.Visits, Witness {
+    let seen: std.sync.Mutex<Sight> = std.sync.Mutex.new(Sight {})
+    fn open(url: str) fails { host.NoBrowser } {
+        if steps.is_empty() { fail host.NoBrowser { detail: "private detail" } }
+        std.sync.Mutex.with(seen, |mut s: Sight| -> () { s.opened = url.clone() })
+    }
+    fn listen() fails { host.Occupied } {}
+    fn next(_paths: Vec<str>) -> host.Visit {
+        let s = std.sync.Mutex.with(seen, |mut s: Sight| -> Sight { s.clone() })
+        let step = steps[s.answers.len()]
+        step(move s)
+    }
+    fn answer(_visit: u32, move page: host.Page) { std.sync.Mutex.with(seen, |mut s: Sight| -> () { s.answers.push(page.clone()) }) }
+    fn sight() -> Sight { std.sync.Mutex.with(seen, |mut s: Sight| -> Sight { s.clone() }) }
+}
+priv fn statuses() -> Vec<u32> needs { Witness } { [page.status for page in Witness.sight().answers] }
+
+/// Bytes that are others with every call, and the same in every run.
+priv layer Counted: std.sys.Random {
+    let calls: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        let call = std.sync.Mutex.with(calls, |mut c: u64| -> u64 { c += 1; c })
+        [((call * 37 + i * 11) % 256).to_u8() for i in 0..n]
+    }
+}
+
+// What the browser can ask.
+
+/// Google sends the person back with this.
+priv fn back(state: str, more: str) -> host.Visit { host.Visit { id: 1, path: CALLBACK, query: "?state=$state&$more", headers: [("host", "127.0.0.1:9465")] } }
+priv fn state_in(s: Sight) -> str { urls.param(after(s.opened, "$ACCOUNTS?") ?? "", "state") ?? "" }
+/// Our own page says this.
+priv fn posted(path: str, body: str) -> host.Visit {
+    let headers: Vec<(str, str)> = [("host", "127.0.0.1:9465"), ("origin", google.ORIGIN), ("content-type", "application/json")]
+    host.Visit { id: 2, method: .Post, path: path.clone(), headers, body: quoted(body) }
+}
+/// It asks for its task with what stands in its address.
+priv fn claimed(address: str) -> host.Visit { posted(CLAIM, "{'claim':'${after(address, "${google.ORIGIN}/google.html#") ?? "none"}'}") }
+/// It hands over what came of it, sealed with the key that it got.
+priv fn finished(s: Sight, grant: str) -> host.Visit {
+    for page in s.answers {
+        if (try json.parse(page.body)) is .Ok(v) && v.has("key") { return posted(FINISH, seal(v.get("key") ?? json.null(), grant)) }
+    }
+    posted(FINISH, "{}")
+}
+priv fn seal(key: json.Value, grant: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let raw = std.enc.base64_decode_vec(std.bytes.of_str(google.text_at(key, "k")), .UrlNoPad) ?? []
+    std.crypto.aes_gcm_seal(raw, [7u8 for _ in 0..12], [], std.bytes.of_str(quoted(grant)), mut out) catch {
+        std.crypto.AeadError.BadTag | std.crypto.AeadError.InvalidKeyLength | std.crypto.AeadError.InvalidNonceLength
+        | std.crypto.AeadError.InputTooLong => return ""
+    }
+    "{'iv':${[7u8 for _ in 0..12]},'data':${out.into_vec()}}"
+}
+
+// Google's own page.
+
+priv fn with_client() -> google.Config { google.Config { desktop_client: NATIVE, project: "123", key: "picker-key" } }
+priv const ENDINGS: Endings = Endings { connected: "It worked {nonce} {nonce}", stopped: "It didn't work" }
+
+test "the app signs in at Google and turns the one code into access" {
+    let steps: Vec<fn(move Sight) -> host.Visit> = [
+        { move _ => back("wrong", "code=only-once") }
+        { move s => back(state_in(s), "code=only-once&state=again") }
+        { move s => host.Visit { headers: [("host", "example.org")], ..back(state_in(s), "code=only-once") } }
+        { move s => host.Visit { method: .Post, ..back(state_in(s), "code=only-once") } }
+        { move s => posted(CLAIM, "{'claim':'${state_in(s)}'}") }
+        { move s => back(state_in(s), "code=only-once") }
+    ]
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, Counted, Person(steps), host.Net.Told([host.Turn.new(.Post, "$OAUTH/token", 200, quoted(GIVEN))]) } {
+        let grant = converse(google.Task {}, with_client(), ENDINGS)?
+        assert grant.token is .Some(t) && t.reveal() == "temporary" && t.until == 3600000.0 && grant.file is .None
+        assert statuses() == [403, 403, 403, 403, 410, 200]
+
+        let query = after(Witness.sight().opened, "$ACCOUNTS?") ?? ""
+        let names = [name.clone() for (name, _) in urls.params(query)]
+        assert names == ["client_id", "redirect_uri", "response_type", "scope", "prompt", "state", "code_challenge", "code_challenge_method"]
+        assert urls.param(query, "client_id") == .Some(NATIVE) && urls.param(query, "redirect_uri") == .Some("http://127.0.0.1:9465/google/callback")
+        assert urls.param(query, "response_type") == .Some("code") && urls.param(query, "scope") == .Some(google.SCOPE)
+        assert urls.param(query, "code_challenge_method") == .Some("S256") && (urls.param(query, "state") ?? "").len() == 64
+
+        let asked = host.Asked.requests()
+        assert asked.len() == 1 && asked[0].redirects is .Refuse && asked[0].wait_ms == 15000
+        let verifier = urls.param(asked[0].body, "code_verifier") ?? ""
+        assert asked[0].body == "client_id=$NATIVE&redirect_uri=http%3A%2F%2F127.0.0.1%3A9465%2Fgoogle%2Fcallback&grant_type=authorization_code&code_verifier=$verifier&code=only-once"
+        assert std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(verifier)), .UrlNoPad) == (urls.param(query, "code_challenge") ?? "")
+
+        let page = Witness.sight().answers[5]
+        let nonce = page.body["It worked ".len().."It worked ".len() + 24].clone()
+        assert page.body == "It worked $nonce $nonce" && (std.enc.base64_decode_vec(std.bytes.of_str(nonce), .Standard) ?? []).len() == 18
+        assert page.headers == [
+            ("cache-control", "no-store"), ("referrer-policy", "no-referrer"), ("x-content-type-options", "nosniff"), ("content-type", "text/html; charset=utf-8")
+            ("content-security-policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; script-src 'nonce-$nonce'; style-src 'self'; img-src 'self'; font-src 'self'")
+        ]
+    }
+}
+
+test "after signing in at Google, the same tab shows the documents" {
+    let steps: Vec<fn(move Sight) -> host.Visit> = [
+        { move s => back(state_in(s), "code=only-once") }
+        { move s => claimed(s.answers[0].headers[4].1) }
+        { move s => claimed(s.answers[0].headers[4].1) }
+        { move s => back(state_in(s), "code=only-once") }
+        { move s => finished(s, "{'id':'linked','session':$TEMPORARY}") }
+    ]
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, Counted, Person(steps), host.Net.Told([host.Turn.new(.Post, "$OAUTH/token", 200, quoted(GIVEN))]) } {
+        let grant = converse(google.Task { pick: true, only: .Some("linked") }, with_client(), ENDINGS)?
+        assert grant.file == .Some("linked") && grant.token is .Some(t) && t.reveal() == "temporary"
+        assert statuses() == [303, 200, 410, 403, 200]
+        let answers = Witness.sight().answers
+        let (name, address) = answers[0].headers[4].clone()
+        assert name == "location" && (after(address, "${google.ORIGIN}/google.html#") ?? "").len() == 64
+        let given = json.parse(answers[1].body)?
+        assert google.inside(given, "task").write() == quoted("{'pick':true,'id':'linked','session':$TEMPORARY}")
+    }
+}
+
+/// What comes of a sign-in that Google answers like this.
+priv fn signed_in(more: fn(move Sight) -> host.Visit, move turns: Vec<host.Turn>) -> google.Grant needs { std.tasks.Tasks } fails { google.Trouble } {
+    provide { std.sys.Clock.Fixed, Counted, Person([more]), host.Net.Told(move turns) } { converse(google.Task {}, with_client(), ENDINGS)? }
+}
+test "a person who says no, and access that isn't what was asked for" { provide { std.tasks.PoolTasks } {
+    let declined = signed_in({ move s => back(state_in(s), "error=access_denied") }, [])?
+    assert declined.token is .None && declined.trouble is .None
+    for (i, body) in [(0u64, "scope"), (1, "token_type"), (2, "expires_in"), (3, "access_token")] {
+        let _ = i
+        let wrong = GIVEN.replace("'$body':", "'other':")
+        let grant = signed_in({ move s => back(state_in(s), "code=x") }, [host.Turn.new(.Post, "$OAUTH/token", 200, quoted(wrong))])?
+        assert grant.token is .None && grant.trouble == .Some(.Auth)
+    }
+    assert signed_in({ move s => back(state_in(s), "code=x") }, [host.Turn.new(.Post, "$OAUTH/token", 400, quoted(GIVEN))])?.trouble == .Some(.Auth)
+    assert signed_in({ move s => back(state_in(s), "code=x") }, [])?.trouble == .Some(.Auth)
+    let unclear: Vec<fn(move Sight) -> host.Visit> = [
+        { move s => back(state_in(s), "code=x&code=y") }
+        { move s => back(state_in(s), "code=x&error=other") }
+        { move s => back(state_in(s), "code=") }
+        { move s => back(state_in(s), "error=other") }
+    ]
+    for answer in unclear { assert signed_in(answer, [])?.trouble == .Some(.Auth) }
+} }
+
+// Our own page.
+
+priv fn without_client() -> google.Config { google.Config { client: "client", project: "123", key: "picker-key" } }
+
+test "an invitation is for this computer, for one use and for one attempt" {
+    let steps: Vec<fn(move Sight) -> host.Visit> = [
+        { move s => changed(claimed(s.opened), "origin", "https://example.org") }
+        { move s => changed(claimed(s.opened), "host", "example.org") }
+        { move s => changed(claimed(s.opened), "x-forwarded-for", "127.0.0.1") }
+        { move s => changed(claimed(s.opened), "x-forwarded-host", "127.0.0.1:9465") }
+        { move s => changed(claimed(s.opened), "forwarded", "for=127.0.0.1") }
+        { move s => changed(claimed(s.opened), "content-type", "text/plain") }
+        { move s => host.Visit { method: .Get, ..claimed(s.opened) } }
+        { move s => finished(s, "{}") }
+        { move _ => posted(CLAIM, "{'claim':'wrong'}") }
+        { move _ => posted(CLAIM, "[]") }
+        { move _ => posted(CLAIM, "{") }
+        { move s => changed(claimed(s.opened), "content-type", "application/json; charset=utf-8") }
+        { move s => claimed(s.opened) }
+        { move _ => posted(CLAIM, "{'claim':''}") }
+        { move _ => posted(FINISH, "{'id':'test-file','session':$TEMPORARY}") }
+        { move s => finished(s, "{'id':'../file','session':$TEMPORARY}") }
+        { move s => finished(s, "{'id':'test-file'}") }
+        { move s => finished(s, "{'failure':'other'}") }
+        { move s => finished(s, "{'session':{'value':'temporary','expires':0}}") }
+        { move s => finished(s, "{'id':'test-file','session':$TEMPORARY}") }
+    ]
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, Counted, Person(steps), host.Net.Told([]) } {
+        let grant = converse(google.Task { pick: true }, without_client(), ENDINGS)?
+        assert grant.file == .Some("test-file") && grant.token is .Some(t) && t.reveal() == "temporary" && grant.trouble is .None
+        assert statuses() == [403, 403, 403, 403, 403, 403, 403, 403, 410, 410, 410, 200, 410, 410, 410, 410, 410, 410, 410, 200]
+        let answers = Witness.sight().answers
+        assert google.inside(json.parse(answers[11].body)?, "task").write() == quoted("{'pick':true}")
+        assert answers[19].body == "{}"
+        for page in answers { assert page.headers[0] == ("cache-control", "no-store") && page.headers[4] == ("content-type", "application/json") }
+        assert host.Asked.requests().is_empty()
+    }
+}
+/// The same request with another value for a header.
+priv fn changed(move v: host.Visit, name: str, value: str) -> host.Visit {
+    v.headers.retain({ h => h.0 != name })
+    v.headers.push((name.clone(), value.clone()))
+    v
+}
+
+test "access that the app still has goes along, even where it could ask Google itself" {
+    let steps: Vec<fn(move Sight) -> host.Visit> = [{ move s => claimed(s.opened) }, { move s => finished(s, "{'id':'second','session':$TEMPORARY}") }]
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, Counted, Person(steps), host.Net.Told([]) } {
+        let grant = converse(google.Task { pick: true, only: .Some("second"), token: .Some(token()) }, with_client(), ENDINGS)?
+        assert grant.file == .Some("second")
+        assert google.inside(json.parse(Witness.sight().answers[0].body)?, "task").write() == quoted("{'pick':true,'id':'second','session':$TEMPORARY}")
+    }
+}
+
+test "what didn't work in the browser, and a person who closes the page" {
+    let cases: Vec<(fn(move Sight) -> host.Visit, Option<google.Trouble>)> = [
+        ({ move s => finished(s, "{}") }, .None)
+        ({ move s => finished(s, "{'failure':'load'}") }, .Some(.Load))
+        ({ move s => finished(s, "{'failure':'auth'}") }, .Some(.Auth))
+        ({ move s => finished(s, "{'failure':'file'}") }, .Some(.File))
+        ({ move s => finished(s, "{'failure':'expired'}") }, .Some(.Expired))
+    ]
+    for (end, trouble) in cases {
+        provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, Counted, Person([{ move s => claimed(s.opened) }, end]), host.Net.Told([]) } {
+            let grant = converse(google.Task {}, without_client(), ENDINGS)?
+            assert grant.token is .None && grant.file is .None && grant.trouble == trouble
+        }
+    }
+}
+
+test "a browser that doesn't open" {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, Counted, Person([]), host.Net.Told([]) } { assert (try converse(google.Task {}, with_client(), ENDINGS)) is .Err(.Browser) }
+}
+
+test "a result that the original sealed" {
+    let key = [i.to_u8() for i in 0..32]
+    let sealed = json.parse(quoted("{'iv':[100,101,102,103,104,105,106,107,108,109,110,111],'data':[51,57,183,2,91,211,116,253,86,13,44,141,180,71,70,223,49,167,117,121,226,3,157,80,157,170,142,62,154,207,208,45,182,211,98,180,41,127,235,107,143,146,10,70,223,110,232,170,99,43,241,149,69,57,99,18,201,199,156,230,223,177,149,247,117,16,168,33,152,196,139,8,252,17,218,116,79,178,203,45,245]}"))?
+    assert key_to_json(key).write() == quoted("{'alg':'A256GCM','ext':true,'k':'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8','key_ops':['encrypt','decrypt'],'kty':'oct'}")
+    let .Some(grant) = open_sealed(key, sealed, 0.0) else { assert false }
+    assert grant.file == .Some("chosen") && grant.token is .Some(t) && t.reveal() == "temporary" && t.until == 3600000.0
+    assert open_sealed(key, sealed, 3600000.0) is .None
+    assert open_sealed([0u8 for _ in 0..32], sealed, 0.0) is .None
+    for wrong in ["{}", "{'iv':[1],'data':[]}", "{'iv':[1,2,3,4,5,6,7,8,9,10,11,300],'data':[]}", "{'iv':[1,2,3,4,5,6,7,8,9,10,11,12],'data':['a']}", "{'iv':[1,2,3,4,5,6,7,8,9,10,11,12],'data':[1]}"] {
+        assert open_sealed(key, json.parse(quoted(wrong))?, 0.0) is .None
+    }
+}
+
+test "access can be given back" {
+    provide { host.Net.Told([host.Turn.new(.Post, "$OAUTH/revoke", 200, ""), host.Turn.new(.Post, "$OAUTH/revoke", 400, "")]) } {
+        give_back(token())?
+        assert (try give_back(token())) is .Err(.Revoke)
+        assert (try give_back(token())) is .Err(.Revoke)
+        let asked = host.Asked.requests()
+        assert asked[0].body == "token=temporary" && asked[0].wait_ms == 15000 && asked[0].redirects is .Refuse
+    }
+}
+
+/// A browser whose person never comes back.
+priv layer Quiet: host.Browser, host.Visits needs { std.tasks.Tasks } {
+    fn open(_url: str) fails { host.NoBrowser } {}
+    fn listen() fails { host.Occupied } {}
+    fn next(_paths: Vec<str>) -> host.Visit {
+        let _ = try std.tasks.sleep(std.time.seconds(60))
+        host.Visit { id: 0, path: "" }
+    }
+    fn answer(_visit: u32, move _page: host.Page) {}
+}
+
+test "nobody signs in without the names that Google knows, and nobody waits forever" {
+    provide { std.tasks.PoolTasks } {
+        provide { std.sys.Clock.Live, Counted, Quiet, host.Net.Told([]) } {
+            provide { InBrowser(google.Config {}, ENDINGS) } {
+                assert (try google.SignIn.prepare()) is .Err(.Setup)
+                assert google.SignIn.ask(google.Task {}).trouble == .Some(.Setup)
+            }
+            provide { InBrowser(google.Config { desktop_client: NATIVE }, ENDINGS) } {
+                google.SignIn.prepare()?
+                assert google.SignIn.ask(google.Task { pick: true }).trouble == .Some(.Setup)
+            }
+            assert (try ask_browser(google.Task {}, with_client(), ENDINGS, std.time.millis(5))) is .Err(.Browser)
+        }
+    }
+}

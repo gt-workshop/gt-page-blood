@@ -1,0 +1,96 @@
+/// Doing what the connection asks for.
+namespace github
+
+/// Does a job, and gives what to tell [[State.on]] about it.
+pub fn perform(turn: u32, move job: Job) -> Msg
+    needs { host.Browser, host.Net, host.Secrets, host.Settings, library.Store, Session, std.sys.Clock, std.sys.Random } {
+    match try work_on(move job) {
+        .Ok(done) => .Done { turn, done }
+        .Err(why) => .Done { turn, done: .Failed(why) }
+    }
+}
+
+priv fn work_on(move job: Job) -> Done
+    needs { host.Browser, host.Net, host.Secrets, host.Settings, library.Store, Session, std.sys.Clock, std.sys.Random } fails { Failure } {
+    match move job {
+        .Forget => {
+            disconnect() ?? ()
+            .Nothing
+        }
+        .Disconnect => {
+            disconnect()?
+            .Nothing
+        }
+        .Invite => .Invited(start()?)
+        .Poll => if poll()? is .Some(login) { .Entered { home: home_of(login), login } } else { .Pending }
+        .ListRepos(page) => .Repos(repos(page)?)
+        .ListBranches { repo, page } => .Branches(branches(repo, page)?)
+        .ListFiles(w) => .Files(if w.pull is .Some { check_pull(w)?.files } else { files(w.repo, w.reading_branch())? })
+        .ListProject(w) => .Files(project_files(w)?)
+        .OpenFile { workspace, path } => .Opened(open_file(workspace, path)?)
+        .MakeFile { workspace, path, content } => .Opened(make_file(workspace, path, move content)?)
+        .LookUp { login, text } => .Found(look_up(login, text)?)
+        .Decide { login, source, choice } => .Decided(resolve(login, source, move choice)?)
+        .Resume { login, target } => .Decided(resume(login, target)?)
+        .Select(w) => .Selected(select(move w)?)
+        .Import { login, source, is_fresh } => .Selected(import(login, source, is_fresh)?)
+        .Save(w) => {
+            save_workspace(w)?
+            .Nothing
+        }
+        .Prepare { workspace, drafts, has_lines } => prepare(workspace, drafts, has_lines)?
+        .Push { workspace, edits, message, is_automatic } => {
+            let commit = push_edits(workspace, edits, message, is_automatic)?
+            .Pushed { commit, time: texts.time(texts.here(texts.now())), edits }
+        }
+        .CreatePull(p) => .Created(create_pull(p)?)
+        .Refresh { workspace, path, draft } => {
+            if workspace.pull is .Some { let _ = check_pull(workspace)? }
+            take_latest(path, read(workspace.place(path))?.text, draft)?
+        }
+        .TakeLatest { file, text, draft } => take_latest(file, text, draft)?
+        .Compare(draft) => .Compared(compare_with_github(whole(draft)?)?)
+        .Commit { at, sha, text, message } => .Committed(commit(at, sha, text, message)?.commit)
+    }
+}
+
+/// What is kept for an account.
+priv fn home_of(login: str) -> Home needs { host.Settings, std.sys.Clock, std.sys.Random } {
+    Home { workspace: saved_workspace(login), recent: [w.source.clone() for w in saved_projects(login)], spare: generated_branch(login) }
+}
+priv fn select(move w: Workspace) -> Home needs { host.Settings, std.sys.Clock, std.sys.Random } fails { Failure } {
+    save_workspace(w)?
+    let home = home_of(w.login)
+    Home { workspace: .Some(w), ..home }
+}
+priv fn import(login: str, source: library.Repo, is_fresh: bool) -> Home needs { host.Settings, std.sys.Clock, std.sys.Random } fails { Failure } {
+    let branch = generated_branch(login)
+    select(if is_fresh { new_project(login, source, branch) } else { import_project(login, source, saved_projects(login), branch) })?
+}
+
+/// A document with its content, which a long list leaves out.
+priv fn whole(e: library.Entry) -> library.Document needs { library.Store } fails { Failure } {
+    if e.is_whole { return e.document.clone() }
+    let saved = try { library.Store.read(e.document.id)? } catch { why => fail .NotKept(why) }
+    library.Document { content: (saved ?? fail .NotKept(.Unreadable)).content, ..e.document.clone() }
+}
+
+priv fn prepare(w: Workspace, drafts: [library.Entry], has_lines: bool) -> Done needs { library.Store, std.sys.Clock } fails { Failure } {
+    let documents: Vec<library.Document> = []
+    for e in drafts { documents.push(whole(e)?) }
+    let edits = edits_for(w, move documents)?
+    let lines: Vec<Vec<DiffLine>> = []
+    if has_lines { for e in edits.list { lines.push(changed_lines(e.original ?? "", e.text)) } }
+    .Prepared { edits, lines }
+}
+
+/// The latest version of a file. What the draft says is kept as a document of its own before anything is replaced.
+priv fn take_latest(file: str, text: str, draft: library.Entry) -> Done needs { library.Store, std.sys.Clock, std.sys.Random } fails { Failure } {
+    let content = content_of(file, text)?
+    let own = whole(draft)?
+    let copy = library.new_document(library.copy_title(draft.name), own.content)
+    copy.github_access = own.github_access
+    copy.import_format = own.import_format
+    library.Store.save(copy) catch { why => fail .NotKept(why) }
+    .Latest { copy, content, text: text.clone() }
+}

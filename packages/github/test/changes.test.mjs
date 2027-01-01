@@ -22,7 +22,18 @@ priv layer At: std.sys.Clock {
 );
 console.log(`seed ${seed}`);
 
-const words = ['', '', 'a', 'b', 'b', '# Title', '  deep', 'é😀', 'two words', 'end\r'];
+const words = [
+  '',
+  '',
+  'a',
+  'b',
+  'b',
+  '# Title',
+  '  deep',
+  'é😀',
+  'two words',
+  'end\r',
+];
 const ends = ['\n', '\n', '\n', '\r\n', '\r'];
 const line = (r, end) => r.pick(words) + (end ?? r.pick(ends));
 const many = (r, length, end) => Array.from({ length }, () => line(r, end));
@@ -33,19 +44,33 @@ function versions(r) {
   const old = many(r, r.below(r.pick([4, 30, 300])), end);
   const next = r.chance(0.1) ? many(r, r.below(900)) : [...old];
   for (let n = r.below(r.pick([2, 6, 200])); n > 0; n--)
-    next.splice(r.below(next.length + 1), r.below(3), ...many(r, r.below(4), end));
-  const texts = [old, next].map((lines) => lines.join('') + r.pick(['', '', 'last', '\n']));
-  if (r.chance(0.1)) texts[1] = texts[0].replace(r.pick([/\r\n/g, /\n/]), r.pick(['\n', '\r\n', '']));
+    next.splice(
+      r.below(next.length + 1),
+      r.below(3),
+      ...many(r, r.below(4), end)
+    );
+  const texts = [old, next].map(
+    (lines) => lines.join('') + r.pick(['', '', 'last', '\n'])
+  );
+  if (r.chance(0.1))
+    texts[1] = texts[0].replace(
+      r.pick([/\r\n/g, /\n/]),
+      r.pick(['\n', '\r\n', ''])
+    );
   return texts;
 }
 /** The same with more changes than a dialog shows: every few lines one, or nothing in common. */
 function longVersions(r) {
   const every = r.pick([1, 4, 5, 6]);
-  const old = Array.from({ length: 700 + r.below(200) }, (_, i) => `line ${i}\n`);
+  const old = Array.from(
+    { length: 700 + r.below(200) },
+    (_, i) => `line ${i}\n`
+  );
   const next = old.map((text, i) => (i % every ? text : `new ${i}\n`));
   return [old.join(''), next.join('')];
 }
-const shown = (lines) => lines.map(({ kind, mark = kind, text }) => `${mark} ${text}`);
+const shown = (lines) =>
+  lines.map(({ kind, mark = kind, text }) => `${mark} ${text}`);
 
 /** Compares both while each look at the clock takes \`ms\`. */
 function compare(t, before, after, ms) {
@@ -63,9 +88,11 @@ test('random texts differ where the original says', (t) => {
   const r = random(seed);
   for (let i = 0; i < 800; i++) compare(t, ...versions(r), 0);
   // Only so many lines are shown, and a line says that there are more.
-  for (let i = 0; i < 20; i++) assert.equal(compare(t, ...longVersions(r), 0).length, 501);
+  for (let i = 0; i < 20; i++)
+    assert.equal(compare(t, ...longVersions(r), 0).length, 501);
 });
 test('a search ends when the original gives up', (t) => {
   const r = random(seed + 1);
-  for (let i = 0; i < 300; i++) compare(t, ...versions(r), r.pick([1, 5, 30, 101]));
+  for (let i = 0; i < 300; i++)
+    compare(t, ...versions(r), r.pick([1, 5, 30, 101]));
 });

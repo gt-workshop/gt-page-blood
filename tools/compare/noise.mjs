@@ -15,9 +15,13 @@ export const noise = {
 
   /**
    * Elements that count themselves, but not with what is in them. The new version fills a menu only when it opens,
-   * because that saves time with thousands of documents, and nobody can see or reach what is in a closed one.
+   * because that saves time with thousands of documents, and nobody can see or reach what is in a closed one. In the
+   * same way it leaves the bar of a tab's panel empty, which is never shown because the group has controls for it.
    */
-  contents: ['.menu[inert]'],
+  contents: [
+    '.menu[inert]',
+    '.jsx-tabs > .jsx-body > .jsx-block > .jsx-controls',
+  ],
 
   /** Attributes without a meaning of their own. `value`, `checked` and `selected` are read from the live field. */
   attributes: [
@@ -63,6 +67,9 @@ export const noise = {
    */
   generatedIds: ['^[_«:][rR]', '^id-?\\d'],
 
+  /** White space between elements that only comes from how the source of a page is written. */
+  between: '^\\s*\\n\\s*$',
+
   /** Files of our own are named after what is in them, so a name ends with a different hash in every build. */
   hashes: '(/assets/[\\w.-]+?)-[\\w-]{8}(\\.\\w+)',
 
@@ -75,8 +82,18 @@ export const noise = {
   /** Random ids of documents. The first one that is met is 1, the next one 2, and so on. */
   uuids: '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',
 
-  /** Questions that the editor asks again and again. What it asks counts, and not how often between two captures. */
-  repeated: '^GET · https://(?:docs|www)\\.googleapis\\.com/',
+  /** Random values that a sign-in sends along, and that only have to come back. */
+  secrets:
+    '\\b(state|nonce|code_challenge|code_verifier|ext_agent_host_id)=[^&\\s"]+',
+
+  /**
+   * Requests and messages that count once between two captures: questions that the editor asks again and again, and what
+   * a browser without a connection says about every file, because how many there are depends on how a version was built.
+   */
+  repeated: [
+    '^GET · https://(?:docs|www)\\.googleapis\\.com/',
+    'Failed to load resource: net::ERR_INTERNET_DISCONNECTED',
+  ],
 
   /** Messages in the console that say nothing about the page. */
   messages: ['Download the React DevTools'],
