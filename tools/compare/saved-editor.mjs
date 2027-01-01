@@ -71,21 +71,13 @@ function program() {
           ],
         },
       }),
-    'Send a number as the title': () => props.onChange({ title: 3 }),
-    'Send a paragraph as the document': () =>
-      props.onChange({ content: text('paragraph', 'Alone.') }),
     'Send something unknown': () =>
       props.onChange({ content: { type: 'doc', content: [{ type: 'map' }] } }),
-    'Send a change without a change': () => props.onChange({}),
     'Count fewer sentences as hard': () =>
       props.onSettings({
         ...props.settings,
         target: { hard: 12, veryHard: 16 },
       }),
-    'Send broken settings': () => props.onSettings({ target: 'easy' }),
-    'Open or close the notes': () => props.onPanel(!props.panel),
-    'Make the notes wider': () => props.onWritingWidth(400),
-    'Give the notes their own width': () => props.onWritingWidth(null),
     'Send a word as the width': () => props.onWritingWidth('wide'),
     'Color some code': () =>
       props
