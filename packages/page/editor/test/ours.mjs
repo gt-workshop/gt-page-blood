@@ -5,10 +5,10 @@ import '../../test/app.mjs';
 export const { fast: ours } = await build(
   String.raw`
 /// GT Page with one document.
-pub fn open(move content: json.Value, platform: doc.Platform, usual: |doc.Pool, u64| -> Option<f64>) -> page.State {
+pub fn open(move content: json.Value, system: systems.System, usual: |doc.Pool, u64| -> Option<f64>) -> page.State {
     provide { host.Settings.Brief } {
         let s = page.start(1440.0, false)
-        s.platform = platform
+        s.system = system
         let d = library.Document { id: "a", content, created_at: 0.0, updated_at: 0.0 }
         let loaded = page.files.Loaded { entries: [library.Entry.of(d)], folders: [], is_ordered: false, active: "a" }
         let _ = tell(mut s, .Files(.Loaded(loaded)), usual)

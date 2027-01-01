@@ -11,7 +11,7 @@ struct Seen { is_done: bool = true, asks: Vec<str> = [], waits: Option<page.Job>
 
 fn opened(move content: json.Value, may: May) -> page.State {
     let s = provide { host.Settings.Brief } { page.start(1440.0, false) }
-    s.platform = if may.is_mac { .Mac } else { .Windows }
+    s.system = if may.is_mac { .Mac } else { .Windows }
     s.now = 1000
     s.is_framed = may.is_framed
     let source: Option<str> = if may.has_files { .Some("https://example.com/docs/start.md") } else { .None }
