@@ -24,6 +24,8 @@ GT Page in a native window has no browser in it: our own code finds the place of
 
 The window is one of the system that plays, and the original's page believes to be on that system too, so their shortcuts, scroll bars and fonts are those of a Mac, of Linux or of Windows. The first run builds [the program](../../../packages/page/native/trial) and plays everything in Chrome, which takes some minutes. What Chrome showed is kept for the next time.
 
+On Linux and Windows, letters get their edges, their widths and their height from the desktop, and a browser that nobody sees has none. So there the Electron of the original's own app stands for Chrome, see [electron.mjs](electron.mjs). It comes by itself with the first run. You see its windows, and it takes the clipboard of the computer, so only one scene plays at a time.
+
 ## On GitHub's machines
 
 Four of GitHub's Macs play all of it at once, for a branch that you have pushed, and every night for `main`. Four machines with Linux or Windows do the same when you ask for them:
@@ -39,6 +41,8 @@ gh workflow run compare-native.yml --ref BRANCH -f bars=true               # wit
 gh workflow run compare-native.yml --ref BRANCH -f contrast=dark           # as with a contrast theme on Windows
 gh workflow run compare-native.yml --ref BRANCH -f heard=true              # as with a screen reader
 ```
+
+Ubuntu asks for letters with colored edges, which the window can't draw yet. That setting is taken away there, and then both have gray ones, as on Debian and Fedora.
 
 The page of the run has the table, what differs most often, and a link to the pictures. For each thing that differs, “Only this” says in how many moments there is nothing else, so these would look the same without it. “Hardly differ” counts the moments in which everything is at its place and fewer than 100 pixels are different, which nobody would notice. They still count as different. As long as much still differs, that alone doesn't make a run fail: it does when scenes weren't played, or when the program ended by itself.
 
