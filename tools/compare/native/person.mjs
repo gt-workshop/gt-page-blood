@@ -188,12 +188,16 @@ export function person({ open, keep, world, size, media }) {
     mouse = to;
     await tellMouse(MOVE);
   }
+  /** Does something while keys are held down, which the window hears of by themselves, before and after that. */
   async function holding(names, act) {
     const before = held;
     for (const name of names ?? [])
       held |= HELD[name.replace('Mod', 'Meta')] ?? 0;
+    const isHeld = held !== before;
+    if (isHeld) await window.post(MODIFIERS, held);
     await act();
     held = before;
+    if (isHeld) await window.post(MODIFIERS, held);
   }
   async function press(to, { times = 1, button = 'left', holding: names }) {
     await holding(names, async () => {
