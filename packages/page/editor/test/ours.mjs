@@ -1,5 +1,6 @@
 // GT Page built from Blood, with functions that do what a person does in it.
 import { build } from '../../../../tools/bloodjs/test/build.mjs';
+import '../../test/app.mjs';
 
 export const { fast: ours } = await build(
   String.raw`
