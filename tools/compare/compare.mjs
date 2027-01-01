@@ -7,7 +7,7 @@
 //
 // See README.md for the other options and how to write a scene.
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { availableParallelism, homedir } from 'node:os';
+import { availableParallelism, homedir, loadavg } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -83,9 +83,9 @@ for (const { name, url } of sides) {
   }
 }
 
-const pages = Number(
-  options.pages ?? Math.max(2, Math.min(10, availableParallelism() - 4))
-);
+// As many browsers as the machine has room for, since others may work on it too.
+const room = Math.round(availableParallelism() - loadavg()[0]);
+const pages = Number(options.pages ?? Math.max(4, Math.min(10, room)));
 const file = (text) =>
   text
     .toLowerCase()

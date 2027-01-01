@@ -72,6 +72,9 @@ export const noise = {
   /** Random ids of documents. The first one that is met is 1, the next one 2, and so on. */
   uuids: '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',
 
+  /** Questions that the editor asks again and again. What it asks counts, and not how often between two captures. */
+  repeated: '^GET · https://(?:docs|www)\\.googleapis\\.com/',
+
   /** Messages in the console that say nothing about the page. */
   messages: ['Download the React DevTools'],
 };
