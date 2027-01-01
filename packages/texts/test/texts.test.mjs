@@ -215,6 +215,8 @@ test('the browser says what stands before a time', () => {
   assert.match(expected[2], /^Dec 31, 2026 at \d+:04:05/);
   const Own = Intl.DateTimeFormat;
   Intl.DateTimeFormat = class extends Own {
+    // What is noted about the real one.
+    static between;
     format(ms) {
       return inSafari(super.format(ms));
     }
