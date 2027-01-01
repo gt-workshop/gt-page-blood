@@ -1,0 +1,90 @@
+/// Decisions that ChatGPT made about passages, so that nobody pays for the same one twice.
+namespace chatgpt
+
+priv const MOST_SAVED: u64 = 2048
+/// The most bytes of the file, with what its encryption adds.
+priv const MOST_BYTES: u64 = 2097152
+priv const SEAL: u64 = 28
+priv const MONTH_MS: f64 = 2592000000.0
+
+pub struct Cache {
+    saved: Map<str, Saved> = Map.new()
+    /// Goes up with each use, so that the ones that weren't used for the longest time can go first.
+    uses: u64 = 0
+}
+priv struct Saved { record: Record, used: u64, size: u64 }
+
+/// A decision as it is written: a fix, or only a key for a passage that is good as it is.
+@derive(json.Json)
+priv struct Record { key: str, replacement: Option<str>, original: Option<str>, saved_at: f64 }
+
+/// What ChatGPT decided about a passage in the last 30 days. Asking for it doesn't make it last longer.
+pub fn Cache.get(mut c: Cache, key: str) -> Option<Reply> needs { std.sys.Clock } {
+    let found = c.saved.lookup(key)?
+    if !is_fresh(found.record.saved_at, texts.now()) {
+        let _ = c.saved.remove(key)
+        return .None
+    }
+    c.uses += 1
+    c.saved.insert(key.clone(), Saved { used: c.uses, ..found.clone() })
+    let .Some(replacement) = found.record.replacement else { return .Some(.Nothing { is_decided: true }) }
+    .Some(.Approved { draft: Draft { replacement, original: found.record.original } })
+}
+
+/// Keeps the fix for a passage, or that it needs none.
+pub fn Cache.put(mut c: Cache, key: str, fix: Option<Draft>) needs { std.sys.Clock } {
+    let now = texts.now()
+    c.saved.retain({ _, s => is_fresh(s.record.saved_at, now) })
+    let bare = Record { key: key.clone(), replacement: .None, original: .None, saved_at: now }
+    c.add(if fix is .Some(d) { Record { replacement: .Some(d.replacement.clone()), original: d.original.clone(), ..bare } } else { bare })
+    c.shrink()
+}
+
+fn Cache.add(mut c: Cache, r: Record) {
+    c.uses += 1
+    // A comma follows it in the file.
+    let size = std.bytes.of_str(json.encode(r)).len() + 1
+    c.saved.insert(r.key.clone(), Saved { record: r.clone(), used: c.uses, size })
+}
+
+/// Forgets what wasn't used for the longest time until the rest fits into the file.
+fn Cache.shrink(mut c: Cache) {
+    let total = SEAL + 2
+    for s in c.saved.values_view() { total += s.size }
+    if c.saved.len() <= MOST_SAVED && total <= MOST_BYTES { return }
+    for key in c.by_use() {
+        if c.saved.remove(key) is .Some(s) { total -= s.size }
+        if c.saved.len() <= MOST_SAVED && total <= MOST_BYTES { return }
+    }
+}
+/// The keys, with the least recently used first.
+fn Cache.by_use(c: Cache) -> Vec<str> {
+    let keys = c.saved.keys()
+    keys.sort_by_key({ key => if c.saved.get_view(key) is .Some(s) { s.used } else { 0 } })
+    keys
+}
+
+pub fn Cache.write(c: Cache) -> str {
+    let out: Vec<Record> = []
+    for key in c.by_use() { if c.saved.get_view(key) is .Some(s) { out.push(s.record.clone()) } }
+    json.encode(out)
+}
+
+/// Reads a file and leaves out what is too old or can't be right.
+pub fn Cache.read(text: str) -> Cache needs { std.sys.Clock } {
+    let c = Cache {}
+    let now = texts.now()
+    for item in (json.parse(text) ?? json.null()).items() {
+        if (try Record.from_json(item)) is .Ok(r) && is_fresh(r.saved_at, now) && is_sound_record(r) { c.add(r) }
+    }
+    c.shrink()
+    c
+}
+
+priv fn is_fresh(at: f64, now: f64) -> bool { is_whole(at) && at <= now && at > now - MONTH_MS }
+priv fn is_sound_record(r: Record) -> bool {
+    let text = r.replacement ?? ""
+    let is_named = r.key.len() == 64 && chars.skip(r.key, 0, is_hex) == 64
+    is_named && is_replacement(text) && (r.original is .None || !text.is_empty() && is_quote(r.original ?? "") && r.original != r.replacement)
+}
+priv fn is_hex(c: u32) -> bool { c >= '0' && c <= '9' || c >= 'a' && c <= 'f' }
