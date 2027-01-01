@@ -1,0 +1,271 @@
+/// `JSON.parse`.
+///
+/// It keeps what it is in the middle of in a list, so that a text can nest as deep as it likes.
+namespace script.machine
+
+/// js: numbers
+@derive(Copy, Eq)
+pub enum JsonFunction { Parse, Stringify }
+
+fn Machine.fill_json(mut m: Machine, o: Handle) -> () {
+    m.give(o, "parse", 2, .Json(.Parse))
+    m.give(o, "stringify", 3, .Json(.Stringify))
+    m.give_tag(o, "JSON")
+}
+fn Machine.do_json(mut m: Machine, does: JsonFunction, args: Args) -> Value needs { World } fails { Thrown } {
+    let second = m.argument(args, 1)
+    if does == .Stringify { return m.write_all_json(m.argument(args, 0), second, m.argument(args, 2))? }
+    let text = m.read_text(m.argument(args, 0))?
+    let r = JsonReader { text }
+    let value = m.read_json(mut r)?
+    if m.is_callable(second) { m.revive(value, second)? } else { value }
+}
+
+priv struct JsonReader {
+    text: script.Text
+    /// The current token: what it is, where it starts and what comes after it
+    token: JsonToken = .End
+    start: u64 = 0
+    at: u64 = 0
+    /// What a text or a number stands for
+    value: Value = .Undefined
+}
+/// js: numbers
+@derive(Copy, Eq)
+priv enum JsonToken { End, Text, Number, Word, OpenObject, CloseObject, OpenList, CloseList, Colon, Comma, Other }
+
+/// An object or a list that is being read, and the key of what comes next in it.
+@derive(Copy)
+priv struct JsonPart { it: Handle, key: u32, is_list: bool }
+
+priv fn Machine.read_json(mut m: Machine, mut r: JsonReader) -> Value needs { World } fails { Thrown } {
+    let open: Vec<JsonPart> = []
+    m.next_token(mut r)?
+    loop {
+        // Until a value is complete, which an object or a list with something in it isn't yet.
+        let value: Value = .Undefined
+        if r.token is .OpenObject | .OpenList {
+            let is_list = r.token == .OpenList
+            m.next_token(mut r)?
+            let it = if is_list { m.new_list([]) } else { m.new_plain() }
+            let end: JsonToken = if is_list { .CloseList } else { .CloseObject }
+            if r.token != end {
+                open.push(JsonPart { it, key: if is_list { 0 } else { m.read_name(mut r)? }, is_list })
+                continue
+            }
+            m.next_token(mut r)?
+            value = .Object(it)
+        } else { value = m.read_plain(mut r)? }
+        loop {
+            if open.is_empty() {
+                if r.token != .End { fail m.syntax_error("unexpected data at the end") }
+                return value
+            }
+            let part = open[open.len() - 1]
+            if part.is_list {
+                m.room_for(part.it, 1)?
+                m.push(part.it, value)
+            } else { m.add(part.it, part.key, value, OPEN) }
+            if r.token == .Comma {
+                m.next_token(mut r)?
+                if !part.is_list {
+                    let _ = open.try_pop()
+                    open.push(JsonPart { it: part.it, key: m.read_name(mut r)?, is_list: false })
+                }
+                break
+            }
+            m.expect_token(mut r, if part.is_list { .CloseList } else { .CloseObject })?
+            let _ = open.try_pop()
+            value = .Object(part.it)
+        }
+    }
+}
+/// The name of a property and the colon after it.
+fn Machine.read_name(mut m: Machine, mut r: JsonReader) -> u32 needs { World } fails { Thrown } {
+    let .Text(name) = r.value else { fail m.syntax_error("expecting property name") }
+    if r.token != .Text { fail m.syntax_error("expecting property name") }
+    let key = m.key_of_words(name)
+    m.next_token(mut r)?
+    m.expect_token(mut r, .Colon)?
+    key
+}
+priv fn Machine.expect_token(
+    mut m: Machine, mut r: JsonReader, token: JsonToken
+) -> () needs { World } fails { Thrown } {
+    if r.token == token { return m.next_token(mut r)? }
+    let shown = match token { .CloseObject => "}", .CloseList => "]", _ => ":" }
+    fail m.syntax_error("expecting '$shown'")
+}
+/// A text, a number or a word.
+priv fn Machine.read_plain(mut m: Machine, mut r: JsonReader) -> Value needs { World } fails { Thrown } {
+    let value = r.value
+    if r.token == .Word {
+        let word = r.text.part(r.start, r.at).to_str()
+        if !(word == "true" || word == "false" || word == "null") { fail m.wrong_token(r) }
+        value = if word == "null" { .Null } else { .Bool(word == "true") }
+    } else if r.token == .End { fail m.syntax_error("Unexpected end of JSON input") }
+    else if !(r.token is .Text | .Number) { fail m.wrong_token(r) }
+    m.next_token(mut r)?
+    value
+}
+/// A zero ends the text that the message shows.
+priv fn Machine.wrong_token(mut m: Machine, r: JsonReader) -> Thrown {
+    if r.token == .Other && r.text.unit(r.start) == 0 { return m.syntax_error("unexpected token: ''") }
+    m.syntax_error("unexpected token: '${r.text.part(r.start, r.at).to_str()}'")
+}
+
+priv fn Machine.next_token(mut m: Machine, mut r: JsonReader) -> () needs { World } fails { Thrown } {
+    let length = r.text.len()
+    while r.at < length && r.text.unit(r.at) is ' ' | '\t' | '\n' | '\r' { r.at += 1 }
+    r.start = r.at
+    if r.at >= length {
+        r.token = .End
+        return
+    }
+    m.spend(1)?
+    let c = r.text.unit(r.at)
+    if c == '"' { return m.read_json_text(mut r)? }
+    if c == '-' || is_digit(c) { return m.read_json_number(mut r)? }
+    if c >= 128 { fail m.syntax_error("unexpected character") }
+    r.at += 1
+    r.token = match c {
+        '{' => .OpenObject, '}' => .CloseObject, '[' => .OpenList, ']' => .CloseList, ':' => .Colon, ',' => .Comma
+        _ => if is_word_unit(c) { .Word } else { .Other }
+    }
+    if r.token == .Word { while r.at < length && is_word_unit(r.text.unit(r.at)) { r.at += 1 } }
+}
+fn is_digit(c: u32) -> bool { c >= '0' && c <= '9' }
+/// Whether `c` belongs to a word. A digit never starts one, for it starts a number.
+priv fn is_word_unit(c: u32) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c == '$' || is_digit(c) }
+
+priv fn Machine.read_json_text(mut m: Machine, mut r: JsonReader) -> () needs { World } fails { Thrown } {
+    let (length, from) = (r.text.len(), r.at + 1)
+    let at = json_run(r.text, from)
+    let out = r.text.part(from, at)
+    loop {
+        if at >= length { fail m.syntax_error("Unexpected end of JSON input") }
+        let c = r.text.unit(at)
+        if c == '"' { break }
+        if c != '\\' { fail m.syntax_error("Bad control character in string literal") }
+        let escape = if at + 1 < length { r.text.unit(at + 1) } else { 0 }
+        if escape == 'u' {
+            out = out.plus_char(m.read_json_hex(r.text, at + 2)?)
+            at += 6
+        } else {
+            if at + 1 >= length { fail m.syntax_error("Unexpected end of JSON input") }
+            out = out.plus_char(match escape {
+                'b' => 8, 'f' => 12, 'n' => 10, 'r' => 13, 't' => 9, '"' | '\\' | '/' => escape
+                _ => fail m.syntax_error("Bad escaped character")
+            })
+            at += 2
+        }
+        let next = json_run(r.text, at)
+        out = out.plus(r.text.part(at, next))
+        at = next
+    }
+    m.spend((at - from) / 32)?
+    r.at = at + 1
+    r.token = .Text
+    m.blocks += 1
+    r.value = .Text(m.text(move out))
+}
+/// Where the units end, from a place on, that stand for themselves.
+priv fn json_run(text: script.Text, from: u64) -> u64 {
+    let at = from
+    while at < text.len() {
+        let c = text.unit(at)
+        if c == '"' || c == '\\' || c < 32 { break }
+        at += 1
+    }
+    at
+}
+priv fn Machine.read_json_hex(mut m: Machine, text: script.Text, from: u64) -> u32 fails { Thrown } {
+    let unit: u32 = 0
+    for i in from..from + 4 {
+        let c = if i < text.len() { text.unit(i) } else { 0 }
+        let digit = if is_digit(c) { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 }
+            else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { fail m.syntax_error("Bad Unicode escape") }
+        unit = unit * 16 + digit
+    }
+    unit
+}
+
+priv fn Machine.read_json_number(mut m: Machine, mut r: JsonReader) -> () fails { Thrown } {
+    let at = r.at
+    if r.text.unit(at) == '-' { at += 1 }
+    let first = json_unit(r.text, at)
+    if !is_digit(first) {
+        fail m.syntax_error(if first == 0 { "Unexpected token '" } else if first > 127 { "Unexpected token '\u{fffd}'" }
+            else { "Unexpected token '${r.text.part(at, at + 1).to_str()}'" })
+    }
+    if first == '0' && is_digit(json_unit(r.text, at + 1)) { fail m.syntax_error("Unexpected number") }
+    at = json_digits(r.text, at)
+    if json_unit(r.text, at) == '.' {
+        if !is_digit(json_unit(r.text, at + 1)) { fail m.syntax_error("Unterminated fractional number") }
+        at = json_digits(r.text, at + 1)
+    }
+    if json_unit(r.text, at) is 'e' | 'E' {
+        at += 1
+        if json_unit(r.text, at) is '+' | '-' { at += 1 }
+        if !is_digit(json_unit(r.text, at)) { fail m.syntax_error("Exponent part is missing a number") }
+        at = json_digits(r.text, at)
+    }
+    r.at = at
+    r.token = .Number
+    r.value = .Number(script.number.read(r.text.part(r.start, at)))
+}
+/// The unit at a place, or 0 behind the end.
+priv fn json_unit(text: script.Text, at: u64) -> u32 { if at < text.len() { text.unit(at) } else { 0 } }
+priv fn json_digits(text: script.Text, from: u64) -> u64 {
+    let at = from
+    while is_digit(json_unit(text, at)) { at += 1 }
+    at
+}
+
+// Letting a function change what was read.
+
+/// An object or a list whose parts are being changed, and its own key in what is around it.
+priv struct Reviving { it: Handle, key: u32, keys: Vec<u32>, next: u64 = 0 }
+
+/// Calls `f` for everything in a value, from the inside out.
+priv fn Machine.revive(mut m: Machine, value: Value, f: Value) -> Value needs { World } fails { Thrown } {
+    let root = m.new_plain()
+    // The empty text has the first key.
+    m.add(root, NAMES, value, OPEN)
+    let .Object(top) = value else { return m.call(f, .Object(root), [.Text(empty()), value])? }
+    let open: Vec<Reviving> = [m.start_reviving(top, NAMES)?]
+    loop {
+        let last = open.len() - 1
+        let (it, next) = (open[last].it, open[last].next)
+        if next < open[last].keys.len() {
+            let key = open[last].keys[next]
+            open[last].next += 1
+            let part = m.get(it, key)?
+            if part is .Object(inner) {
+                open.push(m.start_reviving(inner, key)?)
+                continue
+            }
+            m.revive_part(it, key, part, f)?
+            continue
+        }
+        let key = open[last].key
+        let _ = open.try_pop()
+        if last == 0 { return m.call(f, .Object(root), [.Text(empty()), value])? }
+        m.revive_part(open[last - 1].it, key, .Object(it), f)?
+    }
+}
+priv fn Machine.start_reviving(mut m: Machine, it: Handle, key: u32) -> Reviving needs { World } fails { Thrown } {
+    let keys = if m.is_list(.Object(it))? {
+        let length = m.length_of(it)?
+        m.need_memory(length.to_u64())?
+        [i.to_u32() for i in 0..length.to_u64()]
+    } else { m.visible_keys(it)? }
+    Reviving { it, key, keys }
+}
+priv fn Machine.revive_part(
+    mut m: Machine, it: Handle, key: u32, part: Value, f: Value
+) -> () needs { World } fails { Thrown } {
+    let name = m.text_of_key(key)
+    let answer = m.call(f, .Object(it), [.Text(name), part])?
+    if answer is .Undefined { let _ = m.remove(it, key)? } else { let _ = m.define(it, key, data_property(answer, OPEN))? }
+}

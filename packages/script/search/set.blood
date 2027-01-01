@@ -1,0 +1,162 @@
+/// Sets of characters, such as `[a-z]`, `\w` and `.`.
+namespace script.search
+
+/// A set that answers quickly, because it remembers its answers.
+pub struct Set {
+    members: Members
+    folding: Folding
+    /// Whether it has each character below 256
+    low: Vec<bool>
+    /// The same for groups of 256 others, as soon as somebody asks for one of them
+    more: Vec<bool> = []
+    /// Where each group starts in `more`
+    places: Map<u32, u32> = Map.new()
+    /// The last group that was asked for, and where it starts
+    group: u32 = 0
+    place: u32 = 0
+}
+/// What makes up a set, as the brackets of a pattern say it.
+pub struct Members {
+    pub is_negated: bool = false
+    pub operation: script.pattern.Operation = .Union
+    pub items: Vec<Member>
+}
+pub enum Member {
+    Range { from: u32, to: u32 }
+    /// `\d`, `\s`, `\w` and their opposites
+    Kind { kind: script.pattern.Kind, is_negated: bool }
+    /// `\p{..}`. With the flag `v`, `\P{..}` is what is left when all cases of the property's letters are taken away.
+    Property { property: Property, is_negated: bool, folds_first: bool }
+    Nested(Members)
+    /// `\q{ab|c}`
+    Texts(Vec<Vec<u32>>)
+    PropertyOfTexts(PropertyOfTexts)
+}
+
+/// The most characters beyond 255 that a set remembers
+priv const MOST_REMEMBERED: u64 = 65_536
+
+pub fn new_set(move members: Members, folding: Folding) -> Set {
+    let low: Vec<bool> = Vec.with_capacity(256)
+    for c: u32 in 0..256 { low.push(members.has(folded(c, folding), folding)) }
+    Set { members, folding, low }
+}
+
+/// Whether a character beyond 255 is in the set.
+pub fn Set.has_more(mut s: Set, c: u32) -> bool {
+    if c >> 8 != s.group { s.turn_to(c >> 8) }
+    s.more[(s.place + (c & 255)).to_u64()]
+}
+priv fn Set.turn_to(mut s: Set, group: u32) -> () {
+    s.group = group
+    if s.places.lookup(group) is .Some(place) {
+        s.place = place
+        return
+    }
+    if s.more.len() >= MOST_REMEMBERED {
+        s.more = []
+        s.places = Map.new()
+    }
+    s.place = s.more.len().to_u32()
+    s.places.insert(group, s.place)
+    for i: u32 in 0..256 { s.more.push(s.members.has(folded(group * 256 + i, s.folding), s.folding)) }
+}
+
+/// Whether a character belongs to a class. With a folding, `c` stands for all its cases.
+pub fn Members.has(m: Members, c: u32, f: Folding) -> bool {
+    let found = false
+    for i in 0..m.items.len() {
+        let has = m.items[i].has(c, f)
+        match m.operation {
+            .Union => if has {
+                found = true
+                break
+            }
+            .Both => {
+                found = has
+                if !has { break }
+            }
+            .Without => if i == 0 { found = has } else if has { found = false }
+        }
+    }
+    found != m.is_negated
+}
+priv fn Member.has(m: Member, c: u32, f: Folding) -> bool {
+    match m {
+        .Range { from, to } => {
+            if c >= from && c <= to { return true }
+            if f == .None || c >= 128 && to < 128 { return false }
+            for other in cases_of(c, f) { if other >= from && other <= to { return true } }
+            false
+        }
+        .Kind { kind, is_negated } => is_kind(kind, c) != is_negated
+        .Property { property, is_negated, folds_first } => {
+            if f == .None { return property.has(c) != is_negated }
+            let wanted = folds_first || !is_negated
+            for other in cases_of(c, f) { if property.has(other) == wanted { return !(folds_first && is_negated) } }
+            folds_first && is_negated
+        }
+        .Nested(inner) => inner.has(c, f)
+        .Texts(texts) => {
+            for text in texts { if text.len() == 1 && folded(text[0], f) == c { return true } }
+            false
+        }
+        .PropertyOfTexts(property) => property.has(script.Text.new().plus_char(c))
+    }
+}
+/// Whether `\d`, `\s` or `\w` match a character.
+pub fn is_kind(kind: script.pattern.Kind, c: u32) -> bool {
+    match kind {
+        .Digit => c >= '0' && c <= '9'
+        .Space => chars.is_space(c)
+        .Word => is_word(c)
+    }
+}
+@inline
+pub fn is_word(c: u32) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' }
+
+/// Whether a class has a text that isn't one character. With a folding, `text` has to hold letters that stand for all
+/// their cases.
+pub fn Members.has_text(m: Members, text: script.Text, f: Folding) -> bool {
+    let found = false
+    for i in 0..m.items.len() {
+        let has = match m.items[i] {
+            .Nested(inner) => inner.has_text(text, f)
+            .Texts(texts) => has_same_text(texts, text, f)
+            .PropertyOfTexts(property) => property.has(text)
+            _ => false
+        }
+        found = match m.operation {
+            .Union => found || has
+            .Both => has && (found || i == 0)
+            .Without => if i == 0 { has } else { found && !has }
+        }
+    }
+    found
+}
+priv fn has_same_text(texts: Vec<Vec<u32>>, text: script.Text, f: Folding) -> bool {
+    for t in texts {
+        let wanted = script.Text.new()
+        for c in t { wanted = wanted.plus_char(folded(c, f)) }
+        if wanted == text { return true }
+    }
+    false
+}
+/// How many units the longest text has that the class can match.
+pub fn Members.longest(m: Members) -> u64 {
+    let most: u64 = 1
+    for item in m.items {
+        most = std.num.max(most, match item {
+            .Nested(inner) => inner.longest()
+            .Texts(texts) => longest_of(texts)
+            .PropertyOfTexts => 32
+            _ => 2
+        })
+    }
+    most
+}
+priv fn longest_of(texts: Vec<Vec<u32>>) -> u64 {
+    let most: u64 = 0
+    for t in texts { most = std.num.max(most, t.len() * 2) }
+    most
+}

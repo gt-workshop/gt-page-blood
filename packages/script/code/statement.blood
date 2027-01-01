@@ -1,0 +1,143 @@
+/// Writes statements.
+namespace script.code
+
+priv fn statements(mut k: Maker, t: script.syntax.Tree, nodes: Vec<u64>) -> () {
+    for node in nodes { statement(mut k, t, node) }
+}
+priv fn statement(mut k: Maker, t: script.syntax.Tree, node: u64) -> () {
+    let mark = k.next
+    k.at = t.start(node)
+    // The labels are for this statement only.
+    let names = std.mem.take(mut k.names)
+    match t.nodes[node] {
+        .Expression(value) => if k.answer == NONE { effect(mut k, t, value) } else { evaluate_to(mut k, t, value, k.answer) }
+        .Variables { kind, items } => for item in items { variable_statement(mut k, t, item, kind) }
+        .Function | .Empty | .Debugger => {}
+        .Class => class_statement(mut k, t, node)
+        .Return(value) => return_statement(mut k, t, value)
+        .If { condition, yes, no } => if_statement(mut k, t, condition, yes, no)
+        .Block(body) => labeled(mut k, t, move names, node, body)
+        .For | .ForIn | .ForOf | .While | .DoWhile => {
+            answer_nothing(mut k)
+            loop_statement(mut k, t, node, move names)
+        }
+        .Break(label) => leave_statement(mut k, label, true)
+        .Continue(label) => leave_statement(mut k, label, false)
+        .Throw(value) => {
+            let thrown = evaluate(mut k, t, value)
+            k.at = t.start(node)
+            put(mut k, .Throw, thrown, 0, 0)
+        }
+        .Try { block, error, handler, finalizer } => {
+            answer_nothing(mut k)
+            try_statement(mut k, t, node, block, error, handler, finalizer)
+        }
+        .Switch { value, cases } => {
+            answer_nothing(mut k)
+            switch_statement(mut k, t, node, value, cases, move names)
+        }
+        .Labeled { label, body } => labeled_statement(mut k, t, move names, label, body)
+        .With => give_up(mut k, "'with' isn't supported")
+        _ => give_up(mut k, "imports and exports aren't supported")
+    }
+    k.next = mark
+}
+/// What a program is worth after a statement that has nothing to say.
+priv fn answer_nothing(mut k: Maker) -> () { if k.answer != NONE { load(mut k, k.answer, nothing_constant(k)) } }
+
+priv fn labeled_statement(mut k: Maker, t: script.syntax.Tree, move names: Vec<str>, label: str, body: u64) -> () {
+    names.push(label.clone())
+    if t.nodes[body] is .For | .ForIn | .ForOf | .While | .DoWhile | .Switch | .Block | .Labeled {
+        k.names = move names
+        return statement(mut k, t, body)
+    }
+    let end = new_label(mut k)
+    k.around.push(Around { kind: .Block, names, end })
+    statement(mut k, t, body)
+    let _ = k.around.try_pop()
+    set_label(mut k, end)
+}
+/// A block, which a `break` with its label can leave.
+priv fn labeled(mut k: Maker, t: script.syntax.Tree, move names: Vec<str>, node: u64, body: Vec<u64>) -> () {
+    let has_label = names.len() > 0
+    let end = new_label(mut k)
+    if has_label { k.around.push(Around { kind: .Block, names, end }) }
+    open_scope(mut k, t, node)
+    statements(mut k, t, body)
+    if has_label { let _ = k.around.try_pop() }
+    set_label(mut k, end)
+}
+
+priv fn variable_statement(mut k: Maker, t: script.syntax.Tree, item: u64, kind: script.syntax.VariableKind) -> () {
+    let .Variable { target, value } = t.nodes[item] else { return }
+    let mark = k.next
+    let .Name = t.nodes[target] else {
+        if value is .Some(v) { take_apart(mut k, t, target, evaluate(mut k, t, v), kind != .Var) }
+        k.next = mark
+        return
+    }
+    let variable = variable_of(k, target)
+    let key = key_of(mut k, t, target)
+    let .Some(v) = value else {
+        if kind != .Var { start_variable(mut k, variable, nothing(mut k, plain_register(k, variable))) }
+        k.next = mark
+        return
+    }
+    if variable == NONE || kind == .Var {
+        let from = evaluate_named(mut k, t, v, key)
+        k.at = t.start(target)
+        write_name(mut k, t, target, from)
+    } else {
+        // Nobody can see the variable yet, so its value may come piece by piece.
+        let register = plain_register(k, variable)
+        if register == NONE { start_variable(mut k, variable, evaluate_named(mut k, t, v, key)) }
+            else { evaluate_named_to(mut k, t, v, register, key) }
+    }
+    k.next = mark
+}
+/// A register with `undefined` in it: the given one, or a new one for [[NONE]].
+priv fn nothing(mut k: Maker, register: u32) -> u32 {
+    let target = if register == NONE { take(mut k) } else { register }
+    load(mut k, target, nothing_constant(k))
+    target
+}
+
+priv fn if_statement(mut k: Maker, t: script.syntax.Tree, condition: u64, yes: u64, no: Option<u64>) -> () {
+    answer_nothing(mut k)
+    let other = new_label(mut k)
+    jump_on(mut k, t, condition, false, other)
+    statement(mut k, t, yes)
+    let .Some(rest) = no else { return set_label(mut k, other) }
+    let end = new_label(mut k)
+    jump(mut k, .Jump, end, 0, 0)
+    set_label(mut k, other)
+    statement(mut k, t, rest)
+    set_label(mut k, end)
+}
+
+priv fn switch_statement(
+    mut k: Maker, t: script.syntax.Tree, node: u64, value: u64, cases: Vec<script.syntax.Case>, move names: Vec<str>
+) -> () {
+    let held = take(mut k)
+    evaluate_to(mut k, t, value, held)
+    open_scope(mut k, t, node)
+    let end = new_label(mut k)
+    let labels = [new_label(mut k) for _ in cases]
+    let other = end
+    for i in 0..cases.len() {
+        let mark = k.next
+        if cases[i].condition is .Some(condition) {
+            let wanted = evaluate_or_constant(mut k, t, condition)
+            jump(mut k, .JumpIfSame, labels[i], held, wanted)
+        } else { other = labels[i] }
+        k.next = mark
+    }
+    jump(mut k, .Jump, other, 0, 0)
+    k.around.push(Around { kind: .Switch, names, end })
+    for i in 0..cases.len() {
+        set_label(mut k, labels[i])
+        statements(mut k, t, cases[i].body)
+    }
+    let _ = k.around.try_pop()
+    set_label(mut k, end)
+}

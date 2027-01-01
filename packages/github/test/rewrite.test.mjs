@@ -16,11 +16,11 @@ const { fast } = await build(
   `
 /// The text of a document, which is given as JSON, as the file with this path.
 pub fn text(content: str, path: str, original: Option<str>) -> str {
-    provide { std.sys.Clock.Fixed } {
+    provide { std.sys.Clock.Fixed, library.files.Pictures.Given("<svg/>") } {
         try { written(json.parse(content) ?? fail github.Failure.Invalid, path, original)? } catch { why => "!\${why.text()}" }
     }
 }
-fn written(move content: json.Value, path: str, original: Option<str>) -> str needs { std.sys.Clock } fails { github.Failure } {
+fn written(move content: json.Value, path: str, original: Option<str>) -> str needs { library.files.Pictures, std.sys.Clock } fails { github.Failure } {
     let source = library.Repo { name: "a/b", branch: "main", private: false }
     let w = github.Workspace { login: "a", source, repo: "a/b", branch: "main" }
     let target = library.GitHubTarget { login: "a", source: w.source.clone(), repo: w.repo.clone(), branch: w.branch.clone(), path: path.clone() }
@@ -31,7 +31,7 @@ fn written(move content: json.Value, path: str, original: Option<str>) -> str ne
     let edits = github.edits_for(w, [d])?
     if edits.list.is_empty() { edits.undone[0].text.clone() } else { edits.list[0].text.clone() }
 }`,
-  ['github', 'json', 'library'],
+  ['github', 'json', 'library', 'library.files'],
   { onlyFast: true }
 );
 console.log(`seed ${seed}`);
@@ -47,6 +47,17 @@ function read(text, format) {
     if (!error.ruleId) throw error;
   }
 }
+/** The sample document's picture, which files hold, and a document with it. */
+globalThis.fetch = async (address) => {
+  assert.equal(address, '/landscape.svg');
+  return new Response('<svg/>');
+};
+const SAMPLE = {
+  type: 'doc',
+  content: [
+    { type: 'image', attrs: { src: '/landscape.svg', alt: 'A landscape' } },
+  ],
+};
 /** Compares what both make of a document for a file that said `original`. */
 async function compare(content, format, original) {
   const path = `notes.${format}`;
@@ -156,7 +167,7 @@ test('random texts keep what nobody changed', async () => {
     const doc = read(original.replace(/^\ufeff/, ''), format);
     if (!doc) continue;
     assert.equal(await compare(doc, format, original), original);
-    const next = edited(c, doc, [doc]);
+    const next = edited(c, doc, c.is(0.2) ? [SAMPLE] : [doc]);
     const text = await compare(next, format, original);
     // Most edits leave some lines alone that the original would write in another way.
     if (text !== original && text !== (await compare(next, format))) kept++;

@@ -1,0 +1,133 @@
+/// For the other tests: somebody who writes a document while it is graded.
+namespace grading
+
+/// A document, what grading says about it, and what grading waits for. A test decides when that comes.
+struct Author {
+    pool: doc.Pool
+    document: doc.Node
+    checks: State
+    analyzer: Analyzer = .{}
+    jobs: Vec<Job> = []
+    /// After how many milliseconds it wants to go on.
+    wakes_in: Option<u32> = .None
+    /// The text that somebody's rules have to look at, with its number.
+    ruling: Option<(u32, str)> = .None
+}
+
+/// Opens a document that is written in Markdown, and waits for its grade.
+fn Author.open(markdown: str, settings: Settings = .{}) -> Author {
+    let pool = doc.Pool.new()
+    let document = doc.markdown.read(mut pool, markdown)
+    Author.open_in(move pool, document, settings)
+}
+/// The same with a page in MDX.
+fn Author.open_mdx(source: str) -> Author fails { markdown.Mistake } {
+    let pool = doc.Pool.new()
+    let document = doc.markdown.read_mdx(mut pool, source)?
+    Author.open_in(move pool, document, .{})
+}
+fn Author.open_in(move pool: doc.Pool, document: doc.Node, settings: Settings) -> Author {
+    let a = Author { pool, document, checks: State.new(settings.clone()) }
+    a.turn_to(document)
+    a.rest()
+    a
+}
+/// Turns to another document.
+fn Author.turn_to(mut a: Author, document: doc.Node) {
+    a.document = document
+    let asks: Vec<Ask> = []
+    a.checks.open(a.pool, document, mut asks)
+    a.obey(move asks)
+}
+fn Author.obey(mut a: Author, move asks: Vec<Ask>) {
+    for ask in move asks {
+        match move ask {
+            .Do(job) => a.jobs.push(job)
+            .Wake(ms) => a.wakes_in = .Some(ms)
+            .Sleep => a.wakes_in = .None
+            .Rule { id, text } => a.ruling = .Some((id, text))
+            .Read => ()
+        }
+    }
+}
+fn Author.tell(mut a: Author, move msg: Msg) {
+    let asks: Vec<Ask> = []
+    a.checks.on(move msg, a.pool, a.document, mut asks)
+    a.obey(move asks)
+}
+
+/// The time is over that grading waited for.
+fn Author.wait(mut a: Author) { if a.wakes_in.take() is .Some(_) { a.tell(.Due) } }
+/// The grader is through with the first thing that it was asked for.
+fn Author.answer(mut a: Author) { if a.jobs.try_remove(0) is .Some(job) { a.tell(.Done(a.analyzer.perform(move job))) } }
+/// Waits for the grade of the document as it is now.
+fn Author.rest(mut a: Author) {
+    while a.wakes_in is .Some(_) || !a.jobs.is_empty() {
+        a.wait()
+        while !a.jobs.is_empty() { a.answer() }
+    }
+}
+/// Somebody's rules have found this in the text that they were given.
+fn Author.rule(mut a: Author, move matches: Vec<Match>) {
+    if a.ruling.take() is .Some((id, _)) { a.tell(.Ruled { id, answer: .Some(Ruling { matches }) }) }
+}
+
+/// Writes in the place of a range.
+fn Author.write(mut a: Author, from: u64, to: u64, text: str) {
+    let tr = doc.Transaction.new(a.pool, a.document)
+    tr.insert_text_at(mut a.pool, text, from, to) ?? return
+    a.document = tr.doc
+    let asks: Vec<Ask> = []
+    a.checks.edit(a.pool, tr, mut asks)
+    a.obey(move asks)
+}
+/// Writes before the first place of a text.
+fn Author.write_before(mut a: Author, place: str, text: str) {
+    let at = a.find(place)
+    a.write(at, at, text)
+}
+/// Where a text starts in the document. It has to be in one piece there.
+fn Author.find(a: Author, text: str) -> u64 {
+    let found: Option<u64> = .None
+    a.pool.descendants(a.document) { n, pos, _, _ =>
+        if found is .None && a.pool.type_of(n).is_text() && (try a.pool.text(n).find(text)) is .Ok(at) { found = .Some(pos + at) }
+        true
+    }
+    found ?? 0
+}
+
+fn Author.report(a: Author) -> Report {
+    if a.checks.report is .Some(report) { report.clone() } else { Report { score: 0, counts: .{ letters: 0, words: 0, sentences: 0 }, findings: [], failed: [] } }
+}
+/// What the checks have found, in the words of the document itself.
+fn Author.found(a: Author) -> str {
+    std.text.join([a.pool.text_between(a.document, f.from, f.to, .{}) for f in a.report().findings], " | ")
+}
+/// The same with the names of the checks.
+fn Author.found_by(a: Author) -> str { std.text.join(["${f.check} ${f.text}" for f in a.report().findings], " | ") }
+/// What is marked in the document.
+fn Author.marked(a: Author) -> str {
+    std.text.join([a.pool.text_between(a.document, m.from, m.to, .{}) for m in a.checks.marks.all()], " | ")
+}
+/// The text that was graded, with code in brackets.
+fn Author.text(a: Author) -> str {
+    let .Some(r) = a.checks.reading else { return "" }
+    let out = ""
+    let at: u64 = 0
+    for range in r.snapshot.opaque {
+        out.push("${r.snapshot.text[at..range.start]}[${r.snapshot.text[range.start..range.end]}]")
+        at = range.end
+    }
+    out.push(r.snapshot.text[at..])
+    out
+}
+/// The jobs that wait, in a few words.
+fn Author.orders(a: Author) -> str {
+    std.text.join([match job {
+        .Read(blocks) => "read ${blocks.len()}"
+        .Grade { text: .Open { text, .. }, .. } => "open “$text”"
+        .Grade { text: .All { text, .. }, .. } => "all “$text”"
+        .Grade { text: .Edit(e), .. } => "edit ${e.from} ${e.to} “${e.insert}”"
+        .Try { .. } => "try"
+    } for job in a.jobs], " | ")
+}

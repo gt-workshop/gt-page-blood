@@ -1,0 +1,169 @@
+/// The steps of a search that patterns need less often.
+namespace script.search
+
+/// What comes of a step: the search goes on, goes back, or has no more room.
+@derive(Copy, Eq)
+enum Way { On, Back, Full }
+
+fn Search.step_rarely(mut s: Search, mut p: Program, i: Step, text: script.Text) -> Way {
+    match i.op {
+        .UnitBack => {
+            if s.at == 0 || text.unit(s.at - 1) != i.a && text.unit(s.at - 1) != i.b { return .Back }
+            s.at -= 1
+        }
+        .SetBack => {
+            let width = p.width_before(i.a, text, s.at)
+            if width == 0 { return .Back }
+            s.at -= width
+        }
+        .Begin => if !s.write(i.a, 0) || !s.write(i.a + 1, NOWHERE) { return .Full }
+        .Again => return s.take_turn(p, i, text)
+        .Forget => for register in i.a..i.b {
+            if s.registers[register.to_u64()] != NOWHERE && !s.write(register, NOWHERE) { return .Full }
+        }
+        .Look => {
+            s.registers[i.b.to_u64()] = s.top.to_u32()
+            s.registers[(i.b + 1).to_u64()] = s.at.to_u32()
+            if i.is_negated && !s.leave(0, s.at, i.next) { return .Full }
+            s.pc = i.a
+            return .On
+        }
+        .LookDone => {
+            let bottom = s.registers[i.a.to_u64()].to_u64()
+            if i.is_negated {
+                s.undo(bottom)
+                return .Back
+            }
+            s.forget_ways(bottom)
+            s.at = s.registers[(i.a + 1).to_u64()].to_u64()
+        }
+        .Same => {
+            let length = s.length_of_same(p, i, text)
+            if length == NO_START { return .Back }
+            p.scanned += length
+            s.at = if i.is_back { s.at - length } else { s.at + length }
+        }
+        _ => return s.next_text(mut p, i, text, i.most.to_u64())
+    }
+    s.pc = i.next
+    .On
+}
+
+/// Adds something that is left to try. Answers whether there was room.
+fn Search.leave(mut s: Search, kept: u32, at: u64, what: u32) -> bool {
+    if s.top + 3 > s.stack.len() && !s.grow() { return false }
+    s.stack[s.top] = kept
+    s.stack[s.top + 1] = at.to_u32()
+    s.stack[s.top + 2] = what
+    s.top += 3
+    true
+}
+/// Changes a register until the search goes back.
+priv fn Search.write(mut s: Search, register: u32, value: u32) -> bool {
+    if !s.leave(s.registers[register.to_u64()], 0, UNDO + register) { return false }
+    s.registers[register.to_u64()] = value
+    true
+}
+/// Takes back everything that came after the first `bottom` numbers of what is left.
+priv fn Search.undo(mut s: Search, bottom: u64) -> () {
+    while s.top > bottom {
+        s.top -= 3
+        let what = s.stack[s.top + 2]
+        if what >= UNDO { s.registers[(what - UNDO).to_u64()] = s.stack[s.top] }
+    }
+}
+/// Drops the other ways that came after the first `bottom` numbers. What changed in registers stays, for those who go
+/// back further.
+priv fn Search.forget_ways(mut s: Search, bottom: u64) -> () {
+    let (from, to) = (bottom, bottom)
+    while from < s.top {
+        if s.stack[from + 2] >= UNDO {
+            for k in 0u64..3 { s.stack[to + k] = s.stack[from + k] }
+            to += 3
+        }
+        from += 3
+    }
+    s.top = to
+}
+
+/// Takes another turn of a loop, or leaves it.
+priv fn Search.take_turn(mut s: Search, p: Program, i: Step, text: script.Text) -> Way {
+    let count = s.registers[i.a.to_u64()]
+    // A turn that wasn't necessary has to move.
+    if count > i.least && s.registers[(i.a + 1).to_u64()] == s.at.to_u32() { return .Back }
+    let bit = if s.at < text.len() { bit_of(text.unit(s.at)) } else { END_BIT }
+    let can_leave = count >= i.least && (i.far == 0 || has_bit(p.masks[i.far.to_u64()], bit))
+    let can_turn = count < i.most && (i.near == 0 || has_bit(p.masks[i.near.to_u64()], bit))
+    if !can_turn || can_leave && i.is_lazy {
+        if !can_leave { return .Back }
+        if can_turn && !s.leave(count, s.at, RESUME + s.pc) { return .Full }
+        s.pc = i.next
+        return .On
+    }
+    if can_leave && !s.leave(0, s.at, i.next) { return .Full }
+    s.start_turn(i, count)
+}
+fn Search.start_turn(mut s: Search, i: Step, count: u32) -> Way {
+    if !s.write(i.a, count + 1) || !s.write(i.a + 1, s.at.to_u32()) { return .Full }
+    s.pc = i.b
+    .On
+}
+
+/// How many units the text of a group takes that stands here once more, or [[NO_START]] when it doesn't.
+priv fn Search.length_of_same(s: Search, p: Program, i: Step, text: script.Text) -> u64 {
+    for group in p.lists[i.a.to_u64()] {
+        let (from, to) = (s.registers[(group * 2).to_u64()], s.registers[(group * 2 + 1).to_u64()])
+        if from == NOWHERE || to == NOWHERE { continue }
+        let length = (to - from).to_u64()
+        if length > (if i.is_back { s.at } else { text.len() - s.at }) { return NO_START }
+        let start = if i.is_back { s.at - length } else { s.at }
+        let is_split = p.reads_characters && (is_inside(text, start) || is_inside(text, start + length))
+        return if !is_split && is_same(text, from.to_u64(), start, length, i.folding) { length } else { NO_START }
+    }
+    0
+}
+priv fn is_same(text: script.Text, a: u64, b: u64, length: u64, f: Folding) -> bool {
+    let k: u64 = 0
+    while k < length {
+        if f == .Unicode {
+            let c = text.char_at(a + k)
+            if c != text.char_at(b + k) && folded(c, f) != folded(text.char_at(b + k), f) { return false }
+            k += script.width(c)
+        } else {
+            let (c, d) = (text.unit(a + k), text.unit(b + k))
+            if c != d && (f == .None || folded(c, f) != folded(d, f)) { return false }
+            k += 1
+        }
+    }
+    true
+}
+
+/// Goes on with the longest text of a class that stands here and has at most `most` units.
+fn Search.next_text(mut s: Search, mut p: Program, i: Step, text: script.Text, most: u64) -> Way {
+    let length = std.num.min(most, if i.is_back { s.at } else { text.len() - s.at })
+    loop {
+        let from = if i.is_back { s.at - length } else { s.at }
+        p.scanned += 32
+        if !is_inside(text, if i.is_back { from } else { from + length }) && p.has_text(i, text.part(from, from + length)) {
+            if length > 0 && !s.leave((length - 1).to_u32(), s.at, RESUME + s.pc) { return .Full }
+            s.at = if i.is_back { from } else { from + length }
+            s.pc = i.next
+            return .On
+        }
+        if length == 0 { return .Back }
+        length -= 1
+    }
+}
+priv fn Program.has_text(mut p: Program, i: Step, part: script.Text) -> bool {
+    if part.len() > 0 && script.width(part.char_at(0)) == part.len() { return p.width_at(i.a, part, 0) > 0 }
+    let wanted = part.clone()
+    if i.folding != .None {
+        wanted = script.Text.new()
+        let k: u64 = 0
+        while k < part.len() {
+            wanted = wanted.plus_char(folded(part.char_at(k), i.folding))
+            k += script.width(part.char_at(k))
+        }
+    }
+    p.sets[i.a.to_u64()].members.has_text(wanted, i.folding)
+}

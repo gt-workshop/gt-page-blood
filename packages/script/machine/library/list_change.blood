@@ -1,0 +1,312 @@
+/// The functions that change lists, or that make other lists of them.
+namespace script.machine
+
+fn Machine.list_push(mut m: Machine, this: Value, args: Args) -> Value needs { World } fails { Thrown } {
+    if this is .Object(list) && m.is_free_list(list) {
+        m.room_for(list, args.count)?
+        for i in 0..args.count { m.push(list, m.argument(args, i)) }
+        return .Number(m.objects[list.id.to_u64()].items.len().to_f64())
+    }
+    let o = m.to_object(this)?
+    let length = m.length_of(o)?
+    let end = length + args.count.to_f64()
+    if end > MAX_LENGTH { fail m.type_error("Array loo long") }
+    for i in 0..args.count { m.put_element(o, length + i.to_f64(), m.argument(args, i))? }
+    m.put(o, LENGTH, .Number(end))?
+    .Number(end)
+}
+fn Machine.list_pop(mut m: Machine, this: Value) -> Value needs { World } fails { Thrown } {
+    let o = m.to_object(this)?
+    if m.is_free_list(o) { return m.objects[o.id.to_u64()].items.try_pop() ?? .Undefined }
+    let length = m.length_of(o)?
+    if length == 0.0 {
+        m.put(o, LENGTH, .Number(0.0))?
+        return .Undefined
+    }
+    let last = m.get_element(o, length - 1.0)?
+    m.delete_element(o, length - 1.0)?
+    m.put(o, LENGTH, .Number(length - 1.0))?
+    last
+}
+fn Machine.list_shift(mut m: Machine, this: Value) -> Value needs { World } fails { Thrown } {
+    let o = m.to_object(this)?
+    if m.is_free_list(o) {
+        let count = m.objects[o.id.to_u64()].items.len()
+        if count == 0 { return .Undefined }
+        m.spend(count / 64)?
+        return m.take_first(o)
+    }
+    let length = m.length_of(o)?
+    if length == 0.0 {
+        m.put(o, LENGTH, .Number(0.0))?
+        return .Undefined
+    }
+    let first = m.get_element(o, 0.0)?
+    m.move_elements(o, 1.0, 0.0, length - 1.0)?
+    m.delete_element(o, length - 1.0)?
+    m.put(o, LENGTH, .Number(length - 1.0))?
+    first
+}
+/// Takes the first element out of a list that has one.
+/// js: #0.objects[#1.id].items.shift()
+priv fn Machine.take_first(mut m: Machine, o: Handle) -> Value { m.objects[o.id.to_u64()].items.remove(0) ?? .Undefined }
+fn Machine.list_unshift(mut m: Machine, this: Value, args: Args) -> Value needs { World } fails { Thrown } {
+    let o = m.to_object(this)?
+    let length = m.length_of(o)?
+    let end = length + args.count.to_f64()
+    if end > MAX_LENGTH { fail m.type_error("Array loo long") }
+    if m.is_free_list(o) {
+        m.room_for(o, args.count)?
+        m.spend(length.to_u64() / 64)?
+        let items = m.all_arguments(args)
+        m.insert_items(o, 0, 0, move items)
+        return .Number(end)
+    }
+    if args.count > 0 { m.move_elements(o, 0.0, args.count.to_f64(), length)? }
+    for i in 0..args.count { m.put_element(o, i.to_f64(), m.argument(args, i))? }
+    m.put(o, LENGTH, .Number(end))?
+    .Number(end)
+}
+/// Puts `items` where `count` elements from `at` on were, in a list that has all its elements.
+/// js: !#0.objects[#1.id].items.splice(#2, #3, ...#4)
+priv fn Machine.insert_items(mut m: Machine, o: Handle, at: u64, count: u64, move items: Vec<Value>) -> () {
+    let id = o.id.to_u64()
+    let rest = m.objects[id].items.slice(at + count, m.objects[id].items.len())
+    m.objects[id].items.truncate(at)
+    m.objects[id].items.append_copy(items)
+    m.objects[id].items.append_copy(rest)
+}
+fn Machine.delete_element(mut m: Machine, o: Handle, i: f64) -> () needs { World } fails { Thrown } {
+    let key = m.key_of_index(i)
+    if !m.remove(o, key)? { fail m.type_error("could not delete property") }
+}
+/// Moves `count` elements from one place to another, and the gaps between them too.
+priv fn Machine.move_elements(
+    mut m: Machine, o: Handle, from: f64, to: f64, count: f64
+) -> () needs { World } fails { Thrown } {
+    let i: f64 = 0.0
+    while i < count {
+        m.spend(1)?
+        // What is still to be moved must not be overwritten.
+        let k = if from < to { count - i - 1.0 } else { i }
+        let item = m.element_of(o, from + k)?
+        if is_missing(item) { m.delete_element(o, to + k)? } else { m.put_element(o, to + k, item)? }
+        i += 1.0
+    }
+}
+
+fn Machine.list_concat(mut m: Machine, this: Value, args: Args) -> Value needs { World } fails { Thrown } {
+    let o = m.to_object(this)?
+    let out = m.new_like(o, 0.0)?
+    let n = m.concat_to(out, 0.0, .Object(o))?
+    for i in 0..args.count { n = m.concat_to(out, n, m.argument(args, i))? }
+    m.put(out, LENGTH, .Number(n))?
+    .Object(out)
+}
+/// Adds a value, or all elements of a list, from place `at` on. Answers where the next one goes.
+priv fn Machine.concat_to(mut m: Machine, out: Handle, at: f64, v: Value) -> f64 needs { World } fails { Thrown } {
+    if !m.is_spread(v)? {
+        if at >= MAX_LENGTH { fail m.type_error("Array loo long") }
+        m.create_element(out, at, v)?
+        return at + 1.0
+    }
+    let .Object(o) = v else { return at }
+    let length = m.length_of(o)?
+    if at + length > MAX_LENGTH { fail m.type_error("Array loo long") }
+    if m.is_simple_list(v) && m.is_free_list(out) && m.objects[out.id.to_u64()].items.len().to_f64() == at {
+        m.room_for(out, length.to_u64())?
+        m.spend(length.to_u64() / 16)?
+        for i in 0..length.to_u64() { m.push(out, m.objects[o.id.to_u64()].items[i]) }
+        return at + length
+    }
+    let i: f64 = 0.0
+    while i < length {
+        m.spend(1)?
+        let item = m.element_of(o, i)?
+        if !is_missing(item) { m.create_element(out, at + i, item)? }
+        i += 1.0
+    }
+    at + length
+}
+/// Whether `concat` takes the elements of a value one by one.
+priv fn Machine.is_spread(mut m: Machine, v: Value) -> bool needs { World } fails { Thrown } {
+    let .Object(o) = v else { return false }
+    let said = m.get(o, SYMBOL_IS_CONCAT_SPREADABLE)?
+    if said is .Undefined { m.is_list(v)? } else { m.is_true(said) }
+}
+
+fn Machine.list_slice(mut m: Machine, this: Value, args: Args) -> Value needs { World } fails { Thrown } {
+    let o = m.to_object(this)?
+    let length = m.length_of(o)?
+    let from = m.to_place(m.argument(args, 0), length)?
+    let to = if m.argument(args, 1) is .Undefined { length } else { m.to_place(m.argument(args, 1), length)? }
+    .Object(m.copy_part(o, from, std.num.max(to - from, 0.0))?)
+}
+/// A list like `o` with `count` of its elements.
+priv fn Machine.copy_part(mut m: Machine, o: Handle, from: f64, count: f64) -> Handle needs { World } fails { Thrown } {
+    if m.is_plain_list(o) && m.objects[o.id.to_u64()].at == 0
+        && from + count <= m.objects[o.id.to_u64()].items.len().to_f64() {
+        m.need_memory(count.to_u64())?
+        m.spend(count.to_u64() / 16)?
+        return m.new_list(m.objects[o.id.to_u64()].items.slice(place(from), place(from + count)))
+    }
+    let out = m.new_like(o, count)?
+    let i: f64 = 0.0
+    while i < count {
+        m.spend(1)?
+        let item = m.element_of(o, from + i)?
+        if !is_missing(item) { m.create_element(out, i, item)? }
+        i += 1.0
+    }
+    m.put(out, LENGTH, .Number(count))?
+    out
+}
+fn Machine.list_splice(mut m: Machine, this: Value, args: Args) -> Value needs { World } fails { Thrown } {
+    let o = m.to_object(this)?
+    let length = m.length_of(o)?
+    let from = m.to_place(m.argument(args, 0), length)?
+    let gone = if args.count == 0 { 0.0 } else if args.count == 1 { length - from }
+        else { m.to_whole(m.argument(args, 1))?.clamp(0.0, length - from) }
+    let added = if args.count > 2 { args.count.to_f64() - 2.0 } else { 0.0 }
+    if length + added - gone > MAX_LENGTH { fail m.type_error("Array loo long") }
+    let out = m.copy_part(o, from, gone)?
+    if m.is_free_list(o) && m.objects[o.id.to_u64()].items.len().to_f64() == length {
+        m.room_for(o, added.to_u64())?
+        m.spend((length - from).to_u64() / 64)?
+        let items = if args.count > 2 { m.stack.slice(args.row + 4, args.row + 2 + args.count) } else { [] }
+        m.insert_items(o, place(from), place(gone), move items)
+        return .Object(out)
+    }
+    if added != gone {
+        m.move_elements(o, from + gone, from + added, length - from - gone)?
+        let k = length
+        while k > length + added - gone {
+            k -= 1.0
+            m.spend(1)?
+            m.delete_element(o, k)?
+        }
+    }
+    for i in 2..args.count { m.put_element(o, from + i.to_f64() - 2.0, m.argument(args, i))? }
+    m.put(o, LENGTH, .Number(length + added - gone))?
+    .Object(out)
+}
+fn Machine.list_to_spliced(mut m: Machine, this: Value, args: Args) -> Value needs { World } fails { Thrown } {
+    let o = m.to_object(this)?
+    let length = m.length_of(o)?
+    let from = m.to_place(m.argument(args, 0), length)?
+    let gone = if args.count == 0 { 0.0 } else if args.count == 1 { length - from }
+        else { m.to_whole(m.argument(args, 1))?.clamp(0.0, length - from) }
+    let list = m.copy_whole(.Object(o))?
+    let items = if args.count > 2 { m.stack.slice(args.row + 4, args.row + 2 + args.count) } else { [] }
+    m.room_for(list, items.len())?
+    m.insert_items(list, place(from), place(gone), move items)
+    .Object(list)
+}
+fn Machine.list_fill(mut m: Machine, this: Value, args: Args) -> Value needs { World } fails { Thrown } {
+    let o = m.to_object(this)?
+    let length = m.length_of(o)?
+    let i = if m.argument(args, 1) is .Undefined { 0.0 } else { m.to_place(m.argument(args, 1), length)? }
+    let end = if m.argument(args, 2) is .Undefined { length } else { m.to_place(m.argument(args, 2), length)? }
+    let value = m.argument(args, 0)
+    while i < end {
+        m.spend(1)?
+        m.set_element(o, i, value)?
+        i += 1.0
+    }
+    .Object(o)
+}
+/// `o[i] = value` for the library, which is quick for lists.
+fn Machine.set_element(mut m: Machine, o: Handle, i: f64, value: Value) -> () needs { World } fails { Thrown } {
+    let id = o.id.to_u64()
+    if m.objects[id].kind == .List && m.objects[id].locks & LIST_LOCKS == 0 && !m.inherits_elements {
+        let count = m.objects[id].items.len().to_f64()
+        if i < count {
+            m.objects[id].items[place(i)] = value
+            return
+        }
+        if i == count && m.objects[id].shape == m.list_shape {
+            m.room_for(o, 1)?
+            m.push(o, value)
+            if m.objects[id].at > 0 { m.objects[id].at -= 1 }
+            return
+        }
+    }
+    m.put_element(o, i, value)?
+}
+fn Machine.list_reverse(mut m: Machine, this: Value) -> Value needs { World } fails { Thrown } {
+    let o = m.to_object(this)?
+    if m.is_free_list(o) {
+        m.spend(m.objects[o.id.to_u64()].items.len() / 16)?
+        m.objects[o.id.to_u64()].items.reverse()
+        return .Object(o)
+    }
+    let length = m.length_of(o)?
+    let (low, high): (f64, f64) = (0.0, length - 1.0)
+    while low < high {
+        m.spend(1)?
+        let first = m.element_of(o, low)?
+        let second = m.element_of(o, high)?
+        if !is_missing(second) { m.put_element(o, low, second)? } else if !is_missing(first) { m.delete_element(o, low)? }
+        if !is_missing(first) { m.put_element(o, high, first)? } else if !is_missing(second) { m.delete_element(o, high)? }
+        low += 1.0
+        high -= 1.0
+    }
+    .Object(o)
+}
+fn Machine.list_with(mut m: Machine, this: Value, args: Args) -> Value needs { World } fails { Thrown } {
+    let o = m.to_object(this)?
+    let length = m.length_of(o)?
+    let i = m.to_whole(m.argument(args, 0))?
+    if i < 0.0 { i += length }
+    if i < 0.0 || i >= length { fail m.range_error("invalid array index: ${script.number.show(i)}") }
+    let list = m.copy_whole(.Object(o))?
+    m.objects[list.id.to_u64()].items[place(i)] = m.argument(args, 1)
+    .Object(list)
+}
+fn Machine.list_copy_within(mut m: Machine, this: Value, args: Args) -> Value needs { World } fails { Thrown } {
+    let o = m.to_object(this)?
+    let length = m.length_of(o)?
+    let to = m.to_place(m.argument(args, 0), length)?
+    let from = m.to_place(m.argument(args, 1), length)?
+    let end = if m.argument(args, 2) is .Undefined { length } else { m.to_place(m.argument(args, 2), length)? }
+    m.move_elements(o, from, to, std.num.min(end - from, length - to))?
+    .Object(o)
+}
+
+fn Machine.list_flat(mut m: Machine, this: Value, args: Args) -> Value needs { World } fails { Thrown } {
+    let o = m.to_object(this)?
+    let length = m.length_of(o)?
+    let depth = if m.argument(args, 0) is .Undefined { 1.0 } else { m.to_whole(m.argument(args, 0))? }
+    let out = m.new_like(o, 0.0)?
+    let _ = m.flatten(out, 0.0, o, length, depth)?
+    .Object(out)
+}
+/// How many lists can be inside one another
+priv const MOST_LISTS: u64 = 10_000
+/// Adds the elements of something like a list from place `at` on, and those of the lists in it. Answers where the next
+/// one goes.
+fn Machine.flatten(
+    mut m: Machine, out: Handle, at: f64, o: Handle, length: f64, depth: f64
+) -> f64 needs { World } fails { Thrown } {
+    let count = at
+    // The lists that are around the current one: each one, how long it is and which element comes next.
+    let open: Vec<(Handle, f64, f64)> = [(o, length, 0.0)]
+    while open.try_pop() is .Some((list, end, from)) {
+        let i = from
+        while i < end {
+            m.spend(1)?
+            let item = m.element_of(list, i)?
+            i += 1.0
+            if is_missing(item) { continue }
+            if open.len().to_f64() < depth && item is .Object(inner) && m.is_list(item)? {
+                if open.len() > MOST_LISTS { fail m.internal_error("stack overflow") }
+                open.push((list, end, i))
+                open.push((inner, m.length_of(inner)?, 0.0))
+                break
+            }
+            m.create_element(out, count, item)?
+            count += 1.0
+        }
+    }
+    count
+}

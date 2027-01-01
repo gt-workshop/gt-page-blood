@@ -1,0 +1,85 @@
+/// The grade in the bar and the popup that it opens, with the samples of the original.
+namespace page.editor.writing
+
+priv fn document(lines: Vec<str>) -> library.Document { page.page_with("a", "", [("paragraph", line.clone()) for line in lines]) }
+/// The elements with this value of an attribute, in the order of the page.
+priv fn with_attr(t: view.Tree, name: view.Attr, value: str) -> Vec<u32> {
+    [i.to_u32() for i in 0..t.nodes.len() if t.attr(i.to_u32(), name) == .Some(value.clone())]
+}
+
+test "nothing is said about a document before its first grade, and then also about an empty one" {
+    provide { page.Desk, library.Store.Brief([document([""])]) } {
+        let p = page.open_page(1440.0)
+        // Its room in the bar is there from the start.
+        assert p.html_of("doc-stats").starts_with("class=\"doc-stats\" inert=\"\"") && p.reads("grade-label") == READABILITY
+        assert !p.sees("word-count") && !p.sees("tally") && !p.sees("quiet")
+        p.ring("grade")
+        assert !p.html_of("doc-stats").starts_with("class=\"doc-stats\" inert=\"\"") && p.reads("grade-label") == READABILITY
+        assert p.reads("word-count") == "0 words" && p.reads("tally") == "0" && p.reads("quiet") == " $NO_SUGGESTIONS"
+        page.editor.notes.write(mut p, 1, 1, "The reports arrived.")
+        p.ring("grade")
+        assert p.reads("word-count") == "3 words" && p.reads("grade-label").starts_with("Grade ")
+    }
+}
+
+test "the popup lists what each check has found, and leads to it" {
+    provide { page.Desk, library.Store.Brief([document(["It was very cold.", "We quickly left the very old house."])]) } {
+        let p = page.open_page(1440.0)
+        p.ring("grade")
+        assert p.reads("group-label") == "Adverbs1 | Intensifiers2" && !p.sees("match-link")
+        assert p.press("Intensifiers2") && p.reads("match-link") == "“very” | “very”"
+        assert p.press("Adverbs1") && p.reads("match-link") == "“quickly”"
+        let _ = p.asks()
+        assert p.press("“quickly”") && p.asks().ends_with("focus document")
+        let .Some(o) = p.s.editor.open else { assert false }
+        assert o.pool.text_between(o.now.doc, o.now.selection.from(), o.now.selection.to(), .{}) == "quickly"
+        // It starts with the grade when it opens again.
+        assert p.press(" $MANAGE") && p.sees("rule-toggle") && !p.sees("metrics")
+        p.tell(.Editor(.Writing(.Closed)))
+        assert p.sees("metrics") && !p.sees("rule-toggle") && !p.sees("match-link")
+    }
+}
+
+test "three choices and two handles say from which grades on a sentence is marked" {
+    provide { page.Desk, library.Store.Brief([document(["We left."])]) } {
+        let p = page.open_page(1440.0)
+        p.ring("grade")
+        assert p.press(" $MANAGE")
+        for (hard, very_hard, choice) in [(8u32, 12u32, "Accessible"), (10, 14, "Normal"), (14, 18, "Technical"), (8, 14, ""), (1, 2, ""), (17, 18, "")] {
+            p.tell(.Editor(.Writing(.Limit(.{ hard, very_hard }))))
+            let t = p.tree()
+            // A tool without any text is pressed too.
+            assert std.text.join([page.text_in(t, at) for at in with_attr(t, .AriaPressed, "true")], "") == choice
+            let handles = with_attr(t, .Type, "range")
+            let limits = [std.text.join([t.attr(at, name) ?? "" for name in [view.Attr.Min, .Value, .Max, .AriaValuetext]], " ") for at in handles]
+            assert limits == ["1 $hard ${very_hard - 1} From grade $hard", "${hard + 1} $very_hard 18 From grade $very_hard"]
+            assert [t.nodes[at.to_u64()].class.clone() for at in handles] == ["gt-difficulty.hard", "gt-difficulty.veryHard"]
+        }
+        assert p.press("Technical")
+        // They are still chosen the next time.
+        let again = page.open_page(1440.0)
+        assert again.s.editor.writing.checks.settings == .{ hard: 14, very_hard: 18 }
+    }
+}
+
+test "each check can be turned off, and a rule of one's own stands beside ours" {
+    provide { page.Desk, library.Store.Brief([document(["Foxes quickly left."])]) } {
+        let p = page.open_page(1440.0)
+        let rule = grading.Rule { id: "custom.adverb", name: "Optional modifiers", description: "Consider <cutting> this adverb.", color: "#13a2db" }
+        p.tell(.Editor(.Writing(.Checks(.Choose(.{ rules: [rule] })))))
+        p.ring("grade")
+        p.tell(.Editor(.Writing(.Checks(.Ruled { id: 1, answer: .Some(.{ matches: [.{ check: "custom.adverb", start: 6, end: 13 }] }) }))))
+        assert p.reads("group-label") == "Adverbs1 | Optional modifiers1" || p.reads("group-label") == "Optional modifiers1 | Adverbs1"
+        assert p.html_of("swatch gt-custom.adverb").contains("--mark:#13a2db") && p.sees("swatch gt-english.adverb")
+        assert p.sees("note gt-english.adverb") && p.html_of("note gt-custom.adverb").contains("Consider &lt;cutting&gt; this adverb.")
+        assert p.press(" $MANAGE")
+        let t = p.tree()
+        assert p.does(t, with_attr(t, .AriaLabel, "Adverbs")[0], .Change, .On(false))
+        p.ring("grade")
+        // Rules that can't run are named, and nobody reads that there is nothing to say.
+        p.tell(.Editor(.Writing(.Checks(.Ruled { id: 2, answer: .None }))))
+        assert p.reads("rule-details") == "Consider <cutting> this adverb.${RULE_PROBLEM.text()}"
+        p.tell(.Editor(.Writing(.Closed)))
+        assert p.reads("quiet") == rules_problem(1) && !p.sees("margin-notes")
+    }
+}

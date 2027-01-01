@@ -1,0 +1,220 @@
+/// Somebody writes while the document is graded, as in the stories that the original tests its plugin with.
+namespace grading
+
+priv const REVIEW: str = "review.passage"
+priv fn review() -> Rule { Rule { id: REVIEW, name: "Review passage", description: "Consider the context.", color: "#ba8453" } }
+/// Where the marks start, each with the number of its finding in the report.
+priv fn marks_in(a: Author) -> Vec<(u64, Option<u64>)> {
+    [(m.from, a.report().findings.find_index { f => f.id == m.number }) for m in a.checks.marks.all()]
+}
+/// A part of the text that was read last.
+priv fn part(a: Author, words: str) -> Passage {
+    let text = if a.checks.text() is .Some(snapshot) { snapshot.text.clone() } else { "" }
+    let start = text.find(words) ?? 0
+    Passage { start, end: start + words.len() }
+}
+priv fn words_at(a: Author, spans: Vec<Span>) -> Vec<str> { [a.pool.text_between(a.document, span.from, span.to, .{}) for span in spans] }
+
+test "what somebody dismisses stays away while its own text stays" {
+    let a = Author.open("We quickly left. We quickly left.")
+    let all = a.report()
+    assert all.findings.len() == 2
+    let (first, second): (Finding, Finding) = (all.findings[0].clone(), all.findings[1].clone())
+    a.tell(.Dismiss(first.id))
+    assert a.report().findings == [second.clone()] && a.report().score == all.score && a.report().counts == all.counts
+    assert marks_in(a) == [(second.from, .Some(0))] && a.jobs.is_empty()
+    a.write(1, 1, "Today ")
+    a.rest()
+    assert [f.from for f in a.report().findings] == [second.from + 6]
+    a.write(first.from + 6, first.to + 6, "slowly")
+    a.rest()
+    assert a.found() == "slowly | quickly"
+}
+
+test "a fix takes its mark away at once, and is graded without a delay" {
+    let a = Author.open("We quickly left. We quickly left.")
+    let (first, second): (Finding, Finding) = (a.report().findings[0].clone(), a.report().findings[1].clone())
+    a.checks.mend(.Some(first.id))
+    // Something of it stays, so that its mark would too.
+    a.write(first.from, first.from + 2, "")
+    assert marks_in(a) == [(second.from - 2, .Some(0))] && a.report().findings.len() == 1
+    assert a.wakes_in == .Some(0)
+    a.rest()
+    assert a.report().findings.any { f => f.from == second.from - 2 }
+}
+
+/// The service marks these words, and is done.
+priv fn marked_by_service(mut a: Author, words: str) {
+    let passage = part(a, words)
+    a.tell(.Tell(Opinion { passages: [passage], waiting: .None }))
+}
+
+test "a service that looks again shows what somebody has dismissed of it, and nothing else" {
+    let a = Author.open("We quickly left.")
+    a.tell(.Ask(.Some(review())))
+    marked_by_service(mut a, "We quickly left.")
+    assert a.found_by() == "$REVIEW We quickly left. | english.adverb quickly"
+    a.tell(.Dismiss(a.report().findings[1].id))
+    assert a.found_by() == "$REVIEW We quickly left."
+    a.tell(.Dismiss(a.report().findings[0].id))
+    assert a.found_by() == "" && a.report().service is .None
+    a.tell(.Ask(.Some(review())))
+    marked_by_service(mut a, "We quickly left.")
+    assert a.found_by() == "$REVIEW We quickly left."
+    a.tell(.Ask(.None))
+    assert a.found_by() == "" && marks_in(a).is_empty()
+}
+
+test "the passages that a service still looks at move along with the text" {
+    let a = Author.open("One two. Three four.")
+    a.tell(.Ask(.Some(review())))
+    assert a.checks.waiting == .Some([])
+    marked_by_service(mut a, "Three four.")
+    assert a.checks.waiting is .None && a.found() == "Three four."
+    a.write(1, 1, "Now ")
+    assert a.checks.waiting is .None && a.marked() == "Three four."
+    a.wait()
+    a.tell(.Tell(Opinion { passages: [part(a, "Three four.")], waiting: .Some([.{ start: 4, end: 7 }]) }))
+    a.answer()
+    assert a.found() == "Three four." && words_at(a, a.checks.waiting ?? []) == ["One"]
+    a.write(1, 1, "Now ")
+    assert words_at(a, a.checks.waiting ?? []) == ["One"]
+    // What somebody has dismissed stays away when the service finds the same again.
+    a.rest()
+    a.tell(.Tell(Opinion { passages: [part(a, "Three four.")], waiting: .Some([]) }))
+    a.tell(.Dismiss(a.report().findings[0].id))
+    marked_by_service(mut a, "Three four.")
+    assert a.found() == "" && a.checks.waiting is .None
+}
+
+test "what a service says of an older text isn't shown" {
+    let a = Author.open("We left.")
+    a.tell(.Ask(.Some(review())))
+    a.write(1, 1, "Now ")
+    marked_by_service(mut a, "No")
+    a.rest()
+    assert a.found() == "" && a.report().service is .None
+    marked_by_service(mut a, "No")
+    assert a.found() == "No" && a.report().service == .Some(review())
+}
+
+test "a long text is graded at once, and letters that come after each other together" {
+    let text = "This report was quickly reviewed by the editor."
+    let a = Author.open("")
+    a.write(1, 1, text)
+    assert a.wakes_in == .Some(0)
+    a.rest()
+    assert a.report().score > 0 && a.report().score == Author.open(text).report().score
+    a.write(1 + text.len(), 1 + text.len(), " A")
+    a.write(3 + text.len(), 3 + text.len(), "B")
+    assert a.wakes_in == .Some(60) && a.jobs.is_empty()
+    a.wait()
+    assert a.orders() == "edit 47 47 “ AB”"
+}
+
+test "marks move with the text, and an answer about an older one shows nothing" {
+    let pool = doc.Pool.new()
+    let document = pool.node(.Doc(.Page), [pool.node(.Paragraph, [])])
+    let a = Author { pool, document, checks: State.new(.{}) }
+    a.turn_to(document)
+    a.wait()
+    assert a.orders() == "open “”"
+    a.write(1, 1, "We ")
+    a.write(4, 4, "quickly left.")
+    a.wait()
+    assert a.jobs.len() == 1
+    a.answer()
+    assert a.checks.report is .None && a.orders() == "all “We quickly left.”"
+    // Other settings start over.
+    a.tell(.Choose(Settings { hard: 12, very_hard: 18 }))
+    a.answer()
+    assert a.checks.report is .None
+    a.wait()
+    assert a.orders() == "open “We quickly left.”"
+    a.answer()
+    assert a.found_by() == "english.adverb quickly" && marks_in(a) == [(4, .Some(0))] && !a.checks.is_stale
+    a.write(1, 1, "Now ")
+    assert marks_in(a) == [(8, .Some(0))] && a.checks.is_stale
+    a.wait()
+    assert a.orders() == "edit 0 0 “Now ”"
+    a.answer()
+    assert [f.from for f in a.report().findings] == [8]
+}
+
+test "when the work is lost, it starts again with the whole text" {
+    let a = Author.open("We left.")
+    a.write(4, 4, "quickly ")
+    a.wait()
+    a.analyzer = Analyzer.new()
+    a.answer()
+    assert a.orders() == "open “We quickly left.”"
+    a.rest()
+    assert a.found() == "quickly"
+    // Without a worker the page stands still meanwhile, so it waits a little longer.
+    a.write(1, 1, "🌲 ")
+    assert a.wakes_in == .Some(130)
+    a.rest()
+    assert a.found() == "quickly" && a.text() == "🌲 We quickly left."
+}
+
+test "slow rules don't hold up the grade, and say nothing about an older text" {
+    let rule = Rule { id: "custom.start", name: "Start", description: "Opening", color: "red" }
+    let a = Author.open("", Settings { rules: [rule] })
+    assert a.ruling == .Some((1, ""))
+    for part in ["We ", "quickly left."] {
+        let end = a.pool.content(a.document).size() - 1
+        a.write(end, end, part)
+        a.rest()
+    }
+    assert a.report().counts.words == 3 && a.ruling == .Some((1, ""))
+    a.rule([Match { check: "custom.start", start: 0, end: 2 }])
+    assert a.found() == "quickly" && a.ruling == .Some((3, "We quickly left."))
+    a.rule([Match { check: "custom.start", start: 0, end: 2 }])
+    assert a.found() == "We | quickly" && a.ruling is .None
+    // Rules that couldn't run are named.
+    a.write(1, 1, "So ")
+    a.rest()
+    a.tell(.Ruled { id: 4, answer: .None })
+    assert a.found() == "quickly" && a.report().failed == ["custom.start"]
+}
+
+test "what is still at work when another document is opened says nothing about that one" {
+    let a = Author.open("We quickly left.")
+    a.write(1, 1, "Now ")
+    a.wait()
+    a.turn_to(doc.markdown.read(mut a.pool, "They ran."))
+    assert a.checks.report is .None && a.checks.marks.is_empty()
+    a.wait()
+    // The grader is still busy with the other one.
+    assert a.orders() == "edit 0 0 “Now ”"
+    a.answer()
+    assert a.checks.report is .None && a.orders() == "all “They ran.”"
+    a.answer()
+    assert a.report().counts.words == 2 && a.found() == ""
+}
+
+test "without a document nothing is graded, and what comes late is taken in" {
+    let a = Author.open("We quickly left.")
+    a.write(1, 1, "Now ")
+    a.wait()
+    let ask = a.checks.close()
+    a.obey([ask])
+    assert a.wakes_in is .None && a.checks.report is .None && a.checks.marks.is_empty()
+    for job in move std.mem.take(mut a.jobs) { a.checks.on_closed(.Done(a.analyzer.perform(move job))) }
+    a.checks.on_closed(.Choose(Settings { disabled: ["english.adverb"] }))
+    a.checks.on_closed(.Ask(.Some(review())))
+    a.checks.on_closed(.Dismiss(1))
+    a.turn_to(doc.markdown.read(mut a.pool, "We quickly left."))
+    a.rest()
+    assert a.found() == "" && a.report().counts.words == 3
+    marked_by_service(mut a, "We")
+    assert a.found_by() == "$REVIEW We"
+}
+
+test "a click on overlapping marks means the shortest finding there" {
+    let a = Author.open("The report was quickly reviewed by the committee.")
+    let (passive, adverb): (Finding, Finding) = (a.report().findings[0].clone(), a.report().findings[1].clone())
+    assert passive.text == "was quickly reviewed" && adverb.text == "quickly"
+    assert a.checks.finding_at(adverb.from + 2, passive.id) == adverb.id
+    assert a.checks.finding_at(passive.from + 1, passive.id) == passive.id
+}

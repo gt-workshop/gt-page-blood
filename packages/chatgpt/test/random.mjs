@@ -1,6 +1,8 @@
 // Chance for tests, which say with `seed` how to get the same again.
 export const seed = Number(process.env.SEED ?? Date.now() % 2147483647);
 let state = seed || 1;
+/** The seed for everything that comes from here on. */
+export const seedNow = () => state;
 
 /** A whole number below `n`. */
 export function below(n) {
