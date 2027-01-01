@@ -113,15 +113,17 @@ const dialog = (state = {}, inside = []) => [
   line(1, 'form', {}),
   line(2, 'div', { class: 'dialog-body' }),
   ...inside,
-  line(2, 'button', {
-    key: 'cancel',
-    given: [
-      ['id', 'cancel'],
-      ['type', 'button'],
-      ['data-dismiss', ''],
-    ],
-    text: 'Cancel',
-  }),
+  ...[state.asking ? 'keep' : 'cancel'].map((name) =>
+    line(2, 'button', {
+      key: name,
+      given: [
+        ['id', name],
+        ['type', 'button'],
+        ['data-dismiss', ''],
+      ],
+      text: name,
+    })
+  ),
   line(2, 'button', {
     key: 'command',
     given: [
@@ -238,7 +240,7 @@ test('a dialog that asks keeps its size', async () => {
   const { page, show, focused, end } = await open();
   await show(dialog({ dirty: true, reports: true }, [field]));
   await show(dialog({ dirty: true, reports: true, asking: true }, [field]));
-  assert.equal(await focused(), 'cancel');
+  assert.equal(await focused(), 'keep');
   const held = await page.locator('dialog').evaluate((d) => ({
     held: d.hasAttribute('data-held'),
     body: d.querySelector('.dialog-body').style.maxHeight,
@@ -251,6 +253,15 @@ test('a dialog that asks keeps its size', async () => {
   );
   await show(dialog({ dirty: true, reports: true }, [field]));
   assert.equal(await focused(), 'field');
+  await end();
+});
+
+test('a dialog that has asked leaves the focus where someone went', async () => {
+  const { page, show, focused, end } = await open();
+  await show(dialog({ dirty: true, asking: true }, [field]));
+  await page.focus('#command');
+  await show(dialog({ dirty: true }, [field]));
+  assert.equal(await focused(), 'command');
   await end();
 });
 
