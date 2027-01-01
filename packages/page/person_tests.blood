@@ -11,6 +11,8 @@ pub struct Person {
     /// Whether work waits until [[Person.wait]].
     pub is_slow: bool = false
     pub work: Vec<Job> = []
+    /// Whether nothing can be loaded that GT Page doesn't have yet.
+    pub is_offline: bool = false
 }
 
 /// Opens GT Page in a window of this width.
@@ -29,11 +31,25 @@ pub fn Person.tell(mut p: Person, move msg: Msg) needs { library.Store, host.Set
         for command in move c.now { if p.obey(move command) is .Some(more) { next.push(more) } }
         for work in move c.work {
             match move work {
-                .Run(job) => if p.is_slow { p.work.push(move job) } else { next.push(perform(move job)) }
-                .RunAs { job, .. } => if p.is_slow { p.work.push(move job) } else { next.push(perform(move job)) }
+                .Run(job) => if p.is_slow { p.work.push(move job) } else { next.push(p.finish(move job)) }
+                .RunAs { job, .. } => if p.is_slow { p.work.push(move job) } else { next.push(p.finish(move job)) }
                 .Stop(name) => p.asked.push("stop $name")
             }
         }
+        // What can wait until the window has painted.
+        for more in move c.late { next.push(move more) }
+    }
+}
+/// Does a piece of work. What the view of the document has to do is only told, in [[Person.asks]].
+priv fn Person.finish(mut p: Person, move job: Job) -> Msg needs { library.Store, host.Settings, host.Window, std.sys.Clock, std.sys.Random } {
+    match move job {
+        .Document(.Focus) => { p.asked.push("focus document"); .Nothing }
+        .Document(.Mdx(.Load)) => {
+            if p.is_offline { return .Editor(.Mdx(.Unloaded)) }
+            p.s.editor.mdx.add(page.editor.mdx.parts())
+            .Editor(.Mdx(.Loaded))
+        }
+        other => perform(move other)
     }
 }
 /// Does what GT Page asks the window for, as far as that can be told here.
@@ -48,6 +64,8 @@ pub fn Person.obey(mut p: Person, move command: view.Command<Msg>) -> Option<Msg
         .Focus(name) => p.asked.push("focus $name")
         .Press(name) => p.asked.push("press $name")
         .Scroll { name, .. } => p.asked.push("scroll $name")
+        .Select(name) => p.asked.push("select $name")
+        .Complain { name, text } => p.asked.push("complain $name: $text")
         _ => ()
     }
     .None
@@ -55,7 +73,7 @@ pub fn Person.obey(mut p: Person, move command: view.Command<Msg>) -> Option<Msg
 /// Lets the computer finish the work that waits.
 pub fn Person.wait(mut p: Person) needs { library.Store, host.Settings, host.Window, std.sys.Clock, std.sys.Random } {
     let work = std.mem.replace(mut p.work, [])
-    for job in move work { p.tell(perform(move job)) }
+    for job in move work { let msg = p.finish(move job); p.tell(move msg) }
 }
 /// Lets the time of a timer come. Without one, nothing happens.
 pub fn Person.ring(mut p: Person, name: str) needs { library.Store, host.Settings, host.Window, std.sys.Clock, std.sys.Random } {
@@ -103,7 +121,9 @@ pub fn Person.press(mut p: Person, label: str) -> bool needs { library.Store, ho
 /// Types into the field that a screen reader calls `label`.
 pub fn Person.types(mut p: Person, label: str, text: str) -> bool needs { library.Store, host.Settings, host.Window, std.sys.Clock, std.sys.Random } {
     let t = p.tree()
-    let at = for i in 0..t.nodes.len() { if t.nodes[i].tag == .Input && t.attr(i.to_u32(), .AriaLabel) == .Some(label.clone()) { break i.to_u32() } } else { return false }
+    let at = for i in 0..t.nodes.len() {
+        if t.nodes[i].tag is .Input | .Textarea && t.attr(i.to_u32(), .AriaLabel) == .Some(label.clone()) { break i.to_u32() }
+    } else { return false }
     p.does(t, at, .Input, .Value(text.clone()))
 }
 /// Presses a key on the element that the program calls `name`.
