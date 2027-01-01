@@ -51,8 +51,8 @@ function withTheirs(names, all = new Set()) {
 let count = 0;
 /**
  * Both builds of the namespace `demo`, and the code and the types of the fast one. The code can use `js`, these packages
- * of ours, by name, and what they use. A few functions of Blood's own, such as those behind `urls.encode`, have no checked build:
- * then ask for the fast one alone.
+ * of ours, by name, and what they use. A few functions of Blood's own, such as `std.url.encode_component`, have no checked
+ * build: then ask for the fast one alone.
  *
  * `more` holds other namespaces of the same package, `{ 'demo.parts': 'pub fn ..' }`, and `entry` is what to build: all
  * of `demo`, or one of its functions. `folder` has the files of the fast build, and `said` is what the compiler said.
