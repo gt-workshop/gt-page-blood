@@ -72,12 +72,31 @@ export function show(json, selection) {
   return said;
 }
 
-/** Takes some marks out of the document. */
-export function forget(...names) {
+/** What the page can't say about a text: these marks, and links that have a title or lead to somewhere near. */
+const UNSAID = [
+  'google_insert',
+  'google_delete',
+  'google_comment',
+  'mdx_inline',
+];
+const isSaid = ({ type, attrs }) =>
+  type.name === 'link'
+    ? !attrs.title && attrs.href.startsWith('https:')
+    : !UNSAID.includes(type.name);
+
+/**
+ * Takes what the page can't say out of the document, and the line ends out of its texts. An input method changes the page,
+ * and where the original reads that again, all of it is lost.
+ */
+export function simplify() {
   const { view: editor } = view;
   const { doc, tr } = editor.state;
-  for (const name of names)
-    tr.removeMark(0, doc.content.size, schema.marks[name]);
+  doc.descendants((node, pos) => {
+    for (const mark of node.marks)
+      if (!isSaid(mark)) tr.removeMark(pos, pos + node.nodeSize, mark);
+    for (const { index } of (node.text ?? '').matchAll(/\n/g))
+      tr.insertText(' ', pos + index, pos + index + 1);
+  });
   editor.dispatch(tr.setMeta('addToHistory', false));
 }
 
