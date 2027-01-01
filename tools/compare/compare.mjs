@@ -204,8 +204,9 @@ const tasks = scenes.flatMap((scene) =>
 const plays = new Map(scenes.map((scene) => [scene, []]));
 const totals = { scenes: 0, captures: 0, different: 0, failed: 0 };
 
+const hosts = ['localhost', ...sides.map(({ url }) => new URL(url).hostname)];
 async function lane() {
-  const { browser, clipboard } = await openBrowser();
+  const { browser, clipboard } = await openBrowser([...new Set(hosts)]);
   for (let task; (task = tasks.shift()); ) {
     const both = plays.get(task.scene);
     both[task.index] = await play(task.scene, task.side, {
