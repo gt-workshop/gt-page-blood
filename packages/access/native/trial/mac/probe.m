@@ -118,6 +118,15 @@ void gt_probe_stay_out(void) {
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
 }
 
+// What the program tells by itself from now on, and then what it has told since the last time. Some of it comes a moment later.
+void gt_probe_listen_here(void) { gt_probe_listen(NULL); }
+size_t gt_probe_heard_here(void) {
+    @autoreleasepool {
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.04]];
+        return answered(gt_probe_heard());
+    }
+}
+
 // All that is in a window. Gives the size of the answer, which [[take]] hands out.
 size_t gt_probe_tree(uint64_t host) {
     @autoreleasepool {

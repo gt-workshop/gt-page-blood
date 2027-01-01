@@ -42,6 +42,9 @@ function visitFrom(page) {
   return { query: `?${fields.filter(Boolean).join('&')}`, headers };
 }
 
+/** Lets the original ask for the account, as it does now and then. It says nothing when that fails. */
+const askAgain = ({ account }) => void account.refresh().catch(() => {});
+
 export class Journey {
   path = [];
   visits = 0;
@@ -189,7 +192,7 @@ export class Journey {
         // When an end can't be saved, the original shows that the account has gone when it asks for it next.
         if (name !== t.disconnect || !keychain.noWriting) return;
         await settle();
-        theirs.account.refresh();
+        askAgain(theirs);
       },
       (ours) => ours.press(name)
     );
@@ -331,7 +334,7 @@ export class Journey {
     // when it asks for the account next, and ours at once.
     if (this.hasGivenUp && kind === 'Renew') {
       this.hasGivenUp = false;
-      this.theirs.account.refresh();
+      askAgain(this.theirs);
       await settle();
     }
     await this.repeat();

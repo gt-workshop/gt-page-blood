@@ -1,8 +1,8 @@
 // The app around its window on a Mac: the menu bar, the Dock, the frame of the window, and questions. All of it belongs to
 // the main thread, apart from gt_app_wake.
-#import <AppKit/AppKit.h>
+#import "app.h"
 
-static NSString *text_of(const uint8_t *bytes, size_t size) {
+NSString *gt_app_text(const uint8_t *bytes, size_t size) {
     NSString *text = [[NSString alloc] initWithBytes:bytes length:size encoding:NSUTF8StringEncoding];
     return text ? text : @"";
 }
@@ -140,7 +140,7 @@ void gt_app_menus(uint64_t window, const uint8_t *rows, size_t size, int64_t sho
         }
         NSMenu *bar = [[NSMenu alloc] initWithTitle:@""], *last = bar;
         NSInteger line = 0;
-        for (NSString *text in [text_of(rows, size) componentsSeparatedByString:@"\n"]) {
+        for (NSString *text in [gt_app_text(rows, size) componentsSeparatedByString:@"\n"]) {
             NSArray<NSString *> *row = [text componentsSeparatedByString:@"\t"];
             if (row.count == 5) {
                 if ([row[0] isEqual:@"0"]) last = add_menu(bar, row[4], row[3]);
@@ -170,7 +170,7 @@ void gt_app_wait(uint32_t ms) {
 @protocol GTNumbered
 @property (readonly) uint64_t shellHandle;
 @end
-static NSWindow *window_of(uint64_t number) {
+NSWindow *gt_app_window(uint64_t number) {
     for (NSWindow *window in NSApp.windows) {
         id owner = window.delegate;
         if ([owner respondsToSelector:@selector(shellHandle)] && ((id<GTNumbered>)owner).shellHandle == number) return window;
@@ -185,7 +185,7 @@ static NSSize inside(double width, double height) {
 double gt_app_width_inside(double width) { return inside(width, 200).width; }
 double gt_app_height_inside(double height) { return inside(200, height).height; }
 void gt_app_frame(uint64_t number, double width, double height, double least_width, double least_height) {
-    NSWindow *window = window_of(number);
+    NSWindow *window = gt_app_window(number);
     if (!window) return;
     window.styleMask &= ~NSWindowStyleMaskFullSizeContentView;
     window.titlebarAppearsTransparent = NO;
@@ -197,20 +197,20 @@ void gt_app_frame(uint64_t number, double width, double height, double least_wid
     [window setFrame:NSMakeRect(NSMidX(all) - width / 2, NSMidY(all) - height / 2, width, height) display:NO];
 }
 void gt_app_front(uint64_t number) {
-    NSWindow *window = window_of(number);
+    NSWindow *window = gt_app_window(number);
     if (NSApp.hidden) [NSApp unhide:nil];
     if (window.miniaturized) [window deminiaturize:nil];
     [window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
 }
 // Nobody does while it is in the Dock, hidden, on another desktop or behind other windows.
-bool gt_app_is_seen(uint64_t number) { return (window_of(number).occlusionState & NSWindowOcclusionStateVisible) != 0; }
+bool gt_app_is_seen(uint64_t number) { return (gt_app_window(number).occlusionState & NSWindowOcclusionStateVisible) != 0; }
 // Only a Mac's own menus do these.
-void gt_app_minimize(uint64_t number) { [window_of(number) miniaturize:nil]; }
-void gt_app_maximize(uint64_t number) { [window_of(number) zoom:nil]; }
+void gt_app_minimize(uint64_t number) { [gt_app_window(number) miniaturize:nil]; }
+void gt_app_maximize(uint64_t number) { [gt_app_window(number) zoom:nil]; }
 // Takes away a panel or a question that is still on the window, before that closes.
 void gt_app_clear(uint64_t number) {
-    NSWindow *window = window_of(number);
+    NSWindow *window = gt_app_window(number);
     if (window.attachedSheet) [window endSheet:window.attachedSheet returnCode:NSModalResponseCancel];
 }
 
@@ -225,11 +225,11 @@ static NSAlert *alert(NSString *message, NSString *detail) {
 bool gt_app_ask(uint64_t number, const uint8_t *message, size_t message_size, const uint8_t *detail, size_t detail_size,
                 const uint8_t *stay, size_t stay_size, const uint8_t *go, size_t go_size) {
     @autoreleasepool {
-        NSWindow *window = window_of(number);
+        NSWindow *window = gt_app_window(number);
         if (!window) return true;
-        NSAlert *question = alert(text_of(message, message_size), text_of(detail, detail_size));
-        NSButton *safe = [question addButtonWithTitle:text_of(stay, stay_size)];
-        [question addButtonWithTitle:text_of(go, go_size)];
+        NSAlert *question = alert(gt_app_text(message, message_size), gt_app_text(detail, detail_size));
+        NSButton *safe = [question addButtonWithTitle:gt_app_text(stay, stay_size)];
+        [question addButtonWithTitle:gt_app_text(go, go_size)];
         // Both Return and Escape stay.
         safe.keyEquivalent = @"\e";
         question.window.defaultButtonCell = safe.cell;
@@ -248,6 +248,6 @@ void gt_app_tell(const uint8_t *message, size_t message_size, const uint8_t *det
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp activateIgnoringOtherApps:YES];
-        [alert(text_of(message, message_size), text_of(detail, detail_size)) runModal];
+        [alert(gt_app_text(message, message_size), gt_app_text(detail, detail_size)) runModal];
     }
 }
