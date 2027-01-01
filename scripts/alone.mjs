@@ -185,9 +185,10 @@ const manifests = Array.from(wanted, ([name, content]) =>
 put('package.lock', Buffer.from(lockWithout(lock, manifests.join('\n'))));
 if (hasUi) layOut(join(stage, 'ui'));
 // Tests compare with the original's libraries, which are installed here, and take texts from all of these. A pattern
-// that finds no file is no error, so a folder that is missing here only makes them compare less.
+// that finds no file is no error, so a folder that is missing here only makes them compare less. Its link leads nowhere
+// then, and is there already the next time.
 for (const path of ['node_modules', 'apps', 'npm'])
-  if (!existsSync(join(stage, path)))
+  if (!lstatSync(join(stage, path), { throwIfNoEntry: false }))
     symlinkSync(join(root, path), join(stage, path));
 const toolchain = readFileSync(join(root, 'workspace.blood'), 'utf8').match(
   /toolchain: "[^"]+"/
