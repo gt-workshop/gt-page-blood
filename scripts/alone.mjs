@@ -1,0 +1,165 @@
+// Works on some packages, and the ones inside them, by themselves: their files as they are now, beside what
+// they use as it was last committed. A mistake in another package, or in one that someone else is writing, can't get in the way.
+//
+//   pnpm alone json                            checks, lints and tests it, natively and as JavaScript
+//   pnpm alone view,view.dom lint              one step for two packages
+//   pnpm alone json blood test 'json.*' -k tag any command, in a folder that holds only what they need
+//   pnpm alone json bloodjs build json --emit js --fast -o out
+//
+// The folder is ~/.cache/gt-page/alone/json. Change files in the repository, never there.
+import { execFileSync, spawnSync } from 'node:child_process';
+import {
+  cpSync,
+  existsSync,
+  globSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
+import { delimiter, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const STEPS = ['check', 'lint', 'test', 'js'];
+const root = fileURLToPath(new URL('..', import.meta.url));
+const [names, ...command] = process.argv.slice(2);
+if (!names) {
+  console.error('Say which package: pnpm alone json');
+  process.exit(1);
+}
+const named = names.split(',');
+const stage = join(
+  process.env.GT_PAGE_CACHE ?? join(homedir(), '.cache/gt-page'),
+  'alone',
+  named.join('+')
+);
+
+const folder = (name) => `packages/${name.replaceAll('.', '/')}`;
+const git = (...args) =>
+  execFileSync('git', args, { cwd: root, maxBuffer: 1 << 28 });
+const lines = (buffer) => buffer.toString().split('\n').filter(Boolean);
+
+/** What the packages need, by name, and the files of each with what is in them. */
+const wanted = new Map();
+const packages = lines(
+  git('ls-files', '-co', '--exclude-standard', 'packages/**/package.blood')
+).map(dirname);
+/** The packages to work on: the named ones and those inside them. */
+const own = packages
+  .filter((dir) =>
+    named.some((name) => `${dir}/`.startsWith(`${folder(name)}/`))
+  )
+  .map((dir) => dir.slice('packages/'.length).replaceAll('/', '.'));
+
+/** The files of a folder, without the packages inside it. */
+function files(dir, paths) {
+  const inner = packages.filter((other) => other.startsWith(`${dir}/`));
+  return paths.filter((path) => !inner.some((p) => path.startsWith(`${p}/`)));
+}
+
+function add(name) {
+  if (wanted.has(name)) return;
+  const dir = folder(name);
+  const content = new Map();
+  wanted.set(name, content);
+  if (own.includes(name)) {
+    const now = lines(git('ls-files', '-co', '--exclude-standard', dir));
+    for (const path of files(dir, now))
+      if (existsSync(join(root, path)))
+        content.set(path, readFileSync(join(root, path)));
+  } else {
+    for (const [path, data] of committed(dir)) content.set(path, data);
+  }
+  const manifest = content.get(`${dir}/package.blood`);
+  if (!manifest) {
+    const where = named.includes(name) ? dir : `the last commit's ${dir}`;
+    console.error(`There is no package ${name} in ${where}`);
+    process.exit(1);
+  }
+  for (const [dep, other] of manifest
+    .toString()
+    .matchAll(/Dep\s*\{[^}]*?name:\s*"([^"]+)"[^}]*/g))
+    if (!dep.includes('source:')) add(other);
+}
+
+/** The files of a folder in the last commit. */
+function committed(dir) {
+  const paths = files(
+    dir,
+    lines(git('ls-tree', '-r', '--name-only', 'HEAD', dir))
+  );
+  if (!paths.length) return [];
+  const input = paths.map((path) => `HEAD:${path}\n`).join('');
+  const batch = execFileSync('git', ['cat-file', '--batch'], {
+    cwd: root,
+    input,
+    maxBuffer: 1 << 28,
+  });
+  let at = 0;
+  return paths.map((path) => {
+    const end = batch.indexOf(10, at);
+    const size = Number(batch.subarray(at, end).toString().split(' ')[2]);
+    at = end + 1 + size + 1;
+    return [path, batch.subarray(end + 1, end + 1 + size)];
+  });
+}
+
+/** Writes what changed, so that nothing else is built again. */
+function put(path, data, mode) {
+  const to = join(stage, path);
+  if (existsSync(to) && readFileSync(to).equals(data)) return;
+  mkdirSync(dirname(to), { recursive: true });
+  writeFileSync(to, data, mode ? { mode } : undefined);
+}
+
+// `js` is there for the tests that build a small program.
+for (const name of [...named, ...own, 'js']) add(name);
+const expected = new Set();
+for (const content of wanted.values())
+  for (const [path, data] of content) {
+    expected.add(path);
+    put(path, data);
+  }
+for (const path of globSync('packages/**/*', { cwd: stage })) {
+  const at = join(stage, path);
+  if (!expected.has(path) && lstatSync(at).isFile()) rmSync(at);
+}
+for (const [path, data] of committed('tools/bloodjs'))
+  put(path, data, path.endsWith('/bloodjs') ? 0o755 : undefined);
+for (const path of ['blood-lint.json', 'scripts/check-blood.mjs'])
+  put(path, readFileSync(join(root, path)));
+// Tests compare with the original's libraries, which are installed here.
+for (const path of ['node_modules', 'apps'])
+  if (!existsSync(join(stage, path)))
+    symlinkSync(join(root, path), join(stage, path));
+const toolchain = readFileSync(join(root, 'workspace.blood'), 'utf8').match(
+  /toolchain: "[^"]+"/
+)[0];
+const members = [...wanted.keys()].map((name) => `"${folder(name)}"`);
+put(
+  'workspace.blood',
+  Buffer.from(`Workspace { ${toolchain}, members: [${members.join(', ')}] }\n`)
+);
+
+const PATH = [
+  join(stage, 'tools/bloodjs'),
+  process.env.PATH,
+  `${homedir()}/.blood/bin`,
+].join(delimiter);
+const [program, ...args] =
+  !command.length || STEPS.includes(command[0])
+    ? [process.execPath, 'scripts/check-blood.mjs', ...command, ...named]
+    : command;
+const run = spawnSync(program, args, {
+  cwd: stage,
+  env: { ...process.env, PATH },
+  stdio: 'inherit',
+});
+if (run.error) console.error(run.error.message);
+// What a build wrote to a path that isn't absolute.
+if (!run.status && existsSync(join(stage, 'out')))
+  console.error(`out is ${join(stage, 'out')}`);
+process.exit(run.status ?? 1);

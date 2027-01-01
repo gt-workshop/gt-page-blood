@@ -60,7 +60,7 @@ class Node extends EventTarget {
     this.attributes.delete(name);
   }
   set innerHTML(markup) {
-    for (const child of [...this.children]) child.remove();
+    for (const child of this.children.slice()) child.remove();
     if (markup) this.insertBefore(new Node(undefined, { markup }));
   }
   focus() {

@@ -1,17 +1,20 @@
-// Checks, lints and tests every Blood package, natively and as JavaScript. Lint advice counts as an
+// Checks, lints and tests the Blood packages, natively and as JavaScript. Lint advice counts as an
 // error, apart from the codes a package is excused from below.
 //
-//   node scripts/check-blood.mjs          everything
-//   node scripts/check-blood.mjs lint     one step: check, lint, test or js
+//   node scripts/check-blood.mjs              everything
+//   node scripts/check-blood.mjs lint         one step: check, lint, test or js
+//   node scripts/check-blood.mjs test json    only these packages and the ones inside them
 import { spawnSync } from 'node:child_process';
-import { globSync } from 'node:fs';
+import { globSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// A binding's body is JavaScript, so Blood can't see that it waits or throws.
+// Blood can't see that the JavaScript in the body of a binding waits or throws.
+const UNSEEN = ['unused_needs', 'unused_fails'];
+const BINDING = /^[^\n]*\{\s*(?:js\.)?(?:expr|import|construct|value)\(/;
 const EXCUSED = {
-  'packages/js/': ['unused_needs', 'unused_fails', 'unmarked_copy'],
+  'packages/js/': ['unmarked_copy'],
 };
 
 const cwd = fileURLToPath(new URL('..', import.meta.url));
@@ -39,6 +42,20 @@ function pass(name, run) {
   console.log(`blood ${name}: ${last || 'ok'}`);
 }
 
+/** Whether a piece of advice is about a function that stands for JavaScript. */
+function isBinding(advice) {
+  const [path, line] = advice.split(':');
+  const text = readFileSync(`${cwd}${path}`, 'utf8').split('\n');
+  return BINDING.test(text.slice(Number(line) - 1).join('\n'));
+}
+
+const STEPS = ['check', 'lint', 'test', 'js'];
+const [step, ...rest] = process.argv.slice(2);
+const only = STEPS.includes(step) ? step : undefined;
+/** The packages to look at, or none for all of them. */
+const names = only || !step ? rest : [step, ...rest];
+const folders = names.map((name) => `packages/${name.replaceAll('.', '/')}/`);
+
 const steps = {
   check: () => pass('check', blood('check')),
   lint() {
@@ -47,7 +64,10 @@ const steps = {
       .split('\n')
       .filter((line) => line.includes(' lint['));
     const kept = found.filter((line) => {
+      if (folders.length && !folders.some((path) => line.startsWith(path)))
+        return false;
       const code = line.match(/ lint\[(\w+)\]/)[1];
+      if (UNSEEN.includes(code) && isBinding(line)) return false;
       return !Object.entries(EXCUSED).some(
         ([path, codes]) => line.startsWith(path) && codes.includes(code)
       );
@@ -59,13 +79,24 @@ const steps = {
     }
     console.log('blood lint: ok');
   },
-  test: () => pass('test', blood('test')),
+  test() {
+    const tested = names.filter((_, i) =>
+      globSync(`${folders[i]}**/*.blood`, { cwd }).some((path) =>
+        /^test "/m.test(readFileSync(`${cwd}${path}`, 'utf8'))
+      )
+    );
+    if (names.length && !tested.length) return;
+    pass('test', blood('test', ...tested.map((name) => `${name}.*`)));
+  },
   // What our compiler makes of the packages, against JavaScript's own answers.
   js() {
     const tests = globSync(
-      ['tools/bloodjs/test/*.test.mjs', 'packages/**/test/*.test.mjs'],
+      folders.length
+        ? folders.map((path) => `${path}**/test/*.test.mjs`)
+        : ['tools/bloodjs/test/*.test.mjs', 'packages/**/test/*.test.mjs'],
       { cwd }
     );
+    if (!tests.length) return;
     const run = spawnSync(process.execPath, ['--test', ...tests], {
       cwd,
       env,
@@ -75,6 +106,5 @@ const steps = {
   },
 };
 
-const only = process.argv[2];
-for (const [name, step] of Object.entries(steps))
-  if (!only || only === name) step();
+for (const [name, run] of Object.entries(steps))
+  if (!only || only === name) run();

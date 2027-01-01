@@ -28,23 +28,28 @@ const packages = fileURLToPath(new URL('../../../packages', import.meta.url));
 let count = 0;
 /**
  * Both builds of the namespace `demo`, and the code and the types of the fast one. The code can use `js` and these
- * packages of ours.
+ * packages of ours, by name.
  */
 export async function build(source, uses = []) {
   const cwd = join(dir, `p${count++}`);
   mkdirSync(join(cwd, 'demo'), { recursive: true });
   const deps = ['js', ...uses];
+  const folder = (name) => name.replaceAll('.', '/');
   for (const dep of deps)
-    cpSync(join(packages, dep), join(cwd, dep), { recursive: true });
-  const members = ['demo', ...deps].map((name) => `"${name}"`).join(', ');
+    cpSync(join(packages, folder(dep)), join(cwd, folder(dep)), {
+      recursive: true,
+    });
+  const members = ['demo', ...deps].map((name) => `"${folder(name)}"`);
   writeFileSync(
     join(cwd, 'workspace.blood'),
-    `Workspace { members: [${members}] }\n`
+    `Workspace { members: [${members.join(', ')}] }\n`
   );
-  const wants = deps.map((name) => `Dep { name: "${name}" }`).join(', ');
+  const wants = deps
+    .map((name) => `Dep { name: "${name}", caps: [.Scheduler] }`)
+    .join(', ');
   writeFileSync(
     join(cwd, 'demo/package.blood'),
-    `Package { name: "demo", caps: [], deps: [${wants}] }\n`
+    `Package { name: "demo", deps: [${wants}] }\n`
   );
   writeFileSync(join(cwd, 'demo/demo.blood'), `namespace demo\n${source}`);
   const run = async (out, ...flags) => {
