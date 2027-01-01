@@ -1,0 +1,307 @@
+/// Reads stylesheets into rules.
+namespace styles
+
+/// A stylesheet by its name, which problems are told with.
+pub struct File { pub name: str, pub text: str }
+
+/// Something in a stylesheet that this doesn't know.
+@derive(Eq, Show)
+pub struct Problem { pub file: str, pub line: u64, pub what: str }
+/// Stylesheets that can't be used, because of all these.
+@derive(Eq, Show)
+pub struct Refused { pub problems: Vec<Problem> }
+
+/// The rules of several files, in the order in which they count.
+pub struct Sheet {
+    priv names: Names
+    priv rules: Vec<Rule> = []
+    priv sets: Vec<Declaration> = []
+    priv conditions: Vec<Condition> = []
+    /// How many of the rules are the browser's own.
+    priv browser_rules: u32 = 0
+    pub fonts: Vec<Font> = []
+    pub moves: Vec<Keyframes> = []
+    /// What variables are where nobody says anything else.
+    priv initial: Map<str, Vec<Token>>
+    priv files: Vec<str> = []
+    priv concerns: Concerns = .{}
+}
+
+/// Reads stylesheets, of which a later one wins over those before it. None of them can be used when there is something in
+/// one of them that this doesn't know.
+pub fn read(files: [File]) -> Sheet fails { Refused } {
+    let r = Reader { sheet: Sheet { names: Names.new(), initial: Map.new() } }
+    read_file(mut r, File { name: "browser", text: BROWSER.clone() })
+    r.sheet.browser_rules = r.sheet.rules.len().to_u32()
+    for f in files { read_file(mut r, f) }
+    if !r.problems.is_empty() { fail Refused { problems: move r.problems } }
+    for rule in r.sheet.rules { r.sheet.concerns.note(rule.selector.parts, Compound {}) }
+    move r.sheet
+}
+
+/// What the elements of a selector are given under some conditions.
+priv struct Rule {
+    selector: Selector
+    conditions: Vec<u32> = []
+    /// Its part of [[Sheet.sets]].
+    from: u32
+    to: u32
+    /// Whether it only counts at the moment in which the element appears.
+    at_start: bool = false
+}
+
+/// The value of a property, and where it is written.
+struct Declaration {
+    name: str
+    value: Vec<Token>
+    /// Whether variables have to be put in first.
+    has_variables: bool
+    /// Whether the letters of the element have to be measured for it.
+    needs_font: bool
+    file: u32
+    line: u64
+}
+
+fn Declaration.new(name: str, move value: Vec<Token>, file: u32, line: u64) -> Declaration {
+    let has_variables = value.any({ t => t is .Call(called) && called == "var" })
+    let needs_font = value.any({ t => t is .Amount { unit: .Ch, .. } })
+    Declaration { name: name.clone(), value, has_variables, needs_font, file, line }
+}
+
+/// A file with letters, and for what it is there.
+pub struct Font { pub family: str, pub file: str, pub italic: bool = false }
+
+/// A change that runs by itself: what an element is given at each part of it, from 0 to 1.
+pub struct Keyframes { pub name: str, priv steps: Vec<Step> }
+@derive(Copy)
+priv struct Step { at: f64, from: u32, to: u32 }
+
+/// Where the reader is.
+priv struct Reader {
+    sheet: Sheet
+    problems: Vec<Problem> = []
+    /// The conditions around the rule that comes next.
+    around: Vec<u32> = []
+    at_start: bool = false
+    /// A place in the file, and the number of its line.
+    place: u64 = 0
+    line: u64 = 1
+}
+
+fn Reader.report(mut r: Reader, text: str, u: Unknown) {
+    let line = count_lines(text, 0, u.at) + 1
+    r.problems.push(Problem { file: r.sheet.files[r.sheet.files.len() - 1].clone(), line, what: u.what.clone() })
+}
+priv fn count_lines(text: str, from: u64, to: u64) -> u64 {
+    let n: u64 = 0
+    for i in from..std.num.min(to, text.len()) { if text.byte(i) == '\n' { n += 1 } }
+    n
+}
+
+priv fn read_file(mut r: Reader, f: File) {
+    r.sheet.files.push(f.name.clone())
+    r.place = 0
+    r.line = 1
+    read_rules(mut r, f.text, 0, f.text.len())
+}
+
+/// Reads the rules from `from` to `to`. Whatever can't be read is a problem, and the next rule comes after it.
+priv fn read_rules(mut r: Reader, text: str, from: u64, to: u64) {
+    let at = from
+    loop {
+        skip_space(text, mut at)
+        if at >= to { return }
+        let next = end_of_rule(text, at)
+        try { if text.byte(at) == '@' { read_at_rule(mut r, text, at, next)? } else { read_rule(mut r, text, at, next)? } } catch { Unknown { what, at: place } => r.report(text, Unknown { what, at: place }) }
+        at = next
+    }
+}
+
+/// Where the rule that starts here ends: after its brackets, or after a semicolon when it has none.
+priv fn end_of_rule(text: str, from: u64) -> u64 {
+    let depth: u32 = 0
+    let at = from
+    while at < text.len() {
+        match text.byte(at) {
+            '/' => if text.matches_at(at, "/*") { skip_space(text, mut at); continue }
+            '\'' | '"' => { let _ = read_quoted(text, mut at) ?? return text.len(); continue }
+            '{' => depth += 1
+            '}' => if depth <= 1 { return at + 1 } else { depth -= 1 }
+            ';' => if depth == 0 { return at + 1 }
+            _ => ()
+        }
+        at += 1
+    }
+    text.len()
+}
+
+/// Goes to what is inside of the curly brackets, which end right before `next`.
+priv fn open(text: str, mut at: u64, next: u64) -> u64 fails { Unknown } {
+    if !take(text, mut at, "{") || text.byte(next - 1) != '}' { fail Unknown { what: "the curly brackets don't match", at } }
+    next - 1
+}
+
+priv fn read_rule(mut r: Reader, text: str, from: u64, next: u64) fails { Unknown } {
+    let at = from
+    let selectors = read_selectors(text, mut at, std.num.min(find_end(text, at, "{")?, next), mut r.sheet.names)?
+    let to = open(text, mut at, next)?
+    let (first, last) = read_declarations(mut r, text, mut at, to)
+    add_rules(mut r, selectors, first, last)
+    // Only `@starting-style` can be inside of a rule.
+    if at < to {
+        if !take(text, mut at, "@starting-style") { fail Unknown { what: "a rule inside of another can't be read", at } }
+        skip_space(text, mut at)
+        let end = open(text, mut at, end_of_rule(text, at))?
+        let (first, last) = read_declarations(mut r, text, mut at, end)
+        let before = std.mem.replace(mut r.at_start, true)
+        add_rules(mut r, selectors, first, last)
+        r.at_start = before
+        at = end + 1
+        skip_space(text, mut at)
+        if at < to { fail Unknown { what: "nothing can come after `@starting-style`", at } }
+    }
+}
+
+priv fn add_rules(mut r: Reader, selectors: [Selector], from: u32, to: u32) {
+    for selector in selectors {
+        r.sheet.rules.push(Rule { selector: selector.clone(), conditions: r.around.clone(), from, to, at_start: r.at_start })
+    }
+}
+
+/// Reads what elements are given, up to `to` or to a rule in between, and says which part of [[Sheet.sets]] it is.
+priv fn read_declarations(mut r: Reader, text: str, mut at: u64, to: u64) -> (u32, u32) {
+    let first = r.sheet.sets.len().to_u32()
+    loop {
+        skip_space(text, mut at)
+        if at >= to || text.byte(at) == '@' { return (first, r.sheet.sets.len().to_u32()) }
+        let end = std.num.min(find_end(text, at, ";}") ?? to, to)
+        try { read_declaration(mut r, text, at, end)? } catch { Unknown { what, at: place } => r.report(text, Unknown { what, at: place }) }
+        at = std.num.min(end + 1, to)
+    }
+}
+
+priv fn read_declaration(mut r: Reader, text: str, from: u64, to: u64) fails { Unknown } {
+    let at = from
+    let name = read_name(text, mut at)?
+    skip_space(text, mut at)
+    if !take(text, mut at, ":") { fail Unknown { what: "`$name` has no value", at } }
+    let value = read_tokens(text, at, to)?
+    r.line += count_lines(text, r.place, from)
+    r.place = from
+    let parts: Vec<(str, Vec<Token>)> = if name == "font" { split_font(value) } else { [(name, value)] }
+    for (name, value) in move parts {
+        let d = Declaration.new(name, value, (r.sheet.files.len() - 1).to_u32(), r.line)
+        if !is_known(d) { fail Unknown { what: "`${text[from..to].trim()}` can't be read", at: from } }
+        r.sheet.sets.push(move d)
+    }
+}
+
+// Rules that start with `@`.
+
+priv fn read_at_rule(mut r: Reader, text: str, from: u64, next: u64) fails { Unknown } {
+    let at = from + 1
+    let name = read_name(text, mut at)?
+    skip_space(text, mut at)
+    let end = find_end(text, at, "{;")?
+    let about = text[at..end].trim().clone()
+    match name {
+        "import" => { if !r.sheet.files.contains(about.trim_bytes({ c => c is '\'' | '"' | '.' | '/' })) { fail Unknown { what: "$about has to be read before this file", at } }; return }
+        "font-face" => { at = end; let to = open(text, mut at, next)?; return read_font(mut r, text, at, to)? }
+        "property" => { at = end; let to = open(text, mut at, next)?; return read_property(mut r, text, at, to, about)? }
+        "keyframes" => { at = end; let to = open(text, mut at, next)?; return read_keyframes(mut r, text, at, to, about)? }
+        "supports" => {
+            let holds = is_supported(about) ?? fail Unknown { what: "`@supports $about` can't be answered", at }
+            at = end
+            let to = open(text, mut at, next)?
+            if holds { read_rules(mut r, text, at, to) }
+            return
+        }
+        "starting-style" => {
+            at = end
+            let to = open(text, mut at, next)?
+            r.at_start = true
+            read_rules(mut r, text, at, to)
+            r.at_start = false
+            return
+        }
+        _ => ()
+    }
+    let condition = match name {
+        "media" => read_media(text, mut at, end)?
+        "container" => Condition.Container(read_queries(text, mut at, end)?)
+        _ => fail Unknown { what: "`@$name` is unknown", at: from }
+    }
+    if at != end { fail Unknown { what: "`$about` can't be read", at } }
+    let to = open(text, mut at, next)?
+    r.around.push(r.sheet.conditions.len().to_u32())
+    r.sheet.conditions.push(move condition)
+    read_rules(mut r, text, at, to)
+    let _ = r.around.try_pop()
+}
+
+priv fn read_font(mut r: Reader, text: str, from: u64, to: u64) fails { Unknown } {
+    let at = from
+    let out = Font { family: "", file: "" }
+    skip_space(text, mut at)
+    while at < to {
+        let end = std.num.min(find_end(text, at, ";}")?, to)
+        let name = read_name(text, mut at)?
+        skip_space(text, mut at)
+        let _ = take(text, mut at, ":")
+        let value = read_tokens(text, at, end)?
+        match name {
+            "font-family" => if value[0] is .Quote(family) { out.family = family.clone() }
+            "src" => if value.len() > 1 && value[1] is .Quote(file) { out.file = file.clone() }
+            "font-style" => out.italic = value[0] == Token.Word("italic")
+            // All weights are in one file, and nothing is shown before the fonts are there.
+            "font-weight" | "font-display" => ()
+            _ => fail Unknown { what: "`$name` of a font is unknown", at }
+        }
+        at = std.num.min(end + 1, to)
+        skip_space(text, mut at)
+    }
+    r.sheet.fonts.push(move out)
+}
+
+priv fn read_property(mut r: Reader, text: str, from: u64, to: u64, name: str) fails { Unknown } {
+    let at = from
+    skip_space(text, mut at)
+    while at < to {
+        let end = std.num.min(find_end(text, at, ";}")?, to)
+        if take(text, mut at, "initial-value:") { let _ = r.sheet.initial.put(name.clone(), read_tokens(text, at, end)?) }
+        at = std.num.min(end + 1, to)
+        skip_space(text, mut at)
+    }
+}
+
+priv fn read_keyframes(mut r: Reader, text: str, from: u64, to: u64, name: str) fails { Unknown } {
+    let at = from
+    let steps: Vec<Step> = []
+    loop {
+        skip_space(text, mut at)
+        if at >= to { break }
+        let places = read_places(text, mut at)?
+        let end = open(text, mut at, end_of_rule(text, at))?
+        let (first, last) = read_declarations(mut r, text, mut at, end)
+        for place in places { steps.push(Step { at: place, from: first, to: last }) }
+        at = end + 1
+    }
+    r.sheet.moves.push(Keyframes { name: name.clone(), steps: move steps })
+}
+
+/// Reads `from`, `85%, to` and the like, up to the bracket after them.
+priv fn read_places(text: str, mut at: u64) -> Vec<f64> fails { Unknown } {
+    let out: Vec<f64> = []
+    let end = find_end(text, at, "{")?
+    for t in read_tokens(text, at, end)? {
+        match t {
+            .Word("from") => out.push(0.0)
+            .Word("to") => out.push(1.0)
+            .Amount { n, unit: .Percent } => out.push(n / 100.0)
+            .Comma => ()
+            _ => fail Unknown { what: "`${text[at..end].trim()}` isn't a part of an animation", at }
+        }
+    }
+    at = end
+    out
+}
