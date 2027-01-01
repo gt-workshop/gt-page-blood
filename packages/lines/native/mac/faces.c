@@ -24,18 +24,6 @@ static CFDictionaryRef looks_of(CTFontRef font, int way, bool has_kerning) {
   return looks;
 }
 
-static bool has_optical_sizes(CTFontRef font) {
-  CFArrayRef axes = CTFontCopyVariationAxes(font);
-  bool has = false;
-  for (CFIndex i = 0; axes && i < CFArrayGetCount(axes); i++) {
-    int axis = 0;
-    CFNumberRef number = CFDictionaryGetValue(CFArrayGetValueAtIndex(axes, i), kCTFontVariationAxisIdentifierKey);
-    if (number && CFNumberGetValue(number, kCFNumberIntType, &axis) && axis == 'opsz') has = true;
-  }
-  if (axes) CFRelease(axes);
-  return has;
-}
-
 // The same font with one thing about it that is different. Releases `value`.
 static CTFontRef copy_with(CTFontRef font, CFStringRef name, CFTypeRef value) {
   const void *key = name;
@@ -62,7 +50,7 @@ Face *face_of(CTFontRef font, const Face *like) {
     .size = like->size, .points = like->points, .zoom = 1, .weight = like->weight, .is_italic = like->is_italic,
     .has_no_kerning = like->has_no_kerning, .has_no_ligatures = like->has_no_ligatures
   };
-  if (like->points > 0 && has_optical_sizes(font)) {
+  if (like->points > 0 && has_axis(font, 'opsz')) {
     face->zoom = like->size / like->points;
     font = CTFontCreateCopyWithAttributes(font, like->points, NULL, NULL);
   } else if (has_table(font, 'sbix')) {

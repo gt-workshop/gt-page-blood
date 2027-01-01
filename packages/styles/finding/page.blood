@@ -1,9 +1,14 @@
 /// How all elements of a window look, kept from one moment to the next.
 namespace styles
 
-/// All that a stylesheet can tell two elements apart by. What is around them matters as much as they do themselves.
+/// All that selectors can tell two elements apart by. What is around them matters as much as they do themselves.
 @derive(Copy, Eq, Hash)
-priv struct Key { around: u32, room: u32, kind: u32, given: u32, states: u32 }
+priv struct Key { around: u32, kind: u32, given: u32, states: u32 }
+/// What the look of an element comes from: its key, the look of the element around it, and that of the outermost one, by whose
+/// letters `rem` is counted. The room that it has and the size of the window are 0 when its look doesn't depend on them. When
+/// it only asks whether the room is wide enough for something, the first one stands for all others that are.
+@derive(Copy, Eq, Hash)
+priv struct Source { key: u32, around: u32, root: u32, room: u32, window: u32 }
 
 /// What a stylesheet has to say about the elements with a tag and some classes.
 struct Kind {
@@ -18,8 +23,11 @@ struct Kind {
     ties: Vec<u32> = []
     /// The ties that could look for one of them.
     wanted_by: Vec<u32> = []
-    /// Whether its looks depend on how wide the container is, or on where anchors are.
+    /// Whether some of its rules only count in some containers.
+    asks_room: bool = false
+    /// Whether its looks depend on how wide the container is, on how large the window is, or on where anchors are.
     needs_room: bool = false
+    needs_window: bool = false
     needs_anchors: bool = false
     /// The kind of the element that came after the last one of this kind.
     next: u32 = 0
@@ -35,26 +43,39 @@ pub struct Page {
     priv kind_numbers: Vec<Map<str, u32>> = []
     /// What elements are given, by number. Nothing at all is 0.
     priv given: Map<str, u32>
-    /// The number of the look for each.
+    /// Those of them with lengths that depend on the window or on a container. An element can also be given a variable like
+    /// that. Nobody knows who uses it, so all looks inside could depend on both then.
+    priv sized: Set<u32> = Set.new()
+    priv is_loose: bool = false
+    /// The number of each key, and that of the look for each source.
     priv keys: Map<Key, u32>
+    priv sources: Map<Source, u32>
     priv looks: Vec<Look> = []
+    /// What [[Look.mark]] says about each of them.
+    priv marks: Vec<u32> = []
     /// What is on its way to another look. One that has ended makes room for the next.
     priv moments: Vec<Moment> = []
     priv scopes: Scopes
     /// How wide the containers are, by number. The first one is the window.
     priv rooms: Vec<f64> = []
+    /// For each of them, the first one in which the same rules count.
+    priv alike: Vec<u32> = []
+    /// How large the window was, by number from 1 on, and the number of how large it is.
+    priv sizes: Vec<(f64, f64)> = []
+    priv size: u32 = 0
     /// Counts how often all looks were forgotten. Their numbers begin again then.
     pub age: u32 = 0
     /// What stylesheets say that only turned out to be wrong when it was needed.
     pub problems: Vec<Problem> = []
 }
 
-/// How many looks are kept before those that nothing has any more are forgotten, with all others.
+/// How many looks are kept before those that nothing has any more are forgotten, with all others, and how many sources.
 priv const MOST: u64 = 6000
+priv const MOST_SOURCES: u64 = 100_000
 
 pub fn Page.new(move sheet: Sheet) -> Page {
     let scopes = Scopes { initial: sheet.initial.clone() }
-    Page { sheet: move sheet, given: Map.new(), keys: Map.new(), scopes }
+    Page { sheet: move sheet, given: Map.new(), keys: Map.new(), sources: Map.new(), scopes }
 }
 
 /// The fonts that the stylesheets bring along.
@@ -65,8 +86,8 @@ pub fn Page.look(p: Page, s: Scene, node: u32) -> view Look { p.look_at(s.look(n
 /// A number that is the same for two nodes when the looks are the same too. It is [[view.NOWHERE]] as long as nobody has
 /// asked for the look. While something changes slowly, its number stays the same too.
 pub fn Scene.look(s: Scene, node: u32) -> u32 { s.at(node - s.first + s.top).number() }
-/// Another number when something is different about an element that can matter for what is inside of it.
-pub fn Scene.key(s: Scene, node: u32) -> u32 { s.at(node - s.first + s.top).key }
+/// What tells an element apart from others, as far as that can matter for what is inside of it.
+pub fn Scene.key(s: Scene, node: u32) -> Identity { s.at(node - s.first + s.top).identity() }
 /// How what is around all elements looks.
 pub fn Page.body(p: Page, s: Scene) -> view Look { p.looks[s.at(BODY).look.to_u64()] }
 /// The color behind everything. Without one of its own, a page is white.
@@ -77,7 +98,7 @@ pub fn Page.ground(p: Page, s: Scene) -> Color {
 
 /// Takes in another tree, or another window. How its elements look is only found out when somebody asks for it.
 pub fn Page.show(mut p: Page, mut s: Scene, t: view.Tree, move now: Now, window: Window) {
-    if window != p.window || p.looks.len() > MOST { p.forget(window) }
+    if window != p.window || p.looks.len() > MOST || p.sources.len() > MOST_SOURCES { p.turn_to(window) }
     s.begin(p)
     s.top = 2
     s.first = 0
@@ -96,6 +117,9 @@ fn Scene.begin(mut s: Scene, p: Page) {
     s.remember(p)
     s.turn += 1
     s.age = p.age
+    s.size = p.size
+    s.needs_room = false
+    s.needs_window = false
     s.document = view.NOWHERE
     s.elements.clear()
     s.outside.clear()
@@ -136,6 +160,7 @@ priv fn Page.depends_on_places(p: Page, e: Element) -> bool {
 pub fn Page.follow(mut p: Page, mut s: Scene, t: view.Tree, move now: Now, area: |u32| -> Option<Area>, measure: |Letters| -> Sizes) {
     s.turn += 1
     s.changed.clear()
+    s.note_size(p)
     let marks = s.live.clone()
     s.turn_to(move now)
     marks.append_cloned(s.live)
@@ -197,15 +222,34 @@ priv fn Scene.add_neighbors(s: Scene, mut marks: Vec<u32>) {
     }
 }
 
-/// Forgets all looks, because they are for another window.
-priv fn Page.forget(mut p: Page, window: Window) {
+/// Takes in that the window is another one. When only its size is, and no condition of the stylesheet holds or ends for that,
+/// all looks stay that don't depend on it.
+priv fn Page.turn_to(mut p: Page, window: Window) {
+    let holding = [c.holds_in(window) for c in p.sheet.conditions]
+    let is_like = window.scale == p.window.scale && window.is_still == p.window.is_still && holding == p.holding
+    let has_room = p.looks.len() <= MOST && p.sources.len() <= MOST_SOURCES
     p.window = window
-    p.holding = [c.holds_in(window) for c in p.sheet.conditions]
+    p.holding = move holding
+    if p.age == 0 || !is_like || !has_room { p.forget() }
+    p.rooms[0] = window.width
+    let size = (window.width, window.height)
+    let known = p.sizes.find_index({ one => one == size }) ?? p.sizes.len()
+    if known == p.sizes.len() { p.sizes.push(size) }
+    p.size = known.to_u32() + 1
+}
+/// Forgets all looks.
+priv fn Page.forget(mut p: Page) {
     p.looks.clear()
+    p.marks.clear()
+    p.sources.clear()
     p.keys.clear()
     p.given.clear()
+    p.sized.clear()
+    p.is_loose = false
     p.scopes.all.clear()
-    p.rooms = [window.width]
+    p.rooms = [0.0]
+    p.alike = [0]
+    p.sizes.clear()
     p.age += 1
 }
 
@@ -256,7 +300,9 @@ priv fn Sheet.kind(s: Sheet, tag: view.Tag, class: str) -> Kind {
         let rule = s.rules[i]
         if !has_part(tag, rule.selector.part) || !could_suit(rule.selector.parts[0], tag, classes) { continue }
         out.rules.push(i.to_u32())
+        out.asks_room = out.asks_room || rule.asks_room
         out.needs_room = out.needs_room || rule.needs_room
+        out.needs_window = out.needs_window || rule.needs_window
         out.needs_anchors = out.needs_anchors || rule.needs_anchors
     }
     for c in s.concerns.all {
@@ -304,29 +350,55 @@ priv fn Page.find_look(mut p: Page, mut s: Scene, t: view.Tree, at: u32, e: Elem
     let kind = e.kind.to_u64()
     let states = if p.kinds[kind].states == 0 { 0 } else { s.states(t, at, p.kinds[kind].states) }
     let given = p.given_to(s, t, at, kind)
-    let key = Key { around: outer.key, room: if p.kinds[kind].needs_room { outer.room } else { 0 }, kind: e.kind, given, states }
-    let number = p.keys.index_of_opt(key) ?? {
+    let from = p.source_of(mut s, at, outer, Key { around: outer.key, kind: e.kind, given, states })
+    let look = p.sources.lookup(from) ?? {
         let made = p.look_for(s, t, at, outer, measure)
-        let look = p.number_of(move made)
-        p.keys.put(key, look)
+        let number = p.number_of(move made)
+        let _ = p.sources.put(from, number)
+        number
     }
-    let look = p.keys.values_view()[number]
-    let out = Element { key: number.to_u32(), look, room: outer.room, ..e }
+    let out = Element { key: from.key, look, room: outer.room, ..e }
     let frame = p.looks[look.to_u64()].style.frame
     if !frame.anchor.is_empty() { s.put_anchor(frame.anchor.clone(), area(s.node(at))) }
     if frame.is_container && p.width_of(s, at, area) is .Some(width) { out.room = p.room_number(width) }
     out
 }
+/// What the look of an element with this key comes from. The scene notes what its looks depend on.
+priv fn Page.source_of(mut p: Page, mut s: Scene, at: u32, outer: Element, key: Key) -> Source {
+    let kind = p.kinds[key.kind.to_u64()]
+    let is_sized = p.is_loose || key.given != 0 && !p.sized.is_empty() && p.sized.contains(key.given)
+    let needs_room = is_sized || kind.needs_room
+    // Without a container around it, the window counts as one.
+    let needs_window = is_sized || kind.needs_window || needs_room && outer.room == 0
+    s.needs_room = s.needs_room || needs_room
+    s.needs_window = s.needs_window || needs_window
+    Source {
+        key: p.keys.ensure(key, p.keys.len().to_u32()).to_u32()
+        around: outer.look, root: if at == ROOT_ELEMENT { view.NOWHERE } else { s.at(ROOT_ELEMENT).look }
+        room: if needs_room { outer.room } else if kind.asks_room { p.alike[outer.room.to_u64()] } else { 0 }
+        window: if needs_window { p.size } else { 0 }
+    }
+}
 /// How wide a container is inside, if somebody knows that.
 priv fn Page.width_of(p: Page, s: Scene, at: u32, area: |u32| -> Option<Area>) -> Option<f64> {
-    if s.stem(at) is .Some(stem) && stem.width is .Some(width) { return .Some(width) }
-    .Some(area(s.node(at))?.room)
+    let node = s.node(at)
+    if s.stem(at) is .Some(stem) && (stem.width is .Some(_) || node == view.NOWHERE) { return stem.width }
+    .Some(area(node)?.room)
 }
 
 priv fn Page.room_number(mut p: Page, width: f64) -> u32 {
     for i in 1..p.rooms.len() { if p.rooms[i] == width { return i.to_u32() } }
+    let number = p.rooms.len().to_u32()
+    p.alike.push(p.room_like(width) ?? number)
     p.rooms.push(width)
-    (p.rooms.len() - 1).to_u32()
+    number
+}
+/// The first container in which the same rules count as in one of this width.
+priv fn Page.room_like(p: Page, width: f64) -> Option<u32> {
+    for i in 1..p.rooms.len() {
+        if p.sheet.conditions.all({ c => c.allows_width(p.rooms[i]) == c.allows_width(width) }) { return .Some(i.to_u32()) }
+    }
+    .None
 }
 
 priv fn Scene.put_anchor(mut s: Scene, move name: str, place: Option<Area>) {
@@ -352,6 +424,10 @@ priv fn Page.given_to(mut p: Page, s: Scene, t: view.Tree, at: u32, kind: u64) -
     if p.given.lookup_str(all) is .Some(number) { return number }
     let number = p.given.len().to_u32() + 1
     let _ = p.given.put(all, number)
+    for g in s.all_given(t, at) {
+        if !(g.name is .Style) || !p.sheet.is_sized(g.value) { continue }
+        if g.property.starts_with("--") { p.is_loose = true } else { let _ = p.sized.insert(number) }
+    }
     number
 }
 
