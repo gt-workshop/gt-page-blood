@@ -133,6 +133,12 @@ test('an element where React listens is heard only if the window has it, too', (
     'parent of Main: nothing and should be 102, in “”',
     'missing: generic 88 “”',
   ]);
+  // One of two groups around each other is such an element, and nothing but its number says which.
+  for (const room of [102, 103]) {
+    const both = [['generic 88', '', [['generic 88', '', PAGE]]]];
+    const groups = protocol(both, { rooms: [room] });
+    assert.deepEqual(compareHeard(groups, told(inGroup)).said, []);
+  }
 });
 
 test('the message beside a field is heard before everything else', () => {
