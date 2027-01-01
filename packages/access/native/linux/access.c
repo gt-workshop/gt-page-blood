@@ -71,6 +71,8 @@ typedef struct {
   bool waits_for_room;
   uint64_t watch;
   uint32_t known;
+  // When somebody has asked something last, or 0 if that is long ago.
+  int64_t asked;
 } Window;
 // The one that somebody has asked about last. What is said goes to its bus.
 static Window *current;
@@ -224,6 +226,7 @@ static void carry(Window *w, int patience) {
       if (!is_asked) find_corner(&left, &top);
       is_asked = true;
       w->known = gt_access_heard(w->box, (const uint8_t *)bytes, (size_t)size, left, top) | (w->known & (LEFT_KEY | KEPT_KEY));
+      if (w->known & IS_READ) w->asked = milliseconds();
       dbus_free(bytes);
     }
     bool has_answers = dbus_connection_has_messages_to_send(w->bus);
@@ -260,6 +263,9 @@ void gt_access_close(uint64_t window) {
   if (w->bus) part(w);
   if (current == w) current = NULL;
 }
+// Scripts often ask one thing, leave, and come again for the next. So they count for a second longer, in which the window does what they
+// want and says what has come of it.
+enum { STAYS = 1000 };
 bool gt_access_is_asked(uint64_t window) {
   Window *w = (Window *)(uintptr_t)window;
   current = w;
@@ -267,7 +273,8 @@ bool gt_access_is_asked(uint64_t window) {
   if (found && w->bus) part(w);
   if (found) take_over(w, found);
   if (w->bus) carry(w, 0);
-  return w->known & IS_READ;
+  if (w->asked && !(w->known & IS_READ) && milliseconds() - w->asked > STAYS) w->asked = 0;
+  return w->asked;
 }
 void gt_access_say(const uint8_t *bytes, size_t size) {
   void *message = current && current->bus ? dbus_message_demarshal((const char *)bytes, (int)size, NULL) : NULL;
