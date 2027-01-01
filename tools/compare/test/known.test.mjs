@@ -27,6 +27,13 @@ test('what chance finds again and again is known, and nothing else', () => {
   assert.ok(!isKnown(['a note'], ...jumped, '    + p "Another text"'));
   assert.ok(!isKnown(['a note'], picture));
 
+  // What a second click meets is somewhere else then.
+  const twice = 'click twice at 70 % of the blocks, 60 % of its text';
+  const elsewhere = [...jumped, scroll('+', 30), '    - body', '    + div'];
+  assert.ok(isKnown([passive, twice], ...elsewhere));
+  assert.ok(!isKnown([passive, twice.replace('twice ', '')], ...elsewhere));
+  assert.ok(!isKnown([twice], ...elsewhere));
+
   const drag = 'drag what is marked to 76 % of the blocks, 60 % of its text';
   assert.ok(isKnown([drag], ...jumped, scroll('+', 153)));
   assert.ok(!isKnown([drag, 'type "a"'], ...jumped, scroll('+', 153)));
@@ -97,6 +104,20 @@ test('the cursor that Chrome leaves behind is known, as long as nobody has click
   assert.ok(!isKnown([redo, 'type "a"'], [picture]));
   assert.ok(!isKnown([redo], [picture.replace('9', '900')]));
   assert.ok(!isKnown([redo], [picture, '    + p "a"'], ['picture', 'page']));
+
+  const up = 'press ArrowUp 2 times';
+  const scrolled = [
+    picture,
+    '    - div.scroll-page (scrolled)="0, 12"',
+    '    + div.scroll-page (scrolled)="0, 15"',
+    '    - caret … 153.23',
+    '    + caret … 150.23',
+  ];
+  const insert = 'the toolbar: "Insert image"';
+  assert.ok(isKnown([insert, up], scrolled));
+  assert.ok(!isKnown([click, insert, up], scrolled));
+  assert.ok(!isKnown([insert, up, 'type "a"'], scrolled));
+  assert.ok(!isKnown([insert, up], [...scrolled, '    + p "a"']));
 });
 
 test('the wrong letters of a link behind a component are known', () => {
@@ -113,6 +134,10 @@ test('the wrong letters of a link behind a component are known', () => {
   assert.ok(!isKnownAfter(typed, said, { blocks: [{ type: 'paragraph' }] }));
   assert.ok(!isKnownAfter(['type "a"'], said, { blocks }));
   assert.ok(!isKnownAfter(typed, [picture, said[2]], { blocks }));
+  // A dot between two words makes an address too. A link whose text is in several pieces is only said to a screen reader.
+  const words = ['    - link "d more."', '    + link "more.so"'];
+  assert.ok(isKnownAfter(['type "so -- well... "'], words, { blocks }));
+  assert.ok(!isKnownAfter(['press Delete'], words, { blocks }));
 });
 
 test('a size from before there was less room for the text is known, if nothing else differs', () => {
