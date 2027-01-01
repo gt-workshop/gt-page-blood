@@ -1,0 +1,69 @@
+namespace host.native
+
+priv const AT: str = "/app/settings.jsonl"
+priv fn kept(name: str) -> Option<str> needs { std.sys.Fs } { provide { Settings(AT) } { host.Settings.get(name) } }
+priv fn put(name: str, text: str) needs { std.sys.Fs } fails { host.NotKept } { provide { Settings(AT) } { host.Settings.set(name, text)? } }
+
+test "settings are there at once when the app starts again" {
+    provide { std.sys.MemFs } {
+        provide { Settings(AT) } {
+            assert host.Settings.get("theme") is .None
+            host.Settings.set("theme", "light")?
+            host.Settings.set("theme", "dark")?
+            host.Settings.set("order", "é 😀 \"\n")?
+            // Also when the app ends now, without a goodbye.
+            assert kept("theme") == .Some("dark") && kept("order") == .Some("é 😀 \"\n")
+            host.Settings.remove("theme")
+            assert host.Settings.get("theme") is .None
+        }
+        assert kept("theme") is .None && kept("order") is .Some(_)
+    }
+}
+
+test "only the person can read the settings" {
+    provide { std.sys.Env.Snapshot, std.sys.SystemFs } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("GT Page/settings.jsonl")?
+        provide { Settings(path) } { for text in ["dark", "light"] { host.Settings.set("theme", text)? } }
+        assert mode_of(path)? == 0o600 && mode_of(dir.join("GT Page")?)? == 0o700
+        assert std.sys.Fs.read_text(path)? == "[\"theme\",\"dark\"]\n[\"theme\",\"light\"]\n"
+    }
+}
+
+test "what isn't ours is skipped, and a line that broke off costs nothing else" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app")?
+        for text in ["", "nonsense", "[]\n", "[1,\"dark\"]\n", "{\"theme\":\"dark\"}\n", "[\"theme\",\"da"] {
+            std.sys.Fs.write(AT, std.bytes.of_str("[\"width\",\"240\"]\n$text"))?
+            assert kept("theme") is .None && kept("width") == .Some("240")
+            put("theme", "dark")?
+            assert kept("theme") == .Some("dark") && kept("width") == .Some("240")
+        }
+    }
+}
+
+test "the file doesn't grow forever" {
+    provide { std.sys.MemFs } {
+        provide { Settings(AT) } {
+            host.Settings.set("theme", "dark")?
+            for i in 0..2000 { host.Settings.set("width", "$i")? }
+        }
+        assert std.sys.Fs.read_text(AT)?.lines().len() <= MOST_CHANGES + 3
+        assert kept("theme") == .Some("dark") && kept("width") == .Some("1999")
+    }
+}
+
+test "a setting that can't be kept lasts until the program ends" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/app", [1])?
+        provide { Settings(AT) } {
+            assert (try host.Settings.set("theme", "dark")) is .Err(host.NotKept { detail }) && !detail.is_empty()
+            assert host.Settings.get("theme") == .Some("dark")
+            // The next one that can be kept takes it along.
+            std.sys.Fs.remove("/app")?
+            host.Settings.set("width", "240")?
+        }
+        assert kept("theme") == .Some("dark") && kept("width") == .Some("240")
+    }
+}

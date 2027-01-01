@@ -1,0 +1,72 @@
+/// Settings in a file that gets a line for each change.
+namespace host.native
+
+/// How many changes the file may hold besides the settings themselves before it is written anew.
+priv const MOST_CHANGES: u64 = 500
+
+/// Reads the file when it is provided. A change is in the file before `set` returns, as one more line, so that nothing
+/// older is ever at risk. A line that isn't ours is skipped.
+pub layer Settings(path: str): host.Settings needs { std.sys.Fs } {
+    let book: std.sync.Mutex<Book> = open_book(path)
+    fn get(name: str) -> Option<str> { std.sync.Mutex.with(book, |mut b: Book| -> Option<str> { b.texts.get_cloned(name) }) }
+    fn set(name: str, text: str) fails { host.NotKept } {
+        let problem = std.sync.Mutex.with(book, |mut b: Book| -> Option<str> { b.change(path, name, .Some(text.clone())) })
+        if problem is .Some(detail) { fail host.NotKept { detail } }
+    }
+    fn remove(name: str) {
+        // One that can't be removed is back when the app starts again.
+        let _ = std.sync.Mutex.with(book, |mut b: Book| -> Option<str> { b.change(path, name, .None) })
+    }
+}
+
+struct Book {
+    texts: Map<str, str> = Map.new()
+    /// The lines in the file.
+    lines: u64 = 0
+    /// Whether the file is missing something, so that adding a line isn't enough.
+    is_behind: bool = true
+}
+
+priv fn open_book(path: str) -> std.sync.Mutex<Book> needs { std.sys.Fs } {
+    let book = Book {}
+    if (read_whole(path) ?? .None) is .Some(data) { book.read(std.text.from_utf8_lossy(data)) }
+    std.sync.Mutex.new(move book)
+}
+fn Book.read(mut b: Book, text: str) {
+    for line in text.lines() {
+        b.lines += 1
+        let parts = (json.parse(line) ?? json.null()).items()
+        if parts.is_empty() || parts.any({ part => part.as_str().is_none() }) { continue }
+        let name = parts[0].as_str() ?? ""
+        if parts.len() == 1 { let _ = b.texts.remove(name) } else { b.texts.insert(name, parts[1].as_str() ?? "") }
+    }
+    // The computer may have stopped in the middle of a line.
+    b.is_behind = !text.ends_with("\n")
+}
+
+/// Makes a change and writes it down. Says what went wrong, if anything.
+fn Book.change(mut b: Book, path: str, name: str, text: Option<str>) -> Option<str> needs { std.sys.Fs } {
+    if text == b.texts.get_cloned(name) && !b.is_behind { return .None }
+    if text is .Some(new) { b.texts.insert(name.clone(), new.clone()) } else { let _ = b.texts.remove(name) }
+    b.lines += 1
+    let fits = !b.is_behind && b.lines <= b.texts.len() + MOST_CHANGES
+    let problem = if fits && (try add_text(path, line_of(name, text))) is .Ok(_) { .None } else { b.write_anew(path) }
+    b.is_behind = problem.is_some()
+    problem
+}
+fn Book.write_anew(mut b: Book, path: str) -> Option<str> needs { std.sys.Fs } {
+    let all = std.text.join([line_of(name, .Some(text.clone())) for (name, text) in b.texts.entries()], "")
+    b.lines = b.texts.len()
+    try { replace_file(path, std.bytes.of_str(all))?; .None } catch { e => .Some(why(e)) }
+}
+/// `["theme","dark"]`, or `["theme"]` for a setting that was removed.
+priv fn line_of(name: str, text: Option<str>) -> str {
+    let parts: Vec<json.Value> = [json.text(name)]
+    if text is .Some(own) { parts.push(json.text(own)) }
+    "${json.list(move parts).write()}\n"
+}
+priv fn add_text(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .Append)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, std.bytes.of_str(text))?
+}
