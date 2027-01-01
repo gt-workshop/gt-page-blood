@@ -183,6 +183,42 @@ test('random texts, fast', () => compareRandom(builds.fast, 60_000 * more));
 test('random texts, checked', () =>
   compareRandom(builds.checked, 3000 * more, utf16));
 
+/** A text that stops at the end of a line isn't over there, unless the parser says that it could be. */
+test('random programs cut at the ends of lines', () => {
+  const { syntax } = builds.fast;
+  const chance = new Chance();
+  let cuts = 0;
+  for (let i = 0; i < 20_000 * more; i++) {
+    const source = randomText(chance, 'Module').replace(/ /g, (space) =>
+      chance.pick([space, space, '\n', '\n\n', ' \n', ' // a\n', '/*\n*/'])
+    );
+    if (source.length > 1000) continue;
+    const p = syntax.Parser_new(source, {
+      isModule: true,
+      isStrict: false,
+      hasElements: true,
+    });
+    let read = source.length;
+    try {
+      syntax.Parser_program(p);
+    } catch (error) {
+      if (error.type !== 'script.syntax.Error') throw error;
+      read = error.value.read;
+    }
+    const breaks = new Set(p.breaks.map(({ at }) => at));
+    for (const { index } of source.matchAll(/[\n\r\u2028\u2029]/g)) {
+      if (index >= read || breaks.has(index)) continue;
+      const cut = source.slice(0, index);
+      const { kind, at } = check(builds.fast, cut, 'Module');
+      // These words look at what follows, which is less now.
+      if (/^(async|import|let)\b/.test(cut.slice(at))) continue;
+      assert.equal(kind, 'Unfinished', `SEED=${seed}: ${JSON.stringify(cut)}`);
+      cuts++;
+    }
+  }
+  assert(cuts > 20_000 * more);
+});
+
 test('every character that names can have', () => {
   const { isIdentifierStart, isIdentifierChar } = original.acorn;
   for (const [name, { syntax }] of Object.entries(builds))
