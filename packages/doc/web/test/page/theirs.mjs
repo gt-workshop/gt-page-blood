@@ -85,6 +85,19 @@ export class Theirs {
   nodeAt(pos) {
     return this.view.nodeDOM(pos) ?? undefined;
   }
+  coordsAt(pos, side) {
+    const { left, top, right, bottom } = this.view.coordsAtPos(pos, side);
+    return { left, top, right, bottom };
+  }
+  hitAt(x, y) {
+    return this.view.posAtCoords({ left: x, top: y });
+  }
+  isAtEdge(way) {
+    return this.view.endOfTextblock(way.toLowerCase());
+  }
+  focus() {
+    this.view.focus();
+  }
   destroy() {
     this.view.destroy();
   }

@@ -6,7 +6,10 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { buildFast, workspace } from './program.mjs';
+import { buildFast, root, workspace } from './program.mjs';
+
+/** Builds a program, unless it was built before. */
+const kept = join(root, 'tools/bloodjs/kept.mjs');
 
 const main = `
 pub fn main() fails { std.sys.IoError, std.Malformed, json.Bad } {
@@ -33,8 +36,8 @@ export async function both(source, uses) {
     timeout: 40_000,
   };
   const native = promisify(execFile)(
-    'blood',
-    ['build', 'native.main', '-o', 'program'],
+    process.execPath,
+    [kept, 'blood', 'build', 'native.main', '-o', 'program'],
     options
   );
   const fast = await import(

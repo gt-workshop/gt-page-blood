@@ -1,0 +1,92 @@
+namespace host.native
+
+/// What a made-up vault has, and how often something can still be written before the program ends.
+priv struct Drawers { kept: std.sync.Mutex<Map<str, Vec<u8>>>, left: std.sync.Mutex<u64> }
+priv fn Drawers.new() -> Drawers { Drawers { kept: std.sync.Mutex.new(Map.new()), left: std.sync.Mutex.new(1000) } }
+priv fn Drawers.close(move d: Drawers) {
+    let Drawers { kept, left } = move d
+    let _ = std.sync.Mutex.into_inner(move kept)
+    let _ = std.sync.Mutex.into_inner(move left)
+}
+priv fn Drawers.names(d: Drawers) -> Vec<str> { d.kept.with { kept => [name.clone() for name in kept.keys_view()] } }
+
+/// A vault for ten bytes at a time.
+priv layer SmallVault(d: Drawers): Vault {
+    fn most() -> u64 { 10 }
+    fn read(name: str) -> Option<Vec<u8>> fails { host.Locked } { d.kept.with { kept => kept.get_cloned(name) } }
+    fn write(name: str, secret: [u8]) fails { host.Locked } {
+        if secret.len() > 10 { fail host.Locked { detail: "Too long" } }
+        spend(d)?
+        d.kept.with { mut kept => kept.insert(name.clone(), secret.to_vec()) }
+    }
+    fn remove(name: str) -> bool fails { host.Locked } {
+        spend(d)?
+        d.kept.with { mut kept => kept.remove(name) is .Some(_) }
+    }
+}
+priv fn spend(d: Drawers) fails { host.Locked } {
+    let is_over = d.left.with { mut left =>
+        let none = left == 0
+        if !none { left -= 1 }
+        none
+    }
+    if is_over { fail host.Locked { detail: "Over" } }
+}
+
+test "a secret of any length fits into a vault for short ones" {
+    let d = Drawers.new()
+    defer d.close()
+    try_lengths(d)?
+}
+priv fn try_lengths(d: Drawers) fails { host.Locked } {
+    provide { SmallVault(d) } {
+        for size in [0u64, 1, 9, 10, 11, 20, 21, 95, 30, 100, 3, 10] {
+            let secret = std.text.repeat("0123456é", size)[0..size - size % 9].clone()
+            write_secret("token", std.bytes.of_str(secret))?
+            assert read_secret("token")? == .Some(secret.clone())
+            // Nothing is left of the one before.
+            assert d.names().len() == if secret.len() < 10 { 1 } else { 1 + (secret.len() + 9) / 10 }
+        }
+        write_secret("other", b"o")?
+        remove_secret("token")?
+        remove_secret("token")?
+        assert read_secret("token")? is .None && read_secret("other")? == .Some("o") && d.names() == ["other"]
+    }
+}
+
+test "a secret is whole even when the program ended while it was written" {
+    let first = "the first secret, which is rather long"
+    for next in ["short", "the second secret, which is also a long one"] {
+        for steps in 0..14 {
+            let d = Drawers.new()
+            defer d.close()
+            try_ending(d, first, next, steps)?
+        }
+    }
+}
+priv fn try_ending(d: Drawers, first: str, next: str, steps: u64) fails { host.Locked } {
+    provide { SmallVault(d) } {
+        write_secret("token", std.bytes.of_str(first))?
+        d.left.with { mut left => left = steps }
+        let is_done = (try write_secret("token", std.bytes.of_str(next))) is .Ok(_)
+        d.left.with { mut left => left = 1000 }
+        let now = read_secret("token")? ?? ""
+        assert now == next || now == first && !is_done
+        // The next one cleans up.
+        write_secret("token", b"third")?
+        assert read_secret("token")? == .Some("third") && d.names() == ["token"]
+    }
+}
+
+test "a secret with a part missing is none" {
+    let d = Drawers.new()
+    defer d.close()
+    try_missing(d)?
+}
+priv fn try_missing(d: Drawers) fails { host.Locked } {
+    provide { SmallVault(d) } {
+        write_secret("token", b"a secret of three parts here")?
+        let _ = Vault.remove("token a2")?
+        assert (try read_secret("token")) is .Err(host.Locked { .. })
+    }
+}
