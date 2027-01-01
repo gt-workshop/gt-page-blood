@@ -12,8 +12,11 @@ priv enum Motion {
     Sideways(doc.Side)
     Vertical(doc.Side)
 }
-priv fn motion_of(k: doc.KeyPress) -> Option<Motion> {
-    let only_ctrl = k.ctrl && !k.meta && !k.alt && !k.shift
+priv fn motion_of(k: doc.KeyPress, system: typing.System) -> Option<Motion> {
+    let is_mac = system is .Mac
+    // The letters with Control that move and delete are only on a Mac.
+    let only_ctrl = is_mac && k.ctrl && !k.meta && !k.alt && !k.shift
+    let is_for_menu = !k.alt && !k.shift && if is_mac { k.meta && !k.ctrl } else { k.ctrl && !k.meta }
     match k.key {
         "Backspace" => .Some(.Erase(.Before))
         "h" if only_ctrl => .Some(.Erase(.Before))
@@ -28,21 +31,23 @@ priv fn motion_of(k: doc.KeyPress) -> Option<Motion> {
         "p" if only_ctrl => .Some(.Vertical(.Before))
         "ArrowDown" => .Some(.Vertical(.After))
         "n" if only_ctrl => .Some(.Vertical(.After))
-        "b" | "i" | "y" | "z" if k.meta && !k.ctrl && !k.alt && !k.shift => .Some(.Nothing)
+        "b" | "i" | "y" | "z" if is_for_menu => .Some(.Nothing)
         _ => .None
     }
 }
 
-/// Does what such a key is for, or nothing when it is left to the commands of the Mac.
+/// Does what such a key is for, or nothing when it is left to the commands of the system.
 pub fn Hands.capture<S: Places>(
-    mut h: Hands, mut s: S, mut p: doc.Pool, now: Shown, k: doc.KeyPress
+    mut h: Hands, mut s: S, mut p: doc.Pool, now: Shown, k: doc.KeyPress, system: typing.System
 ) -> Option<Outcome> {
-    let motion = motion_of(k)?
+    let motion = motion_of(k, system)?
+    // To the end of a line, or up to an end of the document.
+    let is_to_end = system is .Mac && k.meta
     let found: Option<Outcome> = match motion {
         .Nothing => .Some(.Done)
         .Erase(way) => erase_node(mut p, now, way)
-        .Sideways(way) => select_sideways(mut p, now, way, k)
-        .Vertical(way) => select_vertically(mut s, mut p, now, way, k)
+        .Sideways(way) => select_sideways(mut p, now, way, k.shift, is_to_end)
+        .Vertical(way) => if k.shift || is_to_end { .None } else { select_vertically(mut s, mut p, now, way) }
     }
     if found is .None && now.selection is .Text { .. } && motion is .Erase(way) | .Sideways(way) | .Vertical(way) {
         h.step_aside(p, now.doc, way)
@@ -116,16 +121,16 @@ priv fn before_controls(p: doc.Pool, d: doc.Node, from: u64) -> u64 {
 // Selecting nodes.
 
 /// Moves the selection to the previous or the next place, if the browser wouldn't do it right.
-priv fn select_sideways(mut p: doc.Pool, now: Shown, way: doc.Side, k: doc.KeyPress) -> Option<Outcome> {
+priv fn select_sideways(mut p: doc.Pool, now: Shown, way: doc.Side, extends: bool, is_to_end: bool) -> Option<Outcome> {
     match now.selection {
         .Text { anchor, head } => {
-            if k.shift { return extend_over_leaf(mut p, now, anchor, head, way) }
+            if extends { return extend_over_leaf(mut p, now, anchor, head, way) }
             if anchor != head { return .None }
             if is_at_edge(p, now.doc, head, way) {
                 return if find_beyond(p, now, way) is .Some(next) && next is .Node { .. } { .Some(now.select(next)) }
                     else { .None }
             }
-            if k.meta { .None } else { pass_node(mut p, now, head, way) }
+            if is_to_end { .None } else { pass_node(mut p, now, head, way) }
         }
         .Node { from, to } if p.node_at(now.doc, from) is .Some(n) && p.type_of(n).is_inline() => {
             .Some(now.select(doc.Selection.cursor_at(if way is .After { to } else { from })))
@@ -162,11 +167,9 @@ pub fn is_at_edge(p: doc.Pool, d: doc.Node, pos: u64, way: doc.Side) -> bool {
 }
 
 /// Selects the node above or below, if there is one that has to be selected as a whole.
-priv fn select_vertically<S: Places>(
-    mut s: S, mut p: doc.Pool, now: Shown, way: doc.Side, k: doc.KeyPress
-) -> Option<Outcome> {
+priv fn select_vertically<S: Places>(mut s: S, mut p: doc.Pool, now: Shown, way: doc.Side) -> Option<Outcome> {
     let sel = now.selection
-    if sel is .Text { .. } && !sel.is_empty() || k.shift || k.meta { return .None }
+    if sel is .Text { .. } && !sel.is_empty() { return .None }
     let holds_text = p.type_of(p.resolve(now.doc, sel.from()).parent()).has_inline_content()
     if !holds_text || is_at_last_line(mut s, p, now.doc, if way is .After { sel.to() } else { sel.from() }, way) {
         if find_beyond(p, now, way) is .Some(next) && next is .Node { .. } { return .Some(now.select(next)) }
