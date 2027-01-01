@@ -211,6 +211,8 @@ bool gt_app_is_dark(void) {
 // An automatic run doesn't listen, and looks the same everywhere.
 void gt_app_begin(const uint8_t *id, size_t size, bool is_hidden) {
   (void)id, (void)size;
+  // It was for us, and not for the programs that we start. See `Start.token`.
+  unsetenv("XDG_ACTIVATION_TOKEN");
   if (is_hidden) return;
   take_signals();
   is_asked = true;
