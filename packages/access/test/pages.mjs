@@ -117,12 +117,14 @@ function element(made, tag, given = {}, inside = '') {
     // Only one can be active.
     const many = what === 'aria-activedescendant' ? 1 : 1 + c.below(2);
     const to = Array.from({ length: many }, () => `n${c.below(NAMES)}`);
-    all.set(what, to.join(' '));
+    all.set(what, [...new Set(to)].join(' '));
   }
   if (c.is(0.18)) all.set('style', c.pick(LOOKS));
   // Nobody hides what people can still go to with a key. Chrome reads that all the same.
-  if (/<(a|button|input|select|summary|textarea)|tabindex/.test(inside))
-    all.delete('aria-hidden');
+  const isReached = /<(a|button|input|select|summary|textarea)|tabindex/;
+  if (tag === 'select' || isReached.test(inside)) all.delete('aria-hidden');
+  // A dialog is never out of reach, and what is hidden needn't be.
+  if (tag === 'dialog' || all.has('aria-hidden')) all.delete('inert');
   const words = Array.from(all, ([k, v]) => ` ${k}="${escaped(v)}"`).join('');
   return /^(br|hr|img|input)$/.test(tag)
     ? `<${tag}${words}>`

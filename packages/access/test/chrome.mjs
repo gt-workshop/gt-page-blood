@@ -29,8 +29,8 @@ function show({ html, acts }) {
   for (const [what, number] of acts) {
     const e = document.querySelector(`[data-i="${number}"]`);
     if (!e?.isConnected) continue;
-    if (what === 'wrong' && !e.required && !e.disabled)
-      e.setCustomValidity?.('wrong');
+    if (what === 'wrong' && !e.required && e.willValidate)
+      e.setCustomValidity('wrong');
     if (what === 'modal' && !e.open) e.showModal?.();
     if (what === 'popover') e.showPopover?.();
     if (what === 'focus') e.focus();
