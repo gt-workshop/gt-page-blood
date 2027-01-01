@@ -4,6 +4,9 @@ namespace layout
 /// A box that cuts off what is inside of it, and moves it when it is scrolled.
 @derive(Copy)
 priv struct Frame { box: u32, end: u32, scroll: Scroll, seen: paint.Rect, first_outline: u32 }
+/// The line around a box, which waits until the first box that has a number from `until` on.
+@derive(Copy)
+priv struct Outline { box: u32, until: u32 }
 
 /// Paints a box and what is inside of it, and adds the layers in there to `waiting`.
 fn Painter.paint_layer(
@@ -11,11 +14,12 @@ fn Painter.paint_layer(
 ) needs { lines.Measure } {
     let end = p.plan.boxes[root.to_u64()].end
     let around: Vec<Frame> = [Frame { box: view.NOWHERE, end, scroll: p.plan.moved(root), seen: p.plan.window_of(p.looks, root, p.whole()), first_outline: 0 }]
-    let outlines: Vec<u32> = []
+    let outlines: Vec<Outline> = []
     let i = root
     while i < end {
         while i >= around[around.len() - 1].end { p.close_frame(mut c, mut around, mut outlines) }
         let now = around[around.len() - 1]
+        if !outlines.is_empty() { p.paint_outlines(mut c, mut outlines, now, i) }
         let b = p.plan.boxes[i.to_u64()]
         if i != root {
             if p.is_front_box(i) { i = b.end; continue }
@@ -28,7 +32,7 @@ fn Painter.paint_layer(
         let at = b.at.moved(-now.scroll.x, -now.scroll.y)
         p.paint_box(mut c, i, at, now.seen, fill)
         let s = p.style(i)
-        if s.paint.outline.width > 0.0 { outlines.push(i) }
+        if s.paint.outline.width > 0.0 { outlines.push(Outline { box: i, until: p.end_around(i) }) }
         if p.is_hole(i) { i = b.end; continue }
         if b.end > i + 1 && cuts_off(s.frame) {
             let inside = p.begin_cut(mut c, i, at)
@@ -43,16 +47,33 @@ fn Painter.paint_layer(
     while !around.is_empty() { p.close_frame(mut c, mut around, mut outlines) }
 }
 
-/// Lines around elements are in front of everything that is scrolled with them.
-priv fn Painter.close_frame(p: Painter, mut c: paint.Canvas, mut around: Vec<Frame>, mut outlines: Vec<u32>) {
-    let .Some(Frame { box, scroll, first_outline, .. }) = around.try_pop() else { return }
-    for n in first_outline.to_u64()..outlines.len() {
-        let i = outlines[n]
-        let s = p.style(i)
-        if !s.ink.is_hidden { c.outline(p.plan.boxes[i.to_u64()].at.moved(-scroll.x, -scroll.y), s, p.window.scale) }
+priv fn Painter.close_frame(p: Painter, mut c: paint.Canvas, mut around: Vec<Frame>, mut outlines: Vec<Outline>) {
+    let .Some(now) = around.try_pop() else { return }
+    p.paint_outlines(mut c, mut outlines, now, view.NOWHERE)
+    if now.box != view.NOWHERE { c.end_clip() }
+}
+/// Paints the lines in a frame that have waited until box `i`. Those that came later don't wait longer than those before them.
+priv fn Painter.paint_outlines(p: Painter, mut c: paint.Canvas, mut outlines: Vec<Outline>, now: Frame, i: u32) {
+    let first = outlines.len()
+    while first > now.first_outline.to_u64() && outlines[first - 1].until <= i { first -= 1 }
+    for n in first..outlines.len() {
+        let box = outlines[n].box
+        let s = p.style(box)
+        if !s.ink.is_hidden { c.outline(p.plan.boxes[box.to_u64()].at.moved(-now.scroll.x, -now.scroll.y), s, p.window.scale) }
     }
-    outlines.truncate(first_outline.to_u64())
-    if box != view.NOWHERE { c.end_clip() }
+    outlines.truncate(first)
+}
+/// Where the line around a box is painted. It is in front of all in the innermost box around it that is painted as one, as a
+/// letter in a line of text is, or what is in a row or in a grid. What comes after that is in front of the line.
+priv fn Painter.end_around(p: Painter, i: u32) -> u32 {
+    let at = i
+    while at != view.NOWHERE {
+        let b = p.plan.boxes[at.to_u64()]
+        let is_in_row = b.up != view.NOWHERE && p.plan.boxes[b.up.to_u64()].holds is .Row | .Column | .Grid
+        if is_in_row || p.style(at).frame.display is .InlineBlock | .InlineFlex | .InlineGrid { return b.end }
+        at = b.up
+    }
+    view.NOWHERE
 }
 
 /// How far the shadow of a box can be seen from it.
