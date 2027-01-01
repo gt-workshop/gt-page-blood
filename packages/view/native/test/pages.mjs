@@ -1,0 +1,88 @@
+// What the program shows, and what somebody does, in the form that both players take.
+
+/** An element. Those that are deeper than the one before it are inside of it. */
+export const line = (depth, tag, more = {}) => ({
+  depth,
+  tag,
+  key: '',
+  name: '',
+  class: '',
+  text: '',
+  raw: false,
+  given: [],
+  style: [],
+  hears: [],
+  behavior: 'None',
+  kept: false,
+  tells: true,
+  ...more,
+});
+/** An element that goes by a name everywhere. */
+export const named = (depth, tag, name, { given = [], ...more } = {}) =>
+  line(depth, tag, {
+    key: name,
+    name,
+    given: [['id', name], ...given],
+    ...more,
+  });
+
+const HELD = { shift: false, ctrl: false, alt: false, meta: false };
+export const show = (...lines) => ({ kind: 'show', lines: lines.flat() });
+export const ask = ($, _0) => ({
+  kind: 'ask',
+  want: typeof _0 === 'string' ? { $, _0 } : { $, ..._0 },
+});
+/** Presses a key such as `Shift+Tab`. */
+export function key(name, phase = 'press') {
+  const parts = name === '+' ? ['+'] : name.split('+');
+  const step = { kind: 'key', key: parts.pop(), ...HELD, phase };
+  for (const part of parts)
+    step[{ Shift: 'shift', Control: 'ctrl', Alt: 'alt', Meta: 'meta' }[part]] =
+      true;
+  return step;
+}
+/** What the mouse does at a point, counted from an element or, without one, from the window. */
+export const mouse = (what, at, x, y, more = {}) => ({
+  kind: 'mouse',
+  what,
+  at,
+  x,
+  y,
+  button: 0,
+  clicks: 1,
+  ...HELD,
+  ...more,
+});
+export const click = (at, x = 5, y = 5, more = {}) => [
+  mouse('down', at, x, y, more),
+  mouse('up', at, x, y, more),
+];
+export const wheel = (x, y) => ({ kind: 'wheel', x, y });
+export const wait = (ms) => ({ kind: 'wait', ms });
+export const resize = (width, height) => ({ kind: 'resize', width, height });
+/** Somebody works in another window, and comes back. */
+export const away = { kind: 'away' };
+export const back = { kind: 'return' };
+
+/** Our own fonts, and no looks of the system, as on the screens of the app. */
+export const CSS = `
+  html, body { margin: 0 }
+  body { font: 16px/20px 'Katagami Text'; color: #000; background: #fff }
+  button, input, textarea, select { font: inherit; color: inherit; border: 1px solid #888; padding: 2px 6px; margin: 0; background: #fff; border-radius: 0 }
+  button, input { display: block }
+  button { text-align: center }
+  input { width: 150px }
+  input[type='checkbox'], input[type='radio'] { appearance: none; width: 16px; height: 16px; padding: 0; margin: 0 }
+  textarea { resize: none; display: block; width: 200px; height: 64px }
+  label { display: block }
+  .row { display: flex; gap: 8px; padding: 4px }
+  .scroll { height: 100px; overflow: auto }
+  .high { height: 300px }
+`;
+export const session = (steps, { css = '', ...more } = {}) => ({
+  css: CSS + css,
+  width: 600,
+  height: 500,
+  steps: steps.flat(),
+  ...more,
+});
