@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
 import { Chance, seed } from '../../../doc/test/random.mjs';
 import { both } from '../../../library/test/both.mjs';
+import { plain } from '../../test/html.mjs';
+import { frameAt } from './frame.mjs';
 import { packages, source } from './source.mjs';
 
 // Nobody waits for an engine that hangs.
@@ -66,5 +68,31 @@ function* kinds(seen) {
     if (menu.length > 1) yield 'undo';
   }
 }
+
+/** An editor that somebody has, and a document for it. */
+const START = {
+  documents: [
+    {
+      ...{ id: 'first', title: '', createdAt: 1, updatedAt: 1 },
+      content: { type: 'doc', content: [{ type: 'paragraph' }] },
+    },
+  ],
+  active: 'first',
+  kept: {
+    local: JSON.stringify({
+      ...{ id: 'one', js: 'run()', css: '', documentVersion: 4 },
+      sources: { 'Page.tsx': 'x' },
+    }),
+  },
+};
+test('the frame is the same at every address', () => {
+  for (const origin of [
+    ...['https://gt.page', 'http://localhost:9463', 'http://127.0.0.1'],
+    ...['https://pages-git-main.example.app', 'https://xn--bcher-kva.example'],
+  ]) {
+    const start = JSON.stringify({ ...START, origin });
+    ask(['frame', start], plain(frameAt(origin)), origin, true, plain);
+  }
+});
 
 test('a native program does the same', askNatively);
