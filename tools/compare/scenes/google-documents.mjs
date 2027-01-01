@@ -296,6 +296,10 @@ const byAddress = [
     stored,
     google,
     address,
+    native: {
+      differs:
+        'the cursor is where it was; a click on the button of a dialog takes it out of the text in Chrome, and what somebody types next goes to the start of the document',
+    },
     async play(person) {
       await person.click('button', 'Cancel', { in: ['dialog'] });
       await person.capture();
@@ -435,6 +439,10 @@ const byAddress = [
     },
     address: link('photo'),
     sites: { [PHOTO]: { status: 404 } },
+    native: {
+      differs:
+        'Chrome only pretends to have a sharp screen here, and then makes its blurred sign for a broken image larger',
+    },
     async play(person) {
       await connect(person);
       await person.capture();

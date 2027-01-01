@@ -87,7 +87,7 @@ A few lines in a `///` comment speak to this compiler. The declarations leave th
 pub fn find(text: str, part: str, from: u64) -> i64 { .. }
 ```
 
-The Blood body stays the definition: native and checked builds run it, and tests should cover both.
+The Blood body stays the definition: native and checked builds run it, and tests should cover both. An argument runs once and in its turn, however often the code names it.
 
 Never write `codePointAt` in such a line. V8 gives a wrong number for it now and then, in code that has run often, and which code that is depends on everything around it. Use `chars.at`.
 
