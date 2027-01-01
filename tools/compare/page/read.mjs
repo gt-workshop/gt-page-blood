@@ -36,6 +36,7 @@ export function read({ noise, without, within }) {
     const { style } = element;
     const given = [];
     for (const name of style) {
+      if (noise.properties.includes(name)) continue;
       const important = style.getPropertyPriority(name) ? ' !important' : '';
       given.push(`${name}: ${style.getPropertyValue(name)}${important}`);
     }
@@ -83,7 +84,9 @@ export function read({ noise, without, within }) {
 
   function title(element) {
     const name = element.localName;
-    const classes = [...element.classList].sort();
+    const classes = [...element.classList]
+      .filter((one) => !noise.classes.includes(one))
+      .sort();
     return [name, ...classes].join('.');
   }
 

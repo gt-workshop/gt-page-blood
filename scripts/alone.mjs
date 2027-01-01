@@ -147,8 +147,10 @@ for (const content of wanted.values())
     expected.add(path);
     put(path, data);
   }
-for (const path of globSync('packages/**/*', { cwd: stage })) {
-  const at = join(stage, path);
+for (const found of globSync('packages/**/*', { cwd: stage })) {
+  const at = join(stage, found);
+  // Windows divides paths in its own way.
+  const path = found.replaceAll('\\', '/');
   if (!expected.has(path) && lstatSync(at).isFile()) rmSync(at);
 }
 for (const dir of ['tools/bloodjs', 'tools/ui'])

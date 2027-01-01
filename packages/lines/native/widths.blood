@@ -1,47 +1,201 @@
 /// Measures a text word by word, and asks the system only for those that it hasn't seen yet.
 namespace lines.native
 
-/// A word of the text, and whether its steps are still missing.
+/// The scripts that are written from the right, by the numbers that [[lines.Features.script]] has for them: `hebr`, `arab`,
+/// `syrc`, `thaa`, `nkoo`, `samr`, `mand`, `rohg` and `adlm`.
+priv const LEFTWARD: Vec<u32> = [
+    0x68656272, 0x61726162, 0x73797263, 0x74686161, 0x6e6b6f6f, 0x73616d72, 0x6d616e64, 0x726f6867, 0x61646c6d
+]
+
+/// A word of the text whose steps are still missing, and the place of its letters among those that the system is asked for.
 @derive(Copy)
-priv struct Unknown { from: u64, to: u64 }
+priv struct Unknown { from: u64, to: u64, at: u64 }
 
 fn Desk.widths(
     mut d: Desk, text: str, look: lines.Look, scale: f64, is_leftward: bool, mut steps: Vec<i32>, mut others: Vec<lines.Other>
 ) needs { CoreText } {
+    // CoreText has letters in a size of its own for those who ask for none.
+    if look.size <= 0.0 {
+        steps.append_move(Vec.filled(text.len(), 0))
+        return
+    }
     let n = d.face(look, scale)
+    let is_backward = is_backward(text, look.features.script, is_leftward)
+    if d.has_all(n, text) {
+        if is_backward { d.measure_backward(text, n, is_leftward, mut steps) } else { d.measure(text, n, is_leftward, mut steps) }
+        return
+    }
+    for part in d.divide(text, n) {
+        let from = steps.len()
+        if part.face == NOBODY { d.measure_missing(text[part.from..part.to], n, mut steps) } else if part.face == n && is_backward {
+            d.measure_backward(text[part.from..part.to], n, is_leftward, mut steps)
+        } else {
+            d.measure(text[part.from..part.to], part.face, is_leftward, mut steps)
+            if part.face != n { others.push(lines.Other { from, to: steps.len(), font: part.face.to_u32() }) }
+        }
+    }
+}
+
+/// Adds the steps of a text to `steps`. The face has all its letters.
+fn Desk.measure(mut d: Desk, text: str, n: u64, is_leftward: bool, mut steps: Vec<i32>) needs { CoreText } {
     let key = n.to_u32() * 2 + (if is_leftward { 1u32 } else { 0u32 })
+    let (is_plain, tracking) = (d.faces[n].is_plain, d.faces[n].tracking)
+    let is_whole = d.faces[n].kind is .Some(k) && k.ligatures && has_signs(text)
     let base = steps.len()
     let unknown: Vec<Unknown> = []
-    let is_whole = d.faces[n].look.ligatures && has_signs(text)
     let i: u64 = 0
     while i < text.len() {
-        let end = if is_whole { text.len() } else { lines.word_end(text, i) }
+        let end = if is_whole { text.len() } else if is_plain { i + chars.width(chars.at(text, i)) } else { lines.word_end(text, i) }
         if !d.words.find(text[i..end], key, mut steps) {
-            unknown.push(Unknown { from: i, to: end })
+            unknown.push(Unknown { from: i, to: end, at: 0 })
             for _ in i..end { steps.push(0) }
         }
         i = end
     }
-    if !unknown.is_empty() { d.measure(text, unknown, n, key, is_leftward, base, mut steps, mut others) }
+    if !unknown.is_empty() { d.learn(text, mut unknown, n, key, is_leftward, base, mut steps) }
+    if tracking == 0 { return }
+    i = 0
+    while i < text.len() {
+        steps[base + i] += tracking
+        i = letter_end(text, i)
+    }
 }
 
-/// Measures all unknown words at once, which takes half as long as one by one.
-priv fn Desk.measure(
-    mut d: Desk, text: str, unknown: Vec<Unknown>, n: u64, key: u32, is_leftward: bool, base: u64, mut steps: Vec<i32>, mut others: Vec<lines.Other>
+/// Asks for all unknown words at once, which takes half as long as one by one. Words of other fonts can change each other,
+/// so those are asked for one by one.
+priv fn Desk.learn(
+    mut d: Desk, text: str, mut unknown: Vec<Unknown>, n: u64, key: u32, is_leftward: bool, base: u64, mut steps: Vec<i32>
 ) needs { CoreText } {
+    let is_ours = d.faces[n].kind is .Some(_)
     let all = ""
-    for u in unknown { all.push(text[u.from..u.to]) }
+    for k in 0..unknown.len() {
+        let u = unknown[k]
+        unknown[k].at = all.len()
+        d.push_seen(n, text[u.from..u.to], is_leftward, mut all)
+    }
     let found: Vec<i32> = Vec.filled(all.len(), 0)
-    if CoreText.widths(d.faces[n].handle, is_leftward, std.bytes.of_str(all), mut found) {
-        let at: u64 = 0
-        for u in unknown {
-            d.words.keep(text[u.from..u.to], key, found, at)
-            for i in u.from..u.to { steps[base + i] = found[at + i - u.from] }
-            at += u.to - u.from
+    if is_ours || d.faces[n].is_plain { d.ask(all, n, is_leftward && !is_ours, mut found) } else {
+        for k in 0..unknown.len() {
+            let end = if k + 1 < unknown.len() { unknown[k + 1].at } else { all.len() }
+            let own: Vec<i32> = Vec.filled(end - unknown[k].at, 0)
+            d.ask(all[unknown[k].at..end], n, is_leftward, mut own)
+            for i in 0..own.len() { found[unknown[k].at + i] = own[i] }
         }
+    }
+    for u in unknown {
+        let word = text[u.from..u.to]
+        d.spread(n, word, is_leftward, found, u.at, base + u.from, mut steps)
+        d.words.keep(word, key, steps, base + u.from)
+    }
+}
+/// The steps of a text. When the system would take another font for some of it after all, every letter is asked for alone.
+priv fn Desk.ask(mut d: Desk, text: str, n: u64, is_leftward: bool, mut found: Vec<i32>) needs { CoreText } {
+    let handle = d.faces[n].handle
+    if CoreText.widths(handle, is_leftward, std.bytes.of_str(text), mut found) { return }
+    let i: u64 = 0
+    while i < text.len() {
+        let end = letter_end(text, i)
+        let own: Vec<i32> = Vec.filled(end - i, 0)
+        if !CoreText.widths(handle, is_leftward, std.bytes.of_str(text[i..end]), mut own) { own[0] = d.faces[n].missing }
+        for k in 0..own.len() { found[i + k] = own[k] }
+        i = end
+    }
+}
+
+/// Adds what is measured for a word.
+priv fn Desk.push_seen(d: Desk, n: u64, word: str, is_leftward: bool, mut all: str) {
+    if d.is_as_written(n, word, is_leftward) {
+        all.push(word)
         return
     }
-    for u in unknown { d.measure_word(text[u.from..u.to], n, key, is_leftward, base + u.from, mut steps, mut others) }
+    let i: u64 = 0
+    while i < word.len() {
+        let end = i + chars.width(chars.at(word, i))
+        all.push(d.seen(n, word, i, end, is_leftward))
+        i = end
+    }
+}
+/// Whether a word is measured just as it is written.
+priv fn Desk.is_as_written(d: Desk, n: u64, word: str, is_leftward: bool) -> bool {
+    let is_ours = d.faces[n].kind is .Some(_)
+    if is_ours && is_leftward { return false }
+    for i in 0..word.len() {
+        if word.byte(i) < 0xc2 { continue }
+        let c = chars.at(word, i)
+        if is_ours && lines.is_silent(c) || d.has_parts_of(n, c) { return false }
+    }
+    true
+}
+/// What is measured for a character. A letter that the font doesn't have is taken apart if it has all of its parts, as the
+/// `≠` is in some. Our fonts have no letters that join. So what nobody sees can be left out, as letters stand as close to
+/// each other as without it, and what is written from the right is measured from the left, with brackets turned around.
+priv fn Desk.seen(d: Desk, n: u64, word: str, from: u64, to: u64, is_leftward: bool) -> str {
+    let c = chars.at(word, from)
+    let is_ours = d.faces[n].kind is .Some(_)
+    if is_ours && lines.is_silent(c) { return "" }
+    if d.has_parts_of(n, c) { return bare(word[from..to]) }
+    if is_ours && is_leftward { lines.turned(word, from, to) } else { word[from..to].clone() }
+}
+/// A letter without its accents, which take no room.
+priv fn bare(letter: str) -> str {
+    let (parts, out, i) = (chars.decomposed(letter), "", 0u64)
+    while i < parts.len() {
+        let c = chars.at(parts, i)
+        let end = i + chars.width(c)
+        if !chars.is_mark(c) { out.push(parts[i..end]) }
+        i = end
+    }
+    out
+}
+/// Whether HarfBuzz looks at the letters in the order from the last to the first. It does so when a text isn't written the
+/// way in which its script goes, such as the full stop behind a Latin word in a paragraph that is written from the right.
+priv fn is_backward(text: str, script: u32, is_leftward: bool) -> bool {
+    if script == 0 && !is_leftward || is_leftward == LEFTWARD.contains(script) { return false }
+    // Numbers are written from the left in every script.
+    is_leftward || chars.any(text, 0, text.len(), { c => chars.is_letter(c) }) || !chars.any(text, 0, text.len(), { c => chars.is_digit(c) })
+}
+/// Measures a text of one of our fonts from its last letter to its first.
+priv fn Desk.measure_backward(mut d: Desk, text: str, n: u64, is_leftward: bool, mut steps: Vec<i32>) needs { CoreText } {
+    let starts: Vec<u64> = []
+    let i: u64 = 0
+    while i < text.len() {
+        starts.push(i)
+        i = letter_end(text, i)
+    }
+    starts.push(i)
+    let all = ""
+    for k in 1..starts.len() {
+        let at = starts.len() - 1 - k
+        d.push_seen(n, text[starts[at]..starts[at + 1]], is_leftward, mut all)
+    }
+    let found: Vec<i32> = Vec.filled(all.len(), 0)
+    d.ask(all, n, false, mut found)
+    let base = steps.len()
+    for _ in 0..text.len() { steps.push(0) }
+    let end = all.len()
+    for k in 1..starts.len() {
+        let letter = text[starts[k - 1]..starts[k]]
+        let seen = ""
+        d.push_seen(n, letter, is_leftward, mut seen)
+        end -= seen.len()
+        d.spread(n, letter, is_leftward, found, end, base + starts[k - 1], mut steps)
+    }
+}
+
+/// Puts the steps of what [[Desk.push_seen]] has added where they belong. What accents and other marks add belongs to the
+/// letter that has them, or to the first one of several that are drawn as one.
+priv fn Desk.spread(d: Desk, n: u64, word: str, is_leftward: bool, found: Vec<i32>, at: u64, base: u64, mut steps: Vec<i32>) {
+    let is_as_written = d.is_as_written(n, word, is_leftward)
+    let (i, k, letter) = (0u64, at, 0u64)
+    while i < word.len() {
+        let c = chars.at(word, i)
+        let end = i + chars.width(c)
+        let next = k + (if is_as_written { end - i } else { d.seen(n, word, i, end, is_leftward).len() })
+        if !belongs_to_last(c) && k < next && found[k] != 0 { letter = i }
+        for j in k..next { steps[base + letter] += found[j] }
+        k = next
+        i = end
+    }
 }
 
 /// Signs that our fonts change when certain others stand near them, even behind a space: `calt` in their tables. A text

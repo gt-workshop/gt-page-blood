@@ -2,6 +2,7 @@
 // apps/page/src/remix.
 import { readdirSync, readFileSync } from 'node:fs';
 import { compile } from '../../apps/page/src/remix/compiler.ts';
+import { get } from './get.mjs';
 import { original } from './original.mjs';
 
 const app = new URL('../../apps/page/', import.meta.url);
@@ -25,7 +26,7 @@ function sources() {
 
 /** What the editor is made with. */
 const libraries = async () =>
-  (await fetch(new URL('/vendor.js', original.url))).text();
+  (await get(new URL('/vendor.js', original.url))).text();
 let made;
 /** The compiler asks the page for them. Only one scene at a time waits for that. */
 async function make(files) {

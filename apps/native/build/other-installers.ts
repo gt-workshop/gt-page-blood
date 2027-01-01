@@ -31,6 +31,7 @@ const NEEDS = [
   // Requests, accounts, and links into the browser.
   'libcurl4t64 (>= 7.68) | libcurl4 (>= 7.68)',
   'libsecret-1-0 (>= 0.19)',
+  'libssl3t64 | libssl3',
   'xdg-utils',
 ];
 
