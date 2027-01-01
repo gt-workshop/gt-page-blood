@@ -1,0 +1,97 @@
+/// A program that does with a document what GT Page does, as far as a view needs it.
+namespace doc.web.trial
+
+/// A program with its view.
+@derive(Copy)
+pub struct Trial { priv program: js.Ref<Program> }
+
+priv struct Program {
+    p: doc.Pool
+    state: doc.State
+    sets: Vec<doc.decorations.DecorationSet> = []
+    is_editable: bool
+    scrolls: u64 = 0
+    view: Option<doc.web.View> = .None
+}
+
+/// What a test does in the place of a program.
+pub struct Hooks {
+    pub event: js.Fn<fn(js.Event) -> bool>
+    pub paste: js.Fn<fn(js.Ref<doc.web.Pasted>) -> bool>
+    pub copied: js.Fn<fn(doc.Slice) -> doc.Slice>
+    pub draws: Vec<doc.Type>
+    pub draw: js.Fn<fn(doc.Node, doc.web.Whereabouts) -> doc.web.Drawing>
+}
+
+/// Shows a document in an element.
+pub fn start(root: js.Node, d: doc.Node, is_editable: bool, move marks: Vec<Vec<doc.decorations.Decoration>>, hooks: Hooks) -> Trial {
+    let p = doc.Pool.new()
+    let state = doc.State.new(p, d)
+    let t = Trial { program: js.Ref.of(Program { p: move p, state: move state, is_editable }) }
+    t.set_marks(move marks)
+    let asks = doc.web.Asks {
+        edit: js.on { tr => t.edit(tr) }
+        key: js.answer { key => t.press(key) }
+        paste: hooks.paste
+        copied: hooks.copied
+        event: hooks.event
+        draws: [draw for draw in hooks.draws]
+        draw: hooks.draw
+    }
+    let view = provide { js.Clock } { doc.web.View.new(root, move asks, t.shown()) }
+    t.program.use { mut k => k.view = .Some(view) }
+    t
+}
+/// The view, once the program has started.
+pub fn Trial.view(t: Trial) -> Option<doc.web.View> { t.program.use { mut k => k.view } }
+
+/// Makes an edit, which the view asks for or a test.
+pub fn Trial.edit(t: Trial, given: js.Ref<doc.Transaction>) {
+    let now = js.now()
+    t.program.use { mut k =>
+        let tr = given.take()
+        let scrolls = tr.scroll_into_view
+        let sets = std.mem.take(mut k.sets)
+        k.sets = [set.map(k.p, tr.doc, tr.mapping) for set in move sets]
+        k.state.apply(mut k.p, mut tr, now)
+        if scrolls { k.scrolls += 1 }
+    }
+    t.show()
+}
+// What the program asks the view.
+
+pub fn Trial.spot_at(t: Trial, pos: u64, side: i32) -> Option<doc.web.Spot> { .Some(t.view()?.spot_at(pos, side)) }
+pub fn Trial.pos_at(t: Trial, n: js.Node, offset: u64, side: i32) -> Option<u64> { t.view()?.pos_at(n, offset, side) }
+pub fn Trial.node_at(t: Trial, pos: u64) -> Option<js.Node> { t.view()?.node_at(pos) }
+pub fn Trial.coords_at(t: Trial, pos: u64, side: i32) -> Option<js.Rect> { .Some(t.view()?.coords_at(pos, side)) }
+pub fn Trial.pos_at_point(t: Trial, x: f64, y: f64) -> Option<doc.web.Hit> { t.view()?.pos_at_point(x, y) }
+pub fn Trial.is_at_edge(t: Trial, way: doc.web.Way) -> Option<bool> { .Some(t.view()?.is_at_edge(way)) }
+pub fn Trial.focus(t: Trial) { if t.view() is .Some(v) { v.focus() } }
+
+pub fn Trial.destroy(t: Trial) { if t.view() is .Some(v) { v.destroy() } }
+
+/// Shows what the program has now.
+pub fn Trial.show(t: Trial) { if t.view() is .Some(v) { v.show(t.shown()) } }
+priv fn Trial.shown(t: Trial) -> doc.web.Shown {
+    t.program.use { mut k =>
+        doc.web.Shown {
+            doc: k.state.doc, selection: k.state.selection, stored_marks: k.state.stored_marks
+            sets: [same(set) for set in k.sets], editable: k.is_editable
+            attributes: [named("aria-label", "Document"), named("spellcheck", "true")], scrolls: k.scrolls
+        }
+    }
+}
+priv fn named(name: str, value: str) -> doc.html.Attribute { doc.html.Attribute { name: name.clone(), value: value.clone() } }
+priv fn same<T>(x: T) -> T { js.expr("#0", pure: true) }
+
+/// Puts other decorations over the document, a list for each feature. [[Trial.show]] shows them.
+pub fn Trial.set_marks(t: Trial, move marks: Vec<Vec<doc.decorations.Decoration>>) {
+    let given = js.Ref.of(move marks)
+    t.program.use { mut k =>
+        k.sets = [doc.decorations.DecorationSet.new(k.p, k.state.doc, move list) for list in move given.take()]
+    }
+}
+/// Wants to have the selection on the screen. [[Trial.show]] scrolls there.
+pub fn Trial.scroll(t: Trial) { t.program.use { mut k => k.scrolls += 1 } }
+/// Whether the document can be edited. [[Trial.show]] shows it.
+pub fn Trial.set_editable(t: Trial, on: bool) { t.program.use { mut k => k.is_editable = on } }

@@ -2,7 +2,11 @@
 namespace host.native
 
 /// Visits on their way to the app, and pages on their way back. Every thread holds a share of it.
-struct Board { priv sheet: std.sync.Shared<std.sync.Mutex<Sheet>> }
+struct Board {
+    priv sheet: std.sync.Shared<std.sync.Mutex<Sheet>>
+    /// Rouses the tasks.
+    priv bell: Bell
+}
 
 priv linear struct Sheet {
     /// What the app wants. The thread opens and closes the port accordingly.
@@ -16,8 +20,6 @@ priv linear struct Sheet {
     pages: Vec<(u32, host.Page)> = []
     /// The number of the last visit.
     last: u32 = 0
-    /// Rouses the tasks that wait, once, at the next news. Then a new one takes its place.
-    bell: std.sync.Shared<std.sync.WaitFlag>
     /// Rouses the thread.
     waker: Option<std.sys.Waker> = .None
 }
@@ -29,35 +31,19 @@ enum Wish {
     Over,
 }
 
-fn Board.new() -> Board { Board { sheet: std.sync.Shared.new_mutex(Sheet { bell: new_bell() }) } }
-fn Board.share(b: Board) -> Board { Board { sheet: b.sheet.share() } }
+fn Board.new() -> Board { Board { sheet: std.sync.Shared.new_mutex(Sheet {}), bell: Bell.new() } }
+fn Board.share(b: Board) -> Board { Board { sheet: b.sheet.share(), bell: b.bell.share() } }
 fn Board.release(move b: Board) {
-    let Board { sheet } = move b
+    let Board { sheet, bell } = move b
     std.sync.Shared.release_mutex_with(move sheet, { move s => put_away(move s) })
+    bell.release()
 }
 priv fn put_away(move s: Sheet) {
-    let Sheet { bell, waker, .. } = move s
-    release_bell(move bell)
+    let Sheet { waker, .. } = move s
     if move waker is .Some(w) { w.release() }
 }
-priv fn new_bell() -> std.sync.Shared<std.sync.WaitFlag> { std.sync.Shared.new(std.sync.WaitFlag.new()) }
-priv fn release_bell(move bell: std.sync.Shared<std.sync.WaitFlag>) { std.sync.Shared.release_with(move bell, { move flag => flag.close() }) }
-
-/// Rouses every task that waits.
-priv fn Sheet.ring(mut s: Sheet) {
-    let bell = std.mem.replace(mut s.bell, new_bell())
-    std.sync.Shared.with(bell, { flag => flag.notify_all() })
-    release_bell(move bell)
-}
 /// Waits until `is_done` finds what it wants. False when the task is stopped before.
-priv fn Board.wait(b: Board, is_done: |mut Sheet| -> bool) -> bool {
-    loop {
-        let (done, bell) = b.sheet.with_mutex { mut s => (is_done(mut s), s.bell.share()) }
-        let is_over = done || !std.sync.Shared.with(bell, { flag => flag.wait_cancel(.None) })
-        release_bell(move bell)
-        if is_over { return done }
-    }
-}
+priv fn Board.wait(b: Board, is_done: |mut Sheet| -> bool) -> bool { b.bell.wait(.None) { b.sheet.with_mutex { mut s => is_done(mut s) } } }
 
 // What the app does.
 
@@ -80,8 +66,8 @@ fn Board.ask(b: Board, wish: Wish) {
         // Nothing opens any more once the thread is gone.
         if s.wish != .Over { s.wish = wish; if wish == .Open { s.problem = .None } }
         if s.waker is .Some(w) { w.wake() }
-        s.ring()
     }
+    b.bell.ring()
 }
 fn Board.port(b: Board) -> u16 { b.sheet.with_mutex { mut s => s.port } }
 
@@ -127,8 +113,8 @@ fn Board.tell(b: Board, port: u16, problem: Option<str>) {
             s.pages.clear()
         }
         if problem.is_some() && s.wish == .Open { s.wish = .Closed }
-        s.ring()
     }
+    b.bell.ring()
 }
 /// Nobody works here any more.
 fn Board.end(b: Board, reason: str) {
@@ -138,12 +124,13 @@ fn Board.end(b: Board, reason: str) {
 
 /// Puts up a visit, and gives it its number.
 fn Board.post(b: Board, visit: host.Visit) -> u32 {
-    b.sheet.with_mutex { mut s =>
+    let id = b.sheet.with_mutex { mut s =>
         s.last = if s.last == std.u32.MAX { 1 } else { s.last + 1 }
         s.visits.push(host.Visit { id: s.last, ..visit.clone() })
-        s.ring()
         s.last
     }
+    b.bell.ring()
+    id
 }
 /// Takes a visit down again. False when a task has it already.
 fn Board.withdraw(b: Board, id: u32) -> bool {

@@ -1,0 +1,120 @@
+/// When rules count: what `@media` and `@container` ask.
+namespace styles
+
+/// The window that the styles are for.
+@derive(Copy, Eq, Show)
+pub struct Window {
+    pub width: f64 = 0.0
+    pub height: f64 = 0.0
+    /// How many pixels of the screen one of ours has on each side.
+    pub scale: f64 = 1.0
+    /// Whether the person wants as little as possible to move.
+    pub is_still: bool = false
+}
+
+enum Condition {
+    /// One of these lists, and all that it asks.
+    Window(Vec<Vec<Query>>)
+    /// All of these, for the closest box around that is a container.
+    Container(Vec<Query>)
+}
+
+@derive(Copy, Eq, Show)
+enum Query {
+    Width { how: Bound, px: f64 }
+    Height { how: Bound, px: f64 }
+    /// Whether the person wants little to move.
+    Still(bool)
+    /// Something that is always so in a window of ours, or never.
+    Known(bool)
+}
+@derive(Copy, Eq, Show)
+enum Bound { AtLeast, AtMost, Above, Below }
+
+fn Bound.allows(b: Bound, n: f64, limit: f64) -> bool {
+    match b { .AtLeast => n >= limit, .AtMost => n <= limit, .Above => n > limit, .Below => n < limit }
+}
+
+fn Condition.holds_in(c: Condition, w: Window) -> bool {
+    let .Window(lists) = c else { return true }
+    for list in lists { if all_hold(list, w.width, w) { return true } }
+    false
+}
+/// Whether all of them hold for a container of this width.
+priv fn all_hold(list: [Query], width: f64, w: Window) -> bool {
+    for q in list {
+        let holds = match q {
+            .Width { how, px } => how.allows(width, px)
+            .Height { how, px } => how.allows(w.height, px)
+            .Still(still) => still == w.is_still
+            .Known(known) => known
+        }
+        if !holds { return false }
+    }
+    true
+}
+
+/// Reads what comes after `@media`.
+priv fn read_media(text: str, mut at: u64, to: u64) -> Condition fails { Unknown } {
+    let lists: Vec<Vec<Query>> = []
+    loop {
+        lists.push(read_queries(text, mut at, to)?)
+        if !take(text, mut at, ",") { return .Window(move lists) }
+    }
+}
+
+/// Reads questions with `and` between them.
+priv fn read_queries(text: str, mut at: u64, to: u64) -> Vec<Query> fails { Unknown } {
+    let out: Vec<Query> = []
+    loop {
+        skip_space(text, mut at)
+        let from = at
+        if !take(text, mut at, "(") { fail Unknown { what: "`${text[from..to]}` can't be read", at } }
+        let end = find_end(text, at, ")")?
+        out.push(read_query(text[at..end]) ?? fail Unknown { what: "`${text[from..to]}` can't be read", at: from })
+        at = end + 1
+        skip_space(text, mut at)
+        if !take(text, mut at, "and") { return out }
+    }
+}
+
+priv fn read_query(text: str) -> Option<Query> {
+    match text.trim() {
+        "prefers-reduced-motion: no-preference" => return .Some(.Still(false))
+        "hover: hover" | "pointer: fine" | "forced-colors: none" => return .Some(.Known(true))
+        "pointer: coarse" | "forced-colors: active" => return .Some(.Known(false))
+        _ => ()
+    }
+    let at: u64 = 0
+    skip_space(text, mut at)
+    let name = read_name(text, mut at) ?? return .None
+    skip_space(text, mut at)
+    let bound: Option<Bound> = if !take(text, mut at, ":") { read_bound(text, mut at) } else if name.starts_with("min-") { .Some(.AtLeast) } else { .Some(.AtMost) }
+    let how = bound ?? return .None
+    let px = read_px(text, mut at) ?? return .None
+    match name {
+        "width" | "min-width" | "max-width" => .Some(.Width { how, px })
+        "height" | "min-height" | "max-height" => .Some(.Height { how, px })
+        _ => .None
+    }
+}
+priv fn read_bound(text: str, mut at: u64) -> Option<Bound> {
+    if take(text, mut at, "<=") { return .Some(.AtMost) }
+    if take(text, mut at, ">=") { return .Some(.AtLeast) }
+    if take(text, mut at, "<") { return .Some(.Below) }
+    if take(text, mut at, ">") { return .Some(.Above) }
+    .None
+}
+/// A number of pixels with nothing after it.
+priv fn read_px(text: str, mut at: u64) -> Option<f64> {
+    let tokens = read_tokens(text, at, text.len()) ?? return .None
+    if tokens.len() == 1 && tokens[0] is .Amount { n, unit: .Px } { .Some(n) } else { .None }
+}
+
+/// Whether we can do what `@supports` asks for. A `select` looks as its stylesheet says. Nothing is placed beside
+/// something else by name: whoever opens a popup says where.
+priv fn is_supported(text: str) -> Option<bool> {
+    if text.starts_with("(appearance: base-select)") { return .Some(true) }
+    if text.starts_with("(top: anchor(") { return .Some(false) }
+    .None
+}

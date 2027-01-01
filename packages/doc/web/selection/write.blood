@@ -1,0 +1,208 @@
+/// Showing the selection of the document as that of the page.
+namespace doc.web
+
+/// Selects in the page what is selected in the document. `is_sure` does it even if the page seems to have it already.
+pub fn View.write_selection(v: View, is_sure: bool) {
+    if v.is_gone() { return }
+    v.unwatched { =>
+        let s = v.selection()
+        v.mark_selected(s)
+        if v.is_selecting() || v.has_selection() {
+            v.select(s, is_sure)
+            v.use { mut e =>
+                e.seen.is_written = true
+                e.seen.is_active = true
+            }
+        }
+        let is_hidden = v.dom().has_class("ProseMirror-hideselection")
+        if s.is_visible() && is_hidden { v.dom().remove_class("ProseMirror-hideselection") }
+        if !s.is_visible() && !is_hidden {
+            v.dom().add_class("ProseMirror-hideselection")
+        }
+        let ends = v.read_ends()
+        v.use { mut e => e.seen.ends = ends }
+    }
+}
+/// Gives the view the focus, with the selection of the document.
+pub fn View.focus(v: View) {
+    if v.is_editable() { v.dom().focus_still() }
+    v.write_selection(false)
+}
+/// Whether the selection of the page belongs to the view. Where nobody can edit, the view never has the focus.
+priv fn View.has_selection(v: View) -> bool {
+    if v.is_editable() { return v.has_focus() }
+    let focused = js.focused()
+    v.has_ends(v.read_ends()) && (focused is .None || focused is .Some(n) && n.contains(v.dom()))
+}
+
+priv fn View.select(v: View, s: doc.Selection, is_sure: bool) {
+    let .Some(tree) = v.tree() else { return }
+    if v.caret() is .Some(caret) {
+        // Behind the image, so that the next text has its marks.
+        if js.selection() is .Some(page) && caret.dom.parent() is .Some(around) {
+            page.collapse(around, caret.dom.index() + 1)
+        }
+        return
+    }
+    let at = innermost_around(tree, s.from(), s.to())
+    if at.part.drawing() is .Some(drawing) && drawing.set_selection is .Some(set) {
+        set.send2(s.anchor() - at.start, s.head() - at.start)
+        return
+    }
+    // Safari refuses to start or end a selection between two blocks that can't be edited, unless one of them can be for a
+    // moment.
+    let opened: Vec<Opened> = []
+    if browser().safari && !(s is .Text { .. }) && !v.is_in_text(s.from()) {
+        if open_near(tree, s.from()) is .Some(n) { opened.push(n) }
+        if !s.is_empty() && open_near(tree, s.to()) is .Some(n) { opened.push(n) }
+    }
+    let anchor = at.spot(s.anchor())
+    v.put_selection(s, anchor, if s.is_empty() { anchor } else { at.spot(s.head()) }, is_sure)
+    for n in opened { n.close() }
+}
+priv fn View.is_in_text(v: View, pos: u64) -> bool {
+    let p = pool()
+    p.type_of(p.resolve(v.doc(), pos).parent()).has_inline_content()
+}
+
+/// A part, and where what is in it starts.
+@derive(Copy)
+priv struct Inner { part: Part, start: u64 }
+/// The innermost part with both positions inside of it.
+priv fn innermost_around(tree: Part, from: u64, to: u64) -> Inner {
+    let at = Inner { part: tree, start: 0 }
+    let goes_on = true
+    while goes_on {
+        goes_on = false
+        let start = at.start
+        for i in 0..at.part.count() {
+            let child = at.part.child(i)
+            let end = start + child.size()
+            if from > start && to < end {
+                at = Inner { part: child, start: start + child.border() }
+                goes_on = true
+                break
+            }
+            start = end
+        }
+    }
+    at
+}
+priv fn Inner.spot(at: Inner, pos: u64) -> Spot {
+    at.part.spot_at(pos - at.start, if pos > at.start { -1 } else { 1 })
+}
+
+/// An element that can be edited for a moment.
+@derive(Copy)
+priv struct Opened { node: js.Node, was_draggable: bool }
+/// Opens an element beside a position, if nothing there can be edited.
+priv fn open_near(tree: Part, pos: u64) -> Option<Opened> {
+    let at = tree.spot_at(pos, 0)
+    let after = at.node.at(at.offset)
+    let before: Option<js.Node> = if at.offset > 0 { at.node.at(at.offset - 1) } else { .None }
+    if after is .Some(n) && n.is_fixed() { return .Some(open(n)) }
+    if after is .None && before is .Some(n) && n.is_fixed() { .Some(open(n)) } else { .None }
+}
+priv fn open(n: js.Node) -> Opened {
+    n.set_editable(true)
+    let was_draggable = n.is_draggable()
+    if was_draggable { n.set_draggable(false) }
+    Opened { node: n, was_draggable }
+}
+pub fn Opened.close(o: Opened) {
+    o.node.set_editable(false)
+    if o.was_draggable { o.node.set_draggable(true) }
+}
+
+/// Selects something in the page, unless it is selected there already.
+priv fn View.put_selection(v: View, s: doc.Selection, at_anchor: Spot, at_head: Spot, is_sure: bool) {
+    let (anchor, head) = (at_anchor, at_head)
+    let is_beside_break = false
+    if (browser().firefox || browser().safari) && s.is_empty() {
+        is_beside_break = is_after_break(anchor)
+        if is_beside_break && behind_break(anchor) is .Some(spot) {
+            anchor = spot
+            head = spot
+        }
+    }
+    let now = v.read_ends()
+    let must_write = is_sure || is_beside_break && browser().safari
+        || browser().firefox && is_before_fixed(now, head.node)
+    if !must_write && is_end_at(now.anchor, now.anchor_offset, anchor) && is_end_at(now.focus, now.focus_offset, head) {
+        return
+    }
+    let .Some(page) = js.selection() else { return }
+    if v.hit() is .Some(hit) && hit.side != 0 && s.is_empty() && hit.pos == s.anchor()
+        && put_on_line(page, head, hit.side) { return }
+    page.collapse(anchor.node, anchor.offset)
+    if !head.is(anchor) { page.extend(head.node, head.offset) }
+}
+priv fn is_end_at(end: Option<js.Node>, offset: u64, spot: Spot) -> bool {
+    end is .Some(node) && is_same_spot(spot, Spot { node, offset })
+}
+
+// Firefox doesn't always put the cursor after a `br`, and Safari can draw it where it was before.
+priv fn is_after_break(at: Spot) -> bool {
+    if at.offset == 0 { return false }
+    if at.node.is_text() { return at.node.data().byte(at.offset - 1) == '\n' }
+    at.node.at(at.offset - 1) is .Some(n) && (n.tag() == "br" || n.is_fixed())
+}
+/// The place behind the `br` that follows a line break at the end of a text.
+priv fn behind_break(at: Spot) -> Option<Spot> {
+    if !at.node.is_text() || at.offset != at.node.data().len() { return .None }
+    let n = at.node
+    loop {
+        if n.next() is .Some(after) {
+            if after.tag() != "br" { return .None }
+            return .Some(Spot { node: after.parent()?, offset: after.index() + 1 })
+        }
+        if part_of(n) is .Some(t) && t.node() is .Some(node) && pool().type_of(node).is_block() { return .None }
+        n = n.parent()?
+    }
+}
+/// Firefox acts strangely while the selection is in front of something that can't be edited.
+priv fn is_before_fixed(now: Ends, head: js.Node) -> bool {
+    now.focus is .Some(n) && !n.same(head) && n.is_element() && n.at(now.focus_offset) is .Some(after) && after.is_fixed()
+}
+
+/// Where a line breaks, a position is both at the end of a line and at the start of the next. This puts the cursor on the
+/// one that was clicked: first beside the place, and then back to where the line starts or ends.
+priv fn put_on_line(page: js.Selection, at: Spot, side: i32) -> bool {
+    let is_after = side > 0
+    let has_room = at.node.is_text() && (if is_after { at.offset < length(at.node) } else { at.offset > 0 })
+    let beside = if has_room {
+        Spot { node: at.node, offset: if is_after { at.offset + 1 } else { at.offset - 1 } }
+    } else {
+        let found = if is_after { text_after(at) } else { text_before(at) }
+        let .Some(text) = found else { return false }
+        Spot { node: text, offset: if is_after { 1 } else { text.data().len() - 1 } }
+    }
+    page.collapse(beside.node, beside.offset)
+    page.move_by(if is_after { "backward" } else { "forward" }, "lineboundary")
+    is_end_at(page.focus(), page.focus_offset(), at)
+}
+
+/// Lets the part of a node look selected as a whole, and the one before not any more.
+pub fn View.mark_selected(v: View, s: doc.Selection) {
+    let .Some(tree) = v.tree() else { return }
+    let now: Option<Part> = if s is .Node { from, .. } { tree.node_at(from) } else { .None }
+    let old = v.use { mut e => e.selected }
+    if is_same_part(now, old) { return }
+    if old is .Some(t) && t.parent() is .Some(_) { t.set_selected(false) }
+    if now is .Some(t) { t.set_selected(true) }
+    v.use { mut e => e.selected = now }
+}
+priv fn is_same_part(a: Option<Part>, b: Option<Part>) -> bool { js.expr("(#0 === #1)", pure: true) }
+priv fn Part.set_selected(t: Part, on: bool) {
+    if t.drawing() is .Some(drawing) && drawing.select is .Some(select) {
+        select.call1(on)
+        return
+    }
+    let n = t.own()
+    if !n.is_element() { return }
+    if on { n.add_class("ProseMirror-selectednode") } else { n.remove_class("ProseMirror-selectednode") }
+    // An image can always be dragged.
+    let is_image = t.node() is .Some(node) && pool().type_of(node) is .Image
+    if t.inside() is .None && is_image { return }
+    if on { n.set_draggable(true) } else { n.remove_attribute("draggable") }
+}

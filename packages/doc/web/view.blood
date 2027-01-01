@@ -1,0 +1,93 @@
+/// The view: an element in which people read and edit a document.
+namespace doc.web
+
+/// A view in a page. Everybody who holds it has the same one.
+@derive(Copy)
+pub struct View { priv raw: u32 }
+
+/// What a view knows.
+priv struct Editor {
+    /// The element of the document.
+    dom: js.Node
+    asks: Asks
+    /// The time in milliseconds.
+    now: js.Fn<fn() -> i64>
+    shown: Shown
+    /// The sets of decorations that are drawn, the caret among them.
+    sets: Vec<doc.decorations.DecorationSet> = []
+    /// The part of the whole document, until the view is gone.
+    tree: Option<Part> = .None
+    /// How often parts were updated, to tell one time from another.
+    round: u32 = 0
+    /// Room for the cursor inside of marks that the text around it doesn't have, and these marks while the view wants it.
+    caret: Option<Caret> = .None
+    caret_marks: Option<doc.Marks> = .None
+    /// The part that looks selected as a whole.
+    selected: Option<Part> = .None
+    /// The node with the cursor, until something is written to it: Chrome can tell a wrong selection after that.
+    tracked: Option<js.Node> = .None
+    /// Whether Firefox needs an element after a space at the end of a block.
+    needs_space_filler: bool = false
+    has_checked_css: bool = false
+    /// Whether the cursor would leave its textblock, as it was asked for last.
+    edge: Option<Edge> = .None
+    dragged: Option<js.Ref<Dragged>> = .None
+    seen: Seen = Seen {}
+    watch: Watch = Watch {}
+    input: Input = Input {}
+}
+
+priv fn hold_view(move e: Editor) -> View { js.expr("#0", pure: true) }
+pub fn View.use<R>(v: View, f: |mut Editor| -> R) -> R { js.expr("#1(#0)") }
+
+/// Puts a view at the end of an element. The document is the program's: the view shows it, and asks for the changes that
+/// people make.
+pub fn View.new(element: js.Node, move asks: Asks, move shown: Shown) -> View needs { std.sys.Clock } {
+    let dom = js.Node.new("div")
+    element.insert(dom, .None)
+    let now = js.getter { => std.sys.Clock.wall().ns / 1_000_000 }
+    change_attributes(dom, Worn {}, document_worn(shown))
+    let v = hold_view(Editor { dom, asks: move asks, now, shown: move shown })
+    v.collect_sets()
+    v.draw_all()
+    v.add_observer()
+    v.watch_selection()
+    v.start_listening()
+    v
+}
+
+/// Takes the view out of the page for good.
+pub fn View.destroy(v: View) {
+    let .Some(tree) = v.tree() else { return }
+    v.stop_listening()
+    v.forget_selection()
+    v.dom().remove()
+    tree.forget()
+    v.use { mut e => e.tree = .None }
+    forget_range()
+}
+/// Whether the view was taken out of the page. Nothing else may be asked of it then.
+pub fn View.is_gone(v: View) -> bool { v.tree() is .None }
+
+// What it knows.
+
+/// The element of the document.
+pub fn View.dom(v: View) -> js.Node { v.use { mut e => e.dom } }
+pub fn View.doc(v: View) -> doc.Node { v.use { mut e => e.shown.doc } }
+pub fn View.selection(v: View) -> doc.Selection { v.use { mut e => e.shown.selection } }
+pub fn View.is_editable(v: View) -> bool { v.use { mut e => e.shown.editable } }
+pub fn View.tree(v: View) -> Option<Part> { v.use { mut e => e.tree } }
+pub fn View.now(v: View) -> i64 { v.use { mut e => e.now.get() } }
+/// A number for one update of parts.
+pub fn View.next_round(v: View) -> u32 {
+    v.use { mut e =>
+        e.round += 1
+        e.round
+    }
+}
+
+// Drawing by the program.
+
+/// Whether the program draws the nodes of a type itself.
+pub fn View.draws(v: View, t: doc.Type) -> bool { v.use { mut e => e.asks.draws.contains(t) } }
+pub fn View.draw(v: View, n: doc.Node, at: Whereabouts) -> Drawing { v.use { mut e => e.asks.draw.call2(n, at) } }

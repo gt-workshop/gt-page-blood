@@ -1,0 +1,123 @@
+/// Showing another version of the document, with as few changes of the page as possible.
+namespace doc.web
+
+/// Shows something else: another document, selection or anything else that the program has changed.
+pub fn View.show(v: View, move next: Shown) {
+    if v.is_gone() { return }
+    let ends_writing = next.stored_marks is .Some(_) && v.is_composing()
+    // Marks for the next text can only be shown once nobody writes with an input method any more.
+    if ends_writing { v.forget_writing() }
+    let given = js.Ref.of(move next)
+    let old = v.use { mut e =>
+        e.edge = .None
+        std.mem.replace(mut e.shown, given.take())
+    }
+    v.make_caret()
+    v.collect_sets()
+    let is_other = !v.is_drawn(old)
+    let is_open = v.use { mut e => !e.seen.is_written && e.seen.is_active }
+    let must_select = ends_writing || is_other || v.selection() != old.selection || is_open
+    let must_scroll = v.use { mut e => e.shown.scrolls > old.scrolls }
+    let kept: Option<Kept> = if must_select && !must_scroll && !keeps_places() { .Some(v.keep_place()) } else { .None }
+    if must_select {
+        v.unwatched { =>
+            let is_sure = is_other && v.loses_selection(old)
+            let has_lost = is_other && v.redraw(old)
+            v.write_selection(is_sure || has_lost)
+        }
+    }
+    if !pool().eq(old.doc, v.doc()) { v.follow_dragged(old.doc) }
+    if must_scroll { v.scroll_to_selection() } else if kept is .Some(k) { k.restore() }
+}
+/// Shows the same once more, after somebody else has changed the page.
+pub fn View.show_again(v: View) { v.show(v.use { mut e => share(e.shown) }) }
+
+/// Whether browsers keep what people see in its place when something above it changes.
+priv fn keeps_places() -> bool { js.expr("('overflowAnchor' in document.documentElement.style)", pure: true) }
+
+/// Whether the page shows the document already as it has to look.
+priv fn View.is_drawn(v: View, old: Shown) -> bool {
+    let .Some(tree) = v.tree() else { return true }
+    let .Some(n) = tree.node() else { return false }
+    tree.damage() == 0 && pool().eq(v.doc(), n) && v.use { mut e =>
+        e.shown.editable == old.editable && e.shown.attributes == old.attributes
+            && tree.use { mut k => doc.decorations.is_same(e.sets, k.sets) }
+    }
+}
+
+/// Chrome shows another selection than it says when the page changes around both ends of one, unless it is set anew.
+priv fn View.loses_selection(v: View, old: Shown) -> bool {
+    if !browser().chrome || v.is_composing() { return false }
+    let now = v.selection()
+    if old.selection.is_empty() || now.is_empty() { return false }
+    let p = pool()
+    let before = p.resolve(old.doc, old.selection.anchor())
+    let after = p.resolve(v.doc(), now.anchor())
+    let depth = std.num.min(before.shared_depth(old.selection.head()), after.shared_depth(now.head()))
+    before.start(depth) != after.start(depth)
+}
+/// Changes the page, and says whether the selection was lost: Chrome can say a wrong one after the node with the cursor
+/// was written to.
+priv fn View.redraw(v: View, old: Shown) -> bool {
+    let .Some(tree) = v.tree() else { return false }
+    v.use { mut e =>
+        e.tracked = if browser().chrome { e.seen.ends.focus } else { .None }
+        change_attributes(e.dom, document_worn(old), document_worn(e.shown))
+    }
+    let had_cursor = v.use { mut e => e.tracked is .Some(_) }
+    if v.is_composing() { v.find_written_text() }
+    let sets = v.use { mut e => share(e.sets) }
+    if !update_part(v, tree, v.doc(), [], sets, 0) {
+        tree.forget()
+        v.draw_all()
+    }
+    if !had_cursor { return false }
+    let tracked = v.use { mut e => e.tracked }
+    tracked is .None || tracked is .Some(n) && !v.dom().contains(n)
+}
+/// Notes that the view has written to a node of the page.
+pub fn View.has_written(v: View, n: js.Node) {
+    v.use { mut e => if e.tracked is .Some(at) && at.same(n) { e.tracked = .None } }
+}
+
+/// Draws the whole document into its element.
+pub fn View.draw_all(v: View) {
+    let dom = v.dom()
+    let tree = new_part(.Node, .None, dom, .Some(dom), .Some(v.doc()), dom, .None, pool().no_marks(), 0, 0)
+    v.use { mut e =>
+        tree.use { mut k => k.sets = share(e.sets) }
+        e.tree = .Some(tree)
+    }
+    update_children(v, tree, 0)
+}
+
+/// Puts the sets of decorations together that have something in them, with the caret last.
+pub fn View.collect_sets(v: View) {
+    let p = pool()
+    v.use { mut e =>
+        let sets: Vec<doc.decorations.DecorationSet> = [share(s) for s in e.shown.sets if !s.is_empty()]
+        if e.caret is .Some(caret) {
+            let at = e.shown.selection.from()
+            let d = doc.decorations.Decoration { from: at, to: at, look: .Caret, number: caret.number }
+            sets.push(doc.decorations.DecorationSet.new(p, e.shown.doc, [d]))
+        }
+        e.sets = move sets
+    }
+}
+
+/// An image that no one sees, which holds the cursor inside of marks that the text around it doesn't have. Input methods
+/// write beside it then, and not in the text with other marks.
+@derive(Copy)
+priv struct Caret { dom: js.Node, marks: doc.Marks, number: u32 }
+pub fn View.caret(v: View) -> Option<Caret> { v.use { mut e => e.caret } }
+/// Makes a new one while the view wants marks around the cursor.
+priv fn View.make_caret(v: View) {
+    let made: Option<Caret> = if v.use({ mut e => e.caret_marks }) is .Some(marks) {
+        let dom = js.Node.new("img")
+        dom.set_class("ProseMirror-separator")
+        dom.set_attribute("mark-placeholder", "true")
+        dom.set_attribute("alt", "")
+        .Some(Caret { dom, marks, number: v.next_round() })
+    } else { .None }
+    v.use { mut e => e.caret = made }
+}

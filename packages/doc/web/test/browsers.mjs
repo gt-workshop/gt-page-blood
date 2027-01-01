@@ -1,0 +1,37 @@
+// Browsers with a page that has both views.
+import { after } from 'node:test';
+import { require } from './build.mjs';
+
+const playwright = require('playwright-core');
+/** How each of them is started. WebKit is the engine of Safari. */
+const START = {
+  chrome: () => playwright.chromium.launch({ channel: 'chrome' }),
+  webkit: () => playwright.webkit.launch(),
+  firefox: () => playwright.firefox.launch(),
+};
+/** Starts a browser, which is closed when the tests are done. */
+export async function start(name) {
+  const browser = await START[name]();
+  after(() => browser.close());
+  return browser;
+}
+/** What the original's stylesheet has for the document, as far as it says where things are. */
+export const STYLE = `
+  body { margin: 0; font: 17px/1.72 sans-serif }
+  .ProseMirror { position: relative; outline: none; white-space: break-spaces; word-wrap: break-word }
+  .ProseMirror [contenteditable=false] { white-space: normal }
+  .ProseMirror img:not(.ProseMirror-separator) { width: 100%; height: 40px; display: block }
+  .ProseMirror-hideselection *::selection { background: transparent }
+  .ProseMirror table { width: 100%; border-collapse: collapse; table-layout: fixed }
+  .ProseMirror pre { white-space: pre-wrap }
+`;
+/** A page with a script. What goes wrong there is an error here. */
+export async function open(browser, script) {
+  const page = await browser.newPage();
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error));
+  await page.setContent(`<!doctype html><title>Test</title><style>${STYLE}</style><body>`);
+  await page.addScriptTag({ content: script });
+  if (errors.length) throw errors[0];
+  return page;
+}

@@ -1,0 +1,103 @@
+/// Places in the page: between two characters of a text, or between two nodes in an element. Many of them look the same
+/// to a reader, such as the end of a text and the end of the paragraph around it.
+namespace doc.web
+
+@derive(Copy)
+pub struct Spot {
+    pub node: js.Node
+    pub offset: u64
+    /// For a position in a node that only the program draws: how far it is from the start of the node.
+    priv depth: Option<u64> = .None
+}
+
+pub fn Spot.is(s: Spot, other: Spot) -> bool { s.node.same(other.node) && s.offset == other.offset }
+
+/// How many characters are in a text, or how many nodes in an element.
+priv fn length(n: js.Node) -> u64 { if n.is_text() { n.data().len() } else { n.node_count() } }
+/// Whether the element can't be edited by itself, such as a picture.
+priv fn is_single(n: js.Node) -> bool { js.expr("/^(img|br|input|textarea|hr)$/i.test(#0.nodeName)", pure: true) }
+/// Whether `n` is in an element, or is it.
+priv fn holds(around: js.Node, n: js.Node) -> bool {
+    if n.is_element() { around.contains(n) } else { n.parent() is .Some(parent) && around.contains(parent) }
+}
+
+/// Whether two places look the same, because nothing that can be seen is between them.
+priv fn is_same_spot(a: Spot, b: Spot) -> bool { leads_to(a, b, false) || leads_to(a, b, true) }
+/// Whether `to` comes up on the way from a place to the next thing that can be seen.
+priv fn leads_to(from: Spot, to: Spot, is_forward: bool) -> bool {
+    let at = from
+    loop {
+        if at.is(to) { return true }
+        let edge = if is_forward { length(at.node) } else { 0 }
+        if at.offset == edge {
+            let .Some(parent) = at.node.parent() else { return false }
+            if !parent.is_element() || at.node.is_element() && has_node(at.node, false) || is_single(at.node)
+                || at.node.is_fixed() { return false }
+            at = Spot { node: parent, offset: at.node.index() + if is_forward { 1 } else { 0 } }
+            continue
+        }
+        if !at.node.is_element() { return false }
+        let .Some(child) = at.node.at(if is_forward { at.offset } else { at.offset - 1 }) else { return false }
+        if child.is_element() && (child.is_fixed() || has_node(child, false)) || is_single(child) { return false }
+        at = Spot { node: child, offset: if is_forward { 0 } else { length(child) } }
+    }
+}
+
+/// Whether an element stands for a node of the document, or for a block if it has to be one.
+priv fn has_node(n: js.Node, is_block: bool) -> bool {
+    let at = n
+    loop {
+        if part_of(at) is .Some(t) {
+            let .Some(node) = t.node() else { return false }
+            if is_block && pool().type_of(node).is_inline() { return false }
+            return t.dom().same(n) || t.inside() is .Some(inside) && inside.same(n)
+        }
+        let .Some(parent) = at.parent() else { return false }
+        at = parent
+    }
+}
+
+/// The text that a place is in or right after, in the same block.
+priv fn text_before(from: Spot) -> Option<js.Node> {
+    let at = from
+    loop {
+        if at.node.is_text() && at.offset > 0 { return .Some(at.node) }
+        if at.node.is_element() && at.offset > 0 {
+            if at.node.is_fixed() { return .None }
+            let child = at.node.at(at.offset - 1)?
+            at = Spot { node: child, offset: length(child) }
+        } else { at = above(at.node, 0)? }
+    }
+}
+/// The text that a place is in or right before, in the same block.
+priv fn text_after(from: Spot) -> Option<js.Node> {
+    let at = from
+    loop {
+        if at.node.is_text() && at.offset < at.node.data().len() { return .Some(at.node) }
+        if at.node.is_element() && at.offset < at.node.node_count() {
+            if at.node.is_fixed() { return .None }
+            at = Spot { node: at.node.at(at.offset)?, offset: 0 }
+        } else { at = above(at.node, 1)? }
+    }
+}
+/// The place beside a node in the one around it, unless the node is a block of the document.
+priv fn above(n: js.Node, after: u64) -> Option<Spot> {
+    let parent = n.parent()?
+    if has_node(n, true) { .None } else { .Some(Spot { node: parent, offset: n.index() + after }) }
+}
+
+/// Whether a place is at the very start or the very end of an element around it.
+priv fn is_on_edge(from: Spot, around: js.Node) -> bool {
+    let n = from.node
+    let at_start = from.offset == 0
+    let at_end = from.offset == length(n)
+    while at_start || at_end {
+        if n.same(around) { return true }
+        let i = n.index()
+        let .Some(parent) = n.parent() else { return false }
+        n = parent
+        at_start = at_start && i == 0
+        at_end = at_end && i + 1 == length(n)
+    }
+    false
+}

@@ -1,0 +1,72 @@
+namespace library.files
+
+priv fn file(name: str, text: str) -> library.Document needs { std.sys.Clock, std.sys.Random } {
+    let .Some(d) = read(name, text) else { assert false }
+    d
+}
+priv fn words(d: library.Document) -> str { json.encode(d.content) }
+priv fn source(d: library.Document) -> Source {
+    let .Some(s) = Source.of(d) else { assert false }
+    s
+}
+priv fn paragraph(text: str) -> str { "{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":${json.encode(text)}}]}" }
+
+test "a file is read by the ending of its name" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live } {
+        let notes = file("Field notes.md", "Lakes *and* rivers.")
+        assert notes.title == "Field notes" && notes.import_format == .Some(.Md)
+        assert words(notes).contains(r#"{"type":"text","marks":[{"type":"em"}],"text":"and"}"#)
+        let page = file("guide.v2.MDX", "<Card>Hi</Card>")
+        assert page.title == "guide.v2" && page.import_format == .Some(.Mdx)
+        let plain = file("list.txt", "*One*\r\n\nThree")
+        assert plain.title == "list" && plain.import_format == .Some(.Txt)
+        assert words(plain) == "{\"type\":\"doc\",\"content\":[${paragraph("*One*")},{\"type\":\"paragraph\",\"content\":[]},${paragraph("Three")}]}"
+        assert file("LICENSE", "").title == "LICENSE"
+    }
+}
+
+test "a broken file isn’t a document, and Markdown is never broken" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live } {
+        assert read("page.mdx", "<Card") is .None
+        assert read("page.md", "<Card") is .Some(_)
+        for text in ["", "{", "{}", r#"{"content":{"type":"doc"}}"#, r#"{"content":{"type":"doc","content":[{"type":"text","text":"a"}]}}"#] {
+            assert read("copy.json", text) is .None
+        }
+    }
+}
+
+test "a copy of a document brings its words, and nothing of where it came from" {
+    let text = "{\"formatVersion\":4,\"id\":\"old\",\"title\":\"Lakes\",\"importFormat\":\"md\",\"githubUrl\":\"https://github.com/a/b\",\"createdAt\":1,\"content\":{\"type\":\"doc\",\"content\":[${paragraph("Deep.")}]}}"
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live } {
+        let copy = file("copy.json", text)
+        assert copy.id != "old" && copy.github_url is .None
+        assert copy.title == "Lakes" && copy.import_format == .Some(.Md)
+        assert words(copy).contains("Deep.")
+        // The name of a format that we don't know is left out.
+        assert file("copy.JSON", text.replace("\"md\"", "\"pdf\"")).import_format is .None
+    }
+}
+
+test "a document becomes a file that reads the same" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live } {
+        let text = "## Lakes\n\nDeep *and* cold.\n"
+        let notes = source(file("Lakes.md", text))
+        assert notes.write(false, "") == text && notes.write(true, "") == text && !notes.has_sample_picture()
+    }
+    assert Source.of(library.Document { id: "", content: json.null(), created_at: 0.0, updated_at: 0.0 }) is .None
+}
+
+test "the picture of the sample goes along with it" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live } {
+        let sample = source(library.new_document("", library.sample()))
+        assert sample.has_sample_picture()
+        assert sample.write(false, "<svg/>").ends_with("\n\n[image-1]: data:image/svg+xml;base64,PHN2Zy8+\n")
+        // Nobody else can have it under that address, so an imported file doesn’t name it.
+        assert !source(file("Lakes.md", "![A lake](/landscape.svg)")).has_sample_picture()
+    }
+}
+
+test "a file is called like its document" {
+    assert file_name("Lakes", true) == "Lakes.mdx" && file_name("Lakes.markdown", false) == "Lakes.md"
+    assert file_name("v1.2", false) == "v1.2.md" && file_name(".mdx", true) == "Untitled.mdx"
+}
