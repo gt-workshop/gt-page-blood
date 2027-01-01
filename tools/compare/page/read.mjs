@@ -143,6 +143,21 @@ export function read({ noise, without, within }) {
   function place(rect) {
     return [rect.x, rect.y, rect.width, rect.height].map(round).join(' ');
   }
+  /** A browser can hold a caret in an element or in the text beside it. Only the text tells where that is. */
+  function inText(node, at) {
+    const sides = [
+      [node.childNodes[at], 'firstChild'],
+      [node.childNodes[at - 1], 'lastChild'],
+    ];
+    for (const [beside, next] of sides) {
+      let near = beside;
+      while (near?.nodeType === ELEMENT) near = near[next];
+      if (near?.nodeType !== TEXT) continue;
+      const range = document.createRange();
+      range.setStart(near, next === 'firstChild' ? 0 : near.length);
+      return range.getClientRects()[0];
+    }
+  }
   function selection() {
     const field = document.activeElement;
     if (isLeftOut(field)) return [LEFT_OUT];
@@ -185,7 +200,7 @@ export function read({ noise, without, within }) {
       `${host ? title(host) : 'page'}: ${offset(from, selected.anchorOffset)} to ${offset(selected.focusNode, selected.focusOffset)}`,
     ];
     if (selected.isCollapsed) {
-      const rect = rects[0];
+      const rect = rects[0] ?? inText(from, selected.anchorOffset);
       said.push(rect ? `caret at ${place(rect)}` : 'caret in an empty line');
     } else {
       said.push(quote(selected.toString()));

@@ -51,5 +51,11 @@ export const site: Site = {
       },
     ];
   },
-  routes: { first: [], last: [] },
+  routes: {
+    // The frame of a saved editor may only read fonts that say so.
+    first: website.routes.first.filter(({ src }) =>
+      src?.startsWith('^/fonts/')
+    ),
+    last: [],
+  },
 };
