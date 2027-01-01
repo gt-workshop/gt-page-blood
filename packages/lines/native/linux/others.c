@@ -119,11 +119,14 @@ static Face *last_for(Face *face) {
 }
 
 // The font that shows a character which the face doesn't have, or 0 when nothing on this computer has it. `kind` is 1 for a
-// Chinese character, 2 for an emoji that is shown as text, 3 for one in color, and 4 for the last font of all.
+// Chinese character, 2 for an emoji that is shown as text, 3 for one in color, and 4 for the last font of all. From 5 on it
+// is one that the CSS of our pages names after ours: Arial, `sans-serif` and `monospace`.
 uint64_t lines_other(uint64_t handle, uint32_t c, uint32_t kind) {
   Face *face = (Face *)(uintptr_t)handle;
   if (!face || !FcInit()) return 0;
   if (kind == 4) return (uint64_t)(uintptr_t)last_for(face);
+  // Nobody has worked out yet which fonts Chrome takes for those here.
+  if (kind > 4) return 0;
   if (kind != 3) return (uint64_t)(uintptr_t)substitute_for(face, c);
   // Chrome looks for the font of a whole family, and takes that for every emoji.
   FcPattern *found = first_with(0x1f46a, true);
