@@ -347,7 +347,7 @@ export const scenes = [
   }),
   scene('deleting everything', [TEXT], async (person) => {
     const { capture, clickText, press, wait } = person;
-    await clickText('left');
+    await clickText('tired');
     await press('Mod+a');
     await press('Backspace');
     await wait(3000);

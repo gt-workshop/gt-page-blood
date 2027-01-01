@@ -128,8 +128,8 @@ export const scenes = [
       await click('switch', 'Adverbs');
       await capture('on');
       await click('button', 'Back');
-      await click('button', 'Adverbs 1', analysis);
-      await capture('finds one');
+      await click('button', 'Adverbs 2', analysis);
+      await capture('finds two');
       await reload();
       await capture('still on after the page loads again');
     },
