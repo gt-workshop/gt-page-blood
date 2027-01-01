@@ -1,0 +1,82 @@
+/// What a window tells a Mac by itself, in which order.
+namespace access.mac
+
+priv struct Shown { focus: u32 = view.NOWHERE, name: str = "", said: str = "" }
+
+/// A field, a button in a group, and a place for what is said without being asked. Their nodes are 0, 2 and 3.
+priv fn page(s: Shown) -> view.Tree {
+    view.draw<u32>({ mut v =>
+        v.input("") { mut v => v.label("Name"); v.value(s.name) }
+        v.div("") { mut v =>
+            v.role("group")
+            v.label("What to do")
+            v.button("") { mut v => v.label("Save ${s.name}") }
+        }
+        v.div("") { mut v => v.role("status"); v.label("State"); v.text(s.said) }
+    })
+}
+
+/// Shows it in front of everything, and gives what the system hears then. What is late is in brackets.
+priv fn Window.hear(mut w: Window, s: Shown) -> str { w.hear_it(s, true) }
+priv fn Window.hear_it(mut w: Window, s: Shown, is_in_front: bool) -> str {
+    let t = page(s)
+    let now = access.Now { focus: s.focus }
+    let _ = w.register.show(t, access.read(t, [access.plain_look(n.tag) for n in t.nodes], now), s.focus)
+    w.register.select(if s.focus == 0 { s.focus } else { view.NOWHERE }, .{})
+    std.text.join([w.worded(p) for p in w.posts(is_in_front)], ", ")
+}
+priv fn Window.worded(w: Window, p: Post) -> str {
+    let of = if p.item is .Thing(at) { w.register.thing(at).name.clone() } else { "page" }
+    let said = "$of ${p.name}"
+    if p.is_late { "($said)" } else { said }
+}
+
+test "the focus is told where people are, after what it is in" {
+    let w = Window {}
+    assert w.hear_it(.{}, false) == "Name AXValueChanged, State AXLiveRegionCreated"
+    assert w.hear_it(Shown { focus: 2 }, false) == ""
+    // Somebody comes to the window.
+    assert w.hear(Shown { focus: 2 }) == "Save  AXFocusedUIElementChanged"
+    assert w.hear(Shown { focus: 2 }) == ""
+    let moved = "Name AXSelectedTextChanged, page AXSelectedTextChanged, Name AXFocusedUIElementChanged"
+    assert w.hear(Shown { focus: 0 }) == moved
+    // And goes to another one, and comes back.
+    assert w.hear_it(Shown { focus: 0 }, false) == ""
+    assert w.hear(Shown { focus: 0 }) == "Name AXFocusedUIElementChanged"
+    // The page hears of the focus before it hears that nothing is selected any more.
+    assert w.hear(.{}) == "page AXFocusedUIElementChanged, page AXSelectedTextChanged, page AXSelectedTextChanged"
+}
+
+test "what is said without being asked comes a moment later" {
+    let w = Window {}
+    // A window that opens where people are says so at the end.
+    let begin = "Save  AXFocusedUIElementChanged, Name AXValueChanged, State AXLiveRegionCreated, page AXLoadComplete"
+    assert w.hear(Shown { focus: 2 }) == begin
+    assert w.hear(Shown { focus: 2, said: "Saved" }) == "(State AXLiveRegionChanged)"
+}
+
+/// What a window has to say about the letters that have changed in the field, with the field as `it`.
+priv fn Window.edit(mut w: Window, name: str) -> str {
+    let t = page(Shown { focus: 0, name: name.clone() })
+    let _ = w.register.show(t, access.read(t, [access.plain_look(n.tag) for n in t.nodes], .{ focus: 0 }), 0)
+    for p in w.posts(true) {
+        let it = p.item.number()
+        if p.name == "AXValueChanged" { return p.more.replace("{\"el\":$it}", "it").replace("[$it,", "[it,") }
+    }
+    "nothing"
+}
+
+priv fn edited(all: str) -> str { "{\"AXTextStateChangeType\":1,\"AXTextChangeElement\":it,\"AXTextChangeValues\":[$all]}" }
+priv fn letters_at(kind: u32, text: str, size: u32, at: u32) -> str {
+    let marker = "{\"marker\":[it,$at,0]}"
+    "{\"AXTextEditType\":$kind,\"AXTextChangeValue\":\"$text\",\"AXTextChangeValueLength\":$size,\"AXTextChangeValueStartMarker\":$marker}"
+}
+
+test "what somebody types is told letter by letter" {
+    let w = Window {}
+    let _ = w.hear(Shown { focus: 0, name: "Ada" })
+    assert w.edit("Adam") == edited(letters_at(3, "m", 1, 3))
+    assert w.edit("Axm") == edited("${letters_at(1, "da", 2, 1)},${letters_at(3, "x", 1, 1)}")
+    assert w.edit("Axm 😀") == edited(letters_at(2, " 😀", 3, 3))
+    assert w.edit("") == edited(letters_at(1, "Axm 😀", 6, 0))
+}
