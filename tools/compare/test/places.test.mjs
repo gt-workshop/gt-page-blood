@@ -96,6 +96,20 @@ test('what only one of them shows', () => {
   );
 });
 
+test('what is only drawn, of which a window says no more than where it is', () => {
+  const needle = (at, isDrawn) => ['div', 'needle', at, [], isDrawn];
+  const gauge = (...given) => [box([0, 0, 99, 9], needle(...given))];
+  const at = [0, 0, 9, 9];
+  assert.deepEqual(compare(gauge(at, true), gauge(at)), {
+    said: [],
+    count: 1,
+    moved: 0,
+  });
+  assert.deepEqual(compare(gauge(at, true), gauge(undefined)).said, [
+    'div.needle can only be seen in the original',
+  ]);
+});
+
 test('the parts of a large library are no elements of their own', () => {
   const row = ['button', 'row', [0, 0, 99, 20], [hill(0)]];
   const list = (name, ...children) => ['div', name, [0, 0, 99, 99], children];
@@ -107,6 +121,19 @@ test('the parts of a large library are no elements of their own', () => {
       ),
       { said: [], count: 4, moved: 0 }
     );
+});
+
+test('what counts as the last thing around it, wherever that has it', () => {
+  const update = ['button', 'desktop-update', [0, 0, 30, 20], [hill(0)]];
+  const stats = ['div', 'doc-stats', [40, 0, 30, 20], [lake(0)]];
+  const top = (...children) => [
+    ['div', 'stats-slot', [0, 0, 99, 20], children],
+  ];
+  assert.deepEqual(compare(top(update, stats), top(stats, update)), {
+    said: [],
+    count: 3,
+    moved: 0,
+  });
 });
 
 test('the controls of components, which a window has behind its document', () => {
@@ -131,7 +158,10 @@ test('the controls of components, which a window has behind its document', () =>
   const shown = [
     surface(...[40, 200].map((y) => bar('div', 'jsx-controls', y))),
   ];
-  const at = (y) => [surface(), bar('inside', '', 200), bar('inside', '', y)];
+  const at = (y) => [
+    surface(),
+    ['inside', '', undefined, [200, y].map((one) => bar('inside', '', one))],
+  ];
   assert.deepEqual(compare([page(...shown)], [page(...at(40))]), {
     said: [],
     count: 1,

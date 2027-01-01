@@ -3,25 +3,11 @@ namespace script.machine
 
 /// `o[key] = value`, which has to work.
 pub fn Machine.put(mut m: Machine, o: Handle, key: u32, value: Value) -> () needs { World } fails { Thrown } {
-    if !m.write(o, key, value, .Object(o))? { fail m.cannot_write(o, key, .Object(o)) }
+    if !m.write(o, key, value, .Object(o))? { fail m.refused() }
 }
 fn Machine.put_element(mut m: Machine, o: Handle, i: f64, value: Value) -> () needs { World } fails { Thrown } {
     let key = if i < NAMES.to_f64() { i.to_u32() } else { m.key_of_index(i) }
     m.put(o, key, value)?
-}
-/// Why an assignment didn't work, where the search for the property started at `o`.
-fn Machine.cannot_write(mut m: Machine, o: Handle, key: u32, receiver: Value) -> Thrown {
-    let at: Value = .Object(o)
-    while at is .Object(h) {
-        if m.kind_of(h) == .Proxy { return m.type_error("proxy: cannot set property") }
-        if m.own_plain(h, key) is .Some(found) {
-            if found.flags & ACCESSOR != 0 { return m.type_error("no setter for property") }
-            if found.flags & WRITABLE == 0 { return m.type_error("${m.quoted(key)} is read-only") }
-            break
-        }
-        at = m.proto_plain(h)
-    }
-    m.type_error(if receiver is .Object { "object is not extensible" } else { "not an object" })
 }
 
 /// `o[key] = value`, where `receiver` is the object that gets the property. Answers whether that is allowed.
@@ -43,16 +29,17 @@ pub fn Machine.write(
                 return true
             }
             .List if key == LENGTH => {
-                if !is_receiver { break }
-                return m.write_length(at, value)?
+                if is_receiver { return m.write_length(at, value)? }
+                if m.objects[id].locks & FIXED_LENGTH != 0 { return m.refuse_change(key) }
+                break
             }
             .List | .Arguments if is_element(key) && key.to_u64() < m.objects[id].items.len() => {
-                if m.objects[id].locks & FROZEN_ITEMS != 0 { return false }
+                if m.objects[id].locks & FROZEN_ITEMS != 0 { return m.refuse_change(key) }
                 if !is_receiver { break }
                 m.objects[id].items[key.to_u64()] = value
                 return true
             }
-            .Text => if !is_missing(m.special(at, key)) { return false }
+            .Text => if !is_missing(m.special(at, key)) { return m.refuse_change(key) }
             _ => {}
         }
         let slot = m.slot_of(at, key)
@@ -60,11 +47,11 @@ pub fn Machine.write(
             let flags = m.slot_flags(at, slot)
             if flags & ACCESSOR != 0 {
                 let set = m.pair_of(m.objects[id].slots[slot.to_u64()]).1
-                if set is .Undefined { return false }
+                if set is .Undefined { return m.refuse("no setter for property") }
                 let _ = m.call(set, receiver, [value])?
                 return true
             }
-            if flags & WRITABLE == 0 { return false }
+            if flags & WRITABLE == 0 { return m.refuse_change(key) }
             if !is_receiver { break }
             if m.objects[id].locks & WATCHED != 0 { m.epoch += 1 }
             m.objects[id].slots[slot.to_u64()] = value
@@ -75,20 +62,21 @@ pub fn Machine.write(
         m.fuel -= 1
         at = next
     }
-    let .Object(r) = receiver else { return false }
+    let .Object(r) = receiver else { return m.refuse("not an object") }
     // Through another object nobody can change a closed one, not even the properties that it has.
-    if m.objects[r.id.to_u64()].locks & CLOSED != 0 { return false }
+    if m.objects[r.id.to_u64()].locks & CLOSED != 0 { return m.refuse("object is not extensible") }
     if is_new || m.kind_of(r) != .Proxy && m.own_plain(r, key) is .None { return m.append(r, key, value) }
     let .Some(there) = m.own(r, key)? else { return m.define(r, key, data_property(value, OPEN))? }
-    if there.flags & ACCESSOR != 0 || there.flags & WRITABLE == 0 { return false }
+    if there.flags & ACCESSOR != 0 { return m.refuse("setter is forbidden") }
+    if there.flags & WRITABLE == 0 { return m.refuse_change(key) }
     m.define(r, key, Property { value, said: SAYS_VALUE })?
 }
 /// Adds a property that an object doesn't have yet, unless the object is closed.
 priv fn Machine.append(mut m: Machine, o: Handle, key: u32, value: Value) -> bool {
     let locks = m.objects[o.id.to_u64()].locks
-    if m.ends_search(o, key) { return false }
+    if m.ends_search(o, key) { return m.refuse("cannot create numeric index in typed array") }
     if locks & FIXED_LENGTH != 0 && m.kind_of(o) == .List && m.index_of_key(key) >= m.list_length(o).to_f64() {
-        return false
+        return m.refuse_change(LENGTH)
     }
     if m.kind_of(o) is .List | .Arguments { m.add(o, key, value, OPEN) } else { m.add_slot(o, key, value, OPEN) }
     true
@@ -168,7 +156,7 @@ fn Machine.scatter(mut m: Machine, o: Handle, from: u64) -> () {
 /// `list.length = value`. Answers whether that is allowed.
 priv fn Machine.write_length(mut m: Machine, o: Handle, value: Value) -> bool needs { World } fails { Thrown } {
     let n = m.length_from(value)?
-    if m.objects[o.id.to_u64()].locks & FIXED_LENGTH != 0 { return false }
+    if m.objects[o.id.to_u64()].locks & FIXED_LENGTH != 0 { return m.refuse_change(LENGTH) }
     m.set_length(o, n)
 }
 /// A number that a list can have as its length.
@@ -183,7 +171,9 @@ fn Machine.set_length(mut m: Machine, o: Handle, length: f64) -> bool {
     let id = o.id.to_u64()
     let count = m.objects[id].items.len().to_f64()
     if length < count {
-        if m.objects[id].locks & SEALED_ITEMS != 0 { return length == m.list_length(o).to_f64() }
+        if m.objects[id].locks & SEALED_ITEMS != 0 {
+            return length == m.list_length(o).to_f64() || m.refuse("not configurable")
+        }
         m.objects[id].items.truncate(length.to_u64())
     }
     let old = count + m.objects[id].at.to_f64()
@@ -202,5 +192,5 @@ fn Machine.set_length(mut m: Machine, o: Handle, length: f64) -> bool {
         }
     }
     m.objects[id].at = (end - m.objects[id].items.len().to_f64()).to_u32()
-    end == length
+    end == length || m.refuse("not configurable")
 }

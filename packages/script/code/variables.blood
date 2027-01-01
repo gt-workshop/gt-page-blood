@@ -21,8 +21,7 @@ priv fn place_of(k: Maker, variable: u32) -> Place {
 priv fn register_of(k: Maker, variable: u32) -> u32 {
     let v = k.plan.variables[variable.to_u64()]
     if v.function == k.function { return v.register }
-    let captures = k.plan.functions[k.function.to_u64()].captures
-    FIRST + k.code.params + (captures.find_index({ c => c == variable }) ?? 0).to_u32()
+    FIRST + k.code.params + k.plan.functions[k.function.to_u64()].captures.find(variable)
 }
 /// The variable that a name means, or [[NONE]] for a global one.
 priv fn variable_of(k: Maker, node: u64) -> u32 {
@@ -72,10 +71,8 @@ priv fn write_variable(mut k: Maker, variable: u32, value: u32) -> () {
     let is_checked = k.plan.variables[variable.to_u64()].is_checked
     let binding = k.plan.variables[variable.to_u64()].binding
     if binding is .Const | .Own | .Private {
-        if binding == .Const && is_checked {
-            let unused = take(mut k)
-            read_variable(mut k, variable, unused)
-        }
+        // Only at the top of a program it matters whether the constant has a value yet.
+        if binding == .Const && is_checked && is_fixed(k.plan, variable) { read_variable(mut k, variable, take(mut k)) }
         if binding != .Own || k.code.is_strict { put(mut k, .ReadOnly, 0, 0, key) }
         return
     }
@@ -103,8 +100,13 @@ priv fn key_of(mut k: Maker, t: script.syntax.Tree, node: u64) -> u32 { key_of_n
 
 /// Whether the current function assigns to a variable between two places of the text.
 priv fn is_written(k: Maker, variable: u32, from: u64, to: u64) -> bool {
-    for at in k.plan.variables[variable.to_u64()].writes { if at >= from && at < to { return true } }
-    false
+    let v = variable.to_u64()
+    let (low, high): (u64, u64) = (0, k.plan.variables[v].writes.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if k.plan.variables[v].writes[middle] < from { low = middle + 1 } else { high = middle }
+    }
+    low < k.plan.variables[v].writes.len() && k.plan.variables[v].writes[low] < to
 }
 
 // Scopes.
@@ -128,7 +130,8 @@ priv fn start_scope(mut k: Maker, scope: u64) -> () {
         let id = v.to_u64()
         let binding = k.plan.variables[id].binding
         let register = k.plan.variables[id].register
-        if is_special(binding) || register == NONE || binding is .Own || is_in_place(k, binding, register) { continue }
+        if is_special(binding) || register == NONE || binding is .Own | .Given { continue }
+        if is_in_place(k, binding, register) { continue }
         let is_checked = k.plan.variables[id].is_checked
         if k.plan.variables[id].has_box() {
             put(mut k, .NewBox, register, if is_checked { 1 } else { 0 }, 0)
@@ -160,7 +163,7 @@ priv fn start_functions(mut k: Maker, t: script.syntax.Tree, scope: u64) -> () {
         if value == NONE { value = take(mut k) }
         function_to(mut k, t, node, value)
         if variable != NONE { start_variable(mut k, variable, value) }
-            else { put(mut k, .DeclareGlobal, 1, value, key_of(mut k, t, name)) }
+            else { declare_global(mut k, value, key_of(mut k, t, name)) }
         k.next = mark
     }
 }

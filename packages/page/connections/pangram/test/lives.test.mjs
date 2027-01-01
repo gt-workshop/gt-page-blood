@@ -22,7 +22,10 @@ import { Chance, Servers } from './world.mjs';
 /** With TIMES there are more of them. */
 const LIVES = 20 * Number(process.env.TIMES ?? 1);
 const STEPS = 60;
-/** What has to come up in them, and how often at least. It's more than ten times as often. */
+/**
+ * What has to come up in them, and how often at least. Mostly it's more than ten times as often. When something is too rare by
+ * chance, there are more lives.
+ */
 const LEAST = {
   'the window Connect Pangram': 5,
   'the window Pangram Settings': 5,
@@ -31,6 +34,7 @@ const LEAST = {
   'a list of passages': 1,
 };
 const LEAST_PROBLEMS = 4;
+const MOST_LIVES = 5 * LIVES;
 
 test('the same happens in both', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'pangram-'));
@@ -39,7 +43,13 @@ test('the same happens in both', async (t) => {
   const trouble = troubleIn(t);
   const seen = new Map();
   const count = (what) => seen.set(what, (seen.get(what) ?? 0) + 1);
-  for (let i = 0; i < LIVES; i++) {
+  const problems = () =>
+    [...seen.keys()].filter((what) => what.startsWith('“')).length;
+  const isComplete = () =>
+    problems() >= LEAST_PROBLEMS &&
+    Object.entries(LEAST).every(([what, least]) => seen.get(what) >= least);
+  let i = 0;
+  for (; i < LIVES || (i < MOST_LIVES && !isComplete()); i++) {
     const own = i ? ((seed + i * 7919) % 2147483646) + 1 : seed;
     startFrom(own);
     clock.clear();
@@ -54,13 +64,10 @@ test('the same happens in both', async (t) => {
       throw problem;
     }
   }
-  const problems = [...seen.keys()].filter((what) => what.startsWith('“'));
   const often = Object.keys(LEAST).map((what) => `${what}: ${seen.get(what)}`);
-  t.diagnostic(`${LIVES} lives with ${LIVES * STEPS} steps`);
-  t.diagnostic([...often, `problems: ${problems.length}`].join(', '));
-  for (const [what, least] of Object.entries(LEAST))
-    assert.ok(seen.get(what) >= least, what);
-  assert.ok(problems.length >= LEAST_PROBLEMS, problems.join());
+  t.diagnostic(`${i} lives with ${i * STEPS} steps`);
+  t.diagnostic([...often, `problems: ${problems()}`].join(', '));
+  assert.ok(isComplete(), 'everything has come up');
 });
 
 async function begin(t, clock, directory, saw) {

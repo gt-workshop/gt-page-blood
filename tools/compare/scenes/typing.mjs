@@ -423,6 +423,19 @@ export const scenes = [
     },
   },
   {
+    // The size in the toolbar is that of the letters at the caret, which are smaller in code.
+    name: 'an input method writes in code',
+    stored: { documents: text() },
+    async play({ clickText, click, compose, capture }) {
+      await clickText('mill.', { side: 'end' });
+      await click('button', /^Inline code/);
+      await compose('n', 'ni', '你');
+      await capture('the first word');
+      await compose('h', 'hao', '好');
+      await capture('the next one');
+    },
+  },
+  {
     name: 'Greek and Russian words in an English text',
     stored: { documents: text() },
     async play({ clickText, type, press, capture }) {
