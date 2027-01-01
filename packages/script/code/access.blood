@@ -85,13 +85,14 @@ priv fn member_of(
         let name = evaluate(mut k, t, property)
         k.next = mark
         let target = place_for(mut k, i, want)
-        put(mut k, .GetPrivate, target, object, name)
+        get_private(mut k, property, target, object, name)
         return target
     }
     let (step, key) = member_key(mut k, t, property, computed)
     k.next = mark
     let target = place_for(mut k, i, want)
-    put(mut k, if step == .GetName && key == script.machine.LENGTH { .GetLength } else { step }, target, object, key)
+    let is_length = step == .GetName && key == script.machine.LENGTH
+    put_all(mut k, if is_length { .GetLength } else { step }, target, object, key, if computed { 1 } else { 0 })
     target
 }
 /// The same when it is called next.
@@ -104,14 +105,27 @@ priv fn method_of(
         // The object moves out of the way first, for it may be where the function goes.
         put(mut k, .Move, row + 1, object, 0)
         let name = evaluate(mut k, t, property)
-        put(mut k, .GetPrivate, row, row + 1, name)
+        get_private(mut k, property, row, row + 1, name)
         return row
     }
     let (step, key) = member_key(mut k, t, property, computed)
     k.next = mark
     let row = row_for(mut k, i, want)
-    put(mut k, if step == .GetName { .GetMethod } else { .GetItemMethod }, row, object, key)
+    let does: Op = if step == .GetName { .GetMethod } else { .GetItemMethod }
+    put_all(mut k, does, row, object, key, if computed { 1 } else { 0 })
     row
+}
+/// Reads a private member, which a setter alone refuses. `property` is the node of its name, and `name` has its value.
+priv fn get_private(mut k: Maker, property: u64, target: u32, object: u32, name: u32) -> () {
+    let Variable { key, member, .. } = k.plan.variables[variable_of(k, property).to_u64()]
+    if member == .Setter { return put(mut k, .ReadOnly, 0, 0, key) }
+    put_all(mut k, .GetPrivate, target, object, name, if member == .Field { 0 } else { 1 })
+}
+/// Changes one, when it is a field or has a setter.
+priv fn set_private(mut k: Maker, property: u64, object: u32, name: u32, value: u32) -> () {
+    let Variable { key, member, .. } = k.plan.variables[variable_of(k, property).to_u64()]
+    if member is .Method | .Getter { return put(mut k, .ReadOnly, 0, 0, key) }
+    put_all(mut k, .SetPrivate, object, value, name, if member == .Field { 0 } else { 1 })
 }
 /// How to read a property, and its key: a name for [[Op.GetName]], and a register or constant for [[Op.GetItem]].
 priv fn member_key(mut k: Maker, t: script.syntax.Tree, property: u64, computed: bool) -> (Op, u32) {
@@ -139,7 +153,8 @@ priv fn call(
         k.at = t.start(node)
         k.next = mark
         let target = place_for(mut k, i, want)
-        put_all(mut k, .CallList, row, list, target, function)
+        if k.plan.evals.contains(node) { call_eval(mut k, node, .CallEvalList, row, list, target, function) }
+            else { put_all(mut k, .CallList, row, list, target, function) }
         return target
     }
     for a in arguments { evaluate_to(mut k, t, a, take(mut k)) }
@@ -147,11 +162,13 @@ priv fn call(
     k.at = t.start(node)
     k.next = mark
     let target = place_for(mut k, i, want)
-    if k.plan.evals.contains(node) {
-        if row != function { put(mut k, .Move, row, function, 0) }
-        put_all(mut k, .CallEval, row, count, target, add_literal(mut k, .Scope(around_eval(k, node))))
-    } else { put_all(mut k, if is_method { .CallMethod } else { .Call }, row, count, target, function) }
+    if k.plan.evals.contains(node) { call_eval(mut k, node, .CallEval, row, count, target, function) }
+        else { put_all(mut k, if is_method { .CallMethod } else { .Call }, row, count, target, function) }
     target
+}
+priv fn call_eval(mut k: Maker, node: u64, step: Op, row: u32, arguments: u32, target: u32, function: u32) -> () {
+    if row != function { put(mut k, .Move, row, function, 0) }
+    put_all(mut k, step, row, arguments, target, add_literal(mut k, .Scope(around_eval(k, node))))
 }
 priv fn has_spread(t: script.syntax.Tree, arguments: Vec<u64>) -> bool {
     for a in arguments { if t.nodes[a] is .Spread { return true } }
@@ -165,7 +182,9 @@ priv fn around_eval(k: Maker, node: u64) -> EvalScope {
         for v in k.plan.scopes[scope].variables {
             let variable = k.plan.variables[v.to_u64()]
             if is_global(k.plan, v) || is_fixed(k.plan, v) || variable.key == NONE { continue }
-            variables.push(Visible { key: variable.key, binding: variable.binding, register: register_of(k, v) })
+            variables.push(Visible {
+                key: variable.key, binding: variable.binding, member: variable.member, register: register_of(k, v)
+            })
         }
         if scope == 0 { break }
         scope = k.plan.scopes[scope].parent.to_u64()
@@ -248,9 +267,16 @@ priv fn super_member(mut k: Maker, t: script.syntax.Tree, node: u64, target: u32
     let mark = k.next
     let object = special(mut k, .This)
     if is_method { put(mut k, .Move, target + 1, object, 0) }
+    let base = super_base(mut k)
     let key = super_key(mut k, t, property, computed)
-    put_all(mut k, .GetSuper, target, object, key, special(mut k, .Active))
+    put_all(mut k, .GetSuper, target, object, key, base)
     k.next = mark
+    target
+}
+/// Where `super.name` starts, which is found out before the key.
+priv fn super_base(mut k: Maker) -> u32 {
+    let target = take(mut k)
+    put(mut k, .SuperBase, target, special(mut k, .Active), 0)
     target
 }
 priv fn super_key(mut k: Maker, t: script.syntax.Tree, property: u64, computed: bool) -> u32 {
@@ -317,7 +343,8 @@ priv fn delete_to(mut k: Maker, t: script.syntax.Tree, node: u64, target: u32) -
             set_label(mut k, end)
             k.nothing = around
         }
-        .Name => load(mut k, target, bool_constant(k, variable_of(k, node) == NONE))
+        .Name if variable_of(k, node) == NONE => put(mut k, .DeleteGlobal, target, 0, key_of(mut k, t, node))
+        .Name => load(mut k, target, bool_constant(k, false))
         _ => {
             effect(mut k, t, node)
             load(mut k, target, bool_constant(k, true))
