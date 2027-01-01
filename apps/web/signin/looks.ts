@@ -96,12 +96,13 @@ function google(scene: string) {
     initTokenClient: ({ callback, error_callback }: Said) => ({
       requestAccessToken() {
         const problem: Record<string, string> = {
-          c: 'popup_failed_to_open',
+          // A browser only opens another window after a click.
+          c: navigator.userActivation.isActive ? '' : 'popup_failed_to_open',
           e: 'popup_closed',
           f: 'unknown',
         };
-        if (scene === 'd' || scene === '0') callback!(session());
-        else if (problem[scene]) error_callback!({ type: problem[scene] });
+        if (problem[scene]) error_callback!({ type: problem[scene] });
+        else if (scene !== 'b') callback!(session());
       },
     }),
     hasGrantedAllScopes: () => true,
@@ -168,6 +169,8 @@ async function answer(route: Route, version: Version) {
   } else if (pathname === '/google/finish') {
     const status = lost.has(request.frame()) ? 410 : 200;
     await route.fulfill({ status, json: {} });
+  } else if (pathname === '/return') {
+    await route.fulfill({ status: 204 });
   } else if (pathname.startsWith('/end/')) {
     const [account, end] = pathname.split('/').slice(2);
     await route.fulfill({
@@ -181,7 +184,8 @@ async function answer(route: Route, version: Version) {
     });
 }
 
-async function stage(context: BrowserContext, isOurs: boolean) {
+/** Plays the app for a browser, with our files or those of the original. */
+export async function stage(context: BrowserContext, isOurs: boolean) {
   const version = versions.get(isOurs) ?? (isOurs ? ours() : theirs());
   versions.set(isOurs, version);
   await version;
