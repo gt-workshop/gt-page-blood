@@ -58,7 +58,9 @@ pub fn main() -> () needs { std.sys.Stdio } fails { std.sys.IoError, std.Malform
     ${['twins.Lines', layers].flat().reduceRight((inner, own) => `provide { ${own} } { ${inner} }`, 'play(mut r, steps, asked[2])')}
 }
 `;
-const inNode = (space) => `Object.assign(globalThis, { IS_APP: true });
+const inNode = (
+  space
+) => `Object.assign(globalThis, { IS_APP: process.argv[2] !== 'website' });
 const { main } = await import('./fast/${folder(space)}.js');
 const { stdio } = await import('./fast/blood-runtime.js');
 await main(stdio);
@@ -72,7 +74,9 @@ await main(stdio);
  * It does as many steps as it is told and chooses what to do with `r`. `twins.Out.step(..)` says what comes next, and
  * `twins.Out.say("state", "$state")` what has to be the same after it. `twins.Out.say("problem", ..)` is for what must
  * never be so. Gives a function that plays both builds with the same seed. It fails at the first difference, and at the
- * first problem. When lines are different on purpose, its `alike` takes one and gives what has to be the same.
+ * first problem. When lines are different on purpose, its `alike` takes one and gives what has to be the same. Natively
+ * everything is the app, which can do more than a website. With `isWebsite` the JavaScript plays alone, as a website, and
+ * only a problem counts. Gives all that was said.
  *
  * - `uses`: our packages that the file needs, besides its own.
  * - `layers`: what to provide for `play`, such as `page.Desk`. It may use `seed`. In a list, each can need the ones
@@ -129,23 +133,31 @@ export function twins(source, uses = [], { layers, tests = [], shown } = {}) {
   // Whoever plays hears of a failure.
   builds.catch(() => {});
 
-  return async ({ seed, steps, given = '', seconds = 300, alike }) => {
+  return async ({
+    seed,
+    steps,
+    given = '',
+    seconds = 300,
+    alike,
+    isWebsite = false,
+  }) => {
     await builds;
     const place = mkdtempSync(join(dir, 'run-'));
     const asked = join(place, 'asked.txt');
     writeFileSync(asked, `${seed} ${steps} ${given}`);
     const run = (command, args, name) =>
       hear(command, args, { asked, to: join(place, name), seconds });
-    const [native, js] = await Promise.all([
-      run(join(dir, 'program'), [], 'native.txt'),
-      run(process.execPath, [join(dir, 'run.mjs')], 'javascript.txt'),
+    const program = [join(dir, 'run.mjs'), isWebsite ? 'website' : 'app'];
+    const [js, native] = await Promise.all([
+      run(process.execPath, program, 'javascript.txt'),
+      isWebsite ? undefined : run(join(dir, 'program'), [], 'native.txt'),
     ]);
     if (process.env.KEEP)
       cpSync(place, process.env.KEEP, { recursive: true, force: true });
     const problem = compare(native, js, alike);
     if (problem)
       assert.fail(`With the seed ${seed} and ${steps} steps, ${problem}`);
-    return native.text;
+    return (native ?? js).text;
   };
 
   /** Lets a package of ours be built with its tests and with what these may do and use. */
@@ -220,16 +232,17 @@ async function hear(command, args, { asked, to, seconds }) {
   return { text: readFileSync(to, 'utf8'), why };
 }
 
-/** Says where two runs part, or nothing when they say the same to their end. */
+/** Says where two runs part, or nothing when they say the same to their end. Without a native one, only problems count. */
 function compare(native, js, alike = (line) => line) {
   const both = [
     ['the native program', native],
     ['JavaScript', js],
   ];
-  const stops = both.flatMap(([who, { why }]) =>
-    why ? [`${who} ${why}`] : []
+  const stops = both.flatMap(([who, run]) =>
+    run?.why ? [`${who} ${run.why}`] : []
   );
-  const [a, b] = [native.text.split('\n'), js.text.split('\n')];
+  const b = js.text.split('\n');
+  const a = native?.text.split('\n') ?? b;
   const same = (line = '') => alike(withoutPlaces(line));
   const isProblem = (line) => line.startsWith('problem ');
   const at = a.findIndex(

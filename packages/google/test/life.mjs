@@ -2,7 +2,6 @@
 // a Google Drive of its own that is the same, and after everything that happens both have to show the same.
 import assert from 'node:assert/strict';
 import { Chance } from '../../doc/test/random.mjs';
-import { isBehind } from './behind.mjs';
 import { document } from './browser.mjs';
 import { Drive } from './drive.mjs';
 import { Time } from './world.mjs';
@@ -85,9 +84,7 @@ export async function live(
   const check = async () => {
     // Parts of GT Page are drawn again all the time. Until then the original can show what isn't so any more.
     original.shown.draw();
-    original.forgetPosted();
     await time.settle();
-    if (isBehind(original.google.session)) return count('behind');
     const [wanted, found] = [original, our].map((desk) => state(desk));
     try {
       assert.deepEqual(found, wanted);

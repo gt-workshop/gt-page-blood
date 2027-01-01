@@ -88,23 +88,16 @@ static Face *keep(Face *face, FcPattern *found, bool has_weight) {
   return face->others = other;
 }
 
-// The font that shows a character: the first that has it, or its bold or slanted sibling if there is one.
+// The first font that has a character. Chrome makes it bold or slanted itself, even if the system has such a font. Versions
+// after 159 will look for that one first.
 static Face *substitute_for(Face *face, uint32_t c) {
   FcPattern *found = first_with(c, false);
-  if (!found) return NULL;
-  bool has_weight = number(found, FC_WEIGHT, FC_WEIGHT_REGULAR) >= FC_WEIGHT_BOLD;
-  bool wants_weight = face->weight >= BOLD && !has_weight, wants_slant = face->is_italic && !is_slanted(found);
-  if (!wants_weight && !wants_slant) return keep(face, found, has_weight);
-  FcPattern *sibling = styled(words(found, FC_FAMILY), face);
-  bool fits = sibling && !strcmp(words(sibling, FC_FAMILY), words(found, FC_FAMILY)) && (!wants_weight || is_bold(sibling))
-    && (!wants_slant || is_slanted(sibling)) && has_character(sibling, c) && is_usable(sibling);
-  Face *other = fits ? keep(face, sibling, is_bold(sibling)) : keep(face, found, has_weight);
-  if (sibling) FcPatternDestroy(sibling);
-  return other;
+  return found ? keep(face, found, number(found, FC_WEIGHT, FC_WEIGHT_REGULAR) >= FC_WEIGHT_BOLD) : NULL;
 }
 
-// The last font of all: Times New Roman or one with the same widths, and otherwise the usual one without serifs.
-static Face *last_for(Face *face) {
+// The font of pages that don't ask for one: Times New Roman or one with the same widths, and otherwise the usual one without
+// serifs.
+static Face *standard_for(Face *face) {
   static const char *const times[] = { "Times New Roman", "Tinos", "Liberation Serif" };
   FcPattern *found = styled(times[0], face);
   bool is_times = false;
@@ -119,11 +112,11 @@ static Face *last_for(Face *face) {
 }
 
 // The font that shows a character which the face doesn't have, or 0 when nothing on this computer has it. `kind` is 1 for a
-// Chinese character, 2 for an emoji that is shown as text, 3 for one in color, and 4 for the last font of all.
+// Chinese character, 2 for an emoji that is shown as text, 3 for one in color, and 4 for the font of pages that ask for none.
 uint64_t lines_other(uint64_t handle, uint32_t c, uint32_t kind) {
   Face *face = (Face *)(uintptr_t)handle;
   if (!face || !FcInit()) return 0;
-  if (kind == 4) return (uint64_t)(uintptr_t)last_for(face);
+  if (kind == 4) return (uint64_t)(uintptr_t)standard_for(face);
   if (kind != 3) return (uint64_t)(uintptr_t)substitute_for(face, c);
   // Chrome looks for the font of a whole family, and takes that for every emoji.
   FcPattern *found = first_with(0x1f46a, true);

@@ -1,0 +1,112 @@
+/// How high the notes are, for a window that draws only some of them. Most say what their check always says, so one that
+/// isn't drawn is as high as another one that is.
+namespace page.editor.notes
+
+pub struct Heights {
+    /// The heights of all notes, from the top.
+    pub all: Vec<f64> = []
+    /// The numbers of some notes that have to be drawn so that the heights of those like them are known too.
+    pub unknown: Vec<u64> = []
+    /// What the notes show for which all of this was found out.
+    priv facts: Option<Facts> = .None
+    /// How high the notes were that have been drawn: by their check, or by what they say when that is something else.
+    priv drawn: Map<str, f64> = Map.new()
+    priv width: f64 = 0.0
+}
+
+pub fn Heights.new() -> Heights { .{} }
+
+/// Takes in what the notes show now. Says whether their heights were found out again.
+pub fn Heights.follow(mut h: Heights, s: page.State) -> bool {
+    let facts: view Facts = s.editor.notes.column.facts
+    if h.facts is .Some(was) && was == facts { return false }
+    h.find(s, facts.to_owned())
+    true
+}
+/// Takes in how wide the notes are, on which all heights depend.
+pub fn Heights.set_width(mut h: Heights, s: page.State, width: f64) {
+    if h.width == width { return }
+    h.width = width
+    h.drawn.clear()
+    h.find(s, s.editor.notes.column.facts.clone())
+}
+
+/// Takes in how high the notes are that were drawn. Says whether one of them is higher or lower than it seemed.
+pub fn Heights.learn(mut h: Heights, s: page.State, now: Vec<f64>) -> bool {
+    let numbers = drawn(s)
+    // Other ones will be drawn right away.
+    if numbers.len() != now.len() { return false }
+    let (is_other, is_first) = (false, false)
+    for i in 0..now.len() {
+        let at = numbers[i]
+        if at >= h.all.len() { return false }
+        let is_unknown = h.unknown.contains(at)
+        if h.all[at] == now[i] && !is_unknown { continue }
+        h.all[at] = now[i]
+        h.keep(s, at, now[i])
+        is_other = true
+        is_first = is_first || is_unknown
+    }
+    if is_first { h.find(s, h.facts.take() ?? .{}) }
+    is_other
+}
+priv fn Heights.keep(mut h: Heights, s: page.State, at: u64, height: f64) {
+    let .Some(facts) = h.facts else { return }
+    let .Some(report) = s.editor.writing.checks.report else { return }
+    let item = items(s).get_cloned(at) ?? return
+    let text = own_text(s, facts, report.findings, item) ?? (if item is .Finding(i) { report.findings[i].check.clone() } else { "" })
+    let _ = h.drawn.put(text, height)
+}
+
+/// Finds out how high each note is, as far as anybody can know.
+priv fn Heights.find(mut h: Heights, s: page.State, move facts: Facts) {
+    h.all.clear()
+    h.unknown.clear()
+    if s.editor.writing.checks.report is .Some(report) {
+        let seen: Vec<str> = []
+        let items = items(s)
+        for at in 0..items.len() {
+            if own_text(s, facts, report.findings, items[at]) is .Some(text) {
+                h.all.push(h.drawn.lookup(text) ?? h.guess(text.len()))
+                continue
+            }
+            let .Finding(i) = items[at] else { continue }
+            let check: view str = report.findings[i].check
+            if h.drawn.lookup(check) is .Some(height) {
+                h.all.push(height)
+                continue
+            }
+            h.all.push(h.guess(0))
+            if !seen.contains(check) {
+                seen.push(check.to_owned())
+                h.unknown.push(at)
+            }
+        }
+    }
+    h.facts = .Some(move facts)
+}
+/// What a note says, unless that is what its check always says.
+priv fn own_text(s: page.State, facts: Facts, findings: Vec<grading.Finding>, item: Item) -> Option<str> {
+    let i = match item {
+        .Finding(i) => i
+        .Checking(passage) => return .Some(if passage is .Some(k) { "\n${facts.starts[k]}" } else { "\n" })
+    }
+    let f: view grading.Finding = findings[i]
+    let fix = if s.chatgpt is .Some(own) { text_of(own.card(f.id), facts.stale) } else { "" }
+    if f.advice is .None && fix.is_empty() { return .None }
+    .Some("${f.check}\n${f.advice ?? ""}\n$fix")
+}
+/// What the card of a fix says. One with a suggestion is gone until the next grade.
+priv fn text_of(card: Option<chatgpt.Card>, stale: Stale) -> str {
+    match card {
+        .None | .Some(.Nothing) => ""
+        .Some(.Fix { draft, .. }) => if stale is .Nothing { "${draft.original ?? ""}\n${draft.replacement}" } else { "" }
+        .Some(other) => "$other"
+    }
+}
+/// About how high a note is with so many bytes of its own. It has a line for its name, and then two with what its check
+/// advises, or as many as it takes.
+priv fn Heights.guess(h: Heights, bytes: u64) -> f64 {
+    let lines = std.f64.ceil(bytes.to_f64() * 6.2 / std.num.max(h.width - 28.0, 100.0))
+    44.0 + 18.2 * std.num.max(lines, 2.0)
+}

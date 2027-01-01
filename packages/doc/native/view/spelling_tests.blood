@@ -51,26 +51,11 @@ priv fn Author.text(a: Author) -> str {
     }
     "$out${p.pool.text_between(p.shown.doc, from, p.pool.content(p.shown.doc).size(), gaps)}"
 }
-/// From where to where there are dots below words, and how far down.
+/// Which letters have a line below them, and where the line is. Each letter is 8 wide.
 priv fn Author.lines(a: Author) -> str {
-    let out: Vec<str> = []
-    let open: Option<paint.Rect> = .None
-    for m in a.program.screen.canvas.marks {
-        let .Fill(f) = m else { continue }
-        if f.color.a == 1.0 || f.color.r != 1.0 { continue }
-        if open is .Some(r) {
-            if r.y == f.at.y && f.at.x - r.right() < 4.0 {
-                open = .Some(paint.between(r.x, r.y, f.at.right(), r.bottom()))
-                continue
-            }
-            out.push(shown(r))
-        }
-        open = .Some(f.at)
-    }
-    if open is .Some(r) { out.push(shown(r)) }
-    std.text.join(out, " ")
+    let all = ["${(r.x / 8.0).to_u64()}-${std.f64.ceil(r.right() / 8.0).to_u64()}:${r.y.to_u64()}" for r in spelling.underlined(a.program.screen.canvas)]
+    std.text.join(all, " ")
 }
-priv fn shown(r: paint.Rect) -> str { "${r.x.round()}-${r.right().round()}:${r.y.round()}" }
 
 test "what somebody writes is looked at, and a wrong word gets a line until it is corrected" {
     provide {
@@ -83,8 +68,7 @@ test "what somebody writes is looked at, and a wrong word gets a line until it i
             a.types(" ")
             assert a.text() == "A [wrods] |two"
             a.step()
-            // Each letter is 8 wide.
-            assert a.lines() == "16.0-56.0:15.0"
+            assert a.lines() == "2-7:15"
             act(mut a.program.desk.state) { mut v, mut _p => v.shown.select(.Text { anchor: 2, head: 8 }) }
             assert a.program.desk.state.view.wrong_word(a.program.desk.state.pool) == .Some("wrods")
             act(mut a.program.desk.state) { mut v, mut p => v.correct(mut p, "words") }
@@ -103,7 +87,7 @@ test "lines go with their words, and are only where the words can be seen" {
         with_author("|a|b|c|d|e|f|g|h|i|j|k|l|m|n|o|p|q|r|s|t") { mut a =>
             a.types("wrods and wrods ")
             a.step()
-            assert a.lines() == "0.0-40.0:15.0 80.0-120.0:15.0"
+            assert a.lines() == "0-5:15 10-15:15"
             // The first paragraph goes to the end, which is below the window.
             act(mut a.program.desk.state) { mut v, mut p =>
                 let tr = v.shown.tr()
@@ -119,20 +103,28 @@ test "lines go with their words, and are only where the words can be seen" {
     }
 }
 
-/// What is selected after a press for the system's menu, in a text where `wrods` is wrong. Every letter is 10 wide.
-priv fn selected_for_menu(selection: str, x: f64) -> str {
-    let w = writer("The wrods is", selection)
-    let (before, page) = (w.shown(), Even { doc: w.state.doc })
-    let at = Pointer { x, y: 5.0, held: view.Held { shift: true } }
+/// What is selected after presses for the system's menu, in a text where `wrods` is wrong. Every letter is 10 wide.
+priv fn selected_for_menu(selection: str, xs: [f64]) -> str {
+    let w = writer("The wrods is|on", selection)
     let wrong = spelling.Marks { all: [spelling.Part { from: 5, to: 10 }] }
-    if move w.hands.push_own_menu(mut page, w.pool, before, at, wrong) is .Edit(tr) { w.state.apply(mut w.pool, mut tr, 0) }
+    for x in xs {
+        let (before, page) = (w.shown(), Even { doc: w.state.doc })
+        let at = Pointer { x, y: 5.0, held: view.Held { shift: true } }
+        if move w.hands.push_own_menu(mut page, w.pool, before, at, wrong) is .Edit(tr) { w.state.apply(mut w.pool, mut tr, 0) }
+        w.hands.follow(w.pool, before, w.shown())
+    }
     w.selected()
 }
 test "a press for the system's menu takes the wrong word at the cursor, or moves the end of what is selected" {
-    for (selection, x) in [("7", 60.0f64), ("5", 40.0), ("10", 90.0)] { assert selected_for_menu(selection, x) == "5-10" }
-    assert selected_for_menu("2", 10.0) == "2"
-    assert selected_for_menu("1", 60.0) == "1-7"
-    assert selected_for_menu("5", 90.0) == "5-10"
-    assert selected_for_menu("5-10", 60.0) == "10-7"
-    assert selected_for_menu("5-10", 110.0) == "5-12"
+    for (selection, x) in [("7", 60.0f64), ("5", 40.0), ("10", 90.0)] { assert selected_for_menu(selection, [x]) == "5-10" }
+    assert selected_for_menu("2", [10.0]) == "2"
+    assert selected_for_menu("1", [60.0]) == "1-7"
+    assert selected_for_menu("5", [90.0]) == "5-10"
+    assert selected_for_menu("5-10", [60.0]) == "10-7"
+    assert selected_for_menu("5-10", [110.0]) == "5-12"
+}
+test "after such a press has selected a word, the next one goes on word by word" {
+    let cases = [(60.0f64, "10-5"), (70.0, "5-10"), (40.0, "10-5"), (90.0, "5-11"), (110.0, "5-13"), (20.0, "10-1"), (120.0, "5-15")]
+    for (x, selected) in cases { assert selected_for_menu("7", [60.0, x]) == selected }
+    assert selected_for_menu("7", [60.0, 110.0, 20.0]) == "13-1"
 }

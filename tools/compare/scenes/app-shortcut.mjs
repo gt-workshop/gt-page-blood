@@ -1,7 +1,6 @@
 // The offer of the app to add itself to the computer's own list of apps, for the form of it that is a single file
 // (AppImage). Only Linux has it.
 import { few } from '../documents.mjs';
-import { tell } from '../page/app.mjs';
 
 export const covers = [
   'workspace/AppImageDialog.tsx',
@@ -15,6 +14,8 @@ const PATH = '/home/ada/Applications/GT-Page-x86_64.AppImage';
 const scene = (name, play, { at = PATH, ...more } = {}) => ({
   name,
   system: 'linux',
+  // It looks the same on a Mac.
+  native: { system: undefined },
   app: { shortcut: at },
   stored: { documents: few() },
   play,
@@ -52,7 +53,7 @@ export const scenes = [
     await capture('on its way');
     await press('Escape');
     await capture('has to wait for the result');
-    await tell(person, 'added', true);
+    await person.tell('added', true);
     await capture('added');
   }),
   scene('adding it with the keyboard', async (person) => {
@@ -63,17 +64,17 @@ export const scenes = [
     await capture('back');
     await person.find('button', 'Add shortcut').focus();
     await press('Enter');
-    await tell(person, 'added', true);
+    await person.tell('added', true);
     await capture('added');
   }),
   scene('it can’t be added', async (person) => {
     const { capture } = person;
     await add(person);
-    await tell(person, 'added', false);
+    await person.tell('added', false);
     await capture('says so');
     await add(person);
     await capture('once more');
-    await tell(person, 'added', true);
+    await person.tell('added', true);
     await capture('added');
   }),
   ...Object.entries(SKIP).map(([name, skip]) =>
@@ -92,7 +93,7 @@ export const scenes = [
         const { capture } = person;
         await capture('the offer');
         await add(person);
-        await tell(person, 'added', false);
+        await person.tell('added', false);
         await capture('can’t be added');
       },
       more

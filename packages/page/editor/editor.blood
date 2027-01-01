@@ -107,9 +107,12 @@ pub enum Ask {
     Clipboard(page.editor.clipboard.Ask)
 }
 
+/// What a browser has from the start: whatever changes the text. Somebody may go on typing at once.
 pub fn on(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, page.Job>) {
     match move msg {
         .Edit(tr) => edit(mut s, move tr, mut c)
+        .Tool(tool) => use_tool(mut s, move tool, mut c)
+        .Link(own) => page.editor.links.on(mut s, move own, mut c)
         // That has happened already, see [[page.on]], so there is time for something else.
         .Settle => sweep_sometimes(mut s)
         .Warn(problem) => s.editor.problem = problem
@@ -121,10 +124,10 @@ pub fn on(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, page.
 /// The same for what a browser loads later, see [[page.Rest]].
 pub fn on_rest(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, page.Job>) {
     match move msg {
-        .Tool(tool) => use_tool(mut s, move tool, mut c)
+        .Tool(.Mdx) => page.editor.mdx.insert(mut s, mut c)
         .Choose(files) => if files.get_cloned(0) is .Some(file) { choose(mut s, move file, mut c) }
         .AddPicture { name, address } => add_picture(mut s, name, address, mut c)
-        .Link(own) => page.editor.links.on(mut s, move own, mut c)
+        .Link(own) => page.editor.links.on_rest(mut s, move own, mut c)
         .Clipboard(own) => page.editor.clipboard.on(mut s, move own, mut c)
         .Menu(own) => page.editor.menu.on(mut s, move own, mut c)
         .Code(own) => page.editor.code.on(mut s, move own, mut c)
@@ -134,7 +137,7 @@ pub fn on_rest(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, 
         .Mdx(own) => page.editor.mdx.on(mut s, move own, mut c)
         .SelectEverything => select_everything(mut s, mut c)
         // For [[on]].
-        .Edit(_) | .Settle | .Warn(_) | .DismissProblem | .Focus => ()
+        .Edit(_) | .Tool(_) | .Settle | .Warn(_) | .DismissProblem | .Focus => ()
     }
 }
 
@@ -160,6 +163,7 @@ priv fn edit(mut s: page.State, move tr: doc.Transaction, mut c: view.Commands<p
     o.apply(mut tr, now)
     s.editor.open = .Some(move o)
     page.follow_edit(mut s, selected, tr, mut c)
+    if in_document(mut s, { now, mut p => page.editor.links.auto_link(now, mut p, selected, tr) }) is .Some(link) { return edit(mut s, move link, mut c) }
     c.later(.Editor(.Settle))
 }
 priv fn Open.apply(mut o: Open, mut tr: doc.Transaction, now: u64) {
@@ -172,23 +176,15 @@ priv fn Open.apply(mut o: Open, mut tr: doc.Transaction, now: u64) {
 pub fn edit_rest(mut s: page.State, was: doc.Selection, tr: doc.Transaction, mut c: view.Commands<page.Msg, page.Job>) {
     let taken = std.mem.take(mut s.editor.open)
     let .Some(o) = move taken else { return }
-    o.tell(mut s.editor, tr, mut c)
-    if page.editor.links.auto_link(o.now, mut o.pool, was, tr) is .Some(link) {
-        o.apply(mut link, s.now)
-        o.tell(mut s.editor, link, mut c)
-    }
+    o.linked.edit(o.pool, tr)
+    s.editor.writing.edit(o.pool, tr, mut c)
+    s.editor.notes.edit(tr)
+    s.editor.fixes.edit(tr)
     if page.editor.mdx.follow(mut s.editor.mdx, o.pool, o.now, was, tr) { c.at_once() }
     o.code.follow(o.pool, o.now.doc, tr, mut c)
     s.editor.open = .Some(move o)
     page.editor.links.follow(mut s, was, tr, mut c)
     if tr.doc_changed() && !(tr.origin() is .Outside) { page.google.follow(mut s, .Edited, mut c) }
-}
-/// Tells Google Docs and the writing checks about an edit, and what shows their findings.
-priv fn Open.tell(mut o: Open, mut s: State, tr: doc.Transaction, mut c: view.Commands<page.Msg, page.Job>) {
-    o.linked.edit(o.pool, tr)
-    s.writing.edit(o.pool, tr, mut c)
-    s.notes.edit(tr)
-    s.fixes.edit(tr)
 }
 /// Makes an edit that a command gives, if it gives one. Says whether it does.
 pub fn carry_out(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>, command: |doc.State, mut doc.Pool| -> Option<doc.Transaction>) -> bool {

@@ -54,6 +54,10 @@ const scene = (
   ...more,
 });
 const isHeld = { holds: [AT.check] };
+/** For scenes in which the program itself waits before it asks again or gives up. */
+const pauses = {
+  native: { needs: 'a pause of its tasks, which takes real time' },
+};
 const settings = ({ click }) => click('button', 'Pangram Settings');
 const sidebar = { in: ['complementary'] };
 
@@ -483,7 +487,7 @@ export const scenes = [
       await wait(2000);
       await capture('ready');
     },
-    { polls: 3 }
+    { ...pauses, polls: 3 }
   ),
   scene(
     'a check that takes too long',
@@ -496,7 +500,7 @@ export const scenes = [
       await settings(person);
       await capture('too late');
     },
-    isHeld
+    { ...pauses, ...isHeld }
   ),
   ...Object.entries(NO_ANSWER).map(([name, answer]) =>
     scene(

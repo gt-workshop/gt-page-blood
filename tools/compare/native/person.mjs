@@ -1,6 +1,8 @@
 // What a person does in a scene, in a native window. These are the steps of ../person.mjs as far as they make sense there.
 const PACE = 1000;
 const KEY = 50;
+/** How long somebody outside waits for the window, in real time. */
+const PATIENCE = 30_000;
 
 /** What the system tells a window, by the numbers of Blood's `ui`. */
 const MOVE = 3;
@@ -9,8 +11,14 @@ const UP = 5;
 const SCROLL = 6;
 const PRESS = 7;
 const TEXT = 8;
+const LEAVE = 12;
+const RETURN = 13;
+const MODIFIERS = 14;
+const RELEASE = 18;
 
 const HELD = { Meta: 1, Shift: 2, Alt: 4, Control: 8 };
+/** A key that comes again because it is held down. */
+const AGAIN = 16;
 const BUTTONS = { left: 0, right: 1, middle: 2 };
 const KEYS = {
   Tab: 9,
@@ -65,15 +73,25 @@ const formatsOf = (content) =>
     ).map(([type, text]) => [SHORT[type] ?? type, text])
   );
 
+/** What people do that the window doesn't take notice of yet. */
+const NOT_YET = {
+  bring: 'The window has no panel for choosing a file yet',
+  compose: 'The document doesn’t hear of input methods yet',
+};
 export class NotPlayed extends Error {}
 
-/** `open` opens the window again, with what is stored by then. `keep` gets what a capture shows. */
-export function person({ open, keep }) {
+/** `open` opens the window again, with what is stored by then. `keep` gets what a capture shows. `world` is around it. */
+export function person({ open, keep, world }) {
   let window = open();
   let mouse = { x: -1, y: -1 };
   let held = 0;
+  /** Other keys that are held down. */
+  const down = new Set();
 
-  const pass = (ms) => window.ask({ pass: ms });
+  const pass = (ms) => {
+    world.time.now += ms;
+    return window.ask({ pass: ms });
+  };
   const after = (options) => pass(options?.time ?? PACE);
 
   async function find(role, name, { in: place, nth = 0 } = {}) {
@@ -105,10 +123,9 @@ export function person({ open, keep }) {
     return (await find(role, name, options)).at;
   }
 
-  /** The place of a text. `side` is start, middle or end. */
-  async function word(text, { nth = 0, side = 'middle', within } = {}) {
-    if (within) throw new NotPlayed('“within” is a selector of the page');
-    const { word: found } = await window.ask({ word: [text, nth] });
+  /** The place of a text. `side` is start, middle or end, and `within` is a tag or a class with a dot before it. */
+  async function word(text, { nth = 0, side = 'middle', within = '' } = {}) {
+    const { word: found } = await window.ask({ word: [text, nth, within] });
     if (!found) throw new Error(`There is no text “${text}” in the window`);
     const [[x, y, w, h], last] = found;
     if (side === 'start') return { x: x + 0.5, y: y + h / 2 };
@@ -125,8 +142,20 @@ export function person({ open, keep }) {
     return 'text' in target ? word(target.text, target) : target;
   };
 
+  /** Whether there is text at a place that somebody has marked. */
+  const isMarked = async (at) =>
+    (await window.ask({ marked: true })).marked.some(
+      ([x, y, w, h]) => at.x >= x && at.x <= x + w && at.y >= y && at.y <= y + h
+    );
+
+  // The system counts in 16ths. The middle of something belongs to its lower half, whatever is lost there.
   const tellMouse = (kind, button = 0) =>
-    window.post(kind, held | (button << 16), mouse.x * 16, mouse.y * 16);
+    window.post(
+      kind,
+      held | (button << 16),
+      mouse.x * 16,
+      Math.ceil(mouse.y * 16)
+    );
   async function move(to) {
     mouse = to;
     await tellMouse(MOVE);
@@ -148,18 +177,48 @@ export function person({ open, keep }) {
     });
   }
 
-  /** Presses a key, or several together such as Mod+b. */
-  async function strike(combination) {
+  /** Waits for something outside. A browser that comes back from a sign-in wants a page of the app, so that goes on meanwhile. */
+  async function meanwhile(doing) {
+    let isOver = false;
+    const end = () => (isOver = true);
+    doing.then(end, end);
+    const until = performance.now() + PATIENCE;
+    while (!isOver) {
+      if (performance.now() > until)
+        throw new Error('The window has no answer for the browser');
+      await pass(0);
+    }
+    return doing;
+  }
+  /** Somebody who does things outside: an account, or the computer. */
+  const outsider = (one) =>
+    new Proxy(one, {
+      get(target, name) {
+        const own = target[name];
+        if (typeof own !== 'function') return own;
+        return (...given) => {
+          const result = own.apply(target, given);
+          return result instanceof Promise ? meanwhile(result) : result;
+        };
+      },
+      set: (target, name, value) => Reflect.set(target, name, value),
+    });
+
+  /** Presses a key, or several together such as Mod+b. `more` is what else is to be said of it. */
+  async function strike(combination, more = 0) {
     const names = combination
       .replaceAll('Mod', 'Meta')
       .split(/\+(?=.)/)
       .map((name) => (name === '' ? '+' : name));
     const key = names.pop();
-    const mods = names.reduce((all, name) => all | (HELD[name] ?? 0), held);
+    const mods = names.reduce(
+      (all, name) => all | (HELD[name] ?? 0),
+      held | more
+    );
     if (KEYS[key] !== undefined) return window.post(PRESS, mods, KEYS[key]);
     if ([...key].length > 1)
       throw new NotPlayed(`the key ${key} isn't known natively`);
-    if (mods & ~HELD.Shift)
+    if (mods & ~(HELD.Shift | AGAIN))
       return window.post(PRESS, mods, key.toLowerCase().codePointAt(0));
     const typed = mods & HELD.Shift ? key.toUpperCase() : key;
     return window.post(TEXT, mods, 0, typed.codePointAt(0));
@@ -202,19 +261,35 @@ export function person({ open, keep }) {
     async drag(from, to, { over = [], drop = true, ...options } = {}) {
       let at = await place(from);
       await move(at);
-      await tellMouse(DOWN);
-      for (const target of [...over, to]) {
-        const end = await place(target);
-        for (let done = 0.25; done <= 1; done += 0.25) {
-          await move({
-            x: at.x + (end.x - at.x) * done,
-            y: at.y + (end.y - at.y) * done,
-          });
+      const takesText = await isMarked(at);
+      await holding(options.holding, async () => {
+        await tellMouse(DOWN);
+        // Marked text only comes along after 150 ms.
+        if (takesText) {
+          await pass(200);
+          await move({ x: at.x + 5, y: at.y });
           await pass(KEY);
         }
-        at = end;
-      }
-      if (drop) await tellMouse(UP);
+        for (const target of [...over, to]) {
+          const end = await place(target);
+          for (let done = 0.25; done <= 1; done += 0.25) {
+            await move({
+              x: at.x + (end.x - at.x) * done,
+              y: at.y + (end.y - at.y) * done,
+            });
+            await pass(KEY);
+          }
+          at = end;
+        }
+        if (drop) await tellMouse(UP);
+      });
+      await after(options);
+    },
+    async dragIn(content, to, { drop = true, ...options } = {}) {
+      const { x, y } = await place(to);
+      await window.ask({ over: [x, y] });
+      await pass(KEY);
+      if (drop) await window.ask({ drop: [x, y], clip: formatsOf(content) });
       await after(options);
     },
     async drop(options) {
@@ -227,6 +302,18 @@ export function person({ open, keep }) {
         await strike(combination);
       }
       await after(options);
+    },
+    async keyDown(key) {
+      const mod = HELD[key.replace('Mod', 'Meta')];
+      if (mod) return window.post(MODIFIERS, (held |= mod));
+      await strike(key, down.has(key) ? AGAIN : 0);
+      down.add(key);
+    },
+    async keyUp(key) {
+      const mod = HELD[key.replace('Mod', 'Meta')];
+      if (mod) return window.post(MODIFIERS, (held &= ~mod));
+      down.delete(key);
+      await window.post(RELEASE, held, KEYS[key] ?? key.codePointAt(0));
     },
     async type(text, options = {}) {
       for (const character of text) {
@@ -267,20 +354,71 @@ export function person({ open, keep }) {
       await after(options);
     },
     wait: (ms) => pass(ms),
+    async sleep(ms, options) {
+      world.time.now += ms;
+      await window.ask({ sleep: ms });
+      await after(options);
+    },
+    async tell(kind, value, options) {
+      if (kind === 'added') world.add(value);
+      else await window.ask({ tell: [kind, value] });
+      await after(options);
+    },
+    async connect(isOn, options) {
+      world.outside.isOffline = !isOn;
+      if (isOn) await window.ask({ tell: ['online'] });
+      await after(options);
+    },
     async see(role, name, options = {}) {
       await find(role, name, options);
     },
+    find: (...wanted) => ({
+      async focus() {
+        const { node } = await find(...wanted);
+        await window.ask({ focus: node });
+      },
+      async boundingBox() {
+        const [x, y, width, height] = (await find(...wanted)).at;
+        return { x, y, width, height };
+      },
+    }),
+    async comeBack(options) {
+      await window.post(LEAVE);
+      await window.post(RETURN);
+      await after(options);
+    },
     async restart(options) {
-      window.close();
+      await window.close();
+      world.computer.start();
       window = open();
       await after(options);
     },
+    hold: (address) => world.outside.hold(address),
+    async release(address, options) {
+      world.outside.release(address, options);
+      await after(options);
+    },
+    answer: (address, answer) => world.outside.change(address, answer),
+    /** The browser asks for the page, but nobody sees it or does anything there. */
+    async visit(address, act) {
+      if (act) throw new NotPlayed('The page in the browser isn’t played');
+      await meanwhile(world.computer.browse(address));
+      await after();
+    },
+    host: outsider(world.computer),
+    ...Object.fromEntries(
+      Object.entries(world.accounts).map(([name, one]) => [name, outsider(one)])
+    ),
     async capture(name) {
       await keep(name, window);
     },
     close: () => window.close(),
   };
   steps.reload = steps.restart;
+  for (const [name, why] of Object.entries(NOT_YET))
+    steps[name] = () => {
+      throw new NotPlayed(why);
+    };
   return new Proxy(steps, {
     get: (target, name) =>
       name in target || typeof name === 'symbol'

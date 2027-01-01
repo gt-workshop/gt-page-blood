@@ -53,18 +53,21 @@ class View {
   }
 }
 
-/** What is marked in the text: from where to where, and the comment. */
+/** What is marked in the text, from the start on: from where to where, and the comment. */
+export const inOrder = (marks) =>
+  marks.sort(([a, , one], [b, , other]) => a - b || (one < other ? -1 : 1));
 const marked = (set) =>
-  set
-    .find()
-    .map(({ from, to, type }) => [from, to, type.attrs['data-comment'] ?? ''])
-    .sort(([a, , one], [b, , other]) => a - b || (one < other ? -1 : 1));
+  inOrder(
+    set
+      .find()
+      .map(({ from, to, type }) => [from, to, type.attrs['data-comment'] ?? ''])
+  );
 
 export class Theirs extends Original {
   constructor(drive) {
     super(drive);
     Object.assign(this.page, {
-      local: { id: 'a' },
+      local: this.#local.a,
       Editor: this.#Editor,
       // What the window shows says that too.
       onOpen() {},
@@ -99,8 +102,10 @@ export class Theirs extends Original {
     this.shown.draw();
   }
   leaveFor(id) {
-    this.google.leave(() => this.#open({ id }));
+    this.google.leave(() => this.#open(this.#local[id]));
   }
+  /** The documents that are on this computer from the start. Nothing changes when somebody opens one that is open. */
+  #local = { a: { id: 'a' }, b: { id: 'b' } };
 
   #Editor = ({ google }) => {
     const live = useRef(google);

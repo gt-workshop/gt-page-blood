@@ -46,10 +46,10 @@ test('the notes of everybody whose work is in the app come along', () => {
     assert.match(read(name), /SIL OPEN FONT LICENSE/i, name);
 });
 
-test('the app looks like the website', async () => {
-  const site = new URL('../../web/page/site.ts', import.meta.url);
-  const { SHEETS } = (await import(site.href)) as { SHEETS: string[] };
-  assert.deepEqual(STYLES['styles.css'], SHEETS);
+test('the app looks as it does in a browser', async () => {
+  const site = new URL('../../web/app/site.ts', import.meta.url);
+  const app = (await import(site.href)) as { STYLES: string[] };
+  assert.deepEqual(STYLES['styles.css'], app.STYLES);
 });
 
 test('only a release stays the same app for the keychain', () => {

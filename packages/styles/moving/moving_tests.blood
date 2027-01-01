@@ -1,0 +1,145 @@
+/// What changes slowly, at moments that the tests choose.
+namespace styles
+
+priv const MENU: str = ".menu { transition: opacity 100ms linear, scale 100ms linear } .menu.closed { display: none; visibility: hidden; transition: opacity 100ms linear, scale 100ms linear, visibility 100ms linear, display 100ms linear allow-discrete; opacity: 0; scale: .5 } @starting-style { .menu { opacity: 0; scale: .5 } }"
+priv fn menu(mut v: view.View<u32>, is_open: bool) { v.div(if is_open { "menu" } else { "menu closed" }) { mut v => v.text("Cut") } }
+
+/// A page whose time passes.
+priv struct Film { page: Shown }
+priv fn film(css: str, draw: |mut view.View<u32>| -> ()) -> Film fails { Refused } {
+    let out = Film { page: shown(css) { mut v => draw(mut v) }? }
+    out.page.scene = Scene.timed()
+    out.page.look(Now {})
+    out
+}
+/// Shows another tree at a time. All nodes are at the place that they had.
+priv fn Film.draw(mut f: Film, time: f64, draw: |mut view.View<u32>| -> ()) {
+    f.page.scene.time = time
+    f.page.tree = view.draw<u32>({ mut v => draw(mut v) })
+    f.page.look(Now {})
+}
+/// Lets time pass.
+priv fn Film.at(mut f: Film, time: f64, move now: Now = .{}) {
+    f.page.scene.time = time
+    f.page.page.follow(mut f.page.scene, f.page.tree, move now, { at => nowhere(at) }, { l => sizes_of(l) })
+    f.page.page.move_on(mut f.page.scene)
+}
+priv fn Film.opacity(f: Film, name: str) -> f64 { f.page.style(name).paint.opacity }
+priv fn Film.color(f: Film, name: str) -> Color { f.page.page.color_of(f.page.scene, f.page.find(name)) }
+priv fn is_near(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 0.001 }
+
+test "the curves are those of browsers" {
+    // What Chrome has for these at a quarter, a half and three quarters of the time.
+    let known: [(Ease, f64, f64, f64); 5] = [(.Linear, 0.25, 0.5, 0.75), (.Ease, 0.40851, 0.8024, 0.96046), (.EaseIn, 0.09346, 0.31536, 0.62186), (.EaseOut, 0.37814, 0.68464, 0.90654), (.EaseInOut, 0.12916, 0.5, 0.87084)]
+    for (ease, a, b, c) in known {
+        assert(is_near(ease.after(0.25), a) && is_near(ease.after(0.5), b) && is_near(ease.after(0.75), c))
+        assert(ease.after(0.0) == 0.0 && ease.after(1.0) == 1.0)
+    }
+}
+
+test "a menu comes and goes slowly, and can be seen until it is gone" {
+    let f = film(MENU) { mut v => menu(mut v, false) }?
+    assert(f.page.style("menu").frame.display is .None && !f.page.page.moves())
+    f.draw(1000.0) { mut v => menu(mut v, true) }
+    assert(f.opacity("menu") == 0.0 && f.page.style("menu").paint.scale_x == 0.5 && f.page.page.moves())
+    f.at(1050.0)
+    assert(is_near(f.opacity("menu"), 0.5) && is_near(f.page.style("menu").paint.scale_y, 0.75))
+    f.at(1100.0)
+    assert(f.opacity("menu") == 1.0 && !f.page.page.moves())
+    assert([c.node for c in f.page.scene.changed] == [0])
+    f.draw(2000.0) { mut v => menu(mut v, false) }
+    f.at(2075.0)
+    let s = f.page.style("menu")
+    assert(is_near(s.paint.opacity, 0.25) && s.frame.display is .Block && !s.ink.is_hidden)
+    f.at(2100.0)
+    assert(f.page.style("menu").frame.display is .None && !f.page.page.moves())
+}
+
+test "what turns around takes as long as it has come" {
+    let f = film(MENU) { mut v => menu(mut v, false) }?
+    f.draw(0.0) { mut v => menu(mut v, true) }
+    f.at(40.0)
+    f.draw(40.0) { mut v => menu(mut v, false) }
+    assert(is_near(f.opacity("menu"), 0.4))
+    f.at(60.0)
+    assert(is_near(f.opacity("menu"), 0.2))
+    f.at(80.0)
+    // What makes it go is no way back, so it takes its whole time.
+    assert(f.opacity("menu") == 0.0 && f.page.page.moves())
+    f.at(140.0)
+    assert(!f.page.page.moves())
+}
+
+test "drawing again doesn't start anything again" {
+    let f = film(MENU) { mut v => menu(mut v, false) }?
+    f.draw(0.0) { mut v => menu(mut v, true) }
+    f.draw(30.0) { mut v => menu(mut v, true) }
+    assert(is_near(f.opacity("menu"), 0.3))
+    f.at(99.0)
+    assert(is_near(f.opacity("menu"), 0.99))
+    f.draw(100.0) { mut v => menu(mut v, true) }
+    assert(f.opacity("menu") == 1.0 && !f.page.page.moves())
+}
+
+test "what has its color from something around it goes with that color" {
+    let css = ".a { color: #000; transition: color 100ms linear } .a:hover { color: #fff } .own { color: #f00 }"
+    let f = film(css) { mut v => v.div("a") { mut v => {
+        v.div("b") { mut v => v.div("c") { mut _v => } }
+        v.div("own") { mut v => v.div("d") { mut _v => } }
+    } } }?
+    f.at(10.0, Now { hover: f.page.find("a") })
+    f.at(60.0, Now { hover: f.page.find("a") })
+    for name in ["a", "b", "c"] { assert(is_near(f.color(name).g, 0.5)) }
+    for name in ["own", "d"] { assert(f.color(name).r == 1.0 && f.color(name).g == 0.0) }
+    f.at(110.0, Now { hover: f.page.find("a") })
+    assert(f.color("c").g == 1.0)
+}
+
+test "only what the new look says can take time" {
+    let css = ".a { color: #000; transition: color 100ms linear; width: 1px } .a:hover { color: #fff; width: 2px } .b:hover { color: #fff; opacity: .5 }"
+    let f = film(css) { mut v => { v.div("a") { mut _v => }; v.div("b") { mut _v => } } }?
+    f.at(10.0, Now { hover: f.page.find("a") })
+    assert(f.page.width("a") == 2.0 && f.page.style("a").ink.color == BLACK)
+    f.at(60.0, Now { hover: f.page.find("a") })
+    assert(is_near(f.page.style("a").ink.color.g, 0.5))
+    f.at(60.0, Now { hover: f.page.find("b") })
+    assert(is_near(f.page.style("a").ink.color.g, 0.5) && f.page.width("a") == 1.0)
+    assert(f.opacity("b") == 0.5 && f.page.style("b").ink.color == WHITE)
+    f.at(110.0, Now { hover: f.page.find("b") })
+    assert(f.page.style("a").ink.color == BLACK && !f.page.page.moves())
+}
+
+test "a row finds its place slowly, and parts of elements move too" {
+    let css = ".row { transition: translate 100ms linear } .on .row { translate: 0 32px } .row::before { content: ''; transition: transform 100ms linear } .on .row::before { transform: translateX(10px) }"
+    let f = film(css) { mut v => v.div("list") { mut v => v.div("row") { mut _v => } } }?
+    f.draw(0.0) { mut v => v.div("list on") { mut v => v.div("row") { mut _v => } } }
+    f.at(25.0)
+    let look: view Look = f.page.page.look(f.page.scene, f.page.find("row"))
+    assert(is_near(look.style.paint.move_y.px, 8.0))
+    assert(look.part(.Before) is .Some(s) && is_near(s.paint.transform.x.px, 2.5))
+}
+
+test "an animation runs once from when it is there, and an endless one goes on" {
+    let css = "@keyframes come { from { opacity: 0; scale: .5 } } @keyframes spin { to { transform: rotate(1turn) } } .come { animation: come 100ms linear } .spin { animation: spin 1s linear infinite }"
+    let f = film(css) { mut v => v.div("a") { mut _v => } }?
+    f.draw(0.0) { mut v => v.div("come") { mut v => v.div("spin") { mut _v => } } }
+    assert(f.opacity("come") == 0.0 && f.page.style("spin").paint.transform.turn == 0.0)
+    f.draw(50.0) { mut v => v.div("come") { mut v => v.div("spin") { mut _v => } } }
+    assert(is_near(f.opacity("come"), 0.5) && is_near(f.page.style("spin").paint.transform.turn, 18.0))
+    f.at(100.0)
+    assert(f.opacity("come") == 1.0 && f.page.page.moves() && !f.page.page.is_in_motion())
+    f.draw(1250.0) { mut v => v.div("come") { mut v => v.div("spin") { mut _v => } } }
+    assert(f.opacity("come") == 1.0 && is_near(f.page.style("spin").paint.transform.turn, 90.0))
+    f.page.scene.skips_endless = true
+    f.at(1300.0)
+    assert(!f.page.page.moves() && f.page.style("spin").paint.transform == Transform {})
+}
+
+test "stages can stand still at the end" {
+    let css = "@keyframes shine { from { mask-position: 100% 0 } 85%, to { mask-position: 0 0 } } .shine { mask-image: linear-gradient(105deg, #000a 36%, #000 50%, #000a 64%); mask-size: 240% 100%; animation: shine 2s linear infinite }"
+    let f = film(css) { mut v => v.div("shine") { mut _v => } }?
+    f.at(850.0)
+    assert(is_near(f.page.style("shine").paint.mask_at, 0.5))
+    f.at(1800.0)
+    assert(f.page.style("shine").paint.mask_at == 0.0)
+}
