@@ -255,6 +255,24 @@ test('a field holds what the program says', () => {
   assert.equal(node.value, 'one');
 });
 
+test('a field that says the same as before hasn’t changed', () => {
+  const field = line(0, 'input', {
+    key: 'field',
+    given: [
+      ['id', 'field'],
+      ['value', 'one'],
+    ],
+    hears: ['Input'],
+  });
+  const { page } = open([field, LOG]);
+  const node = page.find('field');
+  node.dispatchEvent(event('input'));
+  assert.equal(heard(page), '');
+  node.value = 'two';
+  node.dispatchEvent(event('input'));
+  assert.equal(heard(page), 'field input two');
+});
+
 test('a listener can keep the page from acting on a key', () => {
   const keys = button('keys', { hears: ['KeyDown'] });
   const { page } = open([keys, LOG]);
