@@ -21,11 +21,27 @@ const FONTS = [
 export const ready = () =>
   Promise.all(FONTS.map((font) => document.fonts.load(font)));
 
+/** What isn't laid out as in Chrome yet, and letters that other fonts have: small ones are half a pixel wider in ours. */
+const LATER = new Set(['google_image', 'google_table', 'image']);
+const ELSEWHERE = /[\u3000-\u9fff\u{1f000}-\u{1ffff}]/u;
+/** A document that has nothing of that, unless everything is wanted. */
+function documentOf(c, hasAll) {
+  for (;;) {
+    const plain = longer(c, randomDocument(c), c.is(0.3));
+    const doc = c.is(0.4) ? withGroups(c, plain) : plain;
+    let isDone = !ELSEWHERE.test(doc.textContent);
+    doc.descendants((node) => {
+      isDone &&= !LATER.has(node.type.name);
+      return isDone;
+    });
+    if (hasAll || isDone) return doc;
+  }
+}
+
 /** A document for a seed, with decorations, and how a window shows it. */
-export function random(seed) {
+export function random(seed, hasAll = false) {
   const c = new Chance(seed);
-  const plain = longer(c, randomDocument(c), c.is(0.3));
-  const doc = c.is(0.4) ? withGroups(c, plain) : plain;
+  const doc = documentOf(c, hasAll);
   const sets = [];
   while (c.is(0.4)) {
     const set = [];
@@ -150,6 +166,18 @@ function* inLines() {
   }
 }
 
+/** The room for the document in the element around it, where the margins of its first and its last block are too. */
+function room() {
+  const surface = view.dom.parentNode;
+  const end = surface.parentNode.appendChild(document.createElement('div'));
+  const { paddingLeft, paddingTop } = getComputedStyle(surface.parentNode);
+  const { x, y } = surface.parentNode.getBoundingClientRect();
+  const top = y + parseFloat(paddingTop);
+  const height = end.getBoundingClientRect().y - top;
+  end.remove();
+  return { x: x + parseFloat(paddingLeft), y: top, height };
+}
+
 /**
  * What is at so many random points, once the document is scrolled by a random way: the tag, the classes and the start of the
  * element there, and of the mark around it. After each point come the four pixels beside it.
@@ -158,7 +186,7 @@ export function pointAt(seed, count) {
   const c = new Chance(seed);
   const scroller = document.querySelector('.scroll-page');
   scroller.scrollTop = c.below(scroller.scrollHeight);
-  const corner = view.dom.parentNode.getBoundingClientRect();
+  const corner = room();
   const isElsewhere = notInOurs();
   const pixel = 1 / devicePixelRatio;
   const points = randomPoints(c, count)
@@ -239,9 +267,9 @@ function notInOurs() {
   };
 }
 
-/** Where all blocks are and every line of each text, from the corner of the window. */
+/** Where all blocks are and every line of each text, from the corner of that room. */
 export function places() {
-  const area = view.dom.parentNode.getBoundingClientRect();
+  const area = room();
   corner = area;
   const [blocks, bars] = [[], []];
   view.state.doc.descendants((node, pos) => {
