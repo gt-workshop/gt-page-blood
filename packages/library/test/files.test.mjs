@@ -74,7 +74,11 @@ test('documents become the same files', async () => {
     const format = pick(['md', 'mdx']);
     const doc = await original([name, text]);
     const answer = doc && (await sourceText(doc, format));
-    ask([format, name, text, picture], answer, `seed ${seed}, ${name}: ${text}`);
+    ask(
+      [format, name, text, picture],
+      answer,
+      `seed ${seed}, ${name}: ${text}`
+    );
   }
 });
 test('the native program gives the same answers', askNatively);
