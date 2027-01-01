@@ -46,7 +46,13 @@ function pushing() {
   const fail = (why) => own.no(new theirs.UserError(ours.textOf(why)));
   return { submit, fail, end: (commit) => own.yes(commit) };
 }
-const pushed = (commit) => ({ $: 'Pushed', commit, time: '', edits: [] });
+/** What ours hears of a push. Without a commit, GitHub had all of it before. */
+const pushed = (commit) => ({
+  $: 'Pushed',
+  result: commit ? { $: 'Commit', _0: commit } : 'UpToDate',
+  time: '',
+  edits: [],
+});
 
 test('a push says what gets where, and how it went', async () => {
   const states = all({
@@ -74,7 +80,6 @@ test('a push says what gets where, and how it went', async () => {
     fail('Conflict');
     await both.hear(failed('conflict'));
     await both.give();
-    // Without a commit, GitHub had all of it before.
     const commit = changes.length > 1 ? SHA : '';
     end(commit);
     await both.hear(pushed(commit));
@@ -142,13 +147,7 @@ test('a commit is reviewed before anybody can give the command', async () => {
   for (const { kind, isUnverified, error, busy } of states) {
     // Then it says that it looks at the file, which isn't this dialog.
     if (!kind && !error) continue;
-    const empty = {
-      first: '',
-      message: '',
-      accepted: '',
-      error: '',
-      commit: '',
-    };
+    const empty = { first: '', message: '', accepted: '', error: '' };
     const form = {
       id: 'a',
       seen: 0,

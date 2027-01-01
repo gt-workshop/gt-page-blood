@@ -6,7 +6,7 @@ namespace host.native
 pub layer Clipboard(board: str): host.Clipboard needs { System } {
     defer forget_board(board)
     fn read() -> host.Clip fails { host.NoClipboard } { take_clip(board)? }
-    fn read_text() -> str fails { host.NoClipboard } { take_clip(board)?.text }
+    fn read_text() -> str fails { host.NoClipboard } { take_text(board)? }
     fn write(clip: host.Clip) fails { host.NotCopied } { put_clip(board, clip)? }
     /// An app may copy whenever it has something, so nothing has to begin.
     fn begin(_: bool) -> u32 { 0 }
@@ -16,22 +16,42 @@ pub layer Clipboard(board: str): host.Clipboard needs { System } {
 
 priv fn forget_board(board: str) needs { System } { System.clip_drop(board) }
 
+/// Only the text, which is much faster when there is a picture.
+priv fn take_text(board: str) -> str needs { System } fails { host.NoClipboard } {
+    let taken = take(board)?
+    defer System.clip_free(taken)
+    text_of(taken)
+}
 priv fn take_clip(board: str) -> host.Clip needs { System } fails { host.NoClipboard } {
-    let taken = System.clip_take(board)
-    if taken == 0 { fail host.NoClipboard { detail: "The system doesn't give it to this program" } }
+    let taken = take(board)?
     defer System.clip_free(taken)
     let html = std.text.from_utf8_lossy(format_of(taken, 0))
     if std.os.target() is .Windows { html = unwrap_html(html) }
-    let text = std.text.from_utf8_lossy(format_of(taken, 1))
+    let text = text_of(taken)
     let web = read_web_formats(format_of(taken, 2))
-    host.Clip.of { name =>
+    let clip = host.Clip.of { name =>
         match name {
             "text/html" => html.clone()
             "text/plain" => text.clone()
             _ => if web.find_index({ w => w.name == name }) is .Some(i) { web[i].text.clone() } else { "" }
         }
     }
+    if clip.html.is_empty() && clip.text.is_empty() { clip.picture = take_picture(board) }
+    clip
 }
+/// A picture that somebody has copied by itself, as an address with all of it. A browser gives a page the same.
+priv fn take_picture(board: str) -> str needs { System } {
+    let taken = System.clip_take_picture(board)
+    if taken == 0 { return "" }
+    defer System.clip_free(taken)
+    "data:image/png;base64,${std.enc.base64_str(format_of(taken, 0), .Standard)}"
+}
+priv fn take(board: str) -> u64 needs { System } fails { host.NoClipboard } {
+    let taken = System.clip_take(board)
+    if taken == 0 { fail host.NoClipboard { detail: "The system doesn't give it to this program" } }
+    taken
+}
+priv fn text_of(taken: u64) -> str needs { System } { std.text.from_utf8_lossy(format_of(taken, 1)) }
 priv fn format_of(taken: u64, format: i32) -> Vec<u8> needs { System } {
     let out = Vec.zeroed_u8(System.clip_size(taken, format))
     System.clip_copy(taken, format, mut out)
