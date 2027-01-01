@@ -1,0 +1,142 @@
+/// Paragraphs, the definitions of links at their start, and the headings that a line of `=` or `-` makes of them.
+namespace markdown
+
+/// What comes right before a paragraph.
+@derive(Copy)
+struct Before {
+    /// A table whose containers the line left, so the first line can't be the first row of another one.
+    table: bool
+    /// The start of an item, so a box can follow.
+    item: bool
+}
+
+/// A line of a paragraph, which can turn out to be the first row of a table.
+@derive(Copy)
+priv struct Row {
+    /// Where the line starts, and the text in it.
+    line: u64
+    from: u64
+    to: u64
+    /// How much of the paragraph comes before it.
+    before: u64
+    fits: bool
+}
+
+/// Reads a paragraph.
+fn Blocks.content(mut b: Blocks, before: Before) {
+    let parts: Vec<Jump> = []
+    let row = Row { line: b.line, from: b.at, to: b.end, before: 0, fits: b.syntax.table && !before.table }
+    parts.push(Jump { at: b.end, spaces: 0, source: b.at })
+    loop {
+        b.trace_solid()
+        b.trace_ending(false)
+        if !b.advance() { break }
+        b.interrupt = b.is_whole()
+        if b.item.is_some() || b.is_blank() || b.starts_container() { break }
+        b.lazy = !b.is_whole()
+        let start = b.place()
+        let is_code = b.skip_spaces(ALL) > b.most_indent()
+        if !is_code {
+            if row.fits && !b.lazy && b.begins_table(row) is .Some(align) {
+                b.turn_into_table(move parts, row, move align, before.item)
+                return
+            }
+            if !b.lazy && is_underline(b.text, b.at, b.end) {
+                if b.end_content(move parts, true, false) { b.finish_line() } else { b.back_to(start) }
+                return
+            }
+            if b.starts_block(true) {
+                // Micromark decides about a tag that is alone in its line after it has seen the next one. By then it has kept
+                // the containers that the line left, so the tag is in them.
+                let stays = b.lazy && b.next > b.end && b.here() == '<' && html_kind(b.text, b.at, b.end, true) == .Tag
+                if !stays { b.back_to(start); break }
+                let _ = b.end_content(move parts, false, before.item)
+                let _ = b.html(start)
+                return
+            }
+        }
+        row = Row { line: b.line, from: b.at, to: b.end, before: parts.len(), fits: b.syntax.table && !is_code }
+        b.back_to(start)
+        parts.push(Jump { at: b.end, spaces: b.left, source: b.at })
+    }
+    let _ = b.end_content(move parts, false, before.item)
+}
+
+/// Whether the line is all `=` or all `-`, with spaces after it.
+priv fn is_underline(text: str, from: u64, end: u64) -> bool {
+    let c = unit(text, from, end)
+    (c == '=' || c == '-') && after_spaces(text, after_run(text, from, end, c), end) == end
+}
+
+/// The columns of the table that the loaded line makes of `row`.
+priv fn Blocks.begins_table(b: Blocks, row: Row) -> Option<Vec<Align>> {
+    let c = b.here()
+    if c != '|' && c != '-' && c != ':' { return .None }
+    let align = columns_of(b.text, b.at, b.end)
+    if align.len() > 0 && align.len() == cells_in(b.text, row.from, row.to) { .Some(align) } else { .None }
+}
+
+/// Ends the paragraph before `row`, and reads the table that starts with it.
+priv fn Blocks.turn_into_table(mut b: Blocks, move parts: Vec<Jump>, row: Row, move align: Vec<Align>, boxed: bool) {
+    if row.before > 0 {
+        parts.truncate(row.before)
+        let _ = b.end_content(move parts, false, boxed)
+        // A tag can't end a paragraph, but here the table did, and then the tag is what starts.
+        if !b.syntax.mdx && b.text.byte(row.from) == '<' && html_kind(b.text, row.from, row.to, true) == .Tag {
+            b.load(row.line)
+            return
+        }
+    }
+    b.table(row.from, row.to, move align)
+}
+
+/// Adds the definitions in the text, and the paragraph after them. With `underlined` that is a heading, which starts where
+/// the definitions do and ends with the loaded line. It is false when there are only definitions.
+priv fn Blocks.end_content(mut b: Blocks, move parts: Vec<Jump>, underlined: bool, boxed: bool) -> bool {
+    let (stretch, from, to) = b.stretch_of(parts)
+    let at = b.definitions(stretch, from, to)
+    if at == to { return false }
+    let s = b.stretches[stretch.to_u64()].source(at)
+    let e = b.stretches[stretch.to_u64()].source(to)
+    let node = if underlined {
+        let depth: u32 = if b.here() == '=' { 1 } else { 2 }
+        b.add(.Heading { depth }, b.stretches[stretch.to_u64()].source(from), b.end)
+    } else { b.add(.Paragraph, s, e) }
+    let n = b.open.len()
+    let in_item = n > 0 && !underlined && b.open[n - 1].kind is .Bullets | .Numbers
+    let item = if in_item { b.open[n - 1].inside } else { NOWHERE }
+    b.texts.push(Passage { node, stretch, from: at, to, boxed, item, leads: in_item && !b.open[n - 1].has_paragraph })
+    if in_item { b.open[n - 1].has_paragraph = true }
+    true
+}
+
+/// The text of a paragraph: the source itself when its lines follow each other there, or else a stretch of their own.
+priv fn Blocks.stretch_of(mut b: Blocks, parts: Vec<Jump>) -> (u32, u64, u64) {
+    let n = parts.len()
+    let first = parts[0].source
+    for i in 1..n {
+        if parts[i].spaces > 0 || after_ending(b.text, parts[i - 1].at) != parts[i].source { break }
+    } else { return (0, first, parts[n - 1].at) }
+    let s = Stretch { text: "" }
+    for i in 0..n {
+        let p = parts[i]
+        s.add(b.text, p.source, if i + 1 < n { after_ending(b.text, p.at) } else { p.at }, p.spaces)
+    }
+    let to = s.text.len()
+    b.stretches.push(s)
+    (b.stretches.len().to_u32() - 1, 0, to)
+}
+
+/// Adds the definitions that a paragraph starts with, and tells where its own text starts.
+priv fn Blocks.definitions(mut b: Blocks, stretch: u32, from: u64, to: u64) -> u64 {
+    let at = from
+    while at < to && b.stretches[stretch.to_u64()].text.byte(at) == '[' {
+        let d = definition_at(b.stretches[stretch.to_u64()].text, at, to) ?? { break }
+        b.links.insert(normal(b.stretches[stretch.to_u64()].text, at + 1, d.label_to))
+        let kind = d.kind(b.stretches[stretch.to_u64()].text, at + 1)
+        b.add(move kind, b.stretches[stretch.to_u64()].source(at), b.stretches[stretch.to_u64()].source(d.to))
+        if d.to == to { return to }
+        at = after_spaces(b.stretches[stretch.to_u64()].text, after_ending(b.stretches[stretch.to_u64()].text, d.to), to)
+    }
+    at
+}

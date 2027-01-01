@@ -1,0 +1,123 @@
+/// Code between fences and indented code.
+namespace markdown
+
+/// How many backticks or tildes start fenced code at `from`, or 0 if they don't.
+priv fn fence_size(text: str, from: u64, end: u64) -> u64 {
+    let marker = text.byte(from)
+    let to = after_run(text, from, end, marker.to_u32())
+    if to - from < 3 { return 0 }
+    // What follows backticks can't have another one, or `` ```a``` `` would be a block.
+    if marker == '`' && std.text.find_byte_from(text[to..end], 0, { c => c == '`' }).is_some() { return 0 }
+    to - from
+}
+
+/// Reads code between fences, from the line of the first one on. That is indented by `indent` columns.
+fn Blocks.fenced_code(mut b: Blocks, indent: u64) -> bool {
+    let size = fence_size(b.text, b.at, b.end)
+    if size == 0 { return false }
+    let from = b.at
+    let marker = b.here()
+    let (lang, meta) = fence_info(b.text, from + size, b.end)
+    let code = Gathered {}
+    let to = b.end
+    // A `\r` here and the `\n` of a line after it that is empty count as one line ending.
+    let is_split = b.next == b.end + 1 && b.text.byte(b.end) == '\r'
+    let closed = false
+    loop {
+        b.trace_solid()
+        b.trace_ending(false)
+        to = b.end
+        if closed { b.advance(); break }
+        if !b.advance() { break }
+        if !b.is_whole() || b.is_past() {
+            // The line ending before belongs to the code, unless it leaves a container without starting another.
+            if b.is_lazy() { code.cut(to) } else {
+                to = b.line
+                b.trace_solid()
+            }
+            break
+        }
+        closed = b.closes_fence(marker, size)
+        if !closed {
+            b.skip_spaces(indent)
+            code.add(b.text, b.at, b.next, b.left)
+        }
+    }
+    let value = without_ending(code.take(b.text))
+    if is_split && value.starts_with("\n") { value = value[1..].clone() }
+    b.add(.Code { lang, meta, value }, from, to)
+    true
+}
+
+/// Whether the line, which doesn't go on with a block, is in no other container either.
+fn Blocks.is_lazy(mut b: Blocks) -> bool { b.item.is_none() && b.matched < b.open.len() && !b.starts_container() }
+
+/// Whether the line is a fence that closes one of `size` characters.
+priv fn Blocks.closes_fence(mut b: Blocks, marker: u32, size: u64) -> bool {
+    if unit(b.text, b.solid, b.end) != marker { return false }
+    let was = b.place()
+    b.skip_spaces(b.most_indent())
+    let (from, is_further_in) = (b.at, b.at_space())
+    b.back_to(was)
+    let to = after_run(b.text, from, b.end, marker)
+    !is_further_in && to - from >= size && after_spaces(b.text, to, b.end) == b.end
+}
+
+/// The language after a fence and what follows it.
+priv fn fence_info(text: str, at: u64, end: u64) -> (Option<str>, Option<str>) {
+    let from = after_spaces(text, at, end)
+    if from == end { return (.None, .None) }
+    let to = from
+    while to < end && !is_space(text.byte(to).to_u32()) { to += 1 }
+    let meta = after_spaces(text, to, end)
+    (.Some(decode(text, from, to)), if meta < end { .Some(decode(text, meta, end)) } else { .None })
+}
+
+/// A text without the line ending at its end.
+priv fn without_ending(text: str) -> str {
+    let n = text.len()
+    if n == 0 { return text.clone() }
+    let last = text.byte(n - 1)
+    if last == '\r' { return text[0..n - 1].clone() }
+    if last != '\n' { return text.clone() }
+    text[0..if n > 1 && text.byte(n - 2) == '\r' { n - 2 } else { n - 1 }].clone()
+}
+
+/// Reads indented code. Blank lines only belong to it when more code follows them.
+fn Blocks.indented_code(mut b: Blocks, start: Place) {
+    b.back_to(start)
+    let from = b.at
+    b.skip_spaces(4)
+    let code = Gathered {}
+    let to = b.end
+    let more = true
+    // Code that starts in a line that left its containers is only that line.
+    let only = b.lazy
+    while more {
+        code.add(b.text, b.at, b.end, b.left)
+        to = b.end
+        b.trace_solid()
+        b.trace_ending(false)
+        more = b.more_code(mut code, only)
+    }
+    let _ = b.add(.Code { lang: .None, meta: .None, value: without_ending(code.take(b.text)) }, from, to)
+}
+
+/// Steps to the next line of indented code, past blank ones. When there is none it stops at the line that ends the code.
+priv fn Blocks.more_code(mut b: Blocks, mut code: Gathered, only: bool) -> bool {
+    let ends: Vec<u64> = []
+    loop {
+        ends.push(b.end)
+        if !b.advance() || only { return false }
+        b.interrupt = b.is_whole()
+        if !b.is_whole() || b.is_past() || b.starts_container() { return false }
+        let was = b.place()
+        if b.skip_spaces(4) == 4 {
+            b.untrace_endings()
+            for end in ends { code.add(b.text, end, after_ending(b.text, end), 0) }
+            return true
+        }
+        if !b.is_blank() { b.back_to(was); return false }
+        b.trace_ending(true)
+    }
+}
