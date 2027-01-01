@@ -1,0 +1,126 @@
+namespace doc.decorations
+
+/// A document with decorations, which changes.
+struct Marked { p: doc.Pool, d: doc.Node, marks: DecorationSet = DecorationSet {}, gone: Vec<u32> = [] }
+
+/// Paragraphs with these texts, the last two of them in a quote when `quoted` says so.
+priv fn marked(texts: Vec<str>, move marks: Vec<Decoration>, quoted: bool = false) -> Marked {
+    let p = doc.Pool.new()
+    let nodes: Vec<doc.Node> = []
+    for text in texts {
+        let inside: Vec<doc.Node> = if text.is_empty() { [] } else { [p.words(text)] }
+        nodes.push(p.node(.Paragraph, move inside))
+    }
+    if quoted {
+        let last = nodes.try_pop()
+        let before = nodes.try_pop()
+        if before is .Some(a) && last is .Some(b) { nodes.push(p.node(.Blockquote, [a, b])) }
+    }
+    let d = p.node(.Doc(.Page), move nodes)
+    Marked { marks: DecorationSet.new(p, d, move marks), p, d }
+}
+/// Makes an edit and moves the decorations along.
+fn Marked.edit(mut m: Marked, change: |mut doc.Transaction, mut doc.Pool| -> Result<(), doc.ReplaceError>) {
+    let tr = doc.Transaction.new(m.p, m.d)
+    assert(change(mut tr, mut m.p) is .Ok(_))
+    m.d = tr.doc
+    let gone: Vec<u32> = []
+    m.marks = m.marks.map_telling(m.p, m.d, tr.mapping) { number => gone.push(number) }
+    m.gone.append_move(move gone)
+}
+fn Marked.type(mut m: Marked, at: u64, text: str) {
+    m.edit() { tr, p =>
+        let word = p.fragment([p.words(text)])
+        try tr.insert(mut p, at, word)
+    }
+}
+fn Marked.delete(mut m: Marked, from: u64, to: u64) { m.edit({ tr, p => try tr.delete(mut p, from, to) }) }
+fn Marked.shown(m: Marked) -> str { written(m.marks.all()) }
+
+priv fn text(from: u64, to: u64, number: u32 = 0) -> Decoration { Decoration { from, to, look: .Incoming, number } }
+priv fn whole(from: u64, to: u64, number: u32 = 0) -> Decoration {
+    Decoration { from, to, look: .SelectedImage, number }
+}
+priv fn caret(at: u64, number: u32 = 0) -> Decoration { Decoration { from: at, to: at, look: .Caret, number } }
+
+/// Decorations as text, such as `1-4 n6-9 c3`.
+priv fn written(marks: Vec<Decoration>) -> str {
+    let out = ""
+    for d in marks {
+        if !out.is_empty() { out.push(" ") }
+        out.push(if d.is_widget() { "c${d.from}" } else { "${if d.is_on_node() { "n" } else { "" }}${d.from}-${d.to}" })
+    }
+    out
+}
+
+test "a set holds what has a place in the document" {
+    let marks: Vec<Decoration> = [text(3, 3), caret(6), whole(5, 7), whole(5, 8), whole(1, 4), text(8, 10), text(2, 4)]
+    let m = marked(["one", "", "three"], marks)
+    assert(m.shown() == "n5-7 2-4 c6 8-10")
+    assert(!m.marks.is_empty() && DecorationSet.new(m.p, m.d, [text(3, 3)]).is_empty())
+    assert(m.marks == DecorationSet.new(m.p, m.d, m.marks.all()))
+    assert(m.marks != DecorationSet.new(m.p, m.d, [text(2, 4)]))
+}
+
+test "what touches a range is found" {
+    let m = marked(["hello", "goodbye"], [text(1, 3, 1), text(4, 9, 2), text(10, 12, 1)])
+    assert(written(m.marks.find(0, 20)) == "4-9 1-3 10-12")
+    assert(written(m.marks.find(3, 3)) == "1-3" && written(m.marks.find(4, 5)) == "4-9")
+    assert(written(m.marks.find(9, 10)) == "4-9 10-12" && m.marks.find(13, 20).is_empty())
+    assert(written(m.marks.numbered(1)) == "1-3 10-12" && m.marks.numbered(3).is_empty())
+}
+
+test "decorations follow the text that they are on" {
+    let m = marked(["hello", "goodbye"], [text(2, 4, 1), text(9, 12, 2), whole(7, 16, 3), caret(3, 4)])
+    m.type(1, "ab")
+    assert(m.shown() == "n9-18 4-6 c5 11-14" && m.gone.is_empty())
+    // What is typed at the edges isn't a part of it.
+    m.type(4, "c")
+    m.type(7, "d")
+    assert(m.shown() == "n11-20 5-7 c6 13-16")
+    // What is typed inside is.
+    m.type(6, "e")
+    assert(m.shown() == "n12-21 5-8 c7 14-17" && m.gone.is_empty())
+}
+
+test "what is on deleted text is gone" {
+    let m = marked(["hello", "goodbye"], [text(2, 4, 1), text(9, 12, 2), whole(7, 16, 3), caret(4, 4)])
+    m.delete(3, 5)
+    assert(m.shown() == "n5-14 2-3 7-10" && m.gone == [4])
+    m.delete(1, 4)
+    assert(m.shown() == "n2-11 4-7" && m.gone == [4, 1])
+    m.delete(2, 11)
+    assert(m.marks.is_empty() && m.gone.len() == 4)
+}
+
+test "decorations find a place again when blocks are joined and split" {
+    let m = marked(["hello", "goodbye"], [text(2, 4), text(5, 10), text(11, 13)])
+    m.edit({ tr, p => try tr.join(mut p, 7) })
+    assert(m.shown() == "2-4 5-8 9-11")
+    assert(m.marks == DecorationSet.new(m.p, m.d, m.marks.all()))
+    m.edit({ tr, p => try tr.split(mut p, 6) })
+    assert(m.shown() == "5-10 2-4 11-13")
+}
+
+test "sets are added to, and lose what is taken from them" {
+    let m = marked(["hello", "goodbye", "now"], [text(2, 4, 1), text(5, 10, 2), text(18, 19, 3)], true)
+    let more = DecorationSet.new(m.p, m.d, m.marks.all()).add(m.p, m.d, [text(3, 5, 4), text(9, 11, 5), text(3, 3)])
+    assert(written(more.all()) == "5-10 2-4 3-5 9-11 18-19")
+    assert(more != m.marks)
+    let found = more.numbered(4)
+    assert(more.remove(move found).remove([text(9, 11, 5)]) == m.marks)
+    assert(written(m.marks.remove([text(2, 4, 2), text(5, 10, 2), text(18, 19, 3)]).all()) == "2-4")
+}
+
+test "a view gets what is on each node, where nothing overlaps" {
+    let m = marked(["hello", "goodbye"], [text(1, 4, 1), text(3, 10, 2), whole(7, 16, 3)])
+    let others = DecorationSet.new(m.p, m.d, [text(2, 5, 4), caret(3, 5)])
+    let sets: Vec<DecorationSet> = [m.marks.clone(), move others]
+    assert(written(decorations_of(sets, m.p, m.d)) == "n7-16")
+    let first = m.p.child(m.d, 0)
+    let marks = decorations_of(inside_child(sets, m.p, first, 0), m.p, first)
+    assert(written(marks) == "0-1 1-2 1-2 c2 2-3 2-3 2-3 3-4 3-4 4-5")
+    let second = m.p.child(m.d, 1)
+    assert(written(decorations_of(inside_child(sets, m.p, second, 7), m.p, second)) == "0-2")
+    assert(inside_child(sets, m.p, m.p.child(first, 0), 0).is_empty())
+}

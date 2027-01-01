@@ -1,0 +1,117 @@
+/// Doing what the connection asks for.
+namespace chatgpt
+
+/// Does a job, and gives what to tell [[State.on]] about it. `endings` are the pages that the browser shows after a
+/// sign-in.
+pub fn perform(move job: Job, endings: Endings) -> Msg
+    needs { host.Net, host.Secrets, host.Settings, host.Files, host.Browser, host.Visits, crypto.Crypto, Signatures, std.sys.Clock, std.sys.Random } {
+    .Done(match move job {
+        .Open { is_quiet } => open(is_quiet)
+        .Begin { profile, is_other } => .Begun(try begin(profile, is_other))
+        .Visit => .Visited(host.Visits.next([CALLBACK_PATH]))
+        .Answer { visit, ending } => {
+            host.Visits.answer(visit, ending.page(endings))
+            .Nothing
+        }
+        .Exchange { profile, attempt, query } => exchange(profile, attempt, query)
+        .Enter(profile) => {
+            let trouble = trouble_in(try profile.save())
+            if trouble is .None { forget_fixes() }
+            .Entered { profile, trouble }
+        }
+        .Undo { profile, account } => {
+            profile.save() ?? ()
+            let _ = account.revoke()
+            .Undone
+        }
+        .Revoke(account) => {
+            let _ = account.revoke()
+            .Nothing
+        }
+        .Save { profile, forgets_fixes } => {
+            let trouble = trouble_in(try profile.save())
+            if trouble is .None && forgets_fixes { forget_fixes() }
+            .Saved { profile, trouble }
+        }
+        .SignOut { profile, account } => .SignedOut(sign_out(profile, account))
+        .Renew(profile) => renew(profile)
+        .Keep { profile, fixes } => {
+            profile.save_fixes(fixes)
+            .Kept
+        }
+        .List { reader, account } => .Listed { reader, token: account.access_token.clone(), models: try account.models() }
+        .Suggest { id, account, model, questions } => {
+            .Suggested { id, token: account.access_token.clone(), replies: try account.suggest(model, questions) }
+        }
+    })
+}
+priv fn trouble_in(r: Result<(), Trouble>) -> Option<Trouble> { if r is .Err(why) { .Some(why) } else { .None } }
+
+priv fn open(is_quiet: bool) -> Done needs { host.Secrets, host.Settings, host.Files, crypto.Crypto, std.sys.Clock, std.sys.Random } {
+    match try open_profile(is_quiet) {
+        .Ok(p) => .Opened { fixes: if p.enabled { p.fixes() } else { Cache {} }, profile: .Ok(p) }
+        .Err(why) => .Opened { fixes: Cache {}, profile: .Err(why) }
+    }
+}
+
+/// Opens the page of a new sign-in. What can't be saved isn't begun.
+priv fn begin(p: Profile, is_other: bool) -> Attempt
+    needs { host.Secrets, host.Settings, host.Browser, host.Visits, std.sys.Clock, std.sys.Random } fails { Trouble } {
+    p.save()?
+    host.Visits.listen() catch { host.Occupied { .. } => fail .Configuration }
+    let last: Option<Account> = if is_other { .None } else { p.account.clone() }
+    let client: Option<str> = if last is .Some(a) { .Some(a.client_id.clone()) } else { p.registering.clone() }
+    let subject: Option<str> = if last is .Some(a) { .Some(a.subject.clone()) } else { .None }
+    let attempt = Attempt.new(Before { host: p.host_id.clone(), client, subject, asks_again: p.reconsent })?
+    host.Browser.open(attempt.url) catch { host.NoBrowser { .. } => fail .SignInInterrupted }
+    attempt
+}
+
+/// Trades what the browser brought back. A new name for this copy of the app is kept even if that fails.
+priv fn exchange(p: Profile, attempt: Attempt, query: str) -> Done
+    needs { host.Net, host.Secrets, host.Settings, Signatures, std.sys.Clock } {
+    let profile = p.clone()
+    let account = try {
+        let permit = attempt.read(query)?
+        if permit.is_new {
+            let named = Profile { registering: .Some(permit.client.clone()), ..p.clone() }
+            named.save()?
+            profile = named
+        }
+        attempt.finish(permit)?
+    }
+    if account is .Err(.Plan) {
+        let refused = Profile { reconsent: true, ..profile.clone() }
+        if (try refused.save()) is .Ok(_) { profile = refused }
+    }
+    .Exchanged { profile, account }
+}
+
+priv fn sign_out(p: Profile, account: Option<Credentials>) -> Option<Trouble>
+    needs { host.Net, host.Secrets, host.Settings, host.Files, std.sys.Clock } {
+    forget_fixes()
+    let trouble = trouble_in(try p.save())
+    let is_over = if account is .Some(c) { c.revoke() } else { true }
+    if trouble is .Some || is_over { trouble } else { .Some(.Revoke) }
+}
+
+/// Gets new tokens and saves them. When the session is over, its tokens aren't kept.
+priv fn renew(p: Profile) -> Done needs { host.Net, host.Secrets, host.Settings, host.Files, Signatures, std.sys.Clock } {
+    let .Some(c) = p.active else { return .Renewed { profile: p.clone(), trouble: .Some(.Disconnected) } }
+    match try c.renew() {
+        .Ok(next) => {
+            let profile = Profile { active: .Some(next), ..p.clone() }
+            match try profile.save() {
+                .Ok(_) => .Renewed { profile, trouble: .None }
+                .Err(why) => .Renewed { profile: p.clone(), trouble: .Some(why) }
+            }
+        }
+        .Err(NotRenewed { why, is_over }) => {
+            if !is_over { return .Renewed { profile: p.clone(), trouble: .Some(why) } }
+            let profile = p.signed_out(why == .Plan)
+            forget_fixes()
+            profile.save() ?? ()
+            .Renewed { profile, trouble: .Some(why) }
+        }
+    }
+}

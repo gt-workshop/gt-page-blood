@@ -1,0 +1,161 @@
+/// The account, which one job at a time reads and changes. None of them is stopped halfway, because the newest tokens
+/// could be lost then.
+namespace chatgpt
+
+/// Something that needs the account.
+enum Turn {
+    /// The app starts, and the document could get fixes.
+    Look
+    /// The person pressed the button in the library.
+    Press { is_other: bool }
+    /// The browser came back from a sign-in.
+    Return { visit: u32, query: str }
+    Undo
+    Choose { is_on: bool, model: str }
+    Leave
+    /// OpenAI doesn't take this token any more.
+    Refused { token: str }
+    /// Somebody needs a token that is still good.
+    Pass(Reader)
+    /// Writes down what ChatGPT decided, for the request with this number.
+    Keep(u32)
+}
+
+fn State.at_account(mut s: State, move turn: Turn, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    s.line.push(move turn)
+    s.go_on(mut asks)
+}
+/// Starts what waits, one after another, until there is a job to wait for.
+fn State.go_on(mut s: State, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    while s.turn is .None {
+        let turn = s.line.try_remove(0) ?? return
+        s.begin(move turn, mut asks)
+    }
+}
+/// Lets a job work at the account. [[State.end_turn]] hears what comes of it.
+fn State.work(mut s: State, move turn: Turn, move job: Job, mut asks: Vec<Ask>) {
+    s.turn = .Some(move turn)
+    asks.push(.Do(move job))
+}
+
+priv fn State.begin(mut s: State, move turn: Turn, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    let .Some(p) = s.profile.clone() else {
+        // Nothing else comes before one of them.
+        if turn is .Look { s.work(.Look, .Open { is_quiet: true }, mut asks) }
+        if turn is .Press { is_other } { s.work(.Press { is_other }, .Open { is_quiet: false }, mut asks) }
+        return
+    }
+    match move turn {
+        .Look | .Undo => ()
+        .Press { is_other } => s.enter(is_other, mut asks)
+        .Return { visit, query } => s.come_back(p, visit, query, mut asks)
+        .Choose { is_on, model } => s.choose(p, is_on, model, mut asks)
+        .Leave => s.leave(.Leave, p, true, mut asks)
+        .Refused { token } => if p.active is .Some(c) && c.access_token == token { s.leave(.Refused { token }, p, false, mut asks) }
+        .Pass(reader) => s.let_in(p, reader, mut asks)
+        .Keep(id) => if s.request is .Some(r) && r.id == id { s.work(.Keep(id), .Keep { profile: p, fixes: s.saved.clone() }, mut asks) }
+    }
+}
+
+fn State.end_turn(mut s: State, move turn: Turn, move done: Done, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    match move done {
+        .Opened { profile, fixes } => s.opened(turn, move profile, move fixes, mut asks)
+        .Begun(attempt) => s.begun(move attempt, mut asks)
+        .Exchanged { profile, account } => s.exchanged(move turn, profile, move account, mut asks)
+        .Entered { profile, trouble } => s.entered(turn, move profile, trouble, mut asks)
+        .Saved { profile, trouble } => s.chosen(move profile, trouble, mut asks)
+        .SignedOut(trouble) => s.left(turn, trouble, mut asks)
+        .Renewed { profile, trouble } => s.renewed(turn, move profile, trouble, mut asks)
+        .Kept => if turn is .Keep(id) { s.kept(id, mut asks) }
+        _ => ()
+    }
+}
+
+/// The profile was read, or the system doesn't give it.
+priv fn State.opened(mut s: State, turn: Turn, move profile: Result<Profile, Trouble>, move fixes: Cache, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    match move profile {
+        .Ok(p) => {
+            s.profile = .Some(p)
+            s.saved = fixes
+            if turn is .Press { is_other } { s.enter(is_other, mut asks) }
+        }
+        .Err(why) => if turn is .Press { .. } { s.fail(why) }
+    }
+}
+/// What the person wanted didn't work.
+fn State.fail(mut s: State, why: Trouble) {
+    s.is_busy = false
+    s.error = .Some(why)
+}
+
+// Ending the session.
+
+/// Removes the account from this computer. `is_asked` says that the session has to end at OpenAI too.
+priv fn State.leave(mut s: State, move turn: Turn, p: Profile, is_asked: bool, mut asks: Vec<Ask>) {
+    let account: Option<Credentials> = if is_asked { p.active.clone() } else { .None }
+    s.work(move turn, .SignOut { profile: p.signed_out(false), account }, mut asks)
+}
+priv fn State.left(mut s: State, turn: Turn, trouble: Option<Trouble>, mut asks: Vec<Ask>) {
+    if s.profile is .Some(p) { s.lose_account(p.signed_out(false), mut asks) }
+    if turn is .Refused { .. } {
+        s.notice = .Some(.Renew)
+        return
+    }
+    s.is_busy = false
+    s.notice = .None
+    if trouble == .Some(.Storage) { s.error = trouble } else { s.notice = trouble }
+}
+
+// Tokens.
+
+/// Lets somebody go on with a good token, after a new one came if the old one ends soon.
+priv fn State.let_in(mut s: State, p: Profile, reader: Reader, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    if !s.is_waiting(reader) { return }
+    let .Some(c) = p.active else { return s.turn_away(reader, .Disconnected, mut asks) }
+    if c.is_old() { s.work(.Pass(reader), .Renew(p.clone()), mut asks) } else { s.ask_openai(reader, c, mut asks) }
+}
+priv fn State.renewed(mut s: State, turn: Turn, move profile: Profile, trouble: Option<Trouble>, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    let .Pass(reader) = turn else { return }
+    if trouble is .Some(why) {
+        if profile.active is .None {
+            s.lose_account(move profile, mut asks)
+            s.notice = trouble
+        }
+        return s.turn_away(reader, why, mut asks)
+    }
+    let account = profile.active.clone()
+    s.profile = .Some(profile)
+    s.models = .None
+    if account is .Some(c) && s.is_waiting(reader) { s.ask_openai(reader, c, mut asks) }
+}
+/// Whether somebody still wants what they asked for.
+priv fn State.is_waiting(s: State, reader: Reader) -> bool {
+    match reader {
+        .Settings(id) => s.settings is .Some(own) && own.id == id && own.list is .None
+        .Fixes(id) => s.request is .Some(r) && r.id == id
+    }
+}
+priv fn State.ask_openai(mut s: State, reader: Reader, c: Credentials, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    if reader is .Fixes(_) && s.models is .Some { return s.suggest(c, mut asks) }
+    let name = if reader is .Fixes(_) { FIXES_JOB } else { LIST }
+    asks.push(.DoAs { name, job: .List { reader, account: c.clone() } })
+}
+priv fn State.turn_away(mut s: State, reader: Reader, why: Trouble, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    if !s.is_waiting(reader) { return }
+    if reader is .Fixes(_) { s.end_request(.Err(why), mut asks) } else { s.list_settings(.Err(why), mut asks) }
+}
+
+fn State.listed(mut s: State, reader: Reader, token: str, models: Result<Vec<Model>, Trouble>, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    if !s.is_waiting(reader) { return }
+    match models {
+        .Ok(all) => {
+            let _ = automatic_model(all, FIXES) catch { why => return s.turn_away(reader, why, mut asks) }
+            s.models = .Some(all.clone())
+            if reader is .Settings(_) { s.list_settings(.Ok(all.clone()), mut asks) } else if s.account() is .Some(c) { s.suggest(c, mut asks) }
+        }
+        .Err(why) => {
+            s.turn_away(reader, why, mut asks)
+            if why == .Disconnected { s.at_account(.Refused { token: token.clone() }, mut asks) }
+        }
+    }
+}

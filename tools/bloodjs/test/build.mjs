@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { lockWithout } from '../../ui/ui.mjs';
 
 const compiler = execFileSync(
   fileURLToPath(new URL('../bloodjs', import.meta.url)),
@@ -68,8 +69,9 @@ export async function build(
     cpSync(join(packages, folder(dep)), join(cwd, folder(dep)), {
       recursive: true,
     });
-  // Blood's own packages, such as `crypto`, have to be locked.
-  cpSync(join(packages, '../package.lock'), join(cwd, 'package.lock'));
+  // Blood's own packages, such as `crypto`, have to be locked. Nothing here draws in a window.
+  const lock = readFileSync(join(packages, '../package.lock'), 'utf8');
+  writeFileSync(join(cwd, 'package.lock'), lockWithout(lock));
   const members = ['demo', ...deps].map((name) => `"${folder(name)}"`);
   writeFileSync(
     join(cwd, 'workspace.blood'),

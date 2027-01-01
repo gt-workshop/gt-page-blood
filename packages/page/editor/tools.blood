@@ -1,0 +1,112 @@
+/// What the toolbar shows of the selection, and what its buttons do.
+namespace page.editor
+
+/// What the selection has and allows. The size of the text comes from [[measure]], because only the page knows it.
+priv fn tools_of(mut p: doc.Pool, now: doc.State, platform: doc.Platform) -> Tools {
+    let marks: [(Tool, doc.MarkType); 6] = [
+        (.Bold, .Strong), (.Italic, .Em), (.Underline, .Underline), (.Strike, .Strike), (.Code, .Code), (.Link, .Link)
+    ]
+    let blocks: [(Tool, doc.Type); 3] = [(.Bullets, .BulletList), (.Numbers, .OrderedList), (.Quote, .Blockquote)]
+    let has: Vec<Tool> = []
+    for (tool, mark) in marks { if has_mark(mut p, now, mark) { has.push(tool.clone()) } }
+    for (tool, block) in blocks { if is_in(p, now, block) { has.push(tool.clone()) } }
+    Tools {
+        is_ready: true, can_undo: now.history.can_undo(), can_redo: now.history.can_redo(), has
+        style: style_of(p, now), styles: styles_of(p, now), can_link: allows_link(p, now), link_key: shortcut(platform, "K")
+    }
+}
+/// Whether some of the selected text has a mark, or the text that is typed next.
+priv fn has_mark(mut p: doc.Pool, now: doc.State, mark: doc.MarkType) -> bool {
+    let at = now.selection
+    if !at.is_empty() { return p.range_has_mark_type(now.doc, at.from(), at.to(), mark) }
+    let marks = now.stored_marks ?? p.resolve(now.doc, at.from()).marks(mut p)
+    p.find_mark(marks, mark) is .Some(_)
+}
+/// Whether the selection starts in a block of a type, however deep.
+priv fn is_in(p: doc.Pool, now: doc.State, block: doc.Type) -> bool {
+    let at = p.resolve(now.doc, now.selection.from())
+    for depth in 1..=at.depth { if p.type_of(at.node(depth)) == block { break true } } else { false }
+}
+/// Whether all of the selection is text that can be a link.
+priv fn allows_link(p: doc.Pool, now: doc.State) -> bool {
+    let .Some((from, to)) = text_range(p, now) else { return false }
+    let start = p.resolve(now.doc, from)
+    let allows = p.type_of(start.parent()).allows_marks()
+    if to <= start.end(start.depth) { return allows }
+    p.nodes_between(now.doc, from, to) { n, _, _, _ =>
+        if p.type_of(n).is_textblock() && !p.type_of(n).allows_marks() { allows = false }
+        allows && !p.type_of(n).is_textblock()
+    }
+    allows
+}
+/// Where the selected text starts and ends. Nothing when that is a single node, or when there is no text at all.
+priv fn text_range(p: doc.Pool, now: doc.State) -> Option<(u64, u64)> {
+    let (from, to) = (now.selection.from(), now.selection.to())
+    let text = if now.selection is .All { .. } { p.selection_between(p.resolve(now.doc, from), p.resolve(now.doc, to)) } else { now.selection }
+    if text is .Text { .. } { .Some((text.from(), text.to())) } else { .None }
+}
+
+/// Finds out how large the selected text is, for the toolbar. `usual` tells how large the text at a position is without a
+/// size of its own. That can take a while, so it is only asked after an edit.
+pub fn measure(mut s: page.State, usual: |u64| -> Option<f64>) {
+    if s.editor.tools.is_measured { return }
+    let was = std.mem.take(mut s.editor.open)
+    let .Some(o) = move was else { return }
+    s.editor.tools.size = o.now.font_size(mut o.pool, usual)
+    s.editor.tools.is_measured = true
+    s.editor.open = .Some(move o)
+}
+/// The edit that makes the selected text larger or smaller.
+pub fn resize(mut s: page.State, change: doc.SizeChange, usual: |u64| -> Option<f64>) -> Option<page.Msg> {
+    let was = std.mem.take(mut s.editor.open)
+    let .Some(o) = move was else { return .None }
+    let found = o.now.change_font_size(mut o.pool, change, usual)
+    s.editor.open = .Some(move o)
+    if move found is .Some(tr) { .Some(.Editor(.Edit(move tr))) } else { .None }
+}
+
+/// Does what a button says. The document has the focus then.
+priv fn use_tool(mut s: page.State, move tool: Tool, mut c: view.Commands<page.Msg, page.Job>) {
+    match tool {
+        .Image => {
+            ask(mut c, .Focus)
+            c.press(PICTURE)
+            return
+        }
+        .Smaller => ask(mut c, .Resize(.Decrease))
+        .Larger => ask(mut c, .Resize(.Increase))
+        .Size { points, is_done } => {
+            if points is .Some(pt) { ask(mut c, .Resize(.Points(pt))) }
+            if !is_done { return }
+        }
+        .Style { name, is_open } => {
+            let _ = carry_out(mut s, mut c) { now, mut p => set_style(now, mut p, name) }
+            // The list gives the focus back when it closes.
+            if is_open { return }
+        }
+        _ => { let _ = carry_out(mut s, mut c) { now, mut p => edit_of(now, mut p, tool) } }
+    }
+    ask(mut c, .Focus)
+}
+/// The edit that a button makes, unless it can't do anything here.
+priv fn edit_of(now: doc.State, mut p: doc.Pool, tool: Tool) -> Option<doc.Transaction> {
+    match tool {
+        .Undo => now.undo(mut p)
+        .Redo => now.redo(mut p)
+        .Bold => now.toggle_mark(mut p, .Strong)
+        .Italic => now.toggle_mark(mut p, .Em)
+        .Underline => now.toggle_mark(mut p, .Underline)
+        .Strike => now.toggle_mark(mut p, .Strike)
+        .Code => now.toggle_mark(mut p, .Code)
+        .Bullets => if is_in(p, now, .BulletList) { now.lift_list_item(mut p) } else { now.wrap_in_list(mut p, .BulletList) }
+        .Numbers => if is_in(p, now, .OrderedList) { now.lift_list_item(mut p) } else { now.wrap_in_list(mut p, .OrderedList { order: 1.0 }) }
+        .Quote => if is_in(p, now, .Blockquote) { now.lift(mut p) } else { now.wrap_in(mut p, .Blockquote) }
+        .Divider => insert(now, mut p, .HorizontalRule)
+        _ => .None
+    }
+}
+/// The edit that puts a node in the place of the selection.
+priv fn insert(now: doc.State, mut p: doc.Pool, move kind: doc.Kind) -> Option<doc.Transaction> {
+    let node = p.node(move kind, [])
+    now.edit { tr => try tr.replace_selection_with(mut p, node) }
+}

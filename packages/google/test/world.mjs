@@ -1,0 +1,144 @@
+// A made-up world for two sessions that do the same things: time that only passes when the test says so, documents at
+// Google that others write in too, and a network that is slow and breaks. Everything comes from a seed, so that two
+// worlds with the same seed are the same as long as they are asked the same.
+import { googleRequests } from '../../../apps/page/src/library/googleWrite.ts';
+import { GoogleError } from '../../../apps/page/src/library/googleClient.ts';
+import { readGoogleDocument } from '../../../apps/page/src/library/googleRead.ts';
+import { schema } from '../../doc/test/original.mjs';
+import { Chance } from '../../doc/test/random.mjs';
+import { Docs } from './docs.mjs';
+import { randomEdits, TYPING } from './edits.mjs';
+
+/** Time for everything that uses `setTimeout` and `Date.now`, until `end` brings back the real one. */
+export class Time {
+  #real = { setTimeout, clearTimeout, now: Date.now };
+  #timers = [];
+  #count = 0;
+  constructor(now = 1e9) {
+    this.now = now;
+    globalThis.setTimeout = (run, ms = 0) => {
+      const timer = { at: this.now + Math.max(0, Math.round(ms)), id: ++this.#count, run };
+      this.#timers.push(timer);
+      return timer;
+    };
+    globalThis.clearTimeout = (timer) => {
+      this.#timers = this.#timers.filter((other) => other !== timer);
+    };
+    Date.now = () => this.now;
+  }
+  end() {
+    Object.assign(globalThis, { setTimeout: this.#real.setTimeout, clearTimeout: this.#real.clearTimeout });
+    Date.now = this.#real.now;
+  }
+  /** Lets everything happen that doesn't wait for a timer. */
+  settle = () => new Promise((resolve) => setImmediate(resolve));
+  /** Lets this much time pass, and calls `check` whenever something has happened in both worlds. */
+  async pass(ms, check = () => {}) {
+    const end = this.now + Math.round(ms);
+    const next = () => this.#timers.reduce((first, timer) => (timer.at < first.at ? timer : first), { at: end + 1 });
+    for (let timer = next(); timer.at <= end; timer = next()) {
+      this.now = Math.max(this.now, timer.at);
+      clearTimeout(timer);
+      timer.run();
+      await this.settle();
+      if (next().at > this.now) check();
+    }
+    this.now = end;
+  }
+}
+
+const CODES = ['unavailable', 'unavailable', 'limit', 'denied', 'missing', 'expired', 'invalid', 'conflict'];
+
+/** Google with two documents, for one of the sessions. */
+export class Google {
+  /** What was asked, with the time and everything that came along. */
+  log = [];
+  constructor(seed, time, { failures = 0.06, slow = 0.1, odd = 0.01 } = {}) {
+    Object.assign(this, { seed, time, failures, slow });
+    this.c = new Chance(seed ^ 0x5bd1e995);
+    this.files = Object.fromEntries(['one', 'two'].map((id) => [id, this.file(id, odd)]));
+  }
+  file(id, odd) {
+    const docs = new Docs(this.c, { odd, tabs: 1 + this.c.below(2), blocks: this.c.below(4) });
+    const can = { canEdit: true, canCopy: true, canComment: true, canRename: true };
+    return { id, docs, title: 'Title of ' + id, seen: 1, ...can, hasRevision: true, isShort: this.c.is(0.8), before: undefined };
+  }
+  /** The document as its reader gets it: some may only look at it, and some documents take more than one request. */
+  read({ id, docs, title, hasRevision, isShort }) {
+    const document = { ...docs.get(), documentId: id, title };
+    if (!hasRevision) delete document.revisionId;
+    if (!isShort) delete document.commentsViewMode;
+    return document;
+  }
+  /** What a person may do changes, or someone deletes a tab. */
+  turn(id, name) {
+    const file = this.files[id];
+    if (name !== 'tab') file[name] = !file[name];
+    else if (file.docs.tabs.length > 1) {
+      file.docs.tabs.splice(this.c.below(2), 1);
+      file.docs.version += 1;
+    }
+  }
+  /** Someone else writes in a document. */
+  write(id) {
+    const file = this.files[id];
+    const tab = this.c.pick(readGoogleDocument(this.read(file)).tabs);
+    const next = randomEdits(this.c, schema.nodeFromJSON(tab.content), { kinds: this.c.is(0.8) ? TYPING : undefined, odd: 0 });
+    try {
+      this.change(file, googleRequests(tab, next.toJSON()));
+    } catch {
+      // The edit isn't one that the small Google Docs can make there.
+    }
+  }
+  change(file, requests) {
+    const before = this.read(file);
+    const { docs } = file;
+    const copy = structuredClone(docs.tabs);
+    try {
+      docs.update(requests);
+    } catch {
+      docs.tabs = copy;
+      throw new GoogleError('invalid');
+    }
+    file.before = before;
+    // Drive can need a while until it knows.
+    if (this.c.is(0.7)) file.seen = docs.version;
+  }
+
+  /** What the session talks to. */
+  client = {
+    metadata: (id) =>
+      this.#answer('metadata', [id], ({ docs, seen, canEdit, canCopy, canComment, canRename }, c) => ({
+        version: String(c.is(0.9) ? docs.version : seen),
+        canEdit,
+        canCopy,
+        canComment,
+        ...(canRename && { canRename }),
+      })),
+    revision: (id) => this.#answer('revision', [id], ({ docs }) => docs.revision),
+    // Sometimes the document from before the last change comes.
+    get: (id) => this.#answer('get', [id], (file, c) => (file.before && c.is(0.05) ? file.before : this.read(file))),
+    rename: (id, title) => this.#answer('rename', [id, title], (file) => void (file.title = title)),
+    save: (id, revision, requests, collaborative) =>
+      this.#answer('save', [id, revision, requests, collaborative], (file, c) => {
+        if (revision !== file.docs.revision && (!collaborative || c.is(0.2))) throw new GoogleError('conflict');
+        this.change(file, requests);
+        return c.is(0.9) ? file.docs.revision : undefined;
+      }),
+  };
+  async #answer(kind, asked, act) {
+    const c = new Chance(this.seed + 7 * this.log.length);
+    this.log.push(JSON.stringify([this.time.now, kind, ...asked]));
+    const fails = c.is(this.failures) && c.pick(CODES);
+    const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const length = c.next() * (c.is(this.slow) ? 7000 : 250);
+    const share = c.next();
+    await wait(length * share);
+    // An answer that gets lost doesn't mean that nothing has happened.
+    const happens = !fails || (fails === 'unavailable' && c.is(0.5));
+    const result = happens ? act(this.files[asked[0]], c) : undefined;
+    await wait(length * (1 - share));
+    if (fails) throw new GoogleError(fails);
+    return structuredClone(result);
+  }
+}

@@ -1,0 +1,61 @@
+/// Taking a document that was read in the background into the pool of the editor.
+namespace google
+
+/// The document with the tab that should show. When that is gone, its first one shows.
+priv fn bring_file(mut p: doc.Pool, move copy: Fetched, r: Fetching, old: Option<File>) -> File {
+    let Fetched { pool, document, is_small } = move copy
+    for tab in mut document.tabs { tab.content = bring(mut p, pool, tab.content, known_content(old, document.id, tab.id)) }
+    let at = if r.tab is .Some(id) { document.tabs.find_index { t => t.id == id } ?? 0 } else { 0 }
+    File { document, at, access: r.access.clone(), is_small }
+}
+/// What a tab had before, which is most likely what it still has.
+priv fn known_content(old: Option<File>, id: str, tab: str) -> Option<doc.Node> {
+    let f = old?
+    if f.document.id != id { return .None }
+    let at = f.document.tabs.find_index { t => t.id == tab }?
+    .Some(if at == f.at { f.content() } else { f.document.tabs[at].content })
+}
+
+/// A node of another pool as one of this. Where it is the same as `like`, it is that node, so that nothing has to be compared
+/// or drawn again for it.
+priv fn bring(mut p: doc.Pool, from: doc.Pool, n: doc.Node, like: Option<doc.Node>) -> doc.Node {
+    if like is .Some(old) && looks_same(p, old, from, n) { return old }
+    let marks = bring_marks(mut p, from, n)
+    if from.type_of(n).is_text() { return p.text_node(from.text(n).to_owned(), marks) }
+    let old = if like is .Some(own) { p.nodes(p.content(own)) } else { [] }
+    let children = bring_children(mut p, from, n, old)
+    let content = p.fragment(move children)
+    let made = p.node_with(from.kind(n).to_owned(), content)
+    p.with_marks(made, marks)
+}
+priv fn bring_children(mut p: doc.Pool, from: doc.Pool, n: doc.Node, old: Vec<doc.Node>) -> Vec<doc.Node> {
+    let count = from.count(n)
+    let most = std.num.min(count, old.len())
+    let start: u64 = 0
+    while start < most && looks_same(p, old[start], from, from.child(n, start)) { start += 1 }
+    let end: u64 = 0
+    while start + end < most && looks_same(p, old[old.len() - end - 1], from, from.child(n, count - end - 1)) { end += 1 }
+    let out: Vec<doc.Node> = []
+    for i in 0..start { out.push(old[i]) }
+    for i in start..count - end {
+        let like: Option<doc.Node> = if old.len() == count { .Some(old[i]) } else { .None }
+        out.push(bring(mut p, from, from.child(n, i), like))
+    }
+    for i in 0..end { out.push(old[old.len() - end + i]) }
+    out
+}
+priv fn bring_marks(mut p: doc.Pool, from: doc.Pool, n: doc.Node) -> doc.Marks {
+    let marks = from.marks(n)
+    if marks.count() == 0 { p.no_marks() } else { p.mark_set(from.list_marks(marks)) }
+}
+
+/// Whether a node looks the same as one of another pool.
+priv fn looks_same(p: doc.Pool, a: doc.Node, other: doc.Pool, b: doc.Node) -> bool {
+    if p.type_of(a) != other.type_of(b) || p.size(a) != other.size(b) || p.count(a) != other.count(b) { return false }
+    if p.text(a) != other.text(b) || p.kind(a) != other.kind(b) || !has_same_marks(p, p.marks(a), other, other.marks(b)) { return false }
+    for i in 0..p.count(a) { if !looks_same(p, p.child(a, i), other, other.child(b, i)) { break false } } else { true }
+}
+priv fn has_same_marks(p: doc.Pool, a: doc.Marks, other: doc.Pool, b: doc.Marks) -> bool {
+    if a.count() != b.count() { return false }
+    for i in 0..a.count() { if p.mark_at(a, i) != other.mark_at(b, i) { break false } } else { true }
+}
