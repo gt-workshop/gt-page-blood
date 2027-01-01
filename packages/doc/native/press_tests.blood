@@ -4,9 +4,14 @@ namespace doc.native
 priv const WIDTH: u64 = 12
 
 /// A page where a line ends after every 12 letters and after a break.
-priv struct Even { doc: doc.Node, hidden: Hidden = .{} }
+priv struct Even {
+    doc: doc.Node
+    hidden: Hidden = .{}
+    /// Whether the pictures that ProseMirror hides have a line of their own, as in our real page.
+    has_gaps: bool = false
+}
 impl Places for Even {
-    fn lines(mut e: Even, p: doc.Pool, start: u64) -> Vec<Line> { lines_from(p, e.doc, start) }
+    fn lines(mut e: Even, p: doc.Pool, start: u64) -> Vec<Line> { e.lines_from(p, start) }
     fn nearest(mut e: Even, p: doc.Pool, piece: Piece, x: f64) -> u64 {
         edge_before(p, e.doc, std.num.min(piece.from + ((x - piece.left) / 10.0 + 0.5).floor().to_u64(), piece.to))
     }
@@ -15,7 +20,7 @@ impl Places for Even {
         let at = p.resolve(e.doc, pos)
         let found = Rect {}
         if at.depth == 0 { return found }
-        let lines = lines_from(p, e.doc, at.start(1))
+        let lines = e.lines_from(p, at.start(1))
         for i in 0..lines.len() {
             if pos < lines[i].from || pos > lines[i].to || place.side is .Before && found.right > 0.0 { continue }
             let (left, top) = ((pos - lines[i].from).to_f64() * 10.0, i.to_f64() * 20.0)
@@ -33,7 +38,7 @@ impl Places for Even {
             let n = p.child(e.doc, i)
             let after = pos + p.size(n)
             let is_text = p.type_of(n).is_textblock()
-            let lines: Vec<Line> = if is_text { lines_from(p, e.doc, pos + 1) } else { [line_of(pos, after)] }
+            let lines: Vec<Line> = if is_text { e.lines_from(p, pos + 1) } else { [line_of(pos, after)] }
             if y < top + lines.len().to_f64() * 20.0 {
                 let line = lines[((y - top) / 20.0).floor().to_u64()]
                 let at = edge_before(p, e.doc, std.num.min(line.from + (x / 10.0 + 0.5).floor().to_u64(), line.to))
@@ -53,13 +58,15 @@ impl Places for Even {
     }
     fn hidden(e: Even) -> Hidden { e.hidden.clone() }
 }
-priv fn lines_from(p: doc.Pool, d: doc.Node, start: u64) -> Vec<Line> {
+priv fn Even.lines_from(e: Even, p: doc.Pool, start: u64) -> Vec<Line> {
     let out: Vec<Line> = []
-    let end = p.resolve(d, start).end(1)
+    let end = p.resolve(e.doc, start).end(1)
     let (from, pos) = (start, start)
-    while pos < end {
-        let is_break = p.node_at(d, pos) is .Some(n) && p.type_of(n) is .HardBreak
-        if is_break || pos >= from + WIDTH && p.is_edge(d, pos) {
+    loop {
+        if e.has_gaps && pos == from && has_hidden(p, p.resolve(e.doc, pos)) { out.push(line_of(pos, pos)) }
+        if pos == end { break }
+        let is_break = p.node_at(e.doc, pos) is .Some(n) && p.type_of(n) is .HardBreak
+        if is_break || pos >= from + WIDTH && p.is_edge(e.doc, pos) {
             out.push(line_of(from, pos))
             from = if is_break { pos + 1 } else { pos }
         }
@@ -79,7 +86,7 @@ priv fn line_of(from: u64, to: u64) -> Line {
 }
 
 /// Somebody who writes in a document.
-struct Writer { pool: doc.Pool, state: doc.State, hands: Hands, now: u64 = 0, can_drag: bool = true }
+struct Writer { pool: doc.Pool, state: doc.State, hands: Hands, now: u64 = 0, can_drag: bool = true, has_gaps: bool = false }
 
 /// What is selected after some keys such as `Shift+ArrowLeft End`. The document is written as `some text|{image}|a {object}|> quote|
 /// # code|= component|+ closed accordion|~ tab that isn't open`, and what is selected before as `3`, `1-3` or `node 4`. A picture
@@ -214,7 +221,7 @@ fn Writer.write(mut w: Writer, text: str) {
     if move write(mut w.pool, before, text) is .Edit(tr) { w.state.apply(mut w.pool, mut tr, 0) }
     w.hands.follow(w.pool, before, w.shown())
 }
-fn Writer.page(w: Writer) -> Even { Even { doc: w.state.doc, hidden: hidden_in(w.pool, w.state.doc) } }
+fn Writer.page(w: Writer) -> Even { Even { doc: w.state.doc, hidden: hidden_in(w.pool, w.state.doc), has_gaps: w.has_gaps } }
 fn Writer.shown(w: Writer) -> Shown { Shown { doc: w.state.doc, selection: w.state.selection, can_drag: w.can_drag } }
 fn Writer.selected(w: Writer) -> str {
     match w.state.selection {
@@ -285,6 +292,29 @@ test "from a break at the start of a text, ProseMirror starts at the text after 
     assert pressed("{break}ab|cd ef", "1", "ArrowDown") == "6"
     assert pressed("{break}ab|cd ef", "2", "ArrowUp") == "1"
     assert pressed("{break}{break}ab|cd ef", "2", "ArrowDown") == "7"
+}
+test "what ProseMirror hides has a line of its own in our page, where nobody stops on the way up" {
+    for (text, from, keys, now) in [
+        ("ab cd|{break}xe|end", "9", "ArrowUp", "8"), ("ab cd|{break}xe|end", "8", "ArrowUp", "1")
+        ("ab cd|{break}xe|end", "8", "Shift+ArrowUp", "8-1"), ("ab cd|{break}xe|end", "8", "Meta+ArrowLeft", "8")
+        ("ab cd|ef{break}{break}xe|end", "12", "ArrowUp", "11"), ("ab cd|ef{break}{break}xe|end", "12", "ArrowUp ArrowUp", "8")
+        ("ab cd|{break}{break}xe|end", "10", "ArrowUp ArrowUp ArrowUp", "1")
+        // In front of it, the cursor is still in the line before.
+        ("ab cd|ef{break}{break}xe|end", "11", "Meta+ArrowLeft", "8"), ("ab cd|ef{break}{break}xe|end", "12", "Meta+ArrowLeft", "12")
+        ("ab cd|{break}{break}xe|end", "9", "Meta+ArrowLeft", "8")
+        // In front of a whole text it is in none, and words begin with those of the text before.
+        ("ab cd|{break}xe|end", "8", "Alt+ArrowLeft", "4"), ("ab cd|{break}xe|end", "9", "Alt+ArrowLeft", "8")
+        ("ab cd|xe|end", "8", "Alt+ArrowLeft", "6"), ("{break}xe|end", "1", "Alt+ArrowLeft", "1")
+        // A picture before it is selected from there, and that ends where the hidden one starts.
+        ("a|{image}|{break}xe|end", "5", "ArrowUp", "node 3"), ("a|{image}|{break}xe|end", "5", "Alt+ArrowUp", "node 3")
+        ("a|{image}|{break}xe|end", "node 3", "Shift+ArrowDown", "5"), ("a|{image}|{break}xe|end", "node 3", "Alt+Shift+ArrowDown", "5")
+        ("a|{image}|{break}xe|end", "node 3", "Shift+ArrowDown Shift+ArrowDown", "6-10")
+    ] {
+        let w = writer(text, from)
+        w.has_gaps = true
+        w.press(keys)
+        std.test.assert_eq_str("$text $from $keys", w.selected(), now)
+    }
 }
 test "ProseMirror doesn't find what it hides in marks that start behind the cursor" {
     assert pressed("{strong break}ab|cd ef", "1", "ArrowDown") == "6"
@@ -387,9 +417,21 @@ test "an empty block that is cut away leaves everything else as it is" {
     assert w.selected() == "3"
     w.press("Control+k")
     assert w.text() == "abcd"
-    // What was cut with several keys comes back as a whole.
+    // What was cut with several keys comes back as a whole, and where a line ended, a block ends again.
     w.press("Meta+ArrowRight Control+y")
-    assert w.text() == "abcd\n\n"
+    assert w.text() == "abcd||" && w.selected() == "9"
+}
+test "a line break that was cut comes back as the end of a block, but only if it was cut as the end of a paragraph" {
+    for (from, keys, text, cursor) in [
+        ("4", "Control+k Control+y", "one|two three", "6"), ("4", "Alt+Delete Control+y", "onetwo three", "4")
+        ("5", "Alt+Backspace Control+y", "onetwo three", "4"), ("5", "Meta+Backspace Control+y", "onetwo three", "4")
+        ("5", "Alt+Backspace Alt+Backspace Control+y", "onetwo three", "4")
+    ] {
+        let w = writer("one{break}two three", from)
+        w.press(keys)
+        std.test.assert_eq_str(keys, w.text(), text)
+        std.test.assert_eq_str(keys, w.selected(), cursor)
+    }
 }
 test "a rule that comes next is cut by itself, and a component stays without its text" {
     let w = writer("ab|{rule}|cd", "3")
@@ -399,6 +441,12 @@ test "a rule that comes next is cut by itself, and a component stays without its
     w.press("Control+k")
     assert w.pool.count(w.state.doc) == 3 && w.pool.count(w.pool.child(w.state.doc, 1)) == 0
     assert w.text() == "ab|cd"
+}
+test "nothing but the controls of a component is cut, which puts the cursor behind them unless it was in a text" {
+    for (text, from, to) in [
+        ("[one two] x|c", "1", "2"), ("a{break}[one two]|c", "3", "4"), ("{object}[one two]|c", "2", "3"), ("[][one two]|c", "3", "4")
+        ("a[one two]|c", "2", "2"), ("[one][two]|c", "5", "5")
+    ] { std.test.assert_eq_str(text, pressed(text, from, "Control+k"), to) }
 }
 test "typing near the end of a line makes it a space" {
     let w = writer("one\ntwo\n\nthree|# a\nb", "3")

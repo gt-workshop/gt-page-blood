@@ -1,0 +1,117 @@
+/// What stylesheets say about an element, for somebody who takes it to a place without them, such as onto the clipboard.
+namespace styles
+
+/// What a property is given, as a stylesheet spells it, with the values of variables instead of their names.
+@derive(Eq, Show)
+pub struct Said { pub name: str, pub value: str }
+priv fn said(name: str, move value: str) -> Said { Said { name: name.clone(), value } }
+
+/// What our own stylesheets say about the element of a node, and what it says about itself. What comes later counts more.
+/// Its look has to be known.
+pub fn Page.said_about(p: Page, s: Scene, t: view.Tree, node: u32) -> Vec<Said> {
+    let at = s.element(node)
+    let look = p.look_at(s.look(node))
+    let out: Vec<Said> = []
+    for i in p.sets_of(s, t, at, true) {
+        let d = p.sheet.sets[i.to_u64()]
+        p.note(d.name, d.value, look, mut out)
+    }
+    for g in s.all_given(t, at) {
+        if !(g.name is .Style) { continue }
+        let value = tokens_of(g.value) catch { Unknown { .. } => continue }
+        p.note(g.property, value, look, mut out)
+    }
+    out
+}
+/// Adds what a property is given, in place of what it was given before.
+priv fn Page.note(p: Page, name: str, value: [Token], look: Look, mut out: Vec<Said>) {
+    let tokens: Vec<Token> = []
+    if name.starts_with("--") || !p.scopes.fill(value, look.scope, 0, mut tokens) { return }
+    out.retain { one => one.name != name }
+    out.push(said(name, written(move tokens, p.window, look.style.ink)))
+}
+
+/// What a text or an element has from all that is around it, as far as Chrome lets a copy keep that: how letters look, and the
+/// color behind them. What a browser gives the element by itself isn't among it, and neither is what it changes.
+pub fn Page.said_around(p: Page, s: Scene, t: view.Tree, node: u32) -> Vec<Said> {
+    let around = t.nodes[node.to_u64()].parent
+    if around == view.NOWHERE { return [] }
+    let all = p.passed_on(s, t, around)
+    if t.nodes[node.to_u64()].tag is .Text { return all }
+    let own = p.passed_on(s, t, node)
+    let keeps_ground = p.ground_of(s, node) == p.ground_of(s, around)
+    let given = p.sets_of(s, t, s.element(node), false)
+    all.retain { one =>
+        let is_given = given.any({ i => gives(p.sheet.sets[i.to_u64()].name, one.name) })
+        !is_given && (if one.name == GROUND { keeps_ground } else { own.contains(one) })
+    }
+    all
+}
+priv const GROUND: str = "background-color"
+priv fn gives(name: str, property: str) -> bool { name == property || name == "background" && property == GROUND }
+priv fn Page.ground_of(p: Page, s: Scene, node: u32) -> Color { p.look_at(s.look(node)).style.paint.background }
+
+/// What the letters in an element have from it and from all around it.
+priv fn Page.passed_on(p: Page, s: Scene, t: view.Tree, node: u32) -> Vec<Said> {
+    let style = p.look_at(s.look(node)).style
+    let l = style.letters
+    let out = [
+        said("color", style.ink.color.text())
+        said("font-family", p.fonts_of(s, t, node))
+        said("font-size", "${number(l.size)}px")
+        said("font-style", if l.italic { "italic" } else { "normal" })
+        said("font-variant-ligatures", if l.ligatures { "normal" } else { "none" })
+        said("font-weight", "${l.weight}")
+        said("letter-spacing", if l.spacing == 0.0 { "normal" } else { "${number(l.spacing)}px" })
+        said("text-align", l.align.text())
+        said("text-indent", "${number(l.indent)}px")
+        said("white-space", l.spaces())
+    ]
+    for (name, value) in NOT_OURS { out.push(said(name, value.clone())) }
+    if p.behind(s, s.element(node)) is .Some(color) { out.push(said(GROUND, color.text())) }
+    out
+}
+/// What Chrome copies besides, though nothing of ours changes it.
+priv const NOT_OURS: [(str, str); 6] = [
+    ("font-variant-caps", "normal"), ("orphans", "2"), ("text-transform", "none"), ("widows", "2"), ("word-spacing", "0px")
+    ("-webkit-text-stroke-width", "0px")
+]
+/// The color behind what is in an element, if it or something around it has one.
+priv fn Page.behind(p: Page, s: Scene, from: u32) -> Option<Color> {
+    let at = from
+    while at != view.NOWHERE {
+        let own = p.look_at(s.at(at).number()).style.paint.background
+        if own.a > 0.0 { return .Some(own) }
+        at = s.at(at).parent
+    }
+    .None
+}
+/// All the fonts that the letters of an element ask for. Its look only has the first.
+priv fn Page.fonts_of(p: Page, s: Scene, t: view.Tree, node: u32) -> str {
+    let at = s.element(node)
+    while at != view.NOWHERE {
+        let sets = p.sets_of(s, t, at, false)
+        sets.append_copy(p.sets_of(s, t, at, true))
+        let own: Vec<Token> = []
+        for i in sets { if p.sheet.sets[i.to_u64()].name == "font-family" { own = p.sheet.sets[i.to_u64()].value.clone() } }
+        let look = p.look_at(s.at(at).number())
+        let fonts: Vec<Token> = []
+        if !own.is_empty() && own[0] != Token.Word("inherit") && p.scopes.fill(own, look.scope, 0, mut fonts) {
+            return written(move fonts, p.window, look.style.ink)
+        }
+        at = s.at(at).parent
+    }
+    Letters {}.family.clone()
+}
+
+/// The declarations that fit an element right now, in the order in which they count: our own, or those of the browser.
+priv fn Page.sets_of(p: Page, s: Scene, t: view.Tree, at: u32, is_ours: bool) -> Vec<u32> {
+    let around = s.at(at).parent
+    let out: Vec<u32> = []
+    for f in p.find(s, t, at, if around == view.NOWHERE { 0 } else { s.at(around).room }) {
+        if !(f.part is .Whole) || f.at_start || f.rule >= p.sheet.fixed_from || (f.rule >= p.sheet.browser_rules) != is_ours { continue }
+        let rule = p.sheet.rules[f.rule.to_u64()]
+        for i in rule.from..rule.to { out.push(i) }
+    }
+    out
+}

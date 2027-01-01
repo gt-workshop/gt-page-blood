@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { damaged, randomComponent, randomLabel } from './components.mjs';
 import * as original from './original.mjs';
+import { randomPage } from './pages.mjs';
 import { runs, same } from './runs.mjs';
 
 const NAMES = 'title name description href type src defaultOpen value label id';
@@ -120,6 +121,14 @@ runs('Source edits', 1200, (c, build) => {
   );
   const whole = original.write(json, 'source');
   same(build, 'editSource', json, selection, pos, randomSource(c, whole), true);
+});
+
+// A page has more than its source says, such as a title. What nobody changes there has to stay as it is.
+runs('Source edits of whole pages', 800, (c, build) => {
+  const json = randomPage(c);
+  const selection = randomSelection(c, schema.nodeFromJSON(json));
+  const source = randomSource(c, original.write(json, 'source'));
+  same(build, 'editSource', json, selection, undefined, source, true);
 });
 
 runs('Lines with a tag or a command', 600, (c, build) => {

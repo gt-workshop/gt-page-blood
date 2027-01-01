@@ -28,8 +28,8 @@ const stored = {
 };
 const note = (number) => ['button', `Note ${number} · GT Page document`];
 const more = (number) => ['button', `More actions for “Note ${number}”`];
-/** A point in the list that is never right between two rows. */
-const LIST = { x: 150, y: 396 };
+/** A point in the list that is never right between two rows. On a phone, the library has to be open for it. */
+const LIST = { x: 150, y: 396, in: ['navigation', 'Documents'] };
 /** Brings a note outside of folders into the middle of the list. Each row is 32 pixels high. */
 const show = (scroll, number) => scroll(LIST, 32 * (number - 6));
 

@@ -37,6 +37,9 @@ void gt_app_begin(const uint8_t *id, size_t size, bool is_hidden) {
 }
 // The installer waits until the Electron app has ended, and starts this one.
 void gt_app_follow(void) {}
+// Windows draws with the processor by itself where it has to.
+bool gt_app_bring_driver(const uint8_t *folder, size_t size) { return (void)folder, (void)size, false; }
+void gt_app_forget_driver(void) {}
 // Only the program that somebody has just started may say who comes to the front.
 void gt_app_let_front(void) { AllowSetForegroundWindow(ASFW_ANY); }
 
@@ -50,6 +53,13 @@ static uint8_t allowed[256];
 void gt_app_wake(void) { blood_win_wake_ui(); }
 // The app says nothing about what is below the pointer yet.
 void gt_app_hint(uint64_t window, const uint8_t *text, size_t size) { (void)window, (void)text, (void)size; }
+
+// Only a Mac puts something in the place of a word, and has a bubble for that.
+void gt_app_suggest(uint64_t window, const uint8_t *text, size_t size, double x, double y, double width, double height) {
+    (void)window, (void)text, (void)size, (void)x, (void)y, (void)width, (void)height;
+}
+int32_t gt_app_said(uint64_t window) { return (void)window, 0; }
+bool gt_app_withdraw(uint64_t window) { return (void)window, true; }
 int64_t gt_app_next(void) {
     if (!chosen_count) return -1;
     int64_t line = chosen[0];
@@ -253,6 +263,9 @@ bool gt_app_keeps_still(void) {
     BOOL is_moving = TRUE;
     return SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &is_moving, 0) && !is_moving;
 }
+// Bars for what is scrolled always stay here. A press beside the piece of one goes by a page.
+bool gt_app_keeps_bars(void) { return true; }
+bool gt_app_bars_jump(void) { return false; }
 void gt_app_minimize(uint64_t number) { ShowWindow(blood_win_hwnd_for_host(number), SW_MINIMIZE); }
 void gt_app_maximize(uint64_t number) {
     HWND window = blood_win_hwnd_for_host(number);
