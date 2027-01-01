@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { files } from '../../scripts/grammars.mjs';
 import { find } from '../../scripts/shiki.mjs';
 import { Chance, seed } from '../../test/chance.mjs';
@@ -174,9 +175,24 @@ test('patterns find what they find in Oniguruma', (t) => {
   );
 });
 
+/**
+ * Whether only the calls of a pattern keep Oniguruma from finding this. It gives a loop no way back if what follows can't be in
+ * it, and forgets that the loop can be a group that is called elsewhere too: `\g<1>([ab]+)c` never matches there. Then it has
+ * to find the same place once the calls are written out.
+ */
+function isLostInCalls(source, text, found) {
+  const written = random.withoutCalls(source);
+  const real = written && written !== source && theirs([written]);
+  if (!real) return false;
+  const place = (groups) => groups.slice(0, 2);
+  const isSame = isDeepStrictEqual(place(real.find(text, 0)), place(found));
+  real.dispose();
+  return isSame;
+}
+
 test('random patterns do too, also when a search is careful from the start', (t) => {
   const c = new Chance(seed, 1);
-  let [searches, matches] = [0, 0];
+  let [searches, matches, lost] = [0, 0, 0];
   for (let i = 0; i < rounds / 2; i++) {
     const patterns = [random.pattern(c)];
     const real = theirs(patterns);
@@ -191,14 +207,17 @@ test('random patterns do too, also when a search is careful from the start', (t)
       if (!expected.length && performance.now() - began > 60) continue;
       searches++;
       if (expected.length) matches++;
-      for (const own of both)
-        assert.deepEqual(
-          own(text, 0),
-          expected,
-          JSON.stringify({ patterns, text })
-        );
+      for (const own of both) {
+        const found = own(text, 0);
+        const isSame = isDeepStrictEqual(found, expected);
+        if (!isSame && isLostInCalls(patterns[0], text, found)) lost++;
+        else
+          assert.deepEqual(found, expected, JSON.stringify({ patterns, text }));
+      }
     }
     real.dispose();
   }
-  t.diagnostic(`${searches} searches, ${matches} matches`);
+  t.diagnostic(
+    `${searches} searches, ${matches} matches, ${lost} of ours only without calls`
+  );
 });

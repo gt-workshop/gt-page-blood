@@ -106,6 +106,28 @@ export function pattern(c) {
   }
 }
 
+/**
+ * A pattern with its calls written out, as `(?:..)`. Nothing if a group calls itself, since that has no end, and the pattern
+ * itself if it has no calls.
+ */
+export function withoutCalls(source) {
+  const groups = [];
+  const open = [];
+  Array.from(source).forEach((c, i) => {
+    if (c === '(') open.push([i, source[i + 1] !== '?' && groups.push('')]);
+    if (c !== ')') return;
+    const [from, number] = open.pop();
+    if (number) groups[number - 1] = source.slice(from + 1, i);
+  });
+  let out = source;
+  for (let depth = 0; depth < 4; depth++)
+    out = out.replace(
+      /\\g<(\d)>/g,
+      (_, number) => `(?:${groups[number - 1].replace(/\((?!\?)/g, '(?:')})`
+    );
+  return out.includes('\\g') ? undefined : out;
+}
+
 /** A line of the letters that the patterns have. */
 export const text = (c) =>
   `${c.some(13, () => c.pick(['a', 'b', 'c', 'a', 'b', 'a', ' '])).join('')}\n`;
