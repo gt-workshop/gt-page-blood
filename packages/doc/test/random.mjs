@@ -100,9 +100,10 @@ export function randomNode(c, name, depth = 0) {
   else if (!type.isLeaf) content = some(c, 1, block);
   return type.create(attributes(c, name), content);
 }
-/** A document with a few blocks. */
+/** A document with some blocks. */
 export function randomDocument(c) {
-  const doc = randomNode(c, 'doc');
+  const blocks = some(c, 1 + c.below(5), () => randomNode(c, c.is(0.4) ? 'paragraph' : c.pick(BLOCKS), 1));
+  const doc = schema.nodes.doc.create(attributes(c, 'doc'), blocks);
   doc.check();
   return doc;
 }
@@ -117,3 +118,13 @@ export function randomPosition(c, node, from = 0, to = node.content.size) {
 }
 /** Two of them, the smaller one first. */
 export const randomRange = (c, node) => [randomPosition(c, node), randomPosition(c, node)].sort((a, b) => a - b);
+/** What is between two positions of a random node in a document: whole nodes, or nodes that are cut. */
+export function randomFragment(c, doc) {
+  const nodes = [doc];
+  doc.descendants((node) => void nodes.push(node));
+  const node = c.pick(nodes);
+  const [from, to] = node.isLeaf ? [0, 0] : randomRange(c, node);
+  return node.content.cut(from, to);
+}
+/** A slice between two random positions of a document. */
+export const randomSlice = (c, doc) => doc.slice(...randomRange(c, doc), c.is(0.2));
