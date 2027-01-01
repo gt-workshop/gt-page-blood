@@ -61,6 +61,11 @@ addEventListener(
   (event) => event.target === document.body && event.preventDefault()
 );
 
+// A link in a document that nobody can edit would lead away from this page. The view has heard of the click before.
+document.addEventListener('click', (event) => {
+  if (event.target.closest('a')) event.preventDefault();
+});
+
 const VIEWS = { ours: Ours, theirs: Theirs };
 const randomFor = (c) =>
   isLong
