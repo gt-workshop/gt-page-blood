@@ -39,6 +39,7 @@ What to know about Blood 0.0.28 to write code here. The language's own guides ar
 - No closure with braces in the head of an `if`, `while` or `for`: put its value in a `let` first, or write `any({ .. })`.
 - `while true` has no value, `loop` does.
 - `"$x"` of an enum is its full name, such as `Tag.Div`.
+- A path is looked up in its own namespace first. In `page`, `google.Job` is `page.google.Job`, because there is one. `page.shell` has no `google` of its own, so there it is the package's.
 - A text `const` can't be a pattern in a `match`. Compare with `==`.
 - One arm of a `match move x` that looks deeper, such as `.RunAs { job: .Link(.Read { .. }), .. }`, makes what all other arms bind borrowed. Bind the whole there, `.RunAs { job, .. } => if job is .Link(..) { .. }`.
 - A group of layers can't hold one that takes arguments: name that one beside the group in each `provide`.
