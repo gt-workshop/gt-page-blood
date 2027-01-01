@@ -98,19 +98,13 @@ test('what only one of them shows', () => {
 
 test('the parts of a large library are no elements of their own', () => {
   const row = ['button', 'row', [0, 0, 99, 20], [hill(0)]];
-  const list = (...children) => [
-    'div',
-    'document-list',
-    [0, 0, 99, 99],
-    children,
-  ];
-  assert.deepEqual(
-    compare(
-      [list(row, row)],
-      [list(['div', 'rows calm', [0, 0, 99, 40], [row, row]])]
-    ),
-    { said: [], count: 4, moved: 0 }
-  );
+  const list = (name, ...children) => ['div', name, [0, 0, 99, 99], children];
+  const rows = ['div', 'rows calm', [0, 0, 99, 40], [row, row]];
+  for (const name of ['document-list', 'long-list'])
+    assert.deepEqual(
+      compare([list('document-list', row, row)], [list(name, rows)]),
+      { said: [], count: 4, moved: 0 }
+    );
 });
 
 test('what a run leaves out', () => {

@@ -17,7 +17,7 @@ export const noise = {
    * Elements that are only there for a program to start in, or to divide a long list into groups. What is in them counts
    * as if it stood in their place.
    */
-  wrappers: ['#root', ':is(.document-list, .long-list) > .rows'],
+  wrappers: ['#root', '.document-list > .rows', '.long-list > .rows'],
 
   /** What tells a browser which parts of a large library it can leave out while they are out of sight. */
   classes: ['calm'],

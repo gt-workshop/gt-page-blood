@@ -10,7 +10,10 @@ const WRAPPERS = noise.wrappers
   .filter(Boolean)
   .map(([, around, own]) => ({ around, own }));
 const classesOf = (text) =>
-  text.split(' ').filter((one) => one && !noise.classes.includes(one));
+  text
+    .split(' ')
+    .filter((one) => one && !noise.classes.includes(one))
+    .map((one) => noise.names[one] ?? one);
 const has = ({ tag, text }, name) =>
   Boolean(tag) && classesOf(text).includes(name);
 
