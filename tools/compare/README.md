@@ -237,7 +237,7 @@ Measures both versions in the same browser, one after the other, and says what e
 - **The servers make no difference.** A small one in between serves both the way the website's host does: HTTP/2, brotli, and files that the browser keeps. Bytes are what then goes through the line.
 - **Memory** is what only the process of the page has, after it has been cleaned up.
 
-`--on phone` measures visits and typing as on a phone: the page's own work takes four times as long as on your computer, or as often as `--slower 6` says, and visits come through the line of a busy mobile network. These are the numbers with which Google's Lighthouse stands for a phone. Work in the background, such as the writing checks, isn't slowed down. `gh workflow run compare.yml --ref BRANCH -f measure=9 -f device=phone` measures it on one of GitHub's machines.
+`--on phone` measures visits and typing as on a phone: the page's own work takes four times as long as on your computer, or as often as `--slower 6` says, and visits come through the line of a busy mobile network. These are the numbers with which Google's Lighthouse stands for a phone. Work in the background, such as the writing checks, isn't slowed down. `gh workflow run compare.yml --ref BRANCH -f measure=9 -f device=phone` measures it on one of GitHub's machines, and `-f slower=6` is there as well.
 
 `--save` keeps what the original needed in [original.json](original.json). Those numbers stand in for it when it isn't running. They belong to the machine on which they were taken, which the file names.
 
