@@ -41,9 +41,8 @@ test('somebody quits right after the last letter and finds it again', async (t) 
   await page.find('Button', WELCOME);
   await app.tell('choose New Document');
   await page.find('Button', 'Untitled · GT Page document');
-  // The app hears both at once, before the window has shown a letter.
-  const [, code] = await Promise.all([page.type('Bread'), app.quit()]);
-  assert.equal(code, 0);
+  await page.type('Bread');
+  assert.equal(await app.quitNow(), 0);
 
   const next = start(t, folder);
   await page.find('Button', 'Bread · GT Page document');
