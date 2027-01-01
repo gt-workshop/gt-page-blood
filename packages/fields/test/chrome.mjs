@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { FONTS } from '../../lines/native/test/chrome.mjs';
 import { root } from '../../lines/native/test/ours.mjs';
+import { press } from '../../typing/test/keys.mjs';
 
 const PAGE = `<!doctype html><meta charset=utf-8><style>
   @font-face { font-family: 'Katagami Text'; src: url(/fonts/${FONTS.text}); font-weight: 100 900 }
@@ -13,43 +14,6 @@ const PAGE = `<!doctype html><meta charset=utf-8><style>
 </style><input id=first><div id=room></div>`;
 /** Where the border of the field ends. */
 const INSIDE = 101;
-
-// Playwright has no command for these keys, or another one than a Mac has.
-const COMMANDS = {
-  'Shift+PageUp': 'MovePageUpAndModifySelection',
-  'Shift+PageDown': 'MovePageDownAndModifySelection',
-  'Alt+PageUp': 'MovePageUp',
-  'Alt+PageDown': 'MovePageDown',
-  'Control+v': 'MovePageDown',
-  'Control+Shift+v': 'MovePageDownAndModifySelection',
-  'Control+Enter': 'InsertLineBreak',
-};
-const nameOf = ({ key, shift, ctrl, alt, meta }) =>
-  [ctrl && 'Control', alt && 'Alt', shift && 'Shift', meta && 'Meta', key]
-    .filter(Boolean)
-    .join('+');
-
-/** Presses a key as somebody at a Mac would. */
-export async function press(page, devtools, step) {
-  const name = nameOf(step);
-  if (!COMMANDS[name]) return page.keyboard.press(name);
-  const { key } = step;
-  const event = {
-    key,
-    code: key.length > 1 ? key : 'KeyV',
-    windowsVirtualKeyCode: { Enter: 13, PageUp: 33, PageDown: 34 }[key] ?? 86,
-    modifiers: (step.alt ? 1 : 0) + (step.ctrl ? 2 : 0) + (step.shift ? 8 : 0),
-  };
-  const held = name.split('+').slice(0, -1);
-  for (const one of held) await page.keyboard.down(one);
-  await devtools.send('Input.dispatchKeyEvent', {
-    type: 'rawKeyDown',
-    ...event,
-    commands: [COMMANDS[name]],
-  });
-  await devtools.send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
-  for (const one of held.reverse()) await page.keyboard.up(one);
-}
 
 /** Presses the key for a letter. Playwright only has those of an American keyboard. */
 async function type(page, devtools, text) {

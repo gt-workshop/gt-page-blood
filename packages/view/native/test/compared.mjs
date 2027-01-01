@@ -16,6 +16,7 @@ export function differences(theirs, ours) {
   };
   say('focus', theirs.focus, ours.focus);
   say('focus-visible', theirs.isShown, ours.isShown);
+  say('wrong', theirs.wrong, ours.wrong);
   say('open', theirs.open, ours.open);
   say('log', theirs.log, ours.log);
   say('fields', theirs.fields, ours.fields);

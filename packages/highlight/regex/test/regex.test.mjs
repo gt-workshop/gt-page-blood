@@ -28,12 +28,13 @@ execFileSync(
 const open = (file) =>
   import(pathToFileURL(join(folder, 'highlight', file)).href);
 const normal = await open('regex.js');
-// The same engine, but it remembers from the first step on what it has tried, and not only once a search takes long.
+// The same engine, but it remembers from the first step on what it has tried, and not only once a search takes long. It
+// also shows how it reads a pattern.
 const code = readFileSync(join(folder, 'highlight/regex.js'), 'utf8');
 assert.match(code, /const EAGER = 4000;/);
 writeFileSync(
   join(folder, 'highlight/careful.js'),
-  code.replace('const EAGER = 4000;', 'const EAGER = 0;')
+  `${code.replace('const EAGER = 4000;', 'const EAGER = 0;')}\nexport { parse };\n`
 );
 const careful = await open('careful.js');
 
@@ -45,6 +46,12 @@ const oniguruma = await createOnigurumaEngine(
   async () =>
     new Response(wasm, { headers: { 'Content-Type': 'application/wasm' } })
 );
+
+/** The patterns of each grammar. */
+const grammars = Array.from(
+  files().values(),
+  (file) => JSON.parse(file).patterns
+).filter((patterns) => patterns.length);
 
 /** `\A` and `\G` match nowhere if they aren't allowed to, as in vscode-textmate. */
 const without = (source, anchors) =>
@@ -127,10 +134,6 @@ function ours(lib, patterns, first, searched) {
 
 test('patterns find what they find in Oniguruma', (t) => {
   const c = new Chance(seed);
-  const grammars = Array.from(
-    files().values(),
-    (file) => JSON.parse(file).patterns
-  ).filter((patterns) => patterns.length);
   let [searches, matches, bad] = [0, 0, 0];
   for (let i = 0; i < rounds; i++) {
     const all = c.pick(grammars);
@@ -174,6 +177,23 @@ test('patterns find what they find in Oniguruma', (t) => {
   );
 });
 
+test('no grammar calls a group that only repeats a text or a class', () => {
+  // `patterns.mjs` says what ours would find there, and Oniguruma wouldn't.
+  const { sets } = careful.Engine_new().programs;
+  for (const source of new Set(grammars.flat())) {
+    const { nodes, parts, members, called } = careful.parse(source, sets);
+    const repeats = ({ kind, low, high, from }) => {
+      const inside = nodes[parts[from]];
+      if (kind === 'Group') return repeats(inside);
+      const isPlain = inside?.kind === 'Text' || inside?.kind === 'Set';
+      const isEndless = low < 2 && high === careful.NONE;
+      return kind === 'Repeat' && isEndless && isPlain;
+    };
+    for (let group = 1; group < members.length; group++)
+      assert.ok(!called[group] || !repeats(nodes[members[group]]), source);
+  }
+});
+
 test('random patterns do too, also when a search is careful from the start', (t) => {
   const c = new Chance(seed, 1);
   let [searches, matches] = [0, 0];
@@ -186,16 +206,17 @@ test('random patterns do too, also when a search is careful from the start', (t)
     );
     for (let k = 0; k < 4; k++) {
       const text = random.text(c);
+      const from = k ? c.below(text.length) : 0;
       const began = performance.now();
-      const expected = real.find(text, 0);
+      const expected = real.find(text, from);
       if (!expected.length && performance.now() - began > 60) continue;
       searches++;
       if (expected.length) matches++;
       for (const own of both)
         assert.deepEqual(
-          own(text, 0),
+          own(text, from),
           expected,
-          JSON.stringify({ patterns, text })
+          JSON.stringify({ patterns, text, from })
         );
     }
     real.dispose();
