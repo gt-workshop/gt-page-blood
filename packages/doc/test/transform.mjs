@@ -8,6 +8,7 @@ import {
   randomFragment,
   randomMark,
   randomNode,
+  randomNodePosition,
   randomPosition,
   randomRange,
   randomSlice,
@@ -476,14 +477,6 @@ const CHANGES = {
     ];
   },
 };
-/** The position before a random node in a document, one that `fits` if there is any. */
-export function randomNodePosition(c, doc, fits = () => true) {
-  const [all, fitting] = [[], []];
-  doc.descendants(
-    (node, pos) => void (all.push(pos), fits(node) && fitting.push(pos))
-  );
-  return c.pick(fitting.length ? fitting : all);
-}
 /** The range of blocks around two positions, for both. */
 export function blockRanges(both, from, to) {
   const { doc, p } = both;

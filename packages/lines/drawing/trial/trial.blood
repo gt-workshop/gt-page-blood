@@ -1,0 +1,99 @@
+/// Paints the paragraphs of a file into a window that nobody sees, and keeps a picture of it. `lines.native/test` writes
+/// the file, and lets Chrome draw the same paragraphs.
+namespace lines.drawing.trial
+
+/// `trial FILE FOLDER TEXT ITALIC MONO WIDTH HEIGHT PICTURE`, with the folder of our fonts, the names of the three files in
+/// it, and the size of the window.
+pub fn main() -> u8 {
+    let args = provide { std.sys.SystemEnv } { std.os.args() }
+    if args.len() < 8 { return 2 }
+    let folder = args[1].clone()
+    let files: Vec<lines.native.File> = [
+        lines.native.File { family: 0, path: "$folder/${args[2]}" }
+        lines.native.File { family: 0, is_italic: true, path: "$folder/${args[3]}" }
+        lines.native.File { family: 1, path: "$folder/${args[4]}" }
+    ]
+    let fonts: Vec<styles.Font> = [
+        styles.Font { family: FAMILIES[0], file: "/${args[2]}", italic: false }
+        styles.Font { family: FAMILIES[0], file: "/${args[3]}", italic: true }
+        styles.Font { family: FAMILIES[1], file: "/${args[4]}", italic: false }
+    ]
+    let (width, height) = (lines.trial.number(args[5]), lines.trial.number(args[6]))
+    provide { std.sys.SystemStdio, std.sys.SystemFs, lines.native.CoreText, lines.native.Fonts(files), ui.WindowHost } {
+        let text = std.sys.Fs.read_text(args[0]) ?? return 2
+        let c = paint.Canvas.new()
+        c.fill(paint.rect(0.0, 0.0, width, height), styles.WHITE)
+        for asked in move lines.trial.read_all(text) { draw(mut c, move asked) }
+        let w = paint.native.open(paint.native.Opening {
+            title: "Trial", width, height, fonts, folder, is_hidden: true
+        }) ?? return 3
+        w.show(c)
+        let _ = w.ui.screenshot(args[7])
+        w.close()
+        0
+    }
+}
+/// The names of our fonts, in the order of their numbers.
+priv const FAMILIES: [str; 2] = ["Katagami Text", "Katagami Mono"]
+
+/// How a paragraph looks, as far as that doesn't change where its letters are.
+priv struct Inks {
+    x: f64 = 0.0
+    y: f64 = 0.0
+    /// For each span.
+    colors: Vec<styles.Color> = []
+    fills: Vec<Option<styles.Color>> = []
+    strokes: Vec<Vec<lines.drawing.Stroke>> = []
+}
+
+/// - `at x y`
+/// - `color span red green blue`, `fill span red green blue`
+/// - `stroke span is_through offset red green blue`, with `auto` for the offset if there is none
+priv fn inks_of(words: Vec<Vec<str>>, spans: u64) -> Inks {
+    let out = Inks {
+        colors: Vec.filled(spans, color(0.0, 0.0, 0.0)), fills: Vec.filled(spans, .None), strokes: [[] for _ in 0..spans]
+    }
+    for w in words {
+        let n = [lines.trial.number(word) for word in w]
+        match w[0] {
+            "at" => { out.x = n[1]; out.y = n[2] }
+            "color" => out.colors[n[1].to_u64()] = color(n[2], n[3], n[4])
+            "fill" => out.fills[n[1].to_u64()] = .Some(color(n[2], n[3], n[4]))
+            "stroke" => out.strokes[n[1].to_u64()].push(lines.drawing.Stroke {
+                span: n[1].to_u32(), is_through: w[2] == "1", offset: if w[3] == "auto" { .None } else { .Some(n[3]) }
+                color: color(n[4], n[5], n[6])
+            })
+            _ => ()
+        }
+    }
+    out
+}
+priv fn color(r: f64, g: f64, b: f64) -> styles.Color { styles.Color { r: r / 255.0, g: g / 255.0, b: b / 255.0, a: 1.0 } }
+
+priv fn draw(mut c: paint.Canvas, move asked: lines.trial.Asked) needs { lines.Measure } {
+    let inks = inks_of(asked.rest, asked.paragraph.spans.len())
+    let l = lines.Layout.new(move asked.paragraph, asked.width)
+    for n in 0..l.lines.len() {
+        for f in l.frames_of(n) {
+            let .Some(fill) = inks.fills[f.span.to_u64()] else { continue }
+            c.fill(paint.rect(inks.x + f.rect.left, inks.y + f.rect.top, f.rect.width, f.rect.height).snapped(l.scale()), fill)
+        }
+        for p in l.pieces_of(l.lines[n]) {
+            lines.drawing.paint_piece(
+                mut c, l, n, p, inks.x, inks.y, letters_of(l.look_of(p)), inks.colors[p.span.to_u64()], strokes_at(l, inks, p.span)
+            )
+        }
+    }
+}
+/// What the elements around a span draw at its text, the outermost first.
+priv fn strokes_at(l: lines.Layout, inks: Inks, span: u32) -> Vec<lines.drawing.Stroke> {
+    let out = if span == 0 { [] } else { strokes_at(l, inks, l.outer_of(span)) }
+    for s in inks.strokes[span.to_u64()] { out.push(s) }
+    out
+}
+priv fn letters_of(l: lines.Look) -> styles.Letters {
+    styles.Letters {
+        family: FAMILIES[l.font.family.to_u64()].clone(), size: l.size, weight: l.font.weight.to_u32(), italic: l.font.is_italic
+        spacing: l.spacing, tabular: l.features.is_tabular, ligatures: l.features.ligatures
+    }
+}
