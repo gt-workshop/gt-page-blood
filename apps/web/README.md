@@ -15,15 +15,42 @@ pnpm compare page /legal # the pages beside those of the original, see compare.t
 
 ## How a site is built
 
-[page/site.ts](page/site.ts) says what gt.page is made of, and everything in [build](build) works for any site:
+[page/site.ts](page/site.ts) says what gt.page is made of, [docs/site.ts](docs/site.ts) does so for the docs, and everything in [build](build) works for any site:
 
 1. [blood.ts](build/blood.ts) compiles the Blood packages into `dist/blood`. Code imports them as `#blood/site/site.js`, with their types.
-2. [scripts.ts](build/scripts.ts) bundles what runs in a browser. `new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })` gets a file of its own.
-3. [styles.ts](build/styles.ts) puts the stylesheets of a page together, inside of its HTML, so that it can be drawn after one request. A page that says what `markup` it can ever show gets only the rules for that.
-4. [output.ts](build/output.ts) writes the site in [Vercel's format](https://vercel.com/docs/build-output-api). Files that change have a hash in their name and are cached forever.
+2. [scripts.ts](build/scripts.ts) bundles what runs in a browser. `new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })` gets a file of its own. Small scripts go into the page, and load one of the others when somebody is about to use it.
+3. [fonts.ts](build/fonts.ts) lets a page load 50 to 65 kB of a font instead of 300: the `letters` that the site names. Another letter brings the whole font.
+4. [styles.ts](build/styles.ts) puts the stylesheets of a page together, inside of its HTML, so that it can be drawn after one request. A page that says what `markup` it can ever show gets only the rules for that.
+5. [output.ts](build/output.ts) writes the site in [Vercel's format](https://vercel.com/docs/build-output-api). Files that change have a hash in their name and are cached forever.
 
 [serve](serve) answers requests on this computer by the same rules, so what works there works on Vercel. The fonts, pictures, stylesheets and guides are still those of the original in `apps/page` and `apps/docs`.
 
+A page can have several versions: `has` says who gets one. [visitors.ts](page/visitors.ts) gives everybody the one that offers the installer for their computer. A page with installers needs some: build them, or name them in `GT_PAGE_MACOS_DOWNLOAD_URL` and [the others](../../packages/site/downloads/releases.blood). Without any, pages say that there is no download yet.
+
 ## The editor
 
-[page/editor.ts](page/editor.ts) starts the editor in a browser, and [page/editor-page.ts](page/editor-page.ts) has the HTML that a visitor sees until then. A page can have several versions: `has` says who gets one, such as someone on a Mac.
+[page/editor.ts](page/editor.ts) starts the editor in a browser, and [page/editor-page.ts](page/editor-page.ts) has the HTML that a visitor sees until then.
+
+A text must not move when a font arrives. So [last-fonts.ts](page/last-fonts.ts) notes which fonts GT Page needed, and the next visit begins with them. Once a text needs a whole font, [fonts.ts](page/fonts.ts) uses it for all letters, because two fonts don't know how close their letters can stand.
+
+A style that asks a font for something new, such as another `font-feature-settings`, needs it in the list in [subset.ts](build/subset.ts). A test says so.
+
+## Signing in
+
+`node build.ts signin` makes what the app on a computer serves to a browser at the end of a sign-in, in `dist/signin`.
+
+## Beside the original
+
+`pnpm compare page` loads every page here and in the original and compares everything on it, all styles and every pixel, at six widths, in light and dark. It also does what people do there, in `walks.ts`, and compares what the servers answer to unusual requests, in `answers.ts`. What differs is in `dist/compare`.
+
+```sh
+pnpm compare docs /page/writing --widths 360,1280   # only some of it
+pnpm compare docs --browser webkit                  # or firefox, after `pnpm browsers` in the root
+pnpm compare signin                                 # needs no server
+```
+
+The original has to run for the first two, as [compare.ts](compare.ts) says. With the settings for installers, give them to both.
+
+## Deploying
+
+[vercel.json](vercel.json) is for both sites. The project of the docs sets `GT_PAGE_SITE=docs`. The first build makes our compiler, which takes minutes, and Vercel keeps it for the next ones.
