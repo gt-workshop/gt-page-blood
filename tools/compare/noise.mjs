@@ -63,6 +63,9 @@ export const noise = {
    */
   generatedIds: ['^[_«:][rR]', '^id-?\\d'],
 
+  /** White space between elements that only comes from how the source of a page is written. */
+  between: '^\\s*\\n\\s*$',
+
   /** Files of our own are named after what is in them, so a name ends with a different hash in every build. */
   hashes: '(/assets/[\\w.-]+?)-[\\w-]{8}(\\.\\w+)',
 
@@ -74,6 +77,10 @@ export const noise = {
 
   /** Random ids of documents. The first one that is met is 1, the next one 2, and so on. */
   uuids: '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',
+
+  /** Random values that a sign-in sends along, and that only have to come back. */
+  secrets:
+    '\\b(state|nonce|code_challenge|code_verifier|ext_agent_host_id)=[^&\\s"]+',
 
   /** Questions that the editor asks again and again. What it asks counts, and not how often between two captures. */
   repeated: '^GET · https://(?:docs|www)\\.googleapis\\.com/',

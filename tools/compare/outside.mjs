@@ -135,10 +135,9 @@ export class Outside {
     this.#taken = before.then(() => promise);
     const give = async (request, answer) => {
       await before;
-      await this.page
-        .evaluate(() => window.__still.calm())
-        // The page that asked may be gone.
-        .catch(() => {});
+      // A page that is about to be left shows nothing more. Others may be gone.
+      if (!request.isNavigationRequest())
+        await this.page.evaluate(() => window.__still.calm()).catch(() => {});
       const end = this.traffic.end(request);
       await answer().then(
         () => end,

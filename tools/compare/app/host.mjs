@@ -4,6 +4,7 @@
 import * as crypto from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
 import { compileFunction } from 'node:vm';
 import { noise } from '../noise.mjs';
 import { START } from '../time.mjs';
@@ -71,25 +72,53 @@ export class Host {
   #working = 0;
   /** Goes up whenever something begins or ends, so that a quiet moment can be told from a busy one. */
   #happened = 0;
-  /** What the keychain and the files of the app hold, by their names. */
-  files = new Map();
-  /** A keychain that is locked refuses everything. */
-  isLocked = false;
   /** The addresses that the app opened in the browser. */
   opened = [];
 
-  constructor({ program, time, outside, log }) {
-    this.time = time;
-    this.outside = outside;
-    const { createHost } = load(program, this.#world());
-    this.app = createHost(
-      '/',
-      async (address) => {
-        this.opened.push(address);
-        log.push(`opens in the browser: ${address}`);
-      },
-      { directory: '/', keychainIdentity: 'test', safeStorage: this.#keychain }
+  /**
+   * `files` is what the keychain and the files of the app hold, by their names. A keychain that `isLocked` refuses
+   * everything. Without `hasBrowser` there's nothing to open addresses with, and without `hasPort` another program
+   * has the port to which browsers come back.
+   */
+  constructor({
+    program,
+    time,
+    outside,
+    log,
+    files = {},
+    isLocked = false,
+    hasBrowser = true,
+    hasPort = true,
+  }) {
+    Object.assign(this, { time, outside, isLocked, hasBrowser, hasPort, log });
+    outside.sites[`${COMPANION}/*`] = (question) => this.#show(question);
+    this.page = join(dirname(program), 'page/');
+    this.files = new Map(
+      Object.entries(files).map(([name, content]) => [
+        name,
+        Buffer.from(content),
+      ])
     );
+    const open = async (address) => {
+      if (!this.hasBrowser) throw new Error('There is no browser');
+      this.opened.push(address);
+      log.push(`opens in the browser: ${address}`);
+    };
+    const storage = {
+      directory: '/',
+      keychainIdentity: 'test',
+      safeStorage: this.#keychain,
+    };
+    /** Begins the program, which only knows what it kept from the time before. */
+    this.start = () => {
+      this.app?.close();
+      this.#waiting.clear();
+      const { createHost } = load(program, this.#world());
+      this.app = createHost(this.page, open, storage, () =>
+        log.push('the window of the app comes to the front')
+      );
+    };
+    this.start();
   }
 
   get #keychain() {
@@ -142,7 +171,7 @@ export class Host {
         signal?.addEventListener('abort', stop, { once: true });
       });
     const { randomBytes, randomUUID } = chance();
-    const files = memoryFiles(this.files);
+    const files = memoryFiles(this.files, this.page);
     const modules = {
       'node:crypto': { ...crypto, randomBytes, randomUUID },
       'node:fs': files.sync,
@@ -150,13 +179,17 @@ export class Host {
       'node:timers/promises': { setTimeout: pause },
       // Nothing may listen here. Browsers come in through `browse`.
       'node:http': {
-        createServer: () => ({
-          once() {},
-          off() {},
-          listen: (_port, _name, done) => done(),
-          close() {},
-          closeAllConnections() {},
-        }),
+        createServer: () => {
+          let fail;
+          return {
+            once: (kind, run) => void (fail = kind === 'error' ? run : fail),
+            off() {},
+            listen: (_port, _name, done) =>
+              this.hasPort ? done() : fail(new Error('The port is in use')),
+            close() {},
+            closeAllConnections() {},
+          };
+        },
       },
     };
     const { subtle } = crypto.webcrypto;
@@ -282,10 +315,36 @@ export class Host {
   }
 
   /** What the app answers a browser that comes back from a sign-in. */
-  browse(address, { method = 'GET', headers = {}, body } = {}) {
+  #browse(address, { method = 'GET', headers = {}, body } = {}) {
     const { host } = new URL(COMPANION);
+    const all = { ...headers, host };
     return this.app.browser(
-      new Request(address, { method, headers: { host, ...headers }, body })
+      new Request(address, { method, headers: all, body })
     );
+  }
+
+  /** Brings a browser back from a sign-in, and notes what the person sees there. */
+  async browse(address, more) {
+    const response = await this.#browse(address, more);
+    const text = await response.text();
+    const title = text.match(/<title>(.*?)<\/title>/)?.[1];
+    this.log.push(`the browser shows: ${title ?? text} (${response.status})`);
+  }
+
+  /** The same for a page that is a browser itself, as after `go`. */
+  async #show({ url, ...question }) {
+    // Browsers add this on the way, and only pages of this address ask here.
+    const site = { 'sec-fetch-site': 'same-origin' };
+    const response = await this.#browse(url.href, {
+      ...question,
+      headers: { ...site, ...question.headers },
+    });
+    const { status, headers } = response;
+    return {
+      status,
+      type: headers.get('content-type') ?? undefined,
+      headers: Object.fromEntries(headers),
+      text: Buffer.from(await response.arrayBuffer()),
+    };
   }
 }

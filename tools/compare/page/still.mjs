@@ -427,7 +427,24 @@ export function still({ start, seed, without }) {
     return true;
   }
 
+  /** The clock goes on without anything that is due, as while a computer sleeps. */
+  function skip(ms) {
+    for (const animation of animations()) {
+      const ends = left(animation) <= ms;
+      animation.currentTime += ms * animation.playbackRate;
+      if (ends) animation.finish();
+    }
+    now += ms;
+  }
+
   Object.defineProperty(window, '__still', {
-    value: { calm, pass, time: () => start + now, copied: false, hints: [] },
+    value: {
+      calm,
+      pass,
+      skip,
+      time: () => start + now,
+      copied: false,
+      hints: [],
+    },
   });
 }
