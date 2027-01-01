@@ -1,0 +1,137 @@
+/// The sets of characters that programs test for, each of them once, in one list.
+namespace highlight.regex
+
+pub struct Sets {
+    /// For each set eight numbers with a bit for each ASCII character, how many pieces it has beyond ASCII, and those
+    /// pieces as in [[Class]]. A set is known by where it starts.
+    words: Vec<u32>
+    /// The sets by their [[hash_of]]. One whose place is taken has the next one that is free.
+    known: Map<u32, u32>
+    /// The sets of brackets by what is written in them.
+    written: Map<str, u32>
+    runs: Runs
+}
+
+/// The sets that patterns need by themselves, where [[Sets.new]] puts them.
+priv const NOTHING: u32 = 0
+priv const EVERYTHING: u32 = 11
+/// All but a newline.
+priv const ANY: u32 = 22
+/// Every character, and [[END]] too.
+priv const ALL: u32 = 33
+/// A newline or [[END]].
+priv const LINE_END: u32 = 44
+/// Only [[END]].
+priv const OUTSIDE: u32 = 55
+/// What `\w` matches, and what it doesn't, [[END]] too.
+priv const WORD: u32 = 66
+priv const NOT_WORD: u32 = 79
+
+pub fn Sets.new() -> Sets {
+    let s = Sets { words: [], known: Map.new(), written: Map.new(), runs: Runs.read() }
+    let newline = Class.empty()
+    newline.add_ascii('\n')
+    let any = newline.clone()
+    any.invert()
+    let outside = Class.empty()
+    outside.flip_end()
+    let end = newline.clone()
+    end.flip_end()
+    s.keep(Class.empty())
+    let everything = Class.empty()
+    everything.invert()
+    s.keep(everything)
+    s.keep(any)
+    s.others(NOTHING)
+    s.keep(end)
+    s.keep(outside)
+    s.keep(Class.word())
+    s.others(WORD)
+    s
+}
+
+/// Gives the number of the set with this class.
+pub fn Sets.keep(mut s: Sets, c: Class) -> u32 {
+    let hash = hash_of(c)
+    while s.known.lookup(hash) is .Some(set) {
+        if s.is(set, c) { return set }
+        hash += 1
+    }
+    let at = s.words.len().to_u32()
+    s.known.insert(hash, at)
+    for word in c.ascii { s.words.push(word) }
+    s.words.push((c.beyond.len() / 2).to_u32())
+    for word in c.beyond { s.words.push(word) }
+    at
+}
+priv fn hash_of(c: Class) -> u32 {
+    let hash: u32 = 0
+    for word in c.ascii { hash = (hash * 31 + word) % 0xf_fffd }
+    for word in c.beyond { hash = (hash * 31 + word) % 0xf_fffd }
+    hash
+}
+priv fn Sets.is(s: Sets, set: u32, c: Class) -> bool {
+    let at = set.to_u64()
+    if s.words[at + 8] != (c.beyond.len() / 2).to_u32() { return false }
+    for i in 0..8 { if s.words[at + i] != c.ascii[i] { return false } }
+    for i in 0..c.beyond.len() { if s.words[at + 9 + i] != c.beyond[i] { return false } }
+    true
+}
+
+/// A set as a class again.
+pub fn Sets.class_of(s: Sets, set: u32) -> Class {
+    let from = set.to_u64()
+    let to = from + 9 + 2 * s.words[from + 8].to_u64()
+    Class { ascii: s.words.slice(from, from + 8), beyond: s.words.slice(from + 9, to) }
+}
+
+/// What is in both sets.
+pub fn Sets.meet(mut s: Sets, a: u32, b: u32) -> u32 {
+    if a == b || b == ALL { return a }
+    if a == ALL { return b }
+    if a == NOTHING || b == NOTHING { return NOTHING }
+    let class = s.class_of(a)
+    class.meet(s.class_of(b))
+    s.keep(class)
+}
+/// What is in one of them, or in both.
+pub fn Sets.join(mut s: Sets, a: u32, b: u32) -> u32 {
+    if a == b || b == NOTHING { return a }
+    if a == NOTHING { return b }
+    if a == ALL || b == ALL { return ALL }
+    let class = s.class_of(a)
+    class.join(s.class_of(b))
+    s.keep(class)
+}
+/// What isn't in the set. [[END]] counts as a character here.
+pub fn Sets.others(mut s: Sets, set: u32) -> u32 {
+    let class = s.class_of(set)
+    class.invert()
+    class.flip_end()
+    s.keep(class)
+}
+/// Whether the first set holds all of the second.
+pub fn Sets.holds(mut s: Sets, set: u32, part: u32) -> bool { s.meet(set, part) == part }
+
+/// The set of one character, and of its other case too if that doesn't matter.
+pub fn Sets.of(mut s: Sets, c: u32, any_case: bool) -> u32 {
+    let class = Class.empty()
+    class.add(c, s.runs)
+    if any_case { class.fold(s.runs) }
+    s.keep(class)
+}
+
+/// Whether a character of this kind is in the set.
+@inline
+pub fn has(words: [u32], set: u32, c: u32, kind: u32) -> bool {
+    if kind < WIDE { words[(set + (kind >> 4)).to_u64()] >> (kind & 15) & 1 == 1 } else { has_wide(words, set, c, kind) }
+}
+priv fn has_wide(words: [u32], set: u32, c: u32, kind: u32) -> bool {
+    // The last piece that starts at the character or before it.
+    let (low, high): (u32, u32) = (0, words[(set + 8).to_u64()])
+    while low + 1 < high {
+        let mid = low + high >> 1
+        if words[(set + 9 + 2 * mid).to_u64()] <= c { low = mid } else { high = mid }
+    }
+    words[(set + 10 + 2 * low).to_u64()] >> kind - WIDE & 1 == 1
+}

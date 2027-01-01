@@ -1,0 +1,98 @@
+/// Looks for several patterns at once.
+namespace highlight.regex
+
+/// Patterns that are looked for together. Three tables tell which of them can match where a character is, before one, and
+/// after one, by its kind. So most patterns are never tried at most places.
+struct Scanner {
+    patterns: Vec<u32>
+    /// How many numbers hold a bit for each pattern.
+    width: u64
+    /// Where its tables start: the one for the character at a place, the one for the character before, and the one for the
+    /// character after, each with `width` numbers for every kind. Then the patterns that are looked for after the start of a
+    /// search: in a short line, in a long one, and at the end of a line.
+    table: u64
+}
+
+/// How many patterns have a bit in a number.
+priv const BITS: u64 = 30
+
+/// Makes a scanner of patterns, and gives its number.
+pub fn Engine.scanner(mut e: Engine, patterns: [u32]) -> u32 {
+    let width = (patterns.len() + BITS - 1) / BITS
+    let size = KINDS.to_u64() * width
+    let table = e.tables.len()
+    for _ in 0..3 * (size + width) { e.tables.push(0) }
+    for k in 0..patterns.len() {
+        let word = k / BITS
+        let bit: u32 = 1 << (k % BITS).to_u32()
+        let number = patterns[k].to_u64()
+        let sets: [u32; 3] = [e.patterns[number].first, e.patterns[number].before, e.patterns[number].second]
+        for i in 0..3u64 { mark(mut e.tables, table + i * size + word, width, bit, sets[i], e.programs.sets.words) }
+        if e.patterns[number].anchored { continue }
+        let reach = e.patterns[number].reach
+        let places = [reach == .Everywhere, reach != .End, true]
+        for i in 0..3u64 {
+            let at = table + 3 * size + i * width + word
+            if places[i] { e.tables[at] = e.tables[at] | bit }
+        }
+    }
+    e.scanners.push(Scanner { patterns: patterns.to_vec(), width, table })
+    (e.scanners.len() - 1).to_u32()
+}
+
+/// Sets a bit for each kind that is in a set.
+priv fn mark(mut tables: Vec<u32>, at: u64, width: u64, bit: u32, set: u32, words: [u32]) -> () {
+    let from = set.to_u64()
+    for i in 0..8u64 {
+        let word = words[from + i]
+        for k in 0..16u32 {
+            if word >> k & 1 == 1 {
+                let place = at + (16 * i + k.to_u64()) * width
+                tables[place] = tables[place] | bit
+            }
+        }
+    }
+    let wide: u32 = 0
+    for i in 0..words[from + 8].to_u64() { wide = wide | words[from + 10 + 2 * i] }
+    for k in 0..30u32 {
+        if wide >> k & 1 == 1 {
+            let place = at + (WIDE + k).to_u64() * width
+            tables[place] = tables[place] | bit
+        }
+    }
+}
+
+/// Looks for the first place where one of the patterns matches, and where several do, for the first of them. It gives the
+/// place of that pattern in the scanner, or [[NONE]]. [[Engine.places]] then holds where the match is.
+pub fn Engine.find(mut e: Engine, scanner: u32, lines: Lines, search: Search) -> u32 {
+    e.regs[LINE] = search.line.to_u32()
+    e.regs[FIRST] = search.first.to_u32()
+    e.regs[SEARCHED_FROM] = search.searched_from.to_u32()
+    e.regs[GAVE_UP] = 0
+    let (width, table) = (e.scanners[scanner.to_u64()].width, e.scanners[scanner.to_u64()].table)
+    let size = KINDS.to_u64() * width
+    let (before, after, later) = (table + size, table + 2 * size, table + 3 * size + if search.long { width } else { 0 })
+    let ending = table + 3 * size + 2 * width
+    let pos = search.from
+    loop {
+        for word in 0..width {
+            let bits = e.tables[table + lines.kinds[pos].to_u64() * width + word]
+                & e.tables[before + lines.kinds[pos - 1].to_u64() * width + word]
+                & e.tables[after + lines.kinds[pos + 1].to_u64() * width + word]
+            if pos != search.from { bits = bits & e.tables[if lines.kinds[pos] == END_KIND { ending } else { later } + word] }
+            while bits != 0 {
+                let k = word * BITS + bits.trailing_zeros().to_u64()
+                bits = bits & bits - 1
+                let number = e.scanners[scanner.to_u64()].patterns[k].to_u64()
+                let end = e.matches(number, lines, pos)
+                if end != 0 {
+                    e.note(number, pos, end)
+                    return k.to_u32()
+                }
+                if e.regs[GAVE_UP] == 1 { return NONE }
+            }
+        }
+        if lines.kinds[pos] == END_KIND { return NONE }
+        pos += 1
+    }
+}
