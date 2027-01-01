@@ -155,12 +155,14 @@ function put(path, data, mode) {
 
 /**
  * Tests borrow from those of other packages, such as a browser that is ready for them, and name packages for a small
- * program of their own, as in `native(code, ['json', 'script'])`. These have to be there too, as they were last committed.
+ * program of their own, as in `native(code, ['json', 'script'])`, or build a whole one: `['build', 'view.dom.trial', ..]`.
+ * These have to be there too, as they were last committed.
  */
 function addBorrowed() {
   const TEST = /\.test\.m?[jt]s$/;
   const IMPORT = /\b(?:from |import |import\()'(\.[^']+)'/g;
   const NAMES = /\[(?:\s*'[\w.]+',?)+\s*\]/g;
+  const BUILT = /'build',\s*'([\w.]+)'/g;
   const paths = own.flatMap((name) => [...wanted.get(name).keys()]);
   const line = paths.filter((path) => TEST.test(path));
   const seen = new Set(line);
@@ -179,6 +181,10 @@ function addBorrowed() {
       const names = list.match(/[\w.]+/g);
       if (names.every((name) => packages.includes(folder(name))))
         for (const name of names) add(name);
+    }
+    for (const [, name] of code.matchAll(BUILT)) {
+      const owner = ownerOf(`${folder(name)}/`);
+      if (owner) add(owner);
     }
   }
 }

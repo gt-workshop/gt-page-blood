@@ -41,6 +41,7 @@ const ROLES = {
   Mark: 'mark 119',
   Menu: 'menu 122',
   MenuItem: 'menuitem 124',
+  MenuItemCheckbox: 'menuitemcheckbox 125',
   Navigation: 'navigation 130',
   Paragraph: 'paragraph 133',
   PopUpButton: 'button 137',
@@ -73,6 +74,7 @@ const ROLES = {
   Toolbar: 'toolbar 176',
   Tree: 'tree 178',
   TreeItem: 'treeitem 180',
+  Video: 'Video 182',
 };
 const isOne = (...roles) => {
   const all = new Set(roles);

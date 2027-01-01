@@ -29,15 +29,16 @@ const EXCUSED = {
 // The JavaScript tests in these compare a window of ours with Chrome on a Mac. Other systems have other fonts, keys and rules
 // for the mouse, and without a graphics processor Chrome scales pictures in another way.
 const ON_A_MAC = [
-  'packages/doc/native/',
+  'packages/doc/native/paper/',
   'packages/fields/',
   'packages/lines/',
   'packages/paint/native/photos/',
   'packages/spelling/',
   'packages/view/native/',
 ];
-// These ask Chrome what it does on the system that they run on, which should be a Mac and another.
-const ON_EACH = ['packages/typing/'];
+// These ask Chrome what keys and the mouse do on the system that they run on. Every check plays them on a Mac and on Ubuntu, and
+// Windows plays them at night.
+const ON_EACH = ['packages/doc/native/test/', 'packages/typing/'];
 const isIn = (folders) => (path) => folders.some((f) => path.startsWith(f));
 const needsMac = isIn(ON_A_MAC);
 const isMac = process.platform === 'darwin';
@@ -164,7 +165,8 @@ const steps = {
         ? folders.map((path) => `${path}**/test/*.test.mjs`)
         : ['tools/bloodjs/test/*.test.mjs', 'packages/**/test/*.test.mjs'],
       { cwd }
-    );
+      // Windows divides paths in its own way.
+    ).map((path) => path.replaceAll('\\', '/'));
     const onMac = found.filter(needsMac);
     const elsewhere = found.filter((path) => !needsMac(path));
     if (!values.mac && !isMac && onMac.length)

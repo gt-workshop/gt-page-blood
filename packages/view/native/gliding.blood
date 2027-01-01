@@ -7,6 +7,8 @@ struct Glide {
     element: u32
     from: layout.Scroll
     to: layout.Scroll
+    /// Where somebody wants it to go, which can be beyond what there is. More of that can turn out to be there on the way.
+    wish: layout.Scroll
     /// Where it was in the last picture. If it is somewhere else, somebody else scrolls it, and the movement is over.
     seen: layout.Scroll
     /// When it began, and how long it takes, in milliseconds.
@@ -47,9 +49,15 @@ fn Glide.at(g: Glide, now: f64) -> layout.Scroll {
     if part >= 1.0 { return g.to }
     layout.Scroll { x: g.from.x + (g.to.x - g.from.x) * part, y: g.from.y + (g.to.y - g.from.y) * part }
 }
+/// The same movement when its end has turned out to be elsewhere. It doesn't jump, only the rest of its way is another one.
+fn Glide.until(move g: Glide, to: layout.Scroll, now: f64) -> Glide {
+    let (at, part) = (g.at(now), g.curve.after(g.done(now)))
+    if to == g.to || part >= 1.0 { return Glide { to, ..move g } }
+    Glide { from: .{ x: (at.x - to.x * part) / (1.0 - part), y: (at.y - to.y * part) / (1.0 - part) }, to, ..move g }
+}
 /// The same movement to another place. `scale` is how many pixels of the screen a point has.
 fn Glide.turned(g: Glide, to: layout.Scroll, pace: Pace, now: f64, scale: f64) -> Glide {
-    let same = Glide { element: g.element, from: g.from, to, seen: g.seen, start: g.start, ms: g.ms, curve: g.curve }
+    let same = Glide { element: g.element, from: g.from, to, wish: to, seen: g.seen, start: g.start, ms: g.ms, curve: g.curve }
     if way(g.to, to).abs() * scale < CLOSEST { return move same }
     // Nobody has seen anything of it yet.
     if now <= g.start + LEAD { return Glide { ms: pace.time_for(way(g.from, to) * scale), ..move same } }
@@ -63,28 +71,39 @@ fn Glide.turned(g: Glide, to: layout.Scroll, pace: Pace, now: f64, scale: f64) -
     Glide { from, start: now, ms, curve: curve_from(speed * ms / far), ..move same }
 }
 
+/// Scrolls an element by so much, or as far as it goes, in one movement if the system wants that. Says whether there was more to
+/// see that way. Nothing around an element scrolls as long as it still moves.
+fn Screen.glide_by(mut s: Screen, element: u32, by: layout.Scroll, pace: Pace) -> bool {
+    let e = s.extent_of(element) ?? return false
+    let from = s.goal_of(element)
+    if e.held(from.and(by)) == from { return s.is_on_its_way(element) }
+    s.glide_to(element, from.and(by), pace)
+    true
+}
 /// Where an element is once it doesn't move any more.
-fn Screen.goal_of(s: Screen, element: u32) -> layout.Scroll {
+priv fn Screen.goal_of(s: Screen, element: u32) -> layout.Scroll {
     let at = (s.extent_of(element) ?? return .{}).at
     if s.gliding.find({ g => g.element == element && g.seen == at }) is .Some(g) { g.to } else { at }
 }
-/// Scrolls an element to a place, in one movement if the system wants that.
-fn Screen.glide_to(mut s: Screen, element: u32, to: layout.Scroll, pace: Pace) {
-    let at = (s.extent_of(element) ?? return).at
+priv fn Screen.glide_to(mut s: Screen, element: u32, wish: layout.Scroll, pace: Pace) {
+    let e = s.extent_of(element) ?? return
+    let (at, to) = (e.at, e.held(wish))
     let old = s.take_glide(element)
+    s.stop_sliding()
     if !s.glides { return s.scroll_there(element, to) }
     let next = if move old is .Some(g) && g.seen == at { g.turned(to, pace, s.now, s.window.scale) } else {
         Glide {
-            element, from: at, to, seen: at, start: s.now - LEAD, ms: pace.time_for(way(at, to) * s.window.scale), curve: curve_from(0.0)
+            element, from: at, to, wish, seen: at, start: s.now - LEAD, ms: pace.time_for(way(at, to) * s.window.scale), curve: curve_from(0.0)
         }
     }
-    s.gliding.push(move next)
+    s.gliding.push(Glide { wish, ..move next })
     s.glide_on()
 }
-/// Whether something is on its way.
+/// Whether something is on its way, and whether an element is.
 fn Screen.is_gliding(s: Screen) -> bool { !s.gliding.is_empty() }
+pub fn Screen.is_on_its_way(s: Screen, element: u32) -> bool { s.gliding.any({ g => g.element == element }) }
 /// Leaves an element where it is now.
-fn Screen.stop_gliding(mut s: Screen, element: u32) { let _ = s.take_glide(element) }
+pub fn Screen.stop_gliding(mut s: Screen, element: u32) { let _ = s.take_glide(element) }
 priv fn Screen.take_glide(mut s: Screen, element: u32) -> Option<Glide> {
     s.gliding.try_remove(s.gliding.find_index({ g => g.element == element })?)
 }
@@ -92,11 +111,12 @@ priv fn Screen.take_glide(mut s: Screen, element: u32) -> Option<Glide> {
 /// Brings everything that is on its way to where it is now.
 fn Screen.glide_on(mut s: Screen) {
     for g in move std.mem.take(mut s.gliding) {
-        let before = (s.extent_of(g.element) ?? continue).at
-        if before != g.seen { continue }
-        s.scroll_there(g.element, g.at(s.now))
-        s.repaint()
-        if s.now < g.start + g.ms { s.gliding.push(Glide { seen: (s.extent_of(g.element) ?? continue).at, ..move g }) }
+        let e = s.extent_of(g.element) ?? continue
+        if e.at != g.seen { continue }
+        let to = e.held(g.wish)
+        let next = (move g).until(to, s.now)
+        s.scroll_there(next.element, next.at(s.now))
+        if s.now < next.start + next.ms { s.gliding.push(Glide { seen: (s.extent_of(next.element) ?? continue).at, ..move next }) }
     }
 }
 /// What is in an element has moved without anybody scrolling it, because there is more or less above what can be seen. It goes
@@ -106,5 +126,5 @@ fn Screen.take_along(mut s: Screen, element: u32, before: layout.Scroll) {
     if g.seen != before { return }
     let now = s.scrolled(element)
     let by = layout.Scroll { x: now.x - before.x, y: now.y - before.y }
-    s.gliding.push(Glide { from: g.from.and(by), to: g.to.and(by), seen: now, ..move g })
+    s.gliding.push(Glide { from: g.from.and(by), to: g.to.and(by), wish: g.wish.and(by), seen: now, ..move g })
 }

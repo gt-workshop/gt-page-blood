@@ -15,6 +15,13 @@ fn Trial.top_of(t: Trial, number: u64) -> f64 {
     let at = v.paper.block_at(t.start_of(number)) ?? return -1.0
     at.at.y + v.y
 }
+/// The first of 60 paragraphs that begins in that room, or else the last one.
+priv fn Trial.first_seen(t: Trial) -> u64 {
+    for number in 0..60u64 {
+        if t.top_of(number) >= 0.0 { return number }
+    }
+    59
+}
 /// Where the letters at a position are in that room.
 priv fn Trial.letters_at(t: Trial, pos: u64) -> paint.Rect {
     let (v, wanted): (view View, Vec<u32>) = (t.raw.desk.state.view, [])
@@ -106,6 +113,28 @@ test "a block comes to the top in one even movement, whatever turns out about th
         assert (steps.to_f64() * 8.0 - ms).abs() <= 8.0
     }
 }
+test "a wheel with notches and a key end the movement to a block, and scroll on from there" {
+    provide { view.native.Unseen } {
+        let .Some(t) = open_around(SCROLLS, long_text(60)) else { return std.test.skip("There are no windows here") }
+        t.step(0)
+        for (block, is_wheel) in [(20u64, true), (40, false)] {
+            let pos = t.start_of(block)
+            t.reveal(pos, pos, .Top)
+            for _ in 0..10 { t.step(8) }
+            let before = t.raw.desk.state.view.y
+            if is_wheel {
+                let _ = t.raw.screen.window.ui.post_event(ui.engine.EV_MOVE, 0, 50 * 16, 50 * 16)
+                let _ = t.raw.screen.window.ui.post_event(ui.engine.EV_SCROLL, ui.engine.WHEEL_NOTCH, 0, -40 * 16)
+            } else { t.type_key("PageDown", .{}) }
+            t.step(0)
+            t.step(8)
+            assert t.raw.desk.state.view.glide is .None
+            t.step(200)
+            let far: f64 = if is_wheel { 40.0 } else { typing.page_of(typing.here(), 200.0, t.raw.screen.window.scale) }
+            assert t.raw.desk.state.view.y == before - far
+        }
+    }
+}
 test "the margin that a block has for scrolling stays free above it" {
     provide { view.native.Unseen } {
         let rules = "$SCROLLS .ProseMirror pre { scroll-margin-top: 34px }"
@@ -148,6 +177,22 @@ test "a passage comes into sight that has just gone out of it, before anybody ha
         t.reveal(pos, pos + 8, .Passage)
         t.step(0)
         assert std.f64.abs(t.letters_at(pos).y - middle) <= 0.5
+    }
+}
+test "a passage comes to the middle when something that has just opened leaves the document less room" {
+    provide { view.native.Unseen } {
+        let .Some(t) = open_around(SCROLLS, long_text(60)) else { return std.test.skip("There are no windows here") }
+        t.step(0)
+        // It is in the fourth line of a paragraph, and in the fifth one then.
+        let pos = t.start_of(20) + 150
+        t.raw.screen.window.width = 300.0
+        // The window knows that already, but hasn't asked the document yet.
+        t.raw.screen.keep_still(true)
+        t.raw.screen.settle()
+        t.reveal(pos, pos + 8, .Middle)
+        t.step(0)
+        let at = t.letters_at(pos)
+        assert ((at.y + at.bottom()) / 2.0 - 100.0).abs() <= 0.5
     }
 }
 test "somebody who comes to the document with a key sees where they are" {
@@ -267,8 +312,26 @@ test "End moves the cursor where there is nothing more to see, unless the page k
         }
     }
 }
+test "the keys for both ends scroll in one even movement, whatever turns out about the blocks on the way" {
+    provide { view.native.Unseen } {
+        let .Some(t) = open_around(SCROLLS, long_text(60)) else { return std.test.skip("There are no windows here") }
+        t.step(0)
+        for (key, is_down) in [("End", true), ("Home", false)] {
+            t.type_key(key, .{})
+            for _ in 0..22 {
+                // What is seen only goes the one way. Blocks that turn out to be higher above it don't move it.
+                let seen = t.first_seen()
+                let before = t.top_of(seen)
+                t.step(8)
+                assert if is_down { t.top_of(seen) <= before } else { t.top_of(seen) >= before }
+            }
+            let .Some(s) = t.raw.desk.state.view.scroller(t.raw.screen) else { return std.test.fail_msg("The document doesn't scroll") }
+            assert s.most > 2000.0 && s.at == (if is_down { s.most } else { 0.0 })
+        }
+    }
+}
 test "after a page, the cursor is in the middle on a Mac and at the top elsewhere, also when it was in sight already" {
-    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+    provide { view.native.Unseen } {
         for system in [typing.System.Mac, .Windows, .Linux] {
             let .Some(t) = open_around(SCROLLS, long_text(60)) else { return std.test.skip("There are no windows here") }
             t.step(0)
