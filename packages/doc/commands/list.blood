@@ -1,0 +1,163 @@
+/// Commands for lists: putting one around blocks, and moving items in and out.
+namespace doc
+
+/// Puts a list around the blocks that are selected, with an item for each of them. At the start of an item, the new one
+/// goes into the item before it.
+pub fn State.wrap_in_list(s: State, mut p: Pool, move kind: Kind) -> Option<Transaction> {
+    let t = kind.r#type()
+    let range = selected_blocks(p, s)?
+    let outer = range
+    let from = p.resolve(s.doc, range.from)
+    let nests = range.depth >= 2 && range.start_index == 0
+        && p.type_of(from.node(range.depth - 1)).compatible_content(t)
+    if nests {
+        if from.index(range.depth - 1) == 0 { return .None }
+        let before = p.resolve(s.doc, range.start - 2)
+        outer = NodeRange.new(before, before, range.depth)
+        // The rest of the item comes along.
+        if range.end_index < p.count(range.parent) {
+            let end = p.resolve(s.doc, range.to).end(range.depth)
+            range = NodeRange.new(from, p.resolve(s.doc, end), range.depth)
+        }
+    }
+    let around = p.find_wrapping(outer, move kind, range)?
+    // How many of the nodes around the blocks are inside the list.
+    let inside: u64 = 0
+    for a in around { inside = if a.r#type() == t { 0 } else { inside + 1 } }
+    let insert = around.len()
+    let content = p.empty()
+    while around.try_pop() is .Some(a) { content = p.fragment([p.node_with(move a, content)]) }
+    let joined: u64 = if nests { 2 } else { 0 }
+    s.edit { tr => try {
+        tr.step(mut p, .ReplaceAround {
+            from: range.start - joined
+            to: range.end
+            gap_from: range.start
+            gap_to: range.end
+            slice: Slice.closed(content)
+            insert
+            structure: true
+        })?
+        let pos = range.start + insert - joined
+        for i in range.start_index..range.end_index {
+            if i > range.start_index && inside > 0 && p.can_split(tr.doc, pos, inside) {
+                tr.split(mut p, pos, inside)?
+                pos += 2 * inside
+            }
+            pos += p.size(p.child(range.parent, i))
+        }
+    } }
+}
+
+/// The items of one list that the selection is in.
+priv fn selected_items(p: Pool, s: State) -> Option<NodeRange> {
+    let to = p.resolve(s.doc, s.selection.to())
+    p.resolve(s.doc, s.selection.from()).block_range(p, to) { n =>
+        p.first_child(n) is .Some(first) && p.type_of(first) is .ListItem
+    }
+}
+
+/// Moves the items that are selected into a list in the item before them.
+pub fn State.sink_list_item(s: State, mut p: Pool) -> Option<Transaction> {
+    let range = selected_items(p, s)?
+    if range.start_index == 0 { return .None }
+    let before = p.child(range.parent, range.start_index - 1)
+    if !(p.type_of(before) is .ListItem) { return .None }
+    // The item before them can end in a list like this one, which they join then.
+    let nested = p.last_child(before) is .Some(last) && p.type_of(last) == p.type_of(range.parent)
+    let inner = if nested { p.fragment([p.node(.ListItem, [])]) } else { p.empty() }
+    let list = p.node_with(p.type_of(range.parent).default_kind()?, inner)
+    let open_start: u64 = if nested { 3 } else { 1 }
+    let slice = Slice { content: p.fragment([p.node(.ListItem, [list])]), open_start, open_end: 0 }
+    s.edit { tr => try tr.step(mut p, .ReplaceAround {
+        from: range.start - open_start
+        to: range.end
+        gap_from: range.start
+        gap_to: range.end
+        slice
+        insert: 1
+        structure: true
+    }) }
+}
+
+/// Moves the items that are selected out of their list: into the one around it, or out of all lists.
+pub fn State.lift_list_item(s: State, mut p: Pool) -> Option<Transaction> {
+    let range = selected_items(p, s)?
+    if range.depth == 0 { return .None }
+    let around = p.resolve(s.doc, range.from).node(range.depth - 1)
+    if p.type_of(around) is .ListItem { lift_to_outer_list(s, mut p, range) } else { lift_out_of_list(s, mut p, range) }
+}
+priv fn lift_to_outer_list(s: State, mut p: Pool, range: NodeRange) -> Option<Transaction> {
+    let tr = s.tr()
+    let list_end = p.resolve(tr.doc, range.to).end(range.depth)
+    let moved = range
+    if range.end < list_end {
+        // The items after them become a list in the last one of them.
+        let list = p.with_content(range.parent, p.empty())
+        let slice = Slice { content: p.fragment([p.node(.ListItem, [list])]), open_start: 1, open_end: 0 }
+        (try tr.step(mut p, .ReplaceAround {
+            from: range.end - 1
+            to: list_end
+            gap_from: range.end
+            gap_to: list_end
+            slice
+            insert: 1
+            structure: true
+        })).ok()?
+        moved = NodeRange.new(p.resolve(tr.doc, range.from), p.resolve(tr.doc, list_end), range.depth)
+    }
+    let target = p.lift_target(tr.doc, moved)?
+    (try tr.lift(mut p, moved, target)).ok()?
+    // A list that starts right after them can go on in the one that their last item ends with.
+    let after = tr.mapping.map(range.end, .Before) - 1
+    if p.can_join(tr.doc, after) {
+        let at = p.resolve(tr.doc, after)
+        let index = at.index(at.depth)
+        if p.type_of(p.child(at.parent(), index - 1)) == p.type_of(p.child(at.parent(), index)) {
+            (try tr.join(mut p, after)).ok()?
+        }
+    }
+    tr.scroll_into_view = true
+    .Some(move tr)
+}
+priv fn lift_out_of_list(s: State, mut p: Pool, range: NodeRange) -> Option<Transaction> {
+    let tr = s.tr()
+    let list = range.parent
+    // First the items become a single one.
+    let pos = range.end
+    for up in 1..range.end_index - range.start_index {
+        pos -= p.size(p.child(list, range.end_index - up))
+        (try tr.delete(mut p, pos - 1, pos + 1)).ok()?
+    }
+    let start = range.start
+    let at = p.resolve(tr.doc, start)
+    let item = at.node_after(mut p)?
+    let end = start + p.size(item)
+    if tr.mapping.map(range.end) != end || at.depth == 0 { return .None }
+    let at_start = range.start_index == 0
+    let at_end = range.end_index == p.count(list)
+    let index = at.index(at.depth - 1)
+    let content = if at_end { p.content(item) } else { p.append(p.content(item), p.fragment([list])) }
+    if !p.can_replace(at.node(at.depth - 1), if at_start { index } else { index + 1 }, index + 1, content) {
+        return .None
+    }
+    // The list goes on before and after them where it has more items. Where it hasn't, its border goes.
+    let border = p.with_content(list, p.empty())
+    let borders: Vec<Node> = []
+    if !at_start { borders.push(border) }
+    if !at_end { borders.push(border) }
+    let open_start: u64 = if at_start { 0 } else { 1 }
+    let open_end: u64 = if at_end { 0 } else { 1 }
+    let slice = Slice { content: p.fragment(move borders), open_start, open_end }
+    (try tr.step(mut p, .ReplaceAround {
+        from: start + open_start - 1
+        to: end + 1 - open_end
+        gap_from: start + 1
+        gap_to: end - 1
+        slice
+        insert: open_start
+        structure: false
+    })).ok()?
+    tr.scroll_into_view = true
+    .Some(move tr)
+}
