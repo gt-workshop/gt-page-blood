@@ -176,8 +176,8 @@ void make_tabular(Face *face) {
 // A font of a file in a weight and a size. `size` counts pixels of the screen, and `points` those of CSS. `forms` has a bit
 // for each of `cv01` to `cv16`, and then for `ss01` to `ss16`.
 uint64_t lines_face(
-  uint64_t file, uint32_t weight, bool is_italic, double size, double points, bool is_tabular, bool has_ligatures, bool has_kerning,
-  uint32_t forms
+  uint64_t file, uint32_t weight, bool is_italic, double size, double points, bool is_tabular, bool has_ligatures, bool joins_others,
+  bool has_kerning, uint32_t forms
 ) {
   const Axis axis = { WEIGHT, (float)weight };
   Font *font = file ? keep(on_axes((Letters *)(uintptr_t)file, 0, &axis, 1), weight) : NULL;
@@ -188,6 +188,7 @@ uint64_t lines_face(
   };
   Face *face = face_of(font, &like);
   if (!face) return 0;
+  face->has_no_ligatures = !joins_others;
   if (is_tabular) make_tabular(face);
   for (uint32_t k = 0; k < 32; k++) {
     uint32_t n = k % 16 + 1;

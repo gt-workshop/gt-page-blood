@@ -103,11 +103,7 @@ static void show(GTPanel *own, uint32_t how, NSString *title, NSString *name, NS
     own->panel = how & SAVE ? panel_for_saving(name, folder) : panel_for_opening(own, how, name);
     if (title.length) own->panel.title = title;
     NSWindow *window = NSApp.mainWindow ? NSApp.mainWindow : NSApp.keyWindow;
-    void (^then)(NSModalResponse) = ^(NSModalResponse response) {
-        answer(own, response);
-        // When the panel has gone, the system leaves the keys to no window, and what somebody types arrives nowhere.
-        dispatch_async(dispatch_get_main_queue(), ^{ if (NSApp.isActive && !NSApp.keyWindow) [window makeKeyWindow]; });
-    };
+    void (^then)(NSModalResponse) = ^(NSModalResponse response) { answer(own, response); };
     if (window && !window.attachedSheet) [own->panel beginSheetModalForWindow:window completionHandler:then];
     else [own->panel beginWithCompletionHandler:then];
 }

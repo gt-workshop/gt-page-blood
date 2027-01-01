@@ -7,6 +7,7 @@
 #include <shlobj.h>
 #include <stdlib.h>
 #include "../shared/news.h"
+#include "../shared/picture.h"
 
 // What `ui` has for a window of its own, which it knows by a number.
 extern void *blood_win_hwnd_for_host(uint64_t host);
@@ -225,7 +226,26 @@ static HRESULT STDMETHODCALLTYPE mouse_goes_on(IDropSource *this, BOOL is_escape
 static HRESULT STDMETHODCALLTYPE mouse_looks(IDropSource *this, DWORD effect) { return (void)this, (void)effect, DRAGDROP_S_USEDEFAULTCURSORS; }
 static IDropSourceVtbl MOUSE = { mouse_query, mouse_hold, mouse_hold, mouse_goes_on, mouse_looks };
 
-struct moving { struct window *window; struct load *load; DWORD thread; };
+// Lets a picture follow the pointer, in every window that wants to show one. The system puts that into what is dragged. It wants
+// a bitmap of its own, in which colors aren't darker for what they let through, as in Chromium (`SetDragImage` in
+// os_exchange_data_provider_win.cc).
+static void show(struct load *load, const struct picture *p) {
+  BITMAPINFO kind = { .bmiHeader = { .biSize = sizeof kind.bmiHeader, .biWidth = p->across, .biHeight = -p->down, .biPlanes = 1, .biBitCount = 32 } };
+  uint32_t *to = NULL;
+  IDragSourceHelper *helper;
+  if (!p->pixels || FAILED(CoCreateInstance(&CLSID_DragDropHelper, NULL, CLSCTX_INPROC_SERVER, &IID_IDragSourceHelper, (void **)&helper))) return;
+  HBITMAP bitmap = CreateDIBSection(NULL, &kind, DIB_RGB_COLORS, (void **)&to, NULL, 0);
+  for (int i = 0; bitmap && i < p->across * p->down; i++) {
+    uint32_t from = p->pixels[i], solid = from >> 24;
+    to[i] = solid << 24;
+    for (int bit = 0; solid && bit < 24; bit += 8) to[i] |= min((from >> bit & 255) * 255 / solid, 255) << bit;
+  }
+  SHDRAGIMAGE shown = { { p->across, p->down }, { p->x, p->y }, bitmap, CLR_NONE };
+  if (bitmap && FAILED(IDragSourceHelper_InitializeFromBitmap(helper, &shown, &load->object))) DeleteObject(bitmap);
+  IDragSourceHelper_Release(helper);
+}
+
+struct moving { struct window *window; struct load *load; DWORD thread; struct picture picture; };
 // The system only comes back when nobody holds it any more. The page has to go on until then: it shows where the thing would
 // fall, and scrolls. So this is a thread of its own, which has the mouse together with that of the window.
 static DWORD WINAPI move(void *with) {
@@ -235,7 +255,11 @@ static DWORD WINAPI move(void *with) {
   AttachThreadInput(GetCurrentThreadId(), m.thread, TRUE);
   IDropSource mouse = { &MOUSE };
   DWORD effect = 0;
-  if (SUCCEEDED(begun)) DoDragDrop(&m.load->object, &mouse, DROPEFFECT_COPY | DROPEFFECT_MOVE, &effect);
+  if (SUCCEEDED(begun)) {
+    show(m.load, &m.picture);
+    DoDragDrop(&m.load->object, &mouse, DROPEFFECT_COPY | DROPEFFECT_MOVE, &effect);
+  }
+  free((void *)m.picture.pixels);
   AttachThreadInput(GetCurrentThreadId(), m.thread, FALSE);
   IDataObject_Release(&m.load->object);
   source = NULL;
@@ -277,11 +301,9 @@ void gt_drops_close(uint64_t window) {
   }
   leave(w);
 }
-// Lets the system move something from now on. False when it doesn't, because nobody holds the button any more. Nothing follows
-// the pointer yet, because `paint.native.Window.picture` has no pictures here.
+// Lets the system move something from now on. False when it doesn't, because nobody holds the button any more.
 bool gt_drops_start(uint64_t window, const uint8_t *html, size_t html_size, const uint8_t *text, size_t text_size, const uint8_t *picture,
-                    size_t picture_size, uint32_t across, double x, double y, double width, double height) {
-  (void)picture, (void)picture_size, (void)across, (void)x, (void)y, (void)width, (void)height;
+                    size_t picture_size, uint32_t across, double x, double y, double width, double height, double held_x, double held_y) {
   struct window *w = (struct window *)(uintptr_t)window;
   if (source || !w->is_open || GetKeyState(VK_LBUTTON) >= 0) return false;
   struct load *load = load_of(html, html_size, text, text_size);
@@ -290,7 +312,8 @@ bool gt_drops_start(uint64_t window, const uint8_t *html, size_t html_size, cons
     if (load) IDataObject_Release(&load->object);
     return false;
   }
-  *m = (struct moving){ w, load, GetCurrentThreadId() };
+  double scale = GetDpiForWindow(w->handle) / 96.0;
+  *m = (struct moving){ w, load, GetCurrentThreadId(), gt_drops_picture(picture, picture_size, across, width, height, held_x - x, held_y - y, scale) };
   InterlockedIncrement(&w->users);
   source = w;
   HANDLE thread = CreateThread(NULL, 0, move, m, 0, NULL);
@@ -298,6 +321,7 @@ bool gt_drops_start(uint64_t window, const uint8_t *html, size_t html_size, cons
   source = NULL;
   InterlockedDecrement(&w->users);
   IDataObject_Release(&load->object);
+  free((void *)m->picture.pixels);
   free(m);
   return false;
 }

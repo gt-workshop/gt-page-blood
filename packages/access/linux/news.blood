@@ -7,6 +7,7 @@ struct Told {
     is_in_front: bool = false
     title: str = ""
     focus: Option<Item> = .None
+    menu: Option<InMenu> = .None
     selection: access.live.Selection = .{}
     /// What is written in each thing of which they hear when that changes.
     texts: Map<u32, Writing> = Map.new()
@@ -25,6 +26,7 @@ fn Talk.greet(mut k: Talk, w: Window) {
         if w.live.has(at) && w.tells_text(at) { k.told.texts.insert(at, w.writing(.Thing(at))) }
     }
     k.follow_selection(w)
+    k.follow_menus(w)
     k.follow_focus(w)
 }
 
@@ -47,10 +49,11 @@ priv fn Talk.follow(mut k: Talk, w: Window, news: access.live.News) {
     for one in news.gone {
         // What has the same number already is something else for readers.
         if w.live.life(one.thing) != one.life { k.forget_one(one.thing, one.life) }
-        if w.teller(one.parent, turned) is .Some(of) { k.tell_child(w, of, "remove", one.place.to_i32(), path_in(one.thing, one.life)) }
+        if w.teller(one.parent, turned) is .Some(of) { k.tell_child(w, of, "remove", one.place.to_i32(), path_in(.Thing(one.thing), one.life)) }
     }
     for at in w.with_other_texts(news) { k.compare_text(w, at) }
     k.follow_selection(w)
+    k.follow_menus(w)
     k.follow_focus(w)
     for at in news.come {
         let of = w.teller(w.live.parent(at), turned) ?? continue
@@ -81,12 +84,54 @@ priv fn Talk.follow_window(mut k: Talk, w: Window) {
     }
     if k.told.is_in_front == w.outside.is_in_front { return }
     k.told.is_in_front = w.outside.is_in_front
-    k.tell_words(w, Event { of: .Frame, class: "Window", major: if w.outside.is_in_front { "Activate" } else { "Deactivate" } }, w.title.to_owned())
-    k.tell_state(w, .Frame, "active", w.outside.is_in_front)
+    k.tell_window(w, .Frame, .None, w.outside.is_in_front)
 }
+priv fn Talk.tell_window(mut k: Talk, w: Window, of: Item, life: Option<u32>, is_in_front: bool) {
+    k.tell_words(w, Event { of, life, class: "Window", major: if is_in_front { "Activate" } else { "Deactivate" } }, w.name_of(of))
+    k.tell_simply(w, Event { of, life, major: "StateChanged", minor: "active", first: if is_in_front { 1 } else { 0 } })
+}
+
+/// What somebody does with the menus above the page. One that opens is a window in front of the other one for readers.
+priv fn Talk.follow_menus(mut k: Talk, w: Window) {
+    let (was, now) = (k.told.menu, w.in_menu())
+    if was == now { return }
+    k.told.menu = now
+    let stays = was is .Some(a) && now is .Some(b) && a.menu == b.menu
+    if was is .Some(old) {
+        if old.line is .Some(n) { k.tell_line(w, old.menu, n, false) }
+        if !stays { k.tell_closed(w, old) }
+    }
+    let .Some(open) = now else {
+        if w.outside.is_in_front { k.tell_window(w, .Frame, .None, true) }
+        // Where the keys go now is told anew.
+        k.told.focus = .None
+        return
+    }
+    if !stays {
+        k.tell_state(w, .Menu, "showing", true)
+        if was is .None { k.tell_window(w, .Frame, .None, false) }
+        k.tell_window(w, .Popup, .None, true)
+    }
+    if open.line is .Some(n) { k.tell_line(w, open.menu, n, true) }
+    if !stays { k.tell_state(w, .Name(open.menu), "checked", true) }
+}
+priv fn Talk.tell_line(mut k: Talk, w: Window, menu: u32, n: u32, is_chosen: bool) {
+    let life: Option<u32> = .Some(menu)
+    k.tell_simply(w, Event { of: .Line(n), life, major: "StateChanged", minor: "selected", first: if is_chosen { 1 } else { 0 } })
+    k.tell_simply(w, Event { of: .Menu, life, major: "SelectionChanged" })
+}
+priv fn Talk.tell_closed(mut k: Talk, w: Window, old: InMenu) {
+    let life: Option<u32> = .Some(old.menu)
+    k.tell_simply(w, Event { of: .Menu, life, major: "StateChanged", minor: "showing" })
+    k.tell_window(w, .Popup, life, false)
+    for of in [Item.Popup, .Menu] { k.forget_path(path_in(of, old.menu)) }
+    for n in 0..old.size { k.forget_path(path_in(.Line(n), old.menu)) }
+}
+
 priv fn Talk.follow_focus(mut k: Talk, w: Window) {
-    let now = w.focus()
-    if !w.outside.is_in_front || k.told.focus == .Some(now) { return }
+    let now = w.in_keys()
+    // A menu that is open has all keys, and says itself which of its lines they are about.
+    if !w.outside.is_in_front || k.told.menu is .Some(_) || k.told.focus == .Some(now) { return }
     if k.told.focus is .Some(before) { k.tell_state(w, before, "focused", false) }
     k.told.focus = .Some(now)
     k.tell_state(w, now, "focused", true)

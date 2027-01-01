@@ -149,7 +149,7 @@ priv const JOINED: [u8; 7] = [${numbers('Arab Rohg Mand Mong Nkoo Phag Syrc')}]
 /// Those in which digits and signs are drawn as they are in Latin.
 priv const LIKE_LATIN: [u8; 7] = [${numbers('Grek Cyrl Hani Hira Bopo Hang Yiii')}]
 /// Others whose letters look the same whatever stands beside them.
-priv const PLAIN: [u8; 6] = [${numbers('Hebr Armn Geor Ethi Thai Laoo')}]
+priv const PLAIN: [u8; 5] = [${numbers('Hebr Geor Ethi Thai Laoo')}]
 /// Those of Chinese and Japanese.
 priv const HAN: [u8; 3] = [${numbers('Hani Hira Bopo')}]
 /// All those that use the brackets of Chinese and Japanese.
