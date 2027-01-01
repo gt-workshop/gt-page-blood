@@ -3,20 +3,14 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { githubDiff } from '../../../apps/page/src/library/githubChanges.ts';
 import { build } from '../../../tools/bloodjs/test/build.mjs';
+import { AT } from './clock.mjs';
 import { random, seed } from './random.mjs';
 
 const { fast } = await build(
   `
 pub fn lines(before: str, after: str) -> Vec<github.DiffLine> { provide { At } { github.changed_lines(before, after) } }
 
-/// The time of the test.
-priv fn time() -> f64 { js.expr("Date.now()") }
-priv layer At: std.sys.Clock {
-    fn now() -> u64 { time().to_u64() * 1000000 }
-    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: time().to_i64() * 1000000 } }
-    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
-    fn sleep(_d: std.time.Duration) {}
-}`,
+${AT}`,
   ['github', 'js'],
   { onlyFast: true }
 );

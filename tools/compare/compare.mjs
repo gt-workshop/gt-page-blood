@@ -170,7 +170,8 @@ function report(scene, [original, other]) {
     different++;
     mkdirSync(folder, { recursive: true });
     said.push('', `${scene.group} › ${scene.name} › ${name}`);
-    if (scene.isRandom) said.push(...recipe(scene).map((one) => `  ${one}`));
+    if (scene.isRandom)
+      said.push(...recipe(scene, original.captures).map((one) => `  ${one}`));
     if (difference) {
       said.push(...difference.said.map((line) => `  ${line}`));
       writeFileSync(`${path}.differences.txt`, difference.full.join('\n'));

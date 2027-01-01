@@ -1,0 +1,87 @@
+/// Functions: their parameters, their results and their bodies.
+namespace script.types
+
+/// Where a function with a name of its own stands.
+@derive(Copy, Eq)
+priv enum FunctionPlace {
+    Declared
+    /// After `export default`, where it needs no name
+    Exported
+    /// In an expression, where only the function itself knows its name
+    InExpression
+}
+
+/// Reads a function after the word `function`. `start` is where it starts, with its `async`.
+priv fn function(mut p: Parser, start: u64, where_it_is: FunctionPlace) -> () {
+    let _ = eat(mut p, .Star)
+    if where_it_is == .Declared && !(p.kind is .Name | .Yield) { wrong(mut p) }
+    let named = p.tokens.len()
+    let has_own_name = where_it_is == .InExpression && p.kind == .Name
+    if has_own_name { p.depth += 1 }
+    if p.kind == .Name { declare_name(mut p, false) }
+    let first = p.tokens.len()
+    p.depth += 1
+    parameters(mut p, 0, .Plain)
+    function_body(mut p, start, 0)
+    end_scope(mut p, first, true)
+    if has_own_name { end_scope(mut p, named, true) }
+}
+priv fn function_value(mut p: Parser) -> () {
+    let start = p.start
+    any_name(mut p)
+    // `function.sent`, as somebody once proposed
+    if eat(mut p, .Dot) { any_name(mut p) }
+    function(mut p, start, .InExpression)
+}
+
+/// Reads the parameters and the body of a method that starts at `start`.
+priv fn method(mut p: Parser, start: u64, kind: Parameters) -> () {
+    let group = new_group(mut p)
+    let first = p.tokens.len()
+    p.depth += 1
+    parameters(mut p, group, kind)
+    function_body(mut p, start, group)
+    end_scope(mut p, first, true)
+}
+
+/// Reads parameters in parentheses, with the types in angle brackets before them. The parentheses and the commas
+/// belong to `group`.
+priv fn parameters(mut p: Parser, group: u32, kind: Parameters) -> () {
+    type_parameters_if_any(mut p)
+    expect(mut p, .ParenL)
+    if group != 0 { set_group(mut p, group) }
+    targets(mut p, .ParenR, false, group, kind)
+    if group != 0 { set_group(mut p, group) }
+}
+
+/// Reads the type of the result and the body. A function without a body is only there for its types.
+priv fn function_body(mut p: Parser, start: u64, group: u32) -> () {
+    if p.kind == .Colon { result_type(mut p, .Colon) }
+    if p.kind == .BraceL || !ends(mut p) { return inner_block(mut p, true, group) }
+    let i = p.tokens.len()
+    while i > 0 && (p.tokens[i - 1].start >= start || (p.tokens[i - 1].kind is .Default | .Export)) {
+        i -= 1
+        p.tokens[i].is_type = true
+    }
+}
+
+/// Reads what an arrow function does, which is a body or an expression. Its first token was `first`.
+priv fn arrow_body(mut p: Parser, first: u64) -> () {
+    if p.kind == .BraceL { inner_block(mut p, true, 0) } else { expression(mut p, .Anywhere) }
+    end_scope(mut p, first, true)
+}
+
+/// Reads `async <T>(a: T): R => ..` from its `<` on, if that is what it is.
+priv fn generic_async_arrow(mut p: Parser) -> bool {
+    let here = place(p)
+    type_parameters(mut p)
+    parameters(mut p, 0, .Plain)
+    if p.kind == .Colon { result_type(mut p, .Colon) }
+    expect(mut p, .Arrow)
+    if p.is_wrong {
+        go_back(mut p, here)
+        return false
+    }
+    if p.kind == .BraceL { inner_block(mut p, true, 0) } else { expression(mut p, .Anywhere) }
+    true
+}

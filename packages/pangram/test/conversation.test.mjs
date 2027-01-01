@@ -12,7 +12,7 @@ import { USES, below, mood, pick, prose, seed } from './texts.mjs';
 const { fast, folder } = await build(
   `
 pub fn perform(move job: pangram.Job) -> pangram.Msg
-    needs { host.Net, host.Secrets, host.Settings, host.Browser, host.Visits, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    needs { host.Net, host.Secrets, host.Settings, host.Browser, host.Visits, pangram.Memory, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     pangram.perform(move job, pangram.Endings { connected: "", stopped: "" })
 }`,
   USES,
