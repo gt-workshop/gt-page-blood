@@ -1,10 +1,10 @@
 /// `blood build --emit js`: check the project, then print what the entry reaches as ES modules.
 /// Like `blood lint`, it reads the checked graphs of one prepared session and stops there: no
-/// layout, no BIR, no linker. The Wasm modules the page loads are ordinary builds after that.
+/// layout, no BIR, no linker.
 namespace blood.drive
 
-pub fn dispatch_js_v2(inv: CliInvocation, identity: blood.emit.BinaryIdentity, mut prof: blood.drive_core.RunProfile, mut tel: blood.diag.CallTelemetry) -> blood.diag.Rendered needs { std.os.Libc } {
-    let .BuildJs { watch: true, .. } = inv.cmd else { return js_once(inv, identity, mut prof, mut tel) }
+pub fn dispatch_js_v2(inv: CliInvocation, identity: blood.emit.BinaryIdentity, mut prof: blood.drive_core.RunProfile) -> blood.diag.Rendered needs { std.os.Libc } {
+    let .BuildJs { watch: true, .. } = inv.cmd else { return js_once(inv, identity, mut prof) }
     let disk = blood.drive_core.system_disk()
     let saved: Vec<u8> = []
     // Builds again whenever a file looks different, until it is stopped or nobody reads what it says.
@@ -12,7 +12,7 @@ pub fn dispatch_js_v2(inv: CliInvocation, identity: blood.emit.BinaryIdentity, m
     loop {
         // Looked at before the build, so an edit made during it counts.
         let built = js_stamps(mut disk, mut saved)
-        let made = js_once(inv, identity, mut prof, mut tel)
+        let made = js_once(inv, identity, mut prof)
         let told = if made.code == 0u8 || inv.format is .Json { try std.os.print(made.text) } else { try std.os.eprint(made.text) }
         if told is .Err { return made }
         loop {
@@ -30,22 +30,11 @@ priv fn js_stamps(mut disk: blood.drive_core.Disk, mut saved: Vec<u8>) -> (blood
     (found.manifest, [(f.path.clone(), blood.drive_core.probe_stat(f.path)) for f in found.program.files])
 }
 
-priv fn js_once(inv: CliInvocation, identity: blood.emit.BinaryIdentity, mut prof: blood.drive_core.RunProfile, mut tel: blood.diag.CallTelemetry) -> blood.diag.Rendered needs { std.os.Libc } {
-    let .BuildJs { out, .. } = inv.cmd.clone() else { return qv2_host_refused(HostRefusal { text: "expected a build request" }, inv.format, 2u8) }
+priv fn js_once(inv: CliInvocation, identity: blood.emit.BinaryIdentity, mut prof: blood.drive_core.RunProfile) -> blood.diag.Rendered needs { std.os.Libc } {
     let disk = blood.drive_core.system_disk()
     try {
         let (lib, root) = qv2_library(mut disk, inv, identity.image, mut prof)?
-        let wasm: Vec<str> = []
-        let done = provide { std.sys.SystemFs, std.sys.SystemProcess, std.os.Libc } {
-            exec_js_v2(inv, root, mut lib, identity, mut wasm, mut prof)?
-        }
-        for entry in wasm {
-            let build = inv.clone()
-            build.cmd = Command.Build { entry: entry.clone(), out: "$out/${entry.replace(".", "/")}.wasm", target: "wasm32-unknown-unknown", kind: blood.drive_core.LinkKind.CDylib }
-            let linked = dispatch_query_v2(build, identity, mut prof, mut tel)
-            if linked.code != 0u8 { return linked }
-        }
-        done
+        provide { std.sys.SystemFs, std.sys.SystemProcess, std.os.Libc } { exec_js_v2(inv, root, mut lib, identity, mut prof)? }
     } catch {
         CheckoutRootMismatch { text, .. } => cli_usage_refusal(text, inv.format)
         blood.drive_core.BackingRefused { dir, .. } => qv2_b2b_host_fault("$dir: backing refused", inv.format)
@@ -53,8 +42,8 @@ priv fn js_once(inv: CliInvocation, identity: blood.emit.BinaryIdentity, mut pro
     }
 }
 
-/// Checks the project and writes its modules. `wasm` gets the entry of each Wasm module they load.
-priv fn exec_js_v2(inv: CliInvocation, root: str, mut lib: QueryStd, identity: blood.emit.BinaryIdentity, mut wasm: Vec<str>, mut prof: blood.drive_core.RunProfile) -> blood.diag.Rendered needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails { blood.drive_core.IoFailed, blood.drive_core.BackingRefused } {
+/// Checks the project and writes its modules.
+priv fn exec_js_v2(inv: CliInvocation, root: str, mut lib: QueryStd, identity: blood.emit.BinaryIdentity, mut prof: blood.drive_core.RunProfile) -> blood.diag.Rendered needs { std.os.Libc, std.sys.Fs, std.sys.Process } fails { blood.drive_core.IoFailed, blood.drive_core.BackingRefused } {
     let fmt = inv.format
     let .BuildJs { entry, out, fast, .. } = inv.cmd.clone() else { return qv2_host_refused(HostRefusal { text: "expected a build request" }, fmt, 2u8) }
     // An ordinary check first: it re-checks only what an edit reaches, and accepts the result.
@@ -70,7 +59,7 @@ priv fn exec_js_v2(inv: CliInvocation, root: str, mut lib: QueryStd, identity: b
     defer read.cs.close()
     if !read.cs.is_clean() { return qv2_b2b_verdict(mut read, fmt, "build") }
     read.cs.keep_at_most(JS_STORE_BYTES)
-    try { js_write(mut read, entry, out, fast, mut wasm, fmt)? } catch { fault => qv2_b2b_qfault(fault, fmt) }
+    try { js_write(mut read, entry, out, fast, fmt)? } catch { fault => qv2_b2b_qfault(fault, fmt) }
 }
 
 /// The graphs the check just accepted, read back without checking again. A checkout the check could
@@ -269,7 +258,7 @@ priv fn js_apart(pkgs: Vec<blood.PkgMeta>, entry: str) -> Set<str> {
 }
 
 /// Prints every public function and constant `entry` names, and all they use, into `out`.
-priv fn js_write(mut read: Qv2Read, entry: str, out: str, fast: bool, mut wasm: Vec<str>, fmt: blood.diag.RenderFormat) -> blood.diag.Rendered needs { std.sys.Fs } fails { blood.query.QueryFault } {
+priv fn js_write(mut read: Qv2Read, entry: str, out: str, fast: bool, fmt: blood.diag.RenderFormat) -> blood.diag.Rendered needs { std.sys.Fs } fails { blood.query.QueryFault } {
     let all = read.entries.clone()
     let by_name = Map.with_capacity<str, u64>(all.len())
     let chosen: Vec<blood_core.DefEntry> = []
@@ -295,7 +284,6 @@ priv fn js_write(mut read: Qv2Read, entry: str, out: str, fast: bool, mut wasm: 
         [decoded.remove(name) for name in wanted]
     }?
     if output.refused.len() > 0 { return js_refused(output.refused, out, fmt) }
-    wasm = output.wasm.clone()
     for f in output.files {
         let path = "$out/${f.path}"
         try {
@@ -305,12 +293,9 @@ priv fn js_write(mut read: Qv2Read, entry: str, out: str, fast: bool, mut wasm: 
             js_put(path, "${f.text}//# sourceMappingURL=${path[(std.text.rfind(path, "/") ?? 0) + 1..path.len()]}.map\n")?
         } catch { std.sys.IoError { .. } => return qv2_b2b_host_fault("cannot write $path", fmt) }
     }
-    let files = [f.path.clone() for f in output.files]
-    for name in output.wasm { files.push("${name.replace(".", "/")}.wasm") }
-    if fmt is .Json { return blood.diag.Rendered.json(JsReport { route: "query-v2", ok: true, output: out.clone(), files, refused: [], notes: output.notes.clone() }, 0u8) }
+    if fmt is .Json { return blood.diag.Rendered.json(JsReport { route: "query-v2", ok: true, output: out.clone(), files: [f.path.clone() for f in output.files], refused: [], notes: output.notes.clone() }, 0u8) }
     let n = output.files.len()
-    let loads = if output.wasm.len() == 0 { "" } else { ", which load ${std.text.join(output.wasm, ", ")} as Wasm" }
-    let text = "ok: built $entry -> $out ($n ${if n == 1 { "module" } else { "modules" }}$loads)\n"
+    let text = "ok: built $entry -> $out ($n ${if n == 1 { "module" } else { "modules" }})\n"
     for note in output.notes { text.push("note: $note\n") }
     blood.diag.Rendered { text, code: 0u8 }
 }

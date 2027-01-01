@@ -114,6 +114,11 @@ const dialogs = () => [
     show(dialog({ disabled: true }))
   ),
   play(
+    "a button that doesn't say what it does sends the form, but the dialog doesn't start on it",
+    show(dialog({}, button(3, 'plain'), field)),
+    ...keys('Enter')
+  ),
+  play(
     'a dialog waits for what it shows',
     show(dialog({ loading: true })),
     ...keys('Tab', 'Tab'),
