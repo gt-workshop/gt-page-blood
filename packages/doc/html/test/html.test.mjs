@@ -16,12 +16,14 @@ const askNatively = native(program, uses);
 function check(name, often) {
   test(name, async () => {
     const { wrong, asked } = await page.evaluate(
-      ([name, seed, often]) => checks.run(name, seed, often),
+      ([name, seed, often]) => window.checks.run(name, seed, often),
       [name, seed, process.env.SEED ? 1 : often * times]
     );
     if (wrong) throw new Error(wrong);
     const answers = askNatively(asked.map(([question]) => question));
-    asked.forEach(([question, answer], i) => equal(answers[i], answer, question));
+    asked.forEach(([question, answer], i) =>
+      equal(answers[i], answer, question)
+    );
   });
 }
 check('styles', 20_000);

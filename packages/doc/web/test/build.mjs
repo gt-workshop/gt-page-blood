@@ -19,7 +19,9 @@ export const require = createRequire(join(root, 'apps/desktop/package.json'));
 const inPage = {
   name: 'in the page',
   setup(build) {
-    build.onResolve({ filter: /\/original\.mjs$/ }, () => ({ path: here('page/libraries.mjs') }));
+    build.onResolve({ filter: /\/original\.mjs$/ }, () => ({
+      path: here('page/libraries.mjs'),
+    }));
   },
 };
 
@@ -28,14 +30,19 @@ export async function bundle(entry) {
   const dir = mkdtempSync(join(tmpdir(), 'doc-web-'));
   after(() => rmSync(dir, { recursive: true }));
   const args = ['build', 'doc.web.trial', '--emit', 'js', '--fast', '-o', dir];
-  await promisify(execFile)(join(root, 'tools/bloodjs/bloodjs'), args, { cwd: root });
+  await promisify(execFile)(join(root, 'tools/bloodjs/bloodjs'), args, {
+    cwd: root,
+  });
   const built = await require('esbuild').build({
     entryPoints: [here(`page/${entry}`)],
     alias: { ours: join(dir, 'doc/web/trial.js'), app: join(app, 'src') },
     define: { 'process.env.SEED': '"1"' },
     plugins: [inPage],
     // One of the libraries is only installed beside those that use it.
-    nodePaths: [join(app, 'node_modules'), dirname(realpathSync(join(app, 'node_modules/prosemirror-state')))],
+    nodePaths: [
+      join(app, 'node_modules'),
+      dirname(realpathSync(join(app, 'node_modules/prosemirror-state'))),
+    ],
     bundle: true,
     format: 'iife',
     globalName: 'tests',

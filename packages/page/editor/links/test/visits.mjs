@@ -11,25 +11,70 @@ const { AllSelection, NodeSelection, Selection } = state;
 function place(c, doc) {
   const links = [];
   const others = [1];
-  doc.descendants((node, pos) => void (node.isText && (schema.marks.link.isInSet(node.marks) ? links : others).push(pos)));
+  doc.descendants(
+    (node, pos) =>
+      void (
+        node.isText &&
+        (schema.marks.link.isInSet(node.marks) ? links : others).push(pos)
+      )
+  );
   return c.pick(links.length && c.is(0.9) ? links : others);
 }
 const KEYS = [
-  ...[['k', 'meta'], ['k', 'meta'], ['K', 'ctrl'], ['Enter', 'alt'], ['Enter', 'alt'], ['Escape'], ['Escape']],
-  ...[['k'], ['k', 'meta', 'ctrl'], ['k', 'meta', 'shift'], ['k', 'meta', 'alt'], ['Enter', 'alt', 'shift'], ['Enter', 'alt', 'ctrl'], ['x']],
+  ...[
+    ['k', 'meta'],
+    ['k', 'meta'],
+    ['K', 'ctrl'],
+    ['Enter', 'alt'],
+    ['Enter', 'alt'],
+    ['Escape'],
+    ['Escape'],
+  ],
+  ...[
+    ['k'],
+    ['k', 'meta', 'ctrl'],
+    ['k', 'meta', 'shift'],
+    ['k', 'meta', 'alt'],
+    ['Enter', 'alt', 'shift'],
+    ['Enter', 'alt', 'ctrl'],
+    ['x'],
+  ],
 ];
 const pressed = (c, keys) => {
   const [text, ...held] = c.pick(keys);
-  return { text, held: [...held, ...['repeat', 'composing'].filter(() => c.is(0.1))] };
+  return {
+    text,
+    held: [...held, ...['repeat', 'composing'].filter(() => c.is(0.1))],
+  };
 };
 
 /** What someone does in the document. */
 const IN_DOCUMENT = [
-  (c, page) => ({ act: 'select', selection: selection(c, page.view.state.doc), isOn: c.is(0.3) }),
-  (c, page) => ({ act: 'select', selection: cursorIn(c, page.view.state.doc), isOn: c.is(0.2) }),
-  (c, page) => ({ act: 'select', selection: cursorIn(c, page.view.state.doc), isOn: false }),
-  (c, page) => ({ act: 'click', at: place(c, page.view.state.doc), isOn: c.is(0.2) }),
-  (c, page) => ({ act: 'click', at: place(c, page.view.state.doc), isOn: false }),
+  (c, page) => ({
+    act: 'select',
+    selection: selection(c, page.view.state.doc),
+    isOn: c.is(0.3),
+  }),
+  (c, page) => ({
+    act: 'select',
+    selection: cursorIn(c, page.view.state.doc),
+    isOn: c.is(0.2),
+  }),
+  (c, page) => ({
+    act: 'select',
+    selection: cursorIn(c, page.view.state.doc),
+    isOn: false,
+  }),
+  (c, page) => ({
+    act: 'click',
+    at: place(c, page.view.state.doc),
+    isOn: c.is(0.2),
+  }),
+  (c, page) => ({
+    act: 'click',
+    at: place(c, page.view.state.doc),
+    isOn: false,
+  }),
   (c) => ({ act: 'key', ...pressed(c, KEYS) }),
   (c) => ({ act: 'key', ...pressed(c, KEYS) }),
   () => ({ act: 'button' }),
@@ -42,38 +87,80 @@ const IN_DOCUMENT = [
 /** What they do in the window while there is one. */
 const IN_WINDOW = [
   (c) => ({ act: 'text', text: c.is(0.3) ? '' : typed(c) + typed(c) }),
-  (c) => ({ act: 'address', text: c.is(0.4) ? address(c) : c.pick(['example.net', ' https://a.b ', 'mailto:x@y.zz', '#a', '']) }),
+  (c) => ({
+    act: 'address',
+    text: c.is(0.4)
+      ? address(c)
+      : c.pick(['example.net', ' https://a.b ', 'mailto:x@y.zz', '#a', '']),
+  }),
   (c) => ({ act: 'address', text: c.pick(['example.org/b', 'other.md']) }),
   () => ({ act: 'press', text: 'Apply link' }),
   () => ({ act: 'submit' }),
   () => ({ act: 'press', text: 'Edit link' }),
-  (c) => ({ act: 'press', text: c.pick(['Cancel', 'Copy link', 'Copy link', 'Open link', 'Remove link']) }),
-  (c) => ({ act: 'form key', ...pressed(c, [['Enter'], ['Enter'], ['Escape'], ['a']]) }),
+  (c) => ({
+    act: 'press',
+    text: c.pick([
+      'Cancel',
+      'Copy link',
+      'Copy link',
+      'Open link',
+      'Remove link',
+    ]),
+  }),
+  (c) => ({
+    act: 'form key',
+    ...pressed(c, [['Enter'], ['Enter'], ['Escape'], ['a']]),
+  }),
 ];
 
 /** A cursor in a link, or at its start. */
 function cursorIn(c, doc) {
   const at = place(c, doc);
-  return Selection.near(doc.resolve(randomPosition(c, doc, at, at + (doc.nodeAt(at)?.nodeSize ?? 1) - 1))).toJSON();
+  return Selection.near(
+    doc.resolve(
+      randomPosition(c, doc, at, at + (doc.nodeAt(at)?.nodeSize ?? 1) - 1)
+    )
+  ).toJSON();
 }
 
 /** A document, what someone may do with it, and what they do. */
 export async function randomVisit(c) {
   const doc = document(c);
-  const may = { canEdit: c.is(0.85), canCopy: c.is(0.85), hasFiles: c.is(0.7), isFramed: c.is(0.1) };
+  const may = {
+    canEdit: c.is(0.85),
+    canCopy: c.is(0.85),
+    hasFiles: c.is(0.7),
+    isFramed: c.is(0.1),
+  };
   const selected = selection(c, doc);
   const page = new Page(doc, selected, may);
   const acts = [];
   const seen = [];
   for (let i = 6 + c.below(16); i > 0; i--) {
-    const choices = page.copies.length ? [() => ({ act: 'copied', isOn: c.is(0.6) })] : page.window && c.is(0.7) ? IN_WINDOW : IN_DOCUMENT;
-    const act = { text: '', at: 0, held: [], isOn: false, selection: {}, ...c.pick(choices)(c, page) };
+    const choices = page.copies.length
+      ? [() => ({ act: 'copied', isOn: c.is(0.6) })]
+      : page.window && c.is(0.7)
+        ? IN_WINDOW
+        : IN_DOCUMENT;
+    const act = {
+      text: '',
+      at: 0,
+      held: [],
+      isOn: false,
+      selection: {},
+      ...c.pick(choices)(c, page),
+    };
     page.asks = [];
     const isDone = await does(page, act);
     if (isDone === undefined) continue;
     page.screen.change();
     acts.push(act);
-    seen.push({ is_done: isDone, html: page.screen.html(), asks: page.asks, ...shown(page.view.state) });
+    seen.push({
+      is_done: isDone,
+      html: page.screen.html(),
+      asks: page.asks,
+      ...shown(page.view.state),
+    });
   }
   return { visit: [doc.toJSON(), selected, may, acts], seen };
 }
@@ -82,12 +169,24 @@ export async function randomVisit(c) {
 async function does(page, { act, text, at, held, isOn, selection: selected }) {
   const { rules, screen, view } = page;
   const { tr, doc, selection: now } = view.state;
-  const event = { ...keyEvent(text, held), isStopped: false, preventDefault: () => void (event.isStopped = true) };
-  const field = (is) => screen.find(({ tag, props }) => tag === 'input' && !props.readOnly && is(props));
-  const write = (input) => input && (input.props.onChange({ target: { value: text } }), true);
+  const event = {
+    ...keyEvent(text, held),
+    isStopped: false,
+    preventDefault: () => void (event.isStopped = true),
+  };
+  const field = (is) =>
+    screen.find(
+      ({ tag, props }) => tag === 'input' && !props.readOnly && is(props)
+    );
+  const write = (input) =>
+    input && (input.props.onChange({ target: { value: text } }), true);
   switch (act) {
     case 'select':
-      view.dispatch(tr.setSelection(Selection.fromJSON(doc, selected)).setMeta('pointer', isOn));
+      view.dispatch(
+        tr
+          .setSelection(Selection.fromJSON(doc, selected))
+          .setMeta('pointer', isOn)
+      );
       return true;
     case 'type':
       // See `hasComponent`.
@@ -96,7 +195,9 @@ async function does(page, { act, text, at, held, isOn, selection: selected }) {
       return true;
     case 'undo':
     case 'redo':
-      return view.editable ? { undo, redo }[act](view.state, view.dispatch) : undefined;
+      return view.editable
+        ? { undo, redo }[act](view.state, view.dispatch)
+        : undefined;
     case 'wait':
       page.now += at;
       return true;
@@ -105,7 +206,11 @@ async function does(page, { act, text, at, held, isOn, selection: selected }) {
       return true;
     case 'click': {
       globalThis.document = { getSelection: () => ({ isCollapsed: true }) };
-      rules.click(view, { ...event, metaKey: isOn, target: { closest: () => ({ at }) } });
+      rules.click(view, {
+        ...event,
+        metaKey: isOn,
+        target: { closest: () => ({ at }) },
+      });
       return true;
     }
     case 'key':
@@ -130,11 +235,15 @@ async function does(page, { act, text, at, held, isOn, selection: selected }) {
       return event.isStopped;
     }
     case 'press': {
-      const button = screen.find(({ tag, props }) => tag === 'button' && (props['aria-label'] ?? props.children) === text);
+      const button = screen.find(
+        ({ tag, props }) =>
+          tag === 'button' && (props['aria-label'] ?? props.children) === text
+      );
       if (!button || button.props.disabled) return undefined;
       const { key } = rules.window();
       // The button is gone once the window is, or once it shows the form.
-      const isThere = () => rules.window()?.key === key && !rules.window().props.panel.editing;
+      const isThere = () =>
+        rules.window()?.key === key && !rules.window().props.panel.editing;
       button.props.onClick({ ...event, currentTarget: { closest: isThere } });
       return true;
     }
@@ -159,6 +268,14 @@ const keyEvent = (key, held) => ({
 });
 
 function shown({ doc, selection: now }) {
-  const kind = now instanceof AllSelection ? 'all' : now instanceof NodeSelection ? 'node' : 'text';
-  return { doc: doc.toJSON(), selection: kind === 'all' ? [kind, 0, 0] : [kind, now.anchor, now.head] };
+  const kind =
+    now instanceof AllSelection
+      ? 'all'
+      : now instanceof NodeSelection
+        ? 'node'
+        : 'text';
+  return {
+    doc: doc.toJSON(),
+    selection: kind === 'all' ? [kind, 0, 0] : [kind, now.anchor, now.head],
+  };
 }

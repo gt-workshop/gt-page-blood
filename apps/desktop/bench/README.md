@@ -1,5 +1,7 @@
 # GT Page performance
 
+> **This measures the original version of GT Page.** Put `original:` before its commands: `pnpm original:bench:app`. [tools/bench](../../../tools/bench/README.md) measures the product beside it.
+
 Run from the workspace root after `pnpm install --frozen-lockfile`. The first command builds the production bundles and measures Electron. Both targets run in the background. Leave the machine idle for consistent timings.
 
 ```sh

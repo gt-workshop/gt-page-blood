@@ -25,7 +25,7 @@ pub struct Versions {
 }
 
 /// A document as it was, when that was, and what it said that the document doesn't say now.
-pub struct Version { pub document: library.Document, pub moment: str, pub preview: str = "" }
+pub struct Version { pub document: library.Document, pub moment: str, pub preview: str }
 
 pub enum DialogMsg {
     Close
@@ -68,65 +68,25 @@ priv fn delete(s: page.State, id: str, is_confirmed: bool, mut c: view.Commands<
     c.run(.Files(.Delete { id: id.clone(), is_confirmed, is_last: s.files.entries.len() == 1 }))
 }
 
+priv fn show_versions(mut s: page.State, id: str, mut c: view.Commands<page.Msg, page.Job>) {
+    let .Some(e) = s.files.entry(id) else { return }
+    c.run(.Files(.Versions(.Read(e.document.clone()))))
+    s.files.dialog = .Some(.History(Versions { id: id.clone() }))
+}
+
 priv fn on_dialog(mut s: page.State, move msg: DialogMsg, mut c: view.Commands<page.Msg, page.Job>) {
     match move msg {
         .Close => s.files.dialog = .None
-        .Type(text) => type_in(mut s.files, text)
-        .Choose(choice) => choose(mut s.files, choice)
-        .Submit => submit(mut s, mut c)
         .Fail(problem) => fail_with(mut s, problem)
-        .Versions { id, list, is_unchanged } => {
-            let is_open = s.files.dialog is .Some(.History(d)) && d.id == id
-            if is_open && s.files.entry(id) is .Some(e) {
-                let versions = [Version { preview: library.version_preview(v.document, e.document), ..v.clone() } for v in list]
-                s.files.dialog = .Some(.History(Versions { id, list: .Some(versions), is_unchanged }))
-            }
-        }
-        .Restore(at) => restore(s, at, mut c)
-        .Restored { id, version } => {
-            change(mut s, id, mut c) { mut document =>
-                document.title = version.title.clone()
-                document.write(version.content.clone())
-            }
-            s.files.generation += 1
-            s.files.dialog = .None
-        }
+        .Versions { id, list, is_unchanged } => if s.files.dialog is .Some(.History(d)) && d.id == id { s.files.dialog = .Some(.History(Versions { id, list: .Some(list), is_unchanged })) }
         .Deleted { id, other } => remove(mut s, id, move other, mut c)
         .Undeleted { id, problem } => keep(mut s, id, problem)
         .Confirm(id) => {
             s.files.deleting = ""
             s.files.dialog = .Some(.Delete(Deletion { id }))
         }
-    }
-}
-
-priv fn type_in(mut f: State, text: str) {
-    match f.dialog {
-        .Some(.Rename(d)) => f.dialog = .Some(.Rename(Rename { text: text.clone(), ..d.clone() }))
-        .Some(.Folder(d)) => f.dialog = .Some(.Folder(FolderDialog { text: text.clone(), problem: "", ..d.clone() }))
-        _ => ()
-    }
-}
-
-priv fn choose(mut f: State, choice: page.ui.Choice) {
-    if f.dialog is .Some(.Folder(d)) { f.dialog = .Some(.Folder(FolderDialog { choice: choice.clone(), problem: "", ..d.clone() })) }
-}
-
-priv fn submit(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
-    if s.files.dialog is .Some(.Rename(d)) && !has_content(s, d.id, .Files(.Dialog(.Submit)), mut c) { return }
-    let was = std.mem.replace(mut s.files.dialog, .None)
-    match move was {
-        .Some(.Rename(d)) => change(mut s, d.id, mut c) { mut document => document.title = library.trim(d.text) }
-        .Some(.Delete(d)) => {
-            if !d.is_busy { delete(s, d.id, true, mut c) }
-            s.files.dialog = .Some(.Delete(Deletion { is_busy: true, ..d }))
-        }
-        .Some(.History(d)) => {
-            if s.files.entry(d.id) is .Some(e) { c.run(.Files(.Snapshot(e.document.clone()))) }
-            s.files.dialog = .Some(.History(Versions { is_unchanged: false, problem: "", ..d }))
-        }
-        .Some(.Folder(d)) => submit_folder(mut s, move d, mut c)
-        .None => ()
+        // Someone sees the dialog, so the rest of it is here too.
+        own => page.answer(mut s, move own, mut c)
     }
 }
 
@@ -141,12 +101,6 @@ priv fn keep(mut s: page.State, id: str, problem: str) {
         s.problem = problem.clone()
     } else if s.files.dialog is .Some(.Delete(d)) && d.id == id {
         s.files.dialog = .Some(.Delete(Deletion { is_busy: false, problem: problem.clone(), ..d.clone() }))
-    }
-}
-
-priv fn restore(s: page.State, at: u64, mut c: view.Commands<page.Msg, page.Job>) {
-    if s.files.dialog is .Some(.History(d)) && d.list is .Some(list) && s.files.entry(d.id) is .Some(e) {
-        c.run(.Files(.Restore { document: e.document.clone(), version: list[at].document.clone() }))
     }
 }
 
@@ -173,64 +127,4 @@ priv fn remove(mut s: page.State, id: str, move other: Option<library.Document>,
     if move other is .Some(document) && s.files.entries.is_empty() { s.files.entries.push(library.Entry.of(move document)) }
     keep_order(s, mut c)
     if s.files.active == id { open(mut s, s.files.entries[0].document.id.clone(), mut c) } else if s.files.dialog is .Some(.Delete(d)) && d.id == id { s.files.dialog = .None }
-}
-
-// What they show.
-
-/// Shows the dialog that is open, if it belongs to the document in the bar or to a folder dialog that the bar opened.
-pub fn dialog(mut v: view.View<page.Msg>, s: page.State) {
-    match s.files.dialog {
-        .Some(.Rename(d)) => page.ui.dialog(mut v, page.ui.Dialog {
-            id: "rename", title: RENAME_TITLE, command: page.ui.RENAME, close: .Files(.Dialog(.Close)), submit: .Files(.Dialog(.Submit))
-        }) { mut v =>
-            v.input("") { mut v =>
-                v.value(d.text)
-                v.label(NAME)
-                v.attr(.Autocomplete, "off")
-                v.placeholder(if d.suggestion.is_empty() { library.UNTITLED } else { d.suggestion.clone() })
-                v.on_input { text => .Files(.Dialog(.Type(text.clone()))) }
-            }
-        }
-        .Some(.Delete(d)) => page.ui.dialog(mut v, page.ui.Dialog {
-            id: "delete", title: delete_title(s.files.name_of(d.id)), command: page.ui.DELETE, error: d.problem.clone(), destructive: true, busy: d.is_busy
-            close: .Files(.Dialog(.Close)), submit: .Files(.Dialog(.Submit))
-        }) { mut v => v.say(.P, "", DELETE_DETAIL) }
-        .Some(.History(d)) => versions(mut v, d)
-        .Some(.Folder(d)) => if d.in_bar { folder_dialog(mut v, s, d) }
-        .None => ()
-    }
-}
-
-priv fn versions(mut v: view.View<page.Msg>, d: Versions) {
-    page.ui.dialog(mut v, page.ui.Dialog {
-        id: "history", title: HISTORY_TITLE, command: SNAPSHOT, dismiss: .Some(page.ui.CLOSE), size: .Medium, error: d.problem.clone()
-        status: .Some(if d.is_unchanged { UNCHANGED } else { "" }), loading: d.list is .None && d.problem.is_empty()
-        close: .Files(.Dialog(.Close)), submit: .Files(.Dialog(.Submit))
-    }) { mut v =>
-        v.say(.P, "", about_history(library.MOST_VERSIONS))
-        if d.list is .Some(list) { version_list(mut v, list) }
-    }
-}
-
-priv fn version_list(mut v: view.View<page.Msg>, list: [Version]) {
-    v.div("versions") { mut v =>
-        // As tall as a row, so that the first snapshot takes its place.
-        if list.is_empty() { v.say(.P, "version", NO_SNAPSHOTS); return }
-        v.name("versions")
-        v.on_key_first { key => page.ui.press_in_list("versions", key) }
-        for i in 0..list.len() {
-            let version = list[i]
-            v.div("version") { mut v =>
-                v.key("${version.document.updated_at}")
-                v.div("") { mut v =>
-                    v.say(.Strong, "", version.moment)
-                    v.say(.Span, "ellipsis", version.preview)
-                }
-                v.button("") { mut v =>
-                    v.on_click(.Files(.Dialog(.Restore(i))))
-                    v.text(RESTORE)
-                }
-            }
-        }
-    }
 }
