@@ -26,14 +26,8 @@ const words = [
   ],
   ...['x'.repeat(30), '  ', '\t', '\u00a0', '\n', '…', '(2)', '3.5', '{'],
 ];
-const sentences = ['The snow left. ', 'We saw a ridge! ', 'Why did it end? '];
-let isPlain = false;
-/** From now on, texts are plain English sentences, or anything. */
-export const write = (plain) => (isPlain = plain);
 export const line = (most = 12) =>
-  isPlain
-    ? some(1, 4, () => pick(sentences)).join('')
-    : some(1, most, () => pick(words)).join(pick([' ', ' ', ' ', '']));
+  some(1, most, () => pick(words)).join(pick([' ', ' ', ' ', '']));
 
 const mark = () =>
   pick([
