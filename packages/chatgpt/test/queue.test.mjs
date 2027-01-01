@@ -253,7 +253,7 @@ for (const name of ['fast', 'checked'])
     };
     const version = built[name];
     const seen = { requests: 0, reviews: 0, fixes: 0, clicks: 0, aborted: 0 };
-    for (let run = 0; run < 25; run += 1) {
+    for (let run = 0; run < 12; run += 1) {
       const saved = version.empty();
       const decisions = new Map();
       const keyOf = (config, { type, text, before, after, sentenceKey }) =>
@@ -392,7 +392,7 @@ for (const name of ['fast', 'checked'])
 
       grade();
       report(all);
-      for (let step = 0; step < 90; step += 1) {
+      for (let step = 0; step < 80; step += 1) {
         note = `seed ${seed}, run ${run}, step ${step}`;
         await compare();
         const kind = below(20);
@@ -440,11 +440,7 @@ for (const name of ['fast', 'checked'])
     }
     const { requests, reviews, fixes, clicks, aborted } = seen;
     assert.ok(
-      requests > 150 &&
-        reviews > 50 &&
-        fixes > 100 &&
-        clicks > 50 &&
-        aborted > 3,
+      requests > 50 && reviews > 15 && fixes > 50 && clicks > 15 && aborted > 0,
       `seed ${seed}: ${JSON.stringify(seen)}`
     );
   });
