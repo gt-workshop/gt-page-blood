@@ -28,7 +28,6 @@ pub fn in_sight(count: u64, height: f64, top: f64, row_height: f64, focus: u64) 
   ['github'],
   { onlyFast: true }
 );
-console.log(`seed ${seed}`);
 
 /** A row as a short text, so that a difference is easy to see. */
 const shown = ({ path, folder, isFolder = folder, level, position, size }) =>

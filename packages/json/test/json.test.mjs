@@ -25,6 +25,16 @@ pub fn again(text: str) -> str {
 pub fn parts(text: str) -> Vec<str> {
     let v = try { json.parse(text)? } catch { json.Bad { .. } => json.null() }
     [v.write(), "\${v.has("a")} \${v.get("a") is .Some} \${v.items().len()} \${v.entries().len()}"]
+}
+pub fn named(text: str, name: str) -> str {
+    let v = json.parse(text) ?? return ""
+    json.list(v.items_by("type", { one => one == name })).write()
+}
+pub fn with_others(text: str, from: u64, to: u64, others: str) -> str {
+    let v = json.parse(text) ?? return ""
+    let items = (json.parse(others) ?? return "").items()
+    let made = v.with_items("content", from, to, items).write()
+    if v.write() == text { made } else { "It has changed what it was given." }
 }`,
   ['json']
 );
@@ -49,6 +59,25 @@ const ANSWERS = [
 test('types are read from JSON and written back', () => {
   for (const [text, answer = text] of ANSWERS)
     assert.equal(fast.again(text), answer, text);
+});
+
+test('a list in an object gets other items', () => {
+  const page = (items) => JSON.stringify({ type: 'doc', content: items });
+  const { withOthers } = fast;
+  assert.equal(
+    withOthers(page([1, 2, 3]), 1, 2, '[4,[5]]'),
+    page([1, 4, [5], 3])
+  );
+  assert.equal(withOthers(page([1, 2]), 0, 2, '[]'), page([]));
+  assert.equal(withOthers(page([]), 0, 0, '[null]'), page([null]));
+});
+
+test('a list gives the items that somebody wants', () => {
+  const all = '[{"type":"a"},{"type":"b","more":[1]},{"type":1},[],null,"a"]';
+  assert.equal(fast.named(all, 'a'), '[{"type":"a"}]');
+  assert.equal(fast.named(all, 'b'), '[{"type":"b","more":[1]}]');
+  assert.equal(fast.named(all, ''), '[{"type":1},[],null,"a"]');
+  assert.equal(fast.named('{"type":"a"}', 'a'), '[]');
 });
 
 test('any value can be looked into', () => {

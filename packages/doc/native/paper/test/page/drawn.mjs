@@ -12,6 +12,7 @@ import {
 import { longer } from '../../../test/page/longer.mjs';
 import { barOf, dresses, wear, withGroups } from './groups.mjs';
 import { withoutLater } from './later.mjs';
+import { withPictures } from './pictures.mjs';
 
 export { tables } from './tables.mjs';
 
@@ -25,7 +26,7 @@ export const ready = () =>
   Promise.all(FONTS.map((font) => document.fonts.load(font)));
 
 function documentOf(c, hasAll) {
-  const plain = longer(c, randomDocument(c), c.is(0.3));
+  const plain = withPictures(c, longer(c, randomDocument(c), c.is(0.3)));
   const doc = c.is(0.4) ? withGroups(c, plain) : plain;
   return hasAll ? doc : withoutLater(doc);
 }
@@ -138,6 +139,10 @@ const plain = ({ x, y, width, height }) => [
 /** Whether anything around a node hides it, such as a tab that isn't open. */
 const isSeen = (node) =>
   (node.nodeType === Node.TEXT_NODE ? node.parentNode : node).checkVisibility();
+/** Whether a picture is a block of its own, and not in the line of a text. */
+const isBlock = (it) =>
+  it.matches('img') &&
+  !view.state.doc.resolve(view.posAtDOM(it, 0)).parent.isTextblock;
 /** What is in the lines of a document: texts, pictures and ends of lines, each with its rectangles. */
 function* inLines() {
   const walk = document.createTreeWalker(
@@ -153,7 +158,7 @@ function* inLines() {
       yield [it.data, [...range.getClientRects()].map(plain)];
     } else if (/\b(ProseMirror-(separator|trailingBreak))\b/.test(it.className))
       continue;
-    else if (it.matches('br, img:not(.ProseMirror > img, li > img)'))
+    else if (it.matches('br, img') && !isBlock(it))
       yield [`<${it.localName}>`, [...it.getClientRects()].map(plain)];
   }
 }
@@ -194,6 +199,7 @@ export function pointAt(seed, count) {
     corner: [corner.x, corner.y],
     points,
     elements: points.map(([x, y]) => namedAt(x, y)),
+    hits: points.map(([x, y]) => hitAt(x, y)),
   };
 }
 /** Points in what can be seen of the document. Half of them are at the edges of something. */
@@ -218,6 +224,36 @@ function randomPoints(c, count) {
     ([x, y]) => x > 0 && y > 0 && x < innerWidth - 1 && y < innerHeight - 1
   );
 }
+/** The position that ProseMirror finds at a point, where the innermost node around the point starts, and the side. */
+function hitAt(left, top) {
+  // Close to the document, ProseMirror looks by itself.
+  if (!view.dom.contains(document.elementFromPoint(left, top))) return false;
+  if (startsInEmoji(document.caretPositionFromPoint(left, top)?.offsetNode))
+    return false;
+  try {
+    const found = view.posAtCoords({ left, top });
+    return found && [found.pos, found.inside, found.affinity];
+  } catch {
+    // ProseMirror can't say anything about some elements, such as those of closed components.
+    return false;
+  }
+}
+const characters = new Intl.Segmenter();
+/**
+ * Whether a mark or a part of the document begins in the middle of an emoji, and with it a text. Chrome draws the emoji in
+ * the text before, and then counts all letters of this one wrong.
+ */
+function startsInEmoji(text) {
+  if (text?.nodeType !== Node.TEXT_NODE) return false;
+  let block = text.parentNode;
+  while (!block.pmViewDesc?.node?.isBlock) block = block.parentNode;
+  const range = new Range();
+  range.setStart(block, 0);
+  range.setEnd(text, 0);
+  const before = range.toString().length;
+  const all = characters.segment(block.textContent);
+  return (all.containing(before)?.index ?? before) !== before;
+}
 /**
  * What Chrome says about the element at a point, and about the mark around it. What the program draws into the controls of
  * a component isn't an element of the document. In a line, ours are as large as that.
@@ -237,13 +273,10 @@ function namedAt(x, y) {
   const mark = found.closest('[data-issue]');
   return [named(found), mark && named(mark)];
 }
-/** Says whether something is at a point that ours doesn't have: a rounded corner, a table, or the marker of a list. */
+/** Says whether something is at a point that ours doesn't have: a rounded corner or the marker of a list. */
 function notInOurs() {
   const isIn = (r, x, y) =>
     x >= r.left - 1 && x <= r.right && y >= r.top - 1 && y <= r.bottom;
-  const tables = [...view.dom.querySelectorAll('table')].map((table) =>
-    table.getBoundingClientRect()
-  );
   const round = [...view.dom.querySelectorAll('*')].flatMap((element) => {
     const radius = parseFloat(getComputedStyle(element).borderRadius);
     return radius > 0
@@ -258,11 +291,7 @@ function notInOurs() {
     const found = document.elementFromPoint(x, y);
     const isMarker =
       found?.localName === 'li' && x < found.getBoundingClientRect().left;
-    return (
-      isMarker ||
-      tables.some((r) => isIn(r, x, y)) ||
-      round.some((one) => isInCorner(one, x, y))
-    );
+    return isMarker || round.some((one) => isInCorner(one, x, y));
   };
 }
 
@@ -270,6 +299,7 @@ function notInOurs() {
 export function places() {
   const area = room();
   corner = area;
+  const own = view.dom.getBoundingClientRect();
   const [blocks, bars] = [[], []];
   view.state.doc.descendants((node, pos) => {
     const dom = view.nodeDOM(pos);
@@ -285,8 +315,10 @@ export function places() {
   return {
     left: area.x,
     top: area.y,
-    width: view.dom.getBoundingClientRect().width,
-    height: area.height,
+    width: own.width,
+    // From the margin of the first block on, which is outside of the element.
+    height: own.bottom - area.y,
+    below: area.y + area.height - own.bottom,
     blocks,
     bars,
     texts: [...inLines()],

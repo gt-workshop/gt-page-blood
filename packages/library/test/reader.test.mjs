@@ -34,9 +34,8 @@ pub fn answer(q: Vec<str>) -> str {
         let kind = doc.Kind.from_json("doc", content.get("attrs") ?? json.null()) ?? return "5"
         let page = p.node(move kind, move blocks)
         reader.follow(p, page, mut e)
-        out.push(Seen {
-            content: e.document.content.clone(), name: e.name.clone(), format: e.format, is_blank: e.is_blank, is_dirty: e.document.github_dirty ?? false
-        })
+        let d = e.whole() ?? return "6"
+        out.push(Seen { content: d.content, name: e.name.clone(), format: e.format, is_blank: e.is_blank, is_dirty: d.github_dirty ?? false })
     }
     json.encode(out)
 }

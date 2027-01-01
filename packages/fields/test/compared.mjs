@@ -276,18 +276,17 @@ export const nameOf = ({ kind, key, ctrl, alt, meta, shift }) =>
  */
 export async function compare(
   seeds,
-  { length = 40, atOnce = 2, seconds = 80, scripts } = {}
+  { length = 40, atOnce = 2, scripts } = {}
 ) {
   const sessions = seeds.map((seed) => randomSession(seed, length, scripts));
   const ours = player()(sessions);
-  const until = Date.now() + seconds * 1000;
   const found = { sessions: 0, steps: 0, differences: [] };
   const waiting = [...sessions.entries()];
   const work = async () => {
     const chrome = await openChrome();
     try {
       const page = await chrome.open();
-      while (waiting.length > 0 && Date.now() < until) {
+      while (waiting.length > 0) {
         const [n, session] = waiting.shift();
         const theirs = await page.play(
           session,

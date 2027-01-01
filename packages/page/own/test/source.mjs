@@ -246,10 +246,10 @@ fn Life.look(mut l: Life) -> json.Value needs { host.Settings, library.Editors }
     o.put("is_framed", json.boolean(l.s.own.is_framed()))
     o.put("menu", texts_of(buttons_in(l.s, "their-menu")))
     o.put("warning", texts_of(warning_of(l.s)))
-    if l.s.files.entry(l.s.files.active) is .Some(e) {
-        o.put("title", json.text(e.document.title))
-        o.put("content", e.document.content.clone())
-        o.put("is_pushed", json.boolean(e.document.github_dirty != .Some(true)))
+    if l.s.files.entry(l.s.files.active) is .Some(e) && e.whole() is .Some(d) {
+        o.put("title", json.text(d.title))
+        o.put("content", d.content.clone())
+        o.put("is_pushed", json.boolean(d.github_dirty != .Some(true)))
     }
     let now = l.s.editor.writing.checks.settings
     o.put("checks", json.list([json.number(now.hard.to_f64()), json.number(now.very_hard.to_f64()), texts_of(now.disabled), texts_of([r.id.clone() for r in now.rules])]))

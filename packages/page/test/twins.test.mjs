@@ -3,9 +3,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { twins } from '../../../tools/bloodjs/test/twins.mjs';
+import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
 
-const seed = Number(process.env.SEED ?? Date.now() % 1e6);
-console.log(`SEED=${seed}`);
+const seed = seedOr(1);
 
 const play = twins(
   `namespace page
@@ -67,17 +67,19 @@ fn names_of<T>(work: Vec<(str, T)>) -> str { std.text.join([name.clone() for (na
 // chosen, and nothing about that in a browser, see `packages/page/own/telling.blood`.
 const plain = (line) => line.replaceAll(/,?"jump":null/g, '');
 // As soon as a text isn't plain ASCII, there is more. Positions in a document are bytes natively and units of UTF-16 in
-// JavaScript, and so a grade doesn't always take over as much of the last one. What lies at all these positions is compared
-// anyway: the page, the document and what is selected. In the text that Pangram gets, a space stands for each of them that
-// is code. Where a text gets too long, only JavaScript can cut a character in two.
+// JavaScript, and so a grade doesn't always take over as much of the last one, such as the numbers of its findings. What
+// lies at all these positions is compared anyway: the page, the document and what is selected. In the text that Pangram
+// gets, a space stands for each of them that is code. Where a text gets too long, only JavaScript can cut a character in two.
 const any = (line) => {
-  const own = plain(line).replaceAll('\ufffd', '');
+  const own = plain(line)
+    .replaceAll('\ufffd', '')
+    .replaceAll(/\bfix-(help-)?\d+/g, 'fix-$1_');
   if (!/^(state|hears|asked|request) /.test(own)) return own;
   const text = own.replaceAll(/ +/g, ' ');
   return own.startsWith('request ')
     ? text
     : text
-        .replace(/(Grade \{ score.*?\}), before: .*/, '$1')
+        .replace(/(GradeChange \{ score.*?\}), before: .*/, '$1')
         .replaceAll(/digest: \w+/g, 'digest')
         .replaceAll(/-?\d+/g, '_');
 };
@@ -95,7 +97,11 @@ test('the app and the website show the same page', async () => {
 
 // The accounts that a website can't keep safe, with the sites where somebody signs in to them.
 const ONLY_IN_THE_APP =
-  /^request .*?url: https:\/\/(?:api\.github|[\w.-]+\.(?:openai|authkit|pangram))\./m;
+  /url: https:\/\/(?:api\.github|[\w.-]+\.(?:openai|authkit|pangram))\./;
+// Anybody may list the files of a public repository, and a website does, to follow a link from one of them to another.
+const isPublic = (request) =>
+  /api\.github\.com\/repos\/[^/]+\/[^/]+\/git\/trees\//.test(request) &&
+  !request.includes('(Authorization, ');
 
 test('a website never asks for an account that only the app has', async () => {
   // Now and then somebody asks for nothing in a whole life, and that proves nothing.
@@ -108,8 +114,12 @@ test('a website never asks for an account that only the app has', async () => {
       given,
       isWebsite: true,
     });
-    if (/^request /m.test(said)) asking++;
-    assert.doesNotMatch(said, ONLY_IN_THE_APP);
+    const requests = said.match(/^request .*/gm) ?? [];
+    if (requests.length) asking++;
+    assert.deepEqual(
+      requests.filter((own) => ONLY_IN_THE_APP.test(own) && !isPublic(own)),
+      []
+    );
   }
   assert.equal(asking, 2);
 });

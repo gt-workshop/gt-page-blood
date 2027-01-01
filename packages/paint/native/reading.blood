@@ -4,6 +4,7 @@ namespace paint.native
 enum Read {
     /// The text of an SVG, before and after the place where it can be turned.
     Shapes(Shapes)
+    Layered(Layered)
     Pixels { image: image.Image, is_pixelated: bool }
     /// A file that only the canvas keeps.
     Photo(paint.native.photos.Head)
@@ -26,15 +27,27 @@ fn Window.size_of(w: Window, picture: u32) -> Option<(f64, f64)> {
     let .Some(read) = w.images.read.get_view(picture) else { return .None }
     match read {
         .Pixels { image, .. } => .Some((image.w.to_f64(), image.h.to_f64()))
-        .Shapes(s) => {
-            let text = "${s.start}${s.end}"
-            let size = (try svg.probe_svg_viewport(std.bytes.of_str(text), 0, 0)).ok()
-            let .Some(port) = size else { return .None }
-            .Some((port.width.to_f64(), port.height.to_f64()))
-        }
+        .Shapes(s) => own_size("${s.start}${s.end}")
+        .Layered(l) => own_size(l.head)
         .Photo(h) => .Some((h.width.to_f64(), h.height.to_f64()))
         .Nothing => .None
     }
+}
+
+/// How large an SVG wants to be.
+priv fn own_size(text: str) -> Option<(f64, f64)> {
+    let port = (try svg.probe_svg_viewport(std.bytes.of_str(text), 0, 0)).ok()?
+    .Some((port.width.to_f64(), port.height.to_f64()))
+}
+
+/// An SVG that fills a place with its proportions, whose edges were moved to whole pixels. Otherwise it would keep them and
+/// stand in the middle, with a part of a pixel beside it.
+fn filling(text: str, width: u32, height: u32) -> str {
+    let .Some((w, h)) = own_size(text) else { return text.clone() }
+    let (across, down) = (width.to_f64() / w, height.to_f64() / h)
+    let is_near = (across - down).abs() * std.num.min(w, h) < 1.0
+    if across == down || !is_near || text.contains("preserveAspectRatio") { return text.clone() }
+    text.replace("<svg ", "<svg preserveAspectRatio=\"none\" ")
 }
 
 /// Finds out what a picture is, the first time that somebody needs it.
@@ -69,6 +82,7 @@ priv fn read_file(path: str, f: paint.File) -> Read needs { std.sys.Fs } {
     let .Ok(bytes) = try std.sys.Fs.read(path) else { return .Nothing }
     if path.ends_with(".svg") {
         let .Ok(text) = try std.text.from_utf8(bytes) else { return .Nothing }
+        if layers_of(text) is .Some(l) { return .Layered(l) }
         return .Shapes(Shapes { start: "", end: styled(text, f.is_dark), x: 0.0, y: 0.0, is_shape: false, inverts: f.inverts })
     }
     let .Ok(i) = try image.decode(bytes, image.Caps.default()) else { return .Nothing }
@@ -92,40 +106,52 @@ priv fn between_of(text: str, start: str, end: str) -> Option<str> {
 /// Changes light and dark.
 priv fn invert(mut rgba: Vec<u8>) { for i in 0..rgba.len() { if i % 4 != 3 { rgba[i] = 255 - rgba[i] } } }
 
-/// The pixels of a picture in one size, and whether nothing shines through any of them.
-struct Painted { rgba: Vec<u8>, is_solid: bool = false }
+/// A picture in one size, and whether nothing shines through any of its pixels.
+struct Painted { rgba: Vec<u8>, is_solid: bool }
 
 fn Read.painted(r: Read, pictures: paint.Pictures, key: Shown) -> Option<Painted> {
+    let rgba = r.pixels_for(pictures, key)?
+    let is_solid = true
+    for i in 0..rgba.len() / 4 { if rgba[i * 4 + 3] != 255 { is_solid = false } }
+    if key.is_shade { for i in 0..rgba.len() { if i % 4 != 3 { rgba[i] = 255 } } }
+    .Some(Painted { rgba, is_solid })
+}
+priv fn Read.pixels_for(r: Read, pictures: paint.Pictures, key: Shown) -> Option<Vec<u8>> {
     match r {
         .Shapes(s) => {
             let text = if key.turn == 0 { "${s.start}${s.end}" } else {
                 let turn = key.turn.to_f64() * 360.0 / STEPS
                 "${s.start}<g transform=\"rotate($turn ${s.x} ${s.y})\">${s.end.replace("</svg>", "</g></svg>")}"
             }
-            let done = (try svg.render(std.bytes.of_str(text), key.width.to_u64(), key.height.to_u64())).ok()
-            let .Some(surface) = move done else { return .None }
-            let rgba = surface.pixels.clone()
+            let rgba = drawn(filling(text, key.width, key.height), key.width, key.height)?
             if s.inverts { invert(mut rgba) }
-            .Some(Painted { rgba })
+            .Some(rgba)
         }
+        .Layered(l) => l.painted(key.width, key.height)
         .Pixels { image: p, is_pixelated } => {
-            if p.w == key.width && p.h == key.height { return .Some(Painted { rgba: p.pixels.clone() }) }
-            if is_pixelated { return .Some(Painted { rgba: in_squares(p, key.width.to_u64(), key.height.to_u64()) }) }
-            let done = (try image.resize(p, key.width, key.height)).ok()
-            let .Some(out) = move done else { return .None }
-            .Some(Painted { rgba: out.pixels })
+            if p.w == key.width && p.h == key.height { return .Some(p.pixels.clone()) }
+            if is_pixelated { return .Some(in_squares(p, key.width.to_u64(), key.height.to_u64())) }
+            .Some((try image.resize(p, key.width, key.height)).ok()?.pixels)
         }
         .Photo(_) => {
             let .Photo(file) = pictures.all[key.picture.to_u64()] else { return .None }
-            let .Some(out) = move paint.native.photos.pixels_of(file, key.width, key.height) else { return .None }
-            let rgba = move out.pixels
-            let is_solid = true
-            for i in 0..rgba.len() / 4 { if rgba[i * 4 + 3] != 255 { is_solid = false } }
-            if key.is_shade { for i in 0..rgba.len() { if i % 4 != 3 { rgba[i] = 255 } } }
-            .Some(Painted { rgba, is_solid })
+            .Some(paint.native.photos.pixels_of(file, key.width, key.height)?.pixels)
         }
         .Nothing => .None
     }
+}
+/// A small drawing is made so many times as large, and each pixel is the average of what came there. `svg` makes curves of short
+/// straight lines, and without this the line around a small circle is too thick on its inner side.
+priv const FINER: u32 = 4
+/// The longest side of a small one, in pixels.
+priv const SMALL: u32 = 256
+priv fn drawn(text: str, width: u32, height: u32) -> Option<Vec<u8>> {
+    let by = if width <= SMALL && height <= SMALL { FINER } else { 1u32 }
+    let (w, h) = (width * by, height * by)
+    let .Some(surface) = (try svg.render(std.bytes.of_str(text), w.to_u64(), h.to_u64())).ok() else { return .None }
+    if by == 1 { return .Some(surface.pixels.clone()) }
+    let .Some(small) = (try image.resample(image.Image { w, h, pixels: surface.pixels.clone() }, width, height, .Box)).ok() else { return .None }
+    .Some(small.pixels)
 }
 /// A picture in another size, where each pixel has the color of the one that is at its middle.
 fn in_squares(p: image.Image, width: u64, height: u64) -> Vec<u8> {

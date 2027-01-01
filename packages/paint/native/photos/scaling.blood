@@ -6,33 +6,61 @@
 namespace paint.native.photos
 
 /// The length of an edge after so many halves.
-fn halved(n: u32, times: u32) -> u32 { std.num.max((n + (1 << times) - 1) >> times, 1) }
+priv fn halved(n: u32, times: u32) -> u32 { std.num.max((n + (1 << times) - 1) >> times, 1) }
 /// How often a picture is halved before it goes into a place of this size.
-fn halves_for(w: u32, h: u32, width: u32, height: u32) -> u32 {
+priv fn halves_for(w: u32, h: u32, width: u32, height: u32) -> u32 {
     let times: u32 = 0
     while halved(w, times + 1) >= width && halved(h, times + 1) >= height && (halved(w, times) > 1 || halved(h, times) > 1) { times += 1 }
     times
 }
 
-/// Gives a picture this size. First it becomes one of `w` times `h` pixels.
-fn scaled(move p: image.Image, w: u32, h: u32, width: u32, height: u32) -> image.Image {
-    if p.w != w || p.h != h {
-        // How many of its halves there are between both, with the nearest one.
-        let (across, down) = (p.w.to_f64() / w.to_f64(), p.h.to_f64() / h.to_f64())
-        for _ in 0..std.num.max(std.f64.log2(std.f64.sqrt(across * down)) - 0.5, 0.0).round().to_u32() { p = half(p) }
-        if p.w != w || p.h != h { p = mixed(p, .None, w, h) }
-    }
-    if p.w <= width || p.h <= height { return if p.w == width && p.h == height { p } else { mixed(p, .None, width, height) } }
+/// The picture as Chrome gives it to the processor for a place of this size: halved as often as it stays larger.
+fn handed_over(move p: image.Image, width: u32, height: u32) -> image.Image {
+    let times = halves_for(p.w, p.h, width, height)
+    let (w, h) = (halved(p.w, times), halved(p.h, times))
+    if times == 0 { return p }
+    // How many of its halves there are between both, with the nearest one.
+    let (across, down) = (p.w.to_f64() / w.to_f64(), p.h.to_f64() / h.to_f64())
+    for _ in 0..std.num.max(std.f64.log2(std.f64.sqrt(across * down)) - 0.5, 0.0).round().to_u32() { p = half(p) }
+    if p.w != w || p.h != h { mixed(p, .None, w, h) } else { p }
+}
+/// Whether Chrome takes all of what it gave to the processor. It works out how large that is from the size of the whole
+/// picture, with short numbers, and can end a hair before its edge. Skia mixes in no halves then, because these have colors
+/// from beyond the end.
+fn Head.is_sent_whole(h: Head, sent: image.Image) -> bool { is_reached(h.width, sent.w) && is_reached(h.height, sent.h) }
+priv fn is_reached(from: u32, to: u32) -> bool {
+    let by = (to.to_f64() / from.to_f64()).to_f32()
+    from.to_f32() * by >= to.to_f32()
+}
+
+/// Who makes the halves that the processor mixes in: the program before the processor gets the picture, or the processor after
+/// it has changed the colors.
+@derive(Copy, Eq)
+enum Maker {
+    Program
+    Processor
+    Nobody
+}
+/// The picture as the processor puts it into that place.
+fn put_into(move p: image.Image, width: u32, height: u32, by: Maker) -> image.Image {
+    if by == .Nobody || p.w <= width || p.h <= height { return if p.w == width && p.h == height { p } else { mixed(p, .None, width, height) } }
     // The processor goes by the direction in which there is more to leave out, and takes the sharper one of two halves
     // when it is this much nearer.
     let (across, down) = (p.w.to_f64() / width.to_f64(), p.h.to_f64() / height.to_f64())
     let away = std.num.max(std.f64.log2(std.num.max(across, down)) - 0.475, 0.0)
     while away > 1.0 {
-        p = half(p)
+        p = by.half(p)
         away -= 1.0
     }
     let share = (away * 256.0).round().to_u32()
-    if share == 0 { mixed(p, .None, width, height) } else { mixed(p, .Some(Other { p: half(p), share }), width, height) }
+    if share == 0 { mixed(p, .None, width, height) } else { mixed(p, .Some(Other { p: by.half(p), share }), width, height) }
+}
+/// The processor only looks at the two pixels that are nearest, also where three would become one.
+priv fn Maker.half(m: Maker, p: image.Image) -> image.Image {
+    match m {
+        .Program => half(p)
+        .Processor | .Nobody => mixed(p, .None, std.num.max(p.w / 2, 1), std.num.max(p.h / 2, 1))
+    }
 }
 
 /// A picture that is mixed into another one, and how much it counts, of 256.

@@ -18,15 +18,16 @@ fn Screen.take_in(mut s: Screen, move tree: view.Tree) needs { lines.Measure } {
     s.looks.rename(mut s.scene, std.mem.take(mut news.from), { node => e.node(news.was.get_cloned(node.to_u64()) ?? view.NOWHERE) })
     let old = std.mem.replace(mut s.tree, move tree)
     // A guest can want to know how large they are.
-    if names_of_parts(old) != names_of_parts(s.tree) { s.guests.clear() }
+    if names_of_parts(old) != names_of_parts(s.tree) { s.ask_guests_again() }
     s.follow_start(old, news.was)
-    if s.focus.at != view.NOWHERE && s.elements.node(s.focus.at) == view.NOWHERE { s.forget_focus() }
+    let focused = s.lose_gone_focus(old, news.was)
     s.weave()
     for element in s.guests.keys_view().to_vec() {
         if s.elements.node(element) == view.NOWHERE { let _ = s.guests.remove(element) }
     }
     s.stale = .Places
     s.follow_fields()
+    s.keep_focus(focused)
     s.behave(move news, sizes)
     s.check_message()
 }
@@ -101,15 +102,18 @@ fn Screen.width_to_ask(mut s: Screen, node: u32, place: Place) -> Option<f64> {
 }
 /// Takes in how high a guest is. Everything gets its place again if that is new.
 fn Screen.fit_guest(mut s: Screen, node: u32, width: f64, height: f64) needs { lines.Measure } {
+    let now = Fitted { width, height, below: std.mem.replace(mut s.below, 0.0) }
     let known = s.guests.lookup(s.elements.of(node)) ?? Fitted {}
-    let _ = s.guests.put(s.elements.of(node), Fitted { width, height })
-    s.layout.set_guest(node, height)
-    if known.height != height { s.layout.run(mut s.looks, mut s.scene, s.tree, s.goes_on(), s.size()) }
+    let _ = s.guests.put(s.elements.of(node), now)
+    s.layout.set_guest(node, height, now.below)
+    if known.height != height || known.below != now.below { s.layout.run(mut s.looks, mut s.scene, s.tree, s.goes_on(), s.size()) }
 }
 
 /// Paints everything but the guests, and says where those are.
 fn Screen.paint(mut s: Screen) -> Vec<Gap> needs { lines.Measure } {
     s.show_fields()
+    s.watch_fields()
+    s.pictured = s.now
     let gaps: Vec<Gap> = []
     s.canvas.clear()
     s.paint_with { p, own, mut c =>
@@ -125,16 +129,16 @@ fn Screen.paint(mut s: Screen) -> Vec<Gap> needs { lines.Measure } {
 }
 /// Paints something of the tree as it is laid out now.
 fn Screen.paint_with(mut s: Screen, how: |layout.Painter, Own, mut paint.Canvas| -> ()) {
-    let (open, fading, window, painted) = (s.nodes_in_front(), s.fading_lists(), s.size(), s.painted())
+    let (open, fading, window, painted, bars) = (s.nodes_in_front(), s.fading_lists(), s.size(), s.painted(), s.bars_now())
     let tree: view view.Tree = s.tree
     let looks: view styles.Page = s.looks
     let scene: view styles.Scene = s.scene
     let elements: view Elements = s.elements
     let own = Own {
         tree, looks, scene, elements, families: s.layout.families(), controls: s.controls, focused: elements.node(s.focus.at), painted
-        crosses: s.crosses()
+        crosses: s.crosses(), target: s.carried.target
     }
-    how(layout.Painter { plan: s.layout.plan(), looks, scene, tree, window, open, fading }, own, mut s.canvas)
+    how(layout.Painter { plan: s.layout.plan(), looks, scene, tree, window, open, fading, bars }, own, mut s.canvas)
 }
 /// What only the window knows when it is painted: what fields hold.
 struct Own {
@@ -148,10 +152,13 @@ struct Own {
     /// How the field with the focus is painted.
     painted: Painted
     crosses: Vec<Cross>
+    target: Option<Target>
 }
 fn Own.paint(o: Own, mut c: paint.Canvas, hole: layout.Hole) needs { lines.Measure } {
-    let w = o.controls.written(o.elements.of(hole.node)) ?? return
+    let element = o.elements.of(hole.node)
+    let w = o.controls.written(element) ?? return
     let how = if hole.node == o.focused { o.painted } else { Painted { scale: o.painted.scale } }
+    if o.target is .Some(t) && t.field == element { how.drops_at = .Some(t.at) }
     let look = o.looks.look(o.scene, hole.node)
     let text = layout.Hole { at: text_room(o.tree, hole.node, look.style, hole.at, how.scale), ..hole }
     paint_field(mut c, w.field, w.proof.marks, o.families, look, o.tree, text, how)

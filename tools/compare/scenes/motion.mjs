@@ -1,4 +1,4 @@
-import { few, mixed } from '../documents.mjs';
+import { few, id, mixed } from '../documents.mjs';
 
 export const covers = [
   'workspace/Spinner.tsx',
@@ -122,6 +122,15 @@ const MOMENTS = [
   [80, 'after 80 ms'],
   [200, 'at the end'],
 ];
+/** Looks at each of these moments. `what` says what happens, if more than one thing does in a scene. */
+async function watch({ wait, capture }, what) {
+  let now = 0;
+  for (const [at, moment] of MOMENTS) {
+    if (at > now) await wait(at - now);
+    now = at;
+    await capture(what ? `${what}, ${moment}` : moment);
+  }
+}
 
 export const scenes = [
   ...MOVES.flatMap(([name, begin, before, differs]) =>
@@ -135,12 +144,7 @@ export const scenes = [
       async play(person) {
         await before?.(person);
         await begin(person, { time: 0 });
-        let now = 0;
-        for (const [at, moment] of MOMENTS) {
-          if (at > now) await person.wait(at - now);
-          now = at;
-          await person.capture(moment);
-        }
+        await watch(person);
       },
     }))
   ),
@@ -154,6 +158,31 @@ export const scenes = [
       await capture('over its place');
       await drop({ time: 0 });
       await capture('let go');
+    },
+  },
+  {
+    name: 'a dragged document leaves its list and comes back',
+    stored: {
+      documents: few(),
+      settings: {
+        'document-folders': [
+          { path: 'Letters', files: [id(1)] },
+          { path: 'Travel', files: [] },
+        ],
+      },
+    },
+    async play(person) {
+      const { drag, hover, press } = person;
+      const now = { time: 0 };
+      await drag(row(/^Plans/), row(/^Groceries/), { drop: false });
+      await hover('button', 'Travel', now);
+      await watch(person, 'over a folder');
+      await hover(...row(/^Groceries/), now);
+      await watch(person, 'back');
+      await hover(...row(/^Letter/), now);
+      await watch(person, 'in another list');
+      await press('Escape', now);
+      await watch(person, 'given up');
     },
   },
   {

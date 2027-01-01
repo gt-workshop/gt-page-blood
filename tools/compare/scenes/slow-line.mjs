@@ -70,11 +70,23 @@ export const scenes = [
     await click('button', 'New folder');
     await type('Recipes');
   }),
-  scene('two dialogs', async ({ click, press }) => {
-    await click('button', 'Insert JSX or edit MDX source');
-    await press('Escape');
-    await click('button', 'Version history');
-  }),
+  {
+    name: 'two dialogs',
+    stored: { documents: few() },
+    holds: ['later scripts'],
+    async play({ click, press, release, see, capture }) {
+      await click('button', 'Insert JSX or edit MDX source');
+      await press('Escape');
+      await click('button', 'Version history');
+      await release('later scripts');
+      // The one whose scripts arrive last is in front, and that can be either of them.
+      await see('dialog', 'Insert JSX');
+      await see('dialog', 'Version history');
+      await press('Escape');
+      await press('Escape');
+      await capture('both were there, and are closed');
+    },
+  },
   scene('words are bold, and others are a list', async (person) => {
     await person.select('boats');
     await person.press('Mod+b');

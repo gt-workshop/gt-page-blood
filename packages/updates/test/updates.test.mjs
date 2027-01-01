@@ -32,7 +32,7 @@ const ask = native(
   `
 pub fn answer(question: str) -> str {
     let lines = question.split("\\u{1}")
-    let installer = site.find_installer(lines[0]) ?? .Macos
+    let installer = installers.find(lines[0]) ?? .Macos
     let s = updates.State.new("${CURRENT}")
     let out = ""
     for line in lines[1..lines.len()] {
@@ -78,7 +78,7 @@ fn said(phase: updates.Phase) -> str {
     }
 }
 `,
-  ['updates', 'site']
+  ['installers', 'updates']
 );
 
 const digest = () =>
