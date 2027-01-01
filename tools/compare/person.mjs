@@ -3,7 +3,7 @@
 /** How long a person waits after a step, in the time of the page. */
 const PACE = 1000;
 /** The time between two keys of someone who types. */
-const KEY = 50;
+export const KEY = 50;
 const PATIENCE = 5000;
 
 /** Where a text is: in the document if it's there, otherwise anywhere in the page. Runs in the page. */
