@@ -439,6 +439,17 @@ export function person({ open, keep, world, size, media }) {
     },
     /** Scrolls elements so far, see ./random.mjs. */
     async scrollTo(elements) {
+      // The window only guesses how high blocks are that nobody has seen yet, so that a place far down is another one there. Who
+      // has seen everything above it comes to the same place as in a browser.
+      for (let y = 0; y < Math.max(...elements.map((to) => to[3])); y += 500)
+        await window.ask({
+          scroll: elements.map(([name, i, left, top]) => [
+            name,
+            i,
+            left,
+            Math.min(top, y),
+          ]),
+        });
       await window.ask({ scroll: elements });
     },
     wait: (ms) => pass(ms),
