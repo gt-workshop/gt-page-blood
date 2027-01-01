@@ -1,6 +1,8 @@
 // What a person does in a scene, in a native window. These are the steps of ../person.mjs as far as they make sense there.
 const PACE = 1000;
 const KEY = 50;
+/** How long somebody outside waits for the window, in real time. */
+const PATIENCE = 30_000;
 
 /** What the system tells a window, by the numbers of Blood's `ui`. */
 const MOVE = 3;
@@ -9,6 +11,8 @@ const UP = 5;
 const SCROLL = 6;
 const PRESS = 7;
 const TEXT = 8;
+const LEAVE = 12;
+const RETURN = 13;
 
 const HELD = { Meta: 1, Shift: 2, Alt: 4, Control: 8 };
 const BUTTONS = { left: 0, right: 1, middle: 2 };
@@ -67,13 +71,16 @@ const formatsOf = (content) =>
 
 export class NotPlayed extends Error {}
 
-/** `open` opens the window again, with what is stored by then. `keep` gets what a capture shows. */
-export function person({ open, keep }) {
+/** `open` opens the window again, with what is stored by then. `keep` gets what a capture shows. `world` is around it. */
+export function person({ open, keep, world }) {
   let window = open();
   let mouse = { x: -1, y: -1 };
   let held = 0;
 
-  const pass = (ms) => window.ask({ pass: ms });
+  const pass = (ms) => {
+    world.time.now += ms;
+    return window.ask({ pass: ms });
+  };
   const after = (options) => pass(options?.time ?? PACE);
 
   async function find(role, name, { in: place, nth = 0 } = {}) {
@@ -129,8 +136,14 @@ export function person({ open, keep }) {
   const isMarked = async ({ x, y }) =>
     (await window.ask({ marked: [x, y] })).marked;
 
+  // The system counts in 16ths. The middle of something belongs to its lower half, whatever is lost there.
   const tellMouse = (kind, button = 0) =>
-    window.post(kind, held | (button << 16), mouse.x * 16, mouse.y * 16);
+    window.post(
+      kind,
+      held | (button << 16),
+      mouse.x * 16,
+      Math.ceil(mouse.y * 16)
+    );
   async function move(to) {
     mouse = to;
     await tellMouse(MOVE);
@@ -151,6 +164,33 @@ export function person({ open, keep }) {
       }
     });
   }
+
+  /** Waits for something outside. A browser that comes back from a sign-in wants a page of the app, so that goes on meanwhile. */
+  async function meanwhile(doing) {
+    let isOver = false;
+    const end = () => (isOver = true);
+    doing.then(end, end);
+    const until = performance.now() + PATIENCE;
+    while (!isOver) {
+      if (performance.now() > until)
+        throw new Error('The window has no answer for the browser');
+      await pass(0);
+    }
+    return doing;
+  }
+  /** Somebody who does things outside: an account, or the computer. */
+  const outsider = (one) =>
+    new Proxy(one, {
+      get(target, name) {
+        const own = target[name];
+        if (typeof own !== 'function') return own;
+        return (...given) => {
+          const result = own.apply(target, given);
+          return result instanceof Promise ? meanwhile(result) : result;
+        };
+      },
+      set: (target, name, value) => Reflect.set(target, name, value),
+    });
 
   /** Presses a key, or several together such as Mod+b. */
   async function strike(combination) {
@@ -290,11 +330,33 @@ export function person({ open, keep }) {
     async see(role, name, options = {}) {
       await find(role, name, options);
     },
+    find: (...wanted) => ({
+      async focus() {
+        const { node } = await find(...wanted);
+        await window.ask({ focus: node });
+      },
+    }),
+    async comeBack(options) {
+      await window.post(LEAVE);
+      await window.post(RETURN);
+      await after(options);
+    },
     async restart(options) {
-      window.close();
+      await window.close();
+      world.computer.start();
       window = open();
       await after(options);
     },
+    hold: (address) => world.outside.hold(address),
+    async release(address, options) {
+      world.outside.release(address, options);
+      await after(options);
+    },
+    answer: (address, answer) => world.outside.change(address, answer),
+    host: outsider(world.computer),
+    ...Object.fromEntries(
+      Object.entries(world.accounts).map(([name, one]) => [name, outsider(one)])
+    ),
     async capture(name) {
       await keep(name, window);
     },

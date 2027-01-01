@@ -1,0 +1,81 @@
+/// What the controls of components need of the document and the window around them: undo while one of their buttons has the
+/// focus, and rows of tabs that show the open one. What drags a component is in `drops.blood`.
+namespace page.native
+
+/// Undoes an edit of the document, or makes it again, while a button in the controls has the focus. Says whether that is so.
+/// With the focus on another button, nobody means the document.
+fn undo_from_controls(
+    mut desk: view.native.Desk<page.State, page.Msg, page.Job>, screen: view.native.Screen, action: typing.Action
+) -> bool {
+    let is_on_button = !screen.part_in_focus().is_empty() && screen.node(screen.focus.at) is .Some(n) && n.tag is .Button
+    if !is_on_button || !(action is .Undo | .Redo) { return false }
+    if move page.editor.undo(mut desk.state, action is .Redo) is .Some(msg) { desk.send(move msg) }
+    true
+}
+
+/// A row of tabs in the window, as somebody saw it last.
+@derive(Copy)
+struct Row {
+    /// The number of its component.
+    id: u32
+    element: u32
+    /// How wide the bar around it is, and how far it is scrolled.
+    width: f64
+    scrolled: f64
+}
+
+/// Notes which rows should show their open tab, right before the program draws them.
+fn Components.note_rows(mut c: Components, mut s: page.State) { c.wanted.append_move(s.editor.mdx.take_strips()) }
+/// Comes after the controls have got their places. Shows the open tab in those rows, and in all that are new or have another
+/// width. If another tab there has the focus, the open one gets it.
+fn Components.show_tabs(mut c: Components, mut screen: view.native.Screen, v: doc.native.View) needs { lines.Measure } {
+    for b in v.bars() {
+        let i = c.rows.find_index { one => one.id == b.id }
+        let .Some(element) = row_in(screen, b.id) else {
+            if i is .Some(k) { let _ = c.rows.try_remove(k) }
+            continue
+        }
+        let is_wanted = c.wanted.contains(b.id)
+        if is_wanted {
+            pass_focus(mut screen, element)
+            c.wanted.retain { id => id != b.id }
+        }
+        if !is_wanted && i is .Some(k) && c.rows[k].width == b.at.w {
+            // One that was far from what can be seen is made again, and looks as if it had stayed.
+            if c.rows[k].element != element { screen.set_scroll(element, layout.Scroll { x: c.rows[k].scrolled }) }
+        } else { scroll_to_open_tab(mut screen, element) }
+        let now = Row { id: b.id, element, width: b.at.w, scrolled: screen.scrolled(element).x }
+        if i is .Some(k) { c.rows[k] = now } else { c.rows.push(now) }
+    }
+}
+/// The row of tabs in the controls of a component, if it has one.
+priv fn row_in(screen: view.native.Screen, id: u32) -> Option<u32> {
+    let bar = screen.named(page.editor.mdx.bar_name(id))
+    find_in(screen, bar) { t, node => t.attr(node, .Role) == .Some("tablist") }
+}
+/// The first element inside of another one for which something is true.
+priv fn find_in(screen: view.native.Screen, element: u32, is_it: |view.Tree, u32| -> bool) -> Option<u32> {
+    let around = screen.elements.node(element)
+    if around == view.NOWHERE { return .None }
+    for node in around + 1..screen.tree.next(around) { if is_it(screen.tree, node) { return .Some(screen.elements.of(node)) } }
+    .None
+}
+/// Gives the focus to the open tab of a row if another one there has it.
+priv fn pass_focus(mut screen: view.native.Screen, row: u32) needs { lines.Measure } {
+    if !screen.is_within(screen.focus.at, row) || screen.attr(screen.focus.at, .Role) != .Some("tab") { return }
+    let .Some(tab) = find_in(screen, row, { t, node => t.attr(node, .AriaSelected) == .Some("true") }) else { return }
+    screen.give_focus(tab, .Program)
+    // That is heard in the next turn.
+    screen.wake(0.0)
+}
+/// Scrolls a row until its open tab can be seen, or the field for the name of that.
+priv fn scroll_to_open_tab(mut screen: view.native.Screen, row: u32) {
+    let found = find_in(screen, row) { t, node => t.attr(node, .AriaSelected) == .Some("true") || t.nodes[node.to_u64()].tag is .Input }
+    let (.Some(tab), .Some(around)) = (found, screen.place(row)) else { return }
+    let .Some(at) = screen.place(tab) else { return }
+    let by = page.editor.mdx.tab_scroll(extent(around), extent(at))
+    let most = screen.layout.plan().most_scroll(screen.looks, screen.layout.plan().box_of(screen.elements.node(row)))
+    if by == 0.0 || most.x <= 0.0 { return }
+    screen.set_scroll(row, layout.Scroll { x: std.num.clamp(screen.scrolled(row).x + by, 0.0, most.x) })
+}
+priv fn extent(r: paint.Rect) -> page.editor.mdx.Extent { page.editor.mdx.Extent { left: r.x, right: r.right() } }

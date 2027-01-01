@@ -137,7 +137,7 @@ static Face *keep(Face *face, CTFontRef font) {
 }
 
 // The font that shows a character which the face doesn't have, or 0 when nothing on this Mac has it. `kind` is 1 for a
-// Chinese character, 2 for an emoji that is shown as text, 3 for one in color, and 4 for Times, the last font of all.
+// Chinese character, 2 for an emoji that is shown as text, 3 for one in color, and 4 for Times, the standard font of every page.
 uint64_t lines_other(uint64_t handle, uint32_t c, uint32_t kind) {
   Face *face = (Face *)(uintptr_t)handle;
   if (!face) return 0;
@@ -164,7 +164,8 @@ bool lines_has(uint64_t handle, const uint8_t *text, size_t size) {
   bool has = count <= 64;
   if (has) {
     CFStringGetCharacters(string, CFRangeMake(0, count), units);
-    has = count == 1 && units[0] == 0x3000 && face->makes_wide_space || CTFontGetGlyphsForCharacters(face->font, units, glyphs, count);
+    bool is_made = count == 1 && units[0] == 0x3000 && face->makes_wide_space;
+    has = is_made || CTFontGetGlyphsForCharacters(face->font, units, glyphs, count);
   }
   CFRelease(string);
   return has;
