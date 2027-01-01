@@ -29,7 +29,7 @@ pub fn play(mut r: std.rand.Rng, steps: u64, _given: str) needs { twins.Out, Aro
 }`,
   [],
   {
-    layers: `${IN_ORDER}, std.sys.Clock.Test, Counted, host.Settings.Brief, host.Secrets.Guarded, host.Browser.Bare, Memory.Brief, Moody(seed, 5)`,
+    layers: `${IN_ORDER}, std.sys.Clock.Test, Counted, host.Settings.Brief, host.Secrets.Guarded, host.Accounts.Brief, host.Browser.Bare, Memory.Brief, Moody(seed, 5)`,
     tests: ['pangram'],
     shown: {},
   }
