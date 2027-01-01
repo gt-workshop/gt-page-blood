@@ -1,5 +1,6 @@
 import { code, few, h, id, library, p, title } from '../documents.mjs';
 import { savedEditor } from '../editor.mjs';
+import * as google from '../google.mjs';
 
 export const covers = [
   'remix/Frame.tsx',
@@ -280,6 +281,25 @@ export const scenes = [
       await capture('and offers nothing more');
       await reload();
       await capture('also after the page loads again');
+    },
+  },
+  {
+    name: 'a document in Google Docs opens without it',
+    stored: withEditor(),
+    google: {
+      files: [
+        google.file('river', 'Rivers', [
+          google.line('Rivers', { style: 'HEADING_1' }),
+          google.line('The river was high in March.'),
+        ]),
+      ],
+    },
+    address: google.link('river'),
+    async play(person) {
+      await google.connect(person);
+      await person.capture('in the editor of GT Page');
+      await person.click(...named('Groceries'));
+      await person.capture('another document in theirs');
     },
   },
   {
