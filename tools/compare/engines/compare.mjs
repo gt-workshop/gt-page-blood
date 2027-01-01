@@ -76,8 +76,9 @@ const meant = new Map();
 
 /** Says how the two versions differ at the end of a walk, and keeps a picture of each. */
 function report(engine, { number, look, blocks, steps }, result) {
-  const { both, at, difference, pictures: taken } = result;
+  const { both, at, doing, difference, pictures: taken } = result;
   const names = both[0].captures.map(({ name }) => name);
+  names[at] ??= doing;
   const scene = `${engine} › ${number}`;
   const moment = names[at];
   const recipe = [

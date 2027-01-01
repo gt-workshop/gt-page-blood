@@ -93,7 +93,10 @@ async function look({ page, origin, messages, files }, started) {
   }
 }
 
-/** Waits until nothing changes any more and both show the same, or until they have had enough time for that. */
+/**
+ * Waits until nothing changes any more and both show the same, or until they have had enough time for that. A version that
+ * still moves then, or is somewhere else, has one of the `failures`.
+ */
 async function rest(both, started) {
   const end = performance.now() + PATIENCE;
   let last;
@@ -110,8 +113,12 @@ async function rest(both, started) {
       }));
       const difference = compare(...captures);
       if (!difference || isLate) return { captures, difference };
-    } else if (performance.now() > end + 2 * PATIENCE)
-      throw new Error('The page never came to rest');
+    } else if (performance.now() > end + 2 * PATIENCE) {
+      const failures = parts.map((one) =>
+        one ? undefined : new Error('It never came to rest')
+      );
+      return { failures };
+    }
     last = now;
   }
 }
@@ -119,10 +126,12 @@ async function rest(both, started) {
 const photograph = (both) =>
   Promise.all(both.map(({ page }) => page.screenshot()));
 
+const isStopped = ({ failure }) => failure !== undefined;
+
 /**
  * Takes the steps of a walk until the two versions differ. Each has a `browser` of its own, because all pages of one share
  * its clipboard. Gives what each has shown in `captures`, and at which moment they differ and how, with their `pictures`
- * then. A version that couldn't go on has a `failure`.
+ * then. A version that couldn't go on has a `failure`, and `doing` says at which step.
  */
 export async function walkBoth(sides, walk) {
   const started = Date.now();
@@ -143,13 +152,18 @@ export async function walkBoth(sides, walk) {
     for (const step of [{ act: async () => 'at first' }, ...walk.steps]) {
       const at = plays[0].captures.length;
       const names = await act(step);
-      if (plays.some(({ failure }) => failure))
-        return { both: plays, at, pictures: await photograph(both) };
-      const { captures, difference } = await rest(both, started);
-      for (const [i, capture] of captures.entries())
+      const now = plays.some(isStopped) ? undefined : await rest(both, started);
+      for (const [i, failure] of (now?.failures ?? []).entries())
+        plays[i].failure = failure;
+      if (plays.some(isStopped)) {
+        const doing = names.find(Boolean);
+        return { both: plays, at, doing, pictures: await photograph(both) };
+      }
+      for (const [i, capture] of now.captures.entries())
         plays[i].captures.push({ name: names[i], ...capture });
-      const pictures = captures.map(({ picture }) => picture);
-      if (difference) return { both: plays, at, difference, pictures };
+      const pictures = now.captures.map(({ picture }) => picture);
+      if (now.difference)
+        return { both: plays, at, difference: now.difference, pictures };
     }
     return { both: plays };
   } finally {

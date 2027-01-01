@@ -215,10 +215,11 @@ async function write(page, place, { text, keys, times }) {
   const point = await page.evaluate(locate, place);
   if (!point) return 'there is no text';
   const above = await page.evaluate((at) => window.__hands.above(at), point);
+  if (above?.isAway) return 'something else covers the text';
   await page.mouse.click(point.x, point.y);
   await page.waitForTimeout(FROM_MOUSE_TO_KEYS);
   const where = above
-    ? `after a click on ${JSON.stringify(above)}`
+    ? `after a click on ${JSON.stringify(above.name)}`
     : `at ${place.map((part) => `${Math.round(part * 100)} %`).join(', ')}`;
   if (text !== undefined) {
     await page.keyboard.type(text);

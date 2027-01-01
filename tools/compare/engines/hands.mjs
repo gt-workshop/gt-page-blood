@@ -56,11 +56,12 @@ export function hands() {
     };
   }
 
-  /** What a click at a place in the document would hit instead, such as an open menu. */
+  /** What lies above the document at a place, such as an open menu, and whether a click there would lead away. */
   function above({ x, y }) {
     const element = document.elementFromPoint(x, y);
-    if (element?.closest('.real-page')) return undefined;
-    return called(element?.closest(CONTROLS) ?? element ?? document.body);
+    if (!element || element.closest('.real-page')) return undefined;
+    const name = called(element.closest(CONTROLS) ?? element);
+    return { name, isAway: AWAY.test(name) };
   }
 
   const middle = (index) => {
