@@ -17,7 +17,8 @@ const first = Math.floor(Math.random() * 2 ** 32);
 console.log(given ? `SEEDS=${given}` : `SEED=${first}`);
 
 const OWN_STYLE = `
-  .jsx-block { border: 1px solid; margin: 8px 0 } .jsx-block > .jsx-body { padding: 13px 16px } .jsx-body:empty { display: none }
+  .jsx-block { border: 1px solid; margin: 8px 0 } .jsx-block > .jsx-body { padding: 13px 16px }
+  .jsx-body:empty, [data-closed] > .jsx-body { display: none }
   .jsx-inline { padding: 2px 4px } .jsx-inline > .jsx-controls { font-size: 12px }
   .ProseMirror img.google-image { display: inline-block; width: 30px; height: 20px }
 `;
@@ -92,14 +93,9 @@ function tell(steps, said) {
   const at = Number(/^step (\d+)/.exec(said)?.[1] ?? 1);
   const told = steps
     .slice(Math.max(0, at - 3), at + 1)
-    .map(({ doc, selection, key, set, mouse, points }) => {
-      const act = set
-        ? `set ${JSON.stringify(set)}`
-        : key
-          ? JSON.stringify(key)
-          : mouse
-            ? JSON.stringify(mouse)
-            : 'the end';
+    .map(({ doc, selection, key, set, mouse, points, composed }) => {
+      const did = set ? { set } : (key ?? mouse ?? composed);
+      const act = did ? JSON.stringify(did) : 'the end';
       const found = mouse ? `\n    with ${JSON.stringify(points)}` : '';
       return `  ${schema.nodeFromJSON(doc)}\n  ${JSON.stringify(selection)} then ${act}${found}`;
     });

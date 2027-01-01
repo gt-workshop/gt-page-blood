@@ -43,6 +43,7 @@ export function ours(tree, top) {
     Conditional: (n) => [go(n.condition), go(n.yes), go(n.no)],
     Call: (n) => [go(n.callee), list(n.arguments), n.optional],
     New: (n) => [go(n.callee), list(n.arguments)],
+    Import: (n) => [go(n.source)],
     Member: (n) => [go(n.object), go(n.property), n.computed, n.optional],
     Yield: (n) => [go(n.value), n.delegate],
     Default: (n) => [go(n.target), go(n.value)],

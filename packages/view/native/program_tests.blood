@@ -84,7 +84,11 @@ priv fn on(mut c: Count, move msg: Msg, mut out: view.Commands<Msg, str>) {
     }
 }
 
-priv struct Trial { program: Program<Count, Msg, str> }
+priv struct Trial {
+    program: Program<Count, Msg, str>
+    /// The keys that were left for the app.
+    left: Vec<i32> = []
+}
 
 /// Plays with the program in a new window.
 priv fn play(scene: |mut Trial| -> ()) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, std.test.Asserts, ui.WindowHost } fails { styles.Refused } {
@@ -97,7 +101,8 @@ priv fn play(scene: |mut Trial| -> ()) needs { access.native.System, host.Clipbo
 }
 /// Goes one step without waiting, with a guest that is 60 points high and notes what it hears.
 priv fn Trial.step(mut t: Trial) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
-    let _ = t.program.step(0.0) { move ask, mut desk, mut screen => answer_as_guest(move ask, mut screen, mut desk) }
+    let others = t.program.step(0.0) { move ask, mut desk, mut screen => answer_as_guest(move ask, mut screen, mut desk) }
+    for e in others { if e.kind == ui.engine.EV_KEY { t.left.push(e.a) } }
 }
 priv fn answer_as_guest(move ask: Ask<str>, mut screen: Screen, mut desk: Desk<Count, Msg, str>) -> Answer<str> {
     match move ask {
@@ -132,7 +137,9 @@ priv fn words_for(input: Input) -> str {
         .Edit(action) => "edit $action"
         .Focus(is_on) => "focus $is_on"
         .Leave => "leave"
-        .Marked(_) | .Active(_) | .Time | .DragStart(_) | .DragOver(_) | .Drop { .. } | .DragEnd => "other"
+        .Click(_) => "click"
+        .DragStart { .. } => "drag"
+        .Swapped { .. } | .Marked(_) | .Active(_) | .Time | .Dragged(_) | .DragOver(_) | .Drop { .. } | .DragEnd => "other"
     }
 }
 
@@ -193,6 +200,30 @@ test "the mouse changes how things look, and keeps the one it has pressed" {
             assert t.color_at(50.0, 30.0) == white
         }?
     }
+}
+
+test "nothing is laid out again when the program draws the same" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        play { mut t =>
+            let paper = t.program.screen.named("paper")
+            t.program.screen.give_style(paper, "margin-top", "10px")
+            t.step()
+            t.draw_again()
+            assert t.program.screen.stale is .Nothing
+            t.program.screen.give_style(paper, "margin-top", "20px")
+            t.step()
+            t.draw_again()
+            assert t.program.screen.stale is .Nothing && t.program.screen.place(paper) == .Some(paint.rect(0.0, 120.0, 200.0, 60.0))
+            // It says how much it has heard.
+            t.program.desk.state.said.push("something")
+            t.draw_again()
+            assert t.program.screen.stale is .Places
+        }?
+    }
+}
+/// Lets the window take in what the program draws for its state, without showing it.
+priv fn Trial.draw_again(mut t: Trial) needs { lines.Measure } {
+    t.program.screen.take_in(view.draw<Msg> { mut v => draw(t.program.desk.state, mut v) })
 }
 
 test "a dialog is in front of everything until the program takes it away" {
@@ -275,7 +306,9 @@ test "a guest hears of the mouse that it has caught, and of the keys while it ha
             assert t.heard_there() == "move 10 110, down 10 110, focus true, move 10 10, up, leave"
             t.type_letter('b')
             t.press(13)
-            assert t.heard_there() == "key b, typed b, key Enter"
+            // The key that opens menus, which `ui` only tells about with `tools/ui/menu-key.patch`.
+            t.press(0xF735)
+            assert t.heard_there() == "key b, typed b, key Enter, key ContextMenu"
             // The program has another use for this one.
             t.type_letter('q')
             assert t.heard_there() == "key q" && t.said() == "q"
@@ -302,23 +335,39 @@ test "only one text of the window shows what is selected in it" {
 test "an app's Edit menu and its keys are for the guest, also while a button has the focus" {
     provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
         play { mut t =>
-            let for_menu = if system() is .Mac { COMMAND } else { CONTROL }
             t.click(10, 10)
-            t.tell(ui.engine.EV_KEY, 'c', 0, for_menu)
+            t.tell(ui.engine.EV_KEY, 'c', 0, SHORTCUT)
             assert t.heard_there() == "edit Action.Copy"
             t.program.edit(.PastePlain)
             t.step()
             assert t.heard_there() == "edit Action.PastePlain"
             t.click(10, 110)
             let _ = t.heard_there()
-            t.tell(ui.engine.EV_KEY, 'x', 0, for_menu)
+            t.tell(ui.engine.EV_KEY, 'x', 0, SHORTCUT)
             assert t.heard_there() == "key x, edit Action.Cut"
             // Nobody gets to what is behind a dialog.
             t.click(10, 30)
             let _ = t.heard_there()
             t.click(110, 110)
-            t.tell(ui.engine.EV_KEY, 'c', 0, for_menu)
+            t.tell(ui.engine.EV_KEY, 'c', 0, SHORTCUT)
             assert t.heard_there() == ""
+        }?
+    }
+}
+
+test "a key that nobody has a use for is left for the app's menus" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        play { mut t =>
+            t.tell(ui.engine.EV_KEY, 'n', 0, SHORTCUT)
+            t.tell(ui.engine.EV_KEY, ui.engine.HOST_KEY_F1, 0)
+            assert std.mem.take(mut t.left) == ['n', ui.engine.HOST_KEY_F1]
+            // The program uses this one, the guest the next one, and the last ones are for the window.
+            t.tell(ui.engine.EV_KEY, 'q', 0, SHORTCUT)
+            t.tell(ui.engine.EV_KEY, 'c', 0, SHORTCUT)
+            for key in [9i32, 13, ' '] { t.press(key) }
+            t.type_letter('b')
+            assert t.left.is_empty()
+            assert held_of(SHORTCUT) == (if typing.here() is .Mac { view.Held { meta: true } } else { view.Held { ctrl: true } })
         }?
     }
 }
