@@ -1,15 +1,32 @@
 // Scenes that chance makes up, without a browser.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { Google } from '../google.mjs';
+import { googleScene } from '../random-google.mjs';
 import { explore, randomScene, recipe } from '../random.mjs';
 
 test('a number always gives the same scene', () => {
-  const told = (number) => {
-    const scene = randomScene(number);
-    return [...recipe(scene, []), JSON.stringify(scene.stored)];
-  };
-  assert.deepEqual(told(7), told(7));
-  assert.notDeepEqual(told(7), told(8));
+  for (const make of [randomScene, googleScene]) {
+    const told = (number) => {
+      const scene = make(number);
+      const { stored, google } = scene;
+      return [...recipe(scene, []), JSON.stringify({ stored, google })];
+    };
+    assert.deepEqual(told(7), told(7));
+    assert.notDeepEqual(told(7), told(8));
+  }
+});
+
+test('somebody else can change every document of Google Docs that chance makes up', async () => {
+  let changes = 0;
+  for (let number = 0; number < 100; number++) {
+    const { google: given, steps } = googleScene(number);
+    const google = new Google(given);
+    for (const { name, act } of steps)
+      if (name.startsWith('somebody else')) await act({ google });
+    changes += google.files[0].changes.length;
+  }
+  assert.ok(changes > 100, `${changes} changes`);
 });
 
 test('only what is needed to see a difference remains', async () => {
@@ -59,6 +76,7 @@ test('what differs only at one exact time doesn’t count', async () => {
   const playBoth = (isAlways) => async (one) => {
     const waited = [];
     await one.with({ steps: [{ act: () => {} }] }).play({
+      page: { evaluate: async () => {} },
       capture: async () => {},
       wait: async (ms) => waited.push(ms),
     });

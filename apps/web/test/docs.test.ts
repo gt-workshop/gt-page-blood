@@ -16,6 +16,7 @@ import {
   type Guide,
   type Product,
 } from '#blood/docs/docs.js';
+import { Chance } from '../../../tools/bloodjs/test/chance.mts';
 import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
 import { root } from '../build/folders.ts';
 import { color } from '../docs/colors.ts';
@@ -122,11 +123,7 @@ test('the search gives what the original gives', async () => {
     searchGuides: (guides: object[], query: string) => Found[];
   };
   const seed = seedOr(1);
-  let state = seed;
-  const random = (below: number) => {
-    state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff;
-    return state % below;
-  };
+  const c = new Chance(seed);
   for (const product of PRODUCTS) {
     const own = guides.filter(({ place }) => place.product === product);
     const index = own.map(Guide_searched);
@@ -145,10 +142,10 @@ test('the search gives what the original gives', async () => {
     );
     /** A word, a part of one, or one that says little. */
     const word = () => {
-      const one = words[random(words.length)]!;
-      const kind = random(6);
-      if (kind === 0) return ['how', 'The', 'what', 'is', 'my'][random(5)]!;
-      return kind === 1 ? one.slice(0, 1 + random(one.length)) : one;
+      const one = c.pick(words);
+      const kind = c.below(6);
+      if (kind === 0) return c.pick(['how', 'The', 'what', 'is', 'my']);
+      return kind === 1 ? one.slice(0, 1 + c.below(one.length)) : one;
     };
     const check = (query: string) =>
       assert.deepEqual(
@@ -165,7 +162,7 @@ test('the search gives what the original gives', async () => {
         `${JSON.stringify(query)}, seed ${seed}`
       );
     for (let i = 0; i < 1500; i++)
-      check(Array.from({ length: 1 + random(3) }, word).join(' '));
+      check(Array.from({ length: 1 + c.below(3) }, word).join(' '));
   }
 });
 

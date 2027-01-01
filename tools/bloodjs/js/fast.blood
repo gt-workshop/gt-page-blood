@@ -7,6 +7,16 @@ namespace blood.js
 /// Each of these takes the place of the runtime's definition with the same name. One that has none
 /// goes at the end.
 priv const FAST_RUNTIME: str = """
+/** A failure (`fails { E }`): `type` is the declared name of E and `value` is the E. It has no stack, which would take most of the time that a failure costs. */
+export class BloodError extends Object.assign(function () {}, { prototype: Error.prototype }) {
+  constructor(type, value) {
+    super();
+    this.name = "BloodError";
+    this.message = type;
+    this.type = type;
+    this.value = value;
+  }
+}
 export const at = (xs, i) => xs[i];
 export const setAt = (xs, i, x) => { xs[i] = x; };
 export const withItem = (xs, i, x) => { const out = xs.slice(); out[i] = x; return out; };
@@ -18,24 +28,26 @@ export const appendTo = (xs, more) => { for (let i = 0; i < more.length; i++) xs
 export const swap = (xs, i, j) => { const x = xs[i]; xs[i] = xs[j]; xs[j] = x; };
 const span = () => {};
 export const part = (xs, from, to) => (from === 0 && to === xs.length ? xs : xs instanceof Uint8Array ? xs.subarray(from, to) : xs.slice(from, to));
-const order = (x) => (x === "Less" ? -1 : x === "Greater" ? 1 : 0);
-export const sort = (xs, compare) => { if (xs.length > 1) xs.sort((a, b) => order(compare(a, b))); };
 const part_ = (from, key) => from[key];
+/** Whole numbers of any size: one past what a number holds exactly is a BigInt. */
+const exact = (x) => x <= EXACT && x >= -EXACT;
+export const add = (a, b) => (bothNumbers(a, b) && exact(a + b) ? a + b : fit(BigInt(a) + BigInt(b)));
+export const sub = (a, b) => (bothNumbers(a, b) && exact(a - b) ? a - b : fit(BigInt(a) - BigInt(b)));
+export const mul = (a, b) => (bothNumbers(a, b) && exact(a * b) ? a * b + 0 : fit(BigInt(a) * BigInt(b)));
+export const div = (a, b) => (bothNumbers(a, b) ? Math.trunc(a / b) + 0 : fit(BigInt(a) / BigInt(b)));
+export const rem = (a, b) => (bothNumbers(a, b) ? (a % b) + 0 : fit(BigInt(a) % BigInt(b)));
+/** What a conversion to 32 bits or fewer needs of one, because JavaScript's operators refuse a BigInt beside a number. */
+export const low = (x) => (typeof x === "bigint" ? Number(BigInt.asIntN(32, x)) : x);
 export const encoded = (s) => bytesOf(s);
 export const byteLength = (s) => s.length;
 export const byteAt = (s, i) => s.charCodeAt(i);
 export const sliceText = (s, from, to) => s.slice(from, to);
-export const findText = (s, what, from) => {
-  const i = s.indexOf(what, from);
-  if (i < 0) throw fail("std.NotFound", {});
-  return i;
-};
-export const findLastText = (s, what) => {
-  const i = s.lastIndexOf(what);
-  if (i < 0) throw fail("std.NotFound", {});
-  return i;
-};
-export const compareText = (a, b) => (a === b ? "Equal" : a < b ? "Less" : "Greater");
+export const indexIn = (s, what, from) => findOption(from > s.length ? -1 : s.indexOf(what, from));
+export const lastIn = (s, what) => findOption(s.lastIndexOf(what));
+export const compareText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+/** A float as an integer of at most 32 bits: without its fraction, and no less or more than the type has. */
+export const clamped = (x, low, high) => Math.max(low, Math.min(high, Math.trunc(x))) || 0;
+export const clamp = (x, low, high) => (x < low ? low : x > high ? high : x);
 export const matchesAt = (s, from, what) => s.startsWith(what, from);
 const malformed = (s, i) => fail("std.Malformed", { at: i });
 export const isPlain = (s) => !/[^\\x00-\\x7f]/.test(s);
@@ -69,10 +81,9 @@ export const findIn = (s, from, to, what) => {
 /** The words of a text with one space between them. */
 export const wordSet = (s) => new Set(s.split(" "));
 export const viewOf = (s, from, to) => (from <= to && to <= s.length ? s.slice(from, to) : undefined);
-const found = (yes) => { if (!yes) throw fail("std.NotFound", {}); };
-export const stripPrefix = (s, what) => { found(s.startsWith(what)); return s.slice(what.length); };
-export const stripSuffix = (s, what) => { found(s.endsWith(what)); return s.slice(0, s.length - what.length); };
-const around = (s, i, by) => { found(i >= 0); return { before: s.slice(0, i), after: s.slice(i + by.length) }; };
+export const afterStart = (s, what) => (s.startsWith(what) ? s.slice(what.length) : undefined);
+export const beforeEnd = (s, what) => (s.endsWith(what) ? s.slice(0, s.length - what.length) : undefined);
+const around = (s, i, by) => (i < 0 ? undefined : { before: s.slice(0, i), after: s.slice(i + by.length) });
 export const splitOnce = (s, by) => around(s, s.indexOf(by), by);
 export const splitLast = (s, by) => around(s, s.lastIndexOf(by), by);
 export const splitFirst = (s, by, n) => {
@@ -93,21 +104,34 @@ const narrow = (a, b) => a >= 0 && b >= 0 && a <= 0x7fffffff && b <= 0x7fffffff;
 export const and = (a, b) => (narrow(a, b) ? a & b : bits("&", a, b, u64));
 export const or = (a, b) => (narrow(a, b) ? a | b : bits("|", a, b, u64));
 export const xor = (a, b) => (narrow(a, b) ? a ^ b : bits("^", a, b, u64));
+/** The date a number of days after the first of 1970. */
+export const civil = (days) => {
+  const date = new Date(days * 864e5);
+  return { year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate() };
+};
+const longAt = (bytes, from) => fit(bytes.slice(from, from + 8).reduce((x, b) => (x << 8n) | BigInt(b), 0n));
+/** A random UUID, whose version is 4. */
+export const uuid = (random) => {
+  const bytes = Array.from(random.bytes(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  return { hi: longAt(bytes, 0), lo: longAt(bytes, 8) };
+};
 
 """
 
 /// One definition of a module: its name, and the lines it takes.
 priv struct Definition { name: str, text: str }
-/// The definitions of a runtime text: each starts a line with `const` or `export const`, and ends on
+/// The definitions of a runtime text: each starts a line with `const`, `class` or `export` and one of them, and ends on
 /// that line or on the first one after it that starts with `}`.
 priv fn definitions_of(text: str) -> Vec<Definition> {
     let out: Vec<Definition> = []
     let lines = text.split("\n")
     let i: u64 = 0
     while i < lines.len() {
-        let name = const_name(lines[i])
+        let name = defined_on(lines[i])
         let own = lines[i].clone()
-        if name.is_some() && !own.ends_with(";") {
+        if name.is_some() && !own.ends_with(";") && !own.ends_with("}") {
             while i + 1 < lines.len() {
                 i += 1
                 own.push("\n${lines[i]}")
@@ -119,23 +143,120 @@ priv fn definitions_of(text: str) -> Vec<Definition> {
     }
     out
 }
-priv fn const_name(line: str) -> Option<str> {
-    let from: u64 = if line.starts_with("export const ") { 13 } else if line.starts_with("const ") { 6 } else { return .None }
-    let to = std.text.find_from(line, " = ", from) ?? { return .None }
-    .Some(line[from..to].clone())
+/// The name that a line defines.
+priv fn defined_on(line: str) -> Option<str> {
+    let rest = if line.starts_with("export ") { line[7..line.len()].clone() } else { line.clone() }
+    let from: u64 = if rest.starts_with("const ") || rest.starts_with("class ") { 6 } else { return .None }
+    let to = from
+    while to < rest.len() && is_word(rest.byte(to)) { to += 1 }
+    .Some(rest[from..to].clone())
 }
+priv fn is_word(b: u8) -> bool { b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_' }
 
-/// The runtime module a build writes.
-pub fn runtime_text(fast: bool) -> str {
+/// The runtime module a build writes. `code` is all that its other files say. One that ships asks only about what the
+/// program can have: without a `BloodMap` anywhere, copying a list needs no map, and a bundler leaves the class out.
+pub fn runtime_text(fast: bool, code: Vec<str>) -> str {
     if !fast { return RUNTIME.clone() }
     let own = [p.clone() for p in definitions_of(FAST_RUNTIME) if !p.name.is_empty()]
     let used: Vec<bool> = Vec.filled(own.len(), false)
-    let out: Vec<str> = []
+    let all: Vec<Definition> = []
     for p in definitions_of(RUNTIME) {
         let text = p.text.clone()
         if !p.name.is_empty() { for k in 0..own.len() { if own[k].name == p.name { text = own[k].text.clone(); used[k] = true; break } } }
-        out.push(text)
+        all.push(Definition { name: p.name.clone(), text })
     }
-    for k in 0..own.len() { if !used[k] { out.push(own[k].text.clone()) } }
-    "${std.text.join(out, "\n")}\n"
+    for k in 0..own.len() { if !used[k] { all.push(own[k].clone()) } }
+    let made = led_to(all, code)
+    let called = Set.new<str>()
+    for text in code { members_in(text, mut called) }
+    for p in all { if made.contains(p.name) && p.name != TABLE { members_in(p.text, mut called) } }
+    "${std.text.join([if p.name == TABLE { lean_table(p.text, called) } else { without_absent(p.text, made) } for p in all], "\n")}\n"
+}
+/// The definitions that the program's files lead to. A line that only asks whether a value is of some class leads nowhere
+/// until something else has the class.
+priv fn led_to(all: Vec<Definition>, code: Vec<str>) -> Set<str> {
+    let at = Map.new<str, u64>()
+    for i in 0..all.len() { if !all[i].name.is_empty() { at.insert(all[i].name.clone(), i) } }
+    let out = Set.new<str>()
+    let work: Vec<str> = []
+    for text in code {
+        each_word(text) { from, to => if from > 1 && text.byte(from - 1) == '.' && text.byte(from - 2) == '$' { work.push(text[from..to].clone()) } }
+        // What a caller makes an absent value with.
+        if text.contains("$$.Option<") { work.push("some") }
+    }
+    let asked: Vec<str> = []
+    while true {
+        while work.try_pop() is .Some(name) {
+            let .Some(i) = at.lookup(name) else { continue }
+            if !out.insert(name) { continue }
+            for line in all[i].text.split("\n") {
+                if class_asked(line) is .Some { asked.push(line.clone()); continue }
+                each_word(line) { from, to => work.push(line[from..to].clone()) }
+            }
+        }
+        for line in asked { if class_asked(line) is .Some(class) && out.contains(class) { each_word(line) { from, to => if !out.contains(line[from..to]) && at.contains(line[from..to]) { work.push(line[from..to].clone()) } } } }
+        if work.len() == 0 { return out }
+    }
+    out
+}
+/// The class of the runtime that a line is about, when it is there for values of that class alone.
+priv fn class_asked(line: str) -> Option<str> {
+    let own = line.trim()
+    if !own.starts_with("if (") { return .None }
+    let head = own[0..std.text.find(own, ")") ?? return .None].clone()
+    let from = std.text.find(head, " instanceof ") ?? return .None
+    let class = head[from + 12..head.len()].clone()
+    if class == "Some" || class == "Bytes" || class == TABLE { .Some(class) } else { .None }
+}
+priv fn without_absent(text: str, made: Set<str>) -> str {
+    if !text.contains(" instanceof ") { return text.clone() }
+    std.text.join([line.clone() for line in text.split("\n") if !(class_asked(line) is .Some(class) && !made.contains(class))], "\n")
+}
+/// Calls `f` with the start and the end of each word.
+priv fn each_word(text: str, f: |u64, u64| -> ()) {
+    let i: u64 = 0
+    while i < text.len() {
+        if !is_word(text.byte(i)) { i += 1; continue }
+        let from = i
+        while i < text.len() && is_word(text.byte(i)) { i += 1 }
+        f(from, i)
+    }
+}
+/// The names that follow a dot.
+priv fn members_in(text: str, mut out: Set<str>) { each_word(text) { from, to => if from > 0 && text.byte(from - 1) == '.' { let _ = out.insert(text[from..to].clone()) } } }
+
+/// The class whose methods a build leaves out when nothing calls them.
+priv const TABLE: str = "BloodMap"
+/// What every `Map` has, which JavaScript may call that gets one.
+priv const OF_MAPS: str = " constructor has get set delete clear keys values entries forEach toJSON name "
+/// The class with the methods in `called`, and those that they call.
+priv fn lean_table(text: str, called: Set<str>) -> str {
+    let all = called.clone()
+    let parts: Vec<(str, str)> = []
+    for line in text.split("\n") {
+        // A comment goes with what it is about, and a method ends where the next thing starts.
+        let starts = line.starts_with("  ") && line.len() > 2 && line.byte(2) != ' ' && line.byte(2) != '}'
+        let follows = parts.len() > 0 && parts[parts.len() - 1].1.trim().starts_with("/**") && !parts[parts.len() - 1].1.contains("\n")
+        let name = if starts { method_on(line) } else { "" }
+        if parts.len() == 0 || starts && !follows || line.starts_with("}") { parts.push((name, line.clone())); continue }
+        let last = parts.len() - 1
+        if follows { parts[last].0 = name }
+        parts[last].1.push("\n$line")
+    }
+    let kept: Vec<bool> = [p.0.is_empty() || OF_MAPS.contains(" ${p.0} ") for p in parts]
+    for i in 0..parts.len() { if kept[i] { members_in(parts[i].1, mut all) } }
+    let more = true
+    while more {
+        more = false
+        for i in 0..parts.len() { if !kept[i] && all.contains(parts[i].0) { kept[i] = true; members_in(parts[i].1, mut all); more = true } }
+    }
+    std.text.join([parts[i].1.clone() for i in 0..parts.len() if kept[i]], "\n")
+}
+/// The name of the method or the getter on a line of a class, and nothing for a field.
+priv fn method_on(line: str) -> str {
+    let own = line.trim()
+    let rest = if own.starts_with("get ") && !own.starts_with("get [") { own[4..own.len()].clone() } else { own }
+    let to: u64 = 0
+    while to < rest.len() && is_word(rest.byte(to)) { to += 1 }
+    if to < rest.len() && rest.byte(to) == '(' { rest[0..to].clone() } else { "" }
 }

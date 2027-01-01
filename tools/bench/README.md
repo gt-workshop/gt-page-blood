@@ -10,7 +10,7 @@ node tools/bench/run.mjs --only ours      # what `pnpm build:web` has built befo
 node tools/bench/run.mjs --json           # all numbers, for another program
 ```
 
-Leave the computer alone meanwhile: other programs make all of these numbers worse. Windows stay hidden. The websites need Google Chrome.
+Leave the computer alone meanwhile: other programs make all of these numbers worse. Windows stay hidden. The websites open in a browser that `pnpm browsers` installs.
 
 | Name           | What it measures                                                                                               |  Limit in ms |
 | -------------- | -------------------------------------------------------------------------------------------------------------- | -----------: |
@@ -28,7 +28,7 @@ The work, the way of measuring and the limits are those of [the original's bench
 
 In a new profile, our page can be edited [before its program is there](../../apps/web/README.md#the-editor), and the original's only after that. So `coldStart` and `opening` don't say how long our program takes, and `reopen` does.
 
-[`pnpm measure:app`](../compare/README.md#measuring) says what is behind such a number: the work, the bytes and the memory, also in much longer documents.
+[`pnpm measure:app`](../compare/measuring.md) says what is behind such a number: the work, the bytes and the memory, also in much longer documents.
 
 The limits are for ours alone. They leave room for the computers that run [our checks](../../.github/workflows/check.yml), and a good result is far below them.
 

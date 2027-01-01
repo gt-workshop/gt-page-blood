@@ -4,6 +4,7 @@ import { globSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { chromium, type Browser, type Page } from 'playwright-core';
+import { CHROME } from '../../../tools/bloodjs/test/chrome.mts';
 import { dist } from '../build/folders.ts';
 import { styles } from '../compare/styles.ts';
 import { answered, DOCUMENT, visit } from './visit.ts';
@@ -17,7 +18,7 @@ const graders = globSync('*.js', { cwd: assets }).filter((file) =>
 const { origin } = await visit('page');
 let browser: Browser;
 before(async () => {
-  browser = await chromium.launch({ channel: 'chrome' });
+  browser = await chromium.launch({ executablePath: CHROME });
 });
 after(() => browser.close());
 
@@ -183,4 +184,42 @@ test('a worker grades, and the page never loads the grader', async () => {
   const loaded = asked.filter((name) => graders.includes(name));
   assert.equal(loaded.length, 1, loaded.join(', '));
   assert.match(loaded[0]!, /^grading\.web\.serve\.worker-/);
+});
+
+test('the toolbar says how large the text is when it gets less room', async () => {
+  const { page } = await open((page) =>
+    page.setViewportSize({ width: 1100, height: 800 })
+  );
+  await page.click('.ProseMirror p');
+  await page.keyboard.type('Rivers');
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.getByRole('combobox', { name: 'Text style' }).click();
+  await page.getByRole('option', { name: 'Heading 1' }).click();
+  await page.waitForSelector('.ProseMirror h1:text("Rivers")');
+  /** What the field says beside the size that the title has, in points. */
+  const sizes = () =>
+    page.evaluate(() => {
+      const field =
+        document.querySelector<HTMLInputElement>('.size-picker input')!;
+      const title = document.querySelector('.ProseMirror h1')!;
+      const px = parseFloat(getComputedStyle(title).fontSize);
+      return { said: Number(field.value), real: Math.round((px * 72) / 96) };
+    });
+  const before = await sizes();
+  assert.equal(before.said, before.real);
+  // Nothing in the program knows of this, like a column that comes beside the page.
+  await page.addStyleTag({ content: '.editor-area { max-width: 640px }' });
+  await page.waitForFunction(
+    (was) =>
+      document.querySelector<HTMLInputElement>('.size-picker input')!.value !==
+      String(was),
+    before.said
+  );
+  const after = await sizes();
+  assert.ok(
+    after.real < before.real,
+    `${after.real} and ${before.real} points`
+  );
+  assert.equal(after.said, after.real);
+  await page.close();
 });

@@ -1,0 +1,138 @@
+diff --git a/ui/mac/metal_mac.m b/ui/mac/metal_mac.m
+index 3fe2e79..78cbc0a 100644
+--- a/ui/mac/metal_mac.m
++++ b/ui/mac/metal_mac.m
+@@ -1293,28 +1293,51 @@ static uint64_t length_of_path(const uint8_t *spec, uint64_t len) {
+     return len;
+ }
+ 
++static bool has_setting(const uint8_t *from, uint64_t len, const char *name) {
++    return memmem(from, (size_t)len, name, strlen(name)) != NULL;
++}
++
++// GT Page: letters are made slanted or bold if a font doesn't have them that way, as browsers do it. The matrix of a font is
++// what CoreText also gives to the fonts that stand in for it. One that makes letters higher by a 65,536th means bold.
++static CTFontDescriptorRef with_made_letters(CTFontDescriptorRef desc, bool slanted, bool bold) {
++    if (!desc || !(slanted || bold)) return desc;
++    CGAffineTransform made = { 1.0, 0.0, slanted ? 0.25 : 0.0, bold ? 1.0 + 1.0 / 65536.0 : 1.0, 0.0, 0.0 };
++    CFDataRef data = CFDataCreate(NULL, (const UInt8 *)&made, sizeof(made));
++    const void *keys[1] = { kCTFontMatrixAttribute };
++    const void *vals[1] = { data };
++    CFDictionaryRef attrs = data ? CFDictionaryCreate(NULL, keys, vals, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks) : NULL;
++    CTFontDescriptorRef out = attrs ? CTFontDescriptorCreateCopyWithAttributes(desc, attrs) : NULL;
++    if (attrs) CFRelease(attrs);
++    if (data) CFRelease(data);
++    if (out) CFRelease(desc);
++    return out ? out : desc;
++}
++
+ bool ui_metal_register_face(UiMetal *m, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight) {
+     if (!m || face < FACE_USER || face >= FACE_SLOTS || !spec || spec_len == 0 || spec_len > 4096) return false;
+     if (memchr(spec, 0, (size_t)spec_len) != NULL) return false;
+     // A spec with a slash is a font file; any other is a family or PostScript name.
+     bool is_path = memchr(spec, '/', (size_t)spec_len) != NULL;
++    uint64_t name_len = length_of_path(spec, spec_len);
++    const uint8_t *more = spec + name_len;
+     CTFontDescriptorRef desc = NULL;
+     float track = 0.0f;
+     if (is_path) {
+-        uint64_t path_len = length_of_path(spec, spec_len);
+-        const uint8_t *more = spec + path_len;
+-        desc = file_desc(spec, path_len);
+-        if (path_len < spec_len) {
+-            desc = with_axis_weight(desc, face_setting(more, spec_len - path_len, "wght="));
+-            track = face_setting(more, spec_len - path_len, "track=");
++        desc = file_desc(spec, name_len);
++        if (name_len < spec_len) {
++            desc = with_axis_weight(desc, face_setting(more, spec_len - name_len, "wght="));
++            track = face_setting(more, spec_len - name_len, "track=");
+         }
+     } else {
+-        CFStringRef name = CFStringCreateWithBytes(NULL, spec, (CFIndex)spec_len, kCFStringEncodingUTF8, false);
++        CFStringRef name = CFStringCreateWithBytes(NULL, spec, (CFIndex)name_len, kCFStringEncodingUTF8, false);
+         if (name) {
+             desc = family_desc(name, (uint8_t)(weight > 3 ? 3 : weight));
+             CFRelease(name);
+         }
+     }
++    if (name_len < spec_len) {
++        desc = with_made_letters(desc, has_setting(more, spec_len - name_len, "slant"), has_setting(more, spec_len - name_len, "bold"));
++    }
+     replace_face(m, (uint8_t)face, desc);
+     os_unfair_lock_lock(&m->font_mu);
+     m->faces[face].track = track;
+@@ -3281,6 +3304,31 @@ static inline bool glyph_col_has_ink(const uint8_t *scratch, size_t stride, int
+     return false;
+ }
+ 
++// GT Page: how much bolder Skia makes letters of a font that has no bold ones: by a line along their edge that is this wide.
++static CGFloat bold_line(CGFloat px) {
++    CGFloat t = (fmin(fmax(px, 9.0), 36.0) - 9.0) / 27.0;
++    return px * (1.0 / 24.0 + t * (1.0 / 32.0 - 1.0 / 24.0));
++}
++
++static void draw_bold(CGContextRef ctx, CTFontRef font, CGGlyph glyph, CGAffineTransform made, CGPoint at, CGFloat line) {
++    made.tx = at.x;
++    made.ty = at.y;
++    CGPathRef path = CTFontCreatePathForGlyph(font, glyph, &made);
++    if (!path) return;
++    CGPathRef edge = CGPathCreateCopyByStrokingPath(path, NULL, line, kCGLineCapButt, kCGLineJoinMiter, 4.0);
++    CGPathRef all = NULL;
++    if (@available(macOS 13.0, iOS 16.0, *)) { if (edge) all = CGPathCreateCopyByUnioningPath(path, edge, false); }
++    CGContextAddPath(ctx, all ? all : path);
++    CGContextFillPath(ctx);
++    if (!all && edge) {
++        CGContextAddPath(ctx, edge);
++        CGContextFillPath(ctx);
++    }
++    if (all) CGPathRelease(all);
++    if (edge) CGPathRelease(edge);
++    CGPathRelease(path);
++}
++
+ static const AtlasEntry *atlas_lookup_or_raster(
+     UiMetal *m, CTFontRef font, uint32_t font_id, CGGlyph glyph, uint8_t subbin, bool is_color
+ ) {
+@@ -3331,7 +3379,18 @@ static inline bool glyph_col_has_ink(const uint8_t *scratch, size_t stride, int
+             sc = 1.0f;
+         }
+     }
++    // GT Page: the font itself stays upright, and the context slants its letters. CoreText never slants emoji by themselves.
++    CGAffineTransform made = CTFontGetMatrix(font);
++    bool bold = made.d != 1.0 && !is_color;
++    made.d = 1.0;
++    if (made.c != 0.0 || bold) {
++        CTFontRef plain = CTFontCreateCopyWithAttributes(font, CTFontGetSize(font), &CGAffineTransformIdentity, NULL);
++        if (plain) font = (CTFontRef)CFAutorelease(plain);
++    }
+     CGRect bb = CTFontGetBoundingRectsForGlyphs(font, kCTFontOrientationHorizontal, &glyph, NULL, 1);
++    if (made.c != 0.0) bb = CGRectApplyAffineTransform(bb, made);
++    CGFloat line = bold ? bold_line(CTFontGetSize(font) * sc) / sc : 0.0;
++    if (bold && bb.size.width > 0.0) bb = CGRectInset(bb, -2.0 * line, -2.0 * line);
+     float sub_off = (float)(subbin & 3u) * 0.25f;
+     // Color bitmap strikes (sbix) can anti-alias 1 px beyond their typographic bounding box;
+     // outer exact-zero rows/cols are trimmed after rasterization so extra pad wastes no atlas space.
+@@ -3427,7 +3486,6 @@ static inline bool glyph_col_has_ink(const uint8_t *scratch, size_t stride, int
+     CGContextSetAllowsFontSubpixelQuantization(ctx, false);
+     CGContextSetShouldSubpixelQuantizeFonts(ctx, false);
+     if (is_color) {
+-        CGContextSetTextMatrix(ctx, CGAffineTransformIdentity);
+         CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 1.0);
+     } else {
+         CGContextSetAllowsFontSmoothing(ctx, false);
+@@ -3439,7 +3497,14 @@ static inline bool glyph_col_has_ink(const uint8_t *scratch, size_t stride, int
+     CGContextScaleCTM(ctx, sc, sc);
+     CGPoint pos = CGPointMake((-(double)px0 + (double)sub_off) / sc, (-(double)py0) / sc);
+     uint64_t raster_t0 = m->glyph_budget_active ? now_ns(m) : 0uLL;
+-    CTFontDrawGlyphs(font, &glyph, &pos, 1, ctx);
++    CGContextSetTextMatrix(ctx, made);
++    if (bold) {
++        draw_bold(ctx, font, glyph, made, pos, line);
++    } else {
++        // The place of a letter is slanted too, unless that is taken back first.
++        pos.x -= made.c * pos.y;
++        CTFontDrawGlyphs(font, &glyph, &pos, 1, ctx);
++    }
+     CGContextRestoreGState(ctx);
+     uint64_t raster_dt = 0uLL;
+     if (m->glyph_budget_active) {

@@ -81,8 +81,10 @@ test('the same is shown, and the same happens', async (own) => {
           seen[one] = (seen[one] ?? 0) + 1;
       }
     } catch (error) {
-      console.log(`seed ${seed}, round ${round}: ${journey.path.join(', ')}`);
-      throw error;
+      const path = journey.path.join(', ');
+      throw new Error(`seed ${seed}, round ${round}: ${path}`, {
+        cause: error,
+      });
     }
     await journey.end();
   }

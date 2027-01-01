@@ -8,8 +8,8 @@ namespace blood.js
 
 /// What a type of `std`, `pkg/js` or `pkg/react` is called in TypeScript. `#0` is its first argument.
 priv const GIVEN: [(str, str); 55] = [
-    ("std.Option", "#0 | undefined"), ("std.Vec", "#0[]"), ("std.Set", "$$.BloodSet<#0>"),
-    ("std.Map", "$$.BloodMap<#0, #1>"), ("std.OrderedMap", "$$.BloodMap<#0, #1>"),
+    ("std.Option", "#0 | undefined"), ("std.Vec", "#0[]"), ("std.Set", "Set<#0>"),
+    ("std.Map", "Map<#0, #1>"), ("std.OrderedMap", "Map<#0, #1>"),
     ("js.Fn", "#0"), ("js.Bytes", "Uint8Array"),
     ("std.Eq", "$$.Eq<#0>"), ("std.Ord", "$$.Ord<#0>"), ("std.Show", "$$.Show<#0>"), ("std.Hash", "$$.Hash<#0>"), ("js.Promise", "Promise<#0>"), ("js.Value", "unknown"), ("js.Text", "string"),
     ("js.Record", "Record<string, #0>"), ("js.Node", "HTMLElement"), ("js.Response", "Response"), ("js.Error", "Error"),
@@ -251,9 +251,11 @@ priv fn ts_throws(fails: Vec<str>) -> str {
 /// A parameter: a list that is only lent is one the function leaves alone.
 priv fn ts_param(mut d: Types, p: Place, given: blood.SigParam) -> str {
     let text = ts_type(mut d, p, given.ty)
+    // The type of a function that gives a list ends like that of a list.
+    let is_list = text.ends_with("[]") && !(p.types.nodes[blood.Ordinal.index(given.ty)] is .Fn | .Closure)
     match given.binder {
-        .Mut => if text.starts_with("readonly ") { "number[]" } else if text.ends_with("[]") || p.types.nodes[blood.Ordinal.index(given.ty)] is .Named { slot, .. } && ts_is_owned(p, slot) { text } else { "{ v: $text }" }
-        .View => if text.ends_with("[]") && !text.starts_with("readonly ") { "readonly $text" } else { text }
+        .Mut => if text.starts_with("readonly ") { "number[]" } else if is_list || p.types.nodes[blood.Ordinal.index(given.ty)] is .Named { slot, .. } && ts_is_owned(p, slot) { text } else { "{ v: $text }" }
+        .View => if is_list && !text.starts_with("readonly ") { "readonly $text" } else { text }
         _ => text
     }
 }
@@ -288,7 +290,8 @@ priv fn ts_type(mut d: Types, p: Place, t: blood.TyId) -> str {
             if d.loose && d.out && (row_label(p.m, .Some(row)) ?? "") == "std.Option" { return "${ts_group(inside[0])} | null | undefined" }
             if d.frozen && (row_label(p.m, .Some(row)) ?? "") == "std.Vec" { return "readonly ${ts_group(inside[0])}[]" }
             if d.frozen && (row_label(p.m, .Some(row)) ?? "") == "js.Record" { return "Readonly<Record<string, ${inside[0]}>>" }
-            ts_named(mut d, p, row, inside)
+            let text = ts_named(mut d, p, row, inside)
+            if is_map(row_label(p.m, .Some(row)) ?? "") && has_table(d.w, p.m, outline_of(p.m, p.types, p.at, t)) { "$$.Blood$text" } else { text }
         }
         _ => "unknown"
     }
@@ -403,13 +406,16 @@ priv fn declare_type(mut d: Types, m: Member, row: u32, name: str) {
     d.args = args_of(docs)
     let short = "${name[last_dot(name)..name.len()]}${ts_generics(mut d, p, sig)}"
     let text = match sig.node {
+        // Its parts have names of a letter, and only code that was printed with them knows which.
+        _ if d.w.unseen.contains(name) => "export type $short = { readonly [$$.hidden]: ${quoted(name)} };"
         // A binding's type: whatever the library gave.
         .Struct { fields, .. } if fields.len() == 1 && is_raw(fields[0]) => "export type $short = unknown;"
         .Struct { fields, .. } => {
             let out: str = "export type $short = {\n"
-            for f in fields {
+            for i in 0..fields.len() {
+                let f = fields[i]
                 if f.private { continue }
-                out.push(ts_member(mut d, p, sig, f, struct_field(d.w, name, f.name), parts.lookup(f.name) ?? ""))
+                out.push(ts_member(mut d, p, sig, f, struct_field(d.w, name, f.name, i), parts.lookup(f.name) ?? ""))
             }
             // Only the program itself can make one, or tell what else is in it.
             if (fields.any { f => f.private && !is_raw(f) }) { out.push("  readonly [$$.hidden]: ${quoted(name)};\n") }
@@ -440,6 +446,7 @@ priv fn declare_type(mut d: Types, m: Member, row: u32, name: str) {
     d.frozen = frozen
     d.mark = mark
     d.args = args
+    if d.w.unseen.contains(name) { docs = "$docs\n\nOnly this build knows what is in one. Build `${p.ns}` by itself to make or to read one.".trim() }
     write_type(mut d, p.ns, "\n${comment(docs, "", "")}$text\n")
 }
 /// The field of a binding's type that stands for what the library gave.
@@ -587,7 +594,8 @@ export class BloodSet<T> {
 /** What a function with a bound such as `T: Ord` takes. A Blood `impl` is one: `OrdForPrice`. */
 export interface Eq<T> { eq(a: T, b: T): boolean }
 export interface Ord<T> {
-  cmp(a: T, b: T): "Less" | "Equal" | "Greater";
+  /** Less than 0 when `a` comes first, and more when `b` does. */
+  cmp(a: T, b: T): -1 | 0 | 1;
   /** Whether nothing compares with the value, as with `NaN`. */
   unordered(value: T): boolean;
 }
@@ -596,6 +604,7 @@ export interface Hash<T> { hash(value: T): Long; readonly plain?: boolean }
 /** The same for numbers, text and booleans. */
 export const eqScalar: Eq<number | bigint | string | boolean>;
 export const ordScalar: Ord<number | bigint | boolean>;
+export const ordFloat: Ord<number>;
 export const ordText: Ord<string>;
 export const showScalar: Show<number | bigint | string | boolean>;
 export const showFloat: Show<number>;

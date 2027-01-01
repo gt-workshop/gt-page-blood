@@ -5,11 +5,11 @@ import { join } from 'node:path';
 import { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from '../../../../tools/bloodjs/test/build.mjs';
+import { CHROME, playwright } from '../../../../tools/bloodjs/test/chrome.mts';
 import { program, uses } from './program.mjs';
 
 const root = fileURLToPath(new URL('../../../..', import.meta.url));
 const require = createRequire(join(root, 'apps/desktop/package.json'));
-const { chromium } = require('playwright-core');
 const esbuild = require('esbuild');
 const app = realpathSync(join(root, 'apps/page'));
 
@@ -27,12 +27,13 @@ export async function open() {
       'original/schema': join(app, 'src/editor/schema.ts'),
     },
     nodePaths: [join(app, 'node_modules')],
+    define: { 'process.env': '{}' },
     bundle: true,
     format: 'iife',
     globalName: 'checks',
     write: false,
   });
-  const browser = await chromium.launch({ channel: 'chrome' });
+  const browser = await playwright.chromium.launch({ executablePath: CHROME });
   after(() => browser.close());
   const page = await browser.newPage();
   page.on('pageerror', (error) => console.error(error));

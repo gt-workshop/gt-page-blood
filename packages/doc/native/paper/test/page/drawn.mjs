@@ -1,6 +1,13 @@
 // A document in the original's view, with the elements of GT Page around it, and where everything in it is.
-import { NodeSelection, Plugin, EditorState } from 'prosemirror-state';
+import {
+  AllSelection,
+  EditorState,
+  NodeSelection,
+  Plugin,
+  TextSelection,
+} from 'prosemirror-state';
 import { DecorationSet, EditorView } from 'prosemirror-view';
+import { selectedImages } from 'app/editor/pageDocument.ts';
 import { googleImageView, schema } from 'app/editor/schema.ts';
 import { randomLook, original } from '../../../../decorations/test/looks.mjs';
 import { randomNodePosition } from '../../../../decorations/test/edits.mjs';
@@ -55,6 +62,36 @@ export function random(seed) {
     dark: c.is(0.3),
   };
 }
+/**
+ * The same for a picture, where some text is selected in every second one. Some of that is a passage from a note, which has
+ * a stronger color. The focus is where something is selected.
+ */
+export function pictured(seed) {
+  const c = new Chance(seed + 1);
+  const question = random(seed);
+  const doc = schema.nodeFromJSON(question.doc);
+  // In the app, the controls in a line are never higher than it. If they were, Chrome's line around a component would go
+  // around them too.
+  for (const dress of question.dresses)
+    if (doc.nodeAt(dress.at).isInline)
+      dress.size[1] = Math.min(dress.size[1], 12);
+  if (question.chosen !== undefined) return { ...question, focus: true };
+  const ends = randomRange(c, doc).map((at) => doc.resolve(at));
+  const some = c.is(0.2)
+    ? new AllSelection(doc)
+    : TextSelection.between(...ends);
+  if (some.empty || some instanceof NodeSelection || c.is(0.5)) return question;
+  const images = selectedImages(EditorState.create({ doc, selection: some }))
+    .find()
+    .map(({ from, to }) => ({ look: 'SelectedImage', from, to, number: 0 }));
+  return {
+    ...question,
+    sets: [...question.sets, images],
+    selected: { from: some.from, to: some.to },
+    match: c.is(0.5),
+    focus: true,
+  };
+}
 
 let view;
 /** The elements around a document, from the outermost, as the trial program has them too. */
@@ -94,13 +131,27 @@ const component = (node) => {
   return { dom, contentDOM: content };
 };
 
+/** What a question selects: a node, some text, everything or nothing. */
+function selectionOf(doc, { chosen, selected }) {
+  if (chosen !== undefined) return NodeSelection.create(doc, chosen);
+  if (!selected) return undefined;
+  const { from, to } = selected;
+  return from ? TextSelection.create(doc, from, to) : new AllSelection(doc);
+}
+
 /** Shows what a question asks for. Its positions are those of the original. */
-export async function show({ doc, sets = [], dresses = [], chosen, dark }) {
+export async function show({
+  doc,
+  sets = [],
+  dresses = [],
+  dark,
+  ...question
+}) {
   view?.destroy();
   document.body.textContent = '';
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   const outer = around(AROUND);
-  outer.setAttribute('data-match-selected', '');
+  outer.toggleAttribute('data-match-selected', Boolean(question.match));
   outer.style.setProperty('--empty-body', '"Start writing"');
   const node = schema.nodeFromJSON(doc);
   const plugins = sets.map((set) => {
@@ -110,8 +161,7 @@ export async function show({ doc, sets = [], dresses = [], chosen, dark }) {
     const all = DecorationSet.create(node, marks);
     return new Plugin({ props: { decorations: () => all } });
   });
-  const selection =
-    chosen === undefined ? undefined : NodeSelection.create(node, chosen);
+  const selection = selectionOf(node, question);
   view = new EditorView(outer, {
     state: EditorState.create({ doc: node, plugins, selection }),
     nodeViews: {
@@ -120,6 +170,7 @@ export async function show({ doc, sets = [], dresses = [], chosen, dark }) {
       google_image: googleImageView,
     },
   });
+  if (question.focus) view.focus();
   // The view would take what is written on its elements for somebody's edits.
   view.domObserver.stop();
   for (const dress of dresses) wear(view.nodeDOM(dress.at), dress);
@@ -147,7 +198,11 @@ const isBlock = (it) =>
 function* inLines() {
   const walk = document.createTreeWalker(
     view.dom,
-    NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT
+    NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT,
+    (it) =>
+      it.className === 'jsx-controls'
+        ? NodeFilter.FILTER_REJECT
+        : NodeFilter.FILTER_ACCEPT
   );
   const range = document.createRange();
   while (walk.nextNode()) {
@@ -318,4 +373,70 @@ export function places() {
     bars,
     texts: [...inLines()],
   };
+}
+
+/**
+ * What can't be compared as a picture, each with its sides in points:
+ * - Chrome's small picture in front of the words of one that can't be shown.
+ * - letters whose font has no bold or slanted form. Chrome makes one of their normal form, and ours doesn't do that yet.
+ * - the ends of lines in a mark. If nothing else is in the line, it depends on where the paper is whether Chrome shows that
+ *   they are selected: it only does so between two pixels.
+ * - the ends of what is selected in a text that starts in the middle of an emoji. Chrome counts its letters wrong.
+ */
+export function leftOut() {
+  const isInMark = (it) => getComputedStyle(it).display === 'inline';
+  const box = (it) => it.getBoundingClientRect();
+  const missing = [...view.dom.querySelectorAll('img')]
+    .filter((it) => it.complete && !it.naturalWidth)
+    .map(box);
+  const breaks = [...view.dom.querySelectorAll('br')]
+    .filter((it) => isInMark(it.parentNode))
+    .map(box);
+  return [
+    ...missing.map(({ x, y }) => [x - 1, y - 1, x + 20, y + 20]),
+    ...[...inTexts(FOREIGN, isShaped)].map((it) => wider(it, 0.25, 0)),
+    ...[...inTexts(/\n/g, isInMark), ...breaks].map((it) => wider(it, 1, 0.5)),
+    ...wrongEnds().map((it) => wider(it, 2, 0.5)),
+  ];
+}
+/** The sides of a rectangle with so much more of its height beside it and over it. */
+const wider = ({ x, y, right, bottom, height }, beside, over) => [
+  x - height * beside,
+  y - height * over,
+  right + height * beside,
+  bottom + height * over,
+];
+const FOREIGN = /[\p{Script=Han}\p{Emoji_Presentation}]+/gu;
+const isShaped = (element) => {
+  const { fontWeight, fontStyle } = getComputedStyle(element);
+  return fontWeight > 400 || fontStyle !== 'normal';
+};
+/** The places of what a pattern finds in the texts of some elements. */
+function* inTexts(pattern, isMeant) {
+  const walk = document.createTreeWalker(view.dom, NodeFilter.SHOW_TEXT);
+  const range = document.createRange();
+  while (walk.nextNode()) {
+    const text = walk.currentNode;
+    if (!isMeant(text.parentNode)) continue;
+    for (const { 0: letters, index } of text.data.matchAll(pattern)) {
+      range.setStart(text, index);
+      range.setEnd(text, index + letters.length);
+      yield* range.getClientRects();
+    }
+  }
+}
+/** Where Chrome shows the start and the end of what is selected, if it counts wrong there. */
+function wrongEnds() {
+  const all = getSelection();
+  const range = document.createRange();
+  return [
+    [all.anchorNode, all.anchorOffset],
+    [all.focusNode, all.focusOffset],
+  ]
+    .filter(([text]) => startsInEmoji(text))
+    .flatMap(([text, at]) => {
+      range.setStart(text, at);
+      range.collapse(true);
+      return [...range.getClientRects()];
+    });
 }

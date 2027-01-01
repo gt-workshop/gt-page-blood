@@ -1,8 +1,11 @@
 // Shows documents in Chrome with the original's view, styles and fonts, and says where everything in them is.
 import { readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { joined, STYLES } from '../../../../../apps/native/build/styles.ts';
+import {
+  CHROME,
+  playwright,
+} from '../../../../../tools/bloodjs/test/chrome.mts';
 import { root } from '../../../../lines/native/test/ours.mjs';
 import { bundle } from '../../test/build.mjs';
 
@@ -46,11 +49,8 @@ async function answer(route) {
  * pages out without it.
  */
 export async function openChrome(scale = 2) {
-  const { chromium } = createRequire(join(root, 'apps/desktop/package.json'))(
-    'playwright-core'
-  );
-  const browser = await chromium.launch({
-    channel: 'chrome',
+  const browser = await playwright.chromium.launch({
+    executablePath: CHROME,
     args: [
       `--force-device-scale-factor=${scale}`,
       '--window-size=1400,1000',
@@ -87,6 +87,11 @@ export async function openChrome(scale = 2) {
       const size = { width, height, deviceScaleFactor: 0, mobile: false };
       await devtools.send('Emulation.setDeviceMetricsOverride', size);
       return page.evaluate((all) => globalThis.tests.show(all), question);
+    },
+    /** What can be seen of the page now, as a PNG. */
+    async picture() {
+      const { data } = await devtools.send('Page.captureScreenshot');
+      return Buffer.from(data, 'base64');
     },
     close: () => browser.close(),
   };
