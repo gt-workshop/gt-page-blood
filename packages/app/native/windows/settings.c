@@ -85,4 +85,5 @@ uint64_t gt_app_font(uint8_t *name, size_t room) {
     int size = WideCharToMultiByte(CP_UTF8, 0, fonts.lfMessageFont.lfFaceName, -1, (char *)name, (int)room, NULL, NULL);
     return size > 0 ? size - 1 : 0;
 }
-double gt_app_letters(void) { return 12; }
+// Its windows have no themes with names.
+uint64_t gt_app_theme(uint8_t *name, size_t room) { return (void)name, (void)room, 0; }

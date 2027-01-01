@@ -13,14 +13,19 @@ const FRAMEWORKS =
     ' '
   );
 
+/** The folder with our `ui`. Without `pnpm alone`, that is a new one in this empty folder. */
+export function uiIn(dir) {
+  if (existsSync(LAID_OUT)) return join(LAID_OUT, 'ui');
+  layOut(join(dir, 'ui'));
+  return join(dir, 'ui/ui');
+}
+
 /**
  * Builds a program from these files in an empty folder, runs it, and gives the lines that it prints. `home` is where it looks
  * for the person's settings instead.
  */
 export function linesOf(dir, sources, home) {
-  const isThere = existsSync(LAID_OUT);
-  if (!isThere) layOut(join(dir, 'ui'));
-  const ui = join(isThere ? LAID_OUT : join(dir, 'ui'), 'ui');
+  const ui = uiIn(dir);
   const own = ['shell_mac.m', 'metal_mac.m', 'a11y_mac.m'];
   const out = join(dir, 'program');
   execFileSync('xcrun', [

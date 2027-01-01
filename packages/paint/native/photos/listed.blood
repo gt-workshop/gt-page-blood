@@ -1,0 +1,186 @@
+/// The frames of WebPs and PNGs that move, as their files list them. What Chrome makes of a file that is broken comes from
+/// libwebp (`src/demux/demux.c`) and from Skia (`src/codec/SkPngRustCodec.cpp`), and was tried in it.
+namespace paint.native.photos
+
+/// A picture that moves.
+struct Listed {
+    size: Head
+    frames: Vec<Frame>
+    /// Where the pixels of all frames are in the file, one frame after the other.
+    parts: Vec<Part>
+    /// How often it is played, and 0 is for ever.
+    plays: u32
+}
+@derive(Copy)
+struct Frame {
+    at: image.Rect
+    /// How long it stays, in milliseconds.
+    stays: f64
+    /// Whether what was there shines through it. Otherwise it takes its place.
+    is_over: bool
+    after: After
+    /// Which part is its first one. The others follow, up to the first one of the next frame.
+    from: u64
+}
+/// What becomes of a frame when its time is over: it stays, it leaves nothing behind, or what was there before comes back.
+@derive(Copy, Eq)
+enum After { Stays, Goes, GivesBack }
+
+/// The frames of a file, or nothing when it stands still.
+fn listed_in(file: [u8]) -> Option<Listed> {
+    let list = (if is_moving_webp(file) { listed_in_webp(file) } else { listed_in_png(file) })?
+    let pixels = list.size.width.to_u64() * list.size.height.to_u64()
+    if list.frames.is_empty() || pixels == 0 || pixels > MOST.max_pixels { return .None }
+    .Some(move list)
+}
+fn is_moving_webp(file: [u8]) -> bool {
+    std.bytes.starts_with(file, b"RIFF") && file.len() > 30 && file[8..16].eq(b"WEBPVP8X") && file[20] & 2 != 0
+}
+
+/// There are none when anything in the file isn't as it should be, for example when its end is missing.
+priv fn listed_in_webp(file: [u8]) -> Option<Listed> {
+    let end = std.bytes.load_u32_le(file, 4).to_u64() + 8
+    if end > file.len() { return .None }
+    let parts: Vec<Part> = []
+    parts_in_webp(file[0..end], 12, mut parts)?
+    if parts.is_empty() || parts[0].to - parts[0].from < 10 || file[20] & 0xc1 != 0 { return .None }
+    let size = Head { width: std.bytes.load_u24_le(file, 24) + 1, height: std.bytes.load_u24_le(file, 27) + 1 }
+    let out = Listed { size, frames: [], parts: [], plays: 0 }
+    let has_begun = false
+    for i in 1..parts.len() {
+        let p = parts[i]
+        if p.kind == letters("ANIM") {
+            if p.to - p.from < 6 { return .None }
+            if !has_begun { out.plays = std.bytes.load_u16_le(file, p.from + 4).to_u32() }
+            has_begun = true
+        } else if p.kind == letters("ANMF") {
+            if !has_begun { return .None }
+            out.add_from_webp(file, p)?
+        } else if is_of_still(p) { return .None }
+    }
+    .Some(move out)
+}
+/// What only a picture has that stands still, or a frame.
+priv fn is_of_still(p: Part) -> bool { ["VP8X", "ALPH", "VP8 ", "VP8L"].any({ name => p.kind == letters(name) }) }
+/// A frame says where it goes, how long it stays and how it is put there. Then it has the parts of a WebP that stands still.
+priv fn Listed.add_from_webp(mut l: Listed, file: [u8], p: Part) -> Option<()> {
+    let r = std.bytes.Reader.new(file[0..p.to])
+    r.skip(p.from + 15)?
+    let how = r.u8()?
+    let parts: Vec<Part> = []
+    parts_in_webp(file[0..p.to], r.pos(), mut parts)?
+    // Chrome leaves out a frame that has none.
+    if parts.is_empty() { return .Some(()) }
+    let has_alpha = parts[0].kind == letters("ALPH")
+    let own: u64 = if has_alpha { 2 } else { 1 }
+    if parts.len() < own || [parts[i] for i in own..parts.len()].any(is_of_still) { return .None }
+    let pixels = parts[own - 1]
+    if has_alpha && pixels.kind != letters("VP8 ") { return .None }
+    // How large it is counts from its pixels, not from what the frame says.
+    let size = size_in(file[pixels.from..pixels.to], pixels.kind)?
+    let (x, y) = (std.bytes.load_u24_le(file, p.from) * 2, std.bytes.load_u24_le(file, p.from + 3) * 2)
+    if x + size.width > l.size.width || y + size.height > l.size.height { return .None }
+    l.frames.push(Frame {
+        at: image.Rect { x, y, w: size.width, h: size.height }
+        stays: std.bytes.load_u24_le(file, p.from + 12).to_f64()
+        is_over: how & 2 == 0
+        after: if how & 1 == 0 { .Stays } else { .Goes }
+        from: l.parts.len()
+    })
+    for i in 0..own { l.parts.push(parts[i]) }
+    .Some(())
+}
+/// The start of the pixels of a WebP, with loss or without.
+priv fn size_in(pixels: [u8], kind: u32) -> Option<Head> {
+    let r = std.bytes.Reader.new(pixels)
+    if kind == letters("VP8L") {
+        if r.u8()? != 0x2f { return .None }
+        let sizes = r.u32_le()?
+        return .Some(Head { width: (sizes & 0x3fff) + 1, height: (sizes >> 14 & 0x3fff) + 1 })
+    }
+    r.skip(3)?
+    if kind != letters("VP8 ") || r.u8()? != 0x9d || r.u16_le()? != 0x2a01 { return .None }
+    let size = Head { width: r.u16_le()?.to_u32() & 0x3fff, height: r.u16_le()?.to_u32() & 0x3fff }
+    if size.width == 0 || size.height == 0 { .None } else { .Some(size) }
+}
+
+/// What comes before a mistake counts, also of a frame whose end is missing.
+priv fn listed_in_png(file: [u8]) -> Option<Listed> {
+    let out = Listed { size: Head { width: 0, height: 0 }, frames: [], parts: [], plays: 0 }
+    if !std.bytes.starts_with(file, b"\x89PNG\r\n\x1a\n") { return .None }
+    let _ = frames_in_png(file, mut out)
+    out.leave_out_empty()
+    .Some(move out)
+}
+/// Chrome leaves out a frame without pixels.
+priv fn Listed.leave_out_empty(mut l: Listed) {
+    let count = l.frames.len()
+    if count > 0 && l.frames[count - 1].from == l.parts.len() { let _ = l.frames.try_pop() }
+}
+/// Ends with nothing at the first mistake, or at the end of the file.
+priv fn frames_in_png(file: [u8], mut l: Listed) -> Option<()> {
+    let r = std.bytes.Reader.new(file)
+    r.skip(8)?
+    // How many frames there are, and the number that the next part of one has.
+    let (count, number): (u32, u32) = (0, 0)
+    // The picture that other programs show comes first. It only is a frame when there was something about one before it.
+    let (is_later, takes): (bool, u32) = (false, 0)
+    loop {
+        let length = r.u32_be()?.to_u64()
+        let kind = r.u32_be()?
+        let from = r.pos()
+        let to = std.num.min(from + length, file.len())
+        let part = std.bytes.Reader.new(file[from..to])
+        if kind == letters("IHDR") {
+            // A picture has only one size, and says it first.
+            if from != 16 { return .None }
+            l.size = Head { width: part.u32_be()?, height: part.u32_be()? }
+        }
+        if kind == letters("acTL") && count == 0 {
+            count = part.u32_be()?
+            l.plays = part.u32_be()?
+        }
+        if kind == letters("IDAT") {
+            if count == 0 { return .None }
+            is_later = true
+            if kind == takes { l.parts.push(Part { kind, from, to }) }
+        }
+        if kind == letters("fcTL") || kind == letters("fdAT") {
+            if part.u32_be()? != number { return .None }
+            number += 1
+        }
+        if kind == letters("fdAT") {
+            if kind != takes { return .None }
+            l.parts.push(Part { kind, from: from + 4, to })
+        }
+        if kind == letters("fcTL") {
+            l.leave_out_empty()
+            let frame = frame_in(part, l.parts.len())?
+            let is_whole = frame.at.w == l.size.width && frame.at.h == l.size.height
+            if l.frames.len() == count.to_u64() || !l.size.holds(frame.at) || !(is_later || is_whole) { return .None }
+            l.frames.push(frame)
+            takes = letters(if is_later { "fdAT" } else { "IDAT" })
+        }
+        r.seek(from + length + 4)?
+    }
+}
+priv fn Head.holds(h: Head, at: image.Rect) -> bool {
+    at.w > 0 && at.h > 0 && at.w <= h.width && at.h <= h.height && at.x <= h.width - at.w && at.y <= h.height - at.h
+}
+/// What a PNG says about a frame, after its number.
+priv fn frame_in(move part: std.bytes.Reader, from: u64) -> Option<Frame> {
+    let (w, h) = (part.u32_be()?, part.u32_be()?)
+    let (x, y) = (part.u32_be()?, part.u32_be()?)
+    // Its time is a part of a second, and of 100 when it doesn't say of how many. Chrome counts in whole milliseconds.
+    let (time, of) = (part.u16_be()?.to_u32(), part.u16_be()?.to_u32())
+    let stays = (time * 1000 / (if of == 0 { 100 } else { of })).to_f64()
+    let after: After = match part.u8()? {
+        0 => .Stays
+        1 => .Goes
+        2 => .GivesBack
+        _ => return .None
+    }
+    let over = part.u8()?
+    if over > 1 { return .None }
+    .Some(Frame { at: image.Rect { x, y, w, h }, stays, is_over: over == 1, after, from })
+}

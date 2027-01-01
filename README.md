@@ -81,7 +81,7 @@ Before you change something, read [the working agreement](AGENTS.md) and [the gu
 
 ### The original
 
-The first version of gt.page is written in TypeScript with React, ProseMirror and Electron. It's in [apps/page](apps/page), [apps/docs](apps/docs) and [apps/desktop](apps/desktop) and stays there as the reference: our tests run its code beside ours, so it doesn't change any more. Its commands start with `original:`, such as `pnpm original:dev` for the desktop app. `pnpm original:build:web && pnpm original:preview` serves its editor at [localhost:9464](http://localhost:9464/).
+The first version of gt.page is written in TypeScript with React, ProseMirror and Electron. It's in [apps/page](apps/page), [apps/docs](apps/docs) and [apps/desktop](apps/desktop) and stays there as the reference: our tests run its code beside ours. When something changes in [its own repository](https://github.com/generaltranslation/gt.page), [this guide](packages/ORIGINAL.md#when-the-original-changes) says how to bring it here. Its commands start with `original:`, such as `pnpm original:dev` for the desktop app. `pnpm original:build:web && pnpm original:preview` serves its editor at [localhost:9464](http://localhost:9464/).
 
 ## License
 

@@ -25,10 +25,13 @@ pub struct App {
     priv windows: Vec<Editor> = []
     /// The app ends as soon as this is there, and gives it to the system.
     priv code: Option<u8> = .None
+    /// Whether it is the system that wants the app to end now, and what the desktop knows of things that aren't saved.
+    priv is_ending: bool = false
+    priv hold: Hold = .{}
 }
 
 /// Runs the app, with the tasks beside it. It gives the code for the system.
-pub fn App.run(move a: App) -> u8 needs { Host, host.Files, host.Panels, host.Visits, page.native.Work, std.sys.Net } {
+pub fn App.run(move a: App) -> u8 needs { Host, host.Files, host.Panels, host.Visits, page.native.Work, std.sys.Net, std.sys.Threads } {
     let (is_automatic, pages) = (a.is_hidden, std.path.join(a.resources, "signin"))
     scope {
         let copies = fork { hear_copies(is_automatic) ?? () }
@@ -56,6 +59,7 @@ priv fn App.go_on(mut a: App) -> u8 needs { Host } {
         if a.code is .Some(code) { return code }
         if a.is_hidden && std.sys.Clock.now() > heard + SILENCE { return 3 }
         for e in a.wait() { a.hears(e) }
+        if std.os.target() is .Linux && !a.is_hidden { a.hold_on() }
         while a.chosen() is .Some(choice) { a.hears(.Chose(choice)) }
         // Whoever starts an automatic run wants to know when somebody would see what came of a line.
         if a.is_hidden && a.windows.any({ w => w.is_behind() }) { continue }
@@ -67,13 +71,20 @@ priv fn App.go_on(mut a: App) -> u8 needs { Host } {
 }
 /// Waits for something to do, and says what happened to the window in the meantime.
 priv fn App.wait(mut a: App) -> Vec<Event> needs { Host } {
+    a.is_ending = System.should_end()
+    if a.is_ending { return [.Closing { is_app: true }] }
     for w in mut a.windows {
         // Nobody ever sees the window of an automatic run, which goes on as if somebody did.
         if !a.is_hidden { w.notice(Outside.of(w.number)) }
-        return w.step(a.lines)
+        return w.step()
     }
     System.wait(1000)
     []
+}
+/// Lets the desktop ask before somebody logs out as long as something would be lost.
+priv fn App.hold_on(mut a: App) needs { std.sys.Clock, System } {
+    let is_unsaved = a.windows.any({ w => w.is_unsaved() })
+    if a.hold.follow(is_unsaved, std.sys.Clock.now()) is .Some(is_held) { System.hold(is_held, std.bytes.of_str(NOT_SAVED)) }
 }
 priv fn App.chosen(a: App) -> Option<Choice> needs { System } {
     let line = System.next()
@@ -100,8 +111,6 @@ priv fn App.learns(mut a: App, news: News) needs { Host } {
         .Replaced { is_done } => a.hears(.Replaced { is_done })
         .Imported { name, text } => for w in mut a.windows { w.bring(name, text) }
         .Unread => a.says(NO_FILE)
-        // As in the original, nobody hears when it doesn't come.
-        .KeepFilm { address, path } => videos.Player.save(address, path)
         .Reload => a.hears(.Reload)
         .Told(line) => a.obeys(line)
     }
@@ -132,7 +141,9 @@ priv fn App.does(mut a: App, act: Act) needs { Host } {
 }
 priv fn App.open(mut a: App, is_safe: bool, zoom: f64) needs { Host } {
     let versions = page.frame.Versions { app: a.about.version.clone(), grader: a.about.grader.clone() }
-    let window = Editor.open(Opening { resources: a.resources.clone(), versions, is_safe, zoom, is_hidden: a.is_hidden }) catch {
+    let window = Editor.open(Opening {
+        resources: a.resources.clone(), versions, is_safe, zoom, is_hidden: a.is_hidden, menus: a.lines.clone()
+    }) catch {
         why => {
             // Nobody but whoever builds the app can do something about the reason.
             std.sys.Stdio.eprintln("$why")
@@ -158,9 +169,12 @@ priv fn App.can_leave(mut a: App) -> bool needs { Host } {
     for w in mut a.windows {
         w.finish()
         if !w.is_unsaved() { continue }
-        if !a.is_hidden { return System.ask(w.number, std.bytes.of_str(LEAVE), std.bytes.of_str(LEAVE_DETAIL), std.bytes.of_str(STAY), std.bytes.of_str(GO)) }
-        a.code = .Some(1)
-        return false
+        if a.is_hidden {
+            a.code = .Some(1)
+            return false
+        }
+        if (a.is_ending || System.is_lost(w.number)) && w.hurry() { continue }
+        return System.ask(w.number, std.bytes.of_str(LEAVE), std.bytes.of_str(LEAVE_DETAIL), std.bytes.of_str(STAY), std.bytes.of_str(GO))
     }
     true
 }

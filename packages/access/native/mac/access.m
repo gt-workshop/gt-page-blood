@@ -127,10 +127,12 @@ static NSAttributedString *styled(NSArray *texts) {
     return all;
 }
 
-// What is looked for, as JSON with the numbers of things.
+// What is looked for, as JSON with the numbers of things. It comes from another program, so its keys can be anything, and JSON only
+// takes texts.
 static NSString *search_of(NSDictionary *asked) {
     NSMutableDictionary *all = [NSMutableDictionary dictionary];
     for (NSString *key in asked) {
+        if (![key isKindOfClass:NSString.class]) continue;
         id value = asked[key];
         if ([value isKindOfClass:GTElement.class]) value = @(((GTElement *)value).item);
         if ([NSJSONSerialization isValidJSONObject:@[ value ]]) all[key] = value;
@@ -253,8 +255,12 @@ static void wake(void) {
     return @[content];
 }
 
+- (BOOL)canPress { return [self.accessibilityActionNames containsObject:NSAccessibilityPressAction]; }
+
 // Newer parts of the system ask and change things in this way.
 - (BOOL)isAccessibilitySelectorAllowed:(SEL)selector {
+    // Every element has this method. Without an answer here, VoiceOver would say “clickable” after each text.
+    if (selector == @selector(accessibilityPerformPress)) return self.canPress;
     if (selector == @selector(setAccessibilityFocused:)) return [self accessibilityIsAttributeSettable:NSAccessibilityFocusedAttribute];
     if (selector == @selector(setAccessibilityValue:)) return [self accessibilityIsAttributeSettable:NSStringFromSelector(selector)];
     if (selector == @selector(setAccessibilitySelectedTextRange:))
@@ -274,7 +280,7 @@ static void wake(void) {
 - (id)accessibilityWindow { return self.of.view.window; }
 - (id)accessibilityTopLevelUIElement { return self.of.view.window; }
 - (BOOL)accessibilityPerformPress {
-    if (![self.accessibilityActionNames containsObject:NSAccessibilityPressAction]) return NO;
+    if (!self.canPress) return NO;
     [self accessibilityPerformAction:NSAccessibilityPressAction];
     return YES;
 }

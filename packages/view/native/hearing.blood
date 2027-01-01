@@ -46,13 +46,16 @@ priv fn Screen.is_old_move(s: Screen, e: ui.engine.HostEvent) -> bool {
 fn Screen.take(mut s: Screen, e: ui.engine.HostEvent) -> bool needs { lines.Measure, ui.WindowHost } {
     let held = held_of(e.mods)
     if e.kind != ui.engine.EV_TICK { s.readers.is_due = true }
-    if s.take_while_carrying(e, held) { return true }
+    if s.take_while_carrying(e, held) || s.tell_menu_bar(e, held) { return true }
     match e.kind {
         ui.engine.EV_TICK => {
             s.given_at = .None
             s.move_on(true)
         }
-        ui.engine.EV_RESIZE => s.resize(points(e.a), points(e.b))
+        ui.engine.EV_RESIZE => {
+            s.resize(points(e.a), points(e.b) - s.window.top)
+            s.make_room()
+        }
         ui.engine.EV_MOVE if e.a == GONE && e.b == GONE => s.take_mouse_away()
         ui.engine.EV_MOVE => if !s.is_old_move(e) { s.move_mouse(points(e.a), points(e.b), held) }
         ui.engine.EV_DOWN | ui.engine.EV_UP => {
@@ -65,7 +68,7 @@ fn Screen.take(mut s: Screen, e: ui.engine.HostEvent) -> bool needs { lines.Meas
         TOUCH => s.take_finger(e, held)
         ui.engine.EV_KEY => s.press_key(key_of(e.a, held, e.mods & REPEATS != 0), typed_by(e.a, held))
         ui.engine.EV_KEY_UP => s.release_key(name_of(e.a))
-        ui.engine.EV_TEXT => s.press_letter(written(e.b), held, e.mods & REPEATS != 0)
+        ui.engine.EV_TEXT => s.press_letter(written(e.b), held, e.mods & REPEATS != 0, writes_with(held))
         ui.engine.EV_COMMIT => s.take_words(e)
         ui.engine.EV_PREEDIT => s.take_unfinished(e)
         ui.engine.EV_BLUR => s.activate(false)
@@ -76,11 +79,20 @@ fn Screen.take(mut s: Screen, e: ui.engine.HostEvent) -> bool needs { lines.Meas
     s.leave_tip(e.kind)
     true
 }
+/// The same event with its place as the page counts it, whose top is the lower edge of the bar with the menus.
+fn Screen.below_menu_bar(s: Screen, e: ui.engine.HostEvent) -> ui.engine.HostEvent {
+    let has_place = match e.kind {
+        ui.engine.EV_DOWN | ui.engine.EV_UP | TOUCH => true
+        ui.engine.EV_MOVE => !(e.a == GONE && e.b == GONE)
+        _ => false
+    }
+    if has_place { ui.engine.HostEvent { b: e.b - (s.window.top * 16.0).round().to_i32(), ..e } } else { e }
+}
 /// What only our `ui` tells of, see [[Screen.take_commands]].
 priv const KEY_COMMANDS: u32 = 1002
 /// The place that the system gives for a mouse that has left the window, and how it counts points.
 priv const GONE: i32 = -16
-priv fn points(n: i32) -> f64 { n.to_f64() / 16.0 }
+fn points(n: i32) -> f64 { n.to_f64() / 16.0 }
 
 priv fn Screen.move_if_elsewhere(mut s: Screen, x: f64, y: f64, held: view.Held) {
     if !s.mouse.is_here || s.mouse.x != x || s.mouse.y != y { s.move_mouse(x, y, held) }
@@ -145,7 +157,7 @@ pub fn held_of(mods: u32) -> view.Held {
     view.Held { shift: mods & SHIFT != 0, ctrl, alt: mods & OPTION != 0, meta }
 }
 /// The button as browsers count them: the main one, the one in the middle and the one for menus.
-priv fn button_of(mods: u32) -> u8 {
+fn button_of(mods: u32) -> u8 {
     match mods >> 16 & 3 {
         0 => 0
         1 => 2
@@ -159,11 +171,15 @@ priv const CLICKS: u32 = 24
 // Text. A letter has a key of its own too, which everybody hears of first.
 
 /// What a key writes that the system tells of as a key: a space, which never breaks a line with Option.
-priv fn typed_by(key: i32, held: view.Held) -> str { if key != ' ' || held.command() { "" } else if held.alt { "\u{a0}" } else { " " } }
+priv fn typed_by(key: i32, held: view.Held) -> str {
+    if key != ' ' || held.command() || !writes_with(held) { "" } else if held.alt { "\u{a0}" } else { " " }
+}
+/// Whether keys write while this is held. On Linux, `ui` also says what they would write with Alt, which Chromium leaves for menus.
+priv fn writes_with(held: view.Held) -> bool { !(held.alt && std.os.target() is .Linux) }
 
 /// A letter that was typed while nobody writes, so that no input method has looked at it.
-priv fn Screen.press_letter(mut s: Screen, text: str, held: view.Held, is_repeat: bool) {
-    s.press_key(Key { key: text.clone(), code: code_of(text), held, is_repeat }, text)
+priv fn Screen.press_letter(mut s: Screen, text: str, held: view.Held, is_repeat: bool, writes: bool) {
+    s.press_key(Key { key: text.clone(), code: code_of(text), held, is_repeat }, if writes { text } else { "" })
 }
 /// Text from the system while somebody writes: a letter, what an input method has put together, or the accented letter that
 /// somebody has picked while a key was down, for the one that the key has written.
@@ -176,7 +192,7 @@ priv fn Screen.take_words(mut s: Screen, e: ui.engine.HostEvent) needs { lines.M
     let gone = (e.mods >> GOES & 0xff).to_u64()
     if gone > 0 { s.swap_typed(text, gone) } else if is_composed(e) { s.commit(text) } else if chars.count(text) == 1 {
         // The event has no place for what is held down.
-        s.press_letter(text, s.mouse.held, e.mods & REPEATS != 0)
+        s.press_letter(text, s.mouse.held, e.mods & REPEATS != 0, true)
     } else { s.write(text) }
 }
 /// The text of so many bytes that the system has for an event.
@@ -200,4 +216,4 @@ priv fn Screen.take_unfinished(mut s: Screen, e: ui.engine.HostEvent) needs { li
     let (from, to) = (std.num.max(e.a, 0).to_u64(), std.num.max(e.b, 0).to_u64())
     s.mark(Marked { text, from: std.num.min(from, end), to: std.num.min(to, end) })
 }
-priv fn written(character: i32) -> str { std.text.from_scalar(std.num.max(character, 0).to_u32()) }
+fn written(character: i32) -> str { std.text.from_scalar(std.num.max(character, 0).to_u32()) }

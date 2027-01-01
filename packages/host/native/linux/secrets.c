@@ -23,6 +23,7 @@ enum { SECRET_SEARCH_NONE = 0, SECRET_SEARCH_UNLOCK = 4 };
   f(secret_retrievable_retrieve_secret_sync, void *, (void *, void *, struct error **)) \
   f(secret_value_new, void *, (const char *, ssize_t, const char *)) f(secret_value_get, const char *, (void *, size_t *)) \
   f(secret_value_unref, void, (void *)) f(g_list_free_full, void, (struct list *, void (*)(void *))) \
+  f(g_bus_get_sync, void *, (int, void *, struct error **)) f(g_dbus_connection_set_exit_on_close, void, (void *, int)) \
   f(g_object_unref, void, (void *)) f(g_error_free, void, (struct error *))
 #define DECLARE(name, result, arguments) static result (*name) arguments;
 EACH_FUNCTION(DECLARE)
@@ -53,6 +54,15 @@ static bool is_ready(void) {
   return is_loaded || (fail("This desktop has no libsecret, which keeps secrets"), false);
 }
 
+// The connection to the desktop that libsecret is about to use. Without this, GIO ends the whole program when the bus ends while
+// somebody thinks about their passphrase. Whoever has it lets go of it afterwards.
+static void *open_bus(void) {
+  void *bus = g_bus_get_sync(2, NULL, NULL);
+  if (bus) g_dbus_connection_set_exit_on_close(bus, false);
+  return bus;
+}
+static void close_bus(void *bus) { if (bus) g_object_unref(bus); }
+
 // The names as strings, for the attributes of an item.
 struct names { char app[256], name[256]; };
 static struct names names_of(const uint8_t *app, size_t app_size, const uint8_t *name, size_t name_size) {
@@ -70,8 +80,10 @@ int32_t gt_secret_get(const uint8_t *app, size_t app_size, const uint8_t *name, 
   if (!is_ready()) return 2;
   struct names n = names_of(app, app_size, name, name_size);
   struct error *error = NULL;
+  void *bus = open_bus();
   struct list *found = secret_password_search_sync(&SCHEMA, may_ask ? SECRET_SEARCH_UNLOCK : SECRET_SEARCH_NONE, NULL, &error, "app", n.app, "name", n.name, NULL);
   void *value = found ? secret_retrievable_retrieve_secret_sync(found->data, NULL, &error) : NULL;
+  close_bus(bus);
   int32_t code = error ? fail_with(error) : !found ? 1 : value ? 0 : fail("The secret is locked");
   if (value) {
     size_t length = 0;
@@ -92,8 +104,9 @@ int32_t gt_secret_set(const uint8_t *app, size_t app_size, const uint8_t *name, 
   char label[520];
   snprintf(label, sizeof label, "%s: %s", n.app, n.name);
   struct error *error = NULL;
-  void *value = secret_value_new(size ? (const char *)secret : "", (ssize_t)size, "text/plain");
+  void *value = secret_value_new(size ? (const char *)secret : "", (ssize_t)size, "text/plain"), *bus = open_bus();
   int is_kept = secret_password_store_binary_sync(&SCHEMA, "default", label, value, NULL, &error, "app", n.app, "name", n.name, NULL);
+  close_bus(bus);
   secret_value_unref(value);
   return error ? fail_with(error) : is_kept ? 0 : fail("The secret wasn't kept");
 }
@@ -103,7 +116,9 @@ int32_t gt_secret_remove(const uint8_t *app, size_t app_size, const uint8_t *nam
   if (!is_ready()) return 2;
   struct names n = names_of(app, app_size, name, name_size);
   struct error *error = NULL;
+  void *bus = open_bus();
   int is_gone = secret_password_clear_sync(&SCHEMA, NULL, &error, "app", n.app, "name", n.name, NULL);
+  close_bus(bus);
   return error ? fail_with(error) : is_gone ? 0 : 1;
 }
 
