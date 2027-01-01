@@ -32,7 +32,7 @@ const caps =
 
 /** What a program says goes through these. Each line is written at once, so one that stops has said how far it came. */
 const said = `namespace twins
-pub service Out {
+pub shareable service Out {
     /// Begins a step, and says what happens in it.
     fn step(doing: str)
     /// Something that is so now, by name.
@@ -70,8 +70,9 @@ await main(stdio);
  *     pub fn play(mut r: std.rand.Rng, steps: u64, given: str) needs { twins.Out } { .. }
  *
  * It does as many steps as it is told and chooses what to do with `r`. `twins.Out.step(..)` says what comes next, and
- * `twins.Out.say("state", "$state")` what has to be the same after it. Gives a function that plays both builds with the
- * same seed, and fails where what they say parts.
+ * `twins.Out.say("state", "$state")` what has to be the same after it. `twins.Out.say("problem", ..)` is for what must
+ * never be so. Gives a function that plays both builds with the same seed. It fails at the first difference, and at the
+ * first problem. When lines are different on purpose, its `alike` takes one and gives what has to be the same.
  *
  * - `uses`: our packages that the file needs, besides its own.
  * - `layers`: what to provide for `play`, such as `page.Desk`. It may use `seed`.
@@ -85,7 +86,7 @@ export function twins(source, uses = [], { layers, tests = [], shown } = {}) {
   after(() => rmSync(dir, { recursive: true }));
   const home = packageOf(space);
   const { members, deps } = copyPackages(
-    [...uses, ...(home ? [home] : []), 'js'],
+    [...uses, ...(home ? [home, ...ours(forTests(home))] : []), 'js'],
     dir,
     caps
   );
@@ -119,15 +120,15 @@ export function twins(source, uses = [], { layers, tests = [], shown } = {}) {
       cwd: dir,
       maxBuffer: 1 << 28,
     });
-  const ours = execFileSync(compiler, ['--path'], { encoding: 'utf8' }).trim();
+  const own = execFileSync(compiler, ['--path'], { encoding: 'utf8' }).trim();
   const builds = Promise.all([
     build('blood', entry, '--dev', '-o', 'program'),
-    build(ours, entry, '--emit', 'js', '--fast', '-o', 'fast'),
+    build(own, entry, '--emit', 'js', '--fast', '-o', 'fast'),
   ]);
   // Whoever plays hears of a failure.
   builds.catch(() => {});
 
-  return async ({ seed, steps, given = '', seconds = 300 }) => {
+  return async ({ seed, steps, given = '', seconds = 300, alike }) => {
     await builds;
     const place = mkdtempSync(join(dir, 'run-'));
     const asked = join(place, 'asked.txt');
@@ -140,21 +141,33 @@ export function twins(source, uses = [], { layers, tests = [], shown } = {}) {
     ]);
     if (process.env.KEEP)
       cpSync(place, process.env.KEEP, { recursive: true, force: true });
-    const problem = compare(native, js);
+    const problem = compare(native, js, alike);
     if (problem)
       assert.fail(`With the seed ${seed} and ${steps} steps, ${problem}`);
     return native.text;
   };
 
-  /** Lets a package of ours be built with its tests and with what these may do. */
+  /** Lets a package of ours be built with its tests and with what these may do and use. */
   function addTo(path) {
+    const more = ['Dep { name: "twins", caps: [.Stdio] }', forTests(home)];
     const text = readFileSync(path, 'utf8')
       .replace(/^ *test_(caps|deps): .*\n/gm, '')
       .replace(/caps: \[[^\]]*\]/g, `caps: ${caps}`)
-      .replace(/deps: \[/, `deps: [Dep { name: "twins", caps: [.Stdio] }, `);
+      .replace(/deps: \[/, `deps: [${more.filter(Boolean).join(', ')}, `);
     writeFileSync(path, text);
   }
 }
+
+/** What a package of ours writes down to use in its tests only. */
+function forTests(name) {
+  const path = join(packages, folder(name), 'package.blood');
+  return /^ *test_deps: \[(.*)\]$/m.exec(readFileSync(path, 'utf8'))?.[1];
+}
+/** The names of our own packages among dependencies. Blood's say where they come from. */
+const ours = (deps = '') =>
+  [...deps.matchAll(/Dep \{ name: "([^"]+)"([^}]*)\}/g)]
+    .filter(([, , more]) => !more.includes('source:'))
+    .map(([, name]) => name);
 
 /** The package of ours that holds a namespace, if one does. */
 function packageOf(space) {
@@ -210,7 +223,7 @@ async function hear(command, args, { asked, to, seconds }) {
 }
 
 /** Says where two runs part, or nothing when they say the same to their end. */
-function compare(native, js) {
+function compare(native, js, alike = (line) => line) {
   const both = [
     ['the native program', native],
     ['JavaScript', js],
@@ -219,14 +232,19 @@ function compare(native, js) {
     why ? [`${who} ${why}`] : []
   );
   const [a, b] = [native.text.split('\n'), js.text.split('\n')];
-  const at = a.findIndex((line, i) => line !== b[i] && !isAlike(line, b[i]));
+  const same = (line = '') => alike(withoutPlaces(line));
+  const isProblem = (line) => line.startsWith('problem ');
+  const at = a.findIndex(
+    (line, i) => isProblem(line) || (line !== b[i] && same(line) !== same(b[i]))
+  );
   if (at < 0) return stops.join('\n') || undefined;
   const isStep = (line) => line.startsWith('#');
   const before = a.slice(0, at).filter(isStep);
   const where = before.length ? `in step ${before.at(-1)}` : 'at the start';
   return [
-    `the two part ${where}`,
-    ...parted(a[at] ?? '', b[at] ?? ''),
+    ...(isProblem(a[at])
+      ? [`something is wrong ${where}`, a[at].slice(0, 2000)]
+      : [`the two part ${where}`, ...parted(same(a[at]), same(b[at]))]),
     ...stops,
     ...(before.length > 1 ? ['Before that:', ...before.slice(-6, -1)] : []),
   ].join('\n');
@@ -237,11 +255,9 @@ function compare(native, js) {
 const PLACES = /\b(from|to|at|start|end|pos|anchor|head|offset|size): \d+/g;
 const withoutPlaces = (line) =>
   /[^\0-\x7f]/.test(line) ? line.replaceAll(PLACES, '$1: _') : line;
-const isAlike = (a, b = '') => withoutPlaces(a) === withoutPlaces(b);
 
 /** The first place where two lines differ, with what is around it. */
-function parted(native, js, around = 160) {
-  const [a, b] = [withoutPlaces(native), withoutPlaces(js)];
+function parted(a, b, around = 160) {
   let at = 0;
   while (at < a.length && a[at] === b[at]) at++;
   const from = Math.max(0, at - around);

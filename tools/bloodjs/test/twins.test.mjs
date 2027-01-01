@@ -47,6 +47,7 @@ pub fn play(mut r: std.rand.Rng, steps: u64, given: str) needs { twins.Out } {
     // Natively a text is measured in bytes.
     twins.Out.step("measure")
     twins.Out.say("size", "\${given.len()}")
+    if given == "?" { twins.Out.say("problem", "What?") }
 }
 `);
 
@@ -65,5 +66,9 @@ test('the same text passes, and a difference is shown with its seed', async () =
       assert.match(message, /Before that:\n#1 say \d\n#2 say \d$/);
       return true;
     }
+  );
+  await assert.rejects(
+    parts({ seed, steps: 0, given: '?' }),
+    /something is wrong in step #1 measure\nproblem What\?$/
   );
 });
