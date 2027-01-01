@@ -1,0 +1,46 @@
+/// An answer that a model writes bit by bit. It comes as a list of events, each of them some lines with an empty one after
+/// them.
+namespace chatgpt
+
+/// The longest text of a model, in UTF-16 units.
+priv const MOST_TEXT: u64 = 524288
+
+priv enum Step { More { text: str }, Done }
+
+/// The text that the model wrote. It only counts once an event says that it is complete, because a failure can still come
+/// after the last word.
+priv fn written_in(stream: str) -> str fails { Trouble } {
+    let output = ""
+    let size: u64 = 0
+    let data: Vec<str> = []
+    let lines = stream.split("\n")
+    // The last line has no end yet.
+    for i in 0..lines.len() - 1 {
+        let line = lines[i].strip_suffix("\r") ?? lines[i].clone()
+        if line.starts_with("data:") { data.push(line[chars.skip(line, 5, chars.is_space)..line.len()].clone()) }
+        if !line.is_empty() { continue }
+        let event = std.text.join(data, "\n")
+        data = []
+        if event.is_empty() || event == "[DONE]" { continue }
+        let .More { text } = step_of(event)? else { return output }
+        size += chars.units(text)
+        if size > MOST_TEXT { fail .Size }
+        output.push(text)
+    }
+    fail .Interrupted
+}
+
+/// What an event adds.
+priv fn step_of(event: str) -> Step fails { Trouble } {
+    let item = json.parse(event) catch { json.Bad { .. } => fail .Response }
+    if !item.is_object() { fail .Response }
+    match text_at(item, "type") ?? "" {
+        // The answer itself had the status of a success.
+        "response.failed" | "error" => fail refusal(502, item.get("response") ?? item.clone())
+        "response.incomplete" => fail .Interrupted
+        "response.refusal.done" => fail .Refused
+        "response.output_text.delta" => .More { text: text_at(item, "delta") ?? "" }
+        "response.completed" => .Done
+        _ => .More { text: "" }
+    }
+}

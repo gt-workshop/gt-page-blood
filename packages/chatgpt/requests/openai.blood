@@ -1,0 +1,39 @@
+/// Asking OpenAI for something in the name of an account.
+namespace chatgpt
+
+/// The most bytes of a list of models, or of an answer that says what is wrong.
+priv const MOST_JSON: u32 = 1048576
+/// The most bytes of an answer that a model writes, with all that OpenAI says about it.
+priv const MOST_EVENTS: u32 = 12582912
+/// How long a request may take. Most are stopped earlier, when nobody waits for them any more.
+priv const WAIT_MS: u32 = 120000
+
+/// What OpenAI answers at a path. An empty `body` asks without one.
+priv fn ask_openai(c: Credentials, path: str, move body: str, most: u32) -> str needs { host.Net } fails { Trouble } {
+    if !is_token(c.access_token) { fail .Disconnected }
+    let url = "$RESOURCE/$path"
+    let plain = if body.is_empty() { host.Request.get(url) } else { host.Request.post(url, body).header("Content-Type", "application/json") }
+    let r = host.Request { wait_ms: WAIT_MS, most, redirects: .Refuse, ..plain }
+    let fresh = r.header("Pragma", "no-cache").header("Cache-Control", "no-cache")
+    let answer = host.Net.send(fresh.header("Authorization", "Bearer ${c.access_token}")) catch {
+        host.NoAnswer.Unreachable { .. } => fail .Connection
+        host.NoAnswer.Late => fail .Stopped
+        host.NoAnswer.TooLong => fail .Size
+    }
+    if answer.is_ok() { return answer.body }
+    let is_short = answer.body.len() <= MOST_JSON.to_u64()
+    fail refusal(answer.status, if is_short { json.parse(answer.body) ?? json.null() } else { json.null() })
+}
+
+/// Why OpenAI didn't do what it was asked, from the status of its answer and the code in it. What it says in words stays
+/// here, because it can have anything in it.
+priv fn refusal(status: u32, problem: json.Value) -> Trouble {
+    let inner = problem.get("error") ?? json.null()
+    let code = text_at(if inner.is_object() { inner } else { problem.clone() }, "code") ?? ""
+    if code == "subscription_sharing_usage_limit_exceeded" || status == 429 { return .Limit }
+    if code == "subscription_sharing_usage_unavailable" || status == 503 { return .Busy }
+    if code == "subscription_sharing_invalid_user" || status == 401 { return .Disconnected }
+    if code == "subscription_sharing_user_not_eligible" || status == 403 { return .Denied }
+    if code == "subscription_sharing_unsupported_capability" || status == 400 { return .Unsupported }
+    .Failed
+}

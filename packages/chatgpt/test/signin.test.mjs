@@ -17,6 +17,7 @@ import {
 } from '../../../apps/page/src/remix/chatgpt-auth.server.ts';
 import { build } from '../../../tools/bloodjs/test/build.mjs';
 import { below, pick, rarely, seed } from './random.mjs';
+import { ourNet, theirNet } from './servers.mjs';
 
 const { fast } = await build(
   `
@@ -59,69 +60,23 @@ const clockAt = (now) => ({
   sleep() {},
 });
 
-/** Ours asks this server, which answers what `reply` says. */
-function services(reply, now) {
-  const asked = [];
-  return {
-    asked,
-    net: {
-      send: (request) => {
-        asked.push({
-          url: request.url,
-          method: request.method.toUpperCase(),
-          headers: Object.fromEntries(
-            request.headers.map(([name, value]) => [name.toLowerCase(), value])
-          ),
-          body: request.body,
-          redirect: request.redirects === 'Refuse' ? 'error' : 'follow',
-          wait: request.waitMs,
-        });
-        const { status, body } = reply(request.url, request.body);
-        return { status, headers: [], body };
-      },
+/** What ours gets to work with. */
+const services = (reply, now) => ({
+  ...ourNet(reply),
+  signatures: {
+    isSigned({ modulus, exponent }, message, signature) {
+      const part = (bytes) => Buffer.from(bytes).toString('base64url');
+      const key = { kty: 'RSA', n: part(modulus), e: part(exponent) };
+      return verify(
+        'RSA-SHA256',
+        Uint8Array.from(message),
+        createPublicKey({ key, format: 'jwk' }),
+        Uint8Array.from(signature)
+      );
     },
-    signatures: {
-      isSigned({ modulus, exponent }, message, signature) {
-        const part = (bytes) => Buffer.from(bytes).toString('base64url');
-        const key = { kty: 'RSA', n: part(modulus), e: part(exponent) };
-        return verify(
-          'RSA-SHA256',
-          Uint8Array.from(message),
-          createPublicKey({ key, format: 'jwk' }),
-          Uint8Array.from(signature)
-        );
-      },
-    },
-    clock: clockAt(now),
-  };
-}
-
-/** The original asks the same server. */
-function original(t, reply) {
-  const asked = [];
-  let wait;
-  t.mock.method(AbortSignal, 'timeout', (ms) => {
-    wait = ms;
-    return new AbortController().signal;
-  });
-  t.mock.method(globalThis, 'fetch', async (url, options) => {
-    const request = new Request(url, options);
-    const headers = Object.fromEntries(request.headers);
-    // `jose` says its name and refuses a redirect by not following it.
-    delete headers['user-agent'];
-    asked.push({
-      url: request.url,
-      method: request.method,
-      headers,
-      body: await request.text(),
-      redirect: request.redirect === 'manual' ? 'error' : request.redirect,
-      wait,
-    });
-    const { status, body } = reply(request.url, asked.at(-1).body);
-    return new Response(body, { status });
-  });
-  return asked;
-}
+  },
+  clock: clockAt(now),
+});
 
 const random = (...texts) => ({
   bytes(n) {
@@ -365,7 +320,7 @@ test('the same accounts come of the same answers', async (t) => {
   const pass = () => t.mock.timers.setTime((now += 700_000 + below(1000)));
   let replies;
   const reply = (url) => replies[url.endsWith('jwks.json') ? 'keys' : 'tokens'];
-  const requests = original(t, reply);
+  const requests = theirNet(t, reply);
   const compare = (wanted, work) => {
     const note = `seed ${seed}: ${JSON.stringify(replies)}`;
     const { asked, net, signatures, clock } = services(reply, now);
@@ -441,7 +396,7 @@ test('a session ends in the same way', async (t) => {
     const list = answers.get(name);
     return { status: list.shift(), body: '' };
   };
-  const requests = original(t, reply);
+  const requests = theirNet(t, reply);
   await Promise.all(
     lists.map(async (list, i) => {
       const one = { ...account, refreshToken: `refresh${i}` };
