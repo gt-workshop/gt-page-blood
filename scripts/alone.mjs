@@ -136,8 +136,9 @@ for (const path of globSync('packages/**/*', { cwd: stage })) {
   const at = join(stage, path);
   if (!expected.has(path) && lstatSync(at).isFile()) rmSync(at);
 }
-for (const [path, data] of committed('tools/bloodjs'))
-  put(path, data, path.endsWith('/bloodjs') ? 0o755 : undefined);
+for (const dir of ['tools/bloodjs', 'tools/ui'])
+  for (const [path, data] of committed(dir))
+    put(path, data, path.endsWith('/bloodjs') ? 0o755 : undefined);
 for (const path of ['blood-lint.json', 'scripts/check-blood.mjs'])
   put(path, readFileSync(join(root, path)));
 const lock = readFileSync(join(root, 'package.lock'), 'utf8');
