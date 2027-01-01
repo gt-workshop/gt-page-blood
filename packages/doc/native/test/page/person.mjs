@@ -14,6 +14,7 @@ import {
 } from '../../../test/random.mjs';
 import { randomNodePosition } from '../../../decorations/test/edits.mjs';
 import { Theirs } from '../../../web/test/page/theirs.mjs';
+import { hidden, reveal, veil } from './hidden.mjs';
 import { texts } from './lines.mjs';
 import { longer } from './longer.mjs';
 
@@ -23,6 +24,8 @@ let time = 1_800_000_000_000;
 Date.now = () => time;
 delete globalThis.Temporal;
 
+/** Hides some components in one of two documents. */
+let hides;
 /** A component as the app draws it, without what its controls do. */
 const component = (node) => {
   const tag = node.isInline ? 'span' : 'div';
@@ -35,6 +38,7 @@ const component = (node) => {
   bar.textContent = node.attrs.name || 'Fragment';
   content.className = 'jsx-body';
   dom.append(bar, content);
+  if (hides && !node.isInline) veil(hides, dom);
   const ignoreMutation = (m) =>
     m.type !== 'selection' && (m.target === dom || bar.contains(m.target));
   return { dom, contentDOM: content, ignoreMutation };
@@ -44,7 +48,9 @@ const component = (node) => {
 export async function start(seed, hasRare) {
   const c = new Chance(seed);
   const doc = longer(c, randomDocument(c), hasRare);
-  const said = open(doc, 120 + c.below(500));
+  const width = 120 + c.below(500);
+  if (c.is(0.5)) hides = c;
+  const said = open(doc, width);
   await Promise.allSettled([...document.images].map((image) => image.decode()));
   return said;
 }
@@ -58,9 +64,18 @@ function open(doc, width) {
       mdx_span: component,
       google_image: googleImageView,
     },
+    dispatchTransaction: make,
   });
   view.focus();
   return String(doc);
+}
+/** Makes an edit. What the end of a new selection comes into opens, as in the app. */
+function make(tr) {
+  const before = this.state.selection;
+  this.updateState(this.state.apply(tr));
+  const { selection } = this.state;
+  if (tr.selectionSet && selection.$head.depth > 1 && !selection.eq(before))
+    reveal(this.domAtPos(selection.head).node);
 }
 /** Shows a certain document with something selected. */
 export function show(json, selection) {
@@ -200,6 +215,7 @@ export async function look(points = []) {
     atTop: scrollY < 1,
     atBottom: scrollY + innerHeight > document.documentElement.scrollHeight - 1,
     points: points.map(pointAt),
+    hidden: hidden(view.view),
     ...texts(view.view),
   };
 }
