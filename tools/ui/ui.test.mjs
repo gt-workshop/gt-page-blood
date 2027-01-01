@@ -35,8 +35,9 @@ test('a workspace with our ui asks nobody else for it', () => {
   const root = new URL('../../package.lock', import.meta.url);
   const lock = lockWithout(readFileSync(root, 'utf8'));
   assert.doesNotMatch(lock, /name: "ui/);
-  assert.equal(
-    lock.match(/LockedDep/g).length,
-    lock.match(/ref: "refs/g).length
-  );
+  const entry = (name) => lock.match(new RegExp(`name: "${name}"[^}]*`))[0];
+  // `ui` asks for the first ones, and only `svg` for the last one.
+  for (const name of ['abi', 'color', 'gpu', 'motion'])
+    assert.match(entry(name), /ref: "refs/, name);
+  assert.doesNotMatch(entry('xml'), /ref: "refs/);
 });
