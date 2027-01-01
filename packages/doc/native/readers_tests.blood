@@ -80,14 +80,14 @@ priv fn told(link: access.native.Link) -> str {
     std.text.join(all, "; ")
 }
 priv fn edit_in_words(one: json.Value) -> str {
-    let number = one.get("AXTextEditType") ?? json.null()
+    let number = one.value_at("AXTextEditType")
     let kind = match (number.as_f64() ?? 0.0).to_i64() {
         1 => "delete"
         2 => "insert"
         _ => "type"
     }
-    let place = (one.get("AXTextChangeValueStartMarker") ?? json.null()).items_at("marker")
-    "$kind '${(one.get("AXTextChangeValue") ?? json.null()).as_str() ?? ""}' at ${(place[1].as_f64() ?? -1.0).to_i64()}"
+    let place = one.value_at("AXTextChangeValueStartMarker").items_at("marker")
+    "$kind '${one.text_at("AXTextChangeValue") ?? ""}' at ${(place[1].as_f64() ?? -1.0).to_i64()}"
 }
 /// The number of the document.
 priv fn body(link: access.native.Link) -> u64 {
@@ -151,6 +151,43 @@ test "nobody selects anything by what a screen reader has told of a document bef
         t.step(0)
         assert t.raw.desk.state.shown.selection == .Text { anchor: 1, head: 2 }
     }
+}
+
+test "nobody writes with a screen reader into a document that they haven't heard of" {
+    provide { view.native.Unseen } {
+        // The window gets to what they want after it has told them of the other document, or before that, while the display still has
+        // the last picture.
+        for is_behind in [false, true] {
+            let .Some(t) = open_around("p { margin: 0 }", "One") else { return std.test.skip("There are no windows here") }
+            let link = t.raw.screen.rehearse()
+            t.step(0)
+            t.give_keys()
+            let (write, read) = (ask_body(link, .Set, "x"), ask_body(link, .Get, ""))
+            t.raw.screen.window.tells_when_free = is_behind
+            if is_behind {
+                t.raw.screen.repaint()
+                t.step(0)
+            }
+            let w = writer("Two", "1")
+            t.raw.desk.state = PageAround { view: View.new("document", w.pool, w.shown(), [], []), shown: w.shown(), pool: move w.pool }
+            t.raw.screen.lay_out_again()
+            assert link.ask(read) == "\"One\""
+            let _ = link.ask(write)
+            t.step(0)
+            assert link.ask(read) == if is_behind { "\"One\"" } else { "\"Two\"" }
+            t.step(1000)
+            assert link.ask(read) == "\"Two\""
+            // They can write into this one now.
+            let _ = link.ask(write)
+            // The display takes a moment for what blinks meanwhile, and another one for this.
+            for _ in 0..2 { t.step(1000) }
+            assert "$is_behind ${link.ask(read)}" == "$is_behind \"x\""
+        }
+    }
+}
+/// Asks for the value of the document, or gives it another one.
+priv fn ask_body(link: access.native.Link, ask: access.native.Ask, words: str) -> access.native.Question {
+    access.native.Question { ask, item: body(link), name: "AXValue", words: words.clone() }
 }
 
 test "what comes and goes in a document is told as Chrome tells it" {

@@ -23,20 +23,22 @@ async function build(name, ...flags) {
   return import(pathToFileURL(join(dir, `${name}.js`)).href);
 }
 async function both(...flags) {
-  const [doc, json] = await Promise.all([
+  const [doc, json, systems] = await Promise.all([
     build('doc', ...flags),
     build('json', ...flags),
+    build('systems', ...flags),
   ]);
-  return { doc, json };
+  return { doc, json, systems };
 }
 const [fast, checked] = await Promise.all([both('--fast'), both()]);
 export const builds = [fast, checked];
 
 /** A pool, and nodes that go in and out of it as JSON. Positions are in units of UTF-16 outside. */
 export class Ours {
-  constructor({ doc, json }) {
+  constructor({ doc, json, systems }) {
     this.doc = doc;
     this.json = json;
+    this.systems = systems;
     this.p = doc.Pool_new();
   }
   value(json) {

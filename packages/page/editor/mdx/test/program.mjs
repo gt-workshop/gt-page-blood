@@ -37,7 +37,7 @@ fn give(tests: Tests) { js.expr("(globalThis.ours = #0)") }
 
 fn start(root: js.Node) -> view.dom.Running<page.State, page.Msg, page.Job> needs { page.web.Browser, highlight.Painter, host.Settings } {
     let s = page.start_early(js.window_width(), false)
-    s.platform = doc.Platform.named(js.platform())
+    s.system = systems.System.named(js.platform())
     s.frame.writing.is_open = false
     let program = page.web.show(root, move s)
     program.send(.Rest(.Load))
@@ -97,7 +97,7 @@ fn edited(now: doc.State, mut p: doc.Pool, e: Edit) -> Option<doc.Transaction> {
         }
         "tag" => {
             let given = read(e.content)
-            let kind = (try doc.Kind.from_json(given.get("type")?.as_str()?, given.get("attrs") ?? json.null())).ok()?
+            let kind = (try doc.Kind.from_json(given.get("type")?.as_str()?, given.value_at("attrs"))).ok()?
             let tr = now.tr()
             (try tr.set_node_markup(mut p, from, move kind)).ok()?
             tr.scroll_into_view = true

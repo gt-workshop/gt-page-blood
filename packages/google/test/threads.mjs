@@ -12,10 +12,9 @@ pub fn refresh(mut a: App, is_forced: bool, tag: u32, now: f64) { a.threads.refr
 pub fn post(mut a: App, command: str, now: f64) { a.threads.post(deed_of(read(command)), now, mut a.steps) }
 
 fn read(text: str) -> json.Value { json.parse(text) ?? json.null() }
-fn at(v: json.Value, key: str) -> json.Value { v.get(key) ?? json.null() }
-fn text_of(v: json.Value, key: str) -> str { at(v, key).as_str() ?? "" }
-fn index_of(v: json.Value, key: str) -> u64 { (at(v, key).as_f64() ?? 0.0).to_u64() }
-fn target_of(v: json.Value) -> google.PostId { google.PostId { thread: text_of(v, "thread"), reply: at(v, "reply").as_str() } }
+fn text_of(v: json.Value, key: str) -> str { v.text_at(key) ?? "" }
+fn index_of(v: json.Value, key: str) -> u64 { (v.number_at(key) ?? 0.0).to_u64() }
+fn target_of(v: json.Value) -> google.PostId { google.PostId { thread: text_of(v, "thread"), reply: v.text_at("reply") } }
 fn draft_of(v: json.Value) -> google.Draft {
     let aim: google.Aim = match text_of(v, "kind") {
         "reply" => .Reply(text_of(v, "thread"))
@@ -25,14 +24,14 @@ fn draft_of(v: json.Value) -> google.Draft {
     google.Draft { text: text_of(v, "text"), aim }
 }
 fn place_of(v: json.Value) -> google.CommentPlace {
-    let place = at(v, "range")
+    let place = v.value_at("range")
     let range = google.Range { tab_id: .Some(text_of(place, "tabId")), start_index: index_of(place, "startIndex"), end_index: index_of(place, "endIndex") }
     google.CommentPlace { revision: text_of(v, "revision"), range }
 }
 fn deed_of(v: json.Value) -> google.Deed {
     match text_of(v, "kind") {
         "delete" => .Delete(target_of(v))
-        "resolve" => .Resolve { thread: text_of(v, "thread"), is_resolved: at(v, "resolved").as_bool() == .Some(true) }
+        "resolve" => .Resolve { thread: text_of(v, "thread"), is_resolved: v.flag_at("resolved") == .Some(true) }
         _ => .Write(draft_of(v))
     }
 }

@@ -114,7 +114,7 @@ fn step_of(mut p: doc.Pool, root: doc.Node, c: Change) -> doc.Step {
     let at = [p.from_units(root, n) for n in [c.from, c.to, c.gap_from, c.gap_to]]
     let slice = p.no_slice()
     if c.slice is .Some(v) {
-        let content = p.fragment_from_json(v.get("content") ?? json.null()) ?? { assert false }
+        let content = p.fragment_from_json(v.value_at("content")) ?? { assert false }
         slice = doc.Slice { content, open_start: depth_in(v, "openStart"), open_end: depth_in(v, "openEnd") }
     }
     if c.step_type == "replace" { return .Replace { from: at[0], to: at[1], slice, structure: c.structure } }

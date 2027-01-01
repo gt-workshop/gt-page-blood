@@ -42,7 +42,10 @@ static void play(const char *what, NSNotificationName news, NSWindow *of, NSWind
     printf("%s:", what);
     with_keys = first;
     if (news) [NSNotificationCenter.defaultCenter postNotificationName:news object:of];
-    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+    // The app answers once the system is done. This comes after that.
+    __block bool isOver = false;
+    dispatch_async(dispatch_get_main_queue(), ^{ isOver = true; });
+    while (!isOver) [NSRunLoop.mainRunLoop runMode:NSDefaultRunLoopMode beforeDate:NSDate.distantFuture];
     printf("\n");
 }
 
