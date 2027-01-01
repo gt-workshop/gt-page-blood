@@ -27,7 +27,7 @@ export class Both {
     this.story = [];
     const shown = await Promise.all(
       this.pages.map((page, i) =>
-        page.evaluate(([kind, options]) => tests.start(kind, options), [i ? 'theirs' : 'ours', options])
+        page.evaluate(([kind, options]) => window.tests.start(kind, options), [i ? 'theirs' : 'ours', options])
       )
     );
     this.story.push(shown[1]);
@@ -40,7 +40,7 @@ export class Both {
     await this.compare(name, answers, ms);
   }
   async compare(after, answers = [], ms = 30) {
-    const seen = await Promise.all(this.pages.map((page) => page.evaluate((ms) => tests.look(ms), ms)));
+    const seen = await Promise.all(this.pages.map((page) => page.evaluate((ms) => window.tests.look(ms), ms)));
     const [ours, theirs] = seen.map(({ box, ...one }, i) => ({ ...one, answer: JSON.stringify(answers[i] ?? null) }));
     this.box = seen[1].box;
     if (this.errors.length) throw new Error(`After ${after}, an error in ${this.errors[0]}`);
@@ -123,9 +123,9 @@ const dragOver = (from, to) => [
 const taking = (taken, name, ...args) => (page) =>
   page.evaluate(
     ([taken, name, args]) => {
-      tests.take(taken);
-      const answer = tests[name](...args);
-      tests.take('');
+      window.tests.take(taken);
+      const answer = window.tests[name](...args);
+      window.tests.take('');
       return answer;
     },
     [taken, name, args]

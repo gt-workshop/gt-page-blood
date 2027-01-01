@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createIntegrations } from '../../../apps/page/src/library/integrations.ts';
 import { both } from './both.mjs';
-import { chance, pick, seed, some } from './random.mjs';
+import { chance, pick, seed } from './random.mjs';
 
 const [ask, askNatively] = await both(
   `
