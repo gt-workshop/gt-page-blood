@@ -249,6 +249,7 @@ void gt_app_frame(uint64_t number, double width, double height, double least_wid
     double y = h < height ? NSMinY(room) : NSMidY(all) - h / 2;
     [window setFrame:NSMakeRect(x, y, w, h) display:NO];
 }
+void gt_app_icon(uint64_t number, const uint8_t *icon, size_t size) { (void)number, (void)icon, (void)size; }
 void gt_app_front(uint64_t number) {
     NSWindow *window = gt_app_window(number);
     if (NSApp.hidden) [NSApp unhide:nil];
@@ -262,6 +263,10 @@ bool gt_app_fills_screen(uint64_t number) { return (gt_app_window(number).styleM
 // Only a Mac's own menus do these.
 void gt_app_minimize(uint64_t number) { [gt_app_window(number) miniaturize:nil]; }
 void gt_app_maximize(uint64_t number) { [gt_app_window(number) zoom:nil]; }
+// The system asks the window before a session ends.
+bool gt_app_should_end(void) { return false; }
+bool gt_app_is_lost(uint64_t number) { return (void)number, false; }
+void gt_app_hold(bool is_held, const uint8_t *reason, size_t size) { (void)is_held, (void)reason, (void)size; }
 // Takes away a panel or a question that is still on the window, before that closes.
 void gt_app_clear(uint64_t number) {
     NSWindow *window = gt_app_window(number);

@@ -1,8 +1,8 @@
 /// Writing text at the cursor or over what is selected.
 namespace doc.native
 
-/// Puts a text where the selection is.
-priv fn write(mut p: doc.Pool, now: Shown, text: str) -> Outcome {
+/// Puts a text where the selection is. `cuts` are those of [[cuts_around]], as for everything that changes a text here.
+priv fn write(mut p: doc.Pool, now: Shown, cuts: Vec<u64>, text: str) -> Outcome {
     if text.is_empty() || !now.editable { return .Done }
     let tr = now.tr()
     let (from, to) = (now.selection.from(), now.selection.to())
@@ -13,7 +13,7 @@ priv fn write(mut p: doc.Pool, now: Shown, text: str) -> Outcome {
     let lines = lines_for(p, now.doc, from, text)
     let look: Option<doc.Marks> = if lines[0].is_empty() { p.resolve(now.doc, from).marks_across(mut p, p.resolve(now.doc, to)) } else { .None }
     if now.is_in_one_text(p) {
-        if (try change(mut tr, mut p, from, to, lines[0])) is .Err(_) { return .Done }
+        if (try change(mut tr, mut p, cuts, from, to, lines[0])) is .Err(_) { return .Done }
         if from < now.selection.from() { tr.set_selection(doc.Selection.cursor_at(from + lines[0].len())) }
     } else if (try tr.insert_text(mut p, lines[0])) is .Err(_) { return .Done }
     if lines.len() > 1 {
@@ -30,13 +30,13 @@ fn Shown.is_in_one_text(s: Shown, p: doc.Pool) -> bool {
 
 /// Puts a text in the place of a part of a text: what the system has for a shortcut, or an accented letter for the one that
 /// somebody has just typed. What is selected stays, and moves with the text around it.
-fn swap(mut p: doc.Pool, now: Shown, at: spelling.Part, text: str) -> Outcome {
+fn swap(mut p: doc.Pool, now: Shown, cuts: Vec<u64>, at: spelling.Part, text: str) -> Outcome {
     let .Text { anchor, head } = now.selection else { return .Done }
     if !now.editable { return .Done }
     let (tr, lines) = (now.tr(), lines_for(p, now.doc, at.from, text))
     let look = p.resolve(now.doc, at.from).marks_across(mut p, p.resolve(now.doc, at.to))
     let c = if lines.len() > 1 { Shorter { at, text: lines[0].clone() } } else { shortened(p, now.doc, at, text) }
-    if (try change(mut tr, mut p, c.at.from, c.at.to, c.text)) is .Err(_) { return .Done }
+    if (try change(mut tr, mut p, cuts, c.at.from, c.at.to, c.text)) is .Err(_) { return .Done }
     let behind = tr.mapping.map(at.to)
     if lines.len() > 1 {
         let .Ok(end) = try add_lines(mut tr, mut p, behind, lines, if lines[0].is_empty() { look } else { .None }) else { return .Done }
@@ -82,10 +82,11 @@ priv fn end_inside(p: doc.Pool, d: doc.Node, pos: u64) -> u64 {
 }
 
 /// Puts in what was cut out last. When that is nothing, what is selected is gone all the same.
-pub fn Hands.yank(mut h: Hands, mut p: doc.Pool, now: Shown) -> Outcome {
-    if !h.killed.is_empty() { return write(mut p, now, h.killed) }
+pub fn Hands.yank<S: Places>(h: Hands, mut s: S, mut p: doc.Pool, now: Shown) -> Outcome {
+    let cuts = s.cuts(p, now.doc, now.selection.from())
+    if !h.killed.is_empty() { return write(mut p, now, cuts, h.killed) }
     let (from, to) = (h.ends.start().pos(), h.ends.end().pos())
-    if from == to { .Done } else { erase_range(mut p, now, from, to) }
+    if from == to { .Done } else { erase_range(mut p, now, cuts, from, to) }
 }
 
 /// Swaps the characters before and after the cursor, or the two before it at the end of a paragraph.
@@ -103,7 +104,7 @@ pub fn Hands.transpose<S: Places>(h: Hands, mut s: S, mut p: doc.Pool, now: Show
     if chars.units(text) != 2 || to - from != text.len() { return .Done }
     let tr = now.tr()
     let swapped = "${text[middle - from..]}${text[..middle - from]}"
-    if (try change(mut tr, mut p, from, to, swapped)) is .Err(_) { return .Done }
+    if (try change(mut tr, mut p, s.cuts(p, d, from), from, to, swapped)) is .Err(_) { return .Done }
     tr.set_selection(doc.Selection.cursor_at(to))
     tr.scroll_into_view = true
     .Edit(move tr)
