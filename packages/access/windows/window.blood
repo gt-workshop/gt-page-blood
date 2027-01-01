@@ -1,0 +1,200 @@
+/// A window as Windows is told about it: a page with things in it, as in Chrome, because screen readers know their way around
+/// those.
+namespace access.windows
+
+/// What is known about a window. It is put together for each question.
+pub struct Window {
+    pub live: view access.live.Register
+    pub title: view str
+    /// The language of the texts of the program.
+    pub language: view str
+    /// Whether it is known already what is in the window. That takes a moment after the first question.
+    pub is_loaded: bool = true
+    /// How many pixels there are to a point.
+    pub scale: f64 = 1.0
+    /// How much of the window is above the page, in points of the page.
+    pub above: f64 = 0.0
+    /// Where everything can be pointed at, by the numbers of the nodes.
+    pub spots: view paint.Canvas
+    /// What somebody has selected for reading, see [[Heard.reading]].
+    pub reading: Option<access.texts.Range> = .None
+}
+
+/// Something that Windows asks about.
+@derive(Copy, Eq, Show)
+pub enum Item {
+    /// The window itself. The system knows most of what there is to say about it.
+    Frame
+    /// What the page is in. NVDA reads a page like one in a browser only where there is something like that around it.
+    Pane
+    /// All that is in the window.
+    Page
+    /// A thing by its number.
+    Thing(u32)
+}
+priv const FIRST: u64 = 3
+
+/// The number that stands for something in the system. It is the same for as long as the thing is there.
+pub fn Item.number(item: Item) -> u64 {
+    match item { .Frame => 0, .Pane => 1, .Page => 2, .Thing(at) => FIRST + at.to_u64() }
+}
+/// What a number from the system stands for.
+pub fn item_of(number: u64) -> Item {
+    match number {
+        0 => .Frame
+        1 => .Pane
+        2 => .Page
+        _ => .Thing(std.num.min(number - FIRST, view.NOWHERE.to_u64()).to_u32())
+    }
+}
+/// A thing, or the page for [[view.NOWHERE]], and the other way round.
+fn item_at(thing: u32) -> Item { if thing == view.NOWHERE { .Page } else { .Thing(thing) } }
+fn thing_of(item: Item) -> u32 { if item is .Thing(at) { at } else { view.NOWHERE } }
+
+/// Whether something is still there.
+pub fn Window.has(w: Window, item: Item) -> bool { if item is .Thing(at) { w.live.has(at) } else { true } }
+
+/// The ways from one item to another, as Windows numbers them.
+@derive(Copy, Eq, Show, std.arena.Ordinal)
+pub enum Way { Up, Next, Previous, First, Last }
+
+/// What is beside something, around it or inside of it. Nothing where there is no such thing. What is beside the window and around
+/// it the system knows.
+pub fn Window.go(w: Window, from: Item, way: Way) -> Option<Item> {
+    match from {
+        .Frame => if way is .First | .Last { .Some(.Pane) } else { .None }
+        .Pane => match way { .Up => .Some(.Frame), .First | .Last => .Some(.Page), _ => .None }
+        .Page => if way is .Up { .Some(.Pane) } else if way is .First | .Last { w.edge_of(view.NOWHERE, way is .Last) } else { .None }
+        .Thing(at) => match way {
+            .Up => .Some(item_at(w.live.parent(at)))
+            .First | .Last => if w.is_end(at) { .None } else { w.edge_of(at, way is .Last) }
+            .Next | .Previous => {
+                let others = w.live.children(w.live.parent(at))
+                let place = w.live.entry(at).place.to_u64()
+                if if way is .Next { place + 1 >= others.len() } else { place == 0 } { return .None }
+                .Some(.Thing(others[if way is .Next { place + 1 } else { place - 1 }]))
+            }
+        }
+    }
+}
+/// The first thing in another one, or the last.
+priv fn Window.edge_of(w: Window, at: u32, is_last: bool) -> Option<Item> {
+    let inside = w.live.children(at)
+    if inside.is_empty() { .None } else { .Some(.Thing(inside[if is_last { inside.len() - 1 } else { 0 }])) }
+}
+
+/// Whether nobody finds anything inside of it, because its name or its value says it all.
+fn Window.is_end(w: Window, at: u32) -> bool {
+    let t = w.live.thing(at)
+    match t.role {
+        .Text | .LineBreak | .Progress | .Separator | .Slider | .SpinButton => true
+        .Image => t.has_own_role
+        .Select => !(t.state.expanded is .Yes)
+        .TextField | .SearchField | .Combobox => t.tag is .Input | .Textarea
+        .Button => w.has_only_text(at)
+        _ => w.live.is_only_named(at)
+    }
+}
+priv fn Window.has_only_text(w: Window, at: u32) -> bool {
+    let inside = w.live.children(at)
+    inside.len() == 1 && w.is_text(inside[0])
+}
+/// The thing itself, or what it is in if nobody finds the thing.
+fn Window.found(w: Window, at: u32) -> u32 {
+    let (out, up) = (at, at)
+    while up != view.NOWHERE {
+        up = w.live.parent(up)
+        if up != view.NOWHERE && w.is_end(up) { out = up }
+    }
+    out
+}
+
+/// Whether a text counts as its own and not as that of what is inside. Chrome has another rule for this than for what people find:
+/// the text in a link is there, but who asks where it is hears of the link. With a button it is the other way round.
+fn Window.hides_children(w: Window, at: u32) -> bool {
+    let t = w.live.thing(at)
+    match t.role {
+        .Text | .LineBreak | .Image | .Canvas | .Checkbox | .Switch | .MenuItemCheckbox | .MenuItemRadio | .Tab => true
+        .SelectOption | .Progress | .Slider | .SpinButton | .Separator => true
+        .Select => !(t.state.expanded is .Yes)
+        .TextField | .SearchField | .Combobox => t.tag is .Input | .Textarea
+        .Link => w.has_only_text(at)
+        _ => w.live.is_only_named(at)
+    }
+}
+/// The thing itself, or what its texts count as.
+fn Window.shown(w: Window, at: u32) -> u32 {
+    let (out, up) = (at, at)
+    while up != view.NOWHERE {
+        up = w.live.parent(up)
+        if up != view.NOWHERE && w.hides_children(up) { out = up }
+    }
+    out
+}
+
+fn Window.is_text(w: Window, at: u32) -> bool { w.live.thing(at).role is .Text | .LineBreak }
+
+/// Whether people who go from one control to the next meet it. They don't meet the texts of what has a name.
+fn Window.is_control(w: Window, at: u32) -> bool {
+    let t = w.live.thing(at)
+    if w.is_text(at) && w.is_part_of_name(at) { return false }
+    if t.role.is_control() || t.role is .List | .Descriptions || w.live.is_table(at) || landmark_of(t) is .Some(_) { return true }
+    match t.role {
+        .Image => return !(t.named_by is .Empty)
+        .Canvas | .Article | .Blockquote | .Cell | .GridCell | .Details | .Figure | .Choice | .ListItem | .Progress | .Row => return true
+        .SectionHeader | .SectionFooter | .Separator | .Status | .Time => return true
+        _ => ()
+    }
+    t.has_aria || t.role.is_text_field() || !t.name.is_empty() || !t.description.is_empty() || w.live.can_focus(at) || is_clickable(t)
+}
+priv fn Window.is_part_of_name(w: Window, at: u32) -> bool {
+    let (up, is_right_inside) = (w.live.parent(at), true)
+    while up != view.NOWHERE {
+        match w.live.thing(up).role {
+            .Cell | .GridCell | .ColumnHeader | .RowHeader | .Button | .Checkbox | .Heading | .Link | .Choice | .MenuItem => return true
+            .MenuItemCheckbox | .MenuItemRadio | .SelectOption | .Radio | .Row | .RowGroup | .Switch | .Tab | .Tooltip => return true
+            .TreeItem => return true
+            .ListItem => return is_right_inside
+            _ => ()
+        }
+        up = w.live.parent(up)
+        is_right_inside = false
+    }
+    false
+}
+/// Whether people can press it, by what it is or by what it does.
+fn is_clickable(t: access.Thing) -> bool {
+    t.state.can_press || match t.role {
+        .Button | .Checkbox | .ComboboxButton | .Select | .Summary | .Link | .ListBox | .Choice | .MenuItem => true
+        .MenuItemCheckbox | .MenuItemRadio | .SelectOption | .PopUpButton | .Radio | .SearchField | .SpinButton => true
+        .Switch | .Tab | .TextField | .Combobox | .ToggleButton => true
+        _ => false
+    }
+}
+
+/// What has the focus: the chosen item of a list while the focus is in its field, and the page when nothing has it.
+pub fn Window.focus(w: Window) -> Item {
+    let at = w.live.focused()
+    if at == view.NOWHERE { .Page } else { .Thing(w.found(at)) }
+}
+
+/// What somebody points at, in pixels from the corner of the window.
+pub fn Window.hit(w: Window, left: f64, top: f64) -> Item {
+    let (x, y) = w.in_page(left, top)
+    let at = w.live.thing_at(w.spots.find(x, y) ?? return .Page)
+    if at == view.NOWHERE { return .Page }
+    .Thing(w.found(w.live.innermost_at(at, x, y)))
+}
+
+/// Where something is, in pixels from the corner of the window. What is scrolled away is there too.
+fn Window.place(w: Window, of: Item) -> paint.Rect { w.in_pixels(if of is .Thing(at) { w.live.whole(at) } else { w.live.window }) }
+/// All pixels that something touches.
+fn Window.in_pixels(w: Window, r: paint.Rect) -> paint.Rect {
+    let (left, top) = (std.f64.floor(r.x * w.scale + access.live.NOISE), std.f64.floor((r.y + w.above) * w.scale + access.live.NOISE))
+    let right = std.f64.ceil(r.right() * w.scale - access.live.NOISE)
+    let bottom = std.f64.ceil((r.bottom() + w.above) * w.scale - access.live.NOISE)
+    paint.rect(left, top, std.num.max(right - left, 0.0), std.num.max(bottom - top, 0.0))
+}
+/// The place in the page where somebody points, from pixels from the corner of the window.
+fn Window.in_page(w: Window, left: f64, top: f64) -> (f64, f64) { (left / w.scale, top / w.scale - w.above) }
+fn Window.is_in_sight(w: Window, of: Item) -> bool { if of is .Thing(at) { w.live.is_in_sight(at) } else { true } }
