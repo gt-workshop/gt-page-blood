@@ -22,8 +22,9 @@ export function ours(source, options = {}) {
     throw error;
   }
 }
-function evaluate(source, { strict = true, ms = 1000 }) {
+function evaluate(source, { strict = true, ms = 1000, isTidy = false }) {
   const m = machine.Machine_new();
+  if (isTidy) tidyAlways(m);
   machine.Machine_stopAt(m, world.now() + ms * 1e6, world);
   const show = machine.Machine_evaluate(m, TELL, 'Strict', world);
   const tell = (value) =>
@@ -39,6 +40,14 @@ function evaluate(source, { strict = true, ms = 1000 }) {
     told = 'throws ';
   }
   return m.isStopped ? 'takes too long' : told + tell(value);
+}
+
+/** Lets a machine free memory at every turn, so that a value that the library forgot to hold is gone at once. */
+function tidyAlways(m) {
+  const always = (name, value) =>
+    Object.defineProperty(m, name, { get: () => value, set() {} });
+  always('fuel', -1);
+  always('nextCollection', 0);
 }
 
 let engine;
