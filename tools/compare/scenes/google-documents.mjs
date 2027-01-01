@@ -512,6 +512,29 @@ export const scenes = [
       await person.capture('its menu');
     },
   },
+  ...Object.entries({
+    'what is around it is copied': everything,
+    'what is around it may not be copied either': {
+      ...everything,
+      can: refused.can,
+    },
+  }).map(([name, document]) => ({
+    name,
+    size: [1280, 2600],
+    stored,
+    google: { files: [document] },
+    address: link('everything'),
+    sites: { [PHOTO]: photo },
+    async play(person) {
+      await connect(person);
+      await person.select('Rivers of', 'the south', { within: '.paper' });
+      await person.press('Mod+c');
+      await person.capture('the header');
+      await person.select('It was', 'in May.', { within: '.paper' });
+      await person.press('Mod+c');
+      await person.capture('a footnote');
+    },
+  })),
   {
     name: 'is renamed',
     stored,
