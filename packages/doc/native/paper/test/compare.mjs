@@ -8,7 +8,9 @@ const show = (rect) => rect?.map((n) => +n.toFixed(3)).join(' ');
 /** Rectangles beside each other as one, and none that are empty. */
 function joined(rects) {
   const out = [];
-  for (const [x, y, width, height] of rects.toSorted((a, b) => a[1] - b[1] || a[0] - b[0])) {
+  for (const [x, y, width, height] of rects.toSorted(
+    (a, b) => a[1] - b[1] || a[0] - b[0]
+  )) {
     const last = out.at(-1);
     const isBeside =
       last &&
@@ -29,7 +31,8 @@ export function compare(ours, theirs) {
   for (const [pos, ...rest] of theirs.blocks) {
     const name = rest.pop();
     const own = blocks.get(pos);
-    if (!own || !isNear(own, rest)) said.push(`${name} at ${pos}: ${show(own)} and not ${show(rest)}`);
+    if (!own || !isNear(own, rest))
+      said.push(`${name} at ${pos}: ${show(own)} and not ${show(rest)}`);
   }
   if (Math.abs(ours.height - theirs.height) > NEAR)
     said.push(`height: ${ours.height} and not ${theirs.height}`);
@@ -37,7 +40,9 @@ export function compare(ours, theirs) {
     const own = ours.texts[i];
     const [a, b] = [joined(own?.[1] ?? []), joined(rects)];
     if (a.length !== b.length || !a.every((rect, k) => isNear(rect, b[k])))
-      said.push(`${JSON.stringify(text)}: ${a.map(show).join(', ')} and not ${b.map(show).join(', ')}`);
+      said.push(
+        `${JSON.stringify(text)}: ${a.map(show).join(', ')} and not ${b.map(show).join(', ')}`
+      );
   }
   return said;
 }

@@ -3,23 +3,59 @@
 #include <stdlib.h>
 #include <string.h>
 
-// A new one, which keeps the font. Faces stay until the program ends, as there are only as many as texts look different.
-Face *face_of(CTFontRef font, double size, uint32_t weight, bool is_italic) {
-  Face *face = calloc(1, sizeof(Face));
-  if (!face) return NULL;
-  *face = (Face){ .font = (CTFontRef)CFRetain(font), .size = size, .weight = weight, .is_italic = is_italic };
-  const void *font_key = kCTFontAttributeName, *font_value = font;
-  face->plain = CFDictionaryCreate(NULL, &font_key, &font_value, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-  for (int k = 0; k < 2; k++) {
-    int way = (k ? kCTWritingDirectionRightToLeft : kCTWritingDirectionLeftToRight) | kCTWritingDirectionOverride;
-    CFNumberRef number = CFNumberCreate(NULL, kCFNumberIntType, &way);
+// How text is given to CoreText. `way` is 0 for any direction, 1 for all letters from the left and 2 for all from the right.
+static CFDictionaryRef looks_of(CTFontRef font, int way, bool has_kerning) {
+  CFMutableDictionaryRef looks = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+  CFDictionarySetValue(looks, kCTFontAttributeName, font);
+  if (way) {
+    int wanted = (way == 2 ? kCTWritingDirectionRightToLeft : kCTWritingDirectionLeftToRight) | kCTWritingDirectionOverride;
+    CFNumberRef number = CFNumberCreate(NULL, kCFNumberIntType, &wanted);
     CFArrayRef ways = CFArrayCreate(NULL, (const void **)&number, 1, &kCFTypeArrayCallBacks);
-    const void *keys[] = { kCTFontAttributeName, kCTWritingDirectionAttributeName }, *values[] = { font, ways };
-    CFDictionaryRef looks = CFDictionaryCreate(NULL, keys, values, 2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-    if (k) face->leftward = looks; else face->rightward = looks;
+    CFDictionarySetValue(looks, kCTWritingDirectionAttributeName, ways);
     CFRelease(ways);
     CFRelease(number);
   }
+  if (!has_kerning) {
+    int none = 0;
+    CFNumberRef number = CFNumberCreate(NULL, kCFNumberIntType, &none);
+    CFDictionarySetValue(looks, kCTKernAttributeName, number);
+    CFRelease(number);
+  }
+  return looks;
+}
+
+static bool has_optical_sizes(CTFontRef font) {
+  CFArrayRef axes = CTFontCopyVariationAxes(font);
+  bool has = false;
+  for (CFIndex i = 0; axes && i < CFArrayGetCount(axes); i++) {
+    int axis = 0;
+    CFNumberRef number = CFDictionaryGetValue(CFArrayGetValueAtIndex(axes, i), kCTFontVariationAxisIdentifierKey);
+    if (number && CFNumberGetValue(number, kCFNumberIntType, &axis) && axis == 'opsz') has = true;
+  }
+  if (axes) CFRelease(axes);
+  return has;
+}
+
+// A new one, which keeps the font, in the size and the weight of another. Faces stay until the program ends, as there are
+// only as many as texts look different.
+Face *face_of(CTFontRef font, const Face *like) {
+  Face *face = calloc(1, sizeof(Face));
+  if (!face) return NULL;
+  *face = (Face){
+    .size = like->size, .points = like->points, .zoom = 1, .weight = like->weight, .is_italic = like->is_italic,
+    .has_no_kerning = like->has_no_kerning, .has_no_ligatures = like->has_no_ligatures
+  };
+  if (like->points > 0 && has_optical_sizes(font)) {
+    face->zoom = like->size / like->points;
+    font = CTFontCreateCopyWithAttributes(font, like->points, NULL, NULL);
+  } else {
+    CFRetain(font);
+  }
+  face->font = font;
+  face->plain = looks_of(font, 0, !like->has_no_kerning);
+  face->rightward = looks_of(font, 1, !like->has_no_kerning);
+  face->leftward = looks_of(font, 2, !like->has_no_kerning);
+  read_tables(face);
   return face;
 }
 
@@ -59,8 +95,22 @@ static CFArrayRef features_of(bool is_tabular, bool has_ligatures, uint32_t form
   return features;
 }
 
-// A font of a file in a weight and a size. `size` counts pixels of the screen.
-uint64_t lines_face(uint64_t file, uint32_t weight, bool is_italic, double size, bool is_tabular, bool has_ligatures, uint32_t forms) {
+CTFontRef without_ligatures(CTFontRef font) {
+  const void *key = kCTFontFeatureSettingsAttribute, *value = features_of(false, false, 0);
+  CFDictionaryRef looks = CFDictionaryCreate(NULL, &key, &value, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+  CTFontDescriptorRef wanted = CTFontDescriptorCreateWithAttributes(looks);
+  CTFontRef bare = CTFontCreateCopyWithAttributes(font, CTFontGetSize(font), NULL, wanted);
+  CFRelease(wanted);
+  CFRelease(looks);
+  CFRelease(value);
+  return bare;
+}
+
+// A font of a file in a weight and a size. `size` counts pixels of the screen, and `points` those of CSS.
+uint64_t lines_face(
+  uint64_t file, uint32_t weight, bool is_italic, double size, double points, bool is_tabular, bool has_ligatures, bool has_kerning,
+  uint32_t forms
+) {
   if (!file) return 0;
   const uint32_t tag = 'wght';
   CFNumberRef axis = CFNumberCreate(NULL, kCFNumberSInt32Type, &tag);
@@ -70,7 +120,12 @@ uint64_t lines_face(uint64_t file, uint32_t weight, bool is_italic, double size,
   CFDictionaryRef more = CFDictionaryCreate(NULL, &key, &value, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
   CTFontDescriptorRef whole = heavy ? CTFontDescriptorCreateCopyWithAttributes(heavy, more) : NULL;
   CTFontRef font = whole ? CTFontCreateWithFontDescriptor(whole, size, NULL) : NULL;
-  Face *face = font ? face_of(font, size, weight, is_italic) : NULL;
+  const Face like = {
+    .size = size, .points = points, .weight = weight, .is_italic = is_italic, .has_no_kerning = !has_kerning,
+    .has_no_ligatures = !has_ligatures
+  };
+  Face *face = font ? face_of(font, &like) : NULL;
+  if (face) face->makes_wide_space = is_tabular && !glyph_of(font, 0x3000);
   if (font) CFRelease(font);
   if (whole) CFRelease(whole);
   if (heavy) CFRelease(heavy);
@@ -80,12 +135,12 @@ uint64_t lines_face(uint64_t file, uint32_t weight, bool is_italic, double size,
   return (uint64_t)(uintptr_t)face;
 }
 
-static CGGlyph glyph_of(CTFontRef font, UniChar c) {
+CGGlyph glyph_of(CTFontRef font, UniChar c) {
   CGGlyph glyph = 0;
   CTFontGetGlyphsForCharacters(font, &c, &glyph, 1);
   return glyph;
 }
-static double width_of(CTFontRef font, CGGlyph glyph) {
+double width_of(CTFontRef font, CGGlyph glyph) {
   return CTFontGetAdvancesForGlyphs(font, kCTFontOrientationHorizontal, &glyph, NULL, 1);
 }
 
@@ -99,22 +154,26 @@ static bool is_classic(CTFontRef font) {
 
 // All in pixels of the screen, not rounded: how far the font goes up and down, the space between lines, the height of an x
 // and of capital letters, how far below the baseline an underline is and its thickness, the width of the sign for a
-// character that isn't there, and 1 for one of the three old fonts.
+// character that isn't there, 1 for one of the three old fonts, 65,536 times what is added behind every letter, and 1 if
+// no letter changes another one.
 void lines_sizes(uint64_t handle, double *out, size_t count) {
   Face *face = (Face *)(uintptr_t)handle;
-  if (!face || count < 9) return;
+  if (!face || count < 11) return;
   CTFontRef font = face->font;
   CGGlyph x = glyph_of(font, 'x');
   CGRect bounds = x ? CTFontGetBoundingRectsForGlyphs(font, kCTFontOrientationHorizontal, &x, NULL, 1) : CGRectZero;
-  out[0] = CTFontGetAscent(font);
-  out[1] = CTFontGetDescent(font);
-  out[2] = CTFontGetLeading(font);
-  out[3] = x ? CGRectGetMaxY(bounds) : CTFontGetXHeight(font);
-  out[4] = CTFontGetCapHeight(font);
-  out[5] = -CTFontGetUnderlinePosition(font);
-  out[6] = CTFontGetUnderlineThickness(font);
-  out[7] = width_of(font, 0);
+  double zoom = face->zoom;
+  out[0] = CTFontGetAscent(font) * zoom;
+  out[1] = CTFontGetDescent(font) * zoom;
+  out[2] = CTFontGetLeading(font) * zoom;
+  out[3] = (x ? CGRectGetMaxY(bounds) : CTFontGetXHeight(font)) * zoom;
+  out[4] = CTFontGetCapHeight(font) * zoom;
+  out[5] = -CTFontGetUnderlinePosition(font) * zoom;
+  out[6] = CTFontGetUnderlineThickness(font) * zoom;
+  out[7] = width_of(font, 0) * zoom;
   out[8] = is_classic(font);
+  out[9] = face->tracking;
+  out[10] = face->is_plain;
 }
 
 // The name by which the system knows the font. Gives its length, and only writes it when there is room.

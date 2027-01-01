@@ -155,8 +155,12 @@ export function layOut(program, paragraphs, scale = 2) {
 }
 
 function read(answer, p) {
-  const bytes = bytesOf(textOf(p));
-  const units = new Map(bytes.map((byte, i) => [byte, i]).reverse());
+  const text = textOf(p);
+  const units = new Map();
+  bytesOf(text).forEach((byte, i) => {
+    // The second half of a character has no place of its own.
+    if ((text.charCodeAt(i) & 0xfc00) !== 0xdc00) units.set(byte, i);
+  });
   const out = {
     height: 0,
     isCut: false,
