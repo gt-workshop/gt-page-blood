@@ -1,0 +1,479 @@
+/// `Iterator`: its functions, and the iterators that they make of others.
+namespace script.machine
+
+/// js: numbers
+@derive(Copy, Eq)
+pub enum IteratorFunction {
+    Concat
+    From
+    // What iterators inherit.
+    Drop
+    Filter
+    FlatMap
+    Map
+    Take
+    Every
+    Find
+    ForEach
+    Some
+    Reduce
+    ToList
+    Itself
+    Constructor
+    SetConstructor
+    Tag
+    SetTag
+}
+priv const ITERATOR_METHODS: [(str, u32, IteratorFunction); 12] = [
+    ("drop", 1, .Drop)
+    ("filter", 1, .Filter)
+    ("flatMap", 1, .FlatMap)
+    ("map", 1, .Map)
+    ("take", 1, .Take)
+    ("every", 1, .Every)
+    ("find", 1, .Find)
+    ("forEach", 1, .ForEach)
+    ("some", 1, .Some)
+    ("reduce", 1, .Reduce)
+    ("toArray", 0, .ToList)
+    ("Symbol.iterator", 0, .Itself)
+]
+/// An iterator that gives what another one has, or something made of it.
+pub struct Helper {
+    sort: HelperSort
+    source: Value
+    /// How it asks `source`
+    next: Value = .Undefined
+    /// What is called for each value
+    function: Value = .Undefined
+    /// What `flatMap` is in the middle of
+    inside: Value = .Undefined
+    /// How many values are left, or how many there were
+    count: f64 = 0.0
+    /// For `concat`, what is still to come: each thing and how to go through it
+    rest: Vec<Value> = []
+    is_running: bool = false
+    is_done: bool = false
+}
+/// js: numbers
+@derive(Copy, Eq)
+pub enum HelperSort { Drop, Filter, FlatMap, Map, Take, Wrapped, Concat }
+/// The functions of helpers. Those of other iterators in a wrapper, and of several in a row, are others.
+/// js: numbers
+@derive(Copy, Eq)
+pub enum HelperFunction { Next, Return, WrappedNext, WrappedReturn, ConcatNext, ConcatReturn }
+
+fn Machine.fill_iterator(mut m: Machine, o: Handle) -> () {
+    m.give(o, "concat", 0, .Iterator(.Concat))
+    m.give(o, "from", 1, .Iterator(.From))
+}
+fn Machine.fill_iterator_prototype(mut m: Machine, o: Handle) -> () {
+    for (name, length, does) in ITERATOR_METHODS { m.give(o, name, length, .Iterator(does)) }
+    m.give_both(o, NAMES, CONSTRUCTOR, 0, .Iterator(.Constructor), .Iterator(.SetConstructor))
+    m.give_both(o, SYMBOL_TO_STRING_TAG, SYMBOL_TO_STRING_TAG, 1, .Iterator(.Tag), .Iterator(.SetTag))
+}
+fn Machine.fill_helper_prototype(mut m: Machine, o: Handle) -> () {
+    let (next, back): (HelperFunction, HelperFunction) = match o.id {
+        HELPER_PROTOTYPE => (.Next, .Return)
+        WRAPPED_PROTOTYPE => (.WrappedNext, .WrappedReturn)
+        _ => (.ConcatNext, .ConcatReturn)
+    }
+    m.give(o, "next", 0, .Helper(next))
+    m.give(o, "return", 0, .Helper(back))
+    if o.id == HELPER_PROTOTYPE { m.give_tag(o, "Iterator Helper") }
+    if o.id == CONCAT_PROTOTYPE { m.give_tag(o, "Iterator Concat") }
+}
+
+fn Machine.do_iterator(mut m: Machine, does: IteratorFunction, args: Args) -> Value needs { World } fails { Thrown } {
+    let (this, first) = (m.this_of(args), m.argument(args, 0))
+    match does {
+        .Concat => m.iterator_concat(args)?
+        .From => m.iterator_from(first)?
+        .Drop | .Filter | .FlatMap | .Map | .Take => m.iterator_helper(does, this, first)?
+        .Every | .Find | .ForEach | .Some => m.iterator_each(does, this, first)?
+        .Reduce => m.iterator_reduce(this, args)?
+        .ToList => {
+            if !(this is .Object) { fail m.type_error("not an object") }
+            let next = m.get_of(this, NEXT)?
+            let list = m.new_list([])
+            while m.ask_iterator(this, next)? is .Some(item) {
+                m.spend(1)?
+                m.room_for(list, 1)?
+                m.push(list, item)
+            }
+            .Object(list)
+        }
+        .Itself => this
+        .Constructor => m.known(ITERATOR)
+        .SetConstructor => {
+            if !(first is .Object) { fail m.type_error("not an object") }
+            let .Object(o) = this else { return .Undefined }
+            m.must_define(o, CONSTRUCTOR, data_property(first, HIDDEN))?
+            .Undefined
+        }
+        .Tag => .Text(m.text_of("Iterator"))
+        .SetTag => {
+            let .Object(o) = this else { fail m.type_error("not an object") }
+            if o.id == ITERATOR_PROTOTYPE { fail m.type_error("Cannot assign to read only property") }
+            if m.own(o, SYMBOL_TO_STRING_TAG)? is .Some {
+                m.put(o, SYMBOL_TO_STRING_TAG, first)?
+            } else { m.create(o, SYMBOL_TO_STRING_TAG, first)? }
+            .Undefined
+        }
+    }
+}
+/// `new Iterator()`, which only a class that extends it can call.
+fn Machine.construct_iterator(mut m: Machine, args: Args) -> Value needs { World } fails { Thrown } {
+    let .Object(target) = args.target else { fail m.type_error("constructor requires 'new'") }
+    if target.id == ITERATOR { fail m.type_error("abstract class not constructable") }
+    .Object(m.new_from(args.target, .Plain, ITERATOR_PROTOTYPE)?)
+}
+
+// Functions that go through all values.
+
+/// Asks an iterator for its next value with a function of its own, or nothing at the end.
+fn Machine.ask_iterator(
+    mut m: Machine, iterator: Value, method: Value
+) -> Option<Value> needs { World } fails { Thrown } {
+    if iterator is .Object(o) {
+        let kind = m.kind_of(o)
+        if kind == .Generator && m.is_same(method, m.known(GENERATOR_NEXT)) { return m.ask_for_value(o)? }
+        if kind == .Steps && m.is_library_next(o, method) { return m.next_of_steps(o)? }
+    }
+    let answer = m.call(method, iterator, [])?
+    let .Object(result) = answer else { fail m.type_error("iterator must return an object") }
+    let done = m.get(result, DONE)?
+    if m.is_true(done) { return .None }
+    .Some(m.get(result, VALUE)?)
+}
+/// Ends an iterator because of an error, which stays the error.
+fn Machine.give_up_iterator(mut m: Machine, iterator: Value) -> Thrown needs { World } {
+    let error = m.keep(m.thrown)
+    if !m.is_stopped { m.close_iterator(iterator) catch { Thrown { .. } => m.thrown = error } }
+    m.thrown = error
+    Thrown {}
+}
+
+priv fn Machine.iterator_each(
+    mut m: Machine, does: IteratorFunction, this: Value, f: Value
+) -> Value needs { World } fails { Thrown } {
+    if !(this is .Object) { fail m.type_error("not an object") }
+    if !m.is_callable(f) {
+        let _ = m.type_error("not a function")
+        fail m.give_up_iterator(this)
+    }
+    let next = m.get_of(this, NEXT)?
+    let i: f64 = 0.0
+    while m.ask_iterator(this, next)? is .Some(item) {
+        m.spend(1)?
+        let answer = m.call(f, .Undefined, [item, .Number(i)]) catch { Thrown { .. } => fail m.give_up_iterator(this) }
+        i += 1.0
+        if does == .ForEach || m.is_true(answer) == (does == .Every) { continue }
+        m.close_iterator(this)?
+        return if does == .Find { item } else { .Bool(does == .Some) }
+    }
+    match does { .Every => .Bool(true), .Some => .Bool(false), _ => .Undefined }
+}
+priv fn Machine.iterator_reduce(mut m: Machine, this: Value, args: Args) -> Value needs { World } fails { Thrown } {
+    if !(this is .Object) { fail m.type_error("not an object") }
+    let f = m.argument(args, 0)
+    if !m.is_callable(f) {
+        let _ = m.type_error("not a function")
+        fail m.give_up_iterator(this)
+    }
+    let next = m.get_of(this, NEXT) catch { Thrown { .. } => fail m.give_up_iterator(this) }
+    let value = m.argument(args, 1)
+    let i: f64 = 0.0
+    if args.count < 2 {
+        let .Some(first) = m.ask_iterator(this, next)? else {
+            let _ = m.type_error("empty iterator")
+            fail m.give_up_iterator(this)
+        }
+        value = first
+        i = 1.0
+    }
+    while m.ask_iterator(this, next)? is .Some(item) {
+        m.spend(1)?
+        value = m.call(f, .Undefined, [value, item, .Number(i)]) catch { Thrown { .. } => fail m.give_up_iterator(this) }
+        i += 1.0
+    }
+    value
+}
+
+// Iterators made of others.
+
+priv fn Machine.new_helper(mut m: Machine, move helper: Helper) -> Value {
+    let proto = m.known(match helper.sort {
+        .Wrapped => WRAPPED_PROTOTYPE
+        .Concat => CONCAT_PROTOTYPE
+        _ => HELPER_PROTOTYPE
+    })
+    let o = m.new_object(.Helper, proto)
+    m.blocks += 1
+    if m.free_helpers.try_pop() is .Some(at) {
+        m.helpers[at.to_u64()] = move helper
+        m.objects[o.id.to_u64()].at = at
+    } else {
+        m.helpers.push(move helper)
+        m.objects[o.id.to_u64()].at = (m.helpers.len() - 1).to_u32()
+    }
+    .Object(o)
+}
+priv fn Machine.iterator_helper(
+    mut m: Machine, does: IteratorFunction, this: Value, first: Value
+) -> Value needs { World } fails { Thrown } {
+    if !(this is .Object) { fail m.type_error("not an object") }
+    let sort: HelperSort = match does {
+        .Drop => .Drop, .Filter => .Filter, .FlatMap => .FlatMap, .Map => .Map, _ => .Take
+    }
+    let count: f64 = 0.0
+    if sort is .Drop | .Take {
+        count = m.to_limit(first) catch { Thrown { .. } => fail m.give_up_iterator(this) }
+    } else if !m.is_callable(first) {
+        let _ = m.type_error("not a function")
+        fail m.give_up_iterator(this)
+    }
+    let next = m.get_of(this, NEXT) catch { Thrown { .. } => fail m.give_up_iterator(this) }
+    m.new_helper(Helper { sort, source: this, next, function: if sort is .Drop | .Take { .Undefined } else { first }, count })
+}
+/// How many values `drop` and `take` mean.
+priv fn Machine.to_limit(mut m: Machine, v: Value) -> f64 needs { World } fails { Thrown } {
+    let n = m.to_number(v)?
+    if n.is_nan() || n.trunc() < 0.0 { fail m.range_error("must be positive") }
+    if n.is_infinite() { MAX_LENGTH } else { n.trunc() }
+}
+priv fn Machine.iterator_from(mut m: Machine, v: Value) -> Value needs { World } fails { Thrown } {
+    if !(v is .Object | .Text) { fail m.type_error("Iterator.from called on non-object") }
+    let method = m.get_of(v, SYMBOL_ITERATOR)?
+    let iterator = if is_nothing(method) { v } else { m.start_iterator(v, method)? }
+    let next = m.get_of(iterator, NEXT)?
+    if m.has_in_chain(iterator, m.known(ITERATOR))? { return iterator }
+    m.new_helper(Helper { sort: .Wrapped, source: iterator, next })
+}
+/// What goes through `v`, which `method` makes.
+fn Machine.start_iterator(mut m: Machine, v: Value, method: Value) -> Value needs { World } fails { Thrown } {
+    let iterator = m.call(method, v, [])?
+    if !(iterator is .Object) { fail m.type_error("not an object") }
+    iterator
+}
+priv fn Machine.iterator_concat(mut m: Machine, args: Args) -> Value needs { World } fails { Thrown } {
+    let rest: Vec<Value> = []
+    for i in 0..args.count {
+        let v = m.argument(args, i)
+        if !(v is .Object) { fail m.type_error("not an object") }
+        let method = m.get_of(v, SYMBOL_ITERATOR)?
+        if !m.is_callable(method) { fail m.type_error("not a function") }
+        rest.push(v)
+        rest.push(method)
+    }
+    m.new_helper(Helper { sort: .Concat, source: .Undefined, rest })
+}
+
+/// What a helper gives when somebody asks it.
+@derive(Copy)
+priv struct Given { value: Value = .Undefined, is_end: bool = false }
+
+fn Machine.do_helper(mut m: Machine, does: HelperFunction, args: Args) -> Value needs { World } fails { Thrown } {
+    let o = m.helper_of(m.this_of(args), does)?
+    let at = m.objects[o.id.to_u64()].at.to_u64()
+    let given = match does {
+        .Next => m.ask_helper(at, .Next)?
+        .Return => m.ask_helper(at, .Return)?
+        .WrappedNext => m.ask_source(at, m.helpers[at].next)?
+        .WrappedReturn => {
+            let (source, method) = (m.helpers[at].source, m.get_of(m.helpers[at].source, RETURN)?)
+            if !is_nothing(method) {
+                let answer = m.call(method, source, [])?
+                if !(answer is .Object) { fail m.type_error("iterator must return an object") }
+                return answer
+            }
+            Given { is_end: true }
+        }
+        .ConcatNext => m.ask_concat(at)?
+        .ConcatReturn => Given { value: m.end_concat(at)? }
+    }
+    if does == .ConcatReturn { return given.value }
+    .Object(m.new_result(given.value, given.is_end))
+}
+priv fn Machine.helper_of(mut m: Machine, v: Value, does: HelperFunction) -> Handle fails { Thrown } {
+    let name = match does {
+        .Next | .Return => "Iterator Helper"
+        .WrappedNext | .WrappedReturn => "Iterator Wrap"
+        .ConcatNext | .ConcatReturn => "Iterator Concat"
+    }
+    if v is .Object(o) && m.kind_of(o) == .Helper {
+        let sort = m.helpers[m.objects[o.id.to_u64()].at.to_u64()].sort
+        let is_right = match does {
+            .Next | .Return => !(sort is .Wrapped | .Concat)
+            .WrappedNext | .WrappedReturn => sort == .Wrapped
+            .ConcatNext | .ConcatReturn => sort == .Concat
+        }
+        if is_right { return o }
+    }
+    fail m.type_error("$name object expected")
+}
+priv fn Machine.ask_source(mut m: Machine, at: u64, method: Value) -> Given needs { World } fails { Thrown } {
+    let found = m.ask_iterator(m.helpers[at].source, method)?
+    Given { value: found ?? .Undefined, is_end: found is .None }
+}
+
+/// Asks a helper for its next value, or tells it that nobody needs more.
+priv fn Machine.ask_helper(mut m: Machine, at: u64, asked: Asked) -> Given needs { World } fails { Thrown } {
+    if m.helpers[at].is_running { fail m.type_error("cannot invoke a running iterator") }
+    if m.helpers[at].is_done { return Given { is_end: true } }
+    m.helpers[at].is_running = true
+    let given = m.step_helper(at, asked) catch { Thrown { .. } => {
+        m.helpers[at].is_running = false
+        m.helpers[at].is_done = asked == .Return
+        fail Thrown {}
+    } }
+    m.helpers[at].is_running = false
+    m.helpers[at].is_done = asked == .Return || given.is_end
+    given
+}
+priv fn Machine.step_helper(mut m: Machine, at: u64, asked: Asked) -> Given needs { World } fails { Thrown } {
+    let (sort, source) = (m.helpers[at].sort, m.helpers[at].source)
+    if sort == .FlatMap { return m.step_flat_map(at, asked)? }
+    if sort == .Take && m.helpers[at].count <= 0.0 {
+        m.close_iterator(source)?
+        return Given { is_end: true }
+    }
+    let method = m.helper_method(at, asked)?
+    if sort == .Take { m.helpers[at].count -= 1.0 }
+    if sort == .Drop {
+        while m.helpers[at].count > 0.0 {
+            m.spend(1)?
+            m.helpers[at].count -= 1.0
+            if m.ask_iterator(source, method)? is .None || asked == .Return { return Given { is_end: true } }
+        }
+    }
+    loop {
+        let given = m.ask_source(at, method)?
+        if given.is_end || asked == .Return || sort is .Take | .Drop { return given }
+        let answer = m.call_for_helper(at, given.value)?
+        if sort == .Map { return Given { value: answer } }
+        if m.is_true(answer) { return given }
+        m.spend(1)?
+    }
+}
+/// How a helper asks what it gets its values from.
+priv fn Machine.helper_method(mut m: Machine, at: u64, asked: Asked) -> Value needs { World } fails { Thrown } {
+    if asked == .Next { return m.helpers[at].next }
+    let source = m.helpers[at].source
+    m.get_of(source, RETURN) catch { Thrown { .. } => fail m.give_up_iterator(source) }
+}
+/// Calls the function of a helper for a value.
+priv fn Machine.call_for_helper(mut m: Machine, at: u64, item: Value) -> Value needs { World } fails { Thrown } {
+    let count = m.helpers[at].count
+    m.helpers[at].count += 1.0
+    m.call(m.helpers[at].function, .Undefined, [item, .Number(count)]) catch {
+        Thrown { .. } => fail m.give_up_iterator(m.helpers[at].source)
+    }
+}
+priv fn Machine.step_flat_map(mut m: Machine, at: u64, asked: Asked) -> Given needs { World } fails { Thrown } {
+    loop {
+        m.spend(1)?
+        if m.helpers[at].inside is .Undefined {
+            let method = m.helper_method(at, asked)?
+            let given = m.ask_source(at, method)?
+            if given.is_end || asked == .Return { return given }
+            let inside = m.call_for_helper(at, given.value)?
+            m.helpers[at].inside = m.open_inside(inside) catch {
+                Thrown { .. } => fail m.give_up_iterator(m.helpers[at].source)
+            }
+        }
+        let inside = m.helpers[at].inside
+        let given = m.ask_inside(inside, asked) catch {
+            Thrown { .. } => {
+                // This error gives way to one of the iterator inside when that ends.
+                let error = m.keep(m.thrown)
+                m.helpers[at].inside = .Undefined
+                if !m.is_stopped {
+                    let is_kept = true
+                    m.close_iterator(inside) catch { Thrown { .. } => is_kept = false }
+                    if is_kept { m.thrown = error }
+                }
+                fail m.give_up_iterator(m.helpers[at].source)
+            }
+        }
+        if !given.is_end { return given }
+        m.helpers[at].inside = .Undefined
+        m.close_iterator(inside) catch { Thrown { .. } => if m.is_stopped { fail Thrown {} } }
+    }
+}
+/// The iterator for what the function of `flatMap` answered.
+priv fn Machine.open_inside(mut m: Machine, v: Value) -> Value needs { World } fails { Thrown } {
+    if !(v is .Object) { fail m.type_error("not an object") }
+    let method = m.get_of(v, SYMBOL_ITERATOR)?
+    if is_nothing(method) { v } else { m.start_iterator(v, method)? }
+}
+priv fn Machine.ask_inside(mut m: Machine, inside: Value, asked: Asked) -> Given needs { World } fails { Thrown } {
+    let method = m.get_of(inside, if asked == .Next { NEXT } else { RETURN })?
+    if asked == .Return && is_nothing(method) { return Given { is_end: true } }
+    let found = m.ask_iterator(inside, method)?
+    Given { value: found ?? .Undefined, is_end: found is .None }
+}
+
+priv fn Machine.ask_concat(mut m: Machine, at: u64) -> Given needs { World } fails { Thrown } {
+    if m.helpers[at].is_running { fail m.type_error("already running") }
+    m.helpers[at].is_running = true
+    let given = m.step_concat(at) catch { Thrown { .. } => {
+        m.helpers[at].is_running = false
+        fail Thrown {}
+    } }
+    m.helpers[at].is_running = false
+    given
+}
+/// Gives the next value of what comes first. `count` is the place of that in `rest`.
+priv fn Machine.step_concat(mut m: Machine, at: u64) -> Given needs { World } fails { Thrown } {
+    loop {
+        let i = place(m.helpers[at].count)
+        if i >= m.helpers[at].rest.len() { return Given { is_end: true } }
+        if m.helpers[at].source is .Undefined {
+            m.helpers[at].source = m.start_iterator(m.helpers[at].rest[i], m.helpers[at].rest[i + 1])?
+        }
+        if m.helpers[at].next is .Undefined { m.helpers[at].next = m.get_of(m.helpers[at].source, NEXT)? }
+        let given = m.ask_source(at, m.helpers[at].next)?
+        if !given.is_end { return given }
+        m.helpers[at].source = .Undefined
+        m.helpers[at].next = .Undefined
+        m.helpers[at].count += 2.0
+    }
+}
+priv fn Machine.end_concat(mut m: Machine, at: u64) -> Value needs { World } fails { Thrown } {
+    if m.helpers[at].is_running { fail m.type_error("already running") }
+    let source = m.helpers[at].source
+    let answer: Value = .Undefined
+    let is_done = true
+    if !(source is .Undefined) {
+        let method = m.get_of(source, RETURN)?
+        m.helpers[at].is_running = true
+        answer = m.call(method, source, []) catch { Thrown { .. } => {
+            is_done = false
+            Value.Undefined
+        } }
+        m.helpers[at].is_running = false
+    }
+    m.helpers[at].source = .Undefined
+    m.helpers[at].next = .Undefined
+    m.helpers[at].rest = []
+    if !is_done { fail Thrown {} }
+    answer
+}
+
+// Generators.
+
+fn Machine.fill_generator_prototype(mut m: Machine, o: Handle) -> () {
+    if o.id == GENERATOR_PROTOTYPE {
+        m.give_known(o, GENERATOR_NEXT)
+        m.give(o, "return", 1, .Generator(.Return))
+        m.give(o, "throw", 1, .Generator(.Throw))
+        m.add(o, CONSTRUCTOR, m.known(GENERATOR_FUNCTION_PROTOTYPE), CONFIGURABLE)
+        return m.give_tag(o, "Generator")
+    }
+    m.give(o, "next", 1, .AsyncGenerator(.Next))
+    m.give(o, "return", 1, .AsyncGenerator(.Return))
+    m.give(o, "throw", 1, .AsyncGenerator(.Throw))
+    m.add(o, CONSTRUCTOR, m.known(ASYNC_GENERATOR_FUNCTION_PROTOTYPE), CONFIGURABLE)
+    m.give_tag(o, "AsyncGenerator")
+}

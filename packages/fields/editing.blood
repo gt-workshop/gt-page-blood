@@ -1,0 +1,196 @@
+/// Writes and deletes.
+namespace fields
+
+/// What was deleted last with a key that takes more than a character, for the key that puts it in again. All texts of a
+/// window share it.
+pub struct Killed {
+    pub text: str = ""
+    /// Whether the last key did that, so that the next one adds to it.
+    pub goes_on: bool = false
+}
+
+/// Does what a key is for. `killed` is shared by all texts of the window.
+pub fn Field.press_key(mut f: Field, system: typing.System, key: str, held: view.Held, mut killed: Killed) -> Done needs { lines.Measure } {
+    if typing.action_of(system, key, held) is .Some(action) {
+        return match action {
+            .Undo => f.undo()
+            .Redo => f.redo()
+            .SelectAll => {
+                let _ = f.select_all()
+                Done { is_used: true, has_selected: !f.text.is_empty() }
+            }
+            // The clipboard belongs to the window.
+            .Cut | .Copy | .Paste => .{}
+        }
+    }
+    let commands = typing.commands_of(system, key, held)
+    let went_on = killed.goes_on
+    killed.goes_on = commands.any({ c => c is .Delete { by, .. } && !(by is .Character) })
+    let done = Done { is_used: !commands.is_empty() }
+    for command in commands {
+        match command {
+            .Move { way, by, extends } => {
+                if f.rules.is_fixed && by is .DocumentEnd && !extends { let _ = f.scroll(if way.is_back() { .ToStart } else { .ToEnd }) } else if (
+                    f.moved(f.ends, way, by, extends) is .Some(ends)
+                ) { done.has_selected = f.go(ends, if by is .Page && !extends { .Middle } else { .Center }) }
+            }
+            .Delete { way, by } => done.has_changed = f.erase(way, by, went_on, mut killed)
+            .Transpose => done.has_changed = f.transpose()
+            .Yank => done.has_changed = f.write(killed.text)
+            .Scroll(scroll) => done.scroll = f.scrolled_out(scroll)
+        }
+    }
+    if key != "Enter" || !f.rules.is_long || held.meta { return done }
+    // Without room for it, what is selected stays, other than with a letter.
+    let has_room = !f.fitting("\n", f.ends.from(), f.ends.to()).is_empty()
+    if !has_room && !f.rules.is_fixed { f.reveal(.Nearest) }
+    Done { is_used: true, has_changed: has_room && f.write("\n") }
+}
+/// Selects what a key has moved to. Gives whether that is anything.
+fn Field.go(mut f: Field, ends: Ends, how: Reveal) -> bool {
+    let b = f.ends
+    f.ends = ends
+    f.history.close()
+    let has_moved = ends.anchor != b.anchor || ends.head != b.head || ends.is_directed != b.is_directed
+    // Where there is nothing more to go to, Chrome doesn't scroll to the cursor either.
+    if has_moved || ends.side != b.side { f.reveal(how) }
+    has_moved && ends.is_range()
+}
+/// Scrolls for a key, and gives what something around the field should do instead when there is nothing more to see.
+priv fn Field.scrolled_out(mut f: Field, s: typing.Scroll) -> Option<typing.Scroll> {
+    if f.scroll(s) { return .None }
+    // The keys for the start and the end move the cursor then.
+    if s is .ToStart | .ToEnd {
+        if f.moved(f.ends, if s is .ToStart { .Backward } else { .Forward }, .LineEnd, false) is .Some(ends) { let _ = f.go(ends, .Center) }
+        return .None
+    }
+    .Some(s)
+}
+
+/// Writes what somebody types at the cursor, in place of what is selected. Gives whether that has changed anything.
+pub fn Field.write(mut f: Field, text: str) -> bool needs { lines.Measure } {
+    if f.rules.is_fixed { return false }
+    f.marked = .None
+    let (from, to) = (f.ends.from(), f.ends.to())
+    let own = f.fitting(text, from, to)
+    let has_changed = !own.is_empty() || from != to
+    if has_changed {
+        f.change(from, to, own, true)
+        f.history.typing = .Text
+    }
+    // Chrome doesn't scroll back to where it was before for another line in the middle of the text.
+    if own == "\n" && f.ends.head < f.text.len() { f.reveal(.Nearest) } else { f.settle(true) }
+    has_changed
+}
+
+/// As much of a text as the field takes: in one line, and not longer than it may be.
+fn Field.fitting(f: Field, text: str, from: u64, to: u64) -> str {
+    let own = text.replace("\r\n", "\n").replace("\r", "\n")
+    if !f.rules.is_long {
+        let end = own.len()
+        while end > 0 && chars.before(own, end) == '\n' { end -= 1 }
+        let line = own[0..end].clone()
+        own = line.replace("\n", " ")
+    }
+    let .Some(most) = f.rules.most else { return own }
+    let has = chars.units(f.text) - chars.units(f.text[from..to])
+    let free = if most > has { most - has } else { 0 }
+    if chars.units(own) <= free { return own }
+    let end: u64 = 0
+    let count: u64 = 0
+    while end < own.len() {
+        let c = chars.at(own, end)
+        count += if c >= 0x10000 { 2 } else { 1 }
+        if count > free { break }
+        end += chars.width(c)
+    }
+    own[0..end].clone()
+}
+
+/// Puts in what was copied. It is a step of its own, as in Chrome even if there is no room for any of it. Words that the mouse
+/// had selected get spaces around them.
+pub fn Field.paste(mut f: Field, text: str, are_words: bool) -> bool needs { lines.Measure } {
+    if f.rules.is_fixed || text.is_empty() && !f.ends.is_range() { return false }
+    let (from, to) = (f.ends.from(), f.ends.to())
+    let own = f.fitting(text, from, to)
+    if are_words && !own.is_empty() { own = spaced(own, chars.before(f.text, from), chars.at(f.text, to)) }
+    f.change(from, to, own, false)
+    f.history.close()
+    f.settle(true)
+    true
+}
+/// Takes out what is selected, once it is on the clipboard.
+pub fn Field.cut(mut f: Field) -> bool needs { lines.Measure } {
+    if f.rules.is_fixed || !f.ends.is_range() { return false }
+    f.widen()
+    f.change(f.ends.from(), f.ends.to(), "", false)
+    f.history.close()
+    f.settle(false)
+    true
+}
+
+/// Deletes what is selected, or else what is between the cursor and the place where a move would lead.
+priv fn Field.erase(mut f: Field, way: typing.Way, by: typing.Unit, adds: bool, mut killed: Killed) -> bool needs { lines.Measure } {
+    if f.rules.is_fixed { return false }
+    let is_character = by is .Character
+    let is_range = f.ends.is_range()
+    f.widen()
+    let (from, to) = if is_range { (f.ends.from(), f.ends.to()) } else { f.erased(way, by) }
+    if from == to {
+        f.settle(true)
+        return false
+    }
+    if !is_character {
+        let text = f.text[from..to].clone()
+        killed.text = if !adds { text } else if way.is_back() { "$text${killed.text}" } else { "${killed.text}$text" }
+    }
+    let is_back = is_range || way.is_back()
+    let joins = is_character && !is_range && (if is_back { f.history.typing is .Back } else { !(f.history.typing is .Over) })
+    let caret = f.ends.head
+    f.change(from, to, "", joins)
+    f.note_erased(is_range, is_back, joins, caret, from, to)
+    f.history.typing = if is_range && !is_character { .Over } else if is_back { .Back } else { .Text }
+    // Chrome doesn't scroll to what was selected and is deleted by a word or a line, as it doesn't for what is cut.
+    f.settle(!is_range || is_character)
+    true
+}
+/// Makes the step select what was deleted when it is undone, as on a Mac.
+priv fn Field.note_erased(mut f: Field, is_range: bool, is_back: bool, joined: bool, caret: u64, from: u64, to: u64) {
+    let .Some(s) = f.history.done.try_pop() else { return }
+    if !joined { s.began_back = is_back }
+    if !is_range && (s.began_back || !is_back) {
+        let b = s.before
+        let goes_on = b.is_range() && b.from() == caret
+        let size = to - from
+        let (anchor, head) = if is_back { (if goes_on { b.to() } else { to }, from) } else { (from, if goes_on { b.to() + size } else { to }) }
+        s.before = Ends { anchor, head, is_directed: b.is_directed }
+    }
+    f.history.done.push(s)
+}
+/// What is deleted from the cursor on.
+priv fn Field.erased(f: Field, way: typing.Way, by: typing.Unit) -> (u64, u64) {
+    let at = f.ends.head
+    if by is .Character && way.is_back() {
+        return if at == 0 { (0, 0) } else { (at - typing.erased_size(f.text[0..at]), at) }
+    }
+    let e = f.moved(f.ends, way, by, true) ?? f.ends
+    // Where there is nothing to delete of its kind, at least a character is, which can be the end of the paragraph.
+    if !e.is_range() && !(by is .Character) { return f.erased(way, .Character) }
+    (e.from(), e.to())
+}
+
+/// Swaps the characters on both sides of the cursor, or the last two of a paragraph.
+priv fn Field.transpose(mut f: Field) -> bool needs { lines.Measure } {
+    if f.rules.is_fixed || f.ends.is_range() { return false }
+    let at = f.ends.head
+    let to = if f.paragraph_end(at) == at { at } else { (f.shown.right(.{ at }) ?? return false).at }
+    let middle = (f.shown.left(.{ at: to }) ?? return false).at
+    let from = (f.shown.left(.{ at: middle }) ?? return false).at
+    let pair = f.text[from..to].clone()
+    if chars.before(pair, middle - from) == '\n' || chars.units(pair) != 2 { return false }
+    let _ = f.select(from, to)
+    f.change(from, to, f.fitting("${pair[middle - from..pair.len()]}${pair[0..middle - from]}", from, to), false)
+    f.history.close()
+    f.settle(true)
+    true
+}

@@ -1,0 +1,137 @@
+/// Defining and deleting properties.
+namespace script.machine
+
+
+/// Gives an object a property as `Object.defineProperty` does. Answers whether that is allowed.
+pub fn Machine.define(mut m: Machine, o: Handle, key: u32, p: Property) -> bool needs { World } fails { Thrown } {
+    match m.kind_of(o) {
+        .Proxy => return m.proxy_define(o, key, p)?
+        .Typed if is_element(key) || m.is_odd_number(key) => return m.define_typed(o, key, p)?
+        .List if key == LENGTH => return m.define_length(o, p)?
+        _ => {}
+    }
+    m.define_plain(o, key, p)
+}
+/// The same, where a refusal is an error.
+pub fn Machine.must_define(mut m: Machine, o: Handle, key: u32, p: Property) -> () needs { World } fails { Thrown } {
+    if m.define(o, key, p)? { return }
+    if m.ends_search(o, key) { fail m.type_error(m.typed_refusal(o, key)) }
+    fail if m.own(o, key)? is .None { m.type_error("object is not extensible") }
+        else { m.type_error("property is not configurable") }
+}
+/// A property as an assignment makes it, which has to work.
+pub fn Machine.create(mut m: Machine, o: Handle, key: u32, value: Value) -> () needs { World } fails { Thrown } {
+    m.must_define(o, key, data_property(value, OPEN))?
+}
+pub fn Machine.define_plain(mut m: Machine, o: Handle, key: u32, p: Property) -> bool {
+    let locks = m.objects[o.id.to_u64()].locks
+    let .Some(there) = m.own_plain(o, key) else {
+        if locks & CLOSED != 0 { return false }
+        if m.kind_of(o) == .List && locks & FIXED_LENGTH != 0 && m.index_of_key(key) >= m.list_length(o).to_f64() {
+            return false
+        }
+        m.place(o, key, p, p.flags & p.said)
+        return true
+    }
+    if !allows(m, there, p) { return false }
+    let flags = there.flags & (OPEN - (p.said & OPEN)) | p.flags & p.said & OPEN
+    let is_accessor = p.said & (SAYS_GET | SAYS_SET) != 0
+    let merged = Property { flags, said: p.said | there.said }
+    if is_accessor || there.flags & ACCESSOR != 0 && p.said & (SAYS_VALUE | WRITABLE) == 0 {
+        merged.get = if p.said & SAYS_GET != 0 { p.get } else { there.get }
+        merged.set = if p.said & SAYS_SET != 0 { p.set } else { there.set }
+        merged.said = SAYS_GET | SAYS_SET
+        flags = flags & (ENUMERABLE | CONFIGURABLE)
+    } else {
+        merged.value = if p.said & SAYS_VALUE != 0 { p.value } else { there.value }
+        merged.said = SAYS_VALUE
+        if there.flags & ACCESSOR != 0 && p.said & WRITABLE == 0 { flags = flags & (ENUMERABLE | CONFIGURABLE) }
+    }
+    m.place(o, key, merged, flags)
+    true
+}
+/// Puts a property where it belongs, whatever was there.
+fn Machine.place(mut m: Machine, o: Handle, key: u32, p: Property, flags: u32) -> () {
+    if p.said & (SAYS_GET | SAYS_SET) != 0 {
+        let pair = m.new_pair(p.get, p.set)
+        m.add(o, key, pair, flags & (ENUMERABLE | CONFIGURABLE) | ACCESSOR)
+    } else { m.add(o, key, p.value, flags & OPEN) }
+}
+/// Whether a property can become what somebody says about it.
+pub fn allows(m: Machine, there: Property, p: Property) -> bool {
+    if there.flags & CONFIGURABLE != 0 { return true }
+    if p.said & p.flags & CONFIGURABLE != 0 { return false }
+    if p.said & ENUMERABLE != 0 && (p.flags ^ there.flags) & ENUMERABLE != 0 { return false }
+    let is_accessor = there.flags & ACCESSOR != 0
+    if p.said & (SAYS_VALUE | WRITABLE) != 0 && is_accessor { return false }
+    if p.said & (SAYS_GET | SAYS_SET) != 0 {
+        if !is_accessor { return false }
+        return (p.said & SAYS_GET == 0 || m.is_same(p.get, there.get))
+            && (p.said & SAYS_SET == 0 || m.is_same(p.set, there.set))
+    }
+    if is_accessor || there.flags & WRITABLE != 0 { return true }
+    p.said & p.flags & WRITABLE == 0 && (p.said & SAYS_VALUE == 0 || m.is_identical(p.value, there.value))
+}
+priv fn Machine.define_length(mut m: Machine, o: Handle, p: Property) -> bool needs { World } fails { Thrown } {
+    let id = o.id.to_u64()
+    let length = if p.said & SAYS_VALUE != 0 { m.length_from(p.value)? } else { m.list_length(o).to_f64() }
+    if p.said & (SAYS_GET | SAYS_SET) != 0 || p.said & p.flags & (ENUMERABLE | CONFIGURABLE) != 0 { return false }
+    if m.objects[id].locks & FIXED_LENGTH != 0 {
+        return length == m.list_length(o).to_f64() && p.said & p.flags & WRITABLE == 0
+    }
+    let is_done = m.set_length(o, length)
+    if p.said & WRITABLE != 0 && p.flags & WRITABLE == 0 { m.objects[id].locks |= FIXED_LENGTH }
+    is_done
+}
+
+// Deleting.
+
+/// Deletes a property. Answers whether the object doesn't have it any more.
+pub fn Machine.remove(mut m: Machine, o: Handle, key: u32) -> bool needs { World } fails { Thrown } {
+    if m.kind_of(o) == .Proxy { m.proxy_delete(o, key)? } else { m.remove_plain(o, key) }
+}
+pub fn Machine.remove_plain(mut m: Machine, o: Handle, key: u32) -> bool {
+    let id = o.id.to_u64()
+    if !is_missing(m.special(o, key)) {
+        if !(m.objects[id].kind is .List | .Arguments) || key == LENGTH { return false }
+        if m.objects[id].locks & (SEALED_ITEMS | FROZEN_ITEMS) != 0 { return false }
+        let i = key.to_u64()
+        if i + 1 < m.objects[id].items.len() { m.scatter(o, i + 1) }
+        m.objects[id].items.truncate(i)
+        m.objects[id].at += 1
+        return true
+    }
+    let slot = m.slot_of(o, key)
+    if slot == NOWHERE { return true }
+    if m.slot_flags(o, slot) & CONFIGURABLE == 0 { return false }
+    m.changed(o)
+    let shape = m.own_shape(o)
+    m.objects[id].slots[slot.to_u64()] = .Undefined
+    let is_sparse = m.shapes[shape.to_u64()].drop(slot)
+    if is_sparse { m.tidy_slots(o) }
+    true
+}
+/// Forgets the property in a slot. Answers whether too many slots are empty by now.
+priv fn Shape.drop(mut s: Shape, slot: u32) -> bool {
+    let key = s.keys[slot.to_u64()]
+    if !s.places.is_none() { s.places.remove(key.to_u64()) }
+    s.keys[slot.to_u64()] = NOWHERE
+    s.flags[slot.to_u64()] = 0
+    s.empty += 1
+    s.empty > 16 && s.empty.to_u64() * 2 > s.keys.len()
+}
+/// Closes the gaps between the slots of an object.
+priv fn Machine.tidy_slots(mut m: Machine, o: Handle) -> () {
+    let id = o.id.to_u64()
+    let old = m.objects[id].shape.to_u64()
+    let to = Shape { proto: m.shapes[old].proto, is_own: true }
+    let slots: Vec<Value> = []
+    for i in 0..m.shapes[old].keys.len() {
+        if m.shapes[old].keys[i] == NOWHERE { continue }
+        to.keys.push(m.shapes[old].keys[i])
+        to.flags.push(m.shapes[old].flags[i])
+        slots.push(m.objects[id].slots[i])
+    }
+    m.objects[id].shape = m.add_shape(move to)
+    m.objects[id].slots = move slots
+}

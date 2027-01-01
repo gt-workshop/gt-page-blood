@@ -1,10 +1,7 @@
 // What ChatGPT gets to see of random documents, and what random drafts do to them, beside the original.
 import { test } from 'node:test';
 import { Chance, seed } from '../../../../doc/test/random.mjs';
-import {
-  gradedDocument,
-  prose,
-} from '../../../../grading/test/documents.mjs';
+import { gradedDocument, prose } from '../../../../grading/test/documents.mjs';
 import {
   analyze,
   project,
@@ -121,7 +118,11 @@ function someDraft(c, { before, text, after }) {
   const replacement = c.is(0.6)
     ? pieces
         .map((piece) =>
-          c.is(0.7) ? piece : c.is(0.5) ? '' : `${c.pick(['a', 'the', words()])} `
+          c.is(0.7)
+            ? piece
+            : c.is(0.5)
+              ? ''
+              : `${c.pick(['a', 'the', words()])} `
         )
         .join('')
     : words();

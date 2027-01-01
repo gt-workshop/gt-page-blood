@@ -1,0 +1,285 @@
+/// What regular expressions do with texts.
+///
+/// The language says that each of these functions asks a regular expression for its `exec`, its flags and its
+/// `lastIndex`. Programs hardly ever change any of that, so for a usual regular expression the library looks at the
+/// pattern itself, which comes to the same.
+namespace script.machine
+
+/// `exec`: the next match in a text, or `null`
+fn Machine.exec(mut m: Machine, o: Handle, t: Words) -> Value needs { World } fails { Thrown } {
+    if !m.find_next(o, t)? { return .Null }
+    .Object(m.new_match(m.objects[o.id.to_u64()].at.to_u64(), t))
+}
+/// Searches where `exec` has to, and writes down in `lastIndex` where the next search starts.
+priv fn Machine.find_next(mut m: Machine, o: Handle, t: Words) -> bool needs { World } fails { Thrown } {
+    let id = o.id.to_u64()
+    // The first slot is always that of `lastIndex`, which no program can delete.
+    let from = m.to_length(m.objects[id].slots[0])?
+    let at = m.objects[id].at.to_u64()
+    let flags = m.patterns[at].program.flags
+    let goes_on = flags.is_global || flags.is_sticky
+    if !goes_on { from = 0.0 }
+    let has_found = from <= m.length(t).to_f64() && m.search_for(at, t, place(from), flags.is_sticky)?
+    if goes_on { m.set_last_index(o, if has_found { m.search.registers[1].to_f64() } else { 0.0 })? }
+    has_found
+}
+fn Machine.set_last_index(mut m: Machine, o: Handle, i: f64) -> () needs { World } fails { Thrown } {
+    if m.objects[o.id.to_u64()].shape == m.regex_shape {
+        m.objects[o.id.to_u64()].slots[0] = .Number(i)
+    } else { m.put(o, LAST_INDEX, .Number(i))? }
+}
+/// The list that `exec` answers, for what the last search found.
+priv fn Machine.new_match(mut m: Machine, pattern: u64, t: Words) -> Handle {
+    let count = m.patterns[pattern].program.groups.to_u64() + 1
+    let items: Vec<Value> = [m.captured(t, group) for group in 0..count]
+    m.blocks += count
+    let groups = m.named_captures(pattern, items)
+    let index: Value = .Number(m.search.registers[0].to_f64())
+    let list = m.new_list(move items)
+    m.objects[list.id.to_u64()].shape = m.match_shape
+    m.objects[list.id.to_u64()].slots = [index, .Text(t), groups]
+    if m.patterns[pattern].program.flags.has_indices { m.add(list, INDICES, .Object(m.new_indices(pattern)), OPEN) }
+    list
+}
+/// An object with what the groups with names have, or nothing for a pattern without names. `held` is what each group
+/// has. When several groups share a name, only one of them can have something.
+fn Machine.named_captures(mut m: Machine, pattern: u64, held: Vec<Value>) -> Value {
+    if m.patterns[pattern].names.len() == 0 { return .Undefined }
+    let groups = m.new_object(.Plain, .Null)
+    for i in 0..m.patterns[pattern].names.len() {
+        let (group, key) = m.patterns[pattern].names[i]
+        let value = held[group.to_u64()]
+        let slot = m.slot_of(groups, key)
+        if slot == NOWHERE { m.add(groups, key, value, OPEN) } else if !(value is .Undefined) {
+            m.objects[groups.id.to_u64()].slots[slot.to_u64()] = value
+        }
+    }
+    .Object(groups)
+}
+/// Where the groups of the last search start and end, for the flag `d`.
+priv fn Machine.new_indices(mut m: Machine, pattern: u64) -> Handle {
+    let items: Vec<Value> = []
+    for group in 0..m.patterns[pattern].program.groups.to_u64() + 1 {
+        let (start, end) = (m.search.registers[2 * group], m.search.registers[2 * group + 1])
+        if start == NOWHERE || end == NOWHERE { items.push(.Undefined) } else {
+            items.push(.Object(m.new_list([.Number(start.to_f64()), .Number(end.to_f64())])))
+        }
+    }
+    let groups = m.named_captures(pattern, items)
+    let list = m.new_list(move items)
+    m.add(list, GROUPS, groups, OPEN)
+    list
+}
+
+/// Asks a regular expression, or what a program made to work like one, for the next match.
+fn Machine.ask_regex(mut m: Machine, this: Value, given: Value) -> Value needs { World } fails { Thrown } {
+    if !(this is .Object(o) && m.is_usual_regex(o)) {
+        let f = m.get_of(this, EXEC)?
+        if m.is_callable(f) {
+            let answer = m.call(f, this, [given])?
+            if answer is .Object | .Null { return answer }
+            fail m.type_error("RegExp exec method must return an object or null")
+        }
+    }
+    let o = m.need_regex(this)?
+    m.exec(o, m.to_text(given)?)?
+}
+fn Machine.regex_test(mut m: Machine, this: Value, given: Value) -> Value needs { World } fails { Thrown } {
+    if this is .Object(o) && given is .Text(t) && m.is_usual_regex(o) { return .Bool(m.find_next(o, t)?) }
+    .Bool(!(m.ask_regex(this, given)? is .Null))
+}
+
+/// The place after the character at `i`, which is where a search goes on that found nothing but an empty text.
+priv fn Machine.place_after(mut m: Machine, t: Words, i: f64, by_characters: bool) -> f64 {
+    if !by_characters || i + 1.0 >= m.length(t).to_f64() { return i + 1.0 }
+    i + script.width(m.char_at(t, place(i))).to_f64()
+}
+/// The flags of a regular expression, as it says itself.
+fn Machine.ask_flags(mut m: Machine, o: Handle) -> str needs { World } fails { Thrown } {
+    m.str_of(m.to_text(m.get(o, FLAGS)?)?)
+}
+fn reads_characters(flags: str) -> bool { flags.contains("u") || flags.contains("v") }
+/// Moves `lastIndex` on after a match that was empty.
+fn Machine.step_over(mut m: Machine, o: Handle, t: Words, by_characters: bool) -> () needs { World } fails { Thrown } {
+    let last = m.to_length(m.get(o, LAST_INDEX)?)?
+    m.put(o, LAST_INDEX, .Number(m.place_after(t, last, by_characters)))?
+}
+
+// Matching.
+
+fn Machine.regex_match(mut m: Machine, o: Handle, given: Value) -> Value needs { World } fails { Thrown } {
+    let t = m.to_text(given)?
+    if m.is_usual_regex(o) {
+        let at = m.objects[o.id.to_u64()].at.to_u64()
+        return if m.patterns[at].program.flags.is_global { m.match_all_usually(o, at, t)? } else { m.exec(o, t)? }
+    }
+    let flags = m.ask_flags(o)?
+    if !flags.contains("g") { return m.ask_regex(.Object(o), .Text(t))? }
+    m.put(o, LAST_INDEX, .Number(0.0))?
+    let list = m.new_list([])
+    let mark = m.fresh.len()
+    while m.ask_regex(.Object(o), .Text(t))? is .Object(found) {
+        let part = m.to_text(m.get_element(found, 0.0)?)?
+        m.room_for(list, 1)?
+        m.push(list, .Text(part))
+        if m.length(part) == 0 { m.step_over(o, t, reads_characters(flags))? }
+        m.fresh.truncate(mark)
+    }
+    if m.objects[list.id.to_u64()].items.len() == 0 { .Null } else { .Object(list) }
+}
+/// Every text that a usual regular expression with the flag `g` matches.
+priv fn Machine.match_all_usually(
+    mut m: Machine, o: Handle, pattern: u64, t: Words
+) -> Value needs { World } fails { Thrown } {
+    let flags = m.patterns[pattern].program.flags
+    m.objects[o.id.to_u64()].slots[0] = .Number(0.0)
+    let list = m.new_list([])
+    let mark = m.fresh.len()
+    let (from, length): (u64, u64) = (0, m.length(t))
+    while from <= length && m.search_for(pattern, t, from, flags.is_sticky)? {
+        m.room_for(list, 1)?
+        m.push(list, m.captured(t, 0))
+        m.blocks += 1
+        from = m.go_on_after(pattern, t)
+        m.fresh.truncate(mark)
+    }
+    if m.objects[list.id.to_u64()].items.len() == 0 { .Null } else { .Object(list) }
+}
+/// Where the search after the last one starts: at its end, or after one more character when it found an empty text.
+fn Machine.go_on_after(mut m: Machine, pattern: u64, t: Words) -> u64 {
+    let (start, end) = (m.search.registers[0], m.search.registers[1].to_u64())
+    if end > start.to_u64() { return end }
+    place(m.place_after(t, end.to_f64(), m.patterns[pattern].program.reads_characters))
+}
+
+/// `matchAll`: something that goes through the matches
+fn Machine.regex_match_all(mut m: Machine, o: Handle, given: Value) -> Value needs { World } fails { Thrown } {
+    let t = m.to_text(given)?
+    let class = m.species_of(o, REGEX)?
+    let flags = m.to_text(m.get(o, FLAGS)?)?
+    let made = m.construct(class, [.Object(o), .Text(flags)], class)?
+    let last = m.to_length(m.get(o, LAST_INDEX)?)?
+    let .Object(matcher) = made else { fail m.type_error("not an object") }
+    m.put(matcher, LAST_INDEX, .Number(last))?
+    let steps = m.new_steps(.Regex, made, .Values)
+    let at = m.objects[steps.id.to_u64()].at.to_u64()
+    let all = m.str_of(flags)
+    m.steppers[at].text = .Text(t)
+    m.steppers[at].is_global = all.contains("g")
+    m.steppers[at].by_characters = reads_characters(all)
+    .Object(steps)
+}
+/// The next match for what `matchAll` gave.
+fn Machine.next_of_matches(mut m: Machine, at: u64) -> Option<Value> needs { World } fails { Thrown } {
+    let .Object(o) = m.steppers[at].source else { return .None }
+    let .Text(t) = m.steppers[at].text else { return .None }
+    let answer = m.ask_regex(.Object(o), .Text(t))?
+    let .Object(found) = answer else { return .None }
+    if m.steppers[at].is_global {
+        let part = m.to_text(m.get_element(found, 0.0)?)?
+        if m.length(part) == 0 { m.step_over(o, t, m.steppers[at].by_characters)? }
+    } else { m.steppers[at].source = .Undefined }
+    .Some(answer)
+}
+
+fn Machine.regex_search(mut m: Machine, o: Handle, given: Value) -> Value needs { World } fails { Thrown } {
+    let t = m.to_text(given)?
+    if m.is_usual_regex(o) {
+        let at = m.objects[o.id.to_u64()].at.to_u64()
+        let has_found = m.search_for(at, t, 0, m.patterns[at].program.flags.is_sticky)?
+        return .Number(if has_found { m.search.registers[0].to_f64() } else { -1.0 })
+    }
+    let before = m.get(o, LAST_INDEX)?
+    if !m.is_identical(before, .Number(0.0)) { m.put(o, LAST_INDEX, .Number(0.0))? }
+    let answer = m.ask_regex(.Object(o), .Text(t))?
+    if !m.is_identical(m.get(o, LAST_INDEX)?, before) { m.put(o, LAST_INDEX, before)? }
+    if answer is .Object(found) { m.get(found, INDEX)? } else { .Number(-1.0) }
+}
+
+// Splitting.
+
+fn Machine.regex_split(
+    mut m: Machine, o: Handle, given: Value, limit: Value
+) -> Value needs { World } fails { Thrown } {
+    let t = m.to_text(given)?
+    if m.is_usual_regex(o) && !(limit is .Object) {
+        let most = if limit is .Undefined { 0xffff_ffffu32 } else { m.to_u32(limit)? }
+        return .Object(m.split_usually(m.objects[o.id.to_u64()].at.to_u64(), t, most.to_u64())?)
+    }
+    let class = m.species_of(o, REGEX)?
+    let flags = m.to_text(m.get(o, FLAGS)?)?
+    let all = m.str_of(flags)
+    if !all.contains("y") { flags = m.together(flags, m.single('y'))? }
+    let .Object(splitter) = m.construct(class, [.Object(o), .Text(flags)], class)? else { fail m.type_error("not an object") }
+    let list = m.new_list([])
+    let most = if limit is .Undefined { 0xffff_ffffu32 } else { m.to_u32(limit)? }.to_u64()
+    if most == 0 { return .Object(list) }
+    let length = m.length(t)
+    if length == 0 && m.ask_regex(.Object(splitter), .Text(t))? is .Object { return .Object(list) }
+    let mark = m.fresh.len()
+    // Up to `done` the text is in the list. The splitter looks at every place after that.
+    let (done, from): (f64, f64) = (0.0, 0.0)
+    while from < length.to_f64() {
+        m.fresh.truncate(mark)
+        m.put(splitter, LAST_INDEX, .Number(from))?
+        let answer = m.ask_regex(.Object(splitter), .Text(t))?
+        let end = done
+        if answer is .Object { end = std.num.min(m.to_length(m.get(splitter, LAST_INDEX)?)?, length.to_f64()) }
+        let .Object(found) = answer else {
+            from = m.place_after(t, from, reads_characters(all))
+            continue
+        }
+        if end == done {
+            from = m.place_after(t, from, reads_characters(all))
+            continue
+        }
+        m.add_piece(list, t, place(done), place(from))?
+        if m.objects[list.id.to_u64()].items.len() == most { return .Object(list) }
+        done = end
+        let count = m.length_of(found)?
+        let i: f64 = 1.0
+        while i < count {
+            m.room_for(list, 1)?
+            m.push(list, m.get_element(found, i)?)
+            if m.objects[list.id.to_u64()].items.len() == most { return .Object(list) }
+            i += 1.0
+        }
+        from = done
+    }
+    m.add_piece(list, t, place(done), length)?
+    .Object(list)
+}
+/// Splits a text where a pattern matches. Instead of trying each place it searches for the next one that matches.
+priv fn Machine.split_usually(
+    mut m: Machine, pattern: u64, t: Words, most: u64
+) -> Handle needs { World } fails { Thrown } {
+    let list = m.new_list([])
+    let (length, groups) = (m.length(t), m.patterns[pattern].program.groups.to_u64())
+    if most == 0 { return list }
+    if length == 0 {
+        if !m.search_for(pattern, t, 0, true)? { m.push(list, .Text(t)) }
+        return list
+    }
+    let mark = m.fresh.len()
+    let (done, from): (u64, u64) = (0, 0)
+    while from < length && m.search_for(pattern, t, from, false)? {
+        m.fresh.truncate(mark)
+        let (start, end) = (m.search.registers[0].to_u64(), m.search.registers[1].to_u64())
+        if start >= length { break }
+        if end == done {
+            from = place(m.place_after(t, start.to_f64(), m.patterns[pattern].program.reads_characters))
+            continue
+        }
+        m.add_piece(list, t, done, start)?
+        if m.objects[list.id.to_u64()].items.len() == most { return list }
+        for group in 1..groups + 1 {
+            m.room_for(list, 1)?
+            m.push(list, m.captured(t, group))
+            if m.objects[list.id.to_u64()].items.len() == most { return list }
+        }
+        done = end
+        from = end
+    }
+    m.add_piece(list, t, done, length)?
+    list
+}

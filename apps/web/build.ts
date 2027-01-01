@@ -1,7 +1,8 @@
 /**
  * Builds a website into `dist/page` or `dist/docs`, the way that Vercel takes
  * it. On Vercel it goes to `.vercel/output`. What the app on a computer serves
- * to a browser goes to `dist/signin`.
+ * to a browser goes to `dist/signin`, and that app itself, shown by a browser
+ * for a test, to `dist/app`.
  *
  *   node build.ts page
  *   node build.ts docs signin

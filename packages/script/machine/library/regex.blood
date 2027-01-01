@@ -1,0 +1,289 @@
+/// `RegExp`: making regular expressions, and what they say about themselves.
+namespace script.machine
+
+/// js: numbers
+@derive(Copy, Eq)
+pub enum RegexFunction {
+    Species
+    Escape
+    // What regular expressions inherit.
+    Flags
+    Source
+    Global
+    IgnoreCase
+    Multiline
+    DotAll
+    Unicode
+    UnicodeSets
+    Sticky
+    HasIndices
+    Exec
+    Compile
+    Test
+    ToText
+    Replace
+    Match
+    MatchAll
+    Search
+    Split
+}
+priv const REGEX_METHODS: [(str, u32, RegexFunction); 19] = [
+    ("get flags", 0, .Flags)
+    ("get source", 0, .Source)
+    ("get global", 0, .Global)
+    ("get ignoreCase", 0, .IgnoreCase)
+    ("get multiline", 0, .Multiline)
+    ("get dotAll", 0, .DotAll)
+    ("get unicode", 0, .Unicode)
+    ("get unicodeSets", 0, .UnicodeSets)
+    ("get sticky", 0, .Sticky)
+    ("get hasIndices", 0, .HasIndices)
+    ("exec", 1, .Exec)
+    ("compile", 2, .Compile)
+    ("test", 1, .Test)
+    ("toString", 0, .ToText)
+    ("Symbol.replace", 2, .Replace)
+    ("Symbol.match", 1, .Match)
+    ("Symbol.matchAll", 1, .MatchAll)
+    ("Symbol.search", 1, .Search)
+    ("Symbol.split", 2, .Split)
+]
+/// The flags by the properties that say whether they are there, in the order in which `flags` asks for them.
+priv const FLAG_KEYS: [(u32, str); 8] = [
+    (HAS_INDICES, "d")
+    (GLOBAL, "g")
+    (IGNORE_CASE, "i")
+    (MULTILINE, "m")
+    (DOT_ALL, "s")
+    (UNICODE, "u")
+    (UNICODE_SETS, "v")
+    (STICKY, "y")
+]
+
+fn Machine.fill_regex(mut m: Machine, o: Handle) -> () {
+    m.give(o, "escape", 1, .Regex(.Escape))
+    m.give(o, "get Symbol.species", 0, .Regex(.Species))
+}
+fn Machine.fill_regex_prototype(mut m: Machine, o: Handle) -> () {
+    for (name, length, does) in REGEX_METHODS { m.give(o, name, length, .Regex(does)) }
+}
+/// Whether a regular expression works as the language says, for nobody changed it or what it inherits. Then the library
+/// can go on without asking it for its functions.
+fn Machine.is_usual_regex(mut m: Machine, o: Handle) -> bool {
+    let id = o.id.to_u64()
+    if m.objects[id].shape != m.regex_shape || !(m.objects[id].slots[0] is .Number) { return false }
+    if m.usual_regexes == m.epoch { return true }
+    let is_usual = m.has_usual_regexes()
+    if is_usual { m.usual_regexes = m.epoch }
+    is_usual
+}
+priv fn Machine.has_usual_regexes(mut m: Machine) -> bool {
+    if !m.still_has(REGEX_PROTOTYPE, CONSTRUCTOR, REGEX) { return false }
+    if m.objects[REGEX.to_u64()].shape != LAZY && !m.does_regex(REGEX, SYMBOL_SPECIES, .Species) { return false }
+    if m.objects[REGEX_PROTOTYPE.to_u64()].shape == LAZY { return true }
+    for (name, _, does) in REGEX_METHODS {
+        let key = m.key_of_library(if name.starts_with("get ") { name[4..] } else { name })
+        if !m.does_regex(REGEX_PROTOTYPE, key, does) { return false }
+    }
+    true
+}
+/// Whether a property of a library object is still the function that it was.
+priv fn Machine.does_regex(mut m: Machine, object: u32, key: u32, does: RegexFunction) -> bool {
+    let .Some(p) = m.own_plain(m.handle(object), key) else { return false }
+    let f = if p.flags & ACCESSOR != 0 { p.get } else { p.value }
+    m.has_kind(f, .Function) && m.functions[m.function_at(f)].does is .Regex(known) && known == does
+}
+
+fn Machine.do_regex(mut m: Machine, does: RegexFunction, args: Args) -> Value needs { World } fails { Thrown } {
+    let (this, first, second) = (m.this_of(args), m.argument(args, 0), m.argument(args, 1))
+    match does {
+        .Species => this
+        .Escape => {
+            let .Text(t) = first else { fail m.type_error("not a string") }
+            .Text(m.escape_pattern(t)?)
+        }
+        .Flags => .Text(m.regex_flags(this)?)
+        .Source => .Text(m.regex_source(this)?)
+        .Exec => {
+            let o = m.need_regex(this)?
+            m.exec(o, m.to_text(first)?)?
+        }
+        .Compile => m.compile_again(this, first, second)?
+        .Test => m.regex_test(this, first)?
+        .ToText => {
+            let o = m.need_object(this)?
+            let source = m.to_text(m.get(o, SOURCE)?)?
+            let flags = m.to_text(m.get(o, FLAGS)?)?
+            let slash = m.single('/')
+            .Text(m.together(m.together(slash, source)?, m.together(slash, flags)?)?)
+        }
+        .Replace => m.regex_replace(m.need_object(this)?, first, second)?
+        .Match => m.regex_match(m.need_object(this)?, first)?
+        .MatchAll => m.regex_match_all(m.need_object(this)?, first)?
+        .Search => m.regex_search(m.need_object(this)?, first)?
+        .Split => m.regex_split(m.need_object(this)?, first, second)?
+        _ => m.has_flag(this, does)?
+    }
+}
+fn Machine.need_object(mut m: Machine, v: Value) -> Handle fails { Thrown } {
+    let .Object(o) = v else { fail m.type_error("not an object") }
+    o
+}
+fn Machine.need_regex(mut m: Machine, v: Value) -> Handle fails { Thrown } {
+    if v is .Object(o) && m.kind_of(o) == .Regex { return o }
+    fail m.type_error("RegExp object expected")
+}
+
+// Making them.
+
+fn Machine.construct_regex(mut m: Machine, args: Args) -> Value needs { World } fails { Thrown } {
+    let (given, flags) = (m.argument(args, 0), m.argument(args, 1))
+    let target = args.target
+    let is_alike = m.is_regex(given)?
+    if target is .Undefined {
+        target = m.known(REGEX)
+        if is_alike && flags is .Undefined && m.is_same(m.get_of(given, CONSTRUCTOR)?, target) { return given }
+    }
+    let source = given
+    if given is .Object(known) {
+        if m.kind_of(known) == .Regex {
+            let at = m.objects[known.id.to_u64()].at
+            if flags is .Undefined { return .Object(m.new_regex(target, at)?) }
+            source = .Text(m.text(m.patterns[at.to_u64()].source.clone()))
+        } else if is_alike {
+            source = m.get(known, SOURCE)?
+            if flags is .Undefined { flags = m.get(known, FLAGS)? }
+        }
+    }
+    let t = if source is .Undefined { empty() } else { m.to_text(source)? }
+    let o = m.new_regex(target, 0)?
+    m.objects[o.id.to_u64()].at = m.prepare_words(t, flags)?
+    .Object(o)
+}
+/// A regular expression with a pattern that is ready, which inherits from the `prototype` of `target`.
+priv fn Machine.new_regex(mut m: Machine, target: Value, pattern: u32) -> Handle needs { World } fails { Thrown } {
+    let o = m.new_from(target, .Regex, REGEX_PROTOTYPE)?
+    m.objects[o.id.to_u64()].at = pattern
+    m.add(o, LAST_INDEX, .Number(0.0), WRITABLE)
+    o
+}
+priv fn Machine.prepare_words(mut m: Machine, source: Words, flags: Value) -> u32 needs { World } fails { Thrown } {
+    let all = if flags is .Undefined { "" } else { m.str_of(m.to_text(flags)?) }
+    m.prepare(m.copy_of(source), all)?
+}
+/// The regular expression for a literal, a new one each time.
+fn Machine.regex_literal(mut m: Machine, literal: u64) -> Handle needs { World } fails { Thrown } {
+    if !(m.made[literal] is .Object) {
+        let script.code.Literal.Regex { pattern, flags } = m.literals[literal] else { fail m.type_error("not a pattern") }
+        let (source, all) = (script.Text.from_str(pattern), flags.clone())
+        let at = m.prepare(move source, all)?
+        m.made[literal] = .Object(m.plain_regex(at))
+    }
+    let .Object(known) = m.made[literal] else { fail m.type_error("not a pattern") }
+    m.plain_regex(m.objects[known.id.to_u64()].at)
+}
+/// A regular expression as the language makes it.
+fn Machine.plain_regex(mut m: Machine, pattern: u32) -> Handle {
+    let o = m.allocate(.Regex, m.regex_shape, [.Number(0.0)], [])
+    m.objects[o.id.to_u64()].at = pattern
+    o
+}
+/// `compile`, which gives a regular expression another pattern.
+priv fn Machine.compile_again(
+    mut m: Machine, this: Value, source: Value, flags: Value
+) -> Value needs { World } fails { Thrown } {
+    let o = m.need_regex(this)?
+    let at: u32 = 0
+    if source is .Object(known) && m.kind_of(known) == .Regex {
+        if !(flags is .Undefined) { fail m.type_error("flags must be undefined") }
+        at = m.objects[known.id.to_u64()].at
+    } else {
+        let t = if source is .Undefined { empty() } else { m.to_text(source)? }
+        at = m.prepare_words(t, flags)?
+    }
+    m.objects[o.id.to_u64()].at = at
+    m.put(o, LAST_INDEX, .Number(0.0))?
+    this
+}
+
+// What they say.
+
+priv fn Machine.has_flag(mut m: Machine, this: Value, does: RegexFunction) -> Value fails { Thrown } {
+    if m.need_object(this)?.id == REGEX_PROTOTYPE { return .Undefined }
+    let o = m.need_regex(this)?
+    let flags = m.patterns[m.objects[o.id.to_u64()].at.to_u64()].program.flags
+    .Bool(match does {
+        .Global => flags.is_global
+        .IgnoreCase => flags.modes.ignores_case
+        .Multiline => flags.modes.is_multiline
+        .DotAll => flags.modes.dot_is_all
+        .Unicode => flags.is_unicode
+        .UnicodeSets => flags.has_sets
+        .Sticky => flags.is_sticky
+        _ => flags.has_indices
+    })
+}
+priv fn Machine.regex_flags(mut m: Machine, this: Value) -> Words needs { World } fails { Thrown } {
+    let o = m.need_object(this)?
+    let out = ""
+    for (key, flag) in FLAG_KEYS { if m.is_true(m.get(o, key)?) { out.push(flag) } }
+    m.text_of(out)
+}
+/// The pattern of a regular expression as a literal would have it.
+priv fn Machine.regex_source(mut m: Machine, this: Value) -> Words needs { World } fails { Thrown } {
+    if m.need_object(this)?.id == REGEX_PROTOTYPE { return m.text_of("(?:)") }
+    let o = m.need_regex(this)?
+    let source = m.patterns[m.objects[o.id.to_u64()].at.to_u64()].source.clone()
+    if source.len() == 0 { return m.text_of("(?:)") }
+    m.spend(source.len())?
+    let out = script.Text.with_capacity(source.len())
+    let in_class = false
+    let i: u64 = 0
+    while i < source.len() {
+        let c = source.unit(i)
+        i += 1
+        // The units that go together with the next one.
+        let has_second = c == '\\' || c == '[' && !in_class && i < source.len() && source.unit(i) == ']'
+        match c {
+            '\n' => out = out.plus_str("\\n")
+            '\r' => out = out.plus_str("\\r")
+            '/' if !in_class => out = out.plus_str("\\/")
+            _ => out = out.plus_char(c)
+        }
+        if c == '[' { in_class = true } else if c == ']' { in_class = false }
+        if has_second && i < source.len() {
+            out = out.plus_char(source.unit(i))
+            i += 1
+        }
+    }
+    m.text(move out)
+}
+
+/// `RegExp.escape`: a pattern that matches just this text
+priv fn Machine.escape_pattern(mut m: Machine, t: Words) -> Words needs { World } fails { Thrown } {
+    m.spend(m.length(t))?
+    m.need_text(m.length(t).to_f64() * 2.0)?
+    let text = m.copy_of(t)
+    let out = script.Text.with_capacity(text.len())
+    for i in 0..text.len() {
+        let c = text.unit(i)
+        let is_letter = is_digit(c) || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z'
+        if c >= 9 && c <= 13 {
+            out = out.plus_str("\\").plus_str("tnvfr"[(c - 9).to_u64()..(c - 8).to_u64()])
+        } else if c < 33 || c >= 128 && c < 256 || is_letter && i == 0 || is_odd_sign(c) {
+            out = out.plus_str("\\x").plus_str(script.hex(c, 2))
+        } else if c >= 256 {
+            if script.is_half(c) || chars.is_space(c) {
+                out = out.plus_str("\\u").plus_str(script.hex(c, 4))
+            } else { out = out.plus_char(c) }
+        } else {
+            if !is_letter && c != '_' { out = out.plus_str("\\") }
+            out = out.plus_char(c)
+        }
+    }
+    m.text(move out)
+}
+/// Signs that mean nothing in a pattern by themselves, but could together with others.
+priv fn is_odd_sign(c: u32) -> bool {
+    c is ',' | '-' | '=' | '<' | '>' | '#' | '&' | '!' | '%' | ':' | ';' | '@' | '~' | '\'' | '`' | '"'
+}

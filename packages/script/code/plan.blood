@@ -1,0 +1,272 @@
+/// What the names in a program mean: which variable each stands for, which variables functions share, and which may be
+/// read before they have a value.
+namespace script.code
+
+pub struct Plan {
+    pub scopes: Vec<Scope> = []
+    pub variables: Vec<Variable> = []
+    pub functions: Vec<FunctionPlan> = []
+    /// By node, the scope that it opens, plus 1
+    pub scope_of: Vec<u32>
+    /// By node, the variable that it means, plus 1. A name without one is global.
+    pub meaning: Vec<u32>
+    /// By node, the function that it makes, plus 1. For a class it is the one that sets up its objects.
+    pub function_of: Vec<u32>
+    /// By class, the function that sets up the class itself
+    pub statics: Map<u64, u32> = Map.new()
+    /// Calls of `eval` by node, and the scopes that they are in
+    pub evals: Map<u64, u32> = Map.new()
+    /// The current scope and function
+    scope: u32 = 0
+    function: u32 = 0
+}
+pub struct Scope {
+    pub parent: u32
+    pub function: u32
+    pub kind: ScopeKind
+    pub variables: Vec<u32> = []
+    /// Functions that are declared in it, which are there from its start on
+    pub declared: Vec<u64> = []
+    /// Names that were used in it and not found yet
+    open: Vec<Reference> = []
+}
+@derive(Copy, Eq)
+pub enum ScopeKind {
+    Program
+    Function
+    Block
+    /// The cases of a `switch`, where a declaration may be jumped over
+    Switch
+    /// What comes with a function or a class: its own name, and the private names of a class
+    Own
+}
+
+/// js: numbers
+@derive(Copy, Eq, Show)
+pub enum Binding {
+    Var
+    Param
+    /// A function that is declared
+    Function
+    Let
+    Const
+    Class
+    /// The name of a function inside itself, which an assignment doesn't change
+    Own
+    /// A private name, or something that a class keeps for its objects
+    Private
+    // What every function but an arrow function has. In the order of `special` of a [[FunctionPlan]].
+    This
+    Target
+    /// The function itself, where `super` starts from
+    Active
+    Arguments
+}
+pub struct Variable {
+    /// The key of its name
+    pub key: u32
+    pub binding: Binding
+    pub scope: u32
+    pub function: u32
+    /// From where on it surely has a value, for the code of its own function
+    pub from: u64
+    /// Whether another function uses it
+    pub is_shared: bool = false
+    /// Whether somebody may read it before it has a value
+    pub is_checked: bool = false
+    /// Whether a function that uses it is made before it has a value
+    is_taken_early: bool = false
+    /// Whether anybody assigns to it after its declaration
+    is_changed: bool = false
+    /// Where its own function assigns to it
+    pub writes: Vec<u64> = []
+    /// Its register, while its scope is open
+    pub register: u32 = NONE
+    /// Its fixed box, when the program declares it at its top
+    pub cell: u32 = NONE
+}
+/// Whether the functions that share a variable need a box for it. The others get a copy of the value, which is quicker.
+pub fn Variable.has_box(v: Variable) -> bool {
+    v.is_shared && (v.is_checked || v.is_taken_early || v.is_changed || v.binding == .Var)
+}
+pub struct FunctionPlan {
+    pub parent: u32
+    pub is_arrow: bool
+    /// The variables of functions around it that it uses, or that functions inside it use
+    pub captures: Vec<u32> = []
+    /// Its variables for `this`, `new.target`, `super` and `arguments`, as far as somebody uses them
+    pub special: [u32; 4] = [NONE, NONE, NONE, NONE]
+}
+
+/// A name that was used.
+@derive(Copy)
+priv struct Reference {
+    /// The node that is the name, or [[NO_NODE]]
+    node: u64
+    key: u32
+    function: u32
+    /// Where it is used, seen from the current scope. For a function inside, that is where the function is made.
+    at: u64
+    use: Use
+}
+@derive(Copy, Eq)
+priv enum Use { Read, Write, Declare }
+
+/// Stands for no node, and for a place after any text.
+priv const NO_NODE: u64 = 0xffff_ffff_ffff
+/// From when on functions that are declared have a value: right after the start, when they are all made.
+priv const AFTER_START: u64 = 1
+
+/// Plans a program. `outer` are the variables around the code of an `eval`, which then is no program of its own.
+pub fn plan(t: script.syntax.Tree, top: u64, mut names: script.machine.Names, outer: Option<Vec<Visible>>) -> Plan {
+    let count = t.nodes.len()
+    let p = Plan {
+        scope_of: Vec.filled<u32>(count, 0), meaning: Vec.filled<u32>(count, 0), function_of: Vec.filled<u32>(count, 0)
+    }
+    // Scope 0 and function 0 stand for what is around the program.
+    p.functions.push(FunctionPlan { parent: 0, is_arrow: false })
+    p.scopes.push(Scope { parent: 0, function: 0, kind: .Own })
+    p.functions.push(FunctionPlan { parent: 0, is_arrow: outer is .Some })
+    p.function = 1
+    if outer is .Some(variables) { for v in variables { take_outer(mut p, v) } }
+    let scope = enter(mut p, if outer is .Some { .Function } else { .Program })
+    p.scope_of[top] = scope + 1
+    if t.nodes[top] is .Program(body) { look_at_all(mut p, t, mut names, body) }
+    leave(mut p)
+    see_everything(mut p)
+    p
+}
+priv fn take_outer(mut p: Plan, v: Visible) -> () {
+    let id = declare_in(mut p, 0, v.key, v.binding, NO_NODE)
+    p.variables[id.to_u64()].is_changed = true
+    p.variables[id.to_u64()].register = v.register
+    if special_place(v.binding) is .Some(i) { p.functions[0].special[i] = id }
+}
+/// Where the variable for `this` and its like is in `special` of a [[FunctionPlan]].
+pub fn special_place(binding: Binding) -> Option<u64> {
+    match binding { .This => .Some(0), .Target => .Some(1), .Active => .Some(2), .Arguments => .Some(3), _ => .None }
+}
+
+priv fn enter(mut p: Plan, kind: ScopeKind) -> u32 {
+    let scope = p.scopes.len().to_u32()
+    p.scopes.push(Scope { parent: p.scope, function: p.function, kind })
+    p.scope = scope
+    scope
+}
+/// Leaves the current scope. Names that it declares are found now, and the others are left to the scope around it.
+priv fn leave(mut p: Plan) -> () {
+    let id = p.scope.to_u64()
+    let kind = p.scopes[id].kind
+    let parent = p.scopes[id].parent
+    for reference in std.mem.take(mut p.scopes[id].open) {
+        let found = find_variable(p, id, reference.key)
+        if found == NONE && kind == .Function { found = make_special(mut p, reference.key) }
+        if found != NONE { resolve(mut p, reference, found) } else { p.scopes[parent.to_u64()].open.push(reference) }
+    }
+    p.scope = parent
+}
+priv fn find_variable(p: Plan, scope: u64, key: u32) -> u32 {
+    for v in p.scopes[scope].variables { if p.variables[v.to_u64()].key == key { return v } }
+    NONE
+}
+/// What every function but an arrow function has of its own. It is there when somebody uses it.
+priv fn make_special(mut p: Plan, key: u32) -> u32 {
+    let function = p.function.to_u64()
+    if p.functions[function].is_arrow { return NONE }
+    let binding: Binding = if key == script.machine.THIS_NAME { .This }
+        else if key == script.machine.NEW_TARGET { .Target }
+        else if key == script.machine.SUPER_NAME { .Active }
+        else if key == script.machine.ARGUMENTS { .Arguments }
+        else { return NONE }
+    let place = special_place(binding) ?? 0
+    // Another scope of the function may have asked for it before.
+    if p.functions[function].special[place] != NONE { return p.functions[function].special[place] }
+    let id = declare_in(mut p, p.scope, key, binding, 0)
+    p.functions[function].special[place] = id
+    id
+}
+
+/// Declares a variable in the current scope, or for `var` in that of the function.
+priv fn declare(mut p: Plan, key: u32, binding: Binding, from: u64) -> u32 {
+    let scope = p.scope
+    if binding == .Var {
+        while !(p.scopes[scope.to_u64()].kind is .Function | .Program) { scope = p.scopes[scope.to_u64()].parent }
+    }
+    if binding is .Var | .Param | .Function {
+        // These can be declared again.
+        let known = find_variable(p, scope.to_u64(), key)
+        if known != NONE {
+            if binding == .Function { p.variables[known.to_u64()].is_changed = true }
+            return known
+        }
+    }
+    declare_in(mut p, scope, key, binding, from)
+}
+priv fn declare_in(mut p: Plan, scope: u32, key: u32, binding: Binding, from: u64) -> u32 {
+    let id = p.variables.len().to_u32()
+    let is_late = p.scopes[scope.to_u64()].kind == .Switch && binding is .Let | .Const | .Class
+    p.variables.push(Variable {
+        key, binding, scope, function: p.scopes[scope.to_u64()].function, from: if is_late { NO_NODE } else { from }
+    })
+    p.scopes[scope.to_u64()].variables.push(id)
+    id
+}
+priv fn refer(mut p: Plan, node: u64, key: u32, at: u64, use: Use) -> () {
+    p.scopes[p.scope.to_u64()].open.push(Reference { node, key, function: p.function, at, use })
+}
+/// Writes down what a name means.
+priv fn resolve(mut p: Plan, r: Reference, found: u32) -> () {
+    if is_global(p, found) { return }
+    let v = found.to_u64()
+    if r.node != NO_NODE { p.meaning[r.node] = found + 1 }
+    if r.use != .Declare {
+        if r.at < p.variables[v].from {
+            if p.variables[v].binding == .Function { p.variables[v].is_taken_early = true }
+                else { p.variables[v].is_checked = true }
+        }
+        if r.use == .Write { p.variables[v].is_changed = true }
+    }
+    if r.function != p.variables[v].function { share(mut p, found, r.function) }
+        else if r.use != .Read { p.variables[v].writes.push(r.at) }
+}
+/// Whether a variable is a property of the global object, as `var` and functions at the top of a program are.
+pub fn is_global(p: Plan, variable: u32) -> bool {
+    let v = p.variables[variable.to_u64()]
+    p.scopes[v.scope.to_u64()].kind == .Program && v.binding is .Var | .Function
+}
+/// Whether a variable is at the top of a program, where its box is the same for everybody.
+pub fn is_fixed(p: Plan, variable: u32) -> bool {
+    let v = p.variables[variable.to_u64()]
+    p.scopes[v.scope.to_u64()].kind == .Program && !(v.binding is .Var | .Function)
+}
+/// Lets a function, and all between it and the variable, take a variable along.
+priv fn share(mut p: Plan, variable: u32, function: u32) -> () {
+    if is_fixed(p, variable) { return }
+    p.variables[variable.to_u64()].is_shared = true
+    let owner = p.variables[variable.to_u64()].function
+    let at = function
+    while at != owner {
+        if p.functions[at.to_u64()].captures.contains(variable) { return }
+        p.functions[at.to_u64()].captures.push(variable)
+        at = p.functions[at.to_u64()].parent
+    }
+}
+/// Lets every `eval` see all variables around it, and change them.
+priv fn see_everything(mut p: Plan) -> () {
+    for place in [scope for (_, scope) in p.evals.entries()] {
+        let function = p.scopes[place.to_u64()].function
+        let scope = place
+        loop {
+            for v in script.copied(p.scopes[scope.to_u64()].variables) {
+                if is_global(p, v) { continue }
+                p.variables[v.to_u64()].is_changed = true
+                if !is_special(p.variables[v.to_u64()].binding) { p.variables[v.to_u64()].is_checked = true }
+                if p.variables[v.to_u64()].function != function { share(mut p, v, function) }
+                if !is_fixed(p, v) { p.variables[v.to_u64()].is_shared = true }
+            }
+            if scope == 0 { break }
+            scope = p.scopes[scope.to_u64()].parent
+        }
+    }
+}
+priv fn is_special(binding: Binding) -> bool { special_place(binding) is .Some }

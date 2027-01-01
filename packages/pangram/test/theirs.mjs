@@ -14,6 +14,8 @@ export class TheirMain {
   /** What the browser was sent to, and the pages that its visits got. */
   opened = [];
   pages = [];
+  /** Whether browsers can come back, which they can from the first sign-in on. */
+  isOpen = false;
   constructor(directory, keychain) {
     for (const name of ['pangram.enc', 'pangram-client', 'pangram.startup'])
       rmSync(join(directory, name), { force: true });
@@ -34,7 +36,14 @@ export class TheirMain {
       safeStorage: this.safeStorage,
       keychainIdentity: build,
     };
-    this.main = createPangram(storage, open, async () => {});
+    this.isOpen = false;
+    this.main = createPangram(storage, open, async () => {
+      this.isOpen = true;
+    });
+  }
+  /** Loads the window again. The main process goes on without what its page wanted. */
+  reload() {
+    this.main.close();
   }
   async visit({ method, query, headers }) {
     const response = await this.main.callback(
@@ -67,6 +76,13 @@ export class TheirMain {
 export class Theirs extends TheirMain {
   async start(build) {
     super.start(build);
+    await this.#load();
+  }
+  async reload() {
+    super.reload();
+    await this.#load();
+  }
+  async #load() {
     this.status = AWAY;
     this.error = '';
     this.setup = this.current = undefined;
@@ -107,7 +123,8 @@ export class Theirs extends TheirMain {
   }
   async visit(visit) {
     await super.visit(visit);
-    await this.sync('status');
+    // The page asks how it went only as long as somebody signs in.
+    if (this.status.pending) await this.sync('status');
   }
   /** Checks the document, if it should be and wasn't yet. */
   async follow(document) {

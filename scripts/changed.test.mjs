@@ -29,6 +29,7 @@ const NOTHING = {
   tools: false,
   unit: [],
   web: false,
+  app: false,
   npm: false,
   js: [],
 };
@@ -61,7 +62,8 @@ const CHANGES = {
   'packages/page/web/test/page.test.mjs': { js: ['page.web'] },
   'blood-lint.json': {},
   'npm/grader/src/grader.ts': { npm: true },
-  'apps/web/serve.ts': { web: true },
+  'apps/web/serve.ts': { web: true, app: true },
+  'apps/native/package.ts': { web: true, app: true },
   'apps/docs/content/page/index.md': { web: true },
   'tools/compare/play.mjs': { tools: true },
   'tools/ui/README.md': { tools: true },
@@ -75,6 +77,7 @@ const CHANGES = {
   'tools/bloodjs/js/emit.blood': {
     tools: true,
     web: true,
+    app: true,
     npm: true,
     js: true,
   },
@@ -83,6 +86,7 @@ const CHANGES = {
     tools: true,
     unit: true,
     web: true,
+    app: true,
     npm: true,
     js: true,
   },
