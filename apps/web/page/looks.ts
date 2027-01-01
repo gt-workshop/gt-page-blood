@@ -23,6 +23,10 @@ const guide = (path: string, installer: string): Look => ({
     await page.route('**/download?*', (route) =>
       route.fulfill({ status: 204 })
     );
+    // The download would keep Firefox and Safari from loading the original's picture.
+    await page.evaluate(() =>
+      addEventListener('click', (event) => event.preventDefault())
+    );
     const open = page.locator('dialog[open]');
     if (!(await open.count()))
       await page.click(`a[href="/download?platform=${installer}"]`);
