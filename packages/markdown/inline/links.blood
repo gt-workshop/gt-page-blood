@@ -1,0 +1,131 @@
+/// Links, images and the uses of footnotes: whatever is in square brackets.
+namespace markdown
+
+/// A `[` or `![` that has no `]` yet.
+@derive(Copy)
+priv struct Bracket {
+    token: u32
+    image: bool
+    /// Where what is in the brackets starts.
+    inside: u64
+    /// How many runs waited for a partner before it.
+    waiting: u64
+}
+
+/// Where a link leads to. The places are in the text.
+@derive(Copy)
+priv enum Goal {
+    /// The title is empty if there is none.
+    Address { url: u64, url_to: u64, title: u64, title_to: u64 }
+    /// The label of a definition.
+    Label { how: Reference, from: u64, to: u64 }
+}
+
+/// A link or an image, and the token that ends it.
+@derive(Copy)
+struct Target { image: bool, goal: Goal, end: u32 }
+
+/// Reads a `[`, which can start a link or the use of a footnote.
+fn Inline.bracket(mut t: Inline, text: str, i: u64) -> u64 {
+    if t.syntax.gfm && unit(text, i + 1, t.to) == '^' && note_label_end(text, i + 2, t.to) is .Some(end) {
+        if t.notes.contains(normal(text, i + 2, end)) { return t.add(.Note, i, end + 1) }
+    }
+    t.start(i, i + 1, false)
+}
+
+fn Inline.start(mut t: Inline, from: u64, to: u64, image: bool) -> u64 {
+    t.starts.push(Bracket { token: t.tokens.len().to_u32(), image, inside: to, waiting: t.waiting.len() })
+    t.add(.Start(NOWHERE), from, to)
+}
+
+/// Reads a `]`, which ends the last `[` in any case: a link can only go around all of it.
+fn Inline.close(mut t: Inline, text: str, i: u64) -> u64 {
+    let start = t.starts.try_pop() ?? { return i + 1 }
+    let depth = t.starts.len()
+    let is_active = start.image || depth >= t.inactive
+    if t.inactive > depth { t.inactive = depth }
+    if is_active && t.goal(text, start.inside, i) is .Some((goal, to)) {
+        // What is in the label pairs up before what is around it.
+        t.pair(start.waiting, true)
+        let id = t.targets.len().to_u32()
+        t.targets.push(Target { image: start.image, goal, end: t.tokens.len().to_u32() })
+        t.tokens[start.token.to_u64()].what = .Start(id)
+        // A link can't be in another one.
+        if !start.image { t.inactive = depth }
+        return t.add(.End, i, to)
+    }
+    if t.syntax.gfm && start.image && t.is_note(text, start.inside, i) {
+        // The `!` is plain, and so is all of the label.
+        t.waiting.truncate(start.waiting)
+        t.tokens.truncate(start.token.to_u64())
+        return t.add(.Note, start.inside - 1, i + 1)
+    }
+    i + 1
+}
+
+/// Where the link leads to whose label is between `from` and `i`, and where it ends itself.
+priv fn Inline.goal(mut t: Inline, text: str, from: u64, i: u64) -> Option<(Goal, u64)> {
+    let next = unit(text, i + 1, t.to)
+    if next == '(' && t.resource(text, i + 2) is .Some(found) { return .Some(found) }
+    if next == '[' {
+        let (end, is_label) = label_at(text, i + 1, t.to)
+        if is_label && t.links.contains(normal(text, i + 2, end)) { return .Some((.Label { how: .Full, from: i + 2, to: end }, end + 1)) }
+        t.give_up(end)
+    }
+    if !t.is_defined(text, from, i) { return .None }
+    if next != '[' { return .Some((.Label { how: .Shortcut, from, to: i }, i + 1)) }
+    // With anything else in the second brackets, the first ones aren't a link either.
+    if unit(text, i + 2, t.to) == ']' { .Some((.Label { how: .Collapsed, from, to: i }, i + 3)) } else { .None }
+}
+
+/// Whether a definition has the label between `from` and `to`.
+priv fn Inline.is_defined(t: Inline, text: str, from: u64, to: u64) -> bool {
+    !t.links.is_empty() && !has_bracket(text, from, to) && t.links.contains(normal(text, from, to))
+}
+
+/// Whether `^` and the label of a footnote are between `from` and `to`.
+priv fn Inline.is_note(t: Inline, text: str, from: u64, to: u64) -> bool {
+    if t.notes.is_empty() || has_bracket(text, from, to) { return false }
+    let label = normal(text, from, to)
+    label.starts_with("^") && t.notes.contains(label[1..])
+}
+
+/// Whether something is in brackets there, which no label of a definition can have.
+priv fn has_bracket(text: str, from: u64, to: u64) -> bool {
+    let i = from
+    while i < to {
+        let c = text.byte(i).to_u32()
+        if c == '[' || c == ']' { return true }
+        i += if c == '\\' && i + 1 < to && is_bracket(text.byte(i + 1).to_u32()) { 2 } else { 1 }
+    }
+    false
+}
+
+/// The address and the title in the parentheses after a label, from `from` on, and where they end.
+priv fn Inline.resource(mut t: Inline, text: str, from: u64) -> Option<(Goal, u64)> {
+    let i = after_blanks(text, from, t.to)
+    if unit(text, i, t.to) == ')' { return .Some((.Address { url: i, url_to: i, title: i, title_to: i }, i + 1)) }
+    t.give_up(i)
+    let url = address_at(text, i, t.to, 32) ?? { return .None }
+    let (title, title_to) = (i, i)
+    i = after_blanks(text, url.end, t.to)
+    let c = unit(text, i, t.to)
+    if i > url.end && (c == '"' || c == '\'' || c == '(') {
+        let end = t.title_end(text, i, c) ?? { t.give_up(t.to); return .None }
+        title = i + 1
+        title_to = end - 1
+        i = after_blanks(text, end, t.to)
+    }
+    if unit(text, i, t.to) == ')' { return .Some((.Address { url: url.from, url_to: url.to, title, title_to }, i + 1)) }
+    t.give_up(i)
+    .None
+}
+
+/// Where the title ends that the character `c` starts at `i`.
+priv fn Inline.title_end(mut t: Inline, text: str, i: u64, c: u32) -> Option<u64> {
+    let kind: u32 = if c == '(' { NO_PARENTHESIS } else if c == '"' { NO_QUOTE } else { NO_APOSTROPHE }
+    if t.missing.has(kind) { return .None }
+    let end = title_end(text, i, t.to)
+    if end.is_none() { t.missing.add(kind) }
+    end
+}

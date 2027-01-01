@@ -1,0 +1,167 @@
+namespace library
+
+priv fn guess() -> Link { Link { provider: .Markdown, url: "https://example.org/docs", loading: "Looking", is_guess: true } }
+priv fn file_link() -> Link { Link { provider: .Github, url: "https://github.com/a/b/blob/main/a.md", loading: "Opening" } }
+priv fn opened_now() -> Open { Open { id: "a" } }
+priv fn edited_now() -> Open { Open { id: "a", changes: 1 } }
+priv fn prompted() -> Opened { .Ask(Prompt { title: "Open", message: "Sign in.", label: "Connect", pending: "Connecting", view: "View" }) }
+
+/// What the program has to do, in a few words.
+priv fn told(acts: [LinkAct]) -> str {
+    let out: Vec<str> = []
+    for act in acts {
+        out.push(match act {
+            .Open { link, turn } => "open $turn ${link.url}"
+            .Proceed { turn, .. } => "proceed $turn"
+            .Stop => "stop"
+            .Show { id, hash } => "show $id$hash"
+            .Add { document, hash } => "add ${document.id}$hash"
+            .ShowLive => "live"
+            .PutText(text) => "put $text"
+            .Address(source) => "address $source"
+        })
+    }
+    std.text.join(out, ", ")
+}
+/// What it has to do after a message, without what it says about the address.
+priv fn Links.hear(mut l: Links, move msg: LinkMsg, now: Open) -> str {
+    let acts = l.on(move msg, now)
+    let more = l.watch(now)
+    for act in move more { acts.push(move act) }
+    told([act for act in move acts if !(act is .Address(_))])
+}
+/// The same when something else happened.
+priv fn Links.see(mut l: Links, now: Open) -> str { told([act for act in move l.watch(now) if !(act is .Address(_))]) }
+
+test "a pasted link opens, and a page without a document stays a link" {
+    let l = Links {}
+    assert(l.hear(.Paste { link: guess(), text: "example.org/docs" }, opened_now()) == "open 1 https://example.org/docs" && l.loading() == "Looking")
+    assert(l.hear(.Opened { turn: 1, what: .Known("b") }, opened_now()) == "show b" && l.loading() == "")
+    let _ = l.hear(.Paste { link: guess(), text: "example.org/docs" }, opened_now())
+    assert(l.hear(.Failed { turn: 2, problem: "No", needs_account: false }, opened_now()) == "put example.org/docs" && l.problem == "" && l.loading() == "")
+    // A file is what the person wanted, so they hear why it doesn't open.
+    let _ = l.hear(.Paste { link: file_link(), text: "a.md" }, opened_now())
+    assert(l.hear(.Failed { turn: 3, problem: "No", needs_account: false }, opened_now()) == "" && l.problem == "No")
+    let _ = l.hear(.Dismiss, opened_now())
+    assert(l.problem == "")
+}
+
+test "a link doesn't take anyone away from what they do since" {
+    for now in [edited_now(), Open { id: "b" }, Open { id: "a", is_busy: true }] {
+        let l = Links {}
+        let _ = l.hear(.Paste { link: guess(), text: "" }, opened_now())
+        assert(l.see(now) == "stop" && l.loading() == "" && l.problem == "")
+        assert(l.hear(.Opened { turn: 1, what: .Known("c") }, now) == "")
+    }
+    let busy = Open { id: "a", is_busy: true }
+    let l = Links {}
+    assert(l.hear(.Paste { link: guess(), text: "x" }, busy) == "put x" && l.hear(.Follow { link: .Some(guess()), hash: "" }, busy) == "")
+}
+
+test "only the last link counts" {
+    let l = Links {}
+    let _ = l.hear(.Paste { link: guess(), text: "" }, opened_now())
+    assert(l.hear(.Follow { link: .Some(file_link()), hash: "#install" }, opened_now()) == "open 2 ${file_link().url}")
+    assert(l.hear(.Opened { turn: 1, what: .Live }, opened_now()) == "" && l.loading() == "Opening")
+    assert(l.hear(.Opened { turn: 2, what: .Known("b") }, opened_now()) == "show b#install")
+    assert(l.hear(.Follow { link: .None, hash: "" }, opened_now()) == "" && l.problem == NO_PAGE.text())
+}
+
+test "the address that the program starts with waits for the documents" {
+    let l = Links {}
+    let none = Open { id: "" }
+    assert(l.hear(.Start(.Some(file_link())), none) == "" && l.is_starting() && l.loading() == "Opening")
+    assert(l.see(opened_now()) == "open 1 ${file_link().url}" && l.see(edited_now()) == "")
+    assert(l.hear(.Opened { turn: 1, what: .Live }, edited_now()) == "live" && !l.is_starting())
+    assert(l.hear(.Start(.None), none) == "" && l.is_starting() && l.problem == "")
+    assert(l.see(opened_now()) == "" && !l.is_starting() && l.problem == LINK_UNSUPPORTED.text())
+}
+
+test "a prompt stays until its step worked" {
+    let l = Links {}
+    let _ = l.hear(.Paste { link: file_link(), text: "" }, opened_now())
+    let _ = l.hear(.Opened { turn: 1, what: prompted() }, opened_now())
+    let .Some((prompt, url)) = l.prompt() else { assert false }
+    assert(prompt.title == "Open" && url == file_link().url && !prompt.is_busy)
+    assert(l.hear(.Agree, opened_now()) == "proceed 1" && l.hear(.Agree, opened_now()) == "")
+    assert(l.prompt() is .Some((busy, _)) && busy.is_busy)
+    let _ = l.hear(.Failed { turn: 1, problem: "No", needs_account: false }, opened_now())
+    assert(l.prompt() is .Some((again, _)) && !again.is_busy && again.problem == "No" && l.problem == "")
+    assert(l.hear(.Cancel, opened_now()) == "stop" && l.prompt() is .None)
+}
+
+test "a step at work comes back with its prompt, even after a link that leads nowhere" {
+    let l = Links {}
+    let _ = l.hear(.Paste { link: file_link(), text: "" }, opened_now())
+    let _ = l.hear(.Opened { turn: 1, what: prompted() }, opened_now())
+    let _ = l.hear(.Agree, opened_now())
+    let _ = l.hear(.Follow { link: .None, hash: "" }, opened_now())
+    assert(l.prompt() is .None && l.problem == NO_PAGE.text())
+    let _ = l.hear(.Failed { turn: 1, problem: "No", needs_account: true }, opened_now())
+    assert(l.prompt() is .Some((again, _)) && again.problem == "No" && !l.needs_account)
+    // One that the person hasn't agreed to is gone.
+    let _ = l.hear(.Follow { link: .None, hash: "" }, opened_now())
+    assert(l.prompt() is .None && l.hear(.Agree, opened_now()) == "")
+}
+
+test "a prompt makes way for the provider's own window" {
+    let l = Links {}
+    let _ = l.hear(.Paste { link: file_link(), text: "" }, opened_now())
+    let _ = l.hear(.Opened { turn: 1, what: .Ask(Prompt { title: "Allow", message: "", label: "", pending: "", view: "", is_covered: true }) }, opened_now())
+    let _ = l.hear(.Agree, opened_now())
+    assert(l.prompt() is .None && l.loading() == "Opening")
+    let _ = l.hear(.Opened { turn: 1, what: prompted() }, opened_now())
+    assert(l.prompt() is .Some((next, _)) && next.title == "Open")
+}
+
+test "a link that needed an account is tried again with one" {
+    let l = Links {}
+    let _ = l.hear(.Paste { link: file_link(), text: "" }, opened_now())
+    let _ = l.hear(.Failed { turn: 1, problem: "Private", needs_account: true }, opened_now())
+    assert(l.problem == "Private" && l.needs_account)
+    assert(l.hear(.Retry, opened_now()) == "open 2 ${file_link().url}" && l.problem == "" && !l.needs_account)
+    let _ = l.hear(.Failed { turn: 2, problem: "Private", needs_account: true }, opened_now())
+    assert(l.hear(.Retry, edited_now()) == "" && l.hear(.Retry, opened_now()) == "")
+}
+
+test "the address bar hears once where the open document came from" {
+    let l = Links {}
+    let from_site = Open { id: "b", source: "https://example.org/a.md" }
+    assert(told(l.watch(Open { id: "" })) == "" && told(l.watch(opened_now())) == "address " && told(l.watch(edited_now())) == "")
+    assert(told(l.watch(from_site)) == "address https://example.org/a.md" && told(l.watch(from_site)) == "")
+    // It names what is open once a link is done with.
+    assert(l.on(.Paste { link: guess(), text: "" }, from_site).is_empty() && told(l.watch(from_site)) == "open 1 https://example.org/docs")
+    assert(told(l.on(.Opened { turn: 1, what: .Known("a") }, from_site)) == "show a" && told(l.watch(opened_now())) == "address ")
+    assert(l.on(.Unaddressed, opened_now()).is_empty() && l.problem == ADDRESS_FAILED.text() && l.watch(opened_now()).is_empty())
+}
+
+test "the text of a link can be an address of GT Page" {
+    let own = "http://localhost:9463"
+    for text in [" https://example.org/a.md\n", "https:/example.org/a.md", "https://gt.page/https://example.org/a.md", "$own/https:/example.org/a.md"] {
+        std.test.assert_eq(text, link_text(text, own), .Some("https://example.org/a.md"))
+    }
+    assert(link_text("see https://example.org/a.md", own) is .None)
+    assert(link_text("https://a@gt.page/https://example.org/a.md", own) == .Some("https://a@gt.page/https://example.org/a.md"))
+    assert(link_text("example.org/docs", own) == .Some("example.org/docs"))
+}
+
+test "a link in a document from a site leads to another page there" {
+    let d = Document { id: "a", content: blank_page(), created_at: 0.0, updated_at: 0.0 }
+    assert(follow_markdown(d, "./setup") is .None && follow_markdown(d, "https://example.org/setup") is .Some(_))
+    d.markdown_url = .Some("https://example.org/docs/guide/index.md")
+    for (href, url) in [("./setup", "https://example.org/docs/guide/setup"), ("../api.md#usage", "https://example.org/docs/api.md"), ("/start", "https://example.org/start")] {
+        let .Some(link) = follow_markdown(d, href) else { assert false }
+        std.test.assert_eq(href, link.url, url)
+    }
+    assert(markdown_link("example.org:8080/a") is .Some(own) && own.loading == "Looking for Markdown on example.org:8080" && own.is_guess)
+}
+
+test "the address bar names where the open document came from" {
+    let at = Location { origin: "https://gt.page", path: "/", query: "?safe=1" }
+    assert(address_of(.None, at) is .None)
+    assert(address_of(.Some("https://example.org/a.md"), at) == .Some("/https://example.org/a.md?safe=1"))
+    assert(address_of(.Some("https://docs.google.com/document/d/x/edit?tab=t.2"), at) == .Some("/https://docs.google.com/document/d/x/edit?tab=t.2&safe=1"))
+    let there = Location { origin: "https://gt.page", path: "/https://example.org/a.md" }
+    assert(address_of(.Some("https://example.org/a.md"), there) is .None && address_of(.None, there) == .Some("/"))
+    assert(address_of(.Some("https://example.org/a.md"), Location { hash: "#x", ..there }) == .Some("/https://example.org/a.md"))
+}

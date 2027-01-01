@@ -5,7 +5,7 @@
 import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { app, dist } from './folders.ts';
-import type { Has, Page, Route } from './site.ts';
+import type { Has, Page, Route, Site } from './site.ts';
 
 const FOREVER = 'public, max-age=31536000, immutable';
 
@@ -13,21 +13,19 @@ export class Output {
   /** Where the site ends up. Vercel looks for it in `.vercel/output`. */
   readonly folder: string;
   private readonly draft: string;
-  /** The address of each page's file. */
-  private readonly overrides: Record<string, { path: string }> = {};
-  /** Which file a request for a page gets when there are several. */
+  /** Who gets which file when they ask for a page. */
   private readonly choices: Route[] = [];
-  /** The files of those, by what is in them. */
-  private readonly versions = new Map<string, string>();
+  /** The address of each page's file, by what is in it. */
+  private readonly pages = new Map<string, string>();
   /** The pages that depend on a header of the request, which whoever keeps a copy has to know. */
   private readonly varied = new Map<string, Set<string>>();
   private hasLast = false;
-  private hasServer = false;
 
-  constructor(name: string) {
+  /** `folder` is where it goes in `dist`. On Vercel it has to be `.vercel/output`. */
+  constructor(folder: string) {
     this.folder = process.env.VERCEL
       ? join(app, '.vercel/output')
-      : join(dist, name);
+      : join(dist, folder);
     this.draft = this.folder + '.new';
     rmSync(this.draft, { recursive: true, force: true });
   }
@@ -42,28 +40,26 @@ export class Output {
     this.write('static' + address, content);
   }
 
-  page({ path, has }: Page, html: string) {
-    const name = path === '/' ? 'index' : path.slice(1);
-    if (!has) {
-      this.write(`static/${name}.html`, html);
-      if (path === '/404') this.hasLast = true;
-      else if (path !== '/') this.overrides[name + '.html'] = { path: name };
+  page({ path, also, has }: Page, html: string) {
+    if (path.endsWith('.html')) {
+      this.hasLast ||= path === '/404.html';
+      this.file(path, html);
       return;
     }
-    const known = this.versions.get(html);
-    const file = known ?? `/_/${this.versions.size}/${name}.html`;
+    const name = path === '/' ? '/index' : path;
+    const known = this.pages.get(html);
+    const file = known ?? `/_/${this.pages.size}${name}.html`;
     if (!known) this.write('static' + file, html);
-    this.versions.set(html, file);
-    const src = `^${escape(path)}$`;
+    this.pages.set(html, file);
+    const src = `^(?:${[escape(path), also].filter(Boolean).join('|')})$`;
     this.choices.push({ src, has, dest: file });
-    for (const { type, key } of has)
+    for (const { type, key } of has ?? [])
       if (type === 'header')
         this.varied.set(src, (this.varied.get(src) ?? new Set()).add(key));
   }
 
   /** The function that answers what no file does. */
   server(code: string) {
-    this.hasServer = true;
     this.write('functions/server.func/index.mjs', code);
     this.write(
       'functions/server.func/.vc-config.json',
@@ -78,12 +74,7 @@ export class Output {
   }
 
   /** Writes the settings and puts the new site in the place of the old one. */
-  finish(routes: Route[]) {
-    const before = routes.findIndex((route) => 'handle' in route);
-    const [first, after] =
-      before < 0
-        ? [routes, []]
-        : [routes.slice(0, before), routes.slice(before + 1)];
+  finish({ first, last }: Site['routes']) {
     this.write(
       'config.json',
       json({
@@ -102,12 +93,11 @@ export class Output {
           })),
           ...this.choices,
           { handle: 'filesystem' },
-          ...after,
+          ...last,
           ...(this.hasLast
             ? [{ src: '^/.*$', status: 404, dest: '/404.html' }]
             : []),
         ],
-        overrides: this.overrides,
       })
     );
     rmSync(this.folder, { recursive: true, force: true });

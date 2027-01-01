@@ -1,0 +1,52 @@
+namespace library
+
+priv fn paragraph_of(mut p: doc.Pool, text: str) -> doc.Node {
+    let words: Vec<doc.Node> = if text.is_empty() { [] } else { [p.words(text)] }
+    p.node(.Paragraph, move words)
+}
+priv fn page_with(mut p: doc.Pool, move blocks: Vec<doc.Node>) -> doc.Node { p.node(.Doc { format: .Page }, move blocks) }
+priv fn opened_entry(title: str) -> Entry {
+    Entry.of(Document { id: "a", title: title.clone(), content: blank_page(), created_at: 0.0, updated_at: 0.0 })
+}
+
+test "the name follows what someone writes" {
+    let (p, r, e) = (doc.Pool.new(), Reader {}, opened_entry(""))
+    assert(e.is_blank && e.name == UNTITLED)
+    let (empty, line) = (paragraph_of(mut p, ""), paragraph_of(mut p, "Snow fell on the ridge all night"))
+    r.follow(p, page_with(mut p, [empty, line]), mut e)
+    assert(!e.is_blank && e.name == "Snow fell on the ridge all" && e.changes == 1)
+    let (title, words) = (p.words("Winter"), p.words("Ridge"))
+    let heading = p.node(.Title, [title])
+    r.follow(p, page_with(mut p, [empty, line, heading]), mut e)
+    assert(e.name == "Winter" && plain_text(e.document.content) == "\n\nSnow fell on the ridge all night\n\nWinter")
+    // A title that someone chose stays.
+    e.change({ mut d => d.title = " Mine " })
+    let other = p.node(.Title, [words])
+    r.follow(p, page_with(mut p, [other]), mut e)
+    assert(e.name == "Mine" && e.facts.opening == "Ridge" && e.changes == 4)
+    r.follow(p, page_with(mut p, [empty]), mut e)
+    assert(e.facts.is_empty && !e.is_blank)
+}
+
+test "only blocks that are new are read" {
+    let (p, r, e) = (doc.Pool.new(), Reader {}, opened_entry(""))
+    let blocks = [paragraph_of(mut p, "$i") for i in 0..9]
+    let parts: Vec<(u64, u64)> = [(0, 9), (0, 3), (0, 9), (4, 9), (2, 6), (0, 1), (0, 9)]
+    for (from, to) in parts {
+        let page = page_with(mut p, blocks.slice(from, to))
+        r.follow(p, page, mut e)
+        std.test.assert_eq("$from to $to", plain_text(e.document.content), std.text.join(["$i" for i in from..to], "\n\n"))
+        assert(r.parts.len() == to - from && e.name == "$from")
+    }
+}
+
+test "an edit of a document on a branch has to be pushed" {
+    let target = GitHubTarget { login: "a", source: Repo { name: "a/b", branch: "main", private: false }, repo: "a/b", branch: "c", path: "a.md" }
+    let e = Entry.of(Document { github_target: .Some(target), ..opened_entry("").document })
+    e.change({ mut d => d.title = "A" })
+    assert(e.document.github_dirty is .None)
+    let (p, r) = (doc.Pool.new(), Reader {})
+    let line = paragraph_of(mut p, "A")
+    r.follow(p, page_with(mut p, [line]), mut e)
+    assert(e.document.github_dirty == .Some(true))
+}

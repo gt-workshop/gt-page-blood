@@ -1,0 +1,49 @@
+/// Enter in a list.
+namespace doc
+
+/// Splits the item that the cursor is in. In an empty one at the end of a list that is in an item of another list, this
+/// goes on with a new item there.
+pub fn State.split_list_item(s: State, mut p: Pool) -> Option<Transaction> {
+    let from = p.resolve(s.doc, s.selection.from())
+    let to = p.resolve(s.doc, s.selection.to())
+    if s.selection is .Node { .. } && p.type_of(p.node_at(s.doc, from.pos)?).is_block() { return .None }
+    let depth = from.depth
+    if depth < 2 || !from.same_parent(to) { return .None }
+    let item = from.node(depth - 1)
+    if !(p.type_of(item) is .ListItem) { return .None }
+    if p.content(from.parent()).is_empty() && from.index_after(depth - 1) == p.count(item) {
+        return split_outer_item(s, mut p, from)
+    }
+    let after: Vec<Option<Kind>> = []
+    if to.pos == from.end(depth) { after = [.None, .Some(.Paragraph)] }
+    let tr = s.tr()
+    (try tr.delete(mut p, from.pos, to.pos)).ok()?
+    if !p.can_split(tr.doc, from.pos, 2, after) { return .None }
+    (try tr.split(mut p, from.pos, 2, after)).ok()?
+    tr.scroll_into_view = true
+    .Some(move tr)
+}
+/// Goes on in the outer list from an empty block at the end of the inner one.
+priv fn split_outer_item(s: State, mut p: Pool, from: ResolvedPos) -> Option<Transaction> {
+    let depth = from.depth
+    if depth < 4 || !(p.type_of(from.node(depth - 3)) is .ListItem) { return .None }
+    if from.index(depth - 2) + 1 != p.count(from.node(depth - 2)) { return .None }
+    // The empty block goes, with what would be empty without it, and the nodes around that are closed.
+    let gone: u64 = if from.index(depth - 1) > 0 { 1 } else if from.index(depth - 2) > 0 { 2 } else { 3 }
+    let content = p.empty()
+    for up in gone..=3 { content = p.fragment([p.with_content(from.node(depth - up), content)]) }
+    let after: u64 = if from.index_after(depth - 1) < p.count(from.node(depth - 2)) {
+        1
+    } else if from.index_after(depth - 2) < p.count(from.node(depth - 3)) { 2 } else { 3 }
+    content = p.append(content, p.fragment([p.create(.ListItem)?]))
+    let start = from.before(depth + 1 - gone)
+    s.edit { tr => try {
+        tr.replace(mut p, start, from.after(depth - after), Slice { content, open_start: 4 - gone, open_end: 0 })?
+        let empty: Option<u64> = .None
+        p.nodes_between(tr.doc, start, p.content(tr.doc).size()) { n, pos, _, _ =>
+            if empty is .None && p.type_of(n).is_textblock() && p.content(n).is_empty() { empty = .Some(pos + 1) }
+            empty is .None
+        }
+        if empty is .Some(pos) { tr.set_selection(p.selection_near(p.resolve(tr.doc, pos))) }
+    } }
+}

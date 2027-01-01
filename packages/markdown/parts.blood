@@ -1,0 +1,154 @@
+/// What links and definitions are made of: labels, addresses and titles. Each function takes the place where one would
+/// start and gives the place after it, or nothing.
+namespace markdown
+
+/// The longest label, in UTF-16 units.
+priv const LONGEST_LABEL: u64 = 999
+
+/// Reads the label whose `[` is at `from`, and tells how far it goes and whether it ends there, which is at its `]`. It can
+/// have several lines, and has to have something in it.
+priv fn label_at(text: str, from: u64, end: u64) -> (u64, bool) {
+    let i = from + 1
+    let size: u64 = 0
+    let seen = false
+    while i < end {
+        let c = chars.at(text, i)
+        if size > LONGEST_LABEL || c == '[' { return (i, false) }
+        if c == ']' { return (i, seen) }
+        i += chars.width(c)
+        if is_ending(c) { continue }
+        seen = seen || !is_space(c)
+        size += if c > 0xffff { 2 } else { 1 }
+        if c == '\\' && i < end && is_bracket(text.byte(i).to_u32()) { i += 1; size += 1 }
+    }
+    (end, false)
+}
+
+/// What a backslash before it takes the meaning from in a label.
+@inline
+priv fn is_bracket(c: u32) -> bool { c == '[' || c == '\\' || c == ']' }
+
+/// Where the label of a footnote ends that starts at `from`, after the `[^`. It can't have spaces.
+priv fn note_label_end(text: str, from: u64, end: u64) -> Option<u64> {
+    let i = from
+    let size: u64 = 0
+    while i < end {
+        let c = chars.at(text, i)
+        if size > LONGEST_LABEL || c == '[' || is_blank(c) { return .None }
+        if c == ']' { return if i > from { .Some(i) } else { .None } }
+        i += chars.width(c)
+        size += if c > 0xffff { 2 } else { 1 }
+        if c == '\\' && i < end && is_bracket(text.byte(i).to_u32()) { i += 1; size += 1 }
+    }
+    .None
+}
+
+/// An address: where its text is, and where it ends with the brackets around it.
+@derive(Copy)
+priv struct Address { from: u64, to: u64, end: u64 }
+
+/// The address at `from`. Without brackets around it, it can have `limit` parentheses inside of each other.
+priv fn address_at(text: str, from: u64, end: u64, limit: u64) -> Option<Address> {
+    if unit(text, from, end) == '<' { return bracketed_at(text, from, end) }
+    let i = from
+    let depth: u64 = 0
+    while i < end {
+        let c = text.byte(i).to_u32()
+        if c == ')' {
+            if depth == 0 { break }
+            depth -= 1
+        } else if c == '(' {
+            if depth == limit { return .None }
+            depth += 1
+        } else if c == ' ' || is_control(c) {
+            if depth > 0 || !is_blank(c) { return .None }
+            break
+        }
+        i += 1
+        if c == '\\' && i < end && is_escaped_parenthesis(text.byte(i).to_u32()) { i += 1 }
+    }
+    if i == from || depth > 0 { .None } else { .Some(Address { from, to: i, end: i }) }
+}
+
+@inline
+priv fn is_escaped_parenthesis(c: u32) -> bool { c == '(' || c == ')' || c == '\\' }
+
+/// An address between `<` and `>`, which can have spaces.
+priv fn bracketed_at(text: str, from: u64, end: u64) -> Option<Address> {
+    let i = from + 1
+    while i < end {
+        let c = text.byte(i).to_u32()
+        if c == '>' { return .Some(Address { from: from + 1, to: i, end: i + 1 }) }
+        if c == '<' || is_ending(c) { return .None }
+        i += 1
+        if c == '\\' && i < end && (text.byte(i) == '<' || text.byte(i) == '>' || text.byte(i) == '\\') { i += 1 }
+    }
+    .None
+}
+
+/// Where the title ends that starts at `from` with a quote or a parenthesis.
+priv fn title_end(text: str, from: u64, end: u64) -> Option<u64> {
+    let open = unit(text, from, end)
+    if open != '"' && open != '\'' && open != '(' { return .None }
+    let close: u32 = if open == '(' { ')' } else { open }
+    let i = from + 1
+    while i < end {
+        let c = text.byte(i).to_u32()
+        i += 1
+        if c == close { return .Some(i) }
+        if c == '\\' && i < end && (text.byte(i).to_u32() == close || text.byte(i) == '\\') { i += 1 }
+    }
+    .None
+}
+
+/// Where the run of spaces and line endings at `from` ends.
+priv fn after_blanks(text: str, from: u64, end: u64) -> u64 {
+    let i = from
+    while i < end && is_blank(text.byte(i).to_u32()) { i += 1 }
+    i
+}
+
+/// A definition, `[label]: url "title"`: where its parts are and where it ends, which is at the end of a line.
+@derive(Copy)
+struct Definition { label_to: u64, url: u64, url_to: u64, title: u64, title_to: u64, to: u64 }
+
+priv fn definition_at(text: str, from: u64, end: u64) -> Option<Definition> {
+    let (label_to, is_label) = label_at(text, from, end)
+    if !is_label || unit(text, label_to + 1, end) != ':' { return .None }
+    let url = address_at(text, after_blanks(text, label_to + 2, end), end, ALL) ?? { return .None }
+    let start = after_blanks(text, url.end, end)
+    if start > url.end && title_end(text, start, end) is .Some(after) {
+        let to = after_spaces(text, after, end)
+        if is_line_over(text, to, end) {
+            return .Some(Definition { label_to, url: url.from, url_to: url.to, title: start + 1, title_to: after - 1, to })
+        }
+    }
+    let to = after_spaces(text, url.end, end)
+    if is_line_over(text, to, end) { .Some(Definition { label_to, url: url.from, url_to: url.to, title: 0, title_to: 0, to }) } else { .None }
+}
+
+priv fn is_line_over(text: str, at: u64, end: u64) -> bool { at == end || is_ending(text.byte(at).to_u32()) }
+
+/// The node of a definition whose label starts at `label`.
+fn Definition.kind(d: Definition, text: str, label: u64) -> Kind {
+    let title: Option<str> = if d.title < d.title_to { .Some(title_text(text, d.title, d.title_to)) } else { .None }
+    .Definition { identifier: identifier(text, label, d.label_to), label: decode(text, label, d.label_to), url: decode(text, d.url, d.url_to), title }
+}
+
+/// What the title between `from` and `to` says. Spaces at the start of its lines don't count.
+priv fn title_text(raw: str, from: u64, to: u64) -> str {
+    let text = ""
+    let (i, start) = (from, from)
+    while i < to {
+        let c = raw.byte(i).to_u32()
+        i += 1
+        if is_ending(c) && i < to && is_space(raw.byte(i).to_u32()) {
+            text.push(raw[start..i])
+            i = after_spaces(raw, i, to)
+            start = i
+        }
+    }
+    if start == from { return decode(raw, from, to) }
+    text.push(raw[start..to])
+    decode(text, 0, text.len())
+}

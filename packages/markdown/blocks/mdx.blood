@@ -1,0 +1,167 @@
+/// What fills its lines in MDX: tags and JavaScript in braces, and the lines of `import` and `export`.
+namespace markdown
+
+/// A tag or JavaScript in braces.
+priv enum FlowPart {
+    Tag(Tag)
+    Code { text: str, from: u64, to: u64 }
+}
+
+/// The parts that follow each other up to the end of a line, and where that is. When something else is between them there are
+/// none, and that is where it starts.
+priv struct Parts { list: Vec<FlowPart>, at: u64 }
+
+/// Why no more lines follow.
+@derive(Copy)
+priv enum LastLine {
+    /// The text or one of the containers is over there.
+    Over(u64)
+    /// This line left a container without starting one, which a tag can't do.
+    Lazy(u64)
+    /// More can follow.
+    No
+}
+
+/// The line that is loaded, to come back to.
+@derive(Copy)
+priv struct Loaded { line: u64, place: Place, matched: u64, passed: u64, note_column: u64, interrupt: bool, lazy: bool }
+
+priv fn Blocks.loaded(b: Blocks) -> Loaded {
+    Loaded {
+        line: b.line, place: b.place(), matched: b.matched, passed: b.passed, note_column: b.note_column
+        interrupt: b.interrupt, lazy: b.lazy
+    }
+}
+
+priv fn Blocks.back_to_line(mut b: Blocks, l: Loaded) {
+    b.line = l.line
+    b.end = line_end(b.text, l.line, b.returns)
+    b.next = after_ending(b.text, b.end)
+    b.back_to(l.place)
+    b.matched = l.matched
+    b.passed = l.passed
+    b.note_column = l.note_column
+    b.item = .None
+    b.interrupt = l.interrupt
+    b.lazy = l.lazy
+    b.over = false
+}
+
+/// Reads tags and JavaScript in braces as far as they go. Braces can't follow each other.
+priv fn read_parts(s: Stretch, source: str, from: u64, to: u64) -> Parts fails { Stop } {
+    let list: Vec<FlowPart> = []
+    let after_code = false
+    let i = from
+    loop {
+        let c = unit(s.text, i, to)
+        if c == '<' {
+            after_code = false
+            let (tag, end) = read_tag(s, source, i, to)? ?? { return Parts { list: [], at: s.source(i) } }
+            list.push(.Tag(tag))
+            i = end
+        } else if c == '{' && !after_code {
+            after_code = true
+            let code = read_code(s, source, i, to, .Any)?
+            list.push(.Code { text: code.text, from: s.source(i), to: s.source(code.to) })
+            i = code.to
+        } else { return Parts { list: if i == to || is_ending(c) { list } else { [] }, at: s.source(i) } }
+        i = after_spaces(s.text, i, to)
+    }
+}
+
+/// Reads the parts from the cursor on, and stays in the line. They can have many lines, and no container starts in those.
+fn Blocks.parts(mut b: Blocks) -> Parts fails { SyntaxError } {
+    let found = if b.open.is_empty() {
+        let end = b.text.len()
+        read_parts(b.stretches[0], b.text, b.at, end) catch { Stop { at, .. } => fail SyntaxError { at: if at == UNKNOWN { end } else { at } } }
+    } else { b.parts_in_containers()? }
+    if found.list.is_empty() { b.plain_to = found.at + 1 }
+    found
+}
+
+/// Reads the parts from lines that start with something for their containers. It takes as many lines as it needs.
+priv fn Blocks.parts_in_containers(mut b: Blocks) -> Parts fails { SyntaxError } {
+    let start = b.loaded()
+    let count: u64 = 1
+    loop {
+        let s = Stretch { text: "" }
+        let last = b.gather(mut s, count)
+        b.back_to_line(start)
+        return read_parts(s, b.text, 0, s.text.len()) catch {
+            Stop { at, is_over } => {
+                if !is_over { fail SyntaxError { at } }
+                match last {
+                    .No => { count *= 4; continue }
+                    .Lazy(place) => fail SyntaxError { at: place }
+                    .Over(place) => fail SyntaxError { at: if at == UNKNOWN { place } else { at } }
+                }
+            }
+        }
+    }
+}
+
+/// Adds the text of the line from the cursor on, and of the lines after it, up to `count` lines.
+priv fn Blocks.gather(mut b: Blocks, mut s: Stretch, count: u64) -> LastLine {
+    for i in 0..count {
+        if i > 0 {
+            if !b.advance() { return .Over(b.text.len()) }
+            if b.is_past() { return if b.is_whole() { .Over(b.line) } else { .Lazy(b.line) } }
+            if !b.is_whole() { return if b.is_lazy() { .Lazy(b.at) } else { .Over(b.line) } }
+        }
+        s.add(b.text, b.at, b.next, b.left)
+    }
+    .No
+}
+
+/// Whether nothing but tags and JavaScript in braces is in the line.
+fn Blocks.has_parts(mut b: Blocks) -> bool fails { SyntaxError } { !b.parts()?.list.is_empty() }
+
+/// Reads the tags and the JavaScript that the line starts with, if nothing else is in their lines.
+fn Blocks.flow_parts(mut b: Blocks) -> bool fails { SyntaxError } {
+    let found = b.parts()?
+    if found.list.is_empty() { return false }
+    let parent = if b.open.is_empty() { 0 } else { b.open[b.open.len() - 1].inside }
+    for p in move found.list {
+        match p {
+            .Tag(tag) => b.tree.add_tag(parent, tag, true)
+            .Code { text, from, to } => { b.tree.add(parent, .FlowExpression { value: text }, from, to) }
+        }
+    }
+    while b.end < found.at { b.finish_line() }
+    b.finish_line()
+    true
+}
+
+/// Whether lines of `import` or `export` start here. They can't be in a container or have spaces before them.
+fn Blocks.starts_module(b: Blocks) -> bool { b.at == b.line && is_module_at(b.text, b.at) }
+
+fn is_module_at(text: str, at: u64) -> bool { chars.has_at(text, at, "import ") || chars.has_at(text, at, "export ") }
+
+/// Reads lines of `import` and `export`. They end at a blank line, unless the JavaScript can't be over there.
+fn Blocks.module(mut b: Blocks) -> bool fails { SyntaxError } {
+    if !b.starts_module() { return false }
+    let from = b.line
+    let end = b.module_end(from)?
+    b.add(.Esm { value: b.text[from..end].clone() }, from, end)
+    while b.end < end { b.finish_line() }
+    b.finish_line()
+    true
+}
+
+priv fn Blocks.module_end(mut b: Blocks, from: u64) -> u64 fails { SyntaxError } {
+    let end = b.end
+    loop {
+        let next = after_ending(b.text, end)
+        let to = line_end(b.text, next, b.returns)
+        if after_spaces(b.text, next, to) < to { end = to; continue }
+        try {
+            let code = b.text[from..end].clone()
+            let found = script.check(code, .Module { names: b.imports.clone() })?
+            for name in move found.imports { b.imports.push(name) }
+            return end
+        } catch {
+            script.SyntaxError { at, kind, .. } => if kind != .Unfinished || end == b.text.len() { fail SyntaxError { at: from + at } }
+        }
+        end = to
+    }
+}

@@ -17,15 +17,15 @@ export type Bundle = {
 
 type Options = { constants: Record<string, unknown>; minify: boolean };
 
-const input = (constants: Options['constants']) => ({
+const input = (constants: Options['constants'], isServer = false) => ({
   cwd: app,
-  platform: 'browser' as const,
+  platform: isServer ? ('node' as const) : ('browser' as const),
   transform: {
-    target: BROWSERS,
+    target: isServer ? 'node24' : BROWSERS,
     define: Object.fromEntries(
       Object.entries(constants).map(([name, value]) => [
         name,
-        JSON.stringify(value),
+        JSON.stringify(value) ?? 'undefined',
       ])
     ),
   },
@@ -129,14 +129,12 @@ export async function embed(
 }
 
 /** The code of the function that answers requests, in one file. */
-export async function bundleServer(entry: string) {
-  const build = await rolldown({
-    cwd: app,
-    input: entry,
-    platform: 'node',
-    transform: { target: 'node24' },
-  });
-  const { output } = await build.generate({ format: 'esm', minify: true });
+export async function bundleServer(
+  entry: string,
+  { constants, minify }: Options
+) {
+  const build = await rolldown({ ...input(constants, true), input: entry });
+  const { output } = await build.generate({ format: 'esm', minify });
   await build.close();
   return output[0].code;
 }

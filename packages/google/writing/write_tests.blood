@@ -1,0 +1,141 @@
+/// The changes that go to Google, from the original's examples.
+namespace google
+
+/// A change in short: `+3 x` puts a text in, `-3..5` takes one out, and the others say what they set.
+priv fn told_change(change: Change) -> str {
+    match change {
+        .InsertText(c) => "+${c.location.index} ${c.text.replace("\n", "¶")}"
+        .DeleteContentRange(c) => "-${told_range(c.range)}"
+        .UpdateTextStyle(c) => "style ${told_range(c.range)} ${TextStyle.to_json(c.text_style).write().replace("\"", "")} ${c.fields}"
+        .UpdateParagraphStyle(c) => "kind ${told_range(c.range)} ${c.paragraph_style.named_style_type} ${c.fields}"
+        .CreateParagraphBullets(c) => "list ${told_range(c.range)} ${c.bullet_preset}"
+        .DeleteParagraphBullets(c) => "no list ${told_range(c.range)}"
+        .InsertComment(c) => "comment ${told_range(c.range)} ${c.content}"
+    }
+}
+priv fn told_range(r: Range) -> str { "${r.start_index}..${r.end_index}" }
+/// All changes that make a tab what is written, or `refused`.
+priv fn changes_to(mut p: doc.Pool, tab: Tab, next: str) -> str {
+    let n = page(mut p, next)
+    let patch = try { write_changes(p, tab, n)? } catch { Unsupported { .. } => return "refused" }
+    for c in patch.changes { assert named_tab(c) == .Some("main") }
+    std.text.join([told_change(c) for c in patch.changes], "; ")
+}
+priv fn named_tab(change: Change) -> Option<str> {
+    match change {
+        .InsertText(c) => c.location.tab_id.clone()
+        .DeleteContentRange(c) => c.range.tab_id.clone()
+        .UpdateTextStyle(c) => c.range.tab_id.clone()
+        .UpdateParagraphStyle(c) => c.range.tab_id.clone()
+        .CreateParagraphBullets(c) => c.range.tab_id.clone()
+        .DeleteParagraphBullets(c) => c.range.tab_id.clone()
+        .InsertComment(c) => c.range.tab_id.clone()
+    }
+}
+/// The tab as if Google had this in the same places.
+priv fn showing(mut p: doc.Pool, tab: Tab, text: str) -> Tab { Tab { content: page(mut p, text), ..tab.clone() } }
+
+test "only what changed is sent, the last paragraph first" {
+    let p = doc.Pool.new()
+    let base = plain_tab(mut p, ["Tea 🌳", "Leave this intact.", "A 🍊!"])?
+    assert changes_to(mut p, base, "p(Tea 🌳) p(Leave this intact.) p(A 🍊!)") == ""
+    let end = base.paragraphs[2].start + 4
+    assert changes_to(mut p, base, "p(Tea 🍵) p(Leave this intact.) p(A 🍊?!)") == "+$end ?; -5..7; +5 🍵"
+}
+
+test "what is between two changes stays, with its style" {
+    let p = doc.Pool.new()
+    let base = plain_tab(mut p, ["a long middle z"])?
+    assert changes_to(mut p, base, "p(b long middle y)") == "-15..16; +15 y; -1..2; +1 b"
+}
+
+priv const ALL_STYLES: str = "bold,italic,underline,strikethrough"
+test "only the styles that changed are set" {
+    let p = doc.Pool.new()
+    let base = plain_tab(mut p, ["An apple"])?
+    let after = "h:2(An em(strong(underline(strike(apple)))))"
+    let on = "{bold:true,italic:true,underline:true,strikethrough:true}"
+    assert changes_to(mut p, base, after) == "kind 1..9 HEADING_2 namedStyleType; style 4..9 $on $ALL_STYLES"
+    let off = on.replace("true", "false")
+    assert changes_to(mut p, showing(mut p, base, after), "p(An apple)") == "kind 1..9 NORMAL_TEXT namedStyleType; style 4..9 $off $ALL_STYLES"
+}
+
+test "a size is set for exactly its characters, and can be taken away" {
+    let p = doc.Pool.new()
+    let base = plain_tab(mut p, ["A🍎!"])?
+    let (sized, size) = ("p(A|size:15.5(🍎)!)", "{fontSize:{magnitude:15.5,unit:PT}} fontSize")
+    assert changes_to(mut p, base, sized) == "style 2..4 $size"
+    let current = showing(mut p, base, sized)
+    assert changes_to(mut p, current, "p(A🍎!)") == "style 2..4 {} fontSize"
+    assert changes_to(mut p, current, sized) == ""
+    assert changes_to(mut p, current, "p(A|size:15.5(🍎)?!)") == "+4 ?; style 4..5 {} fontSize"
+    assert changes_to(mut p, current, "p(A|size:15.5(🍎?)!)") == "+4 ?; style 4..5 $size"
+}
+
+test "only addresses that are safe become links, and only the text that lost one is changed" {
+    let p = doc.Pool.new()
+    let base = plain_tab(mut p, ["Link"])?
+    let linked = "p(link:https://example.com(Link))"
+    let off = "bold:false,italic:false,underline:false,strikethrough:false"
+    assert changes_to(mut p, base, linked) == "style 1..5 {$off,link:{url:https://example.com}} $ALL_STYLES,link"
+    assert changes_to(mut p, showing(mut p, base, linked), "p(Link)") == "style 1..5 {$off} $ALL_STYLES,link"
+    assert changes_to(mut p, base, "p(link:javascript:alert1(Link))") == "refused"
+}
+
+test "paragraphs can be split, joined, added and taken out, and the last line break stays" {
+    let p = doc.Pool.new()
+    let (one, two, short) = (plain_tab(mut p, ["ABC"])?, plain_tab(mut p, ["AB", "C"])?, plain_tab(mut p, ["AB"])?)
+    assert changes_to(mut p, one, "p(AB) p(C)") == "+3 ¶"
+    assert changes_to(mut p, two, "p(ABC)") == "-3..4"
+    assert changes_to(mut p, short, "p(AB) p()") == "+3 ¶"
+    assert changes_to(mut p, two, "p(AB)") == "-3..5"
+    assert changes_to(mut p, short, "p()") == "-1..3"
+}
+
+test "numbered lists are made from the first item on, and keep their own count" {
+    let p = doc.Pool.new()
+    let base = plain_tab(mut p, ["a", "b"])?
+    let numbered = "ol:1(li(p(a)) li(p(b)))"
+    assert changes_to(mut p, base, numbered) == "list 1..2 NUMBERED_DECIMAL_ALPHA_ROMAN; list 3..4 NUMBERED_DECIMAL_ALPHA_ROMAN"
+    let existing = showing(mut p, base, "ol:4(li(p(a)) li(p(b)))")
+    assert changes_to(mut p, existing, numbered) == "refused"
+    assert changes_to(mut p, existing, "ol:4(li(p(a)) li(p(b!)))") == "+4 !"
+    let plain = "NORMAL_TEXT namedStyleType,indentStart,indentFirstLine"
+    assert changes_to(mut p, existing, "p(a) p(b)") == "no list 3..4; kind 3..4 $plain; no list 1..2; kind 1..2 $plain"
+}
+
+test "cells and the text around a table are changed in their places, and what is protected stays" {
+    let p = doc.Pool.new()
+    let places: Vec<Paragraph> = [
+        Paragraph { start: 1, end: 3 }
+        Paragraph { start: 3, end: 5, is_protected: true }
+        Paragraph { start: 10, end: 12, in_table: true }
+        Paragraph { start: 16, end: 19, is_protected: true }
+        Paragraph { start: 19, end: 21 }
+    ]
+    let base = Tab { paragraphs: places, ..showing(mut p, plain_tab(mut p, ["A"])?, "p(A) p({image:g}) table(row(cell(p(B)))) p(insert:s(hi)) p(C)") }
+    assert changes_to(mut p, base, "p(A!) p({image:g}) table(row(cell(p(B!)))) p(insert:s(hi)) p(C!)") == "+20 !; +11 !; +2 !"
+    for next in [
+        "p(A) p({image:g}) table(row(cell(p(B)))) p(hi) p(C)"
+        "p(A) p({image:g}) p(insert:s(hi)) p(C)"
+        "p(A) table(row(cell(p(B)))) p(insert:s(hi)) p(C)"
+    ] { assert changes_to(mut p, base, next) == "refused" }
+}
+
+test "what Google can't have, or would leave out without a word, is refused" {
+    let p = doc.Pool.new()
+    let base = plain_tab(mut p, ["a"])?
+    for next in ["p(code(a))", "p(a{br})", "{hr}", "quote(p(a))", "p(x\u{E000})", "p(x\u{1})"] { assert changes_to(mut p, base, next) == "refused" }
+    let places: Vec<Vec<Paragraph>> = [[], [Paragraph { start: 1, end: 10 }], [Paragraph { start: 1, end: 3, is_protected: true }]]
+    for paragraphs in move places { assert changes_to(mut p, Tab { paragraphs, ..base.clone() }, "p(b)") == "refused" }
+}
+
+test "only changes to text can be merged by Google" {
+    let p = doc.Pool.new()
+    let base = plain_tab(mut p, ["one", "two"])?
+    let cases = [("p(one!) p(two)", true), ("p(strong(one)) p(two)", true), ("h:1(one) p(two)", false), ("p(onetwo)", false), ("p(one) p(two) p()", false)]
+    for (next, is_inline) in cases {
+        let n = page(mut p, next)
+        assert write_changes(p, base, n)?.is_inline == is_inline
+    }
+}

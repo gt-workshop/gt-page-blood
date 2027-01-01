@@ -9,14 +9,17 @@ export type Site = {
   scripts: Record<string, string>;
   /** Files that are served as they are: their address, and where they come from. */
   files: () => Promise<Map<string, string>>;
-  /** What the scripts can use by name, because only the build knows it. */
-  constants?: (file: Made['file']) => Record<string, unknown>;
+  /** What the code can use by name, because only the build knows it. */
+  constants?: (file: Made['file']) => Promise<Record<string, unknown>>;
   /** The pages, once the scripts and files have their names. */
   pages: (made: Made) => Promise<Page[]>;
-  /** What answers a request that no file does: a file that exports a function. */
+  /** A file that exports a function. It answers what a route sends to `/server`. */
   server?: string;
-  /** Headers and redirects, in the words of Vercel's `config.json`. */
-  routes: Route[];
+  /**
+   * Headers and redirects, in the words of Vercel's `config.json`: the `first`
+   * before the pages and files, and the `last` for anything that is neither.
+   */
+  routes: { first: Route[]; last: Route[] };
 };
 
 /** What the pages of a site can refer to. */
@@ -32,8 +35,13 @@ export type Made = {
 };
 
 export type Page = {
-  /** Its address, such as `/legal/terms`, or `/404` for the page of last resort. */
+  /**
+   * Its address, such as `/legal/terms`. One that ends in `.html` is a file of
+   * that name, and `/404.html` the page of last resort.
+   */
   path: string;
+  /** A pattern for other addresses that show it too. */
+  also?: string;
   /** Who gets this page. The first that fits counts, and one without a condition is for everybody. */
   has?: Has[];
   /** Its stylesheets, in order. */
@@ -55,14 +63,18 @@ export type Has = {
   value?: string;
 };
 
-/** A rule of Vercel's Build Output API: https://vercel.com/docs/build-output-api/configuration */
-export type Route =
-  | { handle: 'filesystem' }
-  | {
-      src: string;
-      has?: Has[];
-      headers?: Record<string, string>;
-      status?: number;
-      dest?: string;
-      continue?: boolean;
-    };
+/**
+ * A rule of Vercel's Build Output API:
+ * https://vercel.com/docs/build-output-api/configuration
+ *
+ * `src` is a pattern for the path, in capitals or not. A redirect keeps the
+ * query of the request.
+ */
+export type Route = {
+  src: string;
+  has?: Has[];
+  headers?: Record<string, string>;
+  status?: number;
+  dest?: string;
+  continue?: boolean;
+};

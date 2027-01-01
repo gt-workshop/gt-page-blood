@@ -1,0 +1,131 @@
+/// Makes the nodes of parts.
+namespace yaml
+
+/// The node of a part, or the empty one after these tokens if there is no part.
+fn Composer.node(mut c: Composer, source: str, parts: [Part], id: Option<u64>, tokens: [Token], props: Props) -> Node {
+    let .Some(i) = id else { return c.empty(source, empty_place(tokens, props.to), props) }
+    match parts[i].form {
+        .Alias => c.alias(source, parts[i], props)
+        .Plain | .Single | .Double | .Block => c.scalar(source, parts[i], props)
+        .Map | .List | .Flow if c.depth < DEEPEST => {
+            let tag = c.collection_tag(source, parts[i], props)
+            c.depth += 1
+            let node = match parts[i].form {
+                .Map => c.map(source, parts, parts[i])
+                .List => c.list(source, parts, parts[i])
+                _ => c.flow(source, parts, parts[i])
+            }
+            c.depth -= 1
+            c.finish(source, mut node, tag, props)
+            node
+        }
+        _ => {
+            c.error_part(source, if c.depth < DEEPEST { .UnexpectedToken } else { .ResourceExhaustion }, parts[i])
+            let node = c.empty(source, parts[i].from, props)
+            c.name(source, mut node, props)
+            node
+        }
+    }
+}
+
+priv fn Composer.empty(mut c: Composer, source: str, at: u64, props: Props) -> Node {
+    let (value, tag) = c.value(source, "", true, props.tag)
+    let end = if props.comments > 0 { props.to } else { at }
+    let node = Node { content: .Scalar { value, style: .Plain }, from: at, to: at, end, tag }
+    c.name(source, mut node, props)
+    node
+}
+
+priv fn Composer.alias(mut c: Composer, source: str, part: Part, props: Props) -> Node {
+    if part.to == part.from + 1 { c.error_at(source, .BadAlias, part.from) }
+    let end = c.end(source, part.end, part.to, true)
+    if props.anchor is .Some(_) || props.tag is .Some(_) { c.error_part(source, .AliasProps, part) }
+    Node { content: .Alias { name: source[part.from + 1..part.to].clone() }, from: part.from, to: part.to, end }
+}
+
+priv fn Composer.scalar(mut c: Composer, source: str, part: Part, props: Props) -> Node {
+    let text = source[part.from..part.to]
+    let (said, style) = match part.form {
+        .Block => c.block(source, part)
+        .Single => (c.single_quoted(source, part.from, text), Style.SingleQuoted)
+        .Double => (c.double_quoted(source, part.from, text), Style.DoubleQuoted)
+        _ => (c.plain(source, part.from, text), Style.Plain)
+    }
+    let end = c.end(source, part.end, part.to, true)
+    let (value, tag) = c.value(source, said, style is .Plain, props.tag)
+    let node = Node { content: .Scalar { value, style }, from: part.from, to: part.to, end, tag }
+    c.name(source, mut node, props)
+    node
+}
+/// What a text stands for, and the whole name of its tag.
+priv fn Composer.value(mut c: Composer, source: str, move text: str, is_plain: bool, tag: Option<Token>) -> (Value, Option<str>) {
+    let name = c.tag_name(source, tag)
+    let value = match name {
+        .Some(name) => tagged_value(text, name, c.now.asks_old())
+        .None => if is_plain { plain_value(text, c.now.asks_old()) } else { Value.Text(text) }
+    }
+    (value, name)
+}
+
+/// Gives a node its anchor.
+priv fn Composer.name(mut c: Composer, source: str, mut node: Node, props: Props) {
+    let .Some(anchor) = props.anchor else { return }
+    if anchor.to == anchor.from + 1 { c.error_token(source, .BadAlias, anchor) }
+    node.anchor = .Some(source[anchor.from + 1..anchor.to].clone())
+}
+priv fn Composer.tag_name(mut c: Composer, source: str, tag: Option<Token>) -> Option<str> {
+    let .Some(token) = tag else { return .None }
+    let (name, wrong) = c.now.tag_name(source[token.from..token.to])
+    for _ in 0..wrong { c.error_token(source, .TagResolveFailed, token) }
+    name
+}
+
+/// The tag of a collection. A list has to start in a line of its own after it or an anchor.
+priv fn Composer.collection_tag(mut c: Composer, source: str, part: Part, props: Props) -> Option<str> {
+    let tag = c.tag_name(source, props.tag)
+    if part.form is .List && last_prop(props) is .Some(token) {
+        let has_break = props.newline_after is .Some(at) && at > token.from
+        if !has_break { c.error_token(source, .MissingChar, token) }
+    }
+    tag
+}
+priv fn last_prop(props: Props) -> Option<Token> {
+    let .Some(anchor) = props.anchor else { return props.tag }
+    if props.tag is .Some(tag) && tag.from > anchor.from { props.tag } else { props.anchor }
+}
+/// Gives a collection its tag and its anchor.
+priv fn Composer.finish(mut c: Composer, source: str, mut node: Node, move tag: Option<str>, props: Props) {
+    if c.now.asks_old() && tag is .Some(name) && props.tag is .Some(token) {
+        for _ in 0..wrong_in_old(source, node.content, name) { c.error_token(source, .TagResolveFailed, token) }
+    }
+    let is_map = node.content is .Map { .. }
+    node.tag = if tag is .Some("!") { .Some(if is_map { "tag:yaml.org,2002:map" } else { "tag:yaml.org,2002:seq" }) } else { tag }
+    c.name(source, mut node, props)
+}
+/// How many things in a collection with this tag YAML 1.1 doesn't allow.
+priv fn wrong_in_old(source: str, content: Content, tag: str) -> u64 {
+    match content {
+        // A set has keys without values.
+        .Map { pairs } if tag == "tag:yaml.org,2002:set" => if pairs.all({ pair => is_member(source, pair) }) { 0 } else { 1 }
+        .List { items } if tag == "tag:yaml.org,2002:pairs" || tag == "tag:yaml.org,2002:omap" => {
+            // Each item is one pair, and in an ordered map no key is there twice.
+            let wrong: u64 = 0
+            let seen: Vec<Value> = []
+            for item in items {
+                let key = if item.content is .Map { pairs } {
+                    if pairs.len() > 1 { wrong += 1 }
+                    if pairs.is_empty() { Value.Null } else { value_in(pairs[0].key) ?? continue }
+                } else { value_in(item) ?? continue }
+                if tag == "tag:yaml.org,2002:omap" && seen.contains(key) { wrong += 1 } else { seen.push(key) }
+            }
+            wrong
+        }
+        _ => 0
+    }
+}
+priv fn value_in(node: Node) -> Option<Value> { if node.content is .Scalar { value, .. } { .Some(value.clone()) } else { .None } }
+priv fn is_member(source: str, pair: Pair) -> bool {
+    let .Some(value) = pair.value else { return true }
+    // Something is there even if it only is a comment.
+    value.tag is .None && value.content is .Scalar { value: .Null, .. } && !source[pair.key.end..value.end].contains("#")
+}

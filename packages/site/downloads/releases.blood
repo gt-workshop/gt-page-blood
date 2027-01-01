@@ -1,26 +1,32 @@
 /// Where the installers are: on the web, or on the machine of someone who builds them.
 namespace site
 
+/// What a server knows about installers.
+pub service Depot {
+    /// One of its settings, such as `GT_PAGE_MACOS_DOWNLOAD_URL`.
+    fn setting(name: str) -> Option<str>
+    /// The size of an installer that was built on this machine, by the name of its file. It is 0 for one that isn't
+    /// there or isn't finished, and for a link, which could lead to any other file.
+    fn size(file: str) -> u64
+}
+
 priv enum Source {
     Release { url: str }
-    Local { path: str, seen: std.sys.Stat }
+    Built { size: u64 }
 }
 
-/// Which installers the server has. `folder` has those that were built on this machine.
-pub fn installers_there(folder: Option<str>) -> Vec<Installer> needs { std.sys.Env, std.sys.Fs } {
-    [installer for installer in INSTALLERS if source_of(installer, folder) is .Some(_)]
-}
+/// Which installers the server has.
+pub fn installers_there() -> Vec<Installer> needs { Depot } { [installer for installer in INSTALLERS if source_of(installer) is .Some(_)] }
 
-priv fn source_of(installer: Installer, folder: Option<str>) -> Option<Source> needs { std.sys.Env, std.sys.Fs } {
-    if setting_of(installer) is .Some(address) { return .Some(.Release { url: trusted(installer, address)? }) }
-    let path = "${folder?}/${installer.file()}"
-    let seen = std.sys.Fs.stat(path) ?? return .None
-    if seen.kind == .File && seen.len > 0 { .Some(.Local { path, seen }) } else { .None }
+/// What the settings say comes first, also when that is nothing we trust.
+priv fn source_of(installer: Installer) -> Option<Source> needs { Depot } {
+    if address_of(installer) is .Some(address) { return .Some(.Release { url: trusted(installer, address)? }) }
+    let size = Depot.size(installer.file())
+    if size > 0 { .Some(.Built { size }) } else { .None }
 }
-
-/// What the settings of the server say about an installer, such as `GT_PAGE_LINUX_X64_DEB_DOWNLOAD_URL`.
-priv fn setting_of(installer: Installer) -> Option<str> needs { std.sys.Env } {
-    std.sys.Env.var_non_empty("GT_PAGE_${installer.name().replace("-", "_").upper()}_DOWNLOAD_URL")
+priv fn address_of(installer: Installer) -> Option<str> needs { Depot } {
+    let address = Depot.setting("GT_PAGE_${installer.name().replace("-", "_").upper()}_DOWNLOAD_URL")?
+    if address.is_empty() { .None } else { .Some(address) }
 }
 
 /// The address of a release, if it's one of ours and has an installer of this kind.
@@ -56,10 +62,10 @@ priv fn Installer.index(i: Installer) -> str {
 }
 
 /// The address of a file for updates, which come from the same release as the installers.
-priv fn update_of(name: str) -> Option<str> needs { std.sys.Env } {
+priv fn update_of(name: str) -> Option<str> needs { Depot } {
     for installer in INSTALLERS {
         if name != installer.index() && name != installer.update() { continue }
-        let .Some(address) = setting_of(installer) else { continue }
+        let .Some(address) = address_of(installer) else { continue }
         let .Some(release) = trusted(installer, address) else { continue }
         if name == installer.file() { return .Some(release) }
         // The lists and the ZIP are beside the installer.

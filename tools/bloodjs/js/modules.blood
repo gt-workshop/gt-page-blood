@@ -61,6 +61,8 @@ pub fn build_as(roots: Vec<str>, extras: Vec<str>, fast: bool, load: |Vec<str>| 
     }
     let cases = Map.new<str, str>()
     let untagged = Set.new<str>()
+    let literals = Map.new<str, str>()
+    let nothings = Set.new<str>()
     let frozen = Set.new<str>()
     let settable = Set.new<str>()
     // Each type that may have a style, the style, and the impl's own name, as the loader makes it
@@ -72,7 +74,16 @@ pub fn build_as(roots: Vec<str>, extras: Vec<str>, fast: bool, load: |Vec<str>| 
         if !(m.sig.node is .Enum | .Struct) { continue }
         for word in styles_of(m.docs) {
             match word {
-                "untagged" => { let _ = untagged.insert(name.clone()) }
+                "untagged" => {
+                    let _ = untagged.insert(name.clone())
+                    let parts = part_docs(m.source)
+                    let blood.SigNode.Enum { variants, .. } = m.sig.node else { continue }
+                    for v in variants {
+                        let .Some(code) = directive(parts.lookup(v.name) ?? "", "js: ") else { continue }
+                        if code == "undefined" || code == "null" { let _ = nothings.insert(name.clone()) }
+                        literals.insert("$name.${v.name}", code)
+                    }
+                }
                 "readonly" => { let _ = frozen.insert(name.clone()) }
                 "options" => { let _ = settable.insert(name.clone()) }
                 _ => cases.insert(name.clone(), capital(word))
@@ -92,7 +103,7 @@ pub fn build_as(roots: Vec<str>, extras: Vec<str>, fast: bool, load: |Vec<str>| 
     let shared = Shares { keys: Set.new(), open: [], seen: Set.new() }
     for m in members.values_view() { share_member(m, mut shared) }
     share_fields(mut shared, members, load)?
-    let w = Whole { facts: facts_of(members), cases, untagged, frozen, settable, members, shares: shared.keys.clone(), natives: natives(members, fast), fast }
+    let w = Whole { facts: facts_of(members), cases, untagged, literals, nothings, frozen, settable, members, shares: shared.keys.clone(), natives: natives(members, fast), fast }
     let fresh = find_fresh(w)
     w.fresh = fresh
     let by_hand = find_by_hand(w.members)
@@ -148,6 +159,10 @@ pub struct Whole {
     cases: Map<str, str>
     /// The enums with `impl js.Untagged for ..`, whose value is its payload alone.
     untagged: Set<str>
+    /// What a variant of an untagged enum is that holds nothing, by `script.Value.Undefined`, when its docs say so.
+    literals: Map<str, str> = Map.new()
+    /// The untagged enums with a variant that is `undefined` or `null`, so that `.Some` of one needs a mark.
+    nothings: Set<str> = Set.new()
     /// The types whose docs say that JavaScript may only read them.
     frozen: Set<str> = Set.new()
     /// Those that are options: JavaScript may set their fields one by one, and only reads the lists in them.
@@ -531,7 +546,8 @@ pub fn finish_tidied(mut n: Js, mut vars: Vec<Var>, fast: bool) fails { Refused 
     for i in 0..vars.len() { if u.reads[i] > 0 && u.writes[i] == 0 { fail lost() } }
     if !lands(n, [], .Tidied) { fail lost() }
     declare(mut n, vars.len())
-    mark_jumps(mut n, .None)
+    form_switches(mut n)
+    mark_jumps(mut n, .None, false)
 }
 
 priv fn lost() -> Refused { Refused { text: "could not be written as JavaScript, which is a bug in this compiler; please report it" } }

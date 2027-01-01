@@ -1,0 +1,136 @@
+/// The blocks of a tab: paragraphs, lists and tables.
+namespace google
+
+/// What reading the text of a tab collects on the way.
+priv struct Reading {
+    tab: json.Value
+    anchors: Anchors = Anchors {}
+    paragraphs: Vec<Paragraph> = []
+    /// The footnotes that the text points to, and their numbers, in their order.
+    notes: Map<str, str> = Map.new()
+    /// How many items each list had so far on each of its levels.
+    counts: Map<str, Vec<u64>> = Map.new()
+}
+/// Where blocks are. In the table of contents and in a suggested table they can't be changed.
+@derive(Copy)
+priv struct Place { in_table: bool = false, is_locked: bool = false, depth: u64 = 0 }
+/// How deep tables, tabs and lists can be inside each other.
+priv const DEEPEST: u64 = 32
+
+/// Reads blocks into nodes, and adds where their texts are to `r`.
+priv fn read_blocks(mut p: doc.Pool, mut r: Reading, content: Vec<json.Value>, place: Place) -> Vec<doc.Node> fails { Trouble } {
+    if place.depth > DEEPEST { fail .InvalidDocument }
+    let out = Blocks {}
+    for element in content {
+        if element.get("paragraph") is .Some(_) {
+            let data = part(element, "paragraph")?
+            let bullet = part(data, "bullet")?
+            let list = text_at(bullet, "listId")
+            let at = Paragraph { start: index_at(element, "startIndex"), end: index_at(element, "endIndex"), in_table: place.in_table, is_protected: place.is_locked }
+            let node = read_paragraph(mut p, mut r, data, mut at, !list.is_empty())?
+            r.paragraphs.push(at)
+            if list.is_empty() { add_block(mut p, mut out, node) } else { add_item(mut p, mut r, mut out, list, index_at(bullet, "nestingLevel"), node)? }
+        } else if element.get("table") is .Some(_) {
+            add_block(mut p, mut out, read_table(mut p, mut r, part(element, "table")?, place)?)
+        } else if element.get("tableOfContents") is .Some(_) {
+            let inner = parts(part(element, "tableOfContents")?, "content")?
+            for node in read_blocks(mut p, mut r, inner, Place { is_locked: true, depth: place.depth + 1, ..place })? { add_block(mut p, mut out, node) }
+        } else {
+            if element.get("sectionBreak") is .None { fail .InvalidDocument }
+            end_lists(mut p, mut out)
+        }
+    }
+    end_lists(mut p, mut out)
+    if out.done.is_empty() {
+        out.done.push(p.node(.Paragraph, []))
+        r.paragraphs.push(Paragraph { start: 0, end: 0, in_table: place.in_table, is_protected: true })
+    }
+    out.done
+}
+
+/// Reads a table. A row can be without cells, when all of its places belong to cells of the rows above.
+priv fn read_table(mut p: doc.Pool, mut r: Reading, table: json.Value, place: Place) -> doc.Node fails { Trouble } {
+    let rows: Vec<doc.Node> = []
+    for row in parts(table, "tableRows")? {
+        let cells: Vec<doc.Node> = []
+        for cell in parts(row, "tableCells")? {
+            let style = part(cell, "tableCellStyle")?
+            let is_locked = place.is_locked || is_suggested(table) || is_suggested(row) || is_suggested(cell)
+            let blocks = read_blocks(mut p, mut r, parts(cell, "content")?, Place { in_table: true, is_locked, depth: place.depth + 1 })?
+            cells.push(p.node(.GoogleCell { colspan: span(style, "columnSpan"), rowspan: span(style, "rowSpan") }, blocks))
+        }
+        rows.push(p.node(.GoogleRow, cells))
+    }
+    if rows.is_empty() { fail .InvalidDocument }
+    p.node(.GoogleTable, rows)
+}
+priv fn span(style: json.Value, key: str) -> f64 { std.num.max(1, index_at(style, key)).to_f64() }
+
+/// Reads a paragraph. `at` learns what makes it unsafe to change.
+priv fn read_paragraph(mut p: doc.Pool, mut r: Reading, data: json.Value, mut at: Paragraph, in_list: bool) -> doc.Node fails { Trouble } {
+    let anchors = anchors_in(mut r.anchors, at.start, at.end)
+    let elements = parts(data, "elements")?
+    let nodes: Vec<doc.Node> = []
+    let cursor = at.start
+    let has_end = false
+    if at.start == 0 || !anchors.is_empty() || is_suggested(data) { at.is_protected = true }
+    for i in 0..elements.len() {
+        let name = element_name(elements[i])
+        let run = part(elements[i], name)?
+        let marks = read_marks(run)?
+        let given = index_at(elements[i], "startIndex")
+        let from = if given == 0 { cursor } else { given }
+        if !agrees(elements[i], "startIndex", cursor) { distrust(mut at) }
+        if is_suggested(run) { at.is_protected = true }
+        if name == "textRun" {
+            let raw = text_at(run, "content")
+            has_end = i + 1 == elements.len() && raw.ends_with("\n")
+            let text = raw[0..raw.len() - if has_end { 1 } else { 0 }]
+            if chars.any(text, 0, text.len(), is_placeholder) { at.is_protected = true }
+            add_text(mut p, mut nodes, text, from, marks, anchors)
+            cursor = from + chars.units(raw)
+        } else {
+            at.is_protected = true
+            let end = index_at(elements[i], "endIndex")
+            cursor = if end == 0 { from + 1 } else { end }
+            if name == "footnoteReference" { r.notes.insert(text_at(run, "footnoteId"), text_at(run, "footnoteNumber")) }
+            let node = p.node(read_object(r.tab, name, run)?, [])
+            nodes.push(p.with_marks(node, with_threads(mut p, marks, anchors, from, cursor)))
+        }
+        if !agrees(elements[i], "endIndex", cursor) { distrust(mut at) }
+    }
+    for id in names_at(data, "positionedObjectIds") {
+        at.is_protected = true
+        let object = part(part(r.tab, "positionedObjects")?, id)?
+        nodes.push(p.node(read_picture(part(object, "positionedObjectProperties")?, id)?, []))
+    }
+    if !has_end || at.end != cursor { distrust(mut at) }
+    let style = text_at(part(data, "paragraphStyle")?, "namedStyleType")
+    p.node(if in_list { .Paragraph } else { block_kind(style) }, nodes)
+}
+priv fn distrust(mut at: Paragraph) {
+    at.is_protected = true
+    at.is_uncertain = true
+}
+/// The field that says what an element is.
+priv fn element_name(element: json.Value) -> str {
+    for (name, _) in element.entries() { if name != "startIndex" && name != "endIndex" { return name.clone() } }
+    ""
+}
+/// Whether an index is the expected one, or isn't given.
+priv fn agrees(element: json.Value, key: str, expected: u64) -> bool {
+    !element.has(key) || inside(element, key).as_f64() == .Some(expected.to_f64())
+}
+/// What a block with one of Google's styles is. Those that are missing here look like normal text.
+priv fn block_kind(style: str) -> doc.Kind {
+    match style {
+        "TITLE" => .Title
+        "HEADING_1" => .Heading(1)
+        "HEADING_2" => .Heading(2)
+        "HEADING_3" => .Heading(3)
+        "HEADING_4" => .Heading(4)
+        "HEADING_5" => .Heading(5)
+        "HEADING_6" => .Heading(6)
+        _ => .Paragraph
+    }
+}

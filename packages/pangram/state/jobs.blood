@@ -1,0 +1,60 @@
+/// Doing what the connection asks for.
+namespace pangram
+
+/// How long to wait between two questions about the same check.
+priv const PAUSE: std.time.Duration = std.time.millis(750)
+
+/// Does a job, and gives what to tell [[State.on]] about it. `endings` are the pages that the browser shows after a
+/// sign-in.
+pub fn perform(move job: Job, endings: Endings) -> Msg
+    needs { host.Net, host.Secrets, host.Settings, host.Browser, host.Visits, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    .Done(match move job {
+        .Begin => .Begun(try begin())
+        .Visit => .Visited(host.Visits.next([CALLBACK_PATH]))
+        .Refuse(visit) => show_tab(visit, refusal_page())
+        .Answer { visit, is_connected } => show_tab(visit, ending_page(if is_connected { endings.connected } else { endings.stopped }))
+        .Exchange { visit, attempt, code } => .Granted { visit, account: try attempt.finish(code) }
+        .Keep { visit, account } => {
+            stop_automatic()
+            let trouble = trouble_in(try save_account(account))
+            .Kept { visit, account, trouble }
+        }
+        .Undo(account) => {
+            forget_account()
+            account.revoke() ?? ()
+            .Undone
+        }
+        .Revoke(account) => {
+            account.revoke() ?? ()
+            .Nothing
+        }
+        .Unlock { run, build } => .Unlocked { run, pass: try unlock(build) }
+        .Turn { on, build } => .Turned { on, trouble: trouble_in(try set_automatic(on, build)) }
+        .SignOut => .SignedOut(trouble_in(try sign_out()))
+        .Check { run, pass, text, wait_ms } => .Checked { run, found: try ask_within(text, pass, std.time.millis(wait_ms.to_i64())) }
+    })
+}
+
+/// Opens the page of a new sign-in.
+priv fn begin() -> Attempt needs { host.Net, host.Settings, host.Browser, host.Visits, std.sys.Random, std.tasks.Tasks } fails { Trouble } {
+    host.Visits.listen() catch { host.Occupied { .. } => fail .Listen }
+    let name = register(last_name())?
+    keep_name(name)
+    let attempt = Attempt.new(name)?
+    host.Browser.open(attempt.page()) catch { host.NoBrowser { .. } => fail .Login }
+    attempt
+}
+
+priv fn show_tab(visit: u32, move page: host.Page) -> Done needs { host.Visits } {
+    host.Visits.answer(visit, move page)
+    .Nothing
+}
+
+priv fn ask_within(text: str, pass: Pass, wait: std.time.Duration) -> Vec<Passage> needs { host.Net, std.tasks.Tasks } fails { Trouble } {
+    with_timeout(wait) { ask_about(text, pass, PAUSE)? } catch {
+        std.tasks.Timeout => fail .Failed
+        _ => ?
+    }
+}
+
+priv fn trouble_in(r: Result<(), Trouble>) -> Option<Trouble> { if r is .Err(why) { .Some(why) } else { .None } }
