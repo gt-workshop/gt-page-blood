@@ -1,0 +1,111 @@
+/// The cursor: where it stands at a place in the text, and which place is at a point.
+namespace lines
+
+/// A place in the text. Where a line ends inside of a paragraph, and where two directions of writing meet, it is seen
+/// twice: beside what is before it, and beside what is after it.
+@derive(Copy, Eq, Show)
+pub struct Spot { pub at: u64, pub side: Side = .After }
+@derive(Copy, Eq, Show)
+pub enum Side { Before, After }
+
+@derive(Copy, Eq, Show)
+pub struct Rect { pub left: f64, pub top: f64, pub width: f64, pub height: f64 }
+
+/// Where the cursor stands at a spot. It has no width, and is as high as the letters beside it.
+pub fn Layout.cursor(l: Layout, spot: Spot) -> Rect {
+    let line = l.lines[l.line_of(spot)]
+    let n = l.piece_at(line, spot)
+    if n == line.piece_count.to_u64() { return l.letters_at(line, 0, 0.0, line.left, 0.0) }
+    let p = l.pieces[line.first_piece.to_u64() + n]
+    l.letters_at(line, p.span, p.drop, l.x_in(p, spot.at), 0.0)
+}
+
+/// The number of the line that a spot is in.
+pub fn Layout.line_of(l: Layout, spot: Spot) -> u64 {
+    let low: u64 = 0
+    let high = l.lines.len()
+    // The last line that starts at the spot or before it.
+    while low + 1 < high {
+        let middle = (low + high) / 2
+        if l.lines[middle].from <= spot.at { low = middle } else { high = middle }
+    }
+    let starts_line = low > 0 && l.lines[low].from == spot.at
+    if starts_line && spot.side is .Before && !l.ends_hard(low - 1) { low - 1 } else { low }
+}
+/// Whether a line ends because the text asks for it.
+pub fn Layout.ends_hard(l: Layout, line: u64) -> bool {
+    let to = l.content.shown(l.lines[line].to)
+    to > 0 && chars.before(l.content.text, to) == '\n'
+}
+
+/// The place that is closest to a point, as a click finds it.
+pub fn Layout.spot_at(l: Layout, x: f64, y: f64) -> Spot {
+    let n: u64 = 0
+    while n + 1 < l.lines.len() && y >= l.lines[n].top + l.lines[n].height { n += 1 }
+    l.spot_in_line(n, x)
+}
+/// The place in a line that is closest to `x`.
+pub fn Layout.spot_in_line(l: Layout, n: u64, x: f64) -> Spot {
+    let line = l.lines[n]
+    let found = Spot { at: line.from }
+    for p in l.pieces_of(line) {
+        if p.kind is .Hyphen | .Dots { continue }
+        found = Spot { at: p.to, side: .Before }
+        if x < p.left + p.width {
+            found = l.spot_in(p, x)
+            break
+        }
+    }
+    found
+}
+
+/// The place in a piece that is closest to `x`.
+priv fn Layout.spot_in(l: Layout, p: Piece, x: f64) -> Spot {
+    if x <= p.left { return Spot { at: p.from } }
+    if p.kind is .Box { return if x < p.left + p.width / 2.0 { Spot { at: p.from } } else { Spot { at: p.to, side: .Before } } }
+    let c = l.content
+    let at = c.shown(p.from)
+    let to = c.shown(p.to)
+    let left = p.left
+    while at < to {
+        let next = std.num.min(letter_after(c.text, at + chars.width(chars.at(c.text, at))), to)
+        let right = l.x_in(p, c.written(next, true))
+        if x < right {
+            if x - left <= (right - left) / 2.0 { return Spot { at: c.written(at, false) } }
+            return Spot { at: c.written(next, true), side: .Before }
+        }
+        at = next
+        left = right
+    }
+    Spot { at: p.to, side: .Before }
+}
+
+/// The place of a piece in its line that a spot is in or beside, or how many pieces the line has if it has none there.
+/// A spot among spaces that aren't shown is at the end of what is before them.
+priv fn Layout.piece_at(l: Layout, line: Line, spot: Spot) -> u64 {
+    let pieces = l.pieces_of(line)
+    let found = pieces.len()
+    for n in 0..pieces.len() {
+        let p = pieces[n]
+        if p.kind is .Hyphen | .Dots || spot.at < p.from { continue }
+        if spot.side is .Before && spot.at == p.from && found < pieces.len() { continue }
+        found = n
+        if spot.at < p.to || spot.at == p.to && spot.side is .Before { break }
+    }
+    found
+}
+
+/// Where a place in a piece is.
+fn Layout.x_in(l: Layout, p: Piece, at: u64) -> f64 {
+    if at <= p.from { return p.left }
+    if at >= p.to { return p.left + p.width }
+    let c = l.content
+    p.left + px(up(c.width_of(c.shown(p.from), c.shown(at))), c.rules.scale)
+}
+
+/// The rectangle from one `x` to another that is as high as the letters of a span.
+fn Layout.letters_at(l: Layout, line: Line, span: u32, drop: f64, left: f64, width: f64) -> Rect {
+    let m = l.content.metrics[span.to_u64()]
+    let scale = l.content.rules.scale
+    Rect { left, top: line.baseline + drop - m.ascent / scale, width, height: (m.ascent + m.descent) / scale }
+}
