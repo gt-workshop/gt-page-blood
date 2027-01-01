@@ -15,6 +15,7 @@ import {
   versionPreview,
 } from '../../../apps/page/src/library/versions.ts';
 import { both } from './both.mjs';
+import { library } from './program.mjs';
 import { chance, draft, edited, pick, random, seed, some } from './random.mjs';
 
 const [ask, askNatively] = await both(
@@ -65,7 +66,7 @@ fn order(q: Vec<str>) -> str {
     json.encode<Vec<Vec<str>>>([[e.document.id.clone() for e in all], [e.document.id.clone() for e in same]])
 }
 `,
-  ['chars', 'host', 'json', 'library', 'segments', 'texts', 'urls']
+  library
 );
 const rounds = 400;
 
