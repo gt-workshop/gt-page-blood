@@ -1,0 +1,47 @@
+/** Compiles the program of the app, which is `app.native.main` in `packages`. */
+import { join } from 'node:path';
+import { root } from './folders.ts';
+import { run, runWith } from './run.ts';
+
+/** The oldest macOS that Blood can build for, and the kernel that it has. */
+export const LOWEST_MACOS = '14.4';
+export const LOWEST_DARWIN = '23.4.0';
+
+/** The names that Blood has for these computers. */
+const TARGETS = {
+  'darwin-arm64': 'macos-arm64',
+  'darwin-x64': 'macos-x64',
+  'win32-x64': 'windows-x64',
+  'linux-x64': 'linux-x64',
+  'linux-arm64': 'linux-arm64',
+};
+export type Computer = keyof typeof TARGETS;
+
+/** What this computer is. */
+export const HERE = `${process.platform}-${process.arch}` as Computer;
+
+/**
+ * Builds the packages as they are now. `ALONE=app.native pnpm build` builds
+ * this one as it is now, and the last commit of all others.
+ */
+export function compile(computer: Computer, out: string) {
+  const target = TARGETS[computer];
+  if (!target) throw new Error(`GT Page doesn’t run on ${computer}.`);
+  const settings = { MACOSX_DEPLOYMENT_TARGET: LOWEST_MACOS };
+  const packages = [
+    join(root, 'scripts/alone.mjs'),
+    process.env.ALONE ?? 'all',
+  ];
+  const build = ['blood', 'build', 'app.native.main', '--target', target];
+  runWith(settings, process.execPath, [...packages, ...build, '-o', out]);
+}
+
+/** One program for Macs of both kinds. */
+export function compileUniversal(out: string) {
+  const parts = (['darwin-arm64', 'darwin-x64'] as const).map((computer) => {
+    const part = `${out}-${computer}`;
+    compile(computer, part);
+    return part;
+  });
+  run('lipo', ['-create', ...parts, '-output', out]);
+}

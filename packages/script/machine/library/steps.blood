@@ -1,0 +1,111 @@
+/// What goes through lists, texts, maps and sets, one step after the other.
+namespace script.machine
+
+/// What a [[Stepper]] goes through. Each sort has a `next` of its own.
+/// js: numbers
+@derive(Copy, Eq)
+pub enum StepsFunction { List, Text, Map, Set, Regex }
+
+pub struct Stepper {
+    sort: StepsFunction
+    /// What it goes through, or nothing once it is at the end
+    source: Value
+    /// The place of what comes next
+    next: f64 = 0.0
+    gives: Listed = .Values
+    /// For a regular expression, the text that it goes through, and what its flags say
+    text: Value = .Undefined
+    is_global: bool = false
+    by_characters: bool = false
+}
+priv const STEPS_PROTOTYPES: [(StepsFunction, u32, str); 5] = [
+    (.List, LIST_STEPS_PROTOTYPE, "Array Iterator")
+    (.Text, TEXT_STEPS_PROTOTYPE, "String Iterator")
+    (.Map, MAP_STEPS_PROTOTYPE, "Map Iterator")
+    (.Set, SET_STEPS_PROTOTYPE, "Set Iterator")
+    (.Regex, REGEX_STEPS_PROTOTYPE, "RegExp String Iterator")
+]
+fn Machine.fill_steps_prototype(mut m: Machine, o: Handle) -> () {
+    for (sort, id, name) in STEPS_PROTOTYPES {
+        if o.id != id { continue }
+        match sort {
+            .List => m.give_known(o, LIST_STEPS_NEXT)
+            .Text => m.give_known(o, TEXT_STEPS_NEXT)
+            _ => m.give(o, "next", 0, .Steps(sort))
+        }
+        m.give_tag(o, name)
+    }
+}
+
+/// Goes through the elements of something like a list, or through their places, or both.
+fn Machine.step_through(mut m: Machine, v: Value, gives: Listed) -> Value fails { Thrown } {
+    let o = m.to_object(v)?
+    .Object(m.new_steps(.List, .Object(o), gives))
+}
+fn Machine.new_steps(mut m: Machine, sort: StepsFunction, source: Value, gives: Listed) -> Handle {
+    let proto = m.known(match sort {
+        .List => LIST_STEPS_PROTOTYPE
+        .Text => TEXT_STEPS_PROTOTYPE
+        .Map => MAP_STEPS_PROTOTYPE
+        .Set => SET_STEPS_PROTOTYPE
+        .Regex => REGEX_STEPS_PROTOTYPE
+    })
+    let o = m.new_object(.Steps, proto)
+    let stepper = Stepper { sort, source, gives }
+    if m.free_steppers.try_pop() is .Some(at) {
+        m.steppers[at.to_u64()] = move stepper
+        m.objects[o.id.to_u64()].at = at
+    } else {
+        m.steppers.push(move stepper)
+        m.objects[o.id.to_u64()].at = (m.steppers.len() - 1).to_u32()
+    }
+    o
+}
+fn Machine.do_steps(mut m: Machine, does: StepsFunction, args: Args) -> Value needs { World } fails { Thrown } {
+    let .Object(o) = m.this_of(args) else { fail m.wrong_steps(does) }
+    if m.kind_of(o) != .Steps || m.steppers[m.objects[o.id.to_u64()].at.to_u64()].sort != does { fail m.wrong_steps(does) }
+    let found = m.next_of_steps(o)?
+    .Object(m.new_result(found ?? .Undefined, found is .None))
+}
+priv fn Machine.wrong_steps(mut m: Machine, does: StepsFunction) -> Thrown {
+    for (sort, _, name) in STEPS_PROTOTYPES { if sort == does { return m.type_error("$name object expected") } }
+    m.type_error("not an object")
+}
+/// Whether `next` is the one that what goes through things has from the start.
+fn Machine.is_library_next(m: Machine, o: Handle, next: Value) -> bool {
+    let .Object(f) = next else { return false }
+    let sort = m.steppers[m.objects[o.id.to_u64()].at.to_u64()].sort
+    m.kind_of(f) == .Function && m.functions[m.objects[f.id.to_u64()].at.to_u64()].does is .Steps(s) && s == sort
+}
+/// What comes next, or nothing at the end.
+fn Machine.next_of_steps(mut m: Machine, o: Handle) -> Option<Value> needs { World } fails { Thrown } {
+    let at = m.objects[o.id.to_u64()].at.to_u64()
+    let found: Option<Value> = match m.steppers[at].sort {
+        .List => m.next_of_list(at)?
+        .Text => m.next_of_text(at)
+        .Map | .Set => m.next_of_table(at)?
+        .Regex => m.next_of_matches(at)?
+    }
+    if found is .None { m.steppers[at].source = .Undefined }
+    found
+}
+priv fn Machine.next_of_list(mut m: Machine, at: u64) -> Option<Value> needs { World } fails { Thrown } {
+    let .Object(o) = m.steppers[at].source else { return .None }
+    let i = m.steppers[at].next
+    let length = if m.kind_of(o) == .Typed { m.typed_length(m.need_numbers(.Object(o))?).to_f64() } else { m.length_of(o)? }
+    if i >= length { return .None }
+    m.steppers[at].next = i + 1.0
+    let gives = m.steppers[at].gives
+    if gives == .Keys { return .Some(.Number(i)) }
+    let item = m.get_element(o, i)?
+    if gives == .Values { return .Some(item) }
+    .Some(.Object(m.new_list([.Number(i), item])))
+}
+priv fn Machine.next_of_text(mut m: Machine, at: u64) -> Option<Value> {
+    let .Text(t) = m.steppers[at].source else { return .None }
+    let i = m.steppers[at].next
+    if i >= m.length(t).to_f64() { return .None }
+    let c = m.char_at(t, place(i))
+    m.steppers[at].next = i + script.width(c).to_f64()
+    .Some(.Text(m.character(c)))
+}

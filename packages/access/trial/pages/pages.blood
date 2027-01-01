@@ -1,0 +1,97 @@
+/// The lines that a captured page is written in.
+///
+/// Every line has a word and some values, with tabs between them: `page NAME`, `node DEPTH TAG FLOW PLACE LOOKS` with
+/// letters for its looks, `text DEPTH WORDS`, and lines about the last one: `given NAME VALUE`, `hears`, `is focus`,
+/// `holds WORDS`. `end` ends a page.
+namespace access.trial.pages
+
+priv struct Names { tags: Map<str, view.Tag>, attributes: Map<str, view.Attr> }
+
+/// Every page of a file.
+pub fn read(text: str) -> Vec<Page> {
+    let names = Names { tags: Map.new(), attributes: Map.new() }
+    for t in view.Tag.values() { let _ = names.tags.put(t.html_name(), t) }
+    for a in view.Attr.values() { let _ = names.attributes.put(a.html_name(), a) }
+    let out: Vec<Page> = []
+    let page = Page {}
+    for line in text.split("\n") {
+        let words = line.split("\t")
+        match words[0] {
+            "page" => { page = Page { name: words[1].clone() } }
+            "end" => out.push(std.mem.replace(mut page, Page {}))
+            _ => page.read(names, words)
+        }
+    }
+    out
+}
+
+/// A page with what was going on in it.
+pub struct Page {
+    pub name: str = ""
+    pub tree: view.Tree = .{}
+    pub looks: Vec<access.Look> = []
+    pub now: access.Now = .{}
+    /// The innermost node at each depth.
+    path: Vec<u32> = []
+}
+
+priv fn Page.read(mut p: Page, names: Names, words: [str]) {
+    let last = if p.tree.nodes.is_empty() { 0 } else { p.tree.nodes.len() - 1 }
+    match words[0] {
+        "node" => {
+            let tag = names.tags.lookup(words[2]) ?? view.Tag.Bdi
+            p.add(whole(words[1]), view.Node { tag, parent: 0, end: 0, given_from: 0, given_to: 0, hears_from: 0, hears_to: 0 })
+            p.looks.push(look_of(words))
+        }
+        "text" => {
+            p.add(whole(words[1]), view.Node {
+                tag: .Text, text: plain(words[2]), parent: 0, end: 0, given_from: 0, given_to: 0, hears_from: 0, hears_to: 0
+            })
+            p.looks.push(.{})
+        }
+        "given" => if names.attributes.lookup(words[1]) is .Some(name) {
+            p.tree.given.push(view.Given { name, value: plain(words[2]) })
+            p.tree.nodes[last].given_to += 1
+        }
+        "hears" => {
+            p.tree.hears.push(.Click)
+            p.tree.nodes[last].hears_to += 1
+        }
+        "holds" => { let _ = p.now.fields.put(last.to_u32(), plain(words[1])) }
+        "is" => match words[1] {
+            "focus" => p.now.focus = last.to_u32()
+            "problem" => p.now.problems.insert(last.to_u32(), "wrong")
+            "open" => p.now.open.push(last.to_u32())
+            "modal" => {
+                p.now.open.push(last.to_u32())
+                p.tree.nodes[last].behavior = .Dialog(.{})
+            }
+            "first" => p.tree.nodes[last].focus = true
+            "raw" => p.tree.nodes[last].text = "x"
+            _ => ()
+        }
+        _ => ()
+    }
+}
+
+priv fn whole(text: str) -> u64 { std.num.parse_u64(text) ?? 0 }
+priv fn plain(text: str) -> str { text.replace("\\n", "\n").replace("\\t", "\t").replace("\\\\", "\\") }
+
+priv fn look_of(words: [str]) -> access.Look {
+    let flow: access.Flow = match words[3] { "none" => .None, "through" => .Through, "inline" => .Inline, "letter" => .Letter, _ => .Block }
+    let place: access.Place = match words[4] { "moved" => .Moved, "free" => .Free, _ => .InFlow }
+    let says = words[5].clone()
+    access.Look {
+        flow, place, is_hidden: says.contains("h"), overflows: says.contains("o"), spreads: says.contains("s"), keeps_spaces: says.contains("k")
+    }
+}
+
+priv fn Page.add(mut p: Page, depth: u64, move n: view.Node) {
+    let at = p.tree.nodes.len().to_u32()
+    let (given, hears) = (p.tree.given.len().to_u32(), p.tree.hears.len().to_u32())
+    p.path.truncate(depth)
+    let parent = if depth == 0 { view.NOWHERE } else { p.path[depth - 1] }
+    p.tree.nodes.push(view.Node { parent, end: at + 1, given_from: given, given_to: given, hears_from: hears, hears_to: hears, ..n })
+    p.path.push(at)
+    for up in p.path { p.tree.nodes[up.to_u64()].end = at + 1 }
+}

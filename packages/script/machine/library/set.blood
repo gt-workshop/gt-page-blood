@@ -1,0 +1,127 @@
+/// What sets do with other sets, or with anything that has the `size`, `has` and `keys` of one.
+namespace script.machine
+
+/// The other set.
+@derive(Copy)
+priv struct Other { it: Value, size: f64, has: Value, keys: Value }
+
+priv fn Machine.other_set(mut m: Machine, it: Value) -> Other needs { World } fails { Thrown } {
+    let size: f64 = 0.0
+    if it is .Object(o) && m.kind_of(o) == .Set { size = m.tables[m.table_in(o)].size.to_f64() } else {
+        size = m.to_number(m.get_of(it, SIZE)?)?
+        if size.is_nan() { fail m.type_error(".size is not a number") }
+        size = size.trunc()
+        if size < 0.0 { fail m.range_error(".size must be positive") }
+    }
+    let has = m.other_method(it, HAS)?
+    let keys = m.other_method(it, KEYS)?
+    Other { it, size, has, keys }
+}
+priv fn Machine.other_method(mut m: Machine, it: Value, key: u32) -> Value needs { World } fails { Thrown } {
+    let method = m.get_of(it, key)?
+    if method is .Undefined { fail m.type_error(".${m.show_key(key)} is undefined") }
+    if !m.is_callable(method) { fail m.type_error(".${m.show_key(key)} is not a function") }
+    method
+}
+priv fn Machine.other_has(mut m: Machine, other: Other, key: Value) -> bool needs { World } fails { Thrown } {
+    m.is_true(m.call(other.has, other.it, [key])?)
+}
+
+/// A new set with everything that a set has.
+priv fn Machine.copy_set(mut m: Machine, from: u64) -> Handle needs { World } fails { Thrown } {
+    let out = m.new_table(.Set, m.known(SET_PROTOTYPE))
+    let to = m.table_in(out)
+    m.spend(m.tables[from].size / 4)?
+    for i in 0..m.tables[from].keys.len() {
+        let key = m.tables[from].keys[i]
+        if !is_missing(key) { m.add_key(to, key, .Undefined) }
+    }
+    out
+}
+fn Machine.do_set(
+    mut m: Machine, does: TableFunction, this: Value, at: u64, given: Value
+) -> Value needs { World } fails { Thrown } {
+    let other = m.other_set(given)?
+    let size = m.tables[at].size.to_f64()
+    match does {
+        .IsSubsetOf => .Bool(size <= other.size && m.is_within(at, other, true)?)
+        .IsDisjointFrom if size <= other.size => .Bool(m.is_within(at, other, false)?)
+        .IsDisjointFrom => .Bool(m.has_all(at, other, false)?)
+        .IsSupersetOf => .Bool(size >= other.size && m.has_all(at, other, true)?)
+        .Intersection if size <= other.size => m.pick_own(at, other)?
+        .Difference if size <= other.size => m.leave_out(at, other)?
+        _ => m.mix_sets(does, at, other)?
+    }
+}
+/// Whether the other set says `expected` for every key of this one.
+fn Machine.is_within(mut m: Machine, at: u64, other: Other, expected: bool) -> bool needs { World } fails { Thrown } {
+    let number: f64 = 0.0
+    loop {
+        let i = m.key_from(at, number)?
+        if i < 0 { return true }
+        number = m.tables[at].number(i.to_u64()) + 1.0
+        if m.other_has(other, m.tables[at].keys[i.to_u64()])? != expected { return false }
+    }
+}
+/// Whether this set says `expected` for every key of the other one.
+priv fn Machine.has_all(
+    mut m: Machine, at: u64, other: Other, expected: bool
+) -> bool needs { World } fails { Thrown } {
+    let iterator = m.call(other.keys, other.it, [])?
+    let next = m.get_of(iterator, NEXT)?
+    while m.ask_iterator(iterator, next)? is .Some(key) {
+        m.spend(1)?
+        if m.has_key(at, key) != expected {
+            m.close_iterator(iterator)?
+            return false
+        }
+    }
+    true
+}
+/// The keys of this set that the other one has, too.
+priv fn Machine.pick_own(mut m: Machine, at: u64, other: Other) -> Value needs { World } fails { Thrown } {
+    let out = m.new_table(.Set, m.known(SET_PROTOTYPE))
+    let number: f64 = 0.0
+    loop {
+        let i = m.key_from(at, number)?
+        if i < 0 { return .Object(out) }
+        number = m.tables[at].number(i.to_u64()) + 1.0
+        let key = m.tables[at].keys[i.to_u64()]
+        if m.other_has(other, key)? { m.put_key(m.table_in(out), key, .Undefined) }
+    }
+}
+/// The keys of this set that the other one doesn't have.
+priv fn Machine.leave_out(mut m: Machine, at: u64, other: Other) -> Value needs { World } fails { Thrown } {
+    let out = m.copy_set(at)?
+    let copy = m.table_in(out)
+    let number: f64 = 0.0
+    loop {
+        let i = m.key_from(copy, number)?
+        if i < 0 { return .Object(out) }
+        number = m.tables[copy].number(i.to_u64()) + 1.0
+        let key = m.tables[copy].keys[i.to_u64()]
+        if m.other_has(other, key)? { let _ = m.delete_key(copy, key) }
+    }
+}
+/// What goes through the keys of the other set and makes a new one.
+priv fn Machine.mix_sets(
+    mut m: Machine, does: TableFunction, at: u64, other: Other
+) -> Value needs { World } fails { Thrown } {
+    let early: Option<Handle> = if does == .Difference { .Some(m.copy_set(at)?) } else { .None }
+    let iterator = m.call(other.keys, other.it, [])?
+    let next = m.get_of(iterator, NEXT)?
+    let out = early ?? if does == .Intersection { m.new_table(.Set, m.known(SET_PROTOTYPE)) } else { m.copy_set(at)? }
+    let to = m.table_in(out)
+    while m.ask_iterator(iterator, next)? is .Some(key) {
+        m.spend(1)?
+        match does {
+            .Intersection => if m.has_key(at, key) { m.put_key(to, key, .Undefined) }
+            .Difference => { let _ = m.delete_key(to, key) }
+            .SymmetricDifference => {
+                if m.has_key(at, key) { let _ = m.delete_key(to, key) } else { m.put_key(to, key, .Undefined) }
+            }
+            _ => m.put_key(to, key, .Undefined)
+        }
+    }
+    .Object(out)
+}

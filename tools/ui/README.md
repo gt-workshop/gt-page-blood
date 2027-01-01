@@ -1,9 +1,10 @@
 # Our changes to `ui`
 
-GT Page's window is drawn with `ui`, Blood's own library for windows. Two things in it have to be different for our design, and only on the Mac:
+GT Page's window is drawn with `ui`, Blood's own library for windows. Three things in it have to be different for us, and only on the Mac:
 
 - `colors.patch`: colors mix as browsers mix them, as sRGB numbers and not as light. Letters keep the coverage that the system gives them, and nothing is dithered. Without it everything translucent is too light or too dark, as are thin letters.
 - `fonts.patch`: a font's path can ask for a weight and for letter spacing in ems, as in `window.font(slot, "/fonts/Text.woff2#wght=550,track=-0.03", 0)`. Blood's `ui` only knows the weights that a font has names for, and letter spacing only on Android.
+- `access.patch`: the view that shows a window lets somebody else answer what screen readers ask, which is `packages/access/native`. Blood's `ui` has answers of its own, but it knows about a dozen kinds of things, and no links, boxes to tick, menus, tables or texts with lines.
 
 `pnpm alone` puts them on when a package uses `ui`, so build and test what is seen in a window with it:
 

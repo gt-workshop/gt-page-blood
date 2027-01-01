@@ -1,0 +1,392 @@
+/// `Array`: its functions, and those of lists that call nothing for every element.
+namespace script.machine
+
+/// js: numbers
+@derive(Copy, Eq)
+pub enum ListFunction {
+    IsList
+    From
+    Of
+    Species
+    // What lists inherit.
+    At
+    With
+    Concat
+    Every
+    Some
+    ForEach
+    Map
+    Filter
+    Reduce
+    ReduceRight
+    Fill
+    Find
+    FindIndex
+    FindLast
+    FindLastIndex
+    IndexOf
+    LastIndexOf
+    Includes
+    Join
+    ToText
+    ToLocaleText
+    Pop
+    Push
+    Shift
+    Unshift
+    Reverse
+    ToReversed
+    Sort
+    ToSorted
+    Slice
+    Splice
+    ToSpliced
+    CopyWithin
+    FlatMap
+    Flat
+    Values
+    Keys
+    Entries
+}
+priv const LIST_FUNCTIONS: [(str, u32, ListFunction); 4] = [
+    ("isArray", 1, .IsList)
+    ("from", 1, .From)
+    ("of", 0, .Of)
+    ("get Symbol.species", 0, .Species)
+]
+priv const LIST_METHODS: [(str, u32, ListFunction); 23] = [
+    ("at", 1, .At)
+    ("with", 2, .With)
+    ("concat", 1, .Concat)
+    ("every", 1, .Every)
+    ("some", 1, .Some)
+    ("forEach", 1, .ForEach)
+    ("map", 1, .Map)
+    ("filter", 1, .Filter)
+    ("reduce", 1, .Reduce)
+    ("reduceRight", 1, .ReduceRight)
+    ("fill", 1, .Fill)
+    ("find", 1, .Find)
+    ("findIndex", 1, .FindIndex)
+    ("findLast", 1, .FindLast)
+    ("findLastIndex", 1, .FindLastIndex)
+    ("indexOf", 1, .IndexOf)
+    ("lastIndexOf", 1, .LastIndexOf)
+    ("includes", 1, .Includes)
+    ("join", 1, .Join)
+    ("toLocaleString", 0, .ToLocaleText)
+    ("pop", 0, .Pop)
+    ("push", 1, .Push)
+    ("shift", 0, .Shift)
+]
+priv const MORE_LIST_METHODS: [(str, u32, ListFunction); 13] = [
+    ("unshift", 1, .Unshift)
+    ("reverse", 0, .Reverse)
+    ("toReversed", 0, .ToReversed)
+    ("sort", 1, .Sort)
+    ("toSorted", 1, .ToSorted)
+    ("slice", 2, .Slice)
+    ("splice", 2, .Splice)
+    ("toSpliced", 2, .ToSpliced)
+    ("copyWithin", 2, .CopyWithin)
+    ("flatMap", 1, .FlatMap)
+    ("flat", 0, .Flat)
+    ("keys", 0, .Keys)
+    ("entries", 0, .Entries)
+]
+/// The functions that came after old programs could rely on `with (list) ..`
+priv const HIDDEN_LIST_NAMES: str = """
+    at copyWithin entries fill find findIndex findLast findLastIndex flat flatMap includes keys toReversed toSorted
+    toSpliced values
+    """
+
+fn Machine.fill_list(mut m: Machine, o: Handle) -> () {
+    for (name, length, does) in LIST_FUNCTIONS { m.give(o, name, length, .List(does)) }
+}
+fn Machine.fill_list_prototype(mut m: Machine, o: Handle) -> () {
+    for (name, length, does) in LIST_METHODS {
+        if does == .ToLocaleText { m.give_known(o, LIST_TO_TEXT) }
+        m.give(o, name, length, .List(does))
+    }
+    for (name, length, does) in MORE_LIST_METHODS {
+        if does == .Keys { m.give_known(o, LIST_VALUES) }
+        m.give(o, name, length, .List(does))
+    }
+    m.add(o, SYMBOL_ITERATOR, m.known(LIST_VALUES), HIDDEN)
+    let names = m.new_object(.Plain, .Null)
+    for name in words_of(HIDDEN_LIST_NAMES) {
+        let key = m.key_of_str(name)
+        m.add(names, key, .Bool(true), OPEN)
+    }
+    m.add(o, SYMBOL_UNSCOPABLES, .Object(names), CONFIGURABLE)
+}
+
+fn Machine.do_list(mut m: Machine, does: ListFunction, args: Args) -> Value needs { World } fails { Thrown } {
+    let (this, first) = (m.this_of(args), m.argument(args, 0))
+    match does {
+        .IsList => .Bool(m.is_list(first)?)
+        .From => m.list_from(this, args)?
+        .Of => m.list_of(this, args)?
+        .Species => this
+        .Push => m.list_push(this, args)?
+        .Pop => m.list_pop(this)?
+        .Shift => m.list_shift(this)?
+        .Unshift => m.list_unshift(this, args)?
+        .At => {
+            let o = m.to_object(this)?
+            let length = m.length_of(o)?
+            let i = m.to_whole(first)?
+            if i < 0.0 { i += length }
+            if i < 0.0 || i >= length { return .Undefined }
+            let item = m.element_of(o, i)?
+            if is_missing(item) { .Undefined } else { item }
+        }
+        .IndexOf => m.list_index_of(this, first, args)?
+        .LastIndexOf => m.list_last_index_of(this, first, args)?
+        .Includes => m.list_includes(this, first, args)?
+        .Join => m.list_join(this, first, false)?
+        .ToLocaleText => m.list_join(this, .Undefined, true)?
+        .ToText => {
+            let o = m.to_object(this)?
+            let join = m.get(o, JOIN)?
+            if m.is_callable(join) { m.call(join, .Object(o), [])? } else { .Text(m.class_text(.Object(o))?) }
+        }
+        .Values => m.step_through(this, .Values)?
+        .Keys => m.step_through(this, .Keys)?
+        .Entries => m.step_through(this, .Entries)?
+        .Sort => {
+            if !(first is .Undefined) && !m.is_callable(first) { fail m.type_error("not a function") }
+            let o = m.to_object(this)?
+            m.sort_list(o, first)?
+            .Object(o)
+        }
+        .ToSorted => {
+            if !(first is .Undefined) && !m.is_callable(first) { fail m.type_error("not a function") }
+            let list = m.copy_whole(this)?
+            m.sort_list(list, first)?
+            .Object(list)
+        }
+        _ => m.do_more_list(does, args)?
+    }
+}
+priv fn Machine.do_more_list(mut m: Machine, does: ListFunction, args: Args) -> Value needs { World } fails { Thrown } {
+    let this = m.this_of(args)
+    match does {
+        .Concat => m.list_concat(this, args)?
+        .Slice => m.list_slice(this, args)?
+        .Splice => m.list_splice(this, args)?
+        .ToSpliced => m.list_to_spliced(this, args)?
+        .Fill => m.list_fill(this, args)?
+        .Reverse => m.list_reverse(this)?
+        .ToReversed => {
+            let list = m.copy_whole(this)?
+            m.objects[list.id.to_u64()].items.reverse()
+            .Object(list)
+        }
+        .With => m.list_with(this, args)?
+        .CopyWithin => m.list_copy_within(this, args)?
+        .Flat => m.list_flat(this, args)?
+        // The others have steps of their own.
+        _ => .Undefined
+    }
+}
+
+/// Whether a value is a list, or a proxy of one.
+fn Machine.is_list(mut m: Machine, v: Value) -> bool fails { Thrown } {
+    let at = v
+    while at is .Object(o) {
+        match m.kind_of(o) {
+            .List => return true
+            .Proxy => {
+                let state = m.objects[o.id.to_u64()].at.to_u64()
+                if m.proxies[state].handler is .Undefined { fail m.type_error("revoked proxy") }
+                at = .Object(m.proxies[state].target)
+            }
+            _ => return false
+        }
+    }
+    false
+}
+/// An element of an object, or [[MISSING]] when it has none there and inherits none.
+fn Machine.element_of(mut m: Machine, o: Handle, i: f64) -> Value needs { World } fails { Thrown } {
+    let id = o.id.to_u64()
+    if m.objects[id].kind == .List {
+        if i < m.objects[id].items.len().to_f64() { return m.objects[id].items[place(i)] }
+        if m.objects[id].at == 0 && !m.inherits_elements && m.objects[id].shape == m.list_shape { return MISSING }
+    } else if m.objects[id].kind == .Typed { return m.typed_element(o, place(i)) }
+    let key = m.key_of_index(i)
+    if m.has(o, key)? { m.get(o, key)? } else { MISSING }
+}
+/// A place that counts from the end when it is negative. It is between 0 and `length`.
+fn Machine.to_place(mut m: Machine, v: Value, length: f64) -> f64 needs { World } fails { Thrown } {
+    let n = m.to_whole(v)?
+    if n < 0.0 { std.num.max(n + length, 0.0) } else { std.num.min(n, length) }
+}
+/// Whether the library can change the elements of an object directly: it is a list with all its elements, and nothing
+/// about it is fixed.
+@inline
+fn Machine.is_free_list(m: Machine, o: Handle) -> bool {
+    let id = o.id.to_u64()
+    m.objects[id].kind == .List && m.objects[id].at == 0 && m.objects[id].locks & LIST_LOCKS == 0 && !m.inherits_elements
+}
+/// All that stops a list from getting other elements
+const LIST_LOCKS: u32 = 79
+
+// Making lists.
+
+/// `new Array(..)`
+fn Machine.construct_list(mut m: Machine, args: Args) -> Value needs { World } fails { Thrown } {
+    let list = m.new_list([])
+    if args.target is .Object(target) && target.id != LIST {
+        let proto = m.get(target, PROTOTYPE)?
+        if proto is .Object { m.replace_proto(list, proto) }
+    }
+    if args.count == 1 && m.argument(args, 0) is .Number(n) {
+        m.size_list(list, n)?
+        return .Object(list)
+    }
+    m.room_for(list, args.count)?
+    m.objects[list.id.to_u64()].items = m.all_arguments(args)
+    .Object(list)
+}
+/// Gives an empty list a length, which QuickJS takes only when it is one.
+priv fn Machine.size_list(mut m: Machine, list: Handle, n: f64) -> () fails { Thrown } {
+    if n < 0.0 || n > 4294967295.0 || n.trunc() != n { fail m.range_error("invalid array length") }
+    m.objects[list.id.to_u64()].at = n.to_u32()
+}
+/// The list that a function makes from another one, which can say with its constructor what it should be.
+fn Machine.new_like(mut m: Machine, o: Handle, length: f64) -> Handle needs { World } fails { Thrown } {
+    if !m.is_list(.Object(o))? || m.is_plain_list(o) { return m.new_sized(length)? }
+    let maker = m.get(o, CONSTRUCTOR)?
+    if maker is .Object(c) {
+        maker = m.get(c, SYMBOL_SPECIES)?
+        if maker is .Null { maker = .Undefined }
+    }
+    if maker is .Undefined { return m.new_sized(length)? }
+    let made = m.construct(maker, [.Number(length)], maker)?
+    let .Object(out) = made else { fail m.type_error("not an object") }
+    out
+}
+/// The constructor that an object wants for others like it, or the usual one.
+fn Machine.species_of(mut m: Machine, o: Handle, usual: u32) -> Value needs { World } fails { Thrown } {
+    m.wanted_species(o)? ?? m.known(usual)
+}
+fn Machine.wanted_species(mut m: Machine, o: Handle) -> Option<Value> needs { World } fails { Thrown } {
+    let maker = m.get(o, CONSTRUCTOR)?
+    if maker is .Undefined { return .None }
+    let .Object(c) = maker else { fail m.type_error("not an object") }
+    let species = m.get(c, SYMBOL_SPECIES)?
+    if is_nothing(species) { return .None }
+    if !m.is_constructor(species) { fail m.not_a_constructor(species)? }
+    .Some(species)
+}
+priv fn Machine.new_sized(mut m: Machine, length: f64) -> Handle fails { Thrown } {
+    let list = m.new_list([])
+    if length > 4294967295.0 { fail m.range_error("invalid array length") }
+    m.objects[list.id.to_u64()].at = length.to_u32()
+    list
+}
+/// Whether a list surely makes other lists as `Array` does, for nobody changed what it is or what lists inherit.
+fn Machine.is_plain_list(mut m: Machine, o: Handle) -> bool {
+    if m.kind_of(o) != .List || m.objects[o.id.to_u64()].shape != m.list_shape { return false }
+    if m.usual_lists == m.epoch { return true }
+    let is_usual = m.still_has(LIST_PROTOTYPE, CONSTRUCTOR, LIST) && m.has_usual_species()
+    if is_usual { m.usual_lists = m.epoch }
+    is_usual
+}
+priv fn Machine.has_usual_species(mut m: Machine) -> bool {
+    if m.objects[LIST.to_u64()].shape == LAZY { return true }
+    let .Some(p) = m.own_plain(m.handle(LIST), SYMBOL_SPECIES) else { return false }
+    p.get is .Object(f) && m.functions[m.objects[f.id.to_u64()].at.to_u64()].does is .List(.Species)
+}
+
+priv fn Machine.list_from(mut m: Machine, this: Value, args: Args) -> Value needs { World } fails { Thrown } {
+    let (from, f, f_this) = (m.argument(args, 0), m.argument(args, 1), m.argument(args, 2))
+    if !(f is .Undefined) && !m.is_callable(f) { fail m.type_error("not a function") }
+    let method = m.get_of(from, SYMBOL_ITERATOR)?
+    if is_nothing(method) { return m.list_from_like(this, from, f, f_this)? }
+    if !m.is_callable(method) { fail m.type_error("value is not iterable") }
+    let out: Value = if m.is_constructor(this) { m.construct(this, [], this)? } else { .Object(m.new_list([])) }
+    let .Object(list) = out else { fail m.type_error("not an object") }
+    if f is .Undefined && m.is_free_list(list) {
+        m.append_all(list, from)?
+        return out
+    }
+    let w = m.walk(from)?
+    let i: f64 = 0.0
+    while m.next_of(w)? is .Some(item) {
+        m.add_mapped(list, i, item, f, f_this) catch { Thrown { .. } => fail m.give_up_walk(w) }
+        i += 1.0
+    }
+    m.end_walk(w)
+    m.put(list, LENGTH, .Number(i))?
+    out
+}
+/// Gives `list` the element `i`, after a function made something else of it.
+priv fn Machine.add_mapped(
+    mut m: Machine, list: Handle, i: f64, item: Value, f: Value, f_this: Value
+) -> () needs { World } fails { Thrown } {
+    let value = if f is .Undefined { item } else { m.call(f, f_this, [item, .Number(i)])? }
+    m.create_element(list, i, value)?
+}
+/// Gives an object an element as an assignment makes it, which has to work.
+fn Machine.create_element(mut m: Machine, o: Handle, i: f64, value: Value) -> () needs { World } fails { Thrown } {
+    let id = o.id.to_u64()
+    if m.objects[id].shape == m.list_shape && m.objects[id].kind == .List && m.objects[id].locks & LIST_LOCKS == 0
+        && i == m.objects[id].items.len().to_f64() {
+        m.room_for(o, 1)?
+        m.push(o, value)
+        if m.objects[id].at > 0 { m.objects[id].at -= 1 }
+        return
+    }
+    let key = m.key_of_index(i)
+    m.create(o, key, value)?
+}
+priv fn Machine.list_from_like(
+    mut m: Machine, this: Value, from: Value, f: Value, f_this: Value
+) -> Value needs { World } fails { Thrown } {
+    let o = m.to_object(from)?
+    let length = m.length_of(o)?
+    let out: Value = if m.is_constructor(this) { m.construct(this, [.Number(length)], this)? }
+        else { .Object(m.new_sized(length)?) }
+    let .Object(list) = out else { fail m.type_error("not an object") }
+    let i: f64 = 0.0
+    while i < length {
+        m.spend(1)?
+        let item = m.get_element(o, i)?
+        m.add_mapped(list, i, item, f, f_this)?
+        i += 1.0
+    }
+    m.put(list, LENGTH, .Number(i))?
+    out
+}
+priv fn Machine.list_of(mut m: Machine, this: Value, args: Args) -> Value needs { World } fails { Thrown } {
+    let count = args.count.to_f64()
+    let out: Value = if m.is_constructor(this) { m.construct(this, [.Number(count)], this)? }
+        else { .Object(m.new_list([])) }
+    let .Object(list) = out else { fail m.type_error("not an object") }
+    for i in 0..args.count { m.create_element(list, i.to_f64(), m.argument(args, i))? }
+    m.put(list, LENGTH, .Number(count))?
+    out
+}
+/// A list with all elements of something like one. Missing ones become `undefined`.
+fn Machine.copy_whole(mut m: Machine, v: Value) -> Handle needs { World } fails { Thrown } {
+    let o = m.to_object(v)?
+    let length = m.length_of(o)?
+    if length > 2147483647.0 { fail m.range_error("invalid array length") }
+    m.need_memory(length.to_u64())?
+    let list = m.new_list([])
+    if m.kind_of(o) == .List && m.objects[o.id.to_u64()].at == 0 {
+        m.spend(length.to_u64() / 16)?
+        m.objects[list.id.to_u64()].items = script.copied(m.objects[o.id.to_u64()].items)
+        return list
+    }
+    let i: f64 = 0.0
+    while i < length {
+        m.spend(1)?
+        let item = m.element_of(o, i)?
+        m.push(list, if is_missing(item) { .Undefined } else { item })
+        i += 1.0
+    }
+    list
+}

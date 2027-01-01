@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import { openBrowser } from '../browser.mjs';
-import { describe as differences } from '../difference.mjs';
-import { named, spaced } from '../names.mjs';
+import { describe as differences, spaced } from '../difference.mjs';
+import { named } from '../names.mjs';
 import { noise } from '../noise.mjs';
 import { read } from '../page/read.mjs';
 
@@ -141,7 +141,7 @@ describe('reading', () => {
   });
   test('only the spaces in a spoken name do not count', () => {
     const one = ['heading "With Edit sourcenew"', '  button "Edit source"'];
-    const said = (...lines) => differences(one, spaced(one, lines));
+    const said = (...lines) => differences(...spaced(one, lines));
     assert.deepEqual(
       said('heading "With Edit source new"', '  button "Edit source"'),
       []
