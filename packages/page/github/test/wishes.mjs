@@ -69,16 +69,26 @@ export function favorite(names, r) {
   return r.pick(known.length && r.chance(0.8) ? known : names);
 }
 
+const isPage = (path) => /\.mdx?$/.test(path);
+const linkTo = (repo, branch, path) =>
+  `https://github.com/${repo}/blob/${branch}/${encodeURI(path)}`;
 /** Links that they paste, and what they follow in a document. Every repository has the first of these branches. */
 export const links = ['work', 'work/edits', 'main'].flatMap((branch) =>
   REPOS.flatMap((repo) =>
-    paths
-      .filter((path) => /\.mdx?$/.test(path))
-      .map(
-        (path) => `https://github.com/${repo}/blob/${branch}/${encodeURI(path)}`
-      )
+    paths.filter(isPage).map((path) => linkTo(repo, branch, path))
   )
 );
+/** Links to what everybody can read on GitHub now, if there is something. */
+export function openLinks({ repos }) {
+  const found = repos
+    .filter((repo) => !repo.private)
+    .flatMap((repo) =>
+      [...repo.files('work').keys()]
+        .filter(isPage)
+        .map((path) => linkTo(repo.name, 'work', path))
+    );
+  return found.length ? found : links;
+}
 export const ways = ['./setup.md', 'deep/er/x.md', '../README.md', '#top'];
 
 /** What they write in a field with a name like this. */

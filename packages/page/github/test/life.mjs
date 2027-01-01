@@ -11,6 +11,7 @@ import {
   favorite,
   liking,
   links,
+  openLinks,
   textsFor,
   ways,
 } from './wishes.mjs';
@@ -139,9 +140,10 @@ export class Life {
   }
   /** What they do in the document, and the start of GT Page anew. */
   #words() {
-    const url = this.r.pick(links);
-    const href = this.r.pick(ways);
-    const { githubTarget } = this.theirs.shown();
+    const { r, theirs } = this;
+    const url = r.pick(r.chance(0.5) ? openLinks(theirs.github) : links);
+    const href = r.pick(ways);
+    const { githubTarget } = theirs.shown();
     return [
       [1, `paste ${url}`, () => this.#paste(url)],
       [1, `follow ${href}`, () => this.#follow(href)],
