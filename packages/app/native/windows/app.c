@@ -275,6 +275,7 @@ void gt_app_frame(uint64_t number, double width, double height, double lowest_wi
     SetWindowPos(window, NULL, screen.rcWork.left + (room_width - own_width) / 2, screen.rcWork.top + (room_height - own_height) / 2,
                  own_width, own_height, SWP_NOZORDER | SWP_NOACTIVATE);
 }
+void gt_app_icon(uint64_t number, const uint8_t *icon, size_t size) { (void)number, (void)icon, (void)size; }
 void gt_app_front(uint64_t number) {
     HWND window = blood_win_hwnd_for_host(number);
     if (!window) return;
