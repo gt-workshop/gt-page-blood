@@ -1,5 +1,5 @@
-// The connection is lost right after the first screen, so the parts of the program that load later can’t be loaded.
-// ./components.mjs has the same for the controls of a component, and ./source-editor.mjs for the editor of its source.
+// The connection is lost, so the parts of the program that load later can’t be loaded. ./components.mjs has the same for
+// the controls of a component, and ./source-editor.mjs for the editor of its source.
 import { few } from '../documents.mjs';
 
 export const covers = [
@@ -16,13 +16,10 @@ async function choose({ click }, name) {
   await click('button', name, menu);
 }
 
-/** `play` begins without a connection. What the first screen needs is there. */
+/** `play` begins without a connection. What loads by itself right after the first screen is there. */
 const scene = (name, play) => ({
   name,
-  differs:
-    'The new version loads everything else in one piece right behind its first screen, and has one message for when that fails.',
   stored: { documents: few() },
-  isCutOff: true,
   opening: 0,
   async play(person) {
     await person.connect(false);
@@ -30,8 +27,19 @@ const scene = (name, play) => ({
   },
 });
 
+/**
+ * Nobody has a dialog yet. The original loads one when someone asks for it. The new version loads them right after its
+ * first screen with everything else that this can do without, so here it has lost the connection before that. The grade
+ * belongs to the same part, and isn't there either until the connection is back.
+ */
+const dialog = (name, play) => ({
+  ...scene(name, play),
+  lacks: /\/rest-/,
+  without: '.stats-slot',
+});
+
 export const scenes = [
-  scene('a dialog', async (person) => {
+  dialog('a dialog', async (person) => {
     const { click, connect, hold, release, capture } = person;
     await choose(person, 'Rename');
     await capture('it says so');
@@ -44,7 +52,7 @@ export const scenes = [
     await release('scripts');
     await capture('the connection is back');
   }),
-  scene('a dialog that nobody waits for', async (person) => {
+  dialog('a dialog that nobody waits for', async (person) => {
     const { connect, press, capture } = person;
     await choose(person, 'Rename');
     await press('Escape');
@@ -53,7 +61,7 @@ export const scenes = [
     await choose(person, 'Rename');
     await capture('opened again');
   }),
-  scene('the versions of a document', async ({ click, capture }) => {
+  dialog('the versions of a document', async ({ click, capture }) => {
     await click('button', 'Version history');
     await capture();
   }),
@@ -76,4 +84,17 @@ export const scenes = [
       await person.capture();
     })
   ),
+  {
+    ...scene('a command of the menu', async (person) => {
+      const { connect, capture } = person;
+      await choose(person, 'Duplicate');
+      await capture('it says so');
+      await connect(true);
+      await choose(person, 'Duplicate');
+      await capture('the connection is back');
+    }),
+    isCutOff: true,
+    differs:
+      'The original has every command from the start. In the new version most of them come right after the first screen.',
+  },
 ];
