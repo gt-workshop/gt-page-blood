@@ -24,6 +24,7 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `library`, `library.web`, `library.native`     | The documents on this machine: saving, versions, folders, links                            |
 | `library.files`                                | Documents from the files that people have, and as files                                    |
 | `github`, `google`, `chatgpt`, `pangram`       | What each connection does, without its screens                                             |
+| `updates`, `updates.native`                    | New versions of the app: which ones it accepts, what happens until one runs, installing    |
 | `grading`                                      | Grades the document in the editor with `grader`, and keeps the marks in place              |
 | `rules`, `rules.web`                           | Runs people's own writing checks, and does that in a worker of a page                      |
 | `grader.*`                                     | gt-grader                                                                                  |
