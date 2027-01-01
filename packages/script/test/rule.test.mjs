@@ -48,6 +48,73 @@ const rules = {
       'It is very, really QUITE good.\nVery good.',
     ],
   ],
+  'with types': [
+    `interface Found { start: number; end: number }
+    type Word = 'very' | 'quite';
+    const words: readonly Word[] = ['very', 'quite'] as const;
+    function* detect(text: string): Generator<Found, void, unknown> {
+      for (const word of words) {
+        const start = text.indexOf(word as string);
+        if (start >= 0) yield { start, end: start + word.length } satisfies Found;
+      }
+    }`,
+    `enum Kind { Weak = 1, Strong }
+    abstract class Finder<T> {
+      protected found: T[] = [];
+      constructor(private readonly kind: Kind, public text?: string) {}
+      abstract look(): this;
+      all(): T[] { return this.kind === Kind.Strong ? this.found : [] }
+    }
+    class Words extends Finder<{ start: number; end: number }> {
+      override look(): this {
+        for (const m of this.text!.matchAll(/\\bvery\\b/g))
+          this.found.push({ start: m.index!, end: m.index! + m[0].length });
+        return this;
+      }
+    }
+    export const unused = Kind[2];
+    const detect = (text: string) => new Words(Kind.Strong, text).look().all();`,
+    `enum Kind { Weak = 1, Strong }
+    const detect = (text: string) => Kind[2] === 'Strong' ? [{ start: 0, end: <number>Kind.Strong }] : [];`,
+    `namespace Words { export const very = 1 }
+    const detect = (text: string) => [];`,
+    `declare const emit: (from: number) => void;
+    type Find = (text: string) => { start: number; end: number }[];
+    let detect: Find = (text) => [...text].flatMap((c: string, i: number) => c === 'v' ? [{ start: i, end: i + 1 }] : []);`,
+    'function detect(text: string): string[] { return [] as string[] ',
+    'const detect = (text: ) => []',
+    'import type { Rule } from "rules"; const detect = (text: string) => []',
+    'import { rule } from "rules"; const detect = (text: string) => []',
+    '@sealed class A {} const detect = () => []',
+  ].map((source) => [source, 'It is very, quite very good.']),
+  'names before they have a value': [
+    'x = 1; var x; y = x; var y; const detect = () => [{ start: 0, end: y }]',
+    'r = typeof w === "undefined" ? 1 : 2; var w = 1, r; const detect = () => [{ start: 0, end: r }]',
+    'function g() { return h } const before = g(); var h = 5; const detect = () => [{ start: 0, end: before ?? g() }]',
+    'try { n = 3; var n } catch {} const detect = () => [{ start: 0, end: n }]',
+    'switch (1) { case 1: m = 2; var m } const detect = () => [{ start: 0, end: m }]',
+    'l = 1; for (var l = 3; 0; ); const detect = () => [{ start: 0, end: l }]',
+    'if (0) { var q } q = 2; const detect = () => [{ start: 0, end: q }]',
+    'const detect = () => { z = 1; let z; return [] }',
+    'const detect = () => { const f = () => z; let z = 3; return [{ start: 0, end: f() }] }',
+    'const detect = () => { const f = () => z; f(); let z = 3; return [] }',
+    'const detect = () => [{ start: 0, end: typeof late === "function" ? 1 : 2 }]; function late() {}',
+    'const detect = () => { new A(); class A {} return [] }',
+    'const detect = (a = b, b = 1) => []',
+    'const detect = (t, a = t.length, b = a) => [{ start: 0, end: b }]',
+  ].map((source) => [source, 'passage']),
+  'eval and Function': [
+    'const detect = (t) => [{ start: 0, end: eval("t.length") }]',
+    'const detect = (t) => { let end = 1; eval("end = 3"); return [{ start: 0, end }] }',
+    'const detect = (t) => { eval("var end = 3"); return [{ start: 0, end: typeof end === "undefined" ? 1 : 2 }] }',
+    'function detect(t) { return [{ start: 0, end: eval("arguments.length") }] }',
+    'class A { end = 3; get() { return eval("this.end") } } const detect = () => [{ start: 0, end: new A().get() }]',
+    'const detect = (t) => { const end = 2; return [{ start: 0, end: (0, eval)("typeof end").length }] }',
+    'const detect = (t) => [{ start: 0, end: new Function("a", "b", "return a + b")(1, 2) }]',
+    'const detect = (t) => { try { eval("1 +") } catch (e) { return [{ start: 0, end: e.name.length }] } }',
+    'const detect = (t) => { new Function("return 1 +"); return [] }',
+    'const detect = (t) => { const f = eval("() => late"); const late = 4; return [{ start: 0, end: f() }] }',
+  ].map((source) => [source, 'a longer passage']),
   'nothing but the text': [
     ...['first document', 'second document'].map((text) => [
       `function detect(text) {
