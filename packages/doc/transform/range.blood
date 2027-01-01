@@ -15,62 +15,22 @@ pub fn Transaction.replace_range(
     let start = p.resolve(tr.doc, from)
     let end = p.resolve(tr.doc, to)
     if fits_as_is(p, start, end, slice) { return tr.step(mut p, .Replace { from, to, slice, structure: false })? }
-
-    // What could be replaced: from the position on, from the start of a node around it on, or a node as a whole.
-    let covered = covered_depths(p, start, end)
-    let preferred = Target { depth: start.depth + 1, whole: false }
-    let targets: Vec<Target> = []
-    for up in 0..start.depth {
-        let depth = start.depth - up
-        let t = p.type_of(start.node(depth))
-        if t.is_defining() || t.is_isolating() { break }
-        if covered.contains(depth) {
-            preferred = Target { depth, whole: true }
-        } else if start.before(depth) + up + 1 == from {
-            targets.push(Target { depth, whole: false })
-        }
-    }
-    targets.push(Target { depth: start.depth + 1, whole: false })
-    targets.reverse()
-    for depth in covered { if depth > 0 { targets.push(Target { depth, whole: true }) } }
-    let first = targets.find_index({ t => t == preferred }) ?? 0
-
-    // The nodes at the start of the slice, from the outside in, and which of them should go in with what is in it.
-    let left: Vec<Node> = []
-    let inside = slice.content
-    for _ in 0..=slice.open_start {
-        let .Some(n) = p.first(inside) else { break }
-        left.push(n)
-        inside = p.content(n)
-    }
-    let wanted = slice.open_start
-    for up in 1..=slice.open_start {
-        let n = left[slice.open_start - up]
-        let t = p.type_of(n)
-        if t.is_defining() && !p.same_markup(n, start.node(preferred.depth - 1)) {
-            wanted = slice.open_start - up
-        } else if t.is_defining() || !t.is_textblock() {
-            break
-        }
-    }
-
+    let (targets, best) = targets_at(p, start, end)
+    let left = left_nodes(p, slice)
+    let wanted = wanted_depth(p, slice, left, start.node(targets[best].depth - 1))
     for up in 0..=slice.open_start {
         let open = (slice.open_start - up + wanted + 1) % (slice.open_start + 1)
         if open >= left.len() { continue }
-        let node = left[open]
         for i in 0..targets.len() {
-            let target = targets[(first + i) % targets.len()]
-            let parent = start.node(target.depth - 1)
-            let index = start.index(target.depth - 1)
-            if !p.can_replace_with(parent, index, index, p.type_of(node)) { continue }
-            if !p.allows_marks_on(parent, node) { continue }
+            let target = targets[(best + i) % targets.len()]
+            if !p.can_come_to(left[open], start, target.depth) { continue }
             let content = close_to(mut p, slice.content, .None, 0, slice.open_start, open)
             let more = Slice { content, open_start: open, open_end: slice.open_end }
             let last = if target.whole { end.after(target.depth) } else { to }
             return tr.replace(mut p, start.before(target.depth), last, more)?
         }
     }
-
+    // As it is then, with more and more of what is around the range.
     let before = tr.steps.len()
     let (a, b) = (from, to)
     for back in 1..=targets.len() {
@@ -83,19 +43,61 @@ pub fn Transaction.replace_range(
         }
     }
 }
-priv fn Pool.allows_marks_on(p: Pool, parent: Node, child: Node) -> bool {
-    p.type_of(parent).allows_marks() || p.marks(child).count() == 0
-}
-/// The nodes at a depth in a slice that is open by `old` at its start, completed so that it is only open by `open`.
-priv fn close_to(mut p: Pool, f: Fragment, parent: Option<Type>, depth: u64, old: u64, open: u64) -> Fragment {
-    let out = f
-    if depth < old && p.first(f) is .Some(first) {
-        let inner = close_to(mut p, p.content(first), .Some(p.type_of(first)), depth + 1, old, open)
-        out = p.replace_child(f, 0, p.with_content(first, inner))
+/// What could be replaced: from the position on, from the start of a node around it on, or a node as a whole. With the
+/// index of the one to try first.
+priv fn targets_at(p: Pool, start: ResolvedPos, end: ResolvedPos) -> (Vec<Target>, u64) {
+    let covered = covered_depths(p, start, end)
+    let best = Target { depth: start.depth + 1, whole: false }
+    let out: Vec<Target> = []
+    for up in 0..start.depth {
+        let depth = start.depth - up
+        let t = p.type_of(start.node(depth))
+        if t.is_defining() || t.is_isolating() { break }
+        if covered.contains(depth) {
+            best = Target { depth, whole: true }
+        } else if start.before(depth) + up + 1 == start.pos {
+            out.push(Target { depth, whole: false })
+        }
     }
-    if depth > open && parent is .Some(t) { complete(mut p, t, out, true) } else { out }
+    out.push(Target { depth: start.depth + 1, whole: false })
+    out.reverse()
+    for depth in covered { if depth > 0 { out.push(Target { depth, whole: true }) } }
+    let first = out.find_index({ t => t == best }) ?? 0
+    (out, first)
 }
-
+/// The nodes at the start of a slice, from the outside in: those that are open, and the first one in them.
+priv fn left_nodes(p: Pool, slice: Slice) -> Vec<Node> {
+    let out: Vec<Node> = []
+    let inside = slice.content
+    for _ in 0..=slice.open_start {
+        let .Some(n) = p.first(inside) else { break }
+        out.push(n)
+        inside = p.content(n)
+    }
+    out
+}
+/// How deep the node in a slice is that should go in with all that is in it, which is one that defines its content. Not
+/// when the one around the place is like it.
+priv fn wanted_depth(p: Pool, slice: Slice, left: Vec<Node>, around: Node) -> u64 {
+    let out = slice.open_start
+    for up in 1..=slice.open_start {
+        let n = left[slice.open_start - up]
+        let t = p.type_of(n)
+        if t.is_defining() && !p.same_markup(n, around) {
+            out = slice.open_start - up
+        } else if t.is_defining() || !t.is_textblock() {
+            break
+        }
+    }
+    out
+}
+/// Whether a node can stand where the node at a depth around a position starts.
+priv fn Pool.can_come_to(p: Pool, n: Node, at: ResolvedPos, depth: u64) -> bool {
+    let parent = at.node(depth - 1)
+    let index = at.index(depth - 1)
+    p.can_replace_with(parent, index, index, p.type_of(n))
+        && (p.type_of(parent).allows_marks() || p.marks(n).count() == 0)
+}
 /// Puts a node in the place of a range. A block goes beside the block that the position is in when that is at its start
 /// or its end.
 pub fn Transaction.replace_range_with(
