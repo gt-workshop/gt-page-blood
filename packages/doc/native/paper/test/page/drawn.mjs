@@ -376,15 +376,17 @@ export function places() {
 }
 
 /**
- * What can't be compared as a picture, each with its sides in points:
+ * Where a picture can be another one than Chrome's, each place with its sides in points and how much of 255 a color can be
+ * off there:
  * - Chrome's small picture in front of the words of one that can't be shown.
- * - letters whose font has no bold or slanted form. Chrome makes one of their normal form, and ours doesn't do that yet.
  * - the ends of lines in a mark. If nothing else is in the line, it depends on where the paper is whether Chrome shows that
  *   they are selected: it only does so between two pixels.
  * - the ends of what is selected in a text that starts in the middle of an emoji. Chrome counts its letters wrong.
+ * - Chinese letters that are made bold because their font has no bold ones. Chrome smooths their edges in another way.
  */
-export function leftOut() {
+export function exceptions() {
   const isInMark = (it) => getComputedStyle(it).display === 'inline';
+  const isBold = (it) => getComputedStyle(it).fontWeight > 400;
   const box = (it) => it.getBoundingClientRect();
   const missing = [...view.dom.querySelectorAll('img')]
     .filter((it) => it.complete && !it.naturalWidth)
@@ -393,24 +395,22 @@ export function leftOut() {
     .filter((it) => isInMark(it.parentNode))
     .map(box);
   return [
-    ...missing.map(({ x, y }) => [x - 1, y - 1, x + 20, y + 20]),
-    ...[...inTexts(FOREIGN, isShaped)].map((it) => wider(it, 0.25, 0)),
+    ...missing.map(({ x, y }) => [x - 1, y - 1, x + 20, y + 20, 255]),
     ...[...inTexts(/\n/g, isInMark), ...breaks].map((it) => wider(it, 1, 0.5)),
     ...wrongEnds().map((it) => wider(it, 2, 0.5)),
+    ...[...inTexts(/\p{Script=Han}+/gu, isBold)].map((it) =>
+      wider(it, 0.25, 0, 64)
+    ),
   ];
 }
-/** The sides of a rectangle with so much more of its height beside it and over it. */
-const wider = ({ x, y, right, bottom, height }, beside, over) => [
+/** The sides of a rectangle with so much more of its height beside it and over it, and how much a color can be off. */
+const wider = ({ x, y, right, bottom, height }, beside, over, off = 255) => [
   x - height * beside,
   y - height * over,
   right + height * beside,
   bottom + height * over,
+  off,
 ];
-const FOREIGN = /[\p{Script=Han}\p{Emoji_Presentation}]+/gu;
-const isShaped = (element) => {
-  const { fontWeight, fontStyle } = getComputedStyle(element);
-  return fontWeight > 400 || fontStyle !== 'normal';
-};
 /** The places of what a pattern finds in the texts of some elements. */
 function* inTexts(pattern, isMeant) {
   const walk = document.createTreeWalker(view.dom, NodeFilter.SHOW_TEXT);
