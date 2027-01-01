@@ -19,12 +19,15 @@ function both(text, way, build) {
   const mine = JSON.parse(build.read(text, way));
   const theirs = original.read(text, way);
   const isMistake = mine?.line && theirs?.line;
-  return isMistake && build === checked ? [0, 0] : [mine, theirs].map(shown);
+  if (isMistake && build === checked) return [0, 0];
+  const both = [mine, theirs].map(shown);
+  return text.startsWith('\ufeff\ufeff')
+    ? both.map((one) => one.replaceAll('\ufeff', original.SECOND_MARK))
+    : both;
 }
 function differs(text, way, build) {
-  // micromark repeats a run of `*` that the character 0 follows, and the original cuts source after a byte order mark
-  // a character too early.
-  if (/[*_]\0|^\ufeff/.test(text)) return false;
+  // micromark repeats a run of `*` that the character 0 follows.
+  if (/[*_]\0/.test(text)) return false;
   const [mine, theirs] = both(text, way, build);
   return mine !== theirs;
 }
@@ -78,7 +81,7 @@ for (const way of WAYS) {
 
 runs('Places of blocks', 500, (c, build) => {
   const way = c.pick(['md', 'mdx']);
-  const text = new Texts(c, way).any().replace('\ufeff', '').toWellFormed();
+  const text = new Texts(c, way).any().toWellFormed();
   const mark = c.pick(['', '\ufeff']);
   const end = () => c.pick(['\n', '\r\n', '\r\n', '\r']);
   same(build, 'places', mark + text.replace(/\n/g, end), way);

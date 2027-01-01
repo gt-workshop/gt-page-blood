@@ -45,6 +45,9 @@ export class Screen {
   #isStale = true;
   #nodes = [];
   #outside = [];
+  /** All elements that it shows, and those that someone can reach, once somebody has asked for them. */
+  #shown;
+  #near;
   #elementFor;
   #measures;
   #hears;
@@ -85,9 +88,10 @@ export class Screen {
   find(is) {
     return this.#all().find(is);
   }
-  /** What can be pressed, by the names that a screen reader says. */
-  controls() {
-    return this.#inFront().filter(canPress).map(this.#nameOf);
+  /** What can be pressed, by the names that a screen reader says, or only those elements that are like this. */
+  controls(is = () => true) {
+    const all = this.#inFront().filter((node) => canPress(node) && is(node));
+    return all.map(this.#nameOf);
   }
   /** Presses this, and says whether it can be pressed. */
   press(name) {
@@ -120,34 +124,46 @@ export class Screen {
     found.props.onChange({ ...eventOn(found), target: { value } });
     this.#show();
   }
-  /** Whether a dialog is in front of everything else. */
+  /** Whether a dialog was in front of everything else when it was drawn last. Nothing is drawn because of this question. */
   get hasDialog() {
-    return this.#inFront()[0]?.tag === 'dialog';
+    const last = within([...this.#nodes, ...this.#outside]);
+    return last.some(({ tag }) => tag === 'dialog');
   }
-  /** Presses Escape in it. */
+  /** Presses Escape in it. Browsers cancel a dialog then, unless it takes the key or says that nothing closes it. */
   dismiss() {
-    if (!this.hasDialog) return false;
     const [found] = this.#inFront();
-    found.props.onCancel(eventOn(found));
+    if (found?.tag !== 'dialog') return false;
+    const { onKeyDown, onCancel, closedby } = found.props;
+    let isTaken = false;
+    const preventDefault = () => void (isTaken = true);
+    onKeyDown?.({ ...keyOn(found, 'Escape'), preventDefault });
+    if (!isTaken && closedby !== 'none') onCancel(eventOn(found));
     this.#show();
     return true;
+  }
+  /** Whether something with this name hears of keys. */
+  hears(name) {
+    const all = this.#inFront().filter(({ props }) => props.onKeyDown);
+    return all.some((node) => this.#nameOf(node) === name);
   }
   /** Presses a key, such as `Escape`, while this has the focus. */
   pressKey(name, key) {
     const found = this.#inFront().findLast(
       (node) => node.props.onKeyDown && this.#nameOf(node) === name
     );
-    found?.props.onKeyDown({ ...eventOn(found), key });
+    found?.props.onKeyDown(keyOn(found, key));
     this.#show();
   }
   #all() {
-    return within(this.#show());
+    const nodes = this.#show();
+    return (this.#shown ??= within(nodes));
   }
   /** The elements that someone can reach. Nothing behind a dialog is, and nothing that is inert. */
   #inFront() {
-    const shown = this.#show();
-    const dialog = within(shown).findLast(({ tag }) => tag === 'dialog');
-    return within(dialog ? [dialog] : shown, ({ props }) => !props.inert);
+    const nodes = this.#show();
+    const dialog = this.#all().findLast(({ tag }) => tag === 'dialog');
+    const top = dialog ? [dialog] : nodes;
+    return (this.#near ??= within(top, ({ props }) => !props.inert));
   }
   #nameOf = (node) => {
     const { id, 'aria-label': label } = node.props;
@@ -164,6 +180,7 @@ export class Screen {
       this.#isStale = false;
       this.#seen.clear();
       this.#outside = [];
+      this.#shown = this.#near = undefined;
       this.#nodes = this.#expand(this.#draw(), '');
       for (const [place, part] of this.#parts)
         if (!this.#seen.has(place)) this.#drop(place, part);
@@ -327,6 +344,7 @@ export const eventOn = (target) => ({
   preventDefault() {},
   stopPropagation() {},
 });
+const keyOn = (target, key) => ({ ...eventOn(target), key, nativeEvent: {} });
 /** The element as React has it, to be written as HTML. */
 const back = (node) =>
   typeof node === 'string'

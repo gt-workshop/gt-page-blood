@@ -2,72 +2,20 @@
 // and ours show the same, and what can be pressed is the same and does the same.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { build } from '../../../../tools/bloodjs/test/build.mjs';
-import { plain } from '../../test/html.mjs';
-import { AS_APP, original } from '../../test/original.mjs';
-import { PERSON } from '../../test/ours.mjs';
 import { Screen, element } from '../../test/react.mjs';
-
-const theirs = await original(
-  `export { Connections } from './Connections';
-export { GitHubConnect } from './GitHubOpen';
-export { GitHubAccountSettings } from './GitHubSettings';`,
-  { folder: 'workspace', define: AS_APP }
-);
-const { fast: ours } = await build(
-  `
-pub fn start() -> page.State {
-    provide { host.Settings.Brief, pangram.Memory.Brief } {
-        let s = page.start(1440.0, false)
-        page.connections.add(mut s, "active:x")
-        s
-    }
-}
-/// The button, or what has opened.
-fn shown(mut v: view.View<page.Msg>, s: page.State) {
-    let .Some(own) = s.github else { return }
-    if own.sign_in() is .None && own.dialog() is .None { page.github.button(mut v, own, s.files.is_ready) }
-    page.github.sign_in(mut v, s)
-    page.github.dialogs(mut v, s)
-}
-${PERSON}`,
-  ['github', 'host', 'page', 'pangram', 'view'],
-  { onlyFast: true }
-);
-
-/** Every way to choose one of each. */
-const all = (choices) =>
-  Object.entries(choices).reduce(
-    (made, [name, values]) =>
-      made.flatMap((one) => values.map((value) => ({ ...one, [name]: value }))),
-    [{}]
-  );
-const YES_NO = [true, false];
-
-/** Ours, with these parts of what the package knows. */
-function inOurs(github, { isReady = true } = {}) {
-  const state = ours.start();
-  state.files.isReady = isReady;
-  Object.assign(state.github, github);
-  return state;
-}
-/** Compares what both show and what can be pressed, and gives what each press says. */
-function compare(state, screen, about) {
-  assert.equal(plain(ours.html(state)), plain(screen.html()), about);
-  const names = ours.controls(state);
-  assert.deepEqual(names, screen.controls(), about);
-  return names.map((name) => [name, ours.press(state, name)?._0]);
-}
-
-const source = { name: 'writer/notes', branch: 'main', private: true };
-const space = {
-  login: 'writer',
+import {
+  YES_NO,
+  all,
+  compare,
+  inBlood,
+  inOurs,
+  ours,
+  settle,
   source,
-  repo: source.name,
-  branch: 'main',
-  isProject: false,
-  interval: 0,
-};
+  space,
+  theirs,
+} from './states.mjs';
+
 /** The element of a component that only its parent can make. */
 const part = (parent, name) => {
   const found = [parent.props.children].flat(9).flatMap((child) => {
@@ -86,7 +34,7 @@ test('the button says whose account it is and how pushing goes', (t) => {
   const states = all({
     isReady: YES_NO,
     login: [undefined, 'writer'],
-    workspace: [undefined, space],
+    workspace: [undefined, inBlood(space)],
     pushing: YES_NO,
     pending: YES_NO,
     error: ['', 'No <answer>'],
@@ -124,9 +72,6 @@ test('the button says whose account it is and how pushing goes', (t) => {
   }
   t.diagnostic(`${states.length} states`);
 });
-
-/** Lets everything happen that doesn't wait for anybody. */
-const settle = () => new Promise((done) => setImmediate(done));
 
 test('the code stays in sight until someone has entered it', async (t) => {
   const answers = [];
@@ -246,7 +191,7 @@ test('the account has a row for everything that it can do', (t) => {
     );
     const state = inOurs({
       login: 'writer',
-      workspace: w && { ...current, isProject: !!w.project },
+      workspace: w && inBlood(current),
       dialog: 'Account',
     });
     for (const [name, msg] of compare(state, screen, about)) {
