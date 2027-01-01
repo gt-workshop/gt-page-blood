@@ -49,11 +49,9 @@ export async function capture({
         ...inside.selection.map((line) => `selection: ${line}`)
       );
   }
-  const [{ nodes }, leftOut, last] = await Promise.all([
-    devtools.send('Accessibility.getFullAXTree'),
-    numbers(devtools, without),
-    numbers(devtools, noise.last.join(',')),
-  ]);
+  const { nodes } = await devtools.send('Accessibility.getFullAXTree');
+  const leftOut = await numbers(devtools, without);
+  const last = await numbers(devtools, noise.last.join(', '));
   const { copied, hints } = await page.evaluate(() => {
     const noted = {
       copied: window.__still.copied,
@@ -70,7 +68,7 @@ export async function capture({
   const parts = {
     page: seen.page,
     frames,
-    accessibility: tree(nodes, { leftOut, last }),
+    accessibility: tree(nodes, leftOut, last),
     focus: [seen.focus],
     selection: seen.selection,
     title: [seen.title],
@@ -88,9 +86,9 @@ export async function capture({
   for (const lines of Object.values(parts))
     for (const [i, line] of lines.entries())
       lines[i] = line
+        .replace(secrets, '(made up)')
         .replaceAll(origin, 'http://page')
         .replace(hashes, '$1$2')
-        .replace(secrets, '(made up)')
         .replace(uuid, (id) => {
           if (!ids.has(id)) ids.set(id, `id-${ids.size + 1}`);
           return ids.get(id);
@@ -168,13 +166,12 @@ const PLAIN = new Set(['none', 'generic', 'InlineTextBox', 'LineBreak']);
 
 /**
  * The accessibility tree, as lines. Elements with the numbers in `leftOut` are skipped with all that's in them, and those
- * in `last` come after their neighbors.
+ * with the numbers in `last` come after the others around them.
  */
-function tree(nodes, { leftOut, last }) {
+function tree(nodes, leftOut, last) {
   const byId = new Map(nodes.map((node) => [node.nodeId, node]));
   const lines = [];
   const isText = (node) => node.role?.value === 'StaticText' && !node.ignored;
-  const isLast = (node) => last.has(node.backendDOMNodeId);
   function visit(node, depth) {
     const role = node.role?.value;
     const name = node.name?.value ?? '';
@@ -200,6 +197,7 @@ function tree(nodes, { leftOut, last }) {
       lines.push('  '.repeat(depth) + said.join(' '));
       next++;
     }
+    const isLast = (child) => last.has(child.backendDOMNodeId);
     const children = (node.childIds ?? [])
       .map((id) => byId.get(id))
       .filter(Boolean)
