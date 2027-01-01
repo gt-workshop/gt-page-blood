@@ -47,6 +47,9 @@ static GTApp *app;
 // A field in one of the system's panels does these by itself. The window gets them as a choice.
 - (void)pasteAsPlainText:(NSMenuItem *)item { choose(item.tag); }
 - (void)delete:(NSMenuItem *)item { choose(item.tag); }
+// The system adds a line of its own for full screen unless it finds one whose action is called like this. The window hears of
+// it as a choice too, because the program has to know.
+- (void)toggleFullScreenMode:(NSMenuItem *)item { choose(item.tag); }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     if (item.tag < 0 || (NSUInteger)item.tag >= allowed.length) return NO;
     // A panel or a question comes first.
