@@ -10,6 +10,8 @@ struct Paper {
     /// Whether the program still has to hear how large the text of a new view is.
     is_new: bool = false
     components: Components = .{}
+    notes: Notes = .{}
+    passage: Passage = .{}
 }
 
 /// What the window asks about the place of the document.
@@ -19,11 +21,7 @@ fn Paper.answer(
     match move ask {
         .Awake => desk.state.now = texts.now().to_u64()
         .Changed => p.follow(mut desk.state, mut screen)
-        // The view doesn't know how large its text is before it was laid out.
-        .Drawing => {
-            p.components.note_rows(mut desk.state)
-            if !p.is_new && p.view is .Some(v) { page.editor.measure(mut desk.state) { pos => v.usual_size(screen, pos) } }
-        }
+        .Drawing => p.prepare(mut desk.state, screen)
         .Height { place, width } => return .Height(p.fit(mut desk, mut screen, place, width))
         .Paint(place) => {
             p.paint(mut desk, mut screen, place)
@@ -32,6 +30,7 @@ fn Paper.answer(
                 screen.wake(0.0)
             }
         }
+        .Painted => p.look_at_notes(mut desk, screen)
         .Find { place, from, to } => if p.view is .Some(v) && v.find(place, from, to) is .Some(at) { return .Found(at) }
         .Hear { input, .. } => return if p.hear(mut desk, mut screen, move input) { .Taken } else { .Done }
         .Work(.Document(own)) => p.work(mut desk, mut screen, move own)
@@ -48,6 +47,7 @@ priv fn Paper.follow(mut p: Paper, mut s: page.State, mut screen: view.native.Sc
     if p.id == o.id && p.generation == o.generation && move was is .Some(v) {
         v.show(o.pool, shown_of(s.editor, o), move sets, screen.now)
         p.components.follow(mut s, mut v)
+        p.passage.follow(s, mut v, mut screen)
         if s.editor.open is .Some(now) { v.fit_again(now.pool, mut screen) }
         p.view = .Some(move v)
         return
@@ -77,6 +77,15 @@ priv fn frames(is_linked: bool) -> Vec<doc.native.paper.Frame> {
     ]
 }
 
+/// Puts into the state what only the view knows, before the program draws.
+priv fn Paper.prepare(mut p: Paper, mut s: page.State, screen: view.native.Screen) {
+    p.components.note_rows(mut s)
+    let .Some(v) = p.view.take() else { return }
+    // It doesn't know how large its text is before that was laid out.
+    if !p.is_new { page.editor.measure(mut s) { pos => v.usual_size(screen, pos) } }
+    p.notes.follow(mut s, v)
+    p.view = .Some(move v)
+}
 priv fn Paper.fit(
     mut p: Paper, mut desk: view.native.Desk<page.State, page.Msg, page.Job>, mut screen: view.native.Screen
     place: view.native.Place, width: f64
@@ -142,6 +151,7 @@ priv fn Paper.hear(
                 if starts_drag { v.carry(mut pool) }
                 if v.is_pressing() { v.pull(mut pool, mut screen, there) } else { .Nothing }
             }
+            p.give_dragged(mut desk.state, mut screen)
             false
         }
         .Leave => {
@@ -179,13 +189,28 @@ priv fn Paper.hear(
             false
         }
         .Time => {
+            // The view comes last, because it can have something to do sooner.
+            p.fade_passage(mut desk, mut screen)
             p.pass(desk.state, mut screen)
             false
+        }
+        .DragStart(_) => {
+            p.drag_selected(mut desk, mut screen)
+            true
+        }
+        .DragOver(_) => desk.state.editor.can_edit
+        .Drop { at, clip } => {
+            p.drop(mut desk, mut screen, at, clip)
+            true
+        }
+        .DragEnd => {
+            p.end_drag()
+            true
         }
         .Marked(_) => false
     }
 }
-priv fn pointer_of(at: view.native.Pointer, now: f64) -> doc.native.Pointer {
+fn pointer_of(at: view.native.Pointer, now: f64) -> doc.native.Pointer {
     doc.native.Pointer { x: at.x, y: at.y, clicks: at.clicks, held: at.held, time: now }
 }
 
@@ -236,7 +261,7 @@ priv fn Paper.write(
 }
 
 /// Asks the view, and does what it says. Says whether that was anything.
-priv fn Paper.use_view(
+fn Paper.use_view(
     mut p: Paper, mut desk: view.native.Desk<page.State, page.Msg, page.Job>, mut screen: view.native.Screen
     ask: |mut doc.native.View, mut doc.Pool, mut view.native.Screen| -> doc.native.Outcome
 ) -> bool needs { lines.Measure } {
@@ -265,7 +290,7 @@ priv fn Paper.use_view(
 /// Does what only the view of the document can do.
 priv fn Paper.work(
     mut p: Paper, mut desk: view.native.Desk<page.State, page.Msg, page.Job>, mut screen: view.native.Screen, move ask: page.editor.Ask
-) needs { host.Clipboard, lines.Measure } {
+) needs { host.Clipboard, lines.Measure, std.sys.Fs } {
     match move ask {
         .Focus | .Invite => screen.focus_on(page.editor.DOCUMENT, false)
         .Resize(change) => {
@@ -274,8 +299,11 @@ priv fn Paper.work(
             if move found is .Some(msg) { desk.send(move msg) }
         }
         .Clipboard(own) => use_clipboard(mut desk, move own)
+        .ShowPassage { from, to } => p.show_passage(desk.state, mut screen, from, to)
+        // The view shows what is selected as the state has it, so nothing is left of a passage that is over.
+        .Unselect => ()
         // It loads the code and styles of components, which the app has from the start.
         .Mdx(_) => ()
-        .ReadPicture(_) | .Reveal(_) | .ShowPassage { .. } | .ShowComment(_) | .Unselect => ()
+        .ReadPicture(_) | .Reveal(_) | .ShowComment(_) => ()
     }
 }

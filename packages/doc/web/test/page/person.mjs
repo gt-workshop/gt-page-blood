@@ -19,6 +19,8 @@ import { selected } from './places.mjs';
 import { Theirs } from './theirs.mjs';
 
 let view;
+/** Whether something comes late in this scene, as in all with a document of their own. It sets the cursor once more. */
+let isLate = false;
 
 /** What the view has asked the program since somebody looked, and what the program does itself in the next step. */
 let told = [];
@@ -52,18 +54,16 @@ addEventListener(
 );
 
 const VIEWS = { ours: Ours, theirs: Theirs };
-/** Shows a document in the place of the last one: a random one for a seed, or that of `json`. */
-export async function start(
-  kind,
-  { seed = 1, json, editable = true, isMarked = true }
-) {
+/** Shows a document in the place of the last one: a random one for a seed, or that of `json`, which has no marks. */
+export async function start(kind, { seed = 1, json, editable = true }) {
   const c = new Chance(seed);
   const doc = json
     ? schema.nodeFromJSON(json)
     : c.is(0.5)
       ? randomDocument(c)
       : randomLongDocument(c);
-  const marks = isMarked ? randomFeatures(c, doc) : [];
+  const marks = json ? [] : randomFeatures(c, doc);
+  isLate = Boolean(json);
   // The original breaks when its view is gone before the end of what it has put off.
   await pass(1000);
   told = [];
@@ -91,6 +91,14 @@ function grips() {
     ])
     .filter(([x, y]) => x > 0 && y > 0 && x < innerWidth && y < innerHeight);
 }
+/**
+ * The HTML of the view. Its element has classes for the focus and for the selection, and which of them comes first depends
+ * on how soon the browser tells of a selection that somebody makes with the mouse.
+ */
+function html() {
+  const { className, classList, outerHTML } = view.dom;
+  return outerHTML.replace(className, [...classList].sort().join(' '));
+}
 /** What there is to see and to know some time after something was done, and where the document is in the window. */
 export async function look(ms = 30) {
   await pass(ms);
@@ -103,8 +111,9 @@ export async function look(ms = 30) {
     document: JSON.stringify(nodeNow()),
     selection: JSON.stringify(selection),
     'marks for the next text': JSON.stringify(storedMarks ?? null),
-    html: view.dom.outerHTML,
-    'selection of the page': selected(view.dom),
+    html: html(),
+    // Once somebody has typed a letter into an empty block, WebKit has the cursor behind the text and a view in it.
+    'selection of the page': selected(view.dom, isLate),
     focus: String(document.activeElement === view.dom),
     'what it asked': asked,
   };

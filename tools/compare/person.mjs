@@ -449,6 +449,12 @@ export function person({
       await after(options);
     },
 
+    /** Comes back to the window from another program, such as the browser in which something had to be done. */
+    async comeBack(options) {
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await after(options);
+    },
+
     /** Changes what the system prefers, such as { media: 'print' } or { forcedColors: 'active' }. */
     async prefer(settings, options) {
       await page.emulateMedia(settings);

@@ -1,12 +1,41 @@
 // Compares where everything is in the original and in the native window.
+import { noise } from '../noise.mjs';
 
-/** By less than this, in points, two places only differ in how they were rounded. */
-const NEAR = 0.07;
+/** Both sides count in 128ths of a point, so what is closer than half of that is the same place. */
+const NEAR = 0.004;
 
-/** The lines of ./read.mjs as a tree. Texts beside each other are one. */
+/** Elements that only divide others into groups, by their class and those of the ones that can be around them. */
+const WRAPPERS = noise.wrappers
+  .map((selector) => selector.match(/^(.+) > \.([\w-]+)$/))
+  .filter(Boolean)
+  .map(([, around, own]) => ({
+    around: [...around.matchAll(/\.([\w-]+)/g)].map(([, one]) => one),
+    own,
+  }));
+const classesOf = (text) =>
+  text
+    .split(' ')
+    .filter((one) => one && !noise.classes.includes(one))
+    .map((one) => noise.names[one] ?? one);
+const has = ({ tag, text }, name) =>
+  Boolean(tag) && classesOf(text).includes(name);
+
+/** What somebody sees or clicks, whatever is drawn for it. */
+const THINGS = new Set(
+  (
+    'a button input select textarea label summary ' +
+    'img svg video iframe canvas hr progress'
+  ).split(' ')
+);
+
+/**
+ * The lines of ./read.mjs as a tree. Texts beside each other are one. `isSeen` says that somebody can see a thing itself,
+ * and `holds` that there is such a thing in it. Only the original says what is drawn for an element.
+ */
 function grow(lines) {
-  const path = [{ tag: 'window', text: '', children: [] }];
-  for (const [depth, tag, text, rect] of lines) {
+  const tree = { tag: 'window', text: '', children: [] };
+  const path = [tree];
+  for (const [depth, tag, text, rect, isDrawn = false] of lines) {
     path.length = depth + 1;
     const around = path[depth];
     const before = around.children.at(-1);
@@ -15,11 +44,34 @@ function grow(lines) {
       before.rect = joinedRect(before.rect, rect);
       continue;
     }
-    const node = { tag, text, rect: rect ?? undefined, around, children: [] };
+    const isWrapper = WRAPPERS.some(
+      ({ around: lists, own }) =>
+        tag &&
+        classesOf(text).includes(own) &&
+        lists.some((one) => has(around, one))
+    );
+    if (isWrapper) {
+      path.push(around);
+      continue;
+    }
+    const node = {
+      tag,
+      text: tag ? classesOf(text).join(' ') : text,
+      rect: rect ?? undefined,
+      isSeen: !tag || isDrawn || THINGS.has(tag),
+      children: [],
+    };
     around.children.push(node);
     path.push(node);
   }
-  return path[0];
+  takeControls(tree);
+  (function look(node) {
+    for (const child of node.children) look(child);
+    node.holds = inside(node).some(
+      (one) => (one.isSeen && one.rect) || one.holds
+    );
+  })(tree);
+  return tree;
 }
 function joinedRect(a, b) {
   if (!a || !b) return a ?? b ?? undefined;
@@ -39,35 +91,31 @@ function joinedRect(a, b) {
 function takeControls(tree) {
   const found = [];
   let sight;
+  const isControls = (node) => has(node, 'jsx-controls') || node.tag === INSIDE;
   (function visit(node) {
-    for (const child of node.children) {
-      const classes = child.text.split(' ');
-      if (child.tag && classes.includes('scroll-page')) sight = child.rect;
-      if (child.tag && classes.includes('jsx-controls')) found.push(child);
-      else if (child.tag === INSIDE && child.rect) found.push(child);
-      else visit(child);
-    }
+    if (has(node, 'scroll-page')) sight = node.rect;
+    found.push(...node.children.filter(isControls));
+    node.children = node.children.filter((child) => !isControls(child));
+    node.children.forEach(visit);
   })(tree);
-  const isSeen = ([x, y, w, h]) =>
+  const isInSight = ([x, y, w, h]) =>
     sight &&
     x < sight[0] + sight[2] &&
     x + w > sight[0] &&
     y < sight[1] + sight[3] &&
     y + h > sight[1];
-  const controls = found
-    .filter(({ rect }) => rect && isSeen(rect))
+  const children = found
+    .filter(({ rect }) => rect && isInSight(rect))
     .toSorted((a, b) => a.rect[1] - b.rect[1] || a.rect[0] - b.rect[0])
     .map((node) => ({ ...node, tag: 'controls', text: '' }));
-  tree.children.push({ tag: 'components', text: '', children: controls });
-  return tree;
+  tree.children.push({ tag: 'components', text: '', children });
 }
 /** What the tree of a window calls an element whose children are seen somewhere else. */
 const INSIDE = 'inside';
 
 /** What is in the document belongs to its own view, and only one of the two sides knows what is in an icon. */
-const isClosed = ({ tag, text }) =>
-  tag === 'svg' || /(^| )writing-surface( |$)/.test(text);
-const seen = (node) =>
+const isClosed = (node) => node.tag === 'svg' || has(node, 'writing-surface');
+const inside = (node) =>
   isClosed(node)
     ? []
     : node.children.filter((child) => child.tag || child.rect);
@@ -77,11 +125,7 @@ const words = ({ tag, text, children }) =>
 /** Says which one it is. */
 export function called(node) {
   if (!node.tag) return `“${node.text.trim().slice(0, 40)}”`;
-  const name = `${node.tag}${node.text
-    .split(' ')
-    .filter(Boolean)
-    .map((one) => `.${one}`)
-    .join('')}`;
+  const name = [node.tag, ...classesOf(node.text)].join('.');
   const said = words(node).replaceAll(/\s+/g, ' ').trim();
   return said ? `${name} “${said.slice(0, 40)}”` : name;
 }
@@ -94,8 +138,6 @@ const isCutOff = (one, two, around) =>
   one.rect[0] + one.rect[2] > around[0] + around[2] + NEAR &&
   two.rect[0] + two.rect[2] <= around[0] + around[2] + NEAR &&
   [0, 1, 3].every((i) => near(one.rect[i], two.rect[i]));
-const inside = (rect, around) =>
-  around ? [rect[0] - around[0], rect[1] - around[1], rect[2], rect[3]] : rect;
 const plain = (rect) => rect.map((value) => Number(value.toFixed(2))).join(' ');
 
 /** Pairs what is the same in two lists, in their order. */
@@ -124,55 +166,102 @@ function pairs(a, b) {
   return out;
 }
 
-/** Whether an element has one of these classes. */
-const isOneOf = ({ tag, text }, classes) =>
-  Boolean(tag) && classes.some((one) => text.split(' ').includes(one));
+/** How far something is from where it should be. */
+const stepOf = (one, two) => [0, 1].map((i) => two.rect[i] - one.rect[i]);
+const stepsApart = (one, two) => one.map((value, i) => value - two[i]);
+const inWords = ([x, y]) =>
+  [
+    near(y, 0) ? '' : `${plain([Math.abs(y)])} ${y > 0 ? 'lower' : 'higher'}`,
+    near(x, 0)
+      ? ''
+      : `${plain([Math.abs(x)])} further ${x > 0 ? 'right' : 'left'}`,
+  ]
+    .filter(Boolean)
+    .join(' and ');
 
 /**
- * Compares two lists of ./read.mjs. Gives how many things have a place, how many of those are at another one, and what
- * differs, in words. What only moved with the thing around it isn't named. Elements with the classes in `without` are
- * left out with all that is in them.
+ * The notes of the writing checks that nobody can see. Of thousands of them, a native window draws those near to what is
+ * seen.
+ */
+const isNoteOutOfSight = (node, height) =>
+  has(node, 'note') &&
+  Boolean(node.rect) &&
+  (node.rect[1] >= height || node.rect[1] + node.rect[3] <= 0);
+
+/**
+ * Compares two lists of ./read.mjs. Gives how many things somebody can see, how many of those are at another place, and
+ * what differs, in words. What only moved with the thing around it isn't named. An element that nobody can see itself
+ * only counts when it takes all that is in it along. Elements with the classes in `without` are left out with all that is
+ * in them.
  */
 export function comparePlaces(original, native, without = []) {
-  const found = {
-    ...{ count: 0, moved: 0, said: [] },
-    tree: takeControls(grow(original)),
+  const found = { count: 0, moved: 0, said: [], tree: grow(original) };
+  const height = found.tree.children.find(({ rect }) => rect)?.rect[3] ?? 0;
+  const say = (text) => found.said.push(text);
+  const differs = (text) => {
+    found.count++;
+    found.moved++;
+    say(text);
   };
-  const counting = (node) =>
-    seen(node).filter((child) => !isOneOf(child, without));
-  function visit(a, b) {
-    for (const [one, two] of pairs(counting(a), counting(b))) {
+  const isMeant = (node) =>
+    !without.some((one) => has(node, one)) && !isNoteOutOfSight(node, height);
+  const both = (a, b) =>
+    pairs(inside(a).filter(isMeant), inside(b).filter(isMeant));
+  /** The steps of the outermost things in an element that somebody can see. */
+  const steps = (a, b) =>
+    both(a, b).flatMap(([one, two]) => {
+      if (!one || !two) return [];
+      if (!one.isSeen) return steps(one, two);
+      return one.rect && two.rect ? [stepOf(one, two)] : [];
+    });
+
+  /** `by` is the step of what is around these two, which was said already. */
+  function visit(a, b, by, around) {
+    for (const [one, two] of both(a, b)) {
       if (!one || !two) {
         const only = one ?? two;
-        if (!only.rect) continue;
-        found.count++;
-        found.moved++;
-        found.said.push(
-          `${called(only)} is only in ${one ? 'the original' : 'the native window'}, at ${plain(only.rect)}`
-        );
+        const isThere = only.isSeen || only.holds;
+        if (only.rect && isThere)
+          differs(
+            `${called(only)} is only in ${one ? 'the original' : 'the native window'}, at ${plain(only.rect)}`
+          );
         continue;
       }
-      if (one.rect || two.rect) found.count++;
       if (!one.tag && one.text !== two.text)
-        found.said.push(`${called(two)} should be ${called(one)}`);
-      if (!one.rect !== !two.rect) {
-        found.moved++;
-        found.said.push(
-          `${called(one)} can only be seen in ${one.rect ? 'the original' : 'the native window'}`
+        say(`${called(two)} should be ${called(one)}`);
+      if (one.isSeen ? !one.rect !== !two.rect : one.holds !== two.holds) {
+        const isThere = one.isSeen ? one.rect : one.holds;
+        differs(
+          `${called(one)} can only be seen in ${isThere ? 'the original' : 'the native window'}`
         );
         continue;
       }
-      visit(one, two);
-      if (!one.rect || isSame(one.rect, two.rect)) continue;
-      if (isCutOff(one, two, a.rect)) continue;
+      if (!one.isSeen || !one.rect) {
+        const all = steps(one, two);
+        const isTogether =
+          all.length > 1 &&
+          !isSame(all[0], by) &&
+          all.every((step) => isSame(step, all[0]));
+        visit(one, two, isTogether ? all[0] : by, one.rect);
+        if (isTogether)
+          say(
+            `All that is in ${called(one)} is ${inWords(stepsApart(all[0], by))} than it should be`
+          );
+        continue;
+      }
+      found.count++;
+      const step = stepOf(one, two);
+      visit(one, two, step, one.rect);
+      if (isSame(one.rect, two.rect) || isCutOff(one, two, around)) continue;
       found.moved++;
-      if (!isSame(inside(one.rect, a.rect), inside(two.rect, b.rect)))
-        found.said.push(
+      const isLarge = [2, 3].every((i) => near(one.rect[i], two.rect[i]));
+      if (!isLarge || !isSame(step, by))
+        say(
           `${called(one)} is at ${plain(two.rect)} and should be at ${plain(one.rect)}`
         );
     }
   }
-  visit(found.tree, takeControls(grow(native)));
+  visit(found.tree, grow(native), [0, 0]);
   return found;
 }
 
@@ -198,7 +287,8 @@ export function rectsOf(tree, classes) {
   const out = [];
   (function visit(node) {
     for (const child of node.children) {
-      if (child.rect && isOneOf(child, classes)) out.push(child.rect);
+      if (child.rect && classes.some((one) => has(child, one)))
+        out.push(child.rect);
       visit(child);
     }
   })(tree);
