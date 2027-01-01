@@ -52,11 +52,11 @@ pub fn answer(question: str) -> str {
             "closed" => .Closed
             _ => .Refused
         }
+        let was_ready = s.phase is .Ready(_)
         let job = match s.on(move msg) {
-            .None => ""
+            .None => if was_ready && s.phase is .Installing(_) { "close" } else { "" }
             .Some(.Check) => "check"
             .Some(.Download(r)) => "download \${r.file.name} \${r.file.sha512}"
-            .Some(.Close) => "close"
             .Some(.Install(_)) => "install"
         }
         out.push("\${said(s.phase)}|$job\\n")
