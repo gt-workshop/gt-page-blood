@@ -35,6 +35,9 @@ const ONLY_FIELDS = [
   ...['undone', 'menus', 'past'],
 ];
 const ONLY_DOCUMENTS = ['words_in_documents'];
+/** These say how many lines are above those that can be seen, before and after the steps. */
+const SCROLLED = 'reveals';
+const [LINES, IN_SIGHT] = [60, 20];
 
 /** Which key does what, as in `steps.blood`. */
 function keyFor(name) {
@@ -52,6 +55,8 @@ function keyFor(name) {
     Paragraph: word + up,
     LineEnd: isMac ? menu + left : of('Home', 'End'),
     TextEnd: menu + (isMac ? up : of('Home', 'End')),
+    // Without Option, a Mac only scrolls by a page.
+    Page: (isMac && !shift ? word : '') + of('PageUp', 'PageDown'),
     Delete: of('Backspace', 'Delete'),
     DeleteWord: word + of('Backspace', 'Delete'),
     Undo: `${menu}z`,
@@ -67,19 +72,22 @@ const PAGE = `<!doctype html><meta charset=utf-8><style>
   #it { left: ${LEFT - 21}px; top: ${TOP - 21}px; width: 1000px; height: 300px; border: 1px solid; margin: 0; padding: 20px;
     box-sizing: content-box; white-space: pre-wrap; resize: none; outline: none }
   input#it { height: ${LINE}px }
+  #it.scrolled { top: 0; height: ${IN_SIGHT * LINE}px; padding-block: 0; overflow-y: auto }
 </style><div id=room></div><span id=x style="top: 600px">${'x'.repeat(100)}</span>`;
 
 /** Runs in the page: shows a text with something selected in it, and gives the width of a letter. */
-function show({ text, anchor, head, way, kind }) {
+function show({ text, anchor, head, way, top, kind }) {
   const it = document.createElement(kind);
   it.id = 'it';
   it.spellcheck = false;
+  if (top !== undefined) it.className = 'scrolled';
   document.getElementById('room').replaceChildren(it);
   const width = document.getElementById('x').getBoundingClientRect().width;
   if (kind !== 'div') {
     it.value = text;
     it.focus();
     it.setSelectionRange(Math.min(anchor, head), Math.max(anchor, head), way);
+    it.scrollTop = top ?? 0;
     return width / 100;
   }
   it.contentEditable = 'true';
@@ -95,14 +103,16 @@ function show({ text, anchor, head, way, kind }) {
     }
   };
   getSelection().setBaseAndExtent(...place(anchor), ...place(head));
+  it.scrollTop = top ?? 0;
   return width / 100;
 }
-/** Runs in the page: the text, and what is selected. */
+/** Runs in the page: the text, what is selected, and how far it is scrolled. */
 function look() {
   const it = document.getElementById('it');
+  const top = it.scrollTop;
   if (it.value !== undefined) {
     const { value: text, selectionStart: from, selectionEnd: to } = it;
-    return { text, from, to, way: it.selectionDirection };
+    return { text, from, to, way: it.selectionDirection, top };
   }
   const all = [...it.children];
   const startOf = (p) =>
@@ -121,7 +131,7 @@ function look() {
   const ends = [place(anchorNode, anchorOffset), place(focusNode, focusOffset)];
   const text = all.map((p) => p.textContent).join('\n');
   const [from, to] = [Math.min(...ends), Math.max(...ends)];
-  return { text, from, to, way: direction };
+  return { text, from, to, way: direction, top };
 }
 
 /** Reads a text with its signs, as `Shown.read` does. */
@@ -141,6 +151,13 @@ function read(signed) {
   const [anchor, head] = way === 'backward' ? [to, from] : [from, to];
   return { text, anchor, head, way };
 }
+/** The same for a text that scrolls: `5/10` is the start of line 5, while ten lines are above those in sight. */
+function readLines(place) {
+  const [line, above] = place.split('/').map(Number);
+  const text = Array.from({ length: LINES }, (_, i) => `${i + 10}`).join('\n');
+  const at = line * 3;
+  return { text, anchor: at, head: at, way: 'none', top: above * LINE };
+}
 /** Writes what `look` has found with its signs. */
 function write({ text, from, to, way }) {
   const [start, end] = [text.slice(0, from), text.slice(to)];
@@ -151,12 +168,13 @@ function write({ text, from, to, way }) {
 }
 
 /** What there is in Chrome after a scene, in an element of this kind. */
-async function play(context, { text, steps }, kind) {
+async function play(context, { text, steps }, kind, isScrolled) {
   const page = await context.newPage();
   const devtools = await context.newCDPSession(page);
   // Fields of a page share what can be undone.
   await page.goto('http://localhost/');
-  const width = await page.evaluate(show, { ...read(text), kind });
+  const start = isScrolled ? readLines(text) : read(text);
+  const width = await page.evaluate(show, { ...start, kind });
   let time = Date.now() / 1000;
   const mouse = (type, at, button, clickCount, modifiers) =>
     devtools.send('Input.dispatchMouseEvent', {
@@ -204,7 +222,8 @@ async function play(context, { text, steps }, kind) {
   }
   const seen = await page.evaluate(look);
   await page.close();
-  return write(seen);
+  // Letters are less high than their line, and only their edges come to those of what is seen.
+  return isScrolled ? `${Math.round((seen.top / LINE) * 2) / 2}` : write(seen);
 }
 
 // A page with a menu of the browser never goes away, and somebody at this computer could see it.
@@ -215,13 +234,14 @@ const wanted = Object.entries(GROUPS).filter(
 const TASKS = wanted.flatMap(([name, scenes]) => {
   assert.ok(scenes.length, `no scenes in ${name}`);
   return scenes.flatMap((scene) => {
-    const isLine = !scene.text.includes('\n');
+    const isScrolled = name === SCROLLED;
+    const isLine = !isScrolled && !scene.text.includes('\n');
     const fields = ['textarea', ...(isLine ? ['input'] : [])];
     const kinds = [
       ...(ONLY_DOCUMENTS.includes(name) ? [] : fields),
       ...(ONLY_FIELDS.includes(name) ? [] : ['div']),
     ];
-    return kinds.map((kind) => ({ name, scene, kind }));
+    return kinds.map((kind) => ({ name, scene, kind, isScrolled }));
   });
 });
 const AT_ONCE = 8;
@@ -239,8 +259,8 @@ test('scenes in Chrome', async (t) => {
       route.fulfill({ contentType: 'text/html', body: PAGE })
     );
     for (let task; (task = left.shift()); ) {
-      const { name, scene, kind } = task;
-      const is = await play(context, scene, kind);
+      const { name, scene, kind, isScrolled } = task;
+      const is = await play(context, scene, kind, isScrolled);
       if (is === scene.seen) continue;
       const [was, got, not] = [scene.text, is, scene.seen].map((text) =>
         JSON.stringify(text)

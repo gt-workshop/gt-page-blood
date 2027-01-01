@@ -142,13 +142,53 @@ test "somebody who comes to the document with a key sees where they are" {
 }
 /// Presses a key as on a Mac, and takes over what comes of it.
 priv fn Trial.type_key(mut t: Trial, key: str, held: view.Held) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Fs, ui.WindowHost } {
-    t.raw.desk.state.view.hands.system = .Mac
-    let k = doc.KeyPress { key: key.clone(), shift: held.shift, meta: held.meta }
+    t.type_on(.Mac, key, held)
+}
+priv fn Trial.type_on(mut t: Trial, system: typing.System, key: str, held: view.Held) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Fs, ui.WindowHost } {
+    t.raw.desk.state.view.hands.system = system
+    let k = doc.KeyPress { key: key.clone(), shift: held.shift, ctrl: held.ctrl, alt: held.alt, meta: held.meta }
     let .Edit(tr) = t.raw.desk.state.view.press(mut t.raw.desk.state.pool, mut t.raw.screen, k) else { return }
     t.raw.desk.state.shown.selection = tr.selection(t.raw.desk.state.pool)
     if tr.scroll_into_view { t.raw.desk.state.shown.scrolls += 1 }
     t.raw.desk.draw_again()
     t.step(0)
+}
+/// A page that is 20 lines high, as in `typing.scenes`.
+priv const LINES: str = ".room { height: 300px; overflow: auto } .ProseMirror p { margin: 0; line-height: 15px; font-size: 10px }"
+/// Presses the keys of a scene, and gives how much of the document is above what can be seen then.
+priv fn Trial.play(mut t: Trial, s: typing.scenes.Scene, system: typing.System) -> f64 needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Fs, ui.WindowHost } {
+    let start = typing.scenes.Scrolled.read(s.text)
+    // Two digits and the ends of a paragraph, where the text has a line feed.
+    let pos = start.head / 3 * 4 + 1
+    t.choose(.Text { anchor: pos, head: pos })
+    let room = t.raw.screen.around(t.raw.screen.named("document"))
+    // Something else is above the document on this page.
+    let before = t.raw.desk.state.view.y + t.raw.screen.scrolled(room).y
+    t.raw.screen.set_scroll(room, .{ y: start.above * 15.0 + before })
+    t.step(0)
+    for step in s.list_steps(system) { if step is .Key { key, held } { t.type_on(system, key, held) } }
+    -t.raw.desk.state.view.y
+}
+test "a cursor that a key has moved out of sight comes to the middle on a Mac, and to the nearest edge elsewhere" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        let .Some(t) = open_around(LINES, typing.scenes.Scrolled.read("0/0").text.replace("\n", "|")) else {
+            return std.test.skip("There are no windows here")
+        }
+        t.step(0)
+        // How far a page goes is up to how high the window is.
+        typing.scenes.check([s.clone() for s in typing.scenes.reveals() if !s.steps.contains("Page")]) { s, system =>
+            typing.scenes.above_in_halves(t.play(s, system) / 15.0)
+        }
+        for s in typing.scenes.reveals() {
+            if s.steps != "Page>" && s.steps != "Page<" { continue }
+            for system in [typing.System.Mac, .Windows, .Linux] {
+                let _ = t.play(s, system)
+                let at = t.letters_at(t.raw.desk.state.shown.selection.head())
+                let far = if system is .Mac { at.y + at.h / 2.0 - 150.0 } else { at.y }
+                assert far.abs() <= 1.0
+            }
+        }
+    }
 }
 test "the cursor goes behind a picture at the end and the window to it, before ProseMirror selects the text above" {
     provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
@@ -335,7 +375,7 @@ test "the margin below the last block is seen too when somebody goes there from 
 /// How far something goes up that is in a room from 100 to 300, for each goal.
 priv fn ways(y: f64, h: f64) -> Vec<f64> {
     let room = paint.rect(0.0, 100.0, 50.0, 200.0)
-    [way_to(paint.rect(0.0, y, 9.0, h), room, goal) for goal in [Goal.Near(5.0), .Needed, .Passage, .Middle, .Top]]
+    [way_to(paint.rect(0.0, y, 9.0, h), room, goal) for goal in [Goal.Near(5.0), .Browser(.Center), .Passage, .Middle, .Top]]
 }
 test "how far something goes up" {
     assert ways(150.0, 20.0) == [0.0, 0.0, 0.0, -40.0, 50.0]
