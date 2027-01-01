@@ -1,0 +1,64 @@
+/// Two fingers on a touchpad that let go while they move. What they scroll slides on, along the same curve as from a finger on
+/// the glass, and one swing after another gets faster in the same way.
+///
+/// A Mac and Windows do this for every program. Under Wayland the desktop only says that the fingers have left, and Chromium does
+/// the rest (`ui/ozone/platform/wayland/host/wayland_event_source.cc`). The speed is the slope of the closest line through the
+/// places of the last three steps. None of them counts that began more than 200 ms before the fingers left.
+namespace fingers
+
+priv const MOST_STEPS: u64 = 3
+priv const LATELY: f64 = 200.0
+
+/// The last steps, and when the last one was.
+struct Pad { steps: Vec<Turn> = [], last: f64 = 0.0 }
+/// A step, and how many milliseconds after the one before it that was.
+@derive(Copy)
+struct Turn { by: Way, ms: f64 }
+
+/// The fingers come down. What slid until now stays where it is.
+pub fn Hand.begin_on_pad(mut h: Hand, at: f64) -> Vec<Gesture> {
+    let out: Vec<Gesture> = []
+    let _ = h.stop_with_finger(at, mut out)
+    h.scrolling.boost.note_begin(at)
+    move out
+}
+/// They have scrolled by so much.
+pub fn Hand.step_on_pad(mut h: Hand, right: f64, down: f64, at: f64) {
+    let by = Way { x: right, y: down }
+    if h.pad.steps.len() == MOST_STEPS { h.pad.steps.drop_front(1) }
+    h.pad.steps.push(Turn { by, ms: at - h.pad.last })
+    h.pad.last = at
+    h.scrolling.boost.note_step(by, at)
+}
+/// They leave. Says whether what they have scrolled slides on, which [[Hand.step]] does.
+pub fn Hand.leave_pad(mut h: Hand, at: f64) -> bool {
+    let own = h.pad.speed(at)
+    h.pad.steps.clear()
+    if own.is_none() || h.is_there() { return false }
+    h.ways = .{}
+    h.scrolling.is_hidden = false
+    h.scrolling.fling = .Some(Fling.new(h.scrolling.boost.take(own, at), own, h.pad.last, h.glass))
+    true
+}
+
+/// How fast they were, in points in a second. It looks back from the last step, which is at 0 in time and place.
+priv fn Pad.speed(p: Pad, left: f64) -> Way {
+    let since = left - p.last
+    let (time, count, times, squares): (f64, f64, f64, f64) = (0.0, 1.0, 0.0, 0.0)
+    let (place, places, products) = (Way {}, Way {}, Way {})
+    for i in 0..p.steps.len() {
+        let turn = p.steps[p.steps.len() - 1 - i]
+        since += turn.ms
+        if since > LATELY { break }
+        time += turn.ms / 1000.0
+        place = place.and(turn.by)
+        count += 1.0
+        times += time
+        squares += time * time
+        places = places.and(place)
+        products = products.and(Way { x: place.x * time, y: place.y * time })
+    }
+    let room = count * squares - times * times
+    if room <= 0.0 { return .{} }
+    Way { x: (count * products.x - times * places.x) / room, y: (count * products.y - times * places.y) / room }
+}
