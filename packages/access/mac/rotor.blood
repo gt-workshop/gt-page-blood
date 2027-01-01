@@ -1,0 +1,178 @@
+/// Finds things for VoiceOver: what comes next, and what its rotor goes through, such as all headings or all links.
+namespace access.mac
+
+/// What is looked for.
+priv struct Search {
+    /// Where it begins. What is found comes after that, or before.
+    start: Item
+    is_back: bool = false
+    /// Whether only the things right inside count, and only those in sight.
+    only_children: bool = false
+    only_seen: bool = false
+    /// How many there can be, or all of them.
+    most: Option<u64> = .None
+    /// Something that is in the name or the value, in small letters.
+    text: str = ""
+    /// What is wanted. Anything when there's nothing in here.
+    kinds: Vec<str> = []
+}
+
+/// What people can look for. Chrome knows some other names, but leaves those out.
+priv const KINDS: [str; 32] = [
+    "AXAnyTypeSearchKey", "AXBlockquoteSameLevelSearchKey", "AXBlockquoteSearchKey", "AXBoldFontSearchKey", "AXButtonSearchKey"
+    "AXCheckBoxSearchKey", "AXControlSearchKey", "AXDifferentTypeSearchKey", "AXFrameSearchKey", "AXGraphicSearchKey"
+    "AXHeadingLevel1SearchKey", "AXHeadingLevel2SearchKey", "AXHeadingLevel3SearchKey", "AXHeadingLevel4SearchKey"
+    "AXHeadingLevel5SearchKey", "AXHeadingLevel6SearchKey", "AXHeadingSameLevelSearchKey", "AXHeadingSearchKey"
+    "AXItalicFontSearchKey", "AXLandmarkSearchKey", "AXLinkSearchKey", "AXListSearchKey", "AXLiveRegionSearchKey"
+    "AXOutlineSearchKey", "AXRadioGroupSearchKey", "AXSameTypeSearchKey", "AXStaticTextSearchKey", "AXTableSameLevelSearchKey"
+    "AXTableSearchKey", "AXTextFieldSearchKey", "AXUnderlineSearchKey", "AXUnvisitedLinkSearchKey"
+]
+
+/// What is found in something, in order. `words` has what is looked for, as JSON with the names of the system.
+fn Window.search(w: Window, scope: Item, words: str) -> Vec<Item> {
+    let out: Vec<Item> = []
+    let asked = json.parse(words) catch { json.Bad { .. } => return out }
+    let s = w.search_from(scope, asked)
+    if s.only_children { w.search_children(scope, s, mut out) } else { w.search_all(scope, s, mut out) }
+    out
+}
+
+priv fn Window.search_from(w: Window, scope: Item, asked: json.Value) -> Search {
+    let out = Search { start: scope }
+    if asked.get("AXStartElement") is .Some(value) && value.as_f64() is .Some(number) {
+        let start = item_of(number.to_u64())
+        // It has to be beside or inside of the one that is asked.
+        if w.has(start) && (if w.around(scope) is .Some(up) { start != up && w.is_inside(start, up) } else { true }) { out.start = start }
+    }
+    if asked.get("AXDirection") is .Some(way) { out.is_back = way.as_str() is .Some("AXDirectionPrevious") }
+    if asked.get("AXImmediateDescendantsOnly") is .Some(value) { out.only_children = is_on(value) }
+    if asked.get("AXVisibleOnly") is .Some(value) { out.only_seen = is_on(value) }
+    if asked.get("AXResultsLimit") is .Some(value) && value.as_f64() is .Some(most) && most > 0.0 { out.most = .Some(most.to_u64()) }
+    if asked.get("AXSearchText") is .Some(value) && value.as_str() is .Some(text) { out.text = text.lower() }
+    if asked.get("AXSearchKey") is .Some(value) {
+        if value.as_str() is .Some(kind) { out.look_for(kind) }
+        for one in value.items() { if one.as_str() is .Some(kind) { out.look_for(kind) } }
+    }
+    out
+}
+priv fn Search.look_for(mut s: Search, kind: str) { if KINDS.any({ one => one == kind }) { s.kinds.push(kind.clone()) } }
+priv fn is_on(v: json.Value) -> bool { v.as_bool() ?? (v.as_f64() ?? 0.0) != 0.0 }
+
+priv fn Window.is_inside(w: Window, item: Item, outer: Item) -> bool {
+    let up = item
+    while up != outer { up = w.around(up) ?? return false }
+    true
+}
+
+priv fn Window.search_children(w: Window, scope: Item, s: Search, mut out: Vec<Item>) {
+    let all = w.children(scope)
+    // The child that the search starts at or in. Without one it starts before the first or behind the last one.
+    let start = s.start
+    while w.around(start) is .Some(up) && up != scope { start = up }
+    let from = all.find_index({ one => one == start })
+    let count = all.len()
+    for i in 0..count {
+        let at = if s.is_back { count - 1 - i } else { i }
+        if from is .Some(begun) && (if s.is_back { at >= begun } else { at <= begun }) { continue }
+        if out.len() == (s.most ?? count) { return }
+        if w.is_wanted(all[at], s) { out.push(all[at]) }
+    }
+}
+
+/// Goes through everything in a thing. It doesn't stop where the thing begins or ends if it started outside of it.
+priv fn Window.search_all(w: Window, scope: Item, s: Search, mut out: Vec<Item>) {
+    let end = if s.is_back { w.item_before(scope) } else { w.item_behind(scope) }
+    let at: Option<Item> = .Some(s.start)
+    if s.start != scope || s.most is .Some(1) { at = if s.is_back { w.item_before(s.start) } else { w.item_after(s.start) } }
+    while at is .Some(one) && at != end && (if s.most is .Some(most) { out.len() < most } else { true }) {
+        if w.is_wanted(one, s) { out.push(one) }
+        at = if s.is_back { w.item_before(one) } else { w.item_after(one) }
+    }
+}
+/// The next item, which can be inside of this one.
+priv fn Window.item_after(w: Window, item: Item) -> Option<Item> {
+    let inside = w.children(item)
+    if inside.is_empty() { w.item_behind(item) } else { .Some(inside[0]) }
+}
+/// The next item that isn't inside of this one.
+priv fn Window.item_behind(w: Window, item: Item) -> Option<Item> {
+    let at = item
+    loop {
+        let up = w.around(at)?
+        let beside = w.children(up)
+        let place = beside.find_index({ one => one == at }) ?? return .None
+        if place + 1 < beside.len() { return .Some(beside[place + 1]) }
+        at = up
+    }
+}
+/// The item before this one: the last one in what is beside it, or the one around it.
+priv fn Window.item_before(w: Window, item: Item) -> Option<Item> {
+    let up = w.around(item)?
+    let beside = w.children(up)
+    let place = beside.find_index({ one => one == item }) ?? 0
+    if place == 0 { return .Some(up) }
+    let at = beside[place - 1]
+    loop {
+        let inside = w.children(at)
+        if inside.is_empty() { return .Some(at) }
+        at = inside[inside.len() - 1]
+    }
+}
+
+priv fn Window.is_wanted(w: Window, item: Item, s: Search) -> bool {
+    if !s.kinds.is_empty() && !s.kinds.any({ kind => w.is_kind(item, kind, s.start) }) { return false }
+    let .Thing(at) = item else { return s.text.is_empty() }
+    if s.only_seen && !w.register.is_in_sight(at) { return false }
+    if s.text.is_empty() { return true }
+    let t = w.thing(at)
+    t.name.lower().contains(s.text) || t.description.lower().contains(s.text) || t.value.lower().contains(s.text)
+}
+
+/// Whether something is what people look for with one of [[KINDS]]. Two of these compare it with where they are.
+priv fn Window.is_kind(w: Window, item: Item, kind: str, start: Item) -> bool {
+    match kind {
+        "AXAnyTypeSearchKey" => return true
+        "AXSameTypeSearchKey" => return w.is_same_kind(item, start)
+        "AXDifferentTypeSearchKey" => return !w.is_same_kind(item, start)
+        _ => ()
+    }
+    let .Thing(at) = item else { return false }
+    let t = w.thing(at)
+    let letters = w.register.entry(at).letters
+    match kind {
+        "AXBlockquoteSearchKey" | "AXBlockquoteSameLevelSearchKey" => t.role is .Blockquote
+        "AXButtonSearchKey" => t.role is .Button | .PopUpButton | .Switch | .ToggleButton
+        "AXCheckBoxSearchKey" => t.role is .Checkbox | .MenuItemCheckbox
+        "AXControlSearchKey" => w.is_control(at) || t.state.can_focus && !(t.role is .Link | .Frame)
+        "AXGraphicSearchKey" => t.role is .Image | .Canvas | .Video
+        "AXHeadingSearchKey" => t.role is .Heading
+        "AXHeadingSameLevelSearchKey" => t.role is .Heading && start is .Thing(one) && w.is(one, .Heading) && w.thing(one).level == t.level
+        "AXLandmarkSearchKey" => is_landmark(t.role)
+        "AXLinkSearchKey" | "AXUnvisitedLinkSearchKey" => t.role is .Link
+        "AXListSearchKey" => t.role is .List | .Descriptions | .ListBox
+        "AXLiveRegionSearchKey" => !(t.state.live is .Silent)
+        "AXRadioGroupSearchKey" => t.role is .RadioGroup
+        "AXStaticTextSearchKey" => t.role is .Text
+        "AXTableSearchKey" | "AXTableSameLevelSearchKey" => t.role is .Table | .Grid
+        // Chrome has trees under this name, but finds fields.
+        "AXTextFieldSearchKey" | "AXOutlineSearchKey" => t.role.is_text_field()
+        "AXBoldFontSearchKey" => letters is .Some(l) && l.is_bold
+        "AXItalicFontSearchKey" => letters is .Some(l) && l.is_italic
+        "AXUnderlineSearchKey" => letters is .Some(l) && l.is_underlined
+        _ => t.role is .Heading && kind == "AXHeadingLevel${t.level}SearchKey"
+    }
+}
+priv fn Window.is_same_kind(w: Window, a: Item, b: Item) -> bool {
+    match (a, b) {
+        (.Thing(one), .Thing(other)) => w.thing(one).role == w.thing(other).role
+        (.Page, .Page) | (.Column { .. }, .Column { .. }) | (.Headings { .. }, .Headings { .. }) => true
+        _ => false
+    }
+}
+/// Whether it is a part of a page that people jump to.
+priv fn is_landmark(role: access.Role) -> bool {
+    match role {
+        .Article | .Banner | .Complementary | .ContentInfo | .Form | .Main | .Navigation | .Region | .Search | .Section => true
+        _ => false
+    }
+}
