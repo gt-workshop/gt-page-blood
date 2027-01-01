@@ -1,58 +1,25 @@
-/// Lets the page follow the edge of its window while somebody drags it. The system holds the program up until the button is
-/// released, and only calls a function meanwhile. So the window lies in a box while it waits, where that function finds it.
+/// Lets the page follow the edge of its window while somebody pulls at it. The system holds the program up until they let go.
+/// Meanwhile it only tells of the window's size, and when it is time for the next picture.
 namespace page.native
 
-/// What that takes: the function, and the app's fonts, because everything has to be measured with the same ones.
-@derive(Copy)
-pub struct Followed { priv call: std.ffi.CFn<ui.LiveEventCAbi>, priv fonts: lines.native.Shelf }
-/// `fonts` are those with which the app provides `lines.Measure`.
-pub fn followed(fonts: lines.native.Shelf) -> Followed needs { Called } { Followed { call: Called.resized(), fonts } }
-
-/// The function, for the system. An app provides this as it is.
-pub extern service Called {
-    @c_symbol("gt_page_resized")
-    fn resized() -> std.ffi.CFn<ui.LiveEventCAbi>
+/// The system's events, for a program that hears of those two at once. An app provides this as it is.
+pub extern service Live {
+    /// Waits for what happens in a window, as `ui.WindowHost.poll` does. `on_live` hears of what can't wait until this returns,
+    /// and says with 1 that it has seen to it.
+    fn poll(
+        window: u64, wait_ms: u64, mut events: [ui.engine.HostEvent], on_live: |u64, ui.engine.HostEvent, std.ffi.Ctx| -> u64, around: std.ffi.Ctx
+    ) -> u64 = "blood_ui_poll_live"
 }
-
-/// A window that waits.
-priv struct Waiting { window: Window, since: Since }
-/// When that began, by the app's clock and by that of the system's windows.
-@derive(Copy)
-priv struct Since { now: u64, wall: std.time.Timestamp, by_windows: u64, stands_still: bool }
 
 /// Waits until something happens, but not longer than so many milliseconds.
-fn Window.wait(mut w: Window, ms: u64) -> Vec<ui.engine.HostEvent> needs { std.sys.Clock, ui.WindowHost } {
-    let .Some(f) = w.opening.followed else { return w.program.screen.wait(ms) }
-    let number = w.number()
-    let since = Since {
-        now: std.sys.Clock.now(), wall: std.sys.Clock.wall(), by_windows: ui.WindowHost.now_ns(), stands_still: w.opening.is_hidden
+fn Window.wait(mut w: Window, ms: u64) -> Vec<ui.engine.HostEvent>
+    needs { Live, access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    let own = w.number()
+    view.native.heard { mut room =>
+        Live.poll(own, ms, mut room, |window: u64, e: ui.engine.HostEvent, _around: std.ffi.Ctx| -> u64 {
+            if window != own { return 0 }
+            let _ = w.go_on([e])
+            1
+        }, std.ffi.Ctx.null())
     }
-    let box = std.hot.box_new(Waiting { window: move w, since })
-    let events = view.native.heard { mut room => ui.poll_live(number, ms, mut room, f.call, box) }
-    let Waiting { window, .. } = std.hot.box_into_inner<Waiting>(box)
-    w = move window
-    events
 }
-
-/// The window has another size now, or it is time for the next picture, and somebody still holds its edge.
-@c_fn("gt_page_resized")
-pub fn resized(_number: u64, e: ui.engine.HostEvent, box: u64) -> u64 {
-    let (followed, since) = std.hot.with_box<Waiting, (Option<Followed>, Since)>(box) { w => (w.window.opening.followed, w.since) }
-    let .Some(f) = followed else { return 0 }
-    // Nobody copies or pastes anything meanwhile.
-    provide {
-        access.native.System, host.Clipboard.Brief, lines.native.CoreText, lines.native.Fonts(.Shelf(f.fonts)), Meanwhile(since)
-        std.sys.Clock.Live, std.sys.SystemFs, ui.WindowHost
-    } {
-        std.hot.with_box_mut<Waiting, ()>(box) { mut w => let _ = w.window.take_in([e]) }
-    }
-    1
-}
-/// The time goes on where the app's was. In a window that nobody sees it stands still, because whoever plays with it moves it.
-priv layer Meanwhile(since: Since): std.sys.Clock needs { std.sys.Clock, ui.WindowHost } {
-    fn now() -> u64 { since.now + since.passed() }
-    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: since.wall.ns + since.passed().to_i64() } }
-    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { std.sys.Clock.zone_offset(t)? }
-    fn sleep(_d: std.time.Duration) { }
-}
-priv fn Since.passed(s: Since) -> u64 needs { ui.WindowHost } { if s.stands_still { 0 } else { ui.WindowHost.now_ns() - s.by_windows } }
