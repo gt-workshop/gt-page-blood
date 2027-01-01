@@ -11,13 +11,85 @@ pub enum Side { Before, After }
 @derive(Copy, Eq, Show)
 pub struct Rect { pub left: f64, pub top: f64, pub width: f64, pub height: f64 }
 
-/// Where the cursor stands at a spot. It has no width, and is as high as the letters beside it.
+/// A spot in its line: the piece that it is beside or in, and how far it is from the left edge of that.
+@derive(Copy)
+priv struct Seat { line: u64, piece: u64, x: f64 }
+
+/// The cursor at a spot as Chrome paints it: a bar that is one pixel wide, on whole pixels of the screen.
 pub fn Layout.cursor(l: Layout, spot: Spot) -> Rect {
-    let line = l.lines[l.line_of(spot)]
-    let n = l.piece_at(line, spot)
-    if n == line.piece_count.to_u64() { return l.letters_at(line, 0, 0.0, line.left, 0.0) }
-    let p = l.pieces[line.first_piece.to_u64() + n]
-    l.letters_at(line, p.span, p.drop, l.x_in(p, spot.at), 0.0)
+    let scale = l.content.rules.scale
+    let .Some(s) = l.seat(spot) else {
+        let line = l.lines[l.line_of(spot)]
+        let r = l.letters_at(line, 0, 0.0)
+        return Rect { left: l.cursor_left(line, line.left), width: 1.0, ..r }
+    }
+    let line = l.lines[s.line]
+    let p = l.pieces[s.piece]
+    if p.kind is .Box {
+        let left = if s.x == 0.0 { p.left } else { p.left + p.width - 1.0 }
+        return Rect { left: l.cursor_left(line, left), top: line.top, width: 1.0, height: line.height }
+    }
+    let left = p.left + std.f64.round(s.x) / 64.0 / scale - 0.5
+    Rect { left: l.cursor_left(line, left), width: 1.0, ..l.letters_at(line, p.span, p.drop) }
+}
+/// Keeps the cursor inside of the paragraph, and puts it on whole pixels of the screen.
+priv fn Layout.cursor_left(l: Layout, line: Line, left: f64) -> f64 {
+    let rules = l.content.rules
+    let is_right = match rules.align { .Right => true, .Start => rules.is_right_to_left, .End => !rules.is_right_to_left, _ => false }
+    let end = line.left + line.width
+    let least = if is_right { std.num.min(0.0, line.left) } else { line.left }
+    let most = (if is_right { end } else { std.num.max(l.width, end) }) - 1.0
+    let scale = rules.scale
+    let (from, to) = (std.f64.ceil(least * scale), std.f64.floor(most * scale))
+    (if from >= to { to } else { std.f64.round(std.num.min(std.num.max(left * scale, from), to)) }) / scale
+}
+
+/// How far from the left edge of the paragraph a spot is seen.
+pub fn Layout.x_of(l: Layout, spot: Spot) -> f64 {
+    let .Some(s) = l.seat(spot) else { return l.lines[l.line_of(spot)].left }
+    l.pieces[s.piece].left + s.x / 64.0 / l.content.rules.scale
+}
+
+/// Finds where a spot is seen, or nothing in a line without text.
+priv fn Layout.seat(l: Layout, spot: Spot) -> Option<Seat> {
+    let line = l.line_of(spot)
+    let first = l.lines[line].first_piece.to_u64()
+    let pieces = l.pieces_of(l.lines[line])
+    let .Some(n) = l.piece_at(pieces, spot) else { return .None }
+    let p = pieces[n]
+    let c = l.content
+    let at = c.shown(spot.at)
+    let (from, to) = (c.shown(p.from), c.shown(p.to))
+    if at > from && at < to { return .Some(Seat { line, piece: first + n, x: l.x_in(p, spot.at, true) }) }
+    let edge = edge_for_cursor(pieces, c.rules.level(), Beside { piece: n, is_left: (at <= from) != p.is_right_to_left() })
+    let seen = pieces[edge.piece]
+    let is_start = edge.is_left != seen.is_right_to_left()
+    let x = if edge.is_left { 0.0 } else if seen.kind is .Box { whole(seen.width, c.rules.scale).to_f64() } else {
+        l.x_in(seen, if is_start { seen.from } else { seen.to }, true)
+    }
+    .Some(Seat { line, piece: first + edge.piece, x })
+}
+/// The number of the piece that a spot is in or beside. Where nothing starts or ends, it is the one that ends last before
+/// the spot.
+priv fn Layout.piece_at(l: Layout, pieces: [Piece], spot: Spot) -> Option<u64> {
+    let c = l.content
+    let at = c.shown(spot.at)
+    let found: Option<u64> = .None
+    for n in 0..pieces.len() {
+        let p = pieces[n]
+        if p.kind is .Hyphen | .Dots { continue }
+        let (from, to) = (c.shown(p.from), c.shown(p.to))
+        let is_in = if spot.side is .After { from <= at && at < to } else { from < at && at <= to }
+        if is_in { return .Some(n) }
+        let is_closer = match found { .Some(k) => is_nearer(pieces[k], p, spot.at), .None => true }
+        if is_closer { found = .Some(n) }
+    }
+    found
+}
+/// Whether a spot that is in neither of two pieces belongs to `p` rather than to `other`: to the last one before it, or to
+/// the first one after it if there is none before.
+priv fn is_nearer(other: Piece, p: Piece, at: u64) -> bool {
+    if p.to <= at { other.to > at || other.to < p.to } else { other.to > at && p.from < other.from }
 }
 
 /// The number of the line that a spot is in.
@@ -38,74 +110,9 @@ pub fn Layout.ends_hard(l: Layout, line: u64) -> bool {
     to > 0 && chars.before(l.content.text, to) == '\n'
 }
 
-/// The place that is closest to a point, as a click finds it.
-pub fn Layout.spot_at(l: Layout, x: f64, y: f64) -> Spot {
-    let n: u64 = 0
-    while n + 1 < l.lines.len() && y >= l.lines[n].top + l.lines[n].height { n += 1 }
-    l.spot_in_line(n, x)
-}
-/// The place in a line that is closest to `x`.
-pub fn Layout.spot_in_line(l: Layout, n: u64, x: f64) -> Spot {
-    let line = l.lines[n]
-    let found = Spot { at: line.from }
-    for p in l.pieces_of(line) {
-        if p.kind is .Hyphen | .Dots { continue }
-        found = Spot { at: p.to, side: .Before }
-        if x < p.left + p.width {
-            found = l.spot_in(p, x)
-            break
-        }
-    }
-    found
-}
-
-/// The place in a piece that is closest to `x`.
-priv fn Layout.spot_in(l: Layout, p: Piece, x: f64) -> Spot {
-    if x <= p.left { return Spot { at: p.from } }
-    if p.kind is .Box { return if x < p.left + p.width / 2.0 { Spot { at: p.from } } else { Spot { at: p.to, side: .Before } } }
-    let c = l.content
-    let at = c.shown(p.from)
-    let to = c.shown(p.to)
-    let left = p.left
-    while at < to {
-        let next = std.num.min(letter_after(c.text, at + chars.width(chars.at(c.text, at))), to)
-        let right = l.x_in(p, c.written(next, true))
-        if x < right {
-            if x - left <= (right - left) / 2.0 { return Spot { at: c.written(at, false) } }
-            return Spot { at: c.written(next, true), side: .Before }
-        }
-        at = next
-        left = right
-    }
-    Spot { at: p.to, side: .Before }
-}
-
-/// The place of a piece in its line that a spot is in or beside, or how many pieces the line has if it has none there.
-/// A spot among spaces that aren't shown is at the end of what is before them.
-priv fn Layout.piece_at(l: Layout, line: Line, spot: Spot) -> u64 {
-    let pieces = l.pieces_of(line)
-    let found = pieces.len()
-    for n in 0..pieces.len() {
-        let p = pieces[n]
-        if p.kind is .Hyphen | .Dots || spot.at < p.from { continue }
-        if spot.side is .Before && spot.at == p.from && found < pieces.len() { continue }
-        found = n
-        if spot.at < p.to || spot.at == p.to && spot.side is .Before { break }
-    }
-    found
-}
-
-/// Where a place in a piece is.
-fn Layout.x_in(l: Layout, p: Piece, at: u64) -> f64 {
-    if at <= p.from { return p.left }
-    if at >= p.to { return p.left + p.width }
-    let c = l.content
-    p.left + px(up(c.width_of(c.shown(p.from), c.shown(at))), c.rules.scale)
-}
-
-/// The rectangle from one `x` to another that is as high as the letters of a span.
-fn Layout.letters_at(l: Layout, line: Line, span: u32, drop: f64, left: f64, width: f64) -> Rect {
+/// The rectangle that is as high as the letters of a span, without a width.
+fn Layout.letters_at(l: Layout, line: Line, span: u32, drop: f64) -> Rect {
     let m = l.content.metrics[span.to_u64()]
     let scale = l.content.rules.scale
-    Rect { left, top: line.baseline + drop - m.ascent / scale, width, height: (m.ascent + m.descent) / scale }
+    Rect { left: 0.0, top: line.baseline + drop - m.ascent / scale, width: 0.0, height: (m.ascent + m.descent) / scale }
 }
