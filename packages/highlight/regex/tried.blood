@@ -1,0 +1,59 @@
+/// Remembers which choices a search has tried, once it takes long.
+///
+/// A choice is an address in a program and a place in the text. What comes of it depends on nothing else, so one that
+/// didn't lead to a match never will. Without this some patterns take forever: `(?:a+;?)+b` fails only after it has split
+/// a row of `a` in every possible way.
+///
+/// Some parts of a program know more than where they are: a group that can't be tried in another way, a test of what is
+/// around, and a loop that counts its turns. Their choices aren't remembered. All of a program is such a part if it looks at
+/// what its groups matched, or if a group calls another one. [[Pattern.compile]] writes down where these parts are.
+namespace highlight.regex
+
+/// So many steps back a search takes before it starts to remember them.
+priv const EAGER: u32 = 4000
+/// And so many in all before it gives up. Oniguruma stops at ten million for each place.
+priv const PATIENCE: u32 = 2_000_000
+
+/// Makes room for the choices of a new search. The table has pairs of an address and a place, and after them how many.
+priv fn forget_tried(mut tried: Vec<u32>) -> () {
+    tried.clear()
+    for _ in 0..2 * 1024 + 1 { tried.push(0) }
+}
+
+/// Whether the program at `start` was at this choice before. If not, it is now.
+priv fn was_tried(code: [u32], mut tried: Vec<u32>, start: u64, pc: u64, pos: u64) -> bool {
+    let list = code[start - 1].to_u64()
+    for i in 0..code[list].to_u64() {
+        if pc > code[list + 1 + 2 * i].to_u64() && pc < code[list + 2 + 2 * i].to_u64() { return false }
+    }
+    let at = slot(tried, pc.to_u32(), pos.to_u32())
+    if tried[at] != 0 { return true }
+    tried[at] = pc.to_u32()
+    tried[at + 1] = pos.to_u32()
+    let last = tried.len() - 1
+    tried[last] += 1
+    if 4 * tried[last].to_u64() > last { spread(mut tried) }
+    false
+}
+
+/// Where the table has a choice, or has room for it.
+priv fn slot(tried: [u32], pc: u32, pos: u32) -> u64 {
+    let size = tried.len() / 2
+    let at = ((pc & 0xffff) * 0x3d1 + (pos & 0xffff) * 31).to_u64() & size - 1
+    while tried[2 * at] != 0 && (tried[2 * at] != pc || tried[2 * at + 1] != pos) { at = at + 1 & size - 1 }
+    2 * at
+}
+
+/// Makes the table four times as large.
+priv fn spread(mut tried: Vec<u32>) -> () {
+    let old = std.mem.take(mut tried)
+    tried = Vec.filled(4 * (old.len() - 1) + 1, 0)
+    for i in 0..old.len() / 2 {
+        if old[2 * i] == 0 { continue }
+        let at = slot(tried, old[2 * i], old[2 * i + 1])
+        tried[at] = old[2 * i]
+        tried[at + 1] = old[2 * i + 1]
+    }
+    let last = tried.len() - 1
+    tried[last] = old[old.len() - 1]
+}

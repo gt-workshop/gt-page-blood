@@ -4,7 +4,7 @@
 #   tools/bloodjs/bloodjs build ENTRY --emit js --fast -o DIR
 #
 # `--path` prints where the built compiler is, and `--test` runs the compiler's own tests.
-# BLOODJS_CACHE moves the builds, which take about 240 MB each.
+# BLOODJS_CACHE moves the builds, which take about 240 MB each. Those that nobody used for a day go when one is made.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -15,22 +15,35 @@ cache=${BLOODJS_CACHE:-$HOME/.cache/gt-page/bloodjs}
 # Where the Blood installer puts it, for shells that don't have it on their path.
 PATH=$PATH:$HOME/.blood/bin
 
-# The compiler is the same as long as its sources and the commit they sit on are.
-inputs() { cd "$here" && { echo "$commit"; cat upstream.patch js/*.blood driver/*.blood; } }
+# The compiler is the same as long as its sources and the commit they sit on are. Its tests are no part of it.
+sources() { for file in js/*.blood driver/*.blood; do case $file in *_tests.blood) ;; *) echo "$file" ;; esac; done; }
+inputs() { cd "$here" && { echo "$commit"; cat upstream.patch $(sources); } }
 key=$(inputs | shasum -a 256 | cut -c1-16)
 built=$cache/$key
 
-# Of its own, so that two builds at once don't meet.
-source=$cache/source-$key-$$
+# What this run lays out is its own.
+source=$cache/source-$$
+# Who changes the cache holds this link, which names the process. One that is gone holds nothing.
+lock=$cache/lock
+take_lock() {
+  mkdir -p "$cache"
+  until ln -s $$ "$lock" 2>/dev/null; do
+    owner=$(readlink "$lock" || true)
+    if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null || [ -n "$(find "$lock" -mmin +20 2>/dev/null)" ]; then rm -f "$lock"; else sleep 1; fi
+  done
+  trap 'rm -rf "$source" "$source.git" "$lock"' EXIT
+}
+drop_lock() { rm -f "$lock"; trap 'rm -rf "$source"' EXIT; }
 
-# The pinned Blood checkout with our backend laid over it.
+# The pinned Blood checkout with our backend laid over it. Blood itself is fetched once.
 lay_out() {
   command -v blood >/dev/null || { echo "bloodjs: install Blood first: https://blood-lang.org" >&2; exit 1; }
-  rm -rf "$source"
-  mkdir -p "$source"
-  git -C "$source" init -q
-  git -C "$source" fetch -q --depth 1 "$upstream" "$commit"
-  git -C "$source" checkout -q FETCH_HEAD
+  if [ ! -d "$cache/blood-$commit" ]; then
+    git init -q --bare "$source.git"
+    git -C "$source.git" fetch -q --depth 1 "$upstream" "$commit:refs/heads/main"
+    mv "$source.git" "$cache/blood-$commit"
+  fi
+  git clone -q --no-local -b main "$cache/blood-$commit" "$source"
   git -C "$source" apply "$here/upstream.patch"
   mkdir -p "$source/compiler/js" "$source/compiler/drive/js"
   cp "$here"/js/*.blood "$source/compiler/js/"
@@ -38,24 +51,35 @@ lay_out() {
 }
 
 if [ "${1:-}" = --test ]; then
-  trap 'rm -rf "$source"' EXIT
+  take_lock
   lay_out
+  drop_lock
   cd "$source"
   blood test 'blood.js.*'
   exit
 fi
 
 if [ ! -x "$built/bloodjs" ]; then
-  echo "bloodjs: building the compiler, which takes about a minute" >&2
-  trap 'rm -rf "$source"' EXIT
-  lay_out
-  mkdir -p "$built"
-  partial=$built/partial-$$
-  (cd "$source" && blood build blood.drive.main -o "$partial" >&2 && "$partial" build --std-store "$built/std" >&2)
-  mv "$partial" "$built/bloodjs"
+  take_lock
+  # Someone else may have built it in the meantime.
+  if [ ! -x "$built/bloodjs" ]; then
+    echo "bloodjs: building the compiler, which takes about a minute" >&2
+    lay_out
+    # In a folder of its own until it is whole.
+    made=$source/made
+    mkdir "$made"
+    (cd "$source" && blood build blood.drive.main -o "$made/bloodjs" >&2 && "$made/bloodjs" build --std-store "$made/std" >&2)
+    rm -rf "$built"
+    mv "$made" "$built"
+    hex=$(printf '%.0s[0-9a-f]' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16)
+    find "$cache" -maxdepth 1 -type d -mtime +0 \( -name "$hex" -o -name 'source-*' \) -exec rm -rf {} +
+  fi
   rm -rf "$source"
+  drop_lock
   trap - EXIT
 fi
+# Says that this build is in use.
+touch "$built"
 
 if [ "${1:-}" = --path ]; then echo "$built/bloodjs"; exit; fi
 cd "$root"

@@ -14,20 +14,26 @@ priv struct Jump { at: u64, spaces: u64, source: u64 }
 
 /// Where in the source a place in the text is.
 fn Stretch.source(s: Stretch, at: u64) -> u64 {
-    let (low, high): (u64, u64) = (0, s.jumps.len())
-    if high == 0 { return at }
-    while low + 1 < high {
-        let mid = (low + high) / 2
-        if s.jumps[mid].at <= at { low = mid } else { high = mid }
-    }
-    let j = s.jumps[low]
+    if s.jumps.is_empty() { return at }
+    let j = s.jump_before(at)
     if at > j.at + j.spaces { j.source + (at - j.at - j.spaces) } else { j.source }
 }
 
 /// Whether the space at `at` is one that was left of a tab.
 fn Stretch.is_rest_of_tab(s: Stretch, at: u64) -> bool {
-    for j in s.jumps { if at >= j.at && at < j.at + j.spaces { return true } }
-    false
+    if s.jumps.is_empty() { return false }
+    let j = s.jump_before(at)
+    at >= j.at && at < j.at + j.spaces
+}
+
+/// The last jump up to a place in the text.
+priv fn Stretch.jump_before(s: Stretch, at: u64) -> Jump {
+    let (low, high): (u64, u64) = (0, s.jumps.len())
+    while low + 1 < high {
+        let mid = (low + high) / 2
+        if s.jumps[mid].at <= at { low = mid } else { high = mid }
+    }
+    s.jumps[low]
 }
 
 /// Adds the source from `from` to `to`, after some spaces.
@@ -35,6 +41,44 @@ fn Stretch.add(mut s: Stretch, source: str, from: u64, to: u64, spaces: u64) {
     s.jumps.push(Jump { at: s.text.len(), spaces, source: from })
     push_spaces(mut s.text, spaces)
     s.text.push(source[from..to])
+}
+
+/// The lines between `from` and `to` as a stretch of this one, without up to `most` columns at the start of each but the first.
+/// What is left of a tab stays as spaces, if `keeps` says so.
+fn Stretch.without_indent(s: Stretch, source: str, from: u64, to: u64, most: u64, keeps: bool) -> Stretch {
+    let part = Stretch { text: "" }
+    let (i, start, rest): (u64, u64, u64) = (from, from, 0)
+    while i < to {
+        if !is_ending(s.text.byte(i).to_u32()) { i += 1; continue }
+        i = after_ending(s.text, i)
+        part.add(s.text, start, i, if keeps { rest } else { 0 })
+        let left = most
+        rest = 0
+        while left > 0 && is_space(unit(s.text, i, to)) {
+            let wide = if s.text.byte(i) == ' ' { 1 } else { 4 - column_of(source, s.source(i)) % 4 }
+            if wide > left { rest = wide - left }
+            left = if wide > left { 0 } else { left - wide }
+            i += 1
+        }
+        while !keeps && i < to && s.is_rest_of_tab(i) { i += 1 }
+        start = i
+    }
+    if start < to || rest > 0 || part.jumps.is_empty() { part.add(s.text, start, to, if keeps { rest } else { 0 }) }
+    part
+}
+
+/// The column of a place in the source. Tabs go on to the next multiple of four, and a character counts as the UTF-16 units
+/// that it takes.
+priv fn column_of(source: str, at: u64) -> u64 {
+    let start = at
+    while start > 0 && !is_ending(source.byte(start - 1).to_u32()) { start -= 1 }
+    let column: u64 = 0
+    while start < at {
+        let c = chars.at(source, start)
+        column += if c == '\t' { 4 - column % 4 } else if c > 0xffff { 2 } else { 1 }
+        start += chars.width(c)
+    }
+    column
 }
 
 /// A text that grows from parts of the source. Parts that are next to each other stay one until the text is needed.
