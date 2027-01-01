@@ -8,6 +8,7 @@ import { sessions as behaviors } from './behaviors.mjs';
 import { compare, report } from './compared.mjs';
 import { sessions as controls } from './controls.mjs';
 import { sessions as forms } from './forms.mjs';
+import { sessions as scrolls } from './scrolls.mjs';
 import { sessions as selects } from './selects.mjs';
 import { sessions as sliders } from './sliders.mjs';
 import { walk } from './walks.mjs';
@@ -29,6 +30,7 @@ play('dialogs, menus, windows beside a text and drags', behaviors);
 play('the list of a select', selects);
 play('the cross of a search field and the corner of a long one', controls);
 play('forms that are not right yet', forms);
+play('what scrolls in a field and around it', scrolls);
 play('sliders', sliders);
 
 const walks = () => seedsOr(1, 60).map((seed) => walk(seed));

@@ -22,8 +22,10 @@ const WISHES = {
   [workspace.connectChatGPT]: 9,
   [workspace.done]: 9,
   [t.save]: 6,
-  [t.reload]: 9,
 };
+/** Settings that can't show the models are rare, and leaving ChatGPT from there would hardly ever happen. */
+const wishesAmong = (controls) =>
+  controls.includes(t.reload) ? { ...WISHES, [t.disconnect]: 9 } : WISHES;
 /** The controls that begin with what is secret, once the app has read it. */
 const SECRETS = [workspace.connectChatGPT, t.another, workspace.done, t.save];
 const times = (n, what) => Array(n).fill(what);
@@ -80,9 +82,11 @@ export class Journey {
     const html = this.theirs.page.html();
     const isInDialog = html.includes('<dialog');
     const isLoading = html.includes(`title="${t.loading}"`);
-    const controls = this.theirs.page
-      .controls()
-      .flatMap((press) => times(WISHES[press] ?? 1, { press }));
+    const shown = this.theirs.page.controls();
+    const wishes = wishesAmong(shown);
+    const controls = shown.flatMap((press) =>
+      times(wishes[press] ?? 1, { press })
+    );
     // The original tries again by its own clock to end a session, and ours does that itself.
     if (this.isSigningOut()) return ['answer', 'answer', 'reload'];
     // The document would have to wait for the system too. The original then asks for fixes that nobody wants any more, and
