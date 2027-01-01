@@ -7,6 +7,8 @@
 /// if screen.take_chosen() is .Some(number) { .. }
 /// ```
 ///
+/// A menu of the same kind can also open for a text in the page, see [[Screen.open_menu_at]].
+///
 /// Places count from the top left corner of the page, so the bar is at negative heights. While the keys are for the bar or for a
 /// menu, the page keeps its focus, but hears nothing of them.
 namespace view.native
@@ -72,11 +74,16 @@ struct MenuBar {
     /// Whether the button went down here, so that the page has to hear nothing of its release. And the finger that is here.
     is_pressed: bool = false
     finger: Option<u32> = .None
+    /// Where the press was that has opened a menu of the page, until the mouse has gone away from there or the button comes up. Where the
+    /// window ends, the menu is below the mouse, and that release must choose nothing.
+    pressed: Option<(f64, f64)> = .None
+    /// The line that somebody has chosen in a menu of the bar, and the one in a menu of the page.
     chosen: Option<u32> = .None
+    chosen_there: Option<u32> = .None
 }
 struct OpenMenu {
-    /// Which one it is, and whether the keys have opened it.
-    n: u64
+    /// Which one of the bar it is, unless it is one of the page, and whether the keys have opened it from there.
+    n: Option<u64>
     is_by_keys: bool
     rows: Vec<Row>
     /// The row that somebody is about to choose.
@@ -122,6 +129,8 @@ priv const FAINT_KEYS: f64 = 0.55
 /// next one doesn't open that on its way.
 priv const ABOVE_MENU: f64 = 11.0
 priv const BESIDE_MENU: f64 = 23.0
+/// How far the mouse has to go before the release of the press that has opened a menu of the page can choose something.
+priv const MOVES_AWAY: f64 = 4.0
 /// The shadows of a menu: how dark, how far below and how soft.
 priv const SHADOWS: [(f64, f64, f64); 2] = [(0.169, 12.5, 14.8), (0.105, 0.5, 7.9)]
 
@@ -152,8 +161,16 @@ pub fn Screen.hide_menu_bar(mut s: Screen, is_hidden: bool) needs { ui.WindowHos
     s.menu_bar.is_hidden = is_hidden
     s.make_room()
 }
-/// The number of the line that somebody has chosen, once.
+/// The number of the line that somebody has chosen in the bar, once.
 pub fn Screen.take_chosen(mut s: Screen) -> Option<u32> { s.menu_bar.chosen.take() }
+
+/// Whether the window shows menus by itself, because it has a bar. The bar can be hidden for now.
+pub fn Screen.shows_menus(s: Screen) -> bool { s.menu_bar.look is .Some(_) }
+/// Opens a menu with these lines at a place of the page, where somebody has asked for it. What they choose comes from
+/// [[Screen.take_chosen_there]]. Only a window that [[Screen.shows_menus]] can do that.
+pub fn Screen.open_menu_at(mut s: Screen, lines: [BarLine], x: f64, y: f64) needs { lines.Measure } { s.unfold(lines, .None, false, x, y) }
+/// The number of the line that somebody has chosen there, once.
+pub fn Screen.take_chosen_there(mut s: Screen) -> Option<u32> { s.menu_bar.chosen_there.take() }
 
 /// How many points of the page one of the bar is.
 priv fn Screen.bar_point(s: Screen) -> f64 { (if s.menu_bar.look is .Some(look) { look.times } else { 1.0 }) / s.window.zoom }
@@ -221,7 +238,7 @@ priv fn pixels_of(step: i32) -> f64 { step.to_f64() / 65536.0 }
 
 /// Lets the bar hear of something before the page does. True if the page has to hear nothing of it.
 fn Screen.tell_menu_bar(mut s: Screen, e: ui.engine.HostEvent, held: view.Held) -> bool needs { lines.Measure } {
-    if s.window.top == 0.0 { return false }
+    if s.window.top == 0.0 && s.menu_bar.open is .None { return false }
     let (x, y) = (points(e.a), points(e.b))
     match e.kind {
         ui.engine.EV_MODS => {
@@ -241,7 +258,7 @@ fn Screen.tell_menu_bar(mut s: Screen, e: ui.engine.HostEvent, held: view.Held) 
     match e.kind {
         ui.engine.EV_DOWN => s.press_menu_bar(x, y, button_of(e.mods))
         ui.engine.EV_UP => {
-            if is_open { s.choose_line_at(x, y) }
+            if s.menu_bar.pressed.take() is .None && is_open { s.choose_line_at(x, y) }
             std.mem.replace(mut s.menu_bar.is_pressed, false) || is_open
         }
         TOUCH => s.touch_menu_bar(e, x, y)
@@ -300,13 +317,17 @@ priv fn Screen.move_over_menu_bar(mut s: Screen, x: f64, y: f64) -> bool needs {
     shade.y -= ABOVE_MENU * point
     shade.x -= BESIDE_MENU * point
     shade.w += 2.0 * BESIDE_MENU * point
-    if s.name_at(x, y) is .Some(other) && other != n && !shade.holds(x, y) { s.open_menu(other, false) } else { s.go_to_row(s.row_at(x, y)) }
+    let is_beside = n is .Some(own) && s.name_at(x, y) != .Some(own) && !shade.holds(x, y)
+    if is_beside && s.name_at(x, y) is .Some(other) { s.open_menu(other, false) } else { s.go_to_row(s.row_at(x, y)) }
+    if s.menu_bar.pressed is .Some((from_x, from_y)) && std.num.max((x - from_x).abs(), (y - from_y).abs()) >= MOVES_AWAY { s.menu_bar.pressed = .None }
     true
 }
-/// A press opens the menu of a name, or closes the one that is open.
+/// A press opens the menu of a name, or closes the one that is open. The edges above and below its lines count as outside, as in
+/// Chromium.
 priv fn Screen.press_menu_bar(mut s: Screen, x: f64, y: f64, button: u8) -> bool needs { lines.Measure } {
     if s.menu_bar.open is .Some(open) {
-        if !open.place.holds(x, y) {
+        let (lines_at, edge) = (open.place, MENU_ROUND * s.bar_point())
+        if !paint.rect(lines_at.x, lines_at.y + edge, lines_at.w, lines_at.h - 2.0 * edge).holds(x, y) {
             s.leave_menu_bar()
             if y >= 0.0 && s.menu_bar.look is .Some(look) && look.is_windows { return false }
         }
@@ -346,7 +367,7 @@ priv fn Screen.press_in_menu(mut s: Screen, key: str) {
         "End" => s.go_to_row(s.row_after(count - 1, count - 1))
         "Enter" | " " => if now is .Some(at) { s.choose_line(at) }
         "Escape" => {
-            let name: Option<u64> = if open.is_by_keys { .Some(open.n) } else { .None }
+            let name: Option<u64> = if open.is_by_keys { open.n } else { .None }
             s.leave_menu_bar()
             s.menu_bar.at = name
         }
@@ -394,12 +415,20 @@ priv fn Screen.press_on_name(mut s: Screen, key: str, is_back: bool) needs { lin
     s.repaint()
 }
 
+/// Opens the menu of a name in the bar, below it.
 priv fn Screen.open_menu(mut s: Screen, n: u64, is_by_keys: bool) needs { lines.Measure } {
+    let point = s.bar_point()
+    // The bar ends within a pixel at some scales, and the page begins at the next one.
+    let (x, y) = ((s.menu_bar.names[n].x - BESIDE_NAME) * point, (s.menu_bar.height - MENU_RISE) * point - s.window.top)
+    s.unfold(s.menu_bar.menus[n].lines.clone(), .Some(n), is_by_keys, x, y)
+}
+/// Opens a menu whose top left corner is there, or further to the left where the window ends.
+priv fn Screen.unfold(mut s: Screen, lines: [BarLine], n: Option<u64>, is_by_keys: bool, x: f64, top: f64) needs { lines.Measure } {
     let .Some(look) = s.menu_bar.look else { return }
     let letters = s.bar_letters(look.size + look.larger)
     let rise = rise_of(letters, look.is_windows)
     let (rows, labels, keys, y): (Vec<Row>, f64, f64, f64) = ([], 0.0, 0.0, MENU_ROUND)
-    for line in s.menu_bar.menus[n].lines.clone() {
+    for line in lines {
         let is_gap = line.label.is_empty()
         let row = Row {
             top: y, height: if is_gap { GAP } else { rise.up + rise.down + 2.0 * OVER_LINE }, baseline: OVER_LINE + rise.up
@@ -414,14 +443,17 @@ priv fn Screen.open_menu(mut s: Screen, n: u64, is_by_keys: bool) needs { lines.
     let width = labels + 2.0 * BESIDE_LINE + if keys > 0.0 { BEFORE_KEYS + keys } else { 0.0 }
     for row in mut rows { row.keys.x = width - BESIDE_LINE - BEFORE_EDGE - row.keys.width }
     let point = s.bar_point()
-    let left = std.num.max(std.num.min((s.menu_bar.names[n].x - BESIDE_NAME) * point, s.window.width - width * point), 0.0)
-    // The bar ends within a pixel at some scales, and the page begins at the next one.
-    let top = (s.menu_bar.height - MENU_RISE) * point - s.window.top
-    let place = paint.rect(left, top, width * point, (y + MENU_ROUND) * point).snapped(s.window.scale)
+    let height = (y + MENU_ROUND) * point
+    let wide = width * point
+    // Where there is no room, the one of a page opens on the other side of the mouse, as Chromium's does at the edges of the screen.
+    let (fits_across, fits_below) = (x + wide <= s.window.width, n is .Some(_) || top + height <= s.window.height)
+    let left = if fits_across { x } else if n is .Some(_) { s.window.width - wide } else { x - wide }
+    let place = paint.rect(std.num.max(left, 0.0), if fits_below { top } else { std.num.max(top - height, -s.window.top) }, wide, height)
     s.end_tip()
     s.end_composing()
-    s.menu_bar.at = if is_by_keys { .Some(n) } else { .None }
-    s.menu_bar.open = .Some(OpenMenu { n, is_by_keys, rows: move rows, place })
+    s.menu_bar.at = if is_by_keys { n } else { .None }
+    s.menu_bar.pressed = if n is .None && s.mouse.button is .Some(_) { .Some((s.mouse.x, s.mouse.y)) } else { .None }
+    s.menu_bar.open = .Some(OpenMenu { n, is_by_keys, rows: move rows, place: place.snapped(s.window.scale) })
     s.repaint()
 }
 priv fn Screen.go_to_row(mut s: Screen, row: Option<u64>) {
@@ -433,7 +465,10 @@ priv fn Screen.go_to_row(mut s: Screen, row: Option<u64>) {
 }
 priv fn Screen.choose_line_at(mut s: Screen, x: f64, y: f64) { if s.row_at(x, y) is .Some(row) { s.choose_line(row) } }
 priv fn Screen.choose_line(mut s: Screen, row: u64) {
-    if s.menu_bar.open is .Some(open) { s.menu_bar.chosen = .Some(open.rows[row].number) }
+    if s.menu_bar.open is .Some(open) {
+        let number = open.rows[row].number
+        if open.n is .None { s.menu_bar.chosen_there = .Some(number) } else { s.menu_bar.chosen = .Some(number) }
+    }
     s.leave_menu_bar()
 }
 /// Closes the menu that is open, and gives the keys back to the page.
@@ -446,26 +481,31 @@ fn Screen.leave_menu_bar(mut s: Screen) {
 // What screen readers are told about it, and what people do there with them.
 
 fn Screen.menus_for_readers(s: Screen) -> Option<access.live.Menus> {
-    if s.window.top == 0.0 { return .None }
     let bar: view MenuBar = s.menu_bar
     let (p, high) = (s.bar_point(), s.window.top)
+    if high == 0.0 && bar.open is .None { return .None }
+    // A menu of the page can also be open while the bar is hidden.
     let names = [access.live.MenuLine {
         name: bar.menus[i].name.clone()
         at: paint.rect((bar.names[i].x - BESIDE_NAME) * p, -high, (bar.names[i].width + 2.0 * BESIDE_NAME) * p, high)
-    } for i in 0..bar.names.len()]
+    } for i in 0..if high > 0.0 { bar.names.len() } else { 0 }]
     let (focus, open): (Option<u32>, Option<access.live.OpenMenu>) = (.None, .None)
     if bar.open is .Some(m) {
         let lines = [access.live.MenuLine {
-            name: said_by(bar.menus[m.n].lines[i])
+            name: m.rows[i].said()
             at: paint.rect(m.place.x, m.place.y + m.rows[i].top * p, m.place.w, m.rows[i].height * p)
         } for i in 0..m.rows.len()]
         let at: Option<u32> = if m.at is .Some(row) { .Some(row.to_u32()) } else { .None }
-        open = .Some(access.live.OpenMenu { of: m.n.to_u32(), at: m.place, lines: move lines, focus: at })
+        open = .Some(access.live.OpenMenu { of: (m.n ?? names.len()).to_u32(), at: m.place, lines: move lines, focus: at })
     } else if bar.at is .Some(n) { focus = .Some(n.to_u32()) }
     .Some(access.live.Menus { at: paint.rect(0.0, -high, s.window.width, high), names: move names, focus, open: move open })
 }
 /// Chromium reads the keys right after what they do.
-priv fn said_by(line: BarLine) -> str { if line.keys.is_empty() { line.label.clone() } else { "${line.label} ${line.keys}" } }
+priv fn Row.said(r: Row) -> str {
+    let (label, keys) = (r.label.text(), r.keys.text())
+    if keys.is_empty() { label } else { "$label $keys" }
+}
+priv fn Spelled.text(p: Spelled) -> str { std.text.join([letter.0.clone() for letter in p.letters], "") }
 fn Screen.press_name(mut s: Screen, n: u64) needs { lines.Measure } {
     if s.window.top == 0.0 || n >= s.menu_bar.names.len() { return }
     s.leave_menu_bar()
@@ -480,11 +520,11 @@ fn Screen.press_line(mut s: Screen, n: u64) {
 
 /// Paints the bar over what the page shows there, and the menu that is open.
 fn Screen.paint_menu_bar(mut s: Screen) {
-    if s.window.top == 0.0 { return }
+    if s.window.top == 0.0 && s.menu_bar.open is .None { return }
     let (point, scale, bar) = (s.bar_point(), s.window.scale, std.mem.replace(mut s.menu_bar, .{}))
     if bar.look is .Some(look) {
         let brush = Brush { point, scale, is_windows: look.is_windows, family: bar.family.clone() }
-        bar.paint(mut s.canvas, brush, look, paint.rect(0.0, -s.window.top, s.window.width, s.window.top))
+        if s.window.top > 0.0 { bar.paint(mut s.canvas, brush, look, paint.rect(0.0, -s.window.top, s.window.width, s.window.top)) }
         if bar.open is .Some(open) { open.paint(mut s.canvas, brush, look) }
     }
     s.menu_bar = move bar
@@ -506,7 +546,7 @@ priv fn MenuBar.paint(bar: MenuBar, mut c: paint.Canvas, b: Brush, look: BarLook
     let p = b.point
     c.fill(at, solid(look.colors.bar))
     for name in bar.names { b.write(mut c, name, 0.0, at.y + bar.baseline * p, look.size, solid(look.colors.names)) }
-    let n = if bar.open is .Some(open) { open.n } else { bar.at ?? return }
+    let n = if bar.open is .Some(open) { open.n ?? return } else { bar.at ?? return }
     let name = bar.names[n]
     let box = paint.rect((name.x - BESIDE_NAME) * p, at.y, (name.width + 2.0 * BESIDE_NAME) * p, at.h).snapped(b.scale)
     let tint = styles.Color { a: if bar.open is .Some(_) { OPEN_TINT } else { TINT }, ..tint_on(solid(look.colors.bar)) }

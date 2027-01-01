@@ -16,7 +16,7 @@ const CSS = `
   .line > .long { width: 60px; height: 20px }
   .line > .tall { width: 20px; height: 40px }
   .line > .words { width: 50px; height: 20px; line-height: 20px; white-space: nowrap }
-  .tint:hover { background: #eee }
+  .tint:hover, [aria-current]:hover { background: #eee }
   :focus-visible { outline: 2px solid #00f }
 `;
 const HEARS = ['PointerDown', 'MouseMove', 'MouseDown', 'Click', 'Focus'];
@@ -27,6 +27,7 @@ const KINDS = [
   [2, ['button', { given: [['disabled', '']] }]],
   [2, ['input', { given: [['type', 'checkbox']], hears: ['Change'] }]],
   [2, ['div', { looks: 'tint' }]],
+  [1, ['div', { given: [['aria-current', 'true']] }]],
   [1, ['div', { given: [['tabindex', '-1']] }]],
   [2, ['div', {}]],
 ];

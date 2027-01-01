@@ -2,6 +2,7 @@
  * Starts the packaged app unseen and says at its door what it has to do. See
  * `packages/app/native/automation.blood` for what it understands.
  */
+import assert from 'node:assert/strict';
 import { spawn, type StdioOptions } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -83,6 +84,13 @@ export async function say(folder: string, line: string) {
   app.write(`${secret} ${line}\n`);
   await new Promise((done) => app.on('close', done));
   return answer.endsWith('\n') ? answer.slice(0, -1) : undefined;
+}
+
+/** Lets the app make a mistake, and waits until that has ended it. */
+export async function fail(folder: string, ended: Promise<number | null>) {
+  await tell(folder, 'version');
+  assert.equal(await say(folder, 'fail'), undefined);
+  assert.equal(await ended, 101);
 }
 
 /**

@@ -137,6 +137,7 @@ uint64_t gt_app_theme(uint8_t *name, size_t room) { return (void)name, (void)roo
 bool gt_app_is_dark(void) { return false; }
 // A Mac lets every app come to the front.
 void gt_app_let_front(void) {}
+void gt_app_take_token(const uint8_t *token, size_t size) { (void)token, (void)size; }
 
 // The menu bar. Each row has its depth, its keys, the Mac's own action and its label.
 
@@ -310,16 +311,20 @@ bool gt_app_ask(uint64_t number, const uint8_t *message, size_t message_size, co
         NSAlert *question = alert(gt_app_text(message, message_size), gt_app_text(detail, detail_size));
         NSButton *safe = [question addButtonWithTitle:gt_app_text(stay, stay_size)];
         [question addButtonWithTitle:gt_app_text(go, go_size)];
-        // Both Return and Escape stay.
-        safe.keyEquivalent = @"\e";
-        question.window.defaultButtonCell = safe.cell;
         gt_app_front(number);
         __block NSModalResponse answer = NSAlertFirstButtonReturn;
         [question beginSheetModalForWindow:window completionHandler:^(NSModalResponse given) {
             answer = given;
             [NSApp stopModal];
         }];
+        // Both Return and Escape stay. A button only has one key, and the system has given it Return.
+        id escape = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
+            if (![event.characters isEqual:@"\e"]) return event;
+            [safe performClick:nil];
+            return nil;
+        }];
         [NSApp runModalForWindow:window];
+        [NSEvent removeMonitor:escape];
         return answer == NSAlertSecondButtonReturn;
     }
 }

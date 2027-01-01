@@ -184,6 +184,16 @@ priv fn Screen.is_asked_everything(s: Screen) {
     }
 }
 
+/// What somebody can want with a screen reader, of a thing that is there or of one that they have heard of some time ago.
+priv fn Screen.is_read(s: Screen, mut r: std.rand.Rng) {
+    let .Some(link) = s.readers.link else { return }
+    let item = if r.below(20) == 0 { access.mac.Item.Page.number() } else { access.mac.Item.Thing(r.below(80).to_u32()).number() }
+    let act = ["AXPress", "AXShowMenu", "AXScrollToVisible", "AXIncrement", "AXDecrement"][r.below(5)].clone()
+    let _ = link.ask(access.native.Question { ask: .Act, item, name: act })
+    let given = ["AXFocused", "AXValue", "AXSelectedTextRange"][r.below(3)].clone()
+    let numbers: Vec<f64> = [(1 + r.below(30)).to_f64(), r.below(30).to_f64()]
+    let _ = link.ask(access.native.Question { ask: .Set, item, name: given, numbers, words: ["", "said", "much longer than before"][r.below(3)].clone() })
+}
 priv fn Program.go_wild(mut p: Program<Wild, Turn, str>, mut g: WildGuest) needs { Host, std.sys.Clock.TestControl } {
     for _ in 0..1 + g.r.below(4) { p.happens(mut g.r) }
     if g.r.below(3) == 0 { std.sys.Clock.Test.advance(std.time.millis(g.r.below(120).to_i64())) }
@@ -197,7 +207,7 @@ priv fn Program.happens(mut p: Program<Wild, Turn, str>, mut r: std.rand.Rng) ne
     let (x, y) = (r.below(300).to_i32(), r.below(200).to_i32())
     let mods = [0u32, 0, 0, SHIFT, SHORTCUT, OPTION, SHIFT | SHORTCUT][r.below(7)]
     let button = if r.below(4) == 0 { IN_THE_MIDDLE } else { 0 }
-    let (kind, a, b): (u32, i32, i32) = match r.below(27) {
+    let (kind, a, b): (u32, i32, i32) = match r.below(30) {
         0 | 1 | 2 | 3 => (ui.engine.EV_TEXT, 0, 'q')
         4 | 5 => (ui.engine.EV_TEXT, 0, 'n')
         6 | 7 | 8 | 9 => (ui.engine.EV_KEY, PRESSED[r.below(PRESSED.len())], 0)
@@ -212,6 +222,7 @@ priv fn Program.happens(mut p: Program<Wild, Turn, str>, mut r: std.rand.Rng) ne
         20 => return p.edit(WANTED[r.below(WANTED.len())])
         21 => return p.screen.follow_system(wild_drag(mut r, Pointer { x: x.to_f64(), y: y.to_f64() }))
         22 | 23 | 24 => return p.is_touched(mut r, x * 16, y * 16)
+        25 | 26 | 27 => return p.screen.is_read(mut r)
         _ => return p.screen.is_told_something(mut r)
     }
     let is_button = kind == ui.engine.EV_DOWN || kind == ui.engine.EV_UP
@@ -258,6 +269,7 @@ test "whatever comes while the display still has the last picture, the window go
         let p = Program.new<Wild, Turn, str>(App { draw: draw_wild, on: on_wild }, Wild { seed: r.below(1_000_000) }, move window, move sheet, ["Even"])
         p.screen.window.tells_when_free = true
         if r.below(2) == 0 { p.screen.show_handles() }
+        if r.below(2) == 0 { let _ = p.screen.rehearse() }
         let g = WildGuest.new(move r)
         for _ in 0..60 { p.go_wild(mut g) }
         assert p.is_open()
@@ -306,6 +318,60 @@ test "a point of the window belongs to what the display shows there, also when t
             assert !t.program.screen.is_settled() && t.program.screen.below(10.0, 30.0) == first && t.program.screen.below(10.0, 50.0) == second
             t.tell(ui.engine.EV_TICK, 0, 0)
             assert t.program.screen.below(10.0, 70.0) == first && t.program.screen.below(10.0, 90.0) == second
+        }?
+    }
+}
+
+/// Four fields and four buttons, of which each letter that somebody types takes the first ones away.
+priv fn draw_fewer_things(c: Count, mut v: view.View<Msg>) {
+    v.el(.Window, "") { mut v => v.on_key { key => if key.key == "q" { .Send(.Say("q")) } else { .Pass } } }
+    for i in std.num.min(c.said.len(), 4)..4 { v.input("") { mut v => { v.key("field $i"); v.value("Words of $i") } } }
+    for i in std.num.min(c.said.len(), 4)..4 { v.button("") { mut v => {
+        v.key("button $i")
+        v.on(.Click, .Say("Button $i"))
+        v.text("Button $i")
+    } } }
+}
+/// The number under which somebody knows a button or a field, by what it says.
+priv fn heard_of(link: access.native.Link, text: str) -> u64 {
+    link.look({ w => for at in 0..w.register.entries.len().to_u32() {
+        if !w.register.has(at) { continue }
+        let t = w.register.thing(at)
+        if t.name == text || t.value == text { return access.mac.Item.Thing(at).number() }
+    }; 0u64 }) ?? 0
+}
+test "what somebody wants with a screen reader goes to what they have heard of, and to nothing once that is gone" {
+    provide { Unseen } {
+        play_on("body { margin: 0 }", draw_fewer_things) { mut t =>
+            let link = t.program.screen.rehearse()
+            t.step()
+            let names = ["Button 1", "Button 3", "Words of 0", "Words of 3"]
+            let known = [heard_of(link, name) for name in names]
+            assert !known.contains(0)
+            t.program.screen.window.tells_when_free = true
+            // The first letter is shown, and nobody knows yet what the second one has changed.
+            for _ in 0..2 { t.type_letter('q') }
+            assert !t.program.screen.is_settled() && t.said_so_far() == "q, q"
+            for it in known[0..2] { let _ = link.ask(access.native.Question { ask: .Act, item: it, name: "AXPress" }) }
+            for it in known[2..4] { let _ = link.ask(access.native.Question { ask: .Set, item: it, name: "AXSelectedTextRange", numbers: [0.0, 5.0] }) }
+            t.step()
+            assert t.said_so_far() == "q, q, Button 3"
+            assert t.program.screen.field(t.program.screen.focus.at) is .Some(f) && f.text == "Words of 3" && f.selected() == "Words"
+        }?
+    }
+}
+priv fn Trial.said_so_far(t: Trial) -> str { std.text.join(t.program.desk.state.said, ", ") }
+test "who selects a part of a field with a screen reader gets what there is of it once they have written less there" {
+    provide { Unseen } {
+        play_on("body { margin: 0 }", draw_fewer_things) { mut t =>
+            let link = t.program.screen.rehearse()
+            t.step()
+            let of = heard_of(link, "Words of 2")
+            let _ = link.ask(access.native.Question { ask: .Set, item: of, name: "AXValue", words: "🌳" })
+            let _ = link.ask(access.native.Question { ask: .Set, item: of, name: "AXSelectedTextRange", numbers: [1.0, 8.0] })
+            t.step()
+            assert t.program.screen.field(t.program.screen.focus.at) is .Some(f) && f.text == "🌳" && f.selected() == "🌳"
+            assert t.program.screen.text_around() is .Some(_)
         }?
     }
 }
