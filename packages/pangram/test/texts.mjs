@@ -11,9 +11,49 @@ export const below = (n) => {
 };
 export const pick = (list) => list[below(list.length)];
 export const maybe = (n) => below(n) === 0;
+/** How seldom something is odd: in a calm round nearly nothing is. */
+export const mood = { calm: 1 };
+/** One of the rare values about once in `n` times, and the usual one otherwise. */
+export const odd = (n, usual, rare) =>
+  maybe(n * mood.calm) ? pick(rare) : usual;
 
-const WORDS = ['I', 'wrote', 'this', 'café', 'cafe\u0301', 'naïve', '🦊', '👩‍👩‍👧', '🇫🇷', '你好', '각', '\u1112\u1161\u11ab', 'e\u0301\u0323', 'ﬁn', '„so“', 'it’s', 'x', '…', 'Ω', '\u212b', '𝒳𝒴'];
-const SPACES = [' ', ' ', ' ', ' ', '  ', '\n', '\r\n', '\t', '\u00a0', '\n\n', '\u2003', '\ufeff'];
+const WORDS = [
+  'I',
+  'wrote',
+  'this',
+  'café',
+  'cafe\u0301',
+  'naïve',
+  '🦊',
+  '👩‍👩‍👧',
+  '🇫🇷',
+  '你好',
+  '각',
+  '\u1112\u1161\u11ab',
+  'e\u0301\u0323',
+  'ﬁn',
+  '„so“',
+  'it’s',
+  'x',
+  '…',
+  'Ω',
+  '\u212b',
+  '𝒳𝒴',
+];
+const SPACES = [
+  ' ',
+  ' ',
+  ' ',
+  ' ',
+  '  ',
+  '\n',
+  '\r\n',
+  '\t',
+  '\u00a0',
+  '\n\n',
+  '\u2003',
+  '\ufeff',
+];
 /** Words and spaces that are hard to count. */
 export function prose(words) {
   let out = maybe(4) ? pick(SPACES) : '';
@@ -22,7 +62,15 @@ export function prose(words) {
   return out;
 }
 
-export const USES = ['chars', 'host', 'json', 'segments', 'texts', 'urls', 'pangram'];
+export const USES = [
+  'chars',
+  'host',
+  'json',
+  'segments',
+  'texts',
+  'urls',
+  'pangram',
+];
 export const SHOWN = `
 fn shown(text: str, passages: Vec<pangram.Passage>) -> str { json.list([one(text, p) for p in passages]).write() }
 fn one(text: str, p: pangram.Passage) -> json.Value {
