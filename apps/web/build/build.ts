@@ -49,6 +49,7 @@ export async function build(name: string, quick: boolean, folder = name) {
   const served: Files = {
     file,
     font: (address) => fonts.first(address),
+    letters: (font, text) => fonts.only(font, text),
     text: (address, content) => output.file(address, content),
     keep(name, content) {
       const address = hashed(name, content);
