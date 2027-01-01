@@ -1,5 +1,4 @@
 // The list of documents, its folders and the versions, against the original's functions on random documents.
-import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   documentFormat,

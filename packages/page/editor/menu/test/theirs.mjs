@@ -10,7 +10,7 @@ globalThis.Node ??= class {};
 async function load(platform) {
   const define = { navigator: 'globalThis.computer' };
   const code = "export { EditorMenu } from './EditorMenu';";
-  Object.assign(computer, { platform });
+  Object.assign(globalThis.computer, { platform });
   return (await original(code, { folder: 'editor', define })).EditorMenu;
 }
 const OnWindows = await load('Win32');
@@ -48,7 +48,7 @@ export class Pointed extends Page {
       domAtPos: () => ({ node: { parentElement: around } }),
       pasteText: (text) => (ask(`paste ${text}`), true),
     });
-    Object.assign(computer.clipboard, {
+    Object.assign(globalThis.computer.clipboard, {
       read: async () => {
         ask('read');
         const text = await later();

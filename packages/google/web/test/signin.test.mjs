@@ -114,10 +114,12 @@ function picker(choose) {
   }
   return { files: { Action, DocsView, PickerBuilder }, settings, closed };
 }
-const pickFile = (id, mimeType = MIME) => (callback, Action) => {
-  callback({ action: 'loaded' });
-  callback({ action: Action.PICKED, docs: [{ id, mimeType }] });
-};
+const pickFile =
+  (id, mimeType = MIME) =>
+  (callback, Action) => {
+    callback({ action: 'loaded' });
+    callback({ action: Action.PICKED, docs: [{ id, mimeType }] });
+  };
 const nothing = { token: '', until: 0, file: '', trouble: '' };
 
 test('access is for chosen files only, and nothing shows the token', async (t) => {
@@ -125,21 +127,34 @@ test('access is for chosen files only, and nothing shows the token', async (t) =
   const start = Date.now();
   const grant = await fast.ask(true, false, undefined, '', 0);
   assert.equal(grant.token, 'temporary');
-  assert.ok(grant.until >= start + 3600000 && grant.until <= Date.now() + 3600001);
+  assert.ok(
+    grant.until >= start + 3600000 && grant.until <= Date.now() + 3600001
+  );
   const { client_id, scope, prompt, include_granted_scopes } = asked[0];
-  assert.deepEqual([client_id, scope, prompt, include_granted_scopes], ['client', SCOPE, 'select_account', false]);
+  assert.deepEqual(
+    [client_id, scope, prompt, include_granted_scopes],
+    ['client', SCOPE, 'select_account', false]
+  );
   assert.equal(fast.hidden('temporary'), '{"until":5}');
-  assert.equal((await fast.ask(false, false, undefined, '', 0)).trouble, 'Setup');
+  assert.equal(
+    (await fast.ask(false, false, undefined, '', 0)).trouble,
+    'Setup'
+  );
   assert.equal(await fast.prepare(false), 'Setup');
   assert.equal(await fast.prepare(true), '');
   oauth2.hasGrantedAllScopes = () => false;
-  assert.deepEqual(await fast.ask(true, false, undefined, '', 0), { ...nothing, trouble: 'Auth' });
+  assert.deepEqual(await fast.ask(true, false, undefined, '', 0), {
+    ...nothing,
+    trouble: 'Auth',
+  });
   assert.equal(asked.length, 2);
 });
 
 test('the window opens while the page still handles the click', async (t) => {
   const { asked, answers } = google(t);
-  answers(({ error_callback }) => error_callback({ type: 'popup_failed_to_open' }));
+  answers(({ error_callback }) =>
+    error_callback({ type: 'popup_failed_to_open' })
+  );
   const first = fast.ask(true, false, undefined, '', 0);
   assert.equal(asked.length, 1);
   assert.deepEqual(await first, { ...nothing, trouble: 'Popup' });
@@ -164,7 +179,10 @@ test('closing the window is no trouble, and anything else is', async (t) => {
     },
   ]) {
     answers(wrong);
-    assert.deepEqual(await fast.ask(true, true, undefined, '', 0), { ...nothing, trouble: 'Auth' });
+    assert.deepEqual(await fast.ask(true, true, undefined, '', 0), {
+      ...nothing,
+      trouble: 'Auth',
+    });
   }
 });
 
@@ -173,11 +191,25 @@ test('one click signs in and shows the documents, and access is used again', asy
   const { asked } = google(t, files);
   const first = await fast.ask(true, true, undefined, '', 0);
   assert.equal(first.file, 'example_doc-1');
-  assert.deepEqual(files.settings, [['type', MIME], ['project', '123'], ['key', 'public-key'], ['token', 'temporary']]);
+  assert.deepEqual(files.settings, [
+    ['type', MIME],
+    ['project', '123'],
+    ['key', 'public-key'],
+    ['token', 'temporary'],
+  ]);
   files.settings.length = 0;
-  const again = await fast.ask(true, true, 'example_doc-1', first.token, first.until);
+  const again = await fast.ask(
+    true,
+    true,
+    'example_doc-1',
+    first.token,
+    first.until
+  );
   assert.deepEqual(again, first);
-  assert.deepEqual(files.settings.slice(0, 2), [['type', MIME], ['only', 'example_doc-1']]);
+  assert.deepEqual(files.settings.slice(0, 2), [
+    ['type', MIME],
+    ['only', 'example_doc-1'],
+  ]);
   assert.equal(asked.length, 1);
   await fast.ask(true, true, undefined, 'old', Date.now() - 1);
   assert.equal(asked.length, 2);
@@ -186,9 +218,18 @@ test('one click signs in and shows the documents, and access is used again', asy
 
 test('what the window with the documents can end with', async (t) => {
   const cases = [
-    [(callback, Action) => callback({ action: Action.CANCEL }), { file: '', trouble: '' }],
-    [(callback, Action) => callback({ action: Action.ERROR }), { file: '', trouble: 'Load' }],
-    [(callback, Action) => callback({ action: Action.PICKED }), { file: '', trouble: 'File' }],
+    [
+      (callback, Action) => callback({ action: Action.CANCEL }),
+      { file: '', trouble: '' },
+    ],
+    [
+      (callback, Action) => callback({ action: Action.ERROR }),
+      { file: '', trouble: 'Load' },
+    ],
+    [
+      (callback, Action) => callback({ action: Action.PICKED }),
+      { file: '', trouble: 'File' },
+    ],
     [pickFile('a', 'text/plain'), { file: '', trouble: 'File' }],
     [pickFile('../a'), { file: '', trouble: 'File' }],
     [
@@ -201,19 +242,29 @@ test('what the window with the documents can end with', async (t) => {
   for (const [choose, { file, trouble }] of cases) {
     google(t, picker(choose));
     const grant = await fast.ask(true, true, undefined, '', 0);
-    assert.deepEqual([grant.token, grant.file, grant.trouble], ['temporary', file, trouble]);
+    assert.deepEqual(
+      [grant.token, grant.file, grant.trouble],
+      ['temporary', file, trouble]
+    );
   }
 });
 
 test('access that ends while the documents are shown', async (t) => {
-  google(t, picker((...page) => setTimeout(() => pickFile('a')(...page), 60)));
-  assert.equal((await fast.ask(true, true, undefined, 'short', Date.now() + 30)).trouble, 'Expired');
+  google(
+    t,
+    picker((...page) => setTimeout(() => pickFile('a')(...page), 60))
+  );
+  assert.equal(
+    (await fast.ask(true, true, undefined, 'short', Date.now() + 30)).trouble,
+    'Expired'
+  );
 });
 
 test('giving access back', async (t) => {
   const { oauth2 } = google(t);
   const revoked = [];
-  oauth2.revoke = (token, done) => done({ successful: revoked.push(token) === 1 });
+  oauth2.revoke = (token, done) =>
+    done({ successful: revoked.push(token) === 1 });
   assert.equal(await fast.revoke('temporary'), true);
   assert.equal(await fast.revoke('other'), false);
   assert.deepEqual(revoked, ['temporary', 'other']);
@@ -244,7 +295,13 @@ async function invite(task) {
 function open(t, bridge, url, { top = true } = {}) {
   const page = { url, history: [], sent: [] };
   const globals = {
-    location: { get hash() { return page.url.hash; }, pathname: url.pathname, origin: url.origin },
+    location: {
+      get hash() {
+        return page.url.hash;
+      },
+      pathname: url.pathname,
+      origin: url.origin,
+    },
     history: {
       replaceState(_state, _title, path) {
         page.url = new URL(path, url);
@@ -252,7 +309,14 @@ function open(t, bridge, url, { top = true } = {}) {
       },
     },
   };
-  globals.window = { get top() { return top ? this : {}; }, get self() { return this; } };
+  globals.window = {
+    get top() {
+      return top ? this : {};
+    },
+    get self() {
+      return this;
+    },
+  };
   for (const [name, value] of Object.entries(globals)) {
     Object.defineProperty(globalThis, name, { value, configurable: true });
     t.after(() => delete globalThis[name]);
@@ -292,32 +356,55 @@ test('the page signs a person in and hands the access to the app, sealed', async
   const { bridge, url, answer } = await invite({ pick: false });
   const page = open(t, bridge, url);
   google(t);
-  assert.deepEqual(stages(await run()), ['asking', 'opening', 'opening', 'Google Docs connected']);
+  assert.deepEqual(stages(await run()), [
+    'asking',
+    'opening',
+    'opening',
+    'Google Docs connected',
+  ]);
   const { session } = await (await answer).json();
   assert.equal(session.value, 'temporary');
   assert.deepEqual(page.history, [`${APP}/google.html`]);
   const [[claim, { headers: _, ...options }], [finish, { body }]] = page.sent;
   assert.deepEqual([claim, finish], ['/google/claim', '/google/finish']);
-  assert.deepEqual(options, { method: 'POST', body: JSON.stringify({ claim: url.hash.slice(1) }), keepalive: true, redirect: 'error', cache: 'no-store', credentials: 'omit' });
+  assert.deepEqual(options, {
+    method: 'POST',
+    body: JSON.stringify({ claim: url.hash.slice(1) }),
+    keepalive: true,
+    redirect: 'error',
+    cache: 'no-store',
+    credentials: 'omit',
+  });
   assert.doesNotMatch(body, /temporary/);
 });
 
 test('the page shows the documents that the app asks for', async (t) => {
   const session = { value: 'kept', expires: Date.now() + 3600000 };
-  const { bridge, url, answer } = await invite({ pick: true, id: 'linked', session });
+  const { bridge, url, answer } = await invite({
+    pick: true,
+    id: 'linked',
+    session,
+  });
   open(t, bridge, url);
   const files = picker(pickFile('linked'));
   const { asked } = google(t, files);
   assert.equal(stages(await run()).at(-1), 'Document selected');
   assert.deepEqual(await (await answer).json(), { id: 'linked', session });
-  assert.ok(files.settings.some(([name, value]) => name === 'only' && value === 'linked'));
+  assert.ok(
+    files.settings.some(
+      ([name, value]) => name === 'only' && value === 'linked'
+    )
+  );
   assert.equal(asked.length, 0);
 });
 
 test('closing the documents keeps the access', async (t) => {
   const { bridge, url, answer } = await invite({ pick: true });
   open(t, bridge, url);
-  google(t, picker((callback, Action) => callback({ action: Action.CANCEL })));
+  google(
+    t,
+    picker((callback, Action) => callback({ action: Action.CANCEL }))
+  );
   assert.equal(stages(await run()).at(-1), 'No document selected');
   const { id, session } = await (await answer).json();
   assert.deepEqual([id, session.value], [undefined, 'temporary']);
@@ -327,10 +414,27 @@ test('a browser that wants a click first, and a person who cancels', async (t) =
   const { bridge, url, answer } = await invite({ pick: false });
   open(t, bridge, url);
   const { asked, answers } = google(t);
-  answers(({ error_callback }) => error_callback({ type: 'popup_failed_to_open' }));
-  const shown = await run(({ stage }) => stage === 'blocked' && (asked.length < 3 ? 'Retry' : 'Leave'));
-  assert.deepEqual(stages(shown), ['asking', 'opening', 'blocked', 'opening', 'blocked', 'opening', 'blocked', 'blocked', 'Sign-in cancelled']);
-  assert.deepEqual(shown.map((s) => s.is_open ?? s.isOpen), [false, true, true, true, true, true, true, false, false]);
+  answers(({ error_callback }) =>
+    error_callback({ type: 'popup_failed_to_open' })
+  );
+  const shown = await run(
+    ({ stage }) => stage === 'blocked' && (asked.length < 3 ? 'Retry' : 'Leave')
+  );
+  assert.deepEqual(stages(shown), [
+    'asking',
+    'opening',
+    'blocked',
+    'opening',
+    'blocked',
+    'opening',
+    'blocked',
+    'blocked',
+    'Sign-in cancelled',
+  ]);
+  assert.deepEqual(
+    shown.map((s) => s.is_open ?? s.isOpen),
+    [false, true, true, true, true, true, true, false, false]
+  );
   assert.deepEqual(await (await answer).json(), {});
 });
 
@@ -338,7 +442,10 @@ test('a page that closes still tells the app, at once', async (t) => {
   const { bridge, url, answer } = await invite({ pick: false });
   const page = open(t, bridge, url);
   let close;
-  google(t).answers(({ error_callback }) => (close = () => error_callback({ type: 'popup_closed' })));
+  google(t).answers(
+    ({ error_callback }) =>
+      (close = () => error_callback({ type: 'popup_closed' }))
+  );
   let now = fast.start();
   now = fast.step(now.errand, await fast.work(now.job));
   const window = fast.work(now.job);
@@ -356,9 +463,30 @@ test('a page that closes still tells the app, at once', async (t) => {
 
 test('what goes wrong in the browser', async (t) => {
   const cases = [
-    [{ pick: false }, ({ callback }) => callback({ error: 'x' }), undefined, 'auth', 'Google Docs didn’t connect', 'Google sign-in didn’t finish. Try connecting Google Docs again.'],
-    [{ pick: true }, undefined, (callback, Action) => callback({ action: Action.ERROR }), 'load', 'Google Docs didn’t connect', 'Google sign-in or the file picker didn’t load. Check your connection and reconnect Google.'],
-    [{ pick: true, session: { value: 'kept', expires: Date.now() + 1000 } }, undefined, pickFile('a', 'text/plain'), 'file', 'Couldn’t select a document', 'GT Page can’t open this file as a Google Doc. Choose a Google Docs file in Google Drive.'],
+    [
+      { pick: false },
+      ({ callback }) => callback({ error: 'x' }),
+      undefined,
+      'auth',
+      'Google Docs didn’t connect',
+      'Google sign-in didn’t finish. Try connecting Google Docs again.',
+    ],
+    [
+      { pick: true },
+      undefined,
+      (callback, Action) => callback({ action: Action.ERROR }),
+      'load',
+      'Google Docs didn’t connect',
+      'Google sign-in or the file picker didn’t load. Check your connection and reconnect Google.',
+    ],
+    [
+      { pick: true, session: { value: 'kept', expires: Date.now() + 1000 } },
+      undefined,
+      pickFile('a', 'text/plain'),
+      'file',
+      'Couldn’t select a document',
+      'GT Page can’t open this file as a Google Doc. Choose a Google Docs file in Google Drive.',
+    ],
   ];
   for (const [task, sign, choose, failure, title, text] of cases) {
     const { bridge, url, answer } = await invite(task);
@@ -384,7 +512,10 @@ test('a page that the app did not open, or that is inside another one', async (t
   ];
   for (const [address, how, asked] of wrong) {
     const page = open(t, bridge, address, how);
-    assert.deepEqual(stages(await run()), ['asking', 'Google Docs didn’t connect']);
+    assert.deepEqual(stages(await run()), [
+      'asking',
+      'Google Docs didn’t connect',
+    ]);
     assert.equal(page.sent.length, asked);
   }
   open(t, bridge, url);

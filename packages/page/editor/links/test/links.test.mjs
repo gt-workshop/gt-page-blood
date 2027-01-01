@@ -1,6 +1,5 @@
 // Addresses, and links in random documents, beside the original: what becomes a link while someone types, what the
 // commands for links do, and the window beside a link. A native program answers all of it once more.
-import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { autoLinkHref } from '../../../../../apps/page/src/editor/autolink.ts';
 import { linkAddress } from '../../../../../apps/page/src/editor/links.ts';
