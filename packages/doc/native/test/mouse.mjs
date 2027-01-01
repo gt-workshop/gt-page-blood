@@ -1,0 +1,123 @@
+// A mouse that somebody moves in Chrome, where every event has a time of its own.
+
+const HELD = { alt: 1, ctrl: 2, meta: 4, shift: 8 };
+const modifiersOf = (held) => held.reduce((all, name) => all + HELD[name], 0);
+
+export class Mouse {
+  constructor(page, devtools) {
+    this.page = page;
+    this.devtools = devtools;
+    this.time = Date.now() / 1000;
+    /** What the mouse drags, and somebody who waits for Chrome to say it. */
+    this.dragged = undefined;
+    this.onDrag = undefined;
+    devtools.on('Input.dragIntercepted', ({ data }) => this.onDrag?.(data));
+  }
+  static async in(page, devtools) {
+    await devtools.send('Input.setInterceptDrags', { enabled: true });
+    return new Mouse(page, devtools);
+  }
+  async send(type, event, button = 'left') {
+    const modifiers = modifiersOf(event.held);
+    const at = { x: event.x, y: event.y, modifiers };
+    if (this.dragged) {
+      await this.devtools.send('Input.dispatchDragEvent', {
+        type,
+        ...at,
+        data: this.dragged,
+      });
+      return;
+    }
+    const buttons = type === 'mouseReleased' ? 0 : button === 'right' ? 2 : 1;
+    await this.devtools.send('Input.dispatchMouseEvent', {
+      ...{
+        type,
+        ...at,
+        button,
+        buttons,
+        timestamp: this.time + event.time / 1000,
+      },
+      ...(type !== 'mouseMoved' && { clickCount: event.clicks }),
+    });
+  }
+  async play(event) {
+    if (event.type === 'down') await this.send('mousePressed', event);
+    else if (event.type === 'move') await this.move(event);
+    else if (event.type === 'menu') {
+      await this.send('mousePressed', event, 'right');
+      await this.send('mouseReleased', event, 'right');
+    } else {
+      await this.send(this.dragged ? 'drop' : 'mouseReleased', event);
+      this.dragged = undefined;
+    }
+  }
+  /** Moves, and finds out whether a drag has started with that. */
+  async move(event) {
+    if (this.dragged) return this.send('dragOver', event);
+    const said = new Promise((done) => (this.onDrag = done));
+    await this.page.evaluate(() => {
+      globalThis.drag = 'none';
+      const look = (event) =>
+        setTimeout(
+          () => (globalThis.drag = event.defaultPrevented ? 'refused' : 'started')
+        );
+      addEventListener('dragstart', look, { capture: true, once: true });
+      globalThis.endLook = () =>
+        removeEventListener('dragstart', look, { capture: true });
+    });
+    await this.send('mouseMoved', event);
+    const drag = await this.page.evaluate(
+      () =>
+        new Promise((done) =>
+          setTimeout(() => (globalThis.endLook(), done(globalThis.drag)), 10)
+        )
+    );
+    if (drag !== 'started') return;
+    this.dragged = await said;
+    await this.send('dragEnter', event);
+    await this.send('dragOver', event);
+  }
+}
+
+/** What somebody does next with the mouse: each event, without its point for those that are at a new one. */
+export function randomGesture(c, points) {
+  const held = c.pick([[], [], [], [], ['shift'], ['meta']]);
+  const [from, to, between] = points;
+  const at = ([x, y]) => ({ x, y });
+  const events = [];
+  let time = 0;
+  if (c.is(0.15))
+    return [{ type: 'menu', ...at(from), clicks: 1, held: [], time }];
+  const clicks = c.pick([1, 1, 1, 2, 2, 3]);
+  for (let i = 1; i <= clicks; i++) {
+    events.push({ type: 'down', ...at(from), clicks: i, held, time });
+    if (i < clicks || c.is(0.4))
+      events.push({
+        type: 'up',
+        ...at(from),
+        clicks: i,
+        held,
+        time: (time += 60),
+      });
+    time += 60;
+  }
+  if (events.at(-1).type === 'up') return events;
+  // Selecting or dragging: a real mouse doesn't jump at the start.
+  time += c.pick([0, 300]);
+  const near = [
+    from[0] + c.pick([-5, 5, 2, 0, 7]),
+    from[1] + c.pick([0, 4, -4, 6, 8]),
+  ];
+  const after = c.is(0.2) ? ['alt'] : held;
+  for (const point of [near, ...(c.is(0.5) ? [between] : []), to]) {
+    events.push({
+      type: 'move',
+      ...at(point),
+      clicks: 0,
+      held: after,
+      time: (time += 30),
+    });
+  }
+  events.push({ type: 'up', ...at(to), clicks, held: after, time: time + 30 });
+  return events;
+}
