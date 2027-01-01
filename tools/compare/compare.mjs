@@ -51,7 +51,7 @@ const plain = (text) =>
     .toLowerCase()
     .replaceAll(/-| ›/g, ' ')
     .replaceAll(/ +/g, ' ');
-let scenes = (await loadScenes()).filter(({ name, group }) =>
+const scenes = (await loadScenes()).filter(({ name, group }) =>
   words.length
     ? words.some((word) => plain(`${group} ${name}`).includes(plain(word)))
     : !options.random
