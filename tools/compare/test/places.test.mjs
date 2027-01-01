@@ -131,7 +131,10 @@ test('the controls of components, which a window has behind its document', () =>
   const shown = [
     surface(...[40, 200].map((y) => bar('div', 'jsx-controls', y))),
   ];
-  const at = (y) => [surface(), bar('inside', '', 200), bar('inside', '', y)];
+  const at = (y) => [
+    surface(),
+    ['inside', '', undefined, [200, y].map((one) => bar('inside', '', one))],
+  ];
   assert.deepEqual(compare([page(...shown)], [page(...at(40))]), {
     said: [],
     count: 1,

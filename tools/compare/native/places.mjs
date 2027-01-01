@@ -91,7 +91,9 @@ function joinedRect(a, b) {
 function takeControls(tree) {
   const found = [];
   let sight;
-  const isControls = (node) => has(node, 'jsx-controls') || node.tag === INSIDE;
+  // One around all of them has no place.
+  const isControls = (node) =>
+    has(node, 'jsx-controls') || (node.tag === INSIDE && node.rect);
   (function visit(node) {
     if (has(node, 'scroll-page')) sight = node.rect;
     found.push(...node.children.filter(isControls));
