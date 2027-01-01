@@ -11,6 +11,8 @@ pub struct Rest {
     is_loading: bool = false
     /// What waits for it, from the first on.
     waiting: Vec<Msg> = []
+    /// Whether a dialog that someone asked for couldn't be loaded. It waits until they try again or give up.
+    is_missing: bool = false
 }
 /// What a browser loads later.
 pub struct Parts {
@@ -55,6 +57,8 @@ pub enum RestMsg {
     /// It is here, see [[State.add_rest]].
     Loaded
     Unloaded
+    /// Closes the dialog that couldn't be loaded.
+    GiveUp
 }
 
 pub fn State.add_rest(mut s: State, move parts: Parts) { s.rest.parts = .Some(move parts) }
@@ -80,18 +84,34 @@ priv fn on_loading(mut s: State, msg: RestMsg, mut c: view.Commands<Msg, Job>) {
         .Load => load_rest(mut s.rest, mut c)
         .Loaded => {
             s.rest.is_loading = false
+            s.rest.is_missing = false
             follow_rest(mut s, .Open, mut c)
             for asked in move std.mem.take(mut s.rest.waiting) { on(mut s, move asked, mut c) }
         }
         .Unloaded => {
             s.rest.is_loading = false
-            let waiting = std.mem.take(mut s.rest.waiting)
             // Nothing can open the link in the address, so the documents are shown instead.
             let is_starting = s.links.is_starting()
             if is_starting { s.links = .{} }
+            s.rest.is_missing = s.rest.waiting.any(opens_dialog)
+            if s.rest.is_missing { return }
+            let waiting = std.mem.take(mut s.rest.waiting)
             if is_starting || waiting.any({ asked => !(asked is .Editor(.Mdx(.Near(_)))) }) { s.problem = NOT_LOADED.text() }
             c.after(TIMER, PAUSE, .Rest(.Load))
         }
+        .GiveUp => {
+            s.rest.is_missing = false
+            s.rest.waiting = []
+            c.after(TIMER, PAUSE, .Rest(.Load))
+        }
+    }
+}
+/// Whether someone who asks for this expects a dialog.
+priv fn opens_dialog(msg: Msg) -> bool {
+    match msg {
+        .Files(.Rename(_) | .Delete(_) | .History(_) | .NewFolder(_) | .RenameFolder(_) | .MoveFolder(_) | .MoveFile { .. }) => true
+        .Frame(.Settings(_)) | .Installer(.Explain(_)) => true
+        _ => false
     }
 }
 pub const NOT_LOADED: texts.Problem = texts.Problem {
@@ -111,7 +131,12 @@ pub fn press_rest(s: State, k: doc.KeyPress, now: page.editor.KeyState) -> Optio
     found
 }
 /// Draws what the rest shows in a place.
-pub fn draw_rest(mut v: view.View<Msg>, s: State, at: Place) { if s.rest.parts is .Some(own) { (own.draw)(mut v, s, at) } }
+pub fn draw_rest(mut v: view.View<Msg>, s: State, at: Place) {
+    if s.rest.parts is .Some(own) { return (own.draw)(mut v, s, at) }
+    if at is .Workspace && s.rest.is_missing { page.ui.missing_dialog(mut v, MISSING_DIALOG, LOAD_AGAIN, s.rest.is_loading, .Rest(.Load), .Rest(.GiveUp)) }
+}
+priv const MISSING_DIALOG: str = "This dialog didn’t load"
+priv const LOAD_AGAIN: str = "Check your connection and try again. If that doesn’t work, reload GT Page."
 
 // What a browser loads later.
 

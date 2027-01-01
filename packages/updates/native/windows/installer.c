@@ -17,6 +17,13 @@ static wchar_t *widen(const uint8_t *text, size_t size) {
   return out;
 }
 
+// The same for a path, in the form that the shell wants.
+static wchar_t *widen_path(const uint8_t *path, size_t size) {
+  wchar_t *out = widen(path, size);
+  for (wchar_t *c = out; c && *c; c++) if (*c == L'/') *c = L'\\';
+  return out;
+}
+
 // Writes the version of the system, and gives its length.
 uint64_t gt_update_kernel(uint8_t *out, size_t room) {
   // The usual functions say an older version to programs that don't name this one in their manifest.
@@ -42,7 +49,7 @@ static bool is_signed_by(HANDLE state, const wchar_t *signer) {
 }
 // Whether a file has a valid signature with this name in its certificate. Returns 0, or the system's error.
 int32_t gt_update_check(const uint8_t *path, size_t size, const uint8_t *signer, size_t signer_size) {
-  wchar_t *file = widen(path, size), *name = widen(signer, signer_size);
+  wchar_t *file = widen_path(path, size), *name = widen(signer, signer_size);
   if (!file || !name) return free(file), free(name), ERROR_OUTOFMEMORY;
   WINTRUST_FILE_INFO what = { .cbStruct = sizeof what, .pcwszFilePath = file };
   WINTRUST_DATA how = { .cbStruct = sizeof how, .dwUIChoice = WTD_UI_NONE, .fdwRevocationChecks = WTD_REVOKE_NONE, .dwUnionChoice = WTD_CHOICE_FILE, .pFile = &what, .dwStateAction = WTD_STATEACTION_VERIFY };
@@ -64,7 +71,7 @@ uint64_t gt_update_folder_beside(const uint8_t *path, size_t size, uint8_t *out,
 
 // Starts a program that goes on without this one. Returns 0, or the system's error.
 int32_t gt_update_start(const uint8_t *path, size_t size, const uint8_t *arguments, size_t arguments_size) {
-  wchar_t *file = widen(path, size), *words = widen(arguments, arguments_size);
+  wchar_t *file = widen_path(path, size), *words = widen(arguments, arguments_size);
   if (!file || !words) return free(file), free(words), ERROR_OUTOFMEMORY;
   HRESULT com = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
   // An installer that needs more rights than this program asks for them by itself in this way.
