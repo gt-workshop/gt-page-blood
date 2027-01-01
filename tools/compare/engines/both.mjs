@@ -8,6 +8,7 @@ import { compare } from '../difference.mjs';
 import { noise } from '../noise.mjs';
 import { read } from '../page/read.mjs';
 import { store } from '../page/store.mjs';
+import { bringWholeFonts } from './fonts.mjs';
 import { hands } from './hands.mjs';
 
 /** How long the slower one may take after a step to show the same, in milliseconds. A busy computer takes its time. */
@@ -28,6 +29,7 @@ async function open(browser, url, { size, stored }) {
     (address) => address.origin !== origin,
     (route) => route.abort()
   );
+  await bringWholeFonts(context);
   await context.addInitScript(hands);
   const page = await context.newPage();
   const version = { page, context, origin, messages: [], files: [] };

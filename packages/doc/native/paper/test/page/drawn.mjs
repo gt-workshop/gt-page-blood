@@ -12,6 +12,7 @@ import {
 import { longer } from '../../../test/page/longer.mjs';
 import { barOf, dresses, wear, withGroups } from './groups.mjs';
 import { withoutLater } from './later.mjs';
+import { withPictures } from './pictures.mjs';
 
 export { tables } from './tables.mjs';
 
@@ -25,7 +26,7 @@ export const ready = () =>
   Promise.all(FONTS.map((font) => document.fonts.load(font)));
 
 function documentOf(c, hasAll) {
-  const plain = longer(c, randomDocument(c), c.is(0.3));
+  const plain = withPictures(c, longer(c, randomDocument(c), c.is(0.3)));
   const doc = c.is(0.4) ? withGroups(c, plain) : plain;
   return hasAll ? doc : withoutLater(doc);
 }
@@ -138,6 +139,10 @@ const plain = ({ x, y, width, height }) => [
 /** Whether anything around a node hides it, such as a tab that isn't open. */
 const isSeen = (node) =>
   (node.nodeType === Node.TEXT_NODE ? node.parentNode : node).checkVisibility();
+/** Whether a picture is a block of its own, and not in the line of a text. */
+const isBlock = (it) =>
+  it.matches('img') &&
+  !view.state.doc.resolve(view.posAtDOM(it, 0)).parent.isTextblock;
 /** What is in the lines of a document: texts, pictures and ends of lines, each with its rectangles. */
 function* inLines() {
   const walk = document.createTreeWalker(
@@ -153,7 +158,7 @@ function* inLines() {
       yield [it.data, [...range.getClientRects()].map(plain)];
     } else if (/\b(ProseMirror-(separator|trailingBreak))\b/.test(it.className))
       continue;
-    else if (it.matches('br, img:not(.ProseMirror > img, li > img)'))
+    else if (it.matches('br, img') && !isBlock(it))
       yield [`<${it.localName}>`, [...it.getClientRects()].map(plain)];
   }
 }
@@ -294,6 +299,7 @@ function notInOurs() {
 export function places() {
   const area = room();
   corner = area;
+  const own = view.dom.getBoundingClientRect();
   const [blocks, bars] = [[], []];
   view.state.doc.descendants((node, pos) => {
     const dom = view.nodeDOM(pos);
@@ -309,8 +315,10 @@ export function places() {
   return {
     left: area.x,
     top: area.y,
-    width: view.dom.getBoundingClientRect().width,
-    height: area.height,
+    width: own.width,
+    // From the margin of the first block on, which is outside of the element.
+    height: own.bottom - area.y,
+    below: area.y + area.height - own.bottom,
     blocks,
     bars,
     texts: [...inLines()],
