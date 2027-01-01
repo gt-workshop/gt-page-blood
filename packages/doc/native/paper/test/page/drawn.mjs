@@ -273,7 +273,7 @@ function namedAt(x, y) {
   const mark = found.closest('[data-issue]');
   return [named(found), mark && named(mark)];
 }
-/** Says whether something is at a point that ours doesn't have: a rounded corner or the marker of a list. */
+/** Says whether something is at a point that ours doesn't have, which is a rounded corner. */
 function notInOurs() {
   const isIn = (r, x, y) =>
     x >= r.left - 1 && x <= r.right && y >= r.top - 1 && y <= r.bottom;
@@ -287,12 +287,7 @@ function notInOurs() {
     isIn(r, x, y) &&
     Math.min(x - r.left, r.right - x) <= radius &&
     Math.min(y - r.top, r.bottom - y) <= radius;
-  return (x, y) => {
-    const found = document.elementFromPoint(x, y);
-    const isMarker =
-      found?.localName === 'li' && x < found.getBoundingClientRect().left;
-    return isMarker || round.some((one) => isInCorner(one, x, y));
-  };
+  return (x, y) => round.some((one) => isInCorner(one, x, y));
 }
 
 /** Where all blocks are and every line of each text, from the corner of that room. */
