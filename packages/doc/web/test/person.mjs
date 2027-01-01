@@ -1,4 +1,5 @@
 // A person who does the same in our view and in the original's, with real keys and a real mouse.
+import { setTimeout as pause } from 'node:timers/promises';
 
 /** The part of two texts in which they differ, with a bit around it. */
 function onlyOther(a, b) {
@@ -19,10 +20,16 @@ function onlyOther(a, b) {
 /** The original broke, so there is nothing more to compare with. */
 export class Broken extends Error {}
 
+/** So low is a window in which most of a long document is far away. */
+const LOW = 200;
 /** Both views, each in a page of its own. */
 export class Both {
-  constructor(pages) {
+  constructor(pages, name) {
     this.pages = pages;
+    // Firefox either scrolls to the cursor before the view hears of it, or after that. Then the view has scrolled by itself,
+    // and 5 pixels further.
+    this.slack = name === 'firefox' ? 5 : 1;
+    this.size = pages[0].viewportSize();
     this.story = [];
     /** What is left of something to compare without what doesn't count in it. */
     this.plain = (text) => text;
@@ -32,11 +39,15 @@ export class Both {
     );
   }
   static async open(browser, open, script) {
-    return new Both(await Promise.all([0, 1].map(() => open(browser, script))));
+    const pages = await Promise.all([0, 1].map(() => open(browser, script)));
+    return new Both(pages, browser.name);
   }
-  /** Shows a document in both, in the place of the one before. */
+  /** Shows a document in both, in the place of the one before. The window is low for a long one. */
   async show(options) {
     this.story = [];
+    this.isLong = Boolean(options.long);
+    const size = { ...this.size, ...(this.isLong && { height: LOW }) };
+    await Promise.all(this.pages.map((page) => page.setViewportSize(size)));
     const shown = await Promise.all(
       this.pages.map((page, i) =>
         page.evaluate(
@@ -68,17 +79,54 @@ export class Both {
     const seen = await this.inBoth(after, (page) =>
       page.evaluate((ms) => window.tests.look(ms), ms)
     );
-    const [ours, theirs] = seen.map(({ box, ...one }, i) => {
-      const all = { ...one, answer: JSON.stringify(answers[i] ?? null) };
+    const places = await this.settle(after);
+    const [ours, theirs] = seen.map((one, i) => {
+      const all = {
+        ...one,
+        'how far it is scrolled': String(places[i].scrolled),
+        answer: JSON.stringify(answers[i] ?? null),
+      };
       return Object.fromEntries(
         Object.entries(all).map(([what, text]) => [what, this.plain(text)])
       );
     });
-    this.box = seen[1].box;
+    if (this.isLong)
+      await this.inBoth(after, (page) =>
+        page.evaluate(() => window.tests.choose())
+      );
+    this.box = places[1].box;
     for (const what in theirs)
       if (ours[what] !== theirs[what])
         throw new Error(this.tell(after, what, ours, theirs));
     this.last = theirs;
+  }
+  /**
+   * Where both documents are, once they are equally high and have come to rest in the same place. Ours finds out a moment
+   * later how high the blocks are that are far away, and browsers don't keep what somebody sees in its place at once. Some
+   * of them also go to another place in many small steps.
+   */
+  async settle(after) {
+    let before = [];
+    for (let i = 0; ; i++) {
+      const places = await this.inBoth(after, (page) =>
+        page.evaluate(() => window.tests.place())
+      );
+      const now = places.map(({ scrolled }) => scrolled);
+      const [ours, theirs] = now;
+      const furthest = places.map(({ box }) => box.furthest);
+      const isKnown = Math.abs(furthest[0] - furthest[1]) <= 1;
+      const isStill =
+        !this.isLong || (isKnown && String(now) === String(before));
+      before = now;
+      if ((ours === theirs && isStill) || i > 40) return places;
+      // Browsers scroll by whole pixels, and ours may go there in several steps. And what a browser keeps in its place is up to
+      // it once it has written over several blocks.
+      const isClose =
+        Math.abs(ours - theirs) <= this.slack || places[1].hasMerged;
+      if (isClose && isStill)
+        await this.pages[0].evaluate((top) => window.tests.scroll(top), theirs);
+      else await pause(50);
+    }
   }
   /** Says what is different, and what came before it. */
   tell(after, what, ours, theirs) {
@@ -104,14 +152,14 @@ export class Both {
     const timer = setTimeout(() => this.tellLate(ms).then(reject, reject), ms);
     await Promise.race([work, promise]).finally(() => clearTimeout(timer));
   }
-  /** Says which page hangs, and after what. */
+  /** Says which page hangs, and after what. If both do, the browser does: for WebKit, one of its own commands can be endless. */
   async tellLate(ms) {
     const [ours, theirs] = await Promise.all(
       this.pages.map((page) =>
         Promise.race([page.evaluate(() => 'answers'), soon(5000, 'hangs')])
       )
     );
-    const Kind = ours === 'answers' && theirs === 'hangs' ? Broken : Error;
+    const Kind = theirs === 'hangs' ? Broken : Error;
     return new Kind(
       `After ${ms} ms our page ${ours}, and the original's ${theirs}:\n  ${this.story.slice(-15).join('\n  ')}`
     );
@@ -209,6 +257,7 @@ function randomDeed(c, box, kind) {
   if (kind === 'early') return earlyPaste(c);
   if (kind in EARLY_DROPS) return earlyDrop(c, kind);
   if (kind === 'compose') return randomWriting(c);
+  if (kind === 'scroll') return scrollTo(Math.round(c.next() * box.furthest));
   if (kind === 'correct') return seeded(c, 'correcting a word', 'correct');
   if (kind === 'format')
     return seeded(c, 'other looks by the browser', 'format');
@@ -232,9 +281,14 @@ function randomDeed(c, box, kind) {
 /** How long the person waits after that, in milliseconds. */
 const randomPause = (c) => c.pick([0, 5, 25, 30, 60, 250, 700]);
 
+/** Scrolls the window of a long document. */
+export const scrollTo = (top) => [
+  `scrolling to ${top}`,
+  (page) => page.evaluate((top) => window.tests.scroll(top), top),
+];
 const rounded = (point) => point.map((n) => n.toFixed(1)).join(', ');
 /** Does something while keys are held. */
-async function holding(page, keys, act) {
+export async function holding(page, keys, act) {
   for (const key of keys) await page.keyboard.down(key);
   const answer = await act();
   for (const key of keys) await page.keyboard.up(key);
@@ -434,14 +488,25 @@ async function protocol(page) {
   return sessions.get(page);
 }
 /** Shows a text that an input method is still working on, with the cursor in it. */
-const writeOn = async (page, text, caret = text.length) =>
+export const writeOn = async (page, text, caret = text.length) =>
   (await protocol(page)).send('Input.imeSetComposition', {
     text,
     selectionStart: caret,
     selectionEnd: caret,
   });
-const writeForGood = async (page, text) =>
+export const writeForGood = async (page, text) =>
   (await protocol(page)).send('Input.insertText', { text });
+/** Writes an "e" and holds its key while something is done. On a Mac, that writes nothing more, and offers other letters. */
+export async function holdLetter(page, act) {
+  const key = { key: 'e', code: 'KeyE', windowsVirtualKeyCode: 69 };
+  const session = await protocol(page);
+  const press = (type, more) =>
+    session.send('Input.dispatchKeyEvent', { type, ...key, ...more });
+  await press('keyDown', { text: 'e' });
+  for (let i = 0; i < 3; i++) await press('rawKeyDown', { autoRepeat: true });
+  await act();
+  await press('keyUp');
+}
 /** Writes on with an input method, takes over what was written, or gives up. */
 function randomWriting(c) {
   const text = c.pick(WRITTEN);

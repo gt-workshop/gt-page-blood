@@ -138,7 +138,7 @@ try {
     assert.equal(checks.length, count);
     return checks;
   }
-  const text = '🍏 We quickly left. A line to flag.';
+  const text = '🍏 We felt very tired. A line to flag.';
   await editor.click();
   await page.keyboard.insertText(text);
   if (!(await page.locator('.library').count()))
@@ -225,8 +225,8 @@ try {
   assert.equal(await mark.textContent(), 'A line to flag.');
   assert.deepEqual(await calls(), [text]);
   assert.equal(
-    await editor.locator('[class~="gt-english.adverb"]').textContent(),
-    'quickly'
+    await editor.locator('[class~="gt-english.intensifier"]').textContent(),
+    'very'
   );
   await note.locator('.note-select').click();
   assert.equal(await note.getAttribute('aria-current'), 'true');
@@ -264,7 +264,7 @@ try {
   const original = await editor.textContent();
   await page.clock.install();
   await page.reload();
-  await editor.filter({ hasText: 'quickly' }).waitFor();
+  await editor.filter({ hasText: 'very tired' }).waitFor();
   assert.equal((await waitForChecks(4)).at(-1), original);
 
   // Only the open draft is sent. The previous draft and the unopened samples
@@ -354,8 +354,8 @@ try {
 
   // Opening another document checks it. Reloading the renderer must restore
   // its mark without another paid check.
-  await page.locator('[data-file]').filter({ hasText: 'quickly' }).click();
-  await editor.filter({ hasText: 'quickly' }).waitFor();
+  await page.locator('[data-file]').filter({ hasText: 'very tired' }).click();
+  await editor.filter({ hasText: 'very tired' }).waitFor();
   await mark.waitFor();
   assert.deepEqual(await calls(), expected);
   await page.reload();

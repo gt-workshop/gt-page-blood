@@ -1,0 +1,93 @@
+/// The keys of somebody who has given some of them commands of their own. On a Mac there is a file for that, which AppKit reads
+/// for all apps: `~/Library/KeyBindings/DefaultKeyBinding.dict`.
+namespace typing
+
+/// One of the things that such a key does.
+@derive(Copy, Eq, Show)
+pub enum Own {
+    Command(Command)
+    /// Something from the Edit menu. The system keeps Undo and Redo to itself.
+    Edit(Action)
+}
+
+/// What a key does when AppKit has these commands for it, by their names, such as `moveBackward:moveToEndOfParagraph:`. None when
+/// that is the same as for everybody. Otherwise the key writes nothing, even if nothing comes of it.
+pub fn own_of(names: str, key: str, held: view.Held) -> Option<Vec<Own>> {
+    if names == "noop:" && !held.command() && (is_letter(key) || key == "Enter") { return .Some([]) }
+    let own = known(names)
+    if own.is_empty() { own = [.Command(c) for c in left_commands(key, held)] }
+    let usual: Vec<Own> = [.Command(c) for c in mac_commands(key, held)]
+    if own == usual { .None } else { .Some(own) }
+}
+priv fn is_letter(key: str) -> bool { !key.is_empty() && chars.width(chars.at(key, 0)) == key.len() }
+
+/// The commands that Chrome knows by these names. It does nothing more after one that it can't do.
+priv fn known(names: str) -> Vec<Own> {
+    let out: Vec<Own> = []
+    for name in names.split(":") {
+        // What a key writes is up to the key, whatever AppKit says.
+        if name.is_empty() || name == "noop" || name.starts_with("insert") { continue }
+        let .Some(own) = own_named(name) else { break }
+        out.push(own)
+    }
+    out
+}
+/// What is left of a key for which AppKit has nothing that can be done: what Chrome's own table has for it, which is the one of
+/// other systems with Option in the place of Control.
+priv fn left_commands(key: str, held: view.Held) -> Vec<Command> {
+    if held.command() || is_letter(key) { return [] }
+    match key {
+        _ if held.alt && held.shift && key != "ArrowLeft" && key != "ArrowRight" => []
+        "ArrowUp" if held.alt => move_by(held, .Backward, .Paragraph)
+        "ArrowDown" if held.alt => move_by(held, .Forward, .Paragraph)
+        "Home" if !held.alt => move_by(held, .Backward, .LineEnd)
+        "End" if !held.alt => move_by(held, .Forward, .LineEnd)
+        _ => mac_commands(key, held)
+    }
+}
+
+priv fn own_named(name: str) -> Option<Own> {
+    match name {
+        "copy" => .Some(.Edit(.Copy))
+        "cut" => .Some(.Edit(.Cut))
+        "paste" => .Some(.Edit(.Paste))
+        "selectAll" => .Some(.Edit(.SelectAll))
+        "delete" => .Some(.Edit(.Delete))
+        "transpose" => .Some(.Command(.Transpose))
+        "yank" => .Some(.Command(.Yank))
+        "scrollToBeginningOfDocument" => .Some(.Command(.Scroll(.ToStart)))
+        "scrollToEndOfDocument" => .Some(.Command(.Scroll(.ToEnd)))
+        "deleteBackwardByDecomposingPreviousCharacter" => .Some(.Command(.Delete { way: .Backward, by: .Character }))
+        _ => if name.starts_with("delete") { deletion_named(name) } else { move_named(name) }
+    }
+}
+priv fn deletion_named(name: str) -> Option<Own> {
+    let (way, by) = goal_named(name.strip_prefix("delete") ?? return .None)?
+    let is_known = way is .Backward | .Forward && by is .Character | .Word | .LineEnd | .ParagraphEnd
+    if is_known { .Some(.Command(.Delete { way, by })) } else { .None }
+}
+priv fn move_named(name: str) -> Option<Own> {
+    let extends = name.ends_with("AndModifySelection")
+    let plain = name.strip_suffix("AndModifySelection") ?? name
+    if plain == "pageUp" { return .Some(.Command(.Move { way: .Backward, by: .Page, extends })) }
+    if plain == "pageDown" { return .Some(.Command(.Move { way: .Forward, by: .Page, extends })) }
+    let (way, by) = goal_named(plain.strip_prefix("move") ?? return .None)?
+    .Some(.Command(.Move { way, by, extends }))
+}
+/// Where the rest of such a name says that something goes.
+priv fn goal_named(rest: str) -> Option<(Way, Unit)> {
+    .Some(match rest {
+        "Left" => (.Left, .Character), "Right" => (.Right, .Character)
+        "Backward" => (.Backward, .Character), "Forward" => (.Forward, .Character)
+        "WordLeft" => (.Left, .Word), "WordRight" => (.Right, .Word)
+        "WordBackward" => (.Backward, .Word), "WordForward" => (.Forward, .Word)
+        "ToLeftEndOfLine" => (.Left, .LineEnd), "ToRightEndOfLine" => (.Right, .LineEnd)
+        "ToBeginningOfLine" => (.Backward, .LineEnd), "ToEndOfLine" => (.Forward, .LineEnd)
+        "ParagraphBackward" => (.Backward, .Paragraph), "ParagraphForward" => (.Forward, .Paragraph)
+        "ToBeginningOfParagraph" => (.Backward, .ParagraphEnd), "ToEndOfParagraph" => (.Forward, .ParagraphEnd)
+        "ToBeginningOfDocument" => (.Backward, .DocumentEnd), "ToEndOfDocument" => (.Forward, .DocumentEnd)
+        // These two are only there for moves.
+        "Up" => (.Backward, .Line), "Down" => (.Forward, .Line)
+        _ => return .None
+    })
+}

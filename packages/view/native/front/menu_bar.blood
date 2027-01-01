@@ -1,0 +1,476 @@
+/// The app's menus in a bar above the page, for a system that has no place for them: Linux. It does what the one of Chromium
+/// does there, looks like it, and is painted like everything else in the window. Whoever runs the program says what is in it,
+/// and asks for what somebody has chosen:
+///
+/// ```blood
+/// screen.show_menu_bar([view.native.BarMenu { name: "File", lines: [.{ label: "Quit", keys: "Ctrl+Q", number: 1 }] }], look)
+/// if screen.take_chosen() is .Some(number) { .. }
+/// ```
+///
+/// Places count from the top left corner of the page, so the bar is at negative heights. While the keys are for the bar or for a
+/// menu, the page keeps its focus, but hears nothing of them.
+namespace view.native
+
+/// A menu by its name in the bar.
+@derive(Eq, Show)
+pub struct BarMenu { pub name: str, pub lines: Vec<BarLine> }
+/// What a line says, the keys that do the same, and the number by which whoever runs the program knows it. One that says nothing
+/// separates those around it.
+@derive(Eq, Show)
+pub struct BarLine { pub label: str = "", pub keys: str = "", pub number: u32 = 0 }
+
+/// What the bar looks like: the name of its font among those of the window, the size of its letters in points, and how many times
+/// as large as usual everything is, apart from the zoom of the page.
+@derive(Eq, Show)
+pub struct BarLook { pub family: str, pub size: f64, pub times: f64 = 1.0, pub colors: BarColors }
+/// Its colors, as `0xRRGGBB`.
+@derive(Copy, Eq, Show)
+pub struct BarColors {
+    /// What is behind the names in the bar, and the names.
+    pub bar: u32
+    pub names: u32
+    /// What is behind the lines of a menu, and their letters, and the line between two groups.
+    pub menu: u32
+    pub lines: u32
+    pub gap: u32
+    /// What is behind the line that somebody is about to choose, its letters, and its edge if it has one, which is a little round
+    /// then.
+    pub chosen: u32
+    pub chosen_lines: u32
+    pub chosen_edge: Option<u32> = .None
+}
+
+struct MenuBar {
+    menus: Vec<BarMenu> = []
+    look: Option<BarLook> = .None
+    /// Whether nobody sees it for now, because the window fills the screen.
+    is_hidden: bool = false
+    /// The names, and how high the bar is, in points of its own.
+    names: Vec<Spelled> = []
+    height: f64 = 0.0
+    baseline: f64 = 0.0
+    /// The name that the keys are for, if they are for the bar.
+    at: Option<u64> = .None
+    open: Option<OpenMenu> = .None
+    /// Whether Alt is down, and nothing else has happened since.
+    is_alt_alone: bool = false
+    /// Whether the button went down here, so that the page has to hear nothing of its release. And the finger that is here.
+    is_pressed: bool = false
+    finger: Option<u32> = .None
+    chosen: Option<u32> = .None
+}
+struct OpenMenu {
+    /// Which one it is, and whether the keys have opened it.
+    n: u64
+    is_by_keys: bool
+    rows: Vec<Row>
+    /// The row that somebody is about to choose.
+    at: Option<u64> = .None
+    /// Where it is in points of the page.
+    place: paint.Rect
+}
+/// A line of a menu, in points of the bar from the top of the menu.
+struct Row { top: f64, height: f64, baseline: f64, label: Spelled, keys: Spelled, number: u32 }
+/// A text, and where each of its letters begins.
+struct Spelled { letters: Vec<(str, f64)> = [], x: f64 = 0.0, width: f64 = 0.0 }
+
+// Its sizes, in points for text of the usual size.
+
+/// How much is above and below the letters of a name, and beside them.
+priv const OVER_NAME: f64 = 5.0
+priv const BESIDE_NAME: f64 = 6.0
+/// The same in a menu, whose letters are larger by one.
+priv const OVER_LINE: f64 = 6.0
+priv const BESIDE_LINE: f64 = 20.0
+priv const LARGER: f64 = 1.0
+/// How far the keys are from the label at least.
+priv const BEFORE_KEYS: f64 = 8.0
+/// How high the room between two groups is, where the line in it is, and how thick that is.
+priv const GAP: f64 = 17.0
+priv const INTO_GAP: f64 = 8.0
+priv const THIN: f64 = 1.0
+/// A menu has round corners, and no lines there.
+priv const MENU_ROUND: f64 = 12.0
+/// It begins that much above the lower edge of the bar.
+priv const MENU_RISE: f64 = 1.0
+priv const NAME_ROUND: f64 = 4.0
+priv const LINE_ROUND: f64 = 3.0
+/// The ring is so thick, and so far from the name.
+priv const RING: f64 = 2.0
+/// How much is seen of the box over the name that has the keys, and of the one whose menu is open.
+priv const TINT: f64 = 0.128
+priv const OPEN_TINT: f64 = 0.28
+/// How much of their own color the keys have.
+priv const FAINT_KEYS: f64 = 0.55
+/// The shadows of a menu: how dark, how far below and how soft.
+priv const SHADOWS: [(f64, f64, f64); 2] = [(0.169, 12.5, 14.8), (0.105, 0.5, 7.9)]
+
+/// Shows a bar with these menus above the page, or another one than before.
+pub fn Screen.show_menu_bar(mut s: Screen, move menus: Vec<BarMenu>, move look: BarLook) needs { lines.Measure, ui.WindowHost } {
+    if s.menu_bar.look is .Some(now) && now == look && s.menu_bar.menus == menus { return }
+    s.leave_menu_bar()
+    let letters = s.bar_letters(look, look.size)
+    let (up, down) = s.rise_of(letters)
+    s.menu_bar.height = up + down + 2.0 * OVER_NAME
+    s.menu_bar.baseline = OVER_NAME + up
+    let x = 0.0
+    s.menu_bar.names = []
+    for menu in menus {
+        let name = Spelled { x: x + BESIDE_NAME, ..s.spell(menu.name, letters) }
+        x += name.width + 2.0 * BESIDE_NAME
+        s.menu_bar.names.push(move name)
+    }
+    s.menu_bar.menus = move menus
+    s.menu_bar.look = .Some(move look)
+    s.make_room()
+}
+/// Takes the bar away while the window fills the screen.
+pub fn Screen.hide_menu_bar(mut s: Screen, is_hidden: bool) needs { ui.WindowHost } {
+    if s.menu_bar.is_hidden == is_hidden { return }
+    s.leave_menu_bar()
+    s.menu_bar.is_hidden = is_hidden
+    s.make_room()
+}
+/// The number of the line that somebody has chosen, once.
+pub fn Screen.take_chosen(mut s: Screen) -> Option<u32> { s.menu_bar.chosen.take() }
+
+/// How many points of the page one of the bar is.
+priv fn Screen.bar_point(s: Screen) -> f64 { (if s.menu_bar.look is .Some(look) { look.times } else { 1.0 }) / s.window.zoom }
+/// How much room the bar needs above the page now.
+fn Screen.menu_bar_room(s: Screen) -> f64 {
+    if s.menu_bar.look is .None || s.menu_bar.is_hidden { 0.0 } else { paint.snap(s.menu_bar.height * s.bar_point(), s.window.scale) }
+}
+/// Gives it that room.
+fn Screen.make_room(mut s: Screen) needs { ui.WindowHost } {
+    let (room, before) = (s.menu_bar_room(), s.window.top)
+    if room == before { return }
+    s.window.top = room
+    s.resize(s.window.width, s.window.height + before - room)
+}
+
+// Letters. Chromium gives each a whole number of points here, whatever the screen has.
+
+priv fn Screen.bar_letters(s: Screen, look: BarLook, size: f64) -> styles.Letters {
+    styles.Letters { family: look.family.clone(), size, ligatures: false }
+}
+/// How far they go up and down from their line.
+priv fn Screen.rise_of(s: Screen, letters: styles.Letters) -> (f64, f64) needs { lines.Measure } {
+    let m = lines.Measure.metrics(s.layout.families().look(letters), 1.0)
+    (m.ascent.ceil(), m.descent.ceil())
+}
+priv fn Screen.spell(s: Screen, text: str, letters: styles.Letters) -> Spelled needs { lines.Measure } {
+    let look = s.layout.families().look(letters)
+    let (together, others): (Vec<i32>, Vec<lines.Other>) = ([], [])
+    lines.Measure.widths(text, look, 1.0, false, mut together, mut others)
+    let out = Spelled {}
+    let i: u64 = 0
+    for c in text.chars() {
+        let letter = std.text.from_scalar(c)
+        let alone: Vec<i32> = []
+        lines.Measure.widths(letter, look, 1.0, false, mut alone, mut others)
+        // What a letter is nearer to the next one than alone isn't rounded.
+        let (own, nearer) = (pixels_of(alone[0]), pixels_of(together[i] - alone[0]))
+        i += letter.len()
+        out.letters.push((move letter, out.width))
+        out.width += own.round() + nearer
+    }
+    out.width = out.width.ceil()
+    out
+}
+priv fn pixels_of(step: i32) -> f64 { step.to_f64() / 65536.0 }
+
+// What somebody does.
+
+/// Lets the bar hear of something before the page does. True if the page has to hear nothing of it.
+fn Screen.tell_menu_bar(mut s: Screen, e: ui.engine.HostEvent, held: view.Held) -> bool needs { lines.Measure } {
+    if s.window.top == 0.0 { return false }
+    let (x, y) = (points(e.a), points(e.b))
+    match e.kind {
+        ui.engine.EV_MODS => {
+            s.watch_alt(held)
+            return false
+        }
+        ui.engine.EV_MOVE => return s.move_over_menu_bar(x, y)
+        ui.engine.EV_DOWN | ui.engine.EV_SCROLL | ui.engine.EV_KEY | ui.engine.EV_TEXT | TOUCH => s.menu_bar.is_alt_alone = false
+        ui.engine.EV_BLUR | ui.engine.EV_RESIZE => {
+            s.leave_menu_bar()
+            return false
+        }
+        _ => ()
+    }
+    let (is_open, has_keys) = (s.menu_bar.open is .Some(_), s.has_menu_keys())
+    match e.kind {
+        ui.engine.EV_DOWN => s.press_menu_bar(x, y, button_of(e.mods))
+        ui.engine.EV_UP => {
+            if is_open { s.choose_line_at(x, y) }
+            std.mem.replace(mut s.menu_bar.is_pressed, false) || is_open
+        }
+        TOUCH => s.touch_menu_bar(e, x, y)
+        // The page knows where the mouse is unless it is over the bar.
+        ui.engine.EV_SCROLL => is_open || !s.mouse.is_here
+        ui.engine.EV_KEY if is_open => {
+            s.press_in_menu(name_of(e.a))
+            true
+        }
+        // The app's own keys do there what they always do.
+        ui.engine.EV_KEY if has_keys && !held.command() => {
+            s.press_on_name(name_of(e.a), held.shift)
+            true
+        }
+        ui.engine.EV_TEXT => {
+            if is_open { s.seek_letter(written(e.b)) }
+            has_keys
+        }
+        _ => false
+    }
+}
+/// Whether the keys are for the bar, or for a menu.
+fn Screen.has_menu_keys(s: Screen) -> bool { s.menu_bar.open is .Some(_) || s.menu_bar.at is .Some(_) }
+
+/// Alt, pressed and released with nothing else, goes to the first name, and back to the page.
+priv fn Screen.watch_alt(mut s: Screen, held: view.Held) {
+    let was_free = s.mouse.held.none()
+    if held.none() && std.mem.replace(mut s.menu_bar.is_alt_alone, false) && s.menu_bar.open is .None {
+        s.menu_bar.at = if s.menu_bar.at is .None { .Some(0) } else { .None }
+        s.end_composing()
+        s.repaint()
+    }
+    s.menu_bar.is_alt_alone = was_free && held.alt && !held.shift && !held.ctrl && !held.meta
+}
+
+/// The name at a place, if there is one.
+priv fn Screen.name_at(s: Screen, x: f64, y: f64) -> Option<u64> {
+    if y >= 0.0 { return .None }
+    let at = x / s.bar_point()
+    s.menu_bar.names.find_index({ name => at >= name.x - BESIDE_NAME && at < name.x + name.width + BESIDE_NAME })
+}
+/// The row of the open menu at a place, if it can be chosen.
+priv fn Screen.row_at(s: Screen, x: f64, y: f64) -> Option<u64> {
+    let .Some(open) = s.menu_bar.open else { return .None }
+    if !open.place.holds(x, y) { return .None }
+    let at = (y - open.place.y) / s.bar_point()
+    open.rows.find_index({ row => at >= row.top && at < row.top + row.height && !row.label.letters.is_empty() })
+}
+
+/// A menu that is open goes along with the mouse from name to name, and takes the line below it.
+priv fn Screen.move_over_menu_bar(mut s: Screen, x: f64, y: f64) -> bool needs { lines.Measure } {
+    let .Some(open) = s.menu_bar.open else {
+        // The page goes on with what it has begun there.
+        if y >= 0.0 || s.mouse.button is .Some(_) { return false }
+        if s.mouse.is_here { s.take_mouse_away() }
+        return true
+    }
+    let n = open.n
+    if s.name_at(x, y) is .Some(other) && other != n { s.open_menu(other, false) } else { s.go_to_row(s.row_at(x, y)) }
+    true
+}
+/// A press opens the menu of a name, or closes the one that is open.
+priv fn Screen.press_menu_bar(mut s: Screen, x: f64, y: f64, button: u8) -> bool needs { lines.Measure } {
+    if s.menu_bar.open is .Some(open) {
+        if !open.place.holds(x, y) { s.leave_menu_bar() }
+        s.menu_bar.is_pressed = true
+        return true
+    }
+    s.leave_menu_bar()
+    if y >= 0.0 || s.mouse.button is .Some(_) { return false }
+    if button == 0 && s.name_at(x, y) is .Some(n) { s.open_menu(n, false) }
+    s.menu_bar.is_pressed = true
+    true
+}
+/// A finger does what the button of the mouse does.
+priv fn Screen.touch_menu_bar(mut s: Screen, e: ui.engine.HostEvent, x: f64, y: f64) -> bool needs { lines.Measure } {
+    let (change, id) = (change_in(e), e.mods >> ID)
+    if change is .Down && (y < 0.0 || s.menu_bar.open is .Some(_)) && s.menu_bar.finger is .None {
+        s.menu_bar.finger = .Some(id)
+        let _ = s.press_menu_bar(x, y, 0)
+        s.menu_bar.is_pressed = false
+    } else if s.menu_bar.finger != .Some(id) { return false }
+    if change is .Up { s.choose_line_at(x, y) } else if s.menu_bar.open is .Some(_) { s.go_to_row(s.row_at(x, y)) }
+    if change is .Up | .Gone { s.menu_bar.finger = .None }
+    true
+}
+
+/// A key while a menu is open. The arrows to the sides do nothing there.
+priv fn Screen.press_in_menu(mut s: Screen, key: str) {
+    let .Some(open) = s.menu_bar.open else { return }
+    let (now, count) = (open.at, open.rows.len())
+    match key {
+        "ArrowDown" => s.go_to_row(s.row_after(if now is .Some(at) { at + 1 } else { 0 }, 1))
+        "ArrowUp" => s.go_to_row(s.row_after((if now is .Some(at) { at } else { 0 }) + count - 1, count - 1))
+        "Home" => s.go_to_row(s.row_after(0, 1))
+        "End" => s.go_to_row(s.row_after(count - 1, count - 1))
+        "Enter" | " " => if now is .Some(at) { s.choose_line(at) }
+        "Escape" => {
+            let name: Option<u64> = if open.is_by_keys { .Some(open.n) } else { .None }
+            s.leave_menu_bar()
+            s.menu_bar.at = name
+        }
+        _ => ()
+    }
+}
+/// The first row from a place on that can be chosen, in steps of so many rows. After the last one comes the first.
+priv fn Screen.row_after(s: Screen, from: u64, step: u64) -> Option<u64> {
+    let .Some(open) = s.menu_bar.open else { return .None }
+    let at = from % open.rows.len()
+    for _ in 0..open.rows.len() {
+        if !open.rows[at].label.letters.is_empty() { return .Some(at) }
+        at = (at + step) % open.rows.len()
+    }
+    .None
+}
+/// A letter chooses the only line that begins with it, or goes from one of them to the next.
+priv fn Screen.seek_letter(mut s: Screen, letter: str) {
+    let .Some(open) = s.menu_bar.open else { return }
+    let wanted = chars.lower(letter)
+    let found = [i for i in 0..open.rows.len() if open.rows[i].label.letters.len() > 0 && chars.lower(open.rows[i].label.letters[0].0) == wanted]
+    if found.is_empty() { return }
+    if found.len() == 1 { return s.choose_line(found[0]) }
+    let now = open.at
+    let next = found.find_index({ i => now is .Some(at) && i > at }) ?? 0
+    s.go_to_row(.Some(found[next]))
+}
+/// A key while a name has the keys. None of them goes to the page.
+priv fn Screen.press_on_name(mut s: Screen, key: str, is_back: bool) needs { lines.Measure } {
+    let .Some(at) = s.menu_bar.at else { return }
+    let count = s.menu_bar.names.len()
+    match key {
+        "Tab" if is_back => s.menu_bar.at = .Some((at + count - 1) % count)
+        "ArrowRight" | "Tab" => s.menu_bar.at = .Some((at + 1) % count)
+        "ArrowLeft" => s.menu_bar.at = .Some((at + count - 1) % count)
+        "Home" => s.menu_bar.at = .Some(0)
+        "End" => s.menu_bar.at = .Some(count - 1)
+        "ArrowDown" | "ArrowUp" | "Enter" | " " => {
+            s.open_menu(at, true)
+            s.go_to_row(s.row_after(0, 1))
+        }
+        "Escape" => s.menu_bar.at = .None
+        _ => ()
+    }
+    s.repaint()
+}
+
+priv fn Screen.open_menu(mut s: Screen, n: u64, is_by_keys: bool) needs { lines.Measure } {
+    let .Some(look) = s.menu_bar.look.clone() else { return }
+    let letters = s.bar_letters(look, look.size + LARGER)
+    let (up, down) = s.rise_of(letters)
+    let (rows, labels, keys, y): (Vec<Row>, f64, f64, f64) = ([], 0.0, 0.0, MENU_ROUND)
+    for line in s.menu_bar.menus[n].lines.clone() {
+        let is_gap = line.label.is_empty()
+        let row = Row {
+            top: y, height: if is_gap { GAP } else { up + down + 2.0 * OVER_LINE }, baseline: OVER_LINE + up
+            label: Spelled { x: BESIDE_LINE, ..s.spell(line.label, letters) }, keys: s.spell(line.keys, letters), number: line.number
+        }
+        y += row.height
+        labels = std.num.max(labels, row.label.width)
+        keys = std.num.max(keys, row.keys.width)
+        rows.push(move row)
+    }
+    let width = labels + 2.0 * BESIDE_LINE + if keys > 0.0 { BEFORE_KEYS + keys } else { 0.0 }
+    for row in mut rows { row.keys.x = width - BESIDE_LINE - row.keys.width }
+    let point = s.bar_point()
+    let left = std.num.max(std.num.min((s.menu_bar.names[n].x - BESIDE_NAME) * point, s.window.width - width * point), 0.0)
+    let place = paint.rect(left, -MENU_RISE * point, width * point, (y + MENU_ROUND) * point).snapped(s.window.scale)
+    s.end_tip()
+    s.end_composing()
+    s.menu_bar.at = if is_by_keys { .Some(n) } else { .None }
+    s.menu_bar.open = .Some(OpenMenu { n, is_by_keys, rows: move rows, place })
+    s.repaint()
+}
+priv fn Screen.go_to_row(mut s: Screen, row: Option<u64>) {
+    if s.menu_bar.open.take() is .Some(open) {
+        if open.at != row { s.repaint() }
+        open.at = row
+        s.menu_bar.open = .Some(move open)
+    }
+}
+priv fn Screen.choose_line_at(mut s: Screen, x: f64, y: f64) { if s.row_at(x, y) is .Some(row) { s.choose_line(row) } }
+priv fn Screen.choose_line(mut s: Screen, row: u64) {
+    if s.menu_bar.open is .Some(open) { s.menu_bar.chosen = .Some(open.rows[row].number) }
+    s.leave_menu_bar()
+}
+/// Closes the menu that is open, and gives the keys back to the page.
+fn Screen.leave_menu_bar(mut s: Screen) {
+    if s.has_menu_keys() { s.repaint() }
+    s.menu_bar.open = .None
+    s.menu_bar.at = .None
+}
+
+// What it looks like.
+
+/// Paints the bar over what the page shows there, and the menu that is open.
+fn Screen.paint_menu_bar(mut s: Screen) {
+    if s.window.top == 0.0 { return }
+    let (point, scale, bar) = (s.bar_point(), s.window.scale, std.mem.take(mut s.menu_bar))
+    if bar.look is .Some(look) {
+        let brush = Brush { point, scale, family: look.family.clone() }
+        bar.paint(mut s.canvas, brush, look, paint.rect(0.0, -s.window.top, s.window.width, s.window.top))
+        if bar.open is .Some(open) { open.paint(mut s.canvas, brush, look) }
+    }
+    s.menu_bar = move bar
+}
+priv struct Brush { point: f64, scale: f64, family: str }
+/// Paints a text from a corner that it is counted from.
+priv fn Brush.write(b: Brush, mut c: paint.Canvas, text: Spelled, left: f64, baseline: f64, size: f64, color: styles.Color) {
+    let font = c.fonts.number(paint.Font { family: b.family.clone(), ligatures: false })
+    for (letter, x) in text.letters {
+        if letter == " " { continue }
+        // Room enough for the widest of them.
+        c.text(letter, paint.snap(left + (text.x + x) * b.point, b.scale), baseline, 2.0 * size * b.point, font, size * b.point, color)
+    }
+}
+priv fn solid(color: u32) -> styles.Color { styles.rgba(color << 8 | 255) }
+
+priv fn MenuBar.paint(bar: MenuBar, mut c: paint.Canvas, b: Brush, look: BarLook, at: paint.Rect) {
+    let p = b.point
+    c.fill(at, solid(look.colors.bar))
+    for name in bar.names { b.write(mut c, name, 0.0, at.y + bar.baseline * p, look.size, solid(look.colors.names)) }
+    let n = if bar.open is .Some(open) { open.n } else { bar.at ?? return }
+    let name = bar.names[n]
+    let box = paint.rect((name.x - BESIDE_NAME) * p, at.y, (name.width + 2.0 * BESIDE_NAME) * p, at.h).snapped(b.scale)
+    let tint = styles.Color { a: if bar.open is .Some(_) { OPEN_TINT } else { TINT }, ..tint_on(solid(look.colors.bar)) }
+    c.add(.Fill(paint.Fill { at: box, color: tint, corners: paint.round(NAME_ROUND * p) }))
+    if bar.at is .None { return }
+    c.begin_clip(at, paint.round(0.0))
+    c.add(.Fill(paint.Fill {
+        at: box.grown(2.0 * RING * p), corners: paint.round((NAME_ROUND + 2.0 * RING) * p), line: RING * p
+        line_color: solid(if is_light(solid(look.colors.bar)) { 0x0b57d0 } else { 0xa8c7fa })
+    }))
+    c.end_clip()
+}
+/// The color of a box over a name: half of what is behind it, and half of its opposite.
+priv fn tint_on(behind: styles.Color) -> styles.Color {
+    styles.mix(if is_light(behind) { solid(0x202124) } else { styles.WHITE }, 0.506, behind, 0.494)
+}
+priv fn is_light(c: styles.Color) -> bool { c.r * 0.299 + c.g * 0.587 + c.b * 0.114 > 0.5 }
+
+priv fn OpenMenu.paint(m: OpenMenu, mut c: paint.Canvas, b: Brush, look: BarLook) {
+    let (p, at, size) = (b.point, m.place, look.size + LARGER)
+    for (dark, y, blur) in SHADOWS {
+        let color = styles.Color { a: dark, ..styles.BLACK }
+        c.add(.Shadow(paint.Shadow { at, corners: paint.round(MENU_ROUND * p), y: y * p, blur: blur * p, color }))
+    }
+    c.add(.Fill(paint.Fill { at, color: solid(look.colors.menu), corners: paint.round(MENU_ROUND * p) }))
+    for i in 0..m.rows.len() {
+        let row = m.rows[i]
+        let top = at.y + row.top * p
+        if row.label.letters.is_empty() {
+            c.fill(paint.rect(at.x, top + INTO_GAP * p, at.w, THIN * p).snapped(b.scale), solid(look.colors.gap))
+            continue
+        }
+        let is_chosen = m.at == .Some(i)
+        if is_chosen {
+            let fill = paint.Fill { at: paint.rect(at.x, top, at.w, row.height * p).snapped(b.scale), color: solid(look.colors.chosen) }
+            if look.colors.chosen_edge is .Some(edge) {
+                fill.line = THIN * p
+                fill.line_color = solid(edge)
+                fill.corners = paint.round(LINE_ROUND * p)
+            }
+            c.add(.Fill(move fill))
+        }
+        let (label, keys) = if is_chosen { (solid(look.colors.chosen_lines), solid(look.colors.chosen_lines)) } else {
+            (solid(look.colors.lines), styles.mix(solid(look.colors.lines), FAINT_KEYS, solid(look.colors.menu), 1.0 - FAINT_KEYS))
+        }
+        b.write(mut c, row.label, at.x, top + row.baseline * p, size, label)
+        b.write(mut c, row.keys, at.x, top + row.baseline * p, size, keys)
+    }
+}

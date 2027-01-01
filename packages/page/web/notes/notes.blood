@@ -1,0 +1,89 @@
+/// The notes beside the text. Each of them stands beside its line, or right below the note before it.
+///
+/// Only [[page.web.rest]] leads here, because nobody has notes before that is loaded.
+namespace page.web.notes
+
+/// What is known of the notes in the page.
+pub struct Notes {
+    priv paper: js.Ref<page.web.Paper>
+    priv program: view.dom.Running<page.State, page.Msg, page.Job>
+    /// Their column, if it is there, and what ends listening for other sizes.
+    priv column: Option<js.Node> = .None
+    priv stop: Option<js.Fn<fn() -> ()>> = .None
+    /// The turn of the notes for which they have got their places.
+    priv turn: u32 = 0
+    priv placed: Placed = .{}
+    priv many: Many = .{}
+}
+/// What their places depend on, as it was when they got them: the turn, the size of the paper, the width of the notes
+/// and their heights.
+@derive(Eq)
+priv struct Placed { turn: u32 = 0, width: f64 = 0.0, height: f64 = 0.0, notes: f64 = 0.0, heights: Vec<f64> = [] }
+
+pub fn start(paper: js.Ref<page.web.Paper>, program: view.dom.Running<page.State, page.Msg, page.Job>) -> js.Ref<Notes> {
+    js.Ref.of(Notes { paper, program })
+}
+
+/// The page was drawn.
+pub fn follow(own: js.Ref<Notes>) {
+    let (program, was) = own.use { mut n => (n.program, n.turn) }
+    watch(own, program.node(page.editor.notes.NOTES))
+    let turn = program.look { s => s.editor.notes.turn }
+    if turn == was { return }
+    own.use { mut n => n.turn = turn }
+    place(own)
+}
+/// The lines have other places, although the document is as it was.
+pub fn place_again(own: js.Ref<Notes>) {
+    own.use { mut n => n.placed = .{} }
+    place(own)
+}
+
+/// Places the notes again when the text gets another height or the window another width.
+priv fn watch(own: js.Ref<Notes>, now: Option<js.Node>) {
+    let was = own.use { mut n => n.column }
+    if now is .Some(a) && was is .Some(b) && a.same(b) || now is .None && was is .None { return }
+    let stop = own.use { mut n =>
+        n.column = now
+        n.placed = .{}
+        n.stop.take()
+    }
+    if stop is .Some(stop) { stop.call() }
+    forget_groups(own)
+    let .Some(column) = now else { return }
+    let .Some(around) = column.before() else { return }
+    let stop = js.watch_sizes([around, column], js.on_done { => take_size(own) })
+    own.use { mut n => n.stop = .Some(stop) }
+}
+priv fn take_size(own: js.Ref<Notes>) { if !(view_of(own) is .Some(v) && v.is_only_measured()) { place(own) } }
+priv fn view_of(own: js.Ref<Notes>) -> Option<doc.web.View> { page.web.view_of(own.use { mut n => n.paper }) }
+
+/// Puts each note beside its line.
+priv fn place(own: js.Ref<Notes>) {
+    let (program, notes, turn) = own.use { mut n => (n.program, n.column, n.turn) }
+    let .Some(v) = view_of(own) else { return }
+    let .Some(column) = notes else { return }
+    if v.is_gone() || column.width() == 0.0 { return }
+    let .Some(around) = column.before() else { return }
+    let now = Placed { turn, width: around.width(), height: around.height(), notes: column.width(), heights: [] }
+    if program.look({ s => s.editor.notes.has_groups() }) { return place_groups(own, v, column, move now) }
+    // In a narrow window the notes are a list below the text, with a scrollbar of its own.
+    if column.computed("overflow-y") == "auto" { return }
+    let cards = column.find_all(".note")
+    // The column also gets another height when the notes get their places, and then they have them already.
+    now.heights = [card.height() for card in cards]
+    if own.use({ mut n => n.placed == now }) { return }
+    let (places, selected, end) = program.look { s => page.editor.notes.places(s) }
+    let tops = v.tops_at([std.num.min(at ?? 0, end) for at in places])
+    let lines = page.editor.notes.beside(places, tops, column.rect().top)
+    let rooms = page.editor.notes.room_above(lines, now.heights, gap_in(column), selected)
+    for i in 0..cards.len() { leave_room(cards[i], rooms[i]) }
+    own.use { mut n => n.placed = now.clone() }
+}
+/// Leaves so many pixels above a note. Most of the notes have them already.
+priv fn leave_room(card: js.Node, px: f64) {
+    js.expr("(#0.noteRoom === #1 || #0.style.setProperty('--note-space', (#0.noteRoom = #1) + 'px'))")
+}
+/// How far apart the notes are at least.
+priv fn gap_in(column: js.Node) -> f64 { number_in(column.computed("row-gap")) }
+priv fn number_in(css: str) -> f64 { js.expr("parseFloat(#0)", pure: true) }

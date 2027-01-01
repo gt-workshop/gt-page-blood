@@ -14,9 +14,8 @@
 // - `super.x = 1` is an error when a proxy refuses it, as the standard wants, `take` and `drop` of an iterator don't start
 //   from 0 again after 2^63, and a full memory never throws `null`.
 // - Mistakes of the original: a few numbers have a digit more than they need. `yield` in the head of a loop and some iterators
-//   break its engine. When the pattern of a `catch` fails, `finally` is left out. `resize(Infinity)` empties a buffer, lists
-//   of numbers show memory of others when their buffer gets shorter (see `RiskyBuffers`), and `lastIndexOf` finds no
-//   negative number in an `Int8Array`.
+//   break its engine. When the pattern of a `catch` fails, `finally` is left out. `RiskyBuffers` does what goes wrong with
+//   buffers that change meanwhile, and `lastIndexOf` finds no negative number in an `Int8Array`.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { asked, ASKS } from './asked.mjs';
@@ -75,6 +74,8 @@ test('iterators that fail', () => {
 /** What the original's engine says of a program that it can't run although nothing is wrong with it. */
 const BROKEN =
   /inconsistent stack size|stack underflow|nip_catch|out of memory/;
+/** What a program without an end comes to. Each engine has limits of its own, and so another one may be the first. */
+const NO_END = /InternalError: (stack overflow|out of memory)$/;
 /** Only QuickJS knows whether a whole number once had a fraction, which changes this message. */
 const same = (told) =>
   told.replaceAll(
@@ -94,9 +95,10 @@ function compareMany(write) {
     for (const run of [(p) => plain(ours(p, { ms: 20_000 })), tidy]) {
       const given = same(run(program) ?? wanted);
       if (given === wanted || given === 'fills the stack') continue;
+      const [line, a, b] = firstDifference(wanted, given);
+      if (NO_END.test(a) && NO_END.test(b)) continue;
       // To see the program, run this again with its seed and with STEPS=1 and SHOW=1.
       if (process.env.SHOW) console.log(program);
-      const [line, a, b] = firstDifference(wanted, given);
       different.push({ seed: own, line, wanted: a, given: b });
       break;
     }

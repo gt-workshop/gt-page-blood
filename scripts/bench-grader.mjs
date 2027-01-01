@@ -19,7 +19,7 @@ function measure(words) {
     times.push(performance.now() - start);
     assert.equal(result.counts.words, words);
     assert.equal(result.counts.sentences, words / 5);
-    assert.equal(result.issues.length, words / 5);
+    assert.equal(result.issues.length, words / 10);
   }
   const medianMs = times.sort((a, b) => a - b)[Math.floor(rounds / 2)];
   return {

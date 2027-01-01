@@ -1,6 +1,7 @@
-// What somebody has set on their desktop: whether they want less motion, how the cursor in a text blinks, and how large text is.
-// Its portal knows, and says when that changes. This listens in a thread of its own, because a desktop that has just started can take a while to
-// answer.
+// What somebody has set on their desktop: whether they want less motion, how the cursor in a text blinks, how large text is, and
+// what desktop.c keeps. Its portal knows, and says when that changes. This listens in a thread of its own, because a desktop that
+// has just started can take a while to answer.
+#include "desktop.h"
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -45,8 +46,10 @@ static struct { const char *group, *name; int type; uint32_t number; double valu
   {"org.freedesktop.appearance", "reduced-motion", NUMBER, 0, 0}, {"org.gnome.desktop.interface", "enable-animations", BOOLEAN, 0, true},
   {"org.gnome.desktop.interface", "cursor-blink", BOOLEAN, 0, true}, {"org.gnome.desktop.interface", "cursor-blink-time", INTEGER, 0, 1200},
   {"org.gnome.desktop.interface", "text-scaling-factor", EXACT, 0, 0},
+  {"org.freedesktop.appearance", "color-scheme", NUMBER, 0, 0}, {"org.gnome.desktop.interface", "font-name", TEXT, 0, 0},
+  {"org.gnome.desktop.interface", "gtk-theme", TEXT, 0, 0},
 };
-enum { REDUCED, ANIMATED, BLINKS, BLINK_TIME, TEXT_SIZE, COUNT };
+enum { REDUCED, ANIMATED, BLINKS, BLINK_TIME, TEXT_SIZE, COLORS, FONT, THEME, COUNT };
 static atomic_bool is_still;
 static atomic_uint blink = 600;
 // How large text is now and was at the start, or 0 as long as nobody has said that.
@@ -66,8 +69,16 @@ static void learn(int i, Place at) {
     dbus_message_iter_recurse(&outer, &at);
   }
   if (dbus_message_iter_get_arg_type(&at) != settings[i].type) return;
-  union { uint32_t whole; double exact; } value = {0};
+  union { uint32_t whole; double exact; const char *text; } value = {0};
   dbus_message_iter_get_basic(&at, &value);
+  if (i >= COLORS) {
+    // A program of the desktop has told X11 of the same.
+    look_at_x11();
+    if (i == COLORS) note_dark(value.whole == 1);
+    else if (i == FONT) note_font(value.text);
+    else note_theme(value.text);
+    return gt_app_wake();
+  }
   settings[i].value = settings[i].type == EXACT ? value.exact : value.whole;
   bool stays = settings[REDUCED].value == 1 || !settings[ANIMATED].value;
   uint32_t time = settings[BLINKS].value ? settings[BLINK_TIME].value / 2 : 0;
@@ -96,6 +107,7 @@ static void hear(void *message) {
   }
 }
 static void *listen(void *none) {
+  look_at_x11();
   void *bus = is_loaded() ? dbus_bus_get_private(SESSION, NULL) : NULL;
   if (!bus) return none;
   dbus_connection_set_exit_on_disconnect(bus, false);

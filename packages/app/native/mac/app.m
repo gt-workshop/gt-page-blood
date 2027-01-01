@@ -214,6 +214,10 @@ NSWindow *gt_app_window(uint64_t number) {
     }
     return nil;
 }
+NSView *gt_app_page(uint64_t number) {
+    for (NSView *one in gt_app_window(number).contentView.subviews) if ([one respondsToSelector:@selector(shellHandle)]) return one;
+    return nil;
+}
 // Gives it the usual frame with its title, in the middle of the screen. The sizes are those of the whole window.
 static NSSize inside(double width, double height) {
     NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
@@ -230,6 +234,8 @@ void gt_app_frame(uint64_t number, double width, double height, double least_wid
     // The system decides between light and dark here.
     window.appearance = nil;
     window.minSize = NSMakeSize(least_width, least_height);
+    // It hears the menus and the system's services before the first click too.
+    [window makeFirstResponder:gt_app_page(number)];
     NSScreen *screen = window.screen ? window.screen : NSScreen.mainScreen;
     NSRect all = screen.frame, room = screen.visibleFrame;
     // On a small screen it only takes the room that there is. The system sees to that too, but goes back to the whole size after

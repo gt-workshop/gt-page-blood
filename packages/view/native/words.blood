@@ -1,0 +1,72 @@
+/// The word at a point of the window, for somebody who looks it up on a Mac. What that is say `RangeForPoint` in Chromium's
+/// `editor.cc` and `AttributedWordAtPoint` in its `substring_util.mm`.
+namespace view.native
+
+/// A word, or what is between two, and where the system says what it knows about it.
+@derive(Eq, Show)
+pub struct Word {
+    pub text: str
+    /// How large its letters are, in points of the system.
+    pub size: f64
+    /// Where its first letter starts, and the height of the baseline on which that stands: in points of the system from the top
+    /// left corner of the window.
+    pub x: f64
+    pub y: f64
+}
+
+/// Whether a point is on a letter of the window. For Chrome that lies between two cursors, and these are on whole pixels.
+pub fn Screen.is_on_letter(s: Screen, l: lines.Placed, x: f64, y: f64) -> bool {
+    let scale = s.window.scale
+    let (left, top) = (std.f64.floor(x * scale), std.f64.floor(y * scale))
+    left >= s.cursor_at(l.at.left, l.starts_line) && left < s.cursor_at(l.at.left + l.at.width, false)
+        && top >= std.f64.floor(l.at.top * scale) && top < std.f64.ceil((l.at.top + l.at.height) * scale)
+}
+/// The pixel where a cursor starts that is between two letters. It is as wide as a point of the system, however large the text is,
+/// and the middle of it is there. At the start of a line there is no room for that.
+priv fn Screen.cursor_at(s: Screen, x: f64, starts_line: bool) -> f64 {
+    let half = if starts_line { 0.0 } else { 0.5 / s.window.zoom }
+    std.f64.floor((x - half) * s.window.scale)
+}
+/// A word that starts with this letter. The system has it on a whole point.
+pub fn Screen.word_from(s: Screen, text: str, first: lines.Placed) -> Word {
+    let pixels = s.window.scale / s.window.zoom
+    Word {
+        text: text.clone(), size: first.size * s.window.zoom, x: std.f64.round(s.cursor_at(first.at.left, first.starts_line) / pixels)
+        y: std.f64.round(std.f64.ceil(first.baseline * s.window.scale) / pixels)
+    }
+}
+
+/// The word at a point in a field, or in the text beside fields and guests. Nobody looks up a password, or what can't be selected.
+pub fn Screen.word_at(s: Screen, x: f64, y: f64) -> Option<Word> {
+    let element = s.below(x, y)
+    if s.field(element) is .Some(f) {
+        if s.holds_password(element) { return .None }
+        let at = s.field_place(element)?
+        return s.word_in(f.shown, (at.x - f.left, at.y - f.top + f.text_top()), x, y)
+    }
+    if s.guest_around(element) != view.NOWHERE || s.is_kept_whole(element) { return .None }
+    let p = s.layout.plan()
+    let spot = p.spot_at(s.looks, s.scene, s.tree, s.elements.node(element), x, y)?
+    let (i, _) = p.lines_of(spot.node)?
+    let corner = p.seen(i)
+    s.word_in(p.text_in(i)?.lines, (corner.x, corner.y), x, y)
+}
+/// The same in any text. `corner` is where its lines start in the window. The letter before the closest place comes first, and then
+/// the one behind that.
+priv fn Screen.word_in(s: Screen, l: lines.Layout, corner: (f64, f64), x: f64, y: f64) -> Option<Word> {
+    let spot = l.spot_at(x - corner.0, y - corner.1)
+    for (before, behind) in [(l.before(spot), Option.Some(spot)), (.Some(spot), l.behind(spot))] {
+        let (from, to) = ((before ?? continue).at, (behind ?? continue).at)
+        let found = l.letter(from, from, to) ?? continue
+        if !s.is_on_letter(found.moved(corner.0, corner.1), x, y) { continue }
+        // From the start of the word with the start of the letter it goes on to the end of the one with its end.
+        let ((text, here), (_, there)) = (l.text_around(from), l.text_around(to))
+        let start = (segments.at(text, here, .Word) ?? return .None).from
+        let end = if segments.at(text, there, .Word) is .Some(w) { w.to } else { there }
+        let first = l.place_of(start, false)
+        let letter = l.letter(first, first, l.place_of(start + chars.width(chars.at(text, start)), true))?
+        let word = text[start..end].clone()
+        return .Some(s.word_from(word, letter.moved(corner.0, corner.1)))
+    }
+    .None
+}
