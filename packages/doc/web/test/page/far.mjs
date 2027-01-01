@@ -126,18 +126,29 @@ function checkOut([ours, theirs]) {
       throw new Error(`Block ${at} is far and not left out`);
   }
 }
+/** The index of the block that is seen first in a box. */
+function firstSeen({ view, box }) {
+  const { top } = box.getBoundingClientRect();
+  return [...view.dom.children].findIndex(
+    (n) => n.getBoundingClientRect().bottom > top
+  );
+}
 /**
  * Lays out both documents from scratch. When Firefox lays out only a part of a text again, letters that its font doesn't have
  * can come from another one than before, which are wider or higher. So where something is depends on all that was there.
  * Ours remembers how high what it leaves out is, and hears of it as it does of a font that arrives.
  */
 function layOutAgain(views) {
-  for (const { box } of views) {
-    const top = box.scrollTop;
+  for (const { view, box } of views) {
+    const { scrollTop } = box;
+    const seen = view.dom.children[firstSeen({ view, box })];
+    const top = seen.getBoundingClientRect().top;
     box.style.display = 'none';
     box.getBoundingClientRect();
     box.style.display = '';
-    box.scrollTop = top;
+    box.scrollTop = scrollTop;
+    // What is above that can have another height now.
+    box.scrollTop += seen.getBoundingClientRect().top - top;
   }
   document.fonts.dispatchEvent(new Event('loadingdone'));
 }
@@ -217,10 +228,10 @@ const isSomewhere = ({ left, top, right, bottom }) =>
   [left, top, right, bottom].some((value) => value !== 0);
 /** How far down the block is that is seen first in ours. */
 function firstTops(views) {
-  const [ours, theirs] = views.map(({ view }) => [...view.dom.children]);
-  const { top } = views[0].box.getBoundingClientRect();
-  const at = ours.findIndex((n) => n.getBoundingClientRect().bottom > top);
-  return [ours, theirs].map((all) => all[at].getBoundingClientRect().top);
+  const at = firstSeen(views[0]);
+  return views.map(
+    ({ view }) => view.dom.children[at].getBoundingClientRect().top
+  );
 }
 /** Some random positions in a document, and a side of each. */
 const randomPlaces = (c, doc) =>
