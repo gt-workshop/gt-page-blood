@@ -86,6 +86,8 @@ export function person({ open, keep, world }) {
   let window = open();
   let mouse = { x: -1, y: -1 };
   let held = 0;
+  /** Whether somebody is in another program now. */
+  let isAway = false;
   /** Other keys that are held down. */
   const down = new Set();
 
@@ -353,12 +355,15 @@ export function person({ open, keep, world }) {
     },
     async compose(...texts) {
       const last = texts.pop();
+      await steps.beginToCompose(...texts);
+      await window.ask({ compose: [last, true] });
+      await after();
+    },
+    async beginToCompose(...texts) {
       for (const text of texts) {
         await window.ask({ compose: [text, false] });
         await pass(KEY);
       }
-      await window.ask({ compose: [last, true] });
-      await after();
     },
     async walk(times, { back = false, ...options } = {}) {
       for (let i = 0; i < times; i++) {
@@ -426,9 +431,15 @@ export function person({ open, keep, world }) {
         return { x, y, width, height };
       },
     }),
-    async comeBack(options) {
+    async goAway(options) {
       await window.post(LEAVE);
+      isAway = true;
+      await after(options);
+    },
+    async comeBack(options) {
+      if (!isAway) await window.post(LEAVE);
       await window.post(RETURN);
+      isAway = false;
       await after(options);
     },
     async restart(options) {
