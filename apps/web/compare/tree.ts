@@ -16,6 +16,9 @@ export function tree(): string[] {
     // Shapes with colors of their own look the same with this or without.
     if (name === 'fill' && value === 'none' && !element.hasAttribute('stroke'))
       return [];
+    // Ids in a dialog only tie its parts together, and React makes them up.
+    if (element.closest('dialog') && /^(?:id$|for$|aria-)/.test(name))
+      value = value.replace(/^(?:_r_\w+_|[a-z]+)-(?=[a-z]+$)/, '');
     // `/assets/gt-logo-Ot7-sFdi.svg` is `/gt-logo.svg` under a name that changes with it.
     const address = value.replace(
       /\/assets\/([\w.-]+?)-[\w-]{8}(\.\w+)/g,
@@ -48,6 +51,12 @@ export function tree(): string[] {
   const comments: ChildNode[] = [];
   while (walker.nextNode()) comments.push(walker.currentNode as ChildNode);
   for (const comment of comments) comment.remove();
+  // A dialog is in front of everything, wherever it is in the page.
+  for (const dialog of whole.querySelectorAll('dialog')) {
+    const around = dialog.parentElement!;
+    whole.append(dialog);
+    if (!around.attributes.length && !around.childNodes.length) around.remove();
+  }
   whole.normalize();
   visit(whole, 0);
   return lines;
