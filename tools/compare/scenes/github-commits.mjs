@@ -465,8 +465,8 @@ export const scenes = [
       await person.capture('refused');
     },
     {
-      // There's room for the file, but not for another one.
-      stored: { documents: [withPicture], space: 450_000 },
+      // There's room for the file, but not for another one. Chrome sometimes counts 20 KB more or less than at other times.
+      stored: { documents: [withPicture], space: 435_000 },
       github: {
         repos: [repo('ada/manual', { 'docs/setup.md': '# Setup\n\nWait.\n' })],
       },

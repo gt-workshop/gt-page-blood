@@ -1,0 +1,115 @@
+/// Text that isn't finished yet: what an input method is putting together, as for Japanese, or an accent that waits for its
+/// letter. It stands in the document while somebody writes it, and each version of it takes the place of the one before.
+namespace doc.native
+
+pub struct Composing {
+    /// The position where it starts.
+    pub from: u64
+    pub text: str
+    /// The document in which it is there.
+    priv doc: doc.Node
+}
+/// The position where it ends.
+pub fn Composing.to(c: Composing) -> u64 { c.from + c.text.len() }
+
+/// Shows such a text at the cursor or over what is selected, or in the place of what there was of it until now. The part of it
+/// between two places in it is selected. When nothing of it is left, somebody has given it up.
+pub fn Hands.compose(mut h: Hands, mut p: doc.Pool, now: Shown, text: str, from: u64, to: u64) -> Outcome {
+    if !now.editable { return .Nothing }
+    let last = h.take_composing(now)
+    if last is .None {
+        if text.is_empty() { return .Done }
+        h.compositions += 1
+    }
+    let tr = now.tr()
+    let .Ok(start) = try put_composed(mut tr, mut p, last, text) else { return .Done }
+    if !text.is_empty() {
+        tr.set_selection(.Text { anchor: start + std.num.min(from, text.len()), head: start + std.num.min(to, text.len()) })
+        h.composing = .Some(Composing { from: start, text: text.clone(), doc: tr.doc })
+    }
+    tr.scroll_into_view = true
+    // All versions of it are undone at once.
+    tr.composition = .Some(h.compositions)
+    .Edit(move tr)
+}
+/// Puts in a text: what came of the unfinished one, in its place, or else what somebody types.
+pub fn Hands.write(mut h: Hands, mut p: doc.Pool, now: Shown, text: str) -> Outcome {
+    let .Some(last) = h.take_composing(now) else { return write(mut p, now, text) }
+    h.composing = .Some(move last)
+    let outcome = h.compose(mut p, now, text, text.len(), text.len())
+    h.composing = .None
+    outcome
+}
+/// The unfinished text, as long as it is in what is shown. The program can have refused the edit that brought it.
+priv fn Hands.take_composing(mut h: Hands, now: Shown) -> Option<Composing> {
+    let c = h.composing.take()?
+    if now.editable && c.doc == now.doc { .Some(move c) } else { .None }
+}
+
+/// Puts a text in the place of the last version, or where the selection is when this is the first one. Says where it starts.
+priv fn put_composed(
+    mut tr: doc.Transaction, mut p: doc.Pool, last: Option<Composing>, text: str
+) -> u64 fails { doc.ReplaceError } {
+    if last is .Some(c) {
+        if c.text == text { return c.from }
+        if !text.is_empty() { return put_text(mut tr, mut p, c.from, c.to(), text)? }
+        delete(mut tr, mut p, c.from, c.to())?
+        return c.from
+    }
+    let s = tr.selection(p)
+    if s is .Node { .. } {
+        tr.insert_text(mut p, text)?
+        return tr.selection(p).head() - text.len()
+    }
+    let (from, to) = (p.resolve(tr.doc, s.from()), p.resolve(tr.doc, s.to()))
+    if from.pos == to.pos {
+        let pos = end_inside(p, tr.doc, from.pos)
+        return put_text(mut tr, mut p, pos, pos, text)?
+    }
+    if from.same_parent(to) && p.type_of(from.parent()).is_textblock() { return put_text(mut tr, mut p, from.pos, to.pos, text)? }
+    // Blocks make way for it. Even where everything is selected, the first one keeps its look, as a browser does it.
+    if s is .All { .. } { tr.set_selection(p.selection_between(from, to)) }
+    let (start, end) = { let s = tr.selection(p); (p.resolve(tr.doc, s.from()), p.resolve(tr.doc, s.to())) }
+    let marks = start.marks_across(mut p, end)
+    tr.delete(mut p, start.pos, end.pos)?
+    drop_emptied(mut tr, mut p, start.pos)?
+    if marks is .Some(m) { tr.ensure_marks(mut p, m) }
+    let pos = tr.selection(p).head()
+    put_text(mut tr, mut p, pos, pos, text)?
+}
+/// Takes out the first block when nothing of it is left and the last one stays on its own, because they don't fit together.
+priv fn drop_emptied(mut tr: doc.Transaction, mut p: doc.Pool, start: u64) fails { doc.ReplaceError } {
+    let (first, cursor) = (p.resolve(tr.doc, start), p.resolve(tr.doc, tr.selection(p).head()))
+    if first.same_parent(cursor) || p.content(first.parent()).size() > 0 { return }
+    tr.delete_range(mut p, first.before(first.depth), first.after(first.depth))?
+}
+priv fn put_text(
+    mut tr: doc.Transaction, mut p: doc.Pool, from: u64, to: u64, text: str
+) -> u64 fails { doc.ReplaceError } {
+    if change(mut tr, mut p, from, to, text)? { from } else { tr.selection(p).head() - text.len() }
+}
+
+/// Finds it again in what the program shows now. When it isn't there any more as it was, it stays as it is, and so it does when
+/// something else is selected or when the next text gets other marks.
+fn Hands.follow_composing(mut h: Hands, p: doc.Pool, before: Shown, now: Shown) {
+    let .Some(c) = h.composing.take() else { return }
+    if c.doc != now.doc {
+        c.from = place_after(p, c, now.doc) ?? return
+        c.doc = now.doc
+    }
+    let .Text { anchor, head } = now.selection else { return }
+    let is_around = anchor >= c.from && head >= c.from && anchor <= c.to() && head <= c.to()
+    let has_new_marks = now.stored_marks is .Some(a) && !(before.stored_marks is .Some(b) && p.same_marks(a, b))
+    if now.editable && is_around && !has_new_marks { h.composing = .Some(move c) }
+}
+/// Where it starts in a document that somebody else has changed.
+priv fn place_after(p: doc.Pool, c: Composing, now: doc.Node) -> Option<u64> {
+    let from = c.from
+    if find_change(p, p.content(c.doc), p.content(now), 0, from) is .Some(one) && one.old_end <= from {
+        from = from - one.old_end + one.new_end
+    }
+    let to = from + c.text.len()
+    if !p.is_edge(now, from) || !p.is_edge(now, to) { return .None }
+    let is_inside = p.resolve(now, from).same_parent(p.resolve(now, to))
+    if is_inside && p.text_between(now, from, to, doc.Gaps { leaves: "\n" }) == c.text { .Some(from) } else { .None }
+}

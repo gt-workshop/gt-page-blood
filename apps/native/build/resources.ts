@@ -5,6 +5,7 @@ import { dirname, join, sep } from 'node:path';
 import type { About } from './about.ts';
 import { publicFiles, root } from './folders.ts';
 import { withPlainFonts, writeFonts } from './fonts.ts';
+import { writePictures } from './pictures.ts';
 import { run, runWith } from './run.ts';
 import { joined, STYLES } from './styles.ts';
 
@@ -18,8 +19,8 @@ export async function writeResources(folder: string, about: About) {
   };
   mkdirSync(folder, { recursive: true });
   writeFileSync(join(folder, 'about.json'), JSON.stringify(about));
-  // The stylesheets name these by their addresses. Inter is only for the pages of a sign-in, which bring their own.
-  inFolder('', '{gt-logo,landscape}.svg');
+  await writePictures(folder);
+  // Inter is only for the pages of a sign-in, which bring their own.
   inFolder('', 'fonts/Katagami*.txt');
   await writeFonts(join(folder, 'fonts'));
   for (const [name, paths] of Object.entries(STYLES))
