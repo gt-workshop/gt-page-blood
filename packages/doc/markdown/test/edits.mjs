@@ -94,7 +94,9 @@ function randomSource(c, before) {
     '# ',
     '\n\n<A>\n\n',
   ]);
-  return before.slice(0, at) + piece + before.slice(at + c.below(3));
+  const after = before.slice(0, at) + piece + before.slice(at + c.below(3));
+  // Half of an emoji isn't text.
+  return after.toWellFormed();
 }
 
 runs('Source edits', 1200, (c, build) => {

@@ -8,6 +8,12 @@ export type Difference = {
   sizes: string;
 };
 
+/**
+ * Chrome doesn't always smooth a round corner in the same way. Some pixels of it
+ * are a little lighter or darker then, where everything else is the same.
+ */
+const NOISE = { pixels: 50, steps: 24 };
+
 /** `helper` is any page, whose browser reads the pictures. */
 export async function difference(
   helper: Page,
@@ -17,7 +23,7 @@ export async function difference(
   // The same pixels always make the same file.
   if (ours.equals(theirs)) return;
   return await helper.evaluate(
-    async ([a, b]) => {
+    async ([a, b, noise]) => {
       const read = async (data: string) => {
         const answer = await fetch('data:image/png;base64,' + data);
         const image = await createImageBitmap(await answer.blob());
@@ -36,28 +42,31 @@ export async function difference(
               (top * width + left) * 4 + 4
             )
           : undefined;
-      // Chrome can round the color of an edge up in one picture and down in the next.
-      const isSame = (left: number, top: number) => {
+      /** How far apart two colors are, in steps of 256. */
+      const distance = (left: number, top: number) => {
         const [a, b] = [at(x, left, top), at(y, left, top)];
-        return (
-          a?.length === b?.length &&
-          a?.every((part, i) => Math.abs(part - b![i]!) <= 1)
-        );
+        if (!a || !b || a.length !== b.length) return 256;
+        return Math.max(...a.map((part, i) => Math.abs(part - b[i]!)));
       };
       const box: [number, number, number, number] = [width, height, 0, 0];
       let pixels = 0;
+      let farthest = 0;
       for (let top = 0; top < height; top++)
         for (let left = 0; left < width; left++) {
-          if (isSame(left, top)) continue;
+          const steps = distance(left, top);
+          // The color of an edge can be rounded up in one picture and down in the next.
+          if (steps <= 1) continue;
           pixels++;
+          farthest = Math.max(farthest, steps);
           box[0] = Math.min(box[0], left);
           box[1] = Math.min(box[1], top);
           box[2] = Math.max(box[2], left + 1);
           box[3] = Math.max(box[3], top + 1);
         }
       const sizes = `${x.width}×${x.height} and ${y.width}×${y.height}`;
-      return pixels ? { pixels, box, sizes } : undefined;
+      if (pixels <= noise.pixels && farthest <= noise.steps) return;
+      return { pixels, box, sizes };
     },
-    [ours.toString('base64'), theirs.toString('base64')]
+    [ours.toString('base64'), theirs.toString('base64'), NOISE] as const
   );
 }

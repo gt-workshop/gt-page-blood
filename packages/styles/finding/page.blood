@@ -1,29 +1,28 @@
 /// How all elements of a window look, kept from one moment to the next.
 namespace styles
 
-/// How an element looks, and every other one that nothing tells apart from it.
-pub struct Look {
-    pub style: Style
-    /// The parts of it that have a style of their own.
-    pub parts: Vec<PartLook> = []
-    /// How it looks at the moment in which it appears, when that is different.
-    pub start: Option<Style> = .None
-    priv scope: u32 = view.NOWHERE
-}
-pub struct PartLook { pub part: Part, pub style: Style, pub start: Option<Style> = .None }
-
-/// What tells the looks of two elements apart.
+/// All that a stylesheet can tell two elements apart by. What is around them matters as much as they do themselves.
 @derive(Copy, Eq, Hash)
 priv struct Key { around: u32, room: u32, kind: u32, given: u32, states: u32 }
 
 /// What a stylesheet has to say about the elements with a tag and some classes.
 struct Kind {
+    tag: view.Tag
+    class: str
+    /// What the classes are, by number.
     classes: Vec<u32> = []
     /// The rules that could be about one of them, by number.
     rules: Vec<u32> = []
     /// What can be going on with one that changes how it looks.
     states: u32 = 0
     ties: Vec<u32> = []
+    /// The ties that could look for one of them.
+    wanted_by: Vec<u32> = []
+    /// Whether its looks depend on how wide the container is, or on where anchors are.
+    needs_room: bool = false
+    needs_anchors: bool = false
+    /// The kind of the element that came after the last one of this kind.
+    next: u32 = 0
 }
 
 pub struct Page {
@@ -35,45 +34,121 @@ pub struct Page {
     priv kinds: Vec<Kind> = []
     /// The numbers of the kinds, by tag and then by class.
     priv kind_numbers: Vec<Map<str, u32>> = []
-    /// What elements are given, by number.
+    /// What elements are given, by number. Nothing at all is 0.
     priv given: Map<str, u32>
+    /// The number of the look for each.
     priv keys: Map<Key, u32>
     priv looks: Vec<Look> = []
     priv scopes: Scopes
     /// How wide the containers are, by number. The first one is the window.
     priv rooms: Vec<f64> = []
+    priv anchors: Vec<Anchor> = []
+    /// The elements that have to be looked at again when boxes move: containers, anchors and what is put beside them.
+    priv placed: Vec<u32> = []
+    /// Counts the calls of [[Page.show]] and [[Page.follow]].
+    priv turn: u32 = 0
+    /// What [[Page.follow]] found to look different.
+    pub changed: Vec<Change> = []
+    /// Counts how often all looks were forgotten. Their numbers begin again then.
+    pub age: u32 = 0
     /// What stylesheets say that only turned out to be wrong when it was needed.
     pub problems: Vec<Problem> = []
 }
+
+/// An element that looks different now, and the number of the look that it had.
+@derive(Copy, Eq, Show)
+pub struct Change { pub node: u32, pub before: u32 }
 
 /// How many looks are kept before those that nothing has any more are forgotten, with all others.
 priv const MOST: u64 = 6000
 
 pub fn Page.new(move sheet: Sheet) -> Page {
     let scopes = Scopes { initial: sheet.initial.clone() }
-    Page { sheet: move sheet, given: Map.new(), keys: Map.new(), scopes }
+    let scene = Scene { wanted: [[] for _ in sheet.concerns.ties] }
+    Page { sheet: move sheet, scene, given: Map.new(), keys: Map.new(), scopes }
 }
 
-/// How the element of a node looks.
+/// How the element of a node looks. Somebody has to [[Page.reach]] it first.
 pub fn Page.look(p: Page, node: u32) -> view Look { p.looks[p.number(node).to_u64()] }
-/// A number that is the same for two nodes, or for two moments, when the looks are the same too.
+/// A number that is the same for two nodes, or for two moments, when the looks are the same too. It is [[view.NOWHERE]]
+/// as long as nobody has asked for the look.
 pub fn Page.number(p: Page, node: u32) -> u32 { p.scene.elements[(node + TOP).to_u64()].look }
+/// The look with a number.
+pub fn Page.look_at(p: Page, number: u32) -> view Look { p.looks[number.to_u64()] }
 /// How what is around all elements looks.
 pub fn Page.body(p: Page) -> view Look { p.looks[p.scene.elements[BODY.to_u64()].look.to_u64()] }
 
-/// Finds out how all elements of a tree look. `room` says how wide the element with a number is inside, if it is known, which
-/// is only asked for containers.
-pub fn Page.show(mut p: Page, t: view.Tree, move now: Now, window: Window, room: |u32| -> Option<f64>, measure: |Letters| -> Sizes) {
+/// Takes in another tree, or another window. How its elements look is only found out when somebody asks for it.
+pub fn Page.show(mut p: Page, t: view.Tree, move now: Now, window: Window) {
     if window != p.window || p.looks.len() > MOST { p.forget(window) }
-    p.scene.now = move now
-    p.scene.list(t)
-    for at in 0..p.scene.elements.len().to_u32() {
-        let e = p.scene.at(at)
-        if !is_element(e.tag) { continue }
-        let class: str = if at < TOP { "" } else { t.nodes[(at - TOP).to_u64()].class.clone() }
-        p.scene.elements[at.to_u64()].kind = p.kind_of(e.tag, class)
+    p.turn += 1
+    p.changed.clear()
+    p.anchors.clear()
+    p.placed.clear()
+    p.list(t)
+    p.scene.turn_to(move now)
+}
+
+/// Finds out how the element of a node looks, and all that it is in, unless that is known. `area` says where the element
+/// with a number is, if that is known. This is only asked about a few. `measure` is asked about letters that a length
+/// depends on.
+pub fn Page.reach(mut p: Page, t: view.Tree, node: u32, area: |u32| -> Option<Area>, measure: |Letters| -> Sizes) {
+    p.reach_at(t, node + TOP, area, measure)
+}
+/// The same for all of them.
+pub fn Page.reach_all(mut p: Page, t: view.Tree, area: |u32| -> Option<Area>, measure: |Letters| -> Sizes) {
+    for at in 0..p.scene.elements.len().to_u32() { p.reach_at(t, at, area, measure) }
+}
+priv fn Page.reach_at(mut p: Page, t: view.Tree, at: u32, area: |u32| -> Option<Area>, measure: |Letters| -> Sizes) {
+    let e = p.scene.at(at)
+    if e.look != view.NOWHERE { return }
+    if e.parent != view.NOWHERE { p.reach_at(t, e.parent, area, measure) }
+    let _ = p.look_again(t, at, area, measure)
+    if !is_element(e.tag) { return }
+    let frame = p.looks[p.scene.at(at).look.to_u64()].style.frame
+    if frame.is_container || !frame.anchor.is_empty() || p.kinds[e.kind.to_u64()].needs_anchors { p.placed.push(at) }
+}
+
+/// Takes in what goes on in the same tree now, and where its boxes are. This only looks again at what depends on it, and
+/// [[Page.changed]] says what came of it.
+pub fn Page.follow(mut p: Page, t: view.Tree, move now: Now, area: |u32| -> Option<Area>, measure: |Letters| -> Sizes) {
+    p.turn += 1
+    p.changed.clear()
+    let marks = p.scene.live.clone()
+    p.scene.turn_to(move now)
+    marks.append_cloned(p.scene.live)
+    if p.sheet.concerns.looks_beside { p.scene.add_neighbors(mut marks) }
+    marks.append_cloned(p.placed)
+    marks.sort()
+    marks.dedup()
+    // Everything before this has been looked at.
+    let done: u32 = 0
+    for i in 0..marks.len() {
+        if marks[i] < done { continue }
+        done = marks[i] + 1
+        if !p.look_again(t, marks[i], area, measure) { continue }
+        // What is inside of it only changes when it is marked too, or when what is around it has changed.
+        let next = i + 1
+        done = p.scene.at(marks[i]).end
+        for at in marks[i] + 1..done {
+            let is_marked = next < marks.len() && marks[next] == at
+            if is_marked { next += 1 }
+            if is_marked || p.scene.at(p.scene.at(at).parent).turn == p.turn { let _ = p.look_again(t, at, area, measure) }
+        }
     }
-    for at in 0..p.scene.elements.len().to_u32() { if is_element(p.scene.at(at).tag) { p.look_at(t, at, room, measure) } }
+}
+
+/// Adds all that is beside one of the elements that are there.
+priv fn Scene.add_neighbors(s: Scene, mut marks: Vec<u32>) {
+    for i in 0..marks.len() {
+        let around = s.at(marks[i]).parent
+        if around == view.NOWHERE { continue }
+        let at = around + 1
+        while at < s.at(around).end {
+            marks.push(at)
+            at = s.at(at).end
+        }
+    }
 }
 
 /// Forgets all looks, because they are for another window.
@@ -85,50 +160,122 @@ priv fn Page.forget(mut p: Page, window: Window) {
     p.given.clear()
     p.scopes.all.clear()
     p.rooms = [window.width]
+    p.age += 1
 }
 
-/// The number of a kind of element.
-priv fn Page.kind_of(mut p: Page, tag: view.Tag, class: str) -> u32 {
+/// Lists the elements of a tree with their kinds, and those that the selectors in `:has()` could look for.
+priv fn Page.list(mut p: Page, t: view.Tree) {
+    let end = t.nodes.len().to_u32() + TOP
+    p.scene.document = view.NOWHERE
+    p.scene.elements.clear()
+    for i in 0..p.scene.wanted.len() { p.scene.wanted[i].clear() }
+    let kind: u32 = 0
+    for at in 0..TOP {
+        let tag: view.Tag = if at == ROOT_ELEMENT { .Html } else { .Body }
+        kind = p.kind_of(tag, "", kind)
+        p.scene.add(Element { tag, parent: if at == ROOT_ELEMENT { view.NOWHERE } else { ROOT_ELEMENT }, end, kind })
+        p.note_wanted(t, at, kind)
+    }
+    for i in 0..t.nodes.len() {
+        let n = t.nodes[i]
+        if n.tag is .Document { p.scene.document = i.to_u32() }
+        let e = Element { tag: n.tag, parent: if n.parent == view.NOWHERE { BODY } else { n.parent + TOP }, end: n.end + TOP }
+        if !is_element(n.tag) { p.scene.add(e); continue }
+        kind = p.kind_of(n.tag, n.class, kind)
+        p.scene.add(Element { kind, ..e })
+        p.note_wanted(t, i.to_u32() + TOP, kind)
+    }
+}
+priv fn Page.note_wanted(mut p: Page, t: view.Tree, at: u32, kind: u32) {
+    for tie in p.kinds[kind.to_u64()].wanted_by {
+        if p.sheet.concerns.ties[tie.to_u64()] is .Has(any) && any.any({ one => p.scene.is_given(t, at, one.parts[0].given) }) { p.scene.wanted[tie.to_u64()].push(at) }
+    }
+}
+
+/// The number of a kind of element. `before` is the kind of the one before it: in a long list the same ones come again and
+/// again, so that what came after it last time is most often right.
+priv fn Page.kind_of(mut p: Page, tag: view.Tag, class: str, before: u32) -> u32 {
+    if before.to_u64() < p.kinds.len() {
+        let next = p.kinds[before.to_u64()].next
+        if p.kinds[next.to_u64()].tag == tag && p.kinds[next.to_u64()].class == class { return next }
+    }
     let i = std.arena.Ordinal.index(tag)
     while p.kind_numbers.len() <= i { p.kind_numbers.push(Map.new()) }
-    if p.kind_numbers[i].lookup_str(class) is .Some(number) { return number }
-    let number = p.kinds.len().to_u32()
-    p.kinds.push(p.sheet.kind(tag, class))
-    let _ = p.kind_numbers[i].put(class.clone(), number)
+    let number = p.kind_numbers[i].lookup_str(class) ?? {
+        let made = p.kinds.len().to_u32()
+        p.kinds.push(p.sheet.kind(tag, class))
+        let _ = p.kind_numbers[i].put(class.clone(), made)
+        made
+    }
+    p.kinds[before.to_u64()].next = number
     number
 }
 
 priv fn Sheet.kind(s: Sheet, tag: view.Tag, class: str) -> Kind {
     let classes: Vec<u32> = []
     for name in class.split(" ") { if s.names.classes.lookup(name) is .Some(number) { classes.push(number) } }
-    let out = Kind {}
-    for i in 0..s.rules.len() { if could_suit(s.rules[i].selector.parts[0], tag, classes) { out.rules.push(i.to_u32()) } }
+    let out = Kind { tag, class: class.clone() }
+    for i in 0..s.rules.len() {
+        let rule = s.rules[i]
+        if !has_part(tag, rule.selector.part) || !could_suit(rule.selector.parts[0], tag, classes) { continue }
+        out.rules.push(i.to_u32())
+        out.needs_room = out.needs_room || rule.needs_room
+        out.needs_anchors = out.needs_anchors || rule.needs_anchors
+    }
     for c in s.concerns.all {
         if !could_suit(c.who, tag, classes) { continue }
         out.states |= c.states
         if c.tie is .Some(tie) { out.ties.push(tie) }
     }
+    for i in 0..s.concerns.ties.len() {
+        // What goes on with an element is looked for in [[Scene.live]] instead.
+        if s.concerns.ties[i] is .Has(any) && any.any({ one => one.parts[0].states & LIVE == 0 && could_suit(one.parts[0], tag, classes) }) { out.wanted_by.push(i.to_u32()) }
+    }
     out.classes = move classes
     out
 }
 
-/// Gives an element the look that others like it have, or works it out.
-priv fn Page.look_at(mut p: Page, t: view.Tree, at: u32, room: |u32| -> Option<f64>, measure: |Letters| -> Sizes) {
-    let e = p.scene.at(at)
-    let outer = if e.parent == view.NOWHERE { Element { look: view.NOWHERE, room: 0, ..e } } else { p.scene.at(e.parent) }
-    let states = p.scene.states(t, at, p.kinds[e.kind.to_u64()].states)
-    let given = p.given_to(t, at)
-    let key = Key { around: outer.look, room: outer.room, kind: e.kind, given, states }
-    let look = p.keys.lookup(key) ?? {
-        let made = p.make(t, at, outer, measure)
-        p.looks.push(move made)
-        let number = (p.looks.len() - 1).to_u32()
-        let _ = p.keys.put(key, number)
-        number
+/// Whether an element with this tag can have this part.
+priv fn has_part(tag: view.Tag, part: Part) -> bool {
+    match part {
+        .Whole | .Before | .After | .Selection | .Backdrop => true
+        .Placeholder => tag is .Input | .Textarea
+        .Picker | .PickerIcon => tag is .Select
+        .Checkmark => tag is .Option
+        .Thumb => tag is .Input
+        .ProgressBar | .ProgressValue => tag is .Progress
+        .Nowhere => false
     }
-    let inside = if p.looks[look.to_u64()].style.frame.is_container { p.room_number(room(p.scene.node(at)) ?? p.rooms[outer.room.to_u64()]) } else { outer.room }
-    p.scene.elements[at.to_u64()].look = look
-    p.scene.elements[at.to_u64()].room = inside
+}
+
+/// Gives an element the look that others like it have, or works it out. Says whether anything about it that matters to what
+/// is inside is another than before.
+priv fn Page.look_again(mut p: Page, t: view.Tree, at: u32, area: |u32| -> Option<Area>, measure: |Letters| -> Sizes) -> bool {
+    let e = p.scene.at(at)
+    let outer = if e.parent == view.NOWHERE { Element { key: view.NOWHERE, look: view.NOWHERE, room: 0, ..e } } else { p.scene.at(e.parent) }
+    let now = if is_element(e.tag) { p.find_look(t, at, e, outer, area, measure) } else { Element { key: outer.key, look: outer.look, room: outer.room, ..e } }
+    if now == e { return false }
+    if at >= TOP && now.look != e.look && e.look != view.NOWHERE && is_element(e.tag) { p.changed.push(Change { node: at - TOP, before: e.look }) }
+    p.scene.elements[at.to_u64()] = Element { turn: p.turn, ..now }
+    true
+}
+
+priv fn Page.find_look(mut p: Page, t: view.Tree, at: u32, e: Element, outer: Element, area: |u32| -> Option<Area>, measure: |Letters| -> Sizes) -> Element {
+    let kind = e.kind.to_u64()
+    let states = if p.kinds[kind].states == 0 { 0 } else { p.scene.states(t, at, p.kinds[kind].states) }
+    let given = p.given_to(t, at, kind)
+    let key = Key { around: outer.key, room: if p.kinds[kind].needs_room { outer.room } else { 0 }, kind: e.kind, given, states }
+    let number = p.keys.index_of_opt(key) ?? {
+        let made = p.look_for(t, at, outer, measure)
+        let look = p.number_of(move made)
+        p.keys.put(key, look)
+    }
+    let look = p.keys.values_view()[number]
+    let out = Element { key: number.to_u32(), look, room: outer.room, ..e }
+    let frame = p.looks[look.to_u64()].style.frame
+    if !frame.anchor.is_empty() { p.put_anchor(frame.anchor.clone(), area(p.scene.node(at))) }
+    if frame.is_container && area(p.scene.node(at)) is .Some(own) { out.room = p.room_number(own.room) }
+    out
 }
 
 priv fn Page.room_number(mut p: Page, width: f64) -> u32 {
@@ -137,8 +284,13 @@ priv fn Page.room_number(mut p: Page, width: f64) -> u32 {
     (p.rooms.len() - 1).to_u32()
 }
 
+priv fn Page.put_anchor(mut p: Page, move name: str, place: Option<Area>) {
+    p.anchors.retain { one => one.name != name }
+    if place is .Some(area) { p.anchors.push(Anchor { name, area }) }
+}
+
 /// A number for all that an element is given, as far as it matters, and for what it has to do with others.
-priv fn Page.given_to(mut p: Page, t: view.Tree, at: u32) -> u32 {
+priv fn Page.given_to(mut p: Page, t: view.Tree, at: u32, kind: u64) -> u32 {
     let all = ""
     let node = p.scene.node(at)
     if node != view.NOWHERE {
@@ -154,16 +306,18 @@ priv fn Page.given_to(mut p: Page, t: view.Tree, at: u32) -> u32 {
             }
         }
     }
-    for tie in p.kinds[p.scene.at(at).kind.to_u64()].ties { if p.scene.is_tied(t, p.kinds, p.sheet.concerns.ties[tie.to_u64()], at) { all.push("+$tie;") } }
+    for tie in p.kinds[kind].ties { if p.scene.is_tied(t, p.kinds, p.sheet.concerns.ties[tie.to_u64()], p.scene.wanted[tie.to_u64()], at) { all.push("+$tie;") } }
+    if p.kinds[kind].needs_anchors { for one in p.anchors { all.push("@${one.name} ${one.area};") } }
+    if all.is_empty() { return 0 }
     if p.given.lookup_str(all) is .Some(number) { return number }
-    let number = p.given.len().to_u32()
+    let number = p.given.len().to_u32() + 1
     let _ = p.given.put(all, number)
     number
 }
 
-priv fn Scene.is_tied(s: Scene, t: view.Tree, kinds: [Kind], tie: Tie, at: u32) -> bool {
+priv fn Scene.is_tied(s: Scene, t: view.Tree, kinds: [Kind], tie: Tie, wanted: [u32], at: u32) -> bool {
     match tie {
-        .Has(any) => s.has_any(t, kinds, any, at)
+        .Has(any) => s.has_one_of(t, kinds, any, wanted, at) || any.any({ one => one.parts[0].states & LIVE != 0 }) && s.has_one_of(t, kinds, any, s.live, at)
         .After { is_next, parts } => {
             let before = s.at(at).before
             while before != view.NOWHERE {
@@ -174,87 +328,4 @@ priv fn Scene.is_tied(s: Scene, t: view.Tree, kinds: [Kind], tie: Tie, at: u32) 
             false
         }
     }
-}
-
-// Working out a look.
-
-/// A rule that fits an element. The one with the largest `order` counts most.
-@derive(Copy)
-priv struct Found { part: Part, at_start: bool, order: u64, rule: u32 }
-
-priv fn Page.make(mut p: Page, t: view.Tree, at: u32, outer: Element, measure: |Letters| -> Sizes) -> Look {
-    let found = p.find(t, at, outer.room)
-    let around = p.outer(outer)
-    let itself = p.given_by_itself(t, at)
-    let (style, scope) = p.style(found, .Whole, false, itself, around, measure)
-    let out = Look { style, scope }
-    if found.any({ f => f.part is .Whole && f.at_start }) { out.start = .Some(p.style(found, .Whole, true, itself, around, measure).0) }
-    let inside = Outer { style: out.style.clone(), scope, ..around }
-    for f in found {
-        if f.part is .Whole || out.parts.any({ one => one.part == f.part }) { continue }
-        let one = PartLook { part: f.part, style: p.style(found, f.part, false, Given {}, inside, measure).0 }
-        if found.any({ other => other.part == f.part && other.at_start }) { one.start = .Some(p.style(found, f.part, true, Given {}, inside, measure).0) }
-        out.parts.push(move one)
-    }
-    out
-}
-
-/// What is passed on to an element from the one around it.
-priv fn Page.outer(p: Page, e: Element) -> Outer {
-    let room = p.rooms[e.room.to_u64()]
-    if e.look == view.NOWHERE { return Outer { style: Style {}, scope: view.NOWHERE, room, rem: 16.0 } }
-    let look = p.looks[e.look.to_u64()]
-    Outer { style: look.style.clone(), scope: look.scope, room, rem: p.looks[0].style.letters.size }
-}
-
-/// The rules that fit an element, in the order in which they count.
-priv fn Page.find(p: Page, t: view.Tree, at: u32, room: u32) -> Vec<Found> {
-    let out: Vec<Found> = []
-    for i in p.kinds[p.scene.at(at).kind.to_u64()].rules {
-        let rule = p.sheet.rules[i.to_u64()]
-        if !p.counts(rule, room) || !p.scene.fits(t, p.kinds, rule.selector.parts, at, view.NOWHERE) { continue }
-        let order = (if i < p.sheet.browser_rules { 0 } else { 1u64 << 60 }) | rule.selector.weight.to_u64() << 32 | i.to_u64()
-        out.push(Found { part: rule.selector.part, at_start: rule.at_start, order, rule: i })
-    }
-    out.sort_by { a, b => a.order.cmp(b.order) }
-    out
-}
-
-/// Whether the conditions around a rule hold, in a container with this number.
-priv fn Page.counts(p: Page, rule: Rule, room: u32) -> bool {
-    for i in rule.conditions {
-        if !p.holding[i.to_u64()] { return false }
-        if p.sheet.conditions[i.to_u64()] is .Container(asked) && (room == 0 || !all_hold(asked, p.rooms[room.to_u64()], p.window)) { return false }
-    }
-    true
-}
-
-priv fn Page.style(mut p: Page, found: [Found], part: Part, at_start: bool, itself: Given, outer: Outer, measure: |Letters| -> Sizes) -> (Style, u32) {
-    let g = itself.clone()
-    for f in found {
-        if f.part != part || f.at_start && !at_start { continue }
-        let rule = p.sheet.rules[f.rule.to_u64()]
-        for i in rule.from..rule.to { if f.rule < p.sheet.browser_rules { g.browser.push(i) } else { g.ours.push(i) } }
-    }
-    put_together(p.sheet, p.window, outer, g, mut p.scopes, mut p.problems, measure)
-}
-
-/// What an element says about its own style, and the size that a picture is given.
-priv fn Page.given_by_itself(mut p: Page, t: view.Tree, at: u32) -> Given {
-    let out = Given {}
-    let node = p.scene.node(at)
-    if node == view.NOWHERE { return out }
-    let n = t.nodes[node.to_u64()]
-    for i in n.given_from..n.given_to {
-        let g = t.given[i.to_u64()]
-        let is_hint = n.tag is .Svg | .Img && g.name is .Width | .Height
-        if !is_hint && !(g.name is .Style) { continue }
-        let name = if is_hint { g.name.html_name() } else { g.property.clone() }
-        let value = tokens_of(if is_hint { "${g.value}px" } else { g.value.clone() }) catch {
-            Unknown { what, .. } => { p.problems.push(Problem { file: name, line: 0, what }); continue }
-        }
-        let d = Declaration.new(name, value, 0, 0)
-        if is_hint { out.hints.push(d) } else { out.own.push(d) }
-    }
-    out
 }

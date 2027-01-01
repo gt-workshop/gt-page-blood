@@ -49,11 +49,11 @@ fn does(mut s: page.State, move msg: page.Msg, usual: |u64| -> Option<f64>) -> D
 fn said(ask: page.editor.Ask) -> str {
     match ask {
         .Focus => "focus"
-        .Cut => "cut"
-        .Copy => "copy"
-        .PasteHtml(html) => "html $html"
-        .PasteText(text) => "text $text"
-        .Invite | .Resize(_) | .ReadPicture(_) | .Reveal(_) => "other"
+        .Clipboard(.Cut) => "cut"
+        .Clipboard(.Copy) => "copy"
+        .Clipboard(.Html(html)) => "html $html"
+        .Clipboard(.Text(text)) => "text $text"
+        _ => "other"
     }
 }
 /// The same. Says whether the document gets the focus.
