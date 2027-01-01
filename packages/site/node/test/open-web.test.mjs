@@ -10,10 +10,10 @@ import { build } from '../../../../tools/bloodjs/test/build.mjs';
 const ORIGIN = 'https://gt.page';
 const FILE = 'https://docs.example.org/Guide%20one.mdx';
 
-const uses = `chars host icons json library segments site site.node texts urls view`;
 const { fast: node } = await build(
   `pub fn answer(request: site.Request, gone: js.Signal) -> site.Answer needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs } { site.node.answer(request, .None, gone) }`,
-  uses.split(' ')
+  ['site', 'site.node'],
+  { onlyFast: true }
 );
 
 const post = (url, { signal = new AbortController().signal } = {}) =>
