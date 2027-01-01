@@ -52,6 +52,16 @@ async function typeEarly(browser, both, own) {
   const deeds = ['type', 'click', 'early', 'early'];
   await use(both, new Chance(own), deeds, STEPS);
 }
+/** Drops something before the program has what reads it, while somebody writes, goes on or leaves. */
+async function dropEarly(browser, both, own) {
+  // Only the original selects every node that was dropped, which leaves this behind.
+  both.ignored = ' class=""';
+  await both.show({ json: PLAIN, isMarked: false });
+  const deeds = ['drop, type', 'drop, leave'];
+  if (OTHERS[browser.name]?.includes('compose'))
+    deeds.push('drop, write', 'write, drop');
+  await use(both, new Chance(own), deeds, STEPS);
+}
 /** Edits documents until none is left, and notes those that didn't come out the same. */
 async function editAll(browser, seeds, found, edit) {
   let both = await Both.open(browser, open, script);
@@ -112,5 +122,7 @@ describe('a person at random', () => {
     test(name, () => compare(name, DOCUMENTS, edit));
     test(`${name}, typing before a paste is there`, () =>
       compare(name, Math.ceil(DOCUMENTS / 4), typeEarly));
+    test(`${name}, going on before a drop is there`, () =>
+      compare(name, Math.ceil(DOCUMENTS / 4), dropEarly));
   }
 });

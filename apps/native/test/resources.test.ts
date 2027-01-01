@@ -14,9 +14,9 @@ const folder = mkdtempSync(join(tmpdir(), 'gt-page-resources-'));
 after(() => rmSync(folder, { recursive: true }));
 const read = (name: string) => readFileSync(join(folder, name), 'utf8');
 
-test('the program finds everything that it looks for', () => {
+test('the program finds everything that it looks for', async () => {
   const made = { ...about('local'), version: '1.2.3' };
-  writeResources(folder, made);
+  await writeResources(folder, made);
   assert.deepEqual(JSON.parse(read('about.json')), made);
   for (const name of Object.keys(STYLES)) {
     const styles = read(name);
