@@ -26,10 +26,23 @@ const FEATURES = `
   .trim()
   .split(/\s+/);
 
+let last: Promise<unknown> = Promise.resolve();
+/**
+ * Waits for its turn. Two fonts can't be unpacked at once: the second would
+ * take the place in memory where the first one still is.
+ */
+function inTurn<T>(act: () => Promise<T>): Promise<T> {
+  const made = last.then(act, act);
+  last = made;
+  return made;
+}
+
 /** All characters that a font has, by number. */
 export async function charactersOf(font: Buffer): Promise<number[]> {
-  const face = new Face(new Blob(await convert(font, 'truetype')));
-  return Array.from(face.collectUnicodes());
+  const plain = await inTurn(() => convert(font, 'truetype'));
+  const all = Array.from(new Face(new Blob(plain)).collectUnicodes());
+  if (!all.length) throw new Error('This font has no characters');
+  return all;
 }
 
 /**
@@ -46,10 +59,9 @@ export async function cut(font: Buffer, characters: string): Promise<Buffer> {
   const folder = join(cache, 'fonts');
   const path = join(folder, made.slice(0, 32));
   if (existsSync(path)) return readFileSync(path);
-  const part = await subset(font, characters, {
-    targetFormat: 'woff2',
-    keepFeatures: FEATURES,
-  });
+  const part = await inTurn(() =>
+    subset(font, characters, { targetFormat: 'woff2', keepFeatures: FEATURES })
+  );
   mkdirSync(folder, { recursive: true });
   // Another build can make the same one at this moment.
   writeFileSync(`${path}.${process.pid}`, part);

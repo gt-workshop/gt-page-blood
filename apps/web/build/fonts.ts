@@ -147,21 +147,13 @@ const textOf = (ranges: UnicodeRange[]) =>
     .map((one) => String.fromCodePoint(one))
     .join('');
 
-/** So many characters that a font lacks can be in a range, to have fewer ranges. */
-const GAP = 16;
-
-/** The ranges of a font. They don't go over pictures, which many texts have: those would load the font for nothing. */
+/** The ranges of a font. They have no character that it lacks, because a browser loads a font for anything in there. */
 function spans(characters: number[]): UnicodeRange[] {
   const all: UnicodeRange[] = [];
   for (const one of characters) {
     const last = all.at(-1);
-    if (last && one - last.end <= GAP && !hasPicture(last.end + 1, one))
-      last.end = one;
+    if (last?.end === one - 1) last.end = one;
     else all.push({ start: one, end: one });
   }
   return all;
 }
-const hasPicture = (start: number, end: number) =>
-  Array.from({ length: end - start }, (_, i) =>
-    String.fromCodePoint(start + i)
-  ).some((one) => /\p{Extended_Pictographic}/u.test(one));
