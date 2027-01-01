@@ -1,6 +1,29 @@
-# Before the original can go
+# The original
 
-`apps/page`, `apps/desktop` and `apps/docs` are GT Page as it was in TypeScript. They stay until the user decides otherwise. What we ship is still made with some of their files, and our tests ask them what is right, so all of this has to move first. `git grep -lE '(apps|[.][.])/(page|desktop|docs)/'` finds most of what is left, and removing the folders on a branch shows the rest.
+`apps/page`, `apps/desktop` and `apps/docs` are GT Page as it was in TypeScript. They stay until the user decides otherwise.
+
+## When the original changes
+
+People still use it, and it goes on changing in [its own repository](https://github.com/generaltranslation/gt.page). Ours is a fork of that, so what is new there comes with a merge. We only read there, and never push.
+
+```sh
+git remote add upstream https://github.com/generaltranslation/gt.page.git   # once
+git fetch upstream && git log --oneline origin/main..upstream/main          # what is new
+git diff origin/main...upstream/main -- packages                            # what that changes, here in its grader
+git switch -c from-the-original origin/main && git merge upstream/main
+```
+
+1. **The merge** gets a commit of its own. Where both sides have changed something, the original is right in its three apps, and we are in `check.yml`: what is new in its own check belongs in `original.yml`. Changesets, changelogs and versions come as they are.
+2. **gt-grader** is next, because the original's editor is built with ours. Git brings its tests, guides and evaluator into `npm`, but may leave new files in `packages`, so move them. Its code is Blood here: remove what Git calls deleted by us, and port what it does now to `packages/grader`, and its options and names to `packages/npm` and `npm/*/src`. The TypeScript of its checks also arrives in `npm/en/src`, where nothing builds it.
+3. **`gt-grader-typescript`** in the manifest of the root is what ours is compared with. It's a version on npm, or a commit as long as npm doesn't have that version: `github:generaltranslation/gt.page#COMMIT&path:/packages/grader`, with a line under `allowBuilds` in `pnpm-workspace.yaml`. So it is now. Once 0.0.2 is on npm, write `npm:gt-grader@0.0.2`, remove that line and run `pnpm install`.
+4. **The apps** follow: what they do goes into `packages/page`, `packages/docs`, the packages that these use, and `apps/native`. Guides, styles, fonts and pictures are ours with the merge, because we build with the same files.
+5. **What is still missing** differs now. `pnpm check:changed` plays `compare:grader` and all tests that ask the original, and `pnpm compare:app` and `compare:native` show what people see. None of them knows what is entirely new, so read the whole diff too, and begin with a scene for it. At the end, start `original.yml` for the branch.
+
+A pull request can be ready here before it is merged there: merge what `git fetch upstream refs/pull/NUMBER/head` brings, and port it. The original makes one commit of each. Once that is there, merge what the pull request got since, and tell Git with `git merge COMMIT^ && git merge -s ours COMMIT` that we have it.
+
+## Before it can go
+
+What we ship is still made with some of their files, and our tests ask them what is right, so all of this has to move first. `git grep -lE '(apps|[.][.])/(page|desktop|docs)/'` finds most of what is left, and removing the folders on a branch shows the rest.
 
 **What we ship** moves as it is, so that only paths change:
 

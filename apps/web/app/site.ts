@@ -5,6 +5,7 @@
  */
 import type { Site } from '../build/site.ts';
 import {
+  FAR,
   FONTS,
   headOf,
   ROWS,
@@ -38,7 +39,7 @@ export const site: Site = {
     return [
       {
         path: '/',
-        styles: [...STYLES, ROWS],
+        styles: [...STYLES, ROWS, FAR],
         // The same head as in the original's apps/page/desktop/index.html.
         html: (styles) => `<!doctype html>
 <html lang="en-US">

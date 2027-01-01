@@ -10,7 +10,7 @@ import {
 } from './nodes.mjs';
 
 /** What the view asks the program. `program` has what a test does, with the nodes of the original. */
-const hooks = (program) => ({
+const hooks = (program, far) => ({
   event: (event) => program?.event(event) ?? false,
   paste: ({ slice, formats, isPlain }) =>
     program?.paste(
@@ -28,16 +28,17 @@ const hooks = (program) => ({
   draw() {
     throw new Error('Nothing is drawn here');
   },
+  far: far && { load: trial.follow, moved() {}, ...far },
 });
 
 export class Ours {
-  constructor(root, doc, { editable = true, marks = [], program } = {}) {
+  constructor(root, doc, { editable = true, marks = [], program, far } = {}) {
     this.trial = trial.start(
       root,
       ourNode(doc),
       editable,
       marks,
-      hooks(program)
+      hooks(program, far)
     );
     this.dom = root.lastChild;
   }
@@ -104,6 +105,10 @@ export class Ours {
   /** Whether the cursor would leave its textblock. The way is `Up`, `Down`, `Backward` or `Forward`. */
   isAtEdge(way) {
     return trial.Trial_isAtEdge(this.trial, way);
+  }
+  /** Whether blocks that nobody sees still have the decorations of before. */
+  isBehind() {
+    return trial.Trial_isBehind(this.trial);
   }
   focus() {
     trial.Trial_focus(this.trial);
