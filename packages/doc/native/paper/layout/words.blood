@@ -7,6 +7,8 @@ pub struct Words {
     pub spans: Vec<Inline> = []
     /// What stands in the lines as if it were a letter, by the numbers that `lines` gives it.
     pub insets: Vec<Inset> = []
+    /// The words of those pictures that can't be shown.
+    labels: Vec<Label> = []
     /// Where each of the runs in [[Elements]] is in the text of the lines.
     pub parts: Vec<Part> = []
     /// What stands between two lines.
@@ -32,6 +34,7 @@ priv struct Setter {
     paragraph: lines.Paragraph
     spans: Vec<Inline>
     insets: Vec<Inset> = []
+    labels: Vec<Label> = []
     parts: Vec<Part> = []
     gaps: Vec<Gap> = []
     over: f64 = 0.0
@@ -57,12 +60,14 @@ fn words_of(
     s.paragraph.spans[0].is_decorated = is_decorated(own.style.paint)
     s.put_inside(e, e.own, numbers, looks, mut k, a, width)
     Words {
-        lines: lines.Layout.new(move s.paragraph, width), spans: move s.spans, insets: move s.insets, parts: move s.parts
-        gaps: move s.gaps, over: s.over
+        lines: lines.Layout.new(move s.paragraph, width), spans: move s.spans, insets: move s.insets, labels: move s.labels
+        parts: move s.parts, gaps: move s.gaps, over: s.over
     }
 }
 
-priv fn Setter.put_inside(mut s: Setter, e: Elements, node: u32, numbers: Vec<u32>, looks: styles.Page, mut k: Known, a: Around, width: f64) {
+priv fn Setter.put_inside(
+    mut s: Setter, e: Elements, node: u32, numbers: Vec<u32>, looks: styles.Page, mut k: Known, a: Around, width: f64
+) needs { lines.Measure } {
     let at = node + 1
     let end = e.tree.nodes[node.to_u64()].end
     while at < end {
@@ -70,7 +75,9 @@ priv fn Setter.put_inside(mut s: Setter, e: Elements, node: u32, numbers: Vec<u3
         at = e.tree.nodes[at.to_u64()].end
     }
 }
-priv fn Setter.put(mut s: Setter, e: Elements, at: u32, numbers: Vec<u32>, looks: styles.Page, mut k: Known, a: Around, width: f64) {
+priv fn Setter.put(
+    mut s: Setter, e: Elements, at: u32, numbers: Vec<u32>, looks: styles.Page, mut k: Known, a: Around, width: f64
+) needs { lines.Measure } {
     let n = e.tree.nodes[at.to_u64()]
     let from = s.paragraph.text.len()
     if n.tag is .Text {
@@ -88,7 +95,7 @@ priv fn Setter.put(mut s: Setter, e: Elements, at: u32, numbers: Vec<u32>, looks
     if n.class == SEPARATOR { return s.put_gap(at, number, framing(style.frame, width, a.window.scale)) }
     // What the program draws is as large as it says.
     if n.tag is .Img || is_start && n.end == at + 1 {
-        let size = if is_start { box_of_bar(style, k.bar(id, width)) } else { s.size_of_inset(e, at, style, mut k, a.window.scale, width) }
+        let size = if is_start { box_of_bar(style, k.bar(id, width)) } else { s.size_of_picture_in_line(e, at, style, mut k, a, width) }
         let _ = s.paragraph.put(size)
         s.insets.push(Inset { node: at, look: number, id, size })
         return s.note(e, at, from)
@@ -142,17 +149,25 @@ priv fn Setter.note(mut s: Setter, e: Elements, at: u32, from: u64) {
     if s.parts.len() < e.runs.len() && e.runs[s.parts.len()].node == at { s.parts.push(Part { from, to: s.paragraph.text.len() }) }
 }
 
-/// How large a picture in a line is.
-priv fn Setter.size_of_inset(s: Setter, e: Elements, at: u32, style: styles.Style, mut k: Known, scale: f64, room: f64) -> lines.Box {
+/// How large a picture in a line is. One that can't be shown gets its words.
+priv fn Setter.size_of_picture_in_line(
+    mut s: Setter, e: Elements, at: u32, style: styles.Style, mut k: Known, a: Around, room: f64
+) -> lines.Box needs { lines.Measure } {
     let own: Option<Size> = .None
+    let label: Option<(Label, Size)> = .None
     if s.parts.len() < e.runs.len() && e.runs[s.parts.len()].node == at {
         let of = e.runs[s.parts.len()].of
         k.want_picture(of)
-        if k.picture(of) is .Some(p) { own = .Some(p.size) }
+        if k.picture(of) is .Some(p) { own = .Some(p.size) } else if k.is_missing(of) {
+            label = label_in(e.tree, at, s.insets.len().to_u32(), style, a, room)
+        }
     }
-    let align = align_of(style.frame.vertical_align)
-    let f = framing(style.frame, room, scale)
-    let size = size_of_picture(style.frame, own, scale, room)
-    let width = size.width + f.margin.left + f.margin.right
-    lines.Box { width, height: size.height + f.margin.top + f.margin.bottom, align }
+    let size = size_of_picture(style.frame, own, a.window.scale, room)
+    if move label is .Some((one, as_words)) {
+        size = as_words
+        s.labels.push(move one)
+    }
+    let f = framing(style.frame, room, a.window.scale)
+    let (width, height) = (size.width + f.margin.left + f.margin.right, size.height + f.margin.top + f.margin.bottom)
+    lines.Box { width, height, align: align_of(style.frame.vertical_align) }
 }

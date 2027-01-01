@@ -9,6 +9,7 @@ import {
 } from '../../../../test/random.mjs';
 import { dresses } from './groups.mjs';
 import { withoutLater } from './later.mjs';
+import { withPhotos } from './photos.mjs';
 
 const { paragraph, google_table, google_row, google_cell } = schema.nodes;
 
@@ -65,7 +66,7 @@ function documentOf(c, hasAll) {
   } while (c.is(0.3));
   if (c.is(0.5)) blocks.push(...inCell(c));
   const doc = schema.nodes.doc.create({ format: 'page' }, blocks);
-  return hasAll ? doc : withoutLater(doc);
+  return withPhotos(c, hasAll ? doc : withoutLater(doc));
 }
 /** A document with tables for a seed, and how a window shows it. */
 export function tables(seed, hasAll = false) {

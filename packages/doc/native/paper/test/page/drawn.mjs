@@ -12,6 +12,7 @@ import {
 import { longer } from '../../../test/page/longer.mjs';
 import { barOf, dresses, wear, withGroups } from './groups.mjs';
 import { withoutLater } from './later.mjs';
+import { withPhotos } from './photos.mjs';
 
 export { tables } from './tables.mjs';
 
@@ -27,7 +28,7 @@ export const ready = () =>
 function documentOf(c, hasAll) {
   const plain = longer(c, randomDocument(c), c.is(0.3));
   const doc = c.is(0.4) ? withGroups(c, plain) : plain;
-  return hasAll ? doc : withoutLater(doc);
+  return withPhotos(c, hasAll ? doc : withoutLater(doc));
 }
 
 /** A document for a seed, with decorations, and how a window shows it. */
@@ -123,7 +124,8 @@ export async function show({ doc, sets = [], dresses = [], chosen, dark }) {
   // The view would take what is written on its elements for somebody's edits.
   view.domObserver.stop();
   for (const dress of dresses) wear(view.nodeDOM(dress.at), dress);
-  await Promise.allSettled([...document.images].map((image) => image.decode()));
+  const coming = [...document.images].filter((it) => !it.src.endsWith('/late'));
+  await Promise.allSettled(coming.map((image) => image.decode()));
   return places();
 }
 

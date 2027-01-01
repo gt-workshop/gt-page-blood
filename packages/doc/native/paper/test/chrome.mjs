@@ -14,11 +14,21 @@ export const SHEETS = Object.entries(STYLES).map(([name, paths]) => [
 ]);
 const links = SHEETS.map(([name]) => `<link rel=stylesheet href="/${name}">`);
 const PAGE = `<!doctype html><meta charset=utf-8><title>Test</title>${links.join('')}<body></body>`;
-const PICTURE =
-  '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"/>';
+const picture = (width, height) => ({
+  contentType: 'image/svg+xml',
+  body: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"/>`,
+});
+/** A picture from Google is as large as its address says. Another one isn't there, and the rest have no answer. */
+function photo(route, pathname) {
+  const size = /^\/(\d+)x(\d+)$/.exec(pathname);
+  if (size) return route.fulfill(picture(size[1], size[2]));
+  if (pathname === '/gone') return route.fulfill({ status: 404 });
+}
 
 async function answer(route) {
-  const { pathname } = new URL(route.request().url());
+  const { hostname, pathname } = new URL(route.request().url());
+  if (hostname.endsWith('.googleusercontent.com'))
+    return photo(route, pathname);
   if (pathname === '/')
     return route.fulfill({ contentType: 'text/html', body: PAGE });
   const sheet = SHEETS.find(([name]) => pathname === `/${name}`);
@@ -28,7 +38,7 @@ async function answer(route) {
       contentType: 'font/woff2',
       body: await readFile(join(app, 'public', pathname)),
     });
-  return route.fulfill({ contentType: 'image/svg+xml', body: PICTURE });
+  return route.fulfill(picture(40, 30));
 }
 
 /**

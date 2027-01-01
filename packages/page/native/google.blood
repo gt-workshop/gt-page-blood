@@ -1,0 +1,95 @@
+/// The pictures in a Google Doc. The document only has their addresses, which work for half an hour. So all of them are fetched
+/// as soon as it is there, as in a browser, and not when somebody scrolls to them.
+namespace page.native
+
+/// A picture that somebody has fetched. The file is empty when there is none to be had.
+pub struct Fetched { pub address: str, pub file: Vec<u8> }
+
+/// What was asked for. The canvas keeps what has come by its address, also for the next time that the document is open.
+struct Album {
+    /// What the tasks beside the window haven't heard of yet.
+    wanted: Vec<str> = []
+    /// Everything that is still to come.
+    coming: Vec<str> = []
+    priv there: Vec<There> = []
+}
+/// A picture that the canvas has, and how many bytes that are. One that can't be shown has none.
+priv struct There { address: str, bytes: u64 }
+
+/// When the pictures of documents have more bytes than this, those that came first go as soon as another document is open.
+priv const MOST_BYTES: u64 = 64 << 20
+
+/// Asks for the pictures that are new in a document. `before` is what was there until now, or nothing when it has just been
+/// opened.
+fn Album.follow(mut a: Album, p: doc.Pool, before: Option<doc.Node>, now: doc.Node, mut pictures: paint.Pictures) {
+    if before is .None { a.clear_up(mut pictures) }
+    let (from, to) = new_part(p, before, now)
+    p.nodes_between(now, from, to) { n, _, _, _ =>
+        if p.kind(n) is .GoogleImage { src, .. } { a.want(src, mut pictures) }
+        true
+    }
+}
+/// Where the part of a document is that wasn't there before.
+priv fn new_part(p: doc.Pool, before: Option<doc.Node>, now: doc.Node) -> (u64, u64) {
+    let all = p.content(now)
+    let .Some(old) = before else { return (0, all.size()) }
+    let from = p.find_diff_start(p.content(old), all) ?? return (0, 0)
+    (from, if p.find_diff_end(p.content(old), all) is .Some(end) { end.b } else { from })
+}
+/// Only what comes from Google is fetched, and for anything else the document has words.
+priv fn Album.want(mut a: Album, address: str, mut pictures: paint.Pictures) {
+    if pictures.named(address) is .Some(_) || a.coming.contains(address) { return }
+    a.coming.push(address.clone())
+    if google.is_image_address(address) { a.wanted.push(address.clone()) } else { a.keep(mut pictures, Fetched { address: address.clone(), file: [] }) }
+}
+priv fn Album.keep(mut a: Album, mut pictures: paint.Pictures, move one: Fetched) {
+    a.coming.retain { address => address != one.address }
+    a.there.push(There { address: one.address.clone(), bytes: one.file.len() })
+    let _ = pictures.named_photo(one.address, move one.file)
+}
+/// Forgets what couldn't be shown, so that it is tried again, and the oldest pictures when there are too many.
+priv fn Album.clear_up(mut a: Album, mut pictures: paint.Pictures) {
+    let bytes: u64 = 0
+    for one in a.there { bytes += one.bytes }
+    let kept: Vec<There> = []
+    for one in std.mem.take(mut a.there) {
+        if one.bytes > 0 && bytes <= MOST_BYTES {
+            kept.push(move one)
+            continue
+        }
+        bytes -= one.bytes
+        pictures.forget_named(one.address)
+    }
+    a.there = move kept
+}
+
+/// Shows pictures that somebody has fetched.
+fn Paper.take_pictures(
+    mut p: Paper, s: page.State, mut screen: view.native.Screen, move all: Vec<Fetched>
+) needs { lines.Measure, std.sys.Fs } {
+    if all.is_empty() { return }
+    for one in move all { p.album.keep(mut screen.canvas.pictures, move one) }
+    let .Some(o) = s.editor.open else { return }
+    // The view of a document that has just been opened finds them by itself.
+    if !p.is_of(o) { return }
+    let .Some(v) = p.view.take() else { return }
+    if v.find_fetched(o.pool, mut screen) { v.fit_again(o.pool, mut screen) }
+    p.view = .Some(move v)
+}
+
+/// How many of them are fetched at the same time, as many as Chrome asks one server for.
+const FETCHED_AT_ONCE: u64 = 6
+
+/// Fetches one picture after the other, until its own task is stopped.
+fn fetch_pictures() needs { Errands, host.Net } {
+    while move Errands.next_picture() is .Some(address) { Errands.bring_picture(address, fetch(address)) }
+}
+/// The file at an address, whatever the server says about it, as in a browser. It hears nothing of who asks. Google's addresses
+/// don't lead to others, and nobody follows one that does.
+priv fn fetch(address: str) -> Vec<u8> needs { host.Net } {
+    let request = host.Request { url: address.clone(), wants_file: true, redirects: .Refuse, public_only: true, wait_ms: PATIENCE_MS }
+    let answer = host.Net.send(move request.header("Accept", "image/webp,image/png,image/jpeg,image/gif")) ?? return []
+    move answer.file
+}
+/// How long a large picture may take on a slow line.
+priv const PATIENCE_MS: u32 = 120000

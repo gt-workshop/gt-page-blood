@@ -1,0 +1,71 @@
+/// The pictures in a Google Doc, which somebody fetches beside the window.
+namespace page.native
+
+priv const RIVER: str = "https://lh3.googleusercontent.com/river"
+priv const BOAT: str = "https://lh3.googleusercontent.com/boat"
+priv const ELSEWHERE: str = "https://example.com/a.png"
+
+/// A document with a line for each picture at one of these addresses.
+priv fn with_pictures(mut p: doc.Pool, addresses: [str]) -> doc.Node {
+    let lines: Vec<doc.Node> = []
+    for src in addresses {
+        let picture = p.node(.GoogleImage { id: "", src: src.clone(), alt: "", width: .None, height: .None }, [])
+        lines.push(p.node(.Paragraph, [p.words("See "), picture]))
+    }
+    p.node(.Doc { format: .Page }, lines)
+}
+
+test "each picture is wanted once, and only if it comes from Google" {
+    let (p, pictures, a) = (doc.Pool.new(), paint.Pictures.new(), Album {})
+    let first = with_pictures(mut p, [RIVER, ELSEWHERE, RIVER])
+    a.follow(p, .None, first, mut pictures)
+    // Nobody fetches the other one, so the document has its words.
+    assert a.wanted == [RIVER] && a.coming == [RIVER] && pictures.named(ELSEWHERE) is .Some(_)
+    // Later only what is new is looked at, and it can have a picture that is there already.
+    let next = with_pictures(mut p, [RIVER, BOAT, ELSEWHERE, RIVER])
+    a.follow(p, .Some(first), next, mut pictures)
+    assert a.wanted == [RIVER, BOAT]
+    a.follow(p, .Some(next), next, mut pictures)
+    assert a.wanted == [RIVER, BOAT]
+    a.keep(mut pictures, Fetched { address: RIVER, file: [1, 2] })
+    assert a.coming == [BOAT] && pictures.named(RIVER) is .Some(_) && pictures.named(BOAT) is .None
+}
+
+test "another document makes room for its pictures, and what couldn't be shown is tried again" {
+    let (p, pictures, a) = (doc.Pool.new(), paint.Pictures.new(), Album {})
+    let half = [0u8 for _ in 0..MOST_BYTES / 2 + 1]
+    a.keep(mut pictures, Fetched { address: "a", file: half.clone() })
+    a.keep(mut pictures, Fetched { address: "b", file: [] })
+    a.keep(mut pictures, Fetched { address: "c", file: move half })
+    let both = with_pictures(mut p, [RIVER])
+    a.follow(p, .None, both, mut pictures)
+    assert pictures.named("a") is .None && pictures.named("b") is .None && pictures.named("c") is .Some(_)
+}
+
+test "the pictures of the document that was opened last come first" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, Silent } {
+        provide { Desk } {
+            Errands.want_pictures([RIVER, BOAT])
+            Errands.want_pictures([ELSEWHERE])
+            assert [Errands.next_picture() ?? "" for _ in 0..3] == [ELSEWHERE, RIVER, BOAT]
+            Errands.bring_picture(BOAT, [1, 2])
+            let all = Errands.pictures()
+            assert all.len() == 1 && all[0].address == BOAT && all[0].file == [1, 2] && Errands.pictures().is_empty()
+        }
+    }
+}
+
+test "somebody fetches them without saying who asks" {
+    let turns = [host.Turn { url: RIVER, answer: .Ok(.{ status: 404, file: [1, 2, 3] }) }, host.Turn { url: BOAT, answer: .Err(.Late) }]
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, Silent, host.Net.Told(move turns) } {
+        provide { Desk } {
+            Errands.want_pictures([RIVER, BOAT])
+            let _ = try { with_timeout(std.time.millis(50)) { fetch_pictures() } }
+            let all = Errands.pictures()
+            // As in a browser, a picture counts whatever the server says about it.
+            assert all.len() == 2 && all[0].file == [1, 2, 3] && all[1].file.is_empty()
+            let asked = host.Asked.requests()
+            assert asked[0].url == RIVER && asked[0].headers.len() == 1 && asked[0].public_only && asked[0].redirects == .Refuse
+        }
+    }
+}
