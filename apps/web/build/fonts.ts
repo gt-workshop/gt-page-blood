@@ -52,6 +52,12 @@ export class Fonts {
     return (await this.parts(address, this.letters)).first;
   }
 
+  /** A font with only the characters of a text, as an address that has all of it inside. */
+  async only(address: string, text: string): Promise<string> {
+    const font = await cut(this.whole(address), text);
+    return `data:font/woff2;base64,${font.toString('base64')}`;
+  }
+
   /** Lets a stylesheet load its fonts in two steps. */
   async split(css: string): Promise<string> {
     const { letters } = this;
@@ -87,10 +93,14 @@ export class Fonts {
     return made;
   }
 
-  private async make(address: string, letters: string): Promise<Split> {
+  private whole(address: string): Buffer {
     const path = this.files.get(address);
     if (!path) throw new Error(`There is no font ${address}`);
-    const font = readFileSync(path);
+    return readFileSync(path);
+  }
+
+  private async make(address: string, letters: string): Promise<Split> {
+    const font = this.whole(address);
     const content = await cut(font, textOf(ranges(letters)));
     const [name] = parse(address).name.split('-');
     const first = hashed(`${name}-latin.woff2`, content, '/fonts');
