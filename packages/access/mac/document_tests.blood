@@ -1,0 +1,75 @@
+/// What a Mac is told about a document that people write in, as Chrome tells it about the same elements.
+namespace access.mac
+
+/// A window with a document in it: a list, and two lines in a paragraph.
+priv fn document() -> Window {
+    let t = view.draw<u32>({ mut v => v.div("") { mut v =>
+        v.role("textbox")
+        v.attr(.AriaMultiline, "true")
+        v.attr(.Contenteditable, "true")
+        v.label("Document body")
+        v.el(.Ul, "") { mut v => for name in ["First item", "Deep"] { v.el(.Li, "") { mut v => v.text("• "); v.say(.P, "", name) } } }
+        v.p("") { mut v => v.text("And"); v.el(.Br, "") { _v => () }; v.text("so on") }
+    } })
+    for i in 0..t.nodes.len() { if t.nodes[i].text == "• " { t.give(i.to_u32(), view.Given { name: .Role, value: "listmarker" }) } }
+    let w = Window { title: "Trial" }
+    let _ = w.register.show(t, access.read(t, [access.plain_look(n.tag) for n in t.nodes], .{ focus: 0 }), 0)
+    w
+}
+/// The thing that says a text.
+priv fn Window.saying(w: Window, text: str) -> u32 {
+    for at in 0..w.register.entries.len().to_u32() { if w.register.has(at) && w.says(.Thing(at), "AXValue") == "\"$text\"" { return at } }
+    view.NOWHERE
+}
+
+test "a document has the ends of its paragraphs in its value, but doesn't count them" {
+    let w = document()
+    let body = w.first("AXTextArea")
+    assert w.says(body, "AXValue") == "\"• First item\\n• Deep\\nAnd\\nso on\"" && w.says(body, "AXNumberOfCharacters") == "29.0"
+    // Only what somebody wrote ends a line, and the last one goes on as far as the value does.
+    assert w.asks(body, "AXRangeForLine", [0.0]) == "{\"range\":[0,22]}" && w.asks(body, "AXRangeForLine", [1.0]) == "{\"range\":[22,7]}"
+    assert w.asks(body, "AXRangeForLine", [2.0]) == "{\"range\":[0,0]}"
+    assert w.asks(body, "AXLineForIndex", [21.0]) == "0.0" && w.asks(body, "AXLineForIndex", [28.0]) == "1.0"
+    assert w.asks(body, "AXLineForIndex", [29.0]) == "9223372036854775807"
+    assert w.asks(body, "AXStringForRange", [12.0, 7.0]) == "\"• DeepA\"" && w.asks(body, "AXStringForRange", [22.0, 6.0]) == "null"
+    assert w.asks(body, "AXStyleRangeForIndex", [3.0]) == "{\"range\":[0,29]}"
+    assert w.asks(body, "AXAttributedStringForRange", [12.0, 4.0]) == "{\"styled\":[[\"• \",{}],[\"De\",{}]]}"
+}
+
+test "what is in a document has no lines and no place for its dots" {
+    let w = document()
+    let (dot, text) = (w.saying("• "), w.saying("so on"))
+    assert w.says(.Thing(dot), "AXRole") == "\"AXListMarker\"" && w.asks(.Thing(dot), "AXBoundsForRange", [0.0, 1.0]) == "{\"rect\":[0.0,0.0,0.0,0.0]}"
+    assert w.asks(.Thing(text), "AXLineForIndex", [0.0]) == "9223372036854775807"
+    assert w.asks(.Thing(text), "AXRangeForLine", [0.0]) == "{\"range\":[0,0]}" && w.asks(.Thing(text), "AXStringForRange", [0.0, 2.0]) == "\"so\""
+    assert w.is_editable(text) && w.attributes(.Thing(text)).contains("AXEditableAncestor")
+}
+
+test "what is selected from one paragraph to another" {
+    let w = document()
+    let body = w.first("AXTextArea")
+    let (first, last) = (w.saying("First item"), w.saying("so on"))
+    let (from, to) = (w.register.entry(first).node, w.register.entry(last).node)
+    // Backwards, from "so" to the second word of the list.
+    w.register.select(access.live.Selection { anchor: access.live.Point { of: to, at: 2 }, head: access.live.Point { of: from, at: 6 } })
+    assert w.says(body, "AXSelectedText") == "\"item• DeepAnd\\nso\"" && w.says(body, "AXSelectedTextRange") == "{\"range\":[8,16]}"
+    assert w.says(.Page, "AXSelectedTextMarkerRange") == "{\"markers\":[$last,2,0,$first,6,0]}"
+    assert w.says(body, "AXInsertionPointLineNumber") == "9223372036854775807"
+    w.register.select(access.live.select_in(to, 2, 2))
+    assert w.says(body, "AXSelectedText") == "\"\"" && w.says(body, "AXInsertionPointLineNumber") == "1.0"
+}
+
+test "a search finds dots and the ends of lines, and comes to the end of a table" {
+    let w = document()
+    let words = "{\"AXSearchKey\":\"AXStaticTextSearchKey\"}"
+    assert w.search(.Page, words).len() == 7
+    let w = window(.{}) { mut v => v.el(.Table, "") { mut v => for row in [["River", "Length"], ["Rhine", "1,230 km"]] {
+        v.el(.Tr, "") { mut v => for name in row { v.say(.Th, "", name) } }
+    } } }
+    // The page, the table with two rows, four cells and what they say, and then its columns and its headings.
+    let all = w.search(.Page, "{}")
+    assert all.len() == 15 && all[14] is .Headings { .. }
+    let back = w.search(.Page, "{\"AXDirection\":\"AXDirectionPrevious\",\"AXStartElement\":${all[14].number()}}")
+    back.reverse()
+    assert back == all[0..14].to_vec()
+}
