@@ -43,7 +43,7 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `lines`, `lines.native`                        | Puts text into lines where Chrome breaks them, and measures it with the fonts of a window  |
 | `layout`                                       | Where every element and every line of text goes in the window, as Chrome puts it           |
 | `paint`, `paint.native`                        | What a window shows, as plain data, and the window that shows it                           |
-| `paint.native.photos`                          | Reads the files of pictures, and brings them to the size in which they are shown           |
+| `paint.native.photos`                          | Reads the files of pictures, brings them to the size in which they are shown, plays GIFs   |
 | `access`, `access.*`                           | What a screen reader finds in a window: what things are, their names and their states      |
 | `drops.native`                                 | Lets the system move what people drag, from one program into another                       |
 | `icons`                                        | Icons                                                                                      |
