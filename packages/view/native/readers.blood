@@ -11,6 +11,10 @@ priv struct Readers {
     /// What was in the fields then, and which words in them were wrong.
     texts: Vec<str> = []
     wrong: Vec<Vec<spelling.Part>> = []
+    /// The elements that the nodes stood for that they were told of. The program can have drawn other nodes since then.
+    elements: Vec<u32> = []
+    /// What people want to be done, as far as the window knows of it.
+    wanted: Vec<Wanted> = []
     /// What a guest has said since, and what it was called then. They still know all of that as long as it is in this element.
     guest: Option<Guest> = .None
     whole: access.Thing = .{}
@@ -18,6 +22,8 @@ priv struct Readers {
     /// What they know of the message beside a control.
     mistake: Option<Mistake> = .None
 }
+/// Something that people want to be done with an element of the window, or with something in its guest.
+priv struct Wanted { element: u32, in_guest: bool, wish: access.live.Wish }
 /// What a guest shows: what stands for all of it, and what is different in there.
 priv struct Guest { whole: access.Thing, visit: access.live.Visit }
 
@@ -56,8 +62,10 @@ fn Screen.tell_readers(mut s: Screen) needs { access.native.System } {
     let is_other = s.follow_message() || guest is .Some(g) && g.whole != s.readers.whole
     if s.readers.news is .Looks | .Places || texts != s.readers.texts || wrong != s.readers.wrong || is_other {
         if guest is .Some(g) { s.readers.whole = g.whole.clone() }
+        s.take_wishes(link)
         link.show(s.tree, access.seen.looks(s.tree, s.looks, s.scene, plan), s.for_readers(texts), s.title)
         link.write(access.seen.written(s.tree, s.looks, s.scene, plan, fields))
+        s.readers.elements = s.elements.all()
         s.readers.texts = move texts
         s.readers.wrong = move wrong
         // The link has forgotten what was in there.
@@ -155,46 +163,52 @@ fn Screen.do_wishes(mut s: Screen) -> bool needs { access.native.System, lines.M
     let .Some(link) = s.readers.link else { return false }
     if !link.is_asked() { return false }
     s.fill_all(true)
-    for wish in link.wishes() {
+    s.take_wishes(link)
+    for one in std.mem.take(mut s.readers.wanted) {
         s.readers.is_due = true
-        s.grant(wish)
+        // Nobody presses what has come in the place of something that is gone.
+        if one.element == view.NOWHERE || s.elements.node(one.element) != view.NOWHERE { s.grant(one) }
     }
     !s.coming.is_empty()
 }
-priv fn Screen.grant(mut s: Screen, wish: access.live.Wish) needs { lines.Measure } {
-    if s.guest_of(wish) is .Some(guest) { return s.ask(guest, .Wish(wish.clone())) }
-    match wish {
-        .Press(at) => s.press_as_mouse(s.elements.of(at.node))
-        .Focus(at) => s.focus_for_reader(s.elements.of(at.node))
-        .ShowMenu(at) => {
-            let element = s.elements.of(at.node)
-            s.tell(Happened { at: element, kind: .ContextMenu, event: .Pointer(s.middle_of(element, 2)) })
+/// Finds out which elements they mean. They go by the nodes that they were told of last, and the program can have drawn others
+/// since. So this comes before they are told of those.
+priv fn Screen.take_wishes(mut s: Screen, link: access.native.Link) {
+    for wish in link.wishes() {
+        let (at, is_text) = match wish {
+            .Press(at) | .Focus(at) | .ShowMenu(at) | .Reveal(at) | .More(at) | .Less(at) => (at, false)
+            .Write { in, .. } => (in, true)
+            .Select { from, .. } => (access.live.Target { node: from.of, section: from.section }, true)
         }
-        .Reveal(at) => s.scroll_to(s.elements.of(at.node), .Nearest)
-        .More(at) => s.step_slider(s.elements.of(at.node), "ArrowRight")
-        .Less(at) => s.step_slider(s.elements.of(at.node), "ArrowLeft")
-        .Write { in, text } => {
-            s.rewrite(s.elements.of(in.node), text)
-            s.finish_field(s.elements.of(in.node))
+        let guests = [s.elements.of(node) for node in s.guest_nodes()]
+        // A section is for the guest to say, and so is what somebody writes or selects in all of it.
+        if at.section != view.NOWHERE {
+            if !guests.is_empty() { s.readers.wanted.push(Wanted { element: guests[0], in_guest: true, wish: wish.clone() }) }
+            continue
+        }
+        let element = if at.node == view.NOWHERE { at.node } else { s.readers.elements.get_cloned(at.node.to_u64()) ?? continue }
+        s.readers.wanted.push(Wanted { element, in_guest: is_text && guests.contains(element), wish: wish.clone() })
+    }
+}
+priv fn Screen.grant(mut s: Screen, one: Wanted) needs { lines.Measure } {
+    let element = one.element
+    if one.in_guest { return s.ask(element, .Wish(one.wish.clone())) }
+    match one.wish {
+        .Press(_) => s.press_as_mouse(element)
+        .Focus(_) => s.focus_for_reader(element)
+        .ShowMenu(_) => s.tell(Happened { at: element, kind: .ContextMenu, event: .Pointer(s.middle_of(element, 2)) })
+        .Reveal(_) => s.scroll_to(element, .Nearest)
+        .More(_) => s.step_slider(element, "ArrowRight")
+        .Less(_) => s.step_slider(element, "ArrowLeft")
+        .Write { text, .. } => {
+            s.rewrite(element, text)
+            s.finish_field(element)
         }
         .Select { from, to } => {
-            let element = s.elements.of(from.of)
             s.focus_for_reader(element)
             if from.of == to.of { s.select(element, from.at, to.at) }
         }
     }
-}
-
-/// The guest that a wish is for: it is about a section, or about what somebody writes or selects in all of the guest.
-priv fn Screen.guest_of(s: Screen, wish: access.live.Wish) -> Option<u32> {
-    let (node, section, is_text) = match wish {
-        .Press(at) | .Focus(at) | .ShowMenu(at) | .Reveal(at) | .More(at) | .Less(at) => (at.node, at.section, false)
-        .Write { in, .. } => (in.node, in.section, true)
-        .Select { from, .. } => (from.of, from.section, true)
-    }
-    let guests = s.guest_nodes()
-    if guests.is_empty() || section == view.NOWHERE && !(is_text && guests.contains(node)) { return .None }
-    .Some(s.elements.of(guests[0]))
 }
 
 /// The mouse in the middle of an element.
