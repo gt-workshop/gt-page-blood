@@ -80,7 +80,7 @@ const KNOWN = [
   },
   {
     why: 'When there is more or less room for the text, such as beside Google’s comments, it can get another size. The original says how large it was before, until something else changes.',
-    fits: (_, lines) =>
+    fits: ({ lines }) =>
       lines.some((line) => line.includes('combobox "Font size"')) &&
       lines.every((line) => OTHER_SIZE.test(line)),
   },
