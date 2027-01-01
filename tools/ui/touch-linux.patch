@@ -119,7 +119,7 @@ diff --git a/ui/linux/x11_linux.c b/ui/linux/x11_linux.c
 index e6429a0..fd4e469 100644
 --- a/ui/linux/x11_linux.c
 +++ b/ui/linux/x11_linux.c
-@@ -1352,6 +1352,62 @@ static void x11_finish_withdraw(LinuxShell *s) {
+@@ -1352,6 +1352,74 @@ static void x11_finish_withdraw(LinuxShell *s) {
      }
  }
  
@@ -178,11 +178,23 @@ index e6429a0..fd4e469 100644
 +    UiTouch at = ui_touch_at(t->detail, clamp_fp16(t->event_x / es), clamp_fp16(t->event_y / es), 0.0, false);
 +    push_touch(s, does, at, x11_pointer_mods(s, (uint16_t)t->effective_mods), t->time);
 +}
++// The next event, without the move of the mouse to where a finger comes down, which the server sends at the same moment. `next`
++// keeps what came after a move.
++static xcb_generic_event_t *x11_next_event(LinuxShell *s, xcb_generic_event_t **next) {
++    xcb_generic_event_t *ev = *next ? *next : xcb_poll_for_event(s->xcb);
++    *next = NULL;
++    if (!ev || s->x11_xi_op == 0u || (ev->response_type & 0x7Fu) != XCB_MOTION_NOTIFY) return ev;
++    const XiTouchWire *t = (const XiTouchWire *)(*next = xcb_poll_for_event(s->xcb));
++    if (!t || (t->response_type & 0x7Fu) != XCB_GE_GENERIC || t->extension != s->x11_xi_op || t->event_type != X11_XI_TOUCH_BEGIN
++        || t->time != ((const xcb_motion_notify_event_t *)ev)->time) return ev;
++    free(ev);
++    return x11_next_event(s, next);
++}
 +
  UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
      int screen_num = 0;
      s->xcb = xcb_connect(NULL, &screen_num);
-@@ -1437,6 +1493,7 @@ UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
+@@ -1437,6 +1505,7 @@ UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
          (void)x11_write_wm_state_prop(s, states);
      }
      x11_set_identity(s);
@@ -190,7 +202,19 @@ index e6429a0..fd4e469 100644
      if (ui_shell_core_is_visible(&s->core)) {
          xcb_void_cookie_t mc = xcb_map_window(s->xcb, s->xwin);
          s->x11_map_seq = (uint32_t)mc.sequence;
-@@ -1552,6 +1609,8 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+@@ -1485,9 +1554,9 @@ static inline bool x11_button_code(uint8_t detail, uint32_t *out) {
+ 
+ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+     X11ClipState *cs = x11_clip_find(s);
+-    xcb_generic_event_t *ev;
++    xcb_generic_event_t *ev, *next = NULL; // GT Page: `next`
+     bool exposed = false;
+-    while ((ev = xcb_poll_for_event(s->xcb)) != NULL) {
++    while ((ev = x11_next_event(s, &next)) != NULL) { // GT Page
+         uint8_t type = ev->response_type & 0x7Fu;
+         bool synthetic = (ev->response_type & 0x80u) != 0u;
+         if (type == XCB_CLIENT_MESSAGE) {
+@@ -1552,6 +1621,8 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
                  push_point(s, EV_MOVE, x11_pointer_mods(s, mn->state),
                             mn->event_x / effective_scale(s), mn->event_y / effective_scale(s));
              }
@@ -199,3 +223,11 @@ index e6429a0..fd4e469 100644
          } else if (type == XCB_LEAVE_NOTIFY) {
              if (!s->ignores_mouse) {
                  const xcb_leave_notify_event_t *ln = (const xcb_leave_notify_event_t *)ev;
+@@ -1707,6 +1778,7 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+         free(ev);
+         if (s->dead) break;
+     }
++    free(next); // GT Page
+     if (s->x11_withdraw_state == X11_WITHDRAW_SHOW_PENDING && !s->dead
+         && mono_ns() >= s->x11_withdraw_deadline_ns) {
+         x11_finish_withdraw(s);

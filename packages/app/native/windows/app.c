@@ -19,6 +19,8 @@ void blood_ui_wait(uint64_t ms);
 uint64_t blood_ui_set_visible(uint64_t window, uint64_t visible);
 // In settings.c: colors, devices and the size of text may be different now.
 void gt_app_look_again(void);
+// Says that the start of the app went well.
+void gt_app_settle(void);
 // In again.c: an input method wants to make another word of a finished one.
 LRESULT gt_app_convert(uint64_t window, WPARAM what, LPARAM with);
 
@@ -46,6 +48,7 @@ bool gt_app_bring_driver(const uint8_t *folder, size_t size) { return (void)fold
 void gt_app_forget_driver(void) {}
 // Only the program that somebody has just started may say who comes to the front.
 void gt_app_let_front(void) { AllowSetForegroundWindow(ASFW_ANY); }
+void gt_app_take_token(const uint8_t *token, size_t size) { (void)token, (void)size; }
 
 void gt_app_wake(void) { blood_win_wake_ui(); }
 // Our window shows by itself what there is to say about what is below the pointer. See `Screen.show_tips`.
@@ -126,6 +129,8 @@ static LRESULT CALLBACK hear(HWND window, UINT message, WPARAM one, LPARAM two) 
     case WM_SYSCOLORCHANGE:
     case WM_SETTINGCHANGE:
     case WM_DEVICECHANGE: gt_app_look_again(); break;
+    // Windows ends the app after this.
+    case WM_ENDSESSION: if (one) gt_app_settle(); break;
     }
     return CallWindowProcW(original, window, message, one, two);
 }

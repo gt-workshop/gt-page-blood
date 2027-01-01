@@ -71,6 +71,8 @@ typedef struct {
   bool waits_for_room;
   uint64_t watch;
   uint32_t known;
+  // When somebody has asked something last, or 0 if that is long ago.
+  int64_t asked;
 } Window;
 // The one that somebody has asked about last. What is said goes to its bus.
 static Window *current;
@@ -205,25 +207,31 @@ static void take_over(Window *w, void *bus) {
   if (!w->watch || !name) return give_up(w);
   gt_access_joined(w->box, (const uint8_t *)name, strlen(name), (const uint8_t *)program, strlen(program));
 }
-// So much is read or written at most before the window has its turn again. The library does a few thousand bytes at once.
-enum { MOST_ROUNDS = 64 };
+// Reads and writes this often at most, and for so many milliseconds, before the window has its turn again. Whoever asks something often
+// asks the next thing as soon as they have the answer, and would wait for a frame with each of them. So that is waited for, but not for
+// long.
+enum { MOST_ROUNDS = 64, MOST = 8, NEXT = 1 };
 static void carry(Window *w, int patience) {
   int32_t left = 0, top = 0;
-  bool has_news = true, has_corner = false;
-  for (int i = 0; i < MOST_ROUNDS && (has_news || dbus_connection_has_messages_to_send(w->bus)); i++) {
-    has_news = false;
+  bool is_asked = false;
+  int64_t end = milliseconds() + patience + MOST;
+  for (int i = 0; i < MOST_ROUNDS && milliseconds() < end; i++) {
+    bool has_news = false;
     dbus_connection_read_write(w->bus, patience);
-    patience = 0;
     for (void *message; (message = dbus_connection_pop_message(w->bus)); dbus_message_unref(message)) {
       char *bytes = NULL;
       int size = 0;
       has_news = true;
       if (!dbus_message_marshal(message, &bytes, &size)) continue;
-      if (!has_corner) find_corner(&left, &top);
-      has_corner = true;
+      if (!is_asked) find_corner(&left, &top);
+      is_asked = true;
       w->known = gt_access_heard(w->box, (const uint8_t *)bytes, (size_t)size, left, top) | (w->known & (LEFT_KEY | KEPT_KEY));
+      if (w->known & IS_READ) w->asked = milliseconds();
       dbus_free(bytes);
     }
+    bool has_answers = dbus_connection_has_messages_to_send(w->bus);
+    if (!has_news && !has_answers && (patience || !is_asked)) break;
+    patience = has_answers ? 0 : NEXT;
   }
   if (!dbus_connection_get_is_connected(w->bus)) return give_up(w);
   bool waits = dbus_connection_has_messages_to_send(w->bus);
@@ -255,6 +263,9 @@ void gt_access_close(uint64_t window) {
   if (w->bus) part(w);
   if (current == w) current = NULL;
 }
+// Scripts often ask one thing, leave, and come again for the next. So they count for a second longer, in which the window does what they
+// want and says what has come of it.
+enum { STAYS = 1000 };
 bool gt_access_is_asked(uint64_t window) {
   Window *w = (Window *)(uintptr_t)window;
   current = w;
@@ -262,7 +273,8 @@ bool gt_access_is_asked(uint64_t window) {
   if (found && w->bus) part(w);
   if (found) take_over(w, found);
   if (w->bus) carry(w, 0);
-  return w->known & IS_READ;
+  if (w->asked && !(w->known & IS_READ) && milliseconds() - w->asked > STAYS) w->asked = 0;
+  return w->asked;
 }
 void gt_access_say(const uint8_t *bytes, size_t size) {
   void *message = current && current->bus ? dbus_message_demarshal((const char *)bytes, (int)size, NULL) : NULL;
@@ -281,7 +293,7 @@ bool gt_access_keeps_key(uint32_t symbol, uint32_t code, uint32_t held, uint32_t
   gt_access_pressed(w->box, symbol, code, held, time, is_up);
   for (int64_t end = milliseconds() + PATIENCE, now; w->bus && !(w->known & (LEFT_KEY | KEPT_KEY)) && (now = milliseconds()) < end;)
     carry(w, (int)(end - now));
-  // Whoever says nothing isn't asked about the next keys, until something is heard again.
+  // Whoever says nothing isn't asked about the next keys before they do.
   if (!(w->known & (LEFT_KEY | KEPT_KEY))) w->known &= ~(uint32_t)HEARS_KEYS;
   // What they want the window to do comes at its next turn.
   blood_linux_wake_ui();

@@ -25,6 +25,8 @@ An app that is packaged without a signature keeps its secrets in the keychain un
 
 Blood then says which line of the code it was, and nobody reads that after a click. So the app keeps it in `errors.txt`, below a line about each start with the versions of the app and the system: in `~/Library/Application Support/GT Page` on a Mac, in `%APPDATA%\GT Page` on Windows, and in `~/.config/GT Page` on Linux, unless the desktop puts it into its journal, which `journalctl --user` shows. Ask for it when somebody says that the window was suddenly gone. Nothing of a document is in there, and it stays on the computer.
 
+A mistake in the first ten seconds could come from the document that was open last, and end every start. The next start opens a blank one then and says where the others are. An empty file, `starting` in the same folder, tells it: everything but a mistake takes that away again, see [starts.blood](../../packages/app/native/starts.blood).
+
 ## Installers
 
 | For                | Command                                       | Files in `dist/downloads`                                    |
