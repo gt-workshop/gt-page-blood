@@ -101,10 +101,16 @@ export function wear(dom, { docs, tone, closed, tab, size }) {
     for (const [i, panel] of [...body.children].entries())
       panel.hidden = i !== tab;
   }
-  if (!size) return;
-  const thing = bar.appendChild(document.createElement(bar.localName));
-  const [width, height] = size.map((n) => `${n}px`);
-  Object.assign(thing.style, { display: 'inline-block', width, height });
+  if (size) {
+    const thing = bar.appendChild(document.createElement(bar.localName));
+    const [width, height] = size.map((n) => `${n}px`);
+    Object.assign(thing.style, { display: 'inline-block', width, height });
+  }
+  if (bar.localName === 'span') return;
+  // Nearly all have words in them, which Chrome counts as selected too. Nobody sees these.
+  const words = bar.appendChild(document.createElement('i'));
+  words.textContent = 'Name';
+  words.style = 'position: absolute; opacity: 0; pointer-events: none';
 }
 /** Where the bar of a component is. In a line, that is what is in it. */
 export const barOf = (dom) =>

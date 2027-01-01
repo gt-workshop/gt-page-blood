@@ -11,8 +11,6 @@ struct Paper {
     generation: u32 = 0
     /// How often its commands have wanted the focus first.
     focuses: u64 = 0
-    /// How much room there was for it when the page was last drawn.
-    room: f64 = 0.0
     /// Ends the wait for the first key on a blank page.
     stop_waiting: Option<js.Fn<fn() -> ()>> = .None
     /// Ends what listens beside the view.
@@ -41,22 +39,15 @@ priv fn show_documents(paper: js.Ref<Paper>) -> view.dom.Guest<page.State, page.
         drawn: js.on { program =>
             // The element for the first view wasn't there before. The toolbar still has to say how large its text is.
             if !is_current(paper, program) && replace(paper, program) { program.send(.Nothing) }
-            let has_new = finish_components(paper, program)
-            follow_sizes(paper, program, has_new)
+            // A component can have styles of its own.
+            if finish_components(paper, program) { measure_again(paper, program) }
             if rest_of(paper) is .Some(rest) { rest.drawn.call() }
         }
         find: .Some(js.answer2 { from, to => find_text(paper, from, to) })
     }
 }
 
-/// Lets the toolbar say how large the text is now that there is more or less room for it, or that it is in a component
-/// with styles of its own.
-priv fn follow_sizes(paper: js.Ref<Paper>, program: view.dom.Running<page.State, page.Msg, page.Job>, has_new_components: bool) {
-    let room = program.look { s => s.frame.room() }
-    let was = paper.use { mut p => std.mem.replace(mut p.room, room) }
-    if was != room || has_new_components { measure_again(paper, program) }
-}
-/// The same when the page shows something in another way, although the document is as it was.
+/// Lets the toolbar say how large the text is now that the page shows it in another way, although the document is as it was.
 priv fn measure_again(paper: js.Ref<Paper>, program: view.dom.Running<page.State, page.Msg, page.Job>) {
     let .Some(v) = view_of(paper) else { return }
     let is_other = program.reach { mut s => page.editor.measure_again(mut s) { pos => usual_size(v, pos) } }
@@ -109,8 +100,11 @@ priv fn replace(paper: js.Ref<Paper>, program: view.dom.Running<page.State, page
     let _ = v.dom().listen("input", false) { _ => () }
     paper.use { mut p => p.view = .Some(v) }
     listen_to(paper, v)
-    // In a narrow window the paper itself scrolls.
+    // In a narrow window the paper itself scrolls, and the toolbar to the side.
     for name in [".scroll-page", ".paper"] { if around.closest(name) is .Some(n) { n.set_scroll_top(0.0) } }
+    if area_of(around) is .Some(area) && area.find(".toolbar") is .Some(n) { n.set_scroll_left(0.0) }
+    // The bar at the top can be new as well. The window with the readability is in here.
+    if js.body().find(".stats-slot") is .Some(n) { keep_taps(n) }
     true
 }
 /// Listens beside a view, if what does that is here.
@@ -119,10 +113,18 @@ fn listen_to(paper: js.Ref<Paper>, v: doc.web.View) {
     let stop = rest.listen.call1(v)
     paper.use { mut p => p.stop_hearing = .Some(stop) }
 }
-/// Hears when somebody asks for the menu of the text, or selects everything from outside of it. Gives what ends that.
-fn listen_beside(program: view.dom.Running<page.State, page.Msg, page.Job>, v: doc.web.View) -> js.Fn<fn() -> ()> {
+/// What holds the toolbar and the page with a document.
+priv fn area_of(n: js.Node) -> Option<js.Node> { n.closest(".editor-area") }
+/// Hears when somebody asks for the menu of the text, or selects everything from outside of it, and when there is more or
+/// less room for the text, which can change its size. Gives what ends that.
+fn listen_beside(paper: js.Ref<Paper>, move program: view.dom.Running<page.State, page.Msg, page.Job>, v: doc.web.View) -> js.Fn<fn() -> ()> {
     hear_menu(program, v)
-    hear_select_all(program, v)
+    let stop_hearing = hear_select_all(program, v)
+    let stop_watching = js.watch_sizes([area_of(v.dom()) ?? v.dom()], js.on_done { => measure_again(paper, program) })
+    js.on_done { =>
+        stop_hearing.call()
+        stop_watching.call()
+    }
 }
 priv fn shown_of(s: page.editor.State, o: page.editor.Open) -> doc.web.Shown {
     let attributes: Vec<doc.html.Attribute> = [
@@ -142,7 +144,7 @@ priv fn shown_of(s: page.editor.State, o: page.editor.Open) -> doc.web.Shown {
 priv fn usual_size(v: doc.web.View, pos: u64) -> Option<f64> {
     let node = v.node_at(pos)?
     let element = if node.is_text() { node.parent()? } else { node }
-    .Some((font_size(element) * 72.0 / 96.0).round())
+    .Some(doc.whole_points(font_size(element)))
 }
 priv fn font_size(element: js.Node) -> f64 { js.expr("parseFloat(getComputedStyle(#0).fontSize)") }
 

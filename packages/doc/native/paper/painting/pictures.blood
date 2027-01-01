@@ -23,9 +23,15 @@ priv fn tinted(move p: paint.Picture, s: styles.Paint) -> paint.Picture {
     p
 }
 
-/// Paints a picture that stands in a line, by its number there.
+/// Paints the color behind what is selected over a picture in a line. The stylesheet only has one for a passage from a note.
+/// Chrome doesn't show that for a picture in a block of its own, because that can be dragged.
+priv fn Brush.cover(b: Brush, mut c: paint.Canvas, look: u32, at: paint.Rect) {
+    for color in paint.filtered(b.ground_of_selected(look), b.looks.look_at(look).style.paint) { c.fill(at.snapped(b.on.scale), color) }
+}
+
+/// Paints what stands in a line, by its number there. `cover` is where a picture shows that it is selected.
 fn Brush.paint_inset(
-    b: Brush, mut c: paint.Canvas, body: Body, w: Words, number: u32, at: paint.Rect, mut outlines: Vec<Outline>
+    b: Brush, mut c: paint.Canvas, body: Body, w: Words, number: u32, at: paint.Rect, cover: Option<paint.Rect>, mut outlines: Vec<Outline>
 ) needs { lines.Measure } {
     let inset = w.insets[number.to_u64()]
     let style: view styles.Style = b.looks.look_at(inset.look).style
@@ -34,28 +40,35 @@ fn Brush.paint_inset(
     c.dress(at, style, b.on.scale)
     let own = framing(style.frame, at.w, b.on.scale).inside(at)
     if w.labels.find_index({ one => one.inset == number }) is .Some(i) {
-        b.paint_label(mut c, style, w.labels[i], own)
-    } else if body.elements.runs.find({ r => r.node == inset.node }) is .Some(run) {
+        b.paint_label(mut c, inset.look, w.labels[i], own, cover is .Some(_))
+    } else if inset.id == 0 && body.elements.runs.find({ r => r.node == inset.node }) is .Some(run) {
         b.paint_picture(mut c, body.elements.tree, inset.node, run.of, inset.look, own)
+        if cover is .Some(all) { b.cover(mut c, inset.look, all) }
     }
     c.end_change()
     if style.paint.outline.width > 0.0 { outlines.push(Outline { at, look: inset.look }) }
 }
 
 /// Paints the words of a picture that can't be shown into its box, with the small one in front of them.
-fn Brush.paint_label(b: Brush, mut c: paint.Canvas, style: styles.Style, label: Label, at: paint.Rect) needs { lines.Measure } {
+fn Brush.paint_label(b: Brush, mut c: paint.Canvas, look: u32, label: Label, at: paint.Rect, is_selected: bool) needs { lines.Measure } {
+    let style: view styles.Style = b.looks.look_at(look).style
     if style.ink.is_hidden { return }
     let box = at.snapped(b.on.scale)
     c.begin_clip(box, paint.corners_of(style.paint.radius, box))
     if b.on.missing is .Some(picture) {
         let small = paint.rect(at.x, at.y, SMALL, SMALL).snapped(b.on.scale)
         c.add(.Picture(tinted(paint.Picture { at: small, picture }, style.paint)))
+        if is_selected { b.cover(mut c, look, small) }
     }
     let text: view lines.Layout = label.text
-    let top = at.y + label.over
-    for color in paint.filtered(style.ink.color, style.paint) {
+    let (top, end) = (at.y + label.over, text.lines[text.lines.len() - 1].to)
+    let ink = if is_selected { b.color_of_selected(look) ?? style.ink.color } else { style.ink.color }
+    let (inks, grounds) = (paint.filtered(ink, style.paint), paint.filtered(b.ground_of_selected(look), style.paint))
+    for i in 0..inks.len() {
+        let color = inks[i]
+        let chosen: Option<lines.drawing.Selected> = if is_selected { .Some(.{ from: 0, to: end, color, ground: .Some(grounds[i]) }) } else { .None }
         for n in 0..text.lines.len() {
-            for p in text.pieces_of(text.lines[n]) { lines.drawing.paint_piece(mut c, text, n, p, at.x, top, style.letters, color, []) }
+            for p in text.pieces_of(text.lines[n]) { lines.drawing.paint_piece(mut c, text, n, p, at.x, top, style.letters, color, [], chosen) }
         }
     }
     c.end_clip()

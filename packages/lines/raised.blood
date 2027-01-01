@@ -1,88 +1,242 @@
-/// Signs that our font draws higher beside capital letters and digits, such as those in `A-B` and `10:30`. Its rules
+/// Signs that our fonts draw higher beside capital letters and digits, such as those in `A-B` and `10:30`. Their rules
 /// look past spaces and over several signs. When a line ends between a sign and a letter that it looks at, both sides
-/// of that place are measured again.
+/// of that place are measured again. And a window that gets a part of a text has to be told which signs are higher there.
 namespace lines
 
 /// What a letter is for the signs around it.
 @derive(Copy, Eq)
 priv enum Rank { Capital, Small, Sign, Raised, Space, Other }
 @derive(Copy)
-priv struct Letter { of: u32, rank: Rank = .Other }
+priv struct Letter { at: u64 = 0, of: u32 = 0, rank: Rank = .Other }
 
 /// The letters that a sign looks at, from the first to the last one, and whether they raise it.
 @derive(Copy)
 priv struct Sight { first: u64, last: u64, raises: bool = false }
 
-/// The signs that have a higher form.
-priv const SIGNS: str = "()[]{}@-–‒—•◦⁃‣⁌⁍▪:<>≤≥=≠+−×÷±≈~*←⟵🡐⇐⟸→⟶🡒⇒⟹↖↗↘↙↔⟷⇔⟺"
+/// The signs that have a higher form: first those whose form has a code point for itself, in the order of these.
+priv const SIGNS: str = "()[]{}@-–‒—•◦⁃‣⁌⁍:<>≤≥=≠+−×÷±≈~*←⟵🡐⇐⟸→⟶🡒⇒⟹↔⟷⇔⟺▪↖↗↘↙"
 /// What counts as a capital letter besides letters and digits.
 priv const CAPITAL_SIGNS: str = "!$%&?|¡¢£¥¶¼½¾¿ƒƻ‰‱‼‽⁇⁈⁉₡₢₣₤₥₦₧₨₩₪€₭₮₯₱₲₳₴₵₸₹₺₼₽₾⸘"
 priv const CAPITAL_SYMBOLS: str = "℀℁℅℆№⅍⅓⅚⅛⅜⅝⅞⅟↺↻⇧⇪∆⌃⌅⌘⌥⌦⌧⌫⎇⎋⏏▲▶►▼◀◄◆◇○●☀☼♡♥⚠❖❤⬆"
+
+/// Letters that have no rank for the rules of our fonts, although Unicode counts them as capital or small ones.
+priv const UNRANKED: str = "\u{212a}\u{212b}Ↄµʜʟӡᴀᴍᴛℓ"
+/// One that they count as a small letter, although Unicode doesn't.
+priv const GLOTTAL_STOP: u32 = 0x294
 
 /// No sign looks further than this, in letters.
 priv const FAR: u64 = 7
 /// How many letters on both sides of a place are looked at. A raised sign raises the next one, so more of them count.
 priv const AROUND: u64 = 32
 
+/// Whether signs can change each other in the look and the script of a letter. They can't where there is space between all
+/// letters, and only our font for code has rules for every script.
+fn Content.has_raised(c: Content, look: Look, at: u64) -> bool {
+    look.features.ligatures && look.spacing == 0.0 && (look.font.family == MONO || c.writing(c.writing_at(at), at).is_like_latin())
+}
+
 /// Whether a sign around a place looks at a letter on the other side of it.
 fn Content.looks_across(c: Content, item: Item, at: u64) -> bool {
-    let look = c.look(item.span)
-    if !look.features.ligatures || look.spacing != 0.0 || look.font.family == MONO { return false }
-    let (from, to) = (c.go_back(item, at, FAR), c.go_on(item, at, FAR))
-    if !chars.any(c.text, from, to, is_raisable) { return false }
-
-    // Nothing stands on either side of these letters.
-    let near: Vec<Letter> = Vec.filled(FAR, Letter { of: 0 })
-    c.add_letters(c.go_back(item, at, AROUND), at, mut near)
-    let middle = near.len()
-    c.add_letters(at, c.go_on(item, at, AROUND), mut near)
-    for _ in 0..FAR { near.push(Letter { of: 0 }) }
-    if item.is_leftward() {
-        // Signs from the right look around as they are seen.
-        near.reverse()
-        middle = near.len() - middle
-    }
+    if !c.has_raised(c.look(item.span), at) { return false }
+    if !chars.any(c.text, c.go_back(0, at, FAR), c.go_on(at, c.text.len(), FAR), is_raisable) { return false }
+    let (from, to) = c.around(at)
+    let near = c.letters_in_sight(c.go_back(from, at, AROUND), c.go_on(at, to, AROUND), item.is_leftward())
     for i in FAR..near.len() - FAR {
-        if !(near[i].rank is .Sign) { continue }
-        let .Some(s) = sight(near, i) else { continue }
-        if s.raises { near[i].rank = .Raised }
-        if s.first < middle && middle <= s.last { return true }
+        let raised = lift(mut near, i)
+        for s in [tail(near, i), raised] { if s is .Some(x) && is_between(near, x, at) { return true } }
     }
     false
 }
-priv fn Content.go_back(c: Content, item: Item, at: u64, count: u64) -> u64 {
+/// Whether a place is between the letters that a sign looks at.
+priv fn is_between(near: [Letter], s: Sight, at: u64) -> bool {
+    let (one, other) = (near[s.first].at, near[s.last].at)
+    std.num.min(one, other) < at && at <= std.num.max(one, other)
+}
+/// Whether the sign at a place can be higher or lower than it is when it stands alone.
+fn Content.may_be_raised(c: Content, item: Item, at: u64) -> bool {
+    is_raisable(chars.at(c.text, at)) && c.has_raised(c.look(item.span), at)
+}
+/// Where the letters start and end that can raise the sign at a place.
+fn Content.raised_from(c: Content, at: u64) -> u64 { c.go_back(c.around(at).0, at, AROUND) }
+fn Content.raised_until(c: Content, at: u64) -> u64 { c.go_on(at, c.around(at).1, AROUND) }
+
+/// A part of a text that a window draws at once, and whether that is a sign in its higher form.
+@derive(Copy, Eq, Show)
+struct Drawn { end: u64, is_raised: bool = false }
+
+/// Where a part of the text has to end so that its signs are as high as they are here, if a window gets only this part.
+/// Where that makes a difference, every sign is drawn on its own.
+fn Layout.signs_end(l: Layout, from: u64, to: u64, is_leftward: bool) -> Drawn {
+    let c = l.content
+    let first = chars.skip(c.text, from, { x => x != chars.END && !is_raisable(x) })
+    if first >= to { return Drawn { end: to } }
+    let g = l.glance_at(first, to)
+    // A window would move signs closer to letters that they weren't measured with.
+    if g.from > from { return Drawn { end: g.from } }
+    let end = c.before_apart(from, std.num.min(to, g.end), is_leftward)
+    // A window doesn't know which script signs are in, and takes them for Latin ones.
+    let knows = c.writing(c.writing_at(first), to).is_like_latin()
+    if knows && g.from == from && g.to == end { return Drawn { end } }
+    let (start, stop) = c.in_one_script(first, g.from, g.to)
+    let raised = c.raised_in(from, end, start, stop, is_leftward)
+    if knows && raised == c.raised_in(from, end, from, end, is_leftward) { return Drawn { end } }
+    if first > from { return Drawn { end: first } }
+    let next = c.go_on(from, end, 1)
+    while next < end && c.is_inside(next) { next = c.go_on(next, end, 1) }
+    Drawn { end: next, is_raised: raised.any({ at => at == from }) }
+}
+
+/// Ends a part between the two signs of a `<-` that isn't an arrow here, because a digit follows in another part: `x<-5`. A
+/// window that gets both would draw one. From the right it is a `->` behind a digit.
+priv fn Content.before_apart(c: Content, from: u64, to: u64, is_leftward: bool) -> u64 {
+    if to < from + 2 { return to }
+    let (at, signs) = if is_leftward { (from + 1, "->") } else { (to - 1, "<-") }
+    let has_both = c.text.byte(at - 1) == signs.byte(0) && c.text.byte(at) == signs.byte(1)
+    if has_both && !c.is_inside(at) { at } else { to }
+}
+
+/// From where to where our font saw the text at once when it chose a letter, and where the letters end that it chose then.
+@derive(Copy)
+priv struct Glance { from: u64, to: u64, end: u64 }
+
+/// What our font saw when it chose the letter at `at`: all letters of one look, also those in other lines, or only a part of
+/// them that was measured again.
+priv fn Layout.glance_at(l: Layout, at: u64, to: u64) -> Glance {
+    let c = l.content
+    let (low, high) = (0u64, l.alone.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if l.alone[middle].1 <= at { low = middle + 1 } else { high = middle }
+    }
+    let end = c.text.len()
+    if low < l.alone.len() {
+        let (from, until) = l.alone[low]
+        if from <= at { return Glance { from, to: until, end: until } }
+        end = from
+    }
+    let (first, last) = c.measured_with(at, to)
+    Glance { from: first, to: last, end }
+}
+/// From where to where our font sees the letters at once that are in the same script as the one at a place.
+priv fn Content.around(c: Content, at: u64) -> (u64, u64) {
+    let (from, to) = c.measured_with(at, at)
+    c.in_one_script(at, from, to)
+}
+/// From where to where all letters have the look of the one at `at`. What is far behind `to` doesn't matter.
+priv fn Content.measured_with(c: Content, at: u64, to: u64) -> (u64, u64) {
+    let n = c.text_at(at)
+    let from = c.items[n].run
+    let far = to + AROUND * 4
+    while n + 1 < c.items.len() && c.items[n + 1].run == from && c.items[n].to < far { n += 1 }
+    (from, c.items[n].to)
+}
+/// The number of the item with the letter at a place.
+priv fn Content.text_at(c: Content, at: u64) -> u64 {
+    let (low, high) = (0u64, c.items.len() - 1)
+    while low < high {
+        let middle = (low + high) / 2
+        if c.items[middle].to <= at { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+/// Which signs between `from` and `to` are higher when a font sees the text from `start` to `stop`.
+priv fn Content.raised_in(c: Content, from: u64, to: u64, start: u64, stop: u64, is_leftward: bool) -> Vec<u64> {
+    let (first, last) = (std.num.max(from, start), std.num.min(to, stop))
+    let near = c.letters_in_sight(c.go_back(start, first, AROUND), c.go_on(last, stop, AROUND), is_leftward)
+    for i in FAR..near.len() - FAR { let _ = lift(mut near, i) }
+    [l.at for l in near if l.rank is .Raised && l.at >= from && l.at < to]
+}
+/// The higher form of a sign, by the code point that it has for itself, or the same again if it has none.
+fn raised_form(sign: str) -> str {
+    let one = match with_hyphens(sign) {
+        "->" => "→", "-->" => "⟶", "--->" => "🡒", "<-" => "←", "<--" => "⟵", "<---" => "🡐", "<->" => "↔", "<-->" => "⟷"
+        "=>" => "⇒", "==>" => "⟹", "<==" => "⟸", "<=>" => "⇔", "<==>" => "⟺", _ => sign
+    }
+    let (i, n) = (0u64, 0u32)
+    while i < SIGNS.len() && chars.at(SIGNS, i) != chars.at(one, 0) {
+        i += chars.width(chars.at(SIGNS, i))
+        n += 1
+    }
+    // The code points of the brackets come first, then those from `<` on, those of the arrows, and that of the square.
+    let code = if n < 18 { 0xe081 + n } else if n < 32 { 0xe097 + n - 18 } else if n < 46 { 0xe1d2 + n - 32 } else { 0xe1c3 }
+    if n > 46 { return sign.clone() }
+    let out = ""
+    out.push_char(std.text.Char(code))
+    out
+}
+/// An arrow with plain hyphens. One longer dash makes it as long as two dashes of any kind.
+priv fn with_hyphens(arrow: str) -> str {
+    let out = arrow.replace("→", "->").replace("⟶", "-->").replace("←", "<-").replace("⟵", "<--")
+    let plain = out.replace("–", "-").replace("—", "-")
+    if plain.len() == out.len() || plain.contains("--") { plain } else { plain.replace("-", "--") }
+}
+
+/// The part of the text from `from` to `to` that is in the same script as the letter at `at`. A font sees no other at once.
+priv fn Content.in_one_script(c: Content, at: u64, from: u64, to: u64) -> (u64, u64) {
+    let n = c.writing_at(at)
+    (if n > 0 { std.num.max(from, c.writings[n - 1].to) } else { from }, std.num.min(to, c.writing(n, to).to))
+}
+priv fn Content.go_back(c: Content, least: u64, at: u64, count: u64) -> u64 {
     let i = at
-    for _ in 0..count { if i > item.run { i -= chars.width(chars.before(c.text, i)) } }
+    for _ in 0..count { if i > least { i -= chars.width(chars.before(c.text, i)) } }
     i
 }
-priv fn Content.go_on(c: Content, item: Item, at: u64, count: u64) -> u64 {
+priv fn Content.go_on(c: Content, at: u64, most: u64, count: u64) -> u64 {
     let i = at
-    for _ in 0..count { if i < item.to { i += chars.width(chars.at(c.text, i)) } }
+    for _ in 0..count { if i < most { i += chars.width(chars.at(c.text, i)) } }
     i
 }
-/// Adds the letters that take room. Several that are drawn as one, such as `->`, are a single sign.
-priv fn Content.add_letters(c: Content, from: u64, to: u64, mut near: Vec<Letter>) {
+/// The letters between two places that take room, in the order in which our font sees them, with nothing on either side of
+/// them. Several that are drawn as one, such as `->`, are a single sign, unless a line ends in it.
+priv fn Content.letters_in_sight(c: Content, from: u64, to: u64, is_leftward: bool) -> Vec<Letter> {
+    let near: Vec<Letter> = Vec.filled(FAR, Letter {})
     let i = from
     while i < to {
         let of = chars.at(c.text, i)
-        if c.steps[i] != 0 && !c.is_inside(i) { near.push(Letter { of, rank: rank_of(of) }) }
-        i += chars.width(of)
+        let end = i + chars.width(of)
+        if c.steps[i] != 0 && (i == from || !c.is_inside(i)) {
+            if is_leftward { of = chars.at(turned(c.text, i, end), 0) }
+            near.push(Letter { at: i, of, rank: rank_of(of) })
+        }
+        i = end
     }
+    for _ in 0..FAR { near.push(Letter {}) }
+    if c.is_reversed(from, to, is_leftward) { near.reverse() }
+    near
+}
+/// Whether a font sees letters in the reverse order. It sees them in the direction in which their script is written, except
+/// for digits among the letters of one that is written from the right.
+priv fn Content.is_reversed(c: Content, from: u64, to: u64, is_leftward: bool) -> bool {
+    if !c.writing(c.writing_at(from), to).is_leftward() { return is_leftward }
+    !is_leftward && (chars.any(c.text, from, to, chars.is_letter) || !chars.any(c.text, from, to, chars.is_digit))
 }
 
-priv fn is_raisable(c: u32) -> bool { !chars.is_ascii_letter(c) && has_char(SIGNS, c) }
+/// Whether a sign has a higher form.
+fn is_raisable(c: u32) -> bool {
+    // Most of a text is none of these.
+    if c <= ' ' || chars.is_ascii_letter(c) || chars.is_ascii_digit(c) { false } else { has_char(SIGNS, c) }
+}
 priv fn rank_of(c: u32) -> Rank {
     if c >= 'a' && c <= 'z' { return .Small }
     if c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' { return .Capital }
     if chars.is_blank(c) { return .Space }
     if has_char(SIGNS, c) { return .Sign }
+    if has_char(UNRANKED, c) { return .Other }
     if has_char(CAPITAL_SIGNS, c) || has_char(CAPITAL_SYMBOLS, c) || chars.is_capital(c) { return .Capital }
-    if chars.is_lower(c) { .Small } else { .Other }
+    if chars.is_lower(c) || c == GLOTTAL_STOP { .Small } else { .Other }
 }
 priv fn has_char(text: str, c: u32) -> bool { chars.any(text, 0, text.len(), { one => one == c }) }
 
-/// What the sign at `i` looks at, by the first of the font's rules that fits. Those before it have been looked at.
+/// Looks around from the letter at `i`, if that is a sign, and raises it if that is so. Those before it come first.
+priv fn lift(mut near: Vec<Letter>, i: u64) -> Option<Sight> {
+    if !(near[i].rank is .Sign) { return .None }
+    let s = sight(near, i)?
+    if s.raises { near[i].rank = .Raised }
+    .Some(s)
+}
+/// What the sign at `i` looks at, by the first of the font's rules that fits.
 priv fn sight(near: [Letter], i: u64) -> Option<Sight> {
+    for first in i - 2..i + 1 { if is_smile(near, first) { return .Some(Sight { first, last: first + 2, raises: true }) } }
     // A bracket is as high as the one that it closes, if only a few letters are between them.
     if opener(near, i, .Sign) is .Some(first) { return .Some(Sight { first, last: i }) }
     if near[i - 1].rank is .Capital {
@@ -108,6 +262,18 @@ priv fn sight(near: [Letter], i: u64) -> Option<Sight> {
     if near[i - 1].rank is .Raised { return .Some(Sight { first: i - 1, last: i, raises: true }) }
     let raised = opener(near, i, .Raised)?
     .Some(Sight { first: raised, last: i, raises: true })
+}
+/// What a rule looks at for the `<-` at `i` that isn't drawn as one arrow, as before a digit and in our font for code. It does
+/// nothing, but letters that a rule looked at are measured again when a line ends between them.
+priv fn tail(near: [Letter], i: u64) -> Option<Sight> {
+    if near[i].of != '<' || near[i + 1].of != '-' { return .None }
+    let (one, other) = (near[i].at, near[i + 1].at)
+    if std.num.max(one, other) - std.num.min(one, other) > 1 { return .None }
+    .Some(Sight { first: i, last: if chars.is_ascii_digit(near[i + 2].of) { i + 2 } else { i + 1 } })
+}
+/// Whether there is a `:-)` at `i`. All of it is raised.
+priv fn is_smile(near: [Letter], i: u64) -> bool {
+    near[i].of == ':' && near[i + 2].of == ')' && has_char("-–—•−", near[i + 1].of)
 }
 /// The first letter behind a sign and up to two spaces.
 priv fn after_spaces(near: [Letter], i: u64) -> u64 {

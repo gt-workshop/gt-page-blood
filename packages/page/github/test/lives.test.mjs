@@ -35,8 +35,8 @@ test('the same happens in both', async (t) => {
       for (let n = 0; n < STEPS; n++)
         await Promise.race([life.step(), trouble]);
     } catch (problem) {
-      console.log(`SEED=${own}: ${life.path.join(', ')}`);
-      throw problem;
+      const path = life.path.join(', ');
+      throw new Error(`SEED=${own}: ${path}`, { cause: problem });
     } finally {
       life.end();
     }

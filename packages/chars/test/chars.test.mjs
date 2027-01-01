@@ -82,7 +82,7 @@ for (const [kind, chars] of Object.entries(builds)) {
       (text, i) =>
         kind === 'fast' ||
         i % 50 === 0 ||
-        text.normalize('NFD') !== text ||
+        text.normalize('NFKD') !== text ||
         text.normalize('NFC') !== text
     );
   const compare = (name, wanted, all) => {
@@ -126,6 +126,12 @@ for (const [kind, chars] of Object.entries(builds)) {
     compare('decomposed', (text) => text.normalize('NFD'), [
       ...texts,
       ...joined,
+    ]);
+    compare('compatible', (text) => text.normalize('NFKC'), [
+      ...texts,
+      ...joined,
+      // Each by itself, and beside a letter that it may compose with.
+      ...texts.flatMap((text) => [`\u30ab${text}`, `${text}\u0301`]),
     ]);
   });
 
