@@ -156,18 +156,20 @@ function put(path, data, mode) {
 }
 
 /**
- * Tests borrow from those of other packages, such as a browser that is ready for them. These packages have to be there
- * too, as they were last committed.
+ * Tests borrow from those of other packages, such as a browser that is ready for them, and name packages for a small
+ * program of their own, as in `native(code, ['json', 'script'])`. These have to be there too, as they were last committed.
  */
 function addBorrowed() {
   const TEST = /\.test\.m?[jt]s$/;
   const IMPORT = /\b(?:from |import |import\()'(\.[^']+)'/g;
+  const NAMES = /\[(?:\s*'[\w.]+',?)+\s*\]/g;
   const paths = own.flatMap((name) => [...wanted.get(name).keys()]);
   const line = paths.filter((path) => TEST.test(path));
   const seen = new Set(line);
   // What they import is at the end of the line then, and what that imports after it.
-  for (const path of line)
-    for (const [, from] of contentOf(path).toString().matchAll(IMPORT)) {
+  for (const path of line) {
+    const code = contentOf(path).toString();
+    for (const [, from] of code.matchAll(IMPORT)) {
       const to = posix.join(posix.dirname(path), from);
       const owner = ownerOf(to);
       if (!owner || seen.has(to)) continue;
@@ -175,6 +177,12 @@ function addBorrowed() {
       add(owner);
       if (contentOf(to)) line.push(to);
     }
+    for (const [list] of code.matchAll(NAMES)) {
+      const names = list.match(/[\w.]+/g);
+      if (names.every((name) => packages.includes(folder(name))))
+        for (const name of names) add(name);
+    }
+  }
 }
 /** The name of the package that a file is in, which is the innermost one. */
 function ownerOf(path) {
