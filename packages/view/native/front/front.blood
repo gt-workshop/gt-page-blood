@@ -1,0 +1,170 @@
+/// What is in front of everything else: dialogs, menus, lists and windows beside a text.
+namespace view.native
+
+/// What is open, and what goes on there.
+pub struct Front {
+    /// The last one is in front of the others.
+    pub open: Vec<Opened> = []
+    /// The elements that do something when anything happens elsewhere, such as a menu that closes then. Those that have been
+    /// there longest come first.
+    priv watching: Vec<u32> = []
+    /// Where the button of the mouse was pressed: the popover and the dialog around that, or [[view.NOWHERE]].
+    priv pressed: u32 = view.NOWHERE
+    priv pressed_dialog: u32 = view.NOWHERE
+    priv drag: Dragging = .{}
+}
+
+/// An element that is open in front of the rest.
+@derive(Copy)
+pub struct Opened {
+    pub element: u32
+    pub kind: OpenKind
+    /// Who gets the focus back when this closes, or [[view.NOWHERE]].
+    priv back: u32 = view.NOWHERE
+}
+@derive(Copy, Eq, Show)
+pub enum OpenKind {
+    /// A dialog. Nothing outside of it can be used.
+    Modal
+    /// It closes when somebody goes elsewhere, and when another one opens.
+    Auto
+    /// Only the program closes it.
+    Manual
+}
+
+fn Screen.is_open(s: Screen, element: u32) -> bool { s.front.open.any({ one => one.element == element }) }
+/// The dialog that keeps everything else from being used, or [[view.NOWHERE]].
+fn Screen.open_dialog(s: Screen) -> u32 { s.last_open(.Modal) }
+/// The last one of a kind that has opened, or [[view.NOWHERE]].
+priv fn Screen.last_open(s: Screen, kind: OpenKind) -> u32 {
+    let out = view.NOWHERE
+    for one in s.front.open { if one.kind == kind { out = one.element } }
+    out
+}
+
+/// Opens a dialog. Popovers close for it, unless it is in one of them.
+fn Screen.show_modal(mut s: Screen, element: u32) needs { lines.Measure } {
+    if s.is_open(element) { return }
+    s.front.open.push(Opened { element, kind: .Modal, back: s.focus.at })
+    s.hide_popovers(s.popover_around(element, view.NOWHERE), false)
+    s.spoil(.Looks)
+}
+/// Closes a dialog, and gives the focus back to whoever had it before.
+fn Screen.close_dialog(mut s: Screen, element: u32) needs { lines.Measure } {
+    let at = s.front.open.find_index({ one => one.element == element && one.kind is .Modal }) ?? return
+    let back = s.front.open[at].back
+    let _ = s.front.open.try_remove(at)
+    s.spoil(.Looks)
+    s.give_back(back)
+}
+/// Gives the focus back to an element, or takes it from all if that can't have it any more. Nobody hears of that while the
+/// program changes what the window shows.
+priv fn Screen.give_back(mut s: Screen, element: u32) needs { lines.Measure } {
+    s.settle()
+    let to = if s.can_focus(element) { element } else { view.NOWHERE }
+    let way = Way { element: to, from: s.focus.at, giver: .Program, scrolls: false }
+    if !s.is_changing { return s.send_focus(way) }
+    s.lose_focus()
+    if to != view.NOWHERE { s.take_focus(way) }
+}
+
+/// Opens a popover. `by` is the button that was pressed for it, or [[view.NOWHERE]].
+fn Screen.show_popover(mut s: Screen, element: u32, by: u32 = view.NOWHERE) needs { lines.Measure } {
+    if s.elements.node(element) == view.NOWHERE || s.is_open(element) { return }
+    let kind: OpenKind = if s.attr(element, .Popover) == .Some("manual") { .Manual } else { .Auto }
+    let back = view.NOWHERE
+    if kind is .Auto {
+        s.hide_popovers(s.popover_around(element, by), false)
+        // Only the first one of several gives the focus back to where it was.
+        if s.last_open(.Auto) == view.NOWHERE { back = s.focus.at }
+    }
+    s.front.open.push(Opened { element, kind, back })
+    s.spoil(.Looks)
+    s.tell_soon(Happened { at: element, kind: .Toggle, event: .On(true) })
+}
+/// Closes a popover, with those that have opened from it. The focus goes back to where it was if it is in there and
+/// `gives_back` says so.
+fn Screen.hide_popover(mut s: Screen, element: u32, gives_back: bool) needs { lines.Measure } {
+    if !s.is_open(element) { return }
+    if s.attr(element, .Popover) != .Some("manual") { s.hide_popovers(element, gives_back) }
+    let at = s.front.open.find_index({ one => one.element == element }) ?? return
+    let back = s.front.open[at].back
+    let _ = s.front.open.try_remove(at)
+    s.spoil(.Looks)
+    s.tell_soon(Happened { at: element, kind: .Toggle, event: .On(false) })
+    if gives_back && back != view.NOWHERE && s.is_within(s.focus.at, element) { s.give_back(back) }
+}
+/// Closes all popovers that were opened after `stays`, or all of them.
+priv fn Screen.hide_popovers(mut s: Screen, stays: u32, gives_back: bool) needs { lines.Measure } {
+    loop {
+        let last = s.last_open(.Auto)
+        if last == view.NOWHERE || last == stays { return }
+        s.hide_popover(last, gives_back)
+    }
+}
+/// The popover that another one or a dialog belongs to, which stays open with it: the last one that it is in, or that `by`
+/// is in.
+priv fn Screen.popover_around(s: Screen, element: u32, by: u32) -> u32 {
+    let out = view.NOWHERE
+    for one in s.front.open {
+        if one.kind is .Auto && one.element != element && (s.is_within(element, one.element) || s.is_within(by, one.element)) { out = one.element }
+    }
+    out
+}
+
+// The buttons of popovers.
+
+/// What a button opens and closes, or [[view.NOWHERE]].
+priv fn Screen.popover_target(s: Screen, element: u32) -> u32 {
+    let n = s.node(element) ?? return view.NOWHERE
+    if n.tag is .Button { s.with_id(s.attr(element, .Popovertarget) ?? "") } else { view.NOWHERE }
+}
+fn Screen.press_popover_button(mut s: Screen, button: u32) needs { lines.Measure } {
+    let target = s.popover_target(button)
+    let does = s.attr(button, .Popovertargetaction) ?? "toggle"
+    if s.is_open(target) { if does != "show" { s.hide_popover(target, true) } } else if does != "hide" { s.show_popover(target, button) }
+}
+
+// What closes when somebody goes elsewhere.
+
+/// The mouse was pressed on an element, at this point of the window.
+fn Screen.note_press(mut s: Screen, element: u32, x: f64, y: f64) {
+    s.front.pressed = s.popover_of(element)
+    s.front.pressed_dialog = s.dialog_at(element, x, y)
+}
+/// The mouse was released on an element. What is in front closes now if both were somewhere else. Chrome does this right
+/// before the click, whatever anybody has against it.
+fn Screen.leave_front(mut s: Screen, element: u32, x: f64, y: f64) needs { lines.Measure } {
+    let (popover, dialog) = (s.popover_of(element), s.dialog_at(element, x, y))
+    if popover == s.front.pressed { s.hide_popovers(popover, false) }
+    let last = s.open_dialog()
+    if last == view.NOWHERE || dialog == last || dialog != s.front.pressed_dialog { return }
+    if s.attr(last, .Closedby) == .Some("any") { s.ask_to_close(last) }
+}
+/// The popover that a press on an element leaves open: the one that it is in, or the one that it is a button for.
+priv fn Screen.popover_of(s: Screen, element: u32) -> u32 {
+    let (at, target) = (element, view.NOWHERE)
+    while at != view.NOWHERE && !s.is_open(target) {
+        target = s.popover_target(at)
+        at = s.around(at)
+    }
+    let out = view.NOWHERE
+    for one in s.front.open { if one.kind is .Auto && (one.element == target || s.is_within(element, one.element)) { out = one.element } }
+    out
+}
+/// The dialog that a point is in. An open one stands for all that is behind it too, but there nobody has pressed on it.
+priv fn Screen.dialog_at(s: Screen, element: u32, x: f64, y: f64) -> u32 {
+    let at = element
+    while at != view.NOWHERE && !(s.is_open(at) && s.node(at) is .Some(n) && n.tag is .Dialog) { at = s.around(at) }
+    let is_behind = at == element && s.place(at) is .Some(own) && !own.holds(x, y)
+    if is_behind { view.NOWHERE } else { at }
+}
+
+/// Escape closes what has opened last. Only the program closes a dialog, and what it has opened by itself.
+fn Screen.dismiss_front(mut s: Screen) needs { lines.Measure } {
+    let last: Option<Opened> = .None
+    for one in s.front.open { if !(one.kind is .Manual) { last = .Some(one) } }
+    let .Some(o) = last else { return }
+    if o.kind is .Auto { return s.hide_popover(o.element, true) }
+    if s.attr(o.element, .Closedby) != .Some("none") { s.ask_to_close(o.element) }
+}
