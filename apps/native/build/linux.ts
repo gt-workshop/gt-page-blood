@@ -5,24 +5,20 @@
  * linked with the libraries of a newer system doesn't run on an older one.
  */
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
   globSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
-  readFileSync,
   readlinkSync,
-  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { homedir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { gunzipSync } from 'node:zlib';
+import { fetchAll, fileOf, keptFolder, type Download } from './downloads.ts';
 import { run } from './run.ts';
 
 /** Debian's archive as it was on that day. */
@@ -61,26 +57,12 @@ const KINDS = {
 type Kind = (typeof KINDS)[keyof typeof KINDS];
 export type Linux = keyof typeof KINDS;
 
-type Download = { url: string; sha256: string };
-
 /** The compiler for this kind of Linux. The first time, it downloads 30 MB. */
 export function linuxCompiler(computer: Linux): string {
   const kind = KINDS[computer];
-  const wanted = JSON.stringify([DEBIAN, WGPU, PACKAGES, kind]);
-  const key = createHash('sha256').update(wanted).digest('hex').slice(0, 16);
-  const cache = process.env.GT_PAGE_CACHE ?? join(homedir(), '.cache/gt-page');
-  const folder = join(cache, 'linux', key);
-  if (!existsSync(folder)) {
-    mkdirSync(dirname(folder), { recursive: true });
-    // It only gets its name once everything is there.
-    const work = mkdtempSync(`${folder}-`);
-    try {
-      gather(work, kind);
-      renameSync(work, folder);
-    } finally {
-      rmSync(work, { recursive: true, force: true });
-    }
-  }
+  const folder = keptFolder([DEBIAN, WGPU, PACKAGES, kind], (folder) =>
+    gather(folder, kind)
+  );
   // Blood takes it for a Clang by this name.
   const compiler = join(folder, `${kind.name}-unknown-linux-gnu-clang`);
   writeFileSync(compiler, callOf(kind), { mode: 0o755 });
@@ -142,32 +124,6 @@ export function packagesIn(list: string, names: string[]): Download[] {
     const one = found.get(name);
     if (!one) throw new Error(`Debian has no package ${name}`);
     return one;
-  });
-}
-
-const fileOf = (url: string) => url.slice(url.lastIndexOf('/') + 1);
-
-/** Downloads files into a folder, and gives what is in them. Fails when one isn't what was expected. */
-export function fetchAll(folder: string, files: Download[]): Buffer[] {
-  const calls = files.map(({ url }) => [
-    '-fsSL',
-    '-m',
-    '120',
-    '-A',
-    'curl',
-    '-o',
-    join(folder, fileOf(url)),
-    url,
-  ]);
-  run('curl', [
-    '--parallel',
-    ...calls.flatMap((call, at) => (at ? ['--next', ...call] : call)),
-  ]);
-  return files.map(({ url, sha256 }) => {
-    const data = readFileSync(join(folder, fileOf(url)));
-    if (createHash('sha256').update(data).digest('hex') !== sha256)
-      throw new Error(`${url} isn’t what it was`);
-    return data;
   });
 }
 
