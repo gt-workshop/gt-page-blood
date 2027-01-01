@@ -5,7 +5,7 @@
 //   pnpm compare:app sidebar top-bar  those that have one of these words
 //   pnpm compare:app --list           only says which scenes there are
 //
-// See README.md for the other options and how to write a scene.
+// See README.md for the other options, and scenes/README.md for how to write a scene.
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, homedir, loadavg } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';

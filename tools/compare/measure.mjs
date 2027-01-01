@@ -5,7 +5,7 @@
 //   pnpm measure:app --list           only says which parts there are
 //   pnpm measure:app --on phone       as on a phone: a slow processor and a slow line
 //
-// See README.md for the other options and for what the numbers mean.
+// See measuring.md for the other options and for what the numbers mean.
 import {
   existsSync,
   mkdtempSync,

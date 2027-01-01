@@ -5,7 +5,7 @@
 //   pnpm compare:native --list         only says which scenes there are, and which can't be played
 //   pnpm compare:native --random 20    so many scenes that chance makes up
 //
-// See ../README.md for the other options.
+// See README.md for the other options.
 import {
   mkdirSync,
   mkdtempSync,
