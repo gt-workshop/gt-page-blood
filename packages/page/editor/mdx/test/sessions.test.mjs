@@ -22,15 +22,24 @@ const ACTS = [
   ...['type', 'type', 'select', 'select', 'node', 'replace', 'insert', 'tag'],
   ...['jump', 'renew'],
 ];
-/** Blocks with a component, a paragraph with one in a line, or a heading that links can lead to. */
-function randomBlocks(c) {
-  const source = c.pick([
-    ...Array(7).fill(() => randomComponent(c)),
-    () => `a ${randomComponent(c, 'Note')} b`,
-    () => '# a',
-    () => '<Card title="a" href="#a" />',
-  ])();
-  return original.read(source, 'mdx').content ?? [{ type: 'paragraph' }];
+const blocks = (source) =>
+  original.read(source, 'mdx').content ?? [{ type: 'paragraph' }];
+/** Blocks with a component, a paragraph with one in a line, or a heading that a card can lead to. */
+const randomBlocks = (c) =>
+  blocks(
+    c.pick([
+      ...Array(7).fill(() => randomComponent(c)),
+      () => `a ${randomComponent(c, 'Note')} b`,
+      () => '# a',
+      () => '# a',
+    ])()
+  );
+/** A document, in some with a card that leads to a heading, which comes and goes. */
+function randomDocument(c) {
+  const [content] = randomPage(c);
+  if (c.is(0.3))
+    content.content.unshift(...blocks('<Card title="a" href="#a" />'));
+  return content;
 }
 const randomAct = (c) => ({
   act: c.pick(ACTS),
@@ -50,7 +59,7 @@ test('sessions with components', () => {
   for (let i = 0; i < OFTEN; i++) {
     const own = (seed + i * 7919) >>> 0;
     const c = new Chance(own);
-    const [content] = randomPage(c);
+    const content = randomDocument(c);
     // The first time that components come near only loads the controls.
     const acts = [
       ...['near', 'near'].map((act) => ({ ...randomAct(c), act })),

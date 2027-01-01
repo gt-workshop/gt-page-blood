@@ -7,6 +7,8 @@ pub struct Elements {
     /// The element of the block itself, and the one that holds what is in the block.
     pub own: u32
     pub inside: u32
+    /// The one that the program draws into, if it does that in this block.
+    pub bar: Option<u32> = .None
     /// What is in its lines, in the order of the document.
     pub runs: Vec<Run> = []
 }
@@ -51,36 +53,29 @@ const CHOSEN: str = "ProseMirror-selectednode"
 const SEPARATOR: str = "ProseMirror-separator"
 priv const LAST_BREAK: str = "ProseMirror-trailingBreak"
 
-/// Writes the elements of a block. `draw` gives what the program shows for a node, if it does that.
-pub fn elements_of(p: doc.Pool, n: doc.Node, over: Over, beside: Beside, draw: |doc.Node| -> Option<Drawing>) -> Elements {
-    let v = Weaver { chosen: over.chosen }
+/// Writes the elements of a block. `frames` are those that the program has for some nodes.
+pub fn elements_of(p: doc.Pool, n: doc.Node, over: Over, beside: Beside, frames: Vec<Frame>) -> Elements {
+    let v = Weaver { chosen: over.chosen, frames }
     if beside.before is .Some(one) {
-        let _ = v.begin(p, one, draw)
+        let _ = v.begin(p, one)
         v.w.close()
     }
-    let (own, body) = v.begin(p, n, draw)
+    let (own, body) = v.begin(p, n)
     v.w.wear(over.own)
     if over.is_chosen { v.w.add_class(CHOSEN) }
-    let inside = match body {
-        .Own => own
-        .In(tag, class) => {
-            let bar = v.bar.take()
-            if bar is .Some(bar) { let _ = v.put_bar(tag, bar) }
-            v.w.open(tag, class)
-        }
-    }
+    let (inside, bar) = v.go_in(own, body)
     let t = p.type_of(n)
-    if t.is_textblock() { v.write(p, n, over.sets, 0, draw) } else if t is .MdxComponent {
+    if t.is_textblock() { v.write(p, n, over.sets, 0) } else if t is .MdxComponent {
         // Some styles ask what is in a component, or whether anything is.
         for i in 0..p.count(n) {
-            let _ = v.begin(p, p.child(n, i), draw)
+            let _ = v.begin(p, p.child(n, i))
             v.w.close()
         }
     }
     if inside != own { v.w.close() }
     v.w.close()
     if beside.has_after { let _ = v.w.put(.Div) }
-    Elements { tree: move v.w.tree, own, inside, runs: move v.runs }
+    Elements { tree: move v.w.tree, own, inside, bar, runs: move v.runs }
 }
 
 /// The element around the whole document.
@@ -95,36 +90,45 @@ priv struct Weaver {
     w: Writer = .{}
     runs: Vec<Run> = []
     chosen: Option<u64>
-    /// What the program draws into the element that has just begun.
-    bar: Option<Bar> = .None
+    frames: view Vec<Frame>
 }
 /// Where the content of a node goes: into its element, or into one more in there.
-priv enum Inner { Own, In(view.Tag, str) }
+priv enum Inner { Own, In(view.Tag), Framed { tag: view.Tag, bar: str, body: str } }
 
-/// Begins the element of a node.
-priv fn Weaver.begin(mut v: Weaver, p: doc.Pool, n: doc.Node, draw: |doc.Node| -> Option<Drawing>) -> (u32, Inner) {
-    if move draw(n) is .Some(d) {
-        let own = v.w.open(d.tag, d.class)
-        for g in d.given { v.w.give(g.name, g.value, g.property) }
-        let tag: view.Tag = if p.type_of(n).is_inline() { .Span } else { .Div }
-        let body: Inner = if d.body.is_empty() { .Own } else { .In(tag, d.body.clone()) }
-        v.bar = move d.bar
-        return (own, move body)
+/// Begins the element of a node, and with it the one that the program draws into.
+priv fn Weaver.begin(mut v: Weaver, p: doc.Pool, n: doc.Node) -> (u32, Inner) {
+    let t = p.type_of(n)
+    if v.frames.find_index({ f => f.of == t }) is .Some(i) {
+        let f = v.frames[i].clone()
+        let tag: view.Tag = if t.is_inline() { .Span } else { .Div }
+        let own = v.w.open(tag, f.class)
+        return (own, .Framed { tag, bar: f.bar, body: f.body })
     }
-    v.bar = .None
+    if p.kind(n) is .GoogleImage { src, alt, width, .. } {
+        let (words, address) = (alt.clone(), src.clone())
+        let own = v.w.open(.Img, "google-image")
+        v.w.give(.Alt, words)
+        v.w.give(.Src, address)
+        if width is .Some(w) && w > 0.0 { v.w.give(.Style, "${std.num.min(2000.0, w)}px", "width") }
+        return (own, .Own)
+    }
     let shape = doc.html.shape(p.kind(n))
     let own = v.w.open_shape(shape)
-    let body: Inner = if shape.inside is .ContentIn(tag) { .In(tag_named(tag), "") } else { .Own }
+    let body: Inner = if shape.inside is .ContentIn(tag) { .In(tag_named(tag)) } else { .Own }
     (own, move body)
 }
-
-/// Puts the element that the program draws into.
-priv fn Weaver.put_bar(mut v: Weaver, tag: view.Tag, bar: Bar) -> u32 {
-    let at = v.w.open(tag, bar.class)
-    v.w.give(.Style, "normal", "white-space")
-    v.w.tree.nodes[at.to_u64()].name = bar.name.clone()
-    v.w.close()
-    at
+/// Goes on in the element for what is in a node. Gives that, and the one for the program if there is one.
+priv fn Weaver.go_in(mut v: Weaver, own: u32, inner: Inner) -> (u32, Option<u32>) {
+    match inner {
+        .Own => (own, .None)
+        .In(tag) => (v.w.open(tag), .None)
+        .Framed { tag, bar, body } => {
+            let at = v.w.open(tag, bar)
+            v.w.give(.Style, "normal", "white-space")
+            v.w.close()
+            (v.w.open(tag, body), .Some(at))
+        }
+    }
 }
 
 /// A mark around what is being written, as an index in the marks of a node.
@@ -134,7 +138,6 @@ priv struct Level { marks: doc.Marks, at: u64 }
 /// Writes all that is in a node, which starts at `start`. A text is cut where a decoration starts or ends in it.
 priv fn Weaver.write(
     mut v: Weaver, p: doc.Pool, n: doc.Node, sets: Vec<doc.decorations.DecorationSet>, start: u64
-    draw: |doc.Node| -> Option<Drawing>
 ) {
     let nodes = p.content(n)
     let is_block = p.type_of(n).is_textblock()
@@ -178,7 +181,7 @@ priv fn Weaver.write(
                 v.runs.push(Run { sort: .Text, node, from: start + offset, to: start + to })
             } else {
                 let inner = doc.decorations.inside_child(sets, p, child, offset)
-                v.write_thing(p, child, worn, inner, start + offset, draw)
+                v.write_thing(p, child, worn, inner, start + offset)
             }
             offset = to
         }
@@ -208,10 +211,10 @@ priv fn Weaver.enter_marks(mut v: Weaver, p: doc.Pool, mut levels: Vec<Level>, m
 /// Writes something in a line that isn't text.
 priv fn Weaver.write_thing(
     mut v: Weaver, p: doc.Pool, n: doc.Node, worn: Vec<doc.decorations.Decoration>
-    sets: Vec<doc.decorations.DecorationSet>, at: u64, draw: |doc.Node| -> Option<Drawing>
+    sets: Vec<doc.decorations.DecorationSet>, at: u64
 ) {
     let to = at + p.size(n)
-    let (own, body) = v.begin(p, n, draw)
+    let (own, body) = v.begin(p, n)
     v.w.wear(worn)
     if v.chosen == .Some(at) { v.w.add_class(CHOSEN) }
     if !p.type_of(n).has_inline_content() {
@@ -223,12 +226,10 @@ priv fn Weaver.write_thing(
         v.runs.push(Run { sort: .Thing, node: own, from: at, to })
         return
     }
-    let bar = v.bar.take()
-    let first = if bar is .Some(bar) { v.put_bar(.Span, bar) } else { own }
-    v.runs.push(Run { sort: .Start, node: first, from: at, to: at + 1 })
-    if body is .In(tag, class) { let _ = v.w.open(tag, class) }
-    v.write(p, n, sets, at + 1, draw)
-    if body is .In(_, _) { v.w.close() }
+    let (inside, bar) = v.go_in(own, body)
+    v.runs.push(Run { sort: .Start, node: bar ?? own, from: at, to: at + 1 })
+    v.write(p, n, sets, at + 1)
+    if inside != own { v.w.close() }
     v.w.close()
     v.runs.push(Run { sort: .End, node: own, from: to - 1, to })
 }

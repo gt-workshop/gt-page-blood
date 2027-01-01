@@ -301,21 +301,22 @@ class Element extends Node {
   }
   offsetHeight = 0;
   scrollTop = 0;
+  /** The markup that a server would write for what somebody sees now. */
   get html() {
     const style = this.style.text;
-    const given = [
-      ...this.#attributes,
-      ...(style ? [['style', style]] : []),
+    const given = Object.entries({
+      ...Object.fromEntries(this.#attributes),
+      ...(style && { style }),
       ...this.more(),
-    ];
+    }).filter(([, value]) => value !== undefined);
     const start = `<${this.localName}${given.map(([name, value]) => ` ${name}="${escape(String(value))}"`).join('')}>`;
     return VOID.has(this.localName)
       ? start
       : `${start}${this.childNodes.map((node) => node.html).join('')}</${this.localName}>`;
   }
-  /** What the markup says besides the attributes. */
+  /** What the markup says in place of some attributes. */
   more() {
-    return [];
+    return {};
   }
 }
 /** An attribute that is there or not, as a property. */
@@ -356,6 +357,9 @@ class Field extends Element {
   set value(text) {
     this.#value = String(text);
   }
+  get form() {
+    return this.closest('form');
+  }
   select() {}
 }
 Object.defineProperties(Field.prototype, {
@@ -381,6 +385,9 @@ class Input extends Field {
     return [...(this.closest('form') ?? document).elements()].filter(
       (node) => node.type === 'radio' && node.name === this.name
     );
+  }
+  more() {
+    return { checked: this.checked ? '' : undefined };
   }
   click() {
     if (this.matches(':disabled')) return;
@@ -441,6 +448,9 @@ class Form extends Element {
 class Dialog extends Element {
   isModal = false;
   #before;
+  more() {
+    return { open: undefined };
+  }
   get open() {
     return this.hasAttribute('open');
   }

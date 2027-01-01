@@ -1,0 +1,95 @@
+/// What somebody would see in the window and do there. An automatic run has nobody, so its test says it at the door.
+namespace app.native
+
+/// Something in the window, as a screen reader finds it.
+@derive(json.Json)
+struct Seen {
+    /// What it is, such as `Button`, what it is called, and what it holds.
+    role: str
+    name: str
+    value: str
+    /// Where it is, in points.
+    x: f64
+    y: f64
+    w: f64
+    h: f64
+    is_off: bool
+    has_focus: bool
+}
+
+/// Everything in the window, in the order in which people read it.
+fn Editor.seen(e: Editor) -> Vec<Seen> {
+    let s = e.page.screen()
+    let things = s.things()
+    let places = access.seen.places(s.tree, s.layout.plan())
+    let out: Vec<Seen> = Vec.with_capacity(things.all.len())
+    for i in 0..things.all.len() {
+        let one = things.all[i]
+        let at = places[things.spots[i].node.to_u64()].at
+        let role = "${one.role}"
+        out.push(Seen {
+            role: role.strip_prefix("Role.") ?? role, name: one.name.clone(), value: one.value.clone(), x: at.x, y: at.y, w: at.w, h: at.h
+            is_off: one.state.is_disabled, has_focus: one.state.has_focus
+        })
+    }
+    out
+}
+
+/// Does something with the mouse or the keyboard, by way of the system's own events. Says whether that is something that
+/// people do: `click 200 40.5`, `type Two words` or `key Shift+Tab`.
+fn Editor.plays(e: Editor, what: str, how: str) -> bool needs { ui.WindowHost } {
+    match what {
+        "click" => e.clicks(how)
+        "type" => {
+            for c in std.text.chars(how) { e.types(c) }
+            true
+        }
+        "key" => e.presses(how)
+        _ => false
+    }
+}
+priv fn Editor.clicks(e: Editor, at: str) -> bool needs { ui.WindowHost } {
+    let both = at.split_once(" ") ?? return false
+    let (x, y) = (std.num.parse_f64(both.before) ?? return false, std.num.parse_f64(both.after) ?? return false)
+    // The system counts sixteenths of a point.
+    for kind in [ui.engine.EV_MOVE, ui.engine.EV_DOWN, ui.engine.EV_UP] { e.post(kind, (x * 16.0).to_i32(), (y * 16.0).to_i32(), 0) }
+    true
+}
+/// The system tells of a space as a key, and of a letter as a text.
+priv fn Editor.types(e: Editor, c: u32) needs { ui.WindowHost } {
+    if c == SPACE { e.post(ui.engine.EV_KEY, SPACE.to_i32(), 0, 0) } else { e.post(ui.engine.EV_TEXT, 0, c.to_i32(), 0) }
+}
+priv const SPACE: u32 = 0x20
+priv fn Editor.presses(e: Editor, keys: str) -> bool needs { ui.WindowHost } {
+    let held: u32 = 0
+    let parts: Vec<str> = [part.clone() for part in keys.split("+")]
+    let key = parts.pop() ?? return false
+    for part in parts { held |= match part { "Command" => 1, "Shift" => 2, "Option" => 4, "Control" => 8, _ => return false } }
+    let code = code_of(key) ?? return false
+    e.post(ui.engine.EV_KEY, code, 0, held)
+    e.post(ui.engine.EV_KEY_UP, code, 0, held)
+    true
+}
+/// The number that the system has for a key with a name, or for a letter.
+priv fn code_of(key: str) -> Option<i32> {
+    match key {
+        "Tab" => .Some(9), "Enter" => .Some(13), "Escape" => .Some(27), "Backspace" => .Some(127), "Delete" => .Some(0xF728)
+        "ArrowUp" => .Some(0xF700), "ArrowDown" => .Some(0xF701), "ArrowLeft" => .Some(0xF702), "ArrowRight" => .Some(0xF703)
+        "Home" => .Some(0xF729), "End" => .Some(0xF72B), "PageUp" => .Some(0xF72C), "PageDown" => .Some(0xF72D)
+        _ => if chars.count(key) == 1 { .Some(chars.at(key, 0).to_i32()) } else { .None }
+    }
+}
+priv fn Editor.post(e: Editor, kind: u32, a: i32, b: i32, held: u32) needs { ui.WindowHost } {
+    let _ = ui.WindowHost.post_event(e.number, kind.to_u64(), held.to_u64(), a.to_i64(), b.to_i64())
+}
+
+/// An automatic run never shows a panel of the system. It opens the files that a test has listed in its folder, one in each
+/// line, and saves new ones there.
+layer Picked(folder: str): host.Panels needs { std.sys.Fs } {
+    fn open(ask: host.OpenPanel) -> Vec<str> {
+        let all = [path.clone() for path in (std.sys.Fs.read_text(std.path.join(folder, "pick")) ?? "").split("\n") if !path.is_empty()]
+        if !ask.is_many { all.truncate(1) }
+        all
+    }
+    fn save(name: str) -> Option<str> { .Some(std.path.join(folder, name)) }
+}

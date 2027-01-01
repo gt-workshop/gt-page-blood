@@ -217,6 +217,27 @@ test('only what has changed in an element that is kept is drawn again', () => {
   assert.equal(heard(page), 'a click,late a,c click,late c');
 });
 
+test('what is kept keeps the focus when it goes to another part', () => {
+  const list = (key, ...rows) => [
+    line(0, 'div', { key, kept: true }),
+    ...rows.flatMap((row) => [
+      line(1, 'div', { key: row, kept: true }),
+      line(2, 'button', { ...button(row), depth: 2, key: '', name: row }),
+    ]),
+  ];
+  const { page, show } = open([...list('x', 'a', 'b'), ...list('y', 'c'), LOG]);
+  const focused = () => document.activeElement?.attributes.get('id');
+  page.find('b').focus();
+  show([...list('x', 'a'), ...list('y', 'b', 'c'), LOG]);
+  assert.equal(document.activeElement, page.find('b'));
+  show([...list('x', 'b', 'a'), ...list('y', 'c'), LOG]);
+  assert.equal(focused(), 'b');
+  // What isn't there any more loses it for good.
+  show([...list('x', 'a'), ...list('y', 'c'), LOG]);
+  show([...list('x', 'a', 'b'), ...list('y', 'c'), LOG]);
+  assert.equal(focused(), undefined);
+});
+
 test('an element that is gone tells nothing', () => {
   const field = line(0, 'input', {
     key: 'field',

@@ -17,6 +17,7 @@ import { deserialize, serialize } from 'node:v8';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { sources } from './app/build.mjs';
 import { browserVersion } from './browser.mjs';
+import { get } from './get.mjs';
 
 const here = new URL('./', import.meta.url);
 const folder = join(
@@ -46,7 +47,7 @@ const tool = () =>
 
 /** Which original this is. Only a build says so in the names of its files. */
 async function version(url) {
-  const page = await fetch(url).then((response) => response.text());
+  const page = await get(url).then((response) => response.text());
   return /\/assets\/[\w.-]+-[\w-]{8}\.js\b/.test(page)
     ? page.replaceAll(/\b\d{13}\b/g, 'now')
     : undefined;

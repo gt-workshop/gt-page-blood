@@ -52,7 +52,9 @@ for (const site of ['page', 'docs'])
     const styles = globSync('{_,assets}/**/*.{css,html}', { cwd })
       .map((file) => readFileSync(join(cwd, file), 'utf8'))
       .flatMap((css) => css.match(/@font-face\{[^}]*\}/g) ?? []);
-    const rules = new Set(styles.filter((one) => !one.includes('-latin-')));
+    // A word can bring letters of its own, and those aren't in a file.
+    const files = styles.filter((one) => one.includes('url(/fonts/'));
+    const rules = new Set(files.filter((one) => !one.includes('-latin-')));
     assert.equal(rules.size, 3);
     for (const rule of rules) {
       const [, file] = /url\(\/fonts\/([^)]+)\)/.exec(rule)!;
@@ -192,6 +194,9 @@ test('pages load only the first parts of fonts, and each once', () =>
         parts.filter((one) => asked.includes(one)).toSorted(),
         `${engine} ${address}`
       );
+      // The word MDX has its own letters, see `page/site.ts`.
+      if (address === `${origin}/`)
+        assert.deepEqual(asked, ['KatagamiText-latin'], engine);
     }
   }));
 

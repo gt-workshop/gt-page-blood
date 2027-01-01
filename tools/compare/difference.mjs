@@ -112,12 +112,21 @@ function inPicture({ count, clear, most, box, sizes }) {
   return said.join(', ');
 }
 
+/**
+ * So few pixels can have another shade that nobody sees, because of the order in which a browser puts its layers together,
+ * such as at the corners of the ring around the focus.
+ */
+const FEW = 4;
+const isSeen = ({ count, most, sizes }) =>
+  Boolean(sizes) || most > FAINT || count > FEW;
+
 /** How two captures of the same moment differ, and in which parts. Gives nothing if they don't. */
 export function compare(original, other) {
   const parts = [];
   const said = [];
   const full = [];
-  const picture = differ(original.picture, other.picture);
+  const differing = differ(original.picture, other.picture);
+  const picture = differing && isSeen(differing) ? differing : undefined;
   if (picture) {
     parts.push('picture');
     said.push(`${'picture'.padEnd(14)}${inPicture(picture)}`);

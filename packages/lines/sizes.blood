@@ -18,17 +18,16 @@ fn whole(px: f64, scale: f64) -> i64 { std.f64.round(px * 64.0 * scale).to_i64()
 
 /// Asks how wide everything is.
 fn Content.measure(mut c: Content) needs { Measure } {
+    if has_scripts(c.text) { c.writings = writings_of(c.text) }
     let steps: Vec<i32> = Vec.with_capacity(c.text.len())
     let others: Vec<Other> = []
-    let scale = c.rules.scale
     let i: u64 = 0
     while i < c.items.len() {
         let item = c.items[i]
         let next = c.run_end(i)
         let to = c.items[next - 1].to
         if item.kind is .Text && to > item.from {
-            let look = c.look(item.span)
-            measure_text(c.text[item.from..to], look, scale, item.is_leftward(), mut steps, mut others)
+            c.measure_text(item.from, to, c.look(item.span), item.is_leftward(), mut steps, mut others)
         } else {
             for _ in item.from..item.to { steps.push(0) }
         }
@@ -42,30 +41,88 @@ fn Content.measure(mut c: Content) needs { Measure } {
     }
 }
 
-/// Measures a part of a word on its own.
+/// Measures a part of a word on its own. Its letters keep the fonts that they have in the whole text.
 fn Content.measure_part(c: Content, span: u32, is_leftward: bool, from: u64, to: u64, mut steps: Vec<i32>) needs { Measure } {
-    let others: Vec<Other> = []
-    measure_text(c.text[from..to], c.look(span), c.rules.scale, is_leftward, mut steps, mut others)
+    let look = c.look(span)
+    let spacing = (look.spacing * c.rules.scale * 65536.0).to_i32()
+    let none: Vec<Other> = []
+    let n = c.other_at(from)
+    let i = from
+    while i < to {
+        let next = if n < c.others.len() { c.others[n] } else { Other { from: to, to, font: 0 } }
+        if i < next.from {
+            let end = std.num.min(to, next.from)
+            c.measure_text(i, end, look, is_leftward, mut steps, mut none)
+            i = end
+            continue
+        }
+        let end = std.num.min(to, next.to)
+        let first = steps.len()
+        ask_in(next.font, c.text[i..end], is_leftward, mut steps)
+        c.add_spacing(i, c.writing(c.writing_at(i), end), spacing, first, mut steps)
+        i = end
+        n += 1
+    }
 }
+/// The number of the first part in another font that ends after a place.
+fn Content.other_at(c: Content, at: u64) -> u64 {
+    let (low, high) = (0u64, c.others.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if c.others[middle].to <= at { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+/// Measures a part of the text with the space between its letters, one script after the other.
+priv fn Content.measure_text(
+    c: Content, from: u64, to: u64, look: Look, is_leftward: bool, mut steps: Vec<i32>, mut others: Vec<Other>
+) needs { Measure } {
+    let spacing = (look.spacing * c.rules.scale * 65536.0).to_i32()
+    let n = c.writing_at(from)
+    let i = from
+    while i < to {
+        let writing = c.writing(n, to)
+        let end = std.num.min(to, writing.to)
+        let first = steps.len()
+        let own = Look { features: Features { script: writing.name(), ..look.features }, ..look }
+        ask(c.text[i..end], own, c.rules.scale, is_leftward, mut steps, mut others)
+        c.add_spacing(i, writing, spacing, first, mut steps)
+        i = end
+        n += 1
+    }
+}
+priv fn ask(text: str, look: Look, scale: f64, is_leftward: bool, mut steps: Vec<i32>, mut others: Vec<Other>) needs { Measure } {
+    Measure.widths(text, look, scale, is_leftward, mut steps, mut others)
+}
+priv fn ask_in(font: u32, text: str, is_leftward: bool, mut steps: Vec<i32>) needs { Measure } {
+    Measure.widths_in(font, text, is_leftward, mut steps)
+}
+/// Adds space behind every letter from `first` on in `steps`, where the text from `at` on is. Joined letters get none, but
+/// the spaces between them do.
+priv fn Content.add_spacing(c: Content, at: u64, writing: Writing, spacing: i32, first: u64, mut steps: Vec<i32>) {
+    if spacing == 0 { return }
+    let is_joined = writing.is_joined()
+    for i in first..steps.len() {
+        if steps[i] == 0 || is_joined && !(c.text.byte(at + i - first) == ' ' || chars.at(c.text, at + i - first) == 0xa0) { continue }
+        steps[i] += spacing
+    }
+}
+
 /// How wide something is that isn't in the text, such as a hyphen, in the look of a span. Chrome adds no space to it.
 fn Content.own_steps(c: Content, text: str, span: u32, is_leftward: bool) -> i64 needs { Measure } {
+    steps_of(text, Look { spacing: 0.0, ..c.look(span) }, c.rules.scale, is_leftward)
+}
+/// The sum of all steps of a text.
+fn steps_of(text: str, look: Look, scale: f64, is_leftward: bool) -> i64 needs { Measure } {
     let others: Vec<Other> = []
     let steps: Vec<i32> = []
-    measure_text(text, Look { spacing: 0.0, ..c.look(span) }, c.rules.scale, is_leftward, mut steps, mut others)
+    Measure.widths(text, look, scale, is_leftward, mut steps, mut others)
     let width: i64 = 0
     for s in steps { width += s.to_i64() }
     width
 }
 fn Content.own_width(c: Content, text: str, span: u32, is_leftward: bool) -> i64 needs { Measure } {
     up(c.own_steps(text, span, is_leftward))
-}
-/// Measures a text with the space between its letters.
-priv fn measure_text(
-    text: str, look: Look, scale: f64, is_leftward: bool, mut steps: Vec<i32>, mut others: Vec<Other>
-) needs { Measure } {
-    let from = steps.len()
-    Measure.widths(text, look, scale, is_leftward, mut steps, mut others)
-    if look.spacing != 0.0 { add_spacing(from, steps.len(), (look.spacing * scale * 65536.0).to_i32(), mut steps) }
 }
 
 /// How wide the text from one place to another is.
@@ -100,11 +157,6 @@ priv fn Content.run_end(c: Content, first: u64) -> u64 {
 /// Whether two texts have the same font, and the same space between their letters.
 priv fn Look.has_font_of(a: Look, b: Look) -> bool {
     a.font == b.font && a.size == b.size && a.spacing == b.spacing && a.features == b.features
-}
-
-/// Adds space behind every letter.
-priv fn add_spacing(from: u64, to: u64, spacing: i32, mut steps: Vec<i32>) {
-    for i in from..to { if steps[i] != 0 { steps[i] += spacing } }
 }
 
 /// What a span adds before and after its text, in CSS pixels.
