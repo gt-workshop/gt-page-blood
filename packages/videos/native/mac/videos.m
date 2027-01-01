@@ -135,23 +135,6 @@ void gt_videos_close(uint64_t number) {
   }
 }
 
-// The system puts the file into a folder of its own first, so nobody finds half of one.
-void gt_videos_save(const uint8_t *address, size_t size, const uint8_t *path, size_t path_size) {
-  @autoreleasepool {
-    NSURL *from = url_of(address, size), *to = url_of(path, path_size);
-    if (!from || !to.fileURL) return;
-    [[NSURLSession.sharedSession downloadTaskWithURL:from completionHandler:^(NSURL *file, NSURLResponse *answer, __unused NSError *problem) {
-      NSInteger status = [answer isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)answer).statusCode : 200;
-      if (!file || status < 200 || status > 299) return;
-      NSFileManager *files = NSFileManager.defaultManager;
-      // The system lets nobody else read it.
-      [files setAttributes:@{NSFilePosixPermissions : @0644} ofItemAtPath:file.path error:nil];
-      [files removeItemAtURL:to error:nil];
-      [files moveItemAtURL:file toURL:to error:nil];
-    }] resume];
-  }
-}
-
 // How long the first picture and the one after a movement can take. Then it goes on without them. The second one is mostly
 // there as soon as the system has come to a place, and if not, then soon after that.
 static const double PATIENCE = 0.5, SOON = 0.1;
@@ -312,7 +295,8 @@ uint64_t gt_videos_news(uint64_t number, double *out, size_t room) {
   }
 }
 
-uint64_t gt_videos_picture(uint64_t number) {
+// It is read where it is, so nobody has to know its size or to fetch it.
+uint64_t gt_videos_picture(uint64_t number, __unused uint32_t *size, __unused size_t room) {
   @autoreleasepool {
     GTFilm *film = films[@(number)];
     if (!film || !film->is_told) return 0;
@@ -327,3 +311,4 @@ uint64_t gt_videos_picture(uint64_t number) {
     return (uint64_t)(uintptr_t)next;
   }
 }
+void gt_videos_read(__unused uint64_t number, __unused uint8_t *out, __unused size_t room) {}
