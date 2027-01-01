@@ -1,0 +1,110 @@
+// Plays sessions in Chrome and in our window, each until both differ.
+import { openChrome } from './chrome.mjs';
+import { player } from './ours.mjs';
+
+/** Places can be a part of a pixel apart, because both round something else. */
+const NEAR = 0.51;
+
+/** What is different between two looks at the same step, as a list of sentences. */
+export function differences(theirs, ours) {
+  const out = [];
+  const say = (what, a, b) => {
+    if (JSON.stringify(a) !== JSON.stringify(b))
+      out.push(
+        `${what}: ${JSON.stringify(a)} in Chrome, ${JSON.stringify(b)} here`
+      );
+  };
+  say('focus', theirs.focus, ours.focus);
+  say('focus-visible', theirs.isShown, ours.isShown);
+  say('open', theirs.open, ours.open);
+  say('log', theirs.log, ours.log);
+  say('fields', theirs.fields, ours.fields);
+  for (const kind of ['places', 'scrolled']) {
+    const all = new Map(ours[kind].map((one) => [one.id, one]));
+    for (const one of theirs[kind]) {
+      const other = all.get(one.id);
+      all.delete(one.id);
+      if (
+        !other ||
+        ['x', 'y', 'w', 'h'].some((n) => Math.abs(one[n] - other[n]) > NEAR)
+      )
+        out.push(
+          `${kind} of ${one.id}: ${placeOf(one)} in Chrome, ${placeOf(other)} here`
+        );
+    }
+    for (const one of all.values())
+      out.push(`${kind} of ${one.id}: nothing in Chrome, ${placeOf(one)} here`);
+  }
+  return out;
+}
+const placeOf = (one) =>
+  one ? `${one.x} ${one.y} ${one.w} x ${one.h}` : 'nothing';
+
+/** What a step is, in a few words. */
+export function nameOf(step) {
+  const held = ['ctrl', 'alt', 'meta', 'shift'].filter((name) => step[name]);
+  switch (step.kind) {
+    case 'key':
+      return `${[...held, step.key].join('+')}${step.phase === 'press' ? '' : ` ${step.phase}`}`;
+    case 'mouse':
+      return `${[...held, step.what].join('+')} ${step.at} ${step.x} ${step.y}${step.button ? ` button ${step.button}` : ''}${step.clicks > 1 ? ` click ${step.clicks}` : ''}`;
+    case 'show':
+      return `show ${step.lines.length}`;
+    case 'ask':
+      return `ask ${JSON.stringify(step.want)}`;
+    default:
+      return JSON.stringify(step);
+  }
+}
+
+/**
+ * Plays every session, and gives how many steps were the same and the first difference of each. `isKnown` says whether a
+ * difference is one that we have decided to keep.
+ */
+export async function compare(
+  sessions,
+  { atOnce = 2, seconds = 80, isKnown = () => false } = {}
+) {
+  const ours = player()(sessions);
+  const until = Date.now() + seconds * 1000;
+  const found = { sessions: 0, steps: 0, differences: [] };
+  const waiting = [...sessions.entries()];
+  const chrome = await openChrome();
+  const work = async () => {
+    const page = await chrome.open();
+    while (waiting.length > 0 && Date.now() < until) {
+      const [n, session] = waiting.shift();
+      let different = [];
+      const theirs = await page.play(session, (seen, i) => {
+        different = differences(seen, ours[n][i]).filter(
+          (what) => !isKnown(what, session.steps[i], seen, ours[n][i])
+        );
+        return different.length === 0;
+      });
+      found.sessions++;
+      found.steps += theirs.length;
+      if (different.length === 0) continue;
+      found.steps--;
+      const at = theirs.length - 1;
+      found.differences.push({
+        ...{ n, session, at, different },
+        theirs: theirs[at],
+        ours: ours[n][at],
+      });
+    }
+  };
+  try {
+    await Promise.all(Array.from({ length: atOnce }, work));
+  } finally {
+    await chrome.close();
+  }
+  return found;
+}
+
+/** Says what is different, with the steps that led there. */
+export const report = ({ n, session, at, different }) =>
+  [
+    `session ${session.name ?? n}, step ${at}: ${nameOf(session.steps[at])}`,
+    ...different.map((what) => `  ${what}`),
+    `  after ${session.steps.slice(0, at).map(nameOf).join(', ')}`,
+  ].join('\n');

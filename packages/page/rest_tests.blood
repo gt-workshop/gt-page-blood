@@ -1,0 +1,96 @@
+namespace page
+
+priv fn notes() -> Vec<library.Document> { [page_with("a", "Winter", [("paragraph", "Snow.")]), page_with("b", "", [])] }
+/// Somebody who sees their documents, while their browser is still loading the rest of GT Page.
+priv fn early() -> Person needs { library.Store, Desk } {
+    let p = Person { s: start_early(1280.0, false), is_slow: true }
+    p.tell(.Start)
+    assert p.work.len() == 2 && p.work[1].1 is .LoadRest
+    if p.work.try_remove(0) is .Some((_, job)) { let msg = p.finish(move job); p.tell(move msg) }
+    p
+}
+/// Types a text in the place of what is selected.
+priv fn Person.writes(mut p: Person, text: str) needs { library.Store, Desk } {
+    let c = view.Commands<Msg, Job>.none()
+    assert page.editor.carry_out(mut p.s, mut c) { now, mut pool => now.edit { tr => try tr.insert_text(mut pool, text) } }
+    p.carry_out(move c)
+}
+priv fn Person.is_graded(p: Person) -> bool { p.s.editor.writing.checks.report is .Some(_) }
+
+test "the rest is loaded as soon as GT Page runs" {
+    provide { Desk, library.Store.Brief(notes()) } {
+        let p = early()
+        assert p.reads("workspace") != "" && p.s.rest.is_loading
+        p.is_slow = false
+        p.wait()
+        assert p.s.rest.parts is .Some(_) && !p.s.rest.is_loading
+        assert p.press("Winter") && p.press("Rename") && p.types("Document name", "Spring") && p.submits()
+        assert p.names() == "Spring Untitled"
+    }
+}
+
+test "what someone asks of it before that happens once it is here" {
+    provide { Desk, library.Store.Brief(notes()) } {
+        let p = early()
+        assert p.press("New folder") && p.press("Settings") && !p.html().contains("<dialog")
+        // It is on its way, and nobody loads it twice.
+        assert p.work.len() == 1 && p.timers.is_empty()
+        p.is_slow = false
+        p.wait()
+        assert p.s.files.dialog is .Some(.Folder(_)) && p.reads("about-links").contains("Terms")
+    }
+}
+
+test "what someone writes before that is saved, and graded after it" {
+    provide { Desk, library.Store.Brief(notes()) } {
+        let p = early()
+        p.writes("Much ")
+        assert p.work.any({ work => work.1 is .Files(.Save { .. }) }) && !p.work.any({ work => work.1 is .Grade(_) })
+        p.is_slow = false
+        p.wait()
+        p.ring("grade")
+        assert p.is_graded() && library.plain_text(p.s.files.shelf.entries[0].document.content).contains("Much ")
+    }
+}
+
+test "someone who asks for what couldn't be loaded reads why, and can ask again" {
+    provide { Desk, library.Store.Brief(notes()) } {
+        let p = early()
+        p.is_offline = true
+        p.is_slow = false
+        p.wait()
+        // Nobody has asked for anything.
+        assert !p.sees("warning") && !p.s.rest.is_loading
+        assert p.press("New folder") && p.s.files.dialog is .None
+        assert p.reads("warning") == "Part of GT Page didn’t load. Check your connection and try again. If that doesn’t work, reload GT Page. Dismiss"
+        p.writes("Much ")
+        assert !p.is_graded()
+        p.is_offline = false
+        assert p.press("Dismiss") && p.press("New folder") && p.s.files.dialog is .Some(.Folder(_)) && !p.sees("warning")
+        p.ring("grade")
+        assert p.is_graded()
+    }
+}
+
+test "it is loaded again by itself" {
+    provide { Desk, library.Store.Brief(notes()) } {
+        let p = early()
+        p.is_offline = true
+        p.is_slow = false
+        p.wait()
+        p.ring("rest")
+        assert p.s.rest.parts is .None && !p.sees("warning")
+        p.is_offline = false
+        p.ring("rest")
+        assert p.s.rest.parts is .Some(_) && p.timers.find_index({ timer => timer.0 == "rest" }) is .None
+    }
+}
+
+test "the documents are shown when nothing can open the link in the address" {
+    provide { Desk, library.Store.Brief(notes()) } {
+        let p = Person { s: start_early(1280.0, false), is_offline: true }
+        page.links.start(mut p.s, "/https://example.com/notes.md", "")
+        p.tell(.Start)
+        assert p.sees("workspace") && p.s.editor.open is .Some(_) && p.reads("warning").starts_with("Part of GT Page didn’t load.")
+    }
+}

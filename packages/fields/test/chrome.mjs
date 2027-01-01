@@ -30,7 +30,7 @@ const nameOf = ({ key, shift, ctrl, alt, meta }) =>
     .join('+');
 
 /** Presses a key as somebody at a Mac would. */
-async function press(page, devtools, step) {
+export async function press(page, devtools, step) {
   const name = nameOf(step);
   if (!COMMANDS[name]) return page.keyboard.press(name);
   const { key } = step;

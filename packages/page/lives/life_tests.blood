@@ -13,12 +13,19 @@ pub struct Life {
     answers: Vec<(str, Answer)> = []
     /// What the computer knows about new versions of the app.
     news: updates.State
+    /// What they have of their own, and the number of the frame that their editor is in.
+    own: Vec<page.own.Msg> = []
+    frame: u32 = 0
+    /// How many pages the browser had opened when they used one of them for the last time.
+    pages: u64 = 0
+    /// How often they have used each sort of listener.
+    used: Map<str, u64> = Map.new()
     /// Shows what GT Page hears and asks for, for a test that compares it, and what there was so far.
     ears: Option<Ears> = .None
     heard: Vec<str> = []
 }
 /// What their computer has. The servers come with each life, and so do the documents.
-priv layer Machine = { Desk, Seals, page.connections.Notary, host.Files.Brief, host.Secrets.Guarded, host.Browser.Bare }
+priv layer Machine = { Desk, Seals, Belongings, page.connections.Notary, host.Files.Brief, host.Secrets.Guarded, host.Browser.Bare }
 
 @derive(Copy)
 priv struct Ears { told: fn(Msg) -> str, asked: fn(view.Commands<Msg, Job>) -> str }
@@ -34,6 +41,8 @@ fn Life.is_rare(mut l: Life, n: u64) -> bool { l.r.below(n) == 0 }
 /// Somebody with some documents, who has just opened GT Page.
 priv fn born(move r: std.rand.Rng, has_any: bool, ears: Option<Ears> = .None) -> Life needs { Machine, github.Session, github.Hub, library.Store } {
     let l = Life { p: Person { s: start(0.0, false) }, r, has_any, news: updates.State.new("1.2.3"), ears }
+    if l.is_rare(3) { l.own.push(.HasRules) }
+    if l.is_rare(8) { l.own.push(.HasEditor) }
     let files = FILES.clone()
     if has_any { files.push(ANY_FILE.clone()) }
     // The newest one opens.
@@ -44,11 +53,19 @@ priv fn born(move r: std.rand.Rng, has_any: bool, ears: Option<Ears> = .None) ->
         std.sys.Clock.TestControl.advance(std.time.seconds(1))
     }
     l.open()
-    for path in ["Notes", "Notes/Old"] {
-        if l.is_rare(2) { l.tell(.Files(.Add { document: library.blank_document(), path: path.clone() })) }
-    }
-    for _ in 0..l.r.below(4) { l.connect() }
+    for path in ["Notes", "Notes/Old", "Plans"] { if !l.is_rare(3) { l.make_folder(path) } }
+    if l.is_rare(2) { l.open_document { _ => () } }
+    for i in 0..3u64 { if l.is_rare(2) { l.connect(i) } }
     l
+}
+/// Makes a folder with a document in it, if the one around it is there.
+priv fn Life.make_folder(mut l: Life, path: str) needs { Desk } {
+    let around = library.parent_folder(path)
+    if !around.is_empty() && !library.has_folder(l.p.s.files.shelf.folders, around) { return }
+    l.tell(.Files(.NewFolder(around)))
+    l.tell(.Files(.Dialog(.Type(library.folder_name(path)))))
+    l.tell(.Files(.Dialog(.Submit)))
+    if library.files.read_markdown("idea.md", "An idea, which was written down in $path.") is .Some(document) { l.tell(.Files(.Add { document, path: path.clone() })) }
 }
 /// Opens GT Page in a new window, at an address sometimes.
 fn Life.open(mut l: Life) needs { Machine, github.Session, github.Hub, library.Store } {
@@ -57,66 +74,91 @@ fn Life.open(mut l: Life) needs { Machine, github.Session, github.Hub, library.S
     l.p.s.platform = l.picks([doc.Platform.Mac, .Ios, .Windows, .Other])
     // An app that somebody has built for themselves gets no new versions.
     if l.is_rare(2) { l.p.s.updates = .Some(l.news.clone()) }
-    // An app has the dialogs and the controls of components from the start.
-    l.p.s.dialogs.parts = if l.is_rare(2) { .Some(dialog_parts()) } else { .None }
+    // An app has the rest of GT Page and the controls of components from the start.
+    l.p.s.rest.parts = if l.is_rare(2) { .Some(parts()) } else { .None }
     if l.is_rare(2) { l.p.s.editor.mdx.add(page.editor.mdx.parts()) }
     l.answers.clear()
     l.paper.frames.clear()
+    if !l.p.s.is_safe && !l.own.is_empty() {
+        l.p.s.own.add(page.own.parts())
+        // No document opens in our editor until it is clear whether there is another one.
+        l.p.s.own.is_awaited = l.own.any { own => own is .HasEditor }
+    }
     l.p.goes_to("https://gt.page/${if l.is_rare(3) { l.picks(ADDRESSES) } else { "" }}")
     l.tell(.Start)
-    while !l.p.work.is_empty() { l.work() }
+    if !l.p.s.is_safe { for own in l.own { l.tell(.Own(own.clone())) } }
+    while !l.to_do().is_empty() { l.work() }
 }
 
 /// One thing that happens. `say` hears first what it is.
 fn Life.step(mut l: Life, say: |str| -> ()) needs { Machine, github.Session, github.Hub, library.Store } {
     l.p.asked.clear()
     std.sys.Clock.TestControl.advance(std.time.millis(l.picks([5i64, 40, 200, 700, 5000, 600000])))
-    // Whoever has opened something mostly goes on with it.
-    if l.has_asked() && !l.is_rare(4) { if l.is_rare(3) { l.fill_in(say) } else { l.use_screen(say) } } else { l.do_something(say) }
+    if host.Seen.opened().len() > l.pages && l.is_rare(8) {
+        say("come back from the browser")
+        l.come_back()
+        l.serve_all()
+    } else if l.has_asked() && !l.is_rare(4) {
+        // Whoever has opened something mostly goes on with it.
+        l.go_on(say)
+    } else { l.do_something(say) }
     if l.is_rare(3) { l.see_components(false) }
 }
+priv fn Life.go_on(mut l: Life, say: |str| -> ()) needs { Machine, github.Session, github.Hub, library.Store } {
+    match l.r.below(8) {
+        0 | 1 => l.fill_in(say)
+        2 | 3 => l.agree(say)
+        // What goes on behind a dialog can end before anything else does.
+        4 | 5 => {
+            say("wait for ${l.p.work.len()}")
+            for _ in 0..4u64 { l.work() }
+            l.hear_late()
+        }
+        _ => l.use_screen(say)
+    }
+}
 priv fn Life.do_something(mut l: Life, say: |str| -> ()) needs { Machine, github.Session, github.Hub, library.Store } {
-    match l.r.below(55) {
-        0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 => {
+    match l.r.below(70) {
+        0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 => {
             let text = l.word()
             say("write $text")
             l.write(text)
             if l.is_rare(2) { l.write(l.picks([" ", " ", ".", ", "])) }
         }
-        10 | 11 | 12 | 13 => {
+        8 | 9 | 10 | 11 => {
             let key = l.picks(KEYS)
             say("press $key")
             l.press(key)
         }
-        14 | 15 | 16 => { say("select"); l.select() }
-        17 | 18 => { say("paste"); l.paste() }
-        19 => {
+        12 | 13 | 14 => { say("select"); l.select() }
+        15 | 16 => { say("paste"); l.paste() }
+        17 => {
             say("copy")
             if l.take(l.is_rare(2)) is .Some(msg) { l.tell(msg.clone()) }
         }
-        20 => { say("ask for the menu"); l.ask_for_menu() }
-        21 | 22 => { say("click in the document"); l.click() }
-        23 => { say("move a picture"); l.move_picture() }
-        24 => { say("drag a document"); l.drag_document() }
-        25 => {
-            let ids = [e.document.id.clone() for e in l.p.s.files.shelf.entries]
-            if !ids.is_empty() { let id = l.picks(ids); say("open $id"); l.tell(.Files(.Open(id))) }
-        }
-        26 => { say("look elsewhere"); l.look_elsewhere() }
-        27 | 28 | 29 | 30 | 31 | 32 => {
+        18 => { say("ask for the menu"); l.ask_for_menu() }
+        19 | 20 => { say("click in the document"); l.click() }
+        21 => { say("move a picture"); l.move_picture() }
+        22 => { say("drag a document"); l.drag_document() }
+        23 => l.open_document(say)
+        24 => { say("look elsewhere"); l.look_elsewhere() }
+        25 | 26 | 27 | 28 => {
             say("work of ${l.p.work.len()}")
             for _ in 0..l.r.below(4) + 1 { l.work() }
         }
-        33 | 34 => { say("hear late"); l.hear_late() }
-        35 | 36 => {
+        29 | 30 => { say("hear late"); l.hear_late() }
+        31 | 32 => {
             say("timers of ${l.p.timers.len()}")
             for _ in 0..l.r.below(3) + 1 { l.ring() }
         }
-        37 => { say("rest"); l.rest() }
-        38 => { say("connect an account"); l.connect() }
-        39 => { say("somebody uses GitHub"); l.visit_github() }
-        40 => { say("a new version gets further"); l.update() }
-        41 => { say("use the menu of the app"); l.use_menu() }
+        33 | 34 => { say("rest"); l.rest() }
+        35 => { say("connect an account"); l.connect(l.r.below(3)) }
+        36 => { say("somebody uses GitHub"); l.visit_github() }
+        37 => { say("want something from GitHub"); l.want_from_github() }
+        38 => { say("a new version gets further"); l.update() }
+        39 => { say("use the menu of the app"); l.use_menu() }
+        40 | 41 | 42 => l.open_menu(say)
+        43 => if l.p.s.own.is_framed() { say("their editor says something"); l.tell(l.said_in_frame()) } else { l.use_screen(say) }
         _ => l.use_screen(say)
     }
 }
@@ -168,8 +210,15 @@ fn Life.stop(mut l: Life, name: str) {
     l.p.work.retain { work => work.0 != name }
     l.answers.retain { answer => answer.0 != name }
 }
+/// Whether a job waits for somebody who signs in in the browser.
+fn is_visit(job: Job) -> bool { job is .Account(.Chatgpt(.Visit)) | .Account(.Pangram(.Visit)) }
+/// The jobs that can be done now, by their places.
+fn Life.to_do(l: Life) -> Vec<u64> { [i for i in 0..l.p.work.len() if !is_visit(l.p.work[i].1)] }
 /// Finishes one of the jobs, if there are any.
-fn Life.work(mut l: Life) needs { Machine, github.Session, github.Hub, library.Store } { if !l.p.work.is_empty() { l.work_at(l.r.below(l.p.work.len())) } }
+fn Life.work(mut l: Life) needs { Machine, github.Session, github.Hub, library.Store } {
+    let all = l.to_do()
+    if !all.is_empty() { l.work_at(l.picks(all)) }
+}
 /// Finishes a job. That fails now and then, and sometimes the answer takes a while.
 fn Life.work_at(mut l: Life, i: u64) needs { Machine, github.Session, github.Hub, library.Store } {
     let .Some((name, job)) = l.p.work.try_remove(i) else { return }
@@ -183,6 +232,7 @@ fn Life.does(mut l: Life, move job: Job) -> Msg needs { Machine, github.Session,
     match move job {
         .Account(own) => l.serve(move own)
         .Update(own) => l.hear_of_update(move own)
+        .Own(own) => l.serve_own(move own)
         other => l.p.finish(move other)
     }
 }
@@ -198,7 +248,7 @@ priv fn failed(job: Job) -> Option<Msg> {
         .Files(.Exchange(.Import(_))) | .Files(.Exchange(.Read { .. })) => .Warn(library.IMPORT_FAILED.text())
         .Files(.Exchange(.Copy(_))) => .Warn(library.COPY_FAILED.text())
         .Files(.Exchange(.Download { .. })) => .Warn(library.DOWNLOAD_FAILED.text())
-        .LoadDialogs => .Dialogs(.Unloaded)
+        .LoadRest => .Rest(.Unloaded)
         .Link(.Read { turn, .. }) => .Link(.Failed { turn, problem: library.LINK_UNSUPPORTED.text(), needs_account: false })
         .Clipboard(.Load) => .Editor(.Clipboard(.Loaded(.None)))
         .Grade(_) => page.editor.writing.graded(.Failed)
@@ -221,18 +271,28 @@ fn Life.hear_late(mut l: Life) needs { Desk } {
 }
 /// The time of a timer comes.
 fn Life.ring(mut l: Life) needs { Desk } {
-    if l.p.timers.is_empty() { return }
-    if l.p.timers.try_remove(l.r.below(l.p.timers.len())) is .Some((_, msg)) { l.tell(msg) }
+    if !l.p.timers.is_empty() { l.ring_at(l.r.below(l.p.timers.len())) }
+}
+fn Life.ring_at(mut l: Life, i: u64) needs { Desk } {
+    std.sys.Clock.TestControl.advance(std.time.seconds(5))
+    if l.p.timers.try_remove(i) is .Some((_, msg)) { l.tell(msg) }
 }
 
 /// Nothing happens for a while, so that all work gets done.
 fn Life.rest(mut l: Life) needs { Machine, github.Session, github.Hub, library.Store } {
-    for _ in 0..100u64 {
-        if l.p.work.is_empty() && l.answers.is_empty() && l.p.timers.is_empty() { return }
+    for _ in 0..20u64 {
+        if l.to_do().is_empty() && l.answers.is_empty() && l.p.timers.is_empty() { return }
         l.work()
         l.hear_late()
         l.ring()
     }
+}
+fn Life.open_document(mut l: Life, say: |str| -> ()) needs { Desk } {
+    let ids = [e.document.id.clone() for e in l.p.s.files.shelf.entries]
+    if ids.is_empty() { return }
+    let id = l.picks(ids)
+    say("open $id")
+    l.tell(.Files(.Open(id)))
 }
 /// Something changes that GT Page can't decide.
 fn Life.look_elsewhere(mut l: Life) needs { Machine } {
@@ -283,18 +343,54 @@ fn Life.use_screen(mut l: Life, say: |str| -> ()) needs { Desk } {
     let t = l.p.tree()
     let all = in_reach(t)
     if all.is_empty() { return say("nothing to use") }
-    let (at, kind) = match l.r.below(6) { 0 => l.picks(all), 1 => l.pick_kind(all), _ => l.pick_inward(t, all) }
+    // Whoever has opened a menu mostly takes something from it.
+    let items = if l.p.s.ui.is_open { [own for own in all if is_within(t, own.0, "menu-${l.p.s.ui.menu}")] } else { [] }
+    if !items.is_empty() && !l.is_rare(3) { all = items }
+    let (at, kind) = match l.r.below(8) { 0 => l.picks(all), 1 | 2 => l.pick_inward(t, all), _ => l.pick_sort(t, all) }
     let label = t.attr(at, .AriaLabel) ?? text_in(t, at)
     say("$kind ${t.nodes[at.to_u64()].tag} $label")
     let event = l.event(t, at, kind)
     l.hear_from(t, at, kind, move event)
 }
-/// A listener of some kind, where rare kinds come as often as others.
-fn Life.pick_kind(mut l: Life, all: Vec<(u32, view.Event.Kind)>) -> (u32, view.Event.Kind) {
-    let kinds: Vec<view.Event.Kind> = []
-    for (_, one) in all { if !kinds.contains(one) { kinds.push(one) } }
-    let kind = l.picks(kinds)
-    (l.picks([at for (at, one) in all if one == kind]), kind)
+priv const MENUS: Vec<str> = ["menu-list-folder-", "menu-list-file-", "menu-"]
+/// Opens one of the menus. Those of folders and of documents come as often as all the others.
+fn Life.open_menu(mut l: Life, say: |str| -> ()) needs { Desk } {
+    let (t, sort) = (l.p.tree(), l.picks(MENUS))
+    let all = [at for (at, kind) in in_reach(t) if kind == .Click && (t.attr(at, .AriaControls) ?? "").starts_with(sort)]
+    if all.is_empty() { return l.use_screen(say) }
+    say("open a $sort")
+    l.hear_from(t, l.picks(all), .Click, .Pointer(.{}))
+}
+/// A listener of some sort, where a single button comes as often as all rows of a list. Mostly it is one that they have hardly
+/// used yet.
+fn Life.pick_sort(mut l: Life, t: view.Tree, all: Vec<(u32, view.Event.Kind)>) -> (u32, view.Event.Kind) {
+    let sorts = sorts_of(t)
+    let names = ["${sorts[at.to_u64()]} $kind" for (at, kind) in all]
+    let known: Vec<str> = []
+    for name in names { if !known.contains(name) { known.push(name.clone()) } }
+    if !l.is_rare(3) {
+        let counts = [l.used.lookup(name) ?? 0 for name in known]
+        let least = counts.fold(counts[0]) { least, n => std.num.min(least, n) }
+        known = [known[i].clone() for i in 0..known.len() if counts[i] == least]
+    }
+    let own = l.picks(known)
+    l.used.insert(own.clone(), (l.used.lookup(own) ?? 0) + 1)
+    all[l.picks([i for i in 0..names.len() if names[i] == own])]
+}
+/// What sort of element each one is, from the outside in. All rows of a list are of the same sort: those have keys.
+priv fn sorts_of(t: view.Tree) -> Vec<str> {
+    let sorts: Vec<str> = []
+    let counts: Map<str, u64> = Map.new()
+    for n in t.nodes {
+        let own = "${if n.parent == view.NOWHERE { "" } else { sorts[n.parent.to_u64()] }}>${n.tag} ${n.class}"
+        if n.key.is_empty() {
+            let count = (counts.lookup(own) ?? 0) + 1
+            counts.insert(own.clone(), count)
+            own.push(" $count")
+        }
+        sorts.push(own)
+    }
+    sorts
 }
 /// A listener that is chosen from the outside in, so that a small part of the page comes as often as a large one.
 fn Life.pick_inward(mut l: Life, t: view.Tree, all: Vec<(u32, view.Event.Kind)>) -> (u32, view.Event.Kind) {
@@ -335,6 +431,22 @@ fn Life.fill_in(mut l: Life, say: |str| -> ()) needs { Desk } {
         l.hear_from(t, at, .Input, .Value(l.typed()))
         i += 1
     }
+    l.send()
+}
+/// Takes one of the choices of a form, if it has some, and sends it.
+fn Life.agree(mut l: Life, say: |str| -> ()) needs { Desk } {
+    let t = l.p.tree()
+    let form = form_in(t) ?? return l.use_screen(say)
+    say("agree")
+    let choices = [at for (at, kind) in in_reach(t) if kind == .Change && at > form && t.attr(at, .Type) is .Some("radio" | "checkbox")]
+    if !choices.is_empty() && !l.is_rare(4) {
+        let at = l.picks(choices)
+        l.hear_from(t, at, .Change, .On(t.attr(at, .Checked) is .None))
+    }
+    l.send()
+}
+/// Sends the form that is there, if that is possible.
+fn Life.send(mut l: Life) needs { Desk } {
     let t = l.p.tree()
     if form_in(t) is .Some(form) && can_submit(t, form) { l.hear_from(t, form, .Submit, .Plain) }
 }
@@ -343,6 +455,8 @@ priv fn form_in(t: view.Tree) -> Option<u32> { for i in 0..t.nodes.len() { if t.
 fn Life.hear_from(mut l: Life, t: view.Tree, at: u32, kind: view.Event.Kind, move event: view.Event) needs { Desk } {
     let listener = hears(t, at, kind) ?? return
     let heard = view.hear<Msg>(listener, move event) { mut v => draw(l.p.s, mut v) }
+    // A click anywhere closes the menu that is open, before anything else hears of it.
+    if kind == .Click && l.p.s.ui.is_open { l.tell(.Ui(.CloseMenu { back: false })) }
     if move heard.sent is .Some(msg) && !l.is_luck(msg) { l.tell(move msg) }
 }
 /// Whether the app and the website do something else with a message, which only a comparison has to leave out. Until the next
@@ -409,6 +523,8 @@ fn Life.file(mut l: Life, accepted: str) -> view.File {
     view.File { name, kind, size: l.picks([0u64, 1, 2000, 5000000, 90000000]), slot: l.r.below(FILE_TEXTS.len() + 1).to_u32() }
 }
 fn Life.key(mut l: Life) -> view.Key {
+    // That moves a document in the library.
+    if l.is_rare(8) { return view.Key { key: l.picks(["ArrowUp", "ArrowDown"]), held: .{ alt: true }, own: true } }
     let keys: Vec<str> = ["ArrowDown", "ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Home", "End", "Enter", "Enter", "Escape", " ", "Tab", "Delete", "Backspace", "F2", "a", "s", "z", "é"]
     view.Key { key: l.picks(keys), held: if l.is_rare(3) { l.held() } else { .{} }, repeat: l.is_rare(8), composing: l.is_rare(20), own: !l.is_rare(4), field: l.is_rare(4) }
 }
