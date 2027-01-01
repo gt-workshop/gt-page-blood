@@ -84,8 +84,12 @@ export type Page = {
   has?: Has[];
   /** Its stylesheets, in order. */
   styles: string[];
+  /** Rules that come after those, because only the build can write them. */
+  more?: string;
   /** The markup that it can ever show, to leave out the rules for anything else. */
   markup?: string[];
+  /** The markup that it shows until its script runs, which can show more. A browser gets the rules for that first. */
+  first?: string[];
   /** The whole page, given the tag with its styles. */
   html: (styles: string) => string;
 };

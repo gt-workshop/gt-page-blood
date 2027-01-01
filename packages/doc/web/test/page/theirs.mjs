@@ -64,6 +64,21 @@ const props = (program) => ({
     ].map((name) => [name, (_, event) => program.event(event)])
   ),
 });
+/**
+ * Where a line wraps, only Firefox has two places for the cursor, one on each line, and goes from one to the other first.
+ * The original takes that for the edge of a text that can have words from right to left, and forgets on which line the
+ * cursor was. In Firefox, it answers here as it does for other texts.
+ */
+function mendEdges(view) {
+  const { endOfTextblock } = view;
+  view.endOfTextblock = (way, state = view.state) => {
+    const { parent, parentOffset } = state.selection.$head;
+    const isAcross = way === 'up' || way === 'down';
+    if (isAcross || !parent.isTextblock || !document.getSelection().focusNode)
+      return endOfTextblock.call(view, way, state);
+    return parentOffset === (way === 'backward' ? 0 : parent.content.size);
+  };
+}
 export const BROKEN = 'broken';
 /** How many features have decorations. */
 export const FEATURES = 3;
@@ -83,6 +98,7 @@ export class Theirs {
       attributes: { 'aria-label': 'Document', spellcheck: 'true' },
       ...(program && props(program)),
     });
+    if (navigator.userAgent.includes('Firefox')) mendEdges(this.view);
   }
   get dom() {
     return this.view.dom;
