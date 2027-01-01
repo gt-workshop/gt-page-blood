@@ -15,10 +15,9 @@ fn tell(answer: Result<host.Response, host.NoAnswer>) -> str {
     }
 }
 fn ask(move r: host.Request) -> str needs { host.Net, std.tasks.Tasks } { tell(try host.Net.send(move r)) }
-fn on_page(move r: host.Request) -> str needs { std.tasks.Tasks } { provide { host.web.Fetch } { ask(move r) } }
-pub fn get(url: str, wait_ms: u32, most: u32) -> js.Promise<str> { js.start { => on_page(host.Request { url: url.clone(), wait_ms, most }) } }
-pub fn strict(url: str) -> js.Promise<str> { js.start { => on_page(host.Request { url: url.clone(), redirects: .Refuse }) } }
-pub fn post(url: str, body: str) -> js.Promise<str> { js.start { => on_page(host.Request.post(url, body.clone()).header("X-Name", "Ada")) } }
+pub fn get(url: str, wait_ms: u32, most: u32) -> str needs { std.tasks.Tasks } { provide { host.web.Fetch } { ask(host.Request { url: url.clone(), wait_ms, most }) } }
+pub fn strict(url: str) -> str needs { std.tasks.Tasks } { provide { host.web.Fetch } { ask(host.Request { url: url.clone(), redirects: .Refuse }) } }
+pub fn post(url: str, body: str) -> str needs { std.tasks.Tasks } { provide { host.web.Fetch } { ask(host.Request.post(url, body.clone()).header("X-Name", "Ada")) } }
 pub fn keep(name: str, text: str) -> str {
     provide { host.web.Local("gt-page-") } {
         host.Settings.set(name, text)
