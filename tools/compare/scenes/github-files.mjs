@@ -33,6 +33,18 @@ const stored = {
   settings: { 'github-ada': remembered(manual) },
 };
 const scene = begin([manual], stored);
+/** The same with a pull request instead of the usual branch. */
+const withPull = {
+  stored: {
+    ...stored,
+    settings: {
+      'github-ada': remembered(manual, {
+        branch: 'review/topic',
+        pull: { repo: 'ada/manual', number: 17, title: 'Update the setup' },
+      }),
+    },
+  },
+};
 /** The same with something else in the repository. */
 const withFiles = (files, more) => ({
   github: { repos: [repo('ada/manual', files, more)] },
@@ -227,21 +239,27 @@ export const scenes = [
       await menu(person, /^setup/);
       await person.capture('its menu');
     },
-    {
-      stored: {
-        ...stored,
-        settings: {
-          'github-ada': remembered(manual, {
-            branch: 'review/topic',
-            pull: {
-              repo: 'ada/manual',
-              number: 17,
-              title: 'Update the setup',
-            },
-          }),
-        },
-      },
-    }
+    withPull
+  ),
+  scene(
+    'a file of a pull request beside another branch',
+    async (person) => {
+      const { click, capture, press } = person;
+      await open(person);
+      await click('button', 'GitHub Settings');
+      await click('button', 'Repository settings');
+      await click('radio', 'Existing branch');
+      await click('textbox', 'Branch name', { times: 3 });
+      await person.paste('main');
+      await click('button', 'Save settings');
+      await press('Escape');
+      await menu(person, /^setup/);
+      await click('button', 'Switch GitHub target');
+      await capture('the question');
+      await click('button', 'Use this target');
+      await capture('the pull request again');
+    },
+    withPull
   ),
   scene('a link to another page of the repository', async (person) => {
     const { capture } = person;

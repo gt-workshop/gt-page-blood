@@ -38,7 +38,7 @@ export async function open(browser, script, own, c) {
   await page.goto(`http://test${own}.test/`);
   await page.addScriptTag({ content: script });
   const devtools = await page.context().newCDPSession(page);
-  // Chrome takes a picture that it can't show for a text. RARE puts more of what is rare into documents.
+  // RARE puts more of what is rare into documents.
   await page.evaluate(
     ([own, hasRare]) => globalThis.tests.start(own, hasRare),
     [own, Boolean(process.env.RARE)]
@@ -94,12 +94,8 @@ function tell(steps, said) {
     });
   return `${said}\n${told.join('\n')}`;
 }
-/**
- * Plays all of it once more, and fails if anything is different. Chrome does odd things that we leave alone in rare places,
- * mostly beside empty components and Google's objects. That is in one or two of 24 sessions, and a new mistake in far more,
- * so a sixth of them may differ unless somebody asked for these.
- */
-export function playAgain(sessions) {
+/** Plays all of it once more. Not more sessions than these may differ, and none that somebody asked for. */
+export function playAgain(sessions, mayDiffer = 0) {
   const answers = play(sessions.map(({ steps }) => JSON.stringify(steps)));
   const wrong = answers
     .map(
@@ -109,6 +105,6 @@ export function playAgain(sessions) {
     .filter(Boolean);
   if (!wrong.length) return;
   const said = `${wrong.length} of ${sessions.length} sessions:\n${wrong.join('\n\n')}`;
-  if (isGiven || wrong.length > sessions.length / 6) throw new Error(said);
+  if (isGiven || wrong.length > mayDiffer) throw new Error(said);
   console.log(said);
 }

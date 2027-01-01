@@ -33,6 +33,33 @@ const many = {
   ],
 };
 
+/** What another tab does when somebody writes into the newest document there. It runs in the page. */
+function writeElsewhere(text) {
+  return new Promise((resolve, reject) => {
+    const opening = indexedDB.open('gt.page');
+    opening.onerror = () => reject(opening.error);
+    opening.onsuccess = () => {
+      const change = opening.result.transaction('documents', 'readwrite');
+      const documents = change.objectStore('documents');
+      documents.getAll().onsuccess = ({ target }) => {
+        const [newest] = target.result.sort(
+          (a, b) => b.updatedAt - a.updatedAt
+        );
+        newest.content.content.push({
+          type: 'paragraph',
+          content: [{ type: 'text', text }],
+        });
+        documents.put(newest);
+      };
+      change.oncomplete = () => {
+        opening.result.close();
+        resolve();
+      };
+      change.onerror = () => reject(change.error);
+    };
+  });
+}
+
 export const scenes = [
   {
     name: 'another document is opened',
@@ -82,6 +109,18 @@ export const scenes = [
       versions: library({ title: '', content: 'It had a text.' }),
     },
     async play({ hover, click, capture }) {
+      await hover(...named('Untitled'));
+      await click('button', 'Delete empty document');
+      await capture();
+    },
+  },
+  {
+    name: 'an empty document that has a text in another tab stays',
+    stored: { documents: few() },
+    native: { needs: 'another tab' },
+    async play({ page, click, hover, capture }) {
+      await click('button', 'New document');
+      await page.evaluate(writeElsewhere, 'Bread and milk.');
       await hover(...named('Untitled'));
       await click('button', 'Delete empty document');
       await capture();
@@ -147,6 +186,15 @@ export const scenes = [
       await capture('at the end it stays');
       await press('Alt+ArrowUp');
       await capture('one up');
+    },
+  },
+  {
+    name: 'the order cannot be saved',
+    stored: { documents: few(), full: true },
+    async play({ find, press, capture }) {
+      await find(...named('Letter to Ada')).focus();
+      await press('Alt+ArrowDown');
+      await capture();
     },
   },
   {
@@ -327,7 +375,7 @@ export const scenes = [
   {
     name: 'names that a folder may not have',
     stored: { documents: few(), settings: folders },
-    async play({ click, write, press, capture }) {
+    async play({ click, write, paste, press, capture }) {
       await click('button', 'New folder');
       await press('Enter');
       await capture('none');
@@ -341,6 +389,10 @@ export const scenes = [
       await write('textbox', 'Folder name', 'Travel');
       await press('Enter');
       await capture('taken');
+      await press('Mod+a');
+      await paste('From\tafar');
+      await press('Enter');
+      await capture('a character that nobody sees');
     },
   },
   {
@@ -403,6 +455,28 @@ export const scenes = [
       await capture('chosen');
       await click('button', 'Move', { in: ['dialog'] });
       await capture('moved');
+    },
+  },
+  {
+    name: 'a folder is moved to where its name is taken',
+    stored: {
+      documents: few(),
+      settings: {
+        'document-folders': [
+          { path: 'Travel', files: [] },
+          { path: 'Travel/Letters', files: [] },
+          { path: 'Letters', files: [id(1)] },
+        ],
+      },
+    },
+    async play({ click, capture }) {
+      await click(...more('Letters'), { nth: 0 });
+      await click('button', 'Move');
+      await click('radio', 'Travel');
+      await click('button', 'Move', { in: ['dialog'] });
+      await capture('says so');
+      await click('radio', 'Letters');
+      await capture('another choice');
     },
   },
   {

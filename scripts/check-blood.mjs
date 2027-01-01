@@ -30,6 +30,7 @@ const EXCUSED = {
 const ON_A_MAC = [
   'packages/doc/native/',
   'packages/fields/',
+  'packages/lines/',
   'packages/paint/native/photos/',
   'packages/spelling/',
   'packages/view/native/',
