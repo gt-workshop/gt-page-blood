@@ -23,11 +23,12 @@ after(() => rmSync(dir, { recursive: true, force: true }));
 // Stands for the compiler: it says when it starts and ends, and writes what it was asked for. It never manages to trim.
 const log = join(dir, 'log');
 const trims = join(dir, 'trims');
+const fetched = join(dir, 'fetched');
 const compiler = join(dir, 'compiler.mjs');
 writeFileSync(
   compiler,
   `#!${process.execPath}
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 const args = process.argv.slice(2);
 if (args[0] === 'cache') {
   appendFileSync(${JSON.stringify(trims)}, \`\${args.join(' ')} in \${process.env.BLOOD_CACHE_DIR}\\n\`);
@@ -37,6 +38,10 @@ const name = args[args.indexOf('--named') + 1];
 appendFileSync(${JSON.stringify(log)}, \`start \${name}\\n\`);
 await new Promise((done) => setTimeout(done, 300));
 appendFileSync(${JSON.stringify(log)}, \`end \${name}\\n\`);
+if (name === 'new' && !existsSync(${JSON.stringify(fetched)}) || name === 'hopeless') {
+  console.error('error: package.lock: abi: missing or invalid package provenance receipt for abi; run blood pkg fetch');
+  process.exit(1);
+}
 if (name === 'refused') { console.log('no such thing'); console.error('as this'); process.exit(3); }
 const out = args[args.indexOf('-o') + 1];
 mkdirSync(out, { recursive: true });
@@ -131,4 +136,25 @@ test('what was checked is trimmed after a build, but not after each one, and nev
   assert.deepEqual(said(), [trimmed], 'a copy trims nothing');
   await build('k', home);
   assert.deepEqual(said(), [trimmed, trimmed]);
+});
+
+test('a new computer gets the packages of Blood by itself, from where the installer has put Blood', async () => {
+  const home = join(dir, 'new-home');
+  const blood = join(home, '.blood/bin/blood');
+  mkdirSync(join(home, '.blood/bin'), { recursive: true });
+  writeFileSync(
+    blood,
+    `#!${process.execPath}
+require('node:fs').appendFileSync(${JSON.stringify(fetched)}, process.argv.slice(2).join(' ') + '\\n');
+console.log('pkg: 17 verified dependencies');
+`
+  );
+  chmodSync(blood, 0o755);
+  const env = { ...process.env, HOME: home, PATH: join(dir, 'nothing') };
+  const all = ['new', 'new', 'new'].map((name) => build(name, env));
+  assert.deepEqual(await Promise.all(all), ['new', 'new', 'new']);
+  const said = () => readFileSync(fetched, 'utf8').trim().split('\n');
+  assert.deepEqual(said(), ['pkg fetch']);
+  await assert.rejects(build('hopeless', env), /run blood pkg fetch/);
+  assert.deepEqual(said(), ['pkg fetch', 'pkg fetch'], 'once is enough');
 });
