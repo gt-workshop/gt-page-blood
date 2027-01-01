@@ -379,16 +379,27 @@ function partsOf(r, kinds, text, look, depth = 0) {
 export function paragraphOf(r, kinds = ALL) {
   const look = lookOf(r, kinds);
   const parts = partsOf(r, kinds, textOf(r, kinds), look);
-  const width = r.mostly([
-    [1, r.between(0, 30)],
-    [3, r.between(30, 200)],
-    [5, r.between(200, 800)],
-    [1, r.of([680, 720, 240])],
-  ]);
   const length = parts.reduce(
     (sum, part) => sum + (part.text?.length ?? (part.box || part.br ? 1 : 0)),
     0
   );
+  const balance = !kinds.balance
+    ? 'auto'
+    : r.mostly([
+        [kinds.balance === 'often' ? 0 : 6, 'auto'],
+        [1, 'balance'],
+        [1, 'pretty'],
+      ]);
+  // Only texts of a few lines are balanced.
+  const width =
+    balance !== 'auto' && r.chance(0.8)
+      ? (length * look.size * 0.5) / r.between(1.2, 7)
+      : r.mostly([
+          [1, r.between(0, 30)],
+          [3, r.between(30, 200)],
+          [5, r.between(200, 800)],
+          [1, r.of([680, 720, 240])],
+        ]);
   const questions = [];
   for (let n = 0; n < 6; n++)
     questions.push({
@@ -432,13 +443,7 @@ export function paragraphOf(r, kinds = ALL) {
         : 'start',
       indent: kinds.indent && r.chance(0.15) ? r.of([20, -12.5, 7.3]) : 0,
       rtl: kinds.rtl ? r.chance(0.15) : false,
-      balance: kinds.balance
-        ? r.mostly([
-            [6, 'auto'],
-            [1, 'balance'],
-            [1, 'pretty'],
-          ])
-        : 'auto',
+      balance,
       lines: kinds.cut && r.chance(0.1) ? 1 + r.below(4) : 0,
       ellipsis: kinds.cut && r.chance(0.1),
     },

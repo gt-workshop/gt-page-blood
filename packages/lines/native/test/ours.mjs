@@ -188,6 +188,7 @@ function read(answer, p) {
       out.answers.push(rectsOf(words));
     else if (what === 'selection') out.selections.push(rectsOf(words));
     else if (what === 'cut') out.cuts.push(rectsOf(words));
+    else if (what === 'extent') out.extent = words.map(Number);
   }
   return out;
 }
