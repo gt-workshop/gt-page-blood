@@ -11,6 +11,7 @@ priv const CARD: str = "
     .card:focus-within .go { background: #0f0 }
     .more { height: 50px }
     .menu { position: absolute; top: 10px; right: 10px; width: 50px; height: 60px; background: #00f }
+    .hall { height: 100px; overflow-y: auto }
 "
 
 priv struct Drawn {
@@ -21,12 +22,14 @@ priv struct Drawn {
     is_near: bool = false
     has_more: bool = false
     has_menu: bool = false
+    /// Whether what is around the guest is lower than the guest, and can be scrolled.
+    is_in_hall: bool = false
 }
 priv enum Told { Say(str), Near, More, Menu }
 
 priv fn draw_around(d: Drawn, mut v: view.View<Told>) {
     v.button("before") { mut _v => }
-    v.div("") { mut v =>
+    v.div(if d.is_in_hall { "hall" } else { "" }) { mut v =>
         v.on(.Click, .Say("around the guest"))
         v.div("paper") { mut v =>
             v.name("paper")
@@ -61,8 +64,8 @@ priv fn hear_told(mut d: Drawn, move msg: Told, mut _out: view.Commands<Told, st
     }
 }
 
-/// The guest, with its own tree. Its card is as high as the bar, with 40 points below it.
-priv struct Card { scene: styles.Scene, tree: view.Tree, height: f64 = 0.0 }
+/// The guest, with its own tree. Its card is as high as the bar, with 40 points below it and so many above it.
+priv struct Card { scene: styles.Scene, tree: view.Tree, height: f64 = 0.0, above: f64 = 0.0, is_hidden: bool = false }
 priv fn Card.new() -> Card {
     let tree = view.draw<str> { mut v => v.div("card") { mut v => v.div("bar") { mut _v => } } }
     Card { scene: styles.Scene.new(), tree: move tree }
@@ -72,19 +75,21 @@ priv fn Card.answer(mut c: Card, move ask: Ask<str>, mut desk: Desk<Drawn, Told,
         .Height { place, width } => {
             c.show(mut screen, place)
             c.height = screen.lay_out_inside("bar", c.outer(), width).height
-            .Height(c.height + 40.0)
+            .Height(c.above + c.height + 40.0)
         }
         .Paint(place) => {
             // It only finds out here that somebody can see it.
             if !desk.state.is_near { desk.send(.Near) }
             c.show(mut screen, place)
             screen.canvas.fill(place.at, styles.BLACK)
-            screen.paint_inside("bar", c.outer(), paint.rect(place.at.x, place.at.y, place.at.w, c.height), place.at)
+            let at = paint.rect(place.at.x, place.at.y + c.above, place.at.w, c.height)
+            let can_be_seen = at.y < place.seen.bottom() && at.bottom() > place.seen.y
+            if !c.is_hidden && (can_be_seen || screen.part_sought() == "bar") { screen.paint_inside("bar", c.outer(), at, at) }
             .Done
         }
         .Hear { input, .. } => {
             let within = match input {
-                .Down(p) | .Move(p) | .Up(p) => p.within.clone()
+                .Down(p) | .Move(p) | .Up(p) | .Click(p) => p.within.clone()
                 .Key(k) => k.within.clone()
                 .Drop { at, .. } | .DragStart { at, .. } => at.within.clone()
                 _ => ""
@@ -187,7 +192,7 @@ test "what happens there goes on to the guest and to all around it, and the card
             p.click(20, 30)
             assert p.said() == "go, around the guest"
             assert p.color(20.0, 30.0) == lime
-            assert p.heard() == "move 20 30 in bar, down 20 30 in bar, up in bar"
+            assert p.heard() == "move 20 30 in bar, down 20 30 in bar, up in bar, click in bar"
             // The mouse is heard wherever it goes from there. The guest is asked once whether it drags something.
             p.mouse(ui.engine.EV_DOWN, 20, 30)
             p.mouse(ui.engine.EV_MOVE, 22, 32)
@@ -218,6 +223,51 @@ test "Tab gets there after the guest, and the guest hears the keys that nobody t
             p.tell(ui.engine.EV_TEXT, 0, 'q')
             assert p.heard() == "key z in bar"
             assert p.said() == "q"
+        }?
+    }
+}
+
+test "a button out of sight comes to the middle as soon as it has the focus, whether its guest has painted it or not" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        play_card { mut p =>
+            p.program.desk.state.is_in_hall = true
+            p.card.above = 500.0
+            p.program.send(.Say(""))
+            p.program.screen.lay_out_again()
+            p.go()
+            // The hall goes from 20 to 120, and nobody has seen the card there yet.
+            for _ in 0..3 { p.tell(ui.engine.EV_KEY, 9, 0) }
+            assert p.focused() == "go"
+            assert p.place("go") == paint.rect(10.0, 60.0, 40.0, 20.0)
+            // Meanwhile the card has gone further down, and nobody has looked since.
+            p.program.screen.focus_on("paper", false)
+            p.go()
+            p.card.above = 900.0
+            p.program.screen.lay_out_again()
+            p.go()
+            p.tell(ui.engine.EV_KEY, 9, 0)
+            assert p.focused() == "go"
+            assert p.place("go") == paint.rect(10.0, 60.0, 40.0, 20.0)
+        }?
+    }
+}
+
+test "nobody scrolls to a button that the guest hides, now or later" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        play_card { mut p =>
+            p.program.desk.state.is_in_hall = true
+            p.card.above = 500.0
+            p.card.is_hidden = true
+            p.program.send(.Say(""))
+            p.program.screen.lay_out_again()
+            p.go()
+            for _ in 0..3 { p.tell(ui.engine.EV_KEY, 9, 0) }
+            assert p.focused() == "go"
+            p.card.is_hidden = false
+            p.program.screen.repaint()
+            p.go()
+            let hall = p.program.screen.around(p.program.screen.named("paper"))
+            assert p.program.screen.scrolled(hall).y == 0.0
         }?
     }
 }

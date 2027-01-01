@@ -9,6 +9,7 @@ GT Page's window is drawn with `ui`, Blood's own library for windows. Some thing
 - `pictures-linux.patch` (Linux): letters that are pictures in their font, as emoji mostly are there. They have an atlas with colors, and the sizes, places and smoothness that Chrome gives them. Blood's `ui` leaves them out on Linux.
 - `access.patch` (Mac): the view that shows a window lets somebody else answer what screen readers ask, which is `packages/access/native`. Blood's `ui` has answers of its own, but it knows about a dozen kinds of things, and no links, boxes to tick, menus, tables or texts with lines.
 - `drops.patch` (Mac): the view that shows a window lets somebody else hear of what is dragged over it, which is `packages/drops/native`. Blood's `ui` takes nothing from other programs.
+- `held-keys.patch` (Mac): somebody who holds a key and picks an accented letter gets that one in the place of the first. Blood's `ui` doesn't tell the system which letter stands before the cursor, and doesn't pass on that one goes, so that both are there afterwards. `held-keys.m` tries it in a window that nobody sees.
 - `zoom.patch` (all systems): what is in a window can be zoomed from 25 % to 500 % as in a browser, and the window keeps its size. Blood's `ui` stops at 75 % and 200 %, and on Windows and Linux it makes the window itself larger or smaller, up to 160 %.
 
 They go in by the order of their names. Windows still draws text and colors as Blood's `ui` does.

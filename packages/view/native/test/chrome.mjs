@@ -149,8 +149,10 @@ async function act(page, devtools, step, mouse) {
           }, step.at)
         : [0, 0];
       // The window of the system counts in sixteenths of a point.
-      mouse.x = Math.trunc((corner[0] + step.x) * 16) / 16;
-      mouse.y = Math.trunc((corner[1] + step.y) * 16) / 16;
+      const x = Math.trunc((corner[0] + step.x) * 16) / 16;
+      const y = Math.trunc((corner[1] + step.y) * 16) / 16;
+      const isThere = mouse.isHere && mouse.x === x && mouse.y === y;
+      Object.assign(mouse, { x, y, isHere: true });
       const button = BUTTONS[step.button];
       if (step.what === 'move')
         return point(devtools, 'mouseMoved', mouse, {
@@ -159,7 +161,7 @@ async function act(page, devtools, step, mouse) {
         });
       if (step.what === 'down') mouse.clicks = step.clicks;
       mouse.isDown = step.what === 'down';
-      if (mouse.isDown)
+      if (mouse.isDown && !isThere)
         await point(devtools, 'mouseMoved', mouse, { modifiers });
       return point(
         devtools,
@@ -261,6 +263,7 @@ async function look() {
     // What people see of it. Nothing else has an outline in these pages.
     isShown:
       !!nameOf(focused) && getComputedStyle(focused).outlineStyle !== 'none',
+    wrong: focused.validationMessage ?? '',
     open: all
       .filter((e) => e.matches('dialog:modal, :popover-open, select:open'))
       .map((e) => e.id)

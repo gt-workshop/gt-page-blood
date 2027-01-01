@@ -138,7 +138,11 @@ fn Machine.ask_for_value(mut m: Machine, o: Handle) -> Option<Value> needs { Wor
     m.base = base
     m.top = top
     if !is_done { fail Thrown {} }
-    if m.is_over { .None } else { .Some(m.keep(m.stack[row])) }
+    if m.is_over { return .None }
+    let value = m.keep(m.stack[row])
+    if !m.is_wrapped { return .Some(value) }
+    m.is_wrapped = false
+    .Some(m.get_of(value, VALUE)?)
 }
 priv fn Machine.start_asking(mut m: Machine, o: Handle, row: u64) -> () needs { World } fails { Thrown } {
     if !m.go_on(o, .Next, .Undefined, row, .Loop)? {
@@ -193,6 +197,13 @@ pub fn Machine.give_up_walk(mut m: Machine, w: Walk) -> Thrown needs { World } {
     m.top = w.top
     Thrown {}
 }
+/// The same for the few places where QuickJS also closes an iterator that failed itself.
+fn Machine.give_up_failed(mut m: Machine, w: Walk) -> Thrown needs { World } {
+    let is_read = m.stack[w.state + 1] is .Number
+    let error = if is_read { Thrown {} } else { m.give_up_iterator(m.stack[w.state]) }
+    m.top = w.top
+    error
+}
 /// Ends a walk early because nothing more is needed.
 pub fn Machine.leave_walk(mut m: Machine, w: Walk) -> () needs { World } fails { Thrown } {
     m.close_walk(w.state)?
@@ -201,20 +212,39 @@ pub fn Machine.leave_walk(mut m: Machine, w: Walk) -> () needs { World } fails {
 
 /// Adds everything that a value goes through to a list.
 fn Machine.append_all(mut m: Machine, list: Handle, v: Value) -> () needs { World } fails { Thrown } {
-    if m.is_usual_list(v) && m.is_simple_list(v) && m.is_usual_walk() && v is .Object(from) {
-        let count = m.objects[from.id.to_u64()].items.len()
-        m.room_for(list, count)?
-        m.spend(count / 16)?
-        for i in 0..count { m.add_last(list, m.objects[from.id.to_u64()].items[i])? }
-        return
-    }
+    if m.append_usual(list, v)? { return }
     let w = m.walk(v)?
+    m.append_rest(list, w)?
+    m.end_walk(w)
+}
+/// The same for `...v` in a list or a call. QuickJS looks for its own way through lists first, and a proxy can see that.
+fn Machine.append_spread(mut m: Machine, list: Handle, v: Value) -> () needs { World } fails { Thrown } {
+    if m.append_usual(list, v)? { return }
+    let _ = m.get_of(v, SYMBOL_ITERATOR)?
+    m.append_closing(list, v)?
+}
+/// The same where QuickJS also closes an iterator that failed itself.
+fn Machine.append_closing(mut m: Machine, list: Handle, v: Value) -> () needs { World } fails { Thrown } {
+    let w = m.walk(v)?
+    m.append_rest(list, w) catch { Thrown { .. } => fail m.give_up_failed(w) }
+    m.end_walk(w)
+}
+/// Adds the elements of a list that nobody has to be asked for. Answers whether it is one.
+priv fn Machine.append_usual(mut m: Machine, list: Handle, v: Value) -> bool needs { World } fails { Thrown } {
+    let .Object(from) = v else { return false }
+    if !m.is_usual_list(v) || !m.is_simple_list(v) || !m.is_usual_walk() { return false }
+    let count = m.objects[from.id.to_u64()].items.len()
+    m.room_for(list, count)?
+    m.spend(count / 16)?
+    for i in 0..count { m.add_last(list, m.objects[from.id.to_u64()].items[i])? }
+    true
+}
+priv fn Machine.append_rest(mut m: Machine, list: Handle, w: Walk) -> () needs { World } fails { Thrown } {
     while m.next_of(w)? is .Some(item) {
         m.spend(1)?
         m.room_for(list, 1)?
         m.add_last(list, item)?
     }
-    m.end_walk(w)
 }
 
 // `for (.. in ..)`
@@ -223,19 +253,16 @@ fn Machine.append_all(mut m: Machine, list: Handle, v: Value) -> () needs { Worl
 fn Machine.start_keys(mut m: Machine, v: Value, state: u64) -> () needs { World } fails { Thrown } {
     if is_nothing(v) { return m.set_walk(state, .Undefined, .Undefined, ENDED) }
     let o = m.to_object(v)?
-    let keys = m.keys_to_visit(o, [])?
+    let keys = m.keys_to_visit(o)?
     let list = m.new_object(.Keys, .Null)
     m.objects[list.id.to_u64()].items = move keys
     m.set_walk(state, .Object(o), .Object(list), 0.0)
 }
-/// The keys of an object's own properties as numbers, each followed by whether a loop goes through it. Those in `seen`
-/// are left out.
-priv fn Machine.keys_to_visit(
-    mut m: Machine, o: Handle, seen: Vec<u32>
-) -> Vec<Value> needs { World } fails { Thrown } {
+/// The keys of an object's own properties as numbers, each followed by whether a loop goes through it.
+priv fn Machine.keys_to_visit(mut m: Machine, o: Handle) -> Vec<Value> needs { World } fails { Thrown } {
     let out: Vec<Value> = []
     for key in m.keys_of(o)? {
-        if m.is_symbol(key) || seen.contains(key) { continue }
+        if m.is_symbol(key) { continue }
         let .Some(flags) = m.own_flags(o, key)? else { continue }
         out.push(.Number(key.to_f64()))
         out.push(.Bool(flags & ENUMERABLE != 0))
@@ -249,15 +276,14 @@ fn Machine.next_key(mut m: Machine, state: u64, to: u64) -> bool needs { World }
         let .Object(o) = m.stack[state] else { return false }
         let .Object(list) = m.stack[state + 1] else { return false }
         let at = if m.stack[state + 2] is .Number(n) { place(n) } else { 0 }
-        let count = m.objects[list.id.to_u64()].items.len()
-        if at >= count {
+        // Further up, every name that came before is hidden, whether the loop went through it or not. They are the
+        // properties of the list.
+        let is_above = m.objects[list.id.to_u64()].at == 1
+        if at >= m.objects[list.id.to_u64()].items.len() {
+            if !is_above && !m.start_above(o, list)? { return false }
             let .Object(next) = m.proto_of(o)? else { return false }
-            if !m.has_visible_keys(next) { return false }
-            // All names so far are hidden in what comes next, whether a loop went through them or not.
             m.spend(1)?
-            m.hide_keys(list)
-            let seen = m.hidden_keys(list)
-            m.objects[list.id.to_u64()].items = m.keys_to_visit(next, seen)?
+            m.objects[list.id.to_u64()].items = m.keys_to_visit(next)?
             m.stack[state] = .Object(next)
             m.stack[state + 2] = .Number(0.0)
             continue
@@ -265,6 +291,10 @@ fn Machine.next_key(mut m: Machine, state: u64, to: u64) -> bool needs { World }
         let key = m.visited_key(list, at)
         let is_visible = m.is_true(m.objects[list.id.to_u64()].items[at + 1])
         m.stack[state + 2] = .Number(at.to_f64() + 2.0)
+        if is_above {
+            if m.slot_of(list, key) != NOWHERE { continue }
+            m.add(list, key, .Null, OPEN)
+        }
         if !is_visible { continue }
         // Somebody may have deleted it by now.
         if m.own_flags(o, key)? is .None { continue }
@@ -275,22 +305,33 @@ fn Machine.next_key(mut m: Machine, state: u64, to: u64) -> bool needs { World }
 priv fn Machine.visited_key(m: Machine, list: Handle, at: u64) -> u32 {
     if m.objects[list.id.to_u64()].items[at] is .Number(n) { place(n).to_u32() } else { NOWHERE }
 }
-/// Whether a loop could find something in an object and in what it inherits from.
-priv fn Machine.has_visible_keys(mut m: Machine, first: Handle) -> bool {
-    let o = first
-    loop {
-        if m.kind_of(o) != .Plain { return true }
-        if m.objects[o.id.to_u64()].shape != LAZY {
-            let shape = m.objects[o.id.to_u64()].shape.to_u64()
-            for flags in m.shapes[shape].flags { if flags & ENUMERABLE != 0 { return true } }
-        }
-        let .Object(next) = m.proto_plain(o) else { return false }
-        o = next
+/// Gets a loop ready for what an object inherits from. Answers whether there is a name. To find out, everything above is
+/// asked for its names, and again when the loop gets there, which a proxy notices.
+priv fn Machine.start_above(mut m: Machine, o: Handle, list: Handle) -> bool needs { World } fails { Thrown } {
+    if !m.has_names_above(o)? { return false }
+    m.objects[list.id.to_u64()].at = 1
+    for i in 0..m.objects[list.id.to_u64()].items.len() / 2 { m.add(list, m.visited_key(list, i * 2), .Null, OPEN) }
+    true
+}
+/// Whether a loop finds names in what an object inherits from.
+priv fn Machine.has_names_above(mut m: Machine, first: Handle) -> bool needs { World } fails { Thrown } {
+    let at = m.proto_of(first)?
+    while at is .Object(o) {
+        if m.has_names(o)? { return true }
+        m.spend(1)?
+        at = m.proto_of(o)?
     }
+    false
 }
-/// Remembers the names of an object that a loop is through with, as properties of the list of names.
-priv fn Machine.hide_keys(mut m: Machine, list: Handle) -> () {
-    let count = m.objects[list.id.to_u64()].items.len()
-    for i in 0..count / 2 { m.add(list, m.visited_key(list, i * 2), .Null, OPEN) }
+priv fn Machine.has_names(mut m: Machine, o: Handle) -> bool needs { World } fails { Thrown } {
+    let id = o.id.to_u64()
+    if m.objects[id].kind == .Plain || m.objects[id].kind == .List && m.list_length(o) == 0 {
+        // Nobody has touched a library object that isn't filled yet.
+        if m.objects[id].shape == LAZY { return false }
+        for flags in m.shapes[m.objects[id].shape.to_u64()].flags { if flags & ENUMERABLE != 0 { return true } }
+        return false
+    }
+    let names = m.keys_to_visit(o)?
+    for i in 0..names.len() / 2 { if m.is_true(names[i * 2 + 1]) { return true } }
+    false
 }
-priv fn Machine.hidden_keys(mut m: Machine, list: Handle) -> Vec<u32> { m.keys_plain(list) }

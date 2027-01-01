@@ -1,65 +1,26 @@
-// Where letters cross a line that runs below them, as the tail of a `g` does. Chrome leaves gaps there. This gives what
-// Skia finds: see `calculate_path_gap` in SkGlyph.cpp.
+// Where letters cross a line that runs below them: see shared/band.h.
 #include "text.h"
-#include <float.h>
-#include <math.h>
+// The system has a `Point` of its own.
+#define Point BandPoint
+#include "../shared/band.h"
 #include <stdlib.h>
 
-// Skia looks at all outlines in this size.
-static const double SIZE = 64;
-// Into how many straight parts a curve is divided.
-enum { PARTS = 32 };
-
-// A line from `over` to `under` below the baseline, and how far an outline goes to the left and to the right in it.
-typedef struct { double over, under, left, right; CGPoint start, last; } Band;
-
-static void reach(Band *b, double x) {
-  b->left = fmin(b->left, x);
-  b->right = fmax(b->right, x);
-}
-static void cross(Band *b, double edge, CGPoint p, CGPoint q) {
-  double t = (edge - p.y) / (q.y - p.y);
-  if (t >= 0 && t < 1) reach(b, p.x + t * (q.x - p.x));
-}
-// The point at `t` of a curve with `n` points after the first, by Casteljau's rule.
-static CGPoint point_at(const CGPoint *p, int n, double t) {
-  CGPoint q[4];
-  for (int i = 0; i <= n; i++) q[i] = p[i];
-  for (; n > 0; n--)
-    for (int i = 0; i < n; i++)
-      q[i] = (CGPoint){ q[i].x + (q[i + 1].x - q[i].x) * t, q[i].y + (q[i + 1].y - q[i].y) * t };
-  return q[0];
-}
-static void add_curve(Band *b, const CGPoint *p, int n) {
-  double top = p[0].y, bottom = top;
-  for (int i = 1; i <= n; i++) { top = fmin(top, p[i].y); bottom = fmax(bottom, p[i].y); }
-  if (bottom < b->over || top > b->under) return;
-  // The points that pull a curve count as if it went through them.
-  for (int i = 0; i <= n; i++) if (p[i].y > b->over && p[i].y < b->under) reach(b, p[i].x);
-  CGPoint last = p[0];
-  int parts = n == 1 ? 1 : PARTS;
-  for (int k = 1; k <= parts; k++) {
-    CGPoint next = point_at(p, n, (double)k / parts);
-    cross(b, b->over, last, next);
-    cross(b, b->under, last, next);
-    last = next;
-  }
-}
-
+static Point point_of(CGPoint p) { return (Point){ p.x, -p.y }; }
 static void add_element(void *band, const CGPathElement *e) {
   Band *b = band;
-  CGPoint p[4] = { b->last };
+  if (e->type == kCGPathElementCloseSubpath) { band_close(b); return; }
+  if (e->type == kCGPathElementMoveToPoint) { band_move(b, point_of(e->points[0])); return; }
   int n = e->type == kCGPathElementAddQuadCurveToPoint ? 2 : e->type == kCGPathElementAddCurveToPoint ? 3 : 1;
-  for (int i = 0; i < n && e->type != kCGPathElementCloseSubpath; i++) p[i + 1] = (CGPoint){ e->points[i].x, -e->points[i].y };
-  if (e->type == kCGPathElementMoveToPoint) { b->start = b->last = p[1]; return; }
-  if (e->type == kCGPathElementCloseSubpath) p[1] = b->start;
-  add_curve(b, p, n);
-  b->last = p[n];
+  Point points[3];
+  for (int i = 0; i < n; i++) points[i] = point_of(e->points[i]);
+  band_line(b, points, n);
 }
 
 // Adds the crossings of a run: for each the first byte of the letter, and how far its edges are from the start of the text.
-static uint64_t add_crossings(Face *face, CTRunRef run, const Units *units, Band line, double spacing, double *out, uint64_t room) {
-  double scale = face->size / SIZE;
+static uint64_t add_crossings(
+  Face *face, CTRunRef run, const Units *units, double over, double under, double spacing, double *out, uint64_t room
+) {
+  double scale = face->size / BAND_SIZE;
   CFIndex n = CTRunGetGlyphCount(run), letters = 0;
   uint64_t count = 0;
   for (CFIndex i = 0; i < n && count + 3 <= room; i++) {
@@ -71,7 +32,7 @@ static uint64_t add_crossings(Face *face, CTRunRef run, const Units *units, Band
     CTRunGetStringIndices(run, CFRangeMake(i, 1), &at);
     double x = place.x * face->zoom + spacing * (double)letters, y = -place.y * face->zoom;
     if (width_of(face->outlines, glyph) != 0) letters++;
-    Band b = { .over = (line.over - y) / scale, .under = (line.under - y) / scale, .left = DBL_MAX, .right = -DBL_MAX };
+    Band b = band_of((over - y) / scale, (under - y) / scale);
     CGPathRef path = CTFontCreatePathForGlyph(face->outlines, glyph, NULL);
     if (!path) continue;
     CGPathApply(path, &b, add_element);
@@ -93,13 +54,13 @@ uint64_t lines_crossings(
   Face *face = (Face *)(uintptr_t)handle;
   Units units;
   if (!face || !size || size > INT32_MAX || !read_units(face, text, size, &units)) return 0;
-  if (!face->outlines) face->outlines = CTFontCreateCopyWithAttributes(face->font, SIZE, NULL, NULL);
+  if (!face->outlines) face->outlines = CTFontCreateCopyWithAttributes(face->font, BAND_SIZE, NULL, NULL);
   CTLineRef line = line_of(face, &units, is_leftward);
   CFArrayRef runs = CTLineGetGlyphRuns(line);
   uint64_t count = 0;
   for (CFIndex k = 0; k < CFArrayGetCount(runs); k++) {
     CTRunRef run = CFArrayGetValueAtIndex(runs, k);
-    if (is_in(face, run)) count += add_crossings(face, run, &units, (Band){ .over = over, .under = under }, spacing, out + count, room - count);
+    if (is_in(face, run)) count += add_crossings(face, run, &units, over, under, spacing, out + count, room - count);
   }
   CFRelease(line);
   free(units.heap);

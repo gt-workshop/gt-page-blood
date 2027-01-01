@@ -57,18 +57,20 @@ priv fn Machine.sort_of(m: Machine, code: u32) -> FunctionSort {
         (true, true) => .AsyncGenerator
     }
 }
+priv fn prototype_of_sort(sort: FunctionSort) -> u32 {
+    match sort {
+        .Plain => FUNCTION_PROTOTYPE
+        .Generator => GENERATOR_FUNCTION_PROTOTYPE
+        .Async => ASYNC_FUNCTION_PROTOTYPE
+        .AsyncGenerator => ASYNC_GENERATOR_FUNCTION_PROTOTYPE
+    }
+}
 /// Gives a function its own properties.
 fn Machine.fill_function(mut m: Machine, o: Handle) -> () {
     let at = m.objects[o.id.to_u64()].at
     let (code, length) = (m.functions[at.to_u64()].code, m.functions[at.to_u64()].length)
     let sort = m.sort_of(code)
-    let proto = m.known(match sort {
-        .Plain => FUNCTION_PROTOTYPE
-        .Generator => GENERATOR_FUNCTION_PROTOTYPE
-        .Async => ASYNC_FUNCTION_PROTOTYPE
-        .AsyncGenerator => ASYNC_GENERATOR_FUNCTION_PROTOTYPE
-    })
-    m.objects[o.id.to_u64()].shape = m.root_shape(proto)
+    m.objects[o.id.to_u64()].shape = m.root_shape(m.known(prototype_of_sort(sort)))
     m.add(o, LENGTH, .Number(length), CONFIGURABLE)
     let name = m.name_of_function(at)
     m.add(o, NAME, .Text(name), CONFIGURABLE)
@@ -99,10 +101,10 @@ fn Machine.construct_function(
         text = text.plus(m.read_text(m.argument(args, i))?)
     }
     if args.count == 0 { text = text.plus_str("\n) {\n") }
-    let f = m.evaluate(text.plus_str("\n})").to_str(), .Loose)?
+    let f = m.evaluate_apart(text.plus_str("\n})").to_str())?
     if args.target is .Object(target) && f is .Object(o) && target.id != FUNCTION {
-        let proto = m.get(target, PROTOTYPE)?
-        if proto is .Object { m.replace_proto(o, proto) }
+        let proto = m.proto_from(args.target, prototype_of_sort(sort))?
+        m.replace_proto(o, proto)
     }
     f
 }
@@ -115,11 +117,12 @@ fn Machine.do_function(
         .HasInstance => return .Bool(m.has_in_chain(m.argument(args, 0), this)?)
         .Eval => {
             let .Text(t) = m.argument(args, 0) else { return m.argument(args, 0) }
-            return m.evaluate(m.str_of(t), .Loose)?
+            return m.evaluate_apart(m.str_of(t))?
         }
         .Refuse => {
             let code = if m.has_kind(this, .Function) { m.functions[m.function_at(this)].code } else { NOWHERE }
-            if code == NOWHERE || m.codes[code.to_u64()].is_strict { fail m.type_error("invalid property access") }
+            let is_old = code != NOWHERE && !m.codes[code.to_u64()].is_strict && m.codes[code.to_u64()].kind == .Plain
+            if !is_old || m.sort_of(code) != .Plain || args.count > 0 { fail m.type_error("invalid property access") }
             return .Undefined
         }
         .FileName | .LineNumber | .ColumnNumber => {
@@ -150,19 +153,16 @@ priv fn Machine.function_text(mut m: Machine, f: Value) -> Words needs { World }
 fn Machine.bind(mut m: Machine, f: Value, args: Args) -> Value needs { World } fails { Thrown } {
     let .Object(target) = f else { return .Undefined }
     let held: Vec<Value> = [f, m.argument(args, 0)]
-    let at = m.function_at(f)
-    // What is bound twice calls the function itself, with the first `this`.
-    if m.kind_of(target) == .Function && m.functions[at].does is .Bound { held = script.copied(m.functions[at].held) }
     for i in 1..args.count { held.push(m.argument(args, i)) }
     let length: f64 = 0.0
     if m.own(target, LENGTH)? is .Some && m.get(target, LENGTH)? is .Number(n) {
         length = std.num.max(whole(n) - std.num.max(args.count.to_f64() - 1.0, 0.0), 0.0)
     }
     let name = m.get(target, NAME)?
-    let before = script.Text.from_str("bound ")
-    let text = m.text(if name is .Text(t) { before.plus(m.copy_of(t)) } else { before })
-    let bound = m.add_function(Function { does: .Bound, held, length })
-    let o = m.new_object(.Function, m.proto_plain(target))
+    let text = m.text_of("bound ")
+    if name is .Text(t) { text = m.joined(text, t) }
+    let bound = m.add_function(Function { does: .Bound, held, length, is_constructor: m.is_constructor(f) })
+    let o = m.new_object(.Function, m.known(FUNCTION_PROTOTYPE))
     m.objects[o.id.to_u64()].at = bound
     m.add(o, LENGTH, .Number(length), CONFIGURABLE)
     m.add(o, NAME, .Text(text), CONFIGURABLE)

@@ -1,6 +1,6 @@
 // Compares two pictures that different programs have drawn. Their letters and edges are never the same to the last bit, so
 // only what somebody could see counts.
-import { decode, encode } from '../picture.mjs';
+import { cut, decode, encode } from '../picture.mjs';
 
 /** Up to this much of 255, an edge is only smoothed in another way. */
 const FAINT = 8;
@@ -12,10 +12,13 @@ const CELL = 40;
 /** So many clear or strong pixels make an area. A period has more strong ones, and smoothed edges have hardly any. */
 const LEAST = 40;
 const LEAST_STRONG = 8;
+/** How many points around the areas the parts of the pictures show. */
+const AROUND = 48;
 
 /**
  * Where two pictures differ. `without` lists rectangles in points that don't count. Gives the share of pixels that differ
  * at all, the areas in points with what differs clearly, and the new picture, pale, with red where it isn't the same.
+ * `parts` are the same three pictures, cut to those areas.
  */
 export function comparePictures(original, native, { without = [], scale = 2 }) {
   const a = decode(original);
@@ -73,10 +76,28 @@ export function comparePictures(original, native, { without = [], scale = 2 }) {
       ),
     }))
     .toSorted((one, two) => two.count - one.count);
+  const difference = { width, height, pixels: shown };
   return {
     share: all ? count / all : 0,
     areas,
-    picture: () => encode({ width, height, pixels: shown }),
+    picture: () => encode(difference),
+    parts: () =>
+      Object.entries({ original: a, native: b, difference }).map(
+        ([kind, one]) => [kind, cut(one, around(areas, scale))]
+      ),
+  };
+}
+
+/** The place of all areas together in pixels, with a little around it. */
+function around(areas, scale) {
+  const sides = areas.map(({ rect: [x, y, w, h] }) => [x, y, x + w, y + h]);
+  const first = (i) => Math.min(...sides.map((one) => one[i]));
+  const last = (i) => Math.max(...sides.map((one) => one[i]));
+  return {
+    x: (first(0) - AROUND) * scale,
+    y: (first(1) - AROUND) * scale,
+    width: (last(2) - first(0) + 2 * AROUND) * scale,
+    height: (last(3) - first(1) + 2 * AROUND) * scale,
   };
 }
 
