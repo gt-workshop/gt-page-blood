@@ -22,6 +22,10 @@ enum Deed {
     Correct(u32)
     /// The mouse was released on an element, at this point of the window.
     Release { element: u32, x: f64, y: f64 }
+    /// The list of a `select` opens or closes, or something else was chosen there.
+    OpenList(u32)
+    CloseList(u32)
+    TellChoice(u32)
 }
 fn Screen.carry_on(mut s: Screen, move d: Deed) needs { lines.Measure } {
     match move d {
@@ -35,6 +39,9 @@ fn Screen.carry_on(mut s: Screen, move d: Deed) needs { lines.Measure } {
         .Start(element) => s.give_focus(element, .Program)
         .Correct(element) => s.correct_field(element)
         .Release { element, x, y } => s.leave_front(element, x, y)
+        .OpenList(select) => s.open_list(select)
+        .CloseList(select) => s.hide_popover(select, true)
+        .TellChoice(select) => s.tell_choice(select)
     }
 }
 
@@ -46,7 +53,10 @@ fn Screen.go_on(mut s: Screen, move h: Happened) needs { host.Clipboard, lines.M
         .KeyDown => if !h.is_prevented { s.use_key(h) }
         .PointerDown | .MouseDown => s.go_on_with_mouse(h)
         .PointerMove => s.drag_in_field()
-        .PointerUp => s.release_in_field()
+        .PointerUp => {
+            s.release_in_field()
+            s.release_in_list(h)
+        }
         .Click => s.click(h)
         .Copy => if !h.is_prevented { s.copy_from_field() }
         .Paste => if !h.is_prevented { s.paste_in_field() }
@@ -59,7 +69,7 @@ fn Screen.go_on(mut s: Screen, move h: Happened) needs { host.Clipboard, lines.M
 priv fn Screen.use_key(mut s: Screen, h: Happened) needs { lines.Measure } {
     let .Key(k) = h.event else { return }
     let at = s.focus.at
-    if k.key != "Tab" && s.use_key_in_field(k, h.types) || s.use_key_on(at, k) || s.edit_by_key(k) { return }
+    if k.key != "Tab" && s.use_key_in_field(k, h.types) || s.use_key_on(at, k, h.types) || s.edit_by_key(k) { return }
     match k.key {
         "Tab" => if !k.held.command() && !k.held.alt { return s.step_focus(k.held.shift) }
         "Escape" => return s.dismiss_front()
@@ -70,8 +80,10 @@ priv fn Screen.use_key(mut s: Screen, h: Happened) needs { lines.Measure } {
 }
 
 /// What a key does to the button, the link or the switch with the focus. False when it has no use for it.
-priv fn Screen.use_key_on(mut s: Screen, element: u32, k: view.Key) -> bool needs { lines.Measure } {
+priv fn Screen.use_key_on(mut s: Screen, element: u32, k: view.Key, types: str) -> bool needs { lines.Measure } {
     let n = s.node(element) ?? return false
+    if n.tag is .Select { return s.use_key_on_select(element, k, types) }
+    if n.tag is .Option { return s.use_key_in_list(element, k, types) }
     let kind = s.attr(element, .Type) ?? ""
     match (k.key, n.tag) {
         ("Enter", .Button | .Summary) => s.press(element, .Keys)
@@ -138,7 +150,7 @@ priv fn Screen.turn_details(mut s: Screen, element: u32) {
 /// Whether a button or a field can't be used now, by itself or because of what it is in.
 fn Screen.is_disabled(s: Screen, node: u32) -> bool {
     let n = s.tree.nodes[node.to_u64()]
-    if !(n.tag is .Button | .Input | .Select | .Textarea) { return false }
+    if !(n.tag is .Button | .Input | .Option | .Select | .Textarea) { return false }
     if s.tree.attr(node, .Disabled) is .Some(_) { return true }
     let at = n.parent
     while at != view.NOWHERE {
@@ -152,6 +164,7 @@ pub fn Screen.is_off(s: Screen, element: u32) -> bool {
     let at = s.elements.node(element)
     while at != view.NOWHERE {
         let n = s.tree.nodes[at.to_u64()]
+        if n.tag is .Option && s.is_disabled(at) { return true }
         if n.tag is .Button | .Input | .Select | .Textarea { return s.is_disabled(at) }
         at = n.parent
     }
