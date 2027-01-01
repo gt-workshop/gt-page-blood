@@ -1,0 +1,139 @@
+namespace doc
+
+/// Makes an edit that can't be undone, as one from outside.
+fn Editor.edit_outside(mut e: Editor, text: str, at: u64) {
+    let _ = e.edit({ tr, p =>
+        tr.add_to_history = false
+        try tr.insert_text_at(mut p, text, at, at)
+    })
+}
+fn Editor.write_at(mut e: Editor, text: str, at: u64) {
+    let _ = e.edit({ tr, p => try tr.insert_text_at(mut p, text, at, at) })
+}
+
+test "undoing and redoing" {
+    let e = editor("p(<a>)")
+    assert(!e.undo() && !e.redo() && !e.s.history.can_undo())
+    let _ = e.write("a")
+    let _ = e.write("b")
+    assert(e.s.history.can_undo() && !e.s.history.can_redo())
+    assert(e.undo() && e.shown() == shown("p()") && !e.undo())
+    assert(e.s.history.can_redo() && e.redo() && e.shown() == shown("p(ab)") && !e.redo())
+    assert(e.undo() && e.write("c") == shown("p(c)") && !e.redo())
+}
+test "changes go together when they are quick and in the same place" {
+    let e = editor("p(<a>) p()")
+    let _ = e.write("a")
+    e.now += 400
+    let _ = e.write("b")
+    e.now += 600
+    let _ = e.write("c")
+    assert(e.undo() && e.shown() == shown("p(ab) p()") && e.undo() && e.shown() == shown("p() p()"))
+    // In another place.
+    let other = editor("p(<a>) p()")
+    let _ = other.write("a")
+    other.write_at("b", 4)
+    assert(other.undo() && other.shown() == shown("p(a) p()"))
+    // Closed in between.
+    let closed = editor("p(<a>)")
+    let _ = closed.write("a")
+    let _ = closed.edit({ tr, p =>
+        tr.close_history = true
+        try tr.insert_text(mut p, "b")
+    })
+    assert(closed.undo() && closed.shown() == shown("p(a)"))
+    // One composition is undone at once, however long it takes.
+    let composed = editor("p(<a>)")
+    for text in ["a", "b"] {
+        composed.now += 5000
+        let _ = composed.edit({ tr, p =>
+            tr.composition = .Some(3)
+            try tr.insert_text(mut p, text)
+        })
+    }
+    assert(composed.undo() && composed.shown() == shown("p()"))
+}
+test "changes from outside stay" {
+    let e = editor("p(hello<a>)")
+    let _ = e.write("!")
+    e.edit_outside("oops", 1)
+    e.edit_outside("?", 11)
+    assert(e.shown() == shown("p(oopshello!?)"))
+    assert(e.undo() && e.shown() == shown("p(oopshello?)") && e.undo() == false)
+    assert(e.redo() && e.shown() == shown("p(oopshello!?)"))
+    assert(e.undo() && e.redo() && e.undo() && e.shown() == shown("p(oopshello?)"))
+}
+test "changes in several places around those from outside" {
+    let e = editor("p(<a>)")
+    for text in ["a", "b", "c"] {
+        e.now += 1000
+        let _ = e.write(text)
+        e.edit_outside("-", 1)
+    }
+    assert(e.shown() == shown("p(---abc)"))
+    for after in ["p(---ab)", "p(---a)", "p(---)"] { assert(e.undo() && e.shown() == shown(after)) }
+    for after in ["p(---a)", "p(---ab)", "p(---abc)"] { assert(e.redo() && e.shown() == shown(after)) }
+    // What is deleted from outside doesn't come back, and not with what was typed in it.
+    e.now += 1000
+    e.write_at("new", 2)
+    let _ = e.edit({ tr, p =>
+        tr.add_to_history = false
+        try tr.delete(mut p, 1, 8)
+    })
+    assert(e.shown() == shown("p(bc)") && e.undo() && e.shown() == shown("p(bc)"))
+    assert(e.undo() && e.shown() == shown("p(b)"))
+}
+test "what was selected comes back" {
+    let e = editor("p(<a>one<b> two)")
+    let _ = e.write("x")
+    e.place(4, 6)
+    assert(e.undo() && e.selected() == (1, 4))
+    assert(e.redo() && e.shown() == shown("p(x two)") && e.selected() == (2, 2))
+    // Going back again only selects the place of the change.
+    assert(e.undo() && e.selected() == (4, 4))
+    // And it moves along with changes from outside.
+    let other = editor("p(<a>one<b> two)")
+    let _ = other.write("x")
+    other.edit_outside("new ", 1)
+    assert(other.undo() && other.shown() == shown("p(new one two)") && other.selected() == (5, 8))
+}
+test "only so much is kept" {
+    let e = editor("p(<a>)")
+    for i in 0..130 {
+        e.now += 1000
+        let _ = e.write(if i % 2 == 0 { "a" } else { "b" })
+    }
+    let times: u64 = 0
+    while e.undo() { times += 1 }
+    assert(times >= DEPTH && times <= DEPTH + OVERFLOW && e.p.content(e.s.doc).size() == 2 + 130 - times)
+    for _ in 0..times { assert(e.redo()) }
+    assert(!e.redo() && e.p.content(e.s.doc).size() == 132)
+}
+test "an edit that is added to another one is undone with it" {
+    let e = editor("p(<a>)")
+    let tr = e.s.tr()
+    tr.insert_text(mut e.p, "a")?
+    assert(tr.is_generic())
+    e.s.apply(mut e.p, mut tr, e.now)
+    e.now += 5000
+    let more = e.s.tr()
+    more.append_to(tr)
+    more.insert_text_at(mut e.p, "b", 1, 1)?
+    e.s.apply(mut e.p, mut more, e.now)
+    assert(e.shown() == shown("p(ba)") && e.undo() && e.shown() == shown("p()"))
+    // And with an undoing.
+    let back = e.s.redo(mut e.p) ?? e.s.tr()
+    e.s.apply(mut e.p, mut back, e.now)
+    let after = e.s.tr()
+    after.append_to(back)
+    after.insert_text_at(mut e.p, "c", 1, 1)?
+    e.s.apply(mut e.p, mut after, e.now)
+    assert(e.shown() == shown("p(cba)") && e.undo() && e.shown() == shown("p()"))
+}
+test "starting over forgets everything" {
+    let e = editor("p(<a>)")
+    let _ = e.write("a")
+    assert(e.undo())
+    e.s.history = History.new()
+    assert(!e.undo() && !e.redo())
+}

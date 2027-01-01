@@ -1,0 +1,193 @@
+/// Blocks of HTML. What starts one also decides where it ends: at a blank line, or at something that closes it.
+namespace markdown
+
+@derive(Copy, Eq)
+priv enum HtmlKind {
+    None
+    /// `<script>`, and the others whose content isn't Markdown, up to a tag that closes one.
+    Raw
+    /// `<!-- -->`
+    Comment
+    /// `<? ?>`
+    Instruction
+    /// `<!doctype html>`
+    Declaration
+    /// `<![CDATA[ ]]>`
+    Data
+    /// A tag that is known to hold blocks, up to a blank line.
+    Block
+    /// Any other whole tag that is alone in its line, up to a blank line.
+    Tag
+}
+
+priv const RAW_NAMES: str = " pre script style textarea "
+
+priv const BLOCK_NAMES: str = " address article aside base basefont blockquote body caption center col colgroup dd details dialog dir div dl dt fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header hr html iframe legend li link main menu menuitem nav noframes ol optgroup option p param search section summary table tbody td tfoot th thead title tr track ul "
+
+priv fn is_one_of(names: str, name: str) -> bool { names.contains(" $name ") }
+
+/// What kind of block the `<` at `from` starts. `tags` says whether any tag will do.
+priv fn html_kind(text: str, from: u64, end: u64, tags: bool) -> HtmlKind {
+    let c = unit(text, from + 1, end)
+    if c == '?' { return .Instruction }
+    if c == '!' {
+        let d = unit(text, from + 2, end)
+        return if is_alpha(d) { .Declaration }
+            else if d == '-' && unit(text, from + 3, end) == '-' { .Comment }
+            else if d == '[' && from + 9 <= end && chars.has_at(text, from + 3, "CDATA[") { .Data }
+            else { .None }
+    }
+    let closes = c == '/'
+    let start = if closes { from + 2 } else { from + 1 }
+    if !is_alpha(unit(text, start, end)) { return .None }
+    let to = start + 1
+    while to < end && is_name(text.byte(to).to_u32()) { to += 1 }
+    let d = unit(text, to, end)
+    if d != END && d != '/' && d != '>' && !is_space(d) { return .None }
+    let name = text[start..to].lower()
+    if d != '/' && !closes && is_one_of(RAW_NAMES, name) { return .Raw }
+    if is_one_of(BLOCK_NAMES, name) { return if d == '/' && unit(text, to + 1, end) != '>' { .None } else { .Block } }
+    if !tags { return .None }
+    let after = if closes { closing_bracket(text, to, end) } else { tag_end(text, to, end) }
+    if after > 0 && after_spaces(text, after, end) == end { .Tag } else { .None }
+}
+
+/// A character of the name of a tag after its first.
+@inline
+priv fn is_name(c: u32) -> bool { is_alphanumeric(c) || c == '-' }
+
+/// Where a tag is over when spaces and a `>` are at `from`, or 0.
+priv fn closing_bracket(text: str, from: u64, end: u64) -> u64 {
+    let i = after_spaces(text, from, end)
+    if unit(text, i, end) == '>' { i + 1 } else { 0 }
+}
+
+/// Where a tag is over whose name ends at `from`, or 0 if it isn't one. All of it has to be in one line.
+priv fn tag_end(text: str, from: u64, end: u64) -> u64 {
+    let i = from
+    loop {
+        i = after_spaces(text, i, end)
+        let c = unit(text, i, end)
+        if c == '/' { return if unit(text, i + 1, end) == '>' { i + 2 } else { 0 } }
+        if c == '>' { return i + 1 }
+        if !is_attribute_start(c) { return 0 }
+        while i < end && is_attribute(text.byte(i).to_u32()) { i += 1 }
+        i = after_values(text, i, end)
+        if i == 0 { return 0 }
+    }
+}
+
+@inline
+priv fn is_attribute_start(c: u32) -> bool { c == ':' || c == '_' || is_alpha(c) }
+
+@inline
+priv fn is_attribute(c: u32) -> bool { c == '-' || c == '.' || c == ':' || c == '_' || is_alphanumeric(c) }
+
+/// Steps over the value of an attribute whose name ends at `from`, if it has one, and gives 0 when that is wrong. After a
+/// value without quotes another one may follow, as in `a=b=c`.
+priv fn after_values(text: str, from: u64, end: u64) -> u64 {
+    let i = from
+    loop {
+        let equals = after_spaces(text, i, end)
+        if unit(text, equals, end) != '=' { return i }
+        i = after_spaces(text, equals + 1, end)
+        let c = unit(text, i, end)
+        if c == END || c == '<' || c == '=' || c == '>' || c == '`' { return 0 }
+        if c == '"' || c == '\'' {
+            i += 1
+            while i < end && text.byte(i).to_u32() != c { i += 1 }
+            if i == end { return 0 }
+            let after = unit(text, i + 1, end)
+            return if after == '/' || after == '>' || is_space(after) { i + 1 } else { 0 }
+        }
+        while i < end && !ends_value(text.byte(i).to_u32()) { i += 1 }
+    }
+}
+
+/// Whether a character can't be in a value without quotes.
+@inline
+priv fn ends_value(c: u32) -> bool {
+    c == '"' || c == '\'' || c == '/' || c == '<' || c == '=' || c == '>' || c == '`' || is_space(c)
+}
+
+/// Whether the block is closed between `from` and `end`.
+priv fn closes_html(kind: HtmlKind, text: str, from: u64, end: u64) -> bool {
+    match kind {
+        .Raw => closes_raw(text, from, end)
+        .Comment => is_between(text, "-->", from, end)
+        .Instruction => is_between(text, "?>", from, end)
+        .Declaration => is_between(text, ">", from, end)
+        .Data => closes_data(text, from, end)
+        _ => false
+    }
+}
+
+priv fn is_between(text: str, part: str, from: u64, end: u64) -> bool { text[from..end].contains(part) }
+
+/// Whether `</script>` or the like is in the line. It doesn't have to be the tag that is open.
+priv fn closes_raw(text: str, from: u64, end: u64) -> bool {
+    let i = from
+    while i + 1 < end {
+        if text.byte(i) != '<' || text.byte(i + 1) != '/' { i += 1; continue }
+        let start = i + 2
+        i = start
+        while i < end && i < start + 8 && is_alpha(text.byte(i).to_u32()) { i += 1 }
+        if unit(text, i, end) == '>' && is_one_of(RAW_NAMES, text[start..i].lower()) { return true }
+    }
+    false
+}
+
+/// Whether `]]>` is in the line. Micromark reads the brackets in pairs, so it misses the one in `]]]>`.
+priv fn closes_data(text: str, from: u64, end: u64) -> bool {
+    let i = from
+    while i + 2 < end {
+        if text.byte(i) != ']' { i += 1 } else if text.byte(i + 1) != ']' { i += 2 } else {
+            if text.byte(i + 2) == '>' { return true }
+            i += 2
+        }
+    }
+    false
+}
+
+/// Where the first line of a block is read on from, after what started it.
+priv fn html_content(kind: HtmlKind, from: u64) -> u64 {
+    match kind {
+        // The dashes that open a comment can close it too: `<!-->`.
+        .Comment => from + 2
+        .Instruction => from + 1
+        .Declaration => from + 3
+        .Data => from + 9
+        _ => from + 1
+    }
+}
+
+/// Reads a block of HTML. It starts with the spaces before it.
+fn Blocks.html(mut b: Blocks, start: Place) -> bool {
+    let kind = html_kind(b.text, b.at, b.end, true)
+    if kind == .None { return false }
+    let ends_at_blank = kind is .Block | .Tag
+    let closed = closes_html(kind, b.text, html_content(kind, b.at), b.end)
+    b.back_to(start)
+    let from = b.at
+    let html = Gathered {}
+    let to = b.end
+    loop {
+        html.add(b.text, b.at, b.next, b.left)
+        b.trace_solid()
+        b.trace_ending(false)
+        to = b.end
+        if closed { html.cut(to); b.advance(); break }
+        if !b.advance() { break }
+        if ends_at_blank && (!b.is_whole() || b.is_blank()) { html.cut(to); break }
+        if !b.is_whole() || b.is_past() {
+            if b.is_lazy() { html.cut(to) } else {
+                to = b.line
+                b.trace_solid()
+            }
+            break
+        }
+        closed = closes_html(kind, b.text, b.at, b.end)
+    }
+    b.add(.Html { value: html.take(b.text) }, from, to)
+    true
+}

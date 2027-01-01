@@ -1,0 +1,94 @@
+/// Reads YAML 1.2 into documents that know where everything is in the source.
+///
+/// It says the same as the npm package `yaml` 2.9.1 without checks for double keys: the same values, the same places, and
+/// the same errors in what isn't valid. `tokens.blood` cuts the source, `parts.blood` puts the pieces together, and
+/// `documents.blood` makes the trees: `props.blood` reads what is before a node, `nodes.blood` and `collections.blood` make
+/// the node, and `scalars.blood` and `values.blood` say what its text means.
+///
+/// What differs, on purpose: collections can only be [[DEEPEST]] deep. Places in a source with an error are real offsets, where
+/// the npm package sometimes is a character off. Half of a character becomes `\u{fffd}`. YAML 1.1 has no `<<` and no
+/// `!!binary` here, and lists with the tags `!!omap` and `!!pairs` stay lists of maps.
+namespace yaml
+
+/// One of the documents of a source, which has `---` or `...` between them.
+pub struct Document {
+    pub root: Node
+    /// Why it isn't valid, in the order of finding out. The tree of such a document is only a guess.
+    pub errors: Vec<Error>
+    /// From its `---` or its first character to the end of its node.
+    pub from: u64
+    pub to: u64
+    /// Where the comments and the `...` after it end.
+    pub end: u64
+}
+
+pub struct Node {
+    pub content: Content
+    /// Where it is in the source, with its quotes or brackets, but without its anchor and tag.
+    pub from: u64
+    pub to: u64
+    /// Where the spaces, the comment and the line break after it end.
+    pub end: u64
+    /// The name that `&name` gives it.
+    pub anchor: Option<str> = .None
+    /// The whole name of its tag, such as `tag:yaml.org,2002:str` for `!!str`.
+    pub tag: Option<str> = .None
+}
+
+pub enum Content {
+    Scalar { value: Value, style: Style }
+    Map { pairs: Vec<Pair> }
+    List { items: Vec<Node> }
+    /// `*name`, which stands for the node with that anchor.
+    Alias { name: str }
+}
+
+pub struct Pair {
+    pub key: Node
+    /// Nothing for a key that has no `:` after it, as in `{ a, b }`.
+    pub value: Option<Node> = .None
+}
+
+@derive(Eq, Show)
+pub enum Value {
+    Null
+    Bool(bool)
+    Number(f64)
+    /// Without the quotes, escapes, indents and line breaks that only the source has.
+    Text(str)
+    /// Milliseconds since 1970. Only documents that ask for YAML 1.1 have dates.
+    Date(f64)
+}
+
+@derive(Copy, Eq, Show)
+pub enum Style { Plain, SingleQuoted, DoubleQuoted, Literal, Folded }
+
+/// What isn't valid, and where.
+@derive(Copy, Eq, Show)
+pub struct Error { pub code: Code, pub from: u64, pub to: u64 }
+
+/// The codes of the npm package.
+@derive(Copy, Eq, Show)
+pub enum Code {
+    AliasProps, BadAlias, BadDirective, BadDqEscape, BadIndent, BadPropOrder, BadScalarStart, BlockAsImplicitKey
+    BlockInFlow, Impossible, KeyOver1024Chars, MissingChar, MultilineImplicitKey, MultipleAnchors, MultipleTags
+    /// Collections are nested deeper than [[DEEPEST]].
+    ResourceExhaustion
+    TabAsIndent, TagResolveFailed, UnexpectedToken
+}
+
+/// How deep collections can be nested. The npm package gives up after one to six thousand, when its stack is full.
+pub const DEEPEST: u64 = 1000
+
+/// Every document of a source. A source without any has none.
+pub fn read(source: str) -> Vec<Document> { compose(source, build(source)) }
+
+/// The offsets where the text of a scalar is, without its quotes or the first line of a block. Everything else has none.
+pub fn Node.inside(n: Node, source: str) -> Option<(u64, u64)> {
+    let .Scalar { style, .. } = n.content else { return .None }
+    match style {
+        .Plain => .Some((n.from, n.to))
+        .SingleQuoted | .DoubleQuoted => .Some((n.from + 1, n.to - 1))
+        .Literal | .Folded => .Some((std.num.min(line_break(source, n.from) + 1, n.to), n.to))
+    }
+}

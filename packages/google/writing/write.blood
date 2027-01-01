@@ -1,0 +1,237 @@
+/// Turns what a person changed in the editor into changes that Google Docs makes in the original.
+namespace google
+
+/// An edit that Google Docs can't make, or that would lose something in the original.
+@derive(Copy, Eq, Show)
+pub struct Unsupported {}
+
+/// Changes to a tab, in the order in which Google has to make them.
+pub struct Patch {
+    pub changes: Vec<Change> = []
+    /// Only text in paragraphs changes. Google can merge that with what others write at the same time.
+    pub is_inline: bool = true
+}
+
+/// The changes that make a tab what the editor shows. They go from the end to the start, so that none moves the place of
+/// the next.
+pub fn write_changes(p: doc.Pool, tab: Tab, next: doc.Node) -> Patch fails { Unsupported } {
+    let before = lay_out(p, tab.content, tab.paragraphs)?
+    let after = lay_out(p, next, [])?
+    if before.lines != tab.paragraphs.len() || before.borders != after.borders || !is_in_order(tab.paragraphs) { fail Unsupported {} }
+    let w = Writer { tab_id: if tab.id.is_empty() { .None } else { .Some(tab.id.clone()) } }
+    for back in 1..=before.sections.len() {
+        let i = before.sections.len() - back
+        write_section(mut w, p, before.sections[i], after.sections[i])?
+    }
+    if w.out.changes.is_empty() && !p.eq(tab.content, next) { fail Unsupported {} }
+    w.out
+}
+/// Whether each paragraph comes after the one before it. Without that, no place is certain.
+priv fn is_in_order(paragraphs: Vec<Paragraph>) -> bool {
+    let last: u64 = 0
+    for at in paragraphs {
+        if at.is_protected && (at.start == 0 || at.end == 0) { continue }
+        if at.start < last || at.end <= at.start { return false }
+        last = at.end
+    }
+    true
+}
+
+priv struct Writer { tab_id: Option<str>, out: Patch = Patch {} }
+priv fn range_at(w: Writer, start_index: u64, end_index: u64) -> Range { Range { tab_id: w.tab_id.clone(), start_index, end_index } }
+
+/// Changes the lines between two borders. What is protected stays, even when lines around it come or go.
+priv fn write_section(mut w: Writer, p: doc.Pool, old: [Line], new: [Line]) fails { Unsupported } {
+    let (a, b) = (old.len(), new.len())
+    for back in 1..=old.len() {
+        let i = old.len() - back
+        if !is_protected(old[i]) { continue }
+        let j = last_same(p, old[i], new[0..b]) ?? fail Unsupported {}
+        write_lines(mut w, p, old[i + 1..a], new[j + 1..b])?
+        a = i
+        b = j
+    }
+    write_lines(mut w, p, old[0..a], new[0..b])?
+}
+priv fn last_same(p: doc.Pool, line: Line, among: [Line]) -> Option<u64> {
+    for back in 1..=among.len() { if same_line(p, line, among[among.len() - back]) { return .Some(among.len() - back) } }
+    .None
+}
+
+/// Changes lines of which none is protected.
+priv fn write_lines(mut w: Writer, p: doc.Pool, old: [Line], new: [Line]) fails { Unsupported } {
+    if old.len() == new.len() { return write_each(mut w, p, old, new)? }
+    let (a, b) = (old.len(), new.len())
+    let start: u64 = 0
+    while start < a && start < b && same_line(p, old[start], new[start]) { start += 1 }
+    while a > start && b > start && same_line(p, old[a - 1], new[b - 1]) {
+        a -= 1
+        b -= 1
+    }
+    if a == start || b == start {
+        // Lines only came or only went. A line beside them has to come along, because it owns the line break.
+        if start > 0 && !is_protected(old[start - 1]) { start -= 1 } else {
+            a += 1
+            b += 1
+        }
+    }
+    write_patch(mut w, p, old[start..std.num.min(a, old.len())], new[start..std.num.min(b, new.len())])?
+}
+/// Changes each line that differs by itself.
+priv fn write_each(mut w: Writer, p: doc.Pool, old: [Line], new: [Line]) fails { Unsupported } {
+    let end = old.len()
+    while end > 0 {
+        let start = end - 1
+        if !same_line(p, old[start], new[start]) {
+            // Lines that become a list go together, or each of them would start to count again.
+            while start > 0 && starts_list(old, new, start) { start -= 1 }
+            write_patch(mut w, p, old[start..end], new[start..end])?
+        }
+        end = start
+    }
+}
+/// Whether a line and the one before it become items of the same list.
+priv fn starts_list(old: [Line], new: [Line], i: u64) -> bool {
+    new[i].list != .None && old[i].list == .None && new[i - 1].list == new[i].list && old[i - 1].list == .None
+        && old[i - 1].place is .Some(above) && old[i].place is .Some(below) && above.end == below.start
+}
+
+/// Changes lines that follow each other into others: first their text, then what kind of lines they are, then styles.
+priv fn write_patch(mut w: Writer, p: doc.Pool, old: [Line], new: [Line]) fails { Unsupported } {
+    if old.is_empty() || new.is_empty() { fail Unsupported {} }
+    let start = check_places(p, old)?
+    if old.len() != new.len() || changes_lines(p, old, new) { w.out.is_inline = false }
+    let current = styled_text(p, old)?
+    let wanted = styled_text(p, new)?
+    let edits = diff.edits(current.text, wanted.text)
+    write_text(mut w, start, current.text, wanted.text, edits)?
+    write_kinds(mut w, p, start, old, new)?
+    write_styles(mut w, start, current, wanted, edits)
+}
+/// Where lines start in Google's document, if they can be changed and it is certain where they are.
+priv fn check_places(p: doc.Pool, lines: [Line]) -> u64 fails { Unsupported } {
+    let start = (lines[0].place ?? fail Unsupported {}).start
+    if start == 0 { fail Unsupported {} }
+    let at = start
+    for line in lines {
+        let place = line.place ?? fail Unsupported {}
+        if place.is_protected || place.start != at || place.end != at + line_units(p, line) + 1 { fail Unsupported {} }
+        at = place.end
+    }
+    start
+}
+priv fn changes_lines(p: doc.Pool, old: [Line], new: [Line]) -> bool {
+    for i in 0..old.len() { if !p.same_markup(old[i].node, new[i].node) || !same_list(old[i], new[i]) { break true } } else { false }
+}
+
+priv fn write_text(mut w: Writer, start: u64, old: str, new: str, edits: Vec<diff.Edit>) fails { Unsupported } {
+    let changes: Vec<Change> = []
+    let count = Counter {}
+    for e in edits {
+        let from = start + units_to(mut count, old, e.from)
+        let to = start + units_to(mut count, old, e.to)
+        let text = new[e.at..e.end].clone()
+        if chars.any(text, 0, text.len(), is_dropped) { fail Unsupported {} }
+        // Everything is turned around below, so what comes first here is done last.
+        if !text.is_empty() { changes.push(.InsertText(InsertText { location: Location { tab_id: w.tab_id.clone(), index: from }, text })) }
+        if from < to { changes.push(.DeleteContentRange(DeleteContentRange { range: range_at(w, from, to) })) }
+    }
+    while changes.try_pop() is .Some(change) { w.out.changes.push(change) }
+}
+/// What Google Docs leaves out of a text without saying so. All styles after it would be in the wrong place then.
+priv fn is_dropped(c: u32) -> bool { c < 32 && c != 9 && c != 10 || c >= 0xe000 && c <= 0xf8ff }
+
+/// Counts units of UTF-16 along a text, always forward.
+@derive(Copy)
+priv struct Counter { at: u64 = 0, units: u64 = 0 }
+/// How many there are up to an offset.
+/// js: #2
+priv fn units_to(mut c: Counter, text: str, i: u64) -> u64 {
+    c.units += chars.units(text[c.at..i].clone())
+    c.at = i
+    c.units
+}
+
+/// Makes lines headings, items of a list or normal text, when they aren't that yet.
+priv fn write_kinds(mut w: Writer, p: doc.Pool, start: u64, old: [Line], new: [Line]) fails { Unsupported } {
+    let first = old[0]
+    let style = style_name(p, first)
+    let (mixes_styles, mixes_lists) = (false, false)
+    for line in old {
+        if style_name(p, line) != style { mixes_styles = true }
+        if !same_list(line, first) { mixes_lists = true }
+    }
+    let at = start
+    for line in new {
+        let units = line_units(p, line)
+        let range = range_at(w, at, at + std.num.max(1, units))
+        let name = style_name(p, line)
+        let moves = mixes_lists || !same_list(line, first)
+        let is_item = line.list != .None
+        if moves && (line.depth > 1 || is_item && line.order != first.order || starts_with_tab(p, line)) { fail Unsupported {} }
+        if moves && !is_item { w.out.changes.push(.DeleteParagraphBullets(DeleteParagraphBullets { range: range.clone() })) }
+        if mixes_styles || name != style || moves && !is_item {
+            let fields = if moves && !is_item { "namedStyleType,indentStart,indentFirstLine" } else { "namedStyleType" }
+            w.out.changes.push(.UpdateParagraphStyle(UpdateParagraphStyle { range: range.clone(), paragraph_style: ParagraphStyle { named_style_type: name }, fields }))
+        }
+        if moves && is_item {
+            let bullet_preset = if line.list == .Numbers { "NUMBERED_DECIMAL_ALPHA_ROMAN" } else { "BULLET_DISC_CIRCLE_SQUARE" }
+            w.out.changes.push(.CreateParagraphBullets(CreateParagraphBullets { range, bullet_preset }))
+        }
+        at += units + 1
+    }
+}
+/// Google takes a tab at the start of a new item as its level in the list.
+priv fn starts_with_tab(p: doc.Pool, line: Line) -> bool { p.first_child(line.node) is .Some(n) && p.text(n).starts_with("\t") }
+
+/// Sets the styles that text doesn't have by itself. Runs that stay keep what GT Page doesn't know about them.
+priv fn write_styles(mut w: Writer, start: u64, current: Styled, wanted: Styled, edits: Vec<diff.Edit>) {
+    let count = Counter {}
+    let trail = Trail {}
+    for run in wanted.runs {
+        let from = run.from
+        while from < run.to {
+            let origin = origin_at(mut trail, current, edits, from)
+            let to = origin.end
+            while to < run.to {
+                let next = origin_at(mut trail, current, edits, to)
+                if next.is_new != origin.is_new || next.of != origin.of { break }
+                to = next.end
+            }
+            to = std.num.min(to, run.to)
+            let prior = if origin.is_new { beside(current, edits[origin.of]) } else { Prior { style: current.runs[origin.of].style.clone() } }
+            if restyle(prior, run.style) is .Some((text_style, fields)) {
+                let range = range_at(w, start + units_to(mut count, wanted.text, from), start + units_to(mut count, wanted.text, to))
+                w.out.changes.push(.UpdateTextStyle(UpdateTextStyle { range, text_style, fields }))
+            }
+            from = to
+        }
+    }
+}
+/// Where a character of the new text comes from: a run of the old text, or a change. `end` is how far that goes at least.
+@derive(Copy)
+priv struct Origin { is_new: bool, of: u64, end: u64 }
+/// How far the search for origins has come, which only goes forward.
+@derive(Copy)
+priv struct Trail { edit: u64 = 0, run: u64 = 0 }
+priv fn origin_at(mut t: Trail, current: Styled, edits: Vec<diff.Edit>, at: u64) -> Origin {
+    while t.edit < edits.len() && at >= edits[t.edit].end { t.edit += 1 }
+    let is_last = t.edit == edits.len()
+    if !is_last && at >= edits[t.edit].at { return Origin { is_new: true, of: t.edit, end: edits[t.edit].end } }
+    let old = if t.edit == 0 { at } else { at - edits[t.edit - 1].end + edits[t.edit - 1].to }
+    while current.runs[t.run].to <= old { t.run += 1 }
+    let end = at + current.runs[t.run].to - old
+    Origin { is_new: false, of: t.run, end: if is_last { end } else { std.num.min(end, edits[t.edit].at) } }
+}
+/// What new text looks like at first. It can take any style from the text on both of its sides.
+priv fn beside(current: Styled, edit: diff.Edit) -> Prior {
+    let prior = Prior {}
+    for run in current.runs {
+        let is_before = run.from < edit.from && run.to >= edit.from
+        let is_after = run.from <= edit.to && run.to > edit.to
+        if !is_before && !is_after { continue }
+        if run.style.size is .Some(_) { prior.knows_size = false }
+        if run.style != (Style { size: run.style.size }) { prior.knows_style = false }
+    }
+    prior
+}

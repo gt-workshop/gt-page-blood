@@ -21,10 +21,11 @@ export class Output {
   private readonly varied = new Map<string, Set<string>>();
   private hasLast = false;
 
-  constructor(name: string) {
+  /** `folder` is where it goes in `dist`. On Vercel it has to be `.vercel/output`. */
+  constructor(folder: string) {
     this.folder = process.env.VERCEL
       ? join(app, '.vercel/output')
-      : join(dist, name);
+      : join(dist, folder);
     this.draft = this.folder + '.new';
     rmSync(this.draft, { recursive: true, force: true });
   }
@@ -40,9 +41,9 @@ export class Output {
   }
 
   page({ path, also, has }: Page, html: string) {
-    if (path === '/404') {
-      this.hasLast = true;
-      this.write('static/404.html', html);
+    if (path.endsWith('.html')) {
+      this.hasLast ||= path === '/404.html';
+      this.file(path, html);
       return;
     }
     const name = path === '/' ? '/index' : path;

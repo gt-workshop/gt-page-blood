@@ -1,0 +1,102 @@
+namespace library
+
+priv const DOCS: str = "https://example.org/docs/start"
+priv const DOCS_FILE: str = "https://example.org/docs/start.md"
+
+/// An answer with a text of this type.
+priv fn answer_of(status: u32, kind: str, body: str) -> Result<host.Response, host.NoAnswer> {
+    .Ok(host.Response { status, headers: [("content-type", kind.clone())], body: body.clone() })
+}
+priv fn turn_of(url: str, move answer: Result<host.Response, host.NoAnswer>) -> host.Turn { host.Turn { url: url.clone(), answer: move answer } }
+/// Takes any text but this one for a document, whose title is the name of its file.
+priv fn read_any(name: str, text: str) -> Option<Document> {
+    if text == "<Broken>{" { return .None }
+    .Some(Document { id: "new", title: name.clone(), content: page_of([block("paragraph", text)]), created_at: 0.0, updated_at: 0.0 })
+}
+/// What comes of an address, and what was asked for it.
+priv fn outcome_of(url: str) -> str needs { Downloads, host.Asked, std.sys.Clock } {
+    let .Some(page) = web_page(url) else { return "no page" }
+    let what = match try open_page(page, { name, text => read_any(name, text) }) {
+        .Ok(d) => "${d.title} from ${d.markdown_url ?? ""}"
+        .Err(.Missing) => "missing"
+        .Err(.Late) => "late"
+        .Err(.TooLarge) => "too large"
+        .Err(.Invalid) => "invalid"
+    }
+    let asked = [r.url.replace(DOCS, "~") for r in host.Asked.requests()]
+    "$what after ${std.text.join(asked, " ")}"
+}
+
+test "a page is read from the file beside it" {
+    provide { std.sys.Clock.Fixed } {
+        provide { host.Net.Told([turn_of(DOCS_FILE, answer_of(200, "text/markdown; charset=utf-8", "# Start"))]), Downloads.Straight } {
+            std.test.assert_eq("md", outcome_of(DOCS), "start.md from $DOCS_FILE after ~.md")
+        }
+        // What a site answers for a path without a file.
+        for missing in [answer_of(404, "", ""), answer_of(200, "text/html", "Login"), answer_of(200, "", "<!DOCTYPE html><html>"), .Err(.Unreachable { detail: "" })] {
+            let turns: Vec<host.Turn> = [turn_of(DOCS_FILE, missing.clone()), turn_of("${DOCS}.mdx", answer_of(200, "text/mdx", "<Card />"))]
+            provide { host.Net.Told(move turns), Downloads.Straight } { std.test.assert_eq("mdx", outcome_of(DOCS), "start.mdx from ${DOCS}.mdx after ~.md ~.mdx") }
+        }
+    }
+}
+
+test "a site can answer in Markdown at the address of the page" {
+    provide { std.sys.Clock.Fixed } {
+        for (kind, wanted) in [("text/plain", "missing"), ("text/markdown", "start.md from $DOCS"), ("application/mdx", "start.mdx from $DOCS")] {
+            let turns = [turn_of(url, answer_of(404, "", "")) for url in [DOCS_FILE, "${DOCS}.mdx", "${DOCS}.markdown"]]
+            turns.push(turn_of(DOCS, answer_of(200, kind, "# Start")))
+            provide { host.Net.Told(move turns), Downloads.Straight } { std.test.assert_eq(kind, outcome_of(DOCS), "$wanted after ~.md ~.mdx ~.markdown ~") }
+        }
+    }
+}
+
+test "a file that can't be a document says why" {
+    provide { std.sys.Clock.Fixed } {
+        let unreadable: Result<host.Response, host.NoAnswer> = .Ok(host.Response { status: 200, body: "\u{fffd}", is_utf8: false })
+        for (answer, wanted) in [
+            (answer_of(200, "text/html", "# A"), "missing"), (answer_of(200, "", "<html>Missing</html>"), "missing"), (answer_of(200, "", " \n"), "missing")
+            (answer_of(200, "", "bad\0"), "missing"), (answer_of(404, "", "# A"), "missing"), (answer_of(413, "text/html", ""), "too large")
+            (.Err(.Late), "late"), (.Err(.Unreachable { detail: "" }), "missing"), (unreadable, "invalid"), (answer_of(200, "", "<Broken>{"), "invalid")
+        ] {
+            provide { host.Net.Told([turn_of(DOCS_FILE, answer.clone())]), Downloads.Straight } { std.test.assert_eq(wanted, outcome_of(DOCS_FILE), "$wanted after ~.md") }
+        }
+    }
+}
+
+test "what is too long is only too large when it is a text" {
+    provide { std.sys.Clock.Fixed } {
+        let answers: Vec<(u32, str, str)> = [(200, "text/markdown", "too large"), (200, "", "too large"), (200, "text/html", "missing"), (404, "text/markdown", "missing")]
+        for (status, kind, wanted) in answers {
+            let head = host.Turn { method: .Head, ..turn_of(DOCS_FILE, answer_of(status, kind, "")) }
+            provide { host.Net.Told([turn_of(DOCS_FILE, .Err(.TooLong)), head]), Downloads.Straight } {
+                std.test.assert_eq("$status $kind", outcome_of(DOCS_FILE), "$wanted after ~.md ~.md")
+            }
+        }
+    }
+}
+
+test "our server gets a file that its site keeps from other pages" {
+    provide { std.sys.Clock.Fixed } {
+        let asked = host.Turn { method: .Post, url: "/markdown", answer: answer_of(200, "text/plain", "# Start") }
+        let gone: Result<host.Response, host.NoAnswer> = .Err(.Unreachable { detail: "" })
+        provide { host.Net.Told([turn_of(DOCS_FILE, gone.clone()), asked.clone()]), Downloads.Relayed } {
+            std.test.assert_eq("relayed", outcome_of("$DOCS_FILE?secret=value"), "start.md from $DOCS_FILE after ~.md /markdown")
+            let last = host.Asked.requests()[1].clone()
+            assert(last.body == "{\"url\":\"$DOCS_FILE\"}" && last.headers[0].0 == "Content-Type" && last.redirects == .Refuse)
+        }
+        // It never gets the address of a page, or one with a port.
+        let other = "https://example.org:8080/a.md"
+        provide { host.Net.Told([turn_of(other, gone.clone()), asked]), Downloads.Relayed } { assert(outcome_of(other) == "missing after $other") }
+    }
+}
+
+test "a page that was opened before is known by any of its addresses" {
+    let d = Document { id: "a", markdown_url: .Some("${DOCS}.mdx"), content: blank_page(), created_at: 0.0, updated_at: 0.0 }
+    let entries = [Entry.of(blank_of("b")), Entry.of(move d)]
+    for (url, is_known) in [(DOCS, true), ("$DOCS/", true), ("${DOCS}.mdx#top", true), (DOCS_FILE, false)] {
+        let .Some(page) = web_page(url) else { assert false }
+        std.test.assert_eq(url, opened_before(entries, page).is_some(), is_known)
+    }
+    assert(places(WebPage { url: "https://example.org/", name: "index", is_file: false })[0].url == "https://example.org/index.md")
+}
+priv fn blank_of(id: str) -> Document { Document { id: id.clone(), content: blank_page(), created_at: 0.0, updated_at: 0.0 } }

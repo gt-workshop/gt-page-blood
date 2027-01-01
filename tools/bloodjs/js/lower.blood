@@ -192,10 +192,10 @@ priv fn in_place(m: Member, g: blood.cfg.Cfg, t: blood.TyId) -> bool {
     }
 }
 /// Whether `undefined` could be a value of the type, so `.Some` of it needs a mark.
-priv fn may_be_absent(m: Member, g: blood.cfg.Cfg, t: blood.TyId) -> bool {
+priv fn may_be_absent(w: Whole, m: Member, g: blood.cfg.Cfg, t: blood.TyId) -> bool {
     match ty_node(g, t) {
         .Param | .Unit => true
-        .Named => is_named(m, g, t, "std.Option")
+        .Named => type_name(m, g, t) is .Some(name) && (name == "std.Option" || w.nothings.contains(name))
         _ => false
     }
 }
@@ -442,7 +442,7 @@ priv fn last_step(c: Low, m: Member, g: Body, id: blood.cfg.PlaceId, move from: 
             _ => fail Refused { text: "reads a field of a type that has none" }
         }
         .VariantField { variant, index } => {
-            if is_named(m, g.cfg, ty, "std.Option") { return if may_be_absent(m, g.cfg, row.ty) { js_rt("held", [from]) } else { from } }
+            if is_named(m, g.cfg, ty, "std.Option") { return if may_be_absent(c.w, m, g.cfg, row.ty) { js_rt("held", [from]) } else { from } }
             if is_untagged(c.w.untagged, m, g.cfg, ty) { return from }
             let name = field_name(c, m, g.cfg, ty, .Some(variant), index.to_u64())?
             if by.is_empty() { Js { op: .Get, text: name, fixed, kids: [from] } } else { js_rt(by, [from, js_text(name)]) }
@@ -613,11 +613,19 @@ priv fn snake(name: str) -> str {
     }
     out
 }
-/// A variant's name in JavaScript: its own, unless the enum implements one of `js`'s case traits.
-priv fn variant_text(c: Low, m: Member, g: blood.cfg.Cfg, t: blood.TyId, name: str) -> Js {
-    let style = c.w.cases.lookup(type_name(m, g, t) ?? "") ?? return js_text(name)
-    js_text(styled(style, snake(name)))
+/// What stands for a variant in JavaScript: its name, unless the docs or an impl say otherwise.
+priv fn variant_word(c: Low, m: Member, g: blood.cfg.Cfg, t: blood.TyId, variants: Vec<blood.SigVariant>, i: u64) -> Js {
+    let of = type_name(m, g, t) ?? ""
+    if c.w.literals.lookup("$of.${variants[i].name}") is .Some(code) { return js_lit(code) }
+    let style = c.w.cases.lookup(of) ?? return js_text(variants[i].name)
+    if style == NUMBERS { js_lit("$i") } else { js_text(styled(style, snake(variants[i].name))) }
 }
+/// Whether every value of an enum is an object with a number that tells the variant, so that one `switch` tells them all.
+priv fn has_number_tag(c: Low, m: Member, g: blood.cfg.Cfg, t: blood.TyId, variants: Vec<blood.SigVariant>) -> bool {
+    (c.w.cases.lookup(type_name(m, g, t) ?? "") ?? "") == NUMBERS && !is_untagged(c.w.untagged, m, g, t) && variants.any { v => v.fields.len() > 0 }
+}
+/// The style of an enum whose variants are their place in the list.
+priv const NUMBERS: str = "Numbers"
 priv fn styled(style: str, words: str) -> str {
     match style {
         s if s == "Kebab" => words.replace("_", "-")
@@ -649,12 +657,12 @@ priv fn make_value(mut c: Low, m: Member, g: Body, dst: blood.cfg.TempId, shape:
         .Enum { variant } => {
             if is_named(m, g.cfg, ty, "std.Option") {
                 let .Some(value) = values.try_pop() else { return js_lit("undefined") }
-                return if may_be_absent(m, g.cfg, g.cfg.temp_ty(parts[0])) { js_rt("some", [value]) } else { value }
+                return if may_be_absent(c.w, m, g.cfg, g.cfg.temp_ty(parts[0])) { js_rt("some", [value]) } else { value }
             }
             let blood.SigNode.Enum { variants, .. } = type_sig(m, g.cfg, ty)?.node else { fail Refused { text: "makes a type that is not an enum" } }
             let v = variants[variant.to_u64()]
-            let word = variant_text(c, m, g.cfg, ty, v.name)
-            if v.fields.len() == 0 { return word }
+            let word = variant_word(c, m, g.cfg, ty, variants, variant.to_u64())
+            if v.fields.len() == 0 && !has_number_tag(c, m, g.cfg, ty, variants) { return word }
             if is_untagged(c.w.untagged, m, g.cfg, ty) {
                 if values.len() > 1 { fail Refused { text: "makes `.${v.name}` of `${type_name(m, g.cfg, ty) ?? ""}`, which is untagged, so a variant can hold one value; put several in a struct" } }
                 return values[0].clone()
@@ -677,14 +685,15 @@ priv fn tag_test(c: Low, m: Member, g: Body, on: blood.cfg.TempId, ty: blood.TyI
             let blood.SigNode.Enum { variants, .. } = type_sig(m, g.cfg, ty)?.node else { fail Refused { text: "matches a type that is not an enum" } }
             let v = variants[tag]
             if v.fields.len() > 0 && is_untagged(c.w.untagged, m, g.cfg, ty) { return payload_test(c, m, g, ty, x, variants, tag)? }
-            js_named(.Bin, "===", [if v.fields.len() == 0 { x } else { Js { op: .Get, text: "$$", fixed: true, kids: [x] } }, variant_text(c, m, g.cfg, ty, v.name)])
+            js_named(.Bin, "===", [if v.fields.len() == 0 && !has_number_tag(c, m, g.cfg, ty, variants) { x } else { Js { op: .Get, text: "$$", fixed: true, kids: [x] } }, variant_word(c, m, g.cfg, ty, variants, tag)])
         }
         _ => fail Refused { text: "matches a type JavaScript output does not support" }
     }
 }
 
+priv const PRIMITIVES: [str; 5] = ["string", "number", "boolean", "bigint", "symbol"]
 /// What `typeof` says of a payload, `"array"` for a list, or nothing when values of the type differ.
-priv fn payload_kind(m: Member, sig: blood.Sig, at: u32, t: blood.TyId) -> str {
+priv fn payload_kind(w: Whole, m: Member, sig: blood.Sig, at: u32, t: blood.TyId) -> str {
     match sig.types.nodes[blood.Ordinal.index(t)] {
         .Bool => "boolean"
         .Int | .Float => "number"
@@ -694,7 +703,10 @@ priv fn payload_kind(m: Member, sig: blood.Sig, at: u32, t: blood.TyId) -> str {
         .Named { slot, .. } => {
             let .Some(row) = blood.sig_walk(m.env, at, slot, 0) else { return "" }
             let of = m.env.sig_view(row.to_u64())
-            match row_label(m, .Some(row)) ?? "" {
+            let name = row_label(m, .Some(row)) ?? ""
+            // A type can stand for a value of JavaScript's own.
+            if w.members.get_view_str(name) is .Some(own) && directive(own.docs, "ts: ") is .Some(said) && (PRIMITIVES.any { word => word == said }) { return said }
+            match name {
                 "std.Vec" => "array"
                 "js.Fn" => "function"
                 "js.Text" => "string"
@@ -702,13 +714,21 @@ priv fn payload_kind(m: Member, sig: blood.Sig, at: u32, t: blood.TyId) -> str {
                     // A single hidden `raw` stands for whatever JavaScript gave.
                     .Struct { fields, .. } => if fields.len() == 1 && fields[0].name == "raw" { "" } else { "object" }
                     .Enum { variants, .. } => if (variants.all { v => v.fields.len() == 0 }) { "string" } else { "" }
-                    .Refined { base, .. } => payload_kind(m, of, row, base)
+                    .Refined { base, .. } => payload_kind(w, m, of, row, base)
                     _ => ""
                 }
             }
         }
         _ => ""
     }
+}
+/// The fields of a payload that is a struct. With `sure`, those that are always there.
+priv fn payload_fields(w: Whole, m: Member, sig: blood.Sig, at: u32, t: blood.TyId, sure: bool) -> Vec<str> {
+    let .Named { slot, .. } = sig.types.nodes[blood.Ordinal.index(t)] else { return [] }
+    let .Some(row) = blood.sig_walk(m.env, at, slot, 0) else { return [] }
+    let of = m.env.sig_view(row.to_u64())
+    let .Struct { fields, .. } = of.node else { return [] }
+    [struct_field(w, row_label(m, .Some(row)) ?? "", f.name) for f in fields if !(sure && of.types.nodes[blood.Ordinal.index(f.ty)] is .Named { slot: s, .. } && (row_label(m, blood.sig_walk(m.env, row, s, 0)) ?? "") == "std.Option")]
 }
 /// Whether an untagged value is the variant numbered `tag`, which holds something: only its
 /// JavaScript type can tell.
@@ -717,18 +737,31 @@ priv fn payload_test(c: Low, m: Member, g: Body, ty: blood.TyId, move x: Js, var
     let row = blood.row_at(m.env, slot) ?? fail Refused { text: "names a type this build did not load" }
     let sig = m.env.sig_view(row.to_u64())
     let name = type_name(m, g.cfg, ty) ?? ""
-    let kinds = [if v.fields.len() == 1 { payload_kind(m, sig, row, v.fields[0].ty) } else { "none" } for v in variants]
+    let kinds = [if v.fields.len() == 1 { payload_kind(c.w, m, sig, row, v.fields[0].ty) } else { "none" } for v in variants]
     let kind = kinds[tag].clone()
     if kind.is_empty() { fail Refused { text: "matches `.${variants[tag].name}` of `$name`, which is untagged, and nothing in JavaScript tells what it holds" } }
-    for i in 0..kinds.len() { if i != tag && kinds[i] == kind { fail Refused { text: "matches `$name`, which is untagged, and `.${variants[i].name}` and `.${variants[tag].name}` are both ${if kind == "array" || kind == "object" { "an" } else { "a" }} $kind in JavaScript" } } }
+    // Structs are told apart by a field that only one of them has.
+    let others: Vec<str> = []
+    let some = false
+    for i in 0..kinds.len() {
+        if i == tag || kinds[i] != kind { continue }
+        some = true
+        others.append_move(payload_fields(c.w, m, sig, row, variants[i].fields[0].ty, false))
+    }
+    let own = [f.clone() for f in payload_fields(c.w, m, sig, row, variants[tag].fields[0].ty, true) if !others.contains(f)]
+    if some && own.len() == 0 { for i in 0..kinds.len() { if i != tag && kinds[i] == kind { fail Refused { text: "matches `$name`, which is untagged, and `.${variants[i].name}` and `.${variants[tag].name}` are both ${if kind == "array" || kind == "object" { "an" } else { "a" }} $kind in JavaScript" } } } }
     for i in 0..kinds.len() { if i != tag && kinds[i].is_empty() { fail Refused { text: "matches `.${variants[tag].name}` of `$name`, which is untagged, and nothing in JavaScript tells what `.${variants[i].name}` holds" } } }
     if kind == "array" { return js_rt("isList", [x]) }
     let told = js_named(.Bin, "===", [js_named(.Un, "typeof ", [x.clone()]), js_text(kind)])
     // A 64-bit integer past 2^53 is a `bigint`.
     if kind == "number" && !(sig.types.nodes[blood.Ordinal.index(variants[tag].fields[0].ty)] is .Float | .Int { bits: 8 | 16 | 32, .. }) { told = js_named(.Bin, "||", [told, js_named(.Bin, "===", [js_named(.Un, "typeof ", [x.clone()]), js_text("bigint")])]) }
-    if kind == "object" && kinds.contains("array") { told = js_named(.Bin, "&&", [told, js_not(js_rt("isList", [x.clone()]))]) }
-    // A variant without a value is a text of its own.
-    if kind == "string" { for v in variants { if v.fields.len() == 0 { told = js_named(.Bin, "&&", [told, js_named(.Bin, "!==", [x.clone(), variant_text(c, m, g.cfg, ty, v.name)])]) } } }
+    if kind == "object" {
+        for i in 0..kinds.len() { if variants[i].fields.len() == 0 && variant_word(c, m, g.cfg, ty, variants, i).is_lit("null") { told = js_named(.Bin, "&&", [told, js_named(.Bin, "!==", [x.clone(), js_lit("null")])]) } }
+        if kinds.contains("array") { told = js_named(.Bin, "&&", [told, js_not(js_rt("isList", [x.clone()]))]) }
+        if some { told = js_named(.Bin, "&&", [told, js_named(.Bin, "!==", [Js { op: .Get, text: own[0].clone(), fixed: true, kids: [x.clone()] }, js_lit("undefined")])]) }
+    }
+    // A variant without a value is a text of its own, unless it says what it is.
+    if kind == "string" { for i in 0..kinds.len() { if variants[i].fields.len() == 0 && variant_word(c, m, g.cfg, ty, variants, i).op is .Text { told = js_named(.Bin, "&&", [told, js_named(.Bin, "!==", [x.clone(), variant_word(c, m, g.cfg, ty, variants, i)])]) } } }
     told
 }
 

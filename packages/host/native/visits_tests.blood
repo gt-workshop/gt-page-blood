@@ -1,0 +1,225 @@
+namespace host.native
+
+/// What the listener needs of the computer, and threads for browsers.
+priv layer Machine = { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Threads.Live, std.tasks.PoolTasks }
+/// Little patience, for what has to time out.
+priv const HURRY: Patience = Patience { asking: 300000000, waiting: 200000000, serving: 300000000, telling: 1000000000 }
+
+priv fn connect(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } { std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)? }
+/// What the listener answers to these bytes, until it hangs up.
+priv fn ask(port: u16, text: str) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = connect(port)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, std.bytes.of_str(text))?
+    hear_all(fd)?
+}
+priv fn hear_all(fd: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let came = std.bytes.Bytes.new()
+    while std.sys.Net.recv_upto(fd, mut came, 65536)? > 0 {}
+    came.into_str_lossy()
+}
+priv fn asking_for(port: u16, path: str) -> str { "GET $path HTTP/1.1\r\nHost: 127.0.0.1:$port\r\n\r\n" }
+/// The status of an answer, or nothing when there was none.
+priv fn status(answer: str) -> str { if answer == "" { "" } else { answer.split(" ")[1].clone() } }
+/// The text of a page.
+priv fn text(answer: str) -> str { (answer.split_once("\r\n\r\n") ?? return "").after.clone() }
+
+test "a browser gets the page that a task has for its visit" {
+    provide { Machine, Listener.On(0, Patience {}), Visits } {
+        host.Visits.listen()?
+        let port = Listener.port()
+        scope {
+            let browser = fork { ask(port, asking_for(port, "/auth/callback?code=1"))? }
+            let visit = host.Visits.next(["/google/", "/auth/callback"])
+            assert visit.path == "/auth/callback" && visit.query == "code=1"
+            host.Visits.answer(visit.id, host.Page { headers: [("content-type", "text/plain")], body: "Done" })
+            assert browser.join()? == "HTTP/1.1 200 \r\nconnection: close\r\ncontent-type: text/plain\r\ncontent-length: 4\r\n\r\nDone"
+        }
+    }
+}
+
+test "each task gets the visits it waits for" {
+    provide { Machine, Listener.On(0, Patience {}) } {
+        Listener.open()?
+        let port = Listener.port()
+        scope {
+            let google = fork { Listener.next(["/google/"]) }
+            let chatgpt = fork { Listener.next(["/auth/callback"]) }
+            let first = fork { ask(port, asking_for(port, "/auth/callback")) ?? "" }
+            let second = fork { ask(port, asking_for(port, "/google/a/b")) ?? "" }
+            Listener.answer(chatgpt.join_ok().id, host.Page { body: "C" })
+            Listener.answer(google.join_ok().id, host.Page { body: "G" })
+            let pages = (first.join_ok(), second.join_ok())
+            assert text(pages.0) == "C" && text(pages.1) == "G"
+        }
+    }
+}
+
+test "hostile requests get no further" {
+    provide { Machine, Listener.On(0, Patience { waiting: 3000000000, ..HURRY }), Visits } {
+        host.Visits.listen()?
+        let port = Listener.port()
+        let own = "Host: 127.0.0.1:$port\r\n"
+        let attempts: Vec<(str, str)> = [
+            ("403", "GET / HTTP/1.1\r\n\r\n")
+            ("403", "GET / HTTP/1.1\r\nHost: localhost:$port\r\n\r\n")
+            ("403", "GET / HTTP/1.1\r\nHost: evil.example:$port\r\n\r\n")
+            ("403", "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            ("403", "GET / HTTP/1.1\r\n$own$own\r\n")
+            ("403", "GET //evil.example/ HTTP/1.1\r\n$own\r\n")
+            ("403", "GET http://127.0.0.1:$port/ HTTP/1.1\r\n$own\r\n")
+            ("403", "GET /\\evil.example HTTP/1.1\r\n$own\r\n")
+            ("403", "GET / HTTP/1.1\r\n${own}X-Forwarded-For: 10.0.0.1\r\n\r\n")
+            ("403", "GET / HTTP/1.1\r\n${own}Forwarded: for=10.0.0.1\r\n\r\n")
+            ("400", "GET / HTTP/1.1\r\n$own folded: yes\r\n\r\n")
+            ("400", "GET / HTTP/1.1\r\n${own}a\0b: c\r\n\r\n")
+            ("400", "\r\n\r\n")
+            ("404", "CONNECT evil.example:443 HTTP/1.1\r\n$own\r\n")
+            ("411", "POST / HTTP/1.1\r\n${own}Transfer-Encoding: chunked\r\n\r\n")
+            ("400", "POST / HTTP/1.1\r\n${own}Content-Length: 1\r\nContent-Length: 2\r\n\r\n")
+            ("413", "POST / HTTP/1.1\r\n${own}Content-Length: 1500001\r\n\r\n")
+            ("431", "GET /${std.text.repeat("a", 32768)}")
+        ]
+        for (expected, attempt) in attempts { assert status(ask(port, attempt)?) == expected }
+        // The next one to come through is the first that may.
+        scope {
+            let browser = fork { ask(port, asking_for(port, "/fine"))? }
+            let visit = host.Visits.next(["/"])
+            assert visit.path == "/fine"
+            host.Visits.answer(visit.id, host.Page {})
+            assert status(browser.join()?) == "200"
+        }
+    }
+}
+
+test "what doesn't go on is over after a while" {
+    provide { Machine, Listener.On(0, HURRY), Visits } {
+        host.Visits.listen()?
+        let port = Listener.port()
+        // No whole request, then one that nobody wants, then one that a task forgets.
+        assert ask(port, "")? == "" && ask(port, "GET / HTTP/1.1\r\nHost: 127.0.0.1:$port\r\n")? == ""
+        assert status(ask(port, asking_for(port, "/favicon.ico"))?) == "404"
+        scope {
+            let browser = fork { ask(port, asking_for(port, "/forgotten"))? }
+            let visit = host.Visits.next(["/forgotten"])
+            assert status(browser.join()?) == "504"
+            // It's too late now, and nobody minds.
+            host.Visits.answer(visit.id, host.Page {})
+            host.Visits.answer(12345, host.Page {})
+        }
+    }
+}
+
+test "a request can come in pieces" {
+    provide { Machine, Listener.On(0, Patience {}) } {
+        Listener.open()?
+        let port = Listener.port()
+        let fd = connect(port)?
+        defer std.sys.Net.close_quiet(move fd)
+        for piece in ["P", "OST /a HTT", "P/1.1\r\nHost: 127.0.0.1:$port\r", "\nContent-Length: 5\r\n\r", "\n", "He", "llo"] {
+            std.sys.Net.send(fd, std.bytes.of_str(piece))?
+            // Once somebody else has an answer, the piece is read.
+            assert status(ask(port, "GET / HTTP/1.1\r\n\r\n")?) == "403"
+        }
+        let visit = Listener.next(["/a"])
+        assert visit.method == .Post && visit.body == "Hello"
+        Listener.answer(visit.id, host.Page { body: "Hi" })
+        assert text(hear_all(fd)?) == "Hi"
+    }
+}
+
+test "silent connections keep nobody else waiting" {
+    provide { Machine, Listener.On(0, Patience {}) } {
+        Listener.open()?
+        let port = Listener.port()
+        // More than it has room for.
+        let silent: Vec<i32> = []
+        for _ in 0..40 { silent.push(std.os.into_raw(connect(port)?)) }
+        scope {
+            let app = fork { for _ in 0..30 { answer_with_query() } }
+            let pages = std.tasks.par_map([i for i in 0..30], { i => ask(port, asking_for(port, "/?$i")) ?? "" })
+            for i in 0..30 { assert text(pages[i]) == "$i" }
+            app.join_ok()
+        }
+        for raw in silent { std.sys.Net.close_quiet(std.os.from_raw(raw)) }
+    }
+}
+priv fn answer_with_query() needs { Listener } {
+    let visit = Listener.next(["/"])
+    Listener.answer(visit.id, host.Page { body: visit.query })
+}
+
+test "a page arrives whole, even when the port closes" {
+    provide { Machine, Listener.On(0, Patience {}) } {
+        Listener.open()?
+        let port = Listener.port()
+        let fd = connect(port)?
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.send(fd, std.bytes.of_str(asking_for(port, "/big")))?
+        let visit = Listener.next(["/big"])
+        Listener.answer(visit.id, host.Page { data: std.bytes.of_str(std.text.repeat("a", 3000000)) })
+        Listener.close()
+        assert Listener.port() == 0
+        assert text(hear_all(fd)?).len() == 3000000
+    }
+}
+
+/// The descriptor and the port of another program's listener.
+priv fn other_listener() -> (i32, u16) needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    errdefer std.sys.Net.close_quiet(move fd)
+    let port = std.sys.Net.local_port(fd)?
+    (std.os.into_raw(move fd), port)
+}
+test "the port can be closed and opened again" {
+    provide { Machine } {
+        let (other, port) = other_listener()?
+        provide { Listener.On(port, HURRY), Visits } {
+            // Another program has it.
+            let refused = try host.Visits.listen()
+            std.sys.Net.close_quiet(std.os.from_raw(other))
+            assert refused is .Err(host.Occupied { .. })
+            for _ in 0..3 {
+                host.Visits.listen()?
+                host.Visits.listen()?
+                assert Listener.port() == port
+                assert status(ask(port, asking_for(port, "/"))?) == "404"
+                host.Visits.close()
+                host.Visits.close()
+                assert (try ask(port, asking_for(port, "/"))) is .Err(_)
+            }
+        }
+    }
+}
+
+test "waiting ends with the port and with the task" {
+    provide { Machine, Listener.On(0, Patience {}) } {
+        assert Listener.next(["/"]).path == ""
+        Listener.open()?
+        scope {
+            let waiting = fork { Listener.next(["/"]).path }
+            let stopped = try { with_timeout(std.time.millis(20)) { Listener.next(["/other"]).path } }
+            assert stopped is .Err(_) || stopped is .Ok("")
+            Listener.close()
+            assert waiting.join_ok() == ""
+        }
+    }
+}
+
+test "only the sign-in tab can bring the editor forward" {
+    provide { Machine, Listener.On(0, Patience {}), Visits } {
+        host.Visits.listen()?
+        let port = Listener.port()
+        let shown: u32 = 0
+        let cases: Vec<(str, str)> = [("", "403"), ("Sec-Fetch-Site: cross-site\r\n", "403"), ("Sec-Fetch-Site: same-site\r\n", "403"), ("Sec-Fetch-Site: same-origin\r\n", "204")]
+        for (header, expected) in cases {
+            assert shown == 0
+            scope {
+                let tab = fork { ask(port, "POST $RETURN_PATH HTTP/1.1\r\nHost: 127.0.0.1:$port\r\n$header\r\n")? }
+                answer_return(host.Visits.next([RETURN_PATH])) { shown += 1 }
+                assert status(tab.join()?) == expected
+            }
+        }
+        assert shown == 1
+    }
+}

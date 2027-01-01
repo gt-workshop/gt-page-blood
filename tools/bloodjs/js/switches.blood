@@ -1,0 +1,138 @@
+/// Turns tests of one value against whole numbers, one after the other, into a `switch`. An engine jumps to the right
+/// place of one at once, however many there are.
+namespace blood.js
+
+/// How many numbers make a `switch`.
+priv const MANY_TESTS: u64 = 4
+
+/// The value that a row of tests asks for, and what each answer does.
+priv struct Row { value: Option<Js> = .None, arms: Vec<Js> = [], tests: u64 = 0 }
+
+/// The last step before printing, since no other step knows what a `switch` is.
+pub fn form_switches(mut n: Js) {
+    if n.op is .Seq {
+        let steps: Vec<Js> = []
+        let i: u64 = 0
+        while i < n.kids.len() {
+            let row = Row {}
+            let to = take_row(n.kids, i, false, mut row)
+            if row.tests >= MANY_TESTS && row.value is .Some(value) {
+                let kids: Vec<Js> = [value]
+                kids.append_move(std.mem.take(mut row.arms))
+                steps.push(Js { op: .Switch, kids, at: n.kids[i].at })
+                i = to
+            } else {
+                steps.push(n.kids[i].clone())
+                i += 1
+            }
+        }
+        n.kids = steps
+    } else if n.op is .If {
+        let alone = js_node(.Seq, [n.clone()])
+        form_row(mut alone)
+        if alone.kids[0].op is .Switch { n = alone.kids[0].clone() }
+    }
+    for k in mut n.kids { form_switches(mut k) }
+}
+/// The same for the one `if` in `n`.
+priv fn form_row(mut n: Js) {
+    let row = Row {}
+    let _ = take_row(n.kids, 0, false, mut row)
+    if row.tests < MANY_TESTS { return }
+    let .Some(value) = row.value.clone() else { return }
+    let kids: Vec<Js> = [value]
+    kids.append_move(std.mem.take(mut row.arms))
+    n.kids = [Js { op: .Switch, kids, at: n.kids[0].at }]
+}
+
+/// Adds the tests that start at `steps[from]` to the row, and answers where the next step is that isn't part of it.
+/// A step after an `if` only belongs to the other answers when the body of that `if` never gets there.
+/// `nested` steps are the last ones of an `else`.
+priv fn take_row(steps: Vec<Js>, from: u64, nested: bool, mut row: Row) -> u64 {
+    let i = from
+    while i < steps.len() {
+        let step = steps[i]
+        if !(step.op is .If) { return i }
+        let before = row.value.clone()
+        let numbers: Vec<Js> = []
+        if !asks(step.kids[0], "===", mut row, mut numbers) {
+            row.value = before
+            return if nested || row.tests > 0 { take_last(steps, i, mut row) } else { i }
+        }
+        row.tests += numbers.len()
+        row.arms.push(arm_of(step.kids[1].clone(), numbers))
+        i += 1
+        if step_count(step.kids[2]) > 0 { take_others(step.kids[2], mut row); return i }
+        if !step.kids[1].jumps() { return i }
+    }
+    i
+}
+/// `if (x !== 3) A; B`, where `A` never gets to `B`: that is for 3, and `A` for every other number.
+priv fn take_last(steps: Vec<Js>, at: u64, mut row: Row) -> u64 {
+    let step = steps[at]
+    let before = row.value.clone()
+    let numbers: Vec<Js> = []
+    let has_else = step_count(step.kids[2]) > 0
+    let is_last = if has_else { at + 1 == steps.len() } else { step.kids[1].jumps() }
+    if !asks(step.kids[0], "!==", mut row, mut numbers) || !is_last {
+        row.value = before
+        return at
+    }
+    row.tests += numbers.len()
+    let then = if has_else { step.kids[2].clone() } else { js_node(.Seq, [steps[i].clone() for i in at + 1..steps.len()]) }
+    row.arms.push(arm_of(then, numbers))
+    row.arms.push(arm_of(step.kids[1].clone(), []))
+    steps.len()
+}
+priv fn arm_of(move body: Js, move numbers: Vec<Js>) -> Js {
+    let kids: Vec<Js> = [body]
+    kids.append_move(move numbers)
+    js_node(.Arm, kids)
+}
+/// What an `else` holds: more tests of the same value first, and the rest of it for every other number.
+priv fn take_others(others: Js, mut row: Row) {
+    let steps: Vec<Js> = if others.op is .Seq { others.kids.clone() } else { [others.clone()] }
+    let count = row.arms.len()
+    let tests = row.tests
+    let to = take_row(steps, 0, true, mut row)
+    // An answer that goes on to the steps after it can't be one of several that don't.
+    if to < steps.len() && row.arms.len() > count {
+        let last = row.arms[row.arms.len() - 1]
+        if last.kids.len() == 1 || !last.kids[0].jumps() {
+            row.arms.truncate(count)
+            row.tests = tests
+            to = 0
+        }
+    }
+    if to < steps.len() { row.arms.push(js_node(.Arm, [js_node(.Seq, [steps[i].clone() for i in to..steps.len()])])) }
+}
+
+/// Whether a condition only compares the value the row is about with whole numbers, which go into `numbers`: that it is
+/// one of them, or with `!==`, that it is none.
+priv fn asks(condition: Js, how: str, mut row: Row, mut numbers: Vec<Js>) -> bool {
+    if !(condition.op is .Bin) { return false }
+    let joint = if how == "===" { "||" } else { "&&" }
+    if condition.text == joint {
+        return asks(condition.kids[0], how, mut row, mut numbers) && asks(condition.kids[1], how, mut row, mut numbers)
+    }
+    let value = condition.kids[0]
+    if condition.text != how || !is_whole(condition.kids[1]) || !stays_same(value) { return false }
+    if row.value is .Some(asked) && asked != value { return false }
+    row.value = .Some(value.clone())
+    numbers.push(condition.kids[1].clone())
+    true
+}
+priv fn is_whole(n: Js) -> bool {
+    if !(n.op is .Lit) || n.text.is_empty() { return false }
+    for i in 0..n.text.len() { if n.text.byte(i) < '0' || n.text.byte(i) > '9' { return false } }
+    true
+}
+/// Whether asking for the value again gives the same, as for a variable, a field of one or an item.
+priv fn stays_same(n: Js) -> bool {
+    match n.op {
+        .Var => true
+        .Get => stays_same(n.kids[0])
+        .At => n.text.is_empty() && stays_same(n.kids[0]) && (stays_same(n.kids[1]) || is_whole(n.kids[1]))
+        _ => false
+    }
+}

@@ -27,7 +27,11 @@ const whole = (answer) =>
  */
 export async function both(source, uses) {
   const dir = workspace(source, uses, main);
-  const options = { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 28 };
+  const options = {
+    ...{ cwd: dir, encoding: 'utf8', maxBuffer: 1 << 28 },
+    // Neither takes a second, unless it is stuck.
+    timeout: 40_000,
+  };
   const native = promisify(execFile)(
     'blood',
     ['build', 'native.main', '-o', 'program'],

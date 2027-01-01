@@ -1,0 +1,158 @@
+/// Reading what Google gives, from the original's examples.
+namespace google
+
+/// Where blocks are: `1-5`, with `t` in a table, `p` when they are protected and `u` when they are uncertain as well.
+priv fn places(tab: Tab) -> str {
+    let out = [place_told(at) for at in tab.paragraphs]
+    std.text.join(out, " ")
+}
+priv fn place_told(at: Paragraph) -> str {
+    "${at.start}-${at.end}${if at.in_table { "t" } else { "" }}${if at.is_protected { "p" } else { "" }}${if at.is_uncertain { "u" } else { "" }}"
+}
+
+test "each tab counts its own UTF-16 units and keeps its styles" {
+    let p = doc.Pool.new()
+    let title = line_with(1, "A🪶", ",'paragraphStyle':{'namedStyleType':'TITLE'}")
+    let heading = line_with(5, "Story", ",'paragraphStyle':{'namedStyleType':'HEADING_4'}")
+    let main = tab_source("main", "{'sectionBreak':{},'endIndex':1},$title,$heading,${line(11, "")}", "")
+    let child = tab_source("child", line(1, "Draft"), "")
+    let tabs = "${main[0..main.len() - 1]},'childTabs':[$child]},${tab_source("last", line(1, "End"), "")}"
+    let d = read_document(mut p, book("'title':'Notebook','revisionId':'r1','tabs':[$tabs]"))?
+    assert d.id == "book" && d.title == "Notebook" && d.revision == .Some("r1")
+    assert [(t.id.clone(), t.depth, t.title.clone()) for t in d.tabs] == [("main", 0, "MAIN"), ("child", 1, "CHILD"), ("last", 0, "LAST")]
+    assert places(d.tabs[0]) == "1-5 5-11 11-12" && places(d.tabs[1]) == "1-7"
+    assert told(p, d.tabs[0].content) == "title(A🪶) h:4(Story) p()"
+}
+
+test "sizes are kept when they are points that text can have" {
+    let p = doc.Pool.new()
+    let cases = [
+        ("'fontSize':{'magnitude':13.5,'unit':'PT'}", "p(size:13.5(x))")
+        ("'fontSize':{'magnitude':'14','unit':'PT'}", "p(x)")
+        ("'fontSize':{'magnitude':800,'unit':'PT'}", "p(x)")
+        ("'fontSize':{'magnitude':20,'unit':'PX'}", "p(x)")
+        ("", "p(x)")
+    ]
+    for (style, shown) in cases {
+        let run = "{'startIndex':1,'endIndex':3,'paragraph':{'elements':[{'textRun':{'content':'x\\n','textStyle':{$style}}}]}}"
+        assert told(p, read_one(mut p, run, "")?.content) == shown
+    }
+}
+
+test "suggestions and comments that overlap split text between characters" {
+    let p = doc.Pool.new()
+    let one = "{'startIndex':1,'endIndex':5,'textRun':{'content':'A🦊B','suggestedInsertionIds':['i','nested'],'textStyle':{'bold':true,'link':{'url':'https://example.org'}}}}"
+    let two = "{'startIndex':5,'endIndex':9,'textRun':{'content':'CDE\\n','suggestedDeletionIds':['delete'],'textStyle':{'italic':true,'underline':true,'strikethrough':true,'link':{'url':'javascript:foo'}}}}"
+    let blocks = "{'startIndex':1,'endIndex':9,'paragraph':{'elements':[$one,$two]}},${line(9, "Next")}"
+    let a = "'a':{'ranges':[{'startIndex':2,'endIndex':6}]}"
+    let b = "'b':{'ranges':[{'startIndex':4,'endIndex':7,'tabId':'main'}]}"
+    let other = "'elsewhere':{'ranges':[{'startIndex':1,'endIndex':11,'segmentId':'header'},{'startIndex':1,'endIndex':11,'tabId':'other'}]}"
+    let threads = "'comments':[{'anchorId':'a','commentId':'thread1'},{'anchorId':'a','commentId':'thread2'}]"
+    let d = read_document(mut p, book("$threads,'tabs':[${tab_source("main", blocks, ",'commentAnchors':{$a,$b,$other}")}]"))?
+    let tab = d.tabs[0]
+    let n = p.child(tab.content, 0)
+    assert [p.text(p.child(n, i)).to_owned() for i in 0..p.count(n)] == ["A", "🦊", "B", "C", "D", "E"]
+    let added = "link:https://example.org(strong(insert:i(insert:nested("
+    let gone = "em(underline(strike(delete:delete("
+    let runs: Vec<str> = [
+        "${added}A))))"
+        "${added}comment:thread1(comment:thread2(🦊))))))"
+        "${added}comment:thread1(comment:thread2(comment:b(B)))))))"
+        "${gone}comment:thread1(comment:thread2(comment:b(C)))))))"
+        "${gone}comment:b(D)))))"
+        "${gone}E))))"
+    ]
+    assert told(p, tab.content) == "p(${std.text.join(runs, "")}) p(Next)"
+    assert places(tab) == "1-9p 9-14"
+}
+
+priv fn item(start: u64, text: str, level: u64) -> str { line_with(start, text, ",'bullet':{'nestingLevel':$level,'listId':'steps'}") }
+test "items of a list are inside each other and still count one by one" {
+    let p = doc.Pool.new()
+    let lines: Vec<str> = [item(1, "One", 0), item(5, "Sub", 1), item(9, "Two", 0), line(13, "End"), item(17, "Three", 0)]
+    let lists = ",'lists':{'steps':{'listProperties':{'nestingLevels':[{'glyphType':'DECIMAL','startNumber':4},{'glyphSymbol':'•'}]}}}"
+    let tab = read_one(mut p, std.text.join(lines, ","), lists)?
+    assert told(p, tab.content) == "ol:4(li(p(One) ul(li(p(Sub)))) li(p(Two))) p(End) ol:6(li(p(Three)))"
+    assert places(tab) == "1-5 5-9 9-13 13-17 17-23"
+}
+
+priv fn table_of(cells: str) -> str { "{'table':{'tableRows':[{'tableCells':[$cells]}]}}" }
+test "cells keep their places, their spans and the tables in them" {
+    let p = doc.Pool.new()
+    let wide = "{'content':[${line(4, "X")}],'tableCellStyle':{'columnSpan':2,'rowSpan':2}}"
+    let nested = "{'content':[${table_of("{'content':[${line(11, "Y")}]}")}]}"
+    let tab = read_one(mut p, "${table_of("$wide,$nested")},${line(20, "outside")}", "")?
+    assert told(p, tab.content) == "table(row(cell:2,2(p(X)) cell:1,1(table(row(cell:1,1(p(Y))))))) p(outside)"
+    assert places(tab) == "4-6t 11-13t 20-28"
+}
+
+priv fn image_from(url: str) -> str {
+    "{'inlineObjectProperties':{'embeddedObject':{'description':'A map','imageProperties':{'contentUri':'$url'},'size':{'width':{'magnitude':72,'unit':'PT'}}}}}"
+}
+test "only images from Google are shown, and a label stands for everything else" {
+    let p = doc.Pool.new()
+    let elements: Vec<str> = [
+        "{'inlineObjectElement':{'inlineObjectId':'map'}}"
+        "{'inlineObjectElement':{'inlineObjectId':'bad'}}"
+        "{'person':{'personId':'p','personProperties':{'name':'Ada'}}}"
+        "{'dropdown':{'dropdownProperties':{'displayValue':'In progress'}}}"
+        "{'textRun':{'content':'\\n'}}"
+    ]
+    let src = "https://lh3.googleusercontent.com/document-image"
+    let objects = ",'inlineObjects':{'map':${image_from(src)},'bad':${image_from("https://googleusercontent.com.example.org/unsafe")}}"
+    let tab = read_one(mut p, "{'startIndex':1,'endIndex':6,'paragraph':{'elements':[${std.text.join(elements, ",")}]}}", objects)?
+    assert told(p, tab.content) == "p({image:$src}{object:A map}{object:Ada}{object:In progress})"
+    assert p.kind(p.child(p.child(tab.content, 0), 0)) is .GoogleImage { width: .Some(w), .. } && w == 96.0
+    assert !p.to_json(tab.content).write().contains("unsafe")
+    assert tab.paragraphs[0].is_protected
+}
+
+test "nothing can be changed where places are wrong, and in what only Google can make" {
+    let p = doc.Pool.new()
+    let long = line(1, "Hi").replace("'endIndex':4,'paragraph'", "'endIndex':7,'paragraph'")
+    let contents = "{'tableOfContents':{'content':[${line(11, "Title")}]}}"
+    let tab = read_one(mut p, "$long,$contents,${line(19, "a\u{B}b\u{E907}")},${line(25, "Safe")}", "")?
+    assert [at.is_protected for at in tab.paragraphs] == [true, true, true, false]
+    assert told(p, p.child(tab.content, 2)) == "a{br}b{object:Embedded object}"
+    let old = read_document(mut p, book("'body':{'content':[${line(1, "Legacy")}]}"))?
+    assert old.tabs.len() == 1 && old.tabs[0].id == "" && old.revision is .None
+}
+
+test "what isn't a whole document is refused" {
+    let p = doc.Pool.new()
+    let twice = "[${tab_source("x", "", "")},${tab_source("x", "", "")}]"
+    for text in ["null", "{}", "{'documentId':'book'}", "{'documentId':'book','tabs':$twice}", "{'documentId':'book','body':{'content':['bad']}}"] {
+        assert (try read_document(mut p, json.parse(quoted(text))?)) is .Err(.InvalidDocument)
+    }
+}
+
+test "merged cells, previews and places that overlap can only be read" {
+    let p = doc.Pool.new()
+    let merged = "{'table':{'tableRows':[{'tableCells':[{'tableCellStyle':{'rowSpan':2},'content':[${line(4, "Cell")}]}]},{'tableCells':[]}]}}"
+    let tabs = "'tabs':[${tab_source("main", "$merged,${line(13, "End")}", "")}]"
+    let preview = read_document(mut p, book("'revisionId':'preview-only','suggestionsViewMode':'PREVIEW_WITHOUT_SUGGESTIONS',$tabs"))?
+    assert preview.revision is .None && told(p, preview.tabs[0].content) == "table(row(cell:1,2(p(Cell))) row()) p(End)"
+    assert read_document(mut p, book("'revisionId':'r','suggestionsViewMode':'SUGGESTIONS_INLINE',$tabs"))?.revision == .Some("r")
+    assert places(read_one(mut p, "${line(1, "First")},${line(2, "Second")}", "")?) == "1-7pu 2-9pu"
+}
+
+priv fn note_at(id: str, n: u64) -> str { "{'footnoteReference':{'footnoteId':'$id','footnoteNumber':'$n'}}" }
+priv fn section_of(id: str, text: str) -> str { "'$id':{'content':[${line(0, text)}]}" }
+test "headers and notes stay outside of what can be edited, in the order of their numbers" {
+    let p = doc.Pool.new()
+    let body = "{'startIndex':1,'endIndex':4,'paragraph':{'elements':[${note_at("b", 1)},${note_at("a", 2)},{'textRun':{'content':'\\n'}}]}}"
+    let more = ",'headers':{${section_of("h", "Report")}},'footers':{${section_of("f", "Draft")}},'footnotes':{${section_of("a", "Later")},${section_of("b", "Earlier")}}"
+    let tab = read_one(mut p, "$body,${line(4, "Edit this")}", more)?
+    assert tab.paragraphs.len() == 2 && tab.paragraphs[1].start == 4
+    assert ["${d.label}: ${d.text}" for d in tab.details] == ["Header: Report", "Footnote 1: Earlier", "Footnote 2: Later", "Footer: Draft"]
+}
+
+test "a comment that is done isn't shown, but its text stays protected" {
+    let p = doc.Pool.new()
+    let closed = "{'anchorId':'a','commentId':'doco.closed','status':'RESOLVED'}"
+    let tab = tab_source("main", line(1, "hello"), ",'commentAnchors':{'a':{'ranges':[{'startIndex':1,'endIndex':6}]}}")
+    let one = read_document(mut p, book("'comments':[$closed],'tabs':[$tab]"))?
+    assert told(p, one.tabs[0].content) == "p(hello)" && one.tabs[0].paragraphs[0].is_protected
+    let two = read_document(mut p, book("'comments':[$closed,{'anchorId':'a','commentId':'doco.open','status':'OPEN'}],'tabs':[$tab]"))?
+    assert told(p, two.tabs[0].content) == "p(comment:doco.open(hello))"
+}
