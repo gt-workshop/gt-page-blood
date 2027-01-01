@@ -25,6 +25,7 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `library.files`                                | Documents from the files that people have, and as files                                    |
 | `github`, `google`, `chatgpt`, `pangram`       | What each connection does, without its screens                                             |
 | `grading`                                      | Grades the document in the editor with `grader`, and keeps the marks in place              |
+| `rules`, `rules.web`                           | Runs people's own writing checks, and does that in a worker of a page                      |
 | `grader.*`                                     | gt-grader                                                                                  |
 | `view`                                         | A screen as a tree of typed elements                                                       |
 | `view.dom`, `view.native`                      | Run a program with such screens in a page, and in a window                                 |
