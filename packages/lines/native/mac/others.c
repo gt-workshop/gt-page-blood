@@ -77,14 +77,26 @@ static CTFontRef sign_for(CTFontRef emoji, CFStringRef text, double size) {
   return font;
 }
 
-// What the system shows a character with in the style of a face. `kind` is that of `lines_other`.
-static CTFontRef substitute_for(const Face *face, uint32_t c, uint32_t kind) {
+// The fonts that the CSS of our pages names after ours, and Times at the end: plain, bold, slanted, and both. On a Mac,
+// `sans-serif` is Helvetica and `monospace` is Courier. Every weight above 500 is bold.
+static CTFontRef named(const Face *face, uint32_t which) {
+  static const CFStringRef names[][4] = {
+    { CFSTR("Times-Roman"), CFSTR("Times-Bold"), CFSTR("Times-Italic"), CFSTR("Times-BoldItalic") },
+    { CFSTR("ArialMT"), CFSTR("Arial-BoldMT"), CFSTR("Arial-ItalicMT"), CFSTR("Arial-BoldItalicMT") },
+    { CFSTR("Helvetica"), CFSTR("Helvetica-Bold"), CFSTR("Helvetica-Oblique"), CFSTR("Helvetica-BoldOblique") },
+    { CFSTR("Courier"), CFSTR("Courier-Bold"), CFSTR("Courier-Oblique"), CFSTR("Courier-BoldOblique") },
+  };
+  if (which >= sizeof names / sizeof *names) return NULL;
+  return CTFontCreateWithName(names[which][(face->weight > 500 ? 1 : 0) + (face->is_italic ? 2 : 0)], face->size, NULL);
+}
+
+// What the system shows a character with in the style of a face.
+static CTFontRef substitute_for(const Face *face, uint32_t c, bool is_emoji) {
   // Chrome asks for a whole number of pixels here.
   double size = (double)(int)(face->size + 0.5);
   CFStringRef text = text_of(c);
   if (!text) return NULL;
-  bool is_emoji = kind == 2;
-  CTFontRef font = kind == 4 ? CTFontCreateWithName(CFSTR("Times"), size, NULL) : CTFontCreateForString(face->font, text, CFRangeMake(0, CFStringGetLength(text)));
+  CTFontRef font = CTFontCreateForString(face->font, text, CFRangeMake(0, CFStringGetLength(text)));
   if (font && is_called(font, kCTFontPostScriptNameKey, CFSTR("LastResort"))) { CFRelease(font); font = NULL; }
   if (font && is_emoji && (is_called(font, kCTFontFamilyNameKey, CFSTR("Apple Color Emoji")) || is_called(font, kCTFontFamilyNameKey, CFSTR(".Apple Color Emoji UI")))) {
     CTFontRef sign = sign_for(font, text, size);
@@ -137,19 +149,21 @@ static Face *keep(Face *face, CTFontRef font) {
 }
 
 // The font that shows a character which the face doesn't have, or 0 when nothing on this Mac has it. `kind` is 1 for a
-// Chinese character, 2 for an emoji that is shown as text, 3 for one in color, and 4 for Times, the standard font of every page.
+// Chinese character, 2 for an emoji that is shown as text and 3 for one in color. From 4 on it is a font that the page names,
+// whatever the character: Times, Arial, `sans-serif` and `monospace`.
 uint64_t lines_other(uint64_t handle, uint32_t c, uint32_t kind) {
   Face *face = (Face *)(uintptr_t)handle;
   if (!face) return 0;
-  // One font is used for all Chinese characters that it has.
+  // The font of the first Chinese character is used for all others that it has.
   if (kind == 1 && face->ideographs && font_has(face->ideographs->font, c)) return (uint64_t)(uintptr_t)face->ideographs;
-  CTFontRef found = kind == 3 ? CTFontCreateWithName(CFSTR("Apple Color Emoji"), face->size, NULL) : substitute_for(face, c, kind);
+  CTFontRef found = kind == 3 ? CTFontCreateWithName(CFSTR("Apple Color Emoji"), face->size, NULL)
+    : kind >= 4 ? named(face, kind - 4) : substitute_for(face, c, kind == 2);
   if (!found) return 0;
   CTFontRef sized = whole_font(found, face->size);
   Face *other = keep(face, sized);
   CFRelease(sized);
   CFRelease(found);
-  if (kind == 1) face->ideographs = other;
+  if (kind == 1 && !face->ideographs) face->ideographs = other;
   return (uint64_t)(uintptr_t)other;
 }
 

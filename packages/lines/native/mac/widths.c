@@ -21,6 +21,13 @@ static int32_t change_of(const Face *face, double own, double whole) {
   return (int32_t)lround((whole - own) * face->zoom * 65536.0);
 }
 
+// CoreText draws what nobody sees, such as a joiner, as a space that takes no room.
+static void leave_out_unseen(const Face *face, const CGGlyph *glyphs, CGSize *own, const CGSize *whole, CFIndex n) {
+  for (CFIndex k = 0; k < n; k++) {
+    if (whole[k].width == 0 && own[k].width != 0 && glyphs[k] == glyph_of(face->font, ' ')) own[k].width = 0;
+  }
+}
+
 // CoreText counts from one glyph to the next, and so it has the way from a letter to its accent and back as steps. Chrome
 // only has the one from letter to letter. Changes `whole` into that.
 static void leave_out_accents(CTRunRef run, const CGSize *own, CGSize *whole, CFIndex n) {
@@ -62,6 +69,7 @@ static void add_run(const Face *face, CTRunRef run, const Units *units, int32_t 
   CTRunGetAdvances(run, CFRangeMake(0, n), whole);
   CTRunGetStringIndices(run, CFRangeMake(0, n), at);
   CTFontGetAdvancesForGlyphs(face->font, kCTFontOrientationHorizontal, glyphs, own, n);
+  leave_out_unseen(face, glyphs, own, whole, n);
   leave_out_accents(run, own, whole, n);
   bool is_leftward = CTRunGetStatus(run) & kCTRunStatusRightToLeft;
   // Glyphs can change places within a syllable, and then all of them belong to where it starts.

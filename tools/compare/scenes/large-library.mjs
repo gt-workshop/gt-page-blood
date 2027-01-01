@@ -147,6 +147,24 @@ export const scenes = [
     },
   },
   {
+    name: 'a drag comes back and is given up at once',
+    stored,
+    async play({ scroll, drag, press, wait, capture }) {
+      await show(scroll, 124);
+      await drag(note(121), note(124), {
+        over: [note(128)],
+        drop: false,
+        time: 0,
+      });
+      await press('Escape', { time: 0 });
+      await capture('some rows are still on their way');
+      await wait(40);
+      await capture('after 40 ms');
+      await wait(160);
+      await capture('at the end');
+    },
+  },
+  {
     name: 'a document is dragged between folders',
     stored,
     async play({ scroll, drag, drop, capture }) {
