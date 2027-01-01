@@ -24,7 +24,7 @@ const CSS = `
   .all { user-select: all }
   .row { display: flex; gap: 12px; padding: 0 }
   .column { display: flex; flex-direction: column }
-  .letter { display: inline-block; border: 1px solid #888; padding: 3px }
+  .letter { display: inline-block; border: 1px solid #888; padding: 3px; white-space: nowrap }
   .contents { display: contents }
   .roomy { padding: 20px }
   .gone { display: none }
@@ -37,6 +37,7 @@ const CSS = `
   .block { display: block }
   .some { user-select: text }
   img { width: 10px; height: 10px }
+  select { appearance: base-select }
 `;
 /** Something with a name, by which the mouse finds it. */
 const block = (depth, tag, name, text, more = {}) =>

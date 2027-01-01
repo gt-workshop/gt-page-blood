@@ -362,8 +362,13 @@ async function look() {
       .sort(),
     places,
     fields,
-    // What is selected on the page. A field says that by itself, and only a copy has what the controls say in between.
-    selected: isField(focused) ? '' : saysAll() ? String(getSelection()) : null,
+    // What is selected on the page. A field says that by itself, and for the page that is a place without a length. Only a
+    // copy has what the controls say in between.
+    selected: getSelection().isCollapsed
+      ? ''
+      : saysAll()
+        ? String(getSelection())
+        : null,
     copied: window.copied ?? null,
     scrolled,
     log: news,
