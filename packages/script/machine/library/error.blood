@@ -33,7 +33,7 @@ fn Machine.construct_error(mut m: Machine, kind: ErrorKind, args: Args) -> Value
         m.append_closing(list, m.argument(args, 0))?
         m.add(o, ERRORS, .Object(list), HIDDEN)
     }
-    m.add_stack(o)
+    m.add_stack(o, true)
     .Object(o)
 }
 fn Machine.do_error(mut m: Machine, does: ErrorFunction, args: Args) -> Value needs { World } fails { Thrown } {
@@ -47,23 +47,38 @@ fn Machine.do_error(mut m: Machine, does: ErrorFunction, args: Args) -> Value ne
     .Text(m.together(first, second)?)
 }
 
-/// Writes down where the program is, as the property `stack` of an error.
-fn Machine.add_stack(mut m: Machine, o: Handle) -> () {
+/// Writes down where the program is, as the property `stack` of an error. The constructor of an error leaves itself out.
+fn Machine.add_stack(mut m: Machine, o: Handle, is_made: bool) -> () {
     let text = ""
     let pc = m.pc
+    // Whether the text names the function of the library already that the next call waits for.
+    let is_named = is_made
     for i in 0..m.depth {
         let depth = m.depth - i
         let (code, base) = (m.frames[depth].code, m.frames[depth].base)
+        let is_library = code < m.first_code.to_u64()
+        if !is_library && !is_named && m.asked_library(pc - 1, base) is .Some(name) { text.push("    at $name (native)\n") }
+        is_named = is_library
         text.push("    at ${m.shown_name(m.stack[base])}")
-        if code >= m.first_code.to_u64() {
+        if is_library { text.push(" (native)\n") } else {
             let source = m.codes[code].source.to_u64()
-            let (line, column) = m.line_of(source, m.codes[code].place_of(pc - 1))
+            let at = sign_after(m.sources[source].text, m.codes[code].place_of(pc - 1))
+            let (line, column) = m.line_of(source, at)
             text.push(" (${m.sources[source].name}:$line:$column)\n")
-        } else { text.push(" (native)\n") }
+        }
         pc = m.frames[depth - 1].pc
     }
     let stack = m.text_of(text)
     m.add(o, STACK, .Text(stack), HIDDEN)
+}
+/// The name of the library's function that a step of the call at `base` runs.
+priv fn Machine.asked_library(mut m: Machine, step: u64, base: u64) -> Option<str> {
+    let i = m.steps[step]
+    if i.op == .Join { return .Some("concat") }
+    if !(i.op is .Call | .CallMethod | .CallList | .New | .NewList) { return .None }
+    let .Object(o) = m.stack[base + i.d.to_u64()] else { return .None }
+    if m.kind_of(o) != .Function || m.functions[m.objects[o.id.to_u64()].at.to_u64()].code != NOWHERE { return .None }
+    .Some(m.shown_name(.Object(o)))
 }
 /// The name of a function for a list of calls.
 priv fn Machine.shown_name(mut m: Machine, f: Value) -> str {
@@ -74,12 +89,31 @@ priv fn Machine.shown_name(mut m: Machine, f: Value) -> str {
     }
     if m.length(name) == 0 { "<anonymous>" } else { m.str_of(name) }
 }
+/// The place of the first sign of a program from `from` on, behind blanks and comments. `a?.(b)` calls at its bracket.
+priv fn sign_after(text: str, from: u64) -> u64 {
+    let at = after_blanks(text, from)
+    if !chars.has_at(text, at, "?.") { return at }
+    let next = after_blanks(text, at + 2)
+    if chars.at(text, next) == '(' { next } else { at }
+}
+priv fn after_blanks(text: str, from: u64) -> u64 {
+    let at = chars.skip(text, from, chars.is_space)
+    while chars.at(text, at) == '/' {
+        if chars.has_at(text, at, "/*") { at = chars.find_or_end(text, "*/", at + 2) + 2 } else if chars.has_at(text, at, "//") {
+            at = chars.skip(text, at, { c => c != chars.END && !chars.is_js_line_end(c) })
+        } else { break }
+        at = chars.skip(text, at, chars.is_space)
+    }
+    at
+}
 /// The line and the column of a place in a program, both counted from 1.
 fn Machine.line_of(mut m: Machine, source: u64, at: u64) -> (u64, u64) {
     if m.sources[source].lines.is_empty() {
         let lines: Vec<u64> = [0]
         for i in 0..m.sources[source].text.len() {
-            if m.sources[source].text.byte(i) == '\n' { lines.push(i + 1) }
+            let c = m.sources[source].text.byte(i)
+            if c == '\n' { lines.push(i + 1) }
+            if c >= 0x80 { m.sources[source].is_wide = true }
         }
         m.sources[source].lines = move lines
     }
@@ -88,5 +122,6 @@ fn Machine.line_of(mut m: Machine, source: u64, at: u64) -> (u64, u64) {
         let middle = (low + high) / 2
         if m.sources[source].lines[middle] <= at { low = middle + 1 } else { high = middle }
     }
-    (low, chars.count(m.sources[source].text[m.sources[source].lines[low - 1]..at]) + 1)
+    let start = m.sources[source].lines[low - 1]
+    (low, (if m.sources[source].is_wide { chars.count(m.sources[source].text[start..at]) } else { at - start }) + 1)
 }
