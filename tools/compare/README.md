@@ -36,6 +36,7 @@ The original doesn't change, so what it shows is kept in `~/.cache/gt-page/compa
 
 ```
 random › 4711 › press Enter
+  an MDX document, a window of 1280 × 800
   a block     {"type":"paragraph","content":[…]}
   a step      click at 12 % of the blocks, 99 % of its text
   a step      press Enter
