@@ -28,9 +28,10 @@ fn yes(q: json.Value, name: str) -> bool { field(q, name).as_bool() ?? false }
 fn style(q: json.Value) -> str {
     let s = doc.html.Style.new()
     for css in field(q, "css").items() { s.add(css.as_str() ?? "") }
+    let looks = s.looks()
     json.list([
-        json.text(s.font_style()), json.text(s.font_weight()), json.text(s.font_size())
-        json.boolean(s.is_underlined()), json.boolean(s.keeps_spaces())
+        json.text(looks.slant), json.text(looks.weight), json.text(looks.size)
+        json.boolean(looks.is_underlined), json.boolean(looks.keeps_spaces)
     ]).write()
 }
 
@@ -86,7 +87,7 @@ fn read(q: json.Value) -> str fails { doc.Invalid } {
     }
     let t = tree(field(q, "nodes"))
     if yes(q, "slice") {
-        let slice = doc.html.read_slice(mut p, move t, 0, move how) { _, n => rules[n].clone() }
+        let slice = doc.html.read_slice(mut p, move t, 0, move how) { t, n => .{ rule: rules[n].clone(), looks: t.looks(n) } }
         return p.slice_to_json(slice).write()
     }
     if !field(q, "top").is_null() {
@@ -94,7 +95,7 @@ fn read(q: json.Value) -> str fails { doc.Invalid } {
         how.top = .Some(p.kind(top).to_owned())
         if !field(q, "topAt").is_null() { how.top_match = p.match_at(top, number(field(q, "topAt"))) }
     }
-    let found = doc.html.read(mut p, move t, 0, move how) { _, n => rules[n].clone() }
+    let found = doc.html.read(mut p, move t, 0, move how) { t, n => .{ rule: rules[n].clone(), looks: t.looks(n) } }
     let places = [if at is .Some(pos) { json.number(pos.to_f64()) } else { json.null() } for at in found.positions]
     json.list([p.to_json(found.node), json.list(move places)]).write()
 }

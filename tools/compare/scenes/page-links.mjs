@@ -1,12 +1,13 @@
 import { library, link, mdx, p } from '../documents.mjs';
 
 export const covers = [
-  'src/library/pageLinks.ts',
-  'src/library/githubTree.ts',
-  'src/library/githubIntegration.ts',
-  'src/library/markdownIntegration.ts',
-  'src/editor/OpenLink.tsx',
-  'src/workspace/useDocumentLinks.ts',
+  'workspace/DocumentLinkDialog.tsx',
+  'library/pageLinks.ts',
+  'library/githubTree.ts',
+  'library/githubIntegration.ts',
+  'library/markdownIntegration.ts',
+  'editor/OpenLink.tsx',
+  'workspace/useDocumentLinks.ts',
 ];
 
 const repository = 'https://raw.githubusercontent.com/river/docs/main/';

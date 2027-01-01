@@ -1,6 +1,6 @@
 // The same life with the original and with ours: somebody signs in, changes the settings, opens documents and writes in them,
-// while servers and the keychain do as they like. Whenever something happens, both show the same, have asked the same at the
-// same time and keep the same.
+// while servers and the keychain do as they like. Whenever something happens, both show the same in their windows, in the
+// notes and in the document, have asked the same at the same time and keep the same.
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -33,17 +33,19 @@ test('the same happens in both', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'pangram-'));
   t.after(() => rmSync(directory, { recursive: true }));
   const clock = new Clock(t);
+  const trouble = troubleIn(t);
   const seen = new Map();
   const count = (what) => seen.set(what, (seen.get(what) ?? 0) + 1);
   for (let i = 0; i < LIVES; i++) {
     const own = i ? ((seed + i * 7919) % 2147483646) + 1 : seed;
     startFrom(own);
     clock.clear();
-    const life = await begin(t, clock, directory, (html, marks) => {
-      for (const what of kinds(html, marks)) count(what);
+    const life = await begin(t, clock, directory, (html) => {
+      for (const what of kinds(html)) count(what);
     });
     try {
-      for (let n = 0; n < STEPS; n++) await life.step();
+      for (let n = 0; n < STEPS; n++)
+        await Promise.race([life.step(), trouble]);
     } catch (problem) {
       console.log(`SEED=${own}: ${life.path.join(', ')}`);
       throw problem;
@@ -55,6 +57,15 @@ test('the same happens in both', async (t) => {
   assert.ok(problems.length >= LEAST_PROBLEMS, problems.join());
   t.diagnostic(`${LIVES} lives with ${LIVES * STEPS} steps`);
 });
+
+/** Fails as soon as something goes wrong in a timer, or in a promise that nobody waits for. */
+const troubleIn = (t) =>
+  new Promise((_, fail) => {
+    for (const kind of ['uncaughtException', 'unhandledRejection']) {
+      process.on(kind, fail);
+      t.after(() => process.off(kind, fail));
+    }
+  });
 
 async function begin(t, clock, directory, saw) {
   mood.calm = pick([2, 5, 20, 40]);
@@ -76,11 +87,15 @@ async function begin(t, clock, directory, saw) {
 }
 
 /** What there is to see: a window, a problem, and how far the check of the document is. */
-function* kinds(html, marks) {
+function* kinds(html) {
   const [, window] = /<h2[^>]*>([^<]*)/.exec(html) ?? [];
   if (window) yield `the window ${window}`;
   const [, problem] = /role="alert"[^>]*>([^<]*)/.exec(html) ?? [];
   if (problem) yield `“${problem}”`;
-  if (marks?.passages.length) yield 'passages';
-  if (marks?.waiting.length) yield 'places to check';
+  if (html.includes('gt-pangram.likelyAI')) yield 'passages';
+  const [checking] = /note-checking"[^]*?<\/div>/.exec(html) ?? [];
+  if (checking)
+    yield checking.includes('note-advice')
+      ? 'places to check'
+      : 'a first check';
 }

@@ -2,13 +2,13 @@ import { code, few, h, id, library, p, title } from '../documents.mjs';
 import { savedEditor } from '../editor.mjs';
 
 export const covers = [
-  'src/remix/Frame.tsx',
-  'src/remix/frameShell.ts',
-  'src/remix/revisions.ts',
-  'src/remix/useRevisions.ts',
-  'src/remix/compiler.ts',
-  'src/workspace/Workspace.tsx',
-  'src/editor/pageDocument.ts',
+  'remix/Frame.tsx',
+  'remix/frameShell.ts',
+  'remix/revisions.ts',
+  'remix/useRevisions.ts',
+  'remix/compiler.ts',
+  'workspace/Workspace.tsx',
+  'editor/pageDocument.ts',
 ];
 
 /** Somebody who has the editor of GT Page as one of their own. */

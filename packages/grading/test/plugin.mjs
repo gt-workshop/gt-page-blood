@@ -1,10 +1,17 @@
 // The original's plugin in the same made-up world as ours, see world.mjs.
 import { mock } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { createAnalyzer, grading, readYaml, state, valueRanges } from './original.mjs';
+import { marksOf } from './marks.mjs';
+import {
+  createAnalyzer,
+  grading,
+  readYaml,
+  state,
+  valueRanges,
+} from './original.mjs';
 
 /** What the worker does, as soon as somebody wants it. */
-class SlowWorker {
+export class SlowWorker {
   jobs = [];
   analyzer = createAnalyzer((data) => this.onmessage({ data }));
   postMessage(job) {
@@ -13,7 +20,10 @@ class SlowWorker {
   }
   answer() {
     const job = this.jobs.shift();
-    if (job?.blocks) this.onmessage({ data: job.blocks.map((block) => valueRanges(block, readYaml)) });
+    if (job?.blocks)
+      this.onmessage({
+        data: job.blocks.map((block) => valueRanges(block, readYaml)),
+      });
     else if (job) this.analyzer.update(job);
   }
   terminate() {}
@@ -27,9 +37,16 @@ function passagesIn(text, every) {
   for (let i = 0; i < text.length; ) {
     const start = skip(text, i, /\s/);
     let end = start;
-    for (let n = 0; n < every; n++) end = skip(text, skip(text, end, /\s/), /\S/);
+    for (let n = 0; n < every; n++)
+      end = skip(text, skip(text, end, /\s/), /\S/);
     const length = end - start;
-    if (length % 3 === 0 && length) out.push({ type: 'review.passage', start, end, ...(length % 2 === 0 && { advice: `${length}` }) });
+    if (length % 3 === 0 && length)
+      out.push({
+        type: 'review.passage',
+        start,
+        end,
+        ...(length % 2 === 0 && { advice: `${length}` }),
+      });
     i = end;
   }
   return out;
@@ -37,7 +54,11 @@ function passagesIn(text, every) {
 const matchesIn = (text) =>
   [...text.matchAll(/\S+/g)]
     .filter(([word]) => word.endsWith('e'))
-    .map(({ 0: word, index }) => ({ type: word.length % 2 ? 'custom.odd' : 'custom.even', start: index, end: index + word.length }));
+    .map(({ 0: word, index }) => ({
+      type: word.length % 2 ? 'custom.odd' : 'custom.even',
+      start: index,
+      end: index + word.length,
+    }));
 
 /** An editor with the plugin, without a page. */
 export class World {
@@ -52,7 +73,10 @@ export class World {
     this.plugin = grading.createGradingPlugin(
       settings,
       (report, doc, settings) => (this.graded = { report, doc, settings }),
-      (text) => new Promise((resolve, reject) => (this.ruling = { text, resolve, reject })),
+      (text) =>
+        new Promise(
+          (resolve, reject) => (this.ruling = { text, resolve, reject })
+        )
     );
     this.view = {
       state: state.EditorState.create({ doc, plugins: [this.plugin] }),
@@ -77,7 +101,10 @@ export class World {
   }
 
   get isStale() {
-    return this.graded?.doc !== this.view.state.doc || this.graded.settings !== this.own.settings;
+    return (
+      this.graded?.doc !== this.view.state.doc ||
+      this.graded.settings !== this.own.settings
+    );
   }
 
   edit(tr, mends) {
@@ -106,7 +133,10 @@ export class World {
     const check = {
       rule: { id: 'review.passage', color: '#ba8453' },
       recheckAfterEdit: 2000,
-      plan: ({ text }) => (isKnown ? { kept: passagesIn(text, 4), pending: passagesIn(text, 5) } : { kept: [], pending: [] }),
+      plan: ({ text }) =>
+        isKnown
+          ? { kept: passagesIn(text, 4), pending: passagesIn(text, 5) }
+          : { kept: [], pending: [] },
       run: ({ text }, signal) =>
         new Promise((resolve) => {
           const scan = (this.scan = {
@@ -116,7 +146,10 @@ export class World {
               resolve(passagesIn(text, 3));
             },
           });
-          signal.addEventListener('abort', () => this.scan === scan && (this.scan = undefined));
+          signal.addEventListener(
+            'abort',
+            () => this.scan === scan && (this.scan = undefined)
+          );
         }),
     };
     grading.updateExternalCheck(this.view, on ? check : undefined);
@@ -129,7 +162,8 @@ export class World {
   ruled(works) {
     const { ruling } = this;
     this.ruling = undefined;
-    if (works) ruling?.resolve({ issues: matchesIn(ruling.text), ruleErrors: [] });
+    if (works)
+      ruling?.resolve({ issues: matchesIn(ruling.text), ruleErrors: [] });
     else ruling?.reject(new Error('stopped'));
   }
   /** Lets everything happen that doesn't need more time. Without a worker, the plugin loads code. */
@@ -140,23 +174,27 @@ export class World {
 
   seen() {
     const { report } = this.graded ?? {};
-    const { decorations, issues, pending } = this.own;
+    const { pending } = this.own;
     const { findings } = this;
-    const marks = decorations.find().map(({ from, to, type: { attrs }, spec }) => {
-      const index = findings.indexOf(issues[spec.issue]);
-      const name = `${attrs.class.replace('gt-issue gt-', '')} ${attrs.style?.replace('--mark:', '') ?? ''}`;
-      return { from, to, name, index: index < 0 ? undefined : index };
-    });
     const found = report && {
       score: report.score,
       words: report.counts.words,
-      findings: findings.map(({ type: check, from, to, text, advice, spans = [] }) => ({ check, from, to, text, advice, spans })),
+      findings: findings.map(
+        ({ type: check, from, to, text, advice, spans = [] }) => ({
+          check,
+          from,
+          to,
+          text,
+          advice,
+          spans,
+        })
+      ),
       failed: report.ruleErrors ?? [],
       service: report.external?.rule.id,
     };
     return plain({
       ...found,
-      marks: marks.sort((a, b) => a.from - b.from || a.to - b.to),
+      marks: marksOf(this.own, findings),
       waiting: pending?.map(({ from, to }) => ({ from, to })),
       jobs: this.worker.jobs.map(order),
       isStale: this.isStale,

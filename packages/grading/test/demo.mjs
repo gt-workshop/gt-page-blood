@@ -2,6 +2,8 @@
 // JSON, with positions and offsets in units of UTF-16.
 import { build } from '../../../tools/bloodjs/test/build.mjs';
 import { native } from '../../../tools/bloodjs/test/native.mjs';
+import { marks } from './marks.mjs';
+import { steps } from './steps.mjs';
 import { world } from './world.mjs';
 
 const source = `
@@ -78,34 +80,23 @@ fn show(p: doc.Pool, r: grading.Reading, move edit: Option<Change>) -> Shown {
     }
 }
 
-/// A step as the original writes it, for a document.
-fn step_in(v: json.Value, mut p: doc.Pool, d: doc.Node) -> doc.Step fails { json.Bad } {
-    let slice = p.slice_from_json(v.get("slice") ?? json.null()) ?? fail json.Bad { wanted: "a slice" }
-    let structure = json.optional<bool>(v, "structure")? ?? false
-    let kind = json.field<str>(v, "stepType")?
-    if kind == "addNodeMark" || kind == "removeNodeMark" {
-        return .NodeMark { pos: place(v, "pos", p, d)?, mark: mark_in(v)?, add: kind == "addNodeMark" }
-    }
-    let from = place(v, "from", p, d)?
-    let to = place(v, "to", p, d)?
-    match kind {
-        "replace" => .Replace { from, to, slice, structure }
-        "replaceAround" => {
-            let inside = p.node_with(.Doc(.Page), slice.content)
-            let insert = p.from_units(inside, json.field<u64>(v, "insert")? + slice.open_start) - slice.open_start
-            .ReplaceAround { from, to, gap_from: place(v, "gapFrom", p, d)?, gap_to: place(v, "gapTo", p, d)?, slice, insert, structure }
-        }
-        "addMark" | "removeMark" => .Mark(doc.MarkRange { from, to, mark: mark_in(v)?, add: kind == "addMark" })
-        _ => fail json.Bad { wanted: "a step, not $kind" }
-    }
-}
-fn mark_in(v: json.Value) -> doc.Mark fails { json.Bad } {
-    doc.Mark.from_json(json.field<json.Value>(v, "mark")?) ?? fail json.Bad { wanted: "a mark" }
-}
-fn place(v: json.Value, key: str, p: doc.Pool, d: doc.Node) -> u64 fails { json.Bad } { p.from_units(d, json.field<u64>(v, key)?) }
-${world}`;
-const uses = ['chars', 'doc', 'doc.decorations', 'grader.core', 'grading', 'json'];
-const theirs = ['grader', 'grader.en', 'grader.en_us', 'segments', 'urls', 'yaml'];
+${steps}${marks}${world}`;
+const uses = [
+  'chars',
+  'doc',
+  'doc.decorations',
+  'grader.core',
+  'grading',
+  'json',
+];
+const theirs = [
+  'grader',
+  'grader.en',
+  'grader.en_us',
+  'segments',
+  'urls',
+  'yaml',
+];
 // `urls.decode`, which reads the tags of YAML, has no checked build.
 const { fast } = await build(source, uses, { onlyFast: true });
 
@@ -116,8 +107,12 @@ export const builds = Object.entries({
 }).map(([name, answer]) => ({
   name,
   ask: (questions) =>
-    answer(questions.map((question) => JSON.stringify(question))).map((text, i) => {
-      if (/^[[{]/.test(text)) return JSON.parse(text);
-      throw new Error(`${name} says ${text} to ${JSON.stringify(questions[i])}`);
-    }),
+    answer(questions.map((question) => JSON.stringify(question))).map(
+      (text, i) => {
+        if (/^[[{]/.test(text)) return JSON.parse(text);
+        throw new Error(
+          `${name} says ${text} to ${JSON.stringify(questions[i])}`
+        );
+      }
+    ),
 }));

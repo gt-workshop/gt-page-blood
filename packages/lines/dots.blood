@@ -1,0 +1,108 @@
+/// Three dots where text is cut off: at the end of a line that is too wide, or of the last one that is shown. This follows
+/// Blink's `line_truncator.cc`.
+namespace lines
+
+/// What the line has room for while it is cut.
+@derive(Copy)
+priv struct Cut {
+    /// Where the line starts, how wide everything in it is, and how much room there is.
+    x: i64
+    width: i64
+    room: i64
+    /// How wide the dots are.
+    dots: i64
+}
+
+/// Cuts the last line so that three dots fit into `room`.
+fn Layout.cut_line(mut l: Layout, room: i64) needs { Measure } {
+    let line = l.lines[l.lines.len() - 1]
+    let first = line.first_piece.to_u64()
+    let pieces = [p for p in l.pieces_of(line)]
+    let count = pieces.len()
+    let is_leftward = l.content.rules.is_right_to_left
+    let scale = l.content.rules.scale
+    let cut = Cut { x: whole(line.left, scale), width: whole(line.width, scale), room, dots: l.content.own_width(DOTS, 0, false) }
+    // From the end of the line to its start.
+    for i in 0..count {
+        let n = if is_leftward { i } else { count - 1 - i }
+        let .Some(p) = l.cut_piece(pieces[n], cut, i + 1 == count) else { continue }
+        l.pieces.truncate(first)
+        let end = if is_leftward { whole(p.left, scale) - cut.dots } else { whole(p.left, scale) + whole(p.width, scale) }
+        let at = if p.is_right_to_left() { p.from } else { p.to }
+        let dots = Piece {
+            kind: .Dots, level: l.content.rules.level(), span: 0, part: p.part, from: at, to: at, left: px(end, scale), width: px(cut.dots, scale)
+        }
+        if is_leftward { l.pieces.push(dots) } else { for k in 0..n { l.pieces.push(pieces[k]) } }
+        l.pieces.push(p)
+        if is_leftward { for k in n + 1..count { l.pieces.push(pieces[k]) } } else { l.pieces.push(dots) }
+        l.end_cut(line)
+        return
+    }
+}
+/// What the dots are.
+const DOTS: str = "…"
+
+/// Notes how much of the line is left.
+priv fn Layout.end_cut(mut l: Layout, line: Line) {
+    let shown = l.pieces[line.first_piece.to_u64()..]
+    let last = shown[shown.len() - 1]
+    let (left, right) = (shown[0].left, last.left + last.width)
+    let n = l.lines.len() - 1
+    l.is_cut = true
+    l.lines[n] = Line { left, width: right - left, piece_count: shown.len().to_u32(), ..line }
+}
+
+/// The part of a piece that is left before the dots, or nothing if they don't fit into it. The first piece always keeps
+/// something.
+priv fn Layout.cut_piece(l: Layout, p: Piece, cut: Cut, is_first: bool) -> Option<Piece> {
+    let scale = l.content.rules.scale
+    let is_leftward = l.content.rules.is_right_to_left
+    let (left, size) = (whole(p.left, scale) - cut.x, whole(p.width, scale))
+    let space = cut.room - (if is_leftward { cut.width - left - size } else { left })
+    if space <= 0 { return .None }
+    space -= cut.dots
+    if space >= size { return .Some(p) }
+    if space <= 0 && !is_first { return .None }
+    if !(p.kind is .Text | .Hyphen | .Tab) { return if is_first { .Some(p) } else { .None } }
+    let c = l.content
+    let (from, to) = (c.shown(p.from), c.shown(p.to))
+    // What is left is the start of a text that is written as the paragraph is, and else its end.
+    let keeps_start = p.is_right_to_left() == is_leftward
+    let at = l.edge_before(p, space, keeps_start)
+    if at == from || at == to {
+        if !is_first || p.kind is .Hyphen { return .None }
+        at = if at == from { c.cluster_after(from, to) } else { c.cluster_before(to, from) }
+    }
+    let kept = up(if keeps_start { c.width_of(from, at) } else { c.width_of(at, to) })
+    .Some(Piece {
+        from: if keeps_start { p.from } else { c.written(at, false) }, to: if keeps_start { c.written(at, true) } else { p.to }
+        left: if is_leftward { px(cut.x + left + size - kept, scale) } else { p.left }, width: px(kept, scale), ..p
+    })
+}
+/// The last edge of a cluster that is at most `space` from the side of a piece where the line starts.
+priv fn Layout.edge_before(l: Layout, p: Piece, space: i64, is_from_start: bool) -> u64 {
+    let c = l.content
+    let (from, to) = (c.shown(p.from), c.shown(p.to))
+    let most = space << 10
+    let sum: i64 = 0
+    let at = if is_from_start { from } else { to }
+    loop {
+        let next = if is_from_start { c.cluster_after(at, to) } else { c.cluster_before(at, from) }
+        if next == at { return at }
+        sum += c.width_of(std.num.min(at, next), std.num.max(at, next))
+        if sum > most { return at }
+        at = next
+    }
+}
+priv fn Content.cluster_after(c: Content, at: u64, to: u64) -> u64 {
+    if at >= to { return to }
+    let i = at + chars.width(chars.at(c.text, at))
+    while i < to && c.is_inside(i) { i += chars.width(chars.at(c.text, i)) }
+    i
+}
+priv fn Content.cluster_before(c: Content, at: u64, from: u64) -> u64 {
+    if at <= from { return from }
+    let i = at - chars.width(chars.before(c.text, at))
+    while i > from && c.is_inside(i) { i -= chars.width(chars.before(c.text, i)) }
+    i
+}

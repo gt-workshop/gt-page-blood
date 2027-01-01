@@ -1,0 +1,94 @@
+/// A document of Google Docs in the editor. It is shown in place of the one in the library, takes over what others change
+/// there, and lets Google Docs know what the person edits and selects. What becomes of that is in the package `google`.
+///
+/// All nodes of such a document are in one pool. The editor has it while it shows the document, and otherwise
+/// [[page.google.State.pool]] is its place.
+namespace page.editor.linked
+
+/// What the editor knows about such a document.
+pub struct State {
+    /// Whether the document is in Google Docs, and not in the library.
+    pub is_on: bool = false
+    /// The last change from outside that it has, and how often edits had been thrown away by then.
+    updates: u32 = 0
+    discards: u32 = 0
+    /// What Google Docs knows to be selected.
+    selected: Option<google.Selected> = .None
+}
+
+/// Whether the editor shows a document of Google Docs now.
+pub fn is_shown(s: page.State) -> bool { s.editor.open is .Some(o) && o.linked.is_on }
+
+/// Shows the document that is open in Google Docs, if there is one, and what has changed in it. This comes after everything
+/// that happens, unless someone types.
+pub fn follow(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
+    let id = if s.google.docs.session.file is .Some(f) { f.page_id() } else { "" }
+    let shown = if s.editor.open is .Some(o) && o.linked.is_on { o.id.clone() } else { "" }
+    if shown != id {
+        if !shown.is_empty() { give_back(mut s, mut c) }
+        if !id.is_empty() { open(mut s, mut c) }
+    } else if !id.is_empty() { update(mut s, mut c) }
+    s.editor.can_edit = id.is_empty() || !s.google.docs.is_read_only()
+    s.editor.can_copy = !(s.google.docs.session.file is .Some(f) && !f.access.can_copy)
+}
+
+/// Takes the document off the screen, and keeps its nodes.
+priv fn give_back(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
+    if page.editor.close(mut s, mut c) is .Some(o) { s.google.pool = move o.pool }
+}
+/// Shows it in place of the one before. Nothing that was done before that can be undone.
+priv fn open(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
+    let _ = page.editor.close(mut s, mut c)
+    let docs = s.google.docs
+    let .Some(f) = docs.session.file else { return }
+    let linked = State { is_on: true, updates: docs.session.updates, discards: docs.discards }
+    let (id, content) = (f.page_id(), f.content())
+    let o = page.editor.Open.of(id, std.mem.replace(mut s.google.pool, doc.Pool.new()), content, 0)
+    o.linked = move linked
+    page.editor.show(mut s, move o, mut c)
+}
+
+/// Takes over what has changed since the last time.
+priv fn update(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
+    let docs = s.google.docs
+    let (updates, discards, has_highlights) = (docs.session.updates, docs.discards, docs.highlights)
+    let .Some(f) = docs.session.file else { return }
+    let source = f.source()
+    let was = std.mem.take(mut s.editor.open)
+    let .Some(o) = move was else { return }
+    let is_new = o.linked.updates != updates || o.linked.discards != discards
+    if o.linked.discards != discards {
+        o.now.history = doc.History.new()
+        o.is_behind = true
+    }
+    o.linked.updates = updates
+    o.linked.discards = discards
+    s.editor.open = .Some(move o)
+    if !is_new { return }
+    let is_done = page.editor.carry_out(mut s, mut c) { now, mut p => external_update(now, mut p, source, has_highlights) }
+    // Nobody here has made that edit.
+    if is_done { page.editor.leave_unsaved(mut s) }
+}
+
+/// Lets Google Docs know what the person has edited, and what is selected now.
+pub fn report(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
+    let .Some(o) = s.editor.open else { return }
+    if !o.linked.is_on { return }
+    let (now, at) = (o.now.doc, o.now.selection)
+    let selected = google.selected(o.pool, now, at.from(), at.to())
+    let (is_edited, is_moved) = (o.known != now, o.linked.selected != selected)
+    if is_edited {
+        page.editor.leave_unsaved(mut s)
+        page.google.tell(mut s, .Edit(now), mut c)
+    }
+    if is_moved {
+        remember(mut s, selected.clone())
+        page.google.tell(mut s, .Selected(selected), mut c)
+    }
+}
+priv fn remember(mut s: page.State, move selected: Option<google.Selected>) {
+    let was = std.mem.take(mut s.editor.open)
+    let .Some(o) = move was else { return }
+    o.linked.selected = move selected
+    s.editor.open = .Some(move o)
+}

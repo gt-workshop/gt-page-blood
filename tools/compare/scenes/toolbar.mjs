@@ -12,10 +12,10 @@ import {
 } from '../documents.mjs';
 
 export const covers = [
-  'src/editor/Toolbar.tsx',
-  'src/editor/Surfaces.tsx',
-  'src/editor/textStyle.ts',
-  'src/editor/fontSize.ts',
+  'editor/Toolbar.tsx',
+  'editor/Surfaces.tsx',
+  'editor/textStyle.ts',
+  'editor/fontSize.ts',
 ];
 
 const text = () =>
@@ -32,6 +32,24 @@ export const scenes = [
   {
     name: 'at rest in a short document',
     stored: { documents: text() },
+  },
+  {
+    name: 'the size follows the width of the window',
+    size: [1280, 800],
+    stored: {
+      documents: library({
+        content: [title('Rivers'), p('The river runs past the old mill.')],
+      }),
+    },
+    async play({ resize, clickText, capture }) {
+      await capture('a title');
+      await resize(600, 700);
+      await capture('a title in a narrow window');
+      await clickText('mill.', { side: 'end' });
+      await capture('text in a narrow window');
+      await resize(1280, 800);
+      await capture('text in a wide window');
+    },
   },
   {
     name: 'bold turns on and off for a selection',
