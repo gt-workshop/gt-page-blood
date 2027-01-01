@@ -1,0 +1,180 @@
+/// Addresses that are links without brackets around them: `www.a.b`, `https://a.b` and `a@b.c`.
+namespace markdown
+
+/// What we know of the text ahead from looking for addresses, so that no part of it is read again and again.
+struct Lookout {
+    /// Something in the text may be an address that only [[split_addresses]] finds.
+    seen: bool = false
+    /// No address of an email starts before here any more.
+    word: u64 = 0
+    /// Something that isn't punctuation follows each place in between, before the next space.
+    solid_from: u64 = 0
+    solid_to: u64 = 0
+    /// Nothing before here starts a host that is right.
+    host: u64 = 0
+}
+
+/// Whether an address can start at `from`: nothing has read it yet, and no bracket is open.
+priv fn Inline.is_free(t: Inline, from: u64) -> bool { from >= t.fresh && t.starts.is_empty() }
+
+/// Reads a `.`, which may be the one of `www.`
+fn Inline.dot(mut t: Inline, text: str, i: u64) -> u64 {
+    if !t.syntax.gfm || i < t.from + 3 || !is_www(text, i - 3) { return i + 1 }
+    t.addresses.seen = true
+    let from = i - 3
+    let mail = t.mail(text, i)
+    if mail > 0 { return mail }
+    if i + 1 == t.to && !t.has_tail || !t.is_free(from) || from > t.from && !starts_www(chars.before(text, from)) { return i + 1 }
+    let host = t.host_end(text, from)
+    if host == 0 { return i + 1 }
+    t.add_address(.Web, from, t.path_end(text, host))
+}
+
+priv fn is_www(text: str, i: u64) -> bool { is_w(text.byte(i)) && is_w(text.byte(i + 1)) && is_w(text.byte(i + 2)) }
+
+@inline
+priv fn is_w(c: u8) -> bool { c == 'w' || c == 'W' }
+
+priv fn starts_www(c: u32) -> bool { c == '(' || c == '*' || c == '_' || c == '[' || c == ']' || c == '~' || is_blank(c) }
+
+/// Reads a `:`, which may be the one of `https://`.
+fn Inline.colon(mut t: Inline, text: str, i: u64) -> u64 {
+    if !t.syntax.gfm || unit(text, i + 1, t.to) != '/' || unit(text, i + 2, t.to) != '/' { return i + 1 }
+    let to = if i > t.from && (text.byte(i - 1) == 's' || text.byte(i - 1) == 'S') { i - 1 } else { i }
+    if to < t.from + 4 || !is_http(text, to - 4) { return i + 1 }
+    t.addresses.seen = true
+    let from = to - 4
+    if !t.is_free(from) || from > t.from && is_alpha(text.byte(from - 1).to_u32()) { return i + 1 }
+    let c = if i + 3 < t.to { chars.at(text, i + 3) } else { END }
+    if side(c) != .Word || is_control(c) { return i + 1 }
+    let host = t.host_end(text, i + 3)
+    if host == 0 { return i + 1 }
+    t.add_address(.Written, from, t.path_end(text, host))
+}
+
+priv fn is_http(text: str, i: u64) -> bool {
+    text.byte(i) | 32 == 'h' && text.byte(i + 1) | 32 == 't' && text.byte(i + 2) | 32 == 't' && text.byte(i + 3) | 32 == 'p'
+}
+
+/// Reads an `@`.
+fn Inline.at_sign(mut t: Inline, text: str, i: u64) -> u64 {
+    if !t.syntax.gfm { return i + 1 }
+    t.addresses.seen = true
+    let to = t.mail(text, i)
+    if to > 0 { to } else { i + 1 }
+}
+
+/// Reads a `_`, which can be in the address of an email.
+fn Inline.underscore(mut t: Inline, text: str, i: u64) -> u64 {
+    let to = if t.syntax.gfm { t.mail(text, i) } else { 0 }
+    if to > 0 { to } else { t.run(text, i, '_') }
+}
+
+/// Adds the address of an email that `i` is in, up to its `@`, and tells where to go on. It gives 0 if there is none.
+priv fn Inline.mail(mut t: Inline, text: str, i: u64) -> u64 {
+    if i < t.addresses.word { return 0 }
+    let from = i
+    while from > t.fresh && is_in_mail(text.byte(from - 1).to_u32()) { from -= 1 }
+    let at = i
+    while at < t.to && is_in_mail(text.byte(at).to_u32()) { at += 1 }
+    t.addresses.word = at + 1
+    if from == at || unit(text, at, t.to) != '@' || !t.is_free(from) { return 0 }
+    if from > t.from && (text.byte(from - 1) == '/' || is_in_mail(text.byte(from - 1).to_u32())) { return 0 }
+    let to = mail_host_end(text, at + 1, t.to)
+    if to == 0 { 0 } else { t.add_address(.Mail, from, to) }
+}
+
+/// A character before the `@` of an email.
+@inline
+priv fn is_in_mail(c: u32) -> bool { is_alphanumeric(c) || c == '+' || c == '-' || c == '.' || c == '_' }
+
+/// Where the host of an email ends that starts at `from`, or 0. It has a dot and ends with a letter.
+priv fn mail_host_end(text: str, from: u64, end: u64) -> u64 {
+    let has_dot = false
+    let i = from
+    while i < end {
+        let c = text.byte(i).to_u32()
+        if c == '.' {
+            if !is_alphanumeric(unit(text, i + 1, end)) { break }
+            has_dot = true
+        } else if !(is_alphanumeric(c) || c == '-' || c == '_') { break }
+        i += 1
+    }
+    if has_dot && i > from + 1 && is_alpha(text.byte(i - 1).to_u32()) { i } else { 0 }
+}
+
+priv fn Inline.add_address(mut t: Inline, scheme: Scheme, from: u64, to: u64) -> u64 { t.add(.Address(scheme), from, to) }
+
+/// Where the host ends that starts at `from`, or 0 if its last two parts have a `_`.
+priv fn Inline.host_end(mut t: Inline, text: str, from: u64) -> u64 {
+    if from < t.addresses.host { return 0 }
+    let i = from
+    let seen = false
+    // Whether the last part and the one before it have a `_`, and where that one starts.
+    let (last, before) = (false, false)
+    let (part, earlier) = (from, from)
+    while i < t.to {
+        let c = chars.at(text, i)
+        if c == '.' || c == '_' {
+            if t.is_trail(text, i) { break }
+            if c == '_' { last = true } else {
+                before = last
+                last = false
+                earlier = part
+                part = i
+            }
+            i += 1
+            continue
+        }
+        if c != '-' && side(c) != .Word { break }
+        seen = true
+        i += chars.width(c)
+    }
+    if !last && !before && seen { return i }
+    t.addresses.host = earlier
+    0
+}
+
+/// Where the path ends that starts at `from`. Punctuation at its end isn't part of it, and neither is a `)` without a `(`.
+priv fn Inline.path_end(mut t: Inline, text: str, from: u64) -> u64 {
+    let i = from
+    let (opened, closed): (u64, u64) = (0, 0)
+    while i < t.to {
+        let c = chars.at(text, i)
+        if c == '(' { opened += 1 } else if is_trailing(c) || c == '&' || c == '<' || c == ']' {
+            let is_partner = c == ')' && closed < opened
+            if !is_partner && t.is_trail(text, i) { break }
+            if c == ')' { closed += 1 }
+        } else if chars.is_space(c) { break }
+        i += chars.width(c)
+    }
+    i
+}
+
+/// Punctuation that an address doesn't end with.
+priv fn is_trailing(c: u32) -> bool {
+    c == '!' || c == '"' || c == '\'' || c == ')' || c == '*' || c == ',' || c == '.' || c == ':' || c == ';' || c == '?' || c == '_' || c == '~'
+}
+
+/// Whether nothing but punctuation is between `from` and the next space.
+priv fn Inline.is_trail(mut t: Inline, text: str, from: u64) -> bool {
+    if from >= t.addresses.solid_from && from < t.addresses.solid_to { return false }
+    let i = from
+    loop {
+        let c = if i < t.to { chars.at(text, i) } else { END }
+        if c == '<' || c == END || chars.is_space(c) { return true }
+        if c == ']' {
+            let next = unit(text, i + 1, t.to)
+            if next == '(' || next == '[' { return true }
+        } else if c == '&' {
+            let to = i + 1
+            while to < t.to && is_alpha(text.byte(to).to_u32()) { to += 1 }
+            if to == i + 1 || unit(text, to, t.to) != ';' { break }
+            i = to
+        } else if !is_trailing(c) { break }
+        i += 1
+    }
+    t.addresses.solid_from = from
+    t.addresses.solid_to = i + 1
+    false
+}

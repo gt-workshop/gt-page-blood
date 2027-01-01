@@ -1,0 +1,92 @@
+/// Characters that are written as `&amp;`, `&#38;` or `\&`.
+namespace markdown
+
+/// A character that a backslash before it takes the meaning from.
+@inline
+priv fn is_punctuation(c: u32) -> bool {
+    c >= '!' && c <= '/' || c >= ':' && c <= '@' || c >= '[' && c <= '`' || c >= '{' && c <= '~'
+}
+
+/// What a reference stands for, and where it ends.
+priv struct Entity { text: str, to: u64 }
+
+/// The reference whose `&` is at `from`.
+priv fn entity_at(text: str, from: u64, end: u64) -> Option<Entity> {
+    let start = from + 1
+    if unit(text, start, end) == '#' { return number_entity_at(text, start + 1, end) }
+    let to = start
+    while to < end && to < start + 31 && is_alphanumeric(text.byte(to).to_u32()) { to += 1 }
+    if to == start || unit(text, to, end) != ';' { return .None }
+    let found = named(text[start..to]) ?? { return .None }
+    .Some(Entity { text: found, to: to + 1 })
+}
+
+/// The reference by number whose digits are at `from`, after the `&#`.
+priv fn number_entity_at(text: str, from: u64, end: u64) -> Option<Entity> {
+    let c = unit(text, from, end)
+    let hex = c == 'x' || c == 'X'
+    let start = if hex { from + 1 } else { from }
+    let most = start + (if hex { 6 } else { 7 })
+    let n: u32 = 0
+    let to = start
+    while to < end && to < most {
+        let digit = digit_of(text.byte(to).to_u32())
+        if digit >= (if hex { 16 } else { 10 }) { break }
+        n = n * (if hex { 16 } else { 10 }) + digit
+        to += 1
+    }
+    if to == start || unit(text, to, end) != ';' { return .None }
+    .Some(Entity { text: std.text.from_scalar(if is_allowed(n) { n } else { 0xfffd }), to: to + 1 })
+}
+
+/// The value of a digit up to `f`, or 16.
+priv fn digit_of(c: u32) -> u32 {
+    if is_digit(c) { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { 16 }
+}
+
+/// Whether a character can be written by its number. Control characters, surrogates and numbers without a character can't.
+priv fn is_allowed(c: u32) -> bool {
+    if c < 32 { return c == '\t' || c == '\n' || c == 12 || c == '\r' }
+    !(c > 126 && c < 160 || c > 0xd7ff && c < 0xe000 || c > 0xfdcf && c < 0xfdf0 || c & 0xfffe == 0xfffe || c > 0x10ffff)
+}
+
+/// The characters with a name of HTML.
+priv fn named(name: str) -> Option<str> {
+    // The last line that starts with this name or with one before it.
+    let (low, high): (u64, u64) = (0, ENTITIES.len())
+    let after = " $name;"
+    while low + 1 < high {
+        let mid = (low + high) / 2
+        if std.text.cmp(ENTITIES[mid], after) == .Less { low = mid } else { high = mid }
+    }
+    let line = ENTITIES[low]
+    let at = std.text.find(line, " $name:") ?? { return .None }
+    let from = at + name.len() + 2
+    .Some(line[from..find_or_end(line, " ", from)].clone())
+}
+
+/// The text from `from` to `to` with its escapes and references replaced by what they stand for.
+priv fn decode(text: str, from: u64, to: u64) -> str {
+    let out = ""
+    let (i, start) = (from, from)
+    while i < to {
+        let c = text.byte(i).to_u32()
+        if c == '\\' && is_punctuation(unit(text, i + 1, to)) {
+            out.push(text[start..i])
+            start = i + 1
+            i += 2
+            continue
+        }
+        if c == '&' && entity_at(text, i, to) is .Some(e) {
+            out.push(text[start..i])
+            out.push(e.text)
+            start = e.to
+            i = e.to
+            continue
+        }
+        i += 1
+    }
+    if start == from { return text[from..to].clone() }
+    out.push(text[start..to])
+    out
+}

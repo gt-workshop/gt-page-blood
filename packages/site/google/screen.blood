@@ -1,0 +1,82 @@
+/// The page that signs a person in to Google for the app on their computer, and lets them choose a document. The app
+/// opens it in their browser.
+namespace site.google
+
+pub struct State {
+    pub errand: google.web.Errand
+    /// For the line at the bottom.
+    pub year: i32
+}
+pub enum Msg {
+    Errand(google.web.ErrandMsg)
+    /// The person wants to go back to the app.
+    Return
+}
+pub enum Job { Errand(google.web.ErrandJob), Return }
+
+/// What the page says at each step.
+pub fn said(e: google.web.Errand) -> site.Signin {
+    match e.stage {
+        .Asking => waiting(google.CONNECT, google.CONNECTING)
+        .Opening => waiting(if e.task.token is .Some(_) { google.PAGE_PICK } else { google.CONNECT }, google.OPENING_LINK)
+        .Blocked => site.Signin { account: .Google, progress: .Ready, title: google.CONNECT, message: google.PAGE_HELP }
+        .Done(.Lost) => site.signin_end(.Google, false)
+        .Done(end) => site.Signin { account: .Google, progress: progress_of(end), title: end.title(), message: advice(end) }
+    }
+}
+priv fn waiting(title: str, message: str) -> site.Signin {
+    site.Signin { account: .Google, title: title.clone(), message: message.clone(), loading: true }
+}
+priv fn progress_of(end: google.Outcome) -> site.Progress {
+    match end {
+        .Connected | .Picked => .Connected
+        .NothingPicked | .Cancelled => .Cancelled
+        .Failed { .. } | .Lost => .Stopped
+    }
+}
+priv fn advice(end: google.Outcome) -> str { if end is .Failed { why, .. } { why.text() } else { site.RETURN_TO_APP } }
+
+/// The page as it is before its script runs, as HTML.
+pub fn opening_html(year: i32) -> str {
+    let (errand, _) = google.web.start_errand()
+    let s = State { errand, year }
+    view.draw<Msg> { mut v => draw(s, mut v) }.to_html()
+}
+
+/// Whether the way back to the app is all that is left to do here.
+priv fn is_over(e: google.web.Errand) -> bool { e.stage is .Done(.Connected | .Picked | .NothingPicked | .Cancelled) }
+
+pub fn draw(s: State, mut v: view.View<Msg>) {
+    let signin = said(s.errand)
+    v.el(.Document, "") { mut v => v.title(signin.tab()) }
+    site.draw_signin(mut v, signin, s.year) { mut v =>
+        if is_over(s.errand) { site.draw_return(mut v) { mut v => v.on_submit(.Return) } }
+        if s.errand.is_open {
+            v.button("") { mut v =>
+                v.on_click(.Errand(.Leave))
+                v.text(google.PAGE_CANCEL)
+            }
+        }
+        if s.errand.is_open && s.errand.stage is .Blocked {
+            v.button("dark-button") { mut v =>
+                v.focus(true)
+                v.on_click(.Errand(.Retry))
+                v.text(google.PAGE_SIGN_IN)
+            }
+        }
+    }
+}
+
+pub fn on(mut s: State, move msg: Msg, mut c: view.Commands<Msg, Job>) {
+    match move msg {
+        .Errand(step) => {
+            let (next, closes) = s.errand.on(move step)
+            if closes { c.stop(WINDOWS) }
+            if move next is .Some(job) { c.run_as(if job is .Ask(_) { WINDOWS } else { ERRAND }, .Errand(move job)) }
+        }
+        .Return => c.run(.Return)
+    }
+}
+/// The work that has Google's windows open, which stops when the person cancels.
+priv const WINDOWS: str = "windows"
+priv const ERRAND: str = "errand"

@@ -1,0 +1,66 @@
+/// Reads Markdown, GFM, front matter and MDX into a tree that knows where each part is in the source.
+///
+/// It gives the tree that the original gets from micromark and mdast, also for text that is broken.
+namespace markdown
+
+/// Which kinds of Markdown to read.
+@derive(Copy)
+pub struct Syntax {
+    /// YAML between lines of `---` at the start.
+    pub matter: bool = false
+    pub table: bool = false
+    /// The rest of GFM: tasks, footnotes, `~~strikethrough~~`, and addresses as links.
+    pub gfm: bool = false
+    pub mdx: bool = false
+}
+
+/// Reads a text. A byte order mark at its start doesn't count, not even for the places of what follows.
+pub fn parse(text: str, syntax: Syntax) -> Tree {
+    if chars.at(text, 0) == 0xfeff { parse_marked(text[chars.width(0xfeff)..], syntax) } else { parse_marked(text, syntax) }
+}
+
+/// Reads a text without the byte order mark.
+priv fn parse_marked(text: str, syntax: Syntax) -> Tree {
+    if text.contains("\0") { return parse_without_nul(text, syntax) }
+    let b = read_blocks(text, syntax)
+    read_texts(move b)
+}
+
+/// Reads a text with the character 0 in it, which counts as the one for what can't be shown.
+priv fn parse_without_nul(text: str, syntax: Syntax) -> Tree {
+    let shown = text.replace("\0", "\u{fffd}")
+    let tree = parse_marked(shown, syntax)
+    // Natively that one is wider, so the places after it are too far.
+    let more = chars.width(0xfffd) - 1
+    if more == 0 { return tree }
+    let nuls: Vec<u64> = [i for i in 0..text.len() if text.byte(i) == 0]
+    for n in mut tree.nodes {
+        if n.from == UNKNOWN { continue }
+        n.from = without_shift(n.from, nuls, more)
+        n.to = without_shift(n.to, nuls, more)
+    }
+    tree
+}
+
+/// The place in the text for one in the text where each character at `nuls` takes `more` units more.
+priv fn without_shift(at: u64, nuls: Vec<u64>, more: u64) -> u64 {
+    let (low, high): (u64, u64) = (0, nuls.len())
+    while low < high {
+        let mid = (low + high) / 2
+        if nuls[mid] + mid * more < at { low = mid + 1 } else { high = mid }
+    }
+    at - low * more
+}
+
+/// Reads what is in the texts of the blocks.
+priv fn read_texts(move b: Blocks) -> Tree {
+    let Blocks { tree, stretches, texts, links, notes, syntax, .. } = b
+    let t = Inline { syntax, links, notes, missing: Missing {}, addresses: Lookout {} }
+    let w = Writer { tree, words: Gathered {} }
+    for p in texts {
+        t.read(stretches[p.stretch.to_u64()].text, p.from, p.to, p.boxed)
+        w.write(t, stretches[p.stretch.to_u64()], stretches[0].text, p)
+    }
+    let Writer { tree: done, .. } = w
+    Tree { nodes: done.nodes }
+}

@@ -1,0 +1,51 @@
+/// Where the comments of a document are. A range belongs to a tab, and several threads can share one.
+namespace google
+
+/// A part of a tab and the threads about it. There are none left when all of them are resolved.
+priv struct Anchor { start: u64, end: u64, threads: Vec<str> }
+
+/// The anchors of a tab, by where they start. Paragraphs ask for theirs in the order in which they are in the tab.
+priv struct Anchors { all: Vec<Anchor> = [], next: u64 = 0, open: Vec<Anchor> = [] }
+
+/// The open threads of each anchor. One with resolved threads only is there as well, because its text stays protected.
+priv fn read_threads(document: json.Value) -> Map<str, Vec<str>> fails { Trouble } {
+    let out: Map<str, Vec<str>> = Map.new()
+    for thread in parts(document, "comments")? {
+        let anchor = text_at(thread, "anchorId")
+        let id = text_at(thread, "commentId")
+        if anchor.is_empty() || id.is_empty() { continue }
+        let open = out.get(anchor) ?? []
+        if text_at(thread, "status") != "RESOLVED" { open.push(id) }
+        out.insert(anchor, open)
+    }
+    out
+}
+
+priv fn read_anchors(tab: json.Value, tab_id: str, threads: Map<str, Vec<str>>) -> Anchors fails { Trouble } {
+    let all: Vec<Anchor> = []
+    let anchors = part(tab, "commentAnchors")?
+    for (key, _) in anchors.entries() {
+        let anchor = part(anchors, key)?
+        let named = text_at(anchor, "anchorId")
+        let id = if named.is_empty() { key.clone() } else { named }
+        for range in parts(anchor, "ranges")? {
+            let other = text_at(range, "tabId")
+            if !text_at(range, "segmentId").is_empty() || !other.is_empty() && other != tab_id { continue }
+            let start = index_at(range, "startIndex")
+            let end = index_at(range, "endIndex")
+            if end >= start { all.push(Anchor { start, end, threads: threads.get(id) ?? [id.clone()] }) }
+        }
+    }
+    all.sort_by { a, b => a.start.cmp(b.start) }
+    Anchors { all }
+}
+
+/// The anchors in a part of the tab, which mustn't start before the last one that was asked for.
+priv fn anchors_in(mut a: Anchors, start: u64, end: u64) -> Vec<Anchor> {
+    while a.next < a.all.len() && a.all[a.next].start < end {
+        a.open.push(a.all[a.next].clone())
+        a.next += 1
+    }
+    a.open.retain { anchor => anchor.end > start || anchor.start == start }
+    a.open.clone()
+}
