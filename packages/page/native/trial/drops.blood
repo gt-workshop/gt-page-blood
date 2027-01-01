@@ -1,26 +1,47 @@
-/// Orders about what somebody drags. Within the window, the mouse does that.
+/// Orders about what somebody drags. The mouse does that within the window, until the system takes it over as in the app.
 ///
 /// | Order | What happens |
 /// |---|---|
-/// | `{"over": [40, 300]}` | Another program drags something over this point |
-/// | `{"drop": [40, 300], "clip": {"text/plain": "Hill"}}` | It is dropped there, with these formats |
 /// | `{"marked": true}` | Says whether there is something selected below the mouse, which somebody could drag |
+/// | `{"take": true}` | The system takes over what the mouse drags. Says which part of the window the picture at the pointer stands for, if anything is dragged. With the name of a file instead of `true`, the picture is there |
+/// | `{"over": [40, 300, 4]}` | The system drags something over this point, with these keys held, which have the numbers of `{"post": ..}` |
+/// | `{"drop": [40, 300], "clip": {"text/plain": "Hill"}}` | It is dropped there, with these formats. Without them it comes from the window itself |
+/// | `{"ended": true}` | The system doesn't drag it any more |
 namespace page.native.trial
 
 fn Player.obey_about_drops(mut p: Player, order: json.Value) -> Option<json.Value>
     needs { World, page.native.Errands, page.native.OwnMenu, access.native.System, host.Clipboard, host.Window, lines.Measure, spelling.Checker, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
-    if order.has("over") {
-        p.window.follow_system(.Over(point(order.get("over"))))
-        p.settle()
-    }
+    if order.has("over") { p.hear(.Over(point(order.get("over")))) }
     if order.has("drop") {
-        let clip = if order.get("clip") is .Some(formats) { clip_of(formats) } else { host.Clip {} }
-        p.window.follow_system(.Drop { at: point(order.get("drop")), clip: .Some(move clip) })
-        p.settle()
+        let clip: Option<host.Clip> = if order.get("clip") is .Some(formats) { .Some(clip_of(formats)) } else { .None }
+        p.hear(.Drop { at: point(order.get("drop")), clip: move clip })
     }
-    if order.has("marked") { .Some(json.boolean(p.window.is_marked())) } else { .None }
+    if order.has("ended") { p.hear(.End) }
+    if order.has("marked") { return .Some(json.boolean(p.window.is_marked())) }
+    let wanted = order.get("take")?
+    let .Some(load) = p.window.take_load() else { return .Some(json.null()) }
+    let .Some((pixels, at)) = p.window.screen().window.picture(load.picture, load.at) else { return .Some(json.null()) }
+    if wanted.as_str() is .Some(file) && !is_kept(pixels, file) { return .Some(json.null()) }
+    .Some(rect(at))
+}
+priv fn Player.hear(mut p: Player, move d: view.native.Drag)
+    needs { World, page.native.Errands, page.native.OwnMenu, access.native.System, host.Clipboard, host.Window, lines.Measure, spelling.Checker, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    p.window.follow_system(move d)
+    p.settle()
 }
 priv fn point(v: Option<json.Value>) -> view.native.Pointer {
     let n = numbers(v)
-    view.native.Pointer { x: n[0], y: n[1] }
+    let keys = if n.len() > 2 { n[2].to_u32() } else { 0 }
+    let held = view.Held { meta: keys & 1 != 0, shift: keys & 2 != 0, alt: keys & 4 != 0, ctrl: keys & 8 != 0 }
+    view.native.Pointer { x: n[0], y: n[1], held }
+}
+/// Writes a picture into a file, as a PNG. What is half seen in one has its full color there.
+priv fn is_kept(p: paint.Pixels, file: str) -> bool needs { std.sys.Fs } {
+    let all = p.rgba.clone()
+    for i in 0..all.len() {
+        let seen = all[i - i % 4 + 3].to_u32()
+        if i % 4 < 3 && seen > 0 { all[i] = std.num.min(all[i].to_u32() * 255 / seen, 255).to_u8() }
+    }
+    let .Ok(png) = try image.png_encode(image.Image { w: p.width, h: p.height, pixels: move all }) else { return false }
+    (try std.sys.Fs.write(file, png)) is .Ok(_)
 }
