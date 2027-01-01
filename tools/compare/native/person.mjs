@@ -238,6 +238,13 @@ export function person({ open, keep, world }) {
     const typed = mods & HELD.Shift ? key.toUpperCase() : key;
     return window.post(TEXT, mods, 0, typed.codePointAt(0));
   }
+  const release = (key) =>
+    window.post(RELEASE, held, KEYS[key] ?? key.codePointAt(0));
+  /** Presses a key and lets it come up again, which is when Space presses a button. */
+  async function tap(combination) {
+    await strike(combination);
+    if (combination === 'Space' || combination === ' ') await release('Space');
+  }
 
   const steps = {
     async click(role, name, options = {}) {
@@ -321,7 +328,7 @@ export function person({ open, keep, world }) {
     async press(combination, options = {}) {
       for (let i = 0; i < (options.times ?? 1); i++) {
         if (i) await pass(KEY);
-        await strike(combination);
+        await tap(combination);
       }
       await after(options);
     },
@@ -335,11 +342,11 @@ export function person({ open, keep, world }) {
       const mod = HELD[key.replace('Mod', 'Meta')];
       if (mod) return window.post(MODIFIERS, (held &= ~mod));
       down.delete(key);
-      await window.post(RELEASE, held, KEYS[key] ?? key.codePointAt(0));
+      await release(key);
     },
     async type(text, options = {}) {
       for (const character of text) {
-        await strike(character === '\n' ? 'Enter' : character);
+        await tap(character === '\n' ? 'Enter' : character);
         await pass(KEY);
       }
       await after(options);
