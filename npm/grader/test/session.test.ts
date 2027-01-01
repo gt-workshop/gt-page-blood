@@ -34,6 +34,14 @@ test('incremental results match fresh grades across line, sentence and Unicode e
   }
 });
 
+test('an address keeps its words when an edit parts it from an @', () => {
+  const session = new Grader().createSession();
+  session.update('@www./o');
+  const { result } = session.apply({ from: 1, to: 1, insert: ' ' });
+  assert.deepEqual(result, grade('@ www./o'));
+  assert.equal(result.counts.words, 1);
+});
+
 test('edits inside long paragraphs preserve fresh scores, boundaries and shifted findings', () => {
   const padding = 'The boat came home. '.repeat(120);
   const original =
