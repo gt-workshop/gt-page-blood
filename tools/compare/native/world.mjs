@@ -86,6 +86,8 @@ export class World {
   }
 
   async open() {
+    // A connection never ends because of the real time, which is another one than the window's.
+    this.#server.keepAliveTimeout = 0;
     await new Promise((resolve) =>
       this.#server.listen(0, '127.0.0.1', resolve)
     );

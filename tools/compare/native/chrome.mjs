@@ -60,6 +60,9 @@ export async function openBrowser() {
   return { browser, clipboard };
 }
 
+/** Runs in the page: whether nothing in it has the focus. */
+const hasNoFocus = () => document.activeElement === document.body;
+
 /** A scene as it is for a window: with what it says about that in `native`. */
 export const inWindow = (scene) => ({ ...scene, ...scene.native });
 
@@ -75,7 +78,15 @@ export async function playInChrome(scene, app, opened) {
         places: await person.page.evaluate(read),
       });
     };
-    if (scene.play) await scene.play({ ...person, capture });
+    // After the last stop Chrome goes on in its own toolbar. The window of an app begins again, as after another Tab.
+    const walk = async (times, options) => {
+      for (let i = 0; i < times; i++) {
+        await person.walk(1, options);
+        if (await person.page.evaluate(hasNoFocus))
+          await person.walk(1, options);
+      }
+    };
+    if (scene.play) await scene.play({ ...person, capture, walk });
     else await capture();
   };
   const side = { name: 'original', url: app.url, computer: app.computer };
