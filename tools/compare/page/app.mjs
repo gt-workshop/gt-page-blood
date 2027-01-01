@@ -54,15 +54,3 @@ export function bridge({ updates, shortcut }) {
       skip: () => note('not to add a shortcut'),
     };
 }
-
-/**
- * Lets the app tell its page something: a command of its `menu`, the state of an `update`, to open the `settings`, or
- * whether the shortcut was `added`.
- */
-export async function tell({ page, wait }, kind, value) {
-  await page.evaluate(
-    ([kind, value]) => window.__app.tell(kind, value),
-    [kind, value]
-  );
-  await wait(1000);
-}

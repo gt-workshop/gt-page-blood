@@ -13,8 +13,12 @@ const PRESS = 7;
 const TEXT = 8;
 const LEAVE = 12;
 const RETURN = 13;
+const MODIFIERS = 14;
+const RELEASE = 18;
 
 const HELD = { Meta: 1, Shift: 2, Alt: 4, Control: 8 };
+/** A key that comes again because it is held down. */
+const AGAIN = 16;
 const BUTTONS = { left: 0, right: 1, middle: 2 };
 const KEYS = {
   Tab: 9,
@@ -69,6 +73,11 @@ const formatsOf = (content) =>
     ).map(([type, text]) => [SHORT[type] ?? type, text])
   );
 
+/** What people do that the window doesn't take notice of yet. */
+const NOT_YET = {
+  bring: 'The window has no panel for choosing a file yet',
+  compose: 'The document doesn’t hear of input methods yet',
+};
 export class NotPlayed extends Error {}
 
 /** `open` opens the window again, with what is stored by then. `keep` gets what a capture shows. `world` is around it. */
@@ -76,6 +85,8 @@ export function person({ open, keep, world }) {
   let window = open();
   let mouse = { x: -1, y: -1 };
   let held = 0;
+  /** Other keys that are held down. */
+  const down = new Set();
 
   const pass = (ms) => {
     world.time.now += ms;
@@ -112,10 +123,9 @@ export function person({ open, keep, world }) {
     return (await find(role, name, options)).at;
   }
 
-  /** The place of a text. `side` is start, middle or end. */
-  async function word(text, { nth = 0, side = 'middle', within } = {}) {
-    if (within) throw new NotPlayed('“within” is a selector of the page');
-    const { word: found } = await window.ask({ word: [text, nth] });
+  /** The place of a text. `side` is start, middle or end, and `within` is a tag or a class with a dot before it. */
+  async function word(text, { nth = 0, side = 'middle', within = '' } = {}) {
+    const { word: found } = await window.ask({ word: [text, nth, within] });
     if (!found) throw new Error(`There is no text “${text}” in the window`);
     const [[x, y, w, h], last] = found;
     if (side === 'start') return { x: x + 0.5, y: y + h / 2 };
@@ -191,18 +201,21 @@ export function person({ open, keep, world }) {
       set: (target, name, value) => Reflect.set(target, name, value),
     });
 
-  /** Presses a key, or several together such as Mod+b. */
-  async function strike(combination) {
+  /** Presses a key, or several together such as Mod+b. `more` is what else is to be said of it. */
+  async function strike(combination, more = 0) {
     const names = combination
       .replaceAll('Mod', 'Meta')
       .split(/\+(?=.)/)
       .map((name) => (name === '' ? '+' : name));
     const key = names.pop();
-    const mods = names.reduce((all, name) => all | (HELD[name] ?? 0), held);
+    const mods = names.reduce(
+      (all, name) => all | (HELD[name] ?? 0),
+      held | more
+    );
     if (KEYS[key] !== undefined) return window.post(PRESS, mods, KEYS[key]);
     if ([...key].length > 1)
       throw new NotPlayed(`the key ${key} isn't known natively`);
-    if (mods & ~HELD.Shift)
+    if (mods & ~(HELD.Shift | AGAIN))
       return window.post(PRESS, mods, key.toLowerCase().codePointAt(0));
     const typed = mods & HELD.Shift ? key.toUpperCase() : key;
     return window.post(TEXT, mods, 0, typed.codePointAt(0));
@@ -287,6 +300,18 @@ export function person({ open, keep, world }) {
       }
       await after(options);
     },
+    async keyDown(key) {
+      const mod = HELD[key.replace('Mod', 'Meta')];
+      if (mod) return window.post(MODIFIERS, (held |= mod));
+      await strike(key, down.has(key) ? AGAIN : 0);
+      down.add(key);
+    },
+    async keyUp(key) {
+      const mod = HELD[key.replace('Mod', 'Meta')];
+      if (mod) return window.post(MODIFIERS, (held &= ~mod));
+      down.delete(key);
+      await window.post(RELEASE, held, KEYS[key] ?? key.codePointAt(0));
+    },
     async type(text, options = {}) {
       for (const character of text) {
         await strike(character === '\n' ? 'Enter' : character);
@@ -326,6 +351,21 @@ export function person({ open, keep, world }) {
       await after(options);
     },
     wait: (ms) => pass(ms),
+    async sleep(ms, options) {
+      world.time.now += ms;
+      await window.ask({ sleep: ms });
+      await after(options);
+    },
+    async tell(kind, value, options) {
+      if (kind === 'added') world.add(value);
+      else await window.ask({ tell: [kind, value] });
+      await after(options);
+    },
+    async connect(isOn, options) {
+      world.outside.isOffline = !isOn;
+      if (isOn) await window.ask({ tell: ['online'] });
+      await after(options);
+    },
     async see(role, name, options = {}) {
       await find(role, name, options);
     },
@@ -333,6 +373,10 @@ export function person({ open, keep, world }) {
       async focus() {
         const { node } = await find(...wanted);
         await window.ask({ focus: node });
+      },
+      async boundingBox() {
+        const [x, y, width, height] = (await find(...wanted)).at;
+        return { x, y, width, height };
       },
     }),
     async comeBack(options) {
@@ -352,6 +396,12 @@ export function person({ open, keep, world }) {
       await after(options);
     },
     answer: (address, answer) => world.outside.change(address, answer),
+    /** The browser asks for the page, but nobody sees it or does anything there. */
+    async visit(address, act) {
+      if (act) throw new NotPlayed('The page in the browser isn’t played');
+      await meanwhile(world.computer.browse(address));
+      await after();
+    },
     host: outsider(world.computer),
     ...Object.fromEntries(
       Object.entries(world.accounts).map(([name, one]) => [name, outsider(one)])
@@ -362,6 +412,10 @@ export function person({ open, keep, world }) {
     close: () => window.close(),
   };
   steps.reload = steps.restart;
+  for (const [name, why] of Object.entries(NOT_YET))
+    steps[name] = () => {
+      throw new NotPlayed(why);
+    };
   return new Proxy(steps, {
     get: (target, name) =>
       name in target || typeof name === 'symbol'

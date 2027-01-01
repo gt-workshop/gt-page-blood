@@ -67,6 +67,39 @@ test('the first half of the page already looks right', async () => {
   await page.close();
 });
 
+test('the rest comes in one piece once the document is there, and nobody waits for it to type', async () => {
+  const { promise: sent, resolve: send } = Promise.withResolvers<void>();
+  const { page, asked } = await open(async (page) => {
+    await page.route('**/assets/rest-*.js', async (route) => {
+      await sent;
+      await route.continue();
+    });
+    await page.addInitScript(() => {
+      const wait = new MutationObserver(() => {
+        if (!document.querySelector('.ProseMirror p')) return;
+        performance.mark('document');
+        wait.disconnect();
+      });
+      wait.observe(document, { childList: true, subtree: true });
+    });
+  });
+  const names = () => asked.map((name) => name.replace(/-[\w-]{8}\.js$/, ''));
+  await page.click('.ProseMirror p');
+  await page.keyboard.type('The bridge was built by friends.');
+  await page.waitForSelector('.ProseMirror p:text("built by friends.")');
+  assert.deepEqual(names(), ['editor', 'rest']);
+  send();
+  await page.waitForSelector('.ProseMirror [data-issue]:text("was built")');
+  assert.deepEqual(names(), ['editor', 'rest', 'grading.web.serve.worker']);
+  const [there, wanted] = await page.evaluate(() => [
+    performance.getEntriesByName('document')[0]!.startTime,
+    performance
+      .getEntriesByType('resource')
+      .find(({ name }) => name.includes('/assets/rest-'))!.startTime,
+  ]);
+  assert.ok(there! < wanted!, `${wanted} ms, and the document at ${there}`);
+});
+
 test('a browser that allows no workers grades in the page', async () => {
   const { page, asked } = await open((page) =>
     page.addInitScript(() => {
