@@ -5,7 +5,15 @@ import { seedsOr } from '../../../../tools/bloodjs/test/seeds.mts';
 import { Chance } from '../../test/random.mjs';
 import { open, start } from './browsers.mjs';
 import { bundle } from './build.mjs';
-import { Both, Broken, use } from './person.mjs';
+import {
+  Both,
+  Broken,
+  holding,
+  scrollTo,
+  use,
+  writeForGood,
+  writeOn,
+} from './person.mjs';
 
 const names = (process.env.BROWSERS ?? 'chrome').split(',');
 /** What people do everywhere, and what they only do in some browsers. Chrome alone lets a test use an input method. */
@@ -26,8 +34,11 @@ const [DOCUMENTS, AT_ONCE, STEPS] = [80, 4, 20];
 const script = await bundle('person.mjs');
 /** Edits one document at random. Some of them are longer than many windows, and ours leaves out what is far away. */
 async function edit(browser, both, own) {
-  await both.show({ seed: own, long: own % 5 === 0 });
-  await use(both, new Chance(own), deedsIn(browser.name), STEPS);
+  const long = own % 5 === 0;
+  await both.show({ seed: own, long });
+  const deeds = deedsIn(browser.name);
+  if (long) deeds.push('scroll', 'scroll', 'scroll');
+  await use(both, new Chance(own), deeds, STEPS);
 }
 const node = (type, content, attrs) => ({ type, content, attrs });
 const text = (type, text, attrs) => node(type, [{ type: 'text', text }], attrs);
@@ -101,6 +112,40 @@ async function typeAmongMarks(_, both) {
     await mark(ISSUE, COMMENT);
   });
 }
+/** Many blocks. In a low window most of them are far away. */
+const LONG = node(
+  'doc',
+  Array.from({ length: 80 }, (_, i) => text('paragraph', `${i} one two three`))
+);
+/** What somebody writes at once or in several steps. */
+const WAYS = {
+  insert: [(page) => page.keyboard.insertText('two words')],
+  compose: [
+    (page) => writeOn(page, '水'),
+    (page) => writeOn(page, '水曜'),
+    (page) => writeForGood(page, '水曜日'),
+  ],
+};
+/** Writes where the cursor is far above the window, and over what is selected from there on or up to there. */
+async function writeFarAway(browser, both) {
+  const click = (held = []) => [
+    `a click with ${held}`,
+    (page) => holding(page, held, () => page.mouse.click(60, 100)),
+  ];
+  const selections = [
+    [scrollTo(400), click()],
+    [scrollTo(400), click(), scrollTo(2000), click(['Shift'])],
+    [scrollTo(2000), click(), scrollTo(400), click(['Shift'])],
+  ];
+  const canWrite = OTHERS[browser.name]?.includes('compose');
+  for (const way of canWrite ? ['insert', 'compose'] : ['insert'])
+    for (const selection of selections) {
+      await both.show({ json: LONG, long: true });
+      for (const deed of [...selection, scrollTo(3000)])
+        await both.do(...deed, 500);
+      for (const write of WAYS[way]) await both.do(way, write, 300);
+    }
+}
 /** Edits documents until none is left, and notes those that didn't come out the same. */
 async function editAll(browser, seeds, found, edit) {
   let both = await Both.open(browser, open, script);
@@ -165,5 +210,7 @@ describe('a person at random', () => {
       compare(name, Math.ceil(DOCUMENTS / 4), dropEarly));
     test(`${name}, typing while marks come`, () =>
       compare(name, 1, typeAmongMarks));
+    test(`${name}, writing where it's far away`, () =>
+      compare(name, 1, writeFarAway));
   }
 });

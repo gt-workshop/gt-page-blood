@@ -61,6 +61,13 @@ addEventListener(
   (event) => event.target === document.body && event.preventDefault()
 );
 
+// Where the cursor is once a browser has written something into a long document. For an input method, Chrome counts the
+// letters before it that are laid out, so ours must not change which ones these are in the meantime.
+addEventListener(
+  'input',
+  () => isLong && told.push(`the cursor is at ${selected(view.dom)}`),
+  true
+);
 // A link in a document that nobody can edit would lead away from this page. The view has heard of the click before.
 document.addEventListener('click', (event) => {
   if (event.target.closest('a')) event.preventDefault();
@@ -130,7 +137,7 @@ function html() {
   const all = outerHTML.replace(className, [...classList].sort().join(' '));
   return isLong ? plain(all) : all;
 }
-/** Where somebody can use the document with a mouse, and what can be dragged there. */
+/** Where somebody can use the document with a mouse, what can be dragged there, and how far a long one can be scrolled. */
 function box() {
   const { left, top, width, height } = view.dom.getBoundingClientRect();
   if (!isLong)
@@ -140,10 +147,18 @@ function box() {
     };
   const seen = Math.max(top, EDGE);
   const bottom = Math.min(top + height, innerHeight - EDGE);
-  return { left, top: seen, width, height: bottom - seen, grips: grips(EDGE) };
+  return {
+    ...{ left, top: seen, width, height: bottom - seen },
+    grips: grips(EDGE),
+    furthest: document.documentElement.scrollHeight - innerHeight,
+  };
 }
-/** Where the document is in the window, and how far that is scrolled if it is a long one. */
-export function place() {
+/**
+ * Where the document is in the window, and how far that is scrolled if it is a long one. Each time a moment goes by, after
+ * which ours goes on finding out how high the blocks are that are far away.
+ */
+export async function place() {
+  if (isLong) await pass(1);
   return { box: box(), scrolled: isLong ? Math.round(scrollY) : 0 };
 }
 /** Lets the browser choose now what it keeps in its place in a long document. */

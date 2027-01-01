@@ -106,13 +106,12 @@ const DEEDS = {
 function checkOut([ours, theirs]) {
   const blocks = [...ours.view.dom.children];
   const { doc, selection } = theirs.view.view.state;
-  // These always stay.
-  const held = [
-    ...[0, blocks.length - 1],
-    ...[selection.anchor, selection.head].map((pos) =>
-      doc.resolve(pos).index(0)
-    ),
-  ];
+  // These always stay: the first and the last block, and those around the ends of the selection.
+  const held = [selection.anchor, selection.head].flatMap((pos) => {
+    const at = doc.resolve(pos).index(0);
+    return [at - 1, at, at + 1];
+  });
+  held.push(0, blocks.length - 1);
   const isFlat = (block) => block?.getBoundingClientRect().height === 0;
   for (const [at, block] of blocks.entries()) {
     const { top, bottom } = block.getBoundingClientRect();

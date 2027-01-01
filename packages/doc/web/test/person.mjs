@@ -101,9 +101,9 @@ export class Both {
     this.last = theirs;
   }
   /**
-   * Where both documents are, once they have come to rest in the same place. Ours finds out a moment later how high the
-   * blocks are that are far away, and browsers don't keep what somebody sees in its place at once. Some of them also go to
-   * another place in many small steps.
+   * Where both documents are, once they are equally high and have come to rest in the same place. Ours finds out a moment
+   * later how high the blocks are that are far away, and browsers don't keep what somebody sees in its place at once. Some
+   * of them also go to another place in many small steps.
    */
   async settle(after) {
     let before = [];
@@ -113,7 +113,10 @@ export class Both {
       );
       const now = places.map(({ scrolled }) => scrolled);
       const [ours, theirs] = now;
-      const isStill = !this.isLong || String(now) === String(before);
+      const furthest = places.map(({ box }) => box.furthest);
+      const isKnown = Math.abs(furthest[0] - furthest[1]) <= 1;
+      const isStill =
+        !this.isLong || (isKnown && String(now) === String(before));
       before = now;
       if ((ours === theirs && isStill) || i > 40) return places;
       // Browsers scroll by whole pixels, and ours may go there in several steps.
@@ -232,6 +235,7 @@ function randomDeed(c, box, kind) {
   if (kind === 'early') return earlyPaste(c);
   if (kind in EARLY_DROPS) return earlyDrop(c, kind);
   if (kind === 'compose') return randomWriting(c);
+  if (kind === 'scroll') return scrollTo(Math.round(c.next() * box.furthest));
   if (kind === 'correct') return seeded(c, 'correcting a word', 'correct');
   if (kind === 'format')
     return seeded(c, 'other looks by the browser', 'format');
@@ -255,9 +259,14 @@ function randomDeed(c, box, kind) {
 /** How long the person waits after that, in milliseconds. */
 const randomPause = (c) => c.pick([0, 5, 25, 30, 60, 250, 700]);
 
+/** Scrolls the window of a long document. */
+export const scrollTo = (top) => [
+  `scrolling to ${top}`,
+  (page) => page.evaluate((top) => window.tests.scroll(top), top),
+];
 const rounded = (point) => point.map((n) => n.toFixed(1)).join(', ');
 /** Does something while keys are held. */
-async function holding(page, keys, act) {
+export async function holding(page, keys, act) {
   for (const key of keys) await page.keyboard.down(key);
   const answer = await act();
   for (const key of keys) await page.keyboard.up(key);
@@ -437,13 +446,13 @@ async function protocol(page) {
   return sessions.get(page);
 }
 /** Shows a text that an input method is still working on, with the cursor in it. */
-const writeOn = async (page, text, caret = text.length) =>
+export const writeOn = async (page, text, caret = text.length) =>
   (await protocol(page)).send('Input.imeSetComposition', {
     text,
     selectionStart: caret,
     selectionEnd: caret,
   });
-const writeForGood = async (page, text) =>
+export const writeForGood = async (page, text) =>
   (await protocol(page)).send('Input.insertText', { text });
 /** Writes on with an input method, takes over what was written, or gives up. */
 function randomWriting(c) {
