@@ -10,13 +10,16 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { original } from '../original.mjs';
 import { explore } from '../random.mjs';
 import { walkBoth } from './both.mjs';
 import { known } from './known.mjs';
 import { walk } from './walks.mjs';
+
+const playwright = createRequire(
+  new URL('../../../apps/web/package.json', import.meta.url)
+)('playwright-core');
 
 const ENGINES = ['webkit', 'firefox'];
 const STEPS = 20;
@@ -52,21 +55,6 @@ const results =
   );
 rmSync(results, { recursive: true, force: true });
 mkdirSync(results, { recursive: true });
-
-const playwright = createRequire(
-  new URL('../../../apps/web/package.json', import.meta.url)
-)('playwright-core');
-
-/**
- * Linux moves the edges of letters onto pixels, and how far depends on what else their font has. The new version first loads
- * only parts of its fonts, and so nothing may move here, as in the pictures from Chrome.
- */
-const env = {
-  ...process.env,
-  ...(process.platform === 'linux' && {
-    FONTCONFIG_FILE: fileURLToPath(new URL('fonts.conf', import.meta.url)),
-  }),
-};
 
 const started = performance.now();
 const totals = { scenes: 0, same: 0, different: 0, failed: 0, captures: 0 };
@@ -163,7 +151,7 @@ for (const engine of named.length ? named : ENGINES) {
     const sides = await Promise.all(
       urls.map(async (url) => ({
         url,
-        browser: await playwright[engine].launch({ env }),
+        browser: await playwright[engine].launch(),
       }))
     );
     for (let number; (number = take()) !== undefined; ) {

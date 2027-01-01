@@ -157,6 +157,10 @@ export const scenes = [
         ],
       }),
     },
+    native: {
+      differs:
+        'Chrome only pretends to have a sharp screen here, and then makes its blurred sign for a broken image larger',
+    },
   },
   {
     name: 'an image is copied and pasted',
@@ -269,7 +273,14 @@ export const scenes = [
         content: mdx(
           p('Above it.'),
           image(picture(360, 120), 'Mountains'),
-          component('Callout', 'type="tip"', p('Mind the gap.')),
+          // On the middle of a single line, a fraction of a pixel would say on which side of it the image lands.
+          component(
+            'Callout',
+            'type="tip"',
+            p(
+              'Mind the gap. It is wider where the platform has a bend, and the doors at both ends of the train open there as well.'
+            )
+          ),
           component(
             'Tabs',
             '',

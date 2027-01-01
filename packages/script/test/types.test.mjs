@@ -1,5 +1,5 @@
 // Takes the types out of TypeScript beside Sucrase, which the original uses: of the app's files, of some that are
-// installed, and of random changes to pieces of them. SEED=.. repeats a run, and MORE=10 makes it ten times longer.
+// installed, and of random changes to pieces of them. SEED=.. repeats a run, and TIMES=10 makes it ten times longer.
 import assert from 'node:assert/strict';
 import { globSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -9,7 +9,7 @@ import { native } from '../../../tools/bloodjs/test/native.mjs';
 import { builds } from './ours.mjs';
 import { Chance, seed } from './random.mjs';
 
-const more = Number(process.env.MORE ?? 1);
+const more = Number(process.env.TIMES ?? 1);
 const root = fileURLToPath(new URL('../../..', import.meta.url));
 const app = new URL('../../../apps/page/package.json', import.meta.url);
 const { transform } = createRequire(app)('sucrase');
