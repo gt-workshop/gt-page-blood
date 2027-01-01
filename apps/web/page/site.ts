@@ -116,9 +116,11 @@ export const site: Site = {
     link: 'page/link.ts',
   },
   server: 'page/server.ts',
+  sheets: { '/mdx.css': ['editor/mdx.css', 'editor/mdxDocs.css'].map(style) },
   constants: async ({ file }) => ({
     INSTALLERS: await installersThere(),
     ART: file('/celsus.png'),
+    MDX_STYLES: file('/mdx.css'),
     BUILT: built,
     GOOGLE: google(),
     IS_APP: false,
