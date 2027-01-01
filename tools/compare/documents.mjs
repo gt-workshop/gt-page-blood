@@ -157,6 +157,41 @@ export const notes = (...blocks) => ({
   ],
 });
 
+/** A document with some of everything and a few others, for scenes about how the page looks. */
+export const mixed = () =>
+  library(
+    {
+      title: 'The harbor',
+      content: [
+        title('The harbor'),
+        p(
+          'The boats were repaired in a single afternoon, although it was very cold. See ',
+          link('the plan', 'https://example.com/plan'),
+          ', which is ',
+          marked('final', 'strong'),
+          ' and ',
+          marked('short', 'em'),
+          '.'
+        ),
+        h(2, 'What it needs'),
+        bullets('A new roof', ['Two ladders', bullets('A long one')], 'Nails'),
+        numbers('Measure', 'Cut'),
+        quote(p('Measure twice and cut once.')),
+        h(2, 'The list as a program'),
+        code(
+          'js',
+          "// What the harbor needs, with a comment that is too long for a narrow window.\nconst needs = ['roof', 'ladders', 'nails'];"
+        ),
+        h(3, 'A picture'),
+        image(picture(320, 120), 'The harbor'),
+        rule,
+        p('In order to save some time, the work was quickly begun on Monday.'),
+      ],
+    },
+    { title: 'Groceries', content: 'Bread, milk and two lemons.' },
+    { title: 'Plans for the garden', content: 'Dig the beds in March.' }
+  );
+
 /** Some ordinary documents, for scenes that are about something else. */
 export const few = () =>
   library(

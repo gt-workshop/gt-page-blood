@@ -13,11 +13,11 @@ import {
 } from '../documents.mjs';
 
 export const covers = [
-  'src/editor/Page.tsx',
-  'src/editor/schema.ts',
-  'src/editor/pageDocument.ts',
-  'src/editor/linked.ts',
-  'src/library/documentName.ts',
+  'editor/Page.tsx',
+  'editor/schema.ts',
+  'editor/pageDocument.ts',
+  'editor/linked.ts',
+  'library/documentName.ts',
 ];
 
 const text = () =>

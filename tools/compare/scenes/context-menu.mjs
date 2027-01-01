@@ -17,10 +17,10 @@ import {
 } from '../documents.mjs';
 
 export const covers = [
-  'src/editor/EditorMenu.tsx',
-  'src/editor/Surfaces.tsx',
-  'src/editor/context.ts',
-  'src/editor/clipboard.ts',
+  'editor/EditorMenu.tsx',
+  'editor/Surfaces.tsx',
+  'editor/context.ts',
+  'editor/clipboard.ts',
 ];
 
 const text = () =>

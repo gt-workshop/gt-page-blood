@@ -1,13 +1,13 @@
 import { code, library, marked, p } from '../documents.mjs';
 
 export const covers = [
-  'src/remix/useRules.ts',
-  'src/remix/rules.ts',
-  'src/remix/ruleTools.ts',
-  'src/remix/ruleRuntime.ts',
-  'src/remix/ruleEngine.ts',
-  'src/remix/rule.worker.ts',
-  'src/editor/Writing.tsx',
+  'remix/useRules.ts',
+  'remix/rules.ts',
+  'remix/ruleTools.ts',
+  'remix/ruleRuntime.ts',
+  'remix/ruleEngine.ts',
+  'remix/rule.worker.ts',
+  'editor/Writing.tsx',
 ];
 
 const text = () =>
