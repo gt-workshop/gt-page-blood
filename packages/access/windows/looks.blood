@@ -1,0 +1,125 @@
+/// How texts look, by the system's numbers for it.
+namespace access.windows
+
+/// What is the same about the looks of all of a range. Something without a text looks like its neighbors.
+fn Window.look(w: Window, r: access.texts.Range, id: i32) -> Answer {
+    let out: Option<Answer> = .None
+    for p in w.pieces_in(r) {
+        let one = w.look_of(p, id)
+        if one is .Nothing && is_about_letters(id) { continue }
+        if out is .Some(before) && before != one { return .Mixed }
+        out = .Some(move one)
+    }
+    out ?? .Nothing
+}
+/// The first part of a range where something looks like that, or the last one.
+fn Window.find_look(w: Window, r: access.texts.Range, id: i32, wanted: Answer, is_back: bool) -> Option<access.texts.Range> {
+    let parts = w.pieces_in(r)
+    let out: Option<(access.texts.Part, access.texts.Part)> = .None
+    for i in 0..parts.len() {
+        let p = parts[if is_back { parts.len() - 1 - i } else { i }]
+        if w.look_of(p, id) != wanted { if out is .Some(_) { break } else { continue } }
+        out = .Some(if out is .Some((first, last)) { if is_back { (p, last) } else { (first, p) } } else { (p, p) })
+    }
+    let (first, last) = out?
+    .Some(access.texts.Range {
+        from: access.texts.Spot { thing: first.thing, at: first.from }
+        to: access.texts.Spot { thing: last.thing, at: last.to, is_before: true }
+    })
+}
+/// The parts of a range between its first and its last letter.
+priv fn Window.pieces_in(w: Window, r: access.texts.Range) -> Vec<access.texts.Part> {
+    let t = w.texts(.Letter)
+    t.pieces_of(t.on_letters(r))
+}
+priv fn is_about_letters(id: i32) -> bool {
+    match id {
+        FONT | FONT_SIZE | FONT_WEIGHT | COLOR | BACK | IS_ITALIC | UNDERLINE | STRIKETHROUGH | ALIGNMENT => true
+        _ => false
+    }
+}
+
+priv fn Window.look_of(w: Window, p: access.texts.Part, id: i32) -> Answer {
+    let at = p.thing
+    if at == view.NOWHERE { return .Nothing }
+    if is_about_letters(id) { return if w.live.entry(at).letters is .Some(l) { look_of_letters(l, id) } else { .Nothing } }
+    match id {
+        TEXT_CULTURE => .Language(w.language.to_owned())
+        IS_HIDDEN => .Flag(false)
+        IS_TEXT_READ_ONLY => .Flag(w.is_fixed(w.live.field_around(at) ?? at))
+        IS_SUBSCRIPT => .Flag(w.is_in_a(at, .Subscript))
+        IS_SUPERSCRIPT => .Flag(w.is_in_a(at, .Superscript))
+        OVERLINE | DIRECTION => .Whole(0)
+        BULLET => .Whole(w.bullet_of(at))
+        STYLE => .Whole(w.style_of(at))
+        STYLE_NAME => .Words(if w.is_in_a(at, .Mark) { "highlight" } else { "" })
+        ANNOTATIONS => w.remarks_on(p)
+        _ => .Unknown
+    }
+}
+/// Nobody asks for the shape of a letter here, only for its font, so the two that the app has go by their names.
+priv fn look_of_letters(l: access.live.Letters, id: i32) -> Answer {
+    match id {
+        FONT => .Words(if l.is_code { "Katagami Mono" } else { "Katagami Text" })
+        // In points, of which there are 72 to an inch and not 96, and only whole or half ones.
+        FONT_SIZE => .Number((l.size * 1.5).round() / 2.0)
+        FONT_WEIGHT => .Whole(l.weight.to_i32())
+        COLOR => .Whole(number_of(l.color))
+        BACK => if l.back is .Some(color) { .Whole(number_of(color)) } else { .Nothing }
+        IS_ITALIC => .Flag(l.is_italic)
+        UNDERLINE => .Whole(if l.is_underlined { 1 } else { 0 })
+        ALIGNMENT => .Whole(l.side.index().to_i32())
+        _ => .Whole(if l.is_struck { 1 } else { 0 })
+    }
+}
+/// A color as Windows has it, with red at the end.
+priv fn number_of(c: access.live.Color) -> i32 { c.b.to_i32() * 65536 + c.g.to_i32() * 256 + c.r.to_i32() }
+
+priv fn Window.closest(w: Window, at: u32, role: access.Role) -> Option<u32> {
+    let up = at
+    while up != view.NOWHERE && w.live.thing(up).role != role { up = w.live.parent(up) }
+    if up == view.NOWHERE { .None } else { .Some(up) }
+}
+priv fn Window.is_in_a(w: Window, at: u32, role: access.Role) -> bool { w.closest(at, role) is .Some(_) }
+
+/// The dot of the list item that something is in: none, a ring, a dot or a square, as Windows numbers them.
+priv fn Window.bullet_of(w: Window, at: u32) -> i32 {
+    let item = w.closest(at, .ListItem) ?? return 0
+    for one in w.live.children(item) {
+        if w.live.thing(one).role is .ListMarker {
+            return match chars.at(w.live.thing(one).name, 0) { '◦' => 1, '•' => 2, '▪' => 4, _ => 0 }
+        }
+    }
+    // The styles of the app take the dot from each `<li>`, and nobody sees that anything else would have one.
+    if w.live.thing(item).tag is .Li { 0 } else { 2 }
+}
+priv const NORMAL: i32 = 70012
+/// What kind of paragraph something is in, where Windows counts from 70000: a heading by its size, a part of a list, a quote, or 12
+/// for none of those. A marked text has a style of its own.
+priv fn Window.style_of(w: Window, at: u32) -> i32 {
+    let up = at
+    while up != view.NOWHERE {
+        let t = w.live.thing(up)
+        match t.role {
+            .Heading => return 70000 + if t.level == 0 { 12 } else if t.level > 9 { 0 } else { t.level.to_i32() }
+            .ListItem => return if w.bullet_of(up) > 0 { 70015 } else if w.has_marker(up) { 70016 } else { NORMAL }
+            .Mark => return 70000
+            .Blockquote => return 70014
+            _ => ()
+        }
+        up = w.live.parent(up)
+    }
+    NORMAL
+}
+priv fn Window.has_marker(w: Window, item: u32) -> bool {
+    w.live.children(item).any({ one => w.live.thing(one).role is .ListMarker })
+}
+
+/// What the system thinks of some words: 60001 for wrong ones. Nobody can say it at once of a part that only has some.
+priv fn Window.remarks_on(w: Window, p: access.texts.Part) -> Answer {
+    for word in w.live.entry(p.thing).wrong {
+        if word.to <= p.from || word.from >= p.to { continue }
+        return if word.from <= p.from && p.to <= word.to { .Wholes([60001]) } else { .Mixed }
+    }
+    .Nothing
+}
