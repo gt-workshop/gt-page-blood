@@ -4,5 +4,10 @@ import { createRules } from '../../en/src/rules.js';
 import { americanWording } from './wording.js';
 
 export { difficulty } from '../../en/src/difficulty.js';
-export const rules: ReturnType<typeof createRules>['rules'] =
-  createRules(americanWording).rules;
+type Rules = ReturnType<typeof createRules>;
+const english = createRules(americanWording);
+// Plugins can select any check, including those that are off by default.
+export const rules: Rules['rules'] & Rules['optionalRules'] = {
+  ...english.rules,
+  ...english.optionalRules,
+};

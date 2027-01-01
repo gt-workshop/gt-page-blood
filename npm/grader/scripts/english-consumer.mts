@@ -24,7 +24,6 @@ assert.deepEqual(
   new Set(ruleNames),
   new Set([
     'passive',
-    'adverb',
     'complex',
     'filler',
     'hiddenAction',
@@ -34,7 +33,11 @@ assert.deepEqual(
     'weakVerbUse',
   ])
 );
-for (const [name, rule] of Object.entries(en.rules)) {
+assert.deepEqual(Object.keys(en.optionalRules), ['adverb']);
+for (const [name, rule] of Object.entries({
+  ...en.rules,
+  ...en.optionalRules,
+})) {
   for (const issue of rule(text, sentence)) {
     assert.equal(issue.type, `english.${name}`);
   }

@@ -29,7 +29,6 @@ for (const { type, range } of issues) {
   console.log(type, text.slice(range.start, range.end));
 }
 // english.passive was quickly reviewed
-// english.adverb quickly
 ```
 
 ## gt.page: Open-source, AI-native word processor

@@ -20,7 +20,9 @@ export const qualifier = phraseDetector('qualifier', (forms, i) => {
   if (
     form === 'i' &&
     (next === 'think' || next === 'believe') &&
-    !ruleThoughtObjects.has(after)
+    !ruleThoughtObjects.has(after) &&
+    // "It knows how I think" describes the thinking.
+    !(!after && /^(?:how|what|why)$/u.test(prev))
   )
     return i + 1;
   if (

@@ -78,4 +78,13 @@ const isKnown = (what, { what: pressed }, { open }, before) =>
   (pressed === 'down' ||
     (before?.open.includes('dialog') && !open.includes('dialog')));
 play('somebody who goes through a page at random', walks(60), { isKnown });
-play('the same with bars that stay', walks(20, { bars: true }), { isKnown });
+/**
+ * A bar that is held goes on by itself. Here that takes a step that waits, and in Chrome the steps of a slow computer can take
+ * as long.
+ */
+const isFurther = (what, step, seen, before) =>
+  (seen.isHeld && what.startsWith('places')) ||
+  isKnown(what, step, seen, before);
+play('the same with bars that stay', walks(20, { bars: true }), {
+  isKnown: isFurther,
+});

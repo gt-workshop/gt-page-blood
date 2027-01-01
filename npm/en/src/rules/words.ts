@@ -22,6 +22,7 @@ export const rulePositionAdverbs = ruleTerms(
 const ruleNotAdverbs = ruleTerms(`
   assembly belly family folly jelly melancholy
   butterfly dragonfly firefly housefly mayfly
+  anomaly homily monopoly panoply otherworldly webassembly
   apply reapply comply imply multiply reply supply resupply bully rally tally
 
   brotherly sisterly fatherly motherly neighborly neighbourly friendly unfriendly elderly

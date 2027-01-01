@@ -67,7 +67,7 @@ test('the locale chooses English scoring and usage even when callers supply the 
   assert.deepEqual(other.issues, []);
   assert.deepEqual(
     english.issues.map((issue) => issue.type),
-    ['english.passive', 'english.adverb']
+    ['english.passive']
   );
 });
 
@@ -77,6 +77,7 @@ test('replacing or adding a named rule leaves the shared English rules intact', 
     ...enUS,
     rules: {
       ...enUS.rules,
+      ...enUS.optionalRules,
       passive: () => [],
       opening: (_text, { words }) => [words[0]],
     },
@@ -88,7 +89,7 @@ test('replacing or adding a named rule leaves the shared English rules intact', 
   ]);
   assert.deepEqual(
     grade(text).issues.map(({ type }) => type),
-    ['english.passive', 'english.adverb']
+    ['english.passive']
   );
 });
 
@@ -104,7 +105,11 @@ test('English names are independent of compilation and cannot be inherited by re
   );
   const replaced = defineLanguage({
     ...enUS,
-    rules: { ...enUS.rules, passive: (_text, { words }) => [words[0]] },
+    rules: {
+      ...enUS.rules,
+      ...enUS.optionalRules,
+      passive: (_text, { words }) => [words[0]],
+    },
   });
   assert.deepEqual(
     new CoreGrader({ languages: [replaced] }).grade(text).issues,

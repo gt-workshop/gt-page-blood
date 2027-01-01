@@ -85,14 +85,18 @@ export async function say(folder: string, line: string) {
   return answer.endsWith('\n') ? answer.slice(0, -1) : undefined;
 }
 
-/** Starts an app that nobody sees, with these settings in its environment. `ended` has its code. */
+/**
+ * Starts an app that nobody sees, with these settings in its environment. What is in `first` stands in front of its own arguments,
+ * because a Mac takes settings there. `ended` has its code.
+ */
 export function start(
   t: TestContext,
   folder: string,
   path = PROGRAM,
-  settings: NodeJS.ProcessEnv = {}
+  settings: NodeJS.ProcessEnv = {},
+  first: string[] = []
 ) {
-  const program = spawn(path, [`--user-data-dir=${folder}`], {
+  const program = spawn(path, [...first, `--user-data-dir=${folder}`], {
     env: { ...process.env, ...settings, GT_PAGE_AUTOMATION: '1' },
     stdio: 'inherit',
   });

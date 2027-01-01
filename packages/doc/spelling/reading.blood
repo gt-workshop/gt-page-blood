@@ -11,19 +11,21 @@ struct Run { at: u64, pos: u64, size: u64 }
 struct Block { node: doc.Node, pos: u64, at: spelling.Part }
 fn Run.end(r: Run) -> u64 { r.pos + r.size }
 
-/// Reads all textblocks that reach between two positions. The source of components isn't checked.
-fn read(p: doc.Pool, d: doc.Node, from: u64, to: u64) -> Reading {
+/// Reads all textblocks that reach between two positions, apart from those in the hidden parts. The source of components isn't
+/// checked.
+fn read(p: doc.Pool, d: doc.Node, from: u64, to: u64, hidden: [spelling.Part] = []) -> Reading {
     let r = Reading {}
     let gap = ""
     p.nodes_between(d, from, to) { n, pos, _, _ =>
         let t = p.type_of(n)
-        if t.is_textblock() && !(t is .MdxBlock) {
+        let is_hidden = hidden.any({ h => h.from <= pos && pos < h.to })
+        if t.is_textblock() && !is_hidden && !(t is .MdxBlock) {
             r.text.push(gap)
             r.add_block(p, n, pos + 1)
             // Chrome reads one line more behind a paragraph, because of the space below it.
             gap = if t is .Paragraph { "\n\n" } else { "\n" }
         }
-        !t.is_textblock()
+        !is_hidden && !t.is_textblock()
     }
     r
 }
@@ -53,6 +55,19 @@ pub fn near(p: doc.Pool, d: doc.Node, at: spelling.Part) -> Option<spelling.Near
     let (most, size) = (3 * spelling.REACH, p.content(d).size())
     let r = read(p, d, if at.from > most { at.from - most } else { 0 }, std.num.min(at.to + most, size))
     .Some(spelling.near(r.text, spelling.Part { from: r.offset(at.from)?, to: r.offset(at.to)? }))
+}
+
+/// What other programs get of a part of a document, which is the text that Chrome reads from the page. Parts that nobody can see
+/// aren't in there, and a space that keeps two words in one line is like any other.
+pub fn text_between(p: doc.Pool, d: doc.Node, at: spelling.Part, hidden: [spelling.Part]) -> str {
+    let r = read(p, d, at.from, at.to, hidden)
+    let (from, to) = (r.text.len(), 0u64)
+    // The ends can be beside all letters, where a rule or a whole component is selected.
+    for n in r.runs {
+        if n.end() >= at.from { from = std.num.min(from, n.at + std.num.max(at.from, n.pos) - n.pos) }
+        if n.pos <= at.to { to = n.at + std.num.min(at.to - n.pos, n.size) }
+    }
+    if from < to { r.text[from..to].clone().replace("\u{a0}", " ") } else { "" }
 }
 
 /// Where a position of the document is in the text.

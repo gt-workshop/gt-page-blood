@@ -1,6 +1,7 @@
 // Texts to compare graders with: real ones, and parts to make others of.
 import { globSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const root = join(import.meta.dirname, '../../..');
 
@@ -24,6 +25,37 @@ export function corpus() {
   for (const file of read('*.md', 'apps/*/*.md', 'apps/docs/content/**/*.md'))
     texts.push(file, ...file.split('\n\n'));
   return [...new Set(texts)];
+}
+
+/** The words of the checks: all that are in our lists, and in the code of the original's checks. */
+function knownWords() {
+  const files = globSync('packages/grader/en/{lexicon,rules/*}.blood', {
+    cwd: root,
+  }).map((path) => join(root, path));
+  files.push(
+    fileURLToPath(import.meta.resolve('gt-grader-typescript/plugins'))
+  );
+  const code = files.sort().map((path) => readFileSync(path, 'utf8'));
+  return [...new Set(code.join('\n').match(/[a-z]+(?:['-][a-z]+)*/g))];
+}
+
+/**
+ * Makes sentences that are close to what the checks look for: each is one of these texts in which some words are left
+ * out, added or changed.
+ */
+export function nearMisses(texts) {
+  const sentences = texts.filter((t) => t.length < 200 && t.includes(' '));
+  const known = knownWords();
+  return (roll) => {
+    const one = (list) => list[roll(list.length)];
+    const words = one(sentences).split(' ');
+    for (let left = 1 + roll(3); left; left--) {
+      const word = one(roll(2) ? known : one(sentences).split(' '));
+      const at = roll(words.length + 1);
+      words.splice(at, roll(3), ...(roll(4) ? [word] : []));
+    }
+    return words.join(' ');
+  };
 }
 
 export const WORDS =

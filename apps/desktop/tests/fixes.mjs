@@ -5,7 +5,7 @@ const sentence =
   'When the village council met on Friday to discuss the construction of a new bridge over the river that divides the village into two separate neighborhoods, the members decided to ask the county for additional funding before construction could begin.';
 const replacement =
   'On Friday, the village council discussed a new bridge. It would span the river between two neighborhoods. The council will ask the county for more money before work starts.';
-const draft = replacement.replace('discussed', 'quickly discussed');
+const draft = replacement.replace('discussed', 'really discussed');
 const passive = replacement.replace(
   'the village council discussed a new bridge',
   'a new bridge was discussed by the village council'
@@ -360,7 +360,7 @@ export async function checkFixes(page) {
       assert.ok(!note.includes(candidate));
     await page.evaluate(() => window.finishReview());
   }
-  await review(draft, ['english.adverb']);
+  await review(draft, ['english.intensifier']);
   await review(passive, ['english.passive']);
   await review(replacement, []);
   await fix.filter({ hasText: replacement }).waitFor();
@@ -552,7 +552,7 @@ export async function checkFixes(page) {
   assert.equal(await editor.textContent(), 'Sam wrote the letter.');
 
   // Identical comments share a potential request, but dismissal is per occurrence.
-  const repeated = 'We quickly left. We quickly left.';
+  const repeated = 'We really left. We really left.';
   const countBeforeDismiss = await page.evaluate(
     () => window.fixRequests.length
   );
@@ -573,7 +573,7 @@ export async function checkFixes(page) {
       range.setEndBefore(el);
       return range.toString();
     }),
-    'We quickly left. We '
+    'We really left. We '
   );
   assert.equal(await editor.textContent(), repeated);
   // Dismissing returns focus to the caret after the inserted paragraph.
@@ -605,8 +605,8 @@ export async function checkFixes(page) {
   const count = await page.evaluate(() => window.fixRequests.length);
   await editor.click();
   await editor.press('ControlOrMeta+a');
-  await page.keyboard.insertText('We read the letter carefully.');
-  await quote.filter({ hasText: 'carefully' }).waitFor();
+  await page.keyboard.insertText('We read a very long letter.');
+  await quote.filter({ hasText: 'very' }).waitFor();
   await page.clock.runFor(15_100);
   assert.equal(await page.evaluate(() => window.fixRequests.length), count);
   assert.equal(await fix.count(), 0);

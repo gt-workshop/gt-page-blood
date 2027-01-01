@@ -6,6 +6,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import '../../../tools/bloodjs/test/words.mjs';
 import { buildFast, root, workspace } from './program.mjs';
 
 /** Builds a program, unless it was built before. */

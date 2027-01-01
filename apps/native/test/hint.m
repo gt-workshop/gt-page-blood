@@ -2,15 +2,9 @@
 // the system keeps for them. The window is never shown.
 #import "app.h"
 
-// The view that `ui` draws in.
-@interface Page : NSView
-@end
-@implementation Page
-- (long)shellHandle { return 1; }
-@end
-
 static NSWindow *window;
-NSWindow *gt_app_window(uint64_t number) { return (void)number, window; }
+static NSView *page;
+NSView *gt_app_page(uint64_t number) { return (void)number, page; }
 NSString *gt_app_text(const uint8_t *bytes, size_t size) {
     return [[NSString alloc] initWithBytes:bytes length:size encoding:NSUTF8StringEncoding];
 }
@@ -20,7 +14,7 @@ int main(void) {
     @autoreleasepool {
         NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskResizable;
         window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 600, 400) styleMask:style backing:NSBackingStoreBuffered defer:YES];
-        Page *page = [[Page alloc] initWithFrame:window.contentView.bounds];
+        page = [[NSView alloc] initWithFrame:window.contentView.bounds];
         [window.contentView addSubview:page];
         for (NSString *text in @[@"Bold", @"Italic", @"", @"Link", @"Image", @""]) {
             gt_app_hint(1, (const uint8_t *)text.UTF8String, text.length);
