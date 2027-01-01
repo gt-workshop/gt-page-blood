@@ -22,6 +22,7 @@ const {
   pullNumber,
   saveWorkspace,
 } = await library('githubWorkspace');
+const { githubErrors } = await library('errors');
 
 const { fast } = await build(
   `
@@ -77,7 +78,7 @@ fn read(v: json.Value) -> library.Document { library.read_document(v) ?? library
 
 /// Does what \`next\` says, and tells it each time what came of it.
 pub fn play(next: fn(move str) -> str, reply: js.Fn<fn(str) -> str>, keep: js.Fn<fn(str, str) -> ()>) {
-    provide { Served(reply), Kept(keep), host.Secrets.Brief, host.Browser.Told({ move _page => host.Visit { id: 0, path: "", query: "" } }), github.Session.Of(github.APP), github.Trees.Brief, At, js.Random } {
+    provide { Served(reply), Kept(keep), host.Secrets.Brief, host.Browser.Told({ move _page => host.Visit { id: 0, path: "", query: "" } }), github.Session.Brief, github.Trees.Brief, At, js.Random } {
         let last = ""
         while true {
             let step = next(last.clone())
@@ -757,13 +758,14 @@ async function play(number, steps, options, run) {
   }
   return person.log;
 }
+/** The original breaks off where GitHub says `null` in place of a list, which it never does. Ours says that nothing came. */
+const problem = (error) =>
+  '!' + (error instanceof TypeError ? githubErrors.unavailable : error.message);
 const original = (person) =>
   inApp(person.server, async (kept) => {
     const integration = createGitHubIntegration();
     for (let last = '', step; (step = person.next(last)); ) {
-      const result = await act(JSON.parse(step), integration).catch(
-        (error) => '!' + error.message
-      );
+      const result = await act(JSON.parse(step), integration).catch(problem);
       for (const [name, text] of kept)
         person.kept.set(name.replace('gt-page-', ''), text);
       last = JSON.stringify(result);

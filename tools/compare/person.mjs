@@ -83,9 +83,13 @@ export function person({
 
   const after = (options) => time.pass(options?.time ?? PACE);
 
-  /** An element by its role and name. `in` says inside of which other one, as [role, name]. */
+  /**
+   * An element by its role and name. `in` says inside of which other one, as [role, name]. A page inside of the page is
+   * a `frame`.
+   */
   function find(role, name, { in: place, nth } = {}) {
     const inside = place ? find(...place) : page;
+    if (role === 'frame') return inside.frameLocator(`iframe[title="${name}"]`);
     const named = name === undefined ? {} : { name, exact: true };
     const found = inside.getByRole(role, named);
     return nth === undefined ? found : found.nth(nth);
@@ -128,6 +132,16 @@ export function person({
   }
 
   const keys = (text) => text.replaceAll('Mod', isApple ? 'Meta' : 'Control');
+
+  let touched = -Infinity;
+  /** The browser measures the time between two taps itself, and would take two steps for a double tap. */
+  async function asFinger(act) {
+    const since = performance.now() - touched;
+    if (since < 400)
+      await new Promise((resolve) => setTimeout(resolve, 400 - since));
+    await act();
+    touched = performance.now();
+  }
 
   async function holding(names, act) {
     for (const name of names ?? []) await keyboard.down(keys(name));
@@ -286,11 +300,15 @@ export function person({
       await steps.type(text, options);
     },
 
-    /** Pastes what another program copied: `{ text, html }` and so on, or a text. */
+    /**
+     * Pastes what another program copied: `{ text, html }` and so on, or a text. Without any, pastes what was copied
+     * before.
+     */
     async paste(content, options = {}) {
-      await clipboard.write(
-        typeof content === 'string' ? { text: content } : content
-      );
+      if (content)
+        await clipboard.write(
+          typeof content === 'string' ? { text: content } : content
+        );
       await page.bringToFront();
       const held = ['Mod', ...(options.plain ? ['Shift'] : [])];
       // Which command a key stands for depends on the system that runs the browser, so name it.
@@ -354,7 +372,19 @@ export function person({
       await after(options);
     },
 
+    /**
+     * Says goodbye to the page before it's gone. What a page asks while it goes away gets past everything that could
+     * answer it, so this lets it ask a moment before.
+     */
+    async leave() {
+      await page.evaluate(() =>
+        dispatchEvent(new PageTransitionEvent('pagehide'))
+      );
+      await time.calm();
+    },
+
     async go(address, options) {
+      await steps.leave();
       await page.goto(new URL(address, page.url()).href, {
         waitUntil: 'commit',
       });
@@ -362,6 +392,7 @@ export function person({
     },
 
     async reload(options) {
+      await steps.leave();
       await page.reload({ waitUntil: 'commit' });
       await after(options);
     },
@@ -374,6 +405,7 @@ export function person({
     },
 
     async back(options) {
+      await steps.leave();
       await page.goBack({ waitUntil: 'commit' });
       await after(options);
     },
@@ -386,7 +418,12 @@ export function person({
 
     /** Touches an element with a finger. */
     async tap(role, name, options = {}) {
-      await find(role, name, options).tap({ timeout: PATIENCE });
+      await asFinger(() =>
+        find(role, name, options).tap({
+          timeout: PATIENCE,
+          position: options.at,
+        })
+      );
       await after(options);
     },
 
@@ -400,19 +437,21 @@ export function person({
           type,
           touchPoints: point ? [point] : [],
         });
-      await send('touchStart', at);
-      await time.pass(hold);
-      if (to) {
-        const end = await place(to);
-        for (let part = 0.1; part <= 1.001; part += 0.1) {
-          await send('touchMove', {
-            x: at.x + (end.x - at.x) * part,
-            y: at.y + (end.y - at.y) * part,
-          });
-          await time.pass(16);
+      await asFinger(async () => {
+        await send('touchStart', at);
+        await time.pass(hold);
+        if (to) {
+          const end = await place(to);
+          for (let part = 0.1; part <= 1.001; part += 0.1) {
+            await send('touchMove', {
+              x: at.x + (end.x - at.x) * part,
+              y: at.y + (end.y - at.y) * part,
+            });
+            await time.pass(16);
+          }
         }
-      }
-      await send('touchEnd');
+        await send('touchEnd');
+      });
       await after(options);
     },
 
@@ -428,7 +467,7 @@ export function person({
       await time.calm();
     },
 
-    /** Keeps the answers of an address back, or lets them go. With `slow`, a scene begins with its scripts held. */
+    /** Keeps the answers of an address back, or lets them go. A scene's `holds` are kept back from the beginning. */
     hold: (address) => outside.hold(address),
     async release(address, options) {
       outside.release(address, options);

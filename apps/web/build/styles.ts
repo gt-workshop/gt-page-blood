@@ -10,26 +10,29 @@ import {
 } from 'lightningcss';
 import { BROWSERS } from './scripts.ts';
 
-const targets: Targets = Object.fromEntries(
-  BROWSERS.map((browser) => {
-    const [, name, major, minor] = /^([a-z]+)(\d+)\.?(\d*)$/.exec(browser)!;
-    return [name, (Number(major) << 16) | (Number(minor) << 8)];
-  })
-);
+const targets = (browsers: string[]): Targets =>
+  Object.fromEntries(
+    browsers.map((browser) => {
+      const [, name, major, minor] = /^([a-z]+)(\d+)\.?(\d*)$/.exec(browser)!;
+      return [name, (Number(major) << 16) | (Number(minor) << 8)];
+    })
+  );
 
 /**
  * One stylesheet out of several, in this order. `address` says what the
- * address of a file such as `/gt-logo.svg` has become.
+ * address of a file such as `/gt-logo.svg` has become. What the oldest of
+ * these browsers don't know is written in another way for them.
  */
 export async function join(
   paths: string[],
-  address: (file: string) => string
+  address: (file: string) => string,
+  browsers = BROWSERS
 ): Promise<string> {
   const entry = resolve('styles.css');
   const { code } = await bundleAsync({
     filename: entry,
     minify: true,
-    targets,
+    targets: targets(browsers),
     resolver: {
       read: (path) =>
         path === entry

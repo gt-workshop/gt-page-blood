@@ -1,15 +1,15 @@
-import { few, h, id, library, p, title } from '../documents.mjs';
+import { code, few, h, id, library, marked, p, title } from '../documents.mjs';
 
 export const covers = [
-  'src/routes/__root.tsx',
-  'src/routes/_editor.tsx',
-  'src/workspace/WorkspaceShell.tsx',
-  'src/workspace/Workspace.tsx',
-  'src/workspace/appearance.js',
-  'src/library/storage.ts',
-  'src/library/documents.ts',
-  'src/library/settings.ts',
-  'src/library/order.ts',
+  'routes/__root.tsx',
+  'routes/_editor.tsx',
+  'workspace/WorkspaceShell.tsx',
+  'workspace/Workspace.tsx',
+  'workspace/appearance.js',
+  'library/storage.ts',
+  'library/documents.ts',
+  'library/settings.ts',
+  'library/order.ts',
 ];
 
 /** Documents of earlier versions of the app. The oldest ones kept the title apart from the text. */
@@ -39,7 +39,7 @@ export const scenes = [
   },
   {
     name: 'before the program is there',
-    slow: true,
+    holds: ['scripts'],
     opening: 0,
     async play({ release, capture }) {
       await capture('as the server sends it');
@@ -49,7 +49,7 @@ export const scenes = [
   },
   {
     name: 'before the program is there, in the dark and in safe mode',
-    slow: true,
+    holds: ['scripts'],
     opening: 0,
     theme: 'dark',
     address: '/?safe=1',
@@ -90,6 +90,32 @@ export const scenes = [
       await capture('saved in the new form');
       await click('button', 'Second · GT Page document');
       await capture('the second form');
+    },
+  },
+  {
+    // The new version loads the letters of these languages only when a text has some.
+    name: 'with a document in Greek and Russian',
+    stored: {
+      documents: library({
+        content: [
+          title('Ταξίδι στην Ελλάδα'),
+          p('Η πόλη is old. Τα σπίτια and the sea: Καλημέρα, κόσμε.'),
+          h(2, 'Дорога домой'),
+          p(
+            'Привет, мир. Она сказала «Та», ',
+            marked('и ушла', 'em'),
+            ' ',
+            marked('быстро', 'strong'),
+            '.'
+          ),
+          code('js', "const город = 'Москва'; // ночь"),
+        ],
+      }),
+    },
+    async play({ click, capture }) {
+      await capture('the first time');
+      await click('button', 'Refresh GT Page');
+      await capture('the next time');
     },
   },
   {

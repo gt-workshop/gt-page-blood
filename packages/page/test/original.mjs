@@ -2,7 +2,7 @@
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { after } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -19,10 +19,6 @@ after(() => rmSync(dir, { recursive: true }));
 const LIBRARIES =
   /^(react(-dom)?(\/.*)?|prosemirror-(model|state|history|transform))$/;
 const SCHEMA = join(SOURCE, 'editor/schema.ts');
-/** The last grader in TypeScript, which is there without being built. */
-const GRADER = fileURLToPath(
-  new URL('../../../node_modules/gt-grader-typescript/dist/', import.meta.url)
-);
 const once = {
   name: 'once',
   setup({ onResolve }) {
@@ -30,9 +26,6 @@ const once = {
       path: pathToFileURL(realpathSync(path)).href,
       external: true,
     });
-    onResolve({ filter: /^gt-grader(\/plugins)?$/ }, ({ path }) => ({
-      path: join(GRADER, path === 'gt-grader' ? 'index.js' : 'plugins.js'),
-    }));
     onResolve({ filter: LIBRARIES }, ({ path, importer }) =>
       share(
         createRequire(importer)
@@ -42,9 +35,7 @@ const once = {
     );
     // Its grader is the last version in TypeScript, which ours is compared with too. It doesn't have to be built first.
     onResolve({ filter: /^gt-grader(\/plugins)?$/ }, ({ path }) =>
-      share(
-        find.resolve(path.replace('gt-grader', 'gt-grader-typescript'))
-      )
+      share(find.resolve(path.replace('gt-grader', 'gt-grader-typescript')))
     );
     onResolve({ filter: /\/schema(\.ts)?$/ }, ({ path, resolveDir }) => {
       const found = resolve(resolveDir, path.replace(/(\.ts)?$/, '.ts'));
@@ -54,8 +45,25 @@ const once = {
 };
 
 let count = 0;
-/** Runs code that could be in this folder of the original. `define` says what some names stand for. */
-export async function original(contents, { folder = '.', define = {} } = {}) {
+/** Takes other code for some files of the original, by their paths in `src`. */
+const instead = (files) => ({
+  name: 'instead',
+  setup({ onLoad }) {
+    onLoad({ filter: /\.tsx?$/ }, ({ path }) => {
+      const contents = files[relative(SOURCE, path)];
+      return contents && { contents, loader: 'tsx', resolveDir: dirname(path) };
+    });
+  },
+});
+
+/**
+ * Runs code that could be in this folder of the original. `define` says what some names stand for, `files` has other code
+ * for some of its files, and `plugins` of esbuild can let something else stand for a library.
+ */
+export async function original(
+  contents,
+  { folder = '.', define = {}, files = {}, plugins = [] } = {}
+) {
   const outfile = join(dir, `${count++}.mjs`);
   const resolveDir = join(SOURCE, folder);
   const sourcefile = join(resolveDir, 'test.tsx');
@@ -71,7 +79,7 @@ export async function original(contents, { folder = '.', define = {} } = {}) {
     logLevel: 'error',
     loader: { '.css': 'empty' },
     define,
-    plugins: [once],
+    plugins: [...plugins, once, instead(files)],
     // What a file imports and doesn't use is left out.
     tsconfigRaw: { compilerOptions: { verbatimModuleSyntax: false } },
   });

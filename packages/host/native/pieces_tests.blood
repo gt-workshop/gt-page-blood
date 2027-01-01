@@ -1,0 +1,130 @@
+namespace host.native
+
+/// Everything that came from a page of a server.
+priv fn all_of(request: host.Request) -> Vec<u8> needs { System, std.sys.Threads } fails { host.NoAnswer } {
+    let came: Vec<u8> = []
+    fetch(request, { piece =>
+        came.push_bytes(piece)
+        true
+    })?
+    came
+}
+/// Answers a request with these bytes up to a cut, and with the rest once somebody has read something of that. Gives the
+/// request, and whether anybody has.
+priv fn Stub.answer_in_two(s: Stub, bytes: Vec<u8>, cut: u64, is_read: std.sync.WaitFlag) -> (str, bool) needs { std.sys.Net } {
+    let told = try {
+        let fd = s.accept()?
+        defer std.sys.Net.close_quiet(move fd)
+        let request = hear(fd)?
+        std.sys.Net.send(fd, bytes[0..cut])?
+        let was_read = is_read.wait_timeout(5000000000)
+        std.sys.Net.send(fd, bytes[cut..bytes.len()])?
+        (request, was_read)
+    }
+    told.ok() ?? ("", false)
+}
+
+test "a large file comes in pieces" {
+    provide { Machine, System } {
+        let server = Stub.open()?
+        defer server.close()
+        let is_read = std.sync.WaitFlag.new()
+        defer is_read.close()
+        // Not text, and with all bytes.
+        let file = Vec.zeroed_u8(3000000)
+        for i in 0..file.len() { file[i] = ((i * 7 + i / 251) % 256).to_u8() }
+        scope {
+            let asked = fork {
+                let _ = server.answer([pointer(302, "/there?a=1")])
+                let told = server.answer_in_two(answer("200 OK", file), file.len() / 2, is_read)
+                let _ = server.answer([answer("200 OK", [])])
+                told
+            }
+            errdefer asked.cancel()
+            let came: Vec<u8> = []
+            fetch(server.request("/here").header("Cache-Control", "no-cache"), { piece =>
+                came.push_bytes(piece)
+                is_read.notify_all()
+                true
+            })?
+            assert came == file && all_of(server.request("/empty"))?.is_empty()
+            let (request, was_read) = asked.join_ok()
+            assert was_read && request.starts_with("GET /there?a=1 ") && request.contains("\r\nCache-Control: no-cache\r\n")
+        }
+    }
+}
+
+test "the first piece is there before the last one" {
+    provide { Machine, System } {
+        let server = Stub.open()?
+        defer server.close()
+        let is_read = std.sync.WaitFlag.new()
+        defer is_read.close()
+        let bytes = answer("200 OK", raw("onetwo"))
+        scope {
+            let end = fork { server.answer_in_two(bytes, bytes.len() - 3, is_read).1 }
+            errdefer end.cancel()
+            let seen: Vec<str> = []
+            fetch(server.request("/"), { piece =>
+                seen.push(std.text.from_utf8_lossy(piece))
+                is_read.notify_all()
+                true
+            })?
+            assert end.join_ok() && seen == ["one", "two"]
+        }
+    }
+}
+
+test "a file that isn't whole is none" {
+    provide { Machine, System } {
+        let server = Stub.open()?
+        defer server.close()
+        let cases: Vec<(Vec<u8>, str)> = [
+            (raw("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\npart"), "Unreachable")
+            (raw("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\npart\r\n"), "Unreachable")
+            (answer("404 Not Found", raw("nothing")), "status 404"), (answer("206 Partial Content", raw("part")), "status 206")
+            (answer("200 OK", raw("much too long")), "TooLong"), ([], "Unreachable"), (pointer(302, "file:///etc/hosts"), "server")
+        ]
+        for (bytes, wanted) in cases {
+            scope {
+                let asked = fork { server.answer([bytes.clone()]) }
+                errdefer asked.cancel()
+                let got = try all_of(host.Request { most: 10, ..server.request("/") })
+                let why = if got is .Err(e) { "$e" } else { "It came" }
+                if !why.contains(wanted) { std.test.assert_eq("a file", why, wanted.clone()) }
+                let _ = asked.join_ok()
+            }
+        }
+        // Somebody who has enough.
+        scope {
+            let asked = fork { server.answer([answer("200 OK", raw("enough"))]) }
+            errdefer asked.cancel()
+            assert (try fetch(server.request("/"), { _ => false })) is .Err(.Unreachable { .. })
+            let _ = asked.join_ok()
+        }
+    }
+}
+
+test "a server that falls silent isn't waited for" {
+    provide { Machine, System } {
+        let server = Stub.open()?
+        defer server.close()
+        let is_over = std.sync.WaitFlag.new()
+        defer is_over.close()
+        scope {
+            let end = fork {
+                try {
+                    let fd = server.accept()?
+                    defer std.sys.Net.close_quiet(move fd)
+                    let _ = hear(fd)?
+                    say(fd, "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\none")?
+                    "${is_over.wait_timeout(5000000000)}"
+                } catch { std.sys.IoError { .. } => "broken" }
+            }
+            errdefer end.cancel()
+            assert (try all_of(host.Request { wait_ms: 100, ..server.request("/") })) == .Err(.Late)
+            is_over.notify_all()
+            assert end.join_ok() == "true"
+        }
+    }
+}

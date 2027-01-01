@@ -96,7 +96,7 @@ fn World.edit(mut w: World, steps: Vec<json.Value>, mends: Option<u64>) -> () fa
         let step = step_in(s, mut w.p, tr.doc)?
         tr.step(mut w.p, step) ?? fail json.Bad { wanted: "a step that fits" }
     }
-    if mends is .Some(i) && w.finding(i) is .Some(id) { w.s.mend(id) }
+    if mends is .Some(i) && w.finding(i) is .Some(id) { w.s.mend(.Some(id)) }
     w.d = tr.doc
     let asks: Vec<grading.Ask> = []
     w.s.edit(w.p, tr, mut asks)
@@ -201,13 +201,6 @@ fn World.seen(w: World) -> Seen {
     let ruling: Option<str> = if w.ruling is .Some((_, text)) { .Some(text.clone()) } else { .None }
     let scan = w.scan.text.clone()
     let .Some(report) = w.s.report else { return Seen { jobs: w.orders(), marks: [], waiting: w.spans(w.s.waiting), ruling, scan } }
-    let marks = [Mark {
-        from: w.p.to_units(w.d, m.from)
-        to: w.p.to_units(w.d, m.to)
-        name: if m.look is .Issue { name, color } { "$name \${color ?? ""}" } else { "" }
-        index: report.findings.find_index({ f => f.id == m.number })
-    } for m in w.s.marks.all()]
-    marks.sort_by { a, b => a.from.cmp(b.from).then(a.to.cmp(b.to)) }
     Seen {
         score: .Some(report.score)
         words: .Some(report.counts.words)
@@ -215,7 +208,7 @@ fn World.seen(w: World) -> Seen {
         failed: .Some(report.failed.clone())
         service: if report.service is .Some(rule) { .Some(rule.id.clone()) } else { .None }
         trouble: w.trouble.clone()
-        marks
+        marks: marks_in(w.s, w.p, w.d)
         waiting: w.spans(w.s.waiting)
         jobs: w.orders()
         is_stale: w.s.is_stale
@@ -232,8 +225,6 @@ struct Seen {
     /// The texts that the rules and the service look at.
     ruling: Option<str> = .None, scan: Option<str> = .None
 }
-@derive(json.Json)
-struct Mark { from: u64, to: u64, name: str, index: Option<u64> }
 @derive(json.Json)
 struct Span { from: u64, to: u64 }
 @derive(json.Json)
@@ -256,6 +247,7 @@ fn World.orders(w: World) -> Vec<str> {
         .Grade { id, text: .Open { text, opaque, .. } } => "open $id \${opaque.len()} $text"
         .Grade { id, text: .All { text, opaque } } => "all $id \${opaque.len()} $text"
         .Grade { id, text: .Edit(e) } => "edit $id \${e.insert}"
+        .Try { id, .. } => "try $id"
     } for job in w.jobs]
 }
 `;

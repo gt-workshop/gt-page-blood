@@ -1,0 +1,89 @@
+/// What is asked of Linux to put a new version in the place of this one, with programs that only do what a test needs.
+namespace updates.native
+
+/// The system's programs, where those in a folder come before the system's own, and one is out of order. What they are
+/// asked is in the file `asked` of that folder.
+layer Watched(folder: str, broken: str): std.sys.Process needs { std.sys.Process, std.sys.Fs } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        write("$folder/asked", "${text_in("$folder/asked")}${cmd.program} ${std.text.join(cmd.args, " ")}\n")
+        if cmd.program == broken { return std.sys.Output { status: .Code { code: 1u8 }, stdout: "", stderr: "Not today\n" } }
+        let own = cmd.clone()
+        own.env = .Some(["PATH=$folder:/usr/bin:/bin:/usr/sbin:/sbin"])
+        if std.sys.Fs.exists("$folder/${cmd.program}")? { own.program = "$folder/${cmd.program}" }
+        std.sys.Process.run_status(own)?
+    }
+    ..
+}
+
+/// Writes programs of Linux into a folder. What they are asked comes into the file `said`.
+priv fn stand_ins(folder: str, before: str, dpkg: str) needs { std.sys.Fs, std.sys.Process } {
+    let programs: Vec<(str, str)> = [
+        ("pkexec", "[ \"$$1\" = --disable-internal-agent ] && shift && { $before; } && exec \"$$@\"")
+        ("mktemp", "[ \"$$1\" = --suffix=.deb ] && : > \"$folder/copy.deb\" && echo \"$folder/copy.deb\"")
+        ("sha512sum", "exec /usr/bin/shasum -a 512 \"$$@\"")
+        ("dpkg", "echo \"dpkg $$1 $$(cat \"$$2\")\" >> \"$folder/said\"; $dpkg")
+        ("apt-get", "echo \"apt-get $$*\" >> \"$folder/said\"")
+        ("setsid", "echo \"$$1\" > \"$folder/started\"")
+    ]
+    for (name, script) in programs {
+        write("$folder/$name", "#!/bin/sh\n$script\n")
+        must("/bin/chmod", ["755", "$folder/$name"])
+    }
+    write("$folder/said", "")
+    write("$folder/started", "")
+}
+
+@target(os: "linux", os: "macos")
+test "an administrator checks a package again before it is installed" {
+    provide { Machine } {
+        let temp = std.test.TempDir.new()?
+        defer temp.close_quiet()
+        let folder = temp.path()
+        let setup = Setup { feed: updates.Feed { url: "" }, here: updates.Here { version: "1.0.0", installer: .LinuxX64Deb, kernel: "6.8.0" }, place: "/opt/GT Page/gt-page", folder: "" }
+        let package = "$folder/new one.deb"
+        provide { Watched(folder, "") } {
+            write(package, "version 2")
+            stand_ins(folder, "true", "true")
+            install(setup, package)?
+            assert text_in("$folder/said") == "dpkg -i version 2\n"
+            assert comes_to_read("$folder/started", "/opt/GT Page/gt-page\n") && !(std.sys.Fs.exists("$folder/copy.deb")?)
+
+            // What the package needs isn't there yet.
+            stand_ins(folder, "true", "exit 1")
+            install(setup, package)?
+            assert text_in("$folder/said") == "dpkg -i version 2\napt-get install -f -y\n"
+            assert comes_to_read("$folder/started", "/opt/GT Page/gt-page\n")
+
+            // Somebody changes the file while the password is typed.
+            stand_ins(folder, "echo 'something else' > '$package'", "true")
+            assert (try install(setup, package)) is .Err(NotInstalled { .. })
+            assert text_in("$folder/said") == "" && !(std.sys.Fs.exists("$folder/copy.deb")?)
+
+            // Somebody doesn't type it.
+            write(package, "version 2")
+            stand_ins(folder, "exit 126", "true")
+            assert (try install(setup, package)) is .Err(NotInstalled { .. })
+            assert text_in("$folder/said") == "" && text_in("$folder/started") == ""
+        }
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "an AppImage changes places with the one that runs" {
+    provide { Machine } {
+        let temp = std.test.TempDir.new()?
+        defer temp.close_quiet()
+        let folder = temp.path()
+        make_folders("$folder/my apps")
+        let place = "$folder/my apps/GT Page.AppImage"
+        let setup = Setup { feed: updates.Feed { url: "" }, here: updates.Here { version: "1.0.0", installer: .LinuxX64, kernel: "6.8.0" }, place: place.clone(), folder: "" }
+        stand_ins(folder, "true", "true")
+        write(place, "version 1")
+        write("$folder/new", "version 2")
+        provide { Watched(folder, "") } { install(setup, "$folder/new")? }
+        assert text_in(place) == "version 2" && std.sys.Fs.stat(place)?.mode & 0o777 == 0o755
+        assert names_in("$folder/my apps") == ["GT Page.AppImage"] && comes_to_read("$folder/started", "$place\n")
+        // There is no new one.
+        assert (try install(setup, "$folder/nothing")) is .Err(NotInstalled { .. }) && text_in(place) == "version 2"
+    }
+}

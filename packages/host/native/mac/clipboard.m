@@ -5,7 +5,7 @@
 #define ALONE @synchronized(NSPasteboard.class)
 
 static NSString *text_of(const uint8_t *text, size_t size) {
-  return [[[NSString alloc] initWithBytes:text length:size encoding:NSUTF8StringEncoding] autorelease];
+  return [[NSString alloc] initWithBytes:text length:size encoding:NSUTF8StringEncoding];
 }
 static NSPasteboard *board_of(const uint8_t *name, size_t size) {
   return size ? [NSPasteboard pasteboardWithName:text_of(name, size)] : NSPasteboard.generalPasteboard;
@@ -13,7 +13,7 @@ static NSPasteboard *board_of(const uint8_t *name, size_t size) {
 
 // Some programs, such as Safari, copy a page only as RTF. Browsers make HTML of that.
 static NSData *html_of_rtf(NSData *rtf) {
-  NSAttributedString *text = rtf ? [[[NSAttributedString alloc] initWithRTF:rtf documentAttributes:nil] autorelease] : nil;
+  NSAttributedString *text = rtf ? [[NSAttributedString alloc] initWithRTF:rtf documentAttributes:nil] : nil;
   return [text dataFromRange:NSMakeRange(0, text.length) documentAttributes:@{ NSDocumentTypeDocumentAttribute : NSHTMLTextDocumentType } error:nil];
 }
 static NSData *data_of(NSPasteboard *board, NSPasteboardType type) {
@@ -49,17 +49,18 @@ uint64_t gt_clip_take(const uint8_t *name, size_t size) {
           formats = formats_of(board);
           if (count == board.changeCount) break;
         }
-        return (uint64_t)(uintptr_t)[formats retain];
+        return (uint64_t)CFBridgingRetain(formats);
       }
     } @catch (NSException *problem) {
       return 0;
     }
   }
 }
+static NSData *part_of(uint64_t clip, int32_t format) { return ((__bridge NSArray<NSData *> *)(void *)clip)[(NSUInteger)format]; }
 // How long a format is: 0 is HTML, 1 plain text, and 2 what a page has made up.
-uint64_t gt_clip_size(uint64_t clip, int32_t format) { return [((NSArray *)(uintptr_t)clip)[(NSUInteger)format] length]; }
-void gt_clip_copy(uint64_t clip, int32_t format, uint8_t *out, size_t room) { [((NSArray *)(uintptr_t)clip)[(NSUInteger)format] getBytes:out length:room]; }
-void gt_clip_free(uint64_t clip) { [(NSArray *)(uintptr_t)clip release]; }
+uint64_t gt_clip_size(uint64_t clip, int32_t format) { return part_of(clip, format).length; }
+void gt_clip_copy(uint64_t clip, int32_t format, uint8_t *out, size_t room) { [part_of(clip, format) getBytes:out length:room]; }
+void gt_clip_free(uint64_t clip) { CFBridgingRelease((void *)clip); }
 
 // Puts a text on a board in both formats, or only as plain text when there is no HTML. Returns whether it is there.
 bool gt_clip_put(const uint8_t *name, size_t size, const uint8_t *html, size_t html_size, const uint8_t *text, size_t text_size) {
@@ -67,7 +68,7 @@ bool gt_clip_put(const uint8_t *name, size_t size, const uint8_t *html, size_t h
     @try {
       ALONE {
         NSPasteboard *board = board_of(name, size);
-        NSPasteboardItem *item = [[[NSPasteboardItem alloc] init] autorelease];
+        NSPasteboardItem *item = [NSPasteboardItem new];
         if (html_size) [item setString:text_of(html, html_size) forType:NSPasteboardTypeHTML];
         [item setString:text_of(text, text_size) forType:NSPasteboardTypeString];
         [board clearContents];

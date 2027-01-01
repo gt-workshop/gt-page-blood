@@ -148,6 +148,68 @@ export function library(...documents) {
   }));
 }
 
+/** A rule that somebody had written for their texts. `source` is its program. */
+export const customRule = (id, name, source, more = {}) => ({
+  id,
+  name,
+  description: 'Say which one it is.',
+  color: '#0a7d4f',
+  source,
+  ...more,
+});
+/** The program of a rule that finds what matches a pattern, which is a regular expression as a text. */
+export const matching = (pattern) =>
+  `function detect(text: string) {
+  return [...text.matchAll(${pattern})].map((match) => ({
+    start: match.index,
+    end: match.index + match[0].length,
+  }));
+}`;
+
+/** A document with a title and a few blocks. A text on its own is a paragraph. */
+export const notes = (...blocks) => ({
+  title: 'Notes',
+  content: [
+    title('Notes'),
+    ...blocks.map((one) => (typeof one === 'string' ? p(one) : one)),
+  ],
+});
+
+/** A document with some of everything and a few others, for scenes about how the page looks. */
+export const mixed = () =>
+  library(
+    {
+      title: 'The harbor',
+      content: [
+        title('The harbor'),
+        p(
+          'The boats were repaired in a single afternoon, although it was very cold. See ',
+          link('the plan', 'https://example.com/plan'),
+          ', which is ',
+          marked('final', 'strong'),
+          ' and ',
+          marked('short', 'em'),
+          '.'
+        ),
+        h(2, 'What it needs'),
+        bullets('A new roof', ['Two ladders', bullets('A long one')], 'Nails'),
+        numbers('Measure', 'Cut'),
+        quote(p('Measure twice and cut once.')),
+        h(2, 'The list as a program'),
+        code(
+          'js',
+          "// What the harbor needs, with a comment that is too long for a narrow window.\nconst needs = ['roof', 'ladders', 'nails'];"
+        ),
+        h(3, 'A picture'),
+        image(picture(320, 120), 'The harbor'),
+        rule,
+        p('In order to save some time, the work was quickly begun on Monday.'),
+      ],
+    },
+    { title: 'Groceries', content: 'Bread, milk and two lemons.' },
+    { title: 'Plans for the garden', content: 'Dig the beds in March.' }
+  );
+
 /** Some ordinary documents, for scenes that are about something else. */
 export const few = () =>
   library(

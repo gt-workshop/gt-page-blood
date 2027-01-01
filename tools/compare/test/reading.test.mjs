@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import { openBrowser } from '../browser.mjs';
-import { describe as differences } from '../difference.mjs';
+import { describe as differences, spaced } from '../difference.mjs';
 import { named } from '../names.mjs';
 import { noise } from '../noise.mjs';
 import { read } from '../page/read.mjs';
@@ -138,6 +138,16 @@ describe('reading', () => {
     const html = '<p>One</p><main><i>Two</i></main><main>Three</main>';
     const { page } = await seen(html, { within: 'main' });
     assert.deepEqual(page, ['main', '  i "Two"', 'main "Three"']);
+  });
+  test('only the spaces in a spoken name do not count', () => {
+    const one = ['heading "With Edit sourcenew"', '  button "Edit source"'];
+    const said = (...lines) => differences(...spaced(one, lines));
+    assert.deepEqual(
+      said('heading "With Edit source new"', '  button "Edit source"'),
+      []
+    );
+    assert.equal(said('heading "With Edit news"', one[1]).length, 1);
+    assert.equal(said(one[0], 'button "Edit source"').length, 1);
   });
   test('the place of the caret does not count closed menus before it', async () => {
     const written = (menu) =>

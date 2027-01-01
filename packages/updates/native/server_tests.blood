@@ -1,0 +1,82 @@
+/// A server on this computer that has new versions, for the tests.
+namespace updates.native
+
+/// What the tests need of this computer.
+layer Machine = { System, host.native.System, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, std.tasks.PoolTasks }
+
+struct Shop {
+    listener: std.os.Fd
+    port: u16
+    /// The files that it has, by name.
+    files: std.sync.Mutex<Vec<(str, Vec<u8>)>>
+    /// What was asked for.
+    asked: std.sync.Mutex<Vec<str>>
+}
+fn open_shop(files: Vec<(str, Vec<u8>)>) -> Shop needs { std.sys.Net } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    errdefer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener)?
+    Shop { listener, port, files: std.sync.Mutex.new(files.clone()), asked: std.sync.Mutex.new<Vec<str>>([]) }
+}
+fn Shop.close(move s: Shop) needs { std.sys.Net } {
+    let Shop { listener, files, asked, .. } = move s
+    std.sys.Net.close_quiet(move listener)
+    let _ = std.sync.Mutex.into_inner(move files)
+    let _ = std.sync.Mutex.into_inner(move asked)
+}
+fn Shop.feed(s: Shop) -> updates.Feed { updates.Feed { url: "http://127.0.0.1:${s.port}/" } }
+/// Takes what was asked for since the last time.
+fn Shop.asked(s: Shop) -> Vec<str> { s.asked.with { mut a => std.mem.take(mut a) } }
+fn Shop.put(s: Shop, name: str, data: Vec<u8>) {
+    s.files.with { mut files =>
+        files.retain({ f => f.0 != name })
+        files.push((name.clone(), data.clone()))
+    }
+}
+
+/// Answers until its task is stopped.
+fn Shop.sell(s: Shop) needs { std.sys.Net } {
+    loop {
+        let next: Option<std.os.Fd> = try std.sys.Net.accept(s.listener)
+        let fd = move next ?? return
+        s.answer(fd) ?? ()
+        std.sys.Net.close_quiet(move fd)
+    }
+}
+priv fn Shop.answer(s: Shop, fd: std.os.Fd) needs { std.sys.Net } fails { std.sys.IoError } {
+    let came = std.bytes.Bytes.new()
+    while !std.text.from_utf8_lossy(came.view_of()).contains("\r\n\r\n") { if std.sys.Net.recv_upto(fd, mut came, 65536)? == 0 { return } }
+    let name = std.text.from_utf8_lossy(came.view_of()).split(" ")[1].replace("/", "")
+    s.asked.with { mut a => a.push(name.clone()) }
+    let data: Option<Vec<u8>> = .None
+    s.files.with { mut files => for (own, kept) in files { if own == name { data = .Some(kept.clone()) } } }
+    let .Some(body) = data else { return std.sys.Net.send(fd, std.bytes.of_str("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"))? }
+    std.sys.Net.send(fd, std.bytes.of_str("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: ${body.len()}\r\n\r\n"))?
+    std.sys.Net.send(fd, body)?
+}
+
+/// The digest of a file as a list has it.
+fn digest_of(data: [u8]) -> str {
+    let hash = std.crypto.Sha512.new()
+    hash.update(data)
+    let out = Vec.zeroed_u8(64)
+    hash.finish_into_wipe(mut out)
+    std.enc.base64_str(out, .Standard)
+}
+/// The list of a version with this file.
+fn list_of(version: str, name: str, data: [u8]) -> Vec<u8> {
+    std.bytes.of_str("{\"version\":\"$version\",\"files\":[{\"url\":\"$name\",\"size\":${data.len},\"sha512\":\"${digest_of(data)}\"}]}")
+}
+const ZIP: str = "GT-Page-macOS-universal.zip"
+fn mac() -> updates.Here { updates.Here { version: "1.0.0", installer: .Macos, kernel: "25.6.0" } }
+
+/// What a file has, and nothing when it isn't there.
+fn read(path: str) -> Vec<u8> needs { std.sys.Fs } { std.sys.Fs.read(path) ?? [] }
+fn text_in(path: str) -> str needs { std.sys.Fs } { std.text.from_utf8_lossy(read(path)) }
+fn write(path: str, text: str) needs { std.sys.Fs } { assert (try std.sys.Fs.write(path, std.bytes.of_str(text))) is .Ok(_) }
+/// The names of the files in a folder.
+fn names_in(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let names = [entry.name.clone() for entry in std.sys.Fs.list(folder) ?? []]
+    names.sort()
+    names
+}

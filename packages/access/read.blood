@@ -1,0 +1,144 @@
+/// Tells what a screen reader finds in a window, from the tree that the window shows.
+///
+/// It works as Chrome does, which follows "Accessible Name and Description Computation" and "HTML Accessibility API
+/// Mappings" of the W3C, so that an app says what its website says.
+namespace access
+
+/// What is going on in a window besides what its tree says.
+pub struct Now {
+    /// The element with the focus.
+    pub focus: u32 = view.NOWHERE
+    /// The dialogs, menus and other windows in the window that are open, the one in front last.
+    pub open: Vec<u32> = []
+    /// What people typed into fields, where that isn't the `value` that the tree has.
+    pub fields: Map<u32, str> = Map.new()
+    /// What the program said is wrong with a field, see [[view.Commands.complain]].
+    pub problems: Map<u32, str> = Map.new()
+}
+
+/// Everything that a screen reader finds in a window. `looks` has one for each node of the tree.
+pub fn read(t: view.Tree, looks: [Look], now: Now) -> Things {
+    let p = Page { tree: t, looks, now, facts: Vec.with_capacity(t.nodes.len()) }
+    p.find_names()
+    p.find_messages()
+    p.find_front()
+    for at in 0..t.nodes.len().to_u32() { p.learn(at) }
+    p.drop_idle_spaces()
+    for at in 0..t.nodes.len().to_u32() { p.facts[at.to_u64()].is_thing = p.counts(at) }
+    p.list()
+}
+
+/// A window while it is read.
+struct Page {
+    tree: view view.Tree
+    looks: view [Look]
+    now: view Now
+    /// What is known about each node.
+    facts: Vec<Fact>
+    /// The runs of text in lines, by their number.
+    lines: Vec<Line> = []
+    /// The elements that have an `id`.
+    ids: Vec<u32> = []
+    /// Labels, and the fields that they name.
+    labels: Vec<Label> = []
+    messages: Vec<Message> = []
+    /// The open dialog in front of everything. Nothing else can be reached while it is open.
+    front: u32 = view.NOWHERE
+}
+
+@derive(Copy, Show)
+priv struct Label { label: u32, field: u32 }
+
+/// Notes all that others can point at.
+priv fn Page.find_names(mut p: Page) {
+    for at in 0..p.tree.nodes.len().to_u32() {
+        if p.given(at, .Id) is .Some(_) { p.ids.push(at) }
+    }
+    for at in 0..p.tree.nodes.len().to_u32() {
+        if !(p.tag(at) is .Label) { continue }
+        let field = if p.given(at, .For) is .Some(id) { p.by_id(id) } else { p.field_in(at) }
+        if field != view.NOWHERE { p.labels.push(Label { label: at, field }) }
+    }
+}
+
+priv fn Page.find_front(mut p: Page) {
+    for at in p.now.open {
+        if p.tree.nodes[at.to_u64()].behavior is .Dialog(_) { p.front = at }
+    }
+}
+
+/// The element with an `id`, the first one if there are several.
+fn Page.by_id(p: Page, id: str) -> u32 {
+    for at in p.ids { if p.says(at, .Id) == id { return at } }
+    view.NOWHERE
+}
+
+/// The first field in a label.
+priv fn Page.field_in(p: Page, label: u32) -> u32 {
+    for at in label + 1..p.end(label) { if p.can_be_labelled(at) { return at } }
+    view.NOWHERE
+}
+
+fn Page.can_be_labelled(p: Page, at: u32) -> bool {
+    match p.tag(at) {
+        .Button | .Output | .Progress | .Select | .Textarea => true
+        .Input => p.says(at, .Type) != "hidden"
+        _ => false
+    }
+}
+
+/// Everything that counts, in order.
+priv fn Page.list(p: Page) -> Things {
+    let out = Things { of_node: Vec.with_capacity(p.facts.len()) }
+    for at in 0..p.facts.len().to_u32() {
+        let up = p.tree.nodes[at.to_u64()].parent
+        let around = if up == view.NOWHERE { up } else { out.of_node[up.to_u64()] }
+        if !p.facts[at.to_u64()].is_thing { out.of_node.push(around); continue }
+        let here = out.all.len().to_u32()
+        out.of_node.push(here)
+        out.spots.push(Spot { node: at, parent: around, end: here + 1 })
+        let thing = p.thing(at)
+        p.tie(at, thing.named_by, mut out.ties)
+        out.all.push(move thing)
+    }
+    out.close()
+    out.count_items()
+    out
+}
+
+/// Says for each thing where what is inside of it ends.
+priv fn Things.close(mut t: Things) {
+    for back in 1..=t.all.len() {
+        let at = t.all.len() - back
+        let up = t.spots[at].parent
+        if up != view.NOWHERE { t.spots[up.to_u64()].end = std.num.max(t.spots[up.to_u64()].end, t.spots[at].end) }
+    }
+}
+
+priv fn Page.thing(p: Page, at: u32) -> Thing {
+    let name = p.name(at)
+    let description = p.description(at, name.from)
+    let is_field = p.role(at).is_text_field()
+    Thing {
+        role: p.role(at)
+        value: p.value(at) ?? ""
+        problem: (p.now.problems.get_view(at) ?? "").to_owned()
+        placeholder: if is_field && !(name.from is .Placeholder) { p.says(at, .Placeholder).to_owned() } else { "" }
+        keys: p.says(at, .AriaKeyshortcuts).to_owned()
+        address: if p.role(at) is .Link { p.says(at, .Href).to_owned() } else { "" }
+        state: p.state(at)
+        level: p.level(at)
+        place: p.count_given(at, .AriaPosinset)
+        count: p.count_given(at, .AriaSetsize)
+        has_own_count: p.has(at, .AriaPosinset) || p.has(at, .AriaSetsize)
+        range: p.range(at)
+        tag: p.tag(at)
+        id: p.says(at, .Id).to_owned()
+        class: p.tree.nodes[at.to_u64()].class.clone()
+        has_own_role: p.has(at, .Role)
+        named_by: name.from
+        name: name.text
+        described_by: description.from
+        description: description.text
+    }
+}

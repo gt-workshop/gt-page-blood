@@ -1,0 +1,119 @@
+/// Puts new versions in the place of old ones on a Mac, with real apps.
+namespace updates.native
+
+/// The name of the made-up app, which no other app has.
+const APP_ID: str = "org.example.gt-page-update-test"
+/// What the made-up app does: it says in a file what it was started with.
+const PROGRAM: str = "#include <stdio.h>\n#include <stdlib.h>\nint main(int count, char **words) { FILE *f = fopen(getenv(\"GT_PAGE_TEST_SAYS\"), \"w\"); return !f || fputs(count > 1 ? words[count - 1] : \"nothing\", f) < 0 || fclose(f); }\n"
+
+/// Makes versions of an app that stays in the background.
+struct Workshop { folder: str }
+fn Workshop.open(folder: str) -> Workshop needs { std.sys.Fs, std.sys.Process } {
+    write("$folder/main.c", PROGRAM)
+    must("/usr/bin/cc", ["-o", "$folder/program", "$folder/main.c"])
+    Workshop { folder: folder.clone() }
+}
+/// Makes an app that nobody has signed yet.
+fn Workshop.app(w: Workshop, path: str, version: str) needs { std.sys.Fs, std.sys.Process } {
+    make_folders("$path/Contents/MacOS")
+    make_folders("$path/Contents/Resources")
+    write("$path/Contents/Info.plist", "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>$APP_ID</string><key>CFBundleExecutable</key><string>program</string><key>CFBundlePackageType</key><string>APPL</string><key>LSBackgroundOnly</key><true/></dict></plist>")
+    write("$path/Contents/Resources/version", version)
+    must("/bin/cp", ["${w.folder}/program", "$path/Contents/MacOS/program"])
+}
+fn Workshop.signed_app(w: Workshop, path: str, version: str) needs { std.sys.Fs, std.sys.Process } {
+    w.app(path, version)
+    sign(path, APP_ID)
+}
+/// Packs a folder with apps, and gives the path of the ZIP.
+fn Workshop.pack(w: Workshop, name: str) -> str needs { std.sys.Process } {
+    let zip = "${w.folder}/$name.zip"
+    must("/usr/bin/ditto", ["-c", "-k", "${w.folder}/$name", zip.clone()])
+    zip
+}
+/// How the made-up app is replaced, which has to have its name.
+fn Workshop.setup(w: Workshop) -> Setup {
+    Setup { feed: updates.Feed { url: "", signer: "identifier \"$APP_ID\"" }, here: mac(), place: "${w.folder}/Made up.app", folder: "", environment: ["GT_PAGE_TEST_SAYS=${w.folder}/says"], arguments: ["started"], is_quiet: true }
+}
+/// Waits until the made-up app has said that it runs.
+fn Workshop.has_started(w: Workshop) -> bool needs { std.sys.Clock, std.sys.Fs } { comes_to_read("${w.folder}/says", "started") }
+
+fn must(program: str, args: Vec<str>) needs { std.sys.Process } {
+    let wrong = try { run(program, args)?; "" } catch {
+        std.sys.Nonzero { output } => output.stderr
+        std.sys.IoError { kind, .. } => kind.message()
+    }
+    assert wrong == ""
+}
+fn make_folders(path: str) needs { std.sys.Fs } { assert (try std.sys.Fs.make_dir_all(path)) is .Ok(_) }
+/// Signs an app with a name, as nobody in particular.
+fn sign(app: str, name: str) needs { std.sys.Process } { must("/usr/bin/codesign", ["--force", "--sign", "-", "--identifier", name.clone(), app.clone()]) }
+/// The version of an app, and nothing when there is none.
+fn version_of(app: str) -> str needs { std.sys.Fs } { text_in("$app/Contents/Resources/version") }
+/// Waits until a file has this text.
+fn comes_to_read(path: str, text: str) -> bool needs { std.sys.Clock, std.sys.Fs } {
+    for _ in 0..200 {
+        if text_in(path) == text { return true }
+        std.sys.Clock.sleep(std.time.Duration { ns: 50000000 })
+    }
+    false
+}
+
+@target(os: "macos")
+test "a new version changes places with the app and starts" {
+    provide { Machine } {
+        let temp = std.test.TempDir.new()?
+        defer temp.close_quiet()
+        let shop = Workshop.open(temp.path())
+        let setup = shop.setup()
+        shop.signed_app(setup.place, "1")
+        shop.signed_app("${shop.folder}/new/Made up.app", "2")
+        install(setup, shop.pack("new"))?
+        assert version_of(setup.place) == "2" && shop.has_started()
+        assert System.check(setup.place, setup.feed.signer) == 0
+    }
+}
+
+@target(os: "macos")
+test "an app that isn't ours never takes the place of this one" {
+    provide { Machine } {
+        let temp = std.test.TempDir.new()?
+        defer temp.close_quiet()
+        let shop = Workshop.open(temp.path())
+        let folder = temp.path()
+        let setup = shop.setup()
+        shop.signed_app(setup.place, "1")
+
+        // Nobody has signed it.
+        shop.app("$folder/a/Made up.app", "2")
+        // A file in it has changed since, or there is one more.
+        shop.signed_app("$folder/b/Made up.app", "2")
+        write("$folder/b/Made up.app/Contents/Resources/version", "3")
+        shop.signed_app("$folder/c/Made up.app", "2")
+        write("$folder/c/Made up.app/Contents/Resources/more", "")
+        // It is another app.
+        shop.app("$folder/d/Made up.app", "2")
+        sign("$folder/d/Made up.app", "org.example.somebody-else")
+        // There are two, or none.
+        shop.signed_app("$folder/e/Made up.app", "2")
+        shop.signed_app("$folder/e/Another.app", "2")
+        make_folders("$folder/f/Made up")
+        for name in ["a", "b", "c", "d", "e", "f"] {
+            assert (try install(setup, shop.pack(name))) is .Err(NotInstalled { .. })
+            std.test.assert_eq(name, version_of(setup.place), "1")
+        }
+        // It isn't even a ZIP.
+        write("$folder/g.zip", "Not found")
+        assert (try install(setup, "$folder/g.zip")) is .Err(NotInstalled { .. }) && version_of(setup.place) == "1"
+
+        // It is a good one, but not from those who have signed the program that runs.
+        shop.signed_app("$folder/h/Made up.app", "2")
+        let zip = shop.pack("h")
+        assert (try install(Setup { feed: updates.Feed { url: "" }, ..setup.clone() }, zip)) is .Err(NotInstalled { .. })
+        // It is a good one, but it doesn't start.
+        provide { Watched(folder, "/usr/bin/open") } { assert (try install(setup, zip)) == .Err(NotInstalled { detail: "Not today" }) }
+        assert text_in("$folder/asked").ends_with("\n/usr/bin/open -gn --env GT_PAGE_TEST_SAYS=$folder/says ${setup.place} --args started\n")
+        assert version_of(setup.place) == "1" && System.check(setup.place, setup.feed.signer) == 0
+        assert text_in("$folder/says") == ""
+    }
+}

@@ -11,10 +11,14 @@ priv fn two_repos() -> World needs { Hub } {
     World {}
 }
 priv fn file_in(repo: str, path: str) -> Link fails { Failure } { link("https://github.com/$repo/blob/main/$path") ?? fail .BadLink }
+/// The way from the open document along a link in it.
+priv fn World.trail(w: World, href: str) -> Trail fails { Failure } {
+    let l = follow_link(w.page(), href) ?? fail .NoPage
+    match w.state.route(l, w.page(), w.docs) { .Some(.Along(trail)) => trail, _ => fail .NoPage }
+}
 /// Goes along a link and opens what is there, as the page does it.
 priv fn World.follow(mut w: World, href: str) needs { Around, Session, library.Store, Trees } fails { Failure } {
-    let trail = w.state.trail(w.page(), href, w.docs) ?? fail .NoPage
-    match trail.open()? {
+    match w.trail(href)?.open()? {
         .Known(id) => w.carry_out([.Open(id)])
         .New(d) => w.carry_out([.Add(d)])
         .Live | .Ask(_) => ()
@@ -23,15 +27,15 @@ priv fn World.follow(mut w: World, href: str) needs { Around, Session, library.S
 
 test "a link says what opens, and where a link in a document starts" {
     let .Some(own) = document_link("github.com/example/open/blob/main/docs/Caf%C3%A9.md?plain=1#top") else { fail Failure.BadLink }
-    assert own.provider == .Github && own.url == "https://github.com/example/open/blob/main/docs/Caf%C3%A9.md" && own.loading == "Opening Café.md from GitHub" && !own.is_guess && own.href.is_empty()
+    assert own.provider == .Github && own.url == "https://github.com/example/open/blob/main/docs/Caf%C3%A9.md" && own.loading == "Opening Café.md from GitHub" && !own.is_guess && own.href is .None
     assert document_link("https://github.com/example/open") is .None
     let d = library.Document { github_url: .Some(own.url.clone()), ..blank() }
     let .Some(next) = follow_link(d, "./setup.md#go") else { fail Failure.BadLink }
-    assert next.url == own.url && next.loading == "Opening ./setup.md#go" && next.href == "./setup.md#go"
+    assert next.url == own.url && next.loading == "Opening ./setup.md#go" && next.href == .Some("./setup.md#go")
     assert follow_link(blank(), "setup.md") is .None && follow_link(library.Document { github_url: .Some("https://example.com/a.md"), ..blank() }, "setup.md") is .None
 }
 
-test "a public file opens without the account, and a private one only with it" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+test "a public file opens without the account, and a private one only with it" { provide { Around, Session.Brief, library.Store.Brief([]) } {
     let w = two_repos()
     let (open, private) = (file_in("example/open", "docs/intro.md")?, file_in("example/manual", "docs/intro.md")?)
     assert (try open_public(private)) is .Err(.NotPublic) && (try open_link(private, false)) is .Err(.NotPublic)
@@ -56,7 +60,7 @@ test "only a draft whose edits go nowhere is the same as its link" {
     assert opened_before([library.Entry.of(writing().attach(move d, "docs/intro.md")?)], url) is .None
 }
 
-test "links between public files open each of them once, without the account" { provide { Around, Session.Of(APP), library.Store.Brief([]), Trees.Brief } {
+test "links between public files open each of them once, without the account" { provide { Around, Session.Brief, library.Store.Brief([]), Trees.Brief } {
     let w = two_repos()
     w.carry_out([.Add(open_public(file_in("example/open", "docs/intro.md")?)?)])
     w.follow("./setup.md")?
@@ -65,10 +69,10 @@ test "links between public files open each of them once, without the account" { 
     assert w.page().title == "intro" && w.docs.len() == 2
     // The files were listed once for both.
     assert host.Asked.requests().filter({ r => r.url.starts_with(API) }).len() == 1 && !host.Asked.requests().any({ r => r.headers.any({ h => h.0 == "Authorization" }) })
-    assert (try w.follow("./gone.md")) is .Err(.NoPage) && w.state.trail(blank(), "./setup.md", w.docs) is .None
+    assert (try w.follow("./gone.md")) is .Err(.NoPage)
 } }
 
-test "links between private files need the account" { provide { Around, Session.Of(APP), library.Store.Brief([]), Trees.Brief } {
+test "links between private files need the account" { provide { Around, Session.Brief, library.Store.Brief([]), Trees.Brief } {
     let w = two_repos()
     w.sign_in_to(.Account)
     w.carry_out([.Add(open_link(file_in("example/manual", "docs/intro.md")?, true)?)])
@@ -79,11 +83,10 @@ test "links between private files need the account" { provide { Around, Session.
     w.tell(.Disconnect)
     let count = host.Asked.requests().len()
     assert (try w.follow("setup.md")) is .Err(.NotPublic) && host.Asked.requests().len() == count
-    let .Some(trail) = w.state.trail(w.page(), "setup.md", w.docs) else { fail Failure.NoPage }
-    assert (try trail.open_public()) is .Err(.NotPublic)
+    assert (try w.trail("setup.md")?.open_public()) is .Err(.NotPublic)
 } }
 
-test "links in an imported repository stay in it, and lead to new files too" { provide { Around, Session.Of(APP), library.Store.Brief([]), Trees.Brief } {
+test "links in an imported repository stay in it, and lead to new files too" { provide { Around, Session.Brief, library.Store.Brief([]), Trees.Brief } {
     let w = two_repos()
     w.sign_in_to(.Import)
     w.pick("example/manual")
@@ -103,4 +106,42 @@ test "links in an imported repository stay in it, and lead to new files too" { p
     w.state.files = FileIndex {}
     w.follow("setup.md")?
     assert w.page().title == "setup" && host.Asked.requests().len() == count + 1
+} }
+
+/// What opening a link says: the title of the document, or what went wrong, with a mark when an account could help.
+priv fn outcome(msg: library.LinkMsg) -> str {
+    match msg {
+        .Opened { turn, what: .New(d) } => "$turn ${d.title}"
+        .Opened { turn, what: .Known(id) } => "$turn is $id"
+        .Failed { turn, problem, needs_account } => "$turn ${if needs_account { "!" } else { "" }}$problem"
+        _ => ""
+    }
+}
+
+priv fn link_in(repo: str) -> library.Link fails { Failure } { document_link("https://github.com/$repo/blob/main/docs/intro.md") ?? fail .BadLink }
+
+test "the text of a file is where the link says" {
+    let raw = "https://raw.githubusercontent.com/river/docs/refs/heads/flood/may/guide.md"
+    let .Some(l) = document_link(raw) else { fail Failure.BadLink }
+    assert l.url == "https://github.com/river/docs/blob/flood/may/guide.md" && l.raw == raw
+    // The address alone wouldn't say that the branch is meant, and not a tag with the same name.
+    assert Route.of(l, blank(), [], false) is .Some(.To { file, .. }) && file.raw == raw && file.url == l.url
+}
+
+test "what a link has to open, and what whoever opens links hears of it" { provide { Around, Session.Brief, library.Store.Brief([]), Trees.Brief } {
+    let w = two_repos()
+    let (open, private) = (link_in("example/open")?, link_in("example/manual")?)
+    let .Some(route) = Route.of(open, blank(), [], false) else { fail Failure.BadLink }
+    assert outcome(route.open_public(3)) == "3 intro" && outcome(route.open(4)) == "4 intro"
+    let .Some(route) = Route.of(private, blank(), [], false) else { fail Failure.BadLink }
+    assert outcome(route.open_public(5)) == "5 !${Failure.text(.NotPublic)}" && outcome(route.open(5)) == outcome(route.open_public(5))
+    w.sign_in_to(.Account)
+    let .Some(route) = w.state.route(private, blank(), w.docs) else { fail Failure.BadLink }
+    assert outcome(route.open(6)) == "6 intro" && outcome(route.open_public(6)).starts_with("6 !")
+    w.carry_out([.Add(open_public(file_in("example/open", "docs/intro.md")?)?)])
+    let route = Route.Along(w.trail("./intro.md")?)
+    assert outcome(route.open_public(7)) == "7 is ${w.active}" && outcome(route.open(7)) == outcome(route.open_public(7))
+    assert outcome(Route.Along(w.trail("./gone.md")?).open_public(8)) == "8 ${Failure.text(.NoPage)}"
+    let elsewhere = library.Link { provider: .Markdown, url: "https://example.com/a.md", loading: "" }
+    assert Route.of(elsewhere, blank(), [], false) is .None && Route.of(library.Link { href: .Some("a.md"), ..elsewhere }, blank(), [], false) is .None
 } }

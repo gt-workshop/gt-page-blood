@@ -1,0 +1,134 @@
+/// Starting and ending to write with an input method, as people do for Japanese and for nearly everything on phones.
+namespace doc.web
+
+/// Somebody starts to write, or goes on.
+pub fn View.on_writing(v: View) {
+    if !v.is_composing() {
+        v.look(true)
+        let marks = v.marks_to_show()
+        if marks is .Some(_) {
+            v.use { mut e => e.caret_marks = marks }
+            v.end_writing(true)
+            v.use { mut e => e.caret_marks = .None }
+        } else {
+            let has_marks_before = v.has_marks_before()
+            v.end_writing(!v.selection().is_empty())
+            if browser().firefox && has_marks_before { v.go_into_marks() }
+        }
+        v.use { mut e => e.input.is_composing = true }
+    }
+    // Android doesn't always say when somebody is done.
+    v.end_writing_after(if browser().android { .Some(5000) } else { .None })
+}
+/// The marks for what comes next, if the text in the page around the cursor has others.
+priv fn View.marks_to_show(v: View) -> Option<doc.Marks> {
+    let .Text { anchor, head } = v.selection() else { return .None }
+    if anchor != head { return .None }
+    let stored = v.use { mut e => e.shown.stored_marks }
+    if stored is .Some(_) { return stored }
+    let p = pool()
+    let at = p.resolve(v.doc(), head)
+    let must_show = has_closed_mark(at) || browser().chrome && browser().windows && v.is_before_fixed()
+    if must_show { .Some(at.marks(mut p)) } else { .None }
+}
+/// Whether a mark ends here that what comes after it doesn't get.
+priv fn has_closed_mark(at: doc.ResolvedPos) -> bool {
+    let p = pool()
+    if at.text_offset() != 0 || at.parent_offset == 0 { return false }
+    let .Some(before) = at.node_before(mut p) else { return false }
+    let marks = p.marks(before)
+    for i in 0..marks.count() { if !p.mark_at(marks, i).r#type().is_inclusive() { break true } } else { false }
+}
+/// Whether something that nobody can edit comes right after the cursor in the page.
+priv fn View.is_before_fixed(v: View) -> bool {
+    let ends = v.use { mut e => e.seen.ends }
+    let .Some(around) = ends.focus else { return false }
+    around.is_element() && around.at(ends.focus_offset) is .Some(next) && next.is_element() && next.is_fixed()
+}
+
+/// Whether the cursor is right after something with marks.
+priv fn View.has_marks_before(v: View) -> bool {
+    let s = v.selection()
+    if !s.is_empty() { return false }
+    let p = pool()
+    let at = p.resolve(v.doc(), s.to())
+    at.parent_offset > 0 && at.text_offset() == 0 && at.node_before(mut p) is .Some(n) && p.marks(n).count() > 0
+}
+/// Puts the cursor at the end of the text before it. Firefox gives what somebody writes the marks of where the cursor is.
+priv fn View.go_into_marks(v: View) {
+    let (is_active, ends) = v.use { mut e => (e.seen.is_active, e.seen.ends) }
+    if !is_active { return }
+    let .Some(at) = ends.focus else { return }
+    let offset = ends.focus_offset
+    while at.is_element() && offset > 0 {
+        let .Some(before) = at.at(offset - 1) else { return }
+        if before.is_text() {
+            if js.selection() is .Some(page) { page.collapse(before, before.data().len()) }
+            return
+        }
+        at = before
+        offset = before.node_count()
+    }
+}
+
+/// Somebody is done. The browser may still change the page for it, so it only ends a moment later, unless `at_once`.
+pub fn View.leave_writing(v: View, at_once: bool) {
+    let now = v.now()
+    let is_late = v.has_changes()
+    let has_lost_cell = v.use { mut e =>
+        e.input.is_composing = false
+        e.input.composed_at = now
+        e.input.late_composition = if is_late { e.input.composition } else { 0 }
+        e.input.written = .None
+        e.input.has_lost_cell
+    }
+    if has_lost_cell { v.look_now(false) } else if is_late { js.soon { => v.look(true) } }
+    v.use { mut e => e.input.composition += 1 }
+    if at_once { v.end_writing(false) } else { v.end_writing_after(.Some(20)) }
+}
+/// Ends it after this many milliseconds, unless somebody goes on before that.
+priv fn View.end_writing_after(v: View, ms: Option<u32>) {
+    if v.use({ mut e => std.mem.replace(mut e.input.stop_composing, .None) }) is .Some(stop) { stop.call() }
+    let .Some(wait) = ms else { return }
+    let stop = js.after(wait) { => v.end_writing(false) }
+    v.use { mut e => e.input.stop_composing = .Some(stop) }
+}
+/// Ends it, and lets the page look again as the document does. `is_new` when somebody starts to write something else.
+pub fn View.end_writing(v: View, is_new: bool) {
+    if browser().android && v.is_waiting() { return }
+    v.look_now(false)
+    v.forget_writing()
+    if !is_new && !(v.tree() is .Some(tree) && tree.damage() != 0) { return }
+    let p = pool()
+    let s = v.selection()
+    if v.selection_for(v.read_ends(), .None) is .Some(now) && now != s { return v.make_selection(now) }
+    let from = p.resolve(v.doc(), s.from())
+    let wants_text = is_new || v.use { mut e => e.caret_marks is .Some(_) }
+    if !wants_text || p.type_of(from.node(from.shared_depth(s.to()))).has_inline_content() { return v.show_again() }
+    // Whole blocks make way for what is written.
+    let tr = v.tr()
+    if (try tr.delete_selection(mut p)) is .Ok(_) { v.make(move tr) }
+}
+
+/// Android sometimes deletes nothing after something that nobody can edit, and closes its keyboard. The view does it if
+/// nothing has happened after a moment.
+pub fn View.on_before_input(v: View, event: js.Event) {
+    if !browser().android || event.input_type() != "deleteContentBackward" { return }
+    v.look_soon()
+    let changes = v.use { mut e => e.input.changes }
+    let _ = js.after(50) { =>
+        if !v.is_gone() && v.use({ mut e => e.input.changes == changes }) && !v.has_changes() { v.delete_backward() }
+    }
+}
+priv fn View.delete_backward(v: View) {
+    v.dom().blur()
+    v.focus()
+    if v.ask_named_key("Backspace") { return }
+    let s = v.selection()
+    if !(s is .Text { .. }) || !s.is_empty() || s.from() == 0 { return }
+    let p = pool()
+    let tr = v.tr()
+    if (try tr.delete(mut p, s.from() - 1, s.from())) is .Err(_) { return }
+    tr.scroll_into_view = true
+    v.make(move tr)
+}

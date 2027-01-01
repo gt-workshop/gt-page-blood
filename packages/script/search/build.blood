@@ -1,0 +1,347 @@
+/// Turns patterns into steps, from their ends to their starts, so that each step knows the one after it.
+namespace script.search
+
+priv struct Build {
+    steps: Vec<Step> = []
+    /// What each step can start with: the number of a mask, or for a unit, whose mask may never be needed, its own
+    /// number after [[UNITS]]
+    starts: Vec<u32> = []
+    /// The masks. The first one knows nothing.
+    masks: Vec<Vec<u32>> = [[]]
+    sets: Vec<Set> = []
+    lists: Vec<Vec<u32>> = []
+    registers: u32
+    /// The flags at the current place, which a group such as `(?i:a)` changes for itself
+    modes: script.pattern.Modes
+    reads_characters: bool
+    has_sets: bool
+    /// Whether each part of the pattern can match nothing
+    empties: Vec<bool>
+}
+priv const UNITS: u32 = 0x2000_0000
+priv const MOST_PREFIX: u64 = 100
+
+/// Makes a pattern ready to search with.
+pub fn prepare(p: script.pattern.Pattern, flags: script.pattern.Flags) -> Program {
+    let reads_characters = flags.is_unicode || flags.has_sets
+    let b = Build {
+        registers: (p.groups + 1) * 2, modes: flags.modes, reads_characters, has_sets: flags.has_sets
+        empties: find_empties(p)
+    }
+    let done = add(mut b, Step { op: .Done }, 0)
+    let first = part(mut b, p, p.top, done, false)
+    let start = mask_of(mut b, first)
+    Program {
+        first, start, prefix: prefix_of(b, first), is_at_start: b.steps[after_marks(b, first).to_u64()].op == .Start
+        cost: 1 + (b.steps.len() / 64).to_i64()
+        steps: b.steps, sets: b.sets, masks: b.masks, lists: b.lists, registers: b.registers.to_u64()
+        groups: p.groups, flags, reads_characters
+        names: [script.pattern.GroupName { name: n.name.clone(), group: n.group } for n in p.names]
+    }
+}
+/// Finds out which parts can match without a character. Parts come after what is in them.
+priv fn find_empties(p: script.pattern.Pattern) -> Vec<bool> {
+    let found: Vec<bool> = []
+    for node in p.nodes {
+        let is_empty = match node {
+            .Char | .Any => false
+            .Class(class) => class.has_texts
+            .Group { body, .. } | .Changed { body, .. } => found[body]
+            .Sequence(items) => items.all { (i: u64) -> bool => found[i] }
+            .Choice(options) => options.any { (i: u64) -> bool => found[i] }
+            .Repeat { body, least, .. } => least == 0 || found[body]
+            _ => true
+        }
+        found.push(is_empty)
+    }
+    found
+}
+/// The first units that every match starts with.
+priv fn prefix_of(b: Build, first: u32) -> script.Text {
+    let prefix = script.Text.new()
+    let at = after_marks(b, first)
+    loop {
+        let s = b.steps[at.to_u64()]
+        if s.op != .Unit || s.a != s.b || prefix.len() == MOST_PREFIX { return prefix }
+        prefix = prefix.plus_char(s.a)
+        at = after_marks(b, s.next)
+    }
+}
+priv fn after_marks(b: Build, step: u32) -> u32 {
+    let at = step
+    while b.steps[at.to_u64()].op == .Mark { at = b.steps[at.to_u64()].next }
+    at
+}
+
+// Steps and masks.
+
+priv fn add(mut b: Build, step: Step, start: u32) -> u32 {
+    b.steps.push(step)
+    b.starts.push(start)
+    (b.steps.len() - 1).to_u32()
+}
+priv fn add_mask(mut b: Build, move mask: Vec<u32>) -> u32 {
+    if mask.len() == 0 { return 0 }
+    b.masks.push(move mask)
+    (b.masks.len() - 1).to_u32()
+}
+/// The number of the mask of what a step can start with.
+priv fn mask_of(mut b: Build, step: u32) -> u32 {
+    let start = b.starts[step.to_u64()]
+    if start < UNITS { return start }
+    let unit = b.steps[(start - UNITS).to_u64()]
+    let mask = empty_mask()
+    set_bit(mut mask, bit_of(unit.a))
+    set_bit(mut mask, bit_of(unit.b))
+    let number = add_mask(mut b, move mask)
+    b.starts[step.to_u64()] = number
+    number
+}
+priv fn joined_mask(mut b: Build, a: u32, c: u32) -> u32 {
+    if a == 0 || c == 0 { return 0 }
+    add_mask(mut b, joined_masks(b.masks[a.to_u64()], b.masks[c.to_u64()]))
+}
+
+// Parts.
+
+/// The steps of one part of a pattern, which go on with `next`. What looks behind itself reads the text backwards, and
+/// takes the parts from the last to the first.
+priv fn part(mut b: Build, p: script.pattern.Pattern, node: u64, next: u32, is_back: bool) -> u32 {
+    let start = b.starts[next.to_u64()]
+    match p.nodes[node] {
+        .Empty => next
+        .Char(c) => character(mut b, c, next, is_back)
+        .Any | .Class => one_of(mut b, p, node, next, is_back)
+        .Start => add(mut b, Step { op: if b.modes.is_multiline { .LineStart } else { .Start }, next }, start)
+        .End => {
+            let ends = empty_mask()
+            set_bit(mut ends, END_BIT)
+            if b.modes.is_multiline { for c in [10u32, 13, 0x2028, 0x2029] { set_bit(mut ends, bit_of(c)) } }
+            let start = add_mask(mut b, move ends)
+            add(mut b, Step { op: if b.modes.is_multiline { .LineEnd } else { .End }, next }, start)
+        }
+        .Boundary { is_negated } => add(mut b, Step { op: .Boundary, next, is_negated, folding: folding(b) }, start)
+        .Group { group, body } => {
+            let first = group * 2
+            let last = add(mut b, Step { op: .Mark, next, a: if is_back { first } else { first + 1 } }, start)
+            let inside = part(mut b, p, body, last, is_back)
+            add(mut b, Step { op: .Mark, next: inside, a: if is_back { first + 1 } else { first } }, b.starts[inside.to_u64()])
+        }
+        .Sequence(items) => {
+            let first = next
+            for i in 0..items.len() {
+                first = part(mut b, p, items[if is_back { i } else { items.len() - 1 - i }], first, is_back)
+            }
+            first
+        }
+        .Choice(options) => {
+            let first = part(mut b, p, options[options.len() - 1], next, is_back)
+            for i in 1..options.len() {
+                let option = part(mut b, p, options[options.len() - 1 - i], next, is_back)
+                first = either(mut b, option, first, is_back)
+            }
+            first
+        }
+        .Repeat { body, least, most, is_lazy, groups } => {
+            let l = Loop { body, least: std.num.min(least, MOST_TURNS), most: std.num.min(most, MOST_TURNS), is_lazy, groups }
+            repeat(mut b, p, l, next, is_back)
+        }
+        .Look { body, is_behind, is_negated, .. } => look(mut b, p, body, is_behind, is_negated, next)
+        .Same(group) => same(mut b, [group], next, is_back)
+        .SameNamed(name) => same(mut b, [n.group for n in p.names if n.name == name], next, is_back)
+        .Changed { body, on, off } => {
+            let before = b.modes
+            b.modes = script.pattern.Modes {
+                ignores_case: (before.ignores_case || on.ignores_case) && !off.ignores_case
+                is_multiline: (before.is_multiline || on.is_multiline) && !off.is_multiline
+                dot_is_all: (before.dot_is_all || on.dot_is_all) && !off.dot_is_all
+            }
+            let first = part(mut b, p, body, next, is_back)
+            b.modes = before
+            first
+        }
+    }
+}
+priv fn folding(b: Build) -> Folding {
+    if !b.modes.ignores_case { .None } else if b.reads_characters { .Unicode } else { .Old }
+}
+
+/// A character that stands for itself.
+priv fn character(mut b: Build, c: u32, next: u32, is_back: bool) -> u32 {
+    let f = folding(b)
+    let cases = cases_of(folded(c, f), f)
+    let last = cases[cases.len() - 1]
+    if f == .None && c > 0xffff {
+        // Its two halves, in the order in which they are read
+        let (high, low) = (0xd800 + ((c - 0x10000) >> 10), 0xdc00 + ((c - 0x10000) & 0x3ff))
+        let second = unit(mut b, if is_back { high } else { low }, if is_back { high } else { low }, next, is_back)
+        return unit(mut b, if is_back { low } else { high }, if is_back { low } else { high }, second, is_back)
+    }
+    if cases.len() > 2 || c > 0xffff || last > 0xffff || b.reads_characters && script.is_half(c) {
+        let set = add_set(mut b, Members { items: [.Range { from: c, to: c }] })
+        return of_set(mut b, set, next, is_back)
+    }
+    unit(mut b, cases[0], last, next, is_back)
+}
+priv fn unit(mut b: Build, a: u32, c: u32, next: u32, is_back: bool) -> u32 {
+    let start = if is_back { 0 } else { UNITS + b.steps.len().to_u32() }
+    add(mut b, Step { op: if is_back { .UnitBack } else { .Unit }, next, a, b: c }, start)
+}
+
+/// A dot or a class.
+priv fn one_of(mut b: Build, p: script.pattern.Pattern, node: u64, next: u32, is_back: bool) -> u32 {
+    if set_of(mut b, p, node) is .Some(set) { return of_set(mut b, set, next, is_back) }
+    let .Class(class) = p.nodes[node] else { return next }
+    let members = members_of(class, b.has_sets)
+    let longest = members.longest().to_u32()
+    let set = add_set(mut b, move members)
+    add(mut b, Step { op: .Texts, next, a: set, most: longest, is_back, folding: folding(b) }, 0)
+}
+priv fn of_set(mut b: Build, set: u32, next: u32, is_back: bool) -> u32 {
+    let start = if is_back { 0 } else { set_mask(mut b, set) }
+    add(mut b, Step { op: if is_back { .SetBack } else { .Set }, next, a: set }, start)
+}
+priv fn set_mask(mut b: Build, set: u32) -> u32 { add_mask(mut b, b.sets[set.to_u64()].mask()) }
+/// The set of a part that matches one character, or nothing for other parts.
+priv fn set_of(mut b: Build, p: script.pattern.Pattern, node: u64) -> Option<u32> {
+    match p.nodes[node] {
+        .Char(c) => .Some(add_set(mut b, Members { items: [.Range { from: c, to: c }] }))
+        .Any => {
+            let ends: Vec<Member> = [
+                .Range { from: 10, to: 10 }, .Range { from: 13, to: 13 }, .Range { from: 0x2028, to: 0x2029 }
+            ]
+            .Some(add_set(mut b, Members { is_negated: true, items: if b.modes.dot_is_all { [] } else { ends } }))
+        }
+        .Class(class) if !class.has_texts => .Some(add_set(mut b, members_of(class, b.has_sets)))
+        _ => .None
+    }
+}
+priv fn add_set(mut b: Build, move members: Members) -> u32 {
+    b.sets.push(new_set(move members, folding(b)))
+    (b.sets.len() - 1).to_u32()
+}
+priv fn members_of(class: script.pattern.Class, has_sets: bool) -> Members {
+    Members {
+        is_negated: class.is_negated, operation: class.operation, items: [member_of(i, has_sets) for i in class.items]
+    }
+}
+priv fn member_of(item: script.pattern.ClassItem, has_sets: bool) -> Member {
+    match item {
+        .Range { from, to } => .Range { from, to }
+        .Kind { kind, is_negated } => .Kind { kind, is_negated }
+        .Property { name, value, is_negated } => {
+            if script.pattern.is_property_of_texts(name) { return .PropertyOfTexts(find_property_of_texts(name)) }
+            .Property { property: find_property(name, value), is_negated, folds_first: has_sets }
+        }
+        .Nested(inner) => .Nested(members_of(inner, has_sets))
+        .Texts(texts) => .Texts([text.clone() for text in texts])
+    }
+}
+
+/// What a group matched, once more.
+priv fn same(mut b: Build, move groups: Vec<u32>, next: u32, is_back: bool) -> u32 {
+    b.lists.push(move groups)
+    add(mut b, Step { op: .Same, next, a: (b.lists.len() - 1).to_u32(), is_back, folding: folding(b) }, 0)
+}
+
+/// `(?=a)` and its like.
+priv fn look(
+    mut b: Build, p: script.pattern.Pattern, body: u64, is_behind: bool, is_negated: bool, next: u32
+) -> u32 {
+    let start = b.starts[next.to_u64()]
+    if set_of(mut b, p, body) is .Some(set) {
+        if !is_behind && !is_negated { start = common(mut b, set_mask(mut b, set), mask_of(mut b, next)) }
+        return add(mut b, Step { op: .Peek, next, a: set, is_back: is_behind, is_negated }, start)
+    }
+    let register = new_registers(mut b)
+    let done = add(mut b, Step { op: .LookDone, next, a: register, is_negated }, 0)
+    let first = part(mut b, p, body, done, is_behind)
+    if !is_behind && !is_negated { start = common(mut b, mask_of(mut b, first), mask_of(mut b, next)) }
+    add(mut b, Step { op: .Look, next, a: first, b: register, is_negated }, start)
+}
+priv fn common(mut b: Build, a: u32, c: u32) -> u32 {
+    add_mask(mut b, common_mask(b.masks[a.to_u64()], b.masks[c.to_u64()]))
+}
+priv fn new_registers(mut b: Build) -> u32 {
+    b.registers += 2
+    b.registers - 2
+}
+
+// Choices and loops.
+
+/// A step that goes on with `first`, and if that fails with `second`.
+priv fn either(mut b: Build, first: u32, second: u32, is_back: bool) -> u32 {
+    let step = add(mut b, Step { op: .Try }, 0)
+    choose(mut b, step, first, second, is_back)
+    step
+}
+priv fn choose(mut b: Build, step: u32, first: u32, second: u32, is_back: bool) -> () {
+    let (near, far) = if is_back { (0u32, 0u32) } else { (mask_of(mut b, first), mask_of(mut b, second)) }
+    b.steps[step.to_u64()] = Step { op: .Try, next: first, a: second, near, far }
+    b.starts[step.to_u64()] = joined_mask(mut b, near, far)
+}
+
+/// More turns than any text has characters
+priv const MOST_TURNS: u32 = 0x3fff_ffff
+
+@derive(Copy)
+priv struct Loop { body: u64, least: u32, most: u32, is_lazy: bool, groups: script.pattern.Groups }
+
+priv fn repeat(mut b: Build, p: script.pattern.Pattern, l: Loop, next: u32, is_back: bool) -> u32 {
+    let many = MOST_TURNS
+    if l.most == 0 { return next }
+    if l.least == 1 && l.most == 1 { return part(mut b, p, l.body, next, is_back) }
+    if !is_back && set_of(mut b, p, l.body) is .Some(set) { return run(mut b, set, l, next) }
+    if b.empties[l.body] || !(l.least <= 1 && l.most == many || l.least == 0 && l.most == 1) {
+        return counted(mut b, p, l, next, is_back)
+    }
+    if l.most == 1 {
+        let turn = part(mut b, p, l.body, next, is_back)
+        return if l.is_lazy { either(mut b, next, turn, is_back) } else { either(mut b, turn, next, is_back) }
+    }
+    let again = add(mut b, Step { op: .Try }, 0)
+    let turn = turn_of(mut b, p, l, again, is_back)
+    if l.is_lazy { choose(mut b, again, next, turn, is_back) } else { choose(mut b, again, turn, next, is_back) }
+    if l.least == 0 { again } else { turn }
+}
+/// The steps of one turn of a loop. What its groups matched in the turn before is forgotten first.
+priv fn turn_of(mut b: Build, p: script.pattern.Pattern, l: Loop, again: u32, is_back: bool) -> u32 {
+    let first = part(mut b, p, l.body, again, is_back)
+    if l.groups.after == l.groups.last { return first }
+    let (from, to) = ((l.groups.after + 1) * 2, (l.groups.last + 1) * 2)
+    add(mut b, Step { op: .Forget, next: first, a: from, b: to }, b.starts[first.to_u64()])
+}
+/// A loop that has to count its turns, or to see whether one of them moved nowhere.
+priv fn counted(mut b: Build, p: script.pattern.Pattern, l: Loop, next: u32, is_back: bool) -> u32 {
+    let register = new_registers(mut b)
+    let far = if is_back { 0 } else { mask_of(mut b, next) }
+    let step = Step { op: .Again, next, a: register, least: l.least, most: l.most, is_lazy: l.is_lazy, far }
+    let again = add(mut b, step, 0)
+    let turn = turn_of(mut b, p, l, again, is_back)
+    let near = if is_back { 0 } else { mask_of(mut b, turn) }
+    b.steps[again.to_u64()].b = turn
+    b.steps[again.to_u64()].near = near
+    let start = if l.least == 0 { joined_mask(mut b, near, far) } else { near }
+    add(mut b, Step { op: .Begin, next: again, a: register }, start)
+}
+/// A loop whose turns are single characters of a set.
+priv fn run(mut b: Build, set: u32, l: Loop, next: u32) -> u32 {
+    let near = mask_of(mut b, next)
+    let mask = set_mask(mut b, set)
+    let start = if l.least == 0 { joined_mask(mut b, mask, near) } else { mask }
+    add(mut b, Step {
+        op: if l.is_lazy { .LazyRun } else { .Run }, next, a: set, least: l.least, most: l.most, near
+        is_final: are_apart(b.masks[mask.to_u64()], b.masks[near.to_u64()]) || l.least > 0 && ends_words(b, mask, next)
+    }, start)
+}
+/// Whether a run of a set is followed by `\b`, and is either all letters of words or has none. Then only its end can be
+/// such a place.
+priv fn ends_words(b: Build, mask: u32, next: u32) -> bool {
+    let step = b.steps[after_marks(b, next).to_u64()]
+    if step.op != .Boundary || step.is_negated { return false }
+    let words = empty_mask()
+    for c: u32 in 0..128 { if is_word(c) { set_bit(mut words, c) } }
+    let others = [0xffff - w for w in words]
+    if step.folding == .Unicode { words[8] = SPECIAL_ENDINGS }
+    are_apart(b.masks[mask.to_u64()], others) || are_apart(b.masks[mask.to_u64()], words)
+}

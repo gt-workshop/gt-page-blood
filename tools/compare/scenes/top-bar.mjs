@@ -20,16 +20,16 @@ import {
 } from '../documents.mjs';
 
 export const covers = [
-  'src/workspace/WorkspaceShell.tsx',
-  'src/workspace/Workspace.tsx',
-  'src/workspace/saveStatus.ts',
-  'src/workspace/Dialog.tsx',
-  'src/workspace/SettingsDialog.tsx',
-  'src/editor/Surfaces.tsx',
-  'src/library/documents.ts',
-  'src/library/documentName.ts',
-  'src/library/markdown.ts',
-  'src/editor/serializeMarkdown.ts',
+  'workspace/WorkspaceShell.tsx',
+  'workspace/Workspace.tsx',
+  'workspace/saveStatus.ts',
+  'workspace/Dialog.tsx',
+  'workspace/SettingsDialog.tsx',
+  'editor/Surfaces.tsx',
+  'library/documents.ts',
+  'library/documentName.ts',
+  'library/markdown.ts',
+  'editor/serializeMarkdown.ts',
 ];
 
 // The outline lists the title too.

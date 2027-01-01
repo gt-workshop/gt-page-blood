@@ -5,11 +5,12 @@
 //   pnpm alone view,view.dom lint              one step for two packages
 //   pnpm alone json blood test 'json.*' -k tag any command, in a folder that holds only what they need
 //   pnpm alone json bloodjs build json --emit js --fast -o out
+//   pnpm alone all test json view              all packages as they are now, and the tests of two of them
 //
 // The folder is ~/.cache/gt-page/alone/json. Change files in the repository, never there.
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
-  cpSync,
   existsSync,
   globSync,
   lstatSync,
@@ -31,15 +32,26 @@ if (!names) {
   console.error('Say which package: pnpm alone json');
   process.exit(1);
 }
-const named = names.split(',');
-// Another checkout of the repository has folders of its own.
-const isMain = lstatSync(join(root, '.git')).isDirectory();
-const stage = join(
+const isAll = names === 'all';
+const named = isAll ? [] : names.split(',');
+const stages = join(
   process.env.GT_PAGE_CACHE ?? join(homedir(), '.cache/gt-page'),
-  'alone',
-  isMain ? '' : basename(dirname(join(root, '.'))),
-  named.join('+')
+  'alone'
 );
+const stage = join(stages, checkout(), isAll ? 'all' : named.join('+'));
+
+/** Each checkout of the repository has folders of its own. Those of the first clone on a machine need no name. */
+function checkout() {
+  if (lstatSync(join(root, '.git')).isFile())
+    return basename(dirname(join(root, '.')));
+  const first = join(stages, 'first-clone');
+  if (!existsSync(first)) {
+    mkdirSync(stages, { recursive: true });
+    writeFileSync(first, root);
+  }
+  if (readFileSync(first, 'utf8') === root) return '';
+  return createHash('sha256').update(root).digest('hex').slice(0, 8);
+}
 
 const folder = (name) => `packages/${name.replaceAll('.', '/')}`;
 const git = (...args) =>
@@ -55,8 +67,9 @@ const packages = lines(
 ).map(dirname);
 /** The packages to work on: the named ones and those inside them. */
 const own = packages
-  .filter((dir) =>
-    named.some((name) => `${dir}/`.startsWith(`${folder(name)}/`))
+  .filter(
+    (dir) =>
+      isAll || named.some((name) => `${dir}/`.startsWith(`${folder(name)}/`))
   )
   .map((dir) => dir.slice('packages/'.length).replaceAll('/', '.'));
 
@@ -71,14 +84,8 @@ function add(name) {
   const dir = folder(name);
   const content = new Map();
   wanted.set(name, content);
-  if (own.includes(name)) {
-    const now = lines(git('ls-files', '-co', '--exclude-standard', dir));
-    for (const path of files(dir, now))
-      if (existsSync(join(root, path)))
-        content.set(path, readFileSync(join(root, path)));
-  } else {
-    for (const [path, data] of committed(dir)) content.set(path, data);
-  }
+  const now = own.includes(name) ? working(dir) : committed(dir);
+  for (const [path, data] of now) content.set(path, data);
   const path = `${dir}/package.blood`;
   const manifest = content.get(path)?.toString();
   if (!manifest) {
@@ -92,6 +99,14 @@ function add(name) {
     if (!dep.includes('source:')) add(other);
     else if (other === 'ui') hasUi = true;
   content.set(path, Buffer.from(useOurs(manifest)));
+}
+
+/** The files of a folder as they are now. */
+function working(dir) {
+  const paths = lines(git('ls-files', '-co', '--exclude-standard', dir));
+  return files(dir, paths)
+    .filter((path) => existsSync(join(root, path)))
+    .map((path) => [path, readFileSync(join(root, path))]);
 }
 
 /** The files of a folder in the last commit. */
@@ -137,9 +152,12 @@ for (const path of globSync('packages/**/*', { cwd: stage })) {
   if (!expected.has(path) && lstatSync(at).isFile()) rmSync(at);
 }
 for (const dir of ['tools/bloodjs', 'tools/ui'])
-  for (const [path, data] of committed(dir))
+  for (const [path, data] of isAll ? working(dir) : committed(dir))
     put(path, data, path.endsWith('/bloodjs') ? 0o755 : undefined);
-for (const path of ['blood-lint.json', 'scripts/check-blood.mjs'])
+for (const path of [
+  ...['blood-lint.json', '.oxlintrc.json', '.oxfmtrc.json'],
+  ...['scripts/check-blood.mjs', 'scripts/lint.mjs'],
+])
   put(path, readFileSync(join(root, path)));
 // Blood's own `ui` may only be in there for a package that says it uses it.
 const lock = readFileSync(join(root, 'package.lock'), 'utf8');

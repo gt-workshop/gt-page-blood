@@ -1,0 +1,98 @@
+/// Putting a new version in the place of the one that runs, the way that each system wants it.
+namespace updates.native
+
+/// The system didn't take it. The old version is still there, as if nothing had happened.
+@derive(Eq, Show)
+pub struct NotInstalled { pub detail: str }
+
+/// Installs the file of a release and starts what it has installed. This program should end soon after.
+fn install(setup: Setup, file: str) needs { System, std.sys.Fs, std.sys.Process } fails { NotInstalled } {
+    try {
+        match setup.here.installer {
+            .Macos => install_app(file, setup)?
+            .Windows => install_windows(file, setup.feed.signer)?
+            .LinuxX64 | .LinuxArm64 => install_image(file, setup.place)?
+            .LinuxX64Deb | .LinuxArm64Deb => install_package(file, setup.place)?
+        }
+    } catch {
+        NotInstalled { detail } => fail NotInstalled { detail }
+        std.sys.IoError { path, kind } => fail NotInstalled { detail: "$path: ${kind.message()}" }
+        std.sys.Nonzero { output } => fail NotInstalled { detail: output.stderr.trim() }
+    }
+}
+
+/// Runs a program of the system until it ends. None of them has to say anything.
+priv fn run(program: str, args: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let c = std.sys.command(program)
+    c.args = args.clone()
+    let _ = std.sys.Process.run(c)?
+}
+
+// A Mac.
+
+/// Changes places with the app in a ZIP. Nothing of it runs before its signature says that it is from the same people.
+priv fn install_app(zip: str, setup: Setup) needs { System, std.sys.Fs, std.sys.Process } fails { NotInstalled, std.sys.IoError, std.sys.Nonzero } {
+    let app = setup.place
+    let name = Vec.zeroed_u8(4096)
+    name.truncate(System.folder_beside(app, mut name))
+    if name.is_empty() { fail NotInstalled { detail: "There is no room for it beside $app" } }
+    let folder = std.text.from_utf8_lossy(name)
+    defer std.sys.Fs.remove_tree(folder) ?? ()
+    run("/usr/bin/ditto", ["-x", "-k", zip.clone(), folder.clone()])?
+    let apps = [entry.name.clone() for entry in std.sys.Fs.list(folder)? if entry.name.ends_with(".app")]
+    if apps.len() != 1 { fail NotInstalled { detail: "There are ${apps.len()} apps in the file" } }
+    let next = std.path.join(folder, apps[0])
+    let code = System.check(next, setup.feed.signer)
+    if code != 0 { fail NotInstalled { detail: "Its signature isn't ours (error $code)" } }
+    std.sys.Fs.exchange(next, app)?
+    errdefer std.sys.Fs.exchange(next, app) ?? ()
+    open_app(setup)?
+}
+/// Starts another copy of the app, as the Finder does.
+priv fn open_app(setup: Setup) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let args: Vec<str> = [if setup.is_quiet { "-gn" } else { "-n" }]
+    for setting in setup.environment { args.append_move(["--env", setting.clone()]) }
+    args.push(setup.place.clone())
+    if !setup.arguments.is_empty() { args.push("--args") }
+    for word in setup.arguments { args.push(word.clone()) }
+    run("/usr/bin/open", args)?
+}
+
+// Windows.
+
+/// Starts our installer, which waits until this program has ended. These are the words that `electron-updater` says too:
+/// it asks nothing, and starts GT Page at the end.
+priv fn install_windows(installer: str, signer: str) needs { System } fails { NotInstalled } {
+    if !signer.is_empty() {
+        let code = System.check(installer, signer)
+        if code != 0 { fail NotInstalled { detail: "Its signature isn't ours (error $code)" } }
+    }
+    let code = System.start(installer, "--updated /S --force-run")
+    if code != 0 { fail NotInstalled { detail: "The installer didn't start (error $code)" } }
+}
+
+// Linux.
+
+/// Takes the place of the AppImage in one step. What runs still has the old file open.
+priv fn install_image(image: str, place: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let next = "$place.new"
+    errdefer std.sys.Fs.remove(next) ?? ()
+    run("install", ["-m", "755", image.clone(), next.clone()])?
+    std.sys.Fs.rename(next, place)?
+    start_alone(place)?
+}
+
+/// What the administrator does. Another program could change the file while somebody types the password, so that it is
+/// checked again where only the administrator can reach it. Packages that are missing come from the system.
+priv const INSTALL_PACKAGE: str = r#"new=$(mktemp --suffix=.deb) && trap 'rm -f "$new"' EXIT && cat "$1" > "$new" &&
+echo "$2  $new" | sha512sum --check --status && { dpkg -i "$new" || apt-get install -f -y; }"#
+
+priv fn install_package(package: str, program: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let sum = hex_of(package)?
+    run("pkexec", ["--disable-internal-agent", "/bin/sh", "-c", INSTALL_PACKAGE.clone(), "sh", package.clone(), sum])?
+    start_alone(program)?
+}
+/// Starts a program that goes on without this one.
+priv fn start_alone(program: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    run("/bin/sh", ["-c", "setsid \"$$0\" < /dev/null > /dev/null 2>&1 &", program.clone()])?
+}

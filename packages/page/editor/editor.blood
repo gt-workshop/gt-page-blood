@@ -4,6 +4,7 @@
 /// sends [[Msg.Edit]], asks [[press]] what a key does, and then shows [[Open.now]] with [[Open.decorations]].
 namespace page.editor
 
+@derive(doc.Holder)
 pub struct State {
     /// The document, once it is here.
     pub open: Option<Open> = .None
@@ -12,6 +13,7 @@ pub struct State {
     /// The writing checks with their popup in the bar, and the notes beside the text.
     pub writing: page.editor.writing.State = .{}
     pub notes: page.editor.notes.State = .{}
+    pub fixes: page.editor.fixes.State = .{}
     /// What the last command couldn't do.
     pub problem: str = ""
     pub links: page.editor.links.State = .{}
@@ -29,6 +31,7 @@ pub struct State {
 }
 
 /// A document that someone edits.
+@derive(doc.Holder)
 pub struct Open {
     pub id: str
     /// Holds its nodes.
@@ -48,10 +51,13 @@ pub struct Open {
     /// The text as the library has it, and what reads the changes for it.
     known: doc.Node
     reader: library.Reader
+    /// What the editor knows about it when it is in Google Docs.
+    linked: page.editor.linked.State = .{}
     /// A document that gets other content, such as a version from before, starts over.
     generation: u32
 }
 
+@derive(doc.Holder)
 pub enum Msg {
     /// Changes the document, or only what is selected in it.
     Edit(doc.Transaction)
@@ -73,6 +79,7 @@ pub enum Msg {
     Focus
     Writing(page.editor.writing.Msg)
     Notes(page.editor.notes.Msg)
+    Fixes(page.editor.fixes.Msg)
     Mdx(page.editor.mdx.Msg)
     /// The same, with everything in it selected.
     SelectEverything
@@ -92,6 +99,8 @@ pub enum Ask {
     Reveal(u64)
     /// Scrolls to a passage unless all of it is in sight.
     ShowPassage { from: u64, to: u64 }
+    /// Scrolls to the words that this comment of Google Docs is about.
+    ShowComment(str)
     /// Shows no selection any more, even if something else has the focus.
     Unselect
     Mdx(page.editor.mdx.Ask)
@@ -101,8 +110,8 @@ pub enum Ask {
 pub fn on(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, page.Job>) {
     match move msg {
         .Edit(tr) => edit(mut s, move tr, mut c)
-        // That has happened already, see [[page.on]].
-        .Settle => ()
+        // That has happened already, see [[page.on]], so there is time for something else.
+        .Settle => sweep_sometimes(mut s)
         .Tool(tool) => use_tool(mut s, move tool, mut c)
         .Choose(files) => if files.get_cloned(0) is .Some(file) { choose(mut s, move file, mut c) }
         .AddPicture { name, address } => add_picture(mut s, name, address, mut c)
@@ -115,6 +124,7 @@ pub fn on(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, page.
         .Focus => ask(mut c, .Focus)
         .Writing(own) => page.editor.writing.on(mut s, move own, mut c)
         .Notes(own) => page.editor.notes.on(mut s, own, mut c)
+        .Fixes(own) => if page.is_app() { page.editor.fixes.on(mut s, own, mut c) }
         .Mdx(own) => page.editor.mdx.on(mut s, move own, mut c)
         .SelectEverything => select_everything(mut s, mut c)
     }
@@ -132,6 +142,8 @@ pub const DOCUMENT_BODY: str = "Document body"
 
 /// Makes an edit of the document. Only the document changes at once. The rest follows when the person sees that.
 priv fn edit(mut s: page.State, move tr: doc.Transaction, mut c: view.Commands<page.Msg, page.Job>) {
+    // The person can only read, but what others change comes from outside.
+    if !s.editor.can_edit && tr.doc_changed() && !(tr.origin() is .Outside) { return }
     let now = s.now
     let was = std.mem.take(mut s.editor.open)
     let .Some(o) = move was else { return }
@@ -145,23 +157,30 @@ priv fn edit(mut s: page.State, move tr: doc.Transaction, mut c: view.Commands<p
     o.is_behind = true
     s.editor.open = .Some(move o)
     page.editor.links.follow(mut s, selected, tr, mut c)
+    if tr.doc_changed() && !(tr.origin() is .Outside) { page.google.follow(mut s, .Edited, mut c) }
     c.later(.Editor(.Settle))
 }
 priv fn Open.apply(mut o: Open, mut s: State, mut tr: doc.Transaction, now: u64, mut c: view.Commands<page.Msg, page.Job>) {
     o.now.apply(mut o.pool, mut tr, now)
     if tr.doc_changed() { o.changed_at = now }
+    o.linked.edit(o.pool, tr)
     s.writing.edit(o.pool, tr, mut c)
     s.notes.edit(tr)
+    s.fixes.edit(tr)
 }
 /// Makes an edit that a command gives, if it gives one. Says whether it does.
 pub fn carry_out(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>, command: |doc.State, mut doc.Pool| -> Option<doc.Transaction>) -> bool {
-    let was = std.mem.take(mut s.editor.open)
-    let .Some(o) = move was else { return false }
-    let found = command(o.now, mut o.pool)
-    s.editor.open = .Some(move o)
-    let .Some(tr) = move found else { return false }
+    let .Some(tr) = edit_by(mut s, command) else { return false }
     edit(mut s, move tr, mut c)
     true
+}
+/// The edit of the open document that a command gives, if it gives one.
+pub fn edit_by(mut s: page.State, command: |doc.State, mut doc.Pool| -> Option<doc.Transaction>) -> Option<doc.Transaction> {
+    let was = std.mem.take(mut s.editor.open)
+    let .Some(o) = move was else { return .None }
+    let found = command(o.now, mut o.pool)
+    s.editor.open = .Some(move o)
+    found
 }
 
 /// Lets an edit that nobody has made, such as one that reads an old document in a new way, wait for the next one to be
@@ -181,53 +200,86 @@ pub fn settle(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
     let was_behind = o.is_behind
     if was_behind {
         o.is_behind = false
-        s.editor.tools = tools_of(mut o.pool, o.now, s.platform)
-        if o.known != o.now.doc && s.files.place_of(o.id) is .Some(at) {
-            o.known = o.now.doc
-            o.reader.follow(o.pool, o.now.doc, mut s.files.entries[at])
-            s.files.entries[at].document.updated_at = o.changed_at.to_f64()
-            page.files.save_again(mut s, at, mut c)
-        }
+        s.editor.tools = tools_of(mut o.pool, o.now, s.platform, o.linked.is_on)
+        o.save(mut s, mut c)
     }
     s.editor.open = .Some(move o)
-    if was_behind { page.editor.menu.follow(mut s) }
+    if !was_behind { return }
+    page.editor.menu.follow(mut s)
+    page.google.follow(mut s, .Seen, mut c)
+}
+
+/// Puts what was edited into the document of the library.
+priv fn Open.save(mut o: Open, mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
+    if o.known == o.now.doc { return }
+    let at = s.files.place_of(o.id) ?? return
+    o.known = o.now.doc
+    s.files.shelf.edit(at) { mut e =>
+        o.reader.follow(o.pool, o.now.doc, mut e)
+        e.document.updated_at = o.changed_at.to_f64()
+    }
+    page.files.save_again(mut s, at, mut c)
 }
 
 // Opening.
 
 /// Opens the document that the library shows now, unless it is open already.
 pub fn follow(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
-    // Its commands are only for those who can edit.
-    if !s.editor.can_edit { s.editor.menu.open = .None }
+    // The toolbar with its menu is only for those who can edit.
+    if !s.editor.can_edit {
+        s.editor.menu.open = .None
+        s.editor.problem = ""
+    }
+    // A document in Google Docs comes and goes by itself, see [[page.editor.linked]].
+    if s.google.is_open() { return }
     if s.editor.open is .Some(o) && o.id == s.files.active && o.generation == s.files.generation { return }
     if s.files.active.is_empty() || s.files.active == s.editor.unreadable { return }
-    if std.mem.take(mut s.editor.open) is .Some(_) { page.editor.writing.start(mut s, mut c) }
-    s.editor.menu = .{}
-    s.editor.links.panel = .None
-    page.editor.clipboard.start_over(mut s.editor.clipboard)
+    let _ = close(mut s, mut c)
     let at = s.files.place_of(s.files.active) ?? return
-    if !s.files.entries[at].is_whole { return }
-    s.editor.problem = ""
+    if !s.files.shelf.entries[at].is_whole { return }
     s.editor.unreadable = ""
-    let .Some(o) = read(s.files.entries[at].document, s.files.generation) else {
+    let .Some(o) = read(s.files.shelf.entries[at].document, s.files.generation) else {
         s.editor.unreadable = s.files.active.clone()
         s.editor.tools = .{}
         s.problem = library.INVALID_DOCUMENT.text()
         return
     }
     if is_blank(o) { ask(mut c, .Invite) }
+    show(mut s, move o, mut c)
+}
+priv fn read(d: library.Document, generation: u32) -> Option<Open> {
+    let pool = doc.Pool.new()
+    let .Ok(page) = try pool.from_json(d.content) else { return .None }
+    .Some(Open.of(d.id, move pool, page, generation))
+}
+/// A document with its nodes, before anything was done in it.
+pub fn Open.of(id: str, move pool: doc.Pool, page: doc.Node, generation: u32) -> Open {
+    let now = doc.State.new(pool, page)
+    let images = selected_images(pool, now)
+    Open { id: id.clone(), pool, now, images, known: page, reader: library.Reader.new(), generation }
+}
+
+/// Shows a document in place of the one before.
+pub fn show(mut s: page.State, move o: Open, mut c: view.Commands<page.Msg, page.Job>) {
     o.code.start(mut c)
     s.editor.open = .Some(move o)
     page.editor.writing.start(mut s, mut c)
     page.editor.mdx.start(mut s, mut c)
     settle(mut s, mut c)
+    // Only the same document can still have one. It shows the heading again, such as after a version has come back.
+    if s.files.outline.chosen is .Some(index) { page.editor.links.go_to_heading(mut s, index, mut c) }
 }
-priv fn read(d: library.Document, generation: u32) -> Option<Open> {
-    let pool = doc.Pool.new()
-    let .Ok(page) = try pool.from_json(d.content) else { return .None }
-    let now = doc.State.new(pool, page)
-    let images = selected_images(pool, now)
-    .Some(Open { id: d.id.clone(), pool, now, images, known: page, reader: library.Reader.new(), generation })
+/// Takes the document off the screen, with all that belongs to it, and gives it back.
+pub fn close(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) -> Option<Open> {
+    let was = std.mem.take(mut s.editor.open)
+    if was is .Some(_) { page.editor.writing.start(mut s, mut c) }
+    s.editor.menu = .{}
+    s.editor.links.panel = .None
+    s.links.otherwise = .None
+    page.editor.clipboard.start_over(mut s.editor.clipboard)
+    page.editor.notes.start_over(mut s.editor.notes)
+    s.editor.problem = ""
+    was
 }
 /// Whether the page is a single empty paragraph, where the person wants to start writing.
 priv fn is_blank(o: Open) -> bool {

@@ -2,6 +2,7 @@
 namespace page.files
 
 /// The document that someone has pressed on, and drags unless that becomes a click.
+@derive(Eq)
 priv struct Held {
     id: str
     /// Its folder, the documents in there, and its number among them.
@@ -32,7 +33,7 @@ priv fn list_name(path: str) -> str { "list $path" }
 priv fn path_in(name: str, kind: str) -> Option<str> { if name.starts_with(kind) { .Some(name[kind.len()..].clone()) } else { .None } }
 
 /// Whether the documents of a folder can go somewhere else.
-priv fn can_drag(f: State, in_folder: u64) -> bool { in_folder > 1 || !f.folders.is_empty() }
+priv fn can_drag(shelf: page.files.shelf.Shelf, in_folder: u64) -> bool { in_folder > 1 || !shelf.folders.is_empty() }
 
 // What happens.
 
@@ -41,7 +42,12 @@ priv fn drag(mut s: page.State, id: str, d: view.Drag, mut c: view.Commands<page
     match d.step {
         .Press => s.files.held = held(s.files, id)
         .Move => if move was is .Some(h) { s.files.held = .Some(Held { target: target_of(s.files, h, d), ..h }) }
-        .Drop => if move was is .Some(Held { target: .Some(target), .. }) { drop(mut s, id, move target, mut c) }
+        .Drop => if move was is .Some(Held { target: .Some(target), .. }) {
+            // Nothing else closes an open menu then. Safari doesn't focus a row that is pressed, and a row that moves gets
+            // no click.
+            s.ui.is_open = false
+            drop(mut s, id, move target, mut c)
+        }
         .Stop => ()
     }
 }
@@ -51,7 +57,7 @@ priv fn held(f: State, id: str) -> Option<Held> {
     let from = siblings.find_index { own => own == id }?
     .Some(Held { id: id.clone(), path, siblings, from })
 }
-priv fn ids_in(f: State, path: str) -> Vec<str> { [f.entries[i].document.id.clone() for i in f.places_in(path)] }
+priv fn ids_in(f: State, path: str) -> Vec<str> { [f.shelf.entries[i].document.id.clone() for i in f.shelf.places_in(path)] }
 
 priv fn drop(mut s: page.State, id: str, move target: Target, mut c: view.Commands<page.Msg, page.Job>) {
     match target {
@@ -73,8 +79,9 @@ priv fn target_of(f: State, h: Held, d: view.Drag) -> Option<Target> {
     if inner.name == AREA && inner.own {
         if d.y < inner.first?.bottom { return .None }
         // Even a list with only folders ends with a place that is in none of them.
-        if f.places_in("").is_empty() || f.closed.contains("") { return .Some(.End) }
-        return .Some(if h.path.is_empty() { last_place(h, d) } else { .Gap { path: "", at: f.places_in("").len() } })
+        let at_top = f.shelf.places_in("").len()
+        if at_top == 0 || f.closed.contains("") { return .Some(.End) }
+        return .Some(if h.path.is_empty() { last_place(h, d) } else { .Gap { path: "", at: at_top } })
     }
     let path = match list_below(d) {
         .List(at) => {
@@ -136,22 +143,22 @@ priv fn list_position(offset: f64, height: f64, count: u32, grab: Option<f64>) -
 // How the list looks meanwhile.
 
 /// What a row does, by its number in a folder: it follows the pointer, goes elsewhere, or makes room.
-priv fn shift_of(f: State, path: str, at: u64) -> Option<str> {
-    let h = f.held?
+priv fn shift_of(held: Option<Held>, path: str, at: u64) -> Option<str> {
+    let h = held?
     let target = h.target?
     if path != h.path { return .None }
     let .Place { to, .. } = target else { return if at == h.from { .Some("leaving") } else { .None } }
     if at == h.from { .Some("dragging") } else if h.from < at && at <= to { .Some("up") } else if to <= at && at < h.from { .Some("down") } else { .None }
 }
 /// How far a row is below its place, when the pointer has it.
-priv fn drag_of(f: State, path: str, at: u64) -> Option<f64> {
-    let h = f.held?
+priv fn drag_of(held: Option<Held>, path: str, at: u64) -> Option<f64> {
+    let h = held?
     if h.target? is .Place { below, .. } && path == h.path && at == h.from { .Some(below) } else { .None }
 }
 /// The side of a row on which a document from another folder goes. There are `count` rows.
-priv fn gap_at(f: State, path: str, at: u64, count: u64) -> Option<str> {
-    let .Gap { path: into, at: gap } = f.held?.target? else { return .None }
+priv fn gap_at(held: Option<Held>, path: str, at: u64, count: u64) -> Option<str> {
+    let .Gap { path: into, at: gap } = held?.target? else { return .None }
     if path != into { .None } else if gap == at { .Some("before") } else if gap == count && at + 1 == count { .Some("after") } else { .None }
 }
-/// Whether a document goes into this folder.
-priv fn is_target(f: State, move target: Target) -> bool { if f.held is .Some(h) { h.target == .Some(target) } else { false } }
+/// Whether a document goes there.
+priv fn is_target(held: Option<Held>, move target: Target) -> bool { if held is .Some(h) { h.target == .Some(target) } else { false } }

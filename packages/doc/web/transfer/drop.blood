@@ -1,0 +1,66 @@
+/// Dropping: something from the document itself, or from anywhere else.
+namespace doc.web
+
+pub fn View.on_drop(v: View, event: js.Event) {
+    let dragged = v.use { mut e => std.mem.replace(mut e.dragged, .None) }
+    let .Some(transfer) = event.dragged() else { return }
+    let .Some(hit) = v.pos_at_point(event.x(), event.y()) else { return }
+    let .Some(own) = dragged else {
+        let clip = Clip.of(transfer, false)
+        if clip.is_empty() { return }
+        event.prevent()
+        return v.drop_clip(js.Ref.of(move clip), hit.pos)
+    }
+    event.prevent()
+    // With this key held, the document keeps what was dragged.
+    let keeps = if browser().mac { event.alt() } else { event.ctrl() }
+    v.drop(own.use { mut k => k.slice }, hit.pos, if keeps { .None } else { dragged })
+}
+priv fn View.drop_clip(v: View, clip: js.Ref<Clip>, near: u64) {
+    let .Some(reader) = v.reader() else { return v.put_off(js.on_done { => v.drop_clip(clip, near) }) }
+    // The document may have become shorter while this had to wait.
+    let pos = std.num.min(near, pool().content(v.doc()).size())
+    if clip.use({ mut k => (reader.read)(v, k, pos) }) is .Some(slice) { v.drop(slice, pos, .None) }
+}
+priv fn View.drop(v: View, slice: doc.Slice, near: u64, moved: Option<js.Ref<Dragged>>) {
+    let tr = v.tr()
+    if (try v.drop_in(mut tr, slice, near, moved)) is .Ok(true) {
+        tr.ui_event = .Some(.Drop)
+        v.focus()
+        v.make(move tr)
+    }
+}
+/// Puts a slice near a position and selects it, after what is `moved` was taken from its old place. Says whether
+/// anything has changed.
+priv fn View.drop_in(
+    v: View, mut tr: doc.Transaction, slice: doc.Slice, near: u64, moved: Option<js.Ref<Dragged>>
+) -> bool fails { doc.ReplaceError } {
+    let p = pool()
+    let place = p.drop_point(v.doc(), near, slice) ?? near
+    if moved is .Some(dragged) {
+        if dragged.use({ mut k => k.node }) is .Some(n) { tr.delete_range(mut p, n.pos, n.pos + p.size(n.node))? } else {
+            tr.delete_selection(mut p)?
+        }
+    }
+    let pos = tr.mapping.map(place)
+    let before = tr.doc
+    let single = only_node(slice)
+    if single is .Some(n) { tr.replace_range_with(mut p, pos, pos, n)? } else { tr.replace_range(mut p, pos, pos, slice)? }
+    // An open slice with nothing in it can take away the empty block at the end that it was dropped on.
+    if p.eq(tr.doc, before) || pos > p.content(tr.doc).size() { return false }
+    let is_whole = single is .Some(n) && is_there(tr.doc, pos, n)
+    let whole: Option<doc.Selection> = if is_whole { p.select_node(tr.doc, pos) } else { .None }
+    tr.set_selection(whole ?? p.selection_between(p.resolve(tr.doc, pos), p.resolve(tr.doc, end_of(tr, place))))
+    true
+}
+/// Whether a node like this one starts at a position.
+priv fn is_there(d: doc.Node, pos: u64, n: doc.Node) -> bool {
+    let p = pool()
+    p.resolve(d, pos).node_after(mut p) is .Some(there) && p.same_markup(there, n)
+}
+/// Where what the last step put in ends.
+priv fn end_of(tr: doc.Transaction, place: u64) -> u64 {
+    let last = tr.mapping.maps[tr.mapping.maps.len() - 1]
+    let count = last.changes.len()
+    if count == 0 { tr.mapping.map(place) } else { last.changes[count - 1].new_to }
+}

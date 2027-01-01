@@ -1,0 +1,108 @@
+/// Getting new versions from the web, with a folder for what was got.
+namespace updates.native
+
+/// How long a server may say nothing.
+priv const PATIENCE_MS: u32 = 60000
+/// The most bytes that a list has.
+priv const LONGEST_LIST: u32 = 1000000
+
+priv fn ask(feed: updates.Feed, name: str, most: u32) -> host.Request {
+    host.Request { most, wait_ms: PATIENCE_MS, ..host.Request.get("${feed.url}$name") }.header("Cache-Control", "no-cache")
+}
+
+/// What is new for an app.
+fn find(feed: updates.Feed, here: updates.Here) -> updates.Found needs { host.native.System, std.sys.Threads } {
+    let list = std.bytes.Bytes.new()
+    let request = ask(feed, here.installer.index(), LONGEST_LIST)
+    match try host.native.fetch(request, { piece => list.push_bytes(piece); true }) {
+        .Ok(_) => updates.read_list(std.text.from_utf8_lossy(list.view_of()), here)
+        .Err(_) => .Trouble
+    }
+}
+
+/// Gets a file into a folder, and says what part of it is there, in percent. Gives its path once the file is whole and is
+/// exactly the one of the release. What is there already isn't asked for again.
+fn get(feed: updates.Feed, folder: str, file: updates.File, told: |u32| -> ()) -> Option<str>
+    needs { host.native.System, std.sys.Fs, std.sys.Threads } {
+    let path = std.path.join(folder, file.name)
+    if is_exactly(path, file) { return .Some(path) }
+    (try get_anew(feed, folder, file, told)).ok()
+}
+
+/// Something went wrong on the way, and nothing of the file is left.
+@derive(Copy)
+priv struct NotHere { }
+
+priv fn get_anew(feed: updates.Feed, folder: str, file: updates.File, told: |u32| -> ()) -> str
+    needs { host.native.System, std.sys.Fs, std.sys.Threads } fails { NotHere, std.sys.IoError, host.NoAnswer } {
+    // There is room for one version, and older ones are of no use.
+    empty(folder)
+    make_folder(folder)?
+    let path = std.path.join(folder, file.name)
+    let part = std.path.join(folder, "part-${file.name}")
+    errdefer std.sys.Fs.remove(part) ?? ()
+    write_part(feed, part, file, told)?
+    std.sys.Fs.rename(part, path)?
+    path
+}
+priv fn write_part(feed: updates.Feed, path: str, file: updates.File, told: |u32| -> ()) -> ()
+    needs { host.native.System, std.sys.Fs, std.sys.Threads } fails { NotHere, std.sys.IoError, host.NoAnswer } {
+    let out = std.sys.Fs.open(path, .CreateNew)?
+    defer std.sys.Fs.close_quiet(move out)
+    let sum = Sum.new()
+    let is_written = true
+    host.native.fetch(ask(feed, file.name, file.size.to_u32()), { piece =>
+        sum.add(piece)
+        is_written = (try std.sys.Fs.write_all(out, piece)).is_ok()
+        told((sum.size * 100 / file.size).to_u32())
+        is_written
+    })?
+    if !is_written || !sum.is_of(file) { fail NotHere {} }
+    std.sys.Fs.sync(out, .Ordered)?
+}
+
+/// The length and the SHA-512 of bytes that come one after the other.
+priv struct Sum { size: u64 = 0, hash: std.crypto.Sha512 }
+priv fn Sum.new() -> Sum { Sum { hash: std.crypto.Sha512.new() } }
+priv fn Sum.add(mut s: Sum, bytes: [u8]) {
+    s.size += bytes.len
+    s.hash.update(bytes)
+}
+priv fn Sum.is_of(mut s: Sum, file: updates.File) -> bool {
+    let digest = Vec.zeroed_u8(64)
+    s.hash.finish_into_wipe(mut digest)
+    s.size == file.size && std.enc.base64_str(digest, .Standard) == file.sha512
+}
+
+/// Whether a file is there and is exactly this one.
+fn is_exactly(path: str, file: updates.File) -> bool needs { std.sys.Fs } { (try sum_of(path)) is .Ok(sum) && sum.is_of(file) }
+priv fn sum_of(path: str) -> Sum needs { std.sys.Fs } fails { std.sys.IoError } {
+    let source = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move source)
+    let sum = Sum.new()
+    let piece = std.bytes.Bytes.new()
+    while std.sys.Fs.read_at(source, sum.size, 1048576, mut piece)? > 0 {
+        sum.add(piece.view_of())
+        piece.clear()
+    }
+    sum
+}
+
+/// The SHA-512 of a file, as the tools of Linux write it.
+fn hex_of(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let sum = sum_of(path)?
+    let digest = Vec.zeroed_u8(64)
+    sum.hash.finish_into_wipe(mut digest)
+    std.enc.hex_str(digest)
+}
+
+/// Forgets what was got. Nobody needs it once it runs.
+fn empty(folder: str) needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(folder) ?? return
+    for entry in entries { std.sys.Fs.remove(std.path.join(folder, entry.name)) ?? () }
+}
+priv fn make_folder(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(path)? { return }
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "")?
+    std.sys.Fs.create_dir_mode(path, 0o700)?
+}

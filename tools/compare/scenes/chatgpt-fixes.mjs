@@ -1,6 +1,16 @@
 // The fixes that ChatGPT writes for suggestions: how they are drafted, checked, shown and applied, and what happens when
 // it fails or somebody writes meanwhile.
-import { h, library, link, marked, p, quote, title } from '../documents.mjs';
+import {
+  customRule,
+  h,
+  library,
+  link,
+  marked,
+  matching,
+  notes,
+  p,
+  quote,
+} from '../documents.mjs';
 import { AT, refusal, says } from '../app/openai.mjs';
 
 export const covers = [
@@ -44,13 +54,6 @@ const FIXES = {
   },
 };
 
-const notes = (...blocks) => ({
-  title: 'Notes',
-  content: [
-    title('Notes'),
-    ...blocks.map((block) => (typeof block === 'string' ? p(block) : block)),
-  ],
-});
 /** `texts` are the paragraphs of the document. Somebody has signed in, unless `kept` is undefined. */
 const scene = (name, texts, play, { fixes, stored, ...more } = {}) => ({
   name,
@@ -494,6 +497,9 @@ export const scenes = [
     },
     { kept: undefined }
   ),
+  scene('beside a rule of one’s own', [HOPE, 'The river is cold.'], shown(), {
+    stored: { rules: [customRule('rivers', 'Rivers', matching('/river/g'))] },
+  }),
   scene('a heading', [h(2, 'A really good day')], shown()),
   scene('in a quotation', [quote(p(HOPE))], shown(apply)),
   scene(

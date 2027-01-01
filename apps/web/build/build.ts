@@ -1,6 +1,7 @@
 /** Builds a website: compiles its Blood, names its files and writes its pages. */
 import { readFileSync } from 'node:fs';
 import { compile } from './blood.ts';
+import { Fonts } from './fonts.ts';
 import { hashed } from './names.ts';
 import { Output } from './output.ts';
 import { bundle, bundleServer, embed, shorten } from './scripts.ts';
@@ -32,8 +33,14 @@ export async function build(name: string, quick: boolean, folder = name) {
     return made;
   };
   for (const [address, path] of files) output.file(address, readFileSync(path));
+  const fonts = new Fonts(files, site.letters, (address, content) =>
+    output.file(address, content)
+  );
+  /** One stylesheet out of several, in this order. */
+  const sheet = async (styles: string[]) =>
+    fonts.split(await join(styles, file, site.browsers));
   for (const [address, styles] of Object.entries(site.sheets ?? {})) {
-    const content = await join(styles, file);
+    const content = await sheet(styles);
     const made = hashed(address, content);
     output.file(made, content);
     names.set(address, made);
@@ -41,6 +48,7 @@ export async function build(name: string, quick: boolean, folder = name) {
 
   const served: Files = {
     file,
+    font: (address) => fonts.first(address),
     text: (address, content) => output.file(address, content),
     keep(name, content) {
       const address = hashed(name, content);
@@ -75,14 +83,12 @@ export async function build(name: string, quick: boolean, folder = name) {
   const trimmed = new Map<string[], string>();
   const style = async ({ styles, markup }: Page) => {
     const key = styles.join();
-    const whole = sheets.get(key) ?? join(styles, file);
+    const whole = sheets.get(key) ?? sheet(styles);
     sheets.set(key, whole);
-    if (markup) {
-      const own = trimmed.get(markup) ?? trim(await whole, markup);
-      trimmed.set(markup, own);
-      return `<style>${own}</style>`;
-    }
-    return `<link rel="stylesheet" href="${served.keep('styles.css', await whole)}">`;
+    if (!markup) return `<style>${await whole}</style>`;
+    const own = trimmed.get(markup) ?? trim(await whole, markup);
+    trimmed.set(markup, own);
+    return `<style>${own}</style>`;
   };
   for (const page of await site.pages(made)) {
     const html = page.html(await style(page));

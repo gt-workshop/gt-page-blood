@@ -21,6 +21,7 @@ pub fn answer(q: Vec<str>) -> str {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, library.files.Pictures.Given(q[3]) } {
         if q[0] == "read" { return read(q[1], q[2]) }
         let d = library.read_document(json.parse(q[1]) ?? json.null()) ?? return "0"
+        if q[2] == "json" { return json.encode((library.files.file_of(library.Entry.of(d), .Json) ?? return "1").text) }
         json.encode(library.files.source_text(d, q[2] == "mdx") ?? return "1")
     }
 }
@@ -77,15 +78,18 @@ const { open } = await chrome(
    const problems = formatErrors(workspaceErrors);
    // What a browser would do with it. Nothing touches the clipboard of the person who runs this.
    let given;
+   // Blob.text() leaves out a byte order mark at the start, but the file has it.
+   const whole = async (blob) =>
+     new TextDecoder('utf-8', { ignoreBOM: true }).decode(await blob.arrayBuffer());
    URL.createObjectURL = (blob) => {
-     given.files.push({ kind: blob.type, text: blob.text() });
+     given.files.push({ kind: blob.type, text: whole(blob) });
      return 'blob:none';
    };
    HTMLAnchorElement.prototype.click = function () {
      given.files[0].name = this.download;
    };
    const write = async ([item]) => {
-     given.texts.push(await (await item.getType('text/plain')).text());
+     given.texts.push(await whole(await item.getType('text/plain')));
    };
    Object.defineProperty(navigator, 'clipboard', { value: { write } });
    async function told(work, failed) {
@@ -203,6 +207,15 @@ test('documents become the same Markdown and MDX', async () => {
     const written = JSON.stringify(doc);
     const source = await sourceText(readDocument(doc), form);
     ask(['write', written, form, svg], source, `seed ${seed}: ${written}`);
+  }
+});
+
+test('a copy has each part of its document in a line of its own', async () => {
+  const isNeat = (text) => text === JSON.stringify(JSON.parse(text), null, 2);
+  for (let i = 0; i < rounds; i++) {
+    const written = JSON.stringify(await saved());
+    const question = ['write', written, 'json', svg];
+    ask(question, true, `seed ${seed}: ${written}`, true, isNeat);
   }
 });
 

@@ -1,5 +1,7 @@
 # Working on gt.page
 
+> **This is the original version, in TypeScript, which stays as the reference and doesn't change any more.** Work on [the product in Blood](../../AGENTS.md) instead. What this page says about dialogs, menus, the keyboard and loading states holds there too.
+
 Read [the local setup](README.md) before building. For icons, theme controls, dropdowns, pickers, sidebars or panel motion, use the [gt-page-ui skill](.agents/skills/gt-page-ui/SKILL.md). For dialogs and other pop-ups, also use the [gt-page-dialogs skill](.agents/skills/gt-page-dialogs/SKILL.md).
 
 ## Module ownership

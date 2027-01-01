@@ -1,8 +1,12 @@
 // The world outside of this machine, made up. A scene says what its websites and servers answer. Nothing leaves the
 // machine: an address that no scene knows is refused, and the capture says so.
-import { isForHost } from './app/host.mjs';
+import { COMPANION, isForHost } from './app/computer.mjs';
 
-const ANYONE = { 'access-control-allow-origin': '*' };
+/** Pages may ask, and read all that the answer says. The app on a computer always may. */
+const ANYONE = {
+  'access-control-allow-origin': '*',
+  'access-control-expose-headers': '*',
+};
 /** Without this header Playwright would allow everyone. */
 const NOBODY = { 'access-control-allow-origin': 'https://elsewhere.invalid' };
 
@@ -28,7 +32,7 @@ function readFor({ status = 200, type = 'text/plain', text = '' }) {
     : { status: 502 };
 }
 
-/** Scripts that were changed on their way, by their address. They are the same in every scene. */
+/** Scripts that were changed on their way, by what has changed them and their address. */
 const configured = new Map();
 function isMeant(pattern, address) {
   if (pattern instanceof RegExp) return pattern.test(address);
@@ -80,30 +84,39 @@ function inWords({ method, url, headers, body }) {
 }
 
 /**
- * `sites` maps an address to its answer: a text, `{ status, type, text, headers, private, down, waits }`, or a
- * function of the request that gives one of them. An address that ends with * is the start of many. `private` sites
- * don't let other pages read them, and those that are `down` don't answer at all. One that `waits`, and any after
- * `hold(address)`, answers only after `release(address)`. `change(address, answer)` gives another answer from then on,
- * and without one the first again. A function that gives nothing leaves the answer to the one before it. In all of
- * these an address may be a regular expression.
+ * `sites` maps an address to its answer: a text, `{ status, type, text, headers, private, down }`, or a function of the
+ * request that gives one of them. An address that ends with * is the start of many. `private` sites don't let other
+ * pages read them, and those that are `down` don't answer at all. After `hold(address)`, it answers only after
+ * `release(address)`. `change(address, answer)` gives another answer from then on, and without one the first again. A
+ * function that gives nothing leaves the answer to the one before it. In all of these an address may be a regular
+ * expression.
  */
 export class Outside {
   /** What was asked for, in order, for the next capture: a list of lines for each request. */
   asked = [];
-  #holds = [];
-  #changes = [];
+  /** What is out there, with the answers that a scene changed and those that it holds back. */
+  #world;
   /** Ends when the page has taken in all answers so far. */
   #taken = Promise.resolve();
+  /** Lets this class answer for the program too. Otherwise that comes from its server without a detour. */
+  #watch;
 
-  /** `configure` may change a script of the page on its way, and gives nothing for those that stay as they are. */
-  constructor({ page, sites = {}, origin, traffic, configure }) {
+  /**
+   * `configure` may change a script of the page on its way, and gives nothing for those that stay as they are. A page
+   * `beside` another one is in the same world.
+   */
+  constructor({ page, sites = {}, origin, traffic, configure, beside }) {
     this.configure = configure;
     this.page = page;
-    this.sites = { ...sites };
+    this.#world = beside
+      ? beside.#world
+      : { sites: { ...sites }, holds: [], changes: [] };
     this.origin = origin;
     this.traffic = traffic;
-    for (const [address, { waits }] of Object.entries(sites))
-      if (waits) this.hold(address);
+  }
+
+  get sites() {
+    return this.#world.sites;
   }
 
   /** `host` is what the app does outside of its page, in scenes that play the app. */
@@ -119,11 +132,13 @@ export class Outside {
         (url) => isOurs(url) && isForHost(url),
         (route) => host.answer(route)
       );
-    if (this.#held('scripts') || this.configure)
-      await context.route(
+    let watching;
+    this.#watch = () =>
+      (watching ??= context.route(
         (url) => isOurs(url) && /\.m?js$/.test(url.pathname),
         (route) => this.#program(route)
-      );
+      ));
+    if (this.#held('scripts') || this.configure) await this.#watch();
   }
 
   /** The program itself. It can be kept back, and the page that comes from the server works without it for a moment. */
@@ -136,14 +151,15 @@ export class Outside {
       released();
     }
     const url = request.url();
-    if (this.configure && !configured.has(url))
+    const name = `${this.configure?.name} ${url}`;
+    if (this.configure && !configured.has(name))
       configured.set(
-        url,
+        name,
         fetch(url)
           .then((response) => response.text())
           .then(this.configure)
       );
-    const body = this.configure && (await configured.get(url));
+    const body = this.configure && (await configured.get(name));
     await (
       body
         ? route.fulfill({ contentType: 'text/javascript', body })
@@ -176,32 +192,36 @@ export class Outside {
   }
 
   #held(address) {
-    return this.#holds.find(({ pattern }) => isMeant(pattern, address));
+    return this.#world.holds.find(({ pattern }) => isMeant(pattern, address));
   }
 
   /** Keeps the answers of an address back until `release` is called. `scripts` are those of the page itself. */
   hold(pattern) {
-    this.#holds.push({ pattern, ...Promise.withResolvers() });
+    this.#world.holds.push({ pattern, ...Promise.withResolvers() });
+    return pattern === 'scripts' ? this.#watch?.() : undefined;
   }
 
   /** With `again`, only those that wait already are answered, and the next ones have to wait again. */
   release(pattern, { again } = {}) {
     const isIt = (held) => String(held.pattern) === String(pattern);
-    for (const held of this.#holds.filter(isIt)) held.resolve();
-    this.#holds = this.#holds.filter((held) => !isIt(held));
+    const world = this.#world;
+    for (const held of world.holds.filter(isIt)) held.resolve();
+    world.holds = world.holds.filter((held) => !isIt(held));
     if (again) this.hold(pattern);
   }
 
   change(pattern, answer) {
-    this.#changes = this.#changes.filter(
+    const world = this.#world;
+    world.changes = world.changes.filter(
       (change) => String(change.pattern) !== String(pattern)
     );
-    if (answer) this.#changes.push({ pattern, answer });
+    if (answer) world.changes.push({ pattern, answer });
   }
 
   async #find(address, request) {
     const answers = [
-      this.#changes.find(({ pattern }) => isMeant(pattern, address))?.answer,
+      this.#world.changes.find(({ pattern }) => isMeant(pattern, address))
+        ?.answer,
       this.sites[address] ??
         Object.entries(this.sites).find(([key]) => isMeant(key, address))?.[1],
     ];
@@ -244,9 +264,10 @@ export class Outside {
     const address = isReader
       ? JSON.parse(request.postData() ?? '{}').url
       : url.href;
-    // Its place is certain now. Reading the headers takes longer for some than for others.
+    // Its place is certain now. Reading the headers takes longer for some than for others. What a browser asks the app
+    // itself isn't listed, like what a page asks its own server.
     const lines = [];
-    this.asked.push(lines);
+    if (url.origin !== COMPANION) this.asked.push(lines);
     let place = this.line();
     const headers = await request.allHeaders();
     const body = request.postData();

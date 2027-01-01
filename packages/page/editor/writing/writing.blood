@@ -2,6 +2,7 @@
 /// their settings. What the checks do is in the package `grading`.
 namespace page.editor.writing
 
+@derive(doc.Holder)
 pub struct State {
     pub checks: grading.State = usual_checks()
     /// Whether the popup shows the rules instead of the grade, and whether somebody has just come back from them.
@@ -39,7 +40,11 @@ pub fn State.read() -> State needs { host.Settings } {
 
 pub fn on(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, page.Job>) {
     match move msg {
-        .Checks(own) => tell(mut s, move own, mut c)
+        .Checks(own) => {
+            // Drafts that were tried then are tried again.
+            if own is .Done(.Failed) { s.editor.fixes.tell_again() }
+            tell(mut s, move own, mut c)
+        }
         .Manage => s.editor.writing.shows_rules = true
         .Back => {
             s.editor.writing.shows_rules = false
@@ -71,11 +76,17 @@ priv fn State.close_popup(mut w: State) {
 
 /// Checks the document with other settings from now on, and keeps them. The rules that somebody has added are kept
 /// elsewhere.
-priv fn choose(mut s: page.State, move settings: grading.Settings, mut c: view.Commands<page.Msg, page.Job>) {
+pub fn choose(mut s: page.State, move settings: grading.Settings, mut c: view.Commands<page.Msg, page.Job>) {
     page.editor.notes.unselect(mut s)
     let kept = library.WritingSettings { target: .{ hard: settings.hard, very_hard: settings.very_hard }, disabled: settings.disabled.clone() }
     tell(mut s, .Choose(move settings), mut c)
     page.remember(mut c, "settings", kept.to_json(), SETTINGS_PROBLEM.text())
+}
+
+/// Checks the document with these rules of somebody's own too.
+pub fn use_rules(mut s: page.State, move rules: Vec<grading.Rule>, mut c: view.Commands<page.Msg, page.Job>) {
+    page.editor.notes.unselect(mut s)
+    tell(mut s, .Choose(grading.Settings { rules, ..s.editor.writing.checks.settings.clone() }), mut c)
 }
 
 // What the checks are told, and what they ask for.
@@ -86,7 +97,12 @@ priv fn tell(mut s: page.State, move msg: grading.Msg, mut c: view.Commands<page
     s.editor.writing.carry_out(move asks, mut c)
 }
 /// Says what came of a [[page.Job.Grade]].
-pub fn graded(move done: grading.Done) -> page.Msg { .Editor(.Writing(.Checks(.Done(move done)))) }
+pub fn graded(move done: grading.Done) -> page.Msg {
+    match move done {
+        .Tried { id, found } => .Chatgpt(.Tried { id, found })
+        other => .Editor(.Writing(.Checks(.Done(move other))))
+    }
+}
 /// Starts over for the document that is open now, or rests without one.
 pub fn start(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
     s.editor.writing.close_popup()
@@ -114,7 +130,7 @@ priv fn State.carry_out(mut s: State, move asks: Vec<grading.Ask>, mut c: view.C
             .Wake(ms) => c.after("grade", ms, .Editor(.Writing(.Checks(.Due))))
             .Sleep => c.forget("grade")
             .Read => s.service.is_read = true
-            .Rule { .. } => ()
+            .Rule { id, text } => c.next(.Own(.Check { id, text }))
         }
     }
 }

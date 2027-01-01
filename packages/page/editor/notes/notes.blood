@@ -2,8 +2,8 @@
 namespace page.editor.notes
 
 pub struct State {
-    /// The finding whose note is selected, by its number.
-    pub selected: Option<u32> = .None
+    /// What the selected note is about. When the document is graded again, a check has to find the same in the same place.
+    pub selected: Option<grading.Finding> = .None
     /// The passage that stands out in the text for a moment, because somebody went there from its note.
     pub emphasis: Option<Emphasis> = .None
     /// How many passages have stood out.
@@ -47,14 +47,17 @@ pub fn on(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, page.
             page.editor.ask(mut c, .Focus)
         }
         .Press(id) => {
-            s.editor.notes.selected = id
-            if id is .Some(_) { open_sidebar(mut s, mut c) }
+            unselect(mut s)
+            if id is .Some(number) {
+                choose(mut s, number)
+                open_sidebar(mut s, mut c)
+            }
         }
         .Fade(id) => if s.editor.notes.emphasis is .Some(e) && e.id == id { calm_down(mut s, mut c) }
     }
 }
 priv fn open_sidebar(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
-    if !s.frame.writing.is_open { page.frame.on(mut s, .Toggle(.Writing), mut c) }
+    if !page.frame.shows_notes(s) { page.frame.on(mut s, .Toggle(.Writing), mut c) }
 }
 
 /// Selects a note and the passage that it is about.
@@ -63,7 +66,7 @@ pub fn select(mut s: page.State, id: u32, mut c: view.Commands<page.Msg, page.Jo
     open_sidebar(mut s, mut c)
     page.editor.ask(mut c, .Focus)
     select_text(mut s, place.from, place.to, mut c)
-    s.editor.notes.selected = .Some(id)
+    choose(mut s, id)
     s.editor.notes.emphases += 1
     s.editor.notes.emphasis = .Some(.{ from: place.from, to: place.to, id: s.editor.notes.emphases })
 }
@@ -72,9 +75,8 @@ priv fn place_of(s: page.State, id: u32) -> Option<grading.Span> {
     let .Some(o) = s.editor.open else { return .None }
     let checks: view grading.State = s.editor.writing.checks
     let f = checks.finding(id)?
-    if f.to > o.pool.content(o.now.doc).size() { return .None }
     // A passage can go on after something that its text leaves out. So that is only known for the document it was found in.
-    let is_there = if f.spans.is_empty() { o.pool.text_between(o.now.doc, f.from, f.to, .{}) == f.text } else { checks.is_about(o.now.doc) }
+    let is_there = if f.spans.is_empty() { o.pool.still_says(o.now.doc, f.from, f.to, f.text, .{}) } else { checks.is_about(o.now.doc) }
     if is_there { .Some(.{ from: f.from, to: f.to }) } else { .None }
 }
 priv fn select_text(mut s: page.State, anchor: u64, head: u64, mut c: view.Commands<page.Msg, page.Job>) {
@@ -85,6 +87,14 @@ priv fn select_text(mut s: page.State, anchor: u64, head: u64, mut c: view.Comma
     }
 }
 
+priv fn choose(mut s: page.State, id: u32) {
+    if s.editor.writing.checks.finding(id) is .Some(f) { s.editor.notes.selected = .Some(f.to_owned()) }
+}
+/// Another document is open, which has nothing of what was selected.
+pub fn start_over(mut n: State) {
+    n.selected = .None
+    n.emphasis = .None
+}
 /// Selects no note any more.
 pub fn unselect(mut s: page.State) { s.editor.notes.selected = .None }
 
@@ -104,17 +114,21 @@ pub fn follow(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
     if now == s.editor.notes.seen { return }
     let was = std.mem.replace(mut s.editor.notes.seen, move now)
     s.editor.notes.turn += 1
-    let .Some(id) = s.editor.notes.selected else { return }
+    let .Some(f) = s.selected_finding() else { return }
     let now: view Seen = s.editor.notes.seen
-    if now.finding != was.finding || now.waiting != was.waiting { c.scroll(name_of(id), .Nearest) }
-    if now.finding == was.finding && now.report == was.report { return }
-    if s.editor.writing.checks.finding(id) is .Some(f) { page.editor.ask(mut c, .ShowPassage { from: f.from, to: f.to }) }
+    if now.finding != was.finding || now.waiting != was.waiting { c.scroll(name_of(f.id), .Nearest) }
+    if now.finding != was.finding || now.report != was.report { page.editor.ask(mut c, .ShowPassage { from: f.from, to: f.to }) }
+}
+/// The finding in the report that the selected note is about.
+fn page.State.selected_finding(s: page.State) -> Option<view grading.Finding> {
+    let .Some(report) = s.editor.writing.checks.report else { return .None }
+    report.findings.get_view(s.editor.notes.seen.finding?)
 }
 priv fn seen_in(s: page.State) -> Seen {
     if !is_shown(s) { return .{} }
     let checks: view grading.State = s.editor.writing.checks
-    let finding: Option<u64> = if s.editor.notes.selected is .Some(id) && checks.report is .Some(report) {
-        report.findings.find_index { f => f.id == id }
+    let finding: Option<u64> = if s.editor.notes.selected is .Some(own) && checks.report is .Some(report) {
+        report.findings.find_index { f => f.is_beside(own) }
     } else { .None }
     Seen { report: .Some(checks.turn), waiting: if page.editor.writing.checking(s) is .Some(spans) { .Some(spans.to_owned()) } else { .None }, finding }
 }

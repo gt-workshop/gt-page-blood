@@ -38,27 +38,49 @@ for (const { type, range } of issues) {
 
 <img src=".github/assets/gt-page.png" alt="A gt.page document with highlighted phrases, writing suggestions beside the text and a reading grade of 8">
 
+## One codebase in Blood
+
+gt.page and `gt-grader` are written in [Blood](https://blood-lang.org), a language that compiles to native code. [Our compiler](tools/bloodjs/README.md) turns the same code into JavaScript for browsers and npm, so everything is written once.
+
 ### Run gt.page locally
 
-With Node.js 26.15.1 and pnpm 12.29.0 installed, run these commands from the repository root.
+You need a Mac with Apple silicon, macOS 15 or later and the Xcode Command Line Tools, or Linux with Clang 19 or later. Install Node.js 26.15.1, pnpm 12.29.0 and Blood, then run these commands from the repository root.
 
 ```sh
+curl -fsSL https://blood-lang.org/install.sh | sh
 pnpm install --frozen-lockfile
-pnpm dev:web
+pnpm dev
 ```
 
-Open [localhost:9463](http://localhost:9463/) in your browser. To launch the desktop app instead, run `pnpm dev`.
+Open [localhost:9463](http://localhost:9463/) in your browser. The first start also builds our compiler, which takes about a minute. After that, the page loads itself again when you change something.
+
+| Command                          | What it does                                                                                                 |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `pnpm dev`, `pnpm dev:docs`      | Start gt.page at localhost:9463 and the docs at [localhost:3012](http://localhost:3012/).                    |
+| `pnpm build`                     | Builds both websites for production and `gt-grader`.                                                         |
+| `pnpm preview`, `preview:docs`   | Serve what was built at the same addresses.                                                                  |
+| `pnpm browsers`                  | Installs the browsers for the tests, which also need Google Chrome.                                          |
+| `pnpm check`                     | Checks all that has to be right before a merge. `pnpm check:changed` checks only what your change can break. |
+| `pnpm compare:app`               | Uses [gt.page and the original](#the-original) in the same way, and says where they differ.                  |
+| `pnpm bench:app`, `bench:grader` | Measure how fast the editor and `gt-grader` are.                                                             |
+
+Before you change something, read [the working agreement](AGENTS.md) and [the guide to the Blood packages](packages/AGENTS.md).
 
 ## Apps and Packages
 
 <pre>
-<a href="apps/page">gt.page</a>                Document editor
+<a href="apps/web">gt.page</a>                Document editor, website and docs
 <a href="npm/grader">gt-grader</a>              Readability engine
 ├── <a href="npm/core">@gt-grader/core</a>    Language-independent grading
 ├── <a href="npm/en">@gt-grader/en</a>      Rules shared by English dialects
 └── <a href="npm/en_us">@gt-grader/en-us</a>   US English rules
-<a href="apps/docs">docs</a>                   Guides for gt.page and gt-grader
+<a href="packages">packages</a>               The Blood code that all of these are built from
+<a href="tools">tools</a>                  Compiler to JavaScript, comparisons and benchmarks
 </pre>
+
+### The original
+
+The first version of gt.page is written in TypeScript with React, ProseMirror and Electron. It's in [apps/page](apps/page), [apps/docs](apps/docs) and [apps/desktop](apps/desktop) and stays there as the reference: our tests run its code beside ours, so it doesn't change any more. Its commands start with `original:`, such as `pnpm original:dev` for the desktop app. `pnpm original:build:web && pnpm original:preview` serves its editor at [localhost:9464](http://localhost:9464/).
 
 ## License
 

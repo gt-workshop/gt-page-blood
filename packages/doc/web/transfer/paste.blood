@@ -1,0 +1,70 @@
+/// Pasting: from the clipboard, and what the program wants to put in the same way.
+namespace doc.web
+
+pub fn View.on_paste(v: View, event: js.Event) {
+    // Browsers get confused when a page pastes something while somebody writes with an input method, so they paste it
+    // themselves then. On Android that is nearly always so.
+    if v.is_composing() && !browser().android { return }
+    let is_plain = v.wants_plain()
+    let clipboard = event.clipboard()
+    if clipboard is .Some(c) && v.take_in(Clip.of(c, is_plain)) { event.prevent() } else { v.paste_by_hand(is_plain) }
+}
+/// Whether somebody holds Shift to paste only the text. With Insert, Shift is a part of the usual keys.
+priv fn View.wants_plain(v: View) -> bool { v.use { mut e => e.input.is_shift_down && e.input.last_key != INSERT } }
+
+/// Pastes HTML as if it came from the clipboard, and says whether anything was in it.
+pub fn View.paste_html(v: View, html: str) -> bool { v.take_in(.{ text: "", html: html.clone(), is_plain: false, formats: [] }) }
+/// Pastes a text with the marks of the text around it.
+pub fn View.paste_text(v: View, text: str) -> bool { v.take_in(.{ text: text.clone(), html: "", is_plain: true, formats: [] }) }
+
+/// Puts something in the place of the selection, unless the program does. Says whether anything is done about it.
+fn View.take_in(v: View, move clip: Clip) -> bool {
+    let .Some(reader) = v.reader() else {
+        if clip.is_empty() { return false }
+        let kept = js.Ref.of(move clip)
+        v.put_off(js.on_done { => let _ = v.take_in(kept.take()) })
+        return true
+    }
+    let p = pool()
+    let is_plain = clip.is_plain
+    let made = (reader.read)(v, clip, v.selection().from())
+    let slice = made ?? doc.Slice.closed(p.empty())
+    let ask = v.use { mut e => e.asks.paste }
+    if ask.call1(js.Ref.of(Pasted { slice, formats: move clip.formats, is_plain })) { return true }
+    if made is .None { return false }
+    let tr = v.tr()
+    let marks = tr.stored_marks
+    let done = if only_node(slice) is .Some(n) { try tr.replace_selection_with(mut p, n, is_plain) }
+        else { try tr.replace_selection(mut p, slice) }
+    if done is .Err(_) { return true }
+    // Pasting nothing isn't deleting, which would leave the marks of what was there for the next text.
+    if slice.content.is_empty() { tr.set_stored_marks(if tr.steps.is_empty() { marks } else { .None }) }
+    tr.scroll_into_view = true
+    tr.ui_event = .Some(.Paste)
+    v.make(move tr)
+    true
+}
+/// The node that a slice has if there is only one, and all of it.
+priv fn only_node(s: doc.Slice) -> Option<doc.Node> {
+    if s.open_start == 0 && s.open_end == 0 && s.content.count() == 1 { .Some(pool().at(s.content, 0)) } else { .None }
+}
+
+/// Lets the browser paste into an element that nobody sees, and takes what it puts there. So pictures get in.
+priv fn View.paste_by_hand(v: View, is_plain: bool) {
+    let .Some(around) = v.dom().parent() else { return }
+    let p = pool()
+    let in_code = p.type_of(p.resolve(v.doc(), v.selection().from()).parent()).is_code()
+    let is_text = in_code || v.use { mut e => e.input.is_shift_down }
+    let target = js.Node.new(if is_text { "textarea" } else { "div" })
+    around.insert(target, .None)
+    if !is_text { target.set_editable(true) }
+    target.set_css("position: fixed; left: -10000px; top: 10px")
+    target.focus()
+    let _ = js.after(50) { =>
+        if v.is_gone() { return target.remove() }
+        v.focus()
+        target.remove()
+        let _ = if is_text { v.take_in(.{ text: target.value(), html: "", is_plain, formats: [] }) }
+            else { v.take_in(.{ text: target.text(), html: target.html(), is_plain, formats: [] }) }
+    }
+}

@@ -1,12 +1,13 @@
 import { library, link, mdx, p } from '../documents.mjs';
 
 export const covers = [
-  'src/library/pageLinks.ts',
-  'src/library/githubTree.ts',
-  'src/library/githubIntegration.ts',
-  'src/library/markdownIntegration.ts',
-  'src/editor/OpenLink.tsx',
-  'src/workspace/useDocumentLinks.ts',
+  'workspace/DocumentLinkDialog.tsx',
+  'library/pageLinks.ts',
+  'library/githubTree.ts',
+  'library/githubIntegration.ts',
+  'library/markdownIntegration.ts',
+  'editor/OpenLink.tsx',
+  'workspace/useDocumentLinks.ts',
 ];
 
 const repository = 'https://raw.githubusercontent.com/river/docs/main/';
@@ -59,9 +60,10 @@ export const scenes = [
     name: 'while it opens',
     stored: { documents: at('docs/rivers.mdx', 'boats') },
     sites: {
-      [tree]: { text: all, waits: true },
+      [tree]: all,
       [`${repository}docs/boats.mdx`]: boats,
     },
+    holds: [tree],
     async play({ release, capture, ...person }) {
       await follow(person);
       await capture('asks');
@@ -164,7 +166,8 @@ export const scenes = [
   {
     name: 'GitHub never answers',
     stored: { documents: at('docs/rivers.mdx', './boats.mdx') },
-    sites: { [tree]: { text: all, waits: true } },
+    sites: { [tree]: all },
+    holds: [tree],
     async play({ wait, capture, ...person }) {
       await follow(person);
       await wait(20_000);

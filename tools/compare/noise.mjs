@@ -13,6 +13,9 @@ export const noise = {
     'img.ProseMirror-separator',
   ],
 
+  /** Elements that are only there for a program to start in. What is in them counts as if it stood in their place. */
+  wrappers: ['#root'],
+
   /**
    * Elements that count themselves, but not with what is in them. The new version fills a menu only when it opens,
    * because that saves time with thousands of documents, and nobody can see or reach what is in a closed one. In the
@@ -35,6 +38,10 @@ export const noise = {
     'data-pm-slice',
     // Heroicons mark their drawings with it, for styles that GT Page doesn't have.
     'data-slot',
+    // Only a picture in a file of its own needs it.
+    'xmlns',
+    // It can be at a picture or at the shapes in it. A wrong one shows in the picture of the page.
+    'fill-rule',
     // Numbers what the writing checks have found. The original counts again for every grade, and the new version keeps
     // the number of a finding, so that one more doesn't change all the marks after it.
     'data-issue',
@@ -74,7 +81,13 @@ export const noise = {
   hashes: '(/assets/[\\w.-]+?)-[\\w-]{8}(\\.\\w+)',
 
   /** Files that lie at another address in the new version, which gives all its files a hash. */
-  moved: { '/assets/gt-logo.svg': '/gt-logo.svg' },
+  moved: {
+    '/assets/gt-logo.svg': '/gt-logo.svg',
+    '/assets/celsus.png': '/celsus.png',
+  },
+
+  /** What the new version notes only for itself: the fonts that it loads first the next time. */
+  notes: ['localStorage gt-page-fonts'],
 
   /** Stores that don't count while they are empty, because the new version makes them when it needs them. */
   emptyStores: ['gt-page-rules rules'],
@@ -82,25 +95,31 @@ export const noise = {
   /** Random ids of documents. The first one that is met is 1, the next one 2, and so on. */
   uuids: '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',
 
-  /** Random values that a sign-in sends along, and that only have to come back. */
+  /** Random values that a sign-in sends along, and that only have to come back. Some are behind the # of our own page. */
   secrets:
-    '\\b(state|nonce|code_challenge|code_verifier|ext_agent_host_id)=[^&\\s"]+',
+    '(?<=\\b(?:state|nonce|code_challenge|code_verifier|ext_agent_host_id)=)[^&\\s"]+|(?<=//127\\.0\\.0\\.1:9465/[\\w.]+#)\\w+',
+
+  /** Requests that count once between two captures, because the editor asks the same again and again. */
+  repeated: ['^GET · https://(?:docs|www)\\.googleapis\\.com/'],
 
   /**
-   * Requests and messages that count once between two captures: questions that the editor asks again and again, and what
-   * a browser without a connection says about every file, because how many there are depends on how a version was built.
+   * Messages in the console that say nothing about the page. A browser without a connection says the second one about
+   * every file, and how many files there are depends on how a version was built.
    */
-  repeated: [
-    '^GET · https://(?:docs|www)\\.googleapis\\.com/',
+  messages: [
+    'Download the React DevTools',
     'Failed to load resource: net::ERR_INTERNET_DISCONNECTED',
   ],
 
-  /** Messages in the console that say nothing about the page. */
-  messages: ['Download the React DevTools'],
+  /**
+   * What the app knows of an account before it reads the keychain. The new version keeps that with its settings, and the
+   * original in files of its own.
+   */
+  accounts: '^gt-page-(?:chatgpt|pangram-(?:account|automatic|client))$',
 
   /**
-   * Where the original's page asks the app around it. The new version calls its services without such requests, so
-   * they aren't listed, and what the browser says about their answers doesn't count.
+   * Where the page asks the app around it. The original has an address for each service, and the new version one for
+   * what it needs of the computer. So they aren't listed, and what the browser says about their answers doesn't count.
    */
-  services: '^/(?:github|chatgpt|pangram|google/\\w+)$',
+  services: '^/(?:computer|github|chatgpt|pangram|google/\\w+)$',
 };

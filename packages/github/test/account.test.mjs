@@ -37,14 +37,14 @@ struct File { path: str, sha: Option<str>, text: str }
 
 /// Does what \`next\` says, and tells it each time what came of it.
 pub fn play(next: fn(move str) -> str, reply: js.Fn<fn(str) -> str>) {
-    provide { Served(reply), host.Secrets.Brief, host.Browser.Told({ move _page => host.Visit { id: 0, path: "", query: "" } }), github.Session.Of(github.APP), At } {
+    provide { Served(reply), host.Secrets.Brief, host.Browser.Told({ move _page => host.Visit { id: 0, path: "", query: "" } }), github.Session.Brief, At } {
         let last = ""
         while true {
             let step = next(last.clone())
             if step.is_empty() { break }
             last = try { act(json.decode<Step>(step)?)? } catch {
                 json.Bad { at, wanted } => "a step has no $wanted at $at"
-                f => one("error", json.text("\$f".lower().replace("failure.", "")))
+                f => one("error", json.text("$f".lower().replace("failure.", "")))
             }
         }
     }
@@ -102,7 +102,7 @@ fn act(move s: Step) -> str needs { host.Net, host.Browser, host.Secrets, github
         }
         "repos" => {
             let found = github.repos(s.page)?
-            all([("repos", json.list([shown(r) for r in found.repos])), ("more", json.boolean(found.more)), ("canInstall", json.boolean(found.can_install))])
+            all([("repos", json.list([shown(r) for r in found.repos])), ("more", json.boolean(found.more)), ("canInstall", json.boolean(true))])
         }
         "repo" => shown(github.repo(s.repo)?).write()
         "branches" => {

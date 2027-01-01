@@ -1,0 +1,59 @@
+/// `WeakRef` and `FinalizationRegistry`.
+///
+/// What a registry is asked to call later never runs, for nothing runs after a program.
+namespace script.machine
+
+/// js: numbers
+@derive(Copy, Eq)
+pub enum WeakFunction { Deref, Register, Unregister }
+
+fn Machine.fill_weak_prototype(mut m: Machine, o: Handle) -> () {
+    if o.id == WEAK_REF_PROTOTYPE {
+        m.give(o, "deref", 0, .Weak(.Deref))
+        return m.give_tag(o, "WeakRef")
+    }
+    m.give(o, "register", 2, .Weak(.Register))
+    m.give(o, "unregister", 1, .Weak(.Unregister))
+    m.give_tag(o, "FinalizationRegistry")
+}
+fn Machine.construct_weak(mut m: Machine, kind: Kind, args: Args) -> Value needs { World } fails { Thrown } {
+    if args.target is .Undefined { fail m.type_error("constructor requires 'new'") }
+    let first = m.argument(args, 0)
+    if kind == .WeakRef {
+        if !m.can_be_weak(first) { fail m.type_error("invalid target") }
+        let o = m.new_from(args.target, kind, WEAK_REF_PROTOTYPE)?
+        m.blocks += 1
+        m.objects[o.id.to_u64()].value = first
+        return .Object(o)
+    }
+    if !m.is_callable(first) { fail m.type_error("argument must be a function") }
+    let o = m.new_from(args.target, kind, REGISTRY_PROTOTYPE)?
+    m.blocks += 1
+    .Object(o)
+}
+fn Machine.do_weak(mut m: Machine, does: WeakFunction, args: Args) -> Value fails { Thrown } {
+    let (this, first) = (m.this_of(args), m.argument(args, 0))
+    let kind: Kind = if does == .Deref { .WeakRef } else { .Registry }
+    let .Object(o) = this else { fail m.wrong_weak(kind) }
+    if m.kind_of(o) != kind { fail m.wrong_weak(kind) }
+    let id = o.id.to_u64()
+    if does == .Deref { return m.objects[id].value }
+    if does == .Register {
+        let token = m.argument(args, 2)
+        if !m.can_be_weak(first) { fail m.type_error("invalid target") }
+        if m.is_same(first, m.argument(args, 1)) { fail m.type_error("held value cannot be the target") }
+        if !(token is .Undefined) && !m.can_be_weak(token) { fail m.type_error("invalid unregister token") }
+        m.blocks += 1
+        // Only the token can be asked for again.
+        m.objects[id].items.push(token)
+        return .Undefined
+    }
+    if !m.can_be_weak(first) { fail m.type_error("invalid unregister token") }
+    let left = m.objects[id].items.filter { (v: Value) -> bool => !m.is_same(v, first) }
+    let has_found = left.len() < m.objects[id].items.len()
+    m.objects[id].items = move left
+    .Bool(has_found)
+}
+priv fn Machine.wrong_weak(mut m: Machine, kind: Kind) -> Thrown {
+    m.type_error(if kind == .WeakRef { "WeakRef object expected" } else { "FinalizationRegistry object expected" })
+}

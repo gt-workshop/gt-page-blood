@@ -1,0 +1,111 @@
+/// Looks for new versions, gets them and installs them.
+namespace updates.native
+
+/// What an app has to know about itself to be replaced.
+pub struct Setup {
+    pub feed: updates.Feed
+    pub here: updates.Here
+    /// What the new version takes the place of: the app's folder on a Mac, the AppImage, and otherwise the program.
+    pub place: str
+    /// The folder for what was got.
+    pub folder: str
+    /// What the new version gets on a Mac: parts of this one's environment, such as `GT_PAGE_AUTOMATION=1`, and words.
+    pub environment: Vec<str> = []
+    pub arguments: Vec<str> = []
+    /// Whether the new version leaves the program in front where it is, as in a test.
+    pub is_quiet: bool = false
+    /// When it looks for the first time, and how often after that.
+    pub first_ms: u64 = 15000
+    pub every_ms: u64 = 14400000
+}
+
+/// The version of the system's kernel, for [[updates.Here]].
+pub fn kernel() -> str needs { System } {
+    let out = Vec.zeroed_u8(256)
+    out.truncate(System.kernel(mut out))
+    std.text.from_utf8_lossy(out)
+}
+
+pub layer Updater(setup: Setup): updates.Updater
+    needs { host.native.System, System, std.sys.Fs, std.sys.Process, std.sys.Threads } {
+    let desk: std.sync.Mutex<Desk> = new_desk(setup)
+    let bell: host.native.Bell = host.native.Bell.new()
+    defer host.native.Bell.release(move bell)
+    fn tell(move msg: updates.Msg) { let _ = hear(desk, bell, move msg) }
+    fn look(seen: u32) -> Option<updates.News> { look_at(desk, bell, seen) }
+    fn work() { look_and_get(setup, desk, bell) }
+    fn replace() -> bool { replace_this(setup, desk, bell) }
+}
+
+/// What everybody can see who is told about new versions.
+priv struct Desk {
+    state: updates.State
+    count: u32 = 1
+    /// What nobody has begun yet.
+    jobs: Vec<updates.Job> = []
+}
+priv fn new_desk(setup: Setup) -> std.sync.Mutex<Desk> { std.sync.Mutex.new(Desk { state: updates.State.new(setup.here.version) }) }
+
+/// Takes a message, and gives the version to install if it is time for that. Other work is left for [[look_and_get]].
+priv fn hear(desk: std.sync.Mutex<Desk>, bell: host.native.Bell, move msg: updates.Msg) -> Option<updates.Release> {
+    let next: Option<updates.Release> = desk.with { mut d =>
+        let job = d.state.on(msg.clone())
+        d.count += 1
+        if job is .Some(.Install(release)) { return .Some(release.clone()) }
+        if job is .Some(other) { d.jobs.push(other.clone()) }
+        .None
+    }
+    bell.ring()
+    next
+}
+priv fn look_at(desk: std.sync.Mutex<Desk>, bell: host.native.Bell, seen: u32) -> Option<updates.News> {
+    let news: Option<updates.News> = .None
+    let _ = bell.wait(.None) {
+        news = desk.with { mut d => if d.count == seen { .None } else { .Some(updates.News { count: d.count, state: d.state.clone() }) } }
+        news.is_some()
+    }
+    news
+}
+
+priv fn look_and_get(setup: Setup, desk: std.sync.Mutex<Desk>, bell: host.native.Bell) needs { host.native.System, std.sys.Fs, std.sys.Threads } {
+    let start = std.sync.wait_clock_ns()
+    let next = setup.first_ms
+    loop {
+        let until = start + next * 1000000
+        let job: Option<updates.Job> = .None
+        let has_job = bell.wait(.Some(until)) {
+            job = desk.with { mut d => d.jobs.try_pop() }
+            job.is_some()
+        }
+        if has_job { if job is .Some(own) { do_job(setup, desk, bell, own) }; continue }
+        // Nobody rang, so it is time to look, or the app ends.
+        let now = std.sync.wait_clock_ns()
+        if now < until { return }
+        let _ = hear(desk, bell, .Check { is_asked: false })
+        // Only once after the computer has slept for days.
+        next = ((now - start) / 1000000 / setup.every_ms + 1) * setup.every_ms
+    }
+}
+priv fn do_job(setup: Setup, desk: std.sync.Mutex<Desk>, bell: host.native.Bell, job: updates.Job) needs { host.native.System, std.sys.Fs, std.sys.Threads } {
+    match job {
+        .Check => {
+            let found = find(setup.feed, setup.here)
+            if found is .Nothing { empty(setup.folder) }
+            let _ = hear(desk, bell, .Checked(found))
+        }
+        .Download(release) => {
+            let path = get(setup.feed, setup.folder, release.file, { percent => let _ = hear(desk, bell, .Grown(percent)) })
+            let _ = hear(desk, bell, .Downloaded { is_whole: path.is_some() })
+        }
+        .Install(_) => ()
+    }
+}
+
+priv fn replace_this(setup: Setup, desk: std.sync.Mutex<Desk>, bell: host.native.Bell) -> bool needs { System, std.sys.Fs, std.sys.Process } {
+    let release = hear(desk, bell, .Closed) ?? return false
+    let file = std.path.join(setup.folder, release.file.name)
+    // It may have been there for days.
+    if is_exactly(file, release.file) && (try install(setup, file)) is .Ok(_) { return true }
+    let _ = hear(desk, bell, .Refused)
+    false
+}

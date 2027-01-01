@@ -1,0 +1,114 @@
+/// What screen readers find in small windows.
+namespace access
+
+@derive(Copy)
+priv enum Said { Pressed, Closed }
+
+priv fn drawn(body: |mut view.View<Said>| -> ()) -> view.Tree { view.draw<Said>(body) }
+
+/// What a screen reader finds in a tree without the styles of a program.
+priv fn things(t: view.Tree, now: Now) -> Things { read(t, [plain_look(n.tag) for n in t.nodes], now) }
+priv fn heard(t: view.Tree, now: Now) -> str { things(t, now).outline() }
+
+/// The number of the first element with a tag.
+priv fn place_of(t: view.Tree, tag: view.Tag) -> u32 {
+    for at in 0..t.nodes.len() { if t.nodes[at].tag == tag { return at.to_u32() } }
+    view.NOWHERE
+}
+
+test "what is hidden isn't there" {
+    let tree = drawn { mut v =>
+        v.p("") { mut v => v.text("Here") }
+        v.p("") { mut v => v.decorative(); v.text("Only to look at") }
+        v.p("") { mut v => v.flag(.Inert, true); v.text("Out of reach") }
+        v.el(.Details, "") { mut v =>
+            v.say(.Summary, "", "More")
+            v.p("") { mut v => v.text("Not open yet") }
+        }
+    }
+    assert heard(tree, .{}) == "Paragraph\n  Text \"Here\"\nDetails\n  Summary \"More\", collapsed\n    Text \"More\"\n"
+}
+
+test "an open dialog is all there is" {
+    let tree = drawn { mut v =>
+        v.button("") { mut v => v.text("Behind") }
+        v.el(.Dialog, "") { mut v =>
+            v.behavior(.Dialog(view.Dialog { invalid: "Taken" }))
+            v.attr(.AriaLabelledby, "heading")
+            v.el(.H2, "") { mut v => v.id("heading"); v.text("New folder") }
+            v.el(.Label, "") { mut v => v.text("Name"); v.input("") { mut v => v.value("Rivers") } }
+            v.p("dialog-error") { mut v => v.id("error"); v.role("alert"); v.text("There is a folder with this name.") }
+        }
+    }
+    let said = heard(tree, Now { focus: place_of(tree, .Input), open: [place_of(tree, .Dialog)] })
+    assert !said.contains("Behind")
+    assert said.starts_with("Dialog \"New folder\", modal\n  Heading 2 \"New folder\"\n")
+    assert said.contains("    TextField \"Name\" = \"Rivers\", focused, invalid, described as \"There is a folder")
+    assert said.contains("  Alert, live Assertive\n")
+    assert heard(tree, .{}).starts_with("Button \"Behind\"\n")
+}
+
+test "what a field holds is what was typed" {
+    let tree = drawn { mut v =>
+        v.input("") { mut v => v.kind("search"); v.label("Find"); v.value("old"); v.placeholder("Anything") }
+        v.input("") { mut v => v.kind("password"); v.label("Key"); v.value("secret") }
+        v.el(.Select, "") { mut v =>
+            v.label("Size")
+            v.value("l")
+            for (name, text) in [("s", "Small"), ("l", "Large")] { v.el(.Option, "") { mut v => v.value(name); v.text(text) } }
+        }
+    }
+    let now = Now {}
+    now.fields.insert(0, "rivers and boats")
+    now.problems.insert(0, "Nothing found.")
+    let said = heard(tree, now)
+    assert said.contains("SearchField \"Find\" = \"rivers and boats\", invalid, shows \"Anything\", wrong: \"Nothing found.\"\n")
+    assert said.contains("TextField \"Key\" = \"••••••\", secret\n")
+    assert said.contains("Select \"Size\" = \"Large\", 2 of 2, collapsed, opens a Menu\n")
+}
+
+test "items are counted in their own list" {
+    let tree = drawn { mut v =>
+        v.el(.Ul, "") { mut v =>
+            v.say(.Li, "", "One")
+            v.el(.Li, "") { mut v => v.text("Two"); v.el(.Ol, "") { mut v => v.say(.Li, "", "Inside") } }
+            v.say(.Li, "", "Three")
+        }
+        v.div("") { mut v =>
+            v.role("tablist")
+            for i in 1..=2 { v.button("") { mut v => v.role("tab"); v.bool(.AriaSelected, i == 2); v.text("Tab $i") } }
+        }
+        v.div("") { mut v =>
+            v.role("listbox")
+            v.label("Found")
+            v.div("") { mut v => v.role("option"); v.attr(.AriaPosinset, "7"); v.attr(.AriaSetsize, "90"); v.text("A river") }
+        }
+    }
+    let said = heard(tree, .{})
+    assert said.contains("  ListItem 1, 1 of 3\n") && said.contains("  ListItem 1, 3 of 3\n")
+    assert said.contains("      ListItem 2, 1 of 1\n")
+    assert said.contains("  Tab \"Tab 1\", 1 of 2\n") && said.contains("  Tab \"Tab 2\", 2 of 2, selected\n")
+    assert said.contains("  Choice \"A river\", 7 of 90\n")
+}
+
+test "an element knows what it has to do with others" {
+    let tree = drawn { mut v =>
+        v.input("") { mut v =>
+            v.role("combobox")
+            v.attr(.AriaControls, "found gone")
+            v.attr(.AriaActivedescendant, "second")
+            v.attr(.AriaDescribedby, "hint")
+        }
+        v.div("") { mut v =>
+            v.id("found")
+            v.role("listbox")
+            for name in ["first", "second"] { v.div("") { mut v => v.id(name); v.role("option"); v.text(name) } }
+        }
+        v.p("") { mut v => v.id("hint"); v.decorative(); v.text("Type a name") }
+    }
+    let all = things(tree, Now { focus: 0 })
+    assert all.tied(0, .Controls) == [1] && all.tied(0, .Active) == [4] && all.tied(0, .Name).is_empty()
+    // What describes something may be hidden. It can't be found by itself then.
+    assert all.tied(0, .Description) == [6] && all.find(6) is .None && all.all[0].description == "Type a name"
+    assert all.find(4) is .Some(at) && all.all[at.to_u64()].state.selected is .Yes && all.around(at) == 1
+}

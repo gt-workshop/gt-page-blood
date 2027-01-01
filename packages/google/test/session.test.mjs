@@ -3,7 +3,10 @@
 // at the same times, and to show the same after everything that happens.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { canEdit, GoogleSession } from '../../../apps/page/src/library/googleSession.ts';
+import {
+  canEdit,
+  GoogleSession,
+} from '../../../apps/page/src/library/googleSession.ts';
 import { watchGoogle } from '../../../apps/page/src/library/googlePoll.ts';
 import { schema } from '../../doc/test/original.mjs';
 import { Chance, seed } from '../../doc/test/random.mjs';
@@ -24,7 +27,11 @@ class Person {
     this.google = google;
     this.session = new Session(google.client);
     this.session.subscribe(() => this.follow());
-    const visibility = { hidden: false, addEventListener() {}, removeEventListener() {} };
+    const visibility = {
+      hidden: false,
+      addEventListener() {},
+      removeEventListener() {},
+    };
     this.ends = [watchGoogle(() => this.session.poll(), 350, visibility)];
     google.time.saveLast(this.session);
     this.autosave();
@@ -41,7 +48,10 @@ class Person {
     const page = file && file.doc.id + ' ' + file.tab.id;
     const { updates } = this.session;
     const source = file?.merged ?? file?.tab.content;
-    const isNew = updates === undefined ? source !== this.#source : updates !== this.#updates;
+    const isNew =
+      updates === undefined
+        ? source !== this.#source
+        : updates !== this.#updates;
     if (page !== this.#page) this.shown = file?.draft ?? file?.tab.content;
     else if (file && isNew) this.shown = source;
     this.#page = page;
@@ -65,14 +75,30 @@ class Person {
   state(all = false) {
     const { file, saving, error, offline } = this.session.snapshot();
     const last = (log) => (all ? log : [log.length, ...log.slice(-4)]);
-    const state = { shown: this.shown, saving: !!saving, error, offline, log: last(this.log), asked: last(this.google.log) };
+    const state = {
+      shown: this.shown,
+      saving: !!saving,
+      error,
+      offline,
+      log: last(this.log),
+      asked: last(this.google.log),
+    };
     if (!file) return JSON.stringify(state);
     const { doc, tab, metadata, draft, merged, conflict, pendingWrite } = file;
     const { version, canEdit, canCopy, canComment, canRename } = metadata;
     return JSON.stringify({
       ...state,
-      doc: [doc.id, doc.title, doc.revisionId ?? '', doc.tabs.map((own) => own.id ?? own)],
-      tab: [tab.id, tab.content, tab.paragraphs.map(({ start, end }) => [start, end])],
+      doc: [
+        doc.id,
+        doc.title,
+        doc.revisionId ?? '',
+        doc.tabs.map((own) => own.id ?? own),
+      ],
+      tab: [
+        tab.id,
+        tab.content,
+        tab.paragraphs.map(({ start, end }) => [start, end]),
+      ],
       can: [canEdit, canCopy, canComment, !!canRename].map(Boolean),
       // After access was lost, nothing depends on the version any more.
       version: (canEdit || canCopy || canComment) && version,
@@ -91,10 +117,29 @@ function differences(wanted, found) {
   for (const key of new Set([...Object.keys(wanted), ...Object.keys(found)])) {
     const [one, other] = [wanted[key], found[key]];
     if (JSON.stringify(one) === JSON.stringify(other)) continue;
-    if (key !== 'asked' && key !== 'log') lines.push(`${key}:`, `  original ${start(one)}`, `  ours     ${start(other)}`);
+    if (key !== 'asked' && key !== 'log')
+      lines.push(
+        `${key}:`,
+        `  original ${start(one)}`,
+        `  ours     ${start(other)}`
+      );
     else {
-      const from = Math.max(0, one.findIndex((line, i) => JSON.stringify(line) !== JSON.stringify(other[i])) - 4);
-      for (const [name, all] of [['original', one], ['ours', other]]) lines.push(`${key} of ${name}:`, ...all.slice(from, from + 8).map((line) => '  ' + start(line).slice(0, 260)));
+      const from = Math.max(
+        0,
+        one.findIndex(
+          (line, i) => JSON.stringify(line) !== JSON.stringify(other[i])
+        ) - 4
+      );
+      for (const [name, all] of [
+        ['original', one],
+        ['ours', other],
+      ])
+        lines.push(
+          `${key} of ${name}:`,
+          ...all
+            .slice(from, from + 8)
+            .map((line) => '  ' + start(line).slice(0, 260))
+        );
     }
   }
   return lines;
@@ -102,71 +147,164 @@ function differences(wanted, found) {
 
 /** What can happen, and how often. Each gets the chance of the run, and does the same for both people. */
 const EVENTS = {
-  type: [30, (c, both) => {
-    const { shown } = both[0];
-    if (!shown) return;
-    const kinds = c.is(0.9) ? TYPING : undefined;
-    const next = randomEdits(c, schema.nodeFromJSON(shown), { count: 1 + c.below(2), kinds, odd: 0.01 }).toJSON();
-    for (const person of both) person.edit(next);
-  }],
-  goBack: [3, (_c, both) => both.forEach((person) => person.edit(person.session.snapshot().file?.tab.content))],
-  othersWrite: [12, (c, both) => {
-    const id = c.is(0.8) ? 'one' : 'two';
-    for (const { google } of both) google.write(id);
-  }],
-  access: [2, (c, both) => {
-    const turned = [c.is(0.7) ? 'one' : 'two', c.pick(['canEdit', 'canEdit', 'canCopy', 'canComment', 'canRename', 'hasRevision', 'hasRevision', 'tab'])];
-    for (const { google } of both) google.turn(...turned);
-  }],
-  open: [3, (c, both) => {
-    const asked = [c.pick(['one', 'two']), c.pick([undefined, undefined, 't.0', 't.1', 'gone'])];
-    const stops = c.is(0.2) ? c.below(300) : undefined;
-    for (const person of both) {
-      const controller = new AbortController();
-      if (stops !== undefined) setTimeout(() => controller.abort(), stops);
-      person.note('open', person.session.open(...asked, controller.signal));
-    }
-  }],
-  select: [3, (c, both) => {
-    const tab = c.pick(['t.0', 't.1', 'gone']);
-    for (const { log, session } of both) log.push(['select', session.select(tab)]);
-  }],
-  rename: [1, (c, both) => {
-    const [id, title] = [c.is(0.9) ? undefined : 'two', c.pick(['New', 'Newer'])];
-    for (const person of both) person.note('rename', person.session.rename(id ?? person.session.snapshot().file?.doc.id ?? 'one', title));
-  }],
-  close: [1, (c, both) => {
-    const discards = c.is(0.3);
-    for (const { log, session } of both) log.push(['close', session.close(discards)]);
-  }],
-  discard: [1, (_c, both) => both.forEach(({ session }) => {
-    session.discard();
-    void session.refresh(true);
-  })],
-  refresh: [2, (_c, both) => both.forEach((person) => person.note('refresh', person.session.refresh(true).then(() => 'done')))],
+  type: [
+    30,
+    (c, both) => {
+      const { shown } = both[0];
+      if (!shown) return;
+      const kinds = c.is(0.9) ? TYPING : undefined;
+      const next = randomEdits(c, schema.nodeFromJSON(shown), {
+        count: 1 + c.below(2),
+        kinds,
+        odd: 0.01,
+      }).toJSON();
+      for (const person of both) person.edit(next);
+    },
+  ],
+  goBack: [
+    3,
+    (_c, both) =>
+      both.forEach((person) =>
+        person.edit(person.session.snapshot().file?.tab.content)
+      ),
+  ],
+  othersWrite: [
+    12,
+    (c, both) => {
+      const id = c.is(0.8) ? 'one' : 'two';
+      for (const { google } of both) google.write(id);
+    },
+  ],
+  access: [
+    2,
+    (c, both) => {
+      const turned = [
+        c.is(0.7) ? 'one' : 'two',
+        c.pick([
+          'canEdit',
+          'canEdit',
+          'canCopy',
+          'canComment',
+          'canRename',
+          'hasRevision',
+          'hasRevision',
+          'tab',
+        ]),
+      ];
+      for (const { google } of both) google.turn(...turned);
+    },
+  ],
+  open: [
+    3,
+    (c, both) => {
+      const asked = [
+        c.pick(['one', 'two']),
+        c.pick([undefined, undefined, 't.0', 't.1', 'gone']),
+      ];
+      const stops = c.is(0.2) ? c.below(300) : undefined;
+      for (const person of both) {
+        const controller = new AbortController();
+        if (stops !== undefined) setTimeout(() => controller.abort(), stops);
+        person.note('open', person.session.open(...asked, controller.signal));
+      }
+    },
+  ],
+  select: [
+    3,
+    (c, both) => {
+      const tab = c.pick(['t.0', 't.1', 'gone']);
+      for (const { log, session } of both)
+        log.push(['select', session.select(tab)]);
+    },
+  ],
+  rename: [
+    1,
+    (c, both) => {
+      const [id, title] = [
+        c.is(0.9) ? undefined : 'two',
+        c.pick(['New', 'Newer']),
+      ];
+      for (const person of both)
+        person.note(
+          'rename',
+          person.session.rename(
+            id ?? person.session.snapshot().file?.doc.id ?? 'one',
+            title
+          )
+        );
+    },
+  ],
+  close: [
+    1,
+    (c, both) => {
+      const discards = c.is(0.3);
+      for (const { log, session } of both)
+        log.push(['close', session.close(discards)]);
+    },
+  ],
+  discard: [
+    1,
+    (_c, both) =>
+      both.forEach(({ session }) => {
+        session.discard();
+        void session.refresh(true);
+      }),
+  ],
+  refresh: [
+    2,
+    (_c, both) =>
+      both.forEach((person) =>
+        person.note(
+          'refresh',
+          person.session.refresh(true).then(() => 'done')
+        )
+      ),
+  ],
   save: [2, (_c, both) => both.forEach(({ session }) => void session.save())],
-  flush: [4, (_c, both) => both.forEach((person) => person.note('flush', person.session.flush()))],
-  comments: [1, (_c, both) => both.forEach(({ session }) => session.invalidateAnchors())],
-  autosave: [1, (_c, both) => both.forEach((person) => {
-    person.stopSaving();
-    setTimeout(() => person.autosave(), 900);
-  })],
+  flush: [
+    4,
+    (_c, both) =>
+      both.forEach((person) => person.note('flush', person.session.flush())),
+  ],
+  comments: [
+    1,
+    (_c, both) => both.forEach(({ session }) => session.invalidateAnchors()),
+  ],
+  autosave: [
+    1,
+    (_c, both) =>
+      both.forEach((person) => {
+        person.stopSaving();
+        setTimeout(() => person.autosave(), 900);
+      }),
+  ],
 };
-const ALL = Object.entries(EVENTS).flatMap(([name, [often]]) => Array(often).fill(name));
+const ALL = Object.entries(EVENTS).flatMap(([name, [often]]) =>
+  Array(often).fill(name)
+);
 const counts = {};
 
 async function live(ours, own, steps = 60) {
   const time = new Time();
   const c = new Chance(own);
-  const options = { failures: c.pick([0, 0.03, 0.15]), slow: c.pick([0, 0.1, 0.4]), odd: c.pick([0, 0, 0.02]) };
-  const people = [GoogleSession, sessionOf(ours)].map((Session) => new Person(Session, new Google(own, time, options)));
+  const options = {
+    failures: c.pick([0, 0.03, 0.15]),
+    slow: c.pick([0, 0.1, 0.4]),
+    odd: c.pick([0, 0, 0.02]),
+  };
+  const people = [GoogleSession, sessionOf(ours)].map(
+    (Session) => new Person(Session, new Google(own, time, options))
+  );
   const happened = [];
   const states = () => people.map((person) => JSON.parse(person.state(true)));
   const check = () => {
     const [wanted, found] = people.map((person) => person.state());
     // JSON writes half a character as a number.
     if (ours === checked && /\\ud[89a-f]/.test(wanted)) throw new Halved();
-    if (found !== wanted) throw new Error([...happened.slice(-12), ...differences(...states())].join('\n'));
+    if (found !== wanted)
+      throw new Error(
+        [...happened.slice(-12), ...differences(...states())].join('\n')
+      );
   };
   const act = async (name) => {
     happened.push(`${time.now - 1e9} ${name}`);
@@ -175,7 +313,8 @@ async function live(ours, own, steps = 60) {
     check();
   };
   try {
-    for (const person of people) person.note('open', person.session.open('one'));
+    for (const person of people)
+      person.note('open', person.session.open('one'));
     await time.pass(c.next() * 600, check);
     for (let i = 0; i < steps; i++) {
       await act(c.pick(ALL));
@@ -188,12 +327,25 @@ async function live(ours, own, steps = 60) {
       const kind = JSON.parse(line)[1];
       counts[kind] = (counts[kind] ?? 0) + 1;
     }
-    for (const [name, one] of Object.entries(people[0].session.snapshot().file ?? {})) if (one === true) counts[name] = (counts[name] ?? 0) + 1;
+    for (const [name, one] of Object.entries(
+      people[0].session.snapshot().file ?? {}
+    ))
+      if (one === true) counts[name] = (counts[name] ?? 0) + 1;
   } catch (error) {
-    if (error instanceof Halved) return void (counts.halved = (counts.halved ?? 0) + 1);
+    if (error instanceof Halved)
+      return void (counts.halved = (counts.halved ?? 0) + 1);
     // What both ask next often says more.
     await time.pass(1000);
-    throw new Error([error.message, 'A second later:', ...differences(...states()).filter((line) => !/^ .*{/.test(line) || /\[/.test(line))].join('\n'), { cause: error });
+    throw new Error(
+      [
+        error.message,
+        'A second later:',
+        ...differences(...states()).filter(
+          (line) => !/^ .*{/.test(line) || /\[/.test(line)
+        ),
+      ].join('\n'),
+      { cause: error }
+    );
   } finally {
     for (const person of people) person.end();
     time.end();
@@ -201,40 +353,63 @@ async function live(ours, own, steps = 60) {
 }
 
 const times = Number(process.env.RUNS ?? 1);
-for (const [name, build, count] of [['the fast build', fast, 60], ['the checked build', checked, 15]]) {
+for (const [name, build, count] of [
+  ['the fast build', fast, 60],
+  ['the checked build', checked, 15],
+]) {
   test(`${name} lives as the original`, { skip: !build }, async () => {
     for (let i = 0; i < count * times; i++) {
       const own = (seed + i * 7919) >>> 0;
       await live(build, own).catch((error) => {
-        throw new Error(`Run it again with SEED=${own}\n${error.message}`, { cause: error });
+        throw new Error(`Run it again with SEED=${own}\n${error.message}`, {
+          cause: error,
+        });
       });
     }
   });
 }
 // Looking for news and saving can be due at the same moment, in any order. SEED=489169104 came upon that by chance.
-for (const order of [['poll', 'save'], ['save', 'poll']]) {
+for (const order of [
+  ['poll', 'save'],
+  ['save', 'poll'],
+]) {
   test(`both ${order.join(' and then ')} at the same moment`, async () => {
     const time = new Time();
     const calm = { failures: 0, slow: 0, odd: 0 };
-    const people = [GoogleSession, ...[fast, checked].filter(Boolean).map(sessionOf)].map((Session) => new Person(Session, new Google(1, time, calm)));
+    const people = [
+      GoogleSession,
+      ...[fast, checked].filter(Boolean).map(sessionOf),
+    ].map((Session) => new Person(Session, new Google(1, time, calm)));
     const all = (act) => people.forEach((person) => void act(person));
     try {
       all(({ session }) => session.open('one'));
       await time.pass(1000);
       all((person) => person.end());
-      const next = randomEdits(new Chance(3), schema.nodeFromJSON(people[0].shown), { count: 1, kinds: TYPING, odd: 0 }).toJSON();
+      const next = randomEdits(
+        new Chance(3),
+        schema.nodeFromJSON(people[0].shown),
+        { count: 1, kinds: TYPING, odd: 0 }
+      ).toJSON();
       all((person) => person.edit(next));
       const before = people[0].google.log.length;
       for (const kind of order) all(({ session }) => session[kind]());
-      const asked = people[0].google.log.slice(before).map((line) => JSON.parse(line)[1]);
-      assert.deepEqual(asked, order[0] === 'save' ? ['save'] : ['revision', 'save']);
+      const asked = people[0].google.log
+        .slice(before)
+        .map((line) => JSON.parse(line)[1]);
+      assert.deepEqual(
+        asked,
+        order[0] === 'save' ? ['save'] : ['revision', 'save']
+      );
       await time.pass(1000);
       all(({ session }) => session.refresh(true));
       await time.pass(1000);
-      const [wanted, ...found] = people.map((person) => JSON.parse(person.state(true)));
+      const [wanted, ...found] = people.map((person) =>
+        JSON.parse(person.state(true))
+      );
       for (const own of found) assert.deepEqual(own, wanted);
       assert.equal(wanted.draft, undefined);
-      for (const { google } of people) assert.deepEqual(google.files, people[0].google.files);
+      for (const { google } of people)
+        assert.deepEqual(google.files, people[0].google.files);
     } finally {
       time.end();
     }
@@ -242,5 +417,6 @@ for (const order of [['poll', 'save'], ['save', 'poll']]) {
 }
 test('a lot has happened in them', () => {
   console.log(JSON.stringify(counts));
-  for (const kind of ['metadata', 'revision', 'get', 'save', 'rename']) assert.ok(counts[kind] > 2, kind);
+  for (const kind of ['metadata', 'revision', 'get', 'save', 'rename'])
+    assert.ok(counts[kind] > 2, kind);
 });

@@ -1,6 +1,5 @@
 // Addresses, and links in random documents, beside the original: what becomes a link while someone types, what the
 // commands for links do, and the window beside a link. A native program answers all of it once more.
-import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { autoLinkHref } from '../../../../../apps/page/src/editor/autolink.ts';
 import { linkAddress } from '../../../../../apps/page/src/editor/links.ts';
@@ -31,19 +30,34 @@ runs('what counts as an address', 4000, (c, where) => {
   ask(['href', text], autoLinkHref(text), shown);
   const markdown = c.is(0.5);
   const prior = c.is(0.2) ? text.trim() : '';
-  ask(['address', text, `${markdown}`, prior], linkAddress(text, markdown, prior), shown);
+  ask(
+    ['address', text, `${markdown}`, prior],
+    linkAddress(text, markdown, prior),
+    shown
+  );
 });
 
 runs('links in an editor', 400, (c, where) => {
   const session = randomSession(c);
-  ask(['session', ...session.map((part) => JSON.stringify(part))], replay(...session), `${where} ${JSON.stringify(session)}`);
+  ask(
+    ['session', ...session.map((part) => JSON.stringify(part))],
+    replay(...session),
+    `${where} ${JSON.stringify(session)}`
+  );
 });
 
-const inPlain = (seen) => seen.map((step) => ({ ...step, html: plain(step.html) }));
+const inPlain = (seen) =>
+  seen.map((step) => ({ ...step, html: plain(step.html) }));
 
 runs('the window beside a link', 300, async (c, where) => {
   const { visit, seen } = await randomVisit(c);
-  ask(['visit', ...visit.map((part) => JSON.stringify(part))], inPlain(seen), `${where} ${JSON.stringify(visit)}`, true, inPlain);
+  ask(
+    ['visit', ...visit.map((part) => JSON.stringify(part))],
+    inPlain(seen),
+    `${where} ${JSON.stringify(visit)}`,
+    true,
+    inPlain
+  );
 });
 
 test('a native program gives the same answers', askNatively);
