@@ -1,0 +1,142 @@
+/// Comments and what a person writes to them, from the original's examples.
+namespace google
+
+priv struct Talk { t: Threads, out: ThreadsSteps = .{}, now: f64 = 1000.0, all: Vec<Thread> }
+
+priv fn talk() -> Talk {
+    let post = Post { id: "doco.123", author: "Guest", is_mine: false, text: "First message", created: "" }
+    let t = Talk { t: Threads.of(Threads {}, "file"), all: [Thread { post, quote: "First", is_resolved: false, replies: [] }] }
+    read_all(mut t, false)
+    t
+}
+/// Reads what Google has now.
+priv fn read_all(mut t: Talk, is_forced: bool) {
+    t.t.refresh(is_forced, 7, t.now, mut t.out)
+    if t.out.jobs.is_empty() { return }
+    let all = t.all.clone()
+    let _ = answer_threads(mut t, .Read(.Ok(all)))
+}
+/// Google answers the next job. Says what was asked.
+priv fn answer_threads(mut t: Talk, move result: ThreadsResult) -> str {
+    let .Some(job) = t.out.jobs.try_remove(0) else { return "nothing" }
+    t.t.on(ThreadsAnswer { ticket: job.ticket, result }, t.now, mut t.out)
+    match job.work { .Read => "read", .Do(deed) => "$deed" }
+}
+priv fn thread_news(mut t: Talk) -> str {
+    let all = [match one { .Changed => "changed", .Posted { thread, .. } => "posted $thread", .Polled(tag) => "polled $tag" } for one in std.mem.replace(mut t.out.news, [])]
+    std.text.join(all, ", ")
+}
+priv fn thanks() -> Draft { Draft { text: "Thanks!", aim: .Reply("doco.123") } }
+priv fn mine(id: str) -> Post { Post { id: id.clone(), author: "Me", is_mine: true, text: "Old", created: "" } }
+
+test "a new reply leaves what is being written alone, and a resolved comment changes the highlights" {
+    let t = talk()
+    t.t.compose(.Some(thanks()))
+    t.all[0].replies.push(mine("doco.456"))
+    read_all(mut t, false)
+    assert thread_news(mut t) == "polled 7, polled 7"
+    assert t.t.all == .Some(t.all.clone())
+    t.all[0].is_resolved = true
+    read_all(mut t, false)
+    assert thread_news(mut t) == "changed, polled 7"
+    assert t.t.draft == .Some(thanks())
+}
+
+test "a list from before a reply can't take it back, and two clicks post it once" {
+    let t = talk()
+    t.t.compose(.Some(thanks()))
+    t.t.refresh(false, 7, t.now, mut t.out)
+    let .Some(old) = t.out.jobs.try_remove(0) else { return assert false }
+    t.t.post(.Write(thanks()), t.now, mut t.out)
+    t.t.post(.Write(thanks()), t.now, mut t.out)
+    t.t.compose(.None)
+    assert t.out.jobs.len() == 1 && t.t.is_unsent()
+    let _ = thread_news(mut t)
+    let _ = answer_threads(mut t, .Done(.Ok("doco.123")))
+    assert thread_news(mut t) == "posted doco.123"
+    t.t.on(ThreadsAnswer { ticket: old.ticket, result: .Read(.Ok([])) }, t.now, mut t.out)
+    assert thread_news(mut t) == "polled 7"
+    assert t.t.all == .Some(t.all.clone()) && t.t.draft is .None
+    assert answer_threads(mut t, .Read(.Ok([]))) == "read"
+    assert t.t.all == .Some([])
+}
+
+test "a text that wasn't posted stays, and one that was isn't posted again when reading fails" {
+    let t = talk()
+    t.t.compose(.Some(thanks()))
+    t.t.post(.Write(thanks()), t.now, mut t.out)
+    let _ = answer_threads(mut t, .Done(.Err(.Denied)))
+    assert t.t.draft == .Some(thanks()) && t.t.unsent == .Some(.Denied)
+    t.t.post(.Write(thanks()), t.now, mut t.out)
+    let _ = answer_threads(mut t, .Done(.Ok("doco.123")))
+    let _ = answer_threads(mut t, .Read(.Err(.Limit)))
+    assert t.t.draft is .None && t.t.unsent is .None && t.t.unread == .Some(.Limit)
+    t.now += 59999.0
+    read_all(mut t, false)
+    assert t.t.unread == .Some(.Limit)
+    read_all(mut t, true)
+    assert t.t.unread is .None
+}
+
+test "after other failures the comments are read again in five seconds, and without access there are none" {
+    let t = talk()
+    t.t.refresh(false, 7, t.now, mut t.out)
+    let _ = answer_threads(mut t, .Read(.Err(.Unavailable)))
+    assert t.t.all is .Some(_)
+    t.now += 4999.0
+    t.t.refresh(false, 7, t.now, mut t.out)
+    assert t.out.jobs.is_empty()
+    t.now += 1.0
+    t.t.refresh(false, 7, t.now, mut t.out)
+    let _ = answer_threads(mut t, .Read(.Err(.Denied)))
+    assert t.t.all is .None
+}
+
+test "people change or delete only what they wrote themselves" {
+    let t = talk()
+    t.all[0].replies.push(mine("doco.456"))
+    read_all(mut t, false)
+    t.t.post(.Delete(PostId { thread: "doco.123" }), t.now, mut t.out)
+    assert t.out.jobs.is_empty() && t.t.unsent == .Some(.Denied)
+    let own = PostId { thread: "doco.123", reply: .Some("doco.456") }
+    let edit = Draft { text: "New", aim: .Edit(own.clone()) }
+    let deeds: Vec<Deed> = [.Write(edit), .Delete(own.clone()), .Resolve { thread: "doco.123", is_resolved: true }]
+    for deed in deeds {
+        t.t.post(deed.clone(), t.now, mut t.out)
+        assert answer_threads(mut t, .Done(.Ok("doco.123"))) == "$deed"
+        let _ = answer_threads(mut t, .Read(.Ok(t.all.clone())))
+    }
+    t.t.post(.Resolve { thread: "gone", is_resolved: true }, t.now, mut t.out)
+    assert t.out.jobs.is_empty() && t.t.unsent == .Some(.Missing)
+}
+
+test "nothing is sent for a comment that is resolved already" {
+    let t = talk()
+    let _ = thread_news(mut t)
+    t.t.post(.Resolve { thread: "doco.123", is_resolved: false }, t.now, mut t.out)
+    assert thread_news(mut t) == "posted doco.123"
+    assert answer_threads(mut t, .Read(.Ok([]))) == "read"
+}
+
+test "what was on its way for another document doesn't count" {
+    let t = talk()
+    t.t.refresh(false, 7, t.now, mut t.out)
+    t.t = Threads.of(t.t, "other")
+    let _ = answer_threads(mut t, .Read(.Ok([])))
+    assert t.t.all is .None
+    t.t = Threads.of(t.t, "")
+    read_all(mut t, true)
+    assert t.out.jobs.is_empty()
+}
+
+test "a comment goes to its place, or to the whole document with a quote" {
+    let range = Range { tab_id: .Some("t.0"), start_index: 5, end_index: 10 }
+    let place = CommentPlace { revision: "r1", range }
+    let made = quoted("{'commentUpdateState':'ALL_SAVED','replies':[{'insertComment':{'commentThread':{'commentId':'doco.9'}}}]}")
+    let turns: Vec<host.Turn> = [host.Turn.new(.Post, "$DOCS/file:batchUpdate", 200, made), host.Turn.new(.Post, "$DRIVE/file/comments?fields=$THREAD_FIELDS", 200, quoted("{'id':'doco.8'}"))]
+    provide { std.sys.Clock.Fixed, host.Net.Told(move turns) } {
+        assert do_deed(token(), "file", .Write(Draft { text: "Question", aim: .Comment { quote: "First", place: .Some(place) } }))? == "doco.9"
+        assert do_deed(token(), "file", .Write(Draft { text: "Whole", aim: .Comment { quote: "", place: .None } }))? == "doco.8"
+        assert host.Asked.requests()[1].body == quoted("{'content':'Whole'}")
+    }
+}
