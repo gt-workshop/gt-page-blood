@@ -1,5 +1,5 @@
-// Elements name each other by their ids, and two programs may give them different ones. What counts is whether the
-// same element is named from the same place. So this looks for each element in the other version first.
+// Names that two programs may write in different ways. Elements name each other by their ids, and what counts is whether
+// the same element is named from the same place. So this looks for each element in the other version first.
 import { changes } from './changes.mjs';
 
 const ID = / id="((?:[^"\\]|\\.)*)"/;
@@ -8,6 +8,16 @@ const REFERENCE = /\((?:line (\d+)|nothing)\)/g;
 const bare = (line) =>
   line.replace(ID, '').replaceAll(REFERENCE, '(an element)');
 const tag = (line) => line.trim().split(' ')[0];
+
+/**
+ * What `b` says, with the spaces of `a`. A browser puts the name of a heading together from what is in it, and whether it
+ * puts a space beside a button there depends on who listens for clicks around that. The texts are compared by themselves.
+ */
+export function spaced(a, b) {
+  const plain = (line) => line.replaceAll(/(?<=\S)\s+/g, '');
+  const known = new Map(a.map((line) => [plain(line), line]));
+  return b.map((line) => known.get(plain(line)) ?? line);
+}
 
 /** Which line of `b` each line of `a` has become. */
 function partners(a, b) {
