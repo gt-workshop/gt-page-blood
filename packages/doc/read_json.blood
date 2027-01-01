@@ -19,56 +19,62 @@ pub enum Invalid {
 }
 
 /// Reads a node. This looks at each node by itself, and [[Pool.check]] at whether they fit together.
-pub fn Pool.from_json(mut p: Pool, v: json.Value) -> Node fails { Invalid } {
+pub fn Pool.from_json(mut p: Pool, v: json.Value) -> Node fails { Invalid } { p.read_node(v.part())? }
+/// Reads a list of nodes. What JavaScript counts as false is an empty one.
+pub fn Pool.fragment_from_json(mut p: Pool, v: json.Value) -> Fragment fails { Invalid } { p.read_nodes(v.part())? }
+/// Reads a list of marks and puts them in their order.
+pub fn Pool.marks_from_json(mut p: Pool, v: json.Value) -> Marks fails { Invalid } { p.read_marks(v.part())? }
+/// Reads a mark.
+pub fn Mark.from_json(v: json.Value) -> Mark fails { Invalid } { read_mark(v.part())? }
+
+priv fn Pool.read_node(mut p: Pool, v: json.Part) -> Node fails { Invalid } {
     if !v.is_object() { fail Invalid.Shape }
-    let marks = if field(v, "marks") is .Some(list) { p.marks_from_json(list)? } else { p.no_marks() }
+    let marks = if field(v, "marks") is .Some(list) { p.read_marks(list)? } else { p.no_marks() }
     let name = name_of(v)?
     if name == "text" {
         let text = (field(v, "text") ?? fail Invalid.Text).as_str() ?? fail Invalid.Text
         if text.is_empty() { fail Invalid.Text }
         return p.text_node(text, marks)
     }
-    let content = if field(v, "content") is .Some(list) { p.fragment_from_json(list)? } else { p.empty() }
-    let node = p.node_with(Kind.from_json(name, field(v, "attrs") ?? json.null())?, content)
+    let content = if field(v, "content") is .Some(list) { p.read_nodes(list)? } else { p.empty() }
+    let node = p.node_with(kind_of(name, field(v, "attrs"))?, content)
     p.with_marks(node, marks)
 }
-/// Reads a list of nodes. What JavaScript counts as false is an empty one.
-pub fn Pool.fragment_from_json(mut p: Pool, v: json.Value) -> Fragment fails { Invalid } {
+priv fn Pool.read_nodes(mut p: Pool, v: json.Part) -> Fragment fails { Invalid } {
     if !is_list(v)? { return p.empty() }
     let nodes: Vec<Node> = []
-    for item in v.items() { nodes.push(p.from_json(item)?) }
+    for item in v.items() { nodes.push(p.read_node(item)?) }
     p.fragment(move nodes)
 }
-/// Reads a list of marks and puts them in their order.
-pub fn Pool.marks_from_json(mut p: Pool, v: json.Value) -> Marks fails { Invalid } {
+priv fn Pool.read_marks(mut p: Pool, v: json.Part) -> Marks fails { Invalid } {
     if !is_list(v)? { return p.no_marks() }
     let marks: Vec<Mark> = []
-    for item in v.items() { marks.push(Mark.from_json(item)?) }
+    for item in v.items() { marks.push(read_mark(item)?) }
     p.mark_set(move marks)
 }
-/// Reads a mark.
-pub fn Mark.from_json(v: json.Value) -> Mark fails { Invalid } {
+priv fn read_mark(v: json.Part) -> Mark fails { Invalid } {
     if !v.is_object() { fail Invalid.Shape }
-    mark_of(name_of(v)?, field(v, "attrs") ?? json.null())?
+    mark_of(name_of(v)?, field(v, "attrs"))?
 }
-priv fn name_of(v: json.Value) -> str fails { Invalid } {
+priv fn name_of(v: json.Part) -> str fails { Invalid } {
     (field(v, "type") ?? fail Invalid.Shape).as_str() ?? fail Invalid.Shape
 }
 /// What an object has for a key that no object of JavaScript has from the start, such as `type`. Quicker than `get`.
 /// js: (#0[#1] ?? undefined)
-priv fn field(v: json.Value, key: str) -> Option<json.Value> { v.get(key) }
+priv fn field(v: json.Part, key: str) -> Option<json.Part> { v.get(key) }
 /// Whether this is a list rather than one of the values that count as none.
-priv fn is_list(v: json.Value) -> bool fails { Invalid } {
+priv fn is_list(v: json.Part) -> bool fails { Invalid } {
     if v.is_list() { return true }
     if is_false(v) { false } else { fail Invalid.Shape }
 }
 /// js: (!#0)
-priv fn is_false(v: json.Value) -> bool {
+priv fn is_false(v: json.Part) -> bool {
     v.is_null() || v.as_bool() == .Some(false) || v.as_f64() == .Some(0.0) || v.as_str() == .Some("")
 }
 
 /// What a node is, from the name of its type and its attributes. Those that have a default can be missing.
-pub fn Kind.from_json(name: str, attributes: json.Value) -> Kind fails { Invalid } {
+pub fn Kind.from_json(name: str, attributes: json.Value) -> Kind fails { Invalid } { kind_of(name, .Some(attributes.part()))? }
+priv fn kind_of(name: str, attributes: Option<json.Part>) -> Kind fails { Invalid } {
     let t = Type.named(name) ?? fail Invalid.Type(name.clone())
     let a = Given { of: name, values: attributes }
     match t {
@@ -88,8 +94,8 @@ pub fn Kind.from_json(name: str, attributes: json.Value) -> Kind fails { Invalid
             src: a.text("src", .Some(""))?
             alt: a.text("alt", .Some(""))?
             id: a.text("id", .Some(""))?
-            width: a.values.number_at("width")
-            height: a.values.number_at("height")
+            width: a.optional_number("width")
+            height: a.optional_number("height")
         }
         .GoogleObject => .GoogleObject { id: a.text("id", .Some(""))?, label: a.text("label", .Some(""))? }
         .Paragraph | .Blockquote | .HorizontalRule | .Text | .HardBreak | .BulletList | .ListItem | .Title
@@ -110,7 +116,7 @@ priv fn read_format(a: Given) -> Format fails { Invalid } {
 }
 
 /// A mark from the name of its type and its attributes.
-priv fn mark_of(name: str, attributes: json.Value) -> Mark fails { Invalid } {
+priv fn mark_of(name: str, attributes: Option<json.Part>) -> Mark fails { Invalid } {
     let t = MarkType.named(name) ?? fail Invalid.Type(name.clone())
     let a = Given { of: name, values: attributes }
     match t {
@@ -128,31 +134,34 @@ priv fn mark_of(name: str, attributes: json.Value) -> Mark fails { Invalid } {
     }
 }
 
-/// The attributes of a node or a mark of a type.
+/// The attributes of a node or a mark of a type, if it has any.
 @derive(Copy)
-priv struct Given { of: view str, values: view json.Value }
+priv struct Given { of: view str, values: Option<json.Part> }
 priv fn Given.wrong(a: Given, name: str) -> Invalid { Invalid.Attribute { of: a.of.to_owned(), name: name.clone() } }
 priv fn Given.has(a: Given, name: str) -> bool { is_given(a.values, name) }
 /// Whether an object has something for a key. In JavaScript that can be `undefined`, which is nothing.
 /// js: (#0?.[#1] !== undefined)
-priv fn is_given(v: json.Value, key: str) -> bool { v.has(key) }
+priv fn is_given(v: Option<json.Part>, key: str) -> bool { if v is .Some(values) { values.has(key) } else { false } }
+/// What is there, unless it is `null`.
+priv fn Given.get(a: Given, name: str) -> Option<json.Part> { a.values?.get(name) }
 priv fn Given.text(a: Given, name: str, move default: Option<str>) -> str fails { Invalid } {
     if a.has(name) {
-        (a.values.get(name) ?? fail a.wrong(name)).as_str() ?? fail a.wrong(name)
+        (a.get(name) ?? fail a.wrong(name)).as_str() ?? fail a.wrong(name)
     } else {
         default ?? fail a.wrong(name)
     }
 }
 priv fn Given.optional_text(a: Given, name: str) -> Option<str> fails { Invalid } {
-    let .Some(v) = a.values.get(name) else { return .None }
+    let .Some(v) = a.get(name) else { return .None }
     .Some(v.as_str() ?? fail a.wrong(name))
 }
+priv fn Given.optional_number(a: Given, name: str) -> Option<f64> { a.get(name)?.as_f64() }
 priv fn Given.flag(a: Given, name: str) -> bool fails { Invalid } {
-    a.has(name) && ((a.values.get(name) ?? fail a.wrong(name)).as_bool() ?? fail a.wrong(name))
+    a.has(name) && ((a.get(name) ?? fail a.wrong(name)).as_bool() ?? fail a.wrong(name))
 }
 priv fn Given.number(a: Given, name: str, default: Option<f64>, fits: |f64| -> bool) -> f64 fails { Invalid } {
     let x = if a.has(name) {
-        (a.values.get(name) ?? fail a.wrong(name)).as_f64() ?? fail a.wrong(name)
+        (a.get(name) ?? fail a.wrong(name)).as_f64() ?? fail a.wrong(name)
     } else {
         default ?? fail a.wrong(name)
     }

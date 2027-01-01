@@ -112,11 +112,18 @@ export function draft() {
   };
 }
 
+/** The lists in a document that blocks can be added to, at any depth. */
+const lists = (node) => [
+  ...(['doc', 'blockquote', 'list_item', 'mdx_component'].includes(node.type)
+    ? [node.content]
+    : []),
+  ...(node.content ?? []).flatMap(lists),
+];
 /** The same document after some work on it. */
 export function edited(doc) {
   const next = structuredClone(doc);
-  const blocks = next.content.content;
   for (const change of some(0, 3, () => random(4))) {
+    const blocks = pick(lists(next.content));
     const at = random(blocks.length);
     if (change === 0) blocks.splice(at, 0, block());
     if (change === 1 && blocks.length > 1) blocks.splice(at, 1);
