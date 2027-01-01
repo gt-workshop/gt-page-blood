@@ -1,0 +1,187 @@
+/// A line while its pieces are put in their places. This follows Blink's `logical_line_builder.cc`.
+namespace lines
+
+/// What is in the line. All numbers are 64ths of a pixel of the screen.
+struct Row {
+    /// In the order in which everything is written.
+    seats: Vec<Seat> = []
+    /// The boxes of spans, in the order in which they open.
+    stretches: Vec<Stretch> = []
+    /// The numbers of the seats in the order in which they are seen. Empty if that is the same.
+    order: Vec<u64> = []
+    /// The stretches as they are seen, from left to right.
+    blocks: Vec<Block> = []
+}
+
+/// Something that has a place in the line: a piece, or the box of a span that nothing is in.
+@derive(Copy)
+struct Seat {
+    kind: PieceKind = .Text
+    is_piece: bool = true
+    level: u8 = 0
+    span: u32 = 0
+    box: u32 = 0
+    part: u32 = 0
+    from: u64 = 0
+    to: u64 = 0
+    size: i64 = 0
+    /// How far below the baseline it stands.
+    drop: i64 = 0
+}
+
+/// The part of a span's box that is in the line: around the seats from `from` to `to`.
+@derive(Copy)
+struct Stretch {
+    span: u32
+    from: u64
+    to: u64
+    drop: i64 = 0
+    /// Whether the span starts and ends here.
+    is_first: bool
+    is_last: bool = false
+}
+
+/// Seats of a stretch that are seen side by side, from the place `first` in the line to `last`.
+@derive(Copy)
+struct Block { stretch: u64, first: u64, last: u64, has_left: bool, has_right: bool }
+
+/// A place in a row: how many seats and stretches there are before it.
+@derive(Copy, Eq)
+struct Mark { seats: u32, stretches: u32 }
+fn Row.mark(r: Row) -> Mark { Mark { seats: r.seats.len().to_u32(), stretches: r.stretches.len().to_u32() } }
+
+fn Row.clear(mut r: Row) {
+    r.seats.clear()
+    r.stretches.clear()
+    r.order.clear()
+    r.blocks.clear()
+}
+
+/// Starts the box of a span, if it has one.
+fn Row.open(mut r: Row, c: Content, span: u32, is_first: bool) {
+    if c.own_boxes[span.to_u64()] { r.stretches.push(Stretch { span, from: r.seats.len(), to: r.seats.len(), is_first }) }
+}
+/// Ends it. If nothing is in it, it takes a seat of its own.
+fn Row.close(mut r: Row, c: Content, span: u32, is_last: bool) {
+    if !c.own_boxes[span.to_u64()] { return }
+    let n = r.stretches.len() - 1
+    while r.stretches[n].span != span { n -= 1 }
+    if r.stretches[n].from == r.seats.len() { r.seats.push(Seat { is_piece: false }) }
+    r.stretches[n] = Stretch { to: r.seats.len(), is_last, ..r.stretches[n] }
+}
+
+/// Takes everything that is in a line, in the order in which it is written.
+fn Row.fill(mut r: Row, c: Content, b: Breaker, mut h: Heights) {
+    let blank = if c.is_mixed { b.blank(c) } else { Blank { first: b.taken.len(), from: c.text.len() } }
+    for n in 0..b.taken.len() {
+        let t = b.taken[n]
+        let item = c.items[t.item]
+        match item.kind {
+            .Open => h.open(c, item.span, true, mut r)
+            .Close => h.close(c, true, mut r)
+            .Box => {
+                let box = c.boxes[item.box.to_u64()]
+                let first = r.mark()
+                r.add(c, t, PieceKind.Box, item.level)
+                h.add(c, box.align, box_reach(box, c.rules.scale), first, mut r)
+            }
+            .Text => if n + 1 == blank.first { r.add_last(c, b, n, blank.from) } else { r.add_text(c, b, n, if n < blank.first { item.level } else { c.rules.level() }) }
+            .Tabs => if t.to > t.from { r.add(c, t, PieceKind.Tab, if n < blank.first { item.level } else { c.rules.level() }) }
+            .Break => r.add(c, t, PieceKind.Break, if n < blank.first { item.level } else { c.rules.level() })
+            .Gap | .Nothing => {}
+        }
+    }
+}
+priv fn Row.add(mut r: Row, c: Content, t: Taken, kind: PieceKind, level: u8) {
+    let item = c.items[t.item]
+    r.seats.push(Seat {
+        kind, level, span: item.span, box: item.box, part: item.part, size: t.size
+        from: c.written(t.from, false), to: c.written(t.to, true)
+    })
+}
+/// Adds the text with the number `n` in the line, and its hyphen if it ends with one.
+priv fn Row.add_text(mut r: Row, c: Content, b: Breaker, n: u64, level: u8) {
+    let t = b.taken[n]
+    if t.to == t.from { return }
+    if b.hyphen != n.to_i64() {
+        r.add(c, t, PieceKind.Text, level)
+        return
+    }
+    r.add(c, Taken { size: t.size - b.hyphen_size, ..t }, PieceKind.Text, level)
+    r.add(c, Taken { from: t.to, size: b.hyphen_size, ..t }, PieceKind.Hyphen, level)
+}
+/// Adds the last text that isn't only spaces. Those that it ends with, from `blank` on, are written as the paragraph is.
+priv fn Row.add_last(mut r: Row, c: Content, b: Breaker, n: u64, blank: u64) {
+    let t = b.taken[n]
+    let level = c.items[t.item].level
+    if blank >= t.to || level == c.rules.level() {
+        r.add_text(c, b, n, level)
+        return
+    }
+    let size = up(b.width_in(c, Taken { to: blank, ..t }))
+    r.add(c, Taken { to: blank, size, ..t }, PieceKind.Text, level)
+    r.add(c, Taken { from: blank, size: t.size - size, ..t }, PieceKind.Text, c.rules.level())
+}
+
+/// Gives every piece its place, from `x` on, and adds the boxes of the spans around them.
+fn Layout.seat(mut l: Layout, row: Row, x: i64, line: Line) {
+    let scale = l.content.rules.scale
+    let now = x
+    let next: u64 = 0
+    // The blocks that are open, and the numbers of their frames.
+    let open: Vec<(u64, u64)> = []
+    for i in 0..row.seats.len() {
+        while next < row.blocks.len() && row.blocks[next].first == i {
+            open.push((next, l.frames.len()))
+            now = l.start_frame(row, next, now, line)
+            next += 1
+        }
+        let s = row.seats[if row.order.is_empty() { i } else { row.order[i] }]
+        if s.is_piece { l.pieces.push(s.at(now, scale)) }
+        now += s.size
+        while open.len() > 0 {
+            let (block, frame) = open[open.len() - 1]
+            if row.blocks[block].last != i { break }
+            now = l.end_frame(row, block, frame, now)
+            open.truncate(open.len() - 1)
+        }
+    }
+}
+priv fn Seat.at(s: Seat, x: i64, scale: f64) -> Piece {
+    Piece {
+        kind: s.kind, level: s.level, span: s.span, box: s.box, part: s.part, from: s.from, to: s.to
+        left: px(x, scale), width: px(s.size, scale), drop: px(s.drop, scale)
+    }
+}
+
+/// Starts to draw a box around what is next. Gives where that is.
+priv fn Layout.start_frame(mut l: Layout, row: Row, n: u64, x: i64, line: Line) -> i64 {
+    let c = l.content
+    let scale = c.rules.scale
+    let b = row.blocks[n]
+    let t = row.stretches[b.stretch]
+    let s = c.spans[t.span.to_u64()]
+    let (margin, size) = if b.has_left { c.side(t.span, true) } else { (0i64, 0i64) }
+    let r = l.letters_at(line, t.span, px(t.drop, scale))
+    l.frames.push(Frame {
+        line: l.lines.len().to_u32(), span: t.span, has_left: b.has_left, has_right: b.has_right
+        rect: Rect { left: px(x + margin, scale), top: r.top - s.over, width: 0.0, height: r.height + s.over + s.under }
+    })
+    x + size
+}
+/// Ends the box that was drawn last. Gives where the next thing is.
+priv fn Layout.end_frame(mut l: Layout, row: Row, n: u64, frame: u64, x: i64) -> i64 {
+    let c = l.content
+    let b = row.blocks[n]
+    let (margin, size) = if b.has_right { c.side(row.stretches[b.stretch].span, false) } else { (0i64, 0i64) }
+    let f = l.frames[frame]
+    l.frames[frame] = Frame { rect: Rect { width: px(x + size - margin, c.rules.scale) - f.rect.left, ..f.rect }, ..f }
+    x + size
+}
+/// What a span adds at its left or its right side: its margin, and that with its border and its padding.
+priv fn Content.side(c: Content, span: u32, is_left: bool) -> (i64, i64) {
+    let s = c.spans[span.to_u64()]
+    let is_start = is_left != c.rules.is_right_to_left
+    let margin = units(if is_start { s.margin_start } else { s.margin_end }, c.rules.scale)
+    (margin, units(if is_start { c.start_of(span) } else { c.end_of(span) }, c.rules.scale))
+}

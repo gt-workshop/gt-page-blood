@@ -356,6 +356,7 @@ function partsOf(r, kinds, text, look, depth = 0) {
         end: side(),
         over: side(),
         under: side(),
+        marked: r.chance(0.2),
       };
       parts.push({ open }, ...partsOf(r, kinds, some, own, depth + 1), {
         close: true,
@@ -402,9 +403,21 @@ export function paragraphOf(r, kinds = ALL) {
     );
     if (a < b) questions.push({ range: [a, b] });
   }
-  const spans = parts.filter((part) => part.open).length;
-  for (let n = 0; n < Math.min(spans, 3); n++)
-    questions.push({ span: r.below(spans) });
+  // Chrome has a box only for elements that take room or have a background.
+  const spans = parts.filter((part) => part.open).map((part) => part.open);
+  const boxes = spans.flatMap((s, i) =>
+    s.marked ||
+    s.marginStart ||
+    s.marginEnd ||
+    s.start ||
+    s.end ||
+    s.over ||
+    s.under
+      ? [i]
+      : []
+  );
+  for (let n = 0; n < Math.min(boxes.length, 3); n++)
+    questions.push({ span: r.of(boxes) });
   return {
     width: Math.round(width * 100) / 100,
     rules: {

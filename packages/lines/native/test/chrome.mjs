@@ -134,8 +134,18 @@ function measure(paragraphs) {
         const o = part.open;
         dress(span, o.look);
         align(span, o.align);
-        span.style.margin = `0 ${o.marginEnd}px 0 ${o.marginStart}px`;
-        span.style.padding = `${o.over}px ${o.end}px ${o.under}px ${o.start}px`;
+        // An element with a margin or a padding has a box of its own, even if they are 0.
+        const room = {
+          marginInlineStart: o.marginStart,
+          marginInlineEnd: o.marginEnd,
+          paddingInlineStart: o.start,
+          paddingInlineEnd: o.end,
+          paddingTop: o.over,
+          paddingBottom: o.under,
+        };
+        for (const [name, value] of Object.entries(room))
+          if (value) span.style[name] = `${value}px`;
+        if (o.marked) span.style.background = '#eee';
         parent.append(span);
         open.push(span);
         spans.push(span);
