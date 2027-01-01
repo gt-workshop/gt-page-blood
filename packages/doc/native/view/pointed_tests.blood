@@ -1,0 +1,114 @@
+/// Somebody points at a document in a window that nobody sees, and clicks there.
+namespace doc.native
+
+priv const LETTERS: str = "
+    body { margin: 0; font-size: 16px; line-height: 20px }
+    p { margin: 0 }
+    .page { height: 100px; overflow: auto }
+"
+
+/// A document with marks on some of its words, and what somebody has clicked on.
+priv struct Marked { pool: doc.Pool, view: View, clicks: Vec<str> = [] }
+priv fn marked(text: str, words: [(u64, u64)]) -> Marked {
+    let w = writer(text, "1")
+    let marks: Vec<doc.decorations.Decoration> = []
+    for (from, to) in words { marks.push(.{ from, to, look: .Issue { name: "$from", color: .None }, number: from.to_u32() }) }
+    let sets: Vec<doc.decorations.DecorationSet> = [doc.decorations.DecorationSet.new(w.pool, w.state.doc, move marks)]
+    Marked { view: View.new("document", w.pool, w.shown(), move sets, []), pool: move w.pool }
+}
+priv fn draw_marked(_m: Marked, mut v: view.View<str>) {
+    v.div("page") { mut v =>
+        v.div("") { mut v =>
+            v.name("document")
+            v.foreign()
+        }
+    }
+    v.div("") { mut v => v.text("below it") }
+}
+priv fn ignore(mut _m: Marked, move _msg: str, mut _out: view.Commands<str, str>) {}
+priv fn answer_marked(move ask: view.native.Ask<str>, mut m: Marked, mut screen: view.native.Screen) -> view.native.Answer<str> needs { lines.Measure, std.sys.Fs } {
+    match move ask {
+        .Height { place, width } => return .Height(m.view.fit(m.pool, mut screen, place, width))
+        .Paint(place) => m.view.paint(m.pool, mut screen, place)
+        .Hear { input: .Down(at), .. } => m.view.note_press(Pointer { x: at.x, y: at.y })
+        .Hear { input: .Up(at), .. } => if m.view.clicked(screen, Pointer { x: at.x, y: at.y }) is .Some(path) { m.clicks.push(m.view.named(path)) }
+        .Work(job) => return .Back(move job)
+        .Awake | .Changed | .Drawing | .Find { .. } | .Hear { .. } => ()
+    }
+    .Done
+}
+/// The element that somebody has clicked on, with the mark around it.
+priv fn View.named(v: View, path: Vec<doc.native.paper.Element>) -> str {
+    if path.is_empty() { return "the document" }
+    let mark = v.closest(path) { tree, node => tree.attr(node, .DataIssue) is .Some(_) }
+    if mark is .Some(e) { "mark ${v.attr(e, .DataIssue) ?? ""} at ${v.start_of(e)}" } else { "block ${path[path.len() - 1].pos}" }
+}
+
+priv struct Mouse { program: view.native.Program<Marked, str, str> }
+priv fn with_mouse(
+    move page: Marked, scene: |mut Mouse| -> ()
+) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, std.test.Asserts, ui.WindowHost } fails { styles.Refused } {
+    let sheet = styles.read([styles.File { name: "a.css", text: LETTERS }])?
+    let opened = paint.native.open(paint.native.Opening { title: "Trial", width: 400.0, height: 300.0, fonts: [], folder: "", is_hidden: true })
+    let .Some(window) = move opened else { return std.test.skip("There are no windows here") }
+    let app = view.native.App<Marked, str, str> { draw: draw_marked, on: ignore }
+    let m = Mouse { program: view.native.Program.new(app, move page, move window, move sheet, ["Even"]) }
+    m.step()
+    scene(mut m)
+}
+priv fn Mouse.step(mut m: Mouse) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    let _ = m.program.step(0.0) { move ask, mut desk, mut screen => answer_marked(move ask, mut desk.state, mut screen) }
+}
+priv fn Mouse.tell(mut m: Mouse, kind: u32, x: f64, y: f64) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    let _ = m.program.screen.window.ui.post_event(kind, 0, (x * 16.0).to_i32(), (y * 16.0).to_i32())
+    m.step()
+}
+/// Presses in the middle of a letter of the document, lets go on another one, and says what came of it.
+priv fn Mouse.click(mut m: Mouse, press: u64, release: u64) -> str needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    for (kind, pos) in [(ui.engine.EV_DOWN, press), (ui.engine.EV_UP, release)] {
+        let at = m.program.desk.state.view.rects(pos, pos + 1)[0]
+        m.tell(kind, at.x + at.w / 2.0, at.y + at.h / 2.0)
+    }
+    m.clicks()
+}
+priv fn Mouse.clicks(mut m: Mouse) -> str { std.text.join(std.mem.take(mut m.program.desk.state.clicks), ", ") }
+
+test "a click is on the mark around both places, or on the block around them" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        with_mouse(marked("one two three|four", [(5, 8), (16, 18)])) { mut m =>
+            assert m.click(5, 5) == "mark 5 at 5"
+            assert m.click(5, 7) == "mark 5 at 5"
+            assert m.click(2, 2) == "block 0"
+            assert m.click(5, 2) == "block 0"
+            assert m.click(17, 17) == "mark 16 at 16"
+            assert m.click(5, 17) == "the document"
+        }?
+    }
+}
+test "a button that goes down or up beside the document clicks on nothing there" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        with_mouse(marked("one two three", [(1, 14)])) { mut m =>
+            m.tell(ui.engine.EV_DOWN, 20.0, 10.0)
+            m.tell(ui.engine.EV_UP, 20.0, 110.0)
+            assert m.clicks() == ""
+            m.tell(ui.engine.EV_DOWN, 20.0, 110.0)
+            m.tell(ui.engine.EV_UP, 20.0, 10.0)
+            assert m.clicks() == ""
+        }?
+    }
+}
+test "what was pressed is still that when somebody scrolls before they let go" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        with_mouse(marked("a|b|c|d|e|f|g|h|i|j", [(1, 2), (7, 8)])) { mut m =>
+            m.tell(ui.engine.EV_DOWN, 2.0, 50.0)
+            let _ = m.program.screen.window.ui.post_event(ui.engine.EV_SCROLL, 0, 0, -40 * 16)
+            m.step()
+            assert m.program.desk.state.view.y == -40.0
+            m.tell(ui.engine.EV_UP, 2.0, 50.0)
+            assert m.clicks() == "the document"
+            m.tell(ui.engine.EV_DOWN, 2.0, 30.0)
+            m.tell(ui.engine.EV_UP, 2.0, 30.0)
+            assert m.clicks() == "block 9"
+        }?
+    }
+}

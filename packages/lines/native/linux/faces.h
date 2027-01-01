@@ -2,8 +2,7 @@
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include <hb.h>
-#include <stdbool.h>
-#include <stdint.h>
+#include "../shared/text.h"
 
 // One font of a file in one weight, which all sizes share.
 typedef struct Font {
@@ -20,7 +19,7 @@ typedef struct Font {
 } Font;
 
 // A font in one size.
-typedef struct Face {
+struct Face {
   Font *font;
   // All measures of the font in 65,536ths of a pixel, and the same with the widths that Chrome has for letters.
   hb_font_t *measures, *shapes;
@@ -35,11 +34,11 @@ typedef struct Face {
   bool is_thickened, is_leaned;
   // Whether no letter changes another one.
   bool is_plain;
-  // Whether the wide space of Chinese text, which the font doesn't have, is made from the narrow one: see widths.c.
-  bool makes_wide_space;
+  // See `makes_wide_space` in shared/text.h.
+  bool has_wide_space;
   // The fonts that were found for characters that this one doesn't have.
-  struct Face *others, *next;
-} Face;
+  Face *others, *next;
+};
 
 // The font in a file, or NULL. Files and fonts are only opened once, and stay until the program ends.
 Font *font_at(const char *path, int index);
@@ -47,6 +46,3 @@ Font *font_at(const char *path, int index);
 Font *font_in(Font *font, uint32_t weight);
 // A new one in the size and the style of another.
 Face *face_of(Font *font, const Face *like);
-// The glyph of a character, or 0, and how wide a glyph is in 65,536ths of a pixel.
-hb_codepoint_t glyph_of(const Face *face, uint32_t c);
-int32_t width_of(const Face *face, hb_codepoint_t glyph);

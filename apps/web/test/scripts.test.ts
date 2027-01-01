@@ -75,6 +75,6 @@ test('what loads later is one file, without anything that is there already', asy
   assert.deepEqual(apart.names, ['both.js', 'other.js', 'page.js', 'rest.js']);
   const { page, names } = await made(modules, { rest: 'rest.ts' });
   assert.deepEqual(names, ['other.js', 'page.js', 'rest.js']);
-  assert.match(page, /first/);
+  assert.match(page, /^\/\/# allFunctionsCalledOnLoad\n.*first/s);
   assert.doesNotMatch(page, /both/);
 });

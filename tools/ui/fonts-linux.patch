@@ -1,0 +1,547 @@
+diff --git a/ui/linux/gt_page_font.h b/ui/linux/gt_page_font.h
+new file mode 100644
+index 0000000..dd91c29
+--- /dev/null
++++ b/ui/linux/gt_page_font.h
+@@ -0,0 +1,202 @@
++// GT Page: fonts as their names ask for them, and text as Chrome on Linux sets it. text_linux.c draws with this.
++//
++// Behind the path of a font stands how it is used, as in "/fonts/Text.ttf#wght=550,track=-0.03". `wght` is a weight of a font
++// that has several, `track` the space between letters in ems, and `index` the number of the font in its file. `bold` and
++// `slant` make letters so that aren't.
++#ifndef GT_PAGE_FONT_LINUX_H
++#define GT_PAGE_FONT_LINUX_H
++
++#include <hb-ft.h>
++#include <hb-ot.h>
++#include <hb.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++#include <ft2build.h>
++#include FT_FREETYPE_H
++#include FT_MULTIPLE_MASTERS_H
++#include FT_OUTLINE_H
++#include "../ui_ime.h"
++
++typedef struct {
++    int          index;
++    uint32_t     weight; // 0 as the file has it
++    float        track;
++    bool         is_thickened, is_leaned;
++    hb_feature_t features[16];
++    unsigned     feature_count;
++} FontUse;
++
++// A number such as "-0.03". `strtof` would wait for a comma in some languages.
++static float gt_number(const char *at) {
++    float sign = *at == '-' ? -1.0f : 1.0f, value = 0.0f, place = 1.0f;
++    if (*at == '-') at++;
++    for (; *at >= '0' && *at <= '9'; at++) value = value * 10.0f + (float)(*at - '0');
++    if (*at == '.') for (at++; *at >= '0' && *at <= '9'; at++) value += (float)(*at - '0') * (place /= 10.0f);
++    return sign * value;
++}
++
++static FontUse gt_font_use(const char *words) {
++    FontUse use = { 0 };
++    for (const char *at = words; at; at = strchr(at, ',') ? strchr(at, ',') + 1 : NULL) {
++        if (!strncmp(at, "index=", 6)) use.index = (int)gt_number(at + 6);
++        if (!strncmp(at, "wght=", 5)) use.weight = (uint32_t)gt_number(at + 5);
++        if (!strncmp(at, "track=", 6)) use.track = gt_number(at + 6);
++        if (!strncmp(at, "bold", 4)) use.is_thickened = true;
++        if (!strncmp(at, "slant", 5)) use.is_leaned = true;
++    }
++    return use;
++}
++
++// Features such as "tnum,-liga", instead of those that it had.
++static void gt_use_features(FontUse *use, const char *names, size_t size) {
++    use->feature_count = 0;
++    for (size_t from = 0, to; from < size; from = to + 1) {
++        for (to = from; to < size && names[to] != ',';) to++;
++        if (use->feature_count < sizeof(use->features) / sizeof(use->features[0]) &&
++            hb_feature_from_string(names + from, (int)(to - from), &use->features[use->feature_count])) use->feature_count++;
++    }
++}
++
++// What HarfBuzz reads in a font file. All weights and sizes of it share that.
++typedef struct FontTables {
++    char              *path;
++    int                index;
++    hb_face_t         *face;
++    struct FontTables *next;
++} FontTables;
++
++static hb_face_t *gt_tables(FT_Library library, FontTables **all, const char *path, int index) {
++    // The number of a style with a name is in the upper half.
++    index &= 0xffff;
++    for (FontTables *t = *all; t; t = t->next) if (t->index == index && !strcmp(t->path, path)) return t->face;
++    FT_Face letters;
++    if (FT_New_Face(library, path, index, &letters)) return NULL;
++    FontTables *t = calloc(1, sizeof(FontTables));
++    if (!t || !(t->path = strdup(path))) return FT_Done_Face(letters), free(t), NULL;
++    t->index = index;
++    t->face = hb_ft_face_create_referenced(letters);
++    FT_Done_Face(letters);
++    t->next = *all;
++    return (*all = t)->face;
++}
++static void gt_drop_tables(FontTables *all) {
++    for (FontTables *t = all, *next; t; t = next) {
++        next = t->next;
++        hb_face_destroy(t->face);
++        free(t->path);
++        free(t);
++    }
++}
++
++// A font in one size.
++typedef struct {
++    hb_font_t *font;  // in 65,536ths of a pixel
++    hb_font_t *units; // tells how wide letters are, in units of the font
++    FT_Fixed   scale; // from those to 64ths of a pixel
++} FontSteps;
++
++// As wide as letters are in Chrome, which rounds to whole units first. Hinting never changes that.
++static hb_position_t gt_step(hb_font_t *font, void *steps, hb_codepoint_t glyph, void *none) {
++    (void)font; (void)none;
++    return (hb_position_t)FT_MulDiv(hb_font_get_glyph_h_advance(((FontSteps *)steps)->units, glyph), ((FontSteps *)steps)->scale, 64);
++}
++static float gt_width(const FontSteps *steps, hb_codepoint_t glyph) { return (float)hb_font_get_glyph_h_advance(steps->font, glyph) / 65536.0f; }
++
++static void gt_set_weight(FT_Face letters, FontSteps *steps, uint32_t weight) {
++    hb_variation_t wanted = { HB_TAG('w', 'g', 'h', 't'), (float)weight };
++    hb_font_set_variations(steps->font, &wanted, 1);
++    hb_font_set_variations(steps->units, &wanted, 1);
++    hb_ot_var_axis_info_t axes[16];
++    FT_Fixed places[16];
++    unsigned count = 16;
++    hb_ot_var_get_axis_infos(hb_font_get_face(steps->font), 0, &count, axes);
++    for (unsigned i = 0; i < count; i++) places[i] = (FT_Fixed)((axes[i].tag == wanted.tag ? wanted.value : axes[i].default_value) * 65536.0f);
++    if (count) FT_Set_Var_Design_Coordinates(letters, count, places);
++}
++
++// `style` is the number of the font, as fontconfig counts them, and `size` is in 64ths of a pixel. `steps` has to stay where it
++// is as long as it is used.
++static void gt_open_steps(FontSteps *steps, FT_Face letters, hb_face_t *tables, int style, const FontUse *use, uint32_t size) {
++    static hb_font_funcs_t *ways;
++    if (!ways) {
++        ways = hb_font_funcs_create();
++        hb_font_funcs_set_glyph_h_advance_func(ways, gt_step, NULL, NULL);
++        hb_font_funcs_make_immutable(ways);
++    }
++    steps->units = hb_font_create(tables);
++    hb_font_t *whole = hb_font_create(tables);
++    hb_font_set_scale(whole, (int)size * 1024, (int)size * 1024);
++    steps->scale = FT_DivFix((FT_Long)size, (FT_Long)hb_face_get_upem(tables));
++    steps->font = whole;
++    if (use->weight) {
++        gt_set_weight(letters, steps, use->weight);
++    } else if (style >> 16) {
++        hb_font_set_var_named_instance(whole, (unsigned)(style >> 16) - 1u);
++        hb_font_set_var_named_instance(steps->units, (unsigned)(style >> 16) - 1u);
++    }
++    steps->font = hb_font_create_sub_font(whole);
++    hb_font_set_funcs(steps->font, ways, steps, NULL);
++    hb_font_destroy(whole);
++}
++static void gt_close_steps(FontSteps *steps) {
++    hb_font_destroy(steps->font);
++    hb_font_destroy(steps->units);
++    *steps = (FontSteps){ 0 };
++}
++
++static void gt_shape_part(const FontSteps *steps, const FontUse *use, hb_buffer_t *into, const char *text, int size, int from, int to, hb_script_t script) {
++    hb_buffer_clear_contents(into);
++    hb_buffer_set_cluster_level(into, HB_BUFFER_CLUSTER_LEVEL_MONOTONE_CHARACTERS);
++    hb_buffer_add_utf8(into, text, size, (unsigned)from, to - from);
++    hb_buffer_set_script(into, script);
++    hb_buffer_set_direction(into, hb_script_get_horizontal_direction(script) == HB_DIRECTION_RTL ? HB_DIRECTION_RTL : HB_DIRECTION_LTR);
++    hb_buffer_set_language(into, hb_language_from_string("en", -1));
++    hb_shape(steps->font, into, use->features, use->feature_count);
++}
++
++// Finds the glyphs of a text, each script on its own, as Chrome does. `all` has them from left to right, and `part` is only
++// needed in between. The program never asks for text of both directions at once.
++static void gt_shape(const FontSteps *steps, const FontUse *use, hb_buffer_t *all, hb_buffer_t *part, const uint8_t *text, uint32_t size) {
++    hb_unicode_funcs_t *known = hb_unicode_funcs_get_default();
++    // Where a part begins, and its script once a letter has said which one it is.
++    uint32_t from = 0;
++    hb_script_t script = HB_SCRIPT_COMMON;
++    hb_buffer_clear_contents(all);
++    for (uint32_t i = 0; i < size; i += text[i] < 0x80 ? 1 : text[i] < 0xe0 ? 2 : text[i] < 0xf0 ? 3 : 4) {
++        hb_script_t here = hb_unicode_script(known, ui_utf8_scalar_at(text, size, i));
++        if (here == script || here == HB_SCRIPT_COMMON || here == HB_SCRIPT_INHERITED || here == HB_SCRIPT_UNKNOWN) continue;
++        if (script != HB_SCRIPT_COMMON) {
++            if (hb_script_get_horizontal_direction(script) == HB_DIRECTION_RTL) break;
++            gt_shape_part(steps, use, part, (const char *)text, (int)size, (int)from, (int)i, script);
++            hb_buffer_append(all, part, 0, hb_buffer_get_length(part));
++            from = i;
++        }
++        script = here;
++    }
++    gt_shape_part(steps, use, from ? part : all, (const char *)text, (int)size, (int)from, (int)size, script);
++    if (from) hb_buffer_append(all, part, 0, hb_buffer_get_length(part));
++}
++
++// Draws one letter into the bitmap of `letters`, `quarter` of a pixel to the right. Chrome moves strokes to whole pixels
++// only on a screen that has one for each of CSS.
++static FT_Error gt_draw(FT_Face letters, const FontUse *use, float size, bool is_coarse, FT_UInt glyph, uint32_t quarter) {
++    FT_Vector place = { (FT_Pos)(quarter * 16u), 0 };
++    FT_Matrix leaning = { 0x10000, 0x4000, 0, 0x10000 };
++    FT_Int32 how = is_coarse && !use->is_leaned ? FT_LOAD_TARGET_LIGHT : FT_LOAD_NO_HINTING;
++    FT_Set_Transform(letters, use->is_leaned ? &leaning : NULL, &place);
++    FT_Error error = FT_Load_Glyph(letters, glyph, FT_LOAD_NO_BITMAP | how);
++    FT_Set_Transform(letters, NULL, NULL);
++    if (error) return error;
++    if (use->is_thickened && letters->glyph->format == FT_GLYPH_FORMAT_OUTLINE) {
++        // A line around it, as thick as a 24th of a small letter's size and a 32nd of a large one's.
++        float share = size <= 9.0f ? 1.0f / 24.0f : size >= 36.0f ? 1.0f / 32.0f : 1.0f / 24.0f - (size - 9.0f) / 27.0f * (1.0f / 24.0f - 1.0f / 32.0f);
++        FT_Pos more = (FT_Pos)(size * share * 64.0f);
++        FT_Outline_Embolden(&letters->glyph->outline, more);
++        FT_Outline_Translate(&letters->glyph->outline, -more / 2, -more / 2);
++    }
++    return FT_Render_Glyph(letters->glyph, FT_RENDER_MODE_NORMAL);
++}
++
++#endif
+diff --git a/ui/linux/shell_linux.c b/ui/linux/shell_linux.c
+index c6a5df5..aa91e8c 100644
+--- a/ui/linux/shell_linux.c
++++ b/ui/linux/shell_linux.c
+@@ -488,6 +488,7 @@ UI_LINUX_INTERNAL void resize_gpu_for_shell(LinuxShell *s) {
+     uint32_t gw = s->w_pt;
+     uint32_t gh = s->h_pt;
+     if (s->kind == UI_SURFACE_WAYLAND) wayland_gpu_dims(s, es, &gw, &gh, &es);
++    ui_gpu_set_screen(s->gpu, s->scale); // GT Page
+     ui_gpu_resize(s->gpu, gw, gh, es);
+ }
+ 
+@@ -2727,7 +2728,8 @@ uint64_t blood_ui_ime_commit(uint64_t host, uint8_t *out, uint64_t out_cap) {
+ #endif
+ }
+ uint64_t blood_ui_font_features(uint64_t host, uint64_t face, const uint8_t *features, uint64_t features_len) {
+-    (void)host; (void)face; (void)features; (void)features_len; return 0uLL;
++    BORROW_SHELL(s, host); // GT Page
++    return s && s->gpu && face <= 255u && ui_gpu_face_features(s->gpu, (uint32_t)face, features, features_len) ? 1uLL : 0uLL;
+ }
+ uint64_t blood_ui_show_alert(
+     uint64_t host,
+diff --git a/ui/linux/text_linux.c b/ui/linux/text_linux.c
+index 5d30c10..01c5dce 100644
+--- a/ui/linux/text_linux.c
++++ b/ui/linux/text_linux.c
+@@ -24,6 +24,7 @@ UI_LINUX_DEP_LIB("freetype");
+ #include <hb.h>
+ #include <hb-ft.h>
+ #include "hb_linux.h"
++#include "gt_page_font.h" // GT Page
+ 
+ #define FONT_CACHE   96u
+ // The glyph map is open-addressed; GLYPH_BITS sizes it, a power of two.
+@@ -51,13 +52,17 @@ typedef struct {
+     char path[PATH_CAP];
+     int  index;
+     bool set;
++    FontUse use; // GT Page
+ } FaceFile;
+ 
+-// One face at one pixel size. key is (slot << 16) | (pixel size in quarter pixels).
++// One face at one pixel size. key is (slot << 16) | (pixel size in 64ths of a pixel), of which GT Page needs more.
+ typedef struct {
+     uint32_t   key;
+     FT_Face    ft;
+     hb_font_t *hb;
++    FontSteps  steps; // GT Page
++    const FontUse *use;
++    float      px;
+     float      ascent_px;
+     float      descent_px;
+     float      line_px;
+@@ -107,6 +112,9 @@ static inline const uint8_t *shape_entry_bytes(const ShapeEntry *e) {
+ struct UiText {
+     FT_Library   ft;
+     float        scale;
++    float        screen; // GT Page: the same without the zoom
++    FontTables  *tables;
++    hb_buffer_t *part;
+     FaceFile     faces[UI_FACE_SLOTS];
+     FaceFile     fallback;
+     SizedFont    fonts[FONT_CACHE];
+@@ -158,7 +166,7 @@ static void forget_shapes(UiText *t) {
+ }
+ 
+ static void drop_font(SizedFont *f) {
+-    if (f->hb) hb_font_destroy(f->hb);
++    if (f->hb) gt_close_steps(&f->steps); // GT Page
+     if (f->ft) FT_Done_Face(f->ft);
+     memset(f, 0, sizeof(*f));
+ }
+@@ -168,11 +176,13 @@ UiText *ui_text_create(float scale) {
+     if (!t) return NULL;
+     t->atlas = calloc((size_t)UI_ATLAS_DIM * UI_ATLAS_DIM, 1);
+     t->buf = hb_buffer_create();
++    t->part = hb_buffer_create(); // GT Page
+     if (!t->atlas || !hb_buffer_allocation_successful(t->buf) || FT_Init_FreeType(&t->ft) != 0 || !FcInit()) {
+         ui_text_destroy(t);
+         return NULL;
+     }
+     t->scale = (isfinite(scale) && scale >= 0.25f) ? scale : 1.0f;
++    t->screen = t->scale; // GT Page
+     for (uint32_t w = 0; w < 4; w++) fc_find_family("sans-serif", fc_weight(w), false, &t->faces[w]);
+     fc_find_family("monospace", FC_WEIGHT_REGULAR, false, &t->faces[UI_FACE_MONO]);
+     fc_find_family("sans-serif", FC_WEIGHT_LIGHT, false, &t->faces[UI_FACE_LIGHT]);
+@@ -196,6 +206,8 @@ void ui_text_destroy(UiText *t) {
+         if (t->fonts[i].used) drop_font(&t->fonts[i]);
+     }
+     if (t->buf) hb_buffer_destroy(t->buf);
++    if (t->part) hb_buffer_destroy(t->part); // GT Page
++    gt_drop_tables(t->tables);
+     if (t->ft) FT_Done_FreeType(t->ft);
+     free(t->shaped);
+     free(t->atlas);
+@@ -229,9 +241,10 @@ bool ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64
+     FaceFile found = { .set = false };
+     if (memchr(name, '/', (size_t)spec_len)) {
+         // A spec with a slash is a font file; it counts only when FreeType opens a face in it.
+-        FT_Face probe = NULL;
+-        if (FT_New_Face(t->ft, name, 0, &probe) == 0) {
+-            FT_Done_Face(probe);
++        // GT Page: what stands behind a "#" says how the font is used.
++        char *more = strchr(name, '#');
++        if (more) { *more = 0; found.use = gt_font_use(more + 1); found.index = found.use.index; }
++        if (gt_tables(t->ft, &t->tables, name, found.index)) {
+             snprintf(found.path, sizeof(found.path), "%s", name);
+             found.set = true;
+         }
+@@ -251,6 +264,21 @@ bool ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64
+     return found.set;
+ }
+ 
++// GT Page: features such as "tnum,-liga" for a face that somebody has registered.
++bool ui_text_face_features(UiText *t, uint32_t face, const uint8_t *names, uint64_t len) {
++    if (!t || face < UI_FACE_USER || face >= UI_FACE_SLOTS || !t->faces[face].set || !names) return false;
++    gt_use_features(&t->faces[face].use, (const char *)names, (size_t)len);
++    forget_shapes(t);
++    return true;
++}
++// GT Page: how many pixels of the screen one of CSS has, whatever the zoom is.
++void ui_text_set_screen(UiText *t, float scale) {
++    if (!t || !isfinite(scale) || scale == t->screen) return;
++    t->screen = scale;
++    // Letters of another screen may have their strokes in other places.
++    t->atlas_full = true;
++}
++
+ // Slot 'slot' at 'size_milli', made on first use and kept in a small LRU; a slot nobody filled
+ // is the regular sans.
+ static SizedFont *get_font(UiText *t, uint32_t slot, uint16_t size_milli) {
+@@ -263,11 +291,10 @@ static SizedFont *get_font(UiText *t, uint32_t slot, uint16_t size_milli) {
+         if (slot >= UI_FACE_SLOTS || !t->faces[slot].set) slot = 0;
+         ff = &t->faces[slot];
+     }
+-    float pt = (float)size_milli / 64.0f;
+-    if (pt < 6.0f) pt = 6.0f;
+-    float q4 = roundf(pt * t->scale * 4.0f);
+-    uint32_t px_q4 = q4 < 24.0f ? 24u : (q4 > 65535.0f ? 65535u : (uint32_t)q4);
+-    uint32_t key = (slot << 16) | px_q4;
++    // GT Page: sizes are as exact as FreeType has them, and as small as somebody asks for. Chrome leaves out the rest.
++    float q64 = floorf((float)size_milli * t->scale + 0.01f);
++    uint32_t px_q64 = q64 < 64.0f ? 64u : (q64 > 65535.0f ? 65535u : (uint32_t)q64);
++    uint32_t key = (slot << 16) | px_q64;
+     uint32_t free_ix = FONT_CACHE, cold = FONT_CACHE;
+     for (uint32_t i = 0; i < FONT_CACHE; i++) {
+         SizedFont *f = &t->fonts[i];
+@@ -287,21 +314,22 @@ static SizedFont *get_font(UiText *t, uint32_t slot, uint16_t size_milli) {
+     if (f->used) drop_font(f);
+     FT_Face face = NULL;
+     if (FT_New_Face(t->ft, ff->path, ff->index, &face) != 0) return NULL;
+-    if (FT_Set_Char_Size(face, 0, (FT_F26Dot6)(px_q4 * 16u), 72, 72) != 0) {
+-        FT_Done_Face(face);
+-        return NULL;
+-    }
+-    hb_font_t *hb = hb_ft_font_create_referenced(face);
+-    if (!hb) {
++    hb_face_t *tables = gt_tables(t->ft, &t->tables, ff->path, ff->index);
++    if (!tables || FT_Set_Char_Size(face, 0, (FT_F26Dot6)px_q64, 72, 72) != 0) {
+         FT_Done_Face(face);
+         return NULL;
+     }
++    // GT Page: letters are as far apart as in Chrome, and as high as the font says, which doesn't depend on the zoom.
++    gt_open_steps(&f->steps, face, tables, ff->index, &ff->use, px_q64);
++    f->use = &ff->use;
++    f->px = (float)px_q64 / 64.0f;
+     f->key = key;
+     f->ft = face;
+-    f->hb = hb;
+-    f->ascent_px = (float)face->size->metrics.ascender / 64.0f;
+-    f->descent_px = -(float)face->size->metrics.descender / 64.0f;
+-    f->line_px = fmaxf((float)face->size->metrics.height / 64.0f, f->ascent_px + f->descent_px);
++    f->hb = f->steps.font;
++    float unit = f->px / (float)(face->units_per_EM > 0u ? face->units_per_EM : 1000u);
++    f->ascent_px = (float)face->ascender * unit;
++    f->descent_px = -(float)face->descender * unit;
++    f->line_px = fmaxf((float)face->height * unit, f->ascent_px + f->descent_px);
+     float cap_px = 0.0f;
+     const TT_OS2 *os2 = (const TT_OS2 *)FT_Get_Sfnt_Table(face, FT_SFNT_OS2);
+     if (os2 && os2->version >= 2u && os2->version != 0xFFFFu && os2->sCapHeight > 0 && face->units_per_EM > 0u) {
+@@ -337,11 +365,7 @@ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t
+     if (ix == GLYPH_CAP) { t->atlas_full = true; return NULL; }
+     GlyphEntry *e = &t->glyphs[ix];
+ 
+-    FT_Vector delta = { (FT_Pos)(subbin * 16u), 0 };
+-    FT_Set_Transform(f->ft, NULL, &delta);
+-    FT_Error err = FT_Load_Glyph(f->ft, gid, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT);
+-    if (!err) err = FT_Render_Glyph(f->ft->glyph, FT_RENDER_MODE_NORMAL);
+-    FT_Set_Transform(f->ft, NULL, NULL);
++    FT_Error err = gt_draw(f->ft, f->use, f->px, t->screen <= 1.0f, gid, subbin); // GT Page
+     const FT_Bitmap *bm = &f->ft->glyph->bitmap;
+     uint32_t gw = err ? 0u : bm->width;
+     uint32_t gh = err ? 0u : bm->rows;
+@@ -452,7 +476,7 @@ static uint32_t shape(UiText *t, SizedFont *f, SizedFont *fb, const uint8_t *s,
+             }
+         }
+     }
+-    ui_hb_shape_utf8(f->hb, f->ft, t->buf, s, len);
++    gt_shape(&f->steps, f->use, t->buf, t->part, s, len); // GT Page: so that all below counts 65,536ths of a pixel.
+     unsigned int count = 0;
+     const hb_glyph_info_t *info = hb_buffer_get_glyph_infos(t->buf, &count);
+     const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(t->buf, &count);
+@@ -461,8 +485,8 @@ static uint32_t shape(UiText *t, SizedFont *f, SizedFont *fb, const uint8_t *s,
+     for (uint32_t i = 0; i < n; i++) {
+         Shaped g = {
+             .gid = info[i].codepoint, .cluster = info[i].cluster,
+-            .adv = (float)pos[i].x_advance / 64.0f,
+-            .dx = (float)pos[i].x_offset / 64.0f, .dy = (float)pos[i].y_offset / 64.0f,
++            .adv = (float)pos[i].x_advance / 65536.0f,
++            .dx = (float)pos[i].x_offset / 65536.0f, .dy = (float)pos[i].y_offset / 65536.0f,
+             .fb = false,
+         };
+         uint8_t ch = g.cluster < len ? s[g.cluster] : 0u;
+@@ -476,18 +500,23 @@ static uint32_t shape(UiText *t, SizedFont *f, SizedFont *fb, const uint8_t *s,
+                     shb = fb->hb;
+                     if (!hb_font_get_nominal_glyph(shb, ' ', &sg)) sg = 0;
+                 }
+-                if (sg != 0) adv = (float)hb_font_get_glyph_h_advance(shb, sg) / 64.0f;
++                if (sg != 0) adv = (float)hb_font_get_glyph_h_advance(shb, sg) / 65536.0f;
+             }
+             g = (Shaped){ .cluster = g.cluster, .adv = adv, .blank = true };
+         } else if (g.gid == 0 && fb) {
+             FT_UInt fg = FT_Get_Char_Index(fb->ft, ui_utf8_scalar_at(s, len, g.cluster));
+-            if (fg && FT_Load_Glyph(fb->ft, fg, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) {
+-                g = (Shaped){ .gid = fg, .cluster = g.cluster, .adv = (float)fb->ft->glyph->advance.x / 64.0f, .fb = true };
+-            }
++            if (fg) g = (Shaped){ .gid = fg, .cluster = g.cluster, .adv = gt_width(&fb->steps, fg), .fb = true };
+         }
+         t->shaped[i] = g;
+         w += g.adv;
+     }
++    // GT Page: space goes behind every letter, and so behind the marks that belong to it.
++    float track = f->use->track * f->px;
++    for (uint32_t i = 0; track != 0.0f && i < n; i++) {
++        if (i + 1u < n && t->shaped[i + 1u].adv == 0.0f) continue;
++        t->shaped[i].adv += track;
++        w += track;
++    }
+     *width_px = w;
+     if (cacheable && victim && count <= SHAPE_CACHE_MAX_GLYPHS && n == count) {
+         size_t glyph_bytes = (size_t)n * sizeof(Shaped);
+@@ -523,7 +552,8 @@ typedef struct {
+ 
+ static void emit_glyph(UiText *t, Emit *em, SizedFont *f, uint32_t gid, float gx, float base_px, float dy) {
+     if (em->n >= em->cap || !isfinite(gx) || !isfinite(base_px) || !isfinite(dy)) return;
+-    bool single_bin = (f->key & 0xFFFFu) > GLYPH_SINGLE_BIN_PX * 4u;
++    bool single_bin = (f->key & 0xFFFFu) > GLYPH_SINGLE_BIN_PX * 64u;
++    if (!single_bin) gx += 0.125f; // GT Page: the nearest quarter of a pixel
+     float fl = single_bin ? roundf(gx) : floorf(gx);
+     uint32_t subbin = single_bin ? 0u : ((uint32_t)floorf((gx - fl) * 4.0f) & 3u);
+     const GlyphEntry *e = raster(t, f, gid, subbin);
+@@ -537,7 +567,7 @@ static void emit_glyph(UiText *t, Emit *em, SizedFont *f, uint32_t gid, float gx
+     g->pos = (blood_f32x2){ fl + (float)e->bx, snap_y - (float)e->by };
+     if (em->shift_x != 0.0f || em->shift_y != 0.0f || em->loose != 0.0f) {
+         g->pos = (blood_f32x2){
+-            g->pos[0] + em->shift_x + em->loose * (gx - fl - 0.25f * (float)subbin),
++            g->pos[0] + em->shift_x + em->loose * (gx - (single_bin ? 0.0f : 0.125f) - fl - 0.25f * (float)subbin),
+             g->pos[1] + em->shift_y + em->loose * (base_px - dy - snap_y),
+         };
+     }
+@@ -735,7 +765,9 @@ uint32_t ui_text_shape_band(
+         bool defer_vclip = untrimmed && pitch_pt > 0.0f;
+         // Glyphs are clipped to the run's rect, where it is drawn, cut by its clip when it has one.
+         float box_y = tr->rect[1] + shift_y, box_h = tr->rect[3];
+-        float cx = tr->rect[0] + shift_x, cy = box_y, cw = tr->rect[2], ch = box_h;
++        // GT Page: letters reach out of their box at both sides, as the tail of a slanted j does.
++        float over_x = banded ? (float)tr->size_milli / 64.0f * 0.35f : 0.0f;
++        float cx = tr->rect[0] + shift_x - over_x, cy = box_y, cw = tr->rect[2] + 2.0f * over_x, ch = box_h;
+         if (clip_indexed) {
+             uint32_t ref_ix = 0u;
+             memcpy(&ref_ix, &tr->clip, sizeof(ref_ix));
+@@ -904,6 +936,12 @@ bool ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64
+     errno = ENOSYS;
+     return false;
+ }
++// GT Page
++bool ui_text_face_features(UiText *t, uint32_t face, const uint8_t *names, uint64_t len) {
++    (void)t; (void)face; (void)names; (void)len;
++    return false;
++}
++void ui_text_set_screen(UiText *t, float scale) { (void)t; (void)scale; }
+ 
+ uint32_t ui_text_shape(
+     UiText *t,
+diff --git a/ui/linux/ui_linux.h b/ui/linux/ui_linux.h
+index 6c3099f..30d3d20 100644
+--- a/ui/linux/ui_linux.h
++++ b/ui/linux/ui_linux.h
+@@ -179,6 +179,9 @@ void           ui_text_set_scale(UiText *t, float scale);
+ // since the last call; every glyph shaped before it must be shaped again.
+ bool           ui_text_begin_frame(UiText *t);
+ bool           ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight);
++// GT Page
++bool           ui_text_face_features(UiText *t, uint32_t face, const uint8_t *names, uint64_t len);
++void           ui_text_set_screen(UiText *t, float scale);
+ // Shapes the runs of one layer into glyphs from out[start], each glyph clipped by a rect this
+ // appends to clips; answers how many glyphs it wrote.
+ uint32_t       ui_text_shape(
+@@ -263,6 +266,9 @@ uint64_t ui_gpu_render_scene(
+ // before caller glyphs within each layer and draw band. Consumed even on early return.
+ void     ui_gpu_set_icon_run_prefix(UiGpu *g, uint32_t count);
+ bool     ui_gpu_register_face(UiGpu *g, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight);
++// GT Page
++bool     ui_gpu_face_features(UiGpu *g, uint32_t face, const uint8_t *names, uint64_t len);
++void     ui_gpu_set_screen(UiGpu *g, float scale);
+ uint32_t ui_gpu_upload_image(UiGpu *g, uint32_t image, const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h);
+ void     ui_gpu_release_image(UiGpu *g, uint32_t image);
+ // Headless only: the last frame as an 8-bit straight-alpha sRGB PNG.
+diff --git a/ui/linux/wgpu_linux.c b/ui/linux/wgpu_linux.c
+index d62b5da..4c02b52 100644
+--- a/ui/linux/wgpu_linux.c
++++ b/ui/linux/wgpu_linux.c
+@@ -943,6 +943,13 @@ bool ui_gpu_register_face(UiGpu *g, uint32_t face, const uint8_t *spec, uint64_t
+ #endif
+     return ok;
+ }
++// GT Page
++bool ui_gpu_face_features(UiGpu *g, uint32_t face, const uint8_t *names, uint64_t len) {
++    return g && ui_text_face_features(g->text, face, names, len);
++}
++void ui_gpu_set_screen(UiGpu *g, float scale) {
++    if (g) ui_text_set_screen(g->text, scale);
++}
+ 
+ static void drop_image(Image *im) {
+     if (im->group) wgpuBindGroupRelease(im->group);
+@@ -2054,6 +2061,12 @@ void ui_gpu_set_theme(UiGpu *g, bool light) { (void)g; (void)light; }
+ void ui_gpu_resize(UiGpu *g, uint32_t width_pt, uint32_t height_pt, float scale) {
+     (void)g; (void)width_pt; (void)height_pt; (void)scale;
+ }
++// GT Page
++bool ui_gpu_face_features(UiGpu *g, uint32_t face, const uint8_t *names, uint64_t len) {
++    (void)g; (void)face; (void)names; (void)len;
++    return false;
++}
++void ui_gpu_set_screen(UiGpu *g, float scale) { (void)g; (void)scale; }
+ 
+ void ui_gpu_retire_swapchain(UiGpu *g) { (void)g; }
+ 
