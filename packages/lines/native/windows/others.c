@@ -223,7 +223,8 @@ static Face *substitute_for(Face *face, uint32_t c, const WCHAR *names) {
 
 // The font that shows a character which the face doesn't have, or 0 when nothing on this computer has it. `kind` is 1 for a
 // Chinese character, 2 for an emoji that is shown as text, 3 for one in color, and 4 for the font of pages that ask for none.
-// From 5 on it is one that the CSS of our pages names after ours: Arial, `sans-serif` and `monospace`.
+// From 5 on it is one that the CSS of our pages names after ours: Arial, `sans-serif` and `monospace`. And 8 is what Windows
+// itself takes, for letters of its own windows, as Chromium asks for it in font_fallback_win.cc of ui/gfx.
 uint64_t lines_other(uint64_t handle, uint32_t c, uint32_t kind) {
   Face *face = (Face *)(uintptr_t)handle;
   if (!face) return 0;
@@ -231,5 +232,7 @@ uint64_t lines_other(uint64_t handle, uint32_t c, uint32_t kind) {
   // Arial is also what Chrome's settings have for `sans-serif` here.
   if (kind == 5 || kind == 6) return (uint64_t)(uintptr_t)face_called(face, L"Arial");
   if (kind == 7) return (uint64_t)(uintptr_t)face_called(face, has_clear_type() ? L"Consolas" : L"Courier New");
+  Face *own = kind == 8 ? choice_of_system(face, c) : NULL;
+  if (own && glyph_of(own, c)) return (uint64_t)(uintptr_t)own;
   return (uint64_t)(uintptr_t)substitute_for(face, c, kind == 3 ? COLORED_EMOJI : kind == 2 ? PLAIN_EMOJI : NULL);
 }

@@ -22,6 +22,7 @@ import { serveApp } from '../app/server.mjs';
 import { openKept } from '../kept.mjs';
 import { explore, recipe } from '../random.mjs';
 import { loadScenes } from '../scenes.mjs';
+import { HERE } from '../systems.mjs';
 import { buildProgram, places as ready } from './build.mjs';
 import { inWindow, openBrowser, playInChrome } from './chrome.mjs';
 import { compareCopied } from './copied.mjs';
@@ -61,6 +62,7 @@ const { values: options, positionals: words } = parseArgs({
     full: { type: 'boolean' },
     keep: { type: 'boolean' },
     fresh: { type: 'boolean' },
+    sample: { type: 'string' },
     part: { type: 'string' },
     build: { type: 'boolean' },
     built: { type: 'boolean' },
@@ -118,9 +120,10 @@ const AROUND = [
 /** An address that the app has too: its safe mode. */
 const SAFE = '/?safe=1';
 function missing(scene) {
-  const needs = WORLDS.find((name) => scene[name]);
-  if (needs === 'needs') return scene.needs;
-  if (needs && scene[needs] !== SAFE) return needs;
+  const needs = WORLDS.find(
+    (name) => scene[name] && ![SAFE, HERE].includes(scene[name])
+  );
+  if (needs) return needs === 'needs' ? scene.needs : needs;
   const isHeard = (name) => PREFERENCES.includes(name);
   if (!Object.keys(scene.media ?? {}).every(isHeard)) return 'media';
   // The website signs in with a window of Google's, and the app with the person's browser.
@@ -172,6 +175,13 @@ if (!scenes.length) {
     `No scene that can be played is called “${words.join('” or “')}”.`
   );
   process.exit(1);
+}
+if (options.sample) {
+  const groups = Map.groupBy(scenes, ({ group }) => group);
+  scenes = [...groups.values()].flatMap((own) => {
+    const step = Math.max(1, own.length / Number(options.sample));
+    return own.filter((_, i) => i % step < 1);
+  });
 }
 if (options.part) {
   const [part, of] = options.part.split('/').map(Number);

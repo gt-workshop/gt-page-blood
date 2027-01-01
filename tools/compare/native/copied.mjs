@@ -113,7 +113,10 @@ export async function compareCopied(given, ours, open) {
   if (!ours) return ['Nothing was copied'];
   if (!theirs) return ['Something was copied that the original doesn’t copy'];
   const said = [];
-  const [text, own] = [theirs, ours].map((one) => one['text/plain'] ?? '');
+  // Windows has other ends of lines. The app's own clipboard writes them, which isn't the one that plays here.
+  const [text, own] = [theirs, ours].map((one) =>
+    (one['text/plain'] ?? '').replaceAll('\r\n', '\n')
+  );
   if (text !== own)
     said.push(
       `The copied text is ${quote(own, text)} and should be ${quote(text, own)}`

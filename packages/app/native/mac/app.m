@@ -249,6 +249,7 @@ void gt_app_frame(uint64_t number, double width, double height, double least_wid
     double y = h < height ? NSMinY(room) : NSMidY(all) - h / 2;
     [window setFrame:NSMakeRect(x, y, w, h) display:NO];
 }
+void gt_app_icon(uint64_t number, const uint8_t *icon, size_t size) { (void)number, (void)icon, (void)size; }
 void gt_app_front(uint64_t number) {
     NSWindow *window = gt_app_window(number);
     if (NSApp.hidden) [NSApp unhide:nil];

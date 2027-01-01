@@ -17,6 +17,8 @@ priv const TIMES: u32 = 4
 priv const ARIAL: u32 = 5
 priv const SANS_SERIF: u32 = 6
 priv const MONOSPACE: u32 = 7
+/// What Windows itself takes for letters of its own windows. Elsewhere that is the same as for those of a page.
+priv const OF_WINDOWS: u32 = 8
 
 /// The fonts that stand behind Katagami Text and Katagami Mono in `apps/page/src/editor/page.css`. Chrome doesn't know the
 /// `ui-monospace` that it has too.
@@ -177,7 +179,7 @@ priv fn Desk.find_faces(mut d: Desk, text: str, own: u64, first: u64, mut letter
         // When the font for a letter doesn't have it after all, none has.
         if asked.contains(c) { break }
         asked.push(c)
-        let face = d.other(own, c, if is_ideograph(c) { AN_IDEOGRAPH } else if is_emoji(c) { A_PLAIN_EMOJI } else { A_LETTER })
+        let face = d.other(own, c, d.wish_for(own, c))
         if face == NOBODY { break }
         d.give(text, face, first, mut letters)
     }
@@ -211,12 +213,28 @@ priv fn is_likely(c: u32) -> bool {
         || c >= 0xc80 && c < 0xd00 || c >= 0xe00 && c < 0xe80 || c >= 0x10a0 && c < 0x1100 || c >= 0x3000 && c < 0x3100
 }
 
+/// What the system is asked for when a face doesn't have a character.
+priv fn Desk.wish_for(d: Desk, own: u64, c: u32) -> u32 {
+    if d.faces[own].is_of_system() && std.os.target() is .Windows { return OF_WINDOWS }
+    if is_ideograph(c) { AN_IDEOGRAPH } else if is_emoji(c) { A_PLAIN_EMOJI } else { A_LETTER }
+}
+/// Whether it is the font of the system's own windows.
+priv fn Face.is_of_system(f: Face) -> bool { f.kind is .Some(k) && k.font.family == lines.SYSTEM }
+
 /// The place in `faces` of the font that has a character which the face `own` doesn't have, or [[NOBODY]].
 priv fn Desk.other(mut d: Desk, own: u64, c: u32, kind: u32) -> u64 needs { CoreText } {
     if d.faces[own].found.lookup((c, kind)) is .Some(known) { return known }
     let handle = CoreText.other(d.faces[own].handle, c, kind)
     let n = if handle == 0 { NOBODY } else { d.faces.find_index({ f => f.handle == handle }) ?? d.faces.len() }
-    if n == d.faces.len() { d.faces.push(Face.new(handle, .None)) }
+    if n == d.faces.len() {
+        let face = Face.new(handle, .None)
+        let (m, room) = (face.metrics, d.faces[own].metrics)
+        // A line of Chromium's own windows only gets higher for letters that have no room in it: see `render_text_harfbuzz.cc`.
+        if d.faces[own].is_of_system() && m.ascent + m.descent <= room.ascent + room.descent {
+            face.metrics = lines.Metrics { ascent: room.ascent, descent: room.descent, ..m }
+        }
+        d.faces.push(move face)
+    }
     let _ = d.faces[own].found.put((c, kind), n)
     n
 }
