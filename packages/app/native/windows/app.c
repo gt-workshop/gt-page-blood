@@ -316,6 +316,10 @@ void gt_app_maximize(uint64_t number) {
 }
 // Questions wait for their answer, so none is left.
 void gt_app_clear(uint64_t number) { (void)number; }
+// The system asks the window before a session ends.
+bool gt_app_should_end(void) { return false; }
+bool gt_app_is_lost(uint64_t number) { return (void)number, false; }
+void gt_app_hold(bool is_held, const uint8_t *reason, size_t size) { (void)is_held, (void)reason, (void)size; }
 
 // Questions.
 
