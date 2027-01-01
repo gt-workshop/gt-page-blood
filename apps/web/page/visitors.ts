@@ -1,9 +1,9 @@
 /**
  * Which version of a page a visitor gets: the one that offers the installer
- * for their computer. These are the rules of `detect_installer` in
- * `packages/site` in the words that Vercel reads, and a test compares both.
+ * for their computer. These are the rules of `installers.detect` in the words
+ * that Vercel reads, and a test compares both.
  */
-import type { Installer } from '#blood/site/site.js';
+import type { Installer } from '#blood/site/installers.js';
 import type { Has } from '../build/site.ts';
 
 /** A `User-Agent` with one of these patterns somewhere, in capitals or not. */

@@ -32,6 +32,7 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `library.native.electron`                      | Reads what GT Page kept on a computer when it was an Electron app                          |
 | `github`, `google`, `chatgpt`, `pangram`       | What each connection does, without its screens                                             |
 | `google.web`, `google.native`                  | Sign in to Google, in a page and with the browser of a computer                            |
+| `installers`                                   | The files that install the app, and which of them suits a computer                         |
 | `updates`, `updates.native`                    | New versions of the app: which ones it accepts, what happens until one runs, installing    |
 | `grading`, `grading.web`                       | Grades the document in the editor with `grader`, and keeps the marks in place              |
 | `rules`, `rules.web`                           | Runs people's own writing checks, and does that in a worker of a page                      |
