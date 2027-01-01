@@ -25,7 +25,8 @@ function commandFor(path, seed) {
   const isNative = path.endsWith('.blood');
   const name = packageOf(path);
   // Another Chrome than the one of every check, and more than it tries: see chrome.mts and seeds.mts in tools/bloodjs/test.
-  const { CHROME, TIMES } = process.env;
+  // And what watches C code: see check-blood.mjs.
+  const { CHROME, SANITIZER, TIMES } = process.env;
   let play = `node --test ${path}`;
   if (isNative) play = name ? 'test' : 'pnpm check unit';
   if (path.startsWith(WEB))
@@ -33,6 +34,7 @@ function commandFor(path, seed) {
   return [
     CHROME && !isNative && `CHROME=${CHROME.replace(/.* .*/, "'$&'")}`,
     TIMES && TIMES !== '1' && !isNative && `TIMES=${TIMES}`,
+    SANITIZER && isNative && `SANITIZER=${SANITIZER}`,
     seed && `SEED=${seed}`,
     name && `pnpm alone ${name}`,
     play,
