@@ -1,0 +1,261 @@
+// Plays sessions in Chrome with the same program in a page, and says what it shows after every step. See sessions.mjs for
+// what a session is.
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { press } from '../../../fields/test/chrome.mjs';
+import { FONTS } from '../../../lines/native/test/chrome.mjs';
+import { root } from './ours.mjs';
+
+const PAGE = `<!doctype html><meta charset=utf-8><style>
+  @font-face { font-family: 'Katagami Text'; src: url(/fonts/${FONTS.text}); font-weight: 100 900 }
+  @font-face { font-family: 'Katagami Text'; src: url(/fonts/${FONTS.italic}); font-weight: 100 900; font-style: italic }
+  @font-face { font-family: 'Katagami Mono'; src: url(/fonts/${FONTS.mono}); font-weight: 100 700 }
+</style><style id=sheet></style><div id=root></div><script type=module>
+  import * as trial from '/view/dom/trial.js';
+  const program = trial.start(document.getElementById('root'));
+  window.tell = ($, _0) => trial.send(program, { $, _0 });
+  window.log = () => trial.log(program);
+</script>`;
+
+function buildPage() {
+  const dir = mkdtempSync(join(tmpdir(), 'view-page-'));
+  process.on('exit', () => rmSync(dir, { recursive: true, force: true }));
+  execFileSync(
+    join(root, 'tools/bloodjs/bloodjs'),
+    ['build', 'view.dom.trial', '--emit', 'js', '--fast', '-o', dir],
+    { cwd: root, stdio: ['ignore', 'ignore', 'inherit'] }
+  );
+  return dir;
+}
+
+/** Opens Chrome as it is on a screen with two pixels to a CSS pixel, where scrolling isn't animated. */
+export async function openChrome() {
+  const dir = buildPage();
+  const { chromium } = createRequire(join(root, 'apps/desktop/package.json'))(
+    'playwright-core'
+  );
+  const browser = await chromium.launch({
+    channel: 'chrome',
+    args: [
+      '--force-device-scale-factor=2',
+      '--window-size=1200,1000',
+      '--hide-scrollbars',
+      '--disable-smooth-scrolling',
+    ],
+  });
+  const context = await browser.newContext({
+    viewport: null,
+    permissions: ['clipboard-read', 'clipboard-write'],
+  });
+  await context.route('**/*', async (route) => {
+    const { pathname } = new URL(route.request().url());
+    if (pathname === '/')
+      return route.fulfill({ contentType: 'text/html', body: PAGE });
+    const [folder, contentType] = pathname.startsWith('/fonts/')
+      ? [join(root, 'apps/page/public'), 'font/woff2']
+      : [dir, 'text/javascript'];
+    const body = await readFile(join(folder, pathname)).catch(() => undefined);
+    return body
+      ? route.fulfill({ contentType, body })
+      : route.fulfill({ status: 404 });
+  });
+  return { open: () => openPage(context), close: () => browser.close() };
+}
+
+async function openPage(context) {
+  const page = await context.newPage();
+  const devtools = await context.newCDPSession(page);
+  const problems = [];
+  page.on('pageerror', (problem) => problems.push(problem.message));
+  return {
+    page,
+    devtools,
+    /** Plays until `goesOn` says no to what the page shows after a step. */
+    play: async (session, goesOn = () => true) => {
+      await resize(devtools, session);
+      await page.goto('http://localhost/');
+      await page.waitForFunction(() => window.tell);
+      await page.evaluate(begin, session.css);
+      const seen = [];
+      const mouse = { x: 0, y: 0, clicks: 1, pressed: 0 };
+      for (const step of session.steps) {
+        await act(page, devtools, step, mouse);
+        seen.push(await page.evaluate(look));
+        if (problems.length > 0)
+          throw new Error(`The page failed: ${problems.join('; ')}`);
+        if (!goesOn(seen.at(-1), seen.length - 1)) break;
+      }
+      // Nothing stays pressed for the next session.
+      await point(devtools, 'mouseReleased', mouse, { button: 'left' });
+      return seen;
+    },
+  };
+}
+/** Gives the page a size, and leaves everything else as it is. */
+const resize = (devtools, { width, height }) =>
+  devtools.send('Emulation.setDeviceMetricsOverride', {
+    width,
+    height,
+    deviceScaleFactor: 0,
+    mobile: false,
+  });
+
+const point = (devtools, type, at, more) =>
+  devtools.send('Input.dispatchMouseEvent', {
+    type,
+    x: at.x,
+    y: at.y,
+    ...more,
+  });
+const BUTTONS = ['left', 'middle', 'right'];
+
+/** Does a step. */
+async function act(page, devtools, step, mouse) {
+  const modifiers =
+    (step.alt ? 1 : 0) +
+    (step.ctrl ? 2 : 0) +
+    (step.meta ? 4 : 0) +
+    (step.shift ? 8 : 0);
+  switch (step.kind) {
+    case 'show':
+      return page.evaluate((lines) => window.tell('Show', lines), step.lines);
+    case 'ask':
+      return page.evaluate((want) => window.tell('Ask', want), step.want);
+    case 'key': {
+      if (step.phase === 'press') return press(page, devtools, step);
+      const held = ['shift', 'ctrl', 'alt', 'meta'].filter((k) => step[k]);
+      if (held.length > 0) throw new Error('Only a key alone can be held');
+      // Another one while it is down comes again, as when it is held.
+      return step.phase === 'up'
+        ? page.keyboard.up(step.key)
+        : page.keyboard.down(step.key);
+    }
+    case 'mouse': {
+      const corner = step.at
+        ? await page.evaluate((id) => {
+            const { left, top } = document
+              .getElementById(id)
+              .getBoundingClientRect();
+            return [left, top];
+          }, step.at)
+        : [0, 0];
+      // The window of the system counts in sixteenths of a point.
+      mouse.x = Math.trunc((corner[0] + step.x) * 16) / 16;
+      mouse.y = Math.trunc((corner[1] + step.y) * 16) / 16;
+      const button = BUTTONS[step.button];
+      if (step.what === 'move')
+        return point(devtools, 'mouseMoved', mouse, {
+          modifiers,
+          ...(mouse.isDown ? { button: 'left', buttons: 1 } : {}),
+        });
+      if (step.what === 'down') mouse.clicks = step.clicks;
+      mouse.isDown = step.what === 'down';
+      if (mouse.isDown)
+        await point(devtools, 'mouseMoved', mouse, { modifiers });
+      return point(
+        devtools,
+        mouse.isDown ? 'mousePressed' : 'mouseReleased',
+        mouse,
+        {
+          button,
+          buttons: mouse.isDown ? [1, 4, 2][step.button] : 0,
+          clickCount: mouse.clicks,
+          modifiers,
+        }
+      );
+    }
+    case 'wheel':
+      return point(devtools, 'mouseWheel', mouse, {
+        deltaX: step.x,
+        deltaY: step.y,
+      });
+    case 'resize':
+      return resize(devtools, step);
+    case 'wait':
+      return page.waitForTimeout(step.ms);
+    default:
+      // Playwright keeps every page as if somebody worked there.
+      return devtools.send('Emulation.setFocusEmulationEnabled', {
+        enabled: step.kind === 'return',
+      });
+  }
+}
+
+/** Runs in the page: gives it a stylesheet, once its fonts are there. */
+async function begin(css) {
+  document.getElementById('sheet').textContent = css;
+  await Promise.all(
+    [
+      '16px "Katagami Text"',
+      'italic 16px "Katagami Text"',
+      '16px "Katagami Mono"',
+    ].map((font) => document.fonts.load(font))
+  );
+  window.known = 0;
+}
+
+/** Runs in the page: what it shows once the next frames are there. */
+async function look() {
+  const frame = () => new Promise((done) => requestAnimationFrame(done));
+  await frame();
+  await frame();
+  const all = [...document.querySelectorAll('#root [id]')];
+  const nameOf = (e) =>
+    !e || e === document.body ? '' : e.id || (e.localName ?? '');
+  const round = (n) => Math.round(n * 1000) / 1000;
+  const focused = document.activeElement;
+  const log = window.log();
+  const fields = [];
+  const places = [];
+  const scrolled = [];
+  for (const e of all) {
+    if (e.getClientRects().length === 0) continue;
+    const at = e.getBoundingClientRect();
+    places.push({
+      id: e.id,
+      x: round(at.x),
+      y: round(at.y),
+      w: round(at.width),
+      h: round(at.height),
+    });
+    const isField =
+      e.localName === 'textarea' ||
+      (e.localName === 'input' &&
+        !/^(checkbox|radio|range|file|hidden|button|submit|reset|color)$/.test(
+          e.type
+        ));
+    if (isField)
+      fields.push({
+        id: e.id,
+        text: e.value,
+        from: e.selectionStart ?? 0,
+        to: e.selectionEnd ?? 0,
+      });
+    if (e.scrollLeft || e.scrollTop)
+      scrolled.push({
+        id: e.id,
+        x: round(e.scrollLeft),
+        y: round(e.scrollTop),
+        w: 0,
+        h: 0,
+      });
+  }
+  const news = log.slice(window.known);
+  window.known = log.length;
+  return {
+    focus: nameOf(focused),
+    isShown: !!nameOf(focused) && focused.matches(':focus-visible'),
+    open: all
+      .filter((e) => e.matches('dialog:modal, :popover-open'))
+      .map((e) => e.id)
+      .sort(),
+    places,
+    fields,
+    scrolled,
+    log: news,
+  };
+}

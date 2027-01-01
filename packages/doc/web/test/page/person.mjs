@@ -10,6 +10,7 @@ import {
   paste,
   randomClipboard,
   randomForeign,
+  randomLines,
   transferOf,
 } from './clipboard.mjs';
 import { randomFeatures, randomLongDocument } from './draw.mjs';
@@ -123,6 +124,18 @@ function bring(seed, deed) {
 /** Pastes something random. */
 export const pasteRandom = (seed) =>
   bring(seed, (clipboard, c) => paste(view.dom, clipboard, randomForeign(c)));
+/** Pastes a text that ours can't read before `catchUp`. */
+export async function pasteEarly(seed) {
+  await pass(50);
+  view.setReads?.(false);
+  return paste(view.dom, { 'text/plain': randomLines(new Chance(seed)) });
+}
+export async function catchUp() {
+  await pass(50);
+  view.setReads?.(true);
+  // Ours has asked about the paste later than the original.
+  told = [];
+}
 /** Drops something random from another window at a point. */
 export const dropRandom = (seed, point) =>
   bring(seed, (clipboard) => dropFrom(clipboard, point));
