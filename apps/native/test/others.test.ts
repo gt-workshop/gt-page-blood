@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import type { Configuration } from 'electron-builder';
-import { LINUX_PROGRAM } from '../build/app.ts';
+import { LINUX_PROGRAM } from '../build/about.ts';
 import { app as native } from '../build/folders.ts';
 import { fetchAll, packagesIn } from '../build/linux.ts';
 import { buildOtherInstallers } from '../build/other-installers.ts';

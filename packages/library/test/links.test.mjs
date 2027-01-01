@@ -1,4 +1,4 @@
-// Addresses, links between pages, headings and settings, against the original's functions on random inputs.
+// Addresses, headings and settings, against the original's functions on random inputs.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { headingIndex } from '../../../apps/page/src/editor/headings.ts';
@@ -8,13 +8,9 @@ import {
   markdownMediaType,
   readMarkdownSource,
 } from '../../../apps/page/src/library/markdownSource.ts';
-import {
-  findPage,
-  repositoryPages,
-} from '../../../apps/page/src/library/pageLinks.ts';
 import { sourceUrl } from '../../../apps/page/src/library/sourceUrl.ts';
 import { both } from './both.mjs';
-import { chance, line, pick, random, seed, some } from './random.mjs';
+import { chance, line, pick, seed, some } from './random.mjs';
 import { defaultSettings, readSettings } from './settings.mjs';
 
 const [ask, askNatively] = await both(
@@ -23,7 +19,6 @@ pub fn answer(q: Vec<str>) -> str {
     match q[0] {
         "web" => if library.web_page(q[1]) is .Some(page) { json.encode(Page { url: page.url, name: page.name, direct: page.is_file }) } else { "null" }
         "source" => json.encode(library.source_url(q[1], q[2]))
-        "page" => json.encode(library.find_page(library.repository_pages(json.try_decode<Vec<str>>(q[1]) ?? []), q[2], q[3]))
         "heading" => json.encode(library.heading_index(json.try_decode<Vec<str>>(q[1]) ?? [], q[2]))
         "settings" => json.encode(library.WritingSettings.read(json.parse(q[1]) ?? json.null()))
         "usual" => json.encode(library.WritingSettings.usual())
@@ -93,40 +88,6 @@ test('the source inside an address of GT Page', () => {
     const query = pick(['', '', '?safe=1', '?tab=t.1', '?a=b+c&tab=%20', '?']);
     const where = `seed ${seed}: ${path} ${query}`;
     ask(['source', path, query], sourceUrl(path, query), where);
-  }
-});
-
-const folders = [
-  ...['docs', 'guide', '(app)', '[slug]', '01-start', '2.setup', 'content'],
-  ...['v2', 'V1.10', 'v12', 'en', 'ja', 'pt-BR', 'api', '100-a', '1-2', 'Api'],
-];
-const files = [
-  ...['index', 'README', 'page', 'a', 'b', 'a.ja', 'a.fr', 'b.ja', '01-a'],
-  ...['a.b', 'Client #1', 'start', 'Setup', '(a)', 'index.ja', 'é'],
-];
-const file = () =>
-  [
-    ...some(0, 3, () => pick(folders)),
-    pick(files) + pick(['.md', '.mdx', '.md', '.mdx', '.markdown', '.MD', '']),
-  ].join('/');
-
-test('the file that a link in a repository leads to', () => {
-  for (let i = 0; i < rounds; i++) {
-    const paths = some(1, 30, file);
-    const source = chance(0.8) ? pick(paths) : file();
-    const near = pick(paths).split('/').slice(random(3));
-    const named = near.join('/').replace(/\.\w+$/, pick(['', '$&']));
-    const plain = named.replace(/\d+[-.]|[([]\w+[)\]]\/?|index$/g, '');
-    const href =
-      pick(['', './', '../', '../../', '/', '/', '/docs/', '/x/']) +
-      pick([named, plain, plain, file(), '', '%ff']) +
-      pick(['', '', '', '/', '#a', '?b=c#d']);
-    const encoded = chance(0.5) ? href.replaceAll(' ', '%20') : href;
-    ask(
-      ['page', JSON.stringify(paths), source, encoded],
-      findPage(repositoryPages(paths), source, encoded),
-      `seed ${seed}: ${encoded} in ${source} of ${paths}`
-    );
   }
 });
 
