@@ -1,4 +1,4 @@
-/** The browsers that pages are compared in: the Chrome of this computer, and the others as Playwright installs them. */
+/** The browsers that pages are compared in, which `pnpm browsers` installs. */
 import {
   chromium,
   firefox,
@@ -6,9 +6,10 @@ import {
   type Browser,
   type BrowserContext,
 } from 'playwright-core';
+import { CHROME } from '../../../tools/bloodjs/test/chrome.mts';
 
 export const browsers = {
-  chrome: () => chromium.launch({ channel: 'chrome' }),
+  chrome: () => chromium.launch({ executablePath: CHROME }),
   firefox: () => firefox.launch(),
   webkit: () => webkit.launch(),
 } satisfies Record<string, () => Promise<Browser>>;
