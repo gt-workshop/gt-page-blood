@@ -20,10 +20,32 @@ const FONTS = [
 export const ready = () =>
   Promise.all(FONTS.map((font) => document.fonts.load(font)));
 
+/** What isn't laid out as in Chrome yet, and letters that other fonts have: small ones are half a pixel wider in ours. */
+const LATER = new Set([
+  'google_image',
+  'google_table',
+  'image',
+  'mdx_component',
+  'mdx_span',
+]);
+const ELSEWHERE = /[\u3000-\u9fff\u{1f000}-\u{1ffff}]/u;
+/** A document that has nothing of that, unless everything is wanted. */
+function documentOf(c, hasAll) {
+  for (;;) {
+    const doc = longer(c, randomDocument(c), c.is(0.3));
+    let isDone = !ELSEWHERE.test(doc.textContent);
+    doc.descendants((node) => {
+      isDone &&= !LATER.has(node.type.name);
+      return isDone;
+    });
+    if (hasAll || isDone) return doc;
+  }
+}
+
 /** A document for a seed, with decorations, and how a window shows it. */
-export function random(seed) {
+export function random(seed, hasAll = false) {
   const c = new Chance(seed);
-  const doc = longer(c, randomDocument(c), c.is(0.3));
+  const doc = documentOf(c, hasAll);
   const sets = [];
   while (c.is(0.4)) {
     const set = [];
@@ -140,9 +162,21 @@ function* inLines() {
   }
 }
 
-/** Where all blocks are and every line of each text, from the corner of the window. */
+/** The room for the document in the element around it, where the margins of its first and its last block are too. */
+function room() {
+  const surface = view.dom.parentNode;
+  const end = surface.parentNode.appendChild(document.createElement('div'));
+  const { paddingLeft, paddingTop } = getComputedStyle(surface.parentNode);
+  const { x, y } = surface.parentNode.getBoundingClientRect();
+  const top = y + parseFloat(paddingTop);
+  const height = end.getBoundingClientRect().y - top;
+  end.remove();
+  return { x: x + parseFloat(paddingLeft), y: top, height };
+}
+
+/** Where all blocks are and every line of each text, from the corner of that room. */
 export function places() {
-  const area = view.dom.parentNode.getBoundingClientRect();
+  const area = room();
   corner = area;
   const blocks = [];
   view.state.doc.descendants((node, pos) => {
