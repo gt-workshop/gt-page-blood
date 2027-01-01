@@ -1,0 +1,146 @@
+namespace pangram
+
+/// Forty numbered paragraphs of fifty words each.
+priv fn paragraphs() -> Vec<str> { [std.text.join([ "p$i" for _ in 0..50], " ") for i in 0u64..40] }
+priv fn page(paragraphs: Vec<str>) -> str { std.text.join(paragraphs, "\n") }
+/// The page with another paragraph in place of this one.
+priv fn edited(i: u64, paragraph: str) -> str {
+    let all = paragraphs()
+    all[i] = paragraph.clone()
+    page(all)
+}
+priv fn cut(i: u64) -> str {
+    let all = paragraphs()
+    let _ = all.try_remove(i)
+    page(all)
+}
+
+/// The passage that says this, if there is one.
+priv fn flag(text: str, words: str) -> Vec<Passage> {
+    let from = text.find(words) ?? return []
+    [Passage { from, to: from + words.len(), confidence: .Some(.Share(0.9)) }]
+}
+priv fn quote(text: str, p: Passage) -> str { text[p.from..p.to].clone() }
+
+/// Checks a text as the connection does, with `detect` in the place of Pangram, and gives what was sent.
+priv fn check(mut last: Option<Scan>, text: str, detect: |str| -> Vec<Passage>) -> str {
+    let part = part_to_check(last, text)
+    let sent = if part is .Some(at) { text[at.from..at.to].clone() } else { text.clone() }
+    last = .Some(Scan.after(last, text, part, detect(sent)))
+    sent
+}
+priv fn count(text: str) -> u64 { words(text, 0, text.len()) }
+priv fn passages_of(last: Option<Scan>) -> Vec<Passage> { if last is .Some(scan) { scan.passages.clone() } else { [] } }
+priv fn plan_of(last: Option<Scan>, text: str) -> Plan { if last is .Some(scan) { scan.plan(text) } else { Plan {} } }
+
+/// The paragraphs 2, 19 and 38, if they are there.
+priv fn three(sent: str) -> Vec<Passage> {
+    let out: Vec<Passage> = []
+    let all = paragraphs()
+    for i in [2u64, 19, 38] { for p in flag(sent, all[i]) { out.push(p) } }
+    out
+}
+
+test "an edit sends about 500 words of whole paragraphs and keeps distant passages" {
+    let all = paragraphs()
+    let text = page(all)
+    let (first, near, far) = (all[2].clone(), all[19].clone(), all[38].clone())
+    let last: Option<Scan> = .None
+    assert check(mut last, text) { sent => three(sent) } == text
+
+    let next = edited(20, "A new sentence. ${all[20]}")
+    let plan = plan_of(last, next)
+    assert [quote(next, p) for p in plan.kept] == [first.clone(), near.clone(), far.clone()]
+    assert plan.waiting.len() == 1
+    let changed = next[plan.waiting[0].from..plan.waiting[0].to].clone()
+    assert changed == "A new sentence. ${all[20]}"
+
+    let sent = check(mut last, next) { sent => three(sent) }
+    assert count(sent) >= 500 && count(sent) < 560
+    let lines = [line.clone() for line in sent.trim().split("\n")]
+    assert lines.contains(all[16]) && lines.contains(all[24]) && lines.contains(changed)
+    for line in lines { assert line == changed || all.contains(line) }
+    // Pangram found paragraph 19 again, but it is only there for the context.
+    assert [quote(next, p) for p in passages_of(last)] == [first, near, far]
+    // The same text, such as after a change of format.
+    assert plan_of(last, next) == Plan { kept: passages_of(last) }
+}
+
+test "edits at either end and removed paragraphs move the other passages" {
+    let all = paragraphs()
+    let kept = all[20].clone()
+    let longer = paragraphs()
+    longer.insert(5, "An inserted paragraph.")?
+    let variants = [
+        edited(0, "Start. ${all[0]}"), edited(39, "${all[39]} End."), cut(0), cut(39), cut(5), page(longer), "New first line.\n${page(all)}"
+    ]
+    for next in variants {
+        let last: Option<Scan> = .None
+        let _ = check(mut last, page(all)) { sent => flag(sent, kept) }
+        let sent = check(mut last, next) { sent => flag(sent, kept) }
+        assert count(sent) < 600
+        assert [quote(next, p) for p in passages_of(last)] == [kept.clone()]
+    }
+}
+
+/// From paragraph 18, or from the start, to the end of paragraph 22.
+priv fn middle(sent: str, share: f64) -> Vec<Passage> {
+    [Passage { from: sent.find("p18") ?? 0, to: (std.text.rfind(sent, "p22") ?? 0) + 3, confidence: .Some(.Share(share)) }]
+}
+
+test "an edited passage stays one when it is found again, as sure as the less sure of both" {
+    let all = paragraphs()
+    let last: Option<Scan> = .None
+    let _ = check(mut last, page(all)) { sent => middle(sent, 0.99) }
+    let next = edited(20, "Changed. ${all[20]}")
+    let expected = Span { from: next.find("p18")?, to: std.text.rfind(next, "p22")? + 3 }
+    // All of it waits together, and only the edit goes away when a check fails.
+    assert plan_of(last, next) == Plan { waiting: [expected] }
+    let left = if last is .Some(scan) { [quote(next, p).trim() for p in scan.remaining(next)] } else { [] }
+    assert [(t[0..3].clone(), t[t.len() - 3..t.len()].clone()) for t in left] == [("p18", "p19"), ("p21", "p22")]
+    let _ = check(mut last, next) { sent => middle(sent, 0.7) }
+    assert passages_of(last) == [Passage { from: expected.from, to: expected.to, confidence: .Some(.Share(0.7)) }]
+
+    let human = edited(20, "Rewritten by hand.")
+    let _ = check(mut last, human) { _ => [] }
+    assert passages_of(last).len() == 2
+    for p in passages_of(last) { assert !quote(human, p).contains("hand") }
+}
+
+test "a short text and edits far apart are checked as a whole" {
+    let short = paragraphs()
+    short.truncate(11)
+    let last: Option<Scan> = .None
+    let _ = check(mut last, page(short)) { sent => flag(sent, paragraphs()[3]) }
+    short[8] = "Edited. ${short[8]}"
+    let plan = plan_of(last, page(short))
+    assert plan.kept.is_empty() && plan.waiting.len() == 1
+    assert check(mut last, page(short)) { sent => flag(sent, paragraphs()[3]) } == page(short)
+
+    let long: Option<Scan> = .None
+    let _ = check(mut long, page(paragraphs())) { _ => [] }
+    let spread = paragraphs()
+    spread[1] = "One."
+    spread[38] = "Two."
+    assert check(mut long, page(spread)) { _ => [] } == page(spread)
+}
+
+test "a check that didn't finish leaves its edits to the next one" {
+    let last: Option<Scan> = .None
+    let _ = check(mut last, page(paragraphs())) { _ => [] }
+    // Nothing is kept of the check of this text, so the next one sends both edits.
+    let second = paragraphs()
+    second[10] = "First edit."
+    second[12] = "Second edit."
+    let sent = check(mut last, page(second)) { _ => [] }
+    assert sent.contains("First edit.") && sent.contains("Second edit.") && sent.len() < page(second).len()
+}
+
+test "letters of several bytes move passages by whole letters" {
+    let before = "Größe é\nTäglich è\nEnde"
+    let after = "Größe é\nTäglich é\nEnde"
+    let c = Change.between(before, after)
+    assert after[c.from..c.to] == "Täglich é" && before[c.from..c.was_to] == "Täglich è"
+    let scan = Scan { text: before, passages: flag(before, "Ende") }
+    assert [quote(after, p) for p in scan.remaining(after)] == ["Ende"]
+}

@@ -1,0 +1,135 @@
+/// Finds the passages of an answer in the text that was sent.
+namespace pangram
+
+/// The answer isn't about this text, or some of it is missing. It doesn't say more, because an error must not repeat
+/// what the person wrote.
+@derive(Copy, Eq, Show)
+pub struct Mismatch {}
+
+/// The passages that an answer calls "AI-Generated", in the order of the text. Each of them has to be in the text, and
+/// one that doesn't fit makes the whole answer wrong, so that a broken answer never looks like a text without findings.
+pub fn passages_in(text: str, answer: json.Value) -> Vec<Passage> fails { Mismatch } {
+    let windows = windows_of(answer)?
+    let source = if answer.has("text") { text_at(answer, "text")? } else { text.clone() }
+    if is_blank(source, 0, source.len()) { fail Mismatch {} }
+    let read = Plain.of(source)
+    let plain = if source == text { read.clone() } else { Plain.of(text) }
+    if read.text != plain.text { fail Mismatch {} }
+    let steps = Steps.of(source)
+    let found: Vec<Passage> = []
+    let assisted: u64 = 0
+    for window in windows {
+        let place = locate(window, source, read, steps)?
+        let from = plain.offset_of(place.from) ?? fail Mismatch {}
+        let to = plain.offset_of(place.to) ?? fail Mismatch {}
+        match text_at(window, "label")? {
+            "AI-Generated" => found.push(Passage { from, to, confidence: confidence_of(window) })
+            "AI-Assisted" => assisted += 1
+            "Human Written" => {}
+            _ => fail Mismatch {}
+        }
+    }
+    // An answer that was cut can lack all windows of one kind.
+    let is_whole = counts(answer, "num_ai_segments", found.len()) && counts(answer, "num_ai_assisted_segments", assisted)
+        && counts(answer, "num_human_segments", windows.len() - found.len() - assisted)
+    if !is_whole { fail Mismatch {} }
+    merged(move found)
+}
+
+/// The parts that the answer cuts the text into, if the answer is a whole one.
+priv fn windows_of(answer: json.Value) -> Vec<json.Value> fails { Mismatch } {
+    let windows = answer.get(if answer.has("windows") { "windows" } else { "segments" }) ?? fail Mismatch {}
+    let is_cut = is_set(answer, "truncated") || is_set(answer, "segments_truncated")
+    let is_done = !answer.has("stage") || text_at(answer, "stage")? == "STAGE_SUCCESS"
+    if windows.items().is_empty() || is_cut || !is_done { fail Mismatch {} }
+    windows.items()
+}
+
+priv fn text_at(v: json.Value, key: str) -> str fails { Mismatch } { (v.get(key) ?? fail Mismatch {}).as_str() ?? fail Mismatch {} }
+
+/// Whether the answer counts as many windows of one kind as there are, or doesn't count them.
+priv fn counts(answer: json.Value, key: str, n: u64) -> bool {
+    if !answer.has(key) { return true }
+    let .Some(count) = answer.get(key) else { return false }
+    count.as_f64() == .Some(n.to_f64())
+}
+
+/// How sure the answer is about this window. What it says about help by AI or about the whole text is something else.
+priv fn confidence_of(window: json.Value) -> Option<Confidence> {
+    if window.get("calibrated_confidence") is .Some(v) && v.as_f64() is .Some(x) && x >= 0.0 && x <= 1.0 { return .Some(.Share(x)) }
+    let name = window.get("confidence")?.as_str()?
+    match name {
+        "High" => .Some(.High)
+        "Medium" => .Some(.Medium)
+        "Low" => .Some(.Low)
+        _ => .None
+    }
+}
+
+/// Sorts the passages, and joins those that overlap and are equally sure.
+priv fn merged(move found: Vec<Passage>) -> Vec<Passage> {
+    found.sort_by_key({ p => p.from })
+    let out: Vec<Passage> = []
+    for p in found {
+        let last = out.len()
+        if last > 0 && p.from < out[last - 1].to && p.confidence == out[last - 1].confidence {
+            out[last - 1].to = std.num.max(out[last - 1].to, p.to)
+        } else {
+            out.push(p)
+        }
+    }
+    out
+}
+
+/// Where a window is in the plain text of `source`.
+priv fn locate(window: json.Value, source: str, plain: Plain, steps: Steps) -> Span fails { Mismatch } {
+    let quote = quote_of(window)?
+    let from_key = if window.has("start_index") { "start_index" } else { "start" }
+    let to_key = if window.has("end_index") { "end_index" } else { "end" }
+    if quote is .Some(words) && !window.has(from_key) && !window.has(to_key) { return plain.only(words)? }
+    let from = count_at(window, from_key)?
+    let to = count_at(window, to_key)?
+    if to <= from || to > steps.units[steps.units.len() - 1] { fail Mismatch {} }
+    // Pangram counts characters. Offsets in UTF-16 units are fine as well, but only when the quote proves the place,
+    // such as after an emoji.
+    let by_character = fitting(source, plain, steps.character(from), steps.character(to), quote)
+    let by_unit: Option<Span> = .None
+    if quote is .Some && steps.differs(to) { by_unit = fitting(source, plain, steps.unit(from), steps.unit(to), quote) }
+    if by_character is .Some(a) && by_unit is .Some(b) && a.from != b.from { fail Mismatch {} }
+    by_character ?? by_unit ?? fail Mismatch {}
+}
+
+/// The words that a window quotes, written as in a [[Plain]].
+priv fn quote_of(window: json.Value) -> Option<str> fails { Mismatch } {
+    if !window.has("text") { return .None }
+    let quote = text_at(window, "text")?
+    let out = ""
+    let at: u64 = 0
+    loop {
+        let from = chars.skip(quote, at, { c => chars.is_space(c) })
+        if from >= quote.len() { break }
+        at = chars.skip(quote, from, { c => c != chars.END && !chars.is_space(c) })
+        if !out.is_empty() { out.push(" ") }
+        out.push(quote[from..at])
+    }
+    if out.is_empty() { fail Mismatch {} }
+    .Some(chars.composed(out))
+}
+
+/// A whole number that isn't negative.
+priv fn count_at(v: json.Value, key: str) -> u64 fails { Mismatch } {
+    let x = (v.get(key) ?? fail Mismatch {}).as_f64() ?? fail Mismatch {}
+    if x.floor() != x || x < 0.0 || x > 9007199254740991.0 { fail Mismatch {} }
+    x.to_u64()
+}
+
+/// The part of the plain text that stands from `a` to `b` in `source`, if whole characters do and they say `quote`.
+priv fn fitting(source: str, plain: Plain, a: Option<u64>, b: Option<u64>, quote: Option<str>) -> Option<Span> {
+    let (from, to) = (a?, b?)
+    let first = std.num.min(chars.skip(source, from, { c => chars.is_space(c) }), to)
+    let last = std.num.max(chars.skip_back(source, to, { c => chars.is_space(c) }), from)
+    let span = Span { from: plain.place_of(first)?, to: plain.place_of(last)? }
+    if span.from >= span.to { return .None }
+    if quote is .Some(words) && plain.text[span.from..span.to] != words { return .None }
+    .Some(span)
+}
