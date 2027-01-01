@@ -54,6 +54,7 @@ fn names_of<T>(work: Vec<(str, T)>) -> str { std.text.join([name.clone() for (na
     tests: [
       'page/person_tests.blood',
       'page/connections/person_tests.blood',
+      'page/editor/notes',
       'page/lives',
     ],
     // What reads Markdown is a function that the website loads, and a browser hides the access to Google in another one.
