@@ -6,8 +6,11 @@ name: Try random input for longer
 #
 #   gh workflow run random.yml --ref BRANCH -f tests=all
 #
-# Without `all` it runs some of them again and again for a while, each on a machine of its own. Those that need a browser get
-# one with `-f browser=true`:
+# Every night also watches the C code of our packages while their tests run, with what sees a mistake in it that no test shows:
+# see SANITIZER in scripts/check-blood.mjs. By hand that is `-f tests=native`.
+#
+# Without `all` or `native` it runs some tests again and again for a while, each on a machine of its own. Those that need a
+# browser get one with `-f browser=true`:
 #
 #   gh workflow run random.yml --ref BRANCH -f minutes=30 -f tests='["packages/page/test/twins.test.mjs"]'
 #
@@ -95,8 +98,48 @@ jobs:
           echo "::notice title=Chrome::This is $newest, and every check has $usual"
       - run: ${{ matrix.run }}
 
+  native:
+    if: github.event_name == 'schedule' || contains(fromJSON('["all", "native"]'), inputs.tests)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        sanitizer: [asan, tsan, ubsan]
+    name: ${{ matrix.sanitizer }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      SANITIZER: ${{ matrix.sanitizer }}
+      SEEDS: ''
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/blood
+      # Windows, the clipboard, secrets and panels need a desktop, as in check.yml.
+      - name: Make a desktop for the tests
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -qy --no-install-recommends "libclang-rt-$(clang -dumpversion | cut -d. -f1)-dev" \
+            dbus-x11 gnome-keyring python3-gi xauth xclip xvfb
+          eval "$(dbus-launch --sh-syntax)"
+          echo "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS" >> "$GITHUB_ENV"
+          echo | gnome-keyring-daemon --unlock --components=secrets
+      - run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} pnpm check:blood test
+      # `tsan` would speak of GLib's own threads here, as scripts/check-blood.mjs says.
+      - name: Let the bus of a Linux desktop end
+        if: runner.os == 'Linux' && matrix.sanitizer != 'tsan' && !cancelled()
+        run: >-
+          BUS_MAY_END=1 dbus-run-session -- pnpm alone host.native
+          blood test host.native "--$SANITIZER" -k 'the bus of a Linux desktop'
+
   report:
-    needs: all
+    needs: [all, native]
     if: >-
       !cancelled() && needs.all.result != 'skipped' &&
       github.repository == 'gt-workshop/gt-page-blood' && github.ref == 'refs/heads/main'
@@ -119,7 +162,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
 
   some:
-    if: github.event_name == 'workflow_dispatch' && inputs.tests != 'all'
+    if: github.event_name == 'workflow_dispatch' && !contains(fromJSON('["all", "native"]'), inputs.tests)
     strategy:
       fail-fast: false
       matrix:

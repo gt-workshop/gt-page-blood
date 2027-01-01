@@ -1,0 +1,123 @@
+/// The pieces of a text as a page has them. A decoration cuts a text where it starts or ends, and all that has the same first
+/// mark is in one element. When a browser has changed a piece, ProseMirror reads that again and what is right beside it, and no
+/// more.
+namespace doc.native
+
+/// The positions where decorations start or end in the text around a position, in their order.
+pub fn cuts_around(p: doc.Pool, d: doc.Node, sets: Vec<doc.decorations.DecorationSet>, pos: u64) -> Vec<u64> {
+    let cuts: Vec<u64> = []
+    let at = p.resolve(d, pos)
+    let depth = at.depth
+    while depth > 0 && !p.type_of(at.node(depth)).is_textblock() { depth -= 1 }
+    if depth == 0 { return cuts }
+    for s in sets {
+        for one in s.find(at.start(depth), at.end(depth)) {
+            if one.is_inline() {
+                cuts.push(one.from)
+                cuts.push(one.to)
+            }
+        }
+    }
+    cuts.sort()
+    cuts
+}
+
+/// Some text, or something else in a line. All pieces in one child of the textblock have the same `branch`, as all of a link has.
+@derive(Copy)
+priv struct Shred {
+    from: u64
+    to: u64
+    is_text: bool = false
+    is_link: bool = false
+    /// Whether it starts with one.
+    has_space: bool = false
+    branch: u64
+}
+
+/// Everything in the text around two positions. There is nothing in code, where lines stay lines, and nothing when they are in
+/// different texts.
+priv fn pieces_around(p: doc.Pool, d: doc.Node, cuts: Vec<u64>, from: u64, to: u64) -> Vec<Shred> {
+    let out: Vec<Shred> = []
+    let at = p.resolve(d, from)
+    let around = at.parent()
+    if !at.same_parent(p.resolve(d, to)) || !p.type_of(around).has_inline_content() { return out }
+    for up in 0..at.depth { if p.type_of(at.node(at.depth - up)) is .CodeBlock | .MdxBlock { return out } }
+    let (pos, branch) = (at.start(at.depth), 0u64)
+    for i in 0..p.count(around) {
+        let n = p.child(around, i)
+        let (start, end) = (pos, pos + p.size(n))
+        if i > 0 && !share_first_mark(p, around, i - 1) { branch += 1 }
+        if !p.type_of(n).is_text() {
+            out.push(Shred { from: pos, to: end, branch })
+            pos = end
+            continue
+        }
+        let (text, is_link) = (p.text(n), is_link(p, n))
+        let ends = cuts.filter({ cut => cut > start && cut < end })
+        ends.push(end)
+        for cut in ends {
+            if cut == pos { continue }
+            if pos > start && p.marks(n).count() == 0 { branch += 1 }
+            out.push(Shred { from: pos, to: cut, is_text: true, is_link, has_space: chars.at(text, pos - start) == 32, branch })
+            pos = cut
+        }
+    }
+    out
+}
+priv fn is_link(p: doc.Pool, n: doc.Node) -> bool { p.marks(n).count() > 0 && p.mark_at(p.marks(n), 0) is .Link { .. } }
+/// Whether a child and the next one are in the same element for a mark.
+priv fn share_first_mark(p: doc.Pool, around: doc.Node, i: u64) -> bool {
+    let (a, b) = (p.marks(p.child(around, i)), p.marks(p.child(around, i + 1)))
+    a.count() > 0 && b.count() > 0 && p.mark_at(a, 0) == p.mark_at(b, 0)
+}
+
+/// Where a page puts a text that somebody writes.
+@derive(Copy)
+priv enum Landing {
+    /// In the place of letters that are all in one piece. Otherwise it deletes them first.
+    InPlace
+    /// Behind the text before it.
+    Before
+    /// In a new text. Nothing that is written at an end of a link becomes a part of it.
+    Between
+    /// In the text around it, or in front of the next one.
+    Inside
+}
+priv fn landing(pieces: Vec<Shred>, from: u64, to: u64, text: str) -> Landing {
+    if text.is_empty() { return .Inside }
+    let before = pieces.find({ one => one.is_text && one.from < from && one.to >= from })
+    let first = pieces.find({ one => one.to > from })
+    let next = pieces.find({ one => one.to > to })
+    // A link goes with the last of its text, unless there is a text before it.
+    let link = if before is .Some(_) { before } else { first }
+    let is_at_link = link is .Some(a) && a.is_link && !(next is .Some(b) && b.branch == a.branch)
+    if before is .None && is_at_link { return .Between }
+    if from < to && first is .Some(one) && one.is_text && to <= one.to && !text.contains(" ") { return .InPlace }
+    if is_at_link || before is .None && next is .Some(b) && b.is_link { return .Between }
+    if before is .Some(a) && a.to == from { .Before } else { .Inside }
+}
+
+/// What ProseMirror reads again.
+@derive(Copy)
+priv struct Reread { from: u64, to: u64 }
+priv fn reread(pieces: Vec<Shred>, from: u64, to: u64, puts: Landing) -> Reread {
+    // Where there is no text, it is something new between the others.
+    let r = Reread { from, to }
+    for one in pieces {
+        let is_changed = if from < to {
+            // Chrome looks after a space that comes right behind what it deletes, and that counts as a change of the text there.
+            one.from < to && one.to > from || one.from == to && one.has_space && !(puts is .InPlace)
+        } else { puts is .Inside && one.is_text && one.from <= from && one.to > from }
+        if is_changed || puts is .Before && one.to == from {
+            r.from = std.num.min(r.from, one.from)
+            r.to = std.num.max(r.to, one.to)
+        }
+    }
+    let first = pieces.find({ one => one.to >= r.from }) ?? return r
+    let last = pieces.find({ one => one.to > r.to }) ?? pieces[pieces.len() - 1]
+    for one in pieces {
+        if one.branch == first.branch { r.from = std.num.min(r.from, one.from) }
+        if one.branch == last.branch { r.to = std.num.max(r.to, one.to) }
+    }
+    r
+}
